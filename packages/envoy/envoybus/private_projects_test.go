@@ -67,7 +67,7 @@ func (h privateProjectsHub) environment(name string) (string, bool) {
 
 func (h privateProjectsHub) writer(t *testing.T, name string) *envoybus.PrivateProjects {
 	t.Helper()
-	writer, err := envoybus.ConnectPrivateProjects(name, []string{h.server.URL()}, h.environment)
+	writer, err := envoybus.ConnectPrivateProjects(name, []string{h.server.URL()}, h.environment, "")
 	require.NoError(t, err)
 	t.Cleanup(writer.Close)
 	testwait.Eventually(t, "the "+name+" writer's connection", writer.Connected)

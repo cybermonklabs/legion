@@ -6,10 +6,12 @@ import (
 	"log/slog"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/githubrateevents"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
@@ -31,7 +33,7 @@ func (state *startupState) connectMessageBus() (closeStream, closeNATS func()) {
 		slog.Info("dispatch: NATS publisher disabled")
 	} else {
 		var err error
-		options := serverClient(bus.WithEnvironment(env.lookup), bus.WithName("dispatch"))
+		options := boot.serverClient(bus.WithEnvironment(env.lookup), bus.WithName("dispatch"))
 		if boot.StreamKeepPeriod > 0 {
 			options = append(options, bus.WithKeepInterval(boot.StreamKeepPeriod))
 		}
@@ -65,7 +67,7 @@ func (state *startupState) connectMessageBus() (closeStream, closeNATS func()) {
 			slog.Info("dispatch: agent conversation relay off: it needs NATS")
 		}
 	} else {
-		streamConn, err := bus.Dial("dispatch-agent-stream", envoyConfig.Envoy.NatsURLs, env.lookup, serverBus()...)
+		streamConn, err := bus.Dial("dispatch-agent-stream", envoyConfig.Envoy.NatsURLs, env.lookup, boot.serverBus()...)
 		if err != nil {
 			slog.Error("dispatch: connect the agent conversation relay", "error", err)
 			state.exitBoot()
@@ -92,15 +94,32 @@ func (state *startupState) connectMessageBus() (closeStream, closeNATS func()) {
 	return closeStream, closeNATS
 }
 
-func serverBus() []bus.DialOption {
-	return []bus.DialOption{bus.WithConnectInBackground(), bus.WithSilentCutDetection()}
+func (boot bootConfig) serverBus() []bus.DialOption {
+	return []bus.DialOption{bus.WithConnectInBackground(), bus.WithSilentCutDetection(), bus.WithInboxPrefix(boot.NATSInboxPrefix)}
 }
 
-func serverClient(extra ...bus.ConnectOption) []bus.ConnectOption {
-	for _, option := range serverBus() {
+func (boot bootConfig) serverClient(extra ...bus.ConnectOption) []bus.ConnectOption {
+	for _, option := range boot.serverBus() {
 		extra = append(extra, option)
 	}
 	return extra
+}
+
+func (state *startupState) connectIntake(name string) (*bus.Client, error) {
+	return bus.Connect(state.envoyConfig.Envoy.NatsURLs, state.boot.serverClient(bus.WithEnvironment(state.env.lookup), bus.WithName(name),
+		bus.WithWriteDeadline(delivery.IntakeWriteDeadline))...)
+}
+
+func (state *startupState) connectCIIntake(name string) (*bus.Client, error) {
+	return bus.Connect(state.envoyConfig.Envoy.NatsURLs, state.boot.serverClient(bus.WithEnvironment(state.env.lookup), bus.WithName(name))...)
+}
+
+func (state *startupState) connectKeptExpiries() (*envoybus.KeptExpiries, error) {
+	return envoybus.ConnectKeptExpiries("dispatch-kept-expiries", state.envoyConfig.Envoy.NatsURLs, state.env.lookup, state.boot.NATSInboxPrefix)
+}
+
+func (state *startupState) connectPrivateProjects() (*envoybus.PrivateProjects, error) {
+	return envoybus.ConnectPrivateProjects("dispatch-private-projects", state.envoyConfig.Envoy.NatsURLs, state.env.lookup, state.boot.NATSInboxPrefix)
 }
 
 func busGitHubRate(client *bus.Client) githubRateStore {

@@ -714,6 +714,8 @@ This table lists what this Compose deployment requires or sets.
 | `DATABASE_URL` | Compose requires the URL of an external PostgreSQL server because it does not run PostgreSQL. |
 | `DISPATCH_SERVER_URL` | Compose requires a value. |
 | `NATS_URLS` | Compose requires a value even when `DISPATCH_NATS_DISABLED=1`. |
+| `ENVOY_MACHINE_ID` | Compose passes the value, defaulting to empty. A configured `DISPATCH_INBOX_PREFIX` requires it. |
+| `DISPATCH_INBOX_PREFIX` | Compose passes the value, defaulting to empty so nats.go keeps `_INBOX.` replies. Configure only after every serving hub grants the matching `_INBOX_envoy.dispatch.<identity>.>` root; the identity uses listener spelling. |
 | `ENVOY_ALLOW_REMOTE_NATS` | Compose sets `1`. |
 | `DISPATCH_AGENT_TOKEN` | Compose requires a value. |
 | `DISPATCH_LISTEN_HOST` | Compose defaults to `127.0.0.1` and direct tailnet access needs the host's Tailscale IPv4 address (`tailscale ip -4`), never `0.0.0.0`. |

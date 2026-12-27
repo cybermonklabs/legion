@@ -1,8 +1,10 @@
 package envoybus_test
 
 import (
+	"context"
 	"encoding/json"
 	"testing"
+	"time"
 
 	"github.com/nats-io/nats.go"
 	"github.com/stretchr/testify/require"
@@ -16,10 +18,6 @@ import (
 	"github.com/sjawhar/envoy/testnatsstream"
 )
 
-// The reader hands out the expiry notices the stream holds, and nothing else, from the sequence it
-// is given on: a notice's whole stored id, its stream sequence, its subject and its body as stored.
-// The stream holds, in order, a kept copy, a notice under a full id, a notice under no id, a message
-// on another subject and a second notice.
 func TestKeptExpiriesReadsOnlyExpiryNoticesFromItsStart(t *testing.T) {
 	ctx := testwait.Context(t)
 	_, url := testnats.Start(t)
@@ -79,4 +77,29 @@ func TestKeptExpiriesReadsOnlyExpiryNoticesFromItsStart(t *testing.T) {
 	reader.Close()
 	_, err = reader.Next(ctx, 1)
 	require.Error(t, err, "a read after Close")
+
+	const prefix = "_INBOX_envoy.dispatch.host%2Eexample"
+	seed, public := testnats.User(t)
+	hub := testnats.StartGranted(t, testnats.GrantedUser{Public: public, Grant: testnats.Grant{
+		Publish: testnats.GrantRules{Allow: []string{">"}}, Subscribe: testnats.GrantRules{Allow: []string{prefix + ".>"}},
+	}})
+	bustest.ProvisionStream(t, []string{hub.AdminURL}, testnatsstream.Settings{})
+	stored, err := testnats.Connect(t, hub.AdminURL).JetStream(testnats.MaxWait(t))
+	require.NoError(t, err)
+	ack, err := stored.Publish(bus.KeptExpiredSubject(role), firstData, nats.MsgId(want.DeliveryID))
+	require.NoError(t, err)
+	prefixed, err := envoybus.ConnectKeptExpiries(t.Name()+"/prefixed", []string{hub.URL()}, testnats.SeedOnly(seed), prefix)
+	require.NoError(t, err)
+	defer prefixed.Close()
+	read, err = prefixed.Next(ctx, 1)
+	require.NoError(t, err)
+	want.Sequence = ack.Sequence
+	require.Equal(t, want, read)
+	control, err := envoybus.ConnectKeptExpiries(t.Name()+"/control", []string{hub.URL()}, testnats.SeedOnly(seed), "")
+	require.NoError(t, err)
+	defer control.Close()
+	request, cancel := context.WithTimeout(ctx, 100*time.Millisecond)
+	defer cancel()
+	_, err = control.Next(request, 1)
+	require.Error(t, err)
 }

@@ -1,0 +1,163 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"testing"
+	"time"
+
+	"github.com/nats-io/nats.go"
+
+	"github.com/stretchr/testify/require"
+
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
+	"github.com/sjawhar/envoy/internal/dispatch/config"
+	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
+)
+
+func TestDispatchStartupUsesItsConfiguredInbox(t *testing.T) {
+	t.Parallel()
+	const prefix = "_INBOX_envoy.dispatch.host%2Eexample"
+	seed, public := testnats.User(t)
+	hub := testnats.StartGranted(t, testnats.GrantedUser{Public: public, Grant: testnats.Grant{
+		Publish: testnats.GrantRules{Allow: []string{">"}}, Subscribe: testnats.GrantRules{Allow: []string{prefix + ".>", "notifications.>"}},
+	}})
+	admin := testnats.Connect(t, hub.AdminURL)
+	js, err := admin.JetStream(testnats.MaxWait(t))
+	require.NoError(t, err)
+	stream := nats.StreamConfig{Name: bus.Stream, Subjects: []string{"notifications.>"}, Storage: nats.MemoryStorage}
+	_, err = js.AddStream(&stream)
+	require.NoError(t, err)
+	env := bootEnvironment(map[string]string{"NATS_NKEY_SEED": seed, "ENVOY_MACHINE_ID": "host.example", "DISPATCH_INBOX_PREFIX": prefix})
+	boot, err := resolveBootConfig(env)
+	require.NoError(t, err)
+	ctx, cancel := context.WithCancel(testwait.Context(t))
+	defer cancel()
+	state := &startupState{ctx: ctx, env: env, boot: boot, envoyConfig: &config.EnvoyConfig{}}
+	state.envoyConfig.Envoy.NatsURLs = []string{hub.URL()}
+	closeRelay, closePublisher := state.connectMessageBus()
+	defer closePublisher()
+	defer closeRelay()
+	read, stop := context.WithTimeout(testwait.Context(t), time.Second)
+	defer stop()
+	_, err = state.natsClient.NotificationStreamInfo(read)
+	require.NoError(t, err)
+	for _, connect := range []struct {
+		name string
+		open func(string) (*bus.Client, error)
+	}{{"delivery", state.connectIntake}, {"jobs", state.connectIntake}, {"legion", state.connectIntake}, {"dedicated-ci", state.connectCIIntake}} {
+		t.Run(connect.name, func(t *testing.T) {
+			client, err := connect.open(connect.name)
+			require.NoError(t, err)
+			defer client.Close()
+			_, err = client.NotificationStreamInfo(read)
+			require.NoError(t, err)
+		})
+	}
+	expiry, err := state.connectKeptExpiries()
+	require.NoError(t, err)
+	defer expiry.Close()
+	_, err = expiry.Next(read, 1)
+	require.ErrorIs(t, err, nats.ErrMsgNotFound)
+	_, err = js.CreateKeyValue(&nats.KeyValueConfig{Bucket: bus.PrivateProjectsBucket, Storage: nats.MemoryStorage})
+	require.NoError(t, err)
+	private, err := state.connectPrivateProjects()
+	require.NoError(t, err)
+	defer private.Close()
+	testwait.Eventually(t, "the private-project connection", private.Connected)
+	_, err = private.Sync(read, func(context.Context) ([]string, error) { return []string{"PRIV"}, nil })
+	require.NoError(t, err)
+	relay, err := bus.Dial("relay-prefix-proof", []string{hub.URL()}, env.lookup, boot.serverBus()...)
+	require.NoError(t, err)
+	defer relay.Close()
+	testwait.Eventually(t, "the relay connection", relay.IsConnected)
+	require.Contains(t, relay.NewInbox(), prefix+".")
+	_, err = relay.RequestWithContext(read, "$JS.API.STREAM.INFO."+bus.Stream, nil)
+	require.NoError(t, err)
+	for _, request := range []struct {
+		name string
+		call func(context.Context) error
+	}{
+		{"replay", func(ctx context.Context) error { _, err := state.agentStream.Replay(ctx, "ses_prefix"); return err }},
+		{"history", func(ctx context.Context) error {
+			_, err := state.agentStream.History(ctx, "ses_prefix", "")
+			return err
+		}},
+		{"interrupt", func(ctx context.Context) error {
+			_, err := state.agentStream.Interrupt(ctx, ctx, "ses_prefix", "turn")
+			return err
+		}},
+	} {
+		t.Run(request.name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(testwait.Context(t), 50*time.Millisecond)
+			defer cancel()
+			err := request.call(ctx)
+			if request.name == "interrupt" {
+				require.ErrorIs(t, err, agentstream.ErrNoAnswer)
+			} else {
+				require.ErrorIs(t, err, context.DeadlineExceeded)
+			}
+		})
+	}
+	response := httptest.NewRecorder()
+	healthzHandler(nil, clock.Real(), clock.Deadline{}, natsHealth{client: state.natsClient, presence: state.presence, inboxPrefix: boot.NATSInboxPrefix}, nil, nil, "prefix-proof", nil, nil, issuers{}, nil)(response, httptest.NewRequest(http.MethodGet, "/healthz", nil))
+	var health map[string]any
+	require.NoError(t, json.Unmarshal(response.Body.Bytes(), &health))
+	require.Equal(t, prefix, health["inbox_prefix"])
+	require.Equal(t, "prefix-proof", health["commit"])
+	control, err := bus.Connect([]string{hub.URL()}, bus.WithEnvironment(env.lookup), bus.WithConnectInBackground())
+	require.NoError(t, err)
+	defer control.Close()
+	request, done := context.WithTimeout(testwait.Context(t), 100*time.Millisecond)
+	defer done()
+	_, err = control.NotificationStreamInfo(request)
+	require.Error(t, err, "the same credential without the prefix must not receive its replies")
+	state.boot.NATSInboxPrefix = ""
+	for _, connect := range []func(string) (*bus.Client, error){state.connectIntake, state.connectCIIntake} {
+		client, err := connect("control")
+		require.NoError(t, err)
+		defer client.Close()
+		ctx, cancel := context.WithTimeout(testwait.Context(t), 50*time.Millisecond)
+		_, err = client.NotificationStreamInfo(ctx)
+		cancel()
+		require.Error(t, err)
+	}
+	oldExpiry, err := state.connectKeptExpiries()
+	require.NoError(t, err)
+	defer oldExpiry.Close()
+	ctx, stopExpiry := context.WithTimeout(testwait.Context(t), 50*time.Millisecond)
+	_, err = oldExpiry.Next(ctx, 1)
+	stopExpiry()
+	require.Error(t, err)
+	require.NotErrorIs(t, err, nats.ErrMsgNotFound)
+	oldPrivate, err := state.connectPrivateProjects()
+	require.NoError(t, err)
+	defer oldPrivate.Close()
+	testwait.Eventually(t, "the control private-project connection", oldPrivate.Connected)
+	ctx, stopPrivate := context.WithTimeout(testwait.Context(t), 50*time.Millisecond)
+	_, err = oldPrivate.Sync(ctx, func(context.Context) ([]string, error) { return []string{"OTHER"}, nil })
+	stopPrivate()
+	require.Error(t, err)
+	oldRelay, err := bus.Dial("relay-control", []string{hub.URL()}, env.lookup, state.boot.serverBus()...)
+	require.NoError(t, err)
+	defer oldRelay.Close()
+	testwait.Eventually(t, "the control relay", oldRelay.IsConnected)
+	ctx, stopRelay := context.WithTimeout(testwait.Context(t), 50*time.Millisecond)
+	_, err = oldRelay.RequestWithContext(ctx, "$JS.API.STREAM.INFO."+bus.Stream, nil)
+	stopRelay()
+	require.Error(t, err)
+}
+
+func TestHealthzReportsTheDefaultInbox(t *testing.T) {
+	t.Parallel()
+	response := httptest.NewRecorder()
+	healthzHandler(nil, clock.Real(), clock.Deadline{}, natsHealth{}, nil, nil, "", nil, nil, issuers{}, nil)(response, httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/healthz", nil))
+	var health map[string]any
+	require.NoError(t, json.Unmarshal(response.Body.Bytes(), &health))
+	require.Equal(t, "_INBOX", health["inbox_prefix"])
+}

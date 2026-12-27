@@ -31,7 +31,7 @@ func connectDispatchPublisher(t *testing.T, server, via string, extra ...bus.Con
 	logged := &logtest.Buffer{}
 	options := append([]bus.ConnectOption{bus.WithEnvironment(bootEnvironment(nil).lookup), bus.WithName("dispatch")}, extra...)
 	options = append(options, bus.WithLogger(slog.New(slog.NewJSONHandler(logged, nil))))
-	client, err := bus.Connect([]string{via}, serverClient(options...)...)
+	client, err := bus.Connect([]string{via}, (bootConfig{}).serverClient(options...)...)
 	if err != nil {
 		t.Fatalf("connect Dispatch's publisher: %v", err)
 	}
@@ -63,7 +63,7 @@ func TestDispatchNATSExitCloseWhileWriteStalls(t *testing.T) {
 			} else {
 				env := bootEnvironment(nil)
 				var err error
-				conn, err = bus.Dial("dispatch-agent-stream", []string{hold.URL()}, env.lookup, serverBus()...)
+				conn, err = bus.Dial("dispatch-agent-stream", []string{hold.URL()}, env.lookup, (bootConfig{}).serverBus()...)
 				if err != nil {
 					t.Fatalf("dial Dispatch's agent-stream connection: %v", err)
 				}

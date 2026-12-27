@@ -53,6 +53,11 @@ func runCIBackfill(ctx context.Context, args []string, env settingValues, out, e
 		fmt.Fprintln(errOut, "ci-backfill: give --steady-hour <owner>=<core_used> for each installation, and no other argument")
 		return 2
 	}
+	inboxPrefix, err := dispatchInboxPrefix(env)
+	if err != nil {
+		fmt.Fprintf(errOut, "ci-backfill: %v\n", err)
+		return 2
+	}
 	databaseURL := strings.TrimSpace(env.get("DATABASE_URL"))
 	if databaseURL == "" {
 		fmt.Fprintln(errOut, "ci-backfill: DATABASE_URL is required")
@@ -86,7 +91,7 @@ func runCIBackfill(ctx context.Context, args []string, env settingValues, out, e
 		return 1
 	}
 	defer database.Pool.Close()
-	natsClient, err := bus.Connect(envoyConfig.Envoy.NatsURLs, bus.WithEnvironment(env.lookup), bus.WithName("dispatch-ci-backfill"))
+	natsClient, err := bus.Connect(envoyConfig.Envoy.NatsURLs, bus.WithEnvironment(env.lookup), bus.WithName("dispatch-ci-backfill"), bus.WithInboxPrefix(inboxPrefix))
 	if err != nil {
 		fmt.Fprintf(errOut, "ci-backfill: connect NATS: %v\n", err)
 		return 1

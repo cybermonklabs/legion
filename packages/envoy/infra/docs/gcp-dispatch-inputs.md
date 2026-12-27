@@ -4,6 +4,15 @@
 
 ## Inputs
 
+`inboxPrefix` optionally sets `DISPATCH_INBOX_PREFIX` on the app container alone.
+Unset or empty leaves that variable absent and retains nats.go's `_INBOX.` replies.
+The app receives `ENVOY_MACHINE_ID` from `hostname`, the identity also used by the listener's NATS grant.
+A set `inboxPrefix` must equal `_INBOX_envoy.dispatch.` followed by `hostname` in listener spelling, with dots written `%2E`.
+The component refuses a mismatch before registering resources.
+`clusterOnly` refuses `inboxPrefix` because it creates no app.
+Do not configure a prefix until every serving hub grants that identity's reply root.
+The listener's environment and inbox configuration are unchanged.
+
 The schema requires `region` and `hostname` alone. Fourteen inputs that configure Dispatch itself
 are optional in the schema, and the resolver is what requires them while `clusterOnly` is off.
 Three of them — the digest-pinned images `envoyImage` and `cloudSqlProxyImage`, and `natsUrl` —

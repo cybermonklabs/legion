@@ -40,6 +40,7 @@ func TestADurableTheGrantRefusesIsCreatedWithGenerationTwosConfigUntilTheGrantAd
 	admin := grants.admin
 
 	older := deliveryFallbackConfig(deliveryConsumerConfig(tuningFor(t)))
+	older.DeliverSubject = admin.Connection().NewInbox()
 	if _, err := admin.JS().AddConsumer(bus.Stream, &older); err != nil {
 		t.Fatalf("the admin creates the older build's durable: %v", err)
 	}
@@ -108,6 +109,7 @@ func TestAKeptDurableWhoseUpdateTheGrantRefusesIsCreatedAgainWithGenerationTwosC
 	admin := grants.admin
 
 	kept := deliveryConsumerConfig(tuningFor(t))
+	kept.DeliverSubject = admin.Connection().NewInbox()
 	if _, err := admin.JS().AddConsumer(bus.Stream, &kept); err != nil {
 		t.Fatalf("the admin creates this build's durable: %v", err)
 	}

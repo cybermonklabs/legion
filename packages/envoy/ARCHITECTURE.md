@@ -46,6 +46,8 @@ The three share one module, which pins their dependency versions, and one image;
   Deferred index builds run after the server starts serving, without holding the advisory lock another server needs to prepare its schema.
 
 - A setting is a row in its `cmd/dispatch/settings_<feature>.go`, never an `os.Getenv`: the configuration reference is generated from that table.
+  `DISPATCH_INBOX_PREFIX` applies to every app-credential NATS connection and connection-allocated delivery inbox; held push durables change their delivery subject without resetting their position or releasing their hold.
+  Session relays retain their legacy session reply family, and a separate operator credential retains its own reply root.
 
 - A route is a file of its own, named by `internal/dispatch/routefile`: changes that add different routes share no file, and two that add one route conflict in git.
   A new route is a `/api/v2` row file; only a test hook is a new `/api/v1` file.

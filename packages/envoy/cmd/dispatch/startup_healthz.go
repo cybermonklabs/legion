@@ -2,6 +2,7 @@
 package main
 
 import (
+	"cmp"
 	"encoding/json"
 	"log/slog"
 	"net/http"
@@ -25,8 +26,9 @@ import (
 const notificationStreamName = bus.Stream
 
 type natsHealth struct {
-	client   *bus.Client
-	presence *streamPresence
+	client      *bus.Client
+	inboxPrefix string
+	presence    *streamPresence
 }
 
 func dispatchHandler(handler http.Handler, registry *metrics.Registry, database *store.Store, release *readiness.Build, d clock.Deadline, nats natsHealth, publisher *outbox.Outbox, fileStore files.Store, commit string, announcer *startup.Announcer,
@@ -226,6 +228,7 @@ func healthzHandler(database *store.Store, probeClock clock.Clock, d clock.Deadl
 			Files           *bool              `json:"files"`
 			SignIn          *bool              `json:"signin"`
 			ServiceTokens   *bool              `json:"service_tokens"`
+			InboxPrefix     string             `json:"inbox_prefix"`
 			GitHub          *gitHubReadsMember `json:"github"`
 			Commit          *string            `json:"commit"`
 			FleetCommit     *string            `json:"fleet_commit"`
@@ -236,7 +239,7 @@ func healthzHandler(database *store.Store, probeClock clock.Clock, d clock.Deadl
 			DecisionsStepOwed *int64 `json:"decisions_step_owed,omitempty"`
 		}{
 			OK: ok, DB: databaseOK, NATS: natsOK, MissingStreams: missingStreams, Files: filesOK, SignIn: signInOK, ServiceTokens: serviceTokensOK,
-			GitHub: reads.member(), Commit: reportedCommit, FleetCommit: announcer.FleetCommit(), SchemaVersion: schemaVersion,
+			GitHub: reads.member(), Commit: reportedCommit, InboxPrefix: cmp.Or(nats.inboxPrefix, "_INBOX"), FleetCommit: announcer.FleetCommit(), SchemaVersion: schemaVersion,
 			OutboxPublisher: publisher.Publishing(), IdempotencyKeys: true,
 			// kept for one release: decisions-step
 			DecisionsStepOwed: decisions.OwedTotal(),

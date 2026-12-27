@@ -1,5 +1,6 @@
 //envoyboundary:allow import github.com/sjawhar/envoy/internal/bus dispatch://INFRA-7349
 //envoyboundary:allow handle bus.Client.JS dispatch://INFRA-7349
+//envoyboundary:allow handle bus.Client.Connection dispatch://INFRA-7349
 package delivery
 
 import (
@@ -32,6 +33,7 @@ func readHeld[T any](ctx context.Context, d *heldDurable, read func(context.Cont
 
 func (d *heldDurable) takeOver(ctx context.Context) {
 	wanted := d.config(d.tuning)
+	wanted.DeliverSubject = d.nats.Connection().NewInbox()
 	if d.refusalFresh() {
 		wanted = d.fallback(wanted)
 	}

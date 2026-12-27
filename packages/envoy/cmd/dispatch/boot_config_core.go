@@ -28,6 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/internal/weborigin"
 	"github.com/sjawhar/envoy/listenfd"
+	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/natsurl"
 	"github.com/sjawhar/envoy/pgdsn"
 )
@@ -105,6 +106,8 @@ func collectBootCore(env settingValues, problems *settingProblems) bootConfig {
 	problems.invalid("DISPATCH_MAX_DOC_CONNECTIONS", err)
 	boot.NATSReplicas, err = bus.ParseNATSReplicas(env.get(bus.ReplicasEnvVar))
 	problems.invalid(bus.ReplicasEnvVar, err)
+	boot.NATSInboxPrefix, err = dispatchInboxPrefix(env)
+	problems.group("conflict", err, "DISPATCH_INBOX_PREFIX", "ENVOY_MACHINE_ID")
 	if problems.stop() {
 		return boot
 	}
@@ -395,4 +398,16 @@ func meaningVectorsFillPacing(env settingValues, problems *settingProblems) api.
 		}
 	}
 	return pacing
+}
+
+func dispatchInboxPrefix(env settingValues) (string, error) {
+	prefix := env.get("DISPATCH_INBOX_PREFIX")
+	if prefix == "" {
+		return "", nil
+	}
+	machine := strings.TrimSpace(env.get("ENVOY_MACHINE_ID"))
+	if machine == "" || prefix != natsgrant.ReplyRoot+".dispatch."+bus.ListenerSpelling(machine) {
+		return "", fmt.Errorf("DISPATCH_INBOX_PREFIX must equal _INBOX_envoy.dispatch.<ENVOY_MACHINE_ID in listener spelling>; ENVOY_MACHINE_ID must be set")
+	}
+	return prefix, nil
 }

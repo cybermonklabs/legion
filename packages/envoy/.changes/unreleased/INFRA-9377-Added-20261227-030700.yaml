@@ -1,0 +1,11 @@
+kind: Added
+body: |-
+  Dispatch accepts DISPATCH_INBOX_PREFIX for its app-credential NATS connections.
+  Startup and config check require a configured prefix to match ENVOY_MACHINE_ID
+  in listener spelling, and healthz reports the effective prefix. Existing push
+  durables move to connection-owned delivery inboxes without resetting their
+  position. Session relay replies and separate operator credentials retain their
+  own reply roots. The gcp:Dispatch inboxPrefix input configures the app alone.
+time: 2026-12-27T03:07:00Z
+custom:
+    Issue: INFRA-9377

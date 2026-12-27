@@ -240,6 +240,10 @@ func ciLaneControl(ctx context.Context, op string, args []string, env settingVal
 	if err := control.Validate(); err != nil {
 		return report.done(2, "refused, nothing published: %v", err)
 	}
+	inboxPrefix, err := dispatchInboxPrefix(env)
+	if err != nil {
+		return report.done(2, "refused, nothing published: %v", err)
+	}
 
 	database, code := openCILaneDatabase(ctx, env, errOut)
 	if database == nil {
@@ -262,7 +266,7 @@ func ciLaneControl(ctx context.Context, op string, args []string, env settingVal
 		fmt.Fprintf(errOut, "ci-lane %s: load NATS configuration: %v\n", op, err)
 		return 1
 	}
-	natsClient, err := bus.Connect(envoyConfig.Envoy.NatsURLs, bus.WithEnvironment(env.lookup), bus.WithName("dispatch-ci-lane"))
+	natsClient, err := bus.Connect(envoyConfig.Envoy.NatsURLs, bus.WithEnvironment(env.lookup), bus.WithName("dispatch-ci-lane"), bus.WithInboxPrefix(inboxPrefix))
 	if err != nil {
 		fmt.Fprintf(errOut, "ci-lane %s: connect NATS: %v\n", op, err)
 		return 1

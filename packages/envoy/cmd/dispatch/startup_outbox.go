@@ -42,7 +42,7 @@ func (startup *startupState) startOutbox(outboxPool *store.Pool) {
 	var keptExpiries *envoybus.KeptExpiries
 	if natsClient != nil {
 		var err error
-		keptExpiries, err = envoybus.ConnectKeptExpiries("dispatch-kept-expiries", startup.envoyConfig.Envoy.NatsURLs, startup.env.lookup, "")
+		keptExpiries, err = startup.connectKeptExpiries()
 		if err != nil {
 			slog.Error("dispatch: connect the reader of the kept lanes' expiry notices", "error", err)
 			startup.exitBoot()
