@@ -139,20 +139,20 @@ func TestEachBoardFilterAnswersOnlyWhatItsReaderMayRead(t *testing.T) {
 			return (b.Parent == nil || !sees(issues[*b.Parent].storedIssueMeta)) && b.claimKind == nil && b.lastSeq > b.readThrough[login]
 		}},
 	}
-	counts := map[string]map[string]int{}
+	counts := map[string]map[string]int{corpus.Member: {}, corpus.Outsider: {}}
 	roots := map[string]map[string]bool{}
 	var kept sync.Mutex
 	t.Run("each reader", func(t *testing.T) {
+		run, wait := sideBySide(t)
+		defer wait()
 		for _, login := range []string{corpus.Member, corpus.Outsider} {
 			sees := readerSees(t, database, corpus, login)
 			subtree := oracleReadableSubtree(stored, corpus.Root, sees)
 			send := func(target string) *httptest.ResponseRecorder {
 				return dispatchRequest(t, handler, http.MethodGet, target, nil, login)
 			}
-			counts[login] = map[string]int{}
 			for _, f := range filters {
-				t.Run(login+" reads "+f.name, func(t *testing.T) {
-					t.Parallel()
+				run(login+" reads "+f.name, func(t *testing.T) {
 					for _, read := range []struct {
 						name, target string
 						in           func(b boardIssue) bool

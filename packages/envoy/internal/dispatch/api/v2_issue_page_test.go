@@ -745,6 +745,8 @@ func everyV2FormsTotal(t *testing.T, profile issuelistseed.Profile, filled bool,
 		t.Run(reader, func(t *testing.T) {
 			t.Parallel()
 			readable := v2PageReadableProjects(t, c.database, reader)
+			run, wait := sideBySide(t)
+			defer wait()
 			for _, route := range v2PageRoutes(c.corpus) {
 				scope := readable
 				if route.project != "" {
@@ -757,8 +759,7 @@ func everyV2FormsTotal(t *testing.T, profile issuelistseed.Profile, filled bool,
 					if form.pinned && reader != c.corpus.PinnedBy {
 						continue
 					}
-					t.Run(form.name+" on "+route.path, func(t *testing.T) {
-						t.Parallel()
+					run(form.name+" on "+route.path, func(t *testing.T) {
 						want := form.countIn(t, c.database, scope, readable)
 						last := max(want-1, 0) / v2PageLimit
 						numbers := []int{0, 1, last / 2, last}
@@ -914,10 +915,11 @@ func TestNoV2PageStatementReadsAnIssueOutsideItsPageOnProduction(t *testing.T) {
 	requireIssueListScaleTests(t)
 	run := newV2PageStatementRun(t, issuelistseed.Production, false, nil)
 	forms := slices.Concat(v2PageForms(run.corpus), v2PageFilteredForms(run.corpus))
+	start, wait := sideBySide(t)
+	defer wait()
 	for _, route := range v2PageRoutes(run.corpus) {
 		for half := range slices.Chunk(forms, (len(forms)+1)/2) {
-			t.Run(half[0].name+" and the forms after it on "+route.path, func(t *testing.T) {
-				t.Parallel()
+			start(half[0].name+" and the forms after it on "+route.path, func(t *testing.T) {
 				run.beside(t).hold(t, []v2PageRoute{route}, half, v2PageBrowser(run.corpus.PinnedBy))
 			})
 		}
@@ -1271,13 +1273,14 @@ func v2PageAnswersWhatTheGatheringTextAnswered(t *testing.T, profile issuelistse
 	if err != nil {
 		t.Fatalf("resolve %s: %v", reader, err)
 	}
+	run, wait := sideBySide(t)
+	defer wait()
 	for _, route := range routes(v2PageRoutes(c.corpus)) {
 		for _, form := range slices.Concat(v2PageForms(c.corpus), v2PageFilteredForms(c.corpus)) {
 			if form.pinned && reader != c.corpus.PinnedBy || form.across && route.project != "" || form.board {
 				continue
 			}
-			t.Run(form.name+" on "+route.path, func(t *testing.T) {
-				t.Parallel()
+			run(form.name+" on "+route.path, func(t *testing.T) {
 				compare := v2GatheringComparison{
 					corpus: c, roster: roster, reader: reader, route: route, form: form, limit: limit, whole: profile != issuelistseed.AccessTree,
 					arguments: v2GatheringArguments(t, route.projects(), form.values, access.VisibilityArgument(viewer)),

@@ -156,9 +156,10 @@ func priorityAndAdvancesReadEachKeySetOnce(t *testing.T, profile issuelistseed.P
 	} {
 		t.Run(phase.name, func(t *testing.T) {
 			recordV2ChainFills(t, database, phase.filled)
+			run, wait := sideBySide(t)
+			defer wait()
 			for server := range keySetServers {
-				t.Run(fmt.Sprintf("server %d of %d", server+1, keySetServers), func(t *testing.T) {
-					t.Parallel()
+				run(fmt.Sprintf("server %d of %d", server+1, keySetServers), func(t *testing.T) {
 					trace := &speedTrace{}
 					handler, _, _, served := newRegisteredTestServer(t, testServerOptions{store: database, tracer: trace, identity: headerIdentity(database)})
 					var plainWorkMem int64
