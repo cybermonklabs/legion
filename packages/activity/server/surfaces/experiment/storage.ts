@@ -12,11 +12,13 @@ import type { ReadCut } from "../../sources/types";
 
 /**
  * The Experiment surface keeps, for each session of a host with experiment members, its tool time
- * by the pipeline's class of tool call and its model cost, per UTC hour. A refresh reads again
- * from the start of the day before its last read, because the pipeline's tool-call view selects
- * whole days and a call is recorded when it ends; older hours stay as they were read. A first
- * read takes the newest two days, and the writer's wait fills the rest of the window one older
- * day at a time.
+ * by the pipeline's class of tool call and its model cost, per UTC hour. A first read takes the
+ * newest two days, and the writer's wait fills the rest of the window one older day at a time.
+ * After that, a refresh reads only what the store loaded since the surface's last kept read
+ * (`transcripts.loads`): the sessions those batches wrote (`events.session_batches`), and the UTC
+ * days their tool calls span. It reads again each such session's tool time on each such day, because
+ * the pipeline's view keeps a call's time per day, and each such session's cost over the window, as
+ * loaded by the cut; every other hour stays as it was read.
  */
 export const experimentSurface = "experiment";
 
@@ -68,8 +70,15 @@ const costRow = z.object({
   usd: z.number().nonnegative(),
   unpriced: integer.pipe(z.int().nonnegative()),
 });
+const changeRow = z.object({
+  host: z.string().min(1),
+  sessionId: z.string().min(1),
+  days: z.array(integer),
+  whole: integer,
+});
 type ToolRow = z.output<typeof toolRow>;
 type CostRow = z.output<typeof costRow>;
+type ChangeRow = z.output<typeof changeRow>;
 
 function decoder<S extends z.ZodType>(name: string, schema: S) {
   return (raw: unknown): z.output<S> => {
@@ -80,22 +89,38 @@ function decoder<S extends z.ZodType>(name: string, schema: S) {
   };
 }
 
-/** `YYYY-MM-DD HH:MM:SS` in UTC: the view's day parameters. */
+/** `YYYY-MM-DD HH:MM:SS` and `YYYY-MM-DD` in UTC: the view's day parameters. */
 const viewTime = (ms: number) => new Date(ms).toISOString().slice(0, 19).replace("T", " ");
+const viewDay = (ms: number) => new Date(ms).toISOString().slice(0, 10);
 
 /**
- * Each session's tool time from `{from}` to `{to}`, split by UTC hour and by the pipeline's class.
- * A view row holds a call's time inside one UTC day (`seconds`); a call that crosses midnight
- * continues on the next day's row from its start. So a row runs from the later of its start and
- * its day's start, for its `seconds`. A call counts once, in the hour it started.
+ * The listed sessions, and the listed sessions on the listed UTC days, that a read is limited to.
+ * The store finds a key's rows through the view's sort key only with the (host, session) pair:
+ * with the day in the tuple it scans every session of the day.
  */
-export const toolHoursSql = `/* experiment:tools */
+const sessionKeys =
+  "SELECT arrayJoin(arrayZip({keyHosts:Array(String)}, {keySessions:Array(String)}))";
+const dayKeys =
+  "SELECT arrayJoin(arrayZip({keyHosts:Array(String)}, {keySessions:Array(String)}, {keyDays:Array(Date)}))";
+
+/**
+ * Each session's tool time from `{from}` to `{to}`, split by UTC hour and by the pipeline's class,
+ * for every session or only the listed sessions on the listed days. A view row holds a call's time
+ * inside one UTC day (`seconds`); a call that crosses midnight continues on the next day's row from
+ * its start. So a row runs from the later of its start and its day's start, for its `seconds`. A
+ * call counts once, in the hour it started.
+ */
+const toolHoursSql = (keyed: boolean) => `/* experiment:tools */
   WITH calls AS (
     SELECT host, session_id, class, started,
       greatest(toUnixTimestamp64Milli(started_at), toInt64(toUnixTimestamp(toDateTime(day, 'UTC'))) * 1000) AS s,
       least(s + toInt64(round(seconds * 1000)), {to:Int64}) AS e
     FROM events.tool_call_days_scoped(since = {since:String}, until = {until:String},
-      hosts = {hosts:Array(String)}, days = [], starts_only = false)
+      hosts = {hosts:Array(String)}, days = ${keyed ? "{days:Array(Date)}" : "[]"}, starts_only = false)${
+      keyed
+        ? `\n    WHERE (host, session_id) IN (${sessionKeys}) AND (host, session_id, day) IN (${dayKeys})`
+        : ""
+    }
   )
   SELECT host, session_id AS sessionId, class, h AS hour,
     toInt64(sum(least(e, h + ${hourMs}) - greatest(s, h))) AS ms,
@@ -105,14 +130,56 @@ export const toolHoursSql = `/* experiment:tools */
   WHERE e > s
   GROUP BY host, session_id, class, h`;
 
-/** Each session's model cost from `{from}` to `{to}` by UTC hour, and its calls with no price. */
-export const costHoursSql = `/* experiment:cost */
+/**
+ * Each session's model cost from `{from}` to `{to}` by UTC hour, and its calls with no price, of
+ * the batches loaded before `{observed}`; for every session or only the listed sessions.
+ */
+const costHoursSql = (keyed: boolean) => `/* experiment:cost */
   SELECT host, session_id AS sessionId, intDiv(toUnixTimestamp64Milli(ts), ${hourMs}) * ${hourMs} AS hour,
     sum(ifNull(cost_usd, 0)) AS usd, toUInt32(countIf(cost_usd IS NULL)) AS unpriced
   FROM usage
-  WHERE host IN {hosts:Array(String)}
+  WHERE host IN {hosts:Array(String)}${keyed ? `\n    AND (host, session_id) IN (${sessionKeys})` : ""}
     AND ts >= fromUnixTimestamp64Milli({from:Int64}) AND ts < fromUnixTimestamp64Milli({to:Int64})
+    AND (host, batch) IN (SELECT host, batch FROM transcripts.loads FINAL
+      WHERE host IN {hosts:Array(String)} AND loaded_at < fromUnixTimestamp64Milli({observed:Int64}))
   GROUP BY host, session_id, hour`;
+
+/**
+ * What the batches loaded from `{since}` to `{observed}` changed: each session they wrote, the UTC
+ * days on which their tool calls hold time (as the pipeline's `events.tool_call_days_mv` splits a
+ * call into days, at most 32 from its start), and whether they reset one of the session's files, which
+ * can change the session's time on any day (`whole`). `days` holds each day's start in milliseconds.
+ */
+export const changesSql = `/* experiment:changes */
+  WITH loaded AS (
+    SELECT host, batch FROM transcripts.loads FINAL
+    WHERE host IN {hosts:Array(String)} AND loaded_at >= fromUnixTimestamp64Milli({since:Int64})
+      AND loaded_at < fromUnixTimestamp64Milli({observed:Int64})
+  ), written AS (
+    SELECT DISTINCT host, session_id FROM events.session_batches
+    WHERE host IN {hosts:Array(String)} AND (host, batch) IN (SELECT host, batch FROM loaded)
+  ), call_days AS (
+    SELECT host, session_id, toDate(start) + arrayJoin(range(toUInt32(dateDiff('day', toDate(start),
+        toDate(if(finish > start, finish - toIntervalMillisecond(1), start))) + 1))) AS day
+    FROM (
+      SELECT host, session_id, assumeNotNull(started_at) AS start,
+        least(greatest(ifNull(ended_at, start), start), toDateTime64(toDate(start) + 32, 3, 'UTC')) AS finish
+      FROM transcripts.tool_calls
+      WHERE (host, session_id) IN (SELECT host, session_id FROM written)
+        AND (host, batch) IN (SELECT host, batch FROM loaded) AND started_at IS NOT NULL
+    )
+  ), reset AS (
+    SELECT DISTINCT host, session_id FROM transcripts.resets
+    WHERE host IN {hosts:Array(String)} AND (host, batch) IN (SELECT host, batch FROM loaded)
+      AND scope IS NULL
+  )
+  SELECT host, sessionId, groupUniqArrayIf(day, day >= 0) AS days, max(whole) AS whole FROM (
+    SELECT host, session_id AS sessionId, toInt64(-1) AS day, toUInt8(0) AS whole FROM written
+    UNION ALL SELECT host, session_id, toInt64(toUnixTimestamp(toDateTime(day, 'UTC'))) * 1000, 0
+      FROM call_days
+    UNION ALL SELECT host, session_id, toInt64(-1), 1 FROM reset
+  )
+  GROUP BY host, sessionId`;
 
 interface Part {
   from: number;
@@ -121,56 +188,116 @@ interface Part {
   costs: CostRow[];
 }
 
+/** A session that the batches loaded since the last read wrote, and the days its time changed on. */
+interface Change {
+  host: string;
+  sessionId: string;
+  days: number[];
+}
+
+async function collect<T>(rows: AsyncIterable<T>) {
+  const all: T[] = [];
+  for await (const row of rows) all.push(row);
+  return all;
+}
+
+/** Every session's tool time and cost from `from` to `to`. */
 async function readPart(
   store: StoreReader,
   hosts: readonly string[],
   from: number,
   to: number,
+  observed: number,
   signal: AbortSignal
 ): Promise<Part> {
-  const tools: ToolRow[] = [];
-  const costs: CostRow[] = [];
   // The view reads every host when `hosts` is empty, so no host means no read.
-  if (hosts.length === 0 || from >= to) return { from, to, tools, costs };
-  const params: Params = { hosts, from, to, since: viewTime(from), until: viewTime(to - 1) };
-  await Promise.all([
-    (async () => {
-      for await (const row of store(
-        toolHoursSql,
-        params,
-        decoder("tool hour", toolRow),
-        signal,
-        executionSeconds
-      ))
-        tools.push(row);
-    })(),
-    (async () => {
-      for await (const row of store(
-        costHoursSql,
-        params,
-        decoder("cost hour", costRow),
-        signal,
-        executionSeconds
-      ))
-        costs.push(row);
-    })(),
+  if (hosts.length === 0 || from >= to) return { from, to, tools: [], costs: [] };
+  const params: Params = { hosts, from, to, observed, since: viewTime(from), until: viewTime(to - 1) };
+  const [tools, costs] = await Promise.all([
+    collect(
+      store(toolHoursSql(false), params, decoder("tool hour", toolRow), signal, executionSeconds)
+    ),
+    collect(
+      store(costHoursSql(false), params, decoder("cost hour", costRow), signal, executionSeconds)
+    ),
   ]);
   return { from, to, tools, costs };
+}
+
+/** The changed sessions' tool time on their changed days, and their cost over the window. */
+async function readChanges(
+  store: StoreReader,
+  hosts: readonly string[],
+  changes: readonly Change[],
+  from: number,
+  to: number,
+  observed: number,
+  signal: AbortSignal
+): Promise<{ tools: ToolRow[]; costs: CostRow[] }> {
+  const keys = changes.flatMap(({ host, sessionId, days }) =>
+    days.map((day) => ({ host, sessionId, day }))
+  );
+  const days = [...new Set(keys.map(({ day }) => day))].sort((a, b) => a - b);
+  const [tools, costs] = await Promise.all([
+    keys.length === 0
+      ? []
+      : collect(
+          store(
+            toolHoursSql(true),
+            {
+              hosts,
+              from,
+              to,
+              since: viewTime(Math.max(from, days[0]!)),
+              until: viewTime(Math.min(to, days.at(-1)! + dayMs) - 1),
+              days: days.map(viewDay),
+              keyHosts: keys.map(({ host }) => host),
+              keySessions: keys.map(({ sessionId }) => sessionId),
+              keyDays: keys.map(({ day }) => viewDay(day)),
+            },
+            decoder("tool hour", toolRow),
+            signal,
+            executionSeconds
+          )
+        ),
+    changes.length === 0
+      ? []
+      : collect(
+          store(
+            costHoursSql(true),
+            {
+              hosts,
+              from,
+              to,
+              observed,
+              keyHosts: changes.map(({ host }) => host),
+              keySessions: changes.map(({ sessionId }) => sessionId),
+            },
+            decoder("cost hour", costRow),
+            signal,
+            executionSeconds
+          )
+        ),
+  ]);
+  return { tools, costs };
+}
+
+function insertRows(db: Database, tools: readonly ToolRow[], costs: readonly CostRow[]) {
+  const tool = db.query(
+    "INSERT INTO experiment_tool_hours (host, session_id, hour, class, ms, calls) VALUES (?, ?, ?, ?, ?, ?)"
+  );
+  for (const row of tools) tool.run(row.host, row.sessionId, row.hour, row.class, row.ms, row.calls);
+  const cost = db.query(
+    "INSERT INTO experiment_cost_hours (host, session_id, hour, usd, unpriced) VALUES (?, ?, ?, ?, ?)"
+  );
+  for (const row of costs) cost.run(row.host, row.sessionId, row.hour, row.usd, row.unpriced);
 }
 
 /** Replaces the hours from the part's start to its end with the part's rows. */
 function writePart(db: Database, part: Part) {
   for (const table of ["experiment_tool_hours", "experiment_cost_hours"])
     db.run(`DELETE FROM ${table} WHERE hour >= ? AND hour < ?`, [part.from, part.to]);
-  const tool = db.query(
-    "INSERT INTO experiment_tool_hours (host, session_id, hour, class, ms, calls) VALUES (?, ?, ?, ?, ?, ?)"
-  );
-  for (const row of part.tools)
-    tool.run(row.host, row.sessionId, row.hour, row.class, row.ms, row.calls);
-  const cost = db.query(
-    "INSERT INTO experiment_cost_hours (host, session_id, hour, usd, unpriced) VALUES (?, ?, ?, ?, ?)"
-  );
-  for (const row of part.costs) cost.run(row.host, row.sessionId, row.hour, row.usd, row.unpriced);
+  insertRows(db, part.tools, part.costs);
 }
 
 function readHosts(db: Database, table: "experiment_memberships" | "experiment_read_hosts") {
@@ -183,17 +310,36 @@ function readHosts(db: Database, table: "experiment_memberships" | "experiment_r
 const floorHour = (ms: number) => Math.floor(ms / hourMs) * hourMs;
 const floorDay = (ms: number) => Math.floor(ms / dayMs) * dayMs;
 
-/** Where a refresh's read starts, and whether it replaces every kept hour. */
+/**
+ * Whether a refresh reads the newest days of every session again (`fresh`, from `from`), or only
+ * what the store loaded since the last kept read (`since`).
+ */
 export function planRead(
   cut: Pick<ReadCut, "from" | "to">,
   last: SurfaceStepContext["last"],
   sameHosts: boolean
-): { from: number; fresh: boolean } {
-  const windowStart = floorHour(cut.from);
+): { fresh: true; from: number } | { fresh: false; since: number } {
   const observed = last?.generation != null ? (last.observedAt ?? null) : null;
   if (observed !== null && sameHosts && cut.to - observed <= freshAfterMs)
-    return { from: Math.max(windowStart, floorDay(observed) - dayMs), fresh: false };
-  return { from: Math.max(windowStart, floorDay(cut.to) - dayMs), fresh: true };
+    return { fresh: false, since: observed };
+  return { fresh: true, from: Math.max(floorHour(cut.from), floorDay(cut.to) - dayMs) };
+}
+
+/**
+ * The days inside the window that each change reads again: the days its batches wrote tool time
+ * on, or every day of the window after a reset of one of the session's files.
+ */
+function changedDays(rows: readonly ChangeRow[], from: number, to: number): Change[] {
+  const windowDays: number[] = [];
+  for (let day = floorDay(from); day < to; day += dayMs) windowDays.push(day);
+  return rows.map(({ host, sessionId, days, whole }) => ({
+    host,
+    sessionId,
+    days:
+      whole > 0
+        ? windowDays
+        : [...new Set(days)].filter((day) => day + dayMs > from && day < to).sort((a, b) => a - b),
+  }));
 }
 
 export function refresh(store: StoreReader): readonly RefreshStep[] {
@@ -205,23 +351,58 @@ export function refresh(store: StoreReader): readonly RefreshStep[] {
         // host is read from the newest days again.
         const hosts = readHosts(db, "experiment_memberships");
         const kept = readHosts(db, "experiment_read_hosts");
+        const windowStart = floorHour(cut.from);
+        const observed = cut.observedAt ?? cut.to;
         const plan = planRead(cut, last, hosts.join("\n") === kept.join("\n"));
-        const part = await readPart(store, hosts, plan.from, cut.to, signal);
-        const write: WriteGeneration = (writer) => {
-          if (plan.fresh) {
+        const dropOld = (writer: Database) => {
+          writer.run("DELETE FROM experiment_tool_hours WHERE hour < ?", [windowStart]);
+          writer.run("DELETE FROM experiment_cost_hours WHERE hour < ?", [windowStart]);
+        };
+        if (plan.fresh) {
+          const part = await readPart(store, hosts, plan.from, cut.to, observed, signal);
+          const write: WriteGeneration = (writer) => {
             writer.run("DELETE FROM experiment_tool_hours");
             writer.run("DELETE FROM experiment_cost_hours");
             writer.run("DELETE FROM experiment_read_hosts");
             const host = writer.query("INSERT INTO experiment_read_hosts (host) VALUES (?)");
             for (const name of hosts) host.run(name);
+            writePart(writer, part);
+            return undefined;
+          };
+          return { write, completeFrom: plan.from, invalidates: true };
+        }
+        const changes =
+          hosts.length === 0
+            ? []
+            : changedDays(
+                await collect(
+                  store(
+                    changesSql,
+                    { hosts, since: plan.since, observed },
+                    decoder("change", changeRow),
+                    signal,
+                    executionSeconds
+                  )
+                ),
+                windowStart,
+                cut.to
+              );
+        const read = await readChanges(store, hosts, changes, windowStart, cut.to, observed, signal);
+        return (writer) => {
+          dropOld(writer);
+          const tools = writer.query(
+            "DELETE FROM experiment_tool_hours WHERE host = ? AND session_id = ? AND hour >= ? AND hour < ?"
+          );
+          const costs = writer.query(
+            "DELETE FROM experiment_cost_hours WHERE host = ? AND session_id = ?"
+          );
+          for (const { host, sessionId, days } of changes) {
+            costs.run(host, sessionId);
+            for (const day of days) tools.run(host, sessionId, day, day + dayMs);
           }
-          const windowStart = floorHour(cut.from);
-          writer.run("DELETE FROM experiment_tool_hours WHERE hour < ?", [windowStart]);
-          writer.run("DELETE FROM experiment_cost_hours WHERE hour < ?", [windowStart]);
-          writePart(writer, part);
+          insertRows(writer, read.tools, read.costs);
           return undefined;
         };
-        return plan.fresh ? { write, completeFrom: plan.from, invalidates: true } : write;
       },
       // One UTC day before the checkpoint, for the hosts the kept rows were read for.
       async prepareHistory(cut, signal, { db, last }) {
@@ -234,6 +415,7 @@ export function refresh(store: StoreReader): readonly RefreshStep[] {
           readHosts(db, "experiment_read_hosts"),
           from,
           to,
+          cut.observedAt ?? cut.to,
           signal
         );
         const write: WriteGeneration = (writer) => {

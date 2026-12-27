@@ -1,6 +1,9 @@
+import { Database } from "bun:sqlite";
 import { describe, expect, test } from "bun:test";
-import type { SurfacePreparation } from "../../model";
-import { planRead } from "./storage";
+import type { PartialWrite, SurfacePreparation, WriteGeneration } from "../../model";
+import { experimentMembershipMigrationSql } from "../../model/experiments";
+import type { Params, StoreReader } from "../../sources/store";
+import { migrations, planRead, refresh } from "./storage";
 
 const at = (iso: string) => Date.parse(iso);
 const to = at("2026-12-27T12:15:00Z");
@@ -18,13 +21,13 @@ describe("where an Experiment refresh starts reading", () => {
     expect(planRead(week, null, true)).toEqual({ from: at("2026-12-26T00:00:00Z"), fresh: true });
   });
 
-  test("after a kept read, it reads again from the start of the day before that read", () => {
+  test("after a kept read, it reads what the store loaded since that read", () => {
     expect(planRead(week, kept(at("2026-12-27T12:00:00Z")), true)).toEqual({
-      from: at("2026-12-26T00:00:00Z"),
+      since: at("2026-12-27T12:00:00Z"),
       fresh: false,
     });
     expect(planRead(week, kept(at("2026-12-26T23:50:00Z")), true)).toEqual({
-      from: at("2026-12-25T00:00:00Z"),
+      since: at("2026-12-26T23:50:00Z"),
       fresh: false,
     });
   });
@@ -51,9 +54,251 @@ describe("where an Experiment refresh starts reading", () => {
   test("a window shorter than a day starts at its first hour", () => {
     const short = { from: at("2026-12-27T06:40:00Z"), to };
     expect(planRead(short, null, true)).toEqual({ from: at("2026-12-27T06:00:00Z"), fresh: true });
-    expect(planRead(short, kept(at("2026-12-27T12:00:00Z")), true)).toEqual({
-      from: at("2026-12-27T06:00:00Z"),
-      fresh: false,
+  });
+});
+
+const hour = (iso: string) => at(iso);
+const day26 = at("2026-12-26T00:00:00Z");
+const day27 = at("2026-12-27T00:00:00Z");
+const cut = { from: at("2026-12-25T12:15:00Z"), to, observedAt: to, previous: null };
+const windowStart = at("2026-12-25T12:00:00Z");
+
+type Read = { label: string; params: Params };
+type Answers = Partial<Record<string, (params: Params) => unknown[]>>;
+
+function fakeStore(answers: Answers, reads: Read[]): StoreReader {
+  return async function* <T>(sql: string, params: Params, decode: (raw: unknown) => T) {
+    const label = sql.match(/^\s*\/\* (experiment:\w+) \*\//)?.[1] ?? sql;
+    reads.push({ label, params });
+    for (const row of answers[label]?.(params) ?? []) yield decode(row);
+  } as StoreReader;
+}
+
+/** A read model with the Experiment tables, one member host, and hours read before. */
+function model() {
+  const db = new Database(":memory:");
+  for (const { sql } of migrations) db.exec(sql);
+  db.exec(experimentMembershipMigrationSql);
+  db.run(
+    "INSERT INTO experiment_memberships (experiment_id, host, session_id, started_at, evidence) VALUES ('x', 'h1', 'A', 0, 'path')"
+  );
+  db.run("INSERT INTO experiment_read_hosts (host) VALUES ('h1')");
+  const tool = db.query(
+    "INSERT INTO experiment_tool_hours (host, session_id, hour, class, ms, calls) VALUES ('h1', ?, ?, 'git', ?, 1)"
+  );
+  const cost = db.query(
+    "INSERT INTO experiment_cost_hours (host, session_id, hour, usd, unpriced) VALUES ('h1', ?, ?, ?, 0)"
+  );
+  // An hour before the window, which every refresh drops.
+  tool.run("A", hour("2026-12-25T11:00:00Z"), 5);
+  cost.run("A", hour("2026-12-25T11:00:00Z"), 0.5);
+  for (const [session, iso, ms, usd] of [
+    ["A", "2026-12-26T10:00:00Z", 100, 1],
+    ["A", "2026-12-27T10:00:00Z", 200, 2],
+    ["B", "2026-12-27T11:00:00Z", 300, 3],
+  ] as const) {
+    tool.run(session, hour(iso), ms);
+    cost.run(session, hour(iso), usd);
+  }
+  return db;
+}
+
+function rows(db: Database) {
+  return {
+    tools: db
+      .query(
+        "SELECT session_id AS session, hour, class, ms, calls FROM experiment_tool_hours ORDER BY session_id, hour, class"
+      )
+      .all(),
+    costs: db
+      .query(
+        "SELECT session_id AS session, hour, usd, unpriced FROM experiment_cost_hours ORDER BY session_id, hour"
+      )
+      .all(),
+  };
+}
+
+async function prepare(db: Database, store: StoreReader, last: SurfacePreparation | null) {
+  const [step] = refresh(store);
+  const result = await step!.prepare(cut, AbortSignal.timeout(5_000), {
+    db,
+    last,
+    budgetEndsAt: Date.now() + 60_000,
+  });
+  const write: WriteGeneration = typeof result === "function" ? result : result.write;
+  db.transaction(() => write(db, "g2"))();
+  return result;
+}
+
+describe("an Experiment refresh after a kept read", () => {
+  const last = kept(at("2026-12-27T12:00:00Z"));
+
+  test("reads again only the days and sessions that the batches loaded since that read wrote", async () => {
+    const db = model();
+    const reads: Read[] = [];
+    const store = fakeStore(
+      {
+        "experiment:changes": () => [{ host: "h1", sessionId: "A", days: [String(day27)], whole: 0 }],
+        "experiment:tools": () => [
+          { host: "h1", sessionId: "A", class: "git", hour: hour("2026-12-27T10:00:00Z"), ms: 250, calls: 2 },
+          { host: "h1", sessionId: "A", class: "tool:read", hour: hour("2026-12-27T12:00:00Z"), ms: 60, calls: 1 },
+        ],
+        "experiment:cost": () => [
+          { host: "h1", sessionId: "A", hour: hour("2026-12-26T10:00:00Z"), usd: 1, unpriced: 0 },
+          { host: "h1", sessionId: "A", hour: hour("2026-12-27T10:00:00Z"), usd: 2.5, unpriced: 0 },
+          { host: "h1", sessionId: "A", hour: hour("2026-12-27T12:00:00Z"), usd: 0.5, unpriced: 1 },
+        ],
+      },
+      reads
+    );
+
+    expect(typeof (await prepare(db, store, last))).toBe("function");
+
+    expect(reads.map(({ label }) => label).sort()).toEqual([
+      "experiment:changes",
+      "experiment:cost",
+      "experiment:tools",
+    ]);
+    const read = (label: string) => reads.find((r) => r.label === label)?.params;
+    expect(read("experiment:changes")).toEqual({
+      hosts: ["h1"],
+      since: last.observedAt!,
+      observed: cut.observedAt,
+    });
+    // Tool time: the one changed day of the one changed session.
+    expect(read("experiment:tools")).toMatchObject({
+      hosts: ["h1"],
+      from: windowStart,
+      to,
+      since: "2026-12-27 00:00:00",
+      until: "2026-12-27 12:14:59",
+      days: ["2026-12-27"],
+      keyHosts: ["h1"],
+      keySessions: ["A"],
+      keyDays: ["2026-12-27"],
+    });
+    // Cost: the changed session's whole window, as loaded by the cut.
+    expect(read("experiment:cost")).toMatchObject({
+      hosts: ["h1"],
+      from: windowStart,
+      to,
+      observed: cut.observedAt,
+      keyHosts: ["h1"],
+      keySessions: ["A"],
+    });
+
+    expect(rows(db)).toEqual({
+      tools: [
+        { session: "A", hour: hour("2026-12-26T10:00:00Z"), class: "git", ms: 100, calls: 1 },
+        { session: "A", hour: hour("2026-12-27T10:00:00Z"), class: "git", ms: 250, calls: 2 },
+        { session: "A", hour: hour("2026-12-27T12:00:00Z"), class: "tool:read", ms: 60, calls: 1 },
+        { session: "B", hour: hour("2026-12-27T11:00:00Z"), class: "git", ms: 300, calls: 1 },
+      ],
+      costs: [
+        { session: "A", hour: hour("2026-12-26T10:00:00Z"), usd: 1, unpriced: 0 },
+        { session: "A", hour: hour("2026-12-27T10:00:00Z"), usd: 2.5, unpriced: 0 },
+        { session: "A", hour: hour("2026-12-27T12:00:00Z"), usd: 0.5, unpriced: 1 },
+        { session: "B", hour: hour("2026-12-27T11:00:00Z"), usd: 3, unpriced: 0 },
+      ],
     });
   });
+
+  test("with nothing loaded since that read, it reads no tool time or cost and keeps every hour of the window", async () => {
+    const db = model();
+    const reads: Read[] = [];
+    const before = rows(db);
+    await prepare(db, fakeStore({ "experiment:changes": () => [] }, reads), last);
+
+    expect(reads.map(({ label }) => label)).toEqual(["experiment:changes"]);
+    expect(rows(db)).toEqual({
+      tools: before.tools.filter(({ hour }) => (hour as number) >= windowStart),
+      costs: before.costs.filter(({ hour }) => (hour as number) >= windowStart),
+    });
+  });
+
+  test("a session written without tool calls reads only its cost, and keeps its tool hours", async () => {
+    const db = model();
+    const reads: Read[] = [];
+    const store = fakeStore(
+      {
+        "experiment:changes": () => [{ host: "h1", sessionId: "B", days: [], whole: 0 }],
+        "experiment:cost": () => [
+          { host: "h1", sessionId: "B", hour: hour("2026-12-27T11:00:00Z"), usd: 4, unpriced: 0 },
+        ],
+      },
+      reads
+    );
+    await prepare(db, store, last);
+
+    expect(reads.map(({ label }) => label).sort()).toEqual(["experiment:changes", "experiment:cost"]);
+    const { tools, costs } = rows(db);
+    expect(tools).toContainEqual({ session: "B", hour: hour("2026-12-27T11:00:00Z"), class: "git", ms: 300, calls: 1 });
+    expect(costs).toContainEqual({ session: "B", hour: hour("2026-12-27T11:00:00Z"), usd: 4, unpriced: 0 });
+  });
+
+  test("a reset of a session's file reads every day of that session in the window", async () => {
+    const db = model();
+    const reads: Read[] = [];
+    const store = fakeStore(
+      {
+        "experiment:changes": () => [{ host: "h1", sessionId: "A", days: [], whole: 1 }],
+        "experiment:tools": () => [],
+        "experiment:cost": () => [],
+      },
+      reads
+    );
+    await prepare(db, store, last);
+
+    expect(reads.find((r) => r.label === "experiment:tools")?.params).toMatchObject({
+      since: "2026-12-25 12:00:00",
+      until: "2026-12-27 12:14:59",
+      days: ["2026-12-25", "2026-12-26", "2026-12-27"],
+      keySessions: ["A", "A", "A"],
+      keyDays: ["2026-12-25", "2026-12-26", "2026-12-27"],
+    });
+    // The store holds no row of A any more, so none of A's hours is kept; B's are.
+    expect(rows(db).tools.map(({ session }) => session)).toEqual(["B"]);
+    expect(rows(db).costs.map(({ session }) => session)).toEqual(["B"]);
+  });
+
+  test("a day the batches wrote outside the window is not read", async () => {
+    const db = model();
+    const reads: Read[] = [];
+    const store = fakeStore(
+      {
+        "experiment:changes": () => [
+          { host: "h1", sessionId: "A", days: [String(at("2026-12-20T00:00:00Z"))], whole: 0 },
+        ],
+        "experiment:cost": () => [],
+      },
+      reads
+    );
+    await prepare(db, store, last);
+
+    expect(reads.map(({ label }) => label).sort()).toEqual(["experiment:changes", "experiment:cost"]);
+  });
+});
+
+test("a first Experiment read takes the newest two days of every session and replaces every kept hour", async () => {
+  const db = model();
+  const reads: Read[] = [];
+  const store = fakeStore(
+    {
+      "experiment:tools": () => [
+        { host: "h1", sessionId: "C", class: "git", hour: hour("2026-12-26T09:00:00Z"), ms: 7, calls: 1 },
+      ],
+      "experiment:cost": () => [],
+    },
+    reads
+  );
+  const result = (await prepare(db, store, null)) as PartialWrite;
+
+  expect(result).toMatchObject({ completeFrom: day26, invalidates: true });
+  expect(reads.map(({ label }) => label).sort()).toEqual(["experiment:cost", "experiment:tools"]);
+  for (const { params } of reads) {
+    expect(params).toMatchObject({ hosts: ["h1"], from: day26, to, observed: cut.observedAt });
+    expect(params).not.toHaveProperty("keySessions");
+  }
+  expect(rows(db).tools.map(({ session }) => session)).toEqual(["C"]);
+  expect(rows(db).costs).toEqual([]);
 });
