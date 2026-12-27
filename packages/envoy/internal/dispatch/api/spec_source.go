@@ -66,9 +66,6 @@ func (s *server) putSpecSource(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) listProjectSpecSources(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	sources, err := s.specSources().List(r.Context(), r.PathValue("key"))
 	if err != nil {
 		s.writeHandlerError(w, r, err)

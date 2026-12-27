@@ -415,6 +415,7 @@ type moveRelease struct {
 	entryTask   string
 	heldThrough int64
 	retried     map[claim.Token]idleRigStart
+	waited      map[claim.Token]idleRigStart
 }
 
 func (m *projectMove) beginRelease(t *testing.T, name string) *moveRelease {
@@ -422,7 +423,7 @@ func (m *projectMove) beginRelease(t *testing.T, name string) *moveRelease {
 	r := m.rig
 	r.awaitReportsSinceLastTurn()
 	rd := &moveRelease{name: name, before: m.claimsNow(), running: map[string][]claim.Role{}, asksBefore: m.askCounts(),
-		created: len(r.aimed().createdNames()), starts: r.watchStarts(), retried: m.retryStarts}
+		created: len(r.aimed().createdNames()), starts: r.watchStarts(), retried: m.retryStarts, waited: map[claim.Token]idleRigStart{}}
 	m.retryStarts = map[claim.Token]idleRigStart{}
 	for _, issue := range m.issues() {
 		rd.running[issue.key] = m.runningRoles(issue, rd.before)
