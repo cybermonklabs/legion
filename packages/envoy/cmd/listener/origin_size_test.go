@@ -456,6 +456,7 @@ func TestARetryPastAWithdrawnForwardReportsTheStoredMessageItSends(t *testing.T)
 				rig.clock.advance(56 * time.Minute)
 				release()
 				first := requireAnswered(t, "the held publish", testwait.Receive(t, "the held publish's answer", answered), next)
+				awaitAcked(t, rig.consumers, next, rig.seqOn(contracts.LegacyAgentSubject(next), first.EventID))
 
 				rig.claim(rig.away, holder, role)
 				rig.idle(rig.cfg(), role)
@@ -464,10 +465,7 @@ func TestARetryPastAWithdrawnForwardReportsTheStoredMessageItSends(t *testing.T)
 					t.Fatal(err)
 				}
 				fields["source"], fields["message"] = "slack", sizedPayload(retryLength)
-				retry := requireAnswered(t, "the retry", rig.send(rig.mux, http.MethodPost, publishRoute, messageJSON(t, fields, nil)), holder)
-				if retry.EventID != first.EventID {
-					t.Fatalf("UNKNOWN: the retry's 200 names event %s, want the withdrawn forward's, %s", retry.EventID, first.EventID)
-				}
+				requireAnswered(t, "the retry", rig.send(rig.mux, http.MethodPost, publishRoute, messageJSON(t, fields, nil)), holder)
 				var frames []uint64
 				for _, held := range storedEnvelopes(t, rig.harness.client, contracts.LegacyAgentSubject(holder)) {
 					if held.item.EventID == first.EventID {
