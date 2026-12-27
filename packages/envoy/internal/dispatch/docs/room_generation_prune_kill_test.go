@@ -130,6 +130,7 @@ func TestAPruneKilledInItsSecondTransactionLeavesTheNewGeneration(t *testing.T) 
 		"-test.run=^TestPruneInACopyOfThisProcess$",
 		"-test.timeout="+copyDeadline.String())
 	copied.Env = append(os.Environ(),
+		"TEST_TOTAL_SHARDS=",
 		pruneCopyDatabaseEnv+"="+database.Pool.Config().ConnString(),
 		pruneCopyRoomEnv+"="+artifactID,
 		pruneCopyTargetEnv+"="+strconv.FormatInt(target, 10))
