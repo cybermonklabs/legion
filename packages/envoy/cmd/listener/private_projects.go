@@ -15,7 +15,6 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/frameprojects"
 	"github.com/sjawhar/envoy/internal/legionagents"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/session"
@@ -533,7 +532,7 @@ func (h *privateHold) topicRefused(sessionID, topic string) (bool, error) {
 	if strings.HasPrefix(topic, contracts.AgentTopicPrefix) {
 		return false, nil
 	}
-	if named := frameprojects.OfTopic(topic); len(named) > 0 {
+	if named := contracts.SubjectProjects(topic); len(named) > 0 {
 		for _, project := range named {
 			if refused, err := h.refuses(project); err != nil || refused {
 				return refused, err

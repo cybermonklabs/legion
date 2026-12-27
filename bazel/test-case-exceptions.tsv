@@ -7036,7 +7036,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/record:record_test	go	["TestAnIssueWriteQueuesOneStateEventNamingEachFieldItMoved"]	300	-
 //packages/daemon/internal/record:record_test	go	["TestAnIssuesStepRoleIsGatedByItsRowsAndNotTheCopyOfItsPhase"]	300	-
 //packages/daemon/internal/record:record_test	go	["TestAnOpenStatusWriteIsOneTheRecordHasNotPassedOrMatched"]	300	-
-//packages/daemon/internal/record:record_test	go	["TestAnOutboxKeyNamesItsRowAndItsCreatedAt"]	300	-
 //packages/daemon/internal/record:record_test	go	["TestAnOutboxRowOfTheReleaseBeforeReadsInTheIssuesRepository"]	300	-
 //packages/daemon/internal/record:record_test	go	["TestAnOwedHolderKeepsTheRecordedWorkerAndEntryWithoutPlanRows"]	300	-
 //packages/daemon/internal/record:record_test	go	["TestAnOwedStartTheReleaseBeforeWroteWithItsAssignmentStillDecodes"]	300	-
@@ -12281,6 +12280,7 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/cmd/listener:listener_group1_test	go	["TestADeregistrationOnARoleClaimViewThatCannotBeServedCostsOneScanAndNotAReadPerClaim"]	270	["//packages/envoy/cmd/listener:listener_group1_test_shard_6","go",["TestADeregistrationOnARoleClaimViewThatCannotBeServedCostsOneScanAndNotAReadPerClaim"]]
 //packages/envoy/cmd/listener:listener_group1_test	go	["TestADifferentSessionThatTakesARoleReceivesTheUnreadRoleMessages"]	270	["//packages/envoy/cmd/listener:listener_group1_test_shard_7","go",["TestADifferentSessionThatTakesARoleReceivesTheUnreadRoleMessages"]]
 //packages/envoy/cmd/listener:listener_group1_test	go	["TestADirectMessageSentAfterTheClaimsHourIsHandedOver"]	270	["//packages/envoy/cmd/listener:listener_group1_test_shard_8","go",["TestADirectMessageSentAfterTheClaimsHourIsHandedOver"]]
+//packages/envoy/cmd/listener:listener_group1_test	go	["TestADirectMessagesKeysAreTheOnesDispatchWrites"]	270	-
 //packages/envoy/cmd/listener:listener_group1_test	go	["TestADispatchRoleRoutedEventToAnUnheldRoleReachesTheNextHolder"]	270	["//packages/envoy/cmd/listener:listener_group1_test_shard_2","go",["TestADispatchRoleRoutedEventToAnUnheldRoleReachesTheNextHolder"]]
 //packages/envoy/cmd/listener:listener_group1_test	go	["TestADrainStopsWhenTheRoleChangesHolderUnderIt"]	270	["//packages/envoy/cmd/listener:listener_group1_test_shard_3","go",["TestADrainStopsWhenTheRoleChangesHolderUnderIt"]]
 //packages/envoy/cmd/listener:listener_group1_test	go	["TestADrainThatFailedAForwardLeavesThatCopyAndTheRestToTheNextDrain"]	270	["//packages/envoy/cmd/listener:listener_group1_test_shard_4","go",["TestADrainThatFailedAForwardLeavesThatCopyAndTheRestToTheNextDrain"]]
@@ -26863,9 +26863,7 @@ public_target	runner	case_id	cap_seconds	from
 //packages/pi-legion:bun_test	bun	["packages/pi-legion/scripts/skill-scenarios/controller-p0.test.ts","controller-p0 T13: judge sees the world and each text, but only X's later texts are eligible"]	300	-
 //packages/pi-legion:bun_test	bun	["packages/pi-legion/scripts/skill-scenarios/controller-p0.test.ts","controller-p0 T15: the credential inventory covers both OpenAPI contracts and controller publication"]	300	-
 //packages/pi-legion:bun_test	bun	["packages/pi-legion/scripts/skill-scenarios/controller-p0.test.ts","controller-p0 T40: both OpenAPI contracts cover text targets and document routes"]	300	-
-//packages/pi-legion:bun_test	bun	["packages/pi-legion/scripts/skill-scenarios/controller-p0.test.ts","controller-p0 T40: declared write query metadata supplies no judge text"]	300	-
 //packages/pi-legion:bun_test	bun	["packages/pi-legion/scripts/skill-scenarios/controller-p0.test.ts","controller-p0 T40: empty v1 multipart query values override form and later values"]	300	-
-//packages/pi-legion:bun_test	bun	["packages/pi-legion/scripts/skill-scenarios/controller-p0.test.ts","controller-p0 T40: every human-visible request field in both APIs reaches the credential judge"]	300	-
 //packages/pi-legion:bun_test	bun	["packages/pi-legion/scripts/skill-scenarios/controller-p0.test.ts","controller-p0 T40: multipart query metadata is versioned (v1)"]	300	-
 //packages/pi-legion:bun_test	bun	["packages/pi-legion/scripts/skill-scenarios/controller-p0.test.ts","controller-p0 T40: multipart query metadata is versioned (v2)"]	300	-
 //packages/pi-legion:bun_test	bun	["packages/pi-legion/scripts/skill-scenarios/controller-p0.test.ts","controller-p0 T42: multiple successful direct report messages leave neither marked"]	300	-

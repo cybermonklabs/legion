@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import resource
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -107,9 +108,36 @@ class TestTargetFixture(unittest.TestCase):
                 returncode = 1
         return self.exited(subprocess.CompletedProcess(argv, returncode, stdout.getvalue(), stderr.getvalue()), succeeds)
 
-    def command_line(self, *args, succeeds=True, memory_limit=None, timeout=None):
+    def command_line(self, *args, succeeds=True, memory_limit=None, timeout=None, forbidden_reads=()):
+        command = [sys.executable, "-S", "-B", str(HELPER), *map(str, args)]
+        if forbidden_reads:
+            guard = (
+                "import json, os, runpy, sys\n"
+                "forbidden = json.loads(sys.argv.pop(1))\n"
+                "def audit(event, args):\n"
+                "    if event == 'open' and isinstance(args[0], (str, bytes, os.PathLike)):\n"
+                "        path = os.path.realpath(os.fsdecode(args[0]))\n"
+                "        if any(os.path.commonpath((path, root)) == root for root in forbidden):\n"
+                "            os.write(2, b'forbidden diagnostic source opened\\n')\n"
+                "            os._exit(97)\n"
+                "sys.addaudithook(audit)\n"
+                "original_open = os.open\n"
+                "def guarded_open(path, flags, mode=0o777, *, dir_fd=None):\n"
+                "    checked = os.fsdecode(path)\n"
+                "    if dir_fd is not None and not os.path.isabs(checked):\n"
+                "        checked = os.path.join(os.readlink('/proc/self/fd/' + str(dir_fd)), checked)\n"
+                "    audit('open', (checked,))\n"
+                "    return original_open(path, flags, mode, dir_fd=dir_fd)\n"
+                "os.open = guarded_open\n"
+                "sys.argv.pop(0)\n"
+                "runpy.run_path(sys.argv[0], run_name='__main__')\n"
+            )
+            command = [
+                sys.executable, "-S", "-B", "-c", guard,
+                json.dumps([str(path.resolve()) for path in forbidden_reads]), str(HELPER), *map(str, args),
+            ]
         result = subprocess.run(
-            [sys.executable, "-S", "-B", str(HELPER), *map(str, args)], text=True, capture_output=True,
+            command, text=True, capture_output=True,
             preexec_fn=(lambda: resource.setrlimit(resource.RLIMIT_AS, (memory_limit, memory_limit)))
             if memory_limit is not None else None,
             timeout=timeout,
@@ -121,6 +149,7 @@ class TestTargetFixture(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         else:
             self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertNotIn("forbidden diagnostic source opened", result.stderr)
         return result
 
     def fake_tool(self, name, script):
@@ -166,11 +195,15 @@ class TestTargetFixture(unittest.TestCase):
     def save_events(self, events):
         (self.output / "bep.json").write_text("".join(json.dumps(event) + "\n" for event in events))
 
-    def collect(self, succeeds=True, command=None):
+    def collect(self, succeeds=True, command=None, preserve_retained=False, **limits):
         (self.output / "proof.json").unlink(missing_ok=True)
-        return (command or self.command)(
+        if not preserve_retained:
+            for name in ("diagnostics", "unverified-reports"):
+                shutil.rmtree(self.output / name, ignore_errors=True)
+        runner = command or (self.command_line if limits else self.command)
+        return runner(
             "collect", "--tested-checkout", self.tested, "--output", self.output,
-            succeeds=succeeds,
+            succeeds=succeeds, **limits,
         )
 
     def go_fixture(self):
