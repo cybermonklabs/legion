@@ -251,6 +251,14 @@ interface ClaimVector {
   readonly name: string;
   readonly json: string;
   readonly decoded?: RoleClaimAnswer;
+  readonly splice?: { readonly at: string; readonly bytes: readonly number[] };
+}
+/** The body of `vector`, its spliced bytes written over the text they stand for. */
+function claimBody({ json, splice }: ClaimVector): string | Uint8Array {
+  if (splice === undefined) return json;
+  const encoder = new TextEncoder();
+  const [before = "", after = ""] = json.split(splice.at);
+  return Uint8Array.from([...encoder.encode(before), ...splice.bytes, ...encoder.encode(after)]);
 }
 const CLAIM_ANSWERS = roleClaimVectors.answers as readonly ClaimVector[];
 /** The shared vectors' grants, each with what it grants. */
@@ -2552,7 +2560,9 @@ function receiptLog(standIn: RoleStandIn) {
       const queue = session.roleReceiptQueue(PROJECT, standIn.role);
       expect(queue).toMatchObject({ pair: PAIR, pending: owed.sequence, ended: false });
       const asked = run.reads.requests.length;
-      for (const { name, json: body, decoded } of CLAIM_ANSWERS) {
+      for (const vector of CLAIM_ANSWERS) {
+        const { name, decoded } = vector;
+        const body = claimBody(vector);
         if (decoded?.outcome === "granted") continue;
         if (decoded === undefined) {
           expect(() => session.holdRole(standIn.role, body), name).toThrow();

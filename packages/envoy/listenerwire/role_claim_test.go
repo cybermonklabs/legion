@@ -18,6 +18,10 @@ type roleClaimVector struct {
 	Decoded json.RawMessage `json:"decoded"`
 	Refused bool            `json:"refused"`
 	Written bool            `json:"written"`
+	Splice  *struct {
+		At    string `json:"at"`
+		Bytes []byte `json:"bytes"`
+	} `json:"splice"`
 }
 
 // Every request and answer of role-claim.json, which src/role-claim.test.ts decodes with the zod
@@ -48,7 +52,11 @@ func requireRoleClaimVerdicts[T any](t *testing.T, kind string, vectors []roleCl
 	refused, decoded := 0, 0
 	unwritten := map[string]bool{}
 	for _, vector := range vectors {
-		got, err := decode([]byte(vector.JSON))
+		body := []byte(vector.JSON)
+		if vector.Splice != nil {
+			body = bytes.Replace(body, []byte(vector.Splice.At), vector.Splice.Bytes, 1)
+		}
+		got, err := decode(body)
 		if vector.Refused {
 			refused++
 			if err == nil {
@@ -106,8 +114,10 @@ func TestARoleClaimNoReaderTakesIsNotEncoded(t *testing.T) {
 			t.Errorf("%s is encoded as %s, want an error", name, raw)
 		}
 	}
-	if raw, err := listenerwire.EncodeRoleClaimRequest(listenerwire.RoleClaimRequest{Protocol: listenerwire.RoleClaimProtocol, Role: "controller"}); err == nil {
-		t.Errorf("a claim with no control id is encoded as %s, want an error", raw)
+	for _, id := range []string{"", "x\xff"} {
+		if raw, err := listenerwire.EncodeRoleClaimRequest(listenerwire.RoleClaimRequest{Protocol: listenerwire.RoleClaimProtocol, ControlID: id, Role: "controller"}); err == nil {
+			t.Errorf("a claim of the control id %q is encoded as %s, want an error", id, raw)
+		}
 	}
 }
 

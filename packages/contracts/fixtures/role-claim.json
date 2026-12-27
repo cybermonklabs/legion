@@ -141,6 +141,58 @@
       "name": "a claim whose control_id is null",
       "json": "{\"protocol\":1,\"control_id\":null,\"role\":\"controller\",\"client_instance_id\":\"\",\"soft\":false}",
       "refused": true
+    },
+    {
+      "name": "a claim whose control_id holds U+FFFD, which is text",
+      "json": "{\"protocol\":1,\"control_id\":\"x\\ufffd\",\"role\":\"controller\",\"client_instance_id\":\"\",\"soft\":false}",
+      "decoded": {
+        "protocol": 1,
+        "control_id": "x�",
+        "role": "controller",
+        "client_instance_id": "",
+        "soft": false
+      }
+    },
+    {
+      "name": "a claim whose control_id holds an escaped surrogate pair",
+      "json": "{\"protocol\":1,\"control_id\":\"x\\ud83d\\ude00\",\"role\":\"controller\",\"client_instance_id\":\"\",\"soft\":false}",
+      "decoded": {
+        "protocol": 1,
+        "control_id": "x😀",
+        "role": "controller",
+        "client_instance_id": "",
+        "soft": false
+      }
+    },
+    {
+      "name": "a claim whose control_id holds an escaped backslash before the letters ud800",
+      "json": "{\"protocol\":1,\"control_id\":\"x\\\\ud800\",\"role\":\"controller\",\"client_instance_id\":\"\",\"soft\":false}",
+      "decoded": {
+        "protocol": 1,
+        "control_id": "x\\ud800",
+        "role": "controller",
+        "client_instance_id": "",
+        "soft": false
+      }
+    },
+    {
+      "name": "a claim whose control_id holds an escaped high surrogate alone",
+      "json": "{\"protocol\":1,\"control_id\":\"x\\ud800\",\"role\":\"controller\",\"client_instance_id\":\"\",\"soft\":false}",
+      "refused": true
+    },
+    {
+      "name": "a claim whose control_id holds an escaped low surrogate alone",
+      "json": "{\"protocol\":1,\"control_id\":\"x\\udfff\",\"role\":\"controller\",\"client_instance_id\":\"\",\"soft\":false}",
+      "refused": true
+    },
+    {
+      "name": "a claim whose control_id holds a byte that is no UTF-8",
+      "json": "{\"protocol\":1,\"control_id\":\"xSPLICE\",\"role\":\"controller\",\"client_instance_id\":\"\",\"soft\":false}",
+      "splice": {
+        "at": "SPLICE",
+        "bytes": [255]
+      },
+      "refused": true
     }
   ],
   "answers": [
@@ -718,6 +770,39 @@
     {
       "name": "an unavailable answer of another protocol",
       "json": "{\"protocol\":2,\"outcome\":\"unavailable\",\"retry_after_ms\":60000,\"effect_unknown\":false}",
+      "refused": true
+    },
+    {
+      "name": "a refusal whose reason holds an escaped high surrogate alone",
+      "json": "{\"protocol\":1,\"outcome\":\"refused\",\"reason\":\"x\\ud800\"}",
+      "refused": true
+    },
+    {
+      "name": "a refusal whose reason holds a byte that is no UTF-8",
+      "json": "{\"protocol\":1,\"outcome\":\"refused\",\"reason\":\"xSPLICE\"}",
+      "splice": {
+        "at": "SPLICE",
+        "bytes": [255]
+      },
+      "refused": true
+    },
+    {
+      "name": "an outcome the reader does not know that holds an escaped low surrogate alone",
+      "json": "{\"protocol\":1,\"outcome\":\"x\\udfff\"}",
+      "refused": true
+    },
+    {
+      "name": "an outcome the reader does not know that holds a byte that is no UTF-8",
+      "json": "{\"protocol\":1,\"outcome\":\"xSPLICE\"}",
+      "splice": {
+        "at": "SPLICE",
+        "bytes": [255]
+      },
+      "refused": true
+    },
+    {
+      "name": "an outcome the reader does not know beside a member whose first value holds an escaped high surrogate alone",
+      "json": "{\"protocol\":1,\"outcome\":\"queued\",\"place\":\"\\ud800\",\"place\":3}",
       "refused": true
     }
   ]

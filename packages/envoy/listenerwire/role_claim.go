@@ -7,14 +7,20 @@ import (
 	"math"
 	"reflect"
 	"strings"
+
+	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 // DecodeRoleClaimRequest reads raw as a role claim's request (RoleClaimRequest) with every
 // refusal of RoleClaimRequestSchema in packages/contracts: a required key that is absent, a key
 // the request does not name, a null, a value of another type, and a value the schema bounds out.
 // A request without client_instance_id is refused, never read as the session's connections that
-// name no process, which the empty string is.
+// name no process, which the empty string is. A byte that is no UTF-8 and an escaped lone surrogate
+// are refused, never read as U+FFFD, which would take two control ids for one.
 func DecodeRoleClaimRequest(raw []byte) (RoleClaimRequest, error) {
+	if err := native.CheckJSONText(raw); err != nil {
+		return RoleClaimRequest{}, fmt.Errorf("role claim request: %w", err)
+	}
 	request, err := readRoleClaim[RoleClaimRequest](raw)
 	if err != nil {
 		return RoleClaimRequest{}, fmt.Errorf("role claim request: %w", err)
@@ -22,7 +28,8 @@ func DecodeRoleClaimRequest(raw []byte) (RoleClaimRequest, error) {
 	return request, nil
 }
 
-// EncodeRoleClaimRequest writes request as JSON, and refuses one that DecodeRoleClaimRequest would.
+// EncodeRoleClaimRequest writes request as JSON, and refuses one that DecodeRoleClaimRequest does
+// not read back as it is, such as a control id that is no UTF-8.
 func EncodeRoleClaimRequest(request RoleClaimRequest) ([]byte, error) {
 	return writeRoleClaim(request, DecodeRoleClaimRequest)
 }
@@ -32,8 +39,9 @@ func EncodeRoleClaimRequest(request RoleClaimRequest) ([]byte, error) {
 // handled_position or expiry_floor is refused, never read as position 0, a holder without
 // client_instance_id is refused, never read as the session's connections that name no process, and
 // an unavailable answer without retry_after_ms or effect_unknown is refused, never read as 0 or
-// false. An answer whose outcome is a word of no form reads as a RoleClaimRefusal whose Reason is
-// RoleClaimUnknownOutcome and that word, whatever else the body holds.
+// false. It refuses the text that DecodeRoleClaimRequest refuses. An answer whose outcome is a word
+// of no form reads as a RoleClaimRefusal whose Reason is RoleClaimUnknownOutcome and that word,
+// whatever else the body holds.
 func DecodeRoleClaimAnswer(raw []byte) (RoleClaimAnswer, error) {
 	answer, err := decodeRoleClaimAnswer(raw)
 	if err != nil {
@@ -42,13 +50,17 @@ func DecodeRoleClaimAnswer(raw []byte) (RoleClaimAnswer, error) {
 	return answer, nil
 }
 
-// EncodeRoleClaimAnswer writes answer as JSON, and refuses one that DecodeRoleClaimAnswer would,
-// such as a grant whose Projects is nil, and one whose Outcome is not its form's.
+// EncodeRoleClaimAnswer writes answer as JSON, and refuses one that DecodeRoleClaimAnswer does not
+// read back as it is, such as a grant whose Projects is nil or an answer whose Outcome is not its
+// form's.
 func EncodeRoleClaimAnswer(answer RoleClaimAnswer) ([]byte, error) {
 	return writeRoleClaim(answer, DecodeRoleClaimAnswer)
 }
 
 func decodeRoleClaimAnswer(raw []byte) (RoleClaimAnswer, error) {
+	if err := native.CheckJSONText(raw); err != nil {
+		return nil, err
+	}
 	var members map[string]json.RawMessage
 	if err := json.Unmarshal(raw, &members); err != nil || members == nil {
 		return nil, fmt.Errorf("%s is not a JSON object", roleClaimPath("", ""))
@@ -90,11 +102,12 @@ func writeRoleClaim[T roleClaimBody](body T, decode func([]byte) (T, error)) ([]
 	if err != nil {
 		return nil, fmt.Errorf("encode a role claim: %w", err)
 	}
-	if _, err := decode(raw); err != nil {
+	read, err := decode(raw)
+	if err != nil {
 		return nil, fmt.Errorf("encode a role claim: %w", err)
 	}
-	if err := body.validate(); err != nil {
-		return nil, fmt.Errorf("encode a role claim: %w", err)
+	if !reflect.DeepEqual(read, body) {
+		return nil, fmt.Errorf("encode a role claim: %+v reads back as %+v", body, read)
 	}
 	return raw, nil
 }

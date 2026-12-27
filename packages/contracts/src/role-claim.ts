@@ -9,8 +9,24 @@ export const ROLE_CLAIM_PROTOCOL = 1;
 
 const STRICT_UTF8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 
+const JSON_ESCAPE = /\\(?:u([0-9a-f]{4})|.)/gis;
+
+const LONE_SURROGATE = /\p{Cs}/u;
+
+/**
+ * The JSON value of `body`. It throws for bytes that are no UTF-8 and for a lone surrogate, escaped
+ * or not: no UTF-8 text holds one, so a reader in another language would keep U+FFFD in its place
+ * and take two claims' ids for one.
+ */
 function readJson(body: string | Uint8Array): unknown {
-  return JSON.parse(typeof body === "string" ? body : STRICT_UTF8.decode(body));
+  const text = typeof body === "string" ? body : STRICT_UTF8.decode(body);
+  const unescaped = text.replace(JSON_ESCAPE, (_, unit: string | undefined) =>
+    unit === undefined ? " " : String.fromCharCode(Number.parseInt(unit, 16))
+  );
+  if (LONE_SURROGATE.test(unescaped)) {
+    throw new TypeError("a role claim holds a lone surrogate, which has no UTF-8 encoding");
+  }
+  return JSON.parse(text);
 }
 
 /**

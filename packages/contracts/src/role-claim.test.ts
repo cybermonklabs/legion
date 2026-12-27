@@ -9,7 +9,16 @@ type Vector = {
   readonly refused?: boolean;
   /** Whether `json` is the text a writer gives the value, member for member. */
   readonly written?: boolean;
+  /** Bytes that no JSON file can hold, written over the text `at` of `json`. */
+  readonly splice?: { readonly at: string; readonly bytes: readonly number[] };
 };
+
+function bodyOf({ json, splice }: Vector): Uint8Array {
+  const encoder = new TextEncoder();
+  if (splice === undefined) return encoder.encode(json);
+  const [before = "", after = ""] = json.split(splice.at);
+  return Uint8Array.from([...encoder.encode(before), ...splice.bytes, ...encoder.encode(after)]);
+}
 
 const shapes: readonly [string, readonly Vector[], (body: string | Uint8Array) => unknown][] = [
   ["request", vectors.requests, decodeRoleClaimRequest],
@@ -28,7 +37,7 @@ for (const [kind, rows, decode] of shapes) {
 
     for (const row of rows) {
       test(row.refused === true ? `refuses ${row.name}` : `decodes ${row.name}`, () => {
-        const body = new TextEncoder().encode(row.json);
+        const body = bodyOf(row);
         if (row.refused === true) {
           expect(() => decode(body)).toThrow();
           return;
@@ -40,7 +49,6 @@ for (const [kind, rows, decode] of shapes) {
   });
 }
 
-test("a role claim answer that is no JSON or no UTF-8 is refused", () => {
+test("a role claim answer that is no JSON is refused", () => {
   expect(() => decodeRoleClaimAnswer("granted")).toThrow(SyntaxError);
-  expect(() => decodeRoleClaimAnswer(new Uint8Array([0xff]))).toThrow(TypeError);
 });
