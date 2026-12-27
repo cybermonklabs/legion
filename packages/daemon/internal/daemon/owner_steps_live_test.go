@@ -220,15 +220,20 @@ func TestOwnerStepsLive(t *testing.T) {
 		standing := l.declareWait(tester, ownerStepsWaitingOn, ownerStepsWakeAhead)
 		tester.endTurn()
 		l.awaitNoSlot(unsettled, standing)
-		time.Sleep(liveSettle)
-		if told := l.settlementTold(tester, l.number); len(told) != 0 {
-			t.Fatalf("control: %s's tester was told %v while its CI has not settled, want nothing", unsettled, told)
-		}
-		if stands := l.standingWait(unsettled); stands == nil || stands.ID != standing.ID {
-			t.Fatalf("control: the wait of %s reads %+v, want %s standing while its CI has not settled", unsettled, stands, standing.ID)
-		}
-		if err := l.holdsNoSlot(unsettled); err != nil {
-			t.Fatalf("control: %s holds an admission slot while its worker's wait stands: %v", unsettled, err)
+		var broken string
+		if testwait.Holds(liveSettle, 100*time.Millisecond, func() bool {
+			told, stands, slot := l.settlementTold(tester, l.number), l.standingWait(unsettled), l.holdsNoSlot(unsettled)
+			switch {
+			case len(told) != 0:
+				broken = fmt.Sprintf("control: %s's tester was told %v while its CI has not settled, want nothing", unsettled, told)
+			case stands == nil || stands.ID != standing.ID:
+				broken = fmt.Sprintf("control: the wait of %s reads %+v, want %s standing while its CI has not settled", unsettled, stands, standing.ID)
+			case slot != nil:
+				broken = fmt.Sprintf("control: %s holds an admission slot while its worker's wait stands: %v", unsettled, slot)
+			}
+			return broken != ""
+		}) {
+			t.Fatal(broken)
 		}
 		if !time.Now().Before(standing.WakeAt) {
 			t.Fatalf("control: the run reached the wake time %s of %s's wait, so the case says nothing of a worker woken before it", standing.WakeAt.Format(time.RFC3339), unsettled)
@@ -479,17 +484,15 @@ func (l *ownerStepsLive) stepsRead(issue, task string, steps []string) {
 		stepWant{kind: "retro", attempt: 1, role: "implementer", result: "passed"})
 	var out string
 	var err error
-	for deadline := time.Now().Add(stepRecordsWait); ; time.Sleep(time.Second) {
+	if !testwait.Holds(stepRecordsWait, time.Second, func() bool {
 		var code int
 		out, code = l.reads.steps()
 		if code != 0 {
 			t.Fatalf("`dispatch steps --issue %s` exited %d: %s", issue, code, out)
 		}
-		if err = taskLinesHold(issue, out, task, want); err == nil || time.Now().After(deadline) {
-			break
-		}
-	}
-	if err != nil {
+		err = taskLinesHold(issue, out, task, want)
+		return err == nil
+	}) {
 		t.Fatalf("`dispatch steps --issue %s` printed\n%s\nand the read does not hold task %s's walk: %v", issue, out, task, err)
 	}
 	l.note("`dispatch steps --issue %s` as the person, exit 0:", issue)
