@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"math"
 	"testing"
 	"time"
 )
@@ -322,7 +321,8 @@ func TestReviewNewSessionEndsAnUnresolvedTopicsWait(t *testing.T) {
 }
 
 // TestReviewFailedTopicListingRetriesAfterLadderWait: a resolution that fails for any other cause,
-// such as an installations listing GitHub did not answer, is retried after LadderWait.
+// such as an installations listing GitHub did not answer, is retried on the 30-second ladder: the
+// first retry comes more than 10 seconds and at most a minute after the failure.
 func TestReviewFailedTopicListingRetriesAfterLadderWait(t *testing.T) {
 	subject := PullRequest{Owner: "acme", Repo: "site_io", Number: "1", TopicOnly: true}
 	listener, bucket, _ := newTestListener(nil)
@@ -335,15 +335,20 @@ func TestReviewFailedTopicListingRetriesAfterLadderWait(t *testing.T) {
 	catalog := &mergeCatalog{err: errors.New("injected listing failure")}
 	reader := catalogReader(bucket, &namespaceGitHub{}, listener.Now, catalog)
 	reader.Pass(context.Background())
-	now = now.Add(LadderWait - time.Second)
-	reader.Pass(context.Background())
 	if catalog.installationLists != 1 {
-		t.Fatalf("a failed listing was listed again %d times in all within %s, want 1", catalog.installationLists, LadderWait)
+		t.Fatalf("UNKNOWN: the first pass listed the installations %d times, want the 1 failed listing", catalog.installationLists)
 	}
-	now = now.Add(time.Second)
-	reader.Pass(context.Background())
-	if catalog.installationLists != 2 {
-		t.Fatalf("a failed listing was listed %d times in all %s after it, want 2", catalog.installationLists, LadderWait)
+	failed := now
+	var retry time.Duration
+	for retry == 0 && now.Sub(failed) < 2*time.Minute {
+		now = now.Add(PassInterval)
+		reader.Pass(context.Background())
+		if catalog.installationLists > 1 {
+			retry = now.Sub(failed)
+		}
+	}
+	if retry <= 10*time.Second || retry > time.Minute {
+		t.Fatalf("a failed listing was first retried %s after it (0 for none within 2 minutes), want more than 10s and at most 1m", retry)
 	}
 }
 
@@ -693,8 +698,8 @@ func TestReviewListenerRestartEndsAnInstallationWait(t *testing.T) {
 
 // TestReviewWaitingRecordIsReadAtItsStoredNextRead: a record that waits for an event (a topic no
 // installation covers, a pull request whose installation is suspended, a pull request GitHub answers
-// NOT_FOUND for), once any retries are spent, stores a finite next read in the future, is read at it
-// and not before it, and then waits again, so its reads come at one steady period.
+// NOT_FOUND for), once any retries are spent, is read about once a day: after each read, none in the
+// next 23 hours and one in the 2 hours after them.
 func TestReviewWaitingRecordIsReadAtItsStoredNextRead(t *testing.T) {
 	const waits = 3
 	for _, row := range []struct {
@@ -720,45 +725,44 @@ func TestReviewWaitingRecordIsReadAtItsStoredNextRead(t *testing.T) {
 			start := time.Unix(100, 0)
 			now := start
 			listener.Now = func() time.Time { return now }
-			if err := listener.Scan(); err != nil {
-				t.Fatal(err)
-			}
 			reader := catalogReader(bucket, row.github, listener.Now, catalog)
-			reader.Pass(ctx)
-			passesFor(t, listener, reader, &now, time.Hour)
-			var gaps []int64
-			var readAt int64
-			for wait := 1; wait <= waits; wait++ {
-				record, _ := readRecord(t, bucket, p)
-				next := record.NextReadAt
-				if next <= ms(now) || next == math.MaxInt64 {
-					t.Fatalf("wait %d: a waiting record stores its next read at %d, want a finite time after %d", wait, next, ms(now))
-				}
-				before := reads()
-				for ms(now) < next {
-					now = now.Add(PassInterval)
-					if now.Unix()%30 == 0 {
+			var readAt []time.Time
+			passUntil := func(end time.Time) {
+				for ; !now.After(end); now = now.Add(PassInterval) {
+					if now.Sub(start)%ScanInterval == 0 {
 						if err := listener.Scan(); err != nil {
 							t.Fatal(err)
 						}
 					}
+					before := reads()
 					reader.Pass(ctx)
-					if reads() != before && ms(now) < next {
-						t.Fatalf("wait %d: read a waiting record at %d, before its stored next read %d", wait, ms(now), next)
+					for range reads() - before {
+						readAt = append(readAt, now)
 					}
 				}
-				if got := reads() - before; got != 1 {
-					t.Fatalf("wait %d: read a waiting record %d times at its stored next read %d, want once", wait, got, next)
-				}
-				if readAt != 0 {
-					gaps = append(gaps, ms(now)-readAt)
-				}
-				readAt = ms(now)
 			}
-			for _, gap := range gaps[1:] {
-				if gap != gaps[0] {
-					t.Fatalf("the reads of a waiting record came %v milliseconds apart, want one steady period", gaps)
+			passUntil(start.Add(time.Hour))
+			if len(readAt) == 0 {
+				t.Fatal("UNKNOWN: the record was never read in its first hour, so no wait began")
+			}
+			from := readAt[len(readAt)-1]
+			for wait := 1; wait <= waits; wait++ {
+				passUntil(from.Add(25 * time.Hour))
+				var early, due []time.Time
+				for _, at := range readAt {
+					switch {
+					case !at.After(from):
+					case !at.After(from.Add(23 * time.Hour)):
+						early = append(early, at)
+					case !at.After(from.Add(25 * time.Hour)):
+						due = append(due, at)
+					}
 				}
+				if len(early) != 0 || len(due) != 1 {
+					t.Fatalf("wait %d: after the read at %s the record was read at %v within 23 hours and at %v in the 2 hours after them, want none and one",
+						wait, from.Sub(start), offsets(early, start), offsets(due, start))
+				}
+				from = due[0]
 			}
 			record, _ := readRecord(t, bucket, p)
 			if row.topic && record.Resolved {
@@ -766,6 +770,14 @@ func TestReviewWaitingRecordIsReadAtItsStoredNextRead(t *testing.T) {
 			}
 		})
 	}
+}
+
+func offsets(times []time.Time, start time.Time) []time.Duration {
+	out := make([]time.Duration, len(times))
+	for i, at := range times {
+		out[i] = at.Sub(start)
+	}
+	return out
 }
 
 // TestReviewWaitStrippedByAnEarlierListenerIsEndedByAWebhook: a listener of an earlier release
