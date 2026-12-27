@@ -88,6 +88,7 @@ go_test(
         "checkpoint_check_test.go",
         "checkpoint_invariant_test.go",
         "control_coverage_check_test.go",
+        "cutoff_check_test.go",
         "launch_model_check_test.go",
         "lostchild_check_test.go",
         "model_rules_check_test.go",
