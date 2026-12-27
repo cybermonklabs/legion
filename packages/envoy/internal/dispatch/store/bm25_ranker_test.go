@@ -4,7 +4,10 @@ import (
 	"context"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -84,25 +87,50 @@ func TestAMoveIsReadFromItsRecordAlone(t *testing.T) {
 	}
 }
 
+func awaitTheCreationsWait(t *testing.T, store *Store) {
+	t.Helper()
+	testwait.Until(t, "the creation of pg_textsearch to wait for the other session's transaction", func() (int, bool) {
+		var waiting int
+		if err := store.Pool.QueryRow(context.Background(), `select count(*) from pg_stat_activity
+			where datname = current_database() and wait_event_type = 'Lock' and query ilike 'create extension%pg_textsearch%'`).Scan(&waiting); err != nil {
+			t.Fatalf("read what the creation waits for: %v", err)
+		}
+		return waiting, waiting == 1
+	})
+}
+
 func TestACreationOfPgTextsearchWaitsForAnotherSessions(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	for _, row := range []struct {
 		name    string
-		commits bool
+		timeout time.Duration
+		meet    func(t *testing.T, store *Store, fake *clocktest.Fake, commit func())
 		ranker  Ranker
 		refusal string
 		records int
 	}{
-		{name: "the other session commits before the next attempt", commits: true, ranker: RankerBM25},
-		{name: "the other session outlives every attempt", ranker: RankerBuiltin, refusal: "canceling statement due to lock timeout", records: 1},
+		{name: "the other session commits while the creation waits", timeout: pgmigrate.LockTimeout, ranker: RankerBM25,
+			meet: func(t *testing.T, store *Store, _ *clocktest.Fake, commit func()) {
+				awaitTheCreationsWait(t, store)
+				commit()
+			}},
+		{name: "the other session commits before the next attempt", timeout: shortLockTimeout, ranker: RankerBM25,
+			meet: func(t *testing.T, _ *Store, fake *clocktest.Fake, commit func()) {
+				awaitThePause(t, fake, 1)
+				commit()
+				fake.Advance(retryPause(1))
+			}},
+		{name: "the other session outlives every attempt", timeout: shortLockTimeout, ranker: RankerBuiltin,
+			refusal: "canceling statement due to lock timeout", records: 1,
+			meet: func(t *testing.T, _ *Store, fake *clocktest.Fake, _ func()) { movePastEveryPause(t, fake) }},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			store := openTestStore(t)
 			seedSearchItemsExec(t, store, "the drop of pg_textsearch", `drop extension pg_textsearch cascade`)
 			store.locking.RetryBudget = threeAttempts
-			fake := underLocking(store, shortLockTimeout)
+			fake := underLocking(store, row.timeout)
 			holder, err := store.Pool.Begin(ctx)
 			if err != nil {
 				t.Fatalf("begin the other session's transaction: %v", err)
@@ -114,15 +142,11 @@ func TestACreationOfPgTextsearchWaitsForAnotherSessions(t *testing.T) {
 
 			migrated := make(chan error, 1)
 			go func() { migrated <- store.Migrate(ctx) }()
-			if row.commits {
-				awaitThePause(t, fake, 1)
+			row.meet(t, store, fake, func() {
 				if err := holder.Commit(ctx); err != nil {
 					t.Fatalf("commit the other session's creation: %v", err)
 				}
-				fake.Advance(retryPause(1))
-			} else {
-				movePastEveryPause(t, fake)
-			}
+			})
 			if err := testwait.Receive(t, "the boot's migrate run to end", migrated); err != nil {
 				t.Fatalf("migrate while another session creates pg_textsearch: %v", err)
 			}
