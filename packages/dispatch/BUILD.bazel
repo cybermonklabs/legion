@@ -1013,6 +1013,8 @@ _SEALED_BROWSER_ENV = [
     "LC_ALL",
 ]
 
+_SEALED_BROWSER_BEFORE = "date +'startup phase %s.%N workspace copied' >&2\n" + _HOST_BROWSER_BEFORE
+
 bun_script_test(
     name = "e2e_chromium_alone",
     timeout = "long",
@@ -1071,7 +1073,7 @@ bun_script_test(
 bun_script_test(
     name = "e2e_firefox_alone",
     timeout = "moderate",
-    before = _HOST_BROWSER_BEFORE,
+    before = _SEALED_BROWSER_BEFORE,
     command = [
         "e2e/tools/dispatch-browser-built-inputs.sh",
         "--web-dist",
@@ -1163,7 +1165,7 @@ bun_script_test(
 bun_script_test(
     name = "e2e_embedder",
     size = "small",
-    before = _HOST_BROWSER_BEFORE,
+    before = _SEALED_BROWSER_BEFORE,
     command = [
         "e2e/tools/dispatch-browser-built-inputs.sh",
         "--web-dist",

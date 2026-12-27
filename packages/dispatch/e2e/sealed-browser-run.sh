@@ -5,6 +5,7 @@ set -euo pipefail
 : "${TEST_UNDECLARED_OUTPUTS_DIR:?Bazel must supply a test output directory}"
 export DISPATCH_E2E_PG_BIN="$PGBIN" TZ=UTC DISPATCH_E2E_GROUP_BROKER=0
 output=$TEST_UNDECLARED_OUTPUTS_DIR/test-results
+printf 'startup phase %s sealed browser launcher entered\n' "$EPOCHREALTIME" >&2
 
 case ${1:-} in
   embedder)
