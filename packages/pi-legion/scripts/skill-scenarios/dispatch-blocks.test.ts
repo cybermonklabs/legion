@@ -25,7 +25,11 @@ import {
   keptDispatchBlocks,
   openDispatchBlocks,
 } from "./dispatch-blocks";
-import { BUILD_ENVIRONMENT } from "./dispatch-blocks-environment";
+import {
+  BUILD_ENVIRONMENT,
+  envoyImportPrefix,
+  templateEnvoyImportPrefix,
+} from "./dispatch-blocks-environment";
 import {
   DOCUMENT_TEXT_GLUE,
   documentTextGlue,
@@ -52,7 +56,8 @@ const GO_MOD = ["module github.com/sjawhar/envoy", "", "go 1.27.3"];
 
 const built = repositoryParser();
 
-test("uncommitted parser sources have distinct stable kept-build keys", () => {
+for (const layout of ["nested", "root"] as const) {
+test(`uncommitted ${layout} parser sources and owning module pins have distinct stable kept-build keys`, () => {
   const directory = fresh();
   const env = {
     ...gitEnvironment,
@@ -70,6 +75,9 @@ test("uncommitted parser sources have distinct stable kept-build keys", () => {
   };
   const module = path.join(directory, "envoy");
   mkdirSync(module);
+  const pins = layout === "nested" ? module : directory;
+  writeFileSync(path.join(pins, "go.mod"), "module example.test/parser\n\ngo 1.24.0\n");
+  writeFileSync(path.join(pins, "go.sum"), "");
   const source = path.join(directory, "glue.go");
   const tracked = path.join(module, "parser.go");
   writeFileSync(tracked, "package parser\n");
@@ -95,7 +103,43 @@ test("uncommitted parser sources have distinct stable kept-build keys", () => {
   expect(revised.key).not.toBe(added.key);
   writeFileSync(source, "package anotherglue\n");
   expect(parserCheckoutKey(module, [source]).key).not.toBe(revised.key);
+  git("add", ".");
+  const shared = parserCheckoutKey(module, [source]);
+  for (const pin of ["go.mod", "go.sum"]) {
+    const file = path.join(pins, pin);
+    const original = readFileSync(file, "utf8");
+    writeFileSync(file, `${original}\n`);
+    const changedPin = parserCheckoutKey(module, [source]);
+    expect(changedPin.key).not.toBe(shared.key);
+    expect(parserCheckoutKey(module, [source])).toEqual(changedPin);
+    git("add", ".");
+    expect(parserCheckoutKey(module, [source])).toEqual(changedPin);
+    writeFileSync(file, original);
+    expect(parserCheckoutKey(module, [source])).toEqual(shared);
+  }
+  writeFileSync(path.join(directory, "unrelated.txt"), "not a parser input\n");
+  expect(parserCheckoutKey(module, [source])).toEqual(shared);
 });
+}
+
+for (const layout of ["nested", "root"] as const) {
+  test(`Go import prefixes decode the selected ${layout} module path and refuse control bytes`, () => {
+    const root = fresh();
+    const envoy = path.join(root, "packages/envoy");
+    const module = layout === "nested" ? envoy : root;
+    mkdirSync(envoy, { recursive: true });
+    const metadata = path.join(module, "go.mod");
+    const selectedPrefix = layout === "nested" ? "example.test/selected" : "example.test/selected/packages/envoy";
+    writeFileSync(metadata, 'module "example.test/selected"\n\ngo 1.24.0\n');
+    expect(envoyImportPrefix(envoy)).toBe(selectedPrefix);
+    expect(templateEnvoyImportPrefix(root)).toBe(selectedPrefix);
+    for (const control of ["\0", "\t", "\n", "\r", "\x1b", "\x7f", "\x85"]) {
+      writeFileSync(metadata, `module ${JSON.stringify(`example.test/selected${control}injected`)}\n\ngo 1.24.0\n`);
+      expect(() => envoyImportPrefix(envoy)).toThrow(/^Go module Path contains control bytes$/);
+      expect(() => templateEnvoyImportPrefix(root)).toThrow(/^Go module Path contains control bytes$/);
+    }
+  });
+}
 
 const ORACLE_LAYOUTS = [
   {

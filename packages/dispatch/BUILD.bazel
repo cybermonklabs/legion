@@ -1541,6 +1541,11 @@ exports_files(
     visibility = ["//visibility:public"],
 )
 
+exports_files(
+    ["e2e/tools/browser-cover/pod.sh"],
+    visibility = ["//scripts/e2e/lib:__pkg__"],
+)
+
 all_files()
 
 filegroup(

@@ -40,4 +40,20 @@ expect "packages/envoy, Go output that does not parse: the error log at the dest
 expect "packages/envoy, Go output that does not parse: the error log at the destination holds more than Go's own stderr" \
   "$(grep -cvx GO_STDERR_MARK "$dest/step-1.stderr.log" 2>/dev/null || true)" 1
 
+mkdir -p "$runner_tree/packages/envoy/internal/jobfixture"
+runner_config '{"dir": "packages/envoy/internal/jobfixture", "packages": ["."], "tests": ["TestWhole"]}' \
+  >"$scratch/envoy-subdirectory.json"
+FAKE_GO_PACKAGE=example.test/mod/internal/jobfixture runner subdirectory-valid "$scratch/envoy-subdirectory.json"
+expect 'an Envoy subdirectory, valid Go output: the runner finishes' "$runner_status" 0
+expect 'an Envoy subdirectory, valid Go output: the runner records its skip check' \
+  "$(jq -c '.database_skip_checks[0]' "$scratch/subdirectory-valid-dest/run.json" 2>/dev/null)" \
+  '{"status":0,"tests":[]}'
+FAKE_GO_PACKAGE=example.test/mod/internal/jobfixture MALFORMED_GO=1 runner subdirectory-malformed "$scratch/envoy-subdirectory.json"
+expect 'an Envoy subdirectory, malformed Go output: the runner has no verdict' "$runner_status" 3
+expect 'an Envoy subdirectory, malformed Go output: no verdict is published' \
+  "$(test -e "$scratch/subdirectory-malformed-dest/verdict.tsv" && echo published || echo none)" none
+expect 'an Envoy subdirectory, malformed Go output: both logs reach the destination' \
+  "$(grep -cx NOT_A_GO_EVENT "$scratch/subdirectory-malformed-dest/step-1.log" 2>/dev/null || true) $(grep -cx GO_STDERR_MARK "$scratch/subdirectory-malformed-dest/step-1.stderr.log" 2>/dev/null || true)" \
+  '1 1'
+
 exit "$failed"

@@ -105,6 +105,8 @@ function modulePath(moduleFile: string): string {
   ) as { Module?: { Path?: unknown } };
   if (typeof metadata.Module?.Path !== "string" || metadata.Module.Path === "")
     throw new Error(`go mod edit -json of ${moduleFile} returned no Go module Path`);
+  if (/[\x00-\x1f\x7f-\x9f]/.test(metadata.Module.Path))
+    throw new Error("Go module Path contains control bytes");
   return metadata.Module.Path;
 }
 
@@ -115,7 +117,7 @@ function containedRelative(root: string, directory: string): string {
   return relative;
 }
 
-export function envoyImportPrefix(directory: string): string {
+export function goModuleFile(directory: string): string {
   const selected = goOutputSync(["env", "GOMOD"], {
     cwd: directory,
     env: { ...environmentOf(BUILD_ENVIRONMENT), GOWORK: "off" },
@@ -124,6 +126,12 @@ export function envoyImportPrefix(directory: string): string {
   if (path.basename(selected) !== "go.mod" || !existsSync(selected))
     throw new Error(`${directory} has no owning go.mod`);
   const moduleFile = realpathSync(selected);
+  containedRelative(path.dirname(moduleFile), realpathSync(directory));
+  return moduleFile;
+}
+
+export function envoyImportPrefix(directory: string): string {
+  const moduleFile = goModuleFile(directory);
   const relative = containedRelative(path.dirname(moduleFile), realpathSync(directory));
   return [modulePath(moduleFile), relative.split(path.sep).join("/")].filter(Boolean).join("/");
 }

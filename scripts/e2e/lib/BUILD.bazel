@@ -11,6 +11,7 @@ filegroup(
         "target-go.sh",
     ],
     visibility = [
+        "//packages/envoy/loadtest:__pkg__",
         "//packages/envoy/scripts:__pkg__",
         "//packages/pi-legion:__pkg__",
         "//scripts:__pkg__",
@@ -25,12 +26,18 @@ bun_test(
     data = [
         "approved-version-news-control-contract.go.txt",
         "approved-version-news-control-verifying.go.txt",
+        "broker-boot-recovery-census.go.txt",
         "broker-boot-recovery-preflight.go.txt",
         "live-daemon-proof.sh",
         "live-rig-grants.go.txt",
         "script-functions.ts",
         "two-tree-completion.sh",
         ":target_go",
+        "//:.github/actions/setup-bazel/go-version.sh",
+        "//packages/dispatch:e2e/tools/browser-cover/pod.sh",
+        "//packages/envoy/loadtest:cluster/cluster.sh",
+        "//packages/envoy/loadtest:stack.sh",
+        "//packages/envoy/scripts:revocation-check.sh",
         "//packages/test-fixtures:srcs",
         "//scripts:daemon-contract.sh",
         "//scripts:daemon-contract-order.sh",
@@ -48,6 +55,7 @@ bun_test(
         "go_sdk",
         "go_stdlib",
         "jq",
+        "tar",
     ],
 )
 
@@ -195,6 +203,8 @@ tool_harness_test(
         "daemon-go-job-module-fakes.sh",
         "daemon-go-job-run.sh",
         "daemon-go-job-runner-fakes.sh",
+        "daemon-go-nats-image.py",
+        "daemon-go-skip-report.jq",
         "pinned-toolchain.sh",
         "report-port.sh",
         ":daemon_go_job_client_fakes",
@@ -209,6 +219,7 @@ tool_harness_test(
         "go_sdk",
         "go_stdlib",
         "jq",
+        "pyyaml",
         "tar",
     ],
 )

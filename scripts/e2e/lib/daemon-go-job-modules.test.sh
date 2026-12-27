@@ -123,6 +123,9 @@ runner_checks() {
       "$(jq -c '.database_skip_checks[0] | {status, tests: ([.tests[] | [.test, .disposition, .target]] | sort)}' "$scratch/$layout-dest/run.json" 2>/dev/null || echo unreadable)" \
       '{"status":0,"tests":[["TestAllowed","allowed",null],["TestOptIn","opt-in-skip","//packages/envoy/internal/jobfixture:fixture_opt_in_test"],["TestUnexpected","rejected",null]]}'
   done
+  policy_checks
+  workspace_checks
+  helper_checks
 }
 
 nats_checks() {
@@ -155,12 +158,170 @@ TABLE
   expect 'NATS metadata outside the tested tree: no binary' "$nats_version" none
 }
 
+policy_checks() {
+  local layout mode name tree package expected_status expected_count
+  local -a layouts=(old root nested-envoy) modes=(named whole unexpected named-unexpected)
+  [ "$#" -lt 1 ] || layouts=("$1")
+  [ "$#" -lt 2 ] || modes=("$2")
+  module_job_history
+  daemon_go_settings "$scratch/settings.json"
+  module_job_runner_tools
+  daemon_go_psql
+  for layout in "${layouts[@]}"; do
+    tree=$scratch/policy-$layout
+    module_job_runner_tree "$tree" "$layout"
+    case $layout in
+      old) package=github.com/sjawhar/envoy/internal/jobpolicy ;;
+      root) package=github.com/cybermonklabs/legion/packages/envoy/internal/jobpolicy ;;
+      nested-envoy) package=example.test/jobpolicy ;;
+    esac
+    for mode in "${modes[@]}"; do
+      name=policy-$layout-$mode
+      expected_status=4 expected_count=1
+      [ "$mode" != named ] || expected_count=0
+      [ "$mode" != whole ] || expected_status=0
+      [ "$mode" != unexpected ] || expected_count=2
+      jq -n --arg mode "$mode" '{
+        steps: [{dir: "packages/envoy/internal/jobpolicy", packages: ["."],
+          tests: (if $mode == "named" then ["TestParent", "TestAllowed", "TestOptIn"]
+            elif $mode == "named-unexpected" then ["TestParent"] else [] end),
+          whole_package: ($mode == "whole" or $mode == "unexpected"), pg_stat_tests: []}],
+        postgres_settings: ["fsync=off"], postgres_pg_stat_settings: ["fsync=off"],
+        nats: false, race: false, timeout: "60m", prepush_strace: null, jj: null, nats_server: null,
+        env: {
+          MODULE_JOB_UNEXPECTED_SKIP: (if $mode == "unexpected" or $mode == "named-unexpected" then "1" else "0" end),
+          MODULE_JOB_ALLOWED_SUBTEST: (if $mode == "named" or $mode == "named-unexpected" then "0" else "1" end)
+        }
+      }' >"$scratch/$name.json"
+      runner "$name" "$scratch/$name.json" "$tree"
+      expect "$name: the runner finishes" "$runner_status" 0
+      [ "$runner_status" = 0 ] || cat "$scratch/$name.log" >&2
+      if [ "$mode" = named ]; then
+        expect "$name: a named allowance and opt-in target retain their classifications" \
+          "$(jq -c '[.database_skip_checks[0].tests[] | [.test, .disposition, .target]] | sort' \
+            "$scratch/$name-dest/run.json" 2>/dev/null || echo unreadable)" \
+          '[["TestAllowed","allowed",null],["TestOptIn","opt-in-skip","//packages/envoy/internal/jobpolicy:fixture_opt_in_test"]]'
+      elif [ "$mode" != named-unexpected ]; then
+        expect "$name: the allowance and opt-in target retain their classifications" \
+          "$(jq -c '[.database_skip_checks[0].tests[] |
+            select(.test == "TestParent/allowed" or .test == "TestOptIn") |
+            [.test, .disposition, .target]] | sort' "$scratch/$name-dest/run.json" 2>/dev/null || echo unreadable)" \
+          '[["TestOptIn","opt-in-skip","//packages/envoy/internal/jobpolicy:fixture_opt_in_test"],["TestParent/allowed","allowed",null]]'
+      fi
+      expect "$name: the parent retains a passing Go result" \
+        "$(awk -F '\t' '$2 == "TestParent" { print $3 "\t" $4 }' "$scratch/$name-dest/verdict.tsv" 2>/dev/null || true)" \
+        $'PASS\t.'
+      if [ "$mode" = named ]; then
+        expect "$name: top-level skips do not count as skipped subtests" \
+          "$(jq -c '.skipped_subtests' "$scratch/$name-dest/run.json" 2>/dev/null || echo unreadable)" '[]'
+      elif [ "$mode" = whole ]; then
+        expect "$name: allowed subtest skips count once" \
+          "$(jq -c '.skipped_subtests' "$scratch/$name-dest/run.json" 2>/dev/null || echo unreadable)" \
+          '[{"step":1,"test":"TestParent","count":1}]'
+      else
+        expect "$name: the unexpected subtest is rejected" \
+          "$(jq -c '.database_skip_checks[0].tests[] | select(.test == "TestParent/unexpected") |
+            [.package, .disposition]' "$scratch/$name-dest/run.json" 2>/dev/null || echo unreadable)" \
+          "[\"$package\",\"rejected\"]"
+        expect "$name: each skipped subtest counts once" \
+          "$(jq -c '.skipped_subtests' "$scratch/$name-dest/run.json" 2>/dev/null || echo unreadable)" \
+          "[{\"step\":1,\"test\":\"TestParent\",\"count\":$expected_count}]"
+      fi
+      if [ "$layout" != nested-envoy ]; then
+        module_job_git checkout -q --detach "$(if [ "$layout" = old ]; then echo "$old_sha"; else echo "$root_sha"; fi)"
+        module_job_policy_result "$name" "$scratch/$name-dest" "$mode"
+        expect "$name: the client applies the skip policy" "$status" "$expected_status"
+        if [ "$mode" = named ]; then
+          expect "$name: a named opt-in skip remains blocking" \
+            "$(grep '^VERDICT ' "$scratch/$name-client.log" || true)" 'VERDICT skip tests=TestOptIn'
+        elif [ "$mode" = whole ]; then
+          expect "$name: an allowance and a whole-package opt-in skip preserve a pass" \
+            "$(grep '^VERDICT ' "$scratch/$name-client.log" || true)" 'VERDICT pass'
+        else
+          expect "$name: an unexpected subtest remains blocking under a passing parent" \
+            "$(grep '^VERDICT ' "$scratch/$name-client.log" || true)" 'VERDICT skip tests=TestParent/unexpected'
+        fi
+        expect "$name: the client prints the parent's exact skip count" \
+          "$(grep '^RESULT TestParent ' "$scratch/$name-client.log" || true)" \
+          "RESULT TestParent pass packages=. skipped_subtests=$expected_count"
+      fi
+    done
+  done
+}
+
+workspace_checks() {
+  local layout tree
+  local -a layouts=(old root)
+  [ "$#" -eq 0 ] || layouts=("$1")
+  mkdir -p "$scratch/foreign" "$scratch/workspaces"
+  printf 'module example.test/foreign\n\ngo %s\n' "$MODULE_JOB_GO_VERSION" >"$scratch/foreign/go.mod"
+  printf 'go %s\n\nuse ./foreign\n' "$MODULE_JOB_GO_VERSION" >"$scratch/go.work"
+  for layout in "${layouts[@]}"; do
+    tree=$scratch/workspaces/$layout
+    module_job_runner_tree "$tree" "$layout"
+    jq -n '[{dir: "packages/envoy", packages: ["./internal/jobfixture", "./internal/jobpolicy"],
+      tests: ["TestPass", "TestParent"]}]' >"$scratch/workspace-$layout-request.json"
+    status=0
+    python3 "$lib/daemon-go-job-bazel.py" query "$tree" "$scratch/workspace-$layout-request.json" \
+      "$scratch/workspace-$layout-resolved.json" "$tree" unused false \
+      >"$scratch/workspace-$layout-query.log" 2>&1 || status=$?
+    expect "$layout workspace: the query ignores an enclosing foreign workspace" "$status" 0
+    [ "$status" = 0 ] || cat "$scratch/workspace-$layout-query.log" >&2
+    status=0
+    if [ -f "$scratch/workspace-$layout-resolved.json" ]; then
+      python3 "$lib/daemon-go-job-bazel.py" route "$tree" "$scratch/workspace-$layout-resolved.json" \
+        "$MODULE_JOB_RULES" 'postgres -c fsync=off' false >"$scratch/workspace-$layout-route.json" \
+        2>"$scratch/workspace-$layout-route.log" || status=$?
+    else
+      printf 'query did not resolve the selected packages\n' >"$scratch/workspace-$layout-route.log"
+      status=1
+    fi
+    expect "$layout workspace: the test census uses the same selected workspace" "$status" 0
+    [ "$status" = 0 ] || cat "$scratch/workspace-$layout-route.log" >&2
+    expect "$layout workspace: each named test runs only in its owning package" \
+      "$(jq -c '.steps | map([.packages, .tests])' "$scratch/workspace-$layout-route.json" 2>/dev/null || echo unreadable)" \
+      '[[["./internal/jobfixture"],["TestPass"]],[["./internal/jobpolicy"],["TestParent"]]]'
+  done
+  rm -f "$scratch/go.work" "$scratch/foreign/go.mod"
+  rmdir "$scratch/foreign"
+}
+
+helper_checks() {
+  local enabled name
+  module_job_runner_tree "$scratch/helper-tree" root
+  for enabled in true false; do
+    name=helpers-$enabled
+    jq -n --argjson enabled "$enabled" '{
+      steps: [
+        {dir: "packages/envoy/internal/jobpolicy", packages: ["."], tests: ["TestNATSHelper"]},
+        {dir: "packages/daemon/internal/jobpolicy", packages: ["."], tests: ["TestNATSHelper"]}
+      ],
+      postgres_settings: ["fsync=off"], postgres_pg_stat_settings: ["fsync=off"],
+      nats: $enabled, race: false, timeout: "60m", prepush_strace: null, jj: null, nats_server: null,
+      env: {MODULE_JOB_WANT_HELPER: (if $enabled then "by-package" else "absent" end)}
+    }' >"$scratch/$name.json"
+    runner "$name" "$scratch/$name.json" "$scratch/helper-tree"
+    expect "$name: the runner finishes" "$runner_status" 0
+    [ "$runner_status" = 0 ] || cat "$scratch/$name.log" >&2
+    expect "$name: Envoy and daemon subdirectories use their own helper policy" \
+      "$(cut -f 1-4 "$scratch/$name-dest/verdict.tsv" 2>/dev/null || echo missing)" \
+      $'1\tTestNATSHelper\tPASS\t.\n2\tTestNATSHelper\tPASS\t.'
+    expect "$name: the shared root module does not give daemon steps the Envoy skip policy" \
+      "$(jq -c '.database_skip_checks | map(if . == null then "unchecked" else "checked" end)' \
+        "$scratch/$name-dest/run.json" 2>/dev/null || echo unreadable)" \
+      '["checked","unchecked"]'
+  done
+}
+
 case ${1:-all} in
   client) client_checks ;;
   runner) runner_checks ;;
+  policy) policy_checks "${@:2}" ;;
+  workspace) workspace_checks "${@:2}" ;;
+  helpers) module_job_runner_tools; daemon_go_psql; helper_checks ;;
   nats) nats_checks ;;
   all) client_checks; runner_checks; nats_checks ;;
-  *) echo "usage: daemon-go-job-modules.test.sh [client|runner|nats]" >&2; exit 2 ;;
+  *) echo "usage: daemon-go-job-modules.test.sh [client|runner|policy [LAYOUT [MODE]]|workspace|helpers|nats]" >&2; exit 2 ;;
 esac
 
 exit "$failed"

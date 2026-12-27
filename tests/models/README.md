@@ -68,6 +68,8 @@ The validator refuses unknown fields.
 | `inputs[].family` | A unique name for a Quint `tlc-main` input at `deep`. Set `shards` to a positive count and `path` to a file template with exactly one `{shard}`. Set `timeout` to a positive Go duration. The generator and TLC share that time limit. |
 | `inputs[].generate` | Optional generator command. The program must be a regular repository file or a pinned `bun`, `go` or `quint`. It must not contain `{shard}`. Exactly one argument after the program contains one `{shard}`, which the runner replaces with the shard number. The runner executes the command without a shell from the scratch tree root. |
 
+For a pinned `go` generator, `go run` names the generator's files, not a package directory or `...` pattern: the family scratch tree holds no Go module.
+
 For a depth with `part` legs, the `hold` legs divide the original sample budget among themselves, and the `witness` legs divide it again for the witness batch.
 The parts of each batch start at the configured seed plus their zero-based index times `2^40`, without wrapping; an uneven budget gives the first parts one extra sample each.
 Each part keeps the step bound and must complete its full share. Each witness part also checks the inductive holds on the Rust evaluator.

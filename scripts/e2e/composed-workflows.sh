@@ -577,8 +577,7 @@ fi
 capture_test=TestComposedWorkflowsCaptureWriter
 if [[ -n "$holds_capture" ]]; then
   holds_harness=packages/daemon/internal/daemon/composed_workflows_obsolete_holds_writer_live_test.go
-  cp "$root/$harness_file" "$scratch/previous/$harness_file"
-  cp "$root/$holds_harness" "$scratch/previous/$holds_harness"
+  install_holds_overlay "$scratch/previous" "$harness_file" "$holds_harness"
   sha256sum "$root/$holds_harness" >"$evidence/writer-overlay.sha256"
   capture_test=TestComposedWorkflowsCaptureObsoleteHolds
   build_holds_driver "$scratch/previous" "$pinned" "$scratch/old-holds.test"
@@ -620,7 +619,7 @@ set +e
   set -e
   if [[ -n "$writer" ]]; then
     if [[ -z "$holds_capture" ]]; then
-      cp "$root/$harness_file" "$scratch/previous/$harness_file"
+      install_holds_overlay "$scratch/previous" "$harness_file"
     fi
     root=$scratch/previous
     export LEGION_E2E_REPO_ROOT="$root" LEGION_E2E_COMPOSED_WRITER="$writer" LEGION_E2E_COMPOSED_FORMS="$forms"

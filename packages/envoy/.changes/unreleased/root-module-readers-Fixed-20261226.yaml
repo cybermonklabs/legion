@@ -3,5 +3,7 @@ body: |-
   Build selected releases, load-test stacks and comparison probes from their owning Go module
   in both nested-module and repository-root layouts. Copied probes adapt only parsed in-tree
   import paths; selected source, dependency checks and baseline binary identity remain checked.
+  Apply database skip policy to selected subdirectories, preserving rejected subtests beneath
+  a passing parent. Reject partial source archives that would borrow an enclosing module.
 custom:
   Issue: INFRA-7486

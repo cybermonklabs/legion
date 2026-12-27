@@ -1,6 +1,14 @@
 import { describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { copyFileSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import {
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  unlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import {
   temporaryDirectories,
@@ -18,6 +26,10 @@ const broker = join(repository, "scripts/e2e/broker-boot-recovery.sh");
 const news = join(repository, "scripts/e2e/approved-version-news.sh");
 const composed = join(repository, "scripts/e2e/composed-workflows.sh");
 const twoTree = join(import.meta.dir, "two-tree-completion.sh");
+const cluster = join(repository, "packages/envoy/loadtest/cluster/cluster.sh");
+const stack = join(repository, "packages/envoy/loadtest/stack.sh");
+const revocation = join(repository, "packages/envoy/scripts/revocation-check.sh");
+const browserPod = join(repository, "packages/dispatch/e2e/tools/browser-cover/pod.sh");
 const brokerAssignment = scriptAssignments(broker);
 const newsAssignment = scriptAssignments(news);
 const brokerFunctions = functionDefinitions(broker);
@@ -198,6 +210,27 @@ target_go_rewrite example.test/source example.test/target ${shellQuote(source)} 
   expect(refused.code).not.toBe(0);
 });
 
+test("selected module prefixes reject escaped control bytes without emitting them", () => {
+  const tree = daemonTree("root", "module-path-controls");
+  const command = `
+. ${shellQuote(join(import.meta.dir, "target-go.sh"))}
+target_go_prefix ${shellQuote(tree.root)} packages/daemon
+`;
+  expect(success(shell(command))).toBe(`${rootModule}/packages/daemon`);
+  for (const control of ["\n", "\u0085"]) {
+    write(
+      tree.root,
+      "go.mod",
+      `module "example.test/unsafe${control === "\n" ? "\\n" : "\\u0085"}path"\n\ngo 1.24.0\n`
+    );
+    const refused = shell(command);
+    expect(refused.code).not.toBe(0);
+    expect(refused.stdout).toBe("");
+    expect(refused.stderr).toContain("control bytes");
+    expect(refused.stderr).not.toContain("unsafe" + control + "path");
+  }
+});
+
 function brokerClientTree(layout: Layout, outside = false) {
   const target = daemonTree(layout, "broker-clients");
   const sourceRoot = outside ? scratch("outside-envoy-source") : target.root;
@@ -339,6 +372,53 @@ bind_clients ${shellQuote(base.root)} base
     const different = shell(`${setup}\nrequire_common_clients base`);
     expect(different.code).toBe(1);
   });
+});
+
+test("the broker client comparison keeps embedded Go-looking data byte-exact", () => {
+  const candidate = brokerClientTree("root");
+  const base = brokerClientTree("old");
+  const data = "packages/envoy/cipherclient/data/source.go";
+  for (const arm of [candidate, base]) {
+    const client = "packages/envoy/cipherclient/client.go";
+    write(
+      arm.root,
+      client,
+      readFileSync(join(arm.root, client), "utf8").replace(
+        "import (",
+        'import (\n  _ "embed"'
+      ) + "\n//go:embed data/source.go\nvar EmbeddedSource string\n"
+    );
+    write(arm.root, data, 'package data\nimport "example.test/unchanged"\n');
+  }
+  const evidence = scratch("embedded-client-evidence");
+  const work = scratch("embedded-client-work");
+  const setup = `
+evidence=${shellQuote(evidence)}
+work=${shellQuote(work)}
+check=fixture
+${brokerFunctions}
+`;
+  success(
+    shell(`${setup}
+bind_clients ${shellQuote(candidate.root)} candidate
+bind_clients ${shellQuote(base.root)} base
+require_common_clients base
+`)
+  );
+  for (const arm of [candidate, base]) {
+    write(arm.root, data, `package data\nimport "${arm.prefix}/cipheraddr"\n`);
+  }
+  const different = shell(`${setup}
+tool=$(build_client_census)
+"$tool" ${shellQuote(candidate.root)} "$work/candidate-client-packages.json" \
+  "$evidence/candidate-client-sources.json" "$evidence/candidate-client-comparison.json" \
+  ${shellQuote(candidate.prefix)} ${shellQuote(candidate.prefix + "/cipheraddr")} ${shellQuote(candidate.prefix + "/cipherclient")}
+"$tool" ${shellQuote(base.root)} "$work/base-client-packages.json" \
+  "$evidence/base-client-sources.json" "$evidence/base-client-comparison.json" \
+  ${shellQuote(base.prefix)} ${shellQuote(base.prefix + "/cipheraddr")} ${shellQuote(base.prefix + "/cipherclient")}
+require_common_clients base
+`);
+  expect(different.code).toBe(1);
 });
 
 describe("broker client comparison boundaries", () => {
@@ -1213,6 +1293,423 @@ install_holds_overlay ${shellQuote(target.root)} ${paths.map(shellQuote).join(" 
   }
 });
 
+describe("historical capture call sites", () => {
+  for (const holds of [false, true]) {
+    test(`the ${holds ? "holds" : "ordinary"} capture call site compiles root-layout HEAD in a nested selected tree`, () => {
+      const head = daemonTree("root", "head-not-selected");
+      const target = daemonTree("old", "selected-capture");
+      const captureFile = "packages/daemon/internal/daemon/composed_workflows_capture_test.go";
+      const holdsFile =
+        "packages/daemon/internal/daemon/composed_workflows_obsolete_holds_writer_live_test.go";
+      write(
+        head.root,
+        captureFile,
+        `package daemon
+import (
+  "os"
+  "testing"
+  m "${head.prefix}/internal/marker"
+)
+var obsoleteHoldsLoadedRevision = "unstamped"
+const capturePath = "${head.prefix}/internal/marker"
+func TestComposedWorkflowsCaptureWriter(t *testing.T) {
+  if m.Tree != os.Getenv("FIXTURE_TREE") { t.Fatal(m.Tree) }
+  if capturePath != "${head.prefix}/internal/marker" { t.Fatal(capturePath) }
+}
+`
+      );
+      write(
+        head.root,
+        holdsFile,
+        `package daemon
+import (
+  "testing"
+  m "${head.prefix}/internal/marker"
+)
+func TestComposedWorkflowsCaptureObsoleteHolds(t *testing.T) {
+  TestComposedWorkflowsCaptureWriter(t)
+  if m.Tree != "selected-capture" { t.Fatal(m.Tree) }
+  if obsoleteHoldsLoadedRevision != "selected-commit" { t.Fatal(obsoleteHoldsLoadedRevision) }
+}
+`
+      );
+      write(
+        head.root,
+        "scripts/e2e/lib/live-daemon-proof.sh",
+        `live_daemon_proof() {
+  if [ "$#" -eq 6 ]; then
+    "$6" -test.run "^$3$" -test.count=1
+  else
+    go -C "$root/packages/daemon" test -tags=e2e ./internal/daemon -run "^$3$" -count=1
+  fi
+}
+`
+      );
+      const source = readFileSync(composed, "utf8");
+      const start = source.indexOf("\ncapture_test=TestComposedWorkflowsCaptureWriter\n");
+      const end = source.indexOf("\nrun_status=$?", start);
+      if (start < 0 || end < 0) throw new Error("composed capture execution block is absent");
+      const capture = source.slice(start, end);
+      const invoke = (want: string) => {
+        const work = scratch("capture-call-site");
+        return shell(
+          `
+root=${shellQuote(head.root)}
+scratch=${shellQuote(work)}
+evidence=${shellQuote(scratch("capture-call-site-evidence"))}
+archives=
+writer=fixture
+forms=fixture
+cases=
+holds_capture=${holds ? "1" : "''"}
+pinned=selected-commit
+harness_file=${shellQuote(captureFile)}
+cp -R ${shellQuote(target.root)} "$scratch/previous"
+${composedFunctions}
+run_verdict() { return "$1"; }
+${capture}
+`,
+          { FIXTURE_TREE: want }
+        );
+      };
+      success(invoke("selected-capture"));
+      expect(invoke("wrong-selected-tree").code).not.toBe(0);
+    });
+  }
+});
+
+describe("selected Envoy archive boundaries", () => {
+  for (const layout of ["old", "root"] as const) {
+    test(`stored-order overlays compile ${layout === "old" ? "root" : "old"}-layout source in a ${layout}-layout selected archive`, () => {
+      const tree = scratch("stored-order-source");
+      const metadata = layout === "old" ? "packages/envoy/go.mod" : "go.mod";
+      const sourcePrefix =
+        layout === "old" ? `${rootModule}/packages/envoy` : "github.com/sjawhar/envoy";
+      write(tree, metadata, `module ${layout === "old" ? "github.com/sjawhar/envoy" : rootModule}\n\ngo 1.24.0\n`);
+      write(
+        tree,
+        "packages/envoy/internal/identity/identity.go",
+        'package identity\nconst Tree = "selected-stored-order"\n'
+      );
+      write(
+        tree,
+        "packages/envoy/cmd/dispatch/main.go",
+        `package main
+import "os"
+func main() {
+  if len(os.Args) != 2 { os.Exit(2) }
+  for _, entry := range subcommands {
+    if entry.name == os.Args[1] { entry.run(os.Args[2:]); return }
+  }
+  os.Exit(2)
+}
+`
+      );
+      const registry = "packages/envoy/cmd/dispatch/subcommands.go";
+      const table = `package main
+type subcommand struct { name string; run func([]string) }
+var subcommands = []subcommand{
+}
+`;
+      write(tree, registry, table);
+      const selected = commit(tree);
+      unlinkSync(join(tree, metadata));
+      write(
+        tree,
+        layout === "old" ? "go.mod" : "packages/envoy/go.mod",
+        `module ${layout === "old" ? rootModule : "github.com/sjawhar/envoy"}\n\ngo 1.24.0\n`
+      );
+      write(
+        tree,
+        "packages/envoy/internal/identity/identity.go",
+        'package identity\nconst Tree = "source-not-selected"\n'
+      );
+      write(
+        tree,
+        "packages/envoy/internal/dispatch/docs/storedorder.go",
+        `package docs
+import m "${sourcePrefix}/internal/identity"
+//go:generate echo "${sourcePrefix}/internal/identity"
+const Literal = "${sourcePrefix}/internal/identity"
+func Selected() string { return m.Tree }
+`
+      );
+      write(
+        tree,
+        "packages/envoy/cmd/dispatch/storedorder.go",
+        `package main
+import (
+  "fmt"
+  d "${sourcePrefix}/internal/dispatch/docs"
+)
+func storedOrder(_ []string) { fmt.Println(d.Selected(), d.Literal) }
+`
+      );
+      write(
+        tree,
+        registry,
+        table.replace(
+          "var subcommands = []subcommand{\n",
+          'var subcommands = []subcommand{\n\t{"stored-order", func(args []string) {\n\t\tstoredOrder(args)\n\t}},\n'
+        )
+      );
+      const overlay = commitAll(tree, "overlay-source");
+      const assignment = scriptAssignments(cluster);
+      const definitions = scriptFunctions(cluster);
+      const output = join(scratch("stored-order-binary"), "dispatch");
+      success(
+        shell(`
+REPO_DIR=${shellQuote(tree)}
+ENVOY_DIR=${shellQuote(join(repository, "packages/envoy"))}
+${assignment("STORED_ORDER_COMMAND")}
+${assignment("STORED_ORDER_FILES")}
+${assignment("STORED_ORDER_REGISTRY")}
+${assignment("STORED_ORDER_ANCHOR")}
+. ${shellQuote(join(import.meta.dir, "target-go.sh"))}
+${["build_at_commit", "stored_order_entry", "stored_order_register", "stored_order_overlay"].map(definitions).join("\n")}
+build_at_commit ${selected} ./cmd/dispatch ${shellQuote(output)} ${overlay}
+`)
+      );
+      expect(success(run([output, "stored-order"], repository))).toBe(
+        `selected-stored-order ${sourcePrefix}/internal/identity`
+      );
+      expect(run([output, "unknown-command"], repository).code).toBe(2);
+      expect(existsSync(join(tree, "packages/daemon"))).toBe(false);
+    });
+  }
+
+  for (const reader of ["cluster", "stack"] as const) {
+    test(`${reader} refuses a module-less selected archive beneath an enclosing module`, () => {
+      const tree = scratch("missing-envoy-module");
+      write(
+        tree,
+        "packages/envoy/cmd/dispatch/main.go",
+        'package main\nfunc main() { println("enclosing-module-leak") }\n'
+      );
+      write(tree, "packages/envoy/cmd/dispatch/pprof.go", "package main\n");
+      write(tree, "packages/envoy/internal/dispatch/store/migrations/0001_first.up.sql", "");
+      const selected = commit(tree);
+      const outer = scratch("enclosing-module");
+      write(outer, "go.mod", "module example.test/enclosing\n\ngo 1.24.0\n");
+      mkdirSync(join(outer, "bin"));
+      const output = join(outer, "bin/dispatch");
+      const definition = scriptFunctions(reader === "cluster" ? cluster : stack);
+      const helpers =
+        reader === "cluster"
+          ? definition("build_at_commit")
+          : ["resolve_commit", "newest_migration", "migration_versions", "write_build_json", "build_dispatch_at"].map(definition).join("\n");
+      const refused = shell(`
+REPO_DIR=${shellQuote(tree)}
+SRC=${shellQuote(tree)}
+ROOT=${shellQuote(join(outer, "stack"))}
+note() { :; }
+die() { printf '%s\\n' "$*" >&2; exit 1; }
+sha256_of() { sha256sum -- "$1" | cut -d' ' -f1; }
+${helpers}
+${reader === "cluster" ? "build_at_commit" : "build_dispatch_at"} ${selected} ${reader === "cluster" ? "./cmd/dispatch " : ""}${shellQuote(output)}
+`);
+      expect(refused.code).not.toBe(0);
+      expect(existsSync(output)).toBe(false);
+      expect(refused.stderr).toContain("no in-tree Go module");
+    });
+  }
+});
+
+describe("revocation selected module inputs", () => {
+  const definition = scriptFunctions(revocation);
+  for (const layout of ["old", "root"] as const) {
+    test(`the ${layout}-layout revocation checkout checks only its owning module pins`, () => {
+      const target = brokerClientTree(layout);
+      write(target.root, "go.sum", "");
+      if (layout === "old") write(target.root, "go.mod", "module example.test/outer\n\ngo 1.24.0\n");
+      commit(target.root);
+      expect(
+        success(
+          shell(`
+${definition("envoy_import_prefix")}
+envoy_import_prefix ${shellQuote(join(target.root, "packages/envoy"))}
+`)
+        )
+      ).toBe(target.prefix);
+      const clean = () =>
+        shell(`
+REPO_ROOT=${shellQuote(target.root)}
+ENVOY_DIR=${shellQuote(join(target.root, "packages/envoy"))}
+${definition("candidate_sources_clean")}
+candidate_sources_clean
+`);
+      success(clean());
+      for (const pin of ["go.sum", "go.mod"]) {
+        const original = readFileSync(join(target.root, pin), "utf8");
+        write(target.root, pin, original + "\n");
+        if (layout === "root") expect(clean().code).toBe(1);
+        else success(clean());
+        write(target.root, pin, original);
+      }
+      write(
+        target.root,
+        "packages/envoy/cipheraddr/addr.go",
+        'package cipheraddr\nconst Address = "dirty"\n'
+      );
+      expect(clean().code).toBe(1);
+    });
+  }
+
+  test("revocation rejects control bytes in decoded selected module paths", () => {
+    const tree = scratch("revocation-module-path");
+    mkdirSync(join(tree, "packages/envoy"), { recursive: true });
+    const currentCommand = `
+${definition("envoy_import_prefix")}
+envoy_import_prefix ${shellQuote(join(tree, "packages/envoy"))}
+`;
+    const command = `
+REPO_ROOT=${shellQuote(tree)}
+${definition("commit_cipherd_path")}
+`;
+    write(tree, "go.mod", "module example.test/root\n\ngo 1.24.0\n");
+    expect(success(shell(`${command}\ncommit_cipherd_path ${commit(tree)}`))).toBe(
+      "example.test/root/packages/envoy/cmd/cipherd"
+    );
+    expect(success(shell(currentCommand))).toBe("example.test/root/packages/envoy");
+    for (const control of ["\\n", "\\u0085"]) {
+      write(tree, "go.mod", `module "example.test/unsafe${control}path"\n\ngo 1.24.0\n`);
+      const refused = shell(`${command}\ncommit_cipherd_path ${commitAll(tree, "unsafe-module")}`);
+      expect(refused.code).not.toBe(0);
+      expect(refused.stdout).toBe("");
+      const current = shell(currentCommand);
+      expect(current.code).not.toBe(0);
+      expect(current.stdout).toBe("");
+    }
+  });
+
+  test("revocation quotes unsupported binary module paths in diagnostics", () => {
+    const tree = scratch("revocation-identity");
+    write(tree, "go.mod", "module example.test/unsupported\n\ngo 1.24.0\n");
+    write(tree, "main.go", "package main\nfunc main() {}\n");
+    const binary = join(tree, "broker");
+    success(run(["go", "-C", tree, "build", "-o", binary, "."], repository));
+    const bytes = readFileSync(binary);
+    const module = Buffer.from("example.test/unsupported");
+    const unsafe = Buffer.from("example.test/uns\u001bpported");
+    let position = bytes.indexOf(module);
+    expect(position).toBeGreaterThanOrEqual(0);
+    while (position >= 0) {
+      unsafe.copy(bytes, position);
+      position = bytes.indexOf(module, position + module.length);
+    }
+    writeFileSync(binary, bytes);
+    const refused = shell(`
+${definition("identity_of")}
+if identity_of ${shellQuote(binary)}; then exit 1; fi
+printf '%s\\n' "$WHY"
+`);
+    const diagnostic = success(refused);
+    expect(diagnostic).toContain("has unsupported Go build metadata");
+    expect(diagnostic).toContain("$'");
+    expect(diagnostic).not.toContain("\u001b");
+  });
+});
+
+describe("browser-cover selected Go bootstrap", () => {
+  const source = readFileSync(browserPod, "utf8");
+  const start = source.indexOf("\ngo_metadata=$tree/go.work\n");
+  const end = source.indexOf("\ndigest=$(curl", start);
+  if (start < 0 || end < 0) throw new Error("browser-cover Go bootstrap block is absent");
+  const bootstrap = source.slice(start, end);
+
+  for (const layout of ["old", "root"] as const) {
+    test(`the ${layout}-layout browser bootstrap reads selected default and commented metadata without Go`, () => {
+      const selected = scratch("browser-selected");
+      const caller = scratch("browser-caller");
+      write(caller, "go.work", "go 1.99.1\n");
+      write(
+        selected,
+        layout === "old" ? "go.work" : "go.mod",
+        `${layout === "root" ? "module example.test/selected\n\n" : ""}go 1.24.7 // selected SDK\n\ntoolchain default // use the go line\n`
+      );
+      copy(selected, ".github/actions/setup-bazel/go-version.sh");
+      const result = run(
+        [
+          "bash",
+          "-euo",
+          "pipefail",
+          "-c",
+          `
+tree=${shellQuote(selected)}
+fail_setup() { printf '%s\\n' "$*" >&2; exit 2; }
+go() { printf 'unexpected Go execution\\n' >&2; exit 97; }
+curl() { printf 'unexpected download\\n' >&2; exit 98; }
+export -f go curl
+${bootstrap}
+printf '%s\\n' "$gover"
+`,
+        ],
+        caller,
+        { GITHUB_WORKSPACE: caller }
+      );
+      expect(success(result)).toBe("1.24.7");
+    });
+  }
+
+  for (const helper of ["absent", "workspace-only"] as const) {
+    test(`the browser bootstrap preserves a selected historical ${helper} reader without Go`, () => {
+      const selected = scratch("browser-historical");
+      const caller = scratch("browser-historical-caller");
+      write(selected, "go.work", "go 1.24.6\n\ntoolchain default\n");
+      write(caller, "go.work", "go 1.99.1\n");
+      if (helper === "workspace-only") {
+        write(
+          selected,
+          ".github/actions/setup-bazel/go-version.sh",
+          `#!/usr/bin/env bash
+set -euo pipefail
+awk '$1 == "go" { print $2; exit }' "\${GITHUB_WORKSPACE:?}/go.work"
+`
+        );
+      }
+      const result = run(
+        [
+          "bash",
+          "-euo",
+          "pipefail",
+          "-c",
+          `
+tree=${shellQuote(selected)}
+fail_setup() { printf '%s\\n' "$*" >&2; exit 2; }
+go() { printf 'unexpected Go execution\\n' >&2; exit 97; }
+curl() { printf 'unexpected download\\n' >&2; exit 98; }
+export -f go curl
+${bootstrap}
+printf '%s\\n' "$gover"
+`,
+        ],
+        caller,
+        { GITHUB_WORKSPACE: caller }
+      );
+      expect(success(result)).toBe("1.24.6");
+    });
+  }
+
+  test("the browser bootstrap refuses invalid selected metadata before Go or download", () => {
+    const selected = scratch("browser-invalid");
+    write(selected, "go.mod", "module example.test/invalid\n\ngo invalid\n");
+    copy(selected, ".github/actions/setup-bazel/go-version.sh");
+    const refused = shell(`
+tree=${shellQuote(selected)}
+fail_setup() { printf 'BS-SETUP-FAILED %s\\n' "$*" >&2; exit 2; }
+go() { printf 'unexpected Go execution\\n' >&2; exit 97; }
+curl() { printf 'unexpected download\\n' >&2; exit 98; }
+export -f go curl
+${bootstrap}
+printf 'accepted-invalid-version\\n'
+`);
+    expect(refused.code).toBe(2);
+    expect(refused.stderr).toContain("BS-SETUP-FAILED");
+    expect(refused.stdout).toBe("");
+    expect(refused.stderr).not.toContain("unexpected");
+  });
+});
+
 const adapterRows: { head: Layout; target: Layout; candidate: boolean }[] = [
   { head: "old", target: "old", candidate: false },
   { head: "old", target: "root", candidate: false },
@@ -1406,14 +1903,6 @@ func DispatchPermissions(machine string) Permissions { return Permissions{Publis
 `;
 
 describe("live-rig grants across a module fold", () => {
-  test("legion-carry applies module_merge to the fixture tree", () => {
-    const { current, applied } = foldGrantsTree();
-    success(applied);
-    expect(success(run(["go", "-C", current, "list", "-m", "-f", "{{.Path}}"], repository))).toBe(
-      rootModule
-    );
-  });
-
   test("the grants renderer the fold leaves still builds in the pinned old module", () => {
     const { current, template, applied } = foldGrantsTree();
     if (applied.code !== 0) {

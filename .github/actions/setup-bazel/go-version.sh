@@ -20,8 +20,27 @@ else
   [ -e "$work" ] || work="$GITHUB_WORKSPACE/go.mod"
 fi
 [ -f "$work" ] || fail "there is no $work, which names the Go of Bazel's SDK"
-version=$(sed -n 's/^toolchain go\([^[:space:]]*\)[[:space:]]*$/\1/p' "$work")
-[ -n "$version" ] || version=$(sed -n 's/^go \([^[:space:]]*\)[[:space:]]*$/\1/p' "$work")
+version=$(awk '
+  { sub(/\/\/.*/, "") }
+  $1 == "go" {
+    if (NF != 2 || ++go_lines != 1) invalid = 1
+    version = $2
+  }
+  $1 == "toolchain" {
+    if (NF != 2 || ++toolchain_lines != 1) invalid = 1
+    toolchain = $2
+  }
+  END {
+    if (invalid) exit 1
+    if (toolchain != "" && toolchain != "default") {
+      if (toolchain !~ /^go/) exit 1
+      sub(/^go/, "", toolchain)
+      print toolchain
+    } else {
+      print version
+    }
+  }
+' "$work") || fail "$work has a malformed go or toolchain line"
 [ -n "$version" ] || fail "$work names no Go version in a toolchain or go line"
 [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail "$work names Go $version, which has no patch number"
 if [ "$output" = true ]; then

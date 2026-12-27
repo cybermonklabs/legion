@@ -143,8 +143,8 @@ envoy_import_prefix() {
     "$root_dir/"*) ;;
     *) return 1 ;;
   esac
-  mod_path="$(GOWORK=off go -C "$envoy_dir" list -m -f '{{.Path}}' 2>/dev/null)" || return 1
-  [ -n "$mod_path" ] || return 1
+  mod_path="$(GOWORK=off go -C "$envoy_dir" mod edit -json "$mod_file" 2>/dev/null |
+    jq -er '.Module.Path | select(type == "string" and length > 0) | select(explode | all(. >= 32 and (. < 127 or . > 159)))')" || return 1
   printf '%s%s\n' "$mod_path" "${envoy_dir#"${mod_file%/*}"}"
 }
 commit_cipherd_path() {
@@ -158,8 +158,8 @@ commit_cipherd_path() {
   fi
   tmp="$(mktemp -d "$TMPDIR/revocation-mod.XXXXXX")" || return 1
   if ! git -C "$REPO_ROOT" show "$commit:$mod_rel" >"$tmp/go.mod" 2>/dev/null ||
-    ! mod_path="$(GOWORK=off go mod edit -json "$tmp/go.mod" 2>/dev/null | jq -er '.Module.Path')" ||
-    [ -z "$mod_path" ]; then
+    ! mod_path="$(GOWORK=off go mod edit -json "$tmp/go.mod" 2>/dev/null |
+      jq -er '.Module.Path | select(type == "string" and length > 0) | select(explode | all(. >= 32 and (. < 127 or . > 159)))')"; then
     rm -rf -- "$tmp"
     return 1
   fi
@@ -174,7 +174,7 @@ CANDIDATE_IMPORT_PREFIX="$(envoy_import_prefix "$ENVOY_DIR")" ||
   refuse "Go could not determine this checkout's packages/envoy module path"
 CANDIDATE_CMD_PATH="$CANDIDATE_IMPORT_PREFIX/cmd/cipherd"
 identity_of() {
-  local binary="$1" expected_path="${2:-}" info cmd_path mod_path stamped revision
+  local binary="$1" expected_path="${2:-}" info cmd_path mod_path stamped revision quoted_cmd quoted_mod quoted_expected
   RECORDED=""
   WHY=""
   if [ ! -f "$binary" ] || [ ! -x "$binary" ]; then
@@ -187,17 +187,20 @@ identity_of() {
   fi
   cmd_path="$(awk 'NR > 1 && $1 == "path" { print $2; exit }' <<<"$info")"
   mod_path="$(awk 'NR > 1 && $1 == "mod" { print $2; exit }' <<<"$info")"
+  printf -v quoted_cmd '%q' "${cmd_path:-another command}"
+  printf -v quoted_mod '%q' "${mod_path:-none}"
   if [ -n "$expected_path" ]; then
     if [ "$cmd_path" != "$expected_path" ]; then
-      WHY="is a Go build of ${cmd_path:-another command}, not $expected_path"
+      printf -v quoted_expected '%q' "$expected_path"
+      WHY="is a Go build of $quoted_cmd, not $quoted_expected"
       return 1
     fi
   else
     case "$mod_path:$cmd_path" in
-      "github.com/sjawhar""/envoy:github.com/sjawhar""/envoy/cmd/cipherd" | \
-      "github.com/cybermonklabs""/legion:github.com/cybermonklabs""/legion/packages/envoy/cmd/cipherd") ;;
+      "github.com/sjawhar/envoy:github.com/sjawhar/envoy/cmd/cipherd" | \
+      "github.com/cybermonklabs/legion:github.com/cybermonklabs/legion/packages/envoy/cmd/cipherd") ;;
       *)
-        WHY="has unsupported Go build metadata (mod ${mod_path:-none}, path ${cmd_path:-none}), not a supported cmd/cipherd module layout"
+        WHY="has unsupported Go build metadata (mod $quoted_mod, path $quoted_cmd), not a supported cmd/cipherd module layout"
         return 1
         ;;
     esac
@@ -222,14 +225,28 @@ identity_of() {
 }
 absolute() { printf '%s/%s\n' "$(cd -- "$(dirname -- "$1")" && pwd)" "$(basename -- "$1")"; }
 
+candidate_sources_clean() {
+  local mod_file directory changes
+  local -a paths=(packages/envoy)
+  mod_file="$(GOWORK=off go -C "$ENVOY_DIR" env GOMOD)" || return 1
+  directory=${mod_file%/*}
+  case "$directory" in
+    "$REPO_ROOT") paths+=(go.mod go.sum) ;;
+    "$ENVOY_DIR") ;;
+    *) return 1 ;;
+  esac
+  changes="$(git -C "$REPO_ROOT" status --porcelain --untracked-files=no -- "${paths[@]}")" || return 1
+  [ -z "$changes" ]
+}
+
 [[ "$CIPHER_COMMIT" =~ ^[0-9a-f]{40}$ ]] || refuse "CIPHER_COMMIT must be a full 40-character commit sha, not '$CIPHER_COMMIT'"
 identity_of "$CIPHER_BINARY" "$CANDIDATE_CMD_PATH" || refuse "CIPHER_BINARY $CIPHER_BINARY $WHY"
 [ "$RECORDED" = "$CIPHER_COMMIT" ] || refuse "CIPHER_BINARY records commit $RECORDED, not CIPHER_COMMIT $CIPHER_COMMIT"
 CANDIDATE_BINARY="$(absolute "$CIPHER_BINARY")"
 checkout="$(git -C "$REPO_ROOT" rev-parse HEAD)"
 [ "$checkout" = "$CIPHER_COMMIT" ] || refuse "this checkout is at $checkout, not CIPHER_COMMIT $CIPHER_COMMIT: the probe and the candidate's holder are built from it"
-if [ -n "$(git -C "$REPO_ROOT" status --porcelain --untracked-files=no -- packages/envoy)" ]; then
-  refuse "this checkout has changes under packages/envoy, so a probe built from it is not $CIPHER_COMMIT's; commit or set them aside"
+if ! candidate_sources_clean; then
+  refuse "this checkout has changes in packages/envoy or its owning module pins, so a probe built from it is not $CIPHER_COMMIT's; commit or set them aside"
 fi
 BASELINE_BINARY=""
 CIPHER_BASELINE_COMMIT="${CIPHER_BASELINE_COMMIT:-}"

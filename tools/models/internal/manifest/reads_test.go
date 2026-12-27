@@ -1,6 +1,8 @@
 package manifest
 
 import (
+	"os"
+	"path/filepath"
 	"reflect"
 	"slices"
 	"testing"
@@ -96,6 +98,60 @@ func TestRootModuleGoTestKeepsWorkingDirectoryAndTracksOwner(t *testing.T) {
 	}
 	test["package"] = "./missing"
 	f.refused("go_tests[0].package", "directory does not exist")
+}
+
+func TestGoTestModuleFileLinkedOutsideTheRepositoryIsRefused(t *testing.T) {
+	outside := t.TempDir()
+	if err := os.WriteFile(filepath.Join(outside, "go.mod"), []byte("module example.com/example\ngo 1.23\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name, target string
+		refused      bool
+	}{
+		{"outside", filepath.Join(outside, "go.mod"), true},
+		{"control: inside", "../shared.mod", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFixture(t)
+			test := f.addGo(f.model, "replay")
+			test["module"], test["package"] = "packages/example", "./check"
+			addComparison(f.model, "goAgrees", "replay")
+			f.write("packages/example/check/check_test.go", "package check\n")
+			f.write("packages/shared.mod", "module example.com/example\ngo 1.23\n")
+			if err := os.Symlink(tc.target, filepath.Join(f.root, "packages/example/go.mod")); err != nil {
+				t.Fatal(err)
+			}
+			if tc.refused {
+				f.refused("go_tests[0].module", "outside the repository")
+			} else {
+				f.valid(1)
+			}
+		})
+	}
+}
+
+func TestRootReplacementOfANestedModuleReadsTheRootPinsNotTheRepository(t *testing.T) {
+	f := newFixture(t)
+	test := f.addGo(f.model, "replay")
+	test["module"], test["package"] = "packages/nested", "./check"
+	addComparison(f.model, "goAgrees", "replay")
+	f.write("go.mod", "module example.com/root\ngo 1.23\n")
+	f.write("packages/nested/go.mod", "module example.com/nested\ngo 1.23\nrequire example.com/root v0.0.0\nreplace example.com/root => ../..\n")
+	f.write("packages/nested/check/check_test.go", "package check\n")
+	f.save()
+	byModel, err := ValidationInputsByModel(t.Context(), f.root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []ModelInputs{{Model: "fixture", Paths: []ReadPath{
+		{fixtureDir, "model directory"}, {fixturePatch, "fault patch"}, {fixtureMain, "fault patch target"},
+		{"packages/nested/go.mod", "Go module file"}, {"packages/nested/check", "Go package directory"},
+		{"go.mod", "Go module file"}, {"go.sum", "Go module file"},
+	}}}
+	if !reflect.DeepEqual(byModel, want) {
+		t.Fatalf("inputs by model: %v, want %v", byModel, want)
+	}
 }
 
 func TestAModelThatNamesNothingElseReadsItsDirectory(t *testing.T) {

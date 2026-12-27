@@ -157,7 +157,7 @@ func validationPaths(ctx context.Context, m object, root string) ([]ReadPath, er
 		}
 		if args, _ := in.get("generate").([]any); len(args) != 0 {
 			program, _ := args[0].(string)
-			pin := generatorPinFor(root, program)
+			pin, _ := generatorPinFor(root, program)
 			if pin.path != "" {
 				paths = append(paths, ReadPath{pin.path, "generator tool pin"})
 			}
@@ -221,7 +221,9 @@ func validationPaths(ctx context.Context, m object, root string) ([]ReadPath, er
 			}
 		}
 		for _, input := range workspace.Inputs {
-			paths = append(paths, ReadPath{input, "Go replacement path"})
+			if input != "." {
+				paths = append(paths, ReadPath{input, "Go replacement path"})
+			}
 		}
 		for _, missing := range workspace.Missing {
 			paths = append(paths, ReadPath{missing, "Go replacement target"})

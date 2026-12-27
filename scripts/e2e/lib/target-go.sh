@@ -6,8 +6,9 @@ target_go_build() {
   local directory=$1
   if [ ! -x "$directory/target-go" ]; then
     mkdir -p "$directory" || return 1
-    cp "$target_go_source_dir/target-go.go.txt" "$directory/main.go" || return 1
-    (cd "$directory" && GOWORK=off GOFLAGS= CGO_ENABLED=0 go build -o target-go main.go) || return 1
+    cp "$target_go_source_dir/target-go.go.txt" "$directory/rewrite.go" || return 1
+    printf 'package main\n\nfunc main() { targetGoMain() }\n' >"$directory/main.go" || return 1
+    (cd "$directory" && GOWORK=off GOFLAGS= CGO_ENABLED=0 go build -trimpath -buildvcs=false -o target-go main.go rewrite.go) || return 1
   fi
   printf '%s\n' "$directory/target-go"
 }
@@ -27,7 +28,12 @@ module_root = module_file.resolve().parent
 if not module_root.is_relative_to(tree):
     sys.exit("target Go module is outside the selected tree")
 relative = (tree / directory).resolve().relative_to(module_root).as_posix()
-prefix = json.load(sys.stdin)["Module"]["Path"]
+metadata = json.load(sys.stdin)
+prefix = (metadata.get("Module") or {}).get("Path")
+if not isinstance(prefix, str) or not prefix:
+    sys.exit("target Go module metadata has no module Path")
+if any(ord(character) < 32 or 127 <= ord(character) <= 159 for character in prefix):
+    sys.exit("target Go module Path contains control bytes: " + ascii(prefix))
 print(prefix if relative == "." else prefix + "/" + relative)
 ' "$tree" "$directory" "$module_file"
 }

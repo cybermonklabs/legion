@@ -55,7 +55,28 @@ def publish(path, version, files):
 def server(path, version, says):
     publish(path, version, {
         "go.mod": f"module {path}\n\ngo 1.21.0\n",
-        "main.go": 'package main\n\nimport "os"\n\nfunc main() {\n\tos.Stdout.WriteString("nats-server: %s\\n")\n}\n' % says,
+        "main.go": '''package main
+
+import (
+    "fmt"
+    "os"
+    "os/signal"
+    "syscall"
+)
+
+func main() {
+    if len(os.Args) == 2 && os.Args[1] == "--version" {
+        fmt.Println("nats-server: %s")
+        return
+    }
+    fmt.Println("Listening for client connections on 127.0.0.1:4222")
+    fmt.Println("Starting http monitor on 127.0.0.1:8222")
+    fmt.Println("Server is ready")
+    stopped := make(chan os.Signal, 1)
+    signal.Notify(stopped, syscall.SIGTERM, syscall.SIGINT)
+    <-stopped
+}
+''' % says,
     })
 
 
@@ -102,9 +123,11 @@ def rule(name, kind, **attributes):
 
 rule("//bazel/postgres:server_pg_stat", "postgres_server", args=["-c", "shared_preload_libraries=pg_stat_statements"])
 for module in ("envoy", "daemon"):
-    rule(f"//packages/{module}/internal/jobfixture:fixture_test", "go_test", args=["-test.skip", "^(TestOptIn)$$"])
-rule("//packages/envoy/internal/jobfixture:fixture_opt_in_test", "go_test",
-     tags=["ci-excluded"], args=["-test.run", "^(TestOptIn)$$"])
+    for package in ("jobfixture", "jobpolicy"):
+        rule(f"//packages/{module}/internal/{package}:fixture_test", "go_test", args=["-test.skip", "^(TestOptIn)$$"])
+        if module == "envoy":
+            rule(f"//packages/{module}/internal/{package}:fixture_opt_in_test", "go_test",
+                 tags=["ci-excluded"], args=["-test.run", "^(TestOptIn)$$"])
 Path(sys.argv[1]).write_text("".join(json.dumps(row) + "\n" for row in rows))
 PY
   cat >"$scratch/bin/bazel" <<'BASH'
@@ -174,6 +197,75 @@ func TestUnexpected(t *testing.T) { t.Skip("fixture unexpected skip") }
 GO
     : >"$package/BUILD.bazel"
   done
+  for module in envoy daemon; do
+    package=$1/packages/$module/internal/jobpolicy
+    mkdir -p "$package"
+    printf 'package jobpolicy\n\nconst helperKind = "%s"\n' "$module" >"$package/fixture.go"
+    cat >"$package/fixture_test.go" <<'GO'
+package jobpolicy
+
+import (
+	"os"
+	"path/filepath"
+	"testing"
+)
+
+func TestParent(t *testing.T) {
+	if os.Getenv("MODULE_JOB_ALLOWED_SUBTEST") != "0" {
+		t.Run("allowed", func(t *testing.T) { t.Skip("fixture allowance") })
+	}
+	if os.Getenv("MODULE_JOB_UNEXPECTED_SKIP") == "1" {
+		t.Run("unexpected", func(t *testing.T) { t.Skip("fixture unexpected skip") })
+	}
+}
+
+func TestOptIn(t *testing.T) { t.Skip("fixture opt-in capability") }
+func TestAllowed(t *testing.T) { t.Skip("fixture allowance") }
+
+func TestNATSHelper(t *testing.T) {
+	want := os.Getenv("MODULE_JOB_WANT_HELPER")
+	if want == "" {
+		return
+	}
+	if want == "by-package" {
+		want = helperKind
+	}
+	helper := os.Getenv("LEGION_TEST_NATS_IMAGE_HELPER")
+	if want == "absent" {
+		absent := ""
+		if helperKind == "daemon" {
+			absent = "not-run"
+		}
+		if helper != "" || os.Getenv("LEGION_TEST_IMAGE_HELPER_ABSENT") != absent {
+			t.Fatalf("helper=%q absent=%q", helper, os.Getenv("LEGION_TEST_IMAGE_HELPER_ABSENT"))
+		}
+		return
+	}
+	if want == "daemon" {
+		if helper != "natsimage" || os.Getenv("RUNFILES_DIR") == "" {
+			t.Fatalf("helper=%q runfiles=%q", helper, os.Getenv("RUNFILES_DIR"))
+		}
+		helper = filepath.Join(os.Getenv("RUNFILES_DIR"), helper)
+	} else if want == "envoy" {
+		if !filepath.IsAbs(helper) || filepath.Base(helper) != "natsimage-go" || os.Getenv("RUNFILES_DIR") != "" {
+			t.Fatalf("helper=%q runfiles=%q", helper, os.Getenv("RUNFILES_DIR"))
+		}
+		if os.Getenv("TESTNATS_SERVER_2_15_4") == "" {
+			t.Fatal("Envoy step has no staged server variable")
+		}
+	} else {
+		t.Fatalf("unknown helper kind %q", want)
+	}
+	if info, err := os.Stat(helper); err != nil || info.Mode()&0111 == 0 {
+		t.Fatalf("helper %q is not executable: %v", helper, err)
+	}
+}
+GO
+    : >"$package/BUILD.bazel"
+  done
+  package=$1/packages/envoy/internal/testnats/cmd/natsimage
+  mkdir -p "$package"
+  printf 'package main\n\nfunc main() {}\n' >"$package/process.go"
 }
 
 module_job_git() { "${git_env[@]}" git -C "$repo" "$@"; }
@@ -235,13 +327,31 @@ module_job_run() {
     "$@" >"$scratch/$name.log" 2>&1 || status=$?
 }
 
+module_job_policy_result() {
+  local name=$1 destination=$2 mode=$3 tests=TestParent,TestAllowed,TestOptIn
+  case $mode in
+    named) ;;
+    named-unexpected) tests=TestParent ;;
+    *) tests='*' ;;
+  esac
+  rm -rf "$FAKE_POD"
+  mkdir -p "$FAKE_POD"
+  cp -a "$destination/." "$FAKE_POD/"
+  tar -xf "$destination/artifacts.tar" -C "$FAKE_POD"
+  status=0
+  TMPDIR="$scratch/tmp" "${git_env[@]}" LEGION_BUILD_JOB_SETTINGS="$scratch/settings.json" \
+    bash "$repo/scripts/e2e/daemon-go-job.sh" --ref HEAD --no-nats --session s --session-title t \
+    --out "$scratch/$name-client" --step "packages//envoy/./internal/jobpolicy/:.:$tests" \
+    >"$scratch/$name-client.log" 2>&1 || status=$?
+}
+
 # shellcheck disable=SC2034 # The caller reads tools.
 module_job_runner_tools() {
   local source_root
   source_root=$(cd -- "$e2e/../.." && pwd -P)
   tools=$scratch/tools
   mkdir -p "$tools/scripts/e2e/lib" "$tools/bazel/go" "$tools/packages/envoy/scripts"
-  cp "$lib/daemon-go-job-run.sh" "$lib/report-port.sh" "$lib/daemon-go-events.jq" "$lib/pinned-toolchain.sh" "$tools/"
+  cp "$lib/daemon-go-job-run.sh" "$lib/report-port.sh" "$lib/daemon-go-events.jq" "$lib/pinned-toolchain.sh" "$lib/daemon-go-nats-image.py" "$tools/"
   cp "$lib/daemon-go-job-envoy.py" "$tools/scripts/e2e/lib/"
   cp "$source_root/bazel/bazel_patterns.py" "$tools/bazel/"
   cp "$source_root/bazel/go/go_name_lists.py" "$source_root/bazel/go/go_build_tags.py" "$tools/bazel/go/"
@@ -269,12 +379,20 @@ PY
 }
 
 module_job_runner_tree() {
-  local dir=$1 layout=$2 package=github.com/sjawhar/envoy/internal/jobfixture
+  local dir=$1 layout=$2 package=github.com/sjawhar/envoy/internal/jobfixture policy_package
   [ "$layout" = old ] || package=github.com/cybermonklabs/legion/packages/envoy/internal/jobfixture
+  policy_package=${package%/jobfixture}/jobpolicy
   module_job_packages "$dir"
-  module_job_metadata "$dir" "$layout" '' '' ''
+  if [ "$layout" = nested-envoy ]; then
+    module_job_metadata "$dir" root '' '' ''
+    module_job_go_mod "$dir/packages/envoy/internal/jobpolicy" example.test/jobpolicy '' '' ''
+    policy_package=example.test/jobpolicy
+  else
+    module_job_metadata "$dir" "$layout" '' '' ''
+  fi
   mkdir -p "$dir/packages/envoy/scripts"
-  printf "EXPECTED_SKIPS='%s TestAllowed fixture allowance'\n" "$package" >"$dir/packages/envoy/scripts/database-skips.sh"
+  printf "EXPECTED_SKIPS='%s TestAllowed fixture allowance\n%s TestAllowed fixture allowance\n%s TestParent/allowed fixture allowance'\n" \
+    "$package" "$policy_package" "$policy_package" >"$dir/packages/envoy/scripts/database-skips.sh"
 }
 
 # shellcheck disable=SC2034 # The caller reads nats_status and nats_version.

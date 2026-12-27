@@ -34,6 +34,17 @@ check "--output appends the setup-go output" "$(is "$(cat "$GITHUB_OUTPUT")" $'e
 check "--output accepts explicit metadata" "$(is "$(bash "$script" --output "$work/workspace/go.work")" "")"
 check "explicit --output appends its version" "$(is "$(cat "$GITHUB_OUTPUT")" $'earlier=value\ngo-version=1.28.3\ngo-version=1.27.4')"
 
+printf 'go 1.27.3 // workspace minimum\n\ntoolchain go1.27.4 // selected SDK\n' > "$work/workspace/go.work"
+check "workspace toolchain accepts a trailing comment" "$(is "$(bash "$script" "$work/workspace/go.work")" 1.27.4)"
+printf 'module example.invalid/new\n\ngo 1.28.3 // module minimum\n\ntoolchain go1.28.4 // selected SDK\n' > "$work/root-module/go.mod"
+check "root module toolchain accepts a trailing comment" "$(is "$(bash "$script")" 1.28.4)"
+printf 'go 1.27.3 // workspace SDK\n\ntoolchain default // use the go directive\n' > "$work/workspace/go.work"
+check "workspace toolchain default uses go" "$(is "$(bash "$script" "$work/workspace/go.work")" 1.27.3)"
+printf 'module example.invalid/new\n\ngo 1.28.3 // module SDK\n\ntoolchain default // use the go directive\n' > "$work/root-module/go.mod"
+check "root module toolchain default uses go" "$(is "$(bash "$script")" 1.28.3)"
+printf 'module example.invalid/new\n\ngo 1.28.5 // module SDK\n' > "$work/root-module/go.mod"
+check "go directive without toolchain accepts a trailing comment" "$(is "$(bash "$script")" 1.28.5)"
+
 refuses() {
   local description=$1 status=0 output
   shift
@@ -51,6 +62,18 @@ printf 'go 1.28\n' > "$work/invalid.mod"
 refuses "a go version without a patch" "$work/invalid.mod"
 printf 'go 1.28.3\ntoolchain go1.28\n' > "$work/invalid.mod"
 refuses "a toolchain version without a patch despite a valid go version" "$work/invalid.mod"
+printf 'go 1.28.3\ntoolchain go1.28 // selected SDK\n' > "$work/invalid.mod"
+refuses "a commented toolchain version without a patch" "$work/invalid.mod"
+printf 'go 1.28 // module SDK\ntoolchain default\n' > "$work/invalid.mod"
+refuses "toolchain default with a patchless go version" "$work/invalid.mod"
+printf 'toolchain default\n' > "$work/invalid.mod"
+refuses "toolchain default without a go version" "$work/invalid.mod"
+printf 'go 1.28.3\ntoolchain invalid\n' > "$work/invalid.mod"
+refuses "a malformed toolchain despite a valid go version" "$work/invalid.mod"
+printf 'go 1.28.3 extra\n' > "$work/invalid.mod"
+refuses "a malformed go directive" "$work/invalid.mod"
+printf 'go 1.28.3\ntoolchain go1.28.4 extra\n' > "$work/invalid.mod"
+refuses "a malformed toolchain directive despite a valid go version" "$work/invalid.mod"
 
 printf 'go 1.28\n' > "$work/root-module/go.work"
 refuses "invalid workspace metadata despite a valid root module"

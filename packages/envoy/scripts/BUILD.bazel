@@ -708,6 +708,11 @@ exports_files(
     visibility = ["//packages/envoy:__pkg__"],
 )
 
+exports_files(
+    ["revocation-check.sh"],
+    visibility = ["//scripts/e2e/lib:__pkg__"],
+)
+
 filegroup(
     name = "reads_dispatch",
     srcs = ["extract-envoy-image.sh"],

@@ -6,6 +6,7 @@ import {
   readdirSync,
   readFileSync,
   realpathSync,
+  writeFileSync,
 } from "node:fs";
 import path from "node:path";
 import { goOutputSync } from "@legion/test-fixtures/go-command";
@@ -775,8 +776,10 @@ export function parserOverlay(
   const tool = path.join(directory, "target-go");
   if (!existsSync(tool)) {
     const main = path.join(directory, "target-go-main.go");
-    copyFileSync(IMPORT_REWRITER, main);
-    goOutputSync(["build", "-trimpath", "-buildvcs=false", "-o", tool, main], {
+    const rewriter = path.join(directory, "target-go-rewrite.go");
+    copyFileSync(IMPORT_REWRITER, rewriter);
+    writeFileSync(main, "package main\n\nfunc main() { targetGoMain() }\n");
+    goOutputSync(["build", "-trimpath", "-buildvcs=false", "-o", tool, main, rewriter], {
       cwd: directory,
       env: {
         ...environmentOf(BUILD_ENVIRONMENT),
@@ -803,7 +806,7 @@ export function parserOverlay(
   );
   if (rewritten.exitCode !== 0) {
     throw new Error(
-      `parser import materialization from ${from} to ${to} exited ${rewritten.exitCode}: ${rewritten.stderr.toString()}`
+      `parser import materialization from ${JSON.stringify(from)} to ${JSON.stringify(to)} exited ${rewritten.exitCode}: ${rewritten.stderr.toString()}`
     );
   }
   return replacements;

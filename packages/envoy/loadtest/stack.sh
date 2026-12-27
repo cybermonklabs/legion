@@ -791,6 +791,8 @@ build_dispatch_at() {
     : >"$tree/.complete"
   fi
   BUILT_TREE=$tree/packages/envoy
+  [ -f "$BUILT_TREE/go.mod" ] || [ -f "$tree/go.mod" ] ||
+    die "selected commit $sha has no in-tree Go module for packages/envoy"
   local overlay=false
   if [ ! -f "$BUILT_TREE/cmd/dispatch/pprof.go" ]; then
     cp -f -- "$PPROF_OVERLAY" "$BUILT_TREE/cmd/dispatch/zz_loadtest_pprof.go"

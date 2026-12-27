@@ -526,7 +526,7 @@ daemon_go_main() {
   if [ "$nats" = true ]; then
     package_parallel=(-p 1)
     daemon_go_nats_server "$scratch/bin" "$config" || return 3
-    if jq -e 'any(.steps[]; .dir == "packages/daemon")' "$config" >/dev/null; then
+    if jq -e 'any(.steps[]; .dir // "" | . == "packages/daemon" or startswith("packages/daemon/"))' "$config" >/dev/null; then
       daemon_helper="$scratch/bin/natsimage"
       install -m 0755 "$(dirname "$0")/daemon-go-nats-image.py" "$daemon_helper" || return 3
       export JOB_NATS_SERVER="$scratch/bin/nats-server"
@@ -546,7 +546,7 @@ daemon_go_main() {
     export LEGION_TEST_NATS_URL="nats://127.0.0.1:$client_port"
     export LEGION_TEST_NATS_MONITOR_URL="http://127.0.0.1:$port"
     if [ -f packages/envoy/internal/testnats/cmd/natsimage/process.go ] &&
-      jq -e 'any(.steps[]; .dir != null and .dir != "packages/daemon")' "$config" >/dev/null; then
+      jq -e 'any(.steps[]; .dir // "" | . == "packages/envoy" or startswith("packages/envoy/"))' "$config" >/dev/null; then
       local release
       release=$("$scratch/bin/nats-server" --version)
       release=${release##* v}
@@ -605,11 +605,11 @@ daemon_go_main() {
     else
       dir=$(jq -r '.dir' <<<"$step")
       runfiles=()
-      if [ "$dir" = packages/daemon ] && [ -n "$daemon_helper" ]; then
+      if [[ $dir == packages/daemon || $dir == packages/daemon/* ]] && [ -n "$daemon_helper" ]; then
         runfiles=("RUNFILES_DIR=${daemon_helper%/*}" "LEGION_TEST_NATS_IMAGE_HELPER=${daemon_helper##*/}")
-      elif [ "$dir" = packages/daemon ] && [ "$nats" = false ]; then
+      elif [[ $dir == packages/daemon || $dir == packages/daemon/* ]] && [ "$nats" = false ]; then
         runfiles=(LEGION_TEST_IMAGE_HELPER_ABSENT=not-run)
-      elif [ "$dir" != packages/daemon ] && [ -n "$go_helper" ]; then
+      elif [[ $dir == packages/envoy || $dir == packages/envoy/* ]] && [ -n "$go_helper" ]; then
         runfiles=("LEGION_TEST_NATS_IMAGE_HELPER=$go_helper")
       fi
       mapfile -t packages < <(jq -r '.packages[]' <<<"$step")
@@ -718,11 +718,11 @@ daemon_go_main() {
           [ "$status" -eq 0 ] || step_status=$status
         done <<<"$invocations"
       fi
-      if [[ $dir == packages/envoy &&
+      if [[ ( $dir == packages/envoy || $dir == packages/envoy/* ) &&
         ( -e packages/envoy/scripts/database-skips.sh || -L packages/envoy/scripts/database-skips.sh ) ]]; then
         count_skips=false
         if [ "$whole" = true ]; then check_mode=whole; fi
-        check=$(env "${comparison_env[@]}" python3 "$(dirname "$0")/scripts/e2e/lib/daemon-go-job-envoy.py" "$logged" "$package_prefix" "$check_mode" \
+        check=$(env "${comparison_env[@]}" python3 "$(dirname "$0")/scripts/e2e/lib/daemon-go-job-envoy.py" "$logged" "$package_prefix" "$check_mode" "$dir" \
           <<<"$runnable_names" 2>>"$errors") || { cat "$errors" >&2; return 3; }
       fi
     fi

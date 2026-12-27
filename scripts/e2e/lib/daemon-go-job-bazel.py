@@ -10,10 +10,11 @@ from pathlib import Path
 SERVER = "//bazel/postgres:server_pg_stat"
 
 
-def go_environment():
-    # Match the worker's compilation platform and do not let listing attach to a caller's
-    # test database or broker from TestMain.
-    env = dict(os.environ, GOWORK="auto", GOOS="linux", GOARCH="amd64", CGO_ENABLED="1",
+def go_environment(root, directory):
+    # A caller's workspace and service URLs must not affect package selection or TestMain.
+    workspace = next((str(parent / "go.work") for parent in (directory, *directory.parents)
+                      if parent.is_relative_to(root) and (parent / "go.work").is_file()), "off")
+    env = dict(os.environ, GOWORK=workspace, GOOS="linux", GOARCH="amd64", CGO_ENABLED="1",
                GOFLAGS="-mod=readonly")
     for key in ("DISPATCH_TEST_DATABASE_URL", "DISPATCH_TEST_DATABASE_URL_FROM",
                 "DISPATCH_PG_STAT_DATABASE_URL", "BROKER_TEST_DATABASE_URL",
@@ -25,9 +26,9 @@ def go_environment():
 
 def resolve(root, steps):
     resolved = {}
-    go_env = go_environment()
     for step in (step for step in steps if "script" not in step):
         module = root / step["dir"]
+        go_env = go_environment(root, module)
         packages = {}
         for spec in step["packages"]:
             key = (module, spec)
@@ -155,7 +156,7 @@ def report_list_failure(result, module):
     sys.exit(f"go test -list exited {result.returncode} in {module} without naming a failed package")
 
 
-def test_census(module, packages, race, cache):
+def test_census(root, module, packages, race, cache):
     """List the real test binaries once per package and read Go's package-tagged output."""
     uncached = {pkg["import_path"]: pkg["path"] for pkg in packages.values()
                 if (module, pkg["import_path"]) not in cache}
@@ -164,7 +165,7 @@ def test_census(module, packages, race, cache):
         result = subprocess.run(
             ["go", "-C", str(module), "test", "-json", *flags, "-list", "^Test[A-Za-z0-9_]*$",
              *uncached.values()],
-            env=go_environment(), text=True, stdout=subprocess.PIPE, check=False,
+            env=go_environment(root, module), text=True, stdout=subprocess.PIPE, check=False,
         )
         if result.returncode:
             report_list_failure(result, module)
@@ -263,7 +264,7 @@ def route(root, steps, rules, command, race):
             continue
         # One package needs no census: the Go Job already detects missing names there. For
         # several packages a test absent from one is not missing if another owns it.
-        ownership = (test_census(root / step["dir"], packages, race, cache)
+        ownership = (test_census(root, root / step["dir"], packages, race, cache)
                      if len(packages) > 1 else {next(iter(packages)): set(step["tests"])})
         if missing := set(step["tests"]) - set().union(*ownership.values()):
             sys.exit(f"tests missing from all requested Go packages in {step['dir']}: {', '.join(sorted(missing))}")

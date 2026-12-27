@@ -29,8 +29,13 @@ fi
 go_metadata=$tree/go.work
 [ -e "$go_metadata" ] || go_metadata=$tree/go.mod
 [ -f "$go_metadata" ] || fail_setup "the selected tree has no Go workspace or root module metadata"
-gover=$(awk '$1 == "toolchain" {sub(/^go/, "", $2); print $2; exit}' "$go_metadata")
-[ -n "$gover" ] || gover=$(awk '$1 == "go" {print $2; exit}' "$go_metadata")
+go_reader=$tree/.github/actions/setup-bazel/go-version.sh
+if [ -f "$go_reader" ]; then
+  gover=$(GITHUB_WORKSPACE="$tree" bash "$go_reader" "$go_metadata") || fail_setup "read Go version from $go_metadata"
+else
+  gover=$(awk '$1 == "toolchain" && $2 != "default" {sub(/^go/, "", $2); print $2; exit}' "$go_metadata")
+  [ -n "$gover" ] || gover=$(awk '$1 == "go" {print $2; exit}' "$go_metadata")
+fi
 [[ $gover =~ ^[0-9]+\.[0-9]+(\.[0-9]+)?$ ]] || fail_setup "$go_metadata names no Go version ('$gover')"
 digest=$(curl -fsSL --retry 5 'https://go.dev/dl/?mode=json&include=all' | jq -r --arg f "go$gover.linux-amd64.tar.gz" '.[].files[] | select(.filename == $f) | .sha256' | head -n 1)
 [[ $digest =~ ^[0-9a-f]{64}$ ]] || fail_setup "go.dev lists no digest for go$gover"

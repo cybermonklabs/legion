@@ -523,6 +523,7 @@ tool_harness_test(
         "open-docs-2026-11-30.json",
         ":common_scripts",
         "//scripts/e2e/lib:reads_envoy_loadtest",
+        "//scripts/e2e/lib:target_go",
     ],
     deadline = 60,
     deadline_variable = "LEGION_PROOF_DEADLINE_MS",
@@ -595,7 +596,15 @@ go_test(
 # keep
 exports_files(
     ["cluster/cluster.sh"],
-    visibility = ["//packages/envoy/internal/dispatch/store:__pkg__"],
+    visibility = [
+        "//packages/envoy/internal/dispatch/store:__pkg__",
+        "//scripts/e2e/lib:__pkg__",
+    ],
+)
+
+exports_files(
+    ["stack.sh"],
+    visibility = ["//scripts/e2e/lib:__pkg__"],
 )
 
 # gazelle:exclude cgroup_test.go

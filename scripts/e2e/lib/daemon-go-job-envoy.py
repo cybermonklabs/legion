@@ -79,7 +79,7 @@ def check_report(report, directory, package, selected, excluded, whole):
     return decision
 
 
-def judge(log, package_prefix, tests, whole):
+def judge(log, package_prefix, tests, whole, step_directory):
     reasons, opt_ins, excluded, checked = {}, {}, {}, set()
     details, opted_results = [], {}
     with tempfile.TemporaryDirectory() as temp:
@@ -109,7 +109,7 @@ def judge(log, package_prefix, tests, whole):
                             part in ("", ".", "..") for part in relative[1:].split("/"))):
                         raise ValueError(f"not an Envoy test package: {package}")
                     opt_ins[package], excluded[package] = target_selection(
-                        Path("packages/envoy" + relative), tests, allowances.get(package, set()), whole,
+                        step_directory / relative.removeprefix("/"), tests, allowances.get(package, set()), whole,
                     )
                 target = opt_ins[package].get(name.split("/", 1)[0])
                 key = package, name
@@ -151,6 +151,7 @@ def judge(log, package_prefix, tests, whole):
 
 if __name__ == "__main__":
     try:
-        print(json.dumps(judge(Path(sys.argv[1]), sys.argv[2], set(json.load(sys.stdin)), sys.argv[3] == "whole")))
+        print(json.dumps(judge(Path(sys.argv[1]), sys.argv[2], set(json.load(sys.stdin)),
+                               sys.argv[3] == "whole", Path(sys.argv[4]))))
     except (OSError, ValueError, KeyError, QueryFailed) as error:
         sys.exit(f"Envoy database skip check: {error}")

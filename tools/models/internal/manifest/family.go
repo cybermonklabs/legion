@@ -70,7 +70,11 @@ func (v validator) family(in object, kind, field string, names set) error {
 		return nil
 	}
 	if GeneratorIsTool(v.root, program) {
-		v.recordPath(filepath.Join(v.root, generatorPinFor(v.root, program).path))
+		pin, _ := generatorPinFor(v.root, program)
+		v.recordPath(filepath.Join(v.root, pin.path))
+		if i := goRunPackage(v.root, args); i >= 0 {
+			return v.error(fmt.Sprintf("%s.generate[%d]", field, i), "a family's scratch tree holds the model directory and the regular repository files its generator arguments name, and no Go module, so go run cannot build this package there; name the generator's Go files")
+		}
 		return nil
 	}
 	if _, err := v.path(program, field+".generate[0]", "", "file"); err == nil {
@@ -89,12 +93,36 @@ var generatorPins = map[string]generatorPin{
 	"go":  {"tools/go.mod", regexp.MustCompile(`(?m)^go[ \t]+[0-9]+\.[0-9]+(?:\.[0-9]+)?[ \t]*$`)},
 }
 
-func generatorPinFor(root, program string) generatorPin {
-	pin := generatorPins[program]
-	if program == "go" && !RegularFile(filepath.Join(root, pin.path)) && RegularFile(filepath.Join(root, "go.mod")) {
-		pin.path = "go.mod"
+func generatorPinFor(root, program string) (generatorPin, bool) {
+	pin, known := generatorPins[program]
+	if program != "go" {
+		return pin, known
 	}
-	return pin
+	tools, err := ToolsModule(root)
+	if err != nil || tools == "" {
+		return pin, false
+	}
+	pin.path = filepath.Join(tools, "go.mod")
+	return pin, true
+}
+
+func goRunPackage(root string, args []any) int {
+	if len(args) < 2 || args[0] != "go" || args[1] != "run" {
+		return -1
+	}
+	for i := 2; i < len(args); i++ {
+		arg := args[i].(string)
+		if relative(arg) && RegularFile(filepath.Join(root, arg)) {
+			return -1
+		}
+		if strings.HasPrefix(arg, "-") {
+			continue
+		}
+		if strings.Contains(arg, "...") || relative(arg) && fileKind(filepath.Join(root, arg), "directory") {
+			return i
+		}
+	}
+	return -1
 }
 
 func (p generatorPin) valid(root string) bool {
@@ -113,8 +141,8 @@ func GeneratorIsTool(root, program string) bool {
 	if program == "quint" {
 		return quintGeneratorPinned()
 	}
-	pin := generatorPinFor(root, program)
-	return pin.path != "" && pin.valid(root)
+	pin, ok := generatorPinFor(root, program)
+	return ok && pin.valid(root)
 }
 
 func RelativePath(path string) bool { return relative(path) }

@@ -215,6 +215,17 @@ PY
   go version -m "$out" >"$evidence/$(basename "$out")-buildinfo.txt"
 }
 
+build_client_census() {
+  local directory=$target_go_dir/broker-client-census
+  if [ ! -x "$directory/census" ]; then
+    mkdir -p "$directory" || return 1
+    cp "$target_go_source_dir/target-go.go.txt" "$directory/rewrite.go" || return 1
+    cp "$target_go_source_dir/broker-boot-recovery-census.go.txt" "$directory/main.go" || return 1
+    (cd "$directory" && GOWORK=off GOFLAGS= CGO_ENABLED=0 go build -trimpath -buildvcs=false -o census main.go rewrite.go) || return 1
+  fi
+  printf '%s\n' "$directory/census"
+}
+
 bind_clients() {
   local tree=$1 name=$2 envoy_prefix tool
   go -C "$tree/packages/daemon" env -json GOWORK GOMOD GOFLAGS GOTOOLCHAIN GOVERSION GOOS GOARCH CGO_ENABLED GOEXPERIMENT \
@@ -232,8 +243,8 @@ PY
   envoy_prefix=$(target_go_prefix "$tree" packages/envoy) || return 1
   go -C "$tree/packages/daemon" list -deps -json -tags e2e "$envoy_prefix/cipheraddr" "$envoy_prefix/cipherclient" \
     >"$work/$name-client-packages.json" || return 1
-  tool=$(target_go_build "$target_go_dir") || return 1
-  "$tool" census "$tree" "$work/$name-client-packages.json" \
+  tool=$(build_client_census) || return 1
+  "$tool" "$tree" "$work/$name-client-packages.json" \
     "$evidence/$name-client-sources.json" "$evidence/$name-client-comparison.json" \
     "$envoy_prefix" "$envoy_prefix/cipheraddr" "$envoy_prefix/cipherclient"
 }
