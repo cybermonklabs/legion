@@ -86,10 +86,10 @@ func TestAKnownBucketOpenWhileNATSReconnectsFailsByName(t *testing.T) {
 // made one attempt and sent nothing else is read from the publishes the server refused that store's
 // connection, in order, up to a mark published once the open returned: the grant carries no subject
 // the open asks on. The store below retries every 100 ms, and its retry's lookups would race the
-// count; its one log line is no count, since a start
-// writes it once however many attempts it makes. That the attempt waits knownBucketOpenWait, and not
-// nats.go's five seconds or the serve wait, is read from the store's open wait and from the wait of
-// the attempt's own JetStream context (knownJetStream), so an attempt without that wait fails the
+// count; its one log line is no count, since a start writes it once however many attempts it makes.
+// That the attempt waits knownBucketOpenWait, and not nats.go's five seconds or the serve wait, is
+// read from the store's open wait and from the wait of the attempt's own JetStream context
+// (knownJetStream), so an attempt without that wait fails the
 // row. The store hands the row that context before the attempt sends anything, and asks through the
 // one the row hands back (withKnownSessionOpenings), which counts each call that sends a request:
 // the attempt's one request must be KeyValue, which takes no wait of its own, so it waits the
@@ -116,11 +116,12 @@ func TestAKnownSessionStoreOpensItsDeniedBucketOnceTheGrantArrives(t *testing.T)
 	unanswered := &lockedWriter{}
 	const retryAfter = time.Hour + time.Second
 	retry := clocktest.New(time.Now())
+	serveWait := untilGiveUp(t)
 	go func() {
 		known, err := OpenKnownSessions(t.Context(), counting,
 			WithKnownSessionReplicas(1),
 			WithKnownSessionLogger(slog.New(slog.NewTextHandler(unanswered, nil))),
-			WithKnownSessionServeWait(untilGiveUp(t)),
+			WithKnownSessionServeWait(serveWait),
 			WithKnownSessionTimers(retry),
 			withKnownSessionRetry(retryAfter, retryAfter),
 			withKnownSessionOpenings(func(opening nats.JetStreamContext) nats.JetStreamContext {
