@@ -134,7 +134,6 @@ var IndexPasses = map[string]string{
 	"graphstore/append.go#queueChangedByRun":                   "the changed_by_run tuples the write owes its run, and the newest changed_by_run each node holds to that run",
 	"graphstore/scope.go#FillScopes":                           "the nodes its caller names and the rows of them it fills",
 	"outbox/publisher.go#recordBatch":                          "the batch of events the publisher sent and the destinations each reached",
-	"outbox/mentions.go#recordFallbackCopies":                  "the fallback copies the pass published and the topic each reached",
 	"refs/blocks.go#Queue":                                     "the version's render, each decision's stored decided_by, the copied_from each block the render drops states, where another release indexed the document since the store stated it, what the store still asserts against that render, the pointer tuples the store holds at each block the render drops, and a late pass's publication positions",
 	"refs/block_nodes.go#queueBlockParents":                    "the version's render",
 	"refs/block_nodes.go#queueBlockRefs":                       "the version's render, each decision's stored decided_by, the document's published positions for target moves, and each found named row's authoritative tuple publication",

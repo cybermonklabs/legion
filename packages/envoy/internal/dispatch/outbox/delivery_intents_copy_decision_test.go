@@ -100,12 +100,12 @@ func TestAKeptRouteCopyOfACommentWithIntentsFollowsItsMentions(t *testing.T) {
 			}
 			deps := Deps{Store: database}
 			want := newWanted()
-			_, _ = eventDestinations(ctx, deps, batched, want)
+			_, _ = eventDestinations(batched, want)
 			found, err := loadLookups(ctx, database.Pool, want)
 			if err != nil {
 				t.Fatalf("load the batch's lookups: %v", err)
 			}
-			to, err := eventDestinations(ctx, deps, batched, found)
+			to, err := eventDestinations(batched, found)
 			if err != nil {
 				t.Fatalf("the event's destinations: %v", err)
 			}

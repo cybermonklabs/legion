@@ -81,8 +81,7 @@ const movedParents = "block_parent_moved"
 //     it is anchored to and owned by (api's commentStored);
 //   - a delivery to a comment's mention, one delivered_to (outbox.deliveredGraph), and the same
 //     one tuple for each session or role the bus reached with a comment event
-//     (outbox.deliveredGraph) and for each fallback copy the outbox published
-//     (outbox.fallbackDelivered);
+//     (outbox.deliveredGraph) and for each fallback copy an older build's outbox published;
 //   - a version's blocks as refs.IndexBlocks states them: a block it inserts afresh, its node, its
 //     three base attributes (its project being its document's), its in_document and its part_of;
 //     a block it restores, its state and its in_document, with at most the retraction and the
@@ -162,7 +161,7 @@ func storeKinds() []StoreKind {
 			  and ` + reachesANode("reached.topic") + `)`,
 	}, {
 		Name: "fallback_delivery", MovedBy: movedHere, Tuples: 1,
-		Driver: "comment_fallback_copies.settled_at of the copies the outbox published in the window, each to a session's" +
+		Driver: "comment_fallback_copies.settled_at of the copies an older build's outbox published in the window, each to a session's" +
 			" or a role's topic: a delivered_to for each",
 		count: `(select count(*) from comment_fallback_copies f
 			where f.published and f.settled_at > ` + sizingWindow + ` and ` + reachesANode("f.destination") + `)`,
@@ -567,8 +566,8 @@ const sizingAuthors = `(select null::text, null::text, null::timestamptz where f
 // reachesANode is true of a topic the outbox reads as a node of the store (outbox's
 // nodeOfSubject): a session's own topic or a role's, with a name after the prefix, and that name
 // inside the store's address bound, since the outbox leaves out a delivered_to whose far end is
-// past it (outbox.deliveredGraph, outbox.fallbackDelivered). topic is the SQL expression that
-// holds the topic. The prefixes are ASCII, so the bytes past the prefix are the name's.
+// past it (outbox.deliveredGraph). topic is the SQL expression that holds the topic. The prefixes
+// are ASCII, so the bytes past the prefix are the name's.
 func reachesANode(topic string) string {
 	names := func(prefix string) string {
 		return `(` + topic + ` like '` + prefix + `_%' and octet_length(` + topic + `) - ` +
