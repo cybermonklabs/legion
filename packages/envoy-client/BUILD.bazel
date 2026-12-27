@@ -585,6 +585,11 @@ _NATIVE_OTHER_ENV = {
     "LEGION_TEST_NATIVE_ROWS": "other",
 }
 
+_CODEC_SWAP_NAMED_CASES = [
+    "src/__tests__/native-roles-retention.test.ts",
+    "src/__tests__/native-term-marker.test.ts",
+]
+
 [
     bun_test(
         name = "bun_test_native_" + name,
@@ -598,7 +603,7 @@ _NATIVE_OTHER_ENV = {
             "\"%s\"" % pattern,
         ] if pattern else []) + ["./src/__tests__/%s.test.ts" % file for file in files],
         data = _TEST_DATA + _TEST_SUPPORT + ([_CATCHUP_RIG] if kind == "service" else []) + (
-            ["src/__tests__/native-term-marker.test.ts"] if kind == "service" and "native-library-codecs" in files else []
+            _CODEC_SWAP_NAMED_CASES if kind == "service" and "native-library-codecs" in files else []
         ),
         env = _NATIVE_SERVICE_ENV if kind == "service" else _NATIVE_OTHER_ENV,
         images = ["//bazel/images:ci_nats_2_15_4_alpine"],
