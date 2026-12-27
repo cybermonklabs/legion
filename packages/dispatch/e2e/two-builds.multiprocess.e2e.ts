@@ -868,11 +868,14 @@ async function walk(
         }
         await pressFor(page, visit);
         await expect
-          .poll(async () => {
-            if (problems.length > 0) return true;
-            for (const locator of shows) if (!(await locator.isVisible())) return false;
-            return true;
-          })
+          .poll(
+            async () => {
+              if (problems.length > 0) return true;
+              for (const locator of shows) if (!(await locator.isVisible())) return false;
+              return true;
+            },
+            { intervals: [20, 50, 100] }
+          )
           .toBe(true);
         if (problems.length === 0) {
           await expect(page.locator("#root")).not.toBeEmpty();
@@ -1228,11 +1231,14 @@ async function roll(
         await navigateInApp(page, visit.url);
         await pressFor(page, visit);
         await expect
-          .poll(async () => {
-            if (refused.length > before.refused) return true;
-            for (const locator of shows) if (!(await locator.isVisible())) return false;
-            return true;
-          })
+          .poll(
+            async () => {
+              if (refused.length > before.refused) return true;
+              for (const locator of shows) if (!(await locator.isVisible())) return false;
+              return true;
+            },
+            { intervals: [20, 50, 100] }
+          )
           .toBe(true);
       } catch (error) {
         for (const locator of shows) {
