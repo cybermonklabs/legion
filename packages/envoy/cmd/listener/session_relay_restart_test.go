@@ -429,6 +429,10 @@ func TestSessionConsumerBurstOfRestartsDeliversEveryBacklog(t *testing.T) {
 var relayCopyCauses = []string{"session relay paused: the session answered no frame within the receipt wait", "restarting at the ack floor"}
 
 func relayCopyCause(output, sessionID string) string {
+	return relayLineAmong(output, sessionID, relayCopyCauses)
+}
+
+func relayLineAmong(output, sessionID string, causes []string) string {
 	for line := range strings.SplitSeq(output, "\n") {
 		var record struct {
 			Msg       string `json:"msg"`
@@ -437,7 +441,7 @@ func relayCopyCause(output, sessionID string) string {
 		if json.Unmarshal([]byte(line), &record) != nil || record.SessionID != sessionID {
 			continue
 		}
-		for _, cause := range relayCopyCauses {
+		for _, cause := range causes {
 			if strings.Contains(record.Msg, cause) {
 				return record.Msg
 			}

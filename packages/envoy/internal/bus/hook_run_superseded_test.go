@@ -322,7 +322,7 @@ func TestTheRestoresBindOutlivesTheRunItsConnectionLossSuperseded(t *testing.T) 
 		t.Fatalf("the first connection's run was not superseded by the cut: %v", err)
 	}
 	testwait.Until(t, "the reconnect's run to be done with the durable bound after the cut", func() (string, bool) {
-		called, due, bound := calls.Load(), client.hooksDue(), client.SubOK()
+		called, due, bound := calls.Load(), client.hooksDue(), client.SubOKForTest()
 		return fmt.Sprintf("hook calls %d, hooks due %t, durable bound %t; already-bound lines:\n%s", called, due, bound, logs.Lines("already bound")),
 			called >= 2 && !due && bound
 	})
