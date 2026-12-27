@@ -145,13 +145,13 @@ func bunInstallArgs(t *testing.T, plugins *runtime.PluginInstall) []string {
 	cmd := exec.CommandContext(testwait.Context(t), "sh", "-c", script, startName, "0", "true")
 	cmd.WaitDelay = time.Second
 	cmd.Env = append(os.Environ(), "BUN_INSTALL_CACHE_DIR="+filepath.Join(dir, "cache"))
-	out, err := runCapturedCombined(t, cmd)
+	stdout, stderr, err := runCapturedStreams(t, cmd)
 	if err == nil {
-		t.Fatalf("the script ran on past a failed install:\n%s", out)
+		t.Fatalf("the script ran on past a failed install:\n%s%s", stdout, stderr)
 	}
 	args, err := os.ReadFile(recorded)
 	if err != nil {
-		t.Fatalf("the script never ran bun (%v):\n%s", err, out)
+		t.Fatalf("the script never ran bun (%v):\n%s%s", err, stdout, stderr)
 	}
 	return strings.Split(strings.TrimRight(string(args), "\n"), "\n")
 }
@@ -326,14 +326,6 @@ func runCapturedStreams(t *testing.T, cmd *exec.Cmd) (stdout, stderr string, err
 	cmd.Stdout, cmd.Stderr = outFile.file, errFile.file
 	err = cmd.Run()
 	return outFile.closeAndRead(t), errFile.closeAndRead(t), err
-}
-
-func runCapturedCombined(t *testing.T, cmd *exec.Cmd) (output string, err error) {
-	t.Helper()
-	outFile := newCapturedStream(t, t.TempDir(), "output")
-	cmd.Stdout, cmd.Stderr = outFile.file, outFile.file
-	err = cmd.Run()
-	return outFile.closeAndRead(t), err
 }
 
 func TestCapturedStreamsDoNotDependOnAPipeCopyThatWaitDelayCanCut(t *testing.T) {
