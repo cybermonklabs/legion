@@ -376,6 +376,7 @@ func TestHashStableAndOrderIndependent(t *testing.T) {
 	}
 }
 
+// A record shows in the list as soon as it is written.
 func TestListReflectsRecords(t *testing.T) {
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
