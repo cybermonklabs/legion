@@ -482,11 +482,12 @@ jobs:
           if [[ -s "$RUNNER_TEMP/oom-kills-before" ]]; then
             "$GITHUB_WORKSPACE/.github/scripts/ci-oom-kills.sh" "$RUNNER_TEMP/oom-kills-before" > "$BEP_DIR/oom-kills.json"
           fi
-          [[ -f "$BEP_DIR/bep.json" ]] || exit 0
+          [[ -f "$BEP_DIR/bep.json" || -f "$BEP_DIR/lint-tests.json" ]] || exit 0
           [[ -s "$RUNNER_TEMP/testlogs-path" ]] || exit 0
           TESTLOGS=$(<"$RUNNER_TEMP/testlogs-path")
           export TESTLOGS
           python3 -I - <<'PY'
+          import fileinput
           import hashlib
           import http.client
           import json
@@ -535,7 +536,9 @@ jobs:
           attempts = []
           report_keys = set()
           repeated_keys = set()
-          with (dest / 'bep.json').open() as events:
+          # The tests that read lint findings have a file of their own where the lint of every package ran.
+          streams = [stream for stream in (dest / 'bep.json', dest / 'lint-tests.json') if stream.is_file()]
+          with fileinput.input(streams) as events:
               for line in events:
                   try:
                       event = json.loads(line)
@@ -543,7 +546,8 @@ jobs:
                       if line.endswith('\n'):
                           raise
                       print('::warning::Bazel stopped before it wrote the last build event.')
-                      break
+                      events.nextfile()
+                      continue
                   summary = event.get('testSummary')
                   if summary and summary.get('overallStatus') != 'PASSED':
                       failed.add(event['id']['testSummary']['label'])
