@@ -493,7 +493,7 @@ func LegionHandoffSubject(project, session string) string {
 }
 
 const (
-	// HealthStarting (503): the pod does not serve yet.
+	// HealthStarting: the pod does not serve yet; the listener answers it with 503.
 	HealthStarting = "starting"
 	// HealthNotReady (503): the pod is still starting, and its session consumers' selection state
 	// refuses every call, so it would serve no registration.

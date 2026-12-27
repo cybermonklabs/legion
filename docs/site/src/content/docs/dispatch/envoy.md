@@ -1623,7 +1623,7 @@ covers the start's later connects, the session consumers', an edge listener's re
 the role lane's, each on a connection of its own: one can meet a server that has not reloaded
 after another got in through one that has. Meanwhile `/healthz` answers `503` `unhealthy`, naming
 the last refusal, and `/livez` answers `204`. Once a server admits it, the start goes on as usual,
-and `/healthz` stops naming the refusal as soon as that connect gets in. A try in progress at 180
+and `/healthz` stops naming the refusal once that whole connect step has passed, the stream's reconcile included. A try in progress at 180
 seconds may still succeed, and no try begins after it on a refusal: when the last try begun by
 then is refused, the listener exits `1`, its last line naming its credential (an nkey user by its
 public key) and the last refusal. A connect made after the 180 seconds tries ten times, a second

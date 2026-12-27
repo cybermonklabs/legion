@@ -300,7 +300,7 @@ Each kind of refusal backs off on a wait of its own, so a refusal of one kind th
   An edge listener reads the stream in place of the reconcile, inside the same wait: a refusal of that read, an authorization one or the grant's, is waited out the same way.
   An authorization refusal of the read that outlasts the wait ends the start as a refused connect does, the read wrapping it beside its own error (`startCredentialRefused`).
   Every other failure of the read is the start rule's below, since the grant, another program or NATS lifts it: a grant that still refuses the read once the wait is over, a stream the server does not hold, and a read that did not answer (`streamReader.present`, `connectListener`).
-  Each refusal is logged at WARN with the wait that follows it (`envoy nats credential refused at start; trying again`), `/healthz` answers `503` `unhealthy` with the error `nats credential refused: <refusal>` meanwhile, and `/livez` `204`; from the moment a connect gets in, `/healthz` answers as before.
+  Each refusal is logged at WARN with the wait that follows it (`envoy nats credential refused at start; trying again`), `/healthz` answers `503` `unhealthy` with the error `nats credential refused: <refusal>` meanwhile, and `/livez` `204`; `/healthz` stops naming the refusal once that whole connect step has passed, the stream's reconcile included.
   A refusal that outlasts the 180 s ends the process, exit 1, its last line naming the credential (`nkey user <public key>`) and the refusal: `connect to NATS and reconcile the ENVOY_NOTIFICATIONS stream: ...; the NATS credential: ...` for the main client (`startFailureLine`), and the step's ERROR with `nats_credential` for a later connect (`natsStart.stepFailed`).
   So does a connect begun once the 180 s have passed, which waits no refusal out, when the last of its ten dials, a second apart, is refused: its last line names the credential the same way (`connectListener` and `openStartConnection` record the refusal).
   The delivery lease's own connection (`openDeliveryLease`), which `bus.Dial` makes and which takes no credential wait of its own, waits out a refused credential under the same 180 s: each refusal logs `listener state bucket connection's credential refused at start; trying again` at WARN with `retry_in`, a wait that starts at 1 s and doubles, and `/healthz` names it meanwhile; one that outlasts the wait ends the start with `listener state bucket connection failed` at ERROR naming `nats_credential`.
@@ -443,7 +443,7 @@ Every pod of a machine id reads and writes the same records, so a pod that takes
 
 - **Role-claim grace** counts from the machine's service start, `service_since` in the lease record:
   the server's time of the write that took the lease when no pod of the machine was serving (no record, or one last written more than two TTLs before).
-  A claim stored before `service_since` keeps its grace for one session TTL after it; every pod answers a claim alike, whenever it started.
+  A claim stored before `service_since` keeps its grace for `ENVOY_SESSION_LIVE_WINDOW` (5 minutes by default) after it; every pod answers a claim alike, whenever it started.
 
 - **Registry writes** are compare-and-set at the revision the pod read, a write over a key that held no entry included, and what each answers once it loses that race differs:
 
