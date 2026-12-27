@@ -22,6 +22,7 @@ import {
   runLegionPane,
   sendRelayFrame,
 } from "@legion/pi-shared/test/omp-harness";
+import { useRowGuard } from "@legion/test-fixtures/deadline";
 import { versionControlEnvironment } from "@legion/test-fixtures/version-control-environment";
 import { gitBinary, jjBinary, runTool } from "@legion/test-fixtures/version-control-tools";
 import { span } from "@legion/test-fixtures/wait";
@@ -62,6 +63,7 @@ export function calls(pane: LegionPaneProgress, route: string): number {
 
 export const COMPLETE_ROUTE = "/legion/v1/handoff/complete";
 export const OWED_ROUTE = "/legion/v1/claims/owed";
+export const TASK_ROUTE = "/legion/v1/claims/task";
 export const ASKS_ROUTE = "/api/v1/asks/open";
 
 type AskReadKind = "arming" | "turn-end" | "self-check";
@@ -211,7 +213,6 @@ const STALL_STATE = {
   },
   pendingStatusWrites: [],
   heldOutboxRows: [],
-  strandedClaims: [],
   wakesWaiting: [],
   capabilities: [],
   repositories: {
@@ -300,7 +301,21 @@ export function usePhaseStallPane() {
   const { skip, setup } = ompNatsGuard();
   const cleanup: Cleanup = [];
   afterEach(async () => {
-    for (const step of cleanup.splice(0).reverse()) await step();
+    useRowGuard(COLD_PANE_GUARD_MS);
+    const failures: unknown[] = [];
+    for (const step of cleanup.splice(0).reverse()) {
+      try {
+        await step();
+      } catch (error) {
+        failures.push(error);
+      }
+    }
+    if (failures.length === 1) throw failures[0];
+    if (failures.length > 1) {
+      throw new AggregateError(failures, `${failures.length} cleanup steps failed`, {
+        cause: failures[0],
+      });
+    }
   }, COLD_PANE_GUARD_MS);
   return { skip, setup, stallPane: stallPane.bind(undefined, cleanup) };
 }

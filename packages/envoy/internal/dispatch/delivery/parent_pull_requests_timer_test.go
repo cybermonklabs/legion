@@ -378,7 +378,7 @@ func TestTheTimerReadsNoClosedAndNoFreshParentRow(t *testing.T) {
 		if row.state == "merged" {
 			head.MergeCommitSHA, head.MergedAt = fmt.Sprintf("%040x", 0xa000+row.number), &updated
 		}
-		if err := UpsertPullRequestHead(ctx, pool, nil, head); err != nil {
+		if err := UpsertPullRequestHead(ctx, pool, nil, withReadInputs(head)); err != nil {
 			t.Fatalf("store (%s, %d): %v", repo, row.number, err)
 		}
 	}

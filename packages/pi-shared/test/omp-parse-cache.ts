@@ -1,13 +1,13 @@
 import { Database } from "bun:sqlite";
 import { randomUUID } from "node:crypto";
-import { copyFile, mkdir, rename, rm, stat } from "node:fs/promises";
+import { chmod, copyFile, mkdir, rename, rm, stat } from "node:fs/promises";
 import * as path from "node:path";
-import { holdLock, nativesCache } from "./omp-natives";
+import { holdLock, nativesCache, parseCachePath, requireOmpCacheTime } from "./omp-natives";
 
 const PARSE_CACHE = path.join(".omp", "cache", "legacy-pi-extension-cache.db");
 
 export async function keptParseCache(binary: string): Promise<string> {
-  return `${await nativesCache(binary)}.parse-cache.db`;
+  return parseCachePath(await nativesCache(binary));
 }
 
 export async function seedParseCache(kept: string, home: string): Promise<void> {
@@ -15,23 +15,71 @@ export async function seedParseCache(kept: string, home: string): Promise<void> 
   const into = path.join(home, PARSE_CACHE);
   await mkdir(path.dirname(into), { recursive: true, mode: 0o755 });
   await copyFile(kept, into);
+  await chmod(into, 0o644);
+}
+
+export async function preparePrewarmParseCache(home: string): Promise<void> {
+  requireOmpCacheTime("fresh plugin parse cache validation");
+  const from = path.join(home, PARSE_CACHE);
+  if (!(await exists(from))) {
+    throw new Error(`Oh My Pi's start kept no parse of the plugins under ${from}`);
+  }
+  requireOmpCacheTime("fresh plugin parse cache ordering");
+  const database = new Database(from);
+  try {
+    if (answers(database) === 0) {
+      throw new Error(`Oh My Pi's start kept no parse of the plugins under ${from}`);
+    }
+    database.run("CREATE TEMP TABLE parsed AS SELECT * FROM extension_parse_cache");
+    database.run("DELETE FROM extension_parse_cache");
+    database.run("INSERT INTO extension_parse_cache SELECT * FROM parsed ORDER BY cache_key");
+    database.run("VACUUM");
+  } finally {
+    database.close();
+  }
+  requireOmpCacheTime("fresh plugin parse cache ordering completion");
 }
 
 export async function keepParseCache(kept: string, home: string): Promise<void> {
+  await snapshotParseCache(
+    kept,
+    home,
+    () => keptAnswers(kept),
+    async (staging, count) => {
+      const release = await holdLock(`${kept}.lock`);
+      try {
+        if (count > (await keptAnswers(kept))) await rename(staging, kept);
+      } finally {
+        await release();
+      }
+    }
+  );
+}
+
+export async function snapshotPrivateBuildParseCache(kept: string, home: string): Promise<void> {
+  await snapshotParseCache(
+    kept,
+    home,
+    async () => 0,
+    (staging) => rename(staging, kept)
+  );
+}
+
+async function snapshotParseCache(
+  kept: string,
+  home: string,
+  keptCount: () => Promise<number>,
+  publish: (staging: string, count: number) => Promise<void>
+): Promise<void> {
   const from = path.join(home, PARSE_CACHE);
   if (!(await exists(from))) return;
   const staging = `${kept}.${process.pid}.${randomUUID()}.tmp`;
   const database = new Database(from);
   try {
     const count = answers(database);
-    if (count <= (await keptAnswers(kept))) return;
+    if (count <= (await keptCount())) return;
     database.run("VACUUM INTO ?", [staging]);
-    const release = await holdLock(`${kept}.lock`);
-    try {
-      if (count > (await keptAnswers(kept))) await rename(staging, kept);
-    } finally {
-      await release();
-    }
+    await publish(staging, count);
   } finally {
     database.close();
     await rm(staging, { force: true });

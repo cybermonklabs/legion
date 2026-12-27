@@ -436,7 +436,8 @@ describe("dispatch issue-update with an option of the status change", () => {
     expect(code).toBe(2);
     expect(stdout).toContain("issue is required; supply issue or set LEGION_ISSUE");
     expect(stdout).toContain('"rows.jsonl" is not a Markdown name');
-    expect(stdout).not.toContain("Exactly one of issue and project is required");
+    expect(stdout).toStartWith("dispatch artifact was not called: 2 problems\n");
+    expect(stdout).not.toContain("Use one of issue or project and give the upload's name.");
     expect(requests).toEqual([]);
   });
 
@@ -452,7 +453,7 @@ describe("dispatch issue-update with an option of the status change", () => {
 
     expect(code).toBe(2);
     expect(stdout).toContain("issue is required; supply issue or set LEGION_ISSUE");
-    expect(stdout).toContain("status done requires reason");
+    expect(stdout).toContain("status done requires a nonblank reason");
     expect(stdout).toContain("include_children does not go with unlink_children");
     expect(requests).toEqual([]);
   });
@@ -483,7 +484,9 @@ describe("dispatch issue-update with an option of the status change", () => {
 
     expect(code).toBe(2);
     expect(stdout).toContain("issue is required; supply issue or set LEGION_ISSUE");
-    expect(stdout).toContain("artifact or ref must name the document");
+    const diagnostic = stdout.split("\n")[2];
+    expect(diagnostic).toMatch(/\bartifact\b/);
+    expect(diagnostic).toMatch(/\bref\b/);
     expect(requests).toEqual([]);
   });
 
