@@ -119,10 +119,6 @@
                 "value": "/var/run/secrets/envoy/nats-seed"
               },
               {
-                "name": "ENVOY_MACHINE_ID",
-                "value": "example-dispatch"
-              },
-              {
                 "name": "ENVOY_NATS_SOCKS5_PROXY",
                 "value": "example-dispatch-tailnet.dispatch.svc.cluster.local:1055"
               },

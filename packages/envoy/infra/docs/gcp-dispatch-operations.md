@@ -36,13 +36,10 @@ a call is made again on the shared token rather than refused. No send is ever ma
 old listener refuses fails its attempt, which the delivery records. The listener runs as machine
 `<hostname>`, so the hub's user for this deployment sets `dispatchMachineId` to the component's
 `hostname`, or, with `natsAudience`, the broker's two
-`dispatch/<hostname>/*` entries name it ([Inputs](gcp-dispatch-inputs.md#inputs)). The component
-gives `envoy-dispatch`, and the migrate Job with `migrateStep`, the same `hostname` as
-`ENVOY_MACHINE_ID`: the outbox's own NATS connection takes its inbox under that grant's machine id.
-An image that reads the setting starts without it too: its outbox then takes the replies to its sends
-under `_INBOX.` and sends one publish at a time, with no fast batch, and `/healthz` reports
-`outbox_one_at_a_time` true. With the setting, the hub or broker must grant Dispatch its reply prefix,
-or Dispatch is not ready, so deploy that grant with or before the component that sets it.
+`dispatch/<hostname>/*` entries name it ([Inputs](gcp-dispatch-inputs.md#inputs)). With
+`ownReplyInbox`, `envoy-dispatch` gets the same machine id
+([NATS workload identity](gcp-dispatch-inputs.md#nats-workload-identity)). Without it, an image that reads
+the variable sends one publish at a time, and `/healthz` reports `outbox_one_at_a_time` true.
 
 With more than one replica, one step comes before a rollback of the image, on a stream that allows fast batches
 (`allow_batched`): set `DISPATCH_OUTBOX_LANE_WINDOW=1` on the running deployment, and wait until no pod
@@ -174,7 +171,7 @@ With `migrateStep` off, the app readiness probe is `curl -fsS` of `/healthz` eve
 with three failures allowed. With the step on, the app uses `/readyz` as described above.
 Both answer `503` while the NATS server refuses the outbox's inbox (`outbox_inbox_refused` on
 `/healthz`, `"missing":["outbox_inbox"]` on `/readyz`): Dispatch's NATS grant lacks its
-reply-prefix row, and the outbox sends nothing.
+reply-prefix row, and that process sends nothing.
 So a roll above one replica (`RollingUpdate`, `maxUnavailable: 0`) keeps the earlier pods serving
 while a new pod is refused, and the apply fails at its wait.
 At one replica, or with `replaceUnderHold: true`, the app is `Recreate`: the earlier pod is gone

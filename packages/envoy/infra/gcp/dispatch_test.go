@@ -1853,6 +1853,7 @@ func TestDispatchAppAndListenerAgreeOnNats(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			args := row.args()
 			setNatsNumbers(args)
+			args.OwnReplyInbox = true
 			m, err := runDispatch(t, args, true)
 			require.NoError(t, err)
 

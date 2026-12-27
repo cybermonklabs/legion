@@ -29,15 +29,16 @@ body: |-
   The outbox sends on a NATS connection of its own, `dispatch-outbox`, whose replies come under
   `_INBOX_envoy.dispatch.<machine id>.outbox`, which only Dispatch's grant subscribes to and no
   grant publishes to, so no session can answer a send in the stream's place. The machine id is the new
-  setting `ENVOY_MACHINE_ID`, the machine id of Dispatch's NATS grant, which `gcp:Dispatch` renders
-  from the machine id it gives Dispatch's listener. Unset, the connection takes its replies under
+  setting `ENVOY_MACHINE_ID`, the machine id of Dispatch's NATS grant, which `gcp:Dispatch` and
+  `aws:Dispatch` set only with `ownReplyInbox`. Unset, the connection takes its replies under
   `_INBOX.`, where a session can publish, so the outbox sends one publish at a time and no fast batch,
   whatever `DISPATCH_OUTBOX_LANE_WINDOW` says: Dispatch logs one Warn line at startup, and `/healthz`
   reports `outbox_one_at_a_time` true, as it does with a lane window of 1. A value that holds a wildcard, a space, a percent sign, a double
   quote, a character that does not print, such as a control character or U+200B, or a byte that is not
   UTF-8, or that makes a durable name `listener-<machine id>` over NATS's 255-byte limit, refuses
-  startup, and `envoy-dispatch config check` and `migrate` refuse it too. `aws:Dispatch` refuses a name
-  that breaks any of these rules, since it runs Dispatch as the machine id of its name.
+  startup, and `envoy-dispatch config check` and `migrate` refuse it too. With
+  `ownReplyInbox`, `aws:Dispatch` refuses a name that breaks any of these rules, since it then runs
+  Dispatch as the machine id of its name.
 
   One type of the bus, the reply path, holds that connection, its inbox and the subscription that
   hears the stream's answers. For each life of the connection, from a connect to the next
@@ -73,8 +74,8 @@ body: |-
   subscribe deny overlapping `<inbox>.>`: nats-server 2.15.4 refuses a subscription for a deny only
   where the deny covers all of it, so a deny of part of the inbox lets `<inbox>.>` through, and
   Dispatch serves while that deny can still refuse a reply subscription or drop the stream's
-  answers to its sends. The image and the `gcp:Dispatch` or `aws:Dispatch` version that renders
-  `ENVOY_MACHINE_ID` can arrive in either order. Compose passes it from a line of its own,
+  answers to its sends. The image and the `gcp:Dispatch` or `aws:Dispatch` version that takes
+  `ownReplyInbox` can arrive in either order. Compose passes it from a line of its own,
   `DISPATCH_MACHINE_ID`, which may be missing or empty. Before a rollback of the image on a stream that
   allows fast batches, set `DISPATCH_OUTBOX_LANE_WINDOW=1` on the running deployment and wait until no
   process with another value is left, so no fast batch goes while the two builds take turns at the

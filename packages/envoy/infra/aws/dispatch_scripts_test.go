@@ -187,24 +187,34 @@ func TestTheStartCommandStartsOnlyAStoppedDispatchWithNothingHoldingIt(t *testin
 	}
 }
 
-func TestDispatchRunsAsItsComponentNamesMachine(t *testing.T) {
+func TestDispatchGetsItsMachineIDOnlyWithItsOwnReplyInbox(t *testing.T) {
 	t.Parallel()
 	for _, name := range []string{"dispatch", "example-dispatch"} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			m := newDispatchMocks(t, "oracle/dispatch.values.json")
-			require.NoError(t, runDispatchNamed(t, name, m, dispatchArgsFromValues(t, "oracle/dispatch.values.json"), true))
-			env := renderedContainerOf(t, componentChildrenNamed(t, name, m), name+"-task", name).env()
-			require.Equal(t, name, env["ENVOY_MACHINE_ID"], "the component runs as the machine of its own name")
+			env := func(on bool) map[string]string {
+				m := newDispatchMocks(t, "oracle/dispatch.values.json")
+				args := dispatchArgsFromValues(t, "oracle/dispatch.values.json")
+				args.OwnReplyInbox = on
+				require.NoError(t, runDispatchNamed(t, name, m, args, true))
+				return renderedContainerOf(t, componentChildrenNamed(t, name, m), name+"-task", name).env()
+			}
+			require.NotContains(t, env(false), "ENVOY_MACHINE_ID")
+			require.Equal(t, name, env(true)["ENVOY_MACHINE_ID"], "the component runs as the machine of its own name")
 		})
 	}
 }
 
-func TestDispatchRefusesANameNoMachineIDTakes(t *testing.T) {
+func TestDispatchRefusesANameNoMachineIDTakesOnlyWithItsOwnReplyInbox(t *testing.T) {
 	t.Parallel()
 	args := dispatchArgsFromValues(t, "oracle/dispatch.values.json")
-	require.NoError(t, envoyaws.ResolveDispatch("dispatch", args), "control: the oracle's name is taken")
-	for _, name := range []string{"", "dispatch one", "dispatch*", "dispatch>", "dispatch\tone", "dispatch\x00", `dispatch"1`, "dispatch\u200b1", "dispatch%2e1", strings.Repeat("a", 250)} {
-		requireInputError(t, envoyaws.ResolveDispatch(name, args), "name")
+	owning := dispatchArgsFromValues(t, "oracle/dispatch.values.json")
+	owning.OwnReplyInbox = true
+	require.NoError(t, envoyaws.ResolveDispatch("dispatch", owning), "control: the oracle's name is taken")
+	refused := []string{"", "dispatch one", "dispatch*", "dispatch>", "dispatch\tone", "dispatch\x00", `dispatch"1`, "dispatch\u200b1", "dispatch%2e1"}
+	for _, name := range refused {
+		requireInputError(t, envoyaws.ResolveDispatch(name, owning), "name")
+		require.NoError(t, envoyaws.ResolveDispatch(name, args), "%q with no machine id to give", name)
 	}
+	requireInputError(t, envoyaws.ResolveDispatch(strings.Repeat("a", 250), owning), "name")
 }

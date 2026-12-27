@@ -28,6 +28,7 @@ type DispatchArgs struct {
 	NatsUrl                pulumi.StringInput `pulumi:"natsUrl"`
 	EnvoyUrl               pulumi.StringInput `pulumi:"envoyUrl"`
 	EnvoyApiTokenSecretArn pulumi.StringInput `pulumi:"envoyApiTokenSecretArn"`
+	OwnReplyInbox          bool               `pulumi:"ownReplyInbox,optional"`
 
 	EventStore *DispatchEventStoreArgs `pulumi:"eventStore,optional"`
 
@@ -269,9 +270,9 @@ func officialPostgresBelow17(image string) bool {
 }
 
 func resolveDispatch(name string, args *DispatchArgs) (dispatchSettings, error) {
-	if !natsgrant.DispatchMachineID(name) {
+	if args.OwnReplyInbox && !natsgrant.DispatchMachineID(name) {
 		return dispatchSettings{}, core.InputErrorf("name", "name %q holds a wildcard, a space, a percent sign, a double quote, a character that does not print or a byte that is not UTF-8, makes a durable name over NATS's 255-byte limit, or is empty: "+
-			"Dispatch runs as the machine id <name> (ENVOY_MACHINE_ID), and a Dispatch that reads the setting refuses such an id at startup", name)
+			"with ownReplyInbox, Dispatch runs as the machine id <name> (ENVOY_MACHINE_ID), and a Dispatch that reads the setting refuses such an id at startup", name)
 	}
 	if err := seededPlainInput(*args); err != nil {
 		return dispatchSettings{}, err

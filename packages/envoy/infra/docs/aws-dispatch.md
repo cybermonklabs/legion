@@ -54,23 +54,25 @@ healthy 0%), so a deploy never starts a second node that would take a suffixed n
 The file system has a mount target in each subnet, on the component's own network or on the one `vpcId` and `subnetIds` name.
 See the [shared network example](aws-nats-and-webhooks.md#the-defaults).
 
-Dispatch connects to `natsUrl` with no NATS credential and runs as the machine id `<N>`, the
-component's name, which the task gets as `ENVOY_MACHINE_ID`. An image that reads the setting starts
-without it too: its outbox then takes the replies to its sends under `_INBOX.` and sends one publish at
-a time, with no fast batch, and `/healthz` reports `outbox_one_at_a_time` true.
+Dispatch connects to `natsUrl` with no NATS credential. With `ownReplyInbox`, the task gets the
+component's name, `<N>`, as `ENVOY_MACHINE_ID`, the machine id Dispatch runs as. An image that reads
+the variable then takes the replies to its outbox's sends under an inbox of its own,
+`_INBOX_envoy.dispatch.<N>.outbox` (`<inbox>` below). Before you turn the input on, let the NATS
+server grant Dispatch's connection that inbox, in the one entry below. Without the grant, the server
+refuses the subscription, no new Dispatch task behind a load balancer becomes healthy, and a new
+process sends nothing. Without the variable, such an image starts, takes those replies under `_INBOX.`, and
+sends one publish at a time, with no fast batch, and `/healthz` reports `outbox_one_at_a_time` true.
 
 Behind a load balancer, one step comes before a rollback of the image, on a stream that allows fast batches
 (`allow_batched`): set `DISPATCH_OUTBOX_LANE_WINDOW=1` on the running service, and wait until no task
 with another value is left: `/healthz` then reports `outbox_one_at_a_time` true on each. Dispatch then sends one publish at a time while the two builds take turns
 at the outbox.
 
-The component refuses, naming
+With `ownReplyInbox`, the component refuses, naming
 `name`, every name Dispatch refuses as its machine id at startup (`natsgrant.DispatchMachineID`):
 one that holds a wildcard (`*`, `>`), a space, a percent sign, a double quote, a character that does
 not print, such as a control character or U+200B, or a byte that is not UTF-8, and one whose durable
-name, `listener-<N>`, is over NATS's 255-byte limit. Dispatch's outbox takes the replies to its sends under its inbox,
-`_INBOX_envoy.dispatch.<N>.outbox` (`<inbox>` below), with
-`<N>` spelled as the listener spells a machine id in its NATS names (each `.`, `/` or `\` written
+name, `listener-<N>`, is over NATS's 255-byte limit. In `<inbox>`, `<N>` is spelled as the listener spells a machine id in its NATS names (each `.`, `/` or `\` written
 as `%` and two hex digits). A NATS server that grants Dispatch's connection by hand, such as an
 `aws:NatsService` `authorization` whose `noAuthUser` Dispatch becomes, must let it subscribe
 `_INBOX_envoy.dispatch.<N>.>` (`natsgrant.ReplyRoot + ".dispatch." + <N> + ".>"`, the row of
@@ -112,6 +114,7 @@ sends nothing until the grant does.
 | --- | --- | --- |
 | `image` | required | Dispatch's image, by digest (`<repo>@sha256:<64 hex>`) |
 | `natsUrl`, `envoyUrl`, `envoyApiTokenSecretArn` | required | the Envoy Dispatch talks to |
+| `ownReplyInbox` | `false` | gives Dispatch its machine id, `<N>`, so that it takes its outbox's replies under a prefix of its own; the NATS server must grant that prefix first (above) |
 | `webDist` | the image's default | the web app folder served (`DISPATCH_WEB_DIST`) and copied to the assets bucket |
 | `namePrefix` | `""` | prefix of every physical name: `<namePrefix><N>-<part>` |
 | `secretNamePrefix` | `<namePrefix><N>/` | prefix of the secrets the component makes |
