@@ -195,7 +195,7 @@ The command:
 - the list of tests and examples that `testing.M` holds, which a `TestMain` could read only by reflection into private fields;
 - the state that another test left behind (below);
 - whether a subtest ends the test binary by a panic, after which the tests of its run never run at all;
-- the state a subtest leaves to a later subtest of the same test through a package-level variable. A closure that uses a variable the code around it declares is in the key of every subtest of that scope; a package-level variable is not, and the report of tests that share state is over top-level tests alone (below).
+- the state a subtest leaves to a later subtest of the same test in a place that both reach by themselves: a package-level variable, the environment, a file, a server. A closure that uses a variable the code around it declares is in the key of every subtest of that scope; code that uses such a place is not, and the report of tests that share state is over top-level tests alone (below).
 
 The store keeps the analysis of each package under the hashes of its files and the shapes of what it imports: their source without function bodies.
 A run parses or type-checks the packages it has no stored analysis of, which are the changed packages and those that depend on them, and no others.

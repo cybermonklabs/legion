@@ -985,6 +985,30 @@ func TestInClosureReads(t *testing.T) {
 	t.Run("b", func(t *testing.T) {})
 }
 
+func TestLiteralReads(t *testing.T) {
+	h := &held{t: t}
+	t.Run("a", func(t *testing.T) { t.Log("literal") })
+	h.gate()
+	t.Run("b", func(t *testing.T) {})
+}
+
+type helper interface{ Helper() }
+
+func asserted(h helper) {
+	if t, ok := h.(interface {
+		Failed() bool
+		SkipNow()
+	}); ok && t.Failed() {
+		t.SkipNow()
+	}
+}
+
+func TestAssertedReads(t *testing.T) {
+	t.Run("a", func(t *testing.T) { t.Log("asserted") })
+	asserted(t)
+	t.Run("b", func(t *testing.T) {})
+}
+
 func TestApart(t *testing.T) {
 	t.Run("a", func(t *testing.T) { t.Log("apart") })
 	t.Run("b", func(t *testing.T) {})
@@ -999,10 +1023,12 @@ func TestApart(t *testing.T) {
 		return func() { c.edit("subs/subs_test.go", `t.Log("`+word+`")`, `t.Error("`+word+`")`) }
 	}
 	c.steps([]string{"TestApart", "TestApart/a", "TestApart/b",
+		"TestAssertedReads", "TestAssertedReads/a", "TestAssertedReads/b",
 		"TestClosureReads", "TestClosureReads/a", "TestClosureReads/b",
 		"TestHeldReads", "TestHeldReads/a", "TestHeldReads/b",
 		"TestHelperReads", "TestHelperReads/a", "TestHelperReads/b",
 		"TestInClosureReads", "TestInClosureReads/a", "TestInClosureReads/b",
+		"TestLiteralReads", "TestLiteralReads/a", "TestLiteralReads/b",
 		"TestVariableReads", "TestVariableReads/a", "TestVariableReads/b"}, []step{
 		{"a subtest whose outcome a helper of its test reads", fails("helper"),
 			[]string{"TestHelperReads", "TestHelperReads/a", "TestHelperReads/b"}},
@@ -1014,6 +1040,10 @@ func TestApart(t *testing.T) {
 			[]string{"TestVariableReads", "TestVariableReads/a", "TestVariableReads/b"}},
 		{"a subtest whose outcome a helper called from a closure reads", fails("inclosure"),
 			[]string{"TestInClosureReads", "TestInClosureReads/a", "TestInClosureReads/b"}},
+		{"a subtest whose outcome a value that the test itself makes reads", fails("literal"),
+			[]string{"TestLiteralReads", "TestLiteralReads/a", "TestLiteralReads/b"}},
+		{"a subtest whose outcome a helper reads that takes the test as another interface", fails("asserted"),
+			[]string{"TestAssertedReads", "TestAssertedReads/a", "TestAssertedReads/b"}},
 		{"a subtest that no other code of its test can see", fails("apart"),
 			[]string{"TestApart", "TestApart/a"}},
 	})
