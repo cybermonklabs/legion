@@ -20,7 +20,7 @@ import CipherProof.Proof.Initialised
 import CipherProof.Proof.RowSteps
 import CipherProof.Proof.SetupLoops
 import CipherProof.Proof.ErrorfPolicy
-import CipherProof.Proof.PolicyPremises
+import CipherProof.Proof.PolicyRow
 import CipherProof.Controls.ProfileRow
 import CipherProof.Controls.SliceRange
 

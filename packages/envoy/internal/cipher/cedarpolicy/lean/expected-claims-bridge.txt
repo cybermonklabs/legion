@@ -129,6 +129,13 @@ Perennial.CipherBridge.ownPolicy_false
 Perennial.CipherBridge.ownStored_new
 Perennial.CipherBridge.allScope_typed
 Perennial.CipherBridge.parseAll_parsesAs
+# One row through the loop over the views, given what ParsePolicy returned for it: what holds of the rows
+# before holds with it. After the last row that is CompileRetainsExactly. That compile runs the loop so is
+# not proved.
+Perennial.CipherBridge.rowsKept_empty
+Perennial.CipherBridge.ownStored_insert
+Perennial.CipherBridge.wp_policy_row_views
+Perennial.CipherBridge.rowsKept_retainsExactly
 
 # Package initialisation. The theorems named _initialised have no premise about another package. Those
 # before them are given the initialisers of the packages that theirs imports.
