@@ -156,6 +156,22 @@ revoke insert, update, delete on public.executors from agentsession_executor, ag
 revoke update (url, token, incarnation, expires_at) on public.executors from agentsession_executor, agentsession_driver;
 revoke insert, update, delete on public.executor_incarnations from agentsession_executor, agentsession_driver;
 grant select on public.executor_incarnations to agentsession_driver, agentsession_executor, agentsession_reader;
+-- A fencer reads where an incarnation ran, to ask its platform whether that pod is gone. It
+-- reads the placement columns only: no credential of any kind is among them.
+grant select (incarnation, executor_id, host_ref, record_dir_id, pod_namespace, pod_name, container_name)
+    on public.executor_incarnations to agentsession_fencer;
+-- A pod's final object is platform data that may name its environment, so only the fencer that
+-- must judge a deletion reads it; the reader role does not.
+-- The log's first migration grants the driver and the reader select on every later table by
+-- default, and the driver insert and update as well. Protected platform data must leave that
+-- default: only the fencer reads a pod's final object, and only its own trusted function writes
+-- these tables.
+revoke select, insert, update, delete on public.pod_final_states
+    from agentsession_driver, agentsession_reader, agentsession_gateway, agentsession_executor;
+revoke insert, update, delete on public.executor_fences, public.directory_retirements,
+    public.executor_incarnations
+    from agentsession_driver, agentsession_gateway, agentsession_executor;
+grant select on public.pod_final_states to agentsession_fencer;
 
 create function public.agentsession_register_executor(
     p_id text, p_incarnation uuid, p_url text, p_token text, p_host_ref text, p_evidence text,
@@ -1290,32 +1306,95 @@ $$;
 revoke execute on function public.agentsession_confirm_drained(uuid, text, uuid, text, bigint, uuid, bigint, bigint) from public;
 grant execute on function public.agentsession_confirm_drained(uuid, text, uuid, text, bigint, uuid, bigint, bigint) to agentsession_executor;
 
-create function public.agentsession_revoke_launch_tickets(p_sid uuid) returns integer
+create function public.agentsession_revoke_launch_tickets(p_sid uuid, p_request bigint) returns integer
 language plpgsql security definer set search_path = public, pg_temp as $$
 declare
     revoked integer;
+    kind text;
+    body jsonb;
+    pending bigint[];
+    reapers jsonb;
+    inc uuid;
+    cgroup bigint;
 begin
-    update public.launch_tickets set state = 'closed', closed_reason = 'revoked'
-    where session_id = p_sid and state = 'reserved';
+    select s.stop_pending, s.reapers into pending, reapers
+    from public.sessions s where s.id = p_sid for no key update;
+    if not found then
+        raise sqlstate 'P1012' using message = 'no such session';
+    end if;
+    select e.kind, e.body into kind, body from public.events e
+    where e.session_id = p_sid and e.seq = p_request;
+    -- A row that once stood here is not authority: the request must be the session's own, still
+    -- pending, and a retirement must still hold the instance whose rights it revokes.
+    if kind = 'stop_requested' then
+        if not p_request = any(pending) then
+            raise sqlstate 'P1020' using message = 'the stop at that sequence is not pending';
+        end if;
+        update public.launch_tickets set state = 'closed', closed_reason = 'revoked'
+        where session_id = p_sid and state = 'reserved';
+    elsif kind = 'cgroup_retired' then
+        inc := (body ->> 'incarnation')::uuid;
+        cgroup := (body ->> 'cgroup_id')::bigint;
+        if not coalesce(reapers -> ((body ->> 'executor_id') || '/' || (body ->> 'incarnation'))
+            -> 'retired_cgroup_ids' ? cgroup::text, false) then
+            raise sqlstate 'P1020' using message = 'that instance is not retired';
+        end if;
+        update public.launch_tickets set state = 'closed', closed_reason = 'revoked'
+        where session_id = p_sid and state = 'reserved' and incarnation = inc and cgroup_id = cgroup;
+    else
+        raise sqlstate 'P1020' using message = 'no stop of this session at that sequence revokes a launch right';
+    end if;
     get diagnostics revoked = row_count;
     return revoked;
 end
 $$;
-revoke execute on function public.agentsession_revoke_launch_tickets(uuid) from public;
-grant execute on function public.agentsession_revoke_launch_tickets(uuid)
-    to agentsession_gateway, agentsession_driver, agentsession_executor;
+revoke execute on function public.agentsession_revoke_launch_tickets(uuid, bigint) from public;
+grant execute on function public.agentsession_revoke_launch_tickets(uuid, bigint)
+    to agentsession_gateway, agentsession_driver;
 
-create function public.agentsession_settle_reaper(p_sid uuid, p_key text, p_covered bigint)
-returns void language plpgsql security definer set search_path = public, pg_temp as $$
+-- The cutoff this raises is derived here, never supplied, so a caller cannot clear an
+-- obligation the log still holds. It answers the sequence it covered, or 0 when work is owed.
+create function public.agentsession_settle_reaper(p_sid uuid, p_key text, p_incarnation uuid)
+returns bigint language plpgsql security definer set search_path = public, pg_temp as $$
+declare
+    entry jsonb;
+    covered bigint;
+    owed boolean;
 begin
+    select s.reapers -> p_key into entry from public.sessions s where s.id = p_sid for no key update;
+    if entry is null then
+        return 0;
+    end if;
+    select greatest(coalesce((entry ->> 'cutoff')::bigint, 0), coalesce(max(t.seq), 0)),
+        coalesce((entry ->> 'last_started')::bigint, 0) > coalesce((entry ->> 'cutoff')::bigint, 0)
+            or count(*) filter (where t.state <> 'closed') > 0
+            -- A handed-off right became a process that still owes a report: only an abort, a
+            -- revocation or a no-fork proof discharges a right without one.
+            or count(*) filter (where t.closed_reason = 'handoff'
+                and coalesce((entry ->> 'fenced')::boolean, false) = false
+                and not exists (select 1 from public.events e
+                    where e.session_id = p_sid and e.seq > t.seq
+                        and e.body ->> 'incarnation' = p_incarnation::text
+                        and (e.kind = 'calls_fenced'
+                            or (e.kind in ('processes_ended', 'processes_lost')
+                                and (e.body ->> 'generation')::bigint = t.generation)
+                            or (e.kind = 'cgroup_retired'
+                                and (e.body ->> 'cgroup_id')::bigint = t.cgroup_id)))) > 0
+            or jsonb_array_length(coalesce(entry -> 'lost', '[]'::jsonb)) > 0
+    into covered, owed
+    from public.launch_tickets t
+    where t.session_id = p_sid and t.incarnation = p_incarnation;
+    if owed or covered = 0 then
+        return 0;
+    end if;
     update public.sessions
-    set reapers = jsonb_set(reapers, array[p_key, 'cutoff'], to_jsonb(greatest(
-        coalesce((reapers -> p_key ->> 'cutoff')::bigint, 0), p_covered)))
+    set reapers = jsonb_set(reapers, array[p_key, 'cutoff'], to_jsonb(covered))
     where id = p_sid and reapers ? p_key;
+    return covered;
 end
 $$;
-revoke execute on function public.agentsession_settle_reaper(uuid, text, bigint) from public;
-grant execute on function public.agentsession_settle_reaper(uuid, text, bigint)
+revoke execute on function public.agentsession_settle_reaper(uuid, text, uuid) from public;
+grant execute on function public.agentsession_settle_reaper(uuid, text, uuid)
     to agentsession_gateway, agentsession_driver, agentsession_executor;
 
 alter table public.launch_tickets
@@ -1331,6 +1410,11 @@ declare
     claimant uuid;
     made bigint;
 begin
+    -- A caller that reaches this function directly meets the rule the log applies: an overlap is
+    -- compared as text, so a relative or unclean path could hide a claim.
+    if p_dir !~ '^/' or p_dir ~ '//' or p_dir ~ '/[.][.]?(/|$)' or p_dir ~ '.+/$' then
+        raise sqlstate 'P1001' using message = format('%s is not an absolute clean directory', p_dir);
+    end if;
     select s.id into claimant from public.sessions s
     where s.workspace is not null and s.workspace ->> 'executor_id' = p_host
         and (s.workspace ->> 'dir' = p_dir or s.workspace ->> 'dir' like p_dir || '/%'

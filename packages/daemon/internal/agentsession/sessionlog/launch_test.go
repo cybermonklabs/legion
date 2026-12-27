@@ -1,13 +1,16 @@
 package sessionlog
 
 import (
+	"context"
 	"errors"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -284,4 +287,49 @@ func lastSettlement(t *testing.T, l *PG, sid uuid.UUID) event.EvidenceSettled {
 	}
 	t.Fatalf("the session holds no evidence_settled in %d events", len(evs))
 	return event.EvidenceSettled{}
+}
+
+// A stop's sequence authorizes a revocation only while that stop is pending: a completed
+// request reaches no right taken after it.
+func TestAPastStopRevokesNoLaterRight(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	l := openLog(t, time.Minute)
+	sid := newSession(t, l)
+	reg := testRegistration(Executor{ID: "stale-revoke-exec", URL: "http://127.0.0.1:1", Token: "test"})
+	if _, err := l.RegisterExecutor(ctx, reg); err != nil {
+		t.Fatal(err)
+	}
+	reporter := ExecutorCredential{ExecutorID: reg.ID, Incarnation: reg.Incarnation, Token: reg.Token}
+	epoch := acquire(t, l, sid, "driver")
+	// A reaper right that was never taken owes nothing, so the stop below can complete.
+	reaper := reapGeneration(t, l, sid, reporter, epoch, 1, 1)
+	if err := l.AbortLaunchTicket(ctx, sid, reporter, reaper.AttemptID, reaper.LauncherID, "never forked"); err != nil {
+		t.Fatal(err)
+	}
+	request, _ := mustAppend(t, l, sid, mustEvent(t, event.KindStopRequested, event.AuthorGateway,
+		event.StopRequested{DeliveryID: "stop-1", Reason: "test"}), AppendOpts{})
+	mustWrite(t, l, sid, epoch, mustEvent(t, event.KindStopComplete, event.AuthorDriver,
+		event.StopComplete{RequestSeq: request, DeliveryID: "stop-1"}))
+
+	later := LaunchRequest{AttemptID: uuid.New(), LaunchKind: "helper", Generation: 1,
+		CgroupID: 1, LauncherID: uuid.New()}
+	if _, err := l.ReserveToolAttempt(ctx, sid, reporter, epoch, later); err != nil {
+		t.Fatalf("a right taken after the stop completed: %v", err)
+	}
+	err := l.pool.Write(ctx, func(ctx context.Context, tx pg.Tx) error {
+		_, err := tx.Exec(ctx, pg.Write(`select public.agentsession_revoke_launch_tickets($1, $2)`, sid, request))
+		return err
+	})
+	var db *pgconn.PgError
+	if !errors.As(err, &db) || db.Code != "P1020" {
+		t.Fatalf("a completed stop revoked a later right: %v; want P1020", err)
+	}
+	var open int
+	if err := l.pool.Read(ctx, pg.ReadCommitted, func(ctx context.Context, tx pg.Tx) error {
+		return tx.QueryRow(ctx, pg.Read(`select count(*) from public.launch_tickets
+			where session_id = $1 and state = 'reserved'`, sid)).Scan(&open)
+	}); err != nil || open != 1 {
+		t.Fatalf("after the refusal %d rights are open, %v; want the one still owed", open, err)
+	}
 }
