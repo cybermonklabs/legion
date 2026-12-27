@@ -276,7 +276,7 @@ func TestAMentionKeptForAnUnheldRoleTakesNoSessionsCopy(t *testing.T) {
 	}
 	decide := func(t *testing.T, rig *relayRig, comment string) (bool, string, error) {
 		t.Helper()
-		return decidePostIntentCopy(t.Context(), rig.deps(t), comment, holder, []string{target})
+		return decidePostIntentCopy(t.Context(), rig.deps(t), comment, holder, []string{target}, true)
 	}
 	t.Run("an older attempt still waits", func(t *testing.T) {
 		t.Parallel()
