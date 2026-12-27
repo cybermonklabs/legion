@@ -920,7 +920,7 @@ func newRig(t *testing.T, objects []k8sruntime.Object, options ...rigOption) *ri
 	}
 	g := &rig{
 		t: t, spanWaits: true, conns: fake.NewConns(),
-		dyn: newDynamic(t, dynamicObjects...), kube: kubefake.NewClientset(kubeObjects...),
+		dyn: newDynamic(t, dynamicObjects...), kube: kubefake.NewSimpleClientset(kubeObjects...),
 	}
 	g.autoStart.Store(true)
 	start := rigNow
