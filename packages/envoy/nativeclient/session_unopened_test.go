@@ -40,20 +40,24 @@ func TestGoVUnopenedHostAnswerValidation(t *testing.T) {
 	for n := 1; n <= 2; n++ {
 		r.hostCall(n)
 		at := r.clock.Now().Add(sessionPeriods.Retry)
+		testwait.Until(t, "the host's wait after an invalid answer", func() (nativeclient.ContextView, bool) {
+			for _, p := range r.published.all() {
+				if p.msg.Subject == serviceSubjectForSession(t, listenerwire.CatchupVerbDeadLetter, session, r.ctx) {
+					t.Fatalf("invalid answer %d sent a dead letter: %s", n, p.msg.Data)
+				}
+			}
+			v, err := r.s.View(testwait.Context(t))
+			if err != nil {
+				t.Fatal(err)
+			}
+			return v, v.HostWaiting
+		})
 		r.clock.AwaitArmedAt(t, "invalid host answer retry", at)
-		if _, err := r.s.View(testwait.Context(t)); err != nil {
-			t.Fatal(err)
-		}
 		if p, _, _ := r.bucket.held(t); p.MailboxSeq != 2 || p.ReadSeq != 2 {
 			t.Fatalf("invalid answer %d completed the message: %+v", n, p)
 		}
 		if calls := r.host.calls.all(); len(calls) != n {
 			t.Fatalf("invalid answer %d released later mail: %+v", n, calls)
-		}
-		for _, p := range r.published.all() {
-			if p.msg.Subject == serviceSubjectForSession(t, listenerwire.CatchupVerbDeadLetter, session, r.ctx) {
-				t.Fatalf("invalid answer %d sent a dead letter: %s", n, p.msg.Data)
-			}
 		}
 		r.clock.Advance(sessionPeriods.Retry)
 	}

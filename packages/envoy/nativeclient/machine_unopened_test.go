@@ -77,6 +77,11 @@ func TestGoVUnopenedPredecessorProgressWaitsForDurableDeadLetter(t *testing.T) {
 	if dl.Request.Reason != native.UnopenedReason || dl.Request.Detail != "" {
 		t.Fatalf("predecessor dead letter %+v, want reason %q", dl.Request, native.UnopenedReason)
 	}
+	tail := one[nativeclient.SendTail](t, r.fire(nativeclient.TimerHeartbeat, r.now.Add(nativeclient.DefaultHeartbeat)))
+	if p := inheritedTailProgress(tail.Request); len(p) != 0 {
+		t.Fatalf("with the dead letter of copy 20 unanswered the tail check reported progress %+v", p)
+	}
+	r.tailOK(tail.Request.RequestID, streamA, 10)
 	effects = r.deadLettered(dl)
 	none[nativeclient.WritePosition](t, effects)
 	if next := one[nativeclient.SendInherited](t, effects); !slices.Equal(next.Request.Progress, native.ProgressReport{{Session: "predecessor", LastSeq: 20}}) {

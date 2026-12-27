@@ -116,6 +116,21 @@ func unopenedBarrier(t *testing.T, r *liveRig, s *nativeclient.Session, tap *wir
 	}
 }
 
+func unopenedStillWaits(t *testing.T, r *liveRig, s *nativeclient.Session, tap *wireTap, what string) {
+	t.Helper()
+	letters := serviceSubject(t, listenerwire.CatchupVerbDeadLetter, r.ctx)
+	testwait.Until(t, what, func() (nativeclient.ContextView, bool) {
+		if n := len(sentOn(tap.carried.all(), letters)); n != 0 {
+			t.Fatalf("%s: the session sent %d dead letters while the host waits", what, n)
+		}
+		v, err := s.View(testwait.Context(t))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return v, v.HostWaiting
+	})
+}
+
 func unopenedPosition(t *testing.T, r *liveRig, tap *wireTap, seq uint64, outcome native.PositionOutcome) {
 	t.Helper()
 	written := positionsWritten(t, tap.carried.all(), r.ctx)
@@ -401,7 +416,11 @@ func TestGoVUnopenedCase4PredecessorProgressOnRealNATS(t *testing.T) {
 	proxy, tap := testnats.StartProxy(t, r.cluster.Servers[0].URL()), newWireTap()
 	held := proxy.Withhold(serviceSubject(t, listenerwire.CatchupVerbDeadLetter, r.ctx), "")
 	host := &unopenedHost{standIn: r.durableHost().run(nil), answer: unopenedWaitThenEnd(func(c nativeclient.Copy) bool { return c.MailboxSubject == mailbox })}
-	s := r.startWith([]string{proxy.URL()}, t.Name(), func(cfg *nativeclient.SessionConfig) { tap.on(cfg); cfg.Host = host })
+	s := r.startWith([]string{proxy.URL()}, t.Name(), func(cfg *nativeclient.SessionConfig) {
+		tap.on(cfg)
+		cfg.Host = host
+		cfg.Periods.CatchupAnswer = 3 * sessionPeriods.Heartbeat
+	})
 	r.until("predecessor unopened request held", func() bool {
 		select {
 		case <-held.Held():
@@ -418,6 +437,11 @@ func TestGoVUnopenedCase4PredecessorProgressOnRealNATS(t *testing.T) {
 	if letters := r.deadLetters(); len(letters) != 0 {
 		t.Fatalf("letter stored before its request arrived: %+v", letters)
 	}
+	tails := serviceSubject(t, listenerwire.CatchupVerbTail, r.ctx)
+	checked := len(sentOn(tap.carried.all(), tails))
+	r.clock.Advance(sessionPeriods.Heartbeat)
+	r.until("a tail check while the dead letter has no answer", func() bool { return len(sentOn(tap.carried.all(), tails)) > checked })
+	inheritedReportedPast(t, tap, r.ctx, inheritedP, seq)
 	answer := proxy.WithholdServerMessage("", `"record_seq"`)
 	held.Release()
 	r.until("predecessor durable answer held", func() bool {
@@ -808,12 +832,12 @@ func TestGoVUnopenedCase8WaitThrough73HoursOnRealNATS(t *testing.T) {
 	r.cluster.AwaitAccountInterest(t, testnats.CatchupStoreAccount, live)
 	first := r.store(41)
 	stored := unopenedStoredTime(t, r, first)
-	r.view(s, "initial wait recorded", func(v nativeclient.ContextView) bool { return v.HostWaiting })
+	unopenedStillWaits(t, r, s, tap, "initial wait recorded")
 	r.clock.Advance(sessionPeriods.Retry)
 	testwait.Receive(t, "second handle open before 72h clock advance", entered72)
 	r.advanceTo(stored.Add(72 * time.Hour))
 	close(release72)
-	r.view(s, "wait recorded at 72h", func(v nativeclient.ContextView) bool { return v.HostWaiting })
+	unopenedStillWaits(t, r, s, tap, "wait recorded at 72h")
 	unopenedBarrier(t, r, s, tap, first)
 	if letters := r.deadLetters(); len(letters) != 0 {
 		t.Fatalf("library ended wait at 72h: %+v", letters)
@@ -822,14 +846,14 @@ func TestGoVUnopenedCase8WaitThrough73HoursOnRealNATS(t *testing.T) {
 	testwait.Receive(t, "third handle open before 73h clock advance", entered73)
 	r.advanceTo(stored.Add(73 * time.Hour))
 	close(release73)
-	r.view(s, "wait recorded at 73h", func(v nativeclient.ContextView) bool { return v.HostWaiting })
+	unopenedStillWaits(t, r, s, tap, "wait recorded at 73h")
 	unopenedBarrier(t, r, s, tap, first)
 	if letters := r.deadLetters(); len(letters) != 0 {
 		t.Fatalf("library ended wait at 73h: %+v", letters)
 	}
 	r.clock.Advance(sessionPeriods.Retry)
 	testwait.Until(t, "host asked again past 73h", func() (uint32, bool) { got := calls.Load(); return got, got >= 4 })
-	r.view(s, "wait recorded past 73h", func(v nativeclient.ContextView) bool { return v.HostWaiting })
+	unopenedStillWaits(t, r, s, tap, "wait recorded past 73h")
 	unopenedBarrier(t, r, s, tap, first)
 	if letters := r.deadLetters(); len(letters) != 0 {
 		t.Fatalf("library ended wait past 73h: %+v", letters)
@@ -865,7 +889,7 @@ func TestGoVUnopenedCase8AnotherHostReasonIsAnErrorOnRealNATS(t *testing.T) {
 	first, later := r.store(41), r.store(42)
 	for n := uint32(1); n <= 2; n++ {
 		testwait.Until(t, "invalid reason reached Handle", func() (uint32, bool) { got := attempts.Load(); return got, got >= n })
-		r.view(s, "invalid reason waiting for retry", func(v nativeclient.ContextView) bool { return v.HostWaiting })
+		unopenedStillWaits(t, r, s, tap, "invalid reason waiting for retry")
 		unopenedBarrier(t, r, s, tap, first)
 		if letters := r.deadLetters(); len(letters) != 0 {
 			t.Fatalf("unlisted host reason stored %+v", letters)

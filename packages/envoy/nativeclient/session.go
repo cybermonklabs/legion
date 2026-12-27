@@ -943,7 +943,7 @@ func (s *Session) deliver(e Deliver) {
 	s.tasks.Go(func() {
 		ctx := context.WithValue(s.ctx, handleCallKey{}, handleCall{context: e.Context, ticket: e.Ticket})
 		outcome, err := s.host.Handle(ctx, e.Copy)
-		s.post(func() { s.hostAnswered(e.Context, e.Ticket, outcome, err, true) })
+		s.post(func() { s.hostAnswered(e.Context, e.Ticket, outcome, err) })
 	})
 }
 
@@ -960,7 +960,7 @@ func (s *Session) reportGap(e ReportGap) {
 			err = ctx.Err()
 		}
 		cancel()
-		s.post(func() { s.hostAnswered(e.Context, e.Ticket, outcome, err, false) })
+		s.post(func() { s.hostAnswered(e.Context, e.Ticket, outcome, err) })
 	})
 }
 
@@ -979,12 +979,11 @@ func (s *Session) askContextIsNew(e AskContextIsNew) {
 	})
 }
 
-func (s *Session) hostAnswered(cid string, ticket uint64, outcome HostOutcome, err error, allowUnopened bool) {
+func (s *Session) hostAnswered(cid string, ticket uint64, outcome HostOutcome, err error) {
 	switch {
 	case err != nil:
 		outcome = HostError
-	case outcome == HostApplied, outcome == HostAlreadyApplied, outcome == HostWait, outcome == HostError:
-	case allowUnopened && outcome == HostUnopened:
+	case outcome == HostApplied, outcome == HostAlreadyApplied, outcome == HostWait, outcome == HostError, outcome == HostUnopened:
 	default:
 		outcome = HostError
 	}
