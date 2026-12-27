@@ -126,7 +126,7 @@ Then:
   apt.postgresql.org's trixie suite installs pgvector's newest release and drops older versions from its index, so the image installs the package file of 0.8.7 from apt-archive.postgresql.org, which keeps every version, checked against the SHA-256 the Dockerfile pins (`ARG PGVECTOR_SHA256`).
 
 - The image's build runs `legion-testpg check`, then starts a fresh cluster as the runtime user.
-  As the DSN's non-superuser, it creates a database, reads both extensions, `vector` at 0.8.7, and the preload setting, and runs `CREATE EXTENSION IF NOT EXISTS pg_textsearch` as Dispatch's boot would.
+  As the DSN's non-superuser, it creates a database, reads both extensions, `vector` at 0.8.7, and the preload setting, and runs `CREATE EXTENSION IF NOT EXISTS pg_textsearch`.
 
 - **A disk of its own.**
   `runtime.kubernetes.test_postgres_disk` takes a size, a Kubernetes quantity of at least `4Gi` such as `20Gi`, and is off when absent.

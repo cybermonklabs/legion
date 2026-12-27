@@ -214,6 +214,9 @@ func TestTheBuiltinReadOrdersByWordsHeldThenRank(t *testing.T) {
 			if mode == "false" && body.Degraded != "" {
 				t.Fatalf("setting off, keywords_only=false answered degraded=%q", body.Degraded)
 			}
+			if added, above := docOf(body.Results, issueAdded.Key), docOf(body.Results, issueAbove); added < 0 || above < 0 {
+				t.Fatalf("setting off, keywords_only=%s: the documents of %s and %s stand at %d and %d; want both on the page", mode, issueAdded.Key, issueAbove, added, above)
+			}
 			if at := place(body.Results, "issue", issueAdded.Key); at >= 0 {
 				t.Errorf("setting off, keywords_only=%s added issue %s at %d", mode, issueAdded.Key, at)
 			}

@@ -256,7 +256,7 @@ Dispatch then runs on the `vector` that is there, from version 0.7.0 on.
 
 ### Loading `pg_textsearch`
 
-Keyword search ranks with BM25 where the server loads the extension `pg_textsearch`.
+Keyword search ranks with BM25 where the database holds the extension `pg_textsearch`, and with PostgreSQL's built-in text search where it does not, or is still moving to BM25.
 Dispatch starts and searches without it.
 AWS offers `pg_textsearch` for no Aurora release, so the component's cluster runs without it.
 If AWS offers it later, load it by hand:

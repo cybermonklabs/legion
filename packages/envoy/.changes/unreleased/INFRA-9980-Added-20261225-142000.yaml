@@ -6,8 +6,8 @@ body: |-
   A document's name keeps title weight whenever PostgreSQL can join its name and body vectors;
   only a vector with no room for the name ranks on its body alone.
   The boot logs which ranking it took and why.
-  Once the server loads `pg_textsearch`, the next boot creates the extension,
-  builds the BM25 indexes and moves to BM25 by itself. A query with a positive lexeme misses no
+  Once the server loads `pg_textsearch` and Dispatch's login may create it, the next boot creates
+  the extension, builds the BM25 indexes and moves to BM25 by itself. A query with a positive lexeme misses no
   eligible keyword candidate during the build. A condition-only query with no positive lexeme
   uses the newest-item list; that list is unavailable while
   `search_items_kind_written_at` is missing or invalid.

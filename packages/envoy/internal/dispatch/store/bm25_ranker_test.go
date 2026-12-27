@@ -2,12 +2,12 @@ package store
 
 import (
 	"context"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -87,43 +87,34 @@ func TestAMoveIsReadFromItsRecordAlone(t *testing.T) {
 	}
 }
 
-func awaitTheCreationsWait(t *testing.T, store *Store) {
-	t.Helper()
-	testwait.Until(t, "the creation of pg_textsearch to wait for the other session's transaction", func() (int, bool) {
-		var waiting int
-		if err := store.Pool.QueryRow(context.Background(), `select count(*) from pg_stat_activity
-			where datname = current_database() and wait_event_type = 'Lock' and query ilike 'create extension%pg_textsearch%'`).Scan(&waiting); err != nil {
-			t.Fatalf("read what the creation waits for: %v", err)
-		}
-		return waiting, waiting == 1
-	})
-}
-
 func TestACreationOfPgTextsearchWaitsForAnotherSessions(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	for _, row := range []struct {
 		name    string
 		timeout time.Duration
-		meet    func(t *testing.T, store *Store, fake *clocktest.Fake, commit func())
+		meet    func(t *testing.T, store *Store, fake *clocktest.Fake, migrated <-chan error, commit func())
 		ranker  Ranker
 		refusal string
 		records int
 	}{
-		{name: "the other session commits while the creation waits", timeout: pgmigrate.LockTimeout, ranker: RankerBM25,
-			meet: func(t *testing.T, store *Store, _ *clocktest.Fake, commit func()) {
-				awaitTheCreationsWait(t, store)
+		{name: "the other session commits while the creation waits", timeout: time.Minute, ranker: RankerBM25,
+			meet: func(t *testing.T, store *Store, fake *clocktest.Fake, migrated <-chan error, commit func()) {
+				pause := fake.Now().Add(retryPause(1))
+				lockWaitBegan(t, store, "transactionid", func() bool { return len(migrated) > 0 || slices.ContainsFunc(fake.Armed(), pause.Equal) })
 				commit()
 			}},
 		{name: "the other session commits before the next attempt", timeout: shortLockTimeout, ranker: RankerBM25,
-			meet: func(t *testing.T, _ *Store, fake *clocktest.Fake, commit func()) {
+			meet: func(t *testing.T, _ *Store, fake *clocktest.Fake, _ <-chan error, commit func()) {
 				awaitThePause(t, fake, 1)
 				commit()
 				fake.Advance(retryPause(1))
 			}},
 		{name: "the other session outlives every attempt", timeout: shortLockTimeout, ranker: RankerBuiltin,
 			refusal: "canceling statement due to lock timeout", records: 1,
-			meet: func(t *testing.T, _ *Store, fake *clocktest.Fake, _ func()) { movePastEveryPause(t, fake) }},
+			meet: func(t *testing.T, _ *Store, fake *clocktest.Fake, _ <-chan error, _ func()) {
+				movePastEveryPause(t, fake)
+			}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -142,7 +133,7 @@ func TestACreationOfPgTextsearchWaitsForAnotherSessions(t *testing.T) {
 
 			migrated := make(chan error, 1)
 			go func() { migrated <- store.Migrate(ctx) }()
-			row.meet(t, store, fake, func() {
+			row.meet(t, store, fake, migrated, func() {
 				if err := holder.Commit(ctx); err != nil {
 					t.Fatalf("commit the other session's creation: %v", err)
 				}
