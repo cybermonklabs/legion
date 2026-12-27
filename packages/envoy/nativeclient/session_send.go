@@ -128,10 +128,9 @@ func (s *Session) drawID() (string, error) {
 // NewPublicationID draws (ReasonPublicationID), a subject outside notifications. or with an
 // empty, wildcard or invalid token (ReasonSubject), an envelope that does not validate, a blank
 // payload_summary among its failures, or names another topic (ReasonEnvelope), or a message past
-// the source admission limit (ReasonTooLarge); an
-// *Unavailable or *ChargeRefused for its charge; and ErrClosed or ErrEnding for a session that
-// sends no more. A counted send whose publish fails still answers its charge in Sent. ctx bounds
-// the charge and the publish.
+// the source admission limit (ReasonTooLarge); an *Unavailable or *ChargeRefused for its charge; and
+// ErrClosed or ErrEnding for a session that sends no more. A counted send whose publish fails still
+// answers its charge in Sent. ctx bounds the charge and the publish.
 func (s *Session) Send(ctx context.Context, subject string, id native.PublicationID, env listenerwire.Envelope) (Sent, error) {
 	if id.Kind != native.PublicationIDKindMsgID || !randomID(id.Text) {
 		return Sent{}, &publish.Refused{Reason: publish.ReasonPublicationID, Subject: subject,

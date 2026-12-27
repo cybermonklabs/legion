@@ -182,8 +182,8 @@
 // unanswered, or is answered unavailable as a sender's empty budget is, publishes nothing and may go
 // again under the same id after the wait it names. An envelope that does not validate, one with a
 // blank payload_summary and so no text to read among them, a subject that is not a concrete one
-// under notifications., and a message past the source admission limit are refused with no charge; a one-line envelope, whose payload_summary is its whole text and
-// which carries no payload, goes.
+// under notifications., and a message past the source admission limit are refused with no charge; a
+// one-line envelope, whose payload_summary is its whole text and which carries no payload, goes.
 //
 // The package reads and writes every wire type through listenerwire and listenerwire/native and
 // defines no second copy of them. Like natsdial and publish, it is a public package, so the daemon's
