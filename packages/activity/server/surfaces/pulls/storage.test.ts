@@ -553,6 +553,20 @@ describe("the surface step contract", () => {
     });
   });
 
+  test("the refresh after a failed one reads the newest receipts again only of the pull requests that changed", async () => {
+    const reads: string[] = [];
+    const logged: States = (state) => (sql, params) => {
+      reads.push(`${state}: ${sql.match(/^\s*\/\* ([\w:-]+) \*\//)?.[1]}`);
+      return states(state)(sql, params);
+    };
+    await publishSteps(logged, storageSequences["a failed refresh"], () => undefined);
+    // The first refresh has no kept map to start from; the failed one reads nothing.
+    expect(reads).toContain("history: pulls:newest");
+    const after = reads.filter((read) => read.startsWith("new receipt: "));
+    expect(after).toContain("new receipt: pulls:newest-listed");
+    expect(after).not.toContain("new receipt: pulls:newest");
+  });
+
   test("a refresh re-reads the day loaded longest ago, so a receipt the store showed too late for its refresh is repaired", async () => {
     const name = "a change lost to replica lag";
     const published = await publishSteps(states, storageSequences[name], (writer) => ({

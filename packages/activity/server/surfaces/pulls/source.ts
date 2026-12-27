@@ -372,7 +372,7 @@ export const queries = {
       WHERE (repo, ${checkId}) IN (SELECT repo, job_id FROM fresh_jobs)
     ), github_pulls AS (
       SELECT DISTINCT lower(repository) AS repo, number FROM events.github_deliveries_public
-      WHERE ${names("events.github_deliveries_public", `received_at <= ${observed}`)}
+      WHERE ${names("events.github_deliveries_public", `received_at <= ${observed} AND ${fresh}`)}
         AND kind IN ('pr', 'review', 'checks') AND received_at <= ${observed} AND ${fresh}
     )
     SELECT * FROM (

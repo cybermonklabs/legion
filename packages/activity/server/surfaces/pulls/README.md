@@ -156,6 +156,7 @@ A refresh reads the checks deliveries that can list a changed job from that job'
 GitHub lists a check run only after it creates the job, and the 60 minutes cover the clocks of GitHub and of the delivery's issuer.
 Each receipt query first selects the raw repository names whose lowercase form it needs.
 So the primary key, which starts with the raw name, still applies, and a name stored in mixed case still matches.
+The read of changed pull requests selects those names only among the deliveries it reads, not among every delivery the store holds.
 The read of recorded heads filters by the lowercase name instead: a first select of names reads the deliveries a second time, which doubled the memory of the attempts query (594-729 MB against 268-356 MB per partition of four).
 The workflow tables store the repository in lowercase.
 A failed store read keeps the store reader's own error, so the surface's reason says why in plain words.
