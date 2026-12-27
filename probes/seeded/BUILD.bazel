@@ -1,0 +1,21 @@
+load("@rules_shell//shell:sh_test.bzl", "sh_test")
+load("//bazel/go:defs.bzl", "all_files")  # keep
+
+# Scratch, never merged (INFRA-9656): where the whole-program build steps spend their time.
+sh_test(
+    name = "measure_test",
+    timeout = "eternal",
+    srcs = ["measure.sh"],
+    tags = [
+        "exclusive",
+        "external",
+        "local",
+        "manual",
+        "no-cache",
+        "no-sandbox",
+        "requires-network",
+    ],
+)
+
+# keep
+all_files()
