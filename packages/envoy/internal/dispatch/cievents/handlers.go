@@ -323,7 +323,7 @@ func (r *Replayer) Batch(ctx context.Context, pool *store.Pool, now time.Time) (
 func dueRows(ctx context.Context, tx pgx.Tx, kinds []string, now time.Time) ([]parkedRow, error) {
 	rows, err := tx.Query(ctx, `select stream_epoch, stream_seq, kind, subject, payload, published_at, attempts
 		from ci_event_parked
-		where reason in ('no_handler', 'lock_conflict') and kind = any($1) and not_before <= $2
+		where reason = 'no_handler' and kind = any($1) and not_before <= $2
 		order by stream_epoch, stream_seq
 		limit $3
 		for update skip locked`, kinds, now, ReplayBatchSize)
