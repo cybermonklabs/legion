@@ -435,7 +435,7 @@ test("a reference read made after mount, over a read that failed, is not asked a
 
 test("a question map whose read the scheduler sent fails once is read once more a second later", async () => {
   await onFakeClock(async () => {
-    const source = { id: "spec-1", issue: undefined, kind: "artifact" } as const;
+    const source = { document: undefined, id: "spec-1", issue: undefined, kind: "artifact" } as const;
     let reads = 0;
     const getReferenceQuestions = spyOn(api, "getReferenceQuestions").mockImplementation(
       async () => {
