@@ -48,27 +48,6 @@ const relaunchFirstPromptWithin = 90 * time.Second
 
 const relaunchReportWithin = time.Minute
 
-func deepWorkerSystemLine(t *testing.T, root string) string {
-	t.Helper()
-	file := filepath.Join(root, "packages", "pi-legion", "agents", "deep-worker.md")
-	data, err := os.ReadFile(file)
-	if err != nil {
-		t.Fatalf("read %s: %v", file, err)
-	}
-	text := string(data)
-	_, body, ok := strings.Cut(text, "\n---\n")
-	if !ok || !strings.HasPrefix(text, "---\n") {
-		t.Fatalf("%s has no frontmatter", file)
-	}
-	for _, line := range strings.Split(body, "\n") {
-		if line = strings.TrimSpace(line); line != "" {
-			return line
-		}
-	}
-	t.Fatalf("%s has no body below its frontmatter", file)
-	return ""
-}
-
 const (
 	relaunchDiedWords         = "ended because the process died: "
 	relaunchCatchUpOpens      = "Your previous process ended because the process died: "
@@ -166,7 +145,6 @@ func newBusyRelaunchLive(t *testing.T) *busyRelaunchLive {
 		strings.TrimSpace(string(version)), omp)
 
 	root := proofCheckoutRoot(t)
-	subagentMark := deepWorkerSystemLine(t, root)
 	r.note("the daemon, legion and both plugins are this checkout's: %s", root)
 	work := t.TempDir()
 	r.legion = buildProofLegion(t, root, work)
@@ -175,7 +153,7 @@ func newBusyRelaunchLive(t *testing.T) *busyRelaunchLive {
 	installProofPlugins(t, root, work, r.home, r.profile, omp)
 	r.hindsight = newHindsightStandin(t)
 	for _, pane := range r.panes {
-		pane.stand = newScriptedStandin(t, pane.provider, subagentMark)
+		pane.stand = newScriptedStandin(t, pane.provider)
 	}
 	r.writeOmpProfile()
 	r.overlays = r.writeOverlays(work)
@@ -240,7 +218,6 @@ func (r *busyRelaunchLive) seed() {
 		}); err != nil {
 			t.Fatalf("record the claim %s: %v", pane.token, err)
 		}
-		writePrompt(t, r.cfg, pane.token)
 		if pane.role == claim.RoleArchitect {
 			continue
 		}
@@ -288,7 +265,7 @@ func (r *busyRelaunchLive) busyLateTurn() {
 	r.awaitQuiet(pane.token, 3*time.Minute)
 	marker := "LATE-" + randomSuffix(r.t)
 	task := "Say the word " + marker + " and nothing else."
-	r.hindsight.holdNext(busyRecallHold)
+	r.hindsight.holdNext(marker, busyRecallHold)
 	late := pane.stand.hold(promptCarrying(marker))
 	from := r.daemon.count()
 	sent := time.Now()
@@ -395,7 +372,7 @@ func (r *busyRelaunchLive) newerTask() {
 	r.awaitQuiet(pane.token, 3*time.Minute)
 	suffix := randomSuffix(r.t)
 	marker, newer := "LATER-"+suffix, "NEWER-"+suffix
-	r.hindsight.holdNext(busyRecallHold)
+	r.hindsight.holdNext(marker, busyRecallHold)
 	late := pane.stand.hold(promptCarrying(marker))
 	sent := time.Now()
 	r.deliver(pane.token, "Say the word "+marker+" and nothing else.")
@@ -568,11 +545,11 @@ func (r *busyRelaunchLive) quietWithin(token claim.Token, within time.Duration) 
 	var since time.Time
 	for {
 		held := r.claim(token)
-		if held.State == string(supervise.StateFailed) {
+		if claimHeldIn(held, supervise.StateFailed, nil) {
 			r.t.Fatalf("%s failed; its workers' output is under %s", token, r.rt.paneLogs)
 		}
 		switch {
-		case held.Pending != nil || (held.State != string(supervise.StateReady) && held.State != string(supervise.StateIdle)):
+		case held.Pending != nil || !(claimHeldIn(held, supervise.StateReady, nil) || claimHeldIn(held, supervise.StateIdle, nil)):
 			since = time.Time{}
 		case since.IsZero():
 			since = time.Now()
@@ -630,11 +607,11 @@ func (r *busyRelaunchLive) killAndRelaunch(pane *busyPane) (killed, ready time.T
 	var now api.OperatorClaim
 	r.await(string(pane.token)+" to be relaunched and report ready", paneReady, func() bool {
 		now = r.claim(pane.token)
-		if now.State == string(supervise.StateFailed) {
+		if claimHeldIn(now, supervise.StateFailed, nil) {
 			r.t.Fatalf("%s failed after its process was killed; its workers' output is under %s", pane.token, r.rt.paneLogs)
 		}
-		return now.Generation > was.Generation && (now.State == string(supervise.StateReady) ||
-			now.State == string(supervise.StateIdle) || now.State == string(supervise.StateWorking))
+		return now.Generation > was.Generation && (claimHeldIn(now, supervise.StateReady, nil) ||
+			claimHeldIn(now, supervise.StateIdle, nil) || claimHeldIn(now, supervise.StateWorking, nil))
 	})
 	ready = time.Now()
 	r.note("killed %s's process group %d (generation %d); the daemon relaunched it as generation %d, ready %s later",
@@ -897,7 +874,7 @@ func (r *busyRelaunchLive) writeOverlays(work string) map[claim.Token][]string {
 
 func subagentCall(marker string) map[string]any {
 	return map[string]any{
-		"context": "The scratch check of this proof, " + marker + ".",
+		"context": subagentContext(marker),
 		"tasks": []map[string]any{{
 			"name": "DeepWorker", "agent": "deep-worker",
 			"task":          "Run the scratch check in the workspace and report what it printed.",
@@ -906,15 +883,18 @@ func subagentCall(marker string) map[string]any {
 	}
 }
 
+func subagentContext(marker string) string {
+	return "The scratch check of this proof, " + marker + "."
+}
+
 type scriptedStandin struct {
 	*paneStandin
 
-	subagentMark string
-
-	mu      sync.Mutex
-	rules   []*standinRule
-	seen    []seenRequest
-	stopped chan struct{}
+	mu               sync.Mutex
+	subagentContexts []string
+	rules            []*standinRule
+	seen             []seenRequest
+	stopped          chan struct{}
 }
 
 type standinRule struct {
@@ -937,9 +917,9 @@ type seenRequest struct {
 	side, subagent bool
 }
 
-func newScriptedStandin(t *testing.T, name, subagentMark string) *scriptedStandin {
+func newScriptedStandin(t *testing.T, name string) *scriptedStandin {
 	t.Helper()
-	s := &scriptedStandin{paneStandin: &paneStandin{modelStandin: &modelStandin{name: name}}, subagentMark: subagentMark, stopped: make(chan struct{})}
+	s := &scriptedStandin{paneStandin: &paneStandin{modelStandin: &modelStandin{name: name}}, stopped: make(chan struct{})}
 	s.serve(t, s)
 	t.Cleanup(func() { close(s.stopped) })
 	return s
@@ -955,8 +935,9 @@ func (s *scriptedStandin) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
-	seen := readStandinRequest(body, time.Now(), s.subagentMark)
+	at := time.Now()
 	s.mu.Lock()
+	seen := readStandinRequest(body, at, s.subagentContexts)
 	rule := s.ruleFor(seen)
 	seen.conversation = ""
 	s.seen = append(s.seen, seen)
@@ -992,6 +973,9 @@ func (s *scriptedStandin) callTool(match func(seenRequest) bool, name string, in
 	maps.Copy(called, input)
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if context, ok := input["context"].(string); name == "task" && ok {
+		s.subagentContexts = append(s.subagentContexts, context)
+	}
 	s.rules = append(s.rules, &standinRule{match: match, call: &toolCall{name: name, input: called}})
 }
 
@@ -1073,7 +1057,7 @@ func (h *heldRequest) let() {
 	h.once.Do(func() { close(h.release) })
 }
 
-func readStandinRequest(body []byte, at time.Time, subagentMark string) seenRequest {
+func readStandinRequest(body []byte, at time.Time, subagentContexts []string) seenRequest {
 	seen := seenRequest{at: at, side: isSideQuestion(string(body))}
 	var request struct {
 		System   json.RawMessage `json:"system"`
@@ -1086,7 +1070,7 @@ func readStandinRequest(body []byte, at time.Time, subagentMark string) seenRequ
 		return seen
 	}
 	system, _ := contentText(request.System)
-	seen.subagent = strings.Contains(system, subagentMark)
+	seen.subagent = slices.ContainsFunc(subagentContexts, func(context string) bool { return strings.Contains(system, context) })
 	var conversation strings.Builder
 	for _, message := range request.Messages {
 		text, _ := contentText(message.Content)
@@ -1132,11 +1116,133 @@ func contentText(content json.RawMessage) (string, bool) {
 	return text.String(), prompted
 }
 
+type standinIdentityCase struct {
+	name     string
+	system   json.RawMessage
+	messages []map[string]any
+	child    bool
+}
+
+const standinIdentityPhase = "Phase: implementing."
+
+func standinIdentityCases(t *testing.T, marker string) []standinIdentityCase {
+	t.Helper()
+	context := subagentCall(marker)["context"].(string)
+	parent := "⁂ Role\n## Principles\nWork on the assigned step.\n⁂ Tools\nUse the offered tools.\n"
+	user := func(text string) map[string]any { return map[string]any{"role": "user", "content": text} }
+	var cases []standinIdentityCase
+	for _, shape := range []string{"string", "text-blocks"} {
+		system := func(text string) json.RawMessage {
+			t.Helper()
+			var content any = text
+			if shape == "text-blocks" {
+				content = []map[string]any{
+					{"type": "text", "text": "A preceding system block."},
+					{"type": "text", "text": text},
+					{"type": "text", "text": "A following system block."},
+				}
+			}
+			encoded, err := json.Marshal(content)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return bytes.ReplaceAll(encoded, []byte("T"), []byte(`\u0054`))
+		}
+		for _, row := range []struct {
+			name     string
+			system   string
+			messages []map[string]any
+			child    bool
+		}{
+			{name: "parent-principles", system: parent, messages: []map[string]any{user(standinIdentityPhase)}},
+			{name: "parent-user-marker", system: parent, messages: []map[string]any{user(standinIdentityPhase + " " + marker)}},
+			{name: "parent-user-context", system: parent, messages: []map[string]any{user(standinIdentityPhase + " " + context)}},
+			{name: "parent-tool-history", system: parent, messages: []map[string]any{
+				user(standinIdentityPhase),
+				{"role": "assistant", "content": []map[string]any{{"type": "tool_use", "id": "spawn", "name": "task", "input": subagentCall(marker)}}},
+				{"role": "user", "content": []map[string]any{{"type": "tool_result", "tool_use_id": "spawn", "content": context}}},
+				{"role": "assistant", "content": "The scratch check was reported."},
+				user(standinIdentityPhase),
+			}},
+			{name: "system-marker-only", system: parent + marker, messages: []map[string]any{user(standinIdentityPhase)}},
+			{name: "system-other-context", system: parent + subagentCall(marker + "-other")["context"].(string), messages: []map[string]any{user(standinIdentityPhase)}},
+			{name: "child-context", system: parent + context + "\n\"quoted\" \\ path\n", messages: []map[string]any{user("Run the scratch check and report what it printed.")}, child: true},
+		} {
+			cases = append(cases, standinIdentityCase{
+				name: shape + "/" + row.name, system: system(row.system), messages: row.messages, child: row.child,
+			})
+		}
+	}
+	return cases
+}
+
+func standinIdentityBody(t *testing.T, system any, messages []map[string]any) []byte {
+	t.Helper()
+	var body bytes.Buffer
+	encoder := json.NewEncoder(&body)
+	encoder.SetEscapeHTML(false)
+	if err := encoder.Encode(map[string]any{
+		"model": "identity-model", "system": system, "messages": messages, "stream": true, "max_tokens": 1024,
+		"tools": []map[string]any{{"name": "bash"}, {"name": "task"}, {"name": "legion"}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	return body.Bytes()
+}
+
+func TestScriptedStandinIdentifiesOnlyIssuedSystemContexts(t *testing.T) {
+	t.Parallel()
+	marker := `SUBAGENT-WORKER-"quoted"\path`
+	for _, row := range standinIdentityCases(t, marker) {
+		t.Run(row.name, func(t *testing.T) {
+			stand := newScriptedStandin(t, "identity")
+			stand.callTool(promptCarrying("IDENTITY-START"), "task", subagentCall(marker))
+			stand.callTool(func(seen seenRequest) bool { return seen.subagent }, "child-check", map[string]any{"command": "true"})
+			stand.callTool(promptCarrying(standinIdentityPhase), "bash", map[string]any{"command": "true"})
+			response := httptest.NewRecorder()
+			stand.ServeHTTP(response, httptest.NewRequest(http.MethodPost, "/v1/messages",
+				bytes.NewReader(standinIdentityBody(t, row.system, row.messages))))
+			want := `"name":"bash"`
+			if row.child {
+				want = `"name":"child-check"`
+			}
+			if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), want) {
+				t.Fatalf("child %t: got HTTP %d %s, want %s", row.child, response.Code, response.Body.String(), want)
+			}
+		})
+	}
+}
+
+func TestScriptedStandinRetainsEachIssuedSubagentContext(t *testing.T) {
+	t.Parallel()
+	stand := newScriptedStandin(t, "identity")
+	markers := []string{"SUBAGENT-WORKER-one", "SUBAGENT-ROOT-two", "SUBAGENT-AGAIN-two"}
+	for _, marker := range markers {
+		stand.callTool(promptCarrying(marker), "task", subagentCall(marker))
+		response := httptest.NewRecorder()
+		stand.ServeHTTP(response, httptest.NewRequest(http.MethodPost, "/v1/messages", bytes.NewReader(standinIdentityBody(t,
+			"⁂ Role\n## Principles\nWork on the assigned step.", []map[string]any{{"role": "user", "content": marker}}))))
+		if !strings.Contains(response.Body.String(), `"name":"task"`) {
+			t.Fatalf("%s did not emit its task call: %s", marker, response.Body.String())
+		}
+	}
+	for _, marker := range markers {
+		stand.callTool(func(seen seenRequest) bool { return seen.subagent }, "child-check", map[string]any{"command": "true"})
+		response := httptest.NewRecorder()
+		stand.ServeHTTP(response, httptest.NewRequest(http.MethodPost, "/v1/messages", bytes.NewReader(standinIdentityBody(t,
+			subagentCall(marker)["context"], []map[string]any{{"role": "user", "content": "Run the scratch check."}}))))
+		if !strings.Contains(response.Body.String(), `"name":"child-check"`) {
+			t.Fatalf("%s lost its issued context: %s", marker, response.Body.String())
+		}
+	}
+}
+
 type hindsightStandin struct {
 	url string
 
 	mu      sync.Mutex
 	hold    time.Duration
+	holdFor string
 	recalls []hindsightRecall
 }
 
@@ -1145,14 +1251,18 @@ type hindsightRecall struct {
 	at       time.Time
 	held     time.Duration
 	answered time.Time
+	ended    time.Time
 }
 
 func (h hindsightRecall) describe(asked bool) string {
-	if !asked {
+	switch {
+	case !asked:
 		return "no recall carrying the task"
-	}
-	if h.answered.IsZero() {
-		return fmt.Sprintf("a recall armed to be held %s, which the client gave up on before its answer", h.held)
+	case h.answered.IsZero() && h.ended.IsZero():
+		return fmt.Sprintf("a recall armed to be held %s, still held", h.held)
+	case h.answered.IsZero():
+		return fmt.Sprintf("a recall armed to be held %s, which the client gave up on %s after it came, at %s",
+			h.held, h.ended.Sub(h.at).Round(100*time.Millisecond), h.ended.Format(time.RFC3339Nano))
 	}
 	return fmt.Sprintf("a recall armed to be held %s, answered %s after it came, at %s",
 		h.held, h.answered.Sub(h.at).Round(100*time.Millisecond), h.answered.Format(time.RFC3339Nano))
@@ -1179,8 +1289,10 @@ func (h *hindsightStandin) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	}
 	_ = json.Unmarshal(body, &asked)
 	h.mu.Lock()
-	held := h.hold
-	h.hold = 0
+	var held time.Duration
+	if h.holdFor != "" && strings.Contains(asked.Query, h.holdFor) {
+		held, h.hold, h.holdFor = h.hold, 0, ""
+	}
 	index := len(h.recalls)
 	h.recalls = append(h.recalls, hindsightRecall{query: asked.Query, at: time.Now(), held: held})
 	h.mu.Unlock()
@@ -1188,20 +1300,24 @@ func (h *hindsightStandin) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		select {
 		case <-time.After(held):
 		case <-req.Context().Done():
+			h.mu.Lock()
+			h.recalls[index].ended = time.Now()
+			h.mu.Unlock()
 			return
 		}
 	}
 	h.mu.Lock()
 	h.recalls[index].answered = time.Now()
+	h.recalls[index].ended = h.recalls[index].answered
 	h.mu.Unlock()
 	w.WriteHeader(http.StatusServiceUnavailable)
 	_, _ = io.WriteString(w, `{"detail":"this stand-in keeps no memories"}`)
 }
 
-func (h *hindsightStandin) holdNext(held time.Duration) {
+func (h *hindsightStandin) holdNext(marker string, held time.Duration) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	h.hold = held
+	h.hold, h.holdFor = held, marker
 }
 
 func (h *hindsightStandin) recallCarrying(marker string) (hindsightRecall, bool) {

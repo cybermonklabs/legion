@@ -44,7 +44,7 @@ func TestTheBootStartsAClaimTheProjectReleaseStoppedOnTheNewestOfTwoOpenChecks(t
 		t.Fatalf("clear the looks' queued starts: %v", err)
 	}
 	issue := issueRecord(t, r.pool, "LEGION-209")
-	seedRunClaim(t, r.pool, "LEGION-209", claim.RoleTester, issue.Generation, "suspended", "project_release", "ses-tester")
+	seedReleaseStoppedRun(t, r.pool, "LEGION-209", claim.RoleTester, issue.Generation, "ses-tester")
 
 	mark := r.mark(t)
 	r.apply("boot:LEGION:1", intake.DaemonBooted{Boot: 1})

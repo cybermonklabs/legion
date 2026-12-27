@@ -7,9 +7,15 @@ import {
 import type { DOMOutputSpec, ProseMirrorNode } from "@legion/proof-editor/display";
 
 import type { Ask, AskOption, AskUrgency, BlockTypeSchema, TextAsk } from "../../api/types";
-import { askBlockTint, askUrgencyAccent, textPrimaryOnSurface } from "../../theme/classes";
+import {
+  URGENCY_LABELS,
+  type UrgencyMarks,
+  urgencyAccent,
+  urgencyMarks,
+  urgencyTint,
+} from "../../components/list/urgency-words";
+import { textPrimaryOnSurface } from "../../theme/classes";
 import { borderDefault, textMutedOnSurfaceMuted } from "../../theme/shell-classes";
-import { URGENCY_LABELS } from "../inbox/ask-urgency";
 import { parseNodeReference, referenceHref, shortForm } from "../refs/routes";
 
 const BLOCK_IDENTITY_ATTRIBUTE = "blockId";
@@ -304,6 +310,34 @@ export function servedAskOfBlock(
   return source === undefined ? live : { ask: source, copiedFrom: copied.document };
 }
 
+export function sameServedAsk(
+  previous: ServedAsk | undefined,
+  next: ServedAsk | undefined
+): boolean {
+  if (previous === next) return true;
+  if (previous === undefined || next === undefined) return false;
+  if ("ask" in previous || "ask" in next) {
+    return (
+      "ask" in previous &&
+      "ask" in next &&
+      previous.ask === next.ask &&
+      previous.copiedFrom === next.copiedFrom
+    );
+  }
+  const before = previous.rendered;
+  const after = next.rendered;
+  return (
+    before.answerText === after.answerText &&
+    before.answeredAt === after.answeredAt &&
+    before.answeredBy === after.answeredBy &&
+    before.state === after.state &&
+    before.copiedFrom?.ask === after.copiedFrom?.ask &&
+    before.copiedFrom?.document === after.copiedFrom?.document &&
+    before.selected.length === after.selected.length &&
+    before.selected.every((choice, index) => choice === after.selected[index])
+  );
+}
+
 export function recordsAnswerState(attrs: Readonly<Record<string, unknown>>): boolean {
   return (
     typeof attrs.state === "string" &&
@@ -320,7 +354,7 @@ export interface AskBlockHost {
   readonly footer: HTMLElement;
 }
 
-type AskBlockStamps = {
+type AskBlockStamps = UrgencyMarks & {
   readonly "data-dispatch-ask-urgency": AskUrgency;
   readonly "data-dispatch-ask-state": string;
   readonly "data-dispatch-ask-malformed": "true" | undefined;
@@ -338,11 +372,12 @@ function askBlockShell(facts: AskBlockFacts): AskBlockShell {
   return {
     contentClass: malformed ? textMutedOnSurfaceMuted : textPrimaryOnSurface,
     foldsOptions: !malformed,
-    frameClass: `proof-typed-block proof-typed-block-ask my-5 rounded-xl border border-l-4 px-4 pt-3 pb-4 shadow-sm ${borderDefault} ${askUrgencyAccent[facts.urgency]} ${askBlockTint[facts.urgency]}`,
+    frameClass: `proof-typed-block proof-typed-block-ask my-5 rounded-xl border border-l-4 px-4 pt-3 pb-4 shadow-sm ${borderDefault} ${urgencyAccent(facts.urgency, "main")} ${urgencyTint(facts.urgency)}`,
     stamps: {
       "data-dispatch-ask-urgency": facts.urgency,
       "data-dispatch-ask-state": facts.state,
       "data-dispatch-ask-malformed": malformed ? "true" : undefined,
+      ...urgencyMarks("accent"),
     },
   };
 }
