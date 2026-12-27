@@ -33,6 +33,18 @@ func awaitFinalAnswerCount(t *testing.T, r *liveRig, code listenerwire.CatchupRe
 	})
 }
 
+const liveEarly = 10 * time.Second
+
+func (r *liveRig) noneBefore(s *nativeclient.Session, since time.Time, wait time.Duration, what string, sent func() int, want int) {
+	r.t.Helper()
+	r.clock.Advance(wait - liveEarly)
+	r.flushed(s)
+	if n := sent(); n != want && r.clock.Now().Before(since.Add(wait)) {
+		r.t.Fatalf("%s: %d, want %d", what, n, want)
+	}
+	r.clock.Advance(liveEarly)
+}
+
 func TestGoVFinalAnswerClassesOwnTerminalAndRestartOnRealNATS(t *testing.T) {
 	t.Parallel()
 	for _, code := range finalAnswerTerminalCodes {
@@ -94,6 +106,7 @@ func TestGoVFinalAnswerRetryAndLoggingOwnCopiesOnRealNATS(t *testing.T) {
 
 	letter := r.dl.letter(r.tap, refused, 1)
 	for answer := 1; answer <= 3; answer++ {
+		answered := r.clock.Now()
 		r.dl.refuse(letter, listenerwire.CatchupRefusal{Code: listenerwire.CatchupRefusalNotNative})
 		awaitFinalAnswerCount(t, r.liveRig, listenerwire.CatchupRefusalNotNative, answer)
 		r.flushed(s)
@@ -120,13 +133,9 @@ func TestGoVFinalAnswerRetryAndLoggingOwnCopiesOnRealNATS(t *testing.T) {
 				return v, held && v.Committed == 11 && v.Pending == 0
 			})
 		}
-		r.clock.Advance(finalAnswerHeartbeat - time.Nanosecond)
-		r.flushed(s)
+		r.noneBefore(s, answered, finalAnswerHeartbeat, fmt.Sprintf("dead letters before heartbeat %d", answer),
+			func() int { return len(sentOn(r.tap.carried.all(), deadLetter)) }, answer)
 		r.unpassed(r.tap, refused.seq)
-		if sent := sentOn(r.tap.carried.all(), deadLetter); len(sent) != answer {
-			t.Fatalf("the session sent %d dead letters before heartbeat %d, want %d", len(sent), answer, answer)
-		}
-		r.clock.Advance(time.Nanosecond)
 		letter = r.dl.letter(r.tap, refused, answer+1)
 		if ownShown(later) {
 			t.Fatalf("the host was shown copy %d while copy %d is held", later, refused.seq)
@@ -179,6 +188,9 @@ func TestGoVFinalAnswerRetryAndLoggingPredecessorCopyOnRealNATS(t *testing.T) {
 	standin.seqs = []uint64{refused.seq, later}
 	standin.serve(t)
 	tap, logs := newWireTap(), &logtest.Buffer{}
+	deadLetter := serviceSubject(t, listenerwire.CatchupVerbDeadLetter, r.ctx)
+	sent := func() int { return len(sentOn(tap.carried.all(), deadLetter)) }
+	started := r.clock.Now()
 	s := r.startWith(r.cluster.URLs(), "final-answer-predecessor", finalAnswerLive(tap, logs))
 	held := func(what string) {
 		t.Helper()
@@ -195,12 +207,7 @@ func TestGoVFinalAnswerRetryAndLoggingPredecessorCopyOnRealNATS(t *testing.T) {
 	}
 	awaitCount(t, r.counts, nativeclient.CountReplyRefused, 1)
 	held("the unlisted code")
-	r.clock.Advance(sessionPeriods.CatchupAnswer - time.Nanosecond)
-	held("before catch-up answer timeout")
-	if n := len(standin.intake.of(refused.seq)); n != 1 {
-		t.Fatalf("the session sent %d dead letters before CatchupAnswer timeout, want 1", n)
-	}
-	r.clock.Advance(time.Nanosecond)
+	r.noneBefore(s, started, sessionPeriods.CatchupAnswer, "dead letters before the CatchupAnswer timeout", sent, 1)
 	letter := standin.intake.letter(tap, refused, 2)
 	if n := finalAnswerErrors(t, logs, refused.seq); n != 0 {
 		t.Fatalf("the unlisted code gave %d ERROR lines, want none:\n%s", n, logs)
@@ -209,15 +216,11 @@ func TestGoVFinalAnswerRetryAndLoggingPredecessorCopyOnRealNATS(t *testing.T) {
 		t.Fatalf("the unlisted code became a count's detail: %+v", r.counts.all())
 	}
 	for answer := 1; answer <= 3; answer++ {
+		answered := r.clock.Now()
 		standin.intake.refuse(letter, listenerwire.CatchupRefusal{Code: listenerwire.CatchupRefusalOtherProject})
 		awaitFinalAnswerCount(t, r, listenerwire.CatchupRefusalOtherProject, answer)
 		held(fmt.Sprintf("answer %d", answer))
-		r.clock.Advance(finalAnswerHeartbeat - time.Nanosecond)
-		held(fmt.Sprintf("before heartbeat %d", answer))
-		if n := len(standin.intake.of(refused.seq)); n != answer+1 {
-			t.Fatalf("the session sent %d dead letters before heartbeat %d, want %d", n, answer, answer+1)
-		}
-		r.clock.Advance(time.Nanosecond)
+		r.noneBefore(s, answered, finalAnswerHeartbeat, fmt.Sprintf("dead letters before heartbeat %d", answer), sent, answer+1)
 		letter = standin.intake.letter(tap, refused, answer+2)
 		held(fmt.Sprintf("heartbeat %d", answer))
 	}

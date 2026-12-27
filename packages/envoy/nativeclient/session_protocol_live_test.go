@@ -333,11 +333,12 @@ func (r *forgedRig) writtenPast(seq uint64) []native.NativePosition {
 // holds a copy whose body is no envelope and a further copy. In d1 the first leaves the mailbox, as
 // at its time limit, while its dead letter's request is held on the way, and the stand-in answers
 // copy_not_found; in d2 it answers bad_request. The session sends the request once, counts the
-// answer once by its code and logs the copy once as an error; the host gets the further copy from
-// the same read, and its write passes the refused copy, which no write names or calls refused.
-// Catches: a session that asks again after either answer, whose context then handles nothing else,
-// one that reads again from before the refused copy, one that records a refusal no dead letter
-// holds, and one that loses the copy with no line in the log.
+// answer once by its code and logs the copy once as an error; a write with outcome accounted passes
+// the refused copy and keeps the source pair, and the host then gets the further copy from the same
+// read. Catches: a session that asks again after either answer, whose context then handles nothing
+// else, one that reads again from before the refused copy, one that records a refusal no dead letter
+// holds, one that writes nothing until the further copy, and one that loses the copy with no line in
+// the log.
 func TestLibsVProtocolADeadLetterRefusedForGoodLetsTheNextCopyThrough(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -379,7 +380,7 @@ func TestLibsVProtocolADeadLetterRefusedForGoodLetsTheNextCopyThrough(t *testing
 				if p.Outcome == native.OutcomeRefused {
 					t.Fatalf("the session wrote %q for copy %d, which has no dead letter", writeLine(p), refused.seq)
 				}
-				if p.MailboxSeq == refused.seq && p.ReadSeq == refused.seq && p.Outcome == native.OutcomeAccounted && p.SourceSeq == 0 {
+				if p.MailboxSeq == refused.seq && p.ReadSeq == refused.seq && p.Outcome == native.OutcomeAccounted && p.SourceStreamID == "source-stream" && p.SourceSeq == 1 {
 					excluded = true
 				}
 			}
