@@ -180,8 +180,8 @@ var laterPlanSizes = []int{1000, 16000}
 // intent, its back-off, claim and tries left as they were; with no Retry it is sent once, under
 // its own key. With only the later release's intents waiting out a back-off, each one the pass may
 // take, beside a pending message attempt that only a comment intent names, the intent pass names
-// no time to wake and no adoption; once an intent of this build waits out one, it names that
-// back-off. Each of the three renewals moves a claim of this build aged past the renewal
+// no time to wake and the adoption takes nothing; once an intent of this build waits out one, the
+// pass names that back-off. Each of the three renewals moves a claim of this build aged past the renewal
 // threshold, beside the aged claims it leaves.
 func TestTheOutboxLeavesARelease1PostAlone(t *testing.T) {
 	t.Parallel()
@@ -235,10 +235,13 @@ func TestTheOutboxLeavesARelease1PostAlone(t *testing.T) {
 				"comment intent of the message attempt that no message intent names, each one the pass may take, none "+
 				"of this build's, and that one message attempt", skipped, eligible, others, unnamed)
 		}
-		outbox := New(rig.deps(t))
-		if due := outbox.nextIntentPass(ctx, false, time.Time{}); due.relaying || due.adopting {
-			t.Errorf("with only the later release's intents waiting out a back-off the intent pass names a wake in %s "+
-				"(relaying %t) and an adoption in %s (adopting %t), want neither", due.relay, due.relaying, due.adopt, due.adopting)
+		outbox := holding(t, rig.deps(t))
+		if due := outbox.nextIntentPass(ctx, false); due.relaying {
+			t.Errorf("with only the later release's intents waiting out a back-off the intent pass names a wake in %s, "+
+				"want none", due.relay)
+		}
+		if took, lost, err := outbox.adoptOldBuildAttempts(ctx, unfenced{}); err != nil || lost || took != 0 {
+			t.Errorf("with only the later release's attempts pending the adoption took %d (lost %t, error %v), want none", took, lost, err)
 		}
 		message := rig.directMessage(t, laterDirect, "s-direct, a message of this build that waits out a back-off.")
 		intent := requireCommittedIntents(t, db, message, 1)[0]
@@ -249,7 +252,7 @@ func TestTheOutboxLeavesARelease1PostAlone(t *testing.T) {
 			    last_error = 'the listener was not up'
 			where id = $1
 		`, intent.ID, eventOfPost(t, db, "message.created", message))
-		if due := outbox.nextIntentPass(ctx, false, time.Time{}); !due.relaying || (due.relay-2*time.Hour).Abs() > time.Minute {
+		if due := outbox.nextIntentPass(ctx, false); !due.relaying || (due.relay-2*time.Hour).Abs() > time.Minute {
 			t.Errorf("with an intent of this build waiting out a back-off two hours out the intent pass names a wake in %s "+
 				"(relaying %t), want one at that back-off", due.relay, due.relaying)
 		}
@@ -493,9 +496,9 @@ func TestTheOutboxLeavesARelease1PostAlone(t *testing.T) {
 	intents["the Retry of this build of the reply as a message"] = intentByID(t, db, replyRetry)
 	replyMirrorBefore := storetest.LaterReleaseRows(t, db, []string{reply}, laterMirroredReads...)
 	maps.Copy(replyBefore, storetest.LaterReleaseRows(t, db, []string{reply}, laterSentMirrorRead))
-	if adoption, _, err := outbox.adoptOldBuildAttempts(ctx, unfenced{}); err != nil || adoption.took > 0 {
+	if took, _, err := outbox.adoptOldBuildAttempts(ctx, unfenced{}); err != nil || took > 0 {
 		t.Errorf("an adoption pass once both claims of the reply's attempt 2 and its opening lapsed took %d attempts "+
-			"(error %v), want none", adoption.took, err)
+			"(error %v), want none", took, err)
 	}
 	releaseRelay()
 	releaseRenewal()
@@ -678,7 +681,7 @@ func TestTheOutboxLeavesARelease1PostAlone(t *testing.T) {
 	}
 	if mirrorsDue == nil {
 		t.Errorf("this build's Retries of the mirrored replies have no pending intent, want each still waiting out its back-off")
-	} else if mirrorsWait, due := time.Duration(*mirrorsDue)*time.Microsecond, outbox.nextIntentPass(ctx, false, time.Time{}); !due.relaying ||
+	} else if mirrorsWait, due := time.Duration(*mirrorsDue)*time.Microsecond, outbox.nextIntentPass(ctx, false); !due.relaying ||
 		(due.relay-mirrorsWait).Abs() > time.Minute {
 		t.Errorf("the intent pass names a wake in %s (relaying %t), want one at the back-off of this build's Retries of the "+
 			"mirrored replies, %s out, and none earlier for the later release's intents waiting out a back-off",

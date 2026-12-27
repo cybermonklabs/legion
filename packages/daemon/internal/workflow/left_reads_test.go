@@ -113,7 +113,6 @@ var leaveDecisions = map[record.OutboxKind]leaveDecision{
 	record.OutboxKindSupervise:             keptByLeave,
 	record.OutboxKindIssueSuspend:          keptByLeave,
 	record.OutboxKindIssueBundle:           keptByLeave,
-	record.OutboxKindIssueRelease:          keptByLeave,
 	record.OutboxKindLingerClose:           keptByLeave,
 	record.OutboxKindWorkspaceRemove:       keptByLeave,
 	record.OutboxKindGateSeed:              keptByLeave,
@@ -198,10 +197,9 @@ func waitingPayloads(t *testing.T, now time.Time) map[record.OutboxKind]record.O
 	}
 	branch := "legion/" + waitRoot
 	payloads := []record.OutboxPayload{
-		record.SuperviseRequest{Op: "suspend", Tree: waitRoot, Role: claim.RoleImplementer, Generation: waitGeneration},
+		record.SuperviseRequest{Op: "end_session", Tree: waitRoot, Role: claim.RoleImplementer, Generation: waitGeneration},
 		record.IssueSuspend{Tree: waitRoot, Generation: waitGeneration, TreeGeneration: waitGeneration},
 		record.IssueWorkspaceCheck{Tree: waitRoot, Generation: waitGeneration, TreeGeneration: waitGeneration, Role: claim.RoleImplementer},
-		record.IssueRelease{Tree: waitRoot, Generation: waitGeneration, TreeGeneration: waitGeneration},
 		record.LingerClose{Generation: waitGeneration},
 		record.WorkspaceRemove{Linger: waitGeneration, Tree: waitRoot},
 		record.GateSeed{ArtifactID: "spec-208", Step: record.DesignStepSpec, Version: 1, Generation: waitGeneration},

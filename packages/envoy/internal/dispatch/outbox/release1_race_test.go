@@ -388,7 +388,7 @@ func TestTheAdoptionTakesNoAttemptAnIntentComesToNameAfterItsRead(t *testing.T) 
 				row.names(t, rig, post)
 				before = storetest.LaterReleaseRows(t, db, []string{post}, reads...)
 			})
-			adoption, lost, err := holding(t, deps).adoptOldBuildAttempts(testwait.Context(t), unfenced{})
+			took, lost, err := holding(t, deps).adoptOldBuildAttempts(testwait.Context(t), unfenced{})
 			if err != nil || lost {
 				t.Errorf("the adoption failed (%v) or lost the hold (%t)", err, lost)
 			}
@@ -396,9 +396,9 @@ func TestTheAdoptionTakesNoAttemptAnIntentComesToNameAfterItsRead(t *testing.T) 
 				t.Fatalf("the adoption ran no read of the attempts an older build left, so no intent came to name one " +
 					"between that read and its claim")
 			}
-			if adoption.took > 0 {
+			if took > 0 {
 				t.Errorf("the adoption took %d attempts, want none: an intent came to name the attempt it read as owed "+
-					"before its claim", adoption.took)
+					"before its claim", took)
 			}
 			if after := storetest.LaterReleaseRows(t, db, []string{post}, reads...); !maps.Equal(after, before) {
 				t.Errorf("the adoption changed the post's rows:\n%s", storetest.LaterReleaseDiff(before, after))

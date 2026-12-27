@@ -153,7 +153,7 @@ func (r *Runtime) takeClaimSlots(ctx context.Context, l *launch) error {
 	byRole := map[claim.Role]map[claim.Agent]claim.Role{}
 	for _, c := range claims {
 		slot, ok := c.Token.Slot()
-		if _, planned := l.agentRoles[slot]; !ok || planned || c.Role == "" || c.State == supervise.StateRetired {
+		if _, planned := l.agentRoles[slot]; !ok || planned || c.Role == "" || supervise.ClaimOver(&c) {
 			continue
 		}
 		if byRole[c.Role] == nil {

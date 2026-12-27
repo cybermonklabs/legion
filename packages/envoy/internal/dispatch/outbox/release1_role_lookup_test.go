@@ -324,13 +324,13 @@ func laterBaseMessageIntentRow(t *testing.T) {
 			deps := rig.deps(t)
 			deps.Publisher = publisher
 			outbox := holding(t, deps)
-			adoption, lost, err := outbox.adoptOldBuildAttempts(ctx, unfenced{})
+			took, lost, err := outbox.adoptOldBuildAttempts(ctx, unfenced{})
 			wantAdopted := 0
 			if ownership == "an adoptable message attempt and no intent" {
 				wantAdopted = 1
 			}
-			if err != nil || lost || adoption.took != wantAdopted {
-				t.Errorf("base message adoption took=%d lost=%v err=%v, want took=%d despite the competing target's equal attempt", adoption.took, lost, err, wantAdopted)
+			if err != nil || lost || took != wantAdopted {
+				t.Errorf("base message adoption took=%d lost=%v err=%v, want took=%d despite the competing target's equal attempt", took, lost, err, wantAdopted)
 			}
 			for range 2 {
 				if _, failed, fenced, _ := outbox.relayDueIntents(ctx, unfenced{}, false); failed || fenced {
