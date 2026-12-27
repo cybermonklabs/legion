@@ -14,7 +14,7 @@ type state struct {
 	parent     *state
 	candidates bool
 
-	pts        map[*node]map[*object]bool
+	pts        map[*node]*objectSet
 	held       map[*node][]*object
 	reach      map[*funcNode]bool
 	order      []*funcNode
@@ -48,6 +48,26 @@ type state struct {
 	flowedInto map[*node]bool
 	work       []pending
 	track      *consulted
+}
+
+type objectSet struct {
+	pages []*[8]uint64
+}
+
+func (s *objectSet) has(o *object) bool {
+	page := o.id >> 9
+	return s != nil && page < len(s.pages) && s.pages[page] != nil && s.pages[page][o.id>>6&7]&(1<<(o.id&63)) != 0
+}
+
+func (s *objectSet) add(o *object) {
+	page := o.id >> 9
+	if page >= len(s.pages) {
+		s.pages = append(s.pages, make([]*[8]uint64, page+1-len(s.pages))...)
+	}
+	if s.pages[page] == nil {
+		s.pages[page] = &[8]uint64{}
+	}
+	s.pages[page][o.id>>6&7] |= 1 << (o.id & 63)
 }
 
 type consulted struct {
@@ -166,7 +186,7 @@ func newState(b *binary, parent *state) *state {
 		p:          b.p,
 		bin:        b,
 		parent:     parent,
-		pts:        map[*node]map[*object]bool{},
+		pts:        map[*node]*objectSet{},
 		held:       map[*node][]*object{},
 		reach:      map[*funcNode]bool{},
 		edges:      map[*funcNode]map[*funcNode]bool{},
@@ -219,7 +239,7 @@ func (s *state) takenElements() {
 
 func (s *state) has(n *node, o *object) bool {
 	for l := s; l != nil; l = l.parent {
-		if l.pts[n][o] {
+		if l.pts[n].has(o) {
 			return true
 		}
 	}
@@ -262,9 +282,9 @@ func (s *state) add(n *node, o *object) {
 		return
 	}
 	if s.pts[n] == nil {
-		s.pts[n] = map[*object]bool{}
+		s.pts[n] = &objectSet{}
 	}
-	s.pts[n][o] = true
+	s.pts[n].add(o)
 	s.held[n] = append(s.held[n], o)
 	s.work = append(s.work, pending{n, o})
 }

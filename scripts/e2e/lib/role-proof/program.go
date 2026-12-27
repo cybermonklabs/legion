@@ -139,6 +139,7 @@ const (
 )
 
 type object struct {
+	id     int
 	kind   objKind
 	fn     *types.Func
 	lit    *funcNode
@@ -322,7 +323,7 @@ type callSite struct {
 	callText string
 }
 
-func (c *callSite) methodName() string { return "(" + typeText(c.iface) + ")." + c.method.Name() }
+func (c *callSite) methodName() string { return "(" + typeText(c.iface) + ")." + c.method.Id() }
 
 func (c *callSite) funExpr() string {
 	c.texts()
@@ -374,6 +375,7 @@ type program struct {
 	vars        map[*types.Var]*node
 	elems       map[types.Type]*node
 	objects     map[objKey]*object
+	objCount    int
 	typeObjs    map[types.Type]*object
 	carriers    map[types.Type]bool
 	carry       map[types.Type]bool
@@ -640,7 +642,8 @@ func (p *program) obj(k objKey) *object {
 			at := p.fset.Position(k.pos)
 			why += fmt.Sprintf(" (%s:%d)", at.Filename, at.Line)
 		}
-		o = &object{kind: k.kind, fn: k.fn, lit: k.lit, site: k.site, why: why, places: places, at: k.at, recv: k.recv}
+		o = &object{id: p.objCount, kind: k.kind, fn: k.fn, lit: k.lit, site: k.site, why: why, places: places, at: k.at, recv: k.recv}
+		p.objCount++
 		p.objects[k] = o
 	}
 	return o
@@ -682,7 +685,8 @@ func (p *program) typeObj(t types.Type) *object {
 	defer p.objMu.Unlock()
 	o := p.typeObjs[t]
 	if o == nil {
-		o = &object{kind: objType, typ: t}
+		o = &object{id: p.objCount, kind: objType, typ: t}
+		p.objCount++
 		p.typeObjs[t] = o
 	}
 	return o
