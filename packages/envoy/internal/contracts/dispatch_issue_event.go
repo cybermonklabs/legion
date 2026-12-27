@@ -31,15 +31,27 @@ func isDispatchResultEvent(kind string) bool {
 	return kind == "result.recorded" || kind == "result.retracted"
 }
 
-const dispatchPlanRecorded = "plan.recorded"
+const (
+	dispatchPlanRecorded    = "plan.recorded"
+	dispatchArtifactVersion = "artifact.version"
+)
 
-// DispatchWorkflowActorScoped reports whether a public workflow event can name a foreign team.
+func dispatchArtifactAttributionEvent(kind string) bool {
+	switch kind {
+	case "artifact.created", "artifact.renamed", "artifact.removed", dispatchArtifactVersion:
+		return true
+	default:
+		return false
+	}
+}
+
+// DispatchWorkflowActorScoped reports whether an event can name a foreign project actor.
 func DispatchWorkflowActorScoped(kind string) bool {
 	switch kind {
 	case "workflow.task.changed", "workflow.report.accepted", "handoff.recorded", dispatchPlanRecorded:
 		return true
 	default:
-		return false
+		return dispatchArtifactAttributionEvent(kind)
 	}
 }
 
@@ -84,12 +96,13 @@ func ProjectableDispatchEvent(kind string) DispatchEventProjection {
 func (projection DispatchEventProjection) Needed() bool { return projection != "" }
 
 func (projection DispatchEventProjection) NeedsPayload() bool {
-	return projection.Needed() && (projection == dispatchPlanRecorded || !DispatchWorkflowActorScoped(string(projection)))
+	return projection == dispatchPlanRecorded || dispatchArtifactAttributionEvent(string(projection)) ||
+		projection.Needed() && !DispatchWorkflowActorScoped(string(projection))
 }
 
 // Apply returns a replacement only when the event has details outside the reader's projects.
 // It may change the decoded fields, not the stored JSON.
-func (projection DispatchEventProjection) Apply(payload map[string]json.RawMessage, sees func(project string) bool, seesUnknownReplySource func() bool) (json.RawMessage, error) {
+func (projection DispatchEventProjection) Apply(payload map[string]json.RawMessage, source string, sees func(project string) bool, seesUnknownReplySource func() bool) (json.RawMessage, error) {
 	if !projection.NeedsPayload() {
 		return nil, nil
 	}
@@ -106,7 +119,120 @@ func (projection DispatchEventProjection) Apply(payload map[string]json.RawMessa
 	if projection == dispatchPlanRecorded {
 		return projectDispatchPlanEvent(payload, sees)
 	}
+	if dispatchArtifactAttributionEvent(string(projection)) {
+		return projectDispatchArtifactEvent(projection, payload, source, sees)
+	}
 	return projectDispatchCommentEvent(payload, sees, seesUnknownReplySource)
+}
+
+func projectDispatchArtifactEvent(projection DispatchEventProjection, payload map[string]json.RawMessage, source string, sees func(string) bool) (json.RawMessage, error) {
+	if projection == dispatchArtifactVersion {
+		version, err := projectDispatchVersionAuthors(payload["version"], source, sees)
+		if err != nil || version == nil {
+			return nil, err
+		}
+		payload["version"] = version
+		return json.Marshal(payload)
+	}
+	var artifact map[string]json.RawMessage
+	if raw := payload["artifact"]; len(raw) != 0 {
+		if err := json.Unmarshal(raw, &artifact); err != nil {
+			return nil, err
+		}
+	}
+	creatorHidden, err := dispatchArtifactActorHidden(artifact["created_by"], source, sees)
+	if err != nil {
+		return nil, err
+	}
+	if creatorHidden {
+		artifact["created_by"] = json.RawMessage(`{"kind":"system","id":"` + DispatchHiddenWorkflowActorID + `"}`)
+	}
+	var versions []json.RawMessage
+	if raw := artifact["versions"]; len(raw) != 0 {
+		if err := json.Unmarshal(raw, &versions); err != nil {
+			return nil, err
+		}
+	}
+	versionsChanged := false
+	for i, version := range versions {
+		projected, err := projectDispatchVersionAuthors(version, source, sees)
+		if err != nil {
+			return nil, err
+		}
+		if projected != nil {
+			versions[i] = projected
+			versionsChanged = true
+		}
+	}
+	if !creatorHidden && !versionsChanged {
+		return nil, nil
+	}
+	if versionsChanged {
+		artifact["versions"], err = json.Marshal(versions)
+		if err != nil {
+			return nil, err
+		}
+	}
+	payload["artifact"], err = json.Marshal(artifact)
+	if err != nil {
+		return nil, err
+	}
+	return json.Marshal(payload)
+}
+
+func projectDispatchVersionAuthors(raw json.RawMessage, source string, sees func(string) bool) (json.RawMessage, error) {
+	if len(raw) == 0 {
+		return nil, nil
+	}
+	var version map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &version); err != nil {
+		return nil, err
+	}
+	if len(version["authors"]) == 0 {
+		return nil, nil
+	}
+	var authors []json.RawMessage
+	if err := json.Unmarshal(version["authors"], &authors); err != nil {
+		return nil, err
+	}
+	visible := authors[:0]
+	for _, author := range authors {
+		hidden, err := dispatchArtifactActorHidden(author, source, sees)
+		if err != nil {
+			return nil, err
+		}
+		if !hidden {
+			visible = append(visible, author)
+		}
+	}
+	if len(visible) == len(authors) {
+		return nil, nil
+	}
+	projected, err := json.Marshal(visible)
+	if err != nil {
+		return nil, err
+	}
+	version["authors"] = projected
+	return json.Marshal(version)
+}
+
+func dispatchArtifactActorHidden(raw json.RawMessage, source string, sees func(string) bool) (bool, error) {
+	if len(raw) == 0 {
+		return false, nil
+	}
+	var fields struct {
+		Kind    string `json:"kind"`
+		ID      string `json:"id"`
+		Project string `json:"project"`
+		Act     struct {
+			Session string `json:"session"`
+		} `json:"act"`
+	}
+	if err := json.Unmarshal(raw, &fields); err != nil {
+		return false, err
+	}
+	actor := DispatchWorkflowActor{Kind: fields.Kind, ID: fields.ID, Project: fields.Project, ActingSession: fields.Act.Session}
+	return actor.HiddenFrom(source, sees), nil
 }
 
 func hiddenDispatchIssueKey(value json.RawMessage, sees func(project string) bool) bool {

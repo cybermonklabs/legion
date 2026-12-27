@@ -100,6 +100,9 @@ func (s *server) readIssueWorkflowFor(ctx context.Context, key string, caller *m
 			return err
 		}
 		if caller != nil {
+			if err := workflow.ProjectReviewChecks(ctx, tx, readReviewCIEvidence); err != nil {
+				return err
+			}
 			answer.Approval, err = readWorkflowApproval(ctx, tx, key)
 			if err != nil {
 				return err
@@ -310,7 +313,7 @@ func observeOutsideTaskGrant(ctx context.Context, tx pgx.Tx, writer issueWriter,
 	if !workflow.OutsideGrantRecoverable(attempt) {
 		return workflowstore.TaskGrant{}, workflowstore.ErrTaskStale
 	}
-	if err := requireTaskSourceApproval(ctx, tx, workflow, attempt.Definition); err != nil {
+	if err := requireTaskLaunchSourceApproval(ctx, tx, workflow, slot, attempt); err != nil {
 		return workflowstore.TaskGrant{}, err
 	}
 	return workflowstore.TaskGrant{Task: slot.Key, Attempt: attempt.ID, TeamRun: attempt.TeamRun}, nil
@@ -602,7 +605,7 @@ func (s *server) prepareTaskLaunchHead(write *runReportWrite) error {
 		if err := requireCurrentTaskLaunchTeam(ctx, tx, workflow, attempt); err != nil {
 			return err
 		}
-		if err := requireTaskSourceApproval(ctx, tx, workflow, attempt.Definition); err != nil {
+		if err := requireTaskLaunchSourceApproval(ctx, tx, workflow, slot, attempt); err != nil {
 			return err
 		}
 		requested, err := taskLaunchCapabilityRepository(workflow, attempt, input.Repository)
@@ -679,7 +682,7 @@ func taskLaunchCapabilityRepository(workflow *workflowstore.TaskWorkflow, attemp
 	if capability == nil {
 		return requested, nil
 	}
-	task := workflow.PlanTask(attempt.Task)
+	_, task := workflow.MatchTask(attempt.TaskKey)
 	if task == nil || task.TaskKey() != attempt.TaskKey || task.Role != capability.Role ||
 		!strings.EqualFold(taskSourceRepository(workflow, *task), capability.Repository) ||
 		requested != "" && !strings.EqualFold(requested, capability.Repository) {
@@ -698,6 +701,21 @@ func requireCurrentTaskLaunchTeam(ctx context.Context, tx pgx.Tx, workflow *work
 		return nil
 	}
 	return taskAttemptTeamCurrent(ctx, tx, workflow.Issue, attempt)
+}
+
+func requireTaskLaunchSourceApproval(ctx context.Context, tx pgx.Tx, workflow *workflowstore.TaskWorkflow,
+	slot *workflowstore.TaskSlot, attempt *workflowstore.TaskAttempt,
+) error {
+	approval := attempt.Definition
+	if !approval.RequiresSourceApproval() {
+		return nil
+	}
+	task := workflow.PlanTask(slot.ID)
+	if slot.Attempt != attempt.ID || task == nil || task.TaskKey() != attempt.TaskKey {
+		return errReportStale
+	}
+	approval.ID = task.ID
+	return requireTaskSourceApproval(ctx, tx, workflow, approval)
 }
 
 func bindTaskLaunch(write *runReportWrite, input report.Binding, number int64, binding string) (any, error) {
@@ -730,7 +748,7 @@ func bindTaskLaunch(write *runReportWrite, input report.Binding, number int64, b
 	plan := workflow.Plan
 	changedPlan := plan != nil && (plan.ID != a.PlanID || plan.Document != nil && plan.Document.Version != a.PlanVersion)
 	if !hasBoundTaskSession(a, number) || changedPlan {
-		if err := requireTaskSourceApproval(ctx, write.tx, workflow, a.Definition); err != nil {
+		if err := requireTaskLaunchSourceApproval(ctx, write.tx, workflow, slot, a); err != nil {
 			return nil, err
 		}
 	}
@@ -739,7 +757,7 @@ func bindTaskLaunch(write *runReportWrite, input report.Binding, number int64, b
 		return nil, errorf(apicode.RunReportInput, "the task launch has an invalid session, agent, or legacy start ordinal")
 	}
 	opening := taskLaunchOpeningPull(workflow, a)
-	placement, err := taskLaunchPlacement(workflow, a, input, number, opening, write.defaultHead)
+	placement, err := taskLaunchPlacement(ctx, write.tx, workflow, a, input, number, opening, write.defaultHead)
 	if err != nil {
 		return nil, err
 	}
@@ -754,22 +772,22 @@ func bindTaskLaunch(write *runReportWrite, input report.Binding, number int64, b
 	agent := workflowstore.TaskLaunchAgent(input, a.Definition)
 	launch := workflowstore.RunLaunch{Run: a.ID, Number: number, BindingID: binding, Session: input.Session, AgentKey: agent,
 		Placement: placement, ReadinessRevision: slot.ReadinessRevision}
-	if err := workflow.ConfirmTaskLaunch(ctx, write.tx, a, launch); err != nil {
+	reviewBase, err := workflow.ConfirmTaskLaunch(ctx, write.tx, a, launch)
+	if err != nil {
 		return nil, taskWriteError(err)
 	}
 	if err := workflow.RecordTaskRoleType(ctx, write.tx, a, number, input.RoleType); err != nil {
 		return nil, taskWriteError(err)
 	}
-	return report.Confirmation{Placement: placement}, nil
+	return report.Confirmation{Placement: placement, ReviewBase: reviewBase}, nil
 }
 
-func taskLaunchPlacement(workflow *workflowstore.TaskWorkflow, a *workflowstore.TaskAttempt, input report.Binding, number int64,
-	opening *report.ResultPullRequest, defaultHead taskLaunchHead) (*report.Placement, error) {
+func taskLaunchPlacement(ctx context.Context, tx pgx.Tx, workflow *workflowstore.TaskWorkflow, a *workflowstore.TaskAttempt,
+	input report.Binding, number int64, opening *report.ResultPullRequest, defaultHead taskLaunchHead) (*report.Placement, error) {
 	requested, err := taskLaunchCapabilityRepository(workflow, a, input.Repository)
 	if err != nil {
 		return nil, err
 	}
-	input.Repository = requested
 	if opening != nil && !strings.EqualFold(taskSourceRepository(workflow, a.Definition), opening.Repository) {
 		return nil, errReportStale
 	}
@@ -784,6 +802,14 @@ func taskLaunchPlacement(workflow *workflowstore.TaskWorkflow, a *workflowstore.
 		}
 		assigned = &report.ResultPullRequest{Repository: delivery.Repository, Number: delivery.Number}
 	}
+	if a.PreparedPlacement != nil && number == 1 {
+		if production || assigned == nil || assigned.Number != a.PreparedPlacement.PullRequest ||
+			!strings.EqualFold(assigned.Repository, a.PreparedPlacement.Repository) {
+			return nil, errReportStale
+		}
+		return preparedTaskLaunchPlacement(ctx, tx, workflow.Issue, a, input)
+	}
+	input.Repository = requested
 	var currentHead string
 	if assigned != nil {
 		pull := workflow.Pull(assigned.Repository, assigned.Number)
@@ -844,7 +870,42 @@ func taskLaunchPlacement(workflow *workflowstore.TaskWorkflow, a *workflowstore.
 	return place, nil
 }
 
-func taskReportDecision(workflow *workflowstore.TaskWorkflow, a *workflowstore.TaskAttempt, placement *report.Placement, facts report.Facts, historical bool) (string, int64, []string, error) {
+func preparedTaskLaunchPlacement(ctx context.Context, tx pgx.Tx, issue string, attempt *workflowstore.TaskAttempt,
+	input report.Binding) (*report.Placement, error) {
+	placement := attempt.PreparedPlacement
+	latest := attempt.LatestLaunch()
+	if latest == nil && (input.Repository == "" || input.Revision == "" || input.PullRequest == 0) ||
+		input.Repository != "" && !strings.EqualFold(input.Repository, placement.Repository) ||
+		input.Revision != "" && input.Revision != placement.Revision ||
+		input.PullRequest != 0 && input.PullRequest != placement.PullRequest {
+		return nil, errReportStale
+	}
+	if latest != nil && (latest.Number != 1 || latest.Retired ||
+		latest.Placement == nil || *latest.Placement != *placement) {
+		return nil, errReportStale
+	}
+	var locked bool
+	err := tx.QueryRow(ctx, `select pg_try_advisory_xact_lock_shared(`+refs.PullRequestHeadLockKey+`)
+		from (values ($2::bigint)) pr(number)`, placement.Repository, placement.PullRequest).Scan(&locked)
+	if err != nil {
+		return nil, err
+	}
+	if !locked {
+		return nil, errReportStale
+	}
+	current, err := workflowstore.ReadTaskPullHead(ctx, tx, placement.Repository, placement.PullRequest)
+	if err != nil {
+		return nil, err
+	}
+	if current.Repository != "" && (current.Ambiguous || !current.AttributionComplete || current.Issue != issue ||
+		!strings.EqualFold(current.Repository, placement.Repository) || current.State != "open" || current.Head != placement.Revision ||
+		current.InRepository == nil || !*current.InRepository) {
+		return nil, errReportStale
+	}
+	return placement, nil
+}
+
+func taskReportDecision(workflow *workflowstore.TaskWorkflow, a *workflowstore.TaskAttempt, placement *report.Placement, facts report.Facts, historical, liveSubmission bool) (string, int64, []string, error) {
 	if facts.ReturnTo != nil || facts.Verdict != "" && facts.Verdict != "pass" && facts.Verdict != "fail" {
 		return "", 0, nil, errorf(apicode.RunReportInput, "a task report has a pass or fail verdict and no positional return")
 	}
@@ -856,7 +917,13 @@ func taskReportDecision(workflow *workflowstore.TaskWorkflow, a *workflowstore.T
 			return "", 0, nil, errReportStale
 		}
 		delivery := workflow.ReportedPull(source)
-		if delivery == nil || placement.Revision != delivery.Merge || facts.Commit != delivery.Merge {
+		if delivery == nil || placement.Revision != delivery.Merge {
+			return "", 0, nil, errReportStale
+		}
+		if facts.Commit != delivery.Merge {
+			if liveSubmission && !historical {
+				return "", 0, nil, errorf(apicode.RunReportInput, "the production report must name its recorded merge commit %s", delivery.Merge)
+			}
 			return "", 0, nil, errReportStale
 		}
 		if facts.Verdict == "" {
@@ -878,6 +945,10 @@ func taskReportDecision(workflow *workflowstore.TaskWorkflow, a *workflowstore.T
 	}
 	checking := reviewing || a.Definition.Checking()
 	if checking && !a.Definition.ProducesWork() && placement.Revision != "" && facts.Commit != "" && facts.Commit != placement.Revision {
+		if liveSubmission && !historical && role == "reviewer" && !a.Definition.Testing() &&
+			a.Report == nil && workflow.InputsCurrent(a) {
+			return "", 0, nil, errorf(apicode.RunReportInput, "the reviewer report must name the commit bound to this launch")
+		}
 		return "", 0, nil, errReportStale
 	}
 	if checking && !a.Definition.Testing() && facts.Verdict == "" {
@@ -926,6 +997,10 @@ func validateTaskMergeReport(ctx context.Context, q store.Queryer, workflow *wor
 	}
 	if !pull.Protected || pull.Head != facts.Commit || pull.Merge != submitted.MergeCommit {
 		return errorf(apicode.RunReportInput, "the merger report must match the assigned pull request's protected merge")
+	}
+	source := workflow.TaskResultAttempt(workflow.Slot(*slot.Serves))
+	if source != nil && pull.JoinedDeliveryOwed(source.Report) {
+		return errorf(apicode.RunReportConflict, "Dispatch has not verified the reviewed component content in the assigned protected merge")
 	}
 	if !slices.ContainsFunc(attempt.Inputs, func(input workflowstore.AttemptInput) bool {
 		source := workflow.Attempt(input.Attempt)
@@ -1005,9 +1080,18 @@ func taskReportFor(write *runReportWrite, launch workflowstore.RunLaunch, facts 
 	if err := validateTaskMergeReport(ctx, write.tx, workflow, a, slot, launch.Placement, facts); err != nil {
 		return nil, err
 	}
-	decision, serial, failed, err := taskReportDecision(workflow, a, launch.Placement, facts, historical)
+	decision, serial, failed, err := taskReportDecision(workflow, a, launch.Placement, facts, historical, true)
 	if err != nil {
 		return nil, err
+	}
+	if !historical && decision == "pass" && facts.Verdict == "pass" && a.Definition.ReviewsWork() {
+		pending, err := workflow.ReviewChecksPending(ctx, write.tx, a, launch.Placement, facts.Commit, readReviewCIEvidence)
+		if err != nil {
+			return nil, err
+		}
+		if pending {
+			decision = "waiting"
+		}
 	}
 	return &taskReportWrite{workflow: workflow, attempt: a, decision: decision, serial: serial, failed: failed, historical: historical}, nil
 }
@@ -1046,7 +1130,12 @@ func (s *server) historicalTaskReport(write *runReportWrite, launch workflowstor
 	}
 	receipt.ID = id
 	if task.decision == "fail" {
+		productionSource, _ := task.workflow.ProductionSource(task.attempt)
 		for _, id := range task.failed {
+			attested := slices.Contains(task.attempt.Inputs, workflowstore.AttemptInput{Attempt: id, Attests: true})
+			if !attested && (productionSource == nil || productionSource.ID != id) {
+				continue
+			}
 			if a := task.workflow.Attempt(id); a != nil && a.Delivered {
 				if _, err := write.tx.Exec(ctx, `insert into workflow_task_defects (issue_key, attempt, receipt)
 					values ($1, $2, $3) on conflict do nothing`, write.issue, id, receipt.ID); err != nil {

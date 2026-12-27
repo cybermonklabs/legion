@@ -44,7 +44,7 @@ func TestUnregisteredTaskProcessEndsUnderExactCustodyBeforeConfirmingItsReplacem
 		t.Fatal(err)
 	}
 	client := &registrationRecoveryDispatch{store: st, team: take.TeamRun, task: task}
-	w := &workflowRuntime{bootStore: st, dispatch: client, dispatchProject: "LEGION", projectID: "legion", outbox: &outbox{supervisor: r.sup}}
+	w := &workflowRuntime{pool: st.Pool(), bootStore: st, dispatch: client, dispatchProject: "LEGION", projectID: "legion", outbox: &outbox{supervisor: r.sup}}
 	snapshot := dispatch.WorkflowSnapshot{Issue: custodyTestIssue, Project: "LEGION", Open: true,
 		Attempts: []dispatch.WorkflowAttempt{{ID: custodyTestAttempt, TaskKey: task, TeamRun: take.TeamRun,
 			Definition: dispatch.WorkflowTask{ID: task, Role: "implementer"}, Current: true}}}

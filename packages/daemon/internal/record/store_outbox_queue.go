@@ -98,6 +98,16 @@ func (s *Postgres) EnqueueID(ctx context.Context, tx pgx.Tx, row OutboxRow) (int
 	return id, nil
 }
 
+func (s *Postgres) DropOlderUnattemptedSuspensions(ctx context.Context, tx pgx.Tx, row OutboxRow, newerID int64) error {
+	if _, err := tx.Exec(ctx, `delete from outbox
+		where id < $1 and issue = $2 and kind = $3 and payload = $4::jsonb
+		and attempts = 0 and lease_token = '' and lease_until is null and last_error = ''`,
+		newerID, row.Issue, string(OutboxKindIssueSuspend), string(row.Payload)); err != nil {
+		return fmt.Errorf("drop older pending suspensions of %s: %w", row.Issue, err)
+	}
+	return nil
+}
+
 const pendingPhaseStart = `issue = $1 and ` + phaseStartRow
 
 const phaseStartRow = `kind = 'supervise'

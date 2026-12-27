@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
@@ -156,13 +157,20 @@ func membersStarted(t *testing.T, pool *pgxpool.Pool) map[string]any {
 	return got
 }
 
-func readmittedAdmission(t *testing.T, cap int) (*Admission, *strings.Builder) {
-	t.Helper()
-	var lines strings.Builder
-	return newAdmission(t, cap, slog.New(slog.NewTextHandler(&lines, nil))), &lines
+type returnedMemberLog struct {
+	strings.Builder
+	reads []string
 }
 
-func assertNoMemberUnclassified(t *testing.T, pool *pgxpool.Pool, admission *Admission, lines *strings.Builder, id string, members ...string) {
+func readmittedAdmission(t *testing.T, cap int) (*Admission, *returnedMemberLog) {
+	t.Helper()
+	lines := new(returnedMemberLog)
+	admission := newAdmission(t, cap, slog.New(slog.NewTextHandler(lines, nil)))
+	admission.UseTaskReader(func(key string) { lines.reads = append(lines.reads, key) })
+	return admission, lines
+}
+
+func assertNoMemberUnclassified(t *testing.T, pool *pgxpool.Pool, admission *Admission, lines *returnedMemberLog, id string, members ...string) {
 	t.Helper()
 	applyFact(t, pool, admission, id, intake.ControllerTick{})
 	for line := range strings.SplitSeq(lines.String(), "\n") {
@@ -177,30 +185,78 @@ func assertNoMemberUnclassified(t *testing.T, pool *pgxpool.Pool, admission *Adm
 	}
 }
 
-func assertMembersBack(t *testing.T, pool *pgxpool.Pool, admission *Admission, lines *strings.Builder) {
+func assertMembersBack(t *testing.T, pool *pgxpool.Pool, admission *Admission, lines *returnedMemberLog) {
 	t.Helper()
-	if got, want := memberStarts(t, pool, rmImplementing), []memberStart{{role: claim.RoleImplementer, withTask: true, needsSlot: true}}; !reflect.DeepEqual(got, want) {
-		t.Fatalf("the starts of the implementing %s = %+v, want %+v: its phase start, waiting for a slot", rmImplementing, got, want)
-	}
-	if !slices.Contains(waitingLine(t, pool, testProject, nil), rmImplementing) && !holdsSlot(t, pool, rmImplementing) {
-		t.Fatalf("the implementing %s stands neither in the line (%v) nor on a slot (%#v)", rmImplementing, waitingLine(t, pool, testProject, nil), slots(t, pool))
-	}
-	if got, want := memberStarts(t, pool, rmMerging), []memberStart{{role: claim.RoleMerger, withTask: true}}; !reflect.DeepEqual(got, want) {
-		t.Fatalf("the starts of the merging %s = %+v, want %+v: its merger, with merging's task", rmMerging, got, want)
-	}
-	if got, want := memberStarts(t, pool, rmAccepting), []memberStart{{role: claim.RoleArchitect}, {role: claim.RoleImplementer}}; !reflect.DeepEqual(got, want) {
-		t.Fatalf("the starts of the accepting %s = %+v, want %+v: each role of it that ran, with no task", rmAccepting, got, want)
-	}
-	if got := issue(t, pool, rmReopened); got.Tree != rmRoot || got.Phase != phase.Admitted || got.Generation < 2 {
-		t.Fatalf("the reopened %s = %#v, want it re-entered at admitted on a new generation in %s's tree", rmReopened, got, rmRoot)
-	}
-	held := heldReasons(t, pool, admission)
 	for _, key := range rmMembers {
-		if held[key] == record.HeldUnclassified {
-			t.Fatalf("admission.held gives %s %q: %#v", key, record.HeldUnclassified, held)
+		if !slices.Contains(lines.reads, key) {
+			t.Fatalf("admission asked Dispatch to reread %v, want the returning member %s included", lines.reads, key)
+		}
+		if starts := workerStartsOf(t, pool, key); len(starts) != 0 {
+			t.Fatalf("admission also queued positional worker starts for %s: %+v", key, starts)
 		}
 	}
-	assertNoMemberUnclassified(t, pool, admission, lines, "tick-members-back", rmMembers...)
+	for _, member := range []struct {
+		key   string
+		phase phase.Phase
+	}{
+		{rmImplementing, phase.Implementing},
+		{rmMerging, phase.Merging},
+		{rmAccepting, phase.Accepting},
+	} {
+		if got := issue(t, pool, member.key); got.Tree != rmRoot || got.Generation != 1 || got.Phase != member.phase {
+			t.Fatalf("%s after the return = %+v, want its original %s work at generation 1 in %s", member.key, got, member.phase, rmRoot)
+		}
+	}
+	if got := issue(t, pool, rmReopened); got.Tree != rmRoot || got.Phase != phase.Admitted || got.Generation != 2 {
+		t.Fatalf("the reopened %s = %#v, want it re-entered at admitted on generation 2 in %s's tree", rmReopened, got, rmRoot)
+	}
+	reader := returningMemberAdmission(t, pool, admission.cap)
+	ctx := reader.ReadTaskAdmission(t.Context(), rmMembers)
+	if err := store.TransactAdmission(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+		judged, err := (&operation{Admission: reader}).finalJudgement(ctx, tx)
+		if err != nil {
+			return err
+		}
+		facts := judged.judgedFacts
+		open := facts.Gates[rmRoot].Open()
+		returned := slices.ContainsFunc(judged.line, func(entry record.LineEntry) bool {
+			return entry.Issue.Key == rmImplementing && entry.Kind == record.LineReturning && entry.ReadyTaskWork
+		})
+		held := slices.ContainsFunc(judged.slots, func(slot record.Slot) bool { return slot.Issue == rmImplementing })
+		if open && !held && !returned {
+			t.Fatalf("the active returning member %s was absent from the line with its current ready task and its root's gate open", rmImplementing)
+		}
+		for _, held := range record.HeldList(judged.issues, judged.slots, judged.line, judged.dropped, facts) {
+			if slices.Contains(rmMembers, held.Issue) && held.Reason == record.HeldUnclassified {
+				t.Fatalf("admission classified a member with a current Dispatch read as unknown: %+v", held)
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func returningMemberAdmission(t *testing.T, pool *pgxpool.Pool, cap int) *Admission {
+	t.Helper()
+	reader := quiet(t, cap)
+	reader.UseTaskAdmission(func(_ context.Context, key string) (dispatch.WorkflowSnapshot, error) {
+		got := issue(t, pool, key)
+		var parent *dispatch.WorkflowTaskReference
+		if parentKey := intake.ParentKey(got.Parent); parentKey != "" {
+			parent = &dispatch.WorkflowTaskReference{Issue: parentKey, TaskKey: "member-" + key}
+		}
+		return dispatch.WorkflowSnapshot{Issue: key, Project: testProject, Revision: got.LastDispatchSeq,
+			Open: true, Labeled: got.HandedOver || key == rmImplementing, Status: got.Status,
+			Parent:    parent,
+			Admission: dispatch.WorkflowAdmission{Eligible: true},
+			Tasks:     []dispatch.WorkflowTaskSlot{{Key: "current-work", Ready: key == rmImplementing}},
+		}, nil
+	}, func(string) {})
+	reader.UseTaskWorkReadiness(func(_ context.Context, snapshot dispatch.WorkflowSnapshot) (bool, error) {
+		return snapshot.Tasks[0].Ready, nil
+	})
+	return reader
 }
 
 // If this test fails because it is brittle, delete it.
@@ -229,7 +285,6 @@ func TestReadmittedMembersComeBackWhenTheGateOpensFirst(t *testing.T) {
 	}
 }
 
-// If this test fails because it is brittle, delete it.
 func TestReadmittedMembersComeBackOnceWhenThePromotionComesFirst(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -237,13 +292,22 @@ func TestReadmittedMembersComeBackOnceWhenThePromotionComesFirst(t *testing.T) {
 	readmittedTree(t, pool, admission, false)
 
 	promoteRoot(t, pool, admission)
+	root := issue(t, pool, rmRoot)
+	if starts := architectStartsOf(t, pool, rmRoot); len(starts) != 1 || starts[0].Generation != root.Generation ||
+		starts[0].Role != claim.RoleArchitect || starts[0].Tree != rmRoot {
+		t.Fatalf("%s after promotion has starts %+v, want one architect of its own generation %d", rmRoot, starts, root.Generation)
+	}
 	assertMembersBack(t, pool, admission, lines)
+	assertSlots(t, pool, []record.Slot{{Issue: rmRoot, Index: 0, AdmittedAt: fixedNow}})
 
 	before := membersStarted(t, pool)
 	registerApprovedSpec(t, pool, admission, "root-gate")
 	applyFact(t, pool, admission, "tick", intake.ControllerTick{})
 	if got := membersStarted(t, pool); !reflect.DeepEqual(got, before) {
 		t.Fatalf("the members after the registration = %#v, want them as the promotion left them, %#v: once in a generation", got, before)
+	}
+	if starts := architectStarts(t, pool, rmRoot); starts != 1 {
+		t.Fatalf("reconciling the returning members left %d architect starts for %s, want the original start", starts, rmRoot)
 	}
 }
 
@@ -526,13 +590,14 @@ func TestReadmittedMembersOfARootAnEarlierReleasePromotedComeBackNoSecondTime(t 
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			pool := migratedPool(t)
-			admission := quiet(t, 1)
+			admission, lines := readmittedAdmission(t, 1)
 			readmittedTree(t, pool, admission, false)
 			earlierReleasePromotes(t, pool, admission)
 			row.movedOn(t, pool)
 			before := membersStarted(t, pool)
-			if got := memberStarts(t, pool, rmMerging); len(got) != 1 {
-				t.Fatalf("the starts of the merging %s after the earlier release's promotion = %+v, want its merger: the case's premise", rmMerging, got)
+			if !slices.Contains(lines.reads, rmMerging) || len(workerStartsOf(t, pool, rmMerging)) != 0 {
+				t.Fatalf("the earlier promotion reread %v and queued starts %+v, want %s refreshed through Dispatch without a positional merger",
+					lines.reads, workerStartsOf(t, pool, rmMerging), rmMerging)
 			}
 			if got := issue(t, pool, rmRoot); !got.MembersOwed {
 				t.Fatalf("the root the earlier release promoted = %#v, want it still marked: the case's premise", got)

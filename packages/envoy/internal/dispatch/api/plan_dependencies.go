@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
@@ -60,7 +61,7 @@ func preparePlanDependencies(ctx context.Context, tx pgx.Tx, caller string, prev
 			if !workflowstore.IsQualifiedNeed(reference) {
 				continue
 			}
-			need, err := resolvePlanNeed(ctx, tx, plans, *task, prior, reference, visible)
+			need, err := resolvePlanNeed(ctx, tx, plans, candidate.Issue, *task, prior, reference, visible)
 			if err != nil {
 				return err
 			}
@@ -93,7 +94,7 @@ func validatePlanChild(ctx context.Context, tx pgx.Tx, issue string, task workfl
 	return nil
 }
 
-func resolvePlanNeed(ctx context.Context, tx pgx.Tx, plans map[string]*workflowstore.Plan, task workflowstore.PlanTask,
+func resolvePlanNeed(ctx context.Context, tx pgx.Tx, plans map[string]*workflowstore.Plan, sourceIssue string, task workflowstore.PlanTask,
 	prior *workflowstore.PlanTask, reference string, visible func(string) (bool, error),
 ) (workflowstore.TaskNeed, error) {
 	issue, path, _ := strings.Cut(strings.TrimPrefix(reference, "dispatch://"), "/")
@@ -123,12 +124,18 @@ func resolvePlanNeed(ctx context.Context, tx pgx.Tx, plans map[string]*workflows
 	if !ok {
 		return workflowstore.TaskNeed{}, notFound
 	}
+	accept := func(need workflowstore.TaskNeed) (workflowstore.TaskNeed, error) {
+		if need.Issue != sourceIssue && !pmdoc.CanIntroduceQualifiedPlanNeed() {
+			return workflowstore.TaskNeed{}, errorf(apicode.PlanInput, "task %s names %q; this Dispatch build reads but cannot introduce needs into other issues", task.ID, reference)
+		}
+		return need, nil
+	}
 	need := workflowstore.TaskNeed{Reference: reference, Issue: ref.IssueKey}
 	if ref.Kind == "issue" && !defaultTask {
 		if reference != "dispatch://"+ref.IssueKey {
 			return workflowstore.TaskNeed{}, notFound
 		}
-		return need, nil
+		return accept(need)
 	}
 	plan, read := plans[ref.IssueKey]
 	if !read {
@@ -147,7 +154,7 @@ func resolvePlanNeed(ctx context.Context, tx pgx.Tx, plans map[string]*workflows
 			return workflowstore.TaskNeed{}, notFound
 		}
 		need.TaskKey = target.TaskKey()
-		return need, nil
+		return accept(need)
 	}
 	if plan.Document == nil || ref.Pin > plan.Document.Version {
 		return workflowstore.TaskNeed{}, notFound
@@ -176,7 +183,7 @@ func resolvePlanNeed(ctx context.Context, tx pgx.Tx, plans map[string]*workflows
 		first, err := strconv.Atoi(start)
 		if err == nil && (ref.Pin == 0 || ref.Pin >= first) {
 			need.TaskKey = target.TaskKey()
-			return need, nil
+			return accept(need)
 		}
 	}
 	return workflowstore.TaskNeed{}, notFound

@@ -342,6 +342,8 @@ function describe(
     }
     case "result.retracted":
       return `retracted the result of check ${event.payload.check_block_id} at ${event.payload.commit_sha}: ${event.payload.reason}`;
+    case "result.superseded":
+      return `replaced the result for check ${event.payload.check_block_id} at ${event.payload.commit_sha}`;
     case "check.state_changed":
       return `reported that ${checkStateSentence(event.payload)}`;
     case "issue.pull_request_attribution_changed": {
@@ -361,8 +363,12 @@ function describe(
         ? `${head}: it was kept ${keeps} time${keeps === 1 ? "" : "s"} for an hour and no session took it`
         : `${head}: Envoy no longer held it after ${keeps} keep${keeps === 1 ? "" : "s"}`;
     }
+    case "workflow.report.accepted":
+      return "submitted a run report";
     case "workflow.task.changed":
       return `updated task ${event.payload.task}`;
+    case "workflow.task.github_readiness.changed":
+      return `recorded a GitHub readiness change for ${event.payload.repository}#${event.payload.number}`;
     case "workflow.wait.acknowledged":
       return "acknowledged a workflow wait";
     case "workflow.wait.declared":

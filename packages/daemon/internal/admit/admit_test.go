@@ -220,7 +220,7 @@ func TestApplyFactReadmitsLingeringRootAndIgnoresOwnStatusEcho(t *testing.T) {
 	}
 	assertEffects(t, pool, readmittedEffects)
 
-	apply(t, pool, admission, "own-echo", intake.DispatchIssue{Key: lingering.Key, ResolvedRepo: "acme/widgets", Seq: 3, Type: "issue.updated", Status: "in_progress", Title: lingering.Title, Rank: lingering.Rank}, engine)
+	apply(t, pool, admission, "own-echo", intake.DispatchIssue{Key: lingering.Key, ResolvedRepo: "acme/widgets", Seq: 3, Type: "issue.updated", Status: "in_progress", Title: lingering.Title, Rank: lingering.Rank, HandedOver: handed}, engine)
 	assertSlots(t, pool, []record.Slot{{Issue: lingering.Key, Index: 0, AdmittedAt: fixedNow}})
 	assertEffects(t, pool, readmittedEffects)
 
@@ -776,6 +776,9 @@ func TestAReopenedChildReentersALiveTreeAndIsAnOrphanRootOfALingeringOne(t *test
 			confirmNeverMerged(t, pool, child)
 
 			apply(t, pool, admission, "child-reopened", intake.DispatchIssue{Key: child, ResolvedRepo: "acme/widgets", Seq: 3, Type: "issue.updated", Status: "todo", Title: "child", Parent: root, Rank: "B", HandedOver: tc.handedOver}, engine)
+			if !tc.lingering && !tc.handedOver {
+				tickWithChildAdmissions(t, pool, admission, "current-child-admission", childAdmissionFixture{child, root, 3})
+			}
 			reopened := issue(t, pool, child)
 			var architectStarts, told int
 			for _, got := range effects(t, pool) {
@@ -787,8 +790,8 @@ func TestAReopenedChildReentersALiveTreeAndIsAnOrphanRootOfALingeringOne(t *test
 				}
 			}
 			if !tc.lingering {
-				if reopened.Tree != root || reopened.Generation != 2 || reopened.Phase != phase.Planning || architectStarts != 1 || told != 2 {
-					t.Fatalf("reopened child = %#v with %d architect starts and %d child-status notices, want planning again in tree %s as the child's generation 2, its own architect started with its first phase, and the tree's architect told of the re-entry and of the start", reopened, architectStarts, told, root)
+				if reopened.Tree != root || reopened.Generation != 2 || reopened.Status != "in_progress" || architectStarts != 1 || told != 2 {
+					t.Fatalf("reopened child = %#v with %d architect starts and %d child-status notices, want generation 2 active in %s with an architect, re-entry notice and start notice", reopened, architectStarts, told, root)
 				}
 				assertSlots(t, pool, []record.Slot{{Issue: root, Index: 0, AdmittedAt: fixedNow}, {Issue: child, Index: 1, AdmittedAt: fixedNow}})
 				return

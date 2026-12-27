@@ -28,11 +28,16 @@ import (
 func TestProductionOutsideTaskUsesExecutingAdmission(t *testing.T) {
 	t.Parallel()
 	for _, first := range []string{"source reconcile", "team lifecycle", "operator"} {
-		t.Run(first, func(t *testing.T) { checkProductionOutsideTaskRelease(t, first) })
+		t.Run(first, func(t *testing.T) { checkProductionOutsideTaskRelease(t, first, "build") })
 	}
 }
 
-func checkProductionOutsideTaskRelease(t *testing.T, firstActor string) {
+func TestOutsideTaskTransferKeepsLaunchAndRelease(t *testing.T) {
+	t.Parallel()
+	checkProductionOutsideTaskRelease(t, "team lifecycle", "generate-client")
+}
+
+func checkProductionOutsideTaskRelease(t *testing.T, firstActor, slotID string) {
 	t.Helper()
 	const teamIssue = "LEGION-209"
 	const sourceIssue = "LEGION-210"
@@ -55,9 +60,9 @@ func checkProductionOutsideTaskRelease(t *testing.T, firstActor string) {
 		"plan_task":{"id":"@plan","key":"@plan","attempt":"plan-attempt","team_run":%[1]q},
 		"attempts":[{"id":"plan-attempt","task":"@plan","task_key":"@plan","team_project":"LEGION","team_issue":"LEGION-209","team_run":%[1]q,"current":true}]}`, team.TeamRun)
 	sourceJSON := fmt.Sprintf(`{"issue":"LEGION-210","project":"LEGION","open":true,"status":"backlog","approval":{"required":true,"approved":false},
-		"repository":"example/project","plan":{"tasks":[{"id":"build","role":"generator","type":"implementation","role_prompt":"Build the generated client."}]},
-		"tasks":[{"id":"build","key":"build","role":"generator","attempt":%[2]q,"team_run":%[1]q,"readiness_revision":7,"launch_ready":true}],
-		"attempts":[{"id":%[2]q,"task":"build","task_key":"build","team_project":"LEGION","team_issue":"LEGION-209","team_run":%[1]q,"current":true,"definition":{"id":"build","role":"generator","type":"implementation","role_prompt":"Build the generated client."}}]}`, team.TeamRun, attemptID)
+		"repository":"example/project","plan":{"tasks":[{"id":%[3]q,"role":"generator","type":"implementation","role_prompt":"Build the generated client."}]},
+		"tasks":[{"id":%[3]q,"key":"build","role":"generator","attempt":%[2]q,"team_run":%[1]q,"readiness_revision":7,"launch_ready":true}],
+		"attempts":[{"id":%[2]q,"task":"build","task_key":"build","team_project":"LEGION","team_issue":"LEGION-209","team_run":%[1]q,"current":true,"definition":{"id":"build","role":"generator","type":"implementation","role_prompt":"Build the generated client."}}]}`, team.TeamRun, attemptID, slotID)
 	var source dispatch.WorkflowSnapshot
 	if err := json.Unmarshal([]byte(sourceJSON), &source); err != nil {
 		t.Fatal(err)
@@ -66,6 +71,7 @@ func checkProductionOutsideTaskRelease(t *testing.T, firstActor string) {
 	var teamStopped atomic.Bool
 	endedAt := time.Now()
 	var releaseID atomic.Pointer[string]
+	var executionEnd atomic.Pointer[time.Time]
 	suspension := record.IssueSuspend{Tree: teamIssue, Generation: 1, TreeGeneration: 1}
 	row, err := record.NewOutboxRow(teamIssue, suspension, time.Now())
 	if err != nil {
@@ -138,12 +144,25 @@ func checkProductionOutsideTaskRelease(t *testing.T, firstActor string) {
 			releaseID.CompareAndSwap(nil, &id)
 			writeOutsideTaskTestJSON(t, w, dispatch.TaskRelease{Task: "build", ReleaseID: *releaseID.Load(), ClosedAt: &endedAt,
 				Launches: []dispatch.TaskLaunchEnd{{Attempt: attemptID, Number: 1}}})
+		case "PUT /api/v2/issues/LEGION-210/runs/" + attemptID + "/launches/1/execution":
+			var execution report.LaunchExecution
+			launch, found, readErr := st.LatestTaskLaunch(r.Context(), sourceIssue, "build", attemptID)
+			if err := json.NewDecoder(r.Body).Decode(&execution); err != nil || closed.Load() == 0 ||
+				readErr != nil || !found || launch.ExecutionEndedAt == nil || execution.ExecutionModel != nil ||
+				execution.TeamRun != team.TeamRun || execution.BindingID != launch.BindingID ||
+				execution.EndedAt == nil || !execution.EndedAt.Equal(*launch.ExecutionEndedAt) {
+				t.Errorf("recorded the wrong execution end: %+v, decode %v, saved %+v, read %v", execution, err, launch, readErr)
+				w.WriteHeader(http.StatusConflict)
+				return
+			}
+			executionEnd.Store(execution.EndedAt)
+			w.WriteHeader(http.StatusOK)
 		case "POST /api/v2/issues/LEGION-210/tasks/build/release/open":
 			var request dispatch.TaskReleaseOpen
 			id := releaseID.Load()
 			launch, found, readErr := st.LatestTaskLaunch(r.Context(), sourceIssue, "build", attemptID)
 			if err := json.NewDecoder(r.Body).Decode(&request); err != nil || request.TeamRun != team.TeamRun || id == nil || request.ReleaseID != *id ||
-				readErr != nil || !found || launch.EndedAt == nil ||
+				readErr != nil || !found || launch.EndedAt == nil || executionEnd.Load() == nil ||
 				len(request.Ended) != 1 || request.Ended[0] != (dispatch.TaskLaunchEnd{Attempt: attemptID, Number: 1, BindingID: launch.BindingID}) {
 				t.Errorf("opened with the wrong stop proof: %+v, %v", request, err)
 				w.WriteHeader(http.StatusConflict)
@@ -230,6 +249,15 @@ func checkProductionOutsideTaskRelease(t *testing.T, firstActor string) {
 	if err := first(); !errors.Is(err, wrongScope) || closed.Load() != 1 || opened.Load() != 0 {
 		t.Fatalf("unproved scope returned %v with %d closes and %d opens", err, closed.Load(), opened.Load())
 	}
+	if err := st.RecordObservedTaskExit(ctx, launch, runtime.Observation{
+		Kind: runtime.NotRecordedProcess, At: time.Now(), Locator: *launch.ProcessLocator,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	saved, err := st.ReadTaskLaunch(ctx, launch.TaskLaunch, launch.TeamRun)
+	if err != nil || saved.EndedAt == nil || saved.ExecutionEndedAt != nil {
+		t.Fatalf("bookkeeping observation must leave the exact execution end unknown: %+v, %v", saved, err)
+	}
 	scope.prove = func(ctx context.Context, loc runtime.Locator, generation uint64) error {
 		if loc.Claim != launch.Claim || generation != launch.ProcessGeneration || loc.Incarnation != launch.ProcessLocator.Incarnation {
 			t.Fatalf("retry targeted a different process: %s/%d at %q", loc.Claim, generation, loc.Incarnation)
@@ -242,6 +270,10 @@ func checkProductionOutsideTaskRelease(t *testing.T, firstActor string) {
 	}
 	if err := boot.applyOutsideTasks(ctx, closedSource, client); err != nil || opened.Load() != 0 {
 		t.Fatalf("a closed snapshot with exact end proof returned %v with %d opens", err, opened.Load())
+	}
+	saved, err = st.ReadTaskLaunch(ctx, launch.TaskLaunch, launch.TeamRun)
+	if err != nil || saved.ExecutionEndedAt == nil {
+		t.Fatalf("the restarted release did not recover the exact execution end: %+v, %v", saved, err)
 	}
 	if _, err := st.Pool().Exec(ctx, `update issues set generation = 2 where key = $1`, teamIssue); err != nil {
 		t.Fatal(err)

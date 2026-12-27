@@ -11,6 +11,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -42,6 +43,7 @@ func TestGeneratedMergerAndRetroUseOrdinaryTaskCustody(t *testing.T) {
 		where repo = $1 and number = $2 and issue_key = $3`, settlementRepo, settlementPull, f.issue.Key); err != nil {
 		t.Fatal(err)
 	}
+	verifyFixturePullRepository(t, f.database, settlementRepo, settlementPull)
 
 	work := takeGeneratedRolesTask(t, f, taskSlotIn(t, f.workflow(t), "work"))
 	implementer := f.worker(t, "session-generated-implementer")
@@ -334,6 +336,23 @@ func TestTypedMergerReportRequiresExactProtectedFinalization(t *testing.T) {
 }
 
 func TestGeneratedProductionFollowsEachProtectedMerge(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		siblingFirst bool
+		failLast     bool
+	}{
+		{name: "the input merges first"},
+		{name: "the sibling merges first", siblingFirst: true},
+		{name: "a defect belongs to its own delivery", failLast: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			checkProductionFollowsEachProtectedMerge(t, tc.siblingFirst, tc.failLast)
+		})
+	}
+}
+
+func checkProductionFollowsEachProtectedMerge(t *testing.T, siblingFirst, failLast bool) {
+	t.Helper()
 	rig := newTaskWorkflowRig(t)
 	f := taskSettlementFixture{taskWorkflowRig: rig, team: uuid.NewString()}
 	setDefaultRepository(t, f.handler, legionProjectOf(f.issue.Key), settlementRepo)
@@ -345,10 +364,11 @@ func TestGeneratedProductionFollowsEachProtectedMerge(t *testing.T) {
 				{"id": "first", "role": "implementer", "merges": true},
 				{"id": "second", "role": "implementer", "merges": true},
 				{"id": "unrelated", "role": "reviewer"},
+				{"id": "follow", "role": "design", "needs": []string{"first"}},
 			},
 		}), http.StatusOK))
-	if selected.ProductionCheckRole != projectRole || len(selected.Tasks) != 3 {
-		t.Fatalf("selected plan lost its production verification configuration or authored work: %+v", selected)
+	if selected.ProductionCheckRole != projectRole {
+		t.Fatalf("selected plan lost its production verification configuration: %+v", selected)
 	}
 	if _, err := f.database.Pool.Exec(t.Context(), `
 		insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
@@ -379,6 +399,11 @@ func TestGeneratedProductionFollowsEachProtectedMerge(t *testing.T) {
 		return attempt
 	}
 	firstAttempt, secondAttempt := recordWork(first), recordWork(second)
+	followInput, followMerge := firstAttempt, first.landed
+	if siblingFirst {
+		first, second = second, first
+		firstAttempt, secondAttempt = secondAttempt, firstAttempt
+	}
 	productionSlots := func() []workflowstore.TaskSlot {
 		var slots []workflowstore.TaskSlot
 		for _, slot := range f.workflow(t).Tasks {
@@ -390,6 +415,44 @@ func TestGeneratedProductionFollowsEachProtectedMerge(t *testing.T) {
 	}
 	if slots := productionSlots(); len(slots) != 0 {
 		t.Fatalf("two open pull requests produced verification duties before protected delivery: %+v", slots)
+	}
+	requireFollowHeld := func() {
+		t.Helper()
+		slot := taskSlotIn(t, f.workflow(t), "follow")
+		if slot.Ready || slot.Attempt != "" || slot.ReadinessRevision <= 0 {
+			t.Fatalf("the dependent did not stay waiting on its input pull: %+v", slot)
+		}
+		wantStatus(t, "refuse the dependent's take while its input is open",
+			f.call(t, http.MethodPost, "/tasks/"+url.PathEscape(slot.Key)+"/take",
+				f.daemon, takeTaskBody(f.team, uuid.NewString(), slot.ReadinessRevision)), http.StatusConflict)
+	}
+	requireFollowHeld()
+	reportFollow := func() {
+		t.Helper()
+		follow := takeGeneratedRolesTask(t, f, taskSlotIn(t, f.workflow(t), "follow"))
+		if row := taskAttemptIn(t, f.workflow(t), follow); !slices.Equal(row.Inputs, []workflowstore.AttemptInput{{Attempt: followInput}}) {
+			t.Fatalf("the dependent did not take its own input delivery: %+v", row)
+		}
+		worker := f.worker(t, "session-production-follow")
+		binding := uuid.NewString()
+		wantStatus(t, "confirm the dependent on its protected input without a pull assignment",
+			f.call(t, http.MethodPut, "/runs/"+follow+"/launches/1", f.daemon, map[string]any{
+				"team_run": f.team, "session": worker.Token, "binding_id": binding, "repository": settlementRepo,
+				"revision": followMerge, "readiness_revision": f.launchRevision(t, follow),
+			}), http.StatusOK)
+		receipt := f.reportFor(t, follow, binding, worker, report.Facts{
+			Summary: "Checked the delivered input", Commit: followMerge, Verdict: "pass",
+		})
+		row := taskAttemptIn(t, f.workflow(t), follow)
+		if !row.PassStands || row.Report == nil ||
+			row.Report.ID != receipt.ID || row.Report.Commit != followMerge || row.Report.PullRequest != nil {
+			t.Fatalf("the dependent did not report its exact input merge: %+v", row)
+		}
+		launch := row.LatestLaunch()
+		if launch == nil || launch.Session != worker.Token || launch.Placement == nil ||
+			launch.Placement.Repository != settlementRepo || launch.Placement.Revision != followMerge || launch.Placement.PullRequest != 0 {
+			t.Fatalf("the dependent launch did not keep its input merge without a pull assignment: %+v", launch)
+		}
 	}
 	observe := func(m mergeCase, attempt string) {
 		t.Helper()
@@ -404,6 +467,17 @@ func TestGeneratedProductionFollowsEachProtectedMerge(t *testing.T) {
 	sourceKey := taskSlotIn(t, f.workflow(t), first.task).Key
 	if len(slots) != 1 || *slots[0].Serves != sourceKey || !slots[0].Ready {
 		t.Fatalf("first protected delivery yielded production slots %+v, want one ready duty for %s", slots, sourceKey)
+	}
+	if taskAttemptIn(t, f.workflow(t), secondAttempt).Delivered {
+		t.Fatal("the first protected merge delivered the still-open task")
+	}
+	if siblingFirst {
+		requireFollowHeld()
+	} else {
+		reportFollow()
+		if taskAttemptIn(t, f.workflow(t), secondAttempt).Delivered {
+			t.Fatal("the dependent's report delivered the still-open sibling")
+		}
 	}
 	firstSlot := slots[0]
 	attempt := takeGeneratedRolesTask(t, f, firstSlot)
@@ -421,14 +495,23 @@ func TestGeneratedProductionFollowsEachProtectedMerge(t *testing.T) {
 	if pin := confirmed.Placement; pin == nil || pin.Repository != settlementRepo || pin.PullRequest != first.number || pin.Revision != first.landed {
 		t.Fatalf("production launch placement %+v does not pin the protected delivery", confirmed.Placement)
 	}
-	f.take(t, "unrelated", f.team)
+	unrelated := f.take(t, "unrelated", f.team)
 	observe(first, firstAttempt)
 	observe(second, secondAttempt)
+	if siblingFirst {
+		reportFollow()
+	}
+	unrelatedWorker := f.worker(t, "session-production-unrelated")
+	unrelatedBinding := f.confirm(t, unrelated, f.team, unrelatedWorker)
+	f.reportFor(t, unrelated, unrelatedBinding, unrelatedWorker, report.Facts{
+		Summary: "Finished the independent review", Commit: first.landed, Body: "{}", Verdict: "pass",
+	})
 	slots = productionSlots()
 	if len(slots) != 2 {
 		t.Fatalf("delivering and replaying two protected merges yielded %+v, want two production duties", slots)
 	}
 	secondKey := taskSlotIn(t, f.workflow(t), second.task).Key
+	var secondSlot workflowstore.TaskSlot
 	for _, slot := range slots {
 		if slot.Key == firstSlot.Key {
 			if slot.Attempt != attempt {
@@ -440,20 +523,29 @@ func TestGeneratedProductionFollowsEachProtectedMerge(t *testing.T) {
 			firstSlot.MergeOccurrence == nil || *slot.MergeOccurrence == *firstSlot.MergeOccurrence {
 			t.Fatalf("the second delivery failed to create its own production duty: %+v", slot)
 		}
+		secondSlot = slot
 	}
+	close := closeRig{routeTour: f.routeTour, project: legionProjectOf(f.issue.Key), issue: f.issue.Key, daemon: f.daemon}
+	requireProductionHold := func(keys ...string) {
+		t.Helper()
+		slices.Sort(keys)
+		wantCloseRefused(t, close.close(t, close.daemon, uuid.NewString(), close.revision(t)), apicode.CloseCheckPending, keys...)
+		state := close.closeState(t, close.daemon)
+		if state.State != "open" || close.events(t, "issue.closed") != 0 || !slices.ContainsFunc(state.Blockers, func(blocker issueCloseBlocker) bool {
+			return blocker.Rule == apicode.CloseCheckPending.Name() && slices.Equal(slices.Sorted(slices.Values(blocker.Keys)), keys)
+		}) {
+			t.Fatalf("close did not preserve the exact pending production checks %v: %+v", keys, state)
+		}
+	}
+	requireProductionHold(firstSlot.Key, secondSlot.Key)
 	facts := report.Facts{Summary: "Check of the protected delivery", Body: "{}", Commit: first.head, Verdict: "pass"}
-	wantStatus(t, "refuse stale production evidence", f.submit(t, attempt, binding, worker, facts), http.StatusConflict)
+	wantStatus(t, "refuse a production report on the pull request head", f.submit(t, attempt, binding, worker, facts), http.StatusBadRequest)
 	facts.Commit = first.landed
 	f.reportFor(t, attempt, binding, worker, facts)
 	if result := taskAttemptIn(t, f.workflow(t), attempt); !result.PassStands || result.Decision != "pass" {
 		t.Fatalf("the exact protected-delivery result did not stand: %+v", result)
 	}
-	var secondSlot workflowstore.TaskSlot
-	for _, slot := range slots {
-		if slot.Serves != nil && *slot.Serves == secondKey {
-			secondSlot = slot
-		}
-	}
+	requireProductionHold(secondSlot.Key)
 	secondCheck := takeGeneratedRolesTask(t, f, secondSlot)
 	secondBinding := uuid.NewString()
 	wantStatus(t, "confirm the second production check at its exact merge",
@@ -462,6 +554,16 @@ func TestGeneratedProductionFollowsEachProtectedMerge(t *testing.T) {
 			"repository": settlementRepo, "pull_request": second.number, "revision": second.landed,
 			"readiness_revision": f.launchRevision(t, secondCheck),
 		}), http.StatusOK)
+	if !failLast {
+		facts.Commit = second.landed
+		f.reportFor(t, secondCheck, secondBinding, worker, facts)
+		wantClosed(t, close.close(t, close.daemon, uuid.NewString(), close.revision(t)), closeOutcomeClosed)
+		state := close.closeState(t, close.daemon)
+		if state.State != "closed" || state.Disposition == nil || *state.Disposition != "verified" || close.events(t, "issue.closed") != 1 {
+			t.Fatalf("the two exact production passes did not verify close: %+v", state)
+		}
+		return
+	}
 	failure := report.Facts{Summary: "The second production check found a regression", Body: "{}", Commit: second.landed,
 		Verdict: "fail", FailedTasks: []string{second.task}}
 	wrongTarget := failure

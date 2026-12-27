@@ -82,6 +82,171 @@ func outsideBeforeReservationSnapshot(take store.SavedTaskTake, held bool) dispa
 		Attempts: []dispatch.WorkflowAttempt{attempt}}
 }
 
+func TestOutsideTaskTransferKeepsHeldGrant(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	st, take := newOutsideBeforeReservation(t)
+	var takes atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var request dispatch.TaskTake
+		if r.Method != http.MethodPost || r.URL.Path != "/api/v2/issues/"+take.Issue+"/tasks/"+take.Task+"/take" ||
+			json.NewDecoder(r.Body).Decode(&request) != nil || request.HeldAttempt != custodyTestAttempt ||
+			request.TeamIssue != custodyTestIssue || request.TeamRun != take.TeamRun ||
+			request.ArchitectSession != "session-authenticated-architect" || request.ReadinessRevision != take.ReadinessRevision {
+			t.Errorf("held take used the wrong custody: %s %s %+v", r.Method, r.URL.Path, request)
+			w.WriteHeader(http.StatusConflict)
+			return
+		}
+		takes.Add(1)
+		writeOutsideTaskTestJSON(t, w, dispatch.TaskGrant{Task: take.Task, Attempt: custodyTestAttempt, TeamRun: take.TeamRun})
+	}))
+	t.Cleanup(server.Close)
+	client := dispatch.New(server.URL, 1, server.Client().Transport)
+	work := &workflowRuntime{pool: st.Pool(), bootStore: st, dispatch: client, dispatchProject: "LEGION", log: quietLogger()}
+	queue, err := newTaskIssueQueue(work, client, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := store.OutsideTaskGrant{Issue: take.Issue, Task: take.Task, Attempt: custodyTestAttempt,
+		Team: custodyTestIssue, TeamRun: take.TeamRun}
+	for _, test := range []struct {
+		name       string
+		change     func(*dispatch.WorkflowSnapshot)
+		otherTeam  string
+		keep, held bool
+	}{
+		{name: "wrong slot key with identical slugs", change: func(source *dispatch.WorkflowSnapshot) {
+			source.Attempts[0].TaskKey = "default/different"
+		}},
+		{name: "missing slot and attempt keys", change: func(source *dispatch.WorkflowSnapshot) {
+			source.Tasks[0].Key, source.Attempts[0].TaskKey = "", ""
+			source.Tasks[0].ID, source.Plan.Tasks[0].ID = "generate-client", "generate-client"
+		}},
+		{name: "held by a different team", keep: true, otherTeam: "LEGION-210", change: func(source *dispatch.WorkflowSnapshot) {
+			source.Attempts[0].TeamIssue = "LEGION-210"
+		}},
+		{name: "wrong team project", change: func(source *dispatch.WorkflowSnapshot) {
+			source.Attempts[0].TeamProject = "SOURCE"
+		}},
+		{name: "wrong team run", change: func(source *dispatch.WorkflowSnapshot) {
+			source.Attempts[0].TeamRun = "747d3ac3-cdf4-45b2-900b-6d8eb572b011"
+		}},
+		{name: "stale attempt", change: func(source *dispatch.WorkflowSnapshot) {
+			source.Attempts[0].Current = false
+		}},
+		{name: "attempt is not the slot holder", change: func(source *dispatch.WorkflowSnapshot) {
+			source.Tasks[0].Attempt = "471414dc-2763-47f1-97fe-fdd1cc12d30d"
+		}},
+		{name: "closed without a release", change: func(source *dispatch.WorkflowSnapshot) {
+			closed := time.Now()
+			source.Tasks[0].ClosedAt, source.Attempts[0].Current = &closed, false
+		}},
+		{name: "closed with a release", keep: true, change: func(source *dispatch.WorkflowSnapshot) {
+			closed := time.Now()
+			source.Tasks[0].ClosedAt, source.Tasks[0].ReleaseID, source.Attempts[0].Current = &closed, custodyTestRelease, false
+		}},
+		{name: "cancelled", keep: true, change: func(source *dispatch.WorkflowSnapshot) {
+			source.Tasks[0].Cancelled, source.Attempts[0].Current = true, false
+		}},
+		{name: "renamed live slot", keep: true, held: true, change: func(source *dispatch.WorkflowSnapshot) {
+			source.Tasks[0].ID, source.Plan.Tasks[0].ID = "generate-client", "generate-client"
+		}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			source := outsideBeforeReservationSnapshot(take, true)
+			test.change(&source)
+			grants := outsideTaskGrantsIn("LEGION", source)
+			filtered := outsideSourceSnapshot("LEGION", source)
+			if test.keep {
+				wantGrant := want
+				if test.otherTeam != "" {
+					wantGrant.Team = test.otherTeam
+				}
+				if !slices.Equal(grants, []store.OutsideTaskGrant{wantGrant}) || len(filtered.Tasks) != 1 ||
+					filtered.Tasks[0].Key != take.Task || filtered.Tasks[0].ID != source.Tasks[0].ID ||
+					len(filtered.Attempts) != 1 || filtered.Attempts[0].ID != custodyTestAttempt || filtered.Attempts[0].Task != "build" {
+					t.Errorf("lost the exact outside grant or source slot: grants %+v, filtered %+v", grants, filtered)
+				}
+			} else if len(grants) != 0 || len(filtered.Tasks) != 0 || len(filtered.Attempts) != 0 {
+				t.Errorf("kept a mismatched outside grant or source slot: grants %+v, filtered %+v", grants, filtered)
+			}
+			before := takes.Load()
+			got, err := queue.takeOutsideTask(ctx, custodyTestIssue, take.TeamRun, "session-authenticated-architect", source, take.Task, nil, ctx.Err)
+			if test.held {
+				if err != nil || got.Task != take.Task || got.Attempt != custodyTestAttempt || got.TeamRun != take.TeamRun || takes.Load() != before+1 {
+					t.Fatalf("held take did not read back the original grant: %+v, %v, requests %d", got, err, takes.Load()-before)
+				}
+			} else if !errors.Is(err, store.ErrTaskCustodyChanged) || takes.Load() != before {
+				t.Fatalf("held take did not reject invalid custody: %+v, %v, requests %d", got, err, takes.Load()-before)
+			}
+		})
+	}
+}
+
+func TestOutsideTaskTransferRemembersExactRelease(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	st, take := newOutsideBeforeReservation(t)
+	work := &workflowRuntime{bootStore: st, dispatchProject: "LEGION"}
+	prior := store.OutsideTaskGrant{Issue: take.Issue, Task: take.Task, Attempt: custodyTestAttempt,
+		Team: custodyTestIssue, TeamRun: take.TeamRun}
+	if err := st.RememberOutsideTaskGrants(ctx, []store.OutsideTaskGrant{prior}); err != nil {
+		t.Fatal(err)
+	}
+	original := outsideBeforeReservationSnapshot(take, true)
+	releaseID := outsideTeamTaskReleaseID(custodyTestIssue, take.Issue, original.Tasks[0])
+	const otherAttempt = "471414dc-2763-47f1-97fe-fdd1cc12d30d"
+	for _, test := range []struct {
+		name   string
+		change func(*dispatch.WorkflowSnapshot)
+		want   string
+	}{
+		{name: "wrong team", change: func(source *dispatch.WorkflowSnapshot) {
+			source.Attempts[0].TeamIssue = "LEGION-210"
+		}},
+		{name: "wrong slot key with identical slugs", change: func(source *dispatch.WorkflowSnapshot) {
+			source.Attempts[0].TaskKey = "default/different"
+		}},
+		{name: "missing slot and attempt keys", change: func(source *dispatch.WorkflowSnapshot) {
+			source.Tasks[0].Key, source.Attempts[0].TaskKey = "", ""
+			source.Tasks[0].ID, source.Plan.Tasks[0].ID = "generate-client", "generate-client"
+			previous := original.Tasks[0]
+			previous.Key = ""
+			source.Tasks[0].ReleaseID = outsideTeamTaskReleaseID(custodyTestIssue, take.Issue, previous)
+		}},
+		{name: "release belongs to a different attempt", change: func(source *dispatch.WorkflowSnapshot) {
+			source.Attempts[0].ID = otherAttempt
+		}},
+		{name: "released attempt still occupies the slot", change: func(source *dispatch.WorkflowSnapshot) {
+			source.Tasks[0].Attempt = custodyTestAttempt
+		}},
+		{name: "wrong release ID", change: func(source *dispatch.WorkflowSnapshot) {
+			source.Tasks[0].ReleaseID = custodyTestRelease
+		}},
+		{name: "renamed opened slot", want: releaseID, change: func(source *dispatch.WorkflowSnapshot) {
+			source.Tasks[0].ID, source.Plan.Tasks[0].ID = "generate-client", "generate-client"
+		}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			source := outsideBeforeReservationSnapshot(take, false)
+			source.Tasks[0].Ready, source.Tasks[0].ReleaseID = true, releaseID
+			test.change(&source)
+			if err := work.rememberCompletedOutsideReleases(ctx, source, custodyTestIssue, take.TeamRun); err != nil {
+				t.Fatal(err)
+			}
+			var got string
+			var rows int
+			err := st.Pool().QueryRow(ctx, `select count(*), coalesce(max(release_id::text) filter
+				(where attempt = $4::uuid and task_key = $3), '')
+				from task_outside_grants where team_run = $1::uuid and issue = $2`,
+				take.TeamRun, take.Issue, take.Task, custodyTestAttempt).Scan(&rows, &got)
+			if err != nil || rows != 1 || got != test.want {
+				t.Fatalf("stored %d grants with original release ID %q, want one with %q: %v", rows, got, test.want, err)
+			}
+		})
+	}
+}
+
 func TestRecordedOutsideTakeHoldsCapacityBeforeFirstReservation(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -277,9 +442,12 @@ func checkOutsideTaskResumeAfterOpen(t *testing.T, lost bool) {
 	}}
 	rig.sup.deps.Runtime = scope
 	var resumed, private, allowOpen, loseReply atomic.Bool
+	var executionEnd atomic.Pointer[time.Time]
+	var firstOpenCalls atomic.Int32
 	var sourceReads atomic.Int32
 	endedAt := time.Now()
 	sourcePath := "/api/v2/issues/" + take.Issue + "/workflow"
+	executionPath := "/api/v2/issues/" + take.Issue + "/runs/" + identity.Attempt + "/launches/1/execution"
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		status, seq := "backlog", 2
 		if resumed.Load() {
@@ -323,6 +491,21 @@ func checkOutsideTaskResumeAfterOpen(t *testing.T, lost bool) {
 			}
 			slices.Reverse(snapshot.Tasks)
 			writeOutsideTaskTestJSON(t, w, snapshot)
+		case "PUT " + executionPath:
+			var input report.LaunchExecution
+			saved, readErr := st.ReadTaskLaunch(r.Context(), identity, take.TeamRun)
+			if err := json.NewDecoder(r.Body).Decode(&input); err != nil || readErr != nil || first.closed.Load() == nil ||
+				input.TeamRun != take.TeamRun || input.BindingID != launch.BindingID || input.ExecutionModel != nil ||
+				input.EndedAt == nil || saved.ExecutionEndedAt == nil || !input.EndedAt.Equal(*saved.ExecutionEndedAt) {
+				t.Errorf("execution end for the wrong binding or time: %+v, %v, saved %+v, %v", input, err, saved, readErr)
+				w.WriteHeader(http.StatusConflict)
+				return
+			}
+			if executionEnd.CompareAndSwap(nil, input.EndedAt) {
+				http.Error(w, "the execution end committed but its reply was lost", http.StatusServiceUnavailable)
+				return
+			}
+			w.WriteHeader(http.StatusOK)
 		default:
 			for _, g := range grants {
 				path := "/api/v2/issues/" + take.Issue + "/tasks/" + g.key + "/release/"
@@ -353,8 +536,9 @@ func checkOutsideTaskResumeAfterOpen(t *testing.T, lost bool) {
 						return
 					}
 					if g == first {
+						firstOpenCalls.Add(1)
 						saved, err := st.ReadTaskLaunch(r.Context(), identity, take.TeamRun)
-						if err != nil || saved.EndedAt == nil || saved.BindingID != launch.BindingID {
+						if err != nil || saved.EndedAt == nil || saved.BindingID != launch.BindingID || executionEnd.Load() == nil {
 							t.Errorf("Open %s arrived before its exact launch end was durable: %+v, %v", g.key, saved, err)
 							w.WriteHeader(http.StatusConflict)
 							return
@@ -437,13 +621,16 @@ func checkOutsideTaskResumeAfterOpen(t *testing.T, lost bool) {
 	checkFence("another same-source grant has Close but no process end or Open")
 
 	scopeEnded = true
+	releaseID := first.closed.Load().ReleaseID
 	var unavailable *dispatch.Error
 	if err := work.releaseExecutingTeamTasks(ctx, row, false); !errors.As(err, &unavailable) ||
-		unavailable.Status != http.StatusServiceUnavailable || first.opened.Load() {
-		t.Fatalf("expected Dispatch to refuse the exact Open even after the process ended: %v", err)
+		unavailable.Status != http.StatusServiceUnavailable || first.opened.Load() || firstOpenCalls.Load() != 0 ||
+		executionEnd.Load() == nil || first.closed.Load().ReleaseID != releaseID {
+		t.Fatalf("the lost execution end reply should leave the original Close standing without any Open: %v", err)
 	}
 	saved, err := st.ReadTaskLaunch(ctx, identity, take.TeamRun)
-	if err != nil || saved.EndedAt == nil || saved.BindingID != launch.BindingID || saved.ProcessGeneration != 1 {
+	if err != nil || saved.EndedAt == nil || saved.BindingID != launch.BindingID || saved.ProcessGeneration != 1 ||
+		saved.ExecutionEndedAt == nil || !saved.ExecutionEndedAt.Equal(*executionEnd.Load()) {
 		t.Fatalf("the first grant's exact launch has no durable end: %+v, %v", saved, err)
 	}
 	checkFence("another same-source grant has Close and a durable process end but no acknowledged Open")
@@ -455,7 +642,8 @@ func checkOutsideTaskResumeAfterOpen(t *testing.T, lost bool) {
 	allowOpen.Store(true)
 	loseReply.Store(lost)
 	err = work.releaseExecutingTeamTasks(ctx, row, false)
-	if !first.opened.Load() || first.closed.Load().ReleaseID == other.closed.Load().ReleaseID {
+	if !first.opened.Load() || firstOpenCalls.Load() != 1 || first.closed.Load().ReleaseID != releaseID ||
+		first.closed.Load().ReleaseID == other.closed.Load().ReleaseID {
 		t.Fatalf("expected Dispatch to commit the first grant's distinct exact Open: %v", err)
 	}
 	if lost {

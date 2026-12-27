@@ -45,6 +45,7 @@ import (
 type workflowRuntime struct {
 	pool                                                               *store.Pool
 	records                                                            record.Store
+	architectStarts                                                    sync.Map
 	engine                                                             *workflow.Engine
 	virtualWorkspaceOf                                                 func(runtime.Locator) (bool, error)
 	admission                                                          *admit.Admission
@@ -309,7 +310,7 @@ func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, run s
 		w.recordStore = record.NewStore()
 	}
 	w.records = projectRecords{Store: w.recordStore, project: cfg.Project, wake: w.wakeOutbox, live: w.wakeLive, overMoved: w.overMoved,
-		log: log, catchUps: w.catchUps, gateSteps: cfg.Gates.Steps(), publishGates: true}
+		log: log, catchUps: w.catchUps, gateSteps: cfg.Gates.Steps(), publishGates: true, starts: &w.architectStarts}
 	w.pool = st.Pool()
 	w.startFailures = newStartFailureQueue(func(ctx context.Context, token claim.Token, identity supervise.StartObligation, launch uint64, text string) (bool, error) {
 		if identity.Project != w.dispatchProject {

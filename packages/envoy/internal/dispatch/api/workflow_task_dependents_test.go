@@ -166,6 +166,7 @@ func TestTaskMutationWakesDependentIssues(t *testing.T) {
 }
 
 func TestSelectedTaskDependenciesWakeCurrentConsumer(t *testing.T) {
+	useQualifiedPlanWriter(t)
 	tour := newRouteTour(t)
 	source := newDependencyPlanIssue(t, tour, "work")
 	qualified := newDependencyPlanIssue(t, tour, "wait")
@@ -238,8 +239,9 @@ func TestSelectedTaskDependenciesWakeCurrentConsumer(t *testing.T) {
 	assertTaskDependencyReceipts(t, tour, client.JS(), finalization.ID, recipients)
 }
 
+//nolint:paralleltest // The staged writer setting is process-wide.
 func TestRemovedDependencyNotifiesTheRetainedPlanHolder(t *testing.T) {
-	t.Parallel()
+	useQualifiedPlanWriter(t)
 	tour := newRouteTour(t)
 	producer := newDependencyPlanIssue(t, tour, "target", "retained")
 	waiting := newDependencyPlanIssue(t, tour, "wait")

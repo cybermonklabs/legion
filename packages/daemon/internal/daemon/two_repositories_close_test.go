@@ -97,8 +97,11 @@ func (r *stepRecordsRig) pullState(repo string, number int) string {
 
 func (w *linkedWalk) mergeOwn() {
 	w.t.Helper()
-	w.github.merged(w.number)
-	w.publishMergeOf(w.number, w.key, stepRecordsHead, "main")
+	merge := strings.Repeat("a", 40)
+	w.github.mergedOnMain(w.number, merge)
+	now := time.Now().UTC()
+	w.publishPullRequest(livePullRequestEvent{action: "closed", number: w.number, issue: w.key,
+		head: stepRecordsHead, base: "main", merge: merge, updated: now, mergedAt: now}, fmt.Sprintf("pr-%d-merged", w.number))
 	testwait.WithinPolling(w.t, stepRecordsWait, 100*time.Millisecond, "the daemon to record the merge of the own pull request", func() bool {
 		return w.pullState(liveRepo, w.number) == "merged"
 	})
@@ -106,14 +109,15 @@ func (w *linkedWalk) mergeOwn() {
 
 func (w *linkedWalk) mergeLinked() {
 	w.t.Helper()
-	w.github.merged(w.linkedNumber())
-	w.linkedMerged(w.linkedNumber(), linkedBranch, stepRecordsHead)
+	merge := strings.Repeat("b", 40)
+	w.github.mergedOnMain(w.linkedNumber(), merge)
+	w.linkedMerged(w.linkedNumber(), linkedBranch, stepRecordsHead, merge)
 }
 
-func (r *stepRecordsRig) linkedMerged(number int, branch, head string) {
+func (r *stepRecordsRig) linkedMerged(number int, branch, head, merge string) {
 	r.t.Helper()
 	payload, err := json.Marshal(map[string]string{"action": "closed", "kind": "pr", "repo": linkedDeploy, "number": fmt.Sprint(number), "merged": "true",
-		"merge_commit_sha": "merge-" + head, "head_sha": head, "base_ref": "main", "head_ref": branch, "head_repo": linkedDeploy,
+		"merge_commit_sha": merge, "head_sha": head, "base_ref": "main", "head_ref": branch, "head_repo": linkedDeploy,
 		"updated_at": time.Now().UTC().Format(time.RFC3339)})
 	if err != nil {
 		r.t.Fatal(err)

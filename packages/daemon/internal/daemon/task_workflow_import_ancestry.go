@@ -10,7 +10,6 @@ import (
 
 	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
-	stepplan "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
@@ -22,30 +21,7 @@ type retainedAncestryArchive struct {
 		Kind    record.OutboxKind `json:"kind"`
 		Payload json.RawMessage   `json:"payload"`
 	} `json:"outbox"`
-	Tasks []struct {
-		ID           string            `json:"task"`
-		Generation   uint64            `json:"generation"`
-		BlockID      string            `json:"block_id"`
-		Needs        []string          `json:"needs"`
-		Merges       bool              `json:"merges"`
-		DoesNotMerge bool              `json:"does_not_merge"`
-		State        record.TaskState  `json:"state"`
-		Kind         string            `json:"running_kind"`
-		Position     int               `json:"position"`
-		JoinAttempt  int               `json:"join_attempt"`
-		StepWait     record.StepWait   `json:"step_wait"`
-		PassedHead   string            `json:"passed_head"`
-		JoinedHead   string            `json:"joined_head"`
-		JoinedInputs map[string]string `json:"joined_inputs"`
-	} `json:"tasks"`
-	Steps []struct {
-		Task       string        `json:"task"`
-		Generation uint64        `json:"generation"`
-		Position   int           `json:"position"`
-		Role       string        `json:"role"`
-		Type       stepplan.Type `json:"type"`
-		AgentKey   string        `json:"agent_key"`
-	} `json:"steps"`
+	retainedTaskPlan
 	Attestations []struct {
 		Generation      uint64 `json:"generation"`
 		Task            string `json:"task"`
@@ -62,20 +38,7 @@ type retainedAncestryArchive struct {
 }
 
 func (a retainedAncestryArchive) plan(generation uint64) (*record.StoredPlan, []record.Attestation) {
-	// Only tasks and attestations the queued comparison could read belong to this projection.
-	stored := &record.StoredPlan{Steps: make(map[string][]record.PlanStep), TaskAttestations: true}
-	for _, t := range a.Tasks {
-		if t.Generation == generation {
-			stored.Tasks = append(stored.Tasks, record.PlanTask{Task: t.ID, BlockID: t.BlockID, Needs: t.Needs,
-				Merges: t.Merges, DoesNotMerge: t.DoesNotMerge, State: t.State, Place: record.TaskPlace{Kind: t.Kind, Position: t.Position},
-				JoinAttempt: t.JoinAttempt, StepWait: t.StepWait, PassedHead: t.PassedHead, JoinedHead: t.JoinedHead, JoinedInputs: t.JoinedInputs})
-		}
-	}
-	for _, s := range a.Steps {
-		if s.Generation == generation {
-			stored.Steps[s.Task] = append(stored.Steps[s.Task], record.PlanStep{Task: s.Task, Position: s.Position, Role: s.Role, Type: s.Type, AgentKey: s.AgentKey})
-		}
-	}
+	stored := a.storedPlan(generation)
 	var evidence []record.Attestation
 	for _, r := range a.Attestations {
 		task, taskFound := stored.TaskOf(r.Task)

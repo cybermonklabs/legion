@@ -92,9 +92,15 @@ func TestAReviewDecisionEndsItsStepAtTheReviewedCommit(t *testing.T) {
 	t.Run("a request for changes that read X after a push moved the head to Y", func(t *testing.T) {
 		t.Parallel()
 		pool, engine := reviewingRun(t)
-		applyRefusingNothing(t, pool, engine, pushed, intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, ID: 1,
+		applyRefusingNothing(t, pool, engine, pushed)
+		review := intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, ID: 1,
 			State: "changes_requested", CommitID: "head", HeadSHA: headTwo, Author: "a-writer", AuthorCanWrite: true,
-			Body: "Rename the widget."})
+			Body: "Rename the widget."}
+		observeTaskReview(t, pool, engine, "LEGION-208", "a", review)
+		seedRetainedTaskReview(t, pool, engine, "LEGION-208", "a", record.ReviewDecision{
+			State: review.State, Head: review.CommitID, Body: review.Body, ReviewID: review.ID, Person: true,
+		})
+		mustTake(t, "the report attributed to the current pull head", completeRaw(t, pool, engine, "reviewed-older-head", reviewerCompletesAt(headTwo)))
 		if got := issueOf(t, pool, engine, "LEGION-208").Phase; got != phase.Implementing {
 			t.Fatalf("after the request for changes LEGION-208 stands in %s, want implementing: no review decided the round", got)
 		}
@@ -110,7 +116,7 @@ func TestAReviewDecisionEndsItsStepAtTheReviewedCommit(t *testing.T) {
 		seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: "LEGION-208", Repo: "sjawhar/legion", Number: 42,
 			Branch: claim.IssueBranch("LEGION-208"), HeadSHA: headOne, Failing: []string{}, Cancelled: []string{},
 			Mergeability: record.MergeabilityMergeable, MergeState: record.MergeStateClean})
-		applyRefusingNothing(t, pool, engine, intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, ID: 1, State: "approved",
+		finishRetainedTaskReview(t, pool, engine, "LEGION-208", "a", intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, ID: 1, State: "approved",
 			CommitID: headOne, HeadSHA: headOne, Author: testReviewApp, Body: "ship it", Submitted: roundSubmitted(t, pool, reviewClaim, headOne)})
 		if got := reviewEndCommit(t, pool); got != headOne {
 			t.Fatalf("the review step ends at %q, want %s, its own head", got, headOne)

@@ -79,7 +79,7 @@ func (s *server) listArtifacts(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	reader := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))
-	reads := artifactReads(artifacts, reader)
+	reads := artifactReads(r.Context(), artifacts, reader)
 	reader.resolve()
 	approvalsAtTheCut(r.Context(), artifacts)
 	WriteJSON(w, http.StatusOK, reads)
@@ -113,7 +113,7 @@ func (s *server) listLatestIssueArtifacts(w http.ResponseWriter, r *http.Request
 	apply()
 	approvalsAtTheCut(ctx, artifacts)
 	reader := s.readDisplayTrees(ctx, wantsDisplayTrees(r))
-	reads := artifactReadsWithVersionCounts(artifacts, counts, reader)
+	reads := artifactReadsWithVersionCounts(ctx, artifacts, counts, reader)
 	reader.resolve()
 	WriteJSON(w, http.StatusOK, reads)
 }
@@ -257,7 +257,9 @@ type artifactUploadResponse struct {
 
 type uploadAnswer func(ctx context.Context, q queryer, artifact model.Artifact, version model.Version) (any, error)
 
-func answerUploadV1(_ context.Context, _ queryer, artifact model.Artifact, version model.Version) (any, error) {
+func answerUploadV1(ctx context.Context, _ queryer, artifact model.Artifact, version model.Version) (any, error) {
+	artifact = visibleArtifactAttribution(ctx, artifact)
+	version.Authors = visibleVersionAuthors(ctx, artifact.Project, version.Authors)
 	return uploadBodyV1(artifact, version), nil
 }
 
@@ -292,7 +294,7 @@ func (s *server) replayedUploadV1(ctx context.Context, _ *http.Request, point up
 	if !found {
 		return nil, pgx.ErrNoRows
 	}
-	return uploadBodyV1(artifact, artifact.Versions[index]), nil
+	return answerUploadV1(ctx, nil, artifact, artifact.Versions[index])
 }
 
 var errMarkdownDocumentTooLarge = errorf(apicode.CapExceededTooLarge, "%s", contracts.MarkdownDocumentTooLarge)
@@ -1042,7 +1044,7 @@ func (s *server) getArtifact(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	reader := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))
-	read := artifactRead{Artifact: artifact}
+	read := artifactRead{Artifact: visibleArtifactAttribution(r.Context(), artifact)}
 	read.shape(reader)
 	reader.resolve()
 	approvalAtTheCut(r.Context(), artifact.Approval, "")
@@ -1840,6 +1842,7 @@ func (s *server) serveArtifactVersion(w http.ResponseWriter, r *http.Request, ar
 		sha := hex.EncodeToString(hash[:])
 		version.SHA256 = &sha
 		reader := s.readVersionDisplayTrees(r.Context(), wantsDisplayTrees(r))
+		version.Authors = visibleVersionAuthors(ctx, artifact.Project, version.Authors)
 		answer := artifactVersionText{Markdown: markdown, Version: version, Blocks: blocks}
 		reader.text(&answer.MarkdownTree, markdown)
 		reader.resolve()
@@ -2347,7 +2350,7 @@ func (s *server) writeArtifactList(w http.ResponseWriter, r *http.Request, query
 		return
 	}
 	reader := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))
-	reads := artifactReads(artifacts, reader)
+	reads := artifactReads(r.Context(), artifacts, reader)
 	reader.resolve()
 	approvalsAtTheCut(r.Context(), artifacts)
 	WriteJSON(w, http.StatusOK, reads)

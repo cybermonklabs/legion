@@ -161,11 +161,19 @@ func TestOutsideTaskTakeBindsExecutingTeamAndReleasesOnlyItsAttempt(t *testing.T
 		ID string `json:"release_id"`
 	}](t, wantStatus(t, "the executing daemon closes its task",
 		source.call(t, http.MethodPost, path+"/release/close", taker.daemon, map[string]any{"team_run": team, "attempt": grant.Attempt}), http.StatusOK))
-	wantStatus(t, "the executing daemon presents the exact ended launch",
-		source.call(t, http.MethodPost, path+"/release/open", taker.daemon, map[string]any{
-			"team_run": team, "release_id": release.ID,
-			"ended": []map[string]any{{"attempt": grant.Attempt, "number": 1, "binding_id": confirmation["binding_id"]}},
+	open := map[string]any{
+		"team_run": team, "release_id": release.ID,
+		"ended": []map[string]any{{"attempt": grant.Attempt, "number": 1, "binding_id": confirmation["binding_id"]}},
+	}
+	wantStatus(t, "the executing daemon cannot open before Dispatch records the end",
+		source.call(t, http.MethodPost, path+"/release/open", taker.daemon, open), http.StatusConflict)
+	endedAt := time.Now()
+	wantStatus(t, "the executing daemon records the exact launch end",
+		source.call(t, http.MethodPut, confirmPath+"/execution", taker.daemon, map[string]any{
+			"team_run": team, "binding_id": confirmation["binding_id"], "ended_at": endedAt,
 		}), http.StatusOK)
+	wantStatus(t, "the executing daemon opens after Dispatch records the end",
+		source.call(t, http.MethodPost, path+"/release/open", taker.daemon, open), http.StatusOK)
 	wantStatus(t, "the original team can replay its completed open",
 		source.call(t, http.MethodPost, path+"/release/open", taker.daemon, map[string]any{
 			"team_run": team, "release_id": release.ID, "ended": []map[string]any{{"attempt": grant.Attempt, "number": 1}},
@@ -199,6 +207,8 @@ func TestOutsideTaskTakeBindsExecutingTeamAndReleasesOnlyItsAttempt(t *testing.T
 		source.call(t, http.MethodPut, confirmPath, taker.daemon, confirmation), http.StatusConflict)
 	wantStatus(t, "the released worker cannot receive work after the new take",
 		source.call(t, http.MethodGet, confirmPath+"?task=work", worker, nil), http.StatusConflict)
+	wantStatus(t, "the previous Open cannot release the new holder",
+		source.call(t, http.MethodPost, path+"/release/open", taker.daemon, open), http.StatusConflict)
 	after := source.snapshot(t)
 	if len(after.Tasks) != 1 || after.Tasks[0].Attempt != next.Attempt || len(after.Attempts) != 2 {
 		t.Fatalf("stale writes changed custody: %+v", after)
@@ -214,7 +224,7 @@ func TestOutsideTaskLegacyOpenRequiresTheRecordedLaunchEnd(t *testing.T) {
 	setIssueStatus(t, source.handler, source.issue.Key, "backlog")
 	taker, team := activeTaskTeam(t, source.routeTour)
 	worker := taker.worker(t, "session-legacy-open-worker")
-	takeAndClose := func(task string, worker tourCaller) (string, string, workflowstore.TaskRelease) {
+	takeAndClose := func(task, session string) (string, string, workflowstore.TaskRelease) {
 		t.Helper()
 		path := "/tasks/" + task
 		take := outsideTaskTakeBody(taker.issue.Key, team, source.revision(t, task), "acme/source", "implementer")
@@ -222,7 +232,7 @@ func TestOutsideTaskLegacyOpenRequiresTheRecordedLaunchEnd(t *testing.T) {
 			source.call(t, http.MethodPost, path+"/take", taker.daemon, take), http.StatusOK))
 		binding := uuid.NewString()
 		wantStatus(t, "confirm "+task, source.call(t, http.MethodPut, "/runs/"+grant.Attempt+"/launches/1",
-			taker.daemon, map[string]any{"team_run": team, "session": worker.Token, "binding_id": binding,
+			taker.daemon, map[string]any{"team_run": team, "session": session, "binding_id": binding,
 				"readiness_revision": source.launchRevision(t, grant.Attempt)}), http.StatusOK)
 		closed := decodeBody[workflowstore.TaskRelease](t, wantStatus(t, "close "+task,
 			source.call(t, http.MethodPost, path+"/release/close", taker.daemon,
@@ -233,13 +243,22 @@ func TestOutsideTaskLegacyOpenRequiresTheRecordedLaunchEnd(t *testing.T) {
 		}
 		return grant.Attempt, binding, closed
 	}
-	attempt, binding, closed := takeAndClose("work", worker)
-	otherAttempt, otherBinding, otherClose := takeAndClose("other", taker.worker(t, "session-legacy-open-other"))
+	attempt, binding, closed := takeAndClose("work", worker.Token)
+	otherAttempt, otherBinding, otherClose := takeAndClose("other", "")
 	openPath := "/tasks/work/release/open"
 	legacy := map[string]any{"team_run": team, "release_id": closed.ReleaseID,
 		"ended": []map[string]any{{"attempt": attempt, "number": 1}}}
+	bound := withFields(legacy, map[string]any{
+		"ended": []map[string]any{{"attempt": attempt, "number": 1, "binding_id": binding}},
+	})
+	wantStatus(t, "the exact binding alone cannot open a launch that Dispatch still records as active",
+		source.call(t, http.MethodPost, openPath, taker.daemon, bound), http.StatusConflict)
 	wantStatus(t, "the legacy Open needs a recorded process end",
 		source.call(t, http.MethodPost, openPath, taker.daemon, legacy), http.StatusConflict)
+	otherOpen := map[string]any{"team_run": team, "release_id": otherClose.ReleaseID,
+		"ended": []workflowstore.LaunchEnd{{Attempt: otherAttempt, Number: 1, BindingID: otherBinding}}}
+	wantStatus(t, "an unregistered launch also needs a recorded end",
+		source.call(t, http.MethodPost, "/tasks/other/release/open", taker.daemon, otherOpen), http.StatusConflict)
 
 	endedAt := otherClose.ClosedAt.Add(time.Second)
 	executionPath := "/runs/" + attempt + "/launches/1/execution"
@@ -265,6 +284,13 @@ func TestOutsideTaskLegacyOpenRequiresTheRecordedLaunchEnd(t *testing.T) {
 
 	wantStatus(t, "record the exact launch end through the executing daemon",
 		source.call(t, http.MethodPut, executionPath, taker.daemon, end), http.StatusOK)
+	wantStatus(t, "retry the same end after losing the response",
+		source.call(t, http.MethodPut, executionPath, taker.daemon, end), http.StatusOK)
+	changedAt := endedAt.Add(time.Second)
+	changedEnd := end
+	changedEnd.EndedAt = &changedAt
+	wantStatus(t, "a retry cannot replace the stored end time",
+		source.call(t, http.MethodPut, executionPath, taker.daemon, changedEnd), http.StatusConflict)
 	wantStatus(t, "the exact recorded end cannot replace a wrong supplied binding",
 		source.call(t, http.MethodPost, openPath, taker.daemon, withFields(legacy, map[string]any{
 			"ended": []map[string]any{{"attempt": attempt, "number": 1, "binding_id": wrongBinding}},
@@ -290,6 +316,8 @@ func TestOutsideTaskLegacyOpenRequiresTheRecordedLaunchEnd(t *testing.T) {
 	if other := taskSlotIn(t, *workflow, "other"); other.ClosedAt == nil || other.Attempt != otherAttempt || other.ReleaseID != otherClose.ReleaseID {
 		t.Fatalf("legacy Open changed the other task's held release: %+v", other)
 	}
+	wantStatus(t, "the daemon can Open the unregistered launch after its exact end",
+		source.call(t, http.MethodPost, "/tasks/other/release/open", taker.daemon, otherOpen), http.StatusOK)
 }
 
 func activeTaskTeam(t *testing.T, tour *routeTour) (taskWorkflowRig, string) {

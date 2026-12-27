@@ -17,7 +17,8 @@ var _ = declareRow(func(s *server) routeRow {
 			"block's serves attribute names, each as the block writes it, in the block's order; absent where the block " +
 			"names none), its text - a link's text, never its target, and each dispatch:// address as written - the version " +
 			"its words last changed in and their digest, and results, the results recorded against it from any issue, " +
-			"newest first by when the recording transaction began. Each check carries compared_with, the commits and " +
+			"newest first by insertion time, or created_at for older rows. The result and its recorded event share created_at. " +
+			"Each check carries compared_with, the commits and " +
 			"branches its results are compared with: for a before_merge check the pull request heads Dispatch holds " +
 			"for the check's issue on a branch the check applies to, with merged true " +
 			"on a merged pull request's final head: the open and merged " +
@@ -64,8 +65,10 @@ var _ = declareRow(func(s *server) routeRow {
 			"repository counts only that repository's merges and failed discoveries. " +
 			"With a known merge, only results of a repository whose discovery failed become unknown for " +
 			"read_failed, while other repositories' results and checks with none in the failed repository keep " +
-			"their answers, and pass_stands follows the newest deciding result unless a newer unknown precedes " +
-			"it (not_placed). A result left unknown for read_failed by a failed discovery names a linked " +
+			"their answers. For a branch check that does not read a live deploy, a pass and a fail at the newest eligible " +
+			"commit give unknown for pass_and_fail. A supersession replaces the earlier result it names while the later result " +
+			"counts on that branch. A newest unplaced result gives unknown for not_placed. Equally recent candidates without a " +
+			"conflicting verdict give unknown for same_recorded_time. A result left unknown for read_failed by a failed discovery names a linked " +
 			"repository in repo only where the result is of that repository and its discovery failed, " +
 			"and names none for the issue's own repository. " +
 			"Each result carries commit_stands " +
@@ -76,8 +79,8 @@ var _ = declareRow(func(s *server) routeRow {
 			"tell it from the issue's own repository, which carries none. The basis of a pull request of a fork's " +
 			"parent that Dispatch read through the fork names the parent as repo, while its commit is the fork's, so a " +
 			"result recorded at that commit stands at it. Each result also carries check_words_moved, " +
-			"and retracted where a " +
-			"retraction stands against it, which makes it no evidence. A check CI proves carries ci, " +
+			"retracted where a retraction stands against it, which makes it no evidence, and supersession where " +
+			"an explanation names an earlier measurement. Both measurements remain readable. A check CI proves carries ci, " +
 			"read from Dispatch's CI record of the head of each open pull request of " +
 			"the issue, each in that pull request's own repository, or with none open at the final head of the " +
 			"newest merged one. One that carries ci_repo is read at the heads of the issue's pull requests in " +

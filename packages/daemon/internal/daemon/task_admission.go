@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"maps"
 	"slices"
@@ -30,13 +31,22 @@ func (w *workflowRuntime) reconcileTaskAdmission(ctx context.Context, listed []d
 	if err != nil {
 		return err
 	}
+	slots, err := store.ReadOnly(ctx, w.pool, "read slot holders before checking current task admission", w.records.Slots)
+	if err != nil {
+		return err
+	}
+	holders := make(map[string]struct{}, len(slots))
+	for _, slot := range slots {
+		holders[slot.Issue] = struct{}{}
+	}
 	candidates := make([]intake.DispatchIssue, 0, len(listed))
 	summaries := make([]dispatch.IssueSummary, 0, len(listed))
 	var retained []intake.DispatchIssue
 	keys := make(map[string]struct{})
 	for key, issue := range records {
+		_, slotted := holders[key]
 		if issue.Project == w.dispatchProject && !record.OutOfWorkflow(issue.Status) &&
-			(issue.Status == "todo" || issue.Phase == phase.Admitted) {
+			(!slotted || issue.Status == "todo" || issue.Phase == phase.Admitted || issue.Answered()) {
 			keys[key] = struct{}{}
 		}
 	}
@@ -47,6 +57,54 @@ func (w *workflowRuntime) reconcileTaskAdmission(ctx context.Context, listed []d
 		fact := intake.ListedIssue(summary)
 		if !fact.AdmissionBound() {
 			continue
+		}
+		recorded := records[fact.Key]
+		if w.taskIssues != nil && recorded != nil && recorded.Parent != nil && *recorded.Parent == fact.Parent &&
+			recorded.Project == w.dispatchProject && recorded.Behind(fact.Seq) {
+			hint := intake.IssueHint{Issue: fact.Key, Revision: fact.Seq, Reload: true}
+			settled, err := w.recoverListedTaskChildTodo(ctx, fact)
+			if err != nil {
+				w.log.Warn("could not settle the child before admitting its listed todo", "issue", fact.Key, "error", err)
+				w.taskIssues.deferRead(hint)
+				continue
+			}
+			if settled {
+				continue
+			}
+		}
+		if fact.Parent == "" && recorded != nil {
+			hint := intake.IssueHint{Issue: fact.Key, Revision: fact.Seq, Reload: true}
+			recoverClose := recorded.VerifiedClosedRoot()
+			if !recoverClose && recorded.TaskRootNeedsHistory(fact.Seq) {
+				closed, err := intake.ReadUnobservedTaskClose(ctx, w.dispatch.EventsPage, fact.Key, recorded.LastDispatchSeq, fact.Seq)
+				if errors.Is(err, intake.ErrTaskRootMembershipChanged) {
+					continue
+				}
+				if err != nil {
+					w.log.Warn("could not verify the status history of the root before admitting it", "issue", fact.Key, "error", err)
+					w.taskIssues.deferRead(hint)
+					continue
+				}
+				recoverClose = closed.Event != 0
+				if !recoverClose {
+					current, err := w.taskRootIssueAt(ctx, fact.Key, w.dispatchProject, fact.Status, fact.Seq)
+					if err != nil {
+						w.log.Warn("could not confirm root membership before admitting it", "issue", fact.Key, "error", err)
+						w.taskIssues.deferRead(hint)
+						continue
+					}
+					if current.Parent != nil || !current.HandedOver {
+						continue
+					}
+					fact.TaskRootHistory = &intake.TaskRootHistoryRead{After: recorded.LastDispatchSeq, Through: fact.Seq}
+				}
+			}
+			if recoverClose {
+				if !w.taskIssues.offer(ctx, hint, w.taskIssues.retryAfter(w.life, hint)) && ctx.Err() == nil {
+					w.taskIssues.deferRead(hint)
+				}
+				continue
+			}
 		}
 		keys[summary.Key] = struct{}{}
 		prepared, err := w.prepareListed(ctx, records, ancestry, fact, boot)
@@ -61,6 +119,21 @@ func (w *workflowRuntime) reconcileTaskAdmission(ctx context.Context, listed []d
 		candidates = append(candidates, prepared)
 	}
 	ctx = w.admission.ReadTaskAdmission(ctx, slices.Sorted(maps.Keys(keys)))
+	ctx, err = w.readTaskGrantChecks(ctx)
+	if err != nil {
+		return err
+	}
+	ctx = blockers.WithNativeAdmission(ctx, w.admission.UsesTypedAdmission)
+	for i := range candidates {
+		if w.admission.UsesTypedAdmission(ctx, candidates[i].Key) {
+			candidates[i].Blockers = nil
+		}
+	}
+	for i := range retained {
+		if w.admission.UsesTypedAdmission(ctx, retained[i].Key) {
+			retained[i].Blockers = nil
+		}
+	}
 	return store.TransactAdmission(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
 		if err := blockers.Reconcile(ctx, tx, w.records, w.dispatchProject, summaries); err != nil {
 			return err
@@ -75,6 +148,46 @@ func (w *workflowRuntime) reconcileTaskAdmission(ctx context.Context, listed []d
 		w.admission.QueueRetainedListings(ctx, retained)
 		return nil
 	})
+}
+
+func (w *workflowRuntime) readTaskGrantChecks(ctx context.Context) (context.Context, error) {
+	if w.taskIssues == nil {
+		return ctx, nil
+	}
+	reservations, err := store.ReadOnly(ctx, w.pool, "read reserved admission slots before checking Dispatch", w.records.SlotReservations)
+	if err != nil {
+		return ctx, err
+	}
+	return w.admission.ReadTaskGrantChecks(ctx, reservations)
+}
+
+func (w *workflowRuntime) recoverListedTaskChildTodo(ctx context.Context, fact intake.DispatchIssue) (bool, error) {
+	snapshot, err := w.taskIssues.client.WorkflowSnapshot(ctx, fact.Key)
+	if err != nil {
+		return false, err
+	}
+	if snapshot.Issue != fact.Key || snapshot.Project != w.dispatchProject || snapshot.Revision < fact.Seq {
+		return false, fmt.Errorf("Dispatch workflow does not cover the listed todo of %s at revision %d", fact.Key, fact.Seq)
+	}
+	if !snapshot.Open || snapshot.Status != "todo" || snapshot.Parent != nil && snapshot.Parent.Issue != fact.Parent {
+		return true, nil
+	}
+	if snapshot.Parent == nil {
+		return snapshot.Revision > fact.Seq, nil
+	}
+	return w.taskIssues.recoverTaskChildTodo(ctx, snapshot)
+}
+
+func (w *workflowRuntime) taskRootIssueAt(ctx context.Context, key, project, status string, revision int64) (dispatch.Issue, error) {
+	issue, err := w.dispatch.IssueRow(ctx, key)
+	if err != nil {
+		return dispatch.Issue{}, err
+	}
+	if issue.Key != key || issue.Project != project || issue.LastSeq != revision || issue.Status != status {
+		return dispatch.Issue{}, fmt.Errorf("Dispatch issue %s in %s at revision %d with status %s does not match %s in %s at revision %d with status %s",
+			issue.Key, issue.Project, issue.LastSeq, issue.Status, key, project, revision, status)
+	}
+	return issue, nil
 }
 
 func (w *workflowRuntime) readAdmittedTask(issue string) {

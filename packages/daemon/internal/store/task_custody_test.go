@@ -289,6 +289,10 @@ func TestOutsideTaskLaunchKeepsSourceAndExecutingTeamSeparate(t *testing.T) {
 	if err := st.EndUnstartedTaskLaunch(ctx, unstarted); err != nil {
 		t.Fatalf("end a confirmed launch before its process started: %v", err)
 	}
+	ended, err := st.ReadTaskLaunch(ctx, next, team.TeamRun)
+	if err != nil || ended.EndedAt == nil || ended.ExecutionEndedAt == nil || !ended.ExecutionEndedAt.Equal(*ended.EndedAt) {
+		t.Fatalf("the unstarted launch did not store one exact end: %+v, %v", ended, err)
+	}
 	if err := st.BindTaskProcess(ctx, unstarted, worker.Generation); !errors.Is(err, ErrTaskCustodyChanged) {
 		t.Fatalf("a late process bound to the ended launch: %v", err)
 	}
@@ -348,13 +352,17 @@ func TestUnstartedOutsideReleaseKeepsTheExactParkAndLaunch(t *testing.T) {
 		t.Fatal(err)
 	}
 	held, err := st.ReadTaskLaunch(ctx, old.TaskLaunch, old.TeamRun)
-	if err != nil || held.EndedAt != nil {
+	if err != nil || held.EndedAt != nil || held.ExecutionEndedAt != nil {
 		t.Fatalf("a rolled-back stop ended the original binding: %+v, %v", held, err)
 	}
 	parked = nil
 	if err := Transact(ctx, st.Pool(), park); err != nil || len(parked) != 1 ||
 		parked[0].BindingID != old.BindingID || parked[0].EndedAt == nil {
 		t.Fatalf("committed park did not capture the exact original binding: %+v, %v", parked, err)
+	}
+	recorded, err := st.ReadTaskLaunch(ctx, old.TaskLaunch, old.TeamRun)
+	if err != nil || recorded.ExecutionEndedAt == nil || !recorded.ExecutionEndedAt.Equal(*parked[0].EndedAt) {
+		t.Fatalf("the park must commit the execution end with the stop: %+v, %v", recorded, err)
 	}
 	if err := Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		_, err := records.ResumeStopped(ctx, tx, worker.Issue)
@@ -365,6 +373,15 @@ func TestUnstartedOutsideReleaseKeepsTheExactParkAndLaunch(t *testing.T) {
 	fresh := reserve()
 	if err := st.EndUnstartedTaskLaunch(ctx, parked[0]); err != nil {
 		t.Fatalf("retry of the original end changed after resume: %v", err)
+	}
+	replayed, err := st.ReadTaskLaunch(ctx, old.TaskLaunch, old.TeamRun)
+	if err != nil || replayed.ExecutionEndedAt == nil || !replayed.ExecutionEndedAt.Equal(*recorded.ExecutionEndedAt) {
+		t.Fatalf("retry changed the parked launch's durable end: %+v, %v", replayed, err)
+	}
+	var count int
+	if err := st.Pool().QueryRow(ctx, `select count(*) from outbox where kind = $1 and payload->>'attempt' = $2`,
+		workerevent.TaskLaunchExecutionKind, old.Attempt).Scan(&count); err != nil || count != 0 {
+		t.Fatalf("park plus retry queued %d execution ends before Dispatch confirmed the launch, want none: %v", count, err)
 	}
 	if err := st.BindTaskProcess(ctx, old, worker.Generation); !errors.Is(err, ErrTaskCustodyChanged) {
 		t.Fatalf("the now-admitted team's exact old launch bound after its park: %v", err)

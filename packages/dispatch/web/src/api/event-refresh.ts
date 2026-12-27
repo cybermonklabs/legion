@@ -1001,6 +1001,7 @@ export const QUESTION_MAP_RULES: Record<
   "references.published": "none",
   "result.recorded": "none",
   "result.retracted": "none",
+  "result.superseded": "none",
   "role.undelivered": "none",
   "settings.architecture_source.updated": "none",
   "settings.project_default_assignee.updated": "none",
@@ -1016,7 +1017,9 @@ export const QUESTION_MAP_RULES: Record<
   "user_agent_state.updated": "none",
   "user_state.updated": "none",
   "user_thread_state.updated": "none",
+  "workflow.report.accepted": "none",
   "workflow.task.changed": "none",
+  "workflow.task.github_readiness.changed": "none",
   "workflow.wait.acknowledged": "none",
   "workflow.wait.declared": "none",
 };
@@ -1491,7 +1494,7 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
     }
     return targets;
   }
-  if (event.type === "check.state_changed") {
+  if (event.type === "check.state_changed" || event.type === "result.superseded") {
     targets.push({ queryKey: ["issue", key, "results"] });
     return targets;
   }
@@ -1588,7 +1591,7 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
     targets.push(referencePanel(issueReference));
     return targets;
   }
-  if (event.type === "child.status") {
+  if (event.type === "child.status" || event.type === "workflow.report.accepted") {
     return targets;
   }
   targets.push({ queryKey: ["issue"] }, { queryKey: projectsKey }, ...INBOX_AND_ASK_COUNTS);

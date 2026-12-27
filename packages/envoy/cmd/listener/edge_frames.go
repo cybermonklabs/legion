@@ -265,7 +265,7 @@ func (frame dispatchProjectableFrame) project(data []byte, sees func(string) boo
 	}
 	originalBody := payload["body"]
 	if projection.NeedsPayload() && payload != nil {
-		projected, err := projection.Apply(payload, sees, seesUnknownReplySource)
+		projected, err := projection.Apply(payload, jsonText(frame.event["project"]), sees, seesUnknownReplySource)
 		if err != nil {
 			return frameDrops(withheldDispatchProjectUnread)
 		}

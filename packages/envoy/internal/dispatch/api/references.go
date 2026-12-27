@@ -1127,6 +1127,12 @@ func (s *server) getArtifactReferences(w http.ResponseWriter, r *http.Request) {
 		Outgoing:     seenOutgoing(r.Context(), outgoing),
 		ReferencedBy: displaymodel.ReferencedByWithTrees(seenReferencedBy(r.Context(), referencedBy)),
 	}
+	for i := range answer.Outgoing {
+		if artifact := answer.Outgoing[i].Artifact; artifact != nil {
+			projected := visibleArtifactAttribution(r.Context(), *artifact)
+			answer.Outgoing[i].Artifact = &projected
+		}
+	}
 	registerBacklinkExcerpts(answer.ReferencedBy, wantsDisplayTrees(r))
 	WriteJSON(w, http.StatusOK, answer)
 }

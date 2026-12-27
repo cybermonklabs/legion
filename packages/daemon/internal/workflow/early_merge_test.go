@@ -98,6 +98,7 @@ func TestAnApprovalStandingOnAMergedPullRequestsHeadEndsTheReviewRound(t *testin
 		notices       []record.NoticeKind
 		held          []record.ClassifiedPush
 		head, stuckBy string
+		noFinalHead   bool
 	}{
 		{name: "the approval after the merge", state: record.PullRequestMerged, mergeState: record.MergeStateBlocked,
 			reviewer: reviewer, facts: []intake.Fact{deletion, approval},
@@ -134,7 +135,7 @@ func TestAnApprovalStandingOnAMergedPullRequestsHeadEndsTheReviewRound(t *testin
 			want: phase.Reviewing, notices: []record.NoticeKind{}, held: heldPush, head: headOne},
 		{name: "a push from the head, then a merge that names no head", state: record.PullRequestOpen, mergeState: record.MergeStateBlocked,
 			reviewer: reviewer, facts: []intake.Fact{approval, pushFromHead, mergeNamingNoHead},
-			want: phase.Reviewing, notices: []record.NoticeKind{"pr-merged"}, held: heldPush, head: headOne},
+			want: phase.Reviewing, notices: []record.NoticeKind{"pr-merged"}, held: heldPush, noFinalHead: true},
 		{name: "a close without merging after the approval", state: record.PullRequestOpen, mergeState: record.MergeStateClean,
 			reviewer: approved, facts: []intake.Fact{closeUnmerged, noneOpenAfter("LEGION-208", "sjawhar/legion", 42), completion},
 			want: phase.Reviewing, notices: []record.NoticeKind{"pr-closed-unmerged"}},
@@ -171,7 +172,7 @@ func TestAnApprovalStandingOnAMergedPullRequestsHeadEndsTheReviewRound(t *testin
 				t.Fatalf("notices %v, want %v", got, tc.notices)
 			}
 			got := recordedPR(t, pool, "LEGION-208")
-			if tc.head != "" && got.HeadSHA != tc.head {
+			if (tc.noFinalHead || tc.head != "") && got.HeadSHA != tc.head {
 				t.Fatalf("the record ends at head %s, want %s", got.HeadSHA, tc.head)
 			}
 			if !slices.Equal(got.Pushes, tc.held) {
@@ -214,11 +215,16 @@ func TestAMergedPullRequestsApprovalAndItsRefusedMovesBackAgree(t *testing.T) {
 	}
 
 	back("reviewer-back", claim.RoleReviewer, phase.Reviewing)
-	approval := intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, State: "approved", CommitID: headOne,
+	approval := intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, ID: 1, State: "approved", CommitID: headOne,
 		HeadSHA: headOne, Author: testReviewApp, Body: "ship it", Submitted: reviewerSubmitted(headOne)}
-	if result := apply("approval", approval); result.Refusal != nil {
-		t.Fatalf("the approval was refused: %+v", result.Refusal)
+	observeReviewWithoutMoving(t, pool, engine, "approval", approval)
+	pull, reviewer := recordedPR(t, pool, "LEGION-208"), reviewerRow(t, pool)
+	retained := record.ReviewDecision{State: approval.State, Head: headOne, Body: approval.Body, ReviewID: approval.ID}
+	reviewer.Decision = &retained
+	if got := engine.pullRound(phase.Reviewing, reviewer, &pull, true); got.outcome != roundApproved || pull.State != record.PullRequestMerged {
+		t.Fatalf("the exact approval did not stand on the already-merged pull: review %+v, pull %+v", got, pull)
 	}
+	move(t, pool, engine, "LEGION-208", TriggerReviewApproved, record.TaskPlace{}, reviewer)
 	if got := issuePhase(t, pool); got != phase.Accepting {
 		t.Fatalf("after the approval the issue is in %s, want accepting", got)
 	}

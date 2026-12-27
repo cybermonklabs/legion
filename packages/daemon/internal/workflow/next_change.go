@@ -10,6 +10,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
@@ -17,11 +18,12 @@ import (
 const MergerCompletionBound = time.Hour
 
 type ChangePlace struct {
-	Tree       string
-	Parent     *string
-	WaitsSince *time.Time
-	Request    *Request
-	Carry      *VersionCarry
+	Tree                 string
+	Parent               *string
+	WaitsSince           *time.Time
+	Request              *Request
+	Carry                *VersionCarry
+	RetainedClosedChecks bool
 }
 
 func ChangeInPlace(issue record.Issue) ChangePlace {
@@ -77,6 +79,11 @@ func (e *Engine) StartNextChange(ctx context.Context, tx pgx.Tx, issue record.Is
 	started.NextChangeStart = start
 	started.Generation, started.NextChange = next, next
 	started.NextChanges++
+	verifiedReopen := e.taskSynchronize && issue.ClosedOnChecksAt != nil && issue.Parent == nil &&
+		claim.IsTreeRoot(issue.Key, issue.Tree) && intake.TaskRootReopened(ctx, issue.Key, issue.LastDispatchSeq)
+	if place.RetainedClosedChecks || verifiedReopen {
+		started.ReadmittedGeneration, started.ReadmittedSeq = next, issue.LastDispatchSeq
+	}
 	started.SetChildrenWait(nil)
 	started.OwnState, started.Awaiting = record.IssueAdmitted, nil
 	started.Status = "todo"
@@ -132,9 +139,11 @@ func (e *Engine) StartNextChange(ctx context.Context, tx pgx.Tx, issue record.Is
 	}
 	e.logOnCommit(ctx, "workflow: the next change of an issue starts", "issue", started.Key, "tree", started.Tree,
 		"generation", next, "changes", started.NextChanges, "reason_count", len(carried))
-	if err := e.notice(ctx, tx, started.Key, record.Notice{Kind: "next-change", Role: claim.RoleArchitect,
-		Reason: nextChangeReason(started, carried)}); err != nil {
-		return nil, err
+	if !place.RetainedClosedChecks {
+		if err := e.notice(ctx, tx, started.Key, record.Notice{Kind: "next-change", Role: claim.RoleArchitect,
+			Reason: nextChangeReason(started, carried)}); err != nil {
+			return nil, err
+		}
 	}
 	if err := e.carryVersion(ctx, tx, started.Key, carry, &started); err != nil {
 		return nil, err

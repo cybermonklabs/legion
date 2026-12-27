@@ -193,6 +193,10 @@ func (w *workflowRuntime) applyOwedAdmissionPass(ctx context.Context, eventID st
 			return intake.Result{}, err
 		}
 	}
+	ctx, err = w.readTaskGrantChecks(ctx)
+	if err != nil {
+		return intake.Result{}, err
+	}
 	if work.PromoteMember {
 		return intake.ApplyFact(ctx, w.pool, owedPassSource, eventID, fact, w.handlers...)
 	}

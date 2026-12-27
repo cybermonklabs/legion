@@ -109,7 +109,9 @@ export class TaskReportStore {
           error instanceof DispatchServiceError &&
           error.fromDispatch &&
           error.status === 400 &&
-          error.code === "RUN_REPORT_INPUT"
+          (error.code === "RUN_REPORT_INPUT" ||
+            error.code === "DECISION_BLOCK_IN_BODY" ||
+            error.code === "CAP_EXCEEDED")
         ) {
           this.#clear(pending);
         }

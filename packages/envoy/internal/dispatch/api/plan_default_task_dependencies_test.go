@@ -32,6 +32,7 @@ func defaultTaskSlot(t *testing.T, rig taskWorkflowRig, task string) workflowsto
 }
 
 func TestPlanDependencySelectsOriginalDocumentlessTask(t *testing.T) {
+	useQualifiedPlanWriter(t)
 	tour := newRouteTour(t)
 	source := defaultDependencyIssue(t, tour)
 	waiter := defaultDependencyIssue(t, tour)
@@ -72,6 +73,7 @@ func TestPlanDependencySelectsOriginalDocumentlessTask(t *testing.T) {
 }
 
 func TestPlanDependencyRefusesUnavailableDocumentlessTasks(t *testing.T) {
+	useQualifiedPlanWriter(t)
 	tour := newRouteTour(t)
 	source := defaultDependencyIssue(t, tour)
 	waiter := defaultDependencyIssue(t, tour)
@@ -117,6 +119,7 @@ func TestPlanDependencyRefusesUnavailableDocumentlessTasks(t *testing.T) {
 }
 
 func TestPlanDependencyKeepsRemovedDocumentlessWait(t *testing.T) {
+	useQualifiedPlanWriter(t)
 	tour := newRouteTour(t)
 	source := defaultDependencyIssue(t, tour)
 	waiter := defaultDependencyIssue(t, tour)

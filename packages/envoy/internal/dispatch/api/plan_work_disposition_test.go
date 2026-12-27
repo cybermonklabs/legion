@@ -8,6 +8,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -16,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
@@ -232,6 +234,182 @@ func TestTaskPlanTransferPreservesTheOriginalAttempt(t *testing.T) {
 	}
 }
 
+func TestTaskRepairUsesTransferredSlot(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		run  func(*testing.T, taskRepairTransferFixture)
+	}{
+		{name: "ci", run: checkTransferredCIFix},
+		{name: "joined-round", run: checkTransferredRoundRepair},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Run("old-label-removed", func(t *testing.T) { tc.run(t, newTaskRepairTransferFixture(t, false)) })
+			t.Run("old-label-reused", func(t *testing.T) { tc.run(t, newTaskRepairTransferFixture(t, true)) })
+		})
+	}
+}
+
+type taskRepairTransferFixture struct {
+	taskSettlementFixture
+	source         workflowstore.TaskAttempt
+	author         tourCaller
+	transfer       func(*testing.T) model.PlanRecord
+	reusesOldLabel bool
+}
+
+func newTaskRepairTransferFixture(t *testing.T, reuse bool) taskRepairTransferFixture {
+	t.Helper()
+	f := newTaskSettlementFixture(t)
+	setDefaultRepository(t, f.handler, legionProjectOf(f.issue.Key), settlementRepo)
+	const reviews = "\n:::plan_task{#failed}\nReview the joined work.\n:::\n\n:::plan_task{#owed}\nReview the same work independently.\n:::\n"
+	const first = ":::plan_task{#join}\nJoin the original work.\n:::\n" + reviews
+	const moved = ":::plan_task{#continued}\nContinue the join.\n:::\n" + reviews
+	const reused = moved + "\n:::plan_task{#join}\nReview unrelated work.\n:::\n"
+	document := uploadVersionsTo(t, f.handler, f.issue.Key, "plan.md", first, moved, reused)
+	plan := uuid.NewString()
+	selectPlan := func(t *testing.T, version int, tasks []map[string]any, fields map[string]any) model.PlanRecord {
+		t.Helper()
+		return decodeBody[model.PlanRecord](t, wantStatus(t, "select the authored plan version",
+			f.call(t, http.MethodPut, "/plans/"+plan, f.daemon, withFields(map[string]any{
+				"source": "owner", "generation": 1, "artifact_id": document, "version": version, "tasks": tasks,
+			}, fields)), http.StatusOK))
+	}
+	selectPlan(t, 1, []map[string]any{joinedTask(), reviewOfJoin("failed"), reviewOfJoin("owed")}, nil)
+	original := taskSlotIn(t, f.workflow(t), "join")
+	attempt := takeDispositionTask(t, f.taskWorkflowRig, original, f.team)
+	author := f.reportJoin(t, attempt, taskWorkflowHead, taskWorkflowHead)
+	source := taskAttemptIn(t, f.workflow(t), attempt)
+	if !source.Current || !source.PassStands || source.Delivered || source.Report == nil || source.Report.Commit != taskWorkflowHead ||
+		source.Task != "join" || source.TaskKey != original.Key || source.Definition.BlockID != original.Key {
+		t.Fatalf("the original join lacks an accepted, undelivered result at the test head: %+v", source)
+	}
+	transfer := func(t *testing.T) model.PlanRecord {
+		t.Helper()
+		attests := map[string]any{"attests": []string{"continued"}}
+		tasks := []map[string]any{withFields(joinedTask(), map[string]any{"id": "continued"}),
+			withFields(reviewOfJoin("failed"), attests), withFields(reviewOfJoin("owed"), attests)}
+		selected := selectPlan(t, 2, tasks, map[string]any{"transfers": []map[string]string{{"task": "join", "binding": "continued"}}})
+		if reuse {
+			selected = selectPlan(t, 3, append(tasks, map[string]any{"id": "join", "role": "reviewer"}), nil)
+		}
+		current := f.workflow(t)
+		slot := taskSlotIn(t, current, "continued")
+		if slot.Key != original.Key || slot.Attempt != attempt || slot.Cancelled ||
+			!reflect.DeepEqual(taskAttemptIn(t, current, attempt), source) ||
+			selected.Version == nil || len(selected.Tasks) == 0 || selected.Tasks[0].ID != "continued" ||
+			selected.Tasks[0].BlockID == "" || selected.Tasks[0].BlockID == original.Key {
+			t.Fatalf("the selected plan did not transfer the unchanged attempt to a new binding: slot=%+v plan=%+v", slot, selected)
+		}
+		if reuse {
+			other := taskSlotIn(t, current, "join")
+			if other.Key == original.Key || other.Role != "reviewer" || other.Attempt != "" {
+				t.Fatalf("the old label must name a distinct, unoccupied review task: %+v", other)
+			}
+		} else if slices.ContainsFunc(current.Tasks, func(slot workflowstore.TaskSlot) bool { return slot.ID == "join" }) {
+			t.Fatal("the original label still appears in the selected work")
+		}
+		return selected
+	}
+	return taskRepairTransferFixture{taskSettlementFixture: f, source: source, author: author, transfer: transfer, reusesOldLabel: reuse}
+}
+
+func (f taskRepairTransferFixture) requireRepair(t *testing.T, current workflowstore.TaskWorkflow, plan model.PlanRecord) workflowstore.TaskAttempt {
+	t.Helper()
+	slot := taskSlotIn(t, current, "continued")
+	if slot.Key != f.source.TaskKey || slot.Attempt == f.source.ID || slot.Attempt == "" || slot.TeamRun != f.team || !slot.LaunchReady {
+		t.Fatalf("the transferred slot did not select a launchable repair for the original team: %+v", slot)
+	}
+	fix := taskAttemptIn(t, current, slot.Attempt)
+	if fix.Task != "continued" || fix.TaskKey != f.source.TaskKey || fix.Definition.ID != "continued" ||
+		fix.Definition.BlockID != plan.Tasks[0].BlockID || fix.Definition.Role != "joiner" || fix.PlanID != f.source.PlanID ||
+		fix.PlanVersion != *plan.Version || fix.Previous != f.source.ID || fix.Report != nil || !fix.Current ||
+		!slices.Equal(fix.Inputs, f.source.Inputs) {
+		t.Fatalf("the repair did not use the transferred slot's selected definition, team or inputs: %+v", fix)
+	}
+	original := taskAttemptIn(t, current, f.source.ID)
+	if original.Current || original.Task != f.source.Task || original.TaskKey != f.source.TaskKey ||
+		original.PlanVersion != f.source.PlanVersion || !reflect.DeepEqual(original.Definition, f.source.Definition) ||
+		!reflect.DeepEqual(original.Report, f.source.Report) || !reflect.DeepEqual(original.Launches, f.source.Launches) {
+		t.Fatalf("allocating the repair rewrote the original attempt, launch or receipt: %+v", original)
+	}
+	if f.reusesOldLabel && taskSlotIn(t, current, "join").Attempt != "" {
+		t.Fatal("allocating the repair took the unrelated task using the old label")
+	}
+	return fix
+}
+
+func checkTransferredCIFix(t *testing.T, f taskRepairTransferFixture) {
+	t.Helper()
+	plan := f.transfer(t)
+	const log = "https://github.com/acme/widgets/actions/runs/123/job/456"
+	const job = "Linux / build"
+	failure := failedBuild()
+	failure.ciResult, failure.ciLogURL, failure.ciJobName = "provider-run-456", log, job
+	f.publishAt(t, lifecycleNextHead, nil, failure)
+	if failures := f.workflow(t).CIFailures; len(failures) != 0 {
+		t.Fatalf("the same CI failure on a different revision allocated a repair: %+v", failures)
+	}
+	f.publishAt(t, taskWorkflowHead, nil, failure)
+	after := f.workflow(t)
+	fix := f.requireRepair(t, after, plan)
+	if len(after.CIFailures) != 1 || len(after.FailureRounds) != 1 || fix.FixCheck != "build" ||
+		!slices.Equal(fix.Findings, []string{f.source.Report.ID}) {
+		t.Fatalf("the matching CI failure did not allocate one repair with the source receipt: fix=%+v failures=%+v rounds=%+v", fix, after.CIFailures, after.FailureRounds)
+	}
+	ci, round := after.CIFailures[0], after.FailureRounds[0]
+	if ci.Source != f.source.ID || ci.Fix != fix.ID || ci.Round != round.ID || ci.Repository != settlementRepo || ci.Head != taskWorkflowHead ||
+		ci.Check != "build" || ci.Serial <= 0 || ci.LogURL == nil || *ci.LogURL != log || ci.JobName == nil || *ci.JobName != job ||
+		!slices.Equal(round.Failed, []string{f.source.ID}) || !slices.Contains(round.Members, fix.ID) {
+		t.Fatalf("the repair did not retain the exact CI failure and round: failure=%+v round=%+v", ci, round)
+	}
+	f.publishAt(t, taskWorkflowHead, nil, failure)
+	replay := f.workflow(t)
+	if got := f.requireRepair(t, replay, plan); got.ID != fix.ID || len(replay.Attempts) != len(after.Attempts) ||
+		!reflect.DeepEqual(replay.CIFailures, after.CIFailures) || !reflect.DeepEqual(replay.FailureRounds, after.FailureRounds) {
+		t.Fatalf("replaying the exact CI failure changed the repair or its evidence: %+v", replay)
+	}
+	f.confirmAt(t, fix.ID, f.author, taskWorkflowHead)
+}
+
+func checkTransferredRoundRepair(t *testing.T, f taskRepairTransferFixture) {
+	t.Helper()
+	failed := takeDispositionTask(t, f.taskWorkflowRig, taskSlotIn(t, f.workflow(t), "failed"), f.team)
+	owed := takeDispositionTask(t, f.taskWorkflowRig, taskSlotIn(t, f.workflow(t), "owed"), f.team)
+	reviewer := f.worker(t, "session-failed-review")
+	other := f.worker(t, "session-owed-review")
+	failedBinding := f.confirmAt(t, failed, reviewer, taskWorkflowHead)
+	owedBinding := f.confirmAt(t, owed, other, taskWorkflowHead)
+	finding := f.reportReview(t, failed, failedBinding, reviewer, "fail")
+	checkOpenRound := func() {
+		t.Helper()
+		current := f.workflow(t)
+		if len(current.FailureRounds) != 1 || !slices.Contains(current.FailureRounds[0].Members, owed) ||
+			!slices.Equal(current.FailureRounds[0].Failed, []string{f.source.ID}) ||
+			!slices.Equal(current.FailureRounds[0].Reports, []string{finding.ID}) {
+			t.Fatalf("the failure round did not keep the original failed attempt and its owed review: %+v", current.FailureRounds)
+		}
+	}
+	checkOpenRound()
+	plan := f.transfer(t)
+	checkOpenRound()
+	completed := f.reportReview(t, owed, owedBinding, other, "pass")
+	finished := f.workflow(t)
+	fix := f.requireRepair(t, finished, plan)
+	if len(finished.FailureRounds) != 0 || len(finished.CIFailures) != 0 || fix.FixCheck != "" ||
+		!slices.Equal(fix.Findings, []string{finding.ID, completed.ID}) {
+		t.Fatalf("the finished round did not retain the two exact receipts on one repair: fix=%+v rounds=%+v", fix, finished.FailureRounds)
+	}
+	if replay := f.reportReview(t, owed, owedBinding, other, "pass"); !reflect.DeepEqual(replay, completed) {
+		t.Fatalf("replaying the owed review returned %+v, want %+v", replay, completed)
+	}
+	replay := f.workflow(t)
+	if got := f.requireRepair(t, replay, plan); got.ID != fix.ID || len(replay.Attempts) != len(finished.Attempts) ||
+		len(replay.FailureRounds) != 0 || !slices.Equal(got.Findings, fix.Findings) {
+		t.Fatalf("replaying the owed review changed the completed round's repair: %+v", replay)
+	}
+	f.confirmAt(t, fix.ID, f.author, taskWorkflowHead)
+}
+
 func takeDispositionTask(t *testing.T, rig taskWorkflowRig, slot workflowstore.TaskSlot, team string) string {
 	t.Helper()
 	response := wantStatus(t, "take the selected task by its stable key", rig.call(t, http.MethodPost, "/tasks/"+url.PathEscape(slot.Key)+"/take",
@@ -245,6 +423,7 @@ func takeDispositionTask(t *testing.T, rig taskWorkflowRig, slot workflowstore.T
 
 func serveDispositionArchive(t *testing.T, rig taskWorkflowRig, tag, tip string) {
 	t.Helper()
+	const archiveFixtureCredential = "example-disposition-archive-fixture"
 	rig.github.answer(http.MethodGet, "/repos/"+dispositionRepo+"/installation", func(w http.ResponseWriter, _ *http.Request) {
 		fmt.Fprint(w, `{"id":77,"app_slug":"dispatch-tour","permissions":{"contents":"read"}}`)
 	})
@@ -253,15 +432,310 @@ func serveDispositionArchive(t *testing.T, rig taskWorkflowRig, tag, tip string)
 	})
 	rig.github.answer(http.MethodPost, "/app/installations/77/access_tokens", func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusCreated)
-		fmt.Fprintf(w, `{"token":"ghs_disposition_read","expires_at":%q,"permissions":{"contents":"read"},"repository_selection":"selected","repositories":[{"id":170,"full_name":%q}]}`,
-			time.Now().Add(time.Hour).Format(time.RFC3339), dispositionRepo)
+		fmt.Fprintf(w, `{"token":%q,"expires_at":%q,"permissions":{"contents":"read"},"repository_selection":"selected","repositories":[{"id":170,"full_name":%q}]}`,
+			archiveFixtureCredential, time.Now().Add(time.Hour).Format(time.RFC3339), dispositionRepo)
 	})
 	rig.github.answer(http.MethodGet, "/repos/"+dispositionRepo+"/git/ref/tags/"+tag, func(w http.ResponseWriter, r *http.Request) {
-		if r.Header.Get("Authorization") != "Bearer ghs_disposition_read" {
+		if r.Header.Get("Authorization") != "Bearer "+archiveFixtureCredential {
 			t.Error("the archive read did not use the repository installation token")
 			w.WriteHeader(http.StatusUnauthorized)
 			return
 		}
 		fmt.Fprintf(w, `{"ref":%q,"object":{"type":"commit","sha":%q}}`, "refs/tags/"+tag, tip)
 	})
+}
+
+func TestTaskPlanTransferPreservesVerifiedPullBinding(t *testing.T) {
+	t.Parallel()
+	rig := newTaskWorkflowRig(t)
+	setDefaultRepository(t, rig.handler, legionProjectOf(rig.issue.Key), dispositionRepo)
+	calls := serveOriginalPull(t, rig, http.StatusOK, dispositionRepo)
+	const prior = ":::plan_task{#original}\nContinue the original pull request.\n:::\n"
+	const next = ":::plan_task{#continued}\nFinish the original pull request.\n:::\n"
+	document := uploadVersionsTo(t, rig.handler, rig.issue.Key, "plan.md", prior, next, next+"\nEdited plan text.\n")
+	path := "/plans/" + uuid.NewString()
+	selectVersion := func(version int, name string, transfer bool) *httptest.ResponseRecorder {
+		t.Helper()
+		body := map[string]any{
+			"source": "owner", "generation": 1, "artifact_id": document, "version": version,
+			"tasks": []map[string]any{{"id": name, "role": "implementer", "merges": false, "pull_request": 73}},
+		}
+		if transfer {
+			body["transfers"] = []map[string]string{{"task": "original", "binding": "continued"}}
+		}
+		return rig.call(t, http.MethodPut, path, rig.daemon, body)
+	}
+	workflow := func() workflowstore.TaskWorkflow {
+		return decodeBody[workflowstore.TaskWorkflow](t, wantStatus(t, "read pull request custody",
+			rig.call(t, http.MethodGet, "/workflow", tourPerson("alice"), nil), http.StatusOK))
+	}
+	wantStatus(t, "select the authored task after reading its pull request", selectVersion(1, "original", false), http.StatusOK)
+	if calls.Load() == 0 {
+		t.Fatal("selection never read pull request 73 from GitHub")
+	}
+	original := taskSlotIn(t, workflow(), "original")
+	team := uuid.NewString()
+	attempt := takeDispositionTask(t, rig, original, team)
+	worker := rig.worker(t, "session-original-pull-worker")
+	binding := rig.confirm(t, attempt, team, worker)
+	before := workflow()
+	originalAttempt := taskAttemptIn(t, before, attempt)
+	reads, events := calls.Load(), rig.eventCount(t, rig.issue.Key, model.PlanRecordedEventType)
+	checkBinding := func() {
+		t.Helper()
+		var issue, key, author, branch string
+		err := rig.database.Pool.QueryRow(t.Context(), `
+			select issue_key, task_key, original_author, original_branch
+			from workflow_task_pull_requests where repo = $1 and number = 73`, dispositionRepo).Scan(&issue, &key, &author, &branch)
+		if err != nil || issue != rig.issue.Key || key != original.Key || author != "renovate[bot]" || branch != "deps/x" {
+			t.Fatalf("bound pull returned issue %q, slot %q, author %q, branch %q, error %v", issue, key, author, branch, err)
+		}
+	}
+	checkBinding()
+	wantStatus(t, "refuse reassigning the same pull request without a transfer", selectVersion(2, "continued", false), http.StatusBadRequest)
+	if got := workflow(); !reflect.DeepEqual(before, got) {
+		t.Fatalf("refused binding changed the selected work: %+v", got)
+	}
+
+	accepted := wantStatus(t, "transfer the occupied slot and its verified pull request", selectVersion(2, "continued", true), http.StatusOK)
+	selected := decodeBody[model.PlanRecord](t, accepted)
+	if selected.Version == nil || *selected.Version != 2 || len(selected.Tasks) != 1 || selected.Tasks[0].ID != "continued" ||
+		selected.Tasks[0].Repository != dispositionRepo || selected.Tasks[0].PullRequest != 73 {
+		t.Fatalf("selected plan lost the exact pull request or target binding: %+v", selected)
+	}
+	after := workflow()
+	moved := taskSlotIn(t, after, "continued")
+	if moved.Key != original.Key || moved.Attempt != attempt || moved.Cancelled ||
+		!reflect.DeepEqual(originalAttempt, taskAttemptIn(t, after, attempt)) ||
+		slices.ContainsFunc(after.Tasks, func(slot workflowstore.TaskSlot) bool { return slot.ID == "original" }) {
+		t.Fatalf("transfer changed the original slot or attempt: original %+v, moved %+v, workflow %+v", original, moved, after)
+	}
+	checkBinding()
+	confirmation := map[string]any{
+		"team_run": team, "session": worker.Token, "binding_id": binding,
+		"readiness_revision": rig.launchRevision(t, attempt), "repository": dispositionRepo, "pull_request": 73,
+	}
+	launchPath := "/runs/" + attempt + "/launches/1"
+	wantStatus(t, "refuse a reused binding at a different pull head",
+		rig.call(t, http.MethodPut, launchPath, rig.daemon, withFields(confirmation, map[string]any{"revision": lifecycleNextHead})), http.StatusConflict)
+	if got := workflow(); !reflect.DeepEqual(after, got) {
+		t.Fatalf("wrong revision changed the transferred attempt: %+v", got)
+	}
+	wantStatus(t, "accept the original bound pull head after transfer",
+		rig.call(t, http.MethodPut, launchPath, rig.daemon, withFields(confirmation, map[string]any{"revision": taskWorkflowHead})), http.StatusOK)
+	wantStatus(t, "select a later edit of the same binding", selectVersion(3, "continued", false), http.StatusOK)
+	replay := wantStatus(t, "replay the exact transfer after a later version", selectVersion(2, "continued", true), http.StatusOK)
+	latest := workflow()
+	latestPlan := readOriginalPullWorkflow(t, rig).Plan
+	if replay.Body.String() != accepted.Body.String() || latestPlan == nil || latestPlan.Version == nil || *latestPlan.Version != 3 ||
+		taskSlotIn(t, latest, "continued").Key != original.Key || calls.Load() != reads ||
+		rig.eventCount(t, rig.issue.Key, model.PlanRecordedEventType) != events+2 {
+		t.Fatalf("transfer replay changed the selected plan, original answer, binding reads, or event count: %s", replay.Body)
+	}
+	checkBinding()
+}
+
+func TestOutsideTeamConfirmsTransferredAttemptByStableKey(t *testing.T) {
+	t.Parallel()
+	source := newTaskWorkflowRig(t)
+	setDefaultRepository(t, source.handler, legionProjectOf(source.issue.Key), dispositionRepo)
+	const prior = ":::plan_task{#original}\nImplement the original work.\n:::\n"
+	const next = ":::plan_task{#continued}\nFinish the original work.\n:::\n"
+	document := uploadVersionsTo(t, source.handler, source.issue.Key, "plan.md", prior, next)
+	path := "/plans/" + uuid.NewString()
+	selectVersion := func(version int, name string, transfer bool) *httptest.ResponseRecorder {
+		t.Helper()
+		body := map[string]any{
+			"source": "owner", "generation": 1, "artifact_id": document, "version": version,
+			"tasks": []map[string]any{{"id": name, "role": "implementer", "agent": "owner", "merges": false}},
+		}
+		if transfer {
+			body["transfers"] = []map[string]string{{"task": "original", "binding": "continued"}}
+		}
+		return source.call(t, http.MethodPut, path, source.daemon, body)
+	}
+	workflow := func() workflowstore.TaskWorkflow {
+		return decodeBody[workflowstore.TaskWorkflow](t, wantStatus(t, "read outside custody on the source issue",
+			source.call(t, http.MethodGet, "/workflow", tourPerson("alice"), nil), http.StatusOK))
+	}
+	wantStatus(t, "select the original work", selectVersion(1, "original", false), http.StatusOK)
+	original := taskSlotIn(t, workflow(), "original")
+	taker, team := activeTaskTeam(t, source.routeTour)
+	takePath := "/tasks/" + url.PathEscape(original.Key) + "/take"
+	wantStatus(t, "refuse an outside take with the wrong role", source.call(t, http.MethodPost, takePath, taker.daemon,
+		outsideTaskTakeBody(taker.issue.Key, team, original.ReadinessRevision, dispositionRepo, "reviewer")), http.StatusForbidden)
+	grant := decodeBody[taskTakeResult](t, wantStatus(t, "the outside team takes the original work",
+		source.call(t, http.MethodPost, takePath, taker.daemon,
+			outsideTaskTakeBody(taker.issue.Key, team, original.ReadinessRevision, dispositionRepo, "implementer")), http.StatusOK))
+	before := taskAttemptIn(t, workflow(), grant.Attempt)
+	if grant.TeamRun != team || before.TaskKey != original.Key || before.TeamIssue != taker.issue.Key || len(before.Launches) != 0 {
+		t.Fatalf("original take must grant the exact slot to the outside team before first confirmation: %+v", before)
+	}
+	wantStatus(t, "transfer the taken work before its first confirmation", selectVersion(2, "continued", true), http.StatusOK)
+	transferred := workflow()
+	moved := taskSlotIn(t, transferred, "continued")
+	if moved.Key != original.Key || moved.Attempt != grant.Attempt || !moved.LaunchReady ||
+		!reflect.DeepEqual(before, taskAttemptIn(t, transferred, grant.Attempt)) {
+		t.Fatalf("transfer changed the unconfirmed attempt: slot %+v, original attempt %+v", moved, before)
+	}
+	const currentSession = "session-transferred-current-architect"
+	previous := taker.worker(t, "session-architect")
+	current := taker.worker(t, currentSession)
+	wantStatus(t, "replace the executing team's architect", taker.call(t, http.MethodPut, "/role-holder-session-set", taker.daemon,
+		map[string]any{"holders": []map[string]any{{"role": "architect", "session": currentSession}}}), http.StatusOK)
+	launchPath := "/runs/" + grant.Attempt + "/launches/1"
+	confirmation := map[string]any{
+		"team_run": team, "session": current.Token, "binding_id": uuid.NewString(), "revision": taskWorkflowHead,
+		"readiness_revision": source.launchRevision(t, grant.Attempt),
+	}
+	wantStatus(t, "refuse the outside confirmation in the wrong repository",
+		source.call(t, http.MethodPut, launchPath, taker.daemon, withFields(confirmation, map[string]any{"repository": "acme/other"})),
+		http.StatusConflict)
+	wantStatus(t, "refuse the outside confirmation for the replaced architect session",
+		source.call(t, http.MethodPut, launchPath, taker.daemon, withFields(confirmation, map[string]any{"session": previous.Token})),
+		http.StatusForbidden)
+	if got := taskAttemptIn(t, workflow(), grant.Attempt); !reflect.DeepEqual(before, got) {
+		t.Fatalf("refused confirmations changed the transferred attempt: %+v", got)
+	}
+	result := decodeBody[report.Confirmation](t, wantStatus(t, "the current outside team confirms its exact transferred attempt",
+		source.call(t, http.MethodPut, launchPath, taker.daemon, confirmation), http.StatusOK))
+	if result.Placement == nil || result.Placement.Repository != dispositionRepo || result.Placement.Revision != taskWorkflowHead {
+		t.Fatalf("confirmation lost the outside team's granted checkout: %+v", result)
+	}
+	receivePath := launchPath + "?task=" + url.QueryEscape(original.Key)
+	wantStatus(t, "the confirmed architect receives work by the original stable key",
+		source.call(t, http.MethodGet, receivePath, current, nil), http.StatusOK)
+	wantStatus(t, "the prior session cannot receive the confirmed work",
+		source.call(t, http.MethodGet, receivePath, previous, nil), http.StatusForbidden)
+	final := workflow()
+	held := taskSlotIn(t, final, "continued")
+	attempt := taskAttemptIn(t, final, grant.Attempt)
+	if held.Key != original.Key || held.Attempt != grant.Attempt || len(final.Attempts) != 1 ||
+		len(attempt.Launches) != 1 || attempt.Launches[0].Session != current.Token {
+		t.Fatalf("confirmation did not store exactly one launch on the transferred attempt: slot %+v, attempts %+v", held, final.Attempts)
+	}
+}
+
+func TestOutsideTeamTransferredLaunchRequiresCurrentCitedApproval(t *testing.T) {
+	t.Cleanup(pmdoc.CreateStagedForTest())
+	for _, tc := range []struct {
+		name      string
+		revision  string
+		headReads int32
+	}{
+		{name: "explicit-revision", revision: taskWorkflowHead},
+		{name: "default-head", headReads: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			// This fixture enables staged Proof writes for the authored workspace.
+			source := newTaskWorkflowRig(t)
+			assignIssue(t, source.handler, source.issue.Key, "alice")
+			repo := source.architectureRepo(t)
+			setDefaultRepository(t, source.handler, legionProjectOf(source.issue.Key), repo)
+			source.github.answer(http.MethodGet, "/repos/"+repo, func(w http.ResponseWriter, _ *http.Request) {
+				fmt.Fprintf(w, `{"full_name":%q,"default_branch":"trunk"}`, repo)
+			})
+			var headReads atomic.Int32
+			source.github.answer(http.MethodGet, "/repos/"+repo+"/git/ref/heads/trunk", func(w http.ResponseWriter, _ *http.Request) {
+				headReads.Add(1)
+				fmt.Fprintf(w, `{"ref":"refs/heads/trunk","object":{"type":"commit","sha":%q}}`, taskWorkflowHead)
+			})
+
+			writeTaskApprovalSpec(t, source, source.issue, 2, "Implement the archive reader.")
+			approveVersion(t, source.handler, source.issue.Document, "alice", 2)
+			named := createIssueDocument(t, source.handler, source.issue.Key, "archive-scope.md",
+				":::requirement{#scope}\nReturn only the archive titles.\n:::\n")
+			awaitSettled(t, source.database, named.ID)
+			approveVersion(t, source.handler, named.ID, "alice", 1)
+			wantStatus(t, "hold the source work on its primary Spec", source.call(t, http.MethodPatch, "", tourPerson("alice"),
+				map[string]any{"design_gates": []map[string]any{{"step": "spec", "artifact_id": source.issue.Document, "holds": true}}}), http.StatusOK)
+			serves := "dispatch://" + source.issue.Key + "/spec#b-limit@v2 dispatch://" + source.issue.Key + "/artifact/" + named.Slug + "#b-scope@v1"
+			markdown := func(task string) string {
+				return fmt.Sprintf(":::plan_task{#%s role=\"implementer\" workspace=\"worktree\" serves=%q}\nImplement the archive reader.\n:::\n", task, serves)
+			}
+			document := uploadVersionsTo(t, source.handler, source.issue.Key, "plan.md", markdown("original"), markdown("continued"))
+			path := "/plans/" + uuid.NewString()
+			selectVersion := func(version int, task string, transfer bool) *httptest.ResponseRecorder {
+				t.Helper()
+				body := map[string]any{
+					"source": "owner", "generation": 1, "artifact_id": document, "version": version,
+					"tasks": []map[string]any{{"id": task, "role": "implementer", "merges": false}},
+				}
+				if transfer {
+					body["transfers"] = []map[string]string{{"task": "original", "binding": "continued"}}
+				}
+				return source.call(t, http.MethodPut, path, source.daemon, body)
+			}
+			wantStatus(t, "select the original task with both approved citations", selectVersion(1, "original", false), http.StatusOK)
+			original := taskSlotIn(t, *readDependencyWorkflow(t, source).TaskWorkflow, "original")
+			if !original.Ready || original.Key == "" {
+				t.Fatalf("the approved source task is not ready to take: %+v", original)
+			}
+			taker, team := activeTaskTeam(t, source.routeTour)
+			grant := decodeBody[taskTakeResult](t, wantStatus(t, "an authorized outside team takes the approved source work",
+				source.call(t, http.MethodPost, "/tasks/"+url.PathEscape(original.Key)+"/take", taker.daemon,
+					outsideTaskTakeBody(taker.issue.Key, team, original.ReadinessRevision, repo, "implementer")), http.StatusOK))
+			wantStatus(t, "transfer the attempt while both citations are approved", selectVersion(2, "continued", true), http.StatusOK)
+			transferred := readDependencyWorkflow(t, source).TaskWorkflow
+			before := taskSlotIn(t, *transferred, "continued")
+			held := taskAttemptIn(t, *transferred, grant.Attempt)
+			if before.Key != original.Key || before.Attempt != grant.Attempt || !before.LaunchReady ||
+				held.TeamIssue != taker.issue.Key || held.Definition.ID != "original" || len(held.Launches) != 0 {
+				t.Fatalf("the transfer must preserve the unconfirmed outside attempt and its original definition: slot %+v, attempt %+v", before, held)
+			}
+
+			revoked := reviewDocument(t, source.handler, named.ID, "alice", "changes_requested", "Revise the separately cited archive scope.")
+			if revoked.Version != 1 || revoked.State != "changes_requested" {
+				t.Fatalf("the separate citation must lose its exact approval: %+v", revoked)
+			}
+			if reviews := listReviews(t, source.handler, source.issue.Document); len(reviews) != 1 || reviews[0].Version != 2 || reviews[0].State != "approved" {
+				t.Fatalf("revoking the cited artifact changed the primary Spec approval: %+v", reviews)
+			}
+			current := taskSlotIn(t, *readDependencyWorkflow(t, source).TaskWorkflow, "continued")
+			if current.LaunchReady || current.ReadinessRevision <= before.ReadinessRevision || current.Attempt != grant.Attempt {
+				t.Fatalf("revoking the citation did not hold the transferred launch: before %+v, current %+v", before, current)
+			}
+			observeHeld := func(revision int64) *httptest.ResponseRecorder {
+				input := withFields(takeTaskBody(team, uuid.NewString(), revision), map[string]any{
+					"team_issue": taker.issue.Key, "architect_session": "session-architect", "held_attempt": grant.Attempt,
+				})
+				return source.call(t, http.MethodPost, "/tasks/"+url.PathEscape(original.Key)+"/take", taker.daemon, input)
+			}
+			if response := observeHeld(current.ReadinessRevision); response.Code != http.StatusConflict ||
+				!strings.Contains(response.Body.String(), "still needs its spec approval") {
+				t.Errorf("held grant read after revocation = %d %s, want the current Spec approval hold", response.Code, response.Body.String())
+			}
+			worker := taker.worker(t, "session-transferred-cited-work")
+			launchPath := "/runs/" + grant.Attempt + "/launches/1"
+			body := report.Binding{TeamRun: team, Session: worker.Token, BindingID: uuid.NewString(),
+				Revision: tc.revision, ReadinessRevision: current.ReadinessRevision}
+			reads := headReads.Load()
+			refused := wantStatus(t, "the fresh confirmation still needs the transferred task's cited approval",
+				source.call(t, http.MethodPut, launchPath, taker.daemon, body), http.StatusConflict)
+			if code, reason := refusalOf(t, refused); code != apicode.RunReportConflict.Name() || !strings.Contains(reason, "still needs its spec approval") {
+				t.Fatalf("confirmation refused with %s %s, want a current Spec approval hold", code, reason)
+			}
+			if got := taskAttemptIn(t, *readDependencyWorkflow(t, source).TaskWorkflow, grant.Attempt); len(got.Launches) != 0 || headReads.Load() != reads {
+				t.Fatalf("a refused confirmation wrote launches %+v or read the checkout head %d times", got.Launches, headReads.Load()-reads)
+			}
+			approveVersion(t, source.handler, named.ID, "alice", 1)
+			body.ReadinessRevision = source.launchRevision(t, grant.Attempt)
+			if body.ReadinessRevision <= current.ReadinessRevision {
+				t.Fatalf("reapproval did not advance the transferred slot from revision %d", current.ReadinessRevision)
+			}
+			observed := decodeBody[taskTakeResult](t, wantStatus(t, "reapproval makes the original held grant readable",
+				observeHeld(body.ReadinessRevision), http.StatusOK))
+			if observed != grant {
+				t.Fatalf("held grant after reapproval = %+v, want %+v", observed, grant)
+			}
+			result := decodeBody[report.Confirmation](t, wantStatus(t, "reapproval permits confirmation of the same transferred attempt",
+				source.call(t, http.MethodPut, launchPath, taker.daemon, body), http.StatusOK))
+			want := report.Placement{Workspace: "worktree", PlaceKey: source.issue.Key + "/" + original.Key, Repository: repo, Revision: taskWorkflowHead}
+			if result.Placement == nil || *result.Placement != want || headReads.Load()-reads != tc.headReads {
+				t.Fatalf("reapproved confirmation returned placement %+v after %d head reads, want %+v after %d", result.Placement, headReads.Load()-reads, want, tc.headReads)
+			}
+			wantStatus(t, "the worker receives the reapproved launch by the original stable key",
+				source.call(t, http.MethodGet, launchPath+"?task="+url.QueryEscape(original.Key), worker, nil), http.StatusOK)
+		})
+	}
 }

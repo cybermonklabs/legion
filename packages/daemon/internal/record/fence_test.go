@@ -81,10 +81,14 @@ func TestAWriteOutsideTheHeldTreesRefuses(t *testing.T) {
 	t.Parallel()
 	st := migratedStore(t)
 	ctx := context.Background()
-	if _, err := st.Pool().Exec(ctx, fenceSeed); err != nil {
+	if _, err := st.Pool().Exec(ctx, fenceSeed+`;
+		insert into task_issue_custody (issue) values ('B-1')`); err != nil {
 		t.Fatalf("seed: %v", err)
 	}
 	trees, none := treelock.ForTrees("A"), treelock.None()
+	exclusive := treelock.Exclusive()
+	const outsideGrant = `insert into task_outside_grants (team_run, issue, task_key, attempt)
+		select team_run, 'REMOTE-1', 'work', gen_random_uuid() from task_issue_custody where issue = 'B-1'`
 	for _, write := range []fenceWrite{
 		{"tree: a row of A", &trees, []string{`update issues set title = 'a.' where key = 'A-1'`}, true},
 		{"tree: a row of B", &trees, []string{`update issues set title = 'b.' where key = 'B-1'`}, false},
@@ -113,6 +117,8 @@ func TestAWriteOutsideTheHeldTreesRefuses(t *testing.T) {
 		{"exclusive: a row", &trees, []string{`insert into dispatch_issue_refills (project) values ('TEST')`}, false},
 		{"project release under a tree scope", &trees, []string{`insert into project_releases (project, started_at, bound_at) values ('test', now(), now())`}, false},
 		{"project release without a fence", nil, []string{`insert into project_releases (project, started_at, bound_at) values ('test', now(), now())`}, true},
+		{"outside grant under an unrelated tree scope", &trees, []string{outsideGrant}, false},
+		{"outside grant with the exclusive barrier", &exclusive, []string{outsideGrant}, true},
 		{"open: a row", &trees, []string{`insert into processed_events (source, event_id) values ('github', 'e-1')`}, true},
 		{"outbox: a state_change row of B", &trees, []string{outboxRow("state_change", "B-1")}, true},
 		{"outbox: a supervise row of B", &trees, []string{outboxRow("supervise", "B-1")}, false},
@@ -175,8 +181,10 @@ func TestTruncatingAFencedTableNeedsTheExclusiveBarrier(t *testing.T) {
 		{"exclusive barrier", &exclusive, true},
 		{"nothing taken", nil, true},
 	} {
-		if verdict := fenceVerdict(writeUnder(ctx, st, tc.scope, "", `truncate issue_holds`), tc.passes); verdict != "" {
-			t.Errorf("truncate issue_holds with %s: %s", tc.name, verdict)
+		for _, table := range []string{"issue_holds", "task_outside_grants"} {
+			if verdict := fenceVerdict(writeUnder(ctx, st, tc.scope, "", `truncate `+table), tc.passes); verdict != "" {
+				t.Errorf("truncate %s with %s: %s", table, tc.name, verdict)
+			}
 		}
 	}
 }

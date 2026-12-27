@@ -267,10 +267,14 @@ func (body patchIssueV2Input) isStatusChange() bool {
 }
 
 func (s *server) patchIssueKeyedRoute(r *http.Request) (keyedRoute, bool) {
-	if !v2Body[patchIssueV2Input](r).isStatusChange() {
-		return keyedRoute{}, false
+	body := v2Body[patchIssueV2Input](r)
+	if body.isStatusChange() {
+		return s.statusChangeKeyedRoute(), true
 	}
-	return s.statusChangeKeyedRoute(), true
+	if body.CheckAdmission {
+		return keyedRoute{replay: replayRecovered(s, s.replayIssueAdmission)}, true
+	}
+	return keyedRoute{}, false
 }
 
 func (body patchIssueV2Input) statusChangeInput() (statusChangeInput, error) {
@@ -368,7 +372,7 @@ func loadReferenceRowsV2(ctx context.Context, q queryer, ids []string) (map[stri
 		if err != nil {
 			return nil, err
 		}
-		documents[artifact.ID] = newArtifactV2(artifact, head)
+		documents[artifact.ID] = newArtifactV2(ctx, artifact, head)
 	}
 	return documents, rows.Err()
 }
@@ -1089,8 +1093,7 @@ func (s *server) putResultStateV2(w http.ResponseWriter, r *http.Request) {
 	if _, ok := s.retractCheckResultAs(w, r, actor, id, body.Reason, unchanged); !ok {
 		return
 	}
-	result, err := scanCheckResult(s.deps.Store.Pool.QueryRow(r.Context(),
-		`select `+checkResultColumns+` from check_results where id = $1`, id))
+	result, err := scanCheckResult(s.deps.Store.Pool.QueryRow(r.Context(), checkResultSelect+` where id = $1`, id))
 	if err != nil {
 		s.writeHandlerError(w, r, fmt.Errorf("read the retracted result %s: %w", id, err))
 		return

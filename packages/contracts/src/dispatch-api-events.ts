@@ -392,6 +392,14 @@ export type DispatchEvent =
       readonly payload: { readonly task: string };
     })
   | (DispatchEventBase & {
+      readonly type: "workflow.task.github_readiness.changed";
+      readonly payload: {
+        readonly repository: string;
+        readonly number: number;
+        readonly head: string;
+      };
+    })
+  | (DispatchEventBase & {
       readonly type: "artifact.created";
       readonly payload: ArtifactCreatedEventPayload;
     })
@@ -478,6 +486,15 @@ export type DispatchEvent =
   | (DispatchEventBase & {
       readonly type: "result.retracted";
       readonly payload: CheckResultRetractedEventPayload;
+    })
+  | (DispatchEventBase & {
+      readonly type: "result.superseded";
+      readonly payload: {
+        readonly result_id: string;
+        readonly supersedes: string;
+        readonly check_block_id: string;
+        readonly commit_sha: string;
+      };
     })
   | (DispatchEventBase & {
       readonly type: "check.state_changed";

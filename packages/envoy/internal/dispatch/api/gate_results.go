@@ -62,16 +62,28 @@ func (g *GateReader) ResultsAt(ctx context.Context, issueKey, head, repo, base s
 	if err := g.s.requireIssueExists(ctx, issueKey); err != nil {
 		return mergebot.IssueResults{}, err
 	}
+	plan, err := workflowstore.NewestPlan(ctx, g.s.deps.Store.Pool, issueKey)
+	if err != nil {
+		return mergebot.IssueResults{}, err
+	}
+	var workflow *workflowstore.TaskWorkflow
+	if plan.TaskForm() {
+		snapshot, err := g.s.readIssueWorkflow(ctx, issueKey)
+		if err != nil {
+			return mergebot.IssueResults{}, err
+		}
+		workflow = snapshot.TaskWorkflow
+	}
 	claims := &gateOpenHeads{repo: repo, number: number}
 	gate := &ciGate{}
 	body, _, err := g.s.readIssueChecks(ctx, issueKey, head, gate, nil, claims)
 	if err != nil {
 		return mergebot.IssueResults{}, err
 	}
-	return g.resultsOfChecks(ctx, issueKey, head, repo, base, number, body.Checks, claims, gate.ciOKAbsent)
+	return g.resultsOfChecks(ctx, issueKey, head, repo, base, number, body.Checks, claims, gate.ciOKAbsent, workflow)
 }
 
-func (g *GateReader) resultsOfChecks(ctx context.Context, issueKey, head, repo, base string, number int, atHead []displaymodel.CheckBlock, claims *gateOpenHeads, ciOKAbsent map[string]bool) (mergebot.IssueResults, error) {
+func (g *GateReader) resultsOfChecks(ctx context.Context, issueKey, head, repo, base string, number int, atHead []displaymodel.CheckBlock, claims *gateOpenHeads, ciOKAbsent map[string]bool, workflow *workflowstore.TaskWorkflow) (mergebot.IssueResults, error) {
 	row, err := g.storedGateHead(ctx, issueKey, repo, number, claims)
 	if err != nil {
 		return mergebot.IssueResults{}, err
@@ -87,14 +99,9 @@ func (g *GateReader) resultsOfChecks(ctx context.Context, issueKey, head, repo, 
 		applicable = checkapply.ChecksForPR(checkapply.DocOf(checkapplyChecks(atHead)), row.Repo, row.ApplicabilityBranch())
 	}
 	var taskResult taskGateResult
-	plan, err := workflowstore.NewestPlan(ctx, g.s.deps.Store.Pool, issueKey)
-	if err == nil && plan.TaskForm() {
-		var snapshot issueWorkflowSnapshot
-		snapshot, err = g.s.readIssueWorkflow(ctx, issueKey)
-		if err == nil {
-			taskResult, err = g.taskMergeEvidence(ctx, snapshot.TaskWorkflow, head, repo, base, number)
-		}
-	} else if err == nil {
+	if workflow != nil {
+		taskResult, err = g.taskMergeEvidence(ctx, workflow, head, repo, base, number)
+	} else {
 		taskResult.accepted, err = g.acceptanceAt(ctx, issueKey, head, repo, base, number, row.HeadRef)
 	}
 	if err != nil {
@@ -110,9 +117,14 @@ func (g *GateReader) resultsOfChecks(ctx context.Context, issueKey, head, repo, 
 		results.StaleHead = stale
 	}
 	results.AcceptanceRequired, results.AcceptancePassed = true, taskResult.accepted
-	if len(taskResult.carried) > 0 && row.Open && row.HeadSHA == head &&
-		results.Read && results.AcceptancePassed && len(results.Failing) == 0 {
-		if err := g.recordTaskCarry(ctx, issueKey, taskResult.sourceTask, repo, number, base, head, taskResult.carried); err != nil {
+	if row.Open && row.HeadSHA == head && results.Read {
+		admit := len(taskResult.carried) > 0 && results.AcceptancePassed && len(results.Failing) == 0
+		priorApproval := taskResult.snapshot != nil && taskResult.sourceReceipt != "" &&
+			taskResult.snapshot.Pull(repo, number).HasJoinedApproval(taskResult.sourceReceipt)
+		if !admit && !priorApproval {
+			return results, nil
+		}
+		if err := g.recordTaskCarry(ctx, issueKey, repo, number, base, head, taskResult, admit); err != nil {
 			return mergebot.IssueResults{}, err
 		}
 	}
@@ -120,7 +132,7 @@ func (g *GateReader) resultsOfChecks(ctx context.Context, issueKey, head, repo, 
 }
 
 func (g *GateReader) storedGateHead(ctx context.Context, issueKey, repo string, number int, claims *gateOpenHeads) (delivery.AttributedHead, error) {
-	heads, err := g.s.deps.Attributor.HeadsAttributedTo(ctx, g.s.deps.Store.Pool, issueKey, delivery.HeadAnswers{}, nil)
+	heads, err := g.s.deps.Attributor.HeadsAttributedTo(ctx, g.s.deps.Store.Pool, issueKey, delivery.HeadAnswers{}, nil, nil)
 	if err == nil {
 		heads, err = claims.heads(ctx, g.s, issueKey, heads)
 	}

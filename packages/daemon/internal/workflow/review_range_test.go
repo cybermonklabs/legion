@@ -2,6 +2,7 @@ package workflow
 
 import (
 	"context"
+	"reflect"
 	"strconv"
 	"strings"
 	"testing"
@@ -130,7 +131,7 @@ func TestAReviewThatDecidesNothingKeepsTheCommitAnEarlierReviewRecorded(t *testi
 			seedReviewOf(t, pool, headOne, "green")
 			engine := testEngine(config.DesignGateRootIssues, nil)
 			apply := applyFacts(t, pool, engine)
-			apply("request-changes", reviewAt(t, pool, 1, "changes_requested", headOne, reviewTestedAt))
+			observeAndContinueReview(t, pool, engine, "request-changes", reviewAt(t, pool, 1, "changes_requested", headOne, reviewTestedAt))
 			mergesForward(t, pool, engine, headOne, headTwo, reviewTestedAt.Add(time.Hour))
 			backToReviewing(t, pool, engine, 2)
 			if got := issuePhase(t, pool); got != phase.Reviewing {
@@ -160,15 +161,19 @@ func TestAPersonsReviewDoesNotMoveTheReviewersCommit(t *testing.T) {
 	pool := migratedPool(t)
 	seedReviewOf(t, pool, headOne, "green")
 	engine := testEngine(config.DesignGateRootIssues, nil)
-	apply := applyFacts(t, pool, engine)
-	apply("reviewer-requests-changes", reviewAt(t, pool, 1, "changes_requested", headOne, reviewTestedAt))
+	observeAndContinueReview(t, pool, engine, "reviewer-requests-changes", reviewAt(t, pool, 1, "changes_requested", headOne, reviewTestedAt))
 	backToReviewing(t, pool, engine, 2)
 	if got := issuePhase(t, pool); got != phase.Reviewing {
 		t.Fatalf("after the tester passed round 2 the issue is in %s, want reviewing", got)
 	}
 
-	apply("person-requests-changes", intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, ID: 2, State: "changes_requested", CommitID: headTwo,
-		Author: "a-writer", AuthorCanWrite: true, Body: "rename it", SubmittedAt: time.Date(2026, 9, 23, 1, 0, 0, 0, time.UTC)})
+	person := intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, ID: 2, State: "changes_requested", CommitID: headTwo,
+		Author: "a-writer", AuthorCanWrite: true, Body: "rename it", SubmittedAt: time.Date(2026, 9, 23, 1, 0, 0, 0, time.UTC)}
+	observeReviewWithoutMoving(t, pool, engine, "person-requests-changes", person)
+	retained := reviewerRow(t, pool)
+	retained.Decision = &record.ReviewDecision{State: person.State, Head: person.CommitID, Body: person.Body, ReviewID: person.ID, Person: true}
+	seedPhase(t, pool, retained)
+	move(t, pool, engine, "LEGION-208", TriggerReviewRejected, record.TaskPlace{}, retained)
 	if got := issuePhase(t, pool); got != phase.Implementing {
 		t.Fatalf("after the person's request for changes the issue is in %s, want implementing", got)
 	}
@@ -247,9 +252,30 @@ func entersRoundOne(t *testing.T, pool *pgxpool.Pool) (*Engine, func(string, int
 	return engine, apply
 }
 
+func observeAndContinueReview(t *testing.T, pool *pgxpool.Pool, engine *Engine, id string, fact intake.PullRequestReview) {
+	t.Helper()
+	observeReviewWithoutMoving(t, pool, engine, id, fact)
+	continueWithRetainedReview(t, pool, engine, record.ReviewDecision{
+		State: fact.State, Head: fact.CommitID, Body: fact.Body, ReviewID: fact.ID,
+	})
+}
+
+func observeReviewWithoutMoving(t *testing.T, pool *pgxpool.Pool, engine *Engine, id string, fact intake.PullRequestReview) {
+	t.Helper()
+	before := reviewerRow(t, pool)
+	mustTake(t, "the GitHub review observation", applyFacts(t, pool, engine)(id, fact))
+	pr := storedPullRequest(t, pool, fact.Repo, fact.Number)
+	if pr == nil || pr.ReviewSeen.ID != fact.ID {
+		t.Fatalf("review %d was not recorded: %+v", fact.ID, pr)
+	}
+	if row := reviewerRow(t, pool); !reflect.DeepEqual(row, before) || issuePhase(t, pool) != phase.Reviewing {
+		t.Fatalf("review %d changed the pending round without a retained decision: %+v", fact.ID, row)
+	}
+}
+
 func reviewedTwice(t *testing.T, pool *pgxpool.Pool, engine *Engine) {
 	t.Helper()
-	applyFacts(t, pool, engine)("request-changes", reviewAt(t, pool, 1, "changes_requested", headOne, reviewTestedAt))
+	observeAndContinueReview(t, pool, engine, "request-changes", reviewAt(t, pool, 1, "changes_requested", headOne, reviewTestedAt))
 	backToReviewing(t, pool, engine, 2)
 	if got := issuePhase(t, pool); got != phase.Reviewing {
 		t.Fatalf("after the tester passed round 2 the issue is in %s, want reviewing", got)
@@ -324,8 +350,8 @@ func TestALaterReviewRoundIsToldTheCommitTheReviewBeforeItRead(t *testing.T) {
 
 func TestALaterRoundNamesTheCommitOfTheReviewersNewestDecidingReview(t *testing.T) {
 	t.Parallel()
-	pool, engine, apply := reviewRoundOne(t)
-	apply("request-changes-1", reviewAt(t, pool, 1, "changes_requested", headOne, reviewTestedAt))
+	pool, engine, _ := reviewRoundOne(t)
+	observeAndContinueReview(t, pool, engine, "request-changes-1", reviewAt(t, pool, 1, "changes_requested", headOne, reviewTestedAt))
 	if got := issuePhase(t, pool); got != phase.Implementing {
 		t.Fatalf("after round 1's request for changes the issue is in %s, want implementing", got)
 	}
@@ -340,7 +366,7 @@ func TestALaterRoundNamesTheCommitOfTheReviewersNewestDecidingReview(t *testing.
 		t.Fatalf("round 2's task = %q, want it to name %s, the commit round 1's review read", second, headOne)
 	}
 
-	apply("request-changes-2", reviewAt(t, pool, 2, "changes_requested", headTwo, reviewTestedAt.Add(2*time.Hour)))
+	observeAndContinueReview(t, pool, engine, "request-changes-2", reviewAt(t, pool, 2, "changes_requested", headTwo, reviewTestedAt.Add(2*time.Hour)))
 	if got := issuePhase(t, pool); got != phase.Implementing {
 		t.Fatalf("after round 2's request for changes the issue is in %s, want implementing", got)
 	}
@@ -357,10 +383,16 @@ func TestALaterRoundNamesTheCommitOfTheReviewersNewestDecidingReview(t *testing.
 
 func TestALaterRoundNamesTheHeadTheReviewsFooterNamesAndNotItsCommitID(t *testing.T) {
 	t.Parallel()
-	pool, engine, apply := reviewRoundOne(t)
+	pool, engine, _ := reviewRoundOne(t)
 	review := reviewAt(t, pool, 1, "changes_requested", headOne, reviewTestedAt)
 	review.CommitID = headTwo
-	apply("request-changes", review)
+	observeReviewWithoutMoving(t, pool, engine, "request-changes", review)
+	if recorded := submission(review).Head; recorded != headOne {
+		t.Fatalf("the imported review provenance records %s, want the submitted head %s", recorded, headOne)
+	}
+	continueWithRetainedReview(t, pool, engine, record.ReviewDecision{
+		State: review.State, Head: headOne, Body: review.Body, ReviewID: review.ID,
+	})
 	if got := issuePhase(t, pool); got != phase.Implementing {
 		t.Fatalf("after round 1's request for changes the issue is in %s, want implementing", got)
 	}
@@ -377,7 +409,7 @@ func TestTheReviewedCommitSurvivesEachWayBackIntoReviewing(t *testing.T) {
 	t.Parallel()
 	t.Run("the architect's move back after an approval", func(t *testing.T) {
 		pool, engine, apply := reviewRoundOne(t)
-		apply("approve", reviewAt(t, pool, 1, "approved", headOne, reviewTestedAt))
+		observeAndContinueReview(t, pool, engine, "approve", reviewAt(t, pool, 1, "approved", headOne, reviewTestedAt))
 		if got := issuePhase(t, pool); got != phase.Accepting {
 			t.Fatalf("after the approval the issue is in %s, want accepting", got)
 		}
