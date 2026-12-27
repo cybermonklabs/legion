@@ -2,11 +2,9 @@ package natsgrant_test
 
 import (
 	"fmt"
-	"slices"
 	"strings"
 	"testing"
 
-	natsserver "github.com/nats-io/nats-server/v2/server"
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/internal/bus"
@@ -17,7 +15,7 @@ func TestOnlyDispatchsGrantReachesTheRoomSubjects(t *testing.T) {
 	require.Equal(t, "dispatch.rooms.", bus.RoomSubjectPrefix)
 	for name, grant := range grantTable(t) {
 		t.Run(name, func(t *testing.T) {
-			require.NoError(t, roomGrantProblem(t, name, grant, strings.HasPrefix(name, "Dispatch(")))
+			require.NoError(t, roomGrantProblem(name, grant, strings.HasPrefix(name, "Dispatch(")))
 		})
 	}
 
@@ -35,7 +33,7 @@ func TestOnlyDispatchsGrantReachesTheRoomSubjects(t *testing.T) {
 	} {
 		t.Run("control/"+row.entry, func(t *testing.T) {
 			grant := natsgrant.Permissions{Publish: []string{"notifications.>"}, Subscribe: []string{row.entry}}
-			err := roomGrantProblem(t, row.entry, grant, false)
+			err := roomGrantProblem(row.entry, grant, false)
 			if row.reaches {
 				require.ErrorContains(t, err, fmt.Sprintf("subscribe allow entry %q overlaps dispatch.rooms.>", row.entry))
 			} else {
@@ -54,30 +52,22 @@ func TestOnlyDispatchsGrantReachesTheRoomSubjects(t *testing.T) {
 		{"blank entry", natsgrant.Permissions{Publish: []string{"notifications.>"}, Subscribe: []string{"_INBOX.>", " \t"}}, "subscribe"},
 	} {
 		t.Run("control/"+row.name, func(t *testing.T) {
-			require.EqualError(t, roomGrantProblem(t, row.name, row.grant, false), row.name+": open "+row.direction+" direction")
+			require.EqualError(t, roomGrantProblem(row.name, row.grant, false), row.name+": open "+row.direction+" direction")
 		})
 	}
 }
 
-func roomGrantProblem(t *testing.T, name string, grant natsgrant.Permissions, dispatch bool) error {
-	t.Helper()
+func roomGrantProblem(name string, grant natsgrant.Permissions, dispatch bool) error {
 	if direction, open := natsgrant.OpenDirection(grant); open {
 		return fmt.Errorf("%s: open %s direction", name, direction)
-	}
-	publishes := func(subject string) bool {
-		matches := func(entry string) bool {
-			fields := strings.Fields(entry)
-			return len(fields) > 0 && natsserver.SubjectMatchesFilter(subject, fields[0])
-		}
-		return slices.ContainsFunc(grant.Publish, matches) && !slices.ContainsFunc(grant.PublishDeny, matches)
 	}
 	for _, direction := range []struct {
 		name   string
 		allow  []string
 		admits func(subject string) bool
 	}{
-		{"publish", grant.Publish, publishes},
-		{"subscribe", grant.Subscribe, func(subject string) bool { return subscribes(t, grant, subject) }},
+		{"publish", grant.Publish, func(subject string) bool { return publishes(grant, subject) }},
+		{"subscribe", grant.Subscribe, func(subject string) bool { return admitsPlain(grant, subject) }},
 	} {
 		if !dispatch {
 			if reach := reachingEntries(direction.allow, "dispatch.rooms.>"); len(reach) > 0 {

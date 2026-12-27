@@ -1844,6 +1844,9 @@ func TestDispatchAppAndListenerAgreeOnNats(t *testing.T) {
 	}{
 		{"through the front door's proxy", func(*gcp.DispatchArgs) {}, 5},
 		{"dialling the hub in the cluster", setInClusterNats, 4},
+		{"through the auth service", func(args *gcp.DispatchArgs) {
+			args.NatsSeedSecret, args.NatsAudience = nil, dispatchNatsAudience
+		}, 5},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			args := dispatchArgs()

@@ -176,12 +176,21 @@ func TestTheMeasurementGrantReadsASessionsRecordAndNothingElseOfTheBucket(t *tes
 	}
 }
 
-// subscribes reports whether grant lets a connection make a subscription of subject with no queue
+// subscribes is admitsPlain for a grant none of whose subscribe entries carries a queue group, which
+// admitsPlain skips and a grant that must not hold one would then hide.
+func subscribes(t *testing.T, grant natsgrant.Permissions, subject string) bool {
+	t.Helper()
+	for _, entry := range slices.Concat(grant.Subscribe, grant.SubscribeDeny) {
+		require.Len(t, strings.Fields(entry), 1, "subscribe entry %q carries a queue group", entry)
+	}
+	return admitsPlain(grant, subject)
+}
+
+// admitsPlain reports whether grant lets a connection make a subscription of subject with no queue
 // group. nats-server admits one only through an allow entry with no queue group that covers it; a
 // deny entry with no queue group that overlaps it refuses it here, which is stricter than the
 // server, whose deny refuses only a subscription it covers.
-func subscribes(t *testing.T, grant natsgrant.Permissions, subject string) bool {
-	t.Helper()
+func admitsPlain(grant natsgrant.Permissions, subject string) bool {
 	plain := func(entries []string, matches func(subject, entry string) bool) bool {
 		return slices.ContainsFunc(entries, func(entry string) bool {
 			fields := strings.Fields(entry)
