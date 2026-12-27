@@ -156,12 +156,20 @@ function described(writes: readonly Request[]): string {
     .join("\n");
 }
 
-function nextMessageRead(page: Page) {
-  return page.waitForResponse(
-    (response) =>
-      response.request().method() === "GET" &&
-      /^\/api\/v1\/messages\/[^/]+$/.test(new URL(response.url()).pathname)
-  );
+function nextMessageRead(page: Page, sent: Promise<Message>) {
+  let precedingRead = Promise.resolve(false);
+  return page.waitForResponse((response) => {
+    if (response.request().method() !== "GET") return false;
+    const path = new URL(response.url()).pathname;
+    if (!/^\/api\/v1\/messages\/[^/]+$/.test(path)) return false;
+    precedingRead = precedingRead.then(async () => {
+      const message = await sent;
+      if (path !== `/api/v1/messages/${message.id}`) return false;
+      const read = (await response.json()) as MessageRead;
+      return read.message.deliveries?.at(-1)?.state !== "pending";
+    });
+    return precedingRead;
+  });
 }
 
 async function deliveredCopies(id: string): Promise<BroadcastCreated["recipients"]> {
@@ -610,9 +618,12 @@ test("the compose dialog shows where a message to each agent went", async ({ bro
 
     await pickUnknownAlone();
     const queuedAnswer = answerTo(page, "POST", `/api/v1/agents/${unknown.session_id}/messages`);
-    const queuedReadAnswer = nextMessageRead(page);
+    const queuedMessageAnswer = queuedAnswer.then(
+      async (response) => (await response.json()) as Message
+    );
+    const queuedReadAnswer = nextMessageRead(page, queuedMessageAnswer);
     await dialog.getByRole("button", { name: "Send" }).click();
-    const queuedMessage = (await (await queuedAnswer).json()) as Message;
+    const queuedMessage = await queuedMessageAnswer;
     const queuedReadResponse = await queuedReadAnswer;
     expect(new URL(queuedReadResponse.url()).pathname).toBe(`/api/v1/messages/${queuedMessage.id}`);
     const queuedRead = (await queuedReadResponse.json()) as MessageRead;
