@@ -2619,6 +2619,8 @@ func TestADamagedRecordThatArrivesLateMakesTheHeadIncomplete(t *testing.T) {
 	h := head{recordRunsOwner, recordRunsRepo, recordRunsNumber, recordRunsSHA}
 	r.record(passedAppRun(h))
 	r.settle(h)
+	awaitRowAtStored(t, r.store, h)
+	runSummaryTick(r.store, r.pub, heldDebounce, r.logger)
 	damaged := Key("Example-Org", "Example-Repo", h.number, h.sha)
 	if _, err := r.store.watcher.KV().WatchHandle().Put(testnats.Context(t), damaged, []byte(`{"checks":[`)); err != nil {
 		t.Fatal(err)
