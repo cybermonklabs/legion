@@ -126,9 +126,7 @@ type rig struct {
 	broker   *events.Broker
 	sent     *recorder
 	// relay is the API server's relay of the delivery intents its writes commit
-	// (api.Background.RelayIntent), which this rig's outbox is given as cmd/dispatch gives it. A
-	// comment's event is published once the relay has settled its mentions, but for an attempt that
-	// waits behind a newer pending one: the relay settles that attempt after the event.
+	// (api.Background.RelayIntent), which this rig's outbox is given as cmd/dispatch gives it.
 	relay model.RelayFunc
 }
 
