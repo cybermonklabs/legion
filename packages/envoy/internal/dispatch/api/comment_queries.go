@@ -17,7 +17,6 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -25,7 +24,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 func (s *server) listComments(w http.ResponseWriter, r *http.Request) {
@@ -41,6 +39,7 @@ func (s *server) listComments(w http.ResponseWriter, r *http.Request) {
 	)
 }
 
+// (refuseThreadPageAtCut).
 func (s *server) answerCommentList(w http.ResponseWriter, r *http.Request, who model.Actor, owner owner, artifactFilter, name string) {
 	var page *threadPage
 	if owner.IssueKey != nil {
@@ -65,38 +64,14 @@ func (s *server) answerCommentList(w http.ResponseWriter, r *http.Request, who m
 			s.writeHandlerError(w, r, err)
 			return
 		}
-		validation, err := cacheViewerContext(r.Context(), basis.viewer)
-		if err != nil {
-			s.writeHandlerError(w, r, err)
+		etag := s.commentListETag(who, owner, artifactFilter, basis, trees, page)
+		if answerNotModified(w, r, etag) {
 			return
 		}
-		if owner.ArtifactID != nil && !basis.ownerHeld {
-			s.writeHandlerError(w, r, artifactNotFound())
-			return
-		}
-		etag := s.commentListETag(scopeCacheReader(validation, who), owner, artifactFilter, basis, trees, page)
-		if basis.keeps() && answerNotModified(w, r, etag) {
-			return
-		}
-		key = listAnswerKeyFor(r.WithContext(validation), commentListRoute, name, etag)
-		if basis.keeps() && s.listAnswers.answer(w, key) {
-			return
-		}
-		ctx, tx, current, err := s.beginCommentListSnapshot(r.Context(), owner)
-		if err != nil {
-			s.writeHandlerError(w, r, err)
-			return
-		}
-		defer func() { _ = tx.Rollback(ctx) }()
-		r = r.WithContext(ctx)
-		basis = current
-		if owner.ArtifactID != nil && !basis.ownerHeld {
-			s.writeHandlerError(w, r, artifactNotFound())
-			return
-		}
-		etag = s.commentListETag(scopeCacheReader(ctx, who), owner, artifactFilter, basis, trees, page)
-		w.Header().Set("ETag", etag)
 		key = listAnswerKeyFor(r, commentListRoute, name, etag)
+		if s.listAnswers.answer(w, key) {
+			return
+		}
 		if page == nil {
 			answer, err := s.commentListAnswer(r.Context(), who, owner, artifactFilter, name, trees, basis)
 			if err != nil {
@@ -145,7 +120,6 @@ type commentListBasis struct {
 	createdAt time.Time
 	ownerHeld bool
 	sight     string
-	viewer    []byte
 }
 
 func (b commentListBasis) keeps() bool {
@@ -153,27 +127,22 @@ func (b commentListBasis) keeps() bool {
 }
 
 var (
-	issueCommentListBasisQuery    = commentListBasisSQL("issue")
-	artifactCommentListBasisQuery = commentListBasisSQL("artifact")
+	issueCommentListBasisQuery = `
+			select ` + commentListStampSQL + `,
+			       coalesce(i.last_seq, 0), i.created_at, i.key is not null
+			from (values (1)) as one(x)
+			left join issues i on i.key = $1
+			left join (select seq, xmin from comment_watermarks where issue_key = $1) w on true
+		`
+	artifactCommentListBasisQuery = `
+			select ` + commentListStampSQL + `,
+			       coalesce((select max(seq) from events where artifact_id = $1), 0),
+			       null::timestamptz,
+			       exists(select 1 from artifacts where id = $1)
+			from (values (1)) as one(x)
+			left join (select seq, xmin from comment_watermarks where artifact_id = $1) w on true
+		`
 )
-
-func commentListBasisSQL(kind string) string {
-	column, held, created, last := "issue_key", "i.key is not null", "i.created_at", "coalesce(i.last_seq,0)"
-	join := "left join issues i on i.key=$1"
-	if kind == "artifact" {
-		column, held, created, last = "artifact_id", "exists(select from artifacts a where a.id=$1 and a.issue_key is null and a.session_id is null and "+access.DocumentClause("a", cacheViewerValue)+")", "null::timestamptz", "coalesce((select max(seq) from events where artifact_id=$1),0)"
-		join = ""
-	}
-	viewer, reader := cacheViewerValue, cacheReaderValue
-	dirty := store.ScopeCacheOwnerAffectedSQL("'"+kind+"'", "$1")
-	pending := `coalesce((select md5(string_agg(row(c.id,` + refs.ScopeColumn("comment", "c.id", reader) + `,` +
-		refs.ReplyBlockScopeColumn("c.replies_to_block", reader) + `)::text,',' order by c.id))
-		from public.comments c where c.id in(select dirty.id::uuid from (` + dirty + `) dirty(id))), '')`
-	return scopeCacheReadWith("$2", "$3") +
-		`select ` + commentListStampSQL + `, ` + last + `, ` + created + `, ` + held + `, ` + viewer + `, ` +
-		refs.ScopeCacheOwnerPhase("'"+kind+"'", "$1", viewer) + `, ` + pending + `
-		from (values(1)) one(x) ` + join + ` left join (select seq,xmin from comment_watermarks where ` + column + `=$1) w on true`
-}
 
 func (s *server) readCommentListBasis(ctx context.Context, owner owner) (commentListBasis, error) {
 	var query, value string
@@ -187,22 +156,15 @@ func (s *server) readCommentListBasis(ctx context.Context, owner owner) (comment
 	}
 	var basis commentListBasis
 	var createdAt *time.Time
-	argument, err := cacheViewerArgument(ctx)
-	if err != nil {
-		return commentListBasis{}, err
-	}
-	author := refs.VisibilityArg(cacheAuthor(ctx))
-	if err := s.scopeCacheQueryer(ctx).QueryRow(ctx, query, value, argument, author).Scan(&basis.watermark, &basis.raisedBy, &basis.epoch, &basis.storage,
-		&basis.lastSeq, &createdAt, &basis.ownerHeld, &basis.viewer, &basis.phase, &basis.pending); err != nil {
+	if err := s.deps.Store.Pool.QueryRow(ctx, query, value).Scan(&basis.watermark, &basis.raisedBy, &basis.epoch, &basis.storage,
+		&basis.lastSeq, &createdAt, &basis.ownerHeld); err != nil {
 		return commentListBasis{}, fmt.Errorf("read the comment list's watermark: %w", err)
 	}
 	basis.settle()
 	basis.createdAt = timeOrZero(createdAt)
-	viewing, err := cacheViewerContext(ctx, basis.viewer)
-	if err != nil {
-		return commentListBasis{}, err
+	if viewerHidesRows(ctx) {
+		basis.sight = listAnswerSight(ctx)
 	}
-	basis.sight = listAnswerSight(viewing)
 	return basis, nil
 }
 
@@ -211,8 +173,6 @@ func (s *server) commentListETag(who model.Actor, owner owner, artifactFilter st
 	_, _ = fmt.Fprintf(hash, "issue=%s\ncreated=%d\nartifact=%s\nfilter=%s\nwatermark=%d\nraised_by=%d@%d\nstorage=%s\nlast_seq=%d\n",
 		deref(owner.IssueKey), basis.createdAt.UnixMicro(), deref(owner.ArtifactID), artifactFilter, basis.watermark, basis.raisedBy, basis.epoch,
 		basis.storage, basis.lastSeq)
-	_, _ = fmt.Fprintf(hash, "access_phase=%t\n", basis.phase)
-	_, _ = fmt.Fprintf(hash, "pending_scope=%s\n", basis.pending)
 	writeReader(hash, who)
 	if basis.sight != "" {
 		_, _ = fmt.Fprintf(hash, "sight=%s\n", basis.sight)
@@ -697,11 +657,7 @@ func hydrateCommentSides(ctx context.Context, q queryer, scopeFor *model.Actor, 
 	if scopeFor == nil {
 		rows, err = q.Query(ctx, inboxsql.CommentSideTablesAtCut, ids, cut)
 	} else {
-		argument, argumentErr := scopeReadArgument(ctx, *scopeFor)
-		if argumentErr != nil {
-			return nil, argumentErr
-		}
-		rows, err = q.Query(ctx, scopedCommentSideTablesQuery, append([]any{ids, cut, argument}, refs.CommentScopeArgs(comments)...)...)
+		rows, err = q.Query(ctx, scopedCommentSideTablesQuery, append([]any{ids, cut, refs.VisibilityArg(*scopeFor)}, refs.CommentScopeArgs(comments)...)...)
 	}
 	if err != nil {
 		return nil, err
@@ -807,7 +763,8 @@ var scopedCommentSideTablesQuery = `
 	from comment_mentions
 	where comment_id = any($1::uuid[]) and ` + inboxsql.CommentMentionAtCut + `
 	union all
-	select ` + commentScopeRowColumns + `, null::boolean, ids.body_scope, ids.block_scope, ids.reader_bound
+	select ` + commentScopeRowColumns + `, null::boolean, ids.body_scope, ids.block_scope,
+		` + refs.CommentScopesReaderBound("ids.id", "ids.replies_to_block") + `
 	from ` + refs.CommentScopes(4, "$3") + ` ids
 	order by comment_id, target, attempt
 `

@@ -6,12 +6,10 @@ import (
 	"errors"
 	"reflect"
 	"testing"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
-	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphseedtest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
@@ -146,80 +144,6 @@ func TestShortCardReplayChecksEverySourceArmAndRefusesUnknownSources(t *testing.
 			}
 		})
 	}
-	t.Run("author visibility", func(t *testing.T) {
-		for _, source := range []struct{ kind, id, address string }{
-			{"issue", accessIssue, accessIssue},
-			{"document", accessPublicDocument, "PUB-1/open"},
-			{"ask", accessPublicAsk, accessPublicAsk},
-			{"comment", accessPublicComment, accessPublicComment},
-			{"message", accessPublicMessage, accessPublicMessage},
-		} {
-			t.Run(source.kind, func(t *testing.T) {
-				tx, err := database.Pool.Begin(ctx)
-				if err != nil {
-					t.Fatal(err)
-				}
-				defer tx.Rollback(ctx)
-				kind := source.kind
-				if kind == "document" {
-					kind = graphstore.KindArtifact
-				}
-				readers := []struct {
-					name   string
-					who    model.Actor
-					author bool
-				}{
-					{"held author", accessInsider, true},
-					{"held nonauthor", accessOutsider, false},
-					{"open empty-Sees author", everyAuthor, true},
-					{"open empty-Sees nonauthor", everyOutsider, false},
-				}
-				runs := map[string]string{}
-				var original []model.GraphFrame
-				for _, who := range []model.Actor{accessInsider, accessOutsider} {
-					run, frames := seedShortCardReplayRun(t, ctx, tx, who)
-					if _, err := tx.Exec(ctx, input, run, source.kind, source.id); err != nil {
-						t.Fatal(err)
-					}
-					runs[who.ID], original = run, frames
-				}
-				check := func(t *testing.T, reserved bool) {
-					t.Helper()
-					for _, reader := range readers {
-						t.Run(reader.name, func(t *testing.T) {
-							readable := !reserved || reader.author
-							if _, found, err := Node(ctx, tx, reader.who, kind, source.address, true); err != nil || found != readable {
-								t.Errorf("source node %s for %s: found %t, error %v, want %t", source.kind, reader.who.ID, found, err, readable)
-							}
-							run := runs[reader.who.ID]
-							if got, err := ShortCardSourcesReadable(ctx, tx, reader.who, run); err != nil || got != readable {
-								t.Errorf("source replay for %s: readable %t, error %v, want %t", reader.who.ID, got, err, readable)
-							}
-							want := original
-							if !readable {
-								want = []model.GraphFrame{{Sequence: 2, Name: "error", Data: map[string]any{"code": "ANSWER_WITHDRAWN"}}}
-							}
-							if got, err := interactionFrames(ctx, tx, reader.who, run); err != nil || !reflect.DeepEqual(got, want) {
-								t.Errorf("saved interaction frames for %s: %+v, error %v, want %+v", reader.who.ID, got, err, want)
-							}
-							node, found, err := Node(ctx, tx, reader.who, graphstore.KindInteraction, run, false)
-							if err != nil || !found || !reflect.DeepEqual(node.Frames, want) {
-								t.Errorf("saved interaction node for %s: found %t, frames %+v, error %v, want %+v", reader.who.ID, found, node.Frames, err, want)
-							}
-						})
-					}
-				}
-				t.Run("before reservation", func(t *testing.T) { check(t, false) })
-				if err := graphseedtest.SeedAuthorOnly(ctx, tx, graphstore.Node{
-					Kind: kind, ID: source.address, Supertag: kind, State: graphstore.StateLive,
-					MadeAt: time.Now().UTC(), MadeBy: model.Actor{Kind: "user", ID: "alice"}, SourceEvent: graphstore.NoEvent,
-				}); err != nil {
-					t.Fatal(err)
-				}
-				t.Run("after reservation", func(t *testing.T) { check(t, true) })
-			})
-		}
-	})
 	t.Run("no sources", func(t *testing.T) {
 		for _, who := range []model.Actor{accessOutsider, accessInsider, everyOutsider, everyAuthor} {
 			tx, err := database.Pool.Begin(ctx)

@@ -40,7 +40,7 @@ var _ = declareNodeKind(graphstore.KindInteraction, credentialAuthoredKind(loadI
 // read here answers it as absent.
 func loadInteractionNodes(ctx context.Context, q store.Queryer, who model.Actor, _ string, _ bool, _ nodeScopes, ids []string, nodes map[[2]string]resolvedNode) error {
 	args := []any{graphstore.KindInteraction, ids, graphstore.StateGone, VisibilityArg(who)}
-	readable, err := heldAccess(&args, who, graphstore.KindInteraction, "held.id", "$4", false)
+	readable, err := heldAccess(&args, who, graphstore.KindInteraction, "held.id", false)
 	if err != nil {
 		return err
 	}
@@ -86,7 +86,7 @@ var (
 
 func interactionFramesFor(viewer func() string) string {
 	return `case when ` + graphstore.RunRowGoneSQL("run.id") + ` then null
-		when ` + graphstore.RunWithdrawnSQL("run.id") + ` or not (` + shortCardSourcesReadable("run.id", "$4", viewer) + `)
+		when ` + graphstore.RunWithdrawnSQL("run.id") + ` or not (` + shortCardSourcesReadable("run.id", viewer) + `)
 		then jsonb_build_array(` + graphstore.FrameValueSQL(interactionWithdrawalSequence, "$6::text", "$7::jsonb") + `::jsonb)
 		else (select jsonb_agg(frame.to_id::jsonb order by (frame.to_id::jsonb ->> 'sequence')::integer, frame.seq)
 		      from graph_tuples frame

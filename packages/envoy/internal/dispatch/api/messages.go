@@ -1314,11 +1314,7 @@ func (s *server) loadMessageReplyChains(ctx context.Context, q queryer, seedIDs 
 	}
 	query, arguments := messageReplyChainsQuery, []any{seedIDs}
 	if scopeFor != nil {
-		argument, err := scopeReadArgument(ctx, *scopeFor)
-		if err != nil {
-			return nil, nil, err
-		}
-		query, arguments = scopedMessageReplyChainsQuery, append(arguments, argument)
+		query, arguments = scopedMessageReplyChainsQuery, append(arguments, refs.VisibilityArg(*scopeFor))
 	}
 	rows, err := q.Query(ctx, query, arguments...)
 	if err != nil {

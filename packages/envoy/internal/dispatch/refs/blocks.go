@@ -2255,7 +2255,7 @@ type OwedBlock struct {
 func OwedBlockNode(ctx context.Context, q store.Queryer, who model.Actor, nodeID string) (block OwedBlock, owed bool, err error) {
 	refKey, blockID, addressed := strings.Cut(nodeID, "#")
 	args := []any{nodeID, refKey, VisibilityArg(who), blockID}
-	readable, err := heldAccess(&args, who, graphstore.KindArtifact, "a.ref_key", "$3", true)
+	readable, err := heldAccess(&args, who, graphstore.KindArtifact, "a.ref_key", true)
 	if err != nil {
 		return OwedBlock{}, false, err
 	}

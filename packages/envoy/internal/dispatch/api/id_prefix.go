@@ -163,7 +163,7 @@ func (s *server) wholeID(
 	who model.Actor,
 	viewer refs.Viewer,
 ) (string, error) {
-	candidate, err := refs.ResolvePrefix(ctx, s.scopeCacheQueryer(ctx), who, kind, scope, prefix, viewer)
+	candidate, err := refs.ResolvePrefix(ctx, s.deps.Store.Pool, who, kind, scope, prefix, viewer)
 	switch {
 	case err == nil:
 		return candidate.ID, nil

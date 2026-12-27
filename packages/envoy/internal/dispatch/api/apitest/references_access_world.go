@@ -23,7 +23,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphseedtest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
-	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 // Client sends one request to a Dispatch server and answers its status and body: as login, where
@@ -43,7 +42,7 @@ type ReferencesAccessDatabase interface {
 }
 
 // The readers of a references access world, as c-access names them: the first may read the
-// private project, is the author of the reserved block and lens and is a party of the
+// private project, is the author of the reserved lens and constraint and is a party of the
 // conversations; the second is a full member who may read the public project alone; the third is
 // a restricted member the public project's list names.
 const (
@@ -81,7 +80,7 @@ type ReferencesAccessWorld struct {
 	blocks          map[string][]string
 	values          map[string]string
 	marks           []referencesAccessMark
-	finding         referencesAccessFinding
+	stored          map[string]referencesAccessStored
 	windows         int
 	scalars         map[string]referencesAccessScalar
 	scalarTimes     map[time.Time]string
@@ -95,10 +94,9 @@ type referencesAccessMark struct {
 	tuple int64
 }
 
-type referencesAccessFinding struct {
-	node    graphstore.Node
-	tuples  []graphstore.Tuple
-	address string
+type referencesAccessStored struct {
+	node   graphstore.Node
+	tuples []graphstore.Tuple
 }
 
 const (
@@ -107,11 +105,12 @@ const (
 	referencesAccessPrivate    = "PRIV"
 	referencesAccessPublic     = "PUB"
 	referencesAccessSession    = "refs-access-session"
-	referencesAccessRole       = "legion-priv-reviewer"
 	referencesAccessCommit     = "1111111111111111111111111111111111111111"
 	referencesAccessFootnoted  = 16
 	referencesAccessCheck      = `run="go test ./..." negative_control="Break the read and watch it fail."`
 	referencesAccessTreeHeader = "Dispatch-Trees"
+
+	referencesAccessRequirement = "xneed"
 )
 
 // SeedReferencesAccess writes c-access's seed into the database client's server serves: P, a
@@ -126,10 +125,9 @@ func SeedReferencesAccess(t testing.TB, client Client, database ReferencesAccess
 
 // SeedReferencesAccessWithout writes c-access's seed without the rows the second reader may not
 // read: the same writes in the same order less each write of such a row, P a private project with
-// no rows, a readable text word for word, a parent in P left unset, the reserved block and lens
-// left out, the finding's tie to that lens left out, and the retired document kept retired. full
-// is the full seed's world, which a read of a node this database does not hold takes its address
-// from.
+// no rows, a readable text word for word, a parent in P left unset, and a readable lens that stands
+// on a result of P stored with no place. full is the full seed's world, which a read of a node this
+// database does not hold takes its address from.
 func SeedReferencesAccessWithout(t testing.TB, client Client, database ReferencesAccessDatabase, full *ReferencesAccessWorld) *ReferencesAccessWorld {
 	t.Helper()
 	s := newReferencesAccessSeeder(t, client, database, referencesAccessSeed, full)
@@ -138,8 +136,8 @@ func SeedReferencesAccessWithout(t testing.TB, client Client, database Reference
 }
 
 // SeedReferencesAuthorHalf writes the pair of c-access with no private project: PUB, an issue of
-// it, a lens on that issue reserved for the first reader, and a finding of that lens nobody
-// reserved.
+// it, a lens on that issue the first reader reserves with its finding, and an open lens the
+// reserved one triggered.
 func SeedReferencesAuthorHalf(t testing.TB, client Client, database ReferencesAccessDatabase) *ReferencesAccessWorld {
 	t.Helper()
 	s := newReferencesAccessSeeder(t, client, database, referencesAuthorHalfSeed, nil)
@@ -147,8 +145,8 @@ func SeedReferencesAuthorHalf(t testing.TB, client Client, database ReferencesAc
 	return s.finish()
 }
 
-// SeedReferencesAuthorHalfWithout writes the same pair with the finding alone: the reserved lens and
-// the finding's tie to it left out.
+// SeedReferencesAuthorHalfWithout writes the same pair with the open lens alone, which nothing
+// triggered.
 func SeedReferencesAuthorHalfWithout(t testing.TB, client Client, database ReferencesAccessDatabase, full *ReferencesAccessWorld) *ReferencesAccessWorld {
 	t.Helper()
 	s := newReferencesAccessSeeder(t, client, database, referencesAuthorHalfSeed, full)
@@ -168,7 +166,7 @@ func newReferencesAccessSeeder(t testing.TB, client Client, database ReferencesA
 	t.Helper()
 	world := &ReferencesAccessWorld{
 		seed: seed, addresses: map[string]string{}, keys: map[string]string{}, documents: map[string]string{}, values: map[string]string{},
-		blocks: map[string][]string{},
+		blocks: map[string][]string{}, stored: map[string]referencesAccessStored{},
 	}
 	world.full = world
 	if full != nil {
@@ -206,24 +204,21 @@ func (s *referencesAccessSeeder) seedAccess() {
 	s.issue("P2", true, referencesAccessPrivate, "The parent of Y", "", "")
 	s.issue("P3", true, referencesAccessPrivate, "The issue of P that X mentions", "", "")
 	s.issue("P4", true, referencesAccessPrivate, "The issue of P whose items mention X", "", "")
-	s.issue("P5", true, referencesAccessPrivate, "The issue of P the third document moves into", "", "")
+	s.issue("P5", true, referencesAccessPrivate, "The parent of the issue that holds the retired document", "", "")
 	s.issue("P6", true, referencesAccessPrivate, "The issue of P its lens stands under", "", "")
-	s.issue("R", false, referencesAccessPublic, "The issue of PUB that holds the retired document", "", "")
-	s.issue("L1", false, referencesAccessPublic, "The issue the first moved document leaves", "", "")
-	s.issue("L2", false, referencesAccessPublic, "The issue the second moved document leaves", "", "")
-	s.issue("L3", false, referencesAccessPublic, "The issue the third moved document leaves", "", "")
-	s.issue("D", false, referencesAccessPublic, "The issue the moved documents of PUB move to", "", "")
+	s.issue("R", false, referencesAccessPublic, "The issue of PUB that holds the retired document", "P5", "")
+	s.issue("A", false, referencesAccessPublic, "The issue whose items are anchored to its document", "", "")
 	s.issue("S", false, referencesAccessPublic, "The issue whose document links to a block of P", "", "")
 	s.issue("G", false, referencesAccessPublic, "The issue the reserved lens stands under", "", "")
 	s.issue("F", false, referencesAccessPublic, "The issue of the footnoted documents", "", "")
-	s.issue("Z", false, referencesAccessPublic, "The issue of PUB that only the third moved document's block cites", "", "")
 	s.comment("first reader's comment", false, "R", "The first reader writes on PUB before she writes anywhere else.", "")
 
 	s.document("member of P", true, "P4", "member.md", "# Member\n\nA document of P that X's spec links to.\n")
 	s.document("retired document", false, "R", "retired.md", "# Retired\n\nA document of PUB that X's spec links to.\n")
 	s.document("verification of P1", true, "P1", "verification.md", ":::check{#pcheck "+referencesAccessCheck+"}\nThe parent of X answers.\n:::\n")
 	s.issue("X", false, referencesAccessPublic, "The issue read", "P1",
-		"# X\n\nIt names "+s.address("P3")+", "+s.address("member of P")+" and "+s.address("retired document")+".\n")
+		"# X\n\nIt names "+s.address("P3")+", "+s.address("member of P")+" and "+s.address("retired document")+".\n\n"+
+			":::requirement{#"+referencesAccessRequirement+"}\nThe issue read answers.\n:::\n")
 	s.document("verification of X", false, "X", "verification.md", ":::check{#xcheck "+referencesAccessCheck+"}\nThe issue read answers.\n:::\n")
 	s.issue("Y", false, referencesAccessPublic, "The issue of PUB that mentions X", "P2", "# Y\n\nIt mentions "+s.address("X")+".\n")
 	s.issue("child of X", true, referencesAccessPrivate, "The issue of P whose parent is X", "X", "")
@@ -234,13 +229,7 @@ func (s *referencesAccessSeeder) seedAccess() {
 	s.write("deleted comment of P deleted", true, func() {
 		s.send("delete the second comment of P", http.MethodDelete, "/api/v1/comments/"+s.id("deleted comment of P"), nil, http.StatusOK)
 	})
-	s.write("ask of P", true, func() {
-		created := s.send("open the ask on the notes of P", http.MethodPost, "/api/v1/issues/"+s.world.keys["P4"]+"/asks", map[string]any{
-			"question": "Does " + s.address("X") + " ship first?",
-			"anchor":   map[string]any{"artifact": s.world.documents["notes of P"], "quote": "These cite"},
-		}, http.StatusCreated)
-		s.holdItem("ask of P", "ask", "P4", stringField(s.t, created, "id"))
-	})
+	s.ask("ask of P", true, "P4", "Does "+s.address("X")+" ship first?", "notes of P", "These cite")
 	s.message("message of P", "This message cites "+s.address("X")+".")
 	s.message("second message of P", "This message cites "+s.address("X")+" from its block.")
 	s.write("component of P", true, func() {
@@ -251,37 +240,11 @@ func (s *referencesAccessSeeder) seedAccess() {
 		s.exec("store P's component", `
 			insert into components (project_key, id, title, prose, parent, snapshot_id, source_id)
 			values ($1, 'vault', 'The vault', $2, null, 1, 1)`, referencesAccessPrivate, "The vault serves "+s.address("X")+".")
-		s.link("the component's link to X", "component", referencesAccessPrivate+"/vault", "X")
 		s.hold("component of P", "dispatch://"+referencesAccessPrivate+"/component/vault")
 	})
-	s.write("constraint of P", true, func() {
-		created := s.send("write the constraint of P", http.MethodPost, "/api/v1/issues/"+s.world.keys["P4"]+"/constraints", map[string]any{
-			"standard": "The vault standard", "reference": "The standard " + s.address("X") + " keeps",
-		}, http.StatusCreated)
-		s.holdStored("constraint of P", graphstore.KindConstraint, stringField(s.t, created, "id"))
-	})
-	s.write("constraint of P links X", true, func() {
-		s.link("the constraint's link to X", graphstore.KindConstraint, s.id("constraint of P"), "X")
-	})
+	s.constraint("constraint of P", "P4", map[string]any{"standard": "The vault standard", "reference": "The standard " + s.address("X") + " keeps"})
 	s.result("result on the child of X", "child of X", "xcheck")
 	s.result("result on X", "X", "pcheck")
-	s.write("session links X", true, func() {
-		s.seedNodes("the session's node", graphstore.SessionNode(referencesAccessSession, s.firstReader(), s.at(), graphstore.NoEvent))
-		s.link("the session's link to X", graphstore.KindSession, referencesAccessSession, "X")
-	})
-	s.write("role of P links X", true, func() {
-		s.seedNodes("the role's node", graphstore.RoleNode(referencesAccessRole, s.firstReader(), s.at(), graphstore.NoEvent))
-		s.link("the role's link to X", graphstore.KindRole, referencesAccessRole, "X")
-	})
-	s.write("role's page links X", true, func() {
-		page := graphstore.RolePageID(referencesAccessRole)
-		s.seedNodes("the role's page", graphstore.PageNode(page, s.firstReader(), s.at(), graphstore.NoEvent))
-		s.seedTuples("the page's place under its role", graphstore.Tuple{
-			FromKind: graphstore.KindPage, FromID: page, Kind: graphstore.TuplePartOf, ToKind: graphstore.KindRole, ToID: referencesAccessRole,
-			At: s.at(), Who: s.firstReader(), SourceEvent: graphstore.NoEvent, Asserted: true,
-		})
-		s.link("the page's link to X", graphstore.KindPage, page, "X")
-	})
 	s.write("direct message", true, func() {
 		created := s.send("send the direct message", http.MethodPost, "/api/v1/agents/"+referencesAccessSession+"/messages", map[string]any{
 			"body": "This direct message cites " + s.address("X") + ".", "delivery": "btw",
@@ -303,65 +266,33 @@ func (s *referencesAccessSeeder) seedAccess() {
 		s.world.documents["conversation file"] = id
 		s.hold("conversation file", "dispatch://agent/"+referencesAccessSession+"/artifact/"+slug)
 	})
-	s.write("conversation's comment", true, func() {
-		var refKey string
-		if err := s.database.QueryRow(s.t.Context(), `select ref_key from artifacts where id = $1::uuid`, s.world.documents["conversation file"]).Scan(&refKey); err != nil {
-			s.t.Fatalf("read the conversation file's address: %v", err)
-		}
-		id, err := WriteConversationFileComment(s.t.Context(), s.database, s.world.documents["conversation file"], refKey, referencesAccessSession,
-			"This comment cites "+s.address("X")+".")
-		if err != nil {
-			s.t.Fatalf("write the comment on the conversation's file: %v", err)
-		}
-		s.value(id, "conversation's comment")
-		s.hold("conversation's comment", "dispatch://"+s.world.keys["X"]+"/comment/"+id)
-	})
 
-	s.document("first moved document", false, "L1", "moved-one.md", "# Moved one\n\nIt cites "+s.address("L1")+".\n")
-	s.document("block of P beside the first", true, "P4", "beside-one.md", "# Beside one\n\nIt cites "+s.address("L1")+".\n")
-	s.document("second moved document", false, "L2", "moved-two.md", "# Moved two\n\nIt cites "+s.address("L2")+".\n")
-	if s.without {
-		s.document("reserved document", false, "L2", "beside-two.md", "# Beside two\n")
-	} else {
-		s.document("reserved document", false, "L2", "beside-two.md", "# Beside two\n\nIt cites "+s.address("L2")+".\n")
-	}
-	s.write("reserved block", true, func() {
-		block := s.citingBlock("reserved document")
-		s.reserve("the block of PUB beside the second", refs.BlockNodeKind, block)
-	})
-	s.document("third moved document", true, "L3", "moved-three.md", "# Moved three\n\nIt cites "+s.address("Z")+".\n")
-	s.comment("anchored comment", false, "L3", "This comment on the third document cites "+s.address("X")+".", "third moved document")
-	s.move("first moved document moved", false, "first moved document", "D")
-	s.move("second moved document moved", false, "second moved document", "D")
-	s.move("third moved document moved into P", true, "third moved document", "P5")
-	s.document("pointers", false, "S", "pointers.md", "# Pointers\n\nIt cites "+s.blockAddress("block of P beside the first")+
-		" and "+s.blockAddress("first moved document")+".\n")
+	s.document("anchored document", false, "A", "anchored.md", "# Anchored\n\nIt cites "+s.address("Y")+".\n")
+	s.comment("anchored comment", false, "A", "This comment on the document cites "+s.address("X")+".", "anchored document")
+	s.ask("anchored ask", false, "A", "Does "+s.address("X")+" follow the document?", "anchored document", "It cites")
+	s.document("pointers", false, "S", "pointers.md", "# Pointers\n\nIt cites "+s.blockAddress("notes of P")+".\n")
 	s.blockAddress("pointers")
 
-	s.write("lens of PUB", true, func() { s.lens("G", "lens of PUB") })
-	s.finding("finding of PUB", "G", "lens of PUB", "The finding of PUB.")
-	s.write("lens of PUB reserved", true, func() { s.reserve("the lens of PUB", graphstore.KindLens, s.id("lens of PUB")) })
+	s.constraint("reserved constraint", "X", map[string]any{
+		"standard": "The first reader's own rule", "reference": "Her notes", "visibility": graphstore.VisibilityAuthor,
+	})
+	s.write("requirement of X points at the reserved constraint", true, func() {
+		s.send("point X's requirement at the reserved constraint", http.MethodPost,
+			"/api/v1/issues/"+s.world.keys["X"]+"/nodes/"+url.PathEscape(s.world.keys["X"]+"/spec#"+referencesAccessRequirement)+"/pointers",
+			map[string]any{"kind": graphstore.TupleConstrainedBy, "action": "append", "to": s.address("reserved constraint")}, http.StatusOK)
+	})
+	s.reservedLens()
+	s.lensOnHiddenResult()
 
 	s.write("retired document retired", false, func() {
 		tx := s.begin("retire the document of PUB")
 		defer tx.Rollback(s.t.Context())
-		if _, err := docs.RetireDocument(s.t.Context(), tx, s.world.documents["retired document"], s.firstReader(), "Replaced by a pre-mortem lens of P."); err != nil {
+		if _, err := docs.RetireDocument(s.t.Context(), tx, s.world.documents["retired document"], s.firstReader(), "Replaced by a pre-mortem lens."); err != nil {
 			s.t.Fatalf("retire the document of PUB: %v", err)
 		}
 		s.commit(tx, "retire the document of PUB")
 	})
-	s.write("lens of P", true, func() { s.lens("P6", "lens of P") })
-	s.write("retired document moved to the lens of P", true, func() {
-		var refKey string
-		if err := s.database.QueryRow(s.t.Context(), `select ref_key from artifacts where id = $1::uuid`, s.world.documents["retired document"]).Scan(&refKey); err != nil {
-			s.t.Fatalf("read the retired document's address: %v", err)
-		}
-		s.seedTuples("the retired document's move to the lens of P", graphstore.Tuple{
-			FromKind: graphstore.KindArtifact, FromID: refKey, Kind: graphstore.TupleMovedTo, ToKind: graphstore.KindLens, ToID: s.id("lens of P"),
-			At: s.at(), Who: s.firstReader(), SourceEvent: graphstore.NoEvent, Asserted: true,
-		})
-	})
-	s.finding("finding of P", "P6", "lens of P", "The finding of P.")
+	s.lens("lens of P", true, "P6", map[string]any{"findings": []string{"The finding of P."}})
 	s.write("risk of P", true, func() {
 		created := s.send("write the risk of P", http.MethodPost, "/api/v1/issues/"+s.world.keys["P6"]+"/risks", map[string]any{
 			"lens": s.address("lens of P"), "heading": "The vault opens", "early_warning": "The vault hums", "prevention": "Lock the vault",
@@ -374,6 +305,16 @@ func (s *referencesAccessSeeder) seedAccess() {
 		s.document(name, false, "F", "footnoted-"+strconv.Itoa(number)+".md", footnoted(s.address("X"), name))
 	}
 	s.document("footnoted of P", true, "P4", "footnoted.md", footnoted(s.address("X"), "footnoted of P"))
+
+	s.ask("followed ask", false, "X", "Who follows this?", "", "")
+	s.write("followed ask followed by the session of P", true, func() {
+		s.send("follow the ask", http.MethodPut, "/api/v1/asks/"+s.id("followed ask")+"/followers/"+referencesAccessSession, nil, http.StatusNoContent)
+	})
+	linked := []string{"conversation file", "direct message", "component of P", "constraint of P", "reserved constraint", "reserved lens", "Y"}
+	for index, label := range linked {
+		linked[index] = s.address(label)
+	}
+	s.comment("comment that links every other kind", false, "X", "See "+strings.Join(linked, ", ")+".", "")
 }
 
 func (s *referencesAccessSeeder) seedAuthorHalf() {
@@ -381,9 +322,60 @@ func (s *referencesAccessSeeder) seedAuthorHalf() {
 	s.project("project PUB", referencesAccessPublic)
 	s.readers(false)
 	s.issue("G", false, referencesAccessPublic, "The issue the reserved lens stands under", "", "")
-	s.write("lens of PUB", true, func() { s.lens("G", "lens of PUB") })
-	s.finding("finding of PUB", "G", "lens of PUB", "The finding of PUB.")
-	s.write("lens of PUB reserved", true, func() { s.reserve("the lens of PUB", graphstore.KindLens, s.id("lens of PUB")) })
+	s.comment("first reader's comment", false, "G", "The first reader writes before she reserves anything.", "")
+	s.reservedLens()
+}
+
+// reservedLens writes a lens the first reader reserves with its finding, and an open lens that names
+// it as what triggered it; without the reserved lens, the open one names nothing.
+func (s *referencesAccessSeeder) reservedLens() {
+	s.t.Helper()
+	s.lens("reserved lens", true, "G", map[string]any{"visibility": graphstore.VisibilityAuthor, "findings": []string{"The reserved finding."}})
+	triggered := map[string]any{}
+	if !s.without {
+		triggered["triggered_by"] = s.address("reserved lens")
+	}
+	s.lens("triggered lens", false, "G", triggered)
+}
+
+// lensOnHiddenResult writes a lens of X, with a finding, on the result P recorded against X's check.
+// Without the result no route can place the lens, so its node and its finding's are stored as the
+// full seed holds them, less the lens's place.
+func (s *referencesAccessSeeder) lensOnHiddenResult() {
+	s.t.Helper()
+	const label = "lens on the result"
+	if !s.without {
+		s.lens(label, false, "X", map[string]any{"on": s.address("result on the child of X"), "findings": []string{"The finding on the result."}})
+		finding := s.address(label + "'s finding")
+		s.world.stored[label] = s.readStored(graphstore.KindLens, s.id(label))
+		s.world.stored[label+"'s finding"] = s.readStored(refs.BlockNodeKind, graphstore.FindingID(s.id(label), finding[strings.LastIndex(finding, "#b-")+3:]))
+		return
+	}
+	s.write(label, false, func() {
+		var nodes []graphstore.Node
+		var tuples []graphstore.Tuple
+		for _, label := range []string{label, label + "'s finding"} {
+			held := s.world.full.stored[label]
+			held.node.MadeAt, held.node.SourceEvent = s.at(), graphstore.NoEvent
+			nodes = append(nodes, held.node)
+			for _, tuple := range held.tuples {
+				if tuple.ToKind != refs.ResultNodeKind {
+					tuple.At, tuple.SourceEvent = s.at(), graphstore.NoEvent
+					tuples = append(tuples, tuple)
+				}
+			}
+			s.hold(label, s.world.full.addresses[label])
+		}
+		tx := s.begin("store the lens with no place")
+		defer tx.Rollback(s.t.Context())
+		if err := graphseedtest.SeedNodes(s.t.Context(), tx, nodes...); err != nil {
+			s.t.Fatalf("store the lens with no place: %v", err)
+		}
+		if err := graphseedtest.SeedTuples(s.t.Context(), tx, tuples...); err != nil {
+			s.t.Fatalf("store the facts of the lens with no place: %v", err)
+		}
+		s.commit(tx, "store the lens with no place")
+	})
 }
 
 func footnoted(issue, name string) string {
@@ -622,77 +614,72 @@ func (s *referencesAccessSeeder) result(label, issue, check string) {
 	})
 }
 
-func (s *referencesAccessSeeder) lens(issue, label string) string {
+func (s *referencesAccessSeeder) ask(label string, hidden bool, issue, question, anchor, quote string) {
 	s.t.Helper()
-	key := s.world.keys[issue]
-	invoked := s.send("invoke "+label, http.MethodPost, "/api/v1/issues/"+key+"/lenses", map[string]any{
-		"on": "dispatch://" + key, "kind": graphstore.LensKindPreMortem,
-	}, http.StatusCreated)
-	id := stringField(s.t, invoked, "id")
-	s.holdStored(label, graphstore.KindLens, id)
-	return id
-}
-
-func (s *referencesAccessSeeder) finding(label, issue, lens, words string) {
-	s.t.Helper()
-	if !s.without || label != "finding of PUB" {
-		s.write(label, lens == "lens of P", func() {
-			lensID := s.id(lens)
-			added := s.send("add "+label, http.MethodPost, "/api/v1/issues/"+s.world.keys[issue]+"/nodes/"+
-				url.PathEscape(graphstore.KindLens+"/"+lensID)+"/findings", map[string]any{"text": words}, http.StatusCreated)
-			blockID := stringField(s.t, added, "block_id")
-			s.value(blockID, label)
-			s.hold(label, refs.BlockRef(refs.StoreRef(graphstore.KindLens, lensID), blockID))
-			if label == "finding of PUB" {
-				s.world.finding = s.readFinding(graphstore.FindingID(lensID, blockID), s.address(label))
-			}
-		})
-		return
-	}
-	s.write(label, false, func() {
-		held := s.world.full.finding
-		node := held.node
-		node.MadeAt, node.SourceEvent = s.at(), graphstore.NoEvent
-		tuples := make([]graphstore.Tuple, 0, len(held.tuples))
-		for _, tuple := range held.tuples {
-			if tuple.Kind == graphstore.TuplePartOf && tuple.ToKind == graphstore.KindLens {
-				continue
-			}
-			tuple.At, tuple.SourceEvent = s.at(), graphstore.NoEvent
-			tuples = append(tuples, tuple)
+	s.write(label, hidden, func() {
+		input := map[string]any{"question": question}
+		if anchor != "" {
+			input["anchor"] = map[string]any{"artifact": s.world.documents[anchor], "quote": quote}
 		}
-		s.seedNodes("the finding of PUB with no lens", node)
-		s.seedTuples("the facts of the finding of PUB with no lens", tuples...)
-		s.hold(label, held.address)
+		created := s.send("open "+label, http.MethodPost, "/api/v1/issues/"+s.world.keys[issue]+"/asks", input, http.StatusCreated)
+		s.holdItem(label, "ask", issue, stringField(s.t, created, "id"))
 	})
 }
 
-func (s *referencesAccessSeeder) readFinding(id, address string) referencesAccessFinding {
+func (s *referencesAccessSeeder) constraint(label, issue string, input map[string]any) {
+	s.t.Helper()
+	s.write(label, true, func() {
+		created := s.send("write "+label, http.MethodPost, "/api/v1/issues/"+s.world.keys[issue]+"/constraints", input, http.StatusCreated)
+		s.holdStored(label, graphstore.KindConstraint, stringField(s.t, created, "id"))
+	})
+}
+
+func (s *referencesAccessSeeder) lens(label string, hidden bool, issue string, input map[string]any) {
+	s.t.Helper()
+	s.write(label, hidden, func() {
+		key := s.world.keys[issue]
+		body := map[string]any{"on": "dispatch://" + key, "kind": graphstore.LensKindPreMortem}
+		maps.Copy(body, input)
+		invoked := s.send("invoke "+label, http.MethodPost, "/api/v1/issues/"+key+"/lenses", body, http.StatusCreated)
+		s.holdStored(label, graphstore.KindLens, stringField(s.t, invoked, "id"))
+		findings, _ := invoked["findings"].([]any)
+		if wrote, _ := body["findings"].([]string); len(findings) != len(wrote) || len(findings) > 1 {
+			s.t.Fatalf("%s answers the findings %v, want those of %v, one at most", label, findings, body)
+		}
+		for _, finding := range findings {
+			finding, _ := finding.(map[string]any)
+			s.value(stringField(s.t, finding, "block_id"), label+"'s finding")
+			s.hold(label+"'s finding", stringField(s.t, finding, "address"))
+		}
+	})
+}
+
+func (s *referencesAccessSeeder) readStored(kind, id string) referencesAccessStored {
 	s.t.Helper()
 	ctx := s.t.Context()
-	tx := s.begin("read the finding of PUB")
+	tx := s.begin("read the stored " + kind)
 	defer tx.Rollback(ctx)
-	node, found, err := graphstore.ReadAnyNode(ctx, tx, refs.BlockNodeKind, id)
+	node, found, err := graphstore.ReadAnyNode(ctx, tx, kind, id)
 	if err != nil || !found {
-		s.t.Fatalf("read the finding %s: found=%t err=%v", id, found, err)
+		s.t.Fatalf("read the %s %s: found=%t err=%v", kind, id, found, err)
 	}
 	rows, err := tx.Query(ctx, `
 		select kind, to_kind, to_id, who, asserted from graph_tuples
 		where from_kind = $1 and from_id = $2
-		order by seq`, refs.BlockNodeKind, id)
+		order by seq`, kind, id)
 	if err != nil {
-		s.t.Fatalf("read the facts of the finding %s: %v", id, err)
+		s.t.Fatalf("read the facts of the %s %s: %v", kind, id, err)
 	}
 	defer rows.Close()
-	held := referencesAccessFinding{node: node, address: address}
+	held := referencesAccessStored{node: node}
 	for rows.Next() {
-		tuple := graphstore.Tuple{FromKind: refs.BlockNodeKind, FromID: id}
+		tuple := graphstore.Tuple{FromKind: kind, FromID: id}
 		var who []byte
 		if err := rows.Scan(&tuple.Kind, &tuple.ToKind, &tuple.ToID, &who, &tuple.Asserted); err != nil {
-			s.t.Fatalf("read a fact of the finding %s: %v", id, err)
+			s.t.Fatalf("read a fact of the %s %s: %v", kind, id, err)
 		}
 		if err := json.Unmarshal(who, &tuple.Who); err != nil {
-			s.t.Fatalf("decode the writer of a fact of the finding %s: %v", id, err)
+			s.t.Fatalf("decode the writer of a fact of the %s %s: %v", kind, id, err)
 		}
 		if graphstore.IsBaseAttribute(tuple.Kind) {
 			continue
@@ -700,49 +687,9 @@ func (s *referencesAccessSeeder) readFinding(id, address string) referencesAcces
 		held.tuples = append(held.tuples, tuple)
 	}
 	if err := rows.Err(); err != nil {
-		s.t.Fatalf("read the facts of the finding %s: %v", id, err)
+		s.t.Fatalf("read the facts of the %s %s: %v", kind, id, err)
 	}
 	return held
-}
-
-func (s *referencesAccessSeeder) reserve(what, kind, id string) {
-	s.t.Helper()
-	ctx := s.t.Context()
-	tx := s.begin("reserve " + what)
-	defer tx.Rollback(ctx)
-	node, found, err := graphstore.ReadAnyNode(ctx, tx, kind, id)
-	if err != nil || !found {
-		s.t.Fatalf("read %s %s to reserve it: found=%t err=%v", kind, id, found, err)
-	}
-	if err := graphseedtest.SeedAuthorOnly(ctx, tx, node); err != nil {
-		s.t.Fatalf("reserve %s for its author: %v", what, err)
-	}
-	s.commit(tx, "reserve "+what)
-}
-
-func (s *referencesAccessSeeder) seedNodes(what string, nodes ...graphstore.Node) {
-	s.t.Helper()
-	tx := s.begin(what)
-	defer tx.Rollback(s.t.Context())
-	if err := graphseedtest.SeedNodes(s.t.Context(), tx, nodes...); err != nil {
-		s.t.Fatalf("%s: %v", what, err)
-	}
-	s.commit(tx, what)
-}
-
-func (s *referencesAccessSeeder) seedTuples(what string, tuples ...graphstore.Tuple) {
-	s.t.Helper()
-	tx := s.begin(what)
-	defer tx.Rollback(s.t.Context())
-	if err := graphseedtest.SeedTuples(s.t.Context(), tx, tuples...); err != nil {
-		s.t.Fatalf("%s: %v", what, err)
-	}
-	s.commit(tx, what)
-}
-
-func (s *referencesAccessSeeder) link(what, kind, id, target string) {
-	s.t.Helper()
-	s.exec(what, `insert into refs (from_kind, from_id, to_kind, to_id) values ($1, $2, 'issue', $3) on conflict do nothing`, kind, id, s.world.keys[target])
 }
 
 func (s *referencesAccessSeeder) citingBlock(document string) string {
@@ -767,37 +714,6 @@ func (s *referencesAccessSeeder) blockAddress(document string) string {
 	address := refs.BlockRef(s.address(document), node[strings.LastIndex(node, "#")+1:])
 	s.hold(document+" block", address)
 	return address
-}
-
-func (s *referencesAccessSeeder) move(label string, hidden bool, document, issue string) {
-	s.t.Helper()
-	s.write(label, hidden, func() {
-		if label == "first moved document moved" {
-			s.blockAddress(document)
-		}
-		if label == "third moved document moved into P" {
-			s.blockAddress(document)
-		}
-		tx := s.begin(label)
-		defer tx.Rollback(s.t.Context())
-		s.moveDocument(tx, s.world.documents[document], s.world.keys[issue])
-		s.commit(tx, label)
-	})
-}
-
-func (s *referencesAccessSeeder) moveDocument(tx pgx.Tx, document, issue string) {
-	s.t.Helper()
-	ctx := s.t.Context()
-	if _, err := tx.Exec(ctx, `
-		update artifacts set issue_key = $2, project_key = (select project_key from issues where key = $2)
-		where id = $1::uuid`, document, issue); err != nil {
-		s.t.Fatalf("move the document %s to %s: %v", document, issue, err)
-	}
-	if _, err := tx.Exec(ctx, `
-		update search_items set issue_key = $2, project_key = (select project_key from issues where key = $2)
-		where kind = 'document' and id = $1`, document, issue); err != nil {
-		s.t.Fatalf("relabel the search item of the document %s moved to %s: %v", document, issue, err)
-	}
 }
 
 func (s *referencesAccessSeeder) labelBlocks() {
@@ -845,68 +761,6 @@ func (s *referencesAccessSeeder) labelRows(tx pgx.Tx, label, sql, id string) {
 	}
 }
 
-// WriteConversationFileComment writes a comment of session on the conversation file fileID, at
-// the address fileRefKey, as the seed command's comment writer writes one, which no API route
-// writes: the comment's node and who wrote it through the store's writer, then its row, its blocks
-// and their links, its windows and its own mentions, in one transaction. It answers the comment's
-// id.
-func WriteConversationFileComment(ctx context.Context, database ReferencesAccessDatabase, fileID, fileRefKey, session, body string) (string, error) {
-	tx, err := database.Begin(ctx)
-	if err != nil {
-		return "", fmt.Errorf("begin the comment on %s: %w", fileRefKey, err)
-	}
-	defer tx.Rollback(ctx)
-	var id string
-	var at time.Time
-	if err := tx.QueryRow(ctx, `select gen_random_uuid()::text, now()`).Scan(&id, &at); err != nil {
-		return "", fmt.Errorf("draw the comment's id: %w", err)
-	}
-	author := model.Actor{Kind: "session", ID: session}
-	project, parties := graphstore.SessionScope("", session)
-	node, tuples := graphstore.CommentFacts(nil, id, author, at, graphstore.NoEvent, "", fileRefKey, project, parties)
-	authors, facts, named := graphstore.AuthorFacts(graphstore.KindComment, id, author, at, graphstore.NoEvent)
-	if !named {
-		return "", fmt.Errorf("the session %s names nobody the store can name", session)
-	}
-	for index := range authors {
-		authors[index].Restates = true
-	}
-	if err := graphstore.Write(ctx, tx, append([]graphstore.Node{node}, authors...), append(tuples, facts...)); err != nil {
-		return "", fmt.Errorf("write the comment's node: %w", err)
-	}
-	recorded, err := json.Marshal(author)
-	if err != nil {
-		return "", fmt.Errorf("encode the comment's author: %w", err)
-	}
-	if _, err := tx.Exec(ctx, `
-		insert into comments (id, artifact_id, author, body, created_at, node_kind, node_address)
-		values ($1::uuid, $2::uuid, $3::jsonb, $4, $5, $6, $1)`, id, fileID, recorded, body, at, graphstore.KindComment); err != nil {
-		return "", fmt.Errorf("write the comment's row: %w", err)
-	}
-	located := text.ExtractAt(body, text.Origins{})
-	if _, err := refs.IndexItem(ctx, tx, refs.ItemComment, id, body, text.Origins{}, at, located, nil); err != nil {
-		return "", fmt.Errorf("index the comment's blocks: %w", err)
-	}
-	if _, err := refs.WriteItemWindows(ctx, tx, refs.ItemComment, id); err != nil {
-		return "", fmt.Errorf("write the comment's windows: %w", err)
-	}
-	for _, ref := range text.Refs(located) {
-		target, ok := refs.TargetOf(ref)
-		if !ok {
-			continue
-		}
-		if _, err := tx.Exec(ctx, `
-			insert into refs (from_kind, from_id, to_kind, to_id, created_at) values ('comment', $1, $2, $3, $4)
-			on conflict do nothing`, id, target.Kind, target.ID, at); err != nil {
-			return "", fmt.Errorf("write the comment's mention of %s %s: %w", target.Kind, target.ID, err)
-		}
-	}
-	if err := tx.Commit(ctx); err != nil {
-		return "", fmt.Errorf("commit the comment on %s: %w", fileRefKey, err)
-	}
-	return id, nil
-}
-
 func (w *ReferencesAccessWorld) address(label string) string {
 	if address, held := w.addresses[label]; held {
 		return address
@@ -926,26 +780,25 @@ func (w *ReferencesAccessWorld) Reads() []ReferencesAccessRead {
 	var reads []ReferencesAccessRead
 	trees := []http.Header{nil, {referencesAccessTreeHeader: {"1"}}}
 	readers := []string{ReferencesAccessFirstReader, ReferencesAccessSecondReader, ReferencesAccessThirdReader}
-	nodes := []referencesAccessNode{{"X", true}, {"Y", true}, {"Z", true}, {"retired document", true}, {"L1", true}, {"L2", true}, {"L3", true},
-		{"anchored comment", true}, {"pointers block", true}, {"finding of PUB", true},
+	nodes := []referencesAccessNode{{"X", true}, {"Y", true}, {"R", true}, {"G", true}, {"retired document", true}, {"requirement of X", true},
+		{"anchored document", true}, {"anchored comment", true}, {"anchored ask", true}, {"followed ask", true}, {"pointers block", true},
+		{"comment that links every other kind", true}, {"triggered lens", true}, {"lens on the result", true}, {"lens on the result's finding", true},
 		{"P3", false}, {"comment of P", false}, {"comment of P block", false}, {"comment of P block, pinned past its revision", false},
 		{"comment of P, a block it does not hold", false}, {"deleted comment of P block", false}, {"ask of P", false}, {"ask of P block", false},
 		{"message of P", false}, {"second message of P", false}, {"second message of P block", false}, {"component of P", false},
 		{"constraint of P", false}, {"result on the child of X", false}, {"result on X", false}, {"direct message", false},
-		{"conversation file", false}, {"conversation's comment", false}, {"conversation's comment block", false},
-		{"third moved document block", false}, {"lens of P", false}, {"finding of P", false}, {"risk of P", false}}
-	backlinks := []string{"X", "Y", "Z", "L1", "L2", "L3"}
+		{"conversation file", false}, {"reserved constraint", false}, {"reserved lens", false}, {"reserved lens's finding", false},
+		{"lens of P", false}, {"lens of P's finding", false}, {"risk of P", false}}
+	backlinks := []string{"X", "Y", "R", "A", "G"}
 	if w.seed == referencesAuthorHalfSeed {
-		nodes, backlinks = []referencesAccessNode{{"finding of PUB", true}}, nil
+		nodes = []referencesAccessNode{{"G", true}, {"triggered lens", true}, {"reserved lens", false}, {"reserved lens's finding", false}}
+		backlinks = []string{"G"}
 		readers = readers[:2]
 	}
 	for _, node := range nodes {
 		address := w.readAddress(node.label)
 		for _, version := range []string{"v1", "v2"} {
 			for _, direction := range []string{"to", "from"} {
-				if w.seed == referencesAuthorHalfSeed && direction == "from" {
-					continue
-				}
 				for _, header := range trees {
 					for _, reader := range readers {
 						reads = append(reads, ReferencesAccessRead{
@@ -984,7 +837,7 @@ func (w *ReferencesAccessWorld) Reads() []ReferencesAccessRead {
 			for _, header := range trees {
 				for _, reader := range readers {
 					reads = append(reads, ReferencesAccessRead{
-						Name:   fmt.Sprintf("%s of %s as %s%s", route.name, issue, reader, treesName(header)),
+						Name:   fmt.Sprintf("%s of %s as %s%s%s", route.name, issue, reader, treesName(header), w.pairName()),
 						Method: http.MethodGet, Path: route.path, Login: reader, Header: header, Backlinks: true, Readable: true, FirstReaderStatus: http.StatusOK,
 					})
 				}
@@ -997,14 +850,11 @@ func (w *ReferencesAccessWorld) Reads() []ReferencesAccessRead {
 // firstReaderStatus is the status the first reader's whole read of the node at label, in
 // direction, answers on the full seed: 200, but 404 for an address no reader's read takes there. A
 // revision past the comment's current one, a block id the comment does not hold and a block of
-// the deleted comment name no block. The third moved document's move rewrote its row, as
-// c-access's seed moves a document, and wrote no move tuple, so the address its block had before
-// the move names no document. An outbound read resolves no result node, since only an inbound
-// read asks the loaders for results (refs.WithResultNodes).
+// the deleted comment name no block. An outbound read resolves no result node, since only an
+// inbound read asks the loaders for results (refs.WithResultNodes).
 func (w *ReferencesAccessWorld) firstReaderStatus(label, direction string) int {
 	switch label {
-	case "comment of P block, pinned past its revision", "comment of P, a block it does not hold", "deleted comment of P block",
-		"third moved document block":
+	case "comment of P block, pinned past its revision", "comment of P, a block it does not hold", "deleted comment of P block":
 		return http.StatusNotFound
 	case "result on the child of X", "result on X":
 		if direction == "from" {
@@ -1032,9 +882,11 @@ func (w *ReferencesAccessWorld) readAddress(label string) string {
 	switch label {
 	case "comment of P block, pinned past its revision":
 		return w.itemBlockAddress("comment of P") + "@v2"
+	case "requirement of X":
+		return refs.BlockRef(w.address("X")+"/spec", referencesAccessRequirement)
 	case "comment of P, a block it does not hold":
 		return w.address("comment of P") + "#b-the-block-it-does-not-hold"
-	case "comment of P block", "deleted comment of P block", "ask of P block", "second message of P block", "conversation's comment block":
+	case "comment of P block", "deleted comment of P block", "ask of P block", "second message of P block":
 		return w.itemBlockAddress(strings.TrimSuffix(label, " block"))
 	}
 	return w.address(label)

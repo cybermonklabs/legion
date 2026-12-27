@@ -300,7 +300,8 @@ func PersonClause(loginExpr, viewerParam string) string {
 // runs is in TestTheListenerRecordUsesItsPrimaryKey: the listener record read through its primary
 // key.
 func SessionClause(sessionExpr, viewerParam string) string {
-	return clause("SessionClause", fmt.Sprintf(`(`+sessionShortcutFormat+`
+	return clause("SessionClause", fmt.Sprintf(`(%[3]s or (%[1]s) = %[2]s::jsonb->>'session'
+		or (%[4]s and not %[5]s)
 		or session_clause_visible((%[1]s), %[2]s::jsonb,
 			case when %[5]s then exists (
 				select 1 from session_projects_filled
@@ -424,7 +425,8 @@ const RosterSessionsSQL = Marker + "SessionClause */ " + `
 // written into the statement does not (refs.TestBacklinkCountStatementReadsEveryArmThroughAnIndex
 // names the arms such a statement moves off their indexes).
 func SessionContentClause(sessionExpr, viewerParam string) string {
-	return clause("SessionContentClause", fmt.Sprintf(`(`+sessionShortcutFormat+`
+	return clause("SessionContentClause", fmt.Sprintf(`(%[3]s or (%[1]s) = %[2]s::jsonb->>'session'
+		or (%[4]s and not %[5]s)
 		or session_content_visible((%[1]s), %[2]s::jsonb))`,
 		sessionExpr, viewerParam, ViewerFlag(viewerParam, "all"), ViewerFlag(viewerParam, "open"),
 		ViewerFlag(viewerParam, "private")))
@@ -450,7 +452,7 @@ func SessionContentClause(sessionExpr, viewerParam string) string {
 // sent none, by the people its writes tied it to, and a session tied to nobody passes no viewer but
 // its own.
 func sessionContentFunctionBody() string {
-	held := liveRosterSQL
+	held := `(select listener.projects from public.route_roster_session_projects listener join public.route_roster roster on roster.id = listener.id where listener.id = true and roster.expires_at > now())`
 	open := ViewerFlag("$2", "open")
 	// ownOnly is a restricted viewer's arm: the viewer's own person is tied to the session, and
 	// nobody else is.

@@ -393,7 +393,6 @@ func (s *server) readMyReplies(r *http.Request, caller model.Actor, read myRepli
 			return displaymodel.MyRepliesResponse{}, err
 		}
 		visibility = access.VisibilityArgument(viewer)
-		caller.Viewer = &viewer
 	}
 	if after != nil {
 		if err := dismissedAfterWritten(ctx, tx, login, read.afterRaw, after, visibility); err != nil {
@@ -424,11 +423,7 @@ func (s *server) readMyReplies(r *http.Request, caller model.Actor, read myRepli
 			}
 			response.Total += total
 		}
-		argument, err := refs.ScopeReaderArg(caller, nil)
-		if err != nil {
-			return displaymodel.MyRepliesResponse{}, err
-		}
-		replyArgs := append(withAfter(myRepliesPageArgs(args, reach, from), after), argument)
+		replyArgs := append(withAfter(myRepliesPageArgs(args, reach, from), after), refs.VisibilityArg(caller))
 		replyRows, err := s.readMyReplyRows(ctx, tx, pageQuery, replyArgs)
 		if err != nil {
 			return displaymodel.MyRepliesResponse{}, err

@@ -23,7 +23,7 @@ func allowsResultNodes(ctx context.Context) bool {
 	return allowed
 }
 
-var _ = declareNodeKind(ResultNodeKind, resolvedKind(loadResultNodes).asSource(referencedByResultTest, resultSourceReadable))
+var _ = declareNodeKind(ResultNodeKind, resolvedKind(loadResultNodes).asSource(citesNoIssue, resultSourceReadable))
 
 func loadResultNodes(ctx context.Context, q store.Queryer, who model.Actor, _ string, _ bool, _ nodeScopes, ids []string, nodes map[[2]string]resolvedNode) error {
 	if !allowsResultNodes(ctx) {
@@ -31,7 +31,7 @@ func loadResultNodes(ctx context.Context, q store.Queryer, who model.Actor, _ st
 	}
 	storedJoin, storedColumns := storedNode(ResultNodeKind, "r.id::text")
 	args := []any{ids, VisibilityArg(who)}
-	readable, err := heldAccess(&args, who, ResultNodeKind, "r.id::text", "$2", false)
+	readable, err := heldAccess(&args, who, ResultNodeKind, "r.id::text", false)
 	if err != nil {
 		return err
 	}

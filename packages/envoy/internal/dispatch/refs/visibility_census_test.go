@@ -189,7 +189,9 @@ var readsWithoutAViewer = map[string]string{
 		"recorded at exactly its version and at a result's, to answer only whether its words moved (CheckWordsMoved)",
 	"RemovedBlockNode": nodeDetail,
 	"ScopeSources":     serverWork,
-	"SourceText":       serverWork,
+	"ShortCardSourcesReadable": noNode + " - whether each source a saved short answer read still stands and is of a project its reader may read, " +
+		"through the access clause of each source's kind",
+	"SourceText": serverWork,
 	"StaleLensesOn": serverWork + " - a document's removal reads the stale lenses on the removed document to take each " +
 		"gone with all that stands beneath it, those its caller may not see included",
 	"StillOwed": serverWork + " - a drain's read phase checks the queue row it listed is still owed under the source's owner lock",
@@ -372,12 +374,6 @@ func graphReads(t *testing.T, ctx context.Context, database *store.Store, linked
 	family := func(name string, calls func(recorder *recordingQueryer, record recordCall)) {
 		families = append(families, graphReadFamily{name: name, calls: calls})
 	}
-	family("ShortCardSourcesReadable", func(recorder *recordingQueryer, record recordCall) {
-		record("ShortCardSourcesReadable", "source access of a short-answer run", func() error {
-			_, err := ShortCardSourcesReadable(ctx, recorder, who, "00000000-0000-4000-8000-000000000001")
-			return err
-		})
-	})
 	family("Edges", func(recorder *recordingQueryer, record recordCall) {
 		for _, query := range []Query{
 			{Direction: "in", Kind: "issue", ID: "CORE-1"},
@@ -592,7 +588,7 @@ func graphReads(t *testing.T, ctx context.Context, database *store.Store, linked
 		who.Viewer = &viewer
 		var document string
 		for surface, rows := range map[ReferencedBySurface]int{ReferencedByHeader: 2, ReferencedByDetails: 1} {
-			query := ReferencedByQuery{Issue: listed, Surface: surface, EdgeKinds: blockwire.GraphEdgeKinds, NodeKinds: []string{"artifact", "comment"}, Viewer: viewer}
+			query := ReferencedByQuery{Issue: listed, Surface: surface, EdgeKinds: blockwire.GraphEdgeKinds, NodeKinds: []string{"artifact", "comment"}}
 			record("ReferencedByIssue", "ReferencedByIssue of "+listed+" on the "+string(surface), func() error {
 				_, found, err := ReferencedByIssue(ctx, recorder, who, query)
 				if err == nil && !found {
@@ -618,7 +614,7 @@ func graphReads(t *testing.T, ctx context.Context, database *store.Store, linked
 			})
 		}
 		record("ReferencedByFootnoteDocuments", "ReferencedByFootnoteDocuments of "+listed, func() error {
-			documents, err := ReferencedByFootnoteDocuments(ctx, recorder, who, ReferencedByQuery{Issue: listed, Viewer: viewer}, 16)
+			documents, err := ReferencedByFootnoteDocuments(ctx, recorder, who, ReferencedByQuery{Issue: listed}, 16)
 			if err == nil && len(documents) != 1 {
 				err = fmt.Errorf("the read names %d footnote documents, want the seed's one", len(documents))
 			}
@@ -633,11 +629,6 @@ func graphReads(t *testing.T, ctx context.Context, database *store.Store, linked
 		})
 		record("SetDocumentMentionExcerpts", "SetDocumentMentionExcerpts of the document citing "+listed, func() error {
 			return SetDocumentMentionExcerpts(ctx, recorder, who, Query{Direction: "in", Kind: "issue", ID: listed}, []Edge{
-				{GraphEdge: model.GraphEdge{Kind: "mentions", Node: model.GraphNode{Kind: "artifact", ID: document}}},
-			})
-		})
-		record("SetPageMentionExcerpts", "SetPageMentionExcerpts of the document citing "+listed, func() error {
-			return SetPageMentionExcerpts(ctx, recorder, who, ReferencedByQuery{Issue: listed, Viewer: viewer}, []Edge{
 				{GraphEdge: model.GraphEdge{Kind: "mentions", Node: model.GraphNode{Kind: "artifact", ID: document}}},
 			})
 		})

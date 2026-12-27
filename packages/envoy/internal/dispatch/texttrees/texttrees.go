@@ -261,12 +261,6 @@ func (t Table) ReadKeys(ctx context.Context, keys []Key) (map[Key]json.RawMessag
 	if t.pool == nil {
 		return nil, errNoPool
 	}
-	return ReadKeysOn(ctx, t.pool, keys)
-}
-
-// ReadKeysOn reads the stored trees for the exact keys from q in one statement at the current
-// display parser version. A key with no matching row is absent from the result.
-func ReadKeysOn(ctx context.Context, q store.Queryer, keys []Key) (map[Key]json.RawMessage, error) {
 	if len(keys) == 0 {
 		return nil, nil
 	}
@@ -287,7 +281,7 @@ func ReadKeysOn(ctx context.Context, q store.Queryer, keys []Key) (map[Key]json.
 		sums = append(sums, key.Sum[:])
 		modes = append(modes, mode)
 	}
-	rows, err := q.Query(ctx, ReadStatement, pmdoc.DisplayTreeVersionNow(), sums, modes)
+	rows, err := t.pool.Query(ctx, ReadStatement, pmdoc.DisplayTreeVersionNow(), sums, modes)
 	if err != nil {
 		return nil, fmt.Errorf("read %d display trees: %w", len(keys), err)
 	}

@@ -40,6 +40,18 @@ const eventFrom = `
 
 const eventSelect = eventColumns + eventFrom
 
+const workflowRecordTypesSQL = `('` + model.StepRecordedEventType + `', '` + model.PlanRecordedEventType + `')`
+const workflowRecordProjectSQL = `(case when e.issue_key is null then
+	(select project_key from issues where key = e.payload->>'issue')
+	else i.project_key end)`
+
+func workflowRecordVisibilitySQL(parameter string) string {
+	return `with record_visibility as materialized (select ` + access.ResolveArgumentSQL(parameter) + ` as arg) `
+}
+
+var workflowRecordVisibleSQL = `(` + `e.type not in ` + workflowRecordTypesSQL + ` or ` +
+	access.ProjectClause(workflowRecordProjectSQL, `(select arg from record_visibility)`) + `)`
+
 func (s *server) listIssueEvents(w http.ResponseWriter, r *http.Request) {
 	who, ok := s.actingReader(w, r)
 	if !ok {
@@ -56,10 +68,8 @@ func (s *server) listIssueEvents(w http.ResponseWriter, r *http.Request) {
 	_, limited := restrictedPersonViewer(r.Context())
 	var kept listAnswerKey
 	issueHeld := false
-	var selection string
-	var selectedArguments []any
-	if !atCut {
-		page, arguments, err := eventPage(withEventBasisViewer(r.Context()), issueOwner(key), options)
+	if !atCut && !limited {
+		page, arguments, err := eventPage(r.Context(), issueOwner(key), options)
 		if err != nil {
 			s.writeHandlerError(w, r, err)
 			return
@@ -69,58 +79,17 @@ func (s *server) listIssueEvents(w http.ResponseWriter, r *http.Request) {
 			s.writeHandlerError(w, r, err)
 			return
 		}
-		validation, err := cacheViewerContext(r.Context(), basis.viewer)
-		if err != nil {
-			s.writeHandlerError(w, r, err)
+		kept = listAnswerKeyFor(r, eventFeedRoute, key, "")
+		kept.etag = s.eventFeedETag(who, basis, options, kept.sight, trees)
+		if answerNotModified(w, r, kept.etag) {
 			return
 		}
-		_, limited = restrictedPersonViewer(validation)
-		if !limited {
-			kept = listAnswerKeyFor(r.WithContext(validation), eventFeedRoute, key, "")
-			kept.etag = s.eventFeedETag(scopeCacheReader(validation, who), basis, options, kept.sight, trees)
-			if basis.stored && answerNotModified(w, r, kept.etag) {
-				return
-			}
-			if basis.stored && s.listAnswers.answer(w, kept) {
-				return
-			}
-		}
-		ctx, tx, err := s.beginScopeCacheSnapshot(r.Context())
-		if err != nil {
-			s.writeHandlerError(w, r, err)
+		if s.listAnswers.answer(w, kept) {
 			return
 		}
-		defer func() { _ = tx.Rollback(ctx) }()
-		page, arguments, err = eventPage(withEventBasisViewer(ctx), issueOwner(key), options)
-		if err != nil {
-			s.writeHandlerError(w, r, err)
-			return
-		}
-		basis, err = s.issueEventBasis(ctx, page, arguments)
-		if err != nil {
-			s.writeHandlerError(w, r, err)
-			return
-		}
-		r = r.WithContext(ctx)
-		_, limited = restrictedPersonViewer(ctx)
-		if !limited {
-			kept = listAnswerKeyFor(r, eventFeedRoute, key, "")
-			kept.etag = s.eventFeedETag(scopeCacheReader(ctx, who), basis, options, kept.sight, trees)
-			w.Header().Set("ETag", kept.etag)
-			issueHeld = basis.held && basis.stored
-		}
-		selection, selectedArguments, err = eventPage(ctx, issueOwner(key), options)
-		if err != nil {
-			s.writeHandlerError(w, r, err)
-			return
-		}
+		issueHeld = basis.held
 	}
-	var events []model.Event
-	if atCut {
-		events, err = s.readEvents(r.Context(), who, issueOwner(key), options)
-	} else {
-		events, err = s.readSelectedEvents(r.Context(), who, selection, selectedArguments)
-	}
+	events, err := s.readEvents(r.Context(), who, issueOwner(key), options)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -133,8 +102,6 @@ func (s *server) listIssueEvents(w http.ResponseWriter, r *http.Request) {
 	attachEventTrees(events, reader)
 	reader.resolve()
 	if limited {
-		// The validation read may have tagged the answer for the viewer before it became limited.
-		w.Header().Del("ETag")
 		w.Header().Set("Cache-Control", "private, no-store")
 		WriteJSON(w, http.StatusOK, scopedEvents(events))
 		return
@@ -173,27 +140,15 @@ type eventFeedBasis struct {
 	createdAt time.Time
 	scopes    string
 	held      bool
-	viewer    []byte
-	stored    bool
 }
 
 func (s *server) issueEventBasis(ctx context.Context, page string, arguments []any) (eventFeedBasis, error) {
-	argument, err := cacheViewerArgument(ctx)
-	if err != nil {
-		return eventFeedBasis{}, err
-	}
-	arguments = append(slices.Clip(arguments), argument)
-	viewerParam := "$" + strconv.Itoa(len(arguments))
-	arguments = append(arguments, refs.VisibilityArg(cacheAuthor(ctx)))
-	viewer, reader := cacheViewerValue, cacheReaderValue
-	prefix := scopeCacheReadWith(viewerParam, "$"+strconv.Itoa(len(arguments)))
-	query := prefix + `select i.last_seq,i.created_at,''::text,` + viewer + `,` + refs.ScopeCacheReadySQL + ` from issues i where i.key=$1`
+	query := issueEventBasisNoPage
 	if page != "" {
-		query = prefix + `select i.last_seq,i.created_at,coalesce((select md5(string_agg(` + eventScopeEvidence("p", viewer, reader) + `,',' order by p.seq))
-			from (select e.seq,e.type,e.payload from events e` + page + `) p),''),` + viewer + `,` + refs.ScopeCacheReadySQL + ` from issues i where i.key=$1`
+		query = issueEventBasisHead + page + issueEventBasisTail
 	}
 	var basis eventFeedBasis
-	err = s.scopeCacheQueryer(ctx).QueryRow(ctx, query, arguments...).Scan(&basis.lastSeq, &basis.createdAt, &basis.scopes, &basis.viewer, &basis.stored)
+	err := s.deps.Store.Pool.QueryRow(ctx, query, arguments...).Scan(&basis.lastSeq, &basis.createdAt, &basis.scopes)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return eventFeedBasis{}, nil
 	}
@@ -203,6 +158,13 @@ func (s *server) issueEventBasis(ctx context.Context, page string, arguments []a
 	basis.held = true
 	return basis, nil
 }
+
+var (
+	issueEventBasisHead = `select i.last_seq, i.created_at, coalesce((select md5(string_agg(` + eventScopeEvidence("p") + `, ',' order by p.seq))
+			from (select e.seq, e.type, e.payload from events e`
+	issueEventBasisTail   = `) p), '') from issues i where i.key = $1`
+	issueEventBasisNoPage = `select i.last_seq, i.created_at, ''::text from issues i where i.key = $1`
+)
 
 func (s *server) listEventLog(w http.ResponseWriter, r *http.Request) {
 	who, ok := s.actingReader(w, r)
@@ -220,7 +182,7 @@ func (s *server) listEventLog(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	through, err := s.sinceHorizon(asof.WithoutCut(r.Context()))
+	through, err := s.sinceHorizon(asof.WithoutCut(r.Context()), referencesSinceWait)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -315,21 +277,7 @@ var childEventIssueKeyPattern = "^(" + strings.TrimSuffix(strings.TrimPrefix(con
 var childEventFeedDescription = " The feed leaves out child events (" + strings.Join(contracts.DispatchChildEventTypes(), ", ") +
 	") when the caller cannot see the child's project. The limit counts only visible events. The ETag for a present read also depends on the projects the caller sees."
 
-type eventBasisViewerKey struct{}
-
-func withEventBasisViewer(ctx context.Context) context.Context {
-	return context.WithValue(ctx, eventBasisViewerKey{}, true)
-}
-
 func childEventVisibility(ctx context.Context, arguments []any) (string, []any) {
-	if atomic, _ := ctx.Value(eventBasisViewerKey{}).(bool); atomic {
-		arguments = append(arguments, contracts.DispatchChildEventTypes(), childEventIssueKeyPattern)
-		viewer := "(select value from cache_viewer)"
-		childProject := `substring(e.payload->>'` + contracts.DispatchChildKeyField + `' from $` + strconv.Itoa(len(arguments)) + `::text)`
-		every := `(` + access.ViewerFlag(viewer, "all") + ` or (` + access.ViewerFlag(viewer, "open") + ` and not ` + access.ViewerFlag(viewer, "private") + `))`
-		return ` and (` + every + ` or not (e.type=any($` + strconv.Itoa(len(arguments)-1) + `::text[])) or ` +
-			access.ProjectClause(childProject, viewer) + `)`, arguments
-	}
 	viewer, held := viewerFrom(ctx)
 	if !held || access.SeesEveryRow(viewer) {
 		return "", arguments
@@ -391,23 +339,32 @@ func (s *server) readEvents(ctx context.Context, who model.Actor, owner owner, o
 	if err != nil {
 		return nil, err
 	}
-	return s.readSelectedEvents(ctx, who, page, arguments)
-}
-
-func (s *server) readSelectedEvents(ctx context.Context, who model.Actor, page string, arguments []any) ([]model.Event, error) {
-	argument, err := scopeReadArgument(ctx, who)
-	if err != nil {
-		return nil, err
-	}
-	arguments = append(arguments, argument)
+	arguments = append(arguments, refs.VisibilityArg(who))
 	return s.readEventPage(ctx, who, true, eventScopedSelect.at(len(arguments))+page, arguments...)
 }
 
+func eventLogRecordVisibility(ctx context.Context, caller model.Actor, arguments []any) (prefix, condition string, args []any, err error) {
+	viewer, held := viewerFrom(ctx)
+	if caller.Credential == nil && (!held || viewer.All) {
+		return "", "", arguments, nil
+	}
+	credential, err := access.CredentialArgument(caller)
+	if err != nil {
+		return "", "", nil, err
+	}
+	args = append(arguments, credential)
+	return workflowRecordVisibilitySQL("$" + strconv.Itoa(len(args))), ` and ` + workflowRecordVisibleSQL, args, nil
+}
+
 func (s *server) readEventsAfterID(ctx context.Context, who model.Actor, after, through int64, limit int) ([]model.Event, error) {
-	return s.readEventRows(ctx, who, eventSelect+`
-		where e.id > $1 and e.id <= $2
+	prefix, visible, arguments, err := eventLogRecordVisibility(ctx, who, []any{after, through, limit})
+	if err != nil {
+		return nil, err
+	}
+	return s.readEventRows(ctx, who, prefix+eventSelect+`
+		where e.id > $1 and e.id <= $2`+visible+`
 		order by e.id asc limit $3
-	`, after, through, limit)
+	`, arguments...)
 }
 
 func (s *server) readEventsAfterIDOnLog(ctx context.Context, who model.Actor, after int64, afterAt time.Time, through int64, limit int) ([]model.Event, error) {
@@ -463,7 +420,7 @@ func (s *server) readEventRows(ctx context.Context, who model.Actor, query strin
 }
 
 func (s *server) readEventPage(ctx context.Context, who model.Actor, scoped bool, query string, arguments ...any) ([]model.Event, error) {
-	rows, err := s.scopeCacheQueryer(ctx).Query(ctx, query, arguments...)
+	rows, err := s.deps.Store.Pool.Query(ctx, query, arguments...)
 	if err != nil {
 		return nil, err
 	}
@@ -597,13 +554,9 @@ func eventQuotesAsk(alias string) string {
 	return `(` + alias + `.type in (` + strings.Join(types, ", ") + `) and coalesce(` + alias + `.payload->>'ask_question', '') <> '')`
 }
 
-func eventScopeEvidence(alias, viewer, reader string) string {
-	id := store.CastableUUID(alias + `.payload->>'id'`)
-	ask := store.CastableUUID(alias + `.payload->>'ask_id'`)
-	return `concat_ws('|', ` + refs.ScopeEvidenceByKind(eventSourceKind(alias), id, viewer) + `,` +
-		refs.ScopePendingEvidence(eventSourceKind(alias), id, reader) +
-		`, case when ` + eventQuotesAsk(alias) + ` then concat_ws('|',` + refs.ScopeEvidence("ask", ask, viewer) + `,` +
-		refs.ScopePendingEvidence("'ask'", ask, reader) + `) end)`
+func eventScopeEvidence(alias string) string {
+	return `concat_ws('|', ` + refs.ScopeEvidenceByKind(eventSourceKind(alias), store.CastableUUID(alias+`.payload->>'id'`)) +
+		`, case when ` + eventQuotesAsk(alias) + ` then ` + refs.ScopeEvidence("ask", store.CastableUUID(alias+`.payload->>'ask_id'`)) + ` end)`
 }
 
 var askEventKinds = func() map[string]bool {
@@ -638,7 +591,7 @@ func (s *server) attachPostMarks(ctx context.Context, events []model.Event) erro
 		asked[key] = true
 		ids[key.Kind] = append(ids[key.Kind], key.ID)
 	}
-	marks, err := refs.ReadEventPostMarks(ctx, s.scopeCacheQueryer(ctx), ids)
+	marks, err := refs.ReadEventPostMarks(ctx, s.deps.Store.Pool, ids)
 	if err != nil {
 		return err
 	}
@@ -702,7 +655,7 @@ func (s *server) attachAskEventFields(ctx context.Context, who model.Actor, even
 	for index := range asks {
 		askPointers[index] = &asks[index]
 	}
-	if err := loadAskDetails(ctx, s.scopeCacheQueryer(ctx), who, askPointers); err != nil {
+	if err := loadAskDetails(ctx, s.deps.Store.Pool, who, askPointers); err != nil {
 		return err
 	}
 	for index := range payloads {
@@ -799,7 +752,7 @@ func (s *server) attachAskDocumentArtifacts(ctx context.Context, eventPayloads [
 	for askID := range payloads {
 		askIDs = append(askIDs, askID)
 	}
-	rows, err := s.scopeCacheQueryer(ctx).Query(ctx, `
+	rows, err := s.deps.Store.Pool.Query(ctx, `
 		select a.id::text, aa.project_key, aa.slug, aa.name, aa.is_primary,
 			pa.project_key, pa.slug, pa.name, pa.is_primary
 		from asks a

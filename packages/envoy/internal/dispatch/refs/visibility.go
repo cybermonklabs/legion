@@ -83,11 +83,6 @@ func credentialAuthoredKind(load nodeLoader) nodeKind {
 	return nodeKind{load: load, visibility: nodeVisibility{compares: comparesCredential}, authorOnly: true, stated: true}
 }
 
-func (k nodeKind) withAccess(rule sourceAccessRule) nodeKind {
-	k.access = rule
-	return k
-}
-
 var declaredNodeKinds = make(map[string]nodeKind)
 
 func declareNodeKind(kind string, entry nodeKind) bool {
@@ -158,7 +153,7 @@ func registryRefusal(registry map[string]nodeKind) error {
 				"every entry of nodeRegistry is made by one of its constructors, each of which states one")
 		case entry.load != nil && entry.access == nil:
 			return errors.New("refs: the node kind " + kind + " resolves with no access rule: " +
-				"every entry of nodeRegistry that has a loader names its kind's rule (withAccess)")
+				"every entry of nodeRegistry that has a loader names its kind's rule (asSource)")
 		}
 	}
 	return nil
@@ -694,34 +689,6 @@ func unhiddenKind(kind, address, param string) string {
 // the row's author with the acting credential that its kind states.
 func visibleHeldRow(alias, authorIs string) string {
 	return `(` + alias + `.visibility <> '` + graphstore.VisibilityAuthor + `' or ` + authorIs + `)`
-}
-
-// documentBlockVisible is the author reservation of the document whose ref_key documentKey names,
-// read off the store's reserved rows (unhiddenKind), which a document's block is held to beside
-// its own predicate: the one spelling of that test, whichever read binds it.
-func documentBlockVisible(documentKey, seen string) string {
-	return unhiddenKind(graphstore.KindArtifact, documentKey, seen)
-}
-
-func itemBlockVisible(kind ItemKind, item, seen string) string {
-	return unhiddenKind(string(kind), item+`.id::text`, seen)
-}
-
-func itemBlockVisibleByID(kind ItemKind, blockIDExpr, seen string) string {
-	return `(` + unhiddenKind(kind.BlockKind(), blockIDExpr, seen) + ` and ` +
-		unhiddenKind(string(kind), `split_part(split_part(`+blockIDExpr+`, '#', 1), '/', 2)`, seen) + `)`
-}
-
-// noDocumentReservedFrom is documentBlockVisible of every document at once: true unless the store
-// holds a document reserved for an author who is not the reader at seen. It names no row of the
-// read, so Postgres runs it once for the statement, over graph_nodes_hidden, and a rule that puts
-// it before a per-row lookup of a block's document (blockSourceReadable) makes no such lookup
-// while it holds, as it does wherever the store reserves no document (graphstore.AdmitAuthorOnly
-// admits no artifact).
-func noDocumentReservedFrom(seen string) string {
-	const alias = "hidden_node"
-	return `not exists (select 1 from graph_nodes ` + alias + ` where ` + alias + `.kind = '` + StoredKindOf(graphstore.KindArtifact) + `' and ` +
-		MayBeRefusedRow(graphstore.KindArtifact, alias) + ` and not ` + VisibleKindRow(graphstore.KindArtifact, alias, seen) + `)`
 }
 
 // visibleWhere is the body every rendered predicate shares: the store's row for the node, if it

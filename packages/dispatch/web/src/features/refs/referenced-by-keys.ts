@@ -29,8 +29,6 @@ export function referencedByRowKey(edge: GraphEdge): string {
     edge.kind,
     edge.direction,
     edge.block?.id ?? "",
-    edge.created_at,
-    edge.source_seq ?? "",
   ].join(":");
 }
 

@@ -334,10 +334,7 @@ func (loader timedLoader) render(t *testing.T, runner *benchtime.Runner, ids []s
 
 func (loader timedLoader) wants(ids []string) []any {
 	if loader.kind == BlockNodeKind {
-		_, _, want, planned := blockNodesAddressed(ids, blockScopeOf(ids), model.ServerReader)
-		if planned {
-			return plannedWithValues(want)
-		}
+		_, want := blockNodesAddressed(ids, model.ServerReader)
 		return want
 	}
 	return []any{ids, VisibilityArg(model.ServerReader)}

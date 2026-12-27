@@ -6,6 +6,7 @@ import (
 	"compress/gzip"
 	"container/list"
 	"context"
+	"crypto/rand"
 	"encoding/binary"
 	"encoding/json"
 	"fmt"
@@ -19,9 +20,9 @@ import (
 	"unsafe"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -65,17 +66,15 @@ type commentListStamp struct {
 	epoch     int64
 	storage   string
 	unstored  bool
-	phase     bool
-	pending   string
 }
 
 var commentListStampSQL = `coalesce(w.seq, 0), coalesce(w.xmin, '0'::xid),
 	floor(extract(epoch from pg_postmaster_start_time()) * 1000000)::bigint, ` + commentListStorageSQL
 
-var commentListStorageSQL = `(case when ` + store.ScopeCacheReadySQL + ` then ` + store.StorageIdentity{
+var commentListStorageSQL = store.StorageIdentity{
 	Tables: []string{
 		"comments", "comment_mentions", "comment_deliveries", "comment_watermarks", "comment_list_marks",
-		"asks", "messages", "artifacts", "graph_nodes", "issues",
+		"asks", "messages", "artifacts", "graph_nodes",
 	},
 	Triggers: []store.StorageTrigger{
 		{Table: "comments", Name: "comments_watermark"},
@@ -90,13 +89,6 @@ var commentListStorageSQL = `(case when ` + store.ScopeCacheReadySQL + ` then ` 
 		{Table: "graph_nodes", Name: "graph_nodes_scope_marks_insert"},
 		{Table: "graph_nodes", Name: "graph_nodes_scope_marks_delete"},
 		{Table: "graph_nodes", Name: "graph_nodes_scope_marks_update"},
-		{Table: "artifacts", Name: "artifacts_scope_access_marks"},
-		{Table: "graph_nodes", Name: "graph_nodes_scope_access_marks_insert"},
-		{Table: "graph_nodes", Name: "graph_nodes_scope_access_marks_delete"},
-		{Table: "graph_nodes", Name: "graph_nodes_scope_access_marks_update"},
-		{Table: "issues", Name: "issues_scope_access_marks_insert"},
-		{Table: "issues", Name: "issues_scope_access_marks_delete"},
-		{Table: "issues", Name: "issues_scope_access_marks_update"},
 	},
 	Functions: []string{
 		"comment_list_mark(text, uuid, uuid)",
@@ -104,15 +96,12 @@ var commentListStorageSQL = `(case when ` + store.ScopeCacheReadySQL + ` then ` 
 		"comment_list_mark_below(uuid[])",
 		"comment_list_mark_document(uuid, text)",
 		"comment_quoted_item(text)",
-		"artifacts_scope_access_marks()",
-		"issues_scope_access_marks()",
 	},
-	Parts: []string{"select nullif(" + store.ScopeCacheIdentitySQL + ",'')"},
-}.SQL() + ` else '' end)`
+}.SQL()
 
 func (s *commentListStamp) settle() {
 	if s.storage == "" {
-		s.storage, s.unstored = "missing", true
+		s.storage, s.unstored = "missing "+rand.Text(), true
 	}
 }
 
@@ -223,25 +212,10 @@ func (c *commentListCache) nearlyFull() bool {
 }
 
 func (s *server) commentListAnswer(ctx context.Context, who model.Actor, owner owner, filter, name string, trees bool, basis commentListBasis) (*commentList, error) {
-	if _, carried := ctx.Value(requestViewerKey{}).(*lazyViewer); !carried {
-		var err error
-		ctx, err = cacheViewerContext(ctx, basis.viewer)
-		if err != nil {
-			return nil, err
-		}
-	}
-	who = scopeCacheReader(ctx, who)
 	key := commentListKey{owner: name, document: owner.ArtifactID != nil, filter: filter, trees: trees, sight: basis.sight}
-	if basis.sight == "unresolved" {
-		reader, err := scopeReaderKey(ctx, who)
-		if err != nil {
-			return nil, err
-		}
-		key.sight += "|" + reader
-	}
 	var answer *commentList
 	var err error
-	if kept := s.commentLists.get(key); !basis.unstored && kept != nil && kept.createdAt.Equal(basis.createdAt) &&
+	if kept := s.commentLists.get(key); kept != nil && kept.createdAt.Equal(basis.createdAt) &&
 		kept.storage == basis.storage && kept.epoch == basis.epoch {
 		answer, err = s.updateCommentList(ctx, who, kept, owner, filter, trees)
 	} else {
@@ -257,22 +231,18 @@ func (s *server) commentListAnswer(ctx context.Context, who model.Actor, owner o
 }
 
 func (s *server) buildCommentList(ctx context.Context, who model.Actor, owner owner, filter string, trees bool, basis commentListBasis) (*commentList, error) {
-	credential, err := scopeReaderKey(ctx, who)
+	comments, err := readOwnerComments(ctx, s.deps.Store.Pool, owner, filter)
 	if err != nil {
 		return nil, err
 	}
-	comments, err := readOwnerComments(ctx, s.scopeCacheQueryer(ctx), owner, filter)
-	if err != nil {
-		return nil, err
-	}
-	comments, scopes, err := s.hydrateComments(ctx, s.scopeCacheQueryer(ctx), everyReader, &who, comments)
+	comments, scopes, err := s.hydrateComments(ctx, s.deps.Store.Pool, everyReader, &who, comments)
 	if err != nil {
 		return nil, err
 	}
 	reader := s.readDisplayTrees(ctx, trees)
 	reads := shapedComments(comments, reader)
 	reader.resolve()
-	rows, err := newCommentListRows(comments, reads, scopes, credential)
+	rows, err := newCommentListRows(comments, reads, scopes, readerCredential(who))
 	if err != nil {
 		return nil, err
 	}
@@ -288,38 +258,29 @@ func (s *server) updateCommentList(ctx context.Context, who model.Actor, kept *c
 	if owner.ArtifactID != nil {
 		query = artifactCommentListUpdateQuery
 	}
-	tx := s.scopeCacheQueryer(ctx)
-	var now commentListStamp
-	var marked commentListMarkColumns
-	var expired []string
-	viewer, err := cacheViewerArgument(ctx)
+	tx, err := s.deps.Store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	if err != nil {
 		return nil, err
 	}
-	if err := tx.QueryRow(ctx, query, value, kept.watermark, viewer, kept.phase).Scan(
-		&now.watermark, &now.raisedBy, &now.epoch, &now.storage, &now.phase, &marked.comments, &marked.seqs, &marked.xmins, &expired); err != nil {
+	defer func() { _ = tx.Rollback(ctx) }()
+	var now commentListStamp
+	var marked commentListMarkColumns
+	if err := tx.QueryRow(ctx, query, value, kept.watermark).Scan(
+		&now.watermark, &now.raisedBy, &now.epoch, &now.storage, &marked.comments, &marked.seqs, &marked.xmins); err != nil {
 		return nil, fmt.Errorf("read the comments marked past the kept list: %w", err)
 	}
 	now.settle()
 	markedMarks := marked.marks()
 	if !kept.continuedBy(now, markedMarks) {
+		_ = tx.Rollback(ctx)
 		return s.buildCommentList(ctx, who, owner, filter, trees, commentListBasis{commentListStamp: now, createdAt: kept.createdAt})
 	}
-	credential, err := scopeReaderKey(ctx, who)
-	if err != nil {
-		return nil, err
-	}
-	ids := make([]string, len(markedMarks), len(markedMarks)+len(expired))
-	changed := make(map[string]bool, len(markedMarks)+len(expired))
+	credential := readerCredential(who)
+	ids := make([]string, len(markedMarks))
+	changed := make(map[string]bool, len(markedMarks))
 	for index, mark := range markedMarks {
 		ids[index] = uuid.UUID(mark.comment).String()
 		changed[ids[index]] = true
-	}
-	for _, id := range expired {
-		if !changed[id] {
-			ids = append(ids, id)
-			changed[id] = true
-		}
 	}
 	for _, row := range kept.rows {
 		if !changed[row.id] && row.readerBound != nil && *row.readerBound != credential {
@@ -356,6 +317,9 @@ func (s *server) updateCommentList(ctx context.Context, who model.Actor, kept *c
 		if scopes, err = hydrateCommentSides(ctx, tx, &who, fresh); err != nil {
 			return nil, err
 		}
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return nil, err
 	}
 	for index, row := range again {
 		if asked[index].ReplyBlock != nil {
@@ -435,21 +399,11 @@ func (c commentListMarkColumns) marks() []commentListMark {
 }
 
 func commentListUpdateSQL(column string) string {
-	kind := "'issue'"
-	if column == "artifact_id" {
-		kind = "'artifact'"
-	}
-	phase := refs.ScopeCacheOwnerPhase(kind, "$1", cacheViewerSQL("$3"))
-	return store.ScopeCacheWith(`
-		select ` + commentListStampSQL + `, ` + phase + `, ` + commentListMarksSQL(column, "m.seq > $2") + `,
-			array(select dirty.id from (
-				` + store.ScopeCacheOwnerAffectedSQL(kind, "$1") + `
-				union select temporal.source_key from (` + refs.ScopeCacheOwnerAffected(kind, "$1", cacheViewerSQL("$3")) + `) temporal
-					where (` + phase + `) is distinct from $4::boolean
-			) dirty(id))
+	return `
+		select ` + commentListStampSQL + `, ` + commentListMarksSQL(column, "m.seq > $2") + `
 		from (values (1)) as one(x)
 		left join (select seq, xmin from comment_watermarks where ` + column + ` = $1) w on true
-	`)
+	`
 }
 
 var (

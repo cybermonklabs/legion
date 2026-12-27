@@ -6,7 +6,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -17,22 +16,20 @@ import (
 // proven session whose list does not name PRIV, and bob whose viewer reads every row) and a read
 // of every kind the page draws, of fewer edge kinds, of no depends_on, of fewer node kinds and of
 // no node kind an ask, a comment, a message or a block of one resolves to (referencedByCountDrawn)
-// are counted over the main seed (newReferencedByFixture), less the rows of the blocks reserved for
-// alice for every other reader. TestReferencedByCountOfTheOtherReadersIsTheRowsItsPagesHold counts
+// are counted over the main seed (newReferencedByFixture), less the
+// rows reserved for alice for every other reader. TestReferencedByCountOfTheOtherReadersIsTheRowsItsPagesHold counts
 // the same seed for referencedByOtherReaders,
-// TestReferencedByCountOfEveryArmAndOfRowsANodeReadDecidesIsTheRowsItsPagesHold the arms' seed and
-// the rows a node read decides alike, and
-// TestReferencedByCountOfAListWithAMovedDocumentIsTheRowsItsPagesHold the lists with a document
-// that moved.
+// and TestReferencedByCountOfEveryArmAndOfRowsANodeReadDecidesIsTheRowsItsPagesHold the arms' seed
+// and the rows a node read decides alike.
 func TestReferencedByCountIsTheRowsItsPagesHold(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	fixture := newReferencedByFixture(t, false)
-	requireCountsAreTheRowsTheirPagesHold(t, referencedByFirstReaders, referencedByCountSeed{"main", fixture.database, fixture.issue, fixture.items})
+	requireCountsAreTheRowsTheirPagesHold(t, referencedByFirstReaders, referencedByCountSeed{"main", fixture.database, fixture.issue})
 	t.Run("one statement, which reads no node", func(t *testing.T) {
 		for _, surface := range []ReferencedBySurface{ReferencedByHeader, ReferencedByDetails} {
 			recorder := &recordingQueryer{inner: fixture.database.Pool}
-			if _, err := ReferencedByCount(ctx, recorder, referencedByBob.actor(), referencedByQueryFor(fixture.issue, surface, referencedByBob)); err != nil {
+			if _, err := ReferencedByCount(ctx, recorder, referencedByBob.actor(), referencedByQueryFor(fixture.issue, surface)); err != nil {
 				t.Fatalf("count the list on the %s: %v", surface, err)
 			}
 			if len(recorder.statements) != 1 || !strings.Contains(recorder.statements[0], "count(*)") ||
@@ -58,7 +55,7 @@ func TestReferencedByCountIsTheRowsItsPagesHold(t *testing.T) {
 func TestReferencedByCountOfTheOtherReadersIsTheRowsItsPagesHold(t *testing.T) {
 	t.Parallel()
 	fixture := newReferencedByFixture(t, false)
-	requireCountsAreTheRowsTheirPagesHold(t, referencedByOtherReaders, referencedByCountSeed{"main", fixture.database, fixture.issue, fixture.items})
+	requireCountsAreTheRowsTheirPagesHold(t, referencedByOtherReaders, referencedByCountSeed{"main", fixture.database, fixture.issue})
 }
 
 // The count of each surface's list is the rows its pages hold, as
@@ -69,15 +66,14 @@ func TestReferencedByCountOfTheOtherReadersIsTheRowsItsPagesHold(t *testing.T) {
 // (newReferencedByCountFixture): a source of each kind the registry resolves that names no node,
 // sources a loader finds and still leaves out, deleted posts, and the issue's own comment, ask and
 // message in their own text. Each source of that seed meant to name no node is a row of the
-// statement and no edge of the whole read, but for a page of no role or session: the statement
-// holds a page to the role or session it is of, and leaves it out.
+// statement and no edge of the whole read.
 func TestReferencedByCountOfEveryArmAndOfRowsANodeReadDecidesIsTheRowsItsPagesHold(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	armsFixture, countFixture := newReferencedByArmsFixture(t), newReferencedByCountFixture(t)
 	requireCountsAreTheRowsTheirPagesHold(t, referencedByReaders,
-		referencedByCountSeed{"every arm", armsFixture.database, armsFixture.issue, nil},
-		referencedByCountSeed{"rows a node read decides", countFixture.database, countFixture.issue, nil})
+		referencedByCountSeed{"every arm", armsFixture.database, armsFixture.issue},
+		referencedByCountSeed{"rows a node read decides", countFixture.database, countFixture.issue})
 	t.Run("the count seed's sources that resolve to no node", func(t *testing.T) {
 		who := privateReader
 		who.Viewer = model.ServerViewer
@@ -96,8 +92,8 @@ func TestReferencedByCountOfEveryArmAndOfRowsANodeReadDecidesIsTheRowsItsPagesHo
 			resolved := slices.ContainsFunc(edges, func(edge Edge) bool {
 				return edge.Kind == source.kind && edge.Node.Kind == resolvedNodeKind(source.fromKind) && edge.Node.ID == source.fromID
 			})
-			if stated == (source.fromKind == graphstore.KindPage) || resolved {
-				t.Errorf("%s from %s %s: a row of the statement %v, an edge of the whole read %v; the seed means a row that resolves to no node, or a page of no role or session, which the statement leaves out",
+			if !stated || resolved {
+				t.Errorf("%s from %s %s: a row of the statement %v, an edge of the whole read %v; the seed means a row that resolves to no node",
 					source.kind, source.fromKind, source.fromID, stated, resolved)
 			}
 		}
@@ -108,7 +104,6 @@ type referencedByCountSeed struct {
 	name     string
 	database *store.Store
 	issue    string
-	items    []referencedByItem
 }
 
 func requireCountsAreTheRowsTheirPagesHold(t *testing.T, readers []referencedByReader, seeds ...referencedByCountSeed) {
@@ -118,8 +113,8 @@ func requireCountsAreTheRowsTheirPagesHold(t *testing.T, readers []referencedByR
 			for _, reader := range readers {
 				for _, kinds := range referencedByCountDrawn {
 					t.Run(seed.name+"/"+string(surface)+"/"+reader.name+"/"+kinds.name, func(t *testing.T) {
-						query := kinds.query(referencedByQueryFor(seed.issue, surface, reader))
-						requireCountIsTheRowsItsPagesHold(t, seed.database, reader.actor(), query, referencedByR3(t, seed.database.Pool, reader, query, 0, seed.items...).list)
+						query := kinds.query(referencedByQueryFor(seed.issue, surface))
+						requireCountIsTheRowsItsPagesHold(t, seed.database, reader.actor(), query, referencedByOracle(t, seed.database.Pool, reader.actor(), query))
 					})
 				}
 			}
@@ -133,8 +128,11 @@ type referencedByDrawn struct {
 }
 
 var (
-	everyKindDrawn         = referencedByDrawn{"every kind", func(query ReferencedByQuery) ReferencedByQuery { return query }}
-	noDependsOnDrawn       = referencedByDrawn{"no depends_on", withoutDependsOn}
+	everyKindDrawn   = referencedByDrawn{"every kind", func(query ReferencedByQuery) ReferencedByQuery { return query }}
+	noDependsOnDrawn = referencedByDrawn{"no depends_on", func(query ReferencedByQuery) ReferencedByQuery {
+		query.EdgeKinds = slices.DeleteFunc(slices.Clone(query.EdgeKinds), func(kind string) bool { return kind == "depends_on" })
+		return query
+	}}
 	referencedByCountDrawn = []referencedByDrawn{
 		everyKindDrawn,
 		{"fewer edge kinds", func(query ReferencedByQuery) ReferencedByQuery {
@@ -158,7 +156,6 @@ var (
 func requireCountIsTheRowsItsPagesHold(t *testing.T, database *store.Store, who model.Actor, query ReferencedByQuery, want referencedByList) {
 	t.Helper()
 	ctx := context.Background()
-	who.Viewer = &query.Viewer
 	count, err := ReferencedByCount(ctx, database.Pool, who, query)
 	if err != nil {
 		t.Fatalf("count the list: %v", err)

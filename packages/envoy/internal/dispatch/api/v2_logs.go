@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
 var (
@@ -176,7 +177,7 @@ func (s *server) listEventLogV2(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	through, err := s.sinceHorizon(r.Context())
+	through, err := s.sinceHorizon(r.Context(), referencesSinceWait)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -192,9 +193,16 @@ func (s *server) listEventLogV2(w http.ResponseWriter, r *http.Request) {
 		arguments = append(arguments, *positions.before)
 		statement += ` and e.id < $3`
 	}
+	caller := s.requestReader(r)
+	prefix, visible, arguments, err := eventLogRecordVisibility(r.Context(), caller, arguments)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	statement += visible
 	arguments = append(arguments, query.Limit, query.Offset)
 	statement += fmt.Sprintf(` order by e.id %s limit $%d offset $%d`, sqlDirection(order), len(arguments)-1, len(arguments))
-	events, err := s.readEventRows(r.Context(), s.requestReader(r), statement, arguments...)
+	events, err := s.readEventRows(r.Context(), caller, prefix+statement, arguments...)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -276,14 +284,10 @@ func (s *server) readOwnerEventsV2(ctx context.Context, who model.Actor, owner o
 		return page[model.Event]{}, err
 	}
 	var total int
-	if err := s.scopeCacheQueryer(ctx).QueryRow(ctx, `select count(*) from events e`+where, counted...).Scan(&total); err != nil {
+	if err := s.deps.Store.Pool.QueryRow(ctx, `select count(*) from events e`+where, counted...).Scan(&total); err != nil {
 		return page[model.Event]{}, fmt.Errorf("count the owner's events: %w", err)
 	}
-	argument, err := scopeReadArgument(ctx, who)
-	if err != nil {
-		return page[model.Event]{}, err
-	}
-	arguments = append(arguments, argument)
+	arguments = append(arguments, refs.VisibilityArg(who))
 	events, err := s.readEventPage(ctx, who, true, eventScopedSelect.at(len(arguments))+selection, arguments...)
 	if err != nil {
 		return page[model.Event]{}, err
@@ -322,17 +326,12 @@ func (s *server) listIssueEventsV2(w http.ResponseWriter, r *http.Request) {
 	query := v2Query[ownerEventsV2Query](r)
 	selection, arguments := "", []any{key}
 	if chosen, err := ownerEventsReadOf(r, query, maxIntegerColumn); err == nil {
-		if selection, _, arguments, _, err = ownerEventsPage(withEventBasisViewer(r.Context()), issueOwner(key), chosen); err != nil {
+		if selection, _, arguments, _, err = ownerEventsPage(r.Context(), issueOwner(key), chosen); err != nil {
 			s.writeHandlerError(w, r, err)
 			return
 		}
 	}
 	basis, err := s.issueEventBasis(r.Context(), selection, arguments)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	validation, err := cacheViewerContext(r.Context(), basis.viewer)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -347,48 +346,17 @@ func (s *server) listIssueEventsV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	trees := wantsDisplayTrees(r)
-	_, limited := restrictedPersonViewer(validation)
+	_, limited := restrictedPersonViewer(r.Context())
 	var kept listAnswerKey
 	if !limited {
-		kept = listAnswerKeyFor(r.WithContext(validation), eventFeedV2Route, key, "")
-		kept.etag = s.eventFeedV2ETag(scopeCacheReader(validation, who), basis, read, kept.sight, trees)
-		if basis.stored && answerNotModified(w, r, kept.etag) {
-			return
-		}
-		if basis.stored && s.listAnswers.answer(w, kept) {
-			return
-		}
-	}
-	ctx, tx, err := s.beginScopeCacheSnapshot(r.Context())
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-	if read, err = ownerEventsReadOf(r, query, maxIntegerColumn); err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	selection, _, arguments, _, err = ownerEventsPage(withEventBasisViewer(ctx), issueOwner(key), read)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	basis, err = s.issueEventBasis(ctx, selection, arguments)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	r = r.WithContext(ctx)
-	if read, err = ownerEventsReadOf(r, query, int64(basis.lastSeq)); err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	_, limited = restrictedPersonViewer(ctx)
-	if !limited {
 		kept = listAnswerKeyFor(r, eventFeedV2Route, key, "")
-		kept.etag = s.eventFeedV2ETag(scopeCacheReader(ctx, who), basis, read, kept.sight, trees)
-		w.Header().Set("ETag", kept.etag)
+		kept.etag = s.eventFeedV2ETag(who, basis, read, kept.sight, trees)
+		if answerNotModified(w, r, kept.etag) {
+			return
+		}
+		if s.listAnswers.answer(w, kept) {
+			return
+		}
 	}
 	events, err := s.readOwnerEventsV2(r.Context(), s.requestReader(r), issueOwner(key), read)
 	if err != nil {
@@ -399,8 +367,6 @@ func (s *server) listIssueEventsV2(w http.ResponseWriter, r *http.Request) {
 	attachEventTrees(events.Items, reader)
 	reader.resolve()
 	if limited {
-		// The validation read may have tagged the answer for the viewer before it became limited.
-		w.Header().Del("ETag")
 		w.Header().Set("Cache-Control", "private, no-store")
 		WriteJSON(w, http.StatusOK, scopedEventPage(events))
 		return
@@ -410,7 +376,7 @@ func (s *server) listIssueEventsV2(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	s.writeListAnswer(w, kept, encoded, basis.stored)
+	s.writeListAnswer(w, kept, encoded, true)
 }
 
 func (s *server) listArtifactEventsV2(w http.ResponseWriter, r *http.Request) {

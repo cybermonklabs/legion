@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"slices"
 	"strings"
 	"testing"
 
@@ -19,8 +18,7 @@ import (
 // block_refs for its block links by each tuple's block. Over the probe fixture
 // (seedBlockRefProbe), whose issue 1,700 blocks mention, each block holding six more links among
 // 3,500 other targets, every scan of block_refs that probes a tuple's block - the probe of
-// graph_edges' tuple arm (projectedAlias), where the count reads that arm, and each probe of a
-// tuple's writers (addressWriters, linkWriterAlias) - reads block_refs_node_address keyed by the
+// graph_edges' tuple arm (projectedAlias) - reads block_refs_node_address keyed by the
 // block's node, none reads block_refs_to_source, and none reads more rows each time it runs than
 // one block holds, in the plan Postgres builds for the statement's values and in its generic plan
 // (explaintest.PlanCacheModes). A probe keyed by the tuple's target reads all N links into the
@@ -33,7 +31,7 @@ func TestTheReferencedByCountReadsEachBlockLinkByItsBlock(t *testing.T) {
 	reader := referencedByReader{"alice, who reads PROBE", model.Actor{Kind: "user", ID: "alice"},
 		model.Viewer{Person: "alice", Open: true, Sees: []string{"PROBE"}}}
 	recorder := &statementRecorder{Queryer: database.Pool}
-	count, err := ReferencedByCount(ctx, recorder, reader.actor(), referencedByQueryFor("PROBE-1", ReferencedByDetails, reader))
+	count, err := ReferencedByCount(ctx, recorder, reader.actor(), referencedByQueryFor("PROBE-1", ReferencedByDetails))
 	if err != nil {
 		t.Fatalf("count the list of PROBE-1: %v", err)
 	}
@@ -44,9 +42,6 @@ func TestTheReferencedByCountReadsEachBlockLinkByItsBlock(t *testing.T) {
 		t.Fatalf("ReferencedByCount sent %d statements, want its one", len(recorder.statements))
 	}
 	statement := explaintest.Statement{SQL: recorder.statements[0].sql, Args: recorder.statements[0].args}
-	probesBlock := func(alias string) bool {
-		return projectedAlias.MatchString(alias) || linkWriterAlias.MatchString(alias)
-	}
 	for _, mode := range explaintest.PlanCacheModes {
 		plan := explaintest.ExplainBuffered(t, ctx, database.Pool, statement, mode, "json")
 		var probes, astray []string
@@ -61,12 +56,12 @@ func TestTheReferencedByCountReadsEachBlockLinkByItsBlock(t *testing.T) {
 			}
 		}
 		for _, node := range explaintest.Nodes(t, plan) {
-			if node.Relation == "block_refs" && probesBlock(node.Alias) && node.Type != "Bitmap Heap Scan" {
+			if node.Relation == "block_refs" && projectedAlias.MatchString(node.Alias) && node.Type != "Bitmap Heap Scan" {
 				read(node, node)
 			}
 		}
 		for _, scan := range explaintest.BitmapHeapScans(t, plan, "block_refs") {
-			if !probesBlock(scan.Scan.Alias) {
+			if !projectedAlias.MatchString(scan.Scan.Alias) {
 				continue
 			}
 			for _, index := range scan.BitmapIndexScans {
@@ -75,7 +70,7 @@ func TestTheReferencedByCountReadsEachBlockLinkByItsBlock(t *testing.T) {
 		}
 		t.Logf("under %s, the count's probes of block_refs by a tuple's block read:\n  %s", mode, strings.Join(probes, "\n  "))
 		if !ran {
-			t.Errorf("under %s, the count's plan runs no scan of block_refs that probes a tuple's block (alias projected or link_writer), so the test judges none:\n%s",
+			t.Errorf("under %s, the count's plan runs no scan of block_refs that probes a tuple's block (alias projected), so the test judges none:\n%s",
 				mode, explaintest.Outline(t, plan))
 		}
 		if len(astray) > 0 {
@@ -91,9 +86,7 @@ func TestTheReferencedByCountReadsEachBlockLinkByItsBlock(t *testing.T) {
 // source, the plan's reads of document_blocks run at most once for each of the 1,700 blocks that
 // mention PROBE-1, in the plan Postgres builds for the statement's values and in its generic plan.
 // With the access rule a case of its own beside the test (sourceReadable), each block's row is
-// read twice. No block of the fixture is of a document that moved, so the plan never runs the
-// whole read's block scope (block_scope, referencedByBlockTest), which tests the writers of every
-// block row the count reads again.
+// read twice.
 func TestTheCountReadsEachBlocksRowOnce(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -101,7 +94,7 @@ func TestTheCountReadsEachBlocksRowOnce(t *testing.T) {
 	seedBlockRefProbe(t, ctx, database.Pool)
 	reader := referencedByReader{"alice, who reads PROBE", model.Actor{Kind: "user", ID: "alice"},
 		model.Viewer{Person: "alice", Open: true, Sees: []string{"PROBE"}}}
-	sql, args, err := referencedByCountStatement(reader.actor(), referencedByQueryFor("PROBE-1", ReferencedByDetails, reader))
+	sql, args, err := referencedByCountStatement(reader.actor(), referencedByQueryFor("PROBE-1", ReferencedByDetails))
 	if err != nil {
 		t.Fatalf("write the count's statement: %v", err)
 	}
@@ -110,65 +103,16 @@ func TestTheCountReadsEachBlocksRowOnce(t *testing.T) {
 		plan := explaintest.ExplainBuffered(t, ctx, database.Pool, statement, mode, "json")
 		reads := 0.0
 		var scans []string
-		scoped := false
 		for _, node := range explaintest.Nodes(t, plan) {
 			if node.Relation == "document_blocks" && node.Loops > 0 {
 				reads += node.Loops
 				scans = append(scans, fmt.Sprintf("%s (alias %s), %.0f loops", node, node.Alias, node.Loops))
 			}
-			if node.SubplanName == "CTE block_scope" {
-				scoped = true
-				if node.Loops > 0 {
-					t.Errorf("under %s the count reads the whole read's block scope (%s, %.0f loops) where no block of the list moved", mode, node, node.Loops)
-				}
-			}
-		}
-		if !scoped {
-			t.Errorf("under %s the count's plan holds no block_scope:\n%s", mode, explaintest.Outline(t, plan))
 		}
 		if reads == 0 || reads > probeIssueCiters {
 			t.Errorf("under %s the count reads document_blocks %.0f times for %d blocks; want once each:\n  %s",
 				mode, reads, probeIssueCiters, strings.Join(scans, "\n  "))
 		}
-	}
-}
-
-// Where the count reads its block scope (block_scope, referencedByBlockTest), it reads its edge
-// rows once: the scope is of the rows the count counts, so no scan of block_refs or graph_tuples,
-// the block-link read and its writer probes, runs under it, in the plan Postgres builds for the
-// statement's values and in its generic plan. Over seedMovedDocument, counted for alice, who reads
-// MOV, the moved document's blocks name its old ref_key, so the count's test of each reads the
-// scope.
-func TestTheCountReadsItsEdgeRowsOnceWhereItReadsTheBlockScope(t *testing.T) {
-	t.Parallel()
-	database := storetest.Open(t)
-	ctx := context.Background()
-	seedMovedDocument(t, database.Pool)
-	reader := referencedByReader{"alice, who reads MOV", model.Actor{Kind: "user", ID: "alice"},
-		model.Viewer{Person: "alice", Open: true, Sees: []string{"MOV"}}}
-	sql, args, err := referencedByCountStatement(reader.actor(), referencedByQueryFor("MOV-1", ReferencedByDetails, reader))
-	if err != nil {
-		t.Fatalf("write the count's statement: %v", err)
-	}
-	statement := explaintest.Statement{SQL: sql, Args: args}
-	for _, mode := range explaintest.PlanCacheModes {
-		t.Run(mode, func(t *testing.T) {
-			plan := explaintest.ExplainBuffered(t, ctx, database.Pool, statement, mode, "json")
-			nodes := explaintest.Nodes(t, plan)
-			scope := slices.IndexFunc(nodes, func(node explaintest.Node) bool { return node.SubplanName == "CTE block_scope" })
-			if scope < 0 || nodes[scope].Loops == 0 {
-				t.Fatalf("the count's plan runs no block_scope, so the test judges none:\n%s", explaintest.Outline(t, plan))
-			}
-			var reread []string
-			for _, at := range explaintest.Subtree(nodes, scope) {
-				if node := nodes[at]; (node.Relation == "block_refs" || node.Relation == "graph_tuples") && node.Loops > 0 {
-					reread = append(reread, fmt.Sprintf("%s (alias %s), %.0f loops", node, node.Alias, node.Loops))
-				}
-			}
-			if len(reread) > 0 {
-				t.Errorf("the count's block_scope reads the edge rows again:\n  %s", strings.Join(reread, "\n  "))
-			}
-		})
 	}
 }
 
@@ -187,7 +131,7 @@ func TestTheCountIsACachedGenericPlan(t *testing.T) {
 		t.Fatalf("take a connection: %v", err)
 	}
 	defer conn.Release()
-	query := referencedByQueryFor(fixture.issue, ReferencedByDetails, referencedByBob)
+	query := referencedByQueryFor(fixture.issue, ReferencedByDetails)
 	for range 2 {
 		if _, err := ReferencedByCount(ctx, conn, referencedByBob.actor(), query); err != nil {
 			t.Fatalf("count the list of %s: %v", fixture.issue, err)
@@ -210,44 +154,6 @@ func TestTheCountIsACachedGenericPlan(t *testing.T) {
 	}
 }
 
-// The count reads in the caller's transaction it is passed (ReferencedByCount), the snapshot that
-// holds the reader's grants: it answers what it answers on the pool, and leaves the transaction
-// open, still holding a value the transaction set. Were it to begin and roll back a transaction of
-// its own there, the rollback would end the caller's and the value.
-func TestTheCountReadsInTheCallersTransaction(t *testing.T) {
-	t.Parallel()
-	fixture := newReferencedByArmsFixture(t)
-	ctx := context.Background()
-	query := referencedByQueryFor(fixture.issue, ReferencedByDetails, referencedByBob)
-	want, err := ReferencedByCount(ctx, fixture.database.Pool, referencedByBob.actor(), query)
-	if err != nil {
-		t.Fatalf("count the list of %s on the pool: %v", fixture.issue, err)
-	}
-	tx, err := fixture.database.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
-	if err != nil {
-		t.Fatalf("begin the caller's transaction: %v", err)
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-	const name = "the caller's transaction"
-	if _, err := tx.Exec(ctx, `select set_config('application_name', $1, true)`, name); err != nil {
-		t.Fatalf("set the transaction's own value: %v", err)
-	}
-	got, err := ReferencedByCount(ctx, tx, referencedByBob.actor(), query)
-	if err != nil {
-		t.Fatalf("count the list of %s in the caller's transaction: %v", fixture.issue, err)
-	}
-	if want == 0 || got != want {
-		t.Errorf("the count in the caller's transaction is %d; on the pool %d, want the same and more than none", got, want)
-	}
-	var held string
-	if err := tx.QueryRow(ctx, `select current_setting('application_name')`).Scan(&held); err != nil {
-		t.Fatalf("read the transaction's own value: %v", err)
-	}
-	if held != name {
-		t.Errorf("after the count the transaction's application_name is %q, want %q: the count ended the caller's transaction", held, name)
-	}
-}
-
 // A count whose surface draws only a result, whose access rule reads no viewer as no list resolves
 // it, answers the rows it holds, none on the arms' seed, for a reader the rule restricts: the
 // statement binds the reader's access argument only where a test writes it, as Postgres refuses an
@@ -255,7 +161,7 @@ func TestTheCountReadsInTheCallersTransaction(t *testing.T) {
 func TestACountOfKindsWhoseRuleReadsNoViewerAnswers(t *testing.T) {
 	t.Parallel()
 	fixture := newReferencedByArmsFixture(t)
-	query := referencedByQueryFor(fixture.issue, ReferencedByHeader, referencedByBob)
+	query := referencedByQueryFor(fixture.issue, ReferencedByHeader)
 	query.NodeKinds = []string{ResultNodeKind}
 	count, err := ReferencedByCount(context.Background(), fixture.database.Pool, referencedByBob.actor(), query)
 	if err != nil {

@@ -18,7 +18,6 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	pgparser "github.com/wasilibs/go-pgquery/parser"
 
-	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -1011,11 +1010,6 @@ func TestTheTablesTheQuestionMapReadsAreTheTablesItsTriggersWatch(t *testing.T) 
 	var sent storetest.SentStatements
 	watched := storetest.SentStore(t, db, &sent)
 	who := model.Actor{Kind: "user", ID: "alice"}
-	viewer, err := access.RecordedViewer(ctx, pool, who)
-	if err != nil {
-		t.Fatalf("resolve the map reader: %v", err)
-	}
-	who.Viewer = &viewer
 
 	for _, tc := range []struct{ kind, id string }{
 		{"artifact", specID},
@@ -1087,20 +1081,22 @@ func TestTheTablesTheQuestionMapReadsAreTheTablesItsTriggersWatch(t *testing.T) 
 		t.Fatalf("iterate trigger tables: %v", err)
 	}
 
-	if err := questionMapPendingValidationSource(); err != nil {
-		t.Fatalf("scope-cache evidence is not consumed by the question-map validator: %v", err)
-	}
-	pendingTables, err := questionMapPendingWatchedTables(ctx, pool)
-	if err != nil {
-		t.Fatalf("list question-map pending triggers: %v", err)
+	revSet := map[string]bool{}
+	for _, name := range questionMapRevisionTables {
+		revSet[name] = true
 	}
 	accessOnly := map[string]bool{}
 	for _, name := range questionMapAccessOnlyTables {
 		accessOnly[name] = true
 	}
 
-	for _, table := range questionMapUnwatchedTables(readTables, watchedTables, pendingTables) {
-		t.Errorf("source table %q is read by the question map or scope statements but carries neither a question-map revision trigger nor authenticated ALWAYS pending coverage consumed by its validator", table)
+	for _, tbl := range slices.Sorted(maps.Keys(readTables)) {
+		if revSet[tbl] {
+			continue
+		}
+		if !watchedTables[tbl] {
+			t.Errorf("source table %q is read by the question map or scope statements but carries no trigger that moves a question-map revision", tbl)
+		}
 	}
 	for _, tbl := range slices.Sorted(maps.Keys(watchedTables)) {
 		if !readTables[tbl] && !accessOnly[tbl] {

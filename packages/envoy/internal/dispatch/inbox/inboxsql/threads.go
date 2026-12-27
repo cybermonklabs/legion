@@ -65,7 +65,7 @@ var (
 // one row per issue whatever they start from, and a distinct here is a sort the planner may put
 // over the page, which no Reply read may make (replies_plan_test.go). An ask's thread carries its
 // ask's type (AskThreadTypeOf). The subject and newest write resolve against documents for
-// the reader whose ScopeReaderArg or ScopeReaderSQL value param binds.
+// the reader whose credential param binds.
 func MyRepliesPageRestFor(param string) string {
 	return `
 	subjects as (

@@ -58,13 +58,12 @@ func (s *server) listReferenceRowsV2(w http.ResponseWriter, r *http.Request) {
 	var page refs.ReferencedByPage
 	list := graphEdgeList{}
 	footnoted := []refs.Edge(nil)
-	ctx, err := s.inReferenceSnapshot(ctx, &listing, func(ctx context.Context, tx pgx.Tx) error {
+	ctx, err := s.inReferenceSnapshot(ctx, &who, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
-		who.Viewer = &listing.Viewer
 		if page, err = refs.ReferencedByRows(ctx, tx, who, listing, query.Offset, query.Limit); err != nil || page.Node.Kind == "" {
 			return err
 		}
-		if err = refs.SetPageMentionExcerpts(ctx, tx, who, listing, page.Edges); err != nil {
+		if err = refs.SetDocumentMentionExcerpts(ctx, tx, who, refs.Query{Direction: "in", Kind: "issue", ID: listing.Issue}, page.Edges); err != nil {
 			return err
 		}
 		list.edges, footnoted = page.Edges, page.Edges
@@ -79,7 +78,7 @@ func (s *server) listReferenceRowsV2(w http.ResponseWriter, r *http.Request) {
 		if footnoted, err = footnotedEdges(ctx, tx, who, listing, page.Edges); err != nil {
 			return err
 		}
-		list.texts, err = pageExcerptBlockTexts(ctx, tx, page.Edges)
+		list.texts, err = graphExcerptBlockTexts(ctx, tx, who, page.Edges)
 		return err
 	})
 	if err != nil {
@@ -118,14 +117,14 @@ type referenceReadHooks struct {
 
 var referenceSnapshot = pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}
 
-func (s *server) inReferenceSnapshot(ctx context.Context, listing *refs.ReferencedByQuery, read func(context.Context, pgx.Tx) error) (context.Context, error) {
+func (s *server) inReferenceSnapshot(ctx context.Context, who *model.Actor, read func(context.Context, pgx.Tx) error) (context.Context, error) {
 	held := ctx
 	err := s.inSettingsRead(ctx, referenceSnapshot, jitOff, func(tx pgx.Tx) error {
 		viewing, viewer, err := snapshotViewerOf(ctx, tx)
 		if err != nil {
 			return err
 		}
-		held, listing.Viewer = viewing, viewer
+		held, who.Viewer = viewing, &viewer
 		if hooks := s.referenceReadHooks; hooks != nil && hooks.afterViewer != nil {
 			hooks.afterViewer()
 		}
@@ -141,9 +140,8 @@ func (s *server) getReferenceRowCountV2(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	found, count := false, 0
-	_, err := s.inReferenceSnapshot(ctx, &listing, func(ctx context.Context, tx pgx.Tx) error {
+	_, err := s.inReferenceSnapshot(ctx, &who, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
-		who.Viewer = &listing.Viewer
 		if _, found, err = refs.ReferencedByIssue(ctx, tx, who, listing); err != nil || !found {
 			return err
 		}

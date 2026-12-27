@@ -44,7 +44,7 @@ Repeating it returns the first cancellation time and does not replace the ending
 On shutdown the server stops its outstanding cards with `SERVER_RESTARTED`.
 If a pod dies without writing its ending, another reader or the [maintenance sweep](/legion/dispatch/server/background-loops/) ends the stream after the recorded `ends_at` with `ANSWER_DID_NOT_ARRIVE`.
 Before the model's first call, Dispatch records each item it gives the model in `going_request_sources`.
-Before sending frames, the stream requires the run to still exist and checks the caller's current author, project and conversation access to each of those items, cited or not.
+Before sending frames, the stream requires the run to still exist and checks the caller's current project and conversation access to each of those items, cited or not.
 The reference graph applies the same source-access decision when reading the interaction's stored frames.
 If the caller can no longer read one, both views withdraw the answer, including its prose and links.
 A run is readable for one hour, by its `going_requests` row's `created_at` (`contracts.GoingRequestTTL`), as in the release before;

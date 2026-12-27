@@ -209,7 +209,6 @@ func TestEverySourceKindOfTheListAnswersTheAccessRule(t *testing.T) {
 		accessSource{kind: graphstore.KindRole, id: "legion-priv-planner", owner: roleOfPRIV},
 		accessSource{kind: graphstore.KindPage, id: graphstore.RolePageID("legion-priv-planner"), owner: roleOfPRIV},
 		accessSource{kind: graphstore.KindPage, id: graphstore.SessionPageID(accessSession), owner: sessionOfTheParty},
-		accessSource{kind: graphstore.KindPage, id: "board/" + accessSession, owner: readByNobody},
 		accessSource{kind: ResultNodeKind, id: referencedByMissingUUID, owner: readByNobody})
 	seed.commit()
 
@@ -218,7 +217,7 @@ func TestEverySourceKindOfTheListAnswersTheAccessRule(t *testing.T) {
 		viewer := viewer
 		who := privateAuthor
 		who.Viewer = &viewer
-		rows, err := readEdgeRows(ctx, database.Pool, who, Query{Direction: "in", Kind: "issue", ID: "ACME-1", viewer: &viewer})
+		rows, err := readEdgeRows(ctx, database.Pool, who, Query{Direction: "in", Kind: "issue", ID: "ACME-1"})
 		if err != nil {
 			t.Fatalf("read the edges into ACME-1 for %s: %v", name, err)
 		}
@@ -240,8 +239,8 @@ func TestEverySourceKindOfTheListAnswersTheAccessRule(t *testing.T) {
 				continue
 			}
 			var got bool
-			if err := database.Pool.QueryRow(ctx, `select `+sourceReadable(`$1::text`, `$2::text`, `$4`, false, func() string { return `$3` }), source.kind, source.id,
-				access.VisibilityArgument(viewer), VisibilityArg(privateAuthor)).Scan(&got); err != nil {
+			if err := database.Pool.QueryRow(ctx, `select `+sourceReadable(`$1::text`, `$2::text`, false, func() string { return `$3` }), source.kind, source.id,
+				access.VisibilityArgument(viewer)).Scan(&got); err != nil {
 				t.Fatalf("read the access rule of the %s %s for %s: %v", source.kind, source.id, name, err)
 			}
 			if got != want {

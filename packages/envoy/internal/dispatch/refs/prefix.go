@@ -6,6 +6,7 @@ import (
 	"math"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -127,7 +128,8 @@ func itemPrefixCandidates(ctx context.Context, q store.Queryer, who *model.Actor
 	var args queryArgs
 	documents := ""
 	if viewer.Documents {
-		documents = `, ` + args.candidateScopeColumn(kind, "item.id", who, viewer)
+		args.reader(who)
+		documents = `, ` + candidateScopeColumns()[kind]
 	}
 	low, high := args.param(lower), args.param(upper)
 	scoped := ""
@@ -183,7 +185,8 @@ func messagePrefixCandidates(ctx context.Context, q store.Queryer, who *model.Ac
 	var args queryArgs
 	documents := ""
 	if viewer.Documents {
-		documents = `, ` + args.candidateScopeColumn("message", "c.id", who, viewer)
+		args.reader(who)
+		documents = `, ` + candidateScopeColumns()["message"]
 	}
 	candidates := `select m.id, m.issue_key, m.body, ` + ItemMessage.postMarkColumns("m") + `
 			from messages m
@@ -254,19 +257,13 @@ func messagePrefixCandidates(ctx context.Context, q store.Queryer, who *model.Ac
 	return found, rows.Err()
 }
 
-func (a *queryArgs) candidateScopeColumn(kind, id string, who *model.Actor, viewer Viewer) string {
-	seen := a.reader(who)
-	var reads func() string
-	if !access.SeesEveryRow(viewer.Projects) {
-		reads = func() string {
-			if a.reads == "" {
-				a.reads = a.param(access.VisibilityArgument(viewer.Projects))
-			}
-			return a.reads
-		}
+var candidateScopeColumns = sync.OnceValue(func() map[string]string {
+	return map[string]string{
+		"ask":     ScopeColumn("ask", "item.id", "$1"),
+		"comment": ScopeColumn("comment", "item.id", "$1"),
+		"message": ScopeColumn("message", "c.id", "$1"),
 	}
-	return loaderScopeColumn(kind, id, seen, reads)
-}
+})
 
 func itemCandidate(kind, id string, issueKey *string, project, slug, body string, origins text.Origins, marks postMarks) (Candidate, error) {
 	candidate := Candidate{

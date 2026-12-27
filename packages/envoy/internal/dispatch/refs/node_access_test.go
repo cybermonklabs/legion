@@ -54,7 +54,6 @@ const (
 	accessReservedInteraction = "acce5500-0000-4000-8000-000000000534"
 	accessPrivateDocument     = "acce5500-0000-4000-8000-000000000601"
 	accessPublicDocument      = "acce5500-0000-4000-8000-000000000602"
-	accessMovedDocument       = "acce5500-0000-4000-8000-000000000603"
 	accessConversationFile    = "acce5500-0000-4000-8000-000000000604"
 	accessPrivateOwed         = "acce5500-0000-4000-8000-000000000605"
 	accessPublicOwed          = "acce5500-0000-4000-8000-000000000606"
@@ -73,13 +72,12 @@ func seedNodeAccess(t *testing.T, ctx context.Context, pool *store.Pool) {
 		{"list carol on PRIV", `insert into project_access (project_key, principal_kind, principal, added_by) values ('PRIV', 'person', 'carol', ` + alice + `)`},
 		{"create the issues", `insert into issues (key, project_key, number, title, created_by, rank) values
 			('PUB-1', 'PUB', 1, 'The issue every case cites', ` + alice + `, 'U'),
-			('PUB-2', 'PUB', 2, 'The issue the moved document leaves', ` + alice + `, 'U'),
+			('PUB-2', 'PUB', 2, 'Another issue of PUB', ` + alice + `, 'U'),
 			('PRIV-1', 'PRIV', 1, 'An issue of PRIV', ` + alice + `, 'U'),
-			('PRIV-2', 'PRIV', 2, 'The issue of PRIV the moved document moves into', ` + alice + `, 'U')`},
+			('PRIV-2', 'PRIV', 2, 'Another issue of PRIV', ` + alice + `, 'U')`},
 		{"create the documents", `insert into artifacts (id, issue_key, project_key, session_id, slug, name, kind, created_by) values
 			('` + accessPrivateDocument + `', 'PRIV-1', 'PRIV', null, 'secret', 'secret', 'doc', ` + alice + `),
 			('` + accessPublicDocument + `', 'PUB-1', 'PUB', null, 'open', 'open', 'doc', ` + alice + `),
-			('` + accessMovedDocument + `', 'PUB-2', 'PUB', null, 'moved', 'moved', 'doc', ` + alice + `),
 			('` + accessConversationFile + `', null, null, '` + accessPrivateSession + `', 'notes', 'notes', 'doc', ` + alice + `),
 			('` + accessPrivateOwed + `', 'PRIV-1', 'PRIV', null, 'owed', 'owed', 'doc', ` + alice + `),
 			('` + accessPublicOwed + `', 'PUB-1', 'PUB', null, 'owed', 'owed', 'doc', ` + alice + `),
@@ -89,11 +87,10 @@ func seedNodeAccess(t *testing.T, ctx context.Context, pool *store.Pool) {
 			select id, 1, '[{"kind":"user","id":"alice"}]', case when slug = 'owed' then E'# Owed\n\nAn owed block.\n' end from artifacts`},
 		{"index the documents' blocks", `insert into document_blocks (artifact_id, block_id, node_id, type, text_sha256, excerpt, changed_version, changed_at)
 			select id, 'b1', ref_key || '#b1', 'paragraph', 'sha', 'Block of ' || slug, 1, now() from artifacts
-			where id in ('` + accessPrivateDocument + `', '` + accessPublicDocument + `', '` + accessMovedDocument + `')`},
-		{"cite the issue from the blocks of PRIV's and the moved document", `insert into block_refs (artifact_id, block_id, from_node, to_kind, to_id, kind, created_version)
+			where id in ('` + accessPrivateDocument + `', '` + accessPublicDocument + `')`},
+		{"cite the issue from the block of PRIV's document", `insert into block_refs (artifact_id, block_id, from_node, to_kind, to_id, kind, created_version)
 			select id, 'b1', ref_key || '#b1', 'issue', '` + accessIssue + `', 'mentions', 1 from artifacts
-			where id in ('` + accessPrivateDocument + `', '` + accessMovedDocument + `')`},
-		{"move the document into PRIV", `update artifacts set issue_key = 'PRIV-2', project_key = 'PRIV' where id = '` + accessMovedDocument + `'`},
+			where id = '` + accessPrivateDocument + `'`},
 		{"create the comments", `insert into comments (id, issue_key, author, body) values
 			('` + accessPrivateComment + `', 'PRIV-1', ` + alice + `, 'A comment of PRIV that cites PUB-1'),
 			('` + accessPublicComment + `', 'PUB-1', ` + alice + `, 'A comment of PUB')`},
@@ -172,7 +169,6 @@ func nodeAccessCases() []nodeAccessCase {
 		{kind: "artifact", byRefKey: true, hidden: []string{"PRIV-1/secret", "agent/" + accessPrivateSession + "/notes"}, readable: []string{"PUB-1/open"}},
 		{kind: "artifact", hidden: []string{accessPrivateDocument, accessConversationFile}, readable: []string{accessPublicDocument}},
 		{kind: "block", hidden: []string{"PRIV-1/secret#b1"}, readable: []string{"PUB-1/open#b1"}},
-		{kind: "block", hidden: []string{"PUB-2/moved#b1"}},
 		{kind: "ask", hidden: []string{accessPrivateAsk}, readable: []string{accessPublicAsk}},
 		{kind: "ask_block", hidden: []string{itemBlock("ask", accessPrivateAsk)}, readable: []string{itemBlock("ask", accessPublicAsk)}},
 		{kind: "comment", hidden: []string{accessPrivateComment}, readable: []string{accessPublicComment}},
@@ -315,8 +311,8 @@ func TestTheRegistryRefusesAResolvedKindWithNoAccessRule(t *testing.T) {
 }
 
 func readsANode(statement string) bool {
-	return strings.Contains(statement, VisibilityMarker) && !strings.Contains(statement, EdgesTag) &&
-		statement != ClosureTag+linksOutQuery() && statement != ClosureTag+linksInQuery()
+	return (strings.Contains(statement, VisibilityMarker) || strings.Contains(statement, "going_request_sources")) &&
+		!strings.Contains(statement, EdgesTag) && statement != ClosureTag+linksOutQuery() && statement != ClosureTag+linksInQuery()
 }
 
 func TestAReadThatSeesEveryRowBindsNoAccessRule(t *testing.T) {
@@ -401,253 +397,4 @@ func TestAReadThatSeesEveryRowBindsNoAccessRule(t *testing.T) {
 			t.Errorf("the %s read, for the outsider, sent no statement that reads a node, so it checks nothing", read)
 		}
 	}
-}
-
-func TestLoaderScopesSkipOnlyAccessDeniedSources(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	database := storetest.Open(t)
-	seedNodeAccess(t, ctx, database.Pool)
-	tx, err := database.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin scope fixtures: %v", err)
-	}
-	defer tx.Rollback(ctx)
-	document := func(issue, project, slug string, primary bool) string {
-		return insertScopeRow(t, tx, slug, `
-			insert into artifacts (issue_key, project_key, slug, name, kind, is_primary, created_by)
-			values ($1, $2, $3, $3, 'doc', $4, '{"kind":"user","id":"alice"}')
-			returning id::text`, issue, project, slug, primary)
-	}
-	spec := document("PUB-1", "PUB", "spec", true)
-	hiddenSpec := document("PUB-2", "PRIV", "spec", true)
-	directDocument := document("PUB-1", "PUB", "direct", false)
-	reserved := document("PUB-1", "PUB", "reserved", false)
-	combined := document("PRIV-1", "PRIV", "reserved", false)
-	for _, id := range []string{reserved, combined} {
-		var key string
-		if err := tx.QueryRow(ctx, `select ref_key from artifacts where id = $1`, id).Scan(&key); err != nil {
-			t.Fatalf("read reserved document key: %v", err)
-		}
-		reserveForAuthor(t, tx, "artifact", key)
-	}
-	anchor := func(table, id, doc string) {
-		t.Helper()
-		if _, err := tx.Exec(ctx, `update `+table+` set anchor = jsonb_build_object('artifact_id', $2::text) where id = $1`, id, doc); err != nil {
-			t.Fatalf("anchor %s %s: %v", table, id, err)
-		}
-	}
-	hiddenAsk := insertScopeAsk(t, tx, "PUB-1", "anchor", accessPrivateDocument)
-	hiddenComment := insertScopeComment(t, tx, scopeComment{issueKey: "PUB-1", anchor: accessPrivateDocument})
-	fileComment := insertScopeComment(t, tx, scopeComment{issueKey: "PUB-1", anchor: accessConversationFile})
-	blockAsk := insertScopeBlockAsk(t, tx, "PUB-1", accessPrivateDocument, "q1")
-	anchor("asks", blockAsk, accessPublicDocument)
-	reservedAsk := insertScopeAsk(t, tx, "PUB-1", "anchor", reserved)
-	combinedAsk := insertScopeAsk(t, tx, "PUB-1", "anchor", combined)
-	reservedComment := insertScopeComment(t, tx, scopeComment{issueKey: "PUB-1", anchor: reserved})
-	combinedComment := insertScopeComment(t, tx, scopeComment{issueKey: "PUB-1", anchor: combined})
-	anchor("asks", accessPrivateAsk, accessPublicDocument)
-	anchor("comments", accessPrivateComment, accessPublicDocument)
-	hiddenAskReply := insertScopeComment(t, tx, scopeComment{issueKey: "PUB-1", askID: accessPrivateAsk})
-	hiddenReply := insertScopeComment(t, tx, scopeComment{issueKey: "PUB-1", replyTo: accessPrivateComment})
-	deepHiddenReply := insertScopeComment(t, tx, scopeComment{issueKey: "PUB-1", replyTo: hiddenReply})
-	askFallback := insertScopeComment(t, tx, scopeComment{issueKey: "PUB-1", anchor: accessPrivateDocument, askID: blockAsk})
-	publicReservedAsk := insertScopeAsk(t, tx, "PUB-1", "anchor", accessPublicDocument)
-	reserveForAuthor(t, tx, "ask", publicReservedAsk)
-	authorOnlyAskReply := insertScopeComment(t, tx, scopeComment{issueKey: "PUB-1", askID: publicReservedAsk})
-	authorOnlyAskParentReply := insertScopeComment(t, tx, scopeComment{issueKey: "PUB-1", replyTo: authorOnlyAskReply})
-	authorOnlyAskBlockReply := insertScopeRow(t, tx, "reply to the reserved ask reply's block", `
-		insert into comments (issue_key, author, body, reply_to, replies_to_block)
-		select 'PUB-1', '{"kind":"user","id":"alice"}', 'reply', c.id, 'comment/' || c.id::text || '#b1' from comments c where c.id = $1
-		returning id::text`, authorOnlyAskReply)
-	directBeforeReservedAsk := insertScopeComment(t, tx, scopeComment{issueKey: "PUB-1", anchor: directDocument, askID: publicReservedAsk})
-	combinedIntermediateAsk := insertScopeAsk(t, tx, "PRIV-1", "anchor", accessPublicDocument)
-	reserveForAuthor(t, tx, "ask", combinedIntermediateAsk)
-	combinedAskReply := insertScopeComment(t, tx, scopeComment{issueKey: "PUB-1", askID: combinedIntermediateAsk})
-	combinedIntermediateComment := insertScopeComment(t, tx, scopeComment{issueKey: "PRIV-1", anchor: accessPublicDocument})
-	reserveForAuthor(t, tx, "comment", combinedIntermediateComment)
-	combinedReply := insertScopeComment(t, tx, scopeComment{issueKey: "PUB-1", replyTo: combinedIntermediateComment})
-	reservedIntermediateComment := insertScopeComment(t, tx, scopeComment{issueKey: "PUB-1", anchor: accessPublicDocument})
-	reserveForAuthor(t, tx, "comment", reservedIntermediateComment)
-	authorOnlyReply := insertScopeComment(t, tx, scopeComment{issueKey: "PUB-1", replyTo: reservedIntermediateComment})
-	hiddenReservedAsk := insertScopeAsk(t, tx, "PRIV-1", "anchor", reserved)
-	hiddenReservedAskReply := insertScopeComment(t, tx, scopeComment{issueKey: "PUB-1", askID: hiddenReservedAsk})
-	hiddenReservedComment := insertScopeComment(t, tx, scopeComment{issueKey: "PRIV-1", anchor: reserved})
-	hiddenReservedCommentReply := insertScopeComment(t, tx, scopeComment{issueKey: "PUB-1", replyTo: hiddenReservedComment})
-	hiddenCombinedDocumentAsk := insertScopeAsk(t, tx, "PRIV-1", "anchor", combined)
-	hiddenCombinedDocumentAskReply := insertScopeComment(t, tx, scopeComment{issueKey: "PUB-1", askID: hiddenCombinedDocumentAsk})
-	directThread := insertScopeComment(t, tx, scopeComment{issueKey: "PUB-1", anchor: directDocument})
-	hiddenOtherSpec := document("PRIV-2", "PRIV", "spec", true)
-	publicReservedBlockAsk := insertScopeBlockAsk(t, tx, "PUB-1", accessPublicDocument, "q2")
-	reservedAnchorBeforeAsk := insertScopeComment(t, tx, scopeComment{issueKey: "PUB-1", anchor: reserved, askID: publicReservedBlockAsk, replyTo: directThread})
-	hiddenAnchorBeforeAsk := insertScopeComment(t, tx, scopeComment{issueKey: "PUB-1", anchor: accessPrivateDocument, askID: publicReservedBlockAsk, replyTo: directThread})
-	reservedOwnerBeforeAsk := insertScopeComment(t, tx, scopeComment{artifactID: reserved, askID: publicReservedBlockAsk, replyTo: directThread})
-	hiddenSpecAfterAsk := insertScopeComment(t, tx, scopeComment{issueKey: "PUB-2", askID: publicReservedBlockAsk})
-	bareComment := insertScopeComment(t, tx, scopeComment{issueKey: "PUB-1"})
-	cycleComment := insertScopeComment(t, tx, scopeComment{issueKey: "PUB-1", replyTo: bareComment})
-	if _, err := tx.Exec(ctx, `update comments set reply_to = $1 where id = $2`, cycleComment, bareComment); err != nil {
-		t.Fatalf("close comment cycle: %v", err)
-	}
-	parentReply := insertScopeComment(t, tx, scopeComment{issueKey: "PUB-1", replyTo: hiddenComment})
-	parentAskReply := insertScopeComment(t, tx, scopeComment{issueKey: "PUB-1", askID: hiddenAsk})
-	parentBlockReply := insertScopeRow(t, tx, "reply to the anchored comment's block", `
-		insert into comments (issue_key, author, body, reply_to, replies_to_block)
-		select 'PUB-1', '{"kind":"user","id":"alice"}', 'reply', c.id, 'comment/' || c.id::text || '#b1' from comments c where c.id = $1
-		returning id::text`, hiddenComment)
-	message := insertScopeMessage(t, tx, "PUB-2")
-	messageReply := insertScopeRow(t, tx, "message reply", `
-		insert into messages (issue_key, author, body, in_reply_to)
-		values ('PUB-2', '{"kind":"user","id":"alice"}', 'reply', $1)
-		returning id::text`, message)
-	messageBlockReply := insertScopeRow(t, tx, "message block reply", `
-		insert into messages (issue_key, author, body, in_reply_to, replies_to_block)
-		select 'PUB-2', '{"kind":"user","id":"alice"}', 'reply', m.id, 'message/' || m.id::text || '#b1' from messages m where m.id = $1
-		returning id::text`, message)
-	for _, item := range []struct{ kind, id string }{
-		{"ask", hiddenAsk}, {"comment", hiddenComment},
-		{"comment", authorOnlyAskReply},
-	} {
-		if _, err := tx.Exec(ctx, `
-			insert into `+item.kind+`_blocks (`+item.kind+`_id, block_id, node_id, position, type, text_sha256, excerpt, changed_revision, changed_at, removed_at)
-			select $1::uuid, block_id, $2 || '/' || $1::text || '#' || block_id, position, 'paragraph', 'sha', 'block', 1, now(),
-			       case when position is null then now() end
-			from (values ('b1', 0), ('b2', null)) b(block_id, position)`, item.id, item.kind); err != nil {
-			t.Fatalf("index the %s's blocks: %v", item.kind, err)
-		}
-	}
-	if _, err := tx.Exec(ctx, `
-		insert into message_blocks (message_id, block_id, node_id, position, type, text_sha256, excerpt, made_at, changed_at)
-		select m.id, 'b1', 'message/' || m.id::text || '#b1', 0, 'paragraph', 'sha', 'block', now(), now() from messages m where m.id = $1`, message); err != nil {
-		t.Fatalf("index message block: %v", err)
-	}
-	type scopeCase struct {
-		name, kind, id         string
-		outsider, insider      string
-		parent, removed, every bool
-	}
-	cases := []scopeCase{
-		{name: "ask anchor", kind: "ask", id: hiddenAsk, insider: accessPrivateDocument},
-		{name: "comment anchor", kind: "comment", id: hiddenComment, insider: accessPrivateDocument},
-		{name: "conversation anchor", kind: "comment", id: fileComment, insider: accessConversationFile},
-		{name: "block before anchor", kind: "ask", id: blockAsk, insider: accessPrivateDocument},
-		{name: "comment anchor before ask", kind: "comment", id: askFallback, insider: accessPrivateDocument},
-		{name: "reserved ask anchor", kind: "ask", id: reservedAsk, insider: reserved},
-		{name: "combined ask anchor", kind: "ask", id: combinedAsk, insider: combined},
-		{name: "reserved comment anchor", kind: "comment", id: reservedComment, insider: reserved},
-		{name: "combined comment anchor", kind: "comment", id: combinedComment, insider: combined},
-		{name: "hidden intermediate ask", kind: "comment", id: hiddenAskReply, outsider: spec, insider: accessPublicDocument},
-		{name: "hidden intermediate comment", kind: "comment", id: hiddenReply, outsider: spec, insider: accessPublicDocument},
-		{name: "deep hidden intermediate comment", kind: "comment", id: deepHiddenReply, outsider: spec, insider: accessPublicDocument},
-		{name: "author-only intermediate ask", kind: "comment", id: authorOnlyAskReply, outsider: spec, insider: accessPublicDocument, every: true},
-		{name: "author-only ask comment block holder", kind: "comment_block", id: "comment/" + authorOnlyAskReply + "#b1", outsider: spec, insider: accessPublicDocument, parent: true, every: true},
-		{name: "author-only ask reply parent", kind: "comment", id: authorOnlyAskParentReply, outsider: spec, insider: accessPublicDocument, parent: true, every: true},
-		{name: "author-only ask quoted block parent", kind: "comment", id: authorOnlyAskBlockReply, outsider: spec, insider: accessPublicDocument, parent: true, every: true},
-		{name: "direct document before author-only ask", kind: "comment", id: directBeforeReservedAsk, outsider: directDocument, insider: directDocument, every: true},
-		{name: "combined intermediate ask", kind: "comment", id: combinedAskReply, outsider: spec, insider: accessPublicDocument},
-		{name: "author-only intermediate comment", kind: "comment", id: authorOnlyReply, insider: accessPublicDocument},
-		{name: "combined intermediate comment", kind: "comment", id: combinedReply, insider: accessPublicDocument},
-		{name: "hidden ask with reserved document", kind: "comment", id: hiddenReservedAskReply, insider: reserved},
-		{name: "hidden comment with reserved document", kind: "comment", id: hiddenReservedCommentReply, insider: reserved},
-		{name: "hidden ask with combined document", kind: "comment", id: hiddenCombinedDocumentAskReply, insider: combined},
-		{name: "reserved comment anchor before author-only ask", kind: "comment", id: reservedAnchorBeforeAsk, insider: reserved, every: true},
-		{name: "hidden comment anchor before author-only ask", kind: "comment", id: hiddenAnchorBeforeAsk, insider: accessPrivateDocument},
-		{name: "reserved comment owner before author-only ask", kind: "comment", id: reservedOwnerBeforeAsk, insider: reserved, every: true},
-		{name: "author-only ask before a hidden issue spec", kind: "comment", id: hiddenSpecAfterAsk, insider: accessPublicDocument},
-		{name: "comment cycle", kind: "comment", id: cycleComment},
-		{name: "reply parent", kind: "comment", id: parentReply, insider: accessPrivateDocument, parent: true},
-		{name: "ask parent", kind: "comment", id: parentAskReply, insider: accessPrivateDocument, parent: true},
-		{name: "reply block parent", kind: "comment", id: parentBlockReply, insider: accessPrivateDocument, parent: true},
-		{name: "ask block holder", kind: "ask_block", id: "ask/" + hiddenAsk + "#b1", insider: accessPrivateDocument, parent: true},
-		{name: "comment block holder", kind: "comment_block", id: "comment/" + hiddenComment + "#b1", insider: accessPrivateDocument, parent: true},
-		{name: "removed ask block holder", kind: "ask", id: "ask/" + hiddenAsk + "#b2", insider: accessPrivateDocument, parent: true, removed: true},
-		{name: "removed comment block holder", kind: "comment", id: "comment/" + hiddenComment + "#b2", insider: accessPrivateDocument, parent: true, removed: true},
-		{name: "message with no readable document", kind: "message", id: message, insider: hiddenSpec},
-		{name: "message parent", kind: "message", id: messageReply, insider: hiddenSpec, parent: true},
-		{name: "message reply block parent", kind: "message", id: messageBlockReply, insider: hiddenSpec, parent: true},
-		{name: "message block holder", kind: "message_block", id: "message/" + message + "#b1", insider: hiddenSpec, parent: true},
-	}
-	for _, ask := range []struct {
-		name, id, document string
-		reserved           bool
-	}{
-		{"author-only ask on a block", publicReservedBlockAsk, accessPublicDocument, true},
-		{"author-only ask of a document", insertScopeAsk(t, tx, nil, "artifact_id", accessPublicDocument), accessPublicDocument, true},
-		{"author-only ask of another issue", insertScopeAsk(t, tx, "PUB-2", "", nil), hiddenSpec, true},
-		{"hidden ask on a block", insertScopeBlockAsk(t, tx, "PRIV-1", accessPublicDocument, "q3"), accessPublicDocument, false},
-		{"hidden ask of a document", insertScopeAsk(t, tx, nil, "artifact_id", accessPrivateDocument), accessPrivateDocument, false},
-		{"hidden ask of another issue", insertScopeAsk(t, tx, "PRIV-2", "", nil), hiddenOtherSpec, false},
-	} {
-		if ask.reserved {
-			reserveForAuthor(t, tx, "ask", ask.id)
-		}
-		cases = append(cases,
-			scopeCase{name: ask.name, kind: "comment", id: insertScopeComment(t, tx, scopeComment{issueKey: "PUB-1", askID: ask.id}),
-				outsider: spec, insider: ask.document, every: ask.reserved},
-			scopeCase{name: ask.name + " in a readable thread", kind: "comment", id: insertScopeComment(t, tx, scopeComment{issueKey: "PUB-1", askID: ask.id, replyTo: directThread}),
-				outsider: directDocument, insider: ask.document, every: ask.reserved})
-	}
-	for _, one := range cases {
-		t.Run(one.name, func(t *testing.T) {
-			readers := []struct {
-				who  model.Actor
-				want string
-			}{{accessOutsider, one.outsider}, {accessInsider, one.insider}}
-			if one.every {
-				readers = append(readers, readers[0], readers[1])
-				readers[2].who, readers[3].who = openOutsider, openInsider
-			}
-			for _, reader := range readers {
-				var node model.GraphNode
-				var found bool
-				var err error
-				if one.removed {
-					node, found, err = RemovedItemBlockNode(ctx, tx, reader.who, ItemKind(one.kind), one.id, 2)
-				} else {
-					node, found, err = Node(ctx, tx, reader.who, one.kind, one.id, false)
-				}
-				if err != nil || !found {
-					t.Fatalf("%s reads %s: found %t, error %v", reader.who.ID, one.id, found, err)
-				}
-				got := node.QuestionDocument
-				if one.parent {
-					if node.Parent == nil {
-						t.Fatalf("%s reads %s without its readable parent", reader.who.ID, one.id)
-					}
-					got = node.Parent.QuestionDocument
-				}
-				if want := (model.TextScope{Named: true, Document: reader.want}); got != want {
-					t.Errorf("%s reads %s scope %#v, want %#v (every-project=%t)", reader.who.ID, one.id, got, want, access.SeesEveryRow(*reader.who.Viewer))
-				}
-			}
-		})
-	}
-	t.Run("every-row reader retains the original document", func(t *testing.T) {
-		node, found, err := Node(ctx, tx, openOutsider, "comment", hiddenComment, false)
-		if err != nil || !found {
-			t.Fatalf("read anchored comment: found %t, error %v", found, err)
-		}
-		if want := (model.TextScope{Named: true, Document: accessPrivateDocument}); node.QuestionDocument != want {
-			t.Errorf("every-row reader scope %#v, want %#v", node.QuestionDocument, want)
-		}
-	})
-	t.Run("names-only read omits scope", func(t *testing.T) {
-		nodes, err := resolveNodes(ctx, tx, accessOutsider, false, noScopes, []edgeRow{
-			{otherKind: "comment", otherID: hiddenComment},
-			{otherKind: "comment_block", otherID: "comment/" + hiddenComment + "#b1"},
-		})
-		if err != nil {
-			t.Fatalf("read names only: %v", err)
-		}
-		if len(nodes) != 2 {
-			t.Fatalf("names-only read returned %d nodes, want 2", len(nodes))
-		}
-		for key, node := range nodes {
-			if node.QuestionDocument.Named {
-				t.Errorf("names-only %v names scope %#v", key, node.QuestionDocument)
-			}
-			if node.Parent != nil && node.Parent.Kind == "comment" && node.Parent.QuestionDocument.Named {
-				t.Errorf("names-only %v names holder scope %#v", key, node.Parent.QuestionDocument)
-			}
-		}
-	})
 }

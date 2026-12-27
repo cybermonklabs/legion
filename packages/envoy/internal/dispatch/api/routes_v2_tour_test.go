@@ -528,6 +528,12 @@ func refusalDocumentAnchor(name string, value any) func(*testing.T, *routeTour, 
 	}
 }
 
+func refusalAnotherIssuesAnchor(t *testing.T, tour *routeTour, request tourRequest) tourRequest {
+	t.Helper()
+	elsewhere := tour.issueDocument(t, tour.issue(t).Key, "elsewhere.md", "# Elsewhere\n\nWords of another issue's document.\n")
+	return refusalBody("anchor", map[string]any{"artifact": elsewhere.ID, "quote": "Words of another issue's document."})(t, tour, request)
+}
+
 var (
 	refusalStaleIssueUpload = refusalStaleUpload(func(t *testing.T, tour *routeTour, key, name string) {
 		tour.issueDocument(t, key, name, "# Findings\n\nWhat the tour found first.\n")

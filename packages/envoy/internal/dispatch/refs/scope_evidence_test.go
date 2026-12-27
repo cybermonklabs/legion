@@ -10,7 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphseedtest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
@@ -61,17 +60,8 @@ func documentAddress(t *testing.T, tx pgx.Tx, id string) string {
 // 20261221224053_comment_list_scope_marks): reserving the quoted ask marks the quoting comment,
 // whose own evidence stays. The issue's comment list's watermark moves exactly at the steps that
 // move such evidence of one of its comments, and the steps below that move none move it not at
-// all. Six steps more move rows rather than visibility: the anchor of a thread's root, which
-// every reply under it reads, the block of an ask, which its reply reads, and a block placed on
-// the spec for an ask its author keeps that held none, whose reply on the ask's own issue then
-// reads the same spec for another reader past the ask instead of in its place: the evidence moves
-// and the scope stays.
-//
-// A reply whose parent belongs to another project, or whose ask does or is reserved for its
-// author, reads its own remaining inputs for a reader denied that intermediary. Reserving the ask
-// and giving it back moves the reply's evidence, and so does reserving what the reply then reads:
-// its issue's spec, the root past its ask, the document of its thread. The same spec write leaves
-// a reply through its own project unchanged.
+// all. Four steps more move rows rather than visibility: the anchor of a thread's root, which
+// every reply under it reads, and the block of an ask, which its reply reads.
 //
 // The evidence is read for every source in one statement, by kind, and once more beside the rows
 // of each kind's own table under the alias the evidence's own read of that kind uses, and each
@@ -93,9 +83,6 @@ func TestScopeEvidenceTracksEveryDependency(t *testing.T) {
 		bare      = "ACME-2"
 		other     = "ACME-4"
 		unrelated = "ACME-5"
-		fallback  = "ACME-6"
-		asking    = "ACME-7"
-		answering = "ACME-8"
 		missing   = "00000000-0000-4000-8000-0000000000ff"
 	)
 	createReferenceProject(t, tx, "ACME")
@@ -103,41 +90,11 @@ func TestScopeEvidenceTracksEveryDependency(t *testing.T) {
 	insertResolverIssue(t, tx, bare, 2)
 	insertResolverIssue(t, tx, other, 4)
 	insertResolverIssue(t, tx, unrelated, 5)
-	insertResolverIssue(t, tx, fallback, 6)
-	insertResolverIssue(t, tx, asking, 7)
-	insertResolverIssue(t, tx, answering, 8)
-	createPrivateReferenceProject(t, tx, "PRIV")
-	createReferenceIssue(t, tx, "PRIV-1", "PRIV")
-	execFixture(t, tx, "the full readers of the public project", `
-		insert into people (email, member_kind) values ('alice', 'full'), ('bob', 'full')
-		on conflict (email) do update set member_kind = excluded.member_kind`)
 	spec := insertScopeDocument(t, tx, issue, "spec", true)
 	notes := insertScopeDocument(t, tx, issue, "notes", false)
 	elsewhere := insertScopeDocument(t, tx, other, "elsewhere", false)
 	draft := insertScopeDocument(t, tx, bare, "draft", false)
 	unrelatedDocument := insertScopeDocument(t, tx, unrelated, "unrelated", false)
-	fallbackSpec := insertScopeDocument(t, tx, fallback, "fallback-spec", true)
-	privateDocument, _ := createReferenceArtifact(t, tx, "", "PRIV", "private")
-	privateParent := insertScopeComment(t, tx, scopeComment{issueKey: "PRIV-1", anchor: privateDocument})
-	fallbackReply := insertScopeComment(t, tx, scopeComment{issueKey: fallback, replyTo: privateParent})
-	sameProjectParent := insertScopeComment(t, tx, scopeComment{issueKey: other})
-	sameProjectReply := insertScopeComment(t, tx, scopeComment{issueKey: fallback, replyTo: sameProjectParent})
-	fallbackRoot := insertScopeComment(t, tx, scopeComment{issueKey: fallback})
-	privateAsk := insertScopeAsk(t, tx, "PRIV-1", "anchor", privateDocument)
-	fallbackAskReply := insertScopeComment(t, tx, scopeComment{issueKey: fallback, askID: privateAsk, replyTo: fallbackRoot})
-	askingSpec := insertScopeDocument(t, tx, asking, "asking-spec", true)
-	askedDocument := insertScopeDocument(t, tx, asking, "asked", false)
-	anchoredAsk := insertScopeAsk(t, tx, asking, "anchor", askedDocument)
-	anchoredAskReply := insertScopeComment(t, tx, scopeComment{issueKey: asking, askID: anchoredAsk})
-	threadDocument := insertScopeDocument(t, tx, asking, "thread", false)
-	thread := insertScopeComment(t, tx, scopeComment{issueKey: asking, anchor: threadDocument})
-	placedAsk := insertScopeBlockAsk(t, tx, asking, askedDocument, "q7")
-	placedAskReply := insertScopeComment(t, tx, scopeComment{issueKey: asking, askID: placedAsk, replyTo: thread})
-	ownedAsk := insertScopeAsk(t, tx, nil, "artifact_id", askedDocument)
-	ownedAskReply := insertScopeComment(t, tx, scopeComment{issueKey: asking, askID: ownedAsk})
-	answeringSpec := insertScopeDocument(t, tx, answering, "answering-spec", true)
-	otherIssueAsk := insertScopeAsk(t, tx, answering, "", nil)
-	otherIssueAskReply := insertScopeComment(t, tx, scopeComment{issueKey: asking, askID: otherIssueAsk})
 
 	root := createReferenceComment(t, tx, issue)
 	reply := replyToOf(t, tx, root)
@@ -147,8 +104,6 @@ func TestScopeEvidenceTracksEveryDependency(t *testing.T) {
 	blockAsk := insertScopeBlockAsk(t, tx, issue, notes, "q1")
 	blockAskReply := askReplyOf(t, tx, blockAsk)
 	issueAsk := insertScopeAsk(t, tx, issue, "", nil)
-	reservedAsk := insertScopeAsk(t, tx, issue, "", nil)
-	reservedAskReply := askReplyOf(t, tx, reservedAsk)
 	quoting := insertScopeRow(t, tx, "comment quoting a block of the issue ask", `
 		insert into comments (issue_key, author, body, replies_to_block)
 		values ('ACME-1', '{"kind":"user","id":"alice"}', 'quote', 'ask/' || $1::text || '#q9')
@@ -163,20 +118,13 @@ func TestScopeEvidenceTracksEveryDependency(t *testing.T) {
 	notesAddress := documentAddress(t, tx, notes)
 	elsewhereAddress := documentAddress(t, tx, elsewhere)
 	unrelatedAddress := documentAddress(t, tx, unrelatedDocument)
-	fallbackSpecAddress := documentAddress(t, tx, fallbackSpec)
-	askingSpecAddress := documentAddress(t, tx, askingSpec)
-	threadAddress := documentAddress(t, tx, threadDocument)
 	for _, node := range []struct{ kind, id string }{
 		{"comment", root}, {"comment", reply}, {"ask", issueAsk}, {"message", message},
 		{"artifact", specAddress}, {"artifact", notesAddress}, {"artifact", elsewhereAddress},
 		{"comment", unrelatedComment}, {"artifact", unrelatedAddress},
-		{"artifact", fallbackSpecAddress}, {"comment", fallbackRoot},
-		{"ask", anchoredAsk}, {"artifact", askingSpecAddress},
-		{"ask", placedAsk}, {"artifact", threadAddress}, {"ask", ownedAsk}, {"ask", otherIssueAsk},
 	} {
 		writeNodeVisibility(t, tx, node.kind, node.id, graphstore.VisibilityProject)
 	}
-	writeNodeVisibility(t, tx, "ask", reservedAsk, graphstore.VisibilityAuthor)
 
 	sources := []struct {
 		name string
@@ -191,21 +139,12 @@ func TestScopeEvidenceTracksEveryDependency(t *testing.T) {
 		{"a reply to the block ask", Target{"comment", blockAskReply}},
 		{"an issue ask", Target{"ask", issueAsk}},
 		{"a comment quoting a block of the issue ask", Target{"comment", quoting}},
-		{"a reply to an issue ask reserved for its author", Target{"comment", reservedAskReply}},
 		{"an issue message", Target{"message", message}},
 		{"a comment of an issue that holds no spec yet", Target{"comment", bareComment}},
 		{"a document's version", Target{"artifact", notes}},
 		{"a comment no row holds", Target{"comment", missing}},
 		{"an ask no row holds", Target{"ask", missing}},
 		{"a message no row holds", Target{"message", missing}},
-		{"a reply through another project's comment", Target{"comment", fallbackReply}},
-		{"a reply through its own project's comment", Target{"comment", sameProjectReply}},
-		{"the root past another project's ask", Target{"comment", fallbackRoot}},
-		{"a reply through another project's ask", Target{"comment", fallbackAskReply}},
-		{"a reply to an ask anchored to a document", Target{"comment", anchoredAskReply}},
-		{"a reply in a thread to an ask on a block", Target{"comment", placedAskReply}},
-		{"a reply to an ask of a document", Target{"comment", ownedAskReply}},
-		{"a reply to an ask of another issue", Target{"comment", otherIssueAskReply}},
 	}
 	names := map[Target]string{}
 	kinds, ids := make([]string, len(sources)), make([]string, len(sources))
@@ -230,10 +169,10 @@ func TestScopeEvidenceTracksEveryDependency(t *testing.T) {
 		marks     map[string]int64
 		watermark int64
 	}
-	everySource := `with ` + store.ScopeCacheReadCTE + `
+	everySource := `
 		select source.kind, source.id::text, ` + ScopeEvidenceByKind(`source.kind`, `source.id`) + `
 		from unnest($1::text[], $2::uuid[]) as source(kind, id)`
-	everyComment := `with ` + store.ScopeCacheReadCTE + ` select c.id::text, row(` + ScopeEvidence("comment", `c.id`) + `, ` + ScopeEvidenceByKind(replyBlockHolder(`c.replies_to_block`)) + `)::text,
+	everyComment := `select c.id::text, row(` + ScopeEvidence("comment", `c.id`) + `, ` + ScopeEvidenceByKind(replyBlockHolder(`c.replies_to_block`)) + `)::text,
 		coalesce((select m.seq from comment_list_marks m where m.comment_id = c.id), 0)
 		from comments c`
 	readEvidence := func(t *testing.T, into map[Target]string) {
@@ -268,7 +207,7 @@ func TestScopeEvidenceTracksEveryDependency(t *testing.T) {
 		for _, source := range sources {
 			var answered [3]string
 			for index, reader := range readers {
-				scope, err := ScopeOf(ctx, tx, recordedReader(t, tx, reader.who), source.Kind, source.ID)
+				scope, err := ScopeOf(ctx, tx, reader.who, source.Kind, source.ID)
 				if err != nil {
 					t.Fatalf("scope of %s as %s: %v", source.name, reader.name, err)
 				}
@@ -311,13 +250,6 @@ func TestScopeEvidenceTracksEveryDependency(t *testing.T) {
 	}
 	visibility := func(kind, id, to string) func(t *testing.T) {
 		return func(t *testing.T) { writeNodeVisibility(t, tx, kind, id, to) }
-	}
-	each := func(writes ...func(t *testing.T)) func(t *testing.T) {
-		return func(t *testing.T) {
-			for _, write := range writes {
-				write(t)
-			}
-		}
 	}
 	primary := func(document string, is bool) func(t *testing.T) {
 		return func(t *testing.T) {
@@ -362,17 +294,9 @@ func TestScopeEvidenceTracksEveryDependency(t *testing.T) {
 			}
 		}
 	}
-	placeBlock := func(id, document string) func(t *testing.T) {
-		return func(t *testing.T) {
-			if _, err := tx.Exec(ctx, `update asks set block_artifact_id = nullif($2, '')::uuid, block_id = case when $2 <> '' then 'q8' end
-				where id = $1`, id, document); err != nil {
-				t.Fatalf("place the block of ask %s on %q: %v", id, document, err)
-			}
-		}
-	}
 	threadSpec := []Target{{"comment", root}, {"comment", reply}, {"comment", nested}}
 	readsSpec := append(append([]Target{}, threadSpec...),
-		Target{"ask", issueAsk}, Target{"message", message}, Target{"comment", quoting}, Target{"comment", reservedAskReply})
+		Target{"ask", issueAsk}, Target{"message", message}, Target{"comment", quoting})
 	readsNotes := []Target{{"comment", anchored}, {"ask", blockAsk}, {"comment", blockAskReply}}
 	middle := []Target{{"comment", reply}, {"comment", nested}}
 	steps := []evidenceStep{
@@ -420,66 +344,6 @@ func TestScopeEvidenceTracksEveryDependency(t *testing.T) {
 			moved([]Target{{"ask", blockAsk}, {"comment", blockAskReply}}, scopes(notes, notes), scopes(elsewhere, elsewhere)), true, -1},
 		{"move it back", blockOn(blockAsk, notes),
 			moved([]Target{{"ask", blockAsk}, {"comment", blockAskReply}}, scopes(elsewhere, elsewhere), scopes(notes, notes)), true, -1},
-		{"place the reserved issue ask's block on its issue's spec", placeBlock(reservedAsk, spec),
-			[]change{{Target{"comment", reservedAskReply}, scopes(spec, spec), scopes(spec, spec)}}, true, -1},
-		{"take that block away again", placeBlock(reservedAsk, ""),
-			[]change{{Target{"comment", reservedAskReply}, scopes(spec, spec), scopes(spec, spec)}}, true, -1},
-		{"reserve the spec behind a project-denied intermediary", visibility("artifact", fallbackSpecAddress, graphstore.VisibilityAuthor),
-			[]change{
-				{Target{"comment", fallbackReply}, scopes(privateDocument, fallbackSpec), scopes(privateDocument, "")},
-				{Target{"comment", fallbackRoot}, scopes(fallbackSpec, fallbackSpec), scopes(fallbackSpec, "")},
-				{Target{"comment", fallbackAskReply}, scopes(privateDocument, fallbackSpec), scopes(privateDocument, "")},
-			}, false, -1},
-		{"give that spec back to its project", visibility("artifact", fallbackSpecAddress, graphstore.VisibilityProject),
-			[]change{
-				{Target{"comment", fallbackReply}, scopes(privateDocument, ""), scopes(privateDocument, fallbackSpec)},
-				{Target{"comment", fallbackRoot}, scopes(fallbackSpec, ""), scopes(fallbackSpec, fallbackSpec)},
-				{Target{"comment", fallbackAskReply}, scopes(privateDocument, ""), scopes(privateDocument, fallbackSpec)},
-			}, false, 23},
-		{"reserve the root past a project-denied ask", visibility("comment", fallbackRoot, graphstore.VisibilityAuthor),
-			[]change{
-				{Target{"comment", fallbackRoot}, scopes(fallbackSpec, fallbackSpec), scopes(fallbackSpec, "")},
-				{Target{"comment", fallbackAskReply}, scopes(privateDocument, fallbackSpec), scopes(privateDocument, "")},
-			}, false, -1},
-		{"give that root back to its project", visibility("comment", fallbackRoot, graphstore.VisibilityProject),
-			[]change{
-				{Target{"comment", fallbackRoot}, scopes(fallbackSpec, ""), scopes(fallbackSpec, fallbackSpec)},
-				{Target{"comment", fallbackAskReply}, scopes(privateDocument, ""), scopes(privateDocument, fallbackSpec)},
-			}, false, 25},
-		{"reserve the asks comments reply to", each(
-			visibility("ask", anchoredAsk, graphstore.VisibilityAuthor), visibility("ask", placedAsk, graphstore.VisibilityAuthor),
-			visibility("ask", ownedAsk, graphstore.VisibilityAuthor), visibility("ask", otherIssueAsk, graphstore.VisibilityAuthor)),
-			[]change{
-				{Target{"comment", anchoredAskReply}, scopes(askedDocument, askedDocument), scopes(askedDocument, askingSpec)},
-				{Target{"comment", placedAskReply}, scopes(askedDocument, askedDocument), scopes(askedDocument, threadDocument)},
-				{Target{"comment", ownedAskReply}, scopes(askedDocument, askedDocument), scopes(askedDocument, askingSpec)},
-				{Target{"comment", otherIssueAskReply}, scopes(answeringSpec, answeringSpec), scopes(answeringSpec, askingSpec)},
-			}, false, -1},
-		{"reserve the spec and the thread's document past those reserved asks", each(
-			visibility("artifact", askingSpecAddress, graphstore.VisibilityAuthor), visibility("artifact", threadAddress, graphstore.VisibilityAuthor)),
-			[]change{
-				{Target{"comment", anchoredAskReply}, scopes(askedDocument, askingSpec), scopes(askedDocument, "")},
-				{Target{"comment", placedAskReply}, scopes(askedDocument, threadDocument), scopes(askedDocument, "")},
-				{Target{"comment", ownedAskReply}, scopes(askedDocument, askingSpec), scopes(askedDocument, "")},
-				{Target{"comment", otherIssueAskReply}, scopes(answeringSpec, askingSpec), scopes(answeringSpec, "")},
-			}, false, -1},
-		{"give that spec and that document back to their project", each(
-			visibility("artifact", askingSpecAddress, graphstore.VisibilityProject), visibility("artifact", threadAddress, graphstore.VisibilityProject)),
-			[]change{
-				{Target{"comment", anchoredAskReply}, scopes(askedDocument, ""), scopes(askedDocument, askingSpec)},
-				{Target{"comment", placedAskReply}, scopes(askedDocument, ""), scopes(askedDocument, threadDocument)},
-				{Target{"comment", ownedAskReply}, scopes(askedDocument, ""), scopes(askedDocument, askingSpec)},
-				{Target{"comment", otherIssueAskReply}, scopes(answeringSpec, ""), scopes(answeringSpec, askingSpec)},
-			}, false, 28},
-		{"give those asks back to their project", each(
-			visibility("ask", anchoredAsk, graphstore.VisibilityProject), visibility("ask", placedAsk, graphstore.VisibilityProject),
-			visibility("ask", ownedAsk, graphstore.VisibilityProject), visibility("ask", otherIssueAsk, graphstore.VisibilityProject)),
-			[]change{
-				{Target{"comment", anchoredAskReply}, scopes(askedDocument, askingSpec), scopes(askedDocument, askedDocument)},
-				{Target{"comment", placedAskReply}, scopes(askedDocument, threadDocument), scopes(askedDocument, askedDocument)},
-				{Target{"comment", ownedAskReply}, scopes(askedDocument, askingSpec), scopes(askedDocument, askedDocument)},
-				{Target{"comment", otherIssueAskReply}, scopes(answeringSpec, askingSpec), scopes(answeringSpec, answeringSpec)},
-			}, false, 27},
 	}
 
 	history := make([]state, 0, len(steps)+1)
@@ -543,8 +407,8 @@ func TestScopeEvidenceTracksEveryDependency(t *testing.T) {
 		name, statement string
 		args            []any
 	}{
-		{"ScopeEvidence of an issue", store.ScopeCacheWith(`select ` + ScopeEvidence("issue", `$1::uuid`)), []any{root}},
-		{"ScopeEvidenceByKind of an issue", store.ScopeCacheWith(`select ` + ScopeEvidenceByKind(`$1::text`, `$2::uuid`)), []any{"issue", root}},
+		{"ScopeEvidence of an issue", `select ` + ScopeEvidence("issue", `$1::uuid`), []any{root}},
+		{"ScopeEvidenceByKind of an issue", `select ` + ScopeEvidenceByKind(`$1::text`, `$2::uuid`), []any{"issue", root}},
 	} {
 		var evidence *string
 		if err := tx.QueryRow(ctx, none.statement, none.args...).Scan(&evidence); err != nil {
@@ -563,8 +427,8 @@ func TestScopeEvidenceTracksEveryDependency(t *testing.T) {
 	} {
 		listed := map[string]string{}
 		func() {
-			rows, err := tx.Query(ctx, store.ScopeCacheWith(`select `+table.alias+`.id::text, `+ScopeEvidence(table.kind, table.alias+`.id`)+`
-				from `+table.from+` `+table.alias))
+			rows, err := tx.Query(ctx, `select `+table.alias+`.id::text, `+ScopeEvidence(table.kind, table.alias+`.id`)+`
+				from `+table.from+` `+table.alias)
 			if err != nil {
 				t.Fatalf("read the evidence of every %s: %v", table.kind, err)
 			}
@@ -589,7 +453,7 @@ func TestScopeEvidenceTracksEveryDependency(t *testing.T) {
 		}
 		for id, evidence := range listed {
 			var alone string
-			if err := tx.QueryRow(ctx, store.ScopeCacheWith(`select `+ScopeEvidence(table.kind, `$1::uuid`)), id).Scan(&alone); err != nil {
+			if err := tx.QueryRow(ctx, `select `+ScopeEvidence(table.kind, `$1::uuid`), id).Scan(&alone); err != nil {
 				t.Fatalf("read the evidence of the %s %s alone: %v", table.kind, id, err)
 			}
 			if evidence != alone {

@@ -74,6 +74,9 @@ The comment on [`brokerTokenActor`](https://github.com/cybermonklabs/legion/blob
 The live socket (`GET /ws/live`) and the document socket (`GET /ws/doc/{room}`) each ask, while they are open, whether the credential that opened them still resolves (`api.whileCallerResolves`), and for this credential both ask one check, the broker's introspection answer alone (`api.brokerTokenStillLive`):
 the upgrade's proof authenticated it and cannot be presented a second time.
 That check spends nothing of the source address's introspection bucket, so a stranger who empties the bucket of an address that every client behind one load balancer shares closes no socket opened from it.
+An upgrade's verification answers a prompt broker failure, its second ask included, `503 BROKER_UNAVAILABLE`, with the broker's `Retry-After` when present.
+On the live socket, a check that ends a pending viewer or page-build read, and on the document socket one that ends a pending viewer or room read, answers the upgrade as that check found: a prompt broker failure the same `503`, and a check with no answer by its own deadline or within its bound `500 INTERNAL`.
+An established socket still closes for a reconnect on broker unavailability.
 Without `DISPATCH_AGENT_SECRETS_URL` there is no such credential, and a `DPoP` presentation is the `401 UNAUTHORIZED` `invalid bearer token` any Authorization header that is not a bearer has always been.
 
 The document socket (`GET /ws/doc/{room}`) takes a person's sign-in, a personal token that holds `person`, or an access token the secrets broker issued under DPoP.
@@ -536,7 +539,7 @@ A deployment that holds no private project and no restricted member answers ever
   A check result is also held to the project of the issue its check belongs to.
   A route that admits a bearer alone answers a browser its own refusal, whatever row its path names.
 
-- `sightFiltered`: the handler's statements bind the viewer themselves: search, the search records, the search coverage, the answerer, and the Referenced by list's page and count; or each member of a batch read runs its own route's gate.
+- `sightFiltered`: the handler's statements bind the viewer themselves: search, the search records, the search coverage, the answerer, `GET /api/v2/issues`, and the Referenced by list's page and count; or each member of a batch read runs its own route's gate.
 
 - `sightUntilPrivate`: no statement holds the route's rows to the viewer yet.
   The gate admits every full member, whatever is private, and answers a restricted member `403 RESTRICTED_MEMBER`, so the class refuses no caller this deployment serves today and the route answers a full member as it did before the gate;

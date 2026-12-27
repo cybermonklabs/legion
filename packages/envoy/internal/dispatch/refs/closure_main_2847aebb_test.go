@@ -339,15 +339,11 @@ func main2847aebbRegistry(frozen refstest.Main2847aebbClosureStatements) map[str
 			return fmt.Errorf("main 2847aebb has no loader for %s; comparison of %v is excluded", kind, ids)
 		}
 	}
-	loaders := make(map[string]nodeLoader, len(held))
+	registry = make(map[string]nodeKind, len(held))
 	for kind, load := range held {
-		loaders[kind] = load.nodeLoader()
-	}
-	registry = withLoaders(loaders)
-	for kind := range registry {
-		if _, kept := held[kind]; !kept {
-			delete(registry, kind)
-		}
+		entry := nodeRegistry[kind]
+		entry.load = load.nodeLoader()
+		registry[kind] = entry
 	}
 	return registry
 }

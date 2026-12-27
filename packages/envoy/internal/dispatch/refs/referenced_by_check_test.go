@@ -29,8 +29,8 @@ func TestTheCheckOfEverySourceKindAnswersTheWholeReadsRows(t *testing.T) {
 	seed.storeTuple("artifact", refKey, graphstore.TupleChangedByRun, "issue", fixture.issue, seed.at(20))
 	seed.commit()
 	ctx := context.Background()
-	query := referencedByQueryFor(fixture.issue, ReferencedByDetails, referencedByBob)
-	candidates, err := readReferencedByCandidates(ctx, fixture.database.Pool, candidatesStatement(), fixture.issue, candidateReader(referencedByBob.who, query.Viewer))
+	query := referencedByQueryFor(fixture.issue, ReferencedByDetails)
+	candidates, err := readReferencedByCandidates(ctx, fixture.database.Pool, candidatesStatement(), fixture.issue)
 	if err != nil {
 		t.Fatalf("read the candidates: %v", err)
 	}
@@ -51,7 +51,7 @@ func TestTheCheckOfEverySourceKindAnswersTheWholeReadsRows(t *testing.T) {
 func checkedRows(t *testing.T, ctx context.Context, fixture referencedByArmsFixture, query ReferencedByQuery, only []inEdgeKey) []string {
 	t.Helper()
 	edges, err := resolveEdges(ctx, fixture.database.Pool, referencedByBob.actor(), Query{
-		Origins: query.Origins, Direction: "in", Kind: "issue", ID: query.Issue, onlyEdges: only, viewer: &query.Viewer,
+		Origins: query.Origins, Direction: "in", Kind: "issue", ID: query.Issue, onlyEdges: only,
 	})
 	if err != nil {
 		t.Fatalf("read the rows of %d named edges: %v", len(only), err)
@@ -76,7 +76,7 @@ func TestTheCheckReadsTheTuplesOfTheSourcesItNames(t *testing.T) {
 	ctx := context.Background()
 	seedBlockRefProbe(t, ctx, database.Pool)
 	viewer := model.Viewer{Person: "alice", Open: true, Sees: []string{"PROBE"}}
-	candidates, err := readReferencedByCandidates(ctx, database.Pool, candidatesStatement(), "PROBE-1", candidateReader(model.Actor{Kind: "user", ID: "alice"}, viewer))
+	candidates, err := readReferencedByCandidates(ctx, database.Pool, candidatesStatement(), "PROBE-1")
 	if err != nil {
 		t.Fatalf("read the candidates: %v", err)
 	}
@@ -86,7 +86,7 @@ func TestTheCheckReadsTheTuplesOfTheSourcesItNames(t *testing.T) {
 			keys = append(keys, candidate.key)
 		}
 	}
-	sql, args, _, _, err := edgeRowsStatement(model.Actor{Kind: "user", ID: "alice", Viewer: &viewer}, Query{Direction: "in", Kind: "issue", ID: "PROBE-1", onlyEdges: keys, viewer: &viewer})
+	sql, args, err := edgeRowsStatement(model.Actor{Kind: "user", ID: "alice", Viewer: &viewer}, Query{Direction: "in", Kind: "issue", ID: "PROBE-1", onlyEdges: keys})
 	if err != nil {
 		t.Fatalf("write the check's statement: %v", err)
 	}

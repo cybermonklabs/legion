@@ -19,7 +19,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/architecture/notes"
 	"github.com/sjawhar/envoy/internal/dispatch/blockwire"
@@ -165,7 +164,7 @@ func (s *server) readReferences(
 	}
 	readEdges := !nodeOnly && (len(query.Kinds) > 0 || len(unknownKinds) == 0)
 	if readEdges && query.Since != nil {
-		safe, err := s.sinceHorizon(r.Context())
+		safe, err := s.sinceHorizon(r.Context(), referencesSinceWait)
 		if err != nil {
 			s.writeHandlerError(w, r, err)
 			return graphReferencesRead{}, false
@@ -424,7 +423,7 @@ func (s *server) getReferenceQuestions(w http.ResponseWriter, r *http.Request) {
 	var aad []byte
 	if canonicalID != "" && s.questionMapSeal.ready() {
 		aad = s.questionMapAAD(trees, kind, canonicalID, who)
-		matchedETag, notModified, checkErr := s.checkQuestionMapNotModified(r.Context(), aad, r.Header.Values("If-None-Match"), kind, canonicalID)
+		matchedETag, notModified, checkErr := s.checkQuestionMapNotModified(r.Context(), aad, r.Header.Values("If-None-Match"))
 		if checkErr != nil {
 			s.writeHandlerError(w, r, checkErr)
 			return
@@ -459,40 +458,11 @@ func (s *server) readQuestionMapWithTag(
 	w http.ResponseWriter, r *http.Request, caller model.Actor, kind, id string, human bool,
 ) (referenceQuestions, *questionMapTagState, bool) {
 	isPrefix := mentions.IsIDPrefix(id)
-	if kind != "artifact" {
-		ctx, tx, err := s.beginScopeCacheSnapshot(r.Context())
-		if err != nil {
-			s.writeHandlerError(w, r, err)
-			return referenceQuestions{}, nil, false
-		}
-		defer func() { _ = tx.Rollback(ctx) }()
-		r = r.WithContext(ctx)
-	}
 	id, ok := s.questionSourceID(w, r, caller, kind, id, human)
 	if !ok {
 		return referenceQuestions{}, nil, false
 	}
-	who := caller.Recorded()
-	var (
-		beside       []refs.ScopeBeside
-		sourceAccess string
-		stored       bool
-	)
-	if kind != "artifact" && !isPrefix {
-		argument, err := cacheViewerArgument(r.Context())
-		if err != nil {
-			s.writeHandlerError(w, r, err)
-			return referenceQuestions{}, nil, false
-		}
-		beside = append(beside, refs.ScopeBeside{
-			Select: func(id string, param func(value any) string) string {
-				return scopeCacheReadWith(param(argument), param(refs.VisibilityArg(who))) +
-					`select ` + questionSourceEvidenceSQL(param(kind), param(id)) + `, ` + refs.ScopeCacheReadySQL
-			},
-			Into: []any{&sourceAccess, &stored},
-		})
-	}
-	scope, mapMeta, err := s.readSourceQuestionMap(r.Context(), who, kind, id, beside...)
+	scope, mapMeta, err := s.readSourceQuestionMap(r.Context(), caller.Recorded(), kind, id)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return referenceQuestions{}, nil, false
@@ -505,20 +475,7 @@ func (s *server) readQuestionMapWithTag(
 	if isPrefix {
 		return answer, nil, true
 	}
-	state := questionMapTag(kind, scope, mapMeta)
-	if state != nil && kind != "artifact" {
-		viewer, err := s.requestViewer(r.Context())
-		if err != nil {
-			s.writeHandlerError(w, r, err)
-			return referenceQuestions{}, nil, false
-		}
-		if !stored {
-			state = nil
-		} else {
-			state.SourceKind, state.SourceID, state.SourceAccess, state.SourceViewer = kind, id, sourceAccess, string(access.VisibilityArgument(viewer))
-		}
-	}
-	return answer, state, true
+	return answer, questionMapTag(kind, scope, mapMeta), true
 }
 
 func (s *server) questionSourceID(w http.ResponseWriter, r *http.Request, caller model.Actor, kind, id string, human bool) (string, bool) {
@@ -583,14 +540,7 @@ func holdQuestionMapTo(viewer model.Viewer, kind string, scope refs.ScopeMeta, m
 	return scope, refs.QuestionMapMeta{}
 }
 
-func (s *server) readSourceQuestionMap(ctx context.Context, who model.Actor, kind, id string, beside ...refs.ScopeBeside) (refs.ScopeMeta, refs.QuestionMapMeta, error) {
-	if tx, bound := ctx.Value(scopeCacheSnapshotKey{}).(pgx.Tx); bound {
-		viewer, err := s.requestViewer(ctx)
-		if err != nil {
-			return refs.ScopeMeta{}, refs.QuestionMapMeta{}, err
-		}
-		return s.sourceQuestionMapIn(ctx, tx, viewer, who, kind, id, beside...)
-	}
+func (s *server) readSourceQuestionMap(ctx context.Context, who model.Actor, kind, id string) (refs.ScopeMeta, refs.QuestionMapMeta, error) {
 	if kind == "artifact" {
 		parsed, err := uuid.Parse(id)
 		if err != nil {
@@ -625,14 +575,14 @@ func (s *server) readSourceQuestionMap(ctx context.Context, who model.Actor, kin
 	if err != nil {
 		return refs.ScopeMeta{}, refs.QuestionMapMeta{}, err
 	}
-	scope, mapMeta, err := s.sourceQuestionMapIn(ctx, tx, viewer, who, kind, id, beside...)
+	scope, mapMeta, err := s.sourceQuestionMapIn(ctx, tx, viewer, who, kind, id)
 	if err != nil {
 		return refs.ScopeMeta{}, refs.QuestionMapMeta{}, err
 	}
 	return scope, mapMeta, tx.Commit(ctx)
 }
 
-func (s *server) sourceQuestionMapIn(ctx context.Context, q store.Queryer, viewer model.Viewer, who model.Actor, kind, id string, beside ...refs.ScopeBeside) (refs.ScopeMeta, refs.QuestionMapMeta, error) {
+func (s *server) sourceQuestionMapIn(ctx context.Context, q store.Queryer, viewer model.Viewer, who model.Actor, kind, id string) (refs.ScopeMeta, refs.QuestionMapMeta, error) {
 	hooks := s.questionMapHooks
 	var scope refs.ScopeMeta
 	if kind == "artifact" {
@@ -642,10 +592,8 @@ func (s *server) sourceQuestionMapIn(ctx context.Context, q store.Queryer, viewe
 		}
 		scope.Document = parsed.String()
 	} else {
-		reader := who
-		reader.Viewer = &viewer
 		var err error
-		if scope, err = refs.ScopeOf(ctx, q, reader, kind, id, beside...); err != nil || scope.Document == "" {
+		if scope, err = refs.ScopeOf(ctx, q, who, kind, id); err != nil || scope.Document == "" {
 			return scope, refs.QuestionMapMeta{}, err
 		}
 		if hooks != nil && hooks.afterScope != nil {
@@ -687,10 +635,10 @@ func questionMapTag(kind string, scope refs.ScopeMeta, mapMeta refs.QuestionMapM
 	return state
 }
 
-func (s *server) sinceHorizon(ctx context.Context) (int64, error) {
-	wait, cancel := s.clock().WithTimeout(ctx, referencesSinceWait)
+func (s *server) sinceHorizon(ctx context.Context, wait time.Duration) (int64, error) {
+	bound, cancel := s.clock().WithTimeout(ctx, wait)
 	defer cancel()
-	return s.horizon().AwaitWithin(ctx, wait)
+	return s.horizon().AwaitWithin(ctx, bound)
 }
 
 func (s *server) blockReferenceNode(ctx context.Context, who model.Actor, query refs.Query, ref text.Ref) (model.GraphNode, error) {

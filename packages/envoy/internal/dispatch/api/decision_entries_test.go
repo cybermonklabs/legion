@@ -151,13 +151,8 @@ func requireEntriesReadOwnDocuments(t *testing.T, database *store.Store, key str
 			t.Fatalf("turn %s off: %v", setting, err)
 		}
 	}
-	reader := recordedReader(t, tx, model.Actor{Kind: "user", ID: "alice"})
-	scope, err := refs.ScopeReaderArg(reader, nil)
-	if err != nil {
-		t.Fatalf("bind the entries scope reader: %v", err)
-	}
 	rows, err := tx.Query(ctx, `explain (costs off) `+decisionEntriesRead(), key,
-		refs.VisibilityArg(reader), entryFactKinds, pmdoc.WaitingTypes(), scope)
+		refs.VisibilityArg(model.Actor{Kind: "user", ID: "alice"}), entryFactKinds, pmdoc.WaitingTypes())
 	if err != nil {
 		t.Fatalf("read the plan of the entries statement: %v", err)
 	}

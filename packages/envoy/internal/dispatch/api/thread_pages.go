@@ -208,7 +208,7 @@ const scopedCommentThreadRows = `
 var commentThreadPageQuery = commentThreadsWith + selectThreadPage
 
 func (s *server) readCommentThreadPage(ctx context.Context, who model.Actor, key, artifact string, page threadPage, trees bool) (commentThreadPage, error) {
-	pool := s.scopeCacheQueryer(ctx)
+	pool := s.deps.Store.Pool
 	selected, err := selectThreads(ctx, pool, commentThreadPageQuery, page.commentArgs(key, artifact)...)
 	if err != nil {
 		return commentThreadPage{}, err

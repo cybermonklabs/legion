@@ -105,12 +105,6 @@ func (s *server) writeListAnswer(w http.ResponseWriter, key listAnswerKey, encod
 }
 
 func (s *server) writeKeptListAnswer(w http.ResponseWriter, key listAnswerKey, body listAnswerBytes, gzipped, ownerHeld bool) {
-	if !ownerHeld && key.etag != "" {
-		hash := sha256.New()
-		_, _ = fmt.Fprintf(hash, "rebuilt=%s\n", key.etag)
-		_, _ = hash.Write(body)
-		w.Header().Set("ETag", quotedTag(hash.Sum(nil)))
-	}
 	if ownerHeld && gzipped == key.gzip {
 		s.listAnswers.keep(key, body)
 	}

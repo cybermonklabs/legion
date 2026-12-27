@@ -1,57 +1,85 @@
 package refs
 
 import (
-	"encoding/json"
 	"strings"
 
-	"github.com/sjawhar/envoy/internal/dispatch/access"
-	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-type scopeReaderArgument struct {
-	Author     json.RawMessage `json:"author"`
-	Viewer     json.RawMessage `json:"viewer"`
-	Credential json.RawMessage `json:"credential"`
-}
+type scopeVisibility func(kind, address string) string
 
-// ScopeReaderArg binds the author credential separately from project and conversation access.
-// A supplied Actor.Viewer is authoritative. Otherwise credential is the authenticated access
-// credential encoded by access.CredentialArgument, resolved in the scope statement's snapshot.
-// A nil credential uses who's authenticated credential. VisibilityArg remains author-only.
-func ScopeReaderArg(who model.Actor, credential []byte) ([]byte, error) {
-	author, _ := graphstore.ActingCredentialBytes(who)
-	argument := scopeReaderArgument{Author: author}
-	if who.Viewer != nil {
-		argument.Viewer = access.VisibilityArgument(*who.Viewer)
-	} else {
-		if credential == nil {
-			var err error
-			credential, err = access.CredentialArgument(who)
-			if err != nil {
-				return nil, err
-			}
-		}
-		argument.Credential = credential
+func scopeVisibleTo(args *queryArgs, who *model.Actor) scopeVisibility {
+	if who == nil {
+		return nil
 	}
-	return json.Marshal(argument)
+	return func(kind, address string) string { return args.visible(who, kind, address) }
 }
 
-// ScopeReaderSQL forms ScopeReaderArg's SQL value from an author-only VisibilityArg expression
-// and an access.VisibilityArgument expression already resolved in the statement's snapshot.
-func ScopeReaderSQL(author, viewer string) string {
-	return `jsonb_build_object('author', ` + author + `::jsonb, 'viewer', ` + viewer + `::jsonb)`
+func scopeVisibleAt(param string) scopeVisibility {
+	return func(kind, address string) string { return VisibleKind(kind, address, param) }
 }
 
-func askScopeFrom(id string) string {
+func (visible scopeVisibility) of(kind, address string) string {
+	if visible == nil {
+		return "true"
+	}
+	return visible(kind, address)
+}
+
+func (visible scopeVisibility) and(kind, address string) string {
+	if visible == nil {
+		return ""
+	}
+	return ` and ` + visible(kind, address)
+}
+
+func askScopeFrom(id string, visible scopeVisibility) string {
 	return `from asks k ` + askScopeJoin + `
 			left join artifacts s on s.id = ` + askScope + `
-			where k.id = ` + id
+			where k.id = ` + id + visible.and("ask", `k.id::text`) + visible.and("artifact", `s.ref_key`)
 }
 
-func messageScopeFrom(id string) string {
-	return `from messages m ` + messageScopeJoin + ` where m.id = ` + id
+func messageScopeFrom(id string, visible scopeVisibility) string {
+	return `from messages m ` + messageScopeJoin + `
+			where m.id = ` + id + visible.and("message", `m.id::text`) + visible.and("artifact", `s.ref_key`)
+}
+
+var commentStepJoins = commentOwnScopeJoin + ` ` + commentSpecJoin + `
+		left join artifacts own on own.id = ` + commentOwnScope
+
+func commentStepTests(visible scopeVisibility) (own, spec, comment string) {
+	return visible.of("artifact", `own.ref_key`), visible.of("artifact", `cs.ref_key`), visible.and("comment", `c.id::text`)
+}
+
+func commentScopeWalk(start string, visible scopeVisibility) string {
+	ownVisible, specVisible, commentVisible := commentStepTests(visible)
+	step := commentOwnScope + `, ` + ownVisible + `, c.reply_to, cs.id, case when c.reply_to is null and own.id is null then ` + specVisible + ` end`
+	return `walk (depth, id, own_doc, own_visible, reply_to, spec_doc, spec_visible, path) as (
+			select 1, c.id, ` + step + `, array[c.id]
+			from comments c ` + commentStepJoins + `
+			where c.id = ` + start + commentVisible + `
+			union all
+			select w.depth + 1, c.id, ` + step + `, w.path || c.id
+			from walk w
+			join comments c on c.id = w.reply_to ` + commentStepJoins + `
+			where w.own_doc is null
+			  and w.reply_to is not null
+			  and not (w.reply_to = any(w.path))` + commentVisible + `
+		),
+		ending as (
+			select own_doc, own_visible, reply_to, spec_doc, spec_visible
+			from walk
+			where depth = (select max(depth) from walk)
+		),
+		resolved as (
+			select case
+			         when e.own_doc is not null then case when e.own_visible then e.own_doc end
+			         when e.reply_to is not null then null::uuid
+			         when e.spec_doc is not null then case when e.spec_visible then e.spec_doc end
+			       end as doc_id
+			from ending e
+		)`
 }
 
 var scopedKinds = []string{"artifact", "ask", "comment", "message"}
@@ -64,211 +92,81 @@ func sourceByKind(kind, id, name string, arm func(scoped string) string) string 
 	return `(select case scope_source.kind` + arms.String() + ` end` + name + ` from (select ` + kind + ` as kind, ` + id + ` as id) scope_source)`
 }
 
-type loaderScopeAccess struct {
-	seen     string
-	viewer   func() string
-	every    string
-	reserved string
-}
-
-func (scope loaderScopeAccess) visible(kind, address string) string {
-	if scope.seen == "" {
-		return `true`
-	}
-	visible := VisibleKind(kind, address, scope.seen)
-	if scope.reserved != "" {
-		return `(case when ` + scope.reserved + ` then ` + visible + ` else true end)`
-	}
-	return visible
-}
-
-func (scope loaderScopeAccess) accessRule(rule func(string) string) string {
-	if scope.viewer == nil {
-		return `true`
-	}
-	readable := rule(scope.viewer())
-	if scope.every != "" {
-		return `(case when ` + scope.every + ` then true else ` + readable + ` end)`
-	}
-	return readable
-}
-
-func (scope loaderScopeAccess) itemReadable(alias string) string {
-	return scope.accessRule(func(viewer string) string {
-		return access.ItemOwnerClause(alias+`.issue_key`, alias+`.artifact_id`, viewer)
-	})
-}
-
-func (scope loaderScopeAccess) messageReadable(alias string) string {
-	return scope.accessRule(func(viewer string) string { return access.MessageClause(alias, viewer) })
-}
-
-func (scope loaderScopeAccess) documentAvailable(alias string) string {
-	return alias + `.id is not null and ` + scope.visible("artifact", alias+`.ref_key`) + ` and ` +
-		scope.accessRule(func(viewer string) string { return access.DocumentClause(alias, viewer) })
-}
-
-func (scope loaderScopeAccess) document(id string) string {
-	return `(select scope_document.id from artifacts scope_document
-		where scope_document.id = ` + id + ` and ` + scope.documentAvailable("scope_document") + `)`
-}
-
-func (scope loaderScopeAccess) accessTested(test string) string {
-	if scope.viewer == nil {
-		return `false`
-	}
-	if scope.every != "" {
-		return `(case when ` + scope.every + ` then false else ` + test + ` end)`
-	}
-	return test
-}
-
-func (scope loaderScopeAccess) askHidden() string {
-	return `(k.id is not null and not (` + scope.visible("ask", `k.id::text`) + ` and ` + scope.itemReadable("k") + `)
-		and ` + scope.visible("artifact", documentAddressOf(askScope)) + `)`
-}
-
-func askAddsNothing(hidden, askIssue, onlySpec string) string {
-	return `(` + hidden + ` and not (` + askIssue + ` = c.issue_key and ` + onlySpec + `))`
-}
-
-func (scope loaderScopeAccess) replyHidden() string {
-	return scope.accessTested(`exists (select 1 from comments scope_reply where scope_reply.id = c.reply_to
-		and not (` + scope.itemReadable("scope_reply") + `) and ` + scope.visible("comment", `scope_reply.id::text`) + `
-		and ` + scope.visible("artifact", documentAddressOf(replySelection(`scope_reply.id`))) + `)`)
-}
-
-func replySelection(id string) string {
-	return `(select coalesce(` + commentOwnScope + `, case when c.reply_to is null then cs.id end)
-		from comments c ` + commentOwnScopeJoin + ` ` + commentSpecJoin + ` where c.id = ` + id + `)`
-}
-
-func documentAddressOf(id string) string {
-	return `(select scope_selected.ref_key from artifacts scope_selected where scope_selected.id = ` + id + `)`
-}
-
-func (scope loaderScopeAccess) commentStepJoins() string {
-	return commentOwnScopeJoin + `
-		cross join lateral (select ` + scope.askHidden() + ` as hidden offset 0) scope_ask
-		` + scope.commentStep(`scope_ask.hidden`, `k.issue_key`, askSelectsOnlyItsSpec("k"), askScope)
-}
-
-func (scope loaderScopeAccess) commentStep(hidden, askIssue, onlySpec, askDocument string) string {
-	addsNothing := askAddsNothing(hidden, askIssue, onlySpec)
-	return `cross join lateral (select ` + commentOwnScopeOf(`case when `+addsNothing+` then null::uuid else `+askDocument+` end`) + ` as own_doc,
-			case when ` + hidden + ` and not ` + addsNothing + ` or ` + scope.replyHidden() + ` then null::uuid else c.reply_to end as reply_to offset 0) scope_step`
-}
-
-func (scope loaderScopeAccess) commentWalk(start string) string {
-	joins := scope.commentStepJoins() + ` ` + commentSpecJoin + `
-		left join artifacts own on own.id = scope_step.own_doc`
-	step := `scope_step.own_doc, ` + scope.documentAvailable("own") + `,
-			scope_step.reply_to, cs.id, case when scope_step.reply_to is null and scope_step.own_doc is null then ` + scope.documentAvailable("cs") + ` end,
-			c.issue_key, c.artifact_id, k.id is not null, k.issue_key, k.artifact_id`
-	readable := ` and ` + scope.visible("comment", `c.id::text`) + ` and ` + scope.itemReadable("c")
-	return `walk (depth, id, own_doc, own_visible, reply_to, spec_doc, spec_visible,
-			issue_key, artifact_id, ask_present, ask_issue_key, ask_artifact_id, path) as (
-			select 1, c.id, ` + step + `, array[c.id]
-			from comments c ` + joins + `
-			where c.id = ` + start + readable + `
-			union all
-			select w.depth + 1, c.id, ` + step + `, w.path || c.id
-			from walk w
-			join comments c on c.id = w.reply_to ` + joins + `
-			where w.own_doc is null and w.reply_to is not null
-			  and not (w.reply_to = any(w.path))` + readable + `
-		),
-		ending as (select * from walk order by depth desc limit 1),
-		resolved as (
-			select case
-			         when e.own_doc is not null then case when e.own_visible then e.own_doc end
-			         when e.reply_to is not null then null::uuid
-			         when e.spec_doc is not null then case when e.spec_visible then e.spec_doc end
-			       end as doc_id
-			from ending e
-		)`
-}
-
-func (scope loaderScopeAccess) source(kind string) string {
+func sourceScope(kind string, visible scopeVisibility) string {
 	switch kind {
 	case "artifact":
 		return `scope_source.id::text`
 	case "ask":
-		return `(select ` + scope.document(askScope) + `::text from asks k ` + askScopeJoin + `
-			where k.id = scope_source.id and ` + scope.visible("ask", `k.id::text`) + ` and ` + scope.itemReadable("k") + `)`
+		return `(select ` + askScope + `::text ` + askScopeFrom(`scope_source.id`, visible) + `)`
 	case "comment":
-		return `(with recursive ` + scope.commentWalk(`scope_source.id`) + ` select doc_id::text from resolved)`
+		return `(with recursive ` + commentScopeWalk(`scope_source.id`, visible) + `
+		select doc_id::text from resolved)`
 	case "message":
-		return `(select ` + scope.document(`s.id`) + `::text from messages m ` + messageScopeJoin + `
-			where m.id = scope_source.id and ` + scope.visible("message", `m.id::text`) + ` and ` + scope.messageReadable("m") + `)`
+		return `(select s.id::text ` + messageScopeFrom(`scope_source.id`, visible) + `)`
 	}
 	return `null::text`
 }
 
-func loaderScopeColumn(kind, id, seen string, viewer func() string) string {
-	scope := loaderScopeAccess{seen: seen, viewer: viewer}
-	return `(select ` + scope.source(kind) + ` as text_scope from (select ` + id + ` as id) scope_source)`
-}
-
-func loaderReplyBlockScopeColumn(column, seen string, viewer func() string) string {
-	kind, id := replyBlockHolder(column)
-	scope := loaderScopeAccess{seen: seen, viewer: viewer}
-	return sourceByKind(kind, id, ` as text_scope`, scope.source)
-}
-
-func scopeReaderSQL(param string) (string, loaderScopeAccess) {
-	argument := `(` + param + `::jsonb)`
-	credential := `(` + argument + `->'credential')`
-	viewer := `(select viewer from scope_reader)`
-	with := `scope_reader as materialized (
-		select nullif(` + argument + `->'author', 'null'::jsonb) as author,
-		       case when ` + credential + ` is null or ` + credential + ` = 'null'::jsonb
-		            then nullif(` + argument + `->'viewer', 'null'::jsonb)
-		            else ` + access.ResolveArgumentSQL(credential) + ` end as viewer
-	)`
-	scope := loaderScopeAccess{
-		seen: `(select author from scope_reader)`, viewer: func() string { return viewer },
-		every: `(` + access.ViewerFlag(viewer, "all") + ` or (` + access.ViewerFlag(viewer, "open") + ` and not ` + access.ViewerFlag(viewer, "private") + `))`,
-	}
-	return with, scope
-}
-
-// ScopeColumn is the selected document of a source, as a text column in the read's statement.
-// id is a uuid SQL expression; param binds ScopeReaderArg, not VisibilityArg. An ask selects
-// block, valid anchor, owner, then issue spec. A comment selects local anchor, owner, its ask's
-// choice (including the ask's issue spec), then its reply chain and root spec. Selection happens
-// before target existence, author visibility and reader access are tested. An unavailable target
-// or required intermediary returns SQL null without substitution. An ask the reader may not read,
-// through author reservation or through project or conversation access, adds nothing: the comment
-// resolves from its own remaining inputs, its reply chain and then its own issue's spec. Two such
-// asks are not passed: one on the comment's own issue holding no block, valid anchor or owner
-// still selects that issue's spec in its place, and one that selects a document reserved from the
-// reader leaves the comment with none. A replied-to comment that the reader may not read only
-// through project or conversation access, while it and the document it selects pass author
-// reservation, adds nothing: the comment resolves from its own issue's spec, never from that
-// comment's selection or past it. A stored deleted or retired document remains a target. Artifact
-// sources identify themselves; other unsupported kinds name no document. Source-row admission and
-// omission of unrequested scope stay with the caller.
+// ScopeColumn is ScopeOf as a column of a read's own statement: an SQL expression of type text
+// whose value is the id of the document the text of one reference source of kind kind belongs
+// to, the document a `#id` in that text resolves against, and null where ScopeOf answers "". A
+// read that returns the texts of comments, asks or messages selects it beside each row, so the
+// list names each text's document inside the statement it already sends: the expression is
+// evaluated for each row of that statement, and no read sends a statement for each text.
+//
+// id is the SQL expression of the source's id, of type uuid: a column of the row the read
+// already selects (`c.id`), whatever alias that row has, since the expression reads id once,
+// under a name of its own (scope_source), and names no alias of the read's. A read that holds
+// the id as text passes store.CastableUUID of it, which is null, and so names no document, for
+// a text ::uuid does not read; ScopeOf reads one spelling more, `urn:uuid:`, which no id this
+// server stores or answers is written in (canonicalUUID).
+//
+// param is the placeholder the read binds VisibilityArg of its reader at. The scope of a
+// document version, and of a kind that has none, tests nothing of the reader and so reads no
+// param: a statement that binds the credential for this column alone binds none for those
+// kinds, since Postgres refuses a parameter that no part of a statement reads.
+//
+// The value is ScopeOf's for that reader, by the same rules, read through the same expressions
+// (askScope, commentOwnScope and their joins) and the same predicates (VisibleKind):
+//
+//   - a document version (kind "artifact"): that document, read or not, as ScopeOf answers it;
+//   - an ask: the document its block is on, else the one it is anchored to, else the one that
+//     owns it, else its issue's spec (askScope);
+//   - a comment: the document it names itself (commentOwnScope), else the scope of the first
+//     comment up its chain of replies that names one, else the spec of the issue of the thread's
+//     root, the chain walked in one recursive relation (commentScopeWalk). A chain that loops
+//     before a comment of it names a document has none;
+//   - an issue message: its issue's spec, and none for a message on no issue;
+//   - any other kind: null.
+//
+// An ask, a comment or a message the reader may not see has none, as one no row holds has none,
+// and so has one whose walk passes through a comment the reader may not see or ends at a
+// document the reader may not see. An anchor whose artifact_id is no uuid names no document
+// (store.CastableUUID), so one such row does not fail the statement of the whole list.
+//
+// The two must agree on every shape and for every reader (TestScopesOfAgreesWithScopeOf).
+//
+// The column is named text_scope in the read's select list: unnamed, it would take the name of
+// the column its inner select reads (a message's is s.id, so `id`), and a read that orders by a
+// column of its own named id would find two.
 func ScopeColumn(kind, id, param string) string {
-	if kind == "artifact" {
-		return `(select ` + id + `::text as text_scope)`
-	}
-	if kind != "ask" && kind != "comment" && kind != "message" {
-		return `(select null::text as text_scope)`
-	}
-	with, scope := scopeReaderSQL(param)
-	return `(with ` + with + ` select ` + scope.source(kind) + ` as text_scope from (select ` + id + ` as id) scope_source)`
+	return `(select ` + sourceScope(kind, scopeVisibleAt(param)) + ` as text_scope from (select ` + id + ` as id) scope_source)`
 }
 
-// ScopeColumnByKind is ScopeColumn for a text kind expression and uuid id expression.
-// param binds ScopeReaderArg; only the source's own arm is evaluated.
+// ScopeColumnByKind is ScopeColumn for a read whose rows are sources of more than one kind: kind
+// is the SQL expression of the source's kind, of type text, a column of the row as id is, and
+// the value is what ScopeColumn answers for the kind that row holds, null for a kind that is
+// none of scopedKinds. Only the arm of the row's own kind is evaluated for it (sourceByKind).
 func ScopeColumnByKind(kind, id, param string) string {
-	with, scope := scopeReaderSQL(param)
-	return `(with ` + with + ` select ` + sourceByKind(kind, id, ``, scope.source) + ` as text_scope)`
+	visible := scopeVisibleAt(param)
+	return sourceByKind(kind, id, ` as text_scope`, func(scoped string) string { return sourceScope(scoped, visible) })
 }
 
-// ReplyBlockScopeColumn is ScopeColumnByKind for the holder in replies_to_block.
-// param binds ScopeReaderArg. A block resolves against its holder's document.
+// ReplyBlockScopeColumn is the document the text of the block a reply answers resolves against,
+// for the reader whose credential param binds: the scope of the item that holds the block
+// (ScopeColumnByKind), as replyBlockHolder reads it from column, the reply's replies_to_block. A
+// block's text is its holder's, so it resolves where its holder's does. It is null for a reply
+// that names no block.
 func ReplyBlockScopeColumn(column, param string) string {
 	kind, id := replyBlockHolder(column)
 	return ScopeColumnByKind(kind, id, param)

@@ -23,7 +23,7 @@ var Analyzer = newAnalyzer(Allowed)
 func newAnalyzer(allowed map[string]string) *analysis.Analyzer {
 	return &analysis.Analyzer{
 		Name:     "searchlabel",
-		Doc:      "reports, in a non-test file, a statement that updates a column that decides the project label of an item of search_items (searchlabel.Columns) outside searchlabel.Allowed and a set(...) call whose first argument names such a column, and an entry of searchlabel.Allowed that writes none",
+		Doc:      "reports, in a non-test file, a statement that updates a column that decides the project label of an item of search_items or the address of a document (searchlabel.Columns) outside searchlabel.Allowed and a set(...) call whose first argument names such a column, and an entry of searchlabel.Allowed that writes none",
 		Requires: []*analysis.Analyzer{sqltext.Analyzer},
 		Run:      func(pass *analysis.Pass) (any, error) { return nil, run(pass, allowed) },
 	}
@@ -31,7 +31,7 @@ func newAnalyzer(allowed map[string]string) *analysis.Analyzer {
 
 var Columns = map[string][]string{
 	"issues":    {"project_key", "key"},
-	"artifacts": {"project_key", "session_id"},
+	"artifacts": {"issue_key", "project_key", "session_id", "slug"},
 	"comments":  {"issue_key", "artifact_id"},
 	"asks":      {"issue_key", "artifact_id", "block_artifact_id"},
 	"messages":  {"issue_key"},
@@ -40,8 +40,6 @@ var Columns = map[string][]string{
 
 var Allowed = map[string]string{
 	"internal/dispatch/docs/decision_restore.go: issueRestore.moveRows": "an ask moves to a block of its own issue's spec",
-	"internal/dispatch/api/apitest/references_access_world.go: referencesAccessSeeder.moveDocument": "a references access world " +
-		"moves a document to another issue in a test's own database and relabels its search item to the issue's project in the same transaction",
 }
 
 var (
@@ -79,7 +77,9 @@ func Moves(statement string) bool {
 }
 
 const relabel = "a search scoped to a project tests the item's project label first, so a move that leaves the label behind hides the item from its new project's searches. " +
-	"Relabel the moved items' rows of search_items in the move's transaction, then name the writer in searchlabel.Allowed with the reason"
+	"Relabel the moved items' rows of search_items in the move's transaction, then name the writer in searchlabel.Allowed with the reason. " +
+	"A document that changes its issue or its slug leaves its blocks at their old address, where another document can hold a block of its own, " +
+	"and its comments and asks under another owner: the reference reads test neither (packages/envoy/ARCHITECTURE.md)"
 
 func run(pass *analysis.Pass, allowed map[string]string) error {
 	folded := pass.ResultOf[sqltext.Analyzer].(*sqltext.Result)

@@ -11,7 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-func shortCardSourcesReadable(run, seen string, viewer func() string) string {
+func shortCardSourcesReadable(run string, viewer func() string) string {
 	id := store.CastableUUID("source.id")
 	var issueAccess, documentAccess, askAccess, commentAccess, messageAccess string
 	if viewer != nil {
@@ -32,25 +32,20 @@ func shortCardSourcesReadable(run, seen string, viewer func() string) string {
 			union all select 'message', message_id::text from going_request_posts
 				where request_id = ` + run + ` and message_id is not null
 		) source where (case source.kind
-			when 'issue' then exists (select 1 from issues i where i.key = source.id
-				and ` + VisibleKind("issue", "i.key", seen) + issueAccess + `)
-			when 'document' then exists (select 1 from artifacts a where a.id = ` + id + `
-				and ` + VisibleKind("artifact", "a.ref_key", seen) + documentAccess + `)
-			when 'ask' then exists (select 1 from asks a where a.id = ` + id + `
-				and ` + VisibleKind("ask", "a.id::text", seen) + askAccess + `)
-			when 'comment' then exists (select 1 from comments c where c.id = ` + id + `
-				and ` + VisibleKind("comment", "c.id::text", seen) + commentAccess + `)
-			when 'message' then exists (select 1 from messages m where m.id = ` + id + `
-				and ` + VisibleKind("message", "m.id::text", seen) + messageAccess + `)
+			when 'issue' then exists (select 1 from issues i where i.key = source.id` + issueAccess + `)
+			when 'document' then exists (select 1 from artifacts a where a.id = ` + id + `` + documentAccess + `)
+			when 'ask' then exists (select 1 from asks a where a.id = ` + id + `` + askAccess + `)
+			when 'comment' then exists (select 1 from comments c where c.id = ` + id + `` + commentAccess + `)
+			when 'message' then exists (select 1 from messages m where m.id = ` + id + `` + messageAccess + `)
 			else false end) is not true)`
 }
 
 var (
 	shortCardSourcesStatement = sync.OnceValue(func() string {
-		return `select ` + shortCardSourcesReadable("$1::uuid", "$2", nil)
+		return `select ` + shortCardSourcesReadable("$1::uuid", nil)
 	})
 	heldShortCardSourcesStatement = sync.OnceValue(func() string {
-		return `select ` + shortCardSourcesReadable("$1::uuid", "$2", func() string { return "$3" })
+		return `select ` + shortCardSourcesReadable("$1::uuid", func() string { return "$2" })
 	})
 )
 
@@ -63,7 +58,7 @@ func ShortCardSourcesReadable(ctx context.Context, q store.Queryer, who model.Ac
 	if err != nil {
 		return false, err
 	}
-	args := []any{id, VisibilityArg(who)}
+	args := []any{id}
 	statement := shortCardSourcesStatement()
 	if argument != nil {
 		args = append(args, argument)

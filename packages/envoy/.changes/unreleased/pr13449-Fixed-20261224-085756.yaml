@@ -3,23 +3,15 @@ body: |-
   `GET /api/v1/references`, `GET /api/v2/references`, `GET /api/v1/issues/{key}/references` and
   `GET /api/v2/issues/{key}/references` answer a node that the caller may not read, by its project,
   its conversation, its item or its author, as an address that no node holds: none of its rows,
-  edges, excerpts, parents, issue keys or question-document scopes, and no count or page place of
-  it, reaches the caller, and it no longer decides whether a readable block of a moved document
-  is drawn. A missing or denied selected scope document gives no document without substituting a
-  lower-priority source. An ask the caller may not read adds nothing to the document of a comment
-  that answers it: the comment takes its readable parent comment's, then its own issue's spec,
-  unless the ask selects a document reserved from the caller, which gives none. A document block's
-  link is held to the documents that wrote it, so a document the caller may not read that holds the
-  same block address, as one moved out of an issue and a later one at that issue and slug do,
-  neither shows its links nor hides a readable document's. Every other route that resolves nodes
-  through the reference graph's loaders withholds the same nodes.
-  The error of an id prefix that several asks, comments or messages share names, for each of them,
-  only a question document the caller may read, on a reference read and on every route that takes a
-  prefix, `GET /api/v1/comments/{id}` among them.
-  A short answer's stream and interaction frames require a surviving run and current author,
-  project and conversation access to every model input or citation before replaying saved prose
-  and links, including when the sweep removes a run after the stream buffered its frames. A caller
-  who reads every row keeps a saved answer whose sources still exist and are not reserved from them.
+  edges, excerpts, parents or issue keys, and no count or page place of it, reaches the caller.
+  An issue names no parent of a project the caller may not read, and a lens that stands on a check
+  result the caller may not read names neither the result nor the issue it reaches through it.
+  Every other route that resolves nodes through the reference graph's loaders withholds the same
+  nodes.
+  A short answer's stream and interaction frames require a surviving run and current project and
+  conversation access to every model input or citation before replaying saved prose and links,
+  including when the sweep removes a run after the stream buffered its frames. A caller who reads
+  every row keeps a saved answer whose sources still exist.
 time: 2026-12-24T08:57:56Z
 custom:
     Issue: pr13449

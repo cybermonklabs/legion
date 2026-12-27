@@ -56,18 +56,15 @@ func itemBlockNodes(ctx context.Context, q store.Queryer, who model.Actor, kind 
 	}
 	storedJoin, storedColumns, seen := visibleStoredKind(kind.BlockKind(), "b.node_id", "$3")
 	args := []any{ids, includeRemoved, VisibilityArg(who)}
-	viewer, err := readerArgument(binder(&args), who)
+	readable, err := heldAccess(&args, who, kind.BlockKind(), "b.node_id", false)
 	if err != nil {
 		return nil, err
 	}
-	readable := heldAccessFor(viewer, kind.BlockKind(), "b.node_id", "$3", false)
 	part := "''"
 	if kind == ItemAsk {
 		part = "b.type"
 	}
-	scope := scopes.accessColumn(func() string { return itemBlockNodeScopes()[kind] }, viewer, func() string {
-		return loaderScopeColumn(string(kind), "t.id", "$3", viewer)
-	})
+	scope := scopes.column(func() string { return itemBlockNodeScopes()[kind] })
 	rows, err := q.Query(ctx, `
 		select b.node_id, b.block_id, b.excerpt, b.made_at, b.changed_revision, b.changed_at, b.removed_at,
 		       t.id::text, t.issue_key, coalesce(i.project_key, a.project_key, ''), coalesce(a.slug, ''), coalesce(a.name, ''), `+maker+`,
@@ -78,7 +75,7 @@ func itemBlockNodes(ctx context.Context, q store.Queryer, who model.Actor, kind 
 		left join artifacts a on a.id = t.artifact_id
 		`+storedJoin+`
 		where b.node_id = any($1) and ($2 or b.position is not null)
-		and `+seen+` and `+itemBlockVisible(kind, "t", "$3")+readable, args...)
+		and `+seen+readable, args...)
 	if err != nil {
 		return nil, fmt.Errorf("load %s block nodes: %w", string(kind), err)
 	}
@@ -134,25 +131,21 @@ var _ = declareNodeKind("message_block", resolvedKind(loadMessageBlockNodes).asS
 func loadMessageBlockNodes(ctx context.Context, q store.Queryer, who model.Actor, kind string, _ bool, scopes nodeScopes, ids []string, nodes map[[2]string]resolvedNode) error {
 	storedJoin, storedColumns, seen := visibleStoredKind("message_block", "b.node_id", "$2")
 	args := []any{ids, VisibilityArg(who)}
-	viewer, err := readerArgument(binder(&args), who)
+	readable, err := heldAccess(&args, who, "message_block", "b.node_id", false)
 	if err != nil {
 		return err
 	}
-	readable := heldAccessFor(viewer, "message_block", "b.node_id", "$2", false)
-	scope := scopes.accessColumn(messageBlockNodeScope, viewer, func() string {
-		return loaderScopeColumn("message", "m.id", "$2", viewer)
-	})
 	rows, err := q.Query(ctx, `
 		select b.node_id, b.block_id, b.excerpt, b.made_at, b.changed_at,
 		       m.id::text, m.issue_key, coalesce(i.project_key, ''), m.author, `+storedColumns+`,
 		       `+ItemMessage.postMarkColumns("m")+`,
-		       `+scope+`
+		       `+scopes.column(messageBlockNodeScope)+`
 		from message_blocks b
 		join messages m on m.id = b.message_id
 		left join issues i on i.key = m.issue_key
 		`+storedJoin+`
 		where b.node_id = any($1) and b.position is not null and m.issue_key is not null
-		and `+seen+` and `+itemBlockVisible(ItemMessage, "m", "$2")+readable, args...)
+		and `+seen+readable, args...)
 	if err != nil {
 		return fmt.Errorf("load message block nodes: %w", err)
 	}
@@ -199,11 +192,11 @@ func loadMessageBlockNodes(ctx context.Context, q store.Queryer, who model.Actor
 var (
 	itemBlockNodeScopes = sync.OnceValue(func() map[ItemKind]string {
 		return map[ItemKind]string{
-			ItemAsk:     loaderScopeColumn(string(ItemAsk), "t.id", "$3", nil),
-			ItemComment: loaderScopeColumn(string(ItemComment), "t.id", "$3", nil),
+			ItemAsk:     ScopeColumn(string(ItemAsk), "t.id", "$3"),
+			ItemComment: ScopeColumn(string(ItemComment), "t.id", "$3"),
 		}
 	})
-	messageBlockNodeScope = sync.OnceValue(func() string { return loaderScopeColumn("message", "m.id", "$2", nil) })
+	messageBlockNodeScope = sync.OnceValue(func() string { return ScopeColumn("message", "m.id", "$2") })
 )
 
 func CurrentItemBlockText(ctx context.Context, q store.Queryer, kind ItemKind, nodeID string) (string, error) {

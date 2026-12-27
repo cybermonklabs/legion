@@ -50,7 +50,6 @@ func commentListBody(t *testing.T, response *httptest.ResponseRecorder, what str
 func wholeCommentList(t *testing.T, served *server, who model.Actor, owner owner, filter string, trees bool) []byte {
 	t.Helper()
 	ctx := context.Background()
-	who = recordedReader(t, served.deps.Store.Pool, who)
 	comments, err := served.loadOwnerComments(ctx, served.deps.Store.Pool, everyReader, who, owner, filter)
 	if err != nil {
 		t.Fatalf("read the list whole: %v", err)
@@ -487,7 +486,7 @@ func restoreCommentList(t *testing.T, served *server, list restoredCommentList, 
 	}
 }
 
-var commentListTriggers = append([]struct{ table, name string }{
+var commentListTriggers = []struct{ table, name string }{
 	{"comments", "comments_watermark"},
 	{"comment_mentions", "comment_mentions_watermark"},
 	{"comment_deliveries", "comment_deliveries_watermark"},
@@ -500,21 +499,6 @@ var commentListTriggers = append([]struct{ table, name string }{
 	{"graph_nodes", "graph_nodes_scope_marks_insert"},
 	{"graph_nodes", "graph_nodes_scope_marks_delete"},
 	{"graph_nodes", "graph_nodes_scope_marks_update"},
-	{"artifacts", "artifacts_scope_access_marks"},
-	{"graph_nodes", "graph_nodes_scope_access_marks_insert"},
-	{"graph_nodes", "graph_nodes_scope_access_marks_delete"},
-	{"graph_nodes", "graph_nodes_scope_access_marks_update"},
-	{"issues", "issues_scope_access_marks_insert"},
-	{"issues", "issues_scope_access_marks_delete"},
-	{"issues", "issues_scope_access_marks_update"},
-}, scopeCacheRestoreTriggers()...)
-
-func scopeCacheRestoreTriggers() []struct{ table, name string } {
-	triggers := make([]struct{ table, name string }, len(store.ScopeCacheTriggers))
-	for i, trigger := range store.ScopeCacheTriggers {
-		triggers[i] = struct{ table, name string }{trigger.Table, trigger.Name}
-	}
-	return triggers
 }
 
 func restoreEvents(list restoredCommentList, history commentListHistory) func(exec func(statement string, args ...any)) {
