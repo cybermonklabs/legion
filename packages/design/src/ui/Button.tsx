@@ -4,7 +4,7 @@ import { Icon } from "./Icon";
 import type { IconName } from "./icons";
 
 type StandardButtonVariant = "primary" | "secondary" | "ghost";
-type OwnLookVariant = "secondary-compact" | "text";
+type OwnLookVariant = "secondary-compact" | "text" | "link" | "link-danger";
 export type ButtonVariant = StandardButtonVariant | OwnLookVariant;
 
 const VARIANT: Readonly<Record<StandardButtonVariant, string>> = {
@@ -13,10 +13,14 @@ const VARIANT: Readonly<Record<StandardButtonVariant, string>> = {
   ghost: "border-transparent bg-transparent text-text hover:bg-surface-hover",
 };
 
+const TEXT_LINK = `${CONTROL_TARGET} inline-flex shrink-0 cursor-pointer select-none items-center justify-center whitespace-nowrap text-sm font-medium not-aria-disabled:hover:underline aria-disabled:cursor-default aria-disabled:opacity-60`;
+
 const OWN_LOOK: Readonly<Record<OwnLookVariant, string>> = {
   "secondary-compact":
     "min-h-11 shrink-0 rounded-lg border px-3 py-1 text-xs font-medium whitespace-nowrap sm:min-h-7 sm:px-2 border-border-strong text-text-muted not-aria-disabled:hover:border-accent aria-disabled:text-text-disabled",
   text: `${CONTROL_TARGET} inline-flex items-center text-left text-sm font-medium`,
+  link: `${TEXT_LINK} text-primary dark:text-accent`,
+  "link-danger": `${TEXT_LINK} text-danger`,
 };
 
 export function buttonLook(variant: StandardButtonVariant, square: boolean): string {
@@ -108,7 +112,7 @@ export type ButtonProps = Omit<PressProps, "variant"> &
         readonly children: string;
         readonly className?: never;
         readonly icon?: never;
-        readonly variant: "secondary-compact";
+        readonly variant: Exclude<OwnLookVariant, "text">;
       }
     | {
         readonly children: ReactNode;

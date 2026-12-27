@@ -9,7 +9,6 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
-	"strconv"
 	"testing"
 	"time"
 
@@ -20,7 +19,6 @@ import (
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
-	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/githuboauth"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
@@ -60,6 +58,7 @@ type driveWorld struct {
 	untiedReadOnly                                     string
 	values                                             map[string]string
 	entries                                            *clocktest.Fake
+	reportRead                                         stepReportRead
 }
 
 func (w *driveWorld) fill(t *testing.T, target string) string {
@@ -77,6 +76,7 @@ func newDriveWorld(t *testing.T) *driveWorld {
 	t.Helper()
 	world := newDriveRig(t)
 	world.seed(t)
+	world.seedReportReads(t)
 	awaitSettledDocuments(t, world.raw)
 	world.as(t, "alice", http.MethodPost, "/api/v1/artifacts/_test/quiesce", nil, http.StatusOK)
 	awaitSettledDocuments(t, world.raw)
@@ -309,6 +309,16 @@ func (w *driveWorld) stoppedGoingRun(t *testing.T) string {
 	return run
 }
 
+func (w *driveWorld) seedReportReads(t *testing.T) {
+	t.Helper()
+	issue := decodeBody[tourIssue](t, w.as(t, "alice", http.MethodPost, "/api/v1/issues", map[string]any{
+		"project": driveProject, "title": "The drive reads an accepted step report", "force": true,
+	}, http.StatusCreated))
+	w.reportRead = seedStepReportForWorker(t, w.rig, issue.Key, `{"summary":"The step report belongs to the machine login."}`, driveSession,
+		tourCaller{Token: w.writer, Broker: w.caller})
+	w.values["reportIssue"], w.values["reportRun"], w.values["reportReceipt"] = issue.Key, w.reportRead.Run, w.reportRead.ID
+}
+
 const driveSpec = "# The drive\n\n" +
 	":::requirement{#r1}\nThe issue page lists every open ask.\n:::\n\n" +
 	"A paragraph the anchors quote: before the cut, and after it.\n\n" +
@@ -535,31 +545,6 @@ func (w *driveWorld) seed(t *testing.T) {
 
 func (w *driveWorld) seedWrites(t *testing.T) {
 	t.Helper()
-	settings := pipelineSettings()
-	if _, err := delivery.PutSettings(t.Context(), w.raw.Pool, settings, model.Actor{Kind: "system", ID: "test"}); err != nil {
-		t.Fatalf("seed the delivery settings: %v", err)
-	}
-	now := time.Now().UTC().Truncate(time.Second)
-	runs := []struct {
-		name string
-		id   int64
-		at   time.Time
-	}{{"pipelineRun", 9001, now.Add(-30 * time.Hour)}, {"measuresRun", 9002, now.Add(-20 * time.Hour)}, {"timelineRun", 9003, now.Add(-10 * time.Hour)}}
-	for _, unmatched := range runs {
-		seedPipelineRun(t, w.raw.Pool, delivery.DeliveryRun{
-			RunID: unmatched.id, Kind: delivery.DeliveryRunKindDeploy, StartedAt: unmatched.at,
-			CompletedAt: new(unmatched.at.Add(10 * time.Minute)), Conclusion: new(delivery.DeliveryRunConclusionSuccess),
-			HeadBranch: new("main"), Event: new("push"),
-		}, []pipelineFixtureJob{{name: "build / unit", conclusion: "success", start: unmatched.at, end: unmatched.at.Add(5 * time.Minute)}})
-		w.values[unmatched.name] = strconv.FormatInt(unmatched.id, 10)
-	}
-	window := func(at time.Time) (string, string) {
-		return url.QueryEscape(at.Add(-time.Minute).Format(time.RFC3339)), url.QueryEscape(at.Add(time.Minute).Format(time.RFC3339))
-	}
-	w.values["timelineFrom"], w.values["timelineTo"] = window(runs[2].at)
-	w.values["measuresFrom"], w.values["measuresTo"] = window(runs[1].at)
-	w.values["pipelineAt"] = url.QueryEscape(now.Format(time.RFC3339))
-
 	writerActor, _, err := w.rig.served.brokerTokenActor(w.caller.presenting(t, http.MethodGet, "/api/v1/whoami", w.writer, nil))
 	if err != nil {
 		t.Fatalf("resolve the writer's actor: %v", err)

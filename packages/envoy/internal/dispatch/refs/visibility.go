@@ -102,6 +102,8 @@ var nodeRegistry map[string]nodeKind
 // these.
 var nodeKinds []string
 
+var registeredKinds []string
+
 // credentialComparedKinds is every node kind of nodeRegistry whose predicate compares the whole
 // credential (comparesCredential), sorted: what a predicate over a node whose kind is a column
 // reads to pick the comparison of each node's own kind (authorIsOfRow).
@@ -144,10 +146,16 @@ func init() {
 	graphstore.AdmitAuthorOnly(authorOnlyKinds()...)
 }
 
-// deriveRegistryLists sets what is read off nodeRegistry once it is built: the kinds it resolves
-// (nodeKinds), the kinds whose predicate compares the whole credential (credentialComparedKinds),
-// and the SQL rendered from them (registrySQL).
+func registeredKind(kind string) string {
+	index := slices.Index(registeredKinds, kind)
+	if index < 0 {
+		return ""
+	}
+	return registeredKinds[index]
+}
+
 func deriveRegistryLists() {
+	registeredKinds = VisibilityKinds()
 	nodeKinds = registryKinds(func(entry nodeKind) bool { return entry.load != nil })
 	credentialComparedKinds = registryKinds(func(entry nodeKind) bool { return entry.visibility.compares == comparesCredential })
 	var rewrites strings.Builder

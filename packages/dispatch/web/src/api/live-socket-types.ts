@@ -6,26 +6,15 @@ import type {
   DeliveryLiveBody,
   DeliveryLiveRevs,
   DeliveryLiveView,
-  DeliveryTimelineWithMeasures,
   LiveEnded,
 } from "./types";
 
 export type LiveSocketConnection = "connecting" | "open" | "reconnecting" | "closed";
 
-/** The freshness row's verdict as Dispatch last sent it in a `freshness` frame, which it sends to
- *  every subscriber when the verdict changes and to a subscription right after its first answer:
- *  the freshness object and the sources past their threshold. */
-export interface DeliveryLiveVerdict {
-  readonly freshness: DeliveryTimelineWithMeasures["freshness"];
-  readonly stale: readonly string[];
-}
-
 export interface LiveSocketState {
   readonly state: LiveSocketConnection;
   readonly since: number | null;
   readonly stuck: boolean;
-  readonly changedAt: string | null;
-  readonly verdict: DeliveryLiveVerdict | null;
 }
 
 /** The event feed's side of its subscription. */
