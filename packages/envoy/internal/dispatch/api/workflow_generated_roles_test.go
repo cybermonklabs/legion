@@ -390,6 +390,10 @@ func checkProductionFollowsEachProtectedMerge(t *testing.T, siblingFirst, failLa
 	implementer := f.worker(t, "session-production-source")
 	recordWork := func(m mergeCase) string {
 		t.Helper()
+		// Production anchors a work-producing task's pull identity at its first launch, which
+		// reads GitHub for the repository and pull IDs (anchorTaskPlacement, readRunReportPull).
+		// Serve that read, as every other settlement fixture does (newTaskSettlementFixture).
+		f.serveTaskPullIdentity(settlementRepo, m.number)
 		writeHead(t, f.database, settlementRepo, m.number, m.head, "open", f.issue.Key)
 		verifyFixturePullRepository(t, f.database, settlementRepo, m.number)
 		if _, err := f.database.Pool.Exec(t.Context(), `update pull_request_heads set attribution_complete = true
