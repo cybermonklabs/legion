@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bytes"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -23,8 +22,16 @@ const (
 var dispatchTrees = []string{
 	"internal/dispatch", "cmd/dispatch", "cmd/dispatch-seed", "cmd/dispatch-route-adopt", "cmd/spec-check", "cmd/architecture-check",
 	"cmd/merge-window", "cmd/merge-window-replay", "cmd/ci-report", "dispatchblocks", "dispatchbody", "steprecord", "subjectforms",
-	"going", "loadtest",
+	"going", "loadtest", "cmd/dispatch-readme-guard",
 	"cmd/code-rules", "internal/lint", "internal/ordertest", "internal/runnerlog", "internal/stacktest", "internal/testbaseline",
+}
+
+var dispatchFilePatterns = []string{
+	"internal/cistore/verify_watch*.go",
+	"internal/cistore/verify_window_test.go",
+	"internal/cistore/marks*.go",
+	"internal/cistore/reader*.go",
+	"internal/contracts/github_authority_event*.go",
 }
 
 func dispatchTreeFile(file string) bool {
@@ -41,6 +48,12 @@ func (p *policy) crossingDispatchFile(file string) (bool, error) {
 		return false, nil
 	}
 	if dispatchTreeFile(file) {
+		return true, nil
+	}
+	if relative, ok := strings.CutPrefix(file, tables.EnvoyTree+"/"); ok && slices.ContainsFunc(dispatchFilePatterns, func(pattern string) bool {
+		matched, _ := path.Match(pattern, relative)
+		return matched
+	}) {
 		return true, nil
 	}
 	owner, err := p.fileModule(file)
@@ -89,6 +102,9 @@ func crossingFiles(fsys fs.FS) ([]string, error) {
 		case entry.IsDir() && name != tables.EnvoyTree && (strings.HasPrefix(base, ".") || base == "testdata" || base == "node_modules"):
 			return fs.SkipDir
 		case !entry.IsDir() && strings.HasSuffix(base, ".go") && !strings.HasPrefix(base, ".") && !strings.HasPrefix(base, "_"):
+			if entry.Type()&fs.ModeSymlink != 0 {
+				return fmt.Errorf("eligible Go importer %s is a symbolic link", name)
+			}
 			files = append(files, name)
 		}
 		return nil
@@ -167,14 +183,9 @@ func (c *checker) crossings(exact bool, base *crossingBase) {
 		return
 	}
 	c.checkCrossingFiles(pol, lines, kits, files, true)
-	if exact && c.crossingExact {
+	if exact {
 		for _, out := range []output{{crossingListFile, formatBaseline(lines)}, {kitsFile, formatKits(kits)}} {
-			data, err := fs.ReadFile(c.fsys, tables.EnvoyTree+"/"+out.name)
-			if err != nil {
-				c.fail("%v", err)
-			} else if !bytes.Equal(data, out.data) {
-				c.fail("%s differs from its lines sorted, as write writes it", out.name)
-			}
+			c.checkSortedBytes(out)
 		}
 	}
 	if base != nil {
@@ -241,7 +252,7 @@ func (c *checker) checkCrossingFiles(pol *policy, lines []baselineLine, kits, fi
 		dir := tables.EnvoyTree + "/" + kit
 		importers := products[c.repo.modulePath+"/"+kit]
 		switch {
-		case pol.crossingInternal(dir) || cipherPackage(dir):
+		case pol.crossingInternal(dir) || cipherPackage(dir) || envoyPackage(dir):
 			c.fail("%s: the kit %s is product-owned", kitsFile, kit)
 		case !pol.importable[dir]:
 			c.fail("%s: the kit %s is no importable package", kitsFile, kit)
@@ -252,8 +263,8 @@ func (c *checker) checkCrossingFiles(pol *policy, lines []baselineLine, kits, fi
 }
 
 var cipherSourceRoots = []string{
-	"cmd/cipher", "cmd/cipherd", "cmd/cipher-helper", "cmd/cipher-devrelay", "cmd/cipher-refgen",
-	"cipheraddr", "cipherappops", "cipherclient", "cipheroauth", "ciphertest", "cipherwire",
+	"cmd/cipher", "cmd/cipherd", "cmd/cipher-helper", "cmd/cipher-devrelay", "cmd/cipher-refgen", "cmd/dev-oidc-issuer", "cmd/dev-proxy-stands",
+	"agentloop", "cipheraddr", "cipherappops", "cipherclient", "cipheroauth", "ciphertest", "cipherwire",
 }
 
 func cipherSource(file string) bool {

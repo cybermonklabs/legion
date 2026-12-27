@@ -215,6 +215,7 @@ internal/cistore/marks.go internal/kvwatch dispatch-reaches-envoy-through-public
 internal/cistore/marks_test.go internal/bus dispatch-reaches-envoy-through-public-packages rm-cut-after-bus
 internal/cistore/marks_test.go internal/cistore dispatch-reaches-envoy-through-public-packages rm-cut-after-bus
 internal/cistore/reader.go internal/bus dispatch-reaches-envoy-through-public-packages rm-cut-rest
+internal/cistore/reader_request_bound_test.go internal/bus dispatch-reaches-envoy-through-public-packages rm-cut-after-bus
 internal/cistore/reader_test.go internal/bus dispatch-reaches-envoy-through-public-packages rm-cut-after-bus
 internal/cistore/reader_test.go internal/cistore dispatch-reaches-envoy-through-public-packages rm-cut-after-bus
 internal/cistore/verify_watch.go internal/bus dispatch-reaches-envoy-through-public-packages rm-cut-rest

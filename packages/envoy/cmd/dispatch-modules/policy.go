@@ -304,3 +304,16 @@ func cipherPackage(dir string) bool {
 		return under(relative, root)
 	})
 }
+
+var envoyInternalRoots = []string{
+	"internal/bus", "internal/kvwatch", "internal/kvchunk", "internal/session", "internal/store",
+	"internal/legionagents", "internal/cistore", "internal/webhook", "internal/mcpbridge", "internal/dedupe",
+	"internal/roles", "internal/ghrename", "internal/routing", "internal/verify", "internal/config",
+}
+
+func envoyPackage(dir string) bool {
+	relative, ok := strings.CutPrefix(dir, tables.EnvoyTree+"/")
+	return ok && slices.ContainsFunc(envoyInternalRoots, func(root string) bool {
+		return under(relative, root)
+	})
+}

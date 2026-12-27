@@ -23,9 +23,10 @@ func TestCheckBaseHoldsTheListsToShrink(t *testing.T) {
 	against := checkAgainst
 	addKit := func(t *testing.T, root string) {
 		putFiles(t, root, map[string]string{
-			fixtureKits:                               "internal/bus\ninternal/clock\n",
-			dispatchDir + "/asks/bus_test.go":         "package asks\n\nimport _ \"" + fixtureMod + "/internal/bus\"\n",
-			tables.EnvoyTree + "/cmd/listener/bus.go": "package main\n\nimport _ \"" + fixtureMod + "/internal/bus\"\n",
+			fixtureKits: "internal/clock\ninternal/ctxlock\n",
+			tables.EnvoyTree + "/internal/ctxlock/lock.go": "package ctxlock\n",
+			dispatchDir + "/asks/lock_test.go":             "package asks\n\nimport _ \"" + fixtureMod + "/internal/ctxlock\"\n",
+			tables.EnvoyTree + "/cmd/listener/lock.go":     "package main\n\nimport _ \"" + fixtureMod + "/internal/ctxlock\"\n",
 		})
 		mustWrite(t, root)
 	}
@@ -50,7 +51,7 @@ func TestCheckBaseHoldsTheListsToShrink(t *testing.T) {
 		root, commit := base(t, nil)
 		addKit(t, root)
 		for _, result := range against(t, root, commit) {
-			requireFailure(t, result, kitsFile+": the base "+commit+" does not name the kit internal/bus, and the list only shrinks: "+reachesRule+
+			requireFailure(t, result, kitsFile+": the base "+commit+" does not name the kit internal/ctxlock, and the list only shrinks: "+reachesRule+
 				" allows Dispatch no kit that the base does not name")
 		}
 		check, exact := checkBoth(t, root)

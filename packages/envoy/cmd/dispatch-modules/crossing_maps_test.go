@@ -1,6 +1,8 @@
 package main
 
 import (
+	"os"
+	"slices"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/tables"
@@ -24,16 +26,18 @@ func TestCheckBaseRejectsAnExistingMapAsRewriteAuthority(t *testing.T) {
 func TestCheckBaseValidatesCarriedMapInputs(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct{ name, manifest, want string }{
-		{"wrong id", `{"id":"wrong","kind":"file_rename","sources":["a"],"destinations":["b"]}`, "mismatched map id"},
-		{"unequal pairs", `{"id":"20261220000000-map","kind":"file_rename","sources":["a","b"],"destinations":["c"]}`, "unequal source/destination counts"},
-		{"unsafe path", `{"id":"20261220000000-map","kind":"file_rename","sources":["../a"],"destinations":["b"]}`, "invalid repository path"},
-		{"unknown kind", `{"id":"20261220000000-map","kind":"anything","sources":["a"],"destinations":["b"]}`, "unsupported carried map kind"},
+		{"wrong id", `{"id":"wrong","kind":"file_rename","sources":["a"],"destinations":["b"],"writes":["**"]}`, "mismatched map id"},
+		{"unequal pairs", `{"id":"20261220000000-map","kind":"file_rename","sources":["a","b"],"destinations":["c"],"writes":["**"]}`, "pairs sources with destinations"},
+		{"unsafe path", `{"id":"20261220000000-map","kind":"file_rename","sources":["../a"],"destinations":["b"],"writes":["**"]}`, "not a clean repository-relative path"},
+		{"unknown kind", `{"id":"20261220000000-map","kind":"anything","sources":["a"],"destinations":["b"],"writes":["**"]}`, "kind \"anything\" is none of"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			root, commit := committedBase(t, crossingRepo(nil, nil), nil)
 			putFiles(t, root, map[string]string{"tools/moves/registry/20261220000000-map/manifest.json": tc.manifest})
-			for _, result := range checkAgainst(t, root, commit) {
-				requireFailure(t, result, "20261220000000-map/manifest.json", tc.want)
+			ensureProvenanceFixture(t)
+			for _, args := range [][]string{{"check", "--crossing", "--base", commit}, {"check", "--crossing", "--exact", "--base", commit}} {
+				status, stdout, stderr := runCommandOutput(t, root, args...)
+				requireFailure(t, checkResult{args, status, stdout, stderr}, "20261220000000-map/manifest.json", tc.want)
 			}
 		})
 	}
@@ -50,5 +54,34 @@ func TestCarriedRewritePreservesTheCrossingRule(t *testing.T) {
 	}
 	if got[crossingIdentity{from, reachesRule}] {
 		t.Fatal("a rename retained its old identity")
+	}
+}
+
+func TestAddedMapsDecodesOnlyListAuthority(t *testing.T) {
+	t.Parallel()
+	files := crossingRepo(nil, nil)
+	files[movesRegistry+"/20261227000002-metadata/manifest.json"] = `{"id":"20261227000002-metadata","non_go_targets":["` + crossingListPath + `"],"kind":{},"sources":{},"destinations":{}}`
+	root := writeRepo(t, files)
+	c := &checker{fsys: os.DirFS(root)}
+	added, err := c.addedMaps(&crossingBase{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(added) != 1 || !slices.Equal(added["20261227000002-metadata"].NonGoTargets, []string{crossingListPath}) {
+		t.Fatalf("map metadata = %+v; want only its id and exact list authority", added)
+	}
+	for _, tc := range []struct {
+		name, manifest string
+	}{
+		{"malformed JSON", `{"id":`},
+		{"wrong id", `{"id":"wrong"}`},
+		{"unsafe list authority", `{"id":"20261227000002-metadata","non_go_targets":["../crossing.txt"]}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			putFiles(t, root, map[string]string{movesRegistry + "/20261227000002-metadata/manifest.json": tc.manifest})
+			if _, err := c.addedMaps(&crossingBase{}); err == nil {
+				t.Fatal("invalid map list metadata was accepted")
+			}
+		})
 	}
 }

@@ -113,7 +113,14 @@ func (trace *originTrace) origins(ctx context.Context, r *gitx.Repo, before, aft
 	if err != nil {
 		return Origins{}, err
 	}
-	next, err := readOriginTree(ctx, r, after)
+	nextEntries, err := r.LsTree(ctx, after)
+	if err != nil {
+		return Origins{}, err
+	}
+	if err := refuseSymlinkImporters(nextEntries, eligible); err != nil {
+		return Origins{}, err
+	}
+	next, err := readOriginEntries(ctx, r, nextEntries)
 	if err != nil {
 		return Origins{}, err
 	}
@@ -177,7 +184,7 @@ func (trace *originTrace) origins(ctx context.Context, r *gitx.Repo, before, aft
 				targets = []string{file}
 			}
 			rewritten, _ := rewriteImportPath(imported, trace.pairs)
-			add := func(destination, wanted string) error {
+			add := func(destination, wanted string, requirePackageMove bool) error {
 				if !eligible(destination) {
 					return nil
 				}
@@ -187,6 +194,10 @@ func (trace *originTrace) origins(ctx context.Context, r *gitx.Repo, before, aft
 				}
 				if slices.Contains(found, wanted) {
 					if pkg := next.packageDir(destination, wanted); pkg != "" {
+						if requirePackageMove && pkg != change.From.Package &&
+							!slices.Contains(trace.packages, PackageChange{From: change.From.Package, To: pkg}) {
+							return nil
+						}
 						value := Import{destination, pkg}
 						if !slices.Contains(change.To, value) {
 							change.To = append(change.To, value)
@@ -196,18 +207,18 @@ func (trace *originTrace) origins(ctx context.Context, r *gitx.Repo, before, aft
 				return nil
 			}
 			for _, destination := range targets {
-				if err := add(destination, rewritten); err != nil {
+				if err := add(destination, rewritten, true); err != nil {
 					return Origins{}, err
 				}
 				if pair, ok := trace.rewritten[destination]; ok && imported == pair[0] {
-					if err := add(destination, pair[1]); err != nil {
+					if err := add(destination, pair[1], false); err != nil {
 						return Origins{}, err
 					}
 				}
 			}
 			for _, origin := range trace.extracted {
 				if origin.file == file && origin.imported == imported {
-					if err := add(origin.destination, imported); err != nil {
+					if err := add(origin.destination, imported, false); err != nil {
 						return Origins{}, err
 					}
 				}
@@ -241,7 +252,11 @@ func RemovedBetween(ctx context.Context, r *gitx.Repo, before, after string, eli
 	if err != nil {
 		return Removals{}, err
 	}
-	if err := refuseSymlinkImporters(entries, eligible); err != nil {
+	nextEntries, err := r.LsTree(ctx, after)
+	if err != nil {
+		return Removals{}, err
+	}
+	if err := refuseSymlinkImporters(nextEntries, eligible); err != nil {
 		return Removals{}, err
 	}
 	if !slices.ContainsFunc(changed, func(file string) bool {
@@ -253,9 +268,16 @@ func RemovedBetween(ctx context.Context, r *gitx.Repo, before, after string, eli
 	if err != nil {
 		return Removals{}, err
 	}
-	next, err := readOriginTree(ctx, r, after)
+	next, err := readOriginEntries(ctx, r, nextEntries)
 	if err != nil {
 		return Removals{}, err
+	}
+	for _, entry := range entries {
+		if entry.Mode == "120000" && eligible(entry.Path) {
+			if _, exists := next.entries[entry.Path]; exists {
+				return Removals{}, fmt.Errorf("provenance source %s is not a regular file", entry.Path)
+			}
+		}
 	}
 	imports, err := removedImports(ctx, r, old, next, changed, eligible)
 	if err != nil {
@@ -304,11 +326,19 @@ func removedImports(ctx context.Context, r *gitx.Repo, old, next *originTree, ch
 		changed = slices.Sorted(maps.Keys(old.entries))
 	}
 	changed = slices.DeleteFunc(changed, func(file string) bool {
-		_, exists := old.entries[file]
-		return !exists || !eligible(file)
+		entry, exists := old.entries[file]
+		return !exists || entry.Mode == "120000" || !eligible(file)
 	})
 	if err := old.load(ctx, r, changed); err != nil {
 		return nil, err
+	}
+	for file, imports := range old.parsed {
+		before := old.entries[file]
+		after, exists := next.entries[file]
+		if exists && before.Type == "blob" && before.Mode != "120000" &&
+			after.OID == before.OID && after.Type == before.Type && after.Mode == before.Mode {
+			next.parsed[file] = imports
+		}
 	}
 	var dropped []Import
 	for _, file := range changed {
@@ -394,14 +424,6 @@ func refuseSymlinkImporters(entries []gitx.Entry, eligible func(string) bool) er
 	return nil
 }
 
-func readOriginTree(ctx context.Context, r *gitx.Repo, tree string) (*originTree, error) {
-	entries, err := r.LsTree(ctx, tree)
-	if err != nil {
-		return nil, err
-	}
-	return readOriginEntries(ctx, r, entries)
-}
-
 func readOriginEntries(ctx context.Context, r *gitx.Repo, entries []gitx.Entry) (*originTree, error) {
 	out := &originTree{
 		entries:      map[string]gitx.Entry{},
@@ -485,10 +507,22 @@ func readOriginEntries(ctx context.Context, r *gitx.Repo, entries []gitx.Entry) 
 
 func (tree *originTree) packageDir(file, imported string) string {
 	root, ok := moduleRoot(tree.entries, path.Dir(file))
-	if !ok || tree.modulePaths[root] == "" {
+	if !ok {
+		if candidates := tree.packages[imported]; tree.workspace && len(candidates) == 1 {
+			return candidates[0].dir
+		}
+		return ""
+	}
+	if tree.modulePaths[root] == "" {
 		return ""
 	}
 	if tree.modules[root] == "" {
+		if manifest.Under(imported, tree.modulePaths[root]) {
+			dir := path.Join(root, strings.TrimPrefix(imported, tree.modulePaths[root]))
+			if owner, ok := moduleRoot(tree.entries, dir); ok && owner == root && tree.packageDirs[dir] {
+				return dir
+			}
+		}
 		for _, replacement := range tree.replacements[root] {
 			if replacement.Old.Version != "" && manifest.Under(imported, replacement.Old.Path) {
 				return ""

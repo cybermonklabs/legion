@@ -95,7 +95,8 @@ Tests that compile or vet a moved Go tree or run a splitter from registry source
 The default `head` mode starts from the comparison base and composes newly added maps in carry history order; at most one uncommitted map can follow committed maps.
 The `merged-range` mode selects registry-changing commits on the head's first-parent history and starts each layer from that commit's actual first-parent program tree.
 Maps introduced by one merge retain their recursive carry history order.
-The comparison base must be on the head's first-parent history, and every newly added map must have matching committed registry inputs.
+In `head` mode the producer requires the resolved merge base as its base argument; in `merged-range` mode the base must be on the head's first-parent history.
+Every newly added map must have matching committed registry inputs.
 Only the comparison base's exact lists establish permitted identities; reading a later preimage never adds permission.
 Ordinary first-parent commits before, between and after maps retire exact imports, removed package directories and deleted list identities without granting renamed or added identities.
 A later reappearance cannot restore an identity retired by an earlier commit.
@@ -106,18 +107,23 @@ The last map of each registry-changing commit also records that commit's exact l
 A map whose registry directory a later commit of the range deletes whole keeps its origins, its historical registry inputs and its exact `non_go_targets`; a partial or uncommitted deletion is refused.
 In `head` mode the registry files the head adds supply the manifests alone: the maps replay on the comparison base's own program tree, so a registry fixture cannot change how extraction resolves modules.
 The output binds the selected mode, base-list bytes and each map's registry inputs.
-Native `dispatch-modules --base` reads `REGISTRY_MODE` (default `head`) and optional `REGISTRY_HEAD_SHA`; staging uses the same producer and records its selected mode and head.
-Native and staged crossing comparisons pass the same explicit scan root to the producer.
+Native `dispatch-modules --base` resolves the comparison's merge base in head mode and reads `REGISTRY_MODE` (default `head`) and optional `REGISTRY_HEAD_SHA`.
+CI stages plain comparison-list bytes before selection.
+The separate `@crossing_inputs` repository projects immutable Git facts and object packs using read-only Git commands; it executes no map program.
+The native and Bazel callers pass the same explicit scan root to the provenance producer.
 Within that root, importer selection includes underscore directories but excludes underscore file names, hidden paths, `testdata` and `node_modules`; outside it, underscore directories remain excluded.
 Importer selection does not change package existence or package transport, so a directory successor can remain a shared kit while an unchanged import into its vanished source package is retired.
-Eligible standalone-module importers are checked even when `go.work` does not select their module; they may use their own supported local replacements but cannot borrow workspace package ownership.
+Eligible standalone-module importers are checked even when `go.work` does not select their module.
+They may resolve their own module and supported local replacements without borrowing workspace package ownership.
 Standalone version-specific replacements are unsupported origin evidence and are refused rather than replaced by a wildcard guess.
-Eligible preexisting tracked Go symlinks are refused even when only their referents change; unresolved preexisting local imports also fail closed rather than preserve unverified permission.
-Staging that reaches a TypeScript or JavaScript transform requires Bun on the host before Bazel starts.
-The snapshot repository refuses a different independently selected mode or head before passing the versioned JSON and checked mode into the sandbox.
-The sandbox reads staged data without importing the tools module or running Git.
-`DISPATCH_CROSSING_PROVENANCE` can name a prebuilt executable in place of `go run`.
-`--no-lazy-fetch` refuses missing Git objects without contacting the configured promisor; staging passes it unless `--fetch-missing-blobs` was selected.
+Eligible tracked Go symlinks are refused at the checked head, including bootstrap and no-map comparisons.
+A comparison that deletes a preexisting symlink is allowed.
+Unresolved preexisting local imports fail closed rather than preserve unverified permission.
+`crossing_check` unpacks Git objects in its private temporary directory and invokes the declared provenance executable inside Bazel's network-blocked sandbox.
+Transforms use declared Bun, TypeScript and module inputs there, not host-side staging tools.
+The comparison binds its base, head and mode; the sandbox validates them and the exact list and registry inputs.
+`DISPATCH_CROSSING_PROVENANCE` can name a prebuilt executable in place of native `go run`.
+`--no-lazy-fetch` refuses missing Git objects without contacting the configured promisor.
 
 ## The map
 
@@ -705,6 +711,7 @@ A verification run must supply all of them and have no FAIL or SKIP.
 
 The move's own map test is `TestRegistryMoves` (`tools/moves/registry/registry_test.go`).
 CI runs it as the Bazel target `//tools/moves/registry:registry_test`.
+Its synthetic comparison and projection fixtures run as `//tools/moves/registry:registry_fixtures_test`, sharing the compiled test executable but not the current map's execution deadline.
 On a pull request, a local run or a manual run outside `main`, the test checks the whole branch head.
 For each added map, it applies that map to the head's merge-base tree with the base: `origin/main` in a native Go run, and in Bazel the commit named by `LEGION_BASE_SHA`, which CI sets to the commit the tested tree lands onto.
 It compares the generated tree with the head, excluding the map's own registry directory.

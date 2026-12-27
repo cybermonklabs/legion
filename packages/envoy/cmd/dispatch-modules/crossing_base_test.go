@@ -41,7 +41,7 @@ func stagedGitBaseMode(t *testing.T, root, commit, mode string) string {
 	}
 	c := &checker{repo: repository{root: root}, fsys: os.DirFS(root)}
 	base, err := c.loadCrossingBase(checkOptions{base: commit})
-	if err == nil && base.hasCrossing && base.hasKits {
+	if err == nil && base.present {
 		added, err := c.addedMaps(base)
 		if err == nil && (len(added) > 0 || mode == "merged-range") {
 			ensureProvenanceFixture(t)
@@ -63,7 +63,7 @@ func runStagedCheck(t *testing.T, root, state string, exact bool) (int, string, 
 		t.Fatal(err)
 	}
 	var stdout bytes.Buffer
-	_, err = checkWithOptions(repo, checkOptions{crossingOnly: true, exact: exact, baseState: state}, &stdout)
+	_, err = checkWithOptions(repo, checkOptions{mode: checkCrossing, exact: exact, baseState: state}, &stdout)
 	if err != nil {
 		return 1, stdout.String(), err.Error()
 	}
@@ -86,7 +86,7 @@ func TestCheckBaseRejectsMissingOrMismatchedSnapshots(t *testing.T) {
 		{"explicit no base", func(t *testing.T, dir string) { putFiles(t, dir, map[string]string{"state": "none\n"}) }, "no shrink comparison was made"},
 		{"unknown state", func(t *testing.T, dir string) { putFiles(t, dir, map[string]string{"state": "other\n"}) }, "not base"},
 		{"wrong paths", func(t *testing.T, dir string) {
-			putFiles(t, dir, map[string]string{"paths": crossingBasePaths[0] + "\n"})
+			putFiles(t, dir, map[string]string{"paths": crossingListPath + "\n"})
 		}, "paths mismatch"},
 		{"wrong names", func(t *testing.T, dir string) { putFiles(t, dir, map[string]string{"names": "*.json\n"}) }, "names mismatch"},
 		{"missing membership", func(t *testing.T, dir string) { removeFiles(t, dir, "named") }, "read crossing change_base named"},
@@ -96,8 +96,8 @@ func TestCheckBaseRejectsMissingOrMismatchedSnapshots(t *testing.T) {
 		{"unsafe membership", func(t *testing.T, dir string) { putFiles(t, dir, map[string]string{"named": "../manifest.json\x00"}) }, "invalid, duplicate or unsorted"},
 		{"unrecorded base lists", func(t *testing.T, dir string) {
 			putFiles(t, dir, map[string]string{
-				"files/" + crossingBasePaths[0]: "",
-				"files/" + crossingBasePaths[1]: "internal/clock\n",
+				"files/" + crossingListPath: "",
+				"files/" + kitsListPath:     "internal/clock\n",
 			})
 		}, "base list presence"},
 		{"missing selection validation", func(t *testing.T, dir string) {
@@ -108,9 +108,9 @@ func TestCheckBaseRejectsMissingOrMismatchedSnapshots(t *testing.T) {
 		}, "list presence"},
 		{"malformed base list", func(t *testing.T, dir string) {
 			putFiles(t, dir, map[string]string{
-				"lists-present":                 strings.Join(crossingBasePaths, "\n") + "\n",
-				"files/" + crossingBasePaths[0]: "bad\n",
-				"files/" + crossingBasePaths[1]: "internal/clock\n",
+				"lists-present":             strings.Join(crossingBasePaths, "\n") + "\n",
+				"files/" + crossingListPath: "bad\n",
+				"files/" + kitsListPath:     "internal/clock\n",
 			})
 		}, "at staged dispatch_crossing_base:1"},
 	} {
@@ -130,10 +130,12 @@ func TestCheckRefusesOwnedAndOneProductKits(t *testing.T) {
 		{"Dispatch owned", "internal/dispatch/asks", "is product-owned"},
 		{"Cipher owned", "internal/cipher/oauthwire", "is product-owned"},
 		{"product alias", "poolguard", "no package path under packages/envoy's internal/"},
-		{"one product", "internal/bus", "fewer than two products"},
+		{"Envoy owned", "internal/bus", "is product-owned"},
+		{"one product", "internal/oneproduct", "fewer than two products"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			repo := crossingRepo(map[string]string{dispatchDir + "/asks/asks_test.go": tc.kit}, map[string]string{fixtureKits: tc.kit + "\ninternal/clock\n"})
+			repo[tables.EnvoyTree+"/internal/oneproduct/oneproduct.go"] = "package oneproduct\n"
 			root := writeRepo(t, repo)
 			status, stdout, stderr := runCommandOutput(t, root, "check", "--crossing")
 			requireFailure(t, checkResult{nil, status, stdout, stderr}, tc.kit, tc.want)
@@ -193,4 +195,53 @@ func TestCheckBaseRejectsRestoringOneOfTwoFiles(t *testing.T) {
 	}
 	status, stdout, stderr := runCommandOutput(t, root, "check", "--crossing")
 	requireFailure(t, checkResult{nil, status, stdout, stderr}, "restored_test.go", "no import needs it")
+}
+
+func TestNativeBaseUsesTheSingleMergeBase(t *testing.T) {
+	t.Parallel()
+	root, common := committedBase(t, crossingRepo(nil, nil), nil)
+	gitIn(t, root, "branch", "comparison")
+	putFiles(t, root, map[string]string{"head-only": "head\n"})
+	commitMoveHead(t, root)
+	head := strings.TrimSpace(gitIn(t, root, "rev-parse", "HEAD"))
+	gitIn(t, root, "checkout", "-q", "comparison")
+	putFiles(t, root, map[string]string{fixtureCrossingList: "", fixtureKits: "", "comparison-only": "comparison\n"})
+	const manifest = movesRegistry + "/20261227000000-comparison/manifest.json"
+	putFiles(t, root, map[string]string{manifest: "{}"})
+	commitMoveHead(t, root)
+	comparison := strings.TrimSpace(gitIn(t, root, "rev-parse", "HEAD"))
+	gitIn(t, root, "checkout", "-q", "--detach", head)
+	c := &checker{repo: repository{root: root}, fsys: os.DirFS(root)}
+	base, err := c.loadCrossingBase(checkOptions{base: comparison})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if base.name != common || string(base.kits) != "internal/clock\n" || base.manifests[manifest] {
+		t.Fatalf("comparison base = %+v; want common ancestor %s, its kit bytes and no comparison-branch manifest", base, common)
+	}
+	for _, args := range [][]string{
+		{"check", "--crossing", "--base", comparison},
+		{"check", "--crossing", "--exact", "--base", comparison},
+	} {
+		status, stdout, stderr := runCommandOutput(t, root, args...)
+		requirePasses(t, checkResult{args, status, stdout, stderr})
+		if !strings.Contains(stdout, "crossing comparison: "+common) {
+			t.Fatalf("comparison stdout = %q; want normalized base %s", stdout, common)
+		}
+	}
+}
+
+func TestNativeBaseRefusesMultipleMergeBases(t *testing.T) {
+	t.Parallel()
+	root, common := committedBase(t, crossingRepo(nil, nil), nil)
+	tree := strings.TrimSpace(gitIn(t, root, "rev-parse", common+"^{tree}"))
+	left := strings.TrimSpace(gitIn(t, root, "commit-tree", tree, "-p", common, "-m", "left"))
+	right := strings.TrimSpace(gitIn(t, root, "commit-tree", tree, "-p", common, "-m", "right"))
+	head := strings.TrimSpace(gitIn(t, root, "commit-tree", tree, "-p", left, "-p", right, "-m", "head"))
+	other := strings.TrimSpace(gitIn(t, root, "commit-tree", tree, "-p", right, "-p", left, "-m", "other"))
+	gitIn(t, root, "checkout", "-q", "--detach", head)
+	c := &checker{repo: repository{root: root}, fsys: os.DirFS(root)}
+	if _, err := c.loadCrossingBase(checkOptions{base: other}); err == nil || !strings.Contains(err.Error(), "exactly one merge base") {
+		t.Fatalf("multiple merge bases = %v; want a refusal requiring exactly one merge base", err)
+	}
 }

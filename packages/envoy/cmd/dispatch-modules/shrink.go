@@ -14,19 +14,22 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/tables"
 )
 
-const movesRegistry = "tools/moves/registry"
+const (
+	movesRegistry    = "tools/moves/registry"
+	crossingListPath = tables.EnvoyTree + "/" + crossingListFile
+	kitsListPath     = tables.EnvoyTree + "/" + kitsFile
+)
 
-var crossingBasePaths = []string{tables.EnvoyTree + "/" + crossingListFile, tables.EnvoyTree + "/" + kitsFile}
+var crossingBasePaths = []string{crossingListPath, kitsListPath}
 
 type crossingBase struct {
-	name        string
-	crossing    []byte
-	kits        []byte
-	hasCrossing bool
-	hasKits     bool
-	manifests   map[string]bool
-	stateFile   string
-	mode        string
+	name      string
+	crossing  []byte
+	kits      []byte
+	present   bool
+	manifests map[string]bool
+	stateFile string
+	mode      string
 }
 
 func (c *checker) loadCrossingBase(options checkOptions) (*crossingBase, error) {
@@ -40,12 +43,21 @@ func (c *checker) loadCrossingBase(options checkOptions) (*crossingBase, error) 
 	if _, err := c.git("rev-parse", "--verify", "--quiet", "--end-of-options", base+"^{commit}"); err != nil {
 		return nil, fmt.Errorf("--base %s names no commit of the checkout: %w", base, err)
 	}
+	merged, err := c.git("merge-base", "--all", "HEAD", base)
+	if err != nil {
+		return nil, err
+	}
+	bases := strings.Fields(string(merged))
+	if len(bases) != 1 {
+		return nil, fmt.Errorf("--base %s requires exactly one merge base with HEAD; found %d", base, len(bases))
+	}
+	base = bases[0]
 	mode, err := registryMode()
 	if err != nil {
 		return nil, err
 	}
 	b := &crossingBase{name: base, manifests: map[string]bool{}, mode: mode}
-	for i, file := range crossingBasePaths {
+	for _, file := range crossingBasePaths {
 		listed, err := c.git("ls-tree", "--name-only", "--end-of-options", base, "--", file)
 		if err != nil {
 			return nil, err
@@ -57,10 +69,13 @@ func (c *checker) loadCrossingBase(options checkOptions) (*crossingBase, error) 
 		if err != nil {
 			return nil, err
 		}
-		if i == 0 {
-			b.crossing, b.hasCrossing = data, true
+		if data == nil {
+			data = []byte{}
+		}
+		if file == crossingListPath {
+			b.crossing = data
 		} else {
-			b.kits, b.hasKits = data, true
+			b.kits = data
 		}
 	}
 	listed, err := c.git("ls-tree", "-rz", "--name-only", "--end-of-options", base, "--", movesRegistry)
@@ -120,7 +135,7 @@ func readCrossingBase(stateFile string) (*crossingBase, error) {
 		return nil, fmt.Errorf("read crossing change_base list presence: %w", err)
 	}
 	var actual []byte
-	for i, file := range crossingBasePaths {
+	for _, file := range crossingBasePaths {
 		data, err := os.ReadFile(filepath.Join(dir, "files", filepath.FromSlash(file)))
 		if errors.Is(err, fs.ErrNotExist) {
 			continue
@@ -130,10 +145,13 @@ func readCrossingBase(stateFile string) (*crossingBase, error) {
 		}
 		actual = append(actual, file...)
 		actual = append(actual, '\n')
-		if i == 0 {
-			b.crossing, b.hasCrossing = data, true
+		if data == nil {
+			data = []byte{}
+		}
+		if file == crossingListPath {
+			b.crossing = data
 		} else {
-			b.kits, b.hasKits = data, true
+			b.kits = data
 		}
 	}
 	if string(actual) != string(present) {
@@ -161,14 +179,15 @@ func readCrossingBase(stateFile string) (*crossingBase, error) {
 }
 
 func (b *crossingBase) validateLists() error {
-	if b.hasCrossing != b.hasKits {
+	if (b.crossing == nil) != (b.kits == nil) {
 		return fmt.Errorf("crossing base %s is partial: supply both %s and %s, or neither list", b.name, crossingListFile, kitsFile)
 	}
+	b.present = b.crossing != nil
 	return nil
 }
 
 func (c *checker) shrinkOnly(lines []baselineLine, kits []string, base *crossingBase) {
-	if !base.hasCrossing && !base.hasKits {
+	if !base.present {
 		return
 	}
 	maps, err := c.addedMaps(base)
@@ -197,16 +216,15 @@ func (c *checker) shrinkOnly(lines []baselineLine, kits []string, base *crossing
 	}
 	held := map[crossingIdentity]bool{}
 	for _, line := range before {
-		key := crossingIdentity{originImport{tables.EnvoyTree + "/" + line.Importer, tables.EnvoyTree + "/" + line.Imported}, line.Rule}
-		held[key] = true
+		held[identityOf(line)] = true
 	}
 	for _, origin := range origins.Maps {
 		if err := applyContinuity(held, heldKits, origin.Gap); err != nil {
 			c.fail("read ordinary-commit continuity at %s: %v", base.name, err)
 			return
 		}
-		heldKits = carryKits(heldKits, origin, slices.Contains(origin.NonGoTargets, tables.EnvoyTree+"/"+kitsFile))
-		held = carryCrossings(held, origin, slices.Contains(origin.NonGoTargets, tables.EnvoyTree+"/"+crossingListFile))
+		heldKits = carryKits(heldKits, origin, slices.Contains(origin.NonGoTargets, kitsListPath))
+		held = carryCrossings(held, origin, slices.Contains(origin.NonGoTargets, crossingListPath))
 		if origin.LayerEnd != nil && *origin.LayerEnd {
 			if err := intersectCompletedLists(held, heldKits, origin.CompletedLists); err != nil {
 				c.fail("read completed map lists at %s: %v", base.name, err)
@@ -224,8 +242,7 @@ func (c *checker) shrinkOnly(lines []baselineLine, kits []string, base *crossing
 		}
 	}
 	for _, line := range lines {
-		key := crossingIdentity{originImport{tables.EnvoyTree + "/" + line.Importer, tables.EnvoyTree + "/" + line.Imported}, line.Rule}
-		if !held[key] {
+		if !held[identityOf(line)] {
 			c.fail("%s: the base %s holds no line %s, and the list only shrinks: %s may let no import stand that the base's list does not", crossingListFile, base.name, line, line.Rule)
 		}
 	}
@@ -233,9 +250,6 @@ func (c *checker) shrinkOnly(lines []baselineLine, kits []string, base *crossing
 
 type moveMap struct {
 	ID           string   `json:"id"`
-	Kind         string   `json:"kind"`
-	Sources      []string `json:"sources"`
-	Destinations []string `json:"destinations"`
 	NonGoTargets []string `json:"non_go_targets"`
 }
 
@@ -257,26 +271,10 @@ func (c *checker) addedMaps(base *crossingBase) (map[string]moveMap, error) {
 		if err := json.Unmarshal(data, &mm); err != nil {
 			return nil, fmt.Errorf("%s: %w", manifest, err)
 		}
-		if mm.ID != path.Base(path.Dir(manifest)) || len(mm.Sources) == 0 || (mm.Kind != "module_merge" && len(mm.Destinations) == 0) {
-			return nil, fmt.Errorf("%s: mismatched map id or empty source/destination list", manifest)
+		if mm.ID != path.Base(path.Dir(manifest)) {
+			return nil, fmt.Errorf("%s: mismatched map id", manifest)
 		}
-		switch mm.Kind {
-		case "file_rename", "go_decl_extract":
-			if len(mm.Sources) != len(mm.Destinations) {
-				return nil, fmt.Errorf("%s: unequal source/destination counts", manifest)
-			}
-		case "file_split":
-			if len(mm.Sources) != 1 {
-				return nil, fmt.Errorf("%s: file_split requires one source", manifest)
-			}
-		case "module_merge":
-			if len(mm.Destinations) != 0 {
-				return nil, fmt.Errorf("%s: module_merge keeps source paths and has no destinations", manifest)
-			}
-		default:
-			return nil, fmt.Errorf("%s: unsupported carried map kind %q", manifest, mm.Kind)
-		}
-		for _, name := range slices.Concat(mm.Sources, mm.Destinations, mm.NonGoTargets) {
+		for _, name := range mm.NonGoTargets {
 			if !fs.ValidPath(name) || strings.ContainsAny(name, "\\\n\r") {
 				return nil, fmt.Errorf("%s: invalid repository path %q", manifest, name)
 			}

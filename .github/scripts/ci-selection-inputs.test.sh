@@ -153,45 +153,4 @@ for workflow, job in [('ci.yaml', 'ci'), ('main-cache.yaml', 'main-cache')]:
     assert result.returncode != 0, workflow
     assert not run.joinpath('github-env').exists(), workflow
     print(f'PASS: {workflow} refuses an unavailable comparison base', flush=True)
-    steps = document['jobs'][job]['steps']
-    stage_index = next(i for i, s in enumerate(steps) if s.get('name') == 'Stage the base files used by sandboxed tests')
-    detect_step = next((s for s in steps[:stage_index] if s.get('id') == 'crossing-maps'), None)
-    assert detect_step is not None, f'{workflow}: missing crossing-maps detection step before staging'
-    bun_step = next((s for s in steps[:stage_index] if s.get('uses') == './.github/actions/setup-bun'), None)
-    assert bun_step is not None and bun_step.get('if') == "steps.crossing-maps.outputs.bun == 'true'", (workflow, bun_step)
-    out_plain = work / f'{workflow}-bun-plain'
-    subprocess.run(['bash', '-c', detect_step['run']], cwd=repo, env={
-        **os.environ, 'LEGION_BASE_SHA': base, 'GITHUB_OUTPUT': str(out_plain),
-    }, check=True)
-    assert out_plain.read_text().splitlines() == ['bun=false'], (workflow, 'ordinary', out_plain.read_text())
-    map_repo = work / f'maps-{workflow}'
-    map_repo.mkdir()
-    def mgit(*args):
-        return subprocess.check_output(['git', '-C', str(map_repo), *args], text=True).strip()
-    mgit('init', '-q')
-    mgit('config', 'user.email', 'test@example.com')
-    mgit('config', 'user.name', 'test')
-    (map_repo / 'a.ts').write_text('export const x = 1\n')
-    mgit('add', '-A')
-    mgit('commit', '-qm', 'base')
-    mbase = mgit('rev-parse', 'HEAD')
-    reg = map_repo / 'tools/moves/registry/20261226000000-ts/manifest.json'
-    reg.parent.mkdir(parents=True, exist_ok=True)
-    reg.write_text('{}\n')
-    mgit('add', '-A')
-    mgit('commit', '-qm', 'add ts map')
-    out_added = work / f'{workflow}-bun-added'
-    subprocess.run(['bash', '-c', detect_step['run']], cwd=map_repo, env={
-        **os.environ, 'LEGION_BASE_SHA': mbase, 'GITHUB_OUTPUT': str(out_added),
-    }, check=True)
-    assert out_added.read_text().splitlines() == ['bun=true'], (workflow, 'added', out_added.read_text())
-    reg.unlink()
-    mgit('add', '-A')
-    mgit('commit', '-qm', 'retire ts map')
-    out_retired = work / f'{workflow}-bun-retired'
-    subprocess.run(['bash', '-c', detect_step['run']], cwd=map_repo, env={
-        **os.environ, 'LEGION_BASE_SHA': mbase, 'GITHUB_OUTPUT': str(out_retired),
-    }, check=True)
-    assert out_retired.read_text().splitlines() == ['bun=true'], (workflow, 'retired', out_retired.read_text())
-    print(f'PASS: {workflow} gates pinned setup-bun on registry map presence', flush=True)
 PY

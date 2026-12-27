@@ -115,9 +115,6 @@ func TestABaselineLineMatchesOnlyItsImport(t *testing.T) {
 
 	for _, line := range lines {
 		otherRule := cipherRule
-		if line.rule == cipherRule {
-			otherRule = testSupportRule
-		}
 		for _, tc := range []struct {
 			file, msg string
 			want      bool
@@ -136,6 +133,15 @@ func TestABaselineLineMatchesOnlyItsImport(t *testing.T) {
 			if got := dropped(tc.file, tc.msg); got != tc.want {
 				t.Errorf("the exclusions %v drop %q in %s: %v, want %v", exclusions, tc.msg, tc.file, got, tc.want)
 			}
+		}
+	}
+}
+
+func TestBaselineRuleFormsExcludeCrossingRules(t *testing.T) {
+	t.Parallel()
+	for _, rule := range []string{cipherRule, reachesRule, stayRule} {
+		if err := ruleForm(rule, nil); err == nil {
+			t.Errorf("module baseline accepted crossing rule %s", rule)
 		}
 	}
 }

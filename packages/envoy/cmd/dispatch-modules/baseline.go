@@ -92,7 +92,7 @@ func parseBaseline(name string, data []byte, modules map[string]bool) ([]baselin
 
 func ruleForm(rule string, modules map[string]bool) error {
 	switch rule {
-	case libEnvoyRule, wireRule, cipherRule, testSupportRule:
+	case libEnvoyRule, wireRule, testSupportRule:
 		return nil
 	}
 	for _, prefix := range []string{orderPrefix, contractPrefix} {
@@ -106,8 +106,8 @@ func ruleForm(rule string, modules map[string]bool) error {
 	if op, ok := strings.CutPrefix(rule, usecasePrefix); ok && op != "" {
 		return nil
 	}
-	return fmt.Errorf("the rule %s is of no form that write makes (%s, %s, %s, %s, %s<module>, %s<op> or %s<module>)",
-		rule, libEnvoyRule, wireRule, cipherRule, testSupportRule, orderPrefix, usecasePrefix, contractPrefix)
+	return fmt.Errorf("the rule %s is of no form that write makes (%s, %s, %s, %s<module>, %s<op> or %s<module>)",
+		rule, libEnvoyRule, wireRule, testSupportRule, orderPrefix, usecasePrefix, contractPrefix)
 }
 
 func sortBaseline(lines []baselineLine) {

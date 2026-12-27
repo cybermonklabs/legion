@@ -231,22 +231,6 @@ jobs:
             printf 'LEGION_BUILD_GO_VERSION=%s\n' "$head_go" >> "$GITHUB_ENV"
           fi
 
-      - id: crossing-maps
-        name: Check whether comparison staging transforms move maps
-        run: |
-          set -euo pipefail
-          registry_changes=$(git diff --name-only "$LEGION_BASE_SHA" HEAD -- tools/moves/registry/)
-          registry_history=$(git log --first-parent --format= --name-only "$LEGION_BASE_SHA..HEAD" -- tools/moves/registry/)
-          if [[ -n "$registry_changes$registry_history" ]]; then
-            printf 'bun=true\n' >> "$GITHUB_OUTPUT"
-          else
-            printf 'bun=false\n' >> "$GITHUB_OUTPUT"
-          fi
-
-      - name: Set up pinned Bun for move-map staging
-        if: steps.crossing-maps.outputs.bun == 'true'
-        uses: ./.github/actions/setup-bun
-
       - name: Stage the base files used by sandboxed tests
         run: |
           set -euo pipefail
@@ -439,6 +423,7 @@ jobs:
           fi
           # A remote cache lookup holds a job slot without reserving local execution resources.
           bazel_flags=(--config=ci --remote_download_minimal
+            --nobuild_runfile_links
             --skip_incompatible_explicit_targets
             "--repo_env=LEGION_BASE_SHA=$LEGION_BASE_SHA"
             "--repo_env=LEGION_BASE_KIND=$LEGION_BASE_KIND"

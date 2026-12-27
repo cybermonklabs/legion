@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
+	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -604,5 +605,95 @@ func TestCheckBaseScopedUnderscoreContinuity(t *testing.T) {
 				requireFailure(t, result, "holds no line _dir/a.go", "only shrinks")
 			}
 		})
+	}
+}
+
+func TestCrossingFilesMatchesImporterEligibility(t *testing.T) {
+	t.Parallel()
+	names := []string{
+		"eligibility.go", "eligibility_test.go", "_dir/eligibility.go", "infra/eligibility_linux_arm64.go",
+		"_eligibility.go", ".eligibility.go", ".hidden/eligibility.go", "testdata/eligibility.go",
+		"node_modules/eligibility.go", "_dir/.hidden/eligibility.go", "_dir/testdata/eligibility.go",
+		"_dir/node_modules/eligibility.go", "_dir/_eligibility.go",
+	}
+	files := crossingRepo(nil, nil)
+	bare := make(map[string]string, len(names))
+	for _, name := range names {
+		file := tables.EnvoyTree + "/" + name
+		files[file] = "package eligibility\n\nimport _ \"" + fixtureMod + "/internal/dispatch/asks\"\n"
+		bare[file] = "package eligibility\n"
+	}
+	files["go.work"] = "go 1.27\n\nuse (\n\t./packages/envoy\n\t./packages/envoy/infra\n)\n"
+	root, base := committedBase(t, files, nil)
+	selected, err := crossingFiles(os.DirFS(root))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var scanned []string
+	for _, file := range selected {
+		if _, exists := bare[file]; exists {
+			scanned = append(scanned, file)
+		}
+	}
+	want := []string{
+		"packages/envoy/_dir/eligibility.go",
+		"packages/envoy/eligibility.go",
+		"packages/envoy/eligibility_test.go",
+		"packages/envoy/infra/eligibility_linux_arm64.go",
+	}
+	if !slices.Equal(scanned, want) {
+		t.Fatalf("crossingFiles selection = %v; want %v", scanned, want)
+	}
+	putFiles(t, root, bare)
+	commitMoveHead(t, root)
+	ensureProvenanceFixture(t)
+	raw, err := produceCrossingOriginsMode(root, base, "merged-range", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var document originDocument
+	if err := json.Unmarshal(raw, &document); err != nil {
+		t.Fatal(err)
+	}
+	if document.Tail == nil {
+		t.Fatal("producer omitted ordinary-commit eligibility evidence")
+	}
+	var importers []string
+	for _, value := range document.Tail.Imports {
+		importers = append(importers, value.File)
+	}
+	if !slices.Equal(importers, want) || !slices.Equal(importers, scanned) {
+		t.Fatalf("ImporterEligibility(%s) producer selection = %v; want crossingFiles selection %v", tables.EnvoyTree, importers, scanned)
+	}
+}
+
+func TestDuplicateModuleRenameCannotAuthorizeCrossingSuccessor(t *testing.T) {
+	t.Parallel()
+	const importer = "packages/envoy/cmd/listener/main_test.go"
+	const oldPackage = "internal/dispatch/asks"
+	const nextPackage = "internal/dispatch/questions"
+	const duplicateSource = "dup/internal/dispatch/asks/asks.go"
+	const duplicateTarget = "dup/internal/dispatch/questions/asks.go"
+	files := crossingRepo(map[string]string{importer: oldPackage}, map[string]string{
+		fixtureCrossingList: "cmd/listener/main_test.go " + oldPackage + " " + stayRule + " rm-cut-rest\n",
+	})
+	files["go.work"] = "go 1.27\n\nuse ./packages/envoy\n"
+	files["dup/go.mod"] = "module " + fixtureMod + "\n\ngo 1.27\n"
+	files[duplicateSource] = "package asks\n"
+	files[tables.EnvoyTree+"/"+nextPackage+"/questions.go"] = "package questions\n"
+	root, base := committedBase(t, files, nil)
+	removeFiles(t, root, duplicateSource)
+	putFiles(t, root, map[string]string{
+		duplicateTarget:     "package questions\n",
+		importer:            "package main\n\nimport _ \"" + fixtureMod + "/" + nextPackage + "\"\n",
+		fixtureCrossingList: "cmd/listener/main_test.go " + nextPackage + " " + stayRule + " rm-cut-rest\n",
+	})
+	putMove(t, root, "20261227000001-duplicate", map[string]any{
+		"kind": "file_rename", "sources": []string{"dup/internal/dispatch/asks"},
+		"destinations": []string{"dup/internal/dispatch/questions"}, "non_go_targets": []string{fixtureCrossingList},
+	})
+	mustWrite(t, root)
+	for _, result := range checkAgainst(t, root, base) {
+		requireFailure(t, result, "holds no line cmd/listener/main_test.go "+nextPackage, "only shrinks")
 	}
 }

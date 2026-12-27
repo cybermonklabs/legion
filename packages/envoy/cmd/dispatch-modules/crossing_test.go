@@ -1,9 +1,13 @@
 package main
 
 import (
+	"io/fs"
 	"maps"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+	"testing/fstest"
 
 	"github.com/sjawhar/envoy/internal/dispatch/tables"
 )
@@ -22,6 +26,18 @@ func TestCheckReadsEveryFileTheCrossingRulesDecide(t *testing.T) {
 		lines        string
 		want, absent []string
 	}{
+		{name: "an unclaimed reader row imports Envoy",
+			files: map[string]string{tables.EnvoyTree + "/internal/cistore/reader_request_bound_test.go": "package cistore\n\nimport _ \"" + own("internal/bus") + "\"\n"},
+			want:  []string{noLine("internal/cistore/reader_request_bound_test.go", "internal/bus", reachesRule)}},
+		{name: "a residual cistore file imports Dispatch",
+			files: map[string]string{tables.EnvoyTree + "/internal/cistore/writer.go": "package cistore\n\nimport _ \"" + own("internal/dispatch/asks") + "\"\n"},
+			want:  []string{noLine("internal/cistore/writer.go", "internal/dispatch/asks", stayRule)}},
+		{name: "a Dispatch row still crosses into residual cistore",
+			files: map[string]string{tables.EnvoyTree + "/internal/cistore/reader_extra.go": "package cistore\n\nimport _ \"" + own("internal/cistore") + "\"\n"},
+			want:  []string{noLine("internal/cistore/reader_extra.go", "internal/cistore", reachesRule)}},
+		{name: "the unclaimed readme guard imports Envoy",
+			files: map[string]string{tables.EnvoyTree + "/cmd/dispatch-readme-guard/main.go": "package main\n\nimport _ \"" + own("internal/bus") + "\"\n"},
+			want:  []string{noLine("cmd/dispatch-readme-guard/main.go", "internal/bus", reachesRule)}},
 		{name: "a Dispatch file in a directory whose name starts with _ imports one of Envoy's packages",
 			files: map[string]string{tables.EnvoyTree + "/cmd/spec-check/_x/x.go": "package x\n\nimport _ \"" + own("internal/bus") + "\"\n"},
 			want:  []string{noLine("cmd/spec-check/_x/x.go", "internal/bus", reachesRule)}},
@@ -122,11 +138,13 @@ func TestCheckReadsEveryFileTheCrossingRulesDecide(t *testing.T) {
 
 	t.Run("a kit with no importing product", func(t *testing.T) {
 		t.Parallel()
-		root := writeRepo(t, crossingRepo(nil, map[string]string{fixtureKits: "internal/bus\ninternal/clock\n"}))
+		files := crossingRepo(nil, map[string]string{fixtureKits: "internal/clock\ninternal/unowned\n"})
+		files[tables.EnvoyTree+"/internal/unowned/unowned.go"] = "package unowned\n"
+		root := writeRepo(t, files)
 		mustWrite(t, root)
 		check, exact := checkBoth(t, root)
 		for _, result := range []checkResult{check, exact} {
-			requireFailure(t, result, kitsFile+": the kit internal/bus has importers in fewer than two products")
+			requireFailure(t, result, kitsFile+": the kit internal/unowned has importers in fewer than two products")
 			if strings.Contains(result.stderr, "the kit internal/clock") {
 				t.Errorf("%s; want internal/clock, which asks/clock.go imports, named nowhere", result)
 			}
@@ -244,7 +262,8 @@ func TestKitImportersIncludeAllCipherRoots(t *testing.T) {
 		"internal/cipher", "internal/cipherclient", "internal/ciphertoken",
 		"internal/holdrecord", "internal/dpopproof", "internal/oauthrefusal",
 		"internal/ratelimit",
-		"cmd/cipher", "cmd/cipherd", "cmd/cipher-helper", "cmd/cipher-devrelay", "cmd/cipher-refgen",
+		"cmd/cipher", "cmd/cipherd", "cmd/cipher-helper", "cmd/cipher-devrelay", "cmd/cipher-refgen", "cmd/dev-oidc-issuer", "cmd/dev-proxy-stands",
+		"agentloop",
 		"cipheraddr", "cipherappops", "cipherclient", "cipheroauth", "ciphertest", "cipherwire",
 	} {
 		t.Run(tree, func(t *testing.T) {
@@ -322,6 +341,165 @@ func TestSignedrecordImportersCountAsEnvoy(t *testing.T) {
 				} else {
 					requireFailure(t, result, "the kit internal/ctxlock has importers in "+tc.want)
 				}
+			}
+		})
+	}
+}
+
+func TestCrossingMovingFilePatternsLeaveResidualPackagesInEnvoy(t *testing.T) {
+	t.Parallel()
+	root := writeRepo(t, crossingRepo(nil, nil))
+	fsys := os.DirFS(root)
+	set, err := tables.ReadModules(fsys)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pol, err := newPolicy(set, fsys, fixtureMod)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		file string
+		want bool
+	}{
+		{"internal/cistore/verify_watch.go", true},
+		{"internal/cistore/verify_watch_new_test.go", true},
+		{"internal/cistore/verify_window_test.go", true},
+		{"internal/cistore/marks.go", true},
+		{"internal/cistore/marks_new_test.go", true},
+		{"internal/cistore/reader_request_bound_test.go", true},
+		{"internal/contracts/github_authority_event.go", true},
+		{"internal/contracts/github_authority_event_new_test.go", true},
+		{"internal/cistore/writer.go", false},
+		{"internal/cistore/verify.go", false},
+		{"internal/cistore/verify_window.go", false},
+		{"internal/cistore/reader/reader.go", false},
+		{"internal/contracts/contracts.go", false},
+	} {
+		t.Run(tc.file, func(t *testing.T) {
+			file := tables.EnvoyTree + "/" + tc.file
+			if got, err := pol.crossingDispatchFile(file); err != nil || got != tc.want {
+				t.Fatalf("Dispatch membership of %s = %t, %v; want %t", file, got, err, tc.want)
+			}
+		})
+	}
+	for _, dir := range []string{"internal/cistore", "internal/contracts"} {
+		if pol.crossingInternal(tables.EnvoyTree + "/" + dir) {
+			t.Fatalf("file-level moving rows changed ownership of residual package %s", dir)
+		}
+	}
+}
+
+func TestCrossingFilesRefusesOnlyEligibleGoSymlinks(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		file string
+		want bool
+	}{
+		{"linked.go", true},
+		{"_dir/linked_test.go", true},
+		{"infra/linked.go", true},
+		{"_linked.go", false},
+		{".linked.go", false},
+		{".hidden/linked.go", false},
+		{"testdata/linked.go", false},
+		{"node_modules/linked.go", false},
+		{"linked.txt", false},
+	} {
+		t.Run(tc.file, func(t *testing.T) {
+			file := tables.EnvoyTree + "/" + tc.file
+			_, err := crossingFiles(fstest.MapFS{file: &fstest.MapFile{Mode: fs.ModeSymlink, Data: []byte("target")}})
+			if tc.want {
+				if err == nil || !strings.Contains(err.Error(), file) || !strings.Contains(err.Error(), "symbolic link") {
+					t.Fatalf("crossingFiles = %v; want a refusal naming eligible Go symbolic link %s", err, file)
+				}
+			} else if err != nil {
+				t.Fatalf("excluded link blocked crossing scan: %v", err)
+			}
+		})
+	}
+}
+
+func TestNativeCrossingRefusesHeadGoSymlinks(t *testing.T) {
+	t.Parallel()
+	for _, route := range []string{"bootstrap", "head without map", "head with map"} {
+		t.Run(route, func(t *testing.T) {
+			var edit func(string)
+			if route == "bootstrap" {
+				edit = func(root string) { removeFiles(t, root, fixtureCrossingList, fixtureKits) }
+			}
+			files := crossingRepo(nil, nil)
+			if route == "head with map" {
+				files["marker"] = "marker\n"
+			}
+			root, base := committedBase(t, files, edit)
+			putFiles(t, root, map[string]string{fixtureCrossingList: "", fixtureKits: "internal/clock\n"})
+			if route == "head with map" {
+				removeFiles(t, root, "marker")
+				putFiles(t, root, map[string]string{"moved-marker": "marker\n"})
+				putMove(t, root, "20261227000003-head-link", map[string]any{
+					"kind": "file_rename", "sources": []string{"marker"}, "destinations": []string{"moved-marker"},
+				})
+			}
+			const file = "packages/envoy/cmd/listener/linked.go"
+			if err := os.Symlink("main.go", filepath.Join(root, filepath.FromSlash(file))); err != nil {
+				t.Fatal(err)
+			}
+			commitMoveHead(t, root)
+			for _, args := range [][]string{
+				{"check", "--crossing"},
+				{"check", "--crossing", "--base", base},
+			} {
+				status, stdout, stderr := runCommandOutput(t, root, args...)
+				requireFailure(t, checkResult{args, status, stdout, stderr}, file, "symbolic link")
+			}
+			status, stdout, stderr := runRegistryModeCommand(t, root, "merged-range", "check", "--crossing", "--base", base)
+			requireFailure(t, checkResult{nil, status, stdout, stderr}, file, "symbolic link")
+		})
+	}
+}
+
+func TestCheckModesKeepExactListChecks(t *testing.T) {
+	t.Parallel()
+	root := writeRepo(t, crossingRepo(map[string]string{
+		tables.EnvoyTree + "/cmd/listener/main_test.go": "internal/dispatch/asks",
+		tables.EnvoyTree + "/cmd/listener/main.go":      "internal/dispatch/asks",
+	}, map[string]string{fixtureCrossingList: "cmd/listener/main_test.go internal/dispatch/asks " + stayRule + " rm-cut-rest\ncmd/listener/main.go internal/dispatch/asks " + stayRule + " rm-cut-rest\n"}))
+	mustWrite(t, root)
+	editText(t, root, fixtureCrossingList, swapLines)
+	repo, err := findRepository(filepath.Join(root, tables.EnvoyTree))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, mode := range []checkMode{checkAll, checkModule, checkCrossing} {
+		var stdout strings.Builder
+		if _, err := checkWithOptions(repo, checkOptions{mode: mode}, &stdout); err != nil {
+			t.Fatalf("non-exact mode %d rejected sorted-equivalent lists: %v", mode, err)
+		}
+		_, err := checkWithOptions(repo, checkOptions{mode: mode, exact: true}, &stdout)
+		if err == nil || !strings.Contains(err.Error(), crossingListFile+" differs from its lines sorted") {
+			t.Fatalf("exact mode %d = %v; want unsorted crossing-list refusal", mode, err)
+		}
+	}
+}
+
+func TestEnvoyOwnedPackagesCannotBecomeKits(t *testing.T) {
+	t.Parallel()
+	for _, tree := range []string{
+		"bus", "kvwatch", "kvchunk", "session", "store", "legionagents", "cistore", "webhook",
+		"mcpbridge", "dedupe", "roles", "ghrename", "routing", "verify", "config",
+	} {
+		t.Run(tree, func(t *testing.T) {
+			t.Parallel()
+			for _, suffix := range []string{"", "/child"} {
+				kit := "internal/" + tree + suffix
+				files := crossingRepo(nil, map[string]string{fixtureKits: "internal/clock\n" + kit + "\n"})
+				files[tables.EnvoyTree+"/"+kit+"/plant.go"] = "package plant\n"
+				files[tables.EnvoyTree+"/cmd/dispatch/main.go"] = "package main\n\nimport _ \"" + fixtureMod + "/" + kit + "\"\n"
+				files[tables.EnvoyTree+"/internal/cipher/helper/plant.go"] = "package helper\n\nimport _ \"" + fixtureMod + "/" + kit + "\"\n"
+				root := writeRepo(t, files)
+				status, stdout, stderr := runCommandOutput(t, root, "check", "--crossing")
+				requireFailure(t, checkResult{nil, status, stdout, stderr}, "the kit "+kit+" is product-owned")
 			}
 		})
 	}

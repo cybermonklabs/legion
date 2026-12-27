@@ -75,6 +75,10 @@ type crossingIdentity struct {
 	rule string
 }
 
+func identityOf(line baselineLine) crossingIdentity {
+	return crossingIdentity{originImport{tables.EnvoyTree + "/" + line.Importer, tables.EnvoyTree + "/" + line.Imported}, line.Rule}
+}
+
 func registryMode() (string, error) {
 	mode, exists := os.LookupEnv("REGISTRY_MODE")
 	if !exists {
@@ -147,9 +151,9 @@ func (c *checker) crossingOrigins(base *crossingBase, added map[string]moveMap) 
 	} else if document.Tail != nil {
 		return nil, errors.New("head-mode origin document holds merged-range tail evidence")
 	}
-	for i, file := range crossingBasePaths {
+	for _, file := range crossingBasePaths {
 		want := base.crossing
-		if i == 1 {
+		if file == kitsListPath {
 			want = base.kits
 		}
 		got, exists := document.Lists[file]
@@ -297,7 +301,7 @@ func applyContinuity(held map[crossingIdentity]bool, kits map[string]bool, facts
 	for _, edit := range facts.Lists {
 		removed := []byte(strings.Join(edit.Removed, "\n"))
 		added := []byte(strings.Join(edit.Added, "\n"))
-		if edit.Path == crossingBasePaths[0] {
+		if edit.Path == crossingListPath {
 			was, err := parseCrossing(edit.Path, removed)
 			if err != nil {
 				return err
@@ -308,9 +312,9 @@ func applyContinuity(held map[crossingIdentity]bool, kits map[string]bool, facts
 			}
 			for _, line := range was {
 				if !slices.ContainsFunc(now, func(other baselineLine) bool {
-					return line.Importer == other.Importer && line.Imported == other.Imported && line.Rule == other.Rule
+					return identityOf(line) == identityOf(other)
 				}) {
-					delete(held, crossingIdentity{originImport{tables.EnvoyTree + "/" + line.Importer, tables.EnvoyTree + "/" + line.Imported}, line.Rule})
+					delete(held, identityOf(line))
 				}
 			}
 		} else {
@@ -333,17 +337,17 @@ func applyContinuity(held map[crossingIdentity]bool, kits map[string]bool, facts
 }
 
 func intersectCompletedLists(held map[crossingIdentity]bool, kits map[string]bool, lists map[string][]byte) error {
-	lines, err := parseCrossing(crossingListFile, lists[crossingBasePaths[0]])
+	lines, err := parseCrossing(crossingListFile, lists[crossingListPath])
 	if err != nil {
 		return err
 	}
-	namedKits, err := parseKits(kitsFile, lists[crossingBasePaths[1]])
+	namedKits, err := parseKits(kitsFile, lists[kitsListPath])
 	if err != nil {
 		return err
 	}
 	present := make(map[crossingIdentity]bool, len(lines))
 	for _, line := range lines {
-		present[crossingIdentity{originImport{tables.EnvoyTree + "/" + line.Importer, tables.EnvoyTree + "/" + line.Imported}, line.Rule}] = true
+		present[identityOf(line)] = true
 	}
 	for value := range held {
 		if !present[value] {

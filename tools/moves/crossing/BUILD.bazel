@@ -1,0 +1,19 @@
+load("//bazel/go:defs.bzl", "all_files")
+load("//bazel/tools:defs.bzl", "tool_harness_test")
+
+all_files()
+
+tool_harness_test(
+    name = "inputs_test",
+    size = "small",
+    src = "//bazel/sh:python-unittest.sh",
+    args = [
+        "tools/moves/crossing",
+        "inputs_test",
+    ],
+    data = [
+        "inputs_test.py",
+        "project.bzl",
+    ],
+    tools = ["git"],
+)

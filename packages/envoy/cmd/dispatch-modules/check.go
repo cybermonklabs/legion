@@ -31,7 +31,7 @@ func runCheck(dir string, args []string, stdout io.Writer) error {
 			options.exact = true
 			args = args[1:]
 		case "--crossing":
-			options.crossingOnly = true
+			options.mode = checkCrossing
 			args = args[1:]
 		case "--base":
 			if len(args) < 2 || strings.TrimSpace(args[1]) == "" || strings.HasPrefix(args[1], "-") {
@@ -51,30 +51,37 @@ func runCheck(dir string, args []string, stdout io.Writer) error {
 	return err
 }
 
+type checkMode uint8
+
+const (
+	checkAll checkMode = iota
+	checkModule
+	checkCrossing
+)
+
 type checkOptions struct {
-	exact        bool
-	crossingOnly bool
-	base         string
-	baseState    string
-	moduleOnly   bool
+	mode      checkMode
+	exact     bool
+	base      string
+	baseState string
 }
 
 func checkRepository(repo repository, exact bool, stdout io.Writer) (*lintInput, error) {
-	return checkWithOptions(repo, checkOptions{exact: exact, moduleOnly: true}, stdout)
+	return checkWithOptions(repo, checkOptions{mode: checkModule, exact: exact}, stdout)
 }
 
 func checkWithOptions(repo repository, options checkOptions, stdout io.Writer) (*lintInput, error) {
-	c := &checker{repo: repo, fsys: os.DirFS(repo.root), crossingExact: options.crossingOnly}
+	c := &checker{repo: repo, fsys: os.DirFS(repo.root)}
 	var input *lintInput
-	if !options.crossingOnly {
+	if options.mode != checkCrossing {
 		input = c.run(options.exact)
 	}
-	if !options.moduleOnly {
+	if options.mode != checkModule {
 		base, err := c.loadCrossingBase(options)
 		if err != nil {
 			c.fail("%v", err)
 		} else {
-			c.crossings(options.exact, base)
+			c.crossings(options.exact && options.mode == checkCrossing, base)
 			if base == nil {
 				fmt.Fprintln(stdout, "crossing comparison UNKNOWN: no comparison base; only head inputs checked")
 			} else {
@@ -100,12 +107,11 @@ func checkWithOptions(repo repository, options checkOptions, stdout io.Writer) (
 }
 
 type checker struct {
-	repo          repository
-	fsys          fs.FS
-	failures      []string
-	warnings      []string
-	differs       bool
-	crossingExact bool
+	repo     repository
+	fsys     fs.FS
+	failures []string
+	warnings []string
+	differs  bool
 }
 
 func (c *checker) fail(format string, args ...any) {
@@ -314,8 +320,12 @@ func (c *checker) bytes(m *model) {
 		return
 	}
 	for _, out := range outputs {
+		if out.name == baselineFile || out.name == crossingListFile || out.name == kitsFile {
+			c.differs = c.checkSortedBytes(out) || c.differs
+			continue
+		}
 		committed, err := os.ReadFile(filepath.Join(c.repo.envoy, filepath.FromSlash(out.name)))
-		if errors.Is(err, os.ErrNotExist) && out.name != baselineFile && out.name != crossingListFile && out.name != kitsFile {
+		if errors.Is(err, os.ErrNotExist) {
 			c.differs = true
 			c.fail("%s, the marker of %s that write writes, is absent", out.name, bytes.TrimSpace(out.data))
 			continue
@@ -328,11 +338,7 @@ func (c *checker) bytes(m *model) {
 			continue
 		}
 		c.differs = true
-		if out.name == baselineFile || out.name == crossingListFile || out.name == kitsFile {
-			c.fail("%s differs from its lines sorted, as write writes it", out.name)
-		} else {
-			c.fail("%s differs from the marker that write writes, which holds %s", out.name, bytes.TrimSpace(out.data))
-		}
+		c.fail("%s differs from the marker that write writes, which holds %s", out.name, bytes.TrimSpace(out.data))
 	}
 	stale, err := staleMarkers(c.repo, outputs)
 	if err != nil {
@@ -343,6 +349,19 @@ func (c *checker) bytes(m *model) {
 		c.differs = true
 		c.fail("%s is a marker that write does not write", name)
 	}
+}
+
+func (c *checker) checkSortedBytes(out output) bool {
+	data, err := fs.ReadFile(c.fsys, tables.EnvoyTree+"/"+out.name)
+	if err != nil {
+		c.fail("%v", err)
+		return false
+	}
+	if !bytes.Equal(data, out.data) {
+		c.fail("%s differs from its lines sorted, as write writes it", out.name)
+		return true
+	}
+	return false
 }
 
 func sourceFiles(set *tables.Set, fsys fs.FS, roots []string) ([]string, error) {

@@ -6,7 +6,7 @@ Agent sessions reach the first two through `@legion/envoy-client`; the daemon ca
 
 ## Parts
 
-The three share one module, which pins their dependency versions, and one image; the module is no component boundary, and a lint refuses Dispatch a new import of Envoy's internals and the code that stays a new import of Dispatch's (Invariants).
+The three share dependency versions and an image, not a component boundary.
 
 - The listener (`cmd/listener`) takes webhooks in, routes events over NATS JetStream and delivers them to sessions.
   Its durable state lives in NATS JetStream, in key-value buckets and the notification stream; the process keeps copies and short-lived records that a restart may lose.
@@ -208,33 +208,21 @@ The three share one module, which pins their dependency versions, and one image;
   Run `go run ./cmd/dispatch-modules write` after a change that can change its outputs: it writes the markers under `internal/dispatch/tables/lint-packages/` and sorts the lists.
   Run `check --exact` to compare markers and lists with `write`'s output; the plain check allows a build constraint to change which module-order files are active.
 
-- `//packages/envoy/cmd/dispatch-modules:crossing_check` checks imports between Dispatch and the code that stays in Envoy in both directions.
-  It reads every eligible Go file, tests and the separate `infra/` module included, regardless of build constraints, and reads Linux arm64 and Darwin arm64 files under every derived tag set.
-  Dispatch includes its module notes' claims and the future Dispatch trees named by `dispatchTrees`, except the shared sleep-rule tools.
-  A crossing import needs an exact file/import/rule line in `cmd/dispatch-modules/crossing.txt`.
-  Shared kits in `cmd/dispatch-modules/shared-kits.txt` have independent importers in at least two products and no product owner; Dispatch need not be one of them.
-  A kit's own tests do not count as another product.
-  Another component's path claim alone makes no product owner, while Dispatch's module notes identify Dispatch-owned packages and explicit Cipher roots remain Cipher-owned.
-  Both lists only shrink against the staged `@dispatch_crossing_base` bytes; a missing comparison input or a base holding only one list fails.
-  A newly carried move map can transport only the list it names exactly in `non_go_targets`, using the actual ordered kind transforms before patches.
-  Every map invalidates consumed origins, even when it names neither list; only exact list authority grants successor identities.
-  Native comparisons and comparison-base staging invoke `tools/moves/cmd/crossing-provenance`, which uses the carry's transforms and emits versioned origin data.
-  Both callers supply the same explicit importer scan root, whose eligibility matches the live crossing scan, without putting product paths in the carry transformer.
-  Eligible importers in standalone modules remain checked without becoming workspace package owners; unsupported local origins and eligible tracked Go symlinks are refused.
-  Package existence and package transport remain independent of importer selection: moving a directory can preserve a kit successor without preserving imports into the vanished source package.
-  Head mode composes maps from the comparison-base program tree; merged-range mode uses each registry-verified layer's actual first-parent preimage.
-  The comparison base's lists alone establish permitted identities.
-  Ordinary first-parent commits before, between and after maps permanently retire removed exact imports, kit packages and list identities; same-file body edits that retain an import preserve its identity.
-  The last map of each registry-changing commit carries that commit's list bytes, which retire what the layer's patches removed, and grant nothing.
-  Every patch step can retire origins, and a later patch cannot restore them.
-  The sandbox reads those staged records without Git or a tools-module Go import, and refuses missing records or mismatched base lists and registry inputs.
-  Registry inputs include files below Bazel subpackages.
-  A snapshot with origin records is bound to the independently selected `REGISTRY_HEAD_SHA`, so identical files from another history cannot reuse its ordering.
-  Snapshots also bind `REGISTRY_MODE` (`head` by default or `merged-range`), and the sandbox checks the document against that independently selected mode.
-  The crossing's identity is its file, import and rule; its remover is allocation metadata, not identity.
-  Renames replace identities, while split or extraction fanout needs the moved content's origin rather than a source/destination path match.
-  The local command uses the same classifier and comparator with `check --exact --base <commit>`.
-  `internal/dispatch/text` is a leaf: it imports no other package of the server.
+- Dispatch and the code that stays in Envoy may not add or restore imports of each other's internal packages.
+  The crossing check covers production and test files regardless of build constraints, including separate modules.
+  Dispatch membership includes the files assigned to its future tree before they move.
+  An allowance identifies one importing file, imported package and rule; its remover assigns work but grants no permission.
+  A shared kit has no product owner and has independent importers in at least two products.
+  Explicit product ownership takes precedence over importer counts.
+  Crossing and kit allowances only shrink from the comparison base.
+  A carried map may replace identities only through its pure kind's verified origins and exact list authority.
+  Ordinary commits and each patch step can retire permission but never restore it.
+  Head comparisons replay on the merge base's program; range comparisons use each layer's first-parent program while preserving the original base's authority.
+  Unresolved local origins and eligible tracked Go symlinks fail closed; deleting a symlink remains possible.
+  CI stages only immutable Git data before selection, and executes provenance transforms only inside the network-blocked Bazel sandbox.
+  The native command and the sandbox use the same classifier and comparator without importing the tools module into the server module.
+
+- `internal/dispatch/text` is a leaf: it imports no other package of the server.
 
 - A service on the hub serves only while `bus.HubGate` passes the build of the server each of its connections is on against `natsversion`'s hub rule, which names the nats-server builds that carry the fix of nats-server's `LoadLastSeq` fault and the services it checks ahead of a minimum.
   nats.go keeps no `git_commit`, so the bus's dialer keeps the first INFO line of every socket it dials, and a connection the bus did not dial cannot be checked.

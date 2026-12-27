@@ -97,6 +97,23 @@ func Read(ctx context.Context, checkout, base string, lists []string, options Op
 		if err := firstParentBase(ctx, r, base, head); err != nil {
 			return Document{}, err
 		}
+	} else {
+		mergeBase, err := r.SingleMergeBase(ctx, head, base)
+		if err != nil {
+			return Document{}, err
+		}
+		if mergeBase != base {
+			return Document{}, fmt.Errorf("comparison base %s is not the merge base %s for head %s", base, mergeBase, head)
+		}
+	}
+	headEntries, err := r.LsTree(ctx, head)
+	if err != nil {
+		return Document{}, err
+	}
+	for _, entry := range headEntries {
+		if entry.Mode == "120000" && eligible(entry.Path) {
+			return Document{}, fmt.Errorf("provenance source %s is not a regular file", entry.Path)
+		}
 	}
 	entries, err := r.LsTree(ctx, base)
 	if err != nil {

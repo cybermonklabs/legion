@@ -957,3 +957,161 @@ func TestReadRejectsInvalidScanRoot(t *testing.T) {
 		}
 	}
 }
+
+func TestReadRejectsHeadGoSymlinks(t *testing.T) {
+	t.Parallel()
+	for _, scenario := range []string{"bootstrap", "head without map", "head with map", "merged-range"} {
+		for _, eligible := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/eligible %t", scenario, eligible), func(t *testing.T) {
+				files := map[string]string{"marker": "marker\n", "packages/envoy/_dir/target.txt": "package reader\n"}
+				if scenario != "bootstrap" {
+					files["list.txt"] = "held\n"
+				}
+				root := testrepo.Init(t, files)
+				base := testrepo.Git(t, root, "rev-parse", "HEAD")
+				links := []string{
+					"packages/envoy/testdata/link.go", "packages/envoy/.fixtures/link.go",
+					"packages/envoy/node_modules/link.go", "packages/envoy/_ignored.go",
+					"tools/other/_fixtures/link.go",
+				}
+				const selected = "packages/envoy/_dir/reader.go"
+				if eligible {
+					links = append(links, selected)
+				}
+				for _, link := range links {
+					full := filepath.Join(root, filepath.FromSlash(link))
+					if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+						t.Fatal(err)
+					}
+					if err := os.Symlink("target.txt", full); err != nil {
+						t.Fatal(err)
+					}
+				}
+				changes := map[string]string{"ordinary.txt": "ordinary\n"}
+				var remove []string
+				if scenario == "head with map" {
+					changes["tools/moves/registry/20261227000200-marker/manifest.json"] = `{"id":"20261227000200-marker","kind":"file_rename","sources":["marker"],"destinations":["moved-marker"],"writes":["**"]}`
+					changes["moved-marker"] = "marker\n"
+					remove = []string{"marker"}
+				}
+				testrepo.Commit(t, root, changes, remove, "head symlinks")
+				mode := "head"
+				if scenario == "merged-range" {
+					mode = "merged-range"
+				}
+				got, err := Read(testrepo.Context(t.Context()), root, base, []string{"list.txt"}, Options{Mode: mode, ScanRoot: "packages/envoy"})
+				if eligible {
+					if err == nil || !strings.Contains(err.Error(), selected) || !strings.Contains(err.Error(), "not a regular file") {
+						t.Fatalf("eligible head symlink = %+v, %v; want refusal naming %s", got, err, selected)
+					}
+					return
+				}
+				if err != nil {
+					t.Fatalf("excluded head symlinks = %v; want no importer refusal", err)
+				}
+				wantMaps := 0
+				if scenario == "head with map" {
+					wantMaps = 1
+				}
+				if len(got.Maps) != wantMaps || (len(got.Lists) == 0) != (scenario == "bootstrap") {
+					t.Fatalf("excluded head symlink control = %+v; want %d maps and the selected base lists", got, wantMaps)
+				}
+			})
+		}
+	}
+}
+
+func TestReadAllowsDeletedGoSymlink(t *testing.T) {
+	t.Parallel()
+	for _, mode := range []string{"head", "merged-range"} {
+		t.Run(mode, func(t *testing.T) {
+			root := testrepo.Init(t, map[string]string{"list.txt": "held\n", "packages/envoy/_dir/target.txt": "package reader\n"})
+			const file = "packages/envoy/_dir/reader.go"
+			if err := os.Symlink("target.txt", filepath.Join(root, filepath.FromSlash(file))); err != nil {
+				t.Fatal(err)
+			}
+			base := testrepo.Commit(t, root, nil, nil, "preexisting symlink")
+			testrepo.Commit(t, root, nil, []string{file}, "remove symlink")
+			got, err := Read(testrepo.Context(t.Context()), root, base, []string{"list.txt"}, Options{Mode: mode, ScanRoot: "packages/envoy"})
+			if err != nil || len(got.Maps) != 0 || string(got.Lists["list.txt"]) != "held\n" {
+				t.Fatalf("deleted head symlink = %+v, %v; want a permitted removal", got, err)
+			}
+			if mode == "merged-range" && (got.Tail == nil || len(got.Tail.Imports) != 0) {
+				t.Fatalf("deleted symlink continuity = %+v; want no parsed symlink import", got.Tail)
+			}
+		})
+	}
+}
+
+func TestReadHeadRequiresSelectedMergeBase(t *testing.T) {
+	t.Parallel()
+	for _, bootstrap := range []bool{false, true} {
+		for _, history := range []string{"same head", "ancestor", "second parent ancestor", "diverged", "unrelated", "multiple bases"} {
+			t.Run(fmt.Sprintf("bootstrap %t/%s", bootstrap, history), func(t *testing.T) {
+				files := map[string]string{"marker": "marker\n"}
+				if !bootstrap {
+					files["list.txt"] = "held\n"
+				}
+				root := testrepo.Init(t, files)
+				ancestor := testrepo.Git(t, root, "rev-parse", "HEAD")
+				tree := testrepo.Git(t, root, "rev-parse", "HEAD^{tree}")
+				first := testrepo.Git(t, root, "commit-tree", tree, "-p", ancestor, "-m", "first")
+				second := testrepo.Git(t, root, "commit-tree", tree, "-p", ancestor, "-m", "second")
+				base, head := ancestor, ancestor
+				switch history {
+				case "ancestor":
+					head = first
+				case "second parent ancestor":
+					base = second
+					head = testrepo.Git(t, root, "commit-tree", tree, "-p", first, "-p", second, "-m", "merge")
+				case "diverged":
+					base, head = second, first
+				case "unrelated":
+					base = testrepo.Git(t, root, "commit-tree", tree, "-m", "unrelated")
+					head = first
+				case "multiple bases":
+					base = testrepo.Git(t, root, "commit-tree", tree, "-p", first, "-p", second, "-m", "left")
+					head = testrepo.Git(t, root, "commit-tree", tree, "-p", second, "-p", first, "-m", "right")
+				}
+				testrepo.Git(t, root, "checkout", "-q", "--detach", head)
+				got, err := Read(testrepo.Context(t.Context()), root, base, []string{"list.txt"}, Options{Mode: "head"})
+				switch history {
+				case "diverged", "unrelated", "multiple bases":
+					if err == nil || (!strings.Contains(err.Error(), "merge base") && !strings.Contains(err.Error(), "merge-base")) {
+						t.Fatalf("head comparison with %s base = %+v, %v; want a merge-base refusal", history, got, err)
+					}
+				default:
+					if err != nil || len(got.Maps) != 0 || (len(got.Lists) == 0) != bootstrap {
+						t.Fatalf("head comparison with %s base = %+v, %v; want the selected ancestor accepted", history, got, err)
+					}
+				}
+			})
+		}
+	}
+}
+
+func TestExtractionOriginsFollowRewrittenCaller(t *testing.T) {
+	t.Parallel()
+	root := testrepo.Init(t, map[string]string{
+		"go.mod":           "module example.com/m\n\ngo 1.27\n",
+		"src/src.go":       "package src\n\nfunc Moved() int { return 1 }\n\nfunc Kept() int { return 2 }\n",
+		"caller/caller.go": "package caller\n\nimport \"example.com/m/src\"\n\nvar Value = src.Moved()\n",
+		"list.txt":         "caller/caller.go src rule remover\n",
+	})
+	base := testrepo.Git(t, root, "rev-parse", "HEAD")
+	testrepo.Write(t, root, map[string]string{
+		"tools/moves/registry/20261227000201-extract/manifest.json": `{"id":"20261227000201-extract","kind":"go_decl_extract","sources":["src"],"destinations":["dst/dst.go"],"source_package":"example.com/m/src","dest_package":"example.com/m/dst","funcs":["Moved"],"writes":["**"]}`,
+	})
+	got, err := Read(testrepo.Context(t.Context()), root, base, []string{"list.txt"}, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got.Maps) != 1 || len(got.Maps[0].Imports) != 1 {
+		t.Fatalf("extraction caller origins = %+v; want the rewritten caller", got.Maps)
+	}
+	change := got.Maps[0].Imports[0]
+	if change.From.File != "caller/caller.go" || change.From.Package != "src" ||
+		len(change.To) != 1 || change.To[0].File != "caller/caller.go" || change.To[0].Package != "dst" {
+		t.Fatalf("extraction caller origin = %+v; want src -> dst in caller/caller.go", change)
+	}
+}

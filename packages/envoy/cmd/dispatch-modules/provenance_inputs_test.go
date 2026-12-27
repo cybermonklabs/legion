@@ -161,8 +161,8 @@ func TestContinuityListEditsOnlyRemoveIdentities(t *testing.T) {
 	kits := map[string]bool{"packages/envoy/internal/one": true}
 	line := "a.go internal/p " + stayRule
 	facts := &originContinuity{Lists: []originListEdit{
-		{Path: crossingBasePaths[0], Removed: []string{line + " rm-cut-listener"}, Added: []string{line + " rm-cut-rest", "b.go internal/p " + stayRule + " rm-cut-rest"}},
-		{Path: crossingBasePaths[1], Removed: []string{"internal/one"}, Added: []string{"internal/two"}},
+		{Path: crossingListPath, Removed: []string{line + " rm-cut-listener"}, Added: []string{line + " rm-cut-rest", "b.go internal/p " + stayRule + " rm-cut-rest"}},
+		{Path: kitsListPath, Removed: []string{"internal/one"}, Added: []string{"internal/two"}},
 	}}
 	if err := applyContinuity(held, kits, facts); err != nil {
 		t.Fatal(err)
@@ -171,8 +171,8 @@ func TestContinuityListEditsOnlyRemoveIdentities(t *testing.T) {
 		t.Fatalf("label edit or added identity changed authority: crossings %v, kits %v", held, kits)
 	}
 	for _, edit := range []originListEdit{
-		{Path: crossingBasePaths[0], Removed: []string{line + " rm-cut-rest"}},
-		{Path: crossingBasePaths[0], Added: []string{line + " rm-cut-rest"}},
+		{Path: crossingListPath, Removed: []string{line + " rm-cut-rest"}},
+		{Path: crossingListPath, Added: []string{line + " rm-cut-rest"}},
 	} {
 		if err := applyContinuity(held, kits, &originContinuity{Lists: []originListEdit{edit}}); err != nil {
 			t.Fatal(err)
@@ -332,8 +332,8 @@ func TestCompletedListsNeverGrantUnheldIdentities(t *testing.T) {
 	held := map[crossingIdentity]bool{heldLine: true}
 	kits := map[string]bool{"packages/envoy/internal/clock": true}
 	lists := map[string][]byte{
-		crossingBasePaths[0]: []byte("cmd/listener/b.go internal/dispatch/asks " + stayRule + " rm-cut-rest\n"),
-		crossingBasePaths[1]: []byte("internal/ctxlock\n"),
+		crossingListPath: []byte("cmd/listener/b.go internal/dispatch/asks " + stayRule + " rm-cut-rest\n"),
+		kitsListPath:     []byte("internal/ctxlock\n"),
 	}
 	if err := intersectCompletedLists(held, kits, lists); err != nil {
 		t.Fatal(err)
