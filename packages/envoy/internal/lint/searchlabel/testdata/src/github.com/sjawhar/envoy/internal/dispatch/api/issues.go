@@ -21,17 +21,28 @@ func moves(t tx) {
 	t.Exec("update public.issues set key = 'B-1' where key = $1;")                        // want `^searchlabel: internal/dispatch/api/issues\.go: moves moves an item .*: "update public\.issues set key`
 }
 
+// readdresses holds a write of each column of a document's address, in each form of an update.
+func readdresses(t tx) {
+	t.Exec("update artifacts set issue_key = $2 where id = $1;")                                                    // want `^searchlabel: internal/dispatch/api/issues\.go: readdresses gives a document another address: "update artifacts set issue_key.*"\. a document keeps its issue and its slug for as long as it lives`
+	t.Exec("update artifacts set name = 'from', slug = $2 where id = $1;")                                          // want `^searchlabel: internal/dispatch/api/issues\.go: readdresses gives a document another address: "update artifacts set name = 'from', slug.*"\. a document keeps its issue and its slug for as long as it lives`
+	t.Exec("update artifacts set \"slug\" = $2 where id = $1;")                                                     // want `^searchlabel: internal/dispatch/api/issues\.go: readdresses gives a document another address: "update artifacts set \\"slug.*"\. a document keeps its issue and its slug for as long as it lives`
+	t.Exec("update artifacts set (issue_key, name) = ($2, $3) where id = $1;")                                      // want `^searchlabel: internal/dispatch/api/issues\.go: readdresses gives a document another address: "update artifacts set \(issue_key, name\).*"\. a document keeps its issue and its slug for as long as it lives`
+	t.Exec("insert into artifacts (id, slug) values ($1, $2) on conflict (id) do update set slug = excluded.slug;") // want `^searchlabel: internal/dispatch/api/issues\.go: readdresses gives a document another address: "insert into artifacts .* do update set slug.*"\. a document keeps its issue and its slug for as long as it lives`
+	t.Exec("merge into artifacts a using issues i on a.id = $1 when matched then update set issue_key = i.key;")    // want `^searchlabel: internal/dispatch/api/issues\.go: readdresses gives a document another address: "merge into artifacts a .* then update set issue_key.*"\. a document keeps its issue and its slug for as long as it lives`
+}
+
 // keeps holds what moves no item: an insert, an update of another column or of a table outside
 // Columns, a read, and a column of one table that only another table's rows hold.
 func keeps(t tx) {
-	t.Exec("insert into issues (key, project_key, title) values ('A-1', 'A', 'x');") // allowed: an insert creates an item and moves none
-	t.Exec("update issues set title = $2 where key = $1;")                           // allowed: another column
-	t.Exec("update comments set body = $2, edited_at = now() where id = $1;")        // allowed: other columns
-	t.Exec("select project_key from issues where key = $1;")                         // allowed: a read
-	t.Exec("update projects set owner = $2 where key = $1;")                         // allowed: another column
-	t.Exec("update artifacts set issue_key = $2 where id = $1;")                     // allowed: issue_key decides no artifact's label
-	t.Exec("update users set project_key = $2 where id = $1;")                       // allowed: a table outside Columns
-	t.Exec("update issues set title = $2 returning project_key = $3")                // allowed: the set list ends at returning
+	t.Exec("insert into issues (key, project_key, title) values ('A-1', 'A', 'x');")                            // allowed: an insert creates an item and moves none
+	t.Exec("update issues set title = $2 where key = $1;")                                                      // allowed: another column
+	t.Exec("update comments set body = $2, edited_at = now() where id = $1;")                                   // allowed: other columns
+	t.Exec("select project_key from issues where key = $1;")                                                    // allowed: a read
+	t.Exec("update projects set owner = $2 where key = $1;")                                                    // allowed: another column
+	t.Exec("update artifacts set name = $2, slug_locked = true where id = $1;")                                 // allowed: other columns
+	t.Exec("insert into issues (key, project_key) values ($1, $2) on conflict (key) do update set title = $3;") // allowed: the upsert's update sets another column
+	t.Exec("update users set project_key = $2 where id = $1;")                                                  // allowed: a table outside Columns
+	t.Exec("update issues set title = $2 returning project_key = $3")                                           // allowed: the set list ends at returning
 }
 
 // moveHead and moveTail split a move between two constants, which the fold joins.
