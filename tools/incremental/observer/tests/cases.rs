@@ -586,14 +586,19 @@ fn cases() -> Vec<Case> {
 }
 
 /// Calls that change where a path leads.
-const MOUNTS: &[&str] = &["mount", "umount2", "pivot_root", "move_mount", "fsmount"];
+const MOUNTS: &[&str] = &["mount", "umount2", "pivot_root", "move_mount", "fsmount", "chroot"];
 
-/// Whether another filter, such as the profile of a container, refuses [`MOUNTS`] to everybody. Its answer comes before that of
-/// the recorder's filter, and it is always the same. Without one the kernel finds first that these addresses are wrong.
-fn mounts_are_refused() -> bool {
+/// Whether another filter, such as the profile of a container, refuses this one of [`MOUNTS`] to everybody. Its answer comes
+/// before that of the recorder's filter, and it is always the same. Linux itself finds first that the address is wrong.
+fn is_refused(call: &str) -> bool {
+    let status = fs::read_to_string("/proc/self/status").unwrap_or_default();
+    let has_filter = status.lines().any(|line| line.split_whitespace().eq(["Seccomp:", "2"]));
     let nowhere = std::ptr::without_provenance::<libc::c_char>(1);
-    let answer = unsafe { libc::mount(nowhere, nowhere, nowhere, 0, std::ptr::null()) };
-    answer != 0 && std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
+    let answer = match call {
+        "chroot" => unsafe { libc::chroot(nowhere) },
+        _ => unsafe { libc::mount(nowhere, nowhere, nowhere, 0, std::ptr::null()) },
+    };
+    has_filter && answer != 0 && std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
 }
 
 /// The cases hold servers and locks open for all of the control, and a build Job begins with a low limit.
@@ -681,7 +686,7 @@ fn run_in(case: &Case, way: &str, blind: Option<i64>, d: &Path, record: &Path) -
     let _ = fs::remove_file(&said);
     let tries =
         |call: &&str| case.command.iter().any(|word| word == "try") && case.command.iter().any(|word| word == call);
-    if MOUNTS.iter().any(tries) && mounts_are_refused() {
+    if MOUNTS.iter().any(|call| tries(call) && is_refused(call)) {
         return End::Refused("the profile of this container answers first".to_owned());
     }
     match ended {
@@ -755,9 +760,13 @@ fn ways() -> Vec<&'static str> {
 
 #[test]
 fn a_record_knows_each_input() {
+    // `CASES` names the part of the names of those to run, for somebody at work on a few.
+    let some = std::env::var("CASES").unwrap_or_default();
     for way in ways() {
         let all = cases();
-        let places = places(&all, way);
+        let mut places = places(&all, way);
+        places.retain(|place| some.is_empty() || some.split(',').any(|part| all[*place].name.contains(part)));
+        assert!(!places.is_empty(), "no case has such a name");
         let (bad, refused) = run_all(&all, &places, way, None, false);
         let ran = places.len() - refused.len();
         let left_out = all.len() - places.len();
@@ -833,7 +842,8 @@ fn hiding_any_call_from_the_recorder_makes_a_case_fail() {
                 println!("{way}: {name} does not stop there, since no signal ends a call that a tracer watches");
                 continue;
             }
-            if MOUNTS.contains(&name.trim_start_matches("SYS_")) && mounts_are_refused() {
+            let short = name.trim_start_matches("SYS_");
+            if MOUNTS.contains(&short) && is_refused(short) {
                 println!("{way}: {name} not tried: the profile of this container answers it before the recorder can");
                 continue;
             }
@@ -842,14 +852,15 @@ fn hiding_any_call_from_the_recorder_makes_a_case_fail() {
                 continue;
             }
             // The cases that name this call come first, since one of them is the likely one to notice.
-            let all = cases();
-            let short = name.trim_start_matches("SYS_").trim_end_matches("64");
+            let short = short.trim_end_matches("64");
             let mut good = good.clone();
             good.sort_by_key(|place| !all[*place].command.iter().any(|word| word.contains(short)));
             let caught = loop {
-                let (bad, _) = run_all(&all, &good, way, Some(call), true);
-                // It has to be the hiding that did it: with nothing hidden the same case is good again.
-                let is_by_hiding = |place: &usize| matches!(run(&cases()[*place], way, None), End::Good);
+                // New ones each time, since what the last ones held, such as a port, is held still.
+                let (bad, _) = run_all(&cases(), &good, way, Some(call), true);
+                // It has to be the hiding that did it: with nothing hidden the case is good again, and with it bad again.
+                let is_good = |place: &usize, blind| matches!(run(&cases()[*place], way, blind), End::Good);
+                let is_by_hiding = |place: &usize| is_good(place, None) && !is_good(place, Some(call));
                 match bad.iter().find(|(place, _)| is_by_hiding(place)) {
                     Some((_, what)) => break Some(what.clone()),
                     None if bad.is_empty() => break None,

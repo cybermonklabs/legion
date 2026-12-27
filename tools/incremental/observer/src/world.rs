@@ -908,6 +908,10 @@ impl World {
             let Some(rest) = path.strip_prefix(b"/proc/") else {
                 return Some(path.to_vec());
             };
+            if rest == b"filesystems" {
+                self.host(tid, "filesystems");
+                return None;
+            }
             let mut names = rest.splitn(2, |byte| *byte == b'/');
             let who = names.next().unwrap_or(b"");
             let what = names.next().unwrap_or(b"").to_vec();

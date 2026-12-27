@@ -569,6 +569,7 @@ fn main() {
                 "pivot_root" => SYS_pivot_root,
                 "move_mount" => SYS_move_mount,
                 "fsmount" => SYS_fsmount,
+                "chroot" => SYS_chroot,
                 "seccomp" => SYS_seccomp,
                 other => panic!("odd: no call named {other}"),
             };

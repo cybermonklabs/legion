@@ -139,7 +139,6 @@ pub fn cases() -> Vec<Case> {
         sh("a pipe that nobody reads any more", "yes 2> said | head -n 1 > first; cat said", Want::Same)
             .change(both(remove("said"), remove("first")))
             .leaves(),
-        sh("a FIFO that is run as a program", "mkfifo p 2>/dev/null; chmod 755 p; ./p 2>/dev/null; rm p", Want::Same),
         case("walking a tree", &["/usr/bin/find", "{d}/s"], changed("names in s"))
             .setup(file("s/a", "old"))
             .change(file("s/b", "")),
@@ -156,6 +155,12 @@ pub fn cases() -> Vec<Case> {
     for call in probes {
         all.push(odd("another process by one more call", &["probe", call, &me], gap("process: it asks for a process")));
     }
+    if observer::can_notify() {
+        // Some releases of gVisor wait for a writer there themselves, also when nobody watches.
+        let line = "mkfifo p 2>/dev/null; chmod 755 p; ./p 2>/dev/null; rm p";
+        all.push(sh("a FIFO that is run as a program", line, Want::Same));
+    }
+    all.push(has(sh("what the kernel can mount", "cat /proc/filesystems", Want::Same), r#"{"host":"filesystems"}"#));
     for call in ["alarm", "setitimer"] {
         let wait = odd("a wait for a lock with a timer", &["timed-lock", call, "{d}/l"], gap("lock: l"));
         all.push(wait.setup(file("l", "")));

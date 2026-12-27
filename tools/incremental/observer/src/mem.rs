@@ -235,11 +235,20 @@ pub fn process(pid: i32) -> Option<(i32, u64)> {
     Some((parent, words.nth(17)?.parse().ok()?))
 }
 
-/// When a process began, and where the stack of its program begins.
+/// When a process began, and a number that is another one after each start of a program in it: where its stack begins. gVisor
+/// says 0 for that, and there it is where the kernel put the random bytes that each program gets.
 pub fn program(pid: i32) -> Option<(u64, u64)> {
     let text = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
     let mut words = text[text.rfind(')')? + 1..].split_ascii_whitespace().skip(19);
-    Some((words.next()?.parse().ok()?, words.nth(5)?.parse().ok()?))
+    let (began, stack) = (words.next()?.parse().ok()?, words.nth(5)?.parse().ok()?);
+    Some((began, if stack == 0 { random_bytes(pid).unwrap_or(0) } else { stack }))
+}
+
+/// Where the random bytes are that the kernel gave a program at its start.
+fn random_bytes(pid: i32) -> Option<u64> {
+    let words = std::fs::read(format!("/proc/{pid}/auxv")).ok()?;
+    let mut words = words.as_chunks().0.iter().map(|word| u64::from_ne_bytes(*word));
+    std::iter::from_fn(|| Some((words.next()?, words.next()?))).find(|(key, _)| *key == AT_RANDOM).map(|(_, at)| at)
 }
 
 /// The time now, as [`process`] gives it.
@@ -415,7 +424,28 @@ pub fn age_ms(t: (i64, i64)) -> i64 {
 
 #[cfg(test)]
 mod tests {
-    use super::clean;
+    use super::*;
+
+    #[test]
+    fn a_program_and_its_fork_have_the_same_random_bytes_and_another_program_has_not() {
+        let me = std::process::id().cast_signed();
+        let mut other = std::process::Command::new("/bin/sleep").arg("5").spawn().unwrap();
+        let of = |pid| random_bytes(pid).unwrap();
+        while link(&format!("/proc/{}/exe", other.id())) == link("/proc/self/exe") {
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        assert_ne!(of(me), of(other.id().cast_signed()));
+        other.kill().unwrap();
+        other.wait().unwrap();
+        let fork = unsafe { fork() };
+        if fork == 0 {
+            unsafe { sleep(5) };
+            unsafe { _exit(0) };
+        }
+        assert_eq!(of(me), of(fork));
+        unsafe { kill(fork, SIGKILL) };
+        unsafe { waitpid(fork, std::ptr::null_mut(), 0) };
+    }
 
     #[test]
     fn a_path_is_the_same_however_it_is_written() {
