@@ -4,8 +4,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
 	"sync"
+	"time"
 )
 
 const (
@@ -52,11 +54,6 @@ type liveCommand struct {
 	ended bool
 }
 
-type liveChild struct {
-	path  string
-	ended bool
-}
-
 type endedItem struct {
 	id    string
 	kind  string
@@ -69,6 +66,10 @@ type endedItem struct {
 // a background command or a subagent that ends while Codex is idle reaches the model only once
 // something prompts it.
 //
+// Codex reports a child's end only when the child answered. The child's own thread file has each of its turns, also one
+// that failed, so Due, Given and Running read that file too. No update announces such an end: while Running names a
+// subagent, the client calls Due every few seconds as well as after each update.
+//
 // A Wakes is used from one goroutine at a time, and Running may be read from another.
 type Wakes struct {
 	mu        sync.Mutex
@@ -76,15 +77,16 @@ type Wakes struct {
 	replaying bool
 	inTurn    bool
 	commands  map[string]*liveCommand
-	children  map[string]*liveChild
+	sessions  string
+	children  []*liveChild
 	ended     []endedItem
 }
 
-// New makes the wake decider of one Codex session. It logs every update that starts no turn: at debug
-// where the update is one this profile acts on nothing for, and at warn where it is of a kind this
-// profile reads and could not be read.
-func New(log *slog.Logger) *Wakes {
-	return &Wakes{log: log, commands: map[string]*liveCommand{}, children: map[string]*liveChild{}}
+// New makes the wake decider of one Codex session. sessions is the directory in the Codex home that holds the threads.
+// It logs every update that starts no turn: at debug where this profile acts on nothing for the update, and at warn
+// where the update is of a kind this profile reads and could not be read.
+func New(log *slog.Logger, sessions string) *Wakes {
+	return &Wakes{log: log, sessions: sessions, commands: map[string]*liveCommand{}}
 }
 
 // Replaying tells the decider whether the session is replaying its stored history. An update that
@@ -111,11 +113,11 @@ func (w *Wakes) TurnEnded() {
 	w.inTurn = false
 }
 
-// Update reads one session/update. An async_task_spawned arms a background command and an
-// async_task_state_update of completed, failed or stopped ends it; a tool_call of a subagent
-// (_meta.jetbrains.air.subagent) arms a child on the activityKind started and ends it on completed or
-// interrupted. Each item ends at most once, and an end of work this process did not see start, or of a
-// kind or shape this profile does not read, starts no turn.
+// Update reads one session/update. An async_task_spawned arms a background command, and an async_task_state_update of
+// completed, failed or stopped ends it. A tool_call of a subagent (_meta.jetbrains.air.subagent) arms a child on the
+// activityKind started and ends one turn of it on completed. Each turn of a child ends at most once, whether the update
+// or the child's thread tells it first. An interrupted child has no answer to collect and starts no turn, and neither
+// does an end of work this process did not see start, or an update this profile does not read.
 func (w *Wakes) Update(u Update) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
@@ -141,7 +143,11 @@ func (w *Wakes) Update(u Update) {
 func (w *Wakes) Due() (string, bool) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	if w.inTurn || w.replaying || len(w.ended) == 0 {
+	if w.replaying {
+		return "", false
+	}
+	w.readChildren()
+	if w.inTurn || len(w.ended) == 0 {
 		return "", false
 	}
 	text := wakeText(w.ended)
@@ -151,7 +157,7 @@ func (w *Wakes) Due() (string, bool) {
 
 // Given drops the kept ends the model was already given in the running turn, so that no turn is started
 // for them once the turn ends. The caller names a command by its asyncTaskId and a child by its
-// agentPath, and an id that names no kept end changes nothing.
+// agentPath, once for each answer, and an id that names no kept end changes nothing.
 //
 // A background command's id is the same in all three places it is read: Codex's PostToolUse hook carries
 // it as tool_use_id where the model is given the command's final output, and the adapter sends it as
@@ -160,31 +166,25 @@ func (w *Wakes) Due() (string, bool) {
 func (w *Wakes) Given(ids ...string) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	kept := w.ended[:0]
-	for _, item := range w.ended {
-		given := false
-		for _, id := range ids {
-			if id == item.id {
-				given = true
-				break
-			}
-		}
-		if given {
-			w.log.Debug("codex: an end the model was given in this turn starts no turn", "id", item.id, "state", item.state)
+	w.readChildren()
+	for _, id := range ids {
+		at := slices.IndexFunc(w.ended, func(item endedItem) bool { return item.id == id })
+		if at < 0 {
 			continue
 		}
-		kept = append(kept, item)
+		w.log.Debug("codex: an end the model was given in this turn starts no turn", "id", id, "state", w.ended[at].state)
+		w.ended = slices.Delete(w.ended, at, at+1)
 	}
-	w.ended = kept
 }
 
 // Running answers the kinds of work this session started that runs now, in order and once each:
-// "async-job" for a background command that has not ended and "subagent" for a child that has not
-// ended, the names Legion's own activity report uses
+// "async-job" for a background command that has not ended and "subagent" for a child in a turn, or
+// one that was sent a message so lately that its turn may not show yet, the names Legion's own activity report uses
 // (packages/pi-shared/src/session-activity.ts). It is empty where nothing runs.
 func (w *Wakes) Running() []string {
 	w.mu.Lock()
 	defer w.mu.Unlock()
+	w.readChildren()
 	kinds := make([]string, 0, 2)
 	for _, command := range w.commands {
 		if !command.ended {
@@ -192,11 +192,8 @@ func (w *Wakes) Running() []string {
 			break
 		}
 	}
-	for _, child := range w.children {
-		if !child.ended {
-			kinds = append(kinds, runningSubagent)
-			break
-		}
+	if slices.ContainsFunc(w.children, (*liveChild).running) {
+		kinds = append(kinds, runningSubagent)
 	}
 	return kinds
 }
@@ -266,41 +263,40 @@ func (w *Wakes) toolCall(u Update) {
 	}
 	input := call.RawInput
 	switch {
-	case input.AgentThreadID == "":
+	case !threadIDPattern.MatchString(input.AgentThreadID):
 		w.unread(u, "a subagent's tool call that names no agentThreadId")
 		return
 	case input.AgentPath == "":
 		w.unread(u, "a subagent's tool call that names no agentPath")
 		return
 	}
+	at := slices.IndexFunc(w.children, func(child *liveChild) bool { return child.thread == input.AgentThreadID })
+	if at < 0 && input.ActivityKind != "started" {
+		w.log.Debug("codex: an activity of a subagent this process did not see start starts no turn",
+			"agentThreadId", input.AgentThreadID, "agentPath", input.AgentPath, "activityKind", input.ActivityKind)
+		return
+	}
 	switch input.ActivityKind {
 	case "started":
-		if _, known := w.children[input.AgentThreadID]; known {
-			w.log.Debug("codex: a subagent this process has seen started again", "agentThreadId", input.AgentThreadID, "agentPath", input.AgentPath)
+		if at < 0 {
+			w.children = append(w.children, &liveChild{
+				thread: input.AgentThreadID, path: input.AgentPath, turn: childStarting, ended: map[string]bool{},
+			})
+		}
+	case "interacted":
+		w.children[at].mailed = time.Now()
+	case "completed":
+		turn, named := strings.CutPrefix(call.ToolCallID, childCompletedCall)
+		if !named {
+			w.unread(u, "a subagent's end that names no turn")
 			return
 		}
-		w.children[input.AgentThreadID] = &liveChild{path: input.AgentPath}
-	case "interacted":
-		w.log.Debug("codex: a subagent's activity that is no start and no end", "agentThreadId", input.AgentThreadID, "activityKind", input.ActivityKind)
-	case "completed", "interrupted":
-		w.childEnded(input.AgentThreadID, input.AgentPath, input.ActivityKind)
+		w.childEnded(w.children[at], turn, input.ActivityKind)
+	case "interrupted":
+		w.children[at].turn = ""
+		w.log.Debug("codex: an interrupted subagent has no answer to collect", "agentThreadId", input.AgentThreadID, "agentPath", input.AgentPath)
 	default:
 		w.unread(u, "the activityKind "+input.ActivityKind+" is none Codex sends")
-	}
-}
-
-func (w *Wakes) childEnded(thread, path, activity string) {
-	child, armed := w.children[thread]
-	switch {
-	case !armed:
-		w.log.Debug("codex: a subagent this process did not see start has ended",
-			"agentThreadId", thread, "agentPath", path, "activityKind", activity)
-	case child.ended:
-		w.log.Debug("codex: a subagent that has ended has ended again",
-			"agentThreadId", thread, "agentPath", path, "activityKind", activity)
-	default:
-		child.ended = true
-		w.ended = append(w.ended, endedItem{id: child.path, kind: runningSubagent, name: child.path, state: activity})
 	}
 }
 

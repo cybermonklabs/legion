@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -99,6 +100,11 @@ func (l *Launch) Lock() *os.File { return l.prepared.Lock() }
 // GivenEnds reads which ends of background work this launch's model was given.
 func (l *Launch) GivenEnds() (*GivenEnds, error) {
 	return OpenGivenEnds(l.prepared.Transcript, l.commands)
+}
+
+// Wakes decides when this launch's agent needs a turn that no message starts.
+func (l *Launch) Wakes(log *slog.Logger) *Wakes {
+	return New(log, filepath.Join(shimwire.EnvValue(l.Env, runtime.CodexHomeVariable), "sessions"))
 }
 
 // Close removes the claim's secret and lets another launch take the claim. Codex itself must have ended, not only

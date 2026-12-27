@@ -7,11 +7,14 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"strings"
 )
 
+const childAnswer = "Message Type: FINAL_ANSWER\n"
+
 // GivenEnds reads which ends of background work the model was given, for Wakes.Given. ACP carries neither fact.
-// Codex records a child's answer in the thread's transcript as an agent_message, and the model has it once a later
-// response was sampled. The plugin's PostToolUse hook appends the ID of each command whose final output the model got.
+// Codex records a child's answer, or its failure, in the thread's transcript as an agent_message of the type
+// FINAL_ANSWER, and the model has it once a later response was sampled. The plugin's PostToolUse hook appends the ID of each command whose final output the model got.
 type GivenEnds struct {
 	transcript, commands tail
 	answers              []string
@@ -40,15 +43,19 @@ func (g *GivenEnds) Read() ([]string, error) {
 		var record struct {
 			Type    string `json:"type"`
 			Payload struct {
-				Type   string `json:"type"`
-				Author string `json:"author"`
+				Type    string `json:"type"`
+				Author  string `json:"author"`
+				Content []struct {
+					Text string `json:"text"`
+				} `json:"content"`
 			} `json:"payload"`
 		}
 		if json.Unmarshal(line, &record) != nil {
 			continue
 		}
 		switch {
-		case record.Type == "response_item" && record.Payload.Type == "agent_message":
+		case record.Type == "response_item" && record.Payload.Type == "agent_message" && len(record.Payload.Content) != 0 &&
+			strings.HasPrefix(record.Payload.Content[0].Text, childAnswer):
 			g.answers = append(g.answers, record.Payload.Author)
 		case record.Type == "token_usage_record":
 			given = append(given, g.answers...)

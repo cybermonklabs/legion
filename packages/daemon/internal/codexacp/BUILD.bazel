@@ -4,6 +4,7 @@ go_library(
     name = "codexacp",
     srcs = [
         "checkout.go",
+        "child.go",
         "codexacp.go",
         "errors.go",
         "given.go",
@@ -31,6 +32,7 @@ go_test(
     timeout = "short",
     srcs = [
         "checkout_test.go",
+        "child_test.go",
         "configured_test.go",
         "errors_test.go",
         "given_test.go",

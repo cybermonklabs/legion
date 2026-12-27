@@ -67,7 +67,7 @@ func TestGivenEndsReadsWhatThePinnedCodexRecorded(t *testing.T) {
 
 func TestGivenEndsHoldsAnAnswerUntilTheModelHasSampledIt(t *testing.T) {
 	t.Parallel()
-	const answer = `{"type":"response_item","payload":{"type":"agent_message","author":"/root/late","recipient":"/root"}}` + "\n"
+	const answer = `{"type":"response_item","payload":{"type":"agent_message","author":"/root/late","recipient":"/root","content":[{"type":"input_text","text":"Message Type: FINAL_ANSWER\nPayload:\ndone"}]}}` + "\n"
 	const sampled = `{"type":"token_usage_record","payload":{"response_id":"r1"}}` + "\n"
 	given, transcript, _ := givenFixture(t)
 	appendTo(t, transcript, sampled+answer)

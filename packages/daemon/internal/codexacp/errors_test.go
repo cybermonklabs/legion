@@ -31,7 +31,7 @@ func TestTurnErrorReadsTheFailuresThePinnedAdapterSent(t *testing.T) {
 	want := map[int]*shimwire.PromptError{
 		529: {Message: "Codex reported a provider error (HTTP 529)", HTTPStatus: 529, Retryable: true},
 		429: {Message: "Codex reported a provider error (HTTP 429)", HTTPStatus: 429, Retryable: true},
-		400: nil,
+		400: {Message: "Codex reported a failed turn (other)"},
 		401: {Message: "Codex reported a provider error: Authentication required"},
 	}
 	got := map[int]*shimwire.PromptError{}
@@ -55,44 +55,35 @@ func TestTurnErrorReadsTheFailuresThePinnedAdapterSent(t *testing.T) {
 
 func TestTurnErrorJudgesWhatCodexNames(t *testing.T) {
 	t.Parallel()
-	failedTurn := &shimwire.PromptError{Message: "Codex reported a failed turn"}
+	failed := func(kind string) *shimwire.PromptError {
+		return &shimwire.PromptError{Message: "Codex reported a failed turn" + kind}
+	}
 	for _, tc := range []struct {
 		name, info string
 		want       *shimwire.PromptError
 	}{
-		{"a cyber policy refusal", `"cyberPolicy"`, &shimwire.PromptError{Message: "Codex reported a failed turn", Code: "cyber_policy"}},
-		{"a usage limit", `"usageLimitExceeded"`, failedTurn},
-		{"a rate limit", `"rateLimitExceeded"`, failedTurn},
-		{"no flex capacity", `"flexUnavailable"`, failedTurn},
-		{"an overloaded server", `"serverOverloaded"`, failedTurn},
-		{"a model not found", `"modelNotFound"`, failedTurn},
-		{"no policy capacity", `"policyCapacityUnavailable"`, failedTurn},
-		{"a server error", `"internalServerError"`, failedTurn},
-		{"an unauthorized request", `"unauthorized"`, failedTurn},
-		{"a bad request", `"badRequest"`, failedTurn},
-		{"a failure of Codex's own sandbox", `"sandboxError"`, nil},
-		{"an unknown bare kind", `"aKindOfALaterCodex"`, nil},
+		{"a cyber policy refusal", `"cyberPolicy"`, &shimwire.PromptError{Message: "Codex reported a failed turn (cyberPolicy)", Code: "cyber_policy"}},
+		{"a conversation too long for the model", `"contextWindowExceeded"`, failed(" (contextWindowExceeded)")},
+		{"a kind of a later Codex", `"aKindOfALaterCodex"`, failed(" (aKindOfALaterCodex)")},
+		{"a kind that is no name", `"a line\nof text"`, failed("")},
 
 		{"a failed connection", `{"httpConnectionFailed":{"httpStatusCode":503}}`,
 			&shimwire.PromptError{Message: "Codex reported a provider error (HTTP 503)", HTTPStatus: 503, Retryable: true}},
-		{"a response stream that did not open", `{"responseStreamConnectionFailed":{"httpStatusCode":500}}`,
-			&shimwire.PromptError{Message: "Codex reported a provider error (HTTP 500)", HTTPStatus: 500, Retryable: true}},
 		{"a response stream that broke", `{"responseStreamDisconnected":{"httpStatusCode":429}}`,
 			&shimwire.PromptError{Message: "Codex reported a provider error (HTTP 429)", HTTPStatus: 429, Retryable: true}},
 		{"the lowest error status", `{"responseTooManyFailedAttempts":{"httpStatusCode":400}}`,
 			&shimwire.PromptError{Message: "Codex reported a provider error (HTTP 400)", HTTPStatus: 400}},
 		{"the highest error status", `{"httpConnectionFailed":{"httpStatusCode":599}}`,
 			&shimwire.PromptError{Message: "Codex reported a provider error (HTTP 599)", HTTPStatus: 599, Retryable: true}},
-		{"no status", `{"responseStreamDisconnected":{"httpStatusCode":null}}`, failedTurn},
-		{"status 0", `{"httpConnectionFailed":{"httpStatusCode":0}}`, nil},
-		{"status 399", `{"httpConnectionFailed":{"httpStatusCode":399}}`, nil},
-		{"status 600", `{"httpConnectionFailed":{"httpStatusCode":600}}`, nil},
-		{"a status that is no number", `{"httpConnectionFailed":{"httpStatusCode":"503"}}`, nil},
-		{"a kind with no body", `{"httpConnectionFailed":null}`, nil},
-		{"an unknown object kind", `{"activeTurnNotSteerable":{"turnKind":"review"}}`, nil},
-		{"two kinds in one object", `{"httpConnectionFailed":{"httpStatusCode":503},"responseStreamDisconnected":{"httpStatusCode":503}}`, nil},
-		{"no kind in the object", `{}`, nil},
-		{"a null kind", `null`, nil},
+		{"no status", `{"responseStreamDisconnected":{"httpStatusCode":null}}`, failed(" (responseStreamDisconnected)")},
+		{"status 0", `{"httpConnectionFailed":{"httpStatusCode":0}}`, failed(" (httpConnectionFailed)")},
+		{"status 399", `{"httpConnectionFailed":{"httpStatusCode":399}}`, failed(" (httpConnectionFailed)")},
+		{"status 600", `{"httpConnectionFailed":{"httpStatusCode":600}}`, failed(" (httpConnectionFailed)")},
+		{"a status that is no number", `{"httpConnectionFailed":{"httpStatusCode":"503"}}`, failed("")},
+		{"a kind with no body", `{"httpConnectionFailed":null}`, failed(" (httpConnectionFailed)")},
+		{"two kinds in one object", `{"httpConnectionFailed":{"httpStatusCode":503},"responseStreamDisconnected":{"httpStatusCode":503}}`, failed("")},
+		{"no kind in the object", `{}`, failed("")},
+		{"a null kind", `null`, failed("")},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -120,24 +111,29 @@ func TestTurnErrorReadsAnExhaustedQuotaFromItsCode(t *testing.T) {
 	}
 }
 
-func TestTurnErrorIsNilWhereTheAnswerNamesNoFailureOfTheModel(t *testing.T) {
+func TestTurnErrorKnowsAFailedTurnWithoutItsReason(t *testing.T) {
 	t.Parallel()
-	for _, tc := range []struct {
-		name, message, data string
-		code                int
-	}{
-		{"a failure whose kind the adapter withholds", "Internal error", `{"message":"Codex turn failed."}`, -32603},
-		{"no data", "Internal error", ``, -32603},
-		{"null data", "Internal error", `null`, -32603},
-		{"data that is no object", "Internal error", `"Codex turn failed."`, -32603},
-		{"malformed data", "Internal error", `{"codexErrorInfo":{"httpConnectionFailed":{"httpStatusCode":503}}`, -32603},
-		{"an unknown session", "Session s1 not found", `{"sessionId":"s1"}`, -32002},
+	want := &shimwire.PromptError{Message: "Codex reported a failed turn"}
+	for name, data := range map[string]string{
+		"a failure whose kind the adapter withholds": `{"message":"Codex turn failed."}`,
+		"no data":                "",
+		"null data":              `null`,
+		"data that is no object": `"Codex turn failed."`,
+		"malformed data":         `{"codexErrorInfo":{"httpConnectionFailed":{"httpStatusCode":503}}`,
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			if got := TurnError(tc.code, tc.message, json.RawMessage(tc.data)); got != nil {
-				t.Errorf("TurnError(%d, %q, %s) = %+v, want nil", tc.code, tc.message, tc.data, got)
-			}
-		})
+		if got := TurnError(-32603, "Internal error", json.RawMessage(data)); !reflect.DeepEqual(got, want) {
+			t.Errorf("%s reads as %+v, want %+v", name, got, want)
+		}
+	}
+}
+
+func TestTurnErrorIsNilWhereNoTurnEnded(t *testing.T) {
+	t.Parallel()
+	for name, code := range map[string]int{
+		"Codex died": 1001, "an unknown session": -32002, "a request the adapter refused": -32602, "a method it does not serve": -32601,
+	} {
+		if got := TurnError(code, "refused", json.RawMessage(`{"codexErrorInfo":"other"}`)); got != nil {
+			t.Errorf("%s reads as the failed turn %+v", name, got)
+		}
 	}
 }

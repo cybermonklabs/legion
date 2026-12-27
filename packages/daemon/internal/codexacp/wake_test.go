@@ -76,7 +76,7 @@ func rawInputOf(t *testing.T, update map[string]any) map[string]any {
 func newWakes(t *testing.T) (*Wakes, *testlog.Buffer) {
 	t.Helper()
 	lines := &testlog.Buffer{}
-	return New(slog.New(slog.NewJSONHandler(lines, &slog.HandlerOptions{Level: slog.LevelDebug}))), lines
+	return New(slog.New(slog.NewJSONHandler(lines, &slog.HandlerOptions{Level: slog.LevelDebug})), t.TempDir()), lines
 }
 
 func wakeLogLines(t *testing.T, lines *testlog.Buffer, level string, parts ...string) []string {
@@ -306,6 +306,11 @@ func TestAnUpdateThisProfileReadsThatCannotBeReadStartsNothingAndIsLoggedAtWarn(
 				delete(rawInputOf(t, update), "agentThreadId")
 			})
 		}},
+		{"a subagent's end with no turn", func(t *testing.T) Update {
+			return editedUpdate(t, recordedUpdate(t, "subagent-completed"), func(update map[string]any) {
+				update["toolCallId"] = "call_1"
+			})
+		}},
 		{"params that are no object", func(t *testing.T) Update {
 			return Update{Kind: "async_task_state_update", Raw: json.RawMessage(`["sessionId"]`)}
 		}},
@@ -357,27 +362,19 @@ func TestEachStateOfABackgroundCommandEndsItOrDoesNot(t *testing.T) {
 func TestEachActivityOfASubagentEndsItOrDoesNot(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
-		activity string
-		ends     bool
-	}{{"started", false}, {"interacted", false}, {"completed", true}, {"interrupted", true}} {
+		activity      string
+		runs, collect bool
+	}{{"started", true, false}, {"interacted", true, false}, {"completed", false, true}, {"interrupted", false, false}} {
 		t.Run(row.activity, func(t *testing.T) {
 			w, _ := newWakes(t)
 			w.Update(recordedUpdate(t, "subagent-started"))
 			w.Update(editedUpdate(t, recordedUpdate(t, "subagent-completed"), func(update map[string]any) {
 				rawInputOf(t, update)["activityKind"] = row.activity
 			}))
-			text, due := w.Due()
-			if due != row.ends {
+			if text, due := w.Due(); due != row.collect {
 				t.Fatalf("the activity %s made Due() answer %v, %v", row.activity, text, due)
 			}
-			if !row.ends {
-				if running := w.Running(); len(running) != 1 || running[0] != "subagent" {
-					t.Errorf("Running() is %v while the child is %s", running, row.activity)
-				}
-				return
-			}
-			requireSays(t, text, "/root/child_1", row.activity)
-			if running := w.Running(); len(running) != 0 {
+			if running := w.Running(); (len(running) == 1 && running[0] == "subagent") != row.runs {
 				t.Errorf("Running() is %v once the child is %s", running, row.activity)
 			}
 		})
@@ -483,7 +480,7 @@ func TestTheRecordedUpdatesCarryTheFieldNamesThisProfileReads(t *testing.T) {
 		"command-spawned":    {"update.asyncTaskId", "update.name"},
 		"command-completed":  {"update.asyncTaskId", "update.state"},
 		"subagent-started":   {"update.rawInput.agentThreadId", "update.rawInput.agentPath", "update.rawInput.activityKind", "update._meta.jetbrains.air.subagent"},
-		"subagent-completed": {"update.rawInput.agentThreadId", "update.rawInput.agentPath", "update.rawInput.activityKind", "update._meta.jetbrains.air.subagent"},
+		"subagent-completed": {"update.toolCallId", "update.rawInput.agentThreadId", "update.rawInput.agentPath", "update.rawInput.activityKind", "update._meta.jetbrains.air.subagent"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			var params map[string]any

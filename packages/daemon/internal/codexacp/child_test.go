@@ -1,0 +1,182 @@
+package codexacp
+
+import (
+	"encoding/json"
+	"log/slog"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"testing/synctest"
+	"time"
+
+	"github.com/sjawhar/legion/daemon/internal/testlog"
+)
+
+type recordedChild struct {
+	Updates []Update `json:"updates"`
+	Thread  []string `json:"thread"`
+
+	wakes  *Wakes
+	lines  *testlog.Buffer
+	thread string
+}
+
+func childOf(t *testing.T, name string) *recordedChild {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join("testdata", "children-0.171.0.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cases map[string]*recordedChild
+	if err := json.Unmarshal(data, &cases); err != nil {
+		t.Fatal(err)
+	}
+	child := cases[name]
+	var started struct {
+		Update subagentCall `json:"update"`
+	}
+	if err := json.Unmarshal(child.Updates[0].Raw, &started); err != nil {
+		t.Fatal(err)
+	}
+	sessions := t.TempDir()
+	day := filepath.Join(sessions, "2026", "12", "27")
+	if err := os.MkdirAll(day, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	child.thread = filepath.Join(day, "rollout-2026-12-27T09-09-57-"+started.Update.RawInput.AgentThreadID+".jsonl")
+	child.lines = &testlog.Buffer{}
+	child.wakes = New(slog.New(slog.NewJSONHandler(child.lines, &slog.HandlerOptions{Level: slog.LevelDebug})), sessions)
+	return child
+}
+
+func (c *recordedChild) writes(t *testing.T, lines ...string) {
+	t.Helper()
+	appendTo(t, c.thread, strings.Join(lines, "\n")+"\n")
+}
+
+func (c *recordedChild) requireRunning(t *testing.T, want bool) {
+	t.Helper()
+	if got := slices.Contains(c.wakes.Running(), "subagent"); got != want {
+		t.Fatalf("a running child is reported %v, want %v\n%s", got, want, c.lines)
+	}
+}
+
+func TestAChildThatWorksAgainWakesOnceForEachAnswer(t *testing.T) {
+	t.Parallel()
+	c := childOf(t, "follow-up")
+	c.wakes.Update(c.Updates[0])
+	c.requireRunning(t, true)
+	c.writes(t, c.Thread[:3]...)
+	c.wakes.Update(c.Updates[1])
+	requireSays(t, requireDue(t, c.wakes), "/root/one ended: completed")
+	c.requireRunning(t, false)
+
+	c.wakes.TurnStarted()
+	c.wakes.Update(c.Updates[2])
+	c.writes(t, c.Thread[3])
+	c.wakes.TurnEnded()
+	requireNothingDue(t, c.wakes)
+	c.requireRunning(t, true)
+	c.wakes.Update(c.Updates[3])
+	c.writes(t, c.Thread[4:]...)
+	requireSays(t, requireDue(t, c.wakes), "/root/one ended: completed")
+	requireNothingDue(t, c.wakes)
+	c.requireRunning(t, false)
+}
+
+func TestAChildWhoseModelFailedWakesAlthoughCodexReportsNoEnd(t *testing.T) {
+	t.Parallel()
+	c := childOf(t, "model-error")
+	c.wakes.Update(c.Updates[0])
+	requireNothingDue(t, c.wakes)
+	c.writes(t, c.Thread[0])
+	requireNothingDue(t, c.wakes)
+	c.requireRunning(t, true)
+	c.writes(t, c.Thread[1:]...)
+	requireSays(t, requireDue(t, c.wakes), "/root/one ended: no answer", "wait_agent")
+	requireNothingDue(t, c.wakes)
+	c.requireRunning(t, false)
+}
+
+func TestAForkedChildsCopyOfItsParentsTurnsIsNoWorkOfTheChild(t *testing.T) {
+	t.Parallel()
+	c := childOf(t, "forked")
+	c.wakes.Update(c.Updates[0])
+	own := slices.IndexFunc(c.Thread, func(line string) bool { return strings.Contains(line, "turn_aborted") }) + 1
+	c.writes(t, c.Thread[:own]...)
+	requireNothingDue(t, c.wakes)
+	c.requireRunning(t, true)
+	c.writes(t, c.Thread[own:]...)
+	if text := requireDue(t, c.wakes); strings.Count(text, "/root/forked_1") != 1 {
+		t.Fatalf("one turn of the child wakes Codex with %q", text)
+	}
+	c.wakes.Update(c.Updates[1])
+	requireNothingDue(t, c.wakes)
+}
+
+func TestAnInterruptedChildLeavesNothingToCollect(t *testing.T) {
+	t.Parallel()
+	c := childOf(t, "model-error")
+	c.wakes.Update(c.Updates[0])
+	c.writes(t, c.Thread[0], strings.Replace(c.Thread[1], `"task_complete"`, `"turn_aborted"`, 1))
+	requireNothingDue(t, c.wakes)
+	c.requireRunning(t, false)
+}
+
+func TestAMessageToAnIdleChildCountsAsWorkOnlyUntilAStartWouldShow(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		c := childOf(t, "follow-up")
+		c.wakes.Update(c.Updates[0])
+		c.writes(t, c.Thread[:3]...)
+		requireDue(t, c.wakes)
+		c.wakes.Update(c.Updates[2])
+		c.requireRunning(t, true)
+		time.Sleep(childStartGrace)
+		c.requireRunning(t, false)
+		requireNothingDue(t, c.wakes)
+	})
+}
+
+func TestTheEndThatTheModelWasGivenIsDroppedOnceForEachAnswer(t *testing.T) {
+	t.Parallel()
+	c := childOf(t, "follow-up")
+	c.wakes.Update(c.Updates[0])
+	c.wakes.TurnStarted()
+	c.writes(t, c.Thread...)
+	c.wakes.Given("/root/one")
+	c.wakes.TurnEnded()
+	if text := requireDue(t, c.wakes); strings.Count(text, "/root/one") != 1 {
+		t.Fatalf("one of two answers was given, and the wake says %q", text)
+	}
+	requireNothingDue(t, c.wakes)
+}
+
+func TestAnUnreadableChildThreadIsReportedOnceAndItsUpdatesStillCount(t *testing.T) {
+	t.Parallel()
+	c := childOf(t, "follow-up")
+	if err := os.Mkdir(c.thread, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	c.wakes.Update(c.Updates[0])
+	requireNothingDue(t, c.wakes)
+	requireNothingDue(t, c.wakes)
+	if found := wakeLogLines(t, c.lines, "WARN", "/root/one"); len(found) != 1 {
+		t.Errorf("the unreadable thread is reported %d times:\n%s", len(found), c.lines)
+	}
+	c.wakes.Update(c.Updates[1])
+	requireSays(t, requireDue(t, c.wakes), "/root/one ended: completed")
+	c.requireRunning(t, false)
+}
+
+func TestGivenEndsTakesOrdinaryMailOfAChildForNoAnswer(t *testing.T) {
+	t.Parallel()
+	given, transcript, _ := givenFixture(t)
+	answers := recorded(t, "rollout-0.171.0-child-given.jsonl")
+	appendTo(t, transcript, strings.ReplaceAll(answers, "Message Type: FINAL_ANSWER", "Message Type: MESSAGE"))
+	wantGiven(t, given)
+	appendTo(t, transcript, answers)
+	wantGiven(t, given, "/root/child_a", "/root/child_b")
+}
