@@ -4,6 +4,7 @@ go_library(
     name = "peoplestore",
     srcs = [
         "browser_principals.go",
+        "lockwaits_exemptions.go",
         "people.go",
         "refresh_token_seal.go",
         "sessions.go",

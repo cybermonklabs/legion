@@ -101,7 +101,7 @@ load("//bazel/go:test_pipeline.bzl", "public_tests", _go_case_cap = "go_case_cap
 load("//bazel/go:vet.bzl", "vet_module", "vet_tag_files", "vet_targets", "vet_twin")
 load("//bazel/sh:defs.bzl", "DOCKER_ENV", "IMAGE_TAG", "deadline_of", "docker_images_check", "step_test", "test_tags", "without_docker")
 load("//bazel/tools:defs.bzl", "merge_data", "with_tools_test")
-load("//packages/envoy:source_checks.bzl", "envoy_source_checks")
+load("//packages/envoy:source_checks.bzl", "envoy_require_analysis_tables", "envoy_source_checks")
 load("//packages/envoy/internal/lint/testsleep:defs.bzl", "go_sleep_test", SLEEP_LIST = "LIST")
 load("//packages/test-fixtures/sleep-rule:sleep_rule.bzl", "sleep_rule_test")
 load("//tools:source_checks.bzl", "tools_source_checks")
@@ -339,6 +339,7 @@ def _cgo_cdeps(name, kwargs):
     return kwargs | {"cdeps": select({_CGO_OFF: [], "//conditions:default": cdeps})}
 
 def go_library(name, srcs = [], embedsrcs = [], **kwargs):
+    envoy_require_analysis_tables(_label(name), srcs, kwargs.get("importpath"))
     all_files()
     _go_library(name = name, **(_cgo_cdeps(name, kwargs) | _control_selects(name, srcs, embedsrcs)))
 

@@ -704,8 +704,8 @@
 // The code-rule analyzer lockwaits (internal/lint/lockwaits), which //packages/envoy:code_rules_vet
 // runs, holds the server's source to this section. A statement that it reads as taking a lock that
 // waits must reach Postgres through one of the helpers above, which it checks at the calls that
-// carry the lock, or stand on its named list of exemptions (lockwaits.Exemptions) under an entry
-// that names that statement with its reason, such as the reasons this section gives. A new lock
+// carry the lock, or have a //lockwaits:exempt row in its package's lockwaits_exemptions.go that
+// names its file, location, SQL fragment and reason, such as the reasons this section gives. A new lock
 // that does neither fails the vet, in an exempt function as anywhere else. Each package that holds
 // a helper site (lockwaits.HelperSites) declares, in a test file of its own, a test whose name ends
 // in PastTheRolesDefault; the analyzer judges that in the pass that holds the package's test files,
@@ -769,12 +769,13 @@
 // (if … else). Only trigger functions call it, directly or through priority_members_trigger_lock,
 // so no statement that the server's Go code sends takes its lock past the helpers. The server's code
 // holds one of these forms: api/going_grant.go's goingTokenCaller takes its token row's lock clause
-// as a parameter (lock, which goingGrantCallerOn sets to for share when a storing call holds the
-// grant, and passes from its token case), so the analyzer does not see that row lock, and no
-// lockwaits.Exemptions entry can name it. It reads its answer (the token's owner, name, scopes,
-// revocation and expiry, in a materialized with) under the role's default, as the exempt row locks
-// do; goingGrantCallerOn's own lock of the grant row, folded from its local, stands in
-// lockwaits.Exemptions. Review, not this analyzer, holds that form and any new one to the rule.
+// as a parameter (lock, which goingGrantCallerChecked sets to for share when a storing call holds
+// the grant, and passes from its token case), so the analyzer does not see that row lock, and no
+// exemption row can name it. It reads its answer (the token's owner, name, scopes, revocation
+// and expiry, in a materialized with) under the role's default, as the exempt row locks do.
+// The analyzer folds goingGrantCallerChecked's lock of the grant row from its local, and
+// api/lockwaits_exemptions.go names it. Review, not this analyzer, holds the token row lock and
+// any new lock of that form to the rule.
 //
 // # Caller share of database time
 //

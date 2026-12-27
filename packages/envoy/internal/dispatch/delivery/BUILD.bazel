@@ -46,6 +46,7 @@ go_library(
         "jobs.go",
         "keyed.go",
         "linked_pull_requests.go",
+        "lockwaits_exemptions.go",
         "measure_rows.go",
         "merge_bot_reads.go",
         "merges.go",

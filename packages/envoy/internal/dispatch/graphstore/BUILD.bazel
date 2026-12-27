@@ -15,6 +15,7 @@ go_library(
         "interaction.go",
         "lens_catalogue.go",
         "lens_row.go",
+        "lockwaits_exemptions.go",
         "moved.go",
         "objects.go",
         "people.go",

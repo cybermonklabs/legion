@@ -41,6 +41,7 @@ go_library(
         "item_blocks.go",
         "kept_counts.go",
         "kept_counts_worker.go",
+        "lockwaits_exemptions.go",
         "one_source_seed.go",
         "pending.go",
         "prefix.go",

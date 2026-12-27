@@ -9,6 +9,7 @@ go_library(
         "clusterhost.go",
         "dev.go",
         "embed.go",
+        "headcuts_exemptions.go",
         "ratelimit.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/embed",

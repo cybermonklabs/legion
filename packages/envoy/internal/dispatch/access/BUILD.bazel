@@ -8,6 +8,7 @@ go_library(
         "credential.go",
         "items.go",
         "listed.go",
+        "lockwaits_exemptions.go",
         "members.go",
         "store.go",
     ],

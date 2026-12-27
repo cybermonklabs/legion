@@ -16,13 +16,11 @@
 // another statement of the same text, or inside SQL), or a row lock with no skip locked or nowait.
 // A site is named by its file and its location - its function, by its own name, its package-level
 // value, or value.field for a function literal bound to a field of such a value (builderFields) -
-// and stands in HelperSites, or in Exemptions under an entry that names its statement by a
-// fragment of its text, with its reason, or is reported. Each lock of an exempt location must be
-// named by one entry and each entry must name one lock there (checkExemptions), so a new lock in an
-// exempt function is reported as unlisted. An entry that names no site is reported as stale, at its
-// declaration or its file's package clause, so a rename or a move within a package the vet still
-// reads is reported; an entry whose whole package is gone is read by no pass. A site in both lists
-// is reported.
+// and stands in HelperSites or in the package's lockwaits_exemptions.go, or is reported.
+// Each //lockwaits:exempt row names a Go file in that package, a location, a fragment of a lock
+// statement and the reason it waits under the role's default. Each lock at that location must be
+// named by one row, and each row must name one lock. A row with no matching lock is reported as
+// stale, even if its file is gone. A site in both the helper list and the exemption table is reported.
 //
 // A helper site's claim is checked from the source. In a function, or a field's function literals,
 // every call whose arguments carry the text of a lock that waits (argumentTexts) is a helper,
@@ -108,27 +106,26 @@ import (
 
 	"golang.org/x/tools/go/analysis"
 
+	"github.com/sjawhar/envoy/internal/lint/internal/astread"
 	"github.com/sjawhar/envoy/internal/lint/internal/report"
 	"github.com/sjawhar/envoy/internal/lint/internal/sqltext"
 )
 
-// Analyzer reports each statement of a non-test file of the Dispatch server that takes a lock that
-// waits outside the lock-wait helpers and that Exemptions does not name with its reason, each
-// helper site of HelperSites whose lock it cannot see reach a helper, each call of a builder of a
-// lock or argument of a value of one that reaches no helper, each entry of either list that names
-// no lock, and, in a pass that holds a package's test files, each package that holds a helper site
-// and no test whose name ends in PastTheRolesDefault.
-var Analyzer = newAnalyzer(HelperSites, Exemptions, LockFunctions)
+// Analyzer reports a waiting lock outside the helpers and the package's lockwaits_exemptions.go,
+// a helper-listed lock it cannot see reach a helper, a call that gives a lock to no helper, and a
+// stale helper or exemption entry. In a pass that holds a package's test files, it also reports a
+// package that holds a helper site but no test whose name ends in PastTheRolesDefault.
+var Analyzer = newAnalyzer(HelperSites, LockFunctions)
 
-func newAnalyzer(helperSites map[string][]string, exemptions map[string]map[string][]exemption, lockFunctions []string) *analysis.Analyzer {
-	listed := rules{helperSites: helperSites, exemptions: exemptions, lockFunctions: map[string]bool{}}
+func newAnalyzer(helperSites map[string][]string, lockFunctions []string) *analysis.Analyzer {
+	listed := rules{helperSites: helperSites, lockFunctions: map[string]bool{}}
 	for _, function := range lockFunctions {
 		listed.lockFunctions[function] = true
 	}
 	return &analysis.Analyzer{
 		Name: "lockwaits",
 		Doc: "reports a statement of a non-test file of the Dispatch server that takes a lock that waits outside the lock-wait helpers " +
-			"(store.ExecLockWait, store.QueueLockWait, WriteBatch.QueueLockWait) that lockwaits.Exemptions does not name with its reason, " +
+			"(store.ExecLockWait, store.QueueLockWait, WriteBatch.QueueLockWait) that lockwaits_exemptions.go does not name with its reason, " +
 			"a site of lockwaits.HelperSites whose lock reaches no helper, an entry of either list that names no lock, and a package with " +
 			"a helper site whose test files declare no test whose name ends in PastTheRolesDefault",
 		Requires:  []*analysis.Analyzer{sqltext.Analyzer},
@@ -139,7 +136,6 @@ func newAnalyzer(helperSites map[string][]string, exemptions map[string]map[stri
 
 type rules struct {
 	helperSites   map[string][]string
-	exemptions    map[string]map[string][]exemption
 	lockFunctions map[string]bool
 }
 
@@ -253,230 +249,60 @@ type exemption struct {
 	reason    reason
 }
 
-// Exemptions are the statements that wait under the role's default statement_timeout on purpose,
-// keyed by module-relative file and then by location, each with its reason.
-var Exemptions = map[string]map[string][]exemption{
-	"internal/dispatch/access/members.go": {
-		"SetMemberKind": {{"select member_kind from people where email = $1 for update", rowLockReadsItsAnswer}}},
-	"internal/dispatch/access/store.go": {
-		"OwnerAllowed": {{"select member_kind from people where email = $1 for share", rowLockReadsItsAnswer}},
-		"TieSession":   {{"with locked as ( select pg_advisory_xact_lock_shared(hashtext($3), hashtext($2::text)) )", lockInsideALargerStatement}}},
-	"internal/dispatch/api/comment_delivery.go": {
-		"answerCommentDelivery": {{"from comment_deliveries where comment_id = $1 and target = $2 and attempt = $3 for update", rowLockReadsItsAnswer}},
-		"claimCommentDeliveryAttempt": {
-			{"where comment_id = $1 and target = $2 and state = 'pending' order by attempt limit 1 for update", rowLockReadsItsAnswer},
-			{"select delivery from comment_mentions where comment_id = $1 and target = $2 for update", rowLockReadsItsAnswer}}},
-	"internal/dispatch/api/going.go": {
-		"appendGoingEvent": {{"where r.id = $1::uuid for key share of r", rowLockReadsItsAnswer}},
-		"goingNextFrame":   {{"where r.id = $1::uuid for key share of r", rowLockReadsItsAnswer}}},
-	"internal/dispatch/api/going_grant.go": {
-		"goingGrantCallerChecked": {{"from going_run_grants where run_id = $1::uuid for share", rowLockReadsItsAnswer}}},
-	"internal/dispatch/api/inbox_read.go": {
-		"markInboxReadAgentReplies": {{"with locked as materialized ( select user_agent_reply_read.reply_id from user_agent_reply_read,", lockInsideALargerStatement}}},
-	"internal/dispatch/api/message_delivery.go": {
-		"acceptDeliveryLocked":  {{"from message_deliveries where message_id = $1 and attempt = $2 for update", rowLockReadsItsAnswer}},
-		"answerMessageDelivery": {{"from message_deliveries where message_id = $1 and attempt = $2 for update", rowLockReadsItsAnswer}},
-		"recordPendingMessageDelivery": {
-			{"where message_id = $1 and state = 'pending' order by attempt limit 1 for update", rowLockReadsItsAnswer},
-			{"select target from messages where id = $1 for no key update", rowLockReadsItsAnswer},
-			{"select target, body, edited_at, deleted_at is not null from messages where id = $1 for no key update", rowLockReadsItsAnswer}}},
-	"internal/dispatch/api/project_controller.go": {
-		"lockProjectP0ControllerMatch":     {{"select 1 from project_controllers where project_key = $1 and session = $2 for share", rowLockReadsWhetherARowAnswered}},
-		"lockProjectStatusControllerMatch": {{"select 1 from project_controllers where project_key = $1 and status_session = $2 for share", rowLockReadsWhetherARowAnswered}}},
-	"internal/dispatch/api/related_terms.go": {
-		"refreshSearchTermStats": {{"from search_term_totals where project_key = $1 for update", rowLockReadsItsAnswer}},
-		"searchTermTotalsMode":   {{"from search_term_totals where project_key = $1 for update", rowLockReadsItsAnswer}}},
-	"internal/dispatch/api/relay_comment_intent.go": {
-		"inspectAndClaim": {{"from comment_deliveries d where d.comment_id = $1 and d.target = $2 and d.attempt = $3 for update", rowLockReadsItsAnswer}}},
-	"internal/dispatch/api/relay_message_intent.go": {
-		"inspectAndClaim": {{"from message_deliveries d where d.message_id = $1 and d.attempt = $2 for update", rowLockReadsItsAnswer}}},
-	"internal/dispatch/api/search_opened_hits.go": {
-		"storeSearchOpenedHit": {{"from search_records where id = $1::uuid for key share", rowLockReadsItsAnswer}}},
-	"internal/dispatch/api/state.go": {
-		"pruneAgentReplies":     {{"with locked as materialized ( select user_agent_reply_read.reply_id from user_agent_reply_read,", lockInsideALargerStatement}},
-		"writeUserAgentStateIn": {{"with locked as materialized ( select user_agent_reply_read.reply_id from user_agent_reply_read,", lockInsideALargerStatement}}},
-	"internal/dispatch/api/suggestion_outcomes.go": {
-		"judgeSuggestionPage": {{"select event_id from suggestion_outcome_cursor for update", rowLockReadsItsAnswer}}},
-	"internal/dispatch/architecture/ci_checks_map.go": {
-		"lockCIChecksMapHead": {{"select map_id, read_seq from ci_check_map_heads where repo = $1 for update", rowLockReadsItsAnswer}}},
-	"internal/dispatch/architecture/importer.go": {
-		"lockProjectSources": {{"from architecture_sources where project_key = $1 order by id for update", rowLockReadsItsAnswer}},
-		"lockSourceRow":      {{"from architecture_sources where project_key = $1 and id = $2 for update", rowLockReadsItsAnswer}}},
-	"internal/dispatch/asks/settle.go": {
-		"heldAnswerStatement": {{"from asks k where k.id = $1::uuid for no key update of k", rowLockReadsItsAnswer}}},
-	"internal/dispatch/cievents/jobs.go": {
-		"applyWorkflowJob": {{"from ci_workflow_jobs where job_id = $1 for update", rowLockReadsItsAnswer}}},
-	"internal/dispatch/cievents/runs.go": {
-		"lockRun": {{"from ci_check_runs where check_run_id = $1 for update", rowLockReadsItsAnswer}}},
-	"internal/dispatch/cievents/statuses.go": {
-		"lockStatus": {{"from ci_commit_statuses where lower(repo) = lower($1) and head_sha = $2 and context = $3 for update", rowLockReadsItsAnswer}}},
-	"internal/dispatch/cievents/suites.go": {
-		"lockSuite": {{"from ci_check_suites where check_suite_id = $1 for update", rowLockReadsItsAnswer}}},
-	"internal/dispatch/cievents/workflow_runs.go": {
-		"lockAttempt": {{"from ci_workflow_runs where run_id = $1 and run_attempt = $2 for update", rowLockReadsItsAnswer}}},
-	"internal/dispatch/delivery/ci_event_intake_gaps.go": {
-		"ciPositionReadForUpdate": {{"from ci_event_positions where durable = $1 and worker = 0 for update", rowLockReadsItsAnswer}},
-		"readCIPosition":          {{"from ci_event_positions where durable = $1 and worker = 0 for update", rowLockReadsItsAnswer}},
-		"storeCIGaps":             {{"select id from ci_event_gaps where stream_epoch = $1 and closed_at is null order by id desc limit 1 for update", lockInsideALargerStatement}}},
-	"internal/dispatch/delivery/deploys.go": {
-		"RecordProductionDeploys": {{"from delivery_settings where singleton for share", rowLockReadsItsAnswer}}},
-	"internal/dispatch/delivery/pull_request_heads.go": {
-		"dropMoveEvents":  {{"select repo, issue_key, attribution_source, url from pull_request_heads", rowLockReadsItsAnswer}},
-		"headIssueBefore": {{"select issue_key from pull_request_heads where repo = $1 and number = $2 for no key update", rowLockReadsItsAnswer}},
-		"keptHeadRead":    {{"select issue_key, attribution_source, attribution_complete, checked_at from pull_request_heads", rowLockReadsItsAnswer}},
-		"readKeptHead":    {{"select issue_key, attribution_source, attribution_complete, checked_at from pull_request_heads", rowLockReadsItsAnswer}}},
-	"internal/dispatch/delivery/stored_attribution.go": {
-		"lockStoredPullRequests":  {{"select h.repo, h.number, h.issue_key, h.state, h.attribution_complete from pull_request_heads h", rowLockReadsItsAnswer}},
-		"lockWrittenDeliveryRows": {{"select pr.repo, pr.number, pr.updated_at from delivery_pull_requests pr", rowLockReadsItsAnswer}}},
-	"internal/dispatch/delivery/store.go": {
-		"UpsertRunJobs": {{"with locked as materialized ( select repo, run_id, run_attempt, $12 and completed_at is not null and run_attempt is not distinct from $11::integer as proves from delivery_runs where repo = $1 and run_id = $2 for no key update )", lockInsideALargerStatement}}},
-	"internal/dispatch/delivery/window_checks.go": {
-		"recordLegacyWindowObservation": {{"from pull_request_window_checks where repo = $1 and number = $2 and head_sha = $3 for update", rowLockReadsItsAnswer}}},
-	"internal/dispatch/delivery/window_event_checks.go": {
-		"recordWindowObservation": {{"from pull_request_event_window_checks where repo = $1 and number = $2 and head_sha = $3 for update", rowLockReadsItsAnswer}}},
-	"internal/dispatch/delivery/window_github_readiness_events.go": {
-		"invalidateWindowReadiness": {{"order by f.number for update of f", rowLockReadsItsAnswer}}},
-	"internal/dispatch/delivery/window_github_readiness_sweep.go": {
-		"storeReadinessSubject": {{"where f.repo = $1 and f.number = $2 for update of f", rowLockReadsItsAnswer}}},
-	"internal/dispatch/delivery/window_mergeable.go": {
-		"writeMergeableTarget": {{"select updated_at < $3, head_sha from pull_request_window_facts where repo = $1 and number = $2 for update", rowLockReadsItsAnswer}}},
-	"internal/dispatch/delivery/window_reconcile.go": {
-		"keepChecksFailure":       {{"select version is not distinct from $4::bigint from pull_request_event_window_checks", rowLockReadsItsAnswer}},
-		"markUnread":              {{"select updated_at < $3 from pull_request_window_facts where repo = $1 and number = $2 for update", rowLockReadsItsAnswer}},
-		"parkLinkReads":           {{"with locked as materialized ( select l.number from pull_request_link_reads l", lockInsideALargerStatement}},
-		"windowChecksVersionLock": {{"select version is not distinct from $4::bigint from pull_request_event_window_checks", rowLockReadsItsAnswer}},
-		"writePull":               {{"select updated_at < $3, (queued or queue_request is not null)", rowLockReadsItsAnswer}}},
-	"internal/dispatch/delivery/window_repair.go": {
-		"finishWindowEvents":      {{"select caught_up_at from merge_window_event_stream where stream = $1 for update", rowLockReadsItsAnswer}},
-		"markWindowLostBaseMove":  {{"from merge_window_repositories where repo = $1 for update", rowLockReadsItsAnswer}},
-		"markWindowOwedBaseMoves": {{"select base_ref from merge_window_base_moves_owed where repo = $1 order by base_ref for update", rowLockReadsItsAnswer}}},
-	"internal/dispatch/docs/block_index_roll.go": {
-		"markVersionedDocuments": {{"with held as ( select b.artifact_id from document_block_versions b", lockInsideALargerStatement}},
-		"readEventsAfterCursor":  {{"with held as ( select b.artifact_id from document_block_versions b", lockInsideALargerStatement}}},
-	"internal/dispatch/docs/decision_restore.go": {
-		"readState": {{"where a.issue_key = $1 and a.kind = 'question' order by a.id for no key update", rowLockReadsItsAnswer}}},
-	"internal/dispatch/docs/decision_step_catch_up.go": {
-		"catchUpAsk": {{"from asks where id = $1::uuid for no key update", rowLockReadsItsAnswer}}},
-	"internal/dispatch/docs/service.go": {
-		"lockSettlementCursor": {{"select pg_advisory_xact_lock(hashtext($1))", lockUnderABoundOfItsOwn}}},
-	"internal/dispatch/events/broker.go": {
-		"lockEventOwner": {
-			{"from projects where key = $1 for no key update", rowLockReadsItsAnswer},
-			{"from artifacts where id = $1 and issue_key is null for no key update", rowLockReadsItsAnswer},
-			{"from issues where key = $1 for no key update", rowLockReadsItsAnswer}}},
-	"internal/dispatch/goingrun/lease.go": {
-		"ReleaseInstance": {{"select id::text from going_runs where lease_owner = $1 and state = 'working' order by id for no key update", rowLockReadsItsAnswer}},
-		"ReserveDecision": {{"with held as materialized ( select id, lease_ends_at,", lockInsideALargerStatement}},
-		"lockLease":       {{"with lease as materialized ( select lease_ends_at from going_runs", lockInsideALargerStatement}}},
-	"internal/dispatch/goingrun/plan_transition.go": {
-		"LockOwned": {{"select r.state, statement_timestamp() + make_interval(secs =>", rowLockReadsItsAnswer}}},
-	"internal/dispatch/goingrun/terminal.go": {
-		"Stop": {{"select r.state from going_runs r where", rowLockReadsItsAnswer}}},
-	"internal/dispatch/graphcensus/backfill_asks.go": {
-		"askFollowerRowsRead":   {{"select f.ask_id::text, f.session_id, f.since from ask_followers f", rowLockReadsItsAnswer}},
-		"writeAskFollowerBatch": {{"select f.ask_id::text, f.session_id, f.since from ask_followers f", rowLockReadsItsAnswer}}},
-	"internal/dispatch/graphcensus/backfill_block_refs.go": {
-		"HeldBlockRefRowsStatement": {{"select r.artifact_id::text, r.block_id, r.kind, r.to_kind, r.to_id from block_refs r", rowLockReadsItsAnswer}},
-		"heldBlockRefRows":          {{"select r.artifact_id::text, r.block_id, r.kind, r.to_kind, r.to_id from block_refs r", rowLockReadsItsAnswer}}},
-	"internal/dispatch/graphcensus/backfill_blocks.go": {
-		"HeldBlockRowsStatement": {{"order by d.artifact_id, d.block_id for update of d", rowLockReadsItsAnswer}},
-		"heldBlockRows":          {{"order by d.artifact_id, d.block_id for update of d", rowLockReadsItsAnswer}}},
-	"internal/dispatch/graphcensus/orphans.go": {
-		"StateOrphanedGone": {{"select state from graph_nodes where kind = $1 and id = $2 for update", rowLockReadsItsAnswer}}},
-	"internal/dispatch/graphstore/interaction.go": {
-		"WriteRun": {{"from going_requests where id = $1::uuid for no key update", rowLockReadsItsAnswer}}},
-	"internal/dispatch/legion/cursor.go": {
-		"lockedCursorQuery": {{"from legion_event_cursors where project = $1 for update", rowLockReadsItsAnswer}},
-		"readPosition": {
-			{"select state_url from legion_settings where project = $1 for share", rowLockReadsItsAnswer},
-			{"from legion_event_cursors where project = $1 for update", rowLockReadsItsAnswer}},
-		"resetCursor": {{"from legion_event_cursors where project = $1 for update", rowLockReadsItsAnswer}}},
-	"internal/dispatch/legion/store.go": {
-		"writeSetting": {{"select state_url from legion_settings where project = $1 for update", rowLockReadsItsAnswer}}},
-	"internal/dispatch/mergebot/mergebotstore/discard.go": {
-		"DiscardStaging": {{"select discarded_at is not null,ended_at is not null from merge_bot_stagings where repo=$1 and id=$2 for update", rowLockReadsItsAnswer}}},
-	"internal/dispatch/mergebot/mergebotstore/landing.go": {
-		"FailLanding": {{"select landing_failure from merge_bot_stagings where repo=$1 and id=$2 and ended_at is null for update", rowLockReadsItsAnswer}},
-		"IntendMerge": {{"with authority as ( select s.repo,s.id from merge_bot_stagings s", lockInsideALargerStatement}},
-		"updateMerge": {{"from merge_bot_merges where id=$1 and staging is not null for update", rowLockReadsItsAnswer}}},
-	"internal/dispatch/mergebot/mergebotstore/runner_events.go": {
-		"lockRunnerPosition": {{"select stream_sequence, stream_id from merge_bot_runner_event_positions where durable = $1 for update", rowLockReadsItsAnswer}}},
-	"internal/dispatch/mergebot/mergebotstore/staging.go": {
-		"StartStaging": {
-			{"select id from merge_bot_stagings where repo=$1 and ended_at is null for update", rowLockReadsItsAnswer},
-			{"where d.repo=$1 for share of d,p,j", rowLockReadsItsAnswer}},
-		"transition": {{"select ended_at from merge_bot_stagings where repo=$1 and id=$2 for update", rowLockReadsItsAnswer}}},
-	"internal/dispatch/mergebot/mergebotstore/staging_half_facts.go": {
-		"RetireStagingHalf": {
-			{"select halves,consumed_halves,members from merge_bot_stagings", rowLockReadsItsAnswer},
-			{"select xmin::text from pull_request_heads where repo=$1 and number=$2 for share", rowLockReadsItsAnswer}}},
-	"internal/dispatch/mergebot/mergebotstore/staging_halves.go": {
-		"consumeStartedHalfTx": {{"select halves,consumed_halves,members from merge_bot_stagings", rowLockReadsItsAnswer}}},
-	"internal/dispatch/mergebot/mergebotstore/store.go": {
-		"RecordGroup": {{"select judgement from merge_bot_judgements where repo = $1 for update", rowLockReadsItsAnswer}}},
-	"internal/dispatch/mergewindow/cancel/calls.go": {
-		"recordAttempt": {{"with held as ( select repo, source_guid from merge_group_cancel_events", lockInsideALargerStatement}},
-		"RecordAttempt": {{"with held as ( select repo, source_guid from merge_group_cancel_events", lockInsideALargerStatement}}},
-	"internal/dispatch/outbox/publisher.go": {
-		"recordBatch": {{"order by e.id for no key update of e", lockInsideALargerStatement}}},
-	"internal/dispatch/outbox/role_expiry.go": {
-		"lockPublisherHold": {{"from duty_holds where name = $1 for share", rowLockReadsItsAnswer}}},
-	"internal/dispatch/podview/shared_metrics.go": {
-		"publishMetricSnapshot": {{"order by cache.session_id for update of cache ) update podview_metric_cache", lockInsideALargerStatement}},
-		"refreshMetric":         {{"order by cache.session_id for update of cache ) update podview_metric_cache", lockInsideALargerStatement}}},
-	"internal/dispatch/prioritystore/read.go": {
-		"ReadForWrite": {{"from priority_nodes where kind = 'priority' and id = $1 and state = 'live' for update", rowLockReadsItsAnswer}}},
-	"internal/dispatch/push/deliveries.go": {
-		"sendOne": {
-			{"and d.sent_at is null for no key update of s", rowLockReadsItsAnswer},
-			{"select generation from user_sessions where login = $1 for share", rowLockReadsItsAnswer}}},
-	"internal/dispatch/refs/one_source_seed.go": {
-		"oneSourceSeedCursorQuery": {{"select kind, after_id::text from refs_one_source_seed_cursor where done_at is null order by position limit 1 for update", rowLockReadsItsAnswer}},
-		"SeedOneSourceBatch":       {{"select kind, after_id::text from refs_one_source_seed_cursor where done_at is null order by position limit 1 for update", rowLockReadsItsAnswer}}},
-	"internal/dispatch/store/cursor_fill.go": {
-		"cursorQuery": {{"select cursor, done from for update", rowLockReadsItsAnswer}}},
-	"internal/dispatch/store/document_search_fill.go": {
-		"fillDocumentSearchBatchQuery": {{"with progress as ( select artifact_id from document_search_backfill for update )", lockInsideALargerStatement}}},
-	"internal/dispatch/store/embedding_project_key_fill.go": {
-		"fillEmbeddingProjectKeysBatch":       {{"select kind, id from embeddings_project_key_backfill for update", rowLockReadsItsAnswer}},
-		"fillEmbeddingProjectKeysCursorQuery": {{"select kind, id from embeddings_project_key_backfill for update", rowLockReadsItsAnswer}}},
-	"internal/dispatch/store/embeddings_write_counts_triggers.go": {
-		"InstallEmbeddingsWriteCountsTriggers": {{"lock table public.embeddings in share row exclusive mode", lockUnderABoundOfItsOwn}}},
-	"internal/dispatch/store/github_connection_refresh.go": {
-		"refreshStands": {{"select state = 'connected' and access_token is not distinct from $3 from github_connections", rowLockReadsItsAnswer}}},
-	"internal/dispatch/store/github_connections.go": {
-		"Unlink": {{"and state <> 'unlinked' for update", rowLockReadsItsAnswer}}},
-	"internal/dispatch/store/github_link_flow.go": {
-		"CompleteLink": {{"and state = 'connected' and connection_generation = $3 for update", rowLockReadsItsAnswer}}},
-	"internal/dispatch/store/github_snippets.go": {
-		"Publish": {
-			{"select generation from github_repository_generations where repository = $1 for update", rowLockReadsItsAnswer},
-			{"select lease_until > clock_timestamp() from github_read_claims", rowLockReadsItsAnswer},
-			{"select true from github_connections where issuer = $1", rowLockReadsWhetherARowAnswered}}},
-	"internal/dispatch/store/meaning_vectors_partitions.go": {
-		"attachMeaningVectorPartitionInTx": {{"lock table public.meaning_vectors_default in access exclusive mode", lockUnderABoundOfItsOwn}}},
-	"internal/dispatch/store/peoplestore/browser_principals.go": {
-		"bindPrincipalRun": {{"select issuer, subject, run::text, signin_epoch from browser_principals", rowLockReadsItsAnswer}}},
-	"internal/dispatch/store/peoplestore/people.go": {
-		"EndSubject": {{"select coalesce(sub, '') from people where email = $1 for update", rowLockReadsItsAnswer}},
-		"signIn":     {{"select coalesce(sub, ''), signin_epoch from people", rowLockReadsItsAnswer}}},
-	"internal/dispatch/store/search_items.go": {
-		"fillBM25CountsBatch":        {{"select kind, id, done, force from search_items_bm25_terms_fill for update", rowLockReadsItsAnswer}},
-		"fillSearchItemsBatch":       {{"select kind, id, done from search_items_fill for update", rowLockReadsItsAnswer}},
-		"fillSearchItemsCursorQuery": {{"select kind, id, done from search_items_fill for update", rowLockReadsItsAnswer}}},
-	"internal/dispatch/store/session_titles_fill.go": {
-		"fillSessionTitlesBatch":       {{"select session_id from session_titles_backfill for update", rowLockReadsItsAnswer}},
-		"fillSessionTitlesCursorQuery": {{"select session_id from session_titles_backfill for update", rowLockReadsItsAnswer}}},
-	"internal/dispatch/store/text_tree_partitions.go": {
-		"guardedDropTextTreePartition": {{"in access exclusive mode", lockUnderABoundOfItsOwn}},
-		"withTextTreePartitionKey":     {{"select pg_advisory_xact_lock($1)", lockUnderABoundOfItsOwn}}},
-	"internal/dispatch/textversions/fill.go": {
-		"lockCursor":      {{"from public.search_text_versions_fill where id = 1 for update", rowLockReadsItsAnswer}},
-		"lockCursorQuery": {{"from public.search_text_versions_fill where id = 1 for update", rowLockReadsItsAnswer}}},
-	"internal/dispatch/workflowstore/write.go": {
-		"putNode": {{"select attributes, made_by, made_at from workflow_nodes where kind = $1 and id = $2 for update", rowLockReadsItsAnswer}}},
-	"internal/pgmigrate/lock.go": {
-		"takeFirstLocks": {{"lock table , in share update exclusive mode", migrationLockWait}}},
+const exemptionFile = "lockwaits_exemptions.go"
+
+func loadExemptions(pass *analysis.Pass, within string) map[string]map[string][]exemption {
+	table := within + "/" + exemptionFile
+	if !inScope(table) {
+		return nil
+	}
+	if strings.HasSuffix(within, "_test") && !slices.ContainsFunc(pass.Files, func(file *ast.File) bool {
+		return !strings.HasSuffix(pass.Fset.File(file.Package).Name(), "_test.go")
+	}) {
+		return nil
+	}
+	rows := astread.PackageTable(pass, exemptionFile, "//lockwaits:exempt", 4)
+	if len(rows) == 0 {
+		return nil
+	}
+	if at, ok := report.SiteOf(pass, rows[0].At); !ok || at.Path != table {
+		report.Reportf(pass, rows[0].At, "%s must belong to package %s", exemptionFile, pass.Pkg.Path())
+		return nil
+	}
+	exemptions := make(map[string]map[string][]exemption)
+	for _, row := range rows {
+		filename, location, statement, why := row.Fields[0], row.Fields[1], row.Fields[2], reason(row.Fields[3])
+		if strings.ContainsAny(filename, `/\`) || !strings.HasSuffix(filename, ".go") ||
+			strings.HasPrefix(filename, ".") || strings.HasPrefix(filename, "_") ||
+			strings.HasSuffix(filename, "_test.go") || filename == exemptionFile {
+			report.Reportf(pass, row.At, "%s must name a non-test Go file in its own package, got %q", exemptionFile, filename)
+			continue
+		}
+		name, field, hasField := strings.Cut(location, ".")
+		if !token.IsIdentifier(name) || hasField && !token.IsIdentifier(field) {
+			report.Reportf(pass, row.At, "%s has invalid location %q; use a declaration name or value.field", exemptionFile, location)
+			continue
+		}
+		switch why {
+		case rowLockReadsItsAnswer, rowLockReadsWhetherARowAnswered, lockInsideALargerStatement, lockUnderABoundOfItsOwn, migrationLockWait:
+		default:
+			report.Reportf(pass, row.At, "%s has unknown reason %q", exemptionFile, why)
+			continue
+		}
+		rel := within + "/" + filename
+		byLocation := exemptions[rel]
+		if byLocation == nil {
+			byLocation = make(map[string][]exemption)
+			exemptions[rel] = byLocation
+		}
+		entries := byLocation[location]
+		if slices.ContainsFunc(entries, func(entry exemption) bool { return entry.statement == statement }) {
+			report.Reportf(pass, row.At, "%s repeats the SQL fragment %q for %s %s", exemptionFile, statement, filename, location)
+			continue
+		}
+		byLocation[location] = append(entries, exemption{statement: statement, reason: why})
+	}
+	return exemptions
 }
 
 // LockFunctions are the SQL functions the migrations of internal/dispatch/store/migrations define
@@ -505,7 +331,6 @@ var pastTheRolesDefaultTest = regexp.MustCompile(`^Test\w*PastTheRolesDefault$`)
 
 type scan struct {
 	*reader
-	rules      rules
 	files      []*file
 	toAHelper  map[ast.Expr]bool
 	rangesOver map[*ast.CallExpr]rangeLoop
@@ -518,10 +343,10 @@ func (listed rules) run(pass *analysis.Pass) error {
 	if !ok {
 		return nil
 	}
+	exemptions := loadExemptions(pass, within)
 	folded := pass.ResultOf[sqltext.Analyzer].(*sqltext.Result)
 	s := &scan{
 		reader:     &reader{pass: pass, folded: folded, lockFunctions: listed.lockFunctions},
-		rules:      listed,
 		toAHelper:  map[ast.Expr]bool{},
 		rangesOver: map[*ast.CallExpr]rangeLoop{},
 		builders:   map[types.Object]string{},
@@ -570,10 +395,10 @@ func (listed rules) run(pass *analysis.Pass) error {
 			}
 			found[f.rel][location] = true
 			helper := slices.Contains(listed.helperSites[f.rel], location)
-			entries, exempt := listed.exemptions[f.rel][location]
+			entries, exempt := exemptions[f.rel][location]
 			switch {
 			case helper && exempt:
-				report.Reportf(pass, sites[0].at, "%s %s is in lockwaits.HelperSites and in lockwaits.Exemptions: name it in one", f.rel, location)
+				report.Reportf(pass, sites[0].at, "%s %s is in lockwaits.HelperSites and in %s: name it in one", f.rel, location, exemptionFile)
 			case helper:
 				if helperSite == nil {
 					helperSite = &sites[0]
@@ -584,8 +409,8 @@ func (listed rules) run(pass *analysis.Pass) error {
 			default:
 				for _, at := range sites {
 					report.Reportf(pass, at.at, "%s %s takes a lock that waits, outside the lock-wait helpers and on neither list: %s. "+
-						"Send it through store.ExecLockWait, store.QueueLockWait or WriteBatch.QueueLockWait, or name it in lockwaits.Exemptions with its reason",
-						at.file, at.location, at.statement)
+						"Send it through store.ExecLockWait, store.QueueLockWait or WriteBatch.QueueLockWait, or name it in %s with its reason",
+						at.file, at.location, at.statement, exemptionFile)
 				}
 			}
 		}
@@ -602,15 +427,12 @@ func (listed rules) run(pass *analysis.Pass) error {
 			}
 		}
 	}
-	for _, rel := range slices.Sorted(maps.Keys(listed.exemptions)) {
-		if path.Dir(rel) != within {
-			continue
-		}
-		for _, location := range slices.Sorted(maps.Keys(listed.exemptions[rel])) {
+	for _, rel := range slices.Sorted(maps.Keys(exemptions)) {
+		for _, location := range slices.Sorted(maps.Keys(exemptions[rel])) {
 			if found[rel][location] {
 				continue
 			}
-			for _, entry := range listed.exemptions[rel][location] {
+			for _, entry := range exemptions[rel][location] {
 				report.Absence(pass, declarationOf(byPath[rel], location), "%s", staleExemption(rel, location, entry))
 			}
 		}
@@ -844,16 +666,16 @@ func (s *scan) checkExemptions(f *file, location string, sites []site, entries [
 		}
 		switch len(naming) {
 		case 0:
-			report.Reportf(s.pass, at.at, "%s %s takes a lock that waits, outside the lock-wait helpers, and no entry of its location in lockwaits.Exemptions names it: %s. "+
+			report.Reportf(s.pass, at.at, "%s %s takes a lock that waits, outside the lock-wait helpers, and no entry of its location in %s names it: %s. "+
 				"Send it through store.ExecLockWait, store.QueueLockWait or WriteBatch.QueueLockWait, or add an entry that names it with its reason",
-				at.file, at.location, at.statement)
+				at.file, at.location, exemptionFile, at.statement)
 		case 1:
 			if problem := why.problem(at, f.statements[location], s.lockFunctions); problem != "" {
 				report.Reportf(s.pass, at.at, "%s", problem)
 			}
 		default:
-			report.Reportf(s.pass, at.at, "%s %s takes a lock that waits that %d entries of lockwaits.Exemptions name (%s): make each name one statement: %s",
-				at.file, at.location, len(naming), strings.Join(naming, ", "), at.statement)
+			report.Reportf(s.pass, at.at, "%s %s takes a lock that waits that %d entries of %s name (%s): make each name one statement: %s",
+				at.file, at.location, len(naming), exemptionFile, strings.Join(naming, ", "), at.statement)
 		}
 	}
 	for index, entry := range entries {
@@ -861,15 +683,15 @@ func (s *scan) checkExemptions(f *file, location string, sites []site, entries [
 		case named[index] == 0:
 			report.Reportf(s.pass, declarationOf(f.syntax, location), "%s", staleExemption(f.rel, location, entry))
 		case named[index] > 1:
-			report.Reportf(s.pass, declarationOf(f.syntax, location), "%s %s's entry %q in lockwaits.Exemptions names %d locks that wait there: make it name one",
-				f.rel, location, entry.statement, named[index])
+			report.Reportf(s.pass, declarationOf(f.syntax, location), "%s %s's entry %q in %s names %d locks that wait there: make it name one",
+				f.rel, location, entry.statement, exemptionFile, named[index])
 		}
 	}
 }
 
 func staleExemption(file, location string, entry exemption) string {
-	return fmt.Sprintf("%s %s is in lockwaits.Exemptions, but the rule finds no lock that waits there that its entry %q names: drop the entry, or name the statement the lock moved to",
-		file, location, entry.statement)
+	return fmt.Sprintf("%s %s is in %s, but the rule finds no lock that waits there that its entry %q names: drop the entry, or name the statement the lock moved to",
+		file, location, exemptionFile, entry.statement)
 }
 
 func (why reason) problem(at site, statements []string, lockFunctions map[string]bool) string {
@@ -902,5 +724,5 @@ func (why reason) problem(at site, statements []string, lockFunctions map[string
 	if fault == "" {
 		return ""
 	}
-	return fmt.Sprintf("%s %s is in lockwaits.Exemptions as %s, but %s: %s", at.file, at.location, why, fault, at.statement)
+	return fmt.Sprintf("%s %s is in %s as %s, but %s: %s", at.file, at.location, exemptionFile, why, fault, at.statement)
 }

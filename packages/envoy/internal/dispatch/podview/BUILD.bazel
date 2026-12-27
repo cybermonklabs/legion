@@ -5,6 +5,7 @@ go_library(
     srcs = [
         "bigquery.go",
         "bindings.go",
+        "lockwaits_exemptions.go",
         "podview.go",
         "series.go",
         "shared_metrics.go",

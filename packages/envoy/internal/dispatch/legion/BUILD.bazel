@@ -12,6 +12,7 @@ go_library(
         "cursor.go",
         "intake.go",
         "issue.go",
+        "lockwaits_exemptions.go",
         "phase_work.go",
         "session_title.go",
         "state.go",

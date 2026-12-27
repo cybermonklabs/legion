@@ -10,6 +10,7 @@ go_library(
         "doc.go",
         "flight.go",
         "importer.go",
+        "lockwaits_exemptions.go",
         "push.go",
         "ticker.go",
     ],

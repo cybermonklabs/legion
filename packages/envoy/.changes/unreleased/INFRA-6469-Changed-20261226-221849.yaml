@@ -1,0 +1,9 @@
+kind: Changed
+body: >-
+  The Go analyzers read Dispatch's plain-text cut and waiting-lock exemptions from the packages
+  they cover rather than storing the two lists in the shared analyzer executable.
+  The analyzers continue to reject unlisted operations, stale and ambiguous entries,
+  and invalid reasons. Package-owned tables must remain in the typed Go build.
+time: 2026-12-26T22:18:49Z
+custom:
+  Issue: INFRA-6469

@@ -5,6 +5,7 @@ go_library(
     srcs = [
         "align.go",
         "bounds.go",
+        "headcuts_exemptions.go",
         "split.go",
         "windows.go",
     ],

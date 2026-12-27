@@ -1,12 +1,24 @@
-load("//bazel/go:defs.bzl", "go_library")
+load("//bazel/go:defs.bzl", "go_analysis_test", "go_library")
 
 go_library(
     name = "astread",
-    srcs = ["astread.go"],
+    srcs = [
+        "astread.go",
+        "table.go",
+    ],
     importpath = "github.com/sjawhar/envoy/internal/lint/internal/astread",
     visibility = ["//packages/envoy/internal/lint:__subpackages__"],
     deps = [
         "//packages/envoy/internal/lint/internal/report",
         "@org_golang_x_tools//go/analysis",
     ],
+)
+
+go_analysis_test(
+    name = "astread_test",
+    size = "small",  # keep
+    timeout = "short",  # keep
+    srcs = ["table_test.go"],
+    embed = [":astread"],
+    deps = ["@org_golang_x_tools//go/analysis"],
 )

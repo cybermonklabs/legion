@@ -1,0 +1,17 @@
+package api
+
+//lockwaits:exempt ["exempt.go", "readAnswer", "select body from messages where id = $1 for update", "a row lock whose answer its caller reads"]
+//lockwaits:exempt ["exempt.go", "readWhetherAnswered", "select 1 from project_controllers", "a row lock whose caller reads whether a row answered"]
+//lockwaits:exempt ["exempt.go", "lockAhead", "with locked as (select id from messages", "a lock inside a larger statement, ahead of the write or the read it guards"]
+//lockwaits:exempt ["exempt.go", "lockUnderItsBound", "select pg_advisory_xact_lock(hashtext($1))", "a lock that keeps a bound of its own"]
+//lockwaits:exempt ["exempt.go", "readTwoAnswers", "where id = $1 for update", "a row lock whose answer its caller reads"]
+//lockwaits:exempt ["exempt.go", "readWithTwoEntries", "select body from messages", "a row lock whose answer its caller reads"]
+//lockwaits:exempt ["exempt.go", "readWithTwoEntries", "where id = $1 for update", "a row lock whose answer its caller reads"]
+//lockwaits:exempt ["exempt.go", "constantRead", "select 1 from messages", "a row lock whose answer its caller reads"]
+//lockwaits:exempt ["exempt.go", "wrongConstant", "select body from messages", "a row lock whose caller reads whether a row answered"]
+//lockwaits:exempt ["exempt.go", "notWith", "select body from messages for update", "a lock inside a larger statement, ahead of the write or the read it guards"]
+//lockwaits:exempt ["exempt.go", "noTimeout", "select pg_advisory_xact_lock(hashtext($1))", "a lock that keeps a bound of its own"]
+//lockwaits:exempt ["exempt.go", "notMigration", "lock table issues", "a migration's lock wait under pgmigrate.LockTimeout"]
+//lockwaits:exempt ["exempt.go", "staleEntry", "for update", "a row lock whose answer its caller reads"]
+//lockwaits:exempt ["gone.go", "goneFunction", "for update", "a row lock whose answer its caller reads"]
+//lockwaits:exempt ["helpers.go", "lockTwice", "select pg_advisory_xact_lock(12)", "a row lock whose answer its caller reads"]

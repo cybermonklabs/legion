@@ -18,32 +18,6 @@ var testHelperSites = map[string][]string{
 	"internal/dispatch/store/ownerlock.go":     {"OwnerLockStatement", "OwnersLock", "QueueLockOwner", "ownerLockExclusive", "ownersLock"},
 }
 
-var testExemptions = map[string]map[string][]exemption{
-	"internal/dispatch/api/exempt.go": {
-		"readAnswer":          {{"select body from messages where id = $1 for update", rowLockReadsItsAnswer}},
-		"readWhetherAnswered": {{"select 1 from project_controllers", rowLockReadsWhetherARowAnswered}},
-		"lockAhead":           {{"with locked as (select id from messages", lockInsideALargerStatement}},
-		"lockUnderItsBound":   {{"select pg_advisory_xact_lock(hashtext($1))", lockUnderABoundOfItsOwn}},
-		"readTwoAnswers":      {{"where id = $1 for update", rowLockReadsItsAnswer}},
-		"readWithTwoEntries": {
-			{"select body from messages", rowLockReadsItsAnswer},
-			{"where id = $1 for update", rowLockReadsItsAnswer}},
-		"constantRead":  {{"select 1 from messages", rowLockReadsItsAnswer}},
-		"wrongConstant": {{"select body from messages", rowLockReadsWhetherARowAnswered}},
-		"notWith":       {{"select body from messages for update", lockInsideALargerStatement}},
-		"noTimeout":     {{"select pg_advisory_xact_lock(hashtext($1))", lockUnderABoundOfItsOwn}},
-		"notMigration":  {{"lock table issues", migrationLockWait}},
-		"staleEntry":    {{"for update", rowLockReadsItsAnswer}}},
-	"internal/dispatch/api/gone.go": {
-		"goneFunction": {{"for update", rowLockReadsItsAnswer}}},
-	"internal/dispatch/api/helpers.go": {
-		"lockTwice": {{"select pg_advisory_xact_lock(12)", rowLockReadsItsAnswer}}},
-	"internal/dispatch/legion/store.go": {
-		"writeSetting": {{"select state_url from legion_settings where project = $1 for update", rowLockReadsItsAnswer}}},
-	"internal/pgmigrate/lock.go": {
-		"takeFirstLocks": {{"lock table , in share update exclusive mode", migrationLockWait}}},
-}
-
 var testLockFunctions = []string{"planted_lock", "priority_members_lock"}
 
 // Each lock that waits outside the lock-wait helpers and on neither list is reported: an advisory
@@ -65,14 +39,33 @@ var testLockFunctions = []string{"planted_lock", "priority_members_lock"}
 // one), a value that is not text, the exemptions whose reasons hold, locks that wait for nothing (a
 // try, skip locked, nowait), the two spellings of a table lock beyond the rule's reach, a test file,
 // test support, a package outside the scope roots, a pass that holds none of its package's test
-// files (api's plain pass) and a helper-site package with no test file are not.
+// files, and a helper-site package with no test file are not.
 func TestALockOutsideTheLockWaitHelpersIsReported(t *testing.T) {
 	t.Parallel()
 	const module = report.ModulePath + "/internal/"
-	got := linttest.Reported(t, analysistest.TestData(), newAnalyzer(testHelperSites, testExemptions, testLockFunctions), linttest.Unmatched,
+	passes := analysistest.Run(t, analysistest.TestData(), newAnalyzer(testHelperSites, testLockFunctions),
 		module+"dispatch/api", module+"dispatch/dashboard", module+"dispatch/legion", module+"dispatch/store", module+"dispatch/store/storetest",
 		module+"other", module+"pgmigrate")
-	linttest.Expect(t, got)
+	if !slices.ContainsFunc(passes, func(pass *analysistest.Result) bool {
+		return pass.Err == nil && pass.Action.Package.PkgPath == module+"dispatch/api_test"
+	}) {
+		t.Error("the analyzer did not run on the external API test package")
+	}
+}
+
+func TestExemptionRowsMustNameAUniqueLockInTheirOwnPackage(t *testing.T) {
+	t.Parallel()
+	const owner = report.ModulePath + "/internal/dispatch/tableowner"
+	const table = "internal/dispatch/tableowner: internal/dispatch/tableowner/lockwaits_exemptions.go:"
+	got := linttest.Reported(t, analysistest.TestData(), Analyzer, linttest.Unmatched, owner)
+	linttest.Expect(t, got,
+		`internal/dispatch/tableowner: internal/dispatch/tableowner/locks.go:12: lockwaits: internal/dispatch/tableowner/locks.go unknownReason takes a lock that waits, outside the lock-wait helpers and on neither list: select body from messages where id = $1 for update.`,
+		table+`10: lockwaits: lockwaits_exemptions.go has invalid location "distinctAnswers.extra.invalid"`,
+		table+`6: lockwaits: lockwaits_exemptions.go repeats the SQL fragment "select body from messages" for locks.go duplicateAnswer`,
+		table+`7: lockwaits: lockwaits_exemptions.go has unknown reason "rowLockReadsItsAnswer"`,
+		table+`8: lockwaits: lockwaits_exemptions.go must name a non-test Go file in its own package, got "../api/exempt.go"`,
+		table+`9: lockwaits: lockwaits_exemptions.go must name a non-test Go file in its own package, got "locks_test.go"`,
+	)
 }
 
 // takesALockThatWaits reads each spelling Postgres takes of a table lock that waits, with or

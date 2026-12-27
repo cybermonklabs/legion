@@ -18,6 +18,7 @@ go_library(
         "census_projections.go",
         "graphcensus.go",
         "issue_resolved.go",
+        "lockwaits_exemptions.go",
         "moves.go",
         "object_pass_owed.go",
         "orphans.go",

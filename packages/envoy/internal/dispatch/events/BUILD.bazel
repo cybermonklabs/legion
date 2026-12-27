@@ -8,6 +8,7 @@ go_library(
         "horizon_sharing.go",
         "horizon_writers.go",
         "identity.go",
+        "lockwaits_exemptions.go",
         "observer.go",
         "owner_rows.go",
         "repository_projects.go",

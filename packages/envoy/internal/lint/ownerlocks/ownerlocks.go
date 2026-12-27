@@ -36,8 +36,7 @@ var (
 // Excluded names each package, with the packages under it, whose statements the rule does not
 // read, with the reason.
 var Excluded = map[string]string{
-	report.ModulePath + "/internal/lint": "the code-rule analyzers hold the statements their rules are about as data, such as " +
-		"lockwaits.Exemptions' row locks, and send no statement to Postgres",
+	report.ModulePath + "/internal/lint": "the code-rule analyzers hold SQL as data for their checks and send no statement to Postgres",
 }
 
 func excluded(path string) bool {

@@ -5,6 +5,7 @@ go_library(
     srcs = [
         "deliveries.go",
         "doc.go",
+        "lockwaits_exemptions.go",
         "payload.go",
         "sender.go",
     ],

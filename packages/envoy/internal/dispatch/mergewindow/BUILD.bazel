@@ -17,6 +17,7 @@ go_library(
         "evaluator_state.go",
         "github_readiness.go",
         "head_checks.go",
+        "headcuts_exemptions.go",
         "model.go",
         "publisher.go",
         "queuecap.go",

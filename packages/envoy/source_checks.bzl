@@ -4,6 +4,17 @@ load("//bazel/tools:defs.bzl", "with_tools_test")
 
 _GOFMT_TAG = "envoy-gofmt"
 
+def envoy_require_analysis_tables(target, srcs, importpath):
+    """Require exemption tables in the owning library before any build variant selects files."""
+    prefix = "packages/envoy/"
+    package = native.package_name()
+    if not package.startswith(prefix) or importpath != "github.com/sjawhar/envoy/" + package[len(prefix):]:
+        return
+    for table in native.glob(["headcuts_exemptions.go", "lockwaits_exemptions.go"], allow_empty = True):
+        label = native.package_relative_label(":" + table)
+        if type(srcs) not in ("list", "tuple") or not any([native.package_relative_label(src) == label for src in srcs]):
+            fail("%s must include its %s in srcs unconditionally" % (target, table))
+
 def envoy_source_checks():
     """Declare migration inputs and Go formatting checks for this package."""
     package = native.package_name()

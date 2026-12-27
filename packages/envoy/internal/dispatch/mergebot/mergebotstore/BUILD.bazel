@@ -10,6 +10,7 @@ go_library(
         "fork_departures.go",
         "judgements.go",
         "landing.go",
+        "lockwaits_exemptions.go",
         "outcome_claims.go",
         "queue_entry_start.go",
         "run_causes.go",

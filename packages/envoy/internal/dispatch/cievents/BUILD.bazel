@@ -11,6 +11,7 @@ go_library(
         "handlers.go",
         "jobs.go",
         "lanestart.go",
+        "lockwaits_exemptions.go",
         "owed.go",
         "record.go",
         "record_statuses.go",

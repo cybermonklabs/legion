@@ -118,7 +118,7 @@ func lockByVariable(ctx context.Context, tx pgx.Tx) error {
 
 // lockTwice is on both lists.
 func lockTwice(ctx context.Context, tx pgx.Tx) error {
-	return store.ExecLockWait(ctx, tx, `select pg_advisory_xact_lock(12)`) // want `^lockwaits: internal/dispatch/api/helpers\.go lockTwice is in lockwaits\.HelperSites and in lockwaits\.Exemptions: name it in one$`
+	return store.ExecLockWait(ctx, tx, `select pg_advisory_xact_lock(12)`) // want `^lockwaits: internal/dispatch/api/helpers\.go lockTwice is in lockwaits\.HelperSites and in lockwaits_exemptions\.go`
 }
 
 func unlockedHelper(ctx context.Context, tx pgx.Tx) error { // want `^lockwaits: internal/dispatch/api/helpers\.go unlockedHelper is in lockwaits\.HelperSites, but the rule finds no lock that waits there`
