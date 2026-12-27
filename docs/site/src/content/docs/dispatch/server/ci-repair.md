@@ -37,6 +37,19 @@ The intake fetches by the durable's name, so a batch fetched across a replacemen
 It judges a batch only when the consumer it reads after the fetch is the one it read before it, and it keeps the consumer it read even when a later read of that watch fails.
 A batch it cannot name proves nothing: the intake hands it back, and judges the new consumer's own deliveries from the replacement's start.
 
+A copy the lane fetched and never applied leaves no jump: the durable delivered it, and once a later copy commits, the lane's checkpoint has passed it.
+So the intake keeps a row for each copy it fetches from the copy durable, in `ci_copy_fetches`, written before it applies or hands back any copy of the batch, and deletes the row in the transaction that commits the copy's apply.
+A held copy or one handed back keeps its row, and a batch whose rows cannot be written is handed back unapplied.
+Once the durable's acknowledgement floor passes a row, the durable will not deliver that copy again: the floor passes a copy only when it is acknowledged, when its delivery limit is spent, or when the stream removed it.
+The durable reports its floor past a copy whose delivery limit is spent only at its next acknowledgement, so that copy is judged once a later copy is acknowledged.
+At each watch the intake deletes the rows the floor passed, and records each of their copies as lost, a `fetched_not_applied` gap row the durable proved, unless the copy's delivery has a claim of its kind with no hold pending, or the copy was parked.
+A copy whose claim still waits on a hold counts as lost, so the repair reads its object once though the hold may still finish.
+A row of an older stream incarnation is deleted unjudged: the recreation's own gap covers it.
+The legacy copy durable keeps no such rows.
+
+A build before the one with `ci_copy_fetches` neither writes nor reads it, so a copy that build fetches and never applies has no row and is not proved lost.
+Copies go on in production only once every Dispatch process runs that build or a later one.
+
 The stream's first retained sequence proves nothing here: a replica reports its own retention, and a copy can leave the middle of the stream.
 Neither does elapsed time: a lane that was behind longer than the copies' age limit records no gap while its durable delivered every copy.
 When the durable has nothing left to deliver and the stream reports its first sequence past copies after the last one the lane holds, no later delivery proves those copies lost yet.
@@ -101,3 +114,6 @@ Only a matching answer applied by the CI intake covers it.
   `retention_prefix` is a range the durable's deliveries proved lost.
   `consumer_recreated` and `stream_recreated` mark a replaced consumer or stream.
   `retention_tail_unproved` is a tail past the last copy the lane holds that no delivery has proved lost yet, and `unattributed_delivery_jump` and `consumer_filter_not_the_whole_stream` are spans a jump passed over that the durable never delivered.
+  `fetched_not_applied` is a run of consecutive copies the lane fetched and never applied, which the copy durable's floor then passed.
+  The stream may still hold them, as after a spent delivery limit.
+  Each such run is one line, `messages` counts its copies, and `envoy_dispatch_ci_intake_gap_messages_total` adds them.

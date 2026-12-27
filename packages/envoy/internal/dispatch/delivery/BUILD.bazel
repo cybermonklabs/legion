@@ -11,6 +11,7 @@ go_library(
         "branch.go",
         "changes.go",
         "check_rows.go",
+        "ci_copy_ledger.go",
         "ci_event_intake.go",
         "ci_event_intake_gaps.go",
         "ci_event_intake_open.go",

@@ -375,6 +375,13 @@ func watchCIPositionHolding(ctx context.Context, pool *store.Pool, positionKey s
 		}
 		finding.gaps = append(carried, finding.gaps...)
 	}
+	if watchLoss && stored.stored && positionKey == bus.DispatchCICopiesPosition {
+		lost, err := judgeCopyFetches(ctx, tx, reading.epoch, reading.ackFloor)
+		if err != nil {
+			return finding, nil, err
+		}
+		finding.gaps = append(finding.gaps, lost...)
+	}
 	if !watchLoss {
 		finding.gaps = nil
 	}
@@ -398,7 +405,7 @@ func watchCIPositionHolding(ctx context.Context, pool *store.Pool, positionKey s
 		for _, gap := range finding.gaps {
 			capture, last := cievents.CaptureCILossRange, gap.lastSeq
 			switch gap.reason {
-			case ciGapRetentionPrefix:
+			case ciGapRetentionPrefix, ciGapFetchedNotApplied:
 			case ciGapConsumerRecreated:
 				capture, last = cievents.CaptureCIUnprovedRange, reading.lastSeq
 			case ciGapRetentionTail, ciGapUnattributedJump, ciGapFilterNarrowed:
@@ -537,13 +544,13 @@ func storeCIGaps(ctx context.Context, tx pgx.Tx, finding ciGapFinding) (map[int6
 		var id int64
 		err := tx.QueryRow(ctx, `insert into ci_event_gaps (stream_epoch, first_seq, last_seq, gap_from, gap_to, durable_proved)
 			values ($1, $2, $3, $4, $5, $6) returning id`,
-			gap.epoch, int64(gap.firstSeq), int64(gap.lastSeq), gap.from, gap.to, gap.reason == ciGapRetentionPrefix).Scan(&id)
+			gap.epoch, int64(gap.firstSeq), int64(gap.lastSeq), gap.from, gap.to, ciGapProved(gap.reason)).Scan(&id)
 		return id, err
 	}
 	for _, gap := range finding.gaps {
 		var id int64
 		var updated bool
-		if gap.reason == ciGapRetentionPrefix {
+		if ciGapProved(gap.reason) {
 			err := tx.QueryRow(ctx, `select id from ci_event_gaps
 				where stream_epoch = $1 and first_seq = $2 and last_seq = $3 and closed_at is null and durable_proved
 				order by id desc limit 1 for update`,

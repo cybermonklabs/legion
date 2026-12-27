@@ -1,0 +1,114 @@
+//envoyboundary:allow import github.com/sjawhar/envoy/internal/bus dispatch://INFRA-7349
+package delivery
+
+import (
+	"context"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/dispatch/cievents"
+)
+
+// ciGapFetchedNotApplied is a copy the copy lane fetched and whose apply never committed, which
+// the copy durable's acknowledgement floor then passed: the durable will not deliver it again.
+const ciGapFetchedNotApplied = "fetched_not_applied"
+
+// ciGapProved reports whether a gap's reason proves its copies lost, so it is its own row and the
+// repair reads it while the stream may still hold the copies.
+func ciGapProved(reason string) bool {
+	return reason == ciGapRetentionPrefix || reason == ciGapFetchedNotApplied
+}
+
+// recordCopyFetches writes one row per copy the copy lane fetched, before any of them is applied
+// or handed back. A stop that ends the fetch still writes them.
+func (c *CIIntake) recordCopyFetches(ctx context.Context, messages []bus.CIMessage) error {
+	if c.positionKey != bus.DispatchCICopiesPosition || len(messages) == 0 {
+		return nil
+	}
+	bounded, cancel := context.WithTimeout(context.WithoutCancel(ctx), intakeHoldRenew)
+	defer cancel()
+	seqs := make([]int64, len(messages))
+	guids := make([]string, len(messages))
+	kinds := make([]string, len(messages))
+	published := make([]time.Time, len(messages))
+	for i, msg := range messages {
+		decoded, _ := cievents.Decode(cievents.Raw{Stream: c.stream, Subject: msg.Subject, Data: msg.Data})
+		seqs[i], guids[i], kinds[i], published[i] = int64(msg.StreamSeq), decoded.ID, decoded.Kind, msg.Published
+	}
+	_, err := c.pool.Exec(bounded, `insert into ci_copy_fetches (stream_epoch, stream_seq, delivery_guid, kind, published_at)
+		select $1, f.seq, f.guid, f.kind, f.published
+		from unnest($2::bigint[], $3::text[], $4::text[], $5::timestamptz[]) as f(seq, guid, kind, published)
+		on conflict (stream_epoch, stream_seq) do nothing`, c.epoch.Load(), seqs, guids, kinds, published)
+	return err
+}
+
+// clearCopyFetches deletes, in the transaction that commits their apply, the rows of the copies
+// the intake acknowledges once it commits. A held copy or one handed back keeps its row.
+func clearCopyFetches(ctx context.Context, tx pgx.Tx, epoch int64, raws []cievents.Raw, results []cievents.Result) error {
+	var seqs []int64
+	for i, result := range results {
+		if result.Outcome == cievents.Acknowledge {
+			seqs = append(seqs, int64(raws[i].StreamSeq))
+		}
+	}
+	if len(seqs) == 0 {
+		return nil
+	}
+	_, err := tx.Exec(ctx, `delete from ci_copy_fetches where stream_epoch = $1 and stream_seq = any($2)`, epoch, seqs)
+	return err
+}
+
+// judgeCopyFetches deletes the rows the copy durable's acknowledgement floor passed, and of the
+// stream epoch's rows returns the copies neither applied (a claim of the delivery's kind with no
+// hold pending) nor parked, as runs of consecutive sequences. The floor passes a copy only once it
+// is acknowledged, its delivery limit is spent, or the stream removed it, so each such copy is
+// lost. A row of another epoch is deleted unjudged: the stream's recreation reports its loss.
+func judgeCopyFetches(ctx context.Context, tx pgx.Tx, epoch int64, floor uint64) ([]ciGap, error) {
+	rows, err := tx.Query(ctx, `with passed as (
+			delete from ci_copy_fetches f where f.stream_epoch <> $1 or f.stream_seq <= $2
+			returning f.stream_epoch, f.stream_seq, f.delivery_guid, f.kind, f.published_at
+		)
+		select p.stream_seq, p.published_at from passed p
+		where p.stream_epoch = $1
+			and not exists (select 1 from applied_deliveries a where a.delivery_id = p.delivery_guid and a.effect = 'ci_' || p.kind
+				and not exists (select 1 from ci_event_held h where h.delivery_id = a.delivery_id and h.effect = a.effect))
+			and not exists (select 1 from ci_event_parked x where x.stream_epoch = p.stream_epoch and x.stream_seq = p.stream_seq)
+		order by p.stream_seq`, epoch, int64(floor))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var gaps []ciGap
+	for rows.Next() {
+		var seq int64
+		var published time.Time
+		if err := rows.Scan(&seq, &published); err != nil {
+			return nil, err
+		}
+		if n := len(gaps); n > 0 && gaps[n-1].lastSeq+1 == uint64(seq) {
+			last := &gaps[n-1]
+			last.lastSeq, last.count = uint64(seq), last.count+1
+			last.from, last.to = minTime(last.from, published), maxTime(last.to, published)
+			continue
+		}
+		gaps = append(gaps, ciGap{epoch: epoch, firstSeq: uint64(seq), lastSeq: uint64(seq), count: 1,
+			from: published, to: published, reason: ciGapFetchedNotApplied})
+	}
+	return gaps, rows.Err()
+}
+
+func minTime(a, b time.Time) time.Time {
+	if b.Before(a) {
+		return b
+	}
+	return a
+}
+
+func maxTime(a, b time.Time) time.Time {
+	if b.After(a) {
+		return b
+	}
+	return a
+}

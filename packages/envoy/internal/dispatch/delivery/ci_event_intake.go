@@ -406,9 +406,17 @@ func (c *CIIntake) deliver(ctx context.Context, hold *duty.Hold) {
 	for delivering.Err() == nil && !c.gone.Load() {
 		from := c.seen
 		messages, err := c.nats.FetchCIFrom(delivering, c.stream, c.durable, ciFetchMax, c.tuning.fetchWait)
+		recordErr := c.recordCopyFetches(delivering, messages)
 		if delivering.Err() != nil {
 			c.keepUnjudged(from, messages)
 			handBack(messages)
+			return
+		}
+		if recordErr != nil {
+			c.tuning.log.Error("dispatch ci intake: record the fetched copies", "messages", len(messages), "error", recordErr)
+			c.keepUnjudged(from, messages)
+			handBack(messages)
+			c.pause(delivering)
 			return
 		}
 		failed := err != nil
@@ -637,6 +645,11 @@ func (c *CIIntake) commit(ctx context.Context, epoch int64, raws []cievents.Raw,
 	}
 	if hook := c.tuning.beforeCommit.Load(); hook != nil {
 		if err := (*hook)(); err != nil {
+			return nil, err
+		}
+	}
+	if c.positionKey == bus.DispatchCICopiesPosition {
+		if err := clearCopyFetches(ctx, tx, epoch, raws, results); err != nil {
 			return nil, err
 		}
 	}
@@ -901,7 +914,7 @@ func (c *CIIntake) watch(ctx context.Context, from ciConsumerRead, messages ...b
 		c.tuning.log.Error(ciGapsLost, "durable", c.durable, "stream_epoch", gap.epoch, "reason", gap.reason,
 			"first_seq", gap.firstSeq, "last_seq", gap.lastSeq, "messages", gap.count,
 			"gap_from", gap.from, "gap_to", gap.to)
-		if gap.reason != ciGapRetentionPrefix && gap.epoch == checked.epoch && gap.lastSeq >= checked.firstSeq {
+		if !ciGapProved(gap.reason) && gap.epoch == checked.epoch && gap.lastSeq >= checked.firstSeq {
 			c.tuning.log.Warn("dispatch ci loss recovery: unknown", "reason", "interior_gap_unproved",
 				"stream_epoch", checked.epoch, "first_seq", gap.firstSeq, "last_seq", gap.lastSeq)
 		}
@@ -1011,6 +1024,8 @@ func ciConsumerCoversStream(consumer nats.ConsumerConfig, subjects []string) boo
 
 // ciProvedGaps are the losses the durable's own deliveries proved. A watch whose commit failed
 // keeps them: the deliveries that proved them are gone, so a later watch cannot find them again.
+// A fetched_not_applied loss is not kept: the rollback keeps its fetch rows, which the next watch
+// judges again.
 func ciProvedGaps(gaps []ciGap) []ciGap {
 	var proved []ciGap
 	for _, gap := range gaps {

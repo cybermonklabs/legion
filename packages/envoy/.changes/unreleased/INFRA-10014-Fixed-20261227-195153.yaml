@@ -1,0 +1,19 @@
+kind: Fixed
+body: |-
+  The CI copy lane proves lost a copy it fetched and never applied. It keeps a
+  row per fetched copy in the new table `ci_copy_fetches`, written before it
+  applies or hands back the batch and deleted in the transaction that commits
+  the copy's apply. Once the copy durable's acknowledgement floor passes a row,
+  the lane records that copy as a `fetched_not_applied` loss the durable proved,
+  unless its delivery has a claim of its kind with no hold pending or the copy
+  was parked, and the repair reads its object once. Before, such a copy was
+  forgotten when a newer copy of the same object committed, when a delivery
+  limit set and removed again moved the floor past it while the stream still
+  held it, or when it expired with no copy after it. A copy whose claim still
+  waits on a hold counts as lost, so its object is read once more. A build
+  before this one neither writes nor reads the table, so copies an older build
+  fetches during a roll are not recorded: turn copies on in production only
+  after every Dispatch process runs this release.
+time: 2026-12-27T19:51:53Z
+custom:
+  Issue: INFRA-10014

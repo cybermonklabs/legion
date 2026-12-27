@@ -269,3 +269,81 @@ func TestTheRepairReadsACopyFetchedAndNeverAppliedThatExpires(t *testing.T) {
 	}
 	c.requireOneReadOf(object, lost)
 }
+
+// TestTheJudgeReportsEachFetchedCopyTheFloorPassedUnappliedOnce pins judgeCopyFetches on one
+// stream epoch's rows at the floor 8. Two consecutive copies with no claim of their own kind are
+// one loss of two messages, though the first one's delivery has a claim of another effect. A copy
+// whose claim stands with no hold pending is applied, and a parked copy is not lost. A copy whose
+// claim still waits on a hold is lost, so the repair reads its object once though the hold may yet
+// finish. The floor passed the copy at the floor itself. A copy above the floor keeps its row
+// unjudged, and a row of an older epoch is deleted unjudged. A second judgement at the same floor
+// reports nothing. Mutants: a merged run counted as one message; a claim of any effect read as the
+// copy's apply; a pending hold read as applied; a parked copy reported lost; the copy at the floor
+// left unjudged (each fails).
+func TestTheJudgeReportsEachFetchedCopyTheFloorPassedUnappliedOnce(t *testing.T) {
+	t.Parallel()
+	pool, ctx := storetest.Open(t).Pool, t.Context()
+	const epoch, older int64 = 1_797_000_000_000_002, 1_797_000_000_000_001
+	at := time.Date(2026, 12, 27, 20, 0, 0, 0, time.UTC)
+	for _, row := range []struct {
+		epoch, seq int64
+		guid, kind string
+	}{
+		{older, 2, "older-epoch", "check_run"},
+		{epoch, 3, "lost-first", "check_run"},
+		{epoch, 4, "lost-second", "check_run"},
+		{epoch, 5, "applied", "check_run"},
+		{epoch, 6, "held", "status"},
+		{epoch, 7, "parked", "check_suite"},
+		{epoch, 8, "at-the-floor", "workflow_run"},
+		{epoch, 9, "above-the-floor", "check_run"},
+	} {
+		if _, err := pool.Exec(ctx, `insert into ci_copy_fetches (stream_epoch, stream_seq, delivery_guid, kind, published_at)
+			values ($1, $2, $3, $4, $5)`, row.epoch, row.seq, row.guid, row.kind, at.Add(time.Duration(row.seq)*time.Minute)); err != nil {
+			t.Fatalf("record copy %d: %v", row.seq, err)
+		}
+	}
+	for _, statement := range []string{
+		`insert into applied_deliveries (delivery_id, effect) values ('applied', 'ci_check_run'), ('held', 'ci_status'), ('lost-first', 'ci_status')`,
+		`insert into ci_event_held (delivery_id, effect) values ('held', 'ci_status')`,
+		fmt.Sprintf(`insert into ci_event_parked (stream_epoch, stream_seq, kind, subject, delivery, reason, payload, published_at)
+			values (%d, 7, 'check_suite', 'envoy.ci.copies.check_suite', 'parked', 'poison', '{}', now())`, epoch),
+	} {
+		if _, err := pool.Exec(ctx, statement); err != nil {
+			t.Fatalf("seed the claims: %v", err)
+		}
+	}
+	judge := func() string {
+		tx, err := pool.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = tx.Rollback(ctx) }()
+		gaps, err := judgeCopyFetches(ctx, tx, epoch, 8)
+		if err != nil {
+			t.Fatalf("judge the fetched copies: %v", err)
+		}
+		if err := tx.Commit(ctx); err != nil {
+			t.Fatal(err)
+		}
+		lines := make([]string, len(gaps))
+		for i, gap := range gaps {
+			lines[i] = fmt.Sprintf("%d %d..%d count=%d %s..%s %s", gap.epoch, gap.firstSeq, gap.lastSeq, gap.count,
+				gap.from.UTC().Format("15:04"), gap.to.UTC().Format("15:04"), gap.reason)
+		}
+		return strings.Join(lines, "; ")
+	}
+	want := fmt.Sprintf("%d 3..4 count=2 20:03..20:04 fetched_not_applied; %d 6..6 count=1 20:06..20:06 fetched_not_applied; "+
+		"%d 8..8 count=1 20:08..20:08 fetched_not_applied", epoch, epoch, epoch)
+	if got := judge(); got != want {
+		t.Fatalf("the judgement at floor 8 reported %q, want %q", got, want)
+	}
+	if got := judge(); got != "" {
+		t.Fatalf("the second judgement at floor 8 reported %q, want nothing", got)
+	}
+	var kept string
+	if err := pool.QueryRow(ctx, `select coalesce(string_agg(stream_epoch || ':' || stream_seq, ','), '') from ci_copy_fetches`).Scan(&kept); err != nil ||
+		kept != fmt.Sprintf("%d:9", epoch) {
+		t.Fatalf("the rows after the judgement are %q (%v), want only %d:9", kept, err, epoch)
+	}
+}
