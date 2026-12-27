@@ -189,6 +189,11 @@ func TestACountedReadEndsALiveReasonItFindsHeld(t *testing.T) {
 				t.Fatalf("after the read %s stands at generation %d with change %d; want %s",
 					issue.Key, after.Generation, after.NextChange, map[bool]string{true: "no open change", false: "an open change"}[tc.ends])
 			}
+			// The reason it ended no longer holds the close: with nothing else in the wait, the issue
+			// closes on this read. The one still standing holds it.
+			if closed := after.ClosedOnChecksAt != nil; closed != tc.ends {
+				t.Fatalf("after the read %s has close marker %v, want closed = %t", issue.Key, after.ClosedOnChecksAt, tc.ends)
+			}
 		})
 	}
 }
@@ -215,18 +220,46 @@ func applyRead(t *testing.T, ctx context.Context, pool *store.Pool, records reco
 	applyFact(t, pool, "github", "close-read", facts[0], engine, admission)
 }
 
-// openUnmergedReasons counts the reasons for the head that are open to the close gate, which is the
-// predicate record.OpenDefects reads and CloseWaitOf then counts: a proof timestamp alone would say
-// a reason had ended while the close still waited for it.
+// openUnmergedReasons counts the reasons for the head that record.OpenDefects returns, the rows
+// CloseWaitOf then counts: a proof timestamp alone would say a reason had ended while the close
+// still waited for it.
 func openUnmergedReasons(t *testing.T, ctx context.Context, pool *store.Pool, issue, head string) int {
 	t.Helper()
 	var open int
-	if err := pool.QueryRow(ctx, `select count(*) from defects
-		where issue = $1 and kind = 'unmerged_head' and head = $2
-		  and withdrawn_at is null and merged_at is null`, issue, head).Scan(&open); err != nil {
+	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+		defects, err := record.NewStore().OpenDefects(ctx, tx, issue)
+		open = 0
+		for _, defect := range defects {
+			if defect.Kind == record.DefectKindUnmergedHead && defect.Head == head {
+				open++
+			}
+		}
+		return err
+	}); err != nil {
 		t.Fatal(err)
 	}
 	return open
+}
+
+// carriedBy answers the change that carries the reason for the head, or zero when none does.
+func carriedBy(t *testing.T, ctx context.Context, pool *store.Pool, issue, head string) uint64 {
+	t.Helper()
+	var carried int64
+	if err := pool.QueryRow(ctx, `select coalesce(carried_by, 0) from defects
+		where issue = $1 and kind = 'unmerged_head' and head = $2`, issue, head).Scan(&carried); err != nil {
+		t.Fatal(err)
+	}
+	return uint64(carried)
+}
+
+// storedInFlight reads the heads the issue's stored close wait names in flight.
+func storedInFlight(t *testing.T, issue *record.Issue) []record.WaitHead {
+	t.Helper()
+	var stored record.StoredWait
+	if err := json.Unmarshal(issue.CloseWait, &stored); err != nil {
+		t.Fatalf("decode the stored close wait of %s: %v", issue.Key, err)
+	}
+	return stored.InFlight
 }
 
 func endedReason(t *testing.T, ctx context.Context, pool *store.Pool, issue, head string) (bool, string) {
@@ -342,13 +375,32 @@ func TestAnUnreadableComparisonEndsNoReasonAndOpensNoChange(t *testing.T) {
 	putOutboxIssue(t, pool, records, issue)
 	seedLiveReason(t, ctx, pool, records, issue, "t", passed, since)
 	seedMergedHead(t, ctx, pool, records, issue, 12, merged, now)
-	handler := &outboxFactHandler{}
+	// The failed read goes through the engine, which is what would end a reason or open a change.
+	clock := func() time.Time { return now }
+	engine := workflow.New(records, workflow.Config{Project: issue.Project, Repositories: testRepositories, Clock: clock}, quietLogger(), workflowtest.Core)
+	admission := admit.New(records, engine, 2, issue.Project, quietLogger())
+	admission.UseClock(clock)
 	runner := &outbox{log: quietLogger(), pool: pool, records: records, tokens: roleTokens{}, githubAPI: api,
 		dispatch: &closeReadBoard{outboxDispatch: &outboxDispatch{}, results: dispatch.IssueResults{Issue: issue.Key}},
-		handlers: []intake.Handler{handler}, now: func() time.Time { return now }}
+		handlers: []intake.Handler{engine, admission}, now: clock}
 	row := mustOutboxRow(t, issue.Key, record.CloseRead{Generation: issue.Generation}, now)
 	if err := runner.execute(ctx, row); err == nil {
 		t.Fatal("the read with an unreadable comparison answered without an error, want the read to fail")
+	}
+	// The engine took the failed read. Without this, the checks below pass whatever the engine does
+	// with a failed read.
+	var failure string
+	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+		read, err := records.NewestCheckRead(ctx, tx, issue.Key)
+		if read != nil {
+			failure = read.Failure
+		}
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if failure == "" {
+		t.Fatalf("the engine holds no failed read of %s, so this case tests nothing", issue.Key)
 	}
 	if live := openUnmergedReasons(t, ctx, pool, issue.Key, passed); live != 1 {
 		t.Fatalf("after an unreadable comparison %s has %d open reasons, want the one it had", passed, live)
@@ -377,7 +429,7 @@ func TestAnUncountedReadEndsNoReason(t *testing.T) {
 	engine := workflow.New(records, workflow.Config{Project: issue.Project, Repositories: testRepositories, Clock: clock}, quietLogger(), workflowtest.Core)
 	admission := admit.New(records, engine, 2, issue.Project, quietLogger())
 	admission.UseClock(clock)
-	answer := record.CheckReadAnswer{Results: dispatch.IssueResults{Issue: issue.Key}, HeldCarriedHeads: []string{passed}}
+	answer := record.CheckReadAnswer{Results: dispatch.IssueResults{Issue: issue.Key}, HeldLiveHeads: []string{passed}}
 	applyFact(t, pool, "github", "uncounted-read", intake.CloseChecksRead{Issue: issue.Key,
 		Generation: issue.Generation + 1, ReadAt: now, Answer: &answer}, engine, admission)
 	if live := openUnmergedReasons(t, ctx, pool, issue.Key, passed); live != 1 {
@@ -499,6 +551,17 @@ func TestTheNextChangeTakesOnlyTheHeadsTheReadReported(t *testing.T) {
 	if live := openUnmergedReasons(t, ctx, pool, issue.Key, standing); live != 1 {
 		t.Fatalf("the standing head %s has %d open reasons, want the one it had", standing, live)
 	}
+	// The change the standing head opened carries it, and not the answered one.
+	after := storedIssueOf(t, ctx, pool, records, issue.Key)
+	if after.NextChange == 0 {
+		t.Fatalf("the standing head %s opened no change of %s", standing, issue.Key)
+	}
+	if carried := carriedBy(t, ctx, pool, issue.Key, standing); carried != after.NextChange {
+		t.Fatalf("the standing head %s is carried by change %d, want the open change %d", standing, carried, after.NextChange)
+	}
+	if carried := carriedBy(t, ctx, pool, issue.Key, answered); carried != 0 {
+		t.Fatalf("the answered head %s is carried by change %d, want none", answered, carried)
+	}
 }
 
 // TestAnOpenPullThatClosesUnmergedGetsItsReasonAtTheNextRead drives the whole order on one issue,
@@ -575,10 +638,21 @@ func TestAnOpenPullThatClosesUnmergedGetsItsReasonAtTheNextRead(t *testing.T) {
 		t.Fatalf("the read while the pull request waited left %s in %s with close marker %v, want it held in verifying",
 			issue.Key, queued.Phase, queued.ClosedOnChecksAt)
 	}
+	// The stored wait names the head in flight, which is what close-wait.md and /state show.
+	at81 := now
+	pending := storedInFlight(t, queued)
+	if len(pending) != 1 || pending[0].Head != passed || !pending[0].Since.Equal(at81) {
+		t.Fatalf("the stored wait of %s names %+v in flight, want %s since %s", issue.Key, pending, passed, at81)
+	}
+	// A second read while the pull request still waits keeps the time the head has stood since.
+	read(82)
+	if pending := storedInFlight(t, storedIssueOf(t, ctx, pool, records, issue.Key)); len(pending) != 1 || !pending[0].Since.Equal(at81) {
+		t.Fatalf("after a second read the stored wait of %s names %+v in flight, want %s since %s", issue.Key, pending, passed, at81)
+	}
 	applyFact(t, pool, "github", "pull-closed", intake.PullRequestClosed{
 		Repo: issue.Repo, Number: 13, HeadSHA: passed, UpdatedAt: now, ClosedAt: now,
 	}, handlers...)
-	read(82)
+	read(83)
 	if live := openUnmergedReasons(t, ctx, pool, issue.Key, passed); live != 1 {
 		t.Fatalf("after the pull request closed unmerged, %s has %d open reasons, want one", passed, live)
 	}
@@ -664,8 +738,10 @@ func TestARepeatedCandidateHeadIsComparedOnce(t *testing.T) {
 		t.Fatalf("the read compared %d pairs for one repeated head and one merged head, want one: %v", len(got), got)
 	}
 	for pair, calls := range got {
-		if calls < 1 {
-			t.Fatalf("the read recorded %q with %d calls: a measurement of nothing", pair, calls)
+		// In this repository's handler one comparison is one request, so a pair asked for twice
+		// shows as two.
+		if calls != 1 {
+			t.Fatalf("the read asked for %q %d times, want once", pair, calls)
 		}
 	}
 	// The head reaches the answer once as well.
@@ -677,5 +753,194 @@ func TestARepeatedCandidateHeadIsComparedOnce(t *testing.T) {
 	}
 	if named != 1 {
 		t.Fatalf("the read named %s %d times among the unmerged heads, want once", passed, named)
+	}
+}
+
+// TestAnOwnMergeIntoAnotherBranchHoldsItsHeadAndEndsNoReason keeps two rules apart. The issue's own
+// merge holds the head it merged at, whatever base it went into, as it did before reasons were
+// ended by the read: a child merged into its parent's branch has no unmerged head, so no reason is
+// recorded and no change opens. Only a merge into the default branch ends a reason already
+// recorded, so a reason the head already had stands, and the change takes it.
+func TestAnOwnMergeIntoAnotherBranchHoldsItsHeadAndEndsNoReason(t *testing.T) {
+	t.Parallel()
+	repo := githubtest.GitRepository(t, "acme", "widgets", "main")
+	repo.Commit(t, "main", map[string]string{"README": "widgets\n"}, "The first state")
+	passed := repo.Commit(t, "task", map[string]string{"task": "work\n"}, "The task passed")
+	api := githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, req *http.Request) {
+		if !repo.Handler(w, req) {
+			githubtest.Unexpected(t, w, req)
+		}
+	}})
+	parent := claim.IssueBranch("LEGION-300")
+	for _, tc := range []struct {
+		name   string
+		base   string
+		reason bool
+		named  bool
+	}{
+		{name: "merged into its parent's branch, the head is no unmerged head", base: parent},
+		{name: "control: merged into main, the head is no unmerged head", base: "main"},
+		{name: "merged into its parent's branch, a reason it had stands", base: parent, reason: true, named: true},
+		{name: "control: merged into main, a reason it had ends", base: "main", reason: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := context.Background()
+			pool, records := isolatedOutboxPool(t), record.NewStore()
+			since := time.Date(2026, 12, 25, 17, 0, 0, 0, time.UTC)
+			now := since.Add(time.Hour)
+			issue := waitingIssue(t, since, record.StoredWait{Entered: since})
+			putOutboxIssue(t, pool, records, issue)
+			// The seeded plan's one task is the task that merges, so a read that closes the issue
+			// finds it; a second task would leave the close no task to merge.
+			const task = "default"
+			if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+				if err := records.SetPassedHead(ctx, tx, issue.Key, issue.Generation, task, passed); err != nil {
+					return err
+				}
+				// The issue's own pull request merged at the passed head, into the base of the case.
+				_, err := records.PutMergeSnapshot(ctx, tx, issue.Key, record.Merge{Number: 12, Head: passed, SHA: passed,
+					Base: tc.base, Repo: issue.Repo, MergedAt: now})
+				return err
+			}); err != nil {
+				t.Fatalf("store the passed head and the merge of %s: %v", issue.Key, err)
+			}
+			if tc.reason {
+				seedLiveReason(t, ctx, pool, records, issue, task, passed, since)
+			}
+			handler := &outboxFactHandler{}
+			runner := &outbox{log: quietLogger(), pool: pool, records: records, tokens: roleTokens{}, githubAPI: api,
+				dispatch: &closeReadBoard{outboxDispatch: &outboxDispatch{}, results: dispatch.IssueResults{Issue: issue.Key}},
+				handlers: []intake.Handler{handler}, now: func() time.Time { return now }}
+			row := mustOutboxRow(t, issue.Key, record.CloseRead{Generation: issue.Generation}, now)
+			if err := runner.execute(ctx, row); err != nil {
+				t.Fatal(err)
+			}
+			named := slices.ContainsFunc(capturedUnmergedHeads(t, handler), func(head unmergedHeadEvidence) bool {
+				return head.Head == passed
+			})
+			if named != tc.named {
+				t.Fatalf("the read named %s as unmerged = %t, want %t", passed, named, tc.named)
+			}
+			applyRead(t, ctx, pool, records, issue, handler, now)
+			want := 0
+			if tc.named {
+				want = 1
+			}
+			if live := openUnmergedReasons(t, ctx, pool, issue.Key, passed); live != want {
+				t.Fatalf("after the read %s has %d open reasons, want %d", passed, live, want)
+			}
+			if after := storedIssueOf(t, ctx, pool, records, issue.Key); (after.NextChange != 0) != tc.named {
+				t.Fatalf("after the read %s has change %d, want a change opened = %t", issue.Key, after.NextChange, tc.named)
+			}
+		})
+	}
+}
+
+func seedOpenPull(t *testing.T, ctx context.Context, pool *store.Pool, records record.Store, issue record.Issue, number int, head string) {
+	t.Helper()
+	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+		return records.PutPullRequest(ctx, tx, record.PullRequest{Issue: issue.Key, Repo: issue.Repo, Number: number,
+			Branch: claim.IssueBranch(issue.Key), Base: "main", HeadSHA: head, State: record.PullRequestOpen, Failing: []string{}})
+	}); err != nil {
+		t.Fatalf("seed the open pull %d of %s: %v", number, issue.Key, err)
+	}
+}
+
+// readThroughTheEngine runs one read of the issue's checks whose fact the engine and admission take,
+// as the outbox does.
+func readThroughTheEngine(t *testing.T, ctx context.Context, pool *store.Pool, records record.Store, issue record.Issue,
+	githubAPI string, now time.Time,
+) {
+	t.Helper()
+	clock := func() time.Time { return now }
+	engine := workflow.New(records, workflow.Config{Project: issue.Project, Repositories: testRepositories, Clock: clock}, quietLogger(), workflowtest.Core)
+	admission := admit.New(records, engine, 2, issue.Project, quietLogger())
+	admission.UseClock(clock)
+	runner := &outbox{log: quietLogger(), pool: pool, records: records, tokens: roleTokens{}, githubAPI: githubAPI,
+		dispatch: &closeReadBoard{outboxDispatch: &outboxDispatch{}, results: dispatch.IssueResults{Issue: issue.Key}},
+		handlers: []intake.Handler{engine, admission}, now: clock}
+	if err := runner.execute(ctx, mustOutboxRow(t, issue.Key, record.CloseRead{Generation: issue.Generation}, now)); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// TestAPendingHeadsOwnReasonOpensNoChange is a reason recorded before this change, or by a release
+// rolled back to, whose head an open pull request of the issue still holds. The counted read reports
+// the head in flight, so the reason stands but opens no change, and the close waits for the head.
+func TestAPendingHeadsOwnReasonOpensNoChange(t *testing.T) {
+	t.Parallel()
+	repo := githubtest.GitRepository(t, "acme", "widgets", "main")
+	repo.Commit(t, "main", map[string]string{"README": "widgets\n"}, "The first state")
+	passed := repo.Commit(t, "task", map[string]string{"task": "work\n"}, "The task passed")
+	merged := repo.Commit(t, "other", map[string]string{"other": "elsewhere\n"}, "A merged head that does not hold it")
+	api := githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, req *http.Request) {
+		if !repo.Handler(w, req) {
+			githubtest.Unexpected(t, w, req)
+		}
+	}})
+	ctx := context.Background()
+	pool, records := isolatedOutboxPool(t), record.NewStore()
+	since := time.Date(2026, 12, 25, 17, 0, 0, 0, time.UTC)
+	now := since.Add(time.Hour)
+	issue := waitingIssue(t, since, record.StoredWait{Entered: since})
+	putOutboxIssue(t, pool, records, issue)
+	seedLiveReason(t, ctx, pool, records, issue, "default", passed, since)
+	seedMergedHead(t, ctx, pool, records, issue, 12, merged, now)
+	seedOpenPull(t, ctx, pool, records, issue, 13, passed)
+	readThroughTheEngine(t, ctx, pool, records, issue, api, now)
+	if live := openUnmergedReasons(t, ctx, pool, issue.Key, passed); live != 1 {
+		t.Fatalf("after the read %s has %d open reasons, want the one it had", passed, live)
+	}
+	after := storedIssueOf(t, ctx, pool, records, issue.Key)
+	if after.NextChange != 0 {
+		t.Fatalf("the reason of the pending head %s opened change %d of %s", passed, after.NextChange, issue.Key)
+	}
+	if after.ClosedOnChecksAt != nil || after.Phase != phase.Verifying {
+		t.Fatalf("the read left %s in %s with close marker %v, want it held in verifying", issue.Key, after.Phase, after.ClosedOnChecksAt)
+	}
+	if pending := storedInFlight(t, after); len(pending) != 1 || pending[0].Head != passed {
+		t.Fatalf("the stored wait of %s names %+v in flight, want %s", issue.Key, pending, passed)
+	}
+}
+
+// TestAChangeForAnotherHeadLeavesAPendingHeadsReasonBehind has two live reasons: an open pull request
+// of the issue still holds the first head, and no merge holds the second. The change the second
+// opens carries it and not the first, which stays a reason of its own.
+func TestAChangeForAnotherHeadLeavesAPendingHeadsReasonBehind(t *testing.T) {
+	t.Parallel()
+	repo := githubtest.GitRepository(t, "acme", "widgets", "main")
+	repo.Commit(t, "main", map[string]string{"README": "widgets\n"}, "The first state")
+	pending := repo.Commit(t, "pending", map[string]string{"pending": "work\n"}, "The pending task passed")
+	standing := repo.Commit(t, "standing", map[string]string{"standing": "work\n"}, "The standing task passed")
+	merged := repo.Commit(t, "other", map[string]string{"other": "elsewhere\n"}, "A merged head that holds neither")
+	api := githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, req *http.Request) {
+		if !repo.Handler(w, req) {
+			githubtest.Unexpected(t, w, req)
+		}
+	}})
+	ctx := context.Background()
+	pool, records := isolatedOutboxPool(t), record.NewStore()
+	since := time.Date(2026, 12, 25, 17, 0, 0, 0, time.UTC)
+	now := since.Add(time.Hour)
+	issue := waitingIssue(t, since, record.StoredWait{Entered: since})
+	putOutboxIssue(t, pool, records, issue)
+	seedLiveReason(t, ctx, pool, records, issue, "pending", pending, since)
+	seedLiveReason(t, ctx, pool, records, issue, "standing", standing, since)
+	seedMergedHead(t, ctx, pool, records, issue, 12, merged, now)
+	seedOpenPull(t, ctx, pool, records, issue, 13, pending)
+	readThroughTheEngine(t, ctx, pool, records, issue, api, now)
+	after := storedIssueOf(t, ctx, pool, records, issue.Key)
+	if after.NextChange == 0 {
+		t.Fatalf("the standing head %s opened no change of %s", standing, issue.Key)
+	}
+	if carried := carriedBy(t, ctx, pool, issue.Key, standing); carried != after.NextChange {
+		t.Fatalf("the standing head %s is carried by change %d, want the open change %d", standing, carried, after.NextChange)
+	}
+	if carried := carriedBy(t, ctx, pool, issue.Key, pending); carried != 0 {
+		t.Fatalf("the pending head %s is carried by change %d, want none", pending, carried)
+	}
+	if live := openUnmergedReasons(t, ctx, pool, issue.Key, pending); live != 1 {
+		t.Fatalf("the pending head %s has %d open reasons, want the one it had", pending, live)
 	}
 }

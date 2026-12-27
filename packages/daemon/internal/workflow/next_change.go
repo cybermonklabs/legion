@@ -23,7 +23,8 @@ type ChangePlace struct {
 	Request    *Request
 	Carry      *VersionCarry
 	// Pending names the heads a counted read found an open pull request of the issue still holds.
-	// They are not this change's work, whatever opened it.
+	// StartNextChange does not carry their live reasons unless its reasons name them. Only the
+	// change the engine starts on a read sets it; a requested change carries every live reason.
 	Pending []string
 }
 
@@ -588,8 +589,8 @@ func (e *Engine) startChangeIfDue(ctx context.Context, tx pgx.Tx, key string) (b
 		return false, err
 	}
 	place := ChangeInPlace(*issue)
-	// A head an open pull request of the issue still holds is not this change's work, whatever
-	// opened the change.
+	// A head an open pull request of the issue still holds is not this change's work, though the
+	// change opens for another reason.
 	for _, pending := range view.wait.InFlight {
 		place.Pending = append(place.Pending, pending.Head)
 	}

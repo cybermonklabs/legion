@@ -264,9 +264,10 @@ func (s *Postgres) CarryDefects(ctx context.Context, tx pgx.Tx, issue string, ge
 	return nil
 }
 
-// CarryNextChangeDefects carries the change's own reasons and every live unmerged-head reason
-// except the pending ones: a head an open pull request of the issue still holds is not work the new
-// change takes, however that change was opened.
+// CarryNextChangeDefects carries the reasons ids names and every other live unmerged-head reason
+// whose head is not in pending. A caller that read a counted answer passes the heads it found an
+// open pull request of the issue still holds, so a change it opens for another reason does not
+// take them; a caller that passes none carries every live reason, as before.
 func (s *Postgres) CarryNextChangeDefects(ctx context.Context, tx pgx.Tx, issue string, generation uint64, ids []int64, pending []string) ([]Defect, error) {
 	if generation == 0 || generation > maxInt64 {
 		return nil, fmt.Errorf("carry the next change's defects of %s: generation %d does not fit a bigint", issue, generation)

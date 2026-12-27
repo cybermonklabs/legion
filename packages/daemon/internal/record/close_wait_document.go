@@ -140,6 +140,7 @@ type WaitFailed struct {
 	Unapproved   *WaitUnapproved `json:"unapproved,omitempty"`
 	Unlisted     *WaitUnapproved `json:"unlisted,omitempty"`
 	Unread       *WaitUnread     `json:"unread,omitempty"`
+	InFlight     []WaitHead      `json:"inFlight,omitempty"`
 	Counted      bool            `json:"counted,omitempty"`
 }
 

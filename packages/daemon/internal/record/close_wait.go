@@ -160,14 +160,17 @@ type CheckWait struct {
 }
 
 type CheckReadAnswer struct {
-	Results          dispatch.IssueResults  `json:"results"`
-	AtMergeHead      *dispatch.IssueResults `json:"at_merge_head,omitempty"`
-	Children         []dispatch.IssueChild  `json:"children,omitempty"`
-	Approval         *CheckApproval         `json:"approval,omitempty"`
-	MergeAncestry    []MergeAncestry        `json:"merge_ancestry,omitempty"`
-	Unmerged         []UnmergedHead         `json:"unmerged,omitempty"`
-	InFlight         []UnmergedHead         `json:"in_flight,omitempty"`
-	HeldCarriedHeads []string               `json:"held_carried_heads,omitempty"`
+	Results       dispatch.IssueResults  `json:"results"`
+	AtMergeHead   *dispatch.IssueResults `json:"at_merge_head,omitempty"`
+	Children      []dispatch.IssueChild  `json:"children,omitempty"`
+	Approval      *CheckApproval         `json:"approval,omitempty"`
+	MergeAncestry []MergeAncestry        `json:"merge_ancestry,omitempty"`
+	Unmerged      []UnmergedHead         `json:"unmerged,omitempty"`
+	InFlight      []UnmergedHead         `json:"in_flight,omitempty"`
+	// HeldLiveHeads are the heads of live unmerged-head reasons, carried by a change or not, that a
+	// merge into the default branch holds. The stored name is the one a release before this change
+	// reads, which proves only the carried ones among them.
+	HeldLiveHeads []string `json:"held_carried_heads,omitempty"`
 }
 
 type MergeAncestry struct {
