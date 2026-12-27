@@ -203,3 +203,36 @@ func TestWritesGoOnWhileAConstraintOnStoredKeysIsValidated(t *testing.T) {
 		t.Errorf("comments has %d constraints on its stored keys, want its check and its second foreign key", validated)
 	}
 }
+
+func TestTheSwitchCheckAsksForEveryPolicyOfTheDatabase(t *testing.T) {
+	t.Parallel()
+	database := openTestStore(t)
+	rows, err := database.Pool.Query(t.Context(), `select c.relname::text || ' ' || coalesce(p.polname, 'no policy')
+		from pg_class c left join pg_policy p on p.polrelid = c.oid
+		where c.relnamespace = 'public'::regnamespace and c.relrowsecurity and not c.relispartition`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stands, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatal(err)
+	}
+	tables, policies, err := RowSecurityClasses.heldPolicies()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var asked []string
+	for index, table := range tables {
+		asked = append(asked, table+" "+policies[index])
+	}
+	for _, policy := range stands {
+		if !slices.Contains(asked, policy) {
+			t.Errorf("the check does not ask for the policy %s, which stands in the database", policy)
+		}
+	}
+	for _, policy := range asked {
+		if !slices.Contains(stands, policy) {
+			t.Errorf("the check asks for the policy %s, which does not stand in the database", policy)
+		}
+	}
+}

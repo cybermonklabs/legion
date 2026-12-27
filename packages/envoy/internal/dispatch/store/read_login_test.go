@@ -2,6 +2,8 @@ package store
 
 import (
 	"context"
+	"regexp"
+	"slices"
 	"strings"
 	"testing"
 
@@ -171,5 +173,101 @@ func readerFixture(t *testing.T) (pgx.Tx, RowSecurityList) {
 	session.Unkeyed = false
 	session.Class = RowSecurityOwned
 	classes["agent_sessions"] = session
+	for name := range classes {
+		if !classes.policied(name) {
+			t.Fatalf("the fixture table %s has no policies in a migrated database", name)
+		}
+		relation := pgx.Identifier{"public", name}.Sanitize()
+		readerExec(t, tx, "alter table "+relation+" enable row level security; create policy dispatch_other_roles on "+relation+" using (true)")
+	}
 	return tx, classes
+}
+
+// TestTheReadLoginsRuleChangesNoTableForRequests: row security without a policy for requests hides every row of a table
+// from them, without an error. So the rule narrows the policies that stand, and takes the login's right to the rest.
+func TestTheReadLoginsRuleChangesNoTableForRequests(t *testing.T) {
+	t.Parallel()
+	database := openTestStore(t)
+	tx, err := database.Pool.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(context.Background()) }()
+	readerExec(t, tx, `do $role$ begin
+		if to_regrole('dispatch_reader') is null then create role dispatch_reader nologin nobypassrls; end if;
+	exception when duplicate_object or unique_violation then null; end $role$;
+	grant select on all tables in schema public to dispatch_reader`)
+	var ruled []string
+	for name, table := range RowSecurityClasses {
+		if !table.View && !table.Unkeyed {
+			ruled = append(ruled, name)
+		}
+	}
+	slices.Sort(ruled)
+	const forRequests = `select c.relname || ' ' || c.relrowsecurity || ' ' || has_table_privilege('dispatch_app', c.oid, 'select') || ' ' ||
+		(select count(*) from pg_policy p where p.polrelid = c.oid and p.polname <> 'dispatch_read_public')
+		from pg_class c where c.relnamespace = 'public'::regnamespace and c.relkind in ('r', 'p') order by 1`
+	before := readerStrings(t, tx, forRequests)
+	rule, err := ReadLoginSQL(ruled)
+	if err != nil {
+		t.Fatal(err)
+	}
+	readerExec(t, tx, rule)
+	if after := readerStrings(t, tx, forRequests); !slices.Equal(after, before) {
+		for index := range after {
+			if index < len(before) && after[index] != before[index] {
+				t.Errorf("the rule changes a table for requests: %q becomes %q", before[index], after[index])
+			}
+		}
+	}
+	mask, err := readerMaskDefinition(RowSecurityClasses)
+	if err != nil {
+		t.Fatal(err)
+	}
+	readerExec(t, tx, mask)
+	// The login's user can set dispatch.viewer_open, so a rule that asks for it would open every row to them.
+	const askForViewer = `select polrelid::regclass::text from pg_policy where polname = 'dispatch_read_public'
+			and pg_get_expr(polqual, polrelid) ~ 'dispatch_(viewer|privacy)_'
+		union all select 'events_reader' where pg_get_viewdef('public.events_reader'::regclass) ~ 'dispatch_(viewer|privacy)_'`
+	readerWantStrings(t, tx, askForViewer, nil)
+	readerExec(t, tx, `alter policy dispatch_read_public on public.comments using ((select public.dispatch_viewer_open()))`)
+	readerWantStrings(t, tx, askForViewer, []string{"comments"})
+	var open []string
+	for _, name := range readerStrings(t, tx, `select c.relname::text from pg_class c where c.relnamespace = 'public'::regnamespace and c.relkind in ('r', 'p')
+		and has_table_privilege('dispatch_reader', c.oid, 'select')
+		and not exists (select from pg_policy p where p.polrelid = c.oid and p.polname = 'dispatch_read_public' and not p.polpermissive)`) {
+		if slices.Contains(ruled, name) && RowSecurityClasses[name].Class != RowSecurityNone {
+			open = append(open, name)
+		}
+	}
+	if len(open) > 0 {
+		t.Errorf("the login reads %q without a rule", open)
+	}
+}
+
+func TestTheReadLoginAsksForEveryNodeThatARowNames(t *testing.T) {
+	t.Parallel()
+	named := regexp.MustCompile(`^p\.kind = case t\.(\w+) when 'lens_block' then 'block' else t\.\w+ end and p\.id = t\.(\w+)`)
+	tables := 0
+	for name, table := range RowSecurityClasses {
+		if commandBarTable(name) {
+			continue
+		}
+		for _, edge := range table.edges() {
+			if edge.Table != "graph_nodes" {
+				continue
+			}
+			columns := named.FindStringSubmatch(edge.On)
+			if columns == nil {
+				continue
+			}
+			tables++
+			if !slices.Contains(readerNamedNodes[name], [2]string{columns[1], columns[2]}) {
+				t.Errorf("%s names a node by %s and %s, and the read login's rule does not ask for that node", name, columns[1], columns[2])
+			}
+		}
+	}
+	if tables == 0 {
+		t.Fatal("no class names a node by kind and id: the expression no longer fits the classes")
+	}
 }

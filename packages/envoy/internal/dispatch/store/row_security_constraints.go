@@ -177,11 +177,53 @@ func foreignKeyActionsSQL(key RowSecurityForeignKey) (string, error) {
 }
 
 // CheckRowSecurityKeys refuses with ErrKeysNotHeld until the database holds the keys of every stored row: each table with
-// stored keys has row security and the policies of its class, and so has each of its partitions, also one that a server
-// made while it ran; each constraint of keyConstraints is validated; each key fill has ended; and no mark of a row
+// stored keys, and each that is closed to requests, has row security and the policies of its class, and so has each of
+// its partitions, also one that a server made while it ran; each constraint of keyConstraints is validated; each key fill has ended; and no mark of a row
 // whose keys are still to be repaired is open. The refusal states no count, since its reader may see less than all rows.
 func CheckRowSecurityKeys(ctx context.Context, q Queryer) error {
 	return checkRowSecurityKeys(ctx, q, RowSecurityClasses)
+}
+
+// closedByTheirMigration are tables that no request may read or write, and that the class list does not mark as closed.
+var closedByTheirMigration = []string{
+	"github_repository_identity_cursor", "github_repository_observations", "live_undelivered_marks_owed", "podview_metric_refreshes",
+	"pull_request_item_claim_marks", "pull_request_item_heads", "pull_request_items", "server_process_excerpts_owed_by_document",
+	"session_tuple_marks",
+}
+
+// closed says whether a table has row security and lets no request through.
+func (l RowSecurityList) closed(name string) bool {
+	return l[name].Class == RowSecurityServer && l[name].Activated || slices.Contains(closedByTheirMigration, name)
+}
+
+// policied says whether a table has row security and policies, a partition as its parent has.
+func (l RowSecurityList) policied(name string) bool {
+	table := l[name]
+	if table.PartitionOf != "" {
+		return l.policied(table.PartitionOf)
+	}
+	return !table.View && (l.closed(name) || !table.TargetOnly && table.installed())
+}
+
+// heldPolicies answers, pair by pair, each table that has policies and the name of one of them.
+func (l RowSecurityList) heldPolicies() (tables, policies []string, err error) {
+	for _, name := range slices.Sorted(maps.Keys(l)) {
+		if l[name].PartitionOf != "" || !l.policied(name) {
+			continue
+		}
+		if l.closed(name) {
+			tables, policies = append(tables, name, name), append(policies, RowSecurityPolicyName, "dispatch_other_roles")
+			continue
+		}
+		metadata, err := RowSecurityMetadataFor(l, name)
+		if err != nil {
+			return nil, nil, err
+		}
+		for _, policy := range metadata.Policies {
+			tables, policies = append(tables, name), append(policies, policy.Name)
+		}
+	}
+	return tables, policies, nil
 }
 
 func checkRowSecurityKeys(ctx context.Context, q Queryer, classes RowSecurityList) error {
@@ -189,20 +231,11 @@ func checkRowSecurityKeys(ctx context.Context, q Queryer, classes RowSecurityLis
 	if err != nil {
 		return err
 	}
-	var policyTables, policies, constraintTables, names []string
-	for _, name := range slices.Sorted(maps.Keys(classes)) {
-		table := classes[name]
-		if table.View || table.PartitionOf != "" || table.TargetOnly || !table.installed() {
-			continue
-		}
-		metadata, err := RowSecurityMetadataFor(classes, name)
-		if err != nil {
-			return err
-		}
-		for _, policy := range metadata.Policies {
-			policyTables, policies = append(policyTables, name), append(policies, policy.Name)
-		}
+	policyTables, policies, err := classes.heldPolicies()
+	if err != nil {
+		return err
 	}
+	var constraintTables, names []string
 	for _, constraint := range constraints {
 		constraintTables, names = append(constraintTables, constraint.Table), append(names, constraint.Name)
 	}

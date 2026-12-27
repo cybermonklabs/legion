@@ -15,8 +15,23 @@ func TestReaderMasksActorsWithoutOwnerBypass(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	readerExec(t, tx, `do $role$ begin
+			if to_regrole('dispatch_app') is null then create role dispatch_app nologin nobypassrls; end if;
+		exception when duplicate_object or unique_violation then null; end $role$;
+		grant dispatch_app to current_user with set true, inherit false;
+		grant usage on schema public to dispatch_app;
+		alter default privileges in schema public grant select, insert, update, delete on tables to dispatch_app`)
 	readerExec(t, tx, mask)
 	readerExec(t, tx, `set local search_path = pg_catalog, public`)
+	readerExec(t, tx, `set local role dispatch_app`)
+	for _, statement := range []string{
+		`select id from public.events_reader`,
+		`update public.events_reader set type = 'rewritten'`,
+		`delete from public.events_reader`,
+	} {
+		readerDenied(t, tx, statement)
+	}
+	readerExec(t, tx, `reset role`)
 	readerExec(t, tx, `grant usage on schema public to dispatch_reader;
 		grant dispatch_row_limited to dispatch_reader;
 		grant select(key,visibility) on public.projects to dispatch_reader;

@@ -91,13 +91,14 @@ func TestTheReadLoginReadsNothingThatAPersonKeepsToThemselves(t *testing.T) {
 		return pgx.BeginFunc(t.Context(), tx, func(tx pgx.Tx) error { _, err := tx.Exec(t.Context(), statement); return err })
 	}
 	if err := exec(`do $role$ begin
-		if to_regrole('dispatch_dump_reader') is null then create role dispatch_dump_reader nologin nobypassrls; end if;
+		if to_regrole('dispatch_reader') is null then create role dispatch_reader nologin nobypassrls; end if;
 	exception when duplicate_object or unique_violation then null; end $role$`); err != nil {
 		t.Fatal(err)
 	}
 	login := "read_login_" + strings.ReplaceAll(uuid.NewString(), "-", "")
 	if err := exec(`create role ` + login + ` nologin nosuperuser nobypassrls; grant ` + login + ` to current_user with set true, inherit false;
-		grant dispatch_row_limited to ` + login + ` with inherit true; grant usage on schema public to ` + login); err != nil {
+		grant dispatch_row_limited, dispatch_reader to ` + login + ` with inherit true; grant usage on schema public to dispatch_reader;
+		grant select on all tables in schema public to dispatch_reader`); err != nil {
 		t.Fatal(err)
 	}
 	rows, err := tx.Query(t.Context(), `select relname::text, relkind = 'v' from pg_class where relnamespace = 'public'::regnamespace and relkind in ('r', 'p', 'v') and not relispartition order by relname`)
@@ -125,10 +126,13 @@ func TestTheReadLoginReadsNothingThatAPersonKeepsToThemselves(t *testing.T) {
 				continue
 			}
 		}
-		if err := exec(`grant select on public.` + pgx.Identifier{relation.Name}.Sanitize() + ` to ` + login); err != nil {
+		var granted bool
+		if err := tx.QueryRow(t.Context(), `select has_table_privilege('dispatch_reader', $1, 'select')`, pgx.Identifier{"public", relation.Name}.Sanitize()).Scan(&granted); err != nil {
 			t.Fatal(err)
 		}
-		readable = append(readable, relation.Name)
+		if granted {
+			readable = append(readable, relation.Name)
+		}
 	}
 	marked := func(name, marks string) string {
 		if slices.Contains(searchedTexts, name) {
@@ -155,10 +159,10 @@ func TestTheReadLoginReadsNothingThatAPersonKeepsToThemselves(t *testing.T) {
 		}
 	}
 	// A run belongs to the person who started it, so the login does not read its node.
-	allButTheRun := open[:strings.LastIndex(open, "|")]
+	run := open[strings.LastIndex(open, "|")+1:]
 	openRows := func(name string) (rows int) {
 		t.Helper()
-		if err := tx.QueryRow(t.Context(), fmt.Sprintf(`select count(*) from `+rowsOf+` where row ~ $1`, pgx.Identifier{name}.Sanitize()), allButTheRun).Scan(&rows); err != nil {
+		if err := tx.QueryRow(t.Context(), fmt.Sprintf(`select count(*) from `+rowsOf+` where row ~ $1 and row !~ $2`, pgx.Identifier{name}.Sanitize()), open, run).Scan(&rows); err != nil {
 			t.Fatal(err)
 		}
 		return rows

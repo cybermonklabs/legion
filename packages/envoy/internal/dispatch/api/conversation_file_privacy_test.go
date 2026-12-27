@@ -119,63 +119,41 @@ func TestEachVersionOfAConversationFileIsItsWritersOwn(t *testing.T) {
 	}
 }
 
-// A person's agent token that is held to a project proves no session, so it can write to
-// the file of any conversation, and the file's key follows it from project to project. A
-// second foreign key that held the copied key to the file's would refuse such a write:
-// PostgreSQL checks it before the file's trigger passes the key on.
-func TestTheKeyOfAConversationFileFollowsItsLastWriter(t *testing.T) {
+// A file that a person without a project began enters the project of the conversation's
+// agent with the agent's first version, and the rows made from the file follow it.
+func TestTheKeyOfAConversationFileFollowsItsAgent(t *testing.T) {
 	t.Parallel()
-	for _, control := range []bool{false, true} {
-		t.Run(map[bool]string{false: "keys to issues alone", true: "control: a second key to the file"}[control], func(t *testing.T) {
-			t.Parallel()
-			rig := newPrivateProjectRig(t, testServerOptions{files: filestest.NewMemory()})
-			if control {
-				seedExec(t, rig.database, "a unique key over the file and its project",
-					`alter table artifacts add constraint artifacts_id_subject_project_unique unique (id, subject_project)`)
-				seedExec(t, rig.database, "a second foreign key to the file", `alter table artifact_version_counts add constraint artifact_version_counts_artifact_row_security_fkey
-					foreign key (artifact_id, project_key) references artifacts (id, subject_project) on delete cascade`)
-			}
-			write := func(project string, number int) *httptest.ResponseRecorder {
-				minted := rig.asPerson(t, http.MethodPost, "/api/v2/me/agent-tokens", map[string]any{
-					"name": "the writer of version " + strconv.Itoa(number), "scopes": []string{model.ScopePerson}, "projects": []string{project},
-				})
-				requireTaken(t, "mint a token held to "+project, minted, http.StatusCreated)
-				body, contentType, err := apitest.MultipartUpload(map[string]string{"name": "notes.txt"}, "notes.txt", "text/plain", []byte("Version "+strconv.Itoa(number)))
-				if err != nil {
-					t.Fatal(err)
-				}
-				request := httptest.NewRequest(http.MethodPost, "/api/v1/agents/"+agentSession+"/artifacts", body)
-				request.Header.Set("Content-Type", contentType)
-				request.Header.Set("Authorization", "Bearer "+decodeBody[agentTokenResponse](t, minted).Token)
-				return rig.serve(request)
-			}
-			var file string
-			for index, project := range []string{brokerTestProject, privateTestProject} {
-				answer := write(project, index+1)
-				if control && index == 1 {
-					if answer.Code != http.StatusInternalServerError {
-						t.Errorf("control: the write of another project's token answers %d %s, want the second foreign key to refuse it", answer.Code, answer.Body)
-					}
-					return
-				}
-				requireTaken(t, "a token held to "+project+" writes to the file", answer, http.StatusCreated)
-				written := decodeBody[artifactUploadResponse](t, answer)
-				if index == 0 {
-					file = written.Artifact.ID
-				}
-				if written.Artifact.ID != file || written.Version.Number != index+1 {
-					t.Fatalf("the token held to %s wrote version %d of %s, want version %d of %s", project, written.Version.Number, written.Artifact.ID, index+1, file)
-				}
-				var held, copied string
-				if err := rig.database.Pool.QueryRow(t.Context(), `select coalesce(a.subject_project, 'none'), coalesce(c.project_key, 'none')
-					from artifacts a join artifact_version_counts c on c.artifact_id = a.id where a.id = $1`, file).Scan(&held, &copied); err != nil {
-					t.Fatal(err)
-				}
-				if held != project || copied != project {
-					t.Errorf("after the write of %s's token the file is in %s and its count in %s, want both there", project, held, copied)
-				}
-			}
-		})
+	rig := newPrivateProjectRig(t, testServerOptions{files: filestest.NewMemory()})
+	path := "/api/v1/agents/" + brokerTestSession + "/artifacts"
+	var file string
+	for index, turn := range []struct {
+		writer, project string
+		write           func() *httptest.ResponseRecorder
+	}{
+		{"a person without a project", "none", func() *httptest.ResponseRecorder {
+			return multipartRequest(t, rig.handler, path, map[string]string{"name": "notes.txt"}, "notes.txt", "text/plain", []byte("Version 1"), "alice")
+		}},
+		{"the agent", brokerTestProject, func() *httptest.ResponseRecorder {
+			return rig.serve(rig.caller.presentingUpload(t, path, scopedToken, "notes.txt", "text/plain", []byte("Version 2")))
+		}},
+	} {
+		answer := turn.write()
+		requireTaken(t, turn.writer+" writes to the file", answer, http.StatusCreated)
+		written := decodeBody[artifactUploadResponse](t, answer)
+		if index == 0 {
+			file = written.Artifact.ID
+		}
+		if written.Artifact.ID != file || written.Version.Number != index+1 {
+			t.Fatalf("%s wrote version %d of %s, want version %d of %s", turn.writer, written.Version.Number, written.Artifact.ID, index+1, file)
+		}
+		var held, copied string
+		if err := rig.database.Pool.QueryRow(t.Context(), `select coalesce(a.subject_project, 'none'), coalesce(c.project_key, 'none')
+			from artifacts a join artifact_version_counts c on c.artifact_id = a.id where a.id = $1`, file).Scan(&held, &copied); err != nil {
+			t.Fatal(err)
+		}
+		if held != turn.project || copied != turn.project {
+			t.Errorf("after the write of %s the file is in %s and its count in %s, want %s for both", turn.writer, held, copied, turn.project)
+		}
 	}
 }
 

@@ -8,7 +8,8 @@ import (
 
 // readerMaskDefinition renders the view events_reader, in which the read login sees who wrote an event of a public
 // project, and an empty id for a session that is not in one. It reads events as the owner of both, so it states the
-// login's own rule itself.
+// login's own rule itself. A request may not use it: every new relation is granted to dispatch_app, and through this one
+// it would read and delete events that its viewer may not see.
 func readerMaskDefinition(classes RowSecurityList) (string, error) {
 	session, ok := classes["agent_sessions"]
 	if !ok || session.View || session.Unkeyed || session.Class != RowSecurityOwned {
@@ -28,5 +29,7 @@ func readerMaskDefinition(classes RowSecurityList) (string, error) {
 				where session.id=e.actor->>'id') then ''
 			else e.actor->>'id' end) as actor,
 		e.created_at,e.artifact_id,e.project_key
-		from public.events e where ` + predicate + ";\n", nil
+		from public.events e where ` + predicate + `;
+revoke all on public.events_reader from dispatch_app;
+`, nil
 }
