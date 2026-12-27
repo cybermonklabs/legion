@@ -98,12 +98,14 @@ func isPriorityZero(priority *int) bool {
 // p0Write is what a write of an issue names of the two fields its p0 checks judge: the issue's own
 // priority and its parent, each beside whether the write names it at all (parseIssuePriority,
 // parseIssueParent). A priority of null clears the issue's own priority, and a parent of null
-// detaches the issue: it makes the issue a root.
+// detaches the issue: it makes the issue a root. parentAbsent marks a named parent that a read
+// without a lock found missing, whose row readPriorityMove then does not read.
 type p0Write struct {
 	priority      *int
 	namesPriority bool
 	parent        *string
 	namesParent   bool
+	parentAbsent  bool
 }
 
 // movesOrClears reports whether the write is one whose move or clear can make work P0, which
@@ -201,9 +203,11 @@ func readPriorityMove(ctx context.Context, q queryer, key string, write p0Write)
 	if own != nil || parent == nil {
 		move.after = passedDownPriority(key, own, nil, nil)
 	} else {
-		above, _, err := readIssuePriorityStanding(ctx, q, *parent)
-		if err != nil {
-			return priorityMove{}, err
+		var above issuePriorityStanding
+		if !write.namesParent || !write.parentAbsent {
+			if above, _, err = readIssuePriorityStanding(ctx, q, *parent); err != nil {
+				return priorityMove{}, err
+			}
 		}
 		move.after = passedDownPriority(*parent, above.own, above.resolved, above.from)
 	}

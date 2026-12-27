@@ -125,8 +125,11 @@ func (s *server) mutateRunReport(w http.ResponseWriter, r *http.Request, daemonO
 	}
 	defer tx.Rollback(ctx)
 	write := runReportWrite{runReportTarget: target, request: r, tx: tx, writer: writer}
-	err = store.LockOwnerAndRead(ctx, tx, store.IssueOwner(target.issue),
-		`select project_key, closed_at is null from issues where key = $1`, []any{target.issue}, &write.project, &write.open)
+	err = refuseMissingIssue(ctx, tx, target.issue)
+	if err == nil {
+		err = store.LockOwnerAndRead(ctx, tx, store.IssueOwner(target.issue),
+			`select project_key, closed_at is null from issues where key = $1`, []any{target.issue}, &write.project, &write.open)
+	}
 	if errors.Is(err, pgx.ErrNoRows) {
 		err = errorf(apicode.IssueNotFound, "issue not found")
 	}

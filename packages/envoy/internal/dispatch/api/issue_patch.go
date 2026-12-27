@@ -393,6 +393,11 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 		}
 	}
 
+	parentAbsent, err := readPatchIssues(ctx, tx, key, parentKey)
+	if err != nil {
+		return issueWriteResult{}, err
+	}
+	p0.parentAbsent = parentAbsent
 	var move priorityMove
 	var inheriting []refs.IssueDescendant
 	if priorityProvided || parentProvided {
@@ -407,7 +412,7 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 	}
 
 	named := make([]string, 0, 3+len(inheriting))
-	if parent != nil {
+	if parent != nil && !parentAbsent {
 		named = append(named, *parent)
 		if checkStatusRights {
 			var ancestors []string
@@ -504,6 +509,9 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 		moved = &move
 	}
 	if parentProvided && parent != nil {
+		if parentAbsent {
+			return issueWriteResult{}, parentNotFound(*parent)
+		}
 		if err := validateIssueParent(ctx, tx, key, callerProject, *parent); err != nil {
 			return issueWriteResult{}, err
 		}
