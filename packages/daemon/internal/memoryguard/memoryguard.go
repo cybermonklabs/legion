@@ -976,9 +976,12 @@ func (g *Guard) rereadHeld(now, deadline time.Time, cache *argsCache) {
 				if err != nil || !g.reidentify(c.Process, cache) {
 					continue
 				}
+				held, band := c.growth, c.size
 				c.size = size + c.descriptorBytes
-				held := c.growth
 				g.keepSize(now, &c)
+				if r := g.sizes[procKey{pid: c.PID, start: c.StartTime}]; len(r.window) == 1 {
+					c.growth = growthFrom(band, c.size)
+				}
 				c.growth = max(c.growth, held)
 			}
 		}
@@ -1892,8 +1895,15 @@ func windowStart(reads []sizeRead, now time.Time) int {
 }
 
 func growthOver(reads []sizeRead, size uint64) uint64 {
-	if len(reads) > 0 && size >= reads[0].size+growthNoise {
-		return size - reads[0].size
+	if len(reads) == 0 {
+		return 0
+	}
+	return growthFrom(reads[0].size, size)
+}
+
+func growthFrom(base, size uint64) uint64 {
+	if size >= base+growthNoise {
+		return size - base
 	}
 	return 0
 }
@@ -2024,10 +2034,7 @@ func keepGrowth(kept map[procKey]forkRead, c *candidate) uint64 {
 	if anotherProgram(asOf.fork, c.fork) {
 		asOf.size = 0
 	}
-	if c.size >= asOf.size+growthNoise {
-		return c.size - asOf.size
-	}
-	return 0
+	return growthFrom(asOf.size, c.size)
 }
 
 func addHeldMemfds(cs []candidate, proc, link string, counted map[memfdID]bool, shmem uint64) {

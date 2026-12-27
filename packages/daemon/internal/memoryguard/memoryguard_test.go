@@ -2899,6 +2899,102 @@ func TestMemoryGuardEndsAGrowerAtTheSecondKillWhileARoleStartsSmallNewCommands(t
 		grower, at, strings.Join(decisions, "\n"), strings.Join(h.log.all(), "\n"))
 }
 
+func TestMemoryGuardEndsAGrowerAtTheFirstKillBeforeASmallNewCommandHoweverFarApartItsReadingsCome(t *testing.T) {
+	t.Parallel()
+	const (
+		compile      = 7088
+		command      = 8485
+		commandSize  = 36773888
+		compileAtEnd = 2713825280
+		lastReading  = 12933398528
+	)
+	band := []struct{ reading, compile uint64 }{
+		{12539916288, 2264526848}, {12682919936, 2398826496}, {12857696256, 2638123008},
+	}
+	for _, tc := range []struct {
+		name  string
+		gap   time.Duration
+		sizes string
+		size  uint64
+	}{
+		{"within the window", Defaults().Interval, sizesBand, band[2].compile},
+		{"wider apart than the window", 900 * time.Millisecond, sizesReread, compileAtEnd},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			pod := newFakePod(t)
+			pod.setLimit(strconv.FormatUint(16*gib, 10))
+			agents := []int{1046, 817, 10842, 43627}
+			for i, size := range []uint64{4213440512, 2880610304, 1615441920, 1521295360} {
+				pod.add(fakeProcess{pid: agents[i], ppid: 1, name: "omp", args: []string{"omp", "--mode", "rpc"}, anon: size})
+			}
+			grower := fakeProcess{pid: compile, ppid: agents[1], args: []string{"compile"}, anon: band[0].compile}
+			pod.add(grower,
+				fakeProcess{pid: 55761, ppid: agents[0], args: []string{"python3.13"}, anon: 2303156224},
+				fakeProcess{pid: 14244, ppid: agents[2], args: []string{"python3.13"}, anon: 511733760},
+				fakeProcess{pid: 1924, ppid: agents[1], args: []string{"python3.13"}, anon: 439255040})
+			pod.setAnon(band[0].reading)
+			h := newHarnessWith(t, pod, protect("implementer", agents...), Config{Start: Defaults(), IssuePod: true})
+			h.signal.onKill = exitFreeing(pod, 0)
+			h.run()
+			for i, r := range band[1:] {
+				if i == len(band)-2 {
+					pod.add(fakeProcess{pid: command, ppid: agents[0], args: []string{"legion"}, anon: commandSize})
+				}
+				pod.resize(&grower, r.compile)
+				pod.setAnon(r.reading)
+				h.tickAfter(tc.gap - Defaults().Interval)
+			}
+			h.requireKilled()
+			pod.resize(&grower, compileAtEnd)
+			pod.setAnon(lastReading)
+			h.tickAfter(tc.gap - Defaults().Interval)
+			h.requireKilled(compile)
+			requireChosenBy(h, compile, ruleGrew, tc.sizes)
+			requireEndedWith(h, compile, fmt.Sprintf(" size=%d reading=%d ", tc.size, uint64(lastReading)))
+		})
+	}
+}
+
+func TestMemoryGuardTakesNoGrowthAtTheMarkFromAReadOfAnEarlierStay(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name     string
+		readings []uint64
+		want     int
+	}{
+		{"read twice or more in this stay and not read again", []uint64{3100, 3200, 3300}, 900},
+		{"read once in this stay and read again", []uint64{3300}, 300},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			const gap = 900 * time.Millisecond
+			pod := newFakePod(t)
+			flat := fakeProcess{pid: 300, ppid: 100, args: []string{"python3", "build.py"}, anon: 400 * mib}
+			pod.add(agent(2*gib), flat)
+			pod.setAnon(3100 * mib)
+			h := newHarness(t, pod, protect("tester", 100)).run()
+			pod.resize(&flat, 450*mib)
+			h.tickAfter(gap)
+			pod.resize(&flat, 500*mib)
+			pod.setAnon(3000 * mib)
+			h.tickAfter(gap)
+			for i, reading := range tc.readings {
+				if i == len(tc.readings)-1 {
+					pod.add(fakeProcess{pid: 900, ppid: 100, args: []string{"legion"}, anon: 37 * mib})
+				}
+				pod.setAnon(reading * mib)
+				h.tickAfter(gap)
+			}
+			h.requireKilled()
+			pod.setAnon(3500 * mib)
+			h.tickAfter(gap)
+			h.requireKilled(tc.want)
+			requireChosenBy(h, tc.want, ruleNew, sizesReread)
+		})
+	}
+}
+
 func TestMemoryGuardEndsAFreshGrowerAtTheMarkBeforeASleepingForkOfASharedBlock(t *testing.T) {
 	block := podLimit / 100 * 56
 	pod := newFakePod(t)
@@ -4701,7 +4797,7 @@ func TestMemoryGuardMeasuresGrowthSinceAKillAllocatingNothingForAProcessReadBefo
 	}
 }
 
-func TestMemoryGuardEndsTheLargestFirstAtAnIntervalAboveTheWindow(t *testing.T) {
+func TestMemoryGuardEndsTheGrowerFirstAtAnIntervalAboveTheWindow(t *testing.T) {
 	pod := newFakePod(t)
 	grower := fakeProcess{pid: 300, ppid: 100, args: []string{"python3", "grow.py"}, anon: 400 * mib}
 	pod.add(agent(2*gib), grower, fakeProcess{pid: 301, ppid: 100, args: []string{"python3", "idle.py"}, anon: 800 * mib})
@@ -4717,7 +4813,8 @@ func TestMemoryGuardEndsTheLargestFirstAtAnIntervalAboveTheWindow(t *testing.T) 
 		pod.setAnon(reading * mib)
 		h.tick()
 	}
-	h.requireKilled(301)
+	h.requireKilled(300)
+	requireChosenBy(h, 300, ruleGrew, sizesReread)
 }
 
 func underTheFloor(t *testing.T) *fakePod {

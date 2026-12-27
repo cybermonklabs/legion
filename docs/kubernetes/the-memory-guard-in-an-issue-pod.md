@@ -31,6 +31,8 @@ A microVM issue pod's launcher runs no guard: the pod's own kernel stops one pro
 **What it reads.**
 Each interval, `interval_milliseconds` (100 ms by default), the guard reads two files: `AnonPages` of `/proc/meminfo`, the pod's anonymous memory, which is its reading, and the cgroup's `memory.limit_in_bytes`, the container's limit.
 Each of the two reads took 0.025 to 0.044 ms at the median in the read-cost Job of dispatch://INFRA-3557/artifact/wc-gvisor-jobs-md (`infra-3557-19g-readcost-fbf6z`, 2026-11-14).
+A read of `AnonPages` can take longer than the interval where processes allocate memory:
+in a running gVisor pod of 8 GiB with `AnonPages` of 2.3 to 2.4 GB, 60 reads of `/proc/meminfo` took 117 to 169 ms at the median and 497 ms at the most, while a read of the limit took 0.10 ms.
 The guard never acts on the cgroup's counter, `memory.usage_in_bytes`, because the counter also counts the pages of the files a process maps, which the kernel can take back:
 in the tester's `wc-gvisor` result at `bebc420b` a file mapped and read raised the counter to 97.2% to 105.4% of the limit, and an LMDB map larger than the limit raised it to 107.4% to 134.9%, while `AnonPages` stayed under 11% and the guard ended neither process.
 One read of the counter took about 18 ms at the median in a running INFRA issue pod of six roles, measured on 2026-11-14, and 0.04 ms in that read-cost Job, so the guard reads it every 5 seconds for its hourly line and once at each kill, never between a reading and the kill it sends at that reading, and never each interval.
@@ -80,7 +82,9 @@ The give-up can still end a grown agent while another warm-up set stands.
 When no warm-up set holds the floor, the ordinary order decides.
 In that order, the most grown process comes first.
 A process's growth over the window is its size at this reading less its size at its oldest read in the last 300 ms, and a growth under 1 MiB is none.
-A process with no earlier read in that window, a fresh fork among them, has not grown.
+At the first reading at or above the mark, where the window holds no earlier read of a process whose `smaps` the guard reads again (below), its growth is that read less its size at the band's last reading, the reading just before in the same stay, however long before that was:
+one reading can take longer than the window under gVisor ("What it reads", above).
+Any other process with no earlier read in that window, a fresh fork among them, has not grown.
 Of the processes that did not grow over the window, the ones that added memory during this stay in the band come next, ranked together by what each added, the most first.
 A process new to the stay that holds memory of its own counts its size, a fork its size less its parent's (below); every other process counts its growth since the stay's first kill (below).
 A stay in the band is the guard's readings in a row in the band, at the mark and after a kill, since it last read no size (below the band, while it was off or after it gave a rise up), and a process is new to it where the two readings before the one the guard decides at did not both read it: the guard has read it at most once since the band's second-to-last reading.
@@ -127,8 +131,8 @@ the closest run's highest reading was 2.4 MiB below the kernel's measured kill p
 At `778c42de`, whose order took only the processes the reading before had not read, the run `4g-latepool-zrr4d` still ended a sleeping fork first: its growers had started 5 ms before the band's last reading, which read each of them once at a few MiB (dispatch://INFRA-3531/artifact/t17h-2026-11-17-tar-gz).
 Growth since a kill is in the order because a pod short of CPU takes its readings 170 to more than 300 ms apart, so the window can hold one read of each process and show no growth at all:
 at `a55c6e50`, before growth since a kill was in the order, 8 kills after a kill in INFRA-3531's runs ended a sleeping fork or a parent while a grower lived (dispatch://INFRA-3531/comment/13452df7-caa9-462a-9d26-49614851a66b).
-At an `interval_milliseconds` above 300, no process has an earlier read in the window, so none grows over it.
-The ordinary order then ranks by the memory each process added during the stay, the most first: a new process with memory of its own by its rank size, and every other process by its growth since the stay's first kill where that is 1 MiB or more.
+At an `interval_milliseconds` above 300, no process has an earlier read in the window, so only a process that the guard reads again at the mark can have grown.
+The ordinary order then ranks the others by the memory each process added during the stay, the most first: a new process with memory of its own by its rank size, and every other process by its growth since the stay's first kill where that is 1 MiB or more.
 Where neither measure gives any process anything, it chooses the largest.
 Of two processes of the same growth and size as ranked it ends the newer, since of a parent and a child it forked that has run a program of its own, which read the same, the child is the one started for the work.
 Growth leads the ordinary order because under gVisor a forked child reports the pages it shares with its parent as its own.
@@ -153,7 +157,7 @@ At a reading at or above the urgent share it reads them so also where one of the
 A read again of a process the band read running its parent's program also reads its `exe` link and arguments (above), and those reads count against the same half interval.
 Each process it did not read again keeps the size the band read, and so does each other process the band found, read twice or more there with no growth between.
 A process new to the stay that no read at the mark reached does not count as new there: it ranks by the size the band read, with the other processes the band found.
-The order there is taken at the time of the reading at the mark: a process's growth is its newest size, the band's last or the one read again, less its oldest size kept within 300 ms of the reading at the mark, so a rise older than that is no growth, and the floor below is read on those sizes.
+The order there is taken at the time of the reading at the mark: a process's growth is its newest size, the band's last or the one read again, less its oldest size kept within 300 ms of the reading at the mark, so a rise older than that is no growth but for one read again whose band's last size is older ("What it ends", above), and the floor below is read on those sizes.
 Where those 300 ms hold two sizes of no process the band found, while the 300 ms that end at the band's last reading hold two of at least one, each process's growth by the band's sizes is measured over those 300 ms that end at the band's last reading instead, since band readings throttled to about 200 ms apart leave one size in the window at the mark.
 It reads the `smaps` again where none grew because the step that takes the reading over the mark comes between the band's last reading and the reading at the mark, so no size the band read shows it:
 at `a55c6e50`, which decided on the band's sizes alone, INFRA-3531's `shared` probe, a process that grew in steps beside three sleeping forks of a shared block, had its first kill end a sleeping fork rather than the grower at 4 GiB and at 8 GiB (dispatch://INFRA-3531/comment/13452df7-caa9-462a-9d26-49614851a66b).
@@ -479,7 +483,7 @@ For a first kill chosen at the mark, `size` is the size the band's last reading 
 For a process started since the band's last reading it is the `smaps` the reading at the mark read, with no memfd its descriptors hold.
 `rule` names the selection rule ("What it ends", above):
 `warm-up`, a member of the largest warm-up set holding the floor, selected before the ordinary order in one batch;
-`grew`, it grew the most over the window;
+`grew`, it grew the most over the window or, where the window held no earlier read of it and the guard read it again at the mark, since the band's last reading;
 `new`, none grew so, and it added the most memory during the stay, counted as a process new to the stay that holds memory of its own, by its size;
 `grew-since-kill`, none grew so, and it added the most memory during the stay, counted as a process the stay read before, by its growth since the first kill of this stay in the band, which a dip below the mark that stays in the band does not end;
 `largest`, none of these applies and it is the largest.
