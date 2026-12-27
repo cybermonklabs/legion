@@ -9,6 +9,7 @@ go_library(
 
 go_test(
     name = "crossingscan_test",
+    size = "small",  # keep
     srcs = ["crossingscan_test.go"],
     deps = [":crossingscan"],
 )

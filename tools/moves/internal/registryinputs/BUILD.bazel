@@ -53,6 +53,7 @@ registry_modules(
 
 go_test(
     name = "registryinputs_test",
+    size = "small",  # keep
     srcs = ["crossing_test.go"],
     data = glob(["testdata/**"]),
     embed = [":registryinputs_lib"],
