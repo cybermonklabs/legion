@@ -17,21 +17,19 @@
 //     transcript and exited 0 with ANTHROPIC_BASE_URL pointing at a port nothing listens on.
 //   - A second seed under an ID that already has a transcript is refused: "Session ID <id> is
 //     already in use", exit 1. So an existing session is resumed, never seeded again.
-//   - A transcript cut off while it was written is a dead end: the seed refuses it as already in
-//     use, and the adapter answers -32002 to a session/resume of it. Removing it and seeding
-//     again recovers, and the adapter then resumes it.
+//   - A torn transcript is not the same as a useless one. A real conversation of 160,189 bytes
+//     whose last record was cut mid-number still resumed; a seed cut from 2,960 bytes to 900 did
+//     not, and the seed refused it as in use as well. The file alone does not say which, so
+//     Prepare never removes one. Only Clear does, and only the adapter's own -32002 may call it.
 //
-// The seed runs none of Legion's hooks. Claude Code runs SessionStart hooks during a /rename and
-// no UserPromptSubmit hook (measured with a marker for each), and Legion's plugin registers
-// Stop, StopFailure, PostToolUse, PostToolUseFailure and UserPromptSubmit and no SessionStart
-// (packages/claude-envoy/src/legion-phase-hook.ts). The seed also passes no --plugin-dir and no
-// --mcp-config, so no plugin and no MCP server of ours starts in it.
+// The seed starts none of Legion's plugin: the command passes no --plugin-dir, so the plugin's
+// own hooks, among them its SessionStart hooks (packages/claude-envoy/hooks/hooks.json), are not
+// loaded at all. Claude Code does run a SessionStart hook that a settings file configures, which
+// is why the seed must stay free of one.
 package claudeacp
 
 import (
-	"bufio"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -62,18 +60,19 @@ type Prepared struct {
 	SessionID string
 	// Transcript is the file Claude Code keeps the session in.
 	Transcript string
-	// Seeded says whether this call made the session. False means it was already there.
+	// Seeded says whether this call made the session. False means it was already there, and the
+	// shim resumes it.
 	Seeded bool
-	// Cleared says whether this call removed a transcript that neither the seed nor the adapter
-	// could use, and made the session again.
-	Cleared bool
 }
 
 // ErrNoSessionID refuses a call with no ID, because the whole step exists to carry the daemon's.
 var ErrNoSessionID = errors.New("claudeacp: Prepare needs the session ID the daemon chose")
 
-// Prepare makes sure Claude Code holds a session under cfg.SessionID that the adapter can resume,
-// and returns what the shim needs. It starts no adapter and no agent of its own.
+// ErrSeedLostTheSession says that the seed ran and left no transcript to resume.
+var ErrSeedLostTheSession = errors.New("claudeacp: the seed left no transcript")
+
+// Prepare makes sure Claude Code holds a session under cfg.SessionID, and returns what the shim
+// needs. It starts no adapter and no agent of its own, and it removes nothing.
 func Prepare(ctx context.Context, cfg Config) (*Prepared, error) {
 	if cfg.SessionID == "" {
 		return nil, ErrNoSessionID
@@ -85,31 +84,37 @@ func Prepare(ctx context.Context, cfg Config) (*Prepared, error) {
 	path := TranscriptPath(cfg.ConfigDir, cfg.Cwd, cfg.SessionID)
 	prepared := &Prepared{SessionID: cfg.SessionID, Transcript: path}
 
-	switch usable, err := transcriptUsable(path); {
+	switch there, err := transcriptThere(path); {
 	case err != nil:
 		return nil, err
-	case usable:
+	case there:
 		return prepared, nil
-	default:
-		// Either there is nothing there, or what is there is no use to the seed or the adapter.
-		if err := os.Remove(path); err == nil {
-			prepared.Cleared = true
-		} else if !errors.Is(err, os.ErrNotExist) {
-			return nil, fmt.Errorf("claudeacp: clearing the unusable transcript %s: %w", path, err)
-		}
 	}
 
 	if err := seed(ctx, cfg); err != nil {
 		return nil, err
 	}
-	switch usable, err := transcriptUsable(path); {
+	switch there, err := transcriptThere(path); {
 	case err != nil:
 		return nil, err
-	case !usable:
-		return nil, fmt.Errorf("claudeacp: the seed of session %s left no transcript the adapter can resume at %s", cfg.SessionID, path)
+	case !there:
+		return nil, fmt.Errorf("%w for session %s at %s", ErrSeedLostTheSession, cfg.SessionID, path)
 	}
 	prepared.Seeded = true
 	return prepared, nil
+}
+
+// Clear removes the session's transcript, so that the next Prepare seeds it again. Only the
+// adapter's own answer may call it: a session/resume that answered -32002 means the agent cannot
+// open that transcript, and the seed refuses to write over it, so there is no way on without
+// removing it. A transcript the adapter has not refused is a conversation, whatever shape its
+// last record is in, and removing it loses that conversation.
+func Clear(cfg Config) error {
+	path := TranscriptPath(cfg.ConfigDir, cfg.Cwd, cfg.SessionID)
+	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("claudeacp: removing the transcript %s the adapter refused: %w", path, err)
+	}
+	return nil
 }
 
 // seed makes the session with Claude Code itself. The command reaches no model: /rename is
@@ -151,41 +156,15 @@ func projectDir(cwd string) string {
 	return out.String()
 }
 
-// transcriptUsable reports whether the file at path is a transcript the seed and the adapter can
-// both use. A file that is not there is not usable, and neither is one whose last line was cut
-// off: Claude Code refuses to seed over it and the adapter answers -32002 for it, so the only way
-// on is to remove it.
-func transcriptUsable(path string) (bool, error) {
-	file, err := os.Open(path)
-	if errors.Is(err, os.ErrNotExist) {
+// transcriptThere reports whether Claude Code holds a session at path. An empty file is not one:
+// the seed itself writes records, and Claude Code refuses to seed over a file with bytes in it.
+func transcriptThere(path string) (bool, error) {
+	info, err := os.Stat(path)
+	switch {
+	case errors.Is(err, os.ErrNotExist):
 		return false, nil
-	}
-	if err != nil {
+	case err != nil:
 		return false, fmt.Errorf("claudeacp: reading the transcript %s: %w", path, err)
 	}
-	defer file.Close()
-
-	scanner := bufio.NewScanner(file)
-	scanner.Buffer(make([]byte, 0, 1<<20), maxTranscriptLine)
-	lines := 0
-	for scanner.Scan() {
-		line := strings.TrimSpace(scanner.Text())
-		if line == "" {
-			continue
-		}
-		if !json.Valid([]byte(line)) {
-			return false, nil
-		}
-		lines++
-	}
-	if err := scanner.Err(); err != nil {
-		// A line longer than the buffer is one this check cannot read, which is not the same as
-		// a transcript that is cut off. Say so rather than clear a session that may be whole.
-		return false, fmt.Errorf("claudeacp: reading the transcript %s: %w", path, err)
-	}
-	return lines > 0, nil
+	return info.Size() > 0, nil
 }
-
-// maxTranscriptLine bounds one line of a transcript. Claude Code writes a whole tool result on
-// one line, so this is larger than ACP's own limit.
-const maxTranscriptLine = 64 << 20
