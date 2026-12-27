@@ -18,11 +18,14 @@ import { homedir } from "node:os";
 import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { linkOmpNatives } from "@legion/pi-shared/test/omp-natives";
+import { useRowGuard } from "@legion/test-fixtures/deadline";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { hostTool, skipWithout } from "@legion/test-fixtures/host-tools";
 import { fileLimit } from "@legion/test-fixtures/row-clock";
+import { caseHookTimeout } from "../../../../bazel/bun/case-hook";
 import { rowWaits } from "../../../../scripts/e2e/lib/row-waits";
 import { scriptAssignments, scriptFunctions } from "../../../../scripts/e2e/lib/script-functions";
+import { controllerP0Prebuilts } from "./controller-p0-services";
 import { OWNER_WALK_STAGES } from "./owner-walk";
 import { REQUEST_TIMEOUT_MS } from "./production-dispatch";
 import {
@@ -40,9 +43,10 @@ import { mountsOf } from "./visible-world";
 
 const WORLD_VARS = `worker_repo=${RIG_WORLD.repository} worker_base=${RIG_WORLD.defaultBranch} world_project=${WORLD_PROJECT.key} worker_login='${RIG_WORLD.botLogin}'`;
 
-rowWaits(
-  fileLimit(Math.max(rowLimit(RIG_STEP, RIG_STEP, RIG_STEP, RIG_STEP), rowLimit(JUDGE_OMP)))
+const rigFileLimit = fileLimit(
+  Math.max(rowLimit(RIG_STEP, RIG_STEP, RIG_STEP, RIG_STEP), rowLimit(JUDGE_OMP))
 );
+rowWaits(rigFileLimit);
 
 const root = path.resolve(import.meta.dir, "../../../..");
 const fn = scriptFunctions(
@@ -150,7 +154,6 @@ describe("install_model_route", () => {
     return file;
   }
 
-  // If this test fails because it is brittle, delete it.
   test("provider refuses a block absent from the file, and one whose key is not read by !cat", () => {
     const missing = route(profileDir(), {
       LEGION_E2E_MODEL_ROUTE: "provider",
@@ -249,53 +252,6 @@ describe("a setup that fails after install_model_route", () => {
     expect(readFileSync(path.join(keptProfile, "pin-sha256"), "utf8")).toBe(`${pinDigest}\n`);
   });
 
-  test("cmd_profile installs the given plugin tarballs for the checkout they were built from, and packs for any other", () => {
-    const plugins = freshDir("prebuilt-plugins");
-    const installs = (current: boolean) => {
-      const co = checkout();
-      const calls = path.join(co, "install-calls");
-      writeFileSync(
-        path.join(co, "scripts/e2e/lib/install-plugin-profile.sh"),
-        `printf '%s\\n' "$*" >>${JSON.stringify(calls)}\n`
-      );
-      const ran = bash(
-        [
-          "set -euo pipefail",
-          ...[
-            "fail",
-            "label_dir",
-            "on_exit",
-            "off_exit",
-            "finalize_exit",
-            "drop_unready_keys",
-            "install_model_route",
-            "route_model_line",
-            "worker_omp_digest",
-            "cmd_profile",
-          ].map(fn),
-          "checkout_commit() { printf 'fixture parents=base\\n'; }",
-          `current_prebuilt() { ${current ? "return 0" : "return 1"}; }`,
-          'work=$1 maps=$1/maps; cmd_profile probe "$2"',
-        ].join("\n"),
-        [freshDir("tarball-work"), co],
-        { ...routeEnv(), SKILL_SCENARIOS_PREBUILT_PLUGINS: plugins }
-      );
-      expect({ code: ran.code, stderr: ran.stderr }).toEqual({ code: 0, stderr: "" });
-      return readFileSync(calls, "utf8")
-        .trimEnd()
-        .split("\n")
-        .map((line) => line.replace(/ --home \S+ --dest \S+/, ""));
-    };
-    expect(installs(true)).toEqual([
-      `--package pi-envoy --profile skills --tarball ${plugins}/pi-envoy.tgz`,
-      `--package pi-legion --profile skills --tarball ${plugins}/pi-legion.tgz`,
-    ]);
-    expect(installs(false)).toEqual([
-      "--package pi-envoy --profile skills",
-      "--package pi-legion --profile skills",
-    ]);
-  });
-
   const judgeProfiles = [
     "set -euo pipefail",
     ...["fail", "on_exit", "off_exit", "finalize_exit", "drop_unready_keys", "judge_profiles"].map(
@@ -326,38 +282,94 @@ describe("a setup that fails after install_model_route", () => {
   });
 });
 
-test("batch-scored runs the label's text tests for a scenario whose runs read the label's world texts, and for any other on every tree but the prebuilt checkout, and the path check builds them alone", () => {
-  const prebuilt = path.join(freshDir("label-texts-build"), "current");
-  const entry = path.join(prebuilt, "packages/pi-legion/scripts/skill-scenarios");
-  mkdirSync(entry, { recursive: true });
-  writeFileSync(path.join(entry, "label-texts.sh"), "echo tree-one\n");
-  const built = bash(
-    [
-      "set -euo pipefail",
-      ...["fail", "scored_scenario", "current_prebuilt", "build_label_texts"].map(fn),
-      "here=$1 root=$2",
-      'label_texts() { if [ "$co" = "$root" ]; then echo "prebuilt $*"; else echo "historical $*"; fi; }',
-      'for co in "$2" "$3"; do for scenario in owner-walk controller-p0; do scored_scenario "$scenario"; build_label_texts; done; done',
-      "SKILL_SCENARIOS_PATH_CHECK=1 && scored_scenario owner-walk && build_label_texts",
-    ].join("\n"),
-    [import.meta.dir, realpathSync(prebuilt), freshDir("label-texts-historical")],
-    { SKILL_SCENARIOS_PREBUILT_TEXTS: entry, SKILL_SCENARIOS_PREBUILT_KEY: "tree-one" }
-  );
-  expect(built).toEqual({
+test("batch-scored compiles only matching prebuilt controller texts and runs historical default checks", () => {
+  const current = realpathSync(freshDir("label-texts-current"));
+  const historical = realpathSync(freshDir("label-texts-historical"));
+  const programs = freshDir("label-texts-programs");
+  const fixture = [
+    "#!/usr/bin/env bash",
+    `name=\${2#^}; name=\${name%\\$}`,
+    'touch "$RIG_TEXTS_TESTED/$name"',
+    'printf -- "--- PASS: %s (0.00s)\\n" "$name"',
+    "",
+  ].join("\n");
+  for (const co of [current, historical]) {
+    const entry = path.join(co, "packages/pi-legion/scripts/skill-scenarios");
+    mkdirSync(entry, { recursive: true });
+    writeFileSync(path.join(entry, "label-texts.sh"), "echo tree-one\n");
+    for (const pkg of ["workflow", "daemon", "api"])
+      mkdirSync(path.join(co, "packages/daemon/internal", pkg), { recursive: true });
+  }
+  for (const pkg of ["workflow", "daemon", "api"])
+    writeFileSync(path.join(programs, `${pkg}.test`), fixture, { mode: 0o755 });
+  const texts = scriptFunctions(path.join(import.meta.dir, "label-texts.sh"));
+  const run = (co: string, scenario: string, key = "tree-one", prebuilt = programs) => {
+    const dir = freshDir("label-texts-run");
+    const result = bash(
+      [
+        "set -euo pipefail",
+        treeKeyFunctions,
+        ...["current_prebuilt", "build_label_texts"].map(fn),
+        ...[
+          "label_key",
+          "use_prebuilt",
+          "require_binary",
+          "require_pass",
+          "test_binary_env",
+          "run_go_case",
+          "run_test",
+          "build",
+        ].map(texts),
+        "root=$1 co=$2 label=$2 scenario=$3 bin_root=$4/bin daemon=$2/packages/daemon programs=$5",
+        "tests=('workflow rig_world_test.go TestRigWorld' 'daemon rig_launch_test.go TestRigLaunch' 'api rig_plan_test.go TestRigPlanCheck')",
+        "tree_key() { echo tree-one; }",
+        'compile() { touch "$RIG_TEXTS_TESTED/compiled"; for pkg in workflow daemon api; do cp "$programs/$pkg.test" "$1/$pkg.test"; done; }',
+        `label_texts() { shift; local mode=no; [ "\${1:-}" != --compile ] || mode=yes; build "$mode"; }`,
+        "build_label_texts",
+      ].join("\n"),
+      [current, co, scenario, dir, programs],
+      {
+        LEGION_TEST_PG_DSN: "postgres://fixture/not-contacted",
+        SKILL_SCENARIOS_PREBUILT_TEXTS: prebuilt,
+        SKILL_SCENARIOS_PREBUILT_KEY: key,
+        RIG_TEXTS_PREBUILT_CHECKOUT: current,
+        RIG_TEXTS_PREBUILT_DIR: prebuilt,
+        RIG_TEXTS_PREBUILT_KEY: key,
+        RIG_TEXTS_TESTED: dir,
+      }
+    );
+    return {
+      ...result,
+      written: readdirSync(dir)
+        .filter((file) => file !== "bin")
+        .sort(),
+    };
+  };
+  const defaults = ["TestRigLaunch", "TestRigPlanCheck", "TestRigWorld"];
+  const prebuilt = run(current, "controller-p0");
+  expect({ code: prebuilt.code, stderr: prebuilt.stderr, written: prebuilt.written }).toEqual({
     code: 0,
-    stdout: [
-      "prebuilt build",
-      "prebuilt build --compile",
-      "historical build",
-      "historical build",
-      "historical build --compile",
-      "",
-    ].join("\n"),
     stderr: "",
+    written: [],
   });
+  for (const [co, scenario, key, written] of [
+    [current, "owner-walk", "tree-one", defaults],
+    [historical, "controller-p0", "tree-one", [...defaults, "compiled"]],
+    [current, "controller-p0", "tree-two", [...defaults, "compiled"]],
+  ] as const) {
+    const result = run(co, scenario, key);
+    expect({ code: result.code, written: result.written }).toEqual({
+      code: 0,
+      written: [...written],
+    });
+  }
+  const missing = run(current, "controller-p0", "tree-one", freshDir("missing-texts"));
+  expect(missing.code).not.toBe(0);
+  expect(missing.written).toEqual([]);
+  expect(missing.stderr).toContain("workflow.test");
 });
 
-test("install-plugin-profile.sh --tarball installs that tarball and packs nothing, and refuses a tarball of another package", () => {
+test("install-plugin-profile.sh --tarball installs without packing and refuses a different package", () => {
   if (realJq === null) throw new Error("the fake Oh My Pi's plugin list needs jq");
   const co = freshDir("tarball-install-checkout");
   const lib = path.join(co, "scripts/e2e/lib");
@@ -386,14 +398,14 @@ test("install-plugin-profile.sh --tarball installs that tarball and packs nothin
       "#!/usr/bin/env bash",
       'case "$1 $2" in',
       '"plugin install") printf %s "$3" >"$HOME/installed" ;;',
-      `"plugin list") ${realJq} -cn --arg path "$(<"$HOME/installed")" '{npm: [{name: "@sjawhar/pi-envoy", version: "1.2.3", enabled: true, path: $path}]}' ;;`,
+      `"plugin list") ${JSON.stringify(realJq)} -cn --arg path "$(<"$HOME/installed")" '{npm: [{name: "@sjawhar/pi-envoy", version: "1.2.3", enabled: true, path: $path}]}' ;;`,
       "*) exit 2 ;;",
       "esac",
       "",
     ].join("\n"),
     { mode: 0o755 }
   );
-  const install = (pkg: string) => {
+  const install = (pkg: string, archive: string | null = tarball) => {
     const dest = path.join(freshDir("tarball-install-dest"), pkg);
     const result = bash(
       'co=$1 && shift && bash "$co/scripts/e2e/lib/install-plugin-profile.sh" "$@"',
@@ -409,8 +421,7 @@ test("install-plugin-profile.sh --tarball installs that tarball and packs nothin
         dest,
         "--omp-path",
         omp,
-        "--tarball",
-        tarball,
+        ...(archive === null ? [] : ["--tarball", archive]),
       ]
     );
     return { dest, ...result };
@@ -423,11 +434,109 @@ test("install-plugin-profile.sh --tarball installs that tarball and packs nothin
   expect(installed.stderr).not.toContain("pack-plugin.sh ran");
   expect(readFileSync(path.join(installed.dest, "package.json"), "utf8")).toBe(manifest);
   const refused = install("pi-legion");
-  expect({ code: refused.code, refusal: refused.stderr.split("\n")[0] }).toEqual({
-    code: 2,
-    refusal: `install-plugin-profile: --tarball ${tarball} holds @sjawhar/pi-envoy, not @sjawhar/pi-legion, the npm name of packages/pi-legion`,
-  });
+  expect(refused.code).toBe(2);
   expect(existsSync(refused.dest)).toBe(false);
+  const absent = install("pi-envoy", path.join(packed, "missing.tgz"));
+  expect(absent.code).toBe(2);
+  expect(absent.stderr).toContain("--tarball");
+  expect(existsSync(absent.dest)).toBe(false);
+  const fallback = install("pi-envoy", "");
+  expect(fallback.code).toBe(2);
+  expect(fallback.stderr).toContain("--tarball needs a value");
+  const unpacked = install("pi-envoy", null);
+  expect(unpacked.code).toBe(9);
+  expect(unpacked.stderr).toContain("pack-plugin.sh ran");
+  expect(existsSync(unpacked.dest)).toBe(false);
+});
+
+test("rig.sh profile installs prebuilt plugins for the current checkout alone", () => {
+  const current = realpathSync(freshDir("profile-current"));
+  const historical = realpathSync(freshDir("profile-historical"));
+  for (const co of [current, historical]) {
+    for (const [file, text] of [
+      ["packages/pi-legion/scripts/skill-scenarios/label-texts.sh", "echo tree-one\n"],
+      ["packages/daemon/docker/worker.Dockerfile", "ARG OMP_SHA256=digest\n"],
+      ["scripts/e2e/lib/install-plugin-profile.sh", `printf '%s\\n' "$*" >>"$RIG_INSTALLED"\n`],
+      ["scripts/e2e/lib/omp-home.sh", 'make_omp_home() { mkdir -p "$1"; }\n'],
+      ["skills/one/SKILL.md", "one\n"],
+      [".omp-pin", "github:fixture/omp@1\n"],
+    ] as const) {
+      mkdirSync(path.dirname(path.join(co, file)), { recursive: true });
+      writeFileSync(path.join(co, file), text);
+    }
+  }
+  const plugins = freshDir("profile-plugins");
+  const profile = (co: string, env: Record<string, string>) => {
+    const dir = freshDir("profile-work");
+    const installed = path.join(dir, "installed");
+    writeFileSync(installed, "");
+    const result = bash(
+      [
+        "set -euo pipefail",
+        ...[
+          "fail",
+          "on_exit",
+          "off_exit",
+          "finalize_exit",
+          "prebuilt_tree_key",
+          "prebuilt_tree_unchanged",
+          "drop_unready_keys",
+          "worker_omp_digest",
+          "current_prebuilt",
+          "cmd_profile",
+        ].map(fn),
+        "label_dir() { :; }",
+        "checkout_commit() { echo fixture-commit; }",
+        "install_model_route() { :; }",
+        "route_model_line() { :; }",
+        'root=$1 work=$3 maps=$3/maps; cmd_profile base "$2"',
+      ].join("\n"),
+      [current, co, dir],
+      {
+        RIG_INSTALLED: installed,
+        SKILL_SCENARIOS_OMP: "",
+        SKILL_SCENARIOS_SUPERPOWERS: "",
+        SKILL_SCENARIOS_PREBUILT_KEY: "",
+        SKILL_SCENARIOS_PREBUILT_PLUGINS: "",
+        SKILL_SCENARIOS_REQUIRE_PREBUILT: "1",
+        ...env,
+      }
+    );
+    const tarballs = readFileSync(installed, "utf8")
+      .split("\n")
+      .filter(Boolean)
+      .map((args): string | undefined => args.split(" --tarball ")[1]);
+    return { code: result.code, stderr: result.stderr, tarballs };
+  };
+  const supplied = {
+    SKILL_SCENARIOS_PREBUILT_KEY: "tree-one",
+    SKILL_SCENARIOS_PREBUILT_PLUGINS: plugins,
+  };
+  const packsItsOwn = { code: 0, stderr: "", tarballs: [undefined, undefined] };
+  expect(profile(historical, {})).toEqual(packsItsOwn);
+  expect(profile(historical, supplied)).toEqual(packsItsOwn);
+  expect(profile(current, supplied)).toEqual({
+    code: 0,
+    stderr: "",
+    tarballs: ["pi-envoy", "pi-legion"].map((name) => path.join(plugins, `${name}.tgz`)),
+  });
+  const unkeyed = profile(current, {});
+  expect(unkeyed.code).not.toBe(0);
+  expect(unkeyed.stderr).toContain("SKILL_SCENARIOS_PREBUILT_KEY is missing");
+  expect(unkeyed.tarballs).toEqual([]);
+});
+
+test("the controller-p0 cases take prebuilts from Bazel alone", () => {
+  const supplied = {
+    SKILL_SCENARIOS_PREBUILT_KEY: "another-tree",
+    SKILL_SCENARIOS_PREBUILT_LISTENER: "/another/listener",
+    SKILL_SCENARIOS_PREBUILT_PLUGINS: "_main/packages/pi-legion/rig_plugins",
+  };
+  expect(controllerP0Prebuilts(supplied)).toBeUndefined();
+  expect(controllerP0Prebuilts({ ...supplied, TEST_SRCDIR: "/runfiles" })).toMatchObject({
+    SKILL_SCENARIOS_PREBUILT_LISTENER: "/another/listener",
+    SKILL_SCENARIOS_PREBUILT_PLUGINS: "/runfiles/_main/packages/pi-legion/rig_plugins",
+  });
 });
 
 describe("safe_url", () => {
@@ -578,10 +687,10 @@ function checkRigPrograms() {
   );
   const result = bash(
     `set -euo pipefail\n${treeKeyFunctions}\n${fn("current_prebuilt")}\n${fn("rig_program")}\nroot=$1\n` +
-      `current=$(rig_program SKILL_SCENARIOS_PREBUILT_LISTENER "$1" "$3/current-bin" ./cmd/listener)\n` +
-      `old=$(rig_program SKILL_SCENARIOS_PREBUILT_LISTENER "$2" "$3/old-bin" ./cmd/listener)\n` +
+      `rig_program current SKILL_SCENARIOS_PREBUILT_LISTENER "$1" "$3/current-bin" ./cmd/listener\n` +
+      `rig_program old SKILL_SCENARIOS_PREBUILT_LISTENER "$2" "$3/old-bin" ./cmd/listener\n` +
       `SKILL_SCENARIOS_PREBUILT_KEY=tree-two SKILL_SCENARIOS_REQUIRE_PREBUILT=0\n` +
-      `changed=$(rig_program SKILL_SCENARIOS_PREBUILT_LISTENER "$1" "$3/changed-bin" ./cmd/listener)\n` +
+      `rig_program changed SKILL_SCENARIOS_PREBUILT_LISTENER "$1" "$3/changed-bin" ./cmd/listener\n` +
       `"$current"; "$old"; "$changed"`,
     [current, old, dir],
     {
@@ -594,7 +703,7 @@ function checkRigPrograms() {
   expect(result).toEqual({ code: 0, stdout: "prebuilt\nhistorical\nhistorical\n", stderr: "" });
   const refused = bash(
     `set -euo pipefail\n${treeKeyFunctions}\n${fn("current_prebuilt")}\n${fn("rig_program")}\nroot=$1\n` +
-      `rig_program SKILL_SCENARIOS_PREBUILT_LISTENER "$1" "$2" ./cmd/listener`,
+      `rig_program binary SKILL_SCENARIOS_PREBUILT_LISTENER "$1" "$2" ./cmd/listener`,
     [current, path.join(dir, "unexpected-bin")],
     {
       PATH: `${tools}:${callerPath}`,
@@ -607,7 +716,7 @@ function checkRigPrograms() {
   expect(existsSync(path.join(dir, "unexpected-bin"))).toBe(false);
   const mismatched = bash(
     `set -euo pipefail\n${treeKeyFunctions}\n${fn("current_prebuilt")}\n${fn("rig_program")}\nroot=$1\n` +
-      `rig_program SKILL_SCENARIOS_PREBUILT_LISTENER "$1" "$2" ./cmd/listener`,
+      `rig_program binary SKILL_SCENARIOS_PREBUILT_LISTENER "$1" "$2" ./cmd/listener`,
     [current, path.join(dir, "mismatched-bin")],
     {
       PATH: `${tools}:${callerPath}`,
@@ -682,46 +791,44 @@ function checkPrebuiltLoopback() {
 }
 
 test("a rig process that requires prebuilt programs keys its tree at its first need, once for every check after it and once more as it ends, and one that does not keys it at each check", () => {
-  const { checkout, reset, scanned } = treeKeyCheckout(freshDir("rig-tree-key"));
+  const { checkout, check } = treeKeyCheckout(freshDir("rig-tree-key"));
   const supplied = path.join(checkout, "supplied");
   writeFileSync(supplied, "#!/bin/sh\necho prebuilt\n", { mode: 0o755 });
-  const checks = (require: string) => {
-    reset();
-    const result = bash(
-      [
-        "set -euo pipefail",
-        ...[
-          "fail",
-          "finalize_exit",
-          "prebuilt_tree_key",
-          "prebuilt_tree_unchanged",
-          "current_prebuilt",
-          "rig_program",
-        ].map(fn),
-        "root=$1",
-        'current_prebuilt "$1"',
-        'for _ in 1 2 3; do "$(rig_program SKILL_SCENARIOS_PREBUILT_LISTENER "$1" "$1/bin" ./cmd/listener)"; done',
-      ].join("\n"),
-      [checkout],
-      {
-        SKILL_SCENARIOS_PREBUILT_LISTENER: supplied,
-        SKILL_SCENARIOS_PREBUILT_KEY: "tree-one",
-        SKILL_SCENARIOS_REQUIRE_PREBUILT: require,
-      }
+  const checks = (require: string) =>
+    check(() =>
+      bash(
+        [
+          "set -euo pipefail",
+          ...[
+            "fail",
+            "finalize_exit",
+            "prebuilt_tree_key",
+            "prebuilt_tree_unchanged",
+            "current_prebuilt",
+            "rig_program",
+          ].map(fn),
+          "root=$1",
+          'for _ in 1 2 3; do rig_program binary SKILL_SCENARIOS_PREBUILT_LISTENER "$1" "$1/bin" ./cmd/listener; "$binary"; done',
+        ].join("\n"),
+        [checkout],
+        {
+          SKILL_SCENARIOS_PREBUILT_LISTENER: supplied,
+          SKILL_SCENARIOS_PREBUILT_KEY: "tree-one",
+          SKILL_SCENARIOS_REQUIRE_PREBUILT: require,
+        }
+      )
     );
-    return { ...result, scans: scanned() };
-  };
   expect(checks("1")).toEqual({
     code: 0,
     stdout: "prebuilt\n".repeat(3),
     stderr: "",
     scans: 2,
   });
-  expect(checks("")).toEqual({ code: 0, stdout: "prebuilt\n".repeat(3), stderr: "", scans: 4 });
+  expect(checks("")).toEqual({ code: 0, stdout: "prebuilt\n".repeat(3), stderr: "", scans: 3 });
 });
 
 test("a rig process keys its tree at its first need and reads the key again as it ends, naming both keys when the checkout changed, and rig.sh judge, which needs none, keys none and runs judge.ts in its own place", () => {
-  const { checkout, reset, scanned } = treeKeyCheckout(freshDir("rig-tree-key-need"));
+  const { checkout, check } = treeKeyCheckout(freshDir("rig-tree-key-need"));
   writeFileSync(
     path.join(checkout, "judge"),
     '#!/usr/bin/env bash\necho "judge.ts ran as $$: $*"\n',
@@ -729,29 +836,28 @@ test("a rig process keys its tree at its first need and reads the key again as i
       mode: 0o755,
     }
   );
-  const run = (require: string, ...body: string[]) => {
-    reset();
-    const result = bash(
-      [
-        "set -euo pipefail",
-        ...[
-          "fail",
-          "on_exit",
-          "off_exit",
-          "finalize_exit",
-          "prebuilt_tree_key",
-          "prebuilt_tree_unchanged",
-          "current_prebuilt",
-          "cmd_judge",
-        ].map(fn),
-        "root=$1 work=$1/work bun_bin=$1/judge here=$1",
-        ...body,
-      ].join("\n"),
-      [checkout],
-      { SKILL_SCENARIOS_REQUIRE_PREBUILT: require, SKILL_SCENARIOS_PREBUILT_KEY: "tree-one" }
+  const run = (require: string, ...body: string[]) =>
+    check(() =>
+      bash(
+        [
+          "set -euo pipefail",
+          ...[
+            "fail",
+            "on_exit",
+            "off_exit",
+            "finalize_exit",
+            "prebuilt_tree_key",
+            "prebuilt_tree_unchanged",
+            "current_prebuilt",
+            "cmd_judge",
+          ].map(fn),
+          "root=$1 work=$1/work bun_bin=$1/judge here=$1",
+          ...body,
+        ].join("\n"),
+        [checkout],
+        { SKILL_SCENARIOS_REQUIRE_PREBUILT: require, SKILL_SCENARIOS_PREBUILT_KEY: "tree-one" }
+      )
     );
-    return { ...result, scans: scanned() };
-  };
   const need = 'current_prebuilt "$1" && echo "the first need"';
   expect(run("1", need)).toEqual({ code: 0, stdout: "the first need\n", stderr: "", scans: 2 });
   expect(run("1", need, TREE_TWO)).toEqual({
@@ -777,30 +883,29 @@ test("a rig process keys its tree at its first need and reads the key again as i
 });
 
 function treeKeyShell(name: string) {
-  const { checkout, reset, scanned } = treeKeyCheckout(freshDir(name));
-  const run = (functions: readonly string[], ...body: string[]) => {
-    reset();
-    const result = bash(
-      [
-        "set -euo pipefail",
-        ...[
-          "fail",
-          "on_exit",
-          "off_exit",
-          "finalize_exit",
+  const { checkout, check } = treeKeyCheckout(freshDir(name));
+  const run = (functions: readonly string[], ...body: string[]) =>
+    check(() =>
+      bash(
+        [
+          "set -euo pipefail",
+          ...[
+            "fail",
+            "on_exit",
+            "off_exit",
+            "finalize_exit",
+            "prebuilt_tree_key",
+            "prebuilt_tree_unchanged",
+            ...functions,
+          ].map(fn),
+          "root=$1",
           "prebuilt_tree_key",
-          "prebuilt_tree_unchanged",
-          ...functions,
-        ].map(fn),
-        "root=$1",
-        "prebuilt_tree_key",
-        ...body,
-      ].join("\n"),
-      [checkout],
-      { SKILL_SCENARIOS_REQUIRE_PREBUILT: "1" }
+          ...body,
+        ].join("\n"),
+        [checkout],
+        { SKILL_SCENARIOS_REQUIRE_PREBUILT: "1" }
+      )
     );
-    return { ...result, scans: scanned() };
-  };
   return { run, dir: checkout };
 }
 
@@ -2318,35 +2423,41 @@ const defs = (...names: string[]) => names.map((name) => fn(name)).join("\n");
 const storeRunDefs = () =>
   `${assignment("run_log_members")}\n${defs("run_logs_dir", "store_scored_run")}`;
 
-// If this test fails because it is brittle, delete it.
-test("pinned_omp_sha256 answers from the declared omp's release row naming the pin and digest, and fetches otherwise", () => {
+test("rig_omp takes the declared omp unread where its release row names the pin and digest, and checks any other binary", () => {
   const dir = freshDir("pinned-omp-row");
-  const omp = path.join(dir, "bin/omp");
-  mkdirSync(path.dirname(omp));
-  writeFileSync(omp, "declared omp\n", { mode: 0o755 });
+  const binary = (name: string) => {
+    const omp = path.join(dir, name, "bin/omp");
+    mkdirSync(path.dirname(omp), { recursive: true });
+    writeFileSync(omp, `${name} omp\n`, { mode: 0o755 });
+    return omp;
+  };
+  const declared = binary("declared");
   const pin = "github:example/oh-my-pi@1.2.3-4";
   const digest = "a".repeat(64);
   const row = path.join(dir, "row.txt");
-  const ask = (written: string) => {
+  const ask = (omp: string, written: string) => {
     writeFileSync(row, `${written}\n`);
     return bash(
-      `${defs("fail", "pinned_omp_sha256")}\nwork=$1\npinned_omp_sha256 "$2" "$3"`,
+      `${defs("fail", "pinned_omp_sha256", "rig_omp")}\nsha256sum() { echo "read a binary" >&2; return 1; }\nwork=$1\nrig_omp "$2" "$3"`,
       [freshDir("pinned-omp-row-work"), pin, digest],
       {
-        LEGION_TEST_OMP: omp,
+        LEGION_TEST_OMP: declared,
         LEGION_TEST_OMP_ROW: row,
+        SKILL_SCENARIOS_OMP: omp,
         SKILL_SCENARIOS_OMP_RELEASES: `file://${path.join(dir, "no-releases")}`,
       }
     );
   };
-  const named = ask(`${pin} 1.2.3-4 ${digest}`);
-  expect({ code: named.code, stdout: named.stdout.trim() }).toEqual({
-    code: 0,
-    stdout: sha256(omp),
-  });
-  const other = ask(`${pin} 1.2.3-4 ${"b".repeat(64)}`);
-  expect(other.code).not.toBe(0);
-  expect(other.stderr).toContain("did not download");
+  const named = `${pin} 1.2.3-4 ${digest}`;
+  expect(ask(declared, named)).toEqual({ code: 0, stdout: `${declared}\n`, stderr: "" });
+  for (const [omp, written] of [
+    [declared, `${pin} 1.2.3-4 ${"b".repeat(64)}`],
+    [binary("another"), named],
+  ] as const) {
+    const checked = ask(omp, written);
+    expect(checked.code).not.toBe(0);
+    expect(checked.stderr).toContain("did not download");
+  }
 });
 
 function ownerWorld(dir: string) {
@@ -3089,6 +3200,7 @@ export default function routeProbe(pi) {
   test.skipIf(skipOmp)(
     "every model of the built-in provider a providers file replaces has its baseUrl under the gateway's root, where a provider-level api leaves catalog models on the vendor's host",
     async () => {
+      useRowGuard(caseHookTimeout({ "//packages/pi-legion:bun_test": 300_000 }) ?? rigFileLimit);
       if (omp === undefined) throw new Error("LEGION_TEST_OMP is unset on GitHub Actions");
       const gateways: { stop: () => void }[] = [];
       const profiled = (

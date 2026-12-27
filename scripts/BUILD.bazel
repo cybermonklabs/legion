@@ -607,10 +607,7 @@ exports_files(
 
 exports_files(
     ["package.json"],
-    visibility = [
-        "//:__pkg__",
-        "//packages/pi-legion:__pkg__",
-    ],
+    visibility = ["//:__pkg__"],
 )
 
 exports_files(

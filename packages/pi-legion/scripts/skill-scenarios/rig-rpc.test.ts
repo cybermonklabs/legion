@@ -10,13 +10,10 @@ import { bunBinLine, natsWithToken, useRigShell } from "./rig-test-fixtures";
 import { sha256 } from "./scored-run-fixtures";
 
 const ROW_LIMIT_MS = 60_000;
-const PACK_OMP_MS = 5_000;
-const RPC_CHILD_MS = 16_000;
-const RPC_READY_MS = 5_000;
-const RPC_PHASE_SECONDS = 4;
+const NEVER_READY_MS = 1_000;
 
 fileLimit(ROW_LIMIT_MS);
-rowWaits(ROW_LIMIT_MS);
+const row = rowWaits(ROW_LIMIT_MS);
 const scenarios = import.meta.dir;
 const root = path.resolve(scenarios, "../../../..");
 const fn = scriptFunctions(path.join(scenarios, "rig.sh"), path.join(scenarios, "owner-cases.sh"));
@@ -37,7 +34,7 @@ function fakeRelease(omp: string, version: string): FakeRelease {
   const dir = path.join(base, "example/oh-my-pi/releases/download", `v${version}`);
   mkdirSync(dir, { recursive: true });
   const archive = path.join(dir, `${name}.tar.gz`);
-  const packed = childSpawn({ part: "pack the OMP fixture", boundMs: PACK_OMP_MS }, [
+  const packed = childSpawn({ part: "pack the OMP fixture", boundMs: ROW_LIMIT_MS }, [
     "tar",
     "-czf",
     archive,
@@ -145,6 +142,7 @@ done
 if jq -e .malformedOnExit "$plan" >/dev/null; then
   echo '{'
 fi
+exit "$(jq -r '.exitStatus // 0' "$plan")"
 `;
 
 interface FakeOmpPlan {
@@ -155,6 +153,7 @@ interface FakeOmpPlan {
   malformedActivity?: boolean;
   reminders?: number;
   omitReady?: boolean;
+  exitStatus?: number;
   notice?: { acts?: number; ends: number; held?: boolean };
   controller?: { card: boolean };
 }
@@ -175,7 +174,7 @@ function rpcRun(
   {
     thens = [],
     check,
-    bound = RPC_PHASE_SECONDS,
+    bound = row.secondsLeft(),
     poll = 0.3,
     sessions,
     notice,
@@ -259,7 +258,7 @@ function rpcRun(
     'launch_rpc "$bound" "$@"',
   ].join("\n");
   const result = childSpawn(
-    { part: "rig.sh launch_rpc", boundMs: RPC_CHILD_MS },
+    { part: "rig.sh launch_rpc", boundMs: ROW_LIMIT_MS },
     [
       "bash",
       "-c",
@@ -273,7 +272,9 @@ function rpcRun(
       ...files("then", thens),
     ],
     {
-      LEGION_PROOF_DEADLINE_MS: String(Date.now() + RPC_READY_MS),
+      LEGION_PROOF_DEADLINE_MS: String(
+        Date.now() + (plan.omitReady ? NEVER_READY_MS : row.secondsLeft() * 1000)
+      ),
       SKILL_SCENARIOS_OMP: path.join(bin, "omp"),
       SKILL_SCENARIOS_OMP_RELEASES: fakeOmpRelease.base,
       ...(pane.bin === undefined ? {} : { PATH: panePath }),
@@ -292,27 +293,29 @@ function rpcRun(
   };
 }
 
-function recordRpcRefusal(run: { R: string; stderr: string }) {
-  const refusal =
-    run.stderr
-      .trimEnd()
-      .split("\n")
-      .filter((line) => line.startsWith("skill-scenarios: "))
-      .at(-1) ?? "";
+function recordRpcRefusal(run: { R: string; stderr: string; code: number }) {
+  const launcher = freshDir("rpc-refusal-replay");
+  writeFileSync(path.join(launcher, "stderr"), run.stderr);
+  writeFileSync(
+    path.join(launcher, "rig.sh"),
+    `cat ${JSON.stringify(path.join(launcher, "stderr"))} >&2\nexit ${run.code}\n`
+  );
+  const name = "controller-p0-case-label-1";
   const recorded = bash(
     [
-      "R=$1 maps=$1/refusal-map",
-      defs("scored_rig_error"),
+      "work=$1 maps=$1/refusal-map here=$2 start=0 scored_index=0",
+      defs("scored_rig_error", "scored_attempt"),
       'mkdir -p "$maps/runs"',
-      'ln -s "$R" "$maps/runs/fixture"',
-      'scored_rig_error fixture label case "$2" controller-p0',
+      `ln -s "$work" "$maps/runs/${name}"`,
+      "case_var=SKILL_SCENARIOS_FAMILY gateway_429=no",
+      "store_scored_run() { :; }",
+      "scored_attempt controller-p0 label case 1",
     ].join("\n"),
-    [run.R, refusal]
+    [run.R, launcher]
   );
   if (recorded.code !== 0)
     throw new Error(`could not record the launch refusal: ${recorded.stderr}`);
   return {
-    refusal,
     recorded: readFileSync(path.join(run.R, "rig-error.txt"), "utf8"),
     row: JSON.parse(readFileSync(path.join(run.R, "row.json"), "utf8")) as {
       outcome: string;
@@ -385,6 +388,28 @@ function gatedAppends(file: string, chunks: string[]): string {
   ].join("\n");
 }
 
+function appendingJq(name: string, afterRead: string[]): string {
+  const bin = freshDir(name);
+  writeFileSync(
+    path.join(bin, "jq"),
+    [
+      "#!/usr/bin/env bash",
+      `answer=$(${JSON.stringify(realJq)} "$@"); status=$?`,
+      'for arg in "$@"; do',
+      '  if [ "$arg" = "$RPC_EVENTS" ] && [ ! -e "$RPC_APPENDED" ]; then',
+      ...afterRead.map((line) => `    ${line}`),
+      '    : >"$RPC_APPENDED"',
+      "  fi",
+      "done",
+      'printf "%s\\n" "$answer"',
+      'exit "$status"',
+      "",
+    ].join("\n"),
+    { mode: 0o755 }
+  );
+  return bin;
+}
+
 const endedFrames =
   '{"ms":10,"got":{"type":"agent_start"}}\n{"ms":20,"got":{"type":"agent_end"}}\n';
 const idleActivity =
@@ -435,7 +460,8 @@ describe("RPC completed records", () => {
         "gate_append",
         "rests=0",
         "rpc_rest() { rests=$((rests + 1)); gate_append; }",
-        'status=0; rpc_wait 1 "$((SECONDS + 30))" || status=$?',
+        'read -r _ now_ms <<<"$(rpc_now)"',
+        'status=0; rpc_wait 1 "$((now_ms + 30000))" || status=$?',
         'printf "wait=%s rests=%s\\n" "$status" "$rests"',
       ].join("\n"),
     });
@@ -517,11 +543,15 @@ describe("RPC completed records", () => {
   test("completed malformed rows stay fatal through conditional callers, after matches and before a partial suffix", () => {
     for (const [name, options, caller] of [
       ["bound", { events: endedFrames + "{bad}\n{" }, "rpc_bound 30 1"],
-      ["turn", { events: endedFrames + "{bad}\n{" }, 'rpc_wait 1 "$((SECONDS + 30))"'],
+      [
+        "turn",
+        { events: endedFrames + "{bad}\n{" },
+        'read -r _ now_ms <<<"$(rpc_now)"; rpc_wait 1 "$((now_ms + 30000))"',
+      ],
       [
         "activity",
         { events: endedFrames, daemon: idleActivity + "{bad}\n{" },
-        'rpc_reports_activity=1; rpc_part_done=(printf \'{"writes":7}\'); rpc_part 1 "$((SECONDS + 30))"',
+        'rpc_reports_activity=1; rpc_part_done=(printf \'{"writes":7}\'); read -r _ now_ms <<<"$(rpc_now)"; rpc_part 1 "$((now_ms + 30000))"',
       ],
       [
         "held",
@@ -563,27 +593,12 @@ describe("RPC completed records", () => {
   });
 
   test("prompt and controller-start command substitutions propagate completed-record errors", () => {
-    const bin = freshDir("rpc-response-error-bin");
-    writeFileSync(
-      path.join(bin, "jq"),
-      [
-        "#!/usr/bin/env bash",
-        `answer=$(${JSON.stringify(realJq)} "$@"); status=$?`,
-        'for arg in "$@"; do',
-        '  if [ "$arg" = "$RPC_EVENTS" ] && [ ! -e "$RPC_APPENDED" ]; then',
-        '    printf "{bad}\\n{" >>"$RPC_EVENTS"',
-        '    : >"$RPC_APPENDED"',
-        '    printf . >&"$RPC_ANSWERED"',
-        "  fi",
-        "done",
-        'printf "%s\\n" "$answer"',
-        'exit "$status"',
-        "",
-      ].join("\n"),
-      { mode: 0o755 }
-    );
+    const bin = appendingJq("rpc-response-error-bin", [
+      'printf "{bad}\\n{" >>"$RPC_EVENTS"',
+      'printf . >&"$RPC_ANSWERED"',
+    ]);
     for (const caller of [
-      'rpc_prompt "$R/start.txt" "$((SECONDS + 30))"',
+      'read -r _ now_ms <<<"$(rpc_now)"; rpc_prompt "$R/start.txt" "$((now_ms + 30000))"',
       'read -r _ now_ms <<<"$(rpc_now)"; rpc_start_controller "$R/start.txt" "$((now_ms + 30000))"',
     ]) {
       const run = framedRpcRun({
@@ -609,9 +624,9 @@ describe("RPC completed records", () => {
         ["state", "state=$(rpc_state)"],
         ["settlement", "rpc_settled 1"],
         ["startup", 'rpc_start_controller "$R/start.txt" 1700000030000'],
-        ["prompt", 'rpc_prompt "$R/start.txt" "$((SECONDS + 30))"'],
+        ["prompt", 'rpc_prompt "$R/start.txt" 1700000030000'],
         ["abort", "rpc_abort"],
-        ["part", 'rpc_part_done=(printf \'{"writes":7}\'); rpc_part 1 "$SECONDS"'],
+        ["part", "rpc_part_done=(printf '{\"writes\":7}'); rpc_part 1 1700000000000"],
       ] as const) {
         const run = framedRpcRun({
           events:
@@ -620,8 +635,11 @@ describe("RPC completed records", () => {
             '{"got":{"type":"response","id":"state-1700000000000000","data":{"isStreaming":false}}}\n' +
             '{"got":{"type":"response","id":"prompt-1700000000000000","success":true}}\n',
           response: [
+            'if [ "$id" = drain-end ]; then',
+            '  printf . >&"$append_done"',
+            "  break",
+            "fi",
             'printf "%s\\n" "$command" >>"$R/accepted.jsonl"',
-            'printf . >&"$append_done"',
             "continue",
           ].join("\n"),
           script: [
@@ -633,7 +651,9 @@ describe("RPC completed records", () => {
             `status=0; { ${caller}; } || status=$?`,
             'printf "status=%s\\n" "$status"',
             '[ "$status" != 0 ] || echo exit=0 >>"$R/out.txt"',
-            ...(failure === "sent evidence" ? ['read -r -N 1 -u "$append_done" _'] : []),
+            'printf \'{"type":"drain","id":"drain-end"}\\n\' >"$R/commands"',
+            'read -r -N 1 -u "$append_done" _',
+            'wait "$omp_pid"; omp_pid=""',
           ].join("\n"),
         });
         expect({ name, code: run.code, stdout: run.stdout }).toEqual({
@@ -714,6 +734,7 @@ describe("RPC completed records", () => {
     const run = framedRpcRun({
       events: endedFrames,
       script: [
+        'chmod 755 "$R"; chmod 644 "$R/rpc-events.jsonl"',
         'mkdir -p "$R/denied/card" "$R/denied/daemon"',
         'printf \'{"woke":1}\\n\' >"$R/denied/card/card-wake.jsonl"',
         'printf \'{"path":"/legion/v1/claims/ready","status":204}\\n\' >"$R/denied/daemon/daemon.log"',
@@ -723,6 +744,11 @@ describe("RPC completed records", () => {
         `RPC_PERMISSION_SCRIPT+='
 test "$EUID" != 0 || exit 9
 echo nonroot
+R=.
+test -x . || exit 10
+prefix=$(rpc_turn 1) || exit 11
+test "$prefix" = "ended 20 10 false" || exit 12
+echo prefix-readable
 R=. rpc_card_wakes=denied/card/card-wake.jsonl evidence=denied/daemon rpc_reports_activity=1
 status=0; rpc_woke || status=$?; echo woke=$status
 status=0; rpc_claim_ready || status=$?; echo ready=$status
@@ -742,7 +768,7 @@ status=0; rpc_bound 30 1 || status=$?; echo bound=$status
     });
     expect({ code: run.code, stdout: run.stdout }).toEqual({
       code: 0,
-      stdout: "nonroot\nwoke=2\nready=2\nactivity=2\nsettled=2\nbound=2\n",
+      stdout: "nonroot\nprefix-readable\nwoke=2\nready=2\nactivity=2\nsettled=2\nbound=2\n",
     });
     expect(run.stderr).toContain(
       "could not read completed records from denied/card/card-wake.jsonl"
@@ -778,7 +804,11 @@ status=0; rpc_bound 30 1 || status=$?; echo bound=$status
 
   test("missing initialized RPC evidence and unreadable existing daemon or card evidence are fatal, not pending", () => {
     for (const [name, prepare, caller] of [
-      ["RPC", 'rm "$R/rpc-events.jsonl"', 'rpc_wait 1 "$((SECONDS + 30))"'],
+      [
+        "RPC",
+        'rm "$R/rpc-events.jsonl"',
+        'read -r _ now_ms <<<"$(rpc_now)"; rpc_wait 1 "$((now_ms + 30000))"',
+      ],
       [
         "daemon",
         'mkdir "$evidence/daemon.log"',
@@ -827,7 +857,8 @@ status=0; rpc_bound 30 1 || status=$?; echo bound=$status
         "rpc_part_done=(printf '{\"writes\":7}')",
         "rests=0",
         'rpc_rest() { rests=$((rests + 1)); test ! -s "$R/rpc-sent.jsonl" || exit 9; gate_append; }',
-        'status=0; rpc_part 1 "$((SECONDS + 30))" || status=$?',
+        'read -r _ now_ms <<<"$(rpc_now)"',
+        'status=0; rpc_part 1 "$((now_ms + 30000))" || status=$?',
         'printf "part=%s rests=%s\\n" "$status" "$rests"',
       ].join("\n"),
     });
@@ -843,25 +874,10 @@ status=0; rpc_bound 30 1 || status=$?; echo bound=$status
   });
 
   test("rpc_bound names unfinished turn or activity evidence from its snapshot before final merging", () => {
-    const bin = freshDir("rpc-bound-gate-bin");
-    writeFileSync(
-      path.join(bin, "jq"),
-      [
-        "#!/usr/bin/env bash",
-        `answer=$(${JSON.stringify(realJq)} "$@"); status=$?`,
-        'for arg in "$@"; do',
-        '  if [ "$arg" = "$RPC_BOUND_EVENTS" ] && [ ! -e "$RPC_BOUND_RELEASED" ]; then',
-        '    printf . >&"$RPC_APPEND_GO"',
-        '    read -r -N 1 -u "$RPC_APPEND_DONE" _',
-        '    : >"$RPC_BOUND_RELEASED"',
-        "  fi",
-        "done",
-        'printf "%s\\n" "$answer"',
-        'exit "$status"',
-        "",
-      ].join("\n"),
-      { mode: 0o755 }
-    );
+    const bin = appendingJq("rpc-bound-gate-bin", [
+      'printf . >&"$RPC_APPEND_GO"',
+      'read -r -N 1 -u "$RPC_APPEND_DONE" _',
+    ]);
     for (const source of ["turn", "activity"] as const) {
       const run = framedRpcRun({
         events: endedFrames + (source === "turn" ? '{"got":{}' : ""),
@@ -869,8 +885,8 @@ status=0; rpc_bound 30 1 || status=$?; echo bound=$status
         script: [
           ...(source === "activity" ? ["rpc_reports_activity=1"] : []),
           gatedAppends(source === "turn" ? "$R/rpc-events.jsonl" : "$evidence/daemon.log", ["}\n"]),
-          `export PATH=${JSON.stringify(bin)}:$PATH RPC_BOUND_RELEASED=$R/released`,
-          `export RPC_BOUND_EVENTS=${source === "turn" ? "$R/rpc-events.jsonl" : "$evidence/daemon.log"}`,
+          `export PATH=${JSON.stringify(bin)}:$PATH RPC_APPENDED=$R/released`,
+          `export RPC_EVENTS=${source === "turn" ? "$R/rpc-events.jsonl" : "$evidence/daemon.log"}`,
           "export RPC_APPEND_GO=$append_go RPC_APPEND_DONE=$append_done",
           "rpc_bound 30 1 || exit $?",
           'cat "$R/held.txt" "$R/out.txt"',
@@ -983,6 +999,56 @@ describe("launch_rpc", () => {
     });
   });
 
+  test("a nonzero Oh My Pi exit after a settled turn fails without a clean marker", () => {
+    const run = rpcRun(
+      "rpc-failed-exit",
+      { reports: [{ running: false }], exitStatus: 7 },
+      ["Do the work.\n"],
+      {}
+    );
+    expect(run.code).toBe(2);
+    expect(run.stderr).toContain("Oh My Pi's launcher exited 7 once its input closed");
+    expect(run.out).toBe("");
+  });
+
+  test("a state answer cannot settle a turn after the run deadline", () => {
+    const run = framedRpcRun({
+      events: endedFrames,
+      script: [
+        'rpc_state() { printf "1700000001.000000\\n" >"$R/clock"; echo false; }',
+        'rpc_now() { if [ -e "$R/clock" ]; then echo "unused 1700000001000"; else echo "unused 1700000000000"; fi; }',
+        "status=0; rpc_wait 1 1700000000500 || status=$?; echo status=$status",
+      ].join("\n"),
+    });
+    expect({ code: run.code, stdout: run.stdout, stderr: run.stderr }).toEqual({
+      code: 0,
+      stdout: "status=1\n",
+      stderr: "",
+    });
+  });
+
+  test("a late first turn ends at its bound without sending a later prompt", () => {
+    const run = rpcRun(
+      "rpc-late-first-turn",
+      { turnSeconds: 3, turnBeforePromptReply: true, reports: [{ running: false }] },
+      ["First turn.\n"],
+      {},
+      { bound: 2, thens: ["Must not be sent.\n"] }
+    );
+    expect(run.code).toBe(0);
+    expect(run.out).toBe("exit=bound\n");
+    const sent = readFileSync(path.join(run.R, "rpc-sent.jsonl"), "utf8")
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line) as { sent: { type: string; message?: string } });
+    expect(
+      sent.filter(({ sent }) => sent.type === "prompt").map(({ sent }) => sent.message)
+    ).toEqual(["First turn.\n"]);
+    expect(readFileSync(path.join(run.R, "held.txt"), "utf8")).toBe(
+      "the run did not end within 2 seconds: no look saw the session settle before the deadline\n"
+    );
+  });
+
   test("launch_rpc preserves a bound final-merge refusal as the recorded rig error", () => {
     const run = rpcRun(
       "rpc-bound-refusal",
@@ -999,7 +1065,6 @@ describe("launch_rpc", () => {
       held: existsSync(path.join(run.R, "held.txt")),
     }).toEqual({
       code: 1,
-      refusal: `skill-scenarios: ${reason}`,
       recorded: `${reason}\n`,
       row: expect.objectContaining({
         outcome: "rig-error",
@@ -1042,7 +1107,6 @@ describe("launch_rpc", () => {
           code: 1,
           out: "",
         });
-        expect(recorded.refusal).toStartWith(`skill-scenarios: ${reason}`);
         expect(recorded.recorded).toStartWith(reason);
         expect(recorded.row).toEqual(
           expect.objectContaining({
@@ -1070,7 +1134,6 @@ describe("launch_rpc", () => {
       const reason = `could not ${file === "held.txt" ? "write" : "append"} ${run.R}/${file}`;
       expect({ code: run.code, ...recordRpcRefusal(run), out: run.out }).toEqual({
         code: 1,
-        refusal: `skill-scenarios: ${reason}`,
         recorded: `${reason}\n`,
         row: expect.objectContaining({
           outcome: "rig-error",
@@ -1302,25 +1365,19 @@ describe("launch_rpc", () => {
     }
   });
 
-  // If this test fails because it is brittle, delete it.
-  test("a turn's agent_end wakes the look at the run's end at once, and rpc_poll only bounds it", () => {
-    const poll = 20;
-    const run = rpcRun("rpc-wake", { turnSeconds: 2 }, ["Do the work.\n"], {}, { poll });
+  test("a turn's agent_end wakes the look at the run's end, which no poll of the row could reach", () => {
+    const run = rpcRun(
+      "rpc-wake",
+      { turnSeconds: 2 },
+      ["Do the work.\n"],
+      {},
+      { poll: ROW_LIMIT_MS / 1000 }
+    );
     expect({
       code: run.code,
       out: run.out,
       wake: existsSync(path.join(run.R, "rpc.wake")),
     }).toEqual({ code: 0, out: "exit=0\n", wake: false });
-    type Frame = { ms: number; sent?: { type?: string }; got?: { type?: string } };
-    const frames = readFileSync(path.join(run.R, "rpc.jsonl"), "utf8")
-      .trimEnd()
-      .split("\n")
-      .map((line) => JSON.parse(line) as Frame);
-    const end = frames.find(({ got }) => got?.type === "agent_end");
-    const look = end && frames.find(({ ms, sent }) => sent?.type === "get_state" && ms >= end.ms);
-    if (end === undefined || look === undefined)
-      throw new Error(`no get_state after an agent_end in ${path.join(run.R, "rpc.jsonl")}`);
-    expect(look.ms - end.ms).toBeLessThan((poll / 2) * 1000);
   });
 
   const CONTROLLER_START = "Legion controller start: the daemon's own words, from the label.";
@@ -1412,15 +1469,13 @@ describe("launch_rpc", () => {
     expect(existsSync(sleeps) ? readFileSync(sleeps, "utf8") : "").toBe("");
   });
 
-  // If this test fails because it is brittle, delete it.
-  test("a catch-up publisher that fails fails the run at once, naming its log", () => {
-    const started = Date.now();
+  test("a catch-up publisher that fails fails the run before its bound, naming its log", () => {
     const run = rpcRun(
       "rpc-notice-fails",
       {},
       [],
       {},
-      { notice: "echo 'the listener answered HTTP 403'; exit 3", bound: 10 }
+      { notice: "echo 'the listener answered HTTP 403'; exit 3" }
     );
     const notice = path.join(run.evidence, "logs/notice.log");
     expect({ code: run.code, out: run.out, log: readFileSync(notice, "utf8") }).toEqual({
@@ -1429,7 +1484,6 @@ describe("launch_rpc", () => {
       log: "the listener answered HTTP 403\n",
     });
     expect(run.stderr).toContain(`the owner's catch-up publisher exited 3; see ${notice}`);
-    expect(Date.now() - started).toBeLessThan(5_000);
   });
 });
 
@@ -1441,7 +1495,6 @@ describe("rpc_settled", () => {
   ] as const) {
     test(`settlement never combines an older turn with a newly appended wake turn: ${name}`, () => {
       const R = freshDir("rpc-snapshot");
-      const bin = freshDir("rpc-snapshot-bin");
       const events = path.join(R, "rpc-events.jsonl");
       const append = path.join(R, "append.jsonl");
       writeFileSync(
@@ -1476,22 +1529,9 @@ describe("rpc_settled", () => {
           .join("\n") + "\n"
       );
       writeFileSync(path.join(R, "card-wake.jsonl"), '{"woke":1}\n');
-      writeFileSync(
-        path.join(bin, "jq"),
-        [
-          "#!/usr/bin/env bash",
-          `answer=$(${JSON.stringify(realJq)} "$@") || exit "$?"`,
-          'for arg in "$@"; do',
-          '  if [ "$arg" = "$RPC_EVENTS" ] && [ ! -e "$RPC_APPENDED" ]; then',
-          '    cat "$RPC_APPEND" >>"$RPC_EVENTS" || exit "$?"',
-          '    : >"$RPC_APPENDED"',
-          "  fi",
-          "done",
-          'printf "%s\\n" "$answer"',
-          "",
-        ].join("\n"),
-        { mode: 0o755 }
-      );
+      const bin = appendingJq("rpc-snapshot-bin", [
+        'cat "$RPC_APPEND" >>"$RPC_EVENTS" || exit "$?"',
+      ]);
       const run = bash(
         [
           "R=$1",

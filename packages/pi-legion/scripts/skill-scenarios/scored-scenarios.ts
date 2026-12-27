@@ -8,7 +8,6 @@ interface ScoredFacts {
   readonly arms: boolean;
   readonly gateway429: boolean;
   readonly labelFeatures: boolean;
-  readonly worldTexts: boolean;
   readonly panels: boolean;
   readonly replay: boolean;
   readonly timedCalls: boolean;
@@ -25,7 +24,6 @@ export const SCORED = {
     arms: false,
     gateway429: false,
     labelFeatures: false,
-    worldTexts: true,
     panels: false,
     replay: false,
     timedCalls: false,
@@ -41,7 +39,6 @@ export const SCORED = {
     arms: true,
     gateway429: true,
     labelFeatures: true,
-    worldTexts: true,
     panels: true,
     replay: true,
     timedCalls: false,
@@ -57,7 +54,6 @@ export const SCORED = {
     arms: false,
     gateway429: false,
     labelFeatures: false,
-    worldTexts: true,
     panels: false,
     replay: false,
     timedCalls: false,
@@ -73,7 +69,6 @@ export const SCORED = {
     arms: false,
     gateway429: false,
     labelFeatures: false,
-    worldTexts: false,
     panels: false,
     replay: false,
     timedCalls: true,
@@ -89,7 +84,6 @@ export const SCORED = {
     arms: false,
     gateway429: false,
     labelFeatures: false,
-    worldTexts: false,
     panels: false,
     replay: false,
     timedCalls: false,
@@ -105,7 +99,6 @@ export const SCORED = {
     arms: false,
     gateway429: false,
     labelFeatures: false,
-    worldTexts: false,
     panels: false,
     replay: false,
     timedCalls: false,
@@ -137,7 +130,6 @@ const FACTS = [
   "arms",
   "gateway429",
   "labelFeatures",
-  "worldTexts",
 ] as const satisfies readonly (keyof ScoredFacts)[];
 type ShellFact = (typeof FACTS)[number];
 const isShellFact = (name: string): name is ShellFact =>

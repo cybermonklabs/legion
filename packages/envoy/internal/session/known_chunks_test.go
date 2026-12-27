@@ -293,16 +293,13 @@ func TestTheChunkMarkerPassLeavesARecordsOwnMarker(t *testing.T) {
 
 func openKnownOn(t *testing.T, conn *nats.Conn, now func() time.Time, extra ...KnownSessionsOption) *KnownSessions {
 	t.Helper()
-	options := append([]KnownSessionsOption{WithKnownSessionReplicas(1), WithKnownSessionClock(now),
-		WithKnownSessionOpenWait(testwait.UntilGiveUp(t)), WithKnownSessionServeWait(testwait.UntilGiveUp(t))}, extra...)
+	options := append(append(givenUpKnownOptions(t), WithKnownSessionReplicas(1), WithKnownSessionClock(now)), extra...)
 	known, err := OpenKnownSessions(testwait.Context(t), conn, options...)
 	if err != nil {
 		t.Fatalf("open the known-session store: %v", err)
 	}
 	t.Cleanup(known.StopWatch)
-	if err := known.WaitForCacheReady(testwait.Context(t)); err != nil {
-		t.Fatalf("the known-session cache did not become ready: %v", err)
-	}
+	cacheReady(t, known)
 	return known
 }
 
@@ -557,20 +554,22 @@ func TestAKnownSessionChunkCollectionBehindTheBucketSkipsAndWarns(t *testing.T) 
 	logs := &logtest.Buffer{}
 	log := slog.New(slog.NewTextHandler(logs, nil))
 	known := newKnownSessions(conn, knownSessionsOpts{now: clock.Now, log: log})
-	kv, err := openKnownBucket(ctx, conn, 1, testwait.UntilGiveUp(t), testwait.UntilGiveUp(t))
+	opening, err := knownJetStream(conn, untilGiveUp(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	kv, err := openKnownBucket(ctx, conn, 1, opening, untilGiveUp(t))
 	if err != nil {
 		t.Fatal(err)
 	}
 	cache := &holdingCache{Cache: knownCache{known}}
 	gate := cache.holdApply(t, id)
-	known.watcher = kvwatch.New("known session store", kv, cache, kvwatch.WithLogger(log))
+	known.watcher = kvwatch.New("known session store", kv, cache, kvwatch.WithLogger(log), kvwatch.WithRequestWait(kv.DefaultWait()))
 	known.chunkBarrierWait = 20 * time.Millisecond
 	t.Cleanup(known.StopWatch)
 	defer gate.open()
 	known.watcher.Start()
-	if err := known.WaitForCacheReady(ctx); err != nil {
-		t.Fatal(err)
-	}
+	cacheReady(t, known)
 
 	record, err := json.Marshal(KnownSession{
 		SessionID: id, Topics: kvchunktest.Topics("stalled", 400), LastSeen: clock.Now().UnixMilli(),

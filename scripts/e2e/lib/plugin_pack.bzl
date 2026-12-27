@@ -6,7 +6,7 @@ PLUGIN_SOURCES = [
     "//:bun.lock",
     "//:package.json",
     "//packages/cipher-client:tree",
-    "//packages/contracts:files_all",
+    "//packages/contracts:all_files",
     "//packages/envoy-client:tree",
     "//packages/pi-envoy:tree",
     "//packages/pi-legion:tree",
@@ -21,10 +21,10 @@ PLUGIN_SOURCES = [
 ]
 
 def plugin_pack(name):
+    """Declares the directory holding both release-shaped plugin tarballs."""
     bun_output(
         name = name,
-        testonly = True,
-        srcs = PLUGIN_SOURCES + ["//:bazel_pins"],
+        srcs = PLUGIN_SOURCES,
         command = [
             "bash",
             "-ec",

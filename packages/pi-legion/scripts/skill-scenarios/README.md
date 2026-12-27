@@ -14,6 +14,25 @@ The task record belongs to the newest stored version only when that answer's Mar
 For an overlay test, it compiles a test binary with `go test -c -vet=off` and runs it in a temporary directory.
 It creates no directory in the checkout.
 
+## Controller process checks
+
+`//packages/pi-legion:bun_test_controller_p0_t36` runs the controller with the daemon's start, `:bun_test_controller_p0_t37` runs the scratch Dispatch writes and Envoy sends row, and `:bun_test_controller_p0_t38` runs the controller without a start.
+Each target selects one case and keeps a 60-second deadline.
+T38 sends no prompt and keeps its 3000 ms startup cap.
+`:bun_test_controller_p0_texts` independently runs `label-texts.sh build` with its default `TestRigWorld`, `TestRigLaunch` and `TestRigPlanCheck` assertions.
+The controller's current-prebuilt batch preparation checks the binaries with `build --compile`; historical checkouts and other scenarios still run the default checks during preparation.
+
+`:rig_plugins` packs both plugins through `scripts/e2e/lib/plugin_pack.bzl` before the process target starts.
+The rig installs its `pi-envoy.tgz` and `pi-legion.tgz` only for its own checkout, and only while `SKILL_SCENARIOS_PREBUILT_KEY` matches that checkout's tree; `rig.sh profile` of another checkout packs that checkout's plugins.
+Outside Bazel the test ignores any prebuilts in its environment: before the case deadlines start, it builds its programs and packs both plugins from its own checkout.
+A checkout that changes after that cannot use them.
+
+T36 and T38 share the scored-case input set; T37 has the capture input set.
+`:bun_test_controller_p0_scored_inputs` and `:bun_test_controller_p0_capture_inputs` run the same input guard against those sets.
+The guard names each missing import, literal path, computed read declared by the case, or file in a listed directory.
+Outside Bazel `controller-p0-inputs.test.ts` checks both sets against the checkout.
+The capture's process-readiness loops use the row deadline, with the shared wait's margin, instead of waiting through the target's limit.
+
 ## RPC evidence
 
 Live RPC, daemon and card-wake reads use one captured byte snapshot per decision.
@@ -28,6 +47,7 @@ These historical matches need no later notification for the unrelated suffix.
 Live readers return status 0 with a value or match, 1 for pending or no match, and 2 for an I/O or completed-record error.
 `rpc_settled` returns 0 for settled, 1 for confirmed unsettled, 2 for an error, and 3 when evidence is pending.
 The wait loops retain their existing wake channels and deadlines, and propagate errors instead of treating them as pending.
+A phase counts as settled only when the look that found it so ended before the phase's deadline, so a phase that settles late ends the run at its bound and no later prompt is sent.
 The planning part records completed acts immediately, but sends an abort only after confirming that the session is unsettled, not while evidence is unfinished.
 A daemon or card-wake file not yet created remains pending only when its initialized parent resolves to a searchable directory.
 A denied ancestor, dangling leaf symlink, missing initialized RPC file or unreadable existing evidence is an error.
@@ -40,6 +60,7 @@ At the run's bound, the diagnostic names unfinished turn or activity evidence ra
 Both the bound diagnostic and its output marker must be written before final merging; a failed write returns status 2.
 After the RPC writer stops, the final merge requires complete JSON records in both sent and received evidence.
 Malformed or unfinished final evidence returns status 2 and cannot append `exit=0`.
+A launcher that exits nonzero once its input closes returns status 2 and cannot append `exit=0`, even when the last turn settled.
 Launch failures retain the specific RPC diagnostic as the final refusal, so scored runs record the failed destination rather than a generic launch error.
 
 ## Inspect a run's visible world

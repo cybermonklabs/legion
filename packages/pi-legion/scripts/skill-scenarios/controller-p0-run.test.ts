@@ -6,18 +6,22 @@ import {
   readdirSync,
   readFileSync,
   realpathSync,
+  renameSync,
   symlinkSync,
   writeFileSync,
 } from "node:fs";
 import path from "node:path";
 import { legacyAgentSubject } from "@legion/contracts";
 import { splitDatabaseUrl } from "@legion/dispatch-e2e/pg-url";
+import { useRowGuard } from "@legion/test-fixtures/deadline";
 import { spawnWithinAsync, type Wait } from "@legion/test-fixtures/row-clock";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 import { writtenLines } from "@legion/test-fixtures/transcript-lines";
+import { timeLeft } from "@legion/test-fixtures/wait";
+import { z } from "zod";
 import { scriptAssignments, scriptFunctions } from "../../../../scripts/e2e/lib/script-functions";
 import { hasJetStream } from "../../test/nats-jetstream";
-import { controllerP0Services } from "./controller-p0-services";
+import { controllerP0Prebuilts, controllerP0Services } from "./controller-p0-services";
 import { MODEL_STANDIN_MESSAGE } from "./model-standin";
 import { withNamedLogs } from "./named-logs";
 import { bunBinLine } from "./rig-test-fixtures";
@@ -29,7 +33,7 @@ import {
   EnvoySentLine,
   RunRow,
 } from "./scored-runs-contracts";
-import { KEY_CHANGED, treeKeyCheckout } from "./tree-key-fixture";
+import { KEY_CHANGED, TREE_TWO, treeKeyCheckout } from "./tree-key-fixture";
 
 const here = import.meta.dir;
 const root = path.resolve(here, "../../../..");
@@ -58,25 +62,8 @@ if (skip)
 
 const workRoot = temporaryDirectory("rig-controller-p0");
 
-const prebuilt = Object.fromEntries(
-  [
-    "SKILL_SCENARIOS_PREBUILT_TEXTS",
-    "SKILL_SCENARIOS_PREBUILT_LISTENER",
-    "SKILL_SCENARIOS_PREBUILT_DISPATCH",
-    "SKILL_SCENARIOS_PREBUILT_FIXTUREBUCKETS",
-    "SKILL_SCENARIOS_PREBUILT_CONNECTIONS",
-    "SKILL_SCENARIOS_PREBUILT_LOOPBACKHOST",
-    "SKILL_SCENARIOS_PREBUILT_PLUGINS",
-  ].map((name) => {
-    const value = process.env[name];
-    return [
-      name,
-      value && !path.isAbsolute(value) && process.env.TEST_SRCDIR
-        ? path.join(process.env.TEST_SRCDIR, value)
-        : value,
-    ];
-  })
-);
+const bazelPrebuilts = controllerP0Prebuilts(process.env);
+const prebuilt: Record<string, string | undefined> = bazelPrebuilts ?? {};
 
 function treeKey(): string {
   const result = Bun.spawnSync(["bash", path.join(here, "label-texts.sh"), "key", root], {
@@ -90,8 +77,7 @@ function treeKey(): string {
   return result.stdout.toString().trim();
 }
 
-const givenPrebuilt = Boolean(process.env.TEST_SRCDIR) || Object.values(prebuilt).some(Boolean);
-let prebuiltTree = process.env.TEST_SRCDIR ? treeKey() : process.env.SKILL_SCENARIOS_PREBUILT_KEY;
+let prebuiltTree = bazelPrebuilts ? treeKey() : undefined;
 
 const COLD_BUILD_ROOM = 12;
 
@@ -166,11 +152,7 @@ const rigBuilds: readonly RigBuild[] = [
 ];
 
 beforeAll(async () => {
-  if (givenPrebuilt && !prebuiltTree)
-    throw new Error(
-      "SKILL_SCENARIOS_PREBUILT_* name programs built outside this test, so SKILL_SCENARIOS_PREBUILT_KEY must name the tree they were built from (label-texts.sh key <checkout>)"
-    );
-  if (missing.length > 0 || givenPrebuilt) return;
+  if (missing.length > 0 || bazelPrebuilts) return;
   const key = treeKey();
   const programs = path.join(workRoot, "programs");
   mkdirSync(programs);
@@ -179,13 +161,32 @@ beforeAll(async () => {
     if (exitCode !== 0) throw new Error(`${wait.part} exited ${exitCode}: ${stderr}`);
     prebuilt[name] = program(programs);
   }
+  const plugins = path.join(programs, "plugins");
+  mkdirSync(plugins);
+  for (const name of ["pi-envoy", "pi-legion"]) {
+    const packed = path.join(plugins, name);
+    const { exitCode, stderr } = await spawnWithinAsync(
+      { part: `packing ${name} before the rows`, boundMs: 30_000 },
+      ["bash", path.join(root, "scripts/e2e/lib/pack-plugin.sh"), name, packed],
+      { cwd: root }
+    );
+    if (exitCode !== 0) throw new Error(`packing ${name} exited ${exitCode}: ${stderr}`);
+    const [archive] = readdirSync(packed).filter((file) => file.endsWith(".tgz"));
+    if (archive === undefined) throw new Error(`packing ${name} wrote no archive`);
+    renameSync(path.join(packed, archive), path.join(plugins, `${name}.tgz`));
+  }
+  prebuilt.SKILL_SCENARIOS_PREBUILT_PLUGINS = plugins;
   prebuiltTree = key;
 }, 4_913_000);
 
 function runShell(
   work: string,
   args: string[],
-  { input, env = {} }: { input?: string; env?: Record<string, string> } = {}
+  {
+    input,
+    env = {},
+    timeout = 900_000,
+  }: { input?: string; env?: Record<string, string>; timeout?: number } = {}
 ) {
   expect(missing).toEqual([]);
   const bin = path.join(workRoot, "bin");
@@ -224,7 +225,7 @@ exit "$status"
       ...process.env,
       ...prebuilt,
       SKILL_SCENARIOS_PREBUILT_KEY: prebuiltTree,
-      SKILL_SCENARIOS_REQUIRE_PREBUILT: process.env.TEST_SRCDIR ? "1" : undefined,
+      SKILL_SCENARIOS_REQUIRE_PREBUILT: bazelPrebuilts ? "1" : undefined,
       PATH: `${bin}${path.delimiter}${process.env.PATH ?? ""}`,
       CONTROLLER_P0_DOCKER_PATH: process.env.PATH ?? "",
       CONTROLLER_P0_DOCKER_ERRORS: errors,
@@ -238,7 +239,7 @@ exit "$status"
       RT_STORE: undefined,
       ...env,
     },
-    timeout: 900_000,
+    timeout,
   });
   const output = `${result.stdout}${result.stderr}${
     result.exitCode === 0 ? "" : readFileSync(errors, "utf8")
@@ -288,6 +289,18 @@ function dropRunDatabases(work: string) {
   }
 }
 
+const CardWakeEvidence = z.union([
+  z.object({ heldFor: z.number(), at: z.number() }),
+  z.object({ unseenFor: z.number(), at: z.number(), sentAt: z.number() }),
+  z.object({
+    startupReleased: z.literal(true),
+    sentAt: z.number(),
+    capMs: z.number(),
+    at: z.number(),
+  }),
+  z.object({ woke: z.number() }),
+]);
+
 function readJsonLines<T>(file: string): T[] {
   return writtenLines(readFileSync(file, "utf8"), "gone").map((line) => JSON.parse(line) as T);
 }
@@ -304,6 +317,33 @@ interface RpcLine {
   sent?: { type?: string; message?: string };
   got?: { type?: string; message?: { details?: Record<string, unknown> } };
 }
+test.skipIf(skip)(
+  "controller-p0 TEXTS: the label's default world, launch and plan checks pass independently",
+  () => {
+    const work = path.join(workRoot, "default-texts");
+    const script = path.join(workRoot, "default-texts.sh");
+    writeFileSync(
+      script,
+      `${capturePrelude()}
+lock_services
+on_exit services_down
+services_up 1
+P=$work/default-texts co=$root
+mkdir -p "$P"
+export RIG_TEXTS_BIN=$work/texts
+export RIG_TEXTS_PREBUILT_CHECKOUT=$root RIG_TEXTS_PREBUILT_DIR=$SKILL_SCENARIOS_PREBUILT_TEXTS
+export RIG_TEXTS_PREBUILT_KEY=$SKILL_SCENARIOS_PREBUILT_KEY
+export RIG_TEXTS_REQUIRE_PREBUILT=\${SKILL_SCENARIOS_REQUIRE_PREBUILT:-}
+label_texts build
+cat "$P/label-texts.log"
+`
+    );
+    const output = runShell(work, [script, here], { timeout: 55_000 });
+    for (const name of ["TestRigWorld", "TestRigLaunch", "TestRigPlanCheck"])
+      expect(output).toMatch(new RegExp(`^--- PASS: ${name} \\(`, "m"));
+  },
+  60_000
+);
 
 const WAKE_FOR_ONE_CARD =
   "1 Envoy message above arrived with no turn to read it: read it and act on it.";
@@ -408,7 +448,9 @@ function scoredControllerRun(work: string, env: Record<string, string> = {}) {
     paneEnv,
     ready,
     rpc: readJsonLines<RpcLine>(path.join(run, "rpc.jsonl")),
-    cardWakes: readJsonLines<Record<string, unknown>>(path.join(run, "card-wake.jsonl")),
+    cardWakes: readJsonLines<unknown>(path.join(run, "card-wake.jsonl")).map((step) =>
+      CardWakeEvidence.parse(step)
+    ),
     card,
     wake,
     assistants,
@@ -460,22 +502,13 @@ test.skipIf(skip)(
       expect(rpc.some(({ sent }) => sent?.type === "prompt")).toBe(false);
       const releases = cardWakes.filter((step) => "startupReleased" in step);
       expect(releases).toHaveLength(1);
-      const release = releases[0]?.startupReleased;
-      if (
-        typeof release !== "object" ||
-        release === null ||
-        !("sentAt" in release) ||
-        typeof release.sentAt !== "number" ||
-        !("capMs" in release) ||
-        typeof release.capMs !== "number" ||
-        !("at" in release) ||
-        typeof release.at !== "number"
-      )
+      const release = releases[0];
+      if (release === undefined)
         throw new Error("the run lacks a startup release decision with sentAt, capMs and at");
       expect(release.capMs).toBe(T38_STARTUP_TURN_CAP_MS);
       expect(release.at).toBeGreaterThanOrEqual(release.sentAt + release.capMs);
       expect(cardWakes.findIndex((step) => "startupReleased" in step)).toBeLessThan(
-        cardWakes.findIndex((step) => step.woke === 1)
+        cardWakes.findIndex((step) => "woke" in step && step.woke === 1)
       );
       expect(cardWakes.filter((step) => "woke" in step)).toEqual([{ woke: 1 }]);
       if (assistants.length !== 1)
@@ -537,15 +570,15 @@ shell_line_has() {
   return 1
 }
 foreign_started() {
-  local kind pid start parent waited shell
+  local kind pid start parent now shell
   shell=$(proc_start "$$")
   : >"$CONTROLLER_P0_FOREIGN_REQUEST"
   for kind in unreadable readable; do
-    waited=0
     until [ -s "$CONTROLLER_P0_FOREIGN_REPORT.$kind" ]; do
-      [ "$waited" -lt 6000 ] || fail "the row's helper started no $kind foreign process within 60 s"
+      now=$EPOCHREALTIME
+      [ "$((\${now%.*} * 1000 + 10#\${now#*.} / 1000))" -lt "$LEGION_PROOF_DEADLINE_MS" ] ||
+        fail "the row's helper started no $kind foreign process by the case deadline"
       sleep 0.01
-      waited=$((waited + 1))
     done
     read -r pid start <"$CONTROLLER_P0_FOREIGN_REPORT.$kind"
     [ "$(proc_start "$pid")" = "$start" ] || fail "the $kind foreign process $pid has ended"
@@ -561,7 +594,7 @@ foreign_started() {
     fail "foreign process $foreign_readable's environment cannot be read"
 }
 own_walk_checked() {
-  local own walked=0 waited=0
+  local own walked=0 now
   python3 -I -c 'import ctypes, signal, sys
 libc = ctypes.CDLL(None, use_errno=True)
 if libc.prctl(4, 0, 0, 0, 0) != 0 or libc.prctl(3, 0, 0, 0, 0) != 0: sys.exit("PR_SET_DUMPABLE 0 did not hold")
@@ -570,9 +603,10 @@ signal.pause()' "$R/own-unreadable.ready" &
   own=$!
   until [ -e "$R/own-unreadable.ready" ]; do
     kill -0 "$own" 2>/dev/null || fail "the capture's own unreadable process $own exited"
-    [ "$waited" -lt 6000 ] || fail "the capture's own unreadable process $own was not ready within 60 s"
+    now=$EPOCHREALTIME
+    [ "$((\${now%.*} * 1000 + 10#\${now#*.} / 1000))" -lt "$LEGION_PROOF_DEADLINE_MS" ] ||
+      fail "the capture's own unreadable process $own was not ready by the case deadline"
     sleep 0.01
-    waited=$((waited + 1))
   done
   run_env_pids "$R" >"$R/own-walk.out" 2>"$R/own-walk.err" || walked=$?
   kill "$own"
@@ -720,7 +754,6 @@ done`,
       "pg_sql",
       "nats_endpoint",
       "nats_ready",
-      "nats_endpoint",
       "connections_needed",
       "services_up",
       "services_down",
@@ -731,6 +764,8 @@ done`,
       "capture_controller_envoy",
       "map_run",
       "stop_batch",
+      "label_failure_reason",
+      "label_texts",
     ].map(fn),
     '[ "$(printenv LEGION_E2E_SUBREAPER || :)" = "$$ $(proc_start "$$")" ] || fail "the capture shell is no child subreaper (LEGION_E2E_SUBREAPER is $(printenv LEGION_E2E_SUBREAPER || echo unset)), so its cleanup cannot tell its own processes from others by their line of parents"',
     "prebuilt_tree_key",
@@ -761,6 +796,7 @@ function foreignReported(report: string) {
 test.skipIf(skip)(
   "controller-p0 T37: scratch Dispatch records six writes and scratch Envoy records the session's sends",
   async () => {
+    useRowGuard(60_000);
     const work = path.join(workRoot, "writes");
     const foreign = path.join(workRoot, "foreign");
     mkdirSync(foreign, { recursive: true });
@@ -774,7 +810,11 @@ test.skipIf(skip)(
       const script = path.join(workRoot, "t37-capture.sh");
       writeFileSync(script, `${prelude}\n${captureControl}\n${capture}`);
       runShell(work, [script, here], {
-        env: { CONTROLLER_P0_FOREIGN_REQUEST: request, CONTROLLER_P0_FOREIGN_REPORT: report },
+        env: {
+          CONTROLLER_P0_FOREIGN_REQUEST: request,
+          CONTROLLER_P0_FOREIGN_REPORT: report,
+          LEGION_PROOF_DEADLINE_MS: String(Date.now() + Math.floor(timeLeft())),
+        },
       });
       expect(
         foreignReported(report).map(({ kind, pid, start }) => ({
@@ -918,46 +958,45 @@ test.skipIf(skip)(
       dropRunDatabases(work);
     }
   },
-  900_000
+  60_000
 );
 
 test("controller-p0 T37: the capture shell keys its tree once, reads the key again as it ends, and fails naming both keys when the checkout changed", () => {
   const dir = path.join(workRoot, "capture-tree-key");
-  const { checkout, reset, scanned } = treeKeyCheckout(dir);
+  const { checkout, check } = treeKeyCheckout(dir);
   for (const lib of ["scripts/e2e/lib", "packages/envoy/scripts/lib"]) {
     mkdirSync(path.dirname(path.join(checkout, lib)), { recursive: true });
     symlinkSync(path.join(root, lib), path.join(checkout, lib));
   }
   const script = path.join(dir, "capture.sh");
-  const run = (planted: boolean) => {
-    reset();
-    writeFileSync(
-      script,
-      [
-        capturePrelude(),
-        "capture_cleanup() { echo cleaned; }",
-        "on_exit capture_cleanup",
-        ...(planted ? ['echo tree-two >"$root/key"'] : []),
-        "echo captured",
-      ].join("\n")
-    );
-    const result = Bun.spawnSync(
-      ["bash", script, path.join(checkout, "packages/pi-legion/scripts/skill-scenarios")],
-      {
-        env: {
-          ...process.env,
-          SKILL_SCENARIOS_REQUIRE_PREBUILT: "1",
-          SKILL_SCENARIOS_WORK: path.join(dir, "work"),
-        },
-      }
-    );
-    return {
-      code: result.exitCode,
-      stdout: result.stdout.toString(),
-      stderr: result.stderr.toString(),
-      scans: scanned(),
-    };
-  };
+  const run = (planted: boolean) =>
+    check(() => {
+      writeFileSync(
+        script,
+        [
+          capturePrelude(),
+          "capture_cleanup() { echo cleaned; }",
+          "on_exit capture_cleanup",
+          ...(planted ? [TREE_TWO] : []),
+          "echo captured",
+        ].join("\n")
+      );
+      const result = Bun.spawnSync(
+        ["bash", script, path.join(checkout, "packages/pi-legion/scripts/skill-scenarios")],
+        {
+          env: {
+            ...process.env,
+            SKILL_SCENARIOS_REQUIRE_PREBUILT: "1",
+            SKILL_SCENARIOS_WORK: path.join(dir, "work"),
+          },
+        }
+      );
+      return {
+        code: result.exitCode,
+        stdout: result.stdout.toString(),
+        stderr: result.stderr.toString(),
+      };
+    });
   expect(run(false)).toEqual({ code: 0, stdout: "captured\ncleaned\n", stderr: "", scans: 2 });
   expect(run(true)).toEqual({
     code: 1,
@@ -966,3 +1005,40 @@ test("controller-p0 T37: the capture shell keys its tree once, reads the key aga
     scans: 2,
   });
 });
+
+test.each([
+  ["foreign_started", "the row's helper started no unreadable foreign process"],
+  ["own_walk_checked", "the capture's own unreadable process"],
+])(
+  "controller-p0 T37: %s names the process it waited for when that never comes",
+  (probe, message) => {
+    const dir = path.join(workRoot, `withheld-${probe}`);
+    mkdirSync(dir);
+    const result = Bun.spawnSync(
+      [
+        "bash",
+        "-c",
+        [
+          "set -euo pipefail",
+          scriptFunctions(rig)("fail"),
+          captureControl,
+          "R=$1 CONTROLLER_P0_FOREIGN_REQUEST=$1/request CONTROLLER_P0_FOREIGN_REPORT=$1/report",
+          'mkfifo "$1/held"; exec {held}<>"$1/held"',
+          "proc_start() { echo 1; }",
+          'python3() { read -r -N 1 -u "$held" _; }',
+          "trap 'for pid in $(jobs -pr); do kill \"$pid\" 2>/dev/null || :; done; wait' EXIT",
+          probe,
+        ].join("\n"),
+        "-",
+        dir,
+      ],
+      {
+        env: { ...process.env, LEGION_PROOF_DEADLINE_MS: String(Date.now() + 500) },
+        timeout: Math.floor(timeLeft()),
+      }
+    );
+    expect(result.exitCode).toBe(1);
+    expect(result.stderr.toString()).toContain(message);
+    expect(result.stderr.toString()).toContain("by the case deadline");
+  }
+);

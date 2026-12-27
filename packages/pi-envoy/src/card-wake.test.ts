@@ -3,6 +3,7 @@ import { LOCAL_ENVOY_NOTICE } from "@legion/pi-shared/interface";
 
 import {
   aside,
+  type CardWakeHarness,
   cardWakeHarness,
   contentOf,
   followUp,
@@ -633,7 +634,7 @@ describe("while the start-turn mark names the session", () => {
 
     expect(host.delays).toEqual([0]);
     expect(host.records).toEqual([
-      { startupReleased: { sentAt: 1_000, capMs: 3_000, at: 5_500 } },
+      { startupReleased: true, sentAt: 1_000, capMs: 3_000, at: 5_500 },
       { woke: 1 },
     ]);
     expect(host.sent).toEqual([wakeMessage(oneCard)]);
@@ -659,7 +660,7 @@ describe("while the start-turn mark names the session", () => {
       { heldFor: 1_000, at: 1_000 },
       { heldFor: 1_000, at: 2_000 },
       { heldFor: 500, at: 3_000 },
-      { startupReleased: { sentAt: 1_000, capMs: 2_500, at: 3_500 } },
+      { startupReleased: true, sentAt: 1_000, capMs: 2_500, at: 3_500 },
       { woke: 1 },
     ]);
     expect(host.sent).toEqual([wakeMessage(oneCard)]);
@@ -674,7 +675,7 @@ describe("while the start-turn mark names the session", () => {
     await host.fire();
 
     expect(host.records).toEqual([
-      { startupReleased: { sentAt: 1_000, capMs: 30_000, at: 31_000 } },
+      { startupReleased: true, sentAt: 1_000, capMs: 30_000, at: 31_000 },
       { woke: 1 },
     ]);
     expect(host.sent).toEqual([wakeMessage(oneCard)]);
@@ -691,27 +692,38 @@ describe("while the start-turn mark names the session", () => {
     await host.fire();
 
     expect(host.records).toEqual([
-      { startupReleased: { sentAt: 1_000, capMs: 3_000, at: 4_000 } },
+      { startupReleased: true, sentAt: 1_000, capMs: 3_000, at: 4_000 },
       { woke: 1 },
       { woke: 1 },
     ]);
     expect(host.sent).toEqual([wakeMessage(oneCard), wakeMessage(oneCard)]);
   });
 
-  for (const mark of ["absent", "unsent", "foreign"] as const) {
+  for (const { mark, setup, records, sent } of [
+    { mark: "absent", setup: () => {}, records: [{ woke: 1 }], sent: [wakeMessage(oneCard)] },
+    {
+      mark: "unsent",
+      setup: (host: CardWakeHarness) => host.markUnsent(),
+      records: [{ heldFor: 1_000, at: 5_000 }],
+      sent: [],
+    },
+    {
+      mark: "foreign",
+      setup: (host: CardWakeHarness) => host.markSent(1_000, "ses_task_subagent"),
+      records: [{ woke: 1 }],
+      sent: [wakeMessage(oneCard)],
+    },
+  ]) {
     test(`records no startup release for an ${mark} start-turn mark`, async () => {
       const host = cardWakeHarness({ record: true, startupTurnCapMs: 3_000 });
-      if (mark === "unsent") host.markUnsent();
-      if (mark === "foreign") host.markSent(1_000, "ses_task_subagent");
+      setup(host);
       host.setIdle(true);
       host.message(host.card(`no-release-${mark}`).message);
       host.advance(4_000);
       await host.fire();
 
-      expect(host.records).toEqual(
-        mark === "unsent" ? [{ heldFor: 1_000, at: 5_000 }] : [{ woke: 1 }]
-      );
-      expect(host.sent).toEqual(mark === "unsent" ? [] : [wakeMessage(oneCard)]);
+      expect(host.records).toEqual(records);
+      expect(host.sent).toEqual(sent);
     });
   }
 

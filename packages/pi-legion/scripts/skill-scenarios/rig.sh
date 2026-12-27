@@ -353,7 +353,9 @@
 #                                 launch and launch_rpc, each through rig_omp; its sha256 must be
 #                                 that of bin/omp in the release archive the label's .omp-pin
 #                                 names, the archive held to its checkout's ARG OMP_SHA256 (rig_omp,
-#                                 pinned_omp_sha256), as install-omp's LEGION_TEST_OMP is
+#                                 pinned_omp_sha256), as install-omp's LEGION_TEST_OMP is;
+#                                 LEGION_TEST_OMP itself is taken unread where LEGION_TEST_OMP_ROW,
+#                                 the release row it was built from, names that pin and digest
 #   SKILL_SCENARIOS_OMP_RELEASES  the base address of Oh My Pi's release archives (default
 #                                 https://github.com): pinned_omp_sha256 fetches the pin's from
 #                                 <base>/<owner>/<repo>/releases/download/v<version>/, as
@@ -471,22 +473,20 @@
 #                                 read before the controls is not built again for `head`
 #   SKILL_SCENARIOS_PREBUILT_TEXTS  absolute directory of the current checkout's three e2e-tagged
 #                                 Go test executables, named workflow.test, daemon.test and api.test
-#   SKILL_SCENARIOS_PREBUILT_KEY   label-texts.sh key of the tree the executables were built from
+#   SKILL_SCENARIOS_PREBUILT_KEY   label-texts.sh key of the tree the executables and plugin
+#                                 archives were built from
 #   SKILL_SCENARIOS_PREBUILT_LISTENER, SKILL_SCENARIOS_PREBUILT_FIXTUREBUCKETS,
 #   SKILL_SCENARIOS_PREBUILT_CONNECTIONS, SKILL_SCENARIOS_PREBUILT_DISPATCH,
 #   SKILL_SCENARIOS_PREBUILT_LOOPBACKHOST
 #                                 absolute executable paths for this checkout; historical
 #                                 Dispatch checkouts still build their own server
 #   SKILL_SCENARIOS_PREBUILT_PLUGINS  absolute directory of pi-envoy.tgz and pi-legion.tgz, packed
-#                                 from this checkout as lib/pack-plugin.sh packs them
-#                                 (packages/pi-legion's rig_plugins): `profile` of this checkout
-#                                 installs them (install-plugin-profile.sh --tarball) in place of
-#                                 packing both again
-#   SKILL_SCENARIOS_REQUIRE_PREBUILT  1 refuses host Go builds and plugin packs for the current
-#                                 checkout when its prebuilt programs or
-#                                 SKILL_SCENARIOS_PREBUILT_PLUGINS are missing or its tree changed,
-#                                 and fails the rig when that tree changes while it runs; historical
-#                                 checkouts still build their own code
+#                                 by lib/pack-plugin.sh from this checkout; profile installs them
+#                                 without packing again when its tree key matches
+#   SKILL_SCENARIOS_REQUIRE_PREBUILT  1 refuses host Go builds and plugin packing for the current
+#                                 checkout when its prebuilts or key are missing or its tree changed,
+#                                 and fails when the tree changes while the rig runs;
+#                                 historical checkouts still build and pack their own code
 #   SKILL_SCENARIOS_SOURCE_FEATURES  the original source head's feature record, which
 #                                 `source-features` writes before any control's tree exists: it
 #                                 alone decides every arm's sets (owner-cases.ts ownerCasesSet),
@@ -997,12 +997,6 @@ pinned_omp_sha256() {
     cat -- "$dir/$digest"
     return
   fi
-  if [ -n "${LEGION_TEST_OMP_ROW:-}" ] && [ -n "${LEGION_TEST_OMP:-}" ] &&
-    [ "$(cat -- "$LEGION_TEST_OMP_ROW")" = "$pin $version $digest" ]; then
-    got=$(sha256sum <"$LEGION_TEST_OMP") || fail "cannot read LEGION_TEST_OMP $LEGION_TEST_OMP"
-    printf '%s\n' "${got%% *}"
-    return
-  fi
   url=${SKILL_SCENARIOS_OMP_RELEASES:-https://github.com}/$owner/$repo/releases/download/v$version/omp-v$version-linux-x64.tar.gz
   mkdir -p -- "$dir" && fetch=$(mktemp -d "$dir/.fetch.XXXXXX") ||
     fail "cannot make a directory under $dir to fetch the archive of $pin in"
@@ -1040,6 +1034,11 @@ rig_omp() {
   [ -f "$omp" ] && [ -x "$omp" ] || fail "SKILL_SCENARIOS_OMP $omp is not an executable file"
   [ "$(basename -- "$omp")" = omp ] && [ "$(basename -- "$(dirname -- "$omp")")" = bin ] ||
     fail "SKILL_SCENARIOS_OMP $omp is not <dir>/bin/omp, the layout of an install of the pin"
+  if [ "$omp" -ef "${LEGION_TEST_OMP:-}" ] && [ -n "${LEGION_TEST_OMP_ROW:-}" ] &&
+    [ "$(cat -- "$LEGION_TEST_OMP_ROW")" = "$pin ${pin##*@} $digest" ]; then
+    printf '%s\n' "$omp"
+    return
+  fi
   want=$(pinned_omp_sha256 "$pin" "$digest") || exit 1
   got=$(sha256sum <"$omp") || fail "cannot read SKILL_SCENARIOS_OMP $omp"
   got=${got%% *}
@@ -1538,11 +1537,11 @@ prebuilt_tree_unchanged() {
 
 current_prebuilt() {
   local key
+  [ "$(cd "$1" && pwd -P)" = "$root" ] || return 1
   if [ -z "${SKILL_SCENARIOS_PREBUILT_KEY:-}" ]; then
     [ "${SKILL_SCENARIOS_REQUIRE_PREBUILT:-}" != 1 ] || { echo "skill-scenarios: SKILL_SCENARIOS_PREBUILT_KEY is missing" >&2; exit 1; }
     return 1
   fi
-  [ "$(cd "$1" && pwd -P)" = "$root" ] || return 1
   if [ "${SKILL_SCENARIOS_REQUIRE_PREBUILT:-}" = 1 ]; then
     prebuilt_tree_key
     key=$RIG_TEXTS_TREE_KEY
@@ -1559,27 +1558,26 @@ current_prebuilt() {
 }
 
 rig_program() {
-  local name=$1 checkout=$2 output=$3 pkg=$4 locked=${5:-} supplied tags=()
+  local into=$1 name=$2 checkout=$3 output=$4 pkg=$5 locked=${6:-} log=${7:-} supplied tags=()
   supplied=${!name:-}
   [ "$pkg" = ./cmd/dispatch ] && tags=(-tags testhooks)
   if { [ -n "$supplied" ] || [ "${SKILL_SCENARIOS_REQUIRE_PREBUILT:-}" = 1 ]; } && current_prebuilt "$checkout"; then
     [ -n "$supplied" ] && [ -x "$supplied" ] || { echo "skill-scenarios: $name is missing or not executable: $supplied" >&2; return 1; }
-    printf '%s\n' "$supplied"
+    printf -v "$into" '%s' "$supplied"
   else
     if [ "$locked" = locked ]; then
-      (cd "$checkout/packages/envoy" && flock ./.dispatch-e2e.lock go build -o "$output" "${tags[@]}" "$pkg") || return 1
+      (cd "$checkout/packages/envoy" && flock ./.dispatch-e2e.lock go build -o "$output" "${tags[@]}" "$pkg") 2>>"$log" || return 1
     else
       (cd "$checkout/packages/envoy" && go build -o "$output" "${tags[@]}" "$pkg") || return 1
     fi
-    printf '%s\n' "$output"
+    printf -v "$into" '%s' "$output"
   fi
 }
 
 listener_up() {
   local fixture_binary
-  prebuilt_tree_key
-  listener_binary=$(rig_program SKILL_SCENARIOS_PREBUILT_LISTENER "$root" "$S/envoy-listener" ./cmd/listener)
-  fixture_binary=$(rig_program SKILL_SCENARIOS_PREBUILT_FIXTUREBUCKETS "$root" "$S/fixturebuckets" ./internal/testnats/cmd/fixturebuckets)
+  rig_program listener_binary SKILL_SCENARIOS_PREBUILT_LISTENER "$root" "$S/envoy-listener" ./cmd/listener
+  rig_program fixture_binary SKILL_SCENARIOS_PREBUILT_FIXTUREBUCKETS "$root" "$S/fixturebuckets" ./internal/testnats/cmd/fixturebuckets
   FIXTUREBUCKETS_URL=$nats_url "$fixture_binary" >"$S/logs/fixturebuckets.log" 2>&1 ||
     fail "fixturebuckets could not provision the NATS at $nats_at with the buckets a listener copies; see $S/logs/fixturebuckets.log"
   openssl rand -hex 24 | owner_only "$S/envoy-token"
@@ -1630,8 +1628,7 @@ start_dispatch() {
   local listener token_file nats driver binary server
   local RIG_DISPATCH_NATS_URL
   : >"$log"
-  prebuilt_tree_key
-  binary=$(rig_program SKILL_SCENARIOS_PREBUILT_DISPATCH "$checkout" "$checkout/packages/envoy/dispatch-e2e" ./cmd/dispatch locked 2>>"$log") ||
+  rig_program binary SKILL_SCENARIOS_PREBUILT_DISPATCH "$checkout" "$checkout/packages/envoy/dispatch-e2e" ./cmd/dispatch locked "$log" ||
     fail "Dispatch's build failed; see $log"
   server=$binary
   if [ "${3:-}" = with-comments ]; then
@@ -3321,7 +3318,7 @@ run_forward() {
 
 build_label_texts() {
   if [ "${SKILL_SCENARIOS_PATH_CHECK:-}" = 1 ] ||
-    { [ "$world_texts" = no ] && [ -n "${SKILL_SCENARIOS_PREBUILT_TEXTS:-}" ] && current_prebuilt "$co"; }; then
+    { [ "${scenario:-}" = controller-p0 ] && [ -n "${SKILL_SCENARIOS_PREBUILT_TEXTS:-}" ] && current_prebuilt "$co"; }; then
     label_texts build --compile
   else
     label_texts build
@@ -3543,9 +3540,9 @@ decode_plans_answer() {
 
 scored_scenario() {
   local row
-  row=$("$bun_bin" "$here/scored-scenarios.ts" "$1" caseVariable caseReader run cell quota arms gateway429 labelFeatures worldTexts 2>&1) ||
+  row=$("$bun_bin" "$here/scored-scenarios.ts" "$1" caseVariable caseReader run cell quota arms gateway429 labelFeatures 2>&1) ||
     fail "$row"
-  read -r case_var case_reader run_command cell_command quota arms gateway_429 label_features world_texts <<<"$row"
+  read -r case_var case_reader run_command cell_command quota arms gateway_429 label_features <<<"$row"
   case $quota in
   scored | eligible) ;;
   *) fail "$1's row of scored-scenarios.ts counts its quota by '$quota', which is neither scored nor eligible" ;;
@@ -3921,7 +3918,7 @@ cmd_check_stored() {
   local left=0 faulted=0 listed=0 unknown=0 uncovered=0 status cells shown cell counts clashing
   local nocount=0 clashed=0 surplus=0 unrun=0 scored_names
   local -A logged=() named=() conflict=() rowstored=() ran=() saw=() seen=() scored=() clash_key=()
-  local key outcome filled eligible case_var case_reader run_command cell_command quota arms gateway_429 label_features world_texts
+  local key outcome filled eligible case_var case_reader run_command cell_command quota arms gateway_429 label_features
   scored_names=$("$bun_bin" "$here/scored-scenarios.ts" | paste -sd'|') && [ -n "$scored_names" ] ||
     fail "scored-scenarios.ts could not list the scored scenarios"
   local cell_count_re='^cell ('"$scored_names"') ([A-Za-z0-9_-]+) ([A-Za-z0-9-]+): .* count ([0-9]+)[;,]'
@@ -4176,7 +4173,7 @@ cmd_source_features() {
 
 cmd_batch_scored() {
   [ $# -ge 3 ] || fail "usage: rig.sh batch-scored <scored scenario> <count> <label>..."
-  local scenario=$1 count=$2 label case case_var case_reader run_command cell_command quota arms gateway_429 label_features world_texts
+  local scenario=$1 count=$2 label case case_var case_reader run_command cell_command quota arms gateway_429 label_features
   scored_scenario "$scenario"
   [[ $count =~ ^[1-9][0-9]{0,8}$ ]] ||
     fail "the count '$count' is not a whole number from 1 to 999999999"
@@ -4243,7 +4240,7 @@ cmd_rows() {
 
 cmd_cell() {
   [ $# = 4 ] || fail "usage: rig.sh cell <scenario> <label> <case> <count>"
-  local case_var case_reader run_command cell_command quota arms gateway_429 label_features world_texts
+  local case_var case_reader run_command cell_command quota arms gateway_429 label_features
   scored_scenario "$1"
   [ "$cell_command" != - ] || fail "$1's cells are decided by rig.sh forward-cell"
   "$cell_command" "$2" "$3" "$4"
@@ -4278,7 +4275,7 @@ cmd_evidence() {
 }
 
 cmd_score() {
-  local scenario=${1:-} dir scored names=() scenarios=() case_var case_reader run_command cell_command quota arms gateway_429 label_features world_texts
+  local scenario=${1:-} dir scored names=() scenarios=() case_var case_reader run_command cell_command quota arms gateway_429 label_features
   if [ -n "$scenario" ] && is_scored_scenario "$scenario"; then
     scenarios=("$scenario")
   else
@@ -4335,7 +4332,7 @@ run_deadline() {
 
 cmd_run() {
   [ $# = 5 ] || fail "usage: rig.sh run <ask-on-message|measure-before-ask|tester-proof|brainstorm|spec-writing|spec-rewrite|owner-walk|owner-cases|separate-pod|controller-p0|forward-only|forward-owner> <label> <n> <index> <start>"
-  local scenario=$1 label=$2 n=$3 index=$4 start=$5 name old run_case='' case_var case_reader run_command='' cell_command quota arms gateway_429 label_features world_texts
+  local scenario=$1 label=$2 n=$3 index=$4 start=$5 name old run_case='' case_var case_reader run_command='' cell_command quota arms gateway_429 label_features
   export run_deadline_given=${LEGION_PROOF_DEADLINE_MS:+1}
   run_deadline
   load_label "$label"

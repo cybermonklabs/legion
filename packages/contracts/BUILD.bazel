@@ -176,6 +176,11 @@ filegroup(
 filegroup(
     name = "reads_claude_envoy",
     srcs = [
+        "fixtures/codex-phase/hook-context.json",
+        "fixtures/codex-phase/observed-wait-7",
+        "fixtures/codex-phase/relay-consumption.json",
+        "fixtures/codex-phase/relay-consumption-zero.json",
+        "fixtures/codex-phase/wait-declaration-sequence",
         "fixtures/command-reply-outcomes.json",
         "fixtures/envelope-without-role.json",
         "fixtures/session-grant.json",
@@ -254,18 +259,6 @@ filegroup(
         "fixtures/capability-redaction-plugin-report.json",
         "fixtures/daemon-notice/controller-wake.json",
     ],
-    visibility = ["//packages/pi-legion:__pkg__"],
-)
-
-filegroup(
-    name = "reads_controller_p0",
-    srcs = ["fixtures/daemon-api/register.json"],
-    visibility = ["//packages/pi-legion:__pkg__"],
-)
-
-filegroup(
-    name = "reads_controller_p0_scored_run",
-    srcs = glob(["fixtures/daemon-api/contracts/*"]) + ["fixtures/daemon-api/released-contracts.json"],
     visibility = ["//packages/pi-legion:__pkg__"],
 )
 
@@ -446,6 +439,18 @@ filegroup(
         "//packages/envoy/internal/dispatch/mergewindow:__pkg__",
         "//packages/envoy/internal/dispatch/model:__pkg__",
     ],
+)
+
+# keep
+exports_files(
+    [
+        "fixtures/codex-phase/hook-context.json",
+        "fixtures/codex-phase/observed-wait-7",
+        "fixtures/codex-phase/relay-consumption.json",
+        "fixtures/codex-phase/relay-consumption-zero.json",
+        "fixtures/codex-phase/wait-declaration-sequence",
+    ],
+    visibility = ["//packages/daemon/internal/codexbridge:__pkg__"],
 )
 
 # keep
@@ -700,7 +705,6 @@ filegroup(
     ),
     visibility = [
         "//packages/daemon/internal/daemon:__pkg__",
-        "//packages/pi-legion:__pkg__",
     ],
 )
 

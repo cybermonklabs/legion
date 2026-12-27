@@ -49,9 +49,9 @@ Each item below names a flag, then what it means.
 
 - `--tarball <file>`
 
-  optional: the package's tarball, as [`lib/pack-plugin.sh`](./pack-plugin.md#libpack-pluginsh) packs it, installed in place of a fresh pack.
-  `packages/pi-legion`'s `rig_plugins` packs both plugins this way in a Bazel action, and the skill-scenario rig passes its tarballs here (`SKILL_SCENARIOS_PREBUILT_PLUGINS`).
-  Refused when empty, when it is not a file, and when its manifest names another package than `--package`'s, as `packages/<package>/package.json` names it.
+  optional: a tarball made by [`lib/pack-plugin.sh`](./pack-plugin.md#libpack-pluginsh), installed without packing again.
+  The skill-scenario rig passes the current checkout's `rig_plugins` archives through `SKILL_SCENARIOS_PREBUILT_PLUGINS`.
+  An empty value, a missing file or a manifest naming another package than `packages/<package>/package.json` is refused.
 
 The first four flags are required; each refusal names its flag and exits 2.
 Stdout is exactly one line, the installed manifest's path as `HOME=<home> OMP_PROFILE=<name> omp plugin list --json` reports the plugin;
