@@ -4,10 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"slices"
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
@@ -315,6 +317,65 @@ func TestThePriorityFilterClimbsOnceFromItsProjectsIssues(t *testing.T) {
 				t.Errorf("%s tests no issue against the priority filter's answer through a subplan:\n%s", name, text)
 			}
 		})
+	}
+}
+
+func TestAnAdvancesListingAtACutStepsIntoChildrenOncePerLevel(t *testing.T) {
+	t.Parallel()
+	handler, database, settle := newIssueAtCutServer(t)
+	const project, priority = "ACWK", "asof-walk-levels"
+	asOfWrite(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{"key": project, "name": "A walk read at a cut"}, "alice")
+	asOfWrite(t, handler, http.MethodPost, "/api/v1/priorities", map[string]any{"id": priority, "title": "Advanced by a tree"}, "alice")
+	root := asOfIssue(t, handler, map[string]any{"project": project, "title": "Root", "advances": []string{priority}})
+	walked := 1
+	for child := range 3 {
+		middle := asOfIssue(t, handler, map[string]any{"project": project, "title": fmt.Sprintf("Child %d", child), "parent": root.Key})
+		walked++
+		for leaf := range 20 {
+			asOfIssue(t, handler, map[string]any{"project": project, "title": fmt.Sprintf("Leaf %d.%d", child, leaf), "parent": middle.Key})
+			walked++
+		}
+	}
+	for other := range 30 {
+		asOfIssue(t, handler, map[string]any{"project": project, "title": fmt.Sprintf("Other %d", other)})
+	}
+	settle()
+	cut := databaseCut(t, database)
+	awaitDatabasePast(t, database, cut.Time())
+	if _, err := database.Pool.Exec(context.Background(), "analyze"); err != nil {
+		t.Fatalf("analyze the seeded tables: %v", err)
+	}
+
+	bound, err := asof.Bind(listIssuesQueryAtCut, cut)
+	if err != nil {
+		t.Fatalf("bind the listing to the cut %s: %v", cut, err)
+	}
+	const levels = 3
+	plan, text := analyzePlan(t, database, bound,
+		project, []string{}, "", nil, []string{}, false, []int16{}, false, nil, nil, []string{}, false, true, false, false, "", "")
+	walks := 0
+	for _, node := range plan.everyNode() {
+		if node.SubplanName != "CTE advances_spread" {
+			continue
+		}
+		walks++
+		if node.NodeType != "Recursive Union" || len(node.Plans) != 2 {
+			t.Fatalf("the listing at the cut plans advances_spread as %s with %d inputs, want a recursive union of two terms:\n%s",
+				node.name(), len(node.Plans), text)
+		}
+		if node.Rows < float64(walked) {
+			t.Fatalf("the walk at the cut holds %.0f rows, want at least the %d issues under the root that advances %s:\n%s",
+				node.Rows, walked, priority, text)
+		}
+		for _, step := range node.Plans[1].everyNode() {
+			if step.RelationName == "issues" && step.Loops > levels+1 {
+				t.Errorf("the walk at the cut reads issues at %s over %.0f loops, want at most %d, one for each level of the walk and its last, empty one:\n%s",
+					step.name(), step.Loops, levels+1, text)
+			}
+		}
+	}
+	if walks != 1 {
+		t.Fatalf("the listing at the cut plans %d walks of advances_spread, want one:\n%s", walks, text)
 	}
 }
 

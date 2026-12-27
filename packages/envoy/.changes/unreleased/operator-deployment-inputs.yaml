@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  Daemon and client release gates require the deployment's project manifest in
+  DAEMON_RELEASE_GATE_PROJECTS. The cluster load test takes a spend-attribution label
+  key from LOADTEST_BILLING_LABEL_KEY. Live GitHub merge verdict probes require the
+  trusted runner's disposable repository and production exclusions.
