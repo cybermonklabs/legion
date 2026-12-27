@@ -25,7 +25,7 @@ Every other constant name in the source has no key, and `keys` prints it with th
 - its body is the value of a variable, what a call returns, a method of an interface or a function of another module;
 - a function of another module registers it, as a conformance suite of that module does with the test that it is given;
 - the subtest around it has no key;
-- the source does not say which test registers it, as below a subtest whose name the code computes, or in a function that only a value or an interface names. Its full name is then not known, and the line starts with `?` and the place, as in `?<package>/<file>:<line>/<name>`.
+- the source does not say which name a run gives it: below a subtest whose name the code computes, in a function that only a value or an interface names, given to a function of ours that registers it, or beside another registration of the same name that has the key. The line then starts with `?` and the place, as in `?<package>/<file>:<line>/<name>`.
 
 A subtest without a key runs again with its parent, whose key holds its code, and so does the key of each subtest beside it.
 
@@ -39,15 +39,29 @@ A number that `testing` cannot reach costs nothing: only the 4,558th subtest nam
 Code of our own modules can keep a test in a value, take it as another interface, or register with it from a function literal.
 All of that code is in the function that registers the subtests or in what it mentions, so each of those subtests holds all of it, with every closure beside its own.
 
+**Code of another module that gets the test.**
 A function of another module is in the keys by its version alone, so `testkeys` reads what that version of it does with the test.
 The names beside the call have a key where the function never calls `Run` on the test, keeps it in nothing that outlives the call but its own cleanups and goroutines, does not return it, and gives it only to functions of which the same holds, as `require.NoError(t, err)` does.
 The type of its parameter is no evidence: an interface without `Run` can hold a `*testing.T`, and an assertion takes it back out, so the test is followed through assertions and assignments.
 Otherwise those names have no key, and the reason says what the function does: `testing/synctest.Test` gives the test to a function that has no body in its package.
 
+Another module can also get the test without being given it as an argument, and then those names have no key either.
+`internal/summary/given.go` follows the test through our own code for that:
+
+- inside another value: a struct, a slice, a map, a channel, an `any`, or a function of ours that returns it or gives it to its argument;
+- through a helper, a field, a variable or a method of ours, in this package or another, where that code gives a test away;
+- where our code calls the other module's function by a value or an interface of ours.
+
+A struct of ours with the test in an unexported field, and no method that gives it out, may go anywhere: other modules can only call its methods, which are our code.
+A package that neither imports `testing` nor any package that does has no name for the type of the function that `Run` takes, so it cannot register a subtest.
+It can keep the test and give it back, as `sync.Map` and `reflect` do, and the test is followed out of it again.
+
+Between two packages of ours the test must be visible in the type of what holds it. Where it goes as an `any`, the names have no key.
+
 ## Which subtests share a key
 
 Several registrations can make one full name, as two registrations of one name do, as a name holding a `/` and a nesting of that depth do, and as two packages of one binary with a test of one name do. Which closure `testing` then runs under which of the names turns on the order in which they register, which the source does not say, so each of those names holds the closures of all of them and they share one key.
-The subtests of one test keep keys apart from each other only while they cannot see one another: where a closure uses a variable the code around it declares, where the code takes the value of a `t.Run` call, where it reads its own test after a registration, or where it gives the test to a helper or to another module, every name of that test holds every closure of it and all of them move together. A helper can read how any subtest of its caller went, at a time the source does not say, which is why handing the test over is enough.
+The subtests of one test keep keys apart from each other only while they cannot see one another: where a closure uses a variable the code around it declares, where the code takes the value of a `t.Run` call, where it reads its own test after it registered a closure, or where it gives the test to a helper or to another module, every name of that test holds every closure of it and all of them move together. A helper can read how any subtest of its caller went, at a time the source does not say, which is why handing the test over is enough. The function or the method value that a subtest runs is in the key of every subtest beside it in any case (above).
 Measured on three real test programs, that rule leaves few siblings apart: of the parents with two or more keyed subtests, the subtest keys are all distinct for 0 of 10 in `internal/dispatch/telemetry`, 0 of 4 in `cmd/event-jobs` and 2 of 9 in `internal/dispatch/graphstore`; `TestCodeSurvivalLive`'s eight subtests carry one key, as do `TestANodeStatesItsProjectOnce`'s five.
 Nearly every test of this repository hands its test to a setup helper, which is what holds its subtests together, so an edit inside one subtest moves the keys of its siblings as well, and the gap a skip reports for one subtest can name code that only a sibling runs.
 The static key decides no skip, so this costs no correctness: it costs precision in what a skip's gap list names and in what a static-only comparison can show.

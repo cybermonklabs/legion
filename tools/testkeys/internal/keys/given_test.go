@@ -1,0 +1,316 @@
+package keys
+
+import (
+	"maps"
+	"slices"
+	"strings"
+	"testing"
+)
+
+const taker = `package third
+
+import "testing"
+
+type TestingT interface {
+	Errorf(format string, args ...any)
+	FailNow()
+}
+
+type Cfg struct{ T *testing.T }
+
+type Ring struct {
+	Next *Link
+	T    *testing.T
+}
+
+type Link struct{ Ring *Ring }
+
+func ByLink(l Link) { take(l.Ring.T) }
+
+func (c Cfg) Check() { take(c.T) }
+
+func (c Cfg) Name() string { return "" }
+
+type Checker struct{}
+
+func (Checker) Check(t *testing.T) { take(t) }
+
+var Hook *testing.T
+
+var Checks = []func(t *testing.T){take}
+
+func take(t *testing.T) { t.Run("taken", func(t *testing.T) {}) }
+
+func Suite(t *testing.T) { take(t) }
+
+func Make() func(t *testing.T) { return take }
+
+func FromHook() { take(Hook) }
+
+func ByStruct(c Cfg) { take(c.T) }
+
+func ByPointer(c *Cfg) { take(c.T) }
+
+func BySlice(ts []*testing.T) { take(ts[0]) }
+
+func ByMap(m map[string]*testing.T) { take(m["t"]) }
+
+func ByChan(c chan *testing.T) { take(<-c) }
+
+func ByFunc(f func() *testing.T) { take(f()) }
+
+func ByRun(run func(name string, f func(t *testing.T)) bool) { run("taken", func(t *testing.T) {}) }
+
+func ByCallback(fill func(c *Cfg)) {
+	var c Cfg
+	fill(&c)
+	take(c.T)
+}
+
+func ByAny(v any) {
+	switch v := v.(type) {
+	case interface{ Run(name string, f func(t *testing.T)) bool }:
+		v.Run("taken", func(t *testing.T) {})
+	case interface{ Test() *testing.T }:
+		take(v.Test())
+	case []any:
+		ByAny(v[0])
+	case func() any:
+		ByAny(v())
+	}
+}
+
+func Equal(t TestingT, want, got int) {
+	if want != got {
+		t.Errorf("%d is not %d", got, want)
+	}
+}
+
+func Eventually(f func() bool) { f() }
+
+func Serve(s interface{ Serve() }) { s.Serve() }
+
+func IsAny(v any) bool {
+	ByAny(v)
+	return true
+}
+
+type Heap struct{}
+
+func (Heap) Len() int { return 0 }
+
+func (Heap) Less(i, j int) bool { return false }
+
+func (Heap) Swap(i, j int) {}
+
+func (Heap) Push(v any) { ByAny(v) }
+
+func (Heap) Pop() any { return nil }
+`
+
+// takers holds the ways in which a test can reach the code of another module. The body of each is
+// that of a test whose name is its key, with a subtest beside it.
+var takers = map[string]string{
+	"Direct":        `third.Suite(t)`,
+	"Struct":        `third.ByStruct(third.Cfg{T: t})`,
+	"StructByName":  `c := third.Cfg{}; c.T = t; third.ByStruct(c)`,
+	"Pointer":       `third.ByPointer(&third.Cfg{T: t})`,
+	"PointerToKept": `c := new(third.Cfg); c.T = t; third.ByPointer(c)`,
+	"Slice":         `third.BySlice([]*testing.T{t})`,
+	"Append":        `var ts []*testing.T; ts = append(ts, t); third.BySlice(ts[:1])`,
+	"Copy":          `ts := make([]*testing.T, 1); copy(ts, []*testing.T{t}); third.BySlice(ts)`,
+	"Map":           `m := map[string]*testing.T{}; m["t"] = t; third.ByMap(m)`,
+	"Channel":       `c := make(chan *testing.T, 1); c <- t; third.ByChan(c)`,
+	"Closure":       `third.ByFunc(func() *testing.T { return t })`,
+	"ClosureOfAny":  `third.ByAny(func() any { return t })`,
+	"NamedResult":   `third.ByFunc(func() (u *testing.T) { u = t; return })`,
+	"Callback":      `third.ByCallback(func(c *third.Cfg) { c.T = t })`,
+	"MethodValue":   `third.ByFunc(holder{t}.Test)`,
+	"RunValue":      `run := t.Run; third.ByRun(run)`,
+	"Any":           `var v any = t; third.ByAny(v)`,
+	"SliceOfAny":    `third.ByAny([]any{t})`,
+	"Range":         `for _, v := range []any{t} { third.ByAny(v) }`,
+	"Asserted":      `var v any = t; third.Suite(v.(*testing.T))`,
+	"Switched":      `var v any = t; switch u := v.(type) { case *testing.T: third.Suite(u) }`,
+	"Conversion":    `third.ByAny(testing.TB(t))`,
+	"Receiver":      `third.Cfg{T: t}.Check()`,
+	"OwnValue":      `third.ByAny(holder{t})`,
+	"Embedded":      `third.ByAny(embedded{t})`,
+	"Variable":      `third.Hook = t; third.FromHook()`,
+	"Function":      `check := third.Suite; check(t)`,
+	"FunctionTable": `for _, check := range []func(t *testing.T){third.Suite} { check(t) }`,
+	"TheirTable":    `for _, check := range third.Checks { check(t) }`,
+	"MadeFunction":  `third.Make()(t)`,
+	"KeptFunction":  `check := third.Make(); check(t)`,
+	"Interface":     `var c checker = third.Checker{}; c.Check(t)`,
+	"Helper":        `helper(t)`,
+	"HelperOfOne":   `outer(t)`,
+	"HelperOfAny":   `helperOfAny(t)`,
+	"HelperIsGiven": `runs(t, third.Suite)`,
+	"HelperFills":   `var c third.Cfg; fill(&c, t); third.ByStruct(c)`,
+	"HelperGives":   `third.ByStruct(give(t))`,
+	"HelperAsAny":   `third.ByAny(giveAny(t))`,
+	"Held":          `h := holder{t}; h.suite()`,
+	"HeldByPointer": `h := hold(t); h.suite()`,
+	"Shared":        `shared = t; giveShared()`,
+	"InALiteral":    `func(u *testing.T) { third.Suite(u) }(t)`,
+	"KeptLiteral":   `check := func(u *testing.T) { third.Suite(u) }; check(t)`,
+	"Generic":       `generic(t)`,
+	"Later":         `defer third.Suite(t)`,
+	"Loaded":        `var m sync.Map; m.Store("t", t); v, _ := m.Load("t"); third.ByAny(v)`,
+	"LoadedByOther": `registry.Store("t", t); giveLoaded(); registry.Clear()`,
+	"Ranged":        `registry.Store("t", t); giveEach(); registry.Clear()`,
+	"OnceValue":     `third.ByFunc(sync.OnceValue(func() *testing.T { return t }))`,
+	"FieldOfAny":    `b := &box{}; b.v = t; b.give()`,
+	"KeptByMethod":  `b := &box{}; b.keep(t); b.give()`,
+	"LiteralOfAny":  `b := box{t}; b.give()`,
+	"Interfaces":    `reflected := reflect.ValueOf(t).Interface(); third.ByAny(reflected)`,
+	"Cycle":         `third.ByLink(third.Link{Ring: &third.Ring{T: t}})`,
+	"Stringer":      `third.ByAny([]fmt.Stringer{holder{t}}[0])`,
+	"FunctionOfAny": `f := asKey; third.ByAny(f(t))`,
+	"LiteralTakes":  `f := func(v any) { third.ByAny(v) }; f(t)`,
+	"MethodOfAny":   `keep := (&box{}).pass; third.ByAny(keep(t))`,
+	"Variadic":      `each(t, t)`,
+	"HeapInterface": `var h heap.Interface = third.Heap{}; h.Push(t)`,
+	"HeapPush":      `heap.Push(third.Heap{}, t)`,
+	"ContainsFunc":  `slices.ContainsFunc([]any{t}, third.IsAny)`,
+}
+
+// keepers are uses beside another module's code that give it no test: it can only call code of ours.
+var keepers = map[string]string{
+	"Reports":     `third.Equal(t, 1, 1)`,
+	"Alias":       `u := t; third.Equal(u, 1, 1)`,
+	"Interfaced":  `var u third.TestingT = t; third.Equal(u, 1, 1)`,
+	"Method":      `third.Eventually(func() bool { t.Log("x"); return !t.Failed() })`,
+	"LogValue":    `log := t.Log; third.Eventually(func() bool { log("x"); return true })`,
+	"Server":      `third.Serve(&server{t})`,
+	"NoTest":      `_ = third.Cfg{}.Name()`,
+	"ItsName":     `third.ByAny(t.Name())`,
+	"Quiet":       `quiet(t)`,
+	"QuietHeld":   `h := quietHolder{t}; h.quiet()`,
+	"QuietShared": `h := holder{t: t}; third.Equal(h.t, 1, 1)`,
+	"Counted":     `third.ByAny(len([]*testing.T{t}))`,
+	"InnerOnly":   `t.Run("inner", func(t *testing.T) { third.Suite(t) })`,
+	"InnerTable":  `for _, name := range []string{"inner"} { t.Run(name, func(t *testing.T) { c := third.Cfg{T: t}; third.ByStruct(c) }) }; quiet(t)`,
+	"Forgotten":   `forget(t)`,
+	"Reflected":   `if reflect.ValueOf(t).IsValid() { t.Log("valid") }`,
+	"Printed":     `third.ByAny(len(fmt.Sprintf("%p", t)))`,
+	"OwnChecker":  `var c checker = ownChecker{}; c.Check(t)`,
+	"Compared":    `var u any = t; if u == any(t) { t.Log("same") }`,
+}
+
+const takenHelpers = `package use
+
+import (
+	"sync"
+	"testing"
+
+	"example.com/third"
+)
+
+type holder struct{ t *testing.T }
+
+func (h holder) Test() *testing.T { return h.t }
+
+func (h holder) String() string { return h.t.Name() }
+
+func (h holder) suite() { third.Suite(h.t) }
+
+type quietHolder struct{ t *testing.T }
+
+func (h quietHolder) quiet() { third.Equal(h.t, 1, 1) }
+
+type embedded struct{ *testing.T }
+
+type server struct{ t *testing.T }
+
+func (s *server) Serve() { s.t.Log("served") }
+
+type checker interface{ Check(t *testing.T) }
+
+var shared *testing.T
+
+func giveShared() { third.Suite(shared) }
+
+func hold(t *testing.T) *holder { return &holder{t: t} }
+
+func helper(t *testing.T) { third.Suite(t) }
+
+func outer(t *testing.T) { helper(t) }
+
+func helperOfAny(v any) { third.ByAny(v) }
+
+func (b *box) pass(v any) any { return v }
+
+func each(vs ...any) { third.ByAny(vs) }
+
+func runs(t *testing.T, check func(t *testing.T)) { check(t) }
+
+func fill(c *third.Cfg, t *testing.T) { c.T = t }
+
+func give(t *testing.T) third.Cfg { return third.Cfg{T: t} }
+
+func giveAny(t *testing.T) any { return t }
+
+func generic[T any](v T) { third.ByAny(v) }
+
+func quiet(t *testing.T) { third.Equal(t, 1, 1) }
+
+var registry, others sync.Map
+
+func giveLoaded() {
+	v, _ := registry.Load("t")
+	third.ByAny(v)
+}
+
+func giveEach() { registry.Range(func(_, v any) bool { third.ByAny(v); return true }) }
+
+func forget(t *testing.T) {
+	others.Store(asKey(t), 1)
+	others.Range(func(k, _ any) bool { return k == asKey(t) })
+	others.Delete(asKey(t))
+}
+
+func asKey(t testing.TB) any { return t }
+
+type box struct{ v any }
+
+func (b *box) give() { third.ByAny(b.v) }
+
+func (b *box) keep(v any) { b.v = v }
+
+type ownChecker struct{}
+
+func (ownChecker) Check(t *testing.T) { t.Log("checked") }
+`
+
+// A test can reach the code of another module in many ways beside being the argument of a call. The
+// names beside each have no key, unless that code was read and leaves the test as it was. A run of
+// the package judges which case is which: only the code of the other module registers "taken".
+func TestATestThatReachesAnotherModuleInAnyWayLeavesNoKeyBesideIt(t *testing.T) {
+	t.Parallel()
+	proxy := t.TempDir()
+	module(t, proxy, "v1.0.0", map[string]string{"third.go": taker})
+	var src strings.Builder
+	src.WriteString("package use\n\nimport (\n\t\"container/heap\"\n\t\"fmt\"\n\t\"reflect\"\n\t\"slices\"\n\t\"sync\"\n\t\"testing\"\n\n\t\"example.com/third\"\n)\n")
+	cases := maps.Clone(takers)
+	maps.Copy(cases, keepers)
+	for _, name := range slices.Sorted(maps.Keys(cases)) {
+		src.WriteString("\nfunc Test" + name + "(t *testing.T) {\n\t" + cases[name] + "\n\tt.Run(\"own\", func(t *testing.T) {})\n}\n")
+	}
+	c := newUser(t, proxy, map[string]string{"use/use.go": "package use\n", "use/helpers_test.go": takenHelpers, "use/use_test.go": src.String()})
+	res := c.run(engine())
+	keyed, without, ran := keyedNames(res), withoutKey(res), ranNames(t, c)
+	for name, body := range cases {
+		own, taken := "Test"+name+"/own", slices.Contains(ran, "Test"+name+"/taken")
+		if _, takes := takers[name]; takes != taken {
+			t.Errorf("%s: the other module's subtest runs: %t, want %t", body, taken, takes)
+		}
+		if got := slices.Contains(keyed, own); got == taken {
+			t.Errorf("%s: the name beside it has a key: %t, and the other module registers a subtest there: %t", body, got, taken)
+		}
+		if why := without[own]; taken && !strings.HasPrefix(why, "the code that registers it ") {
+			t.Errorf("%s: the name beside it has no key because %q", body, why)
+		}
+	}
+}

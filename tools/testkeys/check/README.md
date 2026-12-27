@@ -2,10 +2,11 @@
 
 `testkeys` gives each test a key, and since INFRA-9656 a key to each constant-named subtest as well.
 A list the tool produced cannot witness the tool, so each check here answers one of the tool's questions from outside it.
-`subtestnames` imports the standard library alone, and nothing under `github.com/sjawhar/legion/tools/testkeys`.
+`subtestnames` and `silentnames` import the standard library alone, and nothing under `github.com/sjawhar/legion/tools/testkeys`.
 Keep it that way: an import of the tool's own packages would make the check agree with the tool by construction.
 
 - `subtestnames` reads a package's source and prints the test names its test binary reports.
+- `silentnames` lists the constant subtest names in a package's source that `testkeys keys` prints no line for.
 
 ## subtestnames
 
@@ -69,3 +70,16 @@ Every name the run reports must either be printed or lie under a refusal that na
 cd tools
 go vet ./testkeys/check/... && go test ./testkeys/check/... -count=1
 ```
+
+## silentnames
+
+```bash
+cd tools
+go run ./testkeys keys ../packages/envoy/githubrate | go run ./testkeys/check/silentnames [-tags LIST] ../packages/envoy/githubrate
+```
+
+`testkeys keys` prints a line for each constant subtest name in the source, with its key or the reason why it has none.
+This program lists each name of the directory that no line holds, as `<file>:<line><TAB><name>`, and its exit status is then 1.
+It goes by syntax: a constant string that a call gives to a method named `Run`, or beside a function literal that takes a `*testing.T`.
+So it also finds a name that `testkeys` did not understand.
+A line counts for a name where it names the same place, or ends with the name below the test the name stands in.

@@ -28,6 +28,7 @@ go_test(
     size = "small",  # keep
     srcs = [
         "bodies_test.go",
+        "given_test.go",
         "handed_test.go",
         "keys_test.go",
         "names_test.go",

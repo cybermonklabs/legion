@@ -573,7 +573,7 @@ func (r *report) markdown() string {
 	fmt.Fprintf(&b, "| %s | %d |\n|---|---:|\n", head, unknown)
 	fmt.Fprintf(&b, "| Tests and subtests | %d |\n", total)
 	fmt.Fprintf(&b, "| Of those, subtests | %d |\n", subtests)
-	fmt.Fprintf(&b, "| Names of subtests in the source without the test that registers them | %d |\n", unnamed)
+	fmt.Fprintf(&b, "| Subtests in the source whose name in a run is not known | %d |\n", unnamed)
 	fmt.Fprintf(&b, "| Ran in this job | %d |\n", ran)
 	fmt.Fprintf(&b, "| Skipped in this job | %d |\n", skipped)
 	fmt.Fprintf(&b, "| Results Bazel copied from its cache, not runs | %d |\n", cachedOnly)

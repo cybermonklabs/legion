@@ -32,10 +32,10 @@ type testNode struct {
 //
 // tests are the binary's top-level tests and subs its constant-named subtests, each named as a go
 // test run reports it. The report of tests that share state is over top-level tests alone, since
-// a subtest leaves its state to the tests after it as its parent does. refused holds each
-// constant-named subtest that has no key, with the reason, and walked the scopes that the walk
-// over the registrations read. paths are the packages of decls, and packages those that hold the
-// binary's tests.
+// a subtest leaves its state to the tests after it as its parent does. refused holds, by the name
+// that the source gives it, each constant-named subtest that has no key, and walked the scopes that
+// the walk over the registrations read. passes is what passing gives. paths are the packages of
+// decls, and packages those that hold the binary's tests.
 type Graph struct {
 	decls    []*summary.Decl
 	paths    []string
@@ -46,8 +46,9 @@ type Graph struct {
 	tests    []testNode
 	subs     []testNode
 	subIndex map[string]int
-	refused  map[string]string
+	refused  map[string][]refusal
 	walked   map[int32]bool
+	passes   map[int32]string
 	settings []string
 	order    []string
 	base     bitset
@@ -67,7 +68,7 @@ type Package struct {
 // packages that hold its tests. unknown, when set, says why no test has a key, for a reason that
 // no summary gives.
 func NewGraph(sums []*summary.Summary, settings []string, pkgs []Package, tests []string, unknown string) (*Graph, error) {
-	g := &Graph{byID: map[string]int32{}, packages: tests, subIndex: map[string]int{}, refused: map[string]string{}, walked: map[int32]bool{}, settings: settings, unknown: unknown}
+	g := &Graph{byID: map[string]int32{}, packages: tests, subIndex: map[string]int{}, refused: map[string][]refusal{}, walked: map[int32]bool{}, settings: settings, unknown: unknown}
 	byPath, path := map[string]*summary.Summary{}, map[*summary.Decl]string{}
 	for _, s := range sums {
 		byPath[s.Path] = s
@@ -110,6 +111,7 @@ func NewGraph(sums []*summary.Summary, settings []string, pkgs []Package, tests 
 			g.walk(g.base, g.refs, int32(i))
 		}
 	}
+	g.passes = g.passing()
 	// Several packages of a binary may hold a test of one name, as a package and its external test
 	// package do. testing runs each of them under that name and numbers the names below them
 	// against each other, so the walk reads them as one.
@@ -258,15 +260,33 @@ func (g *Graph) Keys() []TestKey {
 	})
 	for _, name := range slices.Sorted(maps.Keys(g.refused)) {
 		if _, keyed := g.subIndex[name]; !keyed {
-			out = append(out, TestKey{Name: name, Unknown: cmp.Or(g.unknown, g.refused[name])})
+			out = append(out, TestKey{Name: name, Unknown: cmp.Or(g.unknown, g.refused[name][0].why)})
+			continue
+		}
+		// The key is that of another registration of the name, and the source does not say which
+		// name testing gives this one beside it.
+		listed := map[string]bool{}
+		for _, r := range g.refused[name] {
+			if !listed[r.at] {
+				listed[r.at] = true
+				out = append(out, TestKey{Name: r.at, Unknown: cmp.Or(g.unknown, r.why+", and "+name+" is the key of others")})
+			}
 		}
 	}
 	return append(out, g.unnamed()...)
 }
 
-// NoTest begins the name that stands for a subtest whose test the source does not say. No test has
-// such a name.
+// NoTest begins the name that stands for a subtest whose name in a run the source does not say. No
+// test has such a name.
 const NoTest = "?"
+
+// place is the name that stands for the registration of a constant name on a line of the file that
+// holds a declaration, or a scope in it.
+func (g *Graph) place(id string, line int, name string) string {
+	around, _, _ := strings.Cut(id, "#run#")
+	i := g.byID[around]
+	return fmt.Sprintf("%s%s/%s:%d/%s", NoTest, g.paths[i], g.decls[i].File, line, rewriteSubtestName(name))
+}
 
 // unnamed lists the constant names that the source gives subtests without saying which test
 // registers them, in the packages that hold the binary's tests and in each other declaration that
@@ -284,8 +304,7 @@ func (g *Graph) unnamed() []TestKey {
 			continue
 		}
 		add := func(name string, line int, why string) {
-			at := fmt.Sprintf("%s%s/%s:%d/%s", NoTest, path, d.File, line, rewriteSubtestName(name))
-			out = append(out, TestKey{Name: at, Unknown: cmp.Or(g.unknown, why)})
+			out = append(out, TestKey{Name: g.place(d.ID, line, name), Unknown: cmp.Or(g.unknown, why)})
 		}
 		for _, s := range d.Sites {
 			add(s.Name, s.Line, s.Refused)
@@ -367,6 +386,44 @@ func (g *Graph) Decl(id string) *summary.Decl {
 	return nil
 }
 
+// passing says, for each node, which code of our own that it reaches gives a test to another module
+// that can register a subtest with it, or gives it to code that the analysis does not follow. A
+// scope whose test other code of ours gets has a name for no subtest beside that code then. The
+// closure of a subtest does not count for the scope that registers it: it has a test of its own.
+func (g *Graph) passing() map[int32]string {
+	passes := map[int32]string{}
+	var queue []int32
+	for i, d := range g.decls {
+		if why := cmp.Or(d.Gives, d.Unfollowed); why != "" {
+			passes[int32(i)] = d.ID + " " + why
+			queue = append(queue, int32(i))
+		}
+	}
+	if len(queue) == 0 {
+		return passes
+	}
+	users := make([][]int32, len(g.decls))
+	for i, refs := range g.refs {
+		for _, ref := range refs {
+			users[ref] = append(users[ref], int32(i))
+		}
+	}
+	for len(queue) > 0 {
+		d := queue[0]
+		queue = queue[1:]
+		if g.decls[d].Kind == "sub" {
+			continue
+		}
+		for _, user := range users[d] {
+			if _, seen := passes[user]; !seen {
+				passes[user] = passes[d]
+				queue = append(queue, user)
+			}
+		}
+	}
+	return passes
+}
+
 // subtestScope is one body that registers subtests, as the walk over the registrations reads it:
 // node holds the body whole, and self holds it without the closures it registers and is -1 where
 // it registers none. Both are -1 for the body of a closure that has no node of its own, because its
@@ -379,11 +436,35 @@ type subtestScope struct {
 }
 
 func (g *Graph) scope(id string, node int32, registers summary.Scope) subtestScope {
-	self := int32(-1)
+	sc := subtestScope{id: id, node: node, self: -1, Scope: registers}
 	if i, ok := g.byID[id+"#self"]; ok {
-		self = i
+		sc.self = i
 	}
-	return subtestScope{id: id, node: node, self: self, Scope: registers}
+	if sc.Unfollowed == "" && sc.Shared {
+		if why := g.passedOn(sc); why != "" {
+			sc.Unfollowed = "gives its test to code of ours, and " + why
+		}
+	}
+	if sc.Unfollowed != "" {
+		sc.Unfollowed = "the code that registers it " + sc.Unfollowed
+	}
+	return sc
+}
+
+// passedOn is what passing says of the code that a scope gives its test to: the declaration around
+// it, what its own code mentions and the functions that it hands the test to.
+func (g *Graph) passedOn(sc subtestScope) string {
+	around, _, _ := strings.Cut(sc.id, "#run#")
+	if i, ok := g.byID[around]; ok && g.decls[i].Gives != "" {
+		return g.passes[i]
+	}
+	why := g.passes[sc.runs()]
+	for _, item := range sc.Items {
+		if i, ok := g.byID[item.Call]; ok && why == "" {
+			why = g.passes[i]
+		}
+	}
+	return why
 }
 
 // runs is the node whose code runs for each subtest the scope registers: the self node, and where
@@ -397,14 +478,16 @@ func (sc subtestScope) runs() int32 {
 }
 
 // registration is one constant-named subtest: the name it is still to be given, whether the name
-// its code wrote was the empty one, why it has no key if it has none, the nodes whose code runs
-// for it, the self node of the scope that registers it and the declarations the walk expanded to
-// reach it. A name that holds a slash makes the same full name as a nesting of that depth, so a
-// space reads one segment of it and what is left waits for the space of that segment.
+// its code wrote was the empty one, why it has no key if it has none, the name that stands for its
+// place in the source, the nodes whose code runs for it, the self node of the scope that registers
+// it and the declarations the walk expanded to reach it. A name that holds a slash makes the same
+// full name as a nesting of that depth, so a space reads one segment of it and what is left waits
+// for the space of that segment.
 type registration struct {
 	name      string
 	empty     bool
 	why       string
+	at        string
 	inherited []int32
 	owner     int32
 	scope     subtestScope
@@ -552,8 +635,9 @@ func (g *Graph) collect(sc subtestScope, stack []int32) ([]registration, []int32
 			}
 			continue
 		}
+		// The code of a closure that has no node is in this scope's own file.
 		r := registration{name: rewriteSubtestName(item.Name), empty: item.Name == "", why: cmp.Or(item.Refused, sc.Unfollowed),
-			owner: sc.self, stack: stack, scope: subtestScope{node: -1, self: -1, Scope: item.Scope}}
+			at: g.place(sc.id, item.Line, item.Name), owner: sc.self, stack: stack, scope: subtestScope{id: sc.id, node: -1, self: -1, Scope: item.Scope}}
 		switch {
 		case id == "":
 		case g.decls[node].Kind == "sub":
@@ -573,6 +657,10 @@ func (g *Graph) collect(sc subtestScope, stack []int32) ([]registration, []int32
 
 const aroundIt = "the subtest around it has no key: "
 
+// refusal is a registration that has no key: the name that stands for its place in the source, and
+// why.
+type refusal struct{ at, why string }
+
 // refuse gives a name that stands in the source no key, with the reason why, and every name that
 // its code registers. Another registration of the same name can still have a key.
 func (g *Graph) refuse(parent string, r registration) {
@@ -580,9 +668,7 @@ func (g *Graph) refuse(parent string, r registration) {
 	if r.empty {
 		name += "#00"
 	}
-	if _, seen := g.refused[name]; !seen {
-		g.refused[name] = r.why
-	}
+	g.refused[name] = append(g.refused[name], refusal{r.at, r.why})
 	why := r.why
 	if !strings.HasPrefix(why, aroundIt) {
 		why = aroundIt + why

@@ -45,6 +45,14 @@ func quiet() int { return 1 }
 func kinds() int { return 1 }
 
 func unrelated() int { return 1 }
+
+func late() int { return 2 }
+
+func aliased() int { return 3 }
+
+func depth() int { return 1 }
+
+func slashed() int { return 1 }
 `,
 	"subs/subs_test.go": `package subs
 
@@ -77,9 +85,12 @@ func TestNamed(t *testing.T) {
 	})
 }
 
-type rig struct{ n int }
+type rig struct {
+	n, left int
+	done    chan bool
+}
 
-func newRig() *rig { return &rig{n: start()} }
+func newRig() *rig { return &rig{n: start(), done: make(chan bool, 1)} }
 
 func (r *rig) raise(t *testing.T) { r.n = raised() }
 
@@ -117,13 +128,108 @@ func TestReceiver(t *testing.T) {
 func TestApart(t *testing.T) {
 	t.Run("made at the call", newRig().one)
 }
+
+func (r *rig) lateOn(done chan<- bool) {
+	r.n = late()
+	done <- true
+}
+
+func (r *rig) starts(t *testing.T) { go r.lateOn(r.done) }
+
+func TestGoroutine(t *testing.T) {
+	r := newRig()
+	go r.lateOn(r.done)
+	<-r.done
+	t.Run("after the test's", r.two)
+	t.Run("closure", func(t *testing.T) {
+		r.n = 1
+		go func() { r.lateOn(r.done) }()
+	})
+	<-r.done
+	t.Run("after a closure's", r.two)
+	r.n = 1
+	t.Run("method", r.starts)
+	<-r.done
+	t.Run("after a method's", r.two)
+}
+
+type sameRig = rig
+
+func TestAliased(t *testing.T) {
+	r := newRig()
+	var same *sameRig = r
+	t.Run("change", func(t *testing.T) { same.n = aliased() })
+	t.Run("three", r.three)
+	t.Run("of an alias", (*sameRig)(r).three)
+}
+
+func (r *rig) deeper(t *testing.T) {
+	if r.left--; r.left > 0 {
+		t.Run("deeper", r.deeper)
+		return
+	}
+	if depth() != 1 {
+		t.Fatal("deeper")
+	}
+}
+
+func (r *rig) ping(t *testing.T) { t.Run("pong", r.pong) }
+
+func (r *rig) pong(t *testing.T) {
+	if r.left--; r.left > 0 {
+		t.Run("ping", r.ping)
+		return
+	}
+	if depth() != 1 {
+		t.Fatal("pong")
+	}
+}
+
+func TestRecursive(t *testing.T) {
+	r := newRig()
+	r.left = 3
+	t.Run("deeper", r.deeper)
+	r.left = 2
+	t.Run("ping", r.ping)
+}
+
+type keeper struct {
+	t *testing.T
+	r *rig
+}
+
+func (k *keeper) look() {
+	if k.t.Failed() {
+		k.r.n = 0
+	}
+}
+
+func TestSlashed(t *testing.T) {
+	k := &keeper{t: t, r: newRig()}
+	k.r.n = 1
+	t.Run("a/b", func(t *testing.T) {
+		if slashed() != 1 {
+			t.Fatal("slashed")
+		}
+	})
+	k.look()
+	t.Run("a/c", k.r.one)
+	t.Run("a", func(t *testing.T) {
+		t.Run("b", k.r.one)
+	})
+}
 `,
 }
 
 var bodyNames = []string{
+	"TestAliased", "TestAliased/change", "TestAliased/of_an_alias", "TestAliased/three",
 	"TestApart", "TestApart/made_at_the_call",
+	"TestGoroutine", "TestGoroutine/after_a_closure's", "TestGoroutine/after_a_method's", "TestGoroutine/after_the_test's",
+	"TestGoroutine/closure", "TestGoroutine/method",
 	"TestNamed", "TestNamed/contract", "TestNamed/contract/nested", "TestNamed/generic", "TestNamed/literal", "TestNamed/order",
 	"TestReceiver", "TestReceiver/change", "TestReceiver/one", "TestReceiver/promoted", "TestReceiver/raise", "TestReceiver/three", "TestReceiver/two",
+	"TestRecursive", "TestRecursive/deeper", "TestRecursive/ping", "TestRecursive/ping/pong",
+	"TestSlashed", "TestSlashed/a", "TestSlashed/a/b", "TestSlashed/a/b#01", "TestSlashed/a/c",
 }
 
 // under are the names of bodyNames that a top-level test and its subtests have.
@@ -136,21 +242,24 @@ func TestASubtestThatRunsANamedFunctionHasAKeyOfIt(t *testing.T) {
 	c := newCheckout(t, bodies)
 	c.pkg = "./subs"
 	in := func(file, old, replacement string) func() { return func() { c.edit(file, old, replacement) } }
+	// The type of a receiver counts with all its methods, since an interface may call any of them.
+	rigs := slices.Concat(under("TestAliased"), under("TestApart"), under("TestGoroutine"), under("TestReceiver"), under("TestRecursive"), under("TestSlashed"))
 	last := c.steps(bodyNames, []step{
 		{"what a named function uses", in("subs/subs.go", "order() int { return 1", "order() int { return 0"), under("TestNamed")},
 		{"what a function of another package uses", in("reg/reg.go", "return 1", "return 0"), under("TestNamed")},
 		{"what a generic function uses", in("subs/subs.go", "kinds() int { return 1", "kinds() int { return 0"), under("TestNamed")},
 		{"what a closure beside them uses", in("subs/subs.go", "quiet() int { return 1", "quiet() int { return 0"), []string{"TestNamed", "TestNamed/literal"}},
-		{"a method value that changes its receiver", in("subs/subs.go", "raised() int { return 2", "raised() int { return 0"),
-			append(under("TestApart"), under("TestReceiver")...)},
+		{"a method value that changes its receiver", in("subs/subs.go", "raised() int { return 2", "raised() int { return 0"), rigs},
 		{"a closure that changes the receiver of the next one", in("subs/subs.go", "changed() int { return 3", "changed() int { return 0"), under("TestReceiver")},
-		{"what the receiver is made from", in("subs/subs.go", "start() int { return 1", "start() int { return 0"),
-			append(under("TestApart"), under("TestReceiver")...)},
+		{"what the receiver is made from", in("subs/subs.go", "start() int { return 1", "start() int { return 0"), rigs},
 		{"the code between two of them", in("subs/subs_test.go", "r.n = 1\n", "r.n = 0\n"), under("TestReceiver")},
 		{"a function that no test uses", in("subs/subs.go", "unrelated() int { return 1", "unrelated() int { return 0"), nil},
+		{"a method that runs itself", in("subs/subs.go", "depth() int { return 1", "depth() int { return 0"),
+			slices.Concat(under("TestAliased"), under("TestApart"), under("TestGoroutine"), under("TestReceiver"), under("TestRecursive"), under("TestSlashed"))},
 	})
-	if got := withoutKey(last); len(got) != 0 {
-		t.Errorf("the names without a key are %v, want none", got)
+	const itself = "its body registers itself"
+	if got, want := withoutKey(last), map[string]string{"TestRecursive/deeper/deeper": itself, "TestRecursive/ping/pong/ping": itself}; !maps.Equal(got, want) {
+		t.Errorf("the names without a key are %v, want %v", got, want)
 	}
 }
 
@@ -217,6 +326,12 @@ func TestAnEditThatFailsASubtestMovesItsKey(t *testing.T) {
 		"a method value that changes its receiver":            in("raised() int { return 2", "raised() int { return 0", "TestReceiver/two"),
 		"a closure that changes the receiver of the next one": in("changed() int { return 3", "changed() int { return 0", "TestReceiver/three"),
 		"what the receiver is made from":                      in("start() int { return 1", "start() int { return 0", "TestReceiver/one", "TestApart/made_at_the_call"),
+		"a goroutine that changes the receiver of the next one": in("late() int { return 2", "late() int { return 0",
+			"TestGoroutine/after_the_test's", "TestGoroutine/after_a_closure's", "TestGoroutine/after_a_method's"),
+		"a change through an alias of the receiver": in("aliased() int { return 3", "aliased() int { return 0", "TestAliased/three", "TestAliased/of_an_alias"),
+		"what a method that runs itself uses":       in("depth() int { return 1", "depth() int { return 0", "TestRecursive/deeper", "TestRecursive/ping"),
+		"a subtest whose result code that keeps the test reads": in("slashed() int { return 1", "slashed() int { return 0",
+			"TestSlashed/a/b", "TestSlashed/a/c", "TestSlashed/a"),
 	})
 
 	proxy := t.TempDir()
@@ -287,6 +402,9 @@ func TestRefused(t *testing.T) {
 	pair(t, t)
 	run := t.Run
 	run("value", one)
+	wrap := func(name string, f func(t *testing.T)) { t.Run(name, f) }
+	wrap("wrapped", one)
+	testWrap(t, "given", one)
 	table[0](t)
 	t.Run(t.Name(), func(t *testing.T) { t.Run("below computed", one) })
 	t.Run("own", one)
@@ -296,6 +414,16 @@ func TestAgain(t *testing.T) {
 	if t.Name() == "TestAgain" {
 		t.Run("again", again)
 	}
+}
+
+func testWrap(t *testing.T, name string, f func(t *testing.T)) { t.Run(name, f) }
+
+func TestBeside(t *testing.T) {
+	for range 2 {
+		t.Run("same", one) // in the loop
+	}
+	t.Run("same", func(t *testing.T) {})
+	t.Run("same", func(t *testing.T) {})
 }
 `
 
@@ -329,8 +457,12 @@ func TestAConstantNameWithoutAKeySaysWhy(t *testing.T) {
 		line(`"in a table"`) + "in_a_table":         "it is registered with the parameter of a function literal, and the source does not say which test that is",
 		line(`"in a variable"`) + "in_a_variable":   "it is registered with the parameter of a function literal, and the source does not say which test that is",
 		line(`"value"`) + "value":                   "a value of the method Run registers it, and the source does not say of which test",
+		line(`"wrapped"`) + "wrapped":               "it is given to wrap with the code of a subtest, and the source does not say what that registers",
+		line(`"given"`) + "given":                   "it is given to testWrap with the code of a subtest, and the source does not say what that registers",
+		// Two registrations beside the loop have the name, so the loop's stands under its place.
+		line(`"same", one) // in the loop`) + "same": "a loop registers it, so the source does not say how often, and TestBeside/same is the key of others",
 	}
-	keyed := []string{"TestAgain", "TestAgain/again", "TestRefused", "TestRefused/own"}
+	keyed := []string{"TestAgain", "TestAgain/again", "TestBeside", "TestBeside/same", "TestBeside/same#01", "TestRefused", "TestRefused/own"}
 	res := c.steps(keyed, []step{
 		{"the code of the names without a key", func() { c.edit("subs/subs_test.go", `t.Log(n)`, `t.Error(n)`) }, []string{"TestRefused", "TestRefused/own"}},
 		{"the code of a name without a key in a loop", func() { c.edit("subs/subs_test.go", `t.Run("below", one)`, `t.Run("below", one); t.Log(2)`) },
@@ -352,7 +484,7 @@ func TestAConstantNameWithoutAKeySaysWhy(t *testing.T) {
 	for name := range byName(res) {
 		names[name[strings.LastIndex(name, "/")+1:]] = true
 	}
-	for _, m := range regexp.MustCompile(`[rR]un\("([^"]*)"`).FindAllStringSubmatch(refusals, -1) {
+	for _, m := range regexp.MustCompile(`(?:[rR]un|[wW]rap)\((?:t, )?"([^"]*)"`).FindAllStringSubmatch(refusals, -1) {
 		if !names[rewriteSubtestName(m[1])] {
 			t.Errorf("%q stands in the source and in no line of the tool", m[1])
 		}

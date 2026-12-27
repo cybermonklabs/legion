@@ -83,6 +83,7 @@ func (r *run) read() error {
 			}
 		}
 		st.inputs = store.Key(parts...)
+		r.tests[p.Path] = r.tests[p.Path] || p.Path == "testing" || slices.ContainsFunc(st.deps, func(d *pkgState) bool { return r.tests[d.pkg.Path] })
 		byID[p.ID] = st
 		r.states = append(r.states, st)
 	}
@@ -316,6 +317,7 @@ func (r *run) typeCheck(ctx context.Context, fset *token.FileSet, st *pkgState) 
 			Types:      map[ast.Expr]types.TypeAndValue{},
 			Defs:       map[*ast.Ident]types.Object{},
 			Uses:       map[*ast.Ident]types.Object{},
+			Implicits:  map[ast.Node]types.Object{},
 			Selections: map[*ast.SelectorExpr]*types.Selection{},
 		}
 	}
@@ -339,8 +341,9 @@ func (r *run) typeCheck(ctx context.Context, fset *token.FileSet, st *pkgState) 
 	if unknown == "" && broken != nil {
 		unknown = fmt.Sprintf("%s does not type-check: %v", p.Path, broken)
 	}
-	st.sum = summary.Analyze(&summary.Package{Path: p.Path, Name: p.Name, Language: p.GoVersion, Fset: fset, Files: files, Info: info,
-		Embeds: st.embeds, Own: func(path string) bool { return r.own[path] }, Handed: st.handedBy, Unknown: unknown})
+	st.sum = summary.Analyze(&summary.Package{Path: p.Path, Name: p.Name, Language: p.GoVersion, Fset: fset, Files: files, Types: pkg, Info: info,
+		Embeds: st.embeds, Own: func(path string) bool { return r.own[path] }, Tests: func(path string) bool { return r.tests[path] },
+		Handed: st.handedBy, Unknown: unknown})
 	if b, err := encode(&record{Format: recordFormat, Shape: st.shape, Summary: st.sum}); err == nil {
 		r.put(ctx, st.key, b)
 	}

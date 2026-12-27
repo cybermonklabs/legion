@@ -1,7 +1,6 @@
 package summary
 
 import (
-	"cmp"
 	"go/ast"
 	"go/constant"
 	"go/token"
@@ -21,11 +20,17 @@ import (
 // testing.TB, a function literal registers with it, or a function of another module gets it. What
 // such code of the repository's own modules does is in the body or in what the body mentions, and
 // a module's version fixes what its code does, so each name of the scope then holds every closure
-// of it. Unfollowed is why those names have no key all the same: a function of another module that
-// gets the test can register a subtest with it, or keeps it for code that can.
+// of it.
+//
+// Unfollowed is why those names have no key all the same: what the code does with the test, or with
+// a value that holds it, by which code of another module can register a subtest with it (gifts).
+// Shared says that code of our own outside the declaration gets the test, so that what this code
+// does with a test counts as well (Decl's Unfollowed and Gives). Both are said of the test in the
+// whole declaration around the scope.
 type Scope struct {
 	Items      []Item `json:"items,omitempty"`
 	Escaping   bool   `json:"escaping,omitempty"`
+	Shared     bool   `json:"shared,omitempty"`
 	Unfollowed string `json:"unfollowed,omitempty"`
 }
 
@@ -120,8 +125,6 @@ func (a *analysis) scope(sc scope) Scope {
 			call, _ := stack[len(stack)-2].(*ast.CallExpr)
 			if call == nil || call.Fun != sel {
 				out.Escaping = true
-				out.Unfollowed = cmp.Or(out.Unfollowed, a.unfollowed(call, sel, "the method Run of its test",
-					func(*types.Func, int) string { return "can call it" }))
 				return true
 			}
 			lit, declared, why := a.runBody(call)
@@ -166,14 +169,7 @@ func (a *analysis) scope(sc scope) Scope {
 		}
 		if !a.handsOver(parent, t) {
 			out.Escaping = true
-			out.Unfollowed = cmp.Or(out.Unfollowed, a.unfollowed(call, t, "its test", func(fn *types.Func, param int) string {
-				given := a.p.Handed(fn, param)
-				for _, item := range given.Items {
-					item.Line, item.Refused = a.line(call), fn.FullName()+", a function of another module, registers it"
-					out.Items = append(out.Items, item)
-				}
-				return given.Why
-			}))
+			out.Items = append(out.Items, a.registeredBy(call, t)...)
 			return true
 		}
 		observed = true
@@ -192,6 +188,7 @@ func (a *analysis) scope(sc scope) Scope {
 	if len(parts) > 0 && !sc.dry {
 		a.self(sc, cut, callees, writers)
 	}
+	out.Shared, out.Unfollowed = a.given[sc.t].shared, a.given[sc.t].why
 	return out
 }
 
@@ -292,32 +289,58 @@ func ofInterface(fn *types.Func) bool {
 }
 
 // sites lists the registrations of constant names in a declaration that no scope of it holds,
-// because their test is not the parameter of the scope.
+// because their test is not the parameter of the scope, and the constant strings that it gives to
+// a function together with the code of a subtest, which that function may register by such a name.
 func (a *analysis) sites(root ast.Node) []Site {
 	var out []Site
 	ast.PreorderStack(root, nil, func(n ast.Node, stack []ast.Node) bool {
 		call, ok := n.(*ast.CallExpr)
-		if !ok || a.named[call] || !a.runs(call) {
+		if !ok || a.named[call] {
 			return true
 		}
-		name, constant := a.constantName(call)
-		if !constant {
-			return true
-		}
+		var names []string
 		why := "a value of the method Run registers it, and the source does not say of which test"
-		if sel, ok := ast.Unparen(call.Fun).(*ast.SelectorExpr); ok && sel.Sel.Name == "Run" {
-			why = "it is registered with " + types.ExprString(sel.X) + ", and the source does not say which test that is"
-			if t, ok := ast.Unparen(sel.X).(*ast.Ident); ok && literalParam(a.p.Info.Uses[t], stack) {
-				why = "it is registered with the parameter of a function literal, and the source does not say which test that is"
+		if a.runs(call) {
+			if name, constant := a.constantName(call); constant {
+				names = append(names, name)
 			}
+			if sel, ok := ast.Unparen(call.Fun).(*ast.SelectorExpr); ok && sel.Sel.Name == "Run" {
+				why = "it is registered with " + types.ExprString(sel.X) + ", and the source does not say which test that is"
+				if t, ok := ast.Unparen(sel.X).(*ast.Ident); ok && literalParam(a.p.Info.Uses[t], stack) {
+					why = "it is registered with the parameter of a function literal, and the source does not say which test that is"
+				}
+			}
+		} else {
+			names = a.givenNames(call)
+			why = "it is given to " + types.ExprString(call.Fun) + " with the code of a subtest, and the source does not say what that registers"
 		}
 		if a.belowComputed(stack) {
 			why = "it is below a subtest whose name the code computes"
 		}
-		out = append(out, Site{Name: name, Line: a.line(call), Refused: why})
+		for _, name := range names {
+			out = append(out, Site{Name: name, Line: a.line(call), Refused: why})
+		}
 		return true
 	})
 	return out
+}
+
+// givenNames are the constant strings among the arguments of a call that also gets a function which
+// a test runs as a subtest.
+func (a *analysis) givenNames(call *ast.CallExpr) []string {
+	var names []string
+	body := false
+	for _, arg := range call.Args {
+		tv := a.p.Info.Types[arg]
+		if tv.Value != nil && tv.Value.Kind() == constant.String {
+			names = append(names, constant.StringVal(tv.Value))
+		}
+		body = body || tv.Type != nil && isTestFunc(tv.Type)
+	}
+	if !body {
+		return nil
+	}
+	return names
 }
 
 // runs reports whether a call calls the method Run of a *testing.T, by its name, as the method of
@@ -332,12 +355,7 @@ func (a *analysis) runs(call *ast.CallExpr) bool {
 	default:
 		return false
 	}
-	sig, ok := a.p.Info.TypeOf(call.Fun).Underlying().(*types.Signature)
-	if !ok || sig.Params().Len() != 2 || sig.Results().Len() != 1 || !types.Identical(sig.Params().At(0).Type(), types.Typ[types.String]) {
-		return false
-	}
-	body, ok := sig.Params().At(1).Type().Underlying().(*types.Signature)
-	return ok && body.Params().Len() == 1 && body.Results().Len() == 0 && isTesting(body.Params().At(0).Type(), "T")
+	return isRun(a.p.Info.TypeOf(call.Fun))
 }
 
 // belowComputed reports whether a registration at the top of stack stands in the closure of another
@@ -433,23 +451,22 @@ func (a *analysis) handsOver(parent ast.Node, t *ast.Ident) bool {
 	return false
 }
 
-// unfollowed is why the names of a scope have no key where the scope gives something of its test,
-// which what names, to a function of another module as the argument arg of this call. It is nothing
-// where of has nothing to say of that function's parameter, and where the call is of our own code
-// or is none.
-func (a *analysis) unfollowed(call *ast.CallExpr, arg ast.Expr, what string, of func(fn *types.Func, param int) string) string {
+// registeredBy are the constant names that a function of another module registers with the test t,
+// which this call gives it.
+func (a *analysis) registeredBy(call *ast.CallExpr, t *ast.Ident) []Item {
 	if call == nil {
-		return ""
+		return nil
 	}
-	at := slices.Index(call.Args, arg)
-	callee := a.p.Info.Uses[calleeIdent(call.Fun)]
-	if at < 0 || callee == nil || callee.Pkg() == nil || a.p.Own(callee.Pkg().Path()) {
-		return ""
+	at := slices.Index(call.Args, ast.Expr(t))
+	fn, ok := a.p.Info.Uses[calleeIdent(call.Fun)].(*types.Func)
+	if at < 0 || !ok || !a.outside(fn) {
+		return nil
 	}
-	if why := givenTo(a.p.Info, call, at, of); why != "" {
-		return "the code that registers it gives " + what + " to " + why
+	items := slices.Clone(a.p.Handed(fn, min(at, fn.Signature().Params().Len()-1)).Items)
+	for i := range items {
+		items[i].Line, items[i].Refused = a.line(call), fn.FullName()+", a function of another module, registers it"
 	}
-	return ""
+	return items
 }
 
 // capturesLocal reports whether a registered closure uses a variable that the code around it

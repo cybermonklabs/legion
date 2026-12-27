@@ -91,7 +91,7 @@ type Stats struct {
 // there is no key: a test with no key is never reusable.
 //
 // A constant-named subtest without a key stands under the name its source gives it. Where the
-// source does not say which test registers it, NoTest begins its Name, before the file and the
+// source does not say which name a run gives it, NoTest begins its Name, before the file and the
 // line of the registration.
 type TestKey struct {
 	Name    string `json:"name"`
@@ -136,6 +136,7 @@ type run struct {
 	bin        *golist.Binary
 	states     []*pkgState
 	own        map[string]bool
+	tests      map[string]bool
 	headers    map[string]string
 	unfollowed string
 	audited    []link
@@ -170,7 +171,7 @@ func variantOf(bin *golist.Binary) string {
 // Run computes the keys of bin's tests.
 func (e *Engine) Run(ctx context.Context, bin *golist.Binary) (*Result, error) {
 	start := time.Now()
-	r := &run{e: e, bin: bin, own: map[string]bool{}, headers: map[string]string{}, variant: variantOf(bin),
+	r := &run{e: e, bin: bin, own: map[string]bool{}, tests: map[string]bool{}, headers: map[string]string{}, variant: variantOf(bin),
 		imports: map[string]*types.Package{}, exported: token.NewFileSet()}
 	if err := r.read(); err != nil {
 		return nil, err

@@ -398,7 +398,7 @@ func TestTheTableCountsSubtestsApartAndSharedStateOverTopLevelTests(t *testing.T
 	}
 	text := r.markdown()
 	for _, want := range []string{"| Tests with no key (not reusable) | 1 |", "| Tests and subtests | 7 |", "| Of those, subtests | 4 |",
-		"| Names of subtests in the source without the test that registers them | 1 |", "| Ran in this job | 4 |", "| Skipped in this job | 1 |",
+		"| Subtests in the source whose name in a run is not known | 1 |", "| Ran in this job | 4 |", "| Skipped in this job | 1 |",
 		"| Results Bazel copied from its cache, not runs | 1 |", "| Not run in this job | 1 |",
 		"- 1: a loop registers it (for example TestC/looped)", "- 1: a literal registers it (for example ?p/p_test.go:7/named)",
 		"| Groups of top-level tests that share a written variable (report only) | 1 |", "| Top-level tests in those groups | 2 |",

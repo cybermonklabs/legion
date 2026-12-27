@@ -215,7 +215,7 @@ func recordKeys(t *testing.T, e *Engine, c *checkout) map[string]string {
 	t.Helper()
 	ctx := context.Background()
 	bin := c.load(golist.Options{Tags: c.tags})
-	r := &run{e: e, bin: bin, own: map[string]bool{}, headers: map[string]string{}, variant: variantOf(bin)}
+	r := &run{e: e, bin: bin, own: map[string]bool{}, tests: map[string]bool{}, headers: map[string]string{}, variant: variantOf(bin)}
 	if err := r.read(); err != nil {
 		t.Fatal(err)
 	}
