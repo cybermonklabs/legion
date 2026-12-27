@@ -711,6 +711,47 @@ func TestMergeBotReadyCIStoppedAtItsLimit(t *testing.T) {
 	}
 }
 
+func TestMergeBotViewAsksGitHubForTheOwnCIOnceWhileItReadsTheResultsAgain(t *testing.T) {
+	t.Parallel()
+	w := newOwnCIWorld()
+	w.finished(ownCIRunOf(1001, 1, ownCIHead, ownCIHeadBranch, "completed", "success", ownCIStart, ownCINumber), ciJobs(1, ownCIHead, "success", 1008, passedSteps...))
+	created := w.runs[0]["created_at"]
+	delete(w.runs[0], "created_at")
+	pr := ownCIPullRequest(ownCINumber, ownCIHead, ownCIHeadBranch, "main")
+	pr.Rank.HasIssue, pr.Rank.IssueKey = true, "ACME-1"
+	resultsReads := 0
+	var failing []string
+	view := mergebot.View{Takes: new(mergebot.TakeCache), Bot: &mergebot.Bot{
+		Modes: mergebot.Modes{ownCIRepo: mergebot.ModePrint}, OwnCI: ownCIReads(t, w).OwnCI,
+		Results: func(context.Context, string, string, string, string, int) (mergebot.IssueResults, error) {
+			resultsReads++
+			return mergebot.IssueResults{Read: true, DependsOnCI: true, Failing: failing}, nil
+		}}}
+	pass := func(what, revision string, take, unread bool, wantResults, wantRuns int) {
+		t.Helper()
+		got := view.WouldTake(t.Context(), mergewindow.Snapshot{Repo: ownCIRepo, DefaultBranch: "main", RequiredChecks: []string{"private-names"},
+			EventCIEvidence: true, PullRequests: []mergewindow.PullRequest{pr}, Bot: &mergewindow.BotFacts{Revisions: map[int]string{pr.Number: revision}}}, pr)
+		if got.Take != take || (got.Unread != "") != unread {
+			t.Fatalf("%s: WouldTake answered %+v; want take %t, unread %t", what, got, take, unread)
+		}
+		if runs := w.count("runs"); resultsReads != wantResults || runs != wantRuns {
+			t.Fatalf("%s: %d reads of the issue's results and %d of the head's runs at GitHub in all; want %d and %d", what, resultsReads, runs, wantResults, wantRuns)
+		}
+	}
+
+	pass("the own ci is unread", "1", false, true, 1, 1)
+	w.mu.Lock()
+	w.runs[0]["created_at"] = created
+	w.mu.Unlock()
+	pass("the own ci is read", "1", true, false, 2, 2)
+	pass("nothing moved", "1", true, false, 3, 2)
+	failing = []string{"c-build"}
+	pass("a check that rests on CI fails", "1", false, false, 4, 2)
+	failing = nil
+	pass("the check passes again", "1", true, false, 5, 2)
+	pass("the issue's revision moved", "2", true, false, 6, 3)
+}
+
 func ownCIReadiness(t *testing.T, reads mergebotgithub.Reads, pr mergewindow.PullRequest, required []string, results mergebot.IssueResults) mergebot.Readiness {
 	t.Helper()
 	fact := reads.OwnCI(t.Context(), ownCIRepo, pr.Number, pr.Head, pr.BaseRef)
