@@ -215,6 +215,9 @@ func (l line) state(issue record.Issue, merged bool) workflow.TaskState {
 	case record.TaskStopped:
 		return workflow.TaskStopped
 	case record.TaskPassed:
+		if issue.OwnState == record.IssueVerifying && l.task.VerifyingOver {
+			return workflow.TaskVerifying
+		}
 		return workflow.TaskPassed
 	case record.TaskDone:
 		if issue.OwnState == record.IssueVerifying && l.verifiesOver(merged) {

@@ -11,18 +11,18 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-func closeWaitView(issue record.Issue) (*api.CloseWaitView, error) {
+func closeWaitView(issue record.Issue) (*api.CloseWaitView, []string, error) {
 	at := record.StandsAt(issue)
 	verifying := at == phase.Verifying
 	if len(issue.CloseWait) == 0 || !verifying && !record.AcceptedPhase(at) {
-		return nil, nil
+		return nil, nil, nil
 	}
 	var stored record.StoredWait
 	if err := json.Unmarshal(issue.CloseWait, &stored); err != nil {
-		return nil, fmt.Errorf("read the stored wait of %s: %w", issue.Key, err)
+		return nil, nil, fmt.Errorf("read the stored wait of %s: %w", issue.Key, err)
 	}
 	if !verifying && len(stored.Defects) == 0 {
-		return nil, nil
+		return nil, nil, nil
 	}
 	view := &api.CloseWaitView{NextChanges: issue.NextChanges}
 	if since := issue.CloseWaitSince; since != nil {
@@ -37,7 +37,7 @@ func closeWaitView(issue record.Issue) (*api.CloseWaitView, error) {
 		}
 	}
 	if !verifying {
-		return view, nil
+		return view, nil, nil
 	}
 	view.Beneath = closeWaitIssues(stored.Beneath)
 	view.OpenChildren = closeWaitIssues(stored.OpenChildren)
@@ -77,7 +77,7 @@ func closeWaitView(issue record.Issue) (*api.CloseWaitView, error) {
 	if unread := stored.Unread; unread != nil {
 		view.Unread = &api.CloseWaitUnreadView{Cause: unread.Cause, Since: unread.Since}
 	}
-	return view, nil
+	return view, stored.IndependentPassesOwed, nil
 }
 
 func closeWaitProduction(production record.WaitProduction) api.CloseWaitProductionView {
@@ -96,11 +96,27 @@ func closeWaitIssues(issues []record.WaitIssue) []api.CloseWaitIssueView {
 	return views
 }
 
+const nextCloseReadReason = "It waits in verifying for the next read of its checks."
+
+func closeWaitReasonWithPasses(wait *api.CloseWaitView, owed []string) string {
+	reason := closeWaitReason(wait)
+	if len(owed) == 0 {
+		return reason
+	}
+	passes := "a current independent pass for task " + owed[0]
+	if len(owed) > 1 {
+		passes = "a current independent pass for each of the tasks " + englishIssues(owed)
+	}
+	if reason == nextCloseReadReason {
+		return closeWaitPrefix + passes + "."
+	}
+	return reason + " It also needs " + passes + "."
+}
+
 func closeWaitReason(wait *api.CloseWaitView) string {
-	const next = "It waits in verifying for the next read of its checks."
 	switch {
 	case wait == nil:
-		return next
+		return nextCloseReadReason
 	case wait.Unread != nil:
 		return closeWaitItem("a read of its checks that counts", ": ", wait.Unread.Cause)
 	case wait.Unapproved != nil:
@@ -131,7 +147,7 @@ func closeWaitReason(wait *api.CloseWaitView) string {
 		}
 		return closeWaitPrefix + fmt.Sprintf("defect %s, which the %s reported and its next change carries.", defect.ID, defect.Role)
 	}
-	return next
+	return nextCloseReadReason
 }
 
 const closeWaitPrefix = "It waits in verifying, and its close waits for "

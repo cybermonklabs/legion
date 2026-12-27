@@ -13,7 +13,7 @@ import (
 )
 
 func whyStates(state *api.State, own []record.Issue, running map[string]struct{},
-	rows map[string]blockers.Row, facts record.LineFacts,
+	rows map[string]blockers.Row, facts record.LineFacts, passesOwed map[string][]string,
 ) {
 	inLine := make(map[string]struct{}, len(state.Admission.Waiting))
 	for _, key := range state.Admission.Waiting {
@@ -84,7 +84,7 @@ func whyStates(state *api.State, own []record.Issue, running map[string]struct{}
 			}
 			cause := causes[issue.Key]
 			if issue.Phase == phase.Verifying && !treeStopped(cause.Reason) {
-				why = &api.WhyView{State: api.WhyWaiting, Reason: closeWaitReason(view.CloseWait)}
+				why = &api.WhyView{State: api.WhyWaiting, Reason: closeWaitReasonWithPasses(view.CloseWait, passesOwed[issue.Key])}
 				break
 			}
 			reason, _ := heldReason(api.WhyUnlisted, cause, facts.Gates)

@@ -693,6 +693,7 @@
 ["TestStaleClaimIsRefusedOnReadyAndGrantsAndLogsAWarn"]	300
 ["TestStartWaitViewUnmarshalsABareRole"]	300
 ["TestStartedByReleaseIsAFirstPhaseTheReleaseBegan"]	300
+["TestStateNamesTheTasksThatStillNeedAnIndependentPass"]	300
 ["TestStateNarrowedRepositoriesGolden"]	300
 ["TestStateReadsAdmitARegisteredClaimAndTheController"]	300
 ["TestStateReadsRefuseACallerWithoutACredentialOfThisDaemon"]	300

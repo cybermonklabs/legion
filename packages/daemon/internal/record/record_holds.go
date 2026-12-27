@@ -48,6 +48,8 @@ func StandingOfTask(issue Issue, task PlanTask, line []phase.Phase) (phase.Phase
 		return phase.Done, nil
 	case task.State == TaskDone && issue.OwnState == IssueVerifying && (task.VerifyingOver || slices.Contains(line, phase.Merging)):
 		return phase.Verifying, nil
+	case task.State == TaskPassed && task.VerifyingOver && issue.OwnState == IssueVerifying:
+		return phase.Verifying, nil
 	}
 	return at, hold
 }

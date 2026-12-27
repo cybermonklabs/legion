@@ -22,6 +22,7 @@ type StoredWait struct {
 	EnteredGeneration      uint64            `json:"enteredGeneration,omitempty"`
 	UnlistedTold           []string          `json:"unlistedTold,omitempty"`
 	Checks                 []WaitCheck       `json:"checks,omitempty"`
+	IndependentPassesOwed  []string          `json:"independentPassesOwed,omitempty"`
 	Production             *WaitProduction   `json:"production,omitempty"`
 	ProductionChecks       []WaitProduction  `json:"productionChecks,omitempty"`
 	Beneath                []WaitIssue       `json:"beneath,omitempty"`
@@ -236,7 +237,7 @@ func CloseWaitDocument(issue Issue) (string, error) {
 			fmt.Fprintf(&doc, itemMark+"%s\n", codeSpan(check))
 		}
 	}
-	if len(wait.Checks) > 0 || wait.Unlisted != nil {
+	if len(wait.Checks) > 0 || wait.Unlisted != nil || len(wait.IndependentPassesOwed) > 0 {
 		section(checksHeading)
 		for _, check := range wait.Checks {
 			state := codeSpan(check.Answer)
@@ -249,6 +250,9 @@ func CloseWaitDocument(issue Issue) (string, error) {
 			for _, check := range wait.Unlisted.Checks {
 				fmt.Fprintf(&doc, itemMark+"%s: approved, and Dispatch's answer lists no check of it, since %s\n", codeSpan(check), waitTime(wait.Unlisted.Since))
 			}
+		}
+		for _, task := range wait.IndependentPassesOwed {
+			fmt.Fprintf(&doc, itemMark+"Task %s needs a current independent pass.\n", codeSpan(task))
 		}
 	}
 	if holds := wait.ProductionHolds(); len(holds) > 0 {

@@ -53,6 +53,10 @@ func independentPassStands(stored *record.StoredPlan, task string, evidence []re
 	if !ok {
 		return false
 	}
+	return independentPassStandsAt(stored, task, row.PassedHead, evidence)
+}
+
+func independentPassStandsAt(stored *record.StoredPlan, task, head string, evidence []record.Attestation) bool {
 	authors, known := planAuthors(stored, task)
 	var passes []core.AttestedPass
 	for _, a := range evidence {
@@ -60,7 +64,7 @@ func independentPassStands(stored *record.StoredPlan, task string, evidence []re
 			continue
 		}
 		passes = append(passes, core.AttestedPass{Agent: attesterAgent(stored, a),
-			Current: stored.CurrentAttestationPass(a, row.PassedHead)})
+			Current: stored.CurrentAttestationPass(a, head)})
 	}
 	return core.IndependentPassStands(authors, known, passes)
 }

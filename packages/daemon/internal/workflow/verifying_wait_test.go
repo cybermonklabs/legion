@@ -59,7 +59,12 @@ func TestATaskTheVerifyingHoldsWaitsForItAndMovesWhenItEnds(t *testing.T) {
 			attempt := stored.JoinAttempt
 
 			seedRecord(t, rig.pool, func(tx pgx.Tx) error {
-				_, err := tx.Exec(t.Context(), `update issues set issue_state = '' where key = $1`, waitRoot)
+				ctx, records := t.Context(), record.NewStore()
+				merger := storedTaskID(t, tx, records, waitRoot, gen, "m")
+				if err := records.MoveTask(ctx, tx, merger, record.TaskPlace{Kind: record.PlaceMerge}, record.TaskDone); err != nil {
+					return err
+				}
+				_, err := tx.Exec(ctx, `update issues set issue_state = '' where key = $1`, waitRoot)
 				return err
 			})
 			settleFact(t, rig)

@@ -60,12 +60,17 @@ func (e *Engine) closeWaitFrom(ctx context.Context, tx pgx.Tx, issue record.Issu
 	for at, hold := range holds {
 		held[at] = hold.held()
 	}
+	independentPassesOwed, err := e.independentPassesOwed(ctx, tx, issue)
+	if err != nil {
+		return closeView{}, err
+	}
 	facts := record.CloseFacts{
 		Repo: issue.Repo, Merge: issue.Merge, Renames: e.cfg.RepositoryRenames,
 		Entered: stored.Entered, EnteredGeneration: stored.EnteredGeneration, Beneath: record.OpenBeneath(issue, members), PullRequests: held,
 		Read: read, Generation: issue.Generation, Production: checks, ProductionOn: e.checkRole() != "",
 		Defects: defects, OpenChange: record.OnNextChange(issue),
 		NextChangeFollows: issue.NextChangeFollows, NextChangeFollowsRepo: issue.NextChangeFollowsRepo, Told: stored.UnlistedTold,
+		IndependentPassesOwed: independentPassesOwed,
 	}
 	view := closeView{facts: facts, assessed: assessedOf(issue, checks), members: members, holds: holds}
 	if read != nil && read.Failure == "" {
@@ -86,6 +91,39 @@ func (e *Engine) closeWaitFrom(ctx context.Context, tx pgx.Tx, issue record.Issu
 	}
 	view.wait = record.CloseWaitOf(view.facts)
 	return view, nil
+}
+
+func (e *Engine) independentPassesOwed(ctx context.Context, tx pgx.Tx, issue record.Issue) ([]string, error) {
+	if issue.Phase != phase.Verifying || !issue.Merge.Merged() {
+		return nil, nil
+	}
+	plan, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
+	if err != nil || plan == nil || !plan.TaskAttestations {
+		return nil, err
+	}
+	evidence, err := e.store.Attestations(ctx, tx, issue.Key, issue.Generation)
+	if err != nil {
+		return nil, err
+	}
+	var owed []string
+	for _, task := range plan.Tasks {
+		if task.State == record.TaskLeft || task.CarriedUnmerged() || !plan.Implements(task.Task) {
+			continue
+		}
+		head := task.PassedHead
+		scope, _ := scopeOn(issue, plan, task.Task)
+		pr, err := e.scopePullRequestRow(ctx, tx, scope)
+		if err != nil {
+			return nil, err
+		}
+		if record.IssueMerged(pr) {
+			head = pr.HeadSHA
+		}
+		if !independentPassStandsAt(plan, task.Task, head, evidence) {
+			owed = append(owed, task.Task)
+		}
+	}
+	return owed, nil
 }
 
 func (e *Engine) openChildren(ctx context.Context, tx pgx.Tx, children []dispatch.IssueChild, members []record.Issue) ([]string, error) {
@@ -139,7 +177,7 @@ func putStoredWait(issue *record.Issue, stored record.StoredWait) error {
 func (e *Engine) waitOf(issue record.Issue, view closeView, old record.StoredWait, now time.Time) record.StoredWait {
 	wait := view.wait
 	stored := record.StoredWait{Entered: old.Entered, EnteredGeneration: old.EnteredGeneration, UnlistedTold: wait.Told, Ended: old.Ended,
-		Withdrawn: slices.Clone(old.Withdrawn)}
+		Withdrawn: slices.Clone(old.Withdrawn), IndependentPassesOwed: wait.IndependentPassesOwed}
 	if view.answer == nil {
 		stored.VerificationArtifactID = old.VerificationArtifactID
 	}
@@ -1349,6 +1387,9 @@ func (e *Engine) tellEachStanding(ctx context.Context, tx pgx.Tx, issues []recor
 func architectStandingTerms(stored record.StoredWait) []string {
 	since := func(at time.Time) string { return at.UTC().Format(time.RFC3339) }
 	var terms []string
+	for _, task := range stored.IndependentPassesOwed {
+		terms = append(terms, fmt.Sprintf("Task %s needs a current independent pass.", task))
+	}
 	if unread := stored.Unread; unread != nil {
 		terms = append(terms, fmt.Sprintf("Its checks are unread since %s: %s.", since(unread.Since), unread.Cause))
 	}
@@ -1394,6 +1435,9 @@ func waitedFor(issue record.Issue) []string {
 	var items []string
 	for _, check := range stored.Checks {
 		items = append(items, fmt.Sprintf("check %s (%s)", check.ID, strings.Trim(check.Answer+", "+check.Reason, ", ")))
+	}
+	for _, task := range stored.IndependentPassesOwed {
+		items = append(items, fmt.Sprintf("a current independent pass of task %s", task))
 	}
 	for _, production := range stored.ProductionHolds() {
 		items = append(items, fmt.Sprintf("the production check, %s (merge %s)", production.State, production.MergeSHA))

@@ -390,7 +390,9 @@ func (p *StoredPlan) VerifyingTask() (string, bool) {
 		func(task PlanTask) bool { return task.Place.Kind == PlaceMerge },
 		func(task PlanTask) bool { return !named && one && task.Task == merging },
 	} {
-		if at := slices.IndexFunc(p.Tasks, func(task PlanTask) bool { return task.State == TaskDone && over(task) }); at >= 0 {
+		if at := slices.IndexFunc(p.Tasks, func(task PlanTask) bool {
+			return over(task) && (task.State == TaskDone || task.State == TaskPassed && task.VerifyingOver)
+		}); at >= 0 {
 			return p.Tasks[at].Task, true
 		}
 	}

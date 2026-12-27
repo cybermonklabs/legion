@@ -201,6 +201,7 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 		issueCount = 1
 	}
 	projected := api.State{Issues: make(map[string]api.Issue, issueCount), WakesWaiting: api.PacedWakes(in.Wakes)}
+	passesOwed := make(map[string][]string)
 	for _, issue := range issues {
 		if !showIssue(issue.Key) {
 			continue
@@ -250,11 +251,14 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 				view.HoldReason = string(issue.Hold.Reason)
 			}
 		}
-		closeWait, err := closeWaitView(issue)
+		closeWait, owed, err := closeWaitView(issue)
 		if err != nil {
 			return api.State{}, err
 		}
 		view.CloseWait = closeWait
+		if len(owed) > 0 {
+			passesOwed[issue.Key] = owed
+		}
 		if goal, found := goals[issue.Key]; found && claim.IsTreeRoot(issue.Key, issue.Tree) {
 			view.Goal = &api.GoalView{OpenedAt: goal.OpenedAt, NextCheckAt: goal.DueAt}
 		}
@@ -486,7 +490,7 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 		projected.Issues[issue.Key] = view
 	}
 	running := record.RunningRoots(own, facts)
-	whyStates(&projected, own, running, rows, facts)
+	whyStates(&projected, own, running, rows, facts, passesOwed)
 	for _, issue := range own {
 		view, shown := projected.Issues[issue.Key]
 		if !shown {

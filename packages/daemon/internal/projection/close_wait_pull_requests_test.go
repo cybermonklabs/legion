@@ -20,7 +20,7 @@ func TestTheStateNamesEachPullRequestThatHoldsTheClose(t *testing.T) {
 			{Repo: "acme/gadgets", Number: 8, Hold: record.PullRequestHoldOpen, Since: held},
 		},
 	})
-	view, err := closeWaitView(verifying)
+	view, _, err := closeWaitView(verifying)
 	if err != nil {
 		t.Fatal(err)
 	}
