@@ -47,23 +47,42 @@ exports_files(
     visibility = ["//visibility:public"],
 )
 
+_GO_NAME_LISTS_PARTS = [
+    "query-graph",
+    "coverage",
+    "wrappers",
+    "names",
+    "duplicate-runs",
+    "builds-and-resources",
+]
+
 # keep
-tool_harness_test(
+[
+    tool_harness_test(
+        name = "go_name_lists_" + part.replace("-", "_") + "_test",
+        size = "small",
+        src = "go-name-lists.test.sh",
+        args = [part],
+        data = [
+            "go_build_tags.py",
+            "go_name_lists.py",
+            "//bazel:bazel_patterns.py",
+            # Four cases read the export resolver of the Bun timeout census, which reads these.
+            "//bazel/casecap:bun_timeouts.py",
+            "//bazel/casecap:go_census.py",
+            "//bazel/casecap:graph.py",
+            "//bazel/casecap:stale.py",
+            "//bazel/sh:test-lib.sh",
+        ],
+        env = {"GO_NAME_LISTS_DECLARED_PARTS": " ".join(_GO_NAME_LISTS_PARTS)},
+        tools = ["go"],
+    )
+    for part in _GO_NAME_LISTS_PARTS
+]
+
+test_suite(
     name = "go_name_lists_test",
-    size = "small",
-    src = "go-name-lists.test.sh",
-    data = [
-        "go_build_tags.py",
-        "go_name_lists.py",
-        "//bazel:bazel_patterns.py",
-        # Four cases read the export resolver of the Bun timeout census, which reads these.
-        "//bazel/casecap:bun_timeouts.py",
-        "//bazel/casecap:go_census.py",
-        "//bazel/casecap:graph.py",
-        "//bazel/casecap:stale.py",
-        "//bazel/sh:test-lib.sh",
-    ],
-    tools = ["go"],
+    tests = [":go_name_lists_" + part.replace("-", "_") + "_test" for part in _GO_NAME_LISTS_PARTS],
 )
 
 alias(
@@ -140,6 +159,13 @@ harness_test(
         "//bazel/tools:go-module-pinned.sh",
     ],
     tags = ["block-network"],
+)
+
+sh_test(
+    name = "required_cases_check_test",
+    size = "small",
+    srcs = ["required-cases-check.test.sh"],
+    data = ["required-cases-check.sh"],
 )
 
 sh_test(
