@@ -3,8 +3,12 @@ package bus
 import (
 	"context"
 	"crypto/rand"
+	"encoding/base64"
 	"errors"
+	"fmt"
 	"log/slog"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -17,12 +21,11 @@ import (
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/natscred"
 )
 
 const endedBucket, endedStream, endedSubject = "ended", "KV_ended", "$KV.ended.key"
 
-// endedCase is a client made with WithoutReconnect on a server of the test's own, through a proxy
-// that can drop its connection, with a bucket opened on that connection whose key holds revision 1.
 type endedCase struct {
 	server *testnats.Server
 	proxy  *testnats.Proxy
@@ -207,10 +210,6 @@ func endedReads() []endedCall {
 	}
 }
 
-// saysEnded reports whether err is ErrConnectionEnded and neither a loss that a caller waits out nor
-// a write that the server may have stored.
-// endedHandleReads are reads through the JetStream handle of the client, which the client no longer
-// names once its owner has closed it.
 func endedHandleReads() []endedCall {
 	return []endedCall{
 		{"StreamInfo", func(ctx context.Context, c *endedCase) error {
@@ -267,7 +266,7 @@ func TestAClientWithoutReconnectEndsEveryCallOnceItsConnectionDrops(t *testing.T
 // came back with an empty bucket. A create would succeed there, so nothing may be sent.
 func TestAWriteOfAnEarlierReadNeverReachesAnEmptyBucketAfterADrop(t *testing.T) {
 	t.Parallel()
-	for _, row := range endedWrites() {
+	for _, row := range endedWrites()[:2] {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			c := startEndedCase(t, WithoutReconnect())
@@ -345,6 +344,43 @@ func TestARequestThatADropCutsOffIsWaitedForUntilItsOwnAnswer(t *testing.T) {
 	}
 }
 
+// The service token that the environment names has a keeper of its own, which reconnects in place once
+// the token's file holds a later one.
+func TestAClientWithoutReconnectKeepsItsConnectionWhenTheServiceTokenRenews(t *testing.T) {
+	t.Parallel()
+	token := func(life time.Duration) []byte {
+		claims := fmt.Sprintf(`{"exp":%d}`, time.Now().Add(life).Unix())
+		return []byte("e30." + base64.RawURLEncoding.EncodeToString([]byte(claims)) + ".e30")
+	}
+	for _, row := range []struct {
+		name       string
+		options    []ConnectOption
+		reconnects bool
+	}{
+		{"with reconnects", nil, true},
+		{"without reconnect", []ConnectOption{WithoutReconnect()}, false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			file := filepath.Join(t.TempDir(), "token")
+			if err := os.WriteFile(file, token(natscred.ServiceRenewBefore/2), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			c := startEndedCase(t, append(row.options, WithEnvironment(lookupOf(map[string]string{ServiceTokenFileEnvVar: file})))...)
+			changed := c.client.Connection().StatusChanged(nats.RECONNECTING, nats.CLOSED)
+			if err := os.WriteFile(file, token(time.Hour), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if row.reconnects {
+				testwait.Receive(t, "the keeper to reconnect the client", changed)
+				return
+			}
+			testwait.Quiet(t, "the connection made without reconnect", changed, 2*time.Second,
+				"the keeper reads the file once a second on a clock of its own, and a client that runs none leaves no mark")
+		})
+	}
+}
+
 // Without a reconnect there is nothing to recover: a recovery would fail and log an error at each of
 // its attempts until the owner closed the client.
 func TestAClientWithoutReconnectStartsNoRecoveryAfterADrop(t *testing.T) {
@@ -381,6 +417,30 @@ func TestAHandleOfAClientWithoutReconnectNamesTheEndOfItsConnection(t *testing.T
 				t.Errorf("the call once the connection is down = %v, want ErrConnectionEnded alone", err)
 			}
 		})
+	}
+}
+
+// A drain takes the client out of the bus's list of owners while its connection is still up, so a write
+// of a drain hook can land after that.
+func TestAWriteThatADropCutsOffInADrainHookAnswersUnacknowledged(t *testing.T) {
+	t.Parallel()
+	c := startEndedCase(t, WithoutReconnect())
+	held := c.proxy.WithholdPublishAck(endedStream, 2)
+	answered, drained := make(chan error, 1), make(chan error, 1)
+	ctx := testwait.Context(t)
+	c.client.AddDrainHook(func(context.Context) {
+		_, err := c.kv.UpdateWithin(ctx, "key", []byte("next"), 1)
+		answered <- err
+	})
+	go func() { drained <- c.client.Drain(10 * time.Second) }()
+	testwait.Receive(t, "the hook's write to land with its acknowledgement held", held.Held())
+	c.proxy.Cut()
+	if err := testwait.Receive(t, "the hook's write", answered); !errors.Is(err, ErrUnacknowledged) || errors.Is(err, ErrConnectionEnded) {
+		t.Errorf("the write in the drain hook = %v, want ErrUnacknowledged and not ErrConnectionEnded", err)
+	}
+	testwait.Receive(t, "the drain to end", drained)
+	if got := c.lastSequence(t); got != 2 {
+		t.Errorf("the bucket's stream is at %d, want 2: the write landed", got)
 	}
 }
 

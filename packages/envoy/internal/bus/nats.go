@@ -478,7 +478,7 @@ type Client struct {
 
 // Dial opens a tuned core NATS connection using envoy's standard options (5s connect timeout,
 // infinite reconnect every second, retry-loop for the initial 10 attempts), as the NATS user
-// environment names (credential), or as WithCredential's credential, through the SOCKS5 proxy
+// environment names (natscred.FromEnvironment), or as WithCredential's credential, through the SOCKS5 proxy
 // environment names (socks5Proxy). A caller
 // that needs core pub/sub on a connection of its own uses it: nats.go re-subscribes core
 // subscriptions on reconnect by itself, so it needs none of Client's recovery, and it touches no
@@ -1763,7 +1763,7 @@ func (c *Client) ensureConnWithContext(ctx context.Context) error {
 		if conn != nil && (status == nats.CONNECTED || status == nats.DRAINING_SUBS || status == nats.DRAINING_PUBS) {
 			return nil
 		}
-		if c.withoutReconnect {
+		if c.endsWithItsConnection() {
 			return ErrConnectionEnded
 		}
 		if c.stopped() {
@@ -2282,7 +2282,7 @@ func (c *Client) sendStored(ctx context.Context, msg *nats.Msg) (StoredAck, erro
 	resend := false
 	switch {
 	case err == nil:
-	case !c.withoutReconnect && (replaced || !once && errors.Is(err, nats.ErrConnectionClosed)):
+	case !c.endsWithItsConnection() && (replaced || !once && errors.Is(err, nats.ErrConnectionClosed)):
 		if c.beforeStoredSend != nil {
 			c.beforeStoredSend(true)
 		}

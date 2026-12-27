@@ -17,26 +17,39 @@ import (
 // never matches ErrRequestLostWithConnection, whose callers wait for a reconnect.
 var ErrConnectionEnded = errors.New("bus: the client's connection has ended, and a client without reconnect dials no other")
 
-// WithoutReconnect binds a client to its first connection: nats.go does not reconnect it in place,
-// the bus dials no replacement for it on a call or after its close, and a call made once it is down
-// answers ErrConnectionEnded. A caller whose attempt must not continue on a later connection, which
-// could reach a store restored since the attempt read it, dials a new client instead. Connect
-// refuses it beside WithConnectInBackground, whose first connection nats.go retries in place.
+// WithoutReconnect binds a client to its first connection: nats.go does not reconnect it in place, and
+// the bus dials no replacement for it on a call or after its close. A caller whose attempt must not
+// continue on a later connection, which could reach a store restored since the attempt read it, dials a
+// new client instead. Connect refuses it beside WithConnectInBackground, whose first connection nats.go
+// retries in place.
 //
-// Two kinds of call answer nats.go's own error in place of the bus's, which says nothing about what
-// the server did: a method of JS that the bus does not wrap, such as DeleteMsg, and any method of a
-// handle that JS gave before the owner closed the client.
+// These calls send nothing once the connection is down and answer ErrConnectionEnded, and where the
+// drop cut off what may have changed the server they answer ErrUnacknowledged: the reads and writes of
+// a KeyValue, the stored and the core publishes, and the requests through the client
+// (RequestOnConnection, BoundedOnConnection, APIRequester). The others do not keep to that:
+//   - Subscriptions, watchers, pulls, room requests and send windows answer as on any client, and so
+//     does a request on the client's bare connection (RequestConfirmedOnConn). They can answer
+//     ErrRequestLostWithConnection, though no reconnect comes.
+//   - A write through JS once the connection is down, such as PurgeStream, answers ErrUnacknowledged,
+//     though nothing was sent. A method of JS that the bus does not wrap, such as DeleteMsg, answers
+//     nats.go's own error, and so does a handle that JS gave before the owner drained or closed the
+//     client.
+//   - A call of several steps answers for the step that the drop cut off, so a step before it may have
+//     changed the server under an ErrConnectionEnded. A caller of one asks for ErrUnacknowledged first,
+//     since its answer can match both.
+//
+// The client runs no credential keeper, WithCredential's or that of the service token the environment
+// names: a keeper moves its connection to a later token by a reconnect in place
+// (nats.Conn.ForceReconnect), which nats.go makes even on a connection made with no reconnect. So the
+// server ends the connection when its token lapses, and the caller dials another before or then.
 func WithoutReconnect() ConnectOption {
 	return clientOption(func(o *connectOpts) { o.withoutReconnect = true })
 }
 
-// connectionReady reads conn's status just before a send on a client made with WithoutReconnect:
-// nats.go answers nats.ErrConnectionClosed both for a send it refused on a closed connection and
-// for a request in flight that the close ended, so only this read tells a write that sent nothing
-// from one that may have stored its message. The read waits for nats.go's connection lock, which a
-// write to a slow socket holds, so it is made within ctx (readWithin).
+func (c *Client) endsWithItsConnection() bool { return c != nil && c.withoutReconnect }
+
 func (c *Client) connectionReady(ctx context.Context, conn *nats.Conn) error {
-	if !c.withoutReconnect {
+	if !c.endsWithItsConnection() {
 		return nil
 	}
 	status, read := readWithin(ctx, conn.Status)
@@ -49,8 +62,6 @@ func (c *Client) connectionReady(ctx context.Context, conn *nats.Conn) error {
 	return nil
 }
 
-// endedLoss is the answer of a call that the end of its connection cut off on a client made with
-// WithoutReconnect.
 func endedLoss(unsent bool) error {
 	if unsent {
 		return ErrConnectionEnded
@@ -58,21 +69,17 @@ func endedLoss(unsent bool) error {
 	return unacknowledged(nats.ErrConnectionClosed, true)
 }
 
-// namesItsEnd reports whether err already says what the end of the connection did to its call.
 func namesItsEnd(err error) bool {
 	return errors.Is(err, ErrConnectionEnded) || errors.Is(err, ErrUnacknowledged)
 }
 
-// readConnectionError names err, a read's answer: on a client made with WithoutReconnect a close is
-// ErrConnectionEnded whether it came before the read or during it, since a read stores nothing.
 func (c *Client) readConnectionError(err error) error {
-	if c != nil && c.withoutReconnect && (errors.Is(err, ErrConnectionEnded) || closeAnswer(err)) {
+	if c.endsWithItsConnection() && (errors.Is(err, ErrConnectionEnded) || closeAnswer(err)) {
 		return ErrConnectionEnded
 	}
 	return err
 }
 
-// readRequests are the requests of the JetStream API that change nothing on the server.
 var readRequests = []string{
 	"INFO", "STREAM.INFO.", "STREAM.NAMES", "STREAM.LIST", "STREAM.MSG.GET.", "DIRECT.GET.",
 	"CONSUMER.INFO.", "CONSUMER.NAMES.", "CONSUMER.LIST.",
@@ -85,11 +92,8 @@ func isReadRequest(subject string) bool {
 	})
 }
 
-// endedWrite makes write, a write to kv's bucket. On a client made with WithoutReconnect whose
-// connection has ended it sends nothing and answers ErrConnectionEnded, and a write that the end cut
-// off answers ErrUnacknowledged, since the bucket may hold it.
 func endedWrite[T any](ctx context.Context, kv KeyValue, write func(context.Context) (T, error)) (T, error) {
-	if kv.owner == nil || !kv.owner.withoutReconnect {
+	if !kv.owner.endsWithItsConnection() {
 		return write(ctx)
 	}
 	if err := kv.owner.connectionReady(ctx, kv.Conn()); err != nil {

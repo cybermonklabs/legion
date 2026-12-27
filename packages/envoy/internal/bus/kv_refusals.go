@@ -10,7 +10,7 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 )
 
-func refusedOn[T any](kv KeyValue, subjects []string, call func() (T, error)) (T, error) {
+func refusedReadOn[T any](kv KeyValue, subjects []string, call func() (T, error)) (T, error) {
 	value, err := refusedBy(kv.owner, subjects, call)
 	return value, kv.owner.readConnectionError(err)
 }
@@ -131,7 +131,7 @@ func sentAgainOn[T any](kv KeyValue, span context.Context, value T, err error, s
 				return err
 			},
 			func(readCtx context.Context) (bool, error) {
-				return refusedOn(kv, []string{jsAPI("STREAM.NAMES")}, func() (bool, error) {
+				return refusedReadOn(kv, []string{jsAPI("STREAM.NAMES")}, func() (bool, error) {
 					lister := kv.streams.StreamNames(readCtx, jetstream.WithStreamListSubject(subject))
 					found := false
 					for name := range lister.Name() {

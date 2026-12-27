@@ -605,7 +605,7 @@ func boundedBeside[T any](ctx context.Context, log func() *slog.Logger, first co
 				return answered(got)
 			}
 			err := ctx.Err()
-			if err == nil && followed.client != nil && followed.client.withoutReconnect {
+			if err == nil && followed.client.endsWithItsConnection() {
 				lost = nil
 				continue
 			}
@@ -742,9 +742,7 @@ func RequestOnConnectionWithoutWait[T any](ctx context.Context, client *Client, 
 	if err := ctx.Err(); err != nil {
 		return zero, err
 	}
-	if client.withoutReconnect {
-		// Without reconnect the drop closes the connection, and nats.go's close answers every
-		// request in flight, so the request's own answer comes and says what the drop did to it.
+	if client.endsWithItsConnection() {
 		select {
 		case got := <-answers:
 			return answered(got)
@@ -789,7 +787,8 @@ func watchedOn[T any](ctx context.Context, owner *Client, conn *nats.Conn, call 
 	current := clientOwning(conn)
 	value, err := watchedBy(namedRequests{conn: conn}, ctx, current, call)
 	if closeAnswer(err) && (current != owner || clientOwning(conn) != owner) {
-		err = owner.lostIfClosed(err, conn, current != owner)
+		unsent := current != owner && !owner.endsWithItsConnection()
+		err = owner.lostIfClosed(err, conn, unsent)
 	}
 	return value, Reconnecting(onHandle(err, conn))
 }
@@ -1143,7 +1142,7 @@ func (kv KeyValue) Purge(key string, opts ...nats.DeleteOpt) error {
 }
 
 func (kv KeyValue) Status() (nats.KeyValueStatus, error) {
-	return refusedOn(kv, []string{jsAPI("STREAM.INFO", "KV_"+kv.Bucket())}, watched(kv, kv.legacy.Status))
+	return refusedReadOn(kv, []string{jsAPI("STREAM.INFO", "KV_"+kv.Bucket())}, watched(kv, kv.legacy.Status))
 }
 
 // Bounded is call, a bucket call on conn that takes no context, as a caller holding ctx waits for
@@ -1316,7 +1315,7 @@ func (s StreamState) Unchanged(other StreamState) bool {
 func (kv KeyValue) ReadStreamState(ctx context.Context) (StreamState, error) {
 	ctx, cancel := clock.WithShownTimeout(kv.owner.ownClock(), ctx, kv.owner.ownBucketReadTimeout())
 	defer cancel()
-	stream, err := refusedOn(kv, []string{jsAPI("STREAM.INFO", "KV_"+kv.Bucket())}, watched(kv, func() (jetstream.Stream, error) {
+	stream, err := refusedReadOn(kv, []string{jsAPI("STREAM.INFO", "KV_"+kv.Bucket())}, watched(kv, func() (jetstream.Stream, error) {
 		return kv.streams.Stream(ctx, "KV_"+kv.Bucket())
 	}))
 	if errors.Is(err, jetstream.ErrStreamNotFound) {
