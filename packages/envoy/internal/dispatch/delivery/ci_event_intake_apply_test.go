@@ -216,17 +216,19 @@ func TestAMessageThatFailsFiveTimesIsAppliedAloneAndParkedOnAnyErrorButALockConf
 
 // A message whose apply Postgres ends with a lock conflict (a deadlock 40P01, a serialization
 // failure 40001, a lock not available 55P03, or a statement timeout 57014) on each of its first six
-// deliveries, in a batch on its first four and alone on its fifth and sixth (ciRepeatedDeliveries),
-// is handed back each time: while its first successful apply waits before its commit, the broker
-// still holds it unacknowledged and no parked row names it. It is then applied once, and every other
-// message once. Mutants: a message applied alone is parked for every error of its apply (parked
-// poison on its fifth delivery; fails); a message applied alone parks a lock conflict no_handler for
-// the replayer to apply (the broker no longer holds it at that apply; fails); every delivery is
-// applied in a batch (deliveries five and six fail in a batch; fails); a failed batch acknowledges
-// its first message (that message stores no row; fails).
+// deliveries, in a batch on its first four and alone on its fifth and sixth (D6), is handed back each
+// time: while its first successful apply waits before its commit, the broker still holds it
+// unacknowledged and no parked row names it. It is then applied once, and every other message once.
+// The six and the fifth are the test's own, not read from the intake. Mutants: a message applied
+// alone is parked for every error of its apply (parked poison on its fifth delivery; fails); a
+// message applied alone parks a lock conflict no_handler for the replayer to apply (the broker no
+// longer holds it at that apply; fails); every delivery is applied in a batch (deliveries five and
+// six fail in a batch; fails); the intake applies a message alone only from its sixth delivery
+// (delivery five fails in a batch; fails); a failed batch acknowledges its first message (that
+// message stores no row; fails).
 func TestAMessageALockConflictEndsPastItsFifthDeliveryIsHandedBackUntilItApplies(t *testing.T) {
 	t.Parallel()
-	const conflicts = ciRepeatedDeliveries + 1
+	const conflicts, firstAlone = 6, 5
 	for _, code := range []string{"40P01", "40001", "55P03", "57014"} {
 		t.Run(code, func(t *testing.T) {
 			t.Parallel()
@@ -340,7 +342,7 @@ func TestAMessageALockConflictEndsPastItsFifthDeliveryIsHandedBackUntilItApplies
 					break
 				}
 				want := "batch"
-				if delivery >= ciRepeatedDeliveries {
+				if delivery >= firstAlone {
 					want = "alone"
 				}
 				if path != want {
