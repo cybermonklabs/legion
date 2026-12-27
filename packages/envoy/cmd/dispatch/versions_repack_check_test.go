@@ -1,3 +1,5 @@
+//go:build versionmeasure
+
 package main
 
 import (

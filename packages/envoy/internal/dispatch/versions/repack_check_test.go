@@ -37,6 +37,21 @@ func passDone(t *testing.T, scratch *store.Store) bool {
 	return done
 }
 
+var copiedTables = []string{"artifacts", "artifact_versions", "artifact_version_forms"}
+
+func copiedTableFiles(t *testing.T, scratch *store.Store) map[string]int64 {
+	t.Helper()
+	files := map[string]int64{}
+	for _, table := range copiedTables {
+		var file int64
+		if err := scratch.Pool.QueryRow(context.Background(), `select pg_relation_filenode($1::text::regclass)::bigint`, "public."+table).Scan(&file); err != nil {
+			t.Fatalf("read the file of the scratch database's %s: %v", table, err)
+		}
+		files[table] = file
+	}
+	return files
+}
+
 var repackScratchLimits = []struct {
 	name string
 	set  time.Duration
@@ -90,7 +105,8 @@ func (*beforeSourceRead) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQuer
 // document's sizes, is left out of the copy. No report or error holds a version's text. The
 // scratch session connects while the role in the scratch database sets statement_timeout,
 // lock_timeout and idle_in_transaction_session_timeout, so it starts at each of them, and
-// RepackCheck leaves each at none.
+// RepackCheck leaves each at none. RepackCheck rewrites none of artifacts, artifact_versions and
+// artifact_version_forms before the pass, and rewrites each after it.
 func TestTheRepackCheckNamesWhatAPassBreaks(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -167,8 +183,14 @@ func TestTheRepackCheckNamesWhatAPassBreaks(t *testing.T) {
 		t.Parallel()
 		calls := 0
 		stoppedMidway := false
+		var copied *store.Store
+		var beforeCopy, atFirstCall map[string]int64
 		report, err := check(t, source, options, func(scratch *store.Store) func(context.Context) (versions.PassReport, error) {
+			copied, beforeCopy = scratch, copiedTableFiles(t, scratch)
 			return func(ctx context.Context) (versions.PassReport, error) {
+				if calls == 0 {
+					atFirstCall = copiedTableFiles(t, scratch)
+				}
 				if calls == options.StopAfterCalls {
 					stoppedMidway = !passDone(t, scratch)
 				}
@@ -206,6 +228,15 @@ func TestTheRepackCheckNamesWhatAPassBreaks(t *testing.T) {
 		if report.SourceStatements == 0 || report.LongestSourceStatement <= 0 || report.ScratchWrites <= 0 {
 			t.Errorf("the copy reports %d source statements, the longest %v, and %v of scratch writes; want each above zero",
 				report.SourceStatements, report.LongestSourceStatement, report.ScratchWrites)
+		}
+		afterCheck := copiedTableFiles(t, copied)
+		for _, table := range copiedTables {
+			if atFirstCall[table] != beforeCopy[table] {
+				t.Errorf("%s was rewritten before the pass, from file %d to %d, which needs disk room for a second copy of it", table, beforeCopy[table], atFirstCall[table])
+			}
+			if afterCheck[table] == atFirstCall[table] {
+				t.Errorf("%s was not rewritten after the pass (file %d at its first call and after), want the storage reading after the pass to follow a rewrite", table, afterCheck[table])
+			}
 		}
 	})
 

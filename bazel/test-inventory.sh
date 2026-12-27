@@ -37,6 +37,9 @@ packages/pi-legion/scripts/skill-scenarios/daemon-pane_test.go //packages/pi-leg
 docs/research/internet-of-cognition/check.test.sh no job runs it today: the self-test of a research deliverable
 packages/envoy/internal/dispatch/legion/legionbench/*_farm_test.go no job runs it today: the tests of the benchmark farm behind //go:build farm, which r7.sh and r8.sh build with go test -c -tags farm by hand
 packages/envoy/cmd/dispatch/proof_failover_test.go no CI job runs it: the DPoP proof-store failover drill behind //go:build failover runs with go test -tags failover,multiprocess in an external build Job as a before-merge check
+packages/envoy/cmd/dispatch/version_size_test.go the version-size before-merge measurement runs by name with go test -tags versionmeasure ./cmd/dispatch in an external build Job
+packages/envoy/cmd/dispatch/versions_repack_check_test.go the real repack-command before-merge check runs by name with go test -tags versionmeasure ./cmd/dispatch in an external build Job with PostgreSQL 18 binaries and extensions
+packages/envoy/cmd/dispatch/versions_repack_check_timeouts_test.go the repack source-timeout check runs by name with go test -tags versionmeasure ./cmd/dispatch in an external build Job with PostgreSQL 18 binaries and extensions
 packages/envoy/internal/dispatch/mdengine/merge2_test.go the external editor-engine proof job runs bundle parity and isolate recovery from packages/envoy with go test -tags dispatch_editor_engine ./internal/dispatch/mdengine
 packages/envoy/internal/dispatch/mdengine/limit_controls_test.go the external editor-engine proof job runs the resource limit controls from packages/envoy with go test -tags dispatch_editor_engine ./internal/dispatch/mdengine
 packages/envoy/internal/dispatch/mdengine/host_lifetime_test.go the external editor-engine proof job runs the isolate lifetime checks from packages/envoy with go test -tags dispatch_editor_engine ./internal/dispatch/mdengine

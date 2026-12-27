@@ -23,19 +23,15 @@ workspace_sources(name = "tree")
 # gazelle:build_tags twobuild
 
 # gazelle:exclude proof_failover_test.go
+# gazelle:exclude version_size_test.go
+# gazelle:exclude versions_repack_check_test.go
+# gazelle:exclude versions_repack_check_timeouts_test.go
 
 # keep
 _EVENT_STORE_PARTS = [
     ("event_store_boot_test", "TestDispatchAppliesTheEventStoreAtBoot", "clickhouse_before_starting_state"),
     ("event_store_late_repository_test", "TestLegionReaderReadsNoRowOfARepositoryAPrivateProjectNamesAfterBoot", "clickhouse_migrated"),
     ("event_store_reader_filter_test", "TestLegionReaderReadsNoGitHubOrCIRowOfAPrivateProjectsRepository", "clickhouse_migrated"),
-]
-
-# keep
-MEASUREMENTS = [
-    "TestHundredSmallEditsAddATenthOfTheVersionTextBytes",
-    "TestTheRepackCheckReadsTheSourceWithinItsLoginsTimeouts",
-    "TestTheRepackCheckRepacksACopyAndPrintsNoText",
 ]
 
 # keep
@@ -473,7 +469,7 @@ go_test(
     srcs = glob(["*_test.go"]),  # keep
     args = [
         "-test.skip",
-        anchored([case for _, case, _ in _EVENT_STORE_PARTS] + MEASUREMENTS + [case for part in _DISPATCH_TEST_PARTS for case in part["cases"]]),
+        anchored([case for _, case, _ in _EVENT_STORE_PARTS] + [case for part in _DISPATCH_TEST_PARTS for case in part["cases"]]),
     ],  # keep
     case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/dispatch/dispatch_test.tsv",
     data = _DISPATCH_TEST_DATA,  # keep

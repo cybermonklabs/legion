@@ -2,6 +2,9 @@ package main
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"net/url"
 	"regexp"
 	"strconv"
 	"strings"
@@ -11,6 +14,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
@@ -97,4 +101,46 @@ func TestConnectSourceWaitsForAFreeConnectionOfItsLogin(t *testing.T) {
 			t.Errorf("connectSource waited before answering a refusal of the database: %q", errOut.String())
 		}
 	})
+}
+
+func repackReaderURL(t *testing.T, source *store.Store, settings map[string]string) *url.URL {
+	t.Helper()
+	ctx := context.Background()
+	suffix := make([]byte, 6)
+	if _, err := rand.Read(suffix); err != nil {
+		t.Fatal(err)
+	}
+	role, password := "repack_reader_"+hex.EncodeToString(suffix), hex.EncodeToString(suffix)+"Pw"
+	if _, err := source.Pool.Exec(ctx, "create role "+role+" login password '"+password+"' connection limit 2"); err != nil {
+		t.Fatalf("create role %s: the database refused it (%v); this test needs a role that may create roles (CREATEROLE) or a superuser", role, err)
+	}
+	t.Cleanup(func() {
+		for _, statement := range []string{
+			"revoke all on all tables in schema public from " + role,
+			"revoke usage on schema public from " + role,
+			"drop role " + role,
+		} {
+			if _, err := source.Pool.Exec(context.Background(), statement); err != nil {
+				t.Errorf("%s: %v", statement, err)
+			}
+		}
+	})
+	statements := []string{
+		"grant usage on schema public to " + role,
+		"grant select on all tables in schema public to " + role,
+	}
+	for setting, value := range settings {
+		statements = append(statements, "alter role "+role+" set "+setting+" = '"+value+"'")
+	}
+	for _, statement := range statements {
+		if _, err := source.Pool.Exec(ctx, statement); err != nil {
+			t.Fatalf("%s: %v", statement, err)
+		}
+	}
+	sourceURL, err := url.Parse(source.Pool.Config().ConnString())
+	if err != nil || sourceURL.Scheme == "" {
+		t.Fatalf("the source's connection string is no URL (%v), so the test cannot name the login in it", err)
+	}
+	sourceURL.User = url.UserPassword(role, password)
+	return sourceURL
 }

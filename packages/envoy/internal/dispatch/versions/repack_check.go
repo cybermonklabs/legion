@@ -75,13 +75,15 @@ const manifestChunk = 64
 //     naming each document a call counted as failed, and Left is read again either way;
 //  6. the manifest is recorded again and compared;
 //  7. the oldest version of the longest run is read longestRunReads times;
-//  8. each reading of the text's bytes follows a VACUUM FULL of the three tables.
+//  8. the reading of the text's bytes before the pass follows a plain VACUUM of the three tables,
+//     which the copy only inserted into, so they hold no dead row a rewrite would reclaim; the
+//     reading after the pass follows a VACUUM FULL of them to return the freed space to the disk.
 //
 // Every statement on scratch runs with no statement_timeout, lock_timeout or
 // idle_in_transaction_session_timeout: its first statement clears each of them, which a setting of
 // the role or the database would otherwise give the session (migration
 // 20261224031500_role_statement_timeout gives the role a statement_timeout), so neither the copy
-// nor the VACUUM FULL of a production-size copy is cut at one. The pass keeps its own sessions'
+// nor a VACUUM of a production-size copy is cut at one. The pass keeps its own sessions'
 // bounds.
 //
 // It answers the loop's error after the report of every step, and any other error at once.
@@ -102,7 +104,7 @@ func RepackCheck(ctx context.Context, connect func(context.Context) (*pgx.Conn, 
 	slices.Sort(documents)
 	report.Documents = len(documents)
 
-	if report.TextBytesBefore, report.LiveTextBytesBefore, err = repackTextBytes(ctx, scratch); err != nil {
+	if report.TextBytesBefore, report.LiveTextBytesBefore, err = repackTextBytes(ctx, scratch, "vacuum"); err != nil {
 		return report, err
 	}
 	before, err := manifestOf(ctx, scratch, documents)
@@ -134,7 +136,7 @@ func RepackCheck(ctx context.Context, connect func(context.Context) (*pgx.Conn, 
 	}
 	report.DigestAfter = after.digest()
 	report.Differing = before.differing(after)
-	if report.TextBytesAfter, report.LiveTextBytesAfter, err = repackTextBytes(ctx, scratch); err != nil {
+	if report.TextBytesAfter, report.LiveTextBytesAfter, err = repackTextBytes(ctx, scratch, "vacuum full"); err != nil {
 		return report, errors.Join(loopErr, err)
 	}
 	if run.length > 0 {
@@ -660,8 +662,8 @@ func stalledPass(ctx context.Context, scratch *pgx.Conn, n, owed int, finished b
 		n, owed, sweep, named)
 }
 
-func repackTextBytes(ctx context.Context, scratch *pgx.Conn) (text, live int64, err error) {
-	if _, err := scratch.Exec(ctx, `vacuum full public.artifacts, public.artifact_versions, public.artifact_version_forms`); err != nil {
+func repackTextBytes(ctx context.Context, scratch *pgx.Conn, vacuum string) (text, live int64, err error) {
+	if _, err := scratch.Exec(ctx, vacuum+` public.artifacts, public.artifact_versions, public.artifact_version_forms`); err != nil {
 		return 0, 0, fmt.Errorf("vacuum the scratch database's version tables: %w", err)
 	}
 	if err := scratch.QueryRow(ctx, `
