@@ -155,7 +155,7 @@ Spread a schema change over releases: the expanding migration adds with a defaul
 Stop writing the old shape no earlier than the release after the one that stops reading it, and drop it no earlier than the release after that, because a migration runs while the release before it still serves.
 In the same release as the code that depends on a migration, only add: a table, index, trigger, nullable or defaulted column, or a constraint declared `NOT VALID`.
 `NOT VALID` skips only the stored rows, so a constraint or a unique index that a write of the release before can break comes in a later release.
-The migration-lock test refuses ACCESS EXCLUSIVE, which adding a column or a check takes, on a table of its held list: keep the new data in a table of its own, as `issue_folds` does.
+The migration-lock test refuses ACCESS EXCLUSIVE, which a new column, a new check and `SET NOT NULL` take, on a table of its held list: keep the new data in a table of its own, as `issue_folds` does.
 In that release, do not drop or rename a table or column, change a column type in place, or tighten a constraint that a running build can violate.
 
 - Add a `NOT NULL` column with a default and have the release that ships it write the column on every insert.

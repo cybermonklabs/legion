@@ -90,5 +90,5 @@ The check also comes before a `PATCH` settles the documents of an issue that it 
 Do not treat that as a general existence guarantee: an admitted target can still reach later checks that answer differently from a missing target.
 Use PostgreSQL-compatible UUID handling in project resolvers: PostgreSQL also accepts hyphens after groups of four digits, so a stricter Go parser can miss a row the handler addresses.
 For an ask that the caller cannot see, or a comment's create on an issue that they cannot see, the route runs with the row marked missing rather than answering `404` at the gate: a refusal that the route makes before it reads the row, and the answer that its `Idempotency-Key` keeps, must be the missing row's, or the difference would show that the row exists.
-No statement holds what a `sightUntilPrivate` route answers to the projects that its caller can read: a full member can get a private project's row there.
+The gate admits every full member to a `sightUntilPrivate` route, so only the route's own checks hold its rows: `GET /api/v2/handoffs/{id}` gives any full member a private project's handoff.
 
