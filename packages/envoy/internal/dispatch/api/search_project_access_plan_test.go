@@ -100,6 +100,7 @@ type planCorpusStatement struct {
 	name, sql string
 	arguments []any
 	bm25Read  bool
+	bm25Count bool
 	scan      []string
 }
 
@@ -154,7 +155,7 @@ func planCorpusStatements(t *testing.T, f projectAccessFixture, viewer model.Vie
 		if err != nil {
 			t.Fatalf("read the BM25 query: %v", err)
 		}
-		return planCorpusStatement{name: name, sql: sql, arguments: searchBM25CountArguments(p, engine), scan: p.countScan()}
+		return planCorpusStatement{name: name, sql: sql, arguments: searchBM25CountArguments(p, engine), bm25Count: true, scan: p.countScan()}
 	}
 	whole := func(p *searchParameters) { p.status = "triage" }
 	related := func(name, sql, project string, meaning, excluding bool) planCorpusStatement {
@@ -412,6 +413,8 @@ func TestTheProjectAccessTestsKeepEachStatementsPlan(t *testing.T) {
 			modes := []string{"generic", "custom"}
 			if statement.bm25Read {
 				modes = []string{"custom"}
+			}
+			if statement.bm25Read || statement.bm25Count {
 				for _, sql := range []string{without, statement.sql} {
 					readPlanCorpusStatement(t, connection, statement.name+" before its measured reads", statement, sql, "custom")
 				}

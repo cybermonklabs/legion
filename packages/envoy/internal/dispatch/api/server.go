@@ -342,8 +342,8 @@ type Deps struct {
 	DefineBound time.Duration
 	// GoingFrozenSearch, where a test process sets it (cmd/dispatch:
 	// DISPATCH_TEST_GOING_FROZEN_SEARCH, under the test hooks), gives the card's seeding search
-	// production's frozen answer to the question in place of the local search (goingSearch). Nil
-	// is a deployment's, which searches its own store.
+	// production's frozen answer to the question in place of the local search
+	// (goingSearchForRequest). Nil is a deployment's, which searches its own store.
 	GoingFrozenSearch *GoingFrozenSearch
 	GoingRunEvents    *GoingRunEventSignal
 	// HorizonStallAfter and HorizonWarnEvery replace how long a pending event-horizon

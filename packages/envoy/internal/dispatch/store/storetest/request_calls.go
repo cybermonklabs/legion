@@ -1129,6 +1129,8 @@ func judgeCalls(ctx context.Context, tx pgx.Tx, statement requestStatement, func
 			}
 			whole, unproved, kind := judgeReads(reads[table], rows.held, request.byTable[len(bitmapScans)-1][table])
 			switch {
+			case whole && listed && wholeReaderBeside(functions, function, table, catalog):
+				deferred.add(statement, name, table, "a function beside it reads the whole table on purpose, so the counters do not show what this one reads")
 			case whole:
 				found.add(statement, IndexFault{Table: table, Function: name, Whole: true})
 			case unproved != nil && refused == nil:
@@ -1141,6 +1143,15 @@ func judgeCalls(ctx context.Context, tx pgx.Tx, statement requestStatement, func
 		}
 	}
 	return reads, nil
+}
+
+// wholeReaderBeside says that functions holds another function than function that indexExceptions lets read table whole.
+func wholeReaderBeside(functions []string, function, table string, catalog checkCatalog) bool {
+	return slices.ContainsFunc(functions, func(beside string) bool {
+		return beside != function && slices.ContainsFunc(indexExceptions, func(exception indexException) bool {
+			return exception.table == table && exception.function == catalog.bodies[beside].Name
+		})
+	})
 }
 
 func judgeReads(reads tableReads, rows int64, beside []indexSearch) (whole bool, unproved error, kind unprovedKind) {

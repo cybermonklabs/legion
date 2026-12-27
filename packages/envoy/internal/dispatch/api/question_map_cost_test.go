@@ -236,7 +236,8 @@ func (s sentQuestionMapServer) read(t *testing.T, login, kind, id string, resolv
 
 func transactionControl(sql string) bool {
 	sql = strings.ToLower(strings.TrimSpace(sql))
-	return strings.HasPrefix(sql, "begin") || sql == "commit" || sql == "rollback" || strings.HasPrefix(sql, "select set_config('role', ")
+	return strings.HasPrefix(sql, "begin") || sql == "commit" || sql == "rollback" || strings.HasPrefix(sql, "select set_config('role', ") ||
+		strings.HasPrefix(sql, "select set_config('dispatch.viewer_sees', ")
 }
 
 func resultBytes(statements []storetest.SentStatement) int {

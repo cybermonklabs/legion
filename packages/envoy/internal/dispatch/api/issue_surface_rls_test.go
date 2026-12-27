@@ -373,13 +373,10 @@ func TestIssueProjectionPreservesTheCallersRelationshipSlices(t *testing.T) {
 	visible := rig.issue(t, brokerTestProject, "Visible blocker", nil)
 	rig.makePrivate(t)
 	_, _, _, served := newRegisteredTestServer(t, testServerOptions{store: rig.database})
-	request := newDispatchRequest(t, http.MethodGet, "/api/v1/issues", nil, "bob")
-	request = request.WithContext(served.requestContext(request.Context()))
-	request, _, _, err := served.requestViewerOf(request)
-	if err != nil {
+	ctx := withRequestViewer(served.requestContext(t.Context()), model.BrowserActor("bob"))
+	if _, err := served.requestViewer(ctx); err != nil {
 		t.Fatal(err)
 	}
-	ctx := request.Context()
 	dependencies := []string{hidden, visible}
 	original := slices.Clone(dependencies)
 	issue := model.Issue{BlockedBy: dependencies, Needs: dependencies}

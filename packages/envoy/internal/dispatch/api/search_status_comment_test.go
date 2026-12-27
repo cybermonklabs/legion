@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
@@ -95,7 +96,13 @@ func TestStatusCommentSearchExclusionAloneKeepsOrdinaryText(t *testing.T) {
 		t.Run(tc.query, func(t *testing.T) {
 			query := keywords(tc.query)
 			query.Set("kind", "comment")
-			response := rig.send(t, scopedToken, http.MethodGet, "/api/v1/search?"+query.Encode(), nil)
+			request := rig.caller.presenting(t, http.MethodGet, "/api/v1/search?"+query.Encode(), scopedToken, nil)
+			if strings.HasPrefix(tc.query, "-") {
+				// Every item without the word matches, so the count reads the whole index and no plan can avoid it.
+				own, _ := storetest.WithOwnRequestStatements(request.Context())
+				request = request.WithContext(own)
+			}
+			response := rig.serve(request)
 			requireTaken(t, "search present comments", response, http.StatusOK)
 			answer := decodeBody[displaymodel.SearchResponse](t, response)
 			if answer.Total != 1 || answer.Reachable != 1 || len(answer.Results) != 1 ||

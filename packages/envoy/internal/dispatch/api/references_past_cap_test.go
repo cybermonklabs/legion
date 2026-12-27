@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -157,7 +158,7 @@ func TestAGuessedKeyInANewSpecCountsAsOneOfNoIssue(t *testing.T) {
 // for text that they type live, which the server settles with a role that sees every issue.
 func TestAGuessedKeyTellsItsWriterNothing(t *testing.T) {
 	t.Parallel()
-	rig := newPrivateProjectRig(t, testServerOptions{})
+	rig := newPrivateProjectRig(t, testServerOptions{settle: time.Hour, browserPeers: true})
 	for _, reader := range followerReaders {
 		rig.seedReader(t, reader)
 	}
@@ -178,10 +179,8 @@ func TestAGuessedKeyTellsItsWriterNothing(t *testing.T) {
 		}},
 		{"text typed live", "artifact.version", func(t *testing.T, key string) string {
 			document := uploadDocument(t, rig.handler, "/api/v1/issues/"+issue, "guess-"+key+".md", "Placeholder.\n").Artifact.ID
-			peer := connectBrowserPeer(t, documents, document)
+			peer := connectPeerAs(t, documents, document, writer)
 			testcleanup.Add(t, peer.close)
-			peer.headers.Set("X-Dispatch-User", writer)
-			peer.reconnect(t)
 			peer.edit(t, func(tree *pmdoc.Node) error {
 				typed := false
 				pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
