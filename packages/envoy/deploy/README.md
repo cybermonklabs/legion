@@ -515,6 +515,10 @@ A session relay writes no takeover payload itself: if the exact frame's kept cop
 The executor copies only that source sequence and preserves its original retention time.
 Ordinary takeover passes keep their existing age limit.
 Before enabling the cutover, deploy the eligible executor and its protected-turn grants; an unavailable executor leaves retained work waiting rather than moving it back to an ordinary connection.
+A role publish over HTTP to a listener that is no edge goes to the role service from the cutover on, so the role service must serve, and the listener must connect through the auth service, whose grant for an all-project `listener`, `webhook-listener` or `dispatch` entry holds the listener's own role send subject.
+Without either, the publish gets a `503` with `code: "maybe_stored"` and `Retry-After: 1`, and nothing is written.
+From the cutover on, a role publish needs a secrets-broker access token: one under the shared bearer or with no credential gets `403`.
+A role message that Dispatch hands to its listener gets a retryable `503`, so do not set the cutover on that listener until Dispatch sends its role messages to the role service itself.
 
 Once it serves, the listener logs one JSON line `"msg":"envoy-listener listening"` whose `addr` is
 the address it is bound to, in either mode: the port the kernel chose for `PORT=0` or for an

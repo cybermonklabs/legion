@@ -15,7 +15,6 @@ import (
 
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
-	"github.com/nats-io/nuid"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/roleframe"
@@ -47,17 +46,11 @@ func startRoleExecutor(lifetime context.Context, machine string, cfg listenerDel
 	if cfg.roleTurns == nil {
 		return nil, errors.New("role executor: role turns are required")
 	}
-	id := bus.ListenerSpelling(machine)
-	ceiling := native.CanonicalScope{Scope: "all", Projects: []string{}}
-	cctx, err := native.ListenerContextID(id, ceiling)
+	caller, err := roleServiceCallerOf(machine)
 	if err != nil {
 		return nil, err
 	}
-	subject, err := native.RoleCompletionSubject(id, cctx)
-	if err != nil {
-		return nil, err
-	}
-	prefix, err := native.RoleServiceReplyPrefix("listener", id, cctx)
+	subject, err := native.RoleCompletionSubject(caller.id, caller.contextID)
 	if err != nil {
 		return nil, err
 	}
@@ -122,11 +115,11 @@ func startRoleExecutor(lifetime context.Context, machine string, cfg listenerDel
 				reply(msg, []byte(err.Error()))
 				return
 			}
-			completion.Authority = native.RoleRequestAuthority{Ceiling: &ceiling}
+			completion.Authority = native.RoleRequestAuthority{Ceiling: &caller.ceiling}
 			body, err := native.EncodeRoleCompletionRequest(completion)
 			if err == nil {
 				var response *nats.Msg
-				response, err = executorCompletion(attempt, conn, subject, prefix, body)
+				response, err = caller.request(attempt, conn, subject, body)
 				if err == nil {
 					var answer native.RoleCompletionAnswer
 					answer, err = native.DecodeRoleCompletionAnswer(response.Data)
@@ -169,25 +162,6 @@ func startRoleExecutor(lifetime context.Context, machine string, cfg listenerDel
 		stop()
 	}()
 	return stop, nil
-}
-
-func executorCompletion(ctx context.Context, conn *nats.Conn, subject, prefix string, body []byte) (*nats.Msg, error) {
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-	if !conn.IsConnected() {
-		return nil, nats.ErrConnectionClosed
-	}
-	inbox := strings.TrimSuffix(prefix, ".") + "." + nuid.Next()
-	sub, err := conn.SubscribeSync(inbox)
-	if err != nil {
-		return nil, err
-	}
-	defer sub.Unsubscribe()
-	if err := conn.PublishMsg(&nats.Msg{Subject: subject, Reply: inbox, Data: body}); err != nil {
-		return nil, err
-	}
-	return sub.NextMsgWithContext(ctx)
 }
 
 func executorRecord(a native.RoleExecuteRequest) rolelease.SendRecord {

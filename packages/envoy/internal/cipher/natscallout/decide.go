@@ -133,10 +133,23 @@ func credentialKind(req Request) string {
 	return credentialNone
 }
 
+func withListenerSend(grant natsgrant.Permissions, entry config.NATSService) natsgrant.Permissions {
+	if !entry.AllProjects {
+		return grant
+	}
+	send, err := natsgrant.ListenerSend(entry.MachineID)
+	if err != nil {
+		return natsgrant.Permissions{}
+	}
+	grant.Publish = append(grant.Publish, send.Publish...)
+	grant.Subscribe = append(grant.Subscribe, send.Subscribe...)
+	return grant
+}
+
 func baseServiceGrant(entry config.NATSService) natsgrant.Permissions {
 	switch entry.Kind {
 	case config.NATSDispatch:
-		return withPublish(natsgrant.Dispatch(entry.MachineID), natsgrant.PrivateProjectsWrite())
+		return withPublish(withListenerSend(natsgrant.Dispatch(entry.MachineID), entry), natsgrant.PrivateProjectsWrite())
 	case config.NATSListener:
 		grant := natsgrant.Listener(entry.MachineID)
 		if entry.AllProjects {
@@ -151,7 +164,7 @@ func baseServiceGrant(entry config.NATSService) natsgrant.Permissions {
 		}
 		return withPublish(grant, natsgrant.PrivateProjectsRead())
 	case config.NATSWebhookListener:
-		return withPublish(natsgrant.WebhookListener(entry.MachineID), natsgrant.PrivateProjectsRead())
+		return withPublish(withListenerSend(natsgrant.WebhookListener(entry.MachineID), entry), natsgrant.PrivateProjectsRead())
 	case config.NATSIntakeReceiver:
 		return natsgrant.IntakeReceiver()
 	case config.NATSEdgeListener:

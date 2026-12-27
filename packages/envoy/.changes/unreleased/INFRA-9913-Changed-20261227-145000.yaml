@@ -1,0 +1,13 @@
+kind: Changed
+body: |-
+  With `ENVOY_ROLE_CONTROL_CUTOVER=true`, a listener that is no edge no longer
+  writes a role publish itself. It sends the message to the role service as
+  itself, delegating the session that the request's broker token proves, and
+  answers from the service's answer. The auth service gives each all-project
+  listener, webhook listener and Dispatch identity its own role send subject and
+  reply prefix, with no lease read. After the cutover a role publish without a
+  broker token gets `403`, and a role message that Dispatch hands to its listener
+  gets a retryable `503`: move Dispatch's role sends to the role service first.
+time: 2026-12-27T14:50:00Z
+custom:
+    Issue: INFRA-9913

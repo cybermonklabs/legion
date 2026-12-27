@@ -1,0 +1,31 @@
+# nats-verify-role-send-lease-read: role-send-grant takes a role send beside a read of the role leases.
+# package: ./natslayout/verify/
+# must fail: TestRoleSendGrantRefusesAnySendButAListenersOwn/first-hold/listener/lease-info
+# must fail: TestRoleSendGrantRefusesAnySendButAListenersOwn/first-hold/listener/lease-get
+# must fail: TestRoleSendGrantRefusesAnySendButAListenersOwn/first-hold/listener/lease-direct-get
+# must fail: TestRoleSendGrantRefusesAnySendButAListenersOwn/first-hold/webhook-listener/lease-info
+# must fail: TestRoleSendGrantRefusesAnySendButAListenersOwn/first-hold/webhook-listener/lease-get
+# must fail: TestRoleSendGrantRefusesAnySendButAListenersOwn/first-hold/webhook-listener/lease-direct-get
+# must fail: TestRoleSendGrantRefusesAnySendButAListenersOwn/first-hold/dispatch/lease-info
+# must fail: TestRoleSendGrantRefusesAnySendButAListenersOwn/first-hold/dispatch/lease-get
+# must fail: TestRoleSendGrantRefusesAnySendButAListenersOwn/first-hold/dispatch/lease-direct-get
+# must fail: TestRoleSendGrantRefusesAnySendButAListenersOwn/containment/listener/lease-info
+# must fail: TestRoleSendGrantRefusesAnySendButAListenersOwn/containment/listener/lease-get
+# must fail: TestRoleSendGrantRefusesAnySendButAListenersOwn/containment/listener/lease-direct-get
+# must fail: TestRoleSendGrantRefusesAnySendButAListenersOwn/containment/webhook-listener/lease-info
+# must fail: TestRoleSendGrantRefusesAnySendButAListenersOwn/containment/webhook-listener/lease-get
+# must fail: TestRoleSendGrantRefusesAnySendButAListenersOwn/containment/webhook-listener/lease-direct-get
+# must fail: TestRoleSendGrantRefusesAnySendButAListenersOwn/containment/dispatch/lease-info
+# must fail: TestRoleSendGrantRefusesAnySendButAListenersOwn/containment/dispatch/lease-get
+# must fail: TestRoleSendGrantRefusesAnySendButAListenersOwn/containment/dispatch/lease-direct-get
+--- a/packages/envoy/natslayout/verify/rules.go
++++ b/packages/envoy/natslayout/verify/rules.go
+@@ -742,7 +742,7 @@
+ 			continue
+ 		}
+ 		for _, allow := range o.grant.Publish {
+-			if slices.ContainsFunc(leaseReads, func(read string) bool { return publishes(allow, read) }) {
++			if ownSend == "" && slices.ContainsFunc(leaseReads, func(read string) bool { return publishes(allow, read) }) {
+ 				j.refuse(RuleRoleSendGrant, o.account, allow, "%s holds a role send beside a read of the role leases, which only the executor holds", occupantName(o.Occupant))
+ 			}
+ 		}

@@ -66,6 +66,11 @@ func Grants(sessionID string, machineIDs, projects []string) (map[string]Permiss
 			return nil, err
 		}
 		grants["ListenerExecutor("+id+")"] = executor
+		send, err := ListenerSend(id)
+		if err != nil {
+			return nil, err
+		}
+		grants["ListenerSend("+id+")"] = send
 		grants["Listener("+id+")"] = Listener(id)
 		grants["ListenerHost("+id+")"] = ListenerHost(id)
 		grants["WebhookListener("+id+")"] = WebhookListener(id)

@@ -6,6 +6,7 @@ import (
 
 	"github.com/nats-io/nats-server/v2/server"
 
+	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/listenerwire/native"
@@ -39,6 +40,7 @@ var rules = []func(*judge){
 	bookingImport,
 	controlDirectGet,
 	roleExecuteGrant,
+	roleSendGrant,
 	wakeCrossing,
 	ownerWakeCrossing,
 	familyCoverage,
@@ -686,6 +688,65 @@ func isCanonicalListenerExecutor(o occupant) bool {
 		}
 	}
 	return false
+}
+
+func ownListenerSend(o occupant) (send, reply string) {
+	if !slices.Contains([]string{natsgrant.KindListener, natsgrant.KindWebhookListener, natsgrant.KindDispatch}, o.Kind) {
+		return "", ""
+	}
+	durable := jsAPI + "CONSUMER.INFO." + bus.Stream + "." + consumernames.ListenerDurablePrefix
+	for _, allow := range o.grant.Publish {
+		id, ok := strings.CutPrefix(allow, durable)
+		if !ok {
+			continue
+		}
+		contextID, err := native.ListenerContextID(id, native.CanonicalScope{Scope: native.RoleScopeAll})
+		if err != nil {
+			continue
+		}
+		subject, sendErr := native.RoleSendSubject(native.RoleCallerListener, id, contextID)
+		prefix, replyErr := native.RoleServiceReplyPrefix(native.RoleCallerListener, id, contextID)
+		if sendErr == nil && replyErr == nil {
+			return subject, prefix + ".>"
+		}
+	}
+	return "", ""
+}
+
+func roleSendGrant(j *judge) {
+	sends := native.RoleServicePrefix + native.RoleSendVerb + "." + native.RoleCallerListener + ".>"
+	replies := natsgrant.ReplyRoot + "." + native.RoleCallerListener + ".>"
+	leases := kvStream + topology.RoleLeaseBucket
+	leaseReads := []string{jsAPI + "STREAM.INFO." + leases, jsAPI + "STREAM.MSG.GET." + leases, jsAPI + "DIRECT.GET." + leases, jsAPI + "DIRECT.GET." + leases + ".>"}
+	for _, o := range j.placed(natslayout.ClientsAccount) {
+		if !o.hasGrant || o.Kind == natslayout.KindStatic {
+			continue
+		}
+		publishes := func(allow, subject string) bool {
+			meet, ok := natsgrant.SubjectsMeet(allow, subject)
+			return ok && !slices.ContainsFunc(o.grant.PublishDeny, func(deny string) bool { return subjectUnder(meet, deny) })
+		}
+		ownSend, ownReply := ownListenerSend(o)
+		for _, allow := range o.grant.Publish {
+			if allow != ownSend && publishes(allow, sends) {
+				j.refuse(RuleRoleSendGrant, o.account, allow, "%s publishes a listener's role send that is not its own", occupantName(o.Occupant))
+			}
+		}
+		for _, allow := range o.grant.Subscribe {
+			subject, queue := splitSubscribeEntry(allow)
+			if meet, ok := natsgrant.SubjectsMeet(subject, replies); ok && allow != ownReply && !denyCoversSubscribe(o.grant.SubscribeDeny, meet, queue) {
+				j.refuse(RuleRoleSendGrant, o.account, allow, "%s reads a listener's role replies that are not its own", occupantName(o.Occupant))
+			}
+		}
+		if ownSend == "" || !slices.Contains(o.grant.Publish, ownSend) || isCanonicalListenerExecutor(o) {
+			continue
+		}
+		for _, allow := range o.grant.Publish {
+			if slices.ContainsFunc(leaseReads, func(read string) bool { return publishes(allow, read) }) {
+				j.refuse(RuleRoleSendGrant, o.account, allow, "%s holds a role send beside a read of the role leases, which only the executor holds", occupantName(o.Occupant))
+			}
+		}
+	}
 }
 
 func splitSubscribeEntry(entry string) (subject, queue string) {

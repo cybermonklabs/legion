@@ -1,0 +1,16 @@
+# nats-role-send-with-executor-rows: a webhook listener's and Dispatch's grant, as this service takes it, gains the executor's rows with its own role send, so it reads the role leases and takes executions.
+# package: ./internal/cipher/natscallout/
+# must fail: TestEachListenerIdentityAloneReceivesItsOwnRoleSend/webhook-listener
+# must fail: TestEachListenerIdentityAloneReceivesItsOwnRoleSend/dispatch
+# must fail: TestOnlyAllProjectListenerEntriesReceiveExecutorRows
+--- a/packages/envoy/internal/cipher/natscallout/decide.go
++++ b/packages/envoy/internal/cipher/natscallout/decide.go
+@@ -137,7 +137,7 @@
+ 	if !entry.AllProjects {
+ 		return grant
+ 	}
+-	send, err := natsgrant.ListenerSend(entry.MachineID)
++	send, err := natsgrant.ListenerExecutor(entry.MachineID)
+ 	if err != nil {
+ 		return natsgrant.Permissions{}
+ 	}

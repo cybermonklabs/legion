@@ -27,10 +27,14 @@ The three share one module, which pins their dependency versions, and one image;
   Its turn, holder-policy and copy reads, payload and binding writes, completions and replies remain on that connection; loss cancels accepted work rather than transferring it to the next attempt.
   At the role-control cutover, this connection also owns role-lane forwarding, retained-copy sweeps and takeover payload writes, each within the role's protected turn.
   Ordinary connections stop those writers; a session relay records a missing frame takeover and retries, acknowledging only after the executor's exact frame copy is stored on its kept lane.
+  At the same cutover a listener that takes a role publish over HTTP writes no role payload: it asks the role service to send it, as itself, delegating the session or Legion daemon that the request's broker token proves.
+  The listener still settles what the service's send does not carry (the holder's own echo, a delivery mode the holder does not advertise, a hand-off to a stopped agent's Legion daemon) and answers the rest from the service's answer.
+  An edge listener is outside this rule: it runs no executor, holds no send grant and still writes a role message to its holder itself.
   A per-frame takeover copies only its named source sequence, preserving the original retention anchor without extending ordinary takeover age limits.
   The account layout carries execution from `ROLE` to `CLIENTS` and its static reply prefix back through exact same-name core stream imports, so neither crossing rewrites the reply.
   Only a verified all-project listener executor may subscribe to that execution queue or publish those replies; a wider static allow must deny both families in both directions.
   Listener, listener-host, webhook-listener, webhook-listener-host and Edge grants may request claims and releases only under their own listener id; these requests confer no executor or lease-read authority, and Host and Dispatch receive none.
+  A verified all-project listener, webhook listener or Dispatch identity may publish its own listener send subject and read its own reply prefix; that grant confers no lease read, turn write or execution, and no static user, Host or Edge receives it.
   The storage-only `ROLE` account may publish the shared Legion wake through its own same-name service import, not a project wake.
   A legacy claim reset owns another fresh non-reconnecting connection, preserves the leader-read holder bytes or epoch marker, and returns only its acknowledged frozen snapshot.
   An unknown acknowledgement or changed stream history supplies no snapshot; the reset fences old conditional writes but does not stop an issuer from reading again.

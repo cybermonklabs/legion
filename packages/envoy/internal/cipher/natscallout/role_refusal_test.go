@@ -4,6 +4,8 @@ package natscallout
 
 import (
 	"context"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -12,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/config"
 	"github.com/sjawhar/envoy/internal/cipher/identity"
 	"github.com/sjawhar/envoy/internal/cipher/identity/boot"
+	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/natsgrant"
 )
@@ -71,5 +74,42 @@ func TestOnlyAllProjectListenerEntriesReceiveExecutorRows(t *testing.T) {
 		} else {
 			require.NotContains(t, grant.Subscribe, queue)
 		}
+	}
+}
+
+func TestEachListenerIdentityAloneReceivesItsOwnRoleSend(t *testing.T) {
+	contextID, err := native.ListenerContextID("example-machine", native.CanonicalScope{Scope: "all"})
+	require.NoError(t, err)
+	send := "envoy.roles.v1.send.listener.example-machine." + contextID
+	reply := "_INBOX_envoy.listener.example-machine." + contextID + ".>"
+	senders := []config.NATSServiceKind{config.NATSListener, config.NATSWebhookListener, config.NATSDispatch}
+	overlapping := func(entries []string, pattern string) []string {
+		return slices.DeleteFunc(slices.Clone(entries), func(entry string) bool {
+			return !natsgrant.SubjectsOverlap(strings.Fields(entry)[0], pattern)
+		})
+	}
+	for _, kind := range config.NATSServiceKinds() {
+		if kind == config.NATSOperator || kind == config.NATSRoleRPC {
+			continue
+		}
+		t.Run(string(kind), func(t *testing.T) {
+			for _, grant := range admittedServiceGrants(t, kind, nil) {
+				sends := overlapping(grant.Publish, "envoy.roles.v1.send.listener.>")
+				replies := overlapping(grant.Subscribe, "_INBOX_envoy.listener.>")
+				if !slices.Contains(senders, kind) {
+					require.Empty(t, sends)
+					require.Empty(t, replies)
+					continue
+				}
+				require.Equal(t, []string{send}, sends)
+				require.Equal(t, []string{reply}, replies)
+				executes := kind == config.NATSListener
+				require.Equal(t, executes, len(overlapping(grant.Subscribe, "envoy.roles.v1.execute")) > 0)
+				for _, read := range []string{"$JS.API.STREAM.INFO.KV_envoy_role_leases", "$JS.API.STREAM.MSG.GET.KV_envoy_role_leases"} {
+					require.Equal(t, executes, len(overlapping(grant.Publish, read)) > 0, read)
+				}
+				require.Empty(t, overlapping(grant.Publish, "$JS.API.DIRECT.GET.KV_envoy_role_leases.>"))
+			}
+		})
 	}
 }
