@@ -113,10 +113,7 @@ create table public.search_upkeep_state (
 insert into public.search_upkeep_state (id) values (true);
 
 -- The age index answers the oldest stored window under each foreign (or absent) model, without
--- walking any window whose newer text waits in the queue. Its predicate is no filter: every row has
--- one of these kinds (refs.WindowKinds). It keeps the index from serving a lookup by kind and id,
--- which names no literal kind. Without it a plan made while the table is nearly empty could take
--- this index for that lookup, and read every age of the kind for each window.
+-- walking any window whose newer text waits in the queue.
 create table public.search_upkeep_window_ages (
   kind text not null,
   id text not null,
@@ -124,8 +121,7 @@ create table public.search_upkeep_window_ages (
   written_at timestamptz not null,
   primary key (kind, id)
 );
-create index search_upkeep_window_ages_model on public.search_upkeep_window_ages (kind, model, written_at)
-  where kind in ('document_block', 'comment_block', 'message_block', 'ask_part');
+create index search_upkeep_window_ages_model on public.search_upkeep_window_ages (kind, model, written_at);
 
 -- An unindexed touch column and half-empty pages let a slot be updated without an index write.
 -- The next migration seeds the slots; writers take them in slot order before reading each other.
