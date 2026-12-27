@@ -35,6 +35,7 @@ go_test(
         "minute_fence_test.go",
         "reader_live_test.go",
         "stall_process_test.go",
+        "token_read_test.go",
     ],
     args = ["-test.parallel=8"],  # keep
     embed = [":auditreader"],

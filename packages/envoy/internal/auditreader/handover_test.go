@@ -1,7 +1,7 @@
 package auditreader
 
 import (
-	"encoding/base64"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -16,6 +16,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/natscred"
 )
 
 type driven struct {
@@ -80,6 +81,33 @@ func (d *driven) tends(t *testing.T, clock string) {
 	t.Helper()
 	d.runs(clock)
 	d.tend(t.Context())
+}
+
+func (d *driven) tend(ctx context.Context) {
+	d.Reader.tend(ctx)
+	if _, held := d.config.Token.(*heldToken); held || !d.acquiring {
+		return
+	}
+	select {
+	case read := <-d.tokens:
+		d.acceptToken(ctx, read)
+	case <-ctx.Done():
+	}
+}
+
+func (d *driven) renewsAt(t *testing.T, clock string) bool {
+	t.Helper()
+	d.at, d.dialNext = at(clock), time.Time{}
+	d.tend(t.Context())
+	return d.dialling
+}
+
+func (d *driven) presents(t *testing.T, end string) {
+	t.Helper()
+	made := testwait.Receive(t, "the renewal's CONNECT", d.dialled)
+	require.NoError(t, made.err)
+	t.Cleanup(made.link.close)
+	require.True(t, at(end).Equal(made.link.tokenExpiry), "CONNECT presents a token that ends at %s", made.link.tokenExpiry)
 }
 
 func (d *driven) confirmedDial(t *testing.T) dialled {
@@ -532,8 +560,14 @@ func (text tokenText) Read() (string, error) { return string(text), nil }
 
 func TestATokenThatEndsFirstIsReplacedByALaterOneAlone(t *testing.T) {
 	t.Parallel()
-	token := func(end string) tokenText {
-		return tokenText("e30." + base64.RawURLEncoding.EncodeToString(fmt.Appendf(nil, `{"exp":%d}`, at(end).Unix())) + ".c2ln")
+	token := func(end string) tokenText { return expiringToken(at(end)) }
+	renewing := func(t *testing.T, started, connected, end string, held tokenText) *driven {
+		t.Helper()
+		d, _, _ := fenceDriven(t)
+		url, _ := newFencePeer(t)
+		d.config.Servers, d.config.Token = []string{url}, held
+		d.current.started, d.current.connected, d.current.tokenExpiry = at(started), at(connected), at(end)
+		return d
 	}
 	for _, row := range []struct {
 		name, current, before, due string
@@ -545,34 +579,41 @@ func TestATokenThatEndsFirstIsReplacedByALaterOneAlone(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			for held, want := range row.held {
-				r := New(Config{Out: &written{}, Token: token(held), Log: slog.New(slog.DiscardHandler), Timing: Deployed()})
-				r.current = &link{started: at("0s"), connected: at("0s"), confirmed: at("0s"), tokenExpiry: at(row.current)}
-				require.False(t, r.wantsConnection(at(row.before)))
-				require.Equal(t, want, r.wantsConnection(at(row.due)), "the file holds a token that ends at %s", held)
+				d := renewing(t, "0s", "0s", row.current, token(held))
+				require.False(t, d.renewsAt(t, row.before))
+				require.Equal(t, want, d.renewsAt(t, row.due), "the file holds a token that ends at %s", held)
+				if want {
+					d.presents(t, held)
+				}
 			}
 		})
 	}
-	t.Run("user life and lame duck do not require a later token", func(t *testing.T) {
-		r := New(Config{Out: &written{}, Token: token("960s"), Log: slog.New(slog.DiscardHandler), Timing: Deployed()})
-		r.current = &link{started: at("0s"), connected: at("0s"), tokenExpiry: at("960s")}
-		require.False(t, r.wantsConnection(at("599s")))
-		require.True(t, r.wantsConnection(at("600s")))
-		r.current.tokenExpiry, r.current.lameDuck = at("840s"), true
-		require.True(t, r.wantsConnection(at("100s")))
+	t.Run("user life does not require a later token", func(t *testing.T) {
+		d := renewing(t, "0s", "0s", "960s", token("960s"))
+		require.False(t, d.renewsAt(t, "599s"))
+		require.True(t, d.renewsAt(t, "600s"))
+		d.presents(t, "960s")
+	})
+	t.Run("lame duck does not require a later token", func(t *testing.T) {
+		d := renewing(t, "0s", "0s", "840s", token("840s"))
+		require.False(t, d.renewsAt(t, "100s"))
+		d.current.lameDuck = true
+		require.True(t, d.renewsAt(t, "100s"))
+		d.presents(t, "840s")
 	})
 	t.Run("admission interval keeps an ambiguous token limiting", func(t *testing.T) {
-		r := New(Config{Out: &written{}, Token: token("902s"), Log: slog.New(slog.DiscardHandler), Timing: Deployed()})
-		r.current = &link{started: at("0s"), connected: at("4s"), confirmed: at("4s"), tokenExpiry: at("902s")}
-		require.False(t, r.wantsConnection(at("598s")))
-		require.False(t, r.wantsConnection(at("600s")), "902 can limit a user admitted within 0..4")
-		r.config.Token = token("903s")
-		require.True(t, r.wantsConnection(at("600s")))
+		d := renewing(t, "0s", "4s", "902s", token("902s"))
+		require.False(t, d.renewsAt(t, "598s"))
+		require.False(t, d.renewsAt(t, "600s"), "902 can limit a user admitted within 0..4")
+		d.config.Token = token("903s")
+		require.True(t, d.renewsAt(t, "600s"))
+		d.presents(t, "903s")
 	})
 	t.Run("whole-second expiry schedules no later than the earliest feasible end", func(t *testing.T) {
-		r := New(Config{Out: &written{}, Token: token("960s"), Log: slog.New(slog.DiscardHandler), Timing: Deployed()})
-		r.current = &link{started: at("0.9s"), connected: at("4s"), confirmed: at("4s"), tokenExpiry: at("960s")}
-		require.False(t, r.wantsConnection(at("599.9s")))
-		require.True(t, r.wantsConnection(at("600s")))
+		d := renewing(t, "0.9s", "4s", "960s", token("960s"))
+		require.False(t, d.renewsAt(t, "599.9s"))
+		require.True(t, d.renewsAt(t, "600s"))
+		d.presents(t, "960s")
 	})
 	t.Run("the presented credential satisfies the limiting-token condition", func(t *testing.T) {
 		d := drive(t)
@@ -589,14 +630,33 @@ func TestATokenThatEndsFirstIsReplacedByALaterOneAlone(t *testing.T) {
 		require.Len(t, d.config.Token.(*sequenceToken).values, 1, "the independent rollback read must remain unused")
 	})
 	t.Run("a failed token read holds only token-limited renewal", func(t *testing.T) {
-		r := New(Config{Out: &written{}, Token: &sequenceToken{err: io.ErrUnexpectedEOF}, Log: slog.New(slog.DiscardHandler), Timing: Deployed()})
-		r.current = &link{started: at("0s"), connected: at("4s"), confirmed: at("4s"), tokenExpiry: at("840s")}
-		require.False(t, r.wantsConnection(at("540s")))
-		require.Equal(t, at("545s"), r.dialNext)
-		r.current.lameDuck = true
-		require.True(t, r.wantsConnection(at("540s")))
-		r.current = nil
-		require.True(t, r.wantsConnection(at("540s")))
+		d := renewing(t, "0s", "4s", "840s", "")
+		failed := &sequenceToken{err: io.ErrUnexpectedEOF}
+		tends := func(clock string, held natscred.TokenReader) bool {
+			d.at, d.config.Token = at(clock), held
+			d.tend(t.Context())
+			return d.dialling
+		}
+		d.dialNext = time.Time{}
+		require.False(t, tends("540s", failed))
+		require.False(t, tends("544.9s", token("841s")), "the retry waits its 5 seconds")
+		require.False(t, tends("545s", token("840s")), "an unchanged token renews nothing")
+		d.current.lameDuck = true
+		require.False(t, tends("550s", failed))
+		require.False(t, tends("554.9s", token("840s")), "a lame duck keeps the same retry")
+		require.True(t, tends("555s", token("840s")), "a lame duck takes the same token once it can be read")
+		d.presents(t, "840s")
+	})
+	t.Run("a failed token read backs off a reconnect", func(t *testing.T) {
+		d := renewing(t, "0s", "0s", "840s", "")
+		d.current, d.config.Token = nil, &sequenceToken{err: io.ErrUnexpectedEOF}
+		require.False(t, d.renewsAt(t, "540s"))
+		require.Equal(t, at("540.1s"), d.dialNext)
+		require.False(t, d.renewsAt(t, "540.1s"))
+		require.Equal(t, at("540.3s"), d.dialNext, "a second failure doubles the wait")
+		d.config.Token = token("800s")
+		require.True(t, d.renewsAt(t, "540.3s"))
+		d.presents(t, "800s")
 	})
 }
 

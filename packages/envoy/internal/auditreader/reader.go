@@ -55,8 +55,8 @@ type Config struct {
 	Timing  Timing
 }
 
-// Reader owns transport state and accounting on Run's goroutine; connection and subscription
-// confirmation waits run apart from it. A blocked Out also stops Ready from answering.
+// Reader owns transport state and accounting on Run's goroutine; credential reads, connections and
+// subscription confirmation waits run apart from it. A blocked Out also stops Ready from answering.
 type Reader struct {
 	config Config
 	ledger ledger
@@ -64,7 +64,8 @@ type Reader struct {
 	current, next *link
 	pending       *link
 	dialled       chan dialled
-	dialToken     string
+	tokens        chan tokenRead
+	acquiring     bool
 	dialling      bool
 	dialOverlap   bool
 	dialPrefixes  []*idPrefix
@@ -84,6 +85,12 @@ type dialled struct {
 	confirmed time.Time
 }
 
+type tokenRead struct {
+	link  *link
+	token string
+	err   error
+}
+
 type comparisonRead struct {
 	id string
 	at time.Time
@@ -94,6 +101,7 @@ func New(config Config) *Reader {
 		config:  config,
 		ledger:  ledger{out: config.Out, replica: config.Replica, makers: config.Makers, minute: config.Timing.Minute},
 		dialled: make(chan dialled),
+		tokens:  make(chan tokenRead, 1),
 		asks:    make(chan chan error),
 		buffer:  eventBuffer,
 		now:     time.Now,
@@ -140,6 +148,8 @@ func (r *Reader) Run(ctx context.Context) error {
 			r.next.lameDuck = true
 		case made := <-r.dialled:
 			r.acceptDial(ctx, made)
+		case read := <-r.tokens:
+			r.acceptToken(ctx, read)
 		case ask := <-r.asks:
 			r.ledger.roll(r.now())
 			for r.loseClosed() {
@@ -205,9 +215,44 @@ func (r *Reader) tend(ctx context.Context) {
 			r.endOverlap()
 		}
 	}
-	if r.dialling || r.next != nil || now.Before(r.dialNext) || !r.wantsConnection(now) {
+	if r.acquiring || r.dialling || r.next != nil || now.Before(r.dialNext) {
 		return
 	}
+	if wants, _ := r.wantsConnection(now); wants {
+		r.readToken(now)
+	}
+}
+
+func (r *Reader) readToken(now time.Time) {
+	r.acquiring = true
+	r.dialNext = now.Add(r.config.Timing.Retry)
+	current := r.current
+	go func() {
+		token, err := r.token()
+		r.tokens <- tokenRead{link: current, token: token, err: err}
+	}()
+}
+
+func (r *Reader) acceptToken(ctx context.Context, read tokenRead) {
+	r.acquiring = false
+	for r.loseClosed() {
+	}
+	now := r.now()
+	if r.current != read.link && (r.current != nil || read.err != nil || now.Before(r.dialNext)) {
+		return
+	}
+	wants, later := r.wantsConnection(now)
+	switch {
+	case read.err != nil && later:
+		r.complain("the audit reader keeps its connection", read.err)
+	case read.err != nil:
+		r.notConnected(read.err)
+	case wants && (!later || tokenEnd(read.token).After(r.current.tokenExpiry)):
+		r.startDial(ctx, now, read.token)
+	}
+}
+
+func (r *Reader) startDial(ctx context.Context, now time.Time, token string) {
 	r.dialling = true
 	r.dialOverlap = r.current != nil
 	r.dialReads = nil
@@ -215,8 +260,6 @@ func (r *Reader) tend(ctx context.Context) {
 		r.ledger.startOverlap()
 	}
 	r.dialNext = now.Add(r.config.Timing.Retry)
-	token := r.dialToken
-	r.dialToken = ""
 	go func() {
 		made, err := r.dial(token)
 		select {
@@ -227,33 +270,19 @@ func (r *Reader) tend(ctx context.Context) {
 	}()
 }
 
-func (r *Reader) wantsConnection(now time.Time) bool {
-	r.dialToken = ""
+func (r *Reader) wantsConnection(now time.Time) (wants, later bool) {
 	l, timing := r.current, r.config.Timing
 	if l == nil || l.lameDuck {
-		return true
+		return true, false
 	}
 	due := userEnd(l.started, timing)
 	if !l.tokenExpiry.IsZero() && l.tokenExpiry.Before(due) {
 		due = l.tokenExpiry
 	}
 	if now.Before(due.Add(-timing.RenewBefore)) {
-		return false
+		return false, false
 	}
-	if l.tokenExpiry.IsZero() || !l.tokenExpiry.Before(userEnd(l.connected, timing)) {
-		return true
-	}
-	r.dialNext = now.Add(timing.Retry)
-	token, err := r.token()
-	if err != nil {
-		r.complain("the audit reader keeps its connection", err)
-		return false
-	}
-	if !tokenEnd(token).After(l.tokenExpiry) {
-		return false
-	}
-	r.dialToken = token
-	return true
+	return true, !l.tokenExpiry.IsZero() && l.tokenExpiry.Before(userEnd(l.connected, timing))
 }
 
 func userEnd(admitted time.Time, timing Timing) time.Time {
@@ -336,11 +365,7 @@ func (r *Reader) adopt(made dialled) {
 		}
 		r.releasePrefixes(r.dialPrefixes)
 		r.dialPrefixes = nil
-		r.complain("the audit reader did not connect to the hub", made.err)
-		if r.current == nil {
-			r.dialNext = r.now().Add(min(beat<<r.failures, r.config.Timing.Retry))
-			r.failures = min(r.failures+1, 10)
-		}
+		r.notConnected(made.err)
 		return
 	}
 	r.failures, r.complainedAt = 0, time.Time{}
@@ -360,6 +385,14 @@ func (r *Reader) adopt(made dialled) {
 	r.next = made.link
 	for _, read := range reads {
 		r.compare(read.id, read.at)
+	}
+}
+
+func (r *Reader) notConnected(err error) {
+	r.complain("the audit reader did not connect to the hub", err)
+	if r.current == nil {
+		r.dialNext = r.now().Add(min(beat<<r.failures, r.config.Timing.Retry))
+		r.failures = min(r.failures+1, 10)
 	}
 }
 

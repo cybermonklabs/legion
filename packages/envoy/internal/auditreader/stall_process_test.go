@@ -498,7 +498,7 @@ func runStalledReaderProcess(settings string) error {
 		Out: os.Stdout, Log: slog.New(slog.NewJSONHandler(os.Stderr, nil)), Timing: timing,
 	})
 	r.now = func() time.Time { return time.Unix(0, clock.Load()).UTC() }
-	connection, err := r.dial("")
+	connection, err := r.dial(config.Token)
 	if err != nil {
 		return err
 	}

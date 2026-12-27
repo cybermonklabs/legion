@@ -63,11 +63,6 @@ const (
 
 func (r *Reader) dial(token string) (*link, error) {
 	var err error
-	if token == "" {
-		if token, err = r.token(); err != nil {
-			return nil, err
-		}
-	}
 	l := &link{
 		events: make(chan *nats.Msg, r.buffer), closed: make(chan closure, 1), lame: make(chan struct{}, 1),
 		started: time.Now(), ids: map[string]struct{}{}, missing: map[string]struct{}{},

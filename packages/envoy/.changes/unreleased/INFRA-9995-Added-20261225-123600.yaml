@@ -28,6 +28,9 @@ body: |-
   rising bound marks every undecided minute since the last successful sample, through actual observation.
   Renewal schedules conservatively
   from admission bounds and applies a limiting-token condition to the credential presented to CONNECT.
+  A token file that does not answer stops neither reading, heartbeats nor readiness: the reader makes one
+  read at a time, uses its result under the policy of the connection current at that moment, and stops
+  without waiting for it.
   Account-move refusals keep the stream named in their subject.
   Every audit answer requires a readable type; an unreadable answer counts as a drop even when its
   subject names no stream write. Startup refuses empty or hostless server URLs, URL credentials and

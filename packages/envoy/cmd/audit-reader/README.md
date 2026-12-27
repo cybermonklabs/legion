@@ -181,6 +181,13 @@ A token that can end before the latest feasible user end requires a later token 
 The credential selected by that check is the one presented to CONNECT.
 Lame-duck renewal does not wait for a later file token.
 
+The reader reads the token file apart from its events, and makes one read at a time.
+While a read does not answer, the current connection still reads events, closes minutes and answers `/readyz`.
+That wait is not an overlap of connections: the overlap starts when the reader accepts the token and dials.
+If the current connection closes during the read, the reader waits for that read and starts no second one, so the gap lasts at least until the read ends.
+After such a close, or once the server shuts down for an update, the token of that read need not be a later one.
+A reader that stops does not wait for the read, and a token that comes after the stop opens no connection.
+
 Shutdown takes its cutoff before accounting for closed connections.
 It applies no reading epoch after that cutoff and ends an open disconnect there, while retaining terminal writes and all pending drop records.
 
