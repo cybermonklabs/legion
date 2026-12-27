@@ -205,7 +205,7 @@ def _extract_go_module_proxy_impl(ctx):
     out = ctx.actions.declare_directory(ctx.label.name)
     ctx.actions.run(
         arguments = ["-xf", ctx.file.archive.path, "-C", out.dirname, "--one-top-level=" + out.basename],
-        executable = ctx.attr._tar[DefaultInfo].files_to_run,
+        executable = ctx.attr.tar[DefaultInfo].files_to_run,
         execution_requirements = {"block-network": "1"},
         inputs = [ctx.file.archive],
         mnemonic = "ExtractGoModuleProxy",
@@ -213,13 +213,25 @@ def _extract_go_module_proxy_impl(ctx):
     )
     return [DefaultInfo(files = depset([out]), runfiles = ctx.runfiles([out]))]
 
-extract_go_module_proxy = rule(
+_extract_go_module_proxy = rule(
     implementation = _extract_go_module_proxy_impl,
     attrs = {
         "archive": attr.label(mandatory = True, allow_single_file = [".tar"]),
-        "_tar": attr.label(default = "@tar//:tar", executable = True, cfg = "exec"),
+        "tar": attr.label(mandatory = True, executable = True, cfg = "target"),
     },
 )
+
+def extract_go_module_proxy(name, **kwargs):
+    """The directory that a tar archive of a module proxy holds.
+
+    The macro sets tar, and not in the exec configuration, so that a query of the build graph shows it
+    (bazel/clickhouse/state.bzl says why).
+
+    Args:
+      name: the target's name, and the name of the directory.
+      **kwargs: archive, the tar file, and the common attributes.
+    """
+    _extract_go_module_proxy(name = name, tar = Label("@tar//:tar"), **kwargs)
 
 def _pinned_go_module_proxy_impl(rctx):
     if rctx.attr.base_state:
