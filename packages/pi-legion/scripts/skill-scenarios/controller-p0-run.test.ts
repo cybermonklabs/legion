@@ -181,6 +181,7 @@ beforeAll(async () => {
 
 const TARGET_TERM_AFTER_END_MS = 5_000;
 const FAILURE_PRINT_MS = 500;
+const LOOP_REPORT_MS = 1_000;
 
 function shellTime(): { readonly leftMs: number; readonly cleanupMs: number } {
   const end = process.env.LEGION_DEADLINE_END;
@@ -234,7 +235,7 @@ exit "$status"
   const command = args.map((arg) => (path.isAbsolute(arg) ? path.basename(arg) : arg)).join(" ");
   const { leftMs, cleanupMs } = shellTime();
   const bound = Math.floor(Math.min(timeout, leftMs));
-  if (bound <= 0) throw new Error(`${command} was not started: the target has no time left for it`);
+  if (bound <= 0) throw new Error(`${command} was not started: no time is left for it`);
   const started = performance.now();
   const shell = ["timeout", `--kill-after=${cleanupMs / 1_000}`, `${bound / 1_000}`, "bash"];
   const result = Bun.spawnSync([...shell, ...args], {
@@ -485,7 +486,6 @@ function scoredControllerRun(work: string, env: Record<string, string> = {}) {
 test.skipIf(skip)(
   "controller-p0 T36: the label's controller takes the daemon's start once its kept tick is held, then reads the tick in the turn the card wake opens, and exits idle",
   () => {
-    useRowGuard(60_000);
     const work = path.join(workRoot, "kept-tick");
     try {
       const { launch, paneEnv, ready, rpc, cardWakes, card, wake, assistants } =
@@ -511,8 +511,7 @@ test.skipIf(skip)(
     } finally {
       dropRunDatabases(work);
     }
-  },
-  60_000
+  }
 );
 
 const T38_STARTUP_TURN_CAP_MS = 3000;
@@ -520,7 +519,6 @@ const T38_STARTUP_TURN_CAP_MS = 3000;
 test.skipIf(skip)(
   "controller-p0 T38: with no start, the label's controller holds its kept tick until the pane's 3 s startup cap passes, then wakes on it, runs one turn and exits idle",
   () => {
-    useRowGuard(60_000);
     const work = path.join(workRoot, "start-cap");
     try {
       const { paneEnv, rpc, cardWakes, card, wake, assistants } = scoredControllerRun(work, {
@@ -546,8 +544,7 @@ test.skipIf(skip)(
     } finally {
       dropRunDatabases(work);
     }
-  },
-  60_000
+  }
 );
 
 const captureInline = "Inline notes from the capture.\n";
@@ -843,7 +840,7 @@ test.skipIf(skip)(
           CONTROLLER_P0_FOREIGN_REQUEST: request,
           CONTROLLER_P0_FOREIGN_REPORT: report,
           LEGION_PROOF_DEADLINE_MS: String(
-            Date.now() + Math.floor(Math.min(timeLeft(), shellTime().leftMs - 1_000))
+            Date.now() + Math.floor(Math.min(timeLeft(), shellTime().leftMs - LOOP_REPORT_MS))
           ),
         },
       });

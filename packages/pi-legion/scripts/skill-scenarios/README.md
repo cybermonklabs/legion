@@ -31,7 +31,7 @@ T36 and T38 share the scored-case input set; T37 has the capture input set.
 `:bun_test_controller_p0_scored_inputs` and `:bun_test_controller_p0_capture_inputs` run the same input guard against those sets.
 The guard names each missing import, literal path, computed read declared by the case, or file in a listed directory.
 Outside Bazel `controller-p0-inputs.test.ts` checks both sets against the checkout.
-The capture's process-readiness loops use the row deadline, with the shared wait's margin, instead of waiting through the target's limit.
+The capture's process-readiness loops end 1 s before the row stops the shell that runs them, so a loop that gives up still names what it waited for.
 
 ## RPC evidence
 
