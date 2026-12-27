@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  A write that names an issue in its path or body reads, before it takes any lock, that the issue
+  exists. A write naming a key no issue has yet answers its missing-issue refusal at once, instead
+  of queueing behind the owner lock of the create that is numbering that key. Each route keeps its
+  own answer: a missing PATCH parent is still 400 PARENT_INPUT, and a missing rank neighbour is
+  still 400 RANK_INPUT.
+time: 2026-12-27T12:05:00Z
