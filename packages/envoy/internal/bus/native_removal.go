@@ -16,6 +16,11 @@ import (
 var ErrNativeRemovalTimeout = errors.New("catch-up did not answer before the removal deadline")
 var ErrNativeRemovalPermission = errors.New("NATS refused the removal request or reply inbox")
 
+const (
+	transfersStream      = "KV_" + native.TransfersBucket
+	transferProbeSubject = "$KV." + native.TransfersBucket + ".probe.none"
+)
+
 // NativeRemovalClient owns the connection used for Dispatch's native removals.
 type NativeRemovalClient struct{ client *Client }
 
@@ -26,6 +31,14 @@ func ConnectNativeRemoval(urls []string, options ...ConnectOption) (*NativeRemov
 		return nil, err
 	}
 	return &NativeRemovalClient{client: client}, nil
+}
+
+// Connected reports whether the client is connected to NATS now.
+func (c *NativeRemovalClient) Connected() bool { return c.client.Connected() }
+
+// ConnectionChanged is closed at the client's next connect or disconnect.
+func (c *NativeRemovalClient) ConnectionChanged() <-chan struct{} {
+	return c.client.ConnectionChanged()
 }
 
 // Close closes the native removal connection.
@@ -45,15 +58,7 @@ func (c *NativeRemovalClient) DispatchUnfollow(ctx context.Context, identity str
 	}
 	msg, err := c.client.APIRequester().RequestWithContext(ctx, subject, data)
 	if err != nil {
-		switch {
-		case errors.Is(err, nats.ErrPermissionViolation):
-			err = fmt.Errorf("%w: %w", ErrNativeRemovalPermission, err)
-		case errors.Is(err, nats.ErrNoResponders):
-			err = fmt.Errorf("%w: %w", ErrNoResponders, err)
-		case errors.Is(err, context.DeadlineExceeded) || errors.Is(err, nats.ErrTimeout):
-			err = fmt.Errorf("%w: %w", ErrNativeRemovalTimeout, err)
-		}
-		return listenerwire.CatchupDispatchUnfollowAnswer{}, err
+		return listenerwire.CatchupDispatchUnfollowAnswer{}, nativeRemovalRequestError(err)
 	}
 	answer, err := listenerwire.DecodeCatchup[listenerwire.CatchupDispatchUnfollowAnswer](msg.Data)
 	if err != nil {
@@ -65,13 +70,39 @@ func (c *NativeRemovalClient) DispatchUnfollow(ctx context.Context, identity str
 	return answer, nil
 }
 
+func nativeRemovalRequestError(err error) error {
+	switch {
+	case errors.Is(err, nats.ErrPermissionViolation):
+		return fmt.Errorf("%w: %w", ErrNativeRemovalPermission, err)
+	case errors.Is(err, nats.ErrNoResponders):
+		return fmt.Errorf("%w: %w", ErrNoResponders, err)
+	case errors.Is(err, context.DeadlineExceeded) || errors.Is(err, nats.ErrTimeout):
+		return fmt.Errorf("%w: %w", ErrNativeRemovalTimeout, err)
+	default:
+		return err
+	}
+}
+
+// ProbeTransferRead makes the two requests of TransferState, for a subject no transfer record is
+// stored on, and returns nil once each is answered, an error answer included.
+func (c *NativeRemovalClient) ProbeTransferRead(ctx context.Context) error {
+	api := JetStreamAPI{Requests: c.client.APIRequester()}
+	if _, err := requestSubjectListing(ctx, api, transfersStream, transferProbeSubject); err != nil {
+		return nativeRemovalRequestError(err)
+	}
+	if _, err := requestLastOnSubject(ctx, api, transfersStream, transferProbeSubject); err != nil {
+		return nativeRemovalRequestError(err)
+	}
+	return nil
+}
+
 // TransferState reads the session's guarded transfer record at the stream leader.
 func (c *NativeRemovalClient) TransferState(ctx context.Context, sid string) (native.TransferState, bool, error) {
 	subject, err := native.TransferKeySubject(sid)
 	if err != nil {
 		return "", true, nil
 	}
-	read, err := ReadSubject(ctx, JetStreamAPI{Requests: c.client.APIRequester()}, "KV_"+native.TransfersBucket, subject, "dispatch")
+	read, err := ReadSubject(ctx, JetStreamAPI{Requests: c.client.APIRequester()}, transfersStream, subject, "dispatch")
 	if errors.Is(err, nats.ErrStreamNotFound) {
 		return "", false, nil
 	}
@@ -93,7 +124,7 @@ func (c *NativeRemovalClient) TransferState(ctx context.Context, sid string) (na
 
 // TransferBucket reads the creation time of the transfer stream.
 func (c *NativeRemovalClient) TransferBucket(ctx context.Context) (time.Time, bool, error) {
-	msg, err := c.client.APIRequester().RequestWithContext(ctx, "$JS.API.STREAM.INFO.KV_"+native.TransfersBucket, nil)
+	msg, err := c.client.APIRequester().RequestWithContext(ctx, "$JS.API.STREAM.INFO."+transfersStream, nil)
 	if err != nil {
 		return time.Time{}, false, err
 	}

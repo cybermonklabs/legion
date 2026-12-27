@@ -88,7 +88,7 @@ func (startup *startupState) openDatabase() {
 		fmt.Fprintln(os.Stderr, err)
 		startup.exitBoot()
 	}
-	latch := api.NewLatch(database.Pool, boot.NativeRemovalStep, false, buildCommit, clock.Real(), startup.servedReader)
+	latch := api.NewLatch(database.Pool, boot.NativeRemovalStep, boot.NATSInboxPrefix != "", buildCommit, clock.Real(), startup.servedReader)
 	if recorded, err := latch.Start(ctx); err != nil {
 		slog.Warn("dispatch: read the native removal step's turn-on record at start", "error", err)
 	} else if err := turnOnRecordRefusal(boot, recorded); err != nil {
@@ -184,6 +184,7 @@ func (startup *startupState) openDatabase() {
 	}
 	startup.database = database
 	startup.latch = latch
+	startup.probeNativeRemoval(latch)
 	startup.mergeWindow = mergeWindow
 	startup.approvalCheck = approvalCheck
 	startup.mergeableReadSince = mergeableReadSince
@@ -200,10 +201,16 @@ func (startup *startupState) openDatabase() {
 const recordedStepLine = "dispatch: the native removal step's turn-on record exists, so the step is on although DISPATCH_NATIVE_REMOVAL_STEP is off"
 
 func turnOnRecordRefusal(boot bootConfig, recorded api.TurnOnState) error {
-	if recorded.On() && boot.NATSDisabled {
+	switch {
+	case !recorded.On():
+		return nil
+	case boot.NATSDisabled:
 		return errors.New("DISPATCH_NATS_DISABLED=1, but the native removal step's turn-on record exists: the step is on, so every follow removal asks catch-up over NATS; unset DISPATCH_NATS_DISABLED")
+	case boot.NATSInboxPrefix == "":
+		return errors.New("DISPATCH_INBOX_PREFIX is unset, but the native removal step's turn-on record exists: the step is on, so every follow removal asks catch-up, which answers only under Dispatch's own reply prefix; set DISPATCH_INBOX_PREFIX")
+	default:
+		return nil
 	}
-	return nil
 }
 
 const textTreePartitionBootWindow = time.Minute

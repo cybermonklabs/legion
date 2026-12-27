@@ -171,6 +171,9 @@ func (startup *startupState) configureRuntime() {
 	if serviceTokens != nil {
 		built.OIDC = serviceTokens
 	}
+	if startup.nativeRemoval != nil {
+		built.NativeRemoval = startup.nativeRemoval
+	}
 	if answerer != nil {
 		built.Answerer = answerer
 		built.AnswerModel = boot.Writing.CommandBarModel.Deployment

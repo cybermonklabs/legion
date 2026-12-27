@@ -1174,6 +1174,8 @@ func TestHealthzReportsAnUnstampedCommitAsNull(t *testing.T) {
 		"commit": nil, "inbox_prefix": "_INBOX", "fleet_commit": nil, "schema_version": nil, "outbox_publisher": false, "idempotency_keys": true,
 		"native_removal": map[string]any{
 			"setting": false, "turned_on_at": nil, "record": "read_failed", "step": false, "pending": []any{}, "turn_off_record": "read_failed", "served_read": nil,
+			"probe":               map[string]any{"result": "unknown", "at": nil, "reason": "not_probed"},
+			"transfer_read_probe": map[string]any{"result": "unknown", "at": nil, "reason": "not_probed"},
 			"unproven_session_removals": map[string]any{
 				"state": "unread", "started_at": nil, "span_started_at": nil,
 				"kinds": map[string]any{"transition": nil, "tmux": nil, "other": nil},
@@ -1210,6 +1212,8 @@ func TestHealthzReportsTheNativeRemovalSetting(t *testing.T) {
 			"unproven_session_removals": json.RawMessage(
 				`{"state":"unread","started_at":null,"span_started_at":null,"kinds":{"transition":null,"tmux":null,"other":null}}`),
 			"turn_off_record": json.RawMessage(`"read_failed"`), "served_read": json.RawMessage("null"),
+			"probe":               json.RawMessage(`{"result":"unknown","at":null,"reason":"not_probed"}`),
+			"transfer_read_probe": json.RawMessage(`{"result":"unknown","at":null,"reason":"not_probed"}`),
 		}
 		if !reflect.DeepEqual(health.NativeRemoval, want) {
 			t.Errorf("healthz native_removal with the setting %t = %s, want %s", setting, health.NativeRemoval, want)

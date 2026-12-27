@@ -81,6 +81,7 @@ var subcommands = []subcommand{
 		return redeliverWebhooks(ctx, args, env, stdout)
 	}},
 	{"native-removal-turn-off", nativeRemovalTurnOff},
+	{"transfers-sighting-record", transfersSightingRecord},
 	{"census", func(ctx context.Context, args []string, env settingValues, stdout, stderr io.Writer) int {
 		return census(ctx, args, env.get("DATABASE_URL"), stdout, stderr)
 	}},

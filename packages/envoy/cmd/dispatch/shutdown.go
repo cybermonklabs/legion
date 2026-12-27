@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"sync"
 	"time"
 
 	"github.com/sjawhar/envoy/clock"
@@ -36,6 +37,16 @@ func closeNATSOnExit(clk clock.Clock, client string, closeClient func()) {
 		default:
 		}
 		slog.Warn("dispatch: NATS close timed out at exit", "client", client, "bound", natsExitCloseBound)
+	}
+}
+
+func closeTogether(closers ...func()) func() {
+	return func() {
+		var closing sync.WaitGroup
+		for _, closer := range closers {
+			closing.Go(closer)
+		}
+		closing.Wait()
 	}
 }
 

@@ -596,7 +596,6 @@ func endedOutcome(ending removalEnding) removalOutcome {
 	return removalOutcome{end: removalRefused, code: ending.code}
 }
 
-// refuseRemoval is the one function that appends subscription.remove_refused: it ends record under
 func (s *server) refuseRemoval(ctx context.Context, record pendingRemoval, completer model.Actor, code, reason string) (removalOutcome, error) {
 	if hook := s.removalHooks.beforeRefusal; hook != nil {
 		hook(ctx, record)

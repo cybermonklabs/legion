@@ -3,7 +3,9 @@ body: |-
   Envoy exposes native follow removal, guarded transfer-state reads and the transfer stream's
   creation time through a dedicated connection. Dispatch's adapter keeps unavailable removals
   pending, maps transport and catch-up refusals separately, and declares the unreadable-transfer
-  and final-refusal metric series. The catch-up served reader accepts an optional inbox prefix.
+  and final-refusal metric series. `envoybus.ConnectCatchupServed` takes the connection's inbox
+  prefix as its last parameter, and Dispatch's server passes `DISPATCH_INBOX_PREFIX`, so its read
+  of catch-up's `served` key works under a grant that holds Dispatch's own reply prefix alone.
 time: 2026-12-27T03:00:00Z
 custom:
     Issue: INFRA-9377
