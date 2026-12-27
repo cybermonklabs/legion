@@ -75,10 +75,10 @@ func (e *UpgradeRefusedError) CheckLines() []string {
 	return lines
 }
 
-// FindingLines names each finding's migration, condition, row count, issues and projects, for the
-// same line.
+// FindingLines names each finding's migration, condition, row count, issues and projects, and each
+// recorded version this build does not embed, for the same line.
 func (e *UpgradeRefusedError) FindingLines() []string {
-	lines := make([]string, 0, len(e.Result.Findings))
+	lines := make([]string, 0, len(e.Result.Findings)+len(e.Unrecognised))
 	for _, finding := range e.Result.Findings {
 		line := "migration " + strconv.FormatInt(finding.Migration, 10) +
 			" condition " + finding.Condition +
@@ -90,6 +90,9 @@ func (e *UpgradeRefusedError) FindingLines() []string {
 			line += " projects " + strings.Join(finding.Projects, " ")
 		}
 		lines = append(lines, line)
+	}
+	for _, version := range e.Unrecognised {
+		lines = append(lines, "migration "+strconv.Itoa(version)+" condition "+unrecognisedCondition)
 	}
 	return lines
 }
@@ -104,6 +107,10 @@ func (e *UpgradeRefusedError) FindingLines() []string {
 // version below V applied: the error counts them and names the newest version the store records,
 // and the versions from V onwards stay unapplied.
 func (s *Store) MigrateForBoot(ctx context.Context, project string) (int, error) {
+	return s.migrateForBoot(ctx, project, preservationSteps())
+}
+
+func (s *Store) migrateForBoot(ctx context.Context, project string, steps conversionSteps) (int, error) {
 	all, err := migrations.All()
 	if err != nil {
 		return 0, err
@@ -126,8 +133,9 @@ func (s *Store) MigrateForBoot(ctx context.Context, project string) (int, error)
 	for version := range recorded {
 		newest = max(newest, int64(version))
 	}
+	pending := versionsOf(decision.pending)
 	guarded := UpgradeGuardedVersions()
-	if !slices.ContainsFunc(pending, func(version int64) bool { return slices.Contains(guarded, version) }) {
+	if !decision.attempts() && !slices.ContainsFunc(pending, func(version int64) bool { return slices.Contains(guarded, version) }) {
 		return s.pool.pg.Migrate(ctx, all)
 	}
 	var result UpgradePrecheck
@@ -137,6 +145,12 @@ func (s *Store) MigrateForBoot(ctx context.Context, project string) (int, error)
 			return nil
 		}); err != nil {
 		return 0, err
+	}
+	if decision.attempts() {
+		if refused := conversionRefusal(result, pending, decision.unrecognised); refused != nil {
+			return 0, refused
+		}
+		return s.convertForBoot(ctx, project, all, steps)
 	}
 	if upgradeStopsTheBoot(result, pending) {
 		return 0, &UpgradeRefusedError{Result: result, LastApplied: newest}
@@ -160,6 +174,39 @@ func (s *Store) MigrateForBoot(ctx context.Context, project string) (int, error)
 		return applied, refused
 	}
 	return applied, err
+}
+
+type upgradeConversionDecision struct {
+	pending      []migrations.Migration
+	unrecognised []int
+	survival     bool
+	settled      bool
+}
+
+func conversionDecisionOf(recorded map[int]bool, all []migrations.Migration, standing string) upgradeConversionDecision {
+	pending, unrecognised := conversionRecognises(recorded, all)
+	return upgradeConversionDecision{
+		pending:      pending,
+		unrecognised: unrecognised,
+		survival:     survivalPending(pending),
+		settled:      standing == cutoverConverted || standing == cutoverNative,
+	}
+}
+
+func (d upgradeConversionDecision) attempts() bool { return d.survival && !d.settled }
+
+func (d upgradeConversionDecision) converts() bool { return d.attempts() && len(d.unrecognised) == 0 }
+
+func (s *Store) conversionAtBoot(ctx context.Context, recorded map[int]bool, all []migrations.Migration) (upgradeConversionDecision, error) {
+	var cutover cutoverRow
+	if err := pg.TransactRaw(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		cutover, err = readCutover(ctx, tx)
+		return err
+	}); err != nil {
+		return upgradeConversionDecision{}, err
+	}
+	return conversionDecisionOf(recorded, all, cutover.state), nil
 }
 
 func upgradeStopsTheBoot(result UpgradePrecheck, pending []int64) bool {

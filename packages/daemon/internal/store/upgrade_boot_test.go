@@ -25,7 +25,8 @@ func precheckWith(status string, checks ...UpgradeCheck) UpgradePrecheck {
 
 // A check the store cannot run because a migration still pending builds what it reads does not
 // stop the boot: that version's own transaction checks it. Every other unknown does stop it, and
-// so does a refusal.
+// so does a refusal, whether the boot then converts the store or migrates it file by file; the
+// conversion's capture lifts only suspension_preservation's refusals, not a read it could not make.
 func TestAnUnknownCheckStopsTheBootUnlessAPendingMigrationStillBuildsWhatItReads(t *testing.T) {
 	t.Parallel()
 	holds := UpgradeCheckVersions(CheckObsoleteHolds)
@@ -33,6 +34,11 @@ func TestAnUnknownCheckStopsTheBootUnlessAPendingMigrationStillBuildsWhatItReads
 		t.Fatalf("the %s check names no version, so this test cannot tell a deferred check from a stopping one", CheckObsoleteHolds)
 	}
 	first := slices.Min(holds)
+	suspensions := UpgradeCheckVersions(CheckSuspensionPreservation)
+	if len(suspensions) == 0 {
+		t.Fatalf("the %s check names no version, so this test cannot tell a deferred check from a stopping one", CheckSuspensionPreservation)
+	}
+	firstSuspension := slices.Min(suspensions)
 	census := UpgradeCheckVersions(CheckWriterCensus)
 	if len(census) != 0 {
 		t.Fatalf("the %s check names the versions %v, and this test takes it as the check that names none", CheckWriterCensus, census)
@@ -65,11 +71,20 @@ func TestAnUnknownCheckStopsTheBootUnlessAPendingMigrationStillBuildsWhatItReads
 			pending: []int64{first - 1, first}, stops: true},
 		{name: "a status every check denies", result: precheckWith(UpgradeRefused, clean,
 			UpgradeCheck{Name: CheckObsoleteHolds, Status: CheckAlreadyApplied}), pending: []int64{first - 1, first}, stops: true},
+		{name: "suspension_preservation unknown for a reason that is not the schema", result: precheckWith(UpgradeUnknown, clean,
+			UpgradeCheck{Name: CheckSuspensionPreservation, Status: UpgradeUnknown, code: PrecheckErrorQuery}),
+			pending: []int64{firstSuspension - 1, firstSuspension}, stops: true},
+		{name: "suspension_preservation unknown for a schema a pending migration builds", result: precheckWith(UpgradeUnknown, clean,
+			UpgradeCheck{Name: CheckSuspensionPreservation, Status: UpgradeUnknown, code: PrecheckErrorSchema}),
+			pending: []int64{firstSuspension - 1, firstSuspension}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			if got := upgradeStopsTheBoot(row.result, row.pending); got != row.stops {
-				t.Fatalf("a precheck of %q over the pending versions %v stops the boot = %t, want %t", row.name, row.pending, got, row.stops)
+				t.Errorf("a precheck of %q over the pending versions %v stops the boot = %t, want %t", row.name, row.pending, got, row.stops)
+			}
+			if got := conversionRefusal(row.result, row.pending, nil) != nil; got != row.stops {
+				t.Errorf("a precheck of %q over the pending versions %v stops the conversion = %t, want %t", row.name, row.pending, got, row.stops)
 			}
 		})
 	}
@@ -191,15 +206,19 @@ func TestTheUpgradeTheBootRefusesLosesWhyTheClaimWasStopped(t *testing.T) {
 	}
 }
 
-// A boot on a store that holds a row a lossy migration would rewrite refuses, and leaves the
-// recorded versions and the schema as they were.
-func TestTheBootRefusesAnUpgradeThatWouldLoseWhyAClaimWasStopped(t *testing.T) {
+const unembeddedVersion = 29990101000000
+
+// A boot of a store that records a version this build does not embed stops before any schema
+// change, so no lossy file runs uncaptured: a stopped claim makes it a refusal, which beats
+// unknown, and with no such claim it is unknown; each names the version, and neither changes the
+// store's logical dump. The same store without that version converts, and its dump changes.
+func TestTheBootStopsBeforeAnySchemaChangeOnAVersionSetNoConversionRecognises(t *testing.T) {
 	t.Parallel()
 	st, _ := lossyBootStore(t)
 	execAll(t, st, stoppedClaimSeed("operator"))
 	recorded, shape := schemaVersionRows(t, st), schemaShape(t, st)
 
-	applied, err := st.MigrateForBoot(t.Context(), bootPrecheckProject)
+			applied, err := st.MigrateForBoot(t.Context(), bootPrecheckProject)
 
 	var refused *UpgradeRefusedError
 	if !errors.As(err, &refused) {

@@ -133,15 +133,16 @@ func TestALegionV34StoreBootsTwiceAndItsUnpreparedTaskStartsAtTheImplementer(t *
 		t.Fatalf("before its first boot the store records %q above legion-v34.1.0; want none, so the boot applies every newer migration", got)
 	}
 
+	rolesTable, tasksTable := "plan_steps", "plan_tasks"
 	stepsOf := func(tasks ...string) []string {
 		t.Helper()
-		return textRows(t, pool, `select row(task, position, role, type, agent_key, agent, together)::text from plan_steps
+		return textRows(t, pool, `select row(task, position, role, type, agent_key, agent, together)::text from `+rolesTable+`
 			where issue = $1 and task = any($2) order by task, position`, key, tasks)
 	}
 	planRows := func() []string {
 		t.Helper()
 		return slices.Concat(stepsOf(append(inputs, "cutover")...),
-			textRows(t, pool, `select row(task, plan_version, needs, state, running_kind, position)::text from plan_tasks where issue = $1 order by task`, key),
+			textRows(t, pool, `select row(task, plan_version, needs, state, running_kind, position)::text from `+tasksTable+` where issue = $1 order by task`, key),
 			textRows(t, pool, `select row(generation, version, source, artifact_id)::text from issue_plans where issue = $1 order by generation, version`, key))
 	}
 	seeded, inputSteps := planRows(), stepsOf(inputs...)
@@ -149,6 +150,20 @@ func TestALegionV34StoreBootsTwiceAndItsUnpreparedTaskStartsAtTheImplementer(t *
 		t.Fatalf("the seeded plan rows of %s = %q, want the 13 steps, the 6 tasks and the one version of OSSV-1424's shape", key, seeded)
 	}
 
+	if _, err := st.Migrate(ctx); err != nil {
+		t.Fatalf("migrate the store legion-v34.1.0 left to this release's schema: %v", err)
+	}
+	var newer []string
+	for _, migration := range all[cut+1:] {
+		newer = append(newer, strconv.Itoa(migration.Version))
+	}
+	if got := textRows(t, pool, `select version::text from schema_version where version > $1 order by version`, bootFixtureLastMigration); !slices.Equal(got, newer) {
+		t.Fatalf("the migrate applied the migrations %q, want every one newer than legion-v34.1.0, %q", got, newer)
+	}
+	rolesTable, tasksTable = "retained_roles", "retained_tasks"
+	if got := planRows(); !slices.Equal(got, seeded) {
+		t.Fatalf("the plan rows of %s after the migrate = %q, want them as legion-v34.1.0 left them, %q", key, got, seeded)
+	}
 	for boot := 1; boot <= 2; boot++ {
 		d := startDaemon(t, cfg, o)
 		testwait.Eventually(t, "boot "+strconv.Itoa(boot)+" to apply its fact", func() bool {
@@ -162,13 +177,6 @@ func TestALegionV34StoreBootsTwiceAndItsUnpreparedTaskStartsAtTheImplementer(t *
 		if added := writtenNotices(t, pool, key, "plan-not-taken"); len(added) != 0 {
 			t.Fatalf("boot %d queued the plan-not-taken notices %+v, want none: no step of cutover has started", boot, added)
 		}
-	}
-	var newer []string
-	for _, migration := range all[cut+1:] {
-		newer = append(newer, strconv.Itoa(migration.Version))
-	}
-	if got := textRows(t, pool, `select version::text from schema_version where version > $1 order by version`, bootFixtureLastMigration); !slices.Equal(got, newer) {
-		t.Fatalf("the boots applied the migrations %q, want every one newer than legion-v34.1.0, %q", got, newer)
 	}
 
 	const head = "e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5"
@@ -201,7 +209,7 @@ func TestALegionV34StoreBootsTwiceAndItsUnpreparedTaskStartsAtTheImplementer(t *
 	}
 	if reviewer == "" {
 		t.Fatalf("after the boots %s holds no open run of e's reviewer; its runs are %q", key,
-			textRows(t, pool, `select row(task, kind, place, run, claim)::text from step_starts where issue = $1 order by task, kind, place, starts`, key))
+			textRows(t, pool, `select row(task, kind, place, run, claim)::text from retained_runs where issue = $1 order by task, kind, place, starts`, key))
 	}
 	const reviewApp = "legion-review[bot]"
 	engineCfg := engineConfig(cfg, reviewApp, nil)
@@ -214,14 +222,14 @@ func TestALegionV34StoreBootsTwiceAndItsUnpreparedTaskStartsAtTheImplementer(t *
 	}
 
 	want := []string{"1 implementer implementer-6", "2 tester tester", "3 reviewer reviewer-6", "4 acceptance "}
-	if got := textRows(t, pool, `select position || ' ' || role || ' ' || agent from plan_steps
+	if got := textRows(t, pool, `select position || ' ' || role || ' ' || agent from retained_roles
 		where issue = $1 and generation = 1 and task = 'cutover' order by position`, key); !slices.Equal(got, want) {
 		t.Fatalf("cutover's steps once e passed = %q, want %q: an implementer named for no agent of the issue before its tester", got, want)
 	}
 	if got := stepsOf(inputs...); !slices.Equal(got, inputSteps) {
 		t.Fatalf("the inputs' steps once e passed = %q, want them as seeded, %q", got, inputSteps)
 	}
-	if got := textRows(t, pool, `select state || ' ' || running_kind || ' ' || position from plan_tasks
+	if got := textRows(t, pool, `select state || ' ' || running_kind || ' ' || position from retained_tasks
 		where issue = $1 and generation = 1 and task = 'cutover'`, key); !slices.Equal(got, []string{"running step 1"}) {
 		t.Fatalf("cutover stands %q once e passed, want running at step 1", got)
 	}
@@ -708,15 +716,9 @@ func TestTheJoinedPullFakeRecordsEveryRequestACaseDoesNotExpect(t *testing.T) {
 	}
 }
 
-// joinedWayBack runs the ways back of the two migrations whose rows this fixture holds, on the store
-// the boot just upgraded, and then migrates it forward again. It is the rollback of these two
-// migrations, not a return to legion-v34.1.0: the store also carries 20261224034600, 20261224053600
-// and 20261224055525, whose ways back it does not run, and none of the three touches the tables it
-// reads.
 func joinedWayBack(t *testing.T, ctx context.Context, st *store.Store, key string, queuedBeforeBoot map[string]string) {
 	t.Helper()
 	pool := st.Pool()
-	simple := pgx.QueryExecModeSimpleProtocol
 	kept := func() []string {
 		t.Helper()
 		return textRows(t, pool, `select concat_ws(' ', (select count(*) from task_branch_rows_removed where issue = $1),
@@ -726,24 +728,8 @@ func joinedWayBack(t *testing.T, ctx context.Context, st *store.Store, key strin
 	if got := kept(); !slices.Equal(got, []string{"1 1 0"}) {
 		t.Fatalf("after the boot the kept branch rows, the kept writer rows and the queued ones of %s = %q, want \"1 1 0\"", key, got)
 	}
-	all, err := migrations.All()
-	if err != nil {
-		t.Fatalf("read the embedded migrations: %v", err)
-	}
-	forward := []migrations.Migration{}
-	for _, suffix := range []string{"_daemon_task_writes_removed.up.sql", "_task_preparation_removed.up.sql"} {
-		at := slices.IndexFunc(all, func(migration migrations.Migration) bool { return strings.HasSuffix(migration.Name, suffix) })
-		if at < 0 {
-			t.Fatalf("no embedded migration ends %s", suffix)
-		}
-		forward = append(forward, all[at])
-	}
-	for _, suffix := range []string{"_task_preparation_removed.up.sql", "_daemon_task_writes_removed.up.sql"} {
-		block := wayBackOf(t, suffix)
-		if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-			_, err := tx.Exec(ctx, block, simple)
-			return err
-		}); err != nil {
+	for _, suffix := range []string{"_retained_task_history.up.sql", "_task_preparation_removed.up.sql", "_daemon_task_writes_removed.up.sql"} {
+		if _, err := pool.Exec(ctx, wayBackOf(t, suffix), pgx.QueryExecModeSimpleProtocol); err != nil {
 			t.Fatalf("run the way back of the migration ending %s: %v", suffix, err)
 		}
 	}
@@ -752,13 +738,8 @@ func joinedWayBack(t *testing.T, ctx context.Context, st *store.Store, key strin
 			t.Fatalf("the way back restored the queued row %s as %q, want the row the fixture queued, %q", id, got, whole)
 		}
 	}
-	for _, migration := range forward {
-		if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-			_, err := tx.Exec(ctx, migration.SQL, simple)
-			return err
-		}); err != nil {
-			t.Fatalf("migrate %s forward again: %v", migration.Name, err)
-		}
+	if applied, err := st.Migrate(ctx); err != nil || applied != 3 {
+		t.Fatalf("reapply the two branch migrations and retained task history: applied %d, error %v", applied, err)
 	}
 	if got := kept(); !slices.Equal(got, []string{"1 1 0"}) {
 		t.Fatalf("after the way back and the second forward run the kept branch rows, the kept writer rows and the queued ones of %s = %q, want \"1 1 0\"", key, got)
@@ -990,6 +971,9 @@ func begunTaskPreserved(t *testing.T, c joinedCase) {
 			return len(textRows(t, pool, `select event_id from processed_events where source = 'daemon' and event_id like $1`, "boot:"+cfg.Project+":%")) == boot
 		})
 	}
+	if _, err := st.Migrate(ctx); err != nil {
+		t.Fatalf("migrate the store legion-v34.1.0 left to this release's schema: %v", err)
+	}
 	firstLogs, firstAt := &syncBuffer{}, time.Now()
 	first := startDaemonLogging(t, cfg, o, slog.New(slog.NewJSONHandler(firstLogs, nil)))
 	booted(1)
@@ -1044,7 +1028,7 @@ func begunTaskPreserved(t *testing.T, c joinedCase) {
 		if want := slices.Sorted(maps.Keys(c.snapshot())); !slices.Equal(compared, want) {
 			t.Fatalf("the daemon compared %q with the pull request head, want each saved input once: %q", compared, want)
 		}
-		if got := textRows(t, pool, `select concat_ws(' ', given_pull_known::text, given_pull_repo, given_pull_number) from step_starts
+		if got := textRows(t, pool, `select concat_ws(' ', given_pull_known::text, given_pull_repo, given_pull_number) from retained_runs
 			where issue = $1 and task = 'd' order by starts desc limit 1`, key); !slices.Equal(got, []string{fmt.Sprintf("true %s %d", startedAgainRepo, c.pull.startsOn())}) {
 			t.Fatalf("d's reviewer run was given the pull request %q, want %s#%d, the one whose head the daemon checked", got, startedAgainRepo, c.pull.startsOn())
 		}
@@ -1075,7 +1059,7 @@ func begunTaskPreserved(t *testing.T, c joinedCase) {
 			joinedWayBack(t, ctx, st, key, queuedBeforeBoot)
 		}
 		if c.first {
-			text := textRows(t, pool, `select entry_task from step_starts where issue = $1 and task = 'd' order by starts desc limit 1`, key)
+			text := textRows(t, pool, `select entry_task from retained_runs where issue = $1 and task = 'd' order by starts desc limit 1`, key)
 			if len(text) != 1 || !strings.Contains(text[0], "Pull request: "+startedAgainRepo+"#47") {
 				t.Fatalf("d's reviewer was started with the brief %q, want it to name %s#47", text, startedAgainRepo)
 			}
@@ -1098,7 +1082,7 @@ func begunTaskPreserved(t *testing.T, c joinedCase) {
 	if stopped := writtenNotices(t, pool, key, "task-stopped"); len(stopped) != 0 {
 		t.Fatalf("the task-stopped notices queued once its input passed = %d, want none: nothing of the upgrade stops a begun task", len(stopped))
 	}
-	if got := textRows(t, pool, `select concat_ws(' ', role, place::text) from step_starts
+	if got := textRows(t, pool, `select concat_ws(' ', role, place::text) from retained_runs
 		where issue = $1 and task = 'd' order by starts desc limit 1`, key); !slices.Equal(got, []string{"reviewer 1"}) {
 		t.Fatalf("d's last start once its input passed = %q, want its reviewer's at step 1: the saved start resumes", got)
 	}
@@ -1166,7 +1150,7 @@ func passInput(t *testing.T, ctx context.Context, pool *store.Pool, records *rec
 	}
 	if inspector == "" {
 		t.Fatalf("after the first boot %s holds no open run of a's reviewer; its runs are %q", key,
-			textRows(t, pool, `select row(task, kind, place, run, claim)::text from step_starts where issue = $1 order by task, kind, place, starts`, key))
+			textRows(t, pool, `select row(task, kind, place, run, claim)::text from retained_runs where issue = $1 order by task, kind, place, starts`, key))
 	}
 	const reviewApp = "legion-review[bot]"
 	engineCfg := engineConfig(cfg, reviewApp, nil)
@@ -1174,7 +1158,7 @@ func passInput(t *testing.T, ctx context.Context, pool *store.Pool, records *rec
 	engine := workflow.New(records, engineCfg, quietLogger(), workflowtest.Core)
 	applyFact(t, pool, "github", "review:"+key+":a", intake.PullRequestReview{Repo: startedAgainRepo, Number: 46, State: "approved",
 		CommitID: head, HeadSHA: head, Author: reviewApp, Body: "Approved.", Submitted: &record.SubmittedReview{Claim: inspector, Head: head}}, engine)
-	if got := textRows(t, pool, `select row(state, running_kind, position, passed_head)::text from plan_tasks
+	if got := textRows(t, pool, `select row(state, running_kind, position, passed_head)::text from retained_tasks
 		where issue = $1 and generation = 1 and task = 'a'`, key); len(got) != 1 || strings.HasPrefix(got[0], "(running,") {
 		t.Fatalf("task a stands %q after its approval, want its last step passed", got)
 	}

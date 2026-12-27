@@ -58,7 +58,7 @@ func holdOf(t *testing.T, st *Store, project string, pid int, host string) *Proj
 	return takeHeld(t, st, project, ProjectLockOptions{IdleBound: time.Minute, pid: pid, host: host})
 }
 
-func takeWriterGate(t *testing.T, st *Store, project string) {
+func takeWriterGate(t *testing.T, st *Store, project string) func() {
 	t.Helper()
 	ctx := t.Context()
 	conn := sessionOn(t, st.Pool().Config().ConnConfig, "a writer of "+project)
@@ -66,14 +66,16 @@ func takeWriterGate(t *testing.T, st *Store, project string) {
 	if err != nil {
 		t.Fatalf("begin the writing transaction of %s: %v", project, err)
 	}
-	t.Cleanup(func() {
+	release := func() {
 		done, cancel := testwait.TeardownContext(t)
 		defer cancel()
 		_ = tx.Rollback(done)
-	})
+	}
+	t.Cleanup(release)
 	if err := pg.TakeLock(ctx, tx, pg.KeyLeader, project); err != nil {
 		t.Fatalf("take the writer gate of %s: %v", project, err)
 	}
+	return release
 }
 
 func takeHoldKeyUnnamed(t *testing.T, st *Store, project string) {
@@ -196,4 +198,52 @@ func TestTheWriterCensusLeavesTheOtherSingleKeyLocksAlone(t *testing.T) {
 		t.Fatalf("over a healthy store the precheck is %q with error %v; want %q and none",
 			precheck.Status, precheck.Error, UpgradeClean)
 	}
+}
+
+func TestTheWriterCensusReadsOnlyAFencedRetirementAsAWriterGone(t *testing.T) {
+	t.Parallel()
+	st := retirementStore(t)
+	execAll(t, st, `insert into daemon_boot (project, started_at, stopped_at) values ('`+censusOther+`', now(), now())`)
+	epoch := takeEpochOf(t, st, censusOther)
+	assertCensus(t, precheckRead(t, st, precheckProject), "while another project's boot and epoch stand with no retirement",
+		UpgradeUnknown, PrecheckErrorWriterUnknown, nil)
+
+	execAll(t, st, fmt.Sprintf(`insert into writer_retirements (project, fenced_epoch, retired_at) values ('%s', %d, now())`,
+		censusOther, epoch))
+	assertCensus(t, precheckRead(t, st, precheckProject), "once a retirement fences that project's epoch", UpgradeClean, "", nil)
+
+	if later := takeEpochOf(t, st, censusOther); later != epoch+1 {
+		t.Fatalf("the later take of %s read epoch %d; want %d", censusOther, later, epoch+1)
+	}
+	assertCensus(t, precheckRead(t, st, precheckProject), "once a later take moved that project's epoch past the retirement",
+		UpgradeUnknown, PrecheckErrorWriterUnknown, nil)
+}
+
+func TestTheWriterCensusReadsNoWriterIntoTheLocksOfItsOwnSession(t *testing.T) {
+	t.Parallel()
+	st := retirementStore(t)
+	epoch := takeEpochOf(t, st, censusOther)
+	execAll(t, st, fmt.Sprintf(`insert into writer_retirements (project, fenced_epoch, retired_at) values ('%s', %d, now())`,
+		censusOther, epoch))
+	ctx := t.Context()
+	conn := sessionOn(t, st.Pool().Config().ConnConfig, "the conversion of "+precheckProject)
+	tx, err := conn.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the reading transaction: %v", err)
+	}
+	t.Cleanup(func() {
+		done, cancel := testwait.TeardownContext(t)
+		defer cancel()
+		_ = tx.Rollback(done)
+	})
+	var took bool
+	if err := tx.QueryRow(ctx, fmt.Sprintf("select pg_try_advisory_xact_lock(%d, hashtext($1))", pg.NamespaceLeader),
+		censusOther).Scan(&took); err != nil || !took {
+		t.Fatalf("take the writer gate of %s on the reading session: took %t, %v", censusOther, took, err)
+	}
+
+	assertCensus(t, PrecheckUpgrade(ctx, tx, precheckProject), "while the reading session itself holds another project's writer gate",
+		UpgradeClean, "", nil)
+	assertCensus(t, precheckRead(t, st, precheckProject), "while another session holds that writer gate",
+		UpgradeRefused, "", []string{censusOther})
 }
