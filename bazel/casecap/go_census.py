@@ -1,6 +1,6 @@
 import re
 
-from bazel_patterns import flag_value, path_of, values
+from bazel_patterns import bazel_args, flag_value, path_of, values
 from casecap.graph import env_of
 
 
@@ -25,7 +25,13 @@ def go_inputs(graph, label):
 
 
 def go_request(graph, label, chain, architecture):
-    args = tuple(arg for rule in chain for arg in graph.values(rule, "args"))
+    rule_args = {}
+    try:
+        for rule in chain:
+            rule_args[rule] = tuple(bazel_args(graph.values(rule, "args")))
+    except ValueError as error:
+        raise ValueError(f"{label}: Bazel cannot tokenize its args: {error}") from None
+    args = tuple(arg for rule in chain for arg in rule_args[rule])
     data = {child for rule in chain for attr in ("srcs", "data") for child in graph.values(rule, attr)}
     if "//bazel/go:shard-partition-check.sh" in data or flag_value(args, "-test.fuzz"):
         return None
@@ -44,7 +50,7 @@ def go_request(graph, label, chain, architecture):
             for var in ("SERVICE_TEST_INNER", "LEGION_WRAPPED_TEST"):
                 if var in env:
                     launch.add(reference(rule, env[var]))
-            launch.update(reference(rule, arg) for arg in graph.values(rule, "args"))
+            launch.update(reference(rule, arg) for arg in rule_args[rule])
         kinds = kinds & launch or kinds
         if not kinds:
             return None
@@ -62,8 +68,8 @@ def go_request(graph, label, chain, architecture):
         "Files": list(dict.fromkeys(map(path_of, go_inputs(graph, executable)))),
         "Tags": list(graph.values(executable, "gotags")),
         "Arch": architecture,
-        "Run": (flag_value(args, "-test.run") or "").replace("$$", "$"),
-        "Skip": (flag_value(args, "-test.skip") or "").replace("$$", "$"),
+        "Run": flag_value(args, "-test.run") or "",
+        "Skip": flag_value(args, "-test.skip") or "",
         "ExactTag": tag,
         "Shard": shard,
         "Shards": shards,

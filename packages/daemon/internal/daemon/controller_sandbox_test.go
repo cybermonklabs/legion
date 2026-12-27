@@ -252,6 +252,7 @@ func (r *controllerSandboxRig) boot() {
 	r.d = startDaemonLogging(r.t, cfg, overrides{
 		listen: heldSocketListen(r.apiSocket, cfg.Port), streamListen: heldSocketListen(r.streamSocket, cfg.WorkerStreamPort),
 		runtime: r.runtimeFor(cfg), clock: stillClock{}, workflowTokens: &workflowTokenRecorder{},
+		orphanSweep: 50 * time.Millisecond,
 	}, logger)
 	r.d.client.Timeout = controllerSandboxStep
 }
