@@ -38,7 +38,7 @@ func (r *outbox) settleStoredNotice(ctx context.Context, stored intake.KeptNotic
 	}
 	pg.OnCommit(ctx, func() {
 		r.log.Warn("outbox notice ended undelivered: Envoy reported it "+exception.Reason, "issue", reported.issue, "kind", reported.notice.Kind,
-			"topic", exception.OriginalTopic, "key", record.OutboxKey(reported.row), "reason", exception.Reason, "resends", reported.notice.Resends, "notice", stored.ID)
+			"topic", exception.OriginalTopic, "key", exception.DedupeKey, "reason", exception.Reason, "resends", reported.notice.Resends, "notice", stored.ID)
 	})
 	return r.endNotice(ctx, reported, fmt.Sprintf("not delivered: its stored notice ended it (%s)", exception.Reason))
 }

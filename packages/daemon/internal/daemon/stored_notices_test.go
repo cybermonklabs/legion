@@ -292,7 +292,7 @@ func (r *storedNoticeRig) givenUp() int {
 
 func rowOf(t *testing.T, c storedNoticeCase) int64 {
 	t.Helper()
-	row, _, ok := record.ParseOutboxKey(c.body(t).DedupeKey)
+	row, _, _, ok := record.ParseOutboxKey(c.body(t).DedupeKey)
 	if !ok {
 		t.Fatalf("%s names no outbox row by its dedupe key %q", c.name, c.body(t).DedupeKey)
 	}
@@ -339,7 +339,7 @@ func TestTheDaemonEndsAnExpiredOrARefusedNotice(t *testing.T) {
 		if copies := r.copiesOf(row); copies != 0 {
 			t.Errorf("%s queued %d copies, want none", c.name, copies)
 		}
-		if warnings := r.keyed("WARN", record.OutboxKey(row)); len(warnings) != 1 || warnings[0]["reason"] != body.Reason ||
+		if warnings := r.keyed("WARN", body.DedupeKey); len(warnings) != 1 || warnings[0]["reason"] != body.Reason ||
 			warnings[0]["issue"] != "INFRA-12" || warnings[0]["notice"] != c.id {
 			t.Errorf("%s wrote the warnings %v, want one naming the issue INFRA-12, the reason %s and the notice %s", c.name, warnings, body.Reason, c.id)
 		}
@@ -535,11 +535,12 @@ func (r *storedNoticeRig) keptBack(key, interval string) {
 // whose key the outbox kept 100 hours, or 167 hours, before it arrives is this daemon's own: it
 // ends the daemon's record of that read, which only a notice whose key is found does. The outbox
 // keeps another notice's key after it, as it does before each publish, and that keep's sweep of
-// old keys leaves it.
+// old keys leaves it. A notice that went out again after the listener refused it once, under a key
+// that counts the refusal, ends the record in the same way.
 func TestTheDaemonEndsANoticeWhoseKeyWasKept100HoursAgo(t *testing.T) {
 	t.Parallel()
-	for _, hours := range []int{100, 167} {
-		t.Run(fmt.Sprintf("kept %d hours ago", hours), func(t *testing.T) {
+	for _, kept := range []struct{ hours, refusals int }{{hours: 100}, {hours: 167}, {hours: 1, refusals: 1}} {
+		t.Run(fmt.Sprintf("kept %d hours ago after %d refusals", kept.hours, kept.refusals), func(t *testing.T) {
 			t.Parallel()
 			r := newStoredNoticeRig(t)
 			putOutboxIssue(t, r.pool, r.runner.records, record.Issue{Key: "INFRA-12", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
@@ -558,8 +559,8 @@ func TestTheDaemonEndsANoticeWhoseKeyWasKept100HoursAgo(t *testing.T) {
 			if err := r.pool.QueryRow(t.Context(), "select architect_outbox_id from workspace_no_reader_observations").Scan(&row); err != nil {
 				t.Fatalf("read the architect's row of the record: %v", err)
 			}
-			key := record.OutboxPublishKey(row, r.clock.Add(-time.Duration(hours+1)*time.Hour))
-			r.keptBack(key, fmt.Sprintf("%d hours", hours))
+			key := record.AfterRefusals(record.OutboxPublishKey(row, r.clock.Add(-time.Duration(kept.hours+1)*time.Hour)), kept.refusals)
+			r.keptBack(key, fmt.Sprintf("%d hours", kept.hours))
 			if err := store.KeepPublishedNoticeKey(t.Context(), r.pool, record.OutboxPublishKey(row+100, r.clock)); err != nil {
 				t.Fatalf("keep the next notice's key: %v", err)
 			}

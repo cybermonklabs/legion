@@ -639,6 +639,17 @@ filegroup(
 )
 
 filegroup(
+    name = "release_readers",
+    testonly = True,
+    srcs = [
+        "e2e/harness-processes.ts",
+        "e2e/tools/retention-pair.ts",
+        "e2e/two-builds-pair.ts",
+    ],
+    visibility = ["//packages/envoy/scripts:__pkg__"],
+)
+
+filegroup(
     name = "e2e_harness_data",
     testonly = True,
     srcs = [
