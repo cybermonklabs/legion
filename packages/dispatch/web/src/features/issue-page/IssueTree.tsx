@@ -542,6 +542,22 @@ export function IssueTree({
     return () => settle.abort();
   }, []);
   useEffect(() => {
+    const container = body.current;
+    if (container === null) return;
+    const reclaim = (event: FocusEvent) => {
+      if (event.relatedTarget !== null) return;
+      const row = opening.current.row;
+      if (row === undefined || !row.isConnected) return;
+      requestAnimationFrame(() => {
+        if (document.activeElement === document.body && row.isConnected) {
+          row.focus({ preventScroll: true });
+        }
+      });
+    };
+    container.addEventListener("focusout", reclaim);
+    return () => container.removeEventListener("focusout", reclaim);
+  }, []);
+  useEffect(() => {
     const held = opening.current;
     if (held.done) return;
     if (!rootRow || targetId !== undefined) {
