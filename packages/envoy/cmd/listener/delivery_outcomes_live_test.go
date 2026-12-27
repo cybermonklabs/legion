@@ -1221,6 +1221,12 @@ func (p *outcomesProof) firstBind(t *testing.T) {
 	if info := sessionConsumerInfo(t, p.publisher, older); !info.Created.Before(startedFrom) {
 		t.Fatalf("UNKNOWN: %s's consumer reads created %s, not before D's start (%s)", older, info.Created, startedFrom)
 	}
+	p.beat.move(p.c.Port, p.d.Port)
+	p.c.Terminate(t)
+	p.c.WaitExit(t, "SIGTERM")
+	awaitDurableInfo(t, p.publisher, bus.ListenerDurable(outcomesMachineA), false)
+	mark := p.d.Control.Seq(t)
+	p.d.Control.AwaitReached(t, 0, initialBindHold(t, p.d))
 	p.e = p.listener(t, outcomesMachineA, true, readyLine)
 	freshStand := listenertest.StartStandIn(p.t, testnats.Connect(p.t, p.uri), fresh, listenertest.Done)
 	p.registerAt(t, p.e, fresh, "epoch-1")
@@ -1243,12 +1249,6 @@ func (p *outcomesProof) firstBind(t *testing.T) {
 			t.Fatalf("UNKNOWN: the bucket lists %v, without %s", listed, sessionID)
 		}
 	}
-	p.beat.move(p.c.Port, p.d.Port)
-	p.c.Terminate(t)
-	p.c.WaitExit(t, "SIGTERM")
-	awaitDurableInfo(t, p.publisher, bus.ListenerDurable(outcomesMachineA), false)
-	mark := p.d.Control.Seq(t)
-	p.d.Control.AwaitReached(t, 0, initialBindHold(t, p.d))
 	releaseFirstBind(t, p.d)
 	p.d.Control.Await(t, mark, "D's first gain", func(e listenertest.Event) bool { return e.Kind == listenertest.EventGainStart })
 	awaitGainRelays(t, p.d, mark, listed)
