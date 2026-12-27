@@ -25,16 +25,17 @@ func (h unreadHead) key() headKey {
 }
 
 type headWait struct {
-	failures   int
-	unrecorded int
-	readAt     time.Time
-	retryAt    time.Time
-	stamped    bool
+	failures         int
+	unrecorded       int
+	workflowFailures int
+	readAt           time.Time
+	retryAt          time.Time
+	stamped          bool
 }
 
 func (w headWait) dueAt(marks bool) time.Time {
 	switch {
-	case w.failures > 0:
+	case w.failures > 0 || w.workflowFailures > 0:
 		return w.retryAt
 	case marks:
 		return w.readAt.Add(unrecordedRetryAfter(w.unrecorded))
@@ -84,7 +85,14 @@ func (r *Reconciler) waitingHeads(now time.Time, marks bool) pendingHeads {
 			continue
 		}
 		due := wait.dueAt(marks)
-		if (marks && now.Sub(due) > verifyForget) || (!marks && now.Sub(wait.readAt) > UnrecordedRetryMax) {
+		forgetAt := due.Add(verifyForget)
+		if !marks {
+			floor := wait.readAt.Add(UnrecordedRetryMax)
+			if wait.workflowFailures == 0 || floor.After(forgetAt) {
+				forgetAt = floor
+			}
+		}
+		if now.After(forgetAt) {
 			delete(r.headWaits, key)
 			continue
 		}
@@ -113,6 +121,15 @@ func (r *Reconciler) headFailed(head unreadHead, now time.Time) time.Duration {
 	return retry
 }
 
+func (r *Reconciler) headWorkflowFailed(head unreadHead, now time.Time) {
+	wait := r.headWaits[head.key()]
+	wait.workflowFailures++
+	wait.readAt = now
+	wait.retryAt = now.Add(unrecordedRetryAfter(wait.workflowFailures))
+	wait.stamped = false
+	remember(&r.headWaits, head.key(), wait)
+}
+
 func (r *Reconciler) headRetryNextPass(head unreadHead) {
 	delete(r.headWaits, head.key())
 }
@@ -120,6 +137,7 @@ func (r *Reconciler) headRetryNextPass(head unreadHead) {
 func (r *Reconciler) headUnrecorded(head unreadHead, now time.Time, marks bool) time.Duration {
 	wait := r.headWaits[head.key()]
 	wait.failures = 0
+	wait.workflowFailures = 0
 	wait.unrecorded++
 	wait.readAt = now
 	wait.stamped = false
