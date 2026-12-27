@@ -81,7 +81,8 @@ func TestTheReleaseTermRefusesAMergeOfItsOwnAuthorsWork(t *testing.T) {
 			mTest.Commit, mTest.HandoffRecord, mTest.Claim = "head-m", "test-m", mRun.Claim
 			mTest.Entry = mRun.Entry.Entry
 			mTest.AttestationRead = &intake.AttestationRead{Task: "m", Position: 2, Entry: mTest.Entry,
-				Attempt: m.JoinAttempt, Head: mTest.Commit, Inputs: map[string]string{"a": "head-a"}}
+				Attempt: m.JoinAttempt, Head: mTest.Commit,
+				Inputs: map[string]string{"m": "head-m"}}
 			mustTake(t, "m's test of its own work", completeRaw(t, f.pool, f.engine, "tested-m", mTest))
 			for _, id := range []string{"a", "m"} {
 				proveTaskHead(t, f.pool, f.engine, f.issue.Key, id)
