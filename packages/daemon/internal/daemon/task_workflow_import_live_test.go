@@ -103,6 +103,9 @@ func TestTaskWorkflowImportContinuesAReleasedWriterLive(t *testing.T) {
 	var holdImportReply atomic.Bool
 	var readRetainedHead atomic.Bool
 	var holdReportReply atomic.Bool
+	// pendingReport keeps the body of the latest refusal of the retained report that leaves it pending.
+	var pendingReport atomic.Value
+	var pendingReports atomic.Int32
 	hasPullHead := func(snapshot dispatch.WorkflowSnapshot, head string) bool {
 		return slices.ContainsFunc(snapshot.PullRequests, func(pull dispatch.WorkflowPull) bool {
 			return strings.EqualFold(pull.Repository, liveRepo) && pull.Number == r.number && pull.Head == head
@@ -129,6 +132,18 @@ func TestTaskWorkflowImportContinuesAReleasedWriterLive(t *testing.T) {
 				hasPullHead(snapshot, r.head) {
 				readRetainedHead.Store(true)
 			}
+			return nil
+		}
+		if reply.Request.Method == http.MethodPut && reply.StatusCode == http.StatusServiceUnavailable &&
+			reply.Request.URL.Path == "/api/v2/issues/"+r.key+"/runs/"+run+"/report" {
+			body, err := io.ReadAll(reply.Body)
+			_ = reply.Body.Close()
+			if err != nil {
+				return err
+			}
+			reply.Body = io.NopCloser(bytes.NewReader(body))
+			pendingReport.Store(string(body))
+			pendingReports.Add(1)
 			return nil
 		}
 		if reply.Request.Method != http.MethodPut || reply.StatusCode != http.StatusOK {
@@ -289,6 +304,33 @@ func TestTaskWorkflowImportContinuesAReleasedWriterLive(t *testing.T) {
 		t.Fatal(err)
 	}
 	holdImportReply.Store(false)
+	// The earlier writer's launch holds no GitHub IDs, and Dispatch holds no repository ID for its
+	// repository yet: the rows the release harness wrote carry none. The retained report stays pending,
+	// with the original attempt intact, and Dispatch names the record that recovers it.
+	boot()
+	r.await("Dispatch to keep the retained report pending until it holds the repository ID", time.Minute, func() bool {
+		return pendingReports.Load() > 0
+	})
+	if body, _ := pendingReport.Load().(string); !strings.Contains(body, "RUN_REPORT_PULL_IDENTITY_UNAVAILABLE") ||
+		!strings.Contains(body, "holds no repository ID for "+liveRepo) || !strings.Contains(body, "/webhook/github") {
+		t.Fatalf("the pending report's refusal does not name the missing evidence and its recovery record: %s", body)
+	}
+	if waiting, found := taskAttemptOf(read(), run); !found || waiting.Report != nil || startedTester() {
+		t.Fatalf("the pending report left a receipt, lost the original attempt, or started work: %+v, found %t", waiting, found)
+	}
+	if staged, err := store.ReadTaskWorkflowReports(t.Context(), r.st.Pool(), r.key); err != nil || len(staged) != 1 || staged[0].Attempt != run {
+		t.Fatalf("the daemon did not keep the pending report: %+v, %v", staged, err)
+	}
+	pendingDaemon := killTaskImportDaemon(t, h)
+	// The recovery record: GitHub's pull_request webhook for the pull carries its repository and pull IDs.
+	// The release harness runs Dispatch without a delivery consumer, so it writes them on the pull's
+	// attributed row as the consumer does.
+	recovered, err := provider.Exec(t.Context(), `update pull_request_heads set pull_repository_id = $4, pull_request_id = $5
+		where repo = $1 and number = $2 and issue_key = $3 and attribution_complete`,
+		liveRepo, r.number, r.key, taskImportRepositoryID, taskImportPullID)
+	if err != nil || recovered.RowsAffected() != 1 {
+		t.Fatalf("deliver the pull's IDs as its pull_request webhook: rows %d, error %v", recovered.RowsAffected(), err)
+	}
 	holdReportReply.Store(true)
 	boot()
 	testwait.ReceiveWithin(t, time.Minute, "the accepted report's reply", "Dispatch must commit the report before the reply is interrupted", afterReport)
@@ -345,7 +387,7 @@ func TestTaskWorkflowImportContinuesAReleasedWriterLive(t *testing.T) {
 	evidence := map[string]any{"writer": input.Server.Commit, "candidate": input.Client.Commit,
 		"attempt": run, "session": original.Session, "launch": kept.Launch, "receipt": kept.ID, "commit": kept.Commit,
 		"boots": h.bootCount, "pause": standing.ID, "workspace": originalWorkspace, "checkoutHead": checkoutHead,
-		"launchPlacement": wantPlacement, "killedDaemons": []int{firstDaemon, secondDaemon, reportDaemon},
+		"launchPlacement": wantPlacement, "killedDaemons": []int{firstDaemon, secondDaemon, pendingDaemon, reportDaemon},
 		"writerDispatch": oldDigest, "candidateDispatch": newDigest}
 	evidence["staleLocalHead"], evidence["synchronizeHead"] = earlierHead, r.head
 	writeTaskImportEvidence(t, out, "task-import-retained.json", evidence)
@@ -355,6 +397,10 @@ func TestTaskWorkflowImportContinuesAReleasedWriterLive(t *testing.T) {
 	evidence["complete"] = true
 	writeTaskImportEvidence(t, out, "task-import-complete.json", evidence)
 }
+
+// taskImportRepositoryID and taskImportPullID are the IDs the GitHub stand-in's pull_request webhook
+// carries for the imported pull request; the earlier writer recorded none.
+const taskImportRepositoryID, taskImportPullID = int64(1_000_001), int64(1_000_001_000_001)
 
 func writeTaskImportEvidence(t *testing.T, out, name string, evidence map[string]any) {
 	t.Helper()
