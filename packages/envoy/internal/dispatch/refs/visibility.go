@@ -40,10 +40,11 @@ type nodeLoader func(ctx context.Context, q store.Queryer, who model.Actor, kind
 type nodeKind struct {
 	// load reads the kind's nodes. It is nil for a kind no read of the graph resolves
 	// (unresolvedKind), and such a kind is no key of nodeKinds.
-	load nodeLoader
+	load      nodeLoader
+	countTest sourceNodeTest
+	access    sourceAccessRule
 	// visibility is the kind's rule: which of its nodes a read answers (VisibleKind).
 	visibility nodeVisibility
-	access     sourceAccessRule
 	authorOnly bool
 	// stated is true of an entry one of the constructors made, which is every entry whose
 	// predicate someone stated: the zero value of nodeVisibility is a predicate in its own
@@ -250,6 +251,11 @@ func (k nodeKind) storedAsBlock() nodeKind {
 	return k
 }
 
+func (k nodeKind) asSource(countTest sourceNodeTest, access sourceAccessRule) nodeKind {
+	k.countTest, k.access = countTest, access
+	return k
+}
+
 // StoredKindOf is the kind `graph_nodes` keys the nodes of the registry kind kind by: the entry's
 // storedKind where it states one, and kind itself otherwise, a kind the registry does not hold
 // among them. A finding of a lens, which every reference names lens_block, is the store's block.
@@ -400,6 +406,32 @@ func visibleStoredKind(kind, address, param string) (join, columns, predicate st
 			offset 0
 		) ` + alias + ` on true`
 	return join, StoredColumnsOf(alias), `coalesce(` + alias + `.seen, true)`
+}
+
+func visibleStoredRows(kind, address, idsExpr, param string) (with, join, columns, predicate string) {
+	if !rowAloneRefuses(kind) || StoredKindOf(kind) == BlockNodeKind {
+		join, columns, predicate = visibleStoredKind(kind, address, param)
+		return "", join, columns, predicate
+	}
+	const alias, row = "stored_visible", "stored_visible_node"
+	with = `with ` + alias + ` as materialized (
+			select jsonb_object_agg(listed.id, jsonb_build_array(listed.stored_state, listed.stored_visibility, listed.seen)) as rows
+			from (
+				select ` + row + `.id, ` + StoredRowOf(row) + `, ` + VisibleKindRow(kind, row, param) + ` as seen
+				from graph_nodes ` + row + `
+				where ` + row + `.kind = '` + StoredKindOf(kind) + `' and ` + row + `.id = any(` + idsExpr + `) and ` + unlikeAbsentRow(kind, row) + `
+			) listed
+		)
+		`
+	lookup := `((select ` + alias + `.rows from ` + alias + `) -> ` + address + `)`
+	columns = lookup + ` ->> 0, ` + lookup + ` ->> 1`
+	return with, "", columns, `coalesce((` + lookup + ` ->> 2)::boolean, true)`
+}
+
+func unlikeAbsentRow(kind, alias string) string {
+	return `(` + alias + `.state <> '` + graphstore.StateLive + `' or ` +
+		VisibilityMarker + kind + ` */` + alias + `.visibility <> '` + graphstore.VisibilityProject + `') and ` +
+		alias + `.kind <> '` + BlockNodeKind + `'`
 }
 
 // StoredNodeJoin is what a statement adds to answer the stored state and visibility of the node

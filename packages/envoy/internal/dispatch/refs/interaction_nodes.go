@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -16,7 +17,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-var _ = declareNodeKind(graphstore.KindInteraction, credentialAuthoredKind(loadInteractionNodes).withAccess(storeSourceReadable(graphstore.KindInteraction)))
+var _ = declareNodeKind(graphstore.KindInteraction, credentialAuthoredKind(loadInteractionNodes).
+	asSource(referencedByStoreNodeTest(graphstore.KindInteraction), storeSourceReadable(graphstore.KindInteraction)))
 
 // loadInteractionNodes resolves interaction nodes: each one run of the command bar
 // (spec requirement r-interaction), addressed `dispatch://interaction/<uuid>` by the
@@ -78,20 +80,16 @@ func loadInteractionNodes(ctx context.Context, q store.Queryer, who model.Actor,
 // (graphstore.RunNextSequenceSQL, through api's endGoingRun).
 var interactionWithdrawalSequence = `coalesce(` + graphstore.RunEndingSQL("run.id") + `, ` + graphstore.RunNextSequenceSQL("run.id") + `)`
 
-// interactionFramesOf is the frames the run's own address answers, over its node's graph_nodes row
-// held and its uuid run.id, with $5 the frame attribute, $6 the withdrawal's name and $7 its
-// payload's JSON (interactionFrames): for a run whose going_requests row is gone
-// (graphstore.RunRowGoneSQL), null, no frame; for a withdrawn run (graphstore.RunWithdrawnSQL),
-// the withdrawal alone, its value written as graphstore.FrameValueSQL writes every frame's; for
-// any other, every frame value its node holds, in sequence, and null where it holds none.
-var interactionFramesOf = `case when ` + graphstore.RunRowGoneSQL("run.id") + ` then null
-		when ` + graphstore.RunWithdrawnSQL("run.id") + ` or not (` + shortCardSourcesReadable("run.id", "$8") + `)
+var interactionFramesOf = sync.OnceValue(func() string {
+	return `case when ` + graphstore.RunRowGoneSQL("run.id") + ` then null
+		when ` + graphstore.RunWithdrawnSQL("run.id") + ` or not (` + shortCardSourcesReadable("run.id", "$4", "$8") + `)
 		then jsonb_build_array(` + graphstore.FrameValueSQL(interactionWithdrawalSequence, "$6::text", "$7::jsonb") + `::jsonb)
 		else (select jsonb_agg(frame.to_id::jsonb order by (frame.to_id::jsonb ->> 'sequence')::integer, frame.seq)
 		      from graph_tuples frame
 		      where frame.from_kind = held.kind and frame.from_id = held.id and frame.kind = $5
 		        and frame.to_kind = '` + graphstore.KindValue + `' and frame.asserted)
 		end`
+})
 
 // interactionFrames is the frames of the run whose uuid is id, for who, which a read of the run's
 // own address answers as the node's Frames (Node): its `frame` value tuples
@@ -118,7 +116,7 @@ func interactionFrames(ctx context.Context, q store.Queryer, who model.Actor, id
 	}
 	var frames *string
 	err := q.QueryRow(ctx, `
-		select (`+interactionFramesOf+`)::text
+		select (`+interactionFramesOf()+`)::text
 		from graph_nodes held
 		cross join lateral (select `+store.CanonicalUUID("held.id")+` as id) run
 		where held.kind = $1 and held.id = $2 and held.state <> $3

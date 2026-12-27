@@ -466,8 +466,8 @@ func TestTheHeldReferencesStatementsReadEachRuleByItsKey(t *testing.T) {
 	}
 	documentReserved := documentBlockVisible("a.ref_key", "$2")
 	for _, batch := range []struct{ name, predicate string }{
-		{"below blockNodesKeptPlan", blockNodesKeptPlanPredicate},
-		{"above blockNodesKeptPlan", blockNodesDescribedPredicate},
+		{"below blockNodesKeptPlan", `d.node_id = any((select $1::text[])::text[])`},
+		{"above blockNodesKeptPlan", `d.node_id = any($1::text[])`},
 	} {
 		var bound, unbound int
 		for _, statement := range statements {

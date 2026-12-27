@@ -11,8 +11,13 @@ body: |-
   same block address, as one moved out of an issue and a later one at that issue and slug do,
   neither shows its links nor hides a readable document's. Every other route that resolves nodes
   through the reference graph's loaders withholds the same nodes.
-  A short answer's interaction frames use the stream's current-source access decision, so losing
-  access to any model input or citation withdraws its saved prose and links through references too.
+  An ambiguous inbound reference's candidates name the same protected question document as the
+  reference read's node, while ordinary prefix routes keep their generic candidate scope.
+  A short answer's stream and interaction frames require a surviving run and current author,
+  project and conversation access to every model input or citation before replaying saved prose
+  and links, including when the sweep removes a run after the stream buffered its frames.
+  The heads-read build check recognizes separately registered SQL compositions while retaining
+  its diagnostics for unregistered statement bypasses.
 time: 2026-12-24T08:57:56Z
 custom:
     Issue: pr13449

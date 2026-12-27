@@ -48,11 +48,12 @@ func (e *ErrPrefixAmbiguous) Error() string {
 }
 
 type Viewer struct {
-	Human     bool
-	Session   string
-	Origins   text.Origins
-	Projects  model.Viewer
-	Documents bool
+	Human                   bool
+	Session                 string
+	Origins                 text.Origins
+	Projects                model.Viewer
+	Documents               bool
+	ProtectedReferenceScope bool
 }
 
 type Scope struct {
@@ -127,8 +128,7 @@ func itemPrefixCandidates(ctx context.Context, q store.Queryer, who *model.Actor
 	var args queryArgs
 	documents := ""
 	if viewer.Documents {
-		args.reader(who)
-		documents = `, ` + candidateScopeColumns()[kind]
+		documents = `, ` + args.candidateScopeColumn(kind, "item.id", who, viewer)
 	}
 	low, high := args.param(lower), args.param(upper)
 	scoped := ""
@@ -184,8 +184,7 @@ func messagePrefixCandidates(ctx context.Context, q store.Queryer, who *model.Ac
 	var args queryArgs
 	documents := ""
 	if viewer.Documents {
-		args.reader(who)
-		documents = `, ` + candidateScopeColumns()["message"]
+		documents = `, ` + args.candidateScopeColumn("message", "c.id", who, viewer)
 	}
 	candidates := `select m.id, m.issue_key, m.body, ` + ItemMessage.postMarkColumns("m") + `
 			from messages m
@@ -263,6 +262,23 @@ var candidateScopeColumns = sync.OnceValue(func() map[string]string {
 		"message": ScopeColumn("message", "c.id", "$1"),
 	}
 })
+
+func (a *queryArgs) candidateScopeColumn(kind, id string, who *model.Actor, viewer Viewer) string {
+	seen := a.reader(who)
+	if !viewer.ProtectedReferenceScope {
+		return candidateScopeColumns()[kind]
+	}
+	var reads func() string
+	if !access.SeesEveryRow(viewer.Projects) {
+		reads = func() string {
+			if a.reads == "" {
+				a.reads = a.param(access.VisibilityArgument(viewer.Projects))
+			}
+			return a.reads
+		}
+	}
+	return loaderScopeColumn(kind, id, seen, reads)
+}
 
 func itemCandidate(kind, id string, issueKey *string, project, slug, body string, origins text.Origins, marks postMarks) (Candidate, error) {
 	candidate := Candidate{

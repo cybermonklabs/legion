@@ -1559,6 +1559,10 @@ var laterGraphNodesIndexes = []requiredGraphIndex{
 		name: "graph_nodes_hidden", table: "graph_nodes",
 		keys: "kind, id", predicate: "visibility <> 'project'",
 	},
+	{
+		name: "graph_nodes_unlike_absent", table: "graph_nodes",
+		keys: "kind, id", predicate: "(state <> 'live' or visibility <> 'project') and kind <> 'block'",
+	},
 }
 
 // laterGraphTuplesIndex is one index of graph_tuples a migration after the first declares, with

@@ -13,5 +13,6 @@ func (s *server) canReplayShortCard(ctx context.Context, id string, reader model
 	if err != nil {
 		return false, err
 	}
-	return refs.ShortCardSourcesReadable(ctx, s.deps.Store.Pool, viewer, id)
+	reader.Viewer = &viewer
+	return refs.ShortCardSourcesReadable(ctx, s.deps.Store.Pool, reader, id)
 }

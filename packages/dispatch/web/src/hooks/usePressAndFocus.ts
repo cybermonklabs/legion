@@ -1,0 +1,74 @@
+import { useRef, useState } from "react";
+import { flushSync } from "react-dom";
+
+import { holdHandOff, pressLive, pressOfWrite, useFocusLossOwner } from "../components/focus-place";
+import { focusEntry, staysOnControl, watchFocusLeaving } from "../features/shell/roving";
+
+export interface Press<T> {
+  readonly read?: () => Promise<T>;
+  readonly draw?: () => void;
+  readonly focusTarget: (answer: T | undefined) => Element | null | undefined;
+}
+
+export interface PressAndFocus {
+  readonly busy: boolean;
+  readonly press: <T>(press: Press<T>) => Promise<void>;
+}
+
+export function usePressAndFocus(): PressAndFocus {
+  const [busy, setBusy] = useState(false);
+  const pressing = useRef(false);
+  const originOfLoss = useRef<Element | null>(null);
+  const loss = useRef<{ active: boolean; left: boolean; origin: Element | null } | null>(null);
+  const held = loss.current;
+  useFocusLossOwner(
+    originOfLoss,
+    () => held !== null && held.active && held.left && held.origin?.isConnected === false
+  );
+  return {
+    busy,
+    press: async <T>({ draw, focusTarget, read }: Press<T>) => {
+      if (pressing.current) return;
+      const owned = pressOfWrite();
+      const answered = holdHandOff(owned);
+      const origin = document.activeElement;
+      const departure = { active: true, left: false, origin };
+      loss.current = departure;
+      originOfLoss.current = origin;
+      const stopWatching = watchFocusLeaving(
+        (into, by) =>
+          staysOnControl(origin, into) || (by === "focus" && origin?.isConnected === false),
+        () => {
+          departure.left = true;
+          answered();
+        }
+      );
+      try {
+        let answer: T | undefined;
+        if (read !== undefined) {
+          pressing.current = true;
+          setBusy(true);
+          answer = await read().catch(() => undefined);
+          pressing.current = false;
+        }
+        stopWatching();
+        flushSync(() => {
+          setBusy(false);
+          draw?.();
+        });
+        if (!departure.left && (owned === null || pressLive(owned))) {
+          focusEntry(focusTarget(answer));
+        }
+      } finally {
+        stopWatching();
+        answered();
+        queueMicrotask(() => {
+          departure.active = false;
+          if (loss.current !== departure) return;
+          loss.current = null;
+          originOfLoss.current = null;
+        });
+      }
+    },
+  };
+}

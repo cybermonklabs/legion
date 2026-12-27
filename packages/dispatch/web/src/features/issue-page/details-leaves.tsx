@@ -1,7 +1,17 @@
-import { type ReactNode, type Ref, type RefObject, useEffect, useRef, useState } from "react";
+import {
+  type ReactNode,
+  type Ref,
+  type RefObject,
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+} from "react";
 import { flushSync } from "react-dom";
 
+import { heldPress } from "../../components/held-press";
 import { statusGlyph } from "../../components/list/status-glyph";
+import { usePressAndFocus } from "../../hooks/usePressAndFocus";
 import { pageRowBorder } from "../../theme/classes";
 import { pageInkText, pageMutedText, pageQuietText } from "../../theme/shell-classes";
 import { IssueLine } from "./BlockedByControl";
@@ -11,8 +21,6 @@ import { CONTROL_LABELS } from "./page-words";
 import type { MarginSections } from "./useMarginSections";
 
 const LIST_PAGE = 20;
-
-export const ENTRY_CONTROLS = "a[href], button:not(:disabled)";
 
 export const SHOW_MORE_CONTROL = `dispatch-inline-link text-xs font-medium underline ${pageMutedText}`;
 
@@ -41,30 +49,61 @@ export function IssueList({
 export interface ListPages<E extends Element> {
   readonly drawn: number;
   readonly list: RefObject<E | null>;
-  readonly more: (
-    count: number,
-    entry?: (index: number) => Element | null | undefined,
-    className?: string
-  ) => ReactNode;
+  readonly more: (count: number, options?: ListMore) => ReactNode;
+  readonly reveal: (count: number) => void;
+}
+
+export interface ListMore {
+  readonly entry?: (index: number) => Element | null | undefined;
+  readonly className?: string;
+  readonly next?: () => Promise<number | false>;
+  readonly counted?: boolean;
 }
 
 export function useListPages<E extends Element = HTMLElement>(): ListPages<E> {
   const [drawn, setDrawn] = useState(LIST_PAGE);
+  const { busy, press } = usePressAndFocus();
   const list = useRef<E>(null);
+  const reveal = useCallback((count: number) => setDrawn(Math.max(LIST_PAGE, count)), []);
   return {
     drawn,
     list,
-    more: (count, entry = (index) => list.current?.children[index], className = "") =>
-      count <= drawn ? null : (
+    reveal,
+    more: (
+      count,
+      {
+        className = "",
+        counted = true,
+        entry = (index: number) => list.current?.children[index],
+        next,
+      } = {}
+    ) => {
+      if (count <= drawn && next === undefined) return null;
+      return (
         <ShowMore
           className={className}
-          left={count - drawn}
+          held={busy}
+          left={counted && count > drawn ? count - drawn : undefined}
           onMore={() => {
-            flushSync(() => setDrawn(drawn + LIST_PAGE));
-            focusEntry(entry(drawn));
+            let available: number | false = next === undefined ? drawn + LIST_PAGE : false;
+            void press({
+              draw: () => {
+                if (available !== false) {
+                  reveal(Math.min(drawn + LIST_PAGE, available));
+                }
+              },
+              focusTarget: () => (available === false ? undefined : entry(drawn)),
+              read:
+                next === undefined
+                  ? undefined
+                  : async () => {
+                      available = await next();
+                    },
+            });
           }}
         />
-      ),
+      );
+    },
   };
 }
 
@@ -81,32 +120,30 @@ export function groupsDrawn<G, T>(
   });
 }
 
-function focusEntry(entry: Element | null | undefined): void {
-  if (!(entry instanceof HTMLElement)) return;
-  const control = entry.matches(ENTRY_CONTROLS)
-    ? entry
-    : entry.querySelector<HTMLElement>(ENTRY_CONTROLS);
-  if (control !== null) {
-    control.focus();
-    return;
-  }
-  if (!entry.hasAttribute("tabindex")) entry.setAttribute("tabindex", "-1");
-  entry.focus();
-}
-
 function ShowMore({
   className,
+  held,
   left,
   onMore,
 }: {
   className: string;
-  left: number;
+  held: boolean;
+  left: number | undefined;
   onMore: () => void;
 }): ReactNode {
   return (
     <div className={`w-full ${className}`}>
-      <button className={SHOW_MORE_CONTROL} onClick={onMore} type="button" {...pageChrome}>
-        <ShowMoreWords count={<span {...authorText}>{left}</span>} />
+      <button
+        className={`${SHOW_MORE_CONTROL} refused:opacity-50`}
+        {...heldPress(held, onMore)}
+        type="button"
+        {...pageChrome}
+      >
+        {left === undefined ? (
+          <span>{CONTROL_LABELS.show_more}</span>
+        ) : (
+          <ShowMoreWords count={<span {...authorText}>{left}</span>} />
+        )}
       </button>
     </div>
   );

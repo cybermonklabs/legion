@@ -39,8 +39,8 @@ The three share one module, which pins their dependency versions, and one image;
   A migration that changes a counted table's inheritance or columns, or a function the count calls, inserts that row in its last statement.
 
 - Short-answer replay and reference-graph frames share the current-source access decision in `internal/dispatch/refs`.
-  A saved answer can quote an uncited model input, so every input, citation and source post must remain readable before any saved frame is returned.
-  The stream resolves access again before each replay batch; the graph selects source access and frame payload in one statement snapshot using the request's resolved viewer.
+  A saved answer can quote an uncited model input, so the run must still exist and every input, citation and source post must remain readable under both the acting credential's author rule and project or conversation access before any saved frame is returned.
+  The stream resolves access again before each replay batch; the graph selects source access and frame payload in one statement snapshot using the acting credential and the request's resolved viewer.
 
 - An index no statement reads any longer is dropped by the store, in the release after the one that stopped reading it and only once every process of an earlier build has ended (`internal/dispatch/store/README.md`, "Retired indexes").
   Each process drops it concurrently in the background once it serves, never in a migration, since a drop waits for every transaction on its table and for the maintenance that holds it.
@@ -53,6 +53,10 @@ The three share one module, which pins their dependency versions, and one image;
 
 - A route is a file of its own, named by `internal/dispatch/routefile`: changes that add different routes share no file, and two that add one route conflict in git.
   A new route is a `/api/v2` row file; only a test hook is a new `/api/v1` file.
+
+- A Referenced by page applies its project and conversation access before choosing the document that gives a source's text its scope.
+  An inaccessible anchor can therefore fall through to a readable scope, while an author-visibility refusal still ends the choice with no document.
+  The page supplies its viewer to the node loaders; ordinary whole-graph reads keep their own scope contract.
 
 - Dispatch, not the daemon, posts the `merge-window` check; its conflict questions go to `cmd/merge-window`, which has no authentication of its own, so its deployment admits Dispatch's pods alone.
 

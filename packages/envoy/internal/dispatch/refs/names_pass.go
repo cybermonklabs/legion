@@ -25,20 +25,28 @@ func parentName(parent *model.NodeParent) nodeName {
 
 func withholdNames(ctx context.Context, q store.Queryer, who model.Actor, argument []byte, nodes map[[2]string]resolvedNode) error {
 	parents, ties, keys := map[nodeName]bool{}, map[nodeName]bool{}, map[string]bool{}
+	var riskParents, riskTies map[nodeName]bool
 	for _, node := range nodes {
+		parentNames, tieNames := parents, ties
+		if node.riskBlockPlacement {
+			if riskParents == nil {
+				riskParents, riskTies = map[nodeName]bool{}, map[nodeName]bool{}
+			}
+			parentNames, tieNames = riskParents, riskTies
+		}
 		for _, parent := range [...]*model.NodeParent{node.Parent, node.fallbackParent} {
 			if parent != nil {
-				parents[parentName(parent)] = false
+				parentNames[parentName(parent)] = false
 			}
 		}
 		if key := node.IssueKey; key != nil && (node.Kind != graphstore.KindIssue || node.ID != *key) {
 			keys[*key] = false
 			for _, tie := range node.keyTies {
-				ties[tie] = false
+				tieNames[tie] = false
 			}
 		}
 	}
-	if len(parents) == 0 && len(ties) == 0 && len(keys) == 0 {
+	if len(parents) == 0 && len(ties) == 0 && len(riskParents) == 0 && len(riskTies) == 0 && len(keys) == 0 {
 		return nil
 	}
 	args := []any{VisibilityArg(who)}
@@ -52,7 +60,9 @@ func withholdNames(ctx context.Context, q store.Queryer, who model.Actor, argume
 		tag      string
 		names    map[nodeName]bool
 		byRefKey bool
-	}{{"parent", parents, false}, {"tie", ties, true}} {
+		risk     bool
+	}{{"parent", parents, false, false}, {"tie", ties, true, false},
+		{"risk-parent", riskParents, false, true}, {"risk-tie", riskTies, true, true}} {
 		if len(group.names) == 0 {
 			continue
 		}
@@ -61,8 +71,14 @@ func withholdNames(ctx context.Context, q store.Queryer, who model.Actor, argume
 			kinds, ids = append(kinds, name.kind), append(ids, name.id)
 		}
 		named := slices.Compact(slices.Sorted(slices.Values(kinds)))
+		var readable string
+		if group.risk {
+			readable = riskPlacementNameReadable(named, `n.kind`, `n.id`, `$1`, group.byRefKey, viewer)
+		} else {
+			readable = nameReadable(named, `n.kind`, `n.id`, `$1`, group.byRefKey, viewer)
+		}
 		arms = append(arms, `select '`+group.tag+`', n.kind, n.id from unnest(`+bind(kinds)+`::text[], `+bind(ids)+`::text[]) n (kind, id)
-		where not coalesce(`+nameReadable(named, `n.kind`, `n.id`, `$1`, group.byRefKey, viewer)+`, false)`)
+		where not coalesce(`+readable+`, false)`)
 	}
 	if len(keys) > 0 {
 		readable := unhiddenKind(graphstore.KindIssue, `k.key`, `$1`)
@@ -86,6 +102,10 @@ func withholdNames(ctx context.Context, q store.Queryer, who model.Actor, argume
 			parents[name] = true
 		case "tie":
 			ties[name] = true
+		case "risk-parent":
+			riskParents[name] = true
+		case "risk-tie":
+			riskTies[name] = true
 		default:
 			keys[name.id] = true
 		}
@@ -94,13 +114,17 @@ func withholdNames(ctx context.Context, q store.Queryer, who model.Actor, argume
 		return fmt.Errorf("read which names of the nodes it resolves %s may not read: %w", who.ID, err)
 	}
 	for at, node := range nodes {
-		if node.Parent != nil && parents[parentName(node.Parent)] {
+		parentNames, tieNames := parents, ties
+		if node.riskBlockPlacement {
+			parentNames, tieNames = riskParents, riskTies
+		}
+		if node.Parent != nil && parentNames[parentName(node.Parent)] {
 			node.Parent, node.ParentVersion = nil, nil
-			if fallback := node.fallbackParent; fallback != nil && !parents[parentName(fallback)] {
+			if fallback := node.fallbackParent; fallback != nil && !parentNames[parentName(fallback)] {
 				node.Parent = fallback
 			}
 		}
-		if key := node.IssueKey; key != nil && (keys[*key] || slices.ContainsFunc(node.keyTies, func(tie nodeName) bool { return ties[tie] })) {
+		if key := node.IssueKey; key != nil && (keys[*key] || slices.ContainsFunc(node.keyTies, func(tie nodeName) bool { return tieNames[tie] })) {
 			node.IssueKey = nil
 		}
 		nodes[at] = node
@@ -126,6 +150,8 @@ func nameReadable(kinds []string, kindExpr, idExpr, seen string, byRefKey bool, 
 		switch {
 		case kind == BlockNodeKind:
 			rule += ` and ` + blockSourceReadable(idExpr, seen, byRefKey, viewer)
+		case kind == graphstore.KindPage:
+			rule += ` and ` + pageSourceReadable(idExpr, seen, byRefKey, viewer)
 		case viewer != nil:
 			if readable := entry.access(idExpr, seen, byRefKey, viewer); readable != everyRowTrue {
 				rule += ` and ` + readable
@@ -139,4 +165,10 @@ func nameReadable(kinds []string, kindExpr, idExpr, seen string, byRefKey bool, 
 	}
 	return `(case ` + kindExpr + arms.String() + `
 			else false end)`
+}
+
+func riskPlacementNameReadable(kinds []string, kindExpr, idExpr, seen string, byRefKey bool, viewer func() string) string {
+	return `(case when ` + documentBlockAddress(kindExpr, idExpr) + ` then ` +
+		unhiddenKind(BlockNodeKind, idExpr, seen) + ` and ` + placedBlockReadable(idExpr, seen, viewer) + `
+		else ` + nameReadable(kinds, kindExpr, idExpr, seen, byRefKey, viewer) + ` end)`
 }
