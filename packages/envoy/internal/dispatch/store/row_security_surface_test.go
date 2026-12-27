@@ -407,6 +407,16 @@ func fillRowSecurityKeys(t *testing.T, database *Store) {
 	if err := database.FillKeys(ctx, discardLog); err != nil {
 		t.Fatalf("fill the keys: %v", err)
 	}
+	open := 0
+	for _, table := range RowSecurityOwedTables() {
+		open += countRowSecurityRows(t, database, table, "true")
+	}
+	if done, err := database.KeyFillsDone(ctx); err != nil || done != (open == 0) {
+		t.Fatalf("KeyFillsDone answers %t (%v) after the fill with %d open key marks, want %t", done, err, open, open == 0)
+	}
+	for _, table := range RowSecurityOwedTables() {
+		changeRow(t, database, "delete from public."+table)
+	}
 	if done, err := database.KeyFillsDone(ctx); err != nil || !done {
 		t.Fatalf("KeyFillsDone answers %t (%v) after the fill, want true", done, err)
 	}

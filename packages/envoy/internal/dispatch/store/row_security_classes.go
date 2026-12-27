@@ -80,6 +80,8 @@ type RowSecurityTable struct {
 	// Requests says that a request reads or writes a relation of the server's own work, by name,
 	// through a view or through a trigger.
 	Requests bool
+	// Owes says that any row is an unfinished repair of stored keys.
+	Owes bool
 	// PartitionOf names the partitioned table this one is a partition of, whose class it has.
 	PartitionOf string
 	// Retirable marks a partition that normal retention (DropTextTreePartitionsBelow) can detach and
@@ -628,7 +630,7 @@ var RowSecurityClasses = RowSecurityList{
 	"issue_sessions_fill":                  {Class: RowSecurityServer, Holds: "the issue that a fill reached", Requests: true},
 	"key_fill_control":                     {Class: RowSecurityServer, Holds: "whether the background key fill is paused", Requests: true, Surface: "content", Activated: true},
 	"key_fills":                            {Class: RowSecurityServer, Holds: "the row that a key fill reached", Requests: true},
-	"live_undelivered_marks_owed":          {Class: RowSecurityServer, Holds: "a late-marked undelivered summary whose copied protection is owed a repair"},
+	"live_undelivered_marks_owed":          {Class: RowSecurityServer, Holds: "a late-marked undelivered summary whose copied protection is owed a repair", Owes: true},
 	"meaning_vectors_fill":                 {Class: RowSecurityServer, Holds: "the item that a fill reached", Requests: true},
 	"meaning_vectors_owner_repairs":        {Class: RowSecurityServer, Holds: "an item whose vectors a worker owes a repair", Requests: true},
 	"merge_bot_judgements":                 {Class: RowSecurityServer, Holds: "a repository"},

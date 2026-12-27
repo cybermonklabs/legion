@@ -91,6 +91,8 @@ The three share one module, which pins their dependency versions, and one image;
   A row takes its keys only when every row that can reserve it for one person has keys of its own, or a full member could read it first.
   The server's background fill runs under a pause and a pace that a direct `store.FillKeys` does not have.
   An operator owns the pause, one row of `key_fill_control`, which starts set on a database that already held rows; a paused fill never reads as done.
+  `KeyFillsDone` checks the operator's unpaused control, every finite fill's completion and the absence of stored-key repair marks in one database statement.
+  Every row of a table whose `RowSecurityClasses` entry sets `Owes` prevents completion, regardless of its date or state; `RowSecurityOwedTables` gives those names in sorted order to each other check that counts them.
   Each committed migration preserves installed child propagation and copied-source restrictions, because a subsequent migration cannot repair a missed update.
   Activating message reader restrictions replaces the kept-count invalidation watchers in the same migration, so a warm scalar cannot outlive its source restriction.
   Copied-source refreshes and retained-source fills take canonical item owners before item rows and reread owner provenance after acquisition.

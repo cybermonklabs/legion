@@ -94,8 +94,20 @@ func (s *Store) FillKeys(ctx context.Context, log *slog.Logger) error {
 	return s.fillKeys(ctx, log, RowSecurityClasses, rowSecurityKeyFills())
 }
 
-// KeyFillsDone says whether every table that FillKeys fills has its done_at, and no operator holds the
-// background fill paused.
+// RowSecurityOwedTables returns the sorted canonical table names whose rows are unfinished repairs of stored keys.
+func RowSecurityOwedTables() []string {
+	var tables []string
+	for name, table := range RowSecurityClasses {
+		if table.Owes {
+			tables = append(tables, name)
+		}
+	}
+	slices.Sort(tables)
+	return tables
+}
+
+// KeyFillsDone says whether every key fill has its done_at, the fill is not paused,
+// and no class-declared stored-key repair mark remains.
 func (s *Store) KeyFillsDone(ctx context.Context) (bool, error) {
 	keyFills := rowSecurityKeyFills()
 	tables := make([]string, len(keyFills))
@@ -105,10 +117,13 @@ func (s *Store) KeyFillsDone(ctx context.Context) (bool, error) {
 			tables[index] = fill.progress
 		}
 	}
+	statement := `select exists (select from key_fill_control where not paused)
+		and (select count(*) = cardinality($1::text[]) from key_fills where table_name = any($1) and done_at is not null)`
+	for _, table := range RowSecurityOwedTables() {
+		statement += " and not exists (select from " + pgx.Identifier{"public", table}.Sanitize() + ")"
+	}
 	var done bool
-	if err := s.Pool.QueryRow(ctx, `select exists (select from key_fill_control where not paused)
-		and (select count(*) = cardinality($1::text[]) from key_fills where table_name = any($1) and done_at is not null)`,
-		tables).Scan(&done); err != nil {
+	if err := s.Pool.QueryRow(ctx, statement, tables).Scan(&done); err != nil {
 		return false, fmt.Errorf("read whether the key fills are done: %w", progressRowGone(ErrKeyFillsGone, err))
 	}
 	return done, nil

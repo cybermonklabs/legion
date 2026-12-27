@@ -512,10 +512,10 @@ func TestKeyValidationCommitsAddsBeforeValidation(t *testing.T) {
 func TestKeyCatalogRequiresCompletedCanonicalFills(t *testing.T) {
 	database := openEmptyTestStore(t)
 	ctx := context.Background()
-	if _, err := database.Pool.Exec(ctx, `create table public.key_fills (table_name text primary key, done_at timestamptz);
-		create table public.live_undelivered_marks_owed (message_id uuid)`); err != nil {
+	if _, err := database.Pool.Exec(ctx, `create table public.key_fills (table_name text primary key, done_at timestamptz)`); err != nil {
 		t.Fatal(err)
 	}
+	createEmptyOwedTables(t, database)
 	for _, sql := range []string{"", `insert into public.key_fills values ('child', null)`} {
 		if sql != "" {
 			if _, err := database.Pool.Exec(ctx, sql); err != nil {
@@ -532,24 +532,36 @@ func TestKeyCatalogRequiresCompletedCanonicalFills(t *testing.T) {
 	if err := checkRequiredKeyFills(ctx, database.Pool, []string{"child"}); err != nil {
 		t.Fatal(err)
 	}
-	for _, mark := range []struct {
-		sql  string
-		want string
-	}{
-		{`insert into public.live_undelivered_marks_owed select gen_random_uuid() from generate_series(1, 2)`,
-			"public.live_undelivered_marks_owed: 2 open marks"},
-		{`delete from public.live_undelivered_marks_owed`, ""},
-		{`drop table public.live_undelivered_marks_owed`, "read open key marks"},
-	} {
-		if _, err := database.Pool.Exec(ctx, mark.sql); err != nil {
+	owed := RowSecurityOwedTables()
+	if len(owed) == 0 {
+		t.Fatal("no table of open key marks")
+	}
+	for _, table := range owed {
+		for _, mark := range []struct{ sql, want string }{
+			{"insert into public." + table + " select '' from generate_series(1, 2)", "public." + table + ": 2 open marks"},
+			{"delete from public." + table, ""},
+			{"alter table public." + table + " rename to absent_marks", "read open key marks of public." + table},
+			{"alter table public.absent_marks rename to " + table, ""},
+		} {
+			if _, err := database.Pool.Exec(ctx, mark.sql); err != nil {
+				t.Fatal(err)
+			}
+			err := checkRequiredKeyFills(ctx, database.Pool, []string{"child"})
+			if mark.want == "" && err != nil {
+				t.Fatalf("after %s the filled keys return %v, want nil", mark.sql, err)
+			}
+			if mark.want != "" && (!errors.Is(err, ErrKeysNotHeld) || !strings.Contains(err.Error(), mark.want)) {
+				t.Fatalf("after %s the filled keys return %v, want ErrKeysNotHeld with %q", mark.sql, err, mark.want)
+			}
+		}
+	}
+}
+
+func createEmptyOwedTables(t *testing.T, database *Store) {
+	t.Helper()
+	for _, table := range RowSecurityOwedTables() {
+		if _, err := database.Pool.Exec(t.Context(), "create table public."+table+" (id text)"); err != nil {
 			t.Fatal(err)
-		}
-		err := checkRequiredKeyFills(ctx, database.Pool, []string{"child"})
-		if mark.want == "" && err != nil {
-			t.Fatalf("after %s the filled keys return %v, want nil", mark.sql, err)
-		}
-		if mark.want != "" && (!errors.Is(err, ErrKeysNotHeld) || !strings.Contains(err.Error(), mark.want)) {
-			t.Fatalf("after %s the filled keys return %v, want ErrKeysNotHeld with %q", mark.sql, err, mark.want)
 		}
 	}
 }

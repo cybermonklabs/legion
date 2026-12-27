@@ -917,8 +917,6 @@ func checkHeldKeyConstraint(table, name string, held, want keyConstraint, valida
 	return nil
 }
 
-var keyMarkTables = []string{"live_undelivered_marks_owed"}
-
 func checkRequiredKeyFills(ctx context.Context, q Queryer, tables []string) error {
 	if len(tables) == 0 {
 		return fmt.Errorf("%w: no key-fill inventory", ErrKeysNotHeld)
@@ -930,7 +928,7 @@ func checkRequiredKeyFills(ctx context.Context, q Queryer, tables []string) erro
 	if done != len(tables) {
 		return fmt.Errorf("%w: %d of %d key fills are complete", ErrKeysNotHeld, done, len(tables))
 	}
-	for _, table := range keyMarkTables {
+	for _, table := range RowSecurityOwedTables() {
 		var open int
 		if err := q.QueryRow(ctx, "select count(*) from "+pgx.Identifier{"public", table}.Sanitize()).Scan(&open); err != nil {
 			return fmt.Errorf("%w: read open key marks of public.%s: %w", ErrKeysNotHeld, table, err)
