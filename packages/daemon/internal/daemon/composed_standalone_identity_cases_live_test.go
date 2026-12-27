@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/dispatchwire/report"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/fixturegit"
 )
 
 const standaloneRenamedRepo = "example-org/source-renamed"
@@ -106,6 +107,34 @@ func (p composedPull) renameObservation(repository string, final map[string]any)
 	return p
 }
 
+func (f *composedOutside) prepareRenamePull(issue string) (composedPull, []map[string]any) {
+	t := f.t
+	t.Helper()
+	const branch = "deliver-through-rename"
+	base := f.gitHome.Head(t, "main")
+	head := f.gitHome.Commit(t, branch, map[string]string{"renamed-work.txt": "The original work.\n"},
+		"Produce the original work\n\nDispatch: "+issue)
+	pull := f.prepareDeliveryPullOnHead(issue, branch, "main", head, "Deliver the original work", "The original work.").
+		withProviderIdentity(standaloneOriginalRepoID)
+	git := fixturegit.Isolated(t, t.TempDir())
+	dir := f.gitHome.Dir()
+	if commits := git.Run(dir, "git", "rev-list", base+".."+head); commits != head {
+		t.Fatalf("the rename fixture requires exactly the original commit %s, got %s", head, commits)
+	}
+	fields := strings.SplitN(git.Raw(dir, "git", "show", "-s", "--format=%H%x00%aI%x00%cI%x00%B", head), "\x00", 4)
+	if len(fields) != 4 || fields[0] != head || !strings.Contains(fields[3], "\nDispatch: "+issue+"\n") {
+		t.Fatalf("the pull head %s did not retain its attribution trailer", head)
+	}
+	return pull, []map[string]any{{
+		"sha": head,
+		"commit": map[string]any{
+			"message":   strings.TrimRight(fields[3], "\n"),
+			"author":    map[string]string{"date": fields[1]},
+			"committer": map[string]string{"date": fields[2]},
+		},
+	}}
+}
+
 //nolint:paralleltest // This invocation owns both live daemon fixtures.
 func TestComposedStandaloneRenamedPullWithDuplicateObservationsDelivers(t *testing.T) {
 	if os.Getenv(liveNATSURLEnv) == "" {
@@ -116,7 +145,8 @@ func TestComposedStandaloneRenamedPullWithDuplicateObservationsDelivers(t *testi
 	source := f.issue(f.home, "The producer's repository will move", "backlog", "")
 	dependent := f.issue(f.other, "A task waiting for the renamed pull to deliver", "backlog", "")
 	listener := f.deliveryListener()
-	pull := f.prepareDeliveryPull(source.Key, "deliver-through-rename", "main").withProviderIdentity(standaloneOriginalRepoID)
+	pull, commits := f.prepareRenamePull(source.Key)
+	f.pullObservations.Store(pull.path()+"/commits", commits)
 	f.selectUnassignedDeliverySource(source)
 	f.selectAs("rename-dependent-plan", composedTeam{rig: f.other}, dependent.Key, uuid.NewString(),
 		composedPlanBody("owner", f.document(dependent.Key, "dependent"), 1,
@@ -135,6 +165,8 @@ func TestComposedStandaloneRenamedPullWithDuplicateObservationsDelivers(t *testi
 	oldRepoPath, newRepoPath := "/repos/"+pull.repository, "/repos/"+rename.repository
 	f.pullObservations.Store(newRepoPath, map[string]any{"id": pull.repositoryID, "full_name": rename.repository, "default_branch": "main"})
 	f.pullObservations.Store(rename.path(), rename.object)
+	f.pullObservations.Store(rename.path()+"/commits", commits)
+	f.pullObservations.Store(pull.path()+"/commits", composedProviderRedirect{target: rename.path() + "/commits"})
 	f.pullObservations.Store(oldRepoPath, composedProviderRedirect{target: newRepoPath})
 	f.pullObservations.Store(pull.path(), composedProviderRedirect{target: rename.path()})
 	status, body := dispatchAnswerWith(t, f.home.github, http.MethodGet, pull.path(), nil, func(*http.Request) {})
@@ -152,6 +184,12 @@ func TestComposedStandaloneRenamedPullWithDuplicateObservationsDelivers(t *testi
 		t.Fatalf("the old pull URL did not resolve to the same pull under the new name: HTTP %d %s", status, body)
 	}
 	composedCapture(t, f.name+"-old-url-after-rename.json", json.RawMessage(body))
+	composedCapture(t, f.name+"-provider-commit-list.json", commits)
+	f.home.patch(source.Key, asPerson, map[string]any{"repo": rename.repository})
+	scope := r36FoldSnapshot(f, "renamed-source-repository", source.Key)
+	if scope.Repository == nil || *scope.Repository != rename.repository {
+		t.Fatalf("the source issue does not resolve to the renamed repository %s", rename.repository)
+	}
 	f.deliveryObservation(listener, "closed", rename, rename.object)
 	f.requireAttributedDeliveryPull(rename)
 	f.requireRenamedObservations(pull, rename, landed)
@@ -173,8 +211,9 @@ func (f *composedOutside) requireRenamedObservations(old, renamed composedPull, 
 	var names []string
 	var matching int
 	err := f.deliveryBoard().QueryRow(t.Context(), `select array_agg(repo order by repo),
-		count(*) filter (where issue_key = $4 and attribution_complete and pull_repository_id = $5 and pull_request_id = $6
-			and state = 'merged' and base_ref = $7 and head_sha = $8 and merge_commit_sha = $9)
+		count(*) filter (where issue_key = $4 and attribution_complete and attribution_source = 'commit_message'
+			and pull_repository_id = $5 and pull_request_id = $6 and state = 'merged'
+			and base_ref = $7 and head_sha = $8 and merge_commit_sha = $9)
 		from pull_request_heads where repo in ($1, $2) and number = $3`,
 		old.repository, renamed.repository, old.number, old.issue, old.repositoryID, old.pullID, old.base, old.head, original.Merge).
 		Scan(&names, &matching)
@@ -193,8 +232,9 @@ func (f *composedOutside) requireRenamedObservations(old, renamed composedPull, 
 	}
 	composedCapture(t, f.name+"-matching-observations.json", map[string]any{
 		"repositories": names, "observations": matching, "repository_id": old.repositoryID, "pull_id": old.pullID,
-		"number": old.number, "head": old.head, "merge": original.Merge, "before_rename_finalization": original.Evidence,
-		"after_rename_finalization": eventID, "after_rename_finalization_sequence": sequence,
+		"number": old.number, "head": old.head, "merge": original.Merge, "attribution_source": "commit_message",
+		"before_rename_finalization": original.Evidence,
+		"after_rename_finalization":  eventID, "after_rename_finalization_sequence": sequence,
 	})
 }
 

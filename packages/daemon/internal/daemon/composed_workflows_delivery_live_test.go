@@ -269,8 +269,13 @@ func (f *composedOutside) openDeliveryPull(listener *statesListener, issue, bran
 func (f *composedOutside) prepareDeliveryPull(issue, branch, base string) composedPull {
 	f.t.Helper()
 	head := f.gitHome.Commit(f.t, branch, map[string]string{branch + ".txt": "work for " + issue + "\n"}, "Produce "+branch)
+	return f.prepareDeliveryPullOnHead(issue, branch, base, head, issue+" "+branch, issue)
+}
+
+func (f *composedOutside) prepareDeliveryPullOnHead(issue, branch, base, head, title, body string) composedPull {
+	f.t.Helper()
 	status, answer := dispatchAnswerWith(f.t, f.home.github, http.MethodPost, "/repos/"+composedSourceRepo+"/pulls", map[string]string{
-		"head": branch, "base": base, "title": issue + " " + branch, "body": issue,
+		"head": branch, "base": base, "title": title, "body": body,
 	}, func(*http.Request) {})
 	var object map[string]any
 	if status != http.StatusCreated || json.Unmarshal(answer, &object) != nil {
