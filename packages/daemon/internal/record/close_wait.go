@@ -202,11 +202,16 @@ func CloseWaitOf(f CloseFacts) CloseWait {
 	if len(f.PullRequests) > 0 {
 		wait.PullRequests = f.PullRequests
 	}
-	if len(f.Unmerged) > 0 {
-		wait.Unmerged = f.Unmerged
-	}
 	if len(f.InFlight) > 0 {
 		wait.InFlight = f.InFlight
+	}
+	// The read names a pending head among the unmerged heads too, for a release before this change
+	// that reads only that field. Here the two are separate: a pending head holds the close and
+	// starts no change.
+	for _, head := range f.Unmerged {
+		if !slices.ContainsFunc(f.InFlight, func(pending UnmergedHead) bool { return pending.Head == head.Head }) {
+			wait.Unmerged = append(wait.Unmerged, head)
+		}
 	}
 	answer, counts := f.freshAnswer()
 	for _, defect := range f.Defects {

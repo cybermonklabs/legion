@@ -468,8 +468,14 @@ func (r *outbox) readUnmergedHeads(ctx context.Context, issue record.Issue, head
 		// The read says nothing about it: it is not work no merge holds, it is work on its way in.
 		// No reason is recorded for it, and one already recorded stays as it is, but the head is
 		// reported in flight so it holds the close until a read classifies it.
+		judged[candidate.Head] = false
 		if slices.Contains(heads.openHeads, candidate.Head) {
+			// The stored answer names it among the unmerged heads as well. A release before this
+			// change reads that field and nothing else, so a rollback holds the close and records
+			// the reason exactly as it did before; the reader of this release subtracts the pending
+			// heads from them.
 			inFlight = append(inFlight, candidate)
+			unmerged = append(unmerged, candidate)
 			continue
 		}
 		unmerged = append(unmerged, candidate)

@@ -151,8 +151,9 @@ func (s *Postgres) ProveUnmergedHeads(ctx context.Context, tx pgx.Tx, issue stri
 	if len(heads) == 0 {
 		return nil
 	}
-	if _, err := tx.Exec(ctx, `update defects set unmerged_head_proved_at = $3,
-		withdrawn_at = coalesce(withdrawn_at, $3), withdraw_reason = case when withdrawn_at is null then $4 else withdraw_reason end
+	// liveUnmergedHead already restricts the rows to withdrawn_at is null, so both columns are set
+	// outright.
+	if _, err := tx.Exec(ctx, `update defects set unmerged_head_proved_at = $3, withdrawn_at = $3, withdraw_reason = $4
 		where issue = $1 and head = any($2) and `+liveUnmergedHead,
 		issue, heads, at, DefectHeadMerged); err != nil {
 		return fmt.Errorf("record containment of %s's task heads: %w", issue, err)
@@ -263,15 +264,18 @@ func (s *Postgres) CarryDefects(ctx context.Context, tx pgx.Tx, issue string, ge
 	return nil
 }
 
-func (s *Postgres) CarryNextChangeDefects(ctx context.Context, tx pgx.Tx, issue string, generation uint64, ids []int64) ([]Defect, error) {
+// CarryNextChangeDefects carries the change's own reasons and every live unmerged-head reason
+// except the pending ones: a head an open pull request of the issue still holds is not work the new
+// change takes, however that change was opened.
+func (s *Postgres) CarryNextChangeDefects(ctx context.Context, tx pgx.Tx, issue string, generation uint64, ids []int64, pending []string) ([]Defect, error) {
 	if generation == 0 || generation > maxInt64 {
 		return nil, fmt.Errorf("carry the next change's defects of %s: generation %d does not fit a bigint", issue, generation)
 	}
 	return queryDefects(ctx, tx, fmt.Sprintf("carry the next change's defects of %s", issue), `with carried as (
 		update defects set carried_by = $2, carried_task = '', merged_at = null
-		where issue = $1 and ((id = any($3) and `+openDefect+`) or `+liveUnmergedHead+`)
+		where issue = $1 and ((id = any($3) and `+openDefect+`) or (`+liveUnmergedHead+` and not (head = any(coalesce($4::text[], '{}')))))
 		returning *
-	) select `+defectColumns+` from carried order by id`, issue, int64(generation), ids)
+	) select `+defectColumns+` from carried order by id`, issue, int64(generation), ids, pending)
 }
 
 func (s *Postgres) MergeDefects(ctx context.Context, tx pgx.Tx, issue string, generation uint64, at time.Time) error {

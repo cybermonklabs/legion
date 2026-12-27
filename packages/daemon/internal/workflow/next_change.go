@@ -22,6 +22,9 @@ type ChangePlace struct {
 	WaitsSince *time.Time
 	Request    *Request
 	Carry      *VersionCarry
+	// Pending names the heads a counted read found an open pull request of the issue still holds.
+	// They are not this change's work, whatever opened it.
+	Pending []string
 }
 
 func ChangeInPlace(issue record.Issue) ChangePlace {
@@ -65,7 +68,7 @@ func (e *Engine) StartNextChange(ctx context.Context, tx pgx.Tx, issue record.Is
 	for _, reason := range reasons {
 		ids = append(ids, reason.ID)
 	}
-	carried, err := e.store.CarryNextChangeDefects(ctx, tx, issue.Key, next, ids)
+	carried, err := e.store.CarryNextChangeDefects(ctx, tx, issue.Key, next, ids, place.Pending)
 	if err != nil {
 		return nil, err
 	}
@@ -584,7 +587,13 @@ func (e *Engine) startChangeIfDue(ctx context.Context, tx pgx.Tx, key string) (b
 	if lingers, err := record.TreeLingers(ctx, e.store, tx, issue.Tree); err != nil || lingers {
 		return false, err
 	}
-	started, err := e.StartNextChange(ctx, tx, *issue, reasons, ChangeInPlace(*issue))
+	place := ChangeInPlace(*issue)
+	// A head an open pull request of the issue still holds is not this change's work, whatever
+	// opened the change.
+	for _, pending := range view.wait.InFlight {
+		place.Pending = append(place.Pending, pending.Head)
+	}
+	started, err := e.StartNextChange(ctx, tx, *issue, reasons, place)
 	return started != nil, err
 }
 

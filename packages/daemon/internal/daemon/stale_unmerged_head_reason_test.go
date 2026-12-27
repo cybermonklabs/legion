@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"slices"
@@ -39,12 +40,12 @@ func TestAHeadItsOwnOpenPullRequestHoldsIsNoUnmergedReason(t *testing.T) {
 		}
 	}})
 	for _, tc := range []struct {
-		name  string
-		state record.PullRequestState
-		named bool
+		name    string
+		state   record.PullRequestState
+		pending bool
 	}{
-		{name: "while its pull request is open", state: record.PullRequestOpen},
-		{name: "once that pull request closes unmerged", state: record.PullRequestClosed, named: true},
+		{name: "while its pull request is open", state: record.PullRequestOpen, pending: true},
+		{name: "once that pull request closes unmerged", state: record.PullRequestClosed},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -83,11 +84,20 @@ func TestAHeadItsOwnOpenPullRequestHoldsIsNoUnmergedReason(t *testing.T) {
 			if err := runner.execute(ctx, row); err != nil {
 				t.Fatal(err)
 			}
+			// The read names a pending head in both lists: in flight for this release, and among the
+			// unmerged heads for a release before this change, which reads only that field. What
+			// separates the two cases is the in-flight list.
+			pending := slices.ContainsFunc(capturedInFlightHeads(t, handler), func(head unmergedHeadEvidence) bool {
+				return head.Head == passed
+			})
+			if pending != tc.pending {
+				t.Fatalf("the read named %s in flight = %t, want %t", passed, pending, tc.pending)
+			}
 			named := slices.ContainsFunc(capturedUnmergedHeads(t, handler), func(head unmergedHeadEvidence) bool {
 				return head.Head == passed
 			})
-			if named != tc.named {
-				t.Fatalf("the read named %s as unmerged = %t, want %t: %+v", passed, named, tc.named, capturedUnmergedHeads(t, handler))
+			if !named {
+				t.Fatalf("the read left %s out of the unmerged heads, which a release before this change reads", passed)
 			}
 		})
 	}
@@ -560,4 +570,29 @@ func TestAnOpenPullThatClosesUnmergedGetsItsReasonAtTheNextRead(t *testing.T) {
 	if after.NextChange == 0 {
 		t.Fatalf("the recorded reason for %s opened no change of %s", passed, issue.Key)
 	}
+}
+
+// capturedInFlightHeads reads the heads the read found an open pull request of the issue still
+// holds, which this release separates from the heads no merge holds.
+func capturedInFlightHeads(t *testing.T, handler *outboxFactHandler) []unmergedHeadEvidence {
+	t.Helper()
+	facts := handler.facts()
+	if len(facts) != 1 {
+		t.Fatalf("the read carried %#v, want one fact", facts)
+	}
+	fact, ok := facts[0].(intake.CloseChecksRead)
+	if !ok || fact.Answer == nil {
+		t.Fatalf("the read carried %#v, want an answered read of the checks", facts[0])
+	}
+	wire, err := json.Marshal(fact.Answer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var answer struct {
+		InFlight []unmergedHeadEvidence `json:"in_flight"`
+	}
+	if err := json.Unmarshal(wire, &answer); err != nil {
+		t.Fatal(err)
+	}
+	return answer.InFlight
 }
