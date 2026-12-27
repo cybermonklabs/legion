@@ -253,6 +253,62 @@ func TestAPublicPageGetsTheReadThatAnAccessChangeOvertook(t *testing.T) {
 	}
 }
 
+// TestAPublicPageThatWaitsForAFreshReadIsSentNoOlderOne: a page opens a view that a change has marked, and an access change
+// comes before the view is read again. The page's first answer is the fresh read. Control: let renewReaderLocked answer
+// a page from which nothing was withheld, and its first answer holds the old title.
+func TestAPublicPageThatWaitsForAFreshReadIsSentNoOlderOne(t *testing.T) {
+	t.Parallel()
+	const alice, bob = "alice", "bob@example.com"
+	const title, renamed = "The first name of the issue", "The issue under its second name"
+	database := storetest.Open(t)
+	seedPeople(t, database, alice, bob)
+	now := time.Now().UTC()
+	clock := clocktest.New(now)
+	rig := newLiveSocketRig(t, testServerOptions{store: database, clock: clock}, nil)
+	hub := rig.hubOnClock(clock)
+	issue := createPlainIssue(t, rig.handler, "OPEN")
+	patchHubIssue(t, rig.handler, issue, map[string]any{"title": title})
+	seedHubSettings(t, database)
+	upsertPR(t, database, prNaming(1, now.Add(-time.Hour), issue))
+	open := func(login string) *socketClient {
+		t.Helper()
+		client := rig.dialBuild(t, "dev", asUser(login))
+		client.send(t, deliverySubscribe("timeline", timelineRange(now.Add(-48*time.Hour), now, "")))
+		return client
+	}
+	awaitBothCurrent := func(when string) {
+		t.Helper()
+		testwait.Until(t, "two pages of one view, each with a current reader, "+when+" (how many there are)", func() (int, bool) {
+			hub.hub.mu.Lock()
+			defer hub.hub.mu.Unlock()
+			current := 0
+			for _, view := range hub.hub.generation.views {
+				for sub := range view.subs {
+					if !epochEnded(sub.readerEpoch) {
+						current++
+					}
+				}
+			}
+			return current, current == 2 && len(hub.hub.generation.views) == 1
+		})
+	}
+
+	if body := string(open(alice).snapshot(t, "timeline").Body); !strings.Contains(body, title) {
+		t.Fatalf("the first page lacks the issue's title: %s", body)
+	}
+	hub.settlePastQuiet(t)
+	patchHubIssue(t, rig.handler, issue, map[string]any{"title": renamed})
+	hub.settle(t)
+	waiting := open(bob)
+	awaitBothCurrent("once the second page subscribed")
+	rig.served.socketAccess.Invalidate()
+	awaitBothCurrent("after the access change")
+	hub.passQuiet(t)
+	if body := string(waiting.snapshot(t, "timeline").Body); !strings.Contains(body, renamed) {
+		t.Fatalf("the first answer of a page that waited for a fresh read is an older one: %s", body)
+	}
+}
+
 // TestAnOpenDeliveryViewNamesAnIssueOfALaterProject: creating a project ends no access epoch, and an
 // open page still names the new public project's issues. Control: read the view with the viewer of
 // its subscription (readerContext) and the title is missing.

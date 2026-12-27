@@ -23,12 +23,12 @@ func TestAServerOfThisBuildGoesOnWhereALaterReleaseNamesItsRole(t *testing.T) {
 		return mounted.serve(t, request)
 	}
 	requireTaken(t, "a keyed write before the later release", write("before-the-later-release", "todo"), http.StatusOK)
-	seedExec(t, database, "close a table to the request role", `revoke all on public.request_keys from dispatch_app`)
+	seedExec(t, database, "close the issues to the request role's updates", `revoke update on public.issues from dispatch_app`)
 	requireRefused(t, write("under-the-request-role", "in_progress"), http.StatusInternalServerError, "INTERNAL")
 	seedExec(t, database, "name the owner for the steps before the later release", `
 		create or replace function public.dispatch_role_for_build(build_step integer) returns text
 		language sql stable parallel safe security definer set search_path = pg_catalog, public, pg_temp
-		as $$ select case when build_step < 2 then 'none' else 'dispatch_app' end $$`)
+		as $$ select case when build_step < 3 then 'none' else 'dispatch_app' end $$`)
 	first := write("under-the-named-role", "in_progress")
 	requireTaken(t, "a keyed write under the named role", first, http.StatusOK)
 	if again := write("under-the-named-role", "in_progress"); again.Code != http.StatusOK || !replayed(again) {

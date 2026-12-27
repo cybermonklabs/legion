@@ -123,9 +123,13 @@ func (s *RequestStatements) judge(t testing.TB, rows []string) indexReport {
 	return report
 }
 
+// firstJudgedServer is PostgreSQL 18.7, the first that drops an index condition which applies a leaky function to a value
+// of an outer query under a policy (CVE-2026-116327). An older server keeps the condition and so hides the loss.
+const firstJudgedServer = 180007
+
 type indexReport struct {
 	server        string
-	unjudged      string
+	tooOld        bool
 	faults        []IndexFault
 	deferred      []deferredFunction
 	unseen        []string
@@ -249,6 +253,11 @@ func checkRequestIndexes(bound time.Time, w io.Writer) bool {
 	}
 	began := time.Now()
 	report, err := judgeProcessStatements(statements, bound)
+	if err == nil && report.tooOld {
+		fmt.Fprintf(w, "storetest: the request index check judges none of the %d statements sent as %s: PostgreSQL %s is older than 18.7 and keeps index searches that production loses\n",
+			len(statements), store.RequestRole, report.server)
+		return true
+	}
 	if report.evidence != nil {
 		report.evidence.SentByTestsAlone = testsOnly
 	}
@@ -263,10 +272,6 @@ func checkRequestIndexes(bound time.Time, w io.Writer) bool {
 	if err != nil {
 		fmt.Fprintf(w, "storetest: FAIL: the request index check could not judge the %d statements sent as %s: %v\n", len(statements), store.RequestRole, err)
 		return false
-	}
-	if report.unjudged != "" {
-		fmt.Fprintf(w, "storetest: request index check: SKIPPED: %d statements sent as %s, none judged: %s\n", len(statements), store.RequestRole, report.unjudged)
-		return unwritten == nil
 	}
 	fmt.Fprintf(w, "storetest: request index check: %d statements sent as %s, %d of them skipped, %d faults and %d excepted, %d proved by the function catalogue, %d sent by tests alone, in %s on PostgreSQL %s\n",
 		len(statements), store.RequestRole, report.skips(), len(faults), len(report.faults)-len(faults), len(report.deferred), testsOnly, time.Since(began).Round(time.Millisecond), report.server)
@@ -291,9 +296,6 @@ func checkRequestIndexes(bound time.Time, w io.Writer) bool {
 	return len(faults) == 0 && unwritten == nil
 }
 
-// firstStatisticsServer is the first server_version_num with pg_restore_relation_stats, which largeTables calls.
-const firstStatisticsServer = 180000
-
 func judgeProcessStatements(statements []requestStatement, bound time.Time) (indexReport, error) {
 	raw, _, err := serverFromEnv()
 	if err != nil {
@@ -305,20 +307,13 @@ func judgeProcessStatements(statements []requestStatement, bound time.Time) (ind
 	}
 	ctx, cancel := context.WithDeadline(context.Background(), bound)
 	defer cancel()
-	connection, err := acquireAdminUntil(bound, true, nil)
-	if err != nil {
-		return indexReport{}, err
-	}
-	var server string
-	var number int
-	err = connection.QueryRow(ctx, `select current_setting('server_version'), current_setting('server_version_num')::int`).Scan(&server, &number)
-	connection.Release()
-	if err != nil {
+	var report indexReport
+	if err := shared.admin.QueryRow(ctx, `select current_setting('server_version'), current_setting('server_version_num')::int < $1`,
+		firstJudgedServer).Scan(&report.server, &report.tooOld); err != nil {
 		return indexReport{}, fmt.Errorf("read the server's version: %w", err)
 	}
-	if number < firstStatisticsServer {
-		unjudged := "PostgreSQL " + server + " cannot restore table statistics, and the check plans with those of large tables"
-		return indexReport{server: server, unjudged: unjudged, evidence: &indexEvidence{Error: unjudged}}, nil
+	if report.tooOld {
+		return report, nil
 	}
 	return judgeRequestStatements(ctx, statements, nil, bound, true, ownerFunctionProofs)
 }

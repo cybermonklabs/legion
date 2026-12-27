@@ -35,7 +35,6 @@ type specCheckResults struct {
 	RunReads []model.SpecCheckRunRead `json:"run_reads" nullable:"false"`
 }
 
-// again (githubUnanswered). The project check of the path is withinProjectScope's, which register
 func (s *server) recordSpecCheckResult(w http.ResponseWriter, r *http.Request) {
 	actor, _, ok := s.admittedCaller(w, r)
 	if !ok {

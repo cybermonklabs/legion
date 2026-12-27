@@ -2,8 +2,9 @@ package api
 
 import (
 	"context"
-	"fmt"
+	"io"
 	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"testing"
@@ -11,18 +12,15 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/going"
-	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/going/goingtest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 type pausedAnswerer struct {
-	fakeAnswerer
+	Answerer
 	found  chan []going.Hit
 	resume chan struct{}
-}
-
-func newPausedAnswerer(searches string) *pausedAnswerer {
-	return &pausedAnswerer{fakeAnswerer: fakeAnswerer{searches: searches}, found: make(chan []going.Hit, 1), resume: make(chan struct{}, 1)}
 }
 
 func (a *pausedAnswerer) Run(ctx context.Context, request going.Request, emit func(going.Event) error) error {
@@ -36,28 +34,49 @@ func (a *pausedAnswerer) Run(ctx context.Context, request going.Request, emit fu
 		}
 		return bodies(ctx, hits)
 	}
-	return a.fakeAnswerer.Run(ctx, request, emit)
+	return a.Answerer.Run(ctx, request, emit)
 }
 
-func askUntilFound(t *testing.T, routes goingRoutesRig, answerer *pausedAnswerer, login, project string, want ...string) askedRun {
+const landingDocument = "Pelican landing"
+
+type removedSourceRig struct {
+	*privateProjectRig
+	routes   goingRoutesRig
+	answerer *pausedAnswerer
+	model    *goingtest.Model
+}
+
+func newRemovedSourceRig(t *testing.T) *removedSourceRig {
 	t.Helper()
-	response := routes.ask(t, login, map[string]any{"words": "Where do the pelicans land?", "project": project})
+	reply := goingtest.Reply{Final: &goingtest.Final{
+		Answer: "The pelicans land by the lake, and the document Dispatch holds says so: [" + landingDocument + "](1).",
+	}}
+	answerer, model := newGoingModelAnswerer(t, reply, reply)
+	paused := &pausedAnswerer{Answerer: answerer, found: make(chan []going.Hit, 1), resume: make(chan struct{}, 1)}
+	rig := newPrivateProjectRig(t, testServerOptions{answerer: paused})
+	return &removedSourceRig{privateProjectRig: rig, answerer: paused, model: model,
+		routes: goingRoutesRig{handler: rig.handler, server: directServer(rig.deps), database: rig.database}}
+}
+
+func (rig *removedSourceRig) landing(t *testing.T, project string) string {
+	t.Helper()
+	return emptyDocument(t, rig.handler, rig.issue(t, project, "A survey of birds", nil), landingDocument).ID
+}
+
+func (rig *removedSourceRig) askUntilFound(t *testing.T, login, project, document string) string {
+	t.Helper()
+	response := rig.routes.ask(t, login, map[string]any{"words": "Where is the pelican landing?", "project": project})
 	requireTaken(t, "ask as "+login, response, http.StatusCreated)
-	var found []string
-	for _, hit := range testwait.Receive(t, "the search of the run", answerer.found) {
-		found = append(found, hit.Kind+" "+hit.ID)
+	hits := testwait.Receive(t, "the search of the run", rig.answerer.found)
+	if len(hits) != 1 || hits[0].Kind != "document" || hits[0].ID != document {
+		t.Fatalf("the search finds %+v, want only the document %s", hits, document)
 	}
-	slices.Sort(found)
-	slices.Sort(want)
-	if !slices.Equal(found, want) {
-		t.Fatalf("the search finds %q, want %q", found, want)
-	}
-	return decodeBody[askedRun](t, response)
+	return decodeBody[askedRun](t, response).ID
 }
 
-func storedGoingSources(t *testing.T, routes goingRoutesRig, run string) []string {
+func (rig *removedSourceRig) storedSources(t *testing.T, run string) []string {
 	t.Helper()
-	rows, err := routes.database.Pool.Query(t.Context(), `select kind || ' ' || item_id from going_request_sources where request_id = $1::uuid order by 1`, run)
+	rows, err := rig.database.Pool.Query(t.Context(), `select kind || ' ' || item_id from going_request_sources where request_id = $1::uuid`, run)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -68,88 +87,94 @@ func storedGoingSources(t *testing.T, routes goingRoutesRig, run string) []strin
 	return sources
 }
 
-// TestARunGoesOnWithoutADocumentThatWasRemoved: a document that the search found is removed before the run stores its
-// sources. The run answers, and keeps the other document as its source. While every project is public, the answer also
-// stays once that one is removed.
-func TestARunGoesOnWithoutADocumentThatWasRemoved(t *testing.T) {
+const storedWithdrawal = `1 error {"code":"ANSWER_WITHDRAWN"}`
+
+// TestARunIsWithdrawnOnceItsDocumentIsRemoved: whoever asked, the stream gives the withdrawal alone. A document that is
+// gone before the run stores its sources ends the run there, with no source and before the model is called.
+func TestARunIsWithdrawnOnceItsDocumentIsRemoved(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {
-		name, login, kind string
-		private           bool
+		name, login, kind, project string
+		private                    bool
 	}{
-		{"every project is public", "bob@example.com", "full", false},
-		{"another project is private", "bob@example.com", "full", true},
-		{"a limited member asks", "carol@example.com", "restricted", false},
+		{name: "every project is public", login: "bob@example.com", kind: "full"},
+		{name: "another project is private", login: "bob@example.com", kind: "full", private: true},
+		{name: "a limited member asks", login: "carol@example.com", kind: "restricted", project: brokerTestProject, private: true},
 	} {
-		t.Run(test.name, func(t *testing.T) {
-			t.Parallel()
-			answerer := newPausedAnswerer("pelican")
-			rig := newPrivateProjectRig(t, testServerOptions{answerer: answerer})
-			routes := goingRoutesRig{handler: rig.handler, server: directServer(rig.deps), database: rig.database}
-			limitedTo := ""
-			if test.kind == "restricted" {
-				limitedTo = brokerTestProject
-			}
-			seedMember(t, rig.database, rig.deps, test.login, test.kind, limitedTo)
-			issue := rig.issue(t, brokerTestProject, "A survey of birds", nil)
-			kept, removed := emptyDocument(t, rig.handler, issue, "Pelican landing"), emptyDocument(t, rig.handler, issue, "Pelican notes")
+		prepare := func(t *testing.T) (*removedSourceRig, string, string) {
+			t.Helper()
+			rig := newRemovedSourceRig(t)
+			seedMember(t, rig.database, rig.deps, test.login, test.kind, test.project)
+			document := rig.landing(t, brokerTestProject)
 			if test.private {
 				rig.makePrivate(t)
 			}
-			answerer.frames = []going.Event{
-				going.Text("They land in spring."),
-				going.Item(going.Hit{Kind: "document", ID: kept.ID, Title: kept.Name, Href: "/landing"}),
-				going.End(4, 1),
+			return rig, rig.askUntilFound(t, test.login, brokerTestProject, document), document
+		}
+		requireWithdrawal := func(t *testing.T, rig *removedSourceRig, run string, sequence int) {
+			t.Helper()
+			if body, want := rig.routes.stream(t, run, test.login, "").Body.String(), withdrawnGoingStream(sequence); body != want {
+				t.Errorf("the stream gives %q, want the withdrawal alone %q", body, want)
 			}
-			run := askUntilFound(t, routes, answerer, test.login, brokerTestProject, "document "+kept.ID, "document "+removed.ID)
-			removedDocument(t, rig.handler, removed.ID)
-			answerer.resume <- struct{}{}
-
-			want := []string{
-				`1 text {"text":"They land in spring."}`,
-				fmt.Sprintf(`2 item {"id":%q,"href":"/landing","kind":"document","title":%q}`, kept.ID, kept.Name),
-				`3 end {"items":1,"words":4}`,
+		}
+		t.Run(test.name+"/before the run stores its sources", func(t *testing.T) {
+			t.Parallel()
+			rig, run, document := prepare(t)
+			removedDocument(t, rig.handler, document)
+			rig.answerer.resume <- struct{}{}
+			if frames := rig.routes.awaitTerminal(t, run); !slices.Equal(frames, []string{storedWithdrawal}) {
+				t.Errorf("the run stores %q, want only %q", frames, storedWithdrawal)
 			}
-			if frames := routes.awaitTerminal(t, run.ID); !slices.Equal(frames, want) {
-				t.Fatalf("the run stores\n%s\nwant\n%s", strings.Join(frames, "\n"), strings.Join(want, "\n"))
+			if sources, calls := rig.storedSources(t, run), rig.model.Calls(); len(sources) != 0 || calls != 0 {
+				t.Errorf("the run stores the sources %q and calls the model %d times, want neither", sources, calls)
 			}
-			if sources := storedGoingSources(t, routes, run.ID); !slices.Equal(sources, []string{"document " + kept.ID}) {
-				t.Errorf("the run keeps the sources %q, want only the document %s that still exists", sources, kept.ID)
+			requireWithdrawal(t, rig, run, 1)
+		})
+		t.Run(test.name+"/after the answer", func(t *testing.T) {
+			t.Parallel()
+			rig, run, document := prepare(t)
+			rig.answerer.resume <- struct{}{}
+			frames := rig.routes.awaitTerminal(t, run)
+			if body := rig.routes.stream(t, run, test.login, "").Body.String(); !strings.Contains(body, landingDocument) {
+				t.Fatalf("the stream gives %q, want an answer that names %q", body, landingDocument)
 			}
-			requireAnswer := func(when string) {
-				t.Helper()
-				if body := routes.stream(t, run.ID, test.login, "").Body.String(); !strings.Contains(body, "They land in spring.") || strings.Contains(body, contracts.GoingErrorAnswerWithdrawn) {
-					t.Errorf("%s, the stream gives %q, want the answer", when, body)
-				}
-			}
-			requireAnswer("after the run")
-			if test.kind == "full" && !test.private {
-				removedDocument(t, rig.handler, kept.ID)
-				requireAnswer("once its source is removed too")
-			}
+			removedDocument(t, rig.handler, document)
+			requireWithdrawal(t, rig, run, len(frames))
 		})
 	}
 }
 
-// TestARunStopsWhenItsReaderLosesASource: to a reader who has lost its project, the only document that the search found
-// looks like a removed one. The run stores no source and none of its words.
-func TestARunStopsWhenItsReaderLosesASource(t *testing.T) {
+// TestARunIsWithdrawnOnceItsReaderLosesItsDocument: the open stream of a reader who loses the document's project gives
+// the withdrawal alone. A stream that they open afterwards answers as for a run that does not exist.
+func TestARunIsWithdrawnOnceItsReaderLosesItsDocument(t *testing.T) {
 	t.Parallel()
-	answerer := newPausedAnswerer("pelican")
-	answerer.frames = []going.Event{going.Text("They land in spring."), going.End(4, 0)}
-	rig := newPrivateProjectRig(t, testServerOptions{answerer: answerer})
-	routes := goingRoutesRig{handler: rig.handler, server: directServer(rig.deps), database: rig.database}
-	seedMember(t, rig.database, rig.deps, "bob@example.com", "full", "")
-	lost := emptyDocument(t, rig.handler, rig.issue(t, privateTestProject, "A survey of birds", nil), "Pelican landing")
-	run := askUntilFound(t, routes, answerer, "bob@example.com", "", "document "+lost.ID)
-	rig.makePrivate(t)
-	answerer.resume <- struct{}{}
-
-	want := []string{fmt.Sprintf(`1 %s {"code":%q}`, contracts.GoingEventError, contracts.GoingErrorAnswerFailed)}
-	if frames := routes.awaitTerminal(t, run.ID); !slices.Equal(frames, want) {
-		t.Errorf("the run stores\n%s\nwant\n%s", strings.Join(frames, "\n"), strings.Join(want, "\n"))
+	const reader = "bob@example.com"
+	rig := newRemovedSourceRig(t)
+	seedMember(t, rig.database, rig.deps, reader, "full", "")
+	run := rig.askUntilFound(t, reader, "", rig.landing(t, privateTestProject))
+	server := httptest.NewServer(rig.handler)
+	testcleanup.Add(t, server.Close)
+	request, err := http.NewRequestWithContext(t.Context(), http.MethodGet, server.URL+"/api/v2/going-requests/"+run+"/stream", nil)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if sources := storedGoingSources(t, routes, run.ID); len(sources) != 0 {
-		t.Errorf("the run keeps the sources %q of a document that its reader lost, want none", sources)
+	request.Header.Set("X-Dispatch-User", reader)
+	stream, err := server.Client().Do(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stream.Body.Close()
+	rig.makePrivate(t)
+	body, err := io.ReadAll(stream.Body)
+	if want := withdrawnGoingStream(1); err != nil || stream.StatusCode != http.StatusOK || string(body) != want {
+		t.Errorf("the open stream answers %d %q (%v), want the withdrawal alone %q", stream.StatusCode, body, err, want)
+	}
+	rig.answerer.resume <- struct{}{}
+	if frames := rig.routes.awaitTerminal(t, run); !slices.Equal(frames, []string{storedWithdrawal}) {
+		t.Errorf("the run stores %q, want only %q", frames, storedWithdrawal)
+	}
+	later, missing := rig.routes.stream(t, run, reader, ""), rig.routes.stream(t, missingResult, reader, "")
+	if later.Code != missing.Code || later.Body.String() != missing.Body.String() {
+		t.Errorf("a later stream answers %d %s, and that of a missing run %d %s", later.Code, later.Body, missing.Code, missing.Body)
 	}
 }
