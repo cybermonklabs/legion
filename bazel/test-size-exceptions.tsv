@@ -978,7 +978,6 @@
 //packages/envoy/internal/dispatch/telemetry:telemetry_containers_5_test	medium	moderate	300
 //packages/envoy/internal/dispatch/telemetry:telemetry_containers_6_test	medium	moderate	300
 //packages/envoy/internal/dispatch/telemetry:telemetry_containers_7_test	medium	moderate	300
-//packages/envoy/internal/dispatch/telemetry:telemetry_containers_8_test	medium	moderate	300
 //packages/envoy/internal/dispatch/telemetry:telemetry_containers_9_test	medium	moderate	300
 //packages/envoy/internal/dispatch/telemetry:telemetry_containers_acceptance_edges_test	medium	moderate	300
 //packages/envoy/internal/dispatch/telemetry:telemetry_containers_check_attempts_test	medium	moderate	300

@@ -38,7 +38,6 @@
       "!!packages/envoy/cmd/dispatch-modules/testdata/golangci",
       "!!packages/contracts/src/dashboard-pages.json",
       "!!packages/envoy/internal/dispatch/text/dashboard-pages.json",
-      "!!packages/envoy/internal/dispatch/api/testdata/golden_delivery",
       "!!packages/envoy/internal/dispatch/api/testdata/deliveries-read-as-before.json",
       "!!packages/envoy/internal/dispatch/api/testdata/stored-formats",
       "!!packages/envoy/internal/dispatch/api/testdata/v1-ask-bytes",

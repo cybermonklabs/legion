@@ -106,7 +106,10 @@ done
 root=$(cd "$here/../.." && pwd)
 daemon_go_tools_tar() {
   tar -cf "$1" -C "$here/lib" daemon-go-events.jq daemon-go-job-checkout.sh daemon-go-job-run.sh daemon-go-job-shared.sh daemon-go-job-auth.go daemon-go-nats-image.py report-port.sh pinned-toolchain.sh \
-    -C "$root" bazel/go/go_name_lists.py bazel/go/go_build_tags.py bazel/bazel_patterns.py \
+    daemon-go-ci-only-report.jq \
+    -C "$root" \
+    bazel/go/go_name_lists.py bazel/go/go_build_tags.py bazel/bazel_patterns.py \
+    .github/actions/setup-bazel/downloader.cfg \
     scripts/e2e/lib/daemon-go-job-fixtures.py scripts/e2e/lib/daemon_go_job_test_selection.py \
     scripts/e2e/lib/daemon-go-job-envoy.py packages/envoy/scripts/database-skips.sh
 }
@@ -786,22 +789,12 @@ while IFS= read -r step; do
 done <<<"$check_steps"
 jq -r '.fixture_notice // empty' "$out/run.json"
 jq -r '(.build_dispatch // [])[] | "BUILD-DISPATCH \(.name) commit \(.commit) sha256 \(.sha256)"' "$out/run.json"
-ci_only_details=$(jq -r '
-  (.ci_only // [])[] |
-  ([
-    (.targets[].requires.tags[] |
-      if . == "requires-docker" then "Docker"
-      elif . == "requires-userns" then "an unprivileged user namespace"
-      else "the Bazel tag \(.)" end),
-    (.targets[].requires.services[] | "the Bazel service \(.)")
-  ] | unique | join(" and ")) as $need |
-  [.step, .test, .package, $need] | @tsv
-' "$out/run.json") || exit 3
+jq -r --argjson with_step false -f "$here/lib/daemon-go-ci-only-report.jq" "$out/run.json" || exit 3
+ci_only_details=$(jq -r '(.ci_only // [])[] | [.step, .test, .package] | @tsv' "$out/run.json") || exit 3
 declare -A ci_only_packages=()
 not_run_count=0
-while IFS=$'\t' read -r number name package need; do
+while IFS=$'\t' read -r number name package; do
   [ -n "$number" ] || continue
-  printf 'CI only, not run here: %s in %s. This Job lacks %s.\n' "$name" "$package" "$need"
   ci_only_packages["$number:$name:$package"]=1
   ((not_run_count+=1))
 done <<<"$ci_only_details"
