@@ -7,7 +7,7 @@ import (
 var _ = declareRoute(routeDecl{
 	Method:  http.MethodPut,
 	Pattern: "/api/v1/artifacts/_test/safe-delete",
-	Auth:    authAny,
+	Caller:  callerRule{Kind: callerSignedIn},
 	Sight:   sightDeployment,
 	Description: "Test hook: {capability_check_off, delete_count_fence_off, generation_check_off, store_delay_ms, observer_delay_ms, fail_next_append, hold_off_artifact, settlement_commit_pause, parked_append_pause, earlier_page_close_4410} " +
 		"sets every switch of the safe delete on this process at once, so a switch the body leaves out turns its check back on. " +

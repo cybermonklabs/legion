@@ -277,9 +277,21 @@ func postgresTableStats(t *testing.T, db *store.Store, expr string, tables []str
 		from pg_stat_user_tables where schemaname = 'public' and ($1::text[] is null or relname = any($1))`, tables)
 }
 
-func waitForPostgresStats(t *testing.T) {
+func nameServerConnections(t *testing.T, env map[string]string) {
 	t.Helper()
-	testwait.Receive(t, "idle Postgres statistics to flush", time.After(10*time.Second))
+	env["DATABASE_URL"] = releaseDSN(t, env["DATABASE_URL"], "application_name", "server-under-test")
+}
+
+func endServerConnectionsToReportStats(t *testing.T, db *store.Store) {
+	t.Helper()
+	ended := migrateRead[[]int32](t, db, `select coalesce(array_agg(pid) filter (where pg_terminate_backend(pid)), '{}')
+		from pg_stat_activity where datname = current_database() and application_name <> ''`)
+	if len(ended) == 0 {
+		t.Fatal("no named connection of the server to end, so nothing reports what it read and wrote")
+	}
+	testwait.Eventually(t, "each ended connection to report its statistics and go", func() bool {
+		return migrateRead[int](t, db, `select count(*) from pg_stat_activity where pid = any($1)`, ended) == 0
+	})
 }
 
 func assertTableStatsUnchanged(t *testing.T, before, after map[string]int64) {
@@ -355,7 +367,7 @@ func TestAStepOnServerWritesNothingOverADatabaseMissingAMigration(t *testing.T) 
 	}
 }
 
-//nolint:paralleltest // it orders its counter read behind a ten-second sleep for the Dispatch backends' idle statistics flush (waitForPostgresStats), which load could delay past the read, and holds /readyz to requireReadyz's one second.
+//nolint:paralleltest // it holds a ten-second window in which the ready server must do no release work, then holds /readyz to requireReadyz's one second; load could slow the server's loops so fewer of them run inside the window, or break that bound.
 func TestAStepOnServerRunsNoReleaseWorkAfterItIsReady(t *testing.T) {
 	db := storetest.Open(t)
 	env := stepEnvironment(t, db)
@@ -371,11 +383,13 @@ func TestAStepOnServerRunsNoReleaseWorkAfterItIsReady(t *testing.T) {
 	}
 	assertNoDDL := installDDLWitness(t, db)
 	before := readReleaseWrites(t, db, false)
+	nameServerConnections(t, env)
 	p := stepProcess(t, db, env)
 	waitReadyz(t, p)
 	instance := migrateRead[string](t, db, `select instance::text from server_processes`)
-	waitForPostgresStats(t)
+	testwait.Receive(t, "ten seconds of a ready server", time.After(10*time.Second))
 	requireReadyz(t, p.url(""), time.Second)
+	endServerConnectionsToReportStats(t, db)
 	before.tableStats["dashboard_builds"]++
 	assertReleaseWritesUnchanged(t, before, readReleaseWrites(t, db, false))
 	assertNoDDL()
@@ -648,7 +662,7 @@ func TestADecisionsRecordOfAnotherBuildReleasesNoWait(t *testing.T) {
 	}
 	releaseResult(t, env, 0, aID, "migrate")
 	requireDecisionsReceipts(t, db, aID)
-	for _, pass := range []string{readiness.PassVersionCountsFill, readiness.PassTaskRunStartsFill} {
+	for _, pass := range []string{readiness.PassIssueLastEventFill, readiness.PassVersionCountsFill, readiness.PassTaskRunStartsFill} {
 		if err := readiness.RecordPassReceipt(testwait.Context(t), db.Pool, pass, bID); err != nil {
 			t.Fatal(err)
 		}

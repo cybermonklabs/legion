@@ -16,7 +16,7 @@ var rewriteInstructionsRefusal = apicode.Refusal{Condition: apicode.RewriteInstr
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		Method: http.MethodPost, Pattern: "/asks/{id}/instructed-rewrites", Auth: authAny,
+		Method: http.MethodPost, Pattern: "/asks/{id}/instructed-rewrites", Caller: callerRule{Kind: callerPerson},
 		Sight: sightPath,
 		Description: "Rewrite an open question for its reader with the person's own instructions, {instructions}, which " +
 			"the rewrite follows within the rules of what a rewrite keeps; it is POST /asks/{id}/rewrites in every other way, " +
@@ -39,10 +39,9 @@ var _ = declareRow(func(s *server) routeRow {
 			"hooks that lists the model it names (DISPATCH_TEST_MODELS).",
 		Handler:  s.rewriteAskWithInstructions,
 		Resource: "instructed-rewrites", Kind: kindCollection,
-		Shape:       routeShape{Status: http.StatusAccepted, Response: askRewriteAnswer{}},
-		Body:        requestBody{Kind: bodyJSON, Type: askRewriteInput{}, Optional: true},
-		OAuthScopes: v2PersonScope,
-		Scope:       scopeProject, ProjectOf: projectPathAsk,
+		Shape: routeShape{Status: http.StatusAccepted, Response: askRewriteAnswer{}},
+		Body:  requestBody{Kind: bodyJSON, Type: askRewriteInput{}, Optional: true},
+		Scope: scopeProject, ProjectOf: projectPathAsk,
 		IDs: &idRoute{Kind: "ask", NotFound: apicode.NotFound},
 		Refusals: []apicode.Refusal{
 			undeclaredKeyRefusal, actingSessionMismatchRefusal, testModelRefusal, rewriteModelRefusal,
