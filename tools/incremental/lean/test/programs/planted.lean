@@ -20,7 +20,7 @@ def main (args : List String) : IO UInt32 := do
       LeanPlug.standpoint {c with modules := c.modules.qsort (Name.quickLt ·.name ·.name)}
   | "empty" => LeanPlug.serve backend fun c =>
       LeanPlug.standpoint {c with modules := c.modules.filter fun m => !m.loaded.contrib.consts.isEmpty}
-  | "deaf" => LeanPlug.serve backend (forAll := fun q =>
+  | "deaf" => LeanPlug.serve backend (forAll := return fun q =>
       if q.kind == .resolve || q.kind == .const then return .absent else backend.records.free backend.githash q)
   | "still" => LeanPlug.serve {backend with graph := fun m => return (← backend.graph m).map fun _ => .absent}
   | "shared" =>

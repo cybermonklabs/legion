@@ -138,6 +138,14 @@ def ownAnswerer (a : Answerer) : BaseIO Answerer :=
   return {a with memo := {a.memo with
     index := ← IO.mkRef (← a.memo.index.get), duplicated := ← IO.mkRef (← a.memo.duplicated.get)}}
 
+/-- `r` for one thread that asks much at once, as `ownAnswerer` is. It has the records of now. -/
+def Records.own (r : Records) : BaseIO Records := do
+  r.index
+  return {r with
+    memo := {r.memo with index := ← IO.mkRef (← r.memo.index.get)}
+    held := ← IO.mkRef (← r.held.get), twice := ← IO.mkRef (← r.twice.get), starts := ← IO.mkRef (← r.starts.get)
+    waiting := ← IO.mkRef #[] }
+
 /-- Puts the toolchain modules of `c` into the index, and looks again at the names that the project declares. -/
 def Records.addToolchain (r : Records) (c : Closure) : BaseIO Unit := do
   discard <| r.answerer c "" fun _ => none

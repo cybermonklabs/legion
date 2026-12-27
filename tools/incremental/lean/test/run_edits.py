@@ -120,8 +120,11 @@ INDEX = pathlib.Path("usage/v1/tci")
 
 
 def errors(done):
-    """The first line of each error of a build that failed."""
-    return sorted({e.strip() for e in ERROR.findall(done.stdout + done.stderr) if "error" in done.stdout + done.stderr}) if done.returncode else []
+    """The first line of each error of a build that failed, as Lake and the engine each say it."""
+    if not done.returncode:
+        return []
+    lines = [line for line in (done.stdout + done.stderr).splitlines() if line.startswith(("error: ", "failed "))]
+    return sorted({found[1].strip() for line in lines if (found := ERROR.search(line))})
 
 
 def replace_tree(source, target):

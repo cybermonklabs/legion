@@ -22,6 +22,34 @@ def own (kind of : String) : Json := Json.mkObj [("own", .arr #[.str kind, .str 
 
 def digestJson (d : Digest) : Json := if d == .absent then .bool false else .str d.hex
 
+/-- A question of the engine, read once: it asks most of them many times, by their numbers. -/
+inductive Ask where
+  | units
+  /-- The units that a unit makes, of which Lean has none. -/
+  | unitsOf
+  | asks (m : Name)
+  | mayKeep (m : Name)
+  | compile (m : Name)
+  | sees (m : Name)
+  | graph (m : Name)
+  | lake (q : Question)
+  /-- One that this plug-in does not know, from another version of it. -/
+  | unknown
+
+def Ask.ofJson (q : Json) : Except String Ask := do
+  let .obj o := q | throw s!"this is no question: {q.compress}"
+  let [(kind, of)] := o.toList | throw s!"this is no question: {q.compress}"
+  return match kind, of with
+    | "units", .null => .units
+    | "units", _ => .unitsOf
+    | "asks", .str m => .asks m.toName
+    | "may_keep", .str m => .mayKeep m.toName
+    | "own", .arr #[.str "compile", .str m] => .compile m.toName
+    | "own", .arr #[.str "sees", .str m] => .sees m.toName
+    | "own", .arr #[.str "graph", .str m] => .graph m.toName
+    | "own", .arr #[.str kind, .str key] => (ofText? kind key).elim .unknown .lake
+    | _, _ => .unknown
+
 /-- The numbers of this plug-in's questions and facts, each said once since it started. -/
 structure Numbers where
   names : Std.HashMap Question Nat := {}
@@ -42,8 +70,6 @@ structure Counts where
   answeringAll : Nat := 0
   answeringOne : Nat := 0
   writing : Nat := 0
-  /-- `answeringOne` by kind, with the number of answers. -/
-  byKind : Std.HashMap String (Nat × Nat) := {}
 
 /-- Where the units, their answers and their results come from: a project (`Project.backend`), or records of builds
 that were captured (`programs/captured.lean`). -/
@@ -71,20 +97,21 @@ structure Backend where
 /-- What the server keeps between requests. -/
 structure Server where
   backend : Backend
-  /-- What stands for all that a module sees, and what for all that the project gives under a question. A test puts a
-  wrong one here. -/
+  /-- What stands for all that a module sees, and what for all that the project gives under a question, made for each
+  thread that asks. A test puts a wrong one here. -/
   view : Closure → Option Digest → Digest
-  forAll : Question → BaseIO Digest
+  forAll : BaseIO (Question → BaseIO Digest)
   out : IO.FS.Stream
   lock : Std.Mutex Unit
   numbers : Std.Mutex Numbers
   counts : IO.Ref Counts
   /-- The questions that the engine gave numbers. -/
-  asked : IO.Ref (Array Json)
+  asked : IO.Ref (Array Ask)
 
-def Server.say (s : Server) (j : Json) : IO Unit := do
-  let line := j.compress ++ "\n"
-  s.lock.atomically (m := IO) do s.out.putStr line; s.out.flush
+def Server.sayLine (s : Server) (line : String) : IO Unit :=
+  s.lock.atomically (m := IO) do s.out.putStr (line.push '\n'); s.out.flush
+
+def Server.say (s : Server) (j : Json) : IO Unit := s.sayLine j.compress
 
 /-- Runs `act`, and adds its time to the counts. -/
 def Server.timed (s : Server) (add : Counts → Nat → Counts) (act : IO α) : IO α := do
@@ -106,51 +133,82 @@ def Server.units (s : Server) : IO Json := do
 /-- What is known of a module before it compiles. -/
 def Server.known (s : Server) (act : IO α) : IO α := s.timed (fun n t => {n with before := n.before + t}) act
 
-/-- An answer that changes only when one of these files does, or when a unit ends: it is read from the records of modules,
-which a build writes and nobody else. -/
-def restsOnMade (answer : List (String × Json)) (files : Array String := #[]) : Json :=
-  Json.mkObj <| answer ++ [("complete", .bool true),
-    ("rests_on", .arr <| files.map (fun f => Json.mkObj [("file", .str f)]) |>.push (Json.mkObj [("made", .null)]))]
+/-- What an answer rests on that changes only when a unit ends: it is read from the records of modules, which a build
+writes and nobody else. -/
+def made : Json := Json.mkObj [("made", .null)]
 
-/-- The answer to `q` of the module `asker?`, for whom `seen` answers. -/
-def Server.answer (s : Server) (asker? : Option Name) (seen : IO (Except String Answerer)) (q : Json) : IO Json := do
-  let (kind, of) ← match q with
-    | .obj o => match o.toList with
-      | [(k, v)] => pure (k, v)
-      | _ => throw <| IO.userError s!"this is no question: {q.compress}"
-    | _ => throw <| IO.userError s!"this is no question: {q.compress}"
-  match kind, of with
-  | "units", .null => return Json.mkObj [("value", ← s.units)]
-  | "units", _ => return Json.mkObj [("value", .arr #[])]
-  | "asks", .str m =>
-    return Json.mkObj [("value", Json.mkObj [("asks", .arr (← s.known (s.backend.asks m.toName))),
+/-- The answer to a question that is not one of Lake's kinds. -/
+def Server.answer (s : Server) : Ask → IO Json
+  | .units => return Json.mkObj [("value", ← s.units)]
+  | .unitsOf => return Json.mkObj [("value", .arr #[])]
+  | .asks m =>
+    return Json.mkObj [("value", Json.mkObj [("asks", .arr (← s.known (s.backend.asks m))),
       ("complete", .str "what Lean asks of a module's imports is known only once it has compiled")])]
-  | "may_keep", .str m =>
-    match ← s.known (s.backend.graph m.toName) with
-    | .ok _ => return .str "yes"
-    | .error _ => return .null
-  | "own", .arr #[.str "compile", .str m] => return ((← s.known (s.backend.identity m.toName)).map Json.str).getD .null
-  | "own", .arr #[.str "sees", .str m] =>
-    match ← s.seeing (s.backend.sees m.toName) with
-    | .ok (c, outside?) =>
-      return Json.mkObj [("answer", .str (s.view c outside?).hex), ("rests_on", .arr #[own "graph" m]),
-        ("complete", .bool true)]
-    | .error _ => return .null
-  | "own", .arr #[.str "graph", .str m] =>
-    match ← s.known (s.backend.graph m.toName) with
-    | .ok d => return restsOnMade [("answer", .str d.hex)] (← s.backend.sources m.toName)
-    | .error _ => return .null
-  | "own", .arr #[.str kind, .str key] =>
-    let some q := ofText? kind key | return .null
-    if asker?.isNone then
-        let d ← s.timed (fun n t => {n with answeringAll := n.answeringAll + t}) (s.forAll q)
-        return restsOnMade [("by_asker", .bool true), ("answer", digestJson d)]
-    let .ok a ← seen | return .null
-    let (d?, text) ← s.timed (fun n t =>
-      let (k, ns) := n.byKind.getD kind (0, 0)
-      {n with answeringOne := n.answeringOne + t, byKind := n.byKind.insert kind (k + 1, ns + t)}) (answerFor a q)
-    return restsOnMade [("answer", d?.elim .null digestJson), ("text", .str text)]
-  | _, _ => return .null
+  | .mayKeep m => return match ← s.known (s.backend.graph m) with | .ok _ => .str "yes" | .error _ => .null
+  | .compile m => return ((← s.known (s.backend.identity m)).map Json.str).getD .null
+  | .sees m => do
+    let .ok (c, outside?) ← s.seeing (s.backend.sees m) | return .null
+    return Json.mkObj [("answer", .str (s.view c outside?).hex), ("complete", .bool true),
+      ("rests_on", .arr #[own "graph" m.toString])]
+  | .graph m => do
+    let .ok d ← s.known (s.backend.graph m) | return .null
+    let files := (← s.backend.sources m).map fun f => Json.mkObj [("file", .str f)]
+    return Json.mkObj [("answer", .str d.hex), ("complete", .bool true), ("rests_on", .arr (files.push made))]
+  | .lake _ | .unknown => return .null
+
+/-- The rest of the line of an answer to one of Lake's kinds. There are so many that they are written as text. -/
+def restsOnMade : String := s!",\"complete\":true,\"rests_on\":[{made.compress}]}"
+
+/-- The answers to questions of Lake's kinds, each after a comma but the first. They are found in parts of this size, side
+by side: an engine asks tens of thousands at once. -/
+def answersAtOnce : Nat := 2048
+
+def inParts (asks : Array Question) (part : Array Question → IO String) : IO String := do
+  if asks.size ≤ answersAtOnce then return ← part asks
+  let parts := (asks.size + answersAtOnce - 1) / answersAtOnce
+  let tasks ← (Array.range parts).mapM fun i =>
+    IO.asTask (part (asks.extract (i * answersAtOnce) ((i + 1) * answersAtOnce)))
+  let mut line := ""
+  for t in tasks do
+    unless line.isEmpty do line := line.push ','
+    line := line ++ (← IO.ofExcept (← IO.wait t))
+  return line
+
+def join (asks : Array Question) (answer : String → Question → IO String) : IO String := do
+  let mut line := ""
+  for q in asks do
+    unless line.isEmpty do line := line.push ','
+    line ← answer line q
+  return line
+
+def Server.lakeAnswers (s : Server) (asker? : Option Name) (asks : Array Question) : IO String := do
+  let some asker := asker?
+    | inParts asks fun asks => do
+        let forAll ← s.forAll
+        join asks fun line q => do
+          return line ++ "{\"by_asker\":true,\"answer\":" ++ (digestJson (← forAll q)).compress ++ restsOnMade
+  match ← s.seeing (s.backend.answerer asker) with
+  | .error _ => return ",".intercalate (asks.toList.map fun _ => "null")
+  | .ok a =>
+    inParts asks fun asks => do
+      let a ← ownAnswerer a
+      join asks fun line q => do
+        let (d?, text) ← answerFor a q
+        return line ++ "{\"answer\":" ++ (d?.elim Json.null digestJson).compress ++ ",\"text\":" ++
+          (Json.str text).compress ++ restsOnMade
+
+/-- The line that answers these questions of `asker?`, or of all. -/
+def Server.answers (s : Server) (asker? : Option Name) (asks : Array Ask) : IO String := do
+  let mut parts := #[]
+  let mut lake := #[]
+  for ask in asks do
+    if let .lake q := ask then lake := lake.push q
+    else
+      unless lake.isEmpty do parts := parts.push (← s.lakeAnswers asker? lake)
+      lake := #[]
+      parts := parts.push (← s.answer ask).compress
+  unless lake.isEmpty do parts := parts.push (← s.lakeAnswers asker? lake)
+  return "{\"answers\":[" ++ ",".intercalate parts.toList ++ "]}"
 
 /-- The numbers of these facts. What has none yet is said first, in the order of the numbers. -/
 def Server.facts (s : Server) (questions : Array (Question × Digest)) : IO (Array Nat) :=
@@ -231,7 +289,7 @@ def Project.backend (p : Project) : Backend := {
 
 /-- Answers requests until the input ends. -/
 def serve (backend : Backend) (view : Closure → Option Digest → Digest := standpoint)
-    (forAll : Question → BaseIO Digest := backend.records.free backend.githash) : IO UInt32 := do
+    (forAll : BaseIO (Question → BaseIO Digest) := return (← backend.records.own).free backend.githash) : IO UInt32 := do
   let s : Server := {
     backend, view, forAll, out := ← IO.getStdout, lock := ← Std.Mutex.new (), numbers := ← Std.Mutex.new {}
     counts := ← IO.mkRef {}, asked := ← IO.mkRef #[] }
@@ -243,34 +301,31 @@ def serve (backend : Backend) (view : Closure → Option Digest → Digest := st
     let line ← stdin.getLine
     if line.isEmpty then break
     try
-      let request ← s.timed (fun n t => {n with reading := n.reading + t}) (ofExcept "a request" (Json.parse line))
+      let request ← s.timed (fun n t => {n with reading := n.reading + t}) do
+        ofExcept "a request" (← IO.lazyPure fun _ => Json.parse line)
       if let .ok (.arr names) := request.getObjVal? "names" then
+        let names ← names.mapM fun q => ofExcept "a request" (Ask.ofJson q)
         s.asked.modify (· ++ names)
       else if let .ok a := request.getObjVal? "answer" then
         let asker? := (a.getObjValAs? String "asker").toOption.map (·.toName)
         let numbered ← s.asked.get
         let questions ← ofExcept "a request" (a.getObjValAs? (Array Json) "questions")
-        -- the closure of who asks, made once and only if a question needs it
-        let made ← IO.mkRef none
-        let seen : IO (Except String Answerer) := do
-          if let some a ← made.get then return a
-          let a ← match asker? with
-            | some m => s.seeing (s.backend.answerer m)
-            | none => pure (.error "nobody asks")
-          made.set (some a)
-          return a
-        let answers ← questions.mapM fun q => do
-          let q ← match q with
-            | .num n => match numbered[n.mantissa.toNat]? with
-              | some q => pure q
-              | none => throw <| IO.userError s!"the engine gave no question the number {n}"
-            | q => pure q
-          s.answer asker? seen q
-        s.timed (fun n t => {n with writing := n.writing + t}) (s.say <| Json.mkObj [("answers", .arr answers)])
-        s.counts.modify fun n => {n with
-          requests := n.requests + 1
-          forAll := n.forAll + if asker?.isNone then questions.size else 0
-          forOne := n.forOne + if asker?.isSome then questions.size else 0}
+        let asks ← questions.mapM fun
+          | .num n => match numbered[n.mantissa.toNat]? with
+            | some q => pure q
+            | none => throw <| IO.userError s!"the engine gave no question the number {n}"
+          | q => ofExcept "a request" (Ask.ofJson q)
+        let before ← s.counts.get
+        let start ← IO.monoNanosNow
+        let line ← s.answers asker? asks
+        let took := (← IO.monoNanosNow) - start
+        s.counts.modify fun n =>
+          let others := (n.units + n.before + n.seeing) - (before.units + before.before + before.seeing)
+          if asker?.isSome then {n with
+            requests := n.requests + 1, forOne := n.forOne + asks.size, answeringOne := n.answeringOne + (took - others)}
+          else {n with
+            requests := n.requests + 1, forAll := n.forAll + asks.size, answeringAll := n.answeringAll + (took - others)}
+        s.timed (fun n t => {n with writing := n.writing + t}) (s.sayLine line)
       else
         let r ← ofExcept "a request" (request.getObjVal? "run")
         let id ← ofExcept "a request" (r.getObjValAs? Nat "id")
@@ -286,7 +341,6 @@ def serve (backend : Backend) (view : Closure → Option Digest → Digest := st
       ("reading_ms", toJson (n.reading / 1000000)), ("units_ms", toJson (n.units / 1000000)),
       ("before_ms", toJson (n.before / 1000000)), ("seeing_ms", toJson (n.seeing / 1000000)), ("answering_all_ms", toJson (n.answeringAll / 1000000)),
       ("answering_one_ms", toJson (n.answeringOne / 1000000)), ("writing_ms", toJson (n.writing / 1000000)),
-      ("one_by_kind", Json.mkObj <| n.byKind.toList.map fun (k, c, ns) => (k, .arr #[toJson c, toJson (ns / 1000000)])),
       ("asks_of_runs", toJson n.asks), ("questions", toJson known.names.size), ("facts", toJson known.facts.size)]
     let h ← IO.FS.Handle.mk file .append
     h.putStrLn line.compress
