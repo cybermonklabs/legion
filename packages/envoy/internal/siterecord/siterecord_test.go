@@ -1,5 +1,3 @@
-//go:build !storeaudit
-
 package siterecord_test
 
 import (

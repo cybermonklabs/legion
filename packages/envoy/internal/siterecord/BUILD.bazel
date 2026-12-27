@@ -50,5 +50,5 @@ go_test(
 observed_test(
     name = "siterecord_storeaudit_test",
     of = "siterecord_test",
-    args = [],
+    deadline = 60,
 )

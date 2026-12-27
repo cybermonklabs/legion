@@ -119,7 +119,7 @@ func (c *cluster) fillOwnHub(t testing.TB, list storesites.List, release storesi
 		}
 		testnats.AwaitStreamCopies(t, js, name, cfg.Replicas)
 	}
-	return held, did
+	return held, append(did, c.durableOf(t, acc, p.Name, held)...)
 }
 
 func operatorStep(t testing.TB, conn *nats.Conn, store string, maker storesites.Maker) string {

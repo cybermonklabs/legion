@@ -66,5 +66,4 @@ observed_test(
     name = "instrument_storeaudit_test",
     of = "instrument_test",
     deadline = 60,
-    tagged = True,
 )

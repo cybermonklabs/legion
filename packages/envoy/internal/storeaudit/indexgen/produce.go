@@ -1,13 +1,14 @@
 package main
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
 
-	"golang.org/x/mod/modfile"
 	"golang.org/x/tools/go/analysis"
 	"golang.org/x/tools/go/analysis/checker"
 	"golang.org/x/tools/go/packages"
@@ -78,21 +79,17 @@ func produceRoots(root string, list register.List, selection register.Selection,
 		return nil, err
 	}
 	workspace := filepath.Clean(filepath.Join(root, "..", ".."))
-	work, err := os.ReadFile(filepath.Join(workspace, "go.work"))
-	if err != nil {
-		return nil, err
-	}
-	config, err := modfile.ParseWork("go.work", work, nil)
+	modules, err := workspaceModules(filepath.Join(workspace, "go.work"))
 	if err != nil {
 		return nil, err
 	}
 	inputs := []string{"go.work", "go.work.sum"}
-	for _, use := range config.Use {
-		if !filepath.IsLocal(use.Path) {
-			return nil, fmt.Errorf("semantic index workspace module is not local: %s", use.Path)
+	for _, module := range modules {
+		if !filepath.IsLocal(module) {
+			return nil, fmt.Errorf("semantic index workspace module is not local: %s", module)
 		}
-		inputs = append(inputs, filepath.ToSlash(filepath.Join(use.Path, "go.mod")))
-		sum := filepath.Join(use.Path, "go.sum")
+		inputs = append(inputs, filepath.ToSlash(filepath.Join(module, "go.mod")))
+		sum := filepath.Join(module, "go.sum")
 		if _, err := os.Stat(filepath.Join(workspace, sum)); err == nil {
 			inputs = append(inputs, filepath.ToSlash(sum))
 		} else if !os.IsNotExist(err) {
@@ -103,6 +100,27 @@ func produceRoots(root string, list register.List, selection register.Selection,
 		return nil, err
 	}
 	return index, nil
+}
+
+func workspaceModules(path string) ([]string, error) {
+	var stderr strings.Builder
+	command := exec.Command("go", "work", "edit", "-json", path)
+	command.Stderr = &stderr
+	out, err := command.Output()
+	if err != nil {
+		return nil, fmt.Errorf("semantic index workspace: %w: %s", err, strings.TrimSpace(stderr.String()))
+	}
+	var work struct {
+		Use []struct{ DiskPath string }
+	}
+	if err := json.Unmarshal(out, &work); err != nil {
+		return nil, fmt.Errorf("semantic index workspace: %w", err)
+	}
+	modules := make([]string, len(work.Use))
+	for i, use := range work.Use {
+		modules[i] = use.DiskPath
+	}
+	return modules, nil
 }
 
 func refuseStaleEntries(list register.List, declared map[declaration]bool, originals ...*register.Index) error {

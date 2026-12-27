@@ -424,7 +424,6 @@ observed_test(
     name = "bus_storeaudit_test",
     of = "bus_test",
     deadline = 60,
-    tagged = True,
 )
 
 # keep

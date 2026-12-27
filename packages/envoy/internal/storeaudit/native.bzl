@@ -1,7 +1,7 @@
 """One observed NATS archive and its original-source reverse importers for tagged builds."""
 
 load("@rules_go//go:def.bzl", "GoArchive", "GoInfo", "go_context", "go_rule")
-load("//bazel/go:defs.bzl", "go_tagged_test", "go_test_part")
+load("//bazel/go:defs.bzl", "go_tagged_test")
 load(":index.bzl", "NATIVE", "NATIVE_ADDED", "NativeSourcesInfo", "archive_closure")
 
 _COPY = """set -eu
@@ -109,8 +109,8 @@ observed_test_library = go_rule(
     doc = "Original test/library sources and one coherent observed native dependency closure in the test's actual mode.",
 )
 
-def observed_test(name, of, tagged = False, **kwargs):
-    """Keeps an existing test's sources and run surface with one observed dependency closure."""
+def observed_test(name, of, **kwargs):
+    """The storeaudit tests of an existing test's package, with one observed dependency closure."""
     public = native.existing_rule(of)
     if public == None:
         fail("%s: test %s has not been declared" % (name, of))
@@ -127,7 +127,4 @@ def observed_test(name, of, tagged = False, **kwargs):
         testonly = True,
     )
     kwargs.update(embed = [":" + observed], deps = [])
-    if tagged:
-        go_tagged_test(name = name, of = of, tag = "storeaudit", **kwargs)
-    else:
-        go_test_part(name = name, of = of, gotags = ["storeaudit"], **kwargs)
+    go_tagged_test(name = name, of = of, tag = "storeaudit", **kwargs)
