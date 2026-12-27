@@ -81,31 +81,61 @@ func TestAttestationIdentityMigrationRollsBackAndReapplies(t *testing.T) {
 func TestFinalWorkspaceSaveMigrationRollsBackAndReapplies(t *testing.T) {
 	t.Parallel()
 	const version = 20261225163831
-	ctx := t.Context()
-	st := emptyStore(t)
-	migrateThrough(t, st, version-1)
-	c := tmuxClaim("legion-LEGION-209-tester")
-	putClaim := func() {
-		t.Helper()
-		if err := st.PutClaim(ctx, c); err != nil {
-			t.Fatalf("write the claim at generation %d: %v", c.Generation, err)
+	const token claim.Token = "legion-LEGION-209-implementer"
+	t.Run("historical schema", func(t *testing.T) {
+		st := emptyStore(t)
+		migrateThrough(t, st, version-1)
+		putClaim := func(generation uint64) {
+			t.Helper()
+			// A daemon from before this migration could update generation without
+			// writing the receipt column or any later claim columns.
+			_, err := st.Pool().Exec(t.Context(), `insert into claims
+				(token, project, tree, issue, role, generation, session, session_file, state,
+				 launch_failures, prompt_failures, prompt_retires, uncertain_streak)
+				values ($1, 'legion', 'LEGION-208', 'LEGION-209', 'implementer', $2, '', '', 'idle', 0, 0, 0, 0)
+				on conflict (token) do update set generation = excluded.generation`, string(token), generation)
+			if err != nil {
+				t.Fatalf("write the historical claim at generation %d: %v", generation, err)
+			}
 		}
-	}
+		putClaim(4)
+		applyVersion(t, st, version)
+		testFinalWorkspaceSaveLifecycle(t, st, version, token, putClaim)
+	})
+	t.Run("current claim writer", func(t *testing.T) {
+		st := migratedStore(t)
+		putClaim := func(generation uint64) {
+			t.Helper()
+			c := tmuxClaim(token)
+			c.Generation = generation
+			if over, err := st.PutClaim(t.Context(), c); over || err != nil {
+				t.Fatalf("write the current claim at generation %d: over = %t, error = %v", generation, over, err)
+			}
+		}
+		putClaim(4)
+		testFinalWorkspaceSaveLifecycle(t, st, version, token, putClaim)
+	})
+}
+
+func testFinalWorkspaceSaveLifecycle(t *testing.T, st *Store, version int, token claim.Token, putClaim func(uint64)) {
+	t.Helper()
+	ctx := t.Context()
+	generation := uint64(4)
 	assertReceipt := func(want bool) {
 		t.Helper()
 		var present bool
 		err := st.Pool().QueryRow(ctx, `select final_workspace_save is not null from claims where token = $1`,
-			string(c.Token)).Scan(&present)
+			string(token)).Scan(&present)
 		if err != nil || present != want {
-			t.Fatalf("receipt present = %t at generation %d, want %t: %v", present, c.Generation, want, err)
+			t.Fatalf("receipt present = %t at generation %d, want %t: %v", present, generation, want, err)
 		}
 	}
 	writeReceipt := func() {
 		t.Helper()
 		at := time.Now().UTC()
-		known, err := st.PutClaimActivityWithFinalSave(ctx, c.Token, claim.SessionActivity{At: at}, claim.FinalSaveReceipt{
+		known, err := st.PutClaimActivityWithFinalSave(ctx, token, claim.SessionActivity{At: at}, claim.FinalSaveReceipt{
 			FinalSave:  claim.FinalSave{State: "local", Detail: "save remains on the pod"},
-			Generation: c.Generation,
+			Generation: generation,
 			PodUID:     "pod-209",
 			ReceivedAt: at,
 		})
@@ -118,15 +148,13 @@ func TestFinalWorkspaceSaveMigrationRollsBackAndReapplies(t *testing.T) {
 		assertReceipt(false)
 		writeReceipt()
 		assertReceipt(true)
-		putClaim()
+		putClaim(generation)
 		assertReceipt(true)
-		c.Generation++
-		putClaim()
+		generation++
+		putClaim(generation)
 		assertReceipt(false)
 	}
 
-	putClaim()
-	applyVersion(t, st, version)
 	checkReceiptLifecycle()
 	writeReceipt()
 	assertReceipt(true)
@@ -141,8 +169,8 @@ func TestFinalWorkspaceSaveMigrationRollsBackAndReapplies(t *testing.T) {
 		and table_name = 'claims' and column_name = 'final_workspace_save')`).Scan(&present); err != nil || present {
 		t.Fatalf("after rollback the receipt column exists = %t: %v", present, err)
 	}
-	c.Generation++
-	putClaim()
+	generation++
+	putClaim(generation)
 
 	applyVersion(t, st, version)
 	checkReceiptLifecycle()

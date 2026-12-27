@@ -159,8 +159,8 @@ func TestFinalWorkspaceSaveIsReportedToTheDaemon(t *testing.T) {
 	next := machine.Claim()
 	next.Generation++
 	next.State = supervise.StateLaunching
-	if err := h.store.PutClaim(h.ctx, next); err != nil {
-		t.Fatalf("replace the claim's generation: %v", err)
+	if over, err := h.store.PutClaim(h.ctx, next); err != nil || over {
+		t.Fatalf("replace the claim's generation: over = %t, error = %v", over, err)
 	}
 	hasReplacementReceipt := func(t *testing.T) bool {
 		t.Helper()
