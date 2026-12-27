@@ -14,6 +14,7 @@ var (
 	ErrNotRetirable        = errors.New("rolelease: the record is no stored or settled legacy SEND action, so it has no transport to retire")
 	ErrWrongTarget         = errors.New("rolelease: the retirement names another canonical target than the import binds")
 	ErrNotCommitted        = errors.New("rolelease: the role's move has not committed its pending import")
+	ErrNoImportOccurrence  = errors.New("rolelease: the import has no eligible original occurrence")
 )
 
 // ImportFields are the immutable equality fields of an imported message as one source occurrence
@@ -30,7 +31,10 @@ type ImportFields struct {
 // fields that it carries.
 type ImportedOccurrence struct {
 	ImportOccurrence
-	Fields ImportFields
+	Fields      ImportFields
+	EndRead     bool
+	Left        ImportExclusion
+	EndSequence uint64
 }
 
 // ImportEvidence is the canonical import evidence that the role service's import driver supplies
@@ -63,27 +67,9 @@ type ImportDecision struct {
 // stored. The imported record's origin subject is the original's where it carries one, and
 // otherwise the subject on which the earliest retained occurrence was published.
 func DecideImport(generation uint64, evidence ImportEvidence, target StoredCopy) (ImportDecision, error) {
-	if !isRoleKeyToken(evidence.Role) || !isRecordText(evidence.EventID) || len(evidence.Occurrences) == 0 {
-		return ImportDecision{}, fmt.Errorf("%w: role %q, event id %q, %d occurrences", ErrUnusableIdentity, evidence.Role, evidence.EventID, len(evidence.Occurrences))
-	}
-	fields := evidence.Occurrences[0].Fields
-	earliest := evidence.Occurrences[0].ImportOccurrence
-	occurrences := make([]ImportOccurrence, len(evidence.Occurrences))
-	for i, o := range evidence.Occurrences {
-		switch {
-		case o.StoredAt.IsZero():
-			return ImportDecision{}, fmt.Errorf("%w: occurrence %d", ErrMissingTimeEvidence, i)
-		case !isStreamID(o.StreamID) || o.Sequence == 0 || o.Sequence > MaxCounter || !isRecordText(o.Subject):
-			return ImportDecision{}, fmt.Errorf("%w: occurrence %d names no stream position and subject", ErrUnusableIdentity, i)
-		case len(o.Identities) == 0 || slices.ContainsFunc(o.Identities, func(id string) bool { return !isRecordText(id) }):
-			return ImportDecision{}, fmt.Errorf("%w: occurrence %d preserves no original identity", ErrUnusableIdentity, i)
-		case o.Fields != fields:
-			return ImportDecision{}, fmt.Errorf("%w: occurrence %d carries %+v, occurrence 0 %+v", ErrImmutableConflict, i, o.Fields, fields)
-		}
-		if o.StoredAt.Before(earliest.StoredAt) {
-			earliest = o.ImportOccurrence
-		}
-		occurrences[i] = o.ImportOccurrence
+	fields, earliest, occurrences, err := importOccurrences(evidence)
+	if err != nil {
+		return ImportDecision{}, err
 	}
 	group := ImportGroup{
 		Role: evidence.Role, Source: fields.Source, EventID: evidence.EventID, SourceEventID: fields.SourceEventID,
@@ -116,6 +102,9 @@ func DecideImport(generation uint64, evidence ImportEvidence, target StoredCopy)
 // passes it. record's Message is that occurrence's envelope, which the stored record replaces with
 // what its notice prints of it.
 func (d ImportDecision) ImportedRecord(record SendRecord) (SendRecord, error) {
+	if record.Decision != nil || record.State == SendEnded {
+		return SendRecord{}, ErrRecordState
+	}
 	if err := record.dropMessage(); err != nil {
 		return SendRecord{}, err
 	}
@@ -125,43 +114,10 @@ func (d ImportDecision) ImportedRecord(record SendRecord) (SendRecord, error) {
 	return record, nil
 }
 
-// Batch is the move's import of the group and of its canonical target's SEND record, stored at
-// key, the record's id-alone admission key, of ImportedKeyHash of its publication id, in the
-// group's generation: one ordinary atomic batch that creates the group, the target's index key and
-// the record that ImportedRecord makes of record, each only where its key holds no value. Like
-// every write of the move before its commit, the imported record has no effect until the commit.
-func (d ImportDecision) Batch(key string, record SendRecord) (Batch, error) {
-	group, err := keyOf(KindImportGroup, d.GroupKey)
-	if err != nil {
-		return Batch{}, err
-	}
-	admission, err := keyOf(KindAdmission, key)
-	if err != nil {
-		return Batch{}, err
-	}
-	imported, err := d.ImportedRecord(record)
-	if err != nil {
-		return Batch{}, err
-	}
-	switch {
-	case admission.Generation != group.Generation:
-		return Batch{}, fmt.Errorf("%w: the record's key %s is not of the group's generation %d", ErrInvalidRequest, key, group.Generation)
-	case imported.Role != d.Group.Role:
-		return Batch{}, fmt.Errorf("%w: the record is of role %q, the group of %q", ErrInvalidRequest, imported.Role, d.Group.Role)
-	}
-	groupValue, err := EncodeImportGroup(d.GroupKey, d.Group)
-	if err != nil {
-		return Batch{}, err
-	}
-	index, err := IndexWrite(key, imported, *imported.Copy)
-	if err != nil {
-		return Batch{}, err
-	}
-	value, err := EncodeAdmissionRecord(key, AdmissionRecord{Send: &imported})
-	if err != nil {
-		return Batch{}, err
-	}
-	return NewBatch(LeaseBucket, []WriteKind{WriteMoveImport}, CreateOp(d.GroupKey, groupValue), index.Ops[0], CreateOp(key, value)), nil
+// Batch stages an import at the exact lease, group, index and admission revisions read.
+// Join writes the group alone for a target that already has canonical authority.
+func (d ImportDecision) Batch(in ImportBatchInput) (Batch, error) {
+	return d.stageBatch(in)
 }
 
 // RetirementRequest is the retirement of legacy SEND P, stored at Key and read at Revision, to the
@@ -169,12 +125,14 @@ func (d ImportDecision) Batch(key string, record SendRecord) (Batch, error) {
 // the committed import group that holds P's copy among its occurrences, and Target, the
 // durable-target evidence that the driver read.
 type RetirementRequest struct {
-	Key      string
-	Record   AdmissionRecord
-	Revision uint64
-	Lease    RoleRecord
-	Group    ImportGroup
-	Target   StoredCopy
+	Key          string
+	Record       AdmissionRecord
+	Revision     uint64
+	Lease        RoleRecord
+	Group        ImportGroup
+	Target       StoredCopy
+	ActivationID string
+	Fence        FenceLog
 }
 
 // DecideRetirement decides P's retirement after the move's commit: one settling compare-and-set of
@@ -191,16 +149,19 @@ func DecideRetirement(r RetirementRequest) (*Batch, error) {
 	if send == nil || send.Path != PathAction || (send.State != SendStored && send.State != SendSettled) || send.Copy == nil {
 		return nil, ErrNotRetirable
 	}
-	if active := r.Lease.Authority(); active == nil || active.PendingImport == nil {
+	if !r.Lease.Commits(r.ActivationID) || !importMark(r.Lease, r.ActivationID, r.Fence) {
 		return nil, ErrNotCommitted
 	}
-	if r.Target != r.Group.Target || !slices.ContainsFunc(r.Group.Occurrences, func(o ImportOccurrence) bool {
-		return o.StreamID == send.Copy.StreamID && o.Sequence == send.Copy.Sequence
+	if r.Group.StagedBy != "" && r.Group.StagedBy != r.ActivationID {
+		return nil, ErrNotCommitted
+	}
+	if !r.Target.same(r.Group.Target) || !slices.ContainsFunc(r.Group.Occurrences, func(o ImportOccurrence) bool {
+		return o.Sequence == send.Copy.Sequence && o.StoredAt.Equal(send.Copy.StoredAt)
 	}) {
 		return nil, ErrWrongTarget
 	}
 	if send.Retired != nil {
-		if *send.Retired != r.Target {
+		if !send.Retired.same(r.Target) {
 			return nil, ErrWrongTarget
 		}
 		return nil, nil

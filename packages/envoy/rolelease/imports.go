@@ -50,7 +50,8 @@ type ImportOutcome struct {
 // ImportGroup is the committed import group of a role and one original event, stored at
 // kimp.<generation>.<role>.<group-id>: the immutable equality fields, every observed occurrence,
 // and the canonical target with its original deadline and recorded outcome. Its occurrences have
-// no count bound.
+// no count bound. StagedBy is the activation that wrote the group before its commit ("" once the
+// import is completed); the group has no effect until RoleRecord.Commits names it.
 type ImportGroup struct {
 	Role          string
 	Source        string
@@ -63,15 +64,17 @@ type ImportGroup struct {
 	Target        StoredCopy
 	Deadline      time.Time
 	Outcome       ImportOutcome
+	StagedBy      string
 }
 
 // ImportCoverage is the coverage record of a role's import, stored at kcov.<generation>.<role>: the
-// kept stream's identity, the first sequence the role's kept subject still held at the scan, and the
-// scan's captured upper sequence.
+// kept stream's identity, the first sequence the role's kept subject still held at the scan, the
+// scan's captured upper sequence, and StagedBy as an import group's.
 type ImportCoverage struct {
 	StreamID string
 	First    uint64
 	Upper    uint64
+	StagedBy string
 }
 
 // Covers reports whether a row's copy at sequence of stream lies inside the coverage. It compares
@@ -92,6 +95,7 @@ type importGroupWire struct {
 	Target        *copyWire          `json:"target,omitzero"`
 	Deadline      *string            `json:"deadline,omitzero"`
 	Outcome       *importOutcomeWire `json:"outcome,omitzero"`
+	StagedBy      *string            `json:"staged_by,omitzero"`
 }
 
 type occurrenceWire struct {
@@ -112,6 +116,21 @@ type importCoverageWire struct {
 	StreamID *string `json:"stream_id,omitzero"`
 	First    *uint64 `json:"first_sequence,omitzero"`
 	Upper    *uint64 `json:"upper_sequence,omitzero"`
+	StagedBy *string `json:"staged_by,omitzero"`
+}
+
+func stageToWire(stagedBy string) *string {
+	if stagedBy == "" {
+		return nil
+	}
+	return &stagedBy
+}
+
+func stageFromWire(c *recordCheck, stagedBy *string) string {
+	if stagedBy == nil {
+		return ""
+	}
+	return c.hex("staged_by", stagedBy, 32)
 }
 
 // ImportGroupID is the group id of (role, source, eventID, sourceEventID): the lowercase hex
@@ -156,6 +175,7 @@ func EncodeImportGroup(key string, group ImportGroup) ([]byte, error) {
 		Target:        copyToWire(&group.Target),
 		Deadline:      new(formatFixedTime(group.Deadline)),
 		Outcome:       importOutcomeToWire(group.Outcome),
+		StagedBy:      stageToWire(group.StagedBy),
 	}
 	data, err := encodeCanonical(wire)
 	if err != nil {
@@ -202,6 +222,7 @@ func DecodeImportGroup(key string, data []byte) (ImportGroup, error) {
 	if c.present("outcome", wire.Outcome != nil) {
 		group.Outcome = importOutcomeFromWire(&c, "outcome", *wire.Outcome)
 	}
+	group.StagedBy = stageFromWire(&c, wire.StagedBy)
 	if c.present("occurrences", wire.Occurrences != nil) {
 		if len(*wire.Occurrences) == 0 {
 			c.fail("member \"occurrences\" is empty")
@@ -268,7 +289,7 @@ func importOutcomeFromWire(c *recordCheck, member string, w importOutcomeWire) I
 // EncodeImportCoverage encodes the coverage record stored at key. It refuses a record that
 // DecodeImportCoverage would refuse.
 func EncodeImportCoverage(key string, coverage ImportCoverage) ([]byte, error) {
-	data, err := encodeCanonical(importCoverageWire{StreamID: new(coverage.StreamID), First: new(coverage.First), Upper: new(coverage.Upper)})
+	data, err := encodeCanonical(importCoverageWire{StreamID: new(coverage.StreamID), First: new(coverage.First), Upper: new(coverage.Upper), StagedBy: stageToWire(coverage.StagedBy)})
 	if err != nil {
 		return nil, err
 	}
@@ -292,6 +313,7 @@ func DecodeImportCoverage(key string, data []byte) (ImportCoverage, error) {
 		StreamID: c.stream("stream_id", wire.StreamID),
 		First:    c.counter("first_sequence", wire.First, 1),
 		Upper:    c.counter("upper_sequence", wire.Upper, 0),
+		StagedBy: stageFromWire(&c, wire.StagedBy),
 	}
 	if c.err == nil && coverage.First > coverage.Upper+1 {
 		c.fail("the first held sequence %d lies above the captured upper sequence %d and the next", coverage.First, coverage.Upper)
@@ -326,6 +348,7 @@ type KeepAgainSend struct {
 type GroupRead struct {
 	Group  *ImportGroup
 	Failed bool
+	Lease  RoleRecord
 }
 
 // JoinCase names the case of the keep-again join that applies to a send.
@@ -378,7 +401,7 @@ func DecideKeepAgainJoin(send KeepAgainSend, read GroupRead) KeepAgainJoin {
 		return KeepAgainJoin{Case: JoinNotKeepAgain}
 	case read.Failed:
 		return KeepAgainJoin{Case: JoinLookupUnavailable}
-	case read.Group == nil:
+	case read.Group == nil || read.Group.StagedBy != "" && !read.Lease.Commits(read.Group.StagedBy):
 		return KeepAgainJoin{Case: JoinNoGroup}
 	}
 	group := read.Group
@@ -584,6 +607,12 @@ func DecodePairLookupAnswer(data []byte) (PairLookupAnswer, error) {
 // stream_id, a failed group read or no usable coverage; carried for a row inside the coverage;
 // not_seen for a row outside it; unavailable for a row above the captured upper sequence.
 func DecidePairLookup(r PairLookupRequest, group GroupRead, coverage *ImportCoverage) PairLookupAnswer {
+	if group.Group != nil && group.Group.StagedBy != "" && !group.Lease.Commits(group.Group.StagedBy) {
+		group.Group = nil
+	}
+	if coverage != nil && coverage.StagedBy != "" && !group.Lease.Commits(coverage.StagedBy) {
+		coverage = nil
+	}
 	switch {
 	case !group.Failed && group.Group != nil:
 		outcome := group.Group.Outcome

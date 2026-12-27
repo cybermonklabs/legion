@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"reflect"
 	"slices"
 	"strings"
@@ -838,8 +839,17 @@ func TestRoleClaimChecksCallerProjects(t *testing.T) {
 	recRunRows(t, clReal(), []recRow[leaseOps]{
 		{"out-of-scope-caller", outOfScopeCallerIsRefused},
 		{"in-scope-caller", inScopeCallerTakesTheRole},
+		{"no-project-role", noProjectRoleIsClaimable},
 		{"presence-of-the-named-process", claimReadsTheNamedProcess},
 	}, []recFault[leaseOps]{
+		{"see no project by membership", "no-project-role", clWith(func(o *leaseOps) {
+			o.answer = func(r *claimRig, d rolelease.ClaimDecision) rolelease.ClaimAnswer {
+				answer := *d.Answer
+				answer.Projects = maps.Clone(answer.Projects)
+				delete(answer.Projects, "_")
+				return answer
+			}
+		})},
 		{"derive authority from interest", "out-of-scope-caller", clWith(func(o *leaseOps) { o.claim = claimByInterest })},
 	})
 }
@@ -889,6 +899,34 @@ func inScopeCallerTakesTheRole(ops leaseOps) error {
 		return fmt.Errorf("an in-scope claim answers %q %+v; want %+v", d.Outcome, d.Answer, want)
 	}
 	return wantHolder("an in-scope claim", r.lease(), "ses-x", "proc-x")
+}
+
+func noProjectRoleIsClaimable(ops leaseOps) error {
+	const role = "reviewer"
+	r := newClaimRig(ops)
+	lease := clVacant(4)
+	lease.Role = role
+	lease.Active.Projects["_"] = rolelease.ProjectState{StreamID: leaseStream, Handled: 7, Floor: 6, ExposedThrough: 7}
+	key, err := lease.Key()
+	if err != nil {
+		return err
+	}
+	r.key = key
+	r.put(lease)
+	req := softClaim("ses-x", "proc-x", 1)
+	req.Projects = nil
+	d, err := r.claim(req)
+	if err != nil {
+		return err
+	}
+	if d.Outcome != rolelease.ClaimGranted || d.Answer == nil {
+		return fmt.Errorf("a claim of a role of no project by a caller that names no project answers %q", d.Outcome)
+	}
+	want := map[string]rolelease.ProjectBounds{"_": {Handled: 7, Floor: 6}}
+	if got := ops.answer(r, d).Projects; !maps.Equal(got, want) {
+		return fmt.Errorf("the claim's answer names %+v, want %+v and no project of the role that the caller cannot see", got, want)
+	}
+	return nil
 }
 
 func claimReadsTheNamedProcess(ops leaseOps) error {

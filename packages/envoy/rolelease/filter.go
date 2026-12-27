@@ -41,9 +41,13 @@ type ReadScope struct {
 }
 
 // Sees reports whether the scope sees project: a project that it names, or contracts.NoProject,
-// which belongs to no project.
-func (s ReadScope) Sees(project string) bool {
-	return project == contracts.NoProject || slices.Contains(s.projects, project)
+// which belongs to no project and which no scope names. Claims, claim answers, sends, retries,
+// recorded answers, receipts and refusals all decide by this one rule. To see a message gives no
+// right over it.
+func (s ReadScope) Sees(project string) bool { return visible(project, s.projects) }
+
+func visible(project string, projects []string) bool {
+	return project == contracts.NoProject || slices.Contains(projects, project)
 }
 
 // CopyProject returns the project of a leader-stored copy: the project token of a role mailbox

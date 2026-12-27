@@ -179,6 +179,7 @@ type s2World struct {
 	n             int
 	byPub         map[string]string
 	credits       int
+	unknowns      int
 	waiting       []rolelease.Batch
 	budget        int
 	applyHook     func(b *rolelease.Batch) *rolelease.Batch
@@ -298,6 +299,9 @@ func (w *s2World) apply(ctx context.Context, batch *rolelease.Batch) error {
 		batch = w.applyHook(batch)
 	}
 	_, err := w.leases.Apply(ctx, *batch)
+	if err == nil && batch.UnknownSender {
+		w.unknowns++
+	}
 	return err
 }
 

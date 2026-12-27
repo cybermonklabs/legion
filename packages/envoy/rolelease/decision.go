@@ -55,7 +55,8 @@ type LossOrigin string
 
 // The origins of a loss. The old-record rule ends a send that stored no copy, and its retry is
 // answered lost at once. A recovery ends a send whose stored copy is gone, and its retry is answered
-// lost only once the loss's notice is stored (AnswerSendRetry).
+// lost only once the loss's notice is stored (AnswerSendRetry), or at once where nobody can be told
+// (Unaddressed).
 const (
 	LossOldRecord LossOrigin = "old_record"
 	LossRecovery  LossOrigin = "recovery"
@@ -101,11 +102,32 @@ func (r SendRecord) NoticeInputs() (NoticeSource, error) {
 	return NoticeSource{}, fmt.Errorf("%w: the record keeps neither its message nor what its notice prints", ErrRecordState)
 }
 
+// Unaddressed reports whether nobody can be told how the send ends. That holds for exactly two kinds
+// of copy: an imported one that states neither a sender nor a source session, and an operator's that
+// names no source session. A session caller, Dispatch and a daemon always have somewhere to send
+// their notice, whatever session the message names, and a record whose message cannot be read shows
+// nothing, so neither is Unaddressed.
+func (r SendRecord) Unaddressed() bool {
+	if r.SenderKind == CallerDispatch || r.SenderKind == CallerDaemon {
+		return false
+	}
+	source, err := r.NoticeInputs()
+	if err != nil || source.SourceSession != "" {
+		return false
+	}
+	return r.Caller == nil && r.Anchor != nil && r.StatedSender == "" ||
+		r.Caller != nil && r.Caller.Kind == CallerOperator && r.SenderKind == CallerOperator
+}
+
 // SenderRouting returns the routing that a refusal's dead letter gives the send's sender, with
-// destination, the subject that the sender's notice goes to: Dispatch and a daemon by their kind,
-// and any other sender by its session, the verified calling one or the message's stated source. It
-// reports false for a sender that none of these names, whose dead letter cannot be built.
+// destination, the subject that the sender's notice goes to: Dispatch and a daemon by their kind, an
+// Unaddressed send by the kind unknown, which names no session and no subject, and any other sender
+// by its session, the verified calling one or the one that the message states. It reports false for a
+// record that names none of these, whose dead letter cannot be built.
 func (r SendRecord) SenderRouting(destination string) (native.DeadLetterSenderRouting, bool) {
+	if r.Unaddressed() {
+		return native.DeadLetterSenderRouting{Kind: native.DeadLetterUnknownKind}, true
+	}
 	if r.SenderKind == CallerDispatch || r.SenderKind == CallerDaemon {
 		return native.DeadLetterSenderRouting{Kind: string(r.SenderKind), Subject: destination}, true
 	}
@@ -121,23 +143,29 @@ func (r SendRecord) sourceSession() string {
 	if err != nil {
 		return ""
 	}
-	return source.SourceSession
+	if source.SourceSession != "" {
+		return source.SourceSession
+	}
+	if r.Caller == nil && r.Anchor != nil {
+		return r.StatedSender
+	}
+	return ""
 }
 
 func (r SendRecord) sentBy(routing native.DeadLetterSenderRouting) bool {
-	if routing.Kind != "" {
-		return routing.Kind == string(r.SenderKind)
+	switch routing.Kind {
+	case "":
+		return routing.SessionID != "" && routing.SessionID == r.sourceSession()
+	case native.DeadLetterUnknownKind:
+		return r.Unaddressed()
 	}
-	return routing.SessionID != "" && routing.SessionID == r.sourceSession()
+	return routing.Kind == string(r.SenderKind)
 }
 
-// owed reports whether the record holds an owed decision of the copy at seq, which is decided
-// although the lease does not show it yet.
 func (r *SendRecord) owed(seq uint64) bool {
 	return r != nil && r.Decision != nil && r.Decision.Owed && r.Copy != nil && r.Copy.Sequence == seq
 }
 
-// received reports whether a receipt settled the record: a decision's settlement leaves its facts.
 func (r SendRecord) received() bool { return r.State == SendSettled && r.Decision == nil }
 
 func (c StoredCopy) same(o StoredCopy) bool {
@@ -362,6 +390,13 @@ func checkRetained(c *recordCheck, r SendRecord) {
 		c.fail("member \"original\" is set on a %s record whose copy is still its own", r.State)
 	}
 	d := r.Decision
+	if r.StagedBy != "" || r.StageDebt {
+		stored := r.State == SendStored && (d == nil || d.Reason == NoticeExpired && d.Owed)
+		ended := r.State == SendEnded && d != nil && d.Reason == NoticeLost && d.Origin == LossRecovery
+		if r.Anchor == nil || !stored && !ended {
+			c.fail("members \"staged_by\" and \"stage_debt\" are set on a %s record that is neither an imported copy, undecided or owing its expiry, nor the loss that a recovery decided for one", r.State)
+		}
+	}
 	if r.MarkerOnly && (r.Copy == nil || r.Original != nil || d == nil || d.Reason == NoticeRefused && d.Owed) {
 		c.fail("member \"marker_only\" is set on a %s record that is no decided send with its marker alone, or on a refusal that still owes a dead letter naming its copy", r.State)
 	}

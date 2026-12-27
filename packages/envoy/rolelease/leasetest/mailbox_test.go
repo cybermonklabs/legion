@@ -68,6 +68,18 @@ func TestAFakeMailboxStoresCopiesByTheirConditions(t *testing.T) {
 		if _, err := m.Publish(t.Context(), unstopped); !errors.Is(err, rolelease.ErrCopyStopped) {
 			t.Errorf("a send copy described with no stop time answered %v", err)
 		}
+		imported, err := rolelease.EncodeStoredRoleCopy([]byte(`{}`), rolelease.StoredRoleWrapper{
+			PublicationID: "pub-4", Role: "PROJ.reviewer", Project: "PROJ", SenderKind: rolelease.CallerDispatch, Route: rolelease.RouteDirect,
+			Answer: rolelease.SelectedAnswer{Outcome: rolelease.OutcomeStored}, Anchor: &rolelease.ImportAnchor{StreamID: mailboxStream2, Sequence: 3, StoredAt: later.Add(-2 * rolelease.CopyWindow)},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		m.NextStoredAt(later)
+		overdue := rolelease.NewPublish(rolelease.WriteSendCopy, roleSubject, "copy-4", nil, imported)
+		if stored, err := m.Publish(t.Context(), overdue); err != nil || stored.Sequence != 3 {
+			t.Errorf("an import's copy past its original's deadline answered %+v, %v; want it stored, since an import has no stop time", stored, err)
+		}
 
 		info, _ := m.Info(t.Context())
 		m.SetMaxBytes(m.StoredBytes())
@@ -83,7 +95,7 @@ func TestAFakeMailboxStoresCopiesByTheirConditions(t *testing.T) {
 		if err != nil || len(copies) != 1 || copies[0].MsgID != "dead-1" {
 			t.Errorf("the copies above sequence %d are %+v, %v", info.LastSequence, copies, err)
 		}
-		if len(journal.DataStores()) != 1 || len(journal.Markers()) != 1 || len(journal.Notices()) != 1 {
+		if len(journal.DataStores()) != 2 || len(journal.Markers()) != 1 || len(journal.Notices()) != 1 {
 			t.Errorf("the journal holds %d data stores, %d markers and %d notices", len(journal.DataStores()), len(journal.Markers()), len(journal.Notices()))
 		}
 
@@ -99,7 +111,7 @@ func TestAFakeMailboxStoresCopiesByTheirConditions(t *testing.T) {
 			t.Errorf("the recreated mailbox is %+v", info)
 		}
 		m.Restore(cut, mailboxStream2)
-		if info, _ := m.Info(t.Context()); info.StreamID != mailboxStream2 || info.LastSequence != 3 {
+		if info, _ := m.Info(t.Context()); info.StreamID != mailboxStream2 || info.LastSequence != 4 {
 			t.Errorf("the restored mailbox is %+v", info)
 		}
 		if copy, err := m.Get(t.Context(), 2); err != nil || copy.StreamID != mailboxStream2 {

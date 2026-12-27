@@ -471,7 +471,20 @@ func classControl(ctx context.Context, rec *classRecorder) error {
 
 func classActivation(ctx context.Context, rec *classRecorder) error {
 	b := leasetest.NewBucket(rolelease.LeaseBucket, nil)
-	if err := lifePrepare(ctx, b, recActivation, rolelease.MoverOperator, rec.batch); err != nil {
+	mailbox := leasetest.NewMailbox("ENVOY_MAILBOXES", recOtherStream, nil)
+	candidate := func() rolelease.ImportCandidate { return stageCandidate(storedNow()) }
+	stage := func(id string, mover rolelease.Mover) error {
+		if err := lifePrepare(ctx, b, id, mover, rec.batch); err != nil {
+			return err
+		}
+		lease, err := lifeQuiesce(ctx, b, id, rec.batch)
+		if err != nil {
+			return err
+		}
+		_, _, _, err = stageImportNoting(ctx, b, mailbox, lease, id, candidate(), rec.batch)
+		return err
+	}
+	if err := stage(recActivation, rolelease.MoverOperator); err != nil {
 		return err
 	}
 	if err := lifeAbort(ctx, b, recActivation, rec.batch); err != nil {
@@ -480,19 +493,73 @@ func classActivation(ctx context.Context, rec *classRecorder) error {
 	if err := lifePrepare(ctx, b, actID(2), rolelease.MoverFirstUse, rec.batch); err != nil {
 		return err
 	}
-	if err := lifeCommit(ctx, b, actID(2), rolelease.MoverFirstUse, actHolder(), rec.batch); err != nil {
-		return err
-	}
-	t0 := storedNow()
-	imported, err := rolelease.DecideImport(s3Gen, importEvidence(t0), importTarget(t0))
+	lease, err := lifeQuiesce(ctx, b, actID(2), rec.batch)
 	if err != nil {
 		return err
 	}
-	batch, err := imported.Batch(rolelease.AdmissionKey(s3Gen, rolelease.ImportedKeyHash(importBase().PublicationID)), importBase())
+	for disposed := false; !disposed; {
+		if lease, err = rolelease.ReadRoleRecord(ctx, b, s3Gen, recRole); err != nil {
+			return err
+		}
+		stages, err := lifeStages(ctx, b, mailbox.Stored()...)
+		if err != nil {
+			return err
+		}
+		d, err := rolelease.DecideDisposal(lease, actID(2), stages)
+		if err != nil {
+			return err
+		}
+		for _, c := range d.Copies {
+			if err := mailbox.Delete(c.Sequence); err != nil {
+				return err
+			}
+		}
+		if err := lifeApply(ctx, b, rec.batch(d.Write)); err != nil {
+			return err
+		}
+		disposed = len(d.Copies) == 0 && d.Write == nil
+	}
+	if _, _, _, err := stageImportNoting(ctx, b, mailbox, lease, actID(2), candidate(), rec.batch); err != nil {
+		return err
+	}
+	if err := lifeCommit(ctx, b, actID(2), rolelease.MoverFirstUse, actHolder(), rec.batch, mailbox.Stored()...); err != nil {
+		return err
+	}
+	for range 10 {
+		if lease, err = rolelease.ReadRoleRecord(ctx, b, s3Gen, recRole); err != nil {
+			return err
+		}
+		stages, err := lifeStages(ctx, b, mailbox.Stored()...)
+		if err != nil {
+			return err
+		}
+		stages.Fence = stageFence(actID(2))
+		done, err := rolelease.DecideImportCompletion(lease, actID(2), stages, time.Now())
+		if err != nil || done.Done {
+			return err
+		}
+		if err := lifeApply(ctx, b, rec.batch(done.Write)); err != nil {
+			return err
+		}
+	}
+	return errors.New("the import's completion made no end in 10 steps")
+}
+
+func classGuard(ctx context.Context, rec *classRecorder) error {
+	b := leasetest.NewBucket(rolelease.LeaseBucket, nil)
+	key, err := rolelease.LeaseKey(s3Gen, recRole)
 	if err != nil {
 		return err
 	}
-	return lifeApply(ctx, b, rec.batch(&batch))
+	step, err := rolelease.DecideRecovery(rolelease.RecoveryInput{
+		Basis: rolelease.RecoveryBasis{Generation: s3Gen, StreamID: recOtherStream, Lossy: true, Start: storedNow()},
+		Role:  recRole, Lease: rolelease.LeaseRead{Key: key, Absent: true}, Read: true, Activation: actID(3), Now: storedNow(),
+		Fence: rolelease.FenceLog{Read: true, Role: recRole, Subject: classFenceSubject, StreamID: recStream},
+	})
+	if err := classNeed("the guard of a role with no lease", step.Write, err); err != nil {
+		return err
+	}
+	return lifeApply(ctx, b, rec.batch(step.Write))
 }
 
 func classForward(ctx context.Context, rec *classRecorder) error {
@@ -700,7 +767,7 @@ func classSweep(ctx context.Context, rec *classRecorder) error {
 	return nil
 }
 
-const classFenceSubject = "envoy.roles.fence.INFRA.reviewer"
+const classFenceSubject = "notifications.envoy.kept.fence.INFRA.reviewer"
 
 func classFenceRead(ctx context.Context, m *leasetest.Mailbox) (rolelease.FenceRead, error) {
 	copies, err := m.Copies(ctx, classFenceSubject, 0, 1000)
@@ -715,6 +782,10 @@ func classFenceRead(ctx context.Context, m *leasetest.Mailbox) (rolelease.FenceR
 	return rolelease.FenceRead{Sequence: last.Sequence, Message: &turn, StoredAt: last.StoredAt}, nil
 }
 
+func classMove(activationID string) *rolelease.Lease {
+	return &rolelease.Lease{Generation: s3Gen, Role: recRole, Activating: &rolelease.Activating{ActivationID: activationID, Phase: rolelease.PhasePrepared}}
+}
+
 var errTurnNotAdmitted = errors.New("the turn decision admits no write at the sequence read")
 
 func classTurnWrite(ctx context.Context, m *leasetest.Mailbox, rec *classRecorder, turn rolelease.RoleTurn) (rolelease.Published, error) {
@@ -724,7 +795,10 @@ func classTurnWrite(ctx context.Context, m *leasetest.Mailbox, rec *classRecorde
 	}
 	expect := read.Sequence
 	if turn.Kind != rolelease.TurnRelease {
-		d := rolelease.DecideTurn(read, nil, turn.Kind == rolelease.TurnFence, time.Now())
+		d := rolelease.DecideTurn(read, nil, time.Now())
+		if turn.Kind == rolelease.TurnFence {
+			d = rolelease.DecideFence(read, classMove(turn.ActivationID), turn.ActivationID, rolelease.FenceMove)
+		}
 		if !d.Admit {
 			return rolelease.Published{}, errTurnNotAdmitted
 		}
@@ -746,8 +820,78 @@ func classTurns(ctx context.Context, rec *classRecorder) error {
 	if _, err := classTurnWrite(ctx, m, rec, rolelease.RoleTurn{Kind: rolelease.TurnRelease, Writer: "listener-a", Releases: taken.Sequence}); err != nil {
 		return err
 	}
-	_, err = classTurnWrite(ctx, m, rec, rolelease.RoleTurn{Kind: rolelease.TurnFence, ActivationID: recActivation})
+	if _, err := classTurnWrite(ctx, m, rec, rolelease.RoleTurn{Kind: rolelease.TurnFence, ActivationID: recActivation}); err != nil {
+		return err
+	}
+	mark, err := classMark(m, recActivation)
+	if err != nil {
+		return err
+	}
+	_, err = m.Publish(ctx, rec.publish(*mark.Write))
 	return err
+}
+
+func classMark(m *leasetest.Mailbox, activationID string) (rolelease.MarkDecision, error) {
+	log := rolelease.FenceLog{Read: true, Role: recRole, Subject: classFenceSubject, StreamID: s2NotesStream}
+	for _, c := range m.Stored() {
+		if c.Subject != classFenceSubject {
+			continue
+		}
+		turn, err := rolelease.DecodeRoleTurn(c.Body)
+		if err != nil {
+			return rolelease.MarkDecision{}, err
+		}
+		log.Messages = append(log.Messages, rolelease.StoredTurn{RoleTurn: turn, Sequence: c.Sequence, StoredAt: c.StoredAt})
+	}
+	lease := vacantActive(s3Gen)
+	lease.PendingImport = &rolelease.ImportDescriptor{ActivationID: activationID}
+	key, err := rolelease.LeaseKey(s3Gen, recRole)
+	if err != nil {
+		return rolelease.MarkDecision{}, err
+	}
+	return rolelease.DecideCommitMark(log, rolelease.RoleRecord{Key: key, State: rolelease.RecordActive, Lease: rolelease.Lease{Generation: s3Gen, Role: recRole, Active: lease}}, activationID)
+}
+
+func classRefusedMark(ctx context.Context) error {
+	keep := &classRecorder{describe: func(w rolelease.Write) rolelease.Write { return w }}
+	m := leasetest.NewMailbox("ENVOY_NOTIFICATIONS", s2NotesStream, nil)
+	fence := rolelease.RoleTurn{Kind: rolelease.TurnFence, ActivationID: recActivation}
+	if _, err := classTurnWrite(ctx, m, keep, fence); err != nil {
+		return err
+	}
+	waiting, err := classMark(m, recActivation)
+	if err != nil {
+		return err
+	}
+	m.SetMaxBytes(m.StoredBytes() + 1)
+	if _, err := m.Publish(ctx, *waiting.Write); !errors.Is(err, rolelease.ErrStoreFull) {
+		return fmt.Errorf("a mark at a full store answers %v", err)
+	}
+	m.SetMaxBytes(0)
+	if _, err := m.Publish(ctx, *waiting.Write); err != nil {
+		return fmt.Errorf("the mark written again at its own fence: %w", err)
+	}
+	if found, err := classMark(m, recActivation); err != nil || found.Stored == nil || found.Write != nil {
+		return fmt.Errorf("the decision after the mark landed is %+v, %v; want the stored mark", found, err)
+	}
+
+	m = leasetest.NewMailbox("ENVOY_NOTIFICATIONS", s2NotesStream, nil)
+	if _, err := classTurnWrite(ctx, m, keep, fence); err != nil {
+		return err
+	}
+	if waiting, err = classMark(m, recActivation); err != nil {
+		return err
+	}
+	if _, err := classTurnWrite(ctx, m, keep, rolelease.RoleTurn{Kind: rolelease.TurnTake, Writer: "listener-a", Duration: 2 * time.Second}); err != nil {
+		return err
+	}
+	if _, err := m.Publish(ctx, *waiting.Write); !errors.Is(err, rolelease.ErrConditionFailed) {
+		return fmt.Errorf("a mark that waited past a later turn answers %v, want it refused", err)
+	}
+	if late, err := classMark(m, recActivation); !errors.Is(err, rolelease.ErrLeaseLost) {
+		return fmt.Errorf("the decision of that mark is %+v, %v; want ErrLeaseLost and no write at the newer sequence", late, err)
+	}
+	return nil
 }
 
 func classFull(b *leasetest.Bucket) { b.SetMaxBytes(b.StoredBytes() + 1) }
@@ -994,7 +1138,7 @@ func classRefusedTurns(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	lateA, err := rolelease.RoleTurnWrite(classFenceSubject, turnA, rolelease.DecideTurn(read, nil, false, time.Now()).ExpectLastSequence)
+	lateA, err := rolelease.RoleTurnWrite(classFenceSubject, turnA, rolelease.DecideTurn(read, nil, time.Now()).ExpectLastSequence)
 	if err != nil {
 		return err
 	}
@@ -1031,7 +1175,7 @@ func classRefusedTurns(ctx context.Context) error {
 		return err
 	}
 	fence := rolelease.RoleTurn{Kind: rolelease.TurnFence, ActivationID: recActivation}
-	lateFence, err := rolelease.RoleTurnWrite(classFenceSubject, fence, rolelease.DecideTurn(read, nil, true, time.Now()).ExpectLastSequence)
+	lateFence, err := rolelease.RoleTurnWrite(classFenceSubject, fence, rolelease.DecideFence(read, classMove(recActivation), recActivation, rolelease.FenceMove).ExpectLastSequence)
 	if err != nil {
 		return err
 	}
@@ -1102,7 +1246,7 @@ var classOutsideKinds = []rolelease.WriteKind{
 	rolelease.WriteProbe, rolelease.WriteGenerationStamp, rolelease.WriteGenerationCopy, rolelease.WriteGenerationComplete,
 	rolelease.WriteForwardStart, rolelease.WriteMarkerCheckpoint, rolelease.WriteSweepWatermark,
 	rolelease.WriteSuccessionCheckpoint, rolelease.WriteSuccessionDelete,
-	rolelease.WriteRoleTurn, rolelease.WriteTurnRelease, rolelease.WriteMoveFence,
+	rolelease.WriteRoleTurn, rolelease.WriteTurnRelease, rolelease.WriteMoveFence, rolelease.WriteCommitMark,
 }
 
 func classRows() []classRow {
@@ -1159,6 +1303,9 @@ func classRows() []classRow {
 		one(rolelease.WriteLegacyBoundary, o, claims),
 		one(rolelease.WriteAdmissionPurge, s, send),
 		one(rolelease.WriteMoveQuiesce, o, activation),
+		one(rolelease.WriteRecoveryGuard, s, classGuard),
+		one(rolelease.WriteStageDisposal, s, activation),
+		one(rolelease.WriteImportCompletion, s, activation),
 		outside(rolelease.WriteProbe, classRefusedStart, start),
 		outside(rolelease.WriteGenerationStamp, classRefusedMove, generation),
 		outside(rolelease.WriteGenerationCopy, classRefusedMove, generation),
@@ -1171,6 +1318,7 @@ func classRows() []classRow {
 		outside(rolelease.WriteRoleTurn, classRefusedTurns, turns),
 		outside(rolelease.WriteTurnRelease, classRefusedTurns, turns),
 		outside(rolelease.WriteMoveFence, classRefusedTurns, turns),
+		outside(rolelease.WriteCommitMark, classRefusedMark, turns),
 	}
 }
 

@@ -79,8 +79,8 @@ type Prepared struct {
 // of any other key opens no gate. The prepare is then a conditional create of the absent
 // lease key holding the prepared Activating value, with the deadline ActivationWindow after At, in
 // one atomic batch with the compare-and-set of the CONTROL head that sets closed to the activation
-// id. A role that another move holds refuses with ErrConflictingPreparation, and a leased role
-// with ErrRoleLeased.
+// id. A role that another move or a recovery's guard holds refuses with ErrConflictingPreparation,
+// and a leased role with ErrRoleLeased.
 func DecidePrepare(r PrepareRequest) (Prepared, error) {
 	if !validMover(r.Mover) {
 		return Prepared{}, ErrNotMover
@@ -106,6 +106,8 @@ func DecidePrepare(r PrepareRequest) (Prepared, error) {
 	switch r.Lease.State {
 	case RecordActive:
 		return Prepared{}, ErrRoleLeased
+	case RecordGuarded:
+		return Prepared{}, ErrConflictingPreparation
 	case RecordPrepared, RecordQuiesced:
 		held := *r.Lease.Lease.Activating
 		if held.ActivationID != r.ActivationID || held.Mover != r.Mover {
@@ -179,9 +181,10 @@ func DecideQuiesce(r QuiesceRequest) (*Batch, error) {
 }
 
 // CommitRequest is a mover's commit: the activation-aware read of the lease key, the activation
-// id, the mover, the time, the id of the role's complete import scan, and the frozen claim
-// snapshot's holder, nil when the snapshot holds none. A snapshot whose legacy-base reference is
-// absent holds none.
+// id, the mover, the time, the id of the role's complete import scan, the frozen claim snapshot's
+// holder, nil when the snapshot holds none, and the leader read of the role's stages and mailbox,
+// made after the move's last import and disposal. A snapshot whose legacy-base reference is absent
+// holds none.
 type CommitRequest struct {
 	Lease        RoleRecord
 	ActivationID string
@@ -189,6 +192,7 @@ type CommitRequest struct {
 	At           time.Time
 	ScanID       string
 	Holder       *Holder
+	Stages       ImportStageRead
 }
 
 // Committed is a commit's decision: the first Active lease and its compare-and-set.
@@ -206,6 +210,13 @@ type Committed struct {
 // legacy-base reference, the fence's acknowledgement and one complete kind of quiesced evidence, the
 // complete scan, and a deadline that has not passed. It refuses every other mover, and a holder over
 // a claim snapshot whose legacy-base reference is absent. No open legacy action blocks it.
+//
+// The batch clears the debt of each stage whose past is unknown at the revision read, so the commit
+// and the loss decision of one stage have one winner (ImportCommitOps); more of them than one batch
+// holds refuse the commit. A stage or copy that the move did not take refuses it until DecideDisposal
+// has removed it: with no lease the copy had no effect, and under one it would be mail. The lease
+// starts with the sweep watermark at the highest predecessor that a kept copy names and the stream
+// lacks, so a removed copy leaves no unexplained gap.
 func DecideCommit(r CommitRequest) (Committed, error) {
 	if !validMover(r.Mover) {
 		return Committed{}, ErrNotMover
@@ -242,11 +253,25 @@ func DecideCommit(r CommitRequest) (Committed, error) {
 		holder.ClaimedAt, holder.HandBack = RecordTime(r.At), nil
 		lease.Active.Holder = &holder
 	}
+	stages, err := ImportCommitOps(r.Lease, r.ActivationID, r.Stages)
+	if err != nil {
+		return Committed{}, err
+	}
+	if len(stages) >= MaxBatchOps {
+		return Committed{}, fmt.Errorf("%w: %d stages owe a report", ErrBatchTooLarge, len(stages))
+	}
+	watermark, err := ImportSweepWatermark(r.Stages)
+	if err != nil {
+		return Committed{}, err
+	}
+	if watermark.Sequence != 0 {
+		lease.Active.SweepWatermark = &watermark
+	}
 	value, err := EncodeLease(lease)
 	if err != nil {
 		return Committed{}, err
 	}
-	return Committed{Lease: lease, Batch: NewBatch(LeaseBucket, []WriteKind{WriteMoveCommit}, UpdateOp(r.Lease.Key, value, r.Lease.Revision))}, nil
+	return Committed{Lease: lease, Batch: NewBatch(LeaseBucket, []WriteKind{WriteMoveCommit}, append([]KeyOp{UpdateOp(r.Lease.Key, value, r.Lease.Revision)}, stages...)...)}, nil
 }
 
 // AbortRequest is a move's abort: the activation-aware read of the lease key, the activation id,

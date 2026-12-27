@@ -1,6 +1,9 @@
 package rolelease
 
 import (
+	"cmp"
+	"errors"
+	"fmt"
 	"math"
 	"slices"
 	"time"
@@ -14,17 +17,20 @@ const longestTurnMS = uint64(math.MaxInt64 / time.Millisecond)
 type TurnKind string
 
 // A turn is a writer's short lease on F(R); a release ends the turn whose sequence it names; a
-// fence is a move's, taken over a live turn.
+// fence is a move's or a recovery's, taken over a live turn. A commit mark says only that the lease
+// of its activation was committed. It outlives every original that the activation imported, so a
+// recovery that finds no lease finds in it that there was one.
 const (
 	TurnTake    TurnKind = "turn"
 	TurnRelease TurnKind = "release"
 	TurnFence   TurnKind = "fence"
+	TurnCommit  TurnKind = "commit"
 )
 
 // RoleTurn is a message on F(R) as its writer stated it. A turn names its writer and its stated
 // duration, the bound of one write step plus a margin; its end is its server-stored time plus that
-// duration. A release names its writer and the sequence of the turn it releases. A fence names the
-// move's activation id.
+// duration. A release names its writer and the sequence of the turn it releases. A fence and a
+// commit mark name their activation id.
 type RoleTurn struct {
 	Kind         TurnKind
 	Writer       string
@@ -99,10 +105,10 @@ func DecodeRoleTurn(data []byte) (RoleTurn, error) {
 		if wire.DurationMS != nil || wire.ActivationID != nil {
 			c.fail("a release names no duration and no activation")
 		}
-	case TurnFence:
+	case TurnFence, TurnCommit:
 		turn.ActivationID = c.hex("activation_id", wire.ActivationID, 32)
 		if wire.Writer != nil || wire.DurationMS != nil || wire.Releases != nil {
-			c.fail("a move's fence names only its activation")
+			c.fail("a %s names only its activation", turn.Kind)
 		}
 	default:
 		c.fail("member \"kind\" is %q, no message of a role fence", turn.Kind)
@@ -113,25 +119,121 @@ func DecodeRoleTurn(data []byte) (RoleTurn, error) {
 	return turn, nil
 }
 
-// RoleTurnWrite describes a message of the role fence on its subject F(R): a turn, its release or
-// a move's fence, conditioned on the subject's last sequence being expect, the sequence that the
-// writer read and the turn decision admitted. It is outside the registry of write kinds: a refused
-// turn is a turn not taken, which its writer acquires again from a new read of F(R); a refused
-// release leaves its turn to end at its stated end; and a refused move fence is read again and
-// retried within the move's deadline.
+// RoleTurnWrite describes a message of the role fence on its subject F(R): a turn, its release, a
+// fence or a commit mark, conditioned on the subject's last sequence being expect: for a turn or a
+// fence the sequence that the writer read and the decision admitted, for a release its own turn's and
+// for a mark its own fence's. It is outside the registry of write kinds: a refused turn is a turn not
+// taken, which its writer acquires again from a new read of F(R); a refused release leaves its turn
+// to end at its stated end; a refused fence is read again and retried within the move's deadline, or
+// while the recovery's guard stands; and a refused mark is decided again by DecideCommitMark.
 func RoleTurnWrite(subject string, turn RoleTurn, expect uint64) (Publish, error) {
 	body, err := EncodeRoleTurn(turn)
 	if err != nil {
 		return Publish{}, err
 	}
-	kind := WriteRoleTurn
+	kind, id := WriteRoleTurn, ""
 	switch turn.Kind {
 	case TurnRelease:
+		if expect != turn.Releases {
+			return Publish{}, fmt.Errorf("%w: a release of the turn at %d is conditioned on %d", ErrInvalidRequest, turn.Releases, expect)
+		}
 		kind = WriteTurnRelease
 	case TurnFence:
 		kind = WriteMoveFence
+	case TurnCommit:
+		kind, id = WriteCommitMark, CommitMarkID(turn.ActivationID)
 	}
-	return NewPublish(kind, subject, "", nil, body).WithExpectedLastSubjectSequence(expect), nil
+	return NewPublish(kind, subject, id, nil, body).WithExpectedLastSubjectSequence(expect), nil
+}
+
+// CommitMarkID is the message id of an activation's commit mark.
+func CommitMarkID(activationID string) string { return "role-commit:" + activationID }
+
+// StoredTurn is a message of F(R) as the leader stored it.
+type StoredTurn struct {
+	RoleTurn
+	Sequence uint64
+	StoredAt time.Time
+}
+
+// FenceLog is the leader's complete read of F(R) of Role: every message that the stream StreamID
+// retains on Subject, in order. Read is false for a read that was not made, failed or was cut off,
+// which proves nothing about any message. The reader names the role whose subject it read, so that no
+// other role's mark or fence gives an activation authority.
+type FenceLog struct {
+	Read     bool
+	Role     string
+	Subject  string
+	StreamID string
+	Messages []StoredTurn
+}
+
+func (l FenceLog) check(role string) error {
+	switch {
+	case !l.Read:
+		return fmt.Errorf("%w: the role's fence subject was not read whole", ErrIncompleteEvidence)
+	case l.Role != role || l.Subject == "":
+		return fmt.Errorf("%w: the fence read is of role %q on %q, not of %q", ErrInvalidRequest, l.Role, l.Subject, role)
+	case !isStreamID(l.StreamID):
+		return fmt.Errorf("%w: %q is no stream identity", ErrInvalidRequest, l.StreamID)
+	case !slices.IsSortedFunc(l.Messages, func(a, b StoredTurn) int { return cmp.Compare(a.Sequence, b.Sequence) }):
+		return fmt.Errorf("%w: the fence read is out of order", ErrInvalidRequest)
+	}
+	return nil
+}
+
+// Last returns the read of the last message, as the turn decisions take it.
+func (l FenceLog) Last() FenceRead {
+	if len(l.Messages) == 0 {
+		return FenceRead{}
+	}
+	last := l.Messages[len(l.Messages)-1]
+	return FenceRead{Sequence: last.Sequence, Message: &last.RoleTurn, StoredAt: last.StoredAt}
+}
+
+// Find returns the last message of kind that names activationID, or nil.
+func (l FenceLog) Find(kind TurnKind, activationID string) *StoredTurn {
+	for _, m := range slices.Backward(l.Messages) {
+		if m.Kind == kind && m.ActivationID == activationID {
+			return &m
+		}
+	}
+	return nil
+}
+
+// ErrLeaseLost is a commit mark's attempt whose activation no longer holds the role: its lease does
+// not commit the activation, or another message followed its fence, which only a role with no lease
+// admits. The attempt writes nothing, and its replica goes back to its start.
+var ErrLeaseLost = errors.New("rolelease: the activation's lease was lost")
+
+// MarkDecision is the next step of an activation's commit mark: its stored place, or its write.
+type MarkDecision struct {
+	Stored *StreamPosition
+	Write  *Publish
+}
+
+// DecideCommitMark decides the commit mark of activationID on F(R), once the lease that lease reads
+// commits it and before any original is retired. It is written only at the sequence of the
+// activation's own fence, so a mark that waited at a full store never lands after the lease was
+// lost, and log is read again before each attempt, so one that landed is found and not repeated. It
+// has no deadline.
+func DecideCommitMark(log FenceLog, lease RoleRecord, activationID string) (MarkDecision, error) {
+	key, err := keyOf(KindLease, lease.Key)
+	if err != nil {
+		return MarkDecision{}, err
+	}
+	if err := log.check(key.Role); err != nil {
+		return MarkDecision{}, err
+	}
+	if mark := log.Find(TurnCommit, activationID); mark != nil {
+		return MarkDecision{Stored: &StreamPosition{StreamID: log.StreamID, Sequence: mark.Sequence}}, nil
+	}
+	fence := log.Find(TurnFence, activationID)
+	if fence == nil || fence.Sequence != log.Last().Sequence || !lease.Commits(activationID) {
+		return MarkDecision{}, ErrLeaseLost
+	}
+	write, err := RoleTurnWrite(log.Subject, RoleTurn{Kind: TurnCommit, ActivationID: activationID}, fence.Sequence)
+	return MarkDecision{Write: &write}, err
 }
 
 // BindingKind is the kind of a legacy SEND's binding on its binding subject B(A).
@@ -163,7 +265,7 @@ const FenceBindingMaxBytes = len(`{"digest":"`) + 64 + len(`","kind":"refused","
 	len(`","process":"`) + 2*native.PresenceClientInstanceIDMaxBytes + len(`","holder_state":"`) +
 	len(HolderUnresponsive) + len(`"}}}`)
 
-var bindingRefusals = []RefusalReason{ReasonSessionStopped, ReasonUnclaimed, ReasonHolderLapsed, ReasonTooLarge}
+var bindingRefusals = []RefusalReason{ReasonSessionStopped, ReasonUnclaimed, ReasonHolderLapsed, ReasonNoSourceSession, ReasonTooLarge}
 
 type fenceBindingWire struct {
 	Digest *string     `json:"digest,omitzero"`
@@ -211,7 +313,7 @@ func DecodeFenceBinding(data []byte) (FenceBinding, error) {
 		case binding.Answer == nil || binding.Copy != nil:
 			c.fail("a refused binding holds its answer and no copy")
 		case binding.Answer.Outcome != OutcomeRefused || !slices.Contains(bindingRefusals, binding.Answer.Reason):
-			c.fail("a refused binding holds a refusal session_stopped, unclaimed, holder_lapsed or too_large")
+			c.fail("a refused binding holds a refusal session_stopped, unclaimed, holder_lapsed, no_source_session or too_large")
 		case binding.Answer.Holder != nil && binding.Answer.Holder.Pair != (Pair{}):
 			c.fail("a binding is of a role with no lease, whose holder has no epoch pair")
 		}

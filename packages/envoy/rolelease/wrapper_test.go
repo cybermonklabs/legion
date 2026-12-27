@@ -140,6 +140,11 @@ func TestStoredRoleRecoveryWrapperCodecIsStrict(t *testing.T) {
 			_, _, err := codec.decode(storedCopy(noCallerNoAnchor))
 			return recDecodeError(err, rolelease.KindStoredRoleWrapper)
 		}},
+		{"daemon-topic-required", func(codec wrapperCodec) error {
+			data := storedCopy(recSet(t, recovery(t, daemonWrapper()), "daemon_topic", recDelete))
+			_, _, err := codec.decode(data)
+			return recDecodeError(err, rolelease.KindStoredRoleWrapper)
+		}},
 		{"no-credential", func(codec wrapperCodec) error {
 			base := recovery(t, sessionWrapper())
 			for name, value := range map[string][]byte{
@@ -222,6 +227,14 @@ func TestStoredRoleRecoveryWrapperCodecIsStrict(t *testing.T) {
 		}},
 	}
 	faults := []recFault[wrapperCodec]{
+		{"accept-daemon-without-notice-topic", "daemon-topic-required", wrapperCodec{
+			encode: real.encode, bound: real.bound,
+			decode: func(data []byte) ([]byte, rolelease.StoredRoleWrapper, error) {
+				start := bytes.Index(data, []byte(`,"recovery":`)) + len(`,"recovery":`)
+				patched := recSet(t, data[start:len(data)-1], "daemon_topic", daemonWrapper().DaemonTopic)
+				return real.decode(append(append([]byte{}, data[:start]...), append(patched, '}')...))
+			},
+		}},
 		{"duplicate-payload", "round-trip", wrapperCodec{
 			encode: func(envelope []byte, w rolelease.StoredRoleWrapper) ([]byte, error) {
 				data, err := rolelease.EncodeStoredRoleCopy(envelope, w)
@@ -326,6 +339,7 @@ func TestStoredRoleRecoveryWrapperCodecIsStrict(t *testing.T) {
 		vectors.malformed("unknown-member", "", string(storedCopy(recSet(t, base, "credential", "secret"))))
 		vectors.malformed("refused-answer", "", string(storedCopy(recSet(t, base, "answer", map[string]any{"outcome": "refused", "reason": "unclaimed"}))))
 		vectors.malformed("topic-on-a-session-send", "", string(storedCopy(recSet(t, base, "daemon_topic", "notifications.x"))))
+		vectors.malformed("daemon-without-topic", "", string(storedCopy(recSet(t, recovery(t, daemonWrapper()), "daemon_topic", recDelete))))
 		vectors.malformed("no-role-key", "", string(storedCopy(recSet(t, base, "role", "INFRA.Reviewer"))))
 		vectors.malformed("no-sender", "", string(storedCopy(recSet(t, base, "sender", recDelete))))
 		vectors.malformed("null-member", "", strings.Replace(string(storedCopy(base)), `"project":"INFRA"`, `"project":null`, 1))

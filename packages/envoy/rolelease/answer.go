@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"slices"
 	"time"
 
 	"github.com/sjawhar/envoy/listenerwire/native"
@@ -21,6 +20,7 @@ type SendRetry struct {
 	LegacyRoleRoute bool
 	FirstUseMoves   bool
 	NoLease         bool
+	Lease           RoleRecord
 }
 
 // RetryStep is what a same-id SEND retry does.
@@ -71,6 +71,9 @@ func AnswerSendRetry(key string, read Entry, retry SendRetry, now time.Time) (Re
 		a, err := DecideRoleSendAnswer(s)
 		return RetryDecision{Step: RetryAnswer, Answer: a}, err
 	}
+	if !ImportRecordEffective(retry.Lease, send) {
+		return answer(SendSituation{Condition: ConditionPending})
+	}
 	outcome := func(s SendSituation) (RetryDecision, error) {
 		if !send.AnsweredAt.IsZero() {
 			return answer(s)
@@ -87,7 +90,7 @@ func AnswerSendRetry(key string, read Entry, retry SendRetry, now time.Time) (Re
 	}
 	forbidden := send.State == SendRefused && send.Answer.Reason == ReasonForbiddenCaller
 	switch {
-	case !forbidden && !slices.Contains(retry.Projects, send.Project):
+	case !forbidden && !visible(send.Project, retry.Projects):
 		return answer(SendSituation{Condition: ConditionRefused, Reason: ReasonForbiddenCaller})
 	case openAction(send):
 		d, err := answer(SendSituation{Condition: ConditionPending})
@@ -106,7 +109,7 @@ func AnswerSendRetry(key string, read Entry, retry SendRetry, now time.Time) (Re
 			return outcome(SendSituation{Condition: SendCondition(send.Answer.Outcome), Holder: send.Answer.Holder})
 		}
 		return outcome(SendSituation{Condition: ConditionStored})
-	case send.State == SendEnded && send.Decision.Origin == LossRecovery && send.Decision.Owed:
+	case send.State == SendEnded && send.Decision.Origin == LossRecovery && send.Decision.Owed && !send.Unaddressed():
 		return answer(SendSituation{Condition: ConditionPending})
 	}
 	return outcome(SendSituation{Condition: ConditionRefused, Reason: send.Answer.Reason, Holder: send.Answer.Holder})
@@ -118,6 +121,7 @@ type SendIdentity struct {
 	Sender        VerifiedSender
 	PublicationID string
 	StatedSender  string
+	Lease         RoleRecord
 }
 
 // LookupStep is what the lookup of a send found.
@@ -174,6 +178,16 @@ func LookUpSend(ctx context.Context, bucket Bucket, generation uint64, send Send
 	case !ok:
 		return SendLookup{Step: LookupNew, Key: fresh}, nil
 	}
+	if imported.Record.Send.StagedBy != "" || imported.Record.Send.StageDebt {
+		info, err := keyOf(KindAdmission, imported.Key)
+		if err != nil {
+			return SendLookup{}, err
+		}
+		send.Lease, err = ReadRoleRecord(ctx, bucket, info.Generation, imported.Record.Send.Role)
+		if err != nil {
+			return SendLookup{}, err
+		}
+	}
 	step, err := DecideImportedLookup(*imported.Record.Send, send)
 	switch {
 	case err != nil:
@@ -206,6 +220,9 @@ func findRecord(ctx context.Context, bucket Bucket, generation uint64, idHash st
 // not the third is LookupRefused; any other send is LookupNew, and the imported record stays as it
 // is. So an imported copy whose stated sender is empty answers only a trusted caller.
 func DecideImportedLookup(imported SendRecord, send SendIdentity) (LookupStep, error) {
+	if !ImportRecordEffective(send.Lease, imported) {
+		return LookupNew, nil
+	}
 	caller, _, ok := SendingCallerOf(send.Sender)
 	switch {
 	case !ok:
@@ -227,7 +244,7 @@ func DecideImportedLookup(imported SendRecord, send SendIdentity) (LookupStep, e
 	switch {
 	case sent != copied || !trusted && !authenticated:
 		return LookupNew, nil
-	case !slices.Contains(caller.Projects, imported.Project):
+	case !visible(imported.Project, caller.Projects):
 		return LookupRefused, nil
 	}
 	return LookupImported, nil
@@ -248,7 +265,21 @@ func FindAdmission(ctx context.Context, bucket Bucket, generation uint64, idHash
 			return "", Entry{}, false, err
 		}
 		if ok {
-			return key, read, true, nil
+			record, err := DecodeAdmissionRecord(key, read.Value)
+			if err != nil {
+				return "", Entry{}, false, err
+			}
+			effective := true
+			if send := record.Send; send != nil && (send.StagedBy != "" || send.StageDebt) {
+				lease, err := ReadRoleRecord(ctx, bucket, g, send.Role)
+				if err != nil {
+					return "", Entry{}, false, err
+				}
+				effective = ImportRecordEffective(lease, *send)
+			}
+			if effective {
+				return key, read, true, nil
+			}
 		}
 		completeKey, err := CompleteKey(g)
 		if err != nil {
@@ -291,4 +322,117 @@ func leaderRead(ctx context.Context, bucket Bucket, key string) (Entry, bool, er
 
 func openAction(r SendRecord) bool {
 	return r.Path == PathAction && (r.State == SendUncertain || (r.State == SendAccepting && !r.Converted))
+}
+
+// UnavailableReason is the reason of an unavailable role send answer.
+type UnavailableReason string
+
+// The only reasons an unavailable answer carries. The two that name a full store are given only
+// while legacyRoleRoute is false.
+const (
+	UnavailableRateLimited    UnavailableReason = "sender_rate_limited"
+	UnavailableMoveFailed     UnavailableReason = "role_move_failed"
+	UnavailableLeaseStoreFull UnavailableReason = "lease_store_full"
+	UnavailableMailboxFull    UnavailableReason = "mailbox_full"
+)
+
+// SendCondition is what the role service reached for one send, the input of
+// DecideRoleSendAnswer.
+type SendCondition string
+
+// The conditions of a send. ConditionMailboxFull and ConditionLeaseStoreFull are an accepted send's
+// write that waits at a full ENVOY_MAILBOXES or envoy_role_leases; ConditionPending is a write that
+// waits at a subject the stream does not capture, or a same-id retry over an open record;
+// ConditionUnavailable is any other unavailable answer, with the wait its caller gives.
+const (
+	ConditionDelivered      SendCondition = "delivered"
+	ConditionStored         SendCondition = "stored"
+	ConditionRefused        SendCondition = "refused"
+	ConditionRateLimited    SendCondition = "rate_limited"
+	ConditionMoveFailed     SendCondition = "move_failed"
+	ConditionMailboxFull    SendCondition = "mailbox_full"
+	ConditionLeaseStoreFull SendCondition = "lease_store_full"
+	ConditionPending        SendCondition = "pending"
+	ConditionUnavailable    SendCondition = "unavailable"
+)
+
+// PendingRetryAfterMS is the retry_after_ms of an unavailable answer whose accepted send waits for a
+// write, and of a same-id retry over an open record.
+const PendingRetryAfterMS = 1000
+
+// SendSituation is the input of DecideRoleSendAnswer: the condition, the refusal reason and the
+// holder it names, the wait in milliseconds for a rate limit, a failed move or another unavailable
+// answer, and the setting legacyRoleRoute.
+type SendSituation struct {
+	Condition       SendCondition
+	Reason          RefusalReason
+	Holder          *HolderSnapshot
+	WaitMS          uint64
+	LegacyRoleRoute bool
+}
+
+// RoleSendAnswer is the role send's answer that DecideRoleSendAnswer selects. The role service's wire
+// type carries it; Reason is a RefusalReason with refused and an UnavailableReason, or empty, with
+// unavailable, and RetryAfterMS is set only with unavailable.
+type RoleSendAnswer struct {
+	Outcome      Outcome
+	Reason       string
+	RetryAfterMS uint64
+	Holder       *HolderSnapshot
+}
+
+// ErrInvalidSendSituation marks a SendSituation that DecideRoleSendAnswer cannot answer.
+var ErrInvalidSendSituation = errors.New("rolelease: invalid send situation")
+
+// DecideRoleSendAnswer selects the role send's answer for the situation s. It sets a reason with
+// refused, and with unavailable only one of the four UnavailableReasons, the two that name a full
+// store only while legacyRoleRoute is false; it sets retry_after_ms only with unavailable.
+func DecideRoleSendAnswer(s SendSituation) (RoleSendAnswer, error) {
+	invalid := func(format string, args ...any) (RoleSendAnswer, error) {
+		return RoleSendAnswer{}, fmt.Errorf("%w: %s", ErrInvalidSendSituation, fmt.Sprintf(format, args...))
+	}
+	usesWait := s.Condition == ConditionRateLimited || s.Condition == ConditionMoveFailed || s.Condition == ConditionUnavailable
+	if usesWait && s.WaitMS == 0 {
+		return invalid("condition %q needs a wait", s.Condition)
+	}
+	if !usesWait && s.WaitMS != 0 {
+		return invalid("condition %q takes no wait", s.Condition)
+	}
+	if s.Condition != ConditionRefused && s.Reason != "" {
+		return invalid("condition %q takes no refusal reason", s.Condition)
+	}
+	if s.Condition != ConditionDelivered && s.Condition != ConditionRefused && s.Holder != nil {
+		return invalid("condition %q names no holder", s.Condition)
+	}
+	switch s.Condition {
+	case ConditionDelivered, ConditionStored, ConditionRefused:
+		answer := SelectedAnswer{Outcome: Outcome(s.Condition), Reason: s.Reason, Holder: s.Holder}
+		c := recordCheck{kind: KindAdmission}
+		checkAnswer(&c, "answer", answer)
+		if s.Holder != nil {
+			holderFromWire(&c, "answer.holder", holderToWire(s.Holder))
+		}
+		if c.err != nil {
+			return invalid("%v", c.err)
+		}
+		return RoleSendAnswer{Outcome: answer.Outcome, Reason: string(answer.Reason), Holder: answer.Holder}, nil
+	case ConditionRateLimited:
+		return unavailableAnswer(UnavailableRateLimited, s.WaitMS), nil
+	case ConditionMoveFailed:
+		return unavailableAnswer(UnavailableMoveFailed, s.WaitMS), nil
+	case ConditionMailboxFull, ConditionLeaseStoreFull:
+		if s.LegacyRoleRoute {
+			return unavailableAnswer("", PendingRetryAfterMS), nil
+		}
+		return unavailableAnswer(UnavailableReason(s.Condition), PendingRetryAfterMS), nil
+	case ConditionPending:
+		return unavailableAnswer("", PendingRetryAfterMS), nil
+	case ConditionUnavailable:
+		return unavailableAnswer("", s.WaitMS), nil
+	}
+	return invalid("%q is no send condition", s.Condition)
+}
+
+func unavailableAnswer(reason UnavailableReason, retryAfterMS uint64) RoleSendAnswer {
+	return RoleSendAnswer{Outcome: OutcomeUnavailable, Reason: string(reason), RetryAfterMS: retryAfterMS}
 }

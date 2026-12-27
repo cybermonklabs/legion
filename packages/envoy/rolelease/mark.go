@@ -89,9 +89,6 @@ const (
 	WithheldApplicability Withheld = "mark_applicability"
 )
 
-// markedAnswer is the answer of a daemon's send to a lapsed holder, lapsed being the refusal that
-// it gets with no mark: a send that reads marks is stored for a holder whose mark covers the
-// project. The mark decides before the project does.
 func (in SendAdmissionInput) markedAnswer(lapsed SelectedAnswer) (SelectedAnswer, Withheld) {
 	mark := in.Mark.toSend(in.Holder.Session)
 	switch {

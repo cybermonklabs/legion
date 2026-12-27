@@ -565,13 +565,12 @@ type DrainEnd struct {
 
 // DrainAnswer is the server's answer to the drain's one request, which it reads as one snapshot: its
 // messages as received, delete markers included. End is nil where the server sent an error or no end.
+// The server starts each request's chain at 0, so the joined answers of two requests are no answer.
 type DrainAnswer struct {
 	Messages []DrainMessage
 	End      *DrainEnd
 }
 
-// whole refuses an answer that is cut off. The server starts the chain of each request at 0, so the
-// joined answers of two requests are refused too.
 func (a DrainAnswer) whole() error {
 	if a.End == nil {
 		return fmt.Errorf("%w: the server did not end it", ErrDrainAnswer)
@@ -598,8 +597,8 @@ type DrainState struct {
 
 // DecideDrain decides a move's drain of the role's operations from one answer. Only a whole answer
 // counts, an unbroken chain up to the server's end with nothing pending, that holds the head, closed
-// by this activation, at or above the prepare's acknowledged sequence. A delete marker is not a key; a key whose attempt has not ended, by
-// ended, keeps the drain open.
+// by this activation, at or above the prepare's acknowledged sequence. A delete marker is not a key.
+// A key whose attempt has not ended, by ended, keeps the drain open.
 func DecideDrain(generation uint64, role, activationID string, prepareAck uint64, answer DrainAnswer, ended map[string]bool) (DrainState, error) {
 	headKey, err := FormatKey(KeyInfo{Kind: KindControlHead, Generation: generation, Role: role})
 	if err != nil {
@@ -652,9 +651,11 @@ func DecideDrain(generation uint64, role, activationID string, prepareAck uint64
 // DrainDelete is the batch after the claim reset's answer that deletes the drain's remaining
 // effect-unknown keys, with the head compare-and-set that lowers Open by the number of them other
 // than a clearing reset's and clears Clearing when it deletes the clearing reset's key that it names.
+// It deletes at most what one batch holds beside the head: the caller deletes the rest with the head
+// that the batch wrote.
 func DrainDelete(generation uint64, role string, head ControlHead, headRevision uint64, remaining []LiveOperation) (Batch, error) {
 	var deletes []KeyOp
-	for _, op := range remaining {
+	for _, op := range remaining[:min(len(remaining), MaxBatchOps-1)] {
 		switch {
 		case op.Operation.Kind != ControlOperationClearingReset:
 			if head.Open == 0 {

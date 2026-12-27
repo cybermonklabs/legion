@@ -3,7 +3,6 @@ package rolelease
 import (
 	"errors"
 	"fmt"
-	"slices"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -109,24 +108,22 @@ type SendAdmission struct {
 }
 
 // DecideSendAdmission selects the path of a new send from its verified identity only: a delegation
-// by any caller but an outer listener, a caller of no send kind, and an operator whose message
-// states no source session, to which no notice could go, are rejected before admission;
+// by any caller but an outer listener and a caller of no send kind are rejected before admission;
 // a role that a move holds is unavailable, whatever else would refuse the send; a sending caller
 // whose projects lack the message's project is refused forbidden_caller, and a delivery mode that is
-// neither ordinary nor connected_only forbidden_mode; confirmed no-lease authority takes the listener action; a
+// neither ordinary nor connected_only forbidden_mode; confirmed no-lease authority takes the listener
+// action, whose execution applies the holder's rules to the holder that it observes (DecideAct); a
 // leased role on either adapter stores canonically with the answer that SelectCanonical gives, apart
 // from a daemon's or a connected_only send with no live holder, which is refused unclaimed,
-// holder_lapsed or session_stopped, and a send whose copy is too large, which is refused too_large.
-// A daemon that reads marks gets stored in place of holder_lapsed while the holder's mark stands for
-// the project, and unavailable, with no record, while either is unknown. A refused send stores no
-// copy.
+// holder_lapsed or session_stopped, an operator's send that names no source session with no live
+// holder, which is refused no_source_session since no notice of its end could go anywhere, and a send
+// whose copy is too large, which is refused too_large. A daemon that reads marks gets stored in place
+// of holder_lapsed while the holder's mark stands for the project, and unavailable, with no record,
+// while either is unknown. A refused send stores no copy.
 func DecideSendAdmission(in SendAdmissionInput) (SendAdmission, error) {
 	caller, route, ok := SendingCallerOf(in.Sender)
-	switch {
-	case !ok:
+	if !ok {
 		return rejected(ReasonForbiddenCaller), nil
-	case caller.Kind == CallerOperator && in.SourceSession == "":
-		return rejected(ReasonNoSourceSession), nil
 	}
 	admission := SendAdmission{Caller: caller.sending(), Route: route}
 	refused := func(reason RefusalReason) (SendAdmission, error) {
@@ -137,7 +134,7 @@ func DecideSendAdmission(in SendAdmissionInput) (SendAdmission, error) {
 	case in.Authority == AuthorityMoving:
 		admission.Choice = ChooseUnavailable
 		return admission, nil
-	case !slices.Contains(caller.Projects, in.Project):
+	case !visible(in.Project, caller.Projects):
 		return refused(ReasonForbiddenCaller)
 	case in.Mode != ModeOrdinary && in.Mode != ModeConnectedOnly:
 		return refused(ReasonForbiddenMode)
@@ -149,7 +146,7 @@ func DecideSendAdmission(in SendAdmissionInput) (SendAdmission, error) {
 		if err := leaseHolder(in.Holder); err != nil {
 			return SendAdmission{}, err
 		}
-		answer := selectAnswer(caller.Kind, in.Mode, in.Holder)
+		answer := selectAnswer(caller.Kind, caller.Kind == CallerOperator && in.SourceSession == "", in.Mode, in.Holder)
 		if answer.Reason == ReasonHolderLapsed && in.ReadsMarked {
 			if answer, admission.Withheld = in.markedAnswer(answer); admission.Withheld != "" {
 				admission.Choice = ChooseUnavailable
@@ -181,7 +178,7 @@ func SendingCallerOf(sender VerifiedSender) (caller VerifiedCaller, route Sender
 		}
 		caller, route = *sender.Delegated, RouteListener
 	}
-	if !slices.Contains([]CallerKind{CallerSession, CallerDispatch, CallerDaemon, CallerOperator}, caller.Kind) || (caller.Kind == CallerSession && caller.Session == "") {
+	if !caller.Kind.sends() || (caller.Kind == CallerSession && caller.Session == "") {
 		return VerifiedCaller{}, "", false
 	}
 	return caller, route, true
@@ -195,8 +192,8 @@ func rejected(reason RefusalReason) SendAdmission {
 	return SendAdmission{Choice: ChooseRejected, Answer: &SelectedAnswer{Outcome: OutcomeRefused, Reason: reason}}
 }
 
-func selectAnswer(kind CallerKind, mode SendMode, holder *HolderSnapshot) SelectedAnswer {
-	if refusal := holderRefusal(kind, mode, holder); refusal != nil {
+func selectAnswer(kind CallerKind, unaddressed bool, mode SendMode, holder *HolderSnapshot) SelectedAnswer {
+	if refusal := holderRefusal(kind, unaddressed, mode, holder); refusal != nil {
 		return *refusal
 	}
 	if kind == CallerDaemon || mode == ModeConnectedOnly {
@@ -212,9 +209,13 @@ func leaseHolder(holder *HolderSnapshot) error {
 	return nil
 }
 
-func holderRefusal(kind CallerKind, mode SendMode, holder *HolderSnapshot) *SelectedAnswer {
+func holderRefusal(kind CallerKind, unaddressed bool, mode SendMode, holder *HolderSnapshot) *SelectedAnswer {
 	switch {
-	case holder != nil && holder.State == HolderLive, kind != CallerDaemon && mode != ModeConnectedOnly:
+	case holder != nil && holder.State == HolderLive:
+		return nil
+	case unaddressed:
+		return &SelectedAnswer{Outcome: OutcomeRefused, Reason: ReasonNoSourceSession}
+	case kind != CallerDaemon && mode != ModeConnectedOnly:
 		return nil
 	case mode == ModeConnectedOnly:
 		return &SelectedAnswer{Outcome: OutcomeRefused, Reason: ReasonSessionStopped, Holder: holder}
@@ -361,10 +362,9 @@ func IndexWrite(key string, record SendRecord, copy StoredCopy) (Batch, error) {
 
 // MarkStored is step 4's second write: the compare-and-set at the record's revision read that moves
 // an accepting record to stored with its copy, and with what its notice prints in place of its
-// message, and sets the wake-pending
-// mark with the wake's random message id wakeID. It takes the leader read of the copy's index key,
-// and refuses while that key does not name the record, so every path to stored writes the index
-// key first.
+// message, and sets the wake-pending mark with the wake's random message id wakeID. It takes the
+// leader read of the copy's index key, and refuses while that key does not name the record, so every
+// path to stored writes the index key first.
 func MarkStored(key string, read Entry, copy StoredCopy, index Entry, wakeID string) (SendRecord, Batch, error) {
 	record, err := readSend(key, read)
 	if err != nil {

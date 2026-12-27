@@ -110,12 +110,14 @@ func ReplaceOwedNonce(key string, read Entry, lease LeaseRead, nonce string) (*B
 	return &batch, err
 }
 
-// DischargeNotice takes the owed loss of a legacy action that EndAction ended off its record, once
-// both messages of NoticeSlot's decision are stored: marker, its lost marker on the role mailbox,
-// which the record keeps as the loss's evidence, and notice, its sender notice. lease confirms that
-// the role has no lease. Where it takes one first, DecideOwed finishes the decision under the same
-// ids instead. Both writes are conditioned on the record's revision, so only one of them lands. A
-// record that owes nothing changes nothing (nil).
+// DischargeNotice takes the owed loss of a send off its record while the role has no lease, which
+// lease confirms: of a legacy action that EndAction ended, or of an imported stage that
+// DecideStageLoss ended. Both messages of NoticeSlot's decision must be stored: marker, its lost
+// marker on the role mailbox, which the record keeps as the loss's evidence, and notice, its sender
+// notice. A send that nobody can be told of (Unaddressed) needs its marker alone, and its batch is
+// marked UnknownSender. Where the role takes a lease first, DecideOwed finishes the decision under
+// the same ids instead. Both writes are conditioned on the record's revision, so only one of them
+// lands. A record that owes nothing changes nothing (nil).
 func DischargeNotice(key string, read Entry, lease LeaseRead, marker, notice MailboxCopy) (*Batch, error) {
 	record, owed, err := readOwed(key, read, lease)
 	if err != nil || !owed {
@@ -128,17 +130,18 @@ func DischargeNotice(key string, read Entry, lease LeaseRead, marker, notice Mai
 	}
 	gap, ok := gapOf(marker, digest.String())
 	switch {
-	case record.Path != PathAction || record.Converted || record.State != SendEnded:
+	case record.Path != PathAction && !(record.StageDebt && record.Anchor != nil && d.Reason == NoticeLost && d.Origin == LossRecovery) || record.Converted || record.State != SendEnded:
 		return nil, fmt.Errorf("%w: a %s record of the %s path is finished through its project's slot", ErrRecordState, record.State, record.Path)
 	case !ok || gap.id != NoticeLost:
 		return nil, fmt.Errorf("%w: the message at %d is not the lost marker of %s", ErrRecordState, marker.Sequence, record.PublicationID)
-	case notice.MsgID != NoticeMsgID(record.PublicationID, d.Nonce) || headerValue(notice.Headers, native.HeaderPublicationDigest) != digest.String():
+	case !record.Unaddressed() && (notice.MsgID != NoticeMsgID(record.PublicationID, d.Nonce) || headerValue(notice.Headers, native.HeaderPublicationDigest) != digest.String()):
 		return nil, fmt.Errorf("%w: the message at %d is not the notice %s", ErrRecordState, notice.Sequence, NoticeMsgID(record.PublicationID, d.Nonce))
 	}
 	discharged := *d
 	discharged.Evidence, discharged.Owed = gap.stored(), false
 	record.Decision = &discharged
 	batch, err := sendUpdate(key, read.Revision, record, WriteAdmissionTransition)
+	batch.UnknownSender = record.Unaddressed()
 	return &batch, err
 }
 

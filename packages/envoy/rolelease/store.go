@@ -220,6 +220,12 @@ const (
 	WriteAdmissionPurge       WriteKind = "admission_purge"
 	// A full store refuses the move's quiesce, and the move retries as a new attempt.
 	WriteMoveQuiesce WriteKind = "move_quiesce"
+	// The create, the change to the rebuilt lease and the removal of a recovery's guard.
+	WriteRecoveryGuard WriteKind = "recovery_guard"
+	// The deletes of the keys of a staged import that no move took.
+	WriteStageDisposal WriteKind = "stage_disposal"
+	// The clear of a committed import's stages and, last, of its pending import.
+	WriteImportCompletion WriteKind = "import_completion"
 )
 
 // The write kinds outside the registry. A description of one carries no class, and its writer
@@ -227,8 +233,9 @@ const (
 // key ends the start's or the move's attempt; a refused forward start ends its serving attempt; a
 // refused marker checkpoint, sweep watermark raise, succession checkpoint advance or link delete
 // leaves the earlier value to the next pass; a refused turn is a turn not taken; a refused release
-// leaves its turn to end at its stated end; and a refused move fence is read again and retried
-// within the move's deadline.
+// leaves its turn to end at its stated end; a refused fence is read again and retried within the
+// move's deadline, or while the recovery's guard stands; and a refused commit mark is read back and
+// written again while its own fence is the last message, with no deadline.
 const (
 	WriteProbe                WriteKind = "probe_put"
 	WriteGenerationStamp      WriteKind = "generation_stamp"
@@ -242,6 +249,7 @@ const (
 	WriteRoleTurn             WriteKind = "role_turn"
 	WriteTurnRelease          WriteKind = "role_turn_release"
 	WriteMoveFence            WriteKind = "move_fence"
+	WriteCommitMark           WriteKind = "commit_mark"
 )
 
 var writeClasses = [...]struct {
@@ -288,6 +296,9 @@ var writeClasses = [...]struct {
 	{WriteLegacyBoundary, Ordinary},
 	{WriteAdmissionPurge, Settling},
 	{WriteMoveQuiesce, Ordinary},
+	{WriteRecoveryGuard, Settling},
+	{WriteStageDisposal, Settling},
+	{WriteImportCompletion, Settling},
 }
 
 // WriteKinds returns every write kind of the registry.
@@ -382,7 +393,18 @@ type Batch struct {
 	Kinds  []WriteKind
 	Class  Class
 	Ops    []KeyOp
+	// UnknownSender marks the atomic discharge of a decision whose qualified routing names nobody.
+	// The service counts only its acknowledged commit, never a decision attempt.
+	UnknownSender bool
 }
+
+// MaxBatchOps is the most operations of one batch: a NATS server refuses an atomic batch of more
+// messages, unless its max_batch_size says otherwise.
+const MaxBatchOps = 1000
+
+// ErrBatchTooLarge refuses a decision whose one atomic batch would need more than MaxBatchOps
+// operations.
+var ErrBatchTooLarge = errors.New("rolelease: the decision needs more operations than one batch holds")
 
 // NewBatch describes an atomic batch of ops on bucket that holds writes of the given kinds.
 func NewBatch(bucket string, kinds []WriteKind, ops ...KeyOp) Batch {

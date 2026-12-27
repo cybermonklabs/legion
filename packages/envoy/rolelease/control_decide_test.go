@@ -970,8 +970,6 @@ func ctlClearingReset(ctx context.Context, w *ctlWorld) error {
 	return w.resetResult(ctx, reset, s3ID(1), "conn-r")
 }
 
-// ctlAnswer is the fake server's answer to one request over the listing's keys: their last versions
-// as one chain, and its end.
 func ctlAnswer(listing rolelease.Listing) rolelease.DrainAnswer {
 	entries := slices.SortedFunc(slices.Values(listing.Entries), func(a, b rolelease.Entry) int { return cmp.Compare(a.Revision, b.Revision) })
 	var answer rolelease.DrainAnswer

@@ -145,23 +145,20 @@ func rcHandledOrphan(impl rcImpl) error {
 			if err != nil {
 				return err
 			}
-			in, err := w.input(ctx)
-			if err != nil {
+			if w.basis, err = w.rc.capture(w.gen, rolelease.MailboxInfo{StreamID: s3MailboxStream, LastSequence: m.seq}, true, time.Now()); err != nil {
 				return err
 			}
-			w.basis, err = w.rc.capture(w.gen, rolelease.MailboxInfo{StreamID: s3MailboxStream, LastSequence: m.seq}, true, time.Now())
-			if err != nil {
-				return err
-			}
-			in.Basis = w.basis
-			for i, c := range in.Copies {
-				if c.Sequence == m.seq {
-					in.Copies[i].Body = []byte("garbage")
+			err = w.drive(ctx, func(in rolelease.RecoveryInput) (rolelease.RecoveryStep, error) {
+				for i, c := range in.Copies {
+					if c.Sequence == m.seq {
+						in.Copies[i].Body = []byte("garbage")
+					}
 				}
-			}
-			step, err := w.rc.decide(in)
+				return w.rc.decide(in)
+			}, rolelease.RecoverReady)
 			var refusal *rolelease.RecoveryRefusal
-			return s2Expect(errors.As(err, &refusal) && refusal.Sequence == m.seq, "with an undecodable handled copy at %d the recovery answers %q and %v, want a refusal at it", m.seq, step.Action, err)
+			return s2Expect(errors.As(err, &refusal) && refusal.Sequence == m.seq && len(w.actions(rolelease.RecoverReady)) == 0,
+				"with an undecodable handled copy at %d the recovery answers %v after %d steps, want a refusal at it", m.seq, err, len(w.steps))
 		}))
 }
 

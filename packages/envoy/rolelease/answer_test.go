@@ -141,13 +141,17 @@ func TestRoleServiceRecordsEveryOutcomeAndRefusal(t *testing.T) {
 		in.TooLarge = true
 		return in
 	}
+	noProject := func(in rolelease.SendAdmissionInput) rolelease.SendAdmissionInput {
+		in.Project = "_"
+		return in
+	}
 	type pathCase struct {
 		name   string
 		in     rolelease.SendAdmissionInput
 		choice rolelease.AdmissionChoice
 		reason rolelease.RefusalReason
 	}
-	delivered := map[string]bool{"daemon-live": true, "require-running-live": true, "daemon-require-running-live": true}
+	delivered := map[string]bool{"daemon-live": true, "require-running-live": true, "daemon-require-running-live": true, "operator-with-no-source-session-require-running-live": true}
 	lease, ordinary, only := rolelease.AuthorityLease, rolelease.ModeOrdinary, rolelease.ModeConnectedOnly
 	cases := []pathCase{
 		{"session-live", s3Admission(session, ordinary, lease, s3HolderIn(rolelease.HolderLive)), rolelease.ChooseCanonical, ""},
@@ -156,7 +160,15 @@ func TestRoleServiceRecordsEveryOutcomeAndRefusal(t *testing.T) {
 		{"dispatch-no-holder", s3Admission(dispatch, ordinary, lease, nil), rolelease.ChooseCanonical, ""},
 		{"dispatch-source-less", s3Admission(dispatch, ordinary, lease, s3HolderIn(rolelease.HolderStopped)), rolelease.ChooseCanonical, ""},
 		{"operator-no-holder", s3Admission(operator, ordinary, lease, nil), rolelease.ChooseCanonical, ""},
-		{"operator-with-no-source-session", sourceless(s3Admission(operator, ordinary, lease, nil)), rolelease.ChooseRejected, rolelease.ReasonNoSourceSession},
+		{"operator-with-no-source-session", sourceless(s3Admission(operator, ordinary, lease, nil)), rolelease.ChooseRefusal, rolelease.ReasonNoSourceSession},
+		{"operator-with-no-source-session-live", sourceless(s3Admission(operator, ordinary, lease, s3HolderIn(rolelease.HolderLive))), rolelease.ChooseCanonical, ""},
+		{"operator-with-no-source-session-unresponsive", sourceless(s3Admission(operator, ordinary, lease, s3HolderIn(rolelease.HolderUnresponsive))), rolelease.ChooseRefusal, rolelease.ReasonNoSourceSession},
+		{"operator-with-no-source-session-gone", sourceless(s3Admission(operator, ordinary, lease, s3HolderIn(rolelease.HolderGone))), rolelease.ChooseRefusal, rolelease.ReasonNoSourceSession},
+		{"operator-with-no-source-session-stopped", sourceless(s3Admission(operator, ordinary, lease, s3HolderIn(rolelease.HolderStopped))), rolelease.ChooseRefusal, rolelease.ReasonNoSourceSession},
+		{"operator-with-no-source-session-moving", sourceless(s3Admission(operator, ordinary, rolelease.AuthorityMoving, nil)), rolelease.ChooseUnavailable, ""},
+		{"operator-with-no-source-session-no-lease", sourceless(s3Admission(operator, ordinary, rolelease.AuthorityNoLease, nil)), rolelease.ChooseAction, ""},
+		{"operator-with-no-source-session-require-running-live", sourceless(s3Admission(operator, only, lease, s3HolderIn(rolelease.HolderLive))), rolelease.ChooseCanonical, ""},
+		{"operator-with-no-source-session-require-running-vacant", sourceless(s3Admission(operator, only, lease, nil)), rolelease.ChooseRefusal, rolelease.ReasonNoSourceSession},
 		{"dispatch-with-no-source-session", sourceless(s3Admission(dispatch, ordinary, lease, nil)), rolelease.ChooseCanonical, ""},
 		{"daemon-live", s3Admission(daemon, ordinary, lease, s3HolderIn(rolelease.HolderLive)), rolelease.ChooseCanonical, ""},
 		{"daemon-no-holder", s3Admission(daemon, ordinary, lease, nil), rolelease.ChooseRefusal, rolelease.ReasonUnclaimed},
@@ -171,6 +183,12 @@ func TestRoleServiceRecordsEveryOutcomeAndRefusal(t *testing.T) {
 		{"dispatch-too-large", tooLarge(s3Admission(dispatch, ordinary, lease, nil)), rolelease.ChooseRefusal, rolelease.ReasonTooLarge},
 		{"daemon-lapsed-too-large", tooLarge(s3Admission(daemon, ordinary, lease, s3HolderIn(rolelease.HolderGone))), rolelease.ChooseRefusal, rolelease.ReasonHolderLapsed},
 		{"no-lease-authority", s3Admission(session, ordinary, rolelease.AuthorityNoLease, nil), rolelease.ChooseAction, ""},
+		{"no-project-empty-scope", noProject(s3Admission(s3Verified(rolelease.CallerSession, recSender), ordinary, lease, nil)), rolelease.ChooseCanonical, ""},
+		{"named-project-empty-scope", s3Admission(s3Verified(rolelease.CallerSession, recSender), ordinary, lease, nil), rolelease.ChooseRefusal, rolelease.ReasonForbiddenCaller},
+		{"no-project-moving", noProject(s3Admission(s3Verified(rolelease.CallerSession, recSender), ordinary, rolelease.AuthorityMoving, nil)), rolelease.ChooseUnavailable, ""},
+		{"no-project-unknown-mode", noProject(s3Admission(s3Verified(rolelease.CallerSession, recSender), "sometime", lease, nil)), rolelease.ChooseRefusal, rolelease.ReasonForbiddenMode},
+		{"no-project-operator-live", sourceless(noProject(s3Admission(s3Verified(rolelease.CallerOperator, ""), ordinary, lease, s3HolderIn(rolelease.HolderLive)))), rolelease.ChooseCanonical, ""},
+		{"no-project-operator-vacant", sourceless(noProject(s3Admission(s3Verified(rolelease.CallerOperator, ""), ordinary, lease, nil))), rolelease.ChooseRefusal, rolelease.ReasonNoSourceSession},
 		{"role-moving", s3Admission(session, ordinary, rolelease.AuthorityMoving, nil), rolelease.ChooseUnavailable, ""},
 		{"role-moving-outside-scope", s3Admission(s3Verified(rolelease.CallerSession, recSender, "OTHER"), ordinary, rolelease.AuthorityMoving, nil), rolelease.ChooseUnavailable, ""},
 		{"role-moving-unknown-mode", s3Admission(session, "sometime", rolelease.AuthorityMoving, nil), rolelease.ChooseUnavailable, ""},
@@ -209,11 +227,13 @@ func TestRoleServiceRecordsEveryOutcomeAndRefusal(t *testing.T) {
 			err = s3Bubble(impl, func(ctx context.Context, w *s3World) error {
 				pub := fmt.Sprintf("pub-%d", n)
 				key := s3SendKey(s3Gen, c.in, pub)
-				answer, err := w.newSend(ctx, s3Gen, c.in, s3Send(pub))
+				send := s3Send(pub)
+				send.Project = c.in.Project
+				answer, err := w.newSend(ctx, s3Gen, c.in, send)
 				if err != nil {
 					return err
 				}
-				again, err := w.newSend(ctx, s3Gen, c.in, s3Send(pub))
+				again, err := w.newSend(ctx, s3Gen, c.in, send)
 				if err != nil {
 					return err
 				}
@@ -231,7 +251,9 @@ func TestRoleServiceRecordsEveryOutcomeAndRefusal(t *testing.T) {
 					if c.reason == rolelease.ReasonSessionStopped || c.reason == rolelease.ReasonHolderLapsed {
 						want.Holder = c.in.Holder
 					}
+					caller, route, _ := rolelease.SendingCallerOf(c.in.Sender)
 					return s3Check(s3Expect(record.State == rolelease.SendRefused && copies == 0, "the refusal recorded %s with %d copies", record.State, copies),
+						s3Expect(record.Caller != nil && *record.Caller == (rolelease.SendingCaller{Kind: caller.Kind, Identity: caller.Identity, Session: caller.Session}) && record.Route == route, "the refusal changed its caller or route: %+v %q", record.Caller, record.Route),
 						s3Answer(answer, want), s3Answer(again, want))
 				}
 				want := s3StoredAnswer()
@@ -322,6 +344,43 @@ func TestRoleServiceRecordsEveryOutcomeAndRefusal(t *testing.T) {
 				return s3Check(err, s3Answer(first, rolelease.RoleSendAnswer{Outcome: rolelease.OutcomeRefused, Reason: string(rolelease.ReasonForbiddenCaller)}),
 					s3Expect(!record.AnsweredAt.IsZero(), "the recorded forbidden_caller answer has no first-answer time"),
 					s3Expect(purged == 1, "72 hours after its answer the purge removes %d records, want the refusal", purged))
+			})
+		}},
+		{"recorded-no-source-session", func(impl s3Impl) error {
+			return s3Bubble(impl, func(ctx context.Context, w *s3World) error {
+				gone := sourceless(s3Admission(operator, ordinary, lease, s3HolderIn(rolelease.HolderGone)))
+				live := sourceless(s3Admission(operator, ordinary, lease, s3HolderIn(rolelease.HolderLive)))
+				key := s3SendKey(s3Gen, gone, "pub-1")
+				first, err := w.newSend(ctx, s3Gen, gone, s3Send("pub-1"))
+				if err != nil {
+					return err
+				}
+				synctest.Sleep(rolelease.AnswerWindow - time.Second)
+				early, err := purgeAdmissions(ctx, w.leases, s3Gen, recRole, w.impl.purge)
+				if err != nil {
+					return err
+				}
+				retried, err := w.newSend(ctx, s3Gen, live, s3Send("pub-1"))
+				if err != nil {
+					return err
+				}
+				record, _, err := w.record(key)
+				if err != nil {
+					return err
+				}
+				copies := len(w.mailbox.Stored())
+				synctest.Sleep(time.Second)
+				purged, err := purgeAdmissions(ctx, w.leases, s3Gen, recRole, w.impl.purge)
+				if err != nil {
+					return err
+				}
+				accepted, err := w.newSend(ctx, s3Gen, live, s3Send("pub-1"))
+				refusal := rolelease.RoleSendAnswer{Outcome: rolelease.OutcomeRefused, Reason: string(rolelease.ReasonNoSourceSession)}
+				return s3Check(err, s3Answer(first, refusal), s3Answer(retried, refusal),
+					s3Expect(record.State == rolelease.SendRefused && record.Caller != nil && record.Caller.Kind == rolelease.CallerOperator && record.Route == rolelease.RouteDirect, "the refusal is recorded %s from %+v by %q, want the operator's own", record.State, record.Caller, record.Route),
+					s3Expect(copies == 0, "the refused send stored %d copies", copies),
+					s3Expect(early == 0 && purged == 1, "the purge removes %d records before 72 hours and %d at them, want none and then the refusal", early, purged),
+					s3Answer(accepted, s3StoredAnswer()), s3Expect(len(w.mailbox.Stored()) == 1, "the accepted send stored %d copies", len(w.mailbox.Stored())))
 			})
 		}},
 		{"full-mailbox", func(impl s3Impl) error {
@@ -438,10 +497,37 @@ func TestRoleServiceRecordsEveryOutcomeAndRefusal(t *testing.T) {
 		}
 	})
 	faults := []recFault[s3Impl]{
+		{"treat-no-project-as-private", "admission-paths", s3With(real, func(i *s3Impl) {
+			i.decideAdmission = func(in rolelease.SendAdmissionInput) (rolelease.SendAdmission, error) {
+				d, err := rolelease.DecideSendAdmission(in)
+				if in.Project == "_" && in.Authority != rolelease.AuthorityMoving && d.Choice == rolelease.ChooseCanonical {
+					d.Choice, d.Answer = rolelease.ChooseRefusal, &rolelease.SelectedAnswer{Outcome: rolelease.OutcomeRefused, Reason: rolelease.ReasonForbiddenCaller}
+				}
+				return d, err
+			}
+		})},
 		{"store-an-operator-send-that-names-no-session", "admission-paths", s3With(real, func(i *s3Impl) {
 			i.decideAdmission = func(in rolelease.SendAdmissionInput) (rolelease.SendAdmission, error) {
 				in.SourceSession = recSender
 				return rolelease.DecideSendAdmission(in)
+			}
+		})},
+		{"answer-before-recording", "recorded-no-source-session", s3With(real, func(i *s3Impl) {
+			i.decideAdmission = func(in rolelease.SendAdmissionInput) (rolelease.SendAdmission, error) {
+				d, err := rolelease.DecideSendAdmission(in)
+				if d.Choice == rolelease.ChooseRefusal {
+					d.Choice = rolelease.ChooseRejected
+				}
+				return d, err
+			}
+		})},
+		{"refuse-a-live-operator-send-that-names-no-session", "admission-paths", s3With(real, func(i *s3Impl) {
+			i.decideAdmission = func(in rolelease.SendAdmissionInput) (rolelease.SendAdmission, error) {
+				d, err := rolelease.DecideSendAdmission(in)
+				if d.Caller.Kind == rolelease.CallerOperator && in.SourceSession == "" && d.Choice == rolelease.ChooseCanonical {
+					d.Choice, d.Answer = rolelease.ChooseRefusal, &rolelease.SelectedAnswer{Outcome: rolelease.OutcomeRefused, Reason: rolelease.ReasonNoSourceSession}
+				}
+				return d, err
 			}
 		})},
 		{"refuse-before-the-role-has-moved", "admission-paths", s3With(real, func(i *s3Impl) {
