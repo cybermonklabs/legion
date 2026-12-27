@@ -13,36 +13,15 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/clock"
-	"github.com/sjawhar/envoy/internal/dispatch/retry"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/upkeep"
 	"github.com/sjawhar/envoy/poolguard"
 )
 
-const coverageBackoffCeiling = 10 * time.Minute
-
-const CoverageFirstBackoff = 10 * time.Second
-
-const coverageRecountTimeout = upkeep.RecountTimeout
-
 const (
 	upkeepRecountInterval = 24 * time.Hour
 	upkeepRecountRetry    = time.Hour
 )
-
-var coverageFirstBackoff = CoverageFirstBackoff
-
-func recountSchedule(timeout time.Duration) (interval, jitter time.Duration) {
-	if timeout < time.Minute {
-		return 10 * time.Minute, time.Minute - timeout
-	}
-	return 11*time.Minute - timeout, 0
-}
-
-func recountGap(random func() float64, timeout time.Duration) time.Duration {
-	interval, jitter := recountSchedule(timeout)
-	return interval + time.Duration(random()*float64(jitter))
-}
 
 const countsLock = `select pg_advisory_xact_lock(hashtext('search-coverage-counts'))`
 
@@ -125,14 +104,6 @@ func (d CountsDeps) wait(ctx context.Context, until time.Time) bool {
 	return err == nil && ctx.Err() == nil
 }
 
-func (d CountsDeps) backoff() retry.Backoff {
-	return retry.Backoff{
-		Base:   coverageFirstBackoff,
-		Cap:    coverageBackoffCeiling,
-		Jitter: retry.DrawBelowCeiling(orFloat64(d.backoffRandom)),
-	}
-}
-
 func RunUpkeepRecount(ctx context.Context, deps CountsDeps) {
 	select {
 	case <-ctx.Done():
@@ -184,6 +155,9 @@ func (d CountsDeps) recountUpkeep(parent context.Context) (bool, error) {
 	var measured upkeepRecount
 	var active, counted bool
 	err = countsTransaction(ctx, c, deadline, d.Store, false, func(guard pgx.Tx) error {
+		if _, err := guard.Exec(ctx, upkeep.EndWithClient); err != nil {
+			return err
+		}
 		gate, err := upkeep.ReadGateInTx(ctx, guard)
 		if err != nil || !gate.On {
 			return err

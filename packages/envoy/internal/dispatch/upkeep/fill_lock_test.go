@@ -50,8 +50,8 @@ func TestTheCountsFillLocksItsInputsBeforeItsSnapshot(t *testing.T) {
 }
 
 // The activation's counts fill waits for its input tables past the role's default
-// statement_timeout, under its own bounds (upkeep.WholeInputTimeout, and upkeep.RecountTimeout for
-// the wait): behind a writer that holds a
+// statement_timeout, under its own bounds (upkeep.WholeInputTimeout, and 80 s for the wait): behind a
+// writer that holds a
 // table LockWaitPastTheDefault after the fill queued, on a connection that starts at a role default
 // of LockWaitRoleDefault and has prepared the read of it (testdb.Warm), the fill answers nil.
 //
@@ -99,7 +99,7 @@ func TestTheCountsFillRunsUnderItsOwnBounds(t *testing.T) {
 	f := openFixture(t, false)
 	w := upkeep.NewTestWorker(storetest.RawLeases(t, f.Pool), holdUpkeep(t, f))
 	var statement, wait, client string
-	w.InActivationFill(func(ctx context.Context, tx pgx.Tx) error {
+	w.BeforeActivationFill(func(ctx context.Context, tx pgx.Tx) error {
 		return tx.QueryRow(ctx, `select current_setting('statement_timeout'), current_setting('lock_timeout'),
 			current_setting('client_connection_check_interval')`).Scan(&statement, &wait, &client)
 	})

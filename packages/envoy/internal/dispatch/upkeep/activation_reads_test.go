@@ -20,7 +20,7 @@ func TestNoBatchOfTheActivationReadsAWholeTable(t *testing.T) {
 	exec(t, seed, `set local session_replication_role = replica`)
 	exec(t, seed, `insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, model, embedding)
 		select 'comment_block', 'READ-' || n || '#b1', 'Text ' || n, 'h', case when n % 2 = 0 then 'h' end, 'm',
-			('[1' || repeat(',0', 1535) || ']')::vector
+			case when n % 2 = 0 then ('[1' || repeat(',0', 1535) || ']')::vector end
 		from generate_series(1, $1::int) n`, 2*batches*upkeep.BatchSize)
 	must(t, seed.Commit(t.Context()))
 

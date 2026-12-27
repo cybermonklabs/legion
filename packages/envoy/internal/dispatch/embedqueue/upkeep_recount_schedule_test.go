@@ -70,6 +70,13 @@ func TestAProcessRecountsSearchUpkeepAfterItsDrawnTimeThenDaily(t *testing.T) {
 	if err := hold.Rollback(ctx); err != nil {
 		t.Fatal(err)
 	}
+	testwait.Eventually(t, "the server to end the recount that its bound cut", func() bool {
+		var free bool
+		if err := db.Pool.QueryRow(ctx, upkeepRecountLock).Scan(&free); err != nil {
+			t.Fatal(err)
+		}
+		return free
+	})
 	fake.Set(retried)
 	third := retried.Add(24 * time.Hour)
 	expect("the wait after the recount that ran again", third, 2)

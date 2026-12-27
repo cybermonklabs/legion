@@ -455,10 +455,7 @@ select kind, id, model, written_at from kept order by kind, id
 on conflict (kind, id) do update set model = excluded.model, written_at = excluded.written_at
 where (a.model, a.written_at) is distinct from (excluded.model, excluded.written_at)`
 
-// RecountTimeout bounds embedqueue's coverage counts recount, whose deadline and schedule it also
-// sets (coverageRecountTimeout), and the wait of the activation's counts fill (fillCounts) for its
-// table locks.
-const RecountTimeout = 80 * time.Second
+const inputsLockTimeout = 80 * time.Second
 
 // WholeInputTimeout bounds what reads search upkeep's whole input tables: each statement of the
 // activation's counts fill (fillCounts), and embedqueue's upkeep recount. A fill that it cuts starts
@@ -478,14 +475,12 @@ const PlanByKey = `set local enable_seqscan = off; set local enable_bitmapscan =
 const hasText = `case when left(text_snapshot, 64) ~ '[^[:space:]]' then true else text_snapshot ~ '[^[:space:]]' end`
 
 func (r *runner) fillCounts(ctx context.Context) error {
-	tx, err := r.Leases.BeginTx(ctx, pgx.TxOptions{BeginQuery: "begin isolation level repeatable read; " + store.StatementTimeoutSetting(WholeInputTimeout)})
+	tx, err := r.Leases.BeginTx(ctx, pgx.TxOptions{BeginQuery: "begin isolation level repeatable read; " + store.StatementTimeoutSetting(WholeInputTimeout) +
+		fmt.Sprintf("; set local lock_timeout = %d; ", inputsLockTimeout.Milliseconds()) + EndWithClient})
 	if err != nil {
 		return err
 	}
 	defer rollback(ctx, tx)
-	if _, err := tx.Exec(ctx, fmt.Sprintf(`set local lock_timeout = %d; `, RecountTimeout.Milliseconds())+EndWithClient); err != nil {
-		return err
-	}
 	if _, err := tx.Exec(ctx, `lock table `+upkeepInputTables+` in access share mode`); err != nil {
 		return err
 	}

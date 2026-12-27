@@ -100,7 +100,7 @@ func TestSearchUpkeepGate(t *testing.T) {
 		w, _ := f.worker(t)
 		late := f.create(t, "Another existing issue", "")
 		var after audit
-		w.BeforeActivationFill(func(context.Context) error {
+		w.BeforeActivationFill(func(context.Context, pgx.Tx) error {
 			f.title(t, late.Key, "Written between steps one and three")
 			after = queuedWrite(t, f, late.Key)
 			return nil
@@ -165,7 +165,7 @@ func TestSearchUpkeepGate(t *testing.T) {
 				if during == "step two" {
 					w.BeforeReconcileWrite(register)
 				} else {
-					w.BeforeActivationFill(register)
+					w.BeforeActivationFill(func(ctx context.Context, _ pgx.Tx) error { return register(ctx) })
 				}
 				if err := w.Activate(t.Context()); err == nil || older == uuid.Nil {
 					t.Fatalf("activation did not stop for the older registration: %v", err)

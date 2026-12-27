@@ -36,10 +36,7 @@ func (w *TestWorker) GateOff(ctx context.Context) error                { return 
 func (w *TestWorker) FillCounts(ctx context.Context) error             { return w.fillCounts(ctx) }
 func (w *TestWorker) AfterIssueMarks(fn func(context.Context) error)   { w.afterIssueMarks = fn }
 func (w *TestWorker) BeforeBatchCommit(fn func(context.Context) error) { w.beforeBatchCommit = fn }
-func (w *TestWorker) BeforeActivationFill(fn func(context.Context) error) {
-	w.beforeActivationFill = func(ctx context.Context, _ pgx.Tx) error { return fn(ctx) }
-}
-func (w *TestWorker) InActivationFill(fn func(context.Context, pgx.Tx) error) {
+func (w *TestWorker) BeforeActivationFill(fn func(context.Context, pgx.Tx) error) {
 	w.beforeActivationFill = fn
 }
 func (w *TestWorker) BeforeReconcileWrite(fn func(context.Context) error) {
