@@ -258,6 +258,13 @@ func (l Locking) execNonTransactional(ctx context.Context, conn *pgx.Conn, migra
 }
 
 func (l Locking) execConcurrent(ctx context.Context, conn *pgx.Conn, migration Migration, statement concurrentStatement, signIn func(context.Context, *pgx.ConnConfig) error, sent func(), before func(context.Context, *pgx.Conn) error, waits bool) (err error) {
+	statementOutcome := "not_run"
+	if !l.deadline().IsZero() {
+		began := l.observeNonTransactional(ctx, migration.Version, "migration", "entry", time.Time{}, nil, statementOutcome)
+		defer func() {
+			l.observeNonTransactional(ctx, migration.Version, "migration", "complete", began, err, statementOutcome)
+		}()
+	}
 	pinned := l.pinSettings()
 	names := make([]string, 0, len(pinned)+len(resetSettings)+len(indexBuildSettingNames))
 	for _, s := range pinned {
@@ -286,12 +293,22 @@ func (l Locking) execConcurrent(ctx context.Context, conn *pgx.Conn, migration M
 				continue
 			}
 			one, args := setConfig(false, []setting{s})
-			if _, restoreErr := conn.Exec(cleanup, one, args...); restoreErr != nil {
+			stage := "restore_session_authorization"
+			if s.name == "role" {
+				stage = "restore_role"
+			}
+			began := l.observeNonTransactional(cleanup, migration.Version, stage, "entry", time.Time{}, nil, statementOutcome)
+			_, restoreErr := conn.Exec(cleanup, one, args...)
+			l.observeNonTransactional(cleanup, migration.Version, stage, "complete", began, restoreErr, statementOutcome)
+			if restoreErr != nil {
 				err = errors.Join(err, fmt.Errorf("migration %s: restore %s: %w", migration.Name, s.name, restoreErr))
 			}
 		}
 		restore, args := setConfig(false, rest)
-		if _, restoreErr := conn.Exec(cleanup, restore, args...); restoreErr != nil {
+		began := l.observeNonTransactional(cleanup, migration.Version, "restore_settings", "entry", time.Time{}, nil, statementOutcome)
+		_, restoreErr := conn.Exec(cleanup, restore, args...)
+		l.observeNonTransactional(cleanup, migration.Version, "restore_settings", "complete", began, restoreErr, statementOutcome)
+		if restoreErr != nil {
 			err = errors.Join(err, fmt.Errorf("migration %s: restore session settings: %w", migration.Name, restoreErr))
 		}
 	}()
@@ -323,14 +340,21 @@ func (l Locking) execConcurrent(ctx context.Context, conn *pgx.Conn, migration M
 		}
 	}
 	var execErr error
+	var statementBegan time.Time
 	if waits {
 		if _, err := conn.Exec(ctx, `set lock_timeout = 0`); err != nil {
 			return fmt.Errorf("migration %s: remove the lock timeout for the optional build: %w", migration.Name, err)
 		}
 		l.run = nil
+		statementBegan = l.observeNonTransactional(ctx, migration.Version, "statement", "entry", time.Time{}, nil, statementOutcome)
 		execErr = l.execWatched(ctx, conn, migration, signIn, sent, waitingIndexBuild(migration.Name))
 	} else {
+		statementBegan = l.observeNonTransactional(ctx, migration.Version, "statement", "entry", time.Time{}, nil, statementOutcome)
 		execErr = l.execWatched(ctx, conn, migration, signIn, sent)
+	}
+	if !l.deadline().IsZero() {
+		statementOutcome = migrationDiagnosticOutcome(execErr)
+		l.observeNonTransactional(ctx, migration.Version, "statement", "complete", statementBegan, execErr, statementOutcome)
 	}
 	var timedOut *LockTimeoutError
 	if statement.Drop && errors.As(execErr, &timedOut) {
@@ -340,6 +364,44 @@ func (l Locking) execConcurrent(ctx context.Context, conn *pgx.Conn, migration M
 		return uniqueBuildError(execErr, statement.Build)
 	}
 	return execErr
+}
+
+func (l Locking) observeNonTransactional(ctx context.Context, version int, stage, event string, began time.Time, err error, statementOutcome string) time.Time {
+	if l.deadline().IsZero() {
+		return time.Time{}
+	}
+	now := l.clock().Now()
+	end, bounded := ctx.Deadline()
+	var remaining, elapsed time.Duration
+	if bounded {
+		remaining = end.Sub(now)
+	}
+	if !began.IsZero() {
+		elapsed = now.Sub(began)
+	}
+	outcome := "pending"
+	if event == "complete" {
+		outcome = migrationDiagnosticOutcome(err)
+	}
+	slog.Info("pgmigrate: test migration boundary",
+		"migration", "nontransactional", "version", version, "stage", stage, "event", event,
+		"elapsed", elapsed, "outcome", outcome, "statement_outcome", statementOutcome,
+		"context_error", migrationDiagnosticOutcome(ctx.Err()), "context_deadline_set", bounded,
+		"context_deadline", end, "context_remaining", remaining)
+	return now
+}
+
+func migrationDiagnosticOutcome(err error) string {
+	switch {
+	case err == nil:
+		return "ok"
+	case errors.Is(err, context.DeadlineExceeded):
+		return "deadline_exceeded"
+	case errors.Is(err, context.Canceled):
+		return "canceled"
+	default:
+		return "error"
+	}
 }
 
 func (m Migration) buildStatementTimeout() time.Duration {

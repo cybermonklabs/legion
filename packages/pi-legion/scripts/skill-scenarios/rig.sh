@@ -442,6 +442,11 @@
 #                                 30 s (packages/pi-envoy/src/card-wake.ts, STARTUP_TURN_CAP_MS).
 #                                 Production never sets this; controller-p0-run.test.ts's T36 sets
 #                                 3000
+#   SKILL_SCENARIOS_STAGE_LOGS    `profile`, `batch-scored`: a directory that keeps stages.log, one
+#                                 line as each stage begins and ends, and the logs retain_log links
+#                                 there before their writers start, so a killed run leaves both;
+#                                 only controller-p0-run.test.ts's T36 sets it, under Bazel
+#   SKILL_SCENARIOS_STAGE_START_MS  with it: the epoch milliseconds its elapsed times count from
 # For all scored scenarios:
 #   SKILL_SCENARIOS_LAUNCHES      `batch-scored`: the most launches a cell makes, a whole number
 #                                 from 1 to 999999999, in place of three times its count
@@ -651,6 +656,17 @@ note() { printf 'skill-scenarios: %s\n' "$*"; }
 fail() {
   echo "skill-scenarios: $*" >&2
   exit 1
+}
+
+mark_stage() {
+  local now=${EPOCHREALTIME/./}
+  now=$((now / 1000))
+  printf '%s +%s %s %s\n' "$now" "$((now - SKILL_SCENARIOS_STAGE_START_MS))" "$1" "$2" \
+    >>"$SKILL_SCENARIOS_STAGE_LOGS/stages.log" || :
+}
+
+retain_log() {
+  ln -s -- "$SKILL_SCENARIOS_STAGE_LOGS/$1" "$2" || :
 }
 
 omp_ancestor() {
@@ -923,6 +939,11 @@ cmd_profile() {
   mkdir -p "$P" "$maps/profiles"
   ln -sfn -- "../../profiles/${P##*/}" "$maps/profiles/$label"
   on_exit "$(printf 'drop_unready_keys %q %q' "$P/ready" "$P/model-key")"
+  if [ -n "${SKILL_SCENARIOS_STAGE_LOGS:-}" ]; then
+    mark_stage profile begin
+    retain_log profile-install.log "$P/install.log"
+    retain_log label-texts.log "$P/label-texts.log"
+  fi
   printf '%s\n' "$co" >"$P/checkout"
   printf '%s\n' "$profile" >"$P/profile"
   local commit installer_path=$PATH digest dockerfile=$co/packages/daemon/docker/worker.Dockerfile plugins='' package packed
@@ -946,12 +967,14 @@ cmd_profile() {
     plugins=${SKILL_SCENARIOS_PREBUILT_PLUGINS:-}
     [ -d "$plugins" ] || fail "SKILL_SCENARIOS_PREBUILT_PLUGINS is missing or not a directory: $plugins"
   fi
+  [ -z "${SKILL_SCENARIOS_STAGE_LOGS:-}" ] || mark_stage profile-install begin
   for package in pi-envoy pi-legion; do
     packed=()
     [ -z "$plugins" ] || packed=(--tarball "$plugins/$package.tgz")
     PATH=$installer_path bash "$co/scripts/e2e/lib/install-plugin-profile.sh" --package "$package" --profile "$profile" --home "$P/home" --dest "$P/$package" "${packed[@]}" >>"$P/install.log" 2>&1 ||
       fail "install-plugin-profile.sh --package $package failed; see $P/install.log"
   done
+  [ -z "${SKILL_SCENARIOS_STAGE_LOGS:-}" ] || mark_stage profile-install end
   if [ -n "$envoy_json" ]; then
     local agent=$P/home/.omp/profiles/$profile/agent
     mkdir -p "$agent"
@@ -967,6 +990,7 @@ cmd_profile() {
   [ -z "${SKILL_SCENARIOS_SUPERPOWERS:-}" ] || install_superpowers "$P" "$profile" "$(<"$P/pin")" "$(<"$P/pin-sha256")"
   touch "$P/ready"
   trap - EXIT HUP INT TERM
+  [ -z "${SKILL_SCENARIOS_STAGE_LOGS:-}" ] || mark_stage profile end
   cat "$P/built-from"
 }
 
@@ -1422,6 +1446,7 @@ stop_panes() {
 # shellcheck disable=SC2329 # on_exit's trap runs it
 stop_run() {
   local status=$? pid swept=0 cleanup_status=0
+  [ -z "${SKILL_SCENARIOS_STAGE_LOGS:-}" ] || mark_stage run-cleanup begin
   [ -z "$rpc_fd" ] || { exec {rpc_fd}>&- && rpc_fd=''; } 2>/dev/null || true
   for pid in "$omp_pid" "$entry_pid" "$daemon_pid" "$proxy_pid" "$model_pid" "$dispatch_pid" "$broker_pid" "$holder_pid" "$command_pid"; do
     [ -z "$pid" ] || { stop_tree "$pid" && wait "$pid" 2>/dev/null || true; }
@@ -1435,6 +1460,7 @@ stop_run() {
     fi
   fi
   memory_cap_remove || { [ "$cleanup_status" != 0 ] || cleanup_status=1; }
+  [ -z "${SKILL_SCENARIOS_STAGE_LOGS:-}" ] || mark_stage run-cleanup end
   [ "$swept" = 0 ] || exit "$((status == 0 ? 1 : status))"
   return "$cleanup_status"
 }
@@ -2772,6 +2798,7 @@ controller_plugin_inventory() {
 controller_session() {
   local fixture=$R/fixture.json project port rpc_reports_activity=0 rpc_controller_started_ms=''
   local timeout_seconds=${SKILL_SCENARIOS_TIMEOUT:-1500}
+  [ -z "${SKILL_SCENARIOS_STAGE_LOGS:-}" ] || mark_stage controller-setup begin
   project=$(jq -er .project "$fixture")
   mkdir -p "$R/texts" "$R/state"
   (umask 077 && mkdir "$R/secrets" && openssl rand -hex 16 >"$R/secrets/boot")
@@ -2785,9 +2812,15 @@ controller_session() {
   base_env "$R/bin" "$R/tmp"
   standins controller
   pod_standins credentials
+  if [ -n "${SKILL_SCENARIOS_STAGE_LOGS:-}" ]; then
+    mark_stage controller-setup end
+    mark_stage launch-texts begin
+  fi
   controller_launch "$fixture" "http://127.0.0.1:$port"
+  [ -z "${SKILL_SCENARIOS_STAGE_LOGS:-}" ] || mark_stage launch-texts end
   cp "$(jq -r .systemPromptFile "$R/texts/launch-answer.json")" "$R/system-prompt.md"
   route_scored_model "$1" "$timeout_seconds"
+  [ -z "${SKILL_SCENARIOS_STAGE_LOGS:-}" ] || mark_stage world-check begin
   (
     set +x
     local inventory=$R/secrets/controller-plugins.json world_error passwd_entry passwd_home
@@ -2802,7 +2835,12 @@ controller_session() {
     world_error=$("$bun_bin" --no-env-file "$here/controller-p0-world-check.ts" --plugin-bins \
       "$R/bin" "$inventory" 2>&1) || fail "$world_error"
   ) || exit 1
+  if [ -n "${SKILL_SCENARIOS_STAGE_LOGS:-}" ]; then
+    mark_stage world-check end
+    mark_stage launch begin
+  fi
   launch_rpc "$timeout_seconds"
+  [ -z "${SKILL_SCENARIOS_STAGE_LOGS:-}" ] || mark_stage launch end
   capture_controller_envoy "$rpc_controller_started_ms" "$R/envoy-sent.jsonl"
   seed_ts capture-controller-p0 "$fixture" "$R"
 }
@@ -2937,13 +2975,19 @@ run_separate_pod() {
 run_controller_p0() {
   local project
   require_label_texts "$co" "$3"
+  if [ -n "${SKILL_SCENARIOS_STAGE_LOGS:-}" ]; then
+    mkdir -p "$R/texts"
+    retain_log launch-texts.log "$R/texts/label-texts.log"
+  fi
   # shellcheck disable=SC2016 # JavaScript for bun, not shell
   project=$("$bun_bin" -e '
     const { controllerP0ProjectKey } = await import(process.argv[1]);
     console.log(controllerP0ProjectKey(process.argv[2]));
   ' "$here/controller-p0-seed.ts" "$R") || fail "could not name a project for the controller run"
   cp "$here/worlds/controller-p0/fixtures.json" "$R/fixtures.json"
+  [ -z "${SKILL_SCENARIOS_STAGE_LOGS:-}" ] || mark_stage dispatch begin
   own_dispatch project "$co"
+  [ -z "${SKILL_SCENARIOS_STAGE_LOGS:-}" ] || mark_stage dispatch end
   seed_ts controller-p0 "$R/fixture.json" "$project"
   controller_session "$1" /opt/legion/bin
 }
@@ -3538,7 +3582,12 @@ scored_attempt() {
   mkdir -p "$work/scored-logs"
   err=$work/scored-logs/$name.err
   scored_index=$((scored_index + 1))
+  if [ -n "${SKILL_SCENARIOS_STAGE_LOGS:-}" ]; then
+    retain_log run.stderr.log "$err"
+    mark_stage run begin
+  fi
   env "$case_var=$3" bash "$here/rig.sh" run "$1" "$2" "$4" "$scored_index" "$start" 2>"$err" || status=$?
+  [ -z "${SKILL_SCENARIOS_STAGE_LOGS:-}" ] || mark_stage run end
   cat "$err" >&2
   if [ "$status" != 0 ]; then
     scored_rig_error "$name" "$2" "$3" "$(grep '^skill-scenarios: ' "$err" | tail -n 1)" "$1"
@@ -4108,6 +4157,7 @@ cmd_batch_scored() {
   fi
   case=$("$case_reader") || exit 1
   shift 2
+  [ -z "${SKILL_SCENARIOS_STAGE_LOGS:-}" ] || mark_stage batch begin
   for label in "$@"; do
     load_label "$label"
     require_label_texts "$co" "$label"
@@ -4116,7 +4166,12 @@ cmd_batch_scored() {
   lock_services
   batch_scenario=$scenario
   on_exit stop_batch
+  [ -z "${SKILL_SCENARIOS_STAGE_LOGS:-}" ] || mark_stage services begin
   services_up 1
+  if [ -n "${SKILL_SCENARIOS_STAGE_LOGS:-}" ]; then
+    mark_stage services end
+    mark_stage label-texts begin
+  fi
   for label in "$@"; do
     load_label "$label"
     build_label_texts
@@ -4125,6 +4180,7 @@ cmd_batch_scored() {
         "cannot read label $label's features; see $P/label-features.log" "$P/label-features.log"
     fi
   done
+  [ -z "${SKILL_SCENARIOS_STAGE_LOGS:-}" ] || mark_stage label-texts end
   start=$(date +%s)
   for label in "$@"; do
     if { [ "$scenario" = forward-only ] || [ "$scenario" = forward-owner ]; } && [ -n "${SKILL_SCENARIOS_CASES:-}" ]; then
@@ -4133,6 +4189,7 @@ cmd_batch_scored() {
       batch_scored_cell "$scenario" "$label" "$case" "$count"
     fi
   done
+  [ -z "${SKILL_SCENARIOS_STAGE_LOGS:-}" ] || mark_stage batch end
 }
 
 cmd_rows() {
@@ -4294,6 +4351,7 @@ cmd_run() {
 # shellcheck disable=SC2329 # on_exit's trap runs it
 stop_batch() {
   local status=$? s sessions=() swept=0
+  [ -z "${SKILL_SCENARIOS_STAGE_LOGS:-}" ] || mark_stage batch-cleanup begin
   stop_tree "${runs_pid:-}"
   for s in $(tmux list-sessions -F '#{session_name}' 2>/dev/null || true); do
     case $s in "$tag"-*) [ ! -d "$work/runs/${s#"$tag"-}" ] || sessions+=("$s") ;; esac
@@ -4301,6 +4359,7 @@ stop_batch() {
   for s in "${sessions[@]}"; do stop_panes "$s"; done
   stop_env_processes "$work/runs" || swept=$?
   services_down
+  [ -z "${SKILL_SCENARIOS_STAGE_LOGS:-}" ] || mark_stage batch-cleanup end
   [ "$swept" = 0 ] || exit "$((status == 0 ? 1 : status))"
 }
 

@@ -1,3 +1,4 @@
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -85,9 +86,36 @@ class TestTargetProof(unittest.TestCase):
         env = dict(os.environ, GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull)
         return subprocess.check_output(["git", "-C", str(path), *args], text=True, env=env)
 
-    def command(self, *args, succeeds=True, memory_limit=None, timeout=None):
+    def command(self, *args, succeeds=True, memory_limit=None, timeout=None, forbidden_reads=()):
+        command = [sys.executable, "-S", "-B", str(HELPER), *map(str, args)]
+        if forbidden_reads:
+            guard = (
+                "import json, os, runpy, sys\n"
+                "forbidden = json.loads(sys.argv.pop(1))\n"
+                "def audit(event, args):\n"
+                "    if event == 'open' and isinstance(args[0], (str, bytes, os.PathLike)):\n"
+                "        path = os.path.realpath(os.fsdecode(args[0]))\n"
+                "        if any(os.path.commonpath((path, root)) == root for root in forbidden):\n"
+                "            os.write(2, b'forbidden diagnostic source opened\\n')\n"
+                "            os._exit(97)\n"
+                "sys.addaudithook(audit)\n"
+                "original_open = os.open\n"
+                "def guarded_open(path, flags, mode=0o777, *, dir_fd=None):\n"
+                "    checked = os.fsdecode(path)\n"
+                "    if dir_fd is not None and not os.path.isabs(checked):\n"
+                "        checked = os.path.join(os.readlink('/proc/self/fd/' + str(dir_fd)), checked)\n"
+                "    audit('open', (checked,))\n"
+                "    return original_open(path, flags, mode, dir_fd=dir_fd)\n"
+                "os.open = guarded_open\n"
+                "sys.argv.pop(0)\n"
+                "runpy.run_path(sys.argv[0], run_name='__main__')\n"
+            )
+            command = [
+                sys.executable, "-S", "-B", "-c", guard,
+                json.dumps([str(path.resolve()) for path in forbidden_reads]), str(HELPER), *map(str, args),
+            ]
         result = subprocess.run(
-            [sys.executable, "-S", "-B", str(HELPER), *map(str, args)], text=True, capture_output=True,
+            command, text=True, capture_output=True,
             preexec_fn=(lambda: resource.setrlimit(resource.RLIMIT_AS, (memory_limit, memory_limit)))
             if memory_limit is not None else None,
             timeout=timeout,
@@ -96,6 +124,7 @@ class TestTargetProof(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         else:
             self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertNotIn("forbidden diagnostic source opened", result.stderr)
         return result
 
     def prepare(self, labels=LABEL, tested_sha=None, request_id="fixture-request", succeeds=True):
@@ -133,11 +162,14 @@ class TestTargetProof(unittest.TestCase):
     def save_events(self, events):
         (self.output / "bep.json").write_text("".join(json.dumps(event) + "\n" for event in events))
 
-    def collect(self, succeeds=True, memory_limit=None, timeout=None):
+    def collect(self, succeeds=True, memory_limit=None, timeout=None, forbidden_reads=(), preserve_retained=False):
         (self.output / "proof.json").unlink(missing_ok=True)
+        if not preserve_retained:
+            for name in ("diagnostics", "unverified-reports"):
+                shutil.rmtree(self.output / name, ignore_errors=True)
         return self.command(
             "collect", "--tested-checkout", self.tested, "--output", self.output,
-            succeeds=succeeds, memory_limit=memory_limit, timeout=timeout,
+            succeeds=succeeds, memory_limit=memory_limit, timeout=timeout, forbidden_reads=forbidden_reads,
         )
 
     def go_fixture(self):
@@ -1277,6 +1309,333 @@ class TestTargetProof(unittest.TestCase):
                 self.save_events(variant)
                 self.collect(succeeds=False)
                 self.assert_refusal({LABEL: [report / "test.xml", report / "test.log"]})
+
+    def test_bound_nested_diagnostics_keep_bytes_hash_size_and_result_identity(self):
+        events, report, _ = self.go_fixture()
+        expected = {
+            "test.outputs/stages/T36/stderr.log": b"stage failed\x00\xff\n",
+            "test.outputs/api/default-logger.jsonl": b'{"message":"restore failed"}\n',
+        }
+        for relative, content in expected.items():
+            source = report / relative
+            source.parent.mkdir(parents=True, exist_ok=True)
+            source.write_bytes(content)
+            events[1]["testResult"]["testActionOutput"].append({
+                "name": relative, "uri": source.as_uri(), "length": len(content),
+                "digest": hashlib.sha256(content).hexdigest(),
+            })
+        self.save_events(events)
+        self.collect()
+        proof = json.loads((self.output / "proof.json").read_text())
+        self.assertEqual(proof["errors"], [])
+        self.assertEqual(proof["cases"], {LABEL: 2})
+        self.assertEqual(proof["report_evidence"][LABEL][0]["provenance"], "go_test2json_and_xml")
+        self.assertEqual(proof["diagnostic_errors"], [])
+        self.assertCountEqual([item["source"] for item in proof["diagnostics"]],
+                              ["example/proof_test/" + relative for relative in expected])
+        for item in proof["diagnostics"]:
+            relative = item["source"].removeprefix("example/proof_test/")
+            content = expected[relative]
+            self.assertEqual(item["label"], LABEL)
+            self.assertEqual(item["identity"], events[1]["id"]["testResult"])
+            self.assertEqual(item["evidence"], "UNVERIFIED")
+            self.assertEqual(item["size_bytes"], len(content))
+            self.assertEqual(item["sha256"], hashlib.sha256(content).hexdigest())
+            self.assertEqual((self.output / item["report"]).read_bytes(), content)
+        self.assertEqual(proof["unverified_reports"], [])
+
+    def test_bound_output_archive_and_manifest_are_copied_without_extraction(self):
+        events, report = self.fixture()
+        expected = {
+            "test.outputs/outputs.zip": b"PK\x03\x04not an archive to extract\x00\xff",
+            "test.outputs_manifest/MANIFEST": b"nested/stderr.log\t25\ttext/plain\n",
+        }
+        for (relative, content), name in zip(expected.items(), ("test.outputs", "test.outputs_manifest")):
+            source = report / relative
+            source.parent.mkdir(parents=True, exist_ok=True)
+            source.write_bytes(content)
+            events[1]["testResult"]["testActionOutput"].append({"name": name, "uri": source.as_uri()})
+        self.save_events(events)
+        self.collect()
+        proof = json.loads((self.output / "proof.json").read_text())
+        self.assertEqual(proof["errors"], [])
+        self.assertEqual(proof["cases"], {LABEL: 2})
+        self.assertEqual(proof["diagnostic_errors"], [])
+        self.assertEqual(len(proof["diagnostics"]), 2)
+        for item in proof["diagnostics"]:
+            content = expected[item["source"].removeprefix("example/proof_test/")]
+            self.assertEqual((self.output / item["report"]).read_bytes(), content)
+            self.assertEqual(item["size_bytes"], len(content))
+            self.assertEqual(item["sha256"], hashlib.sha256(content).hexdigest())
+            self.assertNotIn("configuration", item["identity"])
+        self.assertFalse(any(path.name == "stderr.log" for path in (self.output / "diagnostics").rglob("*")))
+
+    def test_fallback_diagnostics_survive_failure_timeout_and_interruption_without_invented_identity(self):
+        events, report = self.fixture()
+        expected = {
+            "test.outputs/api/default.log": b"partial API logger\x00\n",
+            "test.outputs/outputs.zip": b"\x00partial archive\xff",
+            "test.outputs_manifest/MANIFEST": b"partial manifest\n",
+            "shard_2_of_2_run_3_of_3/test.outputs/stages/T36.log": b"T36 setup reached\n",
+            "test_attempts/attempt_2.outputs/retry.log": b"earlier attempt diagnostic\n",
+        }
+        for relative, content in expected.items():
+            source = report / relative
+            source.parent.mkdir(parents=True, exist_ok=True)
+            source.write_bytes(content)
+        for status, raw_exit, complete in (("FAILED", "3\n", True), ("TIMEOUT", "3\n", True),
+                                           ("INCOMPLETE", None, False)):
+            with self.subTest(status=status):
+                changed = json.loads(json.dumps(events))
+                changed[1]["testResult"].update(status=status, testActionOutput=[])
+                changed[2]["testSummary"]["overallStatus"] = status
+                changed[-1]["finished"]["exitCode"]["code"] = 3
+                exit_path = self.output / "bazel-exit-code"
+                if raw_exit is None:
+                    exit_path.unlink(missing_ok=True)
+                else:
+                    exit_path.write_text(raw_exit)
+                self.save_events(changed if complete else changed[:1])
+                self.collect(succeeds=False)
+                proof = json.loads((self.output / "proof.json").read_text())
+                self.assertEqual(proof["cases"], {})
+                self.assertTrue(proof["errors"])
+                self.assertEqual(proof["termination"], "exited" if complete else "interrupted")
+                retained = {
+                    item["source"].removeprefix("example/proof_test/"): item
+                    for item in proof["unverified_reports"]
+                }
+                for relative, content in expected.items():
+                    item = retained[relative]
+                    self.assertEqual(item["evidence"], "UNVERIFIED")
+                    self.assertEqual((self.output / item["report"]).read_bytes(), content)
+                    self.assertEqual(item["size_bytes"], len(content))
+                    self.assertEqual(item["sha256"], hashlib.sha256(content).hexdigest())
+                    identity = {"label": LABEL}
+                    if relative.startswith("shard_2_of_2_run_3_of_3/"):
+                        identity.update(run=3, shard=2)
+                    if relative.startswith("test_attempts/"):
+                        identity["attempt"] = 2
+                    self.assertEqual(item["identity"], identity)
+                self.assertEqual(proof["diagnostic_errors"], [])
+
+    def test_extra_diagnostics_never_repair_failed_go_case_binding(self):
+        events, report, _ = self.go_fixture()
+        source = report / "test.outputs" / "test.xml"
+        source.parent.mkdir()
+        source.write_text(GO_XML)
+        (report / "test.log").write_text(GO_LOG.replace("--- PASS: TestBeta", "--- FAIL: TestBeta"))
+        events[1]["testResult"]["testActionOutput"].append({
+            "name": "test.outputs/test.xml", "uri": source.as_uri(),
+        })
+        self.save_events(events)
+        result = self.collect(succeeds=False)
+        self.assertIn("non-passing Go case", result.stderr)
+        proof = json.loads((self.output / "proof.json").read_text())
+        self.assertEqual(proof["cases"], {})
+        self.assertIsNone(proof["report_evidence"][LABEL][0]["cases"])
+        self.assertEqual(proof["report_evidence"][LABEL][0]["nested_case_completeness"], "unknown")
+        self.assertEqual(len(proof["diagnostics"]), 1)
+        self.assertEqual((self.output / proof["diagnostics"][0]["report"]).read_text(), GO_XML)
+
+    def test_bound_diagnostic_refusals_never_open_excluded_sources_or_change_verdicts(self):
+        events, report = self.fixture()
+        outside = self.root / "outside"
+        outside.mkdir()
+        secret = outside / "secret.log"
+        secret.write_bytes(b"must not read or copy\n")
+        unrequested = self.root / "testlogs" / "example" / "other_test" / "test.outputs"
+        unrequested.mkdir(parents=True)
+        (unrequested / "secret.log").write_bytes(b"unrequested diagnostic\n")
+        outputs = report / "test.outputs"
+        outputs.mkdir()
+        (outputs / "file-link.log").symlink_to(secret)
+        (outputs / "directory-link").symlink_to(outside, target_is_directory=True)
+        (outputs / "not-regular").mkdir()
+        variants = (
+            ("file-link", "test.outputs/file-link.log", (outputs / "file-link.log").as_uri()),
+            ("directory-link", "test.outputs/directory-link/secret.log", (outputs / "directory-link" / "secret.log").as_uri()),
+            ("unrequested", "test.outputs/secret.log", (unrequested / "secret.log").as_uri()),
+            ("traversal", "test.outputs/secret.log", report.as_uri() + "/test.outputs/../../other_test/test.outputs/secret.log"),
+            ("encoded-traversal", "test.outputs/secret.log", report.as_uri() + "/test.outputs/%2e%2e/%2e%2e/other_test/test.outputs/secret.log"),
+            ("external", "test.outputs/secret.log", "https://example.invalid/test.outputs/secret.log"),
+            ("missing", "test.outputs/missing.log", (outputs / "missing.log").as_uri()),
+            ("not-regular", "test.outputs/not-regular", (outputs / "not-regular").as_uri()),
+            ("name-traversal", "test.outputs/../secret.log", (outputs / "missing.log").as_uri()),
+        )
+        for name, output_name, uri in variants:
+            with self.subTest(name=name):
+                changed = json.loads(json.dumps(events))
+                changed[1]["testResult"]["testActionOutput"].extend([
+                    {"name": output_name, "uri": uri},
+                    {"name": "unrelated.log", "uri": secret.as_uri()},
+                ])
+                self.save_events(changed)
+                self.collect(forbidden_reads=(outside, unrequested), timeout=5)
+                proof = json.loads((self.output / "proof.json").read_text())
+                self.assertEqual(proof["errors"], [])
+                self.assertEqual(proof["cases"], {LABEL: 2})
+                self.assertEqual(proof["diagnostics"], [])
+                self.assertTrue(proof["diagnostic_errors"])
+
+    def test_bound_diagnostic_collisions_refuse_before_reading_or_overwriting(self):
+        events, report = self.fixture()
+        source = report / "test.outputs" / "collision.log"
+        source.parent.mkdir()
+        source.write_bytes(b"diagnostic bytes\n")
+        item = {"name": "test.outputs/collision.log", "uri": source.as_uri()}
+        changed = json.loads(json.dumps(events))
+        changed[1]["testResult"]["testActionOutput"].extend([item, dict(item)])
+        self.save_events(changed)
+        self.collect(forbidden_reads=(source,), timeout=5)
+        proof = json.loads((self.output / "proof.json").read_text())
+        self.assertEqual(proof["errors"], [])
+        self.assertEqual(proof["diagnostics"], [])
+        self.assertTrue(any("collision" in error for error in proof["diagnostic_errors"]))
+        changed[1]["testResult"]["testActionOutput"].pop()
+        self.save_events(changed)
+        self.collect()
+        proof = json.loads((self.output / "proof.json").read_text())
+        retained = self.output / proof["diagnostics"][0]["report"]
+        retained.write_bytes(b"existing retained evidence\n")
+        self.collect(forbidden_reads=(source,), timeout=5, preserve_retained=True)
+        proof = json.loads((self.output / "proof.json").read_text())
+        self.assertEqual(proof["errors"], [])
+        self.assertEqual(proof["cases"], {LABEL: 2})
+        self.assertEqual(proof["diagnostics"], [])
+        self.assertTrue(any("collision" in error for error in proof["diagnostic_errors"]))
+        self.assertEqual(retained.read_bytes(), b"existing retained evidence\n")
+        source.unlink()
+        os.mkfifo(source)
+        self.collect(timeout=5)
+        proof = json.loads((self.output / "proof.json").read_text())
+        self.assertEqual(proof["errors"], [])
+        self.assertEqual(proof["diagnostics"], [])
+        self.assertTrue(any("regular file" in error for error in proof["diagnostic_errors"]))
+
+    def test_interrupted_bep_keeps_only_observed_diagnostic_identity_without_certifying_cases(self):
+        events, report = self.fixture()
+        source = report / "test.outputs" / "partial.log"
+        source.parent.mkdir()
+        source.write_bytes(b"last observed stage\n")
+        events[1]["testResult"]["testActionOutput"].append({
+            "name": "test.outputs/partial.log", "uri": source.as_uri(),
+        })
+        events[1]["id"]["testResult"]["configuration"] = {"id": "observed-config"}
+        self.save_events(events[:2])
+        (self.output / "bazel-exit-code").unlink()
+        self.collect(succeeds=False)
+        proof = json.loads((self.output / "proof.json").read_text())
+        self.assertEqual(proof["cases"], {})
+        self.assertEqual(proof["report_evidence"], {})
+        self.assertEqual(proof["termination"], "interrupted")
+        self.assertTrue(proof["errors"])
+        self.assertEqual(proof["diagnostic_errors"], [])
+        self.assertEqual(len(proof["diagnostics"]), 1)
+        item = proof["diagnostics"][0]
+        self.assertEqual(item["identity"], events[1]["id"]["testResult"])
+        self.assertEqual(item["evidence"], "UNVERIFIED")
+        self.assertEqual((self.output / item["report"]).read_bytes(), b"last observed stage\n")
+        fallback = next(item for item in proof["unverified_reports"] if item["source"].endswith("partial.log"))
+        self.assertEqual(fallback["identity"], {"label": LABEL})
+
+    def test_conflicting_diagnostic_digest_and_size_are_not_claimed_retained(self):
+        events, report = self.fixture()
+        source = report / "test.outputs" / "changed.log"
+        source.parent.mkdir()
+        source.write_bytes(b"changed diagnostic\n")
+        for key, value in (("digest", "0" * 64), ("length", 1)):
+            with self.subTest(conflict=key):
+                changed = json.loads(json.dumps(events))
+                changed[1]["testResult"]["testActionOutput"].append({
+                    "name": "test.outputs/changed.log", "uri": source.as_uri(), key: value,
+                })
+                self.save_events(changed)
+                self.collect()
+                proof = json.loads((self.output / "proof.json").read_text())
+                self.assertEqual(proof["errors"], [])
+                self.assertEqual(proof["cases"], {LABEL: 2})
+                self.assertEqual(proof["diagnostics"], [])
+                self.assertTrue(any(key in error for error in proof["diagnostic_errors"]))
+                self.assertFalse(any(path.is_file() for path in (self.output / "diagnostics").rglob("*")))
+
+    def test_unreadable_bound_diagnostic_is_reported_without_claiming_retention(self):
+        events, report = self.fixture()
+        source = report / "test.outputs" / "unreadable.log"
+        source.parent.mkdir()
+        source.write_bytes(b"unreadable bytes\n")
+        events[1]["testResult"]["testActionOutput"].append({
+            "name": "test.outputs/unreadable.log", "uri": source.as_uri(),
+        })
+        self.save_events(events)
+        guard = (
+            "import os, runpy, sys\n"
+            "source = sys.argv.pop(1)\n"
+            "def audit(event, args):\n"
+            "    if event == 'open' and args[0] == source and args[2] & os.O_ACCMODE == os.O_RDONLY:\n"
+            "        raise PermissionError('fixture diagnostic cannot be read')\n"
+            "sys.addaudithook(audit)\n"
+            "sys.argv.pop(0)\n"
+            "runpy.run_path(sys.argv[0], run_name='__main__')\n"
+        )
+        result = subprocess.run(
+            [sys.executable, "-S", "-B", "-c", guard, source.name, str(HELPER), "collect",
+             "--tested-checkout", str(self.tested), "--output", str(self.output)],
+            text=True, capture_output=True,
+        )
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        proof = json.loads((self.output / "proof.json").read_text())
+        self.assertEqual(proof["errors"], [])
+        self.assertEqual(proof["cases"], {LABEL: 2})
+        self.assertEqual(proof["diagnostics"], [])
+        self.assertTrue(any("fixture diagnostic cannot be read" in error for error in proof["diagnostic_errors"]))
+        self.assertFalse(any(path.is_file() for path in (self.output / "diagnostics").rglob("*")))
+
+    def test_fallback_diagnostic_destination_collisions_preserve_existing_bytes(self):
+        events, report = self.fixture()
+        source = report / "test.outputs" / "collision.log"
+        source.parent.mkdir()
+        source.write_bytes(b"fallback source\n")
+        self.save_events(events[:1])
+        self.collect(succeeds=False)
+        proof = json.loads((self.output / "proof.json").read_text())
+        item = next(item for item in proof["unverified_reports"] if item["source"].endswith("collision.log"))
+        retained = self.output / item["report"]
+        retained.write_bytes(b"existing fallback evidence\n")
+        self.collect(succeeds=False, forbidden_reads=(source,), timeout=5, preserve_retained=True)
+        proof = json.loads((self.output / "proof.json").read_text())
+        self.assertEqual(proof["cases"], {})
+        self.assertTrue(proof["errors"])
+        self.assertFalse(any(item["source"].endswith("collision.log") for item in proof["unverified_reports"]))
+        self.assertTrue(any("collision" in error for error in proof["diagnostic_errors"]))
+        self.assertEqual(retained.read_bytes(), b"existing fallback evidence\n")
+
+    def test_fallback_diagnostics_exclude_symlinks_and_unrequested_roots_without_opening_them(self):
+        events, report = self.fixture()
+        safe = report / "test.outputs" / "nested" / "safe.log"
+        safe.parent.mkdir(parents=True)
+        safe.write_bytes(b"safe fallback\n")
+        outside = self.root / "outside"
+        outside.mkdir()
+        (outside / "secret.log").write_bytes(b"outside diagnostics\n")
+        (safe.parent / "file-link.log").symlink_to(outside / "secret.log")
+        (safe.parent / "directory-link").symlink_to(outside, target_is_directory=True)
+        unrequested = report.parent / "other_test"
+        (unrequested / "test.outputs").mkdir(parents=True)
+        (unrequested / "test.outputs" / "secret.log").write_bytes(b"unrequested\n")
+        self.save_events(events[:1])
+        self.collect(succeeds=False, forbidden_reads=(outside, unrequested), timeout=5)
+        proof = json.loads((self.output / "proof.json").read_text())
+        self.assertEqual(proof["cases"], {})
+        self.assertTrue(proof["errors"])
+        self.assertEqual({item["source"] for item in proof["unverified_reports"]}, {
+            "example/proof_test/test.xml", "example/proof_test/test.log",
+            "example/proof_test/test.outputs/nested/safe.log",
+        })
+        self.assertTrue(proof["diagnostic_errors"])
+        item = next(item for item in proof["unverified_reports"] if item["source"].endswith("safe.log"))
+        self.assertEqual((self.output / item["report"]).read_bytes(), b"safe fallback\n")
+        self.assertEqual(item["identity"], {"label": LABEL})
 
 
 if __name__ == "__main__":

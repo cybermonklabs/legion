@@ -12,6 +12,7 @@ body: |-
   Two-process browser runs premigrate a shared current server even when their web builds differ.
   Bazel's built-input browser adapter supplies Chromium's network-isolation library without runtime compilation.
   Scroll-box browser sweeps retain every page and accessibility assertion in independent route groups.
+  Test-only migration boundary logs distinguish template, statement and settings-restore stages without logging SQL or connection values.
 time: 2026-12-26T02:06:00Z
 custom:
   Issue: INFRA-9886

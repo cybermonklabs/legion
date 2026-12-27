@@ -1,4 +1,11 @@
-import { expect, type Locator, type Page, type Request } from "@playwright/test";
+import {
+  expect,
+  type Locator,
+  type Page,
+  type Request,
+  type TestInfo,
+  test,
+} from "@playwright/test";
 
 import type { WalkRoutePath } from "./two-builds-routes";
 
@@ -522,6 +529,72 @@ export function routeRows(perRow: number): ReviewedRoute[][] {
   return rows;
 }
 
+type ScrollOperation =
+  | "seed"
+  | "with-alice"
+  | "new-context"
+  | "sign-in"
+  | "new-page"
+  | "viewport"
+  | "goto"
+  | "route-ready"
+  | "ready-fact"
+  | "pending-markdown"
+  | "sweep"
+  | "close"
+  | "close-after-error";
+
+export async function scrollOperation<T>(
+  operation: ScrollOperation,
+  body: () => Promise<T>,
+  routeName?: string,
+  readyFact?: number
+): Promise<T> {
+  let info: TestInfo;
+  try {
+    info = test.info();
+  } catch {
+    return body();
+  }
+  const row = info.title.match(
+    /^on each page at (1280|390) px wide, part ([12]) of 2, every box that scrolls, found by computed style, has a name or no Tab stop @firefox$/u
+  );
+  if (
+    !info.file.endsWith("/scroll-box-names.e2e.ts") ||
+    row === null ||
+    (info.project.name !== "chromium" && info.project.name !== "firefox")
+  ) {
+    return body();
+  }
+  const identity = {
+    project: info.project.name,
+    width: Number(row[1]),
+    part: Number(row[2]),
+    operation,
+    route:
+      routeName === undefined
+        ? undefined
+        : (scannedRoutes.find((route) => route.name === routeName)?.name ?? "unknown"),
+    readyFact,
+  };
+  const startedAt = performance.now();
+  console.log(`SCROLL-BOUNDARY ${JSON.stringify({ ...identity, outcome: "enter", elapsedMs: 0 })}`);
+  let outcome: "ok" | "error" = "error";
+  try {
+    const result = await body();
+    outcome = "ok";
+    return result;
+  } finally {
+    console.log(
+      `SCROLL-BOUNDARY ${JSON.stringify({
+        ...identity,
+        outcome,
+        elapsedMs: Math.round(performance.now() - startedAt),
+      })}`
+    );
+  }
+}
+
 const settleBound = { timeout: 0 } as const;
 
 export async function waitForRouteSettled(
@@ -559,13 +632,25 @@ export async function waitForRouteDrawn(
   page: Page,
   route: Pick<ReviewedRoute, "name" | "ready">
 ): Promise<void> {
+  let readyFact = 0;
   for (const locator of route.ready(page)) {
-    await expect(locator, `${route.name} did not draw its ready fact`).toBeVisible(settleBound);
+    readyFact++;
+    await scrollOperation(
+      "ready-fact",
+      () => expect(locator, `${route.name} did not draw its ready fact`).toBeVisible(settleBound),
+      route.name,
+      readyFact
+    );
   }
-  await expect(
-    page.locator("[data-markdown-pending]"),
-    `${route.name} kept a body that waits for its formatting`
-  ).toHaveCount(0, settleBound);
+  await scrollOperation(
+    "pending-markdown",
+    () =>
+      expect(
+        page.locator("[data-markdown-pending]"),
+        `${route.name} kept a body that waits for its formatting`
+      ).toHaveCount(0, settleBound),
+    route.name
+  );
 }
 
 const INBOX_COUNT_QUIET_MS = 500;

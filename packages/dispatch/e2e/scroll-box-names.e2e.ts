@@ -22,7 +22,7 @@ import {
 } from "./issue-page-g";
 import { historyPanel } from "./issue-page-m";
 import { withIssuePage } from "./issue-page-option";
-import { scannedRoutes, waitForRouteDrawn } from "./review-routes";
+import { scannedRoutes, scrollOperation, waitForRouteDrawn } from "./review-routes";
 import { seedReviewRoutes } from "./review-seed";
 import {
   expectBoxIsNamedStop,
@@ -49,16 +49,22 @@ for (const size of SWEEP_SIZES) {
       browser,
     }) => {
       test.setTimeout(600_000);
-      const seed = await seedReviewRoutes({ boundMs: expectTimeout });
+      const seed = await scrollOperation("seed", () =>
+        seedReviewRoutes({ boundMs: expectTimeout })
+      );
       await withAlice(browser, async (page) => {
         const refusals: string[] = [];
-        await page.setViewportSize(size);
+        await scrollOperation("viewport", () => page.setViewportSize(size));
         let holdingControl = 0;
         for (const route of routes) {
           const where = `${route.name} at ${size.width}`;
-          await page.goto(route.path(seed));
-          await waitForRouteDrawn(page, route);
-          const sweep = await sweepScrollBoxes(page, where);
+          await scrollOperation("goto", () => page.goto(route.path(seed)), route.name);
+          await scrollOperation("route-ready", () => waitForRouteDrawn(page, route), route.name);
+          const sweep = await scrollOperation(
+            "sweep",
+            () => sweepScrollBoxes(page, where),
+            route.name
+          );
           logSweep(where, sweep);
           holdingControl += sweep.holdingControl;
           refusals.push(...sweep.refused.map((refusal) => `${where}: ${refusal}`));

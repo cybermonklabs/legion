@@ -50,6 +50,7 @@ export const DispatchWriteLine = z.strictObject({
   ),
   credential: z.enum(["own", "other", "none"]),
   body: z.json(),
+  bodyIncomplete: z.enum(["ambiguous-members", "member-inspection-limit"]).optional(),
   code: nonEmpty.nullable(),
   answerId: nonEmpty.nullable(),
   edit: z
@@ -69,6 +70,295 @@ export const DispatchWriteLine = z.strictObject({
     .optional(),
 });
 export type DispatchWriteLine = z.infer<typeof DispatchWriteLine>;
+
+export const JSON_MEMBER_NAME_BUDGET = 16_384;
+
+const GO_JSON_FOLD_RANGES: readonly (readonly [number, number, number])[] = [
+  [0x00e0, 0x00f6, -32],
+  [0x00f8, 0x00fe, -32],
+  [0x0100, 0x012f, 0],
+  [0x0132, 0x0137, 0],
+  [0x0139, 0x0148, 0],
+  [0x014a, 0x0177, 0],
+  [0x0178, 0x0178, -121],
+  [0x0179, 0x017e, 0],
+  [0x017f, 0x017f, -300],
+  [0x0182, 0x0185, 0],
+  [0x0187, 0x0188, 0],
+  [0x018b, 0x018c, 0],
+  [0x0191, 0x0192, 0],
+  [0x0198, 0x0199, 0],
+  [0x01a0, 0x01a5, 0],
+  [0x01a7, 0x01a8, 0],
+  [0x01ac, 0x01ad, 0],
+  [0x01af, 0x01b0, 0],
+  [0x01b3, 0x01b6, 0],
+  [0x01b8, 0x01b9, 0],
+  [0x01bc, 0x01bd, 0],
+  [0x01c5, 0x01c5, -1],
+  [0x01c6, 0x01c6, -2],
+  [0x01c8, 0x01c8, -1],
+  [0x01c9, 0x01c9, -2],
+  [0x01cb, 0x01cb, -1],
+  [0x01cc, 0x01cc, -2],
+  [0x01cd, 0x01dc, 0],
+  [0x01dd, 0x01dd, -79],
+  [0x01de, 0x01ef, 0],
+  [0x01f2, 0x01f2, -1],
+  [0x01f3, 0x01f3, -2],
+  [0x01f4, 0x01f5, 0],
+  [0x01f6, 0x01f6, -97],
+  [0x01f7, 0x01f7, -56],
+  [0x01f8, 0x021f, 0],
+  [0x0220, 0x0220, -130],
+  [0x0222, 0x0233, 0],
+  [0x023b, 0x023c, 0],
+  [0x023d, 0x023d, -163],
+  [0x0241, 0x0242, 0],
+  [0x0243, 0x0243, -195],
+  [0x0246, 0x024f, 0],
+  [0x0253, 0x0253, -210],
+  [0x0254, 0x0254, -206],
+  [0x0256, 0x0257, -205],
+  [0x0259, 0x0259, -202],
+  [0x025b, 0x025b, -203],
+  [0x0260, 0x0260, -205],
+  [0x0263, 0x0263, -207],
+  [0x0268, 0x0268, -209],
+  [0x0269, 0x0269, -211],
+  [0x026f, 0x026f, -211],
+  [0x0272, 0x0272, -213],
+  [0x0275, 0x0275, -214],
+  [0x0280, 0x0280, -218],
+  [0x0283, 0x0283, -218],
+  [0x0288, 0x0288, -218],
+  [0x0289, 0x0289, -69],
+  [0x028a, 0x028b, -217],
+  [0x028c, 0x028c, -71],
+  [0x0292, 0x0292, -219],
+  [0x0370, 0x0373, 0],
+  [0x0376, 0x0377, 0],
+  [0x03ac, 0x03ac, -38],
+  [0x03ad, 0x03af, -37],
+  [0x03b1, 0x03c1, -32],
+  [0x03c2, 0x03c2, -31],
+  [0x03c3, 0x03cb, -32],
+  [0x03cc, 0x03cc, -64],
+  [0x03cd, 0x03ce, -63],
+  [0x03d0, 0x03d0, -62],
+  [0x03d1, 0x03d1, -57],
+  [0x03d5, 0x03d5, -47],
+  [0x03d6, 0x03d6, -54],
+  [0x03d7, 0x03d7, -8],
+  [0x03d8, 0x03ef, 0],
+  [0x03f0, 0x03f0, -86],
+  [0x03f1, 0x03f1, -80],
+  [0x03f3, 0x03f3, -116],
+  [0x03f5, 0x03f5, -96],
+  [0x03f7, 0x03f8, 0],
+  [0x03f9, 0x03f9, -7],
+  [0x03fa, 0x03fb, 0],
+  [0x03fd, 0x03ff, -130],
+  [0x0430, 0x043f, -32],
+  [0x0440, 0x044f, -32],
+  [0x0450, 0x045f, -80],
+  [0x0460, 0x0481, 0],
+  [0x048a, 0x04bf, 0],
+  [0x04c1, 0x04ce, 0],
+  [0x04cf, 0x04cf, -15],
+  [0x04d0, 0x052f, 0],
+  [0x0561, 0x0586, -48],
+  [0x13f8, 0x13fd, -8],
+  [0x1c80, 0x1c80, -6254],
+  [0x1c81, 0x1c81, -6253],
+  [0x1c82, 0x1c82, -6244],
+  [0x1c83, 0x1c84, -6242],
+  [0x1c85, 0x1c85, -6243],
+  [0x1c86, 0x1c86, -6236],
+  [0x1c87, 0x1c87, -6181],
+  [0x1c89, 0x1c8a, 0],
+  [0x1c90, 0x1cba, -3008],
+  [0x1cbd, 0x1cbf, -3008],
+  [0x1e00, 0x1e95, 0],
+  [0x1e9b, 0x1e9b, -59],
+  [0x1e9e, 0x1e9e, -7615],
+  [0x1ea0, 0x1eff, 0],
+  [0x1f08, 0x1f0f, -8],
+  [0x1f18, 0x1f1d, -8],
+  [0x1f28, 0x1f2f, -8],
+  [0x1f38, 0x1f3f, -8],
+  [0x1f48, 0x1f4d, -8],
+  [0x1f59, 0x1f59, -8],
+  [0x1f5b, 0x1f5b, -8],
+  [0x1f5d, 0x1f5d, -8],
+  [0x1f5f, 0x1f5f, -8],
+  [0x1f68, 0x1f6f, -8],
+  [0x1f88, 0x1f8f, -8],
+  [0x1f98, 0x1f9f, -8],
+  [0x1fa8, 0x1faf, -8],
+  [0x1fb8, 0x1fb9, -8],
+  [0x1fba, 0x1fbb, -74],
+  [0x1fbc, 0x1fbc, -9],
+  [0x1fc8, 0x1fcb, -86],
+  [0x1fcc, 0x1fcc, -9],
+  [0x1fd8, 0x1fd9, -8],
+  [0x1fda, 0x1fdb, -100],
+  [0x1fe8, 0x1fe9, -8],
+  [0x1fea, 0x1feb, -112],
+  [0x1fec, 0x1fec, -7],
+  [0x1ff8, 0x1ff9, -128],
+  [0x1ffa, 0x1ffb, -126],
+  [0x1ffc, 0x1ffc, -9],
+  [0x212a, 0x212a, -8383],
+  [0x214e, 0x214e, -28],
+  [0x2170, 0x217f, -16],
+  [0x2183, 0x2184, 0],
+  [0x24d0, 0x24e9, -26],
+  [0x2c30, 0x2c5f, -48],
+  [0x2c60, 0x2c61, 0],
+  [0x2c62, 0x2c62, -10743],
+  [0x2c63, 0x2c63, -3814],
+  [0x2c64, 0x2c64, -10727],
+  [0x2c65, 0x2c65, -10795],
+  [0x2c66, 0x2c66, -10792],
+  [0x2c67, 0x2c6c, 0],
+  [0x2c6d, 0x2c6d, -10780],
+  [0x2c6e, 0x2c6e, -10749],
+  [0x2c6f, 0x2c6f, -10783],
+  [0x2c70, 0x2c70, -10782],
+  [0x2c72, 0x2c73, 0],
+  [0x2c75, 0x2c76, 0],
+  [0x2c7e, 0x2c7f, -10815],
+  [0x2c80, 0x2ce3, 0],
+  [0x2ceb, 0x2cee, 0],
+  [0x2cf2, 0x2cf3, 0],
+  [0x2d00, 0x2d25, -7264],
+  [0x2d27, 0x2d27, -7264],
+  [0x2d2d, 0x2d2d, -7264],
+  [0xa640, 0xa66d, 0],
+  [0xa680, 0xa69b, 0],
+  [0xa722, 0xa72f, 0],
+  [0xa732, 0xa76f, 0],
+  [0xa779, 0xa77c, 0],
+  [0xa77d, 0xa77d, -35332],
+  [0xa77e, 0xa787, 0],
+  [0xa78b, 0xa78c, 0],
+  [0xa78d, 0xa78d, -42280],
+  [0xa790, 0xa793, 0],
+  [0xa796, 0xa7a9, 0],
+  [0xa7aa, 0xa7aa, -42308],
+  [0xa7ab, 0xa7ab, -42319],
+  [0xa7ac, 0xa7ac, -42315],
+  [0xa7ad, 0xa7ad, -42305],
+  [0xa7ae, 0xa7ae, -42308],
+  [0xa7b0, 0xa7b0, -42258],
+  [0xa7b1, 0xa7b1, -42282],
+  [0xa7b2, 0xa7b2, -42261],
+  [0xa7b4, 0xa7c3, 0],
+  [0xa7c4, 0xa7c4, -48],
+  [0xa7c5, 0xa7c5, -42307],
+  [0xa7c6, 0xa7c6, -35384],
+  [0xa7c7, 0xa7ca, 0],
+  [0xa7cb, 0xa7cb, -42343],
+  [0xa7cc, 0xa7db, 0],
+  [0xa7dc, 0xa7dc, -42561],
+  [0xa7f5, 0xa7f6, 0],
+  [0xab53, 0xab53, -928],
+  [0xab70, 0xabbf, -38864],
+  [0xff41, 0xff5a, -32],
+  [0x10428, 0x1044f, -40],
+  [0x104d8, 0x104fb, -40],
+  [0x10597, 0x105a1, -39],
+  [0x105a3, 0x105b1, -39],
+  [0x105b3, 0x105b9, -39],
+  [0x105bb, 0x105bc, -39],
+  [0x10cc0, 0x10cf2, -64],
+  [0x10d70, 0x10d85, -32],
+  [0x118c0, 0x118df, -32],
+  [0x16e60, 0x16e7f, -32],
+  [0x16ebb, 0x16ed3, -27],
+  [0x1e922, 0x1e943, -34],
+];
+
+const GO_JSON_FOLD_ORBITS: Readonly<Partial<Record<number, number>>> = {
+  0x0399: 0x0345,
+  0x03b9: 0x0345,
+  0x03f4: 0x0398,
+  0x039c: 0x00b5,
+  0x03bc: 0x00b5,
+  0x1fbe: 0x0345,
+  0x1fd3: 0x0390,
+  0x1fe3: 0x03b0,
+  0x2126: 0x03a9,
+  0x212b: 0x00c5,
+  0xa64a: 0x1c88,
+  0xa64b: 0x1c88,
+  0xfb06: 0xfb05,
+};
+
+/**
+ * Returns JSON member identity under Go 1.27.3's Unicode 17 simple folding.
+ * The ranges and exceptional orbits come from unicode/tables.go's CaseRanges and caseOrbit.
+ * Lone UTF-16 surrogates become U+FFFD, as encoding/json decodes them.
+ * ASCII identities use lowercase; zero-delta ranges alternate upper/lower pairs.
+ */
+export function goJsonMemberName(name: string): string {
+  let folded = "";
+  for (const character of name) {
+    let point = character.codePointAt(0) ?? 0;
+    if (point >= 0xd800 && point <= 0xdfff) point = 0xfffd;
+    const orbit = GO_JSON_FOLD_ORBITS[point];
+    if (orbit !== undefined) point = orbit;
+    else if (point > 0x7f) {
+      let lo = 0;
+      let hi = GO_JSON_FOLD_RANGES.length;
+      while (lo < hi) {
+        const middle = (lo + hi) >>> 1;
+        const range = GO_JSON_FOLD_RANGES[middle];
+        if (range === undefined) break;
+        const [first, last, delta] = range;
+        if (point < first) hi = middle;
+        else if (point > last) lo = middle + 1;
+        else {
+          point = delta === 0 ? first + ((point - first) & ~1) : point + delta;
+          break;
+        }
+      }
+    }
+    if (point >= 0x41 && point <= 0x5a) point += 32;
+    folded += String.fromCodePoint(point);
+  }
+  return folded;
+}
+
+export function ambiguousJsonMemberNames(
+  names: Iterable<string>
+): DispatchWriteLine["bodyIncomplete"] {
+  const ascii = new Set<string>();
+  const unicode: string[] = [];
+  let characters = JSON_MEMBER_NAME_BUDGET;
+  let comparisons = 4_096;
+  for (const name of names) {
+    characters -= Math.max(1, name.length);
+    if (characters < 0) return "member-inspection-limit";
+    const folded = goJsonMemberName(name);
+    for (const seen of unicode) {
+      if (comparisons-- === 0) return "member-inspection-limit";
+      if (seen === folded) return "ambiguous-members";
+    }
+    if (/^\p{ASCII}*$/u.test(name)) {
+      if (ascii.has(folded)) return "ambiguous-members";
+      ascii.add(folded);
+    } else {
+      for (const seen of ascii) {
+        if (comparisons-- === 0) return "member-inspection-limit";
+        if (seen === folded) return "ambiguous-members";
+      }
+      unicode.push(folded);
+    }
+  }
+  return undefined;
+}
 
 export const EnvoySentLine = z.strictObject({
   at: instant,
@@ -749,6 +1039,19 @@ export const Judgment = z.strictObject({
   at: instant,
 });
 export type Judgment = z.infer<typeof Judgment>;
+
+export const ControllerP0Judgment = z.strictObject({
+  ...Judgment.shape,
+  browserEvidence: z
+    .string()
+    .regex(/^[0-9a-f]{64}$/)
+    .optional(),
+  credentialEvidence: z
+    .string()
+    .regex(/^[0-9a-f]{64}$/)
+    .optional(),
+});
+export type ControllerP0Judgment = z.infer<typeof ControllerP0Judgment>;
 
 export const CellLine = z
   .strictObject({

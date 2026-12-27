@@ -1103,6 +1103,11 @@ Missing, incompatible, aborted, incomplete, remote or unrequested results fail t
 Only after every label, declared attempt, run, shard and report passes validation does the collector publish case counts and mode-appropriate completeness.
 Any refusal leaves `cases` empty, per-report case counts null and completeness unknown, with no certified Go-event references.
 Every available confined XML and log is then retained as an UNVERIFIED diagnostic, including reports copied before a later label or attempt failed; its bytes prove no attempt or case ran.
+Requested targets' regular files under `test.outputs`, and Bazel's output archive and manifest, are copied as bytes and never extracted.
+`diagnostics` records each retained path, byte count, SHA-256 and only the configuration, run, shard and attempt identity actually observed.
+An interrupted stream uses the confined requested-target fallback, without inventing missing identity.
+All diagnostic files remain `UNVERIFIED`; `diagnostic_errors` reports missing, unsafe, conflicting or unreadable files separately from the evidence verdict.
+Neither retained diagnostics nor their absence can certify cases or clear a test failure.
 An unreadable XML encoding, malformed BEP event, decoder recursion failure or invalid consumed BEP scalar is a refusal, not permission to omit the proof or the remaining available diagnostics.
 Run and shard coverage is checked against the observed attempts, without allocating the declared run/shard product.
 `proof.json` distinguishes an observed client exit (`termination: exited`, with `exit_code`) from interruption; neither a failed client nor an incomplete event stream certifies cases.

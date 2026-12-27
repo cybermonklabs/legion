@@ -1,5 +1,6 @@
 import { beforeAll, expect, test } from "bun:test";
 import {
+  appendFileSync,
   copyFileSync,
   existsSync,
   mkdirSync,
@@ -174,6 +175,39 @@ beforeAll(async () => {
   prebuiltTree = key;
 }, 4_913_000);
 
+interface T36Stages {
+  readonly env: Readonly<Record<string, string>>;
+  readonly mark: (
+    stage: "setup" | "profile-shell" | "batch-shell" | "database-cleanup",
+    edge: "begin" | "end"
+  ) => void;
+}
+
+function t36Stages(): T36Stages | undefined {
+  const outputs = process.env.TEST_UNDECLARED_OUTPUTS_DIR;
+  if (!outputs) return undefined;
+  const directory = path.resolve(outputs, "controller-p0-t36");
+  mkdirSync(directory, { recursive: true });
+  const started = Date.now();
+  return {
+    env: {
+      SKILL_SCENARIOS_STAGE_LOGS: directory,
+      SKILL_SCENARIOS_STAGE_START_MS: String(started),
+    },
+    mark(stage, edge) {
+      const now = Date.now();
+      try {
+        appendFileSync(
+          path.join(directory, "stages.log"),
+          `${now} +${now - started} ${stage} ${edge}\n`
+        );
+      } catch (error) {
+        console.error(`could not record T36 stage ${stage} ${edge}: ${error}`);
+      }
+    },
+  };
+}
+
 function runShell(
   work: string,
   args: string[],
@@ -328,6 +362,8 @@ const T36_STARTUP_TURN_CAP_MS = "3000";
 test.skipIf(skip)(
   "controller-p0 T36: the label's controller receives its kept tick, runs one turn and exits idle",
   () => {
+    const stages = t36Stages();
+    stages?.mark("setup", "begin");
     if (process.env.TEST_SRCDIR) {
       for (const [name, value] of Object.entries(prebuilt)) {
         expect(value).toBeTruthy();
@@ -338,12 +374,20 @@ test.skipIf(skip)(
         }
       }
     }
+    stages?.mark("setup", "end");
     const work = path.join(workRoot, "kept-tick");
     try {
-      runShell(work, [rig, "profile", "tick", root]);
+      stages?.mark("profile-shell", "begin");
+      runShell(work, [rig, "profile", "tick", root], { env: stages?.env });
+      stages?.mark("profile-shell", "end");
+      stages?.mark("batch-shell", "begin");
       const output = runShell(work, [rig, "batch-scored", "controller-p0", "1", "tick"], {
-        env: { SKILL_SCENARIOS_STARTUP_TURN_CAP_MS: T36_STARTUP_TURN_CAP_MS },
+        env: {
+          SKILL_SCENARIOS_STARTUP_TURN_CAP_MS: T36_STARTUP_TURN_CAP_MS,
+          ...stages?.env,
+        },
       });
+      stages?.mark("batch-shell", "end");
       const name = "controller-p0-claude-tick-1";
       const run = path.join(work, "maps", "runs", name);
       const read = (file: string) => readFileSync(path.join(run, file), "utf8");
@@ -431,7 +475,9 @@ test.skipIf(skip)(
       expect(reply.i).toBeGreaterThan(card);
       expect(JSON.stringify(reply.content)).toContain(MODEL_STANDIN_MESSAGE);
     } finally {
+      stages?.mark("database-cleanup", "begin");
       dropRunDatabases(work);
+      stages?.mark("database-cleanup", "end");
     }
   },
   60_000
