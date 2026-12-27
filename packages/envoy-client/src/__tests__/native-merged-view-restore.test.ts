@@ -555,6 +555,7 @@ describe.skipIf(!takesStandInRows)("activation after a restore or a restart", ()
       const replaced = watch.writes.filter((write) => write.mailbox_stream_id === identity);
       expect(replaced[0]).toMatchObject({ accounted_seq: 0 });
       expect(replaced[0]?.accounted_at).toBeUndefined();
+      expect(activatedBefore(watch.writes, identity, again)).toEqual([]);
     } finally {
       watch.stop();
     }
@@ -615,6 +616,22 @@ describe.skipIf(!takesStandInRows)("activation after a restore or a restart", ()
    * L's earlier pair, and then a rebuild_complete; the owed sibling copy B2 and then the marker of
    * L's new pair come after it.
    */
+  /** The position writes of stream `identity` among `writes` that say the context is activated
+   *  before `marker`, its activation point. A second marker of its pair starts the view of a
+   *  context that activated too early again, so its host gets every copy all the same. */
+  function activatedBefore(
+    writes: readonly EnvoyNativePosition[],
+    identity: string,
+    marker: number
+  ): EnvoyNativePosition[] {
+    return writes.filter(
+      (write) =>
+        write.mailbox_stream_id === identity &&
+        write.activated === true &&
+        write.mailbox_seq < marker
+    );
+  }
+
   async function lateMarker(context: Scoped, sibling: Scoped, earlierMarker: boolean) {
     const { sid, ctx } = context.user;
     const l = await begin(context);
@@ -637,36 +654,42 @@ describe.skipIf(!takesStandInRows)("activation after a restore or a restart", ()
     );
     const seen = await observe(cluster, open, context.user);
     catchup.hold("tail");
-    await restore(1);
-    const restoredA1 = await storeCopy(cluster, harness, context.user, a1);
-    expect(restoredA1.seq).toBe(1);
-    const from = l.host.events().length;
-    const live = [restoredA1.seq];
-    if (earlierMarker) {
-      live.push(
-        await storeFanoutMarker(harness, {
-          kind: "registration",
-          mailboxSubject: sessionMailboxSubject(sid, ctx),
-          ...registrationMarkerSource(
-            REGISTRATION_STREAM_ID,
-            BigInt(earlier.commit.registration_seq)
-          ),
-          nonce: randomId128(),
-        })
-      );
+    const watch = await watchPosition(harness, context.user);
+    try {
+      const identity = await restore(1);
+      const restoredA1 = await storeCopy(cluster, harness, context.user, a1);
+      expect(restoredA1.seq).toBe(1);
+      const from = l.host.events().length;
+      const live = [restoredA1.seq];
+      if (earlierMarker) {
+        live.push(
+          await storeFanoutMarker(harness, {
+            kind: "registration",
+            mailboxSubject: sessionMailboxSubject(sid, ctx),
+            ...registrationMarkerSource(
+              REGISTRATION_STREAM_ID,
+              BigInt(earlier.commit.registration_seq)
+            ),
+            nonce: randomId128(),
+          })
+        );
+      }
+      live.push(await rebuildComplete(context));
+      const b2 = await storeCopy(cluster, harness, sibling.user, direct(sid, BRAVO, "B2"));
+      const marker = await storeMarker(context);
+      const a2 = await storeCopy(cluster, harness, context.user, direct(sid, ALPHA, "A2"));
+      await decideLive(context, l, seen, [...live, marker, a2.seq]);
+      await until("A2 handled", () => called(l.host, sid, from).includes(a2.digest));
+      // A1 comes again with the restored mailbox, and its host answers it from its record.
+      expect(called(l.host, sid, from).filter((digest) => digest !== first.digest)).toEqual([
+        b2.digest,
+        a2.digest,
+      ]);
+      await takenLive(context, l, direct(sid, ALPHA, "A3"));
+      expect(activatedBefore(watch.writes, identity, marker)).toEqual([]);
+    } finally {
+      watch.stop();
     }
-    live.push(await rebuildComplete(context));
-    const b2 = await storeCopy(cluster, harness, sibling.user, direct(sid, BRAVO, "B2"));
-    const marker = await storeMarker(context);
-    const a2 = await storeCopy(cluster, harness, context.user, direct(sid, ALPHA, "A2"));
-    await decideLive(context, l, seen, [...live, marker, a2.seq]);
-    await until("A2 handled", () => called(l.host, sid, from).includes(a2.digest));
-    // A1 comes again with the restored mailbox, and its host answers it from its record.
-    expect(called(l.host, sid, from).filter((digest) => digest !== first.digest)).toEqual([
-      b2.digest,
-      a2.digest,
-    ]);
-    await takenLive(context, l, direct(sid, ALPHA, "A3"));
   }
 
   test("(3b) first run: a rebuild_complete stands above restored_through in L's mailbox, the marker of L's earlier pair before it has left by its TTL, and the owed sibling copy and then the marker of L's new pair, which L's position already names, come after it: L reads on past the rebuild_complete, gets the sibling copy and activates at the marker of its new pair", async () => {
