@@ -785,6 +785,7 @@ prepare_fill() {
     restore_delete
     die "prepare: dispatch's meaning_vectors fill is paused (public.meaning_vectors_fill), as a migration leaves it until a backup, and only an operator resumes it; a paused fill fills nothing and its graphs build nothing, so no server was started"
   }
+  [ -z "$SEED_MANIFEST" ] || prepare_seed_embedder
   note "prepare: filling meaning_vectors on dispatch through dispatch-fill, a Dispatch with no NATS, until public.meaning_vectors_fill is done"
   prepare_natsfree_apply "${P}dispatch-fill" "$(state .cloudsql.host)" "$(state .cloudsql.login_secret)" "$(state .cloudsql.instance)"
   scale_to "${P}dispatch-fill" 1
@@ -801,10 +802,28 @@ prepare_fill() {
       die "prepare: dispatch's meaning_vectors fill was paused while dispatch-fill filled it (public.meaning_vectors_fill), so it would never be done"
     }
   done
+  [ -z "$SEED_MANIFEST" ] || prepare_seed_vectors
   prepare_search_build_wait "$log"
   restore_delete
   prepare_natsfree_delete "${P}dispatch-fill"
   scratch_step fill "$started"
+}
+
+prepare_seed_embedder() {
+  OPT[embed-no-record]="the seed holds no vector, so its windows take the stand-in's before the graphs are built"
+  OPT[stub-embed-latency]=1ms OPT[stub-embed-documents-latency]=1ms
+  stub_embed_up seed prepare
+}
+
+prepare_seed_vectors() {
+  local started
+  started=$(utc_ms)
+  copy_load_state
+  note "prepare: waiting until every search window of the seed has its vector (loadgen seed-finish -only vectors)"
+  # shellcheck disable=SC2016
+  copy_detached prepare-seed-vectors $((PREPARE_FILL_SECONDS + 600)) "loadgen seed-finish -only vectors" \
+    "$(printf '# prepare-seed-vectors\n%s\n/work/loadgen seed-finish -pg-file "$f" -only vectors -timeout %ss\n' "$COPY_DSN_ENV_PREFIX" "$PREPARE_FILL_SECONDS")"
+  scratch_step seed-vectors "$started"
 }
 
 prepare_fill_read() {

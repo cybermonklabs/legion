@@ -472,12 +472,19 @@ stub_embed_check_opts() {
 }
 
 stub_embed_start() {
-  local name=$1 described i
+  local name=$1 i
+  stub_embed_up "$name" replay-mix
+  for i in $(dispatch_roll_order); do dispatch_roll "$i"; done
+  note "replay-mix $name: the copy's Dispatch embeds through the stub embedder, a meaning search's answer time $(stand_in_says "$(state .stub_embed)"), a document embedding call's $(stand_in_says "$(state .stub_embed_documents)")"
+}
+
+stub_embed_up() {
+  local name=$1 cmd=$2 described
   copy_is_ours "the run's Secret and the Service ${P}stub-embed" ||
-    die "replay-mix: refusing to start the stub embedder: the lock does not give this run the copy (above)"
-  described=$(stand_in_describe replay-mix "$LOADGEN" embed '.embed, .embed_documents' embed-sample=-sample embed-no-record=-no-record \
+    die "$cmd: refusing to start the stub embedder: the lock does not give this run the copy (above)"
+  described=$(stand_in_describe "$cmd" "$LOADGEN" embed '.embed, .embed_documents' embed-sample=-sample embed-no-record=-no-record \
     stub-embed-latency=-latency stub-embed-documents-latency=-documents-latency) || exit 1
-  note "replay-mix $name: starting the copy's stub embedder (loadgen stub-embed) in the runner pod, behind the Service stub-embed"
+  note "$cmd $name: starting the copy's stub embedder (loadgen stub-embed) in the runner pod, behind the Service stub-embed"
   if [ -z "$(state '.secrets.stub_embed_key // empty')" ]; then
     # shellcheck disable=SC2016 # $k is jq's variable
     state_set '.secrets.stub_embed_key = $k' --rawfile k <(random_hex 32)
@@ -486,9 +493,7 @@ stub_embed_start() {
   state_set '.stub_embed = $e.embed | .stub_embed_documents = $e.embed_documents' --argjson e "$described"
   apply_manifest secrets.yaml.tmpl
   apply_manifest stub-embed.yaml
-  stub_embed_serve "$name" "replay-mix $name: the stub embedder"
-  for i in $(dispatch_roll_order); do dispatch_roll "$i"; done
-  note "replay-mix $name: the copy's Dispatch embeds through the stub embedder, a meaning search's answer time $(stand_in_says "$(jq -c .embed <<<"$described")"), a document embedding call's $(stand_in_says "$(jq -c .embed_documents <<<"$described")")"
+  stub_embed_serve "$name" "$cmd $name: the stub embedder"
 }
 
 stub_embed_serve() {

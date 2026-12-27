@@ -101,7 +101,7 @@ func (f *seedFinishFlags) register(fs *flag.FlagSet) {
 	f.tokenGiven.register(fs, "token", "-token-file")
 	fs.DurationVar(&f.embedTimeout, "embed-timeout", seedEmbedTimeout, "how long the wait for meaning search may take before it fails")
 	fs.StringVar(&f.embedProgress, "embed-progress", "", "where that wait's poll record is written (default $LOADTEST_ROOT/seedfinish.embed.json)")
-	fs.StringVar(&f.only, "only", "", "wait, bounded by -timeout, for this one boot work entry alone and do nothing else: meaning_vectors, the meaning-vector fill, partitions and graphs")
+	fs.StringVar(&f.only, "only", "", "wait, bounded by -timeout, for this one boot work entry alone and do nothing else: meaning_vectors, the meaning-vector fill, partitions and graphs; or vectors, the block index, the search windows and each window's vector")
 }
 
 func (f *seedFinishFlags) resolve(fs *flag.FlagSet) error {
@@ -318,11 +318,41 @@ func (f seedFinisher) waitWork(ctx context.Context, db pgSession, work bootwork.
 	})
 }
 
+const seedFinishVectors = "vectors"
+
 var seedFinishOnly = map[string]func(context.Context, pgSession) error{
 	"meaning_vectors": refusePausedMeaningVectorFill,
+	seedFinishVectors: nil,
+}
+
+var seedFinishVectorWorks = []string{"block_index_documents", "comment_block_index", "message_block_index", "ask_block_index",
+	"document_windows", "comment_windows", "message_windows", "ask_windows"}
+
+const sqlVectorsOwed = `select count(*) from public.embeddings where embedded_hash is distinct from content_hash and not dead`
+
+func (f seedFinisher) waitVectors(ctx context.Context, db pgSession) error {
+	for _, name := range seedFinishVectorWorks {
+		work, ok := bootWorkNamed(name)
+		if !ok {
+			return fmt.Errorf("-only %s: no Work of the boot work has the name %s", seedFinishVectors, name)
+		}
+		f.lg.Printf("waiting for Dispatch's %s: %s", work.Name, work.What)
+		if err := f.waitWork(ctx, db, work); err != nil {
+			return err
+		}
+	}
+	f.lg.Print("waiting for the embedder to give every search window its vector")
+	if err := f.waitZero(ctx, db, sqlVectorsOwed, "%d search windows still have no vector"); err != nil {
+		return err
+	}
+	f.lg.Print("done")
+	return nil
 }
 
 func (f seedFinisher) waitOnly(ctx context.Context, db pgSession) error {
+	if f.only == seedFinishVectors {
+		return f.waitVectors(ctx, db)
+	}
 	work, ok := bootWorkNamed(f.only)
 	if !ok {
 		return fmt.Errorf("-only %s: no Work of the boot work has that name", f.only)

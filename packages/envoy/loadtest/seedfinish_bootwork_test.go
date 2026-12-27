@@ -244,6 +244,36 @@ func TestSeedFinishOnlyMeaningVectorsReturnsOnceTheirWorkSettlesWhileEventsStayU
 // On Postgres, a meaning vector fill paused for a backup reads as settled, and the server builds no
 // graph until an operator resumes it, so `loadgen seed-finish -only meaning_vectors` exits 1 at
 // once naming the paused fill, rather than end with nothing built.
+func TestSeedFinishOnlyVectorsWaitsUntilEachWindowHasItsVector(t *testing.T) {
+	database := storetest.Open(t)
+	ctx := context.Background()
+	exec := func(sql string) {
+		t.Helper()
+		if _, err := database.Pool.Exec(ctx, sql); err != nil {
+			t.Fatalf("%s: %v", sql, err)
+		}
+	}
+	exec(`insert into embeddings (kind, id, text_snapshot, content_hash) values ('comment_block', 'owed#1', 'one', 'h1'), ('comment_block', 'owed#2', 'two', 'h2')`)
+	exec(`insert into embeddings (kind, id, text_snapshot, content_hash, dead) values ('comment_block', 'dead#1', 'three', 'h3', true)`)
+	var logged logtest.Buffer
+	f, clock := fakeFinisher(10*time.Second, &logged)
+	f.only = seedFinishVectors
+	if err := f.finish(ctx, database.Pool); err == nil || !strings.Contains(err.Error(), "2 search windows still have no vector") {
+		t.Fatalf("two windows with no vector gave %v, want the wait refused at its bound, naming both", err)
+	}
+	waits := 0
+	f.sleep = func(_ context.Context, d time.Duration) bool {
+		*clock = clock.Add(d)
+		if waits++; waits == 2 {
+			exec(`update embeddings set embedded_hash = content_hash, model = 'example', embedding = array_fill(0.1::real, array[1536])::vector, embedded_at = now() where not dead`)
+		}
+		return true
+	}
+	if err := f.finish(ctx, database.Pool); err != nil || waits != 2 {
+		t.Fatalf("the wait ended with %v after %d polls, want it done at the second, once both windows had a vector: the dead one never gets one", err, waits)
+	}
+}
+
 func TestSeedFinishOnlyMeaningVectorsRefusesAPausedFill(t *testing.T) {
 	database := storetest.Open(t)
 	ctx := context.Background()

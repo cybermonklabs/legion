@@ -9089,6 +9089,11 @@ seed_prepare "$parts" FAKE_SEED_OLD_IDS=1
 ((RC == 0)) && [ -e "$fake/seed-ids-moved" ] || fail "prepare on a seed with the older id map exited $RC or did not move it: $(cat "$tmp/out")"
 in_order "fixture=$(kline "-- replay fixture preparation $sha")" "move=$(kline 'alter table loadtest.replay_ids set schema public')" \
   "migrate=$(awk '$1 == "create" && $2 == "migrate-dispatch" { print $3; exit }' "$fake/job-events.log")"
+started=$(grep -oE '^(stub-embed-seed|prepare-seed-vectors|prepare-m1-seed-finish|copy-multiply) ' "$fake/runner-starts" | tr -d '\n')
+[[ $started == "stub-embed-seed prepare-seed-vectors "* ]] && grep -A8 -- '^prepare-seed-vectors ' "$fake/runner-starts" | grep -qF 'loadgen seed-finish -pg-file "$f" -only vectors' ||
+  fail "prepare on a seed, which holds no vector, did not start the stand-in embedder and wait for each window's vector before the graphs are dropped and built: $started"
+awk '/^---$/ { fill = 0 } /name: dispatch-fill$/ { fill = 1 } fill && /stub-embed\.[a-z0-9-]+\.svc:8443/ { found = 1 } END { exit !found }' "$fake/applied.yaml" ||
+  fail "dispatch-fill, which fills the seed's vectors, was applied without the stand-in embedder"
 pass "prepare --seed-manifest moves a seed's older id map under the names loadgen reads, after the fixture preparation and before the head's migrate Job"
 }
 
