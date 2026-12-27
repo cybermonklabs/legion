@@ -127,16 +127,25 @@ func (l *intentListener) storedOf(id string) []intentSend {
 	return stored
 }
 
-func (l *intentListener) awaitSends(t *testing.T, count int, within time.Duration, what string) []heldSend {
+func (l *intentListener) awaitSendsMatching(t *testing.T, within time.Duration, what string, matchers ...func(string) bool) []heldSend {
 	t.Helper()
 	deadline := time.After(within)
-	arrived := make([]heldSend, 0, count)
-	for i := range count {
+	matched := make([]bool, len(matchers))
+	remaining := len(matchers)
+	var arrived []heldSend
+	for remaining > 0 {
 		select {
 		case send := <-l.arrived:
 			arrived = append(arrived, send)
+			for i, match := range matchers {
+				if !matched[i] && match(send.key) {
+					matched[i] = true
+					remaining--
+				}
+			}
 		case <-deadline:
-			t.Fatalf("%s: only %d of %d sends reached the listener within %v", what, i, count, within)
+			t.Fatalf("%s: only %d of %d distinct sends reached the listener within %v (arrived: %d)",
+				what, len(matchers)-remaining, len(matchers), within, len(arrived))
 		}
 	}
 	return arrived
@@ -424,7 +433,10 @@ func TestThisReleaseSendsEachDeliveryThePreviousReleaseLeftOnce(t *testing.T) {
 			}), asUser(dispatchTestLogin))
 		messageSent <- answer
 	}()
-	held := listener.awaitSends(t, 2, 60*time.Second, "the previous build's mention and message")
+	held := listener.awaitSendsMatching(t, 60*time.Second, "the previous build's mention and message",
+		func(key string) bool { return intentSend{key: key}.post() == commentID },
+		func(key string) bool { return intentSend{key: key}.post() != commentID },
+	)
 
 	if err := previous.Cmd.Process.Kill(); err != nil {
 		t.Fatalf("SIGKILL the %s: %v", builds.previousName(), err)
