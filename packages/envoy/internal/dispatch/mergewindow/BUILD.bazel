@@ -54,12 +54,6 @@ CHECK_STATES_TESTS = [
     "TestForwardMergeOnly",
 ]
 
-# keep
-TIMING_TESTS = [
-    "TestMergeWindowVerdictForEveryPullRequestDecidesWithin30Seconds",
-    "TestTheWindowKeepsAdmittingWhileTheBaseMovesAndFetchesStall",
-]
-
 go_test(
     name = "mergewindow_test",
     size = "medium",  # keep
@@ -131,13 +125,13 @@ go_test(
     ],
     args = [
         "-test.skip",
-        anchored(CHECK_STATES_TESTS + TIMING_TESTS),
+        anchored(CHECK_STATES_TESTS),
     ],  # keep
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/mergewindow/mergewindow_test.tsv",
     data = glob(["testdata/**"]),
     embed = [":mergewindow"],
     services = ["postgres"],
-    shards = 3,  # keep
+    shards = 4,  # keep
     tools = ["git"],
     deps = [
         "//packages/envoy/checknames",
@@ -183,20 +177,6 @@ go_test_part(
     ],
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/mergewindow/mergewindow_check_states_test.tsv",
     data = glob(["testdata/**"]) + ["//packages/contracts:check_state_contract"],
-    tools = ["git"],
-)
-
-# keep
-go_test_part(
-    name = "mergewindow_timing_test",
-    of = "mergewindow_test",
-    args = [
-        "-test.run",
-        anchored(TIMING_TESTS),
-        "-test.parallel=1",
-    ],
-    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/mergewindow/mergewindow_timing_test.tsv",
-    tags = ["exclusive-if-local"],
     tools = ["git"],
 )
 

@@ -1,9 +1,0 @@
-kind: Changed
-body: |-
-  The conflict worker records newer bases without queuing optional cleanup behind active comparisons below its storage limits. Derived caches and their objects stay alive until an exclusive quiet sweep; owed pack retirement resumes after readers or maintenance finish, without another request or repack. Storage-pressure cleanup remains blocking.
-  Maintenance preserves every fetched object across partial pack deletion and later roll-ups, validates both installed output files, and retains cleanup responsibility after failed roll-ups or unreadable directories.
-  Failed final trash removal retries at a later completion without accumulating folders; the first maintenance pass after restart also collects unkept orphan indexes.
-  Already-queued compatible requests share bounded required-commit fetches without speculative work or a batching timer. Exact refspecs, caller-specific cancellation and fallback, and cleanup responsibility remain intact.
-time: 2026-12-26T22:05:00Z
-custom:
-  Issue: INFRA-7287

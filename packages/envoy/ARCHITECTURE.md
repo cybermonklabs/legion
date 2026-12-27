@@ -73,11 +73,6 @@ The three share one module, which pins their dependency versions, and one image;
   Accepting a report does not approve or certify its work; an older daemon and plugin keep using the legacy handoff and step records.
 
 - Dispatch, not the daemon, posts the `merge-window` check; its conflict questions go to `cmd/merge-window`, which has no authentication of its own, so its deployment admits Dispatch's pods alone.
-  Its comparison store and immutable-keyed derived caches share one object lifetime: reclamation is exclusive, but ordinary base publication does not queue cleanup behind readers below the existing storage limits.
-  The repository retains deferred cleanup responsibility across reader and maintenance completion, and pressure enforcement remains blocking.
-  Required-commit preparation may combine only a finite snapshot of already-queued requests with identical credential, proxy route and object format, without changing exact-object fetch operands or acquiring another worker slot.
-  Queue ownership is transient and separate from fetch and object-lock ownership; cancellation and failure preserve each caller's context, and completion retains an owned cleanup attempt.
-  Fetch completion owns missing-work accounting independently of whether a canceled caller collects its result.
 
 - Dispatch's hourly leased pass (`internal/dispatch/hnswfreeze`) freezes each HNSW heap before wraparound autovacuum is due, on one counted direct PostgreSQL connection, with `INDEX_CLEANUP OFF`, so ordinary autovacuum keeps index cleanup.
   Its live proofs (`internal/dispatch/hnswfreeze/freezetest`, `cmd/dispatch-freeze-test`) are app-owned proof support, not server maintenance.

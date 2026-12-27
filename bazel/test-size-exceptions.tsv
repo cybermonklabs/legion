@@ -876,7 +876,7 @@
 //packages/envoy/internal/dispatch/mergewindow:mergewindow_test	medium	moderate	-
 //packages/envoy/internal/dispatch/mergewindow:mergewindow_test_shard_2	medium	moderate	-
 //packages/envoy/internal/dispatch/mergewindow:mergewindow_test_shard_3	medium	moderate	-
-//packages/envoy/internal/dispatch/mergewindow:mergewindow_timing_test	medium	moderate	-	//packages/envoy/internal/dispatch/mergewindow:mergewindow_test_shard_4
+//packages/envoy/internal/dispatch/mergewindow:mergewindow_test_shard_4	medium	moderate	-
 //packages/envoy/internal/dispatch/model:model_check_states_test	medium	moderate	-
 //packages/envoy/internal/dispatch/model:model_test	medium	moderate	-
 //packages/envoy/internal/dispatch/modelpace:modelpace_test	medium	moderate	-

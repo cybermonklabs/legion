@@ -169,7 +169,8 @@ func (r *repository) stage(ctx context.Context, req StageRequest) (StageAnswer, 
 		return StageAnswer{}, err
 	}
 	defer r.worked(ctx)
-	defer r.readObjects()()
+	r.objects.RLock()
+	defer r.objects.RUnlock()
 	dir, err := r.borrowComparison(ctx)
 	if err != nil {
 		return StageAnswer{}, err
@@ -280,7 +281,8 @@ func (r *repository) deleteStagingRefs(ctx context.Context, req DeleteRefsReques
 	if err := r.prepare(ctx, req.remote(), nil); err != nil {
 		return err
 	}
-	defer r.readObjects()()
+	r.objects.RLock()
+	defer r.objects.RUnlock()
 	g := &gitRunner{repo: r, dir: r.dir, via: req.remote()}
 	names := make([]string, len(req.Refs))
 	for i, ref := range req.Refs {

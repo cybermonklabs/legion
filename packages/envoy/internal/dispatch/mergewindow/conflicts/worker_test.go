@@ -3,7 +3,6 @@ package conflicts_test
 import (
 	"bufio"
 	"bytes"
-	"compress/gzip"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -13,8 +12,6 @@ import (
 	"io/fs"
 	"net/http"
 	"net/http/httptest"
-	"net/http/httputil"
-	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
@@ -624,48 +621,9 @@ func TestWorkerFetchesOnlyWhatItLacks(t *testing.T) {
 	}
 	chain := append([]string{o.SHA("main")}, o.Import(t, work, links...)...)
 	o.Push(t, work, chain[1:]...)
-	origin := o.ServeStalling(t)
-	target, err := url.Parse(origin.URL)
-	if err != nil {
-		t.Fatal(err)
-	}
-	proxy := httputil.NewSingleHostReverseProxy(target)
-	var fetches atomic.Int64
-	observed := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/git-upload-pack") {
-			body, err := io.ReadAll(r.Body)
-			_ = r.Body.Close()
-			if err != nil {
-				http.Error(w, err.Error(), http.StatusBadRequest)
-				return
-			}
-			r.Body = io.NopCloser(bytes.NewReader(body))
-			if r.Header.Get("Content-Encoding") == "gzip" {
-				unzipped, err := gzip.NewReader(bytes.NewReader(body))
-				if err != nil {
-					http.Error(w, err.Error(), http.StatusBadRequest)
-					return
-				}
-				body, err = io.ReadAll(unzipped)
-				_ = unzipped.Close()
-				if err != nil {
-					http.Error(w, err.Error(), http.StatusBadRequest)
-					return
-				}
-			}
-			if bytes.Contains(body, []byte("command=fetch")) {
-				fetches.Add(1)
-				if !bytes.Contains(body, []byte("filter blob:none")) {
-					t.Error("the exact-commit fetch omitted its blob:none filter")
-				}
-			}
-		}
-		proxy.ServeHTTP(w, r)
-	}))
-	defer observed.Close()
 	gitDir := t.TempDir()
 	clone := filepath.Join(gitDir, "o", "r")
-	server := httptest.NewServer(conflicts.NewHandler(gitDir, observed.URL, 4))
+	server := httptest.NewServer(conflicts.NewHandler(gitDir, o.URL(), 4))
 	defer server.Close()
 	client := conflicts.NewClient(server.URL, server.Client())
 	forward := func(base string, pairs ...conflicts.ForwardMergePair) {
@@ -713,9 +671,6 @@ func TestWorkerFetchesOnlyWhatItLacks(t *testing.T) {
 	}
 	if got := inPack() - held; got > 10 {
 		t.Errorf("fetching three commits just past what the clone holds brought %d objects, want those 3: the fetch sent the history again", got)
-	}
-	if got := fetches.Load(); got < 2 {
-		t.Errorf("the origin observed %d protocol-v2 fetch requests, want both missing-commit batches", got)
 	}
 }
 
@@ -1776,35 +1731,5 @@ func requireLateAnswer(t *testing.T, a conflicts.ForwardMergeAnswer, pair confli
 	t.Helper()
 	if a.Pair != pair || !strings.Contains(a.Error, deadline.Format(time.RFC3339Nano)) || a.ForwardMergeOnly || a.ConflictMerges != nil {
 		t.Fatalf("the answer of a pair not finished by the deadline: %+v, want pair %+v with an error naming the deadline %s, not forward-merge-only, with no conflict merges", a, pair, deadline.Format(time.RFC3339Nano))
-	}
-}
-
-func TestWorkerAcceptsUnknownRequestFields(t *testing.T) {
-	t.Parallel()
-	o := mergewindowtest.NewOrigin(t)
-	h := conflicts.NewHandler(t.TempDir(), o.URL(), 2)
-	server := httptest.NewServer(h)
-	t.Cleanup(server.Close)
-	base, head, protected := o.SHA("main"), o.SHA("m_new"), o.SHA("p11")
-	body := fmt.Sprintf(`{"repo":"o/r","base":%q,"questions":[{"head":%q,"protected":%q}],"ignored_future_field":[1,2]}`, base, head, protected)
-	res, err := server.Client().Post(server.URL+"/v1/conflicts", "application/json", strings.NewReader(body))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() {
-		if err := res.Body.Close(); err != nil {
-			t.Errorf("close the conflict response: %v", err)
-		}
-	}()
-	if res.StatusCode != http.StatusOK {
-		t.Fatalf("POST /v1/conflicts = %s, want 200", res.Status)
-	}
-	var got conflicts.Response
-	if err := json.NewDecoder(res.Body).Decode(&got); err != nil {
-		t.Fatal(err)
-	}
-	question := conflicts.Question{Head: head, Protected: protected}
-	if len(got.Answers) != 1 || got.Answers[0].Question != question || got.Answers[0].Verdict != conflicts.VerdictClean || got.Answers[0].Error != "" {
-		t.Fatalf("answers with an unknown request field: %+v, want the requested clean answer", got.Answers)
 	}
 }
