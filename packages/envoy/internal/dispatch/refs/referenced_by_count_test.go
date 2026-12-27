@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -68,7 +69,8 @@ func TestReferencedByCountOfTheOtherReadersIsTheRowsItsPagesHold(t *testing.T) {
 // (newReferencedByCountFixture): a source of each kind the registry resolves that names no node,
 // sources a loader finds and still leaves out, deleted posts, and the issue's own comment, ask and
 // message in their own text. Each source of that seed meant to name no node is a row of the
-// statement and no edge of the whole read.
+// statement and no edge of the whole read, but for a page of no role or session: the statement
+// holds a page to the role or session it is of, and leaves it out.
 func TestReferencedByCountOfEveryArmAndOfRowsANodeReadDecidesIsTheRowsItsPagesHold(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -94,8 +96,8 @@ func TestReferencedByCountOfEveryArmAndOfRowsANodeReadDecidesIsTheRowsItsPagesHo
 			resolved := slices.ContainsFunc(edges, func(edge Edge) bool {
 				return edge.Kind == source.kind && edge.Node.Kind == resolvedNodeKind(source.fromKind) && edge.Node.ID == source.fromID
 			})
-			if !stated || resolved {
-				t.Errorf("%s from %s %s: a row of the statement %v, an edge of the whole read %v; the seed means a row that resolves to no node",
+			if stated == (source.fromKind == graphstore.KindPage) || resolved {
+				t.Errorf("%s from %s %s: a row of the statement %v, an edge of the whole read %v; the seed means a row that resolves to no node, or a page of no role or session, which the statement leaves out",
 					source.kind, source.fromKind, source.fromID, stated, resolved)
 			}
 		}
