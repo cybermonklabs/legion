@@ -86,6 +86,7 @@ Test services still receive their ports from the test runner.
 These outputs do not contain a server's data directory, stored password hashes or Keeper log.
 Each service restores its own replicated store and Keeper state before answering its health check.
 It checks the restored rows and refreshes the snapshots that depend on the current time without rerunning the migrations or the volume fill.
+The test servers and the replicas' own Keeper set Keeper's `min_time_between_fsyncs_ms` to 0: with its default of 5, each Keeper write waits for the next flush, and a restore makes several of them for each table and view.
 The restorer pauses default-volume merges while it loads the fixture, checks the active-part row count and refreshes snapshots.
 Merges can compact physical rows without losing logical data.
 The restorer resumes merges before publishing readiness.
