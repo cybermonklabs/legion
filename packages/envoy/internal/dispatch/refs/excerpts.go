@@ -245,11 +245,16 @@ func readStoredExcerpts(ctx context.Context, q store.Queryer, statement string, 
 }
 
 func storedExcerptsStatement() string {
-	return storedExcerptsSelect(VisibleKind("block", `a.ref_key || '#' || r.excerpt_block_id`, "$3"))
+	return storedExcerptsSelect(storedExcerptBlockVisible())
 }
 
 func pageStoredExcerptsStatement(viewer func() string) string {
-	return storedExcerptsSelect(`(coalesce(r.excerpt_block_id, '') = '' or ` + writtenBlockReadable("a.id", "r.excerpt_block_id", "$3", viewer) + `)`)
+	return storedExcerptsSelect(`(coalesce(r.excerpt_block_id, '') = '' or (` + storedExcerptBlockVisible() + ` and ` +
+		writtenBlockReadable("a.id", "r.excerpt_block_id", "$3", viewer) + `))`)
+}
+
+func storedExcerptBlockVisible() string {
+	return VisibleKind("block", `a.ref_key || '#' || r.excerpt_block_id`, "$3")
 }
 
 func storedExcerptsSelect(block string) string {
@@ -280,11 +285,13 @@ func SetDocumentMentionExcerpts(ctx context.Context, q store.Queryer, who model.
 }
 
 // SetPageMentionExcerpts is SetDocumentMentionExcerpts for edges of a page of listing's list
-// (ReferencedByRows): each document's mention takes the excerpt stored on it only where who and
-// the reader (listing.Viewer) may read the block the excerpt was cut from (writtenBlockReadable):
-// the document's own document_blocks row of that block id - that row's own reservation and the
-// document's rule - never by the address its node id spells, which moves keep and other documents
-// reuse, and a block no row of the document holds now by the document's rule alone.
+// (ReferencedByRows): each document's mention takes the excerpt stored on it only where who may
+// see the block node at the address the document's ref_key and the excerpt's block id spell, as
+// StoredExcerptsOf holds it, and who and the reader (listing.Viewer) may read the block the excerpt
+// was cut from (writtenBlockReadable): the document's own document_blocks row of that block id -
+// that row's own reservation and the document's rule - never by the address its node id spells,
+// which moves keep and other documents reuse. A block no row of the document holds now keeps its
+// node's reservation beside the document's rule.
 func SetPageMentionExcerpts(ctx context.Context, q store.Queryer, who model.Actor, listing ReferencedByQuery, edges []Edge) error {
 	documents := mentioningDocuments(edges)
 	if len(documents) == 0 {
