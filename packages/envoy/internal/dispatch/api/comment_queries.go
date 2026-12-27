@@ -857,6 +857,7 @@ func scanCommentSideTables(rows pgx.Rows) (map[string]commentSideRows, error) {
 	var mention model.Mention
 	mentioned := make([]any, len(fields))
 	mentioned[0], mentioned[1], mentioned[3], mentioned[4] = &commentID, &mention.Target, &mention.Delivery, &mention.SessionID
+	mentioned[11] = &mention.AddedAt
 	var body, block *string
 	var bound pgtype.Bool
 	var scoped []any
