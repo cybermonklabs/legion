@@ -1166,7 +1166,7 @@
       "ask-card-quote.e2e.ts": {
         "a comment drawn under its block in a document quotes into its thread's reply box": 3.16,
         "a comment on the Conversation tab and one in a document's margin quote into their thread's reply box, and offer no Define": 3.91,
-        "a message on the Conversation tab and on the Agents page sets the composer to reply to it with the quote, and one read in the Inbox quotes into its thread's reply box": 4.48,
+        "a message quotes into its thread's reply box on the Conversation tab and in the Inbox, and on the Agents page into the composer that replies to it": 4.48,
         "a reply under an answered ask quotes into its thread's reply box, and a reply in an open ask's thread into the ask's answer box with no Define": 2.81,
         "an agent thread read in the Inbox quotes into its composer": 2.6,
         "in the Inbox the bar over an ask's question and first option offers Quote reply and Define, and both quote each shown block in Markdown": 2.36,
@@ -2947,6 +2947,7 @@
         "agents-row-message: a row's targeted message card draws every form of a stored reference through the renderer": 2.85,
         "agents-row-reply/direct-message: a row's reply to a message sent on no issue draws every form but a question id through the renderer": 2.54,
         "agents-row-reply: a row's reply turn draws every form of a stored reference through the renderer": 2.01,
+        "reply-quote: the quote above a reply draws every form of its parent's references as a name inside its link": 3.02,
         "session-switch-answer: the header's line after a model switch draws every form but a question id of the session's answer through the renderer": 3.96
       },
       "reading-answers.e2e.ts": {
@@ -2969,8 +2970,7 @@
         "issue-decision: a decision's paragraph draws every form of a stored reference through the renderer": 2.79,
         "issue-page-history-handoff-body: a handoff's field of words in the new page's history draws every form but a question id through the renderer": 3.7,
         "issue-page-history-turn: an agents' thread turn in the new page's history draws a stored key, an address and a party through the renderer": 4.02,
-        "node-row-words: a comment's row on the new issue page draws every form but a question id through the renderer": 3.2,
-        "reply-quote: the quote above a reply draws every form of its parent's references as a name inside its link": 3.02
+        "node-row-words: a comment's row on the new issue page draws every form but a question id through the renderer": 3.2
       },
       "reading-documents.e2e.ts": {
         "approval-review-reason: a reviewer's reason in the Reviews dialog draws every form of a stored reference through the renderer": 3.34,

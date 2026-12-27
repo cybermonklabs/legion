@@ -34,6 +34,7 @@ import {
   ORDER_MESSAGE,
 } from "./ask-card-fixtures";
 import { itemOf, waitingOf } from "./dashboard-support";
+import { openedTurnThread } from "./editor";
 import { setModelRules } from "./fake-model-helpers";
 import { describeFocus, frameAndTask } from "./focus";
 import { nextFrames, scrollOffsets } from "./frames";
@@ -993,7 +994,7 @@ test("a comment drawn under its block in a document quotes into its thread's rep
 });
 
 // SLOW(>=2s): three pages - the Conversation tab, the Agents page and the Inbox - each quoted once.
-test("a message on the Conversation tab and on the Agents page sets the composer to reply to it with the quote, and one read in the Inbox quotes into its thread's reply box", async ({
+test("a message quotes into its thread's reply box on the Conversation tab and in the Inbox, and on the Agents page into the composer that replies to it", async ({
   page,
 }) => {
   await page.setViewportSize(WIDE);
@@ -1022,21 +1023,18 @@ test("a message on the Conversation tab and on the Agents page sets the composer
   });
 
   await page.goto(`/issues/${issue.key}/conversation`);
-  const turn = page.locator(`[data-turn="comment:${message.id}"]`);
+  const turn = await openedTurnThread(page, page.locator(`[data-turn="comment:${message.id}"]`));
+  const box = turn.getByRole("textbox", { name: "Reply" });
+  await expect(box).toBeVisible();
+  await releaseFocus(page);
   const body = turn.locator(".dispatch-markdown").first();
   await expect(body).toContainText("The ledger follows on Thursday.");
   await selectAcross(body, "The ledger", body, ".");
   expect(await barActions(page)).toEqual(["Quote replyq"]);
   await page.keyboard.press("q");
-  const docked = page
-    .getByRole("form", { name: "Comment composer" })
-    .filter({ has: page.getByRole("textbox", { exact: true, name: "Comment" }) });
-  await expectQuoted(
-    docked.getByRole("textbox", { exact: true, name: "Comment" }),
-    "> The ledger follows on **Thursday**.\n\n"
-  );
-  await expect(docked).toContainText("Replying to");
+  await expectQuoted(box, "> The ledger follows on **Thursday**.\n\n");
 
+  page.on("dialog", (dialog) => void dialog.accept());
   await page.goto("/agents");
   const row = page.locator(`[data-agent-row="${THREAD_SESSION.session_id}"]`);
   await row.locator("[data-agent-toggle]").click();
@@ -1055,7 +1053,7 @@ test("a message on the Conversation tab and on the Agents page sets the composer
 
   await page.goto("/");
   await selectRow(page, replyRowId(conversation));
-  const thread = inboxPane(page).locator('[data-inbox-thread-body="message"]');
+  const thread = inboxPane(page).locator('[data-inbox-thread-body="comment"]');
   const answer = thread.locator(".dispatch-markdown").filter({ hasText: "It moved" });
   await expect(answer).toBeVisible();
   await selectAcross(answer, "It moved", answer, "runner.");

@@ -453,8 +453,13 @@ test("E7b and Retry: removing a prefilled mention creates a plain reply, and ret
   await setSessionSendStatus("planner", 404);
   await createProject({ key: "CORE", name: "Core" });
   const issue = await createIssue({ project: "CORE", title: "Reply behavior" });
-  const parent = await createComment(issue.key, {
-    body: "Parent",
+  const parent = await createComment(
+    issue.key,
+    { body: "Parent" },
+    { actor: { id: planner.session_id, kind: "session" }, as: "agent" }
+  );
+  const named = await createComment(issue.key, {
+    body: "Take a look",
     delivery: "steer",
     mentions: [{ target: "session:planner" }],
   });
@@ -463,11 +468,8 @@ test("E7b and Retry: removing a prefilled mention creates a plain reply, and ret
   try {
     const page = await alice.newPage();
     await page.goto(`/issues/${issue.key}/conversation`);
-    const card = page
-      .getByRole("list", { name: "Conversation turns" })
-      .locator(":scope > li")
-      .filter({ hasText: "Parent" });
-    await card.getByRole("button", { name: "Reply" }).click();
+    const turns = page.getByRole("list", { name: "Conversation turns" }).locator(":scope > li");
+    await turns.filter({ hasText: "Parent" }).getByRole("button", { name: "Reply" }).click();
     const composer = page.getByRole("form", { name: "Comment composer" });
     await expect(composer.getByLabel("Comment")).toHaveValue(
       "[@Planner](dispatch://agent/planner) "
@@ -480,9 +482,12 @@ test("E7b and Retry: removing a prefilled mention creates a plain reply, and ret
     const retry = page.waitForResponse(
       (candidate) =>
         candidate.request().method() === "POST" &&
-        candidate.url().endsWith(`/api/v1/comments/${parent.id}/deliveries`)
+        candidate.url().endsWith(`/api/v1/comments/${named.id}/deliveries`)
     );
-    await card.getByRole("button", { name: "Retry" }).click();
+    await turns
+      .filter({ hasText: "Take a look" })
+      .getByRole("button", { exact: true, name: "Retry" })
+      .click();
     expect((await retry).request().postDataJSON()).toEqual({
       delivery: "steer",
       target: "session:planner",

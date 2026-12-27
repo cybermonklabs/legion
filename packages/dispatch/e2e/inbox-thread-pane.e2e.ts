@@ -277,21 +277,21 @@ test("a comment thread, a message conversation and an Agent thread are drawn ali
     const page = await alice.newPage();
     await holdReadMarks(page);
     await page.goto("/");
-    for (const [id, kind] of [
-      [replyRowId(seeded.comment), "comment"],
-      [replyRowId(seeded.message), "message"],
-      [agentRowId(seeded.agent), "agent"],
+    for (const [id, kind, name] of [
+      [replyRowId(seeded.comment), "comment", "the comment thread"],
+      [replyRowId(seeded.message), "comment", "the message conversation"],
+      [agentRowId(seeded.agent), "agent", "the Agent thread"],
     ] as const) {
       await selectRow(page, id);
       const body = inboxPane(page).locator(`[data-inbox-thread-body="${kind}"]`);
-      await expect(body, kind).toBeVisible();
+      await expect(body, name).toBeVisible();
       await expect(
         body.getByRole("button", { name: "Show 3 earlier replies" }),
-        kind
+        name
       ).toBeVisible();
-      await expect(body.locator("[data-inbox-thread-turn]"), kind).toHaveCount(3);
-      await expect(body.locator("[data-inbox-thread-unread]"), kind).toHaveCount(2);
-      await expect(body.getByText("New", { exact: true }), kind).toHaveCount(2);
+      await expect(body.locator("[data-inbox-thread-turn]"), name).toHaveCount(3);
+      await expect(body.locator("[data-inbox-thread-unread]"), name).toHaveCount(2);
+      await expect(body.getByText("New", { exact: true }), name).toHaveCount(2);
     }
   } finally {
     await alice.close();

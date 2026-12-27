@@ -20,7 +20,7 @@ import {
   scopedTo,
   seedReadingWorld,
 } from "./reading-rows";
-import { conversationTurn, expectStatusMark, RENDERED_BODY } from "./reference-surfaces";
+import { expectStatusMark, RENDERED_BODY } from "./reference-surfaces";
 import { expect, test } from "./test";
 
 const readingAgent = {
@@ -67,24 +67,6 @@ test("event-line: an Activity event's line draws every form of the record's text
   await expect(line).toHaveCount(1);
 
   await expectReadsReferences(line.locator(".dispatch-markdown"), world, "link");
-});
-
-test("reply-quote: the quote above a reply draws every form of its parent's references as a name inside its link", async ({
-  page,
-}) => {
-  const world = await seedReadingWorld();
-  const parent = await createComment(world.host.key, { body: readingText(world) }, readingAgent);
-  const reply = await createComment(world.host.key, {
-    body: "Reading it now.",
-    reply_to: parent.id,
-  });
-
-  await page.goto(`/issues/${world.host.key}/conversation`);
-  const quote = conversationTurn(page, "comment", reply.id).locator(
-    "a[href] [data-markdown-preview]"
-  );
-
-  await expectReadsReferences(quote, world, "inert");
 });
 
 // SLOW(>=2s): the reading world's seeding and a handoff, then one cold load of the Conversation

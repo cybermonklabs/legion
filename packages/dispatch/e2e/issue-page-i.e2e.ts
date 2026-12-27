@@ -596,9 +596,12 @@ function rowsOfTheWholeIssue(seeded: WholeIssueSeed): Record<string, number> {
     ask: 2,
     check: checks,
     child_issue: seeded.children.keys.length,
-    comment: seeded.comments.threads.length + seeded.comments.replies.length + 1,
+    comment:
+      seeded.comments.threads.length +
+      seeded.comments.replies.length +
+      1 +
+      Object.keys(seeded.messages).length,
     decision: seeded.decisions.length,
-    message: Object.keys(seeded.messages).length,
     plan_task: seeded.planTasks.length,
     requirement: seeded.requirements.length + 1,
     result: checks - 1,
@@ -4141,7 +4144,8 @@ test("an editable row shows it takes typing under the pointer and at focus, and 
     const failure = results
       .find((check) => check.block_id === seeded.checks.failed)
       ?.results?.find((result) => result.verdict === "fail");
-    if (failure === undefined) throw new Error("The fixture did not record its deliberate failure.");
+    if (failure === undefined)
+      throw new Error("The fixture did not record its deliberate failure.");
     await retractCheckResult(
       failure.id,
       { reason: "This failure was seeded for the open issue." },

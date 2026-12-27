@@ -45,7 +45,7 @@ test("an issue and its ask show a cross-project message and structural backlinks
   const issueReferences = page.getByTestId("issue-header").getByRole("region", {
     name: "Referenced by",
   });
-  await expect(issueReferences).toContainText(`Message · ${source.key}`);
+  await expect(issueReferences).toContainText(`Comment · ${source.key}`);
   await expect(issueReferences).toContainText(`Depends on ${target.key} and`);
   await expectIssueReference(
     issueReferences.locator(`a[data-dispatch-ref="dispatch://${target.key}"]`),
@@ -81,7 +81,7 @@ test("an issue and its ask show a cross-project message and structural backlinks
   const phoneCard = await askCard(page, decision.id);
   await phoneCard.getByRole("button", { name: /^Referenced by \(1\)$/ }).click();
   await expect(phoneCard.getByRole("region", { name: "Referenced by" })).toContainText(
-    `Message · ${source.key}`
+    `Comment · ${source.key}`
   );
 
   const phoneAsk = testInfo.outputPath("referenced-by-ask-card-390.png");
@@ -96,7 +96,7 @@ test("an issue and its ask show a cross-project message and structural backlinks
   await expect(desktopCard).toBeVisible();
   await desktopCard.getByRole("button", { name: /^Referenced by \(1\)$/ }).click();
   await expect(desktopCard.getByRole("region", { name: "Referenced by" })).toContainText(
-    `Message · ${source.key}`
+    `Comment · ${source.key}`
   );
 
   const desktopAsk = testInfo.outputPath("referenced-by-ask-card-1440.png");
@@ -363,7 +363,7 @@ test("an issue's backlinks skip an edge of a node kind this build does not know"
   const header = page.getByTestId("issue-header");
   await header.getByRole("button", { name: /^Referenced by \(2\)$/ }).click();
   const references = header.getByRole("region", { name: "Referenced by" });
-  await expect(references).toContainText(`Message · ${source.key}`);
+  await expect(references).toContainText(`Comment · ${source.key}`);
   await expect(references).toContainText(`Waiting on ${target.key} to land.`);
   await expectIssueReference(
     references.locator(`a[data-dispatch-ref="dispatch://${target.key}"]`),
@@ -407,7 +407,7 @@ test("an Inbox of twenty asks reads no backlinks until a card is opened", async 
 
   await panelControl.click();
   await expect(citedCard.getByRole("region", { name: "Referenced by" })).toContainText(
-    `Message · ${source.key}`
+    `Comment · ${source.key}`
   );
   expect(referenceReads).toBe(1);
 });

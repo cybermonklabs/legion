@@ -243,7 +243,7 @@ test("a search for an issue key names the issue in every hit that cites it, mark
     searchSession
   );
   await searchable(cited.key, "comment", comment.id);
-  await searchable(cited.key, "message", message.id);
+  await searchable(cited.key, "comment", message.id);
   const context = await asUser(browser, "alice");
 
   try {
@@ -251,8 +251,10 @@ test("a search for an issue key names the issue in every hit that cites it, mark
     await openSearchFromRail(page, false);
     await page.getByRole("combobox", { name: "Search" }).fill(cited.key);
     const dialog = page.getByRole("dialog", { name: "Search" });
-    for (const name of [/^comment /, /^message /]) {
-      const hit = dialog.getByRole("option", { name });
+    for (const id of [comment.id, message.id]) {
+      const hit = dialog
+        .getByRole("option", { name: /^comment / })
+        .and(dialog.locator(`#search-option-comment-${id}`));
       await expect(hit).toHaveCount(1);
       await expect(hit.locator("mark")).toHaveText([cited.key]);
       await expectIssueReference(hit.locator("[data-dispatch-ref]"), cited);
@@ -635,7 +637,7 @@ test("a project-document hit is grouped under the document and opens it; a messa
   );
   await searchable("sextant", "document", document.artifact.id);
   await searchable("sextant", "issue", issue.key);
-  await searchable("sextant", "message", message.id);
+  await searchable("sextant", "comment", message.id);
   const context = await asUser(browser, "alice");
 
   try {
@@ -656,8 +658,8 @@ test("a project-document hit is grouped under the document and opens it; a messa
       page.locator(`[role="presentation"][aria-label="${issue.key}: Sextant work"]`)
     ).toHaveAttribute("data-status", "triage");
 
-    await dialog.getByRole("option", { name: /^message / }).click();
-    await expect(page).toHaveURL(new RegExp(`/issues/${issue.key}/messages/${message.id}$`));
+    await dialog.getByRole("option", { name: /^comment / }).click();
+    await expect(page).toHaveURL(new RegExp(`/issues/${issue.key}/comments/${message.id}$`));
     await expect(page.getByRole("tab", { name: "Conversation" })).toHaveAttribute(
       "aria-selected",
       "true"

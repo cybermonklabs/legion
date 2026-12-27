@@ -363,10 +363,24 @@ test("the conversation is the outline and the history is in the panel", async ({
       await expect(page.getByRole("radio", { exact: true, name })).toHaveCount(0);
     }
     await openDetails(page);
-    await expect(await newestHistoryEntry(page)).toHaveAttribute(
-      "data-history-entry",
-      `thread:${seeded.betweenAgents.root}`
-    );
+    await expect
+      .poll(
+        async () => {
+          const receipt = (await allEvents(seeded.key)).find(
+            (event) =>
+              event.type === "comment.delivery" &&
+              event.payload.comment_id === seeded.betweenAgents.root
+          );
+          const newest = await (await newestHistoryEntry(page)).getAttribute("data-history-entry");
+          return receipt !== undefined && newest === `event:${receipt.id}`;
+        },
+        { message: "the history's newest entry is not the receipt of the agents' newest mention" }
+      )
+      .toBe(true);
+    await expect(
+      historyPanel(page).locator('[data-history-entry^="thread:"]').first(),
+      "the history's newest thread is not the one between the agents"
+    ).toHaveAttribute("data-history-entry", `thread:${seeded.betweenAgents.root}`);
     await expect(
       marginShell(page).getByText("Thread 1 opens here.", { exact: false }),
       "Details draws a comment a person took part in, which is the outline's"

@@ -41,8 +41,8 @@ test("a picked party is the text's own reference: no mentions array, and the com
     const page = await alice.newPage();
     await page.goto(`/issues/${issue.key}/conversation`);
     const field = commentField(page);
-    await pickReference(field, "@Planner", /^Planner\b/);
-    await expect(field).toHaveValue(plannerMention);
+    await pickReference(field, "/aside @Planner", /^Planner\b/);
+    await expect(field).toHaveValue(`/aside ${plannerMention}`);
     await field.press("End");
     await field.pressSequentially(" please look.");
 
@@ -168,7 +168,7 @@ test("one party named twice delivers once, eleven are refused, and a person alon
     await page.goto(`/issues/${issue.key}/conversation`);
     const field = commentField(page);
 
-    await field.fill(`${plannerMention} and ${plannerMention} again.`);
+    await field.fill(`/aside ${plannerMention} and ${plannerMention} again.`);
     expect((await send(page, issue.key)).status()).toBe(201);
     await expect
       .poll(() => getSentMessages())
@@ -292,7 +292,7 @@ test("a party a draft names outside code is delivered to once, whatever the same
 
     const fence = "```";
     await commentField(page).fill(
-      `${plannerMention} please look.\n\n${fence}\n${plannerMention}\n${fence}`
+      `/aside ${plannerMention} please look.\n\n${fence}\n${plannerMention}\n${fence}`
     );
     await expect(page.getByRole("list", { name: "Mention targets" })).toHaveText(
       `session:${plannerSession.session_id}`

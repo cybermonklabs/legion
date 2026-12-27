@@ -951,7 +951,7 @@ test("old bundle keeps unsent work when its upgrade is refused", async ({
         .getByRole("form", { name: "Comment composer" })
         .getByRole("textbox", { name: "Comment" });
       await expect(composer).toBeVisible();
-      await expect(page.getByText("Initial comment citing", { exact: false })).toBeVisible();
+      await expect(page.getByRole("button", { name: /^Initial comment citing/ })).toBeVisible();
       await expect
         .poll(
           () => questionMapReads.length,

@@ -1849,7 +1849,7 @@ const TEXT_BOXES = [
 const PICK_LIST_GROUPS = [
   ["Search", 2, false],
   ["Issues and Inbox", 8, false],
-  ["Agents", 2, false],
+  ["Agents", 1, false],
   ["Documents", 4, false],
   ["Issue properties and Settings", 6, true],
   ["Delivery", 2, false],

@@ -1300,6 +1300,12 @@ function expectReads(traffic: ApiRequests, data: AskTodaySeed, surface: string):
   );
   const replyPaneReads = new Set([askRead(data.records.thread), issue, `${issue}/messages`]);
   const commentThreadRead = `${api}/comments/${data.threads.comment}`;
+  const drawerThreadReads = new Set([
+    commentThreadRead,
+    `${api}/comments/${data.threads.message}`,
+    `${api}/comments/${data.threads.daemon}`,
+    `${issue}?artifacts=documents&versions=latest`,
+  ]);
   const inbox =
     surface.startsWith("Inbox") || surface.startsWith("reading pane") || surface === "ThreadBody";
   const done = surface.startsWith("Done");
@@ -1333,7 +1339,7 @@ function expectReads(traffic: ApiRequests, data: AskTodaySeed, surface: string):
       }
       if (surface === "Inbox drawer") {
         if (path === `${api}/me/asks/by-session`) return true;
-        if (path === commentThreadRead) return true;
+        if (drawerThreadReads.has(path)) return true;
         return replyPaneReads.has(path) || askReads.has(path) || path === picture;
       }
       return false;

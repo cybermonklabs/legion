@@ -1,5 +1,5 @@
 /** @stack real the tab walks every page of the server's paged comments route and reads the issue's
- *  asks, messages and handoffs over 3,500 comments the server holds, and the rows bound the wall
+ *  asks and handoffs over 3,500 comments the server holds, and the rows bound the wall
  *  clock from the press, which neither a recording nor a builder can stand in for */
 import type { CommentThreadPage } from "@legion/contracts";
 
@@ -182,7 +182,7 @@ function differ(ids: readonly string[], expected: ReadonlySet<string>) {
   };
 }
 
-const CARD_KINDS = ["comment", "ask", "message", "handoff"] as const;
+const CARD_KINDS = ["comment", "ask", "handoff"] as const;
 type CardKind = (typeof CARD_KINDS)[number];
 
 function cardsOf(seed: LargeConversation, kinds: readonly CardKind[]): Set<string> {
@@ -190,7 +190,6 @@ function cardsOf(seed: LargeConversation, kinds: readonly CardKind[]): Set<strin
     ask: seed.asks,
     comment: seed.roots,
     handoff: seed.handoffs,
-    message: seed.messages,
   };
   return new Set(kinds.flatMap((kind) => ids[kind].map((id) => `${kind}:${id}`)));
 }
@@ -399,11 +398,11 @@ test.describe(() => {
   });
 
   // SLOW(>=2s): opens the largest issue, then waits out the page's retries of the failed comments
-  test("when the largest issue's comments read fails, its Conversation says so and draws the asks, messages and handoffs the other reads returned", async ({
+  test("when the largest issue's comments read fails, its Conversation says so and draws the asks and handoffs the other reads returned", async ({
     browser,
   }) => {
     test.setTimeout(ROW_MS);
-    const expected = cardsOf(seed, ["ask", "message", "handoff"]);
+    const expected = cardsOf(seed, ["ask", "handoff"]);
     const context = await asUser(browser, "alice", DESKTOP);
     try {
       const page = await context.newPage();

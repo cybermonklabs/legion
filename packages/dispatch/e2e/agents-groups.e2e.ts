@@ -410,6 +410,7 @@ test("ticking two rows reads two selected, the composer names them, and a pill r
     await expect(agentGroupToggle(page, "idle")).toHaveAccessibleName("Idle (2, 2 selected)");
 
     const composer = page.getByRole("region", { name: "Broadcast" });
+    await composer.getByRole("textbox", { name: "Broadcast message" }).fill("/btw Report status.");
     await expect(composer.getByRole("heading")).toHaveText("Broadcast to 2 of 2 selected");
     const chips = composer.getByRole("list", { name: "Selected agents" }).getByRole("listitem");
     await expect(chips).toHaveCount(2);

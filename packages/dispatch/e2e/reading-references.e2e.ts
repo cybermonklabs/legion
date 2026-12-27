@@ -14,7 +14,7 @@ import {
   readingText,
   seedReadingWorld,
 } from "./reading-rows";
-import { conversationTurn, RENDERED_BODY, referenceAgent } from "./reference-surfaces";
+import { expandedComment, RENDERED_BODY, referenceAgent } from "./reference-surfaces";
 import { searchable } from "./search";
 import { expect, type Locator, type Page, test } from "./test";
 
@@ -36,7 +36,7 @@ async function hoverCard(page: Page, world: ReadingWorld, reference: string): Pr
     referenceAgent
   );
   await page.goto(`/issues/${world.host.key}/conversation`);
-  const link = conversationTurn(page, "message", referring.id).locator(
+  const link = (await expandedComment(page, referring.id)).locator(
     `a[data-dispatch-ref="${reference}"]`
   );
   await expect(link).toBeVisible();
@@ -65,9 +65,8 @@ test("body-reference-cards: a body of nothing but references draws each form inl
 
   await page.goto(`/issues/${world.host.key}/conversation`);
   for (const [index, { form, name, opens }] of forms.entries()) {
-    const region = conversationTurn(page, "message", alone[index] ?? "").getByRole("region", {
-      name: "References",
-    });
+    const turn = await expandedComment(page, alone[index] ?? "");
+    const region = turn.getByRole("region", { name: "References" });
     const card = region.getByRole("link");
     await expect(card, `the ${form} alone draws its one card`).toHaveCount(1);
     await expect(card).toHaveAttribute("href", opens);
@@ -75,7 +74,7 @@ test("body-reference-cards: a body of nothing but references draws each form inl
     await expect(region).not.toContainText("dispatch://");
   }
 
-  const turn = conversationTurn(page, "message", message.id);
+  const turn = await expandedComment(page, message.id);
   await expectReadsForms(turn.locator(RENDERED_BODY), forms, "link");
   await expect(turn.getByRole("region", { name: "References" })).toHaveCount(0);
 });
@@ -93,7 +92,7 @@ test("dispatch-reference-card: a card's two lines draw every form of its target'
   );
 
   await page.goto(`/issues/${world.host.key}/conversation`);
-  const card = conversationTurn(page, "message", referring.id)
+  const card = (await expandedComment(page, referring.id))
     .getByRole("region", { name: "References" })
     .getByRole("link");
   await expect(card).toHaveCount(1);

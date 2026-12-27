@@ -365,7 +365,7 @@ async function seedSecondIssue(
   const note = await createComment(
     issue.key,
     { body: "The second issue's note to its people." },
-    as(PLANNER)
+    { login: OTHER }
   );
   await putIssueState(issue.key, { last_read_seq: (await getIssue(issue.key)).last_seq });
   const root = await createComment(

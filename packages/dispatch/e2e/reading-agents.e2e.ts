@@ -83,6 +83,23 @@ test("agents-row-reply: a row's reply turn draws every form of a stored referenc
   await expectReadsReferences(body, world, "link");
 });
 
+test("reply-quote: the quote above a reply draws every form of its parent's references as a name inside its link", async ({
+  page,
+}) => {
+  const world = await seedReadingWorld();
+  const asked = await messageTheSession(world.host.key, readingText(world));
+  const reply = (await replyToCommentDelivery(
+    asked.id,
+    { attempt: 1, body: "Reading it now." },
+    { id: READING_SESSION_ID, kind: "session" }
+  )) as Comment;
+  const row = await openReadingRow(page);
+  const quote = row.locator(
+    `li[data-reply][data-turn="comment:${reply.id}"] a[href] [data-markdown-preview]`
+  );
+  await expectReadsReferences(quote, world, "inert");
+});
+
 // SLOW(>=2s): the reading world's listener and API writes and a message, then the Agents page's
 test("agents-row-message: a row's targeted message card draws every form of a stored reference through the renderer", async ({
   page,

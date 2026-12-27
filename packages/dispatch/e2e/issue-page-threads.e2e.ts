@@ -768,7 +768,6 @@ test("each row draws its kind, its first line, who is in it, its last activity a
       }
       expect(markOfRow(seed.messages.third), "the third message thread's mark").toBe("1");
       expect(markOfRow(seed.asks.open), "the open ask's mark").toBe("1");
-      expect(markOfRow(seed.messages.note), "the agent's note carries a mark").toBeNull();
       expect(
         drawn.find((row) => row.id === seed.comments.remark)?.people,
         `the remark's row ${at} does not name the Legion daemon by its words and key`
@@ -804,6 +803,15 @@ test("each row draws its kind, its first line, who is in it, its last activity a
           `the first message thread keeps its mark ${at} once opened`
         ).toHaveCount(0);
       }
+
+      await pickChoice(page, "agents");
+      await drawEveryPage(page, `Agents ${at}`);
+      const agentsNote = threadRow(page, seed.messages.note);
+      await expect(agentsNote, `Agents ${at} draws no row of the agent's note`).toHaveCount(1);
+      await expect(
+        agentsNote.locator(SELECTORS.mark),
+        `the agent's note carries a mark ${at}`
+      ).toHaveCount(0);
     }
 
     const second = seed.second;
@@ -1017,9 +1025,17 @@ test("an opened thread draws each reply under the entry it answers, with one box
         `the record ${at} draws no box at its foot`
       ).toHaveCount(1);
       expect(
-        (await drawnEntries(page)).filter((entry) => entry.edit),
-        `a message ${at} carries Edit`
-      ).toEqual([]);
+        (await drawnEntries(page))
+          .filter((entry) => entry.edit)
+          .map((entry) => entry.id)
+          .sort(),
+        `Edit ${at} stands on other than the reader's own posts`
+      ).toEqual(
+        record.entries
+          .filter(({ author }) => author.kind === "user" && author.id === READER)
+          .map((entry) => entry.id)
+          .sort()
+      );
 
       if (marked !== null) {
         await marked;

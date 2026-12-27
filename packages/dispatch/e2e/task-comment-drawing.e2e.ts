@@ -589,22 +589,20 @@ test("task drawing/body-controls: comment, message and broadcast bodies keep the
     ).toEqual([]);
     evidence.add({ input: { mode: "DisplayBody tree", tree }, kind });
   }
-  const turns = written
-    .filter(({ kind }) => kind !== "broadcast")
-    .map(({ id, kind }) => `${kind}:${id}`);
+  const posts = written.filter(({ kind }) => kind !== "broadcast");
   for (const stripped of [false, true]) {
     const alice = await asUser(browser, "alice");
     try {
       if (stripped) await serveWithoutDisplayTrees(alice);
       const page = await alice.newPage();
       await page.goto(`/issues/${issueKey}/conversation`);
-      for (const turn of turns) {
-        const body = page.locator(`[data-turn="${turn}"] .dispatch-markdown`).first();
-        await expectCompleted(body, `the ${turn} body`);
-        const text = await shownText(body, `the ${turn} body`);
-        expect(markerAbsence(text, form), turn).toEqual([]);
+      for (const { id, kind } of posts) {
+        const body = page.locator(`[data-turn="comment:${id}"] .dispatch-markdown`).first();
+        await expectCompleted(body, `the ${kind} body`);
+        const text = await shownText(body, `the ${kind} body`);
+        expect(markerAbsence(text, form), kind).toEqual([]);
         evidence.add({
-          mount: `Conversation ${turn}`,
+          mount: `Conversation ${kind}`,
           render: await renderMode(body),
           shown: text,
           stripped,

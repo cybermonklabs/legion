@@ -127,7 +127,7 @@ test("the issue page and the document margin mark an edited message and a delete
     await expect(deletedLine(deletedRow)).toHaveText(/^Deleted by alice · /);
     await expect(page.getByText("The ledger replays twice at 02:00.")).toHaveCount(0);
     await expect(
-      references.locator(`a[href="/issues/${issue.key}/messages/${message.id}"]`)
+      references.locator(`a[href="/issues/${issue.key}/comments/${message.id}"]`)
     ).toHaveText("Corrected: the export runs at 02:00 UTC. · edited");
   } finally {
     await alice.close();

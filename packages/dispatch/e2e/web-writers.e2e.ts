@@ -34,7 +34,7 @@ import {
   setNewIssueSettings,
   takeDirectPost,
 } from "./api";
-import { focusRow, openIssue } from "./issue-page-g";
+import { rowFacts } from "./issue-page-m";
 import { withIssuePage } from "./issue-page-option";
 import {
   CHOOSER,
@@ -596,9 +596,8 @@ test("Retry from the issue page's delivery facts makes a new attempt of the comm
     const page = await alice.newPage();
     await page.setViewportSize({ height: 900, width: 1440 });
     const messageRoutes = messageRouteRequests(page);
-    await openIssue(page, issue);
-    await focusRow(page, id);
-    const deliveries = page.locator("[data-deliveries]");
+    const facts = await rowFacts(page, issue, id);
+    const deliveries = facts.locator("[data-deliveries]");
     await expectRetried(
       page,
       id,
