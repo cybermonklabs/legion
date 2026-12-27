@@ -367,6 +367,15 @@ func TestDiskAndPacksStayBounded(t *testing.T) {
 func keepTempDirsInMemory(t *testing.T) {
 	t.Helper()
 	const memoryRoot = "/dev/shm"
+	const requiredBytes = 16 << 20
+	var space syscall.Statfs_t
+	if err := syscall.Statfs(memoryRoot, &space); err != nil || space.Bsize <= 0 {
+		return
+	}
+	requiredBlocks := (requiredBytes + uint64(space.Bsize) - 1) / uint64(space.Bsize)
+	if uint64(space.Bavail) < requiredBlocks {
+		return
+	}
 	probe, err := os.MkdirTemp(memoryRoot, "conflicts-")
 	if err != nil {
 		return
@@ -395,7 +404,7 @@ func diskUse(t *testing.T, dir string) int64 {
 		if !ok {
 			return fmt.Errorf("%s has no stat", info.Name())
 		}
-		used += stat.Blocks * 512
+		used += max(stat.Blocks*512, (info.Size()+4095)&^4095)
 		return nil
 	})
 	if err != nil {
