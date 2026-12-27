@@ -200,6 +200,30 @@ func TestDeliveryCheckCatchUpRereadCountsARunWhoseRepositoryReadFailsAsUnavailab
 	}
 }
 
+func TestDeliveryCheckCatchUpCarriesTheOwedGapOfAnEarlierRequestIntoTheNewest(t *testing.T) {
+	t.Parallel()
+	rig := newChecksRig(t)
+	const owed = 70401
+	first, _ := rig.storeARunGitHubDeletedBeforeTheReread(owed)
+	rig.github.answerRepositoryWith(http.StatusInternalServerError)
+	rig.catchUp(checksStart)
+	rig.requireGap("control: after the first request's pass", first, owed, "unavailable", "run_not_found", 1)
+
+	scope := runsStepScope(rig.settings.DeployRepo, rig.settings.PRChecksWorkflowPath, rig.settings.Production())
+	if err := RecordReconcileProgress(rig.ctx, rig.pool, checksRunsStep, scope, checksStart.Add(50*time.Minute)); err != nil {
+		t.Fatalf("move the poll's cursor past run %d's creation: %v", owed, err)
+	}
+	rig.github.answerRepositoryWith(http.StatusOK)
+	newest := checksStart.Add(55 * time.Minute)
+	rig.request(newest)
+	rig.catchUp(checksStart.Add(time.Hour))
+	if !rig.gapKept(newest, owed) {
+		t.Fatalf("the newest request, whose window starts after run %d's creation, kept no gap of it, which the request at %s left unavailable; want it carried: a newer request may not drop a run an earlier one still owes",
+			owed, first.Format(time.RFC3339))
+	}
+	rig.requireGap("after the newest request's pass", newest, owed, "deleted", "", 1)
+}
+
 func TestDeliveryCheckCatchUpRereadBoundToANewerRunStillReadsAnOlderRunOfThePollsWindow(t *testing.T) {
 	t.Parallel()
 	rig := newChecksRig(t)
