@@ -75,6 +75,16 @@ func CaptureCILossRange(ctx context.Context, tx pgx.Tx, epoch int64, first, last
 	return captureCILossRange(ctx, tx, epoch, first, last, last, earliest, observed, true)
 }
 
+// CaptureCIUnprovedRange records first..last of the copy stream epoch for receipt-backed recovery
+// where the copy durable cannot say which of those copies left the stream: a replaced consumer
+// counts from its own start, so it proves nothing about the copies before its first delivery. The
+// range is not marked as the durable's proof, so the repair reads it only once the stream's first
+// sequence has passed last, and then only receipts whose copies were never applied. No copy in it
+// was published before earliest. It runs under the intake's position lock.
+func CaptureCIUnprovedRange(ctx context.Context, tx pgx.Tx, epoch int64, first, last uint64, earliest, observed time.Time) (unknown string, err error) {
+	return captureCILossRange(ctx, tx, epoch, first, last, last, earliest, observed, false)
+}
+
 func captureCILossRange(ctx context.Context, tx pgx.Tx, epoch int64, first, last, retained uint64,
 	earliest, observed time.Time, proved bool) (unknown string, err error) {
 	if epoch == 0 || first == 0 || last < first {

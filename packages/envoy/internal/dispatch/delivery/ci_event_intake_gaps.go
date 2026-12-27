@@ -299,15 +299,20 @@ func watchCIPosition(ctx context.Context, pool *store.Pool, positionKey string, 
 			observed = now
 		}
 		for _, gap := range finding.gaps {
-			if gap.reason != ciGapRetentionPrefix {
+			capture, last := cievents.CaptureCILossRange, gap.lastSeq
+			switch gap.reason {
+			case ciGapRetentionPrefix:
+			case ciGapConsumerRecreated:
+				capture, last = cievents.CaptureCIUnprovedRange, reading.lastSeq
+			default:
 				continue
 			}
-			unknown, err := cievents.CaptureCILossRange(ctx, tx, gap.epoch, gap.firstSeq, gap.lastSeq, gap.from, observed)
+			unknown, err := capture(ctx, tx, gap.epoch, gap.firstSeq, last, gap.from, observed)
 			if err != nil {
 				return finding, nil, err
 			}
 			if unknown != "" && finding.recoveryUnknown == "" {
-				finding.recoveryUnknown, finding.recoveryFirstSeq, finding.recoveryLastSeq = unknown, gap.firstSeq, gap.lastSeq
+				finding.recoveryUnknown, finding.recoveryFirstSeq, finding.recoveryLastSeq = unknown, gap.firstSeq, last
 			}
 		}
 	} else if watchLoss && stored.stored {
