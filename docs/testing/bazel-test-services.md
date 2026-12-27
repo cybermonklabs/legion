@@ -66,7 +66,7 @@ An earlier marker cannot authorize a new restore; after falling back to disk, th
 
 Envoy's `tests3` accepts `TESTS3_WEED` as the runfiles path of `//bazel/seaweedfs:weed`, with that label in `data`.
 It also accepts the endpoint and supporting variables supplied by the `seaweedfs` service.
-Without either, `tests3.Start` starts no container: it fails the test by name under Bazel and on GitHub Actions, and skips it by name elsewhere.
+Without either, `tests3.Start` starts no container: it fails the test, naming `bazel test` of its target.
 
 The migrated ClickHouse services in `//bazel/clickhouse` use a cached native backup of `events` and a startup file with its role definitions, grants and migration records.
 The `state_before_*` targets apply only the migrations older than their cutoff, and `state_ci_wait_volume` also loads the historical CI rows before taking the backup.

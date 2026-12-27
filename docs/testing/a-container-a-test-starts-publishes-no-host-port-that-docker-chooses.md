@@ -23,7 +23,7 @@ A server gets its address in one of three ways, by what it is:
 
 - A server the test does not test as an image is the Bazel-fetched build, which the target starts as one of its services ([Optional servers for a target](running-tests-with-bazel.md#optional-servers-for-a-target)).
   On Linux, a bound, non-listening socket holds each kernel-chosen port across local addresses while a server that sets `SO_REUSEADDR` binds beside it.
-  Where a target gives no such server, a test that needs it fails by name, or skips by name outside CI, as `tests3.Start` does; the test's message names the route, `bazel test <the test's target>`.
+  Where a target gives no such server, a test that needs it fails, as `tests3.Start` does, and its message names the route: `bazel test <the test's target>`.
 
 - A server that binds port 0 and logs its port runs on the host's network, where Docker publishes nothing and the kernel chooses the port at the server's own bind.
   The start tells the server to bind port 0 on a loopback address (nats-server's `-a <loopback> -p -1`) and reads the address from the line the server logs once it listens (`Listening for client connections on <addr>:<port>`).

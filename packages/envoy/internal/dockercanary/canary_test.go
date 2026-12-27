@@ -42,6 +42,11 @@ func image(t *testing.T, variable string) string {
 	return reference
 }
 
+func limited(config *container.HostConfig) {
+	config.NanoCPUs = 1_000_000_000
+	config.Memory = 128 << 20
+}
+
 func start(t *testing.T) (testcontainers.Container, string) {
 	t.Helper()
 	return serve(t, image(t, declaredEnv), testbridge.DefaultBridge)
@@ -51,6 +56,7 @@ func serve(t *testing.T, reference, on string, options ...testcontainers.Contain
 	t.Helper()
 	ctx := t.Context()
 	started, err := testcontainers.Run(ctx, reference, append(options,
+		testcontainers.WithHostConfigModifier(limited),
 		testcontainers.WithCmd("sh", "-c", `trap 'exit 0' TERM; httpd -f -p 80 -h /etc & wait`),
 		testcontainers.WithExposedPorts("80/tcp"),
 		testbridge.NoPublish(),
@@ -289,7 +295,10 @@ func sleeper(t *testing.T, modify func(*container.HostConfig)) testcontainers.Co
 	t.Helper()
 	started, err := testcontainers.Run(t.Context(), image(t, declaredEnv),
 		testcontainers.WithCmd("sh", "-c", `trap 'exit 0' TERM; sleep 600 & wait`),
-		testcontainers.WithHostConfigModifier(modify),
+		testcontainers.WithHostConfigModifier(func(config *container.HostConfig) {
+			limited(config)
+			modify(config)
+		}),
 		testbridge.NoPublish(),
 	)
 	t.Cleanup(func() { _ = testcontainers.TerminateContainer(started) })

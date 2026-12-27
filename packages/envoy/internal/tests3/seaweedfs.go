@@ -104,10 +104,7 @@ func serverFor(t testing.TB) server {
 		if _, configured := os.LookupEnv(weedEnv); configured {
 			return startWeedServer(t)
 		}
-		if os.Getenv("TEST_SRCDIR") != "" || os.Getenv("GITHUB_ACTIONS") == "true" {
-			t.Fatal(noServer)
-		}
-		t.Skip(noServer)
+		t.Fatal(noServer)
 	}
 	if endpoint == "" {
 		t.Fatalf("%s is set but names no S3-compatible server", endpointEnv)
