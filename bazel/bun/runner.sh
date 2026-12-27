@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
+printf 'runner.sh step %s starts\n' "$EPOCHREALTIME" >&2
 
 bun="$TEST_SRCDIR/$1"
 install=$2
@@ -158,6 +159,7 @@ else
   done
 fi
 
+printf 'runner.sh step %s copied, %s files\n' "$EPOCHREALTIME" "$(find "$ws" -type f 2>/dev/null | wc -l)" >&2
 if [ -n "$git_index" ]; then
   [ -f "$git_index" ] || { echo "runner.sh: --git-index: no list at $git_index" >&2; exit 2; }
   if [ -e "$ws/.git" ] || [ -L "$ws/.git" ]; then
@@ -176,6 +178,7 @@ if [ -n "$git_index" ]; then
     fi
 fi
 
+printf 'runner.sh step %s git added\n' "$EPOCHREALTIME" >&2
 if [ "$install" != - ]; then
   if [ "$store_in_copy" = true ]; then
     LC_ALL=C TAR_OPTIONS= tar -xf "$TEST_SRCDIR/$install" -C "$ws"
@@ -224,9 +227,11 @@ done
 PATH=$absolute
 export PATH
 
+printf 'runner.sh step %s install linked\n' "$EPOCHREALTIME" >&2
 if [ -n "${BUN_RUNNER_BEFORE:-}" ]; then
   (cd "$ws" && bash -euo pipefail -c "$BUN_RUNNER_BEFORE")
 fi
+printf 'runner.sh step %s before done, Bun starts\n' "$EPOCHREALTIME" >&2
 
 capped_command() {
   local script literal_bun blackhole
