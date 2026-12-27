@@ -1,13 +1,14 @@
 #!/usr/bin/env bash
 # run.sh <package> <changes> <seed> <parts> [-alone]: records the tests of a package of this checkout once, then
 # lets <parts> copies of mutate look for a wrong keep, each in a worktree of its own, and sums up.
-# The package is a directory from the repository's root, such as ./packages/envoy/internal/cistore.
+# The package is a directory from the repository's root, such as ./packages/envoy/internal/cistore. TOOLS
+# names the directory of this program's module, where the checkout is of another project.
 set -euo pipefail
 package=$1 changes=$2 seed=$3 parts=$4 alone=${5:-}
 root=$(git rev-parse --show-toplevel)
 work=$(mktemp -d)
 mkdir -p "$work/bin" "$work/out"
-(cd "$root/tools" && go build -o "$work/bin/" ./incremental/gotests ./incremental/gotests/mutate ./reusego/rewrite)
+(cd "${TOOLS:-$root/tools}" && go build -o "$work/bin/" ./incremental/gotests ./incremental/gotests/mutate ./reusego/rewrite)
 for i in $(seq 0 $((parts - 1))); do
   git -C "$root" worktree add --quiet --detach "$work/tree$i" HEAD
 done
@@ -24,9 +25,14 @@ def hear():
     line = json.loads(plug.stdout.readline())
     if "failed" in line: sys.exit(line["failed"])
     return line
+def ask(q, values=()):
+    say({"answer": {"asker": None, "questions": [q], "values": list(values)}})
+    a = hear()["answers"][0]
+    if isinstance(a, dict) and "first" in a:
+        return ask(q, [{"question": n, "value": ask(n)} for n in a["first"]])
+    return a["value"]
 hear()
-say({"answer": {"asker": None, "questions": [{"units": None}], "values": []}})
-units = [u["unit"] for u in hear()["answers"][0]["value"] if " Example" not in u["unit"]]
+units = [u["unit"] for u in ask({"units": None}) if " Example" not in u["unit"]]
 say({"run": {"id": 0, "units": [{"unit": u} for u in units]}})
 ends, complete = {}, {}
 while "done" not in (line := hear()):
@@ -54,7 +60,8 @@ done
 follower=$!
 code=0
 for pid in "${pids[@]}"; do wait "$pid" || code=1; done
-kill $follower
+pkill -P $follower || true
+kill $follower || true
 grep -h 'places for' "$work/out/0.log" || true
 [ $code = 0 ] || tail -n 5 "$work"/out/*.log
 python3 - "$work"/out/*.jsonl <<'PY'

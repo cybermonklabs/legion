@@ -131,6 +131,14 @@ func run() error {
 	}
 	for kind, list := range all {
 		fmt.Printf("%d places for %s\n", len(list), kind)
+		// Each part has places of its own, so no change is made twice.
+		var own []change
+		for i, c := range list {
+			if i%parts == mine {
+				own = append(own, c)
+			}
+		}
+		all[kind] = own
 	}
 	random := rand.New(rand.NewPCG(seed, uint64(mine)))
 	kinds := make([]string, 0, len(all))
