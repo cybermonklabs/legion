@@ -1,7 +1,6 @@
 kind: Changed
 body: |-
-  Inbox-open timing permits the focused comment and issue-message GET routes and
-  a decision block's readiness read, alongside the existing owner-list reads.
+  Inbox-open timing permits a decision block's readiness read.
   Dispatch's OpenAPI documents add
   `GET /api/v2/artifacts/{id}/blocks/{block_id}/readiness`, whose `admission` is
   `writable`, `read_only`, or `refused` with `code` and `otherwise`, and the `root`

@@ -1,8 +1,7 @@
 kind: Changed
 body: |-
-  The Dispatch server logs a timing ID for opted-in reads of one comment thread,
-  one issue-message conversation or one decision block's readiness, so an Inbox
-  open can join its focused read to the server request log.
+  The Dispatch server logs a timing ID for an opted-in read of one decision block's readiness,
+  so an Inbox open of a decision's question can join that read to the server request log.
 time: 2026-12-13T08:48:10Z
 custom:
   Issue: LINUX-3826
