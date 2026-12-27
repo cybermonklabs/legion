@@ -8,9 +8,14 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
+	"path/filepath"
 	"slices"
+	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -667,7 +672,57 @@ func TestAStepOffServerAnswersReadyzOnceItListens(t *testing.T) {
 
 //nolint:paralleltest // it orders its scan-counter reads behind ten-second sleeps for Postgres's idle statistics flush (waitForPostgresStats), waits out three readiness poll periods in six seconds, and holds /readyz to 1200 ms around the server's one-second health ping (checkReadyzDatabaseLoss); load could delay a flush past its read or break that bound.
 func TestAReadyServerReadsNoReleasePrerequisiteAgain(t *testing.T) {
+	t.Run("held", func(t *testing.T) { zzReadyRound(t, true) })
+	t.Run("free", func(t *testing.T) { zzReadyRound(t, false) })
+}
+
+// zzLastReader is the process of PostgreSQL that last read dashboard_build_assets, by its log.
+func zzLastReader(t *testing.T) int {
+	logs, err := filepath.Glob(filepath.Join(os.Getenv("TEST_UNDECLARED_OUTPUTS_DIR"), "postgres-*.log"))
+	if err != nil || len(logs) != 1 {
+		t.Fatalf("PostgreSQL's logs = %v, %v, want one", logs, err)
+	}
+	text, err := os.ReadFile(logs[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(string(text), "\n")
+	for n := len(lines) - 1; n >= 0; n-- {
+		if !strings.Contains(lines[n], "dashboard_build_assets where build") {
+			continue
+		}
+		_, rest, _ := strings.Cut(lines[n], "[")
+		number, _, _ := strings.Cut(rest, "]")
+		pid, err := strconv.Atoi(number)
+		if err != nil {
+			t.Fatalf("the process of %q: %v", lines[n], err)
+		}
+		t.Logf("the last read of dashboard_build_assets: %s", lines[n])
+		return pid
+	}
+	t.Fatal("PostgreSQL's log holds no read of dashboard_build_assets")
+	return 0
+}
+
+func zzReadyRound(t *testing.T, held bool) {
 	db := storetest.Open(t)
+	mark := func(what string) {
+		tx, err := db.Pool.Begin(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, statement := range []string{"set local log_statement = 'all'", "select 'ZZMARK " + what + "'"} {
+			if _, err := tx.Exec(t.Context(), statement); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := tx.Commit(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := db.Pool.Exec(t.Context(), "do $$ begin execute format('alter database %I set log_statement = %L', current_database(), 'all'); end $$"); err != nil {
+		t.Fatal(err)
+	}
 	env := stepEnvironment(t, db)
 	listRepairProject(t, db, env)
 	releaseResult(t, env, 0, "", "migrate")
@@ -675,6 +730,21 @@ func TestAReadyServerReadsNoReleasePrerequisiteAgain(t *testing.T) {
 	stepPostgresProxy(t, env, &blocked)
 	p := stepProcess(t, db, env)
 	waitReadyz(t, p)
+	mark("ready")
+	resume := func() {}
+	if held {
+		reader := zzLastReader(t)
+		if err := syscall.Kill(reader, syscall.SIGSTOP); err != nil {
+			t.Fatalf("hold process %d: %v", reader, err)
+		}
+		resume = sync.OnceFunc(func() {
+			if err := syscall.Kill(reader, syscall.SIGCONT); err != nil {
+				t.Errorf("release process %d: %v", reader, err)
+			}
+		})
+		t.Cleanup(resume)
+		t.Logf("held process %d at %s", reader, time.Now().UTC().Format(time.StampMilli))
+	}
 
 	tables := []string{"release_pass_receipts", "document_search_backfill", "session_titles_backfill", "issue_sessions_fill", "dashboard_build_assets"}
 	readScans := func() map[string]int64 {
@@ -682,6 +752,8 @@ func TestAReadyServerReadsNoReleasePrerequisiteAgain(t *testing.T) {
 	}
 	waitForPostgresStats(t)
 	before := readScans()
+	resume()
+	mark("before")
 	for _, table := range tables {
 		if before[table] == 0 {
 			t.Fatalf("%s: no scans recorded for prerequisite read", table)
@@ -694,6 +766,7 @@ func TestAReadyServerReadsNoReleasePrerequisiteAgain(t *testing.T) {
 	checkReadyzDatabaseLoss(t, p, &blocked)
 	waitForPostgresStats(t)
 	after := readScans()
+	mark("after")
 	t.Logf("Postgres release prerequisite scans: before %v; after %v", before, after)
 	assertTableStatsUnchanged(t, before, after)
 }
