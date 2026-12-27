@@ -208,7 +208,7 @@ func planGrants(ns, grant string) bool {
 		for _, verb := range []string{"create", "get", "update", "delete"} {
 			legion = append(legion, verb+" /secrets")
 		}
-		legion = append(legion, "get agents.x-k8s.io/sandboxes/status", "get /pods/log", "list /events")
+		legion = append(legion, "get agents.x-k8s.io/sandboxes/status", "get /pods/log", "create /pods/eviction", "list /events")
 		return slices.Contains(legion, grant)
 	case "agent-sandbox-system":
 		return grant == "get apps/deployments agent-sandbox-controller"

@@ -15,6 +15,7 @@ var (
 	_ runtime.Runtime             = (*Runtime)(nil)
 	_ runtime.IssuePodReader      = (*Runtime)(nil)
 	_ runtime.IssuePodReplacer    = (*Runtime)(nil)
+	_ runtime.IssuePodEvicter     = (*Runtime)(nil)
 	_ runtime.LaunchSessionNamer  = (*Runtime)(nil)
 	_ runtime.WorkspaceWorkReader = (*Runtime)(nil)
 	_ runtime.PodWorkspaceReader  = (*Runtime)(nil)

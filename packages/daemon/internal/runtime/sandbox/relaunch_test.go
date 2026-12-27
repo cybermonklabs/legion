@@ -59,6 +59,10 @@ func steps(t *testing.T, writes []action, sandboxName string) []string {
 			out = append(out, "suspend")
 		case w.resource == "sandboxes" && w.verb == "patch" && addressRecordPatch(w.patch):
 			out = append(out, "record addresses")
+		case w.resource == "sandboxes" && w.verb == "patch" && isMergePatch(w.patch):
+			out = append(out, "annotate")
+		case w.resource == "pods" && w.subresource == "eviction":
+			out = append(out, "evict")
 		case w.resource == "sandboxes":
 			out = append(out, w.verb+" sandbox")
 		case w.resource == "secrets":
@@ -213,7 +217,7 @@ func TestSpawnOverAnExistingSandbox(t *testing.T) {
 		})
 		g.suspendDelay.Store(int64(50 * time.Millisecond))
 		loc := g.spawn(workerSpec(t))
-		expectSteps(t, steps(t, g.writes(), name), "suspend", "create secret", "write template", "run", "record addresses")
+		expectSteps(t, steps(t, g.writes(), name), "annotate", "create secret", "write template", "run", "evict", "record addresses")
 		if loc.Sandbox.PodUID == "uid-pod-old" || loc.Sandbox.PodUID != string(g.pod(name).UID) {
 			t.Fatalf("returned %s; the old pod was uid-pod-old, the pod now is %s", loc.Sandbox.PodUID, g.pod(name).UID)
 		}
@@ -473,7 +477,7 @@ func TestALaunchReplacesTheIssueSandboxOfTheSupersededDiskShape(t *testing.T) {
 	name := SandboxName(workerToken)
 	g := supersededIssue(t)
 	loc := g.spawn(workerSpec(t))
-	expectSteps(t, steps(t, g.writes(), name), "suspend", "delete sandbox", "create sandbox", "create secret", "write template", "run", "record addresses")
+	expectSteps(t, steps(t, g.writes(), name), "annotate", "evict", "delete sandbox", "create sandbox", "create secret", "write template", "run", "record addresses")
 	s := g.sandbox(name)
 	if s == nil || s.UID == "uid-sandbox-superseded" || len(s.Spec.VolumeClaimTemplates) != 0 {
 		t.Fatalf("the issue's Sandbox = %+v, want one this launch created, owning no volume claim template", s)
@@ -511,7 +515,7 @@ func TestALaunchReplacesTheIssueSandboxOfTheSupersededDiskShape(t *testing.T) {
 	}
 	podDisk(t, pod.Spec)
 	if named := s.Annotations[displacedAnnotation]; named != "uid-pod-old" {
-		t.Fatalf("the Sandbox this launch created names %q as the pod the daemon replaced, want uid-pod-old, as the suspension named it on its predecessor", named)
+		t.Fatalf("the Sandbox this launch created names %q as the pod the daemon replaced, want uid-pod-old, as the launch named it on its predecessor", named)
 	}
 	sibling := sandboxLocator(otherToken, "uid-pod-old")
 	obs, err := g.r.Probe(g.ctx, sibling)
@@ -997,7 +1001,7 @@ func TestResumeAfterAFailedPod(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	expectSteps(t, steps(t, g.writes(), name), "suspend", "update secret", "write template", "run", "record addresses")
+	expectSteps(t, steps(t, g.writes(), name), "update secret", "write template", "run", "evict", "record addresses")
 	if loc.Sandbox.PodUID == "uid-pod-dead" || loc.Sandbox.PodUID != string(g.pod(name).UID) || loc.Sandbox.Generation != 2 {
 		t.Fatalf("resumed at %+v; the pod now is %s", loc.Sandbox, g.pod(name).UID)
 	}

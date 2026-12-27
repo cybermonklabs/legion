@@ -2,6 +2,7 @@ package sandbox
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"strings"
 	"testing"
@@ -14,6 +15,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	kubefake "k8s.io/client-go/kubernetes/fake"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
@@ -193,6 +195,66 @@ func TestTheLaunchAfterARoundLeavesAPodThatReplacedTheRecordedOneUntouched(t *te
 	}
 	if startedGeneration(g, spec.Generation) {
 		t.Fatalf("the tester's generation %d was started, want no role started in a pod not built from the current template", spec.Generation)
+	}
+
+	r2.launchAfterTemplate = nil
+	g.clearActions()
+	_, err := r2.Resume(g.ctx, &loc, spec)
+	var awaiting *runtime.AwaitingPodRound
+	if !errors.As(err, &awaiting) || awaiting.Pod.Sandbox == nil || awaiting.Pod.Sandbox.PodUID != string(successor) {
+		t.Fatalf("the next try's Resume = %v, want it refused to wait for the successor %s's own update round", err, successor)
+	}
+	if wrote := g.writes(); len(wrote) > 0 {
+		t.Fatalf("the next try wrote %v, want nothing written: the successor is not a pod any decision recorded", wrote)
+	}
+	if startedGeneration(g, spec.Generation) {
+		t.Fatalf("the tester's generation %d was started in the successor", spec.Generation)
+	}
+
+	reasons, err := r2.IssuePodDrift(g.ctx, testTree, string(successor), []claim.Role{claim.RoleTester})
+	if err != nil || !reasons.OpensRound() {
+		t.Fatalf("the next sweep's drift of the successor = %q, %v; want a reason that opens its own round", reasons.Texts(), err)
+	}
+	if err := r2.ReplaceIssuePod(g.ctx, testTree, string(successor), stillDue); err != nil {
+		t.Fatalf("the successor's own round: %v", err)
+	}
+	g.clearActions()
+	next := resumeTester(t, g, r2, loc)
+	if evicted := evictionsOf(g); !slices.Equal(evicted, []types.UID{successor}) {
+		t.Fatalf("the launch after the successor's round asked to evict %v, want exactly the UID that round recorded, %s", evicted, successor)
+	}
+	if next.Sandbox.PodUID == string(successor) || next.Sandbox.PodUID == recorded {
+		t.Fatalf("the tester started in %s, want a pod built from the current template", next.Sandbox.PodUID)
+	}
+	if other, drifted := imageDrift(g.pod(name), nextImage); drifted {
+		t.Fatalf("the pod after the successor's round runs image %s, want the current template's %s", other, nextImage)
+	}
+	if drifted := driftOf(t, g, r2, next); len(drifted) > 0 {
+		t.Errorf("PodDrift of the pod after the successor's round = %q, want nothing: the next sweep opens no round", drifted)
+	}
+}
+
+func TestARoundThatCannotStopARoleFailsAndStaysOpen(t *testing.T) {
+	t.Parallel()
+	release := make(chan struct{})
+	defer close(release)
+	g := newRig(t, nil, withHeldStops(release))
+	loc := g.spawn(workerSpec(t))
+	name, pod := loc.Sandbox.Name, loc.Sandbox.PodUID
+	bounded, cancel := context.WithTimeout(g.ctx, 300*time.Millisecond)
+	defer cancel()
+	err := g.r.ReplaceIssuePod(bounded, testTree, pod, stillDue)
+	if err == nil || !strings.Contains(err.Error(), "stop the roles in pod") {
+		t.Fatalf("ReplaceIssuePod whose role's launcher never answers its stop = %v, want it failed so the round stays open", err)
+	}
+	if p := g.pod(name); p == nil || string(p.UID) != pod || p.DeletionTimestamp != nil {
+		t.Fatalf("the failed round left the pod %v, want %s untouched", p, pod)
+	}
+	if mode := g.sandbox(name).mode(); mode != modeRunning {
+		t.Fatalf("the failed round left the Sandbox %s, want it running", mode)
+	}
+	if evicted := evictionsOf(g); len(evicted) > 0 {
+		t.Fatalf("the failed round asked to evict %v, want nothing", evicted)
 	}
 }
 

@@ -45,6 +45,8 @@ func (r *Runtime) FindNoPodToReplace(none bool) {
 
 func (r *Runtime) FailReplaceIssuePod(err error) { r.fail("ReplaceIssuePod", err) }
 
+func (r *Runtime) FailEvictIssuePod(err error) { r.fail("EvictIssuePod", err) }
+
 func (r *Runtime) HoldReplaceIssuePod(hold func()) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -266,4 +268,31 @@ func (r *Runtime) ReplaceIssuePod(ctx context.Context, issue, podUID string, due
 	r.replaced[podUID] = ""
 	r.roundTook[podUID] = true
 	return nil
+}
+
+// EvictIssuePod answers as the API server does for the pod the fake holds for issue: the recorded
+// instance is replaced by a new one (Evicted), another instance stands (Replaced), or none does
+// (Absent). An identity with no name or UID is refused before anything is recorded.
+func (r *Runtime) EvictIssuePod(_ context.Context, issue string, pod runtime.PodIdentity) (runtime.EvictOutcome, error) {
+	if pod.Name == "" || pod.UID == "" {
+		return 0, fmt.Errorf("evict the pod of %s: %w", issue, runtime.ErrNoPodIdentity)
+	}
+	r.turn.Lock()
+	defer r.turn.Unlock()
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.calls = append(r.calls, Call{Method: "EvictIssuePod", Issue: issue, PodUID: pod.UID})
+	if err := r.failures["EvictIssuePod"]; err != nil {
+		return 0, err
+	}
+	held, read := r.issuePods[issue]
+	now, live := r.podNow(held)
+	switch {
+	case !read || !live || now == "":
+		return runtime.Absent, nil
+	case now != pod.UID:
+		return runtime.Replaced, nil
+	}
+	r.buildIn(now)
+	return runtime.Evicted, nil
 }

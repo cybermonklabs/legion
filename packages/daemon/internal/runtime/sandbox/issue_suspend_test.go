@@ -411,8 +411,11 @@ func TestAKeptVolumeOutlivesItsPodsAndItsRelease(t *testing.T) {
 			if err == nil || !strings.Contains(err.Error(), "set its sandbox running") {
 				t.Fatalf("the launch whose Running patch timed out = %v, want the patch's failure", err)
 			}
-			if s := g.sandbox(name); s == nil || s.UID != uid || s.mode() != modeSuspended {
-				t.Fatalf("after the failed launch the issue's Sandbox is %+v, want %s kept, Suspended", s, uid)
+			if s := g.sandbox(name); s == nil || s.UID != uid || s.mode() != modeRunning {
+				t.Fatalf("after the failed launch the issue's Sandbox is %+v, want %s kept, Running: a launch that resumed no Suspended Sandbox suspends nothing when it fails", s, uid)
+			}
+			if pod := g.pod(name); pod == nil || string(pod.UID) != loc.Sandbox.PodUID {
+				t.Fatalf("after the failed launch the pod is %v, want the pod the round decided to replace, %s, standing: the launch failed before its eviction", pod, loc.Sandbox.PodUID)
 			}
 			g.setHold(false)
 			loc = g.relaunchOnNewPod(loc, &spec)
@@ -539,6 +542,9 @@ func TestARelaunchWaitsForTheControllerToFinishSuspendingItsSandbox(t *testing.T
 	}
 	testwait.Receive(t, "the old Running pass to choose to recreate the evicted pod", creating)
 	g.eventually("the pod store to lose the evicted pod", func() bool { return g.r.storedPod(name) == nil })
+	if _, err := g.r.suspend(g.ctx, g.sandbox(name)); err != nil {
+		t.Fatalf("suspend the issue's Sandbox, as an issue's suspension or a release does: %v", err)
+	}
 
 	type result struct {
 		loc runtime.Locator

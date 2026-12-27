@@ -214,6 +214,26 @@ func (d *launchers) state(token claim.Token, podUID string) (shimwire.LauncherSt
 	return session.state, true
 }
 
+func (d *launchers) running(podUID string) map[claim.Token]uint64 {
+	d.mu.Lock()
+	var sessions []*launcherSession
+	for _, session := range d.sessions {
+		if session.podUID == podUID {
+			sessions = append(sessions, session)
+		}
+	}
+	d.mu.Unlock()
+	running := map[claim.Token]uint64{}
+	for _, session := range sessions {
+		session.mu.Lock()
+		if !session.closed && session.state.Child != nil {
+			running[session.token] = session.state.Child.Generation
+		}
+		session.mu.Unlock()
+	}
+	return running
+}
+
 func (d *launchers) resumesBySession(token claim.Token, podUID string) bool {
 	d.mu.Lock()
 	session := d.sessions[token]

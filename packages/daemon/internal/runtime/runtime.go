@@ -253,6 +253,53 @@ type IssuePodReplacer interface {
 	ReplaceIssuePod(ctx context.Context, issue, podUID string, due func(context.Context) error) error
 }
 
+// PodIdentity is one instance of an issue's pod: its name, and the UID the caller recorded when it
+// selected that instance. The UID is never read again from the live pod.
+type PodIdentity struct {
+	Name string
+	UID  string
+}
+
+// EvictOutcome is the API server's answer to an eviction of one recorded pod instance. No outcome
+// wrote to any pod other than that instance.
+type EvictOutcome int
+
+const (
+	// Evicted: the recorded instance is ending; its successor is built from the Sandbox's template.
+	Evicted EvictOutcome = iota + 1
+	// Replaced: the pod of that name is another instance, and nothing was written. The caller reads
+	// again and decides again; it never retries with the other instance's UID in the same decision.
+	Replaced
+	// Absent: no pod of that name exists, and nothing was written. The caller reads again.
+	Absent
+	// BudgetRefused: a disruption budget refused the eviction, and nothing was written. The caller
+	// holds and retries within the same bounded decision.
+	BudgetRefused
+)
+
+func (o EvictOutcome) String() string {
+	switch o {
+	case Evicted:
+		return "evicted"
+	case Replaced:
+		return "replaced"
+	case Absent:
+		return "absent"
+	case BudgetRefused:
+		return "budget_refused"
+	}
+	return "unknown"
+}
+
+var ErrNoPodIdentity = errors.New("the eviction names no recorded pod instance")
+
+// IssuePodEvicter ends one recorded instance of an issue's pod with a policy/v1 eviction whose UID
+// precondition is that instance's, so the API server refuses it for any other instance. The caller
+// holds the pod's launch turn from the selection of the instance through the call.
+type IssuePodEvicter interface {
+	EvictIssuePod(ctx context.Context, issue string, pod PodIdentity) (EvictOutcome, error)
+}
+
 type LaunchSessionNamer interface {
 	LaunchSession(loc Locator) (session string, named bool)
 }

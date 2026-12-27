@@ -252,10 +252,14 @@ Pods with virtual workspaces use a different cache and do not wait for the repos
 Until the round ends, its claims carry it as `updateRound`, so a pod uid on the claims that has not changed is a round still open, not a keep; it is a keep only once no claim of the issue carries the round.
 When the round ends, the daemon ends the pod (`ReplacePod`), each role in it is reported displaced and resumed uncharged on its own session, and the first of those resumes provisions a fresh pod from the current configuration.
 A replacement the bound made, with a claim unanswered, a turn running or a claim's report holding the round, is logged on a line of its own, `supervise pod update replaced at the bound`, which names the claims that answered and those that did not, and apart from them the claims whose reports held the round (`background`, `unreported`).
-The replacement asks once more, under the pod's own lock and immediately before it suspends anything, whether it is still due:
+The replacement asks once more, under the pod's own lock and immediately before it records anything, whether it is still due:
 the daemon reads the issue's claims from the store again — which is how a claim created since the sweep read its list, such as the next phase's role launched into the kept pod, is counted — and it takes the same readings, the project's pause among them, at the clock as it stands then.
 Before the bound, a claim that has not answered, a turn that started, or a claim whose report holds the round aborts it, as the store reads them after the replacement waited for the pod's launch turn:
-nothing is suspended, the round stays open, and the next sweep decides again.
+nothing is recorded, the round stays open, and the next sweep decides again.
+Once due, the replacement records its decision on the Sandbox, with the uid of the pod it read, in the `legion.dev/round-displaced-pod` and `legion.dev/displaced-pod` annotations of a merge patch fenced on the Sandbox's uid that changes nothing else, and stops the roles still running in that pod through the pod's own launchers; a stop that does not land fails the replacement, and the round stays open.
+It suspends nothing and evicts nothing: the next launch into the Sandbox writes the template and then evicts that recorded uid (`EvictIssuePod`), a `policy/v1` eviction whose uid precondition the API server refuses for any other pod, so a pod that took the recorded one's place is never stopped by the round.
+The old pod therefore ends at that next launch, not at the round, and after a round over a pod with no process in it the idle pod keeps its node until then.
+A disruption budget that refuses the eviction holds the pod; the launch asks again within its bound and then fails, and nothing falls back to a suspension.
 A claim that has not answered is a claim the round asks that has not answered it (`waitingClaims`).
 
 A role's own push is what keeps its work: the replacement pushes and saves nothing of the disk, and work not pushed when the pod goes, a failed claim's and a passed-over claim's included, is lost with the disk, so the agent does it again in the new pod, by the decision recorded at dispatch://INFRA-2848/ask/dc797d9e-49a6-49f6-b279-d27702c9ebd9.

@@ -3,6 +3,7 @@ package sandbox
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 
@@ -20,6 +21,7 @@ import (
 
 var (
 	_ runtime.IssuePodReplacer = (*Runtime)(nil)
+	_ runtime.IssuePodEvicter  = (*Runtime)(nil)
 	_ runtime.ActReader        = (*Runtime)(nil)
 	_ runtime.PlanSlotsDrift   = (*Runtime)(nil)
 )
@@ -254,22 +256,26 @@ func (r *Runtime) drift(ctx context.Context, name, podUID string, roles []claim.
 	if !ownedBy(pod, u.GetUID()) || string(pod.UID) != podUID {
 		return nil, fmt.Errorf("sandbox runtime: pod drift %s: %w", of, runtime.ErrPodGone)
 	}
-	if mode, _, _ := unstructured.NestedString(u.Object, "spec", "operatingMode"); mode == modeSuspended {
-		round, _, _ := unstructured.NestedString(u.Object, "metadata", "annotations", roundDisplacedAnnotation)
-		if round != podUID {
-			return nil, fmt.Errorf("sandbox runtime: pod drift %s: %w", of, runtime.ErrPodGone)
-		}
+	marks := u.GetAnnotations()
+	if marks[roundDisplacedAnnotation] == podUID {
 		return nil, nil
 	}
+	if mode, _, _ := unstructured.NestedString(u.Object, "spec", "operatingMode"); mode == modeSuspended || marks[displacedAnnotation] == podUID {
+		return nil, fmt.Errorf("sandbox runtime: pod drift %s: %w", of, runtime.ErrPodGone)
+	}
+	s, err := decodeSandbox(u)
+	if err != nil {
+		return nil, fmt.Errorf("sandbox runtime: pod drift %s: %w", of, err)
+	}
 	var drifted runtime.DriftReasons
+	if !builtFromTemplate(pod, s.Spec.PodTemplate.Spec) {
+		drifted = append(drifted, runtime.DriftReason{Kind: runtime.DriftUnreadableShape,
+			Text: "the pod is not built from the template its Sandbox records, so the recorded shape says nothing of it"})
+	}
 	shape := r.storedShapeKey(u, pod)
 	annotations, _, _ := unstructured.NestedStringMap(u.Object, "spec", "podTemplate", "metadata", "annotations")
 	if annotations[podShapeAnnotation] != r.podShapes[shape] {
-		s, err := decodeSandbox(u)
-		if err != nil {
-			return nil, fmt.Errorf("sandbox runtime: pod drift %s: %w", of, err)
-		}
-		drifted = r.shapeDrift(s, shape)
+		drifted = append(drifted, r.shapeDrift(s, shape)...)
 	}
 	built := builtRoles(pod.Spec)
 	lacking := lackedRoles(built, roles)
@@ -443,20 +449,33 @@ func (r *Runtime) replaceRoundPod(ctx context.Context, name, podUID string, due 
 	if podTaken(s, v.pod, podUID) {
 		return nil
 	}
-	if err := r.releaseHolds("replace " + of + "'s pod"); err != nil {
-		return err
+	if s.Annotations[roundDisplacedAnnotation] != podUID {
+		if err := r.releaseHolds("replace " + of + "'s pod"); err != nil {
+			return err
+		}
+		if err := due(ctx); err != nil {
+			return err
+		}
+		if _, err := r.recordEnding(ctx, s, v.pod, true, roundReplacement); err != nil {
+			return fmt.Errorf("replace %s's pod: record the round's decision on its sandbox: %w", of, err)
+		}
 	}
-	if err := due(ctx); err != nil {
-		return err
+	if err := r.stopPodRoles(ctx, podUID); err != nil {
+		return fmt.Errorf("replace %s's pod: stop the roles in pod %s: %w", of, podUID, err)
 	}
-	if _, err := r.suspendDisplacing(ctx, s, v.pod, roundReplacement); err != nil {
-		return fmt.Errorf("replace %s's pod: suspend its sandbox: %w", of, err)
-	}
-	if _, err := r.awaitPodGone(ctx, s, false); err != nil {
-		return fmt.Errorf("replace %s's pod: wait out its pod: %w", of, err)
-	}
-	r.log.Info("sandbox runtime: the pod of a finished update round is replaced", "sandbox", name, "pod", v.pod.UID, key, of)
+	r.log.Info("sandbox runtime: an update round decided to replace the pod; its roles are stopped, and the next launch into its sandbox evicts it",
+		"sandbox", name, "pod", podUID, key, of)
 	return nil
+}
+
+func (r *Runtime) stopPodRoles(ctx context.Context, podUID string) error {
+	var stopped []error
+	for token, generation := range r.launchers.running(podUID) {
+		if err := r.launchers.stop(ctx, token, podUID, r.stopFrame(generation)); err != nil {
+			stopped = append(stopped, fmt.Errorf("stop %s's generation %d: %w", token, generation, err))
+		}
+	}
+	return errors.Join(stopped...)
 }
 
 func podKindFor(role claim.Role) podKind {

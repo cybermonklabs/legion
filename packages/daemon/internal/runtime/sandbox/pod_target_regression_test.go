@@ -50,8 +50,16 @@ func TestIssuePodReplacementAppliesOnlyToTheAuthorizedIdentity(t *testing.T) {
 				if pod == nil || pod.UID != replacementUID || g.sandbox(name).mode() != modeRunning {
 					t.Fatalf("current Pod was not preserved after its identity changed: pod=%v sandbox mode=%s", pod, g.sandbox(name).mode())
 				}
-			} else if pod != nil && pod.UID == oldUID {
-				t.Fatalf("the authorized Pod %s survived its replacement", oldUID)
+				return
+			}
+			if s := g.sandbox(name); s.mode() != modeRunning || s.Annotations[roundDisplacedAnnotation] != string(oldUID) {
+				t.Fatalf("the round's decision over the authorized Pod left the Sandbox %s naming %q, want it running and naming %s for the next launch",
+					s.mode(), s.Annotations[roundDisplacedAnnotation], oldUID)
+			}
+			resumed := resumeTester(t, g, g.r, loc)
+			if pod := g.pod(name); resumed.Sandbox.PodUID == string(oldUID) || pod == nil || pod.UID == oldUID {
+				t.Fatalf("the authorized Pod %s survived the launch after its replacement: the tester runs in %s, the Sandbox holds %v",
+					oldUID, resumed.Sandbox.PodUID, pod)
 			}
 		})
 	}

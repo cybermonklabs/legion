@@ -224,12 +224,12 @@ func suspendedKept(t *testing.T, failInit bool, options ...rigOption) (*rig, run
 			}}}
 		})
 	}
-	if err := g.r.ReplacePod(g.ctx, runtime.Known{Claim: workerToken, Locator: &loc}, stillDue); err != nil {
-		t.Fatalf("ReplacePod: %v", err)
+	if _, err := g.r.suspendOver(g.ctx, g.sandbox(loc.Sandbox.Name), g.pod(loc.Sandbox.Name), false); err != nil {
+		t.Fatalf("suspend the issue's Sandbox: %v", err)
 	}
-	g.eventually("the replaced pod to go", func() bool { return g.r.storedPod(loc.Sandbox.Name) == nil })
+	g.eventually("the suspended pod to go", func() bool { return g.r.storedPod(loc.Sandbox.Name) == nil })
 	if s := g.sandbox(loc.Sandbox.Name); s == nil || s.mode() != modeSuspended || len(s.Spec.VolumeClaimTemplates) != 1 {
-		t.Fatalf("after ReplacePod the issue's Sandbox is %+v, want it Suspended with its kept volume", s)
+		t.Fatalf("after its suspension the issue's Sandbox is %+v, want it Suspended with its kept volume", s)
 	}
 	return g, loc
 }
