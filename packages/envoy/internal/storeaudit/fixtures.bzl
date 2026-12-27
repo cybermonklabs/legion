@@ -3,6 +3,7 @@
 load("//bazel/go:defs.bzl", "go_binary")
 load(":generated.bzl", "generated_library")
 load(":index.bzl", "MODULE", "RECORDER")
+load(":native.bzl", "observed_test_library")
 
 _TESTDATA = "internal/lint/storesites/testdata/"
 
@@ -36,7 +37,16 @@ def fixture_program(name, library, generation, gc_linkopts = []):
         gotags = ["storeaudit"],
         x_defs = {RECORDER + ".Root": MODULE + native.package_name().removeprefix("packages/envoy/")},
     )
-    go_binary(name = name, embed = [library], **untagged)
+    embedded = library
+    if name == "callables":
+        embedded = ":" + name + "_observed"
+        observed_test_library(
+            name = name + "_observed",
+            testonly = True,
+            library = library,
+            tags = ["manual"],
+        )
+    go_binary(name = name, embed = [embedded], **untagged)
     go_binary(name = name + "_source", embed = [library], tags = ["manual"], **tagged)
     generated_library(
         name = name + "_generated",
