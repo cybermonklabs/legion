@@ -90,7 +90,7 @@ forced_order_binaries = rule(
         "memory": attr.int(
             mandatory = True,
             values = _MEMORY.keys(),
-            doc = "The MB the build holds at its peak, its two compiles together, reserved from Bazel's local resources.",
+            doc = "The MB the build holds at its peak, measured on 4 CPUs (go compiles as many packages at once as it sees CPUs), reserved from Bazel's local resources.",
         ),
         "packages": attr.string_list(mandatory = True),
         "server": attr.string(doc = "The nats-server version to hook, in place of the one the module links."),
