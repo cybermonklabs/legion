@@ -226,6 +226,7 @@ go_binary(
         "//packages/daemon/internal/testbuild:__pkg__",
         "//packages/daemon/internal/testenvoy:__pkg__",
         "//packages/envoy/cmd/envoy-probe:__pkg__",
+        "//packages/envoy/internal/listenertest:__pkg__",
         "//scripts:__pkg__",
     ],
 )
@@ -459,6 +460,16 @@ _OBSERVATION_DEFS = {
         ("main.sessionPullExpiresBuild", "6s"),
     ],
 }
+
+# keep
+go_binary(
+    name = "listener_test_observation_plain",
+    basename = "listener",
+    embed = [":listener_lib"],
+    gotags = ["envoy_observation_test"],
+    race = "off",
+    visibility = ["//packages/envoy/internal/listenertest:__pkg__"],
+)
 
 # keep
 go_binary(
