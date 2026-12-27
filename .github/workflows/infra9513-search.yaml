@@ -1,14 +1,14 @@
-name: catch-up full confirmation
+name: catch-up race search
 
 on:
   push:
-    branches: ['scratch/INFRA-9513-full']
+    branches: ['scratch/INFRA-9513-search']
 
 permissions:
   contents: read
 
 concurrency:
-  group: catchup-full-${{ github.sha }}
+  group: catchup-search-${{ github.sha }}
   cancel-in-progress: false
 
 jobs:
@@ -19,7 +19,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [suite, others, controls]
+        part: [suite]
+        copy: [1, 2, 3, 4, 5]
     steps:
       - name: Free runner build space
         run: |
@@ -30,13 +31,13 @@ jobs:
         with:
           ref: ${{ github.sha }}
           fetch-depth: 1
-          sparse-checkout: .github/infra9513-full
+          sparse-checkout: .github/infra9513-search
           persist-credentials: false
       - name: Preserve exact measurement inputs
         run: |
           set -euo pipefail
-          cp -a .github/infra9513-full "$RUNNER_TEMP/infra9513-full"
-          input="$RUNNER_TEMP/infra9513-full"
+          cp -a .github/infra9513-search "$RUNNER_TEMP/infra9513-search"
+          input="$RUNNER_TEMP/infra9513-search"
           (cd "$input" && sha256sum --check SHA256SUMS)
           head=$(tr -d '[:space:]' < "$input/head")
           [[ "$head" =~ ^[a-f0-9]{40}$ ]]
@@ -51,7 +52,7 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$TESTED_SHA"
-          base=$(tr -d '[:space:]' < "$RUNNER_TEMP/infra9513-full/base")
+          base=$(tr -d '[:space:]' < "$RUNNER_TEMP/infra9513-search/base")
           git -c protocol.version=2 fetch --no-tags --unshallow --filter=blob:none origin "$TESTED_SHA" "$base"
           git merge-base --is-ancestor "$base" HEAD
       - uses: ./.github/actions/setup-bazel
@@ -79,11 +80,11 @@ jobs:
         timeout-minutes: 140
         run: |
           set -euo pipefail
-          input="$RUNNER_TEMP/infra9513-full"
+          input="$RUNNER_TEMP/infra9513-search"
           bash "$input/run.sh" "${{ matrix.part }}" "$PWD" "$RUNNER_TEMP/infra9513-results"
       - name: Collect every available report
         if: always()
-        run: bash "$RUNNER_TEMP/infra9513-full/collect.sh" "${{ matrix.part }}" "$RUNNER_TEMP/infra9513-results"
+        run: bash "$RUNNER_TEMP/infra9513-search/collect.sh" "${{ matrix.part }}" "$RUNNER_TEMP/infra9513-results"
       - name: Stop isolated test Docker
         if: always() && (steps.docker.outcome == 'success' || steps.docker.outcome == 'failure')
         run: bash bazel/tools/test-docker.sh stop
@@ -91,13 +92,13 @@ jobs:
         if: always()
         run: |
           mkdir -p "$RUNNER_TEMP/infra9513-results"
-          cp -a "$RUNNER_TEMP/infra9513-full" "$RUNNER_TEMP/infra9513-results/inputs"
+          cp -a "$RUNNER_TEMP/infra9513-search" "$RUNNER_TEMP/infra9513-results/inputs"
           printf '%s\n' "tested=$TESTED_SHA" "driver=$DRIVER_SHA" > "$RUNNER_TEMP/infra9513-results/identity.txt"
           df -h / > "$RUNNER_TEMP/infra9513-results/disk.txt"
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         if: always()
         with:
-          name: catchup-full-${{ matrix.part }}
+          name: catchup-search-${{ matrix.copy }}
           path: ${{ runner.temp }}/infra9513-results/
           retention-days: 14
           if-no-files-found: error
