@@ -111,9 +111,6 @@ func (s *server) listAgents(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) agentRows(w http.ResponseWriter, r *http.Request) ([]agentResponse, bool) {
-	if !s.requireAuthenticated(w, r) {
-		return nil, false
-	}
 	listed, ok := s.rosterSessions(w, r)
 	if !ok {
 		return nil, false
@@ -452,9 +449,6 @@ type agentStatesQuery struct {
 }
 
 func (s *server) listAgentStates(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	query := v2Query[agentStatesQuery](r)
 	if err := checkAgentStatesQuery(query); err != nil {
 		s.writeHandlerError(w, r, err)

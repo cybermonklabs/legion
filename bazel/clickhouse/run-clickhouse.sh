@@ -9,6 +9,7 @@ export CLICKHOUSE_DATA="$runtime/data/"
 export CLICKHOUSE_ACCESS="$runtime/access/"
 export CLICKHOUSE_KEEPER_LOG="$runtime/keeper/log"
 export CLICKHOUSE_KEEPER_SNAPSHOTS="$runtime/keeper/snapshots"
+export CLICKHOUSE_WATCHDOG_ENABLE=0
 mkdir -p "$dir/config.d" "$dir/users.d"
 restore=
 if [[ -n ${CLICKHOUSE_STATE:-} ]]; then
@@ -67,7 +68,9 @@ else
         <log_storage_path replace="1" from_env="CLICKHOUSE_KEEPER_LOG"/>
         <snapshot_storage_path replace="1" from_env="CLICKHOUSE_KEEPER_SNAPSHOTS"/>
         <coordination_settings>
+            <min_time_between_fsyncs_ms>0</min_time_between_fsyncs_ms>
             <force_sync>false</force_sync>
+            <max_log_file_size>0</max_log_file_size>
         </coordination_settings>
         <raft_configuration>
             <server><port replace="1" from_env="CLICKHOUSE_RAFT_PORT"/></server>
@@ -91,7 +94,7 @@ stop() {
     kill "$restorer" 2>/dev/null || true
     wait "$restorer" || true
   fi
-  kill "$server" 2>/dev/null || true
+  kill -KILL "$server" 2>/dev/null || true
   wait "$server" || true
 }
 trap 'stop; exit 143' TERM

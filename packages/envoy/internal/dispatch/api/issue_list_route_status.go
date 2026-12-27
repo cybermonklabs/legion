@@ -42,6 +42,15 @@ func (s *server) routeStatusRoster(w http.ResponseWriter, r *http.Request, route
 	} else {
 		roster = s.routeRosterOrUnknown(r.Context(), nil)
 	}
+	encoded, err := routeStatusArgumentOf(roster, routeStatus)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return nil, nil, false
+	}
+	return &roster, encoded, true
+}
+
+func routeStatusArgumentOf(roster routeRoster, routeStatus string) ([]byte, error) {
 	argument := routeStatusArgument{
 		Status: routeStatus, Answered: roster.answered, Live: []string{}, Unresponsive: []string{}, Unknown: []string{},
 		Unlisted: roster.unlistedRoute(),
@@ -65,12 +74,7 @@ func (s *server) routeStatusRoster(w http.ResponseWriter, r *http.Request, route
 			}
 		}
 	}
-	encoded, err := json.Marshal(argument)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return nil, nil, false
-	}
-	return &roster, encoded, true
+	return json.Marshal(argument)
 }
 
 func (s *server) boardClaimRoster(w http.ResponseWriter, r *http.Request) (routeRoster, bool) {

@@ -18,6 +18,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -121,7 +122,7 @@ func (s *server) readRouteRoster(ctx context.Context) (routeRoster, error) {
 	case <-fetch.done:
 		return fetch.roster, nil
 	case <-ctx.Done():
-		return routeRoster{reason: model.RouteReasonUnreachable, err: fmt.Errorf("%w: %v", envoy.ErrUnavailable, ctx.Err())}, nil
+		return routeRoster{reason: model.RouteReasonUnreachable, err: fmt.Errorf("%w: %w", envoy.ErrUnavailable, ctx.Err())}, nil
 	}
 }
 
@@ -162,6 +163,24 @@ func (s *server) issueRouteRoster(ctx context.Context, route *string, claim *mod
 	return s.routeRosterOrUnknown(ctx, &routeSelection{
 		routes: slices.Values([]*string{route}), claimants: slices.Values([]string{issueClaimSession(claim)}),
 	})
+}
+
+// pageRouteSelection names the routes and claim holders of rows already read, so the viewer
+// check reads only those sessions.
+func pageRouteSelection[T any](rows []T, summary func(*T) *displaymodel.IssueSummary) *routeSelection {
+	return &routeSelection{routes: func(yield func(*string) bool) {
+		for i := range rows {
+			if !yield(summary(&rows[i]).Route) {
+				return
+			}
+		}
+	}, claimants: func(yield func(string) bool) {
+		for i := range rows {
+			if !yield(issueClaimSession(summary(&rows[i]).Claim)) {
+				return
+			}
+		}
+	}}
 }
 
 func (s *server) readRouteRosterForViewer(ctx context.Context, selection *routeSelection) (routeRoster, error) {
@@ -469,6 +488,14 @@ func (r routeRoster) claimLiveness(claim *model.IssueClaim, now time.Time) model
 		liveness.TakeableAt = &judged.takeableAt
 	}
 	return liveness
+}
+
+func (r routeRoster) judge(issue *displaymodel.IssueSummary, now time.Time) {
+	issue.IssueRouteReach = r.reach(issue.Route)
+	if claim := issue.Claim; claim != nil && claim.Actor.Kind == "session" {
+		liveness := r.claimLiveness(claim, now)
+		issue.ClaimLiveness = &liveness
+	}
 }
 
 func parseRouteStatusFilter(raw string) (string, error) {
