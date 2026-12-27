@@ -59,10 +59,8 @@ func acceptedReport(pr record.PullRequest, in SettlementCandidate) *record.Check
 	hold(heldRuns(pr), func(record.CheckRunDetail) bool { return false })
 	hold(nameLevelRuns(stampedRuns(in)), func(run record.CheckRunDetail) bool {
 		prior := told[run.ID]
-		if run.Conclusion != "" {
-			return run.Conclusion != prior.Conclusion || run.Group != prior.Group
-		}
-		return (run.Group == record.GroupFailed || run.Group == record.GroupCancelled) && run.Group != prior.Group
+		red := run.Group == record.GroupFailed || run.Group == record.GroupCancelled
+		return run.Conclusion != "" && run.Conclusion != prior.Conclusion || red && run.Group != prior.Group
 	})
 	if report.Unknown {
 		report.Hidden = byNameAndID(held)

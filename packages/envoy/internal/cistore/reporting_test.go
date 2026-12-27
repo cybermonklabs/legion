@@ -1,6 +1,7 @@
 package cistore
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -2686,6 +2687,111 @@ func TestOnlyAListingMakesKnownWhatALostRecordHeld(t *testing.T) {
 				t.Fatalf("GitHub's whole listing settled the head as %+v, want its two passes current", sum.RunCounts)
 			}
 		})
+	}
+}
+
+func TestAReviewDuringAListingLeavesTheHeadComplete(t *testing.T) {
+	h := head{recordRunsOwner, recordRunsRepo, recordRunsNumber, recordRunsSHA}
+	asked := contracts.CIHead{Owner: h.owner, Repo: h.repo, Number: h.number, SHA: h.sha}
+	key := Key("Example-Org", "Example-Repo", h.number, h.sha)
+	review := func(r *missedRig, key string) error {
+		st, _, _, _, err := leaderRecord(context.Background(), r.store.kv(), key)
+		if err != nil {
+			return err
+		}
+		return r.store.reviewHead(key, cachedOf(st, 1, ""))
+	}
+	betweenWrites := func(t *testing.T, r *missedRig, list func()) {
+		first := ""
+		r.store.casHook = func(written string) {
+			if first = cmp.Or(first, written); first != written {
+				r.store.casHook = nil
+				if err := review(r, first); err != nil {
+					t.Errorf("review %s: %v", first, err)
+				}
+			}
+		}
+		list()
+	}
+	added := appRun(h, "lint", 103, "success")
+	for _, tc := range []struct {
+		name  string
+		added []contracts.CIObservation
+		run   func(t *testing.T, r *missedRig, list func())
+	}{
+		{"between its writes to a whole record and an incomplete one", []contracts.CIObservation{added}, func(t *testing.T, r *missedRig, list func()) {
+			siblingOf(t, r, func(st *State) { st.RunsWhole, st.Checks = false, sameAppCheck() })
+			r.settle(h)
+			betweenWrites(t, r, list)
+		}},
+		{"between its writes to two incomplete records", []contracts.CIObservation{added}, func(t *testing.T, r *missedRig, list func()) {
+			siblingOf(t, r, func(st *State) { st.RunsWhole, st.Checks = false, sameAppCheck() })
+			r.put(h, func(st *State) { st.RunsWhole = false })
+			r.settle(h)
+			r.settle(h)
+			betweenWrites(t, r, list)
+		}},
+		{"begun before it and written after it", nil, func(t *testing.T, r *missedRig, list func()) {
+			siblingOf(t, r, func(st *State) { st.RunsWhole, st.Checks = false, sameAppCheck() })
+			r.settle(h)
+			r.expire(key)
+			siblingOf(t, r, func(st *State) { st.Checks, st.Others = sameAppCheck(), nil })
+			r.store.casHook = func(string) {
+				r.store.casHook = nil
+				list()
+			}
+			done := make(chan error, 1)
+			go func() { done <- review(r, h.key()) }()
+			if err := testwait.Until(t, "the review to end, its retry's pause included", func() (err error, ended bool) {
+				r.fake.Advance(time.Millisecond)
+				select {
+				case err = <-done:
+					return err, true
+				default:
+					return nil, false
+				}
+			}); err != nil {
+				t.Fatalf("review: %v", err)
+			}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newMissedRig(t)
+			r.record(passedAppRun(h))
+			tc.run(t, r, func() {
+				listing := HeadListing{Runs: append([]contracts.CIObservation{passedAppRun(h)}, tc.added...)}
+				if changed, err := (&Writer{store: r.store}).RecordHeadRuns(t.Context(), asked, listing); err != nil || !changed {
+					t.Errorf("GitHub's whole listing changed the head: %t, %v", changed, err)
+				}
+			})
+			if r.store.casHook != nil {
+				t.Fatal("the listing and the review did not overlap")
+			}
+			r.settle(h)
+			r.settle(h)
+			for repo, sum := range latestSettlements(t, r.pub) {
+				if !reflect.DeepEqual(sum.RunCounts, &RunCounts{Passed: 1 + len(tc.added)}) {
+					t.Errorf("GitHub's whole listing settled %s as %+v, want its passes current", repo, sum.RunCounts)
+				}
+			}
+		})
+	}
+}
+
+func TestAListingLeavesAnOverflowedRecordUnknown(t *testing.T) {
+	r := newMissedRig(t)
+	h := head{recordRunsOwner, recordRunsRepo, recordRunsNumber, recordRunsSHA}
+	r.record(passedAppRun(h))
+	siblingOf(t, r, func(st *State) { st.Overflowed, st.Checks = true, sameAppCheck() })
+	r.settle(h)
+	for i := range 2 {
+		listing := HeadListing{Runs: []contracts.CIObservation{passedAppRun(h)}}
+		if changed, err := (&Writer{store: r.store}).RecordHeadRuns(t.Context(), contracts.CIHead{Owner: h.owner, Repo: h.repo, Number: h.number, SHA: h.sha}, listing); err != nil || changed {
+			t.Fatalf("listing %d beside an overflowed record changed the head: %t, %v", i+1, changed, err)
+		}
+	}
+	if sum := latestSettlements(t, r.pub)[h.owner+"/"+h.repo]; !reflect.DeepEqual(sum.RunCounts, &RunCounts{Unresolved: 1}) {
+		t.Fatalf("beside an overflowed record the head settled as %+v, want it incomplete", sum.RunCounts)
 	}
 }
 

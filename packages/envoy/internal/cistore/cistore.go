@@ -249,6 +249,7 @@ type State struct {
 	Claim            *SettlementClaim             `json:"claim,omitempty"`
 	Runs             map[string][]Check           `json:"runs,omitempty"`
 	RunsWhole        bool                         `json:"runs_whole,omitempty"`
+	Listed           bool                         `json:"listed,omitempty"`
 	SuiteFacts       map[string]SuiteFacts        `json:"suite_facts,omitempty"`
 	JobAttempts      map[checkRunID]int           `json:"job_attempts,omitempty"`
 	DroppedRuns      map[string][]checkRunID      `json:"dropped_runs,omitempty"`

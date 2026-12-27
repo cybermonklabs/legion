@@ -421,50 +421,56 @@ func TestRunReportDetailOnlyChangeIsNews(t *testing.T) {
 
 func TestARunKeepsItsLatestKnownOutcome(t *testing.T) {
 	t.Parallel()
+	type outcome struct {
+		word  string
+		group record.CheckRunGroup
+	}
+	passed, failed := outcome{"success", record.GroupPassed}, outcome{"failure", record.GroupFailed}
+	failedNoWord, cancelledNoWord := outcome{"", record.GroupFailed}, outcome{"", record.GroupCancelled}
+	neutral := outcome{"neutral", record.GroupSkipped}
 	for _, tc := range []struct {
-		name, listed, first, then, want string
-		explicit                        record.CheckRunGroup
+		name                      string
+		listed, first, then, want outcome
 	}{
-		{"a later failure by name", "success", "success", "failure", "failure", ""},
-		{"a later success by name", "failure", "failure", "success", "success", ""},
-		{"an unchanged success by name after a listed failure", "failure", "success", "success", "failure", ""},
-		{"no result by name after a listed failure", "failure", "success", "", "failure", ""},
-		{"an explicit failure without a raw conclusion", "success", "success", "", "", record.GroupFailed},
-		{"an explicit cancellation without a raw conclusion", "success", "success", "", "", record.GroupCancelled},
+		{"a later failure by name", passed, passed, failed, failed},
+		{"a later success by name", failed, failed, passed, passed},
+		{"an unchanged success by name after a listed failure", failed, passed, passed, failed},
+		{"no result by name after a listed failure", failed, passed, outcome{"", record.GroupPassed}, failed},
+		{"an explicit failure without a raw conclusion", passed, passed, failedNoWord, failedNoWord},
+		{"an explicit cancellation without a raw conclusion", passed, passed, cancelledNoWord, cancelledNoWord},
+		{"a repeated failure without a raw conclusion", passed, failedNoWord, failedNoWord, passed},
+		{"a repeated conclusion in another group", neutral, neutral, outcome{"neutral", record.GroupPassed}, neutral},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			byName := func(in *SettlementCandidate, id int64, conclusion string) {
-				in.CheckRuns = []record.AttemptRun{{Name: "test", ID: id, GitHubConclusion: conclusion}}
-				if conclusion == "failure" {
+			byName := func(in *SettlementCandidate, id int64, as outcome) {
+				run := record.AttemptRun{Name: "test", ID: id, GitHubConclusion: as.word}
+				switch as.group {
+				case record.GroupFailed:
 					in.Failing = []string{"test"}
+				case record.GroupCancelled:
+					in.Cancelled = []string{"test"}
+				case record.GroupSkipped:
+					run.Conclusion = record.RunSkipped
 				}
+				in.CheckRuns = []record.AttemptRun{run}
 			}
-			first := reportedCandidate("head", 1, tc.listed)
+			first := reportedCandidate("head", 1, tc.listed.word)
 			first.Report.Details = first.Report.Details[:1]
+			first.Report.Details[0].Group = tc.listed.group
 			byName(&first, 101, tc.first)
 			pr, _ := ApplyCheckSettlement(record.PullRequest{HeadSHA: "head"}, first)
 			unknown := reportedCandidate("head", 2, "success")
 			unknown.Report.Details, unknown.Report.Unknown = nil, true
 			byName(&unknown, 101, tc.then)
-			switch tc.explicit {
-			case record.GroupFailed:
-				unknown.Failing = []string{"test"}
-			case record.GroupCancelled:
-				unknown.Cancelled = []string{"test"}
-			}
 			pr, _ = ApplyCheckSettlement(restartedReport(t, pr), unknown)
 			later := reportedCandidate("head", 3, "success")
 			later.Report.Details = later.Report.Details[1:]
-			byName(&later, 102, "success")
+			byName(&later, 102, passed)
 			pr, _ = ApplyCheckSettlement(restartedReport(t, pr), later)
 			i := slices.IndexFunc(pr.Report.Details, func(run record.CheckRunDetail) bool { return run.ID == 101 })
-			group := map[string]record.CheckRunGroup{"success": record.GroupPassed, "failure": record.GroupFailed}[tc.want]
-			if tc.explicit != "" {
-				group = tc.explicit
-			}
-			if i < 0 || pr.Report.Details[i].Conclusion != tc.want || pr.Report.Details[i].Group != group || pr.Report.Details[i].Disposition != record.DispositionUnresolved {
-				t.Fatalf("run 101 left out of a later settlement is reported in %+v, want it unresolved with %s", pr.Report.Details, tc.want)
+			if i < 0 || pr.Report.Details[i].Disposition != record.DispositionUnresolved || (outcome{pr.Report.Details[i].Conclusion, pr.Report.Details[i].Group}) != tc.want {
+				t.Fatalf("run 101 left out of a later settlement is reported in %+v, want it unresolved as %+v", pr.Report.Details, tc.want)
 			}
 		})
 	}
