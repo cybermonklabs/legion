@@ -220,6 +220,34 @@ func Slot[N, B, R any](n N, b B) (*func(N, B) R, func()) {
 func Reflect(f, n, b any) { reflect.ValueOf(f).Call([]reflect.Value{reflect.ValueOf(n), reflect.ValueOf(b)}) }
 
 func Start[R interface{ Run(ctx context.Context) error }](r R) error { return r.Run(context.Background()) }
+
+func Call3[A, N, B, R any](f func(A, N, B) R, a A, n N, b B) R { return f(a, n, b) }
+`
+
+// farPackage names Run only by the generic types of a second package, which does not import testing
+// either.
+const farPackage = `package far
+
+import "example.com/third/iface"
+
+func Asks[T any](v T) {
+	if r, ok := any(v).(interface{ iface.Runner[T] }); ok {
+		r.Run("taken", func(T) {})
+	}
+}
+
+func AsksAlias[T any](v T) {
+	if r, ok := any(v).(iface.Alias[T]); ok {
+		r.Run("taken", func(T) {})
+	}
+}
+`
+
+const ifacePackage = `package iface
+
+type Runner[T any] interface{ Run(name string, f func(T)) bool }
+
+type Alias[T any] = interface{ Run(name string, f func(T)) bool }
 `
 
 // takers holds the ways in which a test can reach the code of another module. The body of each is
@@ -335,6 +363,13 @@ var takers = map[string]string{
 	"GivenAsAny":    `var run any = t.Run; plain.Reflect(run, "taken", none)`,
 	"GivenByRef":    `run := t.Run; ref := &run; plain.All(runList{*ref}, "taken", none)`,
 	"GivenLater":    `var run func(string, func(*testing.T)) bool; run = t.Run; plain.All(runList{run}, "taken", none)`,
+	"Expression":    `plain.Call3((*testing.T).Run, t, "taken", none)`,
+	"ExpressionOf":  `f := (*testing.T).Run; plain.Call3(f, t, "taken", none)`,
+	"OfInterface":   `plain.Call3(runner.Run, runner(t), "taken", none)`,
+	"OfEmbedding":   `plain.Call3(embeds.Run, embeds{t}, "taken", none)`,
+	"FarInterface":  `far.Asks(t)`,
+	"FarAlias":      `far.AsksAlias(t)`,
+	"FarOfOurs":     `apart.Gives(t, none)`,
 }
 
 // keepers are uses beside another module's code that cannot register a subtest, whatever it gets.
@@ -514,16 +549,29 @@ func (h runHolder) Get() func(string, func(*testing.T)) bool { return h.t.Run }
 type service struct{}
 
 func (service) Run(ctx context.Context) error { return ctx.Err() }
+
+type runner interface{ Run(name string, f func(*testing.T)) bool }
+
+type embeds struct{ *testing.T }
 `
 
 // apartPackage is a second package of the repository's own.
 const apartPackage = `package apart
 
-import "example.com/third"
+import (
+	"testing"
+
+	"example.com/third"
+	"example.com/third/plain"
+)
 
 func Func() any { return third.FuncAny() }
 
 func Logs(l interface{ Logf(format string, args ...any) }) { l.Logf("logged") }
+
+func Gives(t *testing.T, body func(*testing.T)) {
+	plain.All([]func(string, func(*testing.T)) bool{t.Run}, "taken", body)
+}
 `
 
 // The names beside a use of another module's code that can register a subtest have no key, whatever
@@ -532,9 +580,9 @@ func Logs(l interface{ Logf(format string, args ...any) }) { l.Logf("logged") }
 func TestATestThatReachesAnotherModuleInAnyWayLeavesNoKeyBesideIt(t *testing.T) {
 	t.Parallel()
 	proxy := t.TempDir()
-	module(t, proxy, "v1.0.0", map[string]string{"third.go": taker, "plain/plain.go": plainPackage})
+	module(t, proxy, "v1.0.0", map[string]string{"third.go": taker, "plain/plain.go": plainPackage, "far/far.go": farPackage, "iface/iface.go": ifacePackage})
 	var src strings.Builder
-	src.WriteString("package use\n\nimport (\n\t\"container/heap\"\n\t\"context\"\n\t\"errors\"\n\t\"fmt\"\n\t\"maps\"\n\t\"reflect\"\n\t\"slices\"\n\t\"sync\"\n\t\"testing\"\n\t\"testing/synctest\"\n\n\t\"example.com/fixture/apart\"\n\t\"example.com/third\"\n\t\"example.com/third/plain\"\n)\n")
+	src.WriteString("package use\n\nimport (\n\t\"container/heap\"\n\t\"context\"\n\t\"errors\"\n\t\"fmt\"\n\t\"maps\"\n\t\"reflect\"\n\t\"slices\"\n\t\"sync\"\n\t\"testing\"\n\t\"testing/synctest\"\n\n\t\"example.com/fixture/apart\"\n\t\"example.com/third\"\n\t\"example.com/third/far\"\n\t\"example.com/third/plain\"\n)\n")
 	cases := maps.Clone(takers)
 	maps.Copy(cases, keepers)
 	for _, name := range slices.Sorted(maps.Keys(cases)) {

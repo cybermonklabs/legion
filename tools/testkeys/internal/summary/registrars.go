@@ -209,8 +209,10 @@ func (a *analysis) registrarAt(n ast.Node) string {
 }
 
 // runValues are the expressions by which the code of p has the method Run of a test, or another
-// function of its type, as a value. A call of such a function is none, nor is what gives one to a
-// local variable that the code does nothing with but call it.
+// function of its type, as a value. Code can have the method only where a selector names it, as in
+// t.Run or in (*testing.T).Run, whose type has the test as a further parameter. A call of such a
+// function is no value, nor is what gives one of the type of Run to a local variable that the code
+// does nothing with but call it.
 func runValues(p *Package) map[ast.Node]bool {
 	each := func(visit func(n ast.Node)) {
 		for _, f := range p.Files {
@@ -229,7 +231,7 @@ func runValues(p *Package) map[ast.Node]bool {
 	values := map[ast.Node]bool{}
 	each(func(n ast.Node) {
 		if e, ok := n.(ast.Expr); ok && !called[e] {
-			if tv := p.Info.Types[e]; tv.IsValue() && isRun(tv.Type) {
+			if tv := p.Info.Types[e]; tv.IsValue() && (isRun(tv.Type) || isRunExpression(p.Info, e)) {
 				values[e] = true
 			}
 		}
@@ -264,6 +266,13 @@ func unwrap(e ast.Expr, visit func(e ast.Expr)) {
 	if p, ok := e.(*ast.ParenExpr); ok {
 		unwrap(p.X, visit)
 	}
+}
+
+// isRunExpression reports whether an expression is the method expression of the method Run of a test
+// or of an interface that a test has.
+func isRunExpression(info *types.Info, e ast.Expr) bool {
+	sel, ok := e.(*ast.SelectorExpr)
+	return ok && info.Selections[sel] != nil && info.Selections[sel].Kind() == types.MethodExpr && isRun(info.Selections[sel].Obj().Type())
 }
 
 // isRun reports whether a type is that of the method Run of a *testing.T.
