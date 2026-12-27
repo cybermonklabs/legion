@@ -26,6 +26,11 @@ const (
 	archiveNoAuthority  = "no_authority"
 )
 
+const stopMarkHoldReason = "an operator's stop retired this claim before the upgrade"
+
+const capturedStopMark = `cap.row_image->>'state' = 'retired'
+	and coalesce((cap.row_image->>'retired_at_write_mark')::bigint, 0) > 0`
+
 const tokenOfClaim = `'legion-' || c.project || '-' || lower(c.issue) || '-' || c.role`
 
 const tokenOfQueuedRole = `'legion-' || c.project || '-' || lower(c.issue) || '-' ||
@@ -409,15 +414,36 @@ func restoreClaimHolds(ctx context.Context, tx *pg.MigrationTx, c *upgradeConver
 		return fmt.Errorf("restore the hold of each claim an operator or a controller stopped: %w", err)
 	}
 	if _, err := tx.Exec(ctx, `with cap as (`+capturedClaimOfToken+`)
+		insert into claim_holds (conversion_id, token, class, project, tree, issue, role, tree_epoch,
+			claim_generation, issue_generation, session, incarnation, run_key, entry, delivery_id,
+			owed_start_row, reason, held_at)
+		select $1, c.token, 'operator', c.project, c.tree, c.issue, c.role, c.tree_epoch,
+			c.generation, c.serving_generation, c.session,
+			coalesce(cap.row_image->'locator'->>'incarnation', ''),
+			coalesce(cap.row_image->'session_run', '{}'::jsonb), c.served_entry,
+			(select d.delivery_id from pending_task_deliveries d where d.claim_token = c.token),
+			(select min(o.id) from outbox o where `+startOfClaim+`),
+			$2, coalesce((cap.row_image->>'stopped_at')::timestamptz, now())
+		from cap join claims c on c.token = cap.token
+		where `+capturedStopMark+`
+			and `+claimIdentityHolds+`
+		on conflict do nothing`, c.id, stopMarkHoldReason); err != nil {
+		return fmt.Errorf("restore the hold of each claim an operator's stop retired: %w", err)
+	}
+	if _, err := tx.Exec(ctx, `with cap as (`+capturedClaimOfToken+`)
 		insert into upgrade_archived_rows (conversion_id, relation, row_key, reason, row_image)
 		select $1, 'claims', cap.token,
-			case when cap.row_image->>'suspended_by' in ('', 'unknown') then $2 else $3 end, cap.row_image
+			case when cap.row_image->>'state' = 'suspended'
+				and cap.row_image->>'suspended_by' in ('', 'unknown') then $2 else $3 end, cap.row_image
 		from cap
-		where cap.row_image->>'state' = 'suspended'
+		where (cap.row_image->>'state' = 'suspended'
 			and (cap.row_image->>'suspended_by' in ('', 'unknown')
 				or (cap.row_image->>'suspended_by' in ('operator', 'controller')
 					and not exists (select 1 from claim_holds h
 						where h.conversion_id = $1 and h.token = cap.token)))
+			or `+capturedStopMark+`
+				and not exists (select 1 from claim_holds h
+					where h.conversion_id = $1 and h.token = cap.token))
 		on conflict do nothing`,
 		c.id, archiveNoAuthority, archiveSuperseded); err != nil {
 		return fmt.Errorf("archive each captured stop that becomes no hold: %w", err)
@@ -652,8 +678,9 @@ func conversionChecks() []conversionCheck {
 			name: "a captured stop became neither a hold nor an archived row",
 			sql: `with cap as (` + capturedClaimOfToken + `)
 				select cap.token from cap
-				where cap.row_image->>'state' = 'suspended'
+				where (cap.row_image->>'state' = 'suspended'
 					and cap.row_image->>'suspended_by' in ('operator', 'controller', '', 'unknown')
+					or ` + capturedStopMark + `)
 					and not exists (select 1 from claim_holds h where h.conversion_id = $1 and h.token = cap.token)
 					and not exists (select 1 from upgrade_archived_rows a where a.conversion_id = $1
 						and a.relation = 'claims' and a.row_key = cap.token)`,

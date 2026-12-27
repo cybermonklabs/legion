@@ -6,6 +6,9 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
@@ -698,5 +701,83 @@ func TestAConversionListsEachControllerNoticeItDoesNotDeliver(t *testing.T) {
 	}
 	if left := oneRow(t, st, `select count(*)::text from outbox where id = 1002`); left != "1" {
 		t.Fatalf("the controller's other notice is gone: %s rows left", left)
+	}
+}
+
+func standingHoldOf(t *testing.T, st *Store, token claim.Token) (ClaimHold, bool) {
+	t.Helper()
+	var holds map[claim.Token]ClaimHold
+	if err := TransactWith(t.Context(), st.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly},
+		func(ctx context.Context, tx pgx.Tx) error {
+			var err error
+			holds, err = StandingClaimHoldsTx(ctx, tx, []claim.Token{token})
+			return err
+		}); err != nil {
+		t.Fatalf("read the standing hold of %s: %v", token, err)
+	}
+	hold, held := holds[token]
+	return hold, held
+}
+
+func resumedByAnOperator(t *testing.T, st *Store, token claim.Token, consumption string) int64 {
+	t.Helper()
+	tag, err := st.Pool().Exec(t.Context(), `update claim_holds set consumed_at = now(), consumed_by = 'operator',
+		consumed_by_session = '', consumption_id = $2 where token = $1 and consumed_at is null`,
+		string(token), consumption)
+	if err != nil {
+		t.Fatalf("resume %s: %v", token, err)
+	}
+	return tag.RowsAffected()
+}
+
+func TestAConversionHoldsTheClaimAnOperatorsStopRetired(t *testing.T) {
+	t.Parallel()
+	const stopped = claim.Token("legion-legion-legion-208-tester")
+	const retired = claim.Token("legion-legion-legion-208-reviewer")
+	st, c := convertedStore(t, conversionRun{seed: seedRows(
+		`insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq) values
+			('LEGION-208', 'LEGION-208', 'legion', 'a stopped worker', 'implementing', 1, 'in_progress', 'A', 1)`,
+		`insert into claims (token, project, tree, issue, role, generation, tree_epoch, session, session_file, state,
+			launch_failures, prompt_failures, prompt_retires, uncertain_streak, serving_generation, served_entry,
+			stopped_at, last_start_row, retired_at_write_mark) values
+			('`+string(stopped)+`', 'legion', 'LEGION-208', 'LEGION-208', 'tester', 1, 7, 'ses-t', '',
+				'retired', 0, 0, 0, 0, 1, 3, '2026-12-20T10:00:00Z', 900, 100),
+			('`+string(retired)+`', 'legion', 'LEGION-208', 'LEGION-208', 'reviewer', 1, 7, 'ses-r', '',
+				'retired', 0, 0, 0, 0, 1, 3, '2026-12-20T11:00:00Z', 900, 0)`,
+		`insert into pending_task_deliveries (claim_token, delivery_id, task, phase, generation, queued_at,
+			marked_by, interrupted)
+			values ('`+string(stopped)+`', 'outbox:42', 'Carry on.', 'implementing', 1, now(), '', false)`,
+		`insert into outbox (id, kind, issue, payload, attempts, next_at, last_error, write_mark) values
+			(1001, 'supervise', 'LEGION-208', '{"op":"start","tree":"LEGION-208","role":"tester","generation":1}', 0, now(), '', 90),
+			(1002, 'supervise', 'LEGION-208', '{"op":"start","tree":"LEGION-208","role":"tester","generation":1}', 0, now(), '', 110)`,
+	)})
+
+	hold, held := standingHoldOf(t, st, stopped)
+	if !held {
+		t.Fatal("the claim an operator's stop retired holds nothing, so a delivery to it is not refused")
+	}
+	if hold.Class != HoldByOperator || hold.Reason != stopMarkHoldReason || hold.Issue != "LEGION-208" ||
+		hold.DeliveryID != "outbox:42" || hold.OwedStartRow != 1002 || hold.ConversionID != c.id {
+		t.Fatalf("the stop's hold = %+v, want the operator's hold of LEGION-208 naming the stop, delivery outbox:42 "+
+			"and the start that outlived the stop", hold)
+	}
+	if _, free := standingHoldOf(t, st, retired); free {
+		t.Fatal("a claim that retired under no stop is held, so its delivery would be refused for ever")
+	}
+	if left := rowsOf(t, st, `select id::text from outbox where id between 1000 and 1100 order by id`); strings.Join(left, ",") != "1002" {
+		t.Fatalf("the starts left queued = %q, want only the start written after the stop", left)
+	}
+
+	if consumed := resumedByAnOperator(t, st, stopped, "resume-1"); consumed != 1 {
+		t.Fatalf("the operator's resume consumed %d holds, want one", consumed)
+	}
+	if _, still := standingHoldOf(t, st, stopped); still {
+		t.Fatal("the hold still stands after the operator's resume, so no delivery would ever reach the claim")
+	}
+	if again := resumedByAnOperator(t, st, stopped, "resume-2"); again != 0 {
+		t.Fatalf("a second resume consumed %d holds, want none: a hold is consumed once", again)
+	}
+	if got := oneRow(t, st, `select consumption_id from claim_holds where token = $1`, string(stopped)); got != "resume-1" {
+		t.Fatalf("the hold records consumption %q, want the first resume's", got)
 	}
 }
