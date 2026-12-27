@@ -44,6 +44,7 @@ type rowDrive struct {
 func statementOf(pattern string) *regexp.Regexp {
 	return regexp.MustCompile(`(?is)` + pattern)
 }
+
 const reportReadIssueScope = `\bfrom\s+workflow_run_reports\s+r\b.*\bwhere\s+r\.issue_key\s*=\s*\$1\s+and\s+r\.run_id\s*=\s*\$2\b`
 
 const noBroker = "it relays the secrets broker, which this rig does not configure, and answers its no-broker answer from memory"
