@@ -229,13 +229,17 @@ func TestSchemaServesTheClusteredNatsHubComponent(t *testing.T) {
 	require.ElementsMatch(t, []string{
 		"image", "machineId", "nkey", "seedSecretName", "seedSecretKey", "natsAudience", "clientNamespaces", "allowedHosts",
 		"oidcIssuer", "oidcAudience", "oidcAccounts", "senderMessagesPerMinute", "senderMessageBurst", "cpu", "memory",
-		"consumerNames", "replaceUnderHold",
+		"consumerNames", "replaceUnderHold", "dispatchUrl", "dispatchAudience",
 	}, slices.Collect(maps.Keys(listener.Properties)))
 	require.ElementsMatch(t, []string{"image"}, listener.Required)
 	require.Equal(t, "string", listener.Properties["natsAudience"].Type)
 	require.False(t, listener.Properties["natsAudience"].Secret, "natsAudience is an audience, no secret")
 	require.Equal(t, "string", listener.Properties["consumerNames"].Type)
 	require.Equal(t, "boolean", listener.Properties["replaceUnderHold"].Type)
+	for _, input := range []string{"dispatchUrl", "dispatchAudience"} {
+		require.Equal(t, "string", listener.Properties[input].Type, input)
+		require.False(t, listener.Properties[input].Secret, input)
+	}
 	require.Equal(t, "#/types/envoy-infra:gcp:ClusteredHubRouteAuthorization", hub.InputProperties["routeAuthorization"].Ref)
 	route := s.Types["envoy-infra:gcp:ClusteredHubRouteAuthorization"]
 	require.ElementsMatch(t, []string{"secretName", "secretKey", "stage"}, slices.Collect(maps.Keys(route.Properties)))
@@ -370,7 +374,7 @@ func TestSchemaServesTheDispatchComponentWithItsSecrets(t *testing.T) {
 		require.False(t, dispatch.InputProperties[input].Secret, input)
 		require.NotContains(t, dispatch.RequiredInputs, input)
 	}
-	for _, input := range []string{"servedOrigins", "formerOrigins", "conversationFrameOrigins", "trustedProxyRanges", "issueCreateOutageProjects", "sessionMoveConsumers"} {
+	for _, input := range []string{"servedOrigins", "formerOrigins", "conversationFrameOrigins", "trustedProxyRanges", "issueCreateOutageProjects", "sessionMoveConsumers", "listenerAccounts"} {
 		require.Equal(t, "array", dispatch.InputProperties[input].Type, input)
 		require.Equal(t, "string", dispatch.InputProperties[input].Items.Type, input)
 		require.False(t, dispatch.InputProperties[input].Secret, input)

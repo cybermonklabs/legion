@@ -15,16 +15,17 @@ import (
 )
 
 type deliveryIntentInsert struct {
-	postKind      string
-	postID        string
-	target        string
-	attempt       int
-	eventOwner    string
-	addressee     string
-	reason        string
-	delivery      string
-	connectedOnly bool
-	dedupeID      string
+	postKind            string
+	postID              string
+	target              string
+	attempt             int
+	eventOwner          string
+	addressee           string
+	reason              string
+	delivery            string
+	connectedOnly       bool
+	dedupeID            string
+	messageFormDedupeID string
 }
 
 func intentAddressee(target string) string {
@@ -87,12 +88,12 @@ func queueMentionAttempt(
 }
 
 func queueMentionIntents(
-	ledger *docs.Ledger, comment model.Comment, mentions []model.Mention, ids *[]string,
+	ledger *docs.Ledger, comment model.Comment, mentions []model.Mention, keyForm bool, ids *[]string,
 ) error {
 	ownerKey := commentEventOwnerKey(comment)
 	return ledger.Queue(func(b *store.WriteBatch) error {
 		for _, mention := range mentions {
-			queueLatestEventDeliveryIntent(b, deliveryIntentInsert{
+			intent := deliveryIntentInsert{
 				postKind:   model.IntentPostComment,
 				postID:     comment.ID,
 				target:     mention.Target,
@@ -102,25 +103,37 @@ func queueMentionIntents(
 				reason:     model.IntentReasonMention,
 				delivery:   mention.Delivery,
 				dedupeID:   model.CommentMentionIdempotencyKey(comment.ID, mention.Target, mention.Delivery),
-			}, ids)
+			}
+			if keyForm {
+				intent.messageFormDedupeID = model.MessageIdempotencyKey(comment.ID, mention.Delivery)
+			}
+			queueLatestEventDeliveryIntent(b, intent, ids)
 		}
 		return nil
 	})
 }
 
 func queueLatestEventDeliveryIntent(b *store.WriteBatch, intent deliveryIntentInsert, ids *[]string) {
+	dedupeID := `$10`
+	args := []any{
+		intent.postKind, intent.postID, intent.target, intent.attempt, intent.eventOwner,
+		intent.addressee, intent.reason, intent.delivery, intent.connectedOnly, intent.dedupeID,
+	}
+	if intent.messageFormDedupeID != "" {
+		dedupeID = `case when exists (
+				select 1 from comments c where c.id = $2 and c.send_key_form = $12
+			) then $11 else $10 end`
+		args = append(args, intent.messageFormDedupeID, model.SendKeyFormMessage)
+	}
 	b.Queue("insert delivery intent", `
 		insert into delivery_intents (`+model.DeliveryIntentInsertColumns+`)
 		select
 			$1, $2, $3, $4, e.id, $5, e.seq,
-			$6, $7, $8, $9, $10, now()
+			$6, $7, $8, $9, `+dedupeID+`, now()
 		from events e
 		where e.id = `+store.LatestEventID+`
 		returning id::text
-	`,
-		intent.postKind, intent.postID, intent.target, intent.attempt, intent.eventOwner,
-		intent.addressee, intent.reason, intent.delivery, intent.connectedOnly, intent.dedupeID,
-	).QueryRow(func(row pgx.Row) error {
+	`, args...).QueryRow(func(row pgx.Row) error {
 		var id string
 		if err := row.Scan(&id); err != nil {
 			return err

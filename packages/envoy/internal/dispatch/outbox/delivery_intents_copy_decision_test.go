@@ -2,6 +2,8 @@ package outbox
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"maps"
 	"sync"
 	"testing"
@@ -101,7 +103,7 @@ func TestAKeptRouteCopyOfACommentWithIntentsFollowsItsMentions(t *testing.T) {
 			deps := Deps{Store: database}
 			want := newWanted()
 			_, _ = eventDestinations(ctx, deps, batched, want)
-			found, err := loadLookups(ctx, database.Pool, want)
+			found, err := loadLookups(ctx, database, database.Pool, want)
 			if err != nil {
 				t.Fatalf("load the batch's lookups: %v", err)
 			}
@@ -192,6 +194,59 @@ func TestACopyGoesOutWhileARoleMentionTheSessionDoesNotHoldIsStillPending(t *tes
 	if session := commentAttemptSession(t, rig.database, comment, "role:"+role, 1); session != nil {
 		t.Fatalf("the role mention's attempt names the session %q, want none: this test reads the copy decision made "+
 			"while an attempt of a role names no session", *session)
+	}
+}
+
+func TestACarriedMessagesOwnAttemptIsSentBesideAnEditsMention(t *testing.T) {
+	t.Parallel()
+	for _, intended := range []bool{true, false} {
+		t.Run(fmt.Sprintf("its intent is written already %t", intended), func(t *testing.T) {
+			t.Parallel()
+			ctx := context.Background()
+			rig := newRelayRig(t, newStandInListener(t, map[string]string{laterMoved: answersStored, laterEdited: answersStored}, nil))
+			db := rig.database
+			laterExec(t, db, "the issue's route", `update issues set route = $2 where key = $1`, relayIssue, "session:"+laterEdited)
+			post := seedLaterCarriedMessageOwed(t, db)
+			event := seedLaterEdit(t, db, rig, post)
+			adopts := 1
+			if intended {
+				seedOwnMessageIntent(t, db, post, laterMoved)
+				adopts = 0
+			}
+			target := "session:" + laterMoved
+			if skip, key, err := decidePostIntentCopy(ctx, rig.deps(t), post, laterMoved, []string{target}); skip || key != "" || !errors.Is(err, errIntentCopyWaits) {
+				t.Errorf("a copy beside the pending attempt: skip=%t key=%q error=%v, want it to wait", skip, key, err)
+			}
+			outbox := holding(t, rig.deps(t))
+			if adoption, lost, err := outbox.adoptOldBuildAttempts(ctx, unfenced{}); err != nil || lost || adoption.took != adopts {
+				t.Errorf("the adoption took %d attempts (lost %t, error %v), want %d", adoption.took, lost, err, adopts)
+			}
+			for range 2 {
+				if _, failed, fenced, _ := outbox.relayDueIntents(ctx, unfenced{}, false); failed || fenced {
+					t.Errorf("the intent pass failed=%t fenced=%t", failed, fenced)
+				}
+			}
+			key := model.MessageIdempotencyKey(post, "steer")
+			if sends := rig.listener.allSends(); len(sends) != 1 || sends[0].session != laterMoved || sends[0].attempt != 1 || sends[0].key != key {
+				t.Errorf("the listener took %v, want the message's attempt 1 once under %q", sends, key)
+			}
+			if row := messageAttempt(t, db, post, 1); row.state != model.DeliveryStateSent {
+				t.Errorf("the message's attempt reads %+v, want sent", row)
+			}
+			outbox.scan(ctx, unfenced{})
+			if publishedAt(t, db, event) == nil {
+				t.Error("the edit's event is unpublished, want it published once its mention is sent")
+			}
+			if row := commentAttempt(t, db, post, "session:"+laterEdited, 1); row.state != model.DeliveryStateSent {
+				t.Errorf("the edit's mention reads %+v, want sent", row)
+			}
+			if rig.published.tookOn(contracts.LegacyAgentSubject(laterEdited), event) {
+				t.Error("the edit's copy went to the session its mention reached, want none there")
+			}
+			if sends := rig.listener.allSends(); len(sends) != 2 || sends[1].session != laterEdited {
+				t.Errorf("the listener took %v, want the message's attempt and then the edit's mention, once each", sends)
+			}
+		})
 	}
 }
 

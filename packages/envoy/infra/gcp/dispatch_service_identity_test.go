@@ -210,3 +210,303 @@ func TestDispatchRefusesAnAudienceAnotherAudienceShares(t *testing.T) {
 	_, err := gcp.ResolveDispatch(args)
 	require.NoError(t, err, "five distinct audiences and a distinct oidcIssuer, the listener's own audience and the Azure default among them")
 }
+
+func TestDispatchWiresOwnListenerWhenOidcAudienceIsSet(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name              string
+		args              func() *gcp.DispatchArgs
+		wantWired         bool
+		wantDispatchURL   string
+		wantAccounts      string
+		wantAudience      string
+		wantSandboxPolicy bool
+		wantNatsToken     bool
+	}{
+		{
+			name:      "oidcAudience unset leaves render unchanged",
+			args:      dispatchArgs,
+			wantWired: false,
+		},
+		{
+			name: "oidcAudience alone wires own listener with bare cluster issuer",
+			args: func() *gcp.DispatchArgs {
+				a := dispatchArgs()
+				a.OidcAudience = dispatchOidcAudience
+				return a
+			},
+			wantWired:       true,
+			wantDispatchURL: "http://example-dispatch.dispatch.svc.cluster.local:8766",
+			wantAccounts:    "example-dispatch/system:serviceaccount:dispatch:example-dispatch-listener",
+			wantAudience:    dispatchOidcAudience,
+		},
+		{
+			name: "oidcAudience with custom namespace",
+			args: func() *gcp.DispatchArgs {
+				a := dispatchArgs()
+				a.Namespace = pulumi.StringRef("custom-ns")
+				a.OidcAudience = dispatchOidcAudience
+				return a
+			},
+			wantWired:       true,
+			wantDispatchURL: "http://example-dispatch.custom-ns.svc.cluster.local:8766",
+			wantAccounts:    "example-dispatch/system:serviceaccount:custom-ns:example-dispatch-listener",
+			wantAudience:    dispatchOidcAudience,
+		},
+		{
+			name: "oidcAudience with bare oidcIssuer matching own cluster",
+			args: func() *gcp.DispatchArgs {
+				a := dispatchArgs()
+				a.OidcAudience, a.OidcIssuer = dispatchOidcAudience, azureIssuer
+				return a
+			},
+			wantWired:       true,
+			wantDispatchURL: "http://example-dispatch.dispatch.svc.cluster.local:8766",
+			wantAccounts:    "example-dispatch/system:serviceaccount:dispatch:example-dispatch-listener",
+			wantAudience:    dispatchOidcAudience,
+		},
+		{
+			name: "oidcAudience with named oidcIssuer including own cluster",
+			args: func() *gcp.DispatchArgs {
+				a := dispatchArgs()
+				a.OidcAudience, a.OidcIssuer = dispatchOidcAudience, "other="+dispatchOidcIssuer+",own="+azureIssuer
+				return a
+			},
+			wantWired:       true,
+			wantDispatchURL: "http://example-dispatch.dispatch.svc.cluster.local:8766",
+			wantAccounts:    "example-dispatch/system:serviceaccount:dispatch:example-dispatch-listener=own",
+			wantAudience:    dispatchOidcAudience,
+		},
+		{
+			name: "oidcAudience with bare oidcIssuer of another cluster",
+			args: func() *gcp.DispatchArgs {
+				a := dispatchArgs()
+				a.OidcAudience, a.OidcIssuer = dispatchOidcAudience, dispatchOidcIssuer
+				return a
+			},
+			wantWired: false,
+		},
+		{
+			name: "oidcAudience with named oidcIssuer omitting own cluster",
+			args: func() *gcp.DispatchArgs {
+				a := dispatchArgs()
+				a.OidcAudience, a.OidcIssuer = dispatchOidcAudience, "other="+dispatchOidcIssuer
+				return a
+			},
+			wantWired: false,
+		},
+		{
+			name: "sandbox mode with oidcAudience admits own listener in app policy",
+			args: func() *gcp.DispatchArgs {
+				a := dispatchSandboxArgs()
+				a.OidcAudience = dispatchOidcAudience
+				return a
+			},
+			wantWired:         true,
+			wantDispatchURL:   "http://example-dispatch.dispatch.svc.cluster.local:8766",
+			wantAccounts:      "example-dispatch/system:serviceaccount:dispatch:example-dispatch-listener",
+			wantAudience:      dispatchOidcAudience,
+			wantSandboxPolicy: true,
+		},
+		{
+			name: "natsAudience beside oidcAudience keeps NATS and Dispatch tokens separate",
+			args: func() *gcp.DispatchArgs {
+				a := dispatchServiceIdentityArgs()
+				a.OidcAudience = dispatchOidcAudience
+				return a
+			},
+			wantWired:       true,
+			wantDispatchURL: "http://example-dispatch.dispatch.svc.cluster.local:8766",
+			wantAccounts:    "example-dispatch/system:serviceaccount:dispatch:example-dispatch-listener",
+			wantAudience:    dispatchOidcAudience,
+			wantNatsToken:   true,
+		},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			m, err := runDispatch(t, row.args(), true)
+			require.NoError(t, err)
+
+			app := appEnv(t, m)
+			template := deploymentPodTemplate(t, m, "example-dispatch-listener")
+			container := podContainer(t, template, "envoy-listener")
+			env := containerEnv(t, container)
+			volumes := podVolumes(t, template)
+
+			if !row.wantWired {
+				require.NotContains(t, app, "DISPATCH_LISTENER_ACCOUNTS")
+				require.NotContains(t, env, "ENVOY_DISPATCH_URL")
+				require.NotContains(t, env, "ENVOY_DISPATCH_ACCOUNT_TOKEN_FILE")
+				require.NotContains(t, volumes, "dispatch-account-token")
+				if row.name == "oidcAudience unset leaves render unchanged" {
+					requirePodGolden(t, m, "example-dispatch", "dispatch-pod.golden")
+					requirePodGolden(t, m, "example-dispatch-listener", "dispatch-listener-pod.golden")
+				}
+				require.Equal(t, []string{"example-dispatch-tailnet"}, policyIngressPods(t, m, "example-dispatch", 8766))
+				return
+			}
+
+			require.Equal(t, row.wantAccounts, app["DISPATCH_LISTENER_ACCOUNTS"])
+			require.Equal(t, row.wantDispatchURL, env["ENVOY_DISPATCH_URL"])
+			require.Equal(t, "/var/run/secrets/dispatch/token", env["ENVOY_DISPATCH_ACCOUNT_TOKEN_FILE"])
+			require.Contains(t, container["volumeMounts"], map[string]any{
+				"name": "dispatch-account-token", "mountPath": "/var/run/secrets/dispatch", "readOnly": true,
+			})
+			require.Equal(t, map[string]any{
+				"name": "dispatch-account-token",
+				"projected": map[string]any{
+					"sources": []any{
+						map[string]any{
+							"serviceAccountToken": map[string]any{
+								"audience":          row.wantAudience,
+								"expirationSeconds": 3600.0,
+								"path":              "token",
+							},
+						},
+					},
+				},
+			}, volumes["dispatch-account-token"])
+			if row.wantNatsToken {
+				require.Equal(t, "/var/run/secrets/envoy/nats-token", env["NATS_SERVICE_TOKEN_FILE"])
+				require.Contains(t, volumes, "nats-token")
+				require.NotEqual(t, volumes["nats-token"], volumes["dispatch-account-token"])
+			}
+
+			if row.wantSandboxPolicy {
+				rules := policyIngressRules(t, m, "example-dispatch", 2)
+				require.Equal(t, []string{"example-dispatch-listener"}, ingressPods(t, rules[1], 8766))
+			} else {
+				rules := policyIngressRules(t, m, "example-dispatch", 2)
+				require.Equal(t, []string{"example-dispatch-tailnet"}, ingressPods(t, rules[0], 8766))
+				require.Equal(t, []string{"example-dispatch-listener"}, ingressPods(t, rules[1], 8766))
+			}
+		})
+	}
+}
+
+func TestDispatchRendersListenerAccounts(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, audience, issuer string
+		accounts               []string
+		want                   string
+	}{
+		{name: "unset with oidcAudience unset"},
+		{
+			name:     "empty list with oidcAudience renders own listener alone",
+			audience: dispatchOidcAudience,
+			accounts: []string{},
+			want:     "example-dispatch/system:serviceaccount:dispatch:example-dispatch-listener",
+		},
+		{
+			name:     "bare issuer with k8s and Google numeric subjects",
+			audience: dispatchOidcAudience,
+			accounts: []string{
+				"hub-a/system:serviceaccount:envoy:hub-a-listener",
+				"vm-hub/112233445566778899001",
+			},
+			want: "example-dispatch/system:serviceaccount:dispatch:example-dispatch-listener,hub-a/system:serviceaccount:envoy:hub-a-listener,vm-hub/112233445566778899001",
+		},
+		{
+			name:     "named issuers including own cluster with several accounts for one machine",
+			audience: dispatchOidcAudience,
+			issuer:   "other=" + dispatchOidcIssuer + ",own=" + azureIssuer,
+			accounts: []string{
+				"hub-a/system:serviceaccount:envoy:hub-a-listener=other",
+				"hub-a/112233445566778899001=other",
+			},
+			want: "example-dispatch/system:serviceaccount:dispatch:example-dispatch-listener=own,hub-a/system:serviceaccount:envoy:hub-a-listener=other,hub-a/112233445566778899001=other",
+		},
+		{
+			name:     "named issuers allow same subject as own listener under another issuer",
+			audience: dispatchOidcAudience,
+			issuer:   "other=" + dispatchOidcIssuer + ",own=" + azureIssuer,
+			accounts: []string{
+				"other-dispatch/system:serviceaccount:dispatch:example-dispatch-listener=other",
+			},
+			want: "example-dispatch/system:serviceaccount:dispatch:example-dispatch-listener=own,other-dispatch/system:serviceaccount:dispatch:example-dispatch-listener=other",
+		},
+		{
+			name:     "named issuers omitting own cluster render only other listeners",
+			audience: dispatchOidcAudience,
+			issuer:   "other=" + dispatchOidcIssuer,
+			accounts: []string{
+				"hub-a/system:serviceaccount:envoy:hub-a-listener=other",
+			},
+			want: "hub-a/system:serviceaccount:envoy:hub-a-listener=other",
+		},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			args := dispatchArgs()
+			args.OidcAudience, args.OidcIssuer = row.audience, row.issuer
+			args.ListenerAccounts = row.accounts
+			m, err := runDispatch(t, args, true)
+			require.NoError(t, err)
+			env := appEnv(t, m)
+			if row.want == "" {
+				require.NotContains(t, env, "DISPATCH_LISTENER_ACCOUNTS")
+				requirePodGolden(t, m, "example-dispatch", "dispatch-pod.golden")
+				requirePodGolden(t, m, "example-dispatch-listener", "dispatch-listener-pod.golden")
+				return
+			}
+			require.Equal(t, row.want, env["DISPATCH_LISTENER_ACCOUNTS"])
+		})
+	}
+}
+
+func TestDispatchRefusesInvalidListenerAccounts(t *testing.T) {
+	t.Parallel()
+	const (
+		subject  = "system:serviceaccount:envoy:hub-listener"
+		sentinel = "do-not-print-this"
+	)
+	namedIssuer := "other=" + dispatchOidcIssuer + ",own=" + azureIssuer
+	for _, row := range []struct {
+		name, audience, issuer string
+		entries                []string
+		atRender               bool
+	}{
+		{"no audience", "", "", []string{"hub/" + subject}, false},
+		{"blank audience", " \t", "", []string{"hub/" + subject}, false},
+		{"empty entry", dispatchOidcAudience, "", []string{""}, false},
+		{"missing slash", dispatchOidcAudience, "", []string{subject}, false},
+		{"empty machine id", dispatchOidcAudience, "", []string{"/" + subject}, false},
+		{"dot machine id", dispatchOidcAudience, "", []string{"./" + subject}, false},
+		{"dot-dot machine id", dispatchOidcAudience, "", []string{"../" + subject}, false},
+		{"machine id with space", dispatchOidcAudience, "", []string{"hub a/" + subject}, false},
+		{"machine id with percent", dispatchOidcAudience, "", []string{"hub%20a/" + subject}, false},
+		{"machine id with question mark", dispatchOidcAudience, "", []string{"hub?a/" + subject}, false},
+		{"machine id with hash", dispatchOidcAudience, "", []string{"hub#a/" + subject}, false},
+		{"machine id with equals", dispatchOidcAudience, "", []string{"hub=a/" + subject}, false},
+		{"empty subject bare", dispatchOidcAudience, "", []string{"hub/"}, false},
+		{"empty subject named", dispatchOidcAudience, namedIssuer, []string{"hub/=other"}, false},
+		{"subject with space", dispatchOidcAudience, "", []string{"hub/system:serviceaccount:envoy:hub listener"}, false},
+		{"entry with comma", dispatchOidcAudience, "", []string{"hub/" + subject + ",hub2/" + subject}, false},
+		{"entry with control character", dispatchOidcAudience, "", []string{"hub/" + subject + "\x00"}, false},
+		{"issuer name when oidcIssuer unset", dispatchOidcAudience, "", []string{"hub/" + subject + "=other"}, false},
+		{"issuer name with bare oidcIssuer", dispatchOidcAudience, dispatchOidcIssuer, []string{"hub/" + subject + "=other"}, false},
+		{"missing issuer name with named oidcIssuer", dispatchOidcAudience, namedIssuer, []string{"hub/" + subject}, false},
+		{"unknown issuer name", dispatchOidcAudience, namedIssuer, []string{"hub/" + subject + "=" + sentinel}, false},
+		{"empty issuer name after equals", dispatchOidcAudience, namedIssuer, []string{"hub/" + subject + "="}, false},
+		{"extra equals in issuer", dispatchOidcAudience, namedIssuer, []string{"hub/" + subject + "=other=extra"}, false},
+		{"repeated account naming two machines", dispatchOidcAudience, "", []string{"hub-a/" + subject, "hub-b/" + subject}, false},
+		{"repeated account naming same machine", dispatchOidcAudience, "", []string{"hub-a/" + subject, "hub-a/" + subject}, false},
+		{"repeated account with named issuers", dispatchOidcAudience, namedIssuer, []string{"hub-a/" + subject + "=other", "hub-b/" + subject + "=other"}, false},
+		{"repeats own listener account with bare issuer", dispatchOidcAudience, "", []string{"other-machine/system:serviceaccount:dispatch:example-dispatch-listener"}, false},
+		{"repeats own listener account with named issuer", dispatchOidcAudience, namedIssuer, []string{"other-machine/system:serviceaccount:dispatch:example-dispatch-listener=own"}, true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			args := dispatchArgs()
+			args.OidcAudience, args.OidcIssuer = row.audience, row.issuer
+			args.ListenerAccounts = row.entries
+			if row.atRender {
+				_, err := runDispatch(t, args, true)
+				requireInputError(t, err, "listenerAccounts")
+				require.NotContains(t, err.Error(), sentinel)
+				return
+			}
+			_, err := gcp.ResolveDispatch(args)
+			requireInputError(t, err, "listenerAccounts")
+			require.NotContains(t, err.Error(), sentinel)
+		})
+	}
+}

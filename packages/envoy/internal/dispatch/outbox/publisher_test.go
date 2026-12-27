@@ -115,7 +115,7 @@ func publish(ctx context.Context, deps Deps, event model.Event, slug string, rou
 	}
 	want := newWanted()
 	_, _ = eventDestinations(ctx, deps, single, want)
-	found, err := loadLookups(ctx, deps.Store.Pool, want)
+	found, err := loadLookups(ctx, deps.Store, deps.Store.Pool, want)
 	if err != nil {
 		return err
 	}
@@ -129,7 +129,7 @@ func publish(ctx context.Context, deps Deps, event model.Event, slug string, rou
 		if _, ok := delivered[dest.subject]; ok {
 			continue
 		}
-		if dest.waiting || dest.suppressed {
+		if dest.waiting {
 			continue
 		}
 		routed := item
@@ -169,7 +169,7 @@ func routeTopics(t *testing.T, database *store.Store, event model.Event, add fun
 	t.Helper()
 	want := newWanted()
 	_ = add(event, routing{}, want, &destinations{seen: map[string]struct{}{}})
-	found, err := loadLookups(context.Background(), database.Pool, want)
+	found, err := loadLookups(context.Background(), database, database.Pool, want)
 	if err != nil {
 		t.Fatalf("read the lookups: %v", err)
 	}

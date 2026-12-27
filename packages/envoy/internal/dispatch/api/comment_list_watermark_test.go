@@ -121,7 +121,7 @@ func TestADeliveryResolutionMovesTheCommentListsValidator(t *testing.T) {
 	before := commentListValidator(t, handler, target, "GET "+target+" after the write")
 	lastSeq := issueLastSeq(t, database, issue.Key)
 	resolved := ResolvedMention{Target: "session:s1", Delivery: "steer", SessionID: new("s1")}
-	recorded, _, held, err := served.recordCommentIntentResolution(ctx, intent, stored, resolved, claim, nil)
+	recorded, _, _, held, err := served.recordCommentIntentResolution(ctx, sendSchema{}, intent, stored, resolved, claim, nil)
 	if err != nil {
 		t.Fatalf("record the delivery's resolution: %v", err)
 	}

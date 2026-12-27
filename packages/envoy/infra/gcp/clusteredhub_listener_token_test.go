@@ -191,3 +191,196 @@ func TestAClusteredHubsTokenListenerTakesADottedMachineID(t *testing.T) {
 		})
 	}
 }
+
+func TestClusteredHubListenerDispatchReporting(t *testing.T) {
+	t.Parallel()
+	const (
+		dispatchURL      = "http://example-dispatch.dispatch.svc.cluster.local:8766"
+		dispatchAudience = "example-dispatch-audience"
+	)
+	for _, placement := range clusteredListenerPlacements() {
+		for _, natsMode := range []struct {
+			name  string
+			token bool
+		}{
+			{"seeded", false},
+			{"natsAudience", true},
+		} {
+			t.Run(placement.name+"/"+natsMode.name, func(t *testing.T) {
+				base := func() *gcp.ClusteredNatsHubArgs {
+					if natsMode.token {
+						return tokenClusteredHub(placement.edit)
+					}
+					args := withoutTailnet(clusteredArgs())
+					placement.edit(args)
+					return args
+				}
+
+				unset := runClusteredHub(t, base())
+				unsetTemplate := deploymentPodTemplate(t, unset, clusteredListenerName)
+				unsetContainer := podContainer(t, unsetTemplate, "listener")
+				unsetEnv := containerEnv(t, unsetContainer)
+				require.NotContains(t, unsetEnv, "ENVOY_DISPATCH_URL")
+				require.NotContains(t, unsetEnv, "ENVOY_DISPATCH_ACCOUNT_TOKEN_FILE")
+				require.NotContains(t, podVolumes(t, unsetTemplate), "dispatch-account-token")
+				if _, path := clusteredListenerAt(base()); path == "tailnet.listener" && !natsMode.token {
+					requirePodGolden(t, unset, clusteredListenerName, "clustered-hub-listener-pod.golden")
+				}
+
+				args := base()
+				l, _ := clusteredListenerAt(args)
+				l.DispatchUrl = dispatchURL + "/"
+				l.DispatchAudience = dispatchAudience
+				set := runClusteredHub(t, args)
+				template := deploymentPodTemplate(t, set, clusteredListenerName)
+				container := podContainer(t, template, "listener")
+				env := containerEnv(t, container)
+				volumes := podVolumes(t, template)
+
+				require.Equal(t, dispatchURL, env["ENVOY_DISPATCH_URL"])
+				require.Equal(t, "/var/run/secrets/dispatch/token", env["ENVOY_DISPATCH_ACCOUNT_TOKEN_FILE"])
+				require.Contains(t, container["volumeMounts"], map[string]any{
+					"name": "dispatch-account-token", "mountPath": "/var/run/secrets/dispatch", "readOnly": true,
+				})
+				require.Equal(t, map[string]any{
+					"name": "dispatch-account-token",
+					"projected": map[string]any{
+						"sources": []any{
+							map[string]any{
+								"serviceAccountToken": map[string]any{
+									"audience":          dispatchAudience,
+									"expirationSeconds": 3600.0,
+									"path":              "token",
+								},
+							},
+						},
+					},
+				}, volumes["dispatch-account-token"])
+
+				if natsMode.token {
+					require.Equal(t, "/var/run/secrets/envoy/nats-token", env["NATS_SERVICE_TOKEN_FILE"])
+					require.Contains(t, volumes, "nats-token")
+					require.Contains(t, container["volumeMounts"], map[string]any{
+						"name": "nats-token", "mountPath": "/var/run/secrets/envoy", "readOnly": true,
+					})
+				} else {
+					require.Equal(t, "/var/run/secrets/envoy/nats-seed", env["NATS_NKEY_SEED_FILE"])
+					require.Contains(t, volumes, "nats-seed")
+					inits := template["spec"].(map[string]any)["initContainers"].([]any)
+					require.Len(t, inits, 1)
+					require.Equal(t, []any{map[string]any{
+						"name": "nats-seed", "mountPath": "/var/run/secrets/envoy", "readOnly": true,
+					}}, inits[0].(map[string]any)["volumeMounts"])
+				}
+				require.Equal(t, false, set.Named(t, serviceAccountType, clusteredListenerName).Inputs.Mappable()["automountServiceAccountToken"])
+			})
+		}
+	}
+
+	args := clusteredArgs()
+	args.Tailnet.Listener.DispatchUrl = "https://dispatch.example/sub/"
+	args.Tailnet.Listener.DispatchAudience = dispatchAudience
+	m := runClusteredHub(t, args)
+	env := containerEnv(t, podContainer(t, deploymentPodTemplate(t, m, clusteredListenerName), "listener"))
+	require.Equal(t, "https://dispatch.example/sub", env["ENVOY_DISPATCH_URL"])
+}
+
+func TestClusteredHubListenerDispatchReportingRefusals(t *testing.T) {
+	t.Parallel()
+	const (
+		dispatchURL      = "http://example-dispatch.dispatch.svc.cluster.local:8766"
+		dispatchAudience = "example-dispatch-audience"
+		secret           = "secret-do-not-echo"
+	)
+	type (
+		A = gcp.ClusteredNatsHubArgs
+		L = gcp.ClusteredHubListenerArgs
+	)
+	rows := []struct {
+		name, input string
+		token       bool
+		edit        func(a *A, l *L)
+		want        []string
+	}{
+		{"dispatchUrl without dispatchAudience", "dispatchAudience", false, func(_ *A, l *L) {
+			l.DispatchUrl = dispatchURL
+		}, []string{"%[1]s.dispatchAudience is required when %[1]s.dispatchUrl is set"}},
+		{"dispatchAudience without dispatchUrl", "dispatchUrl", false, func(_ *A, l *L) {
+			l.DispatchAudience = dispatchAudience
+		}, []string{"%[1]s.dispatchUrl is required when %[1]s.dispatchAudience is set"}},
+		{"dispatchUrl without scheme", "dispatchUrl", false, func(_ *A, l *L) {
+			l.DispatchUrl, l.DispatchAudience = "dispatch.example", dispatchAudience
+		}, []string{"%[1]s.dispatchUrl", "absolute http(s) URL", "(not echoed)"}},
+		{"dispatchUrl with non-http scheme", "dispatchUrl", false, func(_ *A, l *L) {
+			l.DispatchUrl, l.DispatchAudience = "nats://dispatch.example:4222", dispatchAudience
+		}, []string{"%[1]s.dispatchUrl", "absolute http(s) URL"}},
+		{"dispatchUrl without host", "dispatchUrl", false, func(_ *A, l *L) {
+			l.DispatchUrl, l.DispatchAudience = "https:///api", dispatchAudience
+		}, []string{"%[1]s.dispatchUrl", "absolute http(s) URL"}},
+		{"dispatchUrl with user and password", "dispatchUrl", false, func(_ *A, l *L) {
+			l.DispatchUrl, l.DispatchAudience = "https://user:" + secret + "@dispatch.example", dispatchAudience
+		}, []string{"%[1]s.dispatchUrl", "no user, password, query or fragment", "(not echoed)"}},
+		{"dispatchUrl with query", "dispatchUrl", false, func(_ *A, l *L) {
+			l.DispatchUrl, l.DispatchAudience = "https://dispatch.example?token=" + secret, dispatchAudience
+		}, []string{"%[1]s.dispatchUrl", "no user, password, query or fragment", "(not echoed)"}},
+		{"dispatchUrl with empty query", "dispatchUrl", false, func(_ *A, l *L) {
+			l.DispatchUrl, l.DispatchAudience = "https://dispatch.example?", dispatchAudience
+		}, []string{"%[1]s.dispatchUrl", "no user, password, query or fragment"}},
+		{"dispatchUrl with fragment", "dispatchUrl", false, func(_ *A, l *L) {
+			l.DispatchUrl, l.DispatchAudience = "https://dispatch.example#" + secret, dispatchAudience
+		}, []string{"%[1]s.dispatchUrl", "no user, password, query or fragment", "(not echoed)"}},
+		{"dispatchUrl with empty fragment", "dispatchUrl", false, func(_ *A, l *L) {
+			l.DispatchUrl, l.DispatchAudience = "https://dispatch.example#", dispatchAudience
+		}, []string{"%[1]s.dispatchUrl", "no user, password, query or fragment"}},
+		{"dispatchUrl with whitespace", "dispatchUrl", false, func(_ *A, l *L) {
+			l.DispatchUrl, l.DispatchAudience = "https://dispatch.example ", dispatchAudience
+		}, []string{"%[1]s.dispatchUrl", "whitespace or a control character"}},
+		{"dispatchAudience with whitespace", "dispatchAudience", false, func(_ *A, l *L) {
+			l.DispatchUrl, l.DispatchAudience = dispatchURL, " " + dispatchAudience
+		}, []string{"%[1]s.dispatchAudience", "holds whitespace or a control character"}},
+		{"dispatchAudience with control character", "dispatchAudience", false, func(_ *A, l *L) {
+			l.DispatchUrl, l.DispatchAudience = dispatchURL, "dispatch\x00aud"
+		}, []string{"%[1]s.dispatchAudience", "holds whitespace or a control character"}},
+		{"dispatchAudience equal to natsAudience", "dispatchAudience", true, func(_ *A, l *L) {
+			l.DispatchUrl, l.DispatchAudience = dispatchURL, l.NatsAudience
+		}, []string{"%[1]s.dispatchAudience", "%[1]s.natsAudience"}},
+		{"dispatchAudience equal to oidcAudience", "dispatchAudience", false, func(a *A, l *L) {
+			if a.Listener == nil {
+				withCredential(l).ClientNamespaces = []string{"legion"}
+			}
+			l.DispatchUrl, l.DispatchAudience = dispatchURL, l.OidcAudience
+		}, []string{"%[1]s.dispatchAudience", "%[1]s.oidcAudience"}},
+		{"dispatchAudience equal to oidcIssuer", "dispatchAudience", false, func(a *A, l *L) {
+			if a.Listener == nil {
+				withCredential(l).ClientNamespaces = []string{"legion"}
+			}
+			l.DispatchUrl, l.DispatchAudience = dispatchURL, l.OidcIssuer
+		}, []string{"%[1]s.dispatchAudience", "%[1]s.oidcIssuer"}},
+	}
+	for _, placement := range clusteredListenerPlacements() {
+		t.Run(placement.name, func(t *testing.T) {
+			for _, row := range rows {
+				t.Run(row.name, func(t *testing.T) {
+					var args *A
+					if row.token {
+						args = tokenClusteredHub(placement.edit)
+					} else {
+						args = withoutTailnet(clusteredArgs())
+						placement.edit(args)
+					}
+					l, path := clusteredListenerAt(args)
+					row.edit(args, l)
+					_, err := gcp.ResolveClusteredNatsHub(args)
+					requireInputError(t, err, path+"."+row.input)
+					for _, want := range row.want {
+						require.ErrorContains(t, err, fmt.Sprintf(want, path))
+					}
+					require.NotContains(t, err.Error(), secret)
+					m, err := runClustered(t, "example-clustered-hub", args, nil)
+					require.ErrorContains(t, err, fmt.Sprintf(row.want[0], path))
+					require.Empty(t, m.Registrations(), "nothing registered")
+				})
+			}
+		})
+	}
+}
