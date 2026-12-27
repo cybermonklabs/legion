@@ -579,7 +579,7 @@ func TestACreditedSessionWhoseMentionFailsAfterTheBatchReadsItTakesTheCopy(t *te
 		t.Fatalf("topics after the mention failed = %#v, want %#v: the session the comment names takes the copy its mention never delivered", got, want)
 	}
 	wantKey := contracts.AgentSendDedupeKey(writer.ID,
-		model.CommentMentionIdempotencyKey(commentID, "session:"+writer.ID, "steer"))
+		model.CommentMentionIdempotencyKey(commentID, "session:"+writer.ID, "steer", 1))
 	copies := publisher.all()
 	if got := copies[len(copies)-1].DedupeKey; got != wantKey {
 		t.Fatalf("the writer's copy is keyed %q, want the failed mention's key %q: a host the send reached before it failed drops the copy", got, wantKey)
@@ -978,7 +978,7 @@ func TestAResumedMentionsHeldCopyFollowsItsResend(t *testing.T) {
 			bareOutbox(deps, holdingProcess(t, deps.Store)).publishFallbackCopies(ctx, unfenced{})
 			copies := publisher.all()[len(wantTopics):]
 			if tc.wantCopy {
-				wantKey := contracts.AgentSendDedupeKey("s1", model.CommentMentionIdempotencyKey(commentID, "session:s1", "steer"))
+				wantKey := contracts.AgentSendDedupeKey("s1", model.CommentMentionIdempotencyKey(commentID, "session:s1", "steer", 1))
 				if len(copies) != 1 || copies[0].Topic != sessionTopic || copies[0].DedupeKey != wantKey ||
 					copies[0].EventID != fmt.Sprintf("dispatch-%d", event.ID) {
 					t.Fatalf("the fallback passes published %#v, want one copy to %s keyed %q", copies, sessionTopic, wantKey)
@@ -1394,7 +1394,7 @@ func TestAFallbackCopyOutlivesANATSOutageLongerThanTheDeadLetterThreshold(t *tes
 			"want no attempt counted by the outage, settled and published", row.attempts, row.settled, row.published)
 	}
 	pass()
-	wantKey := contracts.AgentSendDedupeKey("s1", model.CommentMentionIdempotencyKey(commentID, "session:s1", "steer"))
+	wantKey := contracts.AgentSendDedupeKey("s1", model.CommentMentionIdempotencyKey(commentID, "session:s1", "steer", 1))
 	copies := publisher.all()[2:]
 	if len(copies) != 1 || copies[0].Topic != sessionTopic || copies[0].DedupeKey != wantKey {
 		t.Fatalf("the passes after the outage published %#v, want s1's copy once, to %s keyed %q",
