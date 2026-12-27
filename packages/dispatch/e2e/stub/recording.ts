@@ -83,10 +83,11 @@ const secretHeaders: Record<string, true> = {
 const CREDENTIAL_ANSWERS = /^\/api\/v[12]\/me\/agent-tokens$/;
 
 /** The URLs a row records and replays: every `/api/v1`, `/api/github` and `/auth/whoami` request,
- *  and the Board's `/api/v2/projects/{key}/issues`. Playwright routes by URL alone, so
- *  `recordable` and `capturable` decide by method within them. */
+ *  the Board's `/api/v2/projects/{key}/issues` and the project's documents,
+ *  `/api/v2/projects/{key}/artifacts`. Playwright routes by URL alone, so `recordable` and
+ *  `capturable` decide by method within them. */
 export const REPLAYED_ROUTES =
-  /\/(api\/v1\/|api\/v2\/projects\/[^/?]+\/issues(?:\?|$)|api\/github\/|auth\/whoami)/;
+  /\/(api\/v1\/|api\/v2\/projects\/[^/?]+\/(?:issues|artifacts)(?:\?|$)|api\/github\/|auth\/whoami)/;
 
 /** Whether a row records and replays this request: every request to the routes above but a write
  *  under `/api/v2`. */

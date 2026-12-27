@@ -9,4 +9,4 @@ body: |-
   filter before these commands are released. There is no fallback to the live v1 list.
 time: 2026-12-26T00:00:00Z
 custom:
-  Issue: project-documents-paged
+  Issue: INFRA-7290

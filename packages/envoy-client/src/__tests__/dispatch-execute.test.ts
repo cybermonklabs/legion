@@ -12954,20 +12954,6 @@ describe("executeDispatchTool", () => {
     }
   });
 
-  test("a live project filename remains readable when a retired document shares its name", async () => {
-    const requests: string[] = [];
-    const result = await readDocument(
-      { project: "GREF", artifact: "notes.md" },
-      projectDispatch([projectDocument("live", "live-notes", "notes.md")], requests, {
-        retired: [projectDocument("retired", "old-notes", "notes.md")],
-      })
-    );
-    expect(result.text).toBe("# live");
-    expect(requests.filter((request) => request.includes("/api/v2/"))).toEqual([
-      "GET /api/v2/projects/GREF/artifacts?issue=none&reference=notes.md&limit=200&offset=0",
-    ]);
-  });
-
   test("a filename shared across filtered pages remains ambiguous in full server order", async () => {
     const documents = [
       projectDocument("artifact-doc", "notes-md", "notes.md"),

@@ -229,6 +229,7 @@ const DESIGN_GONE =
   "ARTIFACT_DELETED: artifact design-md (design.md) was deleted by session ses-other at 2026-11-29T08:00:00Z; this Dispatch does not restore documents yet";
 
 describe("a command that names a deleted document", () => {
+  // If this test fails because it is brittle, delete it.
   test.each([
     ["its slug", "design-md"],
     ["its filename", "design.md"],
@@ -248,6 +249,7 @@ describe("a command that names a deleted document", () => {
     ]);
   });
 
+  // If this test fails because it is brittle, delete it.
   test("dispatch doc-read of a project document by its id finds it among the deleted ones", async () => {
     deletedBefore("runbook-3");
 

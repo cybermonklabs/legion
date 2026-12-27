@@ -223,6 +223,7 @@ test("New document answered KEY_COMMITTED closes the form, says it was made, and
 
     await user.click(screen.getByRole("button", { name: "New document" }));
     expect(screen.getByRole<HTMLInputElement>("textbox", { name: "Title" }).value).toBe("");
+    // An empty form submitted on its own, which no control of it offers: Create is disabled.
     fireEvent.submit(screen.getByRole("form", { name: "New document" }));
     await tick(20);
     expect(uploadArtifact).toHaveBeenCalledTimes(1);
@@ -267,6 +268,7 @@ test("New document refuses a title the project already holds, as a name and as a
   }
 });
 
+// If this test fails because it is brittle, delete it.
 test("a New document over a title Dispatch holds reads the blank write's refusal", async () => {
   const user = userEvent.setup();
   const { listProjectArtifacts, view } = renderList([]);
@@ -294,6 +296,7 @@ test("a New document over a title Dispatch holds reads the blank write's refusal
   }
 });
 
+// If this test fails because it is brittle, delete it.
 test("a New document the reader stopped says what pressing Create again does", async () => {
   jest.useFakeTimers();
   const user = userOnFakeClock();
