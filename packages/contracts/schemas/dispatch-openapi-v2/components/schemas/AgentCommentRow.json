@@ -120,6 +120,10 @@
         "null"
       ]
     },
+    "moved": {
+      "description": "True on a comment that was a message, or that stands in the thread of one: a reply to it goes to the mentions it was written with, those with no added_at.",
+      "type": "boolean"
+    },
     "question_document": {
       "type": [
         "string",
@@ -170,17 +174,6 @@
         }
       ]
     },
-    "send_key_form": {
-      "enum": [
-        "message",
-        "comment",
-        null
-      ],
-      "type": [
-        "null",
-        "string"
-      ]
-    },
     "send_request_key": {
       "description": "The request key of a direct Send, returned only to its author acting as themselves.",
       "type": "string"
@@ -211,7 +204,6 @@
     "artifact_id",
     "direct_session_id",
     "broadcast_id",
-    "send_key_form",
     "author",
     "body",
     "anchor",

@@ -724,7 +724,6 @@ test("a reply names the block it answers, and an event recorded before reads no 
     resolved: false,
     resolved_at: null,
     resolved_by: null,
-    send_key_form: "comment",
     suggestion: null,
     turn: null,
   };
