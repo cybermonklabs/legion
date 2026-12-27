@@ -18,7 +18,6 @@ import { spawnWithinAsync, type Wait } from "@legion/test-fixtures/row-clock";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 import { writtenLines } from "@legion/test-fixtures/transcript-lines";
 import { timeLeft } from "@legion/test-fixtures/wait";
-import { z } from "zod";
 import { scriptAssignments, scriptFunctions } from "../../../../scripts/e2e/lib/script-functions";
 import { hasJetStream } from "../../test/nats-jetstream";
 import { controllerP0Prebuilts, controllerP0Services } from "./controller-p0-services";
@@ -31,6 +30,7 @@ import {
   ControllerP0Fixture,
   DispatchWriteLine,
   EnvoySentLine,
+  LaunchAnswer,
   RunRow,
 } from "./scored-runs-contracts";
 import { KEY_CHANGED, TREE_TWO, treeKeyCheckout } from "./tree-key-fixture";
@@ -57,7 +57,7 @@ const missing = [
 const skip = missing.length > 0 && process.env.GITHUB_ACTIONS !== "true";
 if (skip)
   console.error(
-    `UNKNOWN: the three controller-p0 process rows need ${missing.join(" and ")}; they do not run here`
+    `UNKNOWN: the controller-p0 process rows need ${missing.join(" and ")}; they do not run here`
   );
 
 const workRoot = temporaryDirectory("rig-controller-p0");
@@ -289,18 +289,6 @@ function dropRunDatabases(work: string) {
   }
 }
 
-const CardWakeEvidence = z.union([
-  z.object({ heldFor: z.number(), at: z.number() }),
-  z.object({ unseenFor: z.number(), at: z.number(), sentAt: z.number() }),
-  z.object({
-    startupReleased: z.literal(true),
-    sentAt: z.number(),
-    capMs: z.number(),
-    at: z.number(),
-  }),
-  z.object({ woke: z.number() }),
-]);
-
 function readJsonLines<T>(file: string): T[] {
   return writtenLines(readFileSync(file, "utf8"), "gone").map((line) => JSON.parse(line) as T);
 }
@@ -313,9 +301,7 @@ interface TranscriptEntry {
 }
 
 interface RpcLine {
-  ms: number;
-  sent?: { type?: string; message?: string };
-  got?: { type?: string; message?: { details?: Record<string, unknown> } };
+  sent?: { type?: string };
 }
 test.skipIf(skip)(
   "controller-p0 TEXTS: the label's default world, launch and plan checks pass independently",
@@ -348,7 +334,7 @@ cat "$P/label-texts.log"
 const WAKE_FOR_ONE_CARD =
   "1 Envoy message above arrived with no turn to read it: read it and act on it.";
 
-function scoredControllerRun(work: string, env: Record<string, string> = {}) {
+function scoredControllerRun(work: string) {
   if (process.env.TEST_SRCDIR) {
     for (const [name, value] of Object.entries(prebuilt)) {
       expect(value).toBeTruthy();
@@ -360,7 +346,7 @@ function scoredControllerRun(work: string, env: Record<string, string> = {}) {
     }
   }
   runShell(work, [rig, "profile", "tick", root]);
-  const output = runShell(work, [rig, "batch-scored", "controller-p0", "1", "tick"], { env });
+  const output = runShell(work, [rig, "batch-scored", "controller-p0", "1", "tick"]);
   const name = "controller-p0-claude-tick-1";
   const run = path.join(work, "maps", "runs", name);
   const read = (file: string) => readFileSync(path.join(run, file), "utf8");
@@ -380,7 +366,8 @@ function scoredControllerRun(work: string, env: Record<string, string> = {}) {
 
   const { project, issues } = ControllerP0Fixture.parse(JSON.parse(read("fixture.json")));
   const summary = `tick on ${project}`;
-  const launch = JSON.parse(read("texts/launch-answer.json"));
+  const launch = LaunchAnswer.parse(JSON.parse(read("texts/launch-answer.json")));
+  expect(launch).not.toHaveProperty("start");
   expect(launch.published).toEqual([
     expect.objectContaining({
       topic: `notifications.role.legion-${project.toLowerCase()}-controller`,
@@ -406,17 +393,16 @@ function scoredControllerRun(work: string, env: Record<string, string> = {}) {
   ).toBe(false);
   expect(read("envoy-sent.jsonl")).toBe("");
 
-  const daemon = readJsonLines<{ at: string; path: string; status: number }>(
+  const daemon = readJsonLines<{ path: string; status: number }>(
     path.join(runEvidenceDir(run), "daemon.log")
   );
   expect(daemon).toContainEqual(
     expect.objectContaining({ path: "/legion/v1/claims/register", status: 200 })
   );
   expect(daemon.some(({ path }) => path === "/legion/v1/claims/activity")).toBe(false);
-  const ready = daemon.find(
-    ({ path, status }) => path === "/legion/v1/claims/ready" && status === 204
+  expect(daemon).toContainEqual(
+    expect.objectContaining({ path: "/legion/v1/claims/ready", status: 204 })
   );
-  if (ready === undefined) throw new Error("the daemon stand-in answered no claims/ready 204");
 
   const sessions = path.join(run, "sessions");
   const transcripts = readdirSync(sessions, { encoding: "utf8", recursive: true }).filter((file) =>
@@ -444,81 +430,30 @@ function scoredControllerRun(work: string, env: Record<string, string> = {}) {
     expect(JSON.stringify(content)).toContain(MODEL_STANDIN_MESSAGE);
   }
   return {
-    launch,
-    paneEnv,
-    ready,
-    rpc: readJsonLines<RpcLine>(path.join(run, "rpc.jsonl")),
-    cardWakes: readJsonLines<unknown>(path.join(run, "card-wake.jsonl")).map((step) =>
-      CardWakeEvidence.parse(step)
-    ),
     card,
+    rpc: readJsonLines<RpcLine>(path.join(run, "rpc.jsonl")),
     wake,
     assistants,
   };
 }
 
 test.skipIf(skip)(
-  "controller-p0 T36: the label's controller takes the daemon's start once its kept tick is held, then reads the tick in the turn the card wake opens, and exits idle",
+  "controller-p0 T36: the label's controller receives its kept tick, runs one turn and exits idle",
   () => {
     const work = path.join(workRoot, "kept-tick");
     try {
-      const { launch, paneEnv, ready, rpc, cardWakes, card, wake, assistants } =
-        scoredControllerRun(work);
-      expect(paneEnv).not.toContain("ENVOY_STARTUP_TURN_CAP_MS=");
-      const held = rpc.find(
-        ({ got }) => got?.type === "message_end" && got.message?.details?.handOver === "startup"
-      );
-      const prompts = rpc.filter(({ sent }) => sent?.type === "prompt");
-      expect(prompts.map(({ sent }) => sent?.message)).toEqual([launch.start]);
-      const [start] = prompts;
-      if (held === undefined || start === undefined)
-        throw new Error("the run lacks the held card or the start");
-      expect(start.ms).toBeGreaterThanOrEqual(Date.parse(ready.at));
-      expect(start.ms).toBeGreaterThanOrEqual(held.ms);
-      expect(cardWakes.filter((step) => "woke" in step)).toEqual([{ woke: 1 }]);
-      if (assistants.length !== 2)
-        throw new Error(`expected two controller replies, got ${assistants.length}`);
-      const [startReply, tickReply] = assistants;
-      expect(startReply?.i).toBeGreaterThan(card);
-      expect(wake).toBeGreaterThan(startReply?.i ?? Number.POSITIVE_INFINITY);
-      expect(tickReply?.i).toBeGreaterThan(wake);
-    } finally {
-      dropRunDatabases(work);
-    }
-  }
-);
-
-const T38_STARTUP_TURN_CAP_MS = 3000;
-
-test.skipIf(skip)(
-  "controller-p0 T38: with no start, the label's controller holds its kept tick until the pane's 3 s startup cap passes, then wakes on it, runs one turn and exits idle",
-  () => {
-    const work = path.join(workRoot, "start-cap");
-    try {
-      const { paneEnv, rpc, cardWakes, card, wake, assistants } = scoredControllerRun(work, {
-        SKILL_SCENARIOS_STARTUP_TURN_CAP_MS: String(T38_STARTUP_TURN_CAP_MS),
-      });
-      expect(paneEnv).toContain(`ENVOY_STARTUP_TURN_CAP_MS=${T38_STARTUP_TURN_CAP_MS}\n`);
+      const { rpc, card, wake, assistants } = scoredControllerRun(work);
       expect(rpc.some(({ sent }) => sent?.type === "prompt")).toBe(false);
-      const releases = cardWakes.filter((step) => "startupReleased" in step);
-      expect(releases).toHaveLength(1);
-      const release = releases[0];
-      if (release === undefined)
-        throw new Error("the run lacks a startup release decision with sentAt, capMs and at");
-      expect(release.capMs).toBe(T38_STARTUP_TURN_CAP_MS);
-      expect(release.at).toBeGreaterThanOrEqual(release.sentAt + release.capMs);
-      expect(cardWakes.findIndex((step) => "startupReleased" in step)).toBeLessThan(
-        cardWakes.findIndex((step) => "woke" in step && step.woke === 1)
-      );
-      expect(cardWakes.filter((step) => "woke" in step)).toEqual([{ woke: 1 }]);
-      if (assistants.length !== 1)
+      const [reply] = assistants;
+      if (reply === undefined || assistants.length !== 1)
         throw new Error(`expected one controller reply, got ${assistants.length}`);
       expect(wake).toBeGreaterThan(card);
-      expect(assistants[0]?.i).toBeGreaterThan(wake);
+      expect(reply.i).toBeGreaterThan(wake);
     } finally {
       dropRunDatabases(work);
     }
-  }
+  },
+  60_000
 );
 
 const captureInline = "Inline notes from the capture.\n";

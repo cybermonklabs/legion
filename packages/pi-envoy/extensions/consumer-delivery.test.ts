@@ -607,16 +607,16 @@ describe("consumer delivery", () => {
   );
 
   test(
-    "a person's request a controller holds back for its start turn is refused as startup_deferral, which the next frame the host takes names",
+    "a verified Dispatch Aside reaches a live controller and settles on its first delivery",
     inRow(async () => {
       const message = "11111111-1111-4111-8111-111111111111";
-      const session = await bootConsumer("consumer-refusal-startup", {
+      const session = await bootConsumer("consumer-controller-aside", {
         dispatch: (url) =>
           url.pathname.endsWith(`/messages/${message}`)
             ? response({
                 message: {
                   id: message,
-                  body: "Delivery aside refusal-startup",
+                  body: "Read the stored request.",
                   author: { kind: "user", id: "alice" },
                   deleted_at: null,
                   deliveries: [{ session_id: SESSION, attempt: 1, delivery: "aside" }],
@@ -625,24 +625,15 @@ describe("consumer delivery", () => {
               })
             : undefined,
       });
-      const plugin = envoyPluginInterface();
-      plugin.roleClaim.controllerProcess = true;
-      plugin.startupTurn = { session: SESSION, sentAt: undefined };
+      envoyPluginInterface().roleClaim.controllerProcess = true;
       await onPassClock(async (clock) => {
-        const deferred = session.relay(1, targetedDispatchEnvelope("aside", "refusal-startup"));
-        await clock.wait("the deferred request's nak", () =>
-          session.replies(deferred).includes("nak")
+        const inbox = session.relay(1, targetedDispatchEnvelope("aside", "verified-aside"));
+        await clock.wait("the verified request to settle", () =>
+          session.replies(inbox).includes("done")
         );
-        plugin.startupTurn = undefined;
-        const taken = session.relay(2, peer("after-startup"));
-        await clock.hold("the next frame's done", () => session.replies(taken).includes("done"));
-
-        expect(session.replies(deferred)).toEqual(["received", "refused:startup_deferral", "nak"]);
-        expect(session.replies(taken)).toEqual([
-          "received",
-          "refusal:taken:0:0:1:startup_deferral",
-          "done",
-        ]);
+        expect(session.cards("Read the stored request.")).toHaveLength(1);
+        expect(session.cards("Delivery aside verified-aside")).toEqual([]);
+        expect(session.replies(inbox)).toEqual(["received", "done"]);
       });
     })
   );

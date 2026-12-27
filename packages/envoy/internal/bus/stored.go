@@ -31,6 +31,7 @@ type StoredMessage struct {
 	Data          []byte
 	MsgID         string
 	Keep          Keep
+	SessionOnly   bool
 	serverWritten bool
 }
 
@@ -419,6 +420,7 @@ func (c *Client) storedMessage(ctx context.Context, request any) (StoredMessage,
 		if header, err := nats.DecodeHeadersMsg(message.Header); err == nil {
 			stored.MsgID = header.Get(nats.MsgIdHdr)
 			stored.Keep = KeepOf(header)
+			stored.SessionOnly = header.Get(sessionOnlyHeader) == "1"
 			if strings.HasPrefix(message.Subject, DirectSendReceiptPrefix) {
 				stored.serverWritten = serverWroteHeaders(header)
 			}

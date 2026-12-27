@@ -115,6 +115,8 @@ daily report in Dispatch.
   <track kind="captions" src="/legion/media/videos/legion-state.vtt" srclang="en" label="English" default>
 </video>
 
+The recording shows a start prompt. `legion controller start` now claims the role without starting a turn.
+
 <video controls preload="metadata" poster="/legion/media/videos/legion-controller.jpg" style="width: 100%" aria-label="Terminal recording: legion controller start, and the controller registered with the daemon">
   <source src="/legion/media/videos/legion-controller.mp4" type="video/mp4">
   <track kind="captions" src="/legion/media/videos/legion-controller.vtt" srclang="en" label="English" default>
