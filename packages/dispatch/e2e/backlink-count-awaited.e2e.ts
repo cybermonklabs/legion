@@ -49,6 +49,7 @@ import { type DrawnStamps, watchDrawn } from "./drawn-watch";
 import {
   awaitEventFeedFlush,
   awaitPreparationQuiet,
+  clickOnTestClock,
   installEventFeedFlushWatcher,
   type PreparationQuiet,
   type RequestWindowRecord,
@@ -175,7 +176,6 @@ test.describe("awaited saves", () => {
           let marks: MarksSpent | null = null;
           let requestWindow: RequestWindowRecord | undefined;
           const watch = await watchDrawn(page, name, prepared.drawnWhen);
-          const clickPageNow = pageKind === "today" ? watch.installedAt : 0;
           const started = performance.now();
           try {
             await prepared.save();
@@ -214,7 +214,7 @@ test.describe("awaited saves", () => {
               requestWindow = await awaitEventFeedFlush({
                 actLastEventId,
                 beforeEventId,
-                clickPageNow,
+                clickPageNow: stamps.input_at,
                 finishedAt,
                 inFlight,
                 onWindowEnd: () => {
@@ -222,7 +222,7 @@ test.describe("awaited saves", () => {
                 },
                 page,
                 sent,
-                started,
+                started: clickOnTestClock(started, watch.installedAt, stamps.input_at),
               });
               detachRequestWatchers();
             }
@@ -232,12 +232,13 @@ test.describe("awaited saves", () => {
             await prepared.pageClock?.stop?.();
           }
           const elapsedMs = stamps.drawn_at - stamps.input_at;
+          const clicked = clickOnTestClock(started, watch.installedAt, stamps.input_at);
           const windowEndMs = requestWindow?.window_end_ms;
           const requests = sent
-            .filter(({ at }) => windowEndMs === undefined || at - started <= windowEndMs)
+            .filter(({ at }) => windowEndMs === undefined || at - clicked <= windowEndMs)
             .map((entry) => {
               const took = entry.request.timing().responseEnd;
-              return `${windowRequestLine(entry, started)} ${took < 0 ? "unanswered" : `${Math.round(took)}ms`}`;
+              return `${windowRequestLine(entry, clicked)} ${took < 0 ? "unanswered" : `${Math.round(took)}ms`}`;
             });
           await expect
             .poll(() => corpus.queryQNull(target), {
@@ -278,7 +279,7 @@ test.describe("awaited saves", () => {
               elapsed_ms: hundredths(elapsedMs),
               frames: liveSockets.frames
                 .slice(noticesFrom, noticesTo)
-                .map(({ at, name: frame }) => `${frame} +${Math.round(at - started)}ms`),
+                .map(({ at, name: frame }) => `${frame} +${Math.round(at - clicked)}ms`),
               issue: target,
               limits:
                 clock === undefined

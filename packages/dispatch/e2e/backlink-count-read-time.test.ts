@@ -32,8 +32,8 @@ test("the read that drew a count may have ended before B's notice of it", () => 
 test("a read that answered another count, or ended after the drawing, drew nothing", () => {
   const log = [
     line(at(14.235), 162),
-    line(at(14.29), 35, "/api/v1/issues/ACME-1/events"),
     line(at(14.29), 35),
+    line(at(14.295), 12, "/api/v1/issues/ACME-1/events"),
   ].join("\n");
   const find = (reads: ReturnType<typeof read>[], drawnAtMs = at(14.3)) =>
     findDrawingRead(log, "ACME-1", at(14.252), drawnAtMs, 8, reads);

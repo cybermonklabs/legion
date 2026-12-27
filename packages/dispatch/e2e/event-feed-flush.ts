@@ -157,18 +157,25 @@ function flushDrives(
 
 const SCHEDULER_INTERVAL_MS = 1_000;
 
-/** The request window's floor, which lies past the refresh scheduler's interval and past the dwell
- *  that marks the issue read (`DWELL_MS`), so a request sent on either is counted in every run. */
-const REQUEST_WINDOW_DEFAULT_MS = 2_500;
-
+/** The request window's floor in milliseconds, which `DISPATCH_E2E_REQUEST_WINDOW_MS` can set. The
+ *  default lies past the refresh scheduler's interval and past the dwell that marks the issue read
+ *  (`DWELL_MS`), so a request sent on either is counted in every run. */
 export function requestWindowFloorMs(value: string | undefined): number {
-  if (value === undefined) return REQUEST_WINDOW_DEFAULT_MS;
-  if (!/^[1-9]\d*$/.test(value)) {
+  if (value === undefined) return 2_500;
+  const floorMs = Number(value);
+  if (!/^[1-9]\d*$/.test(value) || !Number.isSafeInteger(floorMs)) {
     throw new Error(
       `DISPATCH_E2E_REQUEST_WINDOW_MS is ${JSON.stringify(value)}, not a whole number of milliseconds above 0`
     );
   }
-  return Number(value);
+  return floorMs;
+}
+
+/** When the click came, on this process's `performance.now()`. `started` is that clock once the page's
+ *  watch stood, and the page's own clock says how long after the watch (`installedAt`) the click was
+ *  (`inputAt`): Playwright first waits until it can click. */
+export function clickOnTestClock(started: number, installedAt: number, inputAt: number): number {
+  return started + Math.max(0, inputAt - installedAt);
 }
 
 const REQUEST_WINDOW_FLOOR_MS = requestWindowFloorMs(process.env.DISPATCH_E2E_REQUEST_WINDOW_MS);

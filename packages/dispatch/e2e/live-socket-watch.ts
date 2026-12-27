@@ -37,8 +37,6 @@ interface BacklinkCountFrame {
   readonly count: number | null | undefined;
 }
 
-/** One frame a page received: what it was, and when on this process's `performance.now()`, the clock
- *  a test times the page's requests on. */
 interface ReceivedFrame {
   readonly at: number;
   readonly name: string;
@@ -50,7 +48,8 @@ function frameName(frame: LiveServerFrame): string {
   return frame.type;
 }
 
-/** `frames` holds one entry for each entry of `received`, at the same index. */
+/** `frames` holds one entry for each entry of `received`, at the same index: what the frame was, and
+ *  when it came on this process's `performance.now()`, the clock a test times the page's requests on. */
 export interface LiveSockets {
   readonly open: Set<BrowserWebSocket>;
   readonly opened: BrowserWebSocket[];

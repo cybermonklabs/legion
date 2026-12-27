@@ -35,7 +35,10 @@ function pagedRead(
 }
 
 /** The read that drew a count, as the run's record names it: its elapsed_ms at B, and when it
- *  started relative to B's notice of the count, negative for a read that started before it. */
+ *  started relative to B's notice of the count, negative for a read that started before it. Both are
+ *  for diagnosis, and no limit rests on them: where two reads answered the number within
+ *  `PAIRING_SLACK_MS` of the drawing, they can be the later read's, whose answer reached the page only
+ *  after it had drawn. */
 export interface DrawingRead {
   readonly elapsedMs: number;
   readonly startAfterNoticeMs: number;

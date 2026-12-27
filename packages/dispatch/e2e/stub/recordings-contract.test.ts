@@ -417,8 +417,6 @@ function holdsContent(tree: unknown): boolean {
   return Array.isArray(tree.content) && tree.content.length > 0;
 }
 
-/** The one read of the checks that asks for no display tree and draws no text of the answer: the
- *  Dashboard's read of their states (`web/src/api/queries.ts`). */
 function readsResultsMetadata({ request }: HarEntry, route: string, search: string): boolean {
   return (
     request.method === "GET" &&
@@ -997,18 +995,17 @@ describe("every committed recording answers the display tree of every stored tex
 
   test("the checks' read for their states alone needs no text tree, and every other form does", () => {
     const metadata = "?results=standing&comparisons=none";
-    const read = files
-      .flatMap(
-        (file) => (JSON.parse(readFileSync(join(recordings, file), "utf8")) as Har).log.entries
-      )
-      .find(({ request }) => request.url.endsWith(`/results${metadata}`));
+    const entries = files.flatMap(
+      (file) => (JSON.parse(readFileSync(join(recordings, file), "utf8")) as Har).log.entries
+    );
+    const read = entries.find(({ request }) => request.url.endsWith(`/results${metadata}`));
     if (read === undefined) throw new Error("no recording reads the checks for their states alone");
-    const check = (search: string, headers: HarEntry["request"]["headers"] = []) => {
-      const url = new URL(read.request.url);
+    const check = (search: string, headers: HarEntry["request"]["headers"] = [], from = read) => {
+      const url = new URL(from.request.url);
       url.search = search;
       const file = join(directories(), "results.har");
       const har: Har = {
-        log: { entries: [{ ...read, request: { ...read.request, headers, url: url.href } }] },
+        log: { entries: [{ ...from, request: { ...from.request, headers, url: url.href } }] },
       };
       writeFileSync(file, JSON.stringify(har));
       return () => checkTrees(relative(recordings, file));
@@ -1026,6 +1023,23 @@ describe("every committed recording answers the display tree of every stored tex
     expect(check(metadata, [{ name: "Dispatch-Trees", value: "1" }])).toThrow(
       "must have required property 'text_tree'"
     );
+
+    const decisions = entries.find(
+      ({ request, response }) =>
+        request.method === "GET" &&
+        new URL(request.url).pathname.endsWith("/decisions") &&
+        response.content.text?.includes('"text_tree"')
+    );
+    if (decisions === undefined) throw new Error("no recording reads decisions with their trees");
+    const bare = JSON.parse(decisions.response.content.text ?? "", (key, value: unknown) =>
+      key === "text_tree" ? undefined : value
+    ) as unknown;
+    const { response } = decisions;
+    const content = { ...response.content, text: JSON.stringify(bare) };
+    expect(
+      check(metadata, [], { ...decisions, response: { ...response, content } }),
+      "the same query on another route"
+    ).toThrow("must have required property 'text_tree'");
   });
 
   test("the rows above read the events the recordings answer", () => {
