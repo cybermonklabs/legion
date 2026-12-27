@@ -88,7 +88,7 @@ For repositories whose merge bot is enabled, a pass judges a stored body claim b
 A pass that reads the whole pull request compares `lastEditedAt` even where the head has not moved, because the event of a body edit can be lost.
 GitHub's answer to a read can name a deleted fork's head repository as null, which is an answer, not an unread repository that needs another request.
 A permanent commit-list refusal can stop ordinary retries but does not complete an already-owed issue-link read.
-A pass reads up to `windowHeadReads` of the attributions already owed before it repairs heads, so it does not read a failed repair a second time.
+A pass reads up to `windowHeadReads` of each repository's attributions already owed before it repairs heads, so it does not read a failed repair a second time.
 An issue link's change and the read it owes commit together, so neither a late head nor a process that stops after the commit loses the read.
 That owed-read statement must not lock a head row: an issue write holds the issue's owner, and a head write locks its row before its owners, so each could wait for the other.
 A link read ends only the generation it selected, so a concurrent link change keeps its own read owed.
@@ -125,7 +125,7 @@ Unless the entry leaves the queue, it normally lands first, and GitHub would onl
 
 GitHub's merge queue takes a stack bottom layer first and queues a layer with the layers below it, so a queue cap must not free a layer before the layers below it.
 While places are short, the cap ranks a head where no pull request has priority after the heads with one that can enter: its success would let it in as soon as it turns ready, ahead of a ready one that waits.
-One check frees every pull request at its head, so a head can need more than one place, unless no place is taken yet.
+One check frees every pull request at its head, so a head needs a place for each one that the check would free, unless no place is taken yet.
 A passing verdict for another pull request at the same head does not show that a pull request's own stack is current, or that its queue place was read under strict head checks.
 A pull request missing either can keep its own verdict.
 While that verdict fails the head's check, the cap usually gives the head no place, since the cap cannot free a head that its own check holds.
@@ -135,7 +135,7 @@ GitHub answers the queue in pages, so a queue that moves between two of them can
 GitHub blocks a pull request that conflicts with the default branch until the conflict is resolved, whatever the window has not read about other pull requests.
 So a pull request that nothing holds, with a confirmed base conflict, every conflict question of its run answered and every fact of its own landing read, is published as that conflict, which does not fail the check, rather than as `Not judged`, unless the merge bot's facts are unread or the ready pull request of the highest rank at its head passes.
 Only the published verdict changes: the queue cap and the replay of unread facts still count the pull request as not judged.
-On a public repository, issue-link advice must not say that a pull request belongs to a private project's issue, because the check is public.
+On a public repository, issue-link advice must read the same for a pull request of a private project's issue whose rank is read as for one with no issue, because the check is public.
 
 A changed pass clears the shared completed input before it posts, and only a complete pass writes it again, so neither a partial pass nor another replica skips a stale verdict.
 An evaluator must run and reach its database and GitHub to replace an existing failure with a success.

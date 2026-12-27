@@ -519,7 +519,7 @@ the server's record and the client's sentence together. They share `test/dispatc
 the session a row names, with its exit status and both streams), `holdRoles` (an issue's role holders, published through `PUT /api/v1/issues/{key}/role-holders`), the person's and the machine's writes,
 and the issue and document a row writes about; each file keeps the constants and the sentences
 that are its own. The CLI `dispatch-cli-live.ts` runs is this checkout's entry `bin/dispatch.ts`, or the executable whose absolute path `DISPATCH_CLI_ENTRY` names, such as a wrapper that runs another tree's build for a negative control. A test that uses this stack, but the shared Codex one, runs only with `LEGION_E2E_DISPATCH_STACK=1`, and it needs `DISPATCH_TEST_DATABASE_URL` and, without `LEGION_ENVOY_STACK_BIN`, `go` on `PATH`; with the variable set it fails rather than
-skips, but outside GitHub Actions Pi Legion's stack tests still skip without `LEGION_TEST_OMP` and `LEGION_TEST_NATS_URL`. So, to run them here:
+skips, but outside GitHub Actions Pi Legion's stack tests still skip without `LEGION_TEST_OMP` and `LEGION_TEST_NATS_URL`. So, to run envoy-client's here:
 
 ```sh
 cd packages/envoy-client
