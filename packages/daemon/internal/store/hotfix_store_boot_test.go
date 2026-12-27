@@ -32,27 +32,10 @@ func TestHotfixStoreBootsOnMain(t *testing.T) {
 			assertBootSchema(t, upgraded, want)
 		})
 		t.Run("early_serial", func(t *testing.T) {
-			const serial = 20261224064840
-			deferred := []int{
-				20261223023410,
-				20261223063823,
-				20261223090502,
-				20261223101322,
-				20261223101324,
-				20261223125516,
-				20261223231252,
-				20261224023049,
-				20261224031636,
-				20261224031758,
-				20261224034600,
-				20261224053600,
-				20261224055525,
-				20261224171038,
-			}
-			dsn := earlySerialDatabase(t, serial, deferred)
+			dsn := earlySerialDatabase(t)
 			early := bootCandidateStore(t, dsn, "the store that recorded the serial migration early")
-			assertMigrationRecords(t, early, "after candidate boot", 1, serial)
-			assertMigrationRecords(t, early, "after candidate boot", 1, deferred...)
+			assertMigrationRecords(t, early, "after candidate boot", 1, earlySerialVersion)
+			assertMigrationRecords(t, early, "after candidate boot", 1, earlySerialDeferred...)
 			assertBootSchema(t, early, want)
 		})
 	})
@@ -84,7 +67,26 @@ func migrateHotfixStore(t *testing.T, dsn string) {
 	assertMigrationRecords(t, store, "after the hotfix replay", 1, 20261224064840, 20261224171038)
 }
 
-func earlySerialDatabase(t *testing.T, serial int, deferred []int) string {
+const earlySerialVersion = 20261224064840
+
+var earlySerialDeferred = []int{
+	20261223023410,
+	20261223063823,
+	20261223090502,
+	20261223101322,
+	20261223101324,
+	20261223125516,
+	20261223231252,
+	20261224023049,
+	20261224031636,
+	20261224031758,
+	20261224034600,
+	20261224053600,
+	20261224055525,
+	20261224171038,
+}
+
+func earlySerialDatabase(t *testing.T) string {
 	t.Helper()
 	dsn := emptyDatabase(t)
 	ctx := testwait.Context(t)
@@ -93,10 +95,10 @@ func earlySerialDatabase(t *testing.T, serial int, deferred []int) string {
 		t.Fatalf("open the database for early serial replay: %v", err)
 	}
 	defer store.Close()
-	migrateThrough(t, store, deferred[0]-1)
-	applyVersion(t, store, serial)
-	assertMigrationRecords(t, store, "before candidate boot", 1, serial)
-	assertMigrationRecords(t, store, "before candidate boot", 0, deferred...)
+	migrateThrough(t, store, earlySerialDeferred[0]-1)
+	applyVersion(t, store, earlySerialVersion)
+	assertMigrationRecords(t, store, "before candidate boot", 1, earlySerialVersion)
+	assertMigrationRecords(t, store, "before candidate boot", 0, earlySerialDeferred...)
 	return dsn
 }
 

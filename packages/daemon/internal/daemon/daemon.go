@@ -233,9 +233,15 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		return err
 	}
 	migrationCtx, cancelMigration := context.WithTimeout(pg.Track(ctx, pg.ClassBoot), migrationTimeout)
-	applied, err := st.Migrate(migrationCtx)
+	applied, err := st.MigrateForBoot(migrationCtx, cfg.Project)
 	cancelMigration()
 	if err != nil {
+		var refused *store.UpgradeRefusedError
+		if errors.As(err, &refused) && ctx.Err() == nil {
+			log.Error("legion daemon: the upgrade precheck stopped the boot before any schema change",
+				"project", cfg.Project, "status", refused.Result.Status, "code", refused.Code(),
+				"migration", refused.Version, "checks", refused.CheckLines(), "findings", refused.FindingLines())
+		}
 		return stopOrFail("legion daemon stopped during database migrations", err)
 	}
 	taking, cancelTake := context.WithTimeout(pg.Track(ctx, pg.ClassBoot), projectLockSpan)
