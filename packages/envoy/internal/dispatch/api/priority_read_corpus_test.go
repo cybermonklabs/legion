@@ -496,12 +496,13 @@ func sumCounts(counts map[string]int) int {
 
 // TestBuildThePrioritiesReadCorpusInto builds the seed a server is timed over, the corpus of
 // production's counts at multiple 1, into the database DISPATCH_PRIORITIES_CORPUS_URL names, which
-// its caller made empty: buildPrioritiesReadCorpus migrates it, writes the corpus, runs the fills
-// of priority_members and settles it. The database stays when the test ends. It prints the corpus's census and fails where a count differs from the
-// corpus's (readCorpusCensus.hold): 17,646 issues, 14 live priorities, 11,225 issues that advance
-// a priority, 899 of them by their own relation and 12,273 pairs, among the rest.
+// its caller made empty: writePrioritiesReadCorpus migrates it, writes the corpus, runs the fills
+// of priority_members and settles it. The database stays when the test ends. It prints the corpus's
+// census and fails where a count differs from the corpus's (readCorpusCensus.hold): 17,646 issues,
+// 14 live priorities, 11,225 issues that advance a priority, 899 of them by their own relation and
+// 12,273 pairs, among the rest.
 func TestBuildThePrioritiesReadCorpusInto(t *testing.T) {
-	// Not parallel: buildPrioritiesReadCorpus writes readCorpusBuilt, a package variable every clone of the corpus's template reads.
+	// Not parallel: this test writes readCorpusBuilt, a package variable every clone of the corpus's template reads.
 	databaseURL := os.Getenv("DISPATCH_PRIORITIES_CORPUS_URL")
 	if databaseURL == "" {
 		t.Skip("DISPATCH_PRIORITIES_CORPUS_URL names no database to build the seed into")

@@ -5,8 +5,7 @@
 // and the issues its tests write on (PickWriteTargets). The tests of the projection
 // and of the priorities read hold the table and the read's counts to it, so their expected rows
 // share no SQL with the triggers that write the table or with the census that compares it to the
-// walk (graphcensus.CensusPriorityMembers), and a test of one binary and a test of two builds hold
-// the read to one count.
+// walk (graphcensus.CensusPriorityMembers).
 package prioritytest
 
 import (
