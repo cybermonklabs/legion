@@ -25,6 +25,7 @@ import { heldNotDisabled } from "../../__tests__/held-press";
 import { ALICE_DETAILS_KEY, openIssueDetails } from "../../__tests__/issue-details";
 import { answerIssuePageReads } from "../../__tests__/issue-page-reads";
 import { pickIn, pickRepo } from "../../__tests__/issue-picks";
+import { expectKept, noAnswer } from "../../__tests__/kept-page";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { listOf, panelOf, pickNamed, rows, textBoxes } from "../../__tests__/list-picks";
 import { answerRequests } from "../../__tests__/network";
@@ -35,7 +36,8 @@ import { answerIssuePatches } from "../../__tests__/send-answers";
 import { userOnFakeClock } from "../../__tests__/user";
 import { AGENT_LIST_REFILLING, AnswerNotKeptError, ApiError, api } from "../../api/client";
 import { markCorrectedPost } from "../../api/corrected-post";
-import { issueCoverageQuery } from "../../api/queries";
+import { issueCoverageQuery, issueQuery } from "../../api/queries";
+import { DispatchQueryClient } from "../../api/query-client";
 import type {
   Agent,
   ApprovalGateLine,
@@ -52,6 +54,7 @@ import * as conversationCards from "../conversation/ConversationCards";
 import * as conversationTurns from "../conversation/ConversationTurns";
 import { thePageLeftItThere } from "../doc/readers-place";
 import { DocumentRuntime } from "../doc/runtime";
+import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { MarginProvider } from "../margin/margin-context";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { KeymapProvider } from "../shell/KeymapProvider";
@@ -3451,6 +3454,130 @@ test("IssuePage's pin refreshes the sidebar's pinned list once the pin is saved"
     restore();
   }
 });
+
+test("Pin keeps the focus, and the page, when the read after it gets no answer", async () => {
+  const user = userEvent.setup();
+  const stopFocusFixup = emulateChromiumFocusFixup();
+  const restore = stubIssuePage(issue);
+  const answer = Promise.withResolvers<UserIssueState>();
+  const putIssueState = spyOn(api, "putIssueState").mockReturnValue(answer.promise);
+  const view = renderIssuePage("/issues/CORE-1/conversation");
+
+  try {
+    const pin = await screen.findByRole("button", { name: "Pin issue" });
+    api.getMyState = () => Promise.reject(noAnswer());
+    act(() => pin.focus());
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(putIssueState).toHaveBeenCalledTimes(1));
+    await act(async () =>
+      answer.resolve({ dismissed: [], last_read_seq: 0, pinned: true, seq: 1 })
+    );
+    await screen.findByText("Could not refresh this issue. Showing what was last loaded.");
+    await afterFrameAndTasks();
+    expectKept("this issue", pin, "Pin");
+    expect(pin).toHaveAttribute("aria-pressed", "true");
+  } finally {
+    view.unmount();
+    stopFocusFixup();
+    putIssueState.mockRestore();
+    restore();
+  }
+});
+
+test("Priority keeps the focus, and the page, when the read after it gets no answer", async () => {
+  const user = userEvent.setup();
+  const stopFocusFixup = emulateChromiumFocusFixup();
+  const restore = stubIssuePage(issue);
+  const answer = Promise.withResolvers<IssueDetails>();
+  const patchIssue = answerIssuePatches().mockReturnValue(answer.promise);
+  const view = renderIssuePage("/issues/CORE-1/conversation");
+
+  try {
+    const priority = await screen.findByRole("button", { name: pickNamed("Priority of CORE-1") });
+    api.getIssue = () => Promise.reject(noAnswer());
+    act(() => priority.focus());
+    await user.keyboard("{Enter}");
+    await user.keyboard("P1{Enter}");
+    await waitFor(() =>
+      expect(patchIssue).toHaveBeenCalledWith("CORE-1", { priority: 1 }, keyedAttempt)
+    );
+    await act(async () => answer.resolve({ ...issue, priority: 1, resolved_priority: 1 }));
+    await screen.findByText("Could not refresh this issue. Showing what was last loaded.");
+    await afterFrameAndTasks();
+    expectKept("this issue", priority, "Priority");
+    expect(priority).toHaveAccessibleName("Priority of CORE-1 P1");
+  } finally {
+    view.unmount();
+    stopFocusFixup();
+    patchIssue.mockRestore();
+    restore();
+  }
+});
+
+test("a refused read takes the issue's name off the tab until a read succeeds, and a read with no answer keeps it", async () => {
+  const restore = stubIssuePage(issue);
+  const getIssue = spyOn(api, "getIssue").mockResolvedValue(issue);
+  const queryClient = new DispatchQueryClient({
+    defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
+  });
+  const view = renderIssuePage("/issues/CORE-1/conversation", undefined, undefined, queryClient);
+  const readAgain = () =>
+    act(() => queryClient.refetchQueries({ queryKey: issueQuery("CORE-1").queryKey }));
+
+  try {
+    await waitFor(() => expect(document.title).toBe("CORE-1 · Review the spec · Dispatch"));
+
+    getIssue.mockRejectedValue(new ApiError(403, { error: "not yours" }));
+    await readAgain();
+    expect(document.title).toBe("Dispatch");
+
+    getIssue.mockRejectedValue(noAnswer());
+    await readAgain();
+    expect(document.title).toBe("Dispatch");
+
+    getIssue.mockResolvedValue(issue);
+    await readAgain();
+    expect(document.title).toBe("CORE-1 · Review the spec · Dispatch");
+
+    getIssue.mockRejectedValue(noAnswer());
+    await readAgain();
+    expect(document.title).toBe("CORE-1 · Review the spec · Dispatch");
+  } finally {
+    view.unmount();
+    queryClient.clear();
+    getIssue.mockRestore();
+    restore();
+  }
+});
+
+test("the issue page goes when Dispatch refuses the issue's whole read and the page's own gets no answer", async () => {
+  const restore = stubIssuePage(issue);
+  const getIssue = spyOn(api, "getIssue").mockResolvedValue(issue);
+  const queryClient = new DispatchQueryClient({
+    defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
+  });
+  const view = renderIssuePage("/issues/CORE-1/conversation", undefined, undefined, queryClient);
+  const drawn = () => screen.queryByRole("heading", { name: "Review the spec" }) !== null;
+  try {
+    await waitFor(() => expect(drawn()).toBe(true));
+    await act(() => queryClient.fetchQuery(issueQuery("CORE-1", true)));
+
+    getIssue.mockImplementation(async (_key, query) => {
+      throw query === undefined ? new ApiError(404, { error: "Issue not found" }) : noAnswer();
+    });
+    await act(() =>
+      queryClient.fetchQuery({ ...issueQuery("CORE-1", true), staleTime: 0 }).catch(() => undefined)
+    );
+    await act(() => queryClient.refetchQueries({ queryKey: issueQuery("CORE-1").queryKey }));
+    expect(drawn()).toBe(false);
+  } finally {
+    view.unmount();
+    queryClient.clear();
+    getIssue.mockRestore();
+    restore();
+  }
+});
+
 test("IssuePage keeps an unrequested draft approval passive", async () => {
   const restore = stubIssuePage({
     ...issue,
@@ -3946,6 +4073,46 @@ test("IssuePage reports a failed issue read on an item deep link instead of load
     expect(screen.queryByText("Loading issue…")).not.toBeInTheDocument();
   } finally {
     view.unmount();
+    getComment.mockRestore();
+    restore();
+  }
+});
+
+test("the issue page at a comment's address keeps the focus, and itself, when the comment's later read gets no answer, and goes when it is refused", async () => {
+  const stopFocusFixup = emulateChromiumFocusFixup();
+  const restore = stubIssuePage(issue);
+  const getComment = spyOn(api, "getComment").mockResolvedValue({
+    comment: { ...itemComment, anchor: null },
+    replies: [],
+  });
+  const queryClient = new DispatchQueryClient({
+    defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
+  });
+  const view = renderIssuePage(
+    `/issues/CORE-1/comments/${itemComment.id}`,
+    undefined,
+    undefined,
+    queryClient
+  );
+  const readAgain = async (ending: ApiError) => {
+    getComment.mockRejectedValue(ending);
+    await act(() => queryClient.refetchQueries({ queryKey: ["comment", itemComment.id] }));
+    await afterFrameAndTasks();
+  };
+  try {
+    const pin = await screen.findByRole("button", { name: "Pin issue" });
+    act(() => pin.focus());
+    await readAgain(noAnswer());
+    expectKept("this issue", pin, "Pin");
+
+    await readAgain(new ApiError(404, { error: "Comment not found" }));
+    expect(pin).not.toBeInTheDocument();
+    await readAgain(noAnswer());
+    expect(screen.queryByRole("button", { name: "Pin issue" })).toBeNull();
+  } finally {
+    view.unmount();
+    queryClient.clear();
+    stopFocusFixup();
     getComment.mockRestore();
     restore();
   }

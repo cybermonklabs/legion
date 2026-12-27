@@ -467,6 +467,19 @@ export function isAgentHistoryNoAnswer(error: unknown): boolean {
   );
 }
 
+/**
+ * Whether a request ended with no answer about what it asked for: the network, a time limit, or a
+ * server that was busy or failed. Every other error is Dispatch's answer.
+ */
+export function endedUnanswered(error: unknown): boolean {
+  return (
+    error instanceof NetworkError ||
+    error instanceof RequestTimeoutError ||
+    ((error instanceof ApiError || error instanceof UnreadableAnswerError) &&
+      (error.status === 408 || error.status === 429 || error.status >= 500))
+  );
+}
+
 export function isRetryableQueryError(error: unknown): boolean {
   return (
     !isUnauthorized(error) &&

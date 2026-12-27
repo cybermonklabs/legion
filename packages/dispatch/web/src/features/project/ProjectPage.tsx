@@ -1,7 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { lazy, type ReactNode, Suspense, useEffect, useState } from "react";
-
 import { Link, useNavigate } from "react-router-dom";
+import { useErrorReplaces } from "../../api/page-error";
 
 import {
   projectArchitectureSourcesQuery,
@@ -9,6 +9,7 @@ import {
   projectsQuery,
 } from "../../api/queries";
 import { QueryError } from "../../components/QueryError";
+import { RefreshFailed } from "../../components/RefreshFailed";
 import { type TabDefinition, Tabs } from "../../components/Tabs";
 import { useIsHuman } from "../../hooks/useIsHuman";
 import { pressNow } from "../../lib/first-load";
@@ -91,11 +92,11 @@ export function ProjectPage(): ReactNode {
     enabled: human && projectKey !== undefined,
   }).data;
   const projects = useQuery(projectsQuery());
+  const projectsReplaced = useErrorReplaces(projectsQuery().queryKey)(projects);
   const project = projects.data?.find((candidate) => candidate.key === route?.project);
-  const sources = useQuery({
-    ...projectArchitectureSourcesQuery(projectKey ?? ""),
-    enabled: projectKey !== undefined,
-  });
+  const sourcesRead = projectArchitectureSourcesQuery(projectKey ?? "");
+  const sources = useQuery({ ...sourcesRead, enabled: projectKey !== undefined });
+  const sourcesReplaced = useErrorReplaces(sourcesRead.queryKey)(sources);
   const hasSource = (sources.data?.length ?? 0) > 0;
   const params = useAddressParams();
   const view = params.get("view");
@@ -143,7 +144,7 @@ export function ProjectPage(): ReactNode {
   if (projects.isPending) {
     return <p className={textMutedOnCanvas}>Loading project…</p>;
   }
-  if (projects.isError) {
+  if (projectsReplaced) {
     return <p className={dangerText}>Could not load this project.</p>;
   }
   if (project === undefined) {
@@ -153,7 +154,7 @@ export function ProjectPage(): ReactNode {
     if (sources.isPending) {
       return null;
     }
-    if (sources.isError) {
+    if (sourcesReplaced) {
       return sourceError;
     }
     if (hasSource) {
@@ -172,7 +173,7 @@ export function ProjectPage(): ReactNode {
     if (sources.isPending) {
       return null;
     }
-    if (sources.isError) {
+    if (sourcesReplaced) {
       return sourceError;
     }
     if (!hasSource) {
@@ -187,6 +188,7 @@ export function ProjectPage(): ReactNode {
 
   return (
     <section>
+      <RefreshFailed className="mb-3" reads={[projects]} what="this project" />
       <header className="flex flex-wrap items-center gap-2 md:min-h-12">
         <div className="flex min-w-0 max-w-full items-center gap-2 md:max-w-[50%]">
           <h1

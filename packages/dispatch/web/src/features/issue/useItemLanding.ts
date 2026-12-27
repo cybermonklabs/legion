@@ -2,7 +2,9 @@ import { isIdPrefix } from "@legion/contracts/dispatch-text-rules";
 import { useQuery } from "@tanstack/react-query";
 
 import { ApiError, ambiguousItems } from "../../api/client";
+import { useErrorReplaces } from "../../api/page-error";
 import type { IDCandidate, IssueDetails } from "../../api/types";
+import type { PageRead } from "../../components/RefreshFailed";
 import { buildIssuePath, type IssueRoute } from "../refs/page-routes";
 import { askQuery, commentQuery, messageQuery, useWholeRouteRead } from "../refs/reference-target";
 import { type DispatchReferenceRoute, documentItemPath } from "../refs/routes";
@@ -14,7 +16,7 @@ export type ItemLanding =
   | { kind: "redirect"; to: string; owner?: string }
   | { kind: "rewrite"; to: string }
   | { kind: "ambiguous"; candidates: readonly IDCandidate[] }
-  | { kind: "turn" }
+  | { kind: "turn"; read: PageRead }
   | { kind: "missing" }
   | { kind: "unavailable"; retry: () => void; retrying: boolean };
 
@@ -34,15 +36,23 @@ export function useItemLanding(
   const whole =
     answered !== undefined && "key" in answered && isItemRoute(answered) ? answered : undefined;
   const id = whole?.id;
+  const commentRead = commentQuery(id);
   const comment = useQuery({
-    ...commentQuery(id),
+    ...commentRead,
     enabled: route.kind === "comment" && id !== undefined,
   });
-  const ask = useQuery({ ...askQuery(id), enabled: route.kind === "ask" && id !== undefined });
+  const askRead = askQuery(id);
+  const ask = useQuery({ ...askRead, enabled: route.kind === "ask" && id !== undefined });
+  const messageRead = messageQuery(route.key, id);
   const message = useQuery({
-    ...messageQuery(route.key, id),
+    ...messageRead,
     enabled: route.kind === "message" && id !== undefined,
   });
+  const replaced = useErrorReplaces(
+    { ask: askRead, comment: commentRead, message: messageRead }[
+      isItemRoute(route) ? route.kind : "comment"
+    ].queryKey
+  );
 
   if (!isItemRoute(route)) {
     return undefined;
@@ -99,7 +109,7 @@ export function useItemLanding(
   if (query.isPending) {
     return { kind: "pending" };
   }
-  if (query.isError) {
+  if (replaced<unknown, Error>(query)) {
     const dead =
       query.error instanceof ApiError && (query.error.status === 404 || query.error.status === 400);
     return dead
@@ -120,18 +130,18 @@ export function useItemLanding(
         };
   }
   if (route.kind === "message") {
-    return { kind: "turn" };
+    return { kind: "turn", read: query };
   }
 
   if (artifactID === undefined) {
-    return { kind: "turn" };
+    return { kind: "turn", read: query };
   }
   if (issue === undefined) {
     return { kind: "pending" };
   }
   const artifact = (issue.artifacts ?? []).find((candidate) => candidate.id === artifactID);
   if (artifact === undefined || artifact.kind !== "doc") {
-    return { kind: "turn" };
+    return { kind: "turn", read: query };
   }
   return {
     kind: "redirect",

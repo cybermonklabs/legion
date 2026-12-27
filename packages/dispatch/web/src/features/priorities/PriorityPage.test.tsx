@@ -11,6 +11,7 @@ import { displayTree } from "../../__tests__/display-trees";
 import { jump, onFakeClock, settle } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { issue as pickedIssue, pickIn, shownBy } from "../../__tests__/issue-picks";
+import { expectKept, noAnswer } from "../../__tests__/kept-page";
 import { keptWrites } from "../../__tests__/kept-sends-harness";
 import { pickNamed } from "../../__tests__/list-picks";
 import { recordedEditors, selectText, writeAtEnd } from "../../__tests__/recorded-editors";
@@ -34,6 +35,7 @@ import type {
 } from "../../api/types";
 import type { CreateEditor, EditorHandle } from "../doc/editor";
 import { DocumentRuntime } from "../doc/runtime";
+import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { issuePageOf } from "../project/issue-page-fixture";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { KeymapProvider } from "../shell/KeymapProvider";
@@ -456,6 +458,28 @@ test("the owner is a chip beside the title, which opens into its field and write
   expect(screen.queryByRole("combobox", { name: "Owner" })).toBeNull();
   expect(screen.getByRole("button", { name: "Owner LINUX controller" })).toBeDefined();
   await description();
+});
+
+test("Owner keeps the focus, and the page, when the read after it gets no answer", async () => {
+  const user = userEvent.setup({ delay: null });
+  restores.push(emulateChromiumFocusFixup());
+  const { description, patch, priorities } = page();
+  const chip = await screen.findByRole("button", { name: "Owner BET and LINUX controllers" });
+  await description();
+  priorities.mockRejectedValue(noAnswer());
+  act(() => chip.focus());
+  await user.keyboard("{Enter}");
+  const owner = screen.getByRole("combobox", { name: "Owner" });
+  await onFakeClock(async () => {
+    await user.clear(owner);
+    await user.type(owner, "LINUX controller");
+  });
+  await user.keyboard("{Enter}");
+  await waitFor(() => expect(patch).toHaveBeenCalledTimes(1));
+  await screen.findByText("Could not refresh this priority. Showing what was last loaded.");
+  await afterFrameAndTasks();
+  const name = "Owner LINUX controller";
+  expectKept("this priority", screen.getByRole("button", { name }), name);
 });
 
 test("a change made while an earlier change to the priority is out waits for it", async () => {

@@ -3,9 +3,11 @@ import { type ReactNode, useCallback, useState } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 
 import { api, isSubscriberNotFound, removedEvenIfGone } from "../../api/client";
+import { useErrorReplaces } from "../../api/page-error";
 import { readWithinBound } from "../../api/read-bound";
 import type { Artifact } from "../../api/types";
 import { QueryError } from "../../components/QueryError";
+import { RefreshFailed } from "../../components/RefreshFailed";
 import { dangerText } from "../../theme/shell-classes";
 import { ArtifactDocument } from "../artifacts/ArtifactDocument";
 import { ArtifactBlobView, ArtifactHeader } from "../artifacts/ArtifactHeader";
@@ -23,7 +25,7 @@ import { firstHighlightTerm } from "../search/search-model";
 import { useDocumentTitle } from "../shell/useDocumentTitle";
 import { useSelectionBarKeys } from "../threads/quote-reply";
 import { stoppedNote, useKeyedWrite } from "../writes/useKeyedWrite";
-import { useProjectArtifact } from "./useProjectArtifact";
+import { projectArtifactQuery, useProjectArtifact } from "./useProjectArtifact";
 
 function DocumentSubscribers({ artifact }: { readonly artifact: Artifact }): ReactNode {
   const queryClient = useQueryClient();
@@ -95,21 +97,22 @@ export function DocumentPage(): ReactNode {
     }
   }, []);
   const artifact = useProjectArtifact(documentRoute);
+  const artifactReplaced = useErrorReplaces(projectArtifactQuery(documentRoute).queryKey)(artifact);
   usePageReadsPending(documentRoute !== undefined && artifact.isPending);
   useSelectionBarKeys("document");
   const query = new URLSearchParams(location.search);
   const highlightTerm = firstHighlightTerm(query.get("q") ?? "");
   const project = documentRoute?.project;
   useDocumentTitle(
-    artifact.data === undefined || project === undefined
-      ? "Document · Dispatch"
+    artifact.data === undefined || artifactReplaced || project === undefined
+      ? "Dispatch"
       : `${artifact.data.name} · ${project} · Dispatch`
   );
 
   if (documentRoute === undefined) {
     return null;
   }
-  if (artifact.isPending || artifact.isError) {
+  if (artifact.isPending || artifactReplaced) {
     const notFoundLinkText = `Back to ${documentRoute.project} documents`;
     const notFoundTo = buildProjectPath({ kind: "documents", project: documentRoute.project });
     const keptEdits = (
@@ -168,6 +171,7 @@ export function DocumentPage(): ReactNode {
 
   return (
     <section className="space-y-6">
+      <RefreshFailed reads={[artifact]} what="this document" />
       <ArtifactHeader
         artifact={artifact.data}
         highlight={false}

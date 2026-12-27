@@ -2,11 +2,13 @@ import { ISSUE_TITLE_MAX } from "@legion/contracts/dispatch-api-constants";
 import { useQuery } from "@tanstack/react-query";
 import { memo, type ReactNode, Suspense, useMemo, useState } from "react";
 import { Link, useParams } from "react-router-dom";
+import { useErrorReplaces } from "../../api/page-error";
 import { prioritiesQuery } from "../../api/queries";
 import { DisclosureToggle } from "../../components/DisclosureToggle";
 import { EmptyState } from "../../components/EmptyState";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { QueryError } from "../../components/QueryError";
+import { RefreshFailed } from "../../components/RefreshFailed";
 import { issueProject } from "../../lib/issue-key";
 import { addressPath, copyAddress } from "../../lib/page-address";
 import { card, linkHoverText, linkText, textSecondaryOnCanvas } from "../../theme/shell-classes";
@@ -62,6 +64,7 @@ export function PriorityPage(): ReactNode {
 
 function PriorityView({ id }: { id: string }): ReactNode {
   const priorities = useQuery(prioritiesQuery());
+  const replaced = useErrorReplaces(prioritiesQuery().queryKey);
   const listing = useMemo<AdvancesListing>(() => ({ advances: id }), [id]);
   const work = useListingRead(listing, true, id !== "");
   useKeymapScope("project");
@@ -90,7 +93,7 @@ function PriorityView({ id }: { id: string }): ReactNode {
   if (priorities.isPending || (engine === undefined && !failed)) {
     return <LoadingSkeleton label="Loading the priority" />;
   }
-  if (priorities.isError)
+  if (replaced(priorities))
     return (
       <QueryError
         error={priorities.error}
@@ -108,14 +111,17 @@ function PriorityView({ id }: { id: string }): ReactNode {
       />
     );
   return (
-    <PriorityShown
-      byProject={byProject}
-      item={item}
-      listing={listing}
-      owners={owners}
-      titles={titles}
-      work={work}
-    />
+    <>
+      <RefreshFailed className="mb-3" reads={[priorities]} what="this priority" />
+      <PriorityShown
+        byProject={byProject}
+        item={item}
+        listing={listing}
+        owners={owners}
+        titles={titles}
+        work={work}
+      />
+    </>
   );
 }
 

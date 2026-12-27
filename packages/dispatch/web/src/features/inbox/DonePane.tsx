@@ -1,6 +1,7 @@
 import { inboxThreadRow } from "@legion/contracts/dispatch-api-constants";
 import { useQuery } from "@tanstack/react-query";
 import { type MouseEvent, type ReactNode, useContext, useEffect, useState } from "react";
+import { useErrorReplaces } from "../../api/page-error";
 
 import { askThreadQuery } from "../../api/queries";
 import type { AskRead, MyAnswerRow } from "../../api/types";
@@ -8,6 +9,7 @@ import { CappedGroup } from "../../components/CappedGroup";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { Timestamp } from "../../components/list/age";
 import { LabelPill, Pill } from "../../components/Pill";
+import { RefreshFailed } from "../../components/RefreshFailed";
 import { textMutedOnCanvas } from "../../theme/classes";
 import {
   borderDefault,
@@ -72,18 +74,20 @@ function AnsweredPaneHead({ answered }: { answered: AnsweredAsk }): ReactNode {
 function DoneAskCard({ answered }: { answered: AnsweredAsk }): ReactNode {
   const view = useContext(DoneViewContext);
   const thread = useQuery(askThreadQuery(answered.id));
+  const replaced = useErrorReplaces(askThreadQuery(answered.id).queryKey);
   const changing = view?.changing?.askId === answered.id ? view.changing : undefined;
   if (thread.isPending) return <LoadingSkeleton label={WORDS.loadingAsk} />;
-  if (thread.isError) {
+  if (replaced(thread)) {
     return (
       <p className={`text-sm ${dangerText}`}>
-        {WORDS.askFailed} {thread.error.message}
+        {WORDS.askFailed} {thread.error?.message}
       </p>
     );
   }
   const owner = answered.entries[0].owner.document;
   return (
     <div data-answer-card={answered.id}>
+      <RefreshFailed className="mb-3" reads={[thread]} what="this question" />
       <PressedCard
         ask={thread.data}
         changing={changing}

@@ -3,7 +3,8 @@ import { Button } from "@legion/design/ui";
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import { memo, type ReactNode, useCallback, useId, useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
-import { api, apiErrorMessage } from "../../api/client";
+import { apiErrorMessage } from "../../api/client";
+import { useErrorReplaces } from "../../api/page-error";
 import { issueArtifactsQuery } from "../../api/queries";
 import {
   issueReferenceCountsQuery,
@@ -24,6 +25,7 @@ import { barActionOrMoreIn } from "../../components/control-names";
 import { Timestamp } from "../../components/list/age";
 import { ControlRow } from "../../components/list/ControlRow";
 import { QueryError } from "../../components/QueryError";
+import { RefreshFailed } from "../../components/RefreshFailed";
 import { TruncatedText } from "../../components/TruncatedText";
 import { useCappedAddressParam, usePageAddress } from "../../lib/page-address";
 import { compareTimestamps } from "../../lib/timestamps";
@@ -554,6 +556,7 @@ export function ArtifactsTab({ isClosed }: { readonly isClosed: boolean }): Reac
     ...issueArtifactsQuery(issueKey),
     enabled: issueKey !== undefined,
   });
+  const replaced = useErrorReplaces(issueArtifactsQuery(issueKey).queryKey);
   const references = useQuery(issueReferenceCountsQuery(issueKey));
   const orderedArtifacts = useMemo(
     () =>
@@ -593,7 +596,7 @@ export function ArtifactsTab({ isClosed }: { readonly isClosed: boolean }): Reac
   if (artifacts.isPending) {
     return <p className={`pt-3 text-sm ${textMutedOnSurface}`}>Loading artifacts…</p>;
   }
-  if (artifacts.isError) {
+  if (replaced(artifacts)) {
     return <p className={`pt-3 text-sm ${dangerText}`}>{ARTIFACTS_NOT_LOADED}</p>;
   }
 
@@ -606,6 +609,7 @@ export function ArtifactsTab({ isClosed }: { readonly isClosed: boolean }): Reac
 
   return (
     <div className="space-y-3 pt-3" ref={tab}>
+      <RefreshFailed reads={[artifacts]} what="the artifacts" />
       <ControlRow
         actions={actions}
         search={{

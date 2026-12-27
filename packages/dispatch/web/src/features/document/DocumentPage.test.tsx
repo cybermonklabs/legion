@@ -9,15 +9,17 @@ import { fakeDocumentRuntime } from "../../__tests__/document-runtime";
 import { realClock } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { graphNode } from "../../__tests__/graph-fixture";
+import { expectKept, noAnswer } from "../../__tests__/kept-page";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { pickNamed } from "../../__tests__/list-picks";
 import { pauseRead, resumeReads } from "../../__tests__/paused-read";
 import { statesOf } from "../../__tests__/registry-states";
+import { answerArtifactReviews } from "../../__tests__/send-answers";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, NetworkError } from "../../api/client";
 import { DispatchQueryClient } from "../../api/query-client";
-import type { Artifact, GraphEdge, Subscriber, Version } from "../../api/types";
+import type { Artifact, ArtifactReview, GraphEdge, Subscriber, Version } from "../../api/types";
 import { DocumentRuntime } from "../doc/runtime";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { MarginProvider } from "../margin/margin-context";
@@ -710,5 +712,109 @@ test("the header's Name version takes the focus back from its dialog cancelled w
     queryClient.clear();
     createArtifactVersion.mockRestore();
     for (const mock of mocks) mock.mockRestore();
+  }
+});
+
+function openDocument(shown: Artifact) {
+  const getProjectArtifact = spyOn(api, "getProjectArtifact").mockResolvedValue(shown);
+  const mocks = [
+    getProjectArtifact,
+    spyOn(api, "getArtifact").mockResolvedValue(shown),
+    spyOn(api, "getArtifactSubscribers").mockResolvedValue([]),
+    spyOn(api, "getArtifactText").mockResolvedValue({
+      markdown: "# Design notes",
+      version: 1,
+      unsettled: false,
+      token: "sha256:design-notes",
+    }),
+  ];
+  const { queryClient, view } = renderDocumentPage();
+  return {
+    getProjectArtifact,
+    queryClient,
+    restore: () => {
+      view.unmount();
+      queryClient.clear();
+      for (const mock of mocks) mock.mockRestore();
+    },
+  };
+}
+
+test("Approve keeps the focus it handed on, and the page, when a live event's read after its own gets no answer", async () => {
+  const user = userEvent.setup();
+  const stopFocusFixup = emulateChromiumFocusFixup();
+  const answer = Promise.withResolvers<ArtifactReview>();
+  const review = answerArtifactReviews().mockReturnValue(answer.promise);
+  const awaiting: Artifact = {
+    ...artifact,
+    approval: { carries_version: null, latest_version: 1, state: "awaiting" },
+  };
+  const page = openDocument(awaiting);
+  try {
+    const header = within(await screen.findByTestId("artifact-header"));
+    const approve = header.getByRole("button", { name: "Approve" });
+    page.getProjectArtifact.mockResolvedValue({
+      ...awaiting,
+      approval: { carries_version: null, latest_version: 1, state: "approved" },
+    });
+    act(() => approve.focus());
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(review).toHaveBeenCalledTimes(1));
+    await act(async () => {
+      answer.resolve({
+        actor: { id: "alice", kind: "user" },
+        artifact_id: "artifact-1",
+        ask_id: null,
+        carries_version: null,
+        content_sha256: null,
+        content_sha256_source: null,
+        created_at: "2026-09-11T00:00:00Z",
+        id: "review-1",
+        kind: "person",
+        reason: null,
+        state: "approved",
+        version: 1,
+      });
+    });
+    await waitFor(() => expect(approve).not.toBeInTheDocument());
+    await afterFrameAndTasks();
+    const landed = header.getByRole("button", { name: "Request changes" });
+    expect(landed).toHaveFocus();
+
+    page.getProjectArtifact.mockRejectedValue(noAnswer());
+    await act(() => page.queryClient.invalidateQueries({ queryKey: ["artifact-ref"] }));
+    await afterFrameAndTasks();
+    expectKept("this document", landed, "Request changes");
+  } finally {
+    page.restore();
+    stopFocusFixup();
+    review.mockRestore();
+  }
+});
+
+test("a refused read takes the document's name off the tab until a read succeeds, and a read with no answer keeps it", async () => {
+  const page = openDocument(artifact);
+  const readAgain = () =>
+    act(() => page.queryClient.refetchQueries({ queryKey: ["artifact-ref", "CORE/design-notes"] }));
+  try {
+    await waitFor(() => expect(document.title).toBe("Design notes · CORE · Dispatch"));
+
+    page.getProjectArtifact.mockRejectedValue(new ApiError(403, { error: "not yours" }));
+    await readAgain();
+    expect(document.title).toBe("Dispatch");
+
+    page.getProjectArtifact.mockRejectedValue(noAnswer());
+    await readAgain();
+    expect(document.title).toBe("Dispatch");
+
+    page.getProjectArtifact.mockResolvedValue(artifact);
+    await readAgain();
+    expect(document.title).toBe("Design notes · CORE · Dispatch");
+
+    page.getProjectArtifact.mockRejectedValue(noAnswer());
+    await readAgain();
+    expect(document.title).toBe("Design notes · CORE · Dispatch");
+  } finally {
+    page.restore();
   }
 });

@@ -16,6 +16,8 @@ import { BrowserRouter, MemoryRouter, useLocation, useNavigationType } from "rea
 import { controlBar } from "../../__tests__/chips-line";
 import { countEngineParses, displayTree } from "../../__tests__/display-trees";
 import { onFakeClock, onRealTurns, tick } from "../../__tests__/fake-clock";
+import { afterFrameAndTasks } from "../../__tests__/frames";
+import { expectKept, noAnswer } from "../../__tests__/kept-page";
 import { recordedEditors, writeAtEnd } from "../../__tests__/recorded-editors";
 import {
   answerPriorityPatches,
@@ -27,6 +29,7 @@ import { ApiError, api, NetworkError, priorityPatchRequest } from "../../api/cli
 import { prioritiesQuery } from "../../api/queries";
 import type { IssueSummary, Priorities, Priority, PriorityRow } from "../../api/types";
 import { DocumentRuntime } from "../doc/runtime";
+import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { issuePageOf } from "../project/issue-page-fixture";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { KeymapProvider } from "../shell/KeymapProvider";
@@ -1258,6 +1261,21 @@ test("the keyboard moves a priority one place, as the drag does", async () => {
     "legion-first",
     { rank: { after: "linkage-closure" } },
   ]);
+});
+
+test("the order handle keeps the focus, and the page, when the read after it gets no answer", async () => {
+  const user = userEvent.setup();
+  restores.push(emulateChromiumFocusFixup());
+  const { patch, priorities } = page(FIFTEEN);
+  const name = "Move #1 Legion works reliably first: drag it, or press the up and down arrows";
+  const handle = await screen.findByRole("button", { name });
+  priorities.mockRejectedValue(noAnswer());
+  act(() => handle.focus());
+  await user.keyboard("{ArrowDown}");
+  await waitFor(() => expect(patch).toHaveBeenCalledTimes(1));
+  await screen.findByText("Could not refresh the priorities. Showing what was last loaded.");
+  await afterFrameAndTasks();
+  expectKept("the priorities", handle, name);
 });
 
 test("j, k and Enter act on the priorities and x is no key of theirs, a row opened or not", async () => {

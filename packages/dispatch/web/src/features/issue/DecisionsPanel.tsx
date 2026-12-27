@@ -1,9 +1,11 @@
 import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useId, useMemo } from "react";
 import { Link } from "react-router-dom";
+import { useErrorReplaces } from "../../api/page-error";
 import type { Artifact, DecisionEntry, DisplayTree } from "../../api/types";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { QueryError } from "../../components/QueryError";
+import { RefreshFailed } from "../../components/RefreshFailed";
 import { decisionUnsureAccent } from "../../theme/classes";
 import {
   card,
@@ -322,7 +324,9 @@ export function DecisionsPanel({
   isClosed: boolean;
   issueKey: string;
 }): ReactNode {
-  const view = useQuery(issueDecisionsQuery(issueKey, true));
+  const decisions = issueDecisionsQuery(issueKey, true);
+  const view = useQuery(decisions);
+  const viewReplaced = useErrorReplaces(decisions.queryKey)(view);
   const spec = artifacts.find((artifact) => artifact.primary && artifact.kind === "doc");
   const { failure: namesFailure, statementOf: statementExcerpt } = useStatementExcerpts(
     view.data?.entries
@@ -340,7 +344,7 @@ export function DecisionsPanel({
   if (view.isPending) {
     return <LoadingSkeleton label="Decisions loading" />;
   }
-  if (view.isError) {
+  if (viewReplaced) {
     return (
       <QueryError
         message="Could not load the decisions."
@@ -358,6 +362,7 @@ export function DecisionsPanel({
   const replaced = rows.filter((row) => row.decision.replaced);
   return (
     <div className="space-y-4">
+      <RefreshFailed reads={[view]} what="the decisions" />
       {entries.length === 0 ? (
         <p className={`text-sm ${textMutedOnSurface}`} {...{ elementtiming: "issue-panel-empty" }}>
           This issue has no decisions yet.

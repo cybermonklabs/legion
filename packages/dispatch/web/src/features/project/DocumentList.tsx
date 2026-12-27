@@ -3,10 +3,12 @@ import type { ReactNode } from "react";
 import { Link } from "react-router-dom";
 
 import { api } from "../../api/client";
+import { useErrorReplaces } from "../../api/page-error";
 import type { Artifact } from "../../api/types";
 import { EmptyState } from "../../components/EmptyState";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { Timestamp } from "../../components/list/age";
+import { RefreshFailed } from "../../components/RefreshFailed";
 import { TruncatedText } from "../../components/TruncatedText";
 import { textMutedOnCanvas } from "../../theme/classes";
 import {
@@ -95,20 +97,23 @@ function DocumentRow({ document }: { document: Artifact }): ReactNode {
 
 export function DocumentList({ project }: { project: string }): ReactNode {
   const upload = useArtifactUpload({ project }, { immediate: true });
+  const documentsKey = ["project", project, "artifacts"];
+  const replaced = useErrorReplaces(documentsKey);
   const documents = useQuery({
-    queryKey: ["project", project, "artifacts"],
+    queryKey: documentsKey,
     queryFn: () => api.listProjectArtifacts(project, { unlinked: true }),
   });
 
   if (documents.isPending) {
     return <LoadingSkeleton label="Loading project documents" />;
   }
-  if (documents.isError) {
+  if (replaced(documents)) {
     return <p className={dangerText}>Could not load documents.</p>;
   }
 
   return (
     <section aria-label="Project documents" className="space-y-4">
+      <RefreshFailed reads={[documents]} what="the documents" />
       <CreateDocument documents={documents.data ?? []} owner={{ project }} />
       <section className={`space-y-3 border-b py-3 ${borderDefault}`}>
         <label

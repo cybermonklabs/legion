@@ -15,6 +15,7 @@ import {
   useSyncExternalStore,
 } from "react";
 import { flushSync } from "react-dom";
+import { useErrorReplaces } from "../../api/page-error";
 import {
   askThreadQuery,
   inboxQuery,
@@ -53,6 +54,7 @@ import { askUrgency } from "../../components/list/urgency-words";
 import { type ListMarks, MultiSelect } from "../../components/MultiSelect";
 import { pillClassName } from "../../components/Pill";
 import { QueryError } from "../../components/QueryError";
+import { RefreshFailed } from "../../components/RefreshFailed";
 import { SearchBox } from "../../components/SearchBox";
 import type { SegmentedControlProps } from "../../components/SegmentedControl";
 import {
@@ -1497,6 +1499,7 @@ function InboxBody({
   // One inbox query, which only this page and its drawer read; the list below is a client-side
   // partition of it, so an answered row leaves every list of it at once.
   const inbox = useQuery(inboxQuery());
+  const inboxReplaced = useErrorReplaces(inboxQuery().queryKey)(inbox);
   const whoAmI = useQuery(whoAmIQuery());
   /** Which of the reader's two lists is showing: their Inbox, or Done - what they have dismissed
    *  out of it and the asks they answered. Reading a thread alone does not dismiss it. */
@@ -3895,7 +3898,7 @@ function InboxBody({
       </>
     );
   }
-  if (inbox.isError || viewer === undefined || place === undefined) {
+  if (inboxReplaced || viewer === undefined || place === undefined) {
     return (
       <>
         {headerLineOf(false)}
@@ -4977,6 +4980,7 @@ function InboxBody({
     return (
       <>
         {headerLineOf(mode === "reading" && emptySubject !== undefined)}
+        <RefreshFailed className="mb-3" reads={[inbox]} what="your inbox" />
         {page(
           <IndependentReadTogether>{empty}</IndependentReadTogether>,
           emptySubject,
@@ -5199,6 +5203,7 @@ function InboxBody({
   return (
     <>
       {headerLineOf(mode === "reading" && selectedRow !== undefined)}
+      <RefreshFailed className="mb-3" reads={[inbox]} what="your inbox" />
       {page(<IndependentReadTogether>{list}</IndependentReadTogether>, selectedRow)}
     </>
   );

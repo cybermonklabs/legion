@@ -13,9 +13,11 @@ import {
 } from "react";
 import { isText } from "../../api/artifact-version";
 import { api } from "../../api/client";
+import { useErrorReplaces } from "../../api/page-error";
 import { whoAmIQuery } from "../../api/queries";
 import type { AskApproval, InboxRow } from "../../api/types";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
+import { RefreshFailed } from "../../components/RefreshFailed";
 import { useSending } from "../../hooks/useSending";
 import { borderDefault } from "../../theme/shell-classes";
 import { versionsNewestFirst } from "../artifacts/ArtifactHeader";
@@ -235,6 +237,7 @@ function ApprovalBody({
   const user = useQuery(whoAmIQuery()).data;
   const onPhone = useContext(ReadingViewSlotsContext) !== null;
   const artifactQuery = useQuery({ ...artifactQueryOptions(artifactId), enabled: settled });
+  const artifactReplaced = useErrorReplaces(artifactQueryOptions(artifactId).queryKey);
   const baselineQuery = useQuery({
     enabled: settled && approvedVersion !== undefined,
     queryFn: () => {
@@ -255,7 +258,8 @@ function ApprovalBody({
       : { markdown: baselineText.markdown, tree: baselineText.markdown_tree };
   const latestVersion =
     artifact === undefined ? undefined : versionsNewestFirst(artifact.versions)[0]?.number;
-  const failed = artifactQuery.isError || (artifact !== undefined && latestVersion === undefined);
+  const failed =
+    artifactReplaced(artifactQuery) || (artifact !== undefined && latestVersion === undefined);
   const versionQuery = useQuery({
     enabled: settled && latestVersion !== undefined,
     queryFn: () => {
@@ -352,6 +356,7 @@ function ApprovalBody({
     return (
       <>
         {question}
+        <RefreshFailed className="mb-3" reads={[artifactQuery]} what="this document" />
         <ApprovalExchange ask={ask} key={ask.id} />
         <FloorHeld per={ask.id}>
           {opening ? (
