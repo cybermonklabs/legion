@@ -509,7 +509,8 @@ func TestANewPassOfTheSameRunCountsNoSecondReceipt(t *testing.T) {
 	requireRewinds(t, rig.relayRig, sessionID, relayRewindReply.String())
 }
 
-// A paused run's rewind recreates the consumer of a relay that sent two messages above its
+// A paused run's rewind recreates the consumer, on which a pull request waits (leavePullWaiting), of
+// a relay that sent two messages above its
 // boundary, the first unanswered and the second received: the pause keeps the first as its probe,
 // and the session's registration of a new topic, with no reply to it, finds the probe's filter
 // changed (followDuringPause). The recreation raises the boundary above both, and both come again
@@ -537,6 +538,7 @@ func TestAPausedRelayCountsASecondDeliveryNumberedOneWithoutASecondReceipt(t *te
 	expireReceiptWait(t, rig.fake)
 	deadline := rig.fake.Now().Add(relayPauseFirst)
 	rig.fake.AwaitArmedAt(t, "the relay's pause backoff in waitPause", deadline)
+	leavePullWaiting(t, rig.harness.client.Conn, sessionID)
 	rig.followDuringPause(t, sessionID, pauseFollowedTopic)
 	copies := standIn.receive(t, 2)
 	requireFrames(t, copies, unanswered, answered)
@@ -597,7 +599,8 @@ func TestANewRelayCountsAnEarlierRelaysReceiptApart(t *testing.T) {
 // stream's last sequence that start read: a message stored while the run paused, above the first
 // start's boundary, and the unanswered frame the pause kept as its probe, are first received after
 // the recreation of the paused run's rewind, which the session's registration of a new topic makes
-// (followDuringPause), and count as receipts after a hand-over.
+// (followDuringPause) while a pull request waits (leavePullWaiting), and count as receipts after a
+// hand-over.
 func TestARecreationRaisesTheBoundary(t *testing.T) {
 	t.Parallel()
 	rig := startOutcomeRig(t)
@@ -611,6 +614,7 @@ func TestARecreationRaisesTheBoundary(t *testing.T) {
 		t.Fatalf("the messages are at %d and %d, want both above the first start's boundary %d", unanswered.seq, lateSeq, first.boundary)
 	}
 
+	leavePullWaiting(t, rig.harness.client.Conn, sessionID)
 	rig.followDuringPause(t, sessionID, pauseFollowedTopic)
 	frames := standIn.receive(t, 2)
 	requireFrames(t, frames, unanswered.item, late)
@@ -1592,6 +1596,7 @@ func TestACompletedOutOfOrderIdentitySurvivesAConsumerRestart(t *testing.T) {
 	deadline := rig.fake.Now().Add(relayPauseFirst)
 	rig.fake.AwaitArmedAt(t, "the relay's pause backoff in waitPause", deadline)
 	standIn.silent.Store(false)
+	leavePullWaiting(t, rig.harness.client.Conn, sessionID)
 	rig.followDuringPause(t, sessionID, pauseFollowedTopic)
 	frames := standIn.receive(t, 2)
 	requireFrames(t, frames, unanswered, outOfOrder)

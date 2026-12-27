@@ -137,19 +137,16 @@ func TestARegistrationThatFollowsATopicDuringAPauseRestartsAtTheAckFloor(t *test
 	t.Parallel()
 	const sessionID = "ses_follows_in_probe"
 	const topic = "notifications.dispatch.issue.FOLLOWED.comment"
-	var followed contracts.Envelope
 	rig, fake, silent, e1, e2 := relayInAProbeAfter(t, sessionID, func(rig *relayRig) {
-		followed, _ = rig.storeEvent(t, topic)
+		rig.storeEvent(t, topic)
 	})
 	before := rig.sessionConsumer(t, sessionID)
 	rig.subscribe(t, consumerRegistration(sessionID, "epoch-1", topic))
 	expireReceiptWait(t, fake)
 
-	requireFrames(t, silent.receive(t, 1), followed)
-	requireFrames(t, silent.receive(t, 2), e1, e2)
-	if after := rig.sessionConsumer(t, sessionID); after.Name == before.Name && after.Created.Equal(before.Created) {
-		t.Fatalf("a registration that followed %s kept consumer %s (created %s) rather than restarting it at its ack floor", topic, before.Name, before.Created)
-	}
+	followed, _ := rig.storeEvent(t, topic)
+	requireFrames(t, silent.receive(t, 3), e1, e2, followed)
+	requireSameConsumer(t, "a registration that followed "+topic, before, rig.sessionConsumer(t, sessionID))
 	requireRewinds(t, rig, sessionID, "wake_filter_changed")
 }
 

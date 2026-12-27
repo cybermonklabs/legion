@@ -43,7 +43,33 @@ func failCreates(t *testing.T, rig *relayRig, sessionID string, n int) <-chan st
 		return errCreateFault
 	})
 	t.Cleanup(func() { consumers.SetCreateFault(nil) })
+	leavePullRequest(t, rig, sessionID)
 	return failed
+}
+
+func leavePullRequest(t *testing.T, rig *relayRig, sessionID string) {
+	t.Helper()
+	name, _ := bus.SessionConsumerName(sessionID)
+	conn := testnats.Connect(t, rig.url)
+	t.Cleanup(conn.Close)
+	inbox := conn.NewInbox()
+	if _, err := conn.SubscribeSync(inbox); err != nil {
+		t.Fatalf("subscribe the inbox of a pull request left at the server: %v", err)
+	}
+	before, err := rig.consumers.Info(testwait.Context(t), sessionID)
+	if err != nil {
+		t.Fatalf("read the consumer of %s: %v", sessionID, err)
+	}
+	if err := conn.PublishRequest("$JS.API.CONSUMER.MSG.NEXT."+bus.Stream+"."+name, inbox, []byte(`{"batch":1}`)); err != nil {
+		t.Fatalf("leave a pull request at the server: %v", err)
+	}
+	testwait.Until(t, "the pull request left at the server to wait beside the relay's", func() (string, bool) {
+		info, err := rig.consumers.Info(testwait.Context(t), sessionID)
+		if err != nil {
+			return err.Error(), false
+		}
+		return fmt.Sprintf("%d waiting, %d before", info.NumWaiting, before.NumWaiting), info.NumWaiting >= 2
+	})
 }
 
 func awaitCreateFailure(t *testing.T, failed <-chan struct{}) {
