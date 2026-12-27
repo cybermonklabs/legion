@@ -58,6 +58,7 @@ func taskHarness(t *testing.T) (*harness, *turnClock, liveClaim) {
 // session the claim does not record and an unknown claim are each claim.InvalidSecret. Its twin, in
 // the same test: the claim's own token, session and secret are answered.
 func TestClaimTaskRefusesACallerThatCannotProveItsClaim(t *testing.T) {
+	t.Parallel()
 	h, _, tester := taskHarness(t)
 	implementer := newLiveClaim(t, h, "LEGION-208", claim.RoleImplementer)
 	for _, tc := range []struct {
@@ -88,6 +89,7 @@ func TestClaimTaskRefusesACallerThatCannotProveItsClaim(t *testing.T) {
 // the type's, where such a body decoded and the route's own check answered "<field> is required".
 // Its plant (prs1-plant-task-schema.patch, run off-box): the type requires nothing.
 func TestClaimTaskRequestRequiresItsClaimSessionAndSecret(t *testing.T) {
+	t.Parallel()
 	h, _, tester := taskHarness(t)
 	whole := func() map[string]string {
 		return map[string]string{"claimToken": string(tester.token), "sessionId": tester.session, "secret": tester.secret}
@@ -129,6 +131,7 @@ func TestClaimTaskRequestRequiresItsClaimSessionAndSecret(t *testing.T) {
 // every claim route refuses it, so a process on the earlier contract is answered no task. Its twin,
 // in the same test: the same claim, asked while its plugin is current, is answered.
 func TestClaimTaskRefusesAStaleClaim(t *testing.T) {
+	t.Parallel()
 	h, _ := newStaleHarness(t)
 	token, boot := h.launch("LEGION-208", claim.RoleTester)
 	session := "ses_tester"
@@ -146,6 +149,7 @@ func TestClaimTaskRefusesAStaleClaim(t *testing.T) {
 // reminder that can reach no running worker ends. A wrong secret is refused, and so is another
 // session.
 func TestClaimTaskIsNoTaskForARetiredOrAFailedClaim(t *testing.T) {
+	t.Parallel()
 	t.Run("retired", func(t *testing.T) {
 		h := newHarness(t)
 		token, boot := h.launch("LEGION-208", claim.RoleImplementer)
@@ -230,6 +234,7 @@ func refusedTestingTask(t *testing.T, h *harness, c liveClaim, id string) taskPu
 }
 
 func TestClaimTaskIsNoTaskWhileTheClaimsDeclaredWaitStands(t *testing.T) {
+	t.Parallel()
 	h, _, tester := taskHarness(t)
 	sent := refusedTestingTask(t, h, tester, "outbox:42")
 	run := standingRunWait(t, h, tester, "wait-a", time.Now().UTC().Add(time.Hour))
@@ -257,6 +262,7 @@ func TestClaimTaskIsNoTaskWhileTheClaimsDeclaredWaitStands(t *testing.T) {
 // A claim that holds no task and owes nothing is answered no task: the tester of an issue that
 // has moved on to reviewing, between turns.
 func TestClaimTaskIsNoTaskForAClaimThatHoldsNoTaskAndOwesNothing(t *testing.T) {
+	t.Parallel()
 	h, _, tester := taskHarness(t)
 	setIssue(t, h, "LEGION-208", func(issue *record.Issue) { issue.Phase = phase.Reviewing })
 	if got := tester.task(t); got != (taskAnswer{}) {

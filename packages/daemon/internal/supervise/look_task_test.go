@@ -55,7 +55,7 @@ func newLookHarness(t *testing.T, initial Claim) (*harness, *lookFence) {
 	h.token = initial.Token
 	fence := &lookFence{}
 	h.deps.LookHolds = fence.holds
-	if err := h.store.PutClaim(h.ctx, initial); err != nil {
+	if _, err := h.store.PutClaim(h.ctx, initial); err != nil {
 		t.Fatalf("seed claim: %v", err)
 	}
 	if initial.Pending != nil {
@@ -272,15 +272,15 @@ func TestAnEndedLooksTaskGivesWayToTheNextTask(t *testing.T) {
 			},
 		},
 		{
-			name: "9 operator suspended claim retire_look then resume sends nothing of L1",
+			name: "9 daemon suspended claim retire_look then resume sends nothing of L1",
 			run: func(t *testing.T) {
 				h, fence := newLookHarness(t, queuedClaim())
 				fence.open(look1, look1ID)
 				h.reach(StateReady)
 				h.conns.Remove(testToken)
 				h.must(reqL1)
-				h.must(RequestSuspend{Claim: testToken, By: SuspendedByOperator, Reason: "operator hold"})
-				h.wantState(StateSuspended)
+				h.must(RequestEnd{Claim: testToken, Reason: "the tree lingers"})
+				h.wantState(StateQueued)
 
 				fence.end()
 				retired, err := h.m.RetireLookTask(h.ctx, look1, false)
@@ -291,7 +291,7 @@ func TestAnEndedLooksTaskGivesWayToTheNextTask(t *testing.T) {
 					t.Fatalf("pending after RetireLookTask = %+v, want nil", p)
 				}
 
-				h.must(RequestResume{Claim: testToken, By: SuspendedByOperator})
+				h.must(RequestSpawn{Claim: testToken, Exempt: true})
 				h.connect()
 				h.register()
 				h.ready()
@@ -539,7 +539,7 @@ func TestAnEndedLooksTaskLeftOnAStoppedClaimIsRetired(t *testing.T) {
 		Generation: 1, CheckLook: look2, LookID: look2ID,
 	}
 	const seedDeaths = 2
-	const suspendReason = "LEGION-209 left the production check"
+	const endReason = "LEGION-209 left the production check"
 
 	type claimRead struct {
 		where string
@@ -617,12 +617,9 @@ func TestAnEndedLooksTaskLeftOnAStoppedClaimIsRetired(t *testing.T) {
 			h.t.Fatalf("after %s, the store retired %s (delivery writes %v); want it kept", after, id, h.store.deliveryLog())
 		}
 	}
-	wantSuspendedBy := func(h *harness, by SuspendSource) {
+	wantSessionEnded := func(h *harness) {
 		h.t.Helper()
-		h.wantState(StateSuspended)
-		if got := h.claim().SuspendedBy; got != by {
-			h.t.Fatalf("the claim is suspended by %s, want %s", got, by)
-		}
+		h.wantState(StateQueued)
 	}
 	published := func(h *harness, fence *lookFence, deliver RequestDeliver) {
 		h.t.Helper()
@@ -659,33 +656,34 @@ func TestAnEndedLooksTaskLeftOnAStoppedClaimIsRetired(t *testing.T) {
 		wantServing(h, "after RetireLookTask", look1)
 		wantCounts(h, "after RetireLookTask", both(h), deaths)
 	}
-	suspensionBy := func(h *harness, by SuspendSource) RequestSuspend {
-		return RequestSuspend{Claim: h.token, By: by, Reason: suspendReason}
+	daemonsEnd := func(h *harness) RequestEnd {
+		return RequestEnd{Claim: h.token, Reason: endReason}
 	}
-	holdsSuspension := func(h *harness, req RequestSuspend) {
+	waitsOutTheTurn := func(h *harness) {
 		h.t.Helper()
-		if err := h.handle(req); !errors.Is(err, ErrSuspendHeld) {
-			h.t.Fatalf("fixture: the suspension by %s of a claim in a turn answered %v, want it held for the turn's end", req.By, err)
+		if err := h.handle(daemonsEnd(h)); !errors.Is(err, ErrInTurn) {
+			h.t.Fatalf("fixture: the daemon's end of a claim in a turn answered %v, want ErrInTurn", err)
 		}
 	}
-	landsAtTheTurnsEnd := func(h *harness, req RequestSuspend) {
+	landsAtTheTurnsEnd := func(h *harness) {
 		h.t.Helper()
-		holdsSuspension(h, req)
+		waitsOutTheTurn(h)
 		h.must(StreamTurnEnd{Claim: h.token})
-		wantSuspendedBy(h, req.By)
+		h.must(daemonsEnd(h))
+		wantSessionEnded(h)
 	}
 	resumesWithNothingOfLook1 := func(h *harness) {
 		h.t.Helper()
 		before := len(h.prompts())
-		h.must(RequestRuleResume{Claim: h.token, Reason: "LEGION-209 runs in the workflow again"})
+		h.must(RequestSpawn{Claim: h.token})
 		h.relaunched()
 		for _, sent := range h.prompts()[before:] {
 			if sent.DeliveryID == reqL1.ID || strings.Contains(sent.Message, reqL1.Task) {
-				h.t.Fatalf("after the resume the claim was published %+v, want nothing of look 1's ended task %s", sent, reqL1.ID)
+				h.t.Fatalf("after the start the claim was published %+v, want nothing of look 1's ended task %s", sent, reqL1.ID)
 			}
 		}
 		if p := h.claim().Pending; p != nil && (p.ID == reqL1.ID || p.CheckLook.same(look1)) {
-			h.t.Fatalf("after the resume the claim holds %+v, want no task of look 1", p)
+			h.t.Fatalf("after the start the claim holds %+v, want no task of look 1", p)
 		}
 	}
 	countReads := func(h *harness, fence *lookFence) (reads func() int, failWith func(error)) {
@@ -724,7 +722,7 @@ func TestAnEndedLooksTaskLeftOnAStoppedClaimIsRetired(t *testing.T) {
 		run  func(t *testing.T)
 	}{
 		{
-			name: "R1 taken L1 reported then daemon suspension at turn end retires L1",
+			name: "R1 taken L1 reported then the daemon's end after the turn retires L1",
 			run: func(t *testing.T) {
 				h, fence := newLookHarness(t, queuedClaim())
 				taken(h, fence, reqL1)
@@ -734,8 +732,8 @@ func TestAnEndedLooksTaskLeftOnAStoppedClaimIsRetired(t *testing.T) {
 				before := h.claim()
 				keptByTheReport(h, seedDeaths)
 
-				landsAtTheTurnsEnd(h, suspensionBy(h, SuspendedByDaemon))
-				wantRetired(h, reqL1.ID, "the daemon's suspension landed at the end of the turn that took it")
+				landsAtTheTurnsEnd(h)
+				wantRetired(h, reqL1.ID, "the daemon's end landed after the turn that took it")
 				wantServing(h, "after the retirement", look1)
 				wantKept(h, "after the retirement", before.Failure, before.Budgets.LaunchFailures)
 				wantCounts(h, "after the retirement", both(h), 0)
@@ -743,7 +741,7 @@ func TestAnEndedLooksTaskLeftOnAStoppedClaimIsRetired(t *testing.T) {
 			},
 		},
 		{
-			name: "R2 unreported then reported RetireLookTask keeps taken L1 then daemon suspension retires L1",
+			name: "R2 unreported then reported RetireLookTask keeps taken L1 then the daemon's end retires L1",
 			run: func(t *testing.T) {
 				h, fence := newLookHarness(t, queuedClaim())
 				taken(h, fence, reqL1)
@@ -759,58 +757,45 @@ func TestAnEndedLooksTaskLeftOnAStoppedClaimIsRetired(t *testing.T) {
 				wantServing(h, "after the unreported RetireLookTask", CheckLook{})
 				keptByTheReport(h, 0)
 
-				landsAtTheTurnsEnd(h, suspensionBy(h, SuspendedByDaemon))
-				wantRetired(h, reqL1.ID, "the daemon's suspension landed at the end of the turn that took it")
+				landsAtTheTurnsEnd(h)
+				wantRetired(h, reqL1.ID, "the daemon's end landed after the turn that took it")
 				wantServing(h, "after the retirement", look1)
 				wantCounts(h, "after the retirement", both(h), 0)
 				resumesWithNothingOfLook1(h)
 			},
 		},
 		{
-			name: "R3 published L1 whose look holds is kept unconfirmed under its id and published again on the resume",
+			name: "R3 published L1 whose look holds is kept unconfirmed under its id and published again on the next start",
 			run: func(t *testing.T) {
 				h, fence := newLookHarness(t, queuedClaim())
 				published(h, fence, reqL1)
 
-				h.must(suspensionBy(h, SuspendedByDaemon))
-				wantSuspendedBy(h, SuspendedByDaemon)
-				wantKeptUnconfirmed(h, reqL1.ID, "the daemon's suspension while look 1 holds")
+				h.must(daemonsEnd(h))
+				wantSessionEnded(h)
+				wantKeptUnconfirmed(h, reqL1.ID, "the daemon's end while look 1 holds")
 
 				before := len(h.prompts())
-				h.must(RequestRuleResume{Claim: h.token, Reason: "LEGION-209's production check look 1 runs on"})
+				h.must(RequestSpawn{Claim: h.token})
 				h.relaunched()
 				stored, ok := h.store.delivery(h.token)
 				sent := h.prompts()[before:]
 				if retiredInStore(h, reqL1.ID) || !ok || stored.ID != reqL1.ID ||
 					len(sent) != 1 || sent[0].DeliveryID != reqL1.ID || !strings.HasSuffix(sent[0].Message, reqL1.Task) {
-					t.Fatalf("after the resume the next process was published %+v and the store holds %+v (held %t), want one publish of L1 under its own id %s",
+					t.Fatalf("after the start the next process was published %+v and the store holds %+v (held %t), want one publish of L1 under its own id %s",
 						sent, stored, ok, reqL1.ID)
 				}
 			},
 		},
 		{
-			name: "R5 operator suspension at turn end retires the ended look L1",
+			name: "R5 the daemon's end after the turn retires the ended look L1",
 			run: func(t *testing.T) {
 				h, fence := newLookHarness(t, queuedClaim())
 				taken(h, fence, reqL1)
 				fence.end()
 				keptByTheReport(h, 0)
 
-				landsAtTheTurnsEnd(h, suspensionBy(h, SuspendedByOperator))
-				wantRetired(h, reqL1.ID, "the operator's suspension landed at the end of the turn that took it")
-				wantServing(h, "after the retirement", look1)
-			},
-		},
-		{
-			name: "R6 released suspension at turn end retires the ended look L1",
-			run: func(t *testing.T) {
-				h, fence := newLookHarness(t, queuedClaim())
-				taken(h, fence, reqL1)
-				fence.end()
-				keptByTheReport(h, 0)
-
-				landsAtTheTurnsEnd(h, suspensionBy(h, SuspendedByReleased))
-				wantRetired(h, reqL1.ID, "the release landed at the end of the turn that took it")
+				landsAtTheTurnsEnd(h)
+				wantRetired(h, reqL1.ID, "the daemon's end landed after the turn that took it")
 				wantServing(h, "after the retirement", look1)
 			},
 		},
@@ -846,28 +831,27 @@ func TestAnEndedLooksTaskLeftOnAStoppedClaimIsRetired(t *testing.T) {
 			},
 		},
 		{
-			name: "R9 stored suspended claim with unconfirmed ended L1 retired by settle at the first decision",
+			name: "R9 stored queued claim with unconfirmed ended L1 retired by settle at the first decision",
 			run: func(t *testing.T) {
-				suspended := fixture(StateSuspended)
-				suspended.SuspendedBy = SuspendedByDaemon
-				suspended.Pending = &Delivery{
+				ended := fixture(StateQueued)
+				ended.Pending = &Delivery{
 					ID: reqL1.ID, Task: reqL1.Task, Generation: 1,
 					CheckLook: look1, LookID: look1ID, QueuedAt: opened,
 				}
-				h, _ := newLookHarness(t, suspended)
+				h, _ := newLookHarness(t, ended)
 				h.restart()
 				if p := h.pending(); p.ID != reqL1.ID || !p.ConfirmedAt.IsZero() {
 					t.Fatalf("fixture: the rebuilt claim holds %+v, want L1 (%s) unconfirmed: a build decides nothing", p, reqL1.ID)
 				}
-				wantSuspendedBy(h, SuspendedByDaemon)
+				wantSessionEnded(h)
 
-				h.must(RequestSuspend{Claim: h.token, By: SuspendedByDaemon, Reason: suspendReason})
-				wantRetired(h, reqL1.ID, "the first decision of the rebuilt suspended claim")
-				wantSuspendedBy(h, SuspendedByDaemon)
+				h.must(daemonsEnd(h))
+				wantRetired(h, reqL1.ID, "the first decision of the rebuilt queued claim")
+				wantSessionEnded(h)
 			},
 		},
 		{
-			name: "R10 working then idle claim with no suspension retires taken L1 at its turn's end and settle reads no fence",
+			name: "R10 working then idle claim with no end retires taken L1 at its turn's end and settle reads no fence",
 			run: func(t *testing.T) {
 				h, fence := newLookHarness(t, queuedClaim())
 				reads, _ := countReads(h, fence)
@@ -890,7 +874,7 @@ func TestAnEndedLooksTaskLeftOnAStoppedClaimIsRetired(t *testing.T) {
 			},
 		},
 		{
-			name: "R11 fence error at the suspension keeps published L1 then the next decision retires it",
+			name: "R11 fence error at the end keeps published L1 then the next decision retires it",
 			run: func(t *testing.T) {
 				h, fence := newLookHarness(t, queuedClaim())
 				reads, failWith := countReads(h, fence)
@@ -898,15 +882,15 @@ func TestAnEndedLooksTaskLeftOnAStoppedClaimIsRetired(t *testing.T) {
 				fence.end()
 
 				failWith(errBoom)
-				if err := h.handle(suspensionBy(h, SuspendedByDaemon)); !errors.Is(err, errBoom) {
-					t.Fatalf("the suspension answered %v, want the fence's error: the claim holds a task of a look the fence did not answer for", err)
+				if err := h.handle(daemonsEnd(h)); !errors.Is(err, errBoom) {
+					t.Fatalf("the end answered %v, want the fence's error: the claim holds a task of a look the fence did not answer for", err)
 				}
-				wantSuspendedBy(h, SuspendedByDaemon)
+				wantSessionEnded(h)
 				wantKeptUnconfirmed(h, reqL1.ID, "the fence's error")
 
 				failWith(nil)
 				before := reads()
-				h.must(RequestSuspend{Claim: h.token, By: SuspendedByDaemon, Reason: suspendReason})
+				h.must(daemonsEnd(h))
 				wantRetired(h, reqL1.ID, "the next decision once the fence answers")
 				if reads() == before {
 					t.Fatal("the next decision retired the task with no read of the fence, want it to ask the fence again")
@@ -914,7 +898,7 @@ func TestAnEndedLooksTaskLeftOnAStoppedClaimIsRetired(t *testing.T) {
 			},
 		},
 		{
-			name: "R12 published L2 of a look that holds is kept when look 1 ends and the suspension lands",
+			name: "R12 published L2 of a look that holds is kept when look 1 ends and the daemon's end lands",
 			run: func(t *testing.T) {
 				h, fence := newLookHarness(t, queuedClaim())
 				published(h, fence, reqL2)
@@ -928,11 +912,11 @@ func TestAnEndedLooksTaskLeftOnAStoppedClaimIsRetired(t *testing.T) {
 				}
 				wantServing(h, "after RetireLookTask of look 1", look1)
 
-				h.must(suspensionBy(h, SuspendedByDaemon))
-				wantSuspendedBy(h, SuspendedByDaemon)
-				wantKeptUnconfirmed(h, reqL2.ID, "the daemon's suspension while look 2 holds")
+				h.must(daemonsEnd(h))
+				wantSessionEnded(h)
+				wantKeptUnconfirmed(h, reqL2.ID, "the daemon's end while look 2 holds")
 				if p := h.pending(); p.CheckLook != look2 || p.LookID != look2ID {
-					t.Fatalf("pending after the suspension = %+v, want L2 of look 2 (%s)", p, look2ID)
+					t.Fatalf("pending after the end = %+v, want L2 of look 2 (%s)", p, look2ID)
 				}
 			},
 		},
@@ -1014,8 +998,8 @@ func TestAnEndedLooksTaskLeftOnAStoppedClaimIsRetired(t *testing.T) {
 				l1Event := h.tasks.eventOf(reqL1.ID)
 				fence.end()
 				keptByTheReport(h, 0)
-				landsAtTheTurnsEnd(h, suspensionBy(h, SuspendedByDaemon))
-				wantRetired(h, reqL1.ID, "the daemon's suspension landed at the end of the turn that took it")
+				landsAtTheTurnsEnd(h)
+				wantRetired(h, reqL1.ID, "the daemon's end landed after the turn that took it")
 
 				mark := len(h.store.deliveryLog())
 				sent := len(h.prompts())
@@ -1025,7 +1009,7 @@ func TestAnEndedLooksTaskLeftOnAStoppedClaimIsRetired(t *testing.T) {
 				if writes := h.store.deliveryLog()[mark:]; len(writes) != 0 {
 					t.Fatalf("the late card wrote the deliveries %v, want none: it takes nothing", writes)
 				}
-				wantSuspendedBy(h, SuspendedByDaemon)
+				wantSessionEnded(h)
 				wantServing(h, "after the late card", look1)
 				h.wantPrompts(sent)
 			},

@@ -80,7 +80,7 @@ func TestAProviderErrorKeepsTheTaskAndTheOperatorRetriesWhatItLeavesLive(t *test
 	fixtureenv.Live(t)
 	r := newProviderErrorLive(t)
 	r.step("step1-a-529-keeps-the-task-and-walks-the-30-60-120-ladder", r.ladderWalks)
-	r.step("step2-the-sixth-turn-in-a-row-tells-the-controller", r.controllerIsTold)
+	r.step("step2-the-sixth-turn-in-a-row-tells-the-architect-and-not-the-controller", r.architectIsTold)
 	r.step("step3-a-content-filter-carries-no-status-and-the-task-goes-again", r.refusalGoesAgain)
 	r.step("step4-a-400-fails-the-claim-without-holding-the-issue", r.cannotClearFails)
 	r.step("step5-the-operator-stops-retries-and-reads-the-claims", r.operatorDrivesTheClaims)
@@ -324,7 +324,7 @@ func (r *providerErrorLive) ladderWalks() {
 	if held.Pending == nil || held.Pending.Task != task {
 		t.Fatalf("%s holds pending %+v, want the task it was given", token, held.Pending)
 	}
-	if held.State == string(supervise.StateFailed) {
+	if claimHeldIn(held, supervise.StateFailed, nil) {
 		t.Fatalf("%s failed while the ladder ran: %+v", token, held)
 	}
 	if issue := r.issue(r.ladder); issue.Phase == phase.Held {
@@ -342,30 +342,23 @@ func (r *providerErrorLive) ladderWalks() {
 		r.stands[overloadedProvider].count(), r.stands[overloadedProvider].requestsHolding(marker))
 }
 
-func (r *providerErrorLive) controllerIsTold() {
+func (r *providerErrorLive) architectIsTold() {
 	t := r.t
-	topic := notify.RoleTopicPrefix + string(claim.ControllerToken(r.project))
 	var told []listenerPublish
-	r.await("the controller's notice of a run of provider errors", 3*time.Minute, func() bool {
-		told = nil
-		for _, published := range r.notices.acceptedOn(topic) {
-			var payload struct {
-				Kind   string `json:"kind"`
-				Reason string `json:"reason"`
-			}
-			if err := json.Unmarshal([]byte(published.Payload), &payload); err != nil {
-				t.Fatalf("decode the controller notice %q: %v", published.Payload, err)
-			}
-			if payload.Kind == string(record.ProviderErrorsNotice) {
-				published.Payload = payload.Reason
-				told = append(told, published)
-			}
-		}
+	r.await("the architect's notice of a run of provider errors", 3*time.Minute, func() bool {
+		told = r.architectNotices(r.ladder, string(record.ProviderErrorsNotice))
 		return len(told) == 1
 	})
-	r.note("the controller was told once on %s: %q", topic, told[0].Payload)
+	r.note("%s's architect was told once: %q", r.ladder, told[0].Payload)
 	if !strings.Contains(told[0].Payload, strconv.Itoa(ladderSends)+" turns in a row") {
-		t.Fatalf("the controller's notice does not name the run of %d turns: %q", ladderSends, told[0].Payload)
+		t.Fatalf("the architect's notice does not name the run of %d turns: %q", ladderSends, told[0].Payload)
+	}
+	topic := notify.RoleTopicPrefix + string(claim.ControllerToken(r.project))
+	for _, published := range r.notices.acceptedOn(topic) {
+		if kind, _ := decodeNotice(t, published.Payload); kind == string(record.ProviderErrorsNotice) {
+			t.Fatalf("the controller was told of a run of provider errors on %s: %q; a provider outage sends the controller no notice",
+				topic, published.Payload)
+		}
 	}
 	if issue := r.issue(r.ladder); issue.Phase == phase.Held {
 		t.Fatalf("%s was held by the run of provider errors: %+v", r.ladder, issue)
@@ -486,7 +479,7 @@ func (r *providerErrorLive) cannotClearFails() {
 	var failed api.OperatorClaim
 	r.await("the claim to fail", 4*time.Minute, func() bool {
 		failed = r.claim(token)
-		return failed.State == string(supervise.StateFailed)
+		return claimHeldIn(failed, supervise.StateFailed, nil)
 	})
 	if failed.Failure == nil || failed.Failure.Cause != supervise.CauseProviderError || failed.Session != session ||
 		failed.Pending == nil || failed.Pending.ID != taken.DeliveryID || failed.Pending.Task != task {
@@ -526,7 +519,7 @@ func (r *providerErrorLive) cannotClearFails() {
 		!strings.Contains(stopped[0].Reason, wantStop) {
 		t.Fatalf("the architect got worker-restarts-stopped %+v, want one for testing naming %q", stopped, wantStop)
 	}
-	if got := len(r.rt.LaunchesOf(token)); got != launches || r.claim(token).State != string(supervise.StateFailed) {
+	if got := len(r.rt.LaunchesOf(token)); got != launches || !claimHeldIn(r.claim(token), supervise.StateFailed, nil) {
 		t.Fatalf("%s did not stay failed without another launch: had %d launches, now %d", token, launches, got)
 	}
 	r.requireTesterEntry(token)
@@ -559,7 +552,7 @@ func (r *providerErrorLive) operatorDrivesTheClaims() {
 	r.note("`legion claims stop` on %s, which is %s in session %s", planner, before.State, before.Session)
 	r.note("%s", r.legionClaims("stop", "--claim", string(planner)))
 	r.await(string(planner)+" to retire", 2*time.Minute, func() bool {
-		return r.claim(planner).State == string(supervise.StateRetired)
+		return claimHeldIn(r.claim(planner), supervise.StateQueued, nil)
 	})
 	r.note("`legion claims list` now reads:\n%s", indentOutput(r.legionClaims("list")))
 
@@ -574,7 +567,7 @@ func (r *providerErrorLive) operatorDrivesTheClaims() {
 
 	failing := r.token(r.failing, claim.RoleTester)
 	stale := r.claim(failing)
-	if stale.State != string(supervise.StateFailed) {
+	if !claimHeldIn(stale, supervise.StateFailed, nil) {
 		t.Fatalf("%s was %s before the retry, want it still failed at the restart limit", failing, stale.State)
 	}
 	stand := r.stands[malformedProvider]
@@ -602,7 +595,7 @@ func (r *providerErrorLive) operatorDrivesTheClaims() {
 	})
 	r.await("the tester's fresh session to settle the stored testing delivery", 2*time.Minute, func() bool {
 		held := r.claim(failing)
-		return held.Session == testerSession && held.State == string(supervise.StateIdle) && held.Pending == nil
+		return held.Session == testerSession && claimHeldIn(held, supervise.StateIdle, nil) && held.Pending == nil
 	})
 	r.requireTesterEntry(failing)
 	r.note("%s stayed in testing and the tester's fresh session settled entry %d's stored task as delivery %s",
@@ -617,8 +610,8 @@ func (r *providerErrorLive) awaitFreshSession(token claim.Token, old string) str
 	r.await(string(token)+" to run in a session of its own", paneReady, func() bool {
 		now = r.claim(token)
 		return now.Session != "" && now.Session != old &&
-			(now.State == string(supervise.StateReady) || now.State == string(supervise.StateIdle) ||
-				now.State == string(supervise.StateWorking))
+			(claimHeldIn(now, supervise.StateReady, nil) || claimHeldIn(now, supervise.StateIdle, nil) ||
+				claimHeldIn(now, supervise.StateWorking, nil))
 	})
 	launches := r.rt.LaunchesOf(token)
 	last := launches[len(launches)-1]

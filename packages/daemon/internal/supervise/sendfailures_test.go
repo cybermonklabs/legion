@@ -1,13 +1,17 @@
 package supervise
 
 import (
+	"context"
 	"errors"
 	"log/slog"
 	"strings"
+	"sync"
 	"testing"
 	"unicode/utf8"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store/storetext"
 )
 
@@ -143,4 +147,107 @@ func TestPlainPublishErrorLeavesTheOutcomeUnknown(t *testing.T) {
 	if lines := h.logs.lines("level=WARN", "the task publish outcome is unknown", errBoom.Error()); len(lines) != 1 {
 		t.Fatalf("unknown-outcome warnings = %v, want one carrying the publish error", lines)
 	}
+}
+
+type lateDeliveryStore struct {
+	*memStore
+	mu     sync.Mutex
+	owed   []func() error
+	landed bool
+}
+
+func (s *lateDeliveryStore) PutDelivery(ctx context.Context, token claim.Token, d Delivery) error {
+	return s.later(func() error { return s.memStore.PutDelivery(ctx, token, d) })
+}
+
+func (s *lateDeliveryStore) PutClaimAndDelivery(ctx context.Context, c Claim, d Delivery) (bool, error) {
+	return c.Over, s.later(func() error {
+		_, err := s.memStore.PutClaimAndDelivery(ctx, c, d)
+		return err
+	})
+}
+
+func (s *lateDeliveryStore) later(write func() error) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.landed {
+		return write()
+	}
+	s.owed = append(s.owed, write)
+	return nil
+}
+
+func (s *lateDeliveryStore) land() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.landed = true
+	var failed error
+	for _, write := range s.owed {
+		failed = errors.Join(failed, write())
+	}
+	s.owed = nil
+	return failed
+}
+
+func TestATasksDeliveryIsStoredBeforeItsPublishGoesOut(t *testing.T) {
+	t.Parallel()
+	for _, task := range []struct {
+		name    string
+		deliver RequestDeliver
+	}{
+		{"a task written on its own", RequestDeliver{Claim: testToken, ID: "row-1", Task: "the task",
+			Phase: phase.Implementing, Generation: 7}},
+		{"an assignment written with its claim", RequestDeliver{Claim: testToken, ID: "row-1", Task: "the task",
+			Phase: phase.Implementing, Generation: 7, Entry: 1, PhaseAssignment: true, PhaseAssignmentEntry: 1}},
+	} {
+		for _, late := range []bool{false, true} {
+			name := task.name
+			if late {
+				name = "control: " + task.name + ", which lands only after the publish"
+			}
+			t.Run(name, func(t *testing.T) {
+				h := newBareHarness(t)
+				store := &lateDeliveryStore{memStore: h.store, landed: !late}
+				h.deps.Store = store
+				if _, err := h.store.PutClaim(h.ctx, queuedClaim()); err != nil {
+					t.Fatal(err)
+				}
+				h.start(queuedClaim())
+				h.reach(StateReady)
+				var atPublish Delivery
+				var held bool
+				h.tasks.answerWith(func(taskPublish) (string, error) {
+					atPublish, held = h.store.delivery(testToken)
+					return session, store.land()
+				})
+
+				h.must(task.deliver)
+
+				h.wantPrompts(1)
+				if stored := held && atPublish.ID == task.deliver.ID && atPublish.Task == task.deliver.Task; stored == late {
+					t.Fatalf("as the publish went out the store held %+v (held %t); want the task's delivery stored by then = %t", atPublish, held, !late)
+				}
+				if after, ok := h.store.delivery(testToken); !ok || after.ID != task.deliver.ID || after.EventID == "" {
+					t.Fatalf("after the publish's answer the store holds %+v (held %t), want %s with the event id of its message", after, ok, task.deliver.ID)
+				}
+			})
+		}
+	}
+
+	t.Run("a delivery the store refuses is not published until the store takes it", func(t *testing.T) {
+		h := readyHarness(t)
+		deliver := RequestDeliver{Claim: testToken, ID: "row-1", Task: "the task", Phase: phase.Implementing, Generation: 7}
+		h.store.fail("PutDelivery", errBoom)
+		if err := h.handle(deliver); !errors.Is(err, errBoom) {
+			t.Fatalf("the delivery the store would not take returned %v, want %v", err, errBoom)
+		}
+		h.observe(runtime.Alive)
+		h.wantPrompts(0)
+
+		h.store.fail("PutDelivery", nil)
+		h.must(deliver)
+		if sent := h.wantPrompts(1)[0]; sent.DeliveryID != "row-1" {
+			t.Fatalf("once the store took the delivery the daemon published %+v, want row-1", sent)
+		}
+	})
 }

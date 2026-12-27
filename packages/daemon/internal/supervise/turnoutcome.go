@@ -10,6 +10,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/redact"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store/storetext"
 )
 
@@ -344,45 +345,49 @@ func (c Claim) LastRefusal() string {
 
 func turnOutcome(m *Machine, ctx context.Context, ev Event) error {
 	r := ev.(RequestTurnOutcome)
-	o := TurnOutcome{Generation: r.Generation, Sequence: r.Sequence}
-	if r.Refused && r.Unprompted && r.Carried != "" {
-		if _, recorded := slices.BinarySearchFunc(m.claim.TurnOutcomes, o, compareTurnOutcomes); recorded {
-			return nil
-		}
-	}
-	if m.keepTaskRefusal(r) {
-		return nil
-	}
-	restarted := r.Refused && r.Unprompted && r.Carried != "" && r.Generation == m.claim.Generation &&
-		m.retiredTask == nil && m.claim.Pending == nil && m.lastSend == nil
-	reoffer := restarted && m.claim.CompletedPhaseOwns(r.Carried) && m.deps.ReofferCompletedTask != nil
-	return m.commitTurnOutcomes(ctx, reoffer, func(ctx context.Context) error {
-		back := m.askTakeBack(r)
-		kept := m.stageTurnOutcome(ctx, r, true, back == askBackRetired)
-		m.log.Info("supervise: a turn ended", "generation", r.Generation, "sequence", r.Sequence,
-			"refused", r.Refused, "httpStatus", r.HTTPStatus, "code", r.Code, "unprompted", r.Unprompted,
-			"refusedRun", m.claim.RefusedRun())
-		switch {
-		case (!kept && back != askBackRetired) || r.Generation != m.claim.Generation:
-		case !r.Refused:
-			if m.newestTurnOutcome(o) {
-				m.providerErrorRunOver("supervise: a turn ended with no provider error; the run of provider errors is over",
-					"generation", r.Generation, "sequence", r.Sequence, "unprompted", r.Unprompted)
-			}
-		case r.Unprompted:
-			switch {
-			case reoffer:
-				if err := m.deps.ReofferCompletedTask(ctx, m.claim, r.Carried); err != nil {
+	m.turnOutcomeFailed = false
+	o := TurnOutcome{Generation: r.Generation, Sequence: r.Sequence, Refused: r.Refused, Message: r.Message}
+	codex := m.claim.RecordedSessionBackend() == runtime.BackendCodex
+	unpromptedRefusal := r.Unprompted && r.Refused
+	beforeClean := unpromptedRefusal && m.cleanTurnAfter(o)
+	back := askBackNone
+	if unpromptedRefusal && !beforeClean {
+		window := m.claim.TurnOutcomes
+		at, seen := slices.BinarySearchFunc(window, o, compareTurnOutcomes)
+		if !seen && len(window)-at < m.turnOutcomeWindow() {
+			// The live phase read can outlast the window for admitting this outcome.
+			back = m.askTakeBack(r)
+			if codex && back == askBackRetired {
+				stands, err := m.retiredAskStands(ctx, m.askRetired)
+				if err != nil {
 					return err
 				}
-			case restarted:
-				m.log.Error("supervise: cannot reconstruct the retired task refused after daemon restart",
-					"claim", m.claim.Token, "key", r.Carried)
+				if !stands {
+					back = askBackNone
+				}
 			}
-			return m.applyUnpromptedTurnOutcome(ctx, r, back)
 		}
+	}
+	kept := m.recordTurnOutcome(o)
+	m.log.Info("supervise: a turn ended", "generation", r.Generation, "sequence", r.Sequence,
+		"refused", r.Refused, "httpStatus", r.HTTPStatus, "code", r.Code, "unprompted", r.Unprompted,
+		"refusedRun", m.claim.RefusedRun())
+	if !kept || r.Generation != m.claim.Generation {
 		return m.persist(ctx)
-	})
+	}
+	if codex && r.Unprompted && r.Carried != "" {
+		defer m.settleAskedOutcome(r.Carried)
+	}
+	switch {
+	case !r.Refused:
+		if m.newestTurnOutcome(o) {
+			m.providerErrorRunOver("supervise: a turn ended with no provider error; the run of provider errors is over",
+				"generation", r.Generation, "sequence", r.Sequence, "unprompted", r.Unprompted)
+		}
+	case r.Unprompted:
+		return m.unpromptedTurnEnded(ctx, r, beforeClean, back)
+	}
+	return m.persist(ctx)
 }
 
 func (m *Machine) newestTurnOutcome(o TurnOutcome) bool {

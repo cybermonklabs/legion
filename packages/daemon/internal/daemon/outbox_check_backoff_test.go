@@ -37,7 +37,7 @@ func failedImplementer(t *testing.T, sup *supervisor, issue record.Issue, cause 
 	}
 	machine, _, err := createPinnedForTest(t, sup, context.Background(), supervise.Claim{Token: token, Project: "legion", Tree: issue.Tree, Issue: issue.Key, Role: claim.RoleImplementer, Generation: 1,
 		State: supervise.StateFailed, Failure: "the claim failed for the test", FailureCause: cause, FailedAt: time.Now().Add(-time.Hour), Budgets: budgets,
-		Session: "ses_implementer", SessionFile: "/sessions/implementer.jsonl"}, "")
+		Session: "ses_implementer", SessionFile: "/sessions/implementer.jsonl"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -141,7 +141,7 @@ func TestACheckRolesOneAttemptThatFailsEndsTheLookAndItsStartRunAgainLaunchesNot
 	putProductionCheck(t, r.pool, r.records, check)
 	r.openTree(root.Key)
 	failed := r.suspended(root.Key, root.Key, claim.RoleImplementer)
-	failed.State, failed.SuspendedBy = supervise.StateFailed, ""
+	failed.State = supervise.StateFailed
 	failed.Failure, failed.FailureCause, failed.FailedAt = "the claim failed for the test", supervise.CauseNeverRegistered, time.Now().Add(-time.Hour)
 	failed.Budgets = supervise.Budgets{LaunchFailures: 2}
 	r.admitClaims(failed)
@@ -202,7 +202,7 @@ func productionLookRetryReports(t *testing.T, retired bool) {
 	tester.CapabilityHash = []byte("tester capability")
 	reviewer.CapabilityHash = []byte("reviewer capability")
 	if retired {
-		tester.State, tester.Locator = supervise.StateRetired, nil
+		tester.State, tester.Locator = supervise.StateQueued, nil
 	}
 	r.admitClaims(tester, reviewer)
 	r.restoreClaims()
@@ -321,7 +321,7 @@ func productionLookHoldsAfterTreeCleanup(t *testing.T, retired bool) {
 	r.openTree(issue.Key)
 	if retired {
 		tester := r.live(issue.Key, issue.Key, claim.RoleTester)
-		tester.State, tester.Locator = supervise.StateRetired, nil
+		tester.State, tester.Locator = supervise.StateQueued, nil
 		r.admitClaims(tester)
 		r.restoreClaims()
 	}
@@ -400,7 +400,7 @@ func TestASavedProductionLookResumesOnlyOnItsReportingRole(t *testing.T) {
 				t.Fatal(err)
 			}
 			r.restoreClaims()
-			r.handle(issue.Key, role, supervise.RequestRuleResume{Claim: worker.Token, Reason: "resume the saved session"})
+			r.handle(issue.Key, role, supervise.RequestSpawn{Claim: worker.Token})
 			r.boot(issue.Key, role)
 
 			received := false
@@ -499,7 +499,6 @@ func TestAPersistedReassessmentStartChecksTheEligibleClaimForPhaseWork(t *testin
 
 func TestProductionLookHoldsWhenNothingCanReplaceItsPod(t *testing.T) {
 	t.Parallel()
-	t.Run("idle release is off", func(t *testing.T) { productionLookHoldsOnItsPod(t, workflow.IdleHoldNone) })
 	t.Run("the pod has no workspace reader", func(t *testing.T) {
 		productionLookHoldsOnItsPod(t, workflow.IdleHoldUnownedWorkspaceNoReader)
 	})
@@ -522,13 +521,12 @@ func productionLookHoldsOnItsPod(t *testing.T, hold workflow.IdleHold) {
 
 	now := time.Now().UTC().Truncate(time.Microsecond)
 	if hold != workflow.IdleHoldNone {
-		r.runner.idleReleases = true
 		var decline store.IdleReleaseDecline
 		switch hold {
 		case workflow.IdleHoldUnownedWorkspaceNoReader:
 			var err error
 			decline, err = noReaderDecline(issue.Key, claim.RoleArchitect, store.PodReleaseUpdateRound, now.Add(-2*time.Hour),
-				noReaderRead(issue.Key, "old-pod"), store.DeclinedWork{}, false)
+				noReaderRead(issue.Key, "old-pod"), store.DeclinedWork{})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -665,10 +663,9 @@ func heldProductionLookRechecks(t *testing.T, closedTree, clearDecline bool) {
 	}
 
 	now := time.Now().UTC().Truncate(time.Microsecond)
-	if clearDecline {
-		r.runner.idleReleases = true
+	if !closedTree {
 		decline, err := noReaderDecline(issue.Key, claim.RoleArchitect, store.PodReleaseUpdateRound, now.Add(-time.Hour),
-			noReaderRead(issue.Key, "old-pod"), store.DeclinedWork{}, false)
+			noReaderRead(issue.Key, "old-pod"), store.DeclinedWork{})
 		if err != nil {
 			t.Fatal(err)
 		}

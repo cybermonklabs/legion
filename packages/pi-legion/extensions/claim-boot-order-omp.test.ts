@@ -54,7 +54,21 @@ const COLD_PANE_GUARD_MS = 300_000;
 
 const cleanup: Cleanup = [];
 afterEach(async () => {
-  for (const step of cleanup.splice(0).reverse()) await step();
+  useRowGuard(COLD_PANE_GUARD_MS);
+  const failures: unknown[] = [];
+  for (const step of cleanup.splice(0).reverse()) {
+    try {
+      await step();
+    } catch (error) {
+      failures.push(error);
+    }
+  }
+  if (failures.length === 1) throw failures[0];
+  if (failures.length > 1) {
+    throw new AggregateError(failures, `${failures.length} cleanup steps failed`, {
+      cause: failures[0],
+    });
+  }
 }, 300_000);
 
 interface Turn {
@@ -82,6 +96,7 @@ interface Worker {
 
 async function startWorker(options: {
   readonly retryFirstDelayMs?: number;
+  readonly registerRetryBudgetMs?: number;
   readonly resetFirst?: boolean;
   readonly takeover?: boolean;
   readonly predecessor?: string;
@@ -305,6 +320,9 @@ globalThis.fetch = async (input, init) => {
         ...(options.retryFirstDelayMs === undefined
           ? {}
           : { LEGION_ROLE_CLAIM_RETRY_FIRST_DELAY_MS: String(options.retryFirstDelayMs) }),
+        ...(options.registerRetryBudgetMs === undefined
+          ? {}
+          : { LEGION_REGISTER_RETRY_BUDGET_MS: String(options.registerRetryBudgetMs) }),
         ENVOY_URL: base,
         ENVOY_NATS_URL: nats,
       },
@@ -413,7 +431,9 @@ test.skipIf(skip)(
   async () => {
     useRowGuard(COLD_PANE_GUARD_MS);
     const deregistered: string[] = [];
+    const registerRetryBudgetMs = 2_000;
     const worker = await startWorker({
+      registerRetryBudgetMs,
       daemonURL: refusingOrigin(),
       onDeregister: (session) => deregistered.push(session),
     });
@@ -421,7 +441,9 @@ test.skipIf(skip)(
     expect(await worker.exited).not.toBe(0);
     expect(deregistered).toHaveLength(1);
     expect(worker.turns).toEqual([]);
-    expect(await worker.stderrAtExit()).toContain("claims/register did not answer within");
+    expect(await worker.stderrAtExit()).toContain(
+      `claims/register did not answer within ${registerRetryBudgetMs} ms`
+    );
   },
   300_000
 );

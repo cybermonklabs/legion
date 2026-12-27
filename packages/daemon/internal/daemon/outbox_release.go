@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log/slog"
 	"sync"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -31,11 +32,11 @@ func readReleaseStoppedClaims(ctx context.Context, st *store.Store, project stri
 	if found {
 		view, err := api.ProjectReleaseResponseOf(release)
 		if err != nil {
-			log.Warn("legion daemon: the boot could not read which claims the newest project release stopped; it reads only the claims still stored suspended by it",
+			log.Warn("legion daemon: the boot could not read which claims the newest project release stopped; it reads only the claims still stored with its mark",
 				"release", release.ID, "error", err)
 		}
 		for _, line := range view.Result.Claims {
-			if line.Ended == "" || line.Ended == api.ReleasedClaimEnd(supervise.SuspendedByProjectRelease) {
+			if line.Ended == "" || line.Ended == api.ReleasedClaimStopped {
 				stopSet[line.Token] = true
 			}
 		}
@@ -67,11 +68,24 @@ func (r *outbox) releaseComingBack(held supervise.ClaimView) bool {
 	if held.ProjectReleased() || !r.releaseStopped.contains(held.Token) {
 		return false
 	}
-	if supervise.IsStarting(held.State) {
+	switch {
+	case held.State == supervise.StateQueued:
+		if r.bootRelaunchOwed(held) {
+			return true
+		}
+	case supervise.IsStarting(held.State):
 		return true
 	}
 	r.releaseStopped.settled(held.Token)
 	return false
+}
+
+func (r *outbox) bootRelaunchOwed(held supervise.ClaimView) bool {
+	if held.State != supervise.StateQueued || r.supervisor == nil {
+		return false
+	}
+	machine, found := r.supervisor.supervisedMachine(held.Token)
+	return found && machine.BootRelaunchOwed()
 }
 
 func (s *releaseStoppedClaims) settled(token claim.Token) {
@@ -88,8 +102,9 @@ func (r *outbox) awaitsBootStart(ctx context.Context, held supervise.ClaimView, 
 	if err != nil || !waits {
 		return err
 	}
-	if err := r.launchParked(held, detail); err != nil {
-		return err
+	if turn, parked := parkedLaunch(held); parked {
+		return r.parkedWait(turn, fmt.Sprintf("%s waits for its %s's launch, which the wake pacing holds until %s",
+			detail, held.Role, turn.UTC().Format(time.RFC3339)))
 	}
 	return bootStartWait(detail, held)
 }

@@ -15,7 +15,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/store"
-	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -74,20 +73,18 @@ func TestALaterVersionChangesTheTextOfAHeldParentTestingTask(t *testing.T) {
 	case <-time.After(stepRecordsWait):
 		t.Fatalf("the tester was sent nothing within %s of its ready while the implementer's turn was open, want its start task at once", stepRecordsWait)
 	}
-	if state := r.d.claim(implementer.token).State; state != string(supervise.StateWorking) {
-		t.Fatalf("the implementer is %s once the tester's start task went, want its turn still open", state)
+	if held := r.d.claim(implementer.token); held.State != string(api.ClaimRunning) || !held.InTurn {
+		t.Fatalf("the implementer is %s (inTurn %t) once the tester's start task went, want it running with its turn still open", held.State, held.InTurn)
 	}
-	holdsText(t, "tester", task.Message, two, one)
-	if sentLine := lineAfterFence(t, "sent tester", task.Message, two); sentLine != storedLine {
-		t.Fatalf("the sent tester's start task line after the closing fence = %q, want the stored line %q", sentLine, storedLine)
-	}
+	guidance := stepGuidanceAfterMarker(t, claim.RoleTester, phase.Testing, 7)
+	holdsTextThen(t, "sent tester", task.Message, two, storedLine+guidance, one)
 }
 
 func lineAfterFence(t *testing.T, who, task, text string) string {
 	t.Helper()
-	_, after, found := strings.Cut(task, "\n"+text+"\n```\n")
+	_, after, found := strings.Cut(task, "\n```\n"+text+"\n```\n")
 	if !found {
-		t.Fatalf("the %s's start task %q has no closing fence after %q", who, task, text)
+		t.Fatalf("the %s's start task %q has no fenced task text %q", who, task, text)
 	}
 	return after
 }

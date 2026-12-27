@@ -4,6 +4,7 @@ go_library(
     name = "runtime",
     srcs = [
         "backend.go",
+        "codex.go",
         "conn.go",
         "drift.go",
         "gateway_class.go",
@@ -11,7 +12,6 @@ go_library(
         "locator.go",
         "outcome.go",
         "paneenv.go",
-        "podimage.go",
         "runtime.go",
         "secretfiles.go",
         "secretname.go",

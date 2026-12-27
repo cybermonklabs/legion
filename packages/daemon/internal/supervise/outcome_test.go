@@ -40,17 +40,11 @@ func TestChargesDecidesEveryOutcome(t *testing.T) {
 	if len(want) != len(runtime.Outcomes()) {
 		t.Errorf("this test decides %d outcomes and Outcomes lists %d", len(want), len(runtime.Outcomes()))
 	}
-}
-
-func TestAnOutcomeThePolicyDoesNotKnowIsCharged(t *testing.T) {
-	t.Parallel()
 	if slices.Contains(runtime.Outcomes(), unknownOutcome) {
 		t.Fatalf("%q is a member of Outcomes, want a value outside the set", unknownOutcome)
 	}
-	for _, o := range []runtime.Outcome{"", unknownOutcome} {
-		if !Charges(o) {
-			t.Errorf("Charges(%q) = false, want an unknown outcome charged", o)
-		}
+	if !Charges(unknownOutcome) {
+		t.Errorf("Charges(%q) = false, want an outcome no release minted charged", unknownOutcome)
 	}
 }
 

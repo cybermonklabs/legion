@@ -25,7 +25,8 @@ Readers must match the producer, run and revision and reject versions they do no
 The reader rejects a stream whose Bazel `COMMIT_SHA` metadata disagrees with `head_sha`.
 `command` identifies `build` or `test`, or is null before Bazel starts.
 `termination` is `exited`, `timed_out`, `interrupted` or `not_started`; `exit_code` is the observed code when available.
-`event_file` is `complete`, `incomplete` or `missing`. `complete` describes the event stream, not how many requested targets ran.
+`event_file` is `complete`, `incomplete` or `missing`.
+`complete` describes the event stream, not how many requested targets ran.
 An exited Bazel client with a cut event file can still report a confirmed result from the readable prefix.
 An interrupted or timed-out client cannot attest its file, so no event in it counts, even if Bazel later appends a failure and a finish event while the runner tears down Docker.
 

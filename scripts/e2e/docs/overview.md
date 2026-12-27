@@ -42,6 +42,11 @@ Add a new item next to the item it belongs with, never at the end of a list unle
 `bun scripts/semantic-line-breaks.ts scripts/e2e/README.md $(find scripts/e2e/docs -type f -name '*.md')` checks the layout of the guide and every page, including untracked ones, and `--write` fixes it.
 `bun test scripts/semantic-line-breaks.guides.test.ts` runs the same layout check.
 
+## Proof commands and Bazel tests
+
+[Running end-to-end proofs](./running-proofs.md) has the build-cluster and local commands.
+The entry scripts that [`lib/proofs.bzl`](../lib/proofs.bzl) lists also run as Bazel tests on declared inputs; see [its page](./lib/proofs.md#libproofsbzl).
+
 ## Running the proofs
 
 Every `docker run` or `docker create` in these scripts or their Go drivers sets a CPU and a memory limit inline, and its container is removed when the run ends (an `EXIT` trap's `docker rm -f -v`, `--rm`, or a surviving reaper):
@@ -69,7 +74,7 @@ a smaller cap on the node lets the kernel kill pod processes below their own lim
 No start in these scripts gives a service a secret in its command line, which every user of the machine reads for as long as the process runs (`ps` prints it).
 A database password, a bearer token, a signing key or a model key reaches a service through its environment ([`lib/rig.sh`](./lib/rig.md#librigsh)'s `start_with_settings`, and the `--setting` list of `start_held` and `start_kept`), and a `docker run` takes a generated password through an `--env-file` written under `umask 077`.
 
-Every `legion.yaml` a proof writes for a Go daemon sets `worker_wakes_per_minute: 0`, which turns the daemon's wake pacing off (INFRA-976).
+Every `legion.yaml` a proof writes for a Go daemon sets `worker_wakes_per_minute: 0`, which turns the daemon's wake pacing off.
 A proof starts roles and waits on bounded times, without requiring any wake to wait for a pacing turn.
 The three kind proofs write no such file: the Go live tests they drive write theirs, and each launches through the Sandbox runtime itself, where no wake is paced.
 

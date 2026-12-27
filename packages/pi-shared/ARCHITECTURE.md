@@ -65,13 +65,25 @@ This file owns the interface between the two Oh My Pi plugins and the rules both
 
 - The claim boot starts the session's Envoy role claim as soon as `claims/ready` answers, because the daemon sends the first task to that role.
 
-- During a worker's declared wait, the phase reminder stays quiet only while the daemon's owed answer names that wait and the session has had no news of it: news ends the quiet whether or not its report reached the daemon, and news the session could not send is kept and sent after a relaunch.
+- The phase reminder stays quiet while the same confirmed wait stands and the session has had no ordinary news for it.
+  The daemon's owed answer normally establishes that wait.
+  When the host observes a daemon-confirmed declaration with a wake time during the current turn, settlement can use that declaration while the same wait still stands.
+  Resume and due checks use the daemon's owed answer.
+  Ordinary news ends the quiet before its report reaches the daemon, and news the session could not send is kept for the same wait after relaunch.
   A tool call written as text still gets its correction during the wait, with no completion ask, and the architect's notice names that cause rather than an unanswered completion.
 
 - The phase reminder, not the daemon, wakes a claim that sits between turns: a due timer of a phase worker that owes its phase sends the task the daemon records for its step (`POST /legion/v1/claims/task`), an architect's timer sends the task the daemon records for it, a timer whose owed read fails asks again at the reminder's interval, and a turn closed with no `session_stop` pass arms a timer for the reminder it earned.
   An empty answer does not end the asking: a timer that finds a worker owes nothing, or an architect's that finds no task, asks again at the reminder's interval and reports no wake, so the daemon's silence rule reads the claim's quiet as before.
   The daemon keeps the record of each step and its task and sends no task because an agent is silent.
   No task is read while a declared wait stands.
+
+- Shared real-host test caches publish under locks bounded by the test or proof's deadline.
+  Plugin-test preparation and workers use the same writable cache root inside the existing target deadline; cold extraction, plugin parsing, acquisition and normal cleanup share that boundary.
+  Ordinary OMP preparation observes direct-child completion and process-group absence before native validation or parse-database access, with finite file capture rather than an inherited pipe's EOF.
+  Group absence does not cover descendants that left the group, establish the adopting reaper's promptness or guarantee disposal by a blocked or dead preparer.
+  Exclusively owned private-build population, snapshot and metadata APIs remain test-exercised without a deadline or shared-cache lock; no plugin target consumes a private cache action.
+  Built-cache consumers leave their input immutable and serialize updates to their writable shared cache.
+  Refusing optional cache retention must not keep a fixture's server, process or scratch directory alive; its cleanup owner still releases the remaining resources and preserves the failure.
 
 ## Build and deploy
 

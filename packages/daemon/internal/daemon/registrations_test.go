@@ -136,7 +136,7 @@ func TestRegistrationsAreRenewedBeforeTheyLapse(t *testing.T) {
 	}
 	t.Cleanup(sup.stop)
 	machine, _, err := createPinnedForTest(t, sup, ctx, supervise.Claim{Token: token, Project: project, Tree: "LEGION-840", Issue: "LEGION-840",
-		Role: claim.RoleTester, State: supervise.StateQueued}, "")
+		Role: claim.RoleTester, State: supervise.StateQueued})
 	if err != nil {
 		t.Fatalf("create %s: %v", token, err)
 	}
@@ -174,7 +174,7 @@ func TestRegistrationsAreRenewedBeforeTheyLapse(t *testing.T) {
 		}
 	}
 
-	if err := machine.Handle(ctx, supervise.RequestStop{Claim: token, By: supervise.SuspendedByOperator}); err != nil {
+	if err := machine.Handle(ctx, supervise.RequestStop{Claim: token, By: supervise.AskedByOperator}); err != nil {
 		t.Fatalf("stop %s: %v", token, err)
 	}
 	for range 30 {

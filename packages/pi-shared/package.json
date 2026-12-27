@@ -105,6 +105,10 @@
       "types": "./src/legion-claim-core.ts",
       "bun": "./src/legion-claim-core.ts"
     },
+    "./register-retry-budget": {
+      "types": "./src/register-retry-budget.ts",
+      "bun": "./src/register-retry-budget.ts"
+    },
     "./role-claim-retry-delay": {
       "types": "./src/role-claim-retry-delay.ts",
       "bun": "./src/role-claim-retry-delay.ts"

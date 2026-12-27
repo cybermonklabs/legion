@@ -31,8 +31,8 @@ func TestOnlyAStoredPublicationMarksTheTaskRead(t *testing.T) {
 		{
 			name: "a relaunch, and the relaunched process's publication",
 			after: func(h *harness) {
-				h.must(RequestSuspend{Claim: testToken, By: SuspendedByOperator})
-				h.must(RequestResume{Claim: testToken, By: SuspendedByOperator})
+				h.must(RequestEnd{Claim: testToken})
+				h.must(RequestSpawn{Claim: testToken, Exempt: true})
 				h.reach(StateReady)
 			},
 			read: true, publishes: 2,

@@ -40,7 +40,7 @@ func TestTheClaimStartTaskSurvivesRestoreAndItsWayBackKeepsTheStart(t *testing.T
 	legacy := supervise.StartWork{Phase: phase.Testing, Generation: 2}
 	c := assertStart(legacy)
 	c.Start.PlanTask = "b"
-	if err := st.PutClaim(ctx, c); err != nil {
+	if _, err := st.PutClaim(ctx, c); err != nil {
 		t.Fatalf("save the task of the parked launch: %v", err)
 	}
 	assertStart(c.Start)
@@ -57,9 +57,8 @@ func TestTheClaimStartTaskSurvivesRestoreAndItsWayBackKeepsTheStart(t *testing.T
 	if want := slices.DeleteFunc(slices.Clone(migrated), func(column string) bool { return column == "start_plan_task" }); !slices.Equal(got, want) {
 		t.Fatalf("claims columns after the way back = %v, want %v: start_plan_task gone and every other column kept", got, want)
 	}
-	laterDropped := []string{"prompt_failures", "prompt_retires"}
 	for _, column := range before {
-		if !slices.Contains(got, column) && !slices.Contains(laterDropped, column) {
+		if slices.Contains(migrated, column) && !slices.Contains(got, column) {
 			t.Fatalf("claims columns after the way back = %v, want %s, a column of the schema before this migration, kept", got, column)
 		}
 	}

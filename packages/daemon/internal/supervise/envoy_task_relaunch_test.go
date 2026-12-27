@@ -4,23 +4,23 @@ import "testing"
 
 func TestAResumedSessionShownTheTasksUnchangedTextTakesTheFirstCardAndNoNewCopyGoes(t *testing.T) {
 	t.Parallel()
-	suspendedAndResumed := func(t *testing.T) (*harness, string) {
+	endedAndStarted := func(t *testing.T) (*harness, string) {
 		t.Helper()
 		h := newHarness(t)
 		h.reach(StateReady)
 		first := publishedTask(h, "row-1")
-		h.must(RequestSuspend{Claim: testToken, By: SuspendedByOperator})
-		h.wantState(StateSuspended)
+		h.must(RequestEnd{Claim: testToken})
+		h.wantState(StateQueued)
 		if ended := h.claim().EndedWork; ended.Tells() {
-			t.Fatalf("the suspension of a ready claim in no turn recorded %+v to tell, want nothing: this case needs the task's text unchanged", ended)
+			t.Fatalf("the end of a ready claim in no turn recorded %+v to tell, want nothing: this case needs the task's text unchanged", ended)
 		}
-		h.must(RequestResume{Claim: testToken, By: SuspendedByOperator})
+		h.must(RequestSpawn{Claim: testToken, Exempt: true})
 		h.wantState(StateLaunching)
 		return h, first
 	}
 	t.Run("the first card shown after the ready", func(t *testing.T) {
 		t.Parallel()
-		h, first := suspendedAndResumed(t)
+		h, first := endedAndStarted(t)
 		h.connect()
 		h.register()
 		h.ready()
@@ -42,7 +42,7 @@ func TestAResumedSessionShownTheTasksUnchangedTextTakesTheFirstCardAndNoNewCopyG
 	})
 	t.Run("the first card shown before the ready", func(t *testing.T) {
 		t.Parallel()
-		h, first := suspendedAndResumed(t)
+		h, first := endedAndStarted(t)
 		h.connect()
 		h.register()
 		h.must(StreamTurnStart{Claim: testToken})

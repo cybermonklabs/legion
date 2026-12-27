@@ -111,7 +111,7 @@ func TestATaskPublishedIntoATurnOfTheAgentsOwnIsChargedNothingWhileThatTurnRuns(
 		h.advance(testRPC)
 		h.wantBudgets(Budgets{})
 	}
-	h.wantCalls("Suspend", 0)
+	h.wantCalls("Stop", 0)
 	h.wantCalls("Resume", 0)
 	if run := h.claim().ServingRun(); run != 7 {
 		t.Fatalf("during the agent's own turn the claim serves run %d, want the published first task's run 7", run)
@@ -132,7 +132,7 @@ func TestATaskPublishedIntoATurnOfTheAgentsOwnIsChargedNothingWhileThatTurnRuns(
 		t.Fatalf("after the task's turn: pending %+v serving %d, want the task retired and run 7 served", c.Pending, c.ServingGeneration)
 	}
 	h.wantBudgets(Budgets{})
-	h.wantCalls("Suspend", 0)
+	h.wantCalls("Stop", 0)
 }
 
 func TestATurnWhoseWorkEndedInAProviderErrorDoesNotRetireItsTask(t *testing.T) {

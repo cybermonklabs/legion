@@ -167,7 +167,7 @@ func TestAFailedClaimCarriesItsCause(t *testing.T) {
 			name: "a suspended claim",
 			drive: func(t *testing.T) *harness {
 				h := newHarness(t)
-				h.reach(StateSuspended)
+				h.ended()
 				return h
 			},
 		}, {
@@ -214,9 +214,9 @@ func TestAFailedClaimCarriesItsCause(t *testing.T) {
 		h.observe(runtime.Gone)
 		h.wantState(StateFailed)
 
-		h.must(RequestStop{Claim: h.token, By: SuspendedByOperator})
+		h.must(RequestStop{Claim: h.token, By: AskedByOperator})
 
-		h.wantState(StateRetired)
+		h.wantState(StateQueued)
 		h.wantFailure(CauseDied, "deaths with work outstanding ran out", at)
 		h.wantBudgets(Budgets{Deaths: limit})
 	})

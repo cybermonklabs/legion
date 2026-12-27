@@ -9,6 +9,7 @@ import {
 import { bootLegionClaim } from "@legion/pi-shared/legion-claim-core";
 import type { ClaimCapability } from "@legion/pi-shared/legion-phase-ops";
 import type { SessionContext } from "@legion/pi-shared/pi-types";
+import { registerRetryBudgetMs } from "@legion/pi-shared/register-retry-budget";
 import { claimEnvoyRole, onEnvoyRoleRegained } from "@legion/pi-shared/role-claim-bridge";
 import { roleClaimRetryFirstDelayMs } from "@legion/pi-shared/role-claim-retry-delay";
 import { claimRefusedForStop } from "@legion/pi-shared/role-claim-stopping";
@@ -23,6 +24,7 @@ const PLUGIN_CONTRACT = daemonContract(pkg, import.meta.dir);
 export interface ClaimSession {
   readonly bootstrap: (context: SessionContext) => Promise<void>;
   readonly capability: (sessionID: string) => ClaimCapability | undefined;
+  readonly registered: () => Pick<ClaimCapability, "issue" | "sessionID"> | undefined;
   readonly stop: () => void;
 }
 
@@ -87,6 +89,7 @@ export function createClaimSession(
         }
       },
       roleClaimRetryFirstDelayMs: roleClaimRetryFirstDelayMs(process.env, logger),
+      registerRetryBudgetMs: registerRetryBudgetMs(process.env, logger),
       onRoleRegained: onEnvoyRoleRegained,
       log: (line) => console.error(`[legion] ${line}`),
       signal: stopped.signal,
@@ -127,6 +130,10 @@ export function createClaimSession(
   return {
     bootstrap,
     capability: (sessionID) => (capability?.sessionID === sessionID ? capability : undefined),
+    registered: () => {
+      if (capability === undefined) return undefined;
+      return { issue: capability.issue, sessionID: capability.sessionID };
+    },
     stop: () => stopped.abort(),
   };
 }

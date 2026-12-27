@@ -44,7 +44,7 @@ func exerciseRetroReturn(t *testing.T, rating *record.PlanRating) {
 	r.finish(implementer, "implement", api.HandoffCompleteRequest{Summary: "implemented", Commit: stepRecordsHead}, phase.Testing)
 	r.runStep("tester", answerPass, phase.Accepting)
 
-	r.releaseIdlePod(implementer)
+	r.endIdleWorker(implementer)
 
 	if into := r.signOff(r.key); into != phase.Merging {
 		t.Fatalf("the owner's sign-off of %s moved it into %s, want merging", r.key, into)

@@ -90,9 +90,10 @@ func TestAReplacedPhaseWorkerGetsItsUnfinishedTaskOnceWhenItsNewProcessIsReady(t
 	testwait.Eventually(t, "the ready to queue the worker's task", func() bool { return len(rig.starts()) > 0 })
 	rig.drain()
 	testwait.Eventually(t, "the worker's task to be published to its new process", func() bool { return len(rig.published(worker)) > before })
+	want := task + stepGuidanceAfterMarker(t, claim.RoleImplementer, phase.Implementing, 6)
 	sent := rig.published(worker)[before:]
-	if len(sent) != 1 || sent[0].Message != task || sent[0].EventID == "" {
-		t.Fatalf("Envoy published %+v to the replacement, want one stored card for the task %q", sent, task)
+	if len(sent) != 1 || sent[0].Message != want || sent[0].EventID == "" {
+		t.Fatalf("Envoy published %+v to the replacement, want one stored card for the task %q", sent, want)
 	}
 	card := sent[0]
 	c := rig.awaitClaim(worker, "the replacement's task publication to be recorded", func(c supervise.Claim) bool {

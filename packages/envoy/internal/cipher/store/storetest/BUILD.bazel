@@ -11,6 +11,7 @@ go_library(
     deps = [
         "//packages/envoy/internal/cipher/record",
         "//packages/envoy/internal/cipher/store",
+        "//packages/envoy/internal/pgmigrate",
         "//packages/envoy/internal/testpg/testdb",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/testservicetiming",

@@ -7,7 +7,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-func TestAFailedPublishUnderTheHandoffStaysOwedThroughAnotherTurnAndAnIdleRelease(t *testing.T) {
+func TestAFailedPublishUnderTheHandoffStaysOwedThroughAnotherTurn(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
 	failPublishes(h, notify.ErrNoHolder)
@@ -37,14 +37,12 @@ func TestAFailedPublishUnderTheHandoffStaysOwedThroughAnotherTurnAndAnIdleReleas
 	gate.release <- struct{}{}
 	h.settle(h.m)
 	h.wantPrompts(2)
-	h.must(RequestSuspend{Claim: testToken, By: SuspendedByReleased})
-	h.wantState(StateSuspended)
 
 	if p := h.claim().Pending; p == nil || p.Task != "the task" || !p.ConfirmedAt.IsZero() {
-		t.Fatalf("after the idle release the claim holds %+v, want the task still owed and untaken", p)
+		t.Fatalf("after the compaction the claim holds %+v, want the task still owed and untaken", p)
 	}
 	if stored := h.store.load(h.token).Pending; stored == nil || stored.Task != "the task" || !stored.ConfirmedAt.IsZero() {
-		t.Fatalf("after the idle release the store holds %+v, want the task still owed and untaken", stored)
+		t.Fatalf("after the compaction the store holds %+v, want the task still owed and untaken", stored)
 	}
 }
 

@@ -30,9 +30,9 @@ func TestAnOwedTestingTaskGoesAfterDaemonRestartOrControllerResume(t *testing.T)
 				t.Fatalf("setup: the tester must hold only the unsent phase task, got %+v; sends=%+v", owed, tester.prompts())
 			}
 			if name == "controller resume with working sibling" {
-				tester.must(RequestSuspend{Claim: testerToken, By: SuspendedByController})
-				tester.wantState(StateSuspended)
-				tester.must(RequestResume{Claim: testerToken, By: SuspendedByController})
+				tester.must(RequestStop{Claim: testerToken, By: AskedByController})
+				tester.wantState(StateQueued)
+				tester.must(RequestAskedRetry{Claim: testerToken, By: AskedByController})
 				tester.wantState(StateLaunching)
 				tester.connect()
 				tester.register()

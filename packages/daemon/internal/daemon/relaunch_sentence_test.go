@@ -324,7 +324,7 @@ func TestARelaunchSentenceGoesInFrontOfTheDaemonLaunchedControllersStartMessage(
 	workTurn(sh, start)
 	testwait.Eventually(t, "the start turn to end", func() bool {
 		c := d.claim(token)
-		return c.State == string(supervise.StateIdle) && c.Pending == nil
+		return claimHeldIn(c, supervise.StateIdle, nil) && c.Pending == nil
 	})
 
 	sh.conn.Close()
@@ -351,17 +351,42 @@ func TestARelaunchSentenceGoesInFrontOfTheDaemonLaunchedControllersStartMessage(
 	workTurn(sh, task)
 	testwait.Eventually(t, "the start turn to end with nothing left pending", func() bool {
 		c := d.claim(token)
-		return c.State == string(supervise.StateIdle) && c.Pending == nil
+		return claimHeldIn(c, supervise.StateIdle, nil) && c.Pending == nil
 	})
 	if !storedClaim(t, cfg, token).EndedWork.Told {
 		t.Fatal("the start turn left the record untold, want it told by the turn that took the start message")
 	}
 }
 
+func stepGuidanceAfterMarker(t *testing.T, role claim.Role, at phase.Phase, sections int) string {
+	t.Helper()
+	const issue, task = "LEGION-208", "task-guidance-control"
+	sup, _ := newOutboxSupervisor(t, podUpdateProject, t.TempDir())
+	token := mustClaimToken(t, issue, role)
+	m := launchedClaimAs(t, sup, issue, issue, role, "ses-guidance-control", token)
+	handleAll(t, m, supervise.RequestDeliver{Claim: token, Task: task, Phase: at,
+		Generation: 1, Entry: 1, PhaseAssignment: true, PhaseAssignmentEntry: 1})
+	return phasePromptGuidance(t, tasksOf(sup).to(token), task, sections)
+}
+
+func phasePromptGuidance(t *testing.T, published []rigTask, task string, sections int) string {
+	t.Helper()
+	if len(published) != 1 {
+		t.Fatalf("the control task was published %+v, want one task", published)
+	}
+	guidance, ok := strings.CutPrefix(published[0].Message, task)
+	if !ok || !strings.HasPrefix(guidance, "\n\n**") ||
+		strings.Count(guidance, "\n\n**") != sections || strings.Count(guidance, "\n") != 2*sections {
+		t.Fatalf("the control task was published as %q, want %q followed by %d guidance sections", published[0].Message, task, sections)
+	}
+	return guidance
+}
+
 func TestARelaunchSentenceDeliveryLeavesAPhaseWorkerItsResumeTask(t *testing.T) {
 	t.Parallel()
 	rig := newReadyWorkerRig(t)
 	tasks := tasksOf(rig.sup)
+	guidance := phasePromptGuidance(t, tasks.to(rig.token), "Test it.", 7)
 	rig.workTheTask()
 	rig.report("subagent")
 
@@ -397,9 +422,9 @@ func TestARelaunchSentenceDeliveryLeavesAPhaseWorkerItsResumeTask(t *testing.T) 
 	}
 	rig.machine.Wait()
 	sent := tasks.to(rig.token)
-	if len(sent) != before+1 || sent[before].DeliveryID != held.ID || !strings.HasSuffix(sent[before].Message, "\n\n"+resume) ||
+	if len(sent) != before+1 || sent[before].DeliveryID != held.ID || !strings.HasSuffix(sent[before].Message, "\n\n"+resume+guidance) ||
 		strings.Contains(sent[before].Message, sentence) {
-		t.Fatalf("the resume task was published as %+v, want it once into the running turn, naming the delivery it replaces and not the told sentence", sent[before:])
+		t.Fatalf("the resume task was published as %+v, want it once into the running turn, naming the delivery it replaces, with testing guidance and not the told sentence", sent[before:])
 	}
 }
 
@@ -407,6 +432,7 @@ func TestARelaunchSentenceDeliveryGivesWayToAPhaseWorkersResumeTask(t *testing.T
 	t.Parallel()
 	rig := newReadyWorkerRig(t)
 	tasks := tasksOf(rig.sup)
+	guidance := phasePromptGuidance(t, tasks.to(rig.token), "Test it.", 7)
 	rig.workTheTask()
 	rig.report("subagent")
 
@@ -443,9 +469,11 @@ func TestARelaunchSentenceDeliveryGivesWayToAPhaseWorkersResumeTask(t *testing.T
 		}
 		sent = attempt
 	}
-	if sent.DeliveryID != held.ID || !strings.HasPrefix(sent.Message, "Your previous process ended because the process died") ||
-		!strings.Contains(sent.Message, "Each subagent that you started stopped with that process.") ||
-		!strings.HasSuffix(sent.Message, "\n\n"+resume) {
+	body, guided := strings.CutSuffix(sent.Message, guidance)
+	notice, task, separated := strings.Cut(body, "\n\n")
+	if sent.DeliveryID != held.ID || !guided || !separated || task != resume ||
+		!strings.HasPrefix(notice, "Your previous process ended because the process died") ||
+		!strings.Contains(notice, "Each subagent that you started stopped with that process.") {
 		t.Fatalf("the resume task was published as %+v, want it under %s behind the relaunch's sentence", sent, held.ID)
 	}
 }
@@ -460,6 +488,7 @@ func (r *readyWorkerRig) dueNow() {
 func TestARelaunchSentenceTellsTheOperatorsRetryOfAStoppedWorkerWhatTheStopEnded(t *testing.T) {
 	t.Parallel()
 	rig := newReadyWorkerRig(t)
+	guidance := phasePromptGuidance(t, tasksOf(rig.sup).to(rig.token), "Test it.", 7)
 	ctx := context.Background()
 	rig.sup.store = rig.st
 	operatorAPI := api.NewServer("127.0.0.1", 8437, api.Options{
@@ -500,7 +529,7 @@ func TestARelaunchSentenceTellsTheOperatorsRetryOfAStoppedWorkerWhatTheStopEnded
 	if !found {
 		t.Fatalf("the store holds no claim %s", rig.token)
 	}
-	if retired.State != supervise.StateRetired || retired.Pending != nil {
+	if retired.State != supervise.StateQueued || retired.Pending != nil {
 		t.Fatalf("after the stop the store holds the tester %s holding %+v, want it retired with the task its turn confirmed retired",
 			retired.State, retired.Pending)
 	}
@@ -530,8 +559,10 @@ func TestARelaunchSentenceTellsTheOperatorsRetryOfAStoppedWorkerWhatTheStopEnded
 		t.Fatalf("the resumed tester was published %+v, want the phase's task alone", prompts[before:])
 	}
 	held, sent := rig.claim().Pending, prompts[before]
+	body, guided := strings.CutSuffix(sent.Message, guidance)
+	notice, task, separated := strings.Cut(body, "\n\n")
 	if held == nil || held.Relaunch() || held.Interrupted || held.Phase != phase.Testing || held.ID != sent.DeliveryID ||
-		!strings.HasSuffix(sent.Message, "\n\n"+held.Task) {
+		held.Task == "" || !guided || !separated || task != held.Task {
 		t.Fatalf("the resumed tester was published %+v holding %+v, want the testing phase's task behind the stop's sentence", sent, held)
 	}
 	for _, says := range []string{
@@ -540,7 +571,7 @@ func TestARelaunchSentenceTellsTheOperatorsRetryOfAStoppedWorkerWhatTheStopEnded
 		"Each subagent that you started stopped with that process.",
 		"Then continue the task.",
 	} {
-		if !strings.Contains(sent.Message, says) {
+		if !strings.Contains(notice, says) {
 			t.Errorf("the phase's task was sent as %q, want it to say %q", sent.Message, says)
 		}
 	}

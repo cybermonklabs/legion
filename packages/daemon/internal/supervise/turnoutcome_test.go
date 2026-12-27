@@ -1,7 +1,6 @@
 package supervise
 
 import (
-	"context"
 	"encoding/json"
 	"strings"
 	"testing"
@@ -255,7 +254,7 @@ func TestARetryResumesTheRecordedSessionUnlessItAsksForANewOne(t *testing.T) {
 	}
 	byOperator := func(fresh bool) func(claim.Token) Event {
 		return func(token claim.Token) Event {
-			return RequestAskedRetry{Claim: token, FreshSession: fresh, By: SuspendedByOperator}
+			return RequestAskedRetry{Claim: token, FreshSession: fresh, By: AskedByOperator}
 		}
 	}
 
@@ -397,7 +396,7 @@ func TestAStoredRefusalOfAnEarlierTaskCannotReofferTheCurrentTask(t *testing.T) 
 	if err := json.Unmarshal(jsonb, &stored.TurnOutcomes); err != nil {
 		t.Fatal(err)
 	}
-	if err := h.store.PutClaim(h.ctx, StoredClaim(stored)); err != nil {
+	if _, err := h.store.PutClaim(h.ctx, StoredClaim(stored)); err != nil {
 		t.Fatal(err)
 	}
 
@@ -425,7 +424,7 @@ func TestAStoredRefusalOfThePublishedCardReoffersThatTaskAfterRestart(t *testing
 	if err := json.Unmarshal(data, &stored.TurnOutcomes); err != nil {
 		t.Fatal(err)
 	}
-	if err := h.store.PutClaim(h.ctx, StoredClaim(stored)); err != nil {
+	if _, err := h.store.PutClaim(h.ctx, StoredClaim(stored)); err != nil {
 		t.Fatal(err)
 	}
 	h.restart()
@@ -457,90 +456,5 @@ func TestAnExplicitAskCanRecoverAStoredTaskAfterAnUnkeyedRefusal(t *testing.T) {
 	}
 	if sent := h.tasks.all(); len(sent) != 1 {
 		t.Fatalf("the explicit ask published a second card: %+v", sent)
-	}
-}
-
-func TestAReplayedKeyedRefusalReturnsItsCountAfterACleanTurn(t *testing.T) {
-	t.Parallel()
-	h := readyHarness(t)
-	refused := RequestTurnOutcome{Claim: h.token, Generation: h.generation(), Sequence: 1,
-		Refused: true, Unprompted: true, Carried: "refused-card-event", Message: "the provider refused"}
-	got, err := h.m.HandleTurnOutcome(h.ctx, refused)
-	if err != nil || got.RefusedRun != 1 {
-		t.Fatalf("setup: the refusal returned %+v, %v, want one refused turn", got, err)
-	}
-	for i := range testLimits().LaunchFailures {
-		request := RequestTurnOutcome{Claim: h.token, Generation: h.generation(), Sequence: uint64(i) + 2,
-			Unprompted: true, Carried: "clean-card-event"}
-		if clean, err := h.m.HandleTurnOutcome(h.ctx, request); err != nil || clean.RefusedRun != 0 {
-			t.Fatalf("setup: clean turn %d returned %+v, %v, want zero refused turns", request.Sequence, clean, err)
-		}
-	}
-	h.restart()
-	for _, recorded := range h.m.Claim().TurnOutcomes {
-		if recorded.Sequence == refused.Sequence {
-			t.Fatalf("the first report is still in the refusal window: %+v", recorded)
-		}
-	}
-	replay, err := h.m.HandleTurnOutcome(h.ctx, refused)
-	if err != nil || replay.RefusedRun != 1 {
-		t.Errorf("the replay returned %+v, %v; want the original refused count of one", replay, err)
-	}
-	h.wantRefusedRun(0)
-}
-
-type suspendWithLiveContext struct {
-	runtime.Runtime
-}
-
-func (r suspendWithLiveContext) Suspend(ctx context.Context, loc runtime.Locator) error {
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	return r.Runtime.Suspend(ctx, loc)
-}
-
-func TestPermanentTurnOutcomeStopsTheProcessAfterTheWriteContextEnds(t *testing.T) {
-	t.Parallel()
-	h := workingClaim(t, func(d *Deps) {
-		d.Runtime = suspendWithLiveContext{d.Runtime}
-		d.CommitTurnOutcome = func(ctx context.Context, _ bool, commit func(context.Context) error) error {
-			writing, cancel := context.WithCancel(ctx)
-			defer cancel()
-			return commit(writing)
-		}
-	})
-	stops := len(h.calls("Suspend"))
-	request := RequestTurnOutcome{Claim: h.token, Generation: h.generation(), Sequence: 1,
-		Refused: true, Unprompted: true, HTTPStatus: 400}
-	want := TurnOutcomeAnswer{RefusedRun: 1, Failed: true}
-	if answer, err := h.m.HandleTurnOutcome(h.ctx, request); err != nil || answer != want {
-		t.Fatalf("the failed report returned %+v, %v, want %+v", answer, err, want)
-	}
-	h.wantCalls("Suspend", stops+1)
-	if answer, err := h.m.HandleTurnOutcome(h.ctx, request); err != nil || answer != want {
-		t.Fatalf("the same-generation replay returned %+v, %v, want %+v", answer, err, want)
-	}
-	h.wantCalls("Suspend", stops+1)
-}
-
-func TestTurnOutcomeRollbackKeepsTheConfirmedDeliveryAtStorePrecision(t *testing.T) {
-	t.Parallel()
-	confirmed := time.Date(2026, time.January, 2, 3, 4, 5, 123456789, time.UTC)
-	before := Claim{Generation: 7, Pending: &Delivery{ID: "task", EventID: "card", ConfirmedAt: confirmed}}
-	recovery := turnOutcomeRecovery{before: before, turnsTask: before.Pending.ID}
-	read := copyClaim(before)
-	read.Pending.ConfirmedAt = confirmed.Truncate(time.Microsecond)
-	m := Machine{claim: read}
-	report := RequestTurnOutcome{Generation: 7, Sequence: 1, Carried: "card"}
-	recovery.restoreTaskEvidence(&m)
-	if got := m.askTakeBack(report); got != askBackPending {
-		t.Fatalf("the replay's task is held as %v after rollback, want the confirmed delivery", got)
-	}
-	m.turnsDelivery = ""
-	m.claim.Pending.EventID = "replacement"
-	recovery.restoreTaskEvidence(&m)
-	if m.turnsDelivery != "" {
-		t.Fatalf("a replacement card inherited turn evidence for %q", m.turnsDelivery)
 	}
 }

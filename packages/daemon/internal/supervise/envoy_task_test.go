@@ -418,7 +418,7 @@ func TestAClaimBelowTheEnvoyTaskContractIsPublishedNoTaskUntilItsProcessIsReplac
 	h.deps.TaskPluginFloor = h.deps.PluginContract
 	h.deps.PluginRelaunchable = true
 	h.deps.NoPluginInstall = func(Claim) bool { return true }
-	if err := h.store.PutClaim(h.ctx, queuedClaim()); err != nil {
+	if _, err := h.store.PutClaim(h.ctx, queuedClaim()); err != nil {
 		t.Fatal(err)
 	}
 	h.start(queuedClaim())

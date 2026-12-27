@@ -90,9 +90,7 @@ func TestTheStoreTakesADeploymentRoleAndTheStepPhase(t *testing.T) {
 	refusedBy("the claim of checker before the migration", `insert into claims (token, project, tree, issue, role, generation, session, session_file, state,
 		launch_failures, prompt_failures, prompt_retires, uncertain_streak)
 		values ('legion-legion-legion-208-checker', 'legion', 'LEGION-208', 'LEGION-208', 'checker', 1, 'ses', '', 'working', 0, 0, 0, 0)`, "claims_role_check")
-	if _, err := store.Migrate(ctx); err != nil {
-		t.Fatalf("migrate through the deployment's roles: %v", err)
-	}
+	migrateThrough(t, store, unownedReleaseRemovedVersion-1)
 
 	mustExec("the claim of checker", claimOf("legion-legion-legion-208-checker", "LEGION-208", "checker"))
 	mustExec("the phases row of checker", phasesRowOf("LEGION-208", "checker"))

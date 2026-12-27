@@ -173,7 +173,7 @@ func legacyPrompt(m *Machine, ctx context.Context, ev Event) error {
 		if err := m.endTaskTurn(ctx, taskTurnCompleted); err != nil {
 			return err
 		}
-		return m.retirePendingWithCompletion(ctx, !m.claim.answeredOpenRound())
+		return m.retirePendingWithCompletion(ctx, !m.claim.answeredOpenRound(), true)
 	}
 	return m.reofferLegacyPrompt(ctx, p)
 }

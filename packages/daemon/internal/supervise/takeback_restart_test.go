@@ -127,7 +127,7 @@ func TestAWrittenTakeBackSurvivesARestart(t *testing.T) {
 
 func TestAFailedPublishOfAnUnconfirmedTaskDoesNotCarryTheDelivery(t *testing.T) {
 	t.Parallel()
-	h := readyHarness(t)
+	h := readyPhaseHarness(t)
 	failPublishes(h, notify.ErrNoHolder)
 	const task = "the task"
 	h.must(RequestDeliver{Claim: h.token, Task: task, Phase: phase.Implementing})
@@ -141,7 +141,7 @@ func TestAFailedPublishOfAnUnconfirmedTaskDoesNotCarryTheDelivery(t *testing.T) 
 	if p := h.store.load(h.token).Pending; p == nil || p.SendFailures != 1 {
 		t.Fatalf("after the re-send, stored pending = %+v, want only the first refusal recorded", p)
 	}
-	wantSuspensionWritesTheClaimAlone(h, task)
+	wantSuspensionWritesTheClaimAlone(h)
 }
 
 func workingClaimBeforeTakeBack(t *testing.T) (*harness, Claim) {
@@ -192,12 +192,12 @@ func wantTakeBackPending(h *harness, task string) {
 	}
 }
 
-func wantSuspensionWritesTheClaimAlone(h *harness, task string) {
+func wantSuspensionWritesTheClaimAlone(h *harness) {
 	h.t.Helper()
-	err := h.handle(RequestSuspend{Claim: h.token, By: SuspendedByOperator})
+	err := h.handle(RequestEnd{Claim: h.token})
 	stored := h.store.load(h.token)
-	if stored.State != StateSuspended || err != nil {
-		h.t.Errorf("suspension returned %v and stored state %s, want nil and %s", err, stored.State, StateSuspended)
+	if stored.State != StateQueued || err != nil {
+		h.t.Errorf("suspension returned %v and stored state %s, want nil and %s", err, stored.State, StateQueued)
 	}
 	h.m.mu.Lock()
 	carry := h.m.carriesPending()
@@ -205,10 +205,6 @@ func wantSuspensionWritesTheClaimAlone(h *harness, task string) {
 	if carry {
 		h.t.Error("the claim still carries a delivery that was never confirmed")
 	}
-	if stored.Pending == nil || stored.Pending.Task != task || !stored.Pending.ConfirmedAt.IsZero() {
-		h.t.Errorf("stored pending = %+v, want task %q pending and unconfirmed", stored.Pending, task)
-	}
-	wantTakeBackPending(h, task)
 }
 
 func wantNoTakeBackRetirement(h *harness) {

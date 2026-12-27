@@ -46,15 +46,15 @@ func TestOnlyTheNextChangesImplementerGetsBranchPreparation(t *testing.T) {
 		t.Errorf("the tester was sent %q, want its task without a branch preparation command", sent)
 	}
 	planner := Delivery{Phase: phase.Planning, Task: "plan the next change", StartAt: nextChangeAt}
-	if prefix, body, _ := planner.message(Claim{Role: claim.RolePlanner}); prefix != "" || body != planner.Task {
+	if prefix, body, _ := planner.message(Claim{Role: claim.RolePlanner}, false); prefix != "" || body != planner.Task {
 		t.Errorf("the planner was sent %q, want its task without a branch preparation command", prefix+body)
 	}
 	custom := Delivery{Phase: phase.Step, Task: "implement the next change", StartAt: nextChangeAt}
-	if prefix, body, _ := custom.message(Claim{Role: "coder"}); prefix != "" || body != custom.Task {
+	if prefix, body, _ := custom.message(Claim{Role: "coder"}, false); prefix != "" || body != custom.Task {
 		t.Errorf("the custom role was sent %q without a stored implementation mark", prefix+body)
 	}
 	custom.StartAt.ImplementationRole = true
-	if prefix, body, _ := custom.message(Claim{Role: "coder"}); !opensWith(prefix+body, startLine) {
+	if prefix, body, _ := custom.message(Claim{Role: "coder"}, false); !opensWith(prefix+body, startLine) {
 		t.Errorf("the custom implementation role was sent %q, want the branch preparation command", prefix+body)
 	}
 
@@ -113,7 +113,7 @@ func restoredStartTask(t *testing.T) *harness {
 		QueuedAt: epoch, StartAt: nextChangeAt}
 	h := newBareHarness(t)
 	restored.PluginContract = h.deps.PluginContract
-	if err := h.store.PutClaim(h.ctx, restored); err != nil {
+	if _, err := h.store.PutClaim(h.ctx, restored); err != nil {
 		t.Fatal(err)
 	}
 	if err := h.store.PutDelivery(h.ctx, testToken, *restored.Pending); err != nil {

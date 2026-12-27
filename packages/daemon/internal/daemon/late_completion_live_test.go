@@ -686,8 +686,8 @@ func (r *lateCompletionLive) repeatCompletion(role claim.Role, marker string, in
 	t.Helper()
 	token := r.token(role)
 	r.await(fmt.Sprintf("the %s's last turn to end", role), time.Minute, func() bool {
-		state := r.claim(token).State
-		return state == string(supervise.StateIdle) || state == string(supervise.StateReady)
+		held := r.claim(token)
+		return twoTreeClaimHeldIn(held, supervise.StateIdle) || twoTreeClaimHeldIn(held, supervise.StateReady)
 	})
 	call := r.panes[token].arm(marker, input, false)
 	task := lateRepeatTask(marker)
@@ -731,8 +731,8 @@ func (r *lateCompletionLive) answersSince(mark time.Time, token claim.Token) []l
 
 func (r *lateCompletionLive) answersAfterTurn(mark time.Time, token claim.Token) []loggedRecord {
 	r.await(fmt.Sprintf("the turn of %s to end after the tool answered", token), time.Minute, func() bool {
-		state := r.claim(token).State
-		return state == string(supervise.StateIdle) || state == string(supervise.StateReady)
+		held := r.claim(token)
+		return twoTreeClaimHeldIn(held, supervise.StateIdle) || twoTreeClaimHeldIn(held, supervise.StateReady)
 	})
 	return r.answersSince(mark, token)
 }

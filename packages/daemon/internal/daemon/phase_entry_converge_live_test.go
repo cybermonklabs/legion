@@ -223,7 +223,7 @@ func (c *convergeClaimant) startOwnTurn() {
 	c.mu.Unlock()
 	c.send(shimwire.AgentStart{})
 	testwait.Eventually(t, fmt.Sprintf("the %s's turn running", c.role), func() bool {
-		return c.p.d.claim(c.token).State == string(supervise.StateWorking)
+		return c.p.d.claim(c.token).InTurn
 	})
 }
 
@@ -236,7 +236,9 @@ func (c *convergeClaimant) endTurn() {
 	c.mu.Unlock()
 	c.send(shimwire.AgentEnd{})
 	testwait.Eventually(t, fmt.Sprintf("the %s out of its turn", c.role), func() bool {
-		return c.p.d.claim(c.token).State == string(supervise.StateIdle)
+		return claimHeldIn(c.p.d.claim(c.token), supervise.StateIdle, func() supervise.ClaimState {
+			return storedClaimState(t, c.p.st.Pool(), c.token)
+		})
 	})
 }
 
@@ -328,8 +330,7 @@ func (r *phaseEntryConvergeLive) theBackwardMoveQueuesTheImplementingEntry() {
 	r.test.startOwnTurn()
 	testwait.Eventually(t, "the tester holding the unpublished entry-1 task in its own turn", func() bool {
 		c := r.d.claim(tester)
-		return c.State == string(supervise.StateWorking) && c.Pending != nil &&
-			c.Pending.ID == r.queued && c.Pending.DeliveredAt == nil
+		return c.InTurn && c.Pending != nil && c.Pending.ID == r.queued && c.Pending.DeliveredAt == nil
 	})
 	r.note("the tester is working in its own turn; publication of delivery %s is refused by the listener", r.queued)
 
@@ -510,10 +511,10 @@ func (r *phaseEntryConvergeLive) aDeletedStartRowLosesNoWork() {
 	t := r.t
 	ctx := context.Background()
 	implementer := r.token(claim.RoleImplementer)
-	before := r.d.claim(implementer)
-	if before.State != string(supervise.StateIdle) || before.Pending != nil {
-		t.Fatalf("the implementer is %s holding %+v, want it idle with no task: the row this step deletes is the only work owed to it",
-			before.State, before.Pending)
+	before, stored := r.d.claim(implementer), storedClaimState(t, r.st.Pool(), implementer)
+	if !claimHeldIn(before, supervise.StateIdle, func() supervise.ClaimState { return stored }) || before.Pending != nil {
+		t.Fatalf("the implementer is %s (inTurn %t), %s in the store, holding %+v, want it idle with no task: the row this step deletes is the only work owed to it",
+			before.State, before.InTurn, stored, before.Pending)
 	}
 
 	r.rev = r.servedClaimant(claim.RoleReviewer, "ses_reviewer")
