@@ -86,7 +86,7 @@ func (c *Client) CheckRunAnnotations(ctx context.Context, token, owner, repo str
 	path := RepoPath(owner, repo) + "/check-runs/" + strconv.FormatInt(id, 10) + "/annotations"
 	var annotations []CheckRunAnnotation
 	var items int
-	err := c.walkPages(path, pageWalk{perPage: 100, items: &items}, func(target string, _ int) (*github.Response, bool, error) {
+	err := c.walkPages(path, pageWalk{perPage: 100, uncountedItems: &items}, func(target string, _ int) (*github.Response, bool, error) {
 		body, status, _, response, err := c.readListPage(ctx, token, target, restOptions{scope: c.TokenScope(token), limit: PollResponseLimit}, nil)
 		if err == nil {
 			err = checkRepositoryStatus(status, body, repoFull, target)
@@ -265,7 +265,7 @@ func (c *Client) ListSuiteCheckRuns(ctx context.Context, token, owner, repo stri
 	}
 	path := RepoPath(owner, repo) + "/check-suites/" + strconv.FormatInt(suite, 10) + "/check-runs?filter=latest"
 	var items int
-	return c.walkPages(path, pageWalk{perPage: objectsPerPage, maxPages: maxPages, items: &items}, func(target string, _ int) (*github.Response, bool, error) {
+	return c.walkPages(path, pageWalk{perPage: objectsPerPage, maxPages: maxPages, uncountedItems: &items}, func(target string, _ int) (*github.Response, bool, error) {
 		body, status, _, response, err := c.readListPage(ctx, token, target, restOptions{scope: c.TokenScope(token), limit: PollResponseLimit, raw: true}, nil)
 		stop, visitErr := visit(body, status, err)
 		if visitErr != nil {

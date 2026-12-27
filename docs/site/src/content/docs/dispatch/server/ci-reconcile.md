@@ -277,12 +277,14 @@ A pull request whose `opened`, `synchronize` or `reopened` delivery was lost, or
   A record that a listener of the release before writes again loses the suite's `no_pull_request` and the record's `webhook` mark, and Dispatch's next read writes the suite's back; that write moves neither the settlement nor the quiet period (`recordSuite`), so it voids no claim of that listener and starts no read loop.
   A record that lost the mark is read by the pass as a head the pass reads again (above), which costs reads and loses no CI.
 
+- **The GitHub App client's paged readers.**
+  The comment, close-event, commit, file, commit-pull, suite-check-run, annotation and App-installation listings check the page after a full replayed page even when its kept Link is stale.
+
 - A read of one head is every page of its check runs (`filter=all`) and its check suites, and of its commit statuses where the App's token holds Commit statuses (below), one request after another with `cireconcile.RequestPace` (500ms) between two of them.
   Before it, the App client looks the repository's installation up where its cache lacks it, and mints a token where it holds no live one for that installation, first reading the installation's grant where that has left its cache (`githubapp.Client.RepositoryTokenWithStatuses`); it keeps an installation and a grant `installationsCacheTTL` (10 minutes) and a token until shortly before it expires.
   Each read is still made, but where the client kept the page's last answer, it makes the request conditional on that answer's `ETag` (`githubapp.ConditionalReads`), so an unchanged page is answered `304`, which GitHub charges nothing for, and the read answers the page as GitHub last gave it.
   The client keeps no answer over 1 MiB, even when the reader accepts a larger body, so such a page costs a full, charged request each time.
   A `304` whose own `ETag` selects that cached answer under RFC 9111 §4.3.4 updates the stored headers and validator for later reads, within the same byte bound; an unmatched or late validation leaves the cache unchanged and cannot overwrite an answer replaced or evicted while it was in flight.
-  The comment, close-event, commit, file, commit-pull, suite-check-run, annotation and App-installation listings check the page after a full replayed page even when its kept Link is stale.
   A head's own readers, including its workflow-run listing, need no extra probe: growth changes the page's `total_count` or its newest-first body, so GitHub answers with the new page rather than a `304`.
   Where the record lacks the facts of a GitHub Actions suite of the head's runs, it also lists the head's workflow runs (`/repos/{owner}/{repo}/actions/runs?head_sha=`, at most 10 pages, `readWorkflowRuns`) and writes each suite's workflow file, event, run id and attempt before the runs.
 

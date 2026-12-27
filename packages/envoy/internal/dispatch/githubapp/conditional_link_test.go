@@ -180,17 +180,23 @@ func TestALinkPagedReadIsConditionalAndComplete(t *testing.T) {
 			t.Fatalf("read %s: status %d, %v; want 200", linkCommentsPage, status, err)
 		}
 		kept := header.Get("ETag")
+		if first := github.take(); kept == "" || len(first) != 1 || first[0].etag != kept || first[0].ifNoneMatch != "" || first[0].status != http.StatusOK {
+			t.Fatalf("the first Read returned ETag %q and sent %+v, want one 200 GET with no If-None-Match under that non-empty ETag", kept, first)
+		}
 		github.addComments(1)
 		_, status, header, err = client.ReadConditionalWithin(t.Context(), token, linkCommentsPage, kept, responseLimit)
-		if err != nil || status != http.StatusOK || header.Get("ETag") == kept {
-			t.Fatalf("ReadConditionalWithin of the changed page: status %d, ETag %s, %v; want 200 under another ETag than %s", status, header.Get("ETag"), err, kept)
+		changed := header.Get("ETag")
+		if err != nil || status != http.StatusOK || changed == "" || changed == kept {
+			t.Fatalf("ReadConditionalWithin of the changed page: status %d, ETag %q, %v; want 200 under a non-empty ETag other than %q", status, changed, err, kept)
 		}
-		github.take()
+		if sent := github.take(); len(sent) != 1 || sent[0].ifNoneMatch != kept || sent[0].etag != changed || sent[0].status != http.StatusOK {
+			t.Fatalf("ReadConditionalWithin sent %+v, want one 200 GET with If-None-Match %q answered under %q", sent, kept, changed)
+		}
 		if _, status, _, err := client.Read(t.Context(), token, linkCommentsPage); err != nil || status != http.StatusOK {
 			t.Fatalf("read %s again: status %d, %v; want 200", linkCommentsPage, status, err)
 		}
-		if sent := github.take(); len(sent) != 1 || sent[0].ifNoneMatch != kept {
-			t.Fatalf("the second Read sent %+v, want one GET with the kept ETag %s", sent, kept)
+		if sent := github.take(); len(sent) != 1 || sent[0].ifNoneMatch != kept || sent[0].etag != changed || sent[0].status != http.StatusOK {
+			t.Fatalf("the second Read sent %+v, want one 200 GET with the kept ETag %q answered under %q", sent, kept, changed)
 		}
 	})
 

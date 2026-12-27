@@ -925,7 +925,7 @@ func (c *Client) listInstallations(ctx context.Context) ([]Installation, error) 
 	}
 	var installations []Installation
 	var items int
-	walk := pageWalk{perPage: installationsPerPage, maxPages: installationListingPages, capped: errInstallationPages, items: &items}
+	walk := pageWalk{perPage: installationsPerPage, maxPages: installationListingPages, capped: errInstallationPages, uncountedItems: &items}
 	err = c.walkPages("/app/installations", walk, func(target string, page int) (*github.Response, bool, error) {
 		body, status, _, response, err := c.readListPage(ctx, jwt, target, restOptions{scope: c.appScope}, nil)
 		if err == nil {
