@@ -176,15 +176,23 @@ func applyMakesAReservedStreamOnlyPastTheDenyRead(t *testing.T, h *commandHub) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Setenv("ENVOY_TOPOLOGY_ACCOUNTS_BLOCK", row.block)
+			t.Cleanup(func() {
+				if _, there := h.streamOf(t, topology.Stream); there {
+					h.delete(t, topology.Stream)
+				}
+			})
 			code, stdout, stderr, read := apply(t, denyFixture(row.proofs))
 			require.Equal(t, 0, code, stderr)
-			require.Empty(t, stderr)
+			stderrLines := lines(stderr)
+			require.Len(t, stderrLines, 2, stderr)
+			require.Equal(t, "envoy-infra topology apply: waiting 20m0s for old grants to expire before protected capture", stderrLines[0])
+			require.True(t, strings.HasPrefix(stderrLines[1], "envoy-infra topology apply: old-grant retirement deadline ") &&
+				strings.HasSuffix(stderrLines[1], " from the command's start"), stderr)
 			require.Contains(t, lines(stdout), "made stream ENVOY_NOTIFICATIONS")
 			require.Contains(t, lines(stdout), "made consumer clickhouse-notifications on stream ENVOY_NOTIFICATIONS")
 			require.Equal(t, "passed", read.result)
 			_, there := h.streamOf(t, topology.Stream)
 			require.True(t, there, "apply left ENVOY_NOTIFICATIONS unmade past both gates")
-			h.delete(t, topology.Stream)
 		})
 	}
 }

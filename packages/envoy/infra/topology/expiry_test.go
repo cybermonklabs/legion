@@ -216,6 +216,74 @@ func TestTopologyDenyCheckDoesNotWaitForGrantRetirement(t *testing.T) {
 	require.False(t, there)
 }
 
+func TestTopologyApplyOwnReleaseRefusalStillAppliesUnprotectedStores(t *testing.T) {
+	h := startRetirementHub(t)
+	for _, setup := range []string{"compose", "aws"} {
+		for _, row := range []struct {
+			name, layout, cause string
+		}{
+			{"unreadable render", "", "no such file or directory"},
+			{"undeclared layout", "accounts { EXTRA {} }\n", "accounts.EXTRA"},
+		} {
+			t.Run(setup+"/"+row.name, func(t *testing.T) {
+				removeRetirementMailbox(t, h)
+				if _, there := h.streamOf(t, topology.MeasureStream); there {
+					h.delete(t, topology.MeasureStream)
+				}
+				fixture := retirementInput(t, "reserved")
+				ownReleaseRetirementInput(t, &fixture, setup)
+				path := os.Getenv("ENVOY_TOPOLOGY_AUTH_CONF_FILE")
+				if row.layout == "" {
+					require.NoError(t, os.Remove(path))
+				} else {
+					render := fixture.ConfigMaps["envoy/envoy-nats-config"].Data["auth.conf"]
+					require.NoError(t, os.WriteFile(path, []byte(render+row.layout), 0o600))
+				}
+				watch := h.watchWrites(t)
+				fake := &admissionClock{Fake: clocktest.New(time.Unix(0, 0).UTC())}
+				code, _, stderr := runRetirementCommand(t, h, fixture, fake, "apply")
+				require.Equal(t, 1, code, stderr)
+				require.Empty(t, fake.waits, "wholly refused captures need no grant-retirement wait")
+				_, there := h.streamOf(t, topology.MailboxStream)
+				require.False(t, there, "the refused protected capture was created")
+				_, there = h.streamOf(t, topology.MeasureStream)
+				require.True(t, there, "refusing a protected capture must not leave an unrelated store unmade: %s", stderr)
+				writes := watch.take(t)
+				require.Contains(t, writes, "$JS.API.STREAM.CREATE."+topology.MeasureStream)
+				require.NotContains(t, writes, "$JS.API.STREAM.CREATE."+topology.MailboxStream)
+				require.NotContains(t, writes, "$JS.API.STREAM.UPDATE."+topology.MailboxStream)
+				require.Contains(t, stderr, topology.MailboxStream)
+				require.Contains(t, stderr, "ENVOY_TOPOLOGY_AUTH_CONF_FILE")
+				require.Contains(t, stderr, row.cause)
+			})
+		}
+	}
+}
+
+func TestTopologyDenyCheckOwnReleaseIgnoresUnreadableRenderWithoutProtectedAdditions(t *testing.T) {
+	h := startRetirementHub(t)
+	makeRetirementMailbox(t, h, false)
+	h.delete(t, topology.MeasureStream)
+	for _, setup := range []string{"compose", "aws"} {
+		t.Run(setup, func(t *testing.T) {
+			fixture := retirementInput(t, "reserved")
+			ownReleaseRetirementInput(t, &fixture, setup)
+			require.NoError(t, os.Remove(os.Getenv("ENVOY_TOPOLOGY_AUTH_CONF_FILE")))
+			watch := h.watchWrites(t)
+			fake := &admissionClock{Fake: clocktest.New(time.Unix(0, 0).UTC())}
+			code, stdout, stderr := runRetirementCommand(t, h, fixture, fake, "deny-check")
+			require.Equal(t, 0, code, stderr)
+			require.Contains(t, lines(stdout), "the run adds no capture of a protected family")
+			require.Empty(t, stderr)
+			require.Empty(t, fake.waits)
+			require.Empty(t, watch.take(t), "deny-check sent a write")
+			require.Zero(t, fixture.ConfigMaps["envoy/envoy-topology-report"].Writes)
+			_, there := h.streamOf(t, topology.MeasureStream)
+			require.False(t, there, "deny-check created an unrelated store")
+		})
+	}
+}
+
 func TestTopologyOwnReleaseRefusesClusterBeforeAndAfterRetirement(t *testing.T) {
 	h := startHub(t, calloutBinary(t), true)
 	start := time.Date(2026, time.December, 20, 12, 0, 0, 0, time.UTC)

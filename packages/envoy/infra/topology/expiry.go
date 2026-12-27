@@ -24,7 +24,7 @@ func (r grantRetirement) deadline() time.Time {
 	return r.commandStarted.Add(natsgrant.UserLife + contracts.ClockSkewBound)
 }
 
-func livePodInput(ctx context.Context, conn *nats.Conn, pod podInput, families familyTable, configMap func(configMapName) configMaps, program string, stdout io.Writer) (podInput, error) {
+func livePodInput(conn *nats.Conn, pod podInput, families familyTable, program string, stdout io.Writer) (podInput, error) {
 	if !pod.denied.ownRelease {
 		return pod, nil
 	}
@@ -35,13 +35,6 @@ func livePodInput(ctx context.Context, conn *nats.Conn, pod podInput, families f
 		return podInput{}, errors.New("own-release is refused on a clustered hub; use the cluster's deny read-back")
 	}
 	pod.denied.families = families.deniedNames()
-	read := &denyRead{table: families, pod: pod, configMap: configMap}
-	if _, err := read.staticUsers(ctx); err != nil {
-		return podInput{}, err
-	}
-	if err := read.layout(ctx); err != nil {
-		return podInput{}, err
-	}
 	_, err := fmt.Fprintf(stdout, "%s: own-release setup=%s auth-conf=%s denied-families=%s\n", program, pod.setup, pod.authConfFile, strings.Join(pod.denied.families, ","))
 	return pod, err
 }
