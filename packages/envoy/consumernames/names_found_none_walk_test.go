@@ -8,7 +8,9 @@ import (
 	"hash/fnv"
 	"maps"
 	"slices"
+	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -100,9 +102,18 @@ type foundNoneWalk struct {
 
 func hashed(before uint64, text []byte) uint64 {
 	sum := fnv.New64a()
-	_ = binary.Write(sum, binary.BigEndian, before)
+	_, _ = sum.Write(binary.BigEndian.AppendUint64(nil, before))
 	_, _ = sum.Write(text)
 	return sum.Sum64()
+}
+
+var foundNoneState = sync.OnceValues(func() (StoreState, error) { return newMemStore().State(context.Background()) })
+
+func (h *harness) copied() *harness {
+	return &harness{
+		store:  &memStore{sentinel: h.store.sentinel, sentinelRevision: h.store.sentinelRevision, records: maps.Clone(h.store.records), deleted: maps.Clone(h.store.deleted), seq: h.store.seq},
+		server: &fakeServer{consumers: maps.Clone(h.server.consumers), capacity: h.server.capacity, lastSeq: h.server.lastSeq},
+	}
 }
 
 func nameIn(ids map[string]int, name string) int {
@@ -117,19 +128,34 @@ func nameIn(ids map[string]int, name string) int {
 	return id
 }
 
+func numbered(text []byte, word string, numbers ...int) []byte {
+	text = append(append(text, ' '), word...)
+	for _, number := range numbers {
+		text = strconv.AppendInt(append(text, ' '), int64(number), 10)
+	}
+	return text
+}
+
+func flag(set bool) int {
+	if set {
+		return 1
+	}
+	return 0
+}
+
 func recordText(ids map[string]int, record Record) []byte {
-	text := fmt.Appendf(nil, "%d %d", nameIn(ids, record.Current), record.Start)
+	text := numbered(make([]byte, 0, 256), "current", nameIn(ids, record.Current), int(record.Start))
 	if op := record.Op; op != nil {
-		text = fmt.Appendf(text, " %s %s %d %d %t %t %s", op.Kind, op.Owner, nameIn(ids, op.Old), nameIn(ids, op.Candidate), op.StartPending, op.FloorRecorded, op.Native)
+		text = numbered(numbered(numbered(text, string(op.Kind)), op.Owner), string(op.Native), nameIn(ids, op.Old), nameIn(ids, op.Candidate), flag(op.StartPending), flag(op.FloorRecorded))
 	}
 	if record.LastFloor != nil {
-		text = fmt.Appendf(text, " floor %d %d", nameIn(ids, record.LastFloor.Name), record.LastFloor.Floor)
+		text = numbered(text, "floor", nameIn(ids, record.LastFloor.Name), int(record.LastFloor.Floor))
 	}
 	for _, name := range record.Retired {
-		text = fmt.Appendf(text, " retired %d", nameIn(ids, name))
+		text = numbered(text, "retired", nameIn(ids, name))
 	}
 	for _, abandoned := range record.Abandoned {
-		text = fmt.Appendf(text, " abandoned %d", nameIn(ids, abandoned.Name))
+		text = numbered(text, "abandoned", nameIn(ids, abandoned.Name))
 	}
 	return text
 }
@@ -138,20 +164,20 @@ func (w *foundNoneWalk) world() uint64 {
 	ids := maps.Clone(w.ids)
 	stored := w.store.records[foundNoneLogical]
 	write, known := w.writes[stored.revision]
-	text := fmt.Appendf(recordText(ids, stored.record), " at %d %t, %d changes, %t %t %t %t", write, known, w.choices.made, w.said, w.deleted, w.truly, w.surely)
+	text := numbered(recordText(ids, stored.record), "at", write, flag(known), w.choices.made, flag(w.said), flag(w.deleted), flag(w.truly), flag(w.surely))
 	if op := stored.record.Op; op != nil {
-		text = fmt.Appendf(text, " %s ago", min(w.now.Sub(op.ReservedAt), testSettleAge))
+		text = numbered(text, "ago", int(min(w.now.Sub(op.ReservedAt), testSettleAge)))
 	}
 	unnamed := 0
-	held := make([]bool, len(ids)+1)
+	held := make([]int, len(ids)+1)
 	for name := range w.server.consumers {
 		if id, named := ids[name]; named {
-			held[id] = true
+			held[id] = 1
 		} else {
 			unnamed++
 		}
 	}
-	return hashed(w.seen, fmt.Appendf(text, " held %v %t, %d", held, w.server.holds(foundNoneFixed), unnamed))
+	return hashed(w.seen, numbered(numbered(text, "held", held...), "fixed", flag(w.server.holds(foundNoneFixed)), unnamed))
 }
 
 func (w *foundNoneWalk) config(owner string, store Store, server Server) Config {
@@ -192,7 +218,7 @@ func (o *other) changed(err error) error {
 	return err
 }
 
-func (o *other) State(ctx context.Context) (StoreState, error) { return o.store.State(ctx) }
+func (o *other) State(context.Context) (StoreState, error) { return foundNoneState() }
 
 func (o *other) Read(ctx context.Context, logical string) (Record, uint64, error) {
 	o.now = o.now.Add(time.Second)
@@ -433,7 +459,7 @@ func kindOf(err error) string {
 	return fmt.Sprint(err)
 }
 
-func (c caller) State(ctx context.Context) (StoreState, error) { return c.store.State(ctx) }
+func (c caller) State(context.Context) (StoreState, error) { return foundNoneState() }
 
 func (c caller) Read(ctx context.Context, logical string) (Record, uint64, error) {
 	c.now = c.now.Add(time.Second)
@@ -443,7 +469,7 @@ func (c caller) Read(ctx context.Context, logical string) (Record, uint64, error
 	record, revision, err := c.store.Read(ctx, logical)
 	c.holds(record)
 	c.last = ""
-	c.observes(fmt.Appendf(recordText(c.ids, record), " at %d: %s", c.write(revision), kindOf(err)))
+	c.observes(numbered(numbered(recordText(c.ids, record), "read at", c.write(revision)), kindOf(err)))
 	return record, revision, err
 }
 
@@ -461,7 +487,7 @@ func (c caller) Write(ctx context.Context, logical string, record Record, revisi
 		c.holds(record)
 		c.owes()
 	}
-	c.observes(fmt.Appendf(recordText(c.ids, record), " written at %d: %s", c.write(written), kindOf(err)))
+	c.observes(numbered(numbered(recordText(c.ids, record), "written at", c.write(written)), kindOf(err)))
 	return written, err
 }
 
@@ -474,7 +500,7 @@ func (c caller) Info(ctx context.Context, name string) (*jetstream.ConsumerInfo,
 		c.last = name
 		c.owes()
 	}
-	c.observes(fmt.Appendf(nil, "consumer %d: %s", nameIn(c.ids, name), kindOf(err)))
+	c.observes(numbered(numbered(nil, "consumer", nameIn(c.ids, name)), kindOf(err)))
 	return info, err
 }
 
@@ -489,7 +515,7 @@ func (c caller) Delete(ctx context.Context, name string) (bool, error) {
 	if !answered {
 		return false, errWalkFault
 	}
-	c.observes(fmt.Appendf(nil, "deleted %d: %t %s", nameIn(c.ids, name), deleted, kindOf(err)))
+	c.observes(numbered(numbered(nil, "deleted", nameIn(c.ids, name), flag(deleted)), kindOf(err)))
 	return deleted, err
 }
 
@@ -502,7 +528,7 @@ func (c caller) create(ctx context.Context, name string, start Start) (*jetstrea
 	if !answered {
 		return nil, errWalkFault
 	}
-	c.observes(fmt.Appendf(nil, "created %d: %s", nameIn(c.ids, name), kindOf(err)))
+	c.observes(numbered(numbered(nil, "created", nameIn(c.ids, name)), kindOf(err)))
 	return info, err
 }
 
@@ -574,16 +600,16 @@ var foundNoneSetups = [][]string{
 
 func (s *foundNoneSearch) plays(t *testing.T, name string, call foundNoneCall, capacity int) {
 	for _, setup := range foundNoneSetups {
+		start := &foundNoneWalk{harness: newHarness(), t: t, now: time.Unix(1000, 0)}
+		for _, act := range setup {
+			start.acts(act)
+		}
+		start.server.capacity = capacity
+		start.order = append(start.order, "the call begins")
 		choices := &walkChoices{}
 		for more := true; more; more = choices.next(s.changes) {
 			s.runs++
-			w := &foundNoneWalk{harness: newHarness(), t: t, s: s, deletes: name == "deletes", choices: choices, now: time.Unix(1000, 0), ids: map[string]int{}, writes: map[uint64]int{}}
-			for _, act := range setup {
-				w.acts(act)
-			}
-			w.now = w.now.Add(time.Hour)
-			w.server.capacity = capacity
-			w.order = append(w.order, "the call begins")
+			w := &foundNoneWalk{harness: start.copied(), t: t, s: s, deletes: name == "deletes", choices: choices, now: start.now.Add(time.Hour), order: slices.Clone(start.order), ids: map[string]int{}, writes: map[uint64]int{}}
 			c := caller{w}
 			cfg := w.config("p1", c, c)
 			cfg.Found = func(_ context.Context, info *jetstream.ConsumerInfo) { w.finds(info) }
