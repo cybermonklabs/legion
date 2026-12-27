@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  The controller-p0 scorer classifies the fields of a result carry in both Dispatch APIs and sends the carry's recorded reason to the credential judge. A preview and a commit reference stay out of the judge's text, and an unknown string field still fails.
+  The proxy records when a request body repeats a member name, or holds two names that Go reads as one, and forwards the raw bytes unchanged. The scorer fails a write whose judged text is ambiguous, cut off by the inspection limit, or missing.
+  A browser verdict on replaced request text no longer applies, and a judgment can bind to the browser evidence that it read. Update each reader of controller judgments before you write bound judgments.
+time: 2026-12-27T04:00:00Z
+custom:
+  Issue: INFRA-7393
