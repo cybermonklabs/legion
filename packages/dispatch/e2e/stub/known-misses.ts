@@ -51,7 +51,7 @@ export function requestKey(method: string, url: string, body?: RequestBody): str
   const parsed = new URL(url);
   const before = url.split("#")[0] ?? url;
   const search = before.includes("?") ? before.slice(before.indexOf("?")) : "";
-  const where = parsed.origin === stubOrigin() ? "//stub" : parsed.origin;
+  const where = parsed.origin === new URL(stubOrigin()).origin ? "//stub" : parsed.origin;
   const read = `${method.toUpperCase()} ${where}${parsed.pathname}${sortedQuery(search)}`;
   const empty = body === undefined || body === null || body.length === 0;
   if (empty) return read;
