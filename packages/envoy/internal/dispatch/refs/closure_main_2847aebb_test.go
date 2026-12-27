@@ -45,7 +45,7 @@ func frozenClosure(ctx context.Context, q store.Queryer, who model.Actor, issueK
 			}
 		}
 	}
-	nodes, err := resolveNodesWith(ctx, tagged, who, true, noScopes, lookups, main2847aebbRegistry(frozen))
+	nodes, err := main2847aebbResolve(ctx, tagged, who, true, lookups, main2847aebbRegistry(frozen))
 	if err != nil {
 		return References{}, err
 	}
