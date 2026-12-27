@@ -226,6 +226,46 @@ func TestAPassedProducersMergeGoesToNoCheckerWhenATaskAfterItMergesItsWork(t *te
 	}
 }
 
+func TestAHandedOnMergeGoesToTheCheckerThatComesLast(t *testing.T) {
+	t.Parallel()
+	at := TaskPlace{Kind: PlaceStep, Position: 1}
+	steps := map[string][]string{"a": {"implementer"}, "b": {"tester"}, "c": {"tester"}}
+	for _, tc := range []struct {
+		name  string
+		tasks []PlanTask
+		want  []string
+	}{
+		{"a checker that a later checker needs leaves the merge to the later one",
+			[]PlanTask{{Task: "a", State: TaskPassed, Place: at},
+				{Task: "b", Needs: []string{"a"}, State: TaskWaiting},
+				{Task: "c", Needs: []string{"a", "b"}, State: TaskWaiting}},
+			[]string{"c"}},
+		{"the same while the first checker runs its step",
+			[]PlanTask{{Task: "a", State: TaskPassed, Place: at},
+				{Task: "b", Needs: []string{"a"}, State: TaskRunning, Place: at},
+				{Task: "c", Needs: []string{"a", "b"}, State: TaskWaiting}},
+			[]string{"c"}},
+		{"two checkers that need only the producer each take the merge, as before",
+			[]PlanTask{{Task: "a", State: TaskPassed, Place: at},
+				{Task: "b", Needs: []string{"a"}, State: TaskWaiting},
+				{Task: "c", Needs: []string{"a"}, State: TaskWaiting}},
+			[]string{"b", "c"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			stored := mergeRulePlan(tc.tasks, steps)
+			if got := stored.MergingTasks(); !slices.Equal(got, tc.want) {
+				t.Fatalf("MergingTasks = %v, want %v", got, tc.want)
+			}
+			for _, task := range tc.tasks {
+				if got, want := stored.TaskMerges(task.Task), slices.Contains(tc.want, task.Task); got != want {
+					t.Fatalf("TaskMerges(%s) = %t, want %t: it must answer as MergingTasks does", task.Task, got, want)
+				}
+			}
+		})
+	}
+}
+
 func TestTheMergeRuleAnswersAPlanWithManyDependencyPathsAtOnce(t *testing.T) {
 	t.Parallel()
 	const size = 64
