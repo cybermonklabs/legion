@@ -21,6 +21,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
@@ -599,8 +600,8 @@ func errorCode(response *httptest.ResponseRecorder) string {
 	return body.Code
 }
 
-func natsConnect(values map[string]string, url string) error {
-	client, err := bus.Connect([]string{url}, bus.WithEnvironment(envGetter(values).lookup))
+func natsConnect(t testing.TB, values map[string]string, url string) error {
+	client, err := bus.Connect([]string{url}, bus.WithEnvironment(envGetter(values).lookup), bus.WithLogger(bustest.Logger(t)))
 	if err == nil {
 		client.Close()
 	}
@@ -637,7 +638,7 @@ func TestTheNATSSOCKS5ProxyCarriesTheConnect(t *testing.T) {
 	t.Parallel()
 	proxy := testsocks5.StartRefusing(t, 0x05)
 	values := map[string]string{"ENVOY_ALLOW_REMOTE_NATS": "1", "ENVOY_NATS_SOCKS5_PROXY": proxy.Addr}
-	if err := natsConnect(values, localNATS); err == nil {
+	if err := natsConnect(t, values, localNATS); err == nil {
 		t.Errorf("ENVOY_NATS_SOCKS5_PROXY=%s: a connect through a proxy that refuses it succeeded", proxy.Addr)
 	}
 	got := proxy.Requests()

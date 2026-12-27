@@ -651,7 +651,7 @@ func TestRedeliverWebhooksRefusesACredentialInTheGitHubAPIBase(t *testing.T) {
 			code := redeliverWebhooks(t.Context(), []string{"--since", "1h"}, envGetter(map[string]string{
 				"DATABASE_URL":             "postgres://dispatch@127.0.0.1:1/nonexistent",
 				"DISPATCH_GITHUB_API_BASE": base,
-			}), &out)
+			}), &out, nil)
 			if code != 2 || !strings.HasPrefix(out.String(), "redeliver-webhooks: DISPATCH_GITHUB_API_BASE cannot be read: ") {
 				t.Fatalf("redeliverWebhooks = %d, %q; want 2 and the refusal by DISPATCH_GITHUB_API_BASE", code, out.String())
 			}
@@ -1311,7 +1311,7 @@ func TestHealthzReportsWhetherThisProcessPublishesTheOutbox(t *testing.T) {
 	}
 	start := func(database *store.Store, stoodBy func()) *process {
 		t.Helper()
-		client, err := bus.Connect([]string{url})
+		client, err := bus.Connect([]string{url}, bus.WithLogger(bustest.Logger(t)))
 		if err != nil {
 			t.Fatalf("connect NATS: %v", err)
 		}

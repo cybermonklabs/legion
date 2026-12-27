@@ -8,6 +8,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"log/slog"
 	"os"
 	"strings"
 	"time"
@@ -49,10 +50,10 @@ const ciLaneWait = 2 * time.Minute
 const ciLanePoll = 200 * time.Millisecond
 
 func ciLane(ctx context.Context, args []string, env settingValues, out, errOut io.Writer) int {
-	return runCILane(ctx, args, env, os.Stdin, out, errOut, nil)
+	return runCILane(ctx, args, env, os.Stdin, out, errOut, nil, nil)
 }
 
-func runCILane(ctx context.Context, args []string, env settingValues, stdin io.Reader, out, errOut io.Writer, beforePublish func()) int {
+func runCILane(ctx context.Context, args []string, env settingValues, stdin io.Reader, out, errOut io.Writer, beforePublish func(), natsLog *slog.Logger) int {
 	if len(args) == 0 {
 		fmt.Fprint(errOut, ciLaneUsage)
 		return 2
@@ -61,7 +62,7 @@ func runCILane(ctx context.Context, args []string, env settingValues, stdin io.R
 	case "status":
 		return ciLaneStatus(ctx, args[1:], env, out, errOut)
 	case contracts.LaneSuspend, contracts.LaneActivate:
-		return ciLaneControl(ctx, args[0], args[1:], env, stdin, out, errOut, beforePublish)
+		return ciLaneControl(ctx, args[0], args[1:], env, stdin, out, errOut, beforePublish, natsLog)
 	case "serve", "legacy":
 		return ciLaneServing(ctx, args[0], args[1:], env, out, errOut)
 	}
@@ -193,7 +194,7 @@ func (r laneReport) done(code int, format string, args ...any) int {
 	return code
 }
 
-func ciLaneControl(ctx context.Context, op string, args []string, env settingValues, stdin io.Reader, out, errOut io.Writer, beforePublish func()) int {
+func ciLaneControl(ctx context.Context, op string, args []string, env settingValues, stdin io.Reader, out, errOut io.Writer, beforePublish func(), natsLog *slog.Logger) int {
 	flags := flag.NewFlagSet("ci-lane "+op, flag.ContinueOnError)
 	flags.SetOutput(errOut)
 	flags.Usage = func() {
@@ -262,7 +263,7 @@ func ciLaneControl(ctx context.Context, op string, args []string, env settingVal
 		fmt.Fprintf(errOut, "ci-lane %s: load NATS configuration: %v\n", op, err)
 		return 1
 	}
-	natsClient, err := bus.Connect(envoyConfig.Envoy.NatsURLs, bus.WithEnvironment(env.lookup), bus.WithName("dispatch-ci-lane"))
+	natsClient, err := bus.Connect(envoyConfig.Envoy.NatsURLs, bus.WithEnvironment(env.lookup), bus.WithName("dispatch-ci-lane"), bus.WithLogger(natsLog))
 	if err != nil {
 		fmt.Fprintf(errOut, "ci-lane %s: connect NATS: %v\n", op, err)
 		return 1
