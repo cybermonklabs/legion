@@ -1,7 +1,7 @@
 package main
 
 var _ = declareSettingGroup(settingGroup{
-	Order: 99,
+	Order: 105,
 	Settings: []setting{
 		{Name: "DISPATCH_VERSION_PASS", Default: "`on`", Required: "no",
 			Description: "`on` starts the version pass (`versions.Pass`) in this process, which takes no lease: it marks each stored document owed once, claims owed documents for 5 minutes at a time, and under each document's room lock stores every older version as a delta (`artifact_version_forms.text_form` 2) and keeps the newest and a whole text at least every 15 steps. Each call first reads the live server processes, and a call that finds one of an earlier build (no `server_process_version_forms` row at 2) writes nothing. The pass waits 2 seconds after a call that changed rows or left claimable documents and 30 seconds otherwise, the first call included. `off` defers it: the process claims and writes nothing of the pass's, and logs `dispatch: version pass deferred` once at boot. Every version reads the same with the pass on or off, and a later process with the setting `on` takes up the documents left owed. Read once at boot; any other value refuses startup."},
