@@ -1,3 +1,13 @@
+// as_of_equality_test.go holds every route that answers as_of (readEntry.AsOf, asOfAnswers) to
+// what it answered at that time. One world is written through the routes (seedAsOfWorld), so its
+// events are the ones the writers write. Every answers route is read once for each caller, the cut
+// is taken from the database's clock after those reads, the world is written again after the cut
+// (writeAfterTheCut), and every route is read again with as_of at the cut. The second answer must
+// be the first one, but for the exceptions the plan's decisions 5, 12 and 14 and the Verification
+// document's negative control name (asOfComparison): the fields the answer names absent, the
+// posts deleted after the cut, which read as deleted, the document removed after the cut, which is
+// absent, and the clocks of a window, which count from the cut. A search route's two bodies are not
+// held equal (asOfSearchRoutes says why), only the rest of the comparison.
 package api
 
 import (
@@ -70,7 +80,6 @@ type asOfWorld struct {
 	openQuestion, handbookAsk, deletedComment, deletedMessage string
 	resolved                                                  string
 	hidden                                                    string
-	beforeArtifactRename                                      asof.Cut
 }
 
 func asOfWrite(t *testing.T, handler http.Handler, method, target string, body any, login string) *httptest.ResponseRecorder {
@@ -246,8 +255,6 @@ func seedAsOfWorld(t *testing.T, handler http.Handler, database *store.Store) *a
 	}
 	w.uploadSlug = decodeBody[uploadedArtifact](t, upload).Artifact.Slug
 	asOfWrite(t, handler, http.MethodPost, "/api/v1/artifacts/_test/quiesce", nil, "alice")
-	w.beforeArtifactRename = databaseCut(t, database)
-	awaitDatabasePast(t, database, w.beforeArtifactRename.Time())
 	correctedTitle(t, handler, w.handbook, "Historical handbook.md")
 	return w
 }

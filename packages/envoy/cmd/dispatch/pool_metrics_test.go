@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"regexp"
@@ -226,6 +227,26 @@ func TestTheMetricsCarryEveryPoolThatConnectionsPerProcessCounts(t *testing.T) {
 	}
 	if got["dispatch_db_pool_open_conns"]["requests"] < 1 {
 		t.Errorf(`dispatch_db_pool_open_conns{pool="requests"} = %d, want >= 1`, got["dispatch_db_pool_open_conns"]["requests"])
+	}
+
+	wantMax := map[string]int64{
+		"requests":                int64(store.SharedPurpose.Size),
+		"rooms":                   int64(docs.RoomsPurpose.Size),
+		"room-appends":            int64(docs.RoomAppendsPurpose.Size),
+		"compaction":              int64(docs.CompactionPurpose.Size),
+		"health":                  int64(healthPurpose.Size),
+		"listen":                  int64(listenPurpose.Size),
+		"leases":                  int64(leasePurpose.Size),
+		"outbox":                  int64(outbox.PoolPurpose.Size),
+		"relay":                   int64(outbox.RelayPurpose.Size),
+		"horizon":                 int64(events.HorizonPurpose.Size),
+		"text-trees":              int64(texttreefill.PoolPurpose.Size),
+		"github-graphql-bulk":     int64(ratelimit.BulkGraphQLPurpose.Size),
+		"github-graphql-targeted": int64(ratelimit.TargetedGraphQLPurpose.Size),
+		"registry":                processes.RegistryPoolSize,
+	}
+	if sizes := got["dispatch_db_pool_max_conns"]; !maps.Equal(sizes, wantMax) {
+		t.Errorf("dispatch_db_pool_max_conns = %v, want each pool's own size %v", sizes, wantMax)
 	}
 
 	var maxSum int64

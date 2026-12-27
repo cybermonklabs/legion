@@ -402,7 +402,7 @@ func TestASeededClaimNamesItsHolderByTitle(t *testing.T) {
 func seededServer(t *testing.T, database *store.Store) http.Handler {
 	t.Helper()
 	broker := events.NewBroker()
-	documents := docs.New(docs.Deps{Store: database, Events: broker})
+	documents := docs.New(docs.Deps{Store: database, Dedicated: storetest.Dedicated(t, database.Pool), Events: broker})
 	t.Cleanup(func() { _ = documents.Shutdown(context.Background()) })
 	signingKey := auth.SingleSigningKey("going-eval-test-key")
 	people := peoplestore.NewPgPeopleStore(database.Pool, signingKey, nil)
@@ -411,6 +411,7 @@ func seededServer(t *testing.T, database *store.Store) http.Handler {
 		People:     people,
 		Identity:   identity.HeaderIdentity{People: people},
 		Store:      database,
+		Listen:     storetest.ListenerPool(t, database.Pool),
 		Docs:       documents,
 		Events:     broker,
 		Lifetime:   t.Context(),
