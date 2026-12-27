@@ -55,6 +55,8 @@ tool_harness_test(
         "//bazel/casecap:stale.py",
         "//bazel/sh:test-lib.sh",
     ],
+    parts = "--parts",
+    shard_count = 6,
     tools = ["go"],
 )
 

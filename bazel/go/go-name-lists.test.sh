@@ -1133,6 +1133,24 @@ fi
 
 if [[ $group == all || $group == coverage ]]; then
 
+echo "case: a failed Go discovery fails build-tag coverage before producing flags"
+python_bin=$(python3 -I -c 'import sys; print(sys.executable)')
+mkdir -p "$work/refusing-go"
+cat > "$work/refusing-go/go" <<'SH'
+#!/bin/sh
+printf 'refusing-go: %s\n' "$*" >&2
+exit 7
+SH
+chmod +x "$work/refusing-go/go"
+status=0
+out=$(PATH="$work/refusing-go:$PATH" "$python_bin" "$script_dir/go_build_tags.py" \
+  "$root/packages/daemon" darwin arm64 2>"$work/refusing-go.err") || status=$?
+check "the helper refuses the failed discovery" "$(is "$status" 1)"
+check "the failure produces no build-tag flags" "$(is "$out" "")"
+expected="refusing-go: tool dist list
+go_build_tags.py: in $root/packages/daemon, go tool dist list ... exited 7; its standard error is above"
+check "Go's diagnostic precedes the helper's explanation" "$(is "$(cat "$work/refusing-go.err")" "$expected")"
+
 echo "case: rule 2 fails naming a plugin-pack test the plugin-pack wrapper does not run"
 defaults
 pack_run='^(TestPackOne)$$'
