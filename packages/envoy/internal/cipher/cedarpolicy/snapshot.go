@@ -196,8 +196,8 @@ func (s *Snapshot) Withholds(r policy.Requester, name string) bool {
 	return len(r.Withheld) > 0 && s.withholdsCredential(r, s.credentialName(name))
 }
 
-// withholdsCredential takes a credential's own name, as the resource of a request has it, and never
-// resolves it: a superseded credential's name is also a profile of the one that took its place.
+// withholdsCredential takes the name of a credential's row and never resolves it: a superseded
+// credential's name is also a profile of the one that took its place.
 func (s *Snapshot) withholdsCredential(r policy.Requester, credential string) bool {
 	for _, withheld := range r.Withheld {
 		if s.credentialName(withheld) == credential {

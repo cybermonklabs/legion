@@ -1,6 +1,7 @@
 package policygate
 
 import (
+	"encoding/json"
 	"errors"
 	"slices"
 	"strings"
@@ -458,6 +459,45 @@ func TestDecisionGateHoldsTheAppFieldToTheBrokersAnswer(t *testing.T) {
 				t.Fatalf("a planted field permit gave %+v, want %d difference(s)", found, tc.want)
 			}
 		})
+	}
+}
+
+// TestDecisionGateAsksWithTheAppItselfWithheld: the load refuses an entry named as the dotted App
+// github.first, so that name withholds github.first and nothing else. With a converted row for the entry
+// it would withhold github.second instead, and an owner who withholds github.first would still be served
+// its profiles at once.
+func TestDecisionGateAsksWithTheAppItselfWithheld(t *testing.T) {
+	const first, second = "github.first", "github.second"
+	app := func(name string) memory.Secret {
+		stored := policytest.TypeSecret(name, decisionOwner, policy.TierAgent, policy.TypeGitHubAppKMS, policytest.TypeValue(policy.TypeGitHubAppKMS))
+		stored.Tags[policy.TagGitHubOwners] = "acme"
+		return stored
+	}
+	file := policytest.Declaring(policytest.ProfilesFile(decisionProfile, `{"name":"`+first+`","source":"`+second+`",`+scopedGitHub+`}`), "first", "second")
+	in := decisionFixture(t, decisionOwner, policy.TierAgent, nil, file, app(first), app(second))
+	differences := func(rows policyrev.Rows) []Difference {
+		t.Helper()
+		var report Report
+		if err := compareDecisions(t.Context(), in, decisionSnapshot(t, rows), []policy.Requester{{Person: true, Operator: decisionOwner}}, &report); err != nil {
+			t.Fatal(err)
+		}
+		return report.Differences
+	}
+	rows := decisionRows(t, in)
+	if found := differences(rows); len(found) != 0 {
+		t.Fatalf("the converted rows differ: %+v", found)
+	}
+	github, err := json.Marshal(in.Profiles.Lookup(first).GitHub)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rows.Profiles = append(rows.Profiles, policyrev.ProfileRow{Name: first, Credential: second, GitHub: github, Allow: json.RawMessage("null")})
+	other := func(d Difference) bool {
+		return d.Case.Credential != first || !strings.HasPrefix(d.Case.Variant, "source withheld ") ||
+			!strings.HasPrefix(d.Before, "person by ") || !strings.HasPrefix(d.After, "automatic for ")
+	}
+	if found := differences(rows); len(found) == 0 || slices.ContainsFunc(found, other) {
+		t.Fatalf("a row for the refused entry gave %+v; want %s's profiles automatic for an owner who withholds it, and nothing else", found, first)
 	}
 }
 

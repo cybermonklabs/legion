@@ -440,9 +440,10 @@ func (r *Report) checkCounts() {
 // nameUnconvertedProfiles accounts for every GitHub profile of the file that has no converted row,
 // since no comparison reaches one. A profile of an App today's broker does not serve is out of this
 // conversion for that reason, and is listed. So is one of a github-installations secret, the one
-// other type a github block fits. A profile of a served App must have a row, so one without is a
-// difference. Any other names a source that is not listed, or whose type tag is wrong or missing:
-// it may be an App, so what becomes of it is unknown and the run cannot pass.
+// other type a github block fits, and one the load refuses by its name alone, which serves nothing.
+// Any other profile of a served App must have a row, so one without is a difference. Any other names a
+// source that is not listed, or whose type tag is wrong or missing: it may be an App, so what becomes
+// of it is unknown and the run cannot pass.
 func nameUnconvertedProfiles(in Inputs, rows policyrev.Rows, report *Report) {
 	converted := make(map[string]bool, len(rows.Profiles))
 	for _, row := range rows.Profiles {
@@ -458,6 +459,8 @@ func nameUnconvertedProfiles(in Inputs, rows policyrev.Rows, report *Report) {
 		kind, other := in.OtherSources[entry.Source]
 		switch {
 		case unserved:
+		case app && in.RefusedByName(entry):
+			reason = policy.ProfileNameFault(name, in.Sources).Reason
 		case app:
 			addDecisionDifference(report, Case{Credential: entry.Source, Profile: name, Variant: "profile row"}, "a profile of a served App", "no converted row")
 			continue

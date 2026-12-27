@@ -29,6 +29,14 @@ type Inputs struct {
 	APIAccounts map[string][]string
 }
 
+// RefusedByName reports whether the load refuses the file entry p by its name alone
+// (policy.ProfileNameFault): the name is a dotted App's own, or has an access word's shape. The applied
+// set then holds no such profile, and the name stands for itself. A row for p would make it stand for
+// p's source instead, so a person who withholds the App of that name would withhold another one.
+func (in Inputs) RefusedByName(p *policy.Profile) bool {
+	return p.Name != p.Source && !slices.Contains(in.Set.ProfilesOf(p.Source), p.Name)
+}
+
 type InvalidOwnersError struct {
 	Problems []policy.OwnerProblem
 }
@@ -171,14 +179,14 @@ func Convert(in Inputs) (policyrev.PolicyChange, error) {
 		c.addUse(row, in.Sources[p.Source], served)
 	}
 	for _, name := range in.Profiles.Names() {
-		// Only the applied set can confer access. Keep the file entry's row
-		// when it was refused, but do not give it any permits.
+		// Only the applied set can confer access. Keep the file entry's row when it was refused,
+		// but do not give it any permits. An entry refused by its name alone gets no row.
 		if _, served := c.profiles[name]; served {
 			continue
 		}
 		p := in.Profiles.Lookup(name)
 		row, moved := c.servedCredentials[p.Source]
-		if !moved {
+		if !moved || in.RefusedByName(p) {
 			continue
 		}
 		source := in.Sources[p.Source]

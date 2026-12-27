@@ -473,6 +473,44 @@ func TestAccessWordsBecomeProfileRows(t *testing.T) {
 	}
 }
 
+// TestAnEntryRefusedByItsNameGetsNoRow: the load refuses an entry named as a dotted App, or shaped as an
+// access word, and that name stands for itself. A row would make it withhold the entry's source instead.
+// An entry refused for another reason keeps its row, which holds the limits it would be served under.
+func TestAnEntryRefusedByItsNameGetsNoRow(t *testing.T) {
+	const first, second, elsewhere = "github.first", "github.second", "EXAMPLE_ELSEWHERE"
+	app := func(name string) memory.Secret {
+		stored := policytest.TypeSecret(name, "ada@example.com", policy.TierAgent, policy.TypeGitHubAppKMS, kmsValue)
+		stored.Tags[policy.TagGitHubOwners] = "acme"
+		return stored
+	}
+	entry := func(name, account string) string {
+		return `{"name":"` + name + `","source":"` + second + `","github":{"accounts":["` + account + `"],"permissions":{"metadata":"read"}}}`
+	}
+	loader := policytest.Loader(memory.New(app(first), app(second)))
+	loader.Profiles = policytest.Profiles(t, policytest.Declaring(policytest.ProfilesFile(
+		entry(first, "acme"), entry("github.absent.read", "acme"), entry(elsewhere, "elsewhere")), "first", "second"))
+	raw, err := loader.Load(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	rows := converted(t, Inputs{
+		Set: loader.ApplyProfiles(raw), Profiles: loader.Profiles, Sources: raw.Secrets,
+		Owners: map[string]string{first: "ada@example.com", second: "ada@example.com"}, AppIDs: map[string]string{first: testAppID, second: testAppID},
+	})
+	want := []string{elsewhere}
+	for _, word := range policy.AccessWords() {
+		want = append(want, first+"."+word, second+"."+word)
+	}
+	slices.Sort(want)
+	var names []string
+	for _, p := range rows.Profiles {
+		names = append(names, p.Name)
+	}
+	if !slices.Equal(names, want) {
+		t.Fatalf("converted profiles %v; want %v", names, want)
+	}
+}
+
 // blockFixture is an App with one profile whose proxy block, the text proxy, is its own, in a file
 // that declares no kind.
 func blockFixture(t *testing.T, proxy string) Inputs {

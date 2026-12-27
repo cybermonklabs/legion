@@ -214,12 +214,18 @@ func compareDecisions(ctx context.Context, in Inputs, snapshot *cedarpolicy.Snap
 				addDecisionDifference(report, c, credential, convertedSource)
 			}
 			withheld := in.Set.Withholds(r, name)
-			if err := compareProfileDecisions(in, snapshot, c, secret, converted, tableOwner, convertedServed, r, lifetimes, withheld, report); err != nil {
+			if err := compareProfileDecisions(in, snapshot, c, secret, converted, tableOwner, convertedServed, r, lifetimes, withheldVariant(withheld), report); err != nil {
 				return err
 			}
-			if !r.Restricted && !withheld {
-				r.Withheld = []string{name}
-				if err := compareProfileDecisions(in, snapshot, c, secret, converted, tableOwner, convertedServed, r, lifetimes, true, report); err != nil {
+			if r.Restricted || withheld {
+				continue
+			}
+			// The App's own name is asked too: it can also be an entry of the profiles file, and then
+			// each side must agree on which App it withholds.
+			variants := []string{withheldVariant(true), "source withheld "}
+			for i, own := range slices.Compact([]string{name, credential}) {
+				r.Withheld = []string{own}
+				if err := compareProfileDecisions(in, snapshot, c, secret, converted, tableOwner, convertedServed, r, lifetimes, variants[i], report); err != nil {
 					return err
 				}
 			}
@@ -250,7 +256,7 @@ func compareDecisions(ctx context.Context, in Inputs, snapshot *cedarpolicy.Snap
 				return err
 			}
 			c := Case{Principal: principalLabel(r), Credential: name, Profile: name, Operation: string(policy.ActionUse)}
-			if err := compareProfileDecisions(in, snapshot, c, secret, converted, tableOwner, convertedServed, r, lifetimes, in.Set.Withholds(r, name), report); err != nil {
+			if err := compareProfileDecisions(in, snapshot, c, secret, converted, tableOwner, convertedServed, r, lifetimes, withheldVariant(in.Set.Withholds(r, name)), report); err != nil {
 				return err
 			}
 		}
@@ -297,7 +303,17 @@ func compareDecisions(ctx context.Context, in Inputs, snapshot *cedarpolicy.Snap
 	return compareAuthorityDecisions(ctx, in, snapshot, principals, credentials, report)
 }
 
-func compareProfileDecisions(in Inputs, snapshot *cedarpolicy.Snapshot, c Case, legacy, converted policy.Secret, tableOwner string, convertedServed bool, r policy.Requester, lifetimes []decisionLifetime, withheld bool, report *Report) error {
+// withheldVariant starts the variant of a case whose requester withholds the name that it asks for.
+func withheldVariant(withheld bool) string {
+	if withheld {
+		return "withheld "
+	}
+	return ""
+}
+
+// compareProfileDecisions compares one requester's answers for one profile. variant starts the variant of
+// each case, before the lifetime.
+func compareProfileDecisions(in Inputs, snapshot *cedarpolicy.Snapshot, c Case, legacy, converted policy.Secret, tableOwner string, convertedServed bool, r policy.Requester, lifetimes []decisionLifetime, variant string, report *Report) error {
 	for _, lifetime := range lifetimes {
 		before, err := legacyDecision(in.Set, legacy, r, lifetime, in.JudgeEnabled)
 		if err != nil {
@@ -315,10 +331,7 @@ func compareProfileDecisions(in Inputs, snapshot *cedarpolicy.Snapshot, c Case, 
 		if !shouldRoute && before == after {
 			continue
 		}
-		c.Variant = lifetime.String()
-		if withheld {
-			c.Variant = "withheld " + c.Variant
-		}
+		c.Variant = variant + lifetime.String()
 		d := Difference{Gate: "decisions", Case: c, Before: before.String(), After: after.String()}
 		if shouldRoute {
 			want := before
@@ -433,10 +446,10 @@ func compareAuthorityDecisions(ctx context.Context, in Inputs, snapshot *cedarpo
 				before bool
 			}{
 				// The set still serves an App whose value the run could not use. The report names such an
-				// App with its own reason, so the route is not asked for it. The converted policy is asked
-				// for every App in Unserved, whatever the reason there, since it must hold no permit for
-				// one. A restricted member is denied every profile, so the route has none to answer the
-				// field from.
+				// App with its own reason, so the route is not asked for it. While the field is on, the
+				// converted policy is asked for every App in Unserved, whatever the reason there, since it
+				// must hold no permit for one. A restricted member is denied every profile, so the route
+				// has none to answer the field from.
 				{policy.ActionAppField, served && !unserved && !r.Restricted && field.AnswersGitHubAppField(in.Set, name, r)},
 				{"administer", hadSource && administers(in.Groups, tableOwner, r)},
 			} {

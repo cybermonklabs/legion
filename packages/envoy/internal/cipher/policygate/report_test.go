@@ -144,7 +144,8 @@ func TestGateAccountsForEveryProfileItLeavesOut(t *testing.T) {
 		return `{"name":"` + name + `","source":"` + source + `","github":{"accounts":["acme"],"permissions":{"metadata":"read"}}}`
 	}
 	in := decisionFixture(t, decisionOwner, policy.TierAgent, nil, policytest.ProfilesFile(decisionProfile,
-		github("ABSENT_READ", "ABSENT_APP"), github("MISTYPED_READ", "MISTYPED_APP"), github("PENDING_READ", "PENDING_APP"), github("TOKENS_READ", "TOKENS")))
+		github("ABSENT_READ", "ABSENT_APP"), github("MISTYPED_READ", "MISTYPED_APP"), github("PENDING_READ", "PENDING_APP"), github("TOKENS_READ", "TOKENS"),
+		github("github.absent.read", decisionApp)))
 	in.Sources["PENDING_APP"] = policy.Secret{Name: "PENDING_APP", Source: policy.TypeSource(policy.TypeGitHubApp, "PENDING_APP"), Tier: policy.TierAgent}
 	in.Owners["PENDING_APP"], in.Unserved = decisionOwner, map[string]string{"PENDING_APP": policy.ReasonPendingValue}
 	in.OtherSources = map[string]string{"TOKENS": policy.TypeGitHubInstallations, "MISTYPED_APP": "github-apps"} // refused, pending or served alike
@@ -154,6 +155,7 @@ func TestGateAccountsForEveryProfileItLeavesOut(t *testing.T) {
 	want := []UnconvertedProfile{
 		{Profile: "PENDING_READ", Source: "PENDING_APP", Reason: policy.ReasonPendingValue},
 		{Profile: "TOKENS_READ", Source: "TOKENS", Reason: "its source is a secret of type " + policy.TypeGitHubInstallations + ", not a GitHub App"},
+		{Profile: "github.absent.read", Source: decisionApp, Reason: policy.ReasonNameIsAccessWord},
 	}
 	if !slices.Equal(report.NotConverted, want) || len(report.Differences) != 0 {
 		t.Fatalf("explained omissions %+v, differences %+v; want %+v and none", report.NotConverted, report.Differences, want)
