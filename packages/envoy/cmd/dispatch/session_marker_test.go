@@ -3,8 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
-	"errors"
-	"io"
+	"encoding/binary"
 	"net"
 	"os"
 	"path/filepath"
@@ -21,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/hnswfreeze"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -43,46 +43,61 @@ func (o *recordedOpening) Read(b []byte) (int, error) {
 
 type openedSession struct {
 	parameters map[string]string
-	statements []pgproto3.FrontendMessage
+	statements []string
 }
 
 // session answers how the connection opened, and false for one that carried a cancel request or
-// ended before its first statement.
+// ended before its first statement. It reads the frames themselves, since a password exchange's
+// messages have no shape of their own that a reader could tell without the server's side.
 func (o *recordedOpening) session(t *testing.T) (openedSession, bool) {
 	t.Helper()
+	const sslRequest, cancelRequest, gssEncryptionRequest = 80877103, 80877102, 80877104
 	o.mu.Lock()
-	sent := bytes.Clone(o.sent)
+	rest := bytes.Clone(o.sent)
 	o.mu.Unlock()
-	backend := pgproto3.NewBackend(bytes.NewReader(sent), io.Discard)
-	var opened openedSession
-	for opened.parameters == nil {
-		message, err := backend.ReceiveStartupMessage()
-		if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+	frame := func(header int) ([]byte, bool) {
+		if len(rest) < header+4 {
+			return nil, false
+		}
+		end := header + int(binary.BigEndian.Uint32(rest[header:]))
+		if end < header+4 || end > len(rest) {
+			return nil, false
+		}
+		body := rest[header+4 : end]
+		rest = rest[end:]
+		return body, true
+	}
+	var startup pgproto3.StartupMessage
+	for startup.Parameters == nil {
+		body, whole := frame(0)
+		if !whole || len(body) < 4 {
 			return openedSession{}, false
 		}
-		if err != nil {
-			t.Fatalf("read a connection's startup message: %v", err)
-		}
-		switch message := message.(type) {
-		case *pgproto3.CancelRequest:
+		switch binary.BigEndian.Uint32(body) {
+		case sslRequest, gssEncryptionRequest:
+		case cancelRequest:
 			return openedSession{}, false
-		case *pgproto3.StartupMessage:
-			opened.parameters = message.Parameters
+		default:
+			if err := startup.Decode(body); err != nil {
+				t.Fatalf("read a connection's startup message: %v", err)
+			}
 		}
 	}
-	for {
-		message, err := backend.Receive()
-		if err != nil {
-			return opened, len(opened.statements) > 0
+	opened := openedSession{parameters: startup.Parameters}
+	for len(rest) > 0 {
+		kind := rest[0]
+		body, whole := frame(1)
+		if !whole {
+			break
 		}
-		switch message := message.(type) {
-		case *pgproto3.PasswordMessage, *pgproto3.Terminate, *pgproto3.Sync, *pgproto3.Flush:
-		case *pgproto3.Query:
-			opened.statements = append(opened.statements, &pgproto3.Query{String: message.String})
-		case *pgproto3.Parse:
-			opened.statements = append(opened.statements, &pgproto3.Query{String: message.Query})
+		switch kind {
+		case 'Q':
+			opened.statements = append(opened.statements, string(bytes.TrimRight(body, "\x00")))
+		case 'P':
+			opened.statements = append(opened.statements, string(bytes.Split(body, []byte{0})[1]))
 		}
 	}
+	return opened, len(opened.statements) > 0
 }
 
 func (r *countingRelay) sessions(t *testing.T) []openedSession {
@@ -106,7 +121,7 @@ func requireMarkedOpenings(t *testing.T, sessions []openedSession) {
 		if got := session.parameters["dispatch.request_key_holder"]; got != "on" {
 			t.Errorf("a session of %q started with dispatch.request_key_holder %q, want on", name, got)
 		}
-		if first := session.statements[0].(*pgproto3.Query).String; first != store.OpenSessionQuery {
+		if first := session.statements[0]; first != store.OpenSessionQuery {
 			t.Errorf("a session of %q sent %q first, want the statement that takes the marker's lock", name, first)
 		}
 	}
@@ -143,7 +158,8 @@ func TestEverySessionOfAServingProcessShowsItsBuild(t *testing.T) {
 	database := storetest.Open(t)
 	direct := database.Pool.Config().ConnString()
 	relay := startCountingRelay(t, direct)
-	process := startDispatchProcessWith(t, direct, dispatchOptions{Env: map[string]string{"DATABASE_URL": relay.url}})
+	_, natsURL := testnats.Start(t)
+	process := startDispatchProcessWith(t, direct, dispatchOptions{NATSURL: natsURL, Env: map[string]string{"DATABASE_URL": relay.url}})
 	process.waitHealthy(t)
 	opened := func() map[string]int {
 		names := map[string]int{}
@@ -152,17 +168,24 @@ func TestEverySessionOfAServingProcessShowsItsBuild(t *testing.T) {
 		}
 		return names
 	}
-	testwait.Eventually(t, "the freeze pass's session", func() bool { return opened()[hnswfreeze.ApplicationName] > 0 })
+	for _, sender := range []string{hnswfreeze.ApplicationName, "dispatch-relay"} {
+		testwait.Eventually(t, "a session of "+sender, func() bool { return opened()[sender] > 0 })
+	}
+	testwait.Eventually(t, "a session that listens", func() bool {
+		var listens bool
+		if err := database.Pool.QueryRow(t.Context(), `select exists (select from pg_stat_activity
+			where datname = current_database() and pid <> pg_backend_pid() and query ilike 'listen %')`).Scan(&listens); err != nil {
+			t.Fatal(err)
+		}
+		return listens
+	})
 	testwait.Eventually(t, "every standing session to hold the marker", func() bool { return len(readUnmarkedSessions(t, database)) == 0 })
 	requireMarkedOpenings(t, relay.sessions(t))
-	names := opened()
-	t.Logf("sessions opened, by application name: %v", names)
-	if len(names) < 3 {
-		t.Errorf("the process opened sessions of %v alone, want those of its separate pools too", names)
-	}
+	t.Logf("sessions opened, by application name: %v", opened())
 }
 
-// Each subcommand marks every session that it opens, and the ones named here open none.
+// Each subcommand marks every session that it opens, and the ones named here open none. migrate runs
+// as the program, since it judges the settings of its own process.
 func TestEverySubcommandsSessionsShowTheirBuild(t *testing.T) {
 	t.Parallel()
 	withoutDatabase := []string{"carries", "config", "settings", "routes", "mounted-paths", "operating-limits", "openapi"}
@@ -195,13 +218,21 @@ func TestEverySubcommandsSessionsShowTheirBuild(t *testing.T) {
 			env := envGetter(map[string]string{
 				"DATABASE_URL":                relay.url,
 				"NATS_URLS":                   "nats://127.0.0.1:1",
+				"DISPATCH_SERVER_URL":         "https://dispatch.example.com",
 				"DISPATCH_FILE_STORE_BUCKET":  t.TempDir(),
 				"DISPATCH_MERGE_WINDOW_REPOS": "example/acme",
 			})
 			ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 			defer cancel()
 			var output bytes.Buffer
-			code := sub.run(ctx, arguments[sub.name], env, &output, &output)
+			var code int
+			if sub.name == "migrate" {
+				var out, errOut string
+				code, out, errOut = runReleaseCommand(t, migrateEnv(t, relay.url), "migrate")
+				output.WriteString(out + errOut)
+			} else {
+				code = sub.run(ctx, arguments[sub.name], env, &output, &output)
+			}
 			sessions := relay.sessions(t)
 			if slices.Contains(withoutDatabase, sub.name) {
 				if len(sessions) != 0 {
@@ -276,12 +307,8 @@ func TestAConnectionOpensInOneStatement(t *testing.T) {
 			t.Fatalf("%s opened %d sessions, want 1", opener.name, len(sessions))
 		}
 		requireMarkedOpenings(t, sessions)
-		var sent []string
-		for _, statement := range sessions[0].statements {
-			sent = append(sent, statement.(*pgproto3.Query).String)
-		}
-		if want := []string{store.OpenSessionQuery, probe}; !slices.Equal(sent, want) {
-			t.Errorf("a connection of %s sent %q, want %q", opener.name, sent, want)
+		if want := []string{store.OpenSessionQuery, probe}; !slices.Equal(sessions[0].statements, want) {
+			t.Errorf("a connection of %s sent %q, want %q", opener.name, sessions[0].statements, want)
 		}
 	}
 }

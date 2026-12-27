@@ -345,12 +345,16 @@ func TestALaterTransactionOnACreatesContextLocksItsIssue(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer tx.Rollback(context.Background())
+	var backend uint32
+	if err := tx.QueryRow(t.Context(), `select pg_backend_pid()`).Scan(&backend); err != nil {
+		t.Fatal(err)
+	}
 	appended := make(chan error, 1)
 	go func() {
 		_, err := rig.deps.Events.Append(later, tx, issueOwner(key).event("issue.updated", model.Actor{Kind: "user", ID: "alice"}, map[string]any{}))
 		appended <- err
 	}()
-	if err, early := storetest.WaitForQueuedBehind(t, hold.Tx, tx.Conn().PgConn().PID(), appended); early {
+	if err, early := storetest.WaitForQueuedBehind(t, hold.Tx, backend, appended); early {
 		t.Fatalf("an event appended after the create, on its context, did not wait for %s: %v", hold.Name, err)
 	}
 	hold.Release()
