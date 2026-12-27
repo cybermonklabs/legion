@@ -50,6 +50,11 @@ for pair in "cistore //packages/envoy/internal/cistore cistore_test packages/env
   bazel test --config=ci --nocache_test_results --nozip_undeclared_test_outputs \
     --//bazel/go:record=true --local_test_jobs=3 -k --target_pattern_file="$RUNNER_TEMP/$name.shards" > "$out/$name.log" 2>&1
   code=$?
+  # The same shards with the setting off, so a failure the recorder causes is told from one it
+  # does not: only the first run's marks are kept, and this one answers for the failures.
+  bazel test --config=ci --nocache_test_results -k --target_pattern_file="$RUNNER_TEMP/$name.shards" > "$out/$name-plain.log" 2>&1
+  echo "PROBE $name: bazel test with the setting off exit $?"
+  grep -E "^(//.*(FAILED|TIMEOUT)|Executed)" "$out/$name-plain.log" | cut -c1-200 | head -60
   echo "PROBE $name: bazel test exit $code in $((SECONDS - start)) s"
   grep -E '^(INFO: Build completed|ERROR|Executed|//.* (FAILED|TIMEOUT|PASSED))' "$out/$name.log" | cut -c1-300 | head -20
   if [ "$code" -ne 0 ]; then
