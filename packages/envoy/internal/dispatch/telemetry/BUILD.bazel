@@ -85,6 +85,9 @@ CONTAINER_PARTS = {
     "telemetry_containers_check_private_result_test": [
         "TestAPrivateChecksResultReachesNoPublicVisit",
     ],
+    "telemetry_containers_check_private_result_intervals_test": [
+        "TestAPrivateChecksResultReachesNoIssueInterval",
+    ],
     "telemetry_containers_check_runs_fill_test": [
         "TestCheckRunsKeepTheirStageRecordsThroughTheOneTimeFill",
     ],
@@ -322,6 +325,7 @@ _PART_BUDGETS = {
     "telemetry_containers_blocker_waits_test": ("small", 60),
     "telemetry_containers_check_attempts_timeline_test": ("small", 60),
     "telemetry_containers_check_private_project_test": ("small", 60),
+    "telemetry_containers_check_private_result_intervals_test": ("small", 60),
     "telemetry_containers_check_private_result_test": ("small", 60),
     "telemetry_containers_check_result_before_attempts_test": ("small", 60),
     "telemetry_containers_check_runs_fill_test": ("small", 60),
@@ -384,6 +388,7 @@ _CLICKHOUSE_SERVICE = {
     "telemetry_containers_check_attempts_test": _EXPANDED_MIGRATED_CLICKHOUSE,
     "telemetry_containers_check_attempts_timeline_test": _EXPANDED_MIGRATED_CLICKHOUSE,
     "telemetry_containers_check_private_project_test": _EXPANDED_MIGRATED_CLICKHOUSE,
+    "telemetry_containers_check_private_result_intervals_test": _EXPANDED_MIGRATED_CLICKHOUSE,
     "telemetry_containers_check_private_result_test": _EXPANDED_MIGRATED_CLICKHOUSE,
     "telemetry_containers_check_result_before_attempts_test": ("clickhouse_volume_before_check_attempts", 2500),
     "telemetry_containers_check_runs_fill_test": _EXPANDED_MIGRATED_CLICKHOUSE,

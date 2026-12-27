@@ -1,7 +1,6 @@
 import { afterEach, expect, jest, mock, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import path from "node:path";
-import { slackMentionTopic } from "@legion/contracts";
 import { createLegionDaemonClient } from "@legion/pi-shared/daemon-client";
 import { resetEnvoyPluginInterfaceForTests } from "@legion/pi-shared/interface";
 import type { CommandContext, PiApi, SessionContext } from "@legion/pi-shared/pi-types";
@@ -30,7 +29,6 @@ restoreEnvironment([
   "LEGION_BOOT_TOKEN",
   "LEGION_BOOT_TOKEN_FILE",
   "LEGION_PROJECT",
-  "LEGION_SLACK_CHANNELS",
   "LEGION_DAEMON_URL",
   "LEGION_CONTROLLER_START_MESSAGE",
   "LEGION_CONTROLLER_SECRET",
@@ -67,7 +65,6 @@ interface Told {
 interface DaemonAnswers {
   readonly claims?: readonly EnvoyStep[];
   readonly subscribe?: (topic: string, sessionID: string) => Promise<void>;
-  readonly slackChannels?: string;
   readonly ready?: () => Response;
   readonly register?: () => Response | Promise<Response>;
   readonly hostStop?: () => Promise<void> | undefined;
@@ -82,7 +79,6 @@ function daemonLaunchedController(answers: DaemonAnswers) {
   delete process.env.LEGION_CONTROLLER_START_MESSAGE;
   process.env.LEGION_BOOT_TOKEN = fixtureSecret("boot");
   process.env.LEGION_PROJECT = "legion";
-  process.env.LEGION_SLACK_CHANNELS = answers.slackChannels ?? "";
   process.env.LEGION_DAEMON_URL = "http://daemon.test";
   if (answers.firstDelayMs === undefined) delete process.env.LEGION_ROLE_CLAIM_RETRY_FIRST_DELAY_MS;
   else process.env.LEGION_ROLE_CLAIM_RETRY_FIRST_DELAY_MS = String(answers.firstDelayMs);
@@ -382,45 +378,6 @@ test("a daemon-launched controller whose ready the daemon refuses while the host
     run.stopSink();
   }
 });
-
-test.each([false, true])(
-  "a controller follows no watched workflow, including an older registration: %j",
-  async (older) => {
-    const registration = JSON.parse(daemonFixture("register-controller.json")) as Record<
-      string,
-      unknown
-    >;
-    registration.watchedWorkflows = older
-      ? [
-          {
-            owner: "acme",
-            repo: "widgets",
-            workflow: "nightly.yaml",
-            events: ["schedule", "workflow_dispatch"],
-          },
-        ]
-      : [];
-    const channel = "C00000000";
-    const run = daemonLaunchedController({
-      slackChannels: channel,
-      register: () => Response.json(registration),
-    });
-    try {
-      await run.controller.handleSessionStart(run.context);
-      await turn();
-      expect(run.subscriptions).toEqual([
-        "notifications.legion.legion.controller",
-        slackMentionTopic(channel),
-      ]);
-      expect(run.posted).toContain("/legion/v1/claims/ready");
-      expect(run.told).toEqual([]);
-      expect(run.exits).toEqual([]);
-    } finally {
-      run.stopSink();
-    }
-  },
-  300_000
-);
 
 function operatorLaunchedController(answers: {
   readonly register: () => Response | Promise<Response>;
