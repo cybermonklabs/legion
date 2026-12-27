@@ -608,8 +608,6 @@ func TestNatsHubPassesOnCoresSeedRefusalOfUsers(t *testing.T) {
 		{"a seed percent-encoded in a subscribe deny entry", func(a *gcp.NatsHubArgs) {
 			a.Users[1].Permissions.Subscribe.Deny = []string{percentEncoded(seed)}
 		}, `users[1] "example-operator": subscribe.deny[0] holds an nkey seed (not echoed)`, "users"},
-		// The seed goes before the four denies, which stay, so the hub's protected-subject
-		// refusal passes the user and core's seed refusal is the one left.
 		{"a lowercase seed in a publish deny entry", func(a *gcp.NatsHubArgs) {
 			a.Users[1].Permissions.Publish.Deny = append([]string{"notifications." + lower}, a.Users[1].Permissions.Publish.Deny...)
 		}, `users[1] "example-operator": publish.deny[0] holds an nkey seed (not echoed)`, "users"},
@@ -778,8 +776,6 @@ func TestTheHubRefusesAUserThatAdmitsAProtectedSubject(t *testing.T) {
 		}
 		return kept
 	}
-	// The four written out by hand, apart from core.RequiredDenySubjects: the subjects each refusal
-	// is held to, and the role-lease row's denies, beside no role-lease key.
 	four := []string{"notifications.envoy.hold.barrier", "notifications.envoy.mailbox.hold.barrier", "$JS.FC.KV_envoy_context_records.>", "$JS.FC._.*.KV_envoy_context_records.>"}
 	roleLeaseKeys := []string{"$KV.envoy_role_leases.dropped.rebuilt.>", "$KV.envoy_role_leases.hold.barrier", "$KV.envoy_role_leases.accounts.moved"}
 	require.Equal(t, roleLeaseKeys, core.AdmittedSubjects(&core.Rules{Allow: []string{">"}, Deny: four}, roleLeaseKeys),

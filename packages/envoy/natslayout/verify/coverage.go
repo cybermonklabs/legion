@@ -9,10 +9,9 @@ import (
 	"github.com/sjawhar/envoy/natslayout/reviewed"
 )
 
-// governed are the subject spaces whose every family the protected family table names, the
-// notification stream's envoy subjects and every subject the intake receiver's two stores capture
-// (intakeCaptures): a capture there passes only as its rows cover it. The table's rows outside
-// them, the legion wake and input lanes, keep their closed lists instead.
+// governed are the notification stream's envoy subjects and every subject the intake receiver's
+// two stores capture (intakeCaptures): a capture there passes only as its rows cover it.
+// The table's rows outside them, the legion wake and input lanes, keep their closed lists instead.
 var governed = governedSpaces()
 
 func governedSpaces() []string {

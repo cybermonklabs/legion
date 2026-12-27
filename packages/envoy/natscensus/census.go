@@ -143,15 +143,16 @@ var errRestarted = errors.New("the pass starts again")
 // server, or that it cannot page by, before it sends anything.
 //
 // It asks every server's account list first, once: each declared server must answer it once, and
-// no other server. Then, for each declared server in turn, its pass: its CONNZ, asked of it by name
-// with exact_match, without which nats-server matches the name as a substring of another's, and
-// with auth, without which it reports neither the account nor the authorized user, in pages of
-// rising connection id that each begin Overlap entries before the page before them ended, until a
-// page ends at the total; then the graph of each account the server listed, which must be a
-// declared account, $SYS or $G. An answer whose server_id is not the one the pass began with, from
-// a server that restarted, a page without the last connection of the page before it, or a
+// no other server, and each list may name only declared accounts, $SYS and $G. Then, for each
+// declared server in turn, its pass: its CONNZ, asked of it by name with exact_match, without which
+// nats-server matches the name as a substring of another's, and with auth, without which it reports
+// neither the account nor the authorized user, in pages of rising connection id that each begin
+// Overlap entries before the page before them ended, until a page ends at the total; then the graph
+// of each account the server listed. An answer whose server_id is not the one the pass began with,
+// from a server that restarted, a page without the last connection of the page before it, or a
 // connection in an account the server's account list did not name, starts the server's pass again,
-// from its account list, so an account it gained on a restart or a reload is judged too.
+// from its account list, judged as the first was, so an account it gained on a restart or a reload
+// is judged too.
 func Read(ctx context.Context, nc *nats.Conn, o Options) (Census, error) {
 	o, err := o.withDefaults()
 	if err != nil {
@@ -210,7 +211,11 @@ type pass struct {
 }
 
 // accountLists asks every server's account list, unfiltered, and returns the pass each declared
-// server begins with, by the name it answered in.
+// server begins with, by the name it answered in. An answer from a server that is not declared, or
+// a server's second answer, refuses the census whatever the lists hold. Otherwise each list is
+// judged against the declared accounts (undeclared) before a declared server that did not answer
+// refuses it as a silent server, so that a refusal marked ErrServerSilent never stands in for one
+// that is not.
 func (r reader) accountLists(ctx context.Context) (map[string]pass, error) {
 	raws, err := r.ask(ctx, natsgrant.HoldCensusAccountz, struct{}{})
 	if err != nil {
@@ -242,8 +247,14 @@ func (r reader) accountLists(ctx context.Context) (map[string]pass, error) {
 	}
 	loud := len(problems) > 0
 	for _, server := range r.o.Servers {
-		if _, ok := passes[server]; !ok {
+		p, ok := passes[server]
+		switch {
+		case !ok:
 			problems = append(problems, strconv.Quote(server)+" did not answer")
+		case !loud:
+			if err := r.undeclared(server, p.accounts); err != nil {
+				return nil, err
+			}
 		}
 	}
 	if len(problems) > 0 {
@@ -259,7 +270,8 @@ func (r reader) accountLists(ctx context.Context) (map[string]pass, error) {
 }
 
 // server is server's pass, which begins as p, started again from the server's account list after
-// each errRestarted answer.
+// each errRestarted answer. A list the pass starts again from is judged before its first CONNZ, so
+// that a server falling silent in that pass cannot leave an undeclared account unjudged.
 func (r reader) server(ctx context.Context, server string, p pass) ([]Connection, []AccountGraph, error) {
 	for restarts := 0; ; {
 		connections, err := r.connections(ctx, server, p.id, p.accounts)
@@ -279,6 +291,9 @@ func (r reader) server(ctx context.Context, server string, p pass) ([]Connection
 			return nil, nil, fmt.Errorf("%w: %q's pass started again %d times, the last as %v", ErrPartial, server, restarts, err)
 		}
 		if p, err = r.accountList(ctx, server); err != nil {
+			return nil, nil, err
+		}
+		if err := r.undeclared(server, p.accounts); err != nil {
 			return nil, nil, err
 		}
 	}
@@ -348,14 +363,20 @@ func (r reader) connections(ctx context.Context, server, id string, accounts []s
 	}
 }
 
-// accounts is the graph of each account of p's list, by name, each answered by the server whose
-// server_id the pass began with. An account the census does not declare refuses it.
-func (r reader) accounts(ctx context.Context, server string, p pass) ([]AccountGraph, error) {
-	for _, account := range p.accounts {
+// undeclared refuses server's account list where it names an account the census does not declare,
+// beside $SYS and $G.
+func (r reader) undeclared(server string, accounts []string) error {
+	for _, account := range accounts {
 		if account != systemAccount && account != globalAccount && !slices.Contains(r.o.Accounts, account) {
-			return nil, fmt.Errorf("%w: %q lists the account %q, which is not declared", ErrPartial, server, account)
+			return fmt.Errorf("%w: %q lists the account %q, which is not declared", ErrPartial, server, account)
 		}
 	}
+	return nil
+}
+
+// accounts is the graph of each account of p's list, by name, each answered by the server whose
+// server_id the pass began with.
+func (r reader) accounts(ctx context.Context, server string, p pass) ([]AccountGraph, error) {
 	r.o.seam.beforeAccounts(server)
 	graphs := make([]AccountGraph, 0, len(p.accounts))
 	for _, account := range slices.Sorted(slices.Values(p.accounts)) {

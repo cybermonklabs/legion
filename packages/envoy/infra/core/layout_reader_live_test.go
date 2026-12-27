@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -231,7 +232,19 @@ func TestEachReaderAccountReadsItsStoreAccountOnly(t *testing.T) {
 				streamActs.Lock()
 				defer streamActs.Unlock()
 				requireAPIAnswer(t, side.Conn, consumerCreate, []byte(`{"stream_name":"`+stream+`","config":{"durable_name":"aimed","ack_policy":"explicit"}}`))
-				require.True(t, consumerExists(t, streams[a.Name], "aimed"), "the store side's %s made no consumer", consumerCreate)
+				type listing struct {
+					Consumers []string
+					Err       error
+				}
+				testwait.Until(t, "the store side's "+consumerCreate+" made the consumer aimed", func() (listing, bool) {
+					var got listing
+					lister := streams[a.Name].ConsumerNames(rigContext(t))
+					for name := range lister.Name() {
+						got.Consumers = append(got.Consumers, name)
+					}
+					got.Err = lister.Err()
+					return got, got.Err == nil && slices.Contains(got.Consumers, "aimed")
+				})
 				require.True(t, succeeded(t, requireAPIAnswer(t, side.Conn, purge, nil)), "the store side's %s", purge)
 				require.Zero(t, streamMsgs(t, streams[a.Name]), "the store side's %s left a message", purge)
 				require.True(t, succeeded(t, requireAPIAnswer(t, side.Conn, del, nil)), "the store side's %s", del)
@@ -242,16 +255,11 @@ func TestEachReaderAccountReadsItsStoreAccountOnly(t *testing.T) {
 	}
 }
 
-// The inbox prefixes the deployment's JetStream reader and leader step-down service connect with,
-// written out by hand.
 const (
 	jsReadPrefix   = "_INBOX_legion_jsread"
 	stepDownPrefix = "_INBOX_envoy_stepdown"
 )
 
-// readSubjects are the seven reads of stream that the deployment's JetStream reader sends, one of
-// each pattern its grant allows, written out by hand: the account's information, the stream names
-// and list, stream's info, its consumer names and list, and the info of its consumer layout-reader.
 func readSubjects(stream string) []string {
 	return []string{
 		"$JS.API.INFO",
@@ -264,13 +272,8 @@ func readSubjects(stream string) []string {
 	}
 }
 
-// replySubjectViolation is the protocol form of nats-server's refusal of a client's publish whose
-// reply subject it reserves, which it drops before any subscriber, an import among them, sees it.
 var replySubjectViolation = regexp.MustCompile(`Permissions Violation for Publish with Reply of "([^"]*)"`)
 
-// requireReplySubjectRefused publishes a request on subject from c with reply as its reply
-// subject, and requires the server's refusal of that reply subject, read once the flush after it
-// returns, as requireNewViolation reads a refused publish.
 func requireReplySubjectRefused(t *testing.T, c *rigClient, subject, reply string) {
 	t.Helper()
 	before := c.LastError()
@@ -282,13 +285,8 @@ func requireReplySubjectRefused(t *testing.T, c *rigClient, subject, reply strin
 		"the server sent no refusal of the reply subject %s on %s; the connection's last error: %v", reply, subject, after)
 }
 
-// getProbeGrant allows every stored-message get and direct get, so only the probe's account
-// refuses one.
 var getProbeGrant = natsgrant.Permissions{Publish: []string{"$JS.API.STREAM.MSG.GET.>", "$JS.API.DIRECT.GET.>"}, Subscribe: []string{"_INBOX.>"}}
 
-// getForm is one way to get a stream's first message, stored on its captured subject: the
-// stored-message get and the direct get by sequence, and the direct get of a subject's last
-// message; read is the message's body as the answer carries it.
 type getForm struct {
 	name, subject string
 	body          []byte
@@ -314,34 +312,24 @@ func getForms(stream, captured string) []getForm {
 	}
 }
 
-// stepDownDurable is the durable of ENVOY_NOTIFICATIONS whose leader the consumer step-down moves.
 const stepDownDurable = "layout-stepdown"
 
-// The stream and the consumer leader step-down of ENVOY_NOTIFICATIONS, the two requests
-// natsgrant.StepDown's service sends.
 var (
 	streamStepDown   = "$JS.API.STREAM.LEADER.STEPDOWN." + bus.Stream
 	consumerStepDown = "$JS.API.CONSUMER.LEADER.STEPDOWN." + bus.Stream + "." + stepDownDurable
 )
 
-// leadership is the server that leads a replicated stream's or durable's Raft group and the term
-// it leads in. A step-down ends it: the next election starts a later term, on a live server the
-// leader hands it to or, where it finds none live, on any server, possibly the same one again.
 type leadership struct {
 	server string
 	term   uint64
 }
 
-// replicatedLeaders is ENVOY_NOTIFICATIONS in account, replicated on c's three servers, and its
-// durable stepDownDurable, by the names of their Raft groups.
 type replicatedLeaders struct {
 	c       *rigCluster
 	account string
 	groups  [2]string
 }
 
-// replicatedNotifications creates them on conn, a store-side connection of account, and returns
-// them once each is led.
 func replicatedNotifications(t *testing.T, c *rigCluster, account string, conn *natsgo.Conn) *replicatedLeaders {
 	t.Helper()
 	js := rigJetStream(t, conn)
@@ -357,9 +345,6 @@ func replicatedNotifications(t *testing.T, c *rigCluster, account string, conn *
 	return r
 }
 
-// read is each group's leadership as the servers' own Raft views hold it, asked of no server by a
-// request, which a server that a step-down has just made a follower can leave unanswered: the one
-// server that leads the group, and its term. It is false while no server or more than one leads.
 func (r *replicatedLeaders) read() ([2]leadership, bool) {
 	var got [2]leadership
 	for i, group := range r.groups {
@@ -381,15 +366,11 @@ func (r *replicatedLeaders) read() ([2]leadership, bool) {
 	return got, true
 }
 
-// leaders waits until the stream and the durable are each led by one server, and returns their
-// leaderships.
 func (r *replicatedLeaders) leaders(t *testing.T) [2]leadership {
 	t.Helper()
 	return testwait.Until(t, "ENVOY_NOTIFICATIONS and its durable each led by one server", r.read)
 }
 
-// stepDown sends, on conn, the stream's and then the durable's leader step-down, and requires each
-// answer to say it succeeded and its group to be led in a later term.
 func (r *replicatedLeaders) stepDown(t *testing.T, conn *natsgo.Conn) {
 	t.Helper()
 	for i, subject := range []string{streamStepDown, consumerStepDown} {

@@ -3,7 +3,7 @@
 # must fail: TestARepeatedAnswerToOneServersRequestRefusesAsNoSilentServer
 --- a/packages/envoy/natscensus/census.go
 +++ b/packages/envoy/natscensus/census.go
-@@ -408,7 +408,7 @@
+@@ -427,7 +427,7 @@
  	case 0:
  		return answer{}, silent{fmt.Errorf("%w: %q did not answer %s", ErrPartial, server, subject)}
  	}

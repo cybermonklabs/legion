@@ -16,7 +16,7 @@ const catchupPing = "$SRV.PING." + topology.CatchupServiceName
 // fanoutReadinessDirectGet is the one call of the catchup-store kind on fan-out's bucket: the direct
 // get of its readiness key. A stream message get of the bucket names its key in the request body,
 // where no subject allow can stop it at fan-out's secret wake-key.
-const fanoutReadinessDirectGet = jsAPI + "DIRECT.GET." + kvStream + topology.FanoutStateBucket + "." + kvSubjects + topology.FanoutStateBucket + "." + bus.FanoutReadinessKey
+const fanoutReadinessDirectGet = jsAPI + "DIRECT.GET." + kvStream + native.FanoutBucket + "." + kvSubjects + native.FanoutBucket + "." + bus.FanoutReadinessKey
 
 // answeringAccountWords are the account words of the store accounts the containment cut declares
 // (natslayout.AccountWord), each the fourth token of the per-account reply prefixes those accounts

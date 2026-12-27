@@ -62,12 +62,12 @@ var rules = []func(*judge){
 
 var (
 	holdCensus            = natslayout.Occupant{Kind: natsgrant.KindOperator, User: natscred.HoldCensusUser}
-	fanoutStream          = kvStream + topology.FanoutStateBucket
+	fanoutStream          = kvStream + native.FanoutBucket
 	contextStream         = kvStream + native.ContextRecordsBucket
 	contextKeys           = kvKeys + native.ContextRecordsBucket + ".>"
-	readinessGet          = jsAPI + "DIRECT.GET." + fanoutStream + "." + kvKeys + topology.FanoutStateBucket + "." + bus.FanoutReadinessKey
+	readinessGet          = jsAPI + "DIRECT.GET." + fanoutStream + "." + kvKeys + native.FanoutBucket + "." + bus.FanoutReadinessKey
 	streamLevelGet        = jsAPI + "DIRECT.GET." + fanoutStream
-	checkpointGet         = streamLevelGet + "." + kvKeys + topology.FanoutStateBucket + "." + bus.FanoutCheckpointKeyPrefix + "*"
+	checkpointGet         = streamLevelGet + "." + kvKeys + native.FanoutBucket + "." + bus.FanoutCheckpointKeyPrefix + "*"
 	mailboxMsgDelete      = jsAPI + "STREAM.MSG.DELETE." + native.MailboxStream
 	notificationMsgDelete = jsAPI + "STREAM.MSG.DELETE." + bus.Stream
 	controlGets           = []string{jsAPI + "DIRECT.GET." + topology.ControlStream, jsAPI + "DIRECT.GET." + topology.ControlStream + ".>"}
@@ -455,7 +455,7 @@ func bookingImport(j *judge) {
 		}
 		for _, i := range a.ServiceImports {
 			if a.Name == natslayout.RoleAccount && (natsgrant.SubjectsOverlap(i.Subject, checkpointGet) || subjectUnder(streamLevelGet, i.Subject)) {
-				j.refuse(RuleBookingImport, a.Name, i.Subject, "it reaches the direct get of a checkpoint key of %s", topology.FanoutStateBucket)
+				j.refuse(RuleBookingImport, a.Name, i.Subject, "it reaches the direct get of a checkpoint key of %s", native.FanoutBucket)
 			}
 			if subjectUnder(notificationMsgDelete, i.Subject) {
 				j.refuse(RuleBookingImport, a.Name, i.Subject, "it reaches %s", notificationMsgDelete)
@@ -1105,7 +1105,7 @@ func catchupLiveExport(j *judge) {
 // wildcard, the verb's own wildcard included. Each is judged by the server's relation, so $JS.>,
 // $JS.*.API.> and > meet the API as $JS.API.> does.
 func crossesFanoutState(subject string, fromHolder bool) bool {
-	if natsgrant.SubjectsOverlap(subject, kvKeys+topology.FanoutStateBucket+".>") {
+	if natsgrant.SubjectsOverlap(subject, kvKeys+native.FanoutBucket+".>") {
 		return true
 	}
 	api, ok := natsgrant.SubjectsMeet(subject, jsAPI+">")
@@ -1176,12 +1176,12 @@ func fanoutCrossing(j *judge) {
 			case a.Name == notificationsReader && readers[a.Name] == i.From && slices.Contains(stepDowns, i.Subject):
 			case j.firstHoldAPI(a.Name, i):
 			default:
-				j.refuse(RuleFanoutCrossing, a.Name, i.Subject, "an import from %s reaches %s", i.From, topology.FanoutStateBucket)
+				j.refuse(RuleFanoutCrossing, a.Name, i.Subject, "an import from %s reaches %s", i.From, native.FanoutBucket)
 			}
 		}
 		for _, i := range a.StreamImports {
 			if crossesFanoutState(i.Subject, i.From == holder) {
-				j.refuse(RuleFanoutCrossing, a.Name, i.Subject, "a stream import from %s reaches %s", i.From, topology.FanoutStateBucket)
+				j.refuse(RuleFanoutCrossing, a.Name, i.Subject, "a stream import from %s reaches %s", i.From, native.FanoutBucket)
 			}
 		}
 	}

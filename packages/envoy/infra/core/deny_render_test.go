@@ -13,9 +13,6 @@ import (
 	"github.com/sjawhar/envoy/natslayout"
 )
 
-// stepRenderConf is an auth.conf in the shape a step's render writes, by hand, since the step
-// render is not this file's: the auth service's user in the top-level block, then an accounts block
-// whose users sit in JETSTREAM and CLIENTS, written out of sorted order, and the step's tag.
 const stepRenderConf = `authorization {
   users: [
     # example-auth
@@ -141,7 +138,6 @@ accounts {
 	require.Error(t, err, "a text nats-server cannot parse")
 }
 
-// withDeny is a's user name with entry added to its publish deny.
 func withDeny(a core.Authorization, name, entry string) core.Authorization {
 	users := slices.Clone(a.Users)
 	for i, u := range users {
@@ -211,15 +207,11 @@ func TestTheDenyDigestChangesExactlyWithADeny(t *testing.T) {
 	droppedPublish := *base.Users[0].Publish
 	droppedPublish.Deny = droppedPublish.Deny[1:]
 	dropped.Users[0].Publish = &droppedPublish
-	// example-custom, the last user and one with denies, moved from the top-level users into an
-	// account's, which ConfUsers reads after them, so the users keep their order.
 	lines := strings.Split(baseText, "\n")
 	at := slices.Index(lines, "    # example-custom")
 	require.Positive(t, at, "the render writes no example-custom")
 	accountMoved := strings.Join(slices.Concat(lines[:at], lines[at+2:]), "\n") +
 		"accounts {\n  CLIENTS {\n    users: [\n  " + lines[at] + "\n  " + lines[at+1] + "\n    ]\n  }\n}\n"
-	// The held render of base, whose explicit permissions writers example-custom, which publishes >,
-	// and example-edge take HeldAPI's denies.
 	heldWriter := kindedRenderInput(t)
 	heldWriter.Users = append(heldWriter.Users, custom(">"))
 	heldWriter.Held = true

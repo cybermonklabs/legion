@@ -381,9 +381,6 @@ func TestClusteredNatsHubChart(t *testing.T) {
 	require.Contains(t, compact, fmt.Sprintf(`"jetstream":{"max_file_store":%dGi,"max_memory_store":0,"store_dir":"/data"}`, s.MaxFileStoreGb))
 	t.Logf("nats.conf:\n%s", r.natsConf)
 
-	// The domain fixture the hub's chart check refuses (TestTheRendersCheckRefusesAJetStreamDomain)
-	// is one the bundled chart takes: rendered through Helm, it sets jetstream's domain in
-	// nats.conf, so the check refuses a domain the servers would run with.
 	values := chartValues(t, runClusteredHub(t, liveHubArgs(r.keys)))
 	values["config"].(map[string]any)["jetstream"].(map[string]any)["merge"] = map[string]any{"domain": "hub"}
 	var domainConf string

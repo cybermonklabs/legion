@@ -9,8 +9,8 @@
  // wildcard, the verb's own wildcard included. Each is judged by the server's relation, so $JS.>,
  // $JS.*.API.> and > meet the API as $JS.API.> does.
  func crossesFanoutState(subject string, fromHolder bool) bool {
--	if natsgrant.SubjectsOverlap(subject, kvKeys+topology.FanoutStateBucket+".>") {
-+	if strings.HasPrefix(subject, kvKeys+topology.FanoutStateBucket+".") {
+-	if natsgrant.SubjectsOverlap(subject, kvKeys+native.FanoutBucket+".>") {
++	if strings.HasPrefix(subject, kvKeys+native.FanoutBucket+".") {
  		return true
  	}
 -	api, ok := natsgrant.SubjectsMeet(subject, jsAPI+">")

@@ -27,7 +27,6 @@ func TestTheSnapshotComparisonRefusesAnAdmittingUser(t *testing.T) {
 	t.Parallel()
 	const key = "UCNPQVMRWOOJWCD7XDVLH6MEOVFBMTV4LAQSKZYROSETYJVFAWDMNKVA"
 	roleLeaseKeys := []string{"$KV.envoy_role_leases.dropped.rebuilt.>", "$KV.envoy_role_leases.hold.barrier", "$KV.envoy_role_leases.accounts.moved"}
-	// deployed is a stack whose one user, u, has the auth.conf entry publish under its key.
 	deployed := func(t *testing.T, u snapshotUser, publish core.Rules) snapshotStack {
 		t.Helper()
 		a := core.Authorization{Users: []core.User{{
@@ -52,7 +51,6 @@ func TestTheSnapshotComparisonRefusesAnAdmittingUser(t *testing.T) {
 		publish := core.Rules{Allow: []string{">"}, Deny: deny}
 		return deployed(t, handWritten(publish), publish)
 	}
-	// admits is the one refusal of stack 0's user 0, which admits subjects.
 	admits := func(subjects ...string) []snapshotFinding {
 		return []snapshotFinding{{Stack: 0, Fault: snapshotAdmitsRequired, Entry: 0, Subjects: subjects}}
 	}
