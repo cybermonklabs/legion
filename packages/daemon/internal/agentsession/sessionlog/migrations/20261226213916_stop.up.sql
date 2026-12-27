@@ -1068,6 +1068,10 @@ create table public.launch_tickets (
     call_id text,
     cgroup_id bigint not null default 0,
     launcher_id uuid not null,
+    -- The session's workspace directory at the moment the right was taken. A pool keyed to an
+    -- assignment the session no longer holds authorizes nothing: the log compares this with the
+    -- session's current workspace before it admits a use of that right.
+    workspace_dir text not null default '',
     -- A right the reaper does not hold itself must be drained before a kill. The log derives it
     -- from the launch kind and, for a call, the placement its plan recorded, never from a caller.
     outside boolean not null,
@@ -1117,6 +1121,7 @@ declare
     held public.launch_tickets%rowtype;
     payload jsonb;
     placement text := '';
+    workdir text := '';
     holder text;
 begin
     if p_attempt is null or p_launcher is null or p_generation <= 0
@@ -1127,8 +1132,9 @@ begin
     if not public.agentsession_authorize_executor(p_id, p_reporter, p_token, p_reporter) then
         raise sqlstate 'P1007' using message = 'executor credential is not current';
     end if;
-    select head_seq, lease_epoch = p_epoch and lease_expires_at > clock_timestamp()
-    into head, live from public.sessions where id = p_sid for no key update;
+    select head_seq, lease_epoch = p_epoch and lease_expires_at > clock_timestamp(),
+        coalesce(workspace ->> 'dir', '')
+    into head, live, workdir from public.sessions where id = p_sid for no key update;
     if not found then
         raise sqlstate 'P1012' using message = 'no such session';
     end if;
@@ -1172,9 +1178,13 @@ begin
     insert into public.events (session_id, seq, kind, author, epoch, body)
     values (p_sid, head + 1, 'launch_reserved', 'executor', p_epoch, payload);
     insert into public.launch_tickets (attempt_id, session_id, seq, executor_id, incarnation,
-        generation, launch_kind, call_id, cgroup_id, launcher_id, outside)
+        generation, launch_kind, call_id, cgroup_id, launcher_id, workspace_dir, outside)
+    -- A right is outside when the generation's reaper does not fork it: the reaper itself, which
+    -- the executor clones, and a call its plan placed elsewhere. A helper is forked by the reaper
+    -- into this generation's own instance, exactly as an executor-placed call is.
     values (p_attempt, p_sid, head + 1, p_id, p_reporter, p_generation, p_kind,
-        nullif(p_call, ''), coalesce(p_cgroup, 0), p_launcher, p_kind <> 'call' or placement <> 'executor');
+        nullif(p_call, ''), coalesce(p_cgroup, 0), p_launcher, workdir,
+        p_kind = 'reaper' or (p_kind = 'call' and placement <> 'executor'));
     update public.sessions set head_seq = head + 1 where id = p_sid
     returning case when lease_expires_at > clock_timestamp() then lease_owner end into holder;
     perform pg_notify('agentsession', json_strip_nulls(json_build_object(

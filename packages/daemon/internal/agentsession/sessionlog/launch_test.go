@@ -176,13 +176,18 @@ func TestDrainWaitsForEveryOutsideRight(t *testing.T) {
 	reporter := reporterOf(t, start)
 	epoch := acquire(t, l, sid, "driver")
 	mustWrite(t, l, sid, epoch, mustEvent(t, event.KindTurnStarted, event.AuthorDriver, event.TurnStarted{Turn: 1}))
-	helper := LaunchRequest{AttemptID: uuid.New(), LaunchKind: "helper", Generation: 1,
-		CgroupID: 77, LauncherID: uuid.New()}
+	// A call whose plan places it outside the executor is forked by no reaper of this generation,
+	// so the drain must wait for it. A helper is inside the instance and is covered by the
+	// reaper's own evidence (TestAHelperIsAnInsideRightOfItsGeneration).
+	mustWrite(t, l, sid, epoch, mustEvent(t, event.KindToolPlanned, event.AuthorDriver,
+		event.ToolPlanned{Turn: 1, CallID: "call-out", Name: "bash", Placement: event.PlacementDriver}))
+	helper := LaunchRequest{AttemptID: uuid.New(), LaunchKind: "call", CallID: "call-out",
+		Generation: 1, CgroupID: 77, LauncherID: uuid.New()}
 	if _, err := l.ReserveToolAttempt(ctx, sid, reporter, epoch, helper); err != nil {
 		t.Fatal(err)
 	}
 	if granted, err := l.ConsumeLaunchTicket(ctx, sid, reporter, helper.AttemptID, helper.LauncherID, testForker(5150)); err != nil || !granted {
-		t.Fatalf("consume the helper's right: %v, %v", granted, err)
+		t.Fatalf("consume the outside right: %v, %v", granted, err)
 	}
 	request, _ := mustAppend(t, l, sid, mustEvent(t, event.KindStopRequested, event.AuthorGateway,
 		event.StopRequested{DeliveryID: "stop-drain", Reason: "test"}), AppendOpts{})
@@ -713,6 +718,38 @@ func TestARevokedGenerationAnswersEmptyAndTheNextOneSettles(t *testing.T) {
 	}
 	mustWrite(t, l, sid, epoch, mustEvent(t, event.KindStopComplete, event.AuthorDriver,
 		event.StopComplete{RequestSeq: secondStop, DeliveryID: "stop-second"}))
+}
+
+// A helper is forked by the generation's reaper into the session's own instance, so it is an
+// inside right: only the reaper's recorded tuple takes it, and the executor's own does not.
+func TestAHelperIsAnInsideRightOfItsGeneration(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	l := openLog(t, time.Minute)
+	sid, start := registeredToolWorkspace(t, l, "helper-exec")
+	reporter := reporterOf(t, start)
+	epoch := acquire(t, l, sid, "driver")
+	helper := LaunchRequest{AttemptID: uuid.New(), LaunchKind: "helper", Generation: 1,
+		CgroupID: start.CgroupID, LauncherID: uuid.New()}
+	if _, err := l.ReserveToolAttempt(ctx, sid, reporter, epoch, helper); err != nil {
+		t.Fatalf("the helper of generation 1: %v", err)
+	}
+	var outside bool
+	if err := l.pool.Read(ctx, pg.ReadCommitted, func(ctx context.Context, tx pg.Tx) error {
+		return tx.QueryRow(ctx, pg.Read(`select outside from public.launch_tickets where attempt_id = $1`,
+			helper.AttemptID)).Scan(&outside)
+	}); err != nil || outside {
+		t.Fatalf("the helper is recorded outside=%t, %v; want it inside its generation", outside, err)
+	}
+	// The executor's own process forks no helper: only the reaper the fixture handed the right to.
+	if granted, err := l.ConsumeLaunchTicket(ctx, sid, reporter, helper.AttemptID, helper.LauncherID,
+		executorForker()); err != nil || granted {
+		t.Fatalf("the executor's own tuple took the helper right: %v, %v; want no grant", granted, err)
+	}
+	if granted, err := l.ConsumeLaunchTicket(ctx, sid, reporter, helper.AttemptID, helper.LauncherID,
+		reaperForker()); err != nil || !granted {
+		t.Fatalf("the generation's reaper took its helper right: %v, %v", granted, err)
+	}
 }
 
 // settledIncarnations lists the incarnation of every aggregate the log wrote, in log order.
