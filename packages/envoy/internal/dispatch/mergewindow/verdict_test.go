@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
@@ -80,7 +81,12 @@ func (r *issueResults) unreadable(issue string) {
 func newVerdictRig(t *testing.T) *verdictRig {
 	t.Helper()
 	requireDatabaseInCI(t)
-	h := mergewindowtest.NewHarness(t, storetest.Open(t))
+	return newVerdictRigOn(t, storetest.Open(t))
+}
+
+func newVerdictRigOn(t *testing.T, database *store.Store) *verdictRig {
+	t.Helper()
+	h := mergewindowtest.NewHarness(t, database)
 	r := &verdictRig{h: h, store: mergebotstore.New(h.Store.Pool), results: &issueResults{failing: map[string]bool{}, rejected: map[string]bool{}}, base: h.Origin.SHA("main")}
 	bot := &mergebot.Bot{Modes: mergebot.Modes{mergewindowtest.Repo: mergebot.ModeStage}, Stagings: r.store, Results: r.results.at}
 	h.Evaluator.Bot = mergebot.View{Bot: bot, Store: r.store}

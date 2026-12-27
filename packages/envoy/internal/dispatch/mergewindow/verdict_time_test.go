@@ -10,27 +10,48 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/explaintest"
 	"github.com/sjawhar/envoy/internal/pglisten"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-const conflictEvery = 50
+const (
+	conflictEvery          = 50
+	conflictRequestsAtOnce = 4
+	windowPassGap          = 2 * time.Second
+
+	pushStatementLimit = 40
+	snapshotBlockLimit = 60_000
+	pushEvaluations    = 2
+)
 
 type pacedWorker struct {
 	mu        sync.Mutex
 	numbers   map[string]int
-	pace      time.Duration
 	pushed    string
 	peers     map[string]struct{}
 	coldPairs map[[2]int]struct{}
+
+	clock         *clocktest.Fake
+	pace          time.Duration
+	needed, asked int
+	held, longest int
+	answer        chan struct{}
 }
 
 func newPacedWorker(t *testing.T, open int, cold bool) (*pacedWorker, *conflicts.Client) {
@@ -50,11 +71,32 @@ func (w *pacedWorker) head(head string, number int) {
 	w.numbers[head] = number
 }
 
-func (w *pacedWorker) push(head string, number int, pace time.Duration) {
+func (w *pacedWorker) push(head string, number int, pace time.Duration, needed int) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	w.numbers[head] = number
-	w.pace, w.pushed, w.peers = pace, head, make(map[string]struct{})
+	w.pushed, w.peers = head, make(map[string]struct{})
+	w.pace, w.needed, w.answer = pace, needed, make(chan struct{})
+}
+
+func (w *pacedWorker) hold(questions int) <-chan struct{} {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.asked, w.held, w.longest = w.asked+questions, w.held+1, max(w.longest, questions)
+	answer := w.answer
+	if w.held == conflictRequestsAtOnce || w.asked >= w.needed {
+		w.clock.Advance(w.pace * time.Duration(w.longest))
+		close(answer)
+		w.held, w.longest, w.answer = 0, 0, make(chan struct{})
+	}
+	return answer
+}
+
+func (w *pacedWorker) reading() string {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return fmt.Sprintf("the worker was asked %d of the push's %d questions and holds %d requests, of the %d it answers at once",
+		w.asked, w.needed, w.held, conflictRequestsAtOnce)
 }
 
 func (w *pacedWorker) coldComparisons() int {
@@ -114,10 +156,8 @@ func (w *pacedWorker) serve(rw http.ResponseWriter, r *http.Request) {
 	}
 	w.mu.Unlock()
 	if pace > 0 {
-		timer := time.NewTimer(pace * time.Duration(len(req.Questions)))
-		defer timer.Stop()
 		select {
-		case <-timer.C:
+		case <-w.hold(len(req.Questions)):
 		case <-r.Context().Done():
 			return
 		}
@@ -135,6 +175,98 @@ func (w *pacedWorker) serve(rw http.ResponseWriter, r *http.Request) {
 		w.mu.Unlock()
 	}
 	_ = json.NewEncoder(rw).Encode(out)
+}
+
+const decisionStatement = "with next_decision as"
+
+type (
+	windowRun    struct{}
+	snapshotRead struct{}
+)
+
+type windowStatements struct {
+	mu               sync.Mutex
+	inPass, toDecide int
+	snapshot         []explaintest.Statement
+}
+
+func (s *windowStatements) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	if ctx.Value(windowRun{}) == nil {
+		return ctx
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.inPass++
+	sql := strings.TrimSpace(data.SQL)
+	if strings.HasPrefix(sql, decisionStatement) {
+		s.toDecide = max(s.toDecide, s.inPass)
+	}
+	if ctx.Value(snapshotRead{}) != nil && (strings.HasPrefix(sql, "select") || strings.HasPrefix(sql, "with")) {
+		s.snapshot = append(s.snapshot, explaintest.Statement{SQL: data.SQL, Args: slices.Clone(data.Args)})
+	}
+	return ctx
+}
+
+func (s *windowStatements) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+func (s *windowStatements) ofTheSnapshot(load func(context.Context, string, time.Time) (mergewindow.Snapshot, error)) func(context.Context, string, time.Time) (mergewindow.Snapshot, error) {
+	return func(ctx context.Context, repo string, now time.Time) (mergewindow.Snapshot, error) {
+		s.mu.Lock()
+		s.snapshot = nil
+		s.mu.Unlock()
+		return load(context.WithValue(ctx, snapshotRead{}, true), repo, now)
+	}
+}
+
+func (s *windowStatements) startPass() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.inPass = 0
+}
+
+func (s *windowStatements) startPush() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.toDecide = 0
+}
+
+func (s *windowStatements) mostToDecide() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.toDecide
+}
+
+func (s *windowStatements) lastSnapshot() []explaintest.Statement {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return slices.Clone(s.snapshot)
+}
+
+func requireSnapshotBlocks(t *testing.T, r *verdictRig, reads []explaintest.Statement) {
+	t.Helper()
+	if len(reads) == 0 {
+		t.Fatal("the window's snapshot sent no read, so none of its blocks were counted")
+	}
+	blocks, most, heaviest := int64(0), int64(0), json.RawMessage(nil)
+	for _, read := range reads {
+		plan := json.RawMessage(explaintest.ExplainBuffered(t, t.Context(), r.h.Store.Pool, read, "force_custom_plan", "json"))
+		var touched struct {
+			Hit  int64 `json:"Shared Hit Blocks"`
+			Read int64 `json:"Shared Read Blocks"`
+		}
+		if err := json.Unmarshal(plan, &touched); err != nil {
+			t.Fatalf("decode the plan of a snapshot read: %v\n%s", err, plan)
+		}
+		blocks += touched.Hit + touched.Read
+		if touched.Hit+touched.Read > most {
+			most, heaviest = touched.Hit+touched.Read, plan
+		}
+	}
+	t.Logf("the %d reads of the window's snapshot touch %d blocks", len(reads), blocks)
+	if blocks > snapshotBlockLimit {
+		t.Errorf("the %d reads of the window's snapshot touch %d blocks, want at most %d; the heaviest touches %d:\n%s",
+			len(reads), blocks, snapshotBlockLimit, most, explaintest.Outline(t, heaviest))
+	}
 }
 
 func verdictTimeNumbers() []int {
@@ -165,7 +297,13 @@ func runVerdictTime(t *testing.T, numbers []int, cold bool, bound, pushDelay tim
 	const wantHolders = "50,100,150,200,250,300"
 	open := len(numbers)
 	beforePush := fmt.Sprintf("%040x", 350)
-	r := newVerdictRig(t)
+	requireDatabaseInCI(t)
+	statements := &windowStatements{}
+	r := newVerdictRigOn(t, storetest.TracedStore(t, storetest.Open(t), statements))
+	r.h.Evaluator.Load = statements.ofTheSnapshot(r.h.Evaluator.Load)
+	view := r.h.Evaluator.Bot.(mergebot.View)
+	view.Takes = new(mergebot.TakeCache)
+	r.h.Evaluator.Bot = view
 	worker, client := newPacedWorker(t, open, cold)
 	r.h.Evaluator.Worker, r.h.Evaluator.Clock = client, nil
 	var answers mergewindow.Answers
@@ -221,12 +359,14 @@ func runVerdictTime(t *testing.T, numbers []int, cold bool, bound, pushDelay tim
 		for each statement execute function verdict_time_notify_decided()`)
 
 	r.h.Evaluator.OnEvaluation = nil
+	var evaluations atomic.Int64
 	var firstDecision <-chan struct{}
 	if withEvaluationHook {
 		evaluated := make(chan struct{})
 		firstDecision = evaluated
 		signalFirstDecision := sync.OnceFunc(func() { close(evaluated) })
 		r.h.Evaluator.OnEvaluation = func(context.Context, string, mergewindow.Snapshot, mergewindow.Evaluation) {
+			evaluations.Add(1)
 			signalFirstDecision()
 		}
 	} else {
@@ -240,7 +380,17 @@ func runVerdictTime(t *testing.T, numbers []int, cold bool, bound, pushDelay tim
 			for each statement execute function verdict_time_notify_initial()`)
 	}
 	t.Logf("merge-window evaluation callback installed: %t", r.h.Evaluator.OnEvaluation != nil)
-	ctx, cancel := context.WithCancel(context.Background())
+	windowClock := clock.Real()
+	r.h.Evaluator.OnPass = func(context.Context, string) { statements.startPass() }
+	if pushDelay > 0 {
+		held := clocktest.New(time.Now())
+		windowClock, worker.clock, r.h.Evaluator.Clock = held, held, held
+		r.h.Evaluator.OnPass = func(context.Context, string) {
+			statements.startPass()
+			held.Advance(windowPassGap)
+		}
+	}
+	ctx, cancel := context.WithCancel(context.WithValue(context.Background(), windowRun{}, true))
 	hub := &pglisten.Hub{Owner: "verdict-time-test", Dial: r.h.Store.Pool.Listener}
 	wake := hub.Wake(mergewindow.MergeWindowChannel)
 	journalChanged := hub.Wake("verdict_time_decided")
@@ -289,9 +439,11 @@ func runVerdictTime(t *testing.T, numbers []int, cold bool, bound, pushDelay tim
 
 	since := journalLastID(t, r)
 	pushed := fmt.Sprintf("%040x", 1_000_000+350)
-	worker.push(pushed, 350, pushDelay)
+	worker.push(pushed, 350, pushDelay, 2*(open-1))
 	t.Logf("push worker delay: %v per conflict question", pushDelay)
-	pushedAt := time.Now().UTC()
+	statements.startPush()
+	evaluated := evaluations.Load()
+	pushedAt := windowClock.Now().UTC()
 	r.h.Push(350, pushed)
 	if err := delivery.RecordWindowEvents(t.Context(), r.h.Store.Pool, nil, []string{mergewindowtest.Repo}, map[string]string{
 		"kind": "pr", "action": "synchronize", "repo": mergewindowtest.Repo, "number": "350", "head_sha": pushed,
@@ -299,7 +451,16 @@ func runVerdictTime(t *testing.T, numbers []int, cold bool, bound, pushDelay tim
 	}, nil, ""); err != nil {
 		t.Fatalf("journal the push of #350: %v", err)
 	}
-	requireDecidedWithin(t, r, journalChanged, "the push of #350", "push", pushed, since, bound)
+	requireDecidedWithin(t, r, worker, windowClock, pushedAt, journalChanged, "the push of #350", "push", pushed, since, bound)
+	sent, evaluated := statements.mostToDecide(), evaluations.Load()-evaluated
+	t.Logf("the pass that decided the push of #350 sent %d statements up to its decision; the window evaluated %d times since the push", sent, evaluated)
+	if sent == 0 || sent > pushStatementLimit {
+		t.Errorf("the pass that decided the push of #350 sent %d statements up to its decision, want 1 to %d for any number of open pull requests", sent, pushStatementLimit)
+	}
+	if evaluated > pushEvaluations {
+		t.Errorf("from the push of #350 to its decision the window evaluated %d times, want at most %d", evaluated, pushEvaluations)
+	}
+	requireSnapshotBlocks(t, r, statements.lastSnapshot())
 	if head, verdict, holders := decisionOf(t, r, 350); head != pushed || verdict != "held" || holders != wantHolders {
 		t.Fatalf("after the push, #350's decision is %s at %s held by %s; want held at %s by %s", verdict, head, holders, pushed, wantHolders)
 	}
@@ -314,8 +475,9 @@ func runVerdictTime(t *testing.T, numbers []int, cold bool, bound, pushDelay tim
 	}
 	since = journalLastID(t, r)
 	r.results.fail("ACME-1")
+	resultAt := windowClock.Now()
 	resultEvent := appendIssueEvent(t, r, "ACME-1", "result.recorded")
-	requireDecidedWithin(t, r, journalChanged, "the failed result of #1's issue", "result", strconv.FormatInt(resultEvent, 10), since, bound)
+	requireDecidedWithin(t, r, worker, windowClock, resultAt, journalChanged, "the failed result of #1's issue", "result", strconv.FormatInt(resultEvent, 10), since, bound)
 	if _, verdict, holders := decisionOf(t, r, 51); verdict != "free" {
 		t.Fatalf("after #1's results failed, #51's decision is %s by %s; want free", verdict, holders)
 	}
@@ -351,16 +513,16 @@ func journalLastID(t *testing.T, r *verdictRig) int64 {
 	return id
 }
 
-func requireDecidedWithin(t *testing.T, r *verdictRig, journalChanged <-chan struct{}, what, kind, sourceID string, since int64, bound time.Duration) {
+func requireDecidedWithin(t *testing.T, r *verdictRig, worker *pacedWorker, windowClock clock.Clock, at time.Time, journalChanged <-chan struct{}, what, kind, sourceID string, since int64, bound time.Duration) {
 	t.Helper()
 	type row struct {
-		id              int64
-		number          int
-		kind, sourceID  string
-		event, decision *time.Time
+		id             int64
+		number         int
+		kind, sourceID string
+		decision       *time.Time
 	}
 	readJournal := func() ([]row, bool) {
-		rows, err := r.h.Store.Pool.Query(t.Context(), `select id, number, kind, source_id, event_at, decided_at from merge_window_events
+		rows, err := r.h.Store.Pool.Query(t.Context(), `select id, number, kind, source_id, decided_at from merge_window_events
 			where repo = $1 and id > $2 order by id`, mergewindowtest.Repo, since)
 		if err != nil {
 			t.Fatal(err)
@@ -369,7 +531,7 @@ func requireDecidedWithin(t *testing.T, r *verdictRig, journalChanged <-chan str
 		var read []row
 		for rows.Next() {
 			var x row
-			if err := rows.Scan(&x.id, &x.number, &x.kind, &x.sourceID, &x.event, &x.decision); err != nil {
+			if err := rows.Scan(&x.id, &x.number, &x.kind, &x.sourceID, &x.decision); err != nil {
 				t.Fatal(err)
 			}
 			read = append(read, x)
@@ -386,8 +548,9 @@ func requireDecidedWithin(t *testing.T, r *verdictRig, journalChanged <-chan str
 		}
 		return read, found
 	}
-	timer := time.NewTimer(bound)
+	timer := windowClock.NewTimer(bound)
 	defer timer.Stop()
+	giveUp := testwait.Context(t)
 	var journal []row
 	expired := false
 	for {
@@ -408,17 +571,17 @@ func requireDecidedWithin(t *testing.T, r *verdictRig, journalChanged <-chan str
 		}
 		select {
 		case <-journalChanged:
-		case <-timer.C:
+		case <-timer.C():
 			expired = true
-		case <-t.Context().Done():
-			t.Fatalf("%s: waiting for a decided journal row: %v", what, t.Context().Err())
+		case <-giveUp.Done():
+			t.Fatalf("%s: no decided journal row when the test gave up, %s after the event on the window's clock; %s", what, windowClock.Now().Sub(at), worker.reading())
 		}
 	}
 	for _, x := range journal {
-		took := x.decision.Sub(*x.event)
+		took := x.decision.Sub(at)
 		t.Logf("%s: row %d (#%d %s) decided %s after its event", what, x.id, x.number, x.kind, took)
 		if took > bound {
-			t.Errorf("%s: row %d (#%d %s) was decided %s after its event at %s; want within %s", what, x.id, x.number, x.kind, took, x.event.Format(time.RFC3339Nano), bound)
+			t.Errorf("%s: row %d (#%d %s) was decided %s after its event at %s; want within %s", what, x.id, x.number, x.kind, took, at.Format(time.RFC3339Nano), bound)
 		}
 	}
 }
