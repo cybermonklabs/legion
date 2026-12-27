@@ -12,6 +12,7 @@ import (
 // The previous release serves beside this tree's migrations while a release rolls, and it serves
 // them alone after a rollback.
 func TestThePreviousReleaseServesTheSchemaOfThisTree(t *testing.T) {
+	t.Parallel()
 	build := openPreviousBuild(t)
 	b := &twoBuilds{dispatchPair: newPairOn(t, storetest.Open(t)), build: build}
 	previous := b.startPrevious(t, nil)
