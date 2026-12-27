@@ -238,6 +238,7 @@ go_test(
         "roleconfig_test.go",
         "round_eviction_test.go",
         "round_mark_test.go",
+        "round_stop_test.go",
         "schema_test.go",
         "selected_worker_test.go",
         "session_fault_test.go",

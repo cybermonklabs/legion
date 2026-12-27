@@ -27,14 +27,17 @@ func wantReadAsDecided(t *testing.T, g *rig, r *Runtime, loc runtime.Locator, wh
 	if state := actStateOf(t, g, r, testTree, pod); state != runtime.ActMade {
 		t.Errorf("ReadAct over the pod %s = %v, want the act made: the decision is the act, so a member's hold stands until the eviction", what, state)
 	}
-	if _, err := r.PodDrift(g.ctx, runtime.Known{Claim: loc.Claim, Locator: &loc}); err == nil || errors.Is(err, runtime.ErrPodGone) {
+	if _, err := r.PodDrift(g.ctx, runtime.Known{Claim: loc.Claim, Locator: &loc}); !errors.Is(err, runtime.ErrPodDecided) {
 		t.Errorf("PodDrift over the pod %s = %v, want it read as decided and still running: neither drift a round opens over nor a pod that is gone", what, err)
 	}
-	if _, err := r.IssuePodDrift(g.ctx, testTree, pod, []claim.Role{claim.RoleTester}); err == nil || errors.Is(err, runtime.ErrPodGone) {
+	if _, err := r.IssuePodDrift(g.ctx, testTree, pod, []claim.Role{claim.RoleTester}); !errors.Is(err, runtime.ErrPodDecided) {
 		t.Errorf("IssuePodDrift over the pod %s = %v, want it read as decided and still running", what, err)
 	}
-	if _, err := r.PodSlotsDrift(g.ctx, testTree, pod); err == nil || errors.Is(err, runtime.ErrPodGone) {
+	if _, err := r.PodSlotsDrift(g.ctx, testTree, pod); !errors.Is(err, runtime.ErrPodDecided) {
 		t.Errorf("PodSlotsDrift over the pod %s = %v, want it read as decided and still running", what, err)
+	}
+	if _, err := r.PodSlotsDrift(g.ctx, testTree, "uid-no-pod-of-this-sandbox"); err != nil {
+		t.Errorf("PodSlotsDrift over another uid than the decided pod's = %v, want nothing: the answer binds to the pod the caller names", err)
 	}
 }
 
@@ -52,6 +55,30 @@ func TestARoundsDecidedPodIsReadAsDecidedAndStillRunning(t *testing.T) {
 	wantReadAsDecided(t, g, r2, loc, "an update round decided to replace")
 	if held, read := r2.IssuePod(testTree); !read || held != recorded {
 		t.Errorf("IssuePod after the round's decision = %q, read %t; want the pod it decided to replace, %s, which stands until the launch evicts it", held, read, recorded)
+	}
+}
+
+func TestADecisionIsReadAfterARestartFromTheSandboxAlone(t *testing.T) {
+	t.Parallel()
+	g, r2, loc := roundOverDriftedPod(t)
+	name, recorded := loc.Sandbox.Name, loc.Sandbox.PodUID
+	g.eventually("the store to hold the round's decision", func() bool {
+		s, err := r2.storedSandbox(name)
+		return err == nil && s != nil && s.Annotations[roundDisplacedAnnotation] == recorded
+	})
+	r3 := secondRuntime(t, g, func(o *Options) { o.Image = nextImage })()
+	g.eventually("the restarted runtime's store to hold the Sandbox and its pod", func() bool {
+		s, err := r3.storedSandbox(name)
+		return err == nil && s != nil && s.Annotations[roundDisplacedAnnotation] == recorded && r3.storedPod(name) != nil
+	})
+	if _, err := r3.IssuePodDrift(g.ctx, testTree, recorded, []claim.Role{claim.RoleTester}); !errors.Is(err, runtime.ErrPodDecided) {
+		t.Fatalf("the restarted runtime reads the decided pod as %v, want it decided from the Sandbox's own annotations, which are all it holds", err)
+	}
+	if state := actStateOf(t, g, r3, testTree, recorded); state != runtime.ActMade {
+		t.Fatalf("the restarted runtime reads the act over the decided pod as %v, want the act made", state)
+	}
+	if _, err := r3.IssuePodDrift(g.ctx, testTree, "uid-another-pod", []claim.Role{claim.RoleTester}); !errors.Is(err, runtime.ErrPodGone) {
+		t.Fatalf("the restarted runtime reads another uid than the decided pod's as %v, want it gone: the answer binds to the recorded pod", err)
 	}
 }
 
