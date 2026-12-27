@@ -89,7 +89,7 @@ import { seedUnread } from "../threads/replies-fixture";
 import { writesOf } from "../writes/write-store";
 import { ConversationTab } from "./ConversationTab";
 import { conversationCommentsQuery } from "./conversation-comments";
-import { answeredWithErrorGuidance, safeRetryGuidance } from "./delivery";
+import { retryGuidance } from "./delivery";
 import { heldSends } from "./held-sends";
 import { threadReplySendKey } from "./usePhoneThread";
 
@@ -729,7 +729,7 @@ test("offers a message's mention Retry and Reply on a closed issue", async () =>
   }
 });
 
-test("a message's attempt its session answered with an error offers a mode change, not Retry", async () => {
+test("a message's attempt its session answered with an error offers Retry and a mode change", async () => {
   const stub = stubLists({
     comments: movedThreads([
       thread(
@@ -747,9 +747,11 @@ test("a message's attempt its session answered with an error offers a mode chang
 
   try {
     await screen.findByText(
-      wholeText(`session:s1… · failed · side turn failed. ${answeredWithErrorGuidance("card")}`)
+      wholeText(
+        `session:s1… · failed · side turn failed. The session answered with an error. ${retryGuidance}`
+      )
     );
-    expect(screen.queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();
     expect(screen.getByRole("button", { name: "Use Send instead" })).toBeTruthy();
   } finally {
     view.unmount();
@@ -758,7 +760,7 @@ test("a message's attempt its session answered with an error offers a mode chang
 });
 
 // If this test fails because it is brittle, delete it.
-test("a mention its session answered with an error is pointed at a new comment, not Retry", async () => {
+test("a mention its session answered with an error offers Retry, as one that reached nobody does", async () => {
   const mentioned = (id: string, session: string, deliveries: CommentDelivery[]): Comment =>
     comment(id, {
       body: `@${session} take a look`,
@@ -791,29 +793,25 @@ test("a mention its session answered with an error is pointed at a new comment, 
 
   try {
     await screen.findByText(
-      wholeText(`session:worker… · failed · worker failed. ${answeredWithErrorGuidance("mention")}`)
+      wholeText(
+        `session:worker… · failed · worker failed. The session answered with an error. ${retryGuidance}`
+      )
     );
     expect(document.querySelector('[data-agent-name="worker"] a')?.getAttribute("href")).toBe(
       "/agents/worker/live"
     );
-    screen.getByText(
-      wholeText(
-        `session:reviewer… · failed · reviewer failed. ${safeRetryGuidance("mention", "reviewer failed")}`
-      )
-    );
-    expect(screen.getAllByRole("button", { name: "Retry" })).toHaveLength(1);
+    screen.getByText(wholeText(`session:reviewer… · failed · reviewer failed. ${retryGuidance}`));
+    expect(screen.getAllByRole("button", { name: "Retry" })).toHaveLength(2);
     view.unmount();
 
     view = render(tab({ "CORE-1": issueState() }, true, queryClient, true));
     await screen.findByText(
-      wholeText(`session:worker… · failed · worker failed. ${answeredWithErrorGuidance("mention")}`)
-    );
-    screen.getByText(
       wholeText(
-        `session:reviewer… · failed · reviewer failed. ${safeRetryGuidance("mention", "reviewer failed")}`
+        `session:worker… · failed · worker failed. The session answered with an error. ${retryGuidance}`
       )
     );
-    expect(screen.getAllByRole("button", { name: "Retry" })).toHaveLength(1);
+    screen.getByText(wholeText(`session:reviewer… · failed · reviewer failed. ${retryGuidance}`));
+    expect(screen.getAllByRole("button", { name: "Retry" })).toHaveLength(2);
   } finally {
     view.unmount();
     stub.restore();
@@ -870,11 +868,7 @@ test("an attempt a post's delete ended offers no Retry or mode change, and a sta
     expect(
       screen.queryByText(wholeText(`session:worker… · failed · ${DELETED_POST_DELIVERY_ERROR}`))
     ).toBeNull();
-    screen.getByText(
-      wholeText(
-        `session:reviewer… · failed · reviewer failed. ${safeRetryGuidance("mention", "reviewer failed")}`
-      )
-    );
+    screen.getByText(wholeText(`session:reviewer… · failed · reviewer failed. ${retryGuidance}`));
     const card = (
       await screen.findByText(wholeText("session:s1… · Ended by the post's delete"))
     ).closest("[data-turn]") as HTMLElement;
@@ -2077,7 +2071,6 @@ test("a Reply to an ordinary comment fills in every mention it has now", async (
       comment("comment-a", {
         body: "Run the checks.",
         created_at: "2026-09-20T00:00:00Z",
-        send_key_form: "comment",
         mentions: [
           { delivery: "steer", session_id: "planner", target: "session:planner" },
           {
@@ -2108,14 +2101,14 @@ test("a Reply to an ordinary comment fills in every mention it has now", async (
   }
 });
 
-test("a Reply in a message-form thread whose first post only an edit gave a mention names nobody", async () => {
+test("a Reply in the thread of an old message whose mention only an edit gave names nobody", async () => {
   const user = userEvent.setup();
   const stub = stubLists({
     comments: [
       comment("comment-a", {
         body: "Run the checks.",
         created_at: "2026-09-20T00:00:00Z",
-        send_key_form: "message",
+        moved: true,
         mentions: [
           {
             added_at: "2026-10-12T00:30:00Z",
@@ -2158,7 +2151,7 @@ test("a reply into an agent thread that begins with /btw goes as BTW to the ment
       comment("comment-a", {
         body: "Run the checks.",
         created_at: "2026-09-20T00:00:00Z",
-        send_key_form: "message",
+        moved: true,
         mentions: [
           { delivery: "steer", session_id: "planner-session", target },
           {
@@ -2952,30 +2945,26 @@ const reached = mentionAttempt({
 });
 
 test.each([
-  ["a comment's own", { send_key_form: "comment" }, true],
-  ["a message's", { send_key_form: "message" }, true],
-  ["no", { send_key_form: null }, false],
-  ["an unstated", {}, false],
+  ["a comment", {}],
+  ["a post that was a message", { moved: true }],
 ] as const)(
-  "the card of a comment with %s key form words each mention's Retry and offers its other modes by that form",
-  async (_name, form, formed) => {
+  "the card of %s says what each mention's Retry is and offers its other modes",
+  async (_name, kind) => {
     const stub = stubLists({
       agents: [
         agent("worker-session", "Worker", ["steer", "btw"]),
         agent("reviewer-session", "Reviewer", ["steer", "btw"]),
       ],
-      comments: [comment("comment-1", { ...form, deliveries: [missed, reached] })],
+      comments: [comment("comment-1", { ...kind, deliveries: [missed, reached] })],
     });
     const view = render(tab({ "CORE-1": issueState() }, true, newQueryClient()));
     try {
       const list = await screen.findByRole("list", { name: "Mention deliveries" });
       await waitFor(() => expect(list).toHaveTextContent("Worker · failed"));
       const [worker, reviewer] = mentionRows(list);
-      expect(worker?.text).toContain(
-        safeRetryGuidance(formed ? "card" : "mention", RECEIPT_TIMEOUT_CAUSE)
-      );
-      expect(worker?.buttons).toEqual(formed ? ["Retry", "Use BTW instead"] : ["Retry"]);
-      expect(reviewer?.buttons).toEqual(formed ? ["Use Send instead"] : []);
+      expect(worker?.text).toContain(`${RECEIPT_TIMEOUT_CAUSE} ${retryGuidance}`);
+      expect(worker?.buttons).toEqual(["Retry", "Use BTW instead"]);
+      expect(reviewer?.buttons).toEqual(["Use Send instead"]);
     } finally {
       view.unmount();
       stub.restore();
@@ -3004,7 +2993,6 @@ test("a mention offers its other modes whatever its latest attempt's state, unti
           to("replied", {}),
           to("taken", { accepted_as: "user_turn" }),
         ],
-        send_key_form: "comment",
       }),
       comment("comment-2", {
         author: { id: "replied-session", kind: "session" },
@@ -3033,7 +3021,7 @@ test("a mention offers its other modes whatever its latest attempt's state, unti
 test("a mention's other mode its agent does not take is held, and says why", async () => {
   const stub = stubLists({
     agents: [agent("worker-session", "Worker", ["steer"])],
-    comments: [comment("comment-1", { deliveries: [missed], send_key_form: "comment" })],
+    comments: [comment("comment-1", { deliveries: [missed] })],
   });
   const view = render(tab({ "CORE-1": issueState() }, true, newQueryClient()));
   try {
@@ -3056,7 +3044,6 @@ test("a mention row sends its post again in another mode to the attempt's target
     agents: [agent("worker-session", "Worker", ["steer", "btw"])],
     comments: [
       comment("comment-1", {
-        send_key_form: "comment",
         body: "@Worker take a look",
         deliveries: [mentionAttempt({ error: "no live session worker" })],
         mentions: [

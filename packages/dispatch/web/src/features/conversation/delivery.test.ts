@@ -1,18 +1,12 @@
 import { expect, test } from "bun:test";
-import {
-  DELIVERY_DUPLICATE_WINDOW_MS,
-  KEPT_FORWARD_UNCONFIRMED_CAUSE,
-  RECEIPT_TIMEOUT_CAUSE,
-  STORE_UNCONFIRMED_CAUSE,
-} from "@legion/contracts/dispatch-api-constants";
+import { RECEIPT_TIMEOUT_CAUSE } from "@legion/contracts/dispatch-api-constants";
 import { NO_LIVE_SESSION } from "@legion/contracts/dispatch-api-limits";
 
 import {
   broadcastDelivery,
-  type DeliveryOutcome,
   deliveryModesOf,
   deliveryOutcomeState,
-  isSafeRetry,
+  failureGuidance,
   keptForRole,
   keptForRoleParts,
   noDeliveryLine,
@@ -20,46 +14,25 @@ import {
   queuedParts,
   replyDelivery,
   resendable,
+  retryGuidance,
   rowAnsweredWithError,
-  safeRetryGuidance,
   withGuidance,
 } from "./delivery";
 
-const now = Date.parse("2026-09-25T12:00:00Z");
-
-function attempt(overrides: Partial<DeliveryOutcome> = {}): DeliveryOutcome {
-  return { state: "failed", createdAt: new Date(now - 60_000).toISOString(), ...overrides };
-}
-
-test("a fresh failed attempt can still be promised a safe retry", () => {
-  expect(isSafeRetry(attempt(), now)).toBe(true);
+test("every failed attempt says that a Retry is a new request, and no other attempt does", () => {
+  expect(retryGuidance).toBe(
+    "A Retry is a new request: the agent may see this again, with a higher attempt number."
+  );
+  expect(failureGuidance({ state: "failed" })).toBe(retryGuidance);
+  expect(failureGuidance({ answeredWithError: true, state: "failed" })).toBe(
+    `The session answered with an error. ${retryGuidance}`
+  );
+  for (const state of ["pending", "sent", "queued"] as const) {
+    expect(failureGuidance({ state })).toBeUndefined();
+  }
 });
 
-test("a failed attempt older than the duplicate window cannot", () => {
-  const stale = attempt({
-    createdAt: new Date(now - DELIVERY_DUPLICATE_WINDOW_MS - 1000).toISOString(),
-  });
-  expect(isSafeRetry(stale, now)).toBe(false);
-});
-
-test("the boundary itself is outside the promise", () => {
-  const exactly = attempt({
-    createdAt: new Date(now - DELIVERY_DUPLICATE_WINDOW_MS).toISOString(),
-  });
-  expect(isSafeRetry(exactly, now)).toBe(false);
-  const justInside = attempt({
-    createdAt: new Date(now - DELIVERY_DUPLICATE_WINDOW_MS + 1000).toISOString(),
-  });
-  expect(isSafeRetry(justInside, now)).toBe(true);
-});
-
-test("a delivered attempt has no failure to retry", () => {
-  expect(isSafeRetry(attempt({ state: "sent" }), now)).toBe(false);
-  expect(isSafeRetry(attempt({ state: "pending" }), now)).toBe(false);
-});
-
-test("a queued attempt is never offered a retry, and reads as stored for a stopped session", () => {
-  expect(isSafeRetry(attempt({ state: "queued" }), now)).toBe(false);
+test("a queued attempt reads as stored for a stopped session", () => {
   expect(queuedParts({ sessionId: "s1", storedTitle: undefined })).toEqual([
     "Queued: ",
     { sessionId: "s1", storedTitle: undefined },
@@ -91,16 +64,6 @@ test("an attempt's state is read as one of the four, a queued one as queued", ()
   expect(deliveryOutcomeState("held")).toBe("sent");
 });
 
-test("an attempt the stream already had is not a safe retry either", () => {
-  expect(isSafeRetry(attempt({ state: "sent", duplicate: true }), now)).toBe(false);
-  expect(isSafeRetry(attempt({ duplicate: true }), now)).toBe(false);
-});
-
-test("an attempt the session answered with an error is not offered a same-mode retry", () => {
-  expect(isSafeRetry(attempt({ answeredWithError: true }), now)).toBe(false);
-  expect(isSafeRetry(attempt({ answeredWithError: false }), now)).toBe(true);
-});
-
 test("a deleted post is sent again in no mode, and a standing one still may be", () => {
   expect(resendable({ at: "2026-09-25T11:59:00Z", by: { id: "alice", kind: "user" } })).toBe(false);
   expect(resendable({ at: "2026-09-25T11:59:00Z", by: null })).toBe(false);
@@ -114,36 +77,13 @@ test("a row reads as answered with an error only when a send that reached the li
   expect(rowAnsweredWithError({ state: "sent", envelope_id: "envelope-1" })).toBe(false);
 });
 
-test("a client whose clock trails the server still gets the safe retry", () => {
-  const stamped = new Date(now).toISOString();
-  for (const skew of [2_000, 30_000, 300_000]) {
-    expect(isSafeRetry(attempt({ createdAt: stamped }), now - skew)).toBe(true);
-  }
-});
-
-test("an unparseable timestamp is not promised anything", () => {
-  expect(isSafeRetry(attempt({ createdAt: "not a date" }), now)).toBe(false);
-});
-
 test("the guidance is separated from a cause that has no trailing punctuation", () => {
-  expect(withGuidance(`Failed: ${NO_LIVE_SESSION}`, "Retry won't deliver it twice.")).toBe(
-    `Failed: ${NO_LIVE_SESSION}. Retry won't deliver it twice.`
+  expect(withGuidance(`Failed: ${NO_LIVE_SESSION}`, "Try again.")).toBe(
+    `Failed: ${NO_LIVE_SESSION}. Try again.`
   );
-  expect(withGuidance(`Failed: ${RECEIPT_TIMEOUT_CAUSE}`, "Retry won't deliver it twice.")).toBe(
-    `Failed: ${RECEIPT_TIMEOUT_CAUSE} Retry won't deliver it twice.`
+  expect(withGuidance(`Failed: ${RECEIPT_TIMEOUT_CAUSE}`, "Try again.")).toBe(
+    `Failed: ${RECEIPT_TIMEOUT_CAUSE} Try again.`
   );
-});
-
-test("the mode-change clause is offered only for a send that may have landed, and never on a mention", () => {
-  const modeChange = "sending in a different mode delivers it again";
-  expect(safeRetryGuidance("card", RECEIPT_TIMEOUT_CAUSE)).toContain(modeChange);
-  expect(safeRetryGuidance("card", STORE_UNCONFIRMED_CAUSE)).toContain(modeChange);
-  expect(safeRetryGuidance("card", KEPT_FORWARD_UNCONFIRMED_CAUSE)).toContain(modeChange);
-  expect(safeRetryGuidance("card", `${NO_LIVE_SESSION} s1`)).not.toContain(modeChange);
-  expect(safeRetryGuidance("card", null)).not.toContain(modeChange);
-  expect(safeRetryGuidance("mention", RECEIPT_TIMEOUT_CAUSE)).not.toContain(modeChange);
-  expect(safeRetryGuidance("mention", STORE_UNCONFIRMED_CAUSE)).not.toContain(modeChange);
-  expect(safeRetryGuidance("mention", KEPT_FORWARD_UNCONFIRMED_CAUSE)).not.toContain(modeChange);
 });
 
 test("a plain message is a Send unless every addressed session takes Aside and one refuses Send", () => {

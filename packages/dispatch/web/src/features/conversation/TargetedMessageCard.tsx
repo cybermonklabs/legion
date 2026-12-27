@@ -17,8 +17,6 @@ import {
   duplicateText,
   endedByDeleteText,
   failureGuidance,
-  type GuidanceSurface,
-  isSafeRetry,
   MODE_LABELS,
   queuedAttemptParts,
   resendable,
@@ -77,7 +75,7 @@ function deliveryHeadline(
   answeredBy: Actor | undefined,
   delivery: TargetedMessageAttempt | undefined,
   targetName: AgentPart,
-  surface: GuidanceSurface | undefined
+  retryable: boolean
 ): { parts: AgentPart[]; asking: boolean } {
   if (answeredBy !== undefined)
     return { parts: ["Answered by ", { actor: answeredBy }], asking: false };
@@ -90,7 +88,7 @@ function deliveryHeadline(
   }
   if (delivery?.state === "failed") {
     const cause = failedText(delivery);
-    const guidance = surface === undefined ? undefined : failureGuidance(delivery, surface);
+    const guidance = retryable ? failureGuidance(delivery) : undefined;
     return {
       parts: [guidance === undefined ? cause : withGuidance(cause, guidance)],
       asking: false,
@@ -125,16 +123,16 @@ function attemptSummary(attempt: TargetedMessageAttempt, targetName: AgentPart):
 export function DeliveryStatus({
   answeredBy,
   deliveries,
-  guidance,
+  retryable,
   targetName,
 }: {
   answeredBy?: Actor;
   deliveries: readonly TargetedMessageAttempt[];
-  guidance: GuidanceSurface | undefined;
+  retryable: boolean;
   targetName: AgentPart;
 }): ReactNode {
   const delivery = deliveries.at(-1);
-  const headline = deliveryHeadline(answeredBy, delivery, targetName, guidance);
+  const headline = deliveryHeadline(answeredBy, delivery, targetName, retryable);
   return (
     <>
       <p className={`mt-2 text-sm font-semibold ${textPrimaryOnSurface}`}>
@@ -207,14 +205,12 @@ export function DeliveryRetry({
   latest,
   onRetry,
   retrying,
-  surface,
   targetName,
 }: {
   capabilities: RetryCapabilities;
   latest: TargetedMessageAttempt | undefined;
   onRetry: (delivery: MessageDeliveryMode) => void;
   retrying: boolean;
-  surface: GuidanceSurface;
   targetName: AgentPart;
 }): ReactNode {
   const tabAgents = useTabAgents();
@@ -223,11 +219,9 @@ export function DeliveryRetry({
       ? capabilities.judged
       : capabilitiesForTarget(capabilities.tabTarget, tabAgents);
   const mode = latest?.delivery ?? "steer";
-  const sameModeRetry = latest !== undefined && isSafeRetry(latest);
-  if (!sameModeRetry && surface === "mention") return null;
   return (
     <div className="mt-3 flex flex-wrap gap-3">
-      {!sameModeRetry ? null : (
+      {latest?.state !== "failed" ? null : (
         <div>
           <Button
             {...heldPress(retrying, () => onRetry(mode))}
@@ -243,16 +237,14 @@ export function DeliveryRetry({
           )}
         </div>
       )}
-      {surface === "mention" ? null : (
-        <OtherModes
-          capabilities={taken}
-          onRetry={onRetry}
-          retrying={retrying}
-          targetName={targetName}
-          used={mode}
-          variant="secondary"
-        />
-      )}
+      <OtherModes
+        capabilities={taken}
+        onRetry={onRetry}
+        retrying={retrying}
+        targetName={targetName}
+        used={mode}
+        variant="secondary"
+      />
     </div>
   );
 }
@@ -270,7 +262,6 @@ interface TargetedMessageCardProps {
   readonly replyDisabled?: boolean;
   readonly register?: DwellRef;
   readonly retrying?: boolean;
-  readonly surface: GuidanceSurface;
   readonly targetName: AgentPart;
   readonly thread?: ReactNode;
   readonly turnID: string;
@@ -289,7 +280,6 @@ export function TargetedMessageCard({
   register,
   replyDisabled = false,
   retrying = false,
-  surface,
   targetName,
   thread,
   turnID,
@@ -315,7 +305,7 @@ export function TargetedMessageCard({
       <DeliveryStatus
         answeredBy={answeredBy}
         deliveries={deliveries}
-        guidance={retry === undefined ? undefined : surface}
+        retryable={retry !== undefined}
         targetName={targetName}
       />
       {retry === undefined ? null : (
@@ -324,7 +314,6 @@ export function TargetedMessageCard({
           latest={deliveries.at(-1)}
           onRetry={retry}
           retrying={retrying}
-          surface={surface}
           targetName={targetName}
         />
       )}

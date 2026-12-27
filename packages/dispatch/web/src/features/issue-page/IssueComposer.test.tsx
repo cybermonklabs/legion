@@ -685,7 +685,7 @@ test("a Reply in a message-form thread whose first post only an edit gave a ment
   );
   reads.comments.push(
     commentRecord("comment-3", ALICE, "Run the relay checks", {
-      send_key_form: "message",
+      moved: true,
       mentions: [
         {
           added_at: "2026-10-12T00:30:00Z",
@@ -722,7 +722,7 @@ test("a reply into an agent thread that begins with /btw goes as BTW to the ment
   );
   reads.comments.push(
     commentRecord("comment-3", ALICE, "Run the relay checks", {
-      send_key_form: "message",
+      moved: true,
       mentions: [
         { delivery: "steer", session_id: PLANNER.id, target },
         {

@@ -68,16 +68,17 @@ export function replyParentOf(
 
 interface Mentioning {
   readonly mentions?: readonly { readonly added_at?: string; readonly target: string }[] | null;
-  readonly send_key_form?: "comment" | "message" | null;
+  readonly moved?: boolean;
 }
 
 /**
- * The parties a reply to `post` goes to. A post in the message form goes by the mentions it was
- * written with, since an edit never gave a message a target; any other comment by all it has now.
+ * The parties a reply to `post` goes to. A post that was a message, or stands in the thread of one,
+ * goes by the mentions it was written with, since an edit never gave a message a target; any other
+ * comment by all it has now.
  */
 export function replyTargets(post: Mentioning): readonly string[] {
   return (post.mentions ?? []).flatMap((mention) =>
-    post.send_key_form === "message" && mention.added_at !== undefined ? [] : [mention.target]
+    post.moved === true && mention.added_at !== undefined ? [] : [mention.target]
   );
 }
 

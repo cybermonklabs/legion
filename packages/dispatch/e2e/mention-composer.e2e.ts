@@ -614,38 +614,47 @@ test("E7b and Retry: removing a prefilled mention creates a plain reply, and ret
   }
 });
 
-test("a duplicated mention delivery says the listener already had it, and offers no safe retry", async ({
+test("a Retry of a mention that was delivered reaches the agent again, as a new attempt", async ({
   browser,
 }) => {
   await setLiveSessions([planner]);
   await createProject({ key: "CORE", name: "Core" });
-  const issue = await createIssue({ project: "CORE", title: "Duplicate mention" });
+  const issue = await createIssue({ project: "CORE", title: "Repeated mention" });
   const comment = await createComment(issue.key, {
     body: "@Planner take a look",
     delivery: "steer",
     mentions: [{ target: "session:planner" }],
   });
+  const attempts = async () =>
+    (await listComments(issue.key))
+      .find(({ id }) => id === comment.id)
+      ?.deliveries?.map(({ attempt, duplicate, state }) => ({ attempt, duplicate, state }));
   await expect
-    .poll(
-      async () =>
-        (await listComments(issue.key))
-          .find(({ id }) => id === comment.id)
-          ?.deliveries?.map(({ attempt, duplicate, state }) => ({ attempt, duplicate, state })),
-      { message: "the mention's first attempt was not recorded sent", timeout: 0 }
-    )
+    .poll(attempts, {
+      message: "the mention's first attempt was not recorded sent",
+      timeout: 0,
+    })
     .toEqual([{ attempt: 1, duplicate: false, state: "sent" }]);
   await retryCommentDelivery(comment.id, { delivery: "steer", target: "session:planner" });
+  await expect
+    .poll(attempts, { message: "the Retry's own attempt was not recorded sent", timeout: 0 })
+    .toEqual([
+      { attempt: 1, duplicate: false, state: "sent" },
+      { attempt: 2, duplicate: false, state: "sent" },
+    ]);
+  const key = `${comment.id}:session:planner:steer`;
+  expect((await getSentMessages()).map((sent) => sent["idempotency_key"])).toEqual([
+    key,
+    `${key}:2`,
+  ]);
 
   const alice = await asUser(browser, "alice");
   try {
     const page = await alice.newPage();
     await page.goto(`/issues/${issue.key}/conversation`);
     const deliveries = page.getByRole("list", { name: "Mention deliveries" });
-    await expect(deliveries).toContainText(
-      "Delivered by an earlier attempt, so not delivered again"
-    );
-    await expect(deliveries).not.toContainText("Retry won't deliver it twice");
-    await expect(deliveries.getByRole("button", { name: "Retry" })).toHaveCount(0);
+    await expect(deliveries.getByRole("listitem")).toHaveCount(2);
+    await expect(deliveries).not.toContainText("Delivered by an earlier send");
   } finally {
     await alice.close();
   }

@@ -139,7 +139,6 @@ const createdComment: Comment = {
   artifact_id: null,
   direct_session_id: null,
   broadcast_id: null,
-  send_key_form: null,
   ask_id: null,
   reply_block: null,
   author: { id: "alice", kind: "user" },

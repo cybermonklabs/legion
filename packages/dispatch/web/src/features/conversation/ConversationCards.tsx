@@ -53,8 +53,6 @@ import {
   duplicateText,
   endedByDeleteText,
   failureGuidance,
-  guidanceSurface,
-  isSafeRetry,
   keptForRole,
   MODE_LABELS,
   queuedAttemptParts,
@@ -193,7 +191,7 @@ function CommentDeliveryList({
   replies,
   retrying,
 }: {
-  comment: Pick<CommentWithTrees, "body" | "body_tree" | "id" | "send_key_form">;
+  comment: Pick<CommentWithTrees, "body" | "body_tree" | "id">;
   deleted: PostDeletion | null;
   deliveries: readonly CommentDeliveryAttempt[];
   onRetry: (delivery: CommentDeliveryAttempt, recipient: AgentPart) => void;
@@ -210,7 +208,6 @@ function CommentDeliveryList({
     [comment.body, comment.body_tree]
   );
   const offered = resendable(deleted);
-  const surface = guidanceSurface(comment);
   const latest = latestAttempts(deliveries);
   return (
     <ul
@@ -219,20 +216,12 @@ function CommentDeliveryList({
     >
       {deliveries.map((delivery) => {
         const capabilities = capabilitiesForTarget(delivery.target, agents);
-        const outcome = {
-          state: delivery.state,
-          createdAt: delivery.created_at,
-          duplicate: delivery.duplicate,
-          answeredWithError: delivery.answeredWithError,
-          error: delivery.error,
-        };
         const actionable =
           offered &&
           latest.get(delivery.target) === delivery.attempt &&
-          (surface === "mention" || !targetHasPost(comment, delivery, replies));
-        const safeRetry = actionable && isSafeRetry(outcome);
+          !targetHasPost(comment, delivery, replies);
         const canRetry = capabilities === undefined || capabilities.includes(delivery.delivery);
-        const guidance = actionable ? failureGuidance(outcome, surface) : undefined;
+        const guidance = actionable ? failureGuidance(delivery) : undefined;
         const recipient = targetPart(delivery.target, mentionTitles);
         const ended = delivery.state === "failed" && delivery.error === DELETED_POST_DELIVERY_ERROR;
         const withdrawn = delivery.withdrawn_at != null;
@@ -264,7 +253,7 @@ function CommentDeliveryList({
                 : ` · ${guidance === undefined ? delivery.error : withGuidance(delivery.error, guidance)}`}
               {delivery.error === null && guidance !== undefined ? ` · ${guidance}` : ""}
             </span>
-            {!canRetry || !safeRetry ? null : (
+            {!canRetry || !actionable || delivery.state !== "failed" ? null : (
               <button
                 className={`min-h-8 font-medium refused:cursor-not-allowed refused:opacity-50 ${linkText}`}
                 {...heldPress(retrying, () => onRetry(delivery, recipient))}
@@ -273,7 +262,7 @@ function CommentDeliveryList({
                 {retrying ? "Retrying…" : "Retry"}
               </button>
             )}
-            {!actionable || surface === "mention" ? null : (
+            {!actionable ? null : (
               <OtherModes
                 capabilities={capabilities}
                 onRetry={(mode) => onRetry({ ...delivery, delivery: mode }, recipient)}

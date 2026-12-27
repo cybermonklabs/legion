@@ -35,7 +35,7 @@ import {
   capabilityLabel,
   deliveryMode,
   MODE_LABELS,
-  strandedRetryGuidance,
+  retryGuidance,
 } from "../conversation/delivery";
 import {
   capabilitiesForTarget,
@@ -144,7 +144,7 @@ function BroadcastRecipientRow({
         <DeliveryStatus
           answeredBy={answeredBy}
           deliveries={attempts}
-          guidance={answeredBy === undefined && latest.state === "failed" ? "card" : undefined}
+          retryable={answeredBy === undefined}
           targetName={recipientAgent}
         />
       )}
@@ -154,7 +154,6 @@ function BroadcastRecipientRow({
           latest={latest}
           onRetry={retry.mutate}
           retrying={retrying}
-          surface="card"
           targetName={recipientAgent}
         />
       ) : latest === undefined || stranded ? (
@@ -167,7 +166,7 @@ function BroadcastRecipientRow({
             Retry
           </button>
           <p className={`mt-1 text-xs ${textMutedOnCanvas}`}>
-            {strandedRetryGuidance(latest?.delivery ?? delivery, latest?.createdAt)}
+            {`Nobody is carrying this send. Retry uses ${MODE_LABELS[latest?.delivery ?? delivery]} again. ${retryGuidance}`}
           </p>
         </div>
       ) : null}

@@ -20,7 +20,6 @@ export function commentDeliveryFields(): Pick<
   | "direct_session_id"
   | "mentions"
   | "reply_block"
-  | "send_key_form"
 > {
   return {
     answers: null,
@@ -32,7 +31,6 @@ export function commentDeliveryFields(): Pick<
     direct_session_id: null,
     mentions: [],
     reply_block: null,
-    send_key_form: null,
   };
 }
 
@@ -116,7 +114,7 @@ export function movedMessage(
     resolved: false,
     resolved_at: null,
     resolved_by: null,
-    send_key_form: "message",
+    moved: true,
     suggestion: null,
     turn: null,
   };

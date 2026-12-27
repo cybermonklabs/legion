@@ -73,7 +73,7 @@ import { messageDeliveryFields } from "./delivery-fixture";
 import "../agent-view/AgentConversationPage";
 import "../margin/Margin";
 import "./BroadcastPage";
-import { safeRetryGuidance } from "../conversation/delivery";
+import { retryGuidance } from "../conversation/delivery";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import type { AgentPart } from "../refs/AgentName";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
@@ -1903,7 +1903,7 @@ test.each([
   }
 );
 
-test("Agents offers a mention's Retry alone, in a mention's words, on a comment with no key form", async () => {
+test("Agents offers a failed post's Retry and its other mode, and says the agent may see it again", async () => {
   const user = userEvent.setup();
   const failed = failedAttempt("message-1", "btw");
   const root = message("Can this ship?", {
@@ -1912,16 +1912,14 @@ test("Agents offers a mention's Retry alone, in a mention's words, on a comment 
   });
   const page = renderAgents({
     listedAgents: steerCapableAgents(),
-    rows: [{ ...agentRow({ message: root, replies: [] }), send_key_form: null }],
+    rows: [agentRow({ message: root, replies: [] })],
   });
   try {
     const planner = card(await screen.findByRole("region", { name: "Agents" }), "Planner");
     await expand(user, planner, "Planner");
-    await within(planner).findByText(
-      `Failed: ${RECEIPT_TIMEOUT_CAUSE} ${safeRetryGuidance("mention", RECEIPT_TIMEOUT_CAUSE)}`
-    );
+    await within(planner).findByText(`Failed: ${RECEIPT_TIMEOUT_CAUSE} ${retryGuidance}`);
     expect(within(planner).getByRole("button", { name: "Retry" })).toBeEnabled();
-    expect(within(planner).queryByRole("button", { name: /^Use .* instead$/ })).toBeNull();
+    expect(within(planner).getByRole("button", { name: "Use Send instead" })).toBeEnabled();
   } finally {
     page.view.unmount();
     page.restore();

@@ -31,8 +31,6 @@ import {
   deliveryOutcomeState,
   duplicateText,
   failureGuidance,
-  guidanceSurface,
-  isSafeRetry,
   keptForRole,
   queuedAttemptParts,
   rowAnsweredWithError,
@@ -233,6 +231,7 @@ function AskThreadFacts({
 }
 
 interface Delivery extends DeliveryOutcome {
+  readonly duplicate: boolean;
   readonly error: string | null;
   readonly key: string;
   readonly keptFor: string | undefined;
@@ -303,23 +302,20 @@ function ItemControls({
   const anchored = comment?.anchor !== null && comment?.anchor !== undefined;
   const own = isReader(comment?.author, viewer);
   const deleted = postDeletion(comment) !== null;
-  const surface = comment === undefined ? "mention" : guidanceSurface(comment);
   const latest = latestAttempts(comment?.deliveries ?? []);
   const pending = actions.pendingActionIds.has(item.id) || reading.includes(item.id);
   const control = `${pageHeaderControl} aria-busy:opacity-50`;
   const deliveries: Delivery[] = (comment?.deliveries ?? []).map((row) => ({
     answeredWithError: rowAnsweredWithError(row),
-    createdAt: row.created_at,
     duplicate: row.duplicate,
     error: row.error,
     key: `${row.target}:${row.attempt}`,
     keptFor: keptForRole(row.target, row.session_id) ? row.target : undefined,
     mode: deliveryMode(row.delivery) ?? "steer",
     offered:
-      surface === "mention" ||
-      (!deleted &&
-        latest.get(row.target) === row.attempt &&
-        !targetHasPost({ id: row.comment_id }, row, comments.data ?? [])),
+      !deleted &&
+      latest.get(row.target) === row.attempt &&
+      !targetHasPost({ id: row.comment_id }, row, comments.data ?? []),
     recipient: recipient(row.session_id, undefined, row.target),
     retry: (mode, bounds) => api.createCommentDelivery(row.comment_id, row.target, mode, bounds),
     state: deliveryOutcomeState(row.state),
@@ -431,7 +427,7 @@ function ItemControls({
       {deliveries.length === 0 ? null : (
         <ul className={`flex flex-col gap-0.5 text-xs ${pageMutedText}`} data-deliveries="">
           {deliveries.map((delivery) => {
-            const guidance = delivery.offered ? failureGuidance(delivery, surface) : undefined;
+            const guidance = delivery.offered ? failureGuidance(delivery) : undefined;
             return (
               <li
                 className="flex flex-wrap items-center gap-x-2"
@@ -461,7 +457,7 @@ function ItemControls({
                     ? ""
                     : ` · ${guidance === undefined ? delivery.error : withGuidance(delivery.error, guidance)}`}
                 </span>
-                {delivery.offered && isSafeRetry(delivery) ? (
+                {delivery.offered && delivery.state === "failed" ? (
                   <button
                     aria-busy={retry.isPending || undefined}
                     className={control}
@@ -474,7 +470,7 @@ function ItemControls({
                     {CONTROL_LABELS.retry}
                   </button>
                 ) : null}
-                {delivery.offered && surface === "card" ? (
+                {delivery.offered ? (
                   <OtherModes
                     capabilities={undefined}
                     onRetry={(mode) => retry.mutate({ delivery, mode })}

@@ -15,24 +15,20 @@ test.each([
     ["session:a", "role:b"],
   ],
 ])(
-  "a reply in a thread whose first post has the message form and mentions %s",
+  "a reply in the thread of a post that was a message and mentions %s",
   (_name, mentions, targets) => {
-    const root = { mentions, send_key_form: "message" } as const;
+    const root = { mentions, moved: true };
     expect(replyTargets(root)).toEqual(targets);
     expect(agentThreadOf(root, [])?.target).toBe(targets.length === 1 ? targets[0] : undefined);
   }
 );
 
-test.each([["comment"], [null], [undefined]] as const)(
-  "a reply to a comment whose form is %s fills in every mention it has now",
-  (form) => {
-    const both = { mentions: [added("role:b"), written("session:a")], send_key_form: form };
-    expect(replyTargets(both)).toEqual(["role:b", "session:a"]);
-    expect(agentThreadOf(both, [])).toBeUndefined();
-    const edited = { mentions: [added("session:a")], send_key_form: form };
-    expect(agentThreadOf(edited, [])?.target).toBe("session:a");
-  }
-);
+test("a reply to a comment that was no message goes to every mention it has now", () => {
+  const both = { mentions: [added("role:b"), written("session:a")] };
+  expect(replyTargets(both)).toEqual(["role:b", "session:a"]);
+  expect(agentThreadOf(both, [])).toBeUndefined();
+  expect(agentThreadOf({ mentions: [added("session:a")] }, [])?.target).toBe("session:a");
+});
 
 function attempt(
   delivery: string,

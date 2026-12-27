@@ -148,7 +148,6 @@ function comment(
     artifact_id: null,
     direct_session_id: null,
     broadcast_id: null,
-    send_key_form: null,
     ask_id: null,
     author: { id: "alice", kind: "user" },
     body,
@@ -1158,7 +1157,7 @@ test("a reply in an Inbox agent thread that begins with /btw goes as BTW to the 
   spy("getIssue", { closed_at: null } as unknown as IssueDetails);
   serveCommentThread([
     comment("comment-1", "The retry budget is too small.", {
-      send_key_form: "message",
+      moved: true,
       mentions: [
         { delivery: "steer", session_id: "planner", target: "session:planner" },
         {

@@ -196,7 +196,7 @@ test("a reply into an agent thread that begins with /btw goes as BTW to the ment
   const read: CommentRead = {
     comment: {
       ...comment("c-agent", "Run the checks.", BEFORE, { id: READER, kind: "user" }),
-      send_key_form: "message",
+      moved: true,
       mentions: [
         { delivery: "steer", session_id: PLANNER.id, target },
         {

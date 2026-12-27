@@ -68,12 +68,7 @@ import {
 } from "../../theme/shell-classes";
 import { replyParentOf } from "../conversation/composer-model";
 import { listedReplies } from "../conversation/conversation-model";
-import {
-  attemptsToSession,
-  deliveryModesOf,
-  guidanceSurface,
-  MODE_LABELS,
-} from "../conversation/delivery";
+import { attemptsToSession, deliveryModesOf, MODE_LABELS } from "../conversation/delivery";
 import { useHeldSends } from "../conversation/held-sends";
 import { ReplyTurn, ThreadReplies } from "../conversation/ReplyTurn";
 import { capabilitiesForTarget, TargetedMessageCard } from "../conversation/TargetedMessageCard";
@@ -257,7 +252,6 @@ function AgentExchangeReply({
               answeredBy: answer?.author,
               attempts: deliveryAttempts(attempts, rowTarget(agent)),
               retry: replyRetry({ judged: capabilities }, retry),
-              surface: guidanceSurface(reply),
               targetName: rowTarget(agent),
             }
       }
@@ -357,7 +351,6 @@ function AgentTargetedMessage({
       onRetry={retry.mutate}
       replyDisabled={replyDisabled}
       retrying={retry.isPending}
-      surface={guidanceSurface(read)}
       targetName={rowTarget(agent)}
       thread={
         replies.length === 0 ? null : (

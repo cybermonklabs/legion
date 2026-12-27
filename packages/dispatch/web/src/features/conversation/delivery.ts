@@ -3,12 +3,10 @@ import {
   DELIVERY_ATTEMPT_STATES,
   DELIVERY_CAPABILITIES,
   DELIVERY_DUPLICATE_WINDOW_HOURS,
-  DELIVERY_DUPLICATE_WINDOW_MS,
   type DeliveryAttemptState,
-  POSSIBLY_DELIVERED_CAUSES,
 } from "@legion/contracts/dispatch-api-constants";
 
-import type { Comment, CommentDelivery } from "../../api/types";
+import type { CommentDelivery } from "../../api/types";
 import { compareTimestamps } from "../../lib/timestamps";
 import type { AgentPart } from "../refs/AgentName";
 import { sessionOfAddress } from "../refs/party-mention";
@@ -145,8 +143,6 @@ export function broadcastDelivery(
 
 export interface DeliveryOutcome {
   readonly state: DeliveryAttemptState;
-  readonly createdAt: string;
-  readonly duplicate?: boolean;
   readonly answeredWithError?: boolean;
 }
 
@@ -157,33 +153,12 @@ export function rowAnsweredWithError(row: {
   return row.state === "failed" && row.envelope_id !== null;
 }
 
-export type GuidanceSurface = "card" | "mention";
-
-export function guidanceSurface(post: Pick<Comment, "send_key_form">): GuidanceSurface {
-  return post.send_key_form == null ? "mention" : "card";
-}
-
-const unlessRestarted = "unless the session restarted since it was sent";
-
-function insideDuplicateWindow(createdAt: string, now: number): boolean {
-  const age = now - Date.parse(createdAt);
-  return Number.isFinite(age) && age < DELIVERY_DUPLICATE_WINDOW_MS;
-}
-
-export function isSafeRetry(attempt: DeliveryOutcome, now: number = Date.now()): boolean {
-  return (
-    attempt.state === "failed" &&
-    attempt.duplicate !== true &&
-    attempt.answeredWithError !== true &&
-    insideDuplicateWindow(attempt.createdAt, now)
-  );
-}
-
 export function resendable(deleted: PostDeletion | null | undefined): boolean {
   return deleted === null || deleted === undefined;
 }
 
-export const duplicateText = `Delivered by an earlier attempt, so not delivered again ${unlessRestarted}`;
+export const duplicateText =
+  "Delivered by an earlier send, so not delivered again unless the session restarted since it was sent";
 
 export const endedByDeleteText = "Ended by the post's delete";
 
@@ -212,41 +187,14 @@ export function queuedAttemptParts(recipient: AgentPart, kept: boolean): AgentPa
   return kept ? keptForRoleParts(recipient) : queuedParts(recipient);
 }
 
-export function safeRetryGuidance(surface: GuidanceSurface, cause?: string | null): string {
-  const safe = `Retry won't deliver it twice ${unlessRestarted}`;
-  if (surface === "mention" || cause == null || !POSSIBLY_DELIVERED_CAUSES.includes(cause)) {
-    return `${safe}.`;
-  }
-  return `${safe}; sending in a different mode delivers it again.`;
-}
+export const retryGuidance =
+  "A Retry is a new request: the agent may see this again, with a higher attempt number.";
 
-export function answeredWithErrorGuidance(surface: GuidanceSurface): string {
-  const answered = "The session answered with an error";
-  return surface === "card"
-    ? `${answered}; send it in another mode instead.`
-    : `${answered}; mention it in a new comment to send it again.`;
-}
-
-export function failureGuidance(
-  attempt: DeliveryOutcome & { readonly error?: string | null },
-  surface: GuidanceSurface,
-  now: number = Date.now()
-): string | undefined {
-  if (isSafeRetry(attempt, now)) return safeRetryGuidance(surface, attempt.error);
-  if (attempt.answeredWithError === true) return answeredWithErrorGuidance(surface);
-  return undefined;
-}
-
-export function strandedRetryGuidance(
-  mode: MessageDeliveryMode,
-  createdAt: string | undefined,
-  now: number = Date.now()
-): string {
-  const retry = `Nobody is carrying this send. Retry uses ${MODE_LABELS[mode]} again`;
-  if (createdAt === undefined || insideDuplicateWindow(createdAt, now)) {
-    return `${retry}, which cannot deliver it twice ${unlessRestarted}.`;
-  }
-  return `${retry}, and may deliver it twice: the send is older than the window in which a repeat is recognised.`;
+export function failureGuidance(attempt: DeliveryOutcome): string | undefined {
+  if (attempt.state !== "failed") return undefined;
+  return attempt.answeredWithError === true
+    ? `The session answered with an error. ${retryGuidance}`
+    : retryGuidance;
 }
 
 export function withGuidance(cause: string, guidance: string): string {
