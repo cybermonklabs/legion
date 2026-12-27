@@ -92,6 +92,10 @@ type Exemption struct {
 // file alone, so a holder of the same name in another file of store, an init among them, is judged.
 const movedPostsCopyReason = "it makes the comment of each message until the message tables are deleted"
 
+// baseSendersReason is the reason of each exemption of the frozen copy of the base's predicates, which
+// no server runs.
+const baseSendersReason = "a frozen copy of what the pinned base's senders read, which the tests of this release run"
+
 // Exemptions is every place that may name a message table for as long as the message tables
 // exist. No entry is reported for naming none: an exemption outlasts any one reader.
 var Exemptions = []Exemption{
@@ -99,6 +103,9 @@ var Exemptions = []Exemption{
 	{Package: "internal/dispatch/store", File: "moved_posts_copy.go", Holder: "MarkMovedPostsCopyDone", Reason: movedPostsCopyReason},
 	{Package: "internal/dispatch/asof", Holder: "shadows", Reason: "the list of the tables a past-time read shadows names each table the database holds while it holds it"},
 	{Package: "internal/dispatch/asof", Holder: "CutReadTables", Reason: "the list of the tables a past-time read reads under a predicate names each table the database holds while it holds it"},
+	{Package: "internal/dispatch/releaseonepin", File: "base_senders.go", Holder: "LaterReleasePostSQL", Reason: baseSendersReason},
+	{Package: "internal/dispatch/releaseonepin", File: "base_senders.go", Holder: "LaterReleaseMessageAttemptSQL", Reason: baseSendersReason},
+	{Package: "internal/dispatch/releaseonepin", File: "guard_skips.go", Holder: "GuardSkips", Reason: baseSendersReason},
 	{Package: "internal/lint/itemwriters", Holder: "itemRowTables", Reason: "a code rule's own list of the tables it holds writers of"},
 	{Package: "internal/lint/searchlabel", Holder: "Columns", Reason: "a code rule's own list of the tables it holds writers of"},
 	{Package: "internal/lint/lockwaits", Holder: "Exemptions", Reason: "a code rule's own list of the statements that wait for a lock on purpose, which names the copy of the moved posts' reads of the message tables"},

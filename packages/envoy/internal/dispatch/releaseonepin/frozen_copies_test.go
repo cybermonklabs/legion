@@ -26,7 +26,8 @@ const (
 	baseSchemaFile   = "packages/envoy/internal/contracts/dispatch_frame_generated.go"
 	frozenSchemaFile = "packages/contracts/fixtures/base-dispatch-frame-schema.json"
 	baseReaderFile   = "packages/envoy/internal/contracts/dispatch_frame.go"
-	baseSendersFile  = "packages/envoy/internal/dispatch/outbox/intents.go"
+	basePackages     = "packages/envoy/internal/dispatch/"
+	baseSendersFile  = basePackages + "model/model.go"
 )
 
 type frozenCopy struct {
@@ -52,7 +53,34 @@ func frozenCopies(t *testing.T) []frozenCopy {
 				withCommentOf([]byte(dispatchFrameSchemaJSON))(t, schema), 1)
 		}},
 		{"the reader", PayloadReaderCommit, reader, baseReaderFile, inPackage("contracts", "releaseonepin")},
-		{"the base senders' predicates", BaseSendersCommit, nil, baseSendersFile, func(*testing.T, []byte) []byte { return nil }},
+		{"the base senders' predicates", BaseSendersCommit, readLocalFile(t, "base_senders.go"), baseSendersFile, senderPredicates},
+	}
+}
+
+// senderPredicates is the part of the base's model file that base_senders.go copies.
+func senderPredicates(t *testing.T, base []byte) []byte {
+	t.Helper()
+	const first, after = "// OwnerlessCommentSQL is ", "// LaterReleaseSendsAloneSQL is "
+	_, rest, begun := bytes.Cut(base, []byte("\n"+first))
+	part, _, ended := bytes.Cut(rest, []byte("\n"+after))
+	if !begun || !ended {
+		t.Fatalf("the base's model file holds no part from %q to %q", first, after)
+	}
+	return append([]byte("package releaseonepin\n\n"+first), part...)
+}
+
+// If this test fails because it is brittle, delete it.
+func TestTheBaseSkipsWhereGuardSkipsSays(t *testing.T) {
+	t.Parallel()
+	pin, checkout := pinnedCommit(t), testcheckout.Dir(t)
+	files := map[string][]byte{}
+	for _, skip := range GuardSkips {
+		if files[skip.File] == nil {
+			files[skip.File] = gitBlob(t, checkout, pin, basePackages+skip.File)
+		}
+		if held := bytes.Count(files[skip.File], []byte(skip.Source)); held != skip.Count {
+			t.Errorf("%s: %s at %s holds %s %d times, want %d: read the base's senders again", skip.Site, skip.File, pin, skip.Source, held, skip.Count)
+		}
 	}
 }
 

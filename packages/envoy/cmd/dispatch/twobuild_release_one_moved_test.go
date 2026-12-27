@@ -664,7 +664,7 @@ func TestAKeptRoleCopysEndIsSettledByReleaseOne(t *testing.T) {
 	cursorWait := time.Now()
 	base.createIssueIn(t, roll.project, "Release one kept-role wake", "# Spec\n\nA base write that wakes the base's outbox.\n")
 	testwait.Until(t, "the base's kept-role expiry pass to read past the notices of release 1's attempts and of its own role message while the test holds the owner lock of "+
-		issue+", taking no owner lock and reading no owner key for them ("+releaseOneLacksKeptExpirySkip+" where it does not)", func() (string, bool) {
+		issue+", taking no owner lock and reading no owner key for them", func() (string, bool) {
 		cursor := releaseOneKeptExpiryCursor(t, roll.database)
 		return fmt.Sprintf("cursor %d, notices %d to %d", cursor, first, last), cursor >= last
 	})
@@ -672,10 +672,10 @@ func TestAKeptRoleCopysEndIsSettledByReleaseOne(t *testing.T) {
 	for _, post := range []string{carried, ownerless} {
 		kept := retried[post]
 		if attempt := releaseOneAttemptOf(t, roll.database, post, target, kept.attempt); attempt.State != model.DeliveryStateQueued {
-			t.Errorf("the base's kept-role expiry pass settled release 1's attempt %d of %s, which reads %s: %s", kept.attempt, post, attempt.State, releaseOneLacksKeptExpirySkip)
+			t.Errorf("the base's kept-role expiry pass settled release 1's attempt %d of %s, which reads %s", kept.attempt, post, attempt.State)
 		}
 		if records := releaseOneKeptRecords(t, roll.database, kept); !slices.Contains(records, listenerwire.DispatchPostComment) {
-			t.Errorf("the base's pass kept no record of the end of release 1's copy of %s, whose records are of kinds %v: %s", post, records, releaseOneLacksKeptExpirySkip)
+			t.Errorf("the base's pass kept no record of the end of release 1's copy of %s, whose records are of kinds %v", post, records)
 		}
 	}
 	letGo()
@@ -704,8 +704,7 @@ func TestAKeptRoleCopysEndIsSettledByReleaseOne(t *testing.T) {
 	})
 	t.Logf("phase=base prune wait elapsed=%s", time.Since(pruneWait))
 	if records := releaseOneKeptRecords(t, roll.database, aged); !slices.Contains(records, listenerwire.DispatchPostComment) {
-		t.Errorf("the comment-kind record of the end of release 1's copy of %s is gone with the message-kind one past 73 hours: the base pruned it (%s)",
-			ownerless, releaseOneLacksKeptExpirySkip)
+		t.Errorf("the comment-kind record of the end of release 1's copy of %s is gone with the message-kind one past 73 hours: the base pruned it", ownerless)
 	}
 
 	head = roll.startHead(t)

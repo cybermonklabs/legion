@@ -21,7 +21,7 @@
 --
 -- The release before this one reads no comment in its count, and its worker takes a pending row of
 -- a kind its expansion has no rule for as reaching no ask and deletes it (refs' expand and
--- keptPendingReach at a8f01faa), so it serves on this schema unchanged.
+-- keptPendingReach at 31d2a5f8), so it serves on this schema unchanged.
 --
 -- Each statement is a `create function`, a `create trigger` or an `alter table ... enable always
 -- trigger`, each locking comments alone and reading no row; a `create trigger` or an `enable always
