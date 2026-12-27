@@ -261,6 +261,7 @@ interface FixtureInputs {
   fixtureKey?: string;
   env?: Record<string, string>;
   missingDownloaderConfig?: boolean;
+  race?: boolean;
   bazelrc?: string | Uint8Array;
   laterCommands?: string[];
   otherEnv?: Record<string, string>;
@@ -275,6 +276,7 @@ async function prepareFixtures(
     env = {},
     laterCommands = [],
     missingDownloaderConfig = false,
+    race,
     bazelrc,
     otherEnv = {},
     extraRules = [],
@@ -292,7 +294,7 @@ async function prepareFixtures(
   const config = join(root, "config.json");
   writeFileSync(
     config,
-    JSON.stringify({ steps: [{ dir: ".", packages: [`./${packageDir}`], tests: ["TestFixture"] }] })
+    JSON.stringify({ race, steps: [{ dir: ".", packages: [`./${packageDir}`], tests: ["TestFixture"] }] })
   );
   writeFileSync(
     join(root, packageDir, "fixture_test.go"),
@@ -348,6 +350,10 @@ if command == 'query':
     assert '--output=streamed_jsonproto' in args, args
     query = Path(next(arg.split('=', 1)[1] for arg in args if arg.startswith('--query_file=')))
     assert query.read_text().strip() == 'set("${cli}:*")'
+    if 'PLANT_FIXTURE_QUERY_FAILURE' in os.environ:
+        print('query context', file=sys.stderr)
+        print('ERROR: planted fixture query failure', file=sys.stderr)
+        sys.exit(42)
     print(Path('graph.ndjson').read_text(), end='')
 elif command == 'build':
     assert label in args, args
@@ -494,6 +500,38 @@ prepareGate.describe("Bazel preparation through daemon_go_fixtures", () => {
       ["cquery", ...zig],
       ["info"],
     ]);
+  });
+
+  test("passes race configuration to both fixture builds and the configured query", async () => {
+    const root = realpathSync(scratch());
+    const result = await prepareFixtures(root, { race: true });
+    expect(result.status).toBe(0);
+    expect(
+      result.calls.filter(([, ...args]) => args.includes("--config=race")).map(([cmd]) => cmd)
+    ).toEqual(["build", "build", "cquery"]);
+    expect(result.env).toBe(`LEGION_TEST_FIXTURE_CLI=${join(root, fixtureOutput)}\0`);
+  });
+
+  test("keeps query failure context without a Python traceback", async () => {
+    const result = await prepareFixtures(realpathSync(scratch()), {
+      env: { PLANT_FIXTURE_QUERY_FAILURE: "1" },
+    });
+    expect(result.status).toBe(3);
+    expect(result.setupFailed).toBe(true);
+    expect(result.calls.map(([cmd]) => cmd)).toEqual(["query"]);
+    expect(result.stderr).toContain("query context\nERROR: planted fixture query failure\n");
+    expect(result.stderr).not.toContain("Traceback");
+  });
+
+  test("reports the missing staged downloader configuration without a Python traceback", async () => {
+    const root = realpathSync(scratch());
+    const result = await prepareFixtures(root, { missingDownloaderConfig: true });
+    expect(result.status).toBe(3);
+    expect(result.setupFailed).toBe(true);
+    expect(result.calls).toEqual([]);
+    expect(result.stderr).toContain("No such file or directory");
+    expect(result.stderr).toContain(join(root, "tools/.github/actions/setup-bazel/downloader.cfg"));
+    expect(result.stderr).not.toContain("Traceback");
   });
 
   for (const [name, bazelrc] of [

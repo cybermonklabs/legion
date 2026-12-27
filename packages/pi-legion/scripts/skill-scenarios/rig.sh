@@ -470,19 +470,19 @@
 #                                 read before the controls is not built again for `head`
 #   SKILL_SCENARIOS_PREBUILT_TEXTS  absolute directory of the current checkout's three e2e-tagged
 #                                 Go test executables, named workflow.test, daemon.test and api.test
-#   SKILL_SCENARIOS_PREBUILT_KEY   label-texts.sh key of the tree the executables were built from
+#   SKILL_SCENARIOS_PREBUILT_KEY   label-texts.sh key of the tree the executables and plugin
+#                                 archives were built from
 #   SKILL_SCENARIOS_PREBUILT_LISTENER, SKILL_SCENARIOS_PREBUILT_FIXTUREBUCKETS,
 #   SKILL_SCENARIOS_PREBUILT_CONNECTIONS, SKILL_SCENARIOS_PREBUILT_DISPATCH,
 #   SKILL_SCENARIOS_PREBUILT_LOOPBACKHOST
 #                                 absolute executable paths for this checkout; historical
 #                                 Dispatch checkouts still build their own server
 #   SKILL_SCENARIOS_PREBUILT_PLUGINS  absolute directory of pi-envoy.tgz and pi-legion.tgz, packed
-#                                 from this checkout as lib/pack-plugin.sh packs them;
-#                                 `profile` installs them instead of packing both again
-#   SKILL_SCENARIOS_REQUIRE_PREBUILT  1 refuses host Go builds and plugin packs for the current
-#                                 checkout when its prebuilt programs or
-#                                 SKILL_SCENARIOS_PREBUILT_PLUGINS are missing or its tree changed;
-#                                 historical checkouts still build their own code
+#                                 by lib/pack-plugin.sh from this checkout; profile installs them
+#                                 without packing again when its tree key matches
+#   SKILL_SCENARIOS_REQUIRE_PREBUILT  1 refuses host Go builds and plugin packing for the current
+#                                 checkout when its prebuilts or key are missing or its tree changed;
+#                                 historical checkouts still build and pack their own code
 #   SKILL_SCENARIOS_SOURCE_FEATURES  the original source head's feature record, which
 #                                 `source-features` writes before any control's tree exists: it
 #                                 alone decides every arm's sets (owner-cases.ts ownerCasesSet),
@@ -1489,11 +1489,11 @@ start_listener() {
 
 current_prebuilt() {
   local key
+  [ "$(cd "$1" && pwd -P)" = "$root" ] || return 1
   if [ -z "${SKILL_SCENARIOS_PREBUILT_KEY:-}" ]; then
     [ "${SKILL_SCENARIOS_REQUIRE_PREBUILT:-}" != 1 ] || { echo "skill-scenarios: SKILL_SCENARIOS_PREBUILT_KEY is missing" >&2; exit 1; }
     return 1
   fi
-  [ "$(cd "$1" && pwd -P)" = "$root" ] || return 1
   key=$(bash "$root/packages/pi-legion/scripts/skill-scenarios/label-texts.sh" key "$1") || {
     [ "${SKILL_SCENARIOS_REQUIRE_PREBUILT:-}" != 1 ] || exit 1
     return 1
@@ -3228,7 +3228,12 @@ run_forward() {
 }
 
 build_label_texts() {
-  if [ "${SKILL_SCENARIOS_PATH_CHECK:-}" = 1 ]; then label_texts build --compile; else label_texts build; fi
+  if [ "${SKILL_SCENARIOS_PATH_CHECK:-}" = 1 ] ||
+    { [ "${scenario:-}" = controller-p0 ] && [ -n "${SKILL_SCENARIOS_PREBUILT_TEXTS:-}" ] && current_prebuilt "$co"; }; then
+    label_texts build --compile
+  else
+    label_texts build
+  fi
 }
 
 cmd_forward_cell() {

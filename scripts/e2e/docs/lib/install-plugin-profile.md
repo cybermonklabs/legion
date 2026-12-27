@@ -49,8 +49,9 @@ Each item below names a flag, then what it means.
 
 - `--tarball <file>`
 
-  optional: an archive made by `lib/pack-plugin.sh`, installed without packing the checkout again.
-  Refused when empty, when the file is missing, or when its npm package name differs from `--package`'s manifest.
+  optional: a tarball made by [`lib/pack-plugin.sh`](./pack-plugin.md#libpack-pluginsh), installed without packing again.
+  The skill-scenario rig passes the current checkout's `rig_plugins` archives through `SKILL_SCENARIOS_PREBUILT_PLUGINS` only with a matching source-tree key.
+  An empty value, a missing file or a manifest naming another package than `packages/<package>/package.json` is refused.
 
 The first four flags are required; each refusal names its flag and exits 2.
 Stdout is exactly one line, the installed manifest's path as `HOME=<home> OMP_PROFILE=<name> omp plugin list --json` reports the plugin;
