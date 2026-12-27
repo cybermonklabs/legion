@@ -14,5 +14,7 @@ body: |-
   checks each eligible change. Messages, document edits and changes that notify
   an agent still wait for the person. A spec suggestion can include a separate
   message to the issue's agent. Undo reports sent messages without recalling them.
+  Undo restores a direct spec edit as a new version. If the document changed
+  again, Undo keeps the newer text and reports the conflict instead.
   Set DISPATCH_AGENT_PLAN_CONFIDENCE from the held-out decision evaluation to
   enable drafting. With no policy, Do refuses to draft and other runs continue.

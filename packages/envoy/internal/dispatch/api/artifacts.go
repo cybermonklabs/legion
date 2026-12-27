@@ -1829,6 +1829,11 @@ func (s *server) applyEdits(w http.ResponseWriter, r *http.Request, input editAr
 		return
 	}
 	defer tx.Rollback(r.Context())
+	mutation := goingMutation(r.Context())
+	if err := mutation.prepareIssueWrite(r.Context(), tx); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	eventOwner := ownerForArtifact(artifact)
 	status, err := s.requireOpenOwnerStatus(r.Context(), tx, eventOwner)
 	if err != nil {
@@ -1845,7 +1850,6 @@ func (s *server) applyEdits(w http.ResponseWriter, r *http.Request, input editAr
 	}
 	documentCtx, ledger := s.deps.Docs.Join(r.Context(), tx)
 	defer ledger.Discard()
-	mutation := goingMutation(r.Context())
 	documentCtx, err = mutation.guardDocument(documentCtx, artifact)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -1858,7 +1862,43 @@ func (s *server) applyEdits(w http.ResponseWriter, r *http.Request, input editAr
 		s.writeHandlerError(w, r, &docs.ErrInvalidPrecondition{Reason: "provide exactly one of document or blocks"})
 		return
 	}
-	edit, err := s.deps.Docs.ApplyOps(documentCtx, artifact.ID, input.Ops, actor, documentPrecondition(input.Precondition, input.DeleteCount))
+	var prior string
+	if mutation != nil {
+		// Capture the exact reviewed text, including live changes that have not
+		// settled into a numbered version yet. Never trust a worker's preimage.
+		if err := s.deps.Docs.JoinWrite(documentCtx, artifact.ID); err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+		heads, err := readArtifactHeads(documentCtx, tx, []string{artifact.ID})
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+		current, token, err := s.deps.Docs.TextWithToken(documentCtx, artifact.ID)
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+		if heads[artifact.ID].newest() != mutation.document.Version || token != mutation.document.Token {
+			s.writeHandlerError(w, r, errIssueChanged())
+			return
+		}
+		prior = current
+	}
+	var edit docs.EditOutcome
+	precondition := documentPrecondition(input.Precondition, input.DeleteCount)
+	if mutation != nil && mutation.restoreDocument != nil {
+		// Only the reversal of a recorded landing can supply restoreDocument.
+		// ReplaceText checks the whole-document token again inside the edit.
+		_, err = s.deps.Docs.ReplaceText(documentCtx, artifact.ID, *mutation.restoreDocument, actor, precondition)
+		if err == nil {
+			edit.Changed = true
+			edit.Written, edit.Token, err = s.deps.Docs.TextWithToken(documentCtx, artifact.ID)
+		}
+	} else {
+		edit, err = s.deps.Docs.ApplyOps(documentCtx, artifact.ID, input.Ops, actor, precondition)
+	}
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -1942,7 +1982,7 @@ func (s *server) applyEdits(w http.ResponseWriter, r *http.Request, input editAr
 		}
 		keep = func(ctx context.Context, tx pgx.Tx) error {
 			mutation.answerBody = goingValue(responsePayload)
-			return mutation.keep(ctx, tx, nil, http.StatusOK)
+			return mutation.keepDocument(ctx, tx, prior, version.Number, edit.Token)
 		}
 	}
 	if err := ledger.CommitReading(r.Context(), keep); err != nil {

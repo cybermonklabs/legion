@@ -272,6 +272,45 @@ func TestCommandDocumentExplicitDirectEditCreatesVersion(t *testing.T) {
 		t.Fatalf("decode the versioned edit response: %v", err)
 	}
 	requireCommandDocumentEditResult(t, result)
+	res := reverseCommand(f.alice, commandBarRuns+"/"+plan.Run)
+	requireCommandStatus(t, "undo the unchanged direct edit", res, http.StatusOK)
+	undo := decodeBody[goingplan.Undo](t, res)
+	if len(undo.Lines) != 1 || len(undo.Lines[0].Fields) != 1 || !undo.Lines[0].Fields[0].OK {
+		t.Fatalf("missing direct edit reversal: %s", res.Body)
+	}
+	f.requireDocument(t, "after explicit Undo", commandDocumentState{commandDocumentBefore, 3, 3})
+	replay := reverseCommand(f.alice, commandBarRuns+"/"+plan.Run)
+	requireCommandStatus(t, "repeat Undo", replay, http.StatusOK)
+	f.requireDocument(t, "after repeated Undo", commandDocumentState{commandDocumentBefore, 3, 3})
+}
+
+func TestCommandDirectUndoKeepsTheLaterWriter(t *testing.T) {
+	t.Parallel()
+	f := seedCommandDocument(t, newCommandWitness(t))
+	args := f.directEdit()
+	args["artifact"] = f.artifact
+	plan := f.approveDocument(t, "Edit the spec directly. "+commandDocumentWords, agentwire.PlanChange{
+		Tool: commandDocumentEditTool, Arguments: commandJSON(t, args),
+	}, 0)
+	path := strings.ReplaceAll(goingtools.Document, "{id}", f.artifact) + "/edits"
+	other := dispatchRequest(t, f.bob, http.MethodPost, path, map[string]any{
+		"ops": []map[string]string{{"op": "replace", "find": "Harbour access.", "with": "Updated harbour access."}},
+		"summary": "Note the later change",
+	}, "")
+	requireCommandStatus(t, "another person edits the spec", other, http.StatusOK)
+	later := commandDocumentState{strings.Replace(commandDocumentAfter, "Harbour access.", "Updated harbour access.", 1), 3, 3}
+	f.requireDocument(t, "before conflicting Undo", later)
+	res := reverseCommand(f.alice, commandBarRuns+"/"+plan.Run)
+	requireCommandStatus(t, "undo after another writer", res, http.StatusOK)
+	undo := decodeBody[goingplan.Undo](t, res)
+	if len(undo.Lines) != 1 || len(undo.Lines[0].Fields) != 1 {
+		t.Fatalf("missing conflict report: %s", res.Body)
+	}
+	field := undo.Lines[0].Fields[0]
+	if field.OK || field.Field != "document" || field.By == nil || field.By.ID != commandWitnessBob {
+		t.Fatalf("later writer not identified: %+v", field)
+	}
+	f.requireDocument(t, "after conflicting Undo", later)
 }
 
 func TestCommandDocumentUndoRejectsOnlyItsOpenSuggestion(t *testing.T) {

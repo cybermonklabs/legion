@@ -54,7 +54,9 @@ for (const action of ["Approve selected", "Reject"] as const) {
       })),
       http.put(`${path}/reversal`, async ({ request }) => {
         reversals.push(await request.text());
-        return Response.json({ run: "r1", lines: [{ plan: 2, row: 2, fields: [{ field: "title", ok: false, message: "Kept the later edit" }] }] });
+        return Response.json({ run: "r1", lines: [{ plan: 2, row: 2, fields: [
+          { field: "title", ok: false, message: "Kept the later edit", by: { kind: "user", id: "bob" } },
+        ] }] });
       })
     );
     const view = render(
@@ -83,7 +85,7 @@ for (const action of ["Approve selected", "Reject"] as const) {
       await waitFor(() => expect(screen.queryByRole("form", { name: "Review changes" })).toBeNull());
       if (approved) {
         await user.click(await screen.findByRole("button", { name: "Undo" }));
-        await screen.findByText("title: Kept the later edit");
+        await screen.findByText("title: Kept the later edit (bob)");
         expect(reversals).toEqual([""]);
       } else {
         expect(screen.queryByRole("button", { name: "Undo" })).toBeNull();

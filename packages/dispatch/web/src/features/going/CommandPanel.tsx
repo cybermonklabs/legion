@@ -223,7 +223,14 @@ function Turn({ id, login, send }: { id: string; login: string; send: (input: Co
       {block && <AnswerBlock block={block} whole />}
       {plan && <PlanReview key={plan.version} plan={plan} refresh={refresh} />}
       {undoable && !receipt && <Button pending={undo.isPending} onClick={() => undo.mutate()} type="button" variant="secondary-compact">Undo</Button>}
-      {receipt?.lines?.map((line) => <p key={`${line.plan}/${line.row}`}>{line.fields?.map((item) => `${item.field}: ${item.message || (item.ok ? "undone" : "kept")}`).join(" · ")}</p>)}
+      {receipt?.lines?.map((line) => (
+        <p key={`${line.plan}/${line.row}`}>
+          {line.fields?.map((item) => {
+            const result = item.message || (item.ok ? "undone" : "kept");
+            return `${item.field}: ${result}${item.by?.id ? ` (${item.by.id})` : ""}`;
+          }).join(" · ")}
+        </p>
+      ))}
       {active && <Button pending={stop.isPending} onClick={() => stop.mutate()} type="button" variant="secondary-compact">Stop</Button>}
       {run.data.finished_at && (
         <form className="space-y-2" onSubmit={(event) => { event.preventDefault(); follow("ask"); }}>

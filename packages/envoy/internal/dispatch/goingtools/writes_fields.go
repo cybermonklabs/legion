@@ -152,10 +152,11 @@ var fieldWrites = map[string]fieldWrite{
 		},
 	},
 	"dispatch_doc_edit": {
-		class: DocumentEdit, undo: NotUndone, event: "artifact.version",
+		class: DocumentEdit, undo: WriteBack, event: "artifact.version",
 		routes: []Route{{
 			Method: http.MethodPost, Pattern: Document + "/edits", Path: map[string]string{"id": "artifact"},
 			Relations: []string{"mentions", "needs", "serves"},
+			UndoRoutes: []string{http.MethodPost + " " + Document + "/edits"},
 		}},
 	},
 }
