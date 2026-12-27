@@ -405,8 +405,6 @@ func (f namedPersonFixture) checkNamedPersonRoute(t *testing.T, version string, 
 		accept(accessRestricted, accessOwner, true)
 		accept(accessOwner, namedPersonOwnerListed, true)
 		accept(accessOwner, namedPersonOwnerUnlisted, false)
-		// The person this one replaces is one the restricted member may not see.
-		accept(accessRestricted, namedPersonAuthor, true)
 
 		if route.markdownMention() {
 			for _, named := range outside {
@@ -421,6 +419,7 @@ func (f namedPersonFixture) checkNamedPersonRoute(t *testing.T, version string, 
 		f.checkNamedPersonRefusals(t, outside, http.StatusBadRequest, code, true, openID, func(id, named string) *httptest.ResponseRecorder {
 			return send(id, accessRestricted, named)
 		})
+		accept(accessRestricted, namedPersonAuthor, true)
 	})
 
 	for _, target := range route.refused {
