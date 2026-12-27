@@ -1,0 +1,24 @@
+# nats-ci-stream-info-moved-to-private-projects: the webhook listener's grant drops its info of the CI stream and the private-projects bucket's calls take it, so the auth service's answer to a webhook listener still holds $JS.API.STREAM.INFO.ENVOY_CI_EVENTS and a static webhook listener host no longer does.
+# package: ./infra/core/
+# must fail: TestTheBarrierDenyHoldsOnASnapshot
+--- a/packages/envoy/natsgrant/lanes.go
++++ b/packages/envoy/natsgrant/lanes.go
+@@ -47,7 +47,7 @@
+ 	grant.Publish = append(grant.Publish, topology.CICopiesSubjects, topology.CIReceiptsSubjects)
+ 	grant.Publish = append(grant.Publish, "$JS.API.STREAM.INFO.ENVOY_CI_COPIES")
+ 	grant.Subscribe = append(grant.Subscribe, CICopyAdvisories()...)
+-	grant.Publish = append(grant.Publish, jsAPI+"STREAM.INFO."+topology.CIEventsStream, jsAPI+"STREAM.CREATE."+topology.CIEventsStream)
++	grant.Publish = append(grant.Publish, jsAPI+"STREAM.CREATE."+topology.CIEventsStream)
+ 	for _, store := range table {
+ 		if store.Name() == topology.CIEventsStream {
+ 			grant.Publish = append(grant.Publish, declaredConsumerCalls(store)...)
+--- a/packages/envoy/natsgrant/natsgrant.go
++++ b/packages/envoy/natsgrant/natsgrant.go
+@@ -691,6 +691,7 @@
+ 		jsAPI+"CONSUMER.CREATE."+stream+".>",
+ 		jsAPI+"CONSUMER.DELETE."+stream+".>",
+ 		jsFlow+stream+".>",
++		jsAPI+"STREAM.INFO."+topology.CIEventsStream,
+ 	)
+ 	if write {
+ 		calls = append(calls, "$KV."+bus.PrivateProjectsBucket+".>")

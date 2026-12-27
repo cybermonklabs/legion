@@ -25,6 +25,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/fileerr"
 	"github.com/sjawhar/envoy/internal/cipher/api"
 	"github.com/sjawhar/envoy/internal/cipher/appops"
@@ -33,6 +34,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/exchange"
 	"github.com/sjawhar/envoy/internal/cipher/identity"
 	"github.com/sjawhar/envoy/internal/cipher/identity/boot"
+	"github.com/sjawhar/envoy/internal/cipher/identity/google"
 	"github.com/sjawhar/envoy/internal/cipher/leasetime"
 	"github.com/sjawhar/envoy/internal/cipher/netaddr"
 	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
@@ -110,8 +112,9 @@ type Config struct {
 	DispatchSignIn bool
 	// BROKER_EDGE_LISTEN_ADDR: the host:port the broker's edge binds, a fourth port of the same
 	// process, bound and drained with the API's. Its port is a decimal number, and it is refused
-	// when that number is the port of BROKER_LISTEN_ADDR, BROKER_METRICS_LISTEN_ADDR or
-	// BROKER_AIRLOCK_LISTEN_ADDR, each read as the bind reads it, so 013382 is 13382. The edge is
+	// when that number is the port of BROKER_LISTEN_ADDR, BROKER_METRICS_LISTEN_ADDR,
+	// BROKER_AIRLOCK_LISTEN_ADDR or BROKER_AIRLOCK_TLS_LISTEN_ADDR, each read as the bind reads it,
+	// so 013382 is 13382. The edge is
 	// what a caller outside the deployment's private network reaches through a public load
 	// balancer, and it serves three routes and no other: POST /v1/oauth/device_authorization,
 	// POST /v1/oauth/token and GET /healthz; any other method on the two login paths is 405. On
@@ -274,6 +277,16 @@ type Config struct {
 	// the API's. Bound only when BROKER_PROFILES_FILE declares a kind or holds a dpop block; a
 	// deployment with neither, or with no profiles file, binds no proxy port.
 	AirlockListenAddr string
+	// BROKER_AIRLOCK_TLS_LISTEN_ADDR, BROKER_AIRLOCK_TLS_CERT_FILE, BROKER_AIRLOCK_TLS_KEY_FILE: a
+	// second airlock port that takes proxy requests inside TLS, with the PEM certificate and key it
+	// presents. An Agent Substrate actor's egress gateway passes our services only as TLS with a
+	// matching server name, so an actor reaches the airlock only here. This port carries only hosts
+	// a grant binds: the actor's egress policy stays its only allowlist. All three are set
+	// together, and only where BROKER_PROFILES_FILE gives the airlock a proxy port; unset, no
+	// second port is bound.
+	AirlockTLSListenAddr string
+	AirlockTLSCertFile   string
+	AirlockTLSKeyFile    string
 	// BROKER_AIRLOCK_PROXY_URL: the URL a command reaches the airlock's proxy port at, which
 	// every release of a name behind the airlock carries, so the command points its HTTPS_PROXY
 	// at it. Required when BROKER_PROFILES_FILE declares a kind or holds a dpop block. With
@@ -827,6 +840,9 @@ type Config struct {
 	// or its machine releases it, so taking an entry out stops that machine's new registrations
 	// at once and its old ones within 24 hours.
 	PaneRegistrars []identity.Account
+	// BROKER_ACTOR_PILOT: optional account=subject=actor-uid=registrar=owner=project=person=session=audience binding for one dedicated Google identity.
+	// The registrar must be an existing service login. Do not list the pilot account in a VM service.
+	ActorPilot *exchange.ActorPilot
 	// BROKER_POD_OPERATORS: the Kubernetes accounts whose pods act for a person,
 	// whitespace-separated <email>=system:serviceaccount:<namespace>:<name> entries, such as
 	// ada@example.com=system:serviceaccount:example-ns:ada. The email is the person, in lower
@@ -1189,6 +1205,15 @@ type Config struct {
 	// every ordinary build of the broker refuses it (cmd/cipherd), and so does a broker in a
 	// cluster (KUBERNETES_SERVICE_HOST set) or on a store that is no development store.
 	TestSecond time.Duration
+	// BROKER_TEST_GIVE_UP: the moment a test gives up, in RFC 3339, or none for a test with no end
+	// (clock.ParseDeadline). Set, every bound of the broker's reads of the test's issuers below the
+	// request's deadline, and every bound the API server arms on its clock, ends then in place of
+	// its production duration (cmd/cipherd's give-up clock); unset, the zero value keeps them. For
+	// tests alone: every ordinary build of the broker refuses it (cmd/cipherd), and so does a broker
+	// on a store that is no development store, and one in a cluster (KUBERNETES_SERVICE_HOST set)
+	// unless it is the one test-only link that sets testGiveUpInCluster (cmd/cipherd's
+	// cipherd_test_time_unit_in_cluster, which only its tests start).
+	TestGiveUp clock.Deadline
 	// BROKER_SESSION_CARRY_SECONDS: how long what a session holds — its grants and its pending
 	// requests — waits on the enrollment of a box the session has left, for the next enrollment of
 	// that session name under the same principal, or under an account BROKER_SESSION_ACCOUNT_PAIRS
@@ -2684,6 +2709,21 @@ func parseTestDuration(name, raw string, most time.Duration) (time.Duration, err
 	return d, nil
 }
 
+const testGiveUpInClusterOn = "on"
+
+var testGiveUpInCluster = ""
+
+func parseTestGiveUp(raw, kubernetesServiceHost string) (clock.Deadline, error) {
+	if kubernetesServiceHost != "" && testGiveUpInCluster != testGiveUpInClusterOn {
+		return clock.Deadline{}, errors.New("BROKER_TEST_GIVE_UP is for tests alone and KUBERNETES_SERVICE_HOST is set, so this broker runs in a cluster; take it out")
+	}
+	giveUp, err := clock.ParseDeadline(raw)
+	if err != nil {
+		return clock.Deadline{}, fmt.Errorf("BROKER_TEST_GIVE_UP: %w", err)
+	}
+	return giveUp, nil
+}
+
 const databasePasswordPlaceholder = "${BROKER_DATABASE_PASSWORD}"
 
 const rdsHostSuffix = ".rds.amazonaws.com"
@@ -2848,6 +2888,9 @@ func Load(getenv func(string) string) (Config, error) {
 		EdgeMachineLoginURL:              strings.TrimSpace(getenv("BROKER_EDGE_MACHINE_LOGIN_URL")),
 		ProfilesFile:                     getenv("BROKER_PROFILES_FILE"),
 		AirlockListenAddr:                orDefault(getenv("BROKER_AIRLOCK_LISTEN_ADDR"), "127.0.0.1:13381"),
+		AirlockTLSListenAddr:             strings.TrimSpace(getenv("BROKER_AIRLOCK_TLS_LISTEN_ADDR")),
+		AirlockTLSCertFile:               strings.TrimSpace(getenv("BROKER_AIRLOCK_TLS_CERT_FILE")),
+		AirlockTLSKeyFile:                strings.TrimSpace(getenv("BROKER_AIRLOCK_TLS_KEY_FILE")),
 		AirlockProxyURL:                  strings.TrimSpace(getenv("BROKER_AIRLOCK_PROXY_URL")),
 		AirlockCACertFile:                strings.TrimSpace(getenv("BROKER_AIRLOCK_CA_CERT_FILE")),
 		AirlockCAKeyFile:                 strings.TrimSpace(getenv("BROKER_AIRLOCK_CA_KEY_FILE")),
@@ -3100,6 +3143,9 @@ func Load(getenv func(string) string) (Config, error) {
 	if cfg.ServiceLogins, err = serviceLogins(cfg.Identity, policyInputs.loginEntries); err != nil {
 		return Config{}, err
 	}
+	if cfg.ActorPilot, err = loadActorPilot(getenv("BROKER_ACTOR_PILOT"), cfg); err != nil {
+		return Config{}, err
+	}
 	if slices.Contains(cfg.Identity.Services(), podperson.LoginService) {
 		return Config{}, fmt.Errorf("BROKER_VM_SERVICES names the service %q, the login service of every person's pod, which no setting may name: a secret could then name it as its owner, so name another service", podperson.LoginService)
 	}
@@ -3127,6 +3173,9 @@ func Load(getenv func(string) string) (Config, error) {
 	}
 	callerKinds := map[identity.Kind]bool{}
 	for _, entry := range callers {
+		if cfg.ActorPilot != nil && entry.account.Kind == google.Kind && entry.account.Address == cfg.ActorPilot.Account {
+			return Config{}, fmt.Errorf("BROKER_ACTOR_PILOT must not be listed in BROKER_API_ACCOUNTS")
+		}
 		account, known := api.AccountFor(entry.caller)
 		if !known {
 			return Config{}, fmt.Errorf("BROKER_API_ACCOUNTS names the caller %q, which this broker does not know, got %q: its callers are %s", entry.caller, entry.text, strings.Join(api.KnownCallers(), ", "))
@@ -3159,6 +3208,13 @@ func Load(getenv func(string) string) (Config, error) {
 	}
 	if cfg.NATS, err = loadNATSCallout(getenv, cfg.Identity); err != nil {
 		return Config{}, err
+	}
+	if cfg.ActorPilot != nil {
+		for _, service := range cfg.NATS.Services {
+			if service.Account.Kind == google.Kind && service.Account.Address == cfg.ActorPilot.Account {
+				return Config{}, fmt.Errorf("BROKER_ACTOR_PILOT must not be listed in BROKER_NATS_SERVICES")
+			}
+		}
 	}
 	if err := loadNATSHold(getenv, &cfg.NATS); err != nil {
 		return Config{}, err
@@ -3195,6 +3251,11 @@ func Load(getenv func(string) string) (Config, error) {
 	}
 	if cfg.PaneRegistrars, err = parsePaneRegistrars("BROKER_PANE_REGISTRARS", getenv("BROKER_PANE_REGISTRARS")); err != nil {
 		return Config{}, err
+	}
+	for _, registrar := range cfg.PaneRegistrars {
+		if cfg.ActorPilot != nil && registrar.Kind == google.Kind && registrar.Address == cfg.ActorPilot.Account {
+			return Config{}, fmt.Errorf("BROKER_ACTOR_PILOT must not be listed in BROKER_PANE_REGISTRARS")
+		}
 	}
 	if cfg.PodOperators, err = parsePodOperators("BROKER_POD_OPERATORS", getenv("BROKER_POD_OPERATORS")); err != nil {
 		return Config{}, err
@@ -3247,6 +3308,11 @@ func Load(getenv func(string) string) (Config, error) {
 			return Config{}, errors.New("BROKER_TEST_SECOND is for tests alone and KUBERNETES_SERVICE_HOST is set, so this broker runs in a cluster; take it out")
 		}
 		if cfg.TestSecond, err = parseTestDuration("BROKER_TEST_SECOND", raw, time.Second); err != nil {
+			return Config{}, err
+		}
+	}
+	if raw := getenv("BROKER_TEST_GIVE_UP"); raw != "" {
+		if cfg.TestGiveUp, err = parseTestGiveUp(raw, cfg.kubernetesServiceHost); err != nil {
 			return Config{}, err
 		}
 	}
