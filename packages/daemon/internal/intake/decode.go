@@ -455,6 +455,7 @@ var dispatchFactTypes = slices.Concat(issueEventTypes, []string{
 	"issue.claimed", "issue.released",
 	"check.state_changed",
 	"result.recorded", "result.retracted", "issue.pull_request_attribution_changed", "deploy.recorded",
+	StopReachedEventType,
 })
 
 func decodeDispatchEvent(event dispatchEvent, unread *[]string) (Fact, error) {
@@ -521,6 +522,8 @@ func decodeDispatchEvent(event dispatchEvent, unread *[]string) (Fact, error) {
 			WriteID: issue.WriteID, WriteSeq: writeSeq, StatusChanged: statusChanged(event.Type, issue.Changed)}, nil
 	}
 	switch event.Type {
+	case StopReachedEventType:
+		return decodeStopReached(event)
 	case "artifact.approved", "artifact.changes_requested":
 		var artifact struct {
 			ArtifactID     string          `json:"artifact_id"`
