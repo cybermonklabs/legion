@@ -96,7 +96,7 @@ _SOURCE_SCAN_DATA = glob(
     "//packages/pi-envoy:reads_scripts_e2e_lib_shell",
     "//packages/test-fixtures:srcs",
     "//scripts:e2e_files",
-    "//scripts:fetch_ci_tool",
+    "//tools/shelltree",
 ]
 
 bun_test(
@@ -111,11 +111,11 @@ bun_test(
     data = _SOURCE_SCAN_DATA,
     deadline = 60,
     directory = "",
+    env = {"LEGION_TEST_SHELLTREE": "$(rlocationpath //tools/shelltree)"},
     script = None,
     target_compatible_with = ["@platforms//os:linux"],
     tools = [
         "pyyaml",
-        "shfmt",
     ],
 )
 
@@ -137,13 +137,13 @@ _CHECKOUT_ROWS = "every start of an e2e script keeps its secrets out of its argu
         data = _SOURCE_SCAN_DATA,
         deadline = 60,
         directory = "",
-        env = env,
+        env = dict(
+            env,
+            LEGION_TEST_SHELLTREE = "$(rlocationpath //tools/shelltree)",
+        ),
         script = None,
         target_compatible_with = ["@platforms//os:linux"],
-        tools = [
-            "pyyaml",
-            "shfmt",
-        ],
+        tools = ["pyyaml"],
     )
     for name, pattern, env in [
         (
@@ -356,7 +356,6 @@ tool_harness_test(
     tools = [
         "jq",
         "tar",
-        "unzip",
     ],
 )
 
@@ -375,7 +374,6 @@ tool_harness_test(
     tools = [
         "jq",
         "tar",
-        "unzip",
     ],
 )
 
@@ -683,11 +681,13 @@ exports_files(
         "dispatch-read.sh",
         "host-tools.sh",
         "pack-plugin.sh",
+        "plugin_pack.bzl",
         "step-models-check.ts",
     ],
     visibility = [
         "//packages/daemon/internal/daemon:__pkg__",
         "//packages/pi-envoy:__pkg__",
+        "//packages/pi-legion:__pkg__",
     ],
 )
 

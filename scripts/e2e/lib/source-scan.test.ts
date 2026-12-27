@@ -18,17 +18,19 @@ import {
   temporaryDirectory,
 } from "@legion/test-fixtures/temporary-directories";
 import { libRowBoundMs, rowWaits } from "./row-waits";
-import { controlPlantMark, fetchShfmtIn, type ScanAssumptions, scanSources } from "./source-scan";
+import {
+  buildShelltreeIn,
+  controlPlantMark,
+  type ScanAssumptions,
+  scanSources,
+} from "./source-scan";
 
 rowWaits(libRowBoundMs);
 
 const trees = temporaryDirectories("source-scan");
-// The parser is fetched into this file's own directory, which its afterAll removes: bun test runs
-// no `exit` handler, so a directory of the scan's own would outlive the run. Under Bazel the shfmt
-// tool names the parser in LEGION_TEST_SHFMT, and nothing is fetched.
-const shfmtHome = temporaryDirectory("source-scan-shfmt");
-beforeAll(() => fetchShfmtIn(shfmtHome));
-afterAll(() => fetchShfmtIn(undefined));
+const shelltreeHome = temporaryDirectory("source-scan-shelltree");
+beforeAll(() => buildShelltreeIn(shelltreeHome));
+afterAll(() => buildShelltreeIn(undefined));
 
 interface Plant {
   readonly path: string;
@@ -469,6 +471,7 @@ describe("the word the shell reads is the word read", () => {
   test("a script the parser cannot read is refused by name", () => {
     const found = scan([entry('. "$root/scripts/e2e/lib/demo.sh')]);
     expect(found.refusedAt).toEqual(["scripts/e2e/entry.sh"]);
+    expect(found.refused[0]).toContain("reached EOF without closing quote");
   });
 });
 
@@ -978,39 +981,10 @@ describe("known limits, each shown as the scan reads it today", () => {
 });
 
 describe("the parser", () => {
-  // The scan reads shell through shfmt's syntax tree: the one LEGION_TEST_SHFMT names (the shfmt
-  // tool of bazel/tools/defs.bzl, under Bazel), else the one it fetches. Where it has none it must
-  // fail naming why, not pass over every script as one it read. Each row runs the scan in a process
-  // of its own over a manifest whose shfmt row pins other bytes than its release serves, through
-  // the CI_TOOLS_GITHUB_BASE seam, so any fetch it makes fails: the fetch refuses them, as it
-  // refuses any it cannot verify.
-  const row = process.arch === "arm64" ? "shfmt-aarch64" : "shfmt";
   function scanWith(declared: (dir: string) => string | undefined, code: string) {
     const dir = trees();
-    const asset = join(dir, "release", "mvdan", "sh", "releases", "download", "v3.14.1", "shfmt");
-    mkdirSync(dirname(asset), { recursive: true });
-    writeFileSync(asset, "#!/bin/sh\necho 'bytes the row does not pin'\n", { mode: 0o755 });
-    const url = "https://github.com/mvdan/sh/releases/download/v3.14.1/shfmt";
-    const manifest = join(dir, "ci-tools.yaml");
-    writeFileSync(
-      manifest,
-      `registry: ghcr.io/cybermonklabs/legion/ci
-tools:
-  - name: ${row}
-    version: 3.14.1
-    digest: ${"0".repeat(64)}
-    digest_of: the stand-in
-    primary_source: github-release
-    primary: ${url}
-    primary_digest: ""
-    primary_digest_of: ""
-    primary_member: ""
-    second_source: ""
-    max_time: 5
-    mirror_from: ${url}
-    mirror_member: ""
-`
-    );
+    const bin = join(dir, "bin");
+    mkdirSync(bin);
     const scan = JSON.stringify(join(import.meta.dir, "source-scan.ts"));
     const run = spawnSync(
       process.execPath,
@@ -1018,10 +992,10 @@ tools:
       {
         env: {
           ...process.env,
-          LEGION_TEST_SHFMT: declared(dir),
-          CI_TOOLS_MANIFEST: manifest,
-          CI_TOOLS_AR_GHCR: undefined,
-          CI_TOOLS_GITHUB_BASE: `file://${join(dir, "release")}`,
+          LEGION_TEST_SHELLTREE: declared(dir),
+          PATH: bin,
+          TMPDIR: dir,
+          TEST_SRCDIR: dir,
         },
         encoding: "utf8",
       }
@@ -1029,48 +1003,50 @@ tools:
     return { dir, run };
   }
 
-  test("a fetch that cannot get shfmt fails the scan, naming the fetch", () => {
+  test("a build that cannot run fails the scan, naming the command", () => {
     const { run } = scanWith(() => undefined, 'scanSources("/", []); console.log("scanned");');
     expect(run.status).not.toBe(0);
     expect(run.stdout).not.toContain("scanned");
-    expect(run.stderr).toContain("fetch-ci-tool.sh shfmt ");
-    expect(run.stderr).toContain("the bytes from github-release are not the pinned ones");
     expect(run.stderr).toContain(
-      `shfmt 3.14.1, the ${row} row of .github/ci-tools.yaml, could not be fetched`
+      `go -C ${join(import.meta.dir, "..", "..", "..", "tools")} build -o `
     );
+    expect(run.stderr).toContain("./shelltree");
+    expect(run.stderr).toContain("could not run");
   });
 
-  test("control: the shfmt LEGION_TEST_SHFMT names is the parser the scan runs, and nothing is fetched", () => {
+  test("control: the binary LEGION_TEST_SHELLTREE names is the parser the scan runs, without a build", () => {
     const { dir, run } = scanWith((dir) => {
-      const standIn = join(dir, "bin", "shfmt");
-      mkdirSync(dirname(standIn), { recursive: true });
+      const standIn = join(dir, "bin", "shelltree");
       writeFileSync(
         standIn,
-        `#!/bin/sh\nprintf '%s\\n' "$*" >>"$0.calls"\ncat >/dev/null\necho '{"Type":"File","StandIn":true}'\n`,
+        `#!/bin/sh\nprintf 'called:%s\\n' "$#" >>"$0.calls"\n/bin/cat >/dev/null\nprintf '%s\\n' '{"Type":"File","StandIn":true}'\n`,
         { mode: 0o755 }
       );
-      return standIn;
+      return relative(dir, standIn);
     }, 'scanSources("/", []); console.log(JSON.stringify(parseShellText("declared", "echo hi")));');
-    expect(run.stderr).not.toContain("fetch-ci-tool.sh");
     expect(run.status).toBe(0);
+    expect(run.stderr).toBe("");
     expect(JSON.parse(run.stdout)).toEqual({
       tree: { Type: "File", StandIn: true },
       text: "echo hi",
     });
-    expect(readFileSync(join(dir, "bin", "shfmt.calls"), "utf8")).toBe("--to-json -ln bash\n");
+    expect(readFileSync(join(dir, "bin", "shelltree.calls"), "utf8")).toBe("called:0\n");
   });
 
-  test("a LEGION_TEST_SHFMT that names no executable file fails the scan, naming the variable", () => {
-    const { dir, run } = scanWith(
-      (dir) => join(dir, "no-shfmt-here"),
-      'scanSources("/", []); console.log("scanned");'
-    );
-    expect(run.status).not.toBe(0);
-    expect(run.stdout).not.toContain("scanned");
-    expect(run.stderr).toContain(
-      `LEGION_TEST_SHFMT names ${join(dir, "no-shfmt-here")}, which is no executable file`
-    );
-    expect(run.stderr).not.toContain("fetch-ci-tool.sh");
+  test("a LEGION_TEST_SHELLTREE that names no executable file fails the scan, naming the variable", () => {
+    for (const kind of ["missing", "directory", "not-executable"]) {
+      const { dir, run } = scanWith((dir) => {
+        const declared = join(dir, kind);
+        if (kind === "directory") mkdirSync(declared);
+        if (kind === "not-executable") writeFileSync(declared, "#!/bin/sh\n", { mode: 0o644 });
+        return declared;
+      }, 'scanSources("/", []); console.log("scanned");');
+      expect(run.status).not.toBe(0);
+      expect(run.stdout).not.toContain("scanned");
+      expect(run.stderr).toContain(
+        `LEGION_TEST_SHELLTREE names ${join(dir, kind)}, which is no executable file`
+      );
+    }
   });
 });
 

@@ -734,7 +734,7 @@ func (r *contractProofRow) quietAfterFailure() {
 		settled := false
 		if response.StatusCode == http.StatusOK && json.NewDecoder(response.Body).Decode(&listed) == nil && len(listed.Claims) == 1 {
 			held := listed.Claims[0]
-			settled = held.Pending == nil && claimHeldIn(held, supervise.StateIdle, nil)
+			settled = held.Pending == nil && (held.State == string(supervise.StateReady) || held.State == string(supervise.StateIdle))
 		}
 		switch {
 		case !settled:
@@ -797,7 +797,8 @@ func (r *contractProofRow) settle(token claim.Token) api.OperatorClaim {
 		var found bool
 		held, found = r.claim(token)
 		switch {
-		case !found || held.Pending != nil || !claimHeldIn(held, supervise.StateIdle, nil):
+		case !found || held.Pending != nil ||
+			(held.State != string(supervise.StateReady) && held.State != string(supervise.StateIdle)):
 			since = time.Time{}
 		case since.IsZero():
 			since = time.Now()

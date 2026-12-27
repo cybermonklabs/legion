@@ -2,10 +2,10 @@
 
 `scanSources(tree, scripts, assumptions)` reads each of `scripts` as bash parses it, and names, for every `.` or `source` command a script runs, the file the shell reads there.
 Where it cannot name the file, it refuses the command by name and says why.
-It answers `{ read, refused }`: every file it read, and each refusal as `<path>:<line>: <command>: <why>`, or `<path>: <why>` for a script it cannot parse.
+It answers `{ read, refused, sourcedAt }`: every file it read, each refusal as `<path>:<line>: <command>: <why>` or `<path>: <why>` for a script it cannot parse, and the `<path>:<line>` of every source command it ran.
 A refusal is never a skip: a source whose file is not known fails the row that asks for no refusal, so a library the scan could not read is never read as clean.
 
-It reads shell through the syntax tree that `shfmt --to-json` prints.
+It reads shell through `tools/shelltree`, which prints the typed JSON syntax tree from the `mvdan.cc/sh/v3` library that `tools/go.mod` pins.
 A source is therefore a command in any command position: after `;`, `&&` or `||`, in a branch, a loop, a block or a function, in a substitution or a test, behind `builtin` or `command`, and in the text of a trap.
 Text inside quotes or a heredoc is no command.
 The scan walks the scripts in the order the shell runs them and carries what each variable, each argument of the running function, `$0`, `${BASH_SOURCE[0]}` and the working directory hold, so a source is read through what the shell holds at that line, and not through an assignment below it or in a subshell.
@@ -19,17 +19,20 @@ The header of `lib/source-scan.ts` lists each rule.
 
 ## What it needs
 
-The targets `bun_test_source_scan`, `bun_test_start_settings` and `bun_test_start_settings_checkout` of `//scripts/e2e/lib` supply `shfmt` as a Bazel tool in `LEGION_TEST_SHFMT`.
-The scan uses that executable without fetching from the network.
-An invalid path fails the scan.
+The targets `bun_test_source_scan`, `bun_test_start_settings` and `bun_test_start_settings_checkout` of `//scripts/e2e/lib` supply the `//tools/shelltree` binary from their runfiles in `LEGION_TEST_SHELLTREE`.
+The scan uses that executable without building it.
+A relative path is read under `TEST_SRCDIR`, which Bazel sets to the runfiles directory, or under the working directory where that is unset.
+A path that names no executable regular file fails the scan and names the variable.
 
-Without `LEGION_TEST_SHFMT`, the scan fetches `shfmt` through `scripts/fetch-ci-tool.sh`.
-The `shfmt` row of `.github/ci-tools.yaml` (`shfmt-aarch64` on arm64) pins the release and its SHA-256 digest.
-The fetch needs `curl`, `python3`, and the GitHub release or its registry mirror.
-A failed fetch fails the scan.
+Without `LEGION_TEST_SHELLTREE`, or with it empty, the scan runs `go -C <checkout>/tools build -o <temporary-directory>/shelltree ./shelltree`.
+This needs Go and the dependencies pinned by the checkout, which Go downloads into its module cache when they are absent.
+A build that cannot run or exits nonzero fails the scan and names the command.
 
-The scan reuses the binary in the same directory until it is removed.
-A test file can supply its own temporary directory with `fetchShfmtIn`; otherwise the scan makes one and removes it at exit or when a fetch fails.
+The scan reuses the built binary until its directory is removed or `buildShelltreeIn` names another.
+A test file supplies its own temporary directory with `buildShelltreeIn`, in a `beforeAll`, and resets it in its `afterAll`.
+Bun tests run no process `exit` handler, so the test's fixture removes that directory.
+Other callers can leave the directory unset: the scan makes one and removes it at exit or when the build fails.
+A parse error stays a refusal with the parser's own message; a script the scan cannot read never counts as clean.
 
 ## The start scan
 
@@ -119,7 +122,7 @@ An indirect expansion it cannot name, `$_` and `BASH_REMATCH` are unread, in wri
 An indirect expansion of a function's own argument, `${!N}`, is the variable that argument names where every call of the function gives it as a variable's name in literal text, no earlier word of the call may make no word or more than one, the function moves no argument, and its name is no other word of a scanned file, where a command the reader cannot place could run it: `psql_env LEGION_TEST_PG_DSN …` reads `${!1}` as `$LEGION_TEST_PG_DSN`.
 A tainted write or declaration with an unread target, an unread nameref target, or unread builtin options is refused.
 A declaration option that may be `-n` makes the declared nameref's target unread.
-A simple-command `coproc` is refused because shfmt can represent its argument settings as prefix assignments.
+A simple-command `coproc` is refused because the shell parser can represent its argument settings as prefix assignments.
 A command string that is not literal or does not parse is refused, as is a computed command whose writes name a shell, `eval`, `trap`, `mapfile`, `readarray` or `xargs`, or whose written part an expansion may complete to one of those names, as in `"${x}al"`.
 A `.` or `source` in text that another shell or a callback runs is refused where its word names no file of the repository.
 `env -S` and `--split-string` are refused because env splits their text into words.

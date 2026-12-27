@@ -17,7 +17,6 @@ exports_files(
         "race_memory.py",
         "tools.MODULE.bazel",
         "test-docker.sh",
-        "unzip",
         "with-tools.sh",
         "zig-cc.sh",
     ],
@@ -345,12 +344,6 @@ linux_tool(
     macos = True,
     repository = "shellcheck",
     target = "shellcheck",
-)
-
-linux_tool(
-    name = "shfmt",
-    repository = "shfmt",
-    target = "shfmt",
 )
 
 linux_tool(

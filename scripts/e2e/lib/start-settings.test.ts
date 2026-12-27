@@ -45,8 +45,8 @@ import {
 } from "@legion/test-fixtures/temporary-directories";
 import { libRowBoundMs, rowWaits } from "./row-waits";
 import {
+  buildShelltreeIn,
   controlPlantMark,
-  fetchShfmtIn,
   parseShellFile,
   parseShellText,
   type ShellNode,
@@ -56,12 +56,9 @@ import {
 
 rowWaits(libRowBoundMs);
 
-// The parser is fetched into this file's own directory, which its afterAll removes: bun test runs
-// no `exit` handler, so a directory of the scan's own would outlive the run. Under Bazel the shfmt
-// tool names the parser in LEGION_TEST_SHFMT, and nothing is fetched.
-const shfmtHome = temporaryDirectory("source-scan-shfmt");
-beforeAll(() => fetchShfmtIn(shfmtHome));
-afterAll(() => fetchShfmtIn(undefined));
+const shelltreeHome = temporaryDirectory("source-scan-shelltree");
+beforeAll(() => buildShelltreeIn(shelltreeHome));
+afterAll(() => buildShelltreeIn(undefined));
 
 const repoRoot = join(import.meta.dir, "..", "..", "..");
 /** The password no setting of this repository holds, so a hit is this row's own leak. */
@@ -1592,7 +1589,7 @@ function programsOf(args: readonly ShellNode[]): Program[] {
  *  `printf -v`, `read`, `mapfile` and `readarray` from their input (inputOf); `setting_flags`;
  *  `set --`; and the arguments and the input a call gives a function of the scan. A write whose
  *  target name the reader cannot read, of a tainted value, is refused by name, and so is a
- *  coproc of a simple command, which shfmt reads with its settings as assignments before its
+ *  coproc of a simple command, which the parser reads with its settings as assignments before its
  *  command. Each write also leaves its array the shapes its words have (shapeOfWords): a call of
  *  the cited `setting_flags` gives that array `--setting` pairs, and stands for the writes of its
  *  own body; every other write but a literal array assignment gives it none. Answers whether a
@@ -1721,7 +1718,7 @@ function writes(
   }
   if (node.Type === "CoprocClause" && child(child(node, "Stmt"), "Cmd")?.Type === "CallExpr")
     refuse(
-      `${sourceOf(unit.text, node)}: a coproc of a simple command, whose settings shfmt reads as assignments, which this reader does not read`
+      `${sourceOf(unit.text, node)}: a coproc of a simple command, whose settings the parser reads as assignments, which this reader does not read`
     );
   if (!("Cmd" in node)) return changed;
   const command = child(node, "Cmd");
@@ -2270,7 +2267,7 @@ const origins = /: (?:an array|a substitution|a replacement) whose words come at
  *  set (Taint.unread), in the order its rounds reached them, so their order says nothing about
  *  the checkout, and an edit to another file can move it. Sorting both sides of a comparison
  *  drops only that order: a word added or removed, or named a second time, still changes the
- *  entry. The list is read as the arguments of `:`, each one shell word as shfmt parses it, and a
+ *  entry. The list is read as the arguments of `:`, each one shell word as the parser reads it, and a
  *  list that is not those words joined by one space each throws, naming the entry, rather than
  *  lose a word. */
 function withOriginsSorted(entry: string): string {
@@ -2609,7 +2606,6 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
         refused: [
           "scripts/e2e/claude-backend-tmux.sh:879: sh \"'$work/legion' state --json --config '$work/legion.yaml' | jq -e --arg issue '$issue' '.admission.active == [\\$issue]' >/dev/null\": a command string that is not literal text, which this reader does not read",
           "scripts/e2e/claude-backend-tmux.sh:1019: sh \"'$work/legion' claims list --json --config '$work/legion.yaml' --operator-token-file '$work/operator-token' |\n    jq -e --arg token '$token' --argjson gen '$generation' '.claims[] | select(.token == \\$token) | .generation > \\$gen' >/dev/null\": a command string that is not literal text, which this reader does not read",
-          "scripts/e2e/lib/tmux-deployment.sh:122: sh \"docker logs '$nats_container' 2>&1 | grep -q 'Server is ready'\": a command string that is not literal text, which this reader does not read",
           'scripts/e2e/clean-session-stop-tmux.sh:302: sh "$record_pid_sh": a command string that is not literal text, which this reader does not read',
           "scripts/e2e/dispatch-session-settings.sh:320: sh \"curl -fsS http://127.0.0.1:$dispatch_port/healthz | jq -e '.ok and .nats'\": a command string that is not literal text, which this reader does not read",
           ...[1244, 372].map(
@@ -2900,7 +2896,7 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
         ],
       },
       {
-        why: "until_true in rig.sh shifts the seconds and description, then runs the readiness command in its loop and once after it. Its sh -c callers inspect NATS logs in tmux-deployment.sh's start_nats, admission and claim generation in claude-backend-tmux.sh's until_true calls, or Dispatch health in dispatch-session-settings.sh. These command strings contain no secret-named NAME= setting. The claim token passed to jq --arg in the claims-list check is outside this rule. Their separate command-string refusals remain above. These two refusals retain the shell taint at the forwarding sites.",
+        why: "until_true in rig.sh shifts the seconds and description, then runs the readiness command in its loop and once after it. Its sh -c callers inspect admission and claim generation in claude-backend-tmux.sh's until_true calls, or Dispatch health in dispatch-session-settings.sh. These command strings contain no secret-named NAME= setting. The claim token passed to jq --arg in the claims-list check is outside this rule. Their separate command-string refusals remain above. These two refusals retain the shell taint at the forwarding sites.",
         refused: [
           ...[112, 122].map(
             (line) =>
@@ -4353,7 +4349,7 @@ describe("start settings controls", () => {
       lines: ['coproc env DATABASE_URL="$t" true', "wait"],
       names: [],
       refused: [
-        '2: coproc env DATABASE_URL="$t" true: a coproc of a simple command, whose settings shfmt reads as assignments, which this reader does not read',
+        '2: coproc env DATABASE_URL="$t" true: a coproc of a simple command, whose settings the parser reads as assignments, which this reader does not read',
       ],
     },
     {

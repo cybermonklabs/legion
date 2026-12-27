@@ -1,10 +1,10 @@
 /** The source scan: for every `.` or `source` command a script runs, the file the shell reads
  *  there, or a refusal naming the command and why its file cannot be named.
  *
- *  It reads each script as bash parses it, through the syntax tree `shfmt --to-json` prints
- *  (mvdan.cc/sh, pinned below), so a source is a command in any command position: after `;`,
- *  `&&` or `||`, in a branch, a loop, a block, a function or a command substitution, and behind
- *  `builtin` or `command`. Text inside quotes or a heredoc is not a command. It walks the scripts
+ *  It reads each script as bash parses it, through tools/shelltree's typed JSON syntax tree
+ *  (mvdan.cc/sh, pinned in tools/go.mod), so a source is a command in any command position:
+ *  after `;`, `&&` or `||`, in a branch, a loop, a block, a function or a command substitution,
+ *  and behind `builtin` or `command`. Text inside quotes or a heredoc is not a command. It walks the scripts
  *  in the order the shell runs them, carrying what it knows each variable, each argument of the
  *  running function, `$0`, `${BASH_SOURCE[0]}` and the working directory hold, and names a sourced
  *  file only from what the shell holds at that source:
@@ -52,12 +52,8 @@ import {
 import { availableParallelism, tmpdir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 
-/** The parser, pinned: shfmt, the release the shfmt row of .github/ci-tools.yaml names (or its
- *  shfmt-aarch64 row on arm64). Under Bazel the shfmt tool of bazel/tools/defs.bzl names it in
- *  LEGION_TEST_SHFMT, held to the row's sha256 by the repository that fetched it; anywhere else
- *  scripts/fetch-ci-tool.sh fetches it once per directory and holds it to that sha256. */
-const declaredShfmt = "LEGION_TEST_SHFMT";
-const fetchCiTool = join(import.meta.dir, "..", "..", "fetch-ci-tool.sh");
+const declaredShelltree = "LEGION_TEST_SHELLTREE";
+const toolsDirectory = join(import.meta.dir, "..", "..", "..", "tools");
 
 /** What the scan found. */
 export interface SourceScan {
@@ -333,63 +329,50 @@ const escapeShape = (text: string): string => text.replace(/[.*+?^${}()|[\]\\]/g
  *  lone `[`, the test command, is a word. */
 const isGlob = (text: string): boolean => /[*?]|\[[^\]]+\]/.test(text);
 
-/** The directory a caller has the parser fetched into (fetchShfmtIn), or undefined for one the
- *  scan makes itself. Neither is used where LEGION_TEST_SHFMT names the parser. */
-let shfmtHome: string | undefined;
-let shfmtPath: string | undefined;
+let shelltreeHome: string | undefined;
+let shelltreePath: string | undefined;
 
-/** Has the parser fetched into `directory`, which the caller made and removes, from the next
- *  parse on; undefined gives it back a directory of the scan's own. A bun test file gives its own
- *  temporaryDirectory in a beforeAll and undefined in an afterAll: bun test runs no `exit`
- *  handler, so a directory of the scan's own would outlive the run. Where LEGION_TEST_SHFMT names
- *  the parser nothing is fetched, and the directory stays empty. */
-export function fetchShfmtIn(directory: string | undefined): void {
-  shfmtHome = directory;
+/** Builds in the caller's temporary directory, which its fixture removes.
+ *  Bun tests run no process exit handler. Undefined restores the scan-owned directory. */
+export function buildShelltreeIn(directory: string | undefined): void {
+  shelltreeHome = directory;
 }
 
-/** The shfmt binary: the one LEGION_TEST_SHFMT names where it is set and not empty, else the one
- *  scripts/fetch-ci-tool.sh fetches into the caller's directory (fetchShfmtIn) or into a
- *  directory of the scan's own, which the process's exit removes. It is fetched again where that
- *  directory has changed or the binary is gone, as the next file of a bun process finds once the
- *  first file's afterAll has removed its directory.
- *  Throws, naming the variable or the fetch, when the variable names no executable file or the
- *  fetch fails: the scan cannot read shell without it, and must not pass over it. A directory of
- *  the scan's own is removed before that throw. */
-function shfmt(): string {
-  const declared = process.env[declaredShfmt];
+function shelltree(): string {
+  const declared = process.env[declaredShelltree];
   if (declared !== undefined && declared !== "") {
+    const runfiles = process.env.TEST_SRCDIR;
+    const program = !isAbsolute(declared) && runfiles ? join(runfiles, declared) : declared;
     try {
-      accessSync(declared, constants.X_OK);
-      if (statSync(declared).isFile()) return declared;
+      accessSync(program, constants.X_OK);
+      if (statSync(program).isFile()) return program;
     } catch {}
     throw new Error(
-      `the source scan cannot parse shell: ${declaredShfmt} names ${declared}, which is no executable file`
+      `the source scan cannot parse shell: ${declaredShelltree} names ${program}, which is no executable file`
     );
   }
   if (
-    shfmtPath !== undefined &&
-    (shfmtHome === undefined || dirname(shfmtPath) === shfmtHome) &&
-    existsSync(shfmtPath)
+    shelltreePath !== undefined &&
+    (shelltreeHome === undefined || dirname(shelltreePath) === shelltreeHome) &&
+    existsSync(shelltreePath)
   )
-    return shfmtPath;
-  const own = shfmtHome === undefined;
-  const bin = shfmtHome ?? mkdtempSync(join(tmpdir(), "source-scan-shfmt-"));
+    return shelltreePath;
+  const own = shelltreeHome === undefined;
+  const bin = shelltreeHome ?? mkdtempSync(join(tmpdir(), "source-scan-shelltree-"));
   if (own) process.on("exit", () => rmSync(bin, { recursive: true, force: true }));
-  const out = join(bin, "shfmt");
-  const args = ["shfmt", out];
-  const fetched = spawnSync(fetchCiTool, args, { encoding: "utf8", timeout: 150_000 });
-  if (fetched.error !== undefined || fetched.status !== 0) {
+  const out = join(bin, "shelltree");
+  const args = ["-C", toolsDirectory, "build", "-o", out, "./shelltree"];
+  const built = spawnSync("go", args, { encoding: "utf8", timeout: 150_000 });
+  if (built.error !== undefined || built.status !== 0) {
     if (own) rmSync(bin, { recursive: true, force: true });
     const how =
-      fetched.error !== undefined
-        ? `could not run (${fetched.error.message})`
-        : `exited ${fetched.status}: ${fetched.stderr.trim()}`;
-    throw new Error(
-      `the source scan cannot parse shell: \`${[fetchCiTool, ...args].join(" ")}\` ${how}`
-    );
+      built.error !== undefined
+        ? `could not run (${built.error.message})`
+        : `exited ${built.status}: ${built.stderr.trim()}`;
+    throw new Error(`the source scan cannot parse shell: \`go ${args.join(" ")}\` ${how}`);
   }
-  shfmtPath = out;
-  return shfmtPath;
+  shelltreePath = out;
+  return shelltreePath;
 }
 
 type Parsed = { tree: Node; text: string } | { error: string };
@@ -405,7 +388,7 @@ function parseText(key: string, text: string): Parsed {
     parsed.set(key, cached);
     return cached;
   }
-  const run = spawnSync(shfmt(), ["--to-json", "-ln", "bash"], {
+  const run = spawnSync(shelltree(), [], {
     input: text,
     encoding: "utf8",
     maxBuffer: 1 << 30,
@@ -414,7 +397,7 @@ function parseText(key: string, text: string): Parsed {
     run.status === 0
       ? { tree: JSON.parse(run.stdout) as Node, text }
       : {
-          error: `shfmt cannot parse it as bash: ${(run.stderr || String(run.error)).trim().split("\n")[0]}`,
+          error: `shelltree cannot parse it as bash: ${(run.stderr || String(run.error)).trim().split("\n")[0]}`,
         };
   parsed.set(key, result);
   parsedTexts.set(text, result);
@@ -437,8 +420,8 @@ function parseTogether(paths: readonly string[]): void {
         String(availableParallelism()),
         "sh",
         "-c",
-        'exec "$0" --to-json -ln bash <"$3" >"$1/$2"',
-        shfmt(),
+        'exec "$0" <"$3" >"$1/$2"',
+        shelltree(),
         out,
       ],
       { input: paths.map((path, at) => `${at}\0${path}\0`).join("") }
@@ -2151,8 +2134,7 @@ export function scanSources(
   scripts: readonly string[],
   assumptions: ScanAssumptions = {}
 ): SourceScan {
-  // The parser first, so a scan that cannot read shell fails here, whatever it was given.
-  shfmt();
+  shelltree();
   parseTogether(scripts.filter((path) => !parsed.has(path)));
   const unset = new Set(assumptions.unset ?? []);
   const programs = new Set(assumptions.programs ?? []);
