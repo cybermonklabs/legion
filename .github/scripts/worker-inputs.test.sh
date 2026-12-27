@@ -63,6 +63,8 @@ write go.work $'go 1.27.3\nuse (\n  ./packages/daemon\n  ./packages/envoy/infra\
 write packages/envoy/infra/go.mod $'module example.org/infra\nrequire golang.org/x/sync v0.25.0'
 mkdir -p .github/scripts
 cp "$scripts/release-bump.sh" "$scripts/release-plan.sh" .github/scripts/
+cp "$scripts/release-pi-envoy-extensions.sh" .github/scripts/
+write packages/daemon/.changie.yaml $'changesDir: .changes\nunreleasedDir: unreleased\nchangelogPath: CHANGELOG.md\nversionExt: md\nchangeFormat: "- {{.Body}}"\nkinds:\n  - label: Change\n    auto: patch'
 write .github/workflows/release.yaml $'jobs:\n  legacy:\n    runs-on: ubuntu-24.04'
 commit 'old release layout'
 cp "$root/.github/workflows/release.yaml" .github/workflows/
@@ -298,6 +300,62 @@ echo 'PASS: both planner helpers fence the old writer and the next run uses the 
 cp "$scripts/release-bump.sh" "$scripts/release-plan.sh" .github/scripts/
 write "$role" updated
 commit 'restore original policy and published role'
+expect_plan skip=true
+
+policy_only() {
+  expect false "$1 only changes release policy" HEAD^ HEAD
+  expect_plan skip=true
+  test "$(source_key HEAD)" = "$(git rev-parse HEAD)"
+  test "$(current "$(git rev-parse HEAD^)")" = current=false
+}
+change_tool_digest changie-aarch64
+expect false 'Changie on an unused platform' HEAD^ HEAD
+test "$(source_key HEAD)" = "$(git rev-parse HEAD^)"
+change_tool_digest changie
+policy_only 'the active Changie digest'
+write .github/actions/install-changie/action.yml 'runs: {using: composite, steps: []}'
+commit 'change the Changie installer'
+policy_only 'the Changie installer'
+write .github/scripts/ci-tools.sh 'ci_tools_field() { return 1; }'
+commit 'change the CI tool fetcher'
+policy_only 'the tool fetcher'
+write .github/actions/setup-bun/action.yml 'runs: {using: composite, steps: []}'
+commit 'change the plugin installer'
+policy_only 'the plugin installer'
+replace .github/workflows/release-ordered.yaml 'run: .github/scripts/release-pi-legion-version.sh' \
+  'run: bash .github/scripts/release-pi-legion-version.sh'
+commit 'change only the plugin packaging job'
+policy_only 'the plugin build job'
+manifest=packages/pi-envoy/package.json
+write "$manifest" '{"omp":{}}'
+bash .github/scripts/release-pi-envoy-extensions.sh
+grep -q 'dist/envoy.js' "$manifest"
+rm "$manifest"
+replace .github/scripts/release-pi-envoy-extensions.sh 'jq '\''.omp.extensions = ["dist/envoy.js"]' \
+  'jq '\''.omp.extensions = ["dist/other.js"]'
+write "$manifest" '{"omp":{}}'
+bash .github/scripts/release-pi-envoy-extensions.sh
+grep -q 'dist/other.js' "$manifest"
+rm "$manifest"
+commit 'change only the packed plugin entry point'
+policy_only 'the plugin manifest helper'
+write packages/daemon/.changes/unreleased/policy.yaml $'kind: Change\nbody: pending input'
+commit 'add a pending fragment'
+plan_version 2.0.2
+pending=$(git rev-parse HEAD)
+change_tool_digest changie
+test "$(current "$pending")" = current=false
+test "$(source_key HEAD)" = "$(git rev-parse HEAD)"
+pending=$(git rev-parse HEAD)
+replace packages/daemon/.changie.yaml 'auto: patch' 'auto: minor'
+commit 'change the version rule used by the pending fragment'
+plan_version 2.1.0
+test "$(current "$pending")" = current=false
+test "$(current "$(git rev-parse HEAD)")" = current=true
+echo 'PASS: the pending fragment is replanned with the current Changie configuration'
+rm packages/daemon/.changes/unreleased/policy.yaml
+replace packages/daemon/.changie.yaml 'auto: minor' 'auto: patch'
+commit 'restore the package config and remove the pending fragment'
 expect_plan skip=true
 
 write "$plugin" updated

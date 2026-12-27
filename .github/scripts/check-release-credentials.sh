@@ -117,9 +117,9 @@
 # Scope: release.yaml, release-ordered.yaml, their publishers, the Dispatch grant backfill and
 # the Dispatch CI inputs.
 #
-# Run from anywhere: .github/scripts/check-release-credentials.sh
-# CI runs it as //.github/scripts:check_release_credentials, and its tests as
-# //.github/scripts:check_release_credentials_test, each in a test leg of ci.yaml.
+# From the repository root, with worker-release on PATH (GOWORK=off go -C tools install
+# ./worker-release) and PyYAML available: .github/scripts/check-release-credentials.sh
+# Bazel supplies both for //:check_release_credentials and //:check_release_credentials_test.
 set -euo pipefail
 
 cd "$(dirname "$0")/../.."
@@ -128,6 +128,7 @@ cd "$(dirname "$0")/../.."
 # (bazel/tools/defs.bzl).
 status=0
 worker-release check || status=$?
+if [[ $status == 127 ]]; then exit "$status"; fi
 PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=.github/scripts${PYTHONPATH:+:$PYTHONPATH} python3 <<'PY' || status=$?
 import json
 import os

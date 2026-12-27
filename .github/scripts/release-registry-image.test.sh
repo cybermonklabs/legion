@@ -156,6 +156,10 @@ esac
 SH
 cat > "$work/git" <<'SH'
 #!/usr/bin/env bash
+if [[ $* == "merge-base --is-ancestor $TAG_COMMIT $GITHUB_SHA" ]]; then
+  test "${ANCESTOR:-yes}" = yes
+  exit
+fi
 if [[ "$*" == "--no-replace-objects cat-file blob $TAG_COMMIT:.github/go-release-targets.json" ]]; then
   cat "$WORK/platforms"
   exit
@@ -191,6 +195,33 @@ require_complete_failure() {
 }
 
 cp "$work/published" "$work/release"
+run_cache() {
+  env PATH="$work:$PATH" GITHUB_SERVER_URL=https://github.com GITHUB_REPOSITORY=example/project \
+    GITHUB_SHA="$sha" WORK="$work" IMAGE="$worker" DIGEST="$actual" \
+    TAG_COMMIT=9999999999999999999999999999999999999999 SOURCE_SIGNED="${SOURCE_SIGNED:-true}" \
+    ANCESTOR="${ANCESTOR:-yes}" "$root/release-registry-image.sh" --worker-cache "$worker" 1.2.3
+}
+printf '%s\n' "$actual" > "$work/alias"
+test "$(run_cache)" = "type=registry,ref=$worker@$actual"
+grep -Fxq attestation "$work/github-calls"
+test -z "$(SOURCE_SIGNED=false run_cache)"
+test -z "$(ANCESTOR=no run_cache)"
+printf '%s\n' "$wrong" > "$work/alias"
+test -z "$(run_cache)"
+printf '%s\n' "$actual" > "$work/alias"
+jq --arg wrong "$wrong" '.body |= sub("sha256:[0-9a-f]+";$wrong)' "$work/published" > "$work/release"
+test -z "$(run_cache)"
+rm "$work/alias" "$work/release"
+test -z "$(run_cache)"
+test ! -s "$work/copies"
+echo 'PASS: only the attested public release digest supplies cache, and failed reads remain cold'
+
+printf '## Changelog\n\n  ## Worker image\n\n`%s@%s`\n\n# WORKER IMAGE #\n' "$worker" "$wrong" > "$work/notes"
+"$root/release-registry-image.sh" --worker-notes "$worker" "$actual" "$work/notes" > "$work/prepared"
+grep -Fq "$wrong" "$work/prepared"
+jq --rawfile body "$work/prepared" '.body = $body' "$work/published" > "$work/release"
+if "$root/release-registry-image.sh" --worker-notes "$worker" 'sha256:short' "$work/notes" > "$work/rejected"; then exit 1; fi
+test ! -s "$work/rejected"
 printf '%s\n' "$actual" > "$work/source"
 run_complete "$actual"
 [ "$(<"$work/alias")" = "$actual" ]
@@ -204,6 +235,7 @@ require_complete_failure "$actual"
 printf '%s\n' "$actual" > "$work/alias"
 [ "$(<"$work/copies")" = copy ]
 echo 'PASS: publishing a version alias preserves the digest and is idempotent'
+echo 'PASS: changelog headings and a decoy digest cannot replace the validated worker record'
 
 rm "$work/release"
 run_complete

@@ -29,6 +29,7 @@ if $paths_only; then
   if [ "$#" -gt 0 ]; then printf '%s\0' "$@"; fi
   exit 0
 fi
+plugin_count=${#npm_packages[@]}
 repo=${GITHUB_REPOSITORY:?repository}
 root=$(dirname -- "${BASH_SOURCE[0]}")
 number='(0|[1-9][0-9]*)'
@@ -121,6 +122,7 @@ if $worker_inputs && [ -z "$version" ]; then
 fi
 if [ -z "$version" ]; then
   printf 'skip=true\nversion=\nprevious=%s\nnotes=false\n' "$previous"
+  if (( plugin_count )); then printf 'resolved_version=%s\n' "$previous"; fi
   exit 0
 fi
 [[ $version =~ $semver ]]
@@ -171,3 +173,4 @@ if [ -s "$work/fragments" ]; then
   has_notes=true
 fi
 printf 'skip=false\nversion=%s\nprevious=%s\ntag=%s\nnotes=%s\n' "$version" "$previous" "$prefix$version" "$has_notes"
+if (( plugin_count )); then printf 'resolved_version=%s\n' "$version"; fi

@@ -4,6 +4,7 @@ set -euo pipefail
 errors=$(mktemp)
 trap 'rm -f -- "$errors"' EXIT
 digest_pattern='^sha256:[0-9a-f]{64}$'
+worker_heading='^[ \t]*#{1,6}[ \t]+Worker image([ \t]+#*)?[ \t]*$'
 
 inspect_digest() {
   local ref=$1 digest
@@ -52,10 +53,10 @@ inspect_image() {
 
 worker_release_digest() {
   local image=$1
-  jq -er --arg image "$image" --arg digest_pattern "$digest_pattern" '
-    (.body // "" | split("\n")) as $lines
+  jq -er --arg image "$image" --arg digest_pattern "$digest_pattern" --arg heading "$worker_heading" '
+    (.body // "" | gsub("\r\n"; "\n") | split("\n")) as $lines
     | [range($lines | length)
-       | select($lines[.] | test("^[ \t]*#{1,6}[ \t]+Worker image([ \t]+#*)?[ \t]*$"; "i"))] as $headings
+       | select($lines[.] | test($heading; "i"))] as $headings
     | if ($headings | length) == 0 then ""
       elif ($headings | length) != 1 then empty
       else $headings[0] as $i
@@ -69,13 +70,26 @@ worker_release_digest() {
       end'
 }
 
-complete_worker() {
-  local image=${1:?worker image repository} version=${2:?Legion version} expected=${3:-}
+worker_notes() {
+  local image=$1 digest=$2 file=$3 body parsed
+  [[ $digest =~ $digest_pattern ]] || return 1
+  # Changie can render a user-supplied heading, including inside an indented list.
+  body=$(jq -Rr --arg heading "$worker_heading" '
+    sub("\r$"; "") | if test($heading; "i") then sub("#"; "\\#") else . end
+  ' "$file") || return 1
+  printf -v body '%s\n\n## Worker image\n\n`%s@%s`' "$body" "$image" "$digest"
+  parsed=$(printf '%s' "$body" | jq -Rs '{body:.}' | worker_release_digest "$image") || return 1
+  [[ $parsed == "$digest" ]] || return 1
+  printf '%s\n' "$body"
+}
+
+published_worker() {
+  local mode=$1 image=${2:?worker image repository} version=${3:?Legion version} expected=${4:-}
   local number='(0|[1-9][0-9]*)'
-  if [[ $# -gt 3 || ! $version =~ ^$number\.$number\.$number$ ||
+  if [[ $# -gt 4 || ! $version =~ ^$number\.$number\.$number$ ||
         $image == -* || $image == *@* || ${image##*/} == *:* || $image == *[[:space:]]* ||
-        ( $# -eq 3 && ! $expected =~ $digest_pattern ) ]]; then
-    printf 'Usage: release-registry-image.sh --complete-worker IMAGE VERSION [EXPECTED_DIGEST]\n' >&2
+        ( $# -eq 4 && ! $expected =~ $digest_pattern ) ]]; then
+    printf 'Usage: release-registry-image.sh %s IMAGE VERSION [EXPECTED_DIGEST]\n' "$mode" >&2
     return 1
   fi
 
@@ -83,8 +97,12 @@ complete_worker() {
   local held release published refs source source_ref verified
   held=$(inspect_digest "$ref") || return 1
   if [ -n "$held" ]; then
-    [ -n "$expected" ] || return 0
-    require_digest "$ref" "$held" "$expected" || return 1
+    if [[ $mode == --complete-worker ]]; then
+      [ -n "$expected" ] || return 0
+      require_digest "$ref" "$held" "$expected" || return 1
+    fi
+  elif [[ $mode == --worker-cache ]]; then
+    return 1
   fi
 
   if ! release=$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$tag"); then
@@ -107,6 +125,7 @@ complete_worker() {
     return 1
   fi
   if [ -z "$published" ]; then
+    [[ $mode == --complete-worker ]] || return 1
     printf 'Release %s has no Worker image section. Skipping the registry alias.\n' "$tag"
     return 0
   fi
@@ -147,6 +166,13 @@ complete_worker() {
     return 1
   fi
 
+  if [[ $mode == --worker-cache ]]; then
+    require_digest "$ref" "$held" "$published" || return 1
+    git merge-base --is-ancestor "$source" "$GITHUB_SHA" || return 1
+    verify_image "$ref" "$published" worker-image.yaml "$source" || return 1
+    printf 'type=registry,ref=%s@%s\n' "$image" "$published"
+    return
+  fi
   if [ -n "$held" ]; then
     verify_image "$ref" "$held" worker-image.yaml "$source"
     return
@@ -160,8 +186,9 @@ complete_worker() {
   skopeo copy --all --preserve-digests "docker://$image@$published" "docker://$ref"
 }
 
-if [ "${1:-}" = --complete-worker ]; then
-  complete_worker "${@:2}"
-else
-  inspect_image "$@"
-fi
+case ${1:-} in
+  --worker-notes) worker_notes "${@:2}" ;;
+  --worker-cache) published_worker "$@" || exit 0 ;;
+  --complete-worker) published_worker "$@" ;;
+  *) inspect_image "$@" ;;
+esac

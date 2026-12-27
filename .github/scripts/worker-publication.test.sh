@@ -20,7 +20,8 @@ digest=sha256:$(printf '8%.0s' {1..64})
 image=ghcr.io/example/project-worker
 common=(PATH="$work/bin:$PATH" GITHUB_WORKSPACE="$work" RUNNER_TEMP="$work" GITHUB_OUTPUT="$work/output"
   GITHUB_REPOSITORY=example/project GITHUB_SHA="$sha" GITHUB_STEP_SUMMARY="$work/summary" CALLS="$work/calls"
-  WORKER_IMAGE="$image" WORKER_DIGEST="$digest" RELEASE_DIGEST="$digest" LEGION=35.4.2 PI_ENVOY=1.2.3 PI_LEGION=1.2.3 CLAUDE=1.2.3)
+  WORKER_IMAGE="$image" WORKER_DIGEST="$digest" RELEASE_DIGEST="$digest" LEGION=35.4.2 PI_ENVOY=1.2.3 PI_LEGION=1.2.3 CLAUDE=1.2.3
+  REGISTRY_SCRIPT="$scripts/release-registry-image.sh" GITHUB_SERVER_URL=https://github.com)
 execute() { local script=$1; shift; env "${common[@]}" "$@" bash -eo pipefail -c "$script"; }
 
 validate=$(step validated)
@@ -57,27 +58,45 @@ for id in worker_pair legion_pair; do
   grep -q '9.9.9' stderr
   execute "$command" "${pair[@]}"
 done
-jq -e --argjson jobs "$ordered" '
-  . as $signer | .steps as $steps | [$steps[].id] as $order |
-  def cond($id): $steps[] | select(.id==$id) | .if;
-  def gated($id;$need): cond($id) | contains("steps."+$need+".outcome == \u0027success\u0027");
-  def before($a;$b): ($order|index($a)) < ($order|index($b));
-  $jobs.publish.uses == "./.github/workflows/worker-image.yaml" and ($jobs.publish.if | contains("!cancelled()")) and
-  $signer.environment.name == "release" and ($jobs|has("worker_publish")|not) and
-  ([.. | strings | match("fromJSON\\(inputs\\.builds\\)\\.([a-z_]+)\\.";"g").captures[].string] | unique | length>0 and (. - $jobs.publish.needs | length == 0)) and
-  all(["pi_envoy","pi_legion","claude","codex"][]; . as $id | before($id;"worker_pair") and
-    (cond($id) | contains("!cancelled()") and (test("\\.(worker_image|legion_build)\\.")|not))) and
-  all(["pi_envoy","pi_legion"][]; . as $id | gated("worker_pair";$id) and
-    $jobs[$id+"_build"].outputs.resolved_version=="${{ steps.version.outputs.version || steps.version.outputs.previous }}") and
-  all(["claude","codex"][]; . as $id | gated($id;"claude_reservation") and
-    ([$steps[] | select(.name=="Publish the Claude and Codex Envoy release") | .if | contains("steps."+$id+".outcome == \u0027success\u0027")] == [true])) and
-  gated("worker_pair";"claude_names") and (cond("worker_pair")|test("steps\\.(claude|codex|claude_release)\\.")|not) and
-  gated("worker_registry";"validated") and gated("worker_layout";"worker_archive") and gated("worker_attest";"worker_layout") and
-  gated("worker_reservation";"worker_attest") and gated("worker";"worker_reservation") and gated("legion_pair";"worker") and
-  gated("legion_release";"legion_attest") and gated("worker_version";"legion_release") and
-  before("worker_pair";"worker_layout") and before("worker_layout";"worker_attest") and before("worker_attest";"worker") and
-  before("worker";"legion_pair") and before("legion_pair";"legion_attest") and
-  all($steps[]; ((.run // "") | test("sleep |wait_for_npm")|not))' <<< "$worker" >/dev/null
+mkdir -p plugins/pi-envoy plugins/pi-legion
+git -C plugins init -q -b main
+plugin_commit() {
+  git -C plugins add -A
+  git -C plugins -c user.name=Fixture -c user.email=fixture@example.invalid commit -qm "$1"
+}
+echo base > plugins/pi-envoy/index.ts
+echo base > plugins/pi-legion/index.ts
+plugin_commit initial
+git -C plugins tag pi-envoy-v1.0.0
+git -C plugins tag pi-legion-v2.0.0
+echo changed > plugins/pi-envoy/index.ts
+plugin_commit 'fix: change one embedded plugin'
+cat > bin/gh <<'SH'
+#!/bin/bash
+test "$1" = api && test "$3" = --jq || exit 2
+echo public
+SH
+cat > bin/npm <<'SH'
+#!/bin/bash
+[[ $1 == view ]] || exit 2
+echo '"1.0.0"'
+SH
+chmod +x bin/gh bin/npm
+plugin_version() {
+  (cd plugins && env PATH="$work/bin:$PATH" GITHUB_REPOSITORY=example/project \
+    bash "$scripts/release-plan.sh" "$1-v" "$1" /dev/null --npm "$1" -- "$1/")
+}
+envoy=$(plugin_version pi-envoy)
+legion=$(plugin_version pi-legion)
+grep -qx 'skip=false' <<< "$envoy"
+grep -qx 'skip=true' <<< "$legion"
+pi_envoy=$(awk -F= '$1=="resolved_version" {print $2}' <<< "$envoy")
+pi_legion=$(awk -F= '$1=="resolved_version" {print $2}' <<< "$legion")
+execute "$(step worker_pair)" ACCEPTED_PI_ENVOY="$pi_envoy" ACCEPTED_PI_LEGION="$pi_legion" \
+  WORKER_PI_ENVOY=1.0.1 WORKER_PI_LEGION=2.0.0
+execute "$(step legion_pair)" ACCEPTED_PI_ENVOY="$pi_envoy" ACCEPTED_PI_LEGION="$pi_legion" \
+  LEGION_PI_ENVOY=1.0.1 LEGION_PI_LEGION=2.0.0
+echo 'PASS: the worker and archive consume the built plugin version and previous skipped version'
 
 cat > .github/scripts/release-publish-npm.sh <<'SH'
 #!/bin/bash
@@ -99,12 +118,13 @@ SH
 cat > .github/scripts/release-registry-image.sh <<'SH'
 #!/bin/bash
 set -eu
+if [[ $1 != --complete-worker ]]; then exec "$REGISTRY_SCRIPT" "$@"; fi
 test "$*" = "--complete-worker $WORKER_IMAGE $LEGION $RELEASE_DIGEST"
 test -f released
 echo "ready $RELEASE_DIGEST" >> "$CALLS"
 SH
 chmod +x .github/scripts/*.sh
-for id in pi_envoy pi_legion claude_reservation; do
+for id in pi_envoy pi_legion claude_reservation worker_reservation; do
   command=$(step "$id")
   : > calls
   refuse execute "$command" RESERVE=refused
@@ -123,7 +143,7 @@ set -eu
 if [[ ${!#} == oci:* ]]; then
   [[ $1 == copy && $2 == --all && $3 == --preserve-digests && $4 == --digestfile && $6 == oci-archive:* ]]
   cmp -s "$RUNNER_TEMP/complete.tar" "${6#oci-archive:}" || exit 18
-  printf '%s' "$WORKER_DIGEST" > "$5"
+  tar -xOf "${6#oci-archive:}" index.json | jq -er '.manifests[0].digest' > "$5"
 else
   test "$1 $2 $3" = 'copy --all --preserve-digests'
   echo "copy $4 $5" >> "$CALLS"
@@ -144,6 +164,8 @@ cat > bin/gh <<'SH'
 #!/bin/bash
 set -eu
 case "$*" in
+  'api repos/example/project/releases/tags/legion-v1.2.3') cat "$RUNNER_TEMP/release.json" ;;
+  'attestation verify '*) test "$1 $2 $3" = "attestation verify oci://$WORKER_IMAGE@$WORKER_DIGEST" && [[ $SIGNED == true ]] ;;
   'api repos/example/project/actions/runs/23') printf '%s\n' "$RUN_DATA" ;;
   'api --paginate repos/example/project/actions/runs/23/artifacts?per_page=100')
     echo '{"artifacts":[{"name":"test-publication-2-all","expired":false}]}' ;;
@@ -151,12 +173,26 @@ case "$*" in
 esac
 SH
 chmod +x bin/*
+mkdir -p layout/blobs/sha256
+printf '{"manifests":[{"digest":"%s"}]}\n' "$digest" > layout/index.json
+for part in "${digest#*:}" config layer; do echo "$part" > "layout/blobs/sha256/$part"; done
+tar -cf complete.tar -C layout index.json blobs
 : > calls
+refuse execute "$(step worker_layout)"
+cp complete.tar worker.oci.tar
+refuse execute "$(step worker_layout)" WORKER_DIGEST="sha256:$(printf '9%.0s' {1..64})"
+grep -qF "Worker archive has digest $digest" stderr
+execute "$(step worker_layout)"
+[[ ! -s calls ]]
 refuse execute "$(step worker_version)"
 [[ ! -s calls ]]
 execute "$(step worker_reservation)"
 execute "$(step worker)" HELD_DIGEST=
 printf 'fixture\n' > assets/legion-linux-amd64.tar.gz
+mkdir -p notes/legion-notes
+printf '## Changelog\n\n  ## Worker image\n\n`decoy`\n' > notes/legion-notes/release-notes.md
+refuse execute "$(step legion_release)" RELEASE_DIGEST=invalid
+test ! -f released
 execute "$(step legion_release)"
 execute "$(step worker_version)"
 printf '%s\n' 'reserve legion-v35.4.2' "copy oci:$work/worker-oci docker://$image:sha-${sha:0:12}" "released $digest" "ready $digest" | cmp - calls
@@ -167,20 +203,33 @@ execute "$(step worker)" HELD_DIGEST="$digest"
 grep -qxF "digest=$digest" output
 echo 'PASS: worker version tags follow the completed release and reuse its held digest'
 
-jq -e '[.worker_image.steps[].with | select((.outputs // "") | startswith("type=oci,"))] |
-  length==1 and (.[0] | .["cache-to"]=="type=inline" and .["cache-from"]=="${{ steps.image.outputs.cache_from }}" and
-  (.outputs|contains("worker.oci.tar")) and ([.labels | split("\n")[] | select(startswith("dev.legion.omp-version="))] | length==1))' <<< "$ordered" >/dev/null
+cat > bin/git <<'SH'
+#!/bin/bash
+case "$*" in
+  'ls-remote origin '*) printf '%s\trefs/tags/legion-v1.2.3\n' "$GITHUB_SHA" ;;
+  '--no-replace-objects cat-file blob '*) echo '{"legion":["linux/amd64"]}' ;;
+  'merge-base --is-ancestor '*) exit 0 ;;
+  *) exit 2 ;;
+esac
+SH
+chmod +x bin/git
+jq -n --rawfile body worker-release.md '{tag_name:"legion-v1.2.3",body:$body,draft:false,prerelease:false,
+  published_at:"published",assets:(["SHA256SUMS","legion-linux-amd64.tar.gz"]|map({name:.,size:1,state:"uploaded"}))}' > release.json
 read_image=$(jq -er '.worker_image.steps[] | select(.id=="image") | .run' <<< "$ordered")
 echo github:example/omp@1.2.3 > .omp-pin
-for previous in "$digest" invalid; do
+for previous in "$digest" invalid "sha256:$(printf '6%.0s' {1..64})" unsigned; do
   : > output
-  execute "$read_image" PREVIOUS_DIGEST="$previous" PREVIOUS=1.2.3 VERSION=1.2.4
+  signed=true
+  if [[ $previous == unsigned ]]; then signed=false; previous=$digest; fi
+  execute "$read_image" PREVIOUS_DIGEST="$previous" PREVIOUS=1.2.3 VERSION=1.2.4 SIGNED="$signed"
   grep -qxF 'omp_version=1.2.3' output
-  if [[ $previous == "$digest" ]]; then
+  grep -qxF 'label=1.2.4' output
+  if [[ $previous == "$digest" && $signed == true ]]; then
     grep -qxF "cache_from=type=registry,ref=$image@$digest" output
   elif grep -q '^cache_from=' output; then exit 1; fi
 done
-echo 'PASS: worker imports the published digest and builds when it cannot resolve the cache'
+rm bin/git
+echo 'PASS: only an attested release feeds the cache; moved and forged images leave the build cold'
 
 request=$(jq -er '.test_intent.steps[] | select(.id=="request") | .run' <<< "$listener")
 preflight=$(jq -er '.publish_test_images.steps[] | select(.id=="preflight") | .run' <<< "$listener")
@@ -214,10 +263,6 @@ branch() {
   execute "$preflight" SELECTION="${selected#selection=}" HEAD_SHA="$head" || return
   execute "$publish" SELECTION="${selected#selection=}" HEAD_SHA="$head" STORED="${3:-}" || return
 }
-mkdir -p layout/blobs/sha256
-printf '{"manifests":[{"digest":"%s"}]}\n' "$digest" > layout/index.json
-for part in "${digest#*:}" config layer; do echo "$part" > "layout/blobs/sha256/$part"; done
-tar -cf complete.tar -C layout index.json blobs
 names=(envoy-amd64 envoy-arm64 loadtest-amd64 loadtest-arm64 worker)
 for name in "${names[@]}"; do cp complete.tar "oci/$name.oci.tar"; done
 all='Release Packages [all] test-key (test)'

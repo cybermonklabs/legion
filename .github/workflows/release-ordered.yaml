@@ -203,7 +203,7 @@ jobs:
           resolved() {
             local plan
             plan=$(.github/scripts/release-plan.sh "$@") || return
-            awk -F= '$1=="version" {v=$2} $1=="previous" {p=$2} END {print v != "" ? v : p}' <<< "$plan"
+            awk -F= '$1=="resolved_version" {print $2; found=1} END {exit !found}' <<< "$plan"
           }
           # shellcheck disable=SC2086
           pi_envoy=$(resolved pi-envoy-v packages/pi-envoy /dev/null $PI_ENVOY_VERSION_ARGS)
@@ -287,7 +287,7 @@ jobs:
       version: ${{ steps.version.outputs.version }}
       skip: ${{ steps.version.outputs.skip }}
       notes: ${{ steps.version.outputs.notes }}
-      resolved_version: ${{ steps.version.outputs.version || steps.version.outputs.previous }}
+      resolved_version: ${{ steps.version.outputs.resolved_version }}
     steps:
       - run: '[ "$GITHUB_REF" = refs/heads/main ]'
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -362,7 +362,7 @@ jobs:
       version: ${{ steps.version.outputs.version }}
       skip: ${{ steps.version.outputs.skip }}
       notes: ${{ steps.version.outputs.notes }}
-      resolved_version: ${{ steps.version.outputs.version || steps.version.outputs.previous }}
+      resolved_version: ${{ steps.version.outputs.resolved_version }}
     steps:
       - run: '[ "$GITHUB_REF" = refs/heads/main ]'
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -562,15 +562,16 @@ jobs:
         env:
           VERSION: ${{ needs.plan_legion.outputs.version }}
           PREVIOUS: ${{ needs.plan_legion.outputs.previous }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           image=$(.github/scripts/repo-paths.sh worker_image)
           omp_pin=$(<.omp-pin)
           printf 'omp_version=%s\n' "${omp_pin##*@}" >> "$GITHUB_OUTPUT"
           printf 'name=%s\nlabel=%s\n' "$image" "${VERSION:-sha-${GITHUB_SHA::12}}" >> "$GITHUB_OUTPUT"
           if [[ $PREVIOUS =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ && $PREVIOUS != 0.0.0 ]]; then
-            previous_digest=$(timeout 30s docker buildx imagetools inspect --format '{{.Manifest.Digest}}' "$image:$PREVIOUS") || previous_digest=
-            if [[ $previous_digest =~ ^sha256:[0-9a-f]{64}$ ]]; then
-              printf 'cache_from=type=registry,ref=%s@%s\n' "$image" "$previous_digest" >> "$GITHUB_OUTPUT"
+            cache=$(timeout 60s .github/scripts/release-registry-image.sh --worker-cache "$image" "$PREVIOUS") || cache=
+            if [ -n "$cache" ]; then
+              printf 'cache_from=%s\n' "$cache" >> "$GITHUB_OUTPUT"
             fi
           fi
       - name: Read the contract rank

@@ -2,7 +2,8 @@
 
 `release.yaml` starts on pushes to `main`.
 Worker, Listener, and NATS builds start independently.
-The worker build imports BuildKit cache from the digest of the previous published worker when it can resolve that image.
+The build can reuse the previous public release's cache only when the registry digest matches the release record and its [attestation](pin-by-digest-never-by-tag.md) verifies for that release's commit.
+If the tag moved or the proof is missing, unavailable or invalid, the build proceeds without that cache.
 It puts the new cache metadata in the image archive, which the build exports without registry credentials.
 The publishable worker build stages third-party notice sources from Bazel's repository cache.
 The selector follows the Linux x64 Bun, Bazel and Bazelisk pins used to produce those notices, not every row of `.github/ci-tools.yaml`.
@@ -13,7 +14,7 @@ When a bundled tool changes its notice bytes, update the source digest in `bazel
 The protected job in `worker-image.yaml` runs after Pi Envoy and Pi Legion publication and any required Claude Envoy content scan.
 For a new worker image, it verifies the local archive's digest and attests that digest before tagging.
 Claude Envoy or Codex Envoy publication failures do not stop the worker.
-It publishes the immutable commit tag before the Legion archives.
+Only a push that releases a worker creates a signed `sha-<12 hex digits>` commit tag. Unrelated pushes do not get one.
 The stable version tag becomes available after the regular GitHub Release contains its complete archive set and image digest.
 The next worker publisher repairs a missing stable tag from that completed release without rebuilding the image.
 
@@ -59,7 +60,7 @@ inside the namespace it runs as root, so it does not prove a launch as the built
 Pin deployments only to an attested digest from `main`.
 Read a failed build's log before you retry it.
 Fetch `main` and run `bash .github/scripts/release-retry.sh <run-id>` for the failed push at its tip.
-The worker queue key follows the last first-parent change to worker inputs, daemon release notes, the release planner and bump scripts, or the plugin version inputs.
+The worker queue key follows the last first-parent change to worker inputs, release notes, version planners, the active Changie installer and pin, or package builds and their helpers.
 Archive planning also follows the `go.mod` and `go.sum` files of every module in `go.work`, even those excluded from the Docker build.
 The shared writer also checks the Claude and Codex version arguments. Changing those arguments alone does not rebuild the worker.
 Unrelated pushes share that queue, so a pending build can finish and the next run can skip it.

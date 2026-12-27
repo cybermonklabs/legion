@@ -44,8 +44,16 @@ func archiveModules(data []byte) (map[string]bool, error) {
 	return files, nil
 }
 
+var packageJobs = []string{"pi_envoy_build", "pi_legion_build", "claude_envoy_build"}
+var releaseHelper = regexp.MustCompile(`\.github/scripts/[\w.-]+\.sh\b`)
+
 func packagePaths(data []byte) ([]string, error) {
-	var workflow struct{ Env map[string]string }
+	var workflow struct {
+		Env  map[string]string
+		Jobs map[string]struct {
+			Steps []struct{ Uses, Run string }
+		}
+	}
 	if err := yaml.Unmarshal(data, &workflow); err != nil {
 		return nil, err
 	}
@@ -55,6 +63,20 @@ func packagePaths(data []byte) ([]string, error) {
 		"packages/daemon/.changes/unreleased/",
 		".github/scripts/release-plan.sh",
 		".github/scripts/release-bump.sh",
+		".github/scripts/ci-tools.sh",
+		".github/scripts/repo-paths.sh",
+		".github/actions/install-changie/",
+		"scripts/daemon-contract.sh",
+		"packages/daemon/.changie.yaml",
+		"bunfig.toml", ".npmrc",
+	}
+	for _, job := range packageJobs {
+		for _, step := range workflow.Jobs[job].Steps {
+			if action, ok := strings.CutPrefix(step.Uses, "./"); ok {
+				paths = append(paths, action+"/")
+			}
+			paths = append(paths, releaseHelper.FindAllString(step.Run, -1)...)
+		}
 	}
 	for _, prefix := range []string{"PI_LEGION", "PI_ENVOY", "CLAUDE_ENVOY"} {
 		args := strings.Fields(workflow.Env[prefix+"_VERSION_ARGS"])
@@ -118,6 +140,9 @@ func projectConfig(name string, data []byte, publishing bool) ([]byte, error) {
 			wf.Env["LEGION_VERSION_ARGS"], wf.Env["PI_ENVOY_VERSION_ARGS"], wf.Env["PI_LEGION_VERSION_ARGS"]}
 		if publishing {
 			inputs = append(inputs, wf.Env["CLAUDE_ENVOY_VERSION_ARGS"])
+			for _, job := range packageJobs {
+				inputs = append(inputs, wf.Jobs[job])
+			}
 		}
 		return json.Marshal(inputs)
 	case ".github/go-release-targets.json":
@@ -127,12 +152,12 @@ func projectConfig(name string, data []byte, publishing bool) ([]byte, error) {
 		}
 		return json.Marshal(targets.Legion)
 	case ".github/ci-tools.yaml":
-		return noticePins(data)
+		return toolPins(data, publishing)
 	}
 	return noticeDeclarations(name, data)
 }
 
-func noticePins(data []byte) ([]byte, error) {
+func toolPins(data []byte, publishing bool) ([]byte, error) {
 	var manifest struct{ Tools []map[string]string }
 	if err := yaml.Unmarshal(data, &manifest); err != nil {
 		return nil, err
@@ -140,7 +165,7 @@ func noticePins(data []byte) ([]byte, error) {
 	pins := map[string][]string{}
 	for _, row := range manifest.Tools {
 		tool := row["name"]
-		if tool != "bazel" && tool != "bazelisk" && tool != "bun-linux-x64" {
+		if tool != "bazel" && tool != "bazelisk" && tool != "bun-linux-x64" && !(publishing && tool == "changie") {
 			continue
 		}
 		if pins[tool] != nil {
@@ -150,9 +175,13 @@ func noticePins(data []byte) ([]byte, error) {
 		if tool == "bun-linux-x64" {
 			pins[tool] = append(pins[tool], row["npm_package"], row["npm_member"])
 		}
+		if tool == "changie" {
+			pins[tool] = append(pins[tool], row["primary_digest"], row["primary_member"])
+		}
 	}
-	if len(pins) != 3 {
-		return nil, fmt.Errorf("missing worker tool pin")
+	if pins["bazel"] == nil || pins["bazelisk"] == nil || pins["bun-linux-x64"] == nil ||
+		publishing && (len(pins["changie"]) == 0 || pins["changie"][0] == "" || pins["changie"][1] == "") {
+		return nil, fmt.Errorf("missing release tool pin")
 	}
 	return json.Marshal(pins)
 }
