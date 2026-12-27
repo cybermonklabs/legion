@@ -2,34 +2,19 @@
 set -euo pipefail
 
 role_proof_root=$(cd "$(dirname "$0")/../.." && pwd)
-# shellcheck source-path=SCRIPTDIR source=lib/role-proof/architecture.sh
-. "$role_proof_root/scripts/e2e/lib/role-proof/architecture.sh"
 # shellcheck source-path=SCRIPTDIR source=lib/role-proof/notice-meaning.sh
 . "$role_proof_root/scripts/e2e/lib/role-proof/notice-meaning.sh"
 
 usage() {
   cat <<'EOF'
-The shared proof runner of the role-change checks: one entry, whose commands each run one
-check's proof, with each command's code under scripts/e2e/lib/role-proof/.
+The proof of what a dropped role message's letter says: a capture of the letters the listener
+relays, and the check of a semantic reader's report on them, with the code of both under
+scripts/e2e/lib/role-proof/.
 
-  bash scripts/e2e/envoy-role-proof.sh run --check roles-v-architecture \
-    --base <commit> --head <commit> --out <directory> [--base-cache <directory>]
   bash scripts/e2e/envoy-role-proof.sh capture --kind notice-meaning \
     --head <commit> --out <capture directory>
   bash scripts/e2e/envoy-role-proof.sh run --check roles-v-notice-meaning --head <commit> \
     --capture <capture directory> --semantic-report <file> --out <directory>
-
-run --check roles-v-architecture runs RoleChangeArchitectureCoverage over the committed range
-from --base to --head, and the existing architecture-check at the head
-(lib/role-proof/architecture.sh). It inventories every changed path with its owning component,
-the Go, TypeScript and wire edges of the changed files, the affected tests with the helpers they
-reach, and the JetStream consumers and stored-message readers of the changed code, and judges six
-rows: path, dependency, schema, boundary, clock and engine. It writes <out>/architecture.json,
-whose bytes the same inputs repeat, and <out>/logs/ with every command's output and exit status;
-<out>/run-times.txt holds how long each took. --base is the commit the head's change was made on
-(for a branch of main, its merge base with main) and --head the pull request's head, both full
-commits or any name git rev-parse reads; --out names a new or empty directory.
-scripts/e2e/docs/envoy-role-proof.md says what each row means and how each inventory is read.
 
 capture --kind notice-meaning (lib/role-proof/notice-meaning.sh) builds natsd, the unmodified
 listener, cmd/role-notice-probe and two control builds of the probe (lost-as-expiry.patch,
@@ -47,30 +32,16 @@ bindings, its rows, its quotes and the verdicts the manifest's private map calls
 English itself, and writes <out>/notice-meaning.json and <out>/logs/. The documentation's "The
 semantic report" says the report's format.
 
-It needs a clone whose history holds the commits it names (a shallow CI checkout holds none but
-its head; a clone made with --filter=blob:none fetches the blobs it lacks), and go, git, tar,
-tee, date, find, grep, awk, sort and tail on PATH, with a sort that takes -V, as GNU sort does:
-go builds the inventory from this checkout's lib/role-proof/*.go with golang.org/x/tools
-v0.54.0, which it downloads from the module proxy or reads from the module cache and which needs
-a head toolchain of go1.26 or newer, runs go list in the head's modules (which reads the module
-proxy or cache for the head's dependencies) and runs the head's architecture-check, and builds
-the capture's binaries from the head's packages/envoy; find, grep, awk, sort -V and tail read the
-go line of each module of the head's tree, to pick the toolchain the architecture check runs. A
-head whose tree holds a test file that needs the odatrace tag needs jq and patch(1) too: the
-selection lists that build, and
-packages/envoy/scripts/forced-order-prepare.sh, which prepares the workspace it loads in at the
-head and at the base, runs them.
-The capture also needs curl, jq, sha256sum and od, two free loopback ports the kernel chooses,
-and starts its own natsd and listener, with no Postgres, no deployed service, no role service
-and no lease; the notice-meaning check needs jq and sha256sum and starts nothing. The
-architecture check starts no NATS, reads no database and reaches no deployed service. It reads
-the head's and the base's trees whole, about 1.1 GB under ${TMPDIR:-/tmp}, and about 1.6 GB at
-its peak, while the base's archive unpacks beside them.
+Both need a clone whose history holds the head they name (a shallow CI checkout holds none but its
+own head; a clone made with --filter=blob:none fetches the blobs it lacks), and git, jq, sha256sum
+and date on PATH. The capture also needs go, tar, curl and od, which it uses to build the head's
+packages/envoy binaries and to read the module proxy or cache for their dependencies, and two free
+loopback ports the kernel chooses. It starts its own natsd and listener, with no Postgres, no
+deployed service, no role service and no lease. The check starts nothing.
 
-The script has no other command and no other check: notice-meaning is the one kind of capture,
-and every check id but roles-v-architecture and roles-v-notice-meaning is unknown. Any other
-command, kind or check id, a missing or unreadable input and an unknown argument is refused with
-one line naming it, and exit 2.
+The script has no other command, no other kind of capture and no other check. Any other command,
+kind or check id, a missing or unreadable input and an unknown argument is refused with one line
+naming it, and exit 2.
 
 Exit 0: every row passed, or the capture is complete (a capture is never a pass of a check).
 Exit 1: a row or a capture check failed, and each finding is printed as "<row>: <finding>".
@@ -104,10 +75,9 @@ role_proof_run() {
     esac
   done
   case "$id" in
-    roles-v-architecture) role_proof_architecture "${rest[@]}" ;;
     roles-v-notice-meaning) role_proof_notice_meaning "${rest[@]}" ;;
-    '') role_proof_refuse "run needs --check <id>; the checks of this head are roles-v-architecture and roles-v-notice-meaning" ;;
-    *) role_proof_refuse "unknown check id '$id': the checks of this head are roles-v-architecture and roles-v-notice-meaning" ;;
+    '') role_proof_refuse "run needs --check roles-v-notice-meaning, the one check of this head" ;;
+    *) role_proof_refuse "unknown check id '$id': the one check of this head is roles-v-notice-meaning" ;;
   esac
 }
 

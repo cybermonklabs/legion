@@ -1,4 +1,26 @@
-# shellcheck shell=bash disable=SC2154 # role_proof_root and role_proof_refuse are the entry's, role_proof_logged and role_proof_out architecture.sh's
+# shellcheck shell=bash disable=SC2154 # role_proof_root and role_proof_refuse are the entry's
+
+role_proof_work=''
+role_proof_out=''
+
+role_proof_logged() {
+  local name=$1 started rc=0
+  shift
+  started=$(date +%s)
+  "$@" >"$role_proof_out/logs/$name.out" 2>"$role_proof_out/logs/$name.err" || rc=$?
+  printf '%s\n' "$rc" >"$role_proof_out/logs/$name.exit"
+  printf '%s\t%ss\texit %s\n' "$name" "$(($(date +%s) - started))" "$rc" >>"$role_proof_out/run-times.txt"
+  return "$rc"
+}
+
+role_proof_open_out() {
+  if [ -e "$1" ] && [ -n "$(ls -A "$1" 2>/dev/null || echo unreadable)" ]; then
+    role_proof_refuse "--out '$1' is no empty directory: name a new or empty one, so no file of an earlier run is read as this run's"
+  fi
+  mkdir -p "$1/logs" 2>/dev/null || role_proof_refuse "--out '$1' cannot be made"
+  role_proof_out=$(cd "$1" && pwd)
+  : 2>/dev/null >"$role_proof_out/run-times.txt" || role_proof_refuse "--out '$1' cannot be written"
+}
 
 root=$role_proof_root
 work=''
