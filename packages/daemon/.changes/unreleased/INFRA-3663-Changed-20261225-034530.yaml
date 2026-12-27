@@ -1,0 +1,7 @@
+kind: Changed
+body: |-
+  Legion roles wait on a workflow completion that matches the run ID and attempt, or on a pull-request settlement that matches the head SHA. A job completion is not a workflow completion. If a run has no workflow event or its event misses the deadline, read its attempt once from the store, then once from GitHub only if the store cannot answer whether it ended.
+  The role and subagent prompts point to the public run, job and step views, which omit repositories named by private projects. A pod with a store token and URL but no `tq` uses `curl`; one without store access uses the single GitHub read.
+time: 2026-12-25T03:45:30Z
+custom:
+    Issue: INFRA-3663

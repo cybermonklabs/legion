@@ -55,9 +55,8 @@ body: |-
   Work-back hooks and CI settlement notices retain a selected task step's prior worker after
   its run ends, including a numbered claim allocated by a legal plan revision. A step that has
   not run uses its planned start claim; active-worker lookups still require an open run.
-  Admission and the slot-wait backstop use the same task/run fence for queued starts, including
-  the stored run's actual claim and the task's hold, while keeping each queued row's lease and
-  position in the admission line.
+  Admission uses the task/run fence for queued starts, including the stored run's actual claim
+  and the task's hold, while keeping each queued row's lease and position in the admission line.
   The claim-qualified record route (`GET /legion/v1/issues/<key>/record?claim=<token>`) serves,
   from contract entry `20261214065839_completion-run-phase`,
   `completionPhase` as the phase of that stored claim's current or latest run in the issue's

@@ -14,6 +14,8 @@ def _clickhouse_state_impl(ctx):
     args.add("-fixture-users", ctx.file._fixture_users)
     if ctx.attr.before:
         args.add("-before", ctx.attr.before)
+    if ctx.file.fill:
+        args.add("-fill", ctx.file.fill)
     args.add("-out", out.path)
     ctx.actions.run(
         executable = ctx.executable._tool,
@@ -24,14 +26,14 @@ def _clickhouse_state_impl(ctx):
             ctx.file._users,
             ctx.file._fixture_config,
             ctx.file._fixture_users,
-        ],
+        ] + ([ctx.file.fill] if ctx.file.fill else []),
         tools = [ctx.file._clickhouse],
         outputs = [out],
         env = {"PATH": "/usr/bin:/bin"},
         execution_requirements = {"block-network": "1"},
         resource_set = _resources,
         mnemonic = "ClickHouseState",
-        progress_message = "Migrating the event store for %{label}",
+        progress_message = "Backing up the migrated event store for %{label}",
     )
     return [DefaultInfo(files = depset([out]), runfiles = ctx.runfiles([out]))]
 
@@ -39,6 +41,7 @@ clickhouse_state = rule(
     implementation = _clickhouse_state_impl,
     attrs = {
         "before": attr.string(),
+        "fill": attr.label(allow_single_file = True),
         "_clickhouse": attr.label(default = "//bazel/clickhouse:clickhouse", allow_single_file = True, cfg = "exec"),
         "_config": attr.label(default = "//bazel/clickhouse:config.xml", allow_single_file = True),
         "_fixture_config": attr.label(default = "//packages/envoy/internal/dispatch/telemetry/telemetrytest:clickhouse/legion.xml", allow_single_file = True),

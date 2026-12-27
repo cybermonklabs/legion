@@ -19,7 +19,7 @@ func TestTheReleaseNamesRouteFreesOnlyWhatTheBrokerCarriesNothingOf(t *testing.T
 	h, broker := sessionHoldHarness(t)
 	owner, boot := h.podRole("LEGION-901", claim.RoleImplementer, 1)
 	h.readyAt(owner, "ses_first", h.registered(boot, "ses_first"))
-	boot = h.freshSession(owner, "ses_first", 2)
+	boot = h.freshSession(owner, 2)
 	h.readyAt(owner, "ses_second", h.registered(boot, "ses_second"))
 	other, otherBoot := h.podRole("LEGION-902", claim.RoleTester, 1)
 	route := "/legion/v1/operator/claims/" + string(owner) + "/release-names"
@@ -102,8 +102,8 @@ func (releaseOnlyStore) ClaimByBootTokenHash(context.Context, []byte) (supervise
 	return supervise.Claim{}, false, nil
 }
 
-func (s releaseOnlyStore) ReleaseHolds(context.Context, supervise.Claim, []supervise.Hold) ([]supervise.Hold, error) {
-	return nil, s.err
+func (s releaseOnlyStore) ReleaseHolds(context.Context, supervise.Claim, []supervise.Hold) ([]supervise.Hold, bool, error) {
+	return nil, false, s.err
 }
 
 func TestAReleaseRecordsTheBootTokenItsClaimCarries(t *testing.T) {
@@ -122,7 +122,7 @@ func TestAReleaseRecordsTheBootTokenItsClaimCarries(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			store := releaseOnlyStore{err: tc.err}
 			tokens := NewBootTokens(store)
-			if _, err := tokens.Recording(store).ReleaseHolds(ctx, c, nil); (err != nil) != (tc.err != nil) {
+			if _, _, err := tokens.Recording(store).ReleaseHolds(ctx, c, nil); (err != nil) != (tc.err != nil) {
 				t.Fatalf("the release = %v, want error %v", err, tc.err)
 			}
 			launch, known, err := tokens.Resolve(ctx, boot)

@@ -222,14 +222,12 @@ func openAPIRequestBodyTypes(routes []apiRoute) (map[reflect.Type]bool, []reflec
 		for _, advice := range slices.Concat([]any{shape.Advice}, shape.OtherAdvice) {
 			reach(advice, response, nil)
 		}
-		for _, answer := range slices.Concat(shape.Also, shape.Refusals) {
+		for _, answer := range slices.Concat(shape.Also, route.richRefusals(shape)) {
 			for _, carried := range slices.Concat([]any{answer.Body, answer.Advice}, answer.OtherAdvice) {
 				reach(carried, response, nil)
 			}
 		}
-		if route.decoded() {
-			openAPIReach(reflect.TypeFor[QueryKeyUnknownBody](), response, nil)
-		}
+
 	}
 	openAPIReach(reflect.TypeFor[errorBody](), response, nil)
 
@@ -369,10 +367,19 @@ func (e *openAPIEmitter) interceptProp(p jsonschema.InterceptPropParams) error {
 		}
 		return nil
 	}
-	if p.PropertySchema != nil {
-		p.PropertySchema.RemoveType(jsonschema.Null)
+	if p.PropertySchema != nil && !openAPIStatesItsSchema(p.Field.Type) {
+		if p.Field.Tag.Get("nullable") == "true" {
+			p.PropertySchema.AddType(jsonschema.Null)
+		} else {
+			p.PropertySchema.RemoveType(jsonschema.Null)
+		}
 	}
 	return nil
+}
+
+func openAPIStatesItsSchema(goType reflect.Type) bool {
+	return goType.Kind() != reflect.Pointer && goType.Implements(reflect.TypeFor[jsonschema.RawExposer]()) &&
+		goType.Implements(reflect.TypeFor[json.Marshaler]())
 }
 
 func openAPIThroughPointer(parent reflect.Type, field reflect.StructField) bool {
@@ -544,7 +551,7 @@ func openAPIDeclarersOf(routes []apiRoute) map[reflect.Type]bool {
 				openAPIReach(reflect.TypeOf(value), reached, nil)
 			}
 		}
-		for _, answer := range slices.Concat(shape.Also, shape.Refusals) {
+		for _, answer := range slices.Concat(shape.Also, route.richRefusals(shape)) {
 			for _, carried := range slices.Concat([]any{answer.Body, answer.Advice}, answer.OtherAdvice) {
 				if carried != nil {
 					openAPIReach(reflect.TypeOf(carried), reached, nil)
@@ -702,18 +709,19 @@ type RouteFacts struct {
 	Keyed             bool
 	Tagged            bool
 	ReportsRecipients bool
+	AmbiguousID       bool
 }
 
 func Extensions(p Policy, facts RouteFacts) map[string]any {
-	extensions := map[string]any{"x-auth": string(p.Auth)}
+	extensions := map[string]any{"x-auth": p.Caller.auth()}
 	if p.Scope != "" {
 		extensions["x-write-scope"] = string(p.Scope)
 	}
-	if len(p.OAuthScopes) > 0 {
-		extensions["x-oauth-scopes"] = []string(p.OAuthScopes)
+	if scopes := p.Caller.scopes(); len(scopes) > 0 {
+		extensions["x-oauth-scopes"] = []string(scopes)
 	}
-	if p.OAuthAlternative != NoScopeRule {
-		extensions["x-oauth-alternative"] = p.OAuthAlternative.String()
+	if alternative := p.Caller.alternative(); alternative != NoScopeRule {
+		extensions["x-oauth-alternative"] = alternative.String()
 	}
 	if facts.TestHook {
 		extensions["x-test-hook"] = true
@@ -801,11 +809,14 @@ func RefusalCodes(p Policy, facts RouteFacts) map[string]any {
 			codes = append(codes, apicode.DelegationOnlyToken)
 		}
 	}
-	if p.Auth == AuthBrowser || p.CreatesCredential || len(p.CreatesCredentialStates) > 0 {
+	if !p.DeploysScope {
+		codes = append(codes, apicode.DeploysOnlyToken)
+	}
+	if p.Caller.Kind == CallerBrowserSignIn || p.CreatesCredential || len(p.CreatesCredentialStates) > 0 {
 		codes = append(codes, apicode.BrowserSignInRequired)
 	}
-	gated := len(p.OAuthScopes) > 0 || len(p.Authorities) > 0
-	if p.Auth != AuthPublic || gated {
+	gated := len(p.Caller.scopes()) > 0 || len(p.Authorities) > 0
+	if !p.Caller.Kind.facts().noCredential || gated {
 		codes = append(codes, CallerCodes()...)
 	}
 	if facts.List != nil {
@@ -817,8 +828,10 @@ func RefusalCodes(p Policy, facts RouteFacts) map[string]any {
 	if gated {
 		codes = append(codes, apicode.OAuthScopeRequired)
 	}
-	if ids := p.IDs; ids != nil && (ids.Kind != "" || ids.Blocks) {
+	if facts.AmbiguousID {
 		codes = append(codes, apicode.IDAmbiguous)
+	}
+	if ids := p.IDs; ids != nil && resolves(*ids) {
 		for _, notFound := range []apicode.Code{ids.NotFound, ids.BlockNotFound} {
 			if !notFound.IsZero() {
 				codes = append(codes, notFound)
@@ -900,8 +913,8 @@ func routeFactsOf(route apiRoute, hook bool) RouteFacts {
 		ApproveStates: route.ApproveStates, List: routeIndexListOf(route), Position: routeIndexPositionOf(route),
 		Body: route.Body.Kind, BodyNamesWriter: bodyNamesWriter(route.Body),
 		AddressesSessions: addressesOneSession(route) || addressesSessions(route.Body),
-		ActsAsPerson:      slices.Contains(route.OAuthScopes, model.ScopePerson), Keyed: keyedMethod(route),
-		Tagged: route.tagsItsAnswers(), ReportsRecipients: reportsWriteRecipients(route),
+		ActsAsPerson:      slices.Contains(route.Caller.scopes(), model.ScopePerson), Keyed: keyedMethod(route),
+		Tagged: route.tagsItsAnswers(), ReportsRecipients: reportsWriteRecipients(route), AmbiguousID: route.answersAmbiguousID(),
 	}
 	if query, err := compileV2Query(route.Query); err == nil {
 		_, facts.Offset = query.Field("offset")
@@ -1403,6 +1416,9 @@ func ResponseSet(set AnswerSet, facts RouteFacts) []ResponseEntry {
 	if facts.Decoded {
 		refusals = append(slices.Clip(refusals), StatusBody{Status: http.StatusBadRequest, Body: QueryKeyUnknownBody{}})
 	}
+	if facts.AmbiguousID {
+		refusals = append(slices.Clip(refusals), StatusBody{Status: http.StatusConflict, Body: ambiguousIDError{}})
+	}
 	for _, refusal := range refusals {
 		if entry := add(refusal); !entry.Plain {
 			entry.Plain, entry.PlainAt = true, len(entry.Bodies)
@@ -1430,6 +1446,7 @@ func (e *openAPIEmitter) responses(route apiRoute, shape routeShape, facts Route
 	if err != nil {
 		return nil, err
 	}
+
 	responses := &openapi31.Responses{}
 	for _, entry := range ResponseSet(answerSetOf(shape), facts) {
 		response, err := e.response(entry, plain)
@@ -1570,6 +1587,17 @@ func openAPIResponse(object map[string]any) (*openapi31.Response, error) {
 		}
 	}
 	return response, nil
+}
+
+func (route apiRoute) richRefusals(shape routeShape) []routeAnswer {
+	refusals := slices.Clip(shape.Refusals)
+	if route.decoded() {
+		refusals = append(refusals, routeAnswer{Status: http.StatusBadRequest, Body: QueryKeyUnknownBody{}})
+	}
+	if route.answersAmbiguousID() {
+		refusals = append(refusals, routeAnswer{Status: http.StatusConflict, Body: ambiguousIDError{}})
+	}
+	return refusals
 }
 
 func (e *openAPIEmitter) advisedAnswer(body, advice any, otherAdvice []any) (map[string]any, error) {
