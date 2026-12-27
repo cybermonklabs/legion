@@ -342,13 +342,7 @@ func TestTailnetServiceRecoversAStuckAdvertisement(t *testing.T) {
 	t.Parallel()
 	bound := func(h *tailnetServiceHost) { h.stuckSeconds = tailnetRigStuckSeconds }
 	r := newTailnetRig(t, tailnetRigNode, bound)
-	ev, out := r.run(t, tailnetRigStuckSeconds)
-	if tailnetIndexOf(ev, 0, tailnetAdvertiseCall) < 0 || tailnetIndexOf(ev, 0, "serve drain") >= 0 {
-		t.Errorf("within the bound: want an advertisement and no drain:\n%s\n%s", tailnetDump(ev), out)
-	}
-
-	r = newTailnetRig(t, tailnetRigNode, bound)
-	ev, out = r.run(t, 4*tailnetRigStuckSeconds+2*tailnetDrainPauseSeconds+60)
+	ev, out := r.run(t, 4*tailnetRigStuckSeconds+2*tailnetDrainPauseSeconds+60)
 	advertise := tailnetIndexOf(ev, 0, tailnetAdvertiseCall)
 	drain := tailnetIndexOf(ev, advertise, tailnetDrainCall)
 	again := tailnetIndexOf(ev, drain, tailnetAdvertiseCall)
@@ -368,6 +362,20 @@ func TestTailnetServiceRecoversAStuckAdvertisement(t *testing.T) {
 	}
 	if tailnetExists(r.host.paths.ready()) || tailnetReadyWhile(ev, 0, len(ev)) >= 0 {
 		t.Error("an unapproved host wrote the ready file")
+	}
+}
+
+func TestTailnetServiceFirstRecoveryWaitsForTheDefaultBound(t *testing.T) {
+	t.Parallel()
+	r := newTailnetRig(t, tailnetRigNode)
+	// Polling up to the bound starts hundreds of programs, which a slow runner does not finish in time.
+	r.hook(t, fmt.Sprintf(`if [ "$now" -lt %[1]d ]; then now=%[1]d; echo "$now" >"$d/clock"; fi`,
+		tailnetRigStart+tailnetAdvertiseStuckSeconds-tailnetAdvertiserPeriodSeconds))
+	ev, out := r.run(t, tailnetAdvertiseStuckSeconds+2*tailnetAdvertiserPeriodSeconds)
+	advertise := tailnetIndexOf(ev, 0, tailnetAdvertiseCall)
+	drain := tailnetIndexOf(ev, advertise, tailnetDrainCall)
+	if advertise < 0 || drain < 0 || ev[drain].at-ev[advertise].at <= tailnetAdvertiseStuckSeconds {
+		t.Errorf("want an advertisement, and its first drain more than %d s later:\n%s\n%s", tailnetAdvertiseStuckSeconds, tailnetDump(ev), out)
 	}
 }
 
