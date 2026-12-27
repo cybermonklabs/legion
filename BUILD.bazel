@@ -130,6 +130,19 @@ tool_harness_test(
 
 # keep
 tool_harness_test(
+    name = "check_ci_workflow_steps_test",
+    size = "small",
+    src = ".github/scripts/check-ci-workflow-steps.test.sh",
+    data = [
+        ".github/scripts/check-ci-workflow-steps.sh",
+        "//bazel/sh:test-lib.sh",
+    ],
+    tags = ["block-network"],
+    tools = ["pyyaml"],
+)
+
+# keep
+tool_harness_test(
     name = "check_comparison_base_step",
     size = "small",
     src = ".github/scripts/check-comparison-base-step.sh",
@@ -188,23 +201,32 @@ tool_harness_test(
 )
 
 # keep
-tool_harness_test(
-    name = "test_target_test",
-    size = "small",
-    src = "//bazel/sh:python-unittest.sh",
-    args = [
-        ".github/scripts",
+[
+    tool_harness_test(
+        name = module,
+        size = "small",
+        src = "//bazel/sh:python-unittest.sh",
+        args = [
+            ".github/scripts",
+            module,
+        ],
+        data = [
+            ".github/scripts/test-target.py",
+            ".github/scripts/test_target_fixture.py",
+            ".github/scripts/" + module + ".py",
+            "//bazel/go:test2json",
+        ],
+        env = {"TEST_TARGET_TEST2JSON": "$(rootpath //bazel/go:test2json)"},
+        tags = ["block-network"],
+        tools = ["git"],
+    )
+    for module in [
         "test_target_test",
-    ],
-    data = [
-        ".github/scripts/test-target.py",
-        ".github/scripts/test_target_test.py",
-        "//bazel/go:test2json",
-    ],
-    env = {"TEST_TARGET_TEST2JSON": "$(rootpath //bazel/go:test2json)"},
-    tags = ["block-network"],
-    tools = ["git"],
-)
+        "test_target_bep_test",
+        "test_target_stream_test",
+        "test_target_reports_test",
+    ]
+]
 
 # keep
 harness_test(
@@ -428,8 +450,13 @@ tool_harness_test(
     size = "small",
     src = ".github/scripts/release-publish.test.sh",
     data = [
+        ".github/actions/setup-bazel/action.yml",
+        ".github/actions/setup-bazel/downloader.cfg",
+        ".github/actions/setup-bazel/home-rc.sh",
+        ".github/actions/worker-notice-sources/action.yml",
         ".github/private-names.toml",
         ".github/scripts/check-private-names.sh",
+        ".github/scripts/ci-tools.sh",
         ".github/scripts/release-create.sh",
         ".github/scripts/release-publish-index.sh",
         ".github/scripts/release-publish-npm.sh",
