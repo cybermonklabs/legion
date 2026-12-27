@@ -1,8 +1,12 @@
 package api
 
 import (
+	"context"
 	"errors"
+	"fmt"
 	"net/http"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/conversationnodes"
@@ -45,11 +49,35 @@ func (s *server) applyConversationNodes(w http.ResponseWriter, r *http.Request) 
 		s.writeHandlerError(w, r, conversationNodeError(err))
 		return
 	}
-	if err := tx.Commit(ctx); err != nil {
+	if err := s.commitConversationChange(ctx, tx, writer, r.PathValue("key"), written.Changed); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
 	WriteJSON(w, http.StatusOK, written)
+}
+
+func (s *server) commitConversationChange(ctx context.Context, tx pgx.Tx, writer model.Actor, key string, changed bool) error {
+	if !changed {
+		return tx.Commit(ctx)
+	}
+	payloads, err := loadIssueEventPayloads(ctx, tx, []string{key})
+	if err != nil {
+		return err
+	}
+	payload, ok := payloads[key]
+	if !ok {
+		return fmt.Errorf("load the issue owning the conversation change: %s not found", key)
+	}
+	payload.Changed = []string{"nodes"}
+	event, err := s.appendEvent(ctx, tx, issueOwner(key).event("issue.updated", writer.Recorded(), payload))
+	if err != nil {
+		return err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return err
+	}
+	s.publish(ctx, event)
+	return nil
 }
 
 func conversationNodeError(err error) error {

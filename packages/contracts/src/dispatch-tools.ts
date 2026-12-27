@@ -1237,6 +1237,9 @@ const LENS_KIND_RULE =
 const REASONING_WRITE_RULE =
   "The write adds no event and sends no notification. Readers see the change when they read the node. A refusal stores nothing.";
 
+const NODE_STATE_WRITE_RULE =
+  "A requirement or check change refreshes live readers through issue.updated. No notification is sent. A refusal stores nothing.";
+
 export const POINTER_KINDS = [
   "has_kind",
   "triggered_by",
@@ -3900,7 +3903,7 @@ export const dispatchToolSpecs = byOrderThenName([
       "The server replans a changed subtree in fresh transactions for up to three total attempts. " +
       "If every plan changes, it answers 409 STATE_CONTENDED with Retry-After: 1 and writes nothing. " +
       "Read the subtree again and retry under a new Idempotency-Key. " +
-      `\n\nCheck the block address rule before changing state: ${BLOCK_INDEX_OWED_RULE}. ${REASONING_WRITE_RULE}`,
+      `\n\nCheck the block address rule before changing state: ${BLOCK_INDEX_OWED_RULE}. ${NODE_STATE_WRITE_RULE}`,
     arguments: (z) => ({
       issue: z.string().describe(ISSUE_REFERENCE),
       node: z.string({ min: 1 }).describe(`The node whose state to write: ${NODE_UNDER_ISSUE}.`),
@@ -3926,7 +3929,7 @@ export const dispatchToolSpecs = byOrderThenName([
       "For NODE_NOT_PROPOSED or NODE_GONE, use dispatch proposed to choose a current proposal. " +
       "If ASK_HOLDS_STATE names an ask, settle that ask instead of its document block. " +
       "For a copy, use the source ask if the response names it. If no ask exists yet, there is nothing to settle. " +
-      `\n\nCheck the block address rule before settling: ${BLOCK_INDEX_OWED_RULE}. ${REASONING_WRITE_RULE}`,
+      `\n\nCheck the block address rule before settling: ${BLOCK_INDEX_OWED_RULE}. ${NODE_STATE_WRITE_RULE}`,
     arguments: (z) => ({
       issue: z.string().describe(ISSUE_REFERENCE),
       node: z.string({ min: 1 }).describe(`The proposed node to settle: ${NODE_UNDER_ISSUE}.`),

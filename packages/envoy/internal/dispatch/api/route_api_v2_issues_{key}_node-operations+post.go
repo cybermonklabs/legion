@@ -21,7 +21,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"Create takes kind, text and an ordinary source address; a criterion is a block with the criterion supertag. " +
 			"A check also names the requirements it serves and its check fields. " +
 			"Text, set, move and delete take a node address and may name the revision read by the caller. " +
-			"A refused operation leaves every node and relation as it was.",
+			"One changed batch emits one quiet issue.updated with changed set to nodes. A refused operation leaves every node and relation as it was.",
 		Handler: s.applyConversationNodes, Resource: "node-operations", Kind: kindCollection,
 		Body:  requestBody{Kind: bodyJSON, Type: conversationNodeInput{}},
 		Shape: routeShape{Status: http.StatusOK, Response: conversationnodes.Written{}},

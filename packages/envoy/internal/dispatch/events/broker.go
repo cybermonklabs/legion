@@ -345,7 +345,7 @@ func Quiet(e model.Event) bool {
 	case "references.published":
 		return true
 	case "issue.updated":
-		if resolvedPriorityOnly(e.Payload) {
+		if quietIssueUpdate(e.Payload) {
 			return true
 		}
 		if rankCaused(e.Payload) {
@@ -460,14 +460,14 @@ func quietCheckState(payload any) bool {
 	}
 }
 
-func resolvedPriorityOnly(payload any) bool {
+func quietIssueUpdate(payload any) bool {
 	switch update := payload.(type) {
 	case model.IssueEventPayload:
 		if len(update.Changed) == 0 {
 			return false
 		}
 		for _, field := range update.Changed {
-			if !resolvedPriorityField(field) {
+			if !quietIssueField(field) {
 				return false
 			}
 		}
@@ -478,7 +478,7 @@ func resolvedPriorityOnly(payload any) bool {
 			return false
 		}
 		for _, name := range names {
-			if field, _ := name.(string); !resolvedPriorityField(field) {
+			if field, _ := name.(string); !quietIssueField(field) {
 				return false
 			}
 		}
@@ -501,8 +501,8 @@ func rankCaused(payload any) bool {
 	}
 }
 
-func resolvedPriorityField(field string) bool {
-	return field == "resolved_priority" || field == "priority_from"
+func quietIssueField(field string) bool {
+	return field == "resolved_priority" || field == "priority_from" || field == "nodes"
 }
 
 func (b *Broker) Subscribe() (<-chan model.Event, func()) { return b.stream.Subscribe(brokerBuffer) }

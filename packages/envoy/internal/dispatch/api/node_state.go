@@ -308,7 +308,7 @@ func (s *server) writeNodeStateAttempt(ctx context.Context, proving, writer mode
 	if err != nil {
 		return nodeStateWritten{}, err
 	}
-	if err := tx.Commit(ctx); err != nil {
+	if err := s.commitConversationChange(ctx, tx, writer, key, typed && previous != node.State); err != nil {
 		return nodeStateWritten{}, err
 	}
 	return stateWritten(target, node, previous), nil

@@ -57,7 +57,8 @@ type Selection struct {
 }
 
 type Written struct {
-	Nodes []WrittenNode `json:"nodes" nullable:"false"`
+	Nodes   []WrittenNode `json:"nodes" nullable:"false"`
+	Changed bool          `json:"-"`
 }
 
 type WrittenNode struct {
@@ -151,6 +152,7 @@ func Apply(ctx context.Context, tx pgx.Tx, actor model.Actor, issue string, ops 
 	}
 	for index, operation := range preparedOps {
 		if changed[operation.node] {
+			result.Changed = true
 			result.Nodes[index].Revision = transaction
 			continue
 		}
