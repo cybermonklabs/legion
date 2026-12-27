@@ -279,66 +279,114 @@ func incOf(t *testing.T, key string) int64 {
 
 // A report covers the generation it names and no other. Main, 2026-12-27: a second generation's
 // report must not clear the first. The observable consequence is the stop: where a session
-// completes its stop, every generation the incarnation used has its own evidence - a report
-// naming that generation, a group report naming its instance, or an authenticated fence over the
-// incarnation. A partial aggregate standing in for the rest is the fault this catches.
+// completes its stop, every generation of the incarnation that forked has evidence of its own - a
+// reaper report naming that generation, a group report naming the instance it ran in, or an
+// authenticated fence over the incarnation. A partial aggregate standing in for the rest is the
+// fault this catches (the model's own replacement-reaper-counts).
+//
+// Two scopes matter, and the first two versions of this check got them wrong, reporting 310 and
+// then 5 cases at e938245f7286 that the model did not contain:
+//   - A generation that never forked owes nothing. A consumed right is not a fork: abortLaunch
+//     closes a consumed right with proof that no fork followed (s0x1234_198 claims at step 2 and
+//     aborts at step 3). So a fork is a process the model put in physicalLive, at any state of the
+//     run, including one that has since exited normally.
+//   - A group report names an instance and no generation (ImplA1, 2026-12-27), so it covers the
+//     generations that ran in that instance, not every generation of the incarnation.
 func TestAReportClearsOnlyTheGenerationItNames(t *testing.T) {
 	sample := readModelSample(t)
 	completions, violations := 0, []string(nil)
 	for name, trace := range sample.traces {
-		for i, st := range trace.States {
-			s, err := readModel(st.Vars)
-			if err != nil {
-				t.Fatalf("%s state %d: %v", name, i, err)
-			}
-			completed := false
-			reported, groups, fences := map[string]bool{}, map[int64]bool{}, map[int64]bool{}
-			for _, e := range s.Log {
-				switch {
-				case e.Kind == "stop_complete":
-					completed = true
-				case e.Kind == "calls_fenced":
-					fences[e.Inc] = true
-				case e.Kind == "processes_ended" && e.Generation != 0:
-					reported[fmt.Sprintf("%d/%d", e.Inc, e.Generation)] = true
-				case e.Kind == "processes_ended" && e.Generation == 0:
-					groups[e.Inc] = true
-				}
-			}
-			if !completed {
-				continue
-			}
-			completions++
-			for g := range generationsUsed(t, st) {
-				inc, generation := g[0], g[1]
-				if reported[fmt.Sprintf("%d/%d", inc, generation)] || groups[inc] || fences[inc] {
-					continue
-				}
-				violations = append(violations, fmt.Sprintf(
-					"%s state %d: the stop completed while incarnation %d's generation %d has no report of its own, "+
-						"no group report and no fence", name, i, inc, generation))
-			}
-		}
+		n, v := uncoveredAtCompletion(t, name, trace)
+		completions += n
+		violations = append(violations, v...)
 	}
 	if completions == 0 {
 		t.Fatalf("pin %s: no run in the sample completes a stop, so this check enumerated nothing", sample.pin)
 	}
 	slices.Sort(violations)
 	if len(violations) != 0 {
-		t.Fatalf("pin %s: %d generation(s) cleared by another's evidence:\n%s", sample.pin, len(violations),
-			strings.Join(violations[:min(len(violations), 10)], "\n"))
+		t.Fatalf("pin %s: %d completion(s) with a forked generation cleared by another's evidence:\n%s", sample.pin,
+			len(violations), strings.Join(violations[:min(len(violations), 10)], "\n"))
 	}
-	t.Logf("pin %s: %d completed stops over %d runs, every used generation covered by its own evidence",
+	t.Logf("pin %s: %d completed stops over %d runs, every forked generation covered by its own evidence",
 		sample.pin, completions, len(sample.traces))
 }
 
-// generationsUsed is the {incarnation, generation} pairs the model records as used.
-func generationsUsed(t *testing.T, st modelreplay.State) map[[2]int64]bool {
-	t.Helper()
-	out := map[[2]int64]bool{}
-	for _, v := range set(need(st.Vars, protocolVar+"usedGenerations")) {
-		r := record(v)
-		out[[2]int64{num(r["inc"]), num(r["generation"])}] = true
+// The known true cases: the model's scripted runs that complete a stop must pass the same check,
+// or the check is wrong about the model rather than the model wrong about the rule.
+func TestTheScriptedRunsCoverEveryForkedGeneration(t *testing.T) {
+	completions := 0
+	for _, run := range []string{"olderLossThenGroupEvidenceTest", "revokedBesideGroupCoveredLossTest",
+		"reaperLossThenFenceClosesCallTest", "abortedRightOpensDrainTest", "olderLossDischargesLastTest"} {
+		n, violations := uncoveredAtCompletion(t, run, scriptedTrace(t, run))
+		completions += n
+		if len(violations) != 0 {
+			t.Errorf("%s:\n%s", run, strings.Join(violations, "\n"))
+		}
 	}
-	return out
+	if completions == 0 {
+		t.Fatal("no scripted run completes a stop, so the known true cases exercised nothing")
+	}
+}
+
+// uncoveredAtCompletion reads one run and checks every stop it completes, not only the first: a
+// second cycle's completion is where a partial aggregate stands in for a later generation. For each
+// process the model put live it notes how long the log was then, and at each completion it needs a
+// row at or after that point - a reaper report for its generation, a group report for its instance,
+// or a fence over its incarnation. A row written before the process lived is an earlier
+// observation and proves nothing about it.
+func uncoveredAtCompletion(t *testing.T, name string, trace modelreplay.Trace) (int, []string) {
+	t.Helper()
+	type proc struct {
+		call                      string
+		inc, generation, instance int64
+	}
+	forkedAt := map[proc]int{} // the log's length when the process was first live
+	completions, seenComplete := 0, 0
+	var out []string
+	for i, st := range trace.States {
+		s, err := readModel(st.Vars)
+		if err != nil {
+			t.Fatalf("%s state %d: %v", name, i, err)
+		}
+		for _, p := range s.PhysicalLive {
+			k := proc{p.Call, p.Inc, p.Generation, p.Instance}
+			if _, ok := forkedAt[k]; !ok {
+				forkedAt[k] = len(s.Log)
+			}
+		}
+		complete := 0
+		for _, e := range s.Log {
+			if e.Kind == "stop_complete" {
+				complete++
+			}
+		}
+		if complete <= seenComplete {
+			continue
+		}
+		seenComplete = complete
+		completions++
+		for k, at := range forkedAt {
+			covered := false
+			for _, e := range s.Log[min(at, len(s.Log)):] {
+				if e.Inc != k.inc {
+					continue
+				}
+				switch {
+				case e.Kind == "calls_fenced",
+					e.Kind == "processes_ended" && e.Generation == k.generation,
+					e.Kind == "processes_ended" && e.Generation == 0 && e.Instance == k.instance:
+					covered = true
+				}
+			}
+			if !covered {
+				out = append(out, fmt.Sprintf(
+					"%s state %d: stop %d completed while incarnation %d's generation %d (call %q), live in instance %d "+
+						"from log row %d, has no reaper report, group report or fence at or after that row",
+					name, i, complete, k.inc, k.generation, k.call, k.instance, at+1))
+			}
+		}
+	}
+	slices.Sort(out)
+	return completions, out
 }

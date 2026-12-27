@@ -684,6 +684,7 @@ func runPlan(t *testing.T, db *database, p plan) planRun {
 		t: t, ctx: ctx, plan: p, db: db, tools: newTools(t), obs: newObserved(),
 		current: map[string]*stepRun{}, fired: map[string]bool{}, dupsInTurn: map[string]bool{},
 	}
+	parentage := watchParentage(t, w.tools.pids)
 	deadline, _ := ctx.Deadline()
 	budget := time.Until(deadline).Round(time.Millisecond)
 	t.Logf("schedule %s: %s left in the test context at start", p.name, budget)
@@ -820,6 +821,7 @@ func runPlan(t *testing.T, db *database, p plan) planRun {
 	if vs := checkTrace(evs, obs); len(vs) > 0 {
 		t.Errorf("the trace breaks the model's properties:\n%s\nlog kinds %v", joinViolations(vs), kindsOf(evs))
 	}
+	checkLiveParentage(t, readCtx, db, w.sid, parentage, evs)
 	if len(unfired) > 0 {
 		t.Errorf("the schedule set faults that never fired: %v", unfired)
 	}

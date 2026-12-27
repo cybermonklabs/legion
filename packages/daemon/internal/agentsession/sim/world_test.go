@@ -34,6 +34,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/agentsession/sessionlog"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/toolwrap"
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
+	"github.com/sjawhar/legion/daemon/internal/testbuild"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -241,12 +242,15 @@ func (g *gate) letAll(err error) {
 type tools struct {
 	journal string
 	release string
+	// pids is where each started tool appends "<token> <pid>" before it blocks, so a watcher can
+	// read the tool's parent from /proc while the tool is still held.
+	pids string
 }
 
 func newTools(t *testing.T) *tools {
 	t.Helper()
 	dir := t.TempDir()
-	tl := &tools{journal: filepath.Join(dir, "journal"), release: filepath.Join(dir, "release")}
+	tl := &tools{journal: filepath.Join(dir, "journal"), release: filepath.Join(dir, "release"), pids: filepath.Join(dir, "pids")}
 	if err := os.Mkdir(tl.release, 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -276,8 +280,9 @@ func (tl *tools) resolve(name string, args json.RawMessage) (executor.Program, e
 		}
 	}
 	token := a.token(name)
-	script := fmt.Sprintf(`printf '%%s\n' "$1" >> %s
-while [ ! -e %s/"$1" ]; do sleep 0.01; done`, shellQuote(tl.journal), shellQuote(tl.release))
+	script := fmt.Sprintf(`printf '%%s %%s\n' "$1" "$$" >> %s
+printf '%%s\n' "$1" >> %s
+while [ ! -e %s/"$1" ]; do sleep 0.01; done`, shellQuote(tl.pids), shellQuote(tl.journal), shellQuote(tl.release))
 	return executor.Program{Argv: []string{"sh", "-c", script, "sh", token}}, nil
 }
 
@@ -387,6 +392,27 @@ func (l *execLog) CanStopToolSession(ctx context.Context, sid uuid.UUID, epoch i
 	return l.log.CanStopToolSession(ctx, sid, epoch)
 }
 
+// The four launch-ticket calls go straight to the executor's own login. They carry no hold of
+// their own: the faults the schedules inject sit on the writes around a start (write/, started/,
+// result/, forget/), and a ticket call that the wrapper answered itself would be a fake outcome.
+// Forwarding them unchanged is what lets the log's own rules - a stale generation, a sealed
+// instance, a second consume - refuse the start the way they refuse it in production.
+func (l *execLog) ReserveToolAttempt(ctx context.Context, sid uuid.UUID, reporter sessionlog.ExecutorCredential, epoch int64, req sessionlog.LaunchRequest) (sessionlog.LaunchTicket, error) {
+	return l.log.ReserveToolAttempt(ctx, sid, reporter, epoch, req)
+}
+
+func (l *execLog) ConsumeLaunchTicket(ctx context.Context, sid uuid.UUID, reporter sessionlog.ExecutorCredential, attemptID, launcherID uuid.UUID, f sessionlog.Forker) (bool, error) {
+	return l.log.ConsumeLaunchTicket(ctx, sid, reporter, attemptID, launcherID, f)
+}
+
+func (l *execLog) AbortLaunchTicket(ctx context.Context, sid uuid.UUID, reporter sessionlog.ExecutorCredential, attemptID, launcherID uuid.UUID, proof string) error {
+	return l.log.AbortLaunchTicket(ctx, sid, reporter, attemptID, launcherID, proof)
+}
+
+func (l *execLog) HandoffLaunchTicket(ctx context.Context, sid uuid.UUID, reporter sessionlog.ExecutorCredential, attemptID, launcherID uuid.UUID, detail string, child sessionlog.Forker) error {
+	return l.log.HandoffLaunchTicket(ctx, sid, reporter, attemptID, launcherID, detail, child)
+}
+
 func callOf(ev event.Event) string {
 	var b struct {
 		CallID string `json:"call_id"`
@@ -476,13 +502,22 @@ func newMachine(t *testing.T, log *execLog, tl *tools) *machine {
 // fault of the run.
 func reaperBinary(t *testing.T) string {
 	t.Helper()
-	path := os.Getenv("LEGION_TEST_TOOLREAP")
-	if path == "" {
+	named := os.Getenv("LEGION_TEST_TOOLREAP")
+	if named == "" {
 		t.Fatal("set LEGION_TEST_TOOLREAP to a built legion-toolreap: the executor forks every tool through it, " +
 			"and the simulation has no release layout to find it in. Build //packages/daemon/cmd/legion-toolreap.")
 	}
-	if _, err := os.Stat(path); err != nil {
-		t.Fatalf("the reaper binary LEGION_TEST_TOOLREAP names: %v", err)
+	// go test gives an absolute path; Bazel gives $(rlocationpath ...), a path relative to the
+	// runfiles tree, which the executor test resolves the same way.
+	if filepath.IsAbs(named) {
+		if _, err := os.Stat(named); err != nil {
+			t.Fatalf("the reaper binary LEGION_TEST_TOOLREAP names: %v", err)
+		}
+		return named
+	}
+	path, err := testbuild.Runfile(os.Getenv("TEST_SRCDIR"), named)
+	if err != nil {
+		t.Fatalf("the reaper runfile LEGION_TEST_TOOLREAP names: %v", err)
 	}
 	return path
 }
@@ -491,7 +526,7 @@ func (m *machine) start() {
 	m.t.Helper()
 	const executorID = "sim-executor"
 	ex, err := executor.New(executor.Config{
-		ID: executorID, Dir: m.dir, Toolwrap: m.toolwrap, Reaper: reaperBinary(m.t),
+		ID: executorID, Dir: m.dir, Toolwrap: m.toolwrap, Reaper: reaperBinary(m.t), Token: "test",
 		Resolve: m.tools.resolve, Log: m.log, Start: procgroup.NoReaper,
 		Grace: 200 * time.Millisecond, Poll: 10 * time.Millisecond, Logf: m.t.Logf,
 	})

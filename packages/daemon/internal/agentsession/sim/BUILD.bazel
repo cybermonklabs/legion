@@ -22,6 +22,12 @@ SIM_TAGS = [
 QUINT_TRACE_ENV = {"LEGION_TEST_SIM_TRACES": "$(rlocationpath :quint_replay_traces)"}
 
 # keep
+TOOLREAP = "//packages/daemon/cmd/legion-toolreap"
+
+# keep
+TOOLREAP_ENV = {"LEGION_TEST_TOOLREAP": "$(rlocationpath %s)" % TOOLREAP}
+
+# keep
 SIM_PARTS = {
     "quint": 24,
     "random": 6,
@@ -84,6 +90,7 @@ go_test(
         "model_rules_check_test.go",
         "model_test.go",
         "parentage_check_test.go",
+        "parentage_sim_test.go",
         "parentage_test.go",
         "random_test.go",
         "replay_test.go",
@@ -126,6 +133,7 @@ go_test(
         "//packages/daemon/internal/core/agentsession",
         "//packages/daemon/internal/core/agentsession/leancopy",
         "//packages/daemon/internal/procgroup",
+        "//packages/daemon/internal/testbuild",
         "//packages/daemon/internal/testpg/testdb",
         "//packages/daemon/internal/testwait",
         "//packages/envoy/agentloop",
@@ -153,8 +161,8 @@ go_test(
             "-sim-part-index=%d" % part,
             "-sim-part-count=%d" % count,
         ],
-        data = [":quint_replay_traces"] if kind == "quint" else None,
-        env = QUINT_TRACE_ENV if kind == "quint" else {},
+        data = [TOOLREAP] + ([":quint_replay_traces"] if kind == "quint" else []),
+        env = TOOLREAP_ENV | (QUINT_TRACE_ENV if kind == "quint" else {}),
         services = ["postgres"],
         shared = True,
     )
@@ -167,7 +175,7 @@ go_test(
         name = "control_sim_%s_run" % control.replace("-", "_"),
         size = "small",
         deadline = 59,
-        env = QUINT_TRACE_ENV if kind == "quint" else {},
+        env = TOOLREAP_ENV | (QUINT_TRACE_ENV if kind == "quint" else {}),
         filter = "TestSimulation%s%d/%s" % (
             kind.capitalize(),
             shard,
