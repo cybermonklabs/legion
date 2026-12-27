@@ -639,6 +639,12 @@ func TestTheGatewaysInputsKeepTheirRules(t *testing.T) {
 		t.Fatalf("a cancel with no delivery id: %v, want ErrWriter", err)
 	}
 
+	// The children below are created under a parent with no pending stop.
+	if snap, err = l.Load(ctx, parent); err != nil || len(snap.Head.StopPending) != 1 {
+		t.Fatalf("the parent holds %v, %v; want its one pending stop", snap.Head.StopPending, err)
+	}
+	answerStop(t, l, parent, snap.Head.StopPending[0])
+
 	var children []uuid.UUID
 	for i := range 3 {
 		child, err := createUnder(t, l, testOwner, SessionSpec{Parent: &parent, Key: fmt.Sprint("call-", i), Agent: "a", AgentDigest: "d", Depth: 1})

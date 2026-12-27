@@ -140,7 +140,8 @@ func actorHead(t *testing.T, l *PG, sid uuid.UUID) Head {
 	return snap.Head
 }
 
-// mustEnd stops a session and completes that stop, which is how a session's work ends now.
+// mustEnd stops a session and completes that stop, settling every input still waiting, which is
+// how a session's work ends now: an input kept across a stop is work the session may still run.
 func mustEnd(t *testing.T, l *PG, sid uuid.UUID) {
 	t.Helper()
 	ctx := testwait.Context(t)
@@ -151,9 +152,10 @@ func mustEnd(t *testing.T, l *PG, sid uuid.UUID) {
 	if err != nil {
 		t.Fatalf("stopping %s: %v", sid, err)
 	}
-	epoch := acquire(t, l, sid, "driver")
+	epoch := parentLease(t, l, sid)
 	mustWrite(t, l, sid, epoch, mustEvent(t, event.KindStopComplete, event.AuthorDriver,
-		event.StopComplete{RequestSeq: seq, DeliveryID: "stop:" + sid.String()}))
+		event.StopComplete{RequestSeq: seq, DeliveryID: "stop:" + sid.String(),
+			SettledInputSeqs: actorHead(t, l, sid).PendingInputs}))
 }
 
 func TestCannotCreateUnderStoppingParent(t *testing.T) {
