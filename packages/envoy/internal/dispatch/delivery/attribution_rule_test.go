@@ -22,6 +22,9 @@ func TestARaisedRuleOffersAnOpenRowOnce(t *testing.T) {
 		if number == unreadUnderRule6 {
 			head.CheckedAt = nil
 		}
+		if number == current {
+			head = withReadInputs(head)
+		}
 		if err := UpsertPullRequestHead(ctx, pool, nil, head); err != nil {
 			t.Fatalf("store open head #%d: %v", number, err)
 		}
@@ -41,7 +44,7 @@ func TestARaisedRuleOffersAnOpenRowOnce(t *testing.T) {
 		numbers[index] = head.Number
 	}
 	if want := []int{unreadUnderRule6, readUnderRule6}; !slices.Equal(numbers, want) {
-		t.Fatalf("stale batch = %v, want %v: the unread row once, then the row read under rule 6, and not #%d under rule %d",
+		t.Fatalf("stale batch = %v, want %v: the unread row once, then the row read under rule 6, and not #%d, read under rule %d with its read inputs stored",
 			numbers, want, current, AttributionRuleVersion)
 	}
 }

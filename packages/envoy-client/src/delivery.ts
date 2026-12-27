@@ -19,7 +19,7 @@ import {
   DispatchTargetedCommentPayloadSchema,
   DispatchTargetedMessagePayloadSchema,
   dedupeKeyNamesItsEvent,
-  EnvelopeSchema,
+  ENVELOPE_SOURCES,
   EXPECTS_REPLY_VALUES,
   type ExpectsReply,
   IssueEventPayloadSchema as IssuePayloadSchema,
@@ -36,6 +36,7 @@ import {
   ThreadFollowerEventPayloadSchema as ThreadFollowerPayloadSchema,
   topicForms,
 } from "@legion/contracts";
+import { lazySchema } from "@legion/contracts/lazy-schema";
 import { encode, encodeLines, escapeString } from "@toon-format/toon";
 import { z } from "zod";
 import { deletedMark, editedMark } from "./actor-text";
@@ -50,44 +51,54 @@ import { parseFrameJSON } from "./frame-json";
 import { humanEditDiffBlock, humanEditHead } from "./human-edit";
 import { sessionAnswerRelationPhrase } from "./session-answer-relations";
 
-const KNOWN_SOURCES: Readonly<Record<string, unknown>> = EnvelopeSchema.shape.source.enum;
+const KNOWN_SOURCES: ReadonlySet<string> = new Set(ENVELOPE_SOURCES);
 const FOREIGN_SESSION_ID = /\b01a0[0-9a-f]{4}-[0-9a-f]{4}-7[0-9a-f]{3}-[0-9a-f]{4}-[0-9a-f]{12}\b/g;
-const AskAuthorPayloadSchema = z.object({
-  author: z.object({ kind: z.string(), id: z.string() }).passthrough(),
-});
-
-const InboundSenderSchema = z.object({
-  session_id: z.string().optional(),
-  machine: z.string().optional(),
-  cwd: z.string().optional(),
-  title: z.string().optional(),
-  roles: z.array(z.string()).optional(),
-});
-
-export const InboundExpectsReplySchema = z
-  .literal([...EXPECTS_REPLY_VALUES, "none"] as const)
-  .transform((value): ExpectsReply => (value === "none" ? false : value));
-
-const InboundEnvelopeSchema = z
-  .object({
-    event_id: z.string().optional(),
-    source: z.string(),
-    source_event_id: z.string().optional(),
-    source_session: z.string().optional(),
-    topic: z.string().optional(),
-    dedupe_key: z.string().optional(),
-    issued_at: z.number().int().optional(),
-    expires_at: z.number().int().optional(),
-    kept_at: z.number().int().optional(),
-    payload_summary: z.string().optional(),
-    payload: z.string().optional(),
-    sender: InboundSenderSchema.optional(),
-    in_reply_to: z.string().optional(),
-    supersedes: z.string().optional(),
-    urgency: z.string().optional(),
-    expects_reply: InboundExpectsReplySchema.optional(),
+const AskAuthorPayloadSchema = /* @__PURE__ */ lazySchema("AskAuthorPayloadSchema", () =>
+  z.object({
+    author: z.object({ kind: z.string(), id: z.string() }).passthrough(),
   })
-  .passthrough();
+);
+
+const InboundSenderSchema = /* @__PURE__ */ lazySchema("InboundSenderSchema", () =>
+  z.object({
+    session_id: z.string().optional(),
+    machine: z.string().optional(),
+    cwd: z.string().optional(),
+    title: z.string().optional(),
+    roles: z.array(z.string()).optional(),
+  })
+);
+
+export const InboundExpectsReplySchema = /* @__PURE__ */ lazySchema(
+  "InboundExpectsReplySchema",
+  () =>
+    z
+      .literal([...EXPECTS_REPLY_VALUES, "none"] as const)
+      .transform((value): ExpectsReply => (value === "none" ? false : value))
+);
+
+const InboundEnvelopeSchema = /* @__PURE__ */ lazySchema("InboundEnvelopeSchema", () =>
+  z
+    .object({
+      event_id: z.string().optional(),
+      source: z.string(),
+      source_event_id: z.string().optional(),
+      source_session: z.string().optional(),
+      topic: z.string().optional(),
+      dedupe_key: z.string().optional(),
+      issued_at: z.number().int().optional(),
+      expires_at: z.number().int().optional(),
+      kept_at: z.number().int().optional(),
+      payload_summary: z.string().optional(),
+      payload: z.string().optional(),
+      sender: InboundSenderSchema.optional(),
+      in_reply_to: z.string().optional(),
+      supersedes: z.string().optional(),
+      urgency: z.string().optional(),
+      expects_reply: InboundExpectsReplySchema.optional(),
+    })
+    .passthrough()
+);
 
 function tolerantShape(shape: z.ZodRawShape): z.ZodRawShape {
   return Object.fromEntries(
@@ -95,13 +106,17 @@ function tolerantShape(shape: z.ZodRawShape): z.ZodRawShape {
   );
 }
 
-const TolerantInboundEnvelopeSchema = z
-  .object({
-    ...tolerantShape(InboundEnvelopeSchema.shape),
-    source: InboundEnvelopeSchema.shape.source.optional().catch(undefined),
-    sender: z.object(tolerantShape(InboundSenderSchema.shape)).optional().catch(undefined),
-  })
-  .passthrough();
+const TolerantInboundEnvelopeSchema = /* @__PURE__ */ lazySchema(
+  "TolerantInboundEnvelopeSchema",
+  () =>
+    z
+      .object({
+        ...tolerantShape(InboundEnvelopeSchema.shape),
+        source: InboundEnvelopeSchema.shape.source.optional().catch(undefined),
+        sender: z.object(tolerantShape(InboundSenderSchema.shape)).optional().catch(undefined),
+      })
+      .passthrough()
+);
 
 export type InboundEnvelope = z.infer<typeof InboundEnvelopeSchema>;
 
@@ -900,11 +915,19 @@ function dispatchReplyRef(
   return dispatchChildRef(dispatchDocumentRef(document.project, document.slug), kind, inReplyTo);
 }
 
+function followedThreadReason(payload: unknown): string | undefined {
+  if (!isObject(payload)) return undefined;
+  const { reply_to: thread } = payload;
+  if (typeof thread !== "string") return undefined;
+  return `you follow this thread; ${commandLine("dispatch_unfollow", { comment: thread })} leaves it`;
+}
+
 type DispatchFrame =
   | {
       readonly event: DispatchEvent;
       readonly notify: unknown;
       readonly quiet: unknown;
+      readonly followsThread: unknown;
       readonly delivery: Extract<DispatchPayloadReading, { readonly kind: "event" }>["delivery"];
     }
   | {
@@ -914,6 +937,12 @@ type DispatchFrame =
 
 function isObject(value: unknown): value is Readonly<Record<string, unknown>> {
   return typeof value === "object" && value !== null;
+}
+
+function withoutAttributionInputs(payload: unknown): unknown {
+  if (!isObject(payload) || !("body_inputs" in payload)) return payload;
+  const { body_inputs: _inputs, ...shown } = payload;
+  return shown;
 }
 
 function withWholeBody(event: DispatchEvent, body: string | undefined): DispatchEvent {
@@ -932,11 +961,12 @@ function parseDispatchFrame(rawPayload: string, wholeBody?: WholeBody): Dispatch
   const reading = readDispatchPayload(value);
   switch (reading.kind) {
     case "event": {
-      const { notify, quiet } = reading.wireEvent;
+      const { notify, quiet, follows_thread: followsThread } = reading.wireEvent;
       return {
         event: withWholeBody(reading.event, wholeBody?.body),
         notify,
         quiet,
+        followsThread,
         delivery: reading.delivery,
       };
     }
@@ -1263,10 +1293,13 @@ export function renderInbound(
               : rest;
         }
         const owner = dispatchOwner(frame.event, topic);
+        const why =
+          frame.followsThread === true ? followedThreadReason(frame.event.payload) : undefined;
         dispatchEvent = {
           ...(owner === "unknown" ? {} : { owner }),
           type: frame.event.type,
           actor,
+          ...(why === undefined ? {} : { why }),
           ...(relation === undefined ? {} : { relation }),
           ...(naming === undefined ? {} : { named: `the answer names you (${naming.party})` }),
           ...(compactRecord ??
@@ -1299,6 +1332,7 @@ export function renderInbound(
     } catch {
       parsedPayload = envelope.payload;
     }
+    if (envelope.source === "github") parsedPayload = withoutAttributionInputs(parsedPayload);
   }
 
   const payloadSummary = envelope.payload_summary ?? "unknown";
@@ -1317,7 +1351,11 @@ export function renderInbound(
         : envelope.payload_summary
     );
   let foreignSession: string | undefined;
-  for (const part of [envelope.payload_summary ?? "", envelope.payload ?? ""]) {
+  const scannedPayload =
+    envelope.source === "github" && envelope.payload !== undefined
+      ? JSON.stringify(withoutAttributionInputs(parsedPayload ?? envelope.payload))
+      : (envelope.payload ?? "");
+  for (const part of [envelope.payload_summary ?? "", scannedPayload]) {
     for (const match of part.matchAll(FOREIGN_SESSION_ID)) {
       if (
         match[0] !== envelope.source_session &&
@@ -1334,7 +1372,7 @@ export function renderInbound(
   const wantsNoReply = envelope.expects_reply === false;
   const reply = wantsNoReply ? undefined : (dispatchReply ?? replyWith(envelope));
   const sourceIssue =
-    parseIssues.includes("source") || KNOWN_SOURCES[envelope.source] !== undefined
+    parseIssues.includes("source") || KNOWN_SOURCES.has(envelope.source)
       ? undefined
       : `source=${envelope.source}`;
   const unrecognised =

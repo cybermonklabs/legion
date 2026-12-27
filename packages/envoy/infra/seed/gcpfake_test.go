@@ -3,6 +3,7 @@ package seed
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
 	"errors"
 	"fmt"
 	"net"
@@ -15,6 +16,7 @@ import (
 
 	"cloud.google.com/go/secretmanager/apiv1/secretmanagerpb"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/api/option"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials"
@@ -58,6 +60,8 @@ type fakeGCP struct {
 	exists   bool
 	versions []gcpVersion
 	bearer   func(token string) error
+	env      map[string]string
+	dialOpts []option.ClientOption
 
 	mode       string
 	calls      []string
@@ -346,7 +350,7 @@ func (f *fakeGCP) setMode(mode string) {
 	f.mode = mode
 }
 
-func serveGCP(t *testing.T, f *fakeGCP) string {
+func startGCPServer(t *testing.T, f *fakeGCP) string {
 	t.Helper()
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	require.NoError(t, err)
@@ -354,20 +358,70 @@ func serveGCP(t *testing.T, f *fakeGCP) string {
 	secretmanagerpb.RegisterSecretManagerServiceServer(server, f)
 	go func() { _ = server.Serve(listener) }()
 	t.Cleanup(server.Stop)
-	for key, value := range map[string]string{
-		"SECRET_MANAGER_ENDPOINT":           "https://" + listener.Addr().String(),
-		"GOOGLE_OAUTH_ACCESS_TOKEN":         gcpToken,
-		"GOOGLE_APPLICATION_CREDENTIALS":    "",
-		"CLOUDSDK_CONFIG":                   t.TempDir(),
-		"GOOGLE_SDK_GO_LOGGING_LEVEL":       "",
-		"GOOGLE_CLOUD_UNIVERSE_DOMAIN":      "",
-		"GOOGLE_CLOUD_QUOTA_PROJECT":        "",
-		"GOOGLE_API_USE_CLIENT_CERTIFICATE": "",
-		"GOOGLE_API_USE_MTLS_ENDPOINT":      "",
-	} {
-		t.Setenv(key, value)
-	}
 	return listener.Addr().String()
+}
+
+func serveGCP(t *testing.T, f *fakeGCP) {
+	t.Helper()
+	addr := startGCPServer(t, f)
+	f.env = map[string]string{
+		"SECRET_MANAGER_ENDPOINT":   "https://" + addr,
+		"GOOGLE_OAUTH_ACCESS_TOKEN": gcpToken,
+	}
+	f.dialOpts = []option.ClientOption{
+		option.WithUniverseDomain("googleapis.com"),
+		option.WithGRPCDialOption(grpc.WithTransportCredentials(credentials.NewTLS(&tls.Config{RootCAs: gcpRoots}))),
+	}
+}
+
+func serveGCPFromEnv(t *testing.T, f *fakeGCP) string {
+	t.Helper()
+	addr := startGCPServer(t, f)
+	t.Setenv("SECRET_MANAGER_ENDPOINT", "https://"+addr)
+	t.Setenv("GOOGLE_OAUTH_ACCESS_TOKEN", gcpToken)
+	t.Setenv("GOOGLE_APPLICATION_CREDENTIALS", "")
+	t.Setenv("CLOUDSDK_CONFIG", t.TempDir())
+	t.Setenv("GOOGLE_SDK_GO_LOGGING_LEVEL", "")
+	t.Setenv("GOOGLE_CLOUD_UNIVERSE_DOMAIN", "")
+	t.Setenv("GOOGLE_CLOUD_QUOTA_PROJECT", "")
+	t.Setenv("GCE_METADATA_HOST", "")
+	t.Setenv("GOOGLE_API_USE_CLIENT_CERTIFICATE", "")
+	t.Setenv("GOOGLE_API_USE_MTLS_ENDPOINT", "")
+	return addr
+}
+
+func (f *fakeGCP) lookupEnv(key string) (string, bool) {
+	value, ok := f.env[key]
+	return value, ok
+}
+
+func (f *fakeGCP) open(ctx context.Context, region, account string) (Store, error) {
+	s, err := openGCP(ctx, region, account, gcpConfigSource{lookupEnv: f.lookupEnv, clientOptions: f.dialOpts})
+	if err != nil {
+		return nil, err
+	}
+	f.closeStoreOnCleanup(s)
+	return s, nil
+}
+
+func (f *fakeGCP) storeFromEnv() StoreType {
+	store := GCP
+	store.Open = func(ctx context.Context, region, account string) (Store, error) {
+		s, err := OpenGCP(ctx, region, account)
+		if err == nil {
+			f.closeStoreOnCleanup(s.(*gcpStore))
+		}
+		return s, err
+	}
+	return store
+}
+
+func (f *fakeGCP) closeStoreOnCleanup(s *gcpStore) {
+	f.t.Cleanup(func() {
+		if err := s.client.Close(); err != nil {
+			f.t.Errorf("close Secret Manager: %v", err)
+		}
+	})
 }
 
 func runGCP(t *testing.T, f *fakeGCP, args ...string) (code int, stdout, stderr string) {
@@ -377,10 +431,17 @@ func runGCP(t *testing.T, f *fakeGCP, args ...string) (code int, stdout, stderr 
 
 func runGCPAs(t *testing.T, f *fakeGCP, name string, args ...string) (code int, stdout, stderr string) {
 	t.Helper()
+	store := GCP
+	store.Open = f.open
+	return runGCPWithStore(t, f, store, name, args...)
+}
+
+func runGCPWithStore(t *testing.T, f *fakeGCP, store StoreType, name string, args ...string) (code int, stdout, stderr string) {
+	t.Helper()
 	f.setMode(args[0])
 	var out, errs bytes.Buffer
 	code = Command(context.Background(), append(args, "--store", GCPSecretManager, "--name", name),
-		&out, &errs, Stores{GCPSecretManager: GCP})
+		&out, &errs, Stores{GCPSecretManager: store})
 	stdout, stderr = out.String(), errs.String()
 	for _, value := range f.values() {
 		if value != "" {
@@ -394,7 +455,7 @@ func gcpStoreOn(t *testing.T, f *fakeGCP) Store {
 	t.Helper()
 	f.setMode("generate")
 	serveGCP(t, f)
-	s, err := OpenGCP(context.Background(), "", "")
+	s, err := f.open(context.Background(), "", "")
 	require.NoError(t, err)
 	return s
 }

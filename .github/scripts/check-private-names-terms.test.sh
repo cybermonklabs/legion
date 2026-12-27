@@ -505,7 +505,7 @@ run_public_only() {
 public_notice='^::notice::check-private-names: a public-only run (PRIVATE_NAME_PUBLIC_ONLY=yes) checked only the rules this script spells'
 
 echo "case: a public-only run checks the rules this script spells on every event, with no list"
-# ci.yaml's ci job (the Bazel tests //:check_private_names, over the tree, and
+# ci.yaml's ci job (the Bazel tests //:check_private_names_*, over the tree, and
 # //packages/claude-envoy:pack, over the packed plugin) and docs-site.yaml's build job hold no
 # private-name terms and no release credential, so they run public-only and say so;
 # private-names.yaml's job reads the list, with main's scripts.
@@ -605,8 +605,8 @@ unset PRIVATE_NAME_PUBLIC_ONLY
 export PRIVATE_NAME_RULES=some
 run_check_as pull_request_target "$planted_terms" "$root"
 unset PRIVATE_NAME_RULES
-check "PRIVATE_NAME_RULES other than all or terms: exits 2" "$(is "$status" 2)"
-check "says which values it takes" "$(contains "$out" 'PRIVATE_NAME_RULES must be all or terms')"
+check "PRIVATE_NAME_RULES outside the supported modes: exits 2" "$(is "$status" 2)"
+check "says which values it takes" "$(contains "$out" 'PRIVATE_NAME_RULES must be all, names or terms')"
 
 echo "case: PRIVATE_NAME_SCAN_ROOT scans another tree with this checkout's script"
 # private-names.yaml's job checks main out at trusted/ and the pull request's head at
