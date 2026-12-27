@@ -51,13 +51,17 @@ func leavePullRequest(t *testing.T, rig *relayRig, sessionID string) {
 	t.Helper()
 	conn := testnats.Connect(t, rig.url)
 	t.Cleanup(conn.Close)
+	before, err := rig.consumers.Info(testwait.Context(t), sessionID)
+	if err != nil {
+		t.Fatalf("read the consumer of %s before a pull request is left on it: %v", sessionID, err)
+	}
 	leavePullWaiting(t, conn, sessionID)
-	testwait.Until(t, "the pull request left at the server to wait beside the relay's", func() (string, bool) {
+	testwait.Until(t, fmt.Sprintf("the pull request left at the server to wait beside the %d before it", before.NumWaiting), func() (string, bool) {
 		info, err := rig.consumers.Info(testwait.Context(t), sessionID)
 		if err != nil {
 			return err.Error(), false
 		}
-		return fmt.Sprintf("%d waiting", info.NumWaiting), info.NumWaiting >= 2
+		return fmt.Sprintf("%d waiting", info.NumWaiting), info.NumWaiting > before.NumWaiting
 	})
 }
 

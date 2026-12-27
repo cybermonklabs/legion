@@ -443,8 +443,8 @@ func TestAReceiptAtOrBelowTheHandOverSequenceCountsApart(t *testing.T) {
 }
 
 // A run that a registration of a new epoch replaces leaves the relay to the run that replaced it:
-// the new run sends the message whose receipt the first took again, as delivery 1 of a consumer it
-// recreated, and the session's received counts nothing more, as received or as a receipt after a
+// the new run sends the message whose receipt the first took again, as delivery 1, on the consumer
+// it kept, and the session's received counts nothing more, as received or as a receipt after a
 // hand-over; the copy is a redelivery, and the open receipt stays open, counted by no end.
 func TestANewRunOfTheSameRelayCountsNoSecondReceipt(t *testing.T) {
 	t.Parallel()
@@ -458,7 +458,7 @@ func TestANewRunOfTheSameRelayCountsNoSecondReceipt(t *testing.T) {
 	again := standIn.receive(t, 1)
 	requireFrames(t, again, first.item)
 	if got := again[0].msg.Header.Get(bus.RelayHeaderDelivered); got != "1" {
-		t.Fatalf("the replacing run's copy carries %s %q, want 1: a recreated consumer numbers it anew", bus.RelayHeaderDelivered, got)
+		t.Fatalf("the replacing run's copy carries %s %q, want 1: a restart that has it put back numbers it anew", bus.RelayHeaderDelivered, got)
 	}
 	secondRun := rig.runOf(t, again[0])
 	if secondRun == firstRun || rig.relayIDOf(secondRun) != rig.relayIDOf(firstRun) {
@@ -2078,6 +2078,38 @@ func TestReceiptPositionsBelongToTheirStreamAcrossRecreation(t *testing.T) {
 		outcomeSeries(outcomeRedelivered): 2, outcomeSeries(outcomeDone): 7,
 		openReceiptsMetric: 0, awaitingReceiptMetric: 0,
 	})
+}
+
+// A start that has messages put back can bring the relay what another relay framed, up to the
+// later of the stream's end and the consumer's delivered position. A start that makes the consumer
+// again after the stream lost messages reads a delivered position past the stream's end, and what
+// is stored there since is new.
+func TestWhichStartsRaiseARelaysBoundary(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name                 string
+		framed               bool
+		start                bus.SessionConsumerStart
+		received, handedOver float64
+	}{
+		{"kept, with messages put back", false, bus.SessionConsumerStart{Requeued: 1, LastSeq: 10, PriorDelivered: 20}, 1, 2},
+		{"kept, with a message put back that this relay had framed", true, bus.SessionConsumerStart{Requeued: 1, LastSeq: 10, PriorDelivered: 3}, 2, 1},
+		{"kept, with nothing put back", false, bus.SessionConsumerStart{LastSeq: 10, PriorDelivered: 20}, 3, 0},
+		{"made again after the stream lost messages", false, bus.SessionConsumerStart{Created: true, LastSeq: 2, PriorDelivered: 20}, 3, 0},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			created := presenceStart.Add(-time.Hour)
+			rig := newFloorRig(created)
+			if row.framed {
+				rig.frame(floorStream, 3)
+			}
+			row.start.StreamID, row.start.CreatedAt = floorStream, created
+			rig.relays.relayStarted(rig.run, row.start)
+			rig.complete(floorStream, 3, 20, 21)
+			requireCounts(t, rig.met, outcomeCounts{outcomeSeries(outcomeReceived): row.received, handoverReceiptsMetric: row.handedOver})
+		})
+	}
 }
 
 // A registration's floor of the consumer the relay's start left standing prunes the record only
