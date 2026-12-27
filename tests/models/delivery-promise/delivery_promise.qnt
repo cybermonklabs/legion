@@ -495,12 +495,15 @@ module promise {
   def registeredBefore(o: str, c: str, g: int, rev: int): bool =
     (o != c and everRegistered(everything, o, stream.length() + 1) and registrationRevision(o) < rev) or
     (g > 0 and initialTopics(profile, o) != Set()) or
-    1.to(g - 1).exists(j => src(j).ctx == o and isContextRecord(src(j)) and not(src(j).lost))
+    1.to(g - 1).exists(j => src(j).ctx == o and isContextRecord(src(j)) and
+      (if (o == c) src(j).rev < rev else not(src(j).lost)))
 
   def watermarkFrom(c: str, g: int, rev: int, capturedAt: int, sid: int): int =
     CONTEXTS.fold(capturedAt, (at, o) =>
-      if (sessionOf(o) != sessionOf(c) or not(registeredBefore(o, c, g, rev))) at
-      else if (client(o).sid != sid) -1 else min2(at, client(o).accAt))
+      val usable = client(o).sid == sid and client(o).accAt >= 0
+      val own = o == c and everRegistered(everything, o, stream.length() + 1) and usable
+      if (sessionOf(o) != sessionOf(c) or not(own or registeredBefore(o, c, g, rev))) at
+      else if (not(usable)) -1 else min2(at, client(o).accAt))
 
   def firstWatermark(c: str, g: int): int =
     watermarkFrom(c, g, if (g == 0) 0 else src(g).rev, client(c).regAt, client(c).sid)
@@ -858,7 +861,7 @@ module promise {
     val relanded = stream.slice(j, stream.length()).foldl(restoredStream(j), (acc, e) =>
       if (isContextRecord(e) and not(replace and e.ctx == "N")) acc.append(e) else acc)
     val g = relanded.length() + 1
-    val acc = if (client("O").sid == mailbox.sid) min2(now, client("O").accAt) else -1
+    val acc = watermarkFrom("N", stream.length() + 1, g, now, mailbox.sid)
     all {
       restoreAllowed("notifications"), p.role == "active", j >= 0, j <= stream.length(),
       not(replace) or (registrationOf("N") > j and client("N").st == "idle"),
