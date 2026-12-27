@@ -347,8 +347,8 @@ const kept: Readonly<Record<string, string>> = {
   session_titles_backfill: keptFillOwed,
   task_run_starts_fill:
     "the task run starts fill's one row (migration 20261227170753), its positions, which its migration inserts: without it the boot repair fill-task-run-starts stops at every pass (internal/dispatch/store/task_run_starts_job.go)",
-  task_run_starts_fill_plans:
-    "the plan documents the task run starts fill's search found, which only that fill writes and reads; a reset empties the versions they name, so they name nothing a scenario writes",
+  task_run_starts_fill_documents:
+    "the documents the task run starts fill's searches read, each with whether it holds a plan task, which only that fill writes and reads; a reset empties the documents they name, so they name nothing a scenario writes",
   task_run_starts_fill_unreadable:
     "the versions the task run starts fill could not read, which only that fill writes and the owed read leaves out; a reset empties the versions they name, so they name nothing a scenario writes",
   session_projects_filled: "marks a fill done",

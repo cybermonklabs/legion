@@ -1384,11 +1384,7 @@ files and configuration that its servers will use:
    the server does at startup, it reads a removed setting set to an empty value as unset. It
    ignores every other environment variable.
 2. Run `envoy-dispatch migrate` before rolling out the new servers. It checks the configuration
-   again, as `config check` does, with one difference: it names each `DISPATCH_` setting it does
-   not know in a `WARN` line, by its name alone, and goes on, so a deployment can set a name before
-   the release that reads it. Every other problem, a removed or invalid setting among them, still
-   stops it before it opens the database, and `config check` still exits nonzero on an unknown
-   setting. Then it applies pending migrations. It refuses a `text_trees` that a rollback left a plain
+   again and applies pending migrations. It refuses a `text_trees` that a rollback left a plain
    table under its recorded partitioning migrations, printing the recovery, and makes this build's
    display-tree partition of `text_trees`, logging a failure without failing. It then runs the
    release passes in this order: the `document_search` fill, the `session_titles` fill, the
@@ -1558,27 +1554,33 @@ of 128 versions), so a server that takes over after another dies starts from wha
 - The review hash fill ends even when some reviews have no stored version text to hash.
 - The task run starts fill stores, for each stored document version that has text and no value,
   where each plan task's run began (`artifact_version_forms.task_run_starts`); neither `migrate`
-  nor `/readyz` waits for it. It first searches every version for plan documents, then walks every
-  version, each in batches of at most 128 versions. A batch reads all its versions first, then
-  stores their values, its records and its position in `task_run_starts_fill` in one transaction,
-  so it holds no stored version's row while it reads, a server killed in a batch loses that batch
-  alone, and the next attempt goes on from the position without reading an earlier version. A
-  batch reads `read_size` versions at a time (16 at first) and stops once the time left in its
-  30-second attempt is less than 5 seconds and its longest read; a read that the attempt's end cuts
-  halves `read_size`, down to one version, for every later attempt. Every version whose text or
-  tasks cannot be read is recorded in `task_run_starts_fill_unreadable`, with the class of its
-  error rather than its text, and passed over; the log names the first such version of each
-  document an attempt meets (`dispatch: defer task run starts for an unreadable version`). Once the
-  walk has passed the last version, and at every later start, the repair reads
-  `store.TaskRunStartsOwed`, whether any version is still owed: one with text, a text that reads
-  and no stored value (an empty value is stored). That read is the fill's end. While it is true,
-  the repair fills each document that holds such a version, such as one an earlier build wrote
-  during a roll or after a rollback, as the walk would: it first finds whether the document holds
-  a plan task where the search did not record it, and starts at the latest recorded unreadable
-  version below the first owed one, or else two versions before it, keeping its position in that
-  document between attempts. A recorded version can so be read again as the start of a refilled
-  stretch, and is not logged again. It logs
-  `dispatch: no stored document version owes its task run starts` once none is owed.
+  nor `/readyz` waits for it. It first searches every version for plan documents, recording in
+  `task_run_starts_fill_documents` each document it reads and whether it holds a plan task, then
+  walks every version, each in batches of at most 128 versions. The walk passes over a document
+  the search did not read, such as one created after the search, and leaves it to the refill
+  below. A batch reads all its versions first, then stores their values, its records and its
+  position in `task_run_starts_fill` in one transaction, so it holds no stored version's row while
+  it reads, a server killed in a batch loses that batch alone, and the next attempt goes on from
+  the position without reading an earlier version. A batch reads `read_size` versions at a time
+  (16 at first) and stops once the time left in its 30-second attempt is less than 5 seconds and
+  its longest read; a read that the attempt's end cuts halves `read_size`, down to one version, for
+  every later attempt, and a batch whose slowest read would take less than 5 seconds at twice the
+  size doubles it again, up to 16. Every version whose text or tasks cannot be read is recorded in
+  `task_run_starts_fill_unreadable`, with the class of its error rather than its text, and passed
+  over; the log names the first such version of each document an attempt meets
+  (`dispatch: defer task run starts for an unreadable version`). Once the walk has passed the last
+  version, and at every later start, the repair reads `store.TaskRunStartsOwed`, whether any
+  version is still owed: one with text, a text that reads and no stored value (an empty value is
+  stored). That read is the fill's end. While it is true, the repair fills each document that holds
+  such a version, such as one an earlier build wrote during a roll or after a rollback, as the walk
+  would. It first searches a document the search did not read for a plan task, and then reads the
+  document from its first version, so that a version whose text no longer reads breaks each run
+  after it even where it holds a value and was never recorded. Both reads go in the same bounded
+  batches as the walk, and each keeps its position in that document between attempts. A recorded
+  version is so read again, and is not logged again. It logs
+  `dispatch: no stored document version owes its task run starts` once none is owed, and a process
+  that has logged it does not run the repair again: a version an older build writes after that is
+  filled at the next start of a server.
   Once an unreadable version's text reads, from a corrected text or delta or from a build that
   reads it, an operator repairs it by deleting its row in `task_run_starts_fill_unreadable` and
   setting `task_run_starts` back to null for the later versions of that document, in one

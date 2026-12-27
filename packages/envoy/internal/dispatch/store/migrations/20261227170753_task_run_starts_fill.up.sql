@@ -13,11 +13,15 @@
 -- has covered, null before its first batch, and recalculated_starts the run starts it carries past
 -- an unreadable version of that document (versions.TaskRunStartsCursor). swept says the walk has
 -- passed the last version; from then on the same three columns hold the position of the refill of
--- the one document in progress, or null. read_size is how many versions one read takes, halved
--- when a read cannot finish within a pass. None of them says the fill has ended:
--- store.TaskRunStartsOwed does, reading whether any version is owed.
+-- the one document in progress, and plans_artifact_id and plans_number that of the search of the
+-- one document the refill is checking for a plan task, each null when none is in progress.
+-- read_size is how many versions one read takes, halved when a read cannot finish within a pass
+-- and doubled, up to 16, after a batch whose reads were quick. None of them says the fill has
+-- ended: store.TaskRunStartsOwed does, reading whether any version is owed.
 --
--- task_run_starts_fill_plans holds each document the fill found to hold a plan task.
+-- task_run_starts_fill_documents holds each document a search for plan documents has read, and
+-- whether it holds a plan task. The walk leaves a document missing from it to the refill, which
+-- searches that one document first.
 -- task_run_starts_fill_unreadable holds each version whose text or tasks the fill could not read,
 -- with the class of the error, so that the fill does not count it as owed and logs it once.
 --
@@ -41,8 +45,9 @@ create table task_run_starts_fill (
 );
 insert into task_run_starts_fill default values;
 
-create table task_run_starts_fill_plans (
-    artifact_id uuid primary key
+create table task_run_starts_fill_documents (
+    artifact_id uuid primary key,
+    plan boolean not null
 );
 
 create table task_run_starts_fill_unreadable (
