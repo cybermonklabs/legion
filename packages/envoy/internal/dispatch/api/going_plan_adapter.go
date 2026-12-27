@@ -191,5 +191,13 @@ func (s *server) readGoingRunWithPlan(w http.ResponseWriter, r *http.Request, id
 			return goingRunWithPlan{}, false
 		}
 	}
+	if err := s.checkGoingReplay(ctx, caller, id); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			writeGoingRunNotFound(w, r)
+		} else {
+			s.writeHandlerError(w, r, err)
+		}
+		return goingRunWithPlan{}, false
+	}
 	return goingRunWithPlan{Run: run, Plan: plan, Undoable: undoable}, true
 }

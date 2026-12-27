@@ -144,6 +144,20 @@ type releasedWorkerSource struct {
 	tool, path string
 }
 
+func (s *server) checkGoingReplay(ctx context.Context, caller model.Actor, id string) error {
+	tx, err := s.deps.Store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+	var refusal *agentwire.Error
+	err = checkReleasedWorkerSources(ctx, tx, resolvedCaller{actor: caller}, id, "", false)
+	if errors.As(err, &refusal) && refusal.Code == agentwire.CodeCallRefused {
+		return pgx.ErrNoRows
+	}
+	return err
+}
+
 func checkReleasedWorkerSources(ctx context.Context, tx pgx.Tx, caller resolvedCaller, run, savedIssue string, hold bool) error {
 	read := func(sql string, args ...any) ([]releasedWorkerSource, error) {
 		rows, err := tx.Query(ctx, sql, args...)

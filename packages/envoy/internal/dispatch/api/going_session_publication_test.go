@@ -130,6 +130,8 @@ func workerSessionRace(t *testing.T, change, membership string) {
 			if err := workerTLSText(ctx, client, run, "Accessible before the change"); err != nil {
 				t.Fatal(err)
 			}
+			live := dispatchRequest(t, w.alice, http.MethodGet, commandBarRuns+"/"+run.ID, nil, "")
+			requireCommandStatus(t, "read the run while the source is visible", live, http.StatusOK)
 			const marker = "Tide times at the pier"
 			writer, err := w.db.Pool.Begin(ctx)
 			if err != nil {
@@ -198,6 +200,13 @@ func workerSessionRace(t *testing.T, change, membership string) {
 			}
 			workerTLSRequireCode(t, err, agentwire.CodeCallRefused)
 			workerTLSRequireRefusalEnd(t, w.db, client, run, agentwire.StateFailed, agentwire.CodeCallRefused)
+			for _, suffix := range []string{"", "/events"} {
+				response := dispatchRequest(t, w.alice, http.MethodGet, commandBarRuns+"/"+run.ID+suffix, nil, "")
+				if response.Code != http.StatusNotFound || strings.Contains(response.Body.String(), marker) ||
+					strings.Contains(response.Body.String(), "Accessible before the change") {
+					t.Errorf("replay of a withdrawn source at %q returned %d: %s", suffix, response.Code, response.Body)
+				}
+			}
 			var frames string
 			if err := w.db.Pool.QueryRow(ctx, `select string_agg(data::text, ' ') from going_run_events where run_id=$1`, run.ID).Scan(&frames); err != nil ||
 				!strings.Contains(frames, "Accessible before the change") || strings.Count(frames, marker) != want || strings.Contains(frames, "Post-change private reply") {
