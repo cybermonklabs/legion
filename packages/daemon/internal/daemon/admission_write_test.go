@@ -9,6 +9,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/legion/daemon/internal/admit"
 	"github.com/sjawhar/legion/daemon/internal/blockers"
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -270,5 +272,37 @@ func TestARefusedAdmissionWriteReleasesTheGrantAndEndsEveryStartItQueued(t *test
 	r.run(r.dueStarts()...)
 	if got := spawnedRoles(r.rt); len(got) != 0 {
 		t.Fatalf("after the refusal the runtime launched %v, want no turn: neither the root nor its member holds a slot", got)
+	}
+}
+
+// landAdmissionWrites runs and finishes each queued admission write of issue, as the daemon's outbox does
+// before any start of the issue's tree runs (R48). The runner's Dispatch must show the issue as real
+// Dispatch does when admission grants it: at todo, eligible, with the legion label.
+func landAdmissionWrites(t *testing.T, pool *store.Pool, records record.Store, runner *outbox, issue string) {
+	t.Helper()
+	ctx := context.Background()
+	rows, err := pool.Query(ctx, `select id, kind, issue, payload from outbox
+		where issue = $1 and kind = $2 and payload->>'kind' = $3 order by id`,
+		issue, string(record.OutboxKindDispatchStatus), string(record.AdmissionStatusRow))
+	if err != nil {
+		t.Fatalf("read the admission writes of %s: %v", issue, err)
+	}
+	queued, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (record.OutboxRow, error) {
+		var out record.OutboxRow
+		return out, row.Scan(&out.ID, &out.Kind, &out.Issue, &out.Payload)
+	})
+	if err != nil {
+		t.Fatalf("scan the admission writes of %s: %v", issue, err)
+	}
+	for _, row := range queued {
+		row.LeaseToken = leaseOutboxRow(t, pool, row.ID)
+		if err := runner.execute(ctx, row); err != nil {
+			t.Fatalf("run the admission write row %d of %s: %v", row.ID, issue, err)
+		}
+		if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+			return records.FinishOutbox(ctx, tx, row.ID, row.LeaseToken)
+		}); err != nil {
+			t.Fatalf("finish the admission write row %d of %s: %v", row.ID, issue, err)
+		}
 	}
 }

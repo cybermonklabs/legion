@@ -724,7 +724,7 @@ func checkReopenedMembers(t *testing.T) {
 	runner := &outbox{pool: pool, records: records, project: "legion", dispatchProject: "LEGION", supervisor: sup,
 		trees: trees, tokens: outboxTokens{}, stateDir: t.TempDir(),
 		githubAPI: newBranchGitHub(t, nil, branchExists).url, notices: &outboxPublisher{},
-		dispatch: &outboxDispatch{issue: dispatch.Issue{Key: root.Key, Status: "todo"}},
+		dispatch: &outboxDispatch{issue: dispatch.Issue{Key: root.Key, Status: "todo", Labels: []string{dispatch.LegionLabel}, HandedOver: true, Eligible: new(true)}},
 		handlers: []intake.Handler{engine, admission}, log: quietLogger(), now: func() time.Time { return clock },
 		acts: outboxActs{
 			provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {

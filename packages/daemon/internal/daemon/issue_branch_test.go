@@ -123,7 +123,7 @@ func newBranchAdmission(t *testing.T) (*branchAdmission, *branchGitHub) {
 		dispatchProject: "LEGION",
 		pool:            pool, records: records, supervisor: sup, tokens: roleTokens{}, project: "legion", stateDir: t.TempDir(),
 		githubAPI: github.url,
-		dispatch:  &outboxDispatch{issue: dispatch.Issue{Key: "LEGION-208", Status: "todo"}}, notices: &outboxPublisher{}, handlers: []intake.Handler{engine, admission},
+		dispatch:  &outboxDispatch{issue: dispatch.Issue{Key: "LEGION-208", Status: "todo", Labels: []string{dispatch.LegionLabel}, HandedOver: true, Eligible: new(true)}}, notices: &outboxPublisher{}, handlers: []intake.Handler{engine, admission},
 		now: func() time.Time { return clock }, log: quietLogger(),
 		acts: outboxActs{provision: func(_ context.Context, request workspace.Request) (workspace.Workspace, error) {
 			if request.DefaultBranch != "release/v7.1" {
