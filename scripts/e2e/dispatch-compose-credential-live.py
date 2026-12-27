@@ -588,6 +588,8 @@ class CredentialProof:
             "BROKER_NATS_ISSUER_SEED_FILE": "/tmp/nats-keys/issuer.seed",
             "BROKER_NATS_XKEY_SEED_FILE": "/tmp/nats-keys/xkey.seed",
             "BROKER_NATS_SERVICES": "dispatch/credential-proof/*=system:serviceaccount:example-ns:example-dispatch",
+            "BROKER_NATS_LEGION_PROJECTS": "EXAMPLE",
+            "BROKER_NATS_LISTENER_MACHINE_IDS": "credential-proof",
         }
         self.broker = self.helper("broker", "broker", [], environment=environment)
         memory = self.write_private("memory-secrets.json", '{"secrets":[]}\n')
