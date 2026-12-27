@@ -173,6 +173,7 @@ The full `ci` model leg checks the two faults that need exhaustive search.
 The `deep` profile samples the wider bounds.
 Affected CI runs typecheck, simulation and the four simulation faults through `//tests/models:formal_model_notice_delivery`.
 The replay targets are `//packages/envoy/cmd/listener:notice_delivery_replay_test` and `//packages/daemon/internal/daemon:notice_delivery_replay_test`.
+Changing either Go replay driver selects the model and both replay targets in affected CI.
 
 ## Results
 

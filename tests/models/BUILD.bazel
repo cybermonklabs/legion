@@ -151,6 +151,8 @@ filegroup(
     testonly = True,
     srcs = glob(["notice-delivery/**"]) + [
         "manifest.json",
+        "//packages/daemon/internal/daemon:notice_delivery_replay_test.go",
+        "//packages/envoy/cmd/listener:notice_delivery_replay_test.go",
         "//tools/models/internal/runner:manifest_source_paths",
     ],
     visibility = [
@@ -198,8 +200,6 @@ with_tools_test(
     ],
     data = _CATALOG_VALIDATION_READS + [
         ":notice_delivery_inputs",
-        "//packages/daemon/internal/daemon:notice_delivery_replay_test.go",
-        "//packages/envoy/cmd/listener:notice_delivery_replay_test.go",
     ],
     deadline = 59,
     tags = [
