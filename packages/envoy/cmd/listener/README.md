@@ -411,6 +411,8 @@ The listener state bucket's grant refusal ends nothing either: the pod delivers 
   Also the failing durable above once it has failed for 135 s:
   a lease holder gives the lease up then and answers as a standby, so only a listener without a lease, which keeps retrying, stays unready.
   And the durable the NATS grant refuses, from the first refused try until a try succeeds: the holder keeps the lease and stays unready, and `/livez` answers `204` throughout, so nothing restarts it ("A holder that cannot use the durable" above).
+  One case differs: while a pod receives, its durable is deleted and the grant refuses to create it again.
+  The self-health monitor then ends the pod at its third failed check, and no line at ERROR names the refusal.
 
 Every healthy answer also carries the body fields it always did (`ci_cache`, the session registry's fields).
 A standby is ready: route traffic to it.
