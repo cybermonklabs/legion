@@ -330,14 +330,16 @@ func (s *server) subscriptionRemover(w http.ResponseWriter, r *http.Request, nam
 			return model.Actor{}, false
 		}
 		return actSessionFromBody(w, r, acting, named)
+	case !proven:
+		why := "This credential proves no session"
+		if sessionErr == nil {
+			why = fmt.Sprintf("Session %s is only named by this credential and not proven by it", asTheSession.ID)
+		}
+		refuseMissingScope(w, r, model.ScopePerson, why+", so this removal is refused. "+
+			"End the subscription in the agent's own program, or ask a person to unsubscribe the agent on the page.")
+		return model.Actor{}, false
 	case sessionErr != nil:
 		s.writeHandlerError(w, r, sessionErr)
-		return model.Actor{}, false
-	case !proven:
-		refuseMissingScope(w, r, model.ScopePerson, fmt.Sprintf(
-			"Session %s is only named by this credential and not proven by it, so this removal is refused. "+
-				"End the subscription in the agent's own program, or ask a person to unsubscribe the agent on the page.",
-			asTheSession.ID))
 		return model.Actor{}, false
 	default:
 		refuseMissingScope(w, r, model.ScopePerson, fmt.Sprintf(

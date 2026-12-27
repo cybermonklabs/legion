@@ -10,8 +10,9 @@ var _ = declareRow(func(s *server) routeRow {
 		Sight: sightPath,
 		Description: "Ask a session's own program to end the session's subscription to an issue. A person asks it for any " +
 			"session, at a browser or with a credential that holds the person scope; a session asks it for itself alone, " +
-			"with a credential that proves the session and needs no scope. Every other credential that names a session in " +
-			"actor is refused with 403 OAUTH_SCOPE_REQUIRED, before the Envoy listener is asked. It is a request: one " +
+			"with a credential that proves the session and needs no scope. Every other credential is refused " +
+			"with 403, before the Envoy listener is asked: ACTOR_SESSION_MISMATCH where it proves one session and actor " +
+			"names another, else OAUTH_SCOPE_REQUIRED. It is a request: one " +
 			"subscription.remove_requested without pending: true is appended on the issue, the topics scoped to this " +
 			"issue alone are then removed from the session's Envoy interests, and the answer is 202 with the write's " +
 			"recipients in write_recipients, also " +

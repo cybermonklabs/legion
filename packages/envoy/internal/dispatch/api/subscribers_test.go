@@ -1524,8 +1524,9 @@ func TestARemovalNeedsAProvenSessionOrAPerson(t *testing.T) {
 			})
 		}
 		refusals = append(refusals, refusal{
-			name: credential.name + " that names no session", send: bearer(credential.token, map[string]any{}), code: apicode.ActorKind,
-			words: "bearer callers require actor.kind session",
+			name: credential.name + " that names no session", send: bearer(credential.token, map[string]any{}), code: apicode.OAuthScopeRequired,
+			words: "This credential proves no session, so this removal is refused. " +
+				"End the subscription in the agent's own program, or ask a person to unsubscribe the agent on the page.",
 		})
 	}
 	count := func(t *testing.T, where string) int {
@@ -1853,10 +1854,6 @@ func TestUnsubscribeIssueSessionTakesAsSessionsOwnRemovalAndRefusesAnothers(t *t
 			hiddenKey, owner.Code, owner.Body.String())
 	}
 
-	unnamed := agentRequest(t, handler, http.MethodDelete, "/api/v1/issues/"+key+"/subscribers/reviewer", nil, "agent-token")
-	if code, _ := refusalOf(t, unnamed); unnamed.Code != http.StatusBadRequest || code != apicode.ActorKind.Name() {
-		t.Fatalf("the shared token naming no session: status=%d body=%s, want 400 ACTOR_KIND", unnamed.Code, unnamed.Body.String())
-	}
 	personToken := personalTokenHolding(t, database, model.ScopePerson)
 	person := agentRequest(t, handler, http.MethodDelete, "/api/v1/issues/"+key+"/subscribers/reviewer", nil, personToken)
 	if person.Code != http.StatusAccepted || !removed(t, "reviewer") {

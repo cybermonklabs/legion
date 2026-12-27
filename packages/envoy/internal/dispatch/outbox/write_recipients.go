@@ -82,7 +82,7 @@ func SelectWriteDestinations(ctx context.Context, deps Deps, ids []int64) ([]mod
 	var failures []error
 	for _, item := range items {
 		answer := model.WriteEventDestinations{Event: item.event}
-		if item.owner == "" || item.event.Type == "message.withdrawn" {
+		if item.owner == "" || item.event.Type == "message.withdrawn" || reportsUnsubscribe(item.event) {
 			result = append(result, answer)
 			continue
 		}
@@ -128,4 +128,8 @@ func SelectWriteDestinations(ctx context.Context, deps Deps, ids []int64) ([]mod
 		result = append(result, answer)
 	}
 	return result, errors.Join(failures...)
+}
+
+func reportsUnsubscribe(event model.Event) bool {
+	return event.Type == "subscription.removed" && payloadBool(event.Payload, "reported")
 }
