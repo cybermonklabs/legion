@@ -209,8 +209,8 @@ func gateTermReadWaiting(t *testing.T, ctx context.Context, database *store.Stor
 		select l.pid from pg_locks l join pg_stat_activity a on a.pid = l.pid
 		 where not l.granted and l.relation = 'search_items'::regclass
 		   and l.database = (select oid from pg_database where datname = current_database())
-		   and a.query like '%with queued as materialized%'
-		 limit 1`).Scan(&pid)
+		   and a.query <> '' and starts_with($1::text, a.query)
+		 limit 1`, relatedTermSetSQL).Scan(&pid)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return 0
 	}
