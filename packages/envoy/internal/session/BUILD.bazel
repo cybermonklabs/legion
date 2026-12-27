@@ -129,6 +129,10 @@ go_test(
     name = "session_memory_test",
     size = "small",
     srcs = ["known_memory_test.go"],
+    args = [
+        "-test.run",
+        "^TestKnownSessionsMemoryForAHundredThousandRecords$",
+    ],
     embed = [":session"],
     tags = ["cpu:2"],
     deps = ["//packages/envoy/internal/kvwatch"],

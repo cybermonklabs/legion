@@ -543,11 +543,7 @@ func TestAFailedMoveDuringTheFirstReadOfALateOpenIsRepairedByTheStore(t *testing
 	const openLine = "the known-session bucket is open"
 	seed, public := testnats.User(t)
 	grant := testnats.StartNkeyGranted(t, public, knownBucketGrant()...)
-	client := bustest.Client(t, grant.URL, append(givenUpOptions(t),
-		bus.WithEnvironment(testnats.SeedOnly(seed)),
-		bus.WithCopiedBucketNoGrantBackoff(100*time.Millisecond),
-	)...)
-	conn := bustest.Fixture(client.Conn)
+	conn := lateGrantConn(t, grant.URL, seed)
 
 	const topic = "notifications.team.late-open-repair"
 	held := []string{"ses_late_repair_1", "ses_late_repair_2", "ses_late_repair_3"}
@@ -639,11 +635,7 @@ func TestAWatchThatEndsBeforeTheFirstReadOfALateOpenIsRepairedByTheStore(t *test
 	t.Parallel()
 	seed, public := testnats.User(t)
 	grant := testnats.StartNkeyGranted(t, public, knownBucketGrant()...)
-	client := bustest.Client(t, grant.URL, append(givenUpOptions(t),
-		bus.WithEnvironment(testnats.SeedOnly(seed)),
-		bus.WithCopiedBucketNoGrantBackoff(100*time.Millisecond),
-	)...)
-	conn := bustest.Fixture(client.Conn)
+	conn := lateGrantConn(t, grant.URL, seed)
 	grant.Grant(t, "nothing.this.store.uses")
 	held := &heldFirstWatch{reached: make(chan struct{}), release: make(chan struct{})}
 	known, err := OpenKnownSessions(t.Context(), conn, append(givenUpKnownOptions(t),
