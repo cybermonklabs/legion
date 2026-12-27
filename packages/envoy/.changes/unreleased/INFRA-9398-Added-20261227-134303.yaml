@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+  The event store's migrations grant `legion_dispatch_reader` `SELECT` on the store's `events.experiment_session_ties_public` and `events.experiment_session_hours_public`, and on nothing else. The store defines both views; the grant can apply before they exist, and takes effect once the store makes them. `legion_reader` reads neither.
+time: 2026-12-27T13:43:03Z
+custom:
+    Issue: INFRA-9398

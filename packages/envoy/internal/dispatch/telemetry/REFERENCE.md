@@ -4246,6 +4246,102 @@ A parameterized view (`project`, `since`, `until`): the pull requests credited t
 | `p90_minutes` | `Nullable(Float64)` | As `events.project_lead_times`. |
 | `max_minutes` | `Nullable(Float64)` | As `events.project_lead_times`. |
 
+## The store's experiment views
+
+Legion defines neither view below: the transcript store does.
+The store's contract with Dispatch is the two view names, with the parameters, rules and columns this page records.
+Migration `20261227130620_experiment_views_grant` grants `SELECT` on the two views to `legion_dispatch_reader`, and nothing more: no other object, and nothing to `legion_reader`, which reads neither.
+A `GRANT` names an object and does not require it to exist, so the grant can apply before the store makes the views, and takes effect once they exist.
+No check of this repository holds the parameters, rules and columns below to the views, since Legion's migrations make neither: they are the store's contract.
+
+Each view takes five parameters, and a read gives each of them:
+
+```
+issues   Array(String)          issue keys, each one whole, no pattern
+since    DateTime64(3, 'UTC')   the window's start, included
+until    DateTime64(3, 'UTC')   the window's end, not included
+first_id String                 the page's first session id, included
+end_id   String                 the session id after the page, not included; '' on the last page
+```
+
+The views apply these rules:
+
+- Only an issue of a project marked public (`events.public_projects`) has rows: a key of any other project gives none.
+
+- A deleted tie and a shared session's tie are left out.
+
+- A session with a second live tie, even to an issue outside `issues`, is left out, and so is a descendant session whose claim root has one.
+
+- A tie is in the window when its `started_at` is before `until` and its `ended_at` is at or after `since`; a tie with no `ended_at` is in it only when its `started_at` is at or after `since`.
+
+- A tie with no period left in the window is left out.
+
+- An hour that a period's edge or the window's edge cuts is read at that exact edge, not prorated.
+
+- `priced_usd` is NULL when every model call of the hour is unpriced, an hour with no call among them.
+
+- `model_calls` and `unpriced` count the hour's model calls, and `priced_usd` sums the priced calls' cost, by the store's spend rule.
+
+- The store builds every session's hours again and again, as a walk visits every session in turn, and the hours view reads each session's newest build alone.
+  A build writes no hour that starts before midnight UTC 31 days before the day of the build.
+  So once a session is built again, an hour that only an earlier build wrote, such as one before that midnight, is no longer read, though the store's table still holds it.
+  ClickHouse drops any built hour some time after it is 33 days old, at a merge of the table's parts, whichever build wrote it.
+
+- A build writes no hour that starts at or after its `published_at`, and the hour that holds its `published_at` is read only up to that time.
+
+A reader of the views does these itself:
+
+- It passes in `issues` only the keys its viewer may read at the time of the read.
+  The views check no viewer, and their public-project rule can drop a key but never makes one readable.
+
+- It reads a session with no row, an hour with no row and an empty `states` list as unknown, never as zero: none of them is a measured time or split.
+  An issue of a project not marked public has no row in either view.
+  A window that reaches back past the hours a session's newest build wrote has no hour rows there, though the ties view still answers for the session.
+  Each reads as unknown.
+
+### events.experiment_session_ties_public
+
+Each tie of a session to one of `issues` that the rules above keep, in the window and the page, one row for each issue, host and session.
+
+```
+issue_key   String                                    the issue of issues the session is tied to
+host        String                                    the machine the session ran on
+session_id  String                                    the session
+worker_role String                                    the role the session worked as
+found_by    String                                    how the store found the tie, such as claim
+started_at  DateTime64(3, 'UTC')                      the session's start
+ended_at    Nullable(DateTime64(3, 'UTC'))            its end; NULL where the store holds none
+version     UInt64                                    the newer of the tie's version and its claim root's
+periods     Array(Tuple(from_ms Int64, to_ms Int64))  the tie's periods in the window, Unix milliseconds, merged and in order
+```
+
+A tie with no claim root that the store found other than by claim has the whole window as its one period.
+A tie that is its own claim root has its claim's periods, and a descendant session, whose claim root is another session, has its root's.
+A tie found by claim with no claim root has no period, so it is left out.
+
+### events.experiment_session_hours_public
+
+The hours of each session `events.experiment_session_ties_public` gives for the same arguments, from the session's newest build alone, within the periods of its ties, one row for each host, session, hour and issue.
+
+```
+host          String                                                 as events.experiment_session_ties_public
+session_id    String                                                 as events.experiment_session_ties_public
+hour_utc      DateTime('UTC')                                        the hour's start
+issue_key     String                                                 the issue of the tie the hour is read under
+tie_version   UInt64                                                 that tie's version
+open_ms       UInt64                                                 the milliseconds the session was open in the hour, within the tie's periods
+states        Array(Tuple(state String, ms UInt64))                  milliseconds of the hour by the session's activity state, such as model or tool_work
+tools         Array(Tuple(class String, ms UInt64, starts UInt64))   the tool calls' milliseconds and the calls started, by tool class
+priced_usd    Nullable(Float64)                                      the priced model calls' cost in US dollars; NULL where every call is unpriced
+model_calls   UInt64                                                 the hour's model calls
+unpriced      UInt64                                                 those with no price
+session_batch Int32                                                  the transcript batch the session was read from
+set_version   UInt64                                                 the version of the session's activity states the hour was built from
+tool_version  UInt64                                                 the newest version of the tool calls read
+usage_batch   Int32                                                  the newest transcript batch of the model usage read
+published_at  DateTime64(6, 'UTC')                                   when the store built the session's hours
+```
+
 ## Queries
 
 Each Dispatch event of an issue, in the order Dispatch wrote them, as `legion_reader` reads them:

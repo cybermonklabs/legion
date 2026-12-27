@@ -317,6 +317,9 @@ CONTAINER_PARTS = {
     "telemetry_containers_private_repository_migration_test": [
         "TestLegionReaderReadsNoCICopyOfAPrivateRepository",
     ],
+    "telemetry_containers_experiment_views_grant_test": [
+        "TestLegionDispatchReaderReadsTheTwoExperimentViewsAloneOnceGranted",
+    ],
     "telemetry_containers_9_test": [
         "TestTelemetryVisibilityAndDeliveryReads",
     ],
@@ -451,6 +454,7 @@ _PART_BUDGETS = {
     "telemetry_containers_claim_visits_tl_test": ("small", 60),
     "telemetry_containers_claim_visits_wide_test": ("small", 60),
     "telemetry_containers_document_versions_test": ("small", 60),
+    "telemetry_containers_experiment_views_grant_test": ("small", 60),
     "telemetry_containers_github_use_anchor_window_test": ("small", 60),
     "telemetry_containers_github_use_copied_message_test": ("small", 60),
     "telemetry_containers_github_use_one_hold_test": ("small", 60),
@@ -575,6 +579,7 @@ _CLICKHOUSE_SERVICE = {
     "telemetry_containers_design_gate_test": _MIGRATED_CLICKHOUSE,
     "telemetry_containers_dispatch_reads_test": _EXPANDED_MIGRATED_CLICKHOUSE,
     "telemetry_containers_document_versions_test": _MIGRATED_CLICKHOUSE,
+    "telemetry_containers_experiment_views_grant_test": ("clickhouse_before_experiment_views_grant", 1500),
     "telemetry_containers_github_rate_contract_test": _EXPANDED_MIGRATED_CLICKHOUSE,
     "telemetry_containers_github_rate_visibility_test": _EXPANDED_MIGRATED_CLICKHOUSE,
     "telemetry_containers_github_use_anchor_window_test": _MIGRATED_CLICKHOUSE,
@@ -666,6 +671,7 @@ go_test(
         "design_gate_golden_test.go",
         "dispatch_reads_test.go",
         "dispatch_record_golden_test.go",
+        "experiment_views_grant_test.go",
         "export_test.go",
         "github_deliveries_parsed_fields_test.go",
         "github_deliveries_public_test.go",

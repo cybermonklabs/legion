@@ -210,6 +210,15 @@ SERVICES = {
         },
         data = [],
     ),
+    "clickhouse_before_experiment_views_grant": struct(
+        label = "//bazel/clickhouse:server_before_experiment_views_grant",
+        env = {
+            "TELEMETRY_CLICKHOUSE_NATIVE": "127.0.0.1:$${@@//bazel/clickhouse:server_before_experiment_views_grant.native}",
+            "TELEMETRY_CLICKHOUSE_STATE": "before 20261227130620",
+            "TELEMETRY_CLICKHOUSE_URL": "http://127.0.0.1:$${@@//bazel/clickhouse:server_before_experiment_views_grant.http}",
+        },
+        data = [],
+    ),
     "clickhouse_volume_before_check_attempts": struct(
         label = "//bazel/clickhouse:server_volume_before_check_attempts",
         env = {
