@@ -371,8 +371,6 @@ func startStop(server *Server) *serverStop {
 	return startStopOn(server, server.detach(), time.Now(), (*natsserver.Server).Shutdown)
 }
 
-// startStopOn begins every stop of a server in this program. The stop is down once nats-server has shut down
-// and has ended the saves of its consumers' states, so that its directory can be removed or opened again.
 func startStopOn(server *Server, srv *natsserver.Server, began time.Time, shutdown func(*natsserver.Server)) *serverStop {
 	if srv == nil {
 		return nil
