@@ -1333,7 +1333,7 @@ func TestTheCensusReturnsAStaticUsersNKeyUnmapped(t *testing.T) {
 // reports for its connection id. Once the stubs answer, a second census returns the same connection
 // ids with their signed names, in $G, where the default render places them.
 func TestTheCensusKeepsAConnectionStillAuthenticating(t *testing.T) {
-	// Not parallel: natscallout answers a decision within its fixed 1.5 s decideBudget and refuses
+	// Not parallel: natscallout refuses a decision held past its fixed 1.5 s decideBudget, so the census that reads between two held decisions runs while no other test loads the machine.
 	held := newSession(t, "ses_held")
 	inFlight := make(chan string, 2)
 	release := make(chan struct{})
