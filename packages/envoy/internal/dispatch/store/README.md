@@ -108,9 +108,8 @@ It refuses a null `current_schema()` but can pass on an existing non-public sche
 
 After migrations succeed, `cmd/dispatch/extension_log.go`'s `logExtensionVersions` logs `dispatch: pg_textsearch` with the default version (`offered`) and the installed version (`installed`), or `none` for an absent version.
 The store creates the extension `pg_textsearch`, not a migration: each boot creates it where the server loads the library, and leaves an existing installation at its current version (`decideSearchRanking` in `search_ranking.go`).
-The runner leaves the statement `create extension if not exists pg_textsearch` out of the files that hold it (`20261208053027_pg_textsearch` and the baseline) and records each file at its own checksum, so a run succeeds on a server that does not offer the extension.
-It also runs `20261220063613_vector_0_8_7` so that a login that may not update the extension `vector` leaves it at the version the database holds (`withVectorUpdateWhereAllowed`).
-An empty database in which `vector` was created before the first run keeps that version too, since the newest baseline covers `20261220063613`; `alter extension vector update`, run by a login that may, brings it to the server's version.
+The runner leaves the statement `create extension if not exists pg_textsearch` out of the files that hold it (`20261208053027_pg_textsearch` and each baseline) and records each file at its own checksum, so a run succeeds on a server that does not offer the extension.
+It also runs `20261220063613_vector_0_8_7`, by itself or at the end of a baseline that covers it, so that a login that may not update the extension `vector` leaves it at the version the database holds (`withVectorUpdateWhereAllowed`).
 A database that holds the extension on a server that does not load the library is refused before any migration (`TextsearchNotLoadedError`).
 The table `search_builtin_ranking` holds a row once a boot has ranked with PostgreSQL's built-in text search, and only that row makes a later boot with BM25 answer from the built-in read until every search index is built ([Search](../../../../../docs/site/src/content/docs/dispatch/server/search.md#moving-a-database-to-bm25)).
 A failed catalog read logs a warning and does not stop startup.

@@ -518,7 +518,7 @@ func (s *Store) applySelection(ctx context.Context, migrations []pgmigrate.Migra
 	}
 	selected := selection(recorded)
 	if slices.ContainsFunc(migrations, func(m pgmigrate.Migration) bool {
-		return m.Baseline == nil && selected(m.Version) && createsTextsearch(m)
+		return (m.Baseline == nil || len(recorded) == 0) && selected(m.Version) && createsTextsearch(m)
 	}) {
 		if _, err := s.decideSearchRanking(ctx, s.inMigrationLockTx); err != nil {
 			return nil, err
