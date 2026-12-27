@@ -16,7 +16,7 @@ func TestTheGenerationRecordsItsInstanceBeforeAnyFork(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
 	s := listenUnbound(t, dir, 7)
-	if err := s.Bind(41); err != nil {
+	if err := s.Bind(41, ""); err != nil {
 		t.Fatal(err)
 	}
 
@@ -67,7 +67,7 @@ func TestARestartedReaperKnowsItsInstanceOrSaysItDoesNot(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
 	s := listenUnbound(t, dir, 7)
-	if err := s.Bind(41); err != nil {
+	if err := s.Bind(41, ""); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.Close(); err != nil {
@@ -95,13 +95,13 @@ func TestTheGenerationsInstanceIsBoundOnce(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
 	s := listenUnbound(t, dir, 7)
-	if err := s.Bind(41); err != nil {
+	if err := s.Bind(41, ""); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.Bind(41); err != nil {
+	if err := s.Bind(41, ""); err != nil {
 		t.Fatalf("binding the same instance again was refused: %v", err)
 	}
-	if err := s.Bind(42); !errors.Is(err, ErrInstanceChanged) {
+	if err := s.Bind(42, ""); !errors.Is(err, ErrInstanceChanged) {
 		t.Fatalf("the generation's instance was moved to another cgroup: %v", err)
 	}
 	if _, err := os.Stat(filepath.Join(dir, generationName)); err != nil {

@@ -199,7 +199,11 @@ func (e *Executor) openGeneration(ctx context.Context, s *sessionState, session 
 		}
 		return nil, errors.New("executor: the log did not grant the right to start this session's reaper")
 	}
-	cmd, launcher, err := e.startReaper(session, first, cgroupID, instancePath(instance))
+	// The reaper is given the cgroup to pin only when it is the session's own. A shared scope is
+	// the cgroup this executor itself sits in: the reaper must not make call leaves under it,
+	// and must never treat it as a group to end. Such an executor launches without leaves, which
+	// is exactly the weaker evidence it registered as fence_only.
+	cmd, launcher, err := e.startReaper(session, first, cgroupID, delegatedPath(instance, scope))
 	if err != nil {
 		if abortErr := e.cfg.Log.AbortLaunchTicket(ctx, session, reporter, request.AttemptID, request.LauncherID, "the reaper did not start"); abortErr != nil {
 			e.cfg.Logf("executor: abort the unstarted reaper's right: %v", abortErr)

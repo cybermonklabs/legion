@@ -303,6 +303,11 @@ func settleConfig(cfg *Config, goos string) ([]string, error) {
 	switch {
 	case cfg.ID == "", cfg.Dir == "", cfg.Resolve == nil, cfg.Log == nil, cfg.Start == nil:
 		return nil, errors.New("executor: the config needs ID, Dir, Resolve, Log and Start")
+	case cfg.Token == "":
+		// The log authenticates this bearer on every admission. An empty one fails at the first
+		// reservation with nothing logged on either side, which cost someone else a day, so it
+		// is refused here where the field can be named.
+		return nil, errors.New("executor: the config needs Token, the bearer the log authenticates, equal to the registration's")
 	}
 	if cfg.Toolwrap == "" {
 		self, err := os.Executable()

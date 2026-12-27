@@ -112,24 +112,43 @@ func stopRealSession(t *testing.T) {
 		t.Fatal("the tool reported itself as its own descendant")
 	}
 
-	// Both are in the session's cgroup, and the cgroup reads populated.
-	for name, pid := range map[string]int{"the tool": child.PID, "its descendant": descendant} {
-		if got := cgroupOf(t, pid); !strings.HasSuffix(got, filepath.Base(leaf)) {
-			t.Fatalf("%s is in cgroup %q, not the session's %q", name, got, leaf)
-		}
+	// Membership before the kill: the tool and its descendant are in a leaf of the session's
+	// instance, which is the difference the whole case rests on. The leaf is the reaper's, not
+	// this test's: nothing here writes cgroup.procs.
+	toolCgroup, descendantCgroup := cgroupOf(t, child.PID), cgroupOf(t, descendant)
+	if toolCgroup != descendantCgroup {
+		t.Fatalf("the tool is in %q and its descendant in %q; a descendant must inherit the leaf", toolCgroup, descendantCgroup)
+	}
+	// The call leaf's name is the reaper's own convention; the test asserts its shape rather
+	// than reconstructing the path, so a tool left in the session instance itself fails here.
+	if !strings.Contains(toolCgroup, "/call-") {
+		t.Fatalf("the tool is in %q, which is not a call leaf of the session's instance", toolCgroup)
+	}
+	if !strings.Contains(toolCgroup, filepath.Base(leaf)+"/") {
+		t.Fatalf("the tool's cgroup %q is not under the session instance %q", toolCgroup, leaf)
+	}
+	// The reaper itself must NOT be in the leaf that is about to be ended, or the kill would end
+	// the witness and there would be nobody left to report.
+	if reaperCgroup := cgroupOf(t, reaperCmd.Process.Pid); reaperCgroup == toolCgroup {
+		t.Fatalf("the reaper is in the call leaf %q it will end; its own kill would end it", reaperCgroup)
 	}
 	if empty, err := pinned.Empty(); err != nil || empty {
 		t.Fatalf("the session's cgroup read empty=%v, %v while its tool runs", empty, err)
 	}
 
-	// The stop. The challenge binds the reading to this instance, generation and request; the
-	// reaper kills its own group and answers the observation under that challenge.
+	// Seal admission before anything is ended: a reading taken while another call could still be
+	// launched proves nothing about the moment after it.
+	if err := client.Seal(); err != nil {
+		t.Fatalf("seal admission: %v", err)
+	}
+	// The challenge is this test's own, not one the log issued: what it proves is that a
+	// challenge naming another request is refused, with a difference the test introduced.
 	challenge := reaper.Challenge{
 		DrainID: uuid.NewString(), Cutoff: 11, Generation: generation,
 		RequestSeq: 3, InstanceID: pinned.KernelID,
 	}
 	if err := client.Kill(); err != nil {
-		t.Fatalf("ask the reaper to end its group: %v", err)
+		t.Fatalf("ask the reaper to end its calls: %v", err)
 	}
 	var seen reaper.Observation
 	deadline := time.Now().Add(20 * time.Second)

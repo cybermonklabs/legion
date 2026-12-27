@@ -168,19 +168,13 @@ func (i *Instance) Kill() error {
 	return errors.Join(err, f.Close())
 }
 
+// Observe reads this whole instance under the challenge. On a cgroup whose reaper lives inside
+// it, `populated` stays 1 while the reaper itself is alive, so this answers the question "is
+// everything in this instance gone", which only a separate observer can usefully ask after the
+// reaper has exited, or a lost-generation fallback. The reaper's own normal-path report is
+// ObserveAs, which answers for the calls it ended.
 func (i *Instance) Observe(c Challenge, generation, requestSeq int64) (Observation, error) {
-	if c.DrainID == "" {
-		return Observation{}, ErrNoChallenge
-	}
-	switch {
-	case c.InstanceID != i.KernelID:
-		return Observation{}, fmt.Errorf("%w: the challenge names instance %d, this is %d", ErrChallengeBinding, c.InstanceID, i.KernelID)
-	case c.Generation != generation:
-		return Observation{}, fmt.Errorf("%w: the challenge names generation %d, this observer serves %d", ErrChallengeBinding, c.Generation, generation)
-	case c.RequestSeq != requestSeq:
-		return Observation{}, fmt.Errorf("%w: the challenge names request %d, the pending request is %d", ErrChallengeBinding, c.RequestSeq, requestSeq)
-	}
-	if err := i.Check(); err != nil {
+	if err := i.bound(c, generation, requestSeq); err != nil {
 		return Observation{}, err
 	}
 	empty, err := i.Empty()
@@ -188,6 +182,34 @@ func (i *Instance) Observe(c Challenge, generation, requestSeq int64) (Observati
 		return Observation{}, err
 	}
 	return Observation{Challenge: c, InstanceID: i.KernelID, Empty: empty}, nil
+}
+
+// ObserveAs answers the challenge with an emptiness the caller established, for a reporter that
+// cannot use this instance's own `populated` because it is itself inside it. The challenge is
+// bound and the instance re-checked exactly as for Observe, so the reading still cannot be
+// relabelled or made about a replaced cgroup.
+func (i *Instance) ObserveAs(c Challenge, generation, requestSeq int64, empty bool) (Observation, error) {
+	if err := i.bound(c, generation, requestSeq); err != nil {
+		return Observation{}, err
+	}
+	return Observation{Challenge: c, InstanceID: i.KernelID, Empty: empty}, nil
+}
+
+// bound refuses a challenge issued for another instance, generation or request, and refuses an
+// instance that is no longer the one pinned.
+func (i *Instance) bound(c Challenge, generation, requestSeq int64) error {
+	if c.DrainID == "" {
+		return ErrNoChallenge
+	}
+	switch {
+	case c.InstanceID != i.KernelID:
+		return fmt.Errorf("%w: the challenge names instance %d, this is %d", ErrChallengeBinding, c.InstanceID, i.KernelID)
+	case c.Generation != generation:
+		return fmt.Errorf("%w: the challenge names generation %d, this observer serves %d", ErrChallengeBinding, c.Generation, generation)
+	case c.RequestSeq != requestSeq:
+		return fmt.Errorf("%w: the challenge names request %d, the pending request is %d", ErrChallengeBinding, c.RequestSeq, requestSeq)
+	}
+	return i.Check()
 }
 
 func (i *Instance) open(name string) (*os.File, error) {

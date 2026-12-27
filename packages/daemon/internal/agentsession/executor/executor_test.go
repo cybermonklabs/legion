@@ -691,7 +691,7 @@ func TestNewRefusesNonLinuxBeforeOpeningDirectories(t *testing.T) {
 	t.Parallel()
 	dir := filepath.Join(t.TempDir(), "records")
 	cfg := Config{
-		ID: "executor-test", Dir: dir, Toolwrap: toolwrapBin,
+		ID: "executor-test", Dir: dir, Toolwrap: toolwrapBin, Token: "test",
 		Resolve: shell, Log: fileStateCloseFeed{notices: make(chan sessionlog.Notice)}, Start: procgroup.NoReaper,
 	}
 	e, err := newOnOS(&cfg, "darwin")
@@ -734,7 +734,7 @@ func TestTheSupervisorIsBesideTheExecutable(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := toolwrapBeside(self)
-	_, err = New(Config{ID: "executor-test", Dir: t.TempDir(), Resolve: shell, Log: newTestLog(t), Start: procgroup.NoReaper})
+	_, err = New(Config{ID: "executor-test", Dir: t.TempDir(), Token: "test", Resolve: shell, Log: newTestLog(t), Start: procgroup.NoReaper})
 	if err == nil || !strings.Contains(err.Error(), want) {
 		t.Fatalf("New with no Toolwrap, beside a test binary with no %s, answered %v; want a refusal naming %s", ToolwrapName, err, want)
 	}

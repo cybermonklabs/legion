@@ -18,7 +18,7 @@ func TestReconnectingClientRecoversEveryAttempt(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := s.Bind(41); err != nil {
+	if err := s.Bind(41, ""); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = s.Close() })
@@ -85,7 +85,7 @@ func TestRecoveredAttemptsKeepTheirRules(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := s.Bind(41); err != nil {
+	if err := s.Bind(41, ""); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = s.Close() })

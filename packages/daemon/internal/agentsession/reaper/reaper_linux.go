@@ -98,6 +98,9 @@ type Attempt struct {
 type attempt struct {
 	state State
 	child Child
+	// leaf is this call's own cgroup, which the tool was cloned into. The reaper is never in it,
+	// so ending it cannot end the reaper.
+	leaf *Instance
 }
 
 // Supervisor owns one generation's attempts and children.
@@ -119,6 +122,9 @@ type Supervisor struct {
 	// and kill is made by the process that owns it.
 	instance *Instance
 	paused   bool
+	// sealed closes admission: no new call may be launched into this generation after it, so
+	// the set of calls an emptiness reading covers is fixed before anything is counted.
+	sealed bool
 }
 
 // logf writes the reaper's own failures where its operator can see them. A reaper that cannot
@@ -407,6 +413,9 @@ func (s *Supervisor) do(req request) response {
 		return response{Report: &seen}
 	case "kill":
 		return fail(s.KillOwn())
+	case "seal":
+		s.Seal()
+		return response{}
 	case "instance":
 		instance, err := s.Instance()
 		if err != nil {
@@ -474,6 +483,9 @@ func (s *Supervisor) startWith(id uuid.UUID, argv []string, dir string, stdio [s
 	s.mu.Lock()
 	at, held := s.attempts[id]
 	switch {
+	case s.sealed:
+		s.mu.Unlock()
+		return Child{}, fmt.Errorf("%w: this generation is sealed", ErrNotSealed)
 	case !held:
 		s.mu.Unlock()
 		return Child{}, ErrNoClaim
@@ -508,16 +520,43 @@ func (s *Supervisor) startWith(id uuid.UUID, argv []string, dir string, stdio [s
 	} else {
 		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	}
+	// The tool is cloned straight into a leaf of its own under the session's instance, never
+	// moved into one afterwards: a process written to cgroup.procs after it exists has already
+	// had a window in which it could fork outside the group, and a descendant made in that
+	// window would survive a kill of the group. The reaper is in none of these leaves, so the
+	// kill that ends a call can never end the witness that has to report it.
+	leaf, err := s.callLeaf(id)
+	if err != nil {
+		return Child{}, err
+	}
+	if leaf != nil {
+		cmd.SysProcAttr.UseCgroupFD = true
+		cmd.SysProcAttr.CgroupFD = leaf.FD()
+	}
 	if err := cmd.Start(); err != nil {
 		return Child{}, fmt.Errorf("reaper: start: %w", err)
 	}
 	child := consumeIdentity(cmd.Process.Pid)
 	// The reaper is the parent, so the reaper waits. What became of the child is kept durably
-	// under its attempt, for an executor that asks later or after its own restart.
-	go s.recordExit(id, cmd)
+	// under its attempt, for an executor that asks later or after its own restart. The call's
+	// leaf goes once its child has, and not before: a leaf removed early would lose the group a
+	// late descendant is in.
+	go func() {
+		s.recordExit(id, cmd)
+		s.mu.Lock()
+		at, held := s.attempts[id]
+		var done *Instance
+		if held {
+			done, at.leaf = at.leaf, nil
+		}
+		s.mu.Unlock()
+		if err := removeCallLeaf(done); err != nil {
+			s.logf("reaper: %v", err)
+		}
+	}()
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	at.state, at.child = StateStarted, child
+	at.state, at.child, at.leaf = StateStarted, child, leaf
 	return child, nil
 }
 
@@ -539,6 +578,19 @@ func (s *Supervisor) NoFork(id uuid.UUID) (bool, error) {
 // and re-sent for every later ask, including after this reaper has restarted, so a retry can
 // never produce a second, different observation of the same drain.
 func (s *Supervisor) Report(i *Instance, c Challenge, generation int64, requestSeq int64) (Observation, error) {
+	return s.report(c, func() (Observation, error) { return i.Observe(c, generation, requestSeq) })
+}
+
+// reportAs keeps and replays a report whose emptiness the caller established, for the normal
+// path, where the reaper cannot use the instance's own `populated` because it is inside it.
+func (s *Supervisor) reportAs(i *Instance, c Challenge, generation, requestSeq int64, empty bool) (Observation, error) {
+	return s.report(c, func() (Observation, error) { return i.ObserveAs(c, generation, requestSeq, empty) })
+}
+
+// report is the durable half both share: the first answer for a DrainID is written and then
+// replayed for every later ask, so a retry, or a crash and a retry, can never produce a second,
+// different observation of the same drain.
+func (s *Supervisor) report(c Challenge, observe func() (Observation, error)) (Observation, error) {
 	if c.DrainID == "" {
 		return Observation{}, ErrNoChallenge
 	}
@@ -548,7 +600,7 @@ func (s *Supervisor) Report(i *Instance, c Challenge, generation int64, requestS
 	if found {
 		return kept, nil
 	}
-	seen, err := i.Observe(c, generation, requestSeq)
+	seen, err := observe()
 	if err != nil {
 		return Observation{}, err
 	}

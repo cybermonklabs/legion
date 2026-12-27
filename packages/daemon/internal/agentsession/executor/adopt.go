@@ -56,11 +56,11 @@ func (g *generation) close() {
 	}
 }
 
-// instancePath is where an instance this executor pinned lives, so the reaper can pin the same
-// cgroup itself. An executor with no delegated subtree pins none and names none: the reaper then
-// holds no instance and says so rather than reading a cgroup that is not the session's.
-func instancePath(instance *reaper.Instance) string {
-	if instance == nil {
+// delegatedPath is the cgroup the reaper may pin and make call leaves under: the session's own,
+// and only that. A shared instance — the cgroup this executor itself is in — yields no path, so
+// the reaper holds none, makes no leaves beneath it and can never offer it as a group to end.
+func delegatedPath(instance *reaper.Instance, scope cgroupScope) string {
+	if instance == nil || scope != scopeDelegated {
 		return ""
 	}
 	return instance.Path()

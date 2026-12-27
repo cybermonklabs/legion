@@ -91,11 +91,17 @@ func (e *Executor) endOne(ctx context.Context, reporter sessionlog.ExecutorCrede
 		return out, fmt.Errorf("executor: the drain for request %d: %w", r.RequestSeq, err)
 	}
 
-	// The kill goes through the reaper, which holds the pinned descriptor. A host-side group
-	// kill is a fallback for an instance already recorded lost, after its retirement; on the
-	// normal path the process that owns the cgroup is the one that ends it.
+	// Admission is sealed before anything is ended, so the set of calls the reading covers is
+	// fixed: an emptiness established while a new call could still be launched would prove
+	// nothing about the moment after it.
+	if err := gen.launcher.Seal(); err != nil {
+		return out, fmt.Errorf("%w: seal this generation's admission: %w", ErrNoEvidence, err)
+	}
+	// The kill goes through the reaper, which holds the pinned descriptors of the call leaves.
+	// It never ends the session instance itself: the reaper is inside that instance, and a
+	// reaper killed by its own kill could not report what it saw.
 	if err := gen.launcher.Kill(); err != nil {
-		return out, fmt.Errorf("%w: ask the reaper to end its group: %w", ErrNoEvidence, err)
+		return out, fmt.Errorf("%w: ask the reaper to end its calls: %w", ErrNoEvidence, err)
 	}
 	// The emptiness is read by the reaper under the challenge, and the reaper keeps its first
 	// answer for that drain. After a crash the same answer is replayed rather than a fresh

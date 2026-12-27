@@ -47,11 +47,15 @@ go_test(
     name = "cgroup_probe_test",
     size = "small",
     srcs = ["cgroup_probe_test.go"],
-    data = ["//packages/daemon/internal/agentsession/credentialtest/cgroupprobe:guest"],
+    data = [
+        "//packages/daemon/cmd/legion-toolreap",
+        "//packages/daemon/internal/agentsession/credentialtest/cgroupprobe:guest",
+    ],
     deadline = 60,
     embed = [":credentialtest"],
     env = CGROUP_PROBE_ENV | {
         "LEGION_TEST_CREDENTIAL_GUEST": "$(rlocationpath //packages/daemon/internal/agentsession/credentialtest/cgroupprobe:guest)",
+        "LEGION_TEST_TOOLREAP": "$(rlocationpath //packages/daemon/cmd/legion-toolreap)",
     },
     images = CGROUP_PROBE_IMAGES,
     tags = ["requires-docker"],

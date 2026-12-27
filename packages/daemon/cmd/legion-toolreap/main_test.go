@@ -43,7 +43,7 @@ func reap(t *testing.T, dir string, generation int64) (*exec.Cmd, *reaper.Client
 		return true
 	})
 	t.Cleanup(func() { _ = client.Close() })
-	if err := client.Bind(41); err != nil {
+	if err := client.Bind(41, ""); err != nil {
 		t.Fatal(err)
 	}
 	return cmd, client

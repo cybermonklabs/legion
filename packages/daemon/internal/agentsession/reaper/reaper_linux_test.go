@@ -19,7 +19,7 @@ func dial(t *testing.T) (*Supervisor, *Client) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = s.Close() })
-	if err := s.Bind(41); err != nil {
+	if err := s.Bind(41, ""); err != nil {
 		t.Fatal(err)
 	}
 	go s.Serve()
@@ -37,7 +37,7 @@ func dial(t *testing.T) (*Supervisor, *Client) {
 func listenTest(t *testing.T, dir string, generation int64) *Supervisor {
 	t.Helper()
 	s := listenUnbound(t, dir, generation)
-	if err := s.Bind(41); err != nil {
+	if err := s.Bind(41, ""); err != nil {
 		t.Fatal(err)
 	}
 	return s
