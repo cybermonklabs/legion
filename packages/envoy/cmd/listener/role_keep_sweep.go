@@ -75,9 +75,7 @@ func sweepKeptRoleLanes(ctx context.Context, cfg listenerDeliveryHandlerConfig, 
 	if sweep.through == 0 {
 		cfg.keptIndex.clear()
 		if err := sweep.adopt(ctx, cfg, last); err != nil {
-			if errors.Is(err, bus.ErrUnreadableSubject) {
-				sweepHandovers(ctx, cfg, sweep, keptCopyWalk{}, nil, &keptSweepHold{})
-			}
+			sweepHandovers(ctx, cfg, sweep, keptCopyWalk{}, nil, &keptSweepHold{})
 			return
 		}
 	}
@@ -96,9 +94,7 @@ func sweepKeptRoleLanes(ctx context.Context, cfg listenerDeliveryHandlerConfig, 
 	}()
 	end, endAt, endErr := keptEnd(ctx, cfg)
 	if endErr != nil {
-		if errors.Is(endErr, bus.ErrUnreadableSubject) {
-			sweepHandovers(ctx, cfg, sweep, keptCopyWalk{}, nil, &keptSweepHold{})
-		}
+		sweepHandovers(ctx, cfg, sweep, keptCopyWalk{}, nil, &keptSweepHold{})
 		return
 	}
 	floor, floorRead := keptPassFloor(ctx, cfg)
@@ -106,6 +102,7 @@ func sweepKeptRoleLanes(ctx context.Context, cfg listenerDeliveryHandlerConfig, 
 		cfg.logger.LogEvent(slog.LevelWarn, "listener kept role sweep could not read the read floor, so this pass does not walk the kept copies",
 			slog.Uint64("through", sweep.through),
 			slog.Uint64("end", end))
+		sweepHandovers(ctx, cfg, sweep, keptCopyWalk{}, nil, &keptSweepHold{})
 		return
 	}
 	listBelowFloor := floorRead && sweep.through != 0 && sweep.through+1 < floor.Seq
