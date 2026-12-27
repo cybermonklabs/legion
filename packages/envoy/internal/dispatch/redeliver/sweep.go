@@ -29,7 +29,8 @@ const (
 	// sweep in a little over an hour for as long as the back-fills land (indexKey).
 	Lookback = maxBackoff + 3*Interval
 
-	Retention       = 72 * time.Hour
+	Retention       = retention
+	retention       = 72 * time.Hour
 	cursorOverlap   = 2 * time.Minute
 	firstBackoff    = 2 * time.Minute
 	maxBackoff      = time.Hour

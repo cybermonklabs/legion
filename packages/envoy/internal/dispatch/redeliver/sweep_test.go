@@ -1509,7 +1509,7 @@ func TestTheSweepsScansReadUnderTheirConnectionsInbox(t *testing.T) {
 	}
 	refused, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
 	defer cancel()
-	if _, err := redeliver.OpenState(refused, control, js, 1); err == nil {
+	if _, err := openLegacyState(refused, control, js, 1); err == nil {
 		t.Fatal("the same credential opened the sweep's state without the prefix")
 	}
 }
@@ -1536,9 +1536,9 @@ func TestAFailedIndexWriteLeavesTheDeliveryForTheNextSweep(t *testing.T) {
 
 	refused := errors.New("nats: no responders available for request")
 	sweeper := h.sweeper()
-	sweeper.Open = func(context.Context) (bus.KeyValue, error) {
+	sweeper.Open = func(context.Context) (redeliver.State, error) {
 		refusing := refusingIndex{KeyValue: h.state.Legacy(), refused: refused}
-		return bus.NewKeyValue(refusing, h.state.WatchHandle(), h.state.Streams()), nil
+		return wrapKV(bus.NewKeyValue(refusing, h.state.WatchHandle(), h.state.Streams())), nil
 	}
 	report, err := sweeper.Sweep(context.Background(), redeliver.Options{})
 	if err != nil {
@@ -1607,9 +1607,9 @@ func TestARefusedRecordWriteLeavesTheDeliveryForTheNextSweep(t *testing.T) {
 
 	refused := errors.New("nats: no responders available for request")
 	sweeper := h.sweeper()
-	sweeper.Open = func(context.Context) (bus.KeyValue, error) {
+	sweeper.Open = func(context.Context) (redeliver.State, error) {
 		refusing := refusingRecord{KeyValue: h.state.Legacy(), refused: refused}
-		return bus.NewKeyValue(refusing, h.state.WatchHandle(), h.state.Streams()), nil
+		return wrapKV(bus.NewKeyValue(refusing, h.state.WatchHandle(), h.state.Streams())), nil
 	}
 	report, err := sweeper.Sweep(context.Background(), redeliver.Options{})
 	if err != nil {
@@ -1778,8 +1778,8 @@ func TestARecordWithNoIndexEntryIsBackfilledOnTheFirstSweep(t *testing.T) {
 
 	counting := &countingBucket{KeyValue: h.state.WatchHandle()}
 	sweeper := h.sweeper()
-	sweeper.Open = func(context.Context) (bus.KeyValue, error) {
-		return bus.NewKeyValue(h.state.Legacy(), counting, h.state.Streams()), nil
+	sweeper.Open = func(context.Context) (redeliver.State, error) {
+		return wrapKV(bus.NewKeyValue(h.state.Legacy(), counting, h.state.Streams())), nil
 	}
 	report, err := sweeper.Sweep(context.Background(), redeliver.Options{})
 	if err != nil {
@@ -1840,9 +1840,9 @@ func TestABackfillWhoseRecordWriteIsRefusedLeavesTheIndexUnmarked(t *testing.T) 
 
 	refused := errors.New("nats: no responders available for request")
 	sweeper := h.sweeper()
-	sweeper.Open = func(context.Context) (bus.KeyValue, error) {
+	sweeper.Open = func(context.Context) (redeliver.State, error) {
 		refusing := refusingRecord{KeyValue: h.state.Legacy(), refused: refused}
-		return bus.NewKeyValue(refusing, h.state.WatchHandle(), h.state.Streams()), nil
+		return wrapKV(bus.NewKeyValue(refusing, h.state.WatchHandle(), h.state.Streams())), nil
 	}
 	report, err := sweeper.Sweep(context.Background(), redeliver.Options{})
 	if err != nil {
@@ -1885,8 +1885,8 @@ func TestABackfillThatLosesItsRecordRaceLeavesTheIndexUnmarked(t *testing.T) {
 	}
 
 	sweeper := h.sweeper()
-	sweeper.Open = func(context.Context) (bus.KeyValue, error) {
-		return bus.NewKeyValue(&conflictingRecord{KeyValue: h.state.Legacy()}, h.state.WatchHandle(), h.state.Streams()), nil
+	sweeper.Open = func(context.Context) (redeliver.State, error) {
+		return wrapKV(bus.NewKeyValue(&conflictingRecord{KeyValue: h.state.Legacy()}, h.state.WatchHandle(), h.state.Streams())), nil
 	}
 	report, err := sweeper.Sweep(context.Background(), redeliver.Options{})
 	if err != nil {
@@ -2050,9 +2050,9 @@ func TestABackfillLeavesALiveClaimToItsClaimant(t *testing.T) {
 	}
 
 	refusing := h.sweeper()
-	refusing.Open = func(context.Context) (bus.KeyValue, error) {
+	refusing.Open = func(context.Context) (redeliver.State, error) {
 		refusing := refusingPending{KeyValue: h.state.Legacy(), refused: errors.New("nats: no responders available for request")}
-		return bus.NewKeyValue(refusing, h.state.WatchHandle(), h.state.Streams()), nil
+		return wrapKV(bus.NewKeyValue(refusing, h.state.WatchHandle(), h.state.Streams())), nil
 	}
 	refused, err := refusing.Sweep(context.Background(), redeliver.Options{})
 	if err != nil {
@@ -2133,8 +2133,8 @@ func TestAMarkerOlderThanTheLookbackIsBackfilledAgain(t *testing.T) {
 
 	counting := &countingBucket{KeyValue: h.state.WatchHandle()}
 	sweeper := h.sweeper()
-	sweeper.Open = func(context.Context) (bus.KeyValue, error) {
-		return bus.NewKeyValue(h.state.Legacy(), counting, h.state.Streams()), nil
+	sweeper.Open = func(context.Context) (redeliver.State, error) {
+		return wrapKV(bus.NewKeyValue(h.state.Legacy(), counting, h.state.Streams())), nil
 	}
 	report, err := sweeper.Sweep(context.Background(), redeliver.Options{})
 	if err != nil {
@@ -2240,7 +2240,7 @@ func BenchmarkSweepWithLongPendingRecords(b *testing.B) {
 					b.Fatalf("write index entry %d: %v", i, err)
 				}
 			}
-			sweeper := &redeliver.Sweeper{GitHub: github, Open: func(context.Context) (bus.KeyValue, error) { return state, nil }, Logger: slog.New(slog.DiscardHandler), Clock: clocktest.New(now)}
+			sweeper := &redeliver.Sweeper{GitHub: github, Open: func(context.Context) (redeliver.State, error) { return wrapKV(state), nil }, Logger: slog.New(slog.DiscardHandler), Clock: clocktest.New(now)}
 			if _, err := sweeper.Sweep(context.Background(), redeliver.Options{}); err != nil {
 				b.Fatalf("the warm-up sweep: %v", err)
 			}
@@ -2280,9 +2280,9 @@ func TestASweepOpensTheStateItWasBuiltWithout(t *testing.T) {
 	failed := h.fail("guid-a", http.StatusServiceUnavailable, time.Minute)
 	sweeper := h.sweeper()
 	opens := 0
-	sweeper.Open = func(context.Context) (bus.KeyValue, error) {
+	sweeper.Open = func(context.Context) (redeliver.State, error) {
 		opens++
-		return h.state, nil
+		return wrapKV(h.state), nil
 	}
 
 	report, err := sweeper.Sweep(context.Background(), redeliver.Options{Since: h.clock.Now().Add(-time.Hour)})
@@ -2309,7 +2309,7 @@ func TestASweepWhoseStateWillNotOpenFails(t *testing.T) {
 	h.fail("guid-a", http.StatusServiceUnavailable, time.Minute)
 	sweeper := h.sweeper()
 	refused := errors.New("NATS is not connected")
-	sweeper.Open = func(context.Context) (bus.KeyValue, error) { return bus.KeyValue{}, refused }
+	sweeper.Open = func(context.Context) (redeliver.State, error) { return nil, refused }
 
 	if _, err := sweeper.Sweep(context.Background(), redeliver.Options{}); !errors.Is(err, refused) {
 		t.Fatalf("sweep error %v, want %v", err, refused)

@@ -473,7 +473,7 @@ func TestStepFUnansweredExactBrokerReadCannotAuthorizeHTTP(t *testing.T) {
 	defer stop()
 	r.awaitAckFloor(tail)
 	relay := testnats.StartUnansweredRelayOn(t, r.url, "$JS.API.STREAM.MSG.GET."+bus.Stream)
-	client, err := bus.Connect([]string{relay.URL()})
+	client, err := envoybus.ConnectCommand(t.Name(), []string{relay.URL()}, func(string) (string, bool) { return "", false }, "")
 	if err != nil {
 		t.Fatal(err)
 	}

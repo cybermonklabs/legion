@@ -386,7 +386,7 @@ func TestPublishReadRetriesTheRemainingAnswersUnderTheirIDs(t *testing.T) {
 		rig := newRepairRig(t, func(config *nats.StreamConfig) { config.MaxMsgs, config.Discard = 50, nats.DiscardNew })
 		read := listing(120)
 		type result struct {
-			acks []bus.StoredAck
+			acks []envoybus.StoredAck
 			err  error
 		}
 		done := make(chan result, 1)
