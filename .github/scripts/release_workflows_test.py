@@ -289,19 +289,22 @@ case $program in
     for asset in "${@:3}"; do [ -f "$asset" ]; done
     printf '%s\n' "$(<"$2")" > "$EVENTS.$1.md"
     : > "$RELEASES/$1"
+    event assets "$1" "${@:3}"
     event release "$1" ;;
   release-publish-npm.sh) event npm "$1" "$2" "$(tar -xOf "$3" package/package.json)" ;;
   release-push.sh)
     case $1 in
       push-pin) [ -n "$DEPLOY_KEY" ]; event pin "$2" ;;
       aws-provider-decision) printf 'action=%s\n' "$FIXTURE_ACTION" ;;
+      legion-targets) jq -er '.legion[]' "$(dirname "$0")/../go-release-targets.json" ;;
       no-credential) ;;
       *) exit 2 ;;
     esac ;;
   release-build-legion.sh)
-    event consume legion "$VERSION" "$PI_ENVOY_VERSION" "$PI_LEGION_VERSION"
-    mkdir -p assets; echo legion > assets/legion-linux-amd64.tar.gz ;;
-  release-smoke-legion.sh) event consume legion-smoke "$VERSION" "$PI_ENVOY_VERSION" "$PI_LEGION_VERSION" ;;
+    [ "$1" = build ]
+    event consume legion "$2" "$VERSION" "$PI_ENVOY_VERSION" "$PI_LEGION_VERSION"
+    mkdir -p assets out; echo "$2" > out/target; echo "legion $2" > "assets/legion-${2/\//-}.tar.gz" ;;
+  release-smoke-legion.sh) event consume legion-smoke "$(<out/target)" "$VERSION" "$PI_ENVOY_VERSION" "$PI_LEGION_VERSION" ;;
   release-pi-envoy-version.sh | release-pi-legion-version.sh | release-claude-envoy-version.sh | release-claude-envoy-check-packed.sh | release-codex-envoy-check-packed.sh)
     event consume "$program" "$VERSION" ;;
   release-build-agent-secrets.sh)
@@ -487,8 +490,8 @@ class ReleaseFixtures:
             path.chmod(0o755)
         for name in ("release-current-source.sh", "release-plan-envoy-infra.sh"):
             shutil.copy(SCRIPTS / name, scripts)
-        shutil.copy(SCRIPTS.parent / "envoy-infra-targets.json", scripts.parent)
-        shutil.copy(SCRIPTS.parent / "release-version-args.json", scripts.parent)
+        for name in ("envoy-infra-targets.json", "go-release-targets.json", "release-version-args.json"):
+            shutil.copy(SCRIPTS.parent / name, scripts.parent)
         (provider / "pins.json").write_text(json.dumps({"version": PROVIDER_VERSION}))
         (provider.parent / "go.mod").touch()
         (self.seed / "repo/go.work").touch()
@@ -759,7 +762,16 @@ class WorkflowRun:
                     if self.event == "workflow_dispatch" and job.get("cache-mode", document.get("cache-mode")) not in ("read", "none"):
                         self.record("exposed", scoped, "writable cache")
                     kind = "publisher" if writes else "control" if job_id in ("plan_releases", "targets", "image_source") else "build"
-                    result = {"result": self.run_steps(scoped, job_id, job, ctx, kind),
+                    matrix = (job.get("strategy") or {}).get("matrix")
+                    targets = rendered(matrix["target"], ctx) if isinstance(matrix, dict) and "target" in matrix else [None]
+                    outcomes = []
+                    for index, target in enumerate(targets):
+                        leg = f"{scoped}.{index}" if index else scoped
+                        if target:
+                            env, ctx = ctx["env"], self.context(leg, document, job, results, inputs)
+                            ctx |= {"env": env, "matrix": {"target": target}, "strategy": {"job-index": index}}
+                        outcomes.append(self.run_steps(leg, job_id, job, ctx, kind))
+                    result = {"result": "failure" if "failure" in outcomes else "success",
                               "outputs": {key: string(rendered(value, ctx)) for key, value in (job.get("outputs") or {}).items()}}
                 if scoped in self.on_after_job:
                     self.on_after_job[scoped](self)
@@ -1491,8 +1503,11 @@ class ReleaseWorkflowsTest(ReleaseWorkflowTestCase):
                 self.assertTrue(set(entry["patch_paths"]) <= set(entry["paths"]), family)
                 self.assertEqual(inputs[prefix], version_args(family))
         self.assertTrue({f"fixture-dependency/{target}/" for target in ("linux-amd64", "linux-arm64", "darwin-amd64", "darwin-arm64")} <= set(inputs["envoy-infra-v"]))
+        targets = json.loads((WORKFLOWS.parent / "go-release-targets.json").read_text())["legion"]
+        [assets] = [row[2:] for row in run.ledger("assets") if row[1] == "legion-v11.2.3"]
+        self.assertEqual(set(assets), {"assets/SHA256SUMS", *(f"assets/legion-{target.replace('/', '-')}.tar.gz" for target in targets)})
         self.assertEqual(Counter(row[1:] for row in run.ledger("consume")), Counter([
-            ("legion", "11.2.3", "33.4.5", "44.5.6"), ("legion-smoke", "11.2.3", "33.4.5", "44.5.6"),
+            *(("legion", target, "11.2.3", "33.4.5", "44.5.6") for target in targets), ("legion-smoke", "linux/amd64", "11.2.3", "33.4.5", "44.5.6"),
             ("release-pi-envoy-version.sh", "33.4.5"), ("release-pi-legion-version.sh", "44.5.6"),
             ("release-claude-envoy-version.sh", "55.6.7"), ("release-claude-envoy-check-packed.sh", "55.6.7"),
             ("release-codex-envoy-check-packed.sh", "55.6.7"), ("agent-secrets", "legion-envoy-v22.3.4"), ("envoy-infra", "66.7.8"),
@@ -1534,6 +1549,11 @@ class ReleaseWorkflowsTest(ReleaseWorkflowTestCase):
                 run = WorkflowRun(name, self.world(name), **options)
                 run.assert_published()
                 self.assertEqual(run.ledger("consume", "worker-input"), [])
+        world = self.world("targets-unread")
+        world.missing = {world.source_sha: (".github/go-release-targets.json",)}
+        run = WorkflowRun("targets-unread", world)
+        run.assert_published()
+        self.assertEqual(run.ledger("reserve", "consume", "worker-input"), [])
 
     def test_older_source_waits_for_an_active_descendant_without_side_effects(self):
         world = self.world("coalesced")
