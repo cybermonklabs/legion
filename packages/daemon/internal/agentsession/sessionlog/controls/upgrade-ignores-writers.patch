@@ -1,5 +1,5 @@
---- a/packages/daemon/internal/agentsession/sessionlog/upgrade_stop.go
-+++ b/packages/daemon/internal/agentsession/sessionlog/upgrade_stop.go
+--- a/packages/daemon/internal/agentsession/sessionlog/upgrade_stop_preflight.go
++++ b/packages/daemon/internal/agentsession/sessionlog/upgrade_stop_preflight.go
 @@ -18,7 +18,7 @@
  	rows, err := tx.Query(ctx, pg.Read(`
  		select format('harness login %s (connection %s)', a.usename, a.pid)

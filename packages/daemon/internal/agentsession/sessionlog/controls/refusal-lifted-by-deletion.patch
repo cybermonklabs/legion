@@ -1,5 +1,5 @@
---- a/packages/daemon/internal/agentsession/sessionlog/upgrade_stop.go
-+++ b/packages/daemon/internal/agentsession/sessionlog/upgrade_stop.go
+--- a/packages/daemon/internal/agentsession/sessionlog/upgrade_stop_preflight.go
++++ b/packages/daemon/internal/agentsession/sessionlog/upgrade_stop_preflight.go
 @@ -28,11 +28,13 @@
  			coalesce(s.workspace ->> 'executor_id', 'none recorded'))
  		from public.events e join public.sessions s on s.id = e.session_id

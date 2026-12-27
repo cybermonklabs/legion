@@ -1,4 +1,3 @@
-"""Record a migration fixture from the pinned core binary over real ACP."""
 import json
 import os
 from pathlib import Path
@@ -63,7 +62,6 @@ class Client:
             if 'id' in msg and 'method' not in msg:
                 self.responses.put(msg)
             elif 'id' in msg:
-                # Tools for these fixtures are executor- or driver-placed, not client methods.
                 self.send({'id': msg['id'], 'error': {'code': -32601, 'message': 'unexpected fixture client method'}})
         self.responses.put(None)
 
@@ -124,7 +122,6 @@ def make_file(rel, text):
 
 def prepare_db(name):
     dsn = f'postgresql:///{name}?host={quote(str(socket_dir), safe="")}'
-    # Never reuse an existing database: an old dump must have exactly its own sessions.
     subprocess.run(['createdb', '-h', str(socket_dir), name], check=True)
     dsn_file = make_file(name + '.dsn', dsn + '\n')
     subprocess.run([bin_dir / 'legion-harness', 'migrate', '--postgres-dsn-file', dsn_file], check=True)
@@ -251,7 +248,6 @@ def remove_lost_call(dsn, sid):
     call = query(dsn, f"select call_id from events where session_id='{sid}' and kind='tool_started' limit 1")
     record = scratch / 'records' / sid / (call + '.json')
     obj = json.loads(record.read_text())
-    # Check identity before sending a signal: PID reuse is not fixture ownership.
     for pid_key, start_key, group in [('pid', 'start', True), ('supervisor_pid', 'supervisor_start', False)]:
         pid = int(obj[pid_key])
         if pid <= 1 or (group and pid != int(obj['pgid'])):
@@ -321,8 +317,6 @@ def fixture_split(dsn, dsn_file, routes, work, log):
     halt(e)
     halt(gw)
     dump(dsn, 'pre-stop.sql')
-    # A second dump is for tests of what comes after the refusal. The old
-    # executables, not SQL edits to their rows, settle the two blockers.
     e, d = start_executor(), start_driver()
     wait_for(lambda: event(dsn, closing, 'session_ended'), 'the old driver never completed the pending close')
     wait_for(lambda: event(dsn, d_child, 'tool_result'), 'the old executor never collected the detached tool')

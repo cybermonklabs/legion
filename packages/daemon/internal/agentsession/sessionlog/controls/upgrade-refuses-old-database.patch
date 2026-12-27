@@ -1,7 +1,7 @@
 --- a/packages/daemon/internal/agentsession/sessionlog/upgrade_stop.go
 +++ b/packages/daemon/internal/agentsession/sessionlog/upgrade_stop.go
-@@ -84,6 +84,13 @@
- }
+@@ -9,6 +9,13 @@
+ )
  
  func upgradeStop(ctx context.Context, tx pg.Tx, legacyToolUsers map[string]string) error {
 +	var populated bool

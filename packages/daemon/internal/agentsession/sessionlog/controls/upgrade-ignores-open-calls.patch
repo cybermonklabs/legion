@@ -1,5 +1,5 @@
---- a/packages/daemon/internal/agentsession/sessionlog/upgrade_stop.go
-+++ b/packages/daemon/internal/agentsession/sessionlog/upgrade_stop.go
+--- a/packages/daemon/internal/agentsession/sessionlog/upgrade_stop_preflight.go
++++ b/packages/daemon/internal/agentsession/sessionlog/upgrade_stop_preflight.go
 @@ -32,7 +32,7 @@
  		union all
  		select format('open call %s in session %s (executor %s)', e.call_id, e.session_id,

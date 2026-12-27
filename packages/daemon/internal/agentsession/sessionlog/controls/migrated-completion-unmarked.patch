@@ -1,5 +1,5 @@
---- a/packages/daemon/internal/agentsession/sessionlog/upgrade_stop.go
-+++ b/packages/daemon/internal/agentsession/sessionlog/upgrade_stop.go
+--- a/packages/daemon/internal/agentsession/sessionlog/upgrade_stop_legacy.go
++++ b/packages/daemon/internal/agentsession/sessionlog/upgrade_stop_legacy.go
 @@ -182,7 +182,7 @@
  			($1,$2+1,'stop_children','driver',null,null,0,jsonb_build_object('request_seq',$2,'children','[]'::jsonb)),
  			($1,$2+2,'stop_complete','driver',null,null,0,jsonb_build_object('request_seq',$2,'delivery_id',$5::text,

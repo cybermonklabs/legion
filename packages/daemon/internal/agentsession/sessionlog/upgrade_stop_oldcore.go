@@ -9,8 +9,6 @@ import (
 	core "github.com/sjawhar/legion/daemon/internal/core/agentsession"
 )
 
-// Frozen layouts 0 and 1 from 19a272fdaeb9. The numeric limits belong to the
-// old writer, not to the enums that the running driver happens to support.
 func transcodeLegacyCore(version int, state []byte) ([]byte, error) {
 	if version < 0 || version > 1 {
 		return nil, fmt.Errorf("unexpected legacy core_state version %d", version)
@@ -32,7 +30,7 @@ func transcodeLegacyCore(version int, state []byte) ([]byte, error) {
 		}
 	}
 	s.Floor, s.Compacting, s.Method, s.CoversTo = r.int64(), r.bool(), r.string(), r.int64()
-	r.enum(4) // Old session lifecycle has no equivalent in a continuable session.
+	r.enum(4)
 	endCode := r.enum(11)
 	s.Lost = r.bool()
 	if version == 1 {
@@ -47,7 +45,8 @@ func transcodeLegacyCore(version int, state []byte) ([]byte, error) {
 	if r.err != nil {
 		return nil, fmt.Errorf("decode legacy core_state: %w", r.err)
 	}
-	if s.Code == 8 { // The old "closed" code is now reserved.
+	const legacyClosedCode = 8
+	if s.Code == legacyClosedCode {
 		s.Code = core.CodeCancelled
 	}
 	return core.EncodeState(s), nil

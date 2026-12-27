@@ -1,5 +1,5 @@
---- a/packages/daemon/internal/agentsession/sessionlog/upgrade_stop.go
-+++ b/packages/daemon/internal/agentsession/sessionlog/upgrade_stop.go
+--- a/packages/daemon/internal/agentsession/sessionlog/upgrade_stop_preflight.go
++++ b/packages/daemon/internal/agentsession/sessionlog/upgrade_stop_preflight.go
 @@ -27,7 +27,7 @@
  		select format('unfinished close in session %s at event %s (executor %s)', e.session_id, e.seq,
  			coalesce(s.workspace ->> 'executor_id', 'none recorded'))
