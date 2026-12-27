@@ -117,15 +117,18 @@ func newStoreDowngradeCommand(stdout io.Writer, settings storeSettings) *cobra.C
 			"--to compat reads the store, in one REPEATABLE READ READ ONLY transaction, and writes nothing: it is clean when the compatibility image " +
 			"embeds every version the store records, a converted or native cutover row stands with the admission contract that image sets, " +
 			"and no fenced start of the project (a queued supervise start whose payload holds roundFence) is owed, " +
-			"and refused, naming each version the image does not embed, otherwise.\n\n" +
+			"and refused, naming each version the image does not embed, otherwise. " +
+			"The compatibility image embeds the versions of 6ca8f1c4 and the 45 versions an upgrade from it applies, through the repair migration.\n\n" +
 			"--to 6ca8f1c4 takes a store a conversion converted from 6ca8f1c4 back to what 6ca8f1c4 reads. " +
 			"A REPEATABLE READ READ ONLY transaction first refuses, writing nothing, where a recorded version has no way back, where the conversion's capture is gone, " +
 			"or where the store holds what 6ca8f1c4 cannot keep: an open pause that holds the controller, owed work that needs a newer plugin, " +
 			"a verifying or carried plan that release reads otherwise, task work the task engine wrote, a standing claim hold that names a start it owes, " +
+			"a standing claim or person hold the downgrade cannot put back, " +
 			"a fenced start anywhere in the database, an effect not reconciled, or pending admission slot reservations. " +
+			"It is unknown, naming each project, where the writer census cannot tell that another project's writer is gone. " +
 			"One transaction then takes the conversion's locks, checks again, runs each recorded version's way back newest first, " +
-			"puts back each stopped claim, held task, encoding, write mark and pause record the conversion captured and the store still owes, " +
-			"retires the repair, moves every project's leader epoch on and commits: all of it or none of it. " +
+			"puts back each held or stopped claim, held task, encoding, write mark and pause record the conversion captured and the store still owes, " +
+			"moves every project's leader epoch on, retires the repair and commits: all of it or none of it. " +
 			"It leaves recorded each version whose schema 6ca8f1c4 reads as it is, and keeps the capture as an archive 6ca8f1c4 does not read.\n\n" +
 			"The DSN comes only from the file --postgres-dsn-file names, a postgres:// URL or keyword=value pairs that name one host, a user and a database. " +
 			"No PG* environment variable, service file or password file changes where or how the command connects. " +

@@ -30,6 +30,9 @@ func downgradeOf(t *testing.T, r precheckRun) store.StoreDowngrade {
 	if err := json.Unmarshal([]byte(r.stdout), &result); err != nil || strings.Count(r.stdout, "\n") != 1 || !strings.HasSuffix(r.stdout, "\n") {
 		t.Fatalf("stdout is not one JSON object and one LF (%v): %q", err, r.stdout)
 	}
+	if !strings.Contains(r.stdout, `"findings":[`) {
+		t.Fatalf("stdout prints no list of findings: %q", r.stdout)
+	}
 	want := map[string]int{store.UpgradeClean: 0, store.Downgraded: 0, store.UpgradeRefused: 2, store.UpgradeUnknown: 3}
 	if exit, known := want[result.Status]; !known || exit != r.code {
 		t.Fatalf("status %q exited %d", result.Status, r.code)
@@ -142,5 +145,51 @@ func TestStoreDowngradeTakesAConvertedStoreBack(t *testing.T) {
 	repeat := downgradeOf(t, storeDowngrade(t, settings, "--postgres-dsn-file", file, "--project", project, "--to", "6ca8f1c4"))
 	if repeat.Status != store.UpgradeRefused {
 		t.Fatalf("--to 6ca8f1c4 a second time = %+v, want refused: no conversion stands to reverse", repeat)
+	}
+}
+
+// --to 6ca8f1c4 on a converted store that records another project whose writer the census cannot
+// read answers unknown with writer_unknown, exit 3, and one finding naming that project; its
+// control, the same converted store with no other project, is taken back.
+func TestStoreDowngradeNamesTheProjectTheCensusCannotRead(t *testing.T) {
+	t.Parallel()
+	const project, other = "PROOF", "OTHER"
+	for _, row := range []struct {
+		name  string
+		other bool
+	}{
+		{name: "another project's daemon wrote the store", other: true},
+		{name: "control: no other project", other: false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			dsn := convertedDatabase(t, project)
+			if row.other {
+				seed, err := store.Open(testwait.Context(t), dsn)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer seed.Close()
+				if _, err := seed.Pool().Exec(testwait.Context(t), `insert into daemon_boot (project, started_at, stopped_at)
+					values ($1, now(), now())`, other); err != nil {
+					t.Fatalf("record a boot of %s: %v", other, err)
+				}
+			}
+
+			result := downgradeOf(t, storeDowngrade(t, precheckTestSettings(""), "--postgres-dsn-file", dsnFile(t, dsn), "--project", project, "--to", "6ca8f1c4"))
+
+			if !row.other {
+				if result.Status != store.Downgraded {
+					t.Fatalf("--to 6ca8f1c4 with no other project = %+v, want downgraded", result)
+				}
+				return
+			}
+			if result.Status != store.UpgradeUnknown || result.Error == nil || *result.Error != store.PrecheckErrorWriterUnknown {
+				t.Fatalf("--to 6ca8f1c4 = %+v, want unknown with %s", result, store.PrecheckErrorWriterUnknown)
+			}
+			if len(result.Findings) != 1 || len(result.Findings[0].Projects) != 1 || result.Findings[0].Projects[0] != other {
+				t.Errorf("the unknown answer names %+v, want one finding naming %s", result.Findings, other)
+			}
+		})
 	}
 }

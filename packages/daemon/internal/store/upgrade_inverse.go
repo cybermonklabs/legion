@@ -62,12 +62,12 @@ const (
 )
 
 // CheckDowngradeToCompat reads, in the one REPEATABLE READ READ ONLY transaction q is, whether the
-// compatibility image serves this store as it is: every version the store records is one this
-// build embeds, a converted or native cutover row stands with the admission contract that image
-// sets, and no fenced start of project is owed. The compatibility image is built from slice 4's
-// pinned head, whose migrations this build embeds unchanged, and a later image may add to them
-// only migrations whose records that image can ignore, so the versions it serves are the ones
-// this build embeds. It writes nothing.
+// compatibility image serves this store as it is: every version the store records is one that
+// image embeds, a converted or native cutover row stands with the admission contract that image
+// sets, and no fenced start of project is owed. The compatibility image embeds the versions of
+// 6ca8f1c4 and the 45 versions an upgrade from 6ca8f1c4 applies, the repair migration the newest
+// of them; a version a later build adds beyond those refuses here until a compatibility image that
+// embeds it is pinned. It writes nothing.
 func CheckDowngradeToCompat(ctx context.Context, q UpgradePrecheckReader, project string) StoreDowngrade {
 	result := newStoreDowngrade(project, DowngradeToCompat)
 	applied, recorded, err := appliedVersions(ctx, q)
@@ -77,29 +77,25 @@ func CheckDowngradeToCompat(ctx context.Context, q UpgradePrecheckReader, projec
 	case !recorded:
 		return StoreDowngradeFailure(project, DowngradeToCompat, PrecheckErrorSchema)
 	}
-	all, err := migrations.All()
-	if err != nil {
-		return StoreDowngradeFailure(project, DowngradeToCompat, PrecheckErrorQuery)
-	}
-	embedded := make(map[int64]bool, len(all))
-	for _, migration := range all {
-		embedded[int64(migration.Version)] = true
+	compat := make(map[int64]bool, len(sOldVersions)+len(compatImageVersions))
+	for _, version := range slices.Concat(sOldVersions, compatImageVersions) {
+		compat[int64(version)] = true
 	}
 	for _, version := range sortedVersions(applied) {
-		if embedded[version] {
+		if compat[version] {
 			continue
 		}
 		result.Lacking = append(result.Lacking, version)
 		result.Findings = append(result.Findings, UpgradeFinding{Migration: version, Condition: compatLacksCondition, Rows: 1, Issues: []string{}})
 	}
-	state, contract, _, err := readStandingContract(ctx, q)
+	cutover, err := readCutover(ctx, q)
 	if err != nil {
 		return StoreDowngradeFailure(project, DowngradeToCompat, UpgradePrecheckErrorCode(err, PrecheckErrorQuery))
 	}
 	switch {
-	case state != cutoverConverted && state != cutoverNative:
+	case cutover.state != cutoverConverted && cutover.state != cutoverNative:
 		result.Findings = append(result.Findings, UpgradeFinding{Migration: migrations.UpgradeRepair, Condition: compatNoCutoverCondition, Rows: 0, Issues: []string{}})
-	case contract != pg.LeaderAdmissionContract:
+	case cutover.contract != pg.LeaderAdmissionContract:
 		result.Findings = append(result.Findings, UpgradeFinding{Migration: migrations.UpgradeRepair, Condition: compatContractCondition, Rows: 1, Issues: []string{}})
 	}
 	fenced, err := conditionFinding(ctx, q, fencedStartOfProjectCondition(), project)
@@ -116,6 +112,17 @@ func CheckDowngradeToCompat(ctx context.Context, q UpgradePrecheckReader, projec
 	return result
 }
 
+var compatImageVersions = []int{
+	20261223231252, 20261224023049, 20261224031636, 20261224031757, 20261224031758, 20261224034600,
+	20261224053600, 20261224055525, 20261224064840, 20261224080503, 20261224110445, 20261224115612,
+	20261224115613, 20261224115614, 20261224171038, 20261224173145, 20261224173806, 20261224210017,
+	20261225032803, 20261225041905, 20261225051501, 20261225052556, 20261225065108, 20261225095322,
+	20261225111443, 20261225162633, 20261225183748, 20261225205550, 20261225210611, 20261225235258,
+	20261225235259, 20261225235300, 20261225235301, 20261225235302, 20261225235303, 20261225235304,
+	20261225235305, 20261225235306, 20261225235355, 20261225235356, 20261226022227, 20261226061849,
+	20261226075643, 20261226171259, 20261227053450,
+}
+
 func sortedVersions(applied map[int64]bool) []int64 {
 	versions := make([]int64, 0, len(applied))
 	for version := range applied {
@@ -123,19 +130,6 @@ func sortedVersions(applied map[int64]bool) []int64 {
 	}
 	slices.Sort(versions)
 	return versions
-}
-
-func readStandingContract(ctx context.Context, q UpgradePrecheckReader) (state, contract, id string, err error) {
-	var held bool
-	if err := q.QueryRow(ctx, cutoverTableHeld).Scan(&held); err != nil || !held {
-		return "", "", "", err
-	}
-	err = q.QueryRow(ctx, `select state, admission_contract, conversion_id::text from upgrade_cutover where state <> 'reversed'`).
-		Scan(&state, &contract, &id)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return "", "", "", nil
-	}
-	return state, contract, id, err
 }
 
 var inverseStanding = map[int]string{
@@ -169,7 +163,7 @@ const (
 	inverseNoWayBackCondition  = "the version carries no way back and the inverse has no step of its own for it"
 )
 
-func planInverse(ctx context.Context, q UpgradePrecheckReader) (inversePlan, []UpgradeFinding, error) {
+func planInverse(ctx context.Context, q UpgradePrecheckReader, standing map[int]string) (inversePlan, []UpgradeFinding, error) {
 	all, err := migrations.All()
 	if err != nil {
 		return inversePlan{}, nil, err
@@ -199,7 +193,7 @@ func planInverse(ctx context.Context, q UpgradePrecheckReader) (inversePlan, []U
 			unknown = append(unknown, UpgradeFinding{Migration: version, Condition: inverseUnembeddedCondition, Rows: 1, Issues: []string{}})
 		case version == migrations.UpgradeRepair:
 			plan.steps = append(plan.steps, inverseStep{version: version})
-		case inverseStanding[int(version)] != "":
+		case standing[int(version)] != "":
 			plan.standing = append(plan.standing, version)
 		default:
 			block, err := migrations.WayBack(int(version))
@@ -235,6 +229,9 @@ func inTransaction(block string) string {
 const (
 	inverseNoConversionCondition = "no converted cutover row stands, so no capture of a 6ca8f1c4 store is left to restore"
 	inverseUncapturedCondition   = "a lossy version was applied with no capture this inverse can restore from"
+	inverseClaimHoldCondition    = "a standing claim hold the downgrade cannot put back: its claim is no longer queued with the identity the hold captured, so 6ca8f1c4 would run the start the hold holds"
+	inversePersonHoldCondition   = "a standing person hold the downgrade cannot put back: its task is no longer the one the hold captured, in its plan version and state, or its issue's phase was not captured, so 6ca8f1c4 would run the work the hold holds"
+	inverseUnreadWriterCondition = "the census cannot tell that the writer of each project named is gone: the store records the project and no retirement at its current epoch, so retire its writer with legion store retire-writer once its daemon has stopped"
 	inverseOldContract           = 411
 )
 
@@ -367,6 +364,35 @@ func inverseConditions() []inverseCondition {
 	}
 }
 
+func inverseHoldConditions() []inverseCondition {
+	obsoleteHolds := strconv.FormatInt(versionObsoleteHolds, 10)
+	return []inverseCondition{
+		{
+			migration: migrations.UpgradeRepair,
+			condition: inverseClaimHoldCondition,
+			relations: []string{"claim_holds", "claims", "issues", "pending_task_deliveries", "upgrade_captured_rows"},
+			sql: `with cap as (` + firstCapturedClaim + `)
+				select count(*), coalesce(array_agg(distinct h.issue order by h.issue) filter (where h.issue <> ''), '{}')
+				from claim_holds h where h.consumed_at is null
+					and not exists (select 1 from claims c, cap where ` + heldClaimRestores + `)`,
+		},
+		{
+			migration: versionObsoleteHolds,
+			condition: inversePersonHoldCondition,
+			relations: []string{"person_holds", "issues", "plan_tasks", "upgrade_captured_rows"},
+			sql: `select count(*), coalesce(array_agg(distinct h.issue order by h.issue), '{}')
+				from person_holds h join issues i on i.key = h.issue and i.generation = h.generation
+				where h.consumed_at is null and not (h.conversion_id = $1::uuid and case when h.task = ''
+					then exists (select 1 from upgrade_captured_rows cap where cap.conversion_id = h.conversion_id
+						and cap.version = ` + obsoleteHolds + ` and cap.relation = 'issues' and cap.row_key = h.issue
+						and (cap.row_image->>'generation')::bigint = h.generation)
+					else exists (select 1 from upgrade_captured_rows cap, plan_tasks t where cap.conversion_id = h.conversion_id
+						and cap.version = ` + obsoleteHolds + ` and cap.relation = 'plan_tasks'
+						and cap.row_key = jsonb_build_array(h.issue, h.generation, h.task)::text and ` + heldTaskRestores + `) end)`,
+		},
+	}
+}
+
 const inverseOwnLocks = `select
 		exists (select 1 from pg_catalog.pg_locks l where l.locktype = 'advisory' and l.granted and l.pid <> pg_backend_pid()
 			and l.database = (select oid from pg_catalog.pg_database where datname = current_database()) and l.objsubid = 1
@@ -388,7 +414,7 @@ func (c inverseCheck) settled() bool {
 
 func (c inverseCheck) result(project string) StoreDowngrade {
 	result := newStoreDowngrade(project, DowngradeToOld)
-	result.Findings = append(slices.Clone(c.refused), c.unknown...)
+	result.Findings = append(append(result.Findings, c.refused...), c.unknown...)
 	switch {
 	case len(c.refused) > 0:
 		result.Status = UpgradeRefused
@@ -402,29 +428,36 @@ func (c inverseCheck) result(project string) StoreDowngrade {
 func checkInverse(ctx context.Context, q UpgradePrecheckReader, project string) (inverseCheck, error) {
 	var check inverseCheck
 	var err error
-	if check.plan, check.unknown, err = planInverse(ctx, q); err != nil {
+	if check.plan, check.unknown, err = planInverse(ctx, q, inverseStanding); err != nil {
 		return check, err
 	}
-	state, _, id, err := readStandingContract(ctx, q)
+	cutover, err := readCutover(ctx, q)
 	if err != nil {
 		return check, err
 	}
-	check.plan.conversion = id
-	if state != cutoverConverted {
+	check.plan.conversion = cutover.id
+	if cutover.state != cutoverConverted {
 		check.refused = append(check.refused, UpgradeFinding{Migration: migrations.UpgradeRepair, Condition: inverseNoConversionCondition, Issues: []string{}})
 		return check, nil
 	}
-	var uncaptured []string
-	if err := q.QueryRow(ctx, `select coalesce(array_agg(lossy.version::text order by lossy.version), '{}')
-		from unnest($1::bigint[]) lossy(version)
-		where exists (select 1 from schema_version v where v.version = lossy.version)
-			and coalesce((select capture->>(lossy.version::text) from upgrade_cutover where conversion_id = $2::uuid), '') <> $3`,
-		migrations.LossyVersions, id, HistoryCaptured).Scan(&uncaptured); err != nil {
-		return check, fmt.Errorf("read what the standing conversion captured: %w", err)
+	var lossy []int64
+	if err := q.QueryRow(ctx, `select coalesce(array_agg(version::bigint order by version), '{}') from schema_version
+		where version = any($1::bigint[])`, migrations.LossyVersions).Scan(&lossy); err != nil {
+		return check, fmt.Errorf("read the lossy versions the store records: %w", err)
 	}
-	for _, version := range uncaptured {
-		number, _ := strconv.ParseInt(version, 10, 64)
-		check.refused = append(check.refused, UpgradeFinding{Migration: number, Condition: inverseUncapturedCondition, Rows: 1, Issues: []string{}})
+	for _, version := range lossy {
+		if cutover.capture[strconv.FormatInt(version, 10)] != HistoryCaptured {
+			check.refused = append(check.refused, UpgradeFinding{Migration: version, Condition: inverseUncapturedCondition, Rows: 1, Issues: []string{}})
+		}
+	}
+	for _, condition := range inverseHoldConditions() {
+		found, err := conditionFinding(ctx, q, condition, cutover.id)
+		if err != nil {
+			return check, err
+		}
+		if found != nil {
+			check.refused = append(check.refused, *found)
+		}
 	}
 	var hold, writer bool
 	if err := q.QueryRow(ctx, inverseOwnLocks, project, pg.NamespaceLeader).Scan(&hold, &writer); err != nil {
@@ -448,6 +481,10 @@ func checkInverse(ctx context.Context, q UpgradePrecheckReader, project string) 
 		check.refused = append(check.refused, census.findings...)
 	case UpgradeUnknown, CheckUninitialized:
 		check.code = census.check.Code()
+		if len(census.unreadProjects) > 0 {
+			check.unknown = append(check.unknown, UpgradeFinding{Condition: inverseUnreadWriterCondition,
+				Rows: int64(len(census.unreadProjects)), Issues: []string{}, Projects: census.unreadProjects})
+		}
 	}
 	for _, condition := range append(inverseConditions(), fencedStartCondition()) {
 		found, err := conditionFinding(ctx, q, condition)
@@ -482,10 +519,12 @@ func (e *inverseRefusedError) Error() string {
 // DowngradeTo6ca8f1c4 takes the store pool serves back to the schema and the stored facts the
 // 6ca8f1c4 daemon reads, with no daemon of project running. A REPEATABLE READ READ ONLY
 // transaction first refuses, writing nothing, where a version has no way back, where the
-// conversion's capture is gone, or where the store holds a fact 6ca8f1c4 cannot keep. One
-// transaction then takes the conversion's locks, checks again, runs each recorded version's way
-// back newest first, restores each captured fact still owed, retires the repair, fences every
-// epoch and commits; it commits all of that or none of it.
+// conversion's capture is gone, where a standing hold could not be put back, or where the store
+// holds a fact 6ca8f1c4 cannot keep; where the writer census cannot tell that another project's
+// writer is gone, it answers unknown naming that project. One transaction then takes the
+// conversion's locks, checks again, runs each recorded version's way back newest first, restores
+// each captured fact still owed, fences every epoch under the admission contract, retires the
+// repair and commits; it commits all of that or none of it.
 func DowngradeTo6ca8f1c4(ctx context.Context, pool *pg.Pool, project string) StoreDowngrade {
 	ctx = pg.InClass(ctx, pg.ClassBoot)
 	for {
@@ -551,8 +590,9 @@ func inverseLanded(ctx context.Context, pool *pg.Pool, conversion string) (bool,
 		if err := pg.TakeLock(ctx, tx, pg.KeyMigrate); err != nil {
 			return err
 		}
-		return tx.QueryRow(ctx, `select exists (select 1 from upgrade_cutover where conversion_id = $1::uuid and state = 'reversed')`,
-			conversion).Scan(&reversed)
+		cutover, err := readCutover(ctx, tx)
+		reversed = cutover.id != conversion
+		return err
 	})
 	return reversed, err
 }
@@ -605,12 +645,15 @@ func reverseOnce(ctx context.Context, tx *pg.MigrationTx, project string) (inver
 		}
 	}
 	run.reach(ctx, "inverse:restored")
-	if err := retireRepair(ctx, tx, run.id); err != nil {
+	if err := pg.AdmitLeaderWrites(ctx, tx); err != nil {
 		return check, err
 	}
-	run.reach(ctx, "inverse:retired")
 	if _, err := tx.Exec(ctx, fenceLeaderEpochs, ""); err != nil {
 		return check, fmt.Errorf("fence every project's leader epoch: %w", err)
+	}
+	run.reach(ctx, "inverse:fenced")
+	if err := retireRepair(ctx, tx, run.id); err != nil {
+		return check, err
 	}
 	run.reach(ctx, "inverse:commit")
 	return check, nil
@@ -636,18 +679,10 @@ func inverseRestoreSteps() []inverseRestoreStep {
 }
 
 func reconcileRetiredClaims(ctx context.Context, tx *pg.MigrationTx, conversion string) error {
-	if _, err := tx.Exec(ctx, `delete from claims_queued_from_retired q
-		where not exists (select 1 from claims c
-				join (select distinct on (row_key) row_key, row_image from upgrade_captured_rows
-					where conversion_id = $1::uuid and version = $2 and relation = 'claims'
-					order by row_key, statement) cap on cap.row_key = c.token
-				where c.token = q.token and c.tree_epoch = (cap.row_image->>'tree_epoch')::bigint
-					and c.generation = (cap.row_image->>'generation')::bigint
-					and c.serving_generation = (cap.row_image->>'serving_generation')::bigint
-					and c.served_entry = (cap.row_image->>'served_entry')::bigint)
-			or exists (select 1 from claim_holds h where h.conversion_id = $1::uuid and h.token = q.token
-				and h.reason = $3 and h.consumed_at is not null)`,
-		conversion, versionClaimsOver, stopMarkHoldReason); err != nil {
+	if _, err := tx.Exec(ctx, `with cap as (`+firstCapturedClaim+`)
+		delete from claims_queued_from_retired q
+		where not exists (select 1 from claims c join cap on cap.token = c.token
+			where c.token = q.token and `+claimUnstartedSinceCapture+`)`, conversion); err != nil {
 		return err
 	}
 	return nil
@@ -679,9 +714,21 @@ const firstCapturedClaim = `select distinct on (row_key) row_key as token, row_i
 	from upgrade_captured_rows where conversion_id = $1::uuid and relation = 'claims'
 	order by row_key, version, statement`
 
-const holdIdentityHolds = `c.token = h.token and c.tree_epoch = h.tree_epoch and c.generation = h.claim_generation
-	and c.serving_generation is not distinct from h.issue_generation and c.served_entry is not distinct from h.entry
-	and c.state = 'queued' and h.consumed_at is null and h.conversion_id = $1::uuid`
+const claimUnstartedSinceCapture = claimIdentityHolds + `
+	and c.last_start_row = coalesce((cap.row_image->>'last_start_row')::bigint, 0)`
+
+const heldClaimRestores = `cap.token = h.token and cap.row_image->>'state' = 'suspended'
+	and c.token = h.token and h.consumed_at is null and h.conversion_id = $1::uuid and c.state = 'queued'
+	and c.serving_generation = (cap.row_image->>'serving_generation')::bigint
+	and (h.role = 'controller' and h.issue = '' and h.tree = '' and c.tree = h.tree
+		or c.tree_epoch = h.tree_epoch and c.generation = h.claim_generation and c.served_entry is not distinct from h.entry
+			and (coalesce(h.delivery_id, '') = ''
+				or h.delivery_id is not distinct from (select d.delivery_id from pending_task_deliveries d where d.claim_token = c.token)))
+	and (h.issue = '' or coalesce(h.issue_generation, 0) = coalesce((select i.generation from issues i where i.key = h.issue), 0))
+	and (h.incarnation = '' or c.locator is null or c.locator->>'incarnation' = h.incarnation)`
+
+const heldTaskRestores = `t.issue = h.issue and t.generation = h.generation and t.task = h.task and t.plan_version = h.plan_version
+	and t.state = case when t.running_kind = '' then 'waiting' else 'running' end and t.hold_reason = ''`
 
 func restoreHeldTasksAndIssues(ctx context.Context, tx *pg.MigrationTx, conversion string) error {
 	if _, err := tx.Exec(ctx, `create temporary table inverse_person_holds (issue text not null, task text not null)
@@ -698,9 +745,7 @@ func restoreHeldTasksAndIssues(ctx context.Context, tx *pg.MigrationTx, conversi
 			from person_holds h, captured cap cross join lateral jsonb_populate_record(null::plan_tasks, cap.row_image) img, issues i
 			where h.conversion_id = $1::uuid and h.consumed_at is null and h.task <> ''
 				and cap.row_key = jsonb_build_array(h.issue, h.generation, h.task)::text
-				and t.issue = h.issue and t.generation = h.generation and t.task = h.task and t.plan_version = h.plan_version
-				and i.key = h.issue and i.generation = h.generation
-				and t.state = case when t.running_kind = '' then 'waiting' else 'running' end and t.hold_reason = ''
+				and i.key = h.issue and i.generation = h.generation and `+heldTaskRestores+`
 			returning t.issue, t.task)
 		insert into inverse_person_holds (issue, task) select issue, task from restored`,
 		conversion, versionObsoleteHolds); err != nil {
@@ -740,8 +785,7 @@ func restoreSuspendedClaims(ctx context.Context, tx *pg.MigrationTx, conversion 
 			step_suspended = coalesce((cap.row_image->>'step_suspended')::boolean, false),
 			locator = case when cap.row_image->'locator' = 'null'::jsonb then null else cap.row_image->'locator' end
 		from claim_holds h, cap
-		where cap.token = h.token and cap.row_image->>'state' = 'suspended' and h.reason <> $2
-			and `+holdIdentityHolds, conversion, stopMarkHoldReason); err != nil {
+		where `+heldClaimRestores, conversion); err != nil {
 		return fmt.Errorf("suspend again each claim an operator or a controller holds: %w", err)
 	}
 	if _, err := tx.Exec(ctx, `with cap as (`+firstCapturedClaim+`)
@@ -769,15 +813,12 @@ func restoreSuspendedClaims(ctx context.Context, tx *pg.MigrationTx, conversion 
 
 func restoreStoppedClaims(ctx context.Context, tx *pg.MigrationTx, conversion string) error {
 	if _, err := tx.Exec(ctx, `with cap as (`+firstCapturedClaim+`)
-		update claims c set state = 'retired', locator = null,
-			retired_at_write_mark = (cap.row_image->>'retired_at_write_mark')::bigint,
+		update claims c set retired_at_write_mark = coalesce((cap.row_image->>'retired_at_write_mark')::bigint, 0),
 			stopped_at = (cap.row_image->>'stopped_at')::timestamptz
-		from claim_holds h, cap
-		where cap.token = h.token and cap.row_image->>'state' = 'retired' and h.reason = $2
-			and coalesce((cap.row_image->>'retired_at_write_mark')::bigint, 0) > 0
-			and (`+strings.ReplaceAll(holdIdentityHolds, "c.state = 'queued'", "c.state in ('queued', 'retired')")+`)`,
-		conversion, stopMarkHoldReason); err != nil {
-		return fmt.Errorf("retire again each claim an operator's stop holds: %w", err)
+		from cap
+		where cap.token = c.token and cap.row_image->>'state' = 'retired' and c.state = 'retired'
+			and `+claimUnstartedSinceCapture, conversion); err != nil {
+		return fmt.Errorf("put back the stop mark and the stop time of each claim retired again: %w", err)
 	}
 	return nil
 }

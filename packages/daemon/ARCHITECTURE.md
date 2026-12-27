@@ -41,14 +41,18 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
   After the hold and the migrations, each boot takes its project's next leader epoch (`pg.Pool.TakeEpoch`), and each write's opening batch reads it under the gate's shared key: a write of an older epoch commits nothing, and its daemon exits with status 1.
   Only the migrations, the epoch take and the claim index build write without that gate.
 
-- The daemon's Postgres tables are its alone, and its schema is embedded and forward-only, so it migrates with nothing but itself.
+- The daemon's Postgres tables are its alone, and its schema is embedded, so it migrates with nothing but itself.
   It brings the schema forward before it serves, and builds the indexes of `claims` in `store`'s `claimIndexes` beside the serving API rather than in a migration (`store.Store.BuildClaimIndexes`): a migration runs before the daemon serves, where an index build would stop every claim write while it reads the table.
   That holds for each migration after the base of `store`'s guard (`TestEveryMigrationAfterTheBaseLeavesTheIndexesOfClaimsAlone`); some migrations in the base build indexes of `claims`, `20261205105245_claims_reads` among them.
   The newest of them, `20261211045931_issues_lingering_roots`, builds `claims_issue_lifecycle`: claim writes wait for it within the migration step's own bound, and an operator may build it beforehand with `create index concurrently`, which the migration then skips.
-  The boot migrates through `store.Store.MigrateForBoot`, not `store.Store.Migrate`, so an upgrade that would lose why work was stopped is refused before any schema change and the daemon exits non-zero while the running one keeps serving (INFRA-3570, R20).
-  Where a version of `store.UpgradeGuardedVersions` is pending on a database that already records a version, `store.PrecheckUpgrade` reads the store once in a repeatable-read read-only transaction, and each pending guarded version is checked again by `store.RecheckUpgradeVersion` inside its own migration transaction, where a share lock holds back a writer that could make the loss between the two reads.
+  The boot migrates through `store.Store.MigrateForBoot`, not `store.Store.Migrate`, so an upgrade that would lose why work was stopped keeps it or is refused before any schema change, and a refused boot exits non-zero while the running daemon keeps serving.
+  A store whose recorded versions this build all embeds, with a lossy migration of `migrations.LossyVersions` pending and no `converted` or `native` `upgrade_cutover` row, converts in one transaction under a writer fence: it captures what each destructive statement removes before its file runs, runs every pending migration, restores those facts in the repaired schema, moves the leader epochs on and commits all of it or none of it.
+  The writer census and the checks that refuse such a store read it before the conversion and again under the conversion's locks.
+  Every other store with a version of `store.UpgradeGuardedVersions` pending is read once by `store.PrecheckUpgrade` in a repeatable-read read-only transaction, and each pending guarded version is checked again by `store.RecheckUpgradeVersion` inside its own migration transaction, where a share lock holds back a writer that could make the loss between the two reads.
   A check the pre-check cannot run because a migration still pending builds what it reads does not stop the boot there; that version's own transaction runs it.
   A fresh database and a database with no guarded version pending migrate with no check, and `store.Store.Migrate`, which tools and tests call, keeps its behaviour.
+  A boot migrates forward only.
+  The one way back is `legion store downgrade`, run while no daemon serves the store: `--to compat` reads whether the compatibility image serves the store as it is, and `--to 6ca8f1c4` takes a store this release converted from `6ca8f1c4` back to the schema and the stored facts `6ca8f1c4` reads, in one transaction (`store.DowngradeTo6ca8f1c4`).
 
 - The rules of `internal/classify` are pure functions.
 

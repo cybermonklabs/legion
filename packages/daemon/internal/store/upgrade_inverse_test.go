@@ -1,6 +1,7 @@
 package store
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -104,7 +105,8 @@ const representableState = `insert into issues (key, tree, project, title, phase
 		('LEGION-604', 'LEGION-604', 'legion', 'a held task', 'held', 'implementing', null, 1, 'in_progress', 'D', 1),
 		('LEGION-605', 'LEGION-605', 'legion', 'held at its own phase', 'held', 'implementing', 'escalated', 1, 'in_progress', 'E', 1),
 		('LEGION-606', 'LEGION-606', 'legion', 'a settled release', 'implementing', null, null, 1, 'in_progress', 'F', 1),
-		('LEGION-607', 'LEGION-607', 'legion', 'old encodings', 'implementing', null, null, 1, 'in_progress', 'G', 1)`
+		('LEGION-607', 'LEGION-607', 'legion', 'old encodings', 'implementing', null, null, 1, 'in_progress', 'G', 1),
+		('LEGION-608', 'LEGION-608', 'legion', 'a live attempt', 'implementing', null, null, 1, 'in_progress', 'H', 1)`
 
 var representableSeed = []string{
 	representableState,
@@ -133,7 +135,11 @@ var representableSeed = []string{
 		('legion-legion-legion-606-tester', 'legion', 'LEGION-606', 'LEGION-606', 'tester', 1, 7, 'ses-l', '', 'suspended',
 			0, 0, 0, 0, 1, 3, 'released', null, null, 0, 0),
 		('legion-legion-legion-607-tester', 'legion', 'LEGION-607', 'LEGION-607', 'tester', 1, 7, 'ses-w', '', 'idle',
-			0, 0, 0, 0, 1, 3, '', null, null, 0, 0)`,
+			0, 0, 0, 0, 1, 3, '', null, null, 0, 0),
+		('legion-legion-legion-608-implementer', 'legion', 'LEGION-608', 'LEGION-608', 'implementer', 1, 7, 'ses-live', '', 'working',
+			0, 0, 0, 0, 1, 3, '', null, '` + locatorOf("legion-legion-legion-608-implementer", "5151:1") + `', 1300, 0)`,
+	`insert into pod_holds (id, project, issue, reason, detail, first_at, at, passes)
+		values (71, 'legion', 'LEGION-601', 'unowned_operator_suspended', '', '2026-12-20T10:00:00Z', '2026-12-20T10:05:00Z', 2)`,
 	`insert into project_pauses (project, began_at, by_kind, by_session, reason)
 		values ('LEGION', '2026-12-20T08:00:00Z', 'operator', '', 'the operator paused it before the upgrade')`,
 	`insert into project_pause_stops (pause_id, project, claim, issue, role, asked_at, ended_at, ended_as, launch_owed)
@@ -141,6 +147,16 @@ var representableSeed = []string{
 			'2026-12-20T13:00:00Z', 'stopped', false from project_pauses`,
 	`insert into project_pause_pod_holds (pause_id, project, issue, held_at)
 		select id, 'LEGION', 'LEGION-603', '2026-12-20T13:00:00Z' from project_pauses`,
+	`insert into pod_resumes (id, project, issue, role, kind, at, clock_at, pause_id, claim)
+		select 51, 'legion', 'LEGION-603', 'tester', 'resume', '2026-12-20T13:00:00Z', '2026-12-20T13:00:00Z', id,
+			'legion-legion-legion-603-tester' from project_pauses`,
+	`insert into pod_release_give_ups (id, project, issue, issue_release_id, at) values (61, 'legion', 'LEGION-603', 77, '2026-12-20T13:30:00Z')`,
+	`insert into pod_replacements (project, operation, issue, pod_uid, takes, target_uid, record, pause_hold_id)
+		select 'legion', 'replace-603', 'LEGION-603', 'uid-603', 'pod', 'uid-603-next', '{}', id from project_pause_pod_holds`,
+	`insert into branch_refusals (issue, generation, row_id, branch_write, kind, reason, refused_at)
+		values ('LEGION-607', 1, 1105, 'create', 'conflict', 'the branch exists', '2026-12-20T14:00:00Z')`,
+	`insert into close_comments (key, issue, repo, number, body_digest, marker, attempted_at)
+		values (repeat('a', 64), 'LEGION-607', 'example/widgets', 7, repeat('b', 64), repeat('c', 16), '2026-12-20T14:05:00Z')`,
 	`insert into issue_releases (project, issue, generation, boundary_row, started_row, role, first_row, last_row, kind,
 		committed, suspended) values
 		('legion', 'LEGION-606', 1, 900, 0, 'tester', 900, 905, 'idle', true, '{legion-legion-legion-606-tester}')`,
@@ -155,7 +171,10 @@ var representableSeed = []string{
 			0, now(), '', 112),
 		(1103, 'supervise', 'LEGION-607', '{"op":"suspend","tree":"LEGION-607","role":"implementer","generation":1,"exitWake":true}',
 			0, now(), '', 113),
-		(1104, 'controller_notice', 'LEGION-607', '{"kind":"provider-errors","issue":"LEGION-607","body":"x"}', 0, now(), '', 114)`,
+		(1104, 'controller_notice', 'LEGION-607', '{"kind":"provider-errors","issue":"LEGION-607","body":"x"}', 0, now(), '', 114),
+		(1204, 'task_branch', 'LEGION-607',
+			'{"generation":1,"task":"x","readAttestations":true,"heads":{"main":"0123456789abcdef0123456789abcdef01234567"}}',
+			0, now(), '', 115)`,
 }
 
 type oldReaderFact struct {
@@ -190,8 +209,19 @@ func oldReaderFacts() []oldReaderFact {
 		{"the start that resumes a release", payload("1102")},
 		{"the end of a session that wakes on exit", payload("1103")},
 		{"the controller's provider-errors notice", payload("1104")},
+		{"the ancestry read with its heads", payload("1204")},
 		{"the write mark sequence past every mark", `select ((select last_value from outbox_write_mark_seq) >=
 			(select max(write_mark) from outbox))::text`},
+		{"the live attempt", claim("legion-legion-legion-608-implementer")},
+		{"the pod hold of the issue an operator suspended", `select issue || ' ' || reason || ' ' || passes::text from pod_holds where not ended`},
+		{"the open pause's held wake", `select claim || ' ' || kind || ' ' || (pause_id = (select id from project_pauses))::text
+			from pod_resumes where closed_at is null`},
+		{"the release give-up the open pause keeps", `select issue || ' ' || issue_release_id::text from pod_release_give_ups`},
+		{"the pause hold of the pod replacement", `select r.operation || ' ' || coalesce(h.issue, 'none')
+			from pod_replacements r left join project_pause_pod_holds h on h.id = r.pause_hold_id`},
+		{"the branch refusal", `select issue || ' ' || generation::text || ' ' || kind || ' ' || reason from branch_refusals`},
+		{"the close comment", `select issue || ' ' || repo || ' ' || number::text || ' ' ||
+			to_char(attempted_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI') from close_comments`},
 	}
 }
 
@@ -452,53 +482,71 @@ const killedProjectClaim = `insert into claims (token, project, tree, issue, rol
 const killedProjectIssue = `insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq)
 	values ('LEGION-208', 'LEGION-208', 'legion', 'a held claim', 'implementing', 1, 'in_progress', 'A', 1)`
 
-// A downgrade killed after it restored what it owes, before its commit, leaves the store as a
-// logical dump read it before; run again, it downgrades. The control is the rerun's store, which
-// the same dump reads otherwise.
+// A downgrade killed at any point of its one transaction before its commit, once it holds the
+// conversion's locks, after a way back, after the restores and after the epoch fence, leaves the
+// store as a logical dump read it before; run again, it downgrades. The control is the rerun's
+// store, which the same dump reads otherwise.
 func TestADowngradeKilledBeforeItsCommitLeavesNothingAndRunsAgain(t *testing.T) {
 	t.Parallel()
-	const project = "INVKILLED"
-	st, dsn := convertedOldStore(t, project, killedProjectIssue, killedProjectClaim)
-	data, schema := logicalDump(t, dsn, "--data-only"), logicalDump(t, dsn, "--schema-only")
-	var killed sync.Once
-	fired := false
-	onConversionStage(t, project, func(ctx context.Context, _ *upgradeConversion, stage string) {
-		if stage != "inverse:restored" {
-			return
-		}
-		killed.Do(func() {
-			fired = true
-			if _, err := st.PG().ExecText(ctx, `select pg_terminate_backend(pid) from pg_locks
-				where locktype = 'advisory' and granted and classid = 0 and objid = 1208001 and objsubid = 1
-					and database = (select oid from pg_database where datname = current_database())`); err != nil {
-				t.Errorf("kill the downgrade's session: %v", err)
+	for _, row := range []struct{ project, stage string }{
+		{"INVKILLLOCKED", "inverse:locked"},
+		{"INVKILLREVERSED", "inverse:reversed:" + strconv.FormatInt(versionClaimsOver, 10)},
+		{"INVKILLRESTORED", "inverse:restored"},
+		{"INVKILLFENCED", "inverse:fenced"},
+	} {
+		t.Run(row.stage, func(t *testing.T) {
+			t.Parallel()
+			st, dsn := convertedOldStore(t, row.project, representableSeed...)
+			data, schema := logicalDump(t, dsn, "--data-only"), logicalDump(t, dsn, "--schema-only")
+			var killed sync.Once
+			fired := false
+			onConversionStage(t, row.project, func(ctx context.Context, _ *upgradeConversion, stage string) {
+				if stage != row.stage {
+					return
+				}
+				killed.Do(func() {
+					fired = true
+					if _, err := st.PG().ExecText(ctx, `select pg_terminate_backend(pid) from pg_locks
+						where locktype = 'advisory' and granted and classid = 0 and objid = 1208001 and objsubid = 1
+							and database = (select oid from pg_database where datname = current_database())`); err != nil {
+						t.Errorf("kill the downgrade's session: %v", err)
+					}
+				})
+			})
+
+			first := downgradeOf(t, st, row.project)
+
+			if !fired || first.Status != UpgradeUnknown {
+				t.Fatalf("the downgrade killed at %s = %+v (killed %t), want unknown", row.stage, first, fired)
+			}
+			if logicalDump(t, dsn, "--data-only") != data || logicalDump(t, dsn, "--schema-only") != schema {
+				t.Fatalf("a logical dump changed across the downgrade killed at %s, want nothing of it left", row.stage)
+			}
+			again := downgradeOf(t, st, row.project)
+			if again.Status != Downgraded {
+				t.Fatalf("the downgrade run again = %+v, want %s", again, Downgraded)
+			}
+			if logicalDump(t, dsn, "--data-only") == data {
+				t.Error("the dump reads the same after the downgrade that ran, so the dump comparison above could not fail")
+			}
+			if got := oneRow(t, st, `select state || ' ' || suspended_by from claims where token = 'legion-legion-legion-601-tester'`); got != "suspended operator" {
+				t.Errorf("the held claim reads %q after the rerun, want it suspended by the operator again", got)
 			}
 		})
-	})
-
-	first := downgradeOf(t, st, project)
-
-	if !fired || first.Status != UpgradeUnknown {
-		t.Fatalf("the killed downgrade = %+v (killed %t), want unknown", first, fired)
-	}
-	if logicalDump(t, dsn, "--data-only") != data || logicalDump(t, dsn, "--schema-only") != schema {
-		t.Fatal("a logical dump changed across the killed downgrade, want nothing of it left")
-	}
-	again := downgradeOf(t, st, project)
-	if again.Status != Downgraded {
-		t.Fatalf("the downgrade run again = %+v, want %s", again, Downgraded)
-	}
-	if logicalDump(t, dsn, "--data-only") == data {
-		t.Error("the dump reads the same after the downgrade that ran, so the dump comparison above could not fail")
-	}
-	if got := oneRow(t, st, `select state || ' ' || suspended_by from claims where token = 'legion-legion-legion-208-tester'`); got != "suspended operator" {
-		t.Errorf("the held claim reads %q after the rerun, want it suspended by the operator again", got)
 	}
 }
 
-// A boot after the downgrade finds the cutover row reversed and every lossy version pending, and
-// converts again with a capture of its own, keeping the first conversion's capture. The control is
-// the downgraded store before that boot, which records no lossy version and no second capture.
+const laterOldSuspension = `insert into claims (token, project, tree, issue, role, generation, tree_epoch, session, session_file,
+	state, launch_failures, prompt_failures, prompt_retires, uncertain_streak, serving_generation, served_entry, suspended_by, stopped_at)
+	values ('legion-legion-legion-208-reviewer', 'legion', 'LEGION-208', 'LEGION-208', 'reviewer', 1, 7, 'ses-v', '', 'suspended',
+		0, 0, 0, 0, 1, 3, 'operator', '2026-12-22T09:00:00Z')`
+
+// A boot after the downgrade, once the 6ca8f1c4 daemon took its epoch and suspended another claim,
+// finds the cutover row reversed and every lossy version pending, and converts again with a
+// capture of its own: the first conversion's capture stays, the claim the downgrade suspended
+// again is held again, and the claim the old daemon suspended after the downgrade is held by the
+// second conversion. The control is the downgraded store before that boot, which records no lossy
+// version and no second capture.
 func TestAnUpgradeAgainAfterTheDowngradeCapturesAgain(t *testing.T) {
 	t.Parallel()
 	const project = "INVAGAIN"
@@ -510,6 +558,10 @@ func TestAnUpgradeAgainAfterTheDowngradeCapturesAgain(t *testing.T) {
 	if got := oneRow(t, st, `select count(*)::text from upgrade_captured_rows where conversion_id <> $1::uuid`, first); got != "0" {
 		t.Fatalf("the downgraded store holds %s captured rows of another conversion before the boot", got)
 	}
+	if err := oldBootEpoch(t, st, project); err != nil {
+		t.Fatalf("the 6ca8f1c4 daemon's epoch after the downgrade: %v", err)
+	}
+	execAll(t, st, laterOldSuspension)
 
 	if _, err := bootingStore(t, dsn, project).MigrateForBoot(testwait.Context(t), project); err != nil {
 		t.Fatalf("the boot after the downgrade: %v", err)
@@ -524,8 +576,10 @@ func TestAnUpgradeAgainAfterTheDowngradeCapturesAgain(t *testing.T) {
 		from upgrade_captured_rows where relation = 'claims' and row_key = 'legion-legion-legion-208-tester' order by 1`, first); !slices.Equal(got, []string{"first", "second"}) {
 		t.Errorf("the held claim is captured by %v, want by both conversions", got)
 	}
-	if got := oneRow(t, st, `select class from claim_holds where consumed_at is null and token = 'legion-legion-legion-208-tester'`); got != "operator" {
-		t.Errorf("the held claim's hold after the second conversion = %q, want operator", got)
+	holds := rowsAsText(t, st, `select token || ' ' || class || ' ' || (conversion_id = $1::uuid)::text from claim_holds
+		where consumed_at is null order by token`, first)
+	if want := []string{"legion-legion-legion-208-reviewer operator false", "legion-legion-legion-208-tester operator false"}; !slices.Equal(holds, want) {
+		t.Errorf("the holds after the second conversion read %v, want %v: each suspension held by the second conversion", holds, want)
 	}
 }
 
@@ -703,14 +757,10 @@ func refusedNaming(t *testing.T, result StoreDowngrade, condition string) {
 const heldClaimsStart = `insert into outbox (id, kind, issue, payload, attempts, next_at, last_error) values
 	(2001, 'supervise', 'LEGION-208', '{"op":"start","tree":"LEGION-208","role":"tester","generation":1}', 0, now(), '')`
 
-const consumeHoldAsClaimsResumeDoes = `update claim_holds set consumed_at = now(), consumed_by = 'operator',
-	consumed_by_session = 'operator-session', consumption_id = 'resume-1'
-	where token = 'legion-legion-legion-208-tester' and consumed_at is null`
-
 // A standing hold that names the start it owes refuses the downgrade before any write, naming the
-// hold: the dumps, the epochs and the version rows read the same. Once an authorized resume
-// consumes the hold, with the write slice 4's consumption makes, the same store downgrades and
-// leaves the claim's start queued for 6ca8f1c4 to run.
+// hold: the dumps, the epochs and the version rows read the same. Once an operator's resume
+// consumes the hold through ConsumeClaimHold, the same store downgrades and leaves the claim's
+// start queued for 6ca8f1c4 to run.
 func TestAStandingHoldThatOwesAStartRefusesTheDowngradeUntilAResumeConsumesIt(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -728,7 +778,10 @@ func TestAStandingHoldThatOwesAStartRefusesTheDowngradeUntilAResumeConsumesIt(t 
 				t.Fatalf("the conversion's hold owes start %s, want 2001", got)
 			}
 			if row.consume {
-				execAll(t, st, consumeHoldAsClaimsResumeDoes)
+				if taken, err := ConsumeClaimHold(t.Context(), st.Pool(), ConsumeClaimHoldRequest{Token: "legion-legion-legion-208-tester",
+					By: HoldByOperator, Session: "ses_operator", ConsumptionID: "resume-1", IssueStands: issueStands}); err != nil || !taken.Consumed {
+					t.Fatalf("the operator's resume of the held claim = %+v, %v, want the hold consumed", taken, err)
+				}
 			}
 			before := storeAsItStands(t, st, dsn)
 
@@ -762,14 +815,13 @@ func fencedRow(kind, issue, fence string) string {
 	return fmt.Sprintf(fencedStartOf, kind, issue, issue, fence)
 }
 
-// No code at this base writes roundFence (git grep -i roundFence at 9ab4637b5ae finds none): the
-// guard reads the key alone, so these rows carry it with a placeholder value. A fenced start still
-// owed anywhere in the database refuses the downgrade to 6ca8f1c4, which takes the whole database
-// back, naming the class, with the dumps, the epochs and the version rows the same; a fenced start
-// of the project refuses the check before the compatibility image, whose decoder knows no
-// roundFence either. Once the start ran and its lease finished it, as record's finishLease
-// deletes a delivered row, both proceed. A start without roundFence and a row of another kind
-// refuse nothing.
+// The downgrade's guard reads the roundFence key alone, so these rows carry it with a placeholder
+// value. A fenced start still owed anywhere in the database refuses the downgrade to 6ca8f1c4,
+// which takes the whole database back, naming the class, with the dumps, the epochs and the
+// version rows the same; a fenced start of the project refuses the check before the compatibility
+// image, whose decoder knows no roundFence either. Once the start ran and its lease finished it,
+// as record's finishLease deletes a delivered row, both proceed. A start without roundFence and a
+// row of another kind refuse nothing.
 func TestAFencedStartStillOwedRefusesTheDowngrade(t *testing.T) {
 	t.Parallel()
 	const fence = `,"roundFence":{"round":3}`
@@ -840,7 +892,7 @@ func readCheckStartCapture(t *testing.T) capturedCheckStarts {
 		t.Fatalf("read %s: %v", checkStartCapture, err)
 	}
 	if sum := sha256.Sum256(raw); hex.EncodeToString(sum[:]) != checkStartCaptureSHA256 {
-		t.Fatalf("%s hashes to %x, want %s, the bytes the real start path captured", checkStartCapture, sum, checkStartCaptureSHA256)
+		t.Fatalf("%s hashes to %x, want %s, the bytes this test pins", checkStartCapture, sum, checkStartCaptureSHA256)
 	}
 	var capture capturedCheckStarts
 	if err := json.Unmarshal(raw, &capture); err != nil || len(capture.Armed) == 0 || len(capture.Marked) == 0 || capture.Issue == "" {
@@ -849,11 +901,11 @@ func readCheckStartCapture(t *testing.T) capturedCheckStarts {
 	return capture
 }
 
-// The two fenced starts a check start writes through the real enqueue, claim-row and
-// start-round path, before its mark and after it, each refuse the downgrade to 6ca8f1c4 while
-// queued, for the project they belong to and for another project of the same database, naming
-// the class, with the dumps, the epochs and the version rows the same. Once the ordinary finish
-// retires the row, as record's finishLease deletes it, the downgrade proceeds.
+// The two fenced starts of a check start in testdata/check-start-capture.json, armed before its
+// mark and marked after it, each refuse the downgrade to 6ca8f1c4 while queued, for the project
+// they belong to and for another project of the same database, naming the class, with the dumps,
+// the epochs and the version rows the same. Once the ordinary finish retires the row, as record's
+// finishLease deletes it, the downgrade proceeds.
 func TestTheCapturedFencedStartsRefuseTheDowngradeUntilTheirFinish(t *testing.T) {
 	t.Parallel()
 	capture := readCheckStartCapture(t)
@@ -1036,4 +1088,458 @@ func TestARetirementOutlivesTheConversionsAndTheDowngradesFences(t *testing.T) {
 		t.Fatalf("the second conversion with no second retirement: %v", err)
 	}
 	assertCensus(t, precheckRead(t, seed, precheckProject), "after the second conversion's fence", UpgradeClean, "", nil)
+}
+
+// A condition the 6ca8f1c4 daemon cannot keep, written after the downgrade's read-only check and
+// before its locks, refuses the downgrade under its locks, which writes nothing: the dumps, the
+// epochs and the version rows read as they read once that condition was written. Its control is
+// the same downgrade with nothing written there, which downgrades.
+func TestAConditionWrittenBeforeTheLocksRefusesTheDowngradeUnderThem(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, project string
+		write         bool
+	}{
+		{name: "an open pause written before the locks", project: "INVRECHECK", write: true},
+		{name: "control: nothing written", project: "INVRECHECKNONE"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			st, dsn := convertedOldStore(t, row.project, killedProjectIssue, killedProjectClaim)
+			var once sync.Once
+			var written unchangedStore
+			fired := false
+			onConversionStage(t, row.project, func(_ context.Context, _ *upgradeConversion, stage string) {
+				if stage != "inverse:attempt" || !row.write {
+					return
+				}
+				once.Do(func() {
+					fired = true
+					execAll(t, st, operatorPauseAfterTheUpgrade)
+					written = storeAsItStands(t, st, dsn)
+				})
+			})
+
+			result := downgradeOf(t, st, row.project)
+
+			if !row.write {
+				if result.Status != Downgraded {
+					t.Fatalf("the downgrade with nothing written before its locks = %+v, want %s", result, Downgraded)
+				}
+				return
+			}
+			if !fired {
+				t.Fatal("the downgrade never reached its locked transaction, so nothing was written before its locks")
+			}
+			refusedNaming(t, result, "pause holds the controller")
+			if after := storeAsItStands(t, st, dsn); after != written {
+				t.Error("the dumps, the epochs or the version rows changed across the downgrade refused under its locks, want each the same")
+			}
+		})
+	}
+}
+
+const stoppedClaimToken = "legion-legion-legion-620-tester"
+
+var stoppedClaimSeed = []string{
+	`insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq)
+		values ('LEGION-620', 'LEGION-620', 'legion', 'a claims stop', 'implementing', 1, 'in_progress', 'A', 1)`,
+	`insert into claims (token, project, tree, issue, role, generation, tree_epoch, session, session_file, state, launch_failures,
+		prompt_failures, prompt_retires, uncertain_streak, serving_generation, served_entry, stopped_at, last_start_row, retired_at_write_mark)
+		values ('` + stoppedClaimToken + `', 'legion', 'LEGION-620', 'LEGION-620', 'tester', 1, 7, 'ses-s', '', 'retired',
+			0, 0, 0, 0, 1, 3, '2026-12-20T12:00:00Z', 900, 100)`,
+	`select setval('outbox_write_mark_seq', 120)`,
+	`insert into outbox (id, kind, issue, payload, attempts, next_at, last_error, write_mark) values
+		(2101, 'supervise', 'LEGION-620', '{"op":"start","tree":"LEGION-620","role":"tester","generation":1}', 0, now(), '', 90),
+		(2102, 'supervise', 'LEGION-620', '{"op":"start","tree":"LEGION-620","role":"tester","generation":1}', 0, now(), '', 110)`,
+}
+
+const (
+	stoppedClaimRead = `select state || ' ' || retired_at_write_mark::text || ' ' ||
+		coalesce(to_char(stopped_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI'), '-') || ' ' || coalesce(locator->>'incarnation', '-')
+		from claims where token = '` + stoppedClaimToken + `'`
+	startsPastTheStop = `select coalesce(string_agg(o.id::text, ',' order by o.id), 'none') from outbox o, claims c
+		where c.token = '` + stoppedClaimToken + `' and o.issue = c.issue and o.kind = 'supervise' and o.payload->>'op' = 'start'
+			and o.write_mark > c.retired_at_write_mark`
+)
+
+// A claims stop is no hold: the conversion holds no stopped claim, and the downgrade puts a stopped
+// claim back retired, with its mark and stopped_at from the capture, while no start of it has run
+// since. The start written after the stop stays queued above that mark, so 6ca8f1c4 runs it once,
+// as it read on the 6ca8f1c4 store. A claim whose later start ran keeps that run: working with its
+// incarnation, or queued once its session ended, where the way back of 20261225235304 would retire
+// it again.
+func TestTheDowngradePutsAClaimsStopBackWhileNoLaterStartHasRun(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, project string
+		ran           []string
+		claim         string
+	}{
+		{name: "the later start is still queued", project: "INVSTOPQUEUED"},
+		{name: "the later start ran and its session runs", project: "INVSTOPRAN", ran: []string{`delete from outbox where id = 2102`,
+			`update claims set state = 'working', locator = '` + locatorOf(stoppedClaimToken, "7777:1") + `', last_start_row = 2102
+				where token = '` + stoppedClaimToken + `'`}, claim: "working 0 - 7777:1"},
+		{name: "the later start ran and its session ended", project: "INVSTOPENDED", ran: []string{`delete from outbox where id = 2102`,
+			`update claims set last_start_row = 2102 where token = '` + stoppedClaimToken + `'`}, claim: "queued 0 - -"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			old, dsn := sOldStore(t)
+			execAll(t, old, stoppedClaimSeed...)
+			claim, starts := cmp.Or(row.claim, readFact(t, old, stoppedClaimRead)), readFact(t, old, startsPastTheStop)
+			if _, err := bootingStore(t, dsn, row.project).MigrateForBoot(testwait.Context(t), row.project); err != nil {
+				t.Fatalf("convert the 6ca8f1c4 store: %v", err)
+			}
+			if got := oneRow(t, old, `select count(*)::text from claim_holds where token = $1`, stoppedClaimToken); got != "0" {
+				t.Fatalf("the conversion holds the stopped claim with %s holds, want none: a claims stop is no hold", got)
+			}
+			if got := readFact(t, old, stoppedClaimRead); got == claim {
+				t.Fatalf("the converted store reads the stopped claim as %q, the reading the downgrade must make, so this check cannot fail", got)
+			}
+			execAll(t, old, row.ran...)
+
+			result := downgradeOf(t, old, row.project)
+
+			if result.Status != Downgraded {
+				t.Fatalf("the downgrade = %+v, want %s", result, Downgraded)
+			}
+			if got := readFact(t, old, stoppedClaimRead); got != claim {
+				t.Errorf("after the downgrade the stopped claim reads %q, want %q", got, claim)
+			}
+			if row.ran == nil {
+				if got := readFact(t, old, startsPastTheStop); got != starts || starts != "2102" {
+					t.Errorf("after the downgrade the starts 6ca8f1c4 admits past the stop read %q, want %q as on the 6ca8f1c4 store", got, starts)
+				}
+			}
+		})
+	}
+}
+
+const (
+	heldTaskIssue  = "LEGION-630"
+	heldClaimToken = "legion-legion-legion-631-tester"
+)
+
+var standingHoldSeed = []string{
+	`insert into issues (key, tree, project, title, phase, held_from, generation, status, rank, last_dispatch_seq) values
+		('LEGION-630', 'LEGION-630', 'legion', 'a held task', 'held', 'implementing', 1, 'in_progress', 'A', 1),
+		('LEGION-631', 'LEGION-631', 'legion', 'a held claim', 'implementing', null, 1, 'in_progress', 'B', 1)`,
+	`insert into issue_plans (issue, generation, version, source, artifact_id, given_by, given_at)
+		values ('LEGION-630', 1, 1, 'owner', 'artifact-630', 'architect', now())`,
+	`insert into plan_tasks (issue, generation, task, plan_version, block_text, needs, state, hold_reason, running_kind, position, pass)
+		values ('LEGION-630', 1, 'a', 1, 'Build it.', '{}', 'held', '', 'step', 1, 1)`,
+	`insert into plan_steps (issue, generation, task, position, role, type) values ('LEGION-630', 1, 'a', 1, 'implementer', 'implementation')`,
+	`insert into issue_holds (issue, held_at) values ('LEGION-630', '2026-12-21T09:00:00Z')`,
+	`insert into claims (token, project, tree, issue, role, generation, tree_epoch, session, session_file, state, launch_failures,
+		prompt_failures, prompt_retires, uncertain_streak, serving_generation, served_entry, suspended_by, stopped_at)
+		values ('` + heldClaimToken + `', 'legion', 'LEGION-631', 'LEGION-631', 'tester', 1, 7, 'ses-h', '', 'suspended',
+			0, 0, 0, 0, 1, 3, 'operator', '2026-12-20T10:00:00Z')`,
+}
+
+// A hold standing at the downgrade that the downgrade cannot put back refuses it before any write,
+// naming the hold's issue: a person hold on a task a later plan version gave again, and a claim
+// hold whose claim moved to a new generation. The dumps, the epochs and the version rows read the
+// same. The control is the same store with both holds as the conversion wrote them, which
+// downgrades with the task held and the claim suspended by the operator again.
+func TestAStandingHoldTheDowngradeCannotPutBackRefusesIt(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, project, issue string
+		edit                 []string
+	}{
+		{name: "a person hold on a task a later plan version gave again", project: "INVHOLDPLAN", issue: heldTaskIssue, edit: []string{
+			`insert into issue_plans (issue, generation, version, source, artifact_id, given_by, given_at)
+				values ('LEGION-630', 1, 2, 'owner', 'artifact-630-2', 'architect', now())`,
+			`update plan_tasks set plan_version = 2 where issue = 'LEGION-630' and task = 'a'`}},
+		{name: "a claim hold whose claim moved to a new generation", project: "INVHOLDCLAIM", issue: "LEGION-631", edit: []string{
+			`update claims set generation = 2 where token = '` + heldClaimToken + `'`}},
+		{name: "control: both holds as the conversion wrote them", project: "INVHOLDNONE"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			st, dsn := convertedOldStore(t, row.project, standingHoldSeed...)
+			if got := oneRow(t, st, `select (select count(*) from person_holds where consumed_at is null and issue = 'LEGION-630' and task = 'a')::text
+				|| ' ' || (select count(*) from claim_holds where consumed_at is null and token = $1)::text`, heldClaimToken); got != "1 1" {
+				t.Fatalf("the conversion's standing person and claim holds read %q, want one of each", got)
+			}
+			execAll(t, st, row.edit...)
+			before := storeAsItStands(t, st, dsn)
+
+			result := downgradeOf(t, st, row.project)
+
+			if row.edit == nil {
+				if result.Status != Downgraded {
+					t.Fatalf("the downgrade with both holds as the conversion wrote them = %+v, want %s", result, Downgraded)
+				}
+				if got := oneRow(t, st, `select (select state from plan_tasks where issue = 'LEGION-630' and task = 'a') || ' ' ||
+					(select state || ' ' || suspended_by from claims where token = $1)`, heldClaimToken); got != "held suspended operator" {
+					t.Errorf("after the downgrade the held task and the held claim read %q, want the task held and the claim suspended by the operator", got)
+				}
+				return
+			}
+			refusedNaming(t, result, "cannot put back")
+			if !slices.ContainsFunc(result.Findings, func(finding UpgradeFinding) bool { return slices.Contains(finding.Issues, row.issue) }) {
+				t.Errorf("the refusal %+v names no finding of %s", result.Findings, row.issue)
+			}
+			if after := storeAsItStands(t, st, dsn); after != before {
+				t.Error("the dumps, the epochs or the version rows changed across the refused downgrade, want each the same")
+			}
+		})
+	}
+}
+
+var preparationArchiveSeed = []string{
+	`insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq)
+		values ('LEGION-640', 'LEGION-640', 'legion', 'prepared tasks', 'implementing', 1, 'in_progress', 'A', 1)`,
+	`insert into issue_plans (issue, generation, version, source, artifact_id, given_by, given_at)
+		values ('LEGION-640', 1, 1, 'owner', 'artifact-640', 'architect', now())`,
+	`insert into plan_tasks (issue, generation, task, plan_version, block_text, needs, state, hold_reason, running_kind, position, pass)
+		values ('LEGION-640', 1, 'a', 1, 'Build it.', '{}', 'running', '', 'step', 1, 1),
+			('LEGION-640', 1, 'b', 1, 'Test it.', '{a}', 'waiting', '', '', 0, 0)`,
+	`insert into plan_steps (issue, generation, task, position, role, type) values
+		('LEGION-640', 1, 'a', 1, 'implementer', 'implementation'), ('LEGION-640', 1, 'b', 1, 'tester', 'test')`,
+	`insert into outbox (id, kind, issue, payload, attempts, next_at, last_error) values
+		(2201, 'task_branch', 'LEGION-640', '{"generation":1,"task":"a"}', 0, now(), ''),
+		(2202, 'task_branch', 'LEGION-640', '{"generation":1,"task":"b"}', 0, now(), ''),
+		(2203, 'issue_branch', 'LEGION-640', '{"generation":1}', 0, now(), '')`,
+}
+
+const preparationRows = `select coalesce(string_agg(id::text || ' ' || kind, ',' order by id), 'none') from outbox
+	where issue = 'LEGION-640' and kind in ('task_branch', 'issue_branch')`
+
+// The downgrade puts back from the archives of 20261224031636 and 20261224031758 only the queued
+// preparation rows still owed: a row of a task that finished since the conversion, or of a
+// generation the issue left, is spent and stays out. The control, with nothing spent, reads every
+// row as the 6ca8f1c4 store read it.
+func TestTheDowngradePutsBackOnlyThePreparationWorkStillOwed(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, project, want string
+		spend               []string
+	}{
+		{name: "control: nothing spent", project: "INVPREPNONE"},
+		{name: "a task finished since the conversion", project: "INVPREPDONE", want: "2202 task_branch,2203 issue_branch",
+			spend: []string{`update plan_tasks set state = 'done', running_kind = '', progress.position = 0 where issue = 'LEGION-640' and task = 'a'`}},
+		{name: "the issue left the generation", project: "INVPREPGEN", want: "none",
+			spend: []string{`update issues set generation = 2 where key = 'LEGION-640'`}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			old, dsn := sOldStore(t)
+			execAll(t, old, preparationArchiveSeed...)
+			want := cmp.Or(row.want, readFact(t, old, preparationRows))
+			if _, err := bootingStore(t, dsn, row.project).MigrateForBoot(testwait.Context(t), row.project); err != nil {
+				t.Fatalf("convert the 6ca8f1c4 store: %v", err)
+			}
+			if got := readFact(t, old, preparationRows); got != "none" {
+				t.Fatalf("the converted store queues the preparation rows %q, want none: the conversion archives them", got)
+			}
+			execAll(t, old, row.spend...)
+
+			if result := downgradeOf(t, old, row.project); result.Status != Downgraded {
+				t.Fatalf("the downgrade = %+v, want %s", result, Downgraded)
+			}
+
+			if got := readFact(t, old, preparationRows); got != want {
+				t.Errorf("after the downgrade the queued preparation rows read %q, want %q", got, want)
+			}
+		})
+	}
+}
+
+// A downgrade whose census cannot tell whether another project's writer is gone answers unknown
+// with writer_unknown and one finding naming that project, and writes nothing. Its control is the
+// same store once that project's writer is retired, which downgrades.
+func TestADowngradeTheCensusCannotReadNamesTheProject(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, project string
+		retire        bool
+	}{
+		{name: "another project's writer is not retired", project: "INVUNREAD"},
+		{name: "control: that writer is retired", project: "INVUNREADRETIRED", retire: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			st, dsn := convertedOldStore(t, row.project)
+			execAll(t, st, `insert into daemon_boot (project, started_at, stopped_at) values ('`+censusOther+`', now(), now())`)
+			if row.retire {
+				if retired := retirementOf(t, st, censusOther); retired.Status != WriterRetired {
+					t.Fatalf("the retirement of %s = %+v, want retired", censusOther, retired)
+				}
+			}
+			before := storeAsItStands(t, st, dsn)
+
+			result := downgradeOf(t, st, row.project)
+
+			if row.retire {
+				if result.Status != Downgraded {
+					t.Fatalf("the downgrade once %s is retired = %+v, want %s", censusOther, result, Downgraded)
+				}
+				return
+			}
+			if result.Status != UpgradeUnknown || result.Error == nil || *result.Error != PrecheckErrorWriterUnknown {
+				t.Fatalf("the downgrade = %+v, want unknown with %s", result, PrecheckErrorWriterUnknown)
+			}
+			if len(result.Findings) != 1 || !slices.Equal(result.Findings[0].Projects, []string{censusOther}) {
+				t.Errorf("the unknown downgrade names %+v, want one finding naming %s", result.Findings, censusOther)
+			}
+			if after := storeAsItStands(t, st, dsn); after != before {
+				t.Error("the dumps, the epochs or the version rows changed across the unknown downgrade, want each the same")
+			}
+		})
+	}
+}
+
+// An unknown downgrade that names no condition prints an empty list of findings, as every other
+// answer of the store commands does; its control, a check that names one, prints that one.
+func TestAnUnknownDowngradePrintsAListOfFindings(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		check inverseCheck
+		want  string
+	}{
+		{check: inverseCheck{code: PrecheckErrorWriterUnknown}, want: `"findings":[]`},
+		{check: inverseCheck{code: PrecheckErrorWriterUnknown, unknown: []UpgradeFinding{{Condition: "x", Issues: []string{}}}},
+			want: `"findings":[{"migration":0,"condition":"x","rows":0,"issues":[]}]`},
+	} {
+		printed, err := json.Marshal(row.check.result("LEGION"))
+		if err != nil || !strings.Contains(string(printed), row.want) {
+			t.Errorf("the unknown downgrade prints %s (%v), want %s", printed, err, row.want)
+		}
+	}
+}
+
+// A boot killed after its conversion's COMMIT returned, before the daemon serves, leaves a store
+// each target takes back: the check before the compatibility image reads it clean and writes
+// nothing, and the downgrade to 6ca8f1c4 suspends the held claim again. Its control is a boot
+// killed after the conversion's last repair, before that COMMIT, which leaves no conversion for
+// either target to take back and writes nothing.
+func TestARollbackFromAConversionKilledAfterItsCommitReachesEachTarget(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, stage string
+		converted   bool
+	}{
+		{name: "killed after COMMIT returned", stage: interruptCommitted, converted: true},
+		{name: "control: killed before COMMIT", stage: "repaired"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			st, dsn := sOldStore(t)
+			execAll(t, st, killedProjectIssue, killedProjectClaim)
+			interruptStore{dsn: dsn, st: st}.killAt(t, row.stage)
+			before := storeAsItStands(t, st, dsn)
+			var compat StoreDowngrade
+			if err := pg.TransactRaw(testwait.Context(t), st.Pool(), pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly},
+				func(ctx context.Context, tx pgx.Tx) error {
+					compat = CheckDowngradeToCompat(ctx, tx, interruptProject)
+					return nil
+				}); err != nil {
+				t.Fatalf("the read-only transaction: %v", err)
+			}
+			if after := storeAsItStands(t, st, dsn); after != before {
+				t.Fatal("the check before the compatibility image changed the dumps, the epochs or the version rows")
+			}
+
+			result := downgradeOf(t, st, interruptProject)
+
+			if !row.converted {
+				if compat.Status != UpgradeRefused {
+					t.Errorf("the check before the compatibility image of a store with no conversion = %+v, want refused", compat)
+				}
+				refusedNaming(t, result, "no converted cutover row stands")
+				if after := storeAsItStands(t, st, dsn); after != before {
+					t.Error("the refused downgrade changed the dumps, the epochs or the version rows")
+				}
+				return
+			}
+			if compat.Status != UpgradeClean {
+				t.Errorf("the check before the compatibility image = %+v, want clean", compat)
+			}
+			if result.Status != Downgraded {
+				t.Fatalf("the downgrade = %+v, want %s", result, Downgraded)
+			}
+			if got := oneRow(t, st, `select state || ' ' || suspended_by from claims where token = 'legion-legion-legion-208-tester'`); got != "suspended operator" {
+				t.Errorf("the held claim reads %q after the downgrade, want it suspended by the operator again", got)
+			}
+		})
+	}
+}
+
+// A recorded version this build embeds with no way back and no step of the downgrade's own leaves
+// the downgrade unknown, naming it, rather than passing over it. Its control is the downgrade's own
+// list of the versions it leaves standing, where that version stands and nothing is unknown.
+func TestAnEmbeddedVersionWithNoWayBackLeavesTheDowngradeUnknown(t *testing.T) {
+	t.Parallel()
+	const version = 20261224023049
+	if _, err := migrations.WayBack(version); err == nil {
+		t.Fatalf("%d carries a way back, so this check cannot reach the version with none", version)
+	}
+	st, _ := convertedOldStore(t, "INVNOWAYBACK")
+	for _, row := range []struct {
+		name     string
+		standing map[int]string
+		unknown  bool
+	}{
+		{name: "no version left standing", standing: map[int]string{}, unknown: true},
+		{name: "control: the versions the downgrade leaves standing", standing: inverseStanding},
+	} {
+		var plan inversePlan
+		var unknown []UpgradeFinding
+		if err := pg.TransactRaw(testwait.Context(t), st.Pool(), pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly},
+			func(ctx context.Context, tx pgx.Tx) error {
+				var err error
+				plan, unknown, err = planInverse(ctx, tx, row.standing)
+				return err
+			}); err != nil {
+			t.Fatalf("%s: plan the downgrade: %v", row.name, err)
+		}
+		named := slices.ContainsFunc(unknown, func(finding UpgradeFinding) bool {
+			return finding.Migration == version && finding.Condition == inverseNoWayBackCondition
+		})
+		if row.unknown {
+			if !named || slices.ContainsFunc(plan.steps, func(step inverseStep) bool { return step.version == version }) {
+				t.Errorf("%s: the plan reads %d as unknown %t, with steps %+v; want it unknown and no step of it", row.name, version, named, plan.steps)
+			}
+			continue
+		}
+		if len(unknown) != 0 || !slices.Contains(plan.standing, version) {
+			t.Errorf("%s: the plan leaves %v standing and reads %+v unknown, want %d standing and nothing unknown", row.name, plan.standing, unknown, version)
+		}
+	}
+}
+
+// The versions the check before the compatibility image takes that image to embed are the ones
+// this build embeds, so a store this build converted reads clean there. A migration this build
+// adds beyond them fails this test, for its author to pin a compatibility image that embeds it.
+func TestTheCompatibilityImageEmbedsTheVersionsThisBuildEmbeds(t *testing.T) {
+	t.Parallel()
+	var built []int
+	for _, migration := range embedded(t) {
+		built = append(built, migration.Version)
+	}
+	compat := slices.Concat(sOldVersions, compatImageVersions)
+	slices.Sort(compat)
+	slices.Sort(built)
+	if !slices.Equal(compat, built) {
+		t.Errorf("the compatibility image embeds %d versions and this build %d; the ones only one of them holds: %v",
+			len(compat), len(built), symmetricDifference(compat, built))
+	}
+}
+
+func symmetricDifference(a, b []int) []int {
+	var only []int
+	for _, version := range a {
+		if !slices.Contains(b, version) {
+			only = append(only, version)
+		}
+	}
+	for _, version := range b {
+		if !slices.Contains(a, version) {
+			only = append(only, version)
+		}
+	}
+	return only
 }

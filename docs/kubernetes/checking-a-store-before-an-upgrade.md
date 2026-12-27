@@ -135,19 +135,21 @@ It connects within 5 seconds and ends within 15 minutes.
 
 - `--to compat` reads the store in one `REPEATABLE READ READ ONLY` transaction, in a session that cannot write, and writes nothing.
   It is `clean` when the compatibility image embeds every version the store records, a `converted` or `native` cutover row stands with the admission contract that image sets, and no fenced start of the project is queued.
+  The compatibility image embeds the versions of `6ca8f1c4` and the 45 versions an upgrade from it applies, the repair migration `20261227053450` the newest of them.
   Otherwise it is `refused`, and `lacking` lists each recorded version the image does not embed.
   A fenced start is a queued supervise start whose payload holds `roundFence`; the compatibility image decodes no such member.
 
 - `--to 6ca8f1c4` writes, so the DSN must name a login that may write this database.
   A `REPEATABLE READ READ ONLY` transaction first checks the store and writes nothing when it refuses.
   It refuses where no `converted` cutover row stands, where a lossy migration was applied with nothing captured, where the project's daemon or another project's daemon holds its key, and where the store holds what `6ca8f1c4` cannot keep:
-  an open pause that holds the controller; owed work whose plugin contract is above 411, the newest `6ca8f1c4` knows; an issue in verifying over a task that is no longer its plan's sink; a carried change whose gate has not opened, with a task waiting on a need that passed; task work the task engine wrote (an import sent to Dispatch, a report, custody or a task launch); a standing claim hold that names a start it owes; a fenced start of any project in the database, since the downgrade takes the whole database back; an effect that may have been sent and is not reconciled; and pending admission slot reservations.
-  It is `unknown` where the store records a version this release does not embed, or one with no way back.
-  Then one transaction takes the conversion's locks, checks again, runs the way back of each version the store records beyond `6ca8f1c4`'s, newest first, puts back each stopped claim, held task, encoding, write mark and pause record the conversion captured and the store still owes, retires the repair, moves every project's leader epoch on and commits: all of it or none of it.
+  an open pause that holds the controller; owed work whose plugin contract is above 411, the newest `6ca8f1c4` knows; an issue in verifying over a task that is no longer its plan's sink; a carried change whose gate has not opened, with a task waiting on a need that passed; task work the task engine wrote (an import sent to Dispatch, a report, custody or a task launch); a standing claim hold that names a start it owes; a standing hold the downgrade cannot put back, a claim hold whose claim is no longer queued with the identity the hold captured or a person hold whose task a later plan version gave again; a fenced start of any project in the database, since the downgrade takes the whole database back; an effect that may have been sent and is not reconciled; and pending admission slot reservations.
+  It is `unknown` where the store records a version this release does not embed, or one with no way back, and with `writer_unknown` where the writer census cannot tell that another project's writer is gone, with a finding that names each such project: "Retiring the writer of a project that has stopped" above says what to do.
+  Then one transaction takes the conversion's locks, checks again, runs the way back of each version the store records beyond `6ca8f1c4`'s, newest first, puts back each held claim, held task, encoding, write mark and pause record the conversion captured and the store still owes, moves every project's leader epoch on, retires the repair and commits: all of it or none of it.
+  A claim a `claims stop` retired goes back retired, with its stop mark and stop time, where no start of it has run since the upgrade; a start written after the stop stays queued above that mark, so `6ca8f1c4` runs it once.
   It leaves recorded each version whose schema `6ca8f1c4` reads as it is, and keeps `upgrade_cutover`, the capture tables and `writer_retirements` as an archive `6ca8f1c4` does not read.
   A later upgrade finds the cutover row `reversed` and converts the store again.
 
-End what a refusal names with this release still serving, or keep the store on the compatibility image: a standing hold ends with `legion claims resume`, a fenced start ends when it runs, and task work the engine wrote stays with this release.
+End what a refusal names with this release still serving, or keep the store on the compatibility image: a standing claim hold ends with the authorized resume of its claim (`POST /legion/v1/operator/claims/{token}/resume` with the operator token, or the controller's `POST /legion/v1/agents/resume` for a controller's hold), a person hold ends when a person resumes its issue in Dispatch, a fenced start ends when it runs, and task work the engine wrote stays with this release.
 
 Standard output is one JSON object and a line feed, and standard error is empty:
 
@@ -156,7 +158,7 @@ Standard output is one JSON object and a line feed, and standard error is empty:
 - `reversed`: the versions whose schema the downgrade took back, in the order it ran them, the repair migration last.
 - `standing`: the versions it left recorded.
 - `lacking`: for `--to compat`, the recorded versions the compatibility image does not embed.
-- `findings`: one `{migration, condition, rows, issues}` for each condition that refused or left the store unknown; a finding of a project's daemon lists the `projects`.
+- `findings`: a list, empty where nothing is named, with one `{migration, condition, rows, issues}` for each condition that refused or left the store unknown; a finding of a project's daemon, or of a project whose writer the census cannot read, lists the `projects`.
 - `error`: `null`, or the same codes `precheck` prints for a store it could not read.
 
 A malformed invocation, an unknown `--to` included, exits 1 with one fixed usage text on standard error, as `precheck` does.
