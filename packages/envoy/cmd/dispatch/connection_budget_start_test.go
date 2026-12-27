@@ -210,6 +210,8 @@ func startDispatchUnderConnectionBudget(t *testing.T, budget, processes int) (*d
 type countingRelay struct {
 	url      string
 	accepted atomic.Int64
+	mu       sync.Mutex
+	openings []*recordedOpening
 }
 
 func startCountingRelay(t *testing.T, databaseURL string) *countingRelay {
@@ -239,7 +241,11 @@ func startCountingRelay(t *testing.T, databaseURL string) *countingRelay {
 				return
 			}
 			relay.accepted.Add(1)
-			conns.Go(func() { forwardConnection(client, target.Host, done) })
+			opening := &recordedOpening{Conn: client}
+			relay.mu.Lock()
+			relay.openings = append(relay.openings, opening)
+			relay.mu.Unlock()
+			conns.Go(func() { forwardConnection(opening, target.Host, done) })
 		}
 	})
 	return relay

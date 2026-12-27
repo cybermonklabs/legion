@@ -31,13 +31,10 @@ const maxSites = 8
 // projects are taken in hash order on purpose (api/issue_parent.go). A statement that takes
 // several classes takes their keys in the order of their hashes, so it adds edges both ways
 // between them. A try never waits, so it adds no edge into what it took; a class it took
-// orders later blocking takes as any held class does. Created annotations preserve provenance
-// in the records, but both endpoints use ordinary row identity in the graph.
+// orders later blocking takes as any held class does.
 func NewGraph(records []Record) Graph {
 	g := Graph{}
 	add := func(from, to Taken) {
-		from.Class = strings.TrimSuffix(from.Class, createdSuffix)
-		to.Class = strings.TrimSuffix(to.Class, createdSuffix)
 		if from.Class == to.Class {
 			return
 		}
@@ -470,9 +467,12 @@ func ReadRecords(dir string) ([]Record, map[string]bool, error) {
 // on the session that executes their canonical transactions (store.Pool.WithSessionLock), before
 // dependency, rank and owner locks. External preparation holds no open transaction. A reversal
 // also takes the same transaction key through goingRouteMutation.prepareIssueWrite.
+// A session holds RequestKeyHolder from its first statement on, taken by a hook that no tracer sees,
+// so it comes before every class and no recorded edge names it.
 // This package's README.md states it between its order markers
 // (TestTheREADMEStatesThePublishedOrder).
 var Order = []string{
+	RequestKeyHolder.Name,
 	DutyLease.Name,
 	DeployProgram.Name,
 	Migration.Name,

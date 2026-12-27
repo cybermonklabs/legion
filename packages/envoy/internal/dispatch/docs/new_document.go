@@ -282,8 +282,9 @@ func WriteDocumentText(ctx context.Context, documents API, artifactID, markdown 
 }
 
 // CreateDocument creates a markdown document with no request behind it: it queues row's insert
-// (whose Kind it sets to doc) and writes markdown as the document's first version, as an upload
-// of a new document does (QueueNewArtifact, then WriteDocumentText). ctx is the context Join
+// (whose Kind it sets to doc), takes the owner lock of a document under no issue, and writes
+// markdown as the document's first version, which locks its room, as an upload of a new document
+// does (QueueNewArtifact, then WriteDocumentText). ctx is the context Join
 // returned, and the caller queues the document's `artifact.created` event
 // (ArtifactCreatedEventPayload) after them, appends under it what the document's node write and
 // its block index stated (WrittenText.Node and Blocks, graphstore.QueueCaused), commits through
@@ -299,7 +300,8 @@ func WriteDocumentText(ctx context.Context, documents API, artifactID, markdown 
 // finds one owed.
 func CreateDocument(ctx context.Context, documents API, row NewArtifact, markdown string) (model.Artifact, WrittenText, error) {
 	ledger := ledgerFrom(ctx)
-	if _, joined := txFromContext(ctx); !joined {
+	tx, joined := txFromContext(ctx)
+	if !joined {
 		return model.Artifact{}, WrittenText{}, errUnjoined
 	}
 	row.Kind = "doc"
@@ -307,9 +309,10 @@ func CreateDocument(ctx context.Context, documents API, row NewArtifact, markdow
 	if err != nil {
 		return model.Artifact{}, WrittenText{}, err
 	}
-	ctx = advisorystore.CreatedRoom(ctx, artifact.ID)
 	if row.IssueKey == nil {
-		ctx = advisorystore.CreatedOwner(ctx, store.ArtifactOwner(artifact.ID).LockKey())
+		if err := store.LockOwner(ctx, tx, store.ArtifactOwner(artifact.ID)); err != nil {
+			return model.Artifact{}, WrittenText{}, err
+		}
 	}
 	written, err := WriteDocumentText(withVersionedSeed(ctx), documents, artifact.ID, markdown, row.CreatedBy, nil, true, nil)
 	if err != nil {

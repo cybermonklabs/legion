@@ -2,7 +2,6 @@ package advisorystore
 
 import (
 	"cmp"
-	"context"
 	"encoding/json"
 	"fmt"
 	"log/slog"
@@ -42,8 +41,6 @@ import (
 // cancelled add no take, and a statement whose every key is held writes no line. An exclusive take
 // under a shared hold is a new grant, timed, held and recorded.
 const RecordEnv = "DISPATCH_LOCK_ORDER_RECORD"
-
-const createdSuffix = " (created)"
 
 // Taken is one class in a record and the call site that took it: the first frame outside this
 // package, store/ownerlock.go and store/writebatch.go.
@@ -132,47 +129,6 @@ func write(r Record) {
 	if _, err := recorder.file.Write(append(line, '\n')); err != nil {
 		slog.Error("advisorystore: write a lock-order record", "error", err)
 	}
-}
-
-type createdKey struct{}
-
-type createdTake struct {
-	row *Row
-	key string
-}
-
-// CreatedOwner marks an owner that this transaction creates in the raw lock records.
-// NewGraph uses its ordinary registry row on both endpoints, so the annotation grants no
-// nonblocking exemption. The context is unchanged when recording is off.
-func CreatedOwner(ctx context.Context, lockKey string) context.Context {
-	return created(ctx, ownerOf(lockKey), lockKey)
-}
-
-// CreatedRoom marks a document room that this transaction creates in the raw lock records.
-// NewGraph uses the ordinary document-room row, preserving every blocking dependency.
-// The context is unchanged when recording is off.
-func CreatedRoom(ctx context.Context, artifactID string) context.Context {
-	return created(ctx, &DocumentRoom, artifactID)
-}
-
-func created(ctx context.Context, row *Row, key string) context.Context {
-	if !recording() {
-		return ctx
-	}
-	marked := map[createdTake]bool{{row, key}: true}
-	if parent, _ := ctx.Value(createdKey{}).(map[createdTake]bool); parent != nil {
-		maps.Copy(marked, parent)
-	}
-	return context.WithValue(ctx, createdKey{}, marked)
-}
-
-func classOf(ctx context.Context, row *Row, key string) string {
-	if ctx != nil {
-		if marked, _ := ctx.Value(createdKey{}).(map[createdTake]bool); marked[createdTake{row, key}] {
-			return row.Name + createdSuffix
-		}
-	}
-	return row.Name
 }
 
 func callSite() string {

@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/internal/txrecord"
 )
 
@@ -25,7 +26,7 @@ const sampleSQL = txrecord.CensusComment + `
 	       concat_ws('/', l.database, l.relation, l.page, l.tuple, l.classid, l.objid, l.objsubid),
 	       l.relation is not null and c.oid is null
 	from (select 1) as present
-	left join pg_catalog.pg_locks l on l.pid = $1 and l.granted and l.locktype in ('relation', 'tuple', 'advisory')
+	left join pg_catalog.pg_locks l on l.pid = $1 and l.granted and l.locktype in ('relation', 'tuple', 'advisory')` + advisorystore.WithoutRequestKeyHolder + `
 	left join pg_catalog.pg_class c on c.oid = l.relation
 	order by 2, 3, 4, 5, 6`
 

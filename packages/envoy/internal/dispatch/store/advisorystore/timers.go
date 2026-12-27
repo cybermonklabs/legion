@@ -184,7 +184,7 @@ func (a *attempt) finish(ctx context.Context, conn *pgx.Conn, state *connection,
 				h.metric = window.timers.hold
 			}
 			if rec {
-				h.class, h.site = classOf(ctx, row, key), a.site
+				h.class, h.site = row.Name, a.site
 				takes = append(takes, Taken{h.class, h.site})
 			}
 			holds[idx] = h

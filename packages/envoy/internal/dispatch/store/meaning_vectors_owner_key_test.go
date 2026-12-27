@@ -4,6 +4,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -51,7 +52,7 @@ func TestMeaningVectorDocumentRewriteHoldsOneKey(t *testing.T) {
 		if err := tx.QueryRow(ctx, `select
 			(select count(*) from meaning_vectors where kind = 'document_block' and owner_id = $1 and id like $1 || '#old%'),
 			(select count(*) from meaning_vectors where kind = 'document_block' and owner_id = $1 and id like $1 || '#new%'),
-			(select count(*) from pg_locks where pid = pg_backend_pid() and locktype = 'advisory')`, document).Scan(&oldCopies, &newCopies, &locks); err != nil {
+			(select count(*) from pg_locks where pid = pg_backend_pid() and locktype = 'advisory'`+advisorystore.WithoutRequestKeyHolder+`)`, document).Scan(&oldCopies, &newCopies, &locks); err != nil {
 			t.Fatal(err)
 		}
 		if oldCopies != 0 || newCopies != windows {

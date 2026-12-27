@@ -142,6 +142,8 @@ const (
 	LeaseNamespace                 int32 = 0x4C4F4F50
 	MergeWindowPostBudgetNamespace int32 = 0x4d575254
 	HNSWFreezeWorkNamespace        int32 = 0x46525A45
+	RequestKeyHolderNamespace      int32 = 20261224
+	RequestKeyHolderKey            int32 = 3158
 	DecisionStepKey                int64 = 0x4444454349534E53
 	DecisionRestoreKey             int64 = 0x44524553544F5245
 	FilesBackfillKey               int64 = 0x4c45_4749_4f4e_3532
@@ -278,6 +280,7 @@ const (
 	readinessPolicyShared         = `select pg_advisory_xact_lock_shared(hashtextextended('merge-window-readiness-policy:' || $1, 0))`
 	readinessCheckSQL             = `select pg_advisory_xact_lock(hashtextextended('merge-window-readiness-check:' || $1 || ':' || $2, 0))`
 	pushWaitsSQL                  = `select pg_advisory_xact_lock(hashtextextended('dispatch:push-waits', 0))`
+	requestKeyHolderTry           = `select pg_try_advisory_lock_shared(20261224, 3158)`
 	hnswFreezeWorkTry             = `select pg_try_advisory_lock($1, 0)`
 	hnswFreezeWorkExclusive       = `select pg_advisory_lock($1, 0)`
 	hnswFreezeWorkUnlock          = `select pg_advisory_unlock($1, 0)`
@@ -721,6 +724,16 @@ var (
 		KeyCapturedAt: "5deaf867",
 		Statements:    []Statement{{Exclusive, Transaction, pushWaitsSQL}},
 	}
+	// Every session that this build opens holds RequestKeyHolder from its start (store's
+	// OpenSessionQuery), and again after a reset that frees a session's locks. Its two keys are the
+	// two halves of migration 20261224003158's version.
+	RequestKeyHolder = Row{
+		Name: "request-key-holder", Key: pair(literal(int64(RequestKeyHolderNamespace)), literal(int64(RequestKeyHolderKey))), Modes: Tried, Scopes: Session, Extent: Deployment,
+		Guards:        "Nothing that a write waits for: a session that holds it, shared, belongs to a build that knows request_keys.holder, so a reader of pg_locks can tell the sessions of an older build from it.",
+		Why:           "A session's settings are visible to that session alone, and its locks to every login. Every take is shared and tried, and nobody takes the key exclusive, so it waits for nothing and holds nothing back.",
+		KeyCapturedAt: "262ef298ddfc66b5bd8d0f5e8219ce6eceffa5dd",
+		Statements:    []Statement{{Tried, Session, requestKeyHolderTry}},
+	}
 	// The freeze pass tries HNSWFreezeWork; only freezetest's fixture holds it, waiting, to hold
 	// every pass off until both of its processes have booted.
 	HNSWFreezeWork = Row{
@@ -761,7 +774,7 @@ var Rows = []*Row{
 	&LegionObservations, &SearchItems, &SearchIndexBuild, &PullRequestLinkRead, &MergeWindowPostBudget, &PriorityMembers,
 	&MeaningVectorIndexBuild, &MeaningVectorPartition, &TextTreePartition, &MeaningVectorsOwner, &GitHubSnippetCache, &MergeBotStagingStart,
 	&CIMergedHead, &SessionMoves, &CILaneControls, &CILoss, &MergeWindowBase, &MergeWindowReadinessPolicy, &MergeWindowReadinessCheck, &PushWaits, &HNSWFreezeWork, &ClickHouseMigration, &IndexRetirement, &BacklinkCountsExpansion, &BacklinkCountsAsk,
-	&GitHubGraphQLSlot, &DeferredIndexBuild, &GoingAgent, &GoingRuns, &GoingPlanWrites,
+	&GitHubGraphQLSlot, &DeferredIndexBuild, &GoingAgent, &GoingRuns, &GoingPlanWrites, &RequestKeyHolder,
 }
 
 // SQLFunctions names every live migration function that directly takes an advisory lock.

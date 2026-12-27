@@ -1,0 +1,307 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"io"
+	"net"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgproto3"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/sjawhar/envoy/internal/dispatch/hnswfreeze"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
+)
+
+const recordedOpeningBytes = 8 << 10
+
+// recordedOpening is a client's connection to a countingRelay that keeps the first bytes it sent.
+type recordedOpening struct {
+	net.Conn
+	mu   sync.Mutex
+	sent []byte
+}
+
+func (o *recordedOpening) Read(b []byte) (int, error) {
+	n, err := o.Conn.Read(b)
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	o.sent = append(o.sent, b[:min(n, recordedOpeningBytes-len(o.sent))]...)
+	return n, err
+}
+
+type openedSession struct {
+	parameters map[string]string
+	statements []pgproto3.FrontendMessage
+}
+
+// session answers how the connection opened, and false for one that carried a cancel request or
+// ended before its first statement.
+func (o *recordedOpening) session(t *testing.T) (openedSession, bool) {
+	t.Helper()
+	o.mu.Lock()
+	sent := bytes.Clone(o.sent)
+	o.mu.Unlock()
+	backend := pgproto3.NewBackend(bytes.NewReader(sent), io.Discard)
+	var opened openedSession
+	for opened.parameters == nil {
+		message, err := backend.ReceiveStartupMessage()
+		if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+			return openedSession{}, false
+		}
+		if err != nil {
+			t.Fatalf("read a connection's startup message: %v", err)
+		}
+		switch message := message.(type) {
+		case *pgproto3.CancelRequest:
+			return openedSession{}, false
+		case *pgproto3.StartupMessage:
+			opened.parameters = message.Parameters
+		}
+	}
+	for {
+		message, err := backend.Receive()
+		if err != nil {
+			return opened, len(opened.statements) > 0
+		}
+		switch message := message.(type) {
+		case *pgproto3.PasswordMessage, *pgproto3.Terminate, *pgproto3.Sync, *pgproto3.Flush:
+		case *pgproto3.Query:
+			opened.statements = append(opened.statements, &pgproto3.Query{String: message.String})
+		case *pgproto3.Parse:
+			opened.statements = append(opened.statements, &pgproto3.Query{String: message.Query})
+		}
+	}
+}
+
+func (r *countingRelay) sessions(t *testing.T) []openedSession {
+	t.Helper()
+	r.mu.Lock()
+	openings := slices.Clone(r.openings)
+	r.mu.Unlock()
+	var sessions []openedSession
+	for _, opening := range openings {
+		if session, ok := opening.session(t); ok {
+			sessions = append(sessions, session)
+		}
+	}
+	return sessions
+}
+
+func requireMarkedOpenings(t *testing.T, sessions []openedSession) {
+	t.Helper()
+	for _, session := range sessions {
+		name := session.parameters["application_name"]
+		if got := session.parameters["dispatch.request_key_holder"]; got != "on" {
+			t.Errorf("a session of %q started with dispatch.request_key_holder %q, want on", name, got)
+		}
+		if first := session.statements[0].(*pgproto3.Query).String; first != store.OpenSessionQuery {
+			t.Errorf("a session of %q sent %q first, want the statement that takes the marker's lock", name, first)
+		}
+	}
+}
+
+// unmarkedSessions names each other session of the database that lacks the marker's lock, as the
+// migration that refuses an older build reads them.
+const unmarkedSessions = `
+	select a.application_name || ' (last statement: ' || a.query || ')'
+	from pg_stat_activity a
+	where a.datname = current_database() and a.pid <> pg_backend_pid() and a.backend_type = 'client backend'
+	  and not exists (select from pg_locks l where l.pid = a.pid and l.locktype = 'advisory' and l.granted
+	    and l.classid = 20261224 and l.objid = 3158 and l.objsubid = 2)
+	order by 1`
+
+func readUnmarkedSessions(t *testing.T, database *store.Store) []string {
+	t.Helper()
+	rows, err := database.Pool.Query(t.Context(), unmarkedSessions)
+	if err != nil {
+		t.Fatalf("read the sessions without the marker: %v", err)
+	}
+	names, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatalf("read the sessions without the marker: %v", err)
+	}
+	return names
+}
+
+// Every session that a serving process opens, on any pool or connection of its own, starts with the
+// setting and the lock that mark a build which knows request_keys.holder, and holds the lock for as
+// long as it stands. The start's migration step resets a pooled session, which frees its locks.
+func TestEverySessionOfAServingProcessShowsItsBuild(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	direct := database.Pool.Config().ConnString()
+	relay := startCountingRelay(t, direct)
+	process := startDispatchProcessWith(t, direct, dispatchOptions{Env: map[string]string{"DATABASE_URL": relay.url}})
+	process.waitHealthy(t)
+	opened := func() map[string]int {
+		names := map[string]int{}
+		for _, session := range relay.sessions(t) {
+			names[session.parameters["application_name"]]++
+		}
+		return names
+	}
+	testwait.Eventually(t, "the freeze pass's session", func() bool { return opened()[hnswfreeze.ApplicationName] > 0 })
+	testwait.Eventually(t, "every standing session to hold the marker", func() bool { return len(readUnmarkedSessions(t, database)) == 0 })
+	requireMarkedOpenings(t, relay.sessions(t))
+	names := opened()
+	t.Logf("sessions opened, by application name: %v", names)
+	if len(names) < 3 {
+		t.Errorf("the process opened sessions of %v alone, want those of its separate pools too", names)
+	}
+}
+
+// Each subcommand marks every session that it opens, and the ones named here open none.
+func TestEverySubcommandsSessionsShowTheirBuild(t *testing.T) {
+	t.Parallel()
+	withoutDatabase := []string{"carries", "config", "settings", "routes", "mounted-paths", "operating-limits", "openapi"}
+	file := func(name, text string) string {
+		path := filepath.Join(t.TempDir(), name)
+		if err := os.WriteFile(path, []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	arguments := map[string][]string{
+		"ci-purge":              {"--all", "--token-file", unauthenticatedToken(t)},
+		"ci-backfill":           {"--steady-hour", "example=1"},
+		"ci-lane":               {"status"},
+		"restore-answered-asks": {"--project", "CORE"},
+		"convert-decisions":     {"--project", "CORE"},
+		"redeliver-webhooks":    {"--since", "1h", "--dry-run"},
+		"census":                {"--store"},
+		"lens-kind-add":         {"--id", "example", "--words", "An example", "--source", "example", "--reference", "example"},
+		"premortem-convert":     {"--issue", "CORE-1", "--artifact", "premortem", "--prevented-by", file("map.txt", "")},
+		"load-card-corpus":      {file("plan.json", "")},
+		"delivery-audit":        {"trace", "--comment", "00000000-0000-4000-8000-000000000001"},
+		"project-owner":         {"CORE", "alice@example.com"},
+		"merge-window-tail":     {"example/acme"},
+	}
+	database := storetest.Open(t)
+	for _, sub := range subcommands {
+		t.Run(sub.name, func(t *testing.T) {
+			relay := startCountingRelay(t, database.Pool.Config().ConnString())
+			env := envGetter(map[string]string{
+				"DATABASE_URL":                relay.url,
+				"NATS_URLS":                   "nats://127.0.0.1:1",
+				"DISPATCH_FILE_STORE_BUCKET":  t.TempDir(),
+				"DISPATCH_MERGE_WINDOW_REPOS": "example/acme",
+			})
+			ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+			defer cancel()
+			var output bytes.Buffer
+			code := sub.run(ctx, arguments[sub.name], env, &output, &output)
+			sessions := relay.sessions(t)
+			if slices.Contains(withoutDatabase, sub.name) {
+				if len(sessions) != 0 {
+					t.Errorf("it opened %d sessions, so give it a row that names its arguments", len(sessions))
+				}
+				return
+			}
+			if len(sessions) == 0 {
+				t.Fatalf("it exited %d and opened no session, so this shows nothing:\n%s", code, output.String())
+			}
+			requireMarkedOpenings(t, sessions)
+		})
+	}
+}
+
+// The marker's lock travels with the statement that a pooled and a single connection sent as it
+// opened already, so it adds no round trip to either. Connect sent none, and sends one.
+func TestAConnectionOpensInOneStatement(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	relay := startCountingRelay(t, database.Pool.Config().ConnString())
+	const probe = "select 42"
+	query := func(conn *pgx.Conn) {
+		if _, err := conn.Exec(t.Context(), probe, pgx.QueryExecModeSimpleProtocol); err != nil {
+			t.Errorf("send the probe: %v", err)
+		}
+	}
+	for _, opener := range []struct {
+		name string
+		open func() error
+	}{
+		{"PoolConfig", func() error {
+			config, err := store.PoolConfig(relay.url)
+			if err != nil {
+				return err
+			}
+			config.MinConns, config.MinIdleConns = 0, 0
+			pool, err := pgxpool.NewWithConfig(t.Context(), config)
+			if err != nil {
+				return err
+			}
+			defer pool.Close()
+			return pool.AcquireFunc(t.Context(), func(conn *pgxpool.Conn) error { query(conn.Conn()); return nil })
+		}},
+		{"ConnConfig", func() error {
+			config, err := store.ConnConfig(relay.url)
+			if err != nil {
+				return err
+			}
+			conn, err := pgx.ConnectConfig(t.Context(), config)
+			if err != nil {
+				return err
+			}
+			query(conn)
+			return conn.Close(t.Context())
+		}},
+		{"Connect", func() error {
+			conn, err := store.Connect(t.Context(), relay.url, "opening-test")
+			if err != nil {
+				return err
+			}
+			query(conn)
+			return conn.Close(t.Context())
+		}},
+	} {
+		before := len(relay.sessions(t))
+		if err := opener.open(); err != nil {
+			t.Fatalf("%s: %v", opener.name, err)
+		}
+		sessions := relay.sessions(t)[before:]
+		if len(sessions) != 1 {
+			t.Fatalf("%s opened %d sessions, want 1", opener.name, len(sessions))
+		}
+		requireMarkedOpenings(t, sessions)
+		var sent []string
+		for _, statement := range sessions[0].statements {
+			sent = append(sent, statement.(*pgproto3.Query).String)
+		}
+		if want := []string{store.OpenSessionQuery, probe}; !slices.Equal(sent, want) {
+			t.Errorf("a connection of %s sent %q, want %q", opener.name, sent, want)
+		}
+	}
+}
+
+func TestCarriesSaysWhichMigrationsABuildHolds(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		args []string
+		code int
+		says string
+	}{
+		{[]string{"20261224003158"}, 0, "has each of the 1 migrations named"},
+		{[]string{"20261224003158", "20991231235959"}, 1, "no migration 20991231235959"},
+		{[]string{"request_keys.holder"}, 2, `"request_keys.holder" is not a migration version`},
+		{nil, 2, "name at least one migration version"},
+	} {
+		var output bytes.Buffer
+		code := runSubcommand(t.Context(), append([]string{"carries"}, row.args...), envGetter(nil), &output, &output)
+		if code != row.code || !strings.Contains(output.String(), row.says) {
+			t.Errorf("carries %q exited %d and said %q, want %d and %q", row.args, code, output.String(), row.code, row.says)
+		}
+	}
+}

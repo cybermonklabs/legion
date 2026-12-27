@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/logtest"
@@ -525,7 +526,7 @@ func (g *graphQLSlotRig) slotHolderPID(t *testing.T) int32 {
 	err := g.pool.QueryRow(g.ctx, `select count(*), coalesce(min(l.pid), 0)
 		from pg_locks l join pg_stat_activity a on a.pid = l.pid
 		where a.datname = current_database() and a.application_name = 'dispatch-github-graphql-targeted'
-		and l.locktype = 'advisory' and l.granted`).Scan(&count, &pid)
+		and l.locktype = 'advisory' and l.granted`+advisorystore.WithoutRequestKeyHolder).Scan(&count, &pid)
 	if err != nil || count != 1 || pid == 0 {
 		t.Fatalf("targeted slot holders in this fixture: count=%d pid=%d err=%v", count, pid, err)
 	}

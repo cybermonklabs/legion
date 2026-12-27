@@ -435,7 +435,7 @@ func TestAFinalizeBesideAnEnsureEndsAtItsBoundAndTheEnsureSucceedsAfterIt(t *tes
 			  and a.query ilike '%detach partition%finalize%'
 			  and exists(select from pg_locks l where l.pid = a.pid and l.locktype = 'relation' and l.granted
 			             and l.relation = 'public.text_trees'::regclass and l.mode = 'ShareUpdateExclusiveLock')
-			  and exists(select from pg_locks k where k.pid = a.pid and k.locktype = 'advisory' and k.granted))`).Scan(&waiting); err != nil {
+			  and exists(select from pg_locks k where k.pid = a.pid and k.locktype = 'advisory' and k.granted`+advisorystore.WithoutRequestKeyHolder+`))`).Scan(&waiting); err != nil {
 			t.Fatal(err)
 		}
 		return waiting, waiting

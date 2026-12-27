@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/processes/processestest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/hubtest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -238,7 +239,7 @@ func TestRegistrationWritesNothingWhileItsPreconditionFails(t *testing.T) {
 		calls++
 		var held, unregistered bool
 		if err := tx.QueryRow(ctx, `select
-			exists (select from pg_locks where pid = pg_backend_pid() and locktype = 'advisory' and granted),
+			exists (select from pg_locks where pid = pg_backend_pid() and locktype = 'advisory' and granted`+advisorystore.WithoutRequestKeyHolder+`),
 			not exists (select from server_processes where dashboard_build = 'candidate')`).Scan(&held, &unregistered); err != nil {
 			return false, err
 		}

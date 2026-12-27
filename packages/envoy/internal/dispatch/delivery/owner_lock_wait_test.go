@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -89,7 +90,7 @@ func requireIssueWindowWithoutXID(t *testing.T, pool *store.Pool, holder pgx.Tx,
 		t.Fatalf("backend %d answered before waiting for the sole owner holder: %v", pid, err)
 	}
 	var holders int
-	if err := holder.QueryRow(t.Context(), `select count(*) from pg_locks where pid = pg_backend_pid() and locktype = 'advisory' and granted`).Scan(&holders); err != nil || holders != 1 {
+	if err := holder.QueryRow(t.Context(), `select count(*) from pg_locks where pid = pg_backend_pid() and locktype = 'advisory' and granted`+advisorystore.WithoutRequestKeyHolder).Scan(&holders); err != nil || holders != 1 {
 		t.Fatalf("the holder has %d granted advisory locks, %v; want exactly the target owner", holders, err)
 	}
 	var xid *string

@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -315,248 +316,165 @@ func createRollPrecedingProject(ctx context.Context, database *store.Store, afte
 	return sourceRollOldResult{status: http.StatusCreated}
 }
 
-func TestCreateIssueWaitsForEveryEventOwnerWithoutXID(t *testing.T) {
+func TestCreateIssueWaitsForItsProjectOwnerWithoutXID(t *testing.T) {
 	t.Parallel()
 	for _, version := range []string{"v1", "v2", "outage"} {
-		for _, kind := range []string{"project", "issue"} {
-			t.Run(version+"/"+kind, func(t *testing.T) {
-				var database *store.Store
-				var deps Deps
-				var send func(http.Handler) *httptest.ResponseRecorder
-				project, title, markdown, status := "CREATE", "Owner-first issue", "The new issue's specification.\n", http.StatusCreated
-				if version == "outage" {
-					rig := newOutageRig(t)
-					database, deps, project, title, status = rig.database, rig.deps, brokerTestProject, "Legion outage 1", http.StatusOK
-					markdown = fmt.Sprintf("Legion opened this outage for project %s. Its undelivered obligations are recorded in the comments until the outage ends.", project)
-					request := rig.caller.presenting(t, http.MethodPost, rig.path, "daemon", outageJoin(1, 11, "A/x", "launch refused: no pod"))
-					request.Header.Set(contracts.IdempotencyKeyHeader, "owner-first-outage")
-					send = func(handler http.Handler) *httptest.ResponseRecorder {
-						answer := httptest.NewRecorder()
-						handler.ServeHTTP(answer, request)
-						return answer
-					}
-				} else {
-					var setup http.Handler
-					setup, database, deps = newTestServer(t, testServerOptions{})
-					createReferenceAPIProject(t, setup, project)
-					send = func(handler http.Handler) *httptest.ResponseRecorder {
-						return dispatchRequest(t, handler, http.MethodPost, "/api/"+version+"/issues", map[string]any{
-							"project": project, "title": title, "spec": markdown, "force": true,
-						}, "alice")
-					}
+		t.Run(version, func(t *testing.T) {
+			var database *store.Store
+			var deps Deps
+			var send func(http.Handler) *httptest.ResponseRecorder
+			project, title, markdown, status := "CREATE", "Owner-first issue", "The new issue's specification.\n", http.StatusCreated
+			if version == "outage" {
+				rig := newOutageRig(t)
+				database, deps, project, title, status = rig.database, rig.deps, brokerTestProject, "Legion outage 1", http.StatusOK
+				markdown = fmt.Sprintf("Legion opened this outage for project %s. Its undelivered obligations are recorded in the comments until the outage ends.", project)
+				request := rig.caller.presenting(t, http.MethodPost, rig.path, "daemon", outageJoin(1, 11, "A/x", "launch refused: no pod"))
+				request.Header.Set(contracts.IdempotencyKeyHeader, "owner-first-outage")
+				send = func(handler http.Handler) *httptest.ResponseRecorder {
+					answer := httptest.NewRecorder()
+					handler.ServeHTTP(answer, request)
+					return answer
 				}
-				call, pid := oneConnectionHandler(t, deps)
-				awaitSettledDocuments(t, database)
-				var baseline int64
-				if err := database.Pool.QueryRow(t.Context(), `select coalesce(max(id), 0) from events`).Scan(&baseline); err != nil {
-					t.Fatal(err)
+			} else {
+				var setup http.Handler
+				setup, database, deps = newTestServer(t, testServerOptions{})
+				createReferenceAPIProject(t, setup, project)
+				send = func(handler http.Handler) *httptest.ResponseRecorder {
+					return dispatchRequest(t, handler, http.MethodPost, "/api/"+version+"/issues", map[string]any{
+						"project": project, "title": title, "spec": markdown, "force": true,
+					}, "alice")
 				}
-				key := project + "-1"
-				held := store.IssueOwner(key)
-				if kind == "project" {
-					held = store.ProjectOwner(project)
-				}
-				var answer *httptest.ResponseRecorder
-				holdWriterBehindOwnerLock(t, "createIssueFrom "+version+" held on "+kind, lockedItemWrite{
-					database: database,
-					owner:    held,
-					pid:      pid,
-					writes:   "the project counter, issue, primary document and creation events",
-					call: func() string {
-						answer = send(call)
-						return fmt.Sprintf("status=%d body=%s", answer.Code, answer.Body.String())
-					},
-					meanwhile: func(t *testing.T, holder pgx.Tx) {
-						requireCreateWindowWithoutXID(t, holder, pid, held)
-						var next, issues, artifacts int
-						if err := holder.QueryRow(t.Context(), `
+			}
+			call, pid := oneConnectionHandler(t, deps)
+			awaitSettledDocuments(t, database)
+			var baseline int64
+			if err := database.Pool.QueryRow(t.Context(), `select coalesce(max(id), 0) from events`).Scan(&baseline); err != nil {
+				t.Fatal(err)
+			}
+			key := project + "-1"
+			held := store.ProjectOwner(project)
+			var answer *httptest.ResponseRecorder
+			holdWriterBehindOwnerLock(t, "createIssueFrom "+version+" held on its project", lockedItemWrite{
+				database: database,
+				owner:    held,
+				pid:      pid,
+				writes:   "the project counter, issue, primary document and creation events",
+				call: func() string {
+					answer = send(call)
+					return fmt.Sprintf("status=%d body=%s", answer.Code, answer.Body.String())
+				},
+				meanwhile: func(t *testing.T, holder pgx.Tx) {
+					requireCreateWindowWithoutXID(t, holder, pid, held)
+					var next, issues, artifacts int
+					if err := holder.QueryRow(t.Context(), `
 							select next_number, (select count(*) from issues where project_key = $1),
 								(select count(*) from artifacts where project_key = $1)
 							from projects where key = $1
 						`, project).Scan(&next, &issues, &artifacts); err != nil || next != 1 || issues != 0 || artifacts != 0 {
-							t.Fatalf("before owner release next_number/issues/artifacts = %d/%d/%d: %v", next, issues, artifacts, err)
-						}
-					},
-					wrote: func(t *testing.T) {
-						if answer.Code != status {
-							t.Fatalf("create after owner release: status=%d body=%s, want %d", answer.Code, answer.Body.String(), status)
-						}
-						requireCreatedIssueState(t, database, key, project, title, markdown, version == "outage", baseline)
-					},
-				})
+						t.Fatalf("before owner release next_number/issues/artifacts = %d/%d/%d: %v", next, issues, artifacts, err)
+					}
+				},
+				wrote: func(t *testing.T) {
+					if answer.Code != status {
+						t.Fatalf("create after owner release: status=%d body=%s, want %d", answer.Code, answer.Body.String(), status)
+					}
+					requireCreatedIssueState(t, database, key, project, title, markdown, version == "outage", baseline)
+				},
 			})
-		}
+		})
 	}
 }
 
-func TestIssueCreatesBesidePrecedingKeyedOwnersPreserveTheirOutcome(t *testing.T) {
+// A write that names an issue which a create has not committed yet is refused at once, before it
+// takes a lock, whichever of the two comes first, and succeeds once the create has committed.
+func TestAWriteThatNamesTheNextIssueIsRefusedBesideItsCreate(t *testing.T) {
 	t.Parallel()
-	for _, version := range []string{"v1", "v2", "outage"} {
-		for _, precedingFirst := range []bool{true, false} {
-			t.Run(fmt.Sprintf("%s/preceding_first=%t", version, precedingFirst), func(t *testing.T) {
-				var database *store.Store
-				var deps Deps
-				var send func(http.Handler, context.Context) *httptest.ResponseRecorder
-				project, title, markdown, status := "CREATE", "Rolling issue", "The new issue's specification.\n", http.StatusCreated
-				if version == "outage" {
-					rig := newOutageRig(t)
-					database, deps, project, title, status = rig.database, rig.deps, brokerTestProject, "Legion outage 1", http.StatusOK
-					markdown = fmt.Sprintf("Legion opened this outage for project %s. Its undelivered obligations are recorded in the comments until the outage ends.", project)
-					send = func(handler http.Handler, ctx context.Context) *httptest.ResponseRecorder {
-						request := rig.caller.presenting(t, http.MethodPost, rig.path, "daemon", outageJoin(1, 11, "A/x", "launch refused: no pod"))
-						request.Header.Set(contracts.IdempotencyKeyHeader, "rolling-owner-outage")
-						answer := httptest.NewRecorder()
-						handler.ServeHTTP(answer, request.WithContext(ctx))
-						return answer
-					}
-				} else {
-					var setup http.Handler
-					setup, database, deps = newTestServer(t, testServerOptions{})
-					createReferenceAPIProject(t, setup, project)
-					send = func(handler http.Handler, ctx context.Context) *httptest.ResponseRecorder {
-						answer := httptest.NewRecorder()
-						handler.ServeHTTP(answer, newDispatchRequest(t, http.MethodPost, "/api/"+version+"/issues", map[string]any{
-							"project": project, "title": title, "spec": markdown, "force": true,
-						}, "alice").WithContext(ctx))
-						return answer
+	const project, moved, key = "CREATE", "OTHER-3", "CREATE-1"
+	title, markdown := "The next issue", "The new issue's specification.\n"
+	for _, write := range []struct {
+		name    string
+		method  string
+		path    string
+		body    map[string]any
+		refused int
+		code    string
+	}{
+		{"a design gates publication", http.MethodPut, "/api/v1/issues/" + key + "/design-gates", map[string]any{"gates": []any{}}, http.StatusNotFound, "ISSUE_NOT_FOUND"},
+		{"a new parent", http.MethodPatch, "/api/v1/issues/" + moved, map[string]any{"parent": key}, http.StatusBadRequest, "PARENT_INPUT"},
+		{"a new parent and a rank move", http.MethodPatch, "/api/v1/issues/" + moved, map[string]any{
+			"parent": key, "rank": map[string]string{"after": "OTHER-1", "before": "OTHER-2"},
+		}, http.StatusBadRequest, "PARENT_INPUT"},
+	} {
+		for _, createFirst := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s/create_first=%t", write.name, createFirst), func(t *testing.T) {
+				setup, database, deps := newTestServer(t, testServerOptions{})
+				createReferenceAPIProject(t, setup, project)
+				createReferenceAPIProject(t, setup, "OTHER")
+				for _, seeded := range []string{"OTHER-1", "OTHER-2", moved} {
+					if issue := createdIssue(t, seeded, dispatchRequest(t, setup, http.MethodPost, "/api/v1/issues", map[string]any{
+						"project": "OTHER", "title": seeded, "spec": "Existing work.\n", "force": true,
+					}, "alice")); issue.Key != seeded {
+						t.Fatalf("seeded %s as %s", seeded, issue.Key)
 					}
 				}
-				trace := storetest.NewStatementGate()
+				gate := storetest.NewStatementGate()
 				config := database.Pool.Config()
-				config.ConnConfig.Tracer = multitracer.New(config.ConnConfig.Tracer, trace)
-				handler, newPID := oneConnectionHandlerOn(t, deps, config)
-				oldStore, oldPID := oneConnectionStoreOn(t, database.Pool.Config())
+				config.ConnConfig.Tracer = multitracer.New(config.ConnConfig.Tracer, gate)
+				creating, _ := oneConnectionHandlerOn(t, deps, config)
+				writing, writer := oneConnectionHandler(t, deps)
 				awaitSettledDocuments(t, database)
 				var baseline int64
 				if err := database.Pool.QueryRow(t.Context(), `select coalesce(max(id), 0) from events`).Scan(&baseline); err != nil {
 					t.Fatal(err)
 				}
-				key := project + "-1"
-				ctx, cancel := context.WithCancel(testwait.Context(t))
-				oldAtRead, newAtWrite := make(chan struct{}), make(chan struct{})
-				oldResume, newResume := make(chan struct{}), make(chan struct{})
-				releaseOld := sync.OnceFunc(func() { close(oldResume) })
-				releaseNew := sync.OnceFunc(func() { close(newResume) })
-				oldFinished, newFinished := make(chan struct{}), make(chan struct{})
-				oldAnswered := make(chan sourceRollOldResult, 1)
-				newAnswered := make(chan *httptest.ResponseRecorder, 1)
-				oldStarted, newStarted := false, false
-				t.Cleanup(func() {
-					cancel()
-					releaseOld()
-					releaseNew()
-					if oldStarted {
-						testwait.Receive(t, "the preceding keyed owner to stop", oldFinished)
+				send := func() *httptest.ResponseRecorder {
+					return dispatchRequest(t, writing, write.method, write.path, write.body, "alice")
+				}
+				refuse := func(when string) {
+					answered := make(chan *httptest.ResponseRecorder, 1)
+					go func() { answered <- send() }()
+					answer := testwait.Receive(t, write.name+" "+when, answered)
+					if got := decodeBody[refusalAnswer](t, answer); answer.Code != write.refused || got.Code != write.code {
+						t.Fatalf("%s %s answered %d %s, want %d %s", write.name, when, answer.Code, answer.Body.String(), write.refused, write.code)
 					}
-					if newStarted {
-						testwait.Receive(t, "the successor issue create to stop", newFinished)
-					}
-				})
-				trace.Arm(func(data pgx.TraceQueryStartData) bool {
-					return !precedingFirst && strings.Contains(data.SQL, "set next_number = next_number + 1")
+					requireCreateRollBackendWithoutXID(t, database, writer)
+				}
+				if !createFirst {
+					refuse("before the create")
+				}
+				numbering, resume := make(chan struct{}), make(chan struct{})
+				release := sync.OnceFunc(func() { close(resume) })
+				testcleanup.Add(t, release)
+				gate.Arm(func(data pgx.TraceQueryStartData) bool {
+					return strings.Contains(data.SQL, "set next_number = next_number + 1")
 				}, func(ctx context.Context, _ *pgx.Conn) {
-					close(newAtWrite)
+					close(numbering)
 					select {
-					case <-newResume:
+					case <-resume:
 					case <-ctx.Done():
 					}
 				})
-				startOld := func() {
-					oldStarted = true
-					go func() {
-						defer close(oldFinished)
-						oldAnswered <- createRollPrecedingIssueGate(ctx, oldStore, key, func() {
-							close(oldAtRead)
-							if precedingFirst {
-								select {
-								case <-oldResume:
-								case <-ctx.Done():
-								}
-							}
-						})
-					}()
+				created := make(chan *httptest.ResponseRecorder, 1)
+				go func() {
+					answer := httptest.NewRecorder()
+					creating.ServeHTTP(answer, newDispatchRequest(t, http.MethodPost, "/api/v1/issues", map[string]any{
+						"project": project, "title": title, "spec": markdown, "force": true,
+					}, "alice"))
+					created <- answer
+				}()
+				sourceRollAwaitMilestone(t, "the create, after its last lock and before its first write", numbering, created)
+				refuse("beside the open create")
+				release()
+				if answer := testwait.Receive(t, "the create", created); answer.Code != http.StatusCreated {
+					t.Fatalf("the create answered %d %s, want 201", answer.Code, answer.Body.String())
 				}
-				startNew := func() {
-					newStarted = true
-					go func() {
-						defer close(newFinished)
-						newAnswered <- send(handler, ctx)
-					}()
+				requireCreatedIssueState(t, database, key, project, title, markdown, false, baseline)
+				if answer := send(); answer.Code != http.StatusOK {
+					t.Fatalf("%s after the create answered %d %s, want 200", write.name, answer.Code, answer.Body.String())
 				}
-				if precedingFirst {
-					startOld()
-					sourceRollAwaitMilestone(t, "preceding gate's owner acquisition and missing-issue read", oldAtRead, oldAnswered)
-					startNew()
-					if answer, early := storetest.WaitForQueuedBehindBackend(t, database, oldPID, newPID, newAnswered); early {
-						t.Fatalf("issue create answered before waiting on preceding keyed owner: %d %s", answer.Code, answer.Body.String())
-					}
-					requireCreateRollBackendWithoutXID(t, database, newPID)
-					releaseOld()
-					releaseNew()
-				} else {
-					startNew()
-					sourceRollAwaitMilestone(t, "successor create before its first counter write", newAtWrite, newAnswered)
-					startOld()
-					if answer, early := storetest.WaitForQueuedBehindBackend(t, database, newPID, oldPID, oldAnswered); early {
-						t.Fatalf("preceding keyed owner answered before waiting on issue creation: %+v", answer)
-					}
-					requireCreateRollBackendWithoutXID(t, database, oldPID)
-					releaseNew()
-				}
-				newAnswer := testwait.Receive(t, "the successor issue create beside a preceding keyed owner", newAnswered)
-				if newAnswer.Code != status {
-					t.Fatalf("issue create beside preceding keyed owner: %d %s, want %d", newAnswer.Code, newAnswer.Body.String(), status)
-				}
-				oldAnswer := testwait.Receive(t, "the preceding keyed owner result", oldAnswered)
-				wantStatus := http.StatusOK
-				if precedingFirst {
-					wantStatus = http.StatusNotFound
-				}
-				if oldAnswer.err != nil || oldAnswer.status != wantStatus {
-					t.Fatalf("preceding keyed owner: %+v, want status %d", oldAnswer, wantStatus)
-				}
-				requireCreatedIssueState(t, database, key, project, title, markdown, version == "outage", baseline)
-				if repeated := createRollPrecedingIssueGate(ctx, oldStore, key, func() {}); repeated.err != nil || repeated.status != http.StatusOK {
-					t.Fatalf("preceding keyed owner repeat: %+v, want success", repeated)
-				}
-				var publications, gates int
-				if err := database.Pool.QueryRow(t.Context(), `select
-					(select count(*) from design_gate_publications where issue = $1),
-					(select count(*) from design_gates where issue = $1)`, key).Scan(&publications, &gates); err != nil || publications != 1 || gates != 0 {
-					t.Fatalf("preceding gate publication rows=%d gates=%d error=%v, want one empty publication", publications, gates, err)
-				}
-				requireCreatedIssueState(t, database, key, project, title, markdown, version == "outage", baseline)
 			})
 		}
 	}
-}
-
-func createRollPrecedingIssueGate(ctx context.Context, database *store.Store, key string, afterRead func()) sourceRollOldResult {
-	tx, err := database.Pool.Begin(ctx)
-	if err != nil {
-		return sourceRollOldResult{status: http.StatusInternalServerError, err: err}
-	}
-	defer tx.Rollback(ctx)
-	var issue string
-	err = store.LockOwnerAndRead(ctx, tx, store.IssueOwner(key), `
-		select key from issues where key = $1
-	`, []any{key}, &issue)
-	afterRead()
-	if errors.Is(err, pgx.ErrNoRows) {
-		return sourceRollOldResult{status: http.StatusNotFound}
-	}
-	if err != nil {
-		return sourceRollOldResult{status: http.StatusInternalServerError, err: err}
-	}
-	if _, _, err := writeDesignGates(ctx, tx, issue, []issueDesignGate{}, designGatePublication{
-		by: model.Actor{Kind: "user", ID: "alice"},
-	}); err != nil {
-		return sourceRollOldResult{status: http.StatusInternalServerError, err: err}
-	}
-	if err := tx.Commit(ctx); err != nil {
-		return sourceRollOldResult{status: http.StatusInternalServerError, err: err}
-	}
-	return sourceRollOldResult{status: http.StatusOK}
 }
 
 func requireCreateRollBackendWithoutXID(t *testing.T, database *store.Store, pid uint32) {
@@ -1076,7 +994,7 @@ func requireCreateWindowWithoutXID(t *testing.T, holder pgx.Tx, pid uint32, owne
 	if err := holder.QueryRow(t.Context(), `
 		select a.backend_xid::text, exists (
 			select 1 from pg_locks l where l.pid = a.pid and l.locktype = 'transactionid' and l.granted
-		), (select count(*) from pg_locks l where l.pid = pg_backend_pid() and l.locktype = 'advisory' and l.granted),
+		), (select count(*) from pg_locks l where l.pid = pg_backend_pid() and l.locktype = 'advisory' and l.granted`+advisorystore.WithoutRequestKeyHolder+`),
 		exists (
 			select 1 from pg_locks h join pg_locks w
 			  on w.locktype = h.locktype and w.database = h.database

@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
@@ -54,7 +55,7 @@ func TestTheKeyedCommitCostsTheSameUnderFiveThousandHeldLocks(t *testing.T) {
 		}
 		var count int
 		if err := database.Pool.QueryRow(ctx, `
-			select count(*) from pg_locks where pid = $1 and locktype = 'advisory' and granted
+			select count(*) from pg_locks where pid = $1 and locktype = 'advisory' and granted`+advisorystore.WithoutRequestKeyHolder+`
 		`, holder.PgConn().PID()).Scan(&count); err != nil {
 			t.Fatalf("count the holder's advisory locks: %v", err)
 		}

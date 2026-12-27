@@ -19,6 +19,21 @@ func CheckRequiredVersions(ctx context.Context, databaseURL string) (*pgmigrate.
 	return checkVersions(ctx, databaseURL, true)
 }
 
+// Missing answers the versions, among those given, that this build holds no migration for.
+func Missing(versions ...int) ([]int, error) {
+	migrations, err := embeddedMigrations()
+	if err != nil {
+		return nil, fmt.Errorf("migrations refused: %w", err)
+	}
+	var missing []int
+	for _, version := range versions {
+		if !slices.ContainsFunc(migrations, func(m pgmigrate.Migration) bool { return m.Version == version }) {
+			missing = append(missing, version)
+		}
+	}
+	return missing, nil
+}
+
 func checkVersions(ctx context.Context, databaseURL string, requiredOnly bool) (*pgmigrate.VersionCheck, error) {
 	migrations, err := pgmigrate.Load(migrationFiles, "migrations")
 	if err != nil {

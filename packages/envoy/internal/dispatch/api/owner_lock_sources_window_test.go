@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 )
 
 func TestPutArchitectureSourceWaitsForProjectOwnerWithoutXID(t *testing.T) {
@@ -112,7 +113,7 @@ func requireSourceWindowWithoutXID(t *testing.T, holder pgx.Tx, pid uint32) {
 	if err := holder.QueryRow(context.Background(), `
 		select a.backend_xid::text, exists (
 			select 1 from pg_locks l where l.pid = a.pid and l.locktype = 'transactionid' and l.granted
-		), (select count(*) from pg_locks l where l.pid = pg_backend_pid() and l.locktype = 'advisory' and l.granted),
+		), (select count(*) from pg_locks l where l.pid = pg_backend_pid() and l.locktype = 'advisory' and l.granted`+advisorystore.WithoutRequestKeyHolder+`),
 		exists (
 			select 1 from pg_locks h join pg_locks w
 			  on w.locktype = h.locktype and w.database = h.database

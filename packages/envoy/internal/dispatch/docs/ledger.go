@@ -49,6 +49,7 @@ type Ledger struct {
 	afterWrites  []WriteStep
 	artifacts    map[string]refs.DocumentAddress
 	issues       map[string]struct{}
+	createdRooms map[string]struct{}
 	rooms        map[string]*pendingRoom
 	lockedRooms  map[string]*appendGateRead
 	numbers      map[string]int
@@ -164,6 +165,9 @@ func (l *Ledger) runQueue(ctx context.Context, after func(context.Context) error
 	queue := l.queue
 	l.queue = nil
 	batch := store.NewWriteBatch(ctx)
+	for key := range l.issues {
+		batch.Creates(store.IssueOwner(key))
+	}
 	for _, step := range queue {
 		if err := step(&batch); err != nil {
 			return batch.SendFailed(ctx, l.writer, err)
@@ -444,11 +448,26 @@ func (l *Ledger) forgetHeldOwner(artifactID string) {
 	}
 }
 
-func (l *Ledger) RegisterPendingIssue(key string) {
+// RegisterPendingIssue records that the ledger's transaction creates the issue key, with the
+// document spec as its spec. References resolve to the issue before its row is written, and the
+// transaction takes neither the issue's owner lock (store.WriteBatch.Creates) nor the spec's room
+// lock: every other write reads that an issue exists before it locks it, and the spec's id is one
+// that the create made. Both end with the transaction, since another one has a ledger of its own.
+func (l *Ledger) RegisterPendingIssue(key, spec string) {
 	if l.issues == nil {
 		l.issues = make(map[string]struct{}, 1)
+		l.createdRooms = make(map[string]struct{}, 1)
 	}
 	l.issues[key] = struct{}{}
+	l.createdRooms[spec] = struct{}{}
+}
+
+func (l *Ledger) createsRoom(tx pgx.Tx, room string) bool {
+	if l == nil || (l.tx != tx && l.writer != tx) {
+		return false
+	}
+	_, creates := l.createdRooms[room]
+	return creates
 }
 
 func (l *Ledger) PendingIssue(key string) bool {

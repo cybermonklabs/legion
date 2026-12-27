@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -58,16 +59,23 @@ func QueueBoundedRead(b *pgx.Batch, d time.Duration) {
 
 const defaultStatementTimeout = advisorystore.DefaultStatementTimeout
 
-// RecordDefaultStatementTimeoutQuery keeps the statement_timeout in force in
-// defaultStatementTimeout, session-level (set_config(…, false)), as current_setting shows it. A
-// test that counts what a request sends on the wire (storetest.SentStore) sees it as the first
-// statement of each connection a pool opens (storetest.SentStatement.ConnectionFirst), whichever
-// request opens it, and leaves that one out of the request's count.
-const RecordDefaultStatementTimeoutQuery = `select set_config('` + defaultStatementTimeout + `', current_setting('statement_timeout'), false)`
+// OpenSessionQuery is the one statement that every connection of this build sends as it opens, and
+// again after a reset of its session (resetSession). It keeps the statement_timeout in force in
+// defaultStatementTimeout, session-level (set_config(…, false)), as current_setting shows it, and
+// takes the lock that marks the session as one of a build that knows request_keys.holder
+// (advisorystore.RequestKeyHolder), beside the setting dispatch.request_key_holder that the session
+// starts with. A test that counts what a request sends on the wire (storetest.SentStore) sees it as
+// the first statement of each connection a pool opens (storetest.SentStatement.ConnectionFirst),
+// whichever request opens it, and leaves that one out of the request's count.
+var OpenSessionQuery = func() string {
+	marker, _ := advisorystore.ShareRequestKeyHolder().Fragment()
+	return `select set_config('` + defaultStatementTimeout + `', current_setting('statement_timeout'), false), ` +
+		strings.TrimPrefix(marker, "select ")
+}()
 
-func recordDefaultStatementTimeout(ctx context.Context, conn *pgconn.PgConn) error {
-	if _, err := conn.Exec(ctx, RecordDefaultStatementTimeoutQuery).ReadAll(); err != nil {
-		return fmt.Errorf("record the session's default statement_timeout: %w", err)
+func openSession(ctx context.Context, conn *pgconn.PgConn) error {
+	if _, err := conn.Exec(ctx, OpenSessionQuery).ReadAll(); err != nil {
+		return fmt.Errorf("open the session: %w", err)
 	}
 	return nil
 }

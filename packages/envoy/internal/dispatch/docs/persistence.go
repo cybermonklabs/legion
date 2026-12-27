@@ -224,7 +224,7 @@ func lockDocumentRoom(ctx context.Context, tx pgx.Tx, room string) error {
 	matching := ledger != nil && (ledger.tx == tx || ledger.writer == tx)
 	if matching {
 		ledger.dropMembersAhead(room)
-		if _, held := ledger.lockedRooms[room]; held {
+		if _, held := ledger.lockedRooms[room]; held || ledger.createsRoom(tx, room) {
 			return nil
 		}
 	}

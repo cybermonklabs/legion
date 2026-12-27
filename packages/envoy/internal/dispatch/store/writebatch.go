@@ -17,6 +17,7 @@ type WriteBatch struct {
 	advisory advisorystore.Batch
 	last     []*lastStatement
 	run      string
+	created  map[Owner]struct{}
 }
 
 type lastStatement struct {
@@ -51,6 +52,16 @@ func NewWriteBatch(ctx context.Context) WriteBatch {
 }
 
 func (b *WriteBatch) Run() string { return b.run }
+
+// Creates names owner as one that the batch's transaction creates, so the batch takes no lock of it
+// (QueueLockOwner). Name an owner only where no other transaction can wait for its lock or hold it
+// before the commit.
+func (b *WriteBatch) Creates(owner Owner) {
+	if b.created == nil {
+		b.created = make(map[Owner]struct{}, 1)
+	}
+	b.created[owner] = struct{}{}
+}
 
 const LatestEventID = `(select pg_catalog.currval(pg_catalog.pg_get_serial_sequence('events', 'id')))`
 

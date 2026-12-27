@@ -280,7 +280,7 @@ func TestALockWaitWhosePrepareQueuesBehindATableLockWaitsPastTheRolesDefault(t *
 				return
 			}
 			var held bool
-			if err := tx.QueryRow(ctx, `select exists (select 1 from pg_locks where pid = pg_backend_pid() and locktype = 'advisory' and granted)`).Scan(&held); err != nil {
+			if err := tx.QueryRow(ctx, `select exists (select 1 from pg_locks where pid = pg_backend_pid() and locktype = 'advisory' and granted`+advisorystore.WithoutRequestKeyHolder+`)`).Scan(&held); err != nil {
 				t.Fatalf("read whether the waiter holds its lock: %v", err)
 			}
 			if !held {

@@ -13,6 +13,10 @@ body: |-
   events before it writes or locks a row, so it holds no transaction id while it waits for
   another writer. This covers the Inbox marks, the architecture and spec sources, the
   architecture importer, deploy records, merge groups, stack lending and the pull request intake.
+  Each database session that Dispatch opens now holds one shared advisory lock, `request-key-holder`,
+  and has the setting `dispatch.request_key_holder` on, so an operator can tell the sessions of an
+  older build in `pg_locks`. The new command `envoy-dispatch carries <version>...` says whether an
+  image holds each migration that it names, without a database.
   Migration `20261226053908_owner_lock_gate_contract` drops the two functions and the table that
   the retired owner-lock gate kept for earlier builds. It waits up to five minutes for the
   transactions that are open when it starts, and refuses without a change if one remains.
@@ -32,7 +36,7 @@ body: |-
   Session-lock cleanup accepts typed registry unlocks instead of arbitrary SQL strings.
   The keyed-write analyzer separately checks every registry unlock statement and rejects
   writing, unreadable or missing unlock definitions without exempting their callers.
-  Registry lock-order recording retains created-owner and document-room dependencies and includes
+  Registry lock-order recording gives every take its ordinary registry row and includes
   spec-terms restoration and decision-step paths. Readiness wait proofs retain the registry tracer.
   Registry release provenance applies only to a direct send of the registry row's unlock field.
   The advisory-lock analyzer permits bare function-name case labels only in the SQL classifier;

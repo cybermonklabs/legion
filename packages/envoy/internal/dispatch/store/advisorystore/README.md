@@ -23,12 +23,15 @@ Then the order tests (`order_test.go`) build the graph of "taken after" between 
 - a test binary of that run that wrote no record file.
 
 A class is a registry row's name.
-`CreatedOwner` and `CreatedRoom` annotate raw records with ` (created)` when a transaction creates an owner or document room.
-`NewGraph` removes that annotation from both held and taken endpoints, so created and ordinary acquisitions of the same row have one graph identity.
-The annotation preserves provenance; it proves neither that a take cannot block nor that its physical advisory key differs from another take's.
-Every blocking acquisition contributes the same dependencies with or without the annotation.
 Current write routes check that an issue exists before locking an issue key supplied by a request (`api/issue_key_census_test.go`).
 That check remains independent of the graph and grants no graph exemption.
+
+A create of an issue takes neither the owner lock of the issue that it numbers nor the room lock of that issue's spec.
+It tells its transaction's ledger what it creates (`docs.Ledger.RegisterPendingIssue`), and the ledger and its write batch send no lock for either (`store.WriteBatch.Creates`).
+The room's id is one that the create made itself.
+An issue's key can be guessed, but every write reads that an issue exists before it locks it, and an issue exists for another transaction only once its create committed.
+So no other transaction can hold either key, and the create has nothing to wait for or to hold back.
+What the ledger holds ends with its transaction: a later transaction on the same request takes the issue's lock as any other does.
 
 A try never waits, so it adds no edge into what it took.
 A move between equal neighbours, which tries the `issue-rank` key of each of its projects after its owner locks (`boardrank.TryRankKeys`), therefore adds no edge from an owner lock into `issue-rank`.
@@ -67,7 +70,8 @@ The row retains its transaction take on the same key, which a reversal also take
 
 `Order` places `issue-rank` before `document-room` and `spec-terms`.
 A PATCH that moves an issue's rank takes `issue-rank` first (`writeIssue`), then the rooms of the issue's documents when it closes an issue with an open ask, and `spec-terms` when it also moves the issue under a spec root.
-A create's annotated document-room acquisition is the same graph row as any other document-room acquisition; a reverse dependency fails the order check.
+No write takes a room and then `issue-rank`: a create takes `issue-rank` after its document work, and takes no lock of its spec's room.
+A write that creates a project document takes that document's owner lock as soon as the document has its id, and then its room.
 
 `document-room` comes before `spec-terms`.
 A write that carries an approval under a configured spec root takes every document room that its work needs before it takes the root's `spec-terms`, and holds each room to the end of its transaction.
@@ -78,6 +82,7 @@ A version write that carries no approval takes no terms, and no room that its wo
 The published order is `Order`, which `TestTheREADMEStatesThePublishedOrder` (`order_note_test.go`) holds this list to:
 
 <!-- advisory lock order -->
+- `request-key-holder`
 - `duty-lease`
 - `deploy-program`
 - `migration`

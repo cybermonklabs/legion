@@ -654,4 +654,9 @@ execute fixture_going_plan_writes(:'plan_run') \g /dev/null
 \echo '# captured at cae6f56f36ef4ce9076d94498669f9b6754a80ee (source: internal/dispatch/api/going_plan_caller.go:37; standalone SQL capture on an isolated database)'
 select 'going-plan-writes', 'exclusive', 'transaction', 'run=' || :'plan_run', * from fixture_advisory_locks;
 rollback;
+
+select pg_try_advisory_lock_shared(20261224, 3158) \g /dev/null
+\echo '# captured at 262ef298ddfc66b5bd8d0f5e8219ce6eceffa5dd (the marker of a session that knows request_keys.holder; standalone SQL capture on an isolated database)'
+select 'request-key-holder', 'tried', 'session', '', * from fixture_advisory_locks;
+select pg_advisory_unlock_shared(20261224, 3158) \g /dev/null
 \endif

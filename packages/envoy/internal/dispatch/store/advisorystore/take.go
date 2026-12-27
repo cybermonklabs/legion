@@ -450,6 +450,14 @@ func FillMeaningVectorsBatch(ctx context.Context, q RowQuerier, limit int) (writ
 	return written, done, paused, err
 }
 
+// ShareRequestKeyHolder marks a session as one of a build that knows request_keys.holder. A session
+// takes it as it opens, in the statement of its connect hook (Fragment), and keeps it until it ends.
+func ShareRequestKeyHolder() Take { return take(&RequestKeyHolder, Tried, Session, "") }
+
+// WithoutRequestKeyHolder ends the condition of a read of pg_locks that asks which locks a session
+// took for its work, and leaves out the one that every session of this build holds from its start.
+const WithoutRequestKeyHolder = ` and (classid = 20261224 and objid = 3158 and objsubid = 2) is not true`
+
 // LockGitHubSnippetCache takes the lock of the snippet cache's publication and prune.
 func LockGitHubSnippetCache() Take { return take(&GitHubSnippetCache, Exclusive, Transaction, "") }
 

@@ -135,3 +135,5 @@ going-plan-writes|exclusive|transaction|run=00000000-0000-4000-8000-000000000003
 build-announce|tried|session||advisory|1145130574|1330990659|1|ExclusiveLock
 # captured at e69a507f7053bbce2291d1360eba99829a97312d (source: internal/dispatch/store/session_lock.go:241,289,380; isolated SQL capture)
 going-plan-writes|tried|session|run=00000000-0000-4000-8000-000000000003|advisory|2820482358|4288364743|1|ExclusiveLock
+# captured at 262ef298ddfc66b5bd8d0f5e8219ce6eceffa5dd (the marker of a session that knows request_keys.holder; standalone SQL capture on an isolated database)
+request-key-holder|tried|session||advisory|20261224|3158|2|ShareLock

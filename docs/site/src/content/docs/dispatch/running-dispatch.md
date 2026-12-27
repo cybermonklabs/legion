@@ -1497,6 +1497,11 @@ out, where the server would run. On the Kubernetes component
 app's account, with the app's Cloud SQL Auth Proxy sidecar and its `DATABASE_URL`; the README
 gives the commands.
 
+`envoy-dispatch carries <version>...` says whether an image holds each migration that you name, such
+as `envoy-dispatch carries 20261224003158`, and reads no database. It exits 0 when the image holds
+them all, 1 with a line for each one that it lacks, and 2 when an argument is no version. An image
+from before this command also exits 2, so a deployment can ask any image and go on only on 0.
+
 Dispatch has no pre-deploy migration census: `envoy-dispatch census` with no flag exits 2. CI
 lints each migration a change adds with Squawk, a maintained PostgreSQL migration linter.
 Dispatch applies each migration, in `envoy-dispatch migrate` or at a start with the step off,

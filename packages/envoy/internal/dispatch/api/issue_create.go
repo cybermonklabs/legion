@@ -23,7 +23,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
@@ -491,15 +490,6 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 	// and run in the write phase after the artifact's insert. An issue created without
 	// a spec gets an empty primary document.
 	key := fmt.Sprintf("%s-%d", input.Project, number)
-	r = r.WithContext(advisorystore.CreatedRoom(advisorystore.CreatedOwner(r.Context(), store.IssueOwner(key).LockKey()), artifactID))
-	if err := boardrank.Lock(r.Context(), tx, input.Project); err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	if err := store.LockOwner(r.Context(), tx, store.IssueOwner(key)); err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
 	actorJSON, err := encodeJSON(actor)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -529,7 +519,7 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 	// (docs.addressOfDocument), and a spec citing the issue it opens, by key or at that
 	// address, resolves to the two rows (refs.Pending). parentKey is "" for a root issue, the
 	// null parent_key the insert below writes.
-	ledger.RegisterPendingIssue(key)
+	ledger.RegisterPendingIssue(key, artifactID)
 	ledger.RegisterPendingArtifact(artifactID, refs.DocumentAddress{
 		RefKey:        key + "/spec",
 		IssueKey:      key,
@@ -562,6 +552,10 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 	)
 
 	// The write phase: the statements from here on run back to back.
+	if err := boardrank.Lock(r.Context(), tx, input.Project); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	var written int
 	var projectDefaultAssignee string
 	if err := tx.QueryRow(r.Context(), `

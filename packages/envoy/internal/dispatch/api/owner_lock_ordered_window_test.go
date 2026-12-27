@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 )
 
 func TestKeepDecisionWaitsForIssueOwnerWithoutXID(t *testing.T) {
@@ -210,7 +211,7 @@ func requireOrderedOwnerWait(t *testing.T, holder pgx.Tx, pid uint32, owner stor
 		select a.backend_xid::text,
 		       exists (select 1 from pg_locks where pid = a.pid and locktype = 'transactionid' and granted),
 		       (select count(*) from pg_locks where pid = pg_backend_pid() and locktype = 'advisory' and granted
-		        and database = (select oid from pg_database where datname = current_database())),
+		        and database = (select oid from pg_database where datname = current_database())`+advisorystore.WithoutRequestKeyHolder+`),
 		       exists (
 		           select 1 from pg_locks held join pg_locks waiting
 		             on waiting.locktype = held.locktype and waiting.database = held.database

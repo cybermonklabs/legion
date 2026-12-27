@@ -5,6 +5,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"strconv"
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -70,6 +71,36 @@ func storeCensus(ctx context.Context, databaseURL string, sizing, verbose bool, 
 	if report.Refused() {
 		return 1
 	}
+	return 0
+}
+
+// carries says whether this build holds each migration that args name by version, without a database.
+func carries(args []string, out, errOut io.Writer) int {
+	if len(args) == 0 {
+		fmt.Fprintln(errOut, "carries: name at least one migration version, such as 20261224003158")
+		return 2
+	}
+	versions := make([]int, len(args))
+	for i, arg := range args {
+		version, err := strconv.Atoi(arg)
+		if err != nil {
+			fmt.Fprintf(errOut, "carries: %q is not a migration version\n", arg)
+			return 2
+		}
+		versions[i] = version
+	}
+	missing, err := store.Missing(versions...)
+	if err != nil {
+		fmt.Fprintf(errOut, "carries: %v\n", err)
+		return 2
+	}
+	for _, version := range missing {
+		fmt.Fprintf(out, "carries: this build has no migration %d\n", version)
+	}
+	if len(missing) > 0 {
+		return 1
+	}
+	fmt.Fprintf(out, "carries: this build has each of the %d migrations named\n", len(versions))
 	return 0
 }
 

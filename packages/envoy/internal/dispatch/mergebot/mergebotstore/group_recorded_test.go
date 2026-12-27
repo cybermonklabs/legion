@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -184,7 +185,7 @@ func TestRecordGroupWaitsForProjectOwnersWithoutXID(t *testing.T) {
 			}
 			var advisory int
 			if err := holder.QueryRow(ctx, `select count(*) from pg_locks where pid = pg_backend_pid()
-				and locktype = 'advisory' and granted`).Scan(&advisory); err != nil || advisory != 1 {
+				and locktype = 'advisory' and granted`+advisorystore.WithoutRequestKeyHolder).Scan(&advisory); err != nil || advisory != 1 {
 				t.Fatalf("project holder has %d advisory locks, %v; want only its project owner", advisory, err)
 			}
 			select {

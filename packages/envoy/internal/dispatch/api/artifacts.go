@@ -39,7 +39,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 	"github.com/sjawhar/envoy/internal/fold"
@@ -806,13 +805,6 @@ func (s *server) storeArtifact(
 		if err != nil {
 			s.writeHandlerError(w, r, err)
 			return
-		}
-		r = r.WithContext(advisorystore.CreatedRoom(r.Context(), artifact.ID))
-		documentCtx = advisorystore.CreatedRoom(documentCtx, artifact.ID)
-		if target.IssueKey == nil {
-			created := store.ArtifactOwner(artifact.ID).LockKey()
-			r = r.WithContext(advisorystore.CreatedOwner(r.Context(), created))
-			documentCtx = advisorystore.CreatedOwner(documentCtx, created)
 		}
 		if target.ownsEvents() && target.IssueKey == nil {
 			if err := store.LockOwner(r.Context(), tx, store.ArtifactOwner(artifact.ID)); err != nil {

@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -121,7 +122,7 @@ func requireCutoverOwnerWait(t *testing.T, holder pgx.Tx, pid uint32, answered <
 				and l.database = (select oid from pg_database where datname = current_database())
 				and l.relation = 'project_rank_orders'::regclass and l.mode = 'AccessExclusiveLock' and l.granted),
 			(select count(*) from pg_locks l where l.pid = pg_backend_pid() and l.locktype = 'advisory'
-				and l.database = (select oid from pg_database where datname = current_database()) and l.granted)
+				and l.database = (select oid from pg_database where datname = current_database()) and l.granted`+advisorystore.WithoutRequestKeyHolder+`)
 		from pg_stat_activity a where a.pid = $1 and a.datname = current_database()
 	`, pid).Scan(&xid, &permanent, &ddl, &held); err != nil {
 		t.Fatalf("read exact cutover backend %d in this database: %v", pid, err)

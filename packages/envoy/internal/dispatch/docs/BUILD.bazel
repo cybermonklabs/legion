@@ -296,6 +296,7 @@ go_test(
         "corpus_rooms_test.go",
         "created_document_event_test.go",
         "created_document_settlement_test.go",
+        "created_locks_test.go",
         "decided_wording_test.go",
         "decision_blocks_test.go",
         "decision_carry_test.go",

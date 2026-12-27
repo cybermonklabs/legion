@@ -15,6 +15,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/explaintest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -71,7 +72,7 @@ func TestAFillHoldsTheKeysOfOnlyTheAsksItCounts(t *testing.T) {
 			where l.locktype = 'advisory' and l.pid = (
 				select pid from pg_locks
 				where locktype = 'advisory' and granted and database = (select oid from pg_database where datname = current_database())
-					and classid = hashtext('backlink_counts')::oid and objid = hashtext($1)::oid and objsubid = 2)
+					and classid = hashtext('backlink_counts')::oid and objid = hashtext($1)::oid and objsubid = 2)`+advisorystore.WithoutRequestKeyHolder+`
 			order by 1`, asks[0], batch)
 		if err == nil {
 			held, err = pgx.CollectRows(rows, pgx.RowTo[string])

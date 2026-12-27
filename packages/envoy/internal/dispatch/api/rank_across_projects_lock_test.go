@@ -10,6 +10,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -220,7 +221,7 @@ func testCrossRankContention(t *testing.T) {
 		testwait.Receive(t, "the cancelled move to return", answer)
 		testwait.Eventually(t, "the cancelled wait's backend to hold and wait for no lock", func() bool {
 			var locks int
-			err := r.db.Pool.QueryRow(context.Background(), `select count(*) from pg_locks where pid = $1 and locktype = 'advisory'`, waiter).Scan(&locks)
+			err := r.db.Pool.QueryRow(context.Background(), `select count(*) from pg_locks where pid = $1 and locktype = 'advisory'`+advisorystore.WithoutRequestKeyHolder, waiter).Scan(&locks)
 			return err == nil && locks == 0
 		})
 		if now := r.written(); now != untouched {

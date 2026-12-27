@@ -143,12 +143,15 @@ func open(ctx context.Context, databaseURL string, sizes PoolSizes, maxConnIdleT
 	return &Store{Pool: &Pool{pool: pool, sizes: sizes}}, nil
 }
 
-var sessionSettings = map[string]string{"jit": "off", "default_transaction_isolation": "read committed"}
+var sessionSettings = map[string]string{
+	"jit": "off", "default_transaction_isolation": "read committed", "dispatch.request_key_holder": "on",
+}
 
-func applySessionSettings(config *pgx.ConnConfig) {
+func openSessions(config *pgx.ConnConfig) {
 	for name, value := range sessionSettings {
 		pgdsn.SetRuntimeParam(config.RuntimeParams, name, value)
 	}
+	config.AfterConnect = openSession
 }
 
 func PoolConfig(databaseURL string) (*pgxpool.Config, error) {
@@ -159,8 +162,7 @@ func PoolConfig(databaseURL string) (*pgxpool.Config, error) {
 	config.AfterConnect = scanTimestampsInUTC
 	advisorystore.TracePool(config)
 	advisorystore.RefreshLiftedPrepares(config.ConnConfig)
-	config.ConnConfig.AfterConnect = recordDefaultStatementTimeout
-	applySessionSettings(config.ConnConfig)
+	openSessions(config.ConnConfig)
 	return config, nil
 }
 
@@ -171,8 +173,7 @@ func ConnConfig(databaseURL string) (*pgx.ConnConfig, error) {
 	}
 	advisorystore.TraceConn(config)
 	advisorystore.RefreshLiftedPrepares(config)
-	config.AfterConnect = recordDefaultStatementTimeout
-	applySessionSettings(config)
+	openSessions(config)
 	return config, nil
 }
 
@@ -664,8 +665,15 @@ func (s *Store) withSessionKey(ctx context.Context, lock advisorystore.Take, key
 	return fn(ctx, conn)
 }
 
+func resetSession(ctx context.Context, conn *pgx.Conn) error {
+	if err := pgmigrate.ResetSession(ctx, conn); err != nil {
+		return err
+	}
+	return openSession(ctx, conn.PgConn())
+}
+
 func unlockSessionKey(conn *pgxpool.Conn, unlock advisorystore.Unlock, key int64, name string) {
-	err := duty.FreeSessionLockThenReset(conn, pgmigrate.ResetSession, unlock)
+	err := duty.FreeSessionLockThenReset(conn, resetSession, unlock)
 	switch {
 	case err == nil:
 	case errors.Is(err, duty.ErrSessionClosed):

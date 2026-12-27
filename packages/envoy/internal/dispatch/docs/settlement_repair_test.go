@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/goroutinetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -564,7 +565,7 @@ func endRoomLockHolders(t *testing.T, service *Service) {
 	if _, err := service.store.Pool.Exec(context.Background(), `
 		select pg_terminate_backend(pid) from pg_locks
 		where locktype = 'advisory' and granted and pid <> pg_backend_pid()
-		  and database = (select oid from pg_database where datname = current_database())
+		  and database = (select oid from pg_database where datname = current_database())`+advisorystore.WithoutRequestKeyHolder+`
 	`); err != nil {
 		t.Errorf("end the sessions holding the document's lock: %v", err)
 	}

@@ -322,8 +322,8 @@ func TestSentStatementsCountTheBytesOfTheRowsEachStatementAnswers(t *testing.T) 
 	}
 }
 
-// A connection's first statement is its pool's connect hook's record of the session's default
-// statement_timeout (store.RecordDefaultStatementTimeoutQuery), marked ConnectionFirst; no later
+// A connection's first statement is the one its pool's connect hook opens the session with
+// (store.OpenSessionQuery), marked ConnectionFirst; no later
 // statement of that connection is, the same text sent again included, and the first statement of a
 // second connection is.
 func TestSentStatementsMarkEachConnectionsFirstStatement(t *testing.T) {
@@ -343,17 +343,17 @@ func TestSentStatementsMarkEachConnectionsFirstStatement(t *testing.T) {
 	}
 	defer second.Release()
 	for _, conn := range []*pgx.Conn{first.Conn(), second.Conn()} {
-		if _, err := conn.PgConn().Exec(ctx, store.RecordDefaultStatementTimeoutQuery).ReadAll(); err != nil {
-			t.Fatalf("send the record again: %v", err)
+		if _, err := conn.PgConn().Exec(ctx, store.OpenSessionQuery).ReadAll(); err != nil {
+			t.Fatalf("send the opening statement again: %v", err)
 		}
 	}
 	var got []string
 	for _, statement := range sent.Statements() {
-		if statement.SQL == store.RecordDefaultStatementTimeoutQuery {
+		if statement.SQL == store.OpenSessionQuery {
 			got = append(got, fmt.Sprintf("%t %s", statement.ConnectionFirst, statement.SQL))
 		}
 	}
-	record := store.RecordDefaultStatementTimeoutQuery
+	record := store.OpenSessionQuery
 	want := []string{"true " + record, "true " + record, "false " + record, "false " + record}
 	if !slices.Equal(got, want) || len(sent.Blind()) != 0 {
 		t.Fatalf("recorded %q, blind %v; want %q: each connection's connect hook first, then the same text sent again", got, sent.Blind(), want)
@@ -585,7 +585,7 @@ func TestSentStatementsEndsARoundTripAtEachSync(t *testing.T) {
 			{kind: RoundTripSync, executed: []string{batchFirst, executeFails}, codes: []string{"", "22012"}},
 		}, run: send(badExecute, 3, "22012")},
 		{name: "interleaved connections", want: []wantTrip{
-			{kind: RoundTripStartup}, {kind: RoundTripSimple, executed: []string{store.RecordDefaultStatementTimeoutQuery}},
+			{kind: RoundTripStartup}, {kind: RoundTripSimple, executed: []string{store.OpenSessionQuery}},
 			simpleRead, {kind: RoundTripSync, prepared: []string{batchFirst}, executed: []string{batchFirst}}, simpleRead,
 		}, run: func(t *testing.T, conn *pgxpool.Conn, pool *store.Pool, sent *SentStatements) {
 			other := acquire(t, pool).Conn()
@@ -709,7 +709,7 @@ func TestSentStatementsNamesEachConnectionsApplication(t *testing.T) {
 			t.Fatalf("application %q: got startup %+v, setup %+v and query %+v", name, startup, setup, query)
 		}
 		if setup.Kind != RoundTripSimple || len(setup.Statements) != 1 ||
-			setup.Statements[0].SQL != store.RecordDefaultStatementTimeoutQuery || !setup.Statements[0].ConnectionFirst {
+			setup.Statements[0].SQL != store.OpenSessionQuery || !setup.Statements[0].ConnectionFirst {
 			t.Fatalf("application %q: setup exchange %+v, want the connect hook's record of the default statement_timeout", name, setup)
 		}
 	}
@@ -783,7 +783,7 @@ func TestSentStatementStringsReadsABoundArray(t *testing.T) {
 				t.Fatal(err)
 			}
 			statements := sent.Statements()
-			if len(statements) != 2 || statements[0].SQL != store.RecordDefaultStatementTimeoutQuery ||
+			if len(statements) != 2 || statements[0].SQL != store.OpenSessionQuery ||
 				!statements[0].ConnectionFirst || statements[1].SQL != tc.sql || len(sent.Blind()) != 0 {
 				t.Fatalf("got %+v, blind %v; want setup, then the array query, and no blind messages", statements, sent.Blind())
 			}

@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/hubtest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/lockstep"
@@ -807,7 +808,7 @@ func TestTaskProgressParsingHoldsNoTransaction(t *testing.T) {
 		        where datname = current_database() and application_name = $1 and xact_start is not null),
 		       (select count(*) from pg_locks l join pg_stat_activity a on a.pid = l.pid
 		        where l.locktype = 'advisory' and l.database = (select oid from pg_database where datname = current_database())
-		          and a.application_name = $1)
+		          and a.application_name = $1`+advisorystore.WithoutRequestKeyHolder+`)
 	`, workerApplication).Scan(&open, &advisory); err != nil {
 		t.Fatalf("read what the worker holds while it counts: %v", err)
 	}
@@ -928,7 +929,7 @@ func TestTaskProgressCancellationReleasesItsWait(t *testing.T) {
 			        where datname = current_database() and application_name = $1 and xact_start is not null),
 			       (select count(*) from pg_locks l join pg_stat_activity a on a.pid = l.pid
 			        where l.database = (select oid from pg_database where datname = current_database())
-			          and a.application_name = $1 and l.locktype = 'advisory')
+			          and a.application_name = $1 and l.locktype = 'advisory'`+advisorystore.WithoutRequestKeyHolder+`)
 		`, workerApplication).Scan(&open, &locks); err != nil {
 			t.Fatalf("read what the worker holds %s: %v", what, err)
 		}

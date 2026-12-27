@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -175,7 +176,7 @@ func requireInboxOwnerWait(t *testing.T, holder pgx.Tx, pid uint32, answered <-c
 		t.Fatalf("operation backend %d has backend_xid=%s while waiting for its project owner", pid, *xid)
 	}
 	var owners int
-	if err := holder.QueryRow(context.Background(), `select count(*) from pg_locks where pid = pg_backend_pid() and locktype = 'advisory' and granted and database = (select oid from pg_database where datname = current_database())`).Scan(&owners); err != nil {
+	if err := holder.QueryRow(context.Background(), `select count(*) from pg_locks where pid = pg_backend_pid() and locktype = 'advisory' and granted and database = (select oid from pg_database where datname = current_database())`+advisorystore.WithoutRequestKeyHolder).Scan(&owners); err != nil {
 		t.Fatal(err)
 	}
 	if owners != 1 {

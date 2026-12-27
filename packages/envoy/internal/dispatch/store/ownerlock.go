@@ -224,13 +224,18 @@ func (read *guardedRead) scan(results pgx.BatchResults) error {
 // it (advisorystore.OwnerWrite), one pg_advisory_xact_lock. Where the read phase took the lock it
 // returns at once; otherwise it waits past the role's default statement_timeout and keeps any
 // bound the transaction set of its own, as every registry take that waits does (advisorystore's
-// lockwait.go).
+// lockwait.go). It queues nothing for an owner that the batch's transaction creates
+// (WriteBatch.Creates).
 func QueueLockOwner(b *WriteBatch, owner Owner) {
+	if _, created := b.created[owner]; created {
+		return
+	}
 	b.queueAdvisory(fmt.Sprintf("lock %s %s", owner.Kind, owner.Key), advisorystore.OwnerWrite(owner.LockKey()))
 }
 
-// QueueOwnerRow queues the event's advisory lock (QueueLockOwner), which returns at once where the
-// transaction took it in its read phase and otherwise waits past the role's default while keeping
+// QueueOwnerRow queues the event's advisory lock (QueueLockOwner), which is not sent for an owner
+// that the transaction creates, returns at once where the transaction took it in its read phase and
+// otherwise waits past the role's default while keeping
 // any bound the transaction set of its own, and then locks its owner row for no key update. The
 // row read has its own snapshot, taken after the lock is granted, and scans the owner's project.
 // It also takes the transaction ID before the event insert draws an event ID.

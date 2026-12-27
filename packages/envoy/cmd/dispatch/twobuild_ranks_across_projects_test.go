@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/lockwaittest"
@@ -362,7 +363,7 @@ func rankAcrossSeparateWait(t *testing.T, ctx context.Context, database *store.S
 	var held []string
 	if err := database.Pool.QueryRow(ctx, `select coalesce(array_agg(format('%s/%s/%s', classid, objid, objsubid)), '{}')
 		from pg_locks where pid = $1 and locktype = 'advisory' and granted
-			and database = (select oid from pg_database where datname = current_database())`, pid).Scan(&held); err != nil {
+			and database = (select oid from pg_database where datname = current_database())`+advisorystore.WithoutRequestKeyHolder, pid).Scan(&held); err != nil {
 		t.Fatalf("read the advisory locks of this build's waiting move: %v", err)
 	}
 	if len(held) > 0 {

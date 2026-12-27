@@ -112,54 +112,6 @@ func TestAStatementOverTwoRowsOrdersThemBothWays(t *testing.T) {
 	}
 }
 
-func TestCreatedAnnotationsKeepEveryBlockingRowEdge(t *testing.T) {
-	t.Parallel()
-	for _, row := range []string{OwnerIssue.Name, OwnerArtifact.Name, DocumentRoom.Name} {
-		for _, endpoint := range []string{"held", "taken", "both"} {
-			t.Run(row+"/"+endpoint, func(t *testing.T) {
-				held, taken := row, row
-				if endpoint != "taken" {
-					held += createdSuffix
-				}
-				if endpoint != "held" {
-					taken += createdSuffix
-				}
-				records := []Record{
-					took("first", []string{IssueRank.Name}, taken),
-					took("second", []string{held}, IssueRank.Name),
-				}
-				graph := NewGraph(records)
-				for _, edge := range []Edge{{IssueRank.Name, row}, {row, IssueRank.Name}} {
-					if _, found := graph[edge]; !found {
-						t.Errorf("blocking dependency %s is missing: %v", edge, graph)
-					}
-				}
-				if cycles := graph.Cycles(nil); len(cycles) != 1 {
-					t.Fatalf("created provenance disconnected the row cycle: %v", cycles)
-				} else if text := cycles[0].String(); !strings.Contains(text, "first") || !strings.Contains(text, "second") {
-					t.Errorf("cycle lost its source sites: %s", text)
-				}
-				if problems := graph.Inversions([]string{IssueRank.Name, row}, nil); len(problems) != 1 {
-					t.Errorf("ordinary-row order should reject exactly the reverse edge: %v", problems)
-				}
-				if records[0].Takes[0].Class != taken || records[1].Held[0].Class != held {
-					t.Error("graph construction changed the raw provenance")
-				}
-			})
-		}
-	}
-}
-
-func TestACreatedTakeInOneStatementOrdersBothRows(t *testing.T) {
-	t.Parallel()
-	graph := NewGraph([]Record{took("batch", nil, OwnerArtifact.Name+createdSuffix, OwnerProject.Name)})
-	for _, edge := range []Edge{{OwnerArtifact.Name, OwnerProject.Name}, {OwnerProject.Name, OwnerArtifact.Name}} {
-		if _, found := graph[edge]; !found {
-			t.Errorf("the multi-row statement lost dependency %s: %v", edge, graph)
-		}
-	}
-}
-
 func TestATryOrdersOnlyLaterBlockingTakes(t *testing.T) {
 	t.Parallel()
 	tried := took("try", []string{OwnerIssue.Name}, IssueRank.Name)

@@ -66,6 +66,7 @@ go_library(
 )
 
 SOURCE_GUARDS = [
+    "TestEveryConnectionConfigurationMarksItsSessions",
     "TestOnlyTheKeyedLayerAndItsQueuesWriteABookkeepingTable",
 ]
 

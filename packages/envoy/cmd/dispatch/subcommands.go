@@ -83,6 +83,9 @@ var subcommands = []subcommand{
 	{"census", func(ctx context.Context, args []string, env settingValues, stdout, stderr io.Writer) int {
 		return census(ctx, args, env.get("DATABASE_URL"), stdout, stderr)
 	}},
+	{"carries", func(_ context.Context, args []string, _ settingValues, stdout, stderr io.Writer) int {
+		return carries(args, stdout, stderr)
+	}},
 	{"versions", func(ctx context.Context, _ []string, env settingValues, stdout, stderr io.Writer) int {
 		return versions(ctx, env.get("DATABASE_URL"), stdout, stderr)
 	}},

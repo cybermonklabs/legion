@@ -213,7 +213,7 @@ func (r *scopedCostRig) measure(t *testing.T, target string, trees bool, etag st
 }
 
 func scopedReadConnectionSetup(statement storetest.SentStatement) bool {
-	return statement.ConnectionFirst && statement.SQL == store.RecordDefaultStatementTimeoutQuery
+	return statement.ConnectionFirst && statement.SQL == store.OpenSessionQuery
 }
 
 func (r *scopedCostRig) serve(t *testing.T, target string, trees bool, etag string, status int, pass string) *httptest.ResponseRecorder {
