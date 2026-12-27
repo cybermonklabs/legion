@@ -8,13 +8,10 @@ body: |-
   without permitting direct, aliased or helper bypasses of another read's owner. Its source graph
   preserves separate initializers, inherited constants and repeated statement-field references.
   The stored pull-request commit-pair query and its single-statement execution are unchanged.
-  The mark-all statement-bound proof reads the completion of the lock statement its batch sends,
-  and the main-compatibility read checks each field an answer always writes, including the ones
-  an embedded shape contributes. Neither changes a timeout, a statement or an answer.
+  The main-compatibility read checks each field an answer always writes, including the ones
+  an embedded shape contributes.
   The per-kind meaning-walk proof binds the added-issue boolean before its count, matching the
   current query arguments while retaining its exact-reach and index-use checks.
-  The streaming successor-link fixture declares its path wildcard, so it checks the resolved
-  link at the first flush without changing the wrapper or its response assertions.
   The readiness concurrency proof observes its event backend queued behind the sweep backend
   instead of waiting for a later SQL statement that cannot run while that lock is held.
   The search-at-a-cut scenario builds its corpus directly and fills historical text once,
@@ -23,9 +20,6 @@ body: |-
   Its cost observer counts completed trips without copying the growing statement history twice.
   Independent text reads use three isolated databases and counted pools while each read keeps
   its warming, physical-cold, warm, kept and conditional passes in order.
-  Stored-format answers include the decisions reader's question document while preserving
-  complete-answer comparisons. The comment-read observation recognizes the existing cutoff
-  predicate before the scoped-query union on both API versions.
   The first-word timing proof waits for its rewrite's deferred run record before checking
   the record's count and timings.
   Document-scope checks use independent database worlds without overlapping a world's

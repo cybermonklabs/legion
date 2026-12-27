@@ -92,15 +92,5 @@ Each line gives the fixture, the tag, the tag's commit, the (manifest, renderer)
 
 ## The recorded answers
 
-`<fixture>/answers.json` holds the answers of that fixture's base commit to its document, and `TestEveryStoredFormatIsAdmittedAndReadsBackAsAtTheBase` (`stored_formats_test.go`) holds this build's answers to them.
-Every fixture, `f01` to `f29`, uses main at `fffd77e4e4c20b44e6f7d715b3272ecc4a9890ca`.
 The test stores the three rows over the versions a server of its own writes, reads them through each read that serves or parses a stored version, and writes each id and time the server makes as a placeholder; it compares every other member of each answer whole.
-The answer files are reused from [commit `f92f26ebdec8de156cc243e6aacdbd2480621391`](https://github.com/cybermonklabs/legion/commit/f92f26ebdec8de156cc243e6aacdbd2480621391), not captured from this build.
-That source records a capture in a detached checkout of `fffd77e4e4c20b44e6f7d715b3272ecc4a9890ca`, which holds the test, its helpers and every fixture's `rows.jsonl`.
-A temporary output sink immediately after `holdStoredFormatAnswers` computes its complete stable map wrote each fixture's answers to a separate directory before the unchanged comparison ran.
-From that base's `packages/envoy`, with `DISPATCH_TEST_DATABASE_URL` naming a database of its own, the capture command was `go test -p 1 -parallel 1 -v -count=1 -timeout 20m -run '^TestEveryStoredFormatIsAdmittedAndReadsBackAsAtTheBase$' ./internal/dispatch/api`; it used no update flag and changed no fixture, normalization or comparison.
-The retained base-capture delta has SHA-256 `6c3454a6ab332b312aac72fe2f4a974a91ab516925437a9f897a985663d67c3c`: one added `body.entries[0].question_document` member, value `"<id 1>"`, in `GET /api/v1/issues/{key}/decisions` for each of `f03` to `f29`, with no removed or changed member.
-The answers of `f01` and `f02` are unchanged.
-Every `<fixture>/answers.json` here is byte-identical to its answer file in that source commit; every `rows.jsonl` is also byte-identical.
-The temporary sink is not part of the test.
-They are recorded at that base commit because an answer of the base belongs in the base's recorded answers rather than in a list of members the test leaves out.
+For each ask entry of `f03` to `f29`, the expected answer also holds `question_document`, the document that the reader resolves the ask's text against.
