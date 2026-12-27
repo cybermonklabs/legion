@@ -126,6 +126,7 @@ import {
   storedText,
 } from "./safe-delete";
 import { liveWindowSeconds, restoreRetiredBuilds, retireTheStoppedBuild, sqlLiteral } from "./seed";
+import { proveSelectedQuestionRollout } from "./selected-question-rollout";
 import { navigateInApp } from "./sends";
 import {
   type Browser,
@@ -242,14 +243,15 @@ test.beforeEach(async () => {
 async function splitContext(
   browser: Browser,
   page: DispatchProcess,
-  api: DispatchProcess
+  api: DispatchProcess,
+  login = "alice"
 ): Promise<BrowserContext> {
   const context = await browser.newContext();
   await context.addCookies([
     { name: pagePinCookie, url: baseUrl, value: page },
     { name: apiPinCookie, url: baseUrl, value: api },
   ]);
-  await signIn(context, "alice");
+  await signIn(context, login);
   return context;
 }
 
@@ -354,6 +356,24 @@ function noRetiredTabOfB(): string | undefined {
 }
 
 for (const pageProcess of dispatchProcesses) {
+  for (const startingServer of dispatchProcesses) {
+    // SLOW(>=2s): fresh and retained readers repeat question-link cases across an attributed API-server switch.
+    test(`question links in a retained tab through rollout and rollback: page ${pageProcess}, server ${startingServer}`, async ({
+      browser,
+    }, testInfo) => {
+      test.skip(
+        !process.env.DISPATCH_E2E_SELECTED_QUESTION_RUNS,
+        "UNKNOWN: the independent supported browser/server runs have not been supplied"
+      );
+      await proveSelectedQuestionRollout(browser, testInfo, pageProcess, startingServer, {
+        measuredLoad,
+        proxiedRequests,
+        socketsProxied,
+        splitContext,
+      });
+    });
+  }
+
   const server: DispatchProcess = pageProcess === "a" ? "b" : "a";
   // If this test fails because it is brittle, delete it.
   test(`a page of ${builds[pageProcess]} works against the server of ${builds[server]}`, async ({
