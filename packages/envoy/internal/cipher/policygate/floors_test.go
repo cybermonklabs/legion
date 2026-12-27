@@ -45,6 +45,7 @@ func TestGateComparesWhatEachFloorLeavesOpen(t *testing.T) {
 		tags              map[string]string
 		change            func(*testing.T, *policyrev.Rows)
 		names, variants   []string // each name differs in each variant
+		principal         string   // who finds each difference, where the case says
 	}{
 		{name: "agent tier", owner: decisionOwner, tier: policy.TierAgent},
 		{name: "human tier", owner: decisionOwner, tier: policy.TierHuman},
@@ -86,6 +87,27 @@ func TestGateComparesWhatEachFloorLeavesOpen(t *testing.T) {
 				changePolicy(t, rows, "converted/EXAMPLE_APP/floor", `context.decision == "person"`, `context.decision == "person" || context.session`)
 			},
 			names: []string{app, later, read, refused}, variants: []string{asked, withheld},
+		},
+		{
+			name: "a floor that binds workloads alone", owner: decisionOwner, tier: policy.TierHuman,
+			change: func(t *testing.T, rows *policyrev.Rows) {
+				changePolicy(t, rows, "converted/EXAMPLE_APP/floor", `forbid (principal,`, `forbid (principal is Workload,`)
+			},
+			names: []string{app, later, read, refused}, variants: []string{asked, withheld}, principal: "policy-gate-floor@example.com",
+		},
+		{
+			name: "a floor that binds persons alone", owner: decisionOwner, tier: policy.TierHuman,
+			change: func(t *testing.T, rows *policyrev.Rows) {
+				changePolicy(t, rows, "converted/EXAMPLE_APP/floor", `forbid (principal,`, `forbid (principal is Person,`)
+			},
+			names: []string{app, later, read, refused}, variants: []string{asked, withheld}, principal: "policy-gate-floor",
+		},
+		{
+			name: "a withholding floor that binds workloads alone", owner: decisionOwner, tier: policy.TierAgent,
+			change: func(t *testing.T, rows *policyrev.Rows) {
+				changePolicy(t, rows, "converted/withheld-floor", `forbid (principal,`, `forbid (principal is Workload,`)
+			},
+			names: []string{app, later, laterApp, read}, variants: []string{withheld}, principal: "policy-gate-floor@example.com",
 		},
 		{
 			name: "a refused profile's own floor lost", owner: decisionOwner, tier: policy.TierAgent,
@@ -130,6 +152,9 @@ func TestGateComparesWhatEachFloorLeavesOpen(t *testing.T) {
 					name = laterApp
 				}
 				got = append(got, name+": "+d.Case.Variant)
+				if tc.principal != "" && d.Case.Principal != tc.principal {
+					t.Errorf("%s: %s: found as %q, want %q alone to find it", name, d.Case.Variant, d.Case.Principal, tc.principal)
+				}
 			}
 			for _, name := range tc.names {
 				for _, variant := range tc.variants {

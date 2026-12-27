@@ -34,7 +34,6 @@ func TestLegacyRequestMachineJudgeLifetimes(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			db := storetest.Open(t)
-			sources := make(map[string]policy.Secret, 2)
 			appIDs := map[string]string{testApp: testAppID, untagged: testAppID}
 			local := memory.New()
 			for _, name := range []string{testApp, untagged} {
@@ -50,13 +49,20 @@ func TestLegacyRequestMachineJudgeLifetimes(t *testing.T) {
 					raw.Tags[policy.TagMaxGrant] = "1h"
 				}
 				local.Put(raw)
-				source, reason, detail := profiles.SecretOfTags(name, raw.Name, raw.Tags)
-				if reason != "" {
-					t.Fatalf("fixture source %s: %s %s", name, reason, detail)
-				}
-				sources[name] = source
 			}
 			current := policytest.BoundProfiled(t, local, db, file)
+			loader := policytest.Loader(local)
+			loader.Profiles = profiles
+			listed, err := loader.Load(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			sources, unserved := listed.GitHubAppConversionSources(policytest.Prefix, current.Get())
+			for _, name := range []string{testApp, untagged} {
+				if s, known := sources[name]; !known || unserved[name] != "" || s.Tier != tc.tier || s.Admin != tc.admin || (s.Judge != 0) != (name == testApp) {
+					t.Fatalf("the conversion reads %s as %+v, unserved %q; want the %s-tier App whose tags this case sets", name, s, unserved[name], tc.tier)
+				}
+			}
 			enr := &enroll.Service{Store: db}
 			machine := &requests.Machine{Store: db, Policy: current, Secrets: local, Persons: enr, Replay: enr.Replay, Audience: audience, Skew: time.Minute, PendingTTL: time.Hour, Judge: func(requests.PendingRequest) {}}
 			machine.Chain = requests.NewChainVerifier(db, audience, time.Minute, current)

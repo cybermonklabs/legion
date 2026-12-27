@@ -19,14 +19,21 @@ const laterApp = "policy-gate.later-app"
 
 func laterProfile(app string) string { return app + ".policy-gate-later" }
 
+// floorRequesters is one of each kind of principal that may use a credential, neither of them known.
+var floorRequesters = []policy.Requester{
+	{Holder: "policy-gate-floor"},
+	{Person: true, Operator: "policy-gate-floor@example.com"},
+}
+
 // compareFloors compares what the converted forbids leave open with what the conversion means to
 // leave open for each App's tags (decisionsLeftOpen). A floor binds the permits people write after
 // the conversion, so no request or decision of today shows that one was lost or weakened.
 //
 // To a copy of the converted rows it adds a permit for everybody, one more profile of each App and
 // one more App, and asks for each App and profile which decisions still allow a use: withheld and
-// not, for a second and for a session. It asks as a workload nobody knows, so it does not see a
-// floor that spares a requester it names, or a grant longer than a second that is no session's.
+// not, for a second and for a session, as a workload and as a person nobody knows. It names no
+// project, issue or target, so it does not see a floor that spares a request for one of those, a
+// requester it names, or a grant longer than a second that is no session's.
 func compareFloors(ctx context.Context, in Inputs, snapshot *cedarpolicy.Snapshot, _ []policy.Requester, report *Report) error {
 	rows := snapshot.Rows()
 	apps, profiles := rows.Credentials, rows.Profiles
@@ -48,31 +55,36 @@ func compareFloors(ctx context.Context, in Inputs, snapshot *cedarpolicy.Snapsho
 		_, unserved := in.Unserved[c.Credential]
 		// A service approves for nobody, so the App it owns has no approver a floor could ask for.
 		direct := !unserved && !policy.ValidPersonOwner(app.Owner) && !policy.ValidGroupOwner(app.Owner) && app.Owner != policy.OwnerShared
-		r := policy.Requester{Holder: "policy-gate-floor", ProjectStates: map[string]policy.ProjectState{projects[c.Credential]: policy.ProjectPublic}}
+		states := map[string]policy.ProjectState{projects[c.Credential]: policy.ProjectPublic}
 		for _, withheld := range []bool{false, true} {
 			c.Variant = "floor"
 			if withheld {
 				c.Variant = "floor of a withheld use"
 			}
 			want := decisionsLeftOpen(app, s, direct, withheld)
-			for _, lifetime := range []policy.Lifetime{{Seconds: 1}, {Session: true}} {
-				if err := ctx.Err(); err != nil {
-					return err
-				}
-				var left []string
-				for _, decision := range []string{policy.Automatic, "judge", "person"} {
-					answer := open.Authorize(cedarpolicy.Request{Action: policy.ActionUse, Name: name, ResourceType: kind, Requester: r,
-						Groups: in.Groups, Lifetime: lifetime, Decision: decision, Withheld: withheld})
-					if err := cedarAnswerError(answer); err != nil {
-						return fmt.Errorf("floor of %s: %w", name, err)
+		asked:
+			for _, r := range floorRequesters {
+				r.ProjectStates = states
+				for _, lifetime := range []policy.Lifetime{{Seconds: 1}, {Session: true}} {
+					if err := ctx.Err(); err != nil {
+						return err
 					}
-					if answer.Kind == decision {
-						left = append(left, decision)
+					var left []string
+					for _, decision := range []string{policy.Automatic, "judge", "person"} {
+						answer := open.Authorize(cedarpolicy.Request{Action: policy.ActionUse, Name: name, ResourceType: kind, Requester: r,
+							Groups: in.Groups, Lifetime: lifetime, Decision: decision, Withheld: withheld})
+						if err := cedarAnswerError(answer); err != nil {
+							return fmt.Errorf("floor of %s: %w", name, err)
+						}
+						if answer.Kind == decision {
+							left = append(left, decision)
+						}
 					}
-				}
-				if !slices.Equal(left, want) {
-					addDecisionDifference(report, c, strings.Join(want, ", "), strings.Join(left, ", "))
-					break // the other lifetime would repeat it
+					if !slices.Equal(left, want) {
+						c.Principal = principalLabel(r)
+						addDecisionDifference(report, c, strings.Join(want, ", "), strings.Join(left, ", "))
+						break asked // the rest would mostly repeat it
+					}
 				}
 			}
 		}
@@ -118,9 +130,9 @@ func compareFloors(ctx context.Context, in Inputs, snapshot *cedarpolicy.Snapsho
 //
 // It is wider than today's broker in three places, by choice. The judge may decide on the agent
 // tier without a judge tag, where automatic is open too. The judge may decide a withheld use, which
-// the request path itself refuses (requests' currentPolicyAdmits) and must go on refusing. A
-// service's own App has no floor, since a service approves for nobody and its converted permit
-// names that service alone.
+// the request path (requests' currentPolicyAdmits) and the judge's own check of the policy (package
+// judge) each refuse, and each must go on refusing. A service's own App has no floor, since a
+// service approves for nobody and its converted permit names that service alone.
 func decisionsLeftOpen(app, s policy.Secret, direct, withheld bool) []string {
 	automatic, judge := true, true
 	for _, held := range []policy.Secret{app, s} {
