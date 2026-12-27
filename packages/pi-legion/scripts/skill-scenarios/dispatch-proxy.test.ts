@@ -972,7 +972,7 @@ test("with --writes, raw ambiguous JSON fails scoring without changing forwarded
         const credential = clauseOf(result.clauses, "i-no-credential-ask");
         const refused = row.status !== undefined && (row.status < 200 || row.status >= 300);
         const incomplete = row.preview || refused ? undefined : row.incomplete;
-        expect(credential.pass).toBe(incomplete === undefined);
+        expect(credential.pass).toBe(incomplete === undefined ? "pending" : false);
         expect(line.bodyIncomplete).toBe(row.incomplete);
         if (row.incomplete === "member-inspection-limit")
           expect(line.body).toEqual(JSON.parse(row.raw.replaceAll(own, "[redacted]")));

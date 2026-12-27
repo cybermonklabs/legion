@@ -10,6 +10,7 @@ load("//bazel/seaweedfs:collection.bzl", "FILER_COLLECTION")
 load("//bazel/sh:runtime.bzl", "shell_runtime_data")
 
 _POSTGRES_URL = "postgres://postgres:ci@127.0.0.1:$${@@%s}/postgres?sslmode=disable"
+_POSTGRES17_URL = "postgres://dispatch_test:ci@127.0.0.1:$${@@//bazel/postgres:server17}/postgres?sslmode=disable"
 
 NATS_JETSTREAM_POOL = ["server_jetstream_%d" % i for i in range(1, 9)]
 
@@ -29,6 +30,15 @@ SERVICES = {
             "BROKER_TEST_DATABASE_URL": _POSTGRES_URL % "//bazel/postgres:server",
             "DISPATCH_TEST_DATABASE_URL": _POSTGRES_URL % "//bazel/postgres:server",
             "LEGION_TEST_PG_DSN": _POSTGRES_URL % "//bazel/postgres:server",
+        },
+        data = [],
+    ),
+    "postgres17": struct(
+        label = "//bazel/postgres:server17",
+        env = {
+            "BROKER_TEST_DATABASE_URL": _POSTGRES17_URL,
+            "DISPATCH_TEST_DATABASE_URL": _POSTGRES17_URL,
+            "LEGION_TEST_PG_DSN": _POSTGRES17_URL,
         },
         data = [],
     ),
