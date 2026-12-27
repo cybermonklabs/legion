@@ -1,13 +1,19 @@
 load("//bazel/go:defs.bzl", "go_test")
 
 # gazelle:exclude probe_linux_test.go
+# gazelle:exclude observe_linux_test.go
+# gazelle:exclude swap_linux_test.go
 
 # Raw test executable owned and run by ../:cgroup_probe_test inside its containers.
 # keep
 go_test(
     name = "guest",
     size = "small",
-    srcs = ["probe_linux_test.go"],
+    srcs = [
+        "observe_linux_test.go",
+        "probe_linux_test.go",
+        "swap_linux_test.go",
+    ],
     fixture_binary = True,
     tags = [
         "ci-inner",
@@ -15,6 +21,7 @@ go_test(
     ],
     visibility = ["//packages/daemon/internal/agentsession/credentialtest:__pkg__"],
     deps = [
+        "//packages/daemon/internal/agentsession/reaper",
         "//packages/daemon/internal/testwait",
         "@org_golang_x_sys//unix",
     ],

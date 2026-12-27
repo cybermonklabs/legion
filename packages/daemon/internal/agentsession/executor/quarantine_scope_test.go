@@ -68,9 +68,11 @@ func TestQuarantineReconciliationEndsARetainedNamespace(t *testing.T) {
 	r := newRig(t)
 	const call = "retained"
 	r.log.plan(t, r.sid, call)
+	gen := r.generation()
 	start, err := event.New(event.KindToolStarted, event.AuthorExecutor, event.ToolStarted{
 		CallID: call, ExecutorID: r.e.cfg.ID, ExecutorIncarnation: r.e.incarnation, WorkspaceDir: r.work,
 		PID: init.Process.Pid, PGID: init.Process.Pid, Namespace: true,
+		Generation: gen.number, CgroupID: gen.cgroupID,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -210,9 +212,11 @@ func testRetainedNamespaceLifecycle(t *testing.T, restart bool) {
 			t.Fatal(err)
 		}
 		t.Cleanup(func() { _ = unix.Close(fd) })
+		gen := r.generation()
 		write(event.KindToolStarted, event.AuthorExecutor, event.ToolStarted{
 			CallID: call, ExecutorID: r.e.cfg.ID, ExecutorIncarnation: r.e.incarnation, WorkspaceDir: r.work,
 			PID: init.Process.Pid, PGID: init.Process.Pid, Namespace: true,
+			Generation: gen.number, CgroupID: gen.cgroupID,
 		})
 		rec := toolwrap.Record{Session: r.sid, Call: call, Epoch: r.epoch, Namespace: true,
 			State: toolwrap.StateRunning, Supervisor: init.Process.Pid, Output: outputPath(r.dir, r.sid, call)}
@@ -262,7 +266,8 @@ func testRetainedNamespaceLifecycle(t *testing.T, restart bool) {
 			if err := r.e.Kill(ctx, Kill{Session: stop.Session, Call: stop.Call, Epoch: stop.Epoch}); err != nil {
 				t.Fatal(err)
 			}
-			if err := r.log.FinishExecutorStop(ctx, r.e.cfg.ID, inc, stop); err != nil {
+			credential := sessionlog.ExecutorCredential{ExecutorID: r.e.cfg.ID, Incarnation: inc, Token: "test"}
+			if err := r.log.FinishExecutorStop(ctx, credential, stop); err != nil {
 				t.Fatal(err)
 			}
 		}

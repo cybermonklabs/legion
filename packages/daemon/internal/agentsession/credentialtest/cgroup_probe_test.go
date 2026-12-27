@@ -35,7 +35,7 @@ func TestCgroupProbe(t *testing.T) {
 				}
 				env = append(env, "LEGION_PROBE_PARENT_"+ns+"="+id)
 			}
-			Run(t, os.Getenv("LEGION_TEST_CREDENTIAL_GUEST"), []string{"kernel"}, nil, env, opts...)
+			Run(t, os.Getenv("LEGION_TEST_CREDENTIAL_GUEST"), []string{"kernel", "leaf", "swap"}, nil, env, opts...)
 		})
 	}
 }
