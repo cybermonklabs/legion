@@ -45,9 +45,6 @@ type agentPodsQuery struct {
 }
 
 func (s *server) listAgentPods(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	query := v2Query[agentPodsQuery](r)
 	if err := checkAgentStatesQuery(agentStatesQuery{pageQuery: query.pageQuery, ID: query.ID}); err != nil {
 		s.writeHandlerError(w, r, err)
@@ -57,7 +54,7 @@ func (s *server) listAgentPods(w http.ResponseWriter, r *http.Request) {
 		WriteJSON(w, http.StatusOK, pageOf([]agentPodRow{}, query.pageQuery))
 		return
 	}
-	roster, ok := s.readAgentsRoster(w, r, false)
+	roster, ok := s.agentsRoster(w, r, false)
 	if !ok {
 		return
 	}

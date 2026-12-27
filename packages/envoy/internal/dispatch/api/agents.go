@@ -84,13 +84,6 @@ func (s *server) listAgents(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) agentsRoster(w http.ResponseWriter, r *http.Request, keep bool) (routeRoster, bool) {
-	if !s.requireAuthenticated(w, r) {
-		return routeRoster{}, false
-	}
-	return s.readAgentsRoster(w, r, keep)
-}
-
-func (s *server) readAgentsRoster(w http.ResponseWriter, r *http.Request, keep bool) (routeRoster, bool) {
 	if s.deps.Envoy == nil {
 		writeError(w, r, apicode.EnvoyUnavailable, "ENVOY_URL is not configured")
 		return routeRoster{}, false
@@ -464,15 +457,12 @@ type agentStatesQuery struct {
 }
 
 func (s *server) listAgentStates(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	query := v2Query[agentStatesQuery](r)
 	if err := checkAgentStatesQuery(query); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	roster, ok := s.readAgentsRoster(w, r, false)
+	roster, ok := s.agentsRoster(w, r, false)
 	if !ok {
 		return
 	}

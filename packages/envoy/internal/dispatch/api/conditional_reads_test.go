@@ -420,8 +420,11 @@ func TestAnErrorThatCarriesItsOwnETagIsNotMadeStorable(t *testing.T) {
 	failing := madeUpRow()
 	failing.Pattern, failing.Versions, failing.Auth = "/widgets-failing-after-etag", onlyV2, authPublic
 	failing.Handler = func(w http.ResponseWriter, r *http.Request) {
-		if r.Header.Get("X-Dispatch-User") != "" && !served.requireAuthenticated(w, r) {
-			return
+		if r.Header.Get("X-Dispatch-User") != "" {
+			if _, _, err := served.optionalActor(r); err != nil {
+				t.Errorf("resolve the signed-in caller: %v", err)
+				return
+			}
 		}
 		if answerNotModified(w, r, `"own"`) {
 			return
