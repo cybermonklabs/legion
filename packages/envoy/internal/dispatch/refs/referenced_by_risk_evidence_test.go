@@ -139,6 +139,7 @@ func readRiskBlockParentEvidence(ctx context.Context, t *testing.T, q store.Quer
 	}
 	defer rows.Close()
 	evidence := map[string]riskBlockParentEvidence{}
+	unpinned, endpoints := map[string]riskFixtureFacts{}, map[string]bool{}
 	for rows.Next() {
 		var raw []byte
 		if err := rows.Scan(&raw); err != nil {
@@ -157,11 +158,74 @@ func readRiskBlockParentEvidence(ctx context.Context, t *testing.T, q store.Quer
 		one := evaluateRiskBlockParentEvidence(t, facts, who, viewer)
 		one.Facts = raw
 		evidence[facts.SourceID] = one
+		if one.Resolution == "placed" {
+			unpinned[facts.SourceID], endpoints[one.Endpoint] = facts, true
+		}
 	}
 	if err := rows.Err(); err != nil {
 		t.Fatalf("iterate independent post-removal risk parent evidence: %v", err)
 	}
+	for id, facts := range unpinned {
+		evidence[id] = nameRiskBlockParent(t, evidence[id], facts, endpoints, who, viewer)
+	}
 	return evidence
+}
+
+func nameRiskBlockParent(t *testing.T, placed riskBlockParentEvidence, facts riskFixtureFacts, endpoints map[string]bool, who model.Actor, viewer model.Viewer) riskBlockParentEvidence {
+	t.Helper()
+	documents := map[string]bool{}
+	for endpoint := range endpoints {
+		document, _, _ := strings.Cut(endpoint, "#")
+		documents[document] = true
+	}
+	var holders []riskFixtureHolder
+	for _, holder := range facts.Holders {
+		if holder.NodeID == placed.Endpoint && (len(endpoints) == 1 || documents[holder.RefKey]) &&
+			independentAuthorVisible(holder.StoredBlockRow, who) && independentArtifactReadable(t, holder.riskFixtureArtifact, who, viewer) {
+			holders = append(holders, holder)
+		}
+	}
+	if len(holders) == 0 {
+		placed.Resolution, placed.Reason = "erased", "no_readable_row_the_lookup_reaches"
+		return placed
+	}
+	if len(holders) > 1 {
+		t.Fatalf("independent risk parent evidence found %d readable rows for %s at %s: the lookup's choice is not in the facts", len(holders), facts.SourceID, placed.Endpoint)
+	}
+	placed.Readable = true
+	placed.Resolution, placed.Reason = "readable_row", "readable_row_at_the_old_address"
+	placed.DocumentID, placed.DocumentRefKey = holders[0].ID, holders[0].RefKey
+	placed.ExpectedParent = &model.NodeParent{Kind: BlockNodeKind, ID: placed.Endpoint, Ref: independentBlockRef(holders[0].riskFixtureArtifact, holders[0].BlockID)}
+	return placed
+}
+
+func independentPlacementKept(t *testing.T, facts riskFixtureFacts, who model.Actor, viewer model.Viewer) bool {
+	t.Helper()
+	readable := func(document riskFixtureArtifact) bool {
+		document.Deleted = false
+		return independentArtifactReadable(t, document, who, viewer)
+	}
+	namedReadable := len(facts.NamedDocuments) == 1 && readable(facts.NamedDocuments[0].riskFixtureArtifact)
+	if namedReadable && facts.NamedDocuments[0].IndexedPredecessor != nil {
+		return true
+	}
+	standing, standingReadable := false, false
+	for _, holder := range facts.Holders {
+		stored := holder.NodeID
+		if holder.NodeAddress != nil {
+			stored = *holder.NodeAddress
+			if holder.NodeKind == nil || *holder.NodeKind != BlockNodeKind {
+				continue
+			}
+		}
+		if stored == *facts.PlacementToID {
+			standing, standingReadable = true, standingReadable || readable(holder.riskFixtureArtifact)
+		}
+	}
+	if standing {
+		return standingReadable
+	}
+	return len(facts.NamedDocuments) == 0 || namedReadable
 }
 
 func isIndependentDocumentBlockEndpoint(kind, id string) bool {
@@ -278,58 +342,6 @@ func evaluateRiskBlockParentEvidence(t *testing.T, facts riskFixtureFacts, who m
 		return out
 	}
 
-	namedPrefix, _, _ := strings.Cut(endpoint, "#")
-	var readableHolders []riskFixtureHolder
-	for _, holder := range facts.Holders {
-		stored := holder.NodeID
-		if holder.NodeAddress != nil {
-			stored = *holder.NodeAddress
-		}
-		if holder.NodeAddress != nil && (holder.NodeKind == nil || *holder.NodeKind != BlockNodeKind) {
-			continue
-		}
-		if stored != endpoint {
-			continue
-		}
-		if !independentAuthorVisible(holder.StoredBlockRow, who) {
-			continue
-		}
-		if !independentArtifactReadable(t, holder.riskFixtureArtifact, who, viewer) {
-			continue
-		}
-		readableHolders = append(readableHolders, holder)
-	}
-	slices.SortFunc(readableHolders, func(left, right riskFixtureHolder) int {
-		leftNamed := left.RefKey != namedPrefix
-		rightNamed := right.RefKey != namedPrefix
-		if leftNamed != rightNamed {
-			if !leftNamed {
-				return -1
-			}
-			return 1
-		}
-		leftStored := left.NodeID
-		if left.NodeAddress != nil {
-			leftStored = *left.NodeAddress
-		}
-		rightStored := right.NodeID
-		if right.NodeAddress != nil {
-			rightStored = *right.NodeAddress
-		}
-		leftMovedID := leftStored != left.NodeID
-		rightMovedID := rightStored != right.NodeID
-		if leftMovedID != rightMovedID {
-			if !leftMovedID {
-				return -1
-			}
-			return 1
-		}
-		if order := strings.Compare(left.ID, right.ID); order != 0 {
-			return order
-		}
-		return strings.Compare(left.BlockID, right.BlockID)
-	})
-
 	if len(facts.NamedDocuments) > 1 {
 		t.Fatalf("independent risk parent evidence found %d named documents for %s at %s", len(facts.NamedDocuments), facts.SourceID, endpoint)
 	}
@@ -377,24 +389,17 @@ func evaluateRiskBlockParentEvidence(t *testing.T, facts riskFixtureFacts, who m
 		}
 	}
 
-	if len(readableHolders) > 0 {
-		if facts.EndpointNode != nil && facts.EndpointNode.State == graphstore.StateGone {
-			out.Resolution = "erased"
-			out.Reason = "endpoint_gone_without_pin"
-			return out
-		}
-		chosen := readableHolders[0]
-		out.Readable = true
-		out.Resolution = "current_holder"
-		out.DocumentID = chosen.ID
-		out.DocumentRefKey = chosen.RefKey
-		out.ExpectedParent = &model.NodeParent{Kind: BlockNodeKind, ID: endpoint, Ref: independentBlockRef(chosen.riskFixtureArtifact, chosen.BlockID)}
-		out.Reason = "readable_same_stored_endpoint_holder"
+	if facts.EndpointNode != nil && facts.EndpointNode.State == graphstore.StateGone {
+		out.Resolution = "erased"
+		out.Reason = "endpoint_gone_without_pin"
 		return out
 	}
-
-	out.Resolution = "erased"
-	out.Reason = "no_readable_holder_or_allowed_pin"
+	if !independentPlacementKept(t, facts, who, viewer) {
+		out.Resolution = "erased"
+		out.Reason = "no_readable_holder_or_allowed_pin"
+		return out
+	}
+	out.Resolution = "placed"
 	return out
 }
 
@@ -667,7 +672,7 @@ func TestRiskBlockParentEvidenceIndependentControls(t *testing.T) {
 		aliceEvidence := readRiskBlockParentEvidence(ctx, t, database.Pool, referencedByAlice.actor(), referencedByAlice.viewer, []string{riskID})
 		alice := aliceEvidence[riskID]
 		wantAlice := &model.NodeParent{Kind: BlockNodeKind, ID: endpoint, Ref: "dispatch://PRIV-1/artifact/secret-md#b-b1"}
-		if !alice.Readable || alice.Resolution != "current_holder" || alice.DocumentID != privateDoc ||
+		if !alice.Readable || alice.Resolution != "readable_row" || alice.DocumentID != privateDoc ||
 			!reflect.DeepEqual(alice.ExpectedParent, wantAlice) || alice.ExpectedPin != nil {
 			t.Fatalf("alice's evidence is %+v, want the same private holder %#v with no pin", alice, wantAlice)
 		}
@@ -728,7 +733,7 @@ func TestRiskBlockParentEvidenceIndependentControls(t *testing.T) {
 			t.Fatal("risk evidence query admitted a non-risk source")
 		}
 		evidence[lensID] = evidence[riskID]
-		if got := evidence[riskID]; !got.Readable || got.Resolution != "current_holder" ||
+		if got := evidence[riskID]; !got.Readable || got.Resolution != "readable_row" ||
 			got.ExpectedParent == nil || got.ExpectedParent.ID != endpoint || got.ExpectedParent.Ref != "dispatch://ACME-65/artifact/left-md#b-b1" {
 			t.Fatalf("risk evidence is %+v, want readable moved ACME-65 holder", got)
 		}
@@ -878,7 +883,7 @@ func TestRiskBlockParentEvidenceIndependentControls(t *testing.T) {
 		}
 		evidence := map[string]riskBlockParentEvidence{sourceID: {
 			SourceKind: graphstore.KindRisk, SourceID: sourceID, Endpoint: endpoint,
-			Readable: true, Resolution: "current_holder",
+			Readable: true, Resolution: "readable_row",
 			ExpectedParent: &model.NodeParent{Kind: BlockNodeKind, ID: endpoint, Ref: "dispatch://ACME-65/artifact/left-md#b-b1"},
 		}}
 		for _, test := range []struct {
@@ -1014,7 +1019,7 @@ func TestRiskBlockParentEvidenceIndependentControls(t *testing.T) {
 		evidence := readRiskBlockParentEvidence(ctx, t, database.Pool, referencedByBob.actor(), referencedByBob.viewer, []string{risk5663, risk5691})
 		e63 := evidence[risk5663]
 		want63 := &model.NodeParent{Kind: BlockNodeKind, ID: "ACME-64/left-md#b1", Ref: "dispatch://ACME-65/artifact/left-md#b-b1"}
-		if !e63.Readable || e63.Resolution != "current_holder" || !reflect.DeepEqual(e63.ExpectedParent, want63) || e63.ExpectedPin != nil {
+		if !e63.Readable || e63.Resolution != "readable_row" || !reflect.DeepEqual(e63.ExpectedParent, want63) || e63.ExpectedPin != nil {
 			t.Errorf("5663 evidence is %+v, want %#v with nil version", e63, want63)
 		}
 		e91 := evidence[risk5691]

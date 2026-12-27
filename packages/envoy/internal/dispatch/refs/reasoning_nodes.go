@@ -555,17 +555,13 @@ func placeReasoningNodes(ctx context.Context, q store.Queryer, who model.Actor, 
 	}
 	var parents map[[2]string]resolvedNode
 	if len(lookups) > 0 {
-		registry := nodeRegistry
-		if placement != nil || reader != nil || kind == graphstore.KindRisk {
-			scope := &listScope{viewer: reader, riskPlacement: kind == graphstore.KindRisk}
-			if placement != nil {
-				blocks := placement.blocks()
-				scope.moved = &blocks
-			}
-			registry = scope.registry()
+		scope := &listScope{viewer: reader, placement: true}
+		if placement != nil {
+			blocks := placement.blocks()
+			scope.moved = &blocks
 		}
 		var err error
-		if parents, err = loadNodes(ctx, q, who, true, noScopes, lookups, registry); err != nil {
+		if parents, err = loadNodes(ctx, q, who, true, noScopes, lookups, scope.registry()); err != nil {
 			return err
 		}
 	}

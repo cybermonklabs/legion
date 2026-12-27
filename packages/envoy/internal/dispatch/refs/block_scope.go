@@ -15,9 +15,9 @@ import (
 )
 
 type blockScope struct {
-	alone         bool
-	riskPlacement bool
-	documents     []string
+	alone     bool
+	placement bool
+	documents []string
 }
 
 func blockScopeOf(ids []string) blockScope {
@@ -25,10 +25,10 @@ func blockScopeOf(ids []string) blockScope {
 }
 
 type listScope struct {
-	viewer        *model.Viewer
-	moved         *blockScope
-	placed        map[string]placedParents
-	riskPlacement bool
+	viewer    *model.Viewer
+	moved     *blockScope
+	placed    map[string]placedParents
+	placement bool
 }
 
 type placedParents []string
@@ -43,13 +43,13 @@ func (s *listScope) registry() map[string]nodeKind {
 	}
 	loaders := map[string]nodeLoader{}
 	viewer, moved := s.viewer, s.moved
-	if viewer != nil || moved != nil || s.riskPlacement {
+	if viewer != nil || moved != nil || s.placement {
 		loaders[BlockNodeKind] = func(ctx context.Context, q store.Queryer, who model.Actor, _ string, _ bool, _ nodeScopes, ids []string, nodes map[[2]string]resolvedNode) error {
 			scope := blockScopeOf(ids)
 			if moved != nil {
 				scope = *moved
 			}
-			scope.riskPlacement = s.riskPlacement
+			scope.placement = s.placement
 			return loadBlockNodesIn(ctx, q, who, ids, scope, viewer, nodes)
 		}
 	}
