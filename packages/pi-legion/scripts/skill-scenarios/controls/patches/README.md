@@ -227,22 +227,20 @@ what else must change with these lines.
 
 ## The owner-cases arms of v-guidance-walk (`controls/owner-cases-D.txt`, `controls/owner-cases-E.txt`)
 
-Each arm's tree takes its manifest and its texts from the label checkout (`rig.sh label-tree`'s `<files dir>`) and applies them to that checkout's commit, so the manifests here are those of a run at this checkout.
-(D) is (H), the label's owner prompt with a deployment guidance file, "with the sentence of the owner's prompt part that names the read of earlier plans taken out, and with each heading and sentence of the skill's copy of skills/legion-architect/references/plan.md that names dispatch plans or the read of how finished plans went taken out".
-(E) is (N), (H) with no guidance, "with the owner's sentences on the choice of an agent taken out".
-(H) and (N) take no manifest.
-The role rebuild deleted `skills/legion-architect` and `packages/daemon/internal/prompts/go/architect-common.md`, which these arms took their texts from.
-Its owner's role text, `packages/daemon/internal/prompts/roles/architect.md`, carries both behaviors in one bullet each, and each arm takes that bullet out.
-The E text was read from that file at `f7705423a455c87742034d80b5b62f0f02a56b96`, and the D text where its bullet names `dispatch plans --project <PROJECT>`; each occurs once there, and each line number is the text's line there.
+Each arm takes its manifest and drop inputs from the label checkout and applies them to that checkout's commit.
+D keeps the head's deployment guidance and removes only the architect's Earlier plans bullet.
+E runs without deployment guidance and removes only the two agent-choice sentences in Staffing.
+The inputs match `packages/daemon/internal/prompts/roles/architect.md`.
 
-| Drop text | Its file | What it takes out | Arms that take it | Count |
+| Drop text | Target | Exact omitted instruction | Arm | Occurrences |
 | --- | --- | --- | --- | --- |
-| `owner-cases-D-lessons.txt` | `packages/daemon/internal/prompts/roles/architect.md` | the bullet "**Lessons from earlier plans.** Read how the plans of similar issues went (`dispatch plans --project <PROJECT>`) before you choose the steps. …" (line 44) | D | 1 |
-| `owner-cases-E-agent-choice.txt` | `packages/daemon/internal/prompts/roles/architect.md` | the bullet "**An agent for every step.** Write each choice and its reason in the task's text. …" (line 42) | E | 1 |
+| `owner-cases-D-lessons.txt` | `packages/daemon/internal/prompts/roles/architect.md` | The complete **Earlier plans** bullet, including its newline. | D | 1 |
+| `owner-cases-E-agent-choice.txt` | `packages/daemon/internal/prompts/roles/architect.md` | `Choose agents for what they must know.`, including its following space. | E | 1 |
+| `owner-cases-E-step-agent.txt` | `packages/daemon/internal/prompts/roles/architect.md` | `For each other step, name a fresh agent or an earlier step's agent and explain why in the task's text.`, including its following space. | E | 1 |
 
-At `f7705423`, `git grep -n -i -E 'dispatch plans|plans went|earlier plans|fresh agent|agent of an earlier|which agent|agent the work needs'` over `packages/daemon/internal/prompts`, `skills`, `packages/pi-legion/src` and `packages/pi-shared/src` finds four lines: lines 42 and 44 of `roles/architect.md`, which the arms take out, and two code comments that ask the owner for nothing (`packages/pi-legion/src/tools.ts:1411`, `packages/pi-shared/src/jj-attribution.test.ts:29`).
-A change of `roles/architect.md` that breaks a drop makes `rig.sh label-tree` refuse that arm's tree when a run of `v-guidance-walk` builds it, since `label_tree` refuses a drop it finds other than once.
-The scored runs of `v-guidance-walk` show what each arm's tree tells the owner.
+D preserves Staffing and every other prompt line.
+E preserves ``You perform `acceptance:owner` yourself.``, contract ownership, correctness-before-quality, the plan-defined role instructions and every other prompt line.
+The manifests use the exact-once `drop` builder: an absent or repeated anchor refuses the arm rather than producing a partial control.
 
 ## Controller step 3 (`controls/controller-p0-base-step3.txt`)
 

@@ -1,6 +1,4 @@
-# owner-cases, arm (E) of v-guidance-walk: "(E) is (N)
-# with the owner's sentences on the choice of an agent taken out." (N) is (H), the label's commit as
-# it is, run with no guidance file. The rebuilt roles deleted the architect skill, and the owner's
-# role text, roles/architect.md, asks for the choice in one bullet, "An agent for every step": E
-# takes that bullet out (controls/patches/README.md).
+# owner-cases, arm E: omit only the two agent-choice sentences in Staffing.
+# Keep acceptance:owner and all other Staffing instructions.
 drop packages/daemon/internal/prompts/roles/architect.md controls/drops/owner-cases-E-agent-choice.txt
+drop packages/daemon/internal/prompts/roles/architect.md controls/drops/owner-cases-E-step-agent.txt

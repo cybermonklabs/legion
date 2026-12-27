@@ -1,0 +1,6 @@
+kind: Fixed
+body: |
+  The owner-cases D and E controls match the restored architect guidance: D removes only the earlier-plans bullet, and E removes only the two agent-choice sentences while preserving the architect's acceptance:owner step and the rest of Staffing. Missing or repeated source anchors still refuse control construction.
+time: 2026-12-27T07:06:24Z
+custom:
+  Issue: INFRA-9239
