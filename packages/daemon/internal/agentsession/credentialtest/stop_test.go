@@ -57,9 +57,22 @@ func TestSimulationStop(t *testing.T) {
 		// A missing delegation must fail the guest rather than skip it.
 		"LEGION_REQUIRE_CGROUP2=1",
 	}
-	Run(t, guest, []string{
+	// The roster is the outer side of the contract: each name must start and pass, and the guest
+	// refuses if it would run any other set. A duplicate here would let one schedule stand in for
+	// another — the verifier counts names, so the same name twice is satisfied by one run — so
+	// the roster is checked against itself before anything is started.
+	leaves := []string{
 		"stop-reaper-no-tool",
 		"stop-replayed-report",
 		"stop-after-lost-generation",
-	}, files, env, WithCgroups())
+		"stop-second-generation-no-start",
+	}
+	seen := map[string]bool{}
+	for _, leaf := range leaves {
+		if seen[leaf] {
+			t.Fatalf("the leaf roster names %q twice; one run would satisfy both", leaf)
+		}
+		seen[leaf] = true
+	}
+	Run(t, guest, leaves, files, env, WithCgroups())
 }
