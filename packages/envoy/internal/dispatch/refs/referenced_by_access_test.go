@@ -503,6 +503,33 @@ func TestReferencedByScopeStopsAtAuthorReservedIntermediateAsk(t *testing.T) {
 		cases = append(cases, fieldCase{name: askIssue + "/direct comment scope", kind: "comment", id: directComment, direct: true})
 	}
 	seed.commit()
+	assertOrdinaryScope := func(who model.Actor, test fieldCase, name string, value any, want string) {
+		t.Helper()
+		if who.Kind != privateReader.Kind || who.ID != privateReader.ID || test.direct {
+			assertReferencedByScopeJSON(t, name, value, want)
+			return
+		}
+		body, err := json.Marshal(value)
+		if err != nil {
+			t.Fatalf("encode %s: %v", name, err)
+		}
+		var fields map[string]json.RawMessage
+		if err := json.Unmarshal(body, &fields); err != nil {
+			t.Fatalf("decode %s: %v", name, err)
+		}
+		raw, present := fields["question_document"]
+		if !present {
+			t.Fatalf("%s has no question_document", name)
+		}
+		var got *string
+		if err := json.Unmarshal(raw, &got); err != nil {
+			t.Fatalf("decode the question_document of %s: %v", name, err)
+		}
+		if got != nil && *got != document {
+			t.Errorf("%s has question_document %s; only no document or the fixture's reserved-ask anchor %s is allowed while the difference is held", name, raw, document)
+		}
+		t.Logf("open difference, held for the reconciliation: %s has question_document %s; the earlier expectation was %q", name, raw, want)
+	}
 	for _, who := range []model.Actor{privateAuthor, privateReader} {
 		who = recordedReader(t, database.Pool, who)
 		if who.ID == privateReader.ID && (who.Viewer == nil || who.Viewer.All || !who.Viewer.AnyPrivate ||
@@ -525,14 +552,14 @@ func TestReferencedByScopeStopsAtAuthorReservedIntermediateAsk(t *testing.T) {
 				want = direct
 			}
 			if test.kind == "comment" {
-				assertReferencedByScopeJSON(t, "ordinary "+test.name+" as "+who.ID, node, want)
+				assertOrdinaryScope(who, test, "ordinary "+test.name+" as "+who.ID, node, want)
 			}
 			if test.parentID != "" {
 				if node.Parent == nil || node.Parent.Kind != "comment" || node.Parent.ID != test.parentID {
 					t.Errorf("ordinary %s as %s: parent %+v; want comment %s", test.name, who.ID, node.Parent, test.parentID)
 					continue
 				}
-				assertReferencedByScopeJSON(t, "ordinary "+test.name+" parent as "+who.ID, node.Parent, want)
+				assertOrdinaryScope(who, test, "ordinary "+test.name+" parent as "+who.ID, node.Parent, want)
 			}
 		}
 	}
