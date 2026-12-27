@@ -1,0 +1,56 @@
+diff --git a/work/tmp/lean-close/reader/tools/incremental/engine/src/today.rs b/fix/engine/src/today.rs
+index cb615e2..5e187ca 100644
+--- a/work/tmp/lean-close/reader/tools/incremental/engine/src/today.rs
++++ b/fix/engine/src/today.rs
+@@ -7,7 +7,7 @@ use crate::place::Search;
+ use crate::plugin::Plugin;
+ use crate::store::{Maker, Store, output};
+ use crate::world::{Moment, Since, World, digest};
+-use crate::{Error, Result};
++use crate::{Error, On, Result};
+ use serde_json::Value;
+ use std::collections::{BTreeMap, HashMap};
+ use std::rc::Rc;
+@@ -509,12 +509,16 @@ impl Today {
+                     again.push((question, with));
+                 }
+                 Given::Full(mut full) => {
+-                    let rests_on = std::mem::take(&mut full.rests_on);
++                    let mut rests_on = std::mem::take(&mut full.rests_on);
+                     let is_layer = full.complete == Complete::Yes;
+                     let mut found = found(from, question, full)?;
+                     if asker.is_some() && found.by_asker {
+                         return Err(wrong(from, question, "that it depends on who asks, and it was asked for one"));
+                     }
++                    if is_layer {
++                        let places = places_of(from, &rests_on, &found)?;
++                        rests_on.extend(places.into_iter().map(Question::Place));
++                    }
+                     let number = |one| from.store.facts.questions.number(one);
+                     let rests_on: Vec<QuestionNo> = rests_on.into_iter().map(number).collect();
+                     if is_layer && !matches!(from.store.facts.questions.get(question), Question::MayKeep(_)) {
+@@ -639,3 +643,24 @@ pub fn found(from: &mut Sources, question: QuestionNo, full: Full) -> Result<Fou
+     }
+     Ok(Found { answer, by_asker: full.by_asker, back, under: None })
+ }
++
++/// The places that a layer names, by what it rests on or by what it holds.
++fn places_of(from: &Sources, rests_on: &[Question], found: &Found) -> Result<std::collections::BTreeSet<String>> {
++    let mut search = from.world.places().search();
++    if let Answer::Found(text) = &found.answer {
++        search.whole(text.as_bytes());
++    }
++    match &found.back {
++        Some(Back::Value(value)) => search.whole(value.to_string().as_bytes()),
++        Some(Back::File(content)) => {
++            if let Some(path) = from.store.file(content) {
++                search.begin();
++                crate::world::copy(&path, None, &mut |part| search.part(part)).on(path.display())?;
++            }
++        }
++        None => {}
++    }
++    let mut places = search.found();
++    places.extend(rests_on.iter().flat_map(|one| from.world.places().named_by(one)).map(str::to_owned));
++    Ok(places)
++}
