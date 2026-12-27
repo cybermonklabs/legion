@@ -104,6 +104,11 @@ type CallsFenced struct {
 	Incarnation Incarnation
 }
 
+type LaunchReserved struct {
+	Seq         int64
+	Incarnation Incarnation
+}
+
 type EvidenceAsked struct {
 	Seq, Request int64
 	Unresolved   []Incarnation
@@ -122,6 +127,7 @@ type ContextFull struct{ Method string }
 type CompactFailed struct {
 	HistoryRefused bool
 	Stopping       bool
+	Interrupted    bool
 }
 
 type LimitReached struct{ Turn int64 }
@@ -165,6 +171,8 @@ func (ProcessesEnded) isEvent() {}
 func (ProcessesLost) isEvent() {}
 
 func (CallsFenced) isEvent() {}
+
+func (LaunchReserved) isEvent() {}
 
 func (EvidenceAsked) isEvent() {}
 
