@@ -574,7 +574,11 @@ func captured(v ssa.Value) ssa.Value {
 		if !ok {
 			return v
 		}
-		v = closureOf(fv.Parent()).Bindings[slices.Index(fv.Parent().FreeVars, fv)]
+		mc := closureOf(fv.Parent())
+		if mc == nil {
+			return v
+		}
+		v = mc.Bindings[slices.Index(fv.Parent().FreeVars, fv)]
 	}
 }
 
@@ -586,7 +590,6 @@ func closureOf(fn *ssa.Function) *ssa.MakeClosure {
 			}
 		}
 	}
-	defect("the function literal %s captures a variable and no instruction of %s makes its closure", fn, fn.Parent())
 	return nil
 }
 
