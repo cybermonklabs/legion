@@ -558,9 +558,10 @@ func TestDeliveriesAFailedWatchCouldNotJudgeAreJudgedAgain(t *testing.T) {
 	at := time.Date(2026, 12, 25, 12, 0, 0, 0, time.UTC)
 	stored := ciPosition{stored: true, epoch: 7, fetchedSeq: 4, lastAppliedSeq: 4, lastAppliedPublishedAt: at, consumerCreated: 7,
 		deliveredSeq: 4, deliveredConsumerSeq: 40, deliveredEpoch: 7, deliveredCreated: 7, deliveredKnown: true}
-	lane := &CIIntake{}
-	lane.keepUnjudged(ciStreamReading{epoch: 7, consumerCreated: 7, proveLoss: true, filterCovers: true},
-		[]bus.CIMessage{{StreamSeq: 6, ConsumerSeq: 41, Published: at, NumDelivered: 1}})
+	seven := ciConsumerRead{of: ciDeliveryFrontier{epoch: 7, created: 7}, covers: true}
+	eight := ciConsumerRead{of: ciDeliveryFrontier{epoch: 7, created: 8}, covers: true}
+	lane := &CIIntake{seen: seven}
+	lane.keepUnjudged(seven, []bus.CIMessage{{StreamSeq: 6, ConsumerSeq: 41, Published: at, NumDelivered: 1}})
 	again := ciStreamReading{epoch: 7, consumerCreated: 7, metadataOnly: true, proveLoss: true, filterCovers: true,
 		firstSeq: 1, lastSeq: 20, now: at.Add(time.Minute),
 		deliveries: []ciDelivery{{seq: 6, consumerSeq: 42, published: at, redelivered: true}}}
@@ -577,39 +578,34 @@ func TestDeliveriesAFailedWatchCouldNotJudgeAreJudgedAgain(t *testing.T) {
 	if got := lane.withUnjudged(other); len(got.deliveries) != 1 {
 		t.Errorf("another consumer incarnation took %d kept deliveries, want none of them", len(got.deliveries)-1)
 	}
-	lane.keepUnjudged(ciStreamReading{epoch: 7, consumerCreated: 8, proveLoss: true, filterCovers: true},
-		[]bus.CIMessage{{StreamSeq: 9, ConsumerSeq: 1, Published: at, NumDelivered: 1}})
+	lane.seen = eight
+	lane.keepUnjudged(eight, []bus.CIMessage{{StreamSeq: 9, ConsumerSeq: 1, Published: at, NumDelivered: 1}})
 	if got := lane.withUnjudged(again); len(got.deliveries) != 1 {
-		t.Errorf("a watch of the replaced consumer left %d deliveries for the old one, want none", len(got.deliveries)-1)
+		t.Errorf("a batch of the replacement left %d deliveries for the old consumer, want none", len(got.deliveries)-1)
 	}
-	narrow := &CIIntake{}
-	narrow.keepUnjudged(ciStreamReading{epoch: 7, consumerCreated: 7, proveLoss: true},
-		[]bus.CIMessage{{StreamSeq: 6, ConsumerSeq: 41, Published: at, NumDelivered: 1}})
+	narrowed := ciConsumerRead{of: seven.of}
+	narrow := &CIIntake{seen: narrowed}
+	narrow.keepUnjudged(narrowed, []bus.CIMessage{{StreamSeq: 6, ConsumerSeq: 41, Published: at, NumDelivered: 1}})
 	if got := narrow.withUnjudged(again); len(got.deliveries) != 1 {
 		t.Error("a delivery seen under a narrower consumer was kept, want it dropped")
 	}
-	// The batch came from the consumer the last watch saw. A watch whose own reading names
-	// another one cannot say which delivered it, so it keeps nothing.
-	replaced := &CIIntake{seen: ciDeliveryFrontier{epoch: 7, created: 7}, seenCovers: true}
-	replaced.keepUnjudged(ciStreamReading{epoch: 7, consumerCreated: 9, proveLoss: true, filterCovers: true},
-		[]bus.CIMessage{{StreamSeq: 6, ConsumerSeq: 41, Published: at, NumDelivered: 1}})
+	// The batch was fetched after a read of consumer 7, and the failed watch read consumer 9: either
+	// may have delivered it, so the lane keeps nothing.
+	nine := ciConsumerRead{of: ciDeliveryFrontier{epoch: 7, created: 9}, covers: true}
+	replaced := &CIIntake{seen: nine}
+	replaced.keepUnjudged(seven, []bus.CIMessage{{StreamSeq: 6, ConsumerSeq: 41, Published: at, NumDelivered: 1}})
 	for _, reading := range []ciStreamReading{again, {epoch: 7, consumerCreated: 9, metadataOnly: true, proveLoss: true, filterCovers: true}} {
 		if got := replaced.withUnjudged(reading); len(got.deliveries) != len(reading.deliveries) {
 			t.Errorf("a batch whose consumer changed under it was kept for consumer %d", reading.consumerCreated)
 		}
 	}
-	// A pull handed back when the hold is lost reaches no reading at all: the lane keeps it
-	// under the stream and consumer its last watch saw.
-	partial := &CIIntake{seen: ciDeliveryFrontier{epoch: 7, created: 7}, seenCovers: true}
-	partial.keepUnjudged(ciStreamReading{}, []bus.CIMessage{{StreamSeq: 6, ConsumerSeq: 41, Published: at, NumDelivered: 1}})
+	// A pull handed back when the hold is lost, or by a watch that failed before it read the
+	// consumer, is kept under the consumer the read before its fetch named.
+	partial := &CIIntake{seen: seven}
+	partial.keepUnjudged(seven, []bus.CIMessage{{StreamSeq: 6, ConsumerSeq: 41, Published: at, NumDelivered: 1}})
 	if finding := findCIGaps(stored, partial.withUnjudged(again), ciDeliveryFrontier{}, at); len(finding.gaps) != 1 ||
 		finding.gaps[0].firstSeq != 5 || finding.gaps[0].lastSeq != 5 {
 		t.Errorf("a pull handed back with the hold lost proved %v, want 5..5", finding.gaps)
-	}
-	uncovered := &CIIntake{seen: ciDeliveryFrontier{epoch: 7, created: 7}}
-	uncovered.keepUnjudged(ciStreamReading{}, []bus.CIMessage{{StreamSeq: 6, ConsumerSeq: 41, Published: at, NumDelivered: 1}})
-	if got := uncovered.withUnjudged(again); len(got.deliveries) != 1 {
-		t.Error("a pull of a lane whose last watch saw a narrower consumer was kept, want it dropped")
 	}
 }
 

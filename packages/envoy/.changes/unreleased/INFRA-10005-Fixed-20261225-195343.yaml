@@ -21,7 +21,11 @@ body: |-
   sequence; loss recovery reads it once it has left the stream, and only the
   receipts whose copies were never applied. It also judges the new consumer's
   first delivery against the last fetched copy, so a copy lost before that
-  delivery is proved lost, across a restart too.
+  delivery is proved lost, across a restart too. A batch fetched across a
+  replacement proves nothing unless the lane read the same consumer before and
+  after the fetch: the lane hands it back, and keeps the consumer it read even
+  when a later read of that watch fails. A loss range the receipt window left
+  unknown opens again when it is recorded with a bound inside the window.
 time: 2026-12-25T19:53:43Z
 custom:
   Issue: INFRA-10005

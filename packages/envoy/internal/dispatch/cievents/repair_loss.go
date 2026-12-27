@@ -85,6 +85,12 @@ func CaptureCIUnprovedRange(ctx context.Context, tx pgx.Tx, epoch int64, first, 
 	return captureCILossRange(ctx, tx, epoch, first, last, last, earliest, observed, false)
 }
 
+// lossRangeRearmed is an exact range the receipt window closed, recorded again with a bound inside
+// that window. Each bound precedes every copy of the same span, so the later one holds too, and
+// the repair rechecks the receipts from it.
+const lossRangeRearmed = `(excluded.phase = 'waiting' and ci_loss_recovery.phase = 'unknown'
+	and ci_loss_recovery.unknown_reason = '` + CIReceiptWindowIncomplete + `')`
+
 func captureCILossRange(ctx context.Context, tx pgx.Tx, epoch int64, first, last, retained uint64,
 	earliest, observed time.Time, proved bool) (unknown string, err error) {
 	if epoch == 0 || first == 0 || last < first {
@@ -113,15 +119,17 @@ func captureCILossRange(ctx context.Context, tx pgx.Tx, epoch int64, first, last
 	select $1,$2,$3,$4,$5,$6,$7,$8,$9 where not exists (select 1 from previous)
 	on conflict (stream_epoch, first_seq, last_seq) do update set
 		durable_proved = ci_loss_recovery.durable_proved or excluded.durable_proved,
-		earliest_at = least(ci_loss_recovery.earliest_at, excluded.earliest_at),
-		receipt_covered_at = case when excluded.earliest_at < ci_loss_recovery.earliest_at
+		earliest_at = case when `+lossRangeRearmed+` then excluded.earliest_at
+			else least(ci_loss_recovery.earliest_at, excluded.earliest_at) end,
+		receipt_covered_at = case when `+lossRangeRearmed+` or excluded.earliest_at < ci_loss_recovery.earliest_at
 			then null else ci_loss_recovery.receipt_covered_at end,
-		receipt_covered_epoch = case when excluded.earliest_at < ci_loss_recovery.earliest_at
+		receipt_covered_epoch = case when `+lossRangeRearmed+` or excluded.earliest_at < ci_loss_recovery.earliest_at
 			then 0 else ci_loss_recovery.receipt_covered_epoch end,
-		phase = case when excluded.earliest_at < ci_loss_recovery.earliest_at
-			and ci_loss_recovery.phase in ('waiting', 'ready') then 'waiting' else ci_loss_recovery.phase end
+		phase = case when `+lossRangeRearmed+` or excluded.earliest_at < ci_loss_recovery.earliest_at
+			and ci_loss_recovery.phase in ('waiting', 'ready') then 'waiting' else ci_loss_recovery.phase end,
+		unknown_reason = case when `+lossRangeRearmed+` then '' else ci_loss_recovery.unknown_reason end
 	where (not ci_loss_recovery.durable_proved and excluded.durable_proved)
-		or excluded.earliest_at < ci_loss_recovery.earliest_at
+		or excluded.earliest_at < ci_loss_recovery.earliest_at or `+lossRangeRearmed+`
 	returning xmax = 0`,
 		epoch, int64(first), int64(last), int64(retained), earliest, observed, phase, unknown, proved).Scan(&fresh)
 	if errors.Is(err, pgx.ErrNoRows) {

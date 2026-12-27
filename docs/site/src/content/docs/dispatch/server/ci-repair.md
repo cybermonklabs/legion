@@ -29,6 +29,9 @@ The repair reads that range only once the stream's first sequence has passed its
 A copy the new consumer delivers and applies is not read, so the range can be wider than the copies truly lost without costing a read for each sequence in it.
 The intake also saves the replacement's start, the last fetched copy with consumer sequence 0 and the new consumer's incarnation, as the anchor its next delivery is judged against.
 The new consumer's first delivery has consumer sequence 1, so it proves every copy between the last fetched one and itself lost, including a copy published after that watch, and the anchor holds across a restart.
+The intake fetches by the durable's name, so a batch fetched across a replacement can be the old consumer's.
+It judges a batch only when the consumer it reads after the fetch is the one it read before it, and it keeps the consumer it read even when a later read of that watch fails.
+A batch it cannot name proves nothing: the intake hands it back, and judges the new consumer's own deliveries from the replacement's start.
 
 The stream's first retained sequence proves nothing here: a replica reports its own retention, and a copy can leave the middle of the stream.
 Neither does elapsed time: a lane that was behind longer than the copies' age limit records no gap while its durable delivered every copy.
@@ -45,6 +48,7 @@ An unapplied receipt in the current stream can also prove loss inside the retain
 the stream leader must report the receipt's exact raw sequence missing.
 A retained copy, an unanswered lookup, or a gap in numbering alone does not authorize a read.
 A stream identity change or insufficient receipt coverage leaves the record unknown; older receipts cannot authorize recovery in a replacement stream.
+When a range the receipt window left unknown is recorded again with a bound inside the window, it opens again: each bound precedes every copy of the span, so the repair rechecks the receipts from the later one.
 A range the copy durable proved lost needs no such agreement from the stream's metadata.
 
 Elapsed time alone does not record a known loss or authorize a GitHub request.

@@ -109,8 +109,7 @@ type CIIntake struct {
 	frontier   ciDeliveryFrontier
 	unsaved    []ciGap
 	unjudged   []ciDelivery
-	seen       ciDeliveryFrontier
-	seenCovers bool
+	seen       ciConsumerRead
 	unjudgedOf ciDeliveryFrontier
 
 	heldMu  sync.Mutex
@@ -234,7 +233,7 @@ func (c *CIIntake) tryBind(ctx context.Context) *duty.Hold {
 	}
 	c.gone.Store(false)
 	c.frontier = ciDeliveryFrontier{}
-	if err := c.watch(ctx); err != nil {
+	if err := c.watch(ctx, c.seen); err != nil {
 		c.tuning.log.Error("dispatch ci intake: the bind's watch", "error", err)
 		c.releaseNow(hold)
 		return nil
@@ -388,9 +387,10 @@ func (c *CIIntake) deliver(ctx context.Context, hold *duty.Hold) {
 	var lastConsumerSeq uint64
 	stale := false
 	for delivering.Err() == nil && !c.gone.Load() {
+		from := c.seen
 		messages, err := c.nats.FetchCIFrom(delivering, c.stream, c.durable, ciFetchMax, c.tuning.fetchWait)
 		if delivering.Err() != nil {
-			c.keepUnjudged(ciStreamReading{}, messages)
+			c.keepUnjudged(from, messages)
 			handBack(messages)
 			return
 		}
@@ -405,7 +405,7 @@ func (c *CIIntake) deliver(ctx context.Context, hold *duty.Hold) {
 		checked := stale || len(messages) > 0
 		if checked {
 			epoch := c.epoch.Load()
-			if err := c.watch(delivering, messages...); err != nil {
+			if err := c.watch(delivering, from, messages...); err != nil {
 				if delivering.Err() == nil {
 					c.tuning.log.Error("dispatch ci intake: check the durable and the stream", "error", err)
 				}
@@ -414,7 +414,7 @@ func (c *CIIntake) deliver(ctx context.Context, hold *duty.Hold) {
 				return
 			}
 			stale = false
-			if c.epoch.Load() != epoch {
+			if c.epoch.Load() != epoch || !c.attributed(from) {
 				handBack(messages)
 				messages = nil
 				lastConsumerSeq = 0
@@ -429,7 +429,7 @@ func (c *CIIntake) deliver(ctx context.Context, hold *duty.Hold) {
 		}
 		if delivering.Err() == nil {
 			if !checked {
-				if err := c.watch(delivering); err != nil && delivering.Err() == nil {
+				if err := c.watch(delivering, from); err != nil && delivering.Err() == nil {
 					c.tuning.log.Error("dispatch ci intake: watch the stream", "error", err)
 				}
 			}
@@ -822,7 +822,9 @@ func readCIStream(ctx context.Context, hub ciStreamReads, durable string, quiet 
 	}, consumer, nil
 }
 
-func (c *CIIntake) watch(ctx context.Context, messages ...bus.CIMessage) error {
+// watch judges messages only as the delivery of the consumer that from, the read before their
+// fetch, named.
+func (c *CIIntake) watch(ctx context.Context, from ciConsumerRead, messages ...bus.CIMessage) error {
 	defer func() {
 		if hook := c.tuning.watched.Load(); hook != nil {
 			(*hook)()
@@ -837,7 +839,7 @@ func (c *CIIntake) watch(ctx context.Context, messages ...bus.CIMessage) error {
 		if c.stream == bus.Stream && c.durable == ciIntakeDurable {
 			checked, consumer, err = readCIStream(bounded, c.nats, c.durable, c.open.quiet)
 		} else {
-			checked, consumer, err = c.readDedicatedCIStream(bounded, messages)
+			checked, consumer, err = c.readDedicatedCIStream(bounded, from, messages)
 		}
 		return checked, err
 	}
@@ -850,12 +852,10 @@ func (c *CIIntake) watch(ctx context.Context, messages ...bus.CIMessage) error {
 		if proved := ciProvedGaps(finding.gaps); len(proved) > 0 {
 			c.unsaved = proved
 		}
-		c.keepUnjudged(checked, messages)
+		c.keepUnjudged(from, messages)
 		return fmt.Errorf("watch the position: %w", err)
 	}
 	c.unsaved, c.unjudged, c.unjudgedOf = nil, nil, ciDeliveryFrontier{}
-	c.seen = ciDeliveryFrontier{epoch: checked.epoch, created: checked.consumerCreated}
-	c.seenCovers = checked.proveLoss && checked.filterCovers
 	c.epoch.Store(finding.position.epoch)
 	c.frontier = finding.frontier
 	if finding.recreated {
@@ -900,7 +900,7 @@ func (c *CIIntake) watch(ctx context.Context, messages ...bus.CIMessage) error {
 
 // readDedicatedCIStream does not retrieve messages by sequence. The copy stream contains only
 // copies, so its retained head and the first unacknowledged delivery can supply age evidence.
-func (c *CIIntake) readDedicatedCIStream(ctx context.Context, messages []bus.CIMessage) (ciStreamReading, bus.CIConsumerState, error) {
+func (c *CIIntake) readDedicatedCIStream(ctx context.Context, from ciConsumerRead, messages []bus.CIMessage) (ciStreamReading, bus.CIConsumerState, error) {
 	if hook := c.tuning.beforeRead.Load(); hook != nil {
 		(*hook)(len(messages))
 	}
@@ -915,6 +915,10 @@ func (c *CIIntake) readDedicatedCIStream(ctx context.Context, messages []bus.CIM
 	if !consumer.Exists {
 		return ciStreamReading{}, consumer, errCIDurableGone
 	}
+	covers := ciConsumerCoversStream(consumer.Config, stream.Subjects)
+	// Kept even when a later read fails: the next fetch comes from this consumer.
+	c.seen = ciConsumerRead{of: ciDeliveryFrontier{epoch: stream.Epoch, created: consumer.Created},
+		covers: c.stream == cievidence.CopiesStream && covers}
 	var after bus.NotificationStreamState
 	if hook := c.tuning.beforeClock.Load(); hook != nil {
 		err = (*hook)(consumer.Created)
@@ -937,12 +941,13 @@ func (c *CIIntake) readDedicatedCIStream(ctx context.Context, messages []bus.CIM
 		delivered: consumer.DeliveredStreamSeq,
 		now:       stream.Now, ruleNow: after.Now, maxAge: stream.MaxAge, metadataOnly: true,
 		proveLoss:    c.stream == cievidence.CopiesStream,
-		filterCovers: ciConsumerCoversStream(consumer.Config, stream.Subjects),
+		filterCovers: covers,
 		quiet:        consumer.NumPending == 0 && consumer.NumAckPending == 0 && c.open.quiet(),
 	}
-	for _, msg := range messages {
-		reading.deliveries = append(reading.deliveries, ciDelivery{seq: msg.StreamSeq, consumerSeq: msg.ConsumerSeq,
-			published: msg.Published, redelivered: msg.NumDelivered > 1})
+	// A replacement keeps the durable's name, so the batch is this consumer's delivery only if
+	// the read before its fetch named the same consumer.
+	if from == c.seen {
+		reading.deliveries = ciDeliveriesOf(messages)
 	}
 	if c.stream == cievidence.CopiesStream && !reading.quiet {
 		next := consumer.AckFloorStreamSeq + 1
@@ -996,28 +1001,37 @@ func ciProvedGaps(gaps []ciGap) []ciGap {
 	return proved
 }
 
+// ciConsumerRead is the stream and the consumer one read of the broker named, and whether that
+// consumer's deliveries can prove a loss: on the copy lane, with the whole stream's subjects.
+type ciConsumerRead struct {
+	of     ciDeliveryFrontier
+	covers bool
+}
+
+// attributed reports whether the batch fetched after from is the delivery of the consumer the last
+// read named. The copy lane hands an unnamed batch back, as it does one from a recreated stream:
+// the consumer that holds the name now delivers what the stream still holds, and its first
+// delivery proves the rest lost from its own start.
+func (c *CIIntake) attributed(from ciConsumerRead) bool {
+	return c.stream != cievidence.CopiesStream || c.seen.of == from.of
+}
+
 // keepUnjudged holds the deliveries of a watch that failed before it could judge them. The broker
 // redelivers them under new consumer sequences, which prove nothing, so the next watch of the same
-// stream and consumer judges these records again. The records are the batch this watch fetched,
-// not the watch's reading, which a failed broker read leaves empty. They are held under the stream
-// and consumer the last watch that read the broker saw, which is the one that delivered the batch,
-// and only while that consumer covered the whole stream: a delivery seen under a narrower consumer
-// proves nothing, then or later. A watch whose own reading names another stream or consumer keeps
-// nothing: the batch belongs to neither, and no later delivery may be judged against it.
-func (c *CIIntake) keepUnjudged(checked ciStreamReading, messages []bus.CIMessage) {
-	seen, covers := c.seen, c.seenCovers
-	if checked.epoch != 0 {
-		read := ciDeliveryFrontier{epoch: checked.epoch, created: checked.consumerCreated}
-		if seen.epoch != 0 && seen != read {
-			c.unjudged, c.unjudgedOf = nil, ciDeliveryFrontier{}
-			return
-		}
-		seen, covers = read, checked.proveLoss && checked.filterCovers
-	}
-	if seen.epoch == 0 || !covers {
+// stream and consumer judges these records again. The records are the batch fetched after from,
+// the read before the fetch, held under the consumer from names, and only while that consumer
+// covers the whole stream: a delivery seen under a narrower consumer proves nothing, then or
+// later. A later read that names another consumer leaves the batch without a known consumer, so
+// the lane keeps nothing and no later delivery is judged against it.
+func (c *CIIntake) keepUnjudged(from ciConsumerRead, messages []bus.CIMessage) {
+	if c.seen != from {
+		c.unjudged, c.unjudgedOf = nil, ciDeliveryFrontier{}
 		return
 	}
-	if c.unjudgedOf != seen {
+	if from.of.epoch == 0 || !from.covers {
+		return
+	}
+	if c.unjudgedOf != from.of {
 		c.unjudged = nil
 	}
 	for _, delivery := range ciDeliveriesOf(messages) {
@@ -1025,7 +1039,7 @@ func (c *CIIntake) keepUnjudged(checked ciStreamReading, messages []bus.CIMessag
 			c.unjudged = append(c.unjudged, delivery)
 		}
 	}
-	c.unjudgedOf = seen
+	c.unjudgedOf = from.of
 }
 
 // ciDeliveriesOf is what the durable reported about each message of one fetch.
