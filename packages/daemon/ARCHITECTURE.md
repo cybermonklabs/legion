@@ -317,7 +317,8 @@ A fact passes through one pipeline:
   A failed launch follows the existing undelivered disposition; a launch that still can register waits until it records a target session.
   A queued claim that retains a known session can still receive the message.
   Once the target is known, the message goes out only while the listener's holder read names no other session, so a take needs a holder change between that read and the publish.
-  The outbox's one publish path makes every attempt's key (`record.SendKey`) and counts each refusal on the row under its lease before the executor decides on it, and the executor of a held role message counts a take the same way, so no executor makes a key of its own.
+  The outbox's one publish path makes each outbox attempt's key (`record.SendKey`) and counts each refusal on the row under its lease before the executor decides on it, and the executor of a held role message counts a take the same way, so no outbox executor makes a key of its own.
+  The answer loop derives its forward key from its question's durable refusal count and raises that count on a recorded refusal, without an outbox lease.
   Every retry of one row under one key sends the bytes the first attempt of that row under it kept, and a counted refusal or take drops them, so the first attempt under the next key keeps what its executor composes then; a re-held copy is a row of its own, which normally goes out first under the copied attempt's key with the bytes it composes.
   The state lane's message, a direct message to a session and an alert are no role sends, and keep their keys.
 
