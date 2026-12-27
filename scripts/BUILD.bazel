@@ -436,7 +436,7 @@ bun_test(
         "e2e/pod-update-scheduling-kind.sh",
         "e2e/pod-update-scheduling-receipts.ts",
         "e2e/pod-update-scheduling-report.ts",
-        "//scripts/e2e/lib:reads_live_daemon_proof",
+        "//scripts/e2e/lib:reads_pod_update_scheduling",
     ],
     deadline = 60,
     directory = "",

@@ -51,7 +51,7 @@ bash scripts/e2e/pod-update-scheduling-kind.sh --verify-receipts <full-tested-SH
 | `standing-records` | `standing-records` |
 
 The [receipt command](pod-update-scheduling-receipts.md) owns the group-to-case inventory, selector parsing, case validator and receipt verification.
-`--list-groups` needs Bash and Bun alone and writes no evidence.
+`--list-groups` needs Bash, Bun and `dirname` alone and writes no evidence.
 An unknown, empty, repeated or wrongly combined selector exits two before prerequisite checks, scratch creation or network access.
 `--build-only` accepts either no group or one `--group NAME`, in either option order.
 It builds only the selected arms' drivers, then exits before worker-image resolution, Docker, kind or kubectl setup.
@@ -76,7 +76,7 @@ The receipt also binds every selected image's revision, digest and captured vers
 `head-main-unanswered` additionally binds both captured cohorts, their combined cohort, the report output and all four controls' output.
 The receipt stores no trusted pass flag.
 
-`--verify-receipts` is offline and needs only Bash and Bun; it reads the supplied full Git commit SHA without querying a registry or service.
+`--verify-receipts` is offline and needs only Bash, Bun and `dirname`; it reads the supplied full Git commit SHA without querying a registry or service.
 It requires every listed group exactly once with exactly its prescribed cases.
 It rejects mixed tested SHAs, changed control pins, mixed image digests for any revision, mismatched version files, absent or edited artifacts, changed statuses, malformed cohorts, observed identities that contradict the inventory or receipt, and logs that fail the same validator used during execution.
 In particular, a head driver needs its own anchored Go test PASS line, and a setup-only negative control cannot pass.
