@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/blockers"
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -198,6 +199,22 @@ func TestADeclaredWaitOfASlotlessMergerEndsOnTheLastPlannedMerge(t *testing.T) {
 	oneBlockerWake(t, rig, run)
 }
 
+func TestADeclaredWaitRefreshesForeignBlockersWhileAnotherTaskWorks(t *testing.T) {
+	t.Parallel()
+	const issue, foreign = "LEGION-208", "OTHER-1"
+	rig := newWakeRigOn(t, func(pool *pgxpool.Pool) {
+		seedTasks(t, pool, issue, wakeIssueGeneration,
+			planTask{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"implementer"}, state: record.TaskRunning, place: stepPlace(1)},
+			planTask{id: "b", steps: []string{"implementer:b"}, agents: []claim.Agent{"implementer-b"}, state: record.TaskRunning, place: stepPlace(1)})
+	})
+	mirrorChild(t, rig.pool, issue, "", "in_progress", 1, foreign)
+	token := wakeToken(t, claim.RoleImplementer)
+	seedPhase(t, rig.pool, record.PhaseRow{Issue: issue, Role: claim.RoleImplementer, Claim: token, StepTask: "a", StepPlace: 1})
+	seedRun(t, rig.pool, issue, wakeIssueGeneration, "a", 1, token, true)
+	run := seedEntry(t, rig.pool, issue, claim.RoleImplementer, record.RunEntry{Entry: 1, Task: "Do a."}, wakeAt)
+	checkForeignBlockerWake(t, rig, run, "session-implementer", foreign)
+}
+
 func TestADeclaredWaitInAClosedRetroRefreshesForeignBlockers(t *testing.T) {
 	t.Parallel()
 	const issue, foreign = "LEGION-209", "OTHER-1"
@@ -209,6 +226,11 @@ func TestADeclaredWaitInAClosedRetroRefreshesForeignBlockers(t *testing.T) {
 		return rig.engine.store.PutStanding(t.Context(), tx, *child, record.PhaseCopy{Phase: phase.Done})
 	})
 	mirrorChild(t, rig.pool, issue, "LEGION-208", "done", 1, foreign)
+	checkForeignBlockerWake(t, rig, run, "session-retro", foreign)
+}
+
+func checkForeignBlockerWake(t *testing.T, rig wakeRig, run record.Run, session, foreign string) {
+	t.Helper()
 	observe := func(seq int64, status string) {
 		t.Helper()
 		applyBlockerFact(t, rig, "foreign-"+status, intake.ControllerTick{Observed: []intake.IssueStatus{{
@@ -216,12 +238,12 @@ func TestADeclaredWaitInAClosedRetroRefreshesForeignBlockers(t *testing.T) {
 		}}})
 	}
 	observe(1, "in_progress")
-	run = declareWaitOn(t, rig.pool, rig.engine, run, "session-retro", "foreign", wakeAt)
+	run = declareWaitOn(t, rig.pool, rig.engine, run, session, "foreign", wakeAt)
 	if reads := waitRefresh(t, rig, false); !slices.Contains(reads.IssueKeys, foreign) || len(reads.MergeReads) != 0 {
 		t.Fatalf("status-only refresh = %+v, want the foreign blocker", reads)
 	}
-	if reads := waitRefresh(t, rig, true); !slices.Equal(reads.MergeReads[foreign], []string{issue}) {
-		t.Fatalf("merge refresh = %+v, want the closed retro's dependency", reads)
+	if reads := waitRefresh(t, rig, true); !slices.Equal(reads.MergeReads[foreign], []string{run.Ref.Issue()}) {
+		t.Fatalf("merge refresh = %+v, want the waiting worker's dependency", reads)
 	}
 	observe(2, "done")
 	oneBlockerWake(t, rig, run)

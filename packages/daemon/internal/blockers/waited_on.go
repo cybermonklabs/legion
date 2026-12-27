@@ -3,7 +3,6 @@ package blockers
 import (
 	"context"
 	"fmt"
-	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -42,7 +41,8 @@ func WaitedOn(ctx context.Context, tx pgx.Tx, store record.Store, project string
 			add(blocker)
 		}
 	}
-	declared := slices.Sorted(maps.Keys(facts.DeclaredWaits))
+	declared := facts.BlockerWaiters
+	slices.Sort(declared)
 	if rows, err = loadMissing(ctx, tx, store, project, declared, rows); err != nil {
 		return WaitReads{}, err
 	}
@@ -68,7 +68,7 @@ func WaitedOn(ctx context.Context, tx pgx.Tx, store record.Store, project string
 			}
 		}
 		for _, issue := range issues {
-			if _, waits := facts.DeclaredWaits[issue.Key]; !waits {
+			if _, waits := slices.BinarySearch(declared, issue.Key); !waits {
 				takeLinks(issue.Key, Holdable(issue) || facts.KeepsSlot(issue))
 			}
 		}
