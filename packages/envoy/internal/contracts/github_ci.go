@@ -267,7 +267,7 @@ func IsGithubCIKindSubject(subject string) bool {
 // receives only by naming it. The subject index uses this without allocating.
 func IsGithubNamedOnlySubject(subject string) bool {
 	kind, more, ok := githubKindToken(subject)
-	return ok && (more || kind == GithubReadinessKind || kind == GithubBodyKind) && GithubKindNamedOnly(kind)
+	return ok && (more || kind == GithubReadinessKind) && GithubKindNamedOnly(kind)
 }
 
 // NamesGithubNamedOnlyKind reports whether a topic names the CI, Event Streams, readiness or body
