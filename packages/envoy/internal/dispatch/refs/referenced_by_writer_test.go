@@ -7,6 +7,8 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/refs/refstest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
@@ -426,6 +428,49 @@ func requireWrittenLinks(t *testing.T, seed writtenLinkSeed) {
 		whole, err := Edges(ctx, seed.database.Pool, recordedReader(t, seed.database.Pool, privateAuthor), Query{Origins: referencedByOrigins, Direction: "in", Kind: "issue", ID: written.issue})
 		if err != nil {
 			t.Fatalf("read the whole list of %s: %v", written.issue, err)
+		}
+		if written.row == "55555555-5555-4555-8555-555555555551" {
+			registry := main2847aebbRegistry(refstest.Main2847aebbClosure(t))
+			key := [2]string{graphstore.KindRisk, written.row}
+			lookup := []edgeRow{{otherKind: key[0], otherID: key[1]}}
+			tagged := taggedQueryer{seed.database.Pool}
+			for _, who := range []model.Actor{privateAuthor, privateReader} {
+				reader := recordedReader(t, seed.database.Pool, who)
+				headResolved, err := resolveNodesWith(ctx, tagged, reader, true, noScopes, lookup, registry)
+				if err != nil {
+					t.Fatalf("(a) frozen loaders, head resolution, as %s: %v", reader.ID, err)
+				}
+				mainResolved, err := main2847aebbResolve(ctx, tagged, reader, true, lookup, registry)
+				if err != nil {
+					t.Fatalf("(b) frozen loaders, main resolution, as %s: %v", reader.ID, err)
+				}
+				for _, answer := range []struct {
+					label string
+					nodes map[[2]string]resolvedNode
+				}{{"(a) frozen loaders, head resolution", headResolved}, {"(b) frozen loaders, main resolution", mainResolved}} {
+					node, found := answer.nodes[key]
+					t.Logf("PROBE %s: %s %s risk %s found %t placement %+v", answer.label, reader.ID, written.issue, written.row, found, main2847aebbPlacementOf(node.GraphNode))
+				}
+				frozen, err := main2847aebbClosure(t, ctx, seed.database.Pool, reader, written.issue, referencedByOrigins)
+				if err != nil {
+					t.Fatalf("main2847aebbClosure as %s: %v", reader.ID, err)
+				}
+				at := slices.IndexFunc(frozen.LinkedFrom, func(link model.ReferenceLink) bool { return link.Node.ID == written.row })
+				if at < 0 {
+					t.Logf("PROBE main2847aebbClosure as applied: %s %s risk %s found false", reader.ID, written.issue, written.row)
+				} else {
+					t.Logf("PROBE main2847aebbClosure as applied: %s %s risk %s found true placement %+v", reader.ID, written.issue, written.row, main2847aebbPlacementOf(frozen.LinkedFrom[at].Node))
+				}
+				ours, err := Edges(ctx, seed.database.Pool, reader, Query{Origins: referencedByOrigins, Direction: "in", Kind: "issue", ID: written.issue})
+				if err != nil {
+					t.Fatalf("head Edges as %s: %v", reader.ID, err)
+				}
+				if at := slices.IndexFunc(ours, func(edge Edge) bool { return edge.Node.ID == written.row }); at < 0 {
+					t.Logf("PROBE head Edges: %s %s risk %s found false", reader.ID, written.issue, written.row)
+				} else {
+					t.Logf("PROBE head Edges: %s %s risk %s found true placement %+v", reader.ID, written.issue, written.row, main2847aebbPlacementOf(ours[at].Node))
+				}
+			}
 		}
 		if at := slices.IndexFunc(whole, func(edge Edge) bool { return edge.Node.ID == written.row }); written.absent && at >= 0 ||
 			!written.absent && written.row != "" && (at < 0 || written.pinned && whole[at].Node.ParentVersion == nil) {
