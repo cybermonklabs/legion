@@ -12,9 +12,12 @@ import (
 func TestTemporalFaultRequiresItsEffectiveModuleAndExactProperty(t *testing.T) {
 	for _, tc := range []struct{ invariant, want string }{
 		{"live_S_eventually", verdict.Pass},
+		{"S_eventually", verdict.Pass},
 		{"eventually", verdict.Pass},
 		{"q_temporalProps", verdict.Pass},
 		{"live_S_other", verdict.NoResult},
+		{"S_other", verdict.NoResult},
+		{"S_unrelated_S_eventually", verdict.NoResult},
 		{"live_S_unrelated_S_eventually", verdict.NoResult},
 		{"main_S_eventually", verdict.NoResult},
 		{"safety_S_eventually", verdict.NoResult},

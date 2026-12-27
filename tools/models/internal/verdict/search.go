@@ -99,7 +99,7 @@ func (r searchOutput) property(prop manifest.Property, module string, deferAbsen
 		if r.tlc {
 			if prop.Temporal {
 				violated = r.temporal != nil && (r.temporal[1] == "" || r.temporal[1] == "q_temporalProps" || r.temporal[1] == name) ||
-					r.invariant == name || r.invariant == "q_temporalProps" || module != "" && r.invariant == module+"_S_"+name
+					r.invariant == name || r.invariant == "q_temporalProps" || r.invariant == "S_"+name || module != "" && r.invariant == module+"_S_"+name
 			} else {
 				violated = r.invariant == "q_inv" || r.invariant == name
 			}
