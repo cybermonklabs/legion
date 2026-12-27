@@ -182,6 +182,9 @@ func judgeCommand(ctx context.Context, args []string, tokenSource func(context.C
 		if *instance == "" {
 			return usage(errors.New("-instance is required with -job for a step whose files hold no " + podCPUFileName + ": the Cloud SQL instance whose CPU is read"))
 		}
+		if !sleepUntil(ctx, run2.Window.To.Add(campaignMonitoringSettle)) {
+			return ctx.Err()
+		}
 		cpu, err := readCloudSQLCPUForWindow(ctx, *monitoringAPI, tokens, *project, *instance, *vcpus, run2.Window.From, run2.Window.To)
 		if err != nil {
 			return err

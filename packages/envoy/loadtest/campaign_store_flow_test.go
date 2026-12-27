@@ -99,7 +99,7 @@ func TestCampaignGivesEachJobADeadlineThatOutlastsItsInstance(t *testing.T) {
 	}
 	dir := t.TempDir()
 	script := filepath.Join(dir, "cluster.sh")
-	if err := os.WriteFile(script, []byte("#!/bin/bash\nprintf '%s\\n' \"$@\" >\"$0.args\"\nwhile [ $# -gt 0 ] && [ \"$1\" != --name ]; do shift; done\necho \"$2\"\n"), 0o755); err != nil {
+	if err := os.WriteFile(script, []byte("#!/bin/bash\nprintf '%s\\n' \"$LOADTEST_CLUSTER_LOADGEN\" \"$@\" >\"$0.args\"\nwhile [ $# -gt 0 ] && [ \"$1\" != --name ]; do shift; done\necho \"$2\"\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	cfg := st.Config
@@ -109,6 +109,8 @@ func TestCampaignGivesEachJobADeadlineThatOutlastsItsInstance(t *testing.T) {
 	}
 	if given, err := os.ReadFile(script + ".args"); err != nil || !strings.Contains(string(given), "--active-deadline-seconds\n"+strconv.FormatInt(int64(deadline.Seconds()), 10)+"\n") {
 		t.Errorf("cluster.sh run-job was given %q (%v), want the deadline %s as --active-deadline-seconds", given, err, deadline)
+	} else if !strings.HasPrefix(string(given), cfg.HarnessLoadgen+"\n") {
+		t.Errorf("cluster.sh run-job was given the loadgen %q, want the campaign's %q, which filters the samples that a Job carries", given, cfg.HarnessLoadgen)
 	}
 	short := newTestCampaign(t, nil)
 	short.start = append(short.start, "-job-deadline", (campaignDeleteAfter - time.Hour).String())

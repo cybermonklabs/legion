@@ -4436,9 +4436,6 @@ func (c *campaign) postAfterHour(j *campaignJob) error {
 		return nil
 	}
 	if marks := rec.marks(); len(marks) > 0 {
-		if c.st.Config.DryRun {
-			return fmt.Errorf("the dry run fails: the run %s (%s) marked item 2's counts at its bound, %s: %s", j.Name, j.what(), rec.BoundEnd.UTC().Format(time.RFC3339), strings.Join(marks, ", "))
-		}
 		c.say("the run %s (%s): item 2 marked its counts at the bound: %s", j.Name, j.what(), strings.Join(marks, ", "))
 	}
 	t := rec.Times
@@ -5249,7 +5246,7 @@ func (c *campaign) nextWave(ctx context.Context, d *campaignDump) error {
 	}
 	dumpStart := c.dumpStart(d)
 	runs, outcome, done := c.decide(rep, d, dumpStart)
-	if missed := c.recallMisses(d); outcome == nil && len(missed) > 0 {
+	if missed := c.recallMisses(d); !c.st.Config.DryRun && outcome == nil && len(missed) > 0 {
 		runs, done = nil, fmt.Sprintf("the recall check missed on server commit %s (%s): the next dump runs every run again at a new server commit whose depths are higher; take it up with -resume, its dump's flags, -server-commit, -base-commit and -dispatch-image",
 			d.ServerCommit, strings.Join(missed, ", "))
 		d.RecallMissed = true
@@ -8122,6 +8119,7 @@ func (k kubeCampaignCluster) Create(ctx context.Context, name string, args []str
 	cmd := exec.CommandContext(ctx, k.cfg.ClusterSh, append([]string{"run-job", "--create", "--own-names", "--name", name,
 		"--namespace", k.cfg.Namespace, "--image", k.cfg.Image,
 		"--active-deadline-seconds", strconv.FormatInt(int64(time.Duration(k.cfg.JobDeadline).Seconds()), 10), "--"}, args...)...)
+	cmd.Env = append(os.Environ(), "LOADTEST_CLUSTER_LOADGEN="+k.cfg.HarnessLoadgen)
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()

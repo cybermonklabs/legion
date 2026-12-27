@@ -60,7 +60,7 @@ func TestCampaignGivesItemTwosBoundToEachRunAtTheHeadsBuildAndPostsWhatItShipped
 	}
 }
 
-func TestCampaignDryRunFailsOnAMarkAtItemTwosBound(t *testing.T) {
+func TestCampaignDryRunPostsAMarkAtItemTwosBoundAndGoesOn(t *testing.T) {
 	t.Parallel()
 	clean := newTestCampaign(t, nil)
 	if err := clean.run(testDryRunStart(clean.start)...); err != nil {
@@ -74,7 +74,11 @@ func TestCampaignDryRunFailsOnAMarkAtItemTwosBound(t *testing.T) {
 	}
 	marked := newTestCampaign(t, map[string][]string{"prod-32/first": {"after-hour-mark"}})
 	err := marked.run(testDryRunStart(marked.start)...)
-	if err == nil || !strings.Contains(err.Error(), "search_items_queue "+afterHourMarkNotDrained) || !strings.Contains(err.Error(), "prod-32") {
-		t.Fatalf("the dry run whose prod-32 run marked search_items_queue at item 2's bound ended with %v, want it to fail naming the run and the mark; it printed:\n%s", err, &marked.out)
+	if st := marked.stateNow(); err != nil || st.Outcome == nil || st.Outcome.Named == "" || !strings.Contains(marked.out.String(), "search_items_queue "+afterHourMarkNotDrained) {
+		t.Fatalf("the dry run whose prod-32 run marked search_items_queue at item 2's bound ended with %v and %+v, want the mark posted and a shape named; it printed:\n%s", err, st.Outcome, &marked.out)
+	}
+	b, err := os.ReadFile(filepath.Join(marked.state, campaignResultFile))
+	if err != nil || !strings.Contains(string(b), ", marked "+afterHourMarkNotDrained+" at the bound") {
+		t.Errorf("%s does not give the marked queue on its run's row (%v):\n%s", campaignResultFile, err, b)
 	}
 }

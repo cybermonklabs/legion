@@ -233,6 +233,19 @@ func TestCampaignRefusesACheckWithoutItsCopysFrozenAt(t *testing.T) {
 // line, a verdict word other than pass, miss, no_proof and invalid, depths other than those passed),
 // readings that walked a slice without its graph, or a copy whose guard did not refuse it before its
 // mark, fail the dry run.
+func TestCampaignDryRunGoesOnPastARecallMiss(t *testing.T) {
+	tc := newTestCampaign(t, map[string][]string{"recall/prepared": {"recall-miss"}})
+	err := tc.run(testDryRunStart(tc.start)...)
+	st := tc.stateNow()
+	if err != nil || st.Outcome == nil || st.Outcome.Named == "" {
+		t.Fatalf("the dry run whose check missed ended with %v and %+v, want a named shape; it printed:\n%s", err, st.Outcome, &tc.out)
+	}
+	prepared := st.Dumps[0].Copies[slices.IndexFunc(st.Dumps[0].Copies, func(cp *campaignCopy) bool { return cp.Key == tableCopyPrepared })]
+	if prepared.Recall.Passed == nil || *prepared.Recall.Passed {
+		t.Errorf("the prepared copy's check reads %+v, want the miss recorded", prepared.Recall)
+	}
+}
+
 func TestCampaignWithOneCheckAndNoControlsChecksNoCloneAndRunsEachSecondRunAlone(t *testing.T) {
 	for name, start := range map[string]func([]string) []string{"counted": slices.Clone[[]string], "dry run": testDryRunStart} {
 		t.Run(name, func(t *testing.T) {
