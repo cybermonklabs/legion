@@ -189,7 +189,7 @@ func (s *stmt) admitted(st Statement, scope, allowed []span) Statement {
 	if _, refused := st.(DynamicSQL); refused {
 		return st
 	}
-	unclaimed := false
+	unclaimed, callee := false, false
 	for _, sp := range scope {
 		for i := sp.from; i < sp.to; i++ {
 			origin := s.toks[i].origin
@@ -197,12 +197,17 @@ func (s *stmt) admitted(st Statement, scope, allowed []span) Statement {
 			case origin == nil:
 			case judged(st) && !(origin.kind == 's' && origin.admission == originValue) && !slices.ContainsFunc(allowed, func(a span) bool { return a.from <= i && i < a.to }):
 				return DynamicSQL{}
+			case origin.admission == originCallee:
+				callee = true
 			case origin.admission == originUnclaimed:
 				unclaimed = true
 			}
 		}
 	}
-	if unclaimed {
+	switch {
+	case callee:
+		return DynamicSQL{why: dynamicCallee}
+	case unclaimed:
 		return DynamicSQL{why: dynamicOrigin}
 	}
 	return st
@@ -237,6 +242,8 @@ func (s *stmt) admitItem(from, to int) bool {
 }
 
 func (s *stmt) admitName(from, to int) { s.admit(from, to, "I", originName) }
+
+func (s *stmt) admitCallee(i int) { s.admit(i, i+1, "I", originCallee) }
 
 func (s *stmt) account(from, to int) { s.admit(from, to, "ILs", originRefused) }
 

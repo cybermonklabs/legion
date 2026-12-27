@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net/url"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -173,20 +174,27 @@ func TestAddedMigrationsHoldEachFormToTheRule(t *testing.T) {
 // the reader does not classify, an attribute change of a composite type, a rename or schema move of
 // a function, a rename of a schema, DDL in a do body, a function's body or an execute, an execute
 // of anything but a format template of the plain shape, a template's placeholder for a whole
-// constraint or for an on conflict table, a backslash before a quote in a body, a temporary
+// constraint or for an on conflict table, bare or as public.%I of a table keyed on the conflict's
+// column, a template's lock table of a bare %I, a backslash before a quote in a body, a temporary
 // relation, a relation, schema or function of another schema, a change of search_path or
 // standard_conforming_strings, a definition under a pg_catalog name, an operator and a cast, and a
-// domain whose check calls or applies a function of public. A do body that computes a check's
-// bound from t's rows passes with its entry on the list, by version and the checksum of its text,
-// which lifts only the refusal of its body's DDL and stands as its waiver; a %I in its template, a
-// plain build of t at top level, a '…' body, a call, a typed constant or a using in its format call
-// and an exception block are refused under it, and so is a plain build on a partition its body
-// makes of a base table. A stored expression that depends on a function outside pg_catalog,
-// directly, through an operator or by an unqualified name, needs the waiver, on only too, and so
-// does a default that calls a function an earlier migration defines stable, which no rewrite shows.
+// domain whose check calls or applies a function of public. A template's lock table of public.%I
+// passes. A do body that computes a check's bound from t's rows passes with its entry on the list,
+// by version and the checksum of its text, which lifts only the refusal of its body's DDL and
+// stands as its waiver; a %I in its template, a plain build of t at top level, a '…' body, a call,
+// a typed constant or a using in its format call and an exception block are refused under it, and
+// so is a plain build on a partition its body makes of a base table. A stored expression that
+// depends on a function outside pg_catalog, directly, through an operator or by an unqualified
+// name, needs the waiver, on only too, and so does a default that calls a function an earlier
+// migration defines stable, which no rewrite shows. Over a base that holds public.ib_source,
+// public.ib_marker, public.hid(public.ib_source), public.ib_a and public.ib_b, a template's unknown
+// final %I in dotted field notation, s.%I or (s).%I, is refused before public.hid writes its row
+// into public.ib_marker, its version unrecorded, and a template that joins public.ib_a and
+// public.ib_b using (%I) passes.
 func TestAddedMigrationsHoldEachBodyAndFunctionFormToTheRule(t *testing.T) {
 	t.Parallel()
 	base := holdEachFormBase(t)
+	calleeBase := newFixtureBase(t, craftedSet(map[string]string{"0001_ib.up.sql": guardCalleeFixture + ";\ncreate table ib_a (id int);\ncreate table ib_b (id int);\n"}), nil)
 	const boundText = "do $$ declare b bigint; begin select count(*) into b from t; execute format('alter table t add constraint k check (c between 0 and %s)', b); end $$;\n"
 	const earlierBoundText = "do $$ declare b bigint; begin select count(*) + 1 into b from t; execute format('alter table t add constraint k check (c between 0 and %s)', b); end $$;\n"
 	const namedBoundText = "do $$ declare b bigint; begin select count(*) into b from t; execute format('alter table %I add constraint k check (c between 0 and %s)', 't', b); end $$;\n"
@@ -248,6 +256,12 @@ func TestAddedMigrationsHoldEachBodyAndFunctionFormToTheRule(t *testing.T) {
 		{name: "a function that executes SQL that is not a literal", added: one("create function f() returns void language plpgsql as $f$ declare q text; begin q := 'select 1'; execute q; end $f$;\n"), refused: []string{at, anySize}},
 		{name: "an execute of a string literal", added: one("do $$ begin execute 'select 1'; end $$;\n"), refused: []string{at, anySize}},
 		{name: "a template's placeholder for an on conflict table", added: one("do $$ begin execute format('insert into %I (k) values (1) on conflict (k) do nothing', 't'); end $$;\n"), refused: []string{at, anySize}},
+		{name: "a template's placeholder for an on conflict table written as public.%I, t keyed on k", added: map[string]string{
+			"0002_key.up.sql":      addedWaiver + "alter table t add constraint t_k unique (k);\n",
+			"0003_conflict.up.sql": "do $$ begin execute format('insert into public.%I (k) values (1) on conflict (k) do nothing', 't'); end $$;\n"},
+			refused: []string{"migration 0003_conflict.up.sql: ", guardConflictTable, anySize}},
+		{name: "a template's lock table of a bare %I", added: one("do $$ begin execute format('lock table %I in access share mode', 't'); end $$;\n"), refused: []string{at, guardUnconfinedLock, anySize}},
+		{name: "a template's lock table of public.%I", added: one("do $$ begin execute format('lock table public.%I in access share mode', 't'); end $$;\n")},
 		{name: "a do block of a quoted body", added: one("do 'begin create index t_n on t (c); end';\n"), refused: []string{at, anySize}},
 		{name: "a waived plain unique build in a do body", added: one(addedWaiver + "do $$ begin create unique index t_k on t (k); end $$;\n"), refused: []string{at, anySize}},
 		{name: "a waived cluster in a do body", added: one(addedWaiver + "do $$ begin cluster t using t_k_idx; end $$;\n"), refused: []string{at, anySize}},
@@ -309,6 +323,30 @@ func TestAddedMigrationsHoldEachBodyAndFunctionFormToTheRule(t *testing.T) {
 			admitted: pgmigrate.AdmittedTexts{{Version: 2, Checksum: tokenChecksum(t, checkFunction), Reason: "x"}, {Version: 3, Checksum: tokenChecksum(t, checkCall), Reason: "x"}}, count: 2,
 			refused: []string{"migration 0002_k.up.sql: ", "migration 0003_call.up.sql: ", anySize}},
 	})
+	requireAddedRows(t, calleeBase, []addedRow{
+		{name: "a template that joins public.ib_a and public.ib_b using (%I)", added: one("do $$ begin execute format('select a.id from public.ib_a a join public.ib_b b using (%I)', 'id'); end $$;\n")},
+	})
+	for _, row := range []addedRow{
+		{name: "a template's s.%I, which public.hid(public.ib_source) would answer", added: one("do $$ begin execute format('select s.%I from public.ib_source s', 'hid'); end $$;\n"),
+			refused: []string{at, guardPossibleCallee, anySize}},
+		{name: "a template's (s).%I, which public.hid(public.ib_source) would answer", added: one("do $$ begin execute format('select (s).%I from public.ib_source s', 'hid'); end $$;\n"),
+			refused: []string{at, guardPossibleCallee, anySize}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			store := requireAddedRow(t, calleeBase, row)
+			var called bool
+			if err := store.Pool.QueryRow(t.Context(), "select exists (select from public.ib_marker where called = 'public.hid')").Scan(&called); err != nil {
+				t.Fatal(err)
+			}
+			if called {
+				t.Error("public.hid ran: public.ib_marker holds its row")
+			}
+			if slices.Contains(recordedVersions(t, store), 2) {
+				t.Error("the run recorded version 2, which the guard refused")
+			}
+		})
+	}
 }
 
 // The forward migration of the revert of 20261221081302 that store/README.md names, the three
@@ -583,9 +621,10 @@ func TestAddedMigrationsAskTheWaiverOfADomainColumnsRewrite(t *testing.T) {
 // and counts only by the fill: a partition the change creates that a fill through its parent
 // reaches, as one filled by name; a table a create table … as or an insert … select fills from
 // public.t beside a with query named t, which PostgreSQL reads as the table; a table filled by a do
-// body's execute of a template's insert into %I, which the rule cannot resolve, so every table the
-// change created counts; and a table filled through a view of it. Each plain build on such a
-// table is refused.
+// body's execute of a template's insert into public.%I, whose table the rule cannot resolve, so
+// every table the change created counts; and a table filled through a view of it. Each plain build
+// on such a table is refused. The same template's insert into a bare %I is refused at any size
+// before its fill or build runs, since its placeholder can name a relation outside public.
 func TestAddedMigrationsCountAFillWherePostgreSQLWritesIt(t *testing.T) {
 	t.Parallel()
 	base := newFixtureBase(t, craftedSet(map[string]string{"0001_l.up.sql": "create table t (c int, k int);\ncreate table l (c int);\n"}), nil)
@@ -599,7 +638,9 @@ func TestAddedMigrationsCountAFillWherePostgreSQLWritesIt(t *testing.T) {
 		{name: "insert … select of the same", added: one("create table w (c int);\ninsert into w with t as (select 1 as c), y as (select c from public.t where c = 12345) select c from y;\ncreate index w_c on w (c);\n"), refused: refused("w")},
 		{name: "a recursive with query named t that reads public.t", added: one("create table w as with recursive t as (select c from public.t where c = 12345) select c from t;\ncreate index w_c on w (c);\n"), refused: refused("w")},
 		{name: "control: the body with no with query of the name", added: one("create table w as with y as (select c from public.t where c = 12345) select c from y;\ncreate index w_c on w (c);\n"), refused: refused("w")},
-		{name: "an execute template's insert into a placeholder from t, then a plain build on u", added: one("create table u (c int);\ndo $$ begin execute format('insert into %I select c from t where c = 12345', 'u'); end $$;\ncreate index u_c on u (c);\n"), refused: refused("u")},
+		{name: "an execute template's insert into a placeholder from t, then a plain build on u", added: one("create table u (c int);\ndo $$ begin execute format('insert into %I select c from t where c = 12345', 'u'); end $$;\ncreate index u_c on u (c);\n"),
+			refused: []string{"migration " + added + ": ", guardUnconfinedWrite, anySize}},
+		{name: "an execute template's insert into public.%I from t, then a plain build on u", added: one("create table u (c int);\ndo $$ begin execute format('insert into public.%I select c from t where c = 12345', 'u'); end $$;\ncreate index u_c on u (c);\n"), refused: refused("u")},
 		{name: "an insert into a view of u from t, then a plain build on u", added: one("create table u (c int);\ncreate view uv as select c from u;\ninsert into uv select c from t where c = 12345;\ncreate index u_c on u (c);\n"), refused: refused("u")},
 		{name: "control: the insert into u at top level", added: one("create table u (c int);\ninsert into u select c from t where c = 12345;\ncreate index u_c on u (c);\n"), refused: refused("u")},
 	})
@@ -665,9 +706,10 @@ func TestAddedMigrationsRefuseAListedTemplatesPlaceholderForAName(t *testing.T) 
 
 // A fill counts where the statement that reads the base runs its write in a body: the body of a
 // function the calling migration defines, or redefines, read as the catalog holds it at the call,
-// as of one an earlier added migration defines; and an execute template's insert into %I, whose
-// table the rule cannot resolve, its name given as a literal or a variable, so every table the
-// change created counts. Each fill is filtered so that no seeded row passes.
+// as of one an earlier added migration defines; and an execute template's insert into public.%I,
+// whose table the rule cannot resolve, its name given as a literal or a variable, so every table
+// the change created counts. Each fill is filtered so that no seeded row passes. The same
+// template's insert into a bare %I is refused at any size before its fill or build runs.
 func TestAddedMigrationsCountAFillThroughACalledBodyOrATemplate(t *testing.T) {
 	t.Parallel()
 	base := newFixtureBase(t, craftedSet(map[string]string{"0001_t.up.sql": "create table t (c int, k int);\n"}), nil)
@@ -683,8 +725,12 @@ func TestAddedMigrationsCountAFillThroughACalledBodyOrATemplate(t *testing.T) {
 			refused: refused("0003_call.up.sql", "w")},
 		{name: "control: the function in an earlier added migration, the call and the build in a later one", added: map[string]string{"0002_f.up.sql": "create table w (c int);\n" + fill, "0003_call.up.sql": "select ib_fill();\ncreate index w_c on w (c);\n"},
 			refused: refused("0003_call.up.sql", "w")},
-		{name: "a template's filtered insert into %I of a literal, then a plain build", added: one("create table u2 (c int);\ndo $$ begin execute format('insert into %I select c from t where c = 12345', 'u2'); end $$;\ncreate index u2_c on u2 (c);\n"), refused: refused(added, "u2")},
-		{name: "the same with the name in a variable", added: one("create table u2 (c int);\ndo $$ declare n text := 'u2'; begin execute format('insert into %I select c from t where c = 12345', n); end $$;\ncreate index u2_c on u2 (c);\n"), refused: refused(added, "u2")},
+		{name: "a template's filtered insert into %I of a literal, then a plain build", added: one("create table u2 (c int);\ndo $$ begin execute format('insert into %I select c from t where c = 12345', 'u2'); end $$;\ncreate index u2_c on u2 (c);\n"),
+			refused: []string{"migration " + added + ": ", guardUnconfinedWrite, anySize}},
+		{name: "the same with the name in a variable", added: one("create table u2 (c int);\ndo $$ declare n text := 'u2'; begin execute format('insert into %I select c from t where c = 12345', n); end $$;\ncreate index u2_c on u2 (c);\n"),
+			refused: []string{"migration " + added + ": ", guardUnconfinedWrite, anySize}},
+		{name: "a template's filtered insert into public.%I of a literal, then a plain build", added: one("create table u2 (c int);\ndo $$ begin execute format('insert into public.%I select c from t where c = 12345', 'u2'); end $$;\ncreate index u2_c on u2 (c);\n"), refused: refused(added, "u2")},
+		{name: "the same into public.%I with the name in a variable", added: one("create table u2 (c int);\ndo $$ declare n text := 'u2'; begin execute format('insert into public.%I select c from t where c = 12345', n); end $$;\ncreate index u2_c on u2 (c);\n"), refused: refused(added, "u2")},
 		{name: "control: the filtered insert written at top level", added: one("create table u2 (c int);\ninsert into u2 select c from t where c = 12345;\ncreate index u2_c on u2 (c);\n"), refused: refused(added, "u2")},
 		{name: "control: a filtered fill of w beside u, then a plain build on u, which stays the change's own", added: one("create table u (c int);\ncreate table w (c int);\ninsert into w select c from t where c = 12345;\ncreate index u_c on u (c);\n")},
 	})
@@ -798,9 +844,9 @@ func TestAddedMigrationsJudgeAnIndexATableOfTheBaseGains(t *testing.T) {
 // A table PostgreSQL empties is no rewrite, its new file read from the catalog at the statement:
 // each partition of a truncated partitioned table, each inheritance child of a truncated parent,
 // each table a truncate cascades to, and a table a function a view's query calls truncates, as a
-// called function's. A truncate whose table an execute template leaves to its argument, which the
-// rule cannot resolve, empties nothing it can name, so the refilled table's new file reads as a
-// rewrite.
+// called function's. A truncate of public.%I, whose table an execute template leaves to its
+// argument, which the rule cannot resolve, empties nothing it can name, so the refilled table's new
+// file reads as a rewrite. A truncate of a bare %I is refused at any size before it runs.
 func TestAddedMigrationsCountWhatATruncateEmpties(t *testing.T) {
 	t.Parallel()
 	base := newFixtureBase(t, craftedSet(map[string]string{"0001_t.up.sql": "create table p (id int not null) partition by list (id);\ncreate table p1 partition of p for values in (1, 2);\n" +
@@ -816,6 +862,8 @@ func TestAddedMigrationsCountWhatATruncateEmpties(t *testing.T) {
 		{name: "control: a do body truncates p1 and refills it through p", added: one("do $$ begin truncate p1; insert into p values (1); end $$;\n")},
 		{name: "control: a called function truncates u and refills it", added: one("select ib_refill();\n")},
 		{name: "a truncate an execute template leaves to its argument, then a refill", added: one("do $$ begin execute format('truncate %I', 'u'); insert into u values (1); end $$;\n"),
+			refused: []string{"migration " + added + ": ", guardUnconfinedWrite, anySize}},
+		{name: "a truncate of public.%I an execute template leaves to its argument, then a refill", added: one("do $$ begin execute format('truncate public.%I', 'u'); insert into u values (1); end $$;\n"),
 			refused: []string{added + ` runs "do $$`, "u, which held a row before it and holds one after it, has a new file, so it rewrote the table", waiverRoute}},
 	})
 }

@@ -127,8 +127,16 @@ func (s *stmt) do() error {
 }
 
 type relationTarget struct {
-	name RelationName
-	only bool
+	name       RelationName
+	only       bool
+	unconfined bool
+}
+
+func (t relationTarget) confinement(how string) anySize {
+	if !t.unconfined {
+		return anySize{}
+	}
+	return confinementRefusal(how, t.name)
 }
 
 var relationNameKeywords = wordSet(`authorization binary collation concurrently cross current_schema freeze full
@@ -173,7 +181,8 @@ func (s *stmt) relationExpr(i int) (relationTarget, int, bool) {
 		}
 		i++
 	}
-	return relationTarget{name: n.name, only: only}, i, true
+	unconfined := s.r.template && n.name.Placeholder != "" && n.name.SchemaPlaceholder == "" && n.name.Schema == "" && !(len(n.parts) == 2 && n.parts[0] == "public")
+	return relationTarget{name: n.name, only: only, unconfined: unconfined}, i, true
 }
 
 func (s *stmt) relationExprs(i int) ([]relationTarget, int, bool) {
@@ -246,7 +255,7 @@ func (s *stmt) truncate() {
 		return
 	}
 	for _, target := range targets {
-		s.emit(Truncate{Table: target.name, Only: target.only, Cascade: cascade}, s.all())
+		s.emit(Truncate{Table: target.name, Only: target.only, Cascade: cascade, refusal: target.confinement("writes")}, s.all())
 	}
 }
 
@@ -282,7 +291,7 @@ func (s *stmt) lock() {
 		return
 	}
 	for _, target := range targets {
-		s.emit(TableStatement{Kind: TableLock, Table: target.name}, s.all())
+		s.emit(TableStatement{Kind: TableLock, Table: target.name, refusal: target.confinement("locks")}, s.all())
 	}
 }
 

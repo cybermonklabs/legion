@@ -130,7 +130,12 @@ func (s *stmt) bPrimary(i, b int) (int, bool) {
 		if !n.ok || n.to > b {
 			return i, false
 		}
-		s.admitName(n.from, n.to)
+		if last := len(n.parts) - 1; last > 0 && n.placeholders != nil && n.placeholders[last] != "" && !s.punct(n.to, "(") {
+			s.admitName(n.from, n.to-1)
+			s.admitCallee(n.to - 1)
+		} else {
+			s.admitName(n.from, n.to)
+		}
 		if i = n.to; !s.punct(i, "(") {
 			if last := len(n.parts) - 1; last > 0 && !s.punct(i, ".") && (n.placeholders == nil || n.placeholders[last] == "") {
 				markToken(&s.r.projections, s.toks[n.from].id)
@@ -203,9 +208,13 @@ func (s *stmt) expressionPostfix(i, b int) (int, bool) {
 			if i+1 >= b || !isNamePart(s.toks[i+1].kind) && !s.punct(i+1, "*") {
 				return i, false
 			}
-			s.admitName(i+1, i+2)
-			if isNamePart(s.toks[i+1].kind) && s.r.placeholderAt(s.toks, i+1) == "" {
-				markToken(&s.r.projections, s.toks[i+1].id)
+			if s.r.placeholderAt(s.toks, i+1) != "" {
+				s.admitCallee(i + 1)
+			} else {
+				s.admitName(i+1, i+2)
+				if isNamePart(s.toks[i+1].kind) {
+					markToken(&s.r.projections, s.toks[i+1].id)
+				}
 			}
 			i += 2
 		default:

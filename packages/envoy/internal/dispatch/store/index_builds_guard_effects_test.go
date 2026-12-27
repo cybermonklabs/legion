@@ -101,8 +101,13 @@ func TestPartialTemplateQualifiersKeepThePublicSchemaBoundary(t *testing.T) {
 					create table ib_other.t (a integer); insert into ib_other.t values (1);
 					create table public.t (a integer); insert into public.t values (1)`},
 					pending: []string{"create table marker_template (a integer)", "do $$ begin execute format('" + text + "', 't'); end $$"}}
-				if schema == "ib_other." {
+				switch {
+				case schema == "ib_other.":
 					row.refused = []string{"ib_other"}
+				case schema == "" && strings.HasPrefix(command, "truncate"):
+					row.refused = []string{guardBeforeMerge, guardUnconfinedWrite}
+				case schema == "":
+					row.refused = []string{guardBeforeMerge, guardUnconfinedLock}
 				}
 				outcome := rig.run(t, row)
 				var rows, publicRows, versions int
@@ -111,7 +116,7 @@ func TestPartialTemplateQualifiersKeepThePublicSchemaBoundary(t *testing.T) {
 					t.Fatal(err)
 				}
 				wantVersions, wantPublic := 2, 1
-				if schema == "ib_other." {
+				if row.refused != nil {
 					wantVersions = 0
 				} else if strings.HasPrefix(command, "truncate") {
 					wantPublic = 0

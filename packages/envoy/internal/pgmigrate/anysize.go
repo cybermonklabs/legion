@@ -164,13 +164,15 @@ func StatementTexts(sql string) ([]string, error) {
 }
 
 const (
-	fixTopLevel     = "move the statement to top level, where the guard judges it in order"
-	fixPublic       = "use an object of public and names that need no path"
-	fixCatalogName  = "define it under another name"
-	fixBackslash    = "write the backslash in an E'…' literal, doubled, which reads alike whatever standard_conforming_strings says"
-	fixUnclassified = "the reader classifies the statement first, with its test"
-	fixDynamic      = "execute only a format template in the plain shape that holds a data statement, or move the statement to top level"
-	fixEntry        = "; or, for DDL that depends on data or on the server, write it out, or as an execute with no using of a plain-shape template whose names are literal and whose format call passes only variables and literals, in a do body written in a dollar quote and outside any block with an exception clause, and add the migration's entry to the list of admitted texts (store.AdmittedAnySize) with its version, its text's checksum and a reason the review reads"
+	fixTopLevel      = "move the statement to top level, where the guard judges it in order"
+	fixPublic        = "use an object of public and names that need no path"
+	fixCatalogName   = "define it under another name"
+	fixBackslash     = "write the backslash in an E'…' literal, doubled, which reads alike whatever standard_conforming_strings says"
+	fixUnclassified  = "the reader classifies the statement first, with its test"
+	fixDynamic       = "execute only a format template in the plain shape that holds a data statement, or move the statement to top level"
+	fixEntry         = "; or, for DDL that depends on data or on the server, write it out, or as an execute with no using of a plain-shape template whose names are literal and whose format call passes only variables and literals, in a do body written in a dollar quote and outside any block with an exception clause, and add the migration's entry to the list of admitted texts (store.AdmittedAnySize) with its version, its text's checksum and a reason the review reads"
+	fixLiteralPublic = "qualify the template's target with a literal public., as in public.%I"
+	fixCallee        = "write a static column name, or a column-only form such as using (%I)"
 )
 
 type anySize struct{ why, fix string }
@@ -184,6 +186,7 @@ const (
 	dynamicLanguage  = "a body of a language the reader does not read"
 	dynamicEscape    = "a body written in a literal whose escapes the reader does not decode (an E'…' holding a backslash, or a U&'…')"
 	dynamicBackslash = "a body or an execute string in which a plain string holds a backslash right before a quote, which ends the string elsewhere once standard_conforming_strings is off"
+	dynamicCallee    = "an execute of a format template whose unknown final %I in dotted field notation PostgreSQL can read as a call of a function the template does not name"
 )
 
 const eitherSetting = "a guarded setting"
@@ -217,6 +220,10 @@ var (
 	schemaRefusal   = anySize{"a create schema, which makes a schema outside public", fixPublic}
 	conflictRefusal = anySize{"an execute template of a data statement whose on conflict table, conflict target or constraint is a placeholder, by which a later migration's reliance on a marked build's key is judged", "write them in the template's text, or " + fixTopLevel}
 )
+
+func confinementRefusal(how string, n RelationName) anySize {
+	return anySize{"a statement that " + how + " " + n.String() + ", an execute template's placeholder with no literal public qualifier, which can name a relation outside public", fixLiteralPublic}
+}
 
 const fixNamedCall = "call the function by its name in the statement that needs it, and use pg_catalog's operators, operator classes and families, casts, aggregates and types"
 
@@ -316,6 +323,8 @@ func AnySizeRefusal(p Placed) (why, fix string) {
 			return s.why, fixBackslash
 		case dynamicLanguage, dynamicEscape:
 			return s.why, "write the body in plpgsql or sql, in a dollar quote or a plain literal"
+		case dynamicCallee:
+			return s.why, fixCallee
 		}
 		return s.why, fixDynamic
 	case PlaceholderConstraint:
@@ -389,12 +398,12 @@ func textRefusal(st Statement) anySize {
 	case TableStatement:
 		switch s.Kind {
 		case TableLock:
-			return relations("locks", s.Table)
+			return cmp.Or(s.refusal, relations("locks", s.Table))
 		case TableCreateTrigger, TableDropTrigger, TableRename, TablePolicy, TableAlterIndexSet, TableSafeAlter:
 			return cmp.Or(relations("alters", s.Table, s.Detached), relations("references", s.References...))
 		}
 	case Truncate:
-		return relations("writes", s.Table)
+		return cmp.Or(s.refusal, relations("writes", s.Table))
 	case IndexBuildStatement:
 		return relations("indexes", s.Table)
 	case IndexDropStatement:

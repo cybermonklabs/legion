@@ -660,7 +660,15 @@ func requirePLBody(t *testing.T, function, body string, want plBodyWant) {
 					class = "template"
 				}
 			}
-			if class != "" {
+			switch class {
+			case "":
+			case "confinement":
+				why, fix := AnySizeRefusal(placed[i])
+				confinement := confinementRefusal("writes", want.facts[i].Statement.(DML).Writes[0])
+				if _, ok := placed[i].Statement.(DML); !ok || why != confinement.why || fix != confinement.fix {
+					t.Errorf("%s = %#v, refusal (%q, %q); want retained DML refused as %v", reader, placed[i].Statement, why, fix, confinement)
+				}
+			default:
 				requireTemplateRefusal(t, reader, placed[i], class)
 			}
 		}
@@ -817,6 +825,13 @@ func TestReadStatementsRefusesFormatPlaceholderInDMLKeywordSlot(t *testing.T) {
 			name:    "legal_table_placeholder_control",
 			execute: "execute format('insert into %I (id) values (1)', 'ib_sink')",
 			want:    DML{Writes: []RelationName{placeholderTable}},
+			refused: true,
+			class:   "confinement",
+		},
+		{
+			name:    "legal_public_table_placeholder_control",
+			execute: "execute format('insert into public.%I (id) values (1)', 'ib_sink')",
+			want:    DML{Writes: []RelationName{placeholderTable}},
 		},
 		{
 			name:    "legal_join_on_placeholder_control",
@@ -833,6 +848,13 @@ func TestReadStatementsRefusesFormatPlaceholderInDMLKeywordSlot(t *testing.T) {
 		{
 			name:    "placeholder_table_literal_on_conflict_control",
 			execute: "execute format('insert into %I values (1) on conflict (id) do nothing', 'ib_sink')",
+			want:    DML{Writes: []RelationName{placeholderTable}, Conflicts: []Conflict{{Table: placeholderTable, Target: "(id)"}}},
+			refused: true,
+			class:   "conflict",
+		},
+		{
+			name:    "public_placeholder_table_literal_on_conflict_control",
+			execute: "execute format('insert into public.%I values (1) on conflict (id) do nothing', 'ib_sink')",
 			want:    DML{Writes: []RelationName{placeholderTable}, Conflicts: []Conflict{{Table: placeholderTable, Target: "(id)"}}},
 			refused: true,
 			class:   "conflict",

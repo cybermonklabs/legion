@@ -52,9 +52,10 @@ type Conflict struct {
 }
 
 // TableStatement is a statement that builds no index and rewrites none (the allow-list's
-// TableStatement row): admitted whatever its tables. A statement naming several tables gives one
-// for each. References keeps foreign-key lock targets; CommentTarget is the canonical lowercase
-// PostgreSQL object kind of a comment.
+// TableStatement row): admitted whatever its tables, except a template's LOCK TABLE target with
+// no literal public qualifier. A statement naming several tables gives one for each. References
+// keeps foreign-key lock targets; CommentTarget is the canonical lowercase PostgreSQL object kind
+// of a comment.
 type TableStatement struct {
 	Kind          TableKind
 	Table         RelationName
@@ -67,6 +68,7 @@ type TableStatement struct {
 	ChangesOwner  bool
 	References    []RelationName
 	partial       string
+	refusal       anySize
 }
 
 // CommentScope identifies where a comment's target stores its description; zero means unread.
@@ -109,11 +111,13 @@ type DropConstraint struct {
 	Name  string
 }
 
-// Truncate is TRUNCATE of one table: admitted (new empty files, no index built over rows).
-// Only excludes descendants; Cascade can also empty tables the statement does not name.
+// Truncate is TRUNCATE of one table: admitted (new empty files, no index built over rows), except
+// a template's target with no literal public qualifier. Only excludes descendants; Cascade can
+// also empty tables the statement does not name.
 type Truncate struct {
 	Table         RelationName
 	Only, Cascade bool
+	refusal       anySize
 }
 
 // CreateType is CREATE TYPE … AS ENUM | (…) | RANGE: an enum, composite or range type, which has

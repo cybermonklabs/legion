@@ -470,7 +470,7 @@ func TestReadPiecesPreservesDMLTemplateQualifiers(t *testing.T) {
 					}
 					target := targets[0]
 					schema := target.GetSchemaname()
-					refused := schema != "" && schema != "public"
+					refused, unconfined := schema != "public", schema == ""
 					if schema == "public" {
 						schema = ""
 					}
@@ -491,8 +491,12 @@ func TestReadPiecesPreservesDMLTemplateQualifiers(t *testing.T) {
 					if !reflect.DeepEqual(dml.Writes, want) {
 						t.Errorf("ReadPieces(%q) writes %#v; want parser-derived placeholder targets %#v (inherits=%v)", sql, dml.Writes, want, target.GetInh())
 					}
-					if why, _ := AnySizeRefusal(placed); (why != "") != refused {
+					why, fix := AnySizeRefusal(placed)
+					if (why != "") != refused {
 						t.Errorf("AnySizeRefusal(%q) = %q; parser target schema %q requires refusal: %v", sql, why, target.GetSchemaname(), refused)
+					}
+					if confinement := confinementRefusal("writes", want[0]); unconfined && (why != confinement.why || fix != confinement.fix) {
+						t.Errorf("AnySizeRefusal(%q) = (%q, %q); an unqualified template write target requires %v", sql, why, fix, confinement)
 					}
 				})
 			}
@@ -870,7 +874,9 @@ func TestReadPiecesPreservesSafeFormatSlots(t *testing.T) {
 		{"identifier_and_values", "insert into %I (a, b) values (%L, %s)"},
 		{"public_identifier_and_values", "insert into public.%I (a, b) values (%L, %s)"},
 		{"keyword_identifier", "insert into %I (a, b) values (%L, %L)"},
+		{"public_keyword_identifier", "insert into public.%I (a, b) values (%L, %L)"},
 		{"dotted_identifier", "insert into %I (a, b) values (%L, %L)"},
+		{"public_dotted_identifier", "insert into public.%I (a, b) values (%L, %L)"},
 		{"null_literal", "insert into public.ib_sink (a, b) values (%L, %L)"},
 		{"integer_value", "update public.ib_sink set c = %s where a = %L"},
 		{"role_setting", "alter role %I in database %I set statement_timeout = %L"},
@@ -1014,14 +1020,17 @@ func TestReadPiecesPreservesSafeFormatSlots(t *testing.T) {
 						}
 					}
 					switch slot.class {
-					case "keyword_identifier":
+					case "keyword_identifier", "public_keyword_identifier":
 						profiles = []string{"keyword"}
-					case "dotted_identifier":
+					case "dotted_identifier", "public_dotted_identifier":
 						profiles = []string{"dotted"}
 					case "null_literal":
 						profiles = []string{"null"}
-					case "role_setting", "user_setting", "join_column_identifier":
+					case "role_setting", "user_setting":
 						profiles = append(profiles, "database_keyword")
+					case "join_column_identifier":
+						profiles = append(profiles, "database_keyword")
+						refusal = "callee"
 					case "nullable_integer_operand":
 						profiles = []string{"plain", "integers_null"}
 					case "two_nullable_integer_operands":
@@ -1062,7 +1071,7 @@ func TestReadPiecesPreservesSafeFormatSlots(t *testing.T) {
 								control := `select public.extract(1), "extract"(1)`
 								assertRelationSyntax(t, control, control, nil, false, relationSyntaxRefusal{preserve: true})
 							}
-							if slot.class == "dotted_identifier" && !strings.Contains(concrete, `"ib_schema.ib_identifier_1"`) {
+							if (slot.class == "dotted_identifier" || slot.class == "public_dotted_identifier") && !strings.Contains(concrete, `"ib_schema.ib_identifier_1"`) {
 								t.Fatalf("PostgreSQL %%I must quote a dotted value as one identifier: %q", concrete)
 							}
 						})
@@ -1200,6 +1209,7 @@ type relationSyntaxReading struct {
 	retainedCalls []RelationName
 	mustRefuse    bool
 	unknownCall   bool
+	confinement   map[int]anySize
 }
 
 func relationSyntaxObjectStart(t *testing.T, concrete string, at int) int {
@@ -1229,7 +1239,7 @@ func relationSyntaxAST(t *testing.T, concrete string, replacements map[int]strin
 	if err != nil || len(tree.GetStmts()) != 1 {
 		t.Fatalf("libpg_query refuses generated SQL %q: %v", concrete, err)
 	}
-	var reading relationSyntaxReading
+	reading := relationSyntaxReading{confinement: map[int]anySize{}}
 	name := func(n RelationName, relation bool, at int32) RelationName {
 		objectAt := int(at)
 		var schemaPlaceholder string
@@ -1261,6 +1271,9 @@ func relationSyntaxAST(t *testing.T, concrete string, replacements map[int]strin
 		}
 		return name(RelationName{Schema: rv.GetSchemaname(), Name: rv.GetRelname()}, true, rv.GetLocation())
 	}
+	unconfined := func(rv *pg_query.RangeVar) bool {
+		return rv.GetSchemaname() == "" && replacements[int(rv.GetLocation())] != ""
+	}
 	references := func(scope protoreflect.Message) []RelationName {
 		var targets []*pg_query.RangeVar
 		visitMessages(scope, func(message protoreflect.Message) {
@@ -1279,8 +1292,13 @@ func relationSyntaxAST(t *testing.T, concrete string, replacements map[int]strin
 	}
 	node := tree.GetStmts()[0].GetStmt()
 	var writes []RelationName
+	var confinement anySize
 	for _, target := range relationListDMLASTTargets(tree) {
-		writes = append(writes, relation(target))
+		write := relation(target)
+		if confinement.why == "" && unconfined(target) {
+			confinement = confinementRefusal("writes", write)
+		}
+		writes = append(writes, write)
 	}
 	create := func(rv *pg_query.RangeVar, ifNotExists bool) {
 		target := relation(rv)
@@ -1289,6 +1307,9 @@ func relationSyntaxAST(t *testing.T, concrete string, replacements map[int]strin
 		reading.statements = append(reading.statements, CreateTable{Table: target, Temporary: temporary, IfNotExists: ifNotExists})
 	}
 	if len(writes) != 0 {
+		if confinement.why != "" {
+			reading.confinement[len(reading.statements)] = confinement
+		}
 		reading.statements = append(reading.statements, DML{Writes: writes})
 	}
 	switch n := node.GetNode().(type) {
@@ -1323,10 +1344,18 @@ func relationSyntaxAST(t *testing.T, concrete string, replacements map[int]strin
 			switch st := st.(type) {
 			case Truncate:
 				st.Table = relation(targets[i])
+				if unconfined(targets[i]) {
+					st.refusal = confinementRefusal("writes", st.Table)
+					reading.confinement[len(reading.statements)] = st.refusal
+				}
 				reading.statements = append(reading.statements, st)
 			case TableStatement:
 				rv := targets[i]
 				st.Table = name(RelationName{Schema: rv.GetSchemaname(), Name: rv.GetRelname()}, st.Kind == TableLock, rv.GetLocation())
+				if st.Kind == TableLock && unconfined(rv) {
+					st.refusal = confinementRefusal("locks", st.Table)
+					reading.confinement[len(reading.statements)] = st.refusal
+				}
 				reading.statements = append(reading.statements, st)
 			}
 		}
@@ -1525,7 +1554,19 @@ func assertRelationSyntax(t *testing.T, source, concrete string, replacements ma
 				return
 			}
 			p := placed[0]
-			requireTemplateRefusal(t, reader+"("+source+")", p, expectedRefusal)
+			if expectedRefusal == "callee" {
+				why, fix := AnySizeRefusal(p)
+				if _, ok := p.Statement.(DynamicSQL); !ok || why != dynamicCallee || fix != fixCallee {
+					t.Errorf("%s(%q) = %#v, refusal (%q, %q); want DynamicSQL refused for its unknown final %%I in dotted field notation", reader, source, p.Statement, why, fix)
+				}
+				for _, call := range calls {
+					if call.Placeholder != "" {
+						t.Errorf("%s(%q) invents an unknown call %#v for a dotted field placeholder", reader, source, call)
+					}
+				}
+			} else {
+				requireTemplateRefusal(t, reader+"("+source+")", p, expectedRefusal)
+			}
 			if !p.InBody || !p.Template {
 				t.Errorf("%s(%q) loses body/template placement: %#v", reader, source, p)
 			}
@@ -1544,15 +1585,22 @@ func assertRelationSyntax(t *testing.T, source, concrete string, replacements ma
 				}
 			}
 		}
-		refused := false
+		refused, unexpected := false, false
 		var got []Statement
-		for _, p := range placed {
+		for i, p := range placed {
 			why, fix := AnySizeRefusal(p)
 			if why != "" {
 				refused = true
 				if fix == "" {
 					t.Errorf("%s(%q) refuses without a fix: %q", reader, source, why)
 				}
+			}
+			if confinement, ok := want.confinement[i]; ok {
+				if why != confinement.why || fix != confinement.fix {
+					t.Errorf("%s(%q) refusal of %#v = (%q, %q); its unqualified template target requires %v", reader, source, p.Statement, why, fix, confinement)
+				}
+			} else if why != "" {
+				unexpected = true
 			}
 			got = append(got, p.Statement)
 		}
@@ -1564,7 +1612,7 @@ func assertRelationSyntax(t *testing.T, source, concrete string, replacements ma
 		})) {
 			return
 		}
-		if refused && !allowRefusal {
+		if unexpected && !allowRefusal {
 			t.Errorf("%s(%q) refuses a supported positive form: %#v", reader, source, placed)
 		}
 		normalize := func(statements []Statement) []Statement {

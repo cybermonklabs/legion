@@ -268,12 +268,16 @@
 // ONLY parentheses, inheritance stars and qualified keyword names remain distinct from command
 // option tails. A partial template name keeps a literal schema qualifier or an unknown schema
 // placeholder, which cannot prove public confinement. Unqualified and literal-public object
-// placeholders remain supported. Complete-query parentheses retain SELECT INTO creation identity;
+// placeholders remain supported, except that a write, TRUNCATE or LOCK TABLE target takes a
+// literal public qualifier (public.%I): the reader keeps that qualifier's provenance before name
+// equality folds public and absence together, and an unqualified dynamic target is refused at
+// any size. Complete-query parentheses retain SELECT INTO creation identity;
 // subqueries and PL/pgSQL variable INTO do not become creations. PL lookup and INTO ownership
 // use raw lexical categories before Unicode identifier decoding. Classification, calls and
 // setting arguments then consume the same surviving SQL. Original token identities keep
 // declaration and object marks valid across preparation; duplicate or malformed targets are
 // Unclassified. Calls exclude placeholders only in proved object-name slots.
+// An unknown final %I in dotted field notation (a.%I, (expr).%I) is refused as a possible callee.
 // Cursor aliases share the scoped cursor capability; a local %TYPE copy keeps target kind but
 // grants no declared-integer template permission. Bare SQL value-function keywords are SQL
 // expressions rather than references to same-named variables. Static SQL field projections add

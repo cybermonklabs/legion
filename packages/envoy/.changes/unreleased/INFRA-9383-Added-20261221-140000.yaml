@@ -85,11 +85,14 @@ body: |-
   mismatched metadata fails closed; only an untransferable validated topology uses cached replay.
   Restore-list filtering matches extension-comment entry fields rather than text in object names.
   Template schema placeholders, direct foreign-key targets and outer complete-query SELECT INTO
-  creations keep their public-schema refusals, while unqualified and literal-public object
-  placeholders remain supported. Placeholder calls are excluded only from proven object-name
-  slots, so a call after JOIN ON still selects fixture isolation. Moved argument-type bindings keep
-  possible function bodies callable, and ordinary-index renames no longer postpone unrelated
-  inheritance refusals. Fixture assertions follow independently selected restore or private routes.
+  creations keep their public-schema refusals. A template's write, TRUNCATE or LOCK TABLE target
+  needs a literal public qualifier (public.%I), and an unknown final %I in dotted field notation
+  (a.%I, (expr).%I) is refused as a possible callee; other unqualified and literal-public object
+  placeholders, read-only sources and column-only USING (%I) remain supported. Placeholder calls
+  are excluded only from proven object-name slots, so a call after JOIN ON still selects fixture
+  isolation. Moved argument-type bindings keep possible function bodies callable, and
+  ordinary-index renames no longer postpone unrelated inheritance refusals. Fixture assertions
+  follow independently selected restore or private routes.
   Keyword-shaped identifiers and aliases no longer hide creation or partition targets, and
   partial defaults retain later foreign-key references even on small tables. Differential
   comparisons retain mandatory facts and unknown schema qualifiers. Possible definitions and
@@ -114,8 +117,9 @@ body: |-
   PL/pgSQL statements keep the writes, calls and settings that PostgreSQL executes after INTO
   targets are removed, including Unicode names. Only complete integer bindings permit integer
   format arguments; handler constants, copied types and overloads cannot pass text as SQL.
-  Templates refuse placeholders that can hide a call, setting, keyword or conflict fact while
-  retaining supported identifier and value slots. Partial expressions grant no placeholder
+  Templates refuse placeholders that can hide a call, setting, keyword or conflict fact, or that
+  leave a written target's schema unproved, while retaining the identifier and value slots that
+  prove their role. Partial expressions grant no placeholder
   permission; complete integer data expressions remain supported in size-judged statements.
   INSERT sources preserve nested joins and typed table functions before their conflict tails.
   Cursor loops retain record-field targets. Body readings distinguish parameter, handler and

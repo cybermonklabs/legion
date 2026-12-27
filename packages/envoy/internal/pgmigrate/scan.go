@@ -143,6 +143,7 @@ const (
 	originName
 	originValue
 	originRefused
+	originCallee
 )
 
 func scanSQL(text string, visit func(sqlToken) error) error {

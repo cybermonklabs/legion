@@ -219,7 +219,8 @@ func TestAnySizeRefusalRefusesEachForm(t *testing.T) {
 		{"alter function f() security definer set search_path = public, pg_temp", allowed, ""},
 		{"select relname from pg_class", allowed, ""},
 		{"select * from pg_catalog.pg_class", allowed, ""},
-		{inDo("begin execute format('insert into %I (a) values (1)', 't'); end"), allowed, ""},
+		{inDo("begin execute format('insert into %I (a) values (1)', 't'); end"), template(DML{}), ""},
+		{inDo("begin execute format('insert into public.%I (a) values (1)', 't'); end"), allowed, ""},
 		{"create policy p on t using (true)", allowed, ""},
 		{"alter default privileges grant select on tables to r", allowed, ""},
 		{"alter table t enable row level security", allowed, ""},
@@ -255,6 +256,80 @@ func TestAnySizeRefusalRefusesEachForm(t *testing.T) {
 			}) {
 				t.Fatalf("AnySizeRefusal of %q refuses %#v; want a refused %T placed in body=%t function=%t template=%t handled=%t using=%t",
 					row.sql, refused, row.refused.Statement, row.refused.InBody, row.refused.Function, row.refused.Template, row.refused.Handled, row.refused.Using)
+			}
+		})
+	}
+}
+
+func TestAnySizeRefusalRefusesUnconfinedTemplateTargetsAndDottedPlaceholders(t *testing.T) {
+	t.Parallel()
+	template := func(sql string) string { return "do $$ begin execute format('" + sql + "', 't'); end $$" }
+	unknown := RelationName{Placeholder: "%I"}
+	writes, locks := confinementRefusal("writes", unknown), confinementRefusal("locks", unknown)
+	callee := anySize{dynamicCallee, fixCallee}
+	for _, row := range []struct {
+		sql  string
+		want anySize
+	}{
+		{"insert into %I (a) values (1)", writes},
+		{"update %I set a = 1", writes},
+		{"update only %I set a = 1", writes},
+		{"update %I * set a = 1", writes},
+		{"delete from %I", writes},
+		{"delete from only %I where a = 1", writes},
+		{"merge into %I as m using public.ib_source s on m.a = s.a when matched then delete", writes},
+		{"with w as (insert into %I (a) values (1) returning a) select a from w", writes},
+		{"with w as (delete from %I returning a) select a from w", writes},
+		{"truncate %I", writes},
+		{"truncate only %I", writes},
+		{"truncate table public.ib_a, %I", writes},
+		{"lock table %I in access share mode", locks},
+		{"lock table only %I in access share mode", locks},
+		{"lock table public.ib_a, %I in access share mode", locks},
+		{"lock %I", locks},
+		{"insert into %I (k) values (1) on conflict (k) do nothing", conflictRefusal},
+		{"insert into public.%I (k) values (1) on conflict (k) do nothing", conflictRefusal},
+		{"insert into %I.ib_a (a) values (1)", relationRefusal("writes", RelationName{Name: "ib_a", Placeholder: "%I", SchemaPlaceholder: "%I"}, false)},
+		{"select s.%I from public.ib_source s", callee},
+		{"select (s).%I from public.ib_source s", callee},
+		{"select public.ib_source.%I from public.ib_source", callee},
+		{"select 1 from public.ib_source s where s.%I > 0", callee},
+		{"select 1 from public.ib_source s order by s.%I", callee},
+		{"insert into public.ib_sink (a) select a.id from public.ib_a a join public.ib_b b on a.%I = b.id", callee},
+		{"update public.ib_sink set a = s.%I from public.ib_source s", callee},
+		{"update public.ib_sink set a = 1 returning ib_sink.%I", callee},
+		{"insert into public.%I (a) values (1)", anySize{}},
+		{"update public.%I set a = 1", anySize{}},
+		{"update public.%I * set a = 1", anySize{}},
+		{"delete from public.%I", anySize{}},
+		{"merge into public.%I as m using public.ib_source s on m.a = s.a when matched then delete", anySize{}},
+		{"with w as (insert into public.%I (a) values (1) returning a) select a from w", anySize{}},
+		{"truncate only public.%I", anySize{}},
+		{"lock table public.%I in access share mode", anySize{}},
+		{"select a from %I", anySize{}},
+		{"insert into public.ib_sink (a) select a from %I", anySize{}},
+		{"update public.ib_sink set a = 1 from %I s where s.a = ib_sink.a", anySize{}},
+		{"delete from public.ib_sink using %I s where s.a = ib_sink.a", anySize{}},
+		{"select a.id from public.ib_a a join public.ib_b b using (%I)", anySize{}},
+		{"select a.%I from public.ib_a a", callee},
+		{"select %I from public.ib_a", anySize{}},
+	} {
+		t.Run(row.sql, func(t *testing.T) {
+			sql := template(row.sql)
+			if _, err := parseTree(strings.ReplaceAll(strings.ReplaceAll(row.sql, "%I", "ib_t"), "''", "'")); err != nil {
+				t.Fatalf("PostgreSQL refuses the rendered template %q: %v", row.sql, err)
+			}
+			var got []anySize
+			for _, p := range placedOf(t, sql) {
+				if why, fix := AnySizeRefusal(p); why != "" {
+					got = append(got, anySize{why, fix})
+				}
+			}
+			switch {
+			case row.want == anySize{} && len(got) != 0:
+				t.Fatalf("AnySizeRefusal refuses %q with %v; want it admitted", row.sql, got)
+			case row.want != anySize{} && (len(got) == 0 || got[0] != row.want):
+				t.Fatalf("AnySizeRefusal of %q = %v; want first %v", row.sql, got, row.want)
 			}
 		})
 	}

@@ -203,6 +203,17 @@ func (o guardOutcome) check(t *testing.T, row guardRow) {
 
 const guardBeforeMerge = "the fix, before the merge, since the guard refuses the form on every database, CI's test databases included: "
 
+const (
+	guardUnconfinedWrite = "a statement that writes %I, an execute template's placeholder with no literal public qualifier, which can name a relation outside public"
+	guardUnconfinedLock  = "a statement that locks %I, an execute template's placeholder with no literal public qualifier, which can name a relation outside public"
+	guardPossibleCallee  = "an execute of a format template whose unknown final %I in dotted field notation PostgreSQL can read as a call of a function the template does not name"
+	guardConflictTable   = "an execute template of a data statement whose on conflict table, conflict target or constraint is a placeholder"
+)
+
+const guardCalleeFixture = `create table public.ib_source (a integer); insert into public.ib_source values (1);
+	create table public.ib_marker (called text);
+	create function public.hid(public.ib_source) returns integer language plpgsql as $h$ begin insert into public.ib_marker values ('public.hid'); return 1; end $h$`
+
 func anySizeFixOf(t *testing.T, text string) string {
 	t.Helper()
 	reading, err := pgmigrate.ReadPieces(text)
@@ -595,9 +606,13 @@ func standing(names ...string) []string {
 // set local of enable_partition_pruning, and a definition under a pg_catalog name; a body's plain
 // string that holds a backslash right before a
 // quote; an execute of a string literal; an execute template whose on conflict table is a
-// placeholder; a domain whose check calls public.fill_t(); an operator whose function, public.imm,
-// calls public.fill_t(), a cast, an aggregate, an operator class and a range type whose
-// subtype_diff is a function, through each of which a later statement runs a function it does not
+// placeholder, written bare or as public.%I on things keyed by the conflict's column; an execute
+// template whose lock table target is a bare %I, for things or for pg_class; an execute template's
+// unknown final %I in dotted field notation, s.%I or (s).%I, which public.hid(public.ib_source)
+// would answer by writing a row into public.ib_marker, left empty; a domain whose check calls
+// public.fill_t(); an operator whose function, public.imm, calls public.fill_t(), a cast, an
+// aggregate, an operator class and a range type whose subtype_diff is a function, through each of
+// which a later statement runs a function it does not
 // name; and a partition tree deeper than one level, in whichever order the run builds it. Where an
 // earlier statement of the run wrote a name the tree's check reads, as a large table's attach to a
 // partitioned table does before that table's attach to a partitioned root, the runner reads the
@@ -632,6 +647,7 @@ func TestAFormRefusedAtAnySizeIsRefusedOnTheLargeTableAndTheSmallOneAlike(t *tes
 		fix      bool
 		measured bool
 		stands   []string
+		holds    string
 	}
 	rows := []anySize{
 		{name: "a do block that runs reindex table", pending: []string{"do $$ begin reindex table things; end $$"}, want: []string{"reindex table, in a do body"}, fix: true},
@@ -682,6 +698,19 @@ func TestAFormRefusedAtAnySizeIsRefusedOnTheLargeTableAndTheSmallOneAlike(t *tes
 		{name: "a do body's execute of a string literal", pending: []string{"do $$ begin execute 'select 1'; end $$"}},
 		{name: "a do body's execute of a format template whose on conflict table is a placeholder",
 			pending: []string{"do $$ begin execute format('insert into %I (id) values (1) on conflict (id) do nothing', 'things'); end $$"}},
+		{name: "a do body's execute of a format template whose on conflict table is public.%I, with things keyed on id",
+			direct:  []string{"create unique index things_id_key on things (id)"},
+			pending: []string{"do $$ begin execute format('insert into public.%I (id) values (1) on conflict (id) do nothing', 'things'); end $$"}, want: []string{guardConflictTable}, fix: true},
+		{name: "a do body's execute of a format template that locks things through a bare %I",
+			pending: []string{"do $$ begin execute format('lock table %I in access share mode', 'things'); end $$"}, want: []string{guardUnconfinedLock}, fix: true},
+		{name: "a do body's execute of a format template that locks pg_class through a bare %I",
+			pending: []string{"do $$ begin execute format('lock table %I in access share mode', 'pg_class'); end $$"}, want: []string{guardUnconfinedLock}, fix: true},
+		{name: "a do body's execute of a format template that selects s.%I, which public.hid(public.ib_source) would answer", direct: []string{guardCalleeFixture},
+			pending: []string{"do $$ begin execute format('select s.%I from public.ib_source s', 'hid'); end $$"}, want: []string{guardPossibleCallee}, fix: true,
+			holds: "not exists (select from public.ib_marker)"},
+		{name: "a do body's execute of a format template that selects (s).%I, which public.hid(public.ib_source) would answer", direct: []string{guardCalleeFixture},
+			pending: []string{"do $$ begin execute format('select (s).%I from public.ib_source s', 'hid'); end $$"}, want: []string{guardPossibleCallee}, fix: true,
+			holds: "not exists (select from public.ib_marker)"},
 		{name: "reindex table of things' TOAST table", pending: []string{"reindex table " + toast}, want: []string{"reindex table"}},
 		{name: "create schema s and create function s.f()", pending: []string{"create schema s;\ncreate function s.f() returns integer language sql as $f$ select 1 $f$"}, fix: true},
 		{name: "create function public.format(text, integer)",
@@ -725,7 +754,18 @@ func TestAFormRefusedAtAnySizeIsRefusedOnTheLargeTableAndTheSmallOneAlike(t *tes
 				run.name = row.name + ", at the default bound"
 			}
 			t.Run(run.name, func(t *testing.T) {
-				rig.run(t, run).check(t, run)
+				outcome := rig.run(t, run)
+				outcome.check(t, run)
+				if row.holds == "" {
+					return
+				}
+				var held bool
+				if err := outcome.store.Pool.QueryRow(context.Background(), "select "+row.holds).Scan(&held); err != nil {
+					t.Fatal(err)
+				}
+				if !held {
+					t.Errorf("the database after the run does not hold: %s", row.holds)
+				}
 			})
 		}
 	}
@@ -2067,7 +2107,10 @@ var statementOfEachNoBuildSubcommand = map[string]struct {
 // reads pg_catalog.pg_roles and makes and grants a role, a do body's execute of a format template
 // of an alter role, an added column with a constant default, now() or none, a foreign key not
 // valid, and a binary-coercible type change of an unindexed column with no using and the same
-// collation; a do body's escape string, a raise's format and a unique constraint using an index, a
+// collation; apart from that run, a do body's execute of a format template that locks public.%I,
+// things, and reads in the same transaction that pg_locks holds its AccessShareLock on things, and
+// one of a template that joins public.ib_a and public.ib_b using (%I), a column-only form; a do
+// body's escape string, a raise's format and a unique constraint using an index, a
 // build on only a partitioned table, an attach of a partition that holds each parent index's
 // definition, and one row for each subcommand of pgmigrate's closed list of those that build
 // nothing, so a wrong entry of that list fails here.
@@ -2114,6 +2157,11 @@ func TestAFormThatBuildsNothingAppliesOnALargeTable(t *testing.T) {
 		{name: "type varchar of an unindexed text", pending: []string{"alter table things alter column w type varchar"}},
 		{name: "the check's part (3) as one run", before: []string{refs}, pending: check},
 		{name: "the four that change things as one run", before: []string{refs}, pending: check[4:]},
+		{name: "a do body's execute of a format template that locks public.%I, which pg_locks shows held", pending: []string{"do $$ begin execute format('lock table public.%I in access share mode', 'things'); " +
+			"if not exists (select from pg_catalog.pg_locks where locktype = 'relation' and relation = 'public.things'::regclass and pid = pg_catalog.pg_backend_pid() and mode = 'AccessShareLock' and granted) then " +
+			"raise exception 'the template left no AccessShareLock on things'; end if; end $$"}},
+		{name: "a do body's execute of a format template that joins using (%I)", before: []string{"create table ib_a (id integer)", "create table ib_b (id integer)"},
+			pending: []string{"do $$ begin execute format('select a.id from public.ib_a a join public.ib_b b using (%I)', 'id'); end $$"}},
 		{name: "add column default 0", pending: []string{"alter table things add column z integer default 0"}},
 		{name: "a do body's escape string and a plain string of doubled backslashes", pending: []string{`do $$ begin perform E'a\'b', substring('v12' from '(\\d+)'); end $$`}},
 		{name: "a raise's format of a %s that is no integer", pending: []string{"do $$ declare v text := 'x'; begin raise notice '%', format('select %s from %I where note = ''%L''', v, 'things', v); end $$"}},

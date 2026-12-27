@@ -34,7 +34,7 @@ func (s *stmt) emitQuery(q *queryRead) {
 		s.unclassified()
 		return
 	}
-	st := DML{Writes: q.writes, Conflicts: q.conflicts}
+	st := DML{Writes: q.writes, Conflicts: q.conflicts, refusal: q.confinement}
 	if q.conflictPlaceholder {
 		st.refusal = conflictRefusal
 	}
@@ -55,6 +55,7 @@ type queryRead struct {
 	into                nameRef
 	intoTemporary       bool
 	conflictPlaceholder bool
+	confinement         anySize
 	failure             queryFailure
 }
 
@@ -162,6 +163,9 @@ func (s *stmt) query(q *queryRead, a, b int, top bool) {
 		target := relation.name
 		i = end
 		q.writes = append(q.writes, target)
+		if q.confinement.why == "" {
+			q.confinement = relation.confinement("writes")
+		}
 		i = s.queryAlias(q, i, b, s.is(head, "insert"))
 		if s.is(head, "insert") {
 			i = s.insertQuery(q, i, b)
