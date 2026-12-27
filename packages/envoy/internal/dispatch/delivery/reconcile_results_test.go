@@ -301,6 +301,107 @@ func TestAnOnBranchRefusalAtAnOldTipIsReadAgainAtTheNewTip(t *testing.T) {
 	}
 }
 
+// A writer that cannot read an on-branch fact at the branch's new tip stores it unread there, over a
+// refusal stored at the old tip, so the read names the writer's failure and not the old refusal.
+func TestAnUnreadStoreAtANewTipReplacesAnOnBranchRefusalAtTheOldTip(t *testing.T) {
+	t.Parallel()
+	const (
+		repo   = "acme/widgets"
+		tip1   = "8686868686868686868686868686868686868686"
+		tip2   = "8787878787878787878787878787878787878787"
+		commit = "8888888888888888888888888888888888888888"
+	)
+	pool, ctx := deliveryTestPool(t)
+	mustRecordTip(t, ctx, pool, repo, "main", tip1, time.Now())
+	fact := MissingFact{Kind: FactOnBranch, Repo: repo, Branch: "main", Commit: commit, Tip: tip1}
+	mustStoreUnread(t, ctx, pool, fact, UnreadReadBound, "delivery-9", nil)
+	fake := newFakeGitHub(t)
+	fake.handle("GET /repos/acme/widgets/compare/"+tip1+"..."+commit, func(w http.ResponseWriter, _ *http.Request) {
+		http.Error(w, "not found", http.StatusNotFound)
+	})
+	reconcile := NewReconcile(pool, fake.newTestClient(), events.NewBroker(), NewAttributor())
+	if err := reconcile.reconcileResultsReads(WithReadID(ctx, "repair-9")); err != nil {
+		t.Fatalf("repair pass at the first tip: %v", err)
+	}
+	if read := requireOnBranch(t, ctx, pool, repo, "main", commit, OnBranchUnread); read.Reason != ReadRefused {
+		t.Fatalf("stored answer at the first tip = %+v, want a refusal", read)
+	}
+	mustRecordTip(t, ctx, pool, repo, "main", tip2, time.Now().Add(time.Minute))
+	atTip2 := MissingFact{Kind: FactOnBranch, Repo: repo, Branch: "main", Commit: commit, Tip: tip2}
+	mustStoreUnread(t, ctx, pool, atTip2, UnreadReadFailed, "a-writer-at-the-new-tip", &testReadFailure{})
+	if read := requireOnBranch(t, ctx, pool, repo, "main", commit, OnBranchUnread); read.Reason != UnreadReadFailed || read.By != "a-writer-at-the-new-tip" {
+		t.Errorf("stored answer after a failed read at the new tip = %+v, want read_failed by a-writer-at-the-new-tip", read)
+	}
+}
+
+// A merge-hold pair is two fixed commits, so GitHub's refusal to compare them can change only when
+// the repository changes, such as by a push of a commit GitHub did not have. The repair leaves a
+// refused pair alone until the repository's default branch records a tip observed after the
+// refusal, and then reads it once; a new tip of another branch does not reopen it.
+func TestAHoldsRefusalIsReadAgainOnceTheDefaultBranchMoves(t *testing.T) {
+	t.Parallel()
+	const (
+		repo    = "acme/widgets"
+		tip1    = "8989898989898989898989898989898989898989"
+		tip2    = "8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a"
+		feature = "8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b"
+		commit  = "8c8c8c8c8c8c8c8c8c8c8c8c8c8c8c8c8c8c8c8c"
+		merge   = "8d8d8d8d8d8d8d8d8d8d8d8d8d8d8d8d8d8d8d8d"
+	)
+	pool, ctx := deliveryTestPool(t)
+	ctx = WithReadID(ctx, "repair-10")
+	before := time.Now().Add(-time.Hour)
+	if err := RecordDefaultBranch(ctx, pool, repo, "main", before, "push"); err != nil {
+		t.Fatalf("record main as the default branch: %v", err)
+	}
+	mustRecordTip(t, ctx, pool, repo, "main", tip1, before)
+	fact := MissingFact{Kind: FactHolds, Repo: repo, Commit: commit, Merge: merge}
+	mustStoreUnread(t, ctx, pool, fact, UnreadReadBound, "delivery-10", nil)
+	fake := newFakeGitHub(t)
+	var reads atomic.Int32
+	fake.handle("GET /repos/acme/widgets/compare/"+commit+"..."+merge, func(w http.ResponseWriter, _ *http.Request) {
+		reads.Add(1)
+		http.Error(w, "not found", http.StatusNotFound)
+	})
+	reconcile := NewReconcile(pool, fake.newTestClient(), events.NewBroker(), NewAttributor())
+	pass := func(what string, want int32) {
+		t.Helper()
+		if err := reconcile.reconcileResultsReads(ctx); err != nil {
+			t.Fatalf("%s: %v", what, err)
+		}
+		if got := reads.Load(); got != want {
+			t.Fatalf("after the %s the pair was read %d times, want %d", what, got, want)
+		}
+	}
+	pass("first repair pass", 1)
+	if listed := listUnread(t, ctx, pool); len(listed) != 0 {
+		t.Fatalf("unread facts after the refusal = %v, want none", listed)
+	}
+	pass("repair pass before main moves", 1)
+	mustRecordTip(t, ctx, pool, repo, "feature", feature, databaseNow(t, ctx, pool))
+	if listed := listUnread(t, ctx, pool); len(listed) != 0 {
+		t.Fatalf("unread facts after another branch moved = %v, want none", listed)
+	}
+	mustRecordTip(t, ctx, pool, repo, "main", tip2, databaseNow(t, ctx, pool))
+	if listed := listUnread(t, ctx, pool); !slices.Equal(listed, []MissingFact{fact}) {
+		t.Fatalf("unread facts after main moved = %v, want %v", listed, fact)
+	}
+	pass("repair pass after main moved", 2)
+	if listed := listUnread(t, ctx, pool); len(listed) != 0 {
+		t.Fatalf("unread facts after the second refusal = %v, want none", listed)
+	}
+	pass("repair pass after the second refusal", 2)
+}
+
+func databaseNow(t *testing.T, ctx context.Context, pool *store.Pool) time.Time {
+	t.Helper()
+	var now time.Time
+	if err := pool.QueryRow(ctx, `select clock_timestamp()`).Scan(&now); err != nil {
+		t.Fatalf("read the database's clock: %v", err)
+	}
+	return now
+}
+
 // A merged pull request whose merge state a writer could not read waits for the results_repair
 // share like every other unread fact: while the hour is spent the pass reads nothing, and once the
 // hour frees it reads the pull request once and deletes the row. The head carries the read-inputs

@@ -253,6 +253,72 @@ func TestSettleReadsTheMergeHoldThatAnOnBranchYesExposes(t *testing.T) {
 	coldStands(t, read, "k5", atX, x, "at_basis", "")
 }
 
+// TestAHoldsRefusalIsMissingAgainOnceTheDefaultBranchMoves: issue B's only merge is #51 at M1, and
+// the store holds that main holds X, a commit GitHub does not have, so the answer rests on whether
+// X holds M1. GitHub refuses that compare (404) and the refusal is stored, so the store-only reader
+// does not name the pair missing, also after a new tip of another branch. Once main records a tip
+// observed after the refusal, the pair is missing again, so a writer's settle reads it; a second
+// refusal is stored and the pair is not missing until main moves again. It fails where a refusal
+// of two fixed commits is final, or where any branch's move reopens it.
+func TestAHoldsRefusalIsMissingAgainOnceTheDefaultBranchMoves(t *testing.T) {
+	t.Parallel()
+	const (
+		x       = "c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5"
+		moved   = "c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6"
+		feature = "c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7"
+	)
+	rig := newColdRig(t)
+	c := seedColdCase(t, coldFixture{rig: rig, repo: coldRepo, afterMerge: true})
+	ctx, pool := t.Context(), rig.database.Pool
+	before := time.Now().Add(-time.Hour)
+	if err := delivery.RecordDefaultBranch(ctx, pool, coldRepo, coldBranch, before, "pull_request"); err != nil {
+		t.Fatalf("store the default branch of %s: %v", coldRepo, err)
+	}
+	if _, _, err := delivery.RecordBranchTip(ctx, pool, coldRepo, coldBranch, c.m1, before); err != nil {
+		t.Fatalf("store main's tip %s: %v", c.m1, err)
+	}
+	if err := delivery.RecordCommitOnBranch(ctx, pool, coldRepo, coldBranch, x, true, "", before); err != nil {
+		t.Fatalf("store that main holds %s: %v", x, err)
+	}
+	rig.recordKeyless(t, c.b, "k5", x)
+	pair := delivery.MissingFact{Kind: delivery.FactHolds, Repo: coldRepo, Commit: x, Merge: c.m1}
+	missesPair := func(includeUnread bool) bool {
+		return slices.ContainsFunc(coldMissing(t, rig.server(t, nil), c.b, includeUnread), func(fact delivery.MissingFact) bool {
+			return fact.Kind == pair.Kind && strings.EqualFold(fact.Repo, pair.Repo) && fact.Commit == pair.Commit && fact.Merge == pair.Merge
+		})
+	}
+	if !missesPair(false) {
+		t.Fatalf("before any read %s does not miss %s", c.b, pair)
+	}
+	writer := server{deps: rig.server(t, nil).rig.deps}
+	refuse := func(what string) {
+		t.Helper()
+		if err := writer.factReads().Resolve(delivery.WithReadID(ctx, what), pair); !errors.Is(err, delivery.ErrFactRefused) {
+			t.Fatalf("%s of %s: %v, want a refusal", what, pair, err)
+		}
+	}
+	refuse("the first read")
+	if missesPair(true) {
+		t.Fatalf("after GitHub refused it, %s misses %s, want a stored refusal", c.b, pair)
+	}
+	if _, _, err := delivery.RecordBranchTip(ctx, pool, coldRepo, "feature", feature, databaseNow(t, pool)); err != nil {
+		t.Fatalf("store a new tip of another branch: %v", err)
+	}
+	if missesPair(true) {
+		t.Fatalf("after another branch moved, %s misses %s, want the refusal to stand", c.b, pair)
+	}
+	if _, _, err := delivery.RecordBranchTip(ctx, pool, coldRepo, coldBranch, moved, databaseNow(t, pool)); err != nil {
+		t.Fatalf("store main's new tip: %v", err)
+	}
+	if !missesPair(false) {
+		t.Fatalf("after main moved, %s does not miss %s, want it read again", c.b, pair)
+	}
+	refuse("the read after main moved")
+	if missesPair(true) {
+		t.Errorf("after GitHub refused it again, %s misses %s, want the new refusal to stand", c.b, pair)
+	}
+}
+
 type coldChainStep struct {
 	number      int
 	head, merge string
