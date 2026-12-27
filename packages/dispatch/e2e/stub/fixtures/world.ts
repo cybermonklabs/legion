@@ -1,3 +1,5 @@
+import type { Actor } from "../../../web/src/api/types";
+
 export interface Person {
   readonly login: string;
 }
@@ -11,11 +13,6 @@ export interface Issue {
   readonly key: string;
   readonly title: string;
   readonly pinned: boolean;
-}
-
-export interface Actor {
-  readonly id: string;
-  readonly kind: "session" | "user";
 }
 
 export interface ThreadReply {

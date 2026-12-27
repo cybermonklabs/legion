@@ -1,5 +1,6 @@
+import type { Actor } from "../../../../web/src/api/types";
 import { type Ask, answers, type Endpoint, UnmodelledQuery } from "../endpoint";
-import type { Actor, AskThread, ThreadReply, World } from "../world";
+import type { AskThread, ThreadReply, World } from "../world";
 
 function tree(text: string) {
   return { content: [{ content: [{ text, type: "text" }], type: "paragraph" }], type: "doc" };
