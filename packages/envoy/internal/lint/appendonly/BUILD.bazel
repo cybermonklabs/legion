@@ -21,6 +21,7 @@ go_analysis_test(
     size = "small",
     srcs = ["appendonly_test.go"],
     data = glob(["testdata/**"]),
+    tags = ["cpu:2"],
     deps = [
         ":appendonly",
         "@org_golang_x_tools//go/analysis/analysistest",

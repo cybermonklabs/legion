@@ -84,6 +84,7 @@ go_test_part(
     ],
     data = glob(["testdata/**"]) + [":specform_counted_binary"],
     env = {"SPECFORM_COUNTED_BINARY": "$(rlocationpath :specform_counted_binary)"},
+    tags = ["cpu:4"],
 )
 
 # keep

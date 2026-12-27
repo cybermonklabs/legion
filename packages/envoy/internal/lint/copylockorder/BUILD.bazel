@@ -19,6 +19,7 @@ go_analysis_test(
     size = "small",
     srcs = ["copylockorder_test.go"],
     data = glob(["testdata/**"]),
+    tags = ["cpu:2"],
     deps = [
         ":copylockorder",
         "//packages/envoy/internal/lint/internal/linttest",

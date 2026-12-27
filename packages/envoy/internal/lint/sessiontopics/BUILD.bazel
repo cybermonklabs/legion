@@ -20,6 +20,7 @@ go_analysis_test(
     name = "sessiontopics_test",
     srcs = ["sessiontopics_test.go"],
     data = glob(["testdata/**"]),
+    tags = ["cpu:2"],
     deps = [
         ":sessiontopics",
         "@org_golang_x_tools//go/analysis/analysistest",

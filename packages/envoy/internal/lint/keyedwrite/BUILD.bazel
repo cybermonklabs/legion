@@ -22,6 +22,7 @@ go_analysis_test(
     size = "small",
     srcs = ["keyedwrite_test.go"],
     data = glob(["testdata/**"]),
+    tags = ["cpu:2"],
     deps = [
         ":keyedwrite",
         "//packages/envoy/internal/lint/internal/linttest",

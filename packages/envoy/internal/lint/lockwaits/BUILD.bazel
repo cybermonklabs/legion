@@ -27,6 +27,7 @@ go_analysis_test(
     srcs = ["lockwaits_test.go"],
     data = glob(["testdata/**"]),
     embed = [":lockwaits"],
+    tags = ["cpu:2"],
     deps = [
         "//packages/envoy/internal/lint/internal/linttest",
         "//packages/envoy/internal/lint/internal/report",

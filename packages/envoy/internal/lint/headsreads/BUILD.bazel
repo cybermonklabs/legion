@@ -20,6 +20,7 @@ go_analysis_test(
     size = "small",
     srcs = ["headsreads_test.go"],
     data = glob(["testdata/**"]),
+    tags = ["cpu:2"],
     deps = [
         ":headsreads",
         "//packages/envoy/internal/lint/internal/linttest",

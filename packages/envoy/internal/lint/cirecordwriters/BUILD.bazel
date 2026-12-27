@@ -20,6 +20,7 @@ go_analysis_test(
     size = "small",
     srcs = ["cirecordwriters_test.go"],
     data = glob(["testdata/**"]),
+    tags = ["cpu:2"],
     deps = [
         ":cirecordwriters",
         "@org_golang_x_tools//go/analysis/analysistest",

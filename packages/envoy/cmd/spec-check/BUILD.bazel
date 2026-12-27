@@ -128,7 +128,10 @@ go_test(
     })},  # keep
     package_test_files = False,  # keep
     shards = 3,
-    tags = ["x86_64"],  # keep
+    tags = [
+        "cpu:4",
+        "x86_64",
+    ],  # keep
     tools = [
         "go",
         "source_tree",

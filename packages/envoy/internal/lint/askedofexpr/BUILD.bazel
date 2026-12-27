@@ -20,6 +20,7 @@ go_analysis_test(
     size = "small",
     srcs = ["askedofexpr_test.go"],
     data = glob(["testdata/**"]),
+    tags = ["cpu:2"],
     deps = [
         ":askedofexpr",
         "@org_golang_x_tools//go/analysis/analysistest",

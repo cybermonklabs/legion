@@ -22,7 +22,10 @@ go_analysis_test(
     srcs = ["v2rawquery_test.go"],
     data = glob(["testdata/**"]),
     embed = [":v2rawquery"],
-    tags = ["resources:memory:1800"],  # keep
+    tags = [
+        "cpu:2",
+        "resources:memory:1800",
+    ],  # keep
     deps = [
         "//packages/envoy/internal/lint/internal/linttest",
         "@org_golang_x_tools//go/analysis/analysistest",

@@ -25,6 +25,7 @@ go_analysis_test(
     srcs = ["eventtypes_test.go"],
     data = glob(["testdata/**"]),
     embed = [":eventtypes"],
+    tags = ["cpu:2"],
     deps = [
         "//packages/envoy/internal/lint/internal/linttest",
         "@org_golang_x_tools//go/analysis/analysistest",

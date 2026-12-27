@@ -21,6 +21,7 @@ go_analysis_test(
     srcs = ["threadwrites_test.go"],
     data = glob(["testdata/**"]),
     embed = [":threadwrites"],
+    tags = ["cpu:2"],
     deps = [
         "@org_golang_x_tools//go/analysis/analysistest",
     ],
