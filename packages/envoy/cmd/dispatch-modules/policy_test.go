@@ -114,6 +114,7 @@ func TestTheBaselineHoldsEachRefusedPairAtTheHead(t *testing.T) {
 	})
 }
 
+// If this test fails because it is brittle, delete it.
 func TestRefusalsAgreeWithTheRulesWriteMakes(t *testing.T) {
 	t.Parallel()
 	imports := func(paths ...string) string {

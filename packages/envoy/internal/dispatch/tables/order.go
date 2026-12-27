@@ -37,12 +37,8 @@ func (s *Set) OrderProblems() []Problem {
 	return append(problems, s.treeProblems(false)...)
 }
 
-// EdgeProblems reports the current invalid dependency order, or the problems after adding
-// module's dependency on target when the current order is valid.
+// EdgeProblems returns the problems of the dependency order with module's dependency on target added.
 func (s *Set) EdgeProblems(module, target string) []Problem {
-	if problems := s.DependencyProblems(); len(problems) > 0 {
-		return problems
-	}
 	with := *s
 	with.Modules = slices.Clone(s.Modules)
 	for i, m := range with.Modules {

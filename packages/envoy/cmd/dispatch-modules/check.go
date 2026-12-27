@@ -105,6 +105,10 @@ func (c *checker) run(exact bool) *lintInput {
 		c.fail("%v", err)
 		return nil
 	}
+	return c.runModel(set, m, len(orderProblems) == 0, exact)
+}
+
+func (c *checker) runModel(set *tables.Set, m *model, ordered, exact bool) *lintInput {
 	pol, err := newPolicy(set, c.fsys, c.repo.modulePath)
 	if err != nil {
 		c.fail("walk %s: %v", tables.EnvoyTree, err)
@@ -126,7 +130,7 @@ func (c *checker) run(exact bool) *lintInput {
 
 	filled := c.lintSections(m)
 
-	if len(orderProblems) == 0 {
+	if ordered {
 		c.agreement(pol, written, files, imports)
 	}
 
@@ -135,7 +139,7 @@ func (c *checker) run(exact bool) *lintInput {
 	if exact {
 		c.bytes(m)
 	}
-	if filled == nil || len(orderProblems) > 0 {
+	if filled == nil || !ordered {
 		return nil
 	}
 	return &lintInput{patterns: committedList, config: filled}

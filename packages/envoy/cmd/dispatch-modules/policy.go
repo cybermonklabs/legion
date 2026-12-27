@@ -338,7 +338,7 @@ func (p *policy) orderRefuses(owner, imp, target string, own bool) bool {
 }
 
 func (p *policy) libMayImport(target string) bool {
-	return p.importable[target] && (p.holder(target) != "" || target == contractsDir || p.libNotes[target])
+	return p.importable[target] && (p.holder(target) != "" || target == tables.EnvoyTree+"/internal/contracts" || p.libNotes[target])
 }
 
 func (p *policy) contractModule(dir string) string {

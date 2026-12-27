@@ -4,9 +4,11 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+
+	"github.com/sjawhar/envoy/internal/dispatch/tables"
 )
 
-var outsideImports = []string{"fmt", "net/http", "net/http/httptest", "github.com/jackc/pgx/v5", "google.golang.org/grpc"}
+var outsideImports = []string{"fmt", "net/http", "net/http/zz", "github.com/jackc/pgx/zz", "google.golang.org/grpc"}
 
 func (c *checker) agreement(pol *policy, rules []*decided, files []string, imports map[string][]fileImport) {
 	const made, noted = "model.go with depguard.go", "policy.go"
@@ -18,13 +20,15 @@ func (c *checker) agreement(pol *policy, rules []*decided, files []string, impor
 	}
 
 	names := pol.Rules()
+	given := map[string]bool{}
 	for _, d := range rules {
+		given[d.rule.Name] = true
 		if !slices.Contains(names, d.rule.Name) {
 			report(d.rule.Name, "%s gives it, and %s does not", made, noted)
 		}
 	}
 	for _, name := range names {
-		if !slices.ContainsFunc(rules, func(d *decided) bool { return d.rule.Name == name }) {
+		if !given[name] {
 			report(name, "%s gives it, and %s does not", noted, made)
 		}
 	}
@@ -55,6 +59,11 @@ func (c *checker) agreement(pol *policy, rules []*decided, files []string, impor
 					report(name, "%s refuses the import of %s in %s, and %s allows it", noted, imp, file, made)
 				}
 			}
+			for _, name := range want {
+				if !given[name] && !reported[name] {
+					report(name, "%s refuses the import of %s in %s by it, and %s does not give it", noted, imp, file, made)
+				}
+			}
 		}
 	}
 }
@@ -67,7 +76,7 @@ func (c *checker) askedImports(pol *policy, rules []*decided, imports map[string
 		}
 	}
 	for dir := range pol.importable {
-		asked = append(asked, envoyImportPath(c.repo.modulePath, dir))
+		asked = append(asked, c.repo.modulePath+strings.TrimPrefix(dir, tables.EnvoyTree))
 	}
 	for _, d := range rules {
 		for _, entry := range slices.Concat(d.rule.Allow, d.rule.Deny) {

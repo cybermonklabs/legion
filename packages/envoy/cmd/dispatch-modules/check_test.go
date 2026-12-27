@@ -444,6 +444,7 @@ func TestCheckNamesEachRefusedNoteSet(t *testing.T) {
 	})
 }
 
+// If this test fails because it is brittle, delete it.
 func TestCheckRefusesALineCommittedBetweenTheMarkers(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -564,6 +565,16 @@ func TestCheckHoldsTheBaselineToTheRefusedImports(t *testing.T) {
 			files: map[string]string{dispatchDir + "/text/import.go": "package text\n\n" + asks + "import _ \"net/http\"\n",
 				fixtureBase: "internal/dispatch/text internal/dispatch/asks dispatch-module-order-lib INFRA-2\n"},
 			status: 1, failure: refusalHeader(dispatchDir+"/text/import.go", 4, "dispatch-module-order-lib", "net/http")},
+		{name: "a line of one of two rules that refuse an import",
+			files: map[string]string{tables.EnvoyTree + "/internal/clock/clocktest/c.go": "package clocktest\n",
+				dispatchDir + "/text/import.go": "package text\n\nimport _ \"" + fixtureMod + "/internal/clock/clocktest\"\n",
+				fixtureBase:                     "internal/dispatch/text internal/clock/clocktest " + testSupportRule + " INFRA-2\n"},
+			status: 1, failure: refusalHeader(dispatchDir+"/text/import.go", 3, libEnvoyRule, fixtureMod+"/internal/clock/clocktest")},
+		{name: "a line of one of two packages of a module that hold an import",
+			files: map[string]string{dispatchDir + "/text/import.go": "package text\n\n" + asks,
+				tables.EnvoyTree + "/cmd/dispatch/import.go": "package main\n\n" + asks,
+				fixtureBase: "internal/dispatch/text internal/dispatch/asks dispatch-module-order-lib INFRA-2\n"},
+			status: 1, failure: refusedByLib(tables.EnvoyTree+"/cmd/dispatch/import.go", 3)},
 		{name: "a line of the order rule of a module that holds no package",
 			files:   map[string]string{fixtureBase: "internal/dispatch/asks internal/dispatch/text dispatch-module-order-issues INFRA-3\n"},
 			warning: "warning: unused baseline line: " + baselineFile + ": internal/dispatch/asks internal/dispatch/text dispatch-module-order-issues INFRA-3: write makes no rule dispatch-module-order-issues"},

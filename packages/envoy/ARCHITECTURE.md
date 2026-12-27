@@ -287,7 +287,7 @@ The three share one module, which pins their dependency versions, and one image;
   Run `go run ./cmd/dispatch-modules write` after a change that can change its outputs: it writes the markers under `internal/dispatch/tables/lint-packages/` and sorts the baseline.
   Run `check --exact` to compare markers and the baseline with `write`'s output; the plain check allows a build constraint to change which files are active.
   CI runs the plain check as the small Bazel test `//packages/envoy/checks/dispatch-modules:check_tree`, over a copy of the files that Bazel gives it: `--exact` would fail each move of a package.
-  `check` compares the rules that it generates (`model.go`, `depguard.go`) with what `policy.go` reads from the same notes, for each file and import, so a change to the checker that drops, adds or alters a rule fails.
+  `check` compares the rules that `model.go` and `depguard.go` of `cmd/dispatch-modules` make with what `policy.go` beside them reads from the same notes, for each file and import, so a change to the checker that drops, adds or alters a rule fails.
   That comparison does not cover the code that both readings share, or the code that matches refused imports to `baseline.txt` and reports the rest; the package's own tests do, for the cases they hold.
   Two things pass `check_tree` that `check` refuses in a checkout.
   One is an import that only a module note that is a symbolic link allows: a checkout skips such a note.
