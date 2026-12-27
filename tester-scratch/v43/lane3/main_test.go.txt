@@ -1,0 +1,14 @@
+package outbox
+
+import (
+	"testing"
+
+	"github.com/sjawhar/envoy/internal/bus/bustest"
+	"github.com/sjawhar/envoy/testnatsstream"
+)
+
+func testerStream(t *testing.T, url string) {
+	bustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
+}
+
+func testerOneAtATime(box *Outbox) {}

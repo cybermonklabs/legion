@@ -1,0 +1,19 @@
+Tester's result at 0f3a777d0b5a63a5704f93331335b2ebb5d123ac (tree ad12d401), against Verification v45 and spec v38, 2026-12-27.
+
+RUN AND CARRIED. Everything ran whole at 7d289647 (tree 65d90a45). No product code has changed since: 21b101a7 changes comments, documents and the end of one outbox test; 0f3a777d changes four tests of internal/bus. What changed ran again where it changed; the rest is carried. Two independent readers challenged the carries (Carry21b1, Carry0f3a): no other case or control reaches the changed lines.
+
+Ran at 7d289647:
+- Named cases, remote route: 280 of 280 passed, none skipped, no data race: outbox 70 (its lease, order and window files included), bus windows and reply path 95, cmd/dispatch 20, natsgrant 3, duty 85, containment 2, infra/aws 3, infra/gcp 2. gs://theorem-build-io/out/legion/20261227T222955Z-7d2896470a1e-ebd8/artifacts.tar.gz, sha256 cc5c21dfb703c7c270603e7d8c80bdad822d2b534d6132d490b83ddc47cb9659.
+- nats-server 2.10.29: //packages/envoy/internal/dispatch/outbox:outbox_natslive_test passed. gs://theorem-build-io/out/legion/20261227T223936Z-7d2896470a1e-2804/artifacts.tar.gz.
+- The roll of two real builds, main 8c236b76 and 7d289647: passed. gs://theorem-build-io/out/legion/20261227T224424Z-7d2896470a1e-7d6b/artifacts.tar.gz, sha256 52909d9f844776c1e37b5a6894a7b13c4e62b665e13717530c368f9350449498.
+- Two cases of the tester's own, each a whole Dispatch process on a server that enforces the grant, issue pod. A grant withdrawn after a confirmation: /healthz and /readyz 200 on 101 of 101 samples, the outbox's connection dropped in between, the refusal named, one Error line for each refused connection, none of 20 events sent; all sent 1.1 s after the row came back, once and in order. A grant without the row from the start: 503 on both on 106 of 106 samples, also while the refused connection was gone; ready once the row was granted.
+- Real dispatch, listener and natsd binaries, issue pod: a kill after the stream stored a batch and before its record; a holder paused with SIGSTOP past its hold; two NATS restarts, one with 40 events committed meanwhile; a start with NATS down; starts with ENVOY_MACHINE_ID unset, unset with a window of 200, set, set with a window of 1, empty, and malformed (refused). Each event was stored once and in order, and no failed attempt was counted.
+
+Ran at 21b101a7: TestABatchAnsweredAfterATakeOverMarksNothing passed; controls 25 and x02 made it fail. gs://theorem-build-io/out/legion/20261227T224753Z-21b101a7b706-9f2c/artifacts.tar.gz.
+Ran at 0f3a777d: the changed bus tests, five times each with -race: 4 of 4 passed, and a control for each made it fail. gs://theorem-build-io/out/legion/20261227T225910Z-0f3a777d0b5a-543c/artifacts.tar.gz, sha256 3005223e21e0cbe94276d20dafbf9f85740916ce3149d54ae4274d5d7868f7e4.
+
+The failure recorded at aced53b6 (a standby that misses its connection's confirmation) is gone: the tester's case failed 2 of 2 there and passed 5 of 5 at 6e3a8637, which brought the standby's code; that code has not changed since.
+
+Two tests failed by chance at 6e3a8637, from a fixture that gave every NATS answer 300 ms of real time. 7d289647 replaced it with a fake clock. The six tests that used it, repeated with -race on one machine in turns: 480 of 480 passed at 21b101a7 (8 rounds); at 6e3a8637, on the old fixture, 5 of the 7 rounds that ended failed or hung.
+
+The 2.10-image rows of the merge group's run are not part of this result.

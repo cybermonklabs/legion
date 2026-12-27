@@ -1,0 +1,128 @@
+package outbox
+
+import (
+	"fmt"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
+)
+
+// testerSend is one publish as the outbox made it: handed to the bus, then acknowledged.
+type testerSend struct {
+	began, acked time.Time
+	err          error
+}
+
+type testerPublisher struct {
+	Publisher
+	mu        sync.Mutex
+	sends     []testerSend
+	open, max int
+}
+
+func (p *testerPublisher) WindowUntil(deadline func() time.Time) bus.Sender {
+	return testerSender{Sender: p.Publisher.WindowUntil(deadline), p: p}
+}
+
+type testerSender struct {
+	bus.Sender
+	p *testerPublisher
+}
+
+func (s testerSender) timed(send func() <-chan error) <-chan error {
+	s.p.mu.Lock()
+	at := len(s.p.sends)
+	s.p.sends = append(s.p.sends, testerSend{began: time.Now()})
+	s.p.open++
+	s.p.max = max(s.p.max, s.p.open)
+	s.p.mu.Unlock()
+	incoming, answer := send(), make(chan error, 1)
+	go func() {
+		err := <-incoming
+		s.p.mu.Lock()
+		s.p.sends[at].acked, s.p.sends[at].err = time.Now(), err
+		s.p.open--
+		s.p.mu.Unlock()
+		answer <- err
+	}()
+	return answer
+}
+
+func (s testerSender) PublishAsync(item contracts.Envelope) <-chan error {
+	return s.timed(func() <-chan error { return s.Sender.PublishAsync(item) })
+}
+
+func (s testerSender) PublishStoredAsync(subject string, item contracts.Envelope, id string) <-chan error {
+	return s.timed(func() <-chan error { return s.Sender.PublishStoredAsync(subject, item, id) })
+}
+
+func TestTesterLaneOneAtATime(t *testing.T) {
+	for _, count := range []int{50, 200} {
+		t.Run(fmt.Sprint(count), func(t *testing.T) {
+			_, url := testnats.Start(t)
+			testerStream(t, url)
+			proxy := testnats.StartProxy(t, url)
+			client, err := bus.Connect([]string{proxy.URL()})
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { bustest.Close(t, client) })
+			database, broker := storetest.Open(t), events.NewBroker()
+			seedIssue(t, database, "T-1", nil)
+			publisher := &testerPublisher{Publisher: client}
+			box := wiredOutbox(t, database, client, publisher, broker)
+			testerOneAtATime(box)
+			holdRow(t, box.deps.Store, box.instance)
+			proxy.SetLatency(10 * time.Millisecond)
+			atRest := restReading(t, box)
+			stop := runOn(t, box)
+			defer stop()
+			atRest("the empty outbox at rest before the commit")
+			written := make([]model.Event, count)
+			for i := range written {
+				written[i] = model.Event{IssueKey: new("T-1"), Type: "message.created", Actor: model.Actor{Kind: "session", ID: "lane-writer"},
+					Payload: model.Message{ID: fmt.Sprintf("lane-message-%03d", i+1), IssueKey: new("T-1"), Body: fmt.Sprintf("lane-event-%03d-only", i+1)}}
+			}
+			written = appendEvents(t, database, broker, written...)
+			committed := time.Now()
+			for _, event := range written {
+				broker.Publish(event)
+			}
+			sends := testwait.Until(t, "both topic sends of every event acknowledged", func() ([]testerSend, bool) {
+				publisher.mu.Lock()
+				defer publisher.mu.Unlock()
+				if len(publisher.sends) < 2*count || publisher.open != 0 {
+					return nil, false
+				}
+				return append([]testerSend(nil), publisher.sends...), true
+			})
+			if len(sends) != 2*count {
+				t.Fatalf("%d sends for %d events, want two each", len(sends), count)
+			}
+			var waited, slowestAnswer, slowestGap time.Duration
+			previous := committed
+			for i, send := range sends {
+				if send.err != nil {
+					t.Fatalf("send %d: %v", i, send.err)
+				}
+				answer, gap := send.acked.Sub(send.began), send.began.Sub(previous)
+				waited, slowestAnswer, slowestGap = waited+answer, max(slowestAnswer, answer), max(slowestGap, gap)
+				previous = send.acked
+			}
+			total := previous.Sub(committed)
+			ms := func(d time.Duration) string { return fmt.Sprintf("%.1f", float64(d)/float64(time.Millisecond)) }
+			t.Logf("LANE events=%d T_ms=%s per_event_ms=%s outstanding=%d answers_ms=%s between_ms=%s slowest_answer_ms=%s slowest_gap_ms=%s", count, ms(total),
+				ms(total/time.Duration(count)), publisher.max, ms(waited), ms(total-waited), ms(slowestAnswer), ms(slowestGap))
+			waitFor(t, "the events marked published", func() bool { return unpublishedCount(t, database) == 0 })
+		})
+	}
+}

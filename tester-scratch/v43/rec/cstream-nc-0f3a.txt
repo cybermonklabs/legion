@@ -1,0 +1,6 @@
+Three controls, my own edits, at 0f3a777d, each failing as the check says.
+1. The writer updates the stream through nats.go's legacy StreamConfig: the update, keeper, start and switch tests fail, "the stream serves allow_batched false, want true", among them "after the switch of retention".
+2. The writer sets allow_batched itself: TestTheListenerSetsNoAllowBatchedOfItsOwn fails, "the stream serves allow_batched true, want false".
+3. The listener fails its start where the server knows no fast batch: in process TestAServerVersionBelow214LeavesTheStreamAsTheListenerFindsIt fails, and on nats-server 2.10.29 through the label TestTheListenerServesTheStreamOnA210ServerAsAtTheBase fails, both with "the server 2.10.29 knows no fast batch".
+Archives: the two of the observation (s1, s2, s3 in the first, legacycap-s3 in the second).
+One more of my own: where the unanswered update is not sent again, TestAnUpdateCarryingAllowBatchedTheServerLeavesUnansweredIsSentAgainUntilTheWaitEnds fails, "last read: 1".

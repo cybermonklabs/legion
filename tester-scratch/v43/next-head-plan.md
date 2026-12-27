@@ -113,3 +113,43 @@ Slips not to repeat:
 ### c-burst's feedback pair (architect, 21:44Z)
 
 The pair at 8df3c00b failed a second time before its window, in INFRA-7159's harness. The next pair runs on #12926's next head, so nothing is carried from 8df3c00b and the source comparisons above are not needed. Give the rest of the round without waiting for it; c-burst stays open until its reports are in. In each report still read: the head it was built from, the window from the pod, allow_batched true, ENVOY_MACHINE_ID set, no stopped batch, no lost outbox connection, no change of holder during the measured events.
+
+### The batch-close retry: what to check (read at aced53b6, window_batch.go closeBatch and closeOnNextLife)
+
+- Each retry must go through closeBatch's life check. A close is an empty message on the batch's first subject; a server before 2.14 reached by a reconnect stores it as a message. Case: refuse the close, then reconnect to 2.10.29 before the next second: the stream must hold no empty message.
+- A batch the server has already ended (its own timeout) must end the retry too: Close's error leaves IsClosed true, or the loop goes on for the connection's life.
+- The retry and closeOnNextLife must not both close one publisher after a cut, and must both end with the client.
+- Mutant: drop the life check from the retry; the old-server case must fail. Mutant: retry once only; the subscription count must stay up and the new case fail.
+
+## The pushed head = 6e3a8637 + one small commit (architect, 22:06Z)
+
+Rule (INFRA-7180, comment 2d84cabe): a refused inbox makes the gating probes not ready only until the process was confirmed once. After that both stay 200, health's body names the refusal and one Error line is written. Control 30: today's rule answers 503. Words in Verification v44 once INFRA-7177 approved it: read v44 before the list.
+
+Expected reach (settle on the real diff, reader challenges the carries): reply_path.go's Ready, startup_healthz.go, readyz.go.
+
+- Run: the reply path's state table and c15, c19; every cmd/dispatch case and control c10 to c14, c16, c18, c29, c30; x07, x08; my withdrawn case on a whole Dispatch (withdrawn.sh), which must now pass; drive-novar (it did not start at 6e3a8637, the pod missed dev-stack's 60 s) and drive-reply.
+- c11 changes meaning: a process never confirmed must still answer 503. Its edit of Ready may no longer apply.
+- c12, c16: the probes after a confirmation are now always ready, so check that each control still breaks what its sentence says and does not pass by the new rule.
+- Carry if the diff allows: outbox cases and controls, bus window cases, two-build roll, old server, c-import, c-stream, c-burst's pod test.
+- Edges: a new process that starts under a withdrawn row while an old one serves: never ready (the rollout's protection). Refused first, then confirmed, then refused again. One Error line per refusal, not one per probe or per resend. Without ENVOY_MACHINE_ID.
+
+## After 7d289647 (reviewer's read, PR comment 8132206546, 22:36Z)
+
+No product change asked for. Expected: comments and documents, TestABatchAnsweredAfterATakeOverMarksNothing gets its count back, inboxRefusedLine's comment goes. By choice only: one start of finishClose in window_batch.go:381 and :389; logtest helpers in outbox_connection_test.go.
+
+- Comments and documents alone: carry every check from 7d289647, with a reader; run the changed outbox test and its controls c25, x02.
+- If window_batch.go changes: run the bus group and the outbox group, c01 to c09, x11, x13, c-burst's pod test and w1 again.
+- Main 08c7e958 merges without a conflict. If the push merges main, c-stream's generation line and c-import are read again.
+
+## The head after 0f3a777d (architect, 23:07Z)
+
+Test-only: TestAFastBatchBesideAnotherOpenOneDoesNotStall loses its last limit (orbit.go's 2 s ping while the commit is withheld). There: run that test 5 times with -race, and y4 on it. Carry the rest, with a reader on the diff. c-stream carries unless stream_batched_test.go changes. c-import runs only if an import line changes. Record every result at that head.
+Tell the implementer in one line that I have no finding open as soon as the runs at 0f3a777d and 7d289647 are clean (plan v108, step 10); do not keep it for c-burst's pair.
+
+## c-burst's pair on 33be4197 (checked 23:20Z)
+
+33be4197 = 21b101a7 + INFRA-7159's series (outbox batch.go, lease.go, publisher.go, oldest_unsent.go; events broker.go, live_delivery.go). It counts for the merged head: 8c236b76..d0b51664 changes one comment in internal/bus, nothing in duty, one condition in outbox/intents_copy.go (a comment's copy to a session or role behind its mention; no topic publish asks it), and triggers on search_items, which the search items worker alone writes. Say this in the observation. In the reports read: commit 33be4197, window from the pod, allow_batched true, ENVOY_MACHINE_ID set, no stopped batch, no lost outbox connection, no change of holder while measuring.
+
+## The window of 1 was slow twice (23:25Z)
+
+w1 as the last control: 7.2 s at 565b5de3, 6.5 s at aced53b6, 26.9 s at 6e3a8637, 38.9 s at 7d289647 (second hundred 35 s). Fresh machine, five each: 4.2 s at aced53b6 and at 21b101a7. logs/speeddisk.log compares both under CPU load and disk load. No "no finding open" before it.
