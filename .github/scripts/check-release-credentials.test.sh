@@ -9,8 +9,8 @@
 # refused, never read;
 # Main pushes alone use the production queue and pass the event SHA to the signers.
 # A downstream job condition calls `always()` and tests the result of every job whose outputs it reads.
-# The test image publisher checks out nothing and admits only a manual release build
-# on another ref of this repository. The check is a tripwire over named patterns (the commands,
+# The test image publisher checks out nothing and admits only a manual release build on main
+# in this repository. The check is a tripwire over named patterns (the commands,
 # actions and paths its lists hold), not a proof that no other code runs, and these cases exercise
 # those patterns, on each side of each line.
 #
@@ -112,6 +112,10 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      source_commit:
+        required: true
+        type: string
 permissions: {}
 concurrency:
   group: ${{ github.event_name == 'push' && 'release-production' || format('release-test-{0}', github.run_id) }}
@@ -322,7 +326,7 @@ on:
   workflow_run:
     workflows: [Release Packages]
     types: [completed]
-    branches-ignore: [main]
+    branches: [main]
 permissions: {}
 jobs:
   ref:
@@ -536,10 +540,11 @@ YAML
   cat >> "$dir/release-envoy-listener.yaml" <<'YAML'
   publish_test_images:
     if: >-
+      github.event_name == 'workflow_run' &&
       github.event.workflow_run.path == '.github/workflows/release.yaml' &&
       github.event.workflow_run.conclusion == 'success' &&
       github.event.workflow_run.head_repository.full_name == github.repository &&
-      github.event.workflow_run.head_branch != github.event.repository.default_branch &&
+      github.event.workflow_run.head_branch == 'main' &&
       github.event.workflow_run.event == 'workflow_dispatch'
     runs-on: ubuntu-24.04
     permissions:
@@ -1028,6 +1033,13 @@ mutate "$root/$LISTENER" $'  workflow_run:\n' $'  workflow_dispatch:\n  workflow
 run_check "$root"
 check "rejects a manually dispatched signer" "$(is "$status" 1)"
 check "names the signer trigger restriction" "$(contains "$out" 'producer may only declare these triggers: workflow_call, workflow_run')"
+
+echo "case: the test publisher accepts a build on another ref"
+root=$(fixture release-test-branch)
+mutate "$root/$LISTENER" "github.event.workflow_run.head_branch == 'main'" "github.event.workflow_run.head_branch != ''"
+run_check "$root"
+check "refuses a non-main producer" "$(is "$status" 1)"
+check "names the missing main guard" "$(contains "$out" "top-level condition lacks github.event.workflow_run.head_branch == 'main'")"
 
 listener_secrets=$'    secrets:\n      PRIVATE_NAME_TERMS: ${{ secrets.PRIVATE_NAME_TERMS }}\n      DEPLOY_KEY: ${{ secrets.DEPLOY_KEY }}\n'
 echo "case: the production workflow inherits too many secrets in the Listener call"
