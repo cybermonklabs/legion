@@ -33,6 +33,7 @@ type funcNode struct {
 	tmpl    *template
 	takes   []*typedPkg
 	hidden  []*typedPkg
+	wrapper bool
 }
 
 func (n *funcNode) holder() *ast.FuncDecl {
@@ -41,8 +42,6 @@ func (n *funcNode) holder() *ast.FuncDecl {
 	}
 	return n.decl
 }
-
-func (n *funcNode) wrapper() bool { return n.decl == nil && n.fn != nil && n.fn.Synthetic != "" }
 
 func (n *funcNode) pos() token.Pos {
 	switch {
@@ -69,7 +68,7 @@ func (n *funcNode) describe(fset *token.FileSet) string {
 		return fmt.Sprintf("the function literal at %s:%d", at.Filename, at.Line)
 	case n.yield != nil:
 		return n.outer.describe(fset)
-	case n.fn != nil && n.fn.Synthetic != "":
+	case n.wrapper:
 		return syntheticName(n.fn)
 	}
 	return "the initializer of the package-level " + specKey(n.spec) + " of " + n.pkg.id
@@ -81,7 +80,7 @@ func (n *funcNode) name(fset *token.FileSet) string {
 		return holderName(n)
 	case n.yield != nil:
 		return n.outer.name(fset)
-	case n.fn != nil && n.fn.Synthetic != "":
+	case n.wrapper:
 		return syntheticName(n.fn)
 	}
 	return n.describe(fset)

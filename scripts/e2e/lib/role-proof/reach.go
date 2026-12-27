@@ -434,7 +434,7 @@ func (r *reader) bubble(b bubbleStart) *bubbleRead {
 }
 
 func holderName(fn *funcNode) string {
-	if fn.wrapper() {
+	if fn.wrapper {
 		return syntheticName(fn.fn)
 	}
 	pkg, _, _ := strings.Cut(fn.pkg.id, " ")
@@ -597,7 +597,7 @@ func (r *reader) reachOf(test *funcNode, bodies []*funcNode) reached {
 		}
 		at := fset.PositionFor(site, false).String()
 		key := evidenceKey{own: byTest, holder: holderName(holder), callee: noPositions(it.callee), reason: noPositions(it.reason)}
-		if holder.wrapper() {
+		if holder.wrapper {
 			at = key.holder
 		}
 		occur := func(k evidenceKey, occurrence string) {

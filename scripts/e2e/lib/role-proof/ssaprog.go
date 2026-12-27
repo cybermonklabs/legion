@@ -314,7 +314,7 @@ func (p *program) syntheticNode(fn *ssa.Function, holder *typedPkg) *funcNode {
 		return n
 	}
 	n := p.newFunc(t, nil)
-	n.fn, n.sig = fn, fn.Signature
+	n.fn, n.sig, n.wrapper = fn, fn.Signature, true
 	n.takes, n.hidden = p.typePkgs(receiverOf(fn))
 	n.takes = slices.DeleteFunc(n.takes, func(taken *typedPkg) bool { return taken == t })
 	p.synth[key] = n
