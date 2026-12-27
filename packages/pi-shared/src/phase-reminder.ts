@@ -54,6 +54,8 @@ export interface PhaseReminderDeps {
   readonly saveEntry: (entry: PhaseStallEntry) => void;
   readonly claim: () => ClaimCapability | undefined;
   readonly readOwed: (input: OwedInput, signal: AbortSignal) => Promise<LegionOwed>;
+  readonly observeOwedWait?: (waitId: string | undefined) => void;
+  readonly clearObservedOwedWait?: (waitId: string) => void;
   readonly readTask: (input: TaskInput, signal: AbortSignal) => Promise<LegionClaimTask>;
   readonly reportNews: (input: WaitNewsInput, signal: AbortSignal) => Promise<LegionWaitNews>;
   readonly wakeChanged: () => void;
@@ -244,6 +246,7 @@ export function createPhaseReminder(deps: PhaseReminderDeps): PhaseReminder {
             ),
           boundMs
         );
+        if (!result.updateAsk) deps.clearObservedOwedWait?.(report.waitId);
         unsent = unsent.filter((pending) => pending !== report);
         if (!result.updateAsk) {
           answered.add(report.waitId);
@@ -383,7 +386,13 @@ export function createPhaseReminder(deps: PhaseReminderDeps): PhaseReminder {
       return UNREAD_CHECK;
     }
     if (answer.architect !== undefined) owner = answer.architect;
-    if (askedAt === declarations) {
+    if (askedAt === declarations && (answer.wait === undefined || !answered.has(answer.wait.id))) {
+      try {
+        deps.observeOwedWait?.(answer.wait?.id);
+      } catch (error) {
+        logUnread(claim, messageFor(error));
+        return UNREAD_CHECK;
+      }
       standing = answer.wait?.id;
       const wakeAt =
         answer.wait?.wakeAt === undefined ? Number.NaN : Date.parse(answer.wait.wakeAt);

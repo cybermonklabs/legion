@@ -66,12 +66,23 @@ func turnOutcome(m *Machine, ctx context.Context, ev Event) error {
 	m.turnOutcomeFailed = false
 	o := TurnOutcome{Generation: r.Generation, Sequence: r.Sequence, Refused: r.Refused, Message: r.Message}
 	codex := m.claim.RecordedSessionBackend() == runtime.BackendCodex
-	if codex && r.Unprompted && r.Refused && m.askTakeBack(r) == askBackRetired && !m.cleanTurnAfter(o) {
+	unpromptedRefusal := r.Unprompted && r.Refused
+	beforeClean := unpromptedRefusal && m.cleanTurnAfter(o)
+	back := askBackNone
+	if unpromptedRefusal && !beforeClean {
 		window := m.claim.TurnOutcomes
 		at, seen := slices.BinarySearchFunc(window, o, compareTurnOutcomes)
 		if !seen && len(window)-at < m.turnOutcomeWindow() {
-			if _, err := m.retiredAskStands(ctx, m.askRetired); err != nil {
-				return err
+			// The live phase read can outlast the window for admitting this outcome.
+			back = m.askTakeBack(r)
+			if codex && back == askBackRetired {
+				stands, err := m.retiredAskStands(ctx, m.askRetired)
+				if err != nil {
+					return err
+				}
+				if !stands {
+					back = askBackNone
+				}
 			}
 		}
 	}
@@ -92,7 +103,7 @@ func turnOutcome(m *Machine, ctx context.Context, ev Event) error {
 				"generation", r.Generation, "sequence", r.Sequence, "unprompted", r.Unprompted)
 		}
 	case r.Unprompted:
-		return m.unpromptedTurnEnded(ctx, r)
+		return m.unpromptedTurnEnded(ctx, r, beforeClean, back)
 	}
 	return m.persist(ctx)
 }

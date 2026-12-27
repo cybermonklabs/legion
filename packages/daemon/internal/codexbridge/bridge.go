@@ -22,8 +22,6 @@ const maxEarlyEvents = 128
 
 const lifecycleSettlementTimeout = 250 * time.Millisecond
 
-const codexInboxContextHeader = "Messages delivered to this session while it worked (Envoy, through the Envoy plugin):"
-
 type bridge struct {
 	shim           *shimwire.Writer
 	native         *json.Encoder
@@ -42,7 +40,8 @@ type bridge struct {
 	interrupting   *pendingInterrupt
 	roleLifecycle  *roleOutput
 
-	envoyHookSource string
+	envoyHookSource  string
+	launchGeneration uint64
 }
 
 type pendingStart struct {
@@ -80,7 +79,7 @@ type turnEvent struct {
 	toolID        string
 	tool          nativeTool
 	toolFailed    bool
-	hookDigest    string
+	hookDigests   []string
 }
 
 type nativeTool struct {
@@ -408,13 +407,12 @@ func (b *bridge) notify(m nativeMessage) error {
 			return nil
 		}
 		for _, entry := range n.Run.Entries {
-			if entry.Kind == "context" && strings.HasPrefix(entry.Text, codexInboxContextHeader) {
+			if text := strings.TrimSpace(entry.Text); entry.Kind == "context" && text != "" {
 				event.id = n.TurnID
-				event.hookDigest = fmt.Sprintf("%x", sha256.Sum256([]byte(strings.TrimSpace(entry.Text))))
-				break
+				event.hookDigests = append(event.hookDigests, fmt.Sprintf("%x", sha256.Sum256([]byte(text))))
 			}
 		}
-		if event.hookDigest == "" {
+		if len(event.hookDigests) == 0 {
 			return nil
 		}
 	case "item/started", "item/completed",
@@ -455,7 +453,9 @@ func (b *bridge) turnEvent(event turnEvent) error {
 	case "error":
 		b.active.failure = event.failure
 	case "hook/completed":
-		b.lifecycle(roleEvent{Event: "hook-context", TurnID: event.id, Digest: event.hookDigest})
+		for _, digest := range event.hookDigests {
+			b.lifecycle(roleEvent{Event: "hook-context", TurnID: event.id, Digest: digest})
+		}
 	case "item/started":
 		return b.startTool(event)
 	case "item/completed":

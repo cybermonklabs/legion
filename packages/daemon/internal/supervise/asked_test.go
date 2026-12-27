@@ -382,6 +382,79 @@ func TestCodexNewsProceedsWhenTheCarriedOutcomeNeverArrives(t *testing.T) {
 	}
 }
 
+func TestCodexCarriedRefusalKeepsEligibilityThroughThePhaseRead(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		arrival   time.Duration
+		phaseRead time.Duration
+		phaseLive bool
+		wantReads int
+		wantRetry bool
+	}{
+		{"read finishes before expiry", 28 * time.Second, time.Second, true, 1, true},
+		{"live phase read crosses expiry", 29 * time.Second, 2 * time.Second, true, 1, true},
+		{"phase ends during a read that crosses expiry", 29 * time.Second, 2 * time.Second, false, 1, false},
+		{"report arrives at expiry", 30 * time.Second, 0, true, 0, false},
+		{"report arrives after expiry", 31 * time.Second, 0, true, 0, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := carriedTaskEnded(t, runtime.BackendCodex)
+			h.advance(tc.arrival)
+			enteredAt := h.clock.Now()
+			reads := 0
+			h.m.deps.StepStands = func(_ context.Context, _ Claim, d Delivery) (bool, error) {
+				if d.ID != askedDelivery.ID || d.Phase != askedDelivery.Phase || d.Generation != askedDelivery.Generation || d.Entry != askedDelivery.Entry {
+					t.Errorf("live phase read for %+v, want the exact carried assignment %s", d, askedDelivery.ID)
+				}
+				reads++
+				if reads == 1 {
+					h.clock.setNow(h.clock.Now().Add(tc.phaseRead))
+				}
+				return tc.phaseLive, nil
+			}
+			refusal := RequestTurnOutcome{Claim: h.token, Generation: h.generation(), Sequence: 1,
+				Unprompted: true, Carried: askedDelivery.ID, Refused: true, HTTPStatus: 429}
+			report := func() {
+				answer, err := h.m.HandleTurnOutcome(h.ctx, refusal)
+				if err != nil || answer != (TurnOutcomeAnswer{RefusedRun: 1}) {
+					t.Fatalf("numbered 429 report = %+v, %v; want one refusal and no claim failure", answer, err)
+				}
+			}
+			report()
+			if elapsed := h.clock.Now().Sub(enteredAt); reads != tc.wantReads || elapsed != tc.phaseRead {
+				t.Fatalf("the report made %d phase reads in %s, want %d in %s", reads, elapsed, tc.wantReads, tc.phaseRead)
+			}
+			p := h.store.load(h.token).Pending
+			if !tc.wantRetry {
+				if p != nil || h.armed(TimerPromptRetry) {
+					t.Fatalf("the refusal restored %+v, retry armed %t; want neither", p, h.armed(TimerPromptRetry))
+				}
+				h.advance(30 * time.Second)
+				h.wantPrompts(1)
+				return
+			}
+			if p == nil || p.ID != askedDelivery.ID || p.Task != askedDelivery.Task || p.Phase != askedDelivery.Phase ||
+				p.Generation != askedDelivery.Generation || p.Entry != askedDelivery.Entry || !p.ConfirmedAt.IsZero() ||
+				p.Ran || p.ProviderErrorRetries != 1 || p.ProviderErrorNote == "" {
+				t.Fatalf("after the phase read the store holds %+v, want carried assignment %s with one retry", p, askedDelivery.ID)
+			}
+
+			h.advance(10 * time.Second)
+			report()
+			if c := h.store.load(h.token); reads != tc.wantReads || c.ProviderErrorRun != 1 || c.Pending == nil || c.Pending.ProviderErrorRetries != 1 {
+				t.Fatalf("replay left %d phase reads, provider error run %d and %+v pending; want one read, one error and one retry", reads, c.ProviderErrorRun, c.Pending)
+			}
+			h.advance(19 * time.Second)
+			h.wantPrompts(1)
+			h.advance(time.Second)
+			sent := h.wantPrompts(2)[1]
+			if sent.DeliveryID != askedDelivery.ID || !strings.Contains(sent.Message, askedDelivery.Task) {
+				t.Fatalf("the timer sent %+v, want carried assignment %s", sent, askedDelivery.ID)
+			}
+		})
+	}
+}
+
 func TestACodexCarriedRefusalCanRetryAfterTheLivePhaseReadFails(t *testing.T) {
 	h := carriedTaskEnded(t, runtime.BackendCodex)
 	readErr := errBoom

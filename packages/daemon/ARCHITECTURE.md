@@ -18,10 +18,13 @@ A fact passes through one pipeline:
   The Codex bridge starts or resumes the claim's exact native thread over a private Unix socket, shared with Codex Envoy's queued delivery path.
   A claim-wide lock stays held by the bridge and native app server until both stop. After interrupted registration, the bridge can resume the recorded thread or retry an empty home. It saves an interrupted first rollout write outside the sessions directory before retrying.
   Codex shell tools use a Linux sandbox that masks the bridge's authority socket, the role's private capability, the gateway token, and the retained phase receipts. The parent role service and model provider read their credentials outside that shell sandbox.
+  Managed working-copy preparation, handoff snapshots, and update head reads start through the runtime's Legion executable. The same native filesystem restrictions apply to each process and its descendants.
   A Codex implementation turn ends independently of the phase, which advances only through the daemon's existing handoff route.
   The bridge waits for the phase lifecycle's acknowledgment of each event. A failed write, a missing acknowledgment or a lifecycle exit ends the bridge after bounded settlement of any current prompt, so the worker can resume the same native thread.
   Queued turns report numbered provider outcomes through the claim API. The supervisor orders them with direct prompt results from the shim and defers wait-expiry or design news while the exact retired assignment can still be restored.
   Wait news names an exact wait. An update-ask delivery leaves that wait standing only when the daemon recognizes the claim's issued key, including its once-forwarded form.
+  When the native app server reports managed input in the parent turn, the bridge reads the role's published `wait-declaration-sequence` file and records the sequence in the consumption receipt before forwarding the input to the lifecycle.
+  A hook context reaches wait news only after the installed synchronous hook succeeds in the parent turn and the lifecycle matches the reserved inbox receipt by digest.
 
 - Clients carry the daemon's own writes out to other services, among them Dispatch, the Envoy listener and GitHub.
 

@@ -1,6 +1,7 @@
 import { dirname, isAbsolute, join } from "node:path"
 import { createInterface, type Interface } from "node:readline"
 import { setTimeout as delay } from "node:timers/promises"
+import type { LegionOwed } from "@legion/contracts/legion-api"
 import { hasErrnoCode } from "@legion/envoy-client/errors"
 import { sessionConfigFile, sessionEnvoySettings } from "@legion/envoy-client/session-settings"
 import { createEnvoyClient, withoutCredentialOncePerSession } from "@legion/envoy-client/transport"
@@ -35,7 +36,12 @@ import {
   readCodexPhaseNews,
   readPriorCodexWait,
   readCodexWait,
+  readCodexWaitBeforeOwed,
+  recordManagedCodexNativeTake,
   releaseCodexHookTake,
+  retireCodexWait,
+  returnCodexHookTake,
+  writeCodexObservedWait,
 } from "./codex-phase-news"
 import { readPrivateRoleState } from "./codex-role-binding"
 
@@ -118,6 +124,8 @@ export async function runCodexPhaseLifecycle(deps: {
   let lastInput: string | undefined
   const nativeInputs = new Set<string>()
   let turn: "queued" | "prompted" | undefined
+  let owedWaitId: string | undefined
+  let unjournaledTurnWait: string | undefined
   let reportedSequence = 0
   const warn = (message: string): void => {
     process.stderr.write(`${message}\n`)
@@ -163,8 +171,30 @@ export async function runCodexPhaseLifecycle(deps: {
     await writing
     if (stateWriteFailed) throw new Error("The Codex phase state was not saved")
   }
-  const readOwed = (request: OwedInput, signal: AbortSignal) =>
-    daemon.owed(request, { signal: AbortSignal.any([stopping.signal, signal]) })
+  const readOwed = async (request: OwedInput, signal: AbortSignal, reconcilePublished = false) => {
+    const { publication, wait, confirmedId } = await readCodexWaitBeforeOwed(phaseSource)
+    const bound = AbortSignal.any([stopping.signal, signal])
+    const answer = await daemon.owed(request, { signal: bound })
+    if (bound.aborted) return answer
+
+    // An empty reply for a retained terminal session does not inspect the wait record.
+    const live = answer.owes || answer.architect !== undefined || answer.wait !== undefined
+    if (live && confirmedId !== null && answer.wait?.id !== confirmedId) {
+      await retireCodexWait(phaseSource, confirmedId, bound)
+    }
+    if (reconcilePublished && wait?.id === null && !wait.refused && !bound.aborted) {
+      const current = await readCodexPhaseNews(phaseSource, false)
+      if (current.publication === publication && current.wait?.sequence === wait.sequence && !bound.aborted) {
+        await confirmObservedDeclaration(wait, answer.wait)
+      }
+    }
+    return answer
+  }
+  const observeOwedWait = (waitId: string | undefined): void => {
+    if (owedWaitId === waitId || stopping.signal.aborted) return
+    writeCodexObservedWait(phaseSource, waitId)
+    owedWaitId = waitId
+  }
   const reminder = createPhaseReminder({
     async sendReminder(text) {
       if (stopping.signal.aborted) throw new Error("The native Codex worker is stopping")
@@ -184,11 +214,18 @@ export async function runCodexPhaseLifecycle(deps: {
     },
     saveEntry,
     claim: () => (stopping.signal.aborted ? undefined : claim),
-    readOwed,
+    readOwed: (request, signal) => readOwed(request, signal, true),
+    observeOwedWait,
+    clearObservedOwedWait(waitId) {
+      if (waitId === owedWaitId) observeOwedWait(undefined)
+    },
     readTask: (request, signal) =>
       daemon.task(request, { signal: AbortSignal.any([stopping.signal, signal]) }),
-    reportNews: (request, signal) =>
-      daemon.waitNews(request, { signal: AbortSignal.any([stopping.signal, signal]) }),
+    async reportNews(request, signal) {
+      const result = await daemon.waitNews(request, { signal: AbortSignal.any([stopping.signal, signal]) })
+      if (!result.updateAsk) await retireCodexWait(phaseSource, request.waitId)
+      return result
+    },
     wakeChanged: () => undefined,
     publisher: async () => publish,
     project: configuredValue(env["LEGION_PROJECT"]),
@@ -204,28 +241,37 @@ export async function runCodexPhaseLifecycle(deps: {
     saveEntry(currentEntry)
   }
 
+  async function confirmObservedDeclaration(
+    declaration: CodexWaitDeclaration, heldWait: LegionOwed["wait"],
+  ): Promise<boolean> {
+    if (
+      heldWait?.wakeAt === undefined ||
+      heldWait.waitingOn !== declaration.waitingOn ||
+      Date.parse(heldWait.wakeAt) !== Date.parse(declaration.wakeAt) ||
+      await hasCompetingCodexWait(phaseSource, declaration, heldWait.id)
+    ) return false
+    await confirmCodexWait(phaseSource, declaration.sequence, heldWait.id, heldWait.wakeAt, true)
+    return true
+  }
+
   const resolveNewsWait = async (target: CodexRelayNewsTarget): Promise<string | null | undefined> => {
     if (target.kind === "wait") return target.id
     const declaration = await readCodexWait(phaseSource, target.sequence)
-    if (declaration === null) throw new Error("The bound Codex wait declaration is missing")
+    if (declaration === null) return undefined
     if (declaration.refused !== 0) {
       const prior = await readPriorCodexWait(phaseSource, declaration.sequence)
-      return prior === null ? null : resolveNewsWait({ kind: "declaration", sequence: prior.sequence })
+      return prior == null ? prior : resolveNewsWait({ kind: "declaration", sequence: prior.sequence })
     }
     const current = await readCodexPhaseNews(phaseSource, false)
     if (declaration.id !== null) {
       if (current.wait?.sequence === target.sequence) observeWait(declaration.id, declaration.wakeAt)
       return declaration.id
     }
-    const answer = await readOwedWithin(readOwed, claim, OWED_READ_BOUND_MS)
-    const heldWait = answer.wait
-    if (
-      heldWait?.wakeAt === undefined ||
-      heldWait.waitingOn !== declaration.waitingOn ||
-      Date.parse(heldWait.wakeAt) !== Date.parse(declaration.wakeAt) ||
-      await hasCompetingCodexWait(phaseSource, declaration, heldWait.id)
-    ) return undefined
-    await confirmCodexWait(phaseSource, target.sequence, heldWait.id, heldWait.wakeAt, true)
+    const answer = await readOwedWithin(readOwed, claim, OWED_READ_BOUND_MS).catch(() => {
+      warn("legion: the pending Codex wait declaration could not be reconciled")
+      return undefined
+    })
+    if (!(await confirmObservedDeclaration(declaration, answer?.wait))) return undefined
     const confirmed = await readCodexWait(phaseSource, target.sequence)
     if (confirmed?.id == null) return undefined
     const latest = await readCodexPhaseNews(phaseSource, false)
@@ -235,9 +281,12 @@ export async function runCodexPhaseLifecycle(deps: {
 
   const ignoredUpdateMarks = new Set<string>()
   const returnHookTake = async (receipt: HookNews, waiting: boolean): Promise<void> => {
-    if (!waiting) await retryHookTake(receipt.inbox, receipt.entry)
-    if (receipt.reservation !== null) {
+    if (receipt.reservation === null) {
+      if (!waiting) await retryHookTake(receipt.inbox, receipt.entry)
+    } else if (waiting) {
       await releaseCodexHookTake(phaseSource, receipt.inbox, receipt.entry, receipt.reservation)
+    } else {
+      await returnCodexHookTake(phaseSource, receipt.inbox, receipt.entry, receipt.reservation)
     }
   }
 
@@ -245,39 +294,36 @@ export async function runCodexPhaseLifecycle(deps: {
     readonly declarationsOnly?: boolean
     readonly hook?: { readonly turnId: string; readonly digest: string }
     readonly endedTurn?: string
-  } = {}): Promise<CodexWaitDeclaration | null> => {
+  } = {}) => {
     const phase = await readCodexPhaseNews(phaseSource, options.declarationsOnly !== true)
     if (phase.wait?.id != null) observeWait(phase.wait.id, phase.wait.wakeAt)
     for (const receipt of phase.hooks) {
       const take = await hookTakeState(receipt.inbox, receipt.entry)
-      if (take === "waiting") continue
-      if (take === "hook") {
-        if (receipt.messageId === null) continue
-        const pluginData = dirname(dirname(receipt.inbox))
-        const taken = { sessionId: claim.sessionID, messageId: receipt.messageId }
-        if (receipt.hostConfirmed === 0) {
-          const hook = options.hook
-          if (
-            hook === undefined ||
-            receipt.generation !== claim.generation ||
-            receipt.turnId !== hook.turnId ||
-            receipt.outputDigest !== hook.digest
-          ) {
-            if (receipt.turnId === options.endedTurn) await returnHookTake(receipt, false)
-            continue
-          }
-          if (!await confirmCodexHookTake(phaseSource, receipt)) continue
+      if (take !== "hook" || receipt.messageId === null) continue
+      const pluginData = dirname(dirname(receipt.inbox))
+      const taken = { sessionId: claim.sessionID, messageId: receipt.messageId }
+      if (receipt.hostConfirmed === 0) {
+        const hook = options.hook
+        if (
+          hook === undefined ||
+          receipt.generation !== claim.generation ||
+          receipt.turnId !== hook.turnId ||
+          receipt.outputDigest !== hook.digest
+        ) {
+          if (receipt.turnId === options.endedTurn) await returnHookTake(receipt, false)
+          continue
         }
-        if (receipt.updateMark !== null) ignoredUpdateMarks.add(receipt.updateMark)
-        await recordTakenMessage(pluginData, taken)
-        const target: CodexRelayNewsTarget = receipt.waitId === null && receipt.declaration !== null
-          ? { kind: "declaration", sequence: receipt.declaration }
-          : { kind: "wait", id: receipt.waitId }
-        const waitId = await resolveNewsWait(target)
-        if (waitId === undefined) continue
-        await reminder.news(undefined, { id: waitId ?? undefined })
-        await stateSaved()
+        if (!(await confirmCodexHookTake(phaseSource, receipt))) continue
       }
+      if (receipt.updateMark !== null) ignoredUpdateMarks.add(receipt.updateMark)
+      await recordTakenMessage(pluginData, taken)
+      const target: CodexRelayNewsTarget = receipt.waitId === null && receipt.declaration !== null
+        ? { kind: "declaration", sequence: receipt.declaration }
+        : { kind: "wait", id: receipt.waitId }
+      const waitId = await resolveNewsWait(target)
+      if (waitId === undefined) continue
+      await reminder.news(undefined, { id: waitId ?? undefined })
+      await stateSaved()
       await completeCodexHookNews(phaseSource, receipt)
     }
     return phase.wait
@@ -293,13 +339,29 @@ export async function runCodexPhaseLifecycle(deps: {
   }
 
   const reportRelayDelivery = async (
-    delivery: CodexRelayDelivery, selected: CodexRelayNewsTarget, deferReport = false,
+    delivery: CodexRelayDelivery,
+    live: { target: CodexRelayNewsTarget; unjournaledWait: string | undefined } | undefined,
+    deferReport = false,
   ): Promise<void> => {
-    const binding = delivery.binding ?? delivery.prepared ??
-      { claimToken: claim.claimToken, generation: claim.generation, target: selected }
+    let binding = delivery.binding ?? delivery.prepared
+    if (binding === undefined) {
+      const sequence = delivery.declarationSequence
+      let target: CodexRelayNewsTarget
+      if (sequence === undefined) {
+        target = live?.target ?? { kind: "wait", id: null }
+      } else if (sequence === 0) {
+        target = { kind: "wait", id: delivery.observedWaitId ?? live?.unjournaledWait ?? null }
+      } else if ((await readCodexWait(phaseSource, sequence))?.retired) {
+        target = { kind: "wait", id: null }
+      } else {
+        target = { kind: "declaration", sequence }
+      }
+      binding = { claimToken: claim.claimToken, generation: claim.generation, target }
+    }
     if (binding.claimToken !== claim.claimToken || binding.generation > claim.generation) return
     if (delivery.updateMark !== undefined) ignoredUpdateMarks.add(delivery.updateMark)
     if (delivery.binding === undefined) await delivery.bindWait(binding)
+    if (delivery.consumed) await recordManagedCodexNativeTake(phaseSource, delivery.clientId)
     const waitId = await resolveNewsWait(binding.target)
     if (waitId === undefined) return
     if (binding.target.kind === "declaration") {
@@ -312,8 +374,13 @@ export async function runCodexPhaseLifecycle(deps: {
 
   const recoverRelayDeliveries = async (deferReport: boolean): Promise<void> => {
     for (const receipt of await readRecoverableCodexRelayDeliveries(deps.home, claim.sessionID)) {
-      const binding = receipt.binding ?? receipt.prepared
-      if (binding !== undefined) await reportRelayDelivery(receipt, binding.target, deferReport)
+      // A probe may see Go's receipt just before the live turn event supplies its wait.
+      if (
+        !deferReport && receipt.declarationSequence === 0 &&
+        receipt.binding === undefined && receipt.prepared === undefined &&
+        receipt.observedWaitId === undefined
+      ) continue
+      await reportRelayDelivery(receipt, undefined, deferReport)
     }
   }
 
@@ -342,11 +409,11 @@ export async function runCodexPhaseLifecycle(deps: {
     if (delivery?.consumed !== true) clearUpdateAnswered(deps.updateDirectory)
     const target: CodexRelayNewsTarget = wait?.id === null
       ? { kind: "declaration", sequence: wait.sequence }
-      : { kind: "wait", id: reminder.waitId() ?? null }
-    if (delivery !== undefined) await reportRelayDelivery(delivery, target)
-    else {
+      : { kind: "wait", id: wait?.id ?? owedWaitId ?? null }
+    if (delivery !== undefined) {
+      await reportRelayDelivery(delivery, { target, unjournaledWait: unjournaledTurnWait })
+    } else {
       const waitId = await resolveNewsWait(target)
-      if (waitId === undefined) throw new Error("The Codex input still has an unresolved wait")
       await reminder.news(undefined, { id: waitId ?? undefined })
     }
   }
@@ -392,6 +459,7 @@ export async function runCodexPhaseLifecycle(deps: {
   let events: Interface | undefined
   try {
     await applyPhaseNews({ declarationsOnly: true })
+    writeCodexObservedWait(phaseSource, undefined)
     await requeueUnconfirmedHookTakes()
     await recoverRelayDeliveries(true)
     await stateSaved()
@@ -418,6 +486,7 @@ export async function runCodexPhaseLifecycle(deps: {
           reminder.turnStarted()
           clearTimeout(timer)
           const wait = await applyPhaseNews()
+          unjournaledTurnWait = wait === null ? owedWaitId : undefined
           if (event.text !== undefined) await inputStarted(event.text, wait)
           break
         }

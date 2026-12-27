@@ -2,7 +2,14 @@ import { join } from "node:path"
 import { setTimeout as delay } from "node:timers/promises"
 import { messageFor } from "@legion/envoy-client/errors"
 import { recordTakenMessage } from "../taken-messages"
-import { type CodexCommand, type CodexRelayBinding, fitArgument, queueCodexRelayDelivery, queueMessage } from "./codex-cli"
+import {
+  type CodexCommand,
+  type CodexQueueAdmission,
+  type CodexRelayBinding,
+  fitArgument,
+  queueCodexRelayDelivery,
+  queueMessage,
+} from "./codex-cli"
 import { type CodexInboxItem, codexInboxDirectory, recordQueued } from "./codex-inbox"
 import type { CodexTranscriptEvent } from "./codex-transcript"
 
@@ -12,7 +19,12 @@ export interface CodexTakes {
     thread: string,
     item: CodexInboxItem,
     transcriptPath: string | null,
-    relay?: { readonly deliveryKey: string; readonly signal: AbortSignal; readonly prepared?: CodexRelayBinding | undefined },
+    relay?: {
+      readonly deliveryKey?: string | undefined
+      readonly signal: AbortSignal
+      readonly prepared?: CodexRelayBinding | undefined
+      readonly admission?: CodexQueueAdmission | undefined
+    },
   ): Promise<void>
   observe(event: CodexTranscriptEvent): void
 }
@@ -21,7 +33,7 @@ export function codexTakes(stateDirectory: string, warn: (text: string) => void)
   return {
     async queue(command, thread, item, transcriptPath, relay) {
       const argument = fitArgument(item.content, join(stateDirectory, "codex-long-messages"))
-      recordQueued(codexInboxDirectory(stateDirectory, thread), argument, item)
+      recordQueued(codexInboxDirectory(stateDirectory, thread), argument, item, undefined, relay?.admission?.clientId)
       if (item.take !== undefined && transcriptPath === null) {
         warn("the Codex queue has no transcript path; no take can be recorded")
       }
@@ -38,6 +50,7 @@ export function codexTakes(stateDirectory: string, warn: (text: string) => void)
             relay.deliveryKey,
             relay.signal,
             relay.prepared,
+            relay.admission,
           )
         }
       } finally {

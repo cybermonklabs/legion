@@ -6,7 +6,7 @@ import { createConnection, type Socket } from "node:net"
 import { dirname, isAbsolute, join } from "node:path"
 import { hasErrnoCode } from "@legion/envoy-client/errors"
 import { z } from "zod"
-import { codexPhaseNewsDirectory, readCodexPhaseNews } from "../legion/codex-phase-news"
+import { codexPhaseNewsDirectory, type PhaseSource, readCodexPhaseNews } from "../legion/codex-phase-news"
 import { CodexRoleBinding, codexRoleBindingPath, readPrivateRoleState } from "../legion/codex-role-binding"
 import { writeAtomicStateFile } from "../session-state"
 import { QUEUE_RUN_MAX_MS } from "./codex-inbox"
@@ -129,7 +129,24 @@ const RelayConsumption = z.strictObject({
   threadId: z.string(),
   clientId: relayClientID,
   updateMark: z.string().optional(),
+  declarationSequence: z.number().int().nonnegative().optional(),
+  observedWaitId: z.string().min(1).optional(),
 })
+
+export async function codexRelayPhaseSource(
+  home: string,
+  threadId: string,
+  markerFile: string,
+  generation: number,
+): Promise<PhaseSource> {
+  const binding = CodexRoleBinding.parse(
+    await readPrivateRoleState(codexRoleBindingPath(markerFile), "Codex role receipt"),
+  )
+  if (binding.threadId !== threadId || !Number.isSafeInteger(generation) || generation < 1) {
+    throw new Error("The Codex relay has no current parent role receipt")
+  }
+  return { home, sessionID: threadId, claimToken: binding.claimToken, generation }
+}
 
 export async function prepareCodexRelayDelivery(
   home: string,
@@ -137,21 +154,11 @@ export async function prepareCodexRelayDelivery(
   markerFile: string,
   generation: number,
 ): Promise<CodexRelayBinding | undefined> {
-  const binding = CodexRoleBinding.parse(
-    await readPrivateRoleState(codexRoleBindingPath(markerFile), "Codex role receipt"),
-  )
-  if (binding.threadId !== threadId || !Number.isSafeInteger(generation) || generation < 1) {
-    throw new Error("The Codex relay has no current parent role receipt")
-  }
-  const { wait } = await readCodexPhaseNews({
-    home,
-    sessionID: threadId,
-    claimToken: binding.claimToken,
-    generation,
-  }, false)
+  const source = await codexRelayPhaseSource(home, threadId, markerFile, generation)
+  const { wait } = await readCodexPhaseNews(source, false)
   if (wait === null) return undefined
   return {
-    claimToken: binding.claimToken,
+    claimToken: source.claimToken,
     generation,
     target: wait.id === null
       ? { kind: "declaration", sequence: wait.sequence }
@@ -160,10 +167,13 @@ export async function prepareCodexRelayDelivery(
 }
 
 export interface CodexRelayDelivery {
-  readonly deliveryKey: string
+  readonly clientId: string
+  readonly deliveryKey: string | undefined
   readonly binding: CodexRelayBinding | undefined
   readonly prepared: CodexRelayBinding | undefined
   readonly consumed: boolean
+  readonly declarationSequence: number | undefined
+  readonly observedWaitId: string | undefined
   readonly updateMark: string | undefined
   readonly bindWait: (binding: CodexRelayBinding) => Promise<void>
   readonly remove: () => Promise<void>
@@ -171,7 +181,7 @@ export interface CodexRelayDelivery {
 
 const QueueDeliveryReceipt = z.strictObject({
   threadId: z.string(),
-  deliveryKey: z.string().min(1),
+  deliveryKey: z.string().min(1).optional(),
   prepared: RelayBinding.optional(),
   binding: RelayBinding.optional(),
 })
@@ -184,6 +194,20 @@ const QueueResponse = z.object({
 const QueueAccepted = z.object({
   queuedSubmission: z.object({ id: z.string().min(1), clientUserMessageId: relayClientID }),
 })
+const QueueAddRefusedBeforeAdmission = z.object({
+  code: z.literal(-32600),
+  message: z.enum([
+    "only user input can be added to the user-message queue",
+    "queue cannot contain more than 100 submissions",
+  ]),
+})
+
+export interface CodexQueueAdmission {
+  readonly clientId: string
+  readonly attempt: (prepare: () => Promise<void>) => Promise<void>
+  readonly accept: () => Promise<void>
+  readonly retry: () => Promise<void>
+}
 
 /** Read an authenticated delivery identity kept outside the model's sandbox. */
 export async function readCodexRelayDelivery(
@@ -215,10 +239,13 @@ export async function readCodexRelayDelivery(
     throw new Error("The Codex relay consumption receipt names a different delivery")
   }
   return {
+    clientId,
     deliveryKey: receipt.deliveryKey,
     binding: receipt.binding,
     prepared: receipt.prepared,
     consumed: consumed !== undefined,
+    declarationSequence: consumed?.declarationSequence,
+    observedWaitId: consumed?.observedWaitId,
     updateMark: consumed?.updateMark,
     bindWait: (binding) => writeAtomicStateFile(file, JSON.stringify({ ...receipt, binding })),
     remove: async () => {
@@ -241,7 +268,10 @@ export async function readRecoverableCodexRelayDeliveries(
   for (const file of files.sort()) {
     if (!file.endsWith(".json")) continue
     const delivery = await readCodexRelayDelivery(home, threadId, file.slice(0, -5))
-    if (delivery !== undefined && (delivery.binding !== undefined || (delivery.consumed && delivery.prepared !== undefined))) {
+    if (delivery !== undefined && (
+      delivery.binding !== undefined ||
+      (delivery.consumed && (delivery.prepared !== undefined || delivery.declarationSequence !== undefined))
+    )) {
       deliveries.push(delivery)
     }
   }
@@ -269,9 +299,10 @@ export async function queueCodexRelayDelivery(
   home: string,
   threadId: string,
   text: string,
-  deliveryKey: string,
+  deliveryKey: string | undefined,
   signal: AbortSignal,
   prepared?: CodexRelayBinding,
+  admission?: CodexQueueAdmission,
 ): Promise<void> {
   if (!isCodexQueueRemote(remote)) throw new Error("The Codex relay requires a private Unix queue")
   const socketPath = remote.slice(UNIX_REMOTE_PREFIX.length)
@@ -281,7 +312,8 @@ export async function queueCodexRelayDelivery(
   }
   const bound = AbortSignal.any([signal, AbortSignal.timeout(QUEUE_RUN_MAX_MS)])
   bound.throwIfAborted()
-  const clientId = Bun.randomUUIDv7()
+  const clientId = admission?.clientId ?? Bun.randomUUIDv7()
+  if (!relayClientID.safeParse(clientId).success) throw new Error("Invalid native Codex client ID")
   const directory = codexPhaseNewsDirectory(home, threadId)
   const receiptsRoot = await lstat(dirname(directory))
   if (
@@ -294,13 +326,19 @@ export async function queueCodexRelayDelivery(
   const file = join(directory, `${clientId}.json`)
   let submitted = false
   let refused = false
-  await writeAtomicStateFile(file, JSON.stringify({ threadId, deliveryKey, prepared }))
+  const writeReceipt = () => writeAtomicStateFile(file, JSON.stringify({ threadId, deliveryKey, prepared }))
+  if (admission === undefined) await writeReceipt()
   try {
     bound.throwIfAborted()
     const socket = new NativeWebSocket("ws://localhost/", {
       createConnection: () => createConnection(socketPath),
     })
     const reply = Promise.withResolvers<void>()
+    let closing = false
+    function requireOpenQueue(): void {
+      bound.throwIfAborted()
+      if (closing) throw new Error("The private Codex queue closed before submission")
+    }
     const stop = (): void => reply.reject(bound.reason)
     const send = (message: object): void =>
       socket.send(JSON.stringify({ jsonrpc: "2.0", ...message }))
@@ -320,17 +358,29 @@ export async function queueCodexRelayDelivery(
         reply.reject(error)
       }
     })
-    socket.on("message", (data) => {
+    let initialized = false
+    socket.on("message", async (data) => {
       try {
         const msg = QueueResponse.safeParse(JSON.parse(data.toString()))
         if (!msg.success) return
         const { id, result, error } = msg.data
-        if (id === 1 && !submitted) {
+        if (id === 1 && !initialized) {
+          initialized = true
           if (error !== undefined || result === undefined) {
             throw new Error("Codex refused to initialize the relay queue")
           }
-          bound.throwIfAborted()
+          requireOpenQueue()
           send({ method: "initialized" })
+          if (admission !== undefined) {
+            await admission.attempt(async () => {
+              await writeReceipt()
+              requireOpenQueue()
+            })
+            if (closing || bound.aborted) {
+              await admission.retry()
+              requireOpenQueue()
+            }
+          }
           submitted = true
           send({
             id: 2,
@@ -343,13 +393,16 @@ export async function queueCodexRelayDelivery(
           })
         } else if (id === 2 && submitted) {
           if (error !== undefined) {
-            refused = true
+            // Codex validates input before insertion, and its capacity check inserts zero rows.
+            refused = result === undefined && QueueAddRefusedBeforeAdmission.safeParse(error).success
+            if (refused) await admission?.retry()
             throw new Error("Codex refused the relay delivery")
           }
           const accepted = QueueAccepted.parse(result)
           if (accepted.queuedSubmission.clientUserMessageId !== clientId) {
             throw new Error("Codex answered for a different relay delivery")
           }
+          await admission?.accept()
           reply.resolve()
         }
       } catch (error) {
@@ -363,11 +416,12 @@ export async function queueCodexRelayDelivery(
     try {
       await reply.promise
     } finally {
+      closing = true
       bound.removeEventListener("abort", stop)
       socket.terminate()
     }
   } finally {
-    if (!submitted || refused) await rm(file, { force: true })
+    if (admission === undefined && (!submitted || refused)) await rm(file, { force: true })
   }
 }
 
