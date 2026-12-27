@@ -1,5 +1,7 @@
--- Active vector and queue writes serialize on the source slot before comparing their
--- before and after classes against a fresh snapshot of the other table.
+-- Active vector and queue writes serialize on the source slot. A statement that covers a window,
+-- or deletes from the queue, then compares its before and after classes against a fresh snapshot
+-- of the other table. Any other statement over issues marks each issue it changed, and the worker
+-- reads their classes.
 -- Keep the stored-window ages even while a process of the release before serves. This migration
 -- installs only the triggers on embeddings; a later one attaches the same function to the queue.
 set local lock_timeout = '500ms';
@@ -44,15 +46,15 @@ begin
   if tg_op = 'DELETE' then
     select pg_catalog.array_agg(distinct public.search_upkeep_slot(kind,
         case when kind = 'issue' then id else pg_catalog.split_part(id, '#', 1) end)),
-        pg_catalog.bool_or(kind <> 'issue')
-    into v_old_slots, v_old_windows from old_rows
+        pg_catalog.bool_or(kind <> 'issue'), pg_catalog.array_agg(id)
+    into v_old_slots, v_old_windows, v_changed_ids from old_rows
     where kind in ('issue', 'document_block', 'comment_block', 'message_block', 'ask_part');
   end if;
   if tg_op = 'INSERT' then
     select pg_catalog.array_agg(distinct public.search_upkeep_slot(kind,
         case when kind = 'issue' then id else pg_catalog.split_part(id, '#', 1) end)),
-        pg_catalog.bool_or(kind <> 'issue')
-    into v_new_slots, v_new_windows from new_rows
+        pg_catalog.bool_or(kind <> 'issue'), pg_catalog.array_agg(id)
+    into v_new_slots, v_new_windows, v_changed_ids from new_rows
     where kind in ('issue', 'document_block', 'comment_block', 'message_block', 'ask_part');
   end if;
   if tg_op <> 'UPDATE' and v_old_slots is null and v_new_slots is null then
@@ -133,11 +135,23 @@ begin
     perform public.search_upkeep_touch_slots(v_old_slots || v_new_slots);
   end if;
   v_marking := (select marking from public.search_upkeep_state where id);
-  if v_marking is not true and not coalesce(v_old_windows, false) and not coalesce(v_new_windows, false) then
-    return null;
+  if not coalesce(v_old_windows, false) and not coalesce(v_new_windows, false) then
+    if v_marking is not true then
+      return null;
+    end if;
+    -- An issue has no window count and no stored-window age, and a mark whose class did not change
+    -- adds zero to the counts. Comparing the classes here would cost an issue write far more than
+    -- its mark does. A delete from the queue still compares them: the embedder deletes the row of
+    -- each issue it stored, which changes no class, and a mark would count toward the reads' bound.
+    if not (v_queue and tg_op = 'DELETE') then
+      insert into public.search_upkeep_marks (source, kind, key)
+      select 'issue_item', 'issue', k.id from pg_catalog.unnest(v_changed_ids) as k(id);
+      perform pg_catalog.pg_notify('dispatch_upkeep', '');
+      return null;
+    end if;
   end if;
   -- An insert or a delete builds its working rows from its one transition relation only past
-  -- that return, which its slot read alone decides; an update built both for its change test.
+  -- those returns, which need no working rows; an update built both for its change test.
   if tg_op = 'DELETE' then
     if v_queue then
       select pg_catalog.array_agg(kind), pg_catalog.array_agg(id),
