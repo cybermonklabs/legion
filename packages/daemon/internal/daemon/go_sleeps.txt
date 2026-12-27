@@ -16,6 +16,5 @@ merge_state_batches_test.go 2 timing-as-subject TestTheInstallationsQueriesArePa
 owner_steps_live_test.go 1 convertible INFRA-7828: unsettled CI decision pass: Signal the daemon decision pass before checking settlementTold, standingWait and holdsNoSlot instead of using liveSettle as the time for an incorrect wake to appear.
 owner_steps_live_test.go 1 pending
 plan_roles_live_test.go 1 pending
-role_profile_live_test.go 10 pending
 tasks_joined_live_test.go 2 pending
 tasks_live_test.go 2 pending
