@@ -173,7 +173,7 @@ check_names() {
 rule() {
   local IFS=$'\t' field
   local -a fields=("${RULE_SRCS-}" "${RULE_ENV-}" "${RULE_TEST-}" "${RULE_SERVICE-}" "${RULE_BINARIES-}"
-    "${RULE_GOTAGS-}" "${RULE_GC_GOOPTS-}" "${RULE_X_DEFS-}" "$@")
+    "${RULE_GOTAGS-}" "${RULE_GC_GOOPTS-}" "${RULE_X_DEFS-}" "${RULE_SERVICES-}" "$@")
   for field in "${fields[@]}"; do
     if [[ $field == *$'\t'* || $field == *$'\n'* ]]; then
       printf 'Go name-list fixture fields must not contain tabs or newlines: %q\n' "$field" >&2
@@ -192,7 +192,7 @@ def listed(text):
     return [] if text == "-" else text.split(",")
 
 for line in sys.stdin:
-    sources, env, test, service, binaries, gotags, gc_goopts, x_defs, label, kind, race, tags, data, *args = (
+    sources, env, test, service, binaries, gotags, gc_goopts, x_defs, services, label, kind, race, tags, data, *args = (
         line.removesuffix("\n").split("\t")
     )
     attributes = [{"name": "args", "stringListValue": args}, {"name": "tags", "stringListValue": listed(tags)},
@@ -207,7 +207,7 @@ for line in sys.stdin:
     for name, text in (("test", test), ("service", service)):
         if text:
             attributes.append({"name": name, "stringValue": text})
-    for name, text in (("binaries", binaries), ("gotags", gotags), ("gc_goopts", gc_goopts)):
+    for name, text in (("binaries", binaries), ("gotags", gotags), ("gc_goopts", gc_goopts), ("services", services)):
         if text:
             attributes.append({"name": name, "stringListValue": text.split(",")})
     if x_defs:
@@ -222,6 +222,24 @@ part() {
   shift 3
   rule "$pkg:$name" sh_test - "deadline:1800" "$pkg:${name}_inner" 1800 "\$(rootpath :${name}_inner)" -test.run "$run" "$@"
   rule "$pkg:${name}_inner" go_test "$race" "ci-inner,manual" "$pkg:all_files" -test.run "$run" "$@"
+}
+
+service_part() {
+  local name=$1 services=$2
+  shift 2
+  RULE_SERVICES="$services" RULE_TEST="$pkg:${name}_run" rule "$pkg:$name" service_test - - "$pkg:${name}_inner" "$@"
+  rule "$pkg:${name}_run" sh_test - manual "$pkg:${name}_inner"
+  rule "$pkg:${name}_inner" go_test on "ci-inner,manual" "$pkg:all_files" "$@"
+}
+
+timed_service_part() {
+  local name=$1 services=$2
+  shift 2
+  RULE_SERVICE="$pkg:${name}_service" rule "$pkg:$name" timed_service_test - - "$pkg:${name}_service,$pkg:${name}_inner" \
+    900 "\$(rootpath :${name}_service)" "$@"
+  RULE_SERVICES="$services" RULE_TEST="$pkg:${name}_run" rule "$pkg:${name}_service" service_test - manual "$pkg:${name}_inner" "$@"
+  rule "$pkg:${name}_run" sh_test - manual "$pkg:${name}_inner"
+  rule "$pkg:${name}_inner" go_test on "ci-inner,manual" "$pkg:all_files" "$@"
 }
 
 defaults() {
@@ -1867,6 +1885,31 @@ check "another test missing from registry_test skip: exits 1" "$(is "$status" 1)
 check "names registry_test skip missing TestFold" \
   "$(contains "$out" "^$reg_pkg:registry_test: its -test.skip does not take TestFold, which $reg_pkg:registry_fold_test runs by its -test.run in the same build")"
 check "names no other finding" "$(is "$(grep -c . <<<"$out")" 1)"
+foreign_dir=tools/foreign
+foreign_inner="//$foreign_dir:registry_test_inner"
+mkdir -p "$root/$foreign_dir"
+cp "$root/$reg_dir/registry_test.go" "$root/$foreign_dir/registry_test.go"
+extra=$(
+  rule "$reg_pkg:registry_test" sh_test - "deadline:30" "$foreign_inner" 30 "\$(rootpath $foreign_inner)" \
+    -test.skip '^(TestFold|TestFormat|TestFixture)$$'
+  rule "$reg_pkg:registry_fold_test" sh_test - "deadline:30" "$foreign_inner" 30 "\$(rootpath $foreign_inner)" \
+    -test.run '^(TestRegistryMoves|TestFold)$$'
+  rule "$reg_pkg:registry_format_test" sh_test - "deadline:60" "$foreign_inner" 60 "\$(rootpath $foreign_inner)" \
+    -test.run '^(TestRegistryMoves|TestFormat)$$'
+  rule "$reg_pkg:registry_fixtures_test" sh_test - "deadline:30" "$foreign_inner" 30 "\$(rootpath $foreign_inner)" \
+    -test.run '^(TestFixture)$$'
+  rule "$foreign_inner" go_test auto "ci-inner,manual" "//$foreign_dir:all_files"
+)$'\n'
+run_check registry_labels_foreign_inner
+check "approved registry labels wrapping another package are not exempt: exits 1" "$(is "$status" 1)"
+check "names registry_test skip missing the foreign fold part's TestRegistryMoves" \
+  "$(contains "$out" "^$reg_pkg:registry_test: its -test.skip does not take TestRegistryMoves, which $reg_pkg:registry_fold_test runs by its -test.run in the same build")"
+check "names registry_test skip missing the foreign format part's TestRegistryMoves" \
+  "$(contains "$out" "^$reg_pkg:registry_test: its -test.skip does not take TestRegistryMoves, which $reg_pkg:registry_format_test runs by its -test.run in the same build")"
+check "names the foreign package and both registry parts" \
+  "$(contains "$out" "^//$foreign_dir: TestRegistryMoves is in the -test.run of both $reg_pkg:registry_fold_test and $reg_pkg:registry_format_test")"
+check "names all three foreign-package duplicates and nothing else" "$(is "$(grep -c . <<<"$out")" 3)"
+
 rm -rf "$root/tools"
 printf 'package daemon\n\nimport "testing"\n\nfunc TestRegistryMoves(t *testing.T) {}\n' > "$root/$dir/other_pkg_moves_test.go"
 defaults
@@ -1881,6 +1924,45 @@ check "names both parts in the other package" \
 check "names the wrapper skip in the other package" \
   "$(contains "$out" "^$pkg:daemon_test: its -test.skip does not take TestRegistryMoves, which $pkg:daemon_group2_test runs by its -test.run in the same build")"
 rm "$root/$dir/other_pkg_moves_test.go"
+extra=
+
+echo "case: rule 5 reads a test on two servers as two runs only where each part starts a server the other does not"
+two_servers() {
+  extra="$(timed_service_part daemon_pg17_test "$1" -test.run '^(TestB)$$'; service_part daemon_pg18_test "$2" -test.run '^(TestB)$$')"$'\n'
+}
+both_run_it="^//$dir: TestB is in the -test.run of both $pkg:daemon_pg17_test and $pkg:daemon_pg18_test, which run it in the same build"
+defaults
+skip='^(TestA|TestB|TestPackOne|TestPackTwo)$$'
+two_servers //bazel/postgres:server17 //bazel/postgres:server
+run_check other_server
+check "exits 0 while one part starts PostgreSQL 17 and the other PostgreSQL 18" "$(is "$status" 0)"
+check "says nothing" "$(is "$out" "")"
+two_servers //bazel/postgres:server //bazel/postgres:server
+run_check same_server
+check "exits 1 where both parts start one server" "$(is "$status" 1)"
+check "names the test and both parts" "$(contains "$out" "$both_run_it")"
+two_servers //bazel/postgres:server //bazel/postgres:server,//bazel/nats:server
+run_check added_server
+check "exits 1 where one part only adds a server to the other's" "$(is "$status" 1)"
+check "names the test and both parts" "$(contains "$out" "$both_run_it")"
+check "names no other test" "$(is "$(grep -c . <<<"$out")" 1)"
+
+echo "case: rule 5 holds a skip to a part's tests whatever server the part starts"
+defaults
+skip='^(TestA|TestB|TestPackOne|TestPackTwo)$$'
+whole_and_part() {
+  extra="$(timed_service_part daemon_pg17_test //bazel/postgres:server17 -test.run '^(TestB)$$'; service_part daemon_pg18_test //bazel/postgres:server -test.skip "$1")"$'\n'
+}
+whole_and_part '^(TestA|TestPackOne|TestPackTwo)$$'
+run_check skip_other_server
+check "exits 1 while the skip does not take the part's TestB" "$(is "$status" 1)"
+check "names the target, the test and the part" \
+  "$(contains "$out" "^$pkg:daemon_pg18_test: its -test.skip does not take TestB, which $pkg:daemon_pg17_test runs by its -test.run in the same build")"
+check "names no other test" "$(is "$(grep -c . <<<"$out")" 1)"
+whole_and_part "$skip"
+run_check skip_other_server_control
+check "the control: exits 0 once the skip takes TestB" "$(is "$status" 0)"
+check "the control says nothing" "$(is "$out" "")"
 extra=
 
 fi
