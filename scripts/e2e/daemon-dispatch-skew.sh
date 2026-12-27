@@ -85,7 +85,9 @@ expected="$work/expected"
 : > "$expected"
 if [ -n "$group" ]; then
   groups_file=packages/daemon/internal/daemon/test_groups.bzl
-  git -C "$root" show "$daemon_commit:$groups_file" > "$work/test_groups.bzl" || die "the daemon ref has no $groups_file"
+  groups_entry=$(git -C "$root" ls-tree "$daemon_commit" -- "$groups_file") || die "could not inspect $groups_file at the daemon ref"
+  [ -n "$groups_entry" ] || refuse "the daemon ref has no numeric groups ($groups_file is absent); select tests with --run <regex>"
+  git -C "$root" show "$daemon_commit:$groups_file" > "$work/test_groups.bzl" || die "could not read $groups_file at the daemon ref"
   python3 - "$work/test_groups.bzl" "$group" "$expected" <<'PY' || die "could not read GROUPS[$((group - 1))] of $groups_file"
 import ast
 import re

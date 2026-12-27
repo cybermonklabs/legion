@@ -5,10 +5,13 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"runtime"
 	"strings"
 	"testing"
+
+	"golang.org/x/net/http/httpproxy"
 )
 
 type fatalRecorder struct {
@@ -79,6 +82,9 @@ func TestClientSendsNothingToTheEnvironmentsProxy(t *testing.T) {
 	for name, value := range map[string]string{"HTTP_PROXY": proxy.URL, "http_proxy": proxy.URL, "NO_PROXY": "", "no_proxy": "", "REQUEST_METHOD": ""} {
 		t.Setenv(name, value)
 	}
+	// net/http reads the proxy variables once per process, so under -count http.DefaultClient would ask an earlier run's proxy.
+	proxied := withoutProxy()
+	proxied.Proxy = func(r *http.Request) (*url.URL, error) { return httpproxy.FromEnvironment().ProxyFunc()(r.URL) }
 	// A connection to 0.0.0.0 reaches this machine, and net/http does not take it for a loopback address.
 	address := strings.Replace(container.URL, "127.0.0.1", "0.0.0.0", 1)
 	for _, c := range []struct {
@@ -86,7 +92,7 @@ func TestClientSendsNothingToTheEnvironmentsProxy(t *testing.T) {
 		client *http.Client
 		want   string
 	}{
-		{"control: the default client", http.DefaultClient, "the proxy"},
+		{"control: a client that uses the environment's proxy", &http.Client{Transport: proxied}, "the proxy"},
 		{"Client", Client, "the container"},
 	} {
 		response, err := c.client.Get(address)

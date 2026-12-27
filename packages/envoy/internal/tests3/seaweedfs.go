@@ -24,8 +24,6 @@ import (
 	"github.com/sjawhar/envoy/testservicetiming"
 )
 
-const Image = "docker.io/chrislusf/seaweedfs:3.97@sha256:bb05d66d2963b1cc48073190781c3dd29e2c4c88a2ae2986bf58e38c86d89c6e"
-
 const (
 	weedEnv            = "TESTS3_WEED"
 	endpointEnv        = "TESTS3_ENDPOINT"

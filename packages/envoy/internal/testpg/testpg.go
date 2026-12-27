@@ -8,8 +8,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
-const Image = "ghcr.io/cybermonklabs/legion/ci@sha256:9521c4ab0b2ae31cd2bcd7463955935f0d0ed836af89895f74ecc708a3314442"
-
 const databaseURLEnv = "DISPATCH_TEST_DATABASE_URL"
 
 const noServer = databaseURLEnv + " is unset, so there is no Postgres to run the test against: " +

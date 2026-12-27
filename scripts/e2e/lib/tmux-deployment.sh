@@ -18,16 +18,14 @@ drop_role_environment() {
 }
 
 require_postgres() {
-  local LC_ALL=C bin
+  local LC_ALL=C
   # Each reader of the DSN decodes its query differently, and legion-testpg decodes %2F alone, so no
   # encoding of another character reaches all of them.
   [[ $work =~ ^/[A-Za-z0-9/._-]+$ ]] ||
     fail "the run's directory $work cannot be part of a PostgreSQL URL: set TMPDIR to an absolute path of letters, digits, / . _ and - alone"
   command -v psql >/dev/null || fail "psql is required: it creates the dispatch database on the run's cluster and reads the daemon's database there"
-  set -- "${PGBIN:-}"
-  [ -n "$1" ] || set -- /usr/lib/postgresql/*/bin
-  for bin in "$@"; do [ ! -x "$bin/postgres" ] || return 0; done
-  fail "there is no PostgreSQL server under /usr/lib/postgresql, where a Legion pod has one, and PGBIN names none: the run starts a private cluster with $root/packages/daemon/docker/legion-testpg. Set PGBIN to a PostgreSQL 18 bin directory with pgvector and pg_textsearch, such as the directory of the Bazel-fetched //bazel/postgres:bin_postgres"
+  "$root/packages/daemon/docker/legion-testpg" check >/dev/null ||
+    fail "legion-testpg check found no PostgreSQL to start the run's private cluster with (above): a Legion pod has one under /usr/lib/postgresql; elsewhere, set PGBIN to a PostgreSQL 18 bin directory with pgvector and pg_textsearch, such as the directory of the Bazel-fetched //bazel/postgres:bin_postgres"
 }
 
 # legion-testpg checks no password, so over TCP any account of the machine could write the databases

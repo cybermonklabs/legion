@@ -1,8 +1,14 @@
 package telemetrytest
 
 import (
+	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/rpc"
+	"net/rpc/jsonrpc"
+	"runtime"
+	"slices"
 	"strings"
 	"testing"
 
@@ -61,5 +67,77 @@ func TestAStartWhoseContainersTheEnvironmentsProxyWouldTakeIsRefused(t *testing.
 				}
 			}
 		})
+	}
+}
+
+type standInHelper struct {
+	reply   helper.StartReply
+	stopped []string
+}
+
+func (h *standInHelper) Start(_ helper.StartArgs, reply *helper.StartReply) error {
+	*reply = h.reply
+	return nil
+}
+
+func (h *standInHelper) Stop(id string, removed *bool) error {
+	h.stopped = append(h.stopped, id)
+	*removed = true
+	return nil
+}
+
+func useImageHelper(t *testing.T, stand *standInHelper) {
+	t.Helper()
+	server := rpc.NewServer()
+	if err := server.RegisterName("Helper", stand); err != nil {
+		t.Fatal(err)
+	}
+	ours, theirs := net.Pipe()
+	go server.ServeCodec(jsonrpc.NewServerCodec(theirs))
+	client := jsonrpc.NewClient(ours)
+	set := func(started bool, client *rpc.Client) {
+		imageHelper.mu.Lock()
+		defer imageHelper.mu.Unlock()
+		imageHelper.started, imageHelper.client = started, client
+	}
+	set(true, client)
+	t.Cleanup(func() {
+		set(false, nil)
+		if err := client.Close(); err != nil {
+			t.Errorf("close the stand-in image helper: %v", err)
+		}
+	})
+}
+
+type fatalRecorder struct {
+	testing.TB
+	messages []string
+}
+
+func (r *fatalRecorder) Fatalf(format string, args ...any) {
+	r.messages = append(r.messages, fmt.Sprintf(format, args...))
+	runtime.Goexit()
+}
+
+func TestARefusedStartStopsTheContainersItStarted(t *testing.T) {
+	stand := &standInHelper{reply: helper.StartReply{ID: "refused-store", Servers: []helper.Server{{URL: "http://172.18.0.3:8123"}}}}
+	useImageHelper(t, stand)
+	for name, value := range map[string]string{"HTTP_PROXY": "http://proxy.example:3128", "http_proxy": "", "NO_PROXY": "", "no_proxy": "", "REQUEST_METHOD": "", "LEGION_TEST_IMAGE_HELPER_ABSENT": ""} {
+		t.Setenv(name, value)
+	}
+	recorder := &fatalRecorder{TB: t}
+	returned := false
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		startContainers(recorder, helper.StartArgs{Kind: helper.KindStore}, "the store's servers")
+		returned = true
+	}()
+	<-done
+	if returned || len(recorder.messages) != 1 || !strings.Contains(recorder.messages[0], "172.18.0.3:8123") {
+		t.Errorf("a start whose container a proxy would take: returned %t, refusals %q; want one refusal that names 172.18.0.3:8123", returned, recorder.messages)
+	}
+	if !slices.Equal(stand.stopped, []string{"refused-store"}) {
+		t.Errorf("the refused start stopped %q, want the store it started, refused-store", stand.stopped)
 	}
 }
