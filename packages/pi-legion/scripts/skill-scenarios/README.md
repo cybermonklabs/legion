@@ -6,14 +6,6 @@ Every command of `rig.sh` runs on the Bun release the repository's `.bun-version
 Its top reads `rig-world.json` with `jq`, checks and makes the work directory and sources its libraries, and then, before the command starts anything, asks the first `bun` on `PATH` for its release and the binary it runs (`pinned_bun`, whose entry in [`scripts/e2e/docs/lib/rig.md`](../../../../scripts/e2e/docs/lib/rig.md#librigsh) names what it refuses).
 Put the pinned release first on `PATH`.
 
-`//packages/pi-legion:bun_test_controller_p0_t36` and `//packages/pi-legion:bun_test_controller_p0_t37` each run one controller process row under a 60-second deadline of its own.
-Their declared `rig_plugins` output packs both plugins through `scripts/e2e/lib/pack-plugin.sh` before the test.
-The rig accepts those packs only for the matching current-tree key, then unpacks each into the isolated profile and runs the pinned Oh My Pi's real install and inventory commands.
-Historical or changed label trees do not inherit another tree's packs.
-Each test stages the five fixture sources that `label-texts.sh` requires instead of the transitive Go build sources.
-The T36 target executes `TestRigWorld`, `TestRigLaunch` and `TestRigPlanCheck`; the T37 target runs none of them.
-Each Git index stores object ids without duplicate blob objects; the tree key hashes changed working-tree contents without reading the absent old blobs.
-
 Owner-walk's `capture-scored` records canonical plan tasks beside each document's versions in `captured.json`.
 It reads the served Dispatch's `/text?blocks=true` answer once for the Markdown, block ranges and decoded attributes.
 The task record belongs to the newest stored version only when that answer's Markdown matches it; otherwise `tasks` is null and scoring that plan is a rig error, not a no-plan verdict.
@@ -21,6 +13,19 @@ The task record belongs to the newest stored version only when that answer's Mar
 `daemon-pane.ts` runs the daemon's own functions through a Go overlay.
 For an overlay test, it compiles a test binary with `go test -c -vet=off` and runs it in a temporary directory.
 It creates no directory in the checkout.
+
+## Controller process checks
+
+`//packages/pi-legion:bun_test_controller_p0_t36` runs the kept-tick controller row, and `:bun_test_controller_p0_t37` runs the scratch Dispatch writes and Envoy sends row.
+Each target selects one case and keeps a 60-second deadline.
+T36 sends no prompt and keeps its 3000 ms startup cap.
+`:bun_test_controller_p0_texts` independently runs `label-texts.sh build` with its default `TestRigWorld`, `TestRigLaunch` and `TestRigPlanCheck` assertions.
+The controller's current-prebuilt batch preparation checks the binaries with `build --compile`; historical checkouts and other scenarios still run the default checks during preparation.
+
+`:rig_plugins` packs both plugins through `scripts/e2e/lib/plugin_pack.bzl` before the process target starts.
+The rig installs its `pi-envoy.tgz` and `pi-legion.tgz` only for its own checkout, and only while `SKILL_SCENARIOS_PREBUILT_KEY` matches that checkout's tree; `rig.sh profile` of another checkout packs that checkout's plugins.
+Outside Bazel the test ignores any prebuilts in its environment: before the case deadlines start, it builds its programs and packs both plugins from its own checkout.
+A checkout that changes after that cannot use them.
 
 ## Inspect a run's visible world
 

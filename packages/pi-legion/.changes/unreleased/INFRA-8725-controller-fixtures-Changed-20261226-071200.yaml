@@ -1,11 +1,8 @@
 kind: Changed
 body: |
-  Controller P0's two process tests use declared Bazel plugin packs instead of
-  packing both plugins during their shared 60-second test. Each still installs
-  and inventories the plugins with the pinned Oh My Pi, runs the label's three
-  Go fixture checks, and rejects a different current-tree key. The target stages
-  only the five required Go fixture sources and indexes source identities
-  without writing duplicate Git blob objects.
+  `label-texts.sh key` hashes each changed file's bytes and a changed symlink's
+  link text, not the target's contents. It also keys a checkout whose Git index
+  holds object ids alone, where the old blobs are absent.
 time: 2026-12-26T07:12:00Z
 custom:
     Issue: INFRA-8725

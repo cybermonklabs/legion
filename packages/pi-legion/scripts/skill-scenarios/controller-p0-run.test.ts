@@ -6,6 +6,7 @@ import {
   readdirSync,
   readFileSync,
   realpathSync,
+  renameSync,
   writeFileSync,
 } from "node:fs";
 import path from "node:path";
@@ -16,7 +17,7 @@ import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories"
 import { writtenLines } from "@legion/test-fixtures/transcript-lines";
 import { scriptAssignments, scriptFunctions } from "../../../../scripts/e2e/lib/script-functions";
 import { hasJetStream } from "../../test/nats-jetstream";
-import { controllerP0Services } from "./controller-p0-services";
+import { controllerP0Prebuilts, controllerP0Services } from "./controller-p0-services";
 import { MODEL_STANDIN_MESSAGE } from "./model-standin";
 import { withNamedLogs } from "./named-logs";
 import { bunBinLine } from "./rig-test-fixtures";
@@ -56,25 +57,8 @@ if (skip)
 
 const workRoot = temporaryDirectory("rig-controller-p0");
 
-const prebuilt = Object.fromEntries(
-  [
-    "SKILL_SCENARIOS_PREBUILT_TEXTS",
-    "SKILL_SCENARIOS_PREBUILT_LISTENER",
-    "SKILL_SCENARIOS_PREBUILT_DISPATCH",
-    "SKILL_SCENARIOS_PREBUILT_FIXTUREBUCKETS",
-    "SKILL_SCENARIOS_PREBUILT_CONNECTIONS",
-    "SKILL_SCENARIOS_PREBUILT_LOOPBACKHOST",
-    "SKILL_SCENARIOS_PREBUILT_PLUGINS",
-  ].map((name) => {
-    const value = process.env[name];
-    return [
-      name,
-      value && !path.isAbsolute(value) && process.env.TEST_SRCDIR
-        ? path.join(process.env.TEST_SRCDIR, value)
-        : value,
-    ];
-  })
-);
+const bazelPrebuilts = controllerP0Prebuilts(process.env);
+const prebuilt: Record<string, string | undefined> = bazelPrebuilts ?? {};
 
 function treeKey(): string {
   const result = Bun.spawnSync(["bash", path.join(here, "label-texts.sh"), "key", root], {
@@ -88,8 +72,7 @@ function treeKey(): string {
   return result.stdout.toString().trim();
 }
 
-const givenPrebuilt = Boolean(process.env.TEST_SRCDIR) || Object.values(prebuilt).some(Boolean);
-let prebuiltTree = process.env.TEST_SRCDIR ? treeKey() : process.env.SKILL_SCENARIOS_PREBUILT_KEY;
+let prebuiltTree = bazelPrebuilts ? treeKey() : undefined;
 
 const COLD_BUILD_ROOM = 12;
 
@@ -164,11 +147,7 @@ const rigBuilds: readonly RigBuild[] = [
 ];
 
 beforeAll(async () => {
-  if (givenPrebuilt && !prebuiltTree)
-    throw new Error(
-      "SKILL_SCENARIOS_PREBUILT_* require SKILL_SCENARIOS_PREBUILT_KEY to name the tree they were built from (label-texts.sh key <checkout>)"
-    );
-  if (missing.length > 0 || givenPrebuilt) return;
+  if (missing.length > 0 || bazelPrebuilts) return;
   const key = treeKey();
   const programs = path.join(workRoot, "programs");
   mkdirSync(programs);
@@ -177,13 +156,32 @@ beforeAll(async () => {
     if (exitCode !== 0) throw new Error(`${wait.part} exited ${exitCode}: ${stderr}`);
     prebuilt[name] = program(programs);
   }
+  const plugins = path.join(programs, "plugins");
+  mkdirSync(plugins);
+  for (const name of ["pi-envoy", "pi-legion"]) {
+    const packed = path.join(plugins, name);
+    const { exitCode, stderr } = await spawnWithinAsync(
+      { part: `packing ${name} before the rows`, boundMs: 30_000 },
+      ["bash", path.join(root, "scripts/e2e/lib/pack-plugin.sh"), name, packed],
+      { cwd: root }
+    );
+    if (exitCode !== 0) throw new Error(`packing ${name} exited ${exitCode}: ${stderr}`);
+    const [archive] = readdirSync(packed).filter((file) => file.endsWith(".tgz"));
+    if (archive === undefined) throw new Error(`packing ${name} wrote no archive`);
+    renameSync(path.join(packed, archive), path.join(plugins, `${name}.tgz`));
+  }
+  prebuilt.SKILL_SCENARIOS_PREBUILT_PLUGINS = plugins;
   prebuiltTree = key;
 }, 4_913_000);
 
 function runShell(
   work: string,
   args: string[],
-  { input, env = {} }: { input?: string; env?: Record<string, string> } = {}
+  {
+    input,
+    env = {},
+    timeout = 900_000,
+  }: { input?: string; env?: Record<string, string>; timeout?: number } = {}
 ) {
   expect(missing).toEqual([]);
   const bin = path.join(workRoot, "bin");
@@ -222,7 +220,7 @@ exit "$status"
       ...process.env,
       ...prebuilt,
       SKILL_SCENARIOS_PREBUILT_KEY: prebuiltTree,
-      SKILL_SCENARIOS_REQUIRE_PREBUILT: process.env.TEST_SRCDIR ? "1" : undefined,
+      SKILL_SCENARIOS_REQUIRE_PREBUILT: bazelPrebuilts ? "1" : undefined,
       PATH: `${bin}${path.delimiter}${process.env.PATH ?? ""}`,
       CONTROLLER_P0_DOCKER_PATH: process.env.PATH ?? "",
       CONTROLLER_P0_DOCKER_ERRORS: errors,
@@ -236,7 +234,7 @@ exit "$status"
       RT_STORE: undefined,
       ...env,
     },
-    timeout: 900_000,
+    timeout,
   });
   const output = `${result.stdout}${result.stderr}${
     result.exitCode === 0 ? "" : readFileSync(errors, "utf8")
@@ -296,6 +294,34 @@ interface TranscriptEntry {
   content?: unknown;
   message?: { role?: string; content?: unknown };
 }
+
+test.skipIf(skip)(
+  "controller-p0 TEXTS: the label's default world, launch and plan checks pass independently",
+  () => {
+    const work = path.join(workRoot, "default-texts");
+    const script = path.join(workRoot, "default-texts.sh");
+    writeFileSync(
+      script,
+      `${capturePrelude()}
+lock_services
+on_exit services_down
+services_up 1
+P=$work/default-texts co=$root
+mkdir -p "$P"
+export RIG_TEXTS_BIN=$work/texts
+export RIG_TEXTS_PREBUILT_CHECKOUT=$root RIG_TEXTS_PREBUILT_DIR=$SKILL_SCENARIOS_PREBUILT_TEXTS
+export RIG_TEXTS_PREBUILT_KEY=$SKILL_SCENARIOS_PREBUILT_KEY
+export RIG_TEXTS_REQUIRE_PREBUILT=\${SKILL_SCENARIOS_REQUIRE_PREBUILT:-}
+label_texts build
+cat "$P/label-texts.log"
+`
+    );
+    const output = runShell(work, [script, here], { timeout: 55_000 });
+    for (const name of ["TestRigWorld", "TestRigLaunch", "TestRigPlanCheck"])
+      expect(output).toMatch(new RegExp(`^--- PASS: ${name} \\(`, "m"));
+  },
+  60_000
+);
 
 const T36_STARTUP_TURN_CAP_MS = "3000";
 
@@ -408,7 +434,7 @@ test.skipIf(skip)(
       dropRunDatabases(work);
     }
   },
-  1_800_000
+  60_000
 );
 
 const captureInline = "Inline notes from the capture.\n";
@@ -585,6 +611,78 @@ seed_ts capture-controller-p0 "$R/fixture.json" "$R"
 own_walk_checked
 `;
 
+function capturePrelude(): string {
+  const fn = scriptFunctions(rig);
+  const assignment = scriptAssignments(rig);
+  return [
+    "set -euo pipefail",
+    `for name in $(compgen -e); do
+  case $name in DISPATCH_* | ENVOY_* | NATS_* | PLAYWRIGHT_BASE_URL | E2E_AGENT_TOKEN | PGHOSTADDR | PGSERVICE | PGSERVICEFILE) unset "$name" ;; esac
+done`,
+    "here=$1",
+    bunBinLine(),
+    assignment("root"),
+    '. "$root/scripts/e2e/lib/subreaper.sh"',
+    assignment("work"),
+    'work=$(realpath -m -- "$work")',
+    'mkdir -p "$work"',
+    ...[
+      "evidence",
+      "timeout_hook",
+      "tag",
+      "tmux_socket",
+      "maps",
+      "R",
+      "proxy_pid",
+      "S",
+      "services_env",
+      "services_postgres",
+    ].map(assignment),
+    '. "$root/scripts/e2e/lib/rig.sh"',
+    '. "$root/packages/envoy/scripts/lib/pg-url.sh"',
+    '. "$root/packages/envoy/scripts/lib/nats-host.sh"',
+    ...[
+      "fail",
+      "note",
+      "tmux",
+      "owner_only",
+      "run_env_pids",
+      "stop_env_processes",
+      "stop_panes",
+      "stop_run",
+      "memory_cap_remove",
+      "on_exit",
+      "current_prebuilt",
+      "rig_program",
+      "claim_rig_nats_host",
+      "start_listener",
+      "listener_up",
+      "listener_answers",
+      "start_dispatch",
+      "start_broker",
+      "lock_services",
+      "given_services",
+      "safe_url",
+      "pg_sql",
+      "nats_endpoint",
+      "nats_ready",
+      "connections_needed",
+      "services_up",
+      "services_down",
+      "batch_pg_url",
+      "own_dispatch",
+      "seed_ts",
+      "service_value",
+      "capture_controller_envoy",
+      "map_run",
+      "stop_batch",
+      "label_failure_reason",
+      "label_texts",
+    ].map(fn),
+    '[ "$(printenv LEGION_E2E_SUBREAPER || :)" = "$$ $(proc_start "$$")" ] || fail "the capture shell is no child subreaper (LEGION_E2E_SUBREAPER is $(printenv LEGION_E2E_SUBREAPER || echo unset)), so its cleanup cannot tell its own processes from others by their line of parents"',
+  ].join("\n");
+}
+
 const foreignKinds = ["unreadable", "readable"] as const;
 
 function runningStart(pid: string): string | undefined {
@@ -618,74 +716,7 @@ test.skipIf(skip)(
       stdio: ["ignore", "ignore", "inherit"],
     });
     try {
-      const fn = scriptFunctions(rig);
-      const assignment = scriptAssignments(rig);
-      const prelude = [
-        "set -euo pipefail",
-        `for name in $(compgen -e); do
-  case $name in DISPATCH_* | ENVOY_* | NATS_* | PLAYWRIGHT_BASE_URL | E2E_AGENT_TOKEN | PGHOSTADDR | PGSERVICE | PGSERVICEFILE) unset "$name" ;; esac
-done`,
-        "here=$1",
-        bunBinLine(),
-        assignment("root"),
-        '. "$root/scripts/e2e/lib/subreaper.sh"',
-        assignment("work"),
-        'work=$(realpath -m -- "$work")',
-        'mkdir -p "$work"',
-        ...[
-          "evidence",
-          "timeout_hook",
-          "tag",
-          "tmux_socket",
-          "maps",
-          "R",
-          "proxy_pid",
-          "S",
-          "services_env",
-          "services_postgres",
-        ].map(assignment),
-        '. "$root/scripts/e2e/lib/rig.sh"',
-        '. "$root/packages/envoy/scripts/lib/pg-url.sh"',
-        '. "$root/packages/envoy/scripts/lib/nats-host.sh"',
-        ...[
-          "fail",
-          "note",
-          "tmux",
-          "owner_only",
-          "run_env_pids",
-          "stop_env_processes",
-          "stop_panes",
-          "stop_run",
-          "memory_cap_remove",
-          "on_exit",
-          "current_prebuilt",
-          "rig_program",
-          "claim_rig_nats_host",
-          "start_listener",
-          "listener_up",
-          "listener_answers",
-          "start_dispatch",
-          "start_broker",
-          "lock_services",
-          "given_services",
-          "safe_url",
-          "pg_sql",
-          "nats_endpoint",
-          "nats_ready",
-          "nats_endpoint",
-          "connections_needed",
-          "services_up",
-          "services_down",
-          "batch_pg_url",
-          "own_dispatch",
-          "seed_ts",
-          "service_value",
-          "capture_controller_envoy",
-          "map_run",
-          "stop_batch",
-        ].map(fn),
-        '[ "$(printenv LEGION_E2E_SUBREAPER || :)" = "$$ $(proc_start "$$")" ] || fail "the capture shell is no child subreaper (LEGION_E2E_SUBREAPER is $(printenv LEGION_E2E_SUBREAPER || echo unset)), so its cleanup cannot tell its own processes from others by their line of parents"',
-      ].join("\n");
+      const prelude = capturePrelude();
       const script = path.join(workRoot, "t37-capture.sh");
       writeFileSync(script, `${prelude}\n${captureControl}\n${capture}`);
       runShell(work, [script, here], {
@@ -833,5 +864,5 @@ done`,
       dropRunDatabases(work);
     }
   },
-  900_000
+  60_000
 );

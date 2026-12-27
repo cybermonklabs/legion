@@ -49,10 +49,9 @@ Each item below names a flag, then what it means.
 
 - `--tarball <file>`
 
-  optional: install a tarball already produced by `lib/pack-plugin.sh` instead of packing again.
-  Refused when the file is missing or its manifest's npm name differs from `--package`.
-  The caller must hold the tarball to the source tree it tests; the skill-scenario rig checks the current-tree key before supplying one.
-  Unpacking, the pinned Oh My Pi install and the real inventory checks below still run.
+  optional: a tarball made by [`lib/pack-plugin.sh`](./pack-plugin.md#libpack-pluginsh), installed without packing again.
+  The skill-scenario rig passes the current checkout's `rig_plugins` archives through `SKILL_SCENARIOS_PREBUILT_PLUGINS`.
+  An empty value, a missing file or a manifest naming another package than `packages/<package>/package.json` is refused.
 
 The first four flags are required; each refusal names its flag and exits 2.
 Stdout is exactly one line, the installed manifest's path as `HOME=<home> OMP_PROFILE=<name> omp plugin list --json` reports the plugin;
