@@ -1,0 +1,304 @@
+name: INFRA-8537 hosted kind proofs cb97418c a2xqr9x9
+run-name: INFRA-8537 whole kind proofs cb97418c ${{ github.run_id }}
+
+on:
+  push:
+    branches: ['scratch/INFRA-8537-hosted-kind-cb97418c-a2xqr9x9']
+
+permissions:
+  contents: read
+
+cache-mode: read
+
+jobs:
+  proof:
+    name: ${{ matrix.proof }} whole proof cb97418c
+    runs-on: ubuntu-24.04
+    timeout-minutes: 355
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - proof: role-profile
+            script: scripts/e2e/role-profile-kind.sh
+            evidence_variable: ROLE_PROFILE_KIND_EVIDENCE_DIR
+            driver_minutes: 300
+          - proof: round-read-full-checkout
+            script: scripts/e2e/round-read-full-checkout-kind.sh
+            evidence_variable: ROUND_READ_FULL_CHECKOUT_EVIDENCE_DIR
+            driver_minutes: 190
+          - proof: first-message-pod
+            script: scripts/e2e/first-message-pod-kind.sh
+            evidence_variable: FIRST_MESSAGE_POD_EVIDENCE_DIR
+            driver_minutes: 90
+    defaults:
+      run:
+        shell: bash
+        working-directory: .
+    env:
+      TESTED_SHA: cb97418c533cf10a132ef5bcda9cee2337a3cb8a
+      TESTED_TREE: 82dc53c56db92c9b130e0de2c1ed543237e24c0d
+      WORKER_IMAGE: 'ghcr.io/cybermonklabs/legion-worker@sha256:da3bfdc25133c756e9392dc6616fca769b6a341846d9a62f4841b8ebd87d5ae0'
+      WORKER_SOURCE_BINDING_SHA256: '7b2f853e01809c1854ac4f197cf01c8b1ca8b03e0c95aacadabdf86edb44ff4e'
+      WORKER_PROVENANCE_SHA256: 'cafc91a7a4377b40511b1ee589940e465225cb40cd574b5d5f0731f2e6099329'
+      PROOF_ID: ${{ matrix.proof }}
+      PROOF_SCRIPT: ${{ matrix.script }}
+      PROOF_EVIDENCE_VARIABLE: ${{ matrix.evidence_variable }}
+      ORIGINAL_DRIVER_MINUTES: ${{ matrix.driver_minutes }}
+      WORKFLOW_SOURCE_SHA: ${{ github.workflow_sha }}
+      WORKFLOW_SOURCE_REF: ${{ github.workflow_ref }}
+    steps:
+      - name: Record the requested proof and runner
+        run: |
+          set -euo pipefail
+          export EVIDENCE_DIR="$RUNNER_TEMP/infra8537-kind-evidence/$PROOF_ID"
+          printf 'EVIDENCE_DIR=%s\n' "$EVIDENCE_DIR" >> "$GITHUB_ENV"
+          mkdir -p "$EVIDENCE_DIR"
+          {
+            printf 'UNRUN\n' > "$EVIDENCE_DIR/native-exit.txt"
+            printf 'UNRUN\n' > "$EVIDENCE_DIR/proof-state.txt"
+            {
+              printf 'tested_sha=%s\ntested_tree=%s\n' "$TESTED_SHA" "$TESTED_TREE"
+              printf 'workflow_sha=%s\nworkflow_ref=%s\nevent_sha=%s\n' "$WORKFLOW_SOURCE_SHA" "$WORKFLOW_SOURCE_REF" "$GITHUB_SHA"
+              printf 'run=%s/%s/actions/runs/%s/attempts/%s\n' "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT"
+              printf 'run_id=%s\nrun_attempt=%s\njob=%s\n' "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" "$GITHUB_JOB"
+              printf 'runner=%s %s %s %s %s\n' "$RUNNER_NAME" "$RUNNER_OS" "$RUNNER_ARCH" "${ImageOS:-}" "${ImageVersion:-}"
+              printf 'command=bash %s\noriginal_driver_minutes=%s\njob_containment_minutes=355\nouter_fit=UNPROVED\n' "$PROOF_SCRIPT" "$ORIGINAL_DRIVER_MINUTES"
+              printf 'cleanup_outcome=Read the original script and trap output; native exit 0 alone is not cleanup evidence.\n'
+              uname -a
+              lscpu
+              free -b
+              df -h /
+              if [ -d /mnt ]; then df -h /mnt; else printf '/mnt absent\n'; fi
+              cat /etc/os-release
+              docker version
+              docker info
+            } | tee "$EVIDENCE_DIR/host.txt"
+            test "$GITHUB_EVENT_NAME" = push
+            test "$GITHUB_REF" = refs/heads/scratch/INFRA-8537-hosted-kind-cb97418c-a2xqr9x9
+            test "${RUNNER_ENVIRONMENT:-}" = github-hosted
+            test "$(uname -m)" = x86_64
+            if [[ ! "$WORKER_IMAGE" =~ ^ghcr\.io/cybermonklabs/legion-worker@sha256:[0-9a-f]{64}$ ||
+                  ! "$WORKER_SOURCE_BINDING_SHA256" =~ ^[0-9a-f]{64}$ ||
+                  ! "$WORKER_PROVENANCE_SHA256" =~ ^[0-9a-f]{64}$ ]]; then
+              echo '::error::REFUSED: supply the final H worker image by digest, the actual worker-source-binding artifact, and reviewed build/publication provenance with both file hashes. No tag or guessed image is accepted.'
+              exit 2
+            fi
+          } 2>&1 | tee "$EVIDENCE_DIR/host-before-setup.log"
+
+      - name: Free the runner's disk
+        run: |
+          set -euo pipefail
+          {
+            df -h /
+            sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL /usr/local/share/boost
+            docker image prune -af >/dev/null
+            df -h /
+          } 2>&1 | tee "$EVIDENCE_DIR/disk-setup.log"
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ env.TESTED_SHA }}
+          persist-credentials: false
+
+      - name: Check out the workflow and its supplied binding
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ env.WORKFLOW_SOURCE_SHA }}
+          path: workflow-inputs
+          persist-credentials: false
+          sparse-checkout: |
+            .github/workflows/infra-8537-hosted-kind.yaml
+            .github/proof-bindings/infra-8537
+          sparse-checkout-cone-mode: false
+
+      - name: Bind source, image and actual worker provenance
+        run: |
+          set -euo pipefail
+          {
+            test "$(git rev-parse HEAD)" = "$TESTED_SHA"
+            test "$(git rev-parse 'HEAD^{tree}')" = "$TESTED_TREE"
+            test "$(git -C workflow-inputs rev-parse HEAD)" = "$WORKFLOW_SOURCE_SHA"
+            mkdir -p "$EVIDENCE_DIR/binding"
+            cp -a workflow-inputs/.github/proof-bindings/infra-8537/. "$EVIDENCE_DIR/binding/"
+            cp workflow-inputs/.github/workflows/infra-8537-hosted-kind.yaml "$EVIDENCE_DIR/binding/workflow.yaml"
+            rm -rf workflow-inputs
+            binding="$EVIDENCE_DIR/binding/worker-source-binding.json"
+            provenance="$EVIDENCE_DIR/binding/worker-provenance.json"
+            printf '%s  %s\n' "$WORKER_SOURCE_BINDING_SHA256" "$binding" "$WORKER_PROVENANCE_SHA256" "$provenance" | sha256sum --check --strict
+            digest=${WORKER_IMAGE##*@}
+            jq -e --arg head "$TESTED_SHA" --arg tree "$TESTED_TREE" --arg digest "$digest" '
+              .head == $head and .tree == $tree and .worker_manifest_digest == $digest and
+              (.contract_order | type == "string" and length > 0) and
+              (.pi_envoy | type == "string" and length > 0) and
+              (.pi_legion | type == "string" and length > 0)
+            ' "$binding"
+            jq -e --arg head "$TESTED_SHA" --arg tree "$TESTED_TREE" --arg image "$WORKER_IMAGE" \
+              --arg digest "$digest" --arg repository "$GITHUB_REPOSITORY" --arg server "$GITHUB_SERVER_URL" \
+              --arg binding_sha256 "$WORKER_SOURCE_BINDING_SHA256" '
+              .schema_version == 1 and .source_head == $head and .source_tree == $tree and
+              .image == $image and .worker_manifest_digest == $digest and
+              .worker_source_binding_sha256 == $binding_sha256 and
+              .workflow.repository == $repository and .workflow.path == ".github/workflows/release.yaml" and
+              .workflow.name == "INFRA-8537 worker image proof preparation" and
+              (.workflow.sha | test("^[0-9a-f]{40}$")) and
+              (.workflow.source_sha256 | test("^[0-9a-f]{64}$")) and
+              (.workflow.run_id | test("^[1-9][0-9]*$")) and
+              (.workflow.run_attempt | test("^[1-9][0-9]*$")) and
+              .workflow.run_url == ($server + "/" + $repository + "/actions/runs/" + .workflow.run_id + "/attempts/" + .workflow.run_attempt) and
+              (.workflow.build_job_id | test("^[1-9][0-9]*$")) and
+              (.workflow.publish_job_id | test("^[1-9][0-9]*$")) and
+              .workflow.build_conclusion == "success" and .workflow.publish_conclusion == "success" and
+              .publication.archive_manifest_digest == $digest and
+              .publication.build_output_digest == $digest and
+              .publication.registry_digest == $digest and .publication.preserve_digests == true and
+              (.evidence.build_log_sha256 | test("^[0-9a-f]{64}$")) and
+              (.evidence.publication_log_sha256 | test("^[0-9a-f]{64}$")) and
+              .parent_review.source_head_and_tree_verified == true and
+              .parent_review.original_build_binding_verified == true and
+              .parent_review.publication_evidence_verified == true
+            ' "$provenance"
+            printf '%s  %s\n' \
+              "$(jq -er .workflow.source_sha256 "$provenance")" "$EVIDENCE_DIR/binding/worker-build-workflow.yaml" \
+              "$(jq -er .evidence.build_log_sha256 "$provenance")" "$EVIDENCE_DIR/binding/worker-build.log" \
+              "$(jq -er .evidence.publication_log_sha256 "$provenance")" "$EVIDENCE_DIR/binding/worker-publication.log" | sha256sum --check --strict
+            {
+              git rev-parse HEAD 'HEAD^{tree}'
+              sha256sum "$binding" "$provenance" "$EVIDENCE_DIR/binding/workflow.yaml"
+              sha256sum scripts/e2e/role-profile-kind.sh scripts/e2e/round-read-full-checkout-kind.sh scripts/e2e/first-message-pod-kind.sh scripts/e2e/lib/kind-sandbox.sh scripts/e2e/lib/kind-broker.sh scripts/e2e/lib/live-rig.sh
+              printf 'image=%s\nnative_node_pull=docker exec "$kind_node" crictl pull "$image"\n' "$WORKER_IMAGE"
+            } | tee "$EVIDENCE_DIR/source-and-image.txt"
+            printf 'LEGION_E2E_IMAGE=%s\n' "$WORKER_IMAGE" >> "$GITHUB_ENV"
+          } 2>&1 | tee "$EVIDENCE_DIR/binding.log"
+
+      - name: Install original host prerequisites
+        run: |
+          set -euo pipefail
+          {
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends ca-certificates coreutils curl git jq openssl procps python3 python3-yaml tar util-linux zstd
+            python3 -c 'import yaml; print("PyYAML", yaml.__version__)'
+            docker version
+            kubectl_version=$(awk -F= '$1 == "ARG KUBECTL_VERSION" {print $2; exit}' packages/daemon/docker/worker.Dockerfile)
+            kubectl_sha256=$(awk -F= '$1 == "ARG KUBECTL_SHA256" {print $2; exit}' packages/daemon/docker/worker.Dockerfile)
+            [[ "$kubectl_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && "$kubectl_sha256" =~ ^[0-9a-f]{64}$ ]]
+            mkdir -p "$RUNNER_TEMP/infra8537-host-tools"
+            kubectl="$RUNNER_TEMP/infra8537-host-tools/kubectl"
+            curl --retry 1 --retry-all-errors -fsSLo "$kubectl" "https://dl.k8s.io/release/v${kubectl_version}/bin/linux/amd64/kubectl"
+            printf '%s  %s\n' "$kubectl_sha256" "$kubectl" | sha256sum --check --strict
+            chmod 0755 "$kubectl"
+            printf '%s\n' "$RUNNER_TEMP/infra8537-host-tools" >> "$GITHUB_PATH"
+            dpkg-query -W ca-certificates coreutils curl git jq openssl procps python3 python3-yaml tar util-linux zstd
+          } 2>&1 | tee "$EVIDENCE_DIR/host-prerequisites.log"
+
+      - uses: ./.github/actions/setup-bun
+
+      - name: Install frozen checkout packages
+        run: |
+          set -euo pipefail
+          bun install --frozen-lockfile --ignore-scripts 2>&1 | tee "$EVIDENCE_DIR/bun-install.log"
+
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e
+        with:
+          go-version-file: packages/daemon/go.mod
+          go-download-base-url: https://go.dev/dl
+          token: ''
+          cache: false
+
+      - name: Record tools and independently inspect the immutable image
+        run: |
+          set -euo pipefail
+          {
+            for tool in bash docker go git bun openssl jq kubectl curl zstd tar sha256sum sha512sum df awk sudo python3; do
+              path=$(command -v "$tool") || { printf '::error::Missing original host prerequisite: %s\n' "$tool"; exit 1; }
+              printf '%s=%s\n' "$tool" "$path"
+              sha256sum "$path"
+            done
+            bash --version
+            docker version
+            go version
+            git --version
+            bun --version
+            openssl version
+            jq --version
+            kubectl version --client --output=json
+            curl --version
+            zstd --version
+            tar --version
+            [[ $(tar --help) == *--zstd* ]]
+            df -h /
+            if [ -d /mnt ]; then df -h /mnt; else printf '/mnt absent\n'; fi
+            digest=${WORKER_IMAGE##*@}
+            token=$(curl -fsS 'https://ghcr.io/token?scope=repository:cybermonklabs/legion-worker:pull' | jq -er .token)
+            served=$(printf 'Authorization: Bearer %s\n' "$token" | curl -fsSI -H @- \
+              -H 'Accept: application/vnd.oci.image.index.v1+json, application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.list.v2+json, application/vnd.docker.distribution.manifest.v2+json' \
+              "https://ghcr.io/v2/cybermonklabs/legion-worker/manifests/$digest" | tr -d '\r' | awk 'tolower($1) == "docker-content-digest:" {print $2}')
+            test "$served" = "$digest"
+            docker --config "$RUNNER_TEMP/infra8537-anonymous-docker" pull "$WORKER_IMAGE"
+            docker image inspect "$WORKER_IMAGE" > "$EVIDENCE_DIR/worker-image-inspect.json"
+            jq -e --arg head "$TESTED_SHA" --arg image "$WORKER_IMAGE" '
+              length == 1 and .[0].Os == "linux" and .[0].Architecture == "amd64" and
+              .[0].Config.Labels["org.opencontainers.image.revision"] == $head and
+              (.[0].RepoDigests | index($image) != null)
+            ' "$EVIDENCE_DIR/worker-image-inspect.json"
+            binding="$EVIDENCE_DIR/binding/worker-source-binding.json"
+            pi_legion=$(jq -er .pi_legion "$binding")
+            pi_envoy=$(jq -er .pi_envoy "$binding")
+            version=$(docker run --rm --network none --entrypoint /opt/legion/bin/legion "$WORKER_IMAGE" version)
+            printf '%s\n' "$version" | tee "$EVIDENCE_DIR/worker-version.txt"
+            expected=$(printf 'legion (devel) commit %s\nplugins @sjawhar/pi-legion %s @sjawhar/pi-envoy %s' "$TESTED_SHA" "$pi_legion" "$pi_envoy")
+            test "$version" = "$expected"
+            test "$(git rev-parse HEAD)" = "$TESTED_SHA"
+            test "$(git rev-parse 'HEAD^{tree}')" = "$TESTED_TREE"
+            test -z "$(git status --porcelain --untracked-files=no)"
+          } 2>&1 | tee "$EVIDENCE_DIR/tools-and-image.log"
+
+      - name: Run the complete original proof
+        id: proof
+        run: |
+          set -euo pipefail
+          mkdir -p "$EVIDENCE_DIR/original"
+          printf 'RUNNING\n' > "$EVIDENCE_DIR/proof-state.txt"
+          printf 'command=bash %s\nimage=%s\noriginal_driver_minutes=%s\nstarted=%s\n' \
+            "$PROOF_SCRIPT" "$LEGION_E2E_IMAGE" "$ORIGINAL_DRIVER_MINUTES" "$(date -u +%FT%TZ)" | tee "$EVIDENCE_DIR/command.txt"
+          export "$PROOF_EVIDENCE_VARIABLE=$EVIDENCE_DIR/original"
+          set +e
+          bash "$PROOF_SCRIPT" 2>&1 | tee "$EVIDENCE_DIR/output.log"
+          statuses=("${PIPESTATUS[@]}")
+          set -e
+          printf '%s\n' "${statuses[0]}" > "$EVIDENCE_DIR/native-exit.txt"
+          printf '%s\n' "${statuses[1]}" > "$EVIDENCE_DIR/transcript-exit.txt"
+          printf 'EXITED\n' > "$EVIDENCE_DIR/proof-state.txt"
+          printf 'finished=%s\nnative_exit=%s\ntranscript_exit=%s\n' "$(date -u +%FT%TZ)" "${statuses[0]}" "${statuses[1]}" | tee "$EVIDENCE_DIR/exit.txt"
+          if [ "${statuses[0]}" -ne 0 ]; then exit "${statuses[0]}"; fi
+          exit "${statuses[1]}"
+
+      - name: Retain native outcome and post-script host state
+        if: always()
+        env:
+          PROOF_STEP_OUTCOME: ${{ steps.proof.outcome }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$EVIDENCE_DIR"
+          {
+            printf 'proof_step_outcome=%s\n' "$PROOF_STEP_OUTCOME"
+            printf 'native_exit='
+            if [ -f "$EVIDENCE_DIR/native-exit.txt" ]; then cat "$EVIDENCE_DIR/native-exit.txt"; else printf 'UNAVAILABLE\n'; fi
+            printf 'proof_state='
+            if [ -f "$EVIDENCE_DIR/proof-state.txt" ]; then cat "$EVIDENCE_DIR/proof-state.txt"; else printf 'UNAVAILABLE\n'; fi
+            printf 'cleanup_outcome=Only the unchanged script and traps report cleanup; this step does not infer success or remove resources.\n'
+            docker ps -a --no-trunc
+            docker volume ls
+            docker network ls
+            df -h /
+            if [ -d /mnt ]; then df -h /mnt; else printf '/mnt absent\n'; fi
+          } 2>&1 | tee "$EVIDENCE_DIR/post-script.log"
+
+      - name: Upload the complete evidence
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: infra-8537-${{ matrix.proof }}-cb97418c-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ env.EVIDENCE_DIR }}
+          include-hidden-files: true
+          if-no-files-found: error
