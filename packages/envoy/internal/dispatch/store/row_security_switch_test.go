@@ -1,0 +1,77 @@
+package store_test
+
+import (
+	"context"
+	"errors"
+	"log/slog"
+	"testing"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/access"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+)
+
+func TestNoProjectTurnsPrivateUntilEveryKeyIsHeld(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	database := storetest.Open(t)
+	seed := func(statement string) {
+		t.Helper()
+		if _, err := database.Pool.Exec(ctx, statement); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := database.FillKeys(ctx, slog.New(slog.DiscardHandler)); err != nil {
+		t.Fatal(err)
+	}
+	seed(`insert into people (email) values ('owner@example.com'), ('member@example.com')`)
+	seed(`insert into projects (key, name, default_assignee, owner) values ('HELD', 'Held', 'owner@example.com', 'owner@example.com')`)
+	unrestricted := func(context.Context, pgx.Tx) error { return nil }
+	switches := map[string]func(pgx.Tx) error{
+		"a private project": func(tx pgx.Tx) error {
+			_, _, err := access.SetVisibility(ctx, tx, events.NewBroker(), "HELD", model.ProjectPrivate, model.Actor{Kind: "user", ID: "owner@example.com"}, unrestricted)
+			return err
+		},
+		"a limited member": func(tx pgx.Tx) error {
+			_, err := access.SetMemberKind(ctx, tx, "member@example.com", model.MemberRestricted, unrestricted)
+			return err
+		},
+	}
+	for _, held := range []struct{ name, lost string }{
+		{name: "every key is held"},
+		{"a fill has not ended", `update key_fills set done_at = null where table_name = 'comments'`},
+		{"a fill never started", `delete from key_fills where table_name = 'comments'`},
+		{"a row waits for its repair", `insert into live_undelivered_marks_owed (message_id) values (gen_random_uuid())`},
+		{"a key check is gone", `alter table comments drop constraint comments_row_security_key_check`},
+		{"a key check is not validated", `alter table comments drop constraint comments_row_security_key_check;
+			alter table comments add constraint comments_row_security_key_check check (project_key is not null) not valid`},
+		{"the key of an issue's comment may differ from the issue's", `alter table comments drop constraint comments_issue_key_row_security_fkey`},
+		{"a table has no policy", `drop policy dispatch_row_security on comments`},
+		{"a table has no row security", `alter table comments disable row level security`},
+		{"a partition made at run time has no row security", `create table text_trees_v2000001 partition of text_trees for values from (2000001) to (2000002)`},
+	} {
+		for name, change := range switches {
+			t.Run(name+", "+held.name, func(t *testing.T) {
+				tx, err := database.Pool.Begin(ctx)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+				if _, err := tx.Exec(ctx, held.lost); err != nil {
+					t.Fatal(err)
+				}
+				err = change(tx)
+				if held.lost == "" && err != nil {
+					t.Fatalf("the change is refused: %v", err)
+				}
+				if held.lost != "" && !errors.Is(err, store.ErrKeysNotHeld) {
+					t.Fatalf("the change answered %v, want ErrKeysNotHeld", err)
+				}
+			})
+		}
+	}
+}
