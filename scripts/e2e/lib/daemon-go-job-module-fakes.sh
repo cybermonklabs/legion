@@ -128,6 +128,7 @@ for module in ("envoy", "daemon"):
         if module == "envoy":
             rule(f"//packages/{module}/internal/{package}:fixture_opt_in_test", "go_test",
                  tags=["ci-excluded"], args=["-test.run", "^(TestOptIn)$$"])
+rule("//internal/jobordinary:fixture_test", "go_test")
 Path(sys.argv[1]).write_text("".join(json.dumps(row) + "\n" for row in rows))
 PY
   cat >"$scratch/bin/bazel" <<'BASH'
@@ -263,6 +264,27 @@ func TestNATSHelper(t *testing.T) {
 GO
     : >"$package/BUILD.bazel"
   done
+  package=$1/internal/jobordinary
+  mkdir -p "$package"
+  printf 'package jobordinary\n' >"$package/fixture.go"
+  cat >"$package/fixture_test.go" <<'GO'
+package jobordinary
+
+import (
+	"os"
+	"testing"
+)
+
+func TestOrdinary(t *testing.T) {}
+
+func TestNATSHelper(t *testing.T) {
+	helper, absent := os.Getenv("LEGION_TEST_NATS_IMAGE_HELPER"), os.Getenv("LEGION_TEST_IMAGE_HELPER_ABSENT")
+	if helper != "" || absent != "" {
+		t.Fatalf("helper=%q absent=%q", helper, absent)
+	}
+}
+GO
+  : >"$package/BUILD.bazel"
   package=$1/packages/envoy/internal/testnats/cmd/natsimage
   mkdir -p "$package"
   printf 'package main\n\nfunc main() {}\n' >"$package/process.go"
@@ -327,13 +349,20 @@ module_job_run() {
     "$@" >"$scratch/$name.log" 2>&1 || status=$?
 }
 
-module_job_policy_result() {
-  local name=$1 destination=$2 mode=$3 tests=TestParent,TestAllowed,TestOptIn
-  case $mode in
-    named) ;;
-    named-unexpected) tests=TestParent ;;
-    *) tests='*' ;;
-  esac
+# shellcheck disable=SC2034 # The caller reads status.
+module_job_client_config() {
+  local name=$1
+  shift
+  status=0
+  TMPDIR="$scratch/tmp" "${git_env[@]}" LEGION_BUILD_JOB_SETTINGS="$scratch/settings.json" \
+    bash "$repo/scripts/e2e/daemon-go-job.sh" --ref HEAD --dry-run --session s --session-title t \
+    --out "$scratch/$name-config" "$@" >"$scratch/$name-config.log" 2>&1 || status=$?
+}
+
+# shellcheck disable=SC2034 # The caller reads status.
+module_job_client_result() {
+  local name=$1 destination=$2
+  shift 2
   rm -rf "$FAKE_POD"
   mkdir -p "$FAKE_POD"
   cp -a "$destination/." "$FAKE_POD/"
@@ -341,8 +370,17 @@ module_job_policy_result() {
   status=0
   TMPDIR="$scratch/tmp" "${git_env[@]}" LEGION_BUILD_JOB_SETTINGS="$scratch/settings.json" \
     bash "$repo/scripts/e2e/daemon-go-job.sh" --ref HEAD --no-nats --session s --session-title t \
-    --out "$scratch/$name-client" --step "packages//envoy/./internal/jobpolicy/:.:$tests" \
-    >"$scratch/$name-client.log" 2>&1 || status=$?
+    --out "$scratch/$name-client" "$@" >"$scratch/$name-client.log" 2>&1 || status=$?
+}
+
+module_job_policy_result() {
+  local name=$1 destination=$2 mode=$3 tests=TestParent,TestAllowed,TestOptIn
+  case $mode in
+    named) ;;
+    named-unexpected) tests=TestParent ;;
+    *) tests='*' ;;
+  esac
+  module_job_client_result "$name" "$destination" --step "packages//envoy/./internal/jobpolicy/:.:$tests"
 }
 
 # shellcheck disable=SC2034 # The caller reads tools.

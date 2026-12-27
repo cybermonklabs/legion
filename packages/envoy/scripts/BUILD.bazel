@@ -731,11 +731,6 @@ exports_files(
     visibility = ["//packages/envoy:__pkg__"],
 )
 
-exports_files(
-    ["revocation-check.sh"],
-    visibility = ["//scripts/e2e/lib:__pkg__"],
-)
-
 filegroup(
     name = "reads_dispatch",
     srcs = ["extract-envoy-image.sh"],
@@ -764,5 +759,23 @@ tool_harness_test(
         "go_stdlib",
         "jq",
         "patch",
+    ],
+)
+
+tool_harness_test(
+    name = "revocation_check_test",
+    size = "small",
+    src = "revocation-check.test.sh",
+    data = [
+        "revocation-check.sh",
+        "//bazel/sh:test-lib.sh",
+        "//scripts/e2e/lib:target_go",
+    ],
+    tags = ["block-network"],
+    tools = [
+        "git",
+        "go_sdk",
+        "go_stdlib",
+        "jq",
     ],
 )

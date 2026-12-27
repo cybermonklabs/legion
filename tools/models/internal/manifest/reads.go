@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"maps"
 	"os"
 	"path/filepath"
@@ -157,8 +158,7 @@ func validationPaths(ctx context.Context, m object, root string) ([]ReadPath, er
 		}
 		if args, _ := in.get("generate").([]any); len(args) != 0 {
 			program, _ := args[0].(string)
-			pin, _ := generatorPinFor(root, program)
-			if pin.path != "" {
+			if pin, ok := generatorPinFor(root, program); ok {
 				paths = append(paths, ReadPath{pin.path, "generator tool pin"})
 			}
 			if relative(program) && !GeneratorIsTool(root, program) {
@@ -221,7 +221,11 @@ func validationPaths(ctx context.Context, m object, root string) ([]ReadPath, er
 			}
 		}
 		for _, input := range workspace.Inputs {
-			if input != "." {
+			read, err := workspace.Resolve(input)
+			if err != nil && !errors.Is(err, fs.ErrNotExist) {
+				return nil, err
+			}
+			if err != nil || read != "." {
 				paths = append(paths, ReadPath{input, "Go replacement path"})
 			}
 		}

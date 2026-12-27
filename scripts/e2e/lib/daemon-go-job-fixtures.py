@@ -56,8 +56,12 @@ def step_packages(steps):
             groups.append({})
             continue
         directory = Path(step["dir"])
+        recorded = step.get("package_metadata", {})
         group = {}
         for package in step["packages"]:
+            if (package_dir := recorded.get(package, {}).get("dir")) is not None:
+                group[package] = f"//{package_dir}" if package_dir else "//"
+                continue
             key = directory, package
             if key not in known:
                 if package in (".", "..") or package.startswith(("./", "../")):
@@ -434,7 +438,7 @@ def prepare(directory, config, daemon_helper):
     for n, binding in enumerate(bindings, start=1):
         errors = binding.errors + list(dict.fromkeys(failed[label] for label in binding.targets if label in failed))
         if not errors:
-            helper = daemon_helper if config["steps"][n - 1].get("dir") == "packages/daemon" else ""
+            helper = daemon_helper if config["steps"][n - 1].get("product") == "daemon" else ""
             try:
                 env = step_env(binding, paths, root, errors, helper)
                 if not errors:

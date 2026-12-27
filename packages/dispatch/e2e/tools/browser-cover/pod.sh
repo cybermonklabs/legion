@@ -26,17 +26,21 @@ if ! git -C "$tree" cat-file -e "$BS_SHA:$suite_driver"; then
   fail_setup "$BS_SHA does not contain the archived browser shard driver; choose a baseline revision"
 fi
 
-go_metadata=$tree/go.work
-[ -e "$go_metadata" ] || go_metadata=$tree/go.mod
-[ -f "$go_metadata" ] || fail_setup "the selected tree has no Go workspace or root module metadata"
-go_reader=$tree/.github/actions/setup-bazel/go-version.sh
-if [ -f "$go_reader" ]; then
-  gover=$(GITHUB_WORKSPACE="$tree" bash "$go_reader" "$go_metadata") || fail_setup "read Go version from $go_metadata"
-else
-  gover=$(awk '$1 == "toolchain" && $2 != "default" {sub(/^go/, "", $2); print $2; exit}' "$go_metadata")
-  [ -n "$gover" ] || gover=$(awk '$1 == "go" {print $2; exit}' "$go_metadata")
-fi
-[[ $gover =~ ^[0-9]+\.[0-9]+(\.[0-9]+)?$ ]] || fail_setup "$go_metadata names no Go version ('$gover')"
+select_go_version() {
+  local go_metadata go_reader
+  go_metadata=$tree/go.work
+  [ -e "$go_metadata" ] || go_metadata=$tree/go.mod
+  [ -f "$go_metadata" ] || fail_setup "the selected tree has no Go workspace or root module metadata"
+  go_reader=$tree/.github/actions/setup-bazel/go-version.sh
+  if [ -f "$go_reader" ]; then
+    gover=$(GITHUB_WORKSPACE="$tree" bash "$go_reader" "$go_metadata") || fail_setup "read Go version from $go_metadata"
+  else
+    gover=$(awk '$1 == "toolchain" && $2 != "default" {sub(/^go/, "", $2); print $2; exit}' "$go_metadata")
+    [ -n "$gover" ] || gover=$(awk '$1 == "go" {print $2; exit}' "$go_metadata")
+  fi
+  [[ $gover =~ ^[0-9]+\.[0-9]+(\.[0-9]+)?$ ]] || fail_setup "$go_metadata names no Go version ('$gover')"
+}
+select_go_version
 digest=$(curl -fsSL --retry 5 'https://go.dev/dl/?mode=json&include=all' | jq -r --arg f "go$gover.linux-amd64.tar.gz" '.[].files[] | select(.filename == $f) | .sha256' | head -n 1)
 [[ $digest =~ ^[0-9a-f]{64}$ ]] || fail_setup "go.dev lists no digest for go$gover"
 curl -fsSL --retry 5 -o "$W/go.tgz" "https://go.dev/dl/go$gover.linux-amd64.tar.gz" || fail_setup "download Go $gover"

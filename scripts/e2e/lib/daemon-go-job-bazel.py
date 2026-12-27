@@ -24,6 +24,13 @@ def go_environment(root, directory):
     return env
 
 
+def product_of(label):
+    for product in ("envoy", "daemon"):
+        if label == f"packages/{product}" or label.startswith(f"packages/{product}/"):
+            return product
+    return "ordinary"
+
+
 def resolve(root, steps):
     resolved = {}
     for step in (step for step in steps if "script" not in step):
@@ -57,7 +64,8 @@ def resolve(root, steps):
                     relative = "./" + relative
                 resolved[key] = (label, relative, import_path)
             label, relative, import_path = resolved[key]
-            packages.setdefault(label, dict(path=relative, spec=spec, import_path=import_path))
+            packages.setdefault(label, dict(path=relative, spec=spec, import_path=import_path,
+                                            product=product_of(label)))
         step["packages"] = packages
     return steps
 
@@ -188,6 +196,14 @@ def test_census(root, module, packages, race, cache):
     return {label: cache[module, pkg["import_path"]] for label, pkg in packages.items()}
 
 
+def described(result, packages):
+    paths = set(result["packages"])
+    chosen = {label: metadata for label, metadata in packages.items() if metadata["path"] in paths}
+    result["product"] = next(iter(chosen.values()))["product"]
+    result["package_metadata"] = {metadata["path"]: dict(dir=label, import_path=metadata["import_path"])
+                                  for label, metadata in chosen.items()}
+    return result
+
 
 def route(root, steps, rules, command, race):
     pg_stat = {}
@@ -260,7 +276,7 @@ def route(root, steps, rules, command, race):
                 result["database"] = "postgres_bun"
             if ordinary_without_bazel:
                 result["ordinary_without_bazel"] = [metadata["path"]]
-            routed.append(result)
+            routed.append(described(result, packages))
             continue
         # One package needs no census: the Go Job already detects missing names there. For
         # several packages a test absent from one is not missing if another owns it.
@@ -268,36 +284,42 @@ def route(root, steps, rules, command, race):
                      if len(packages) > 1 else {next(iter(packages)): set(step["tests"])})
         if missing := set(step["tests"]) - set().union(*ownership.values()):
             sys.exit(f"tests missing from all requested Go packages in {step['dir']}: {', '.join(sorted(missing))}")
-        groups = {}
+        products = {}
         for pkg, metadata in packages.items():
-            ordinary_tests, stat_tests = [], []
-            for name in step["tests"]:
-                if name in ownership[pkg]:
-                    (stat_tests if name in pg_stat.get(pkg, ()) else ordinary_tests).append(name)
-            primary = "postgres_bun" if pkg in bun else "postgres"
-            for database, tests in ((primary, ordinary_tests), ("pg_stat", stat_tests)):
-                if tests:
-                    groups.setdefault((database, tuple(tests)), []).append(metadata["path"])
-        ordered = sorted(groups.items(), key=lambda item: item[0][0] == "pg_stat")
-        signatures = {(pkg in bun, frozenset(pg_stat.get(pkg, ()))) for pkg in packages}
-        if len(signatures) > 1:
-            runs = [dict(database=database, packages=paths, tests=list(tests))
-                    for (database, tests), paths in ordered]
-            result = dict(dir=step["dir"], packages=[pkg["path"] for pkg in packages.values()],
-                          tests=step["tests"], runs=runs)
-            if ordinary_without_bazel:
-                result["ordinary_without_bazel"] = [
-                    path for path in result["packages"] if path in ordinary_without_bazel
-                ]
-            routed.append(result)
-            continue
-        for (database, tests), paths in ordered:
-            result = dict(dir=step["dir"], packages=paths, tests=list(tests))
-            if database != "postgres":
-                result["database"] = database
-            if probes := [path for path in paths if path in ordinary_without_bazel]:
-                result["ordinary_without_bazel"] = probes
-            routed.append(result)
+            products.setdefault(metadata["product"], {})[pkg] = metadata
+        for product_packages in products.values():
+            product_tests = [name for name in step["tests"]
+                             if any(name in ownership[pkg] for pkg in product_packages)]
+            if not product_tests:
+                continue
+            groups = {}
+            for pkg, metadata in product_packages.items():
+                ordinary_tests, stat_tests = [], []
+                for name in product_tests:
+                    if name in ownership[pkg]:
+                        (stat_tests if name in pg_stat.get(pkg, ()) else ordinary_tests).append(name)
+                primary = "postgres_bun" if pkg in bun else "postgres"
+                for database, tests in ((primary, ordinary_tests), ("pg_stat", stat_tests)):
+                    if tests:
+                        groups.setdefault((database, tuple(tests)), []).append(metadata["path"])
+            ordered = sorted(groups.items(), key=lambda item: item[0][0] == "pg_stat")
+            signatures = {(pkg in bun, frozenset(pg_stat.get(pkg, ()))) for pkg in product_packages}
+            if len(signatures) > 1:
+                runs = [dict(database=database, packages=paths, tests=list(tests))
+                        for (database, tests), paths in ordered]
+                result = dict(dir=step["dir"], packages=[pkg["path"] for pkg in product_packages.values()],
+                              tests=product_tests, runs=runs)
+                if probes := [path for path in result["packages"] if path in ordinary_without_bazel]:
+                    result["ordinary_without_bazel"] = probes
+                routed.append(described(result, product_packages))
+                continue
+            for (database, tests), paths in ordered:
+                result = dict(dir=step["dir"], packages=paths, tests=list(tests))
+                if database != "postgres":
+                    result["database"] = database
+                if probes := [path for path in paths if path in ordinary_without_bazel]:
+                    result["ordinary_without_bazel"] = probes
+                routed.append(described(result, product_packages))
     return dict(steps=routed, postgres_settings=ordinary,
                 postgres_pg_stat_settings=[f"{key}={value}" for key, value in combined.items()])
 

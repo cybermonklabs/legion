@@ -6,7 +6,6 @@ import {
   readdirSync,
   readFileSync,
   realpathSync,
-  writeFileSync,
 } from "node:fs";
 import path from "node:path";
 import { goOutputSync } from "@legion/test-fixtures/go-command";
@@ -778,7 +777,7 @@ export function parserOverlay(
     const main = path.join(directory, "target-go-main.go");
     const rewriter = path.join(directory, "target-go-rewrite.go");
     copyFileSync(IMPORT_REWRITER, rewriter);
-    writeFileSync(main, "package main\n\nfunc main() { targetGoMain() }\n");
+    copyFileSync(IMPORT_REWRITER_MAIN, main);
     goOutputSync(["build", "-trimpath", "-buildvcs=false", "-o", tool, main, rewriter], {
       cwd: directory,
       env: {
@@ -817,6 +816,11 @@ export const IMPORT_REWRITER = path.resolve(
   "../../../../scripts/e2e/lib/target-go.go.txt"
 );
 
+export const IMPORT_REWRITER_MAIN = path.resolve(
+  import.meta.dir,
+  "../../../../scripts/e2e/lib/target-go-main.go.txt"
+);
+
 export const SOURCE_FILES = [
   ...[
     ...SOURCES.map(([, source]) => source),
@@ -826,6 +830,7 @@ export const SOURCE_FILES = [
     ...CHOSEN_GLUES.flatMap((glue) => Object.values(glue.forms).map(({ source }) => source)),
   ].map((source) => path.join(import.meta.dir, source)),
   IMPORT_REWRITER,
+  IMPORT_REWRITER_MAIN,
 ];
 
 function apiPackage(module: string): string {

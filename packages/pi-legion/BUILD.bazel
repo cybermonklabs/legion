@@ -214,6 +214,7 @@ _PARSER_SRCS = glob(["scripts/skill-scenarios/dispatch-blocks*.go"]) + _SCENARIO
     "//packages/contracts:srcs",
     "//packages/envoy-client:srcs",
     "//packages/test-fixtures:srcs",
+    "//scripts/e2e/lib:target-go-main.go.txt",
     "//scripts/e2e/lib:target-go.go.txt",
 ]
 

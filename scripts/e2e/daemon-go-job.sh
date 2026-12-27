@@ -798,7 +798,7 @@ declare -A checked_envoy_steps=() envoy_skips=()
 check_steps=$(jq -c --slurpfile steps <(printf '%s' "$step_json") '
   . as $run |
   $steps[0] | to_entries[] |
-  select(.value.dir // "" | . == "packages/envoy" or startswith("packages/envoy/")) |
+  select(.value.product == "envoy") |
   {index: .key, whole: (.value.whole_package // false), check: $run.database_skip_checks[.key]}
 ' "$out/run.json") || exit 3
 if [ -n "$check_steps" ]; then

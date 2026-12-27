@@ -2,15 +2,28 @@
 
 target_go_source_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
 
-target_go_build() {
-  local directory=$1
-  if [ ! -x "$directory/target-go" ]; then
+target_go_compile() {
+  local directory=$1 output=$2 main_source=$3
+  if [ ! -x "$directory/$output" ]; then
     mkdir -p "$directory" || return 1
     cp "$target_go_source_dir/target-go.go.txt" "$directory/rewrite.go" || return 1
-    printf 'package main\n\nfunc main() { targetGoMain() }\n' >"$directory/main.go" || return 1
-    (cd "$directory" && GOWORK=off GOFLAGS= CGO_ENABLED=0 go build -trimpath -buildvcs=false -o target-go main.go rewrite.go) || return 1
+    cp "$main_source" "$directory/main.go" || return 1
+    (cd "$directory" && GOWORK=off GOFLAGS= CGO_ENABLED=0 go build -trimpath -buildvcs=false -o "$output" main.go rewrite.go) || return 1
   fi
-  printf '%s\n' "$directory/target-go"
+  printf '%s\n' "$directory/$output"
+}
+
+target_go_build() {
+  target_go_compile "$1" target-go "$target_go_source_dir/target-go-main.go.txt"
+}
+
+target_go_pairs() {
+  local -n target_go_out=$1
+  local src_root=$2 dst_root=$3 rel
+  shift 3
+  for rel in "$@"; do
+    target_go_out+=("$src_root/$rel" "$dst_root/$rel")
+  done
 }
 
 target_go_prefix() {

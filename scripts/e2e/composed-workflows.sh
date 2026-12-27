@@ -164,12 +164,10 @@ evidence=$(cd "$evidence" && pwd -P)
 export LEGION_E2E_COMPOSED_EVIDENCE="$evidence"
 
 install_holds_overlay() {
-  local checkout=$1 file
+  local checkout=$1
   shift
   local -a sources=()
-  for file in "$@"; do
-    sources+=("$root/$file" "$checkout/$file")
-  done
+  target_go_pairs sources "$root" "$checkout" "$@"
   target_go_materialize "$checkout" "${sources[@]}"
 }
 
@@ -574,74 +572,77 @@ else
   # shellcheck source-path=SCRIPTDIR source=lib/composed-archive.sh
   GIT_NO_REPLACE_OBJECTS=1 . "$root/scripts/e2e/lib/composed-archive.sh"
 fi
-capture_test=TestComposedWorkflowsCaptureWriter
-if [[ -n "$holds_capture" ]]; then
-  holds_harness=packages/daemon/internal/daemon/composed_workflows_obsolete_holds_writer_live_test.go
-  install_holds_overlay "$scratch/previous" "$harness_file" "$holds_harness"
-  sha256sum "$root/$holds_harness" >"$evidence/writer-overlay.sha256"
-  capture_test=TestComposedWorkflowsCaptureObsoleteHolds
-  build_holds_driver "$scratch/previous" "$pinned" "$scratch/old-holds.test"
-  sha256sum "$scratch/old-holds.test" >"$evidence/writer-driver.sha256"
-  if [[ -n "$archives" ]]; then
-    harness_revision=${LEGION_E2E_COMPOSED_HARNESS_REVISION:-}
-    if [[ -z "$harness_revision" ]]; then harness_revision=$(git -C "$root" rev-parse HEAD); fi
-    harness_sha=$(sha256sum "$root/$harness_file" | awk '{print $1}')
-    jq -n --arg producer "$pinned" --arg harness "$harness_revision" \
-      --arg harness_file "$harness_file" --arg harness_sha "$harness_sha" \
-      --arg forms "$forms" --arg writer "$writer" \
-      '{production_source:$producer, previous_source:$producer,
-        harness_revision:$harness, harness_file:$harness_file, harness_file_sha256:$harness_sha,
-        previous_readers_on_current_server:null, cases:"", forms:$forms, capture_writer:$writer,
-        command:("bash scripts/e2e/composed-workflows.sh --capture-writer " + $writer + " --forms " + $forms + " --evidence-dir DIR"),
-        credentials:"isolated fixture credentials only; redacted from captures"}' >"$evidence/producer-manifest.json"
-  fi
-fi
-proof_evidence=$evidence
-
-# shellcheck source-path=SCRIPTDIR source=lib/live-daemon-proof.sh
-. "$root/scripts/e2e/lib/live-daemon-proof.sh"
-evidence=$proof_evidence
-composed_label='composed workflows'
-if [[ -n "$writer" ]]; then composed_label='composed workflow writer capture'; fi
-composed_started=$SECONDS
-finish() {
-  local status=$?
-  rm -rf -- "$scratch"
-  run_verdict "$status" \
-    "$composed_label cases: PASS in $((SECONDS - composed_started))s (evidence: $evidence)" \
-    "$composed_label cases: FAIL at $check after $((SECONDS - composed_started))s (evidence: $evidence)"
-}
-trap finish EXIT
-
-check=run
-set +e
-(
-  set -e
-  if [[ -n "$writer" ]]; then
-    if [[ -z "$holds_capture" ]]; then
-      install_holds_overlay "$scratch/previous" "$harness_file"
+run_composed() {
+  capture_test=TestComposedWorkflowsCaptureWriter
+  if [[ -n "$holds_capture" ]]; then
+    holds_harness=packages/daemon/internal/daemon/composed_workflows_obsolete_holds_writer_live_test.go
+    install_holds_overlay "$scratch/previous" "$harness_file" "$holds_harness"
+    sha256sum "$root/$holds_harness" >"$evidence/writer-overlay.sha256"
+    capture_test=TestComposedWorkflowsCaptureObsoleteHolds
+    build_holds_driver "$scratch/previous" "$pinned" "$scratch/old-holds.test"
+    sha256sum "$scratch/old-holds.test" >"$evidence/writer-driver.sha256"
+    if [[ -n "$archives" ]]; then
+      harness_revision=${LEGION_E2E_COMPOSED_HARNESS_REVISION:-}
+      if [[ -z "$harness_revision" ]]; then harness_revision=$(git -C "$root" rev-parse HEAD); fi
+      harness_sha=$(sha256sum "$root/$harness_file" | awk '{print $1}')
+      jq -n --arg producer "$pinned" --arg harness "$harness_revision" \
+        --arg harness_file "$harness_file" --arg harness_sha "$harness_sha" \
+        --arg forms "$forms" --arg writer "$writer" \
+        '{production_source:$producer, previous_source:$producer,
+          harness_revision:$harness, harness_file:$harness_file, harness_file_sha256:$harness_sha,
+          previous_readers_on_current_server:null, cases:"", forms:$forms, capture_writer:$writer,
+          command:("bash scripts/e2e/composed-workflows.sh --capture-writer " + $writer + " --forms " + $forms + " --evidence-dir DIR"),
+          credentials:"isolated fixture credentials only; redacted from captures"}' >"$evidence/producer-manifest.json"
     fi
-    root=$scratch/previous
-    export LEGION_E2E_REPO_ROOT="$root" LEGION_E2E_COMPOSED_WRITER="$writer" LEGION_E2E_COMPOSED_FORMS="$forms"
-    if [[ -n "$holds_capture" ]]; then
-      unset LEGION_E2E_PREBUILT_ENVOY LEGION_E2E_COMPOSED_TRANSFER_DAEMON LEGION_E2E_COMPOSED_TRANSFER_DISPATCH
-      export LEGION_E2E_COMPOSED_HOLDS_WRITER="$writer"
-      live_daemon_proof "$composed_label" composed-workflows-capture "$capture_test" "$evidence" 20m "$scratch/old-holds.test"
+  fi
+  proof_evidence=$evidence
+
+  # shellcheck source-path=SCRIPTDIR source=lib/live-daemon-proof.sh
+  . "$root/scripts/e2e/lib/live-daemon-proof.sh"
+  evidence=$proof_evidence
+  composed_label='composed workflows'
+  if [[ -n "$writer" ]]; then composed_label='composed workflow writer capture'; fi
+  composed_started=$SECONDS
+  finish() {
+    local status=$?
+    rm -rf -- "$scratch"
+    run_verdict "$status" \
+      "$composed_label cases: PASS in $((SECONDS - composed_started))s (evidence: $evidence)" \
+      "$composed_label cases: FAIL at $check after $((SECONDS - composed_started))s (evidence: $evidence)"
+  }
+  trap finish EXIT
+
+  check=run
+  set +e
+  (
+    set -e
+    if [[ -n "$writer" ]]; then
+      if [[ -z "$holds_capture" ]]; then
+        install_holds_overlay "$scratch/previous" "$harness_file"
+      fi
+      root=$scratch/previous
+      export LEGION_E2E_REPO_ROOT="$root" LEGION_E2E_COMPOSED_WRITER="$writer" LEGION_E2E_COMPOSED_FORMS="$forms"
+      if [[ -n "$holds_capture" ]]; then
+        unset LEGION_E2E_PREBUILT_ENVOY LEGION_E2E_COMPOSED_TRANSFER_DAEMON LEGION_E2E_COMPOSED_TRANSFER_DISPATCH
+        export LEGION_E2E_COMPOSED_HOLDS_WRITER="$writer"
+        live_daemon_proof "$composed_label" composed-workflows-capture "$capture_test" "$evidence" 20m "$scratch/old-holds.test"
+      else
+        live_daemon_proof "$composed_label" composed-workflows-capture "$capture_test" "$evidence"
+      fi
     else
-      live_daemon_proof "$composed_label" composed-workflows-capture "$capture_test" "$evidence"
+      export LEGION_E2E_REPO_ROOT="$root" LEGION_E2E_COMPOSED_CASES="$cases"
+      export LEGION_E2E_COMPOSED_PREVIOUS_ROOT="$scratch/previous" LEGION_E2E_COMPOSED_PREVIOUS_DISPATCH="$scratch/previous-dispatch"
+      export LEGION_E2E_COMPOSED_PREVIOUS_PLAN_READER="$scratch/previous-plan-reader.test"
+      if [[ -z "${LEGION_E2E_COMPOSED_BUILD:-}" ]]; then
+        go -C "$root/packages/envoy" test -count=1 -v -run '^TestTheTaskIssueIsReadAtNAndCreatedFromALaterVersion$' ./internal/dispatch/pmdoc 2>&1 | tee "$evidence/manifest.log"
+        missing=$(go_tests_passed "$evidence/manifest.log" TestTheTaskIssueIsReadAtNAndCreatedFromALaterVersion) || fail "manifest case did not run: $missing"
+      fi
+      require_dispatch_cli
+      live_daemon_proof "$composed_label" composed-workflows TestComposedWorkflowsLive "$evidence"
     fi
-  else
-    export LEGION_E2E_REPO_ROOT="$root" LEGION_E2E_COMPOSED_CASES="$cases"
-    export LEGION_E2E_COMPOSED_PREVIOUS_ROOT="$scratch/previous" LEGION_E2E_COMPOSED_PREVIOUS_DISPATCH="$scratch/previous-dispatch"
-    export LEGION_E2E_COMPOSED_PREVIOUS_PLAN_READER="$scratch/previous-plan-reader.test"
-    if [[ -z "${LEGION_E2E_COMPOSED_BUILD:-}" ]]; then
-      go -C "$root/packages/envoy" test -count=1 -v -run '^TestTheTaskIssueIsReadAtNAndCreatedFromALaterVersion$' ./internal/dispatch/pmdoc 2>&1 | tee "$evidence/manifest.log"
-      missing=$(go_tests_passed "$evidence/manifest.log" TestTheTaskIssueIsReadAtNAndCreatedFromALaterVersion) || fail "manifest case did not run: $missing"
-    fi
-    require_dispatch_cli
-    live_daemon_proof "$composed_label" composed-workflows TestComposedWorkflowsLive "$evidence"
-  fi
-)
+  )
+}
+run_composed
 run_status=$?
 set -e
 [[ "$run_status" -ne 2 ]] || exit 2

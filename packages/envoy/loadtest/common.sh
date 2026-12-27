@@ -661,6 +661,19 @@ lock_root() {
   die "$held. One run at a time per root ($file): wait for that run to end, or use another LOADTEST_ROOT"
 }
 
+in_tree_go_module() {
+  local root=$1 commit=$2 mod=$1/go.mod resolved_root resolved_mod
+  if [ -e "$root/packages/envoy/go.mod" ] || [ -L "$root/packages/envoy/go.mod" ]; then
+    mod=$root/packages/envoy/go.mod
+  fi
+  if resolved_root=$(readlink -f -- "$root") && resolved_mod=$(readlink -f -- "$mod") &&
+    [ -f "$resolved_mod" ] && [[ $resolved_mod == "$resolved_root/"* ]]; then
+    return 0
+  fi
+  printf 'selected commit %s has no in-tree Go module for packages/envoy\n' "$commit" >&2
+  return 1
+}
+
 build_migration_versions() {
   local file
   for file in "$1"/[0-9]*.up.sql; do

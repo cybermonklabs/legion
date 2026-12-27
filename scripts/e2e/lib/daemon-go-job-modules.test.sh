@@ -99,21 +99,25 @@ client_checks() {
 }
 
 runner_checks() {
-  local layout verdict
+  local layout verdict envoy daemon
   module_job_runner_tools
   daemon_go_psql
-  jq -n '{
-    steps: [
-      {dir: "packages/envoy", packages: ["./internal/jobfixture"], tests: ["TestPass", "TestAllowed", "TestOptIn", "TestUnexpected"]},
-      {dir: "packages/daemon", packages: ["./internal/jobfixture"], tests: ["TestPass"]}
-    ],
-    postgres_settings: ["fsync=off"], postgres_pg_stat_settings: ["fsync=off"],
-    nats: false, race: false, timeout: "60m", prepush_strace: null, jj: null, nats_server: null, env: {}
-  }' >"$scratch/runner.json"
   verdict=$'1\tTestAllowed\tSKIP\t./internal/jobfixture\n1\tTestOptIn\tSKIP\t./internal/jobfixture\n1\tTestPass\tPASS\t./internal/jobfixture\n1\tTestUnexpected\tSKIP\t./internal/jobfixture\n2\tTestPass\tPASS\t./internal/jobfixture'
   for layout in old root; do
+    envoy=github.com/cybermonklabs/legion/packages/envoy daemon=github.com/cybermonklabs/legion/packages/daemon
+    [ "$layout" != old ] || envoy=github.com/sjawhar/envoy daemon=github.com/sjawhar/legion/daemon
+    jq -n --arg envoy "$envoy/internal/jobfixture" --arg daemon "$daemon/internal/jobfixture" '{
+      steps: [
+        {dir: "packages/envoy", packages: ["./internal/jobfixture"], tests: ["TestPass", "TestAllowed", "TestOptIn", "TestUnexpected"],
+          product: "envoy", package_metadata: {"./internal/jobfixture": {dir: "packages/envoy/internal/jobfixture", import_path: $envoy}}},
+        {dir: "packages/daemon", packages: ["./internal/jobfixture"], tests: ["TestPass"],
+          product: "daemon", package_metadata: {"./internal/jobfixture": {dir: "packages/daemon/internal/jobfixture", import_path: $daemon}}}
+      ],
+      postgres_settings: ["fsync=off"], postgres_pg_stat_settings: ["fsync=off"],
+      nats: false, race: false, timeout: "60m", prepush_strace: null, jj: null, nats_server: null, env: {}
+    }' >"$scratch/runner-$layout.json"
     module_job_runner_tree "$scratch/tree-$layout" "$layout"
-    runner "$layout" "$scratch/runner.json" "$scratch/tree-$layout"
+    runner "$layout" "$scratch/runner-$layout.json" "$scratch/tree-$layout"
     expect "the $layout layout: the runner finishes" "$runner_status" 0
     [ "$runner_status" = 0 ] || cat "$scratch/$layout.log" >&2
     expect "the $layout layout: each result names its package under its step's directory" \
@@ -181,11 +185,12 @@ policy_checks() {
       [ "$mode" != named ] || expected_count=0
       [ "$mode" != whole ] || expected_status=0
       [ "$mode" != unexpected ] || expected_count=2
-      jq -n --arg mode "$mode" '{
+      jq -n --arg mode "$mode" --arg package "$package" '{
         steps: [{dir: "packages/envoy/internal/jobpolicy", packages: ["."],
           tests: (if $mode == "named" then ["TestParent", "TestAllowed", "TestOptIn"]
             elif $mode == "named-unexpected" then ["TestParent"] else [] end),
-          whole_package: ($mode == "whole" or $mode == "unexpected"), pg_stat_tests: []}],
+          whole_package: ($mode == "whole" or $mode == "unexpected"), pg_stat_tests: [],
+          product: "envoy", package_metadata: {".": {dir: "packages/envoy/internal/jobpolicy", import_path: $package}}}],
         postgres_settings: ["fsync=off"], postgres_pg_stat_settings: ["fsync=off"],
         nats: false, race: false, timeout: "60m", prepush_strace: null, jj: null, nats_server: null,
         env: {
@@ -293,8 +298,12 @@ helper_checks() {
     name=helpers-$enabled
     jq -n --argjson enabled "$enabled" '{
       steps: [
-        {dir: "packages/envoy/internal/jobpolicy", packages: ["."], tests: ["TestNATSHelper"]},
-        {dir: "packages/daemon/internal/jobpolicy", packages: ["."], tests: ["TestNATSHelper"]}
+        {dir: "packages/envoy/internal/jobpolicy", packages: ["."], tests: ["TestNATSHelper"], product: "envoy",
+          package_metadata: {".": {dir: "packages/envoy/internal/jobpolicy",
+            import_path: "github.com/cybermonklabs/legion/packages/envoy/internal/jobpolicy"}}},
+        {dir: "packages/daemon/internal/jobpolicy", packages: ["."], tests: ["TestNATSHelper"], product: "daemon",
+          package_metadata: {".": {dir: "packages/daemon/internal/jobpolicy",
+            import_path: "github.com/cybermonklabs/legion/packages/daemon/internal/jobpolicy"}}}
       ],
       postgres_settings: ["fsync=off"], postgres_pg_stat_settings: ["fsync=off"],
       nats: $enabled, race: false, timeout: "60m", prepush_strace: null, jj: null, nats_server: null,
@@ -313,15 +322,99 @@ helper_checks() {
   done
 }
 
+routed_case() {
+  local name=$1 step=$2 pair
+  local -a envs=()
+  shift 2
+  for pair; do envs+=(--env "$pair"); done
+  module_job_client_config "$name" --step "$step" "${envs[@]}"
+  expect "$name: the client routes the step" "$status" 0
+  [ "$status" = 0 ] || cat "$scratch/$name-config.log" >&2
+  jq '{steps, env, nats: true, race: false, timeout: "60m", prepush_strace: null, jj: null, nats_server: null,
+    postgres_settings: ["fsync=off"], postgres_pg_stat_settings: ["fsync=off"]}' \
+    "$scratch/$name-config/config.json" >"$scratch/$name.json" 2>/dev/null || : >"$scratch/$name.json"
+  runner "$name" "$scratch/$name.json" "$scratch/routed-tree"
+  expect "$name: the runner finishes" "$runner_status" 0
+  status=none
+  if [ "$runner_status" = 0 ]; then
+    module_job_client_result "$name" "$scratch/$name-dest" --step "$step"
+  else
+    cat "$scratch/$name.log" >&2
+  fi
+}
+
+product_checks() {
+  local name config dest
+  local envoy_policy=github.com/cybermonklabs/legion/packages/envoy/internal/jobpolicy
+  [ -n "${root_sha:-}" ] || module_job_history
+  daemon_go_settings "$scratch/settings.json"
+  module_job_runner_tools
+  daemon_go_psql
+  module_job_git checkout -q --detach "$root_sha"
+  module_job_runner_tree "$scratch/routed-tree" root
+
+  name=routed-root-envoy config=$scratch/routed-root-envoy-config/config.json dest=$scratch/routed-root-envoy-dest
+  routed_case "$name" '.:./packages/envoy/internal/jobpolicy:TestParent,TestNATSHelper,TestAllowed' \
+    MODULE_JOB_UNEXPECTED_SKIP=1 MODULE_JOB_ALLOWED_SUBTEST=0 MODULE_JOB_WANT_HELPER=by-package
+  expect "$name: the client records the root step's package as Envoy's, with its directory and import path" \
+    "$(jq -c '[.steps[] | [.dir, .product, .packages, .package_metadata]]' "$config" 2>/dev/null || echo unreadable)" \
+    "[[\".\",\"envoy\",[\"./packages/envoy/internal/jobpolicy\"],{\"./packages/envoy/internal/jobpolicy\":{\"dir\":\"packages/envoy/internal/jobpolicy\",\"import_path\":\"$envoy_policy\"}}]]"
+  expect "$name: the step run from the root gets the Envoy helper" \
+    "$(cut -f 1-4 "$dest/verdict.tsv" 2>/dev/null || echo missing)" \
+    $'1\tTestParent\tPASS\t./packages/envoy/internal/jobpolicy\n1\tTestNATSHelper\tPASS\t./packages/envoy/internal/jobpolicy\n1\tTestAllowed\tSKIP\t./packages/envoy/internal/jobpolicy'
+  expect "$name: the Envoy check keeps the named allowance and rejects the unexpected subtest" \
+    "$(jq -c '[.database_skip_checks[0].tests[] | [.package, .test, .disposition]] | sort' "$dest/run.json" 2>/dev/null || echo unreadable)" \
+    "[[\"$envoy_policy\",\"TestAllowed\",\"allowed\"],[\"$envoy_policy\",\"TestParent/unexpected\",\"rejected\"]]"
+  expect "$name: the client exits with the skip verdict" "$status" 4
+  expect "$name: an unexpected subtest under a passing parent makes the verdict skip" \
+    "$(grep '^VERDICT ' "$scratch/$name-client.log" 2>/dev/null || true)" 'VERDICT skip tests=TestParent/unexpected'
+
+  name=routed-parent-operand config=$scratch/routed-parent-operand-config/config.json dest=$scratch/routed-parent-operand-dest
+  routed_case "$name" 'packages/daemon:../envoy/internal/jobpolicy:TestParent,TestAllowed,TestOptIn' \
+    MODULE_JOB_ALLOWED_SUBTEST=0
+  expect "$name: the client records a parent-directory operand as the Envoy package it resolves to" \
+    "$(jq -c '[.steps[] | [.dir, .product, .packages, (.package_metadata[] | [.dir, .import_path])]]' "$config" 2>/dev/null || echo unreadable)" \
+    "[[\"packages/daemon\",\"envoy\",[\"../envoy/internal/jobpolicy\"],[\"packages/envoy/internal/jobpolicy\",\"$envoy_policy\"]]]"
+  expect "$name: the Envoy check reads the allowance and the opt-in target of the package's own directory" \
+    "$(jq -c '[.database_skip_checks[0].tests[] | [.package, .test, .disposition, .target]] | sort' "$dest/run.json" 2>/dev/null || echo unreadable)" \
+    "[[\"$envoy_policy\",\"TestAllowed\",\"allowed\",null],[\"$envoy_policy\",\"TestOptIn\",\"opt-in-skip\",\"//packages/envoy/internal/jobpolicy:fixture_opt_in_test\"]]"
+  expect "$name: each result names the package as the step names it" \
+    "$(cut -f 1-4 "$dest/verdict.tsv" 2>/dev/null || echo missing)" \
+    $'1\tTestParent\tPASS\t../envoy/internal/jobpolicy\n1\tTestAllowed\tSKIP\t../envoy/internal/jobpolicy\n1\tTestOptIn\tSKIP\t../envoy/internal/jobpolicy'
+  expect "$name: the client exits with the skip verdict" "$status" 4
+  expect "$name: a named opt-in skip remains blocking" \
+    "$(grep '^VERDICT ' "$scratch/$name-client.log" 2>/dev/null || true)" 'VERDICT skip tests=TestOptIn'
+
+  name=routed-mixed config=$scratch/routed-mixed-config/config.json dest=$scratch/routed-mixed-dest
+  routed_case "$name" ".:./packages/envoy/internal/jobpolicy,./packages/daemon/internal/jobpolicy,./internal/jobordinary,github.com/cybermonklabs/legion/packages/envoy/internal/jobfixture:TestParent,TestNATSHelper,TestPass,TestOrdinary" \
+    MODULE_JOB_UNEXPECTED_SKIP=1 MODULE_JOB_ALLOWED_SUBTEST=0 MODULE_JOB_WANT_HELPER=by-package
+  expect "$name: the client splits the step by product, each with only the requested tests its packages hold" \
+    "$(jq -c '[.steps[] | [.product, .packages, .tests]]' "$config" 2>/dev/null || echo unreadable)" \
+    '[["envoy",["./packages/envoy/internal/jobpolicy"],["TestParent","TestNATSHelper"]],["envoy",["./packages/envoy/internal/jobfixture"],["TestPass"]],["daemon",["./packages/daemon/internal/jobpolicy"],["TestParent","TestNATSHelper"]],["ordinary",["./internal/jobordinary"],["TestNATSHelper","TestOrdinary"]]]'
+  expect "$name: each test runs only in its own packages, with its product's helper" \
+    "$(cut -f 1-4 "$dest/verdict.tsv" 2>/dev/null || echo missing)" \
+    $'1\tTestParent\tPASS\t./packages/envoy/internal/jobpolicy\n1\tTestNATSHelper\tPASS\t./packages/envoy/internal/jobpolicy\n2\tTestPass\tPASS\t./packages/envoy/internal/jobfixture\n3\tTestParent\tPASS\t./packages/daemon/internal/jobpolicy\n3\tTestNATSHelper\tPASS\t./packages/daemon/internal/jobpolicy\n4\tTestNATSHelper\tPASS\t./internal/jobordinary\n4\tTestOrdinary\tPASS\t./internal/jobordinary'
+  expect "$name: only the Envoy steps get the Envoy skip check" \
+    "$(jq -c '.database_skip_checks | map(if . == null then "unchecked" else "checked" end)' "$dest/run.json" 2>/dev/null || echo unreadable)" \
+    '["checked","checked","unchecked","unchecked"]'
+  expect "$name: the Envoy step rejects its unexpected subtest" \
+    "$(jq -c '[.database_skip_checks[0].tests[] | select(.test == "TestParent/unexpected") | [.package, .disposition]]' "$dest/run.json" 2>/dev/null || echo unreadable)" \
+    "[[\"$envoy_policy\",\"rejected\"]]"
+  expect "$name: the client exits with the skip verdict" "$status" 4
+  expect "$name: only the Envoy step's unexpected subtest makes the verdict skip" \
+    "$(grep '^VERDICT ' "$scratch/$name-client.log" 2>/dev/null || true)" 'VERDICT skip tests=TestParent/unexpected'
+}
+
 case ${1:-all} in
   client) client_checks ;;
   runner) runner_checks ;;
   policy) policy_checks "${@:2}" ;;
   workspace) workspace_checks "${@:2}" ;;
   helpers) module_job_runner_tools; daemon_go_psql; helper_checks ;;
+  product) product_checks ;;
   nats) nats_checks ;;
-  all) client_checks; runner_checks; nats_checks ;;
-  *) echo "usage: daemon-go-job-modules.test.sh [client|runner|policy [LAYOUT [MODE]]|workspace|helpers|nats]" >&2; exit 2 ;;
+  all) client_checks; runner_checks; product_checks; nats_checks ;;
+  *) echo "usage: daemon-go-job-modules.test.sh [client|runner|policy [LAYOUT [MODE]]|workspace|helpers|product|nats]" >&2; exit 2 ;;
 esac
 
 exit "$failed"

@@ -130,11 +130,9 @@ news_base() {
 }
 
 control_install_driver() {
-  local tree=$1 file
+  local tree=$1
   local -a sources=()
-  for file in "$driver_file" "$steps_file" "$seed_file"; do
-    sources+=("$root/$file" "$tree/$file")
-  done
+  target_go_pairs sources "$root" "$tree" "$driver_file" "$steps_file" "$seed_file"
   target_go_materialize "$tree" "${sources[@]}"
 }
 

@@ -42,7 +42,10 @@ version=$(awk '
   }
 ' "$work") || fail "$work has a malformed go or toolchain line"
 [ -n "$version" ] || fail "$work names no Go version in a toolchain or go line"
-[[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail "$work names Go $version, which has no patch number"
+if [[ ! $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+  printf -v quoted_version '%q' "$version"
+  fail "$work names Go $quoted_version, which has no patch number"
+fi
 if [ "$output" = true ]; then
   echo "go-version=$version" >>"${GITHUB_OUTPUT:?GITHUB_OUTPUT must name the output file of the step}"
 else

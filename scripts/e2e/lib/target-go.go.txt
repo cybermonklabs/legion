@@ -69,7 +69,22 @@ func rewrite(args []string, pairs []replacement) error {
 		return fmt.Errorf("rewrite requires SOURCE DESTINATION pairs")
 	}
 	for index := 0; index < len(args); index += 2 {
-		body, err := os.ReadFile(args[index])
+		source, destination := args[index], args[index+1]
+		info, err := os.Lstat(source)
+		if err != nil {
+			return err
+		}
+		if !info.Mode().IsRegular() {
+			return fmt.Errorf("overlay source %q is not a regular file", source)
+		}
+		if existing, err := os.Lstat(destination); err == nil {
+			if !existing.Mode().IsRegular() {
+				return fmt.Errorf("overlay destination %q is not a regular file", destination)
+			}
+		} else if !os.IsNotExist(err) {
+			return err
+		}
+		body, err := os.ReadFile(source)
 		if err != nil {
 			return err
 		}

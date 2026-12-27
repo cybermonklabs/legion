@@ -11,6 +11,8 @@ HOLDER_SOURCE="$ENVOY_DIR/cmd/cipherd/testdata/released-scalar-client/main.go"
 . "$SCRIPT_DIR/lib/pg-url.sh"
 # shellcheck source-path=SCRIPTDIR source=lib/go-overlay.sh
 . "$SCRIPT_DIR/lib/go-overlay.sh"
+# shellcheck source-path=SCRIPTDIR source=../../../scripts/e2e/lib/target-go.sh
+. "$REPO_ROOT/scripts/e2e/lib/target-go.sh"
 
 usage() {
   echo "usage: bash scripts/revocation-check.sh tokens|airlock|tenfold|production|production-proof, with its inputs in variables (see scripts/README.md)" >&2
@@ -134,18 +136,10 @@ summary_dir="$(dirname -- "$SUMMARY")"
 SUMMARY="$(cd -- "$summary_dir" && pwd)/$(basename -- "$SUMMARY")"
 
 envoy_import_prefix() {
-  local envoy_dir root_dir mod_file mod_path
+  local envoy_dir root_dir
   envoy_dir="$(cd -- "$1" && pwd -P)" || return 1
   root_dir="$(cd -- "$envoy_dir/../.." && pwd -P)" || return 1
-  mod_file="$(GOWORK=off go -C "$envoy_dir" env GOMOD 2>/dev/null)" || return 1
-  [ -f "$mod_file" ] || return 1
-  case "$mod_file" in
-    "$root_dir/"*) ;;
-    *) return 1 ;;
-  esac
-  mod_path="$(GOWORK=off go -C "$envoy_dir" mod edit -json "$mod_file" 2>/dev/null |
-    jq -er '.Module.Path | select(type == "string" and length > 0) | select(explode | all(. >= 32 and (. < 127 or . > 159)))')" || return 1
-  printf '%s%s\n' "$mod_path" "${envoy_dir#"${mod_file%/*}"}"
+  target_go_prefix "$root_dir" packages/envoy
 }
 commit_cipherd_path() {
   local commit="$1" tmp mod_rel mod_path
@@ -397,24 +391,12 @@ if [ "$MODE" = tokens ]; then
   [ ! -e "$baseline_module/cmd/released-scalar-client-probe" ] ||
     stack_failed "the baseline already has cmd/released-scalar-client-probe, where its holder is built"
   mkdir "$baseline_module/cmd/released-scalar-client-probe"
-  source_envoy="$(cd -- "$ENVOY_DIR" && pwd -P)" &&
-    source_root="$(cd -- "$REPO_ROOT" && pwd -P)" &&
-    source_mod="$(GOWORK=off go -C "$source_envoy" env GOMOD)" &&
-    [ -f "$source_mod" ] && [[ "$source_mod" == "$source_root/"* ]] &&
-    source_import="$(GOWORK=off go -C "$source_envoy" list -m -f '{{.Path}}')" &&
-    target_root="$(cd -- "$SRC/baseline" && pwd -P)" &&
-    target_envoy="$target_root/packages/envoy" &&
-    target_mod="$(GOWORK=off GOTOOLCHAIN=auto go -C "$target_envoy" env GOMOD)" &&
-    [ -f "$target_mod" ] && [[ "$target_mod" == "$target_root/"* ]] &&
-    target_import="$(GOWORK=off GOTOOLCHAIN=auto go -C "$target_envoy" list -m -f '{{.Path}}')" ||
-    stack_failed "Go could not read the holder's source and baseline module identities"
-  source_import+="${source_envoy#"${source_mod%/*}"}"
-  target_import+="${target_envoy#"${target_mod%/*}"}"
+  source_import="$CANDIDATE_IMPORT_PREFIX"
+  target_import="$(GOTOOLCHAIN=auto envoy_import_prefix "$SRC/baseline/packages/envoy")" ||
+    stack_failed "Go could not read the holder's baseline module identity"
   if [ "$source_import" = "$target_import" ]; then
     cp "$HOLDER_SOURCE" "$baseline_module/cmd/released-scalar-client-probe/main.go"
   else
-    # shellcheck source-path=SCRIPTDIR source=../../../scripts/e2e/lib/target-go.sh
-    . "$REPO_ROOT/scripts/e2e/lib/target-go.sh"
     target_go_dir=$BIN
     target_go_rewrite "$source_import" "$target_import" "$HOLDER_SOURCE" "$baseline_module/cmd/released-scalar-client-probe/main.go" ||
       stack_failed "the baseline holder's imports could not be materialized"

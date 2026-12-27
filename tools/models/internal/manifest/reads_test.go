@@ -132,25 +132,39 @@ func TestGoTestModuleFileLinkedOutsideTheRepositoryIsRefused(t *testing.T) {
 }
 
 func TestRootReplacementOfANestedModuleReadsTheRootPinsNotTheRepository(t *testing.T) {
-	f := newFixture(t)
-	test := f.addGo(f.model, "replay")
-	test["module"], test["package"] = "packages/nested", "./check"
-	addComparison(f.model, "goAgrees", "replay")
-	f.write("go.mod", "module example.com/root\ngo 1.23\n")
-	f.write("packages/nested/go.mod", "module example.com/nested\ngo 1.23\nrequire example.com/root v0.0.0\nreplace example.com/root => ../..\n")
-	f.write("packages/nested/check/check_test.go", "package check\n")
-	f.save()
-	byModel, err := ValidationInputsByModel(t.Context(), f.root)
-	if err != nil {
-		t.Fatal(err)
-	}
-	want := []ModelInputs{{Model: "fixture", Paths: []ReadPath{
-		{fixtureDir, "model directory"}, {fixturePatch, "fault patch"}, {fixtureMain, "fault patch target"},
-		{"packages/nested/go.mod", "Go module file"}, {"packages/nested/check", "Go package directory"},
-		{"go.mod", "Go module file"}, {"go.sum", "Go module file"},
-	}}}
-	if !reflect.DeepEqual(byModel, want) {
-		t.Fatalf("inputs by model: %v, want %v", byModel, want)
+	for _, tc := range []struct {
+		name, replace, alias string
+	}{
+		{"parent path", "../..", ""},
+		{"link to the root", "../../alias", "alias"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFixture(t)
+			test := f.addGo(f.model, "replay")
+			test["module"], test["package"] = "packages/nested", "./check"
+			addComparison(f.model, "goAgrees", "replay")
+			f.write("go.mod", "module example.com/root\ngo 1.23\n")
+			if tc.alias != "" {
+				if err := os.Symlink(".", filepath.Join(f.root, tc.alias)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			f.write("packages/nested/go.mod", "module example.com/nested\ngo 1.23\nrequire example.com/root v0.0.0\nreplace example.com/root => "+tc.replace+"\n")
+			f.write("packages/nested/check/check_test.go", "package check\n")
+			f.save()
+			byModel, err := ValidationInputsByModel(t.Context(), f.root)
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := []ModelInputs{{Model: "fixture", Paths: []ReadPath{
+				{fixtureDir, "model directory"}, {fixturePatch, "fault patch"}, {fixtureMain, "fault patch target"},
+				{"packages/nested/go.mod", "Go module file"}, {"packages/nested/check", "Go package directory"},
+				{"go.mod", "Go module file"}, {"go.sum", "Go module file"},
+			}}}
+			if !reflect.DeepEqual(byModel, want) {
+				t.Fatalf("inputs by model: %v, want %v", byModel, want)
+			}
+		})
 	}
 }
 

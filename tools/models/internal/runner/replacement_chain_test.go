@@ -89,39 +89,63 @@ func TestNestedModuleRootReplacementStagesOnlyPinsAndSelectedDependencies(t *tes
 	t.Setenv("GOPROXY", "off")
 	t.Setenv("GOSUMDB", "off")
 	t.Setenv("GOTOOLCHAIN", "local")
-	s, m, _ := fixture(t)
-	file(t, s.Root, "go.mod", "module example.com/root\ngo 1.23\n")
-	file(t, s.Root, "go.sum", "")
-	file(t, s.Root, "shared/value.go", "package shared\nfunc Value() int { return 7 }\n")
-	file(t, s.Root, "unrelated/keep.txt", "not a replay input")
-	file(t, s.Root, "packages/nested/go.mod", "module example.com/nested\ngo 1.23\nrequire example.com/root v0.0.0\nreplace example.com/root => ../..\n")
-	file(t, s.Root, "packages/nested/check/check_test.go", `package check
+	for _, tc := range []struct {
+		name, replace, alias string
+	}{
+		{"parent path", "../..", ""},
+		{"link to the root", "../../alias", "alias"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, m, _ := fixture(t)
+			file(t, s.Root, "go.mod", "module example.com/root\ngo 1.23\n")
+			file(t, s.Root, "go.sum", "")
+			file(t, s.Root, "shared/value.go", "package shared\nfunc Value() int { return 7 }\n")
+			file(t, s.Root, "unrelated/keep.txt", "not a replay input")
+			if tc.alias != "" {
+				if err := os.Symlink(".", filepath.Join(s.Root, tc.alias)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			file(t, s.Root, "packages/nested/go.mod", "module example.com/nested\ngo 1.23\nrequire example.com/root v0.0.0\nreplace example.com/root => "+tc.replace+"\n")
+			file(t, s.Root, "packages/nested/check/check_test.go", `package check
 import ("os"; "testing"; "example.com/root/shared")
 func TestReplay(t *testing.T) {
 	if shared.Value() != 7 { t.Fatal("wrong replacement") }
 	if err := os.WriteFile("ran", []byte("selected root dependency"), 0600); err != nil { t.Fatal(err) }
 }
 `)
-	file(t, s.Root, manifest.Path, `{"schema":1,"models":[{"id":"fixture","kind":"quint","dir":"model","code":[],"faults":[],"inputs":[],"go_tests":[{"module":"packages/nested","package":"./check"}]}]}`)
-	m.Code, m.Inputs = nil, nil
-	m.GoTests[0] = manifest.GoTest{Name: "comparison", Module: "packages/nested", Package: "./check", Run: "^TestReplay$"}
-	s.Capture = checker.Capture
-	s.Packages = (&selection.Packages{Root: s.Root, Run: checker.Capture}).List
-	var tree string
-	row, err := s.checkGo(t.Context(), m, m.GoTests[0], "", manifest.Depth{}, false, &tree)
-	if err != nil || row.Verdict.Status != verdict.Pass {
-		t.Fatalf("root replacement replay: %+v (%v)", row, err)
-	}
-	data, err := os.ReadFile(filepath.Join(tree, "packages/nested/check/ran"))
-	if err != nil || string(data) != "selected root dependency" {
-		t.Fatalf("scratch replay output = %q (%v)", data, err)
-	}
-	for _, path := range []string{
-		filepath.Join(tree, "unrelated/keep.txt"),
-		filepath.Join(s.Root, "packages/nested/check/ran"),
-	} {
-		if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
-			t.Fatalf("unexpected repository copy or checkout write at %s: %v", path, err)
-		}
+			file(t, s.Root, manifest.Path, `{"schema":1,"models":[{"id":"fixture","kind":"quint","dir":"model","code":[],"faults":[],"inputs":[],"go_tests":[{"module":"packages/nested","package":"./check"}]}]}`)
+			m.Code, m.Inputs = nil, nil
+			m.GoTests[0] = manifest.GoTest{Name: "comparison", Module: "packages/nested", Package: "./check", Run: "^TestReplay$"}
+			s.Capture = checker.Capture
+			s.Packages = (&selection.Packages{Root: s.Root, Run: checker.Capture}).List
+			var tree string
+			row, err := s.checkGo(t.Context(), m, m.GoTests[0], "", manifest.Depth{}, false, &tree)
+			if err != nil || row.Verdict.Status != verdict.Pass {
+				t.Fatalf("root replacement replay: %+v (%v)", row, err)
+			}
+			data, err := os.ReadFile(filepath.Join(tree, "packages/nested/check/ran"))
+			if err != nil || string(data) != "selected root dependency" {
+				t.Fatalf("scratch replay output = %q (%v)", data, err)
+			}
+			for _, name := range []string{"go.mod", "go.sum", "shared/value.go"} {
+				if !manifest.RegularFile(filepath.Join(tree, name)) {
+					t.Fatalf("scratch tree lacks the root module's %s", name)
+				}
+			}
+			if tc.alias != "" {
+				if target, err := os.Readlink(filepath.Join(tree, tc.alias)); err != nil || target != "." {
+					t.Fatalf("scratch %s = %q (%v), want the link to .", tc.alias, target, err)
+				}
+			}
+			for _, path := range []string{
+				filepath.Join(tree, "unrelated/keep.txt"),
+				filepath.Join(s.Root, "packages/nested/check/ran"),
+			} {
+				if _, err := os.Lstat(path); !errors.Is(err, os.ErrNotExist) {
+					t.Fatalf("unexpected repository copy or checkout write at %s: %v", path, err)
+				}
+			}
+		})
 	}
 }

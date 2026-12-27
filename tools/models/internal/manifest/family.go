@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 )
 
@@ -69,13 +70,14 @@ func (v validator) family(in object, kind, field string, names set) error {
 		}
 		return nil
 	}
-	if GeneratorIsTool(v.root, program) {
-		pin, _ := generatorPinFor(v.root, program)
+	if pin, ok := generatorPinFor(v.root, program); ok {
 		v.recordPath(filepath.Join(v.root, pin.path))
-		if i := goRunPackage(v.root, args); i >= 0 {
-			return v.error(fmt.Sprintf("%s.generate[%d]", field, i), "a family's scratch tree holds the model directory and the regular repository files its generator arguments name, and no Go module, so go run cannot build this package there; name the generator's Go files")
+		if pin.valid(v.root) {
+			if i := goRunPackage(v.root, args); i >= 0 {
+				return v.error(fmt.Sprintf("%s.generate[%d]", field, i), "a family's scratch tree holds the model directory and the regular repository files its generator arguments name, and no Go module, so go run cannot build this package there; name the generator's Go files")
+			}
+			return nil
 		}
-		return nil
 	}
 	if _, err := v.path(program, field+".generate[0]", "", "file"); err == nil {
 		return nil
@@ -88,39 +90,54 @@ type generatorPin struct {
 	pattern *regexp.Regexp
 }
 
-var generatorPins = map[string]generatorPin{
-	"bun": {".bun-version", regexp.MustCompile(`^\s*[0-9]+\.[0-9]+\.[0-9]+\S*\s*$`)},
-	"go":  {"tools/go.mod", regexp.MustCompile(`(?m)^go[ \t]+[0-9]+\.[0-9]+(?:\.[0-9]+)?[ \t]*$`)},
-}
+var (
+	bunPin       = generatorPin{".bun-version", regexp.MustCompile(`^\s*[0-9]+\.[0-9]+\.[0-9]+\S*\s*$`)}
+	goModVersion = regexp.MustCompile(`(?m)^go[ \t]+[0-9]+\.[0-9]+(?:\.[0-9]+)?[ \t]*$`)
+)
 
 func generatorPinFor(root, program string) (generatorPin, bool) {
-	pin, known := generatorPins[program]
-	if program != "go" {
-		return pin, known
+	switch program {
+	case "bun":
+		return bunPin, true
+	case "go":
+		tools, err := ToolsModule(root)
+		if err != nil || tools == "" {
+			return generatorPin{}, false
+		}
+		return generatorPin{filepath.Join(tools, "go.mod"), goModVersion}, true
 	}
-	tools, err := ToolsModule(root)
-	if err != nil || tools == "" {
-		return pin, false
-	}
-	pin.path = filepath.Join(tools, "go.mod")
-	return pin, true
+	return generatorPin{}, false
 }
+
+var goRunValueFlags = strings.Fields("C asmflags buildmode compiler covermode coverpkg debug-actiongraph debug-runtime-trace debug-trace exec gccgoflags gcflags installsuffix ldflags mod modfile overlay p pgo pkgdir tags toolexec")
 
 func goRunPackage(root string, args []any) int {
 	if len(args) < 2 || args[0] != "go" || args[1] != "run" {
 		return -1
 	}
-	for i := 2; i < len(args); i++ {
-		arg := args[i].(string)
-		if relative(arg) && RegularFile(filepath.Join(root, arg)) {
-			return -1
+	operand := 2
+	for operand < len(args) {
+		arg := args[operand].(string)
+		if arg == "--" {
+			operand++
+			break
 		}
-		if strings.HasPrefix(arg, "-") {
-			continue
+		if len(arg) < 2 || arg[0] != '-' {
+			break
 		}
-		if strings.Contains(arg, "...") || relative(arg) && fileKind(filepath.Join(root, arg), "directory") {
-			return i
+		if name := strings.TrimPrefix(arg[1:], "-"); !strings.Contains(name, "=") && slices.Contains(goRunValueFlags, name) {
+			operand++
 		}
+		operand++
+	}
+	files := operand
+	for ; files < len(args) && strings.HasSuffix(args[files].(string), ".go"); files++ {
+		if name := args[files].(string); !relative(name) || !RegularFile(filepath.Join(root, name)) {
+			return files
+		}
+	}
+	if files == operand && operand < len(args) {
+		return operand
 	}
 	return -1
 }

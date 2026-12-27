@@ -156,11 +156,9 @@ fi
 
 
 install_driver() {
-  local tree=$1 file adapter
+  local tree=$1 adapter
   local -a sources=()
-  for file in "${driver_files[@]}"; do
-    sources+=("$root/$daemon_dir/$file" "$tree/$daemon_dir/$file")
-  done
+  target_go_pairs sources "$root/$daemon_dir" "$tree/$daemon_dir" "${driver_files[@]}"
   if grep -qs '^func BindingWrite(' "$tree"/packages/daemon/internal/supervise/*.go; then
     sources+=("$root/$daemon_dir/$adapter_file" "$tree/$daemon_dir/$adapter_file")
     adapter=candidate
@@ -216,14 +214,7 @@ PY
 }
 
 build_client_census() {
-  local directory=$target_go_dir/broker-client-census
-  if [ ! -x "$directory/census" ]; then
-    mkdir -p "$directory" || return 1
-    cp "$target_go_source_dir/target-go.go.txt" "$directory/rewrite.go" || return 1
-    cp "$target_go_source_dir/broker-boot-recovery-census.go.txt" "$directory/main.go" || return 1
-    (cd "$directory" && GOWORK=off GOFLAGS= CGO_ENABLED=0 go build -trimpath -buildvcs=false -o census main.go rewrite.go) || return 1
-  fi
-  printf '%s\n' "$directory/census"
+  target_go_compile "$target_go_dir/broker-client-census" census "$target_go_source_dir/broker-boot-recovery-census.go.txt"
 }
 
 bind_clients() {

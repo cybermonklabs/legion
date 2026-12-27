@@ -193,8 +193,8 @@ func clientCensus(args []string) error {
 			dependencies[pkg.Module.Path] = dependency{selected.GoModSum, selected.Path, selected.Sum, selected.Version}
 			comparison.Dependencies[pkg.Module.Path] = identity(pkg.Module)
 			external := externalPackage{Import: pkg.ImportPath, Imports: append([]string{}, pkg.Imports...), Files: []string{}}
-			for _, names := range selectedFiles(pkg) {
-				external.Files = append(external.Files, names...)
+			for _, group := range selectedFileGroups(pkg) {
+				external.Files = append(external.Files, group.files...)
 			}
 			sort.Strings(external.Files)
 			sort.Strings(external.Imports)
@@ -216,8 +216,8 @@ func clientCensus(args []string) error {
 				compare.Imports = append(compare.Imports, imported)
 			}
 		}
-		for selection, names := range selectedFiles(pkg) {
-			for _, name := range names {
+		for _, group := range selectedFileGroups(pkg) {
+			for _, name := range group.files {
 				source, err := realPath(filepath.Join(directory, name))
 				if err != nil {
 					return err
@@ -231,7 +231,7 @@ func clientCensus(args []string) error {
 				}
 				rawPackage.Files[name] = digest(body)
 				comparable := body
-				if selection < 2 {
+				if group.rewriteImports {
 					edits, err := importEdits(source, body, func(imported string) (string, bool) {
 						resolved := imported
 						if mapped, ok := pkg.ImportMap[imported]; ok {
@@ -286,8 +286,26 @@ func identity(module *goModule) moduleIdentity {
 	return out
 }
 
-func selectedFiles(pkg goPackage) [][]string {
-	return [][]string{pkg.GoFiles, pkg.CgoFiles, pkg.CFiles, pkg.CXXFiles, pkg.MFiles, pkg.HFiles, pkg.FFiles, pkg.SFiles, pkg.SwigFiles, pkg.SwigCXXFiles, pkg.SysoFiles, pkg.EmbedFiles}
+type selectedFileGroup struct {
+	files          []string
+	rewriteImports bool
+}
+
+func selectedFileGroups(pkg goPackage) []selectedFileGroup {
+	return []selectedFileGroup{
+		{files: pkg.GoFiles, rewriteImports: true},
+		{files: pkg.CgoFiles, rewriteImports: true},
+		{files: pkg.CFiles},
+		{files: pkg.CXXFiles},
+		{files: pkg.MFiles},
+		{files: pkg.HFiles},
+		{files: pkg.FFiles},
+		{files: pkg.SFiles},
+		{files: pkg.SwigFiles},
+		{files: pkg.SwigCXXFiles},
+		{files: pkg.SysoFiles},
+		{files: pkg.EmbedFiles},
+	}
 }
 
 func readPackages(path string) ([]goPackage, error) {

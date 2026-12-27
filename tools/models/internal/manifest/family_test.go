@@ -1,6 +1,7 @@
 package manifest
 
 import (
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -66,6 +67,68 @@ func TestGoGeneratorUsesRootModulePin(t *testing.T) {
 	f.refused("inputs[0].generate[0]", "pinned tool")
 }
 
+func TestMissingGoGeneratorPinDoesNotReadToolsGoMod(t *testing.T) {
+	outside := t.TempDir()
+	if err := os.WriteFile(filepath.Join(outside, "go.mod"), []byte("module example.com/tools\ngo 1.23\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name  string
+		setup func(t *testing.T, f *fixture)
+	}{
+		{"no module", func(*testing.T, *fixture) {}},
+		{"tools directory without module", func(_ *testing.T, f *fixture) {
+			f.write("tools/README.md", "")
+		}},
+		{"module linked outside repository", func(t *testing.T, f *fixture) {
+			if err := os.MkdirAll(filepath.Join(f.root, "tools"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(filepath.Join(outside, "go.mod"), filepath.Join(f.root, "tools/go.mod")); err != nil {
+				t.Fatal(err)
+			}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFixture(t)
+			in := familyInput()
+			in["generate"] = []string{"go", "run", "generators/shards/main.go", "{shard}"}
+			f.model["inputs"] = []fields{in}
+			f.write("generators/shards/main.go", "package main\n")
+			tc.setup(t, f)
+
+			if pin, ok := generatorPinFor(f.root, "go"); ok || pin.path != "" {
+				t.Fatalf("generatorPinFor = (%+v, %v), want zero pin and false", pin, ok)
+			}
+
+			f.write("go", "#!/bin/sh\n")
+			f.save()
+			var checked []string
+			if _, err := load(t.Context(), f.root, func(path string) { checked = append(checked, path) }); err != nil {
+				t.Fatal(err)
+			}
+			if slices.Contains(checked, "tools/go.mod") {
+				t.Fatalf("missing Go pin recorded tools/go.mod: %v", checked)
+			}
+			byModel, err := ValidationInputsByModel(t.Context(), f.root)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(byModel) != 1 {
+				t.Fatalf("models = %v", byModel)
+			}
+			for _, read := range byModel[0].Paths {
+				if read.Role == "generator tool pin" || read.Path == "tools/go.mod" {
+					t.Fatalf("missing Go pin manufactured a tool pin read: %v", byModel[0].Paths)
+				}
+			}
+			if !slices.Contains(byModel[0].Paths, ReadPath{"go", "generator program"}) {
+				t.Fatalf("missing repository generator program read: %v", byModel[0].Paths)
+			}
+		})
+	}
+}
+
 func TestGoRunOfAPackageIsRefusedForAFamily(t *testing.T) {
 	for _, tc := range []struct {
 		name     string
@@ -74,8 +137,21 @@ func TestGoRunOfAPackageIsRefusedForAFamily(t *testing.T) {
 	}{
 		{"package directory", []string{"go", "run", "./generators/shards", "{shard}"}, "inputs[0].generate[2]"},
 		{"package pattern", []string{"go", "run", "./generators/...", "{shard}"}, "inputs[0].generate[2]"},
+		{"import path", []string{"go", "run", "example.com/x/gen", "{shard}"}, "inputs[0].generate[2]"},
+		{"versioned import path", []string{"go", "run", "example.com/x/gen@v1.0.0", "{shard}"}, "inputs[0].generate[2]"},
+		{"dot package", []string{"go", "run", ".", "{shard}"}, "inputs[0].generate[2]"},
+		{"missing go file", []string{"go", "run", "generators/shards/missing.go", "{shard}"}, "inputs[0].generate[2]"},
+		{"missing second go file", []string{"go", "run", "generators/shards/main.go", "generators/shards/missing.go", "{shard}"}, "inputs[0].generate[3]"},
 		{"package after a flag", []string{"go", "run", "-tags=model", "./generators/shards", "{shard}"}, "inputs[0].generate[3]"},
+		{"package after value flag", []string{"go", "run", "-tags", "tools", "./generators/shards", "{shard}"}, "inputs[0].generate[4]"},
+		{"import path after value flag", []string{"go", "run", "-tags", "tools", "example.com/x/gen", "{shard}"}, "inputs[0].generate[4]"},
+		{"package after a value naming a file", []string{"go", "run", "-modfile", "go.mod", "./generators/shards", "{shard}"}, "inputs[0].generate[4]"},
+		{"import path after double-dash value flag", []string{"go", "run", "--exec", "/bin/env", "example.com/x/gen", "{shard}"}, "inputs[0].generate[4]"},
+		{"import path after flag terminator", []string{"go", "run", "-race", "--", "example.com/x/gen", "{shard}"}, "inputs[0].generate[4]"},
 		{"control: files after a flag", []string{"go", "run", "-tags=model", "generators/shards/main.go", "{shard}"}, ""},
+		{"control: files after value flag", []string{"go", "run", "-tags", "tools", "generators/shards/main.go", "{shard}"}, ""},
+		{"control: value naming a directory", []string{"go", "run", "-tags", "generators", "generators/shards/main.go", "{shard}"}, ""},
+		{"control: files after bool and value flags", []string{"go", "run", "-race", "-tags", "tools", "--", "generators/shards/main.go", "{shard}"}, ""},
 		{"control: directory after the file", []string{"go", "run", "generators/shards/main.go", "generators", "{shard}"}, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
