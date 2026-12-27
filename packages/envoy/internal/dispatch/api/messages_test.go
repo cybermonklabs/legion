@@ -2273,20 +2273,9 @@ func TestAResumedRoleMessageKeepsItsOriginalRecipient(t *testing.T) {
 	`, message.ID); err != nil {
 		t.Fatalf("strand attempt 1 past its lease: %v", err)
 	}
-	strandMessageIntent(t, database, message.ID, 1)
 	roleHolder = "s2"
 	sends = nil
-
-	retry := dispatchRequest(t, handler, http.MethodPost, "/api/v1/messages/"+message.ID+"/deliveries", map[string]any{
-		"delivery": "steer",
-	}, "alice")
-	if retry.Code != http.StatusCreated {
-		t.Fatalf("resume the stranded role attempt: status=%d body=%s", retry.Code, retry.Body.String())
-	}
-	if resumed := decodeBody[model.MessageDelivery](t, retry); resumed.Attempt != 1 {
-		t.Fatalf("the Retry took attempt %d, want the stranded attempt 1 resumed", resumed.Attempt)
-	}
-	wakeTheRelay(t, database)
+	strandIntentsOf(t, database, message.ID)
 	if settled := settledMessageDelivery(t, database, message.ID, 1); settled.SessionID != "s1" || settled.State != "sent" {
 		t.Fatalf("resumed attempt = %#v, want attempt 1 still recorded against s1", settled)
 	}

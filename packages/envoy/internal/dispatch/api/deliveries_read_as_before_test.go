@@ -218,7 +218,7 @@ func TestTheDeliveriesOfACommentAndAMessageReadAsBefore(t *testing.T) {
 		rows = append(rows, readAsBeforeRow{name: name, rig: rig, message: id})
 	}
 	{
-		const name = "a message's older attempt sent after a Retry's attempt of the same mode landed"
+		const name = "a message's older attempt whose message a Retry's attempt delivered"
 		releaseFirst := listener.stall(t, name, 1)
 		answered := rig.issueMessageInBackground(t, name, "session:s-message-retried")
 		id := rig.messageWithFirstAttempt(t, name, true)
@@ -480,7 +480,7 @@ func assertReadAsBeforeIntentStates(t *testing.T, rows []readAsBeforeRow) {
 		"a direct message answered 400 by the listener":                                                          {model.IntentFailed},
 		"a role message answered 404 role_not_kept past the role holder wait":                                    {model.IntentFailed},
 		"an issue message deleted before its send":                                                               {model.IntentFailed},
-		"a message's older attempt sent after a Retry's attempt of the same mode landed":                         {model.IntentSent, model.IntentSent},
+		"a message's older attempt whose message a Retry's attempt delivered":                                    {model.IntentRefused, model.IntentSent},
 		"a direct message whose send the listener never answered, past the take-over window":                     {model.IntentFailed},
 		"a mention whose send the listener never answered, past the take-over window":                            {model.IntentFailed},
 		"a mention on a server with no listener configured":                                                      {model.IntentFailed},
