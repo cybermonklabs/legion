@@ -59,12 +59,7 @@
 #                     runs, go to wal-io.tsv (wal_io_start). Then the run's updates of issues on
 #                     dispatch since right before continuation-cost and how many of them were
 #                     heap-only, to issues-updates.tsv (issues_updates). With CONTINUATION_SQL_AFTER, its SQL file then runs on
-#                     dispatch (the SQL hooks, below). Then, where the judge gave a verdict, once the
-#                     reads' continuations are truncated and issues vacuumed, loadgen
-#                     continuation-writes on dispatch: each kind's 1,000 writes on issues of P01
-#                     without the triggers of issue_list_times, with them and without them again,
-#                     into writes/, with checkpoint_timeout and max_wal_size put back as they were
-#                     after it (measure_writes), whose figures no term judges. The
+#                     dispatch (the SQL hooks, below). The
 #                     stack's PostgreSQL log, whose checkpoints the judge names on each group they
 #                     fell in, then goes to pg-log.tar.gz, before the verdict.
 #   negative-control  the same as cost, its SQL hooks among it, without the built-server test and the
@@ -112,9 +107,7 @@
 #                     and chunk summary.json names; the copy's PostgreSQL log is not on the Job's
 #                     machine, so the run reads its checkpoints from pg_control_checkpoint()
 #                     (-checkpoint-poll). Then the run's updates of issues on the copy and how many
-#                     were heap-only (issues_updates), and, where the judge gave a verdict, the write
-#                     phases on the copy as cost runs them (measure_writes), on issues of its largest
-#                     project. Only the data's source, the preflight's expectations, the limited
+#                     were heap-only (issues_updates). Only the data's source, the preflight's expectations, the limited
 #                     caller and the checkpoints' source differ from cost.
 #   bed JOB           the submitter's, in its own pod, once the Job JOB's pod has a node: the bed the
 #                     run measures on, which the Job cannot read from inside its pod, to bed.json and
@@ -225,8 +218,206 @@
 set -Eeuo pipefail
 
 job_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
-# shellcheck source=run-common.sh
-. "$job_dir/run-common.sh" continuation-run CONTINUATION
+note() { printf 'continuation-run: %s\n' "$*" >&2; }
+
+finished=false
+err_line="" err_cmd=""
+
+copy_logs() {
+  [ -n "${bucket:-}" ] && [ -d "${work:-}" ] || return 0
+  local dirs=() d
+  for d in out root/logs root/pg/log testpg; do [ ! -d "$work/$d" ] || dirs+=("$d"); done
+  ((${#dirs[@]} > 0)) || return 0
+  if tar -C "$work" --exclude='testpg/data' --exclude='*.tgz' --exclude='*.gz' -czf "$work/logs.tgz" "${dirs[@]}" 2>/dev/null &&
+    gcloud storage cp --quiet "$work/logs.tgz" "$bucket/logs.tgz" >/dev/null 2>&1; then
+    note "the logs are at $bucket/logs.tgz"
+  else
+    note "the logs could not be copied to $bucket/logs.tgz"
+  fi
+}
+
+stop_test_pg() {
+  [ -n "${test_pgdata:-}" ] || return 0
+  "$pg_bin/pg_ctl" -D "$test_pgdata" -m fast -w stop >/dev/null 2>&1 || true
+  test_pgdata=""
+}
+
+finish() {
+  local status=$1 why=${2:-}
+  finished=true
+  stop_started
+  copy_logs
+  if ((status == 0)); then
+    printf 'continuation-run: %s pass\n' "$mode"
+  else
+    printf 'continuation-run: %s fail: %s\n' "$mode" "$why"
+  fi
+  exit "$status"
+}
+
+fail() {
+  note "FAILED: $*"
+  finish 4 "$*"
+}
+
+on_exit() {
+  local rc=$?
+  [ "$finished" = false ] || return 0
+  finished=true
+  stop_started
+  copy_logs
+  printf 'continuation-run: %s fail: the run stopped at line %s (%s) with status %s\n' "$mode" "${err_line:-?}" "${err_cmd:-?}" "$rc"
+  ((rc >= 128)) || rc=4
+  exit "$rc"
+}
+
+set_end_traps() {
+  trap 'err_line=$LINENO err_cmd=$BASH_COMMAND' ERR
+  trap on_exit EXIT
+
+  trap 'exit 143' TERM INT
+}
+
+upload() {
+  local f
+  for f in "$@"; do
+    gcloud storage cp --quiet "$f" "$bucket/$(basename -- "$f")" >/dev/null || fail "could not copy $f to $bucket"
+  done
+}
+
+logged() {
+  local name=$1
+  shift
+  "$@" 2>&1 | tee "$out/$name.log"
+  return "${PIPESTATUS[0]}"
+}
+
+fetch_commit() {
+  git -C "$src" cat-file -e "$1^{commit}" 2>/dev/null && return 0
+  local try
+  for try in 1 2 3 4 5; do
+    git -C "$src" fetch -q --depth 1 origin "$1" && return 0
+    sleep $((try * 10))
+  done
+  fail "could not fetch $1 from $(git -C "$src" remote get-url origin)"
+}
+
+cgroup_reading() {
+  local cpu mem peak c=/sys/fs/cgroup
+  if [ -r "$c/cpu.max" ]; then
+    cpu=$(cat "$c/cpu.max")
+    mem=$(cat "$c/memory.max" 2>/dev/null || echo -)
+    peak=$(cat "$c/memory.peak" 2>/dev/null || echo -)
+  else
+    cpu="$(cat "$c/cpu/cpu.cfs_quota_us" 2>/dev/null || echo -) $(cat "$c/cpu/cpu.cfs_period_us" 2>/dev/null || echo -)"
+    mem=$(cat "$c/memory/memory.limit_in_bytes" 2>/dev/null || echo -)
+    peak=$(cat "$c/memory/memory.max_usage_in_bytes" 2>/dev/null || echo -)
+  fi
+  printf 'at=%s cpu_requested=%s cpu_limit=%s memory_limit_bytes=%s cgroup_cpu="%s" cgroup_memory_limit=%s cgroup_memory_peak=%s nproc=%s mem_total="%s" dev_shm_bytes=%s\n' \
+    "$(date -u +%FT%TZ)" "${CONTINUATION_CPU_REQUESTED:-?}" "$cpus" "${CONTINUATION_MEMORY_BYTES:-?}" "$cpu" "$mem" "$peak" \
+    "$(nproc)" "$(awk '/^MemTotal:/ { print $2, $3 }' /proc/meminfo)" "$(df -B1 --output=size /dev/shm 2>/dev/null | tail -n 1 | tr -d ' ' || echo -)"
+}
+
+wal_io_sampler=""
+
+wal_io_start() {
+  local sql="select to_char(now() at time zone 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"'), backend_type, context,
+  coalesce(writes, 0), coalesce(write_time, 0), coalesce(fsyncs, 0), coalesce(fsync_time, 0)
+  from pg_stat_io where object = 'wal'"
+  printf 'at\tbackend_type\tcontext\twrites\twrite_ms\tfsyncs\tfsync_ms\n' >"$out/wal-io.tsv"
+  (
+    trap - EXIT ERR
+    while :; do
+      "$pg_bin/psql" -X -q -A -t -F $'\t' -d "postgres://postgres@127.0.0.1:$1/postgres?sslmode=disable" -c "$sql" >>"$out/wal-io.tsv" 2>/dev/null || true
+      sleep 15
+    done
+  ) &
+  wal_io_sampler=$!
+}
+wal_io_stop() {
+  [ -n "$wal_io_sampler" ] || return 0
+  kill "$wal_io_sampler" 2>/dev/null || true
+  wait "$wal_io_sampler" 2>/dev/null || true
+  wal_io_sampler=""
+}
+
+disk_reading() {
+  local pgdata=$LOADTEST_ROOT/pg/data dev
+  dev=$(findmnt -no SOURCE --target "$pgdata" 2>/dev/null || true)
+  {
+    printf 'data directory: %s\n' "$(readlink -f -- "$pgdata")"
+    findmnt -no SOURCE,FSTYPE,OPTIONS --target "$pgdata" || true
+    df -h "$pgdata" || true
+    printf '%s\n' "$1"
+    lsblk -o NAME,MODEL,SIZE,ROTA,MOUNTPOINTS || true
+    printf 'cpu: %s, %s vCPUs on the node\n' "$(awk -F': ' '/^model name/ { print $2; exit }' /proc/cpuinfo)" "$(grep -c '^processor' /proc/cpuinfo)"
+  } >"$out/disk.txt" 2>&1
+  "$pg_bin/pg_test_fsync" -s 5 -f "$pgdata/../pg_test_fsync.out" >"$out/pg_test_fsync.txt" 2>&1 ||
+    note "pg_test_fsync failed (pg_test_fsync.txt)"
+  rm -f -- "$pgdata/../pg_test_fsync.out"
+  upload "$out/disk.txt" "$out/pg_test_fsync.txt"
+  note "the data directory's disk: $(sed -n 2p "$out/disk.txt"); pg_test_fsync, one 8 kB write: $(grep -m1 '^ *fdatasync ' "$out/pg_test_fsync.txt" | tr -s ' ')"
+  disk_on_data_volume "$dev"
+}
+
+check_stack_collation() {
+  local port=$1 db=$2 collation collate ctype provider file=$out/collation-$2.tsv
+  collation=$("$pg_bin/psql" -X -v ON_ERROR_STOP=1 -At -F $'\t' \
+    -d "postgres://postgres@127.0.0.1:$port/$db?sslmode=disable" \
+    -c 'select datcollate, datctype, datlocprovider from pg_database where datname = current_database()') ||
+    fail "could not read the collation of $db"
+  IFS=$'\t' read -r collate ctype provider <<<"$collation"
+  printf 'database\tdatcollate\tdatctype\tdatlocprovider\n%s\t%s\n' "$db" "$collation" >"$file"
+  upload "$file"
+  collate=${collate//-/}
+  ctype=${ctype//-/}
+  [[ ${collate,,} = en_us.utf8 && ${ctype,,} = en_us.utf8 && $provider = c ]] ||
+    fail "$db must use en_US.UTF-8 for collation and ctype with the libc provider (collation-$db.tsv); use a fresh LOADTEST_ROOT and reseed; existing databases are not changed"
+}
+
+test_pg_port=5432
+
+start_test_pg() {
+  local version extensions settings collation ci=$src/.github/scripts/postgres-service-settings.sh options
+  options=$(bash "$ci" --command) || fail "$ci --command printed no command line"
+  [[ $options == "postgres -c "* ]] || fail "$ci --command printed '$options', not a postgres command line"
+  options=${options#postgres }
+  test_pgdata=$work/testpg/data
+  mkdir -p -- "$work/testpg" "$work/locale"
+  localedef -i en_US -f UTF-8 "$work/locale/en_US.UTF-8" >"$work/testpg/localedef.log" 2>&1 ||
+    fail "localedef could not compile en_US.UTF-8 into $work/locale (testpg/localedef.log)"
+  LOCPATH=$work/locale "$pg_bin/initdb" -D "$test_pgdata" -U postgres --auth=trust -E UTF8 --locale-provider=libc --locale=en_US.UTF-8 \
+    >"$work/testpg/initdb.log" 2>&1 || fail "initdb of the Job's Postgres failed (testpg/initdb.log)"
+  cat >>"$test_pgdata/postgresql.conf" <<EOF
+
+# continuation-run.sh: on 127.0.0.1 alone, no socket path; CI's settings are pg_ctl's -o.
+listen_addresses = '127.0.0.1'
+port = $test_pg_port
+unix_socket_directories = ''
+EOF
+  LOCPATH=$work/locale "$pg_bin/pg_ctl" -D "$test_pgdata" -o "$options" -l "$work/testpg/postgres.log" -w -t 120 start >/dev/null ||
+    fail "the Job's Postgres did not start (testpg/postgres.log)"
+  test_db="postgres://postgres@127.0.0.1:$test_pg_port/postgres?sslmode=disable"
+  version=$("$pg_bin/psql" -X -At -d "$test_db" -c 'select version()') || fail "the Job's Postgres answers no select version()"
+  [[ $version == "PostgreSQL 18"* ]] || fail "the Job's Postgres is '$version', not PostgreSQL 18"
+  extensions=$("$pg_bin/psql" -X -At -d "$test_db" -c "select name || ' ' || default_version from pg_available_extensions where name in ('vector', 'btree_gin', 'pg_stat_statements') order by name") ||
+    fail "the Job's Postgres lists no extensions"
+  grep -q '^vector ' <<<"$extensions" || fail "the Job's Postgres has no pgvector (vector), which Dispatch's migrations create"
+  settings=$("$pg_bin/psql" -X -At -d "$test_db" -c "select string_agg(name || '=' || setting, ' ' order by name) from pg_settings where source = 'command line'") ||
+    fail "the Job's Postgres lists no settings"
+  collation=$("$pg_bin/psql" -X -At -d "$test_db" -c "select 'datcollate=' || datcollate || ' datctype=' || datctype || ' datlocprovider=' || datlocprovider::text from pg_database where datname = 'postgres'") ||
+    fail "the Job's Postgres names no collation of its database postgres"
+  printf "version: %s\navailable extensions:\n%s\nstarted with: pg_ctl -o '%s' (.github/scripts/postgres-service-settings.sh --command)\nsettings from its command line: %s\ndatabase postgres: %s\n" \
+    "$version" "  ${extensions//$'\n'/$'\n  '}" "$options" "$settings" "$collation" >"$out/testpg.txt"
+  upload "$out/testpg.txt"
+}
+
+test_verdict() {
+  awk -v t="$2" '
+    $1 == "---" && $2 == "SKIP:" && index($3, t "/") == 1 { sub_skip = 1 }
+    $1 == "---" && $3 == t { v = $2; sub(/:$/, "", v) }
+    END { if (v == "") v = "none"; else if (sub_skip && v == "PASS") v = "SKIP"; print v }' "$1"
+}
 hex40='^[0-9a-f]{40}$'
 gs_object='^gs://[a-z0-9][a-z0-9._-]*[a-z0-9](/[A-Za-z0-9._-]+)+$'
 pg_bin=/usr/lib/postgresql/18/bin
@@ -530,7 +721,6 @@ stop_started() {
   drop_rank_index || note "could not drop disposable index public.$rank_index_name (rank-index-build.log)"
   stop_syncer
   wal_io_stop
-  writes_settings_restore || note "could not put checkpoint_timeout and max_wal_size back (writes-settings.log)"
   stop_own_dispatch
   stop_test_pg
 }
@@ -553,7 +743,6 @@ run_tests() {
     echo "$*"
   ))\$"
   note "$name: $*"
-  # shellcheck disable=SC2154 # start_test_pg (run-common.sh) sets test_db
   (cd -- "$dir" && DISPATCH_TEST_DATABASE_URL=$test_db \
     "$bin" -test.count=1 -test.v -test.timeout="$test_timeout" -test.run "$re") >"$out/$name.test.log" 2>&1 || rc=$?
   upload "$out/$name.test.log"
@@ -782,31 +971,22 @@ PY
 )
 
 copy_preflight() {
-  local pgfile=$1 missing capability writes=$src/packages/envoy/loadtest/continuation-writes-capabilities.sql
-  [ -f "$writes" ] || fail "the tree at $head_commit holds no $writes; no copy change was attempted"
+  local pgfile=$1 missing capability
   if ! missing=$(
-    {
-      printf "begin transaction read only;\nset local continuation.preflight = 'before-boot';\nwith writes(capability) as (\n"
-      cat -- "$writes"
-      cat <<'SQL'
-), identity as (
+    PGOPTIONS='-c statement_timeout=30000' pgfile_psql "$pgfile" -qAt <<'SQL'
+begin transaction read only;
+with identity as (
   select rolsuper from pg_roles where rolname = current_user
-), needs(capability) as (
-  select capability from writes
-  union all select 'ALTER SYSTEM enabled (allow_alter_system)' where coalesce(current_setting('allow_alter_system', true), 'on') <> 'on'
-  union all select 'completed-checkpoint count for -checkpoint-poll (pg_stat_checkpointer.num_done, PostgreSQL 18 or later)'
-    where current_setting('server_version_num')::integer < 180000
-  union all select 'pg_walinspect available to install (pg_available_extensions)'
-    where not exists (select from pg_extension where extname = 'pg_walinspect')
-      and not exists (select from pg_available_extensions where name = 'pg_walinspect')
 ), failures(capability) as (
   select 'superuser login (copy mode runs as the copy pod''s POSTGRES_USER)' from identity where not rolsuper
-  union all select capability from needs, identity where rolsuper
+  union all select 'PostgreSQL 18 or later, for the completed-checkpoint count of -checkpoint-poll (pg_stat_checkpointer.num_done)'
+    from identity where rolsuper and current_setting('server_version_num')::integer < 180000
+  union all select 'writable primary database'
+    from identity where rolsuper and (pg_is_in_recovery() or current_setting('default_transaction_read_only') <> 'off')
 )
 select capability from failures order by capability;
 rollback;
 SQL
-    } | PGOPTIONS='-c statement_timeout=30000' pgfile_psql "$pgfile" -qAt
   ); then
     fail "could not read the copy's required capabilities; no copy change was attempted"
   fi
@@ -815,54 +995,6 @@ SQL
       printf 'continuation-run: copy is missing capability: %s\n' "$capability" >&2
     done <<<"$missing"
     fail "the copy lacks required capabilities; no copy change was attempted"
-  fi
-}
-
-writes_settings_pgfile=""
-writes_settings_keep() {
-  pgfile_psql "$1" -q -At -F $'\t' -c "select n.name, coalesce((select f.setting from pg_file_settings f
-      where f.name = n.name and f.sourcefile like '%postgresql.auto.conf' and f.error is null order by f.seqno desc limit 1), '')
-    from unnest(array['checkpoint_timeout', 'max_wal_size']) as n (name)" >"$out/writes-settings.tsv" ||
-    fail "could not read checkpoint_timeout and max_wal_size before the write phases"
-  writes_settings_pgfile=$1
-  upload "$out/writes-settings.tsv"
-}
-writes_settings_restore() {
-  [ -n "$writes_settings_pgfile" ] || return 0
-  local pgfile=$writes_settings_pgfile name value rc=0
-  local -a statements=()
-  while IFS=$'\t' read -r name value; do
-    if [ -n "$value" ]; then
-      statements+=(-c "alter system set $name = '${value//\'/\'\'}'")
-    else
-      statements+=(-c "alter system reset $name")
-    fi
-  done <"$out/writes-settings.tsv"
-  PGCONNECT_TIMEOUT=3 PGOPTIONS='-c statement_timeout=3000 -c lock_timeout=3000' \
-    pgfile_psql "$pgfile" -q "${statements[@]}" -c 'select pg_reload_conf()' >"$out/writes-settings.log" 2>&1 || rc=$?
-  ((rc == 0)) || return "$rc"
-  writes_settings_pgfile=""
-}
-
-measure_writes() {
-  local url=$1 pgfile=$2 project=$3
-  writes_settings_keep "$pgfile"
-  logged writes-setup pgfile_psql "$pgfile" -q \
-    -c 'create extension if not exists pg_walinspect' -c "alter system set checkpoint_timeout = '30min'" \
-    -c "alter system set max_wal_size = '16GB'" -c 'select pg_reload_conf()' \
-    -c 'truncate issue_continuations, issue_continuation_keys' -c 'vacuum (analyze) issues' ||
-    fail "could not ready the database for the write phases (writes-setup.log)"
-  mkdir -p -- "$out/writes"
-  sync_outputs "$out/writes" "$bucket/writes" &
-  syncer=$!
-  writes_rc=0
-  logged_runner writes continuation-writes -url "$url" -pg-file "$pgfile" -project "$project" -out "$out/writes" -node "$node" || writes_rc=$?
-  stop_syncer
-  writes_settings_restore || fail "could not put checkpoint_timeout and max_wal_size back after the write phases (writes-settings.log)"
-  gcloud storage rsync --quiet "$out/writes" "$bucket/writes" >/dev/null || fail "could not copy $out/writes to $bucket/writes"
-  upload "$out/writes.log" "$out/writes-settings.log"
-  if ((writes_rc != 0)) || ! grep -qx 'continuation-writes: done' "$out/writes.log"; then
-    fail "loadgen continuation-writes exited $writes_rc: $(grep -v '^[[:space:]]*$' "$out/writes.log" | tail -n 1) (writes.log)"
   fi
 }
 
@@ -1030,7 +1162,7 @@ run_cost() {
   logged start "$lt/stack.sh" start || fail "stack.sh start failed (start.log)"
   pg_port=$(jq -er .ports.postgres "$stack_json") || fail "stack.json records no Postgres port"
   check_stack_collation "$pg_port" template1
-  disk_reading disk_on_data_volume "data volume: ${CONTINUATION_PG_DISK:-none}, storage class ${CONTINUATION_PG_CLASS:-none}"
+  disk_reading "data volume: ${CONTINUATION_PG_DISK:-none}, storage class ${CONTINUATION_PG_CLASS:-none}"
   LOADTEST_ISSUE_LIST_ISSUES=$issues logged seed "$lt/stack.sh" seed --corpus issue-list-scale ||
     fail "stack.sh seed --corpus issue-list-scale failed (seed.log)"
   grep -q 'seed done in' "$out/seed.log" || fail "stack.sh seed --corpus issue-list-scale did not say the seed was done (seed.log)"
@@ -1076,9 +1208,6 @@ run_cost() {
   upload "$out/cgroup-start.txt" "$out/cgroup-end.txt" "$out/wal-io.tsv"
   issues_updates "$before" pgfile_psql "$pgfile"
   run_sql_hook after "$pg_port" dispatch
-  if [ "$mode" = cost ] && grep -qE '^continuation-judge: (PASS|FAIL)' "$out/cost.log"; then
-    measure_writes "http://127.0.0.1:$dispatch_port" "$pgfile" P01
-  fi
   tar -czf "$out/pg-log.tar.gz" -C "$LOADTEST_ROOT/pg" log
   upload "$out/pg-log.tar.gz"
   cost_verdict "${why[@]}"
@@ -1147,9 +1276,6 @@ run_copy() {
   cgroup_reading >"$out/cgroup-end.txt"
   upload "$out/cgroup-start.txt" "$out/cgroup-end.txt"
   issues_updates "$before" pgfile_psql "$pgfile"
-  if grep -qE '^continuation-judge: (PASS|FAIL)' "$out/cost.log"; then
-    measure_writes "http://127.0.0.1:$port" "$pgfile" "$project"
-  fi
   cost_verdict
 }
 
@@ -1193,7 +1319,7 @@ cpus=${CONTINUATION_CPUS:-}
 node=${CONTINUATION_NODE:-}
 work=${CONTINUATION_WORK:-/scratch}
 test_timeout=${CONTINUATION_TEST_TIMEOUT:-2h}
-syncer="" own_dispatch="" built_verdict="" cost_rc=0 writes_rc=0 lt="" stack_json=""
+syncer="" own_dispatch="" built_verdict="" cost_rc=0 lt="" stack_json=""
 
 export HOME=$work/home TMPDIR=$work/tmp GOCACHE=$work/go-build GOMODCACHE=$work/go-mod CLOUDSDK_CONFIG=$work/gcloud GOTOOLCHAIN=local
 mkdir -p -- "$HOME" "$TMPDIR" "$GOCACHE" "$GOMODCACHE" "$CLOUDSDK_CONFIG" "$work/out"

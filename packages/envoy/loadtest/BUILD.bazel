@@ -43,7 +43,6 @@ go_library(
         "continuation_judge.go",
         "continuation_quiet.go",
         "continuation_summary.go",
-        "continuation_writes.go",
         "copymeta.go",
         "curves.go",
         "curvetrend.go",
@@ -55,7 +54,6 @@ go_library(
         "guard.go",
         "hold_check.go",
         "issuelist.go",
-        "kinds.go",
         "live.go",
         "lockprobe.go",
         "locksampler.go",
@@ -144,7 +142,6 @@ go_library(
         "vm/sample.sh",
         "open-docs-2026-11-30.json",
         "testdata/rosterfront/sessions.json",
-        "continuation-writes-capabilities.sql",
     ],
     importpath = "github.com/sjawhar/envoy/loadtest",
     visibility = ["//visibility:private"],
@@ -287,14 +284,10 @@ go_test(
         "continuation_measurement_test.go",
         "continuation_run_test.go",
         "continuation_test.go",
-        "continuation_writes_cleanup_test.go",
-        "continuation_writes_functions_test.go",
-        "continuation_writes_test.go",
         "guard_test.go",
         "heaponly_test.go",
         "hold_check_test.go",
         "issuelist_test.go",
-        "kinds_test.go",
         "lists_test.go",
         "loopseed_check_test.go",
         "loopseed_export_test.go",
@@ -338,7 +331,6 @@ go_test(
         "//packages/envoy/cmd/dispatch",  # keep
         "//packages/envoy/cmd/listener",  # keep
         "//packages/envoy/cmd/listener:listener_test_identity_armed",  # keep
-        "job/run-common.sh",  # keep
         "job/continuation-run.sh",  # keep
         ":common_scripts",  # keep
         "//bazel/postgres",  # keep

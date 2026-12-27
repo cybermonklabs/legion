@@ -13,7 +13,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
-	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -341,6 +340,19 @@ func continuationPostgres(t *testing.T) (string, string) {
 	return bin, fmt.Sprintf("postgresql://postgres@127.0.0.1:%d/postgres?sslmode=disable", port)
 }
 
+func scriptDefinitions(t *testing.T, path string) string {
+	t.Helper()
+	source, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	definitions, _, found := strings.Cut(string(source), "# ---- main ")
+	if !found {
+		t.Fatalf("%s holds no line # ---- main to end its definitions", path)
+	}
+	return definitions
+}
+
 func continuationShellCommand(t *testing.T, bin, dsn, body string) (*exec.Cmd, string) {
 	t.Helper()
 	work := t.TempDir()
@@ -359,13 +371,6 @@ func continuationShellCommand(t *testing.T, bin, dsn, body string) (*exec.Cmd, s
 	if err := os.WriteFile(filepath.Join(migrationDir, "20261218234549_issues_rank_list_order.up.sql"), migration, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	loadtestDir := filepath.Join(work, "src", "packages", "envoy", "loadtest")
-	if err := os.MkdirAll(loadtestDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(loadtestDir, "continuation-writes-capabilities.sql"), []byte(writesCapabilitiesStatement), 0o600); err != nil {
-		t.Fatal(err)
-	}
 	script := scriptDefinitions(t, continuationRunScript) + `
 work=$TEST_WORK out=$TEST_WORK/out src=$TEST_WORK/src head_commit=fixture mode=copy
 pg_bin=$TEST_PGBIN pgfile=$TEST_WORK/pg-url
@@ -374,13 +379,6 @@ mkdir -p "$out"
 upload() { :; }
 ` + body
 	path := filepath.Join(work, "run.sh")
-	common, err := os.ReadFile("job/run-common.sh")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(work, "run-common.sh"), common, 0o600); err != nil {
-		t.Fatal(err)
-	}
 	if err := testexec.WriteFile(path, []byte(script), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -419,30 +417,17 @@ func TestContinuationCopyPostgresSafety(t *testing.T) {
 	}
 	execute(`
 create role copy_credential login password 'copy-secret:@/ %';
-create role copy_probe login replication;
+create role copy_probe login;
 create table issues (rank text, created_at timestamptz, key text, project_key text, status text);
 insert into issues select n::text, now(), 'P-' || n, 'P', 'open' from generate_series(1, 1000) n;
 create index issues_rank_list_order on issues (rank, created_at, key collate "C") include (project_key, status);
 create table schema_migrations (version bigint primary key);
 insert into schema_migrations values (20261218234549);
-create schema walinspect;
-create extension pg_walinspect schema walinspect;
-grant usage on schema walinspect to copy_probe;
 alter schema public owner to postgres;
 revoke create on schema public from public;
 grant usage, create on schema public to copy_probe;
 alter table issues owner to copy_probe;
-create table events (key text);
-grant select on events to copy_probe;
-create table issue_list_times (key text primary key, updated_at timestamptz, closed_at timestamptz);
-alter table issue_list_times owner to copy_probe;
 grant pg_checkpoint, pg_read_all_stats to copy_probe;
-revoke execute on function pg_catalog.pg_create_physical_replication_slot(name, boolean, boolean),
-  pg_catalog.pg_current_wal_lsn(), pg_catalog.pg_stat_force_next_flush(), pg_catalog.pg_stat_clear_snapshot() from public;
-grant execute on function pg_catalog.pg_create_physical_replication_slot(name, boolean, boolean),
-  pg_catalog.pg_current_wal_lsn(), pg_catalog.pg_stat_force_next_flush(), pg_catalog.pg_stat_clear_snapshot() to copy_probe;
-grant execute on function walinspect.pg_get_wal_records_info(pg_lsn, pg_lsn),
-  walinspect.pg_get_wal_block_info(pg_lsn, pg_lsn, boolean) to copy_probe;
 `)
 	parsed, err := url.Parse(dsn)
 	if err != nil {
@@ -677,30 +662,6 @@ grant insert on index_builds to copy_probe;`)
 		execute(`grant pg_checkpoint to copy_probe`)
 	})
 
-	missingCapabilities := func(t *testing.T, connURL string) []string {
-		t.Helper()
-		conn, err := pgx.Connect(ctx, connURL)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer func() { _ = conn.Close(ctx) }()
-		var missing []string
-		if err := conn.QueryRow(ctx, writesMissingCapabilitiesStatement).Scan(&missing); err != nil {
-			t.Fatal(err)
-		}
-		return missing
-	}
-
-	t.Run("the write phases' capability list names a login that is not a superuser and nothing a superuser holds", func(t *testing.T) {
-		if missing := missingCapabilities(t, dsn); len(missing) != 0 {
-			t.Fatalf("the list named %q for a superuser on a server that meets every need", missing)
-		}
-		want := []string{"superuser login (the write phases run as the database's superuser)"}
-		if missing := missingCapabilities(t, probe.String()); !slices.Equal(missing, want) {
-			t.Fatalf("the list named %q for a login that holds every right but is no superuser, want %q", missing, want)
-		}
-	})
-
 	t.Run("copy mode refuses a login that is not a superuser before any change", func(t *testing.T) {
 		out, err, _ := runContinuationShell(t, bin, probe.String(), `copy_preflight "$pgfile"`)
 		if err == nil || !strings.Contains(out, "superuser") || strings.Count(out, "copy is missing capability") != 1 {
@@ -709,78 +670,18 @@ grant insert on index_builds to copy_probe;`)
 		assertServing()
 	})
 
-	t.Run("copy mode takes a superuser on a copy the head's migrations have not reached", func(t *testing.T) {
+	t.Run("copy mode takes a superuser and refuses one whose sessions cannot write", func(t *testing.T) {
 		out, err, _ := runContinuationShell(t, bin, dsn, `copy_preflight "$pgfile"`)
 		if err != nil {
-			t.Fatalf("a superuser on a migrated copy: %v\n%s", err, out)
-		}
-		execute(`alter table issue_list_times rename to issue_list_times_of_a_later_migration; drop extension pg_walinspect`)
-		out, err, _ = runContinuationShell(t, bin, dsn, `copy_preflight "$pgfile"`)
-		strict := missingCapabilities(t, dsn)
-		beforeBoot, query := probe, probe.Query()
-		query.Set("options", "-c continuation.preflight=before-boot")
-		beforeBoot.RawQuery = strings.ReplaceAll(query.Encode(), "+", "%20")
-		probeBeforeBoot := missingCapabilities(t, beforeBoot.String())
-		execute(`alter table issue_list_times_of_a_later_migration rename to issue_list_times;
-create extension pg_walinspect schema walinspect;
-grant execute on function walinspect.pg_get_wal_records_info(pg_lsn, pg_lsn),
-  walinspect.pg_get_wal_block_info(pg_lsn, pg_lsn, boolean) to copy_probe`)
-		if err != nil {
-			t.Fatalf("a superuser on a copy that has no issue_list_times or pg_walinspect yet: %v\n%s", err, out)
-		}
-		walinspectNeeds := []string{"pg_get_wal_block_info(pg_lsn, pg_lsn, boolean) of pg_walinspect", "pg_get_wal_records_info(pg_lsn, pg_lsn) of pg_walinspect"}
-		if got := slices.Sorted(slices.Values(strict)); !slices.Equal(got, walinspectNeeds) {
-			t.Errorf("after the boot, the list named %q for a superuser on a database without pg_walinspect, want its functions alone, %q", got, walinspectNeeds)
-		}
-		if want := []string{"superuser login (the write phases run as the database's superuser)"}; !slices.Equal(probeBeforeBoot, want) {
-			t.Errorf("before the boot, the list named %q for a login that is no superuser, want %q", probeBeforeBoot, want)
+			t.Fatalf("a superuser on a writable primary: %v\n%s", err, out)
 		}
 		execute(`alter role postgres set default_transaction_read_only = on`)
 		out, err, _ = runContinuationShell(t, bin, dsn, `copy_preflight "$pgfile"`)
 		execute(`alter role postgres reset default_transaction_read_only`)
-		if err == nil || !strings.Contains(out, "writable primary database") {
-			t.Fatalf("a superuser whose sessions start read-only: err=%v output=%q, want the write phases' need named", err, out)
+		if err == nil || !strings.Contains(out, "writable primary database") || strings.Count(out, "copy is missing capability") != 1 {
+			t.Fatalf("a superuser whose sessions start read-only: err=%v output=%q, want that need named", err, out)
 		}
 		assertServing()
-	})
-
-	t.Run("copy mode refuses an installed pg_walinspect that lacks a function the write phases call", func(t *testing.T) {
-		execute(`drop extension pg_walinspect; create extension pg_walinspect schema walinspect version '1.0'`)
-		out, err, _ := runContinuationShell(t, bin, dsn, `copy_preflight "$pgfile"`)
-		execute(`drop extension pg_walinspect; create extension pg_walinspect schema walinspect;
-grant execute on function walinspect.pg_get_wal_records_info(pg_lsn, pg_lsn),
-  walinspect.pg_get_wal_block_info(pg_lsn, pg_lsn, boolean) to copy_probe`)
-		want := "copy is missing capability: pg_get_wal_block_info(pg_lsn, pg_lsn, boolean) of pg_walinspect"
-		if err == nil || !strings.Contains(out, want) || strings.Count(out, "copy is missing capability") != 1 {
-			t.Fatalf("a superuser on a copy whose pg_walinspect is version 1.0: err=%v output=%q, want the one refusal %q", err, out, want)
-		}
-		assertServing()
-	})
-
-	t.Run("settings restored after failure", func(t *testing.T) {
-		execute(`alter system set max_wal_size = '2GB'`)
-		execute(`alter system reset checkpoint_timeout`)
-		out, err, _ := runContinuationShell(t, bin, dsn, `
-set_end_traps
-writes_settings_keep "$pgfile"
-pgfile_psql "$pgfile" -q -c "alter system set checkpoint_timeout = '30min'" -c "alter system set max_wal_size = '16GB'" -c 'select pg_reload_conf()'
-pgfile_psql "$pgfile" -qAt -c "select string_agg(setting, ',' order by name) from pg_file_settings where sourcefile like '%postgresql.auto.conf' and name in ('checkpoint_timeout', 'max_wal_size')"
-false
-`)
-		if err == nil || !strings.Contains(out, "30min,16GB") {
-			t.Fatalf("failure control did not reach changed settings: err=%v output=%s", err, out)
-		}
-		var maxWAL string
-		var checkpointRows int
-		if err := db.QueryRow(ctx, `select setting from pg_file_settings where name = 'max_wal_size' and sourcefile like '%postgresql.auto.conf'`).Scan(&maxWAL); err != nil {
-			t.Fatal(err)
-		}
-		if err := db.QueryRow(ctx, `select count(*) from pg_file_settings where name = 'checkpoint_timeout' and sourcefile like '%postgresql.auto.conf'`).Scan(&checkpointRows); err != nil {
-			t.Fatal(err)
-		}
-		if maxWAL != "2GB" || checkpointRows != 0 {
-			t.Fatalf("settings after failed run: max_wal_size=%q checkpoint_timeout rows=%d", maxWAL, checkpointRows)
-		}
 	})
 }
 
