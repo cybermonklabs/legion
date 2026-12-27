@@ -703,6 +703,88 @@ func j1AwaitPlanOrEnd(t *testing.T, w commandWitness, id, login string) goingrun
 	}
 }
 
+func TestSignedCommandChangesClaimsAndBlockers(t *testing.T) {
+	t.Parallel()
+	for _, operation := range []string{"claim", "release", "block", "unblock"} {
+		t.Run(operation, func(t *testing.T) {
+			t.Parallel()
+			w := newCommandWitness(t)
+			parent := j1UnassignedIssue(t, w)
+			target := w.newChild(t, "Dock the ferry", parent)
+			blocker := w.newChild(t, "Check the soundings", parent)
+			words := operation + " " + target
+			if operation == "release" {
+				s7Exec(t, w.db, `update issues set claimed_by=jsonb_build_object('kind','user','id',$2::text), claimed_at=now() where key=$1`, target, commandWitnessAlice)
+			}
+			if operation == "block" || operation == "unblock" {
+				words += " with " + blocker
+			}
+			if operation == "unblock" {
+				s7Exec(t, w.db, `insert into issue_links (issue_key,kind,target_key) values ($1,'blocked_by',$2)`, target, blocker)
+			}
+			read := func() bool {
+				t.Helper()
+				var claimed, blocked bool
+				if err := w.db.Pool.QueryRow(t.Context(), `select coalesce(claimed_by->>'id'=$2,false), exists(
+					select from issue_links where issue_key=$1 and kind='blocked_by' and target_key=$3)
+					from issues where key=$1`, target, commandWitnessAlice, blocker).Scan(&claimed, &blocked); err != nil {
+					t.Fatal(err)
+				}
+				if operation == "claim" || operation == "release" {
+					return claimed
+				}
+				return blocked
+			}
+			before := read()
+			j1Decider(t, w.server, func(name string, q agentloop.Question) (agentloop.Decision, bool) {
+				if q.Type == "noul" {
+					p := 0.0
+					if name == "kind:issue" || name == "complete" {
+						p = 1
+					}
+					return agentloop.Decision{Type: "noul", Noul: &p}, true
+				}
+				pick := operation
+				if name == "changed_issue" {
+					pick = target
+				}
+				var options map[string]string
+				if err := json.Unmarshal(q.Criteria, &options); err != nil {
+					t.Error(err)
+				}
+				probs := make(map[string]float64)
+				for key := range options {
+					probs[key] = 0
+				}
+				probs[pick] = 1
+				return agentloop.Decision{Type: "choice", Choice: pick, Probabilities: probs, Confidence: 1}, true
+			})
+			client := workerTLSClientFor(t, w.server)
+			defer s7StartWorker(t, client, agent.Config{PlanConfidence: .9})()
+			id := s7CreatedRun(t, dispatchRequest(t, w.alice, http.MethodPost, commandBarRuns, goingRunInput{Words: words, Line: "do"}, ""))
+			run := j1AwaitPlanOrEnd(t, w, id, commandWitnessAlice)
+			if run.State != "waiting" || read() != before {
+				t.Fatalf("%s did not wait for review: %+v", operation, workerTLSReadRun(t, w.db, id))
+			}
+			path := commandBarRuns + "/" + id
+			plan := w.readPlan(t, path)
+			requireCommandStatus(t, "approve the displayed action", w.review(t, path, plan, commandTick{Row: 0, Tick: true}), http.StatusOK)
+			if s7Wait(t, w.db, id) != "done" || read() == before {
+				var evidence string
+				if err := w.db.Pool.QueryRow(t.Context(), `select coalesce(jsonb_agg(to_jsonb(l))::text,'[]')
+					from going_plan_landings l where run_id=$1`, id).Scan(&evidence); err != nil {
+					t.Fatal(err)
+				}
+				t.Fatalf("approved %s did not reach its target: %+v; landed %s", operation, workerTLSReadRun(t, w.db, id), evidence)
+			}
+			requireCommandStatus(t, "undo the reviewed change", reverseCommand(w.alice, path), http.StatusOK)
+			if read() != before {
+				t.Fatalf("Undo did not reverse %s", operation)
+			}
+		})
+	}
+}
+
 func j1AssignmentDecider(t *testing.T, served *server, issue string) *atomic.Int32 {
 	t.Helper()
 	return j1Decider(t, served, func(name string, q agentloop.Question) (agentloop.Decision, bool) {

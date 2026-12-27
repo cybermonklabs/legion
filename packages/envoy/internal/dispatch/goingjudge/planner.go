@@ -160,9 +160,87 @@ func (p planningRun) plan(input Input) (*agentwire.PlanProposal, error) {
 		return p.planSplit(state, splitKey, slots)
 	}
 	if len(fields) == 0 {
-		return nil, askAbout("Which issue change do you want?")
+		return p.planRelationship(input, state)
 	}
 	return p.planFields(input, state, fields)
+}
+
+func (p planningRun) planRelationship(input Input, state planningState) (*agentwire.PlanProposal, error) {
+	keys := namedFieldTargets(input)
+	if len(keys) == 0 || len(keys) > 21 {
+		return nil, askAbout("Which issue and related items do you mean?")
+	}
+	options := choices("", "")
+	for _, key := range keys {
+		issue, err := p.issueByKey(key)
+		if errors.Is(err, errNoIssueEvidence) {
+			return nil, askAbout("Which issue and related items do you mean?")
+		}
+		if err != nil {
+			return nil, err
+		}
+		state.Targets = append(state.Targets, issue)
+		options[issue.Key] = issue.Title
+	}
+	operations := choices("", "")
+	if len(keys) == 1 {
+		operations["claim"] = "Take the claim as the signed-in person."
+		operations["release"] = "Release the signed-in person's claim."
+	} else {
+		operations["block"] = "Add the other named issues to the chosen issue's blockers."
+		operations["unblock"] = "Remove the other named issues from the chosen issue's blockers."
+	}
+	picks, err := p.decide(state, map[string]question{
+		"operation":     choose("Which operation did the person ask for? Choose no-match for any other change.", operations),
+		"changed_issue": choose("Which issue should change? For dependencies choose the blocked issue, not its prerequisite.", options),
+	})
+	if err != nil {
+		return nil, err
+	}
+	key, operation := picks.choice("changed_issue"), picks.choice("operation")
+	if key == "" || key == noMatch || operation == "" || operation == noMatch {
+		return nil, askAbout("Which issue should change, and how?")
+	}
+	args := map[string]any{"issue": key}
+	var name, summary string
+	switch operation {
+	case "claim", "release":
+		name, summary = "dispatch_claim", "Claim "+key
+		if operation == "release" {
+			summary, args["release"] = "Release the claim on "+key, true
+		}
+	case "block", "unblock":
+		name, summary = "dispatch_issue_blocker_add", "Add prerequisites to "+key
+		if operation == "unblock" {
+			name, summary = "dispatch_issue_blocker_remove", "Remove prerequisites from "+key
+		}
+		var others []string
+		for _, candidate := range keys {
+			if candidate != key {
+				others = append(others, candidate)
+			}
+		}
+		args["blocked_by"] = others
+	}
+	tool, ok := goingtools.Lookup(name)
+	if !ok || len(tool.Routes) == 0 {
+		return nil, errors.New("the selected relationship operation is unavailable")
+	}
+	state.Fields = map[string]any{"operation": name, "arguments": args}
+	checked, err := p.decide(state, map[string]question{
+		"complete": yesNo("Do these arguments and this operation cover exactly the request, with every link in the requested direction and no extra targets?"),
+	})
+	if err != nil {
+		return nil, err
+	}
+	if !checked.yes("complete") {
+		return nil, askAbout("Which issues and links should change?")
+	}
+	raw, err := json.Marshal(args)
+	if err != nil {
+		return nil, err
+	}
+	return &agentwire.PlanProposal{Summary: summary, Changes: []agentwire.PlanChange{{Tool: name, Arguments: raw}}}, nil
 }
 
 func (p planningRun) planSplit(state planningState, key string, slots []createSlot) (*agentwire.PlanProposal, error) {
