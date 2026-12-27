@@ -1,14 +1,27 @@
 #!/usr/bin/env bash
 set -euo pipefail
-script_dir=.
-if [[ ${BASH_SOURCE[0]} == */* ]]; then script_dir=${BASH_SOURCE[0]%/*}; fi
-root=$(cd "$script_dir/../.." && pwd)
+root=$(cd "$(dirname "$0")/../.." && pwd)
 selection=$(bun "$root/scripts/e2e/pod-update-scheduling-receipts.ts" select "$@") || exit $?
 if [[ $selection != mode=* ]]; then
   printf '%s\n' "$selection"
   exit 0
 fi
-eval "$selection"
+mode='' base='' standing=''
+groups=() cases=() arms=()
+while IFS='=' read -r name value; do
+  case $name in
+    mode) mode=$value ;;
+    base) base=$value ;;
+    standing) standing=$value ;;
+    groups) read -ra groups <<<"$value" ;;
+    cases) read -ra cases <<<"$value" ;;
+    arms) read -ra arms <<<"$value" ;;
+    *)
+      printf 'the selection names %s, which this script does not read\n' "$name" >&2
+      exit 1
+      ;;
+  esac
+done <<<"$selection"
 needs_arm() { [[ " ${arms[*]} " == *" $1 "* ]]; }
 needs_base() { needs_arm base || needs_arm partial; }
 has_group() { [[ " ${groups[*]} " == *" $1 "* ]]; }
@@ -24,11 +37,11 @@ done
 # shellcheck source-path=SCRIPTDIR source=lib/transcript.sh
 . "$root/scripts/e2e/lib/transcript.sh"
 transcript_to "$evidence/transcript.log"
+# shellcheck source-path=SCRIPTDIR source=lib/kind-sandbox.sh
+. "$root/scripts/e2e/lib/kind-sandbox.sh"
+# shellcheck source-path=SCRIPTDIR source=lib/kind-broker.sh
+. "$root/scripts/e2e/lib/kind-broker.sh"
 if [ "$mode" = run ]; then
-  # shellcheck source-path=SCRIPTDIR source=lib/kind-sandbox.sh
-  . "$root/scripts/e2e/lib/kind-sandbox.sh"
-  # shellcheck source-path=SCRIPTDIR source=lib/kind-broker.sh
-  . "$root/scripts/e2e/lib/kind-broker.sh"
   # shellcheck source-path=SCRIPTDIR source=lib/nats-image.sh
   . "$root/scripts/e2e/lib/nats-image.sh"
 fi

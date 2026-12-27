@@ -820,11 +820,11 @@ if (import.meta.main) {
         console.log("pod update scheduling kind e2e: PASS (verified complete proof receipts)");
       } else {
         console.log(`mode=${selection.mode}`);
-        console.log(`groups=(${selection.groups.join(" ")})`);
+        console.log(`groups=${selection.groups.join(" ")}`);
         console.log(
-          `cases=(${selection.cases.map((entry) => `${entry.arm}:${entry.variant}:${entry.test}`).join(" ")})`
+          `cases=${selection.cases.map((entry) => `${entry.arm}:${entry.variant}:${entry.test}`).join(" ")}`
         );
-        console.log(`arms=(${[...new Set(selection.cases.map((entry) => entry.arm))].join(" ")})`);
+        console.log(`arms=${[...new Set(selection.cases.map((entry) => entry.arm))].join(" ")}`);
         console.log(`base=${BASE}\nstanding=${STANDING}`);
       }
     } else if (command === "validate-case") {

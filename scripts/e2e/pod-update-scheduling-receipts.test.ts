@@ -1982,7 +1982,7 @@ function sealedPath(real: string[], refused: string[]) {
   const stub = (name: string, body: string) =>
     writeFileSync(join(bin, name), `#!${bash}\n${body}\n`, { mode: 0o755 });
   symlinkSync(process.execPath, join(bin, "bun"));
-  for (const name of real) symlinkSync(find(name), join(bin, name));
+  for (const name of new Set(["dirname", ...real])) symlinkSync(find(name), join(bin, name));
   for (const name of refused) stub(name, `echo ${name} >>'${reached}'; exit 99`);
   const run = (args: string[], env: Record<string, string>) =>
     Bun.spawnSync([bash, script, ...args], { env: { ...process.env, PATH: bin, ...env } });
