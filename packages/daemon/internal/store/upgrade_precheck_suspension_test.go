@@ -17,7 +17,7 @@ const suspensionOther = "PROOF-2"
 
 func lossyStore(t *testing.T) *Store {
 	t.Helper()
-	st := notConverted(t, storeBefore(t, int(versionIdleReleaseRemoved)-1))
+	st := storeBefore(t, int(versionIdleReleaseRemoved)-1)
 	recordBoot(t, st, precheckProject)
 	return st
 }
