@@ -836,16 +836,10 @@ func TestEachV2ArtifactRowCarriesTheFactsOfItsNewestVersion(t *testing.T) {
 func TestAV2ListsThatRenderEachRowTakeAPageOfTwenty(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
-	createReferenceAPIProject(t, handler, "CORE")
+	const asked = includedPageMax + 1
+	createListedIssues(t, handler, "CORE", asked-1)
 	issue := createReferenceAPIIssue(t, handler, "CORE")
 	document := createProjectDocument(t, handler, "CORE", "Design notes", "# Design notes\n")
-	const asked = includedPageMax + 1
-	for index := range asked - 1 {
-		created := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]any{"project": "CORE", "title": "Listed issue " + strconv.Itoa(index), "force": true}, "alice")
-		if created.Code != http.StatusCreated {
-			t.Fatalf("POST /api/v1/issues: %d %s", created.Code, created.Body.String())
-		}
-	}
 	for index := range asked {
 		for _, owner := range []string{"/api/v1/issues/" + issue.Key + "/asks", "/api/v1/artifacts/" + document.ID + "/asks"} {
 			created := dispatchRequest(t, handler, http.MethodPost, owner, map[string]any{"question": "Which way, " + strconv.Itoa(index) + "?"}, "alice")

@@ -71,6 +71,39 @@ func wantStepsPollRefused(t *testing.T, handler http.Handler, path string) apiEr
 
 var namedReadRoute = regexp.MustCompile(`GET (/api/v2/[A-Za-z0-9_{}/-]+)`)
 
+var statedContinuation = regexp.MustCompile(`a page of (\d+) at a time: offset=(\d+)&limit=(\d+), then offset=(\d+)&limit=(\d+), and so on until step_count runs are read \(a page read without limit holds (\d+)\)`)
+
+type continuationRule struct {
+	page, firstOffset, firstLimit, nextOffset, nextLimit, unlimited int
+}
+
+func servedContinuationRule(t *testing.T, handler http.Handler, route string) continuationRule {
+	t.Helper()
+	var document struct {
+		Paths map[string]struct {
+			Get struct {
+				Description string `json:"description"`
+			} `json:"get"`
+		} `json:"paths"`
+	}
+	if err := json.Unmarshal(readServedOpenAPI(t, handler, "", "").Body.Bytes(), &document); err != nil {
+		t.Fatalf("decode the served OpenAPI document: %v", err)
+	}
+	stated := statedContinuation.FindStringSubmatch(document.Paths[route].Get.Description)
+	if stated == nil {
+		t.Fatalf("the served description of GET %s states no rule for reading the runs past a row's steps", route)
+	}
+	numbers := make([]int, len(stated)-1)
+	for index, digits := range stated[1:] {
+		number, err := strconv.Atoi(digits)
+		if err != nil {
+			t.Fatalf("the served description of GET %s states %q: %v", route, stated[0], err)
+		}
+		numbers[index] = number
+	}
+	return continuationRule{numbers[0], numbers[1], numbers[2], numbers[3], numbers[4], numbers[5]}
+}
+
 func TestIssueListIncludeStepsCarriesEachIssuesRuns(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -169,44 +202,70 @@ func TestIssueListIncludeStepsRowAndTheStepsPagesAfterItReadEveryRunOnce(t *test
 	t.Parallel()
 	handler := newTestHandler(t)
 	createTestProject(t, handler, "LEG")
-	busy := createProjectIssue(t, handler, "LEG", "An issue past two pages of runs, over two tasks", "")
-	const ran = 451
+	busy := createProjectIssue(t, handler, "LEG", "An issue past two pages of runs, over three tasks whose first runs start b, c, a", "")
+	const ran = 453
+	tasks := []string{"b", "c", "a"}
 	written := make([]string, ran)
 	for index := ran - 1; index >= 0; index-- {
-		written[index] = startRun(t, handler, "LEG", busy, []string{"a", "b"}[index%2], "implementer", 1, 1, stepStart.Add(time.Duration(index)*time.Minute))
+		written[index] = startRun(t, handler, "LEG", busy, tasks[index%len(tasks)], "implementer", 1, 1, stepStart.Add(time.Duration(index)*time.Minute))
 	}
 	var want []string
-	for _, task := range []int{0, 1} {
-		for index := task; index < ran; index += 2 {
+	for first := range tasks {
+		for index := first; index < ran; index += len(tasks) {
 			want = append(want, written[index])
 		}
 	}
 
-	for _, path := range []string{"/api/v2/projects/LEG/issues?include=steps", "/api/v2/issues?project=LEG&include=steps"} {
-		row, listed := listedRows(t, handler, path)[busy]
-		if !listed || row.Steps == nil || row.StepCount == nil {
-			t.Errorf("%s gives %s no steps or step_count member (listed: %v)", path, busy, listed)
+	steps := "/api/v2/issues/" + busy + "/steps"
+	for _, list := range []struct{ route, path string }{
+		{"/api/v2/projects/{key}/issues", "/api/v2/projects/LEG/issues?include=steps"},
+		{"/api/v2/issues", "/api/v2/issues?project=LEG&include=steps"},
+	} {
+		rule := servedContinuationRule(t, handler, list.route)
+		if known := (continuationRule{page: 200, firstOffset: 200, firstLimit: 200, nextOffset: 400, nextLimit: 200, unlimited: 50}); rule != known {
+			t.Errorf("GET %s states the reads past a row's steps as %+v, want %+v", list.route, rule, known)
 			continue
 		}
-		read := runIDs(t, path, *row.Steps)
-		if len(read) != 200 || *row.StepCount != ran {
-			t.Errorf("%s gives %s %d runs of a step_count %d, want 200 of %d", path, busy, len(read), *row.StepCount, ran)
+		row, listed := listedRows(t, handler, list.path)[busy]
+		if !listed || row.Steps == nil || row.StepCount == nil {
+			t.Errorf("%s gives %s no steps or step_count member (listed: %v)", list.path, busy, listed)
+			continue
 		}
-		for offset := 200; offset < *row.StepCount; offset += 200 {
-			pagePath := "/api/v2/issues/" + busy + "/steps?offset=" + strconv.Itoa(offset) + "&limit=200"
+		if *row.StepCount != ran {
+			t.Errorf("%s gives %s the step_count %d, want %d", list.path, busy, *row.StepCount, ran)
+			continue
+		}
+		type readRuns struct {
+			path string
+			runs []string
+		}
+		reads := []readRuns{{list.path, runIDs(t, list.path, *row.Steps)}}
+		readPage := func(path string) readRuns {
 			var page struct {
+				Total int               `json:"total"`
 				Items []json.RawMessage `json:"items"`
 			}
-			if err := json.Unmarshal(wantStatus(t, pagePath, dispatchRequest(t, handler, http.MethodGet, pagePath, nil, "alice"), http.StatusOK).Body.Bytes(), &page); err != nil {
-				t.Fatalf("decode %s: %v", pagePath, err)
+			if err := json.Unmarshal(wantStatus(t, path, dispatchRequest(t, handler, http.MethodGet, path, nil, "alice"), http.StatusOK).Body.Bytes(), &page); err != nil {
+				t.Fatalf("decode %s: %v", path, err)
 			}
-			if len(page.Items) == 0 {
-				break
+			if page.Total != ran {
+				t.Errorf("%s answers the total %d, want %d", path, page.Total, ran)
 			}
-			read = append(read, runIDs(t, pagePath, page.Items)...)
+			return readRuns{path, runIDs(t, path, page.Items)}
 		}
-		if !slices.Equal(read, want) {
-			t.Errorf("%s and the steps pages after it read %d runs, want each of the %d written once: task a's in the order they started, then task b's", path, len(read), ran)
+		for offset, limit := rule.firstOffset, rule.firstLimit; offset < *row.StepCount; offset, limit = offset+rule.nextOffset-rule.firstOffset, rule.nextLimit {
+			reads = append(reads, readPage(steps+"?offset="+strconv.Itoa(offset)+"&limit="+strconv.Itoa(limit)))
+		}
+		reads = append(reads, readPage(steps+"?offset="+strconv.Itoa(rule.firstOffset)))
+		spans := [][2]int{{0, 200}, {200, 400}, {400, ran}, {200, 250}}
+		if len(reads) != len(spans) {
+			t.Errorf("%s, the steps pages its route states and one page without limit make %d reads, want %d", list.path, len(reads), len(spans))
+			continue
+		}
+		for index, span := range spans {
+			if read := reads[index]; !slices.Equal(read.runs, want[span[0]:span[1]]) {
+				t.Errorf("%s read %d runs, want the %d from %d of the route's order: each task's runs in the order they started, the tasks in the order of their first runs, b, c, a", read.path, len(read.runs), span[1]-span[0], span[0])
+			}
 		}
 	}
 }
