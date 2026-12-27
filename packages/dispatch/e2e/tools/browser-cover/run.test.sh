@@ -112,10 +112,10 @@ assemble() {
   frame "$work/out.json" >"$work/report"
 }
 reject_result() {
-  local rc=0
-  rm -f "$work/deleted" "$work/result-stub-1.json"
-  shard || rc=$?
-  [[ $rc == 2 && -f $work/deleted && ! -e $work/result-stub-1.json ]] || fail "accepted $1 or skipped cleanup"
+  local rc=0 stack=${2:-stub}
+  rm -f "$work/deleted" "$work/result-$stack-1.json"
+  shard "$stack" || rc=$?
+  [[ $rc == 2 && -f $work/deleted && ! -e $work/result-$stack-1.json ]] || fail "accepted $1 or skipped cleanup"
 }
 metadata real
 echo handler.go >"$work/res/gocover/c/server/both~row1.files"
@@ -131,6 +131,9 @@ mv "$work/without-js" "$work/res/js-map.json"
 assemble
 shard real || fail 'Go-only real coverage'
 cmp "$work/out.json" "$work/result-real-1.json"
+echo github.com/sjawhar/envoy/cmd/dispatch/zz_browserselect_cover.go >"$work/res/gocover/c/server/both~row1.files"
+assemble
+reject_result 'collector-only coverage' real
 mv "$work/with-js" "$work/res/js-map.json"
 metadata stub
 rm "$work/res/gocover/c/server/both~row1.files"
@@ -150,6 +153,12 @@ reject_result 'missing end marker'
 frame "$work/out.json" >"$work/report"
 BS_WORKER_CONTEXTS='{"other":"elsewhere"}' shard && fail 'accepted unmapped worker'
 [[ -f $work/deleted && ! -f $work/result-stub-1.json ]] || fail 'unmapped worker was not cleaned up'
+rm -f "$work/deleted"
+mkdir "$work/result-stub-1.json"
+rc=0
+shard || rc=$?
+[[ $rc == 2 && -f $work/deleted ]] || fail 'accepted directory as result file or skipped cleanup'
+rmdir "$work/result-stub-1.json" || fail 'wrote inside result directory'
 for project in '' example-logs; do
   rm -f "$work/deleted" "$work/result-stub-1.json"
   BS_LOG_PROJECT=$project shard || fail 'coverage read'

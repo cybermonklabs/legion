@@ -26,7 +26,7 @@ Both commands use the operator's kubeconfig and the same environment:
 - If worker logs also go to Google Cloud Logging, set `BS_LOG_PROJECT` to enable that fallback with the operator's existing logging access.
 
 Except for a dry run, success requires one complete result for the requested commit, stack and shard, a successful suite and at least one passing row with mapped source coverage.
-JavaScript coverage is sufficient. A real-stack row can also qualify with per-row Go coverage alone.
+JavaScript coverage is sufficient. A real-stack row can also qualify with per-row Go coverage alone, excluding the coverage collector itself.
 The launcher refuses a missing, empty or ambiguous result before writing the result file. A failed shard makes `all.sh` fail after all shards finish.
 
 On exit, the launcher asks the manager to delete the Job without waiting for deletion.

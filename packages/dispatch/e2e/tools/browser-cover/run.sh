@@ -149,7 +149,10 @@ if ! jq -se --arg sha "$sha" --arg stack "$stack" --argjson shard "$shard" --arg
       def mapped: type == "array" and all(.[];
         type == "number" and . >= 0 and . == floor and ($files[.] | type == "string" and test("\\S")));
       all(.rows[]; (.js | mapped) and (.goRow | mapped)) and
-      any(.rows[]; .status == "passed" and ((.js | length) > 0 or ($stack == "real" and (.goRow | length) > 0)))
+      any(.rows[]; .status == "passed" and (
+        (.js | length) > 0 or
+        ($stack == "real" and any(.goRow[]; $files[.] != "github.com/sjawhar/envoy/cmd/dispatch/zz_browserselect_cover.go"))
+      ))
     )
   )
 ' "$decoded" >/dev/null; then
@@ -158,6 +161,6 @@ if ! jq -se --arg sha "$sha" --arg stack "$stack" --argjson shard "$shard" --arg
 fi
 mkdir -p "$results"
 out="$results/result-$stack-$shard.json"
-mv -- "$decoded" "$out"
+mv -T -- "$decoded" "$out" || { note "could not publish coverage at $out"; exit 2; }
 note "result $out ($(wc -c < "$out") bytes)"
 exit 0
