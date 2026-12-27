@@ -9,7 +9,10 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
 func seedStarted(t *testing.T, pool *pgxpool.Pool, key string, at phase.Phase, shape func(*record.Issue)) {
@@ -208,5 +211,63 @@ func TestAReleasedIssueThatPassesItsReviewLeavesTheLine(t *testing.T) {
 	}
 	if line := waitingLine(t, pool, testProject, nil); slices.Contains(line, key) {
 		t.Fatalf("the waiting line is %v, want %s out of it: in accepting it needs no slot", line, key)
+	}
+}
+
+// What this test defends: the returned count equals the number of `inUse--` executions. That decrement is the only change to inUse
+// in releaseSlotsForWaits, and it runs once for each slot the store gave back. A decrement for a slot the loop skips, a second
+// decrement, or a continue or nil-error return between a release and its decrement makes the count disagree with the slots that
+// left the table.
+func TestTheSlotsReleasedForWaitsAreTheSlotsTheStoreGaveBack(t *testing.T) {
+	t.Parallel()
+	const (
+		linked   = "LEGION-50"
+		working  = "LEGION-51"
+		declared = "LEGION-52"
+		blocker  = "LEGION-59"
+	)
+	pool := migratedPool(t)
+	admission := quiet(t, 3)
+	for _, key := range []string{linked, working, declared} {
+		seedStarted(t, pool, key, phase.Implementing, nil)
+	}
+	held := len(slots(t, pool))
+
+	var moves passMoves
+	var released int
+	if err := store.Transact(pg.InClass(context.Background(), pg.ClassFacts), testpg.ForProject(pool), func(ctx context.Context, tx pgx.Tx) error {
+		if err := testpg.TakeExclusive(ctx, tx); err != nil {
+			return err
+		}
+		issues, own, facts, err := admission.reread(ctx, tx)
+		if err != nil {
+			return err
+		}
+		facts.Waits = map[string]record.StartedWait{linked: {Issues: []string{blocker}}, declared: {}}
+		released, err = admission.releaseSlotsForWaits(ctx, tx, issues, own, facts, &moves)
+		return err
+	}); err != nil {
+		t.Fatalf("release the slots of the waiting issues: %v", err)
+	}
+
+	gaveBack := held - len(slots(t, pool))
+	if released != 2 || released != gaveBack {
+		t.Fatalf("the release for waits counted %d slots and the store gave back %d of %d, want 2 and 2: %s waits on %s and %s on its "+
+			"declared wait, so each gives its slot back, and %s waits on nothing and keeps its slot", released, gaveBack, held,
+			linked, blocker, declared, working)
+	}
+	assertRowHolders(t, pool, working)
+	for key, want := range map[string]bool{linked: true, working: false, declared: true} {
+		if got := issue(t, pool, key).ReleasedForWaitAt != nil; got != want {
+			t.Errorf("%s marked released for its wait = %t, want %t", key, got, want)
+		}
+	}
+	var taken []string
+	for _, move := range moves.taken {
+		taken = append(taken, move.Issue)
+	}
+	slices.Sort(taken)
+	if want := []string{linked, declared}; !slices.Equal(taken, want) {
+		t.Errorf("the pass recorded the slots of %v as taken, want %v: one take for each slot the count counts", taken, want)
 	}
 }
