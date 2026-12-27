@@ -20,6 +20,11 @@ To run that test by hand over other commits, set `DISPATCH_MIGRATION_BASE` and `
 The target's key holds the two sets of migrations and no commit, so a new base with the same migrations reuses the result.
 A pull request that leaves a table empty after the test's seed adds that table's entry to `applyOrderSeedValues` in `apply_order_test.go`.
 
+A failure on the schemas says nothing about the rows, because that test compares rows only where the schemas agree.
+A failure that names no pair clears no pair: a third migration, or a later write to a differing table, can keep the replay of a guilty pair from reproducing the whole set's difference.
+The replay of a pair can show a clock difference in a table that a later migration drops, because the test learns which columns vary from run to run from the finished databases.
+Keep the sequence number of a graph fact in the comparison unless its predicate's history holds only schema values with no source event: a finding's sequence number orders it within its lens.
+
 `envoy-dispatch` must refuse an argument that it does not know rather than serve: an image that predates a subcommand would otherwise boot and migrate when a deployment asks it for that subcommand.
 
 Where a deployment runs the migrate step (`envoy-dispatch migrate` under `DISPATCH_MIGRATE_STEP=on`) as a Job before its rollout, the Job's `activeDeadlineSeconds` bounds the whole run, its retries included, and counts the pod's start too: the wait for a node, the image pull and the start of the cloud-sql-proxy sidecar.

@@ -95,6 +95,12 @@ A test that measures an issuer's or a broker's answer, not these bounds, must no
   In a cluster every build refuses it too, but for the test-only link `cipherd_test_time_unit_in_cluster` (config's `testGiveUpInCluster`), which a test that starts its broker in a cluster takes (`brokerGivingUpInCluster`).
   A test of one of those bounds starts the ordinary build without the setting, as `TestATokenOfAnIssuerWhoseDiscoveryHangsIsAnswered503OnEveryRoute` does.
   An in-process test that calls `config.Load` and `boot.Open` itself can arm the returned settings with `Settings.WithWaitArm`.
+  A shared fixture retains both the selected binary and its give-up environment for every initial, replacement and replica process; callers that measure a bound keep an explicit ordinary binary with no give-up.
+
+- `TestTheBinaryBoundsScalarValidity` authenticates an inactive-token introspection on its restarted serving process before it sets the six-second future-hold deadline.
+  This completes the serving process's issuer reads before the measured request without reading the measured person's hold.
+  The six-second window, whole-second deadline guard and token-expiry assertions stay unchanged.
+  The readiness answer guarantees neither a fresh hold query nor immunity to later cache ageing or process pauses.
 
 - The released-scalar verifier test builds its hold-window candidate with `cipher_test_time_unit` and retains that actual VCS-identified binary and one give-up across all serving starts.
   It authenticates an unrelated inactive-token request before starting the unchanged six-second future-hold window.
