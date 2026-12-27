@@ -1911,7 +1911,7 @@ func TestTheV2CommentPageReadsItsRowsThroughItsListsIndex(t *testing.T) {
 				switch {
 				case indexed == nil:
 					t.Errorf("%s read no row of %s on its %s", what, commentsTable, plan.name)
-				case !readsThroughIndex(t, database, indexed.indexes, list.index, list.key):
+				case list.statement != "" && !readsThroughIndex(t, database, indexed.indexes, list.index, list.key):
 					t.Errorf("%s read %s through no index %s (%s) on its %s, only %v", what, commentsTable, list.index, list.key, plan.name, slices.Sorted(maps.Keys(indexed.indexes)))
 				}
 			}
@@ -1973,20 +1973,24 @@ func (cost commentPageCost) plus(more commentPageCost) commentPageCost {
 // the page once. The scopes (refs.CommentScopes) read the head of each reply. A quote costs four:
 // refs.ReplyBlocksStatement reads the quoting comment again and the quoted one, and the scopes read
 // the quoted one and its head. Both lists stand in one table, so only the bound can see a page that
-// scans it.
+// scans it. The longer list holds more quotes and the table many small issues, since a plan made for
+// any arguments takes its estimates from them.
+//
+// With artifact= the page reads the comments of its issue once for the total and once for the page,
+// and none of another issue.
 func TestTheV2CommentPageReadsNoMoreCommentRowsInALongerList(t *testing.T) {
 	t.Parallel()
-	const limit, offset, shorter, longer = 50, 500, 1000, 10000
+	const limit, offset, shorter, longer, quotedByTheSeventh = 50, 500, 1000, 10000, 80
 	_, handler, database, served := browserDocumentServer(t)
 	ctx := testwait.Context(t)
 	type list struct {
 		name, column, owner, path, statement string
 		size                                 int
-		ask                                  *string
+		spec, ask                            *string
 	}
 	issueList := func(project, name string, size int) list {
 		issue := createInteractionIssue(t, handler, project, name, "The spec.\n")
-		return list{name: name, column: "issue_key", owner: issue.Key, path: "/api/v2/issues/" + issue.Key + "/comments", statement: issueCommentPageQuery, size: size}
+		return list{name: name, column: "issue_key", owner: issue.Key, path: "/api/v2/issues/" + issue.Key + "/comments", statement: issueCommentPageQuery, size: size, spec: &issue.PrimaryArtifactID}
 	}
 	documentList := func(project, name string, size int) list {
 		document := createProjectDocument(t, handler, project, strings.ReplaceAll(name, " ", "-")+".md", "A document.\n")
@@ -2006,24 +2010,34 @@ func TestTheV2CommentPageReadsNoMoreCommentRowsInALongerList(t *testing.T) {
 			tx := beginRowTx(t, database)
 			execAll(t, tx, "write rows alone", `set local session_replication_role = replica`)
 			execNamed(t, tx, "write the comments of "+listed.name, `
-				insert into comments (id, `+listed.column+`, author, body, reply_to, ask_id, created_at)
+				insert into comments (id, `+listed.column+`, author, body, reply_to, ask_id, anchor, created_at)
 				select listed.id, $2, '{"kind":"user","id":"alice"}', 'Comment ' || listed.n,
 				       case when listed.n > 20 and listed.n % 5 = 0 then ($1::uuid[])[1 + listed.n / 5 % 20] end,
 				       case when listed.n > 600 and listed.n % 5 = 1 then $3::uuid end,
+				       case when listed.n % 5 = 3 and $4::text is not null then jsonb_build_object('artifact_id', $4::text) end,
 				       timestamptz '2026-01-01' + listed.n * interval '1 minute'
-				from unnest($1::uuid[]) with ordinality as listed (id, n) order by listed.n`, ids, listed.owner, listed.ask)
-			execNamed(t, tx, "index a reply off the page in "+listed.name, `
+				from unnest($1::uuid[]) with ordinality as listed (id, n) order by listed.n`, ids, listed.owner, listed.ask, listed.spec)
+			execNamed(t, tx, "index the comments of "+listed.name, `
 				insert into comment_blocks (comment_id, block_id, node_id, position, type, text_sha256, excerpt, created_at, made_at, changed_revision, changed_at)
 				select c.id, 'b1', 'comment/' || c.id::text || '#b1', 0, 'paragraph',
 				       encode(sha256(convert_to(c.body, 'UTF8')), 'hex'), c.body, c.created_at, c.created_at, 1, c.created_at
-				from comments c where c.id = $1`, ids[24])
-			execNamed(t, tx, "quote that reply on the page in "+listed.name, `
+				from comments c where c.id = any($1::uuid[])`, ids)
+			execNamed(t, tx, "quote early replies through "+listed.name, `
 				update comments c set reply_to = source.reply_to, replies_to_block = 'comment/' || source.id::text || '#b1',
 				       replies_to_quote = source.body, replies_to_occurrence = 0
-				from comments source where source.id = $2 and c.id = $1`, ids[offset+6], ids[24])
+				from unnest($1::uuid[]) with ordinality as listed (id, n)
+				join comments source on source.id = ($1::uuid[])[25 + 5 * (listed.n / 5 % 15)]
+				where c.id = listed.id and listed.n > 100 and listed.n % 5 = 2`, ids)
 			commitTx(t, tx, listed.name)
 		}
 	}
+	small := beginRowTx(t, database)
+	execAll(t, small, "write many small issues", `set local session_replication_role = replica`, `
+		insert into issues (key, project_key, number, title, created_by, rank)
+		select 'SHORT-' || n, 'SHORT', n, 'A small issue', '{"kind":"user","id":"alice"}', 'U' || n || 'V' from generate_series(1001, 1200) n`, `
+		insert into comments (issue_key, author, body) select 'SHORT-' || n, '{"kind":"user","id":"alice"}', 'Beside the lists.'
+		from generate_series(1001, 1200) n, generate_series(1, 20)`)
+	commitTx(t, small, "the small issues")
 	if err := testdb.ExecSetupMaintenance(ctx, database.Pool, `vacuum (analyze, index_cleanup on)`); err != nil {
 		t.Fatal(err)
 	}
@@ -2054,8 +2068,8 @@ func TestTheV2CommentPageReadsNoMoreCommentRowsInALongerList(t *testing.T) {
 			if reply.ReplyTo == nil || onPage(reply.ReplyTo) {
 				t.Fatalf("%s: the page's fifth comment answers %v, want a head off the page", listed.name, reply.ReplyTo)
 			}
-			if quoted := listseed.ID(listed.name, 25); quote.ReplyBlock == nil || quote.ReplyBlock.Text != "Comment 25" || onPage(&quoted) || *quote.ReplyTo == quoted {
-				t.Fatalf("%s: the page's seventh comment quotes %+v, want the reply Comment 25, off the page", listed.name, quote.ReplyBlock)
+			if quoted := listseed.ID(listed.name, quotedByTheSeventh); quote.ReplyBlock == nil || quote.ReplyBlock.Text != fmt.Sprintf("Comment %d", quotedByTheSeventh) || onPage(&quoted) || *quote.ReplyTo == quoted {
+				t.Fatalf("%s: the page's seventh comment quotes %+v, want the reply Comment %d, off the page", listed.name, quote.ReplyBlock, quotedByTheSeventh)
 			}
 			reads.log(t, target)
 			costs[index] = costOf(reads)
@@ -2100,6 +2114,20 @@ func TestTheV2CommentPageReadsNoMoreCommentRowsInALongerList(t *testing.T) {
 		}
 		if pair[0].ask != nil && (details[0].custom >= details[1].custom || details[0].generic >= details[1].generic) {
 			t.Errorf("control: with the approval request's replies the page reads %+v rows of comments in %s and %+v in %s, want more in the longer", details[0], pair[0].name, details[1], pair[1].name)
+		}
+	}
+
+	filtered := pairs[0][0]
+	target := fmt.Sprintf("%s?artifact=%s&limit=%d&offset=100", filtered.path, *filtered.spec, limit)
+	response, reads := rig.read(t, target, "alice")
+	wantStatus(t, "read "+target, response, http.StatusOK)
+	if answered := decodeBody[page[shapedComment]](t, response); answered.Total != shorter/5 || len(answered.Items) != limit {
+		t.Fatalf("%s: a total of %d and %d comments, want %d and %d", target, answered.Total, len(answered.Items), shorter/5, limit)
+	}
+	reads.log(t, target)
+	for _, plan := range reads.plans() {
+		if read := plan.reads.heap(commentsTable); read > 2*shorter+limit {
+			t.Errorf("%s read %d rows of comments on its %s, more than its issue's %d for the total and for the page and its own %d", target, read, plan.name, shorter, limit)
 		}
 	}
 }

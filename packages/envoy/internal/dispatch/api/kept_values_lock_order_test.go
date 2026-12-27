@@ -236,6 +236,7 @@ func TestAListMarkBesideAnotherIssuesSettlementBothCommit(t *testing.T) {
 	if err := errors.Join(rig.root(ctx, database.Pool, "alice's", "alice", session), rig.answer(ctx, database.Pool, "a first answer", "alice's")); err != nil {
 		t.Fatalf("set up the direct thread: %v", err)
 	}
+	appendEventAs(t, database.Pool, one, "", session)
 	event := func(ctx context.Context, tx pgx.Tx, issue string) error {
 		_, err := tx.Exec(ctx, frozenAppendEvent, issue, nil, nil, "child.status", sessionActorJSON(session), []byte(`{"seeded":true}`), false)
 		return err
@@ -277,10 +278,7 @@ func TestAListMarkBesideAnotherIssuesSettlementBothCommit(t *testing.T) {
 				deadlocked++
 			}
 
-			first, err := database.Pool.Begin(ctx)
-			if err != nil {
-				t.Fatal(err)
-			}
+			first := beginRowTx(t, database)
 			if err := writes[0](ctx, first); err != nil {
 				t.Fatal(err)
 			}

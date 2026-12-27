@@ -505,6 +505,8 @@ func TestANewBuildsMigrateFillsTheKeptValuesAgainAndLeavesTheirRows(t *testing.T
 	env := migrateEnv(t, db.Pool.Config().ConnString())
 	seedReleaseFill(t, db, 1)
 	migrateSQL(t, db, `
+		insert into events (issue_key, seq, type, actor, payload, notify)
+		values ('REL-1', 1, 'comment.created', '{"kind":"session","id":"ses_1"}', '{}', false);
 		insert into messages (issue_key, author, body, target)
 		values (null, '{"kind":"user","id":"alice"}', 'Are you there?', 'session:ses_1');
 		insert into messages (issue_key, author, body, target, in_reply_to)
