@@ -154,7 +154,11 @@ func (nc *Conn) storeauditSelect(subject string) *storeauditCell {
 	if nc == nil || nc.storeauditObserve == nil {
 		return nil
 	}
-	return nc.storeauditObserve(nc, subject)
+	receipt := nc.storeauditObserve(nc, subject)
+	if receipt != nil {
+		receipt.Store(nc.storeauditSocket)
+	}
+	return receipt
 }
 
 func (nc *Conn) storeauditDialed() {
