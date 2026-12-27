@@ -1,0 +1,18 @@
+kind: Fixed
+body: |-
+  Every statement a search sends ends by the search's deadline on the server, with no cancel from
+  the client. A search fixes its deadline as it starts: its statement bound and its fallback's, or
+  at a past time the cut's bound, or its caller's own deadline where the caller set one. Each read
+  outside the search's keyword and meaning transactions (the query's reading, the search items
+  fill's record and the index catalog, the issues a number names, the fill cursor at a past time,
+  the posts' marks, the asks' states and answers, the hits' authors, the stored display trees and
+  the asks' reads at a past time) runs read-only under a statement_timeout of what is left of that
+  deadline, and a read the deadline leaves no time for is not sent. A read past the deadline
+  answers `503 SEARCH_TIMEOUT` naming the search's bound, so a search whose meaning statement and
+  keyword fallback used the whole bound now answers that refusal where it answered the fallback's
+  page. The meaning stage's reads of the fills' records run under what is left of the stage's
+  bound, and its reach read before the vector fill is done under what is left after the wait for
+  the query's embedding.
+time: 2026-12-24T20:43:54Z
+custom:
+  Issue: INFRA-7302

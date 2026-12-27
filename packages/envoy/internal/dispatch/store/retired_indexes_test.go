@@ -117,6 +117,7 @@ func TestIndexRetiredAnswersForTheAllKindGraphAlone(t *testing.T) {
 	for _, name := range []string{
 		"public.embeddings_cosine_issue", "public.embeddings_cosine_ask_part", "public.embeddings_cosine_message_block",
 		"public.embeddings_cosine_ccnew", "public.embeddings_cosine_ccold", "embeddings_cosine", `"public"."embeddings_cosine"`, "",
+		"other.embeddings_cosine",
 	} {
 		if IndexRetired(name) {
 			t.Errorf("IndexRetired(%q) = true; want false", name)
@@ -271,6 +272,134 @@ func TestRetireIndexesWaitsForMaintenanceNoLongerThanItsBoundWhileWritesGoOn(t *
 		t.Fatalf("RetireIndexes once the maintenance ended answered %q, %v; want [%s]", dropped, err, retiredGraph)
 	}
 	requireOnlyPerKindGraphs(t, store, before, nil, "after the later retirement")
+}
+
+func TestRetireIndexesDefersADropThatDeadlockedWithAMaintenanceRebuild(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	store := openGiveWayStore(t, openTestStore(t), &gaveWays{})
+	underLocking(store, time.Minute)
+	store.locking.IndexBuildTimeout = time.Minute
+	if _, err := store.Pool.Exec(ctx, "create index embeddings_deadlock_probe on embeddings (content_hash)"); err != nil {
+		t.Fatal(err)
+	}
+	const plants = 3
+	for plant := 1; ; plant++ {
+		graph := requireRetiredGraphStands(t, store, fmt.Sprintf("before plant %d", plant))
+		run := plantRetirementDeadlock(t, ctx, store)
+		var deadlock *pgmigrate.DeadlockWithMaintenanceError
+		if errors.As(run.err, &deadlock) {
+			if deadlock.PID != run.reindex {
+				t.Fatalf("plant %d: RetireIndexes answered %q, %v; want its drop ended in a deadlock with the REINDEX's backend %d", plant, run.dropped, run.err, run.reindex)
+			}
+			if !errors.Is(run.err, ErrIndexRetirementDeferred) || len(run.dropped) != 0 {
+				t.Fatalf("plant %d: RetireIndexes after a deadlock with a maintenance rebuild answered %q, %v; want nothing dropped and "+
+					"ErrIndexRetirementDeferred, which the server logs at WARN, not ERROR", plant, run.dropped, run.err)
+			}
+			if still := requireRetiredGraphStands(t, store, "after the deferred retirement"); still != graph {
+				t.Fatalf("plant %d: after the deferred retirement the graph is %+v; want it as it was, %+v", plant, still, graph)
+			}
+			if run.reindexed != nil {
+				t.Fatalf("plant %d: the REINDEX ended with %v; want it done once the drop's transaction ended", plant, run.reindexed)
+			}
+			if dropped, err := store.RetireIndexes(ctx); err != nil || !slices.Equal(dropped, []string{retiredGraph}) {
+				t.Fatalf("RetireIndexes once the REINDEX ended answered %q, %v; want [%s]", dropped, err, retiredGraph)
+			}
+			return
+		}
+		var pgErr *pgconn.PgError
+		if !errors.As(run.reindexed, &pgErr) || pgErr.Code != "40P01" || run.err != nil || !slices.Equal(run.dropped, []string{retiredGraph}) {
+			t.Fatalf("plant %d: RetireIndexes answered %q, %v, and the REINDEX ended with %v; want either the drop ended by a deadlock "+
+				"with the REINDEX, or the REINDEX ended by one (SQLSTATE 40P01) and the graph dropped", plant, run.dropped, run.err, run.reindexed)
+		}
+		if plant == plants {
+			t.Fatalf("cannot judge: in each of %d plants Postgres's deadlock check ended the REINDEX, not the retirement's drop, so no plant "+
+				"showed how RetireIndexes answers a drop that deadlocked with a maintenance rebuild", plants)
+		}
+		t.Logf("plant %d: Postgres's deadlock check ended the REINDEX (%v) and the drop went ahead; building the graph again to plant again", plant, run.reindexed)
+		for _, statement := range RetiredIndexRebuildsForTest() {
+			if _, err := store.Pool.Exec(ctx, statement); err != nil {
+				t.Fatalf("rebuild %q: %v", statement, err)
+			}
+		}
+	}
+}
+
+type retirementDeadlockRun struct {
+	dropped   []string
+	err       error
+	reindex   uint32
+	reindexed error
+}
+
+func plantRetirementDeadlock(t *testing.T, ctx context.Context, store *Store) retirementDeadlockRun {
+	t.Helper()
+	holder, err := connectForTest(t, ctx, store).Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = holder.Rollback(context.Background()) })
+	if _, err := holder.Exec(ctx, "lock table embeddings in share update exclusive mode"); err != nil {
+		t.Fatal(err)
+	}
+	config := store.Pool.Config().ConnConfig.Copy()
+	config.RuntimeParams["application_name"] = MaintenanceReindexApplication
+	maintenance, err := pgx.ConnectConfig(ctx, config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := maintenance.Exec(ctx, "select pg_advisory_lock($1, 0)", giveWayKey); err != nil {
+		maintenance.Close(context.Background())
+		t.Fatalf("take the maintenance key: %v", err)
+	}
+	run := retirementDeadlockRun{reindex: maintenance.PgConn().PID()}
+	reindexed := make(chan error, 1)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_, err := maintenance.Exec(ctx, "reindex index concurrently embeddings_deadlock_probe")
+		reindexed <- err
+	}()
+	closed := false
+	closeMaintenance := func() {
+		if closed {
+			return
+		}
+		closed = true
+		_, _ = store.Pool.Exec(context.Background(), "select pg_cancel_backend($1)", run.reindex)
+		testwait.Receive(t, "the REINDEX to end, before its session closes", done)
+		maintenance.Close(context.Background())
+	}
+	t.Cleanup(closeMaintenance)
+	testwait.Until(t, "the REINDEX to queue for embeddings' lock", func() (struct{}, bool) {
+		var queued bool
+		err := store.Pool.QueryRow(ctx, `select exists (select from pg_locks
+			where pid = $1 and relation = 'public.embeddings'::regclass and not granted)`, run.reindex).Scan(&queued)
+		return struct{}{}, err == nil && queued
+	})
+	type answer struct {
+		dropped []string
+		err     error
+	}
+	answered := make(chan answer, 1)
+	go func() {
+		dropped, err := store.RetireIndexes(ctx)
+		answered <- answer{dropped, err}
+	}()
+	testwait.Until(t, "the retirement's drop to queue behind the REINDEX", func() (struct{}, bool) {
+		var queued bool
+		err := store.Pool.QueryRow(ctx, `select exists (select from pg_stat_activity
+			where datname = current_database() and query like 'drop index concurrently%embeddings_cosine%' and `+lockwaittest.Waiting+`)`).Scan(&queued)
+		return struct{}{}, err == nil && queued
+	})
+	if err := holder.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	got := testwait.Receive(t, "the retirement's answer", answered)
+	run.dropped, run.err = got.dropped, got.err
+	run.reindexed = testwait.Receive(t, "the REINDEX to end", reindexed)
+	closeMaintenance()
+	return run
 }
 
 func TestRetireIndexesFinishesADropAStoppedProcessCutShort(t *testing.T) {
@@ -705,5 +834,84 @@ func TestADeferredRetirementRendersAHoldersDiagnosisFilledAfterTheWrap(t *testin
 	}
 	if !strings.Contains(deferred.Error(), "pid 4242 is idle in transaction") {
 		t.Errorf("the deferred retirement froze its message before the holders' diagnosis was filled:\n%s", deferred.Error())
+	}
+}
+
+// IndexRetired answers true for each meaning_vectors partition's graph of every kind,
+// <partition>_hnsw, schema-qualified, and for no graph of one kind of a partition, whose name holds
+// the partition's name too: a LIKE pattern on meaning_vectors_p_%_hnsw would take those as well.
+// RetiredIndexes still lists the fixed names alone, since a partition's name is the database's.
+func TestIndexRetiredAnswersForEachMeaningVectorPartitionsAllKindGraph(t *testing.T) {
+	t.Parallel()
+	for _, name := range []string{"public.meaning_vectors_p_labl_hnsw", "public.meaning_vectors_p_a123456789_hnsw"} {
+		if !IndexRetired(name) {
+			t.Errorf("IndexRetired(%q) = false; want true", name)
+		}
+	}
+	notRetired := []string{"meaning_vectors_p_labl_hnsw", "other.meaning_vectors_p_labl_hnsw", "public.meaning_vectors_p_labl_hnsw_ccnew",
+		"public.meaning_vectors_default_hnsw", "public.meaning_vectors_p_hnsw", "public.meaning_vectors_p_1abl_hnsw", "public.meaning_vectors_p_a1234567890_hnsw"}
+	for _, kind := range MeaningGraphKinds {
+		notRetired = append(notRetired, "public."+MeaningGraphName("meaning_vectors_p_labl", kind.Key))
+	}
+	for _, name := range notRetired {
+		if IndexRetired(name) {
+			t.Errorf("IndexRetired(%q) = true; want false", name)
+		}
+	}
+	if listed := RetiredIndexes(); !slices.Equal(listed, []string{retiredGraph}) {
+		t.Fatalf("RetiredIndexes() = %q; want [%s]", listed, retiredGraph)
+	}
+}
+
+// RetireIndexes drops the graph of every kind that the release before built on each partition of
+// meaning_vectors, found through pg_inherits by its exact name, and a leftover of a concurrent
+// rebuild of it, and leaves the partition's graph of one kind standing. An index of that name on a
+// table that is no partition of meaning_vectors stays too. A second call finds nothing owed.
+func TestRetireIndexesDropsEachPartitionsAllKindGraphAndNoGraphOfOneKind(t *testing.T) {
+	t.Parallel()
+	store := openLabelTestStore(t)
+	ctx := context.Background()
+	if err := store.EnsureMeaningVectorPartitions(ctx); err != nil {
+		t.Fatal(err)
+	}
+	const allKinds = "using hnsw (embedding_prefix halfvec_cosine_ops) with (m = 48, ef_construction = 400)"
+	issueGraph := MeaningGraphName("meaning_vectors_p_labl", "issue")
+	for _, statement := range []string{
+		"create index meaning_vectors_p_labl_hnsw on public.meaning_vectors_p_labl " + allKinds,
+		"create index " + issueGraph + " on public.meaning_vectors_p_labl using hnsw (embedding_prefix halfvec_cosine_ops) with (m = 16, ef_construction = 64) where kind = 'issue'",
+		"create table public.meaning_vectors_p_lone (embedding_prefix halfvec(1024))",
+		"create index meaning_vectors_p_lone_hnsw on public.meaning_vectors_p_lone " + allKinds,
+	} {
+		if _, err := store.Pool.Exec(ctx, statement); err != nil {
+			t.Fatalf("%s: %v", statement, err)
+		}
+	}
+	failUnderLockTimeout(t, store, "lock table meaning_vectors_p_labl in row exclusive mode",
+		"create index concurrently meaning_vectors_p_labl_hnsw_ccnew on public.meaning_vectors_p_labl "+allKinds)
+	standing := func(when string) []string {
+		t.Helper()
+		rows, err := store.Pool.Query(ctx, `select c.relname::text from pg_class c join pg_am am on am.oid = c.relam
+			where c.relkind = 'i' and am.amname = 'hnsw' and c.relname like 'meaning\_vectors\_p\_%' order by c.relname`)
+		if err != nil {
+			t.Fatalf("%s: %v", when, err)
+		}
+		names, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		if err != nil {
+			t.Fatalf("%s: %v", when, err)
+		}
+		return names
+	}
+	if got, want := standing("before the retirement"), []string{"meaning_vectors_p_labl_hnsw", "meaning_vectors_p_labl_hnsw_ccnew", issueGraph, "meaning_vectors_p_lone_hnsw"}; !slices.Equal(got, want) {
+		t.Fatalf("control: before the retirement the graphs are %q; want %q", got, want)
+	}
+	dropped, err := store.RetireIndexes(ctx)
+	if want := []string{retiredGraph, "public.meaning_vectors_p_labl_hnsw", "public.meaning_vectors_p_labl_hnsw_ccnew"}; err != nil || !slices.Equal(dropped, want) {
+		t.Fatalf("RetireIndexes answered %q, %v; want %q", dropped, err, want)
+	}
+	if got, want := standing("after the retirement"), []string{issueGraph, "meaning_vectors_p_lone_hnsw"}; !slices.Equal(got, want) {
+		t.Fatalf("after the retirement the graphs are %q; want %q", got, want)
+	}
+	if again, err := store.RetireIndexes(ctx); err != nil || len(again) != 0 {
+		t.Fatalf("a second RetireIndexes answered %q, %v; want nothing", again, err)
 	}
 }

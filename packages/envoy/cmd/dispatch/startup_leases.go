@@ -38,6 +38,10 @@ func (startup *startupState) reserveLeases() {
 	leases.documentCompaction = reserve("document compaction")
 	leases.editNotices = reserve("edit notices")
 	leases.hnswFreeze = reserve("HNSW freeze")
+	// The index upkeep's (indexupkeep.Upkeep.Run): a leased loop like the rest, reserved here so
+	// that this process's count is the same whatever its settings name. Its statements run on its
+	// own direct connection (store.IndexUpkeepConnections), not this one.
+	leases.indexUpkeep = reserve("index upkeep")
 	leases.blockIndex = reserve("block index")
 	leases.refsForms = reserve("refs forms")
 	leases.issueAskRepair = reserve("issue ask repair")

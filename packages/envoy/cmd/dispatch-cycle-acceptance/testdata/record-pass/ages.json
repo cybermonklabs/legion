@@ -1,0 +1,76 @@
+{
+  "readings": [
+    {
+      "read_at": "2026-12-22T06:00:00Z",
+      "relation": "pg_catalog.pg_type",
+      "kind": "r",
+      "age": 118000000
+    },
+    {
+      "read_at": "2026-12-22T06:00:00Z",
+      "relation": "pg_catalog.pg_index",
+      "kind": "r",
+      "age": 120000000
+    },
+    {
+      "read_at": "2026-12-22T06:00:00Z",
+      "relation": "public.schema_migrations",
+      "kind": "r",
+      "age": 119000000
+    },
+    {
+      "read_at": "2026-12-22T06:00:00Z",
+      "relation": "public.embeddings",
+      "kind": "r",
+      "age": 60000000
+    },
+    {
+      "read_at": "2026-12-22T06:00:00Z",
+      "relation": "pg_toast.pg_toast_16400",
+      "kind": "t",
+      "age": 95000000
+    },
+    {
+      "read_at": "2026-12-22T06:00:00Z",
+      "relation": "public.search_counts_mv",
+      "kind": "m",
+      "age": 40000000
+    },
+    {
+      "read_at": "2026-12-23T04:40:00Z",
+      "relation": "pg_catalog.pg_type",
+      "kind": "r",
+      "age": 132700000
+    },
+    {
+      "read_at": "2026-12-23T04:40:00Z",
+      "relation": "pg_catalog.pg_index",
+      "kind": "r",
+      "age": 134700000
+    },
+    {
+      "read_at": "2026-12-23T04:40:00Z",
+      "relation": "public.schema_migrations",
+      "kind": "r",
+      "age": 133700000
+    },
+    {
+      "read_at": "2026-12-23T04:40:00Z",
+      "relation": "public.embeddings",
+      "kind": "r",
+      "age": 74700000
+    },
+    {
+      "read_at": "2026-12-23T04:40:00Z",
+      "relation": "pg_toast.pg_toast_16400",
+      "kind": "t",
+      "age": 109700000
+    },
+    {
+      "read_at": "2026-12-23T04:40:00Z",
+      "relation": "public.search_counts_mv",
+      "kind": "m",
+      "age": 54700000
+    }
+  ]
+}

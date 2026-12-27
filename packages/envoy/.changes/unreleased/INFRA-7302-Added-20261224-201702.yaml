@@ -1,0 +1,18 @@
+kind: Added
+body: |-
+  An issue create's access-log line carries `related_answer_ms` beside `related_check_ms`: how long
+  the related-item check took from its choice of answer to its answer, the work after its wait on
+  its meaning half (`fillRelatedItems`), left off where the check did not run or chose no answer.
+  Dispatch logs commit stamps of the keyword index: each process logs
+  `dispatch: committed a searchable write` with `kind`, `id` and `committed_at` (RFC 3339 with
+  nanoseconds, UTC) for each item a transaction of its own queued on `search_items_queue`, once its
+  commit has returned, and the search items worker logs `dispatch: the keyword index took a write`
+  with the same attributes for each item its batch applied, once the batch's commit has returned.
+  An item's first taken line at or after a write's committed line, less that line, is how long the
+  index took to answer the write. Migration `20261224201702` adds a deferred constraint trigger on
+  `search_items_queue` that sends a notice at the commit for each queued row still held, only to a
+  session that set `dispatch.search_write_stamps`, which the store's pools set at connect; the
+  notices come with the commit's own statement, so a write sends no statement more.
+time: 2026-12-24T20:17:02Z
+custom:
+  Issue: INFRA-7302

@@ -1,0 +1,69 @@
+kind: Added
+body: |-
+  With DISPATCH_MEANING_VECTOR_ARMS=on (default off; read at boot, so turning it on or off rolls the
+  pods with no rebuild), a search of the present finds comments and documents by meaning again,
+  through the project partitions of meaning_vectors, each of which holds only copies every reader
+  of its project may read. On or off, the copies, hides,
+  wants, repairs and the stale-copy sweep run either way. A write that hides an owner (a soft or
+  hard delete of a post, a hard delete of an issue,
+  document or ask, and a document's deleted mark, which no route of this build writes and which
+  guards a mark an earlier build left) deletes the owner's copies in its own transaction, at its
+  commit, through the owner index; the functions are migration 20261222230001's, and each owner
+  table's triggers a migration of its own (20261222230002 to 20261222230007), so no migration locks
+  two owner tables. A committed hide of 1,000 copies took 33.8 ms and of 10,000 took 209 ms, and
+  production's largest owner holds 1,834 windows.
+  No route moves an item between projects, and no searchable kind holds
+  a block reserved for its author, so those writes are every write that hides a copy. The owner
+  repair queue stays for a re-embed, an undelete and a cleared mark, which hide nothing; an owner
+  repair copies at most 100 windows a call (meaning_vectors_repair_owner_batch), keeps its queue row
+  until it copies the rest, and goes behind the repairs queued after it after each such call
+  (order_at), and its wait for older transactions of the dispatch login leaves out every
+  maintenance backend and any VACUUM, CREATE INDEX CONCURRENTLY or REINDEX CONCURRENTLY. A
+  background sweep (store.SweepStaleMeaningVectorCopies, progress in meaning_vectors_stale_sweep,
+  migration 20261222230009) deletes the copies an earlier release left unreadable, 2,000 copies a
+  batch and 10 batches a maintenance pass, each batch a transaction of its own; one statement over
+  the table took 15.3 s on 350,809 copies with nothing to delete, about 290 s at production's 6.6M.
+
+  Each arm reaches each project per kind. A project whose partition holds at most 10,000 copies of
+  the kind is read exactly, every copy by its full vector's distance (10,000 copies took 42.9 ms at
+  the median and 55.6 ms at the p95 on a loaded box). A larger one is walked through the project's
+  graph of its kind and re-ranked by each window's full half-precision vector, once the prewarm has
+  read the graph into shared buffers with pg_prewarm and recorded it, one row for each graph, in the
+  unlogged meaning_vectors_residency (migrations 20261221080933 and 20261223070100) under the epoch
+  of the server's start. A larger document or comment slice whose graph is not built, or not
+  recorded so - after a database restart, and until the pass after a rebuild of the graph - is left
+  out, and the search's answer is marked degraded: meaning_partial; a larger issue, ask or message
+  slice whose graph is not built is read exactly. No path walks a graph of every project's vectors
+  for documents or comments. A comment of no project is read exactly, its owner rule tested before
+  any limit. In a reached project a keyword candidate the arm can find takes its meaning from the
+  arm, and one it cannot find keeps the meaning of its own windows. A search locks each searched
+  partition and its indexes before it reads the record, and keeps no walk of a graph a concurrent
+  rebuild swapped in after that read. The search shape gets the suffix +vectors when the arms ran.
+
+  A search runs its arms beside its keyword (BM25) read, rather than after it in one statement.
+  The search's transaction exports its snapshot as its first statement, and each helper connection
+  that runs the arms imports it, so both halves read the same data. Where the arms reach the
+  search's bound, the search ends there and answers by keyword, marked meaning_timeout. A search
+  that ends while its arms run cancels them. The boot refuses DISPATCH_SEARCH_HEDGE_AFTER beside
+  DISPATCH_MEANING_VECTOR_ARMS=on, since the hedge's keyword read would repeat the search's on
+  another connection.
+
+  A deleted copy's graph entry stays dead until the index upkeep (INFRA-8789) rebuilds the graph. A
+  dense group of dead entries with no live member among them, as a hidden owner's copies are, traps
+  pgvector's walk: on the seeded INFRA partition, 110 such copies near a query cost little recall,
+  150 left the walk one row, and four hides of 50 trapped it as one of 200 did; raising
+  hnsw.max_scan_tuples does not help, and re-embeds beside a live vector cost none. So each removal of
+  one hidden owner's copies from a partition is recorded under its transaction's id, and once the
+  removals of at least 10 copies not covered by a rebuild whose snapshot is past them sum to 100,
+  the removing transaction asks the index upkeep for a rebuild of that partition's graph
+  (store.MeaningVectorRebuildCopies, store.MeaningVectorRemovalMinimumCopies). A surviving owner's
+  shrink counts nothing; where one statement nets 10 or more windows removed from such an owner, it
+  writes one row of meaning_vectors_shrink_seen (kept 30 days) to decide later whether that shrink
+  should feed the count (store.MeaningVectorShrinkObservedCopies). pg_prewarm is created where the login may
+  (Cloud SQL's dispatch login); elsewhere a superuser creates it, or every graph stays cold.
+  Shared buffers must hold the graphs and the set the prewarm reads beside them. Do not deploy to
+  production before INFRA-8789's graph rebuilder, the embeddings cleanup
+  and the 104 GiB database tier.
+time: 2026-12-13T02:54:42Z
+custom:
+    Issue: INFRA-8556

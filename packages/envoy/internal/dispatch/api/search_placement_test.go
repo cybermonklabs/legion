@@ -281,6 +281,35 @@ func TestSearchAddsAnIssueAboveItsOwnDocument(t *testing.T) {
 			}
 		})
 	}
+	t.Run("an author-filtered meaning-only document adds its issue", func(t *testing.T) {
+		w := newVectorArmWorldWith(t, "VPLA", testServerOptions{searchAddedIssues: true})
+		w.served.meaningArmsInline = true
+		w.settle(t)
+		seedExec(t, w.database, "leave the issue to be found through its document alone",
+			`delete from embeddings where kind = 'issue' and id = $1`, w.issue)
+		query := url.Values{"q": {searchAtCutQuery}, "project": {w.project}, "author": {"alice"}, "keywords_only": {"true"}}
+		control := w.searchNow(t, query)
+		if len(control.Results) != 0 {
+			t.Fatalf("the keyword-only control found %s, want no hit for the meaning-only text", dumpPlacement(control.Results))
+		}
+		query.Del("keywords_only")
+		answer := w.searchNow(t, query)
+		documentAt := slices.IndexFunc(answer.Results, func(r displaymodel.SearchResult) bool {
+			return r.Kind == "document" && r.ID == w.document
+		})
+		issueAt := slices.IndexFunc(answer.Results, func(r displaymodel.SearchResult) bool {
+			return r.Kind == "issue" && r.ID == w.issue
+		})
+		if answer.Degraded != "" || documentAt < 0 || issueAt < 0 || issueAt != documentAt-1 {
+			t.Fatalf("author=alice answered degraded=%q with issue at %d and its meaning-only document at %d, want the issue directly above its document:\n%s",
+				answer.Degraded, issueAt, documentAt, dumpPlacement(answer.Results))
+		}
+		w.served.deps.SearchAddedIssues = false
+		without := w.searchNow(t, query)
+		if searchResultOf(without, "issue", w.issue) != nil || searchResultOf(without, "document", w.document) == nil {
+			t.Fatalf("with added issues off, want the meaning-only document but no issue:\n%s", dumpPlacement(without.Results))
+		}
+	})
 }
 
 func dumpPlacement(results []displaymodel.SearchResult) string {

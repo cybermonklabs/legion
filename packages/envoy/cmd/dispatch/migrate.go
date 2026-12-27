@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/indexupkeep"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/schemanodes"
 	"github.com/sjawhar/envoy/internal/dispatch/readiness"
@@ -61,8 +62,13 @@ func migrateCommand(ctx context.Context, args []string, env settingValues, stdou
 	return 0
 }
 
+func openReleaseStore(ctx context.Context, databaseURL string, giveWays *indexupkeep.GiveWays) (*store.Store, error) {
+	return store.Open(ctx, databaseURL, giveWayOption(giveWays))
+}
+
 func migrateRelease(ctx context.Context, boot bootConfig, serverURL string, stdout io.Writer) error {
-	database, err := store.Open(ctx, boot.DatabaseURL)
+	var giveWays indexupkeep.GiveWays
+	database, err := openReleaseStore(ctx, boot.DatabaseURL, &giveWays)
 	if err != nil {
 		return fmt.Errorf("open database: %w", err)
 	}
@@ -73,6 +79,7 @@ func migrateRelease(ctx context.Context, boot bootConfig, serverURL string, stdo
 	if err := database.Migrate(ctx); err != nil {
 		return fmt.Errorf("migrate database: %w", explainMigrateError(err))
 	}
+	giveWays.Bind(database)
 	if err := store.CheckTextTreesPartitioned(ctx, database.Pool, buildCommit); err != nil {
 		return err
 	}
@@ -131,7 +138,7 @@ func migrateRelease(ctx context.Context, boot bootConfig, serverURL string, stdo
 	}
 	buildSearchIndexesWhereSmall(ctx, database, boot.SearchIndexBackground, searchIndexLines{
 		built: searchIndexesMigrateBuiltLine, background: searchIndexesMigrateBackgroundLine,
-		readFailed: searchIndexesMigrateReadFailedLine,
+		graphsRunning: searchIndexesMigrateGraphsRunningLine, readFailed: searchIndexesMigrateReadFailedLine,
 		sizeFailed: searchIndexesMigrateSizeFailedLine, buildFailed: searchIndexesMigrateBuildFailedLine,
 	})
 	if _, err := fmt.Fprintf(stdout, "migrate: completed release build %s\n", build); err != nil {

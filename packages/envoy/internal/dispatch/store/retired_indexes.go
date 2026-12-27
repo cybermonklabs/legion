@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -28,6 +29,48 @@ var retiredIndexes = []retiredIndex{{
 	build:      "using hnsw (embedding vector_cosine_ops) where embedding is not null",
 }}
 
+type retiredPartitionIndex struct {
+	schema, parent, suffix string
+	partitions             *regexp.Regexp
+	definition             string
+}
+
+var retiredPartitionIndexes = []retiredPartitionIndex{{
+	schema:     "public",
+	parent:     "meaning_vectors",
+	suffix:     MeaningVectorGraphSuffix,
+	partitions: regexp.MustCompile(`^meaning_vectors_p_[a-z][a-z0-9]{1,9}$`),
+	definition: "CREATE INDEX %I ON public.%s USING hnsw (embedding_prefix halfvec_cosine_ops) WITH (m='48', ef_construction='400')",
+}}
+
+func (r retiredPartitionIndex) on(partition string) retiredIndex {
+	return retiredIndex{schema: r.schema, table: partition, name: partition + r.suffix, definition: strings.Replace(r.definition, "%s", partition, 1)}
+}
+
+const retiredPartitionIndexOwedSQL = `select c.relname::text from pg_inherits h
+	join pg_class c on c.oid = h.inhrelid join pg_namespace n on n.oid = c.relnamespace
+	where h.inhparent = to_regclass($1) and n.nspname = $2
+	  and exists (select from pg_index i join pg_class x on x.oid = i.indexrelid where i.indrelid = c.oid
+		and (x.relname = c.relname || $3
+		  or (not (` + searchIndexReadable + `) and pg_get_indexdef(i.indexrelid) = format($4, x.relname, c.relname))))
+	order by c.relname`
+
+func (r retiredPartitionIndex) owed(ctx context.Context, query func(context.Context, string, ...any) (pgx.Rows, error)) ([]retiredIndex, error) {
+	rows, err := query(ctx, retiredPartitionIndexOwedSQL, pgx.Identifier{r.schema, r.parent}.Sanitize(), r.schema, r.suffix, r.definition)
+	if err != nil {
+		return nil, fmt.Errorf("read the partitions of %s.%s whose retired index stands: %w", r.schema, r.parent, err)
+	}
+	partitions, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return nil, fmt.Errorf("read the partitions of %s.%s whose retired index stands: %w", r.schema, r.parent, err)
+	}
+	owed := make([]retiredIndex, len(partitions))
+	for i, partition := range partitions {
+		owed[i] = r.on(partition)
+	}
+	return owed, nil
+}
+
 func (r retiredIndex) qualified(name string) string {
 	return r.schema + "." + name
 }
@@ -45,8 +88,15 @@ func RetiredIndexes() []string {
 }
 
 func IndexRetired(qualifiedName string) bool {
-	return slices.ContainsFunc(retiredIndexes, func(index retiredIndex) bool {
+	if slices.ContainsFunc(retiredIndexes, func(index retiredIndex) bool {
 		return index.qualified(index.name) == qualifiedName
+	}) {
+		return true
+	}
+	return slices.ContainsFunc(retiredPartitionIndexes, func(index retiredPartitionIndex) bool {
+		partition, inSchema := strings.CutPrefix(qualifiedName, index.schema+".")
+		partition, suffixed := strings.CutSuffix(partition, index.suffix)
+		return inSchema && suffixed && index.partitions.MatchString(partition)
 	})
 }
 
@@ -73,7 +123,15 @@ func (s *Store) RetireIndexes(ctx context.Context) (dropped []string, err error)
 	conn := pooled.Conn()
 	locking := s.locking
 	locking.WatchConn = s.searchIndexWatchConn
-	for _, index := range retiredIndexes {
+	retiring := slices.Clone(retiredIndexes)
+	for _, index := range retiredPartitionIndexes {
+		owed, err := index.owed(ctx, conn.Query)
+		if err != nil {
+			return nil, err
+		}
+		retiring = append(retiring, owed...)
+	}
+	for _, index := range retiring {
 		gone, err := retireIndex(ctx, conn, locking, index, s.retirementHooks)
 		dropped = append(dropped, gone...)
 		if err != nil {
@@ -97,6 +155,12 @@ func IndexRetirementOwed(ctx context.Context, q Queryer) (bool, error) {
 		}
 		if owed {
 			return true, nil
+		}
+	}
+	for _, index := range retiredPartitionIndexes {
+		owed, err := index.owed(ctx, q.Query)
+		if err != nil || len(owed) != 0 {
+			return len(owed) != 0, err
 		}
 	}
 	return false, nil
@@ -227,7 +291,8 @@ func dropRetiredIndex(ctx context.Context, conn *pgx.Conn, locking pgmigrate.Loc
 			return true, nil
 		}
 		var timedOut *pgmigrate.LockTimeoutError
-		if errors.As(err, &timedOut) {
+		var deadlock *pgmigrate.DeadlockWithMaintenanceError
+		if errors.As(err, &timedOut) || errors.As(err, &deadlock) {
 			return false, deferredRetirementError(err)
 		}
 		if errors.Is(err, ErrIndexRetirementDeferred) {

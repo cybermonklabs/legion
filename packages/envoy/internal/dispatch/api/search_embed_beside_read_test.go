@@ -71,6 +71,7 @@ const bm25CountSQLStart = "select count(*) from (select 1 from search_items s"
 
 type bm25ReadTracer struct {
 	armed     atomic.Bool
+	reads     atomic.Int32
 	once      sync.Once
 	answered  chan struct{}
 	countOnce sync.Once
@@ -89,6 +90,7 @@ func (r *bm25ReadTracer) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data 
 
 func (r *bm25ReadTracer) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryEndData) {
 	if read, _ := ctx.Value(bm25ReadTraceKey{}).(bool); read && data.Err == nil {
+		r.reads.Add(1)
 		r.once.Do(func() { close(r.answered) })
 	}
 }
@@ -142,7 +144,7 @@ func (e *gatedQueryEmbedder) Embed(ctx context.Context, texts []string, kind emb
 func embedBesideRead(t *testing.T, e *gatedQueryEmbedder, held time.Duration) (*httptest.ResponseRecorder, storedSearchRecord) {
 	t.Helper()
 	reads := newBM25ReadTracer()
-	handler, database, _, srv := newRegisteredTestServer(t, testServerOptions{embedder: e, tracer: reads, clock: clocktest.Held()})
+	handler, database, _, srv := newRegisteredTestServer(t, testServerOptions{embedder: e, tracer: reads, clock: clocktest.Held(), embedBudget: pastTheRun})
 	createInteractionIssue(t, handler, "BESIDE", "Sextant calibration", "The sextant drifts by a degree.")
 	awaitBackgroundWrites(t, srv)
 	reads.armed.Store(true)

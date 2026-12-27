@@ -16,15 +16,17 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/files"
+	"github.com/sjawhar/envoy/internal/dispatch/indexupkeep"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/schemanodes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/texttreefill"
+	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/poolguard"
 )
 
-func openServerStore(ctx context.Context, boot bootConfig) (*store.Store, error) {
+func openServerStore(ctx context.Context, boot bootConfig, extra ...store.OpenOption) (*store.Store, error) {
 	var opts []store.OpenOption
 	if boot.PoolBudget > 0 {
 		opts = append(opts, store.WithPoolBudget(boot.PoolBudget))
@@ -32,6 +34,7 @@ func openServerStore(ctx context.Context, boot bootConfig) (*store.Store, error)
 	if boot.PoolIdle > 0 {
 		opts = append(opts, store.WithMaxConnIdleTime(boot.PoolIdle))
 	}
+	opts = append(opts, extra...)
 	database, err := store.Open(ctx, boot.DatabaseURL, opts...)
 	if err != nil {
 		return nil, err
@@ -43,6 +46,33 @@ func openServerStore(ctx context.Context, boot bootConfig) (*store.Store, error)
 			"outbox", sizes.Outbox, "compaction", sizes.Compaction, "text_trees", sizes.TextTrees, "horizon", sizes.Horizon)
 	}
 	return database, nil
+}
+
+// giveWayOption is the give-way every lock watch runs on a store this binary opens to migrate or to
+// serve: a migration and the server's own index builds and drops each cancel a blocker that holds
+// the index upkeep's key (indexupkeep.KeyNamespace, key 0) and names itself a maintenance backend
+// (store.MaintenanceApplicationPrefix), and tell gave. The step-off boot's store (openStore), the
+// step-on boot's (openStepStore), envoy-dispatch migrate's (openReleaseStore) and a DB
+// subcommand's (openMigratedWithoutBlockSchema) all take it.
+func giveWayOption(gave *indexupkeep.GiveWays) store.OpenOption {
+	return store.WithGiveWay(pgmigrate.GiveWay{
+		Namespace: indexupkeep.KeyNamespace, Key: 0,
+		ApplicationPrefix: store.MaintenanceApplicationPrefix,
+		Gave:              gave.Gave,
+	})
+}
+
+// openStore opens a step-off boot's store (openServerStore) with the give-way (giveWayOption), which
+// tells startup.giveWays.
+func (startup *startupState) openStore() (*store.Store, error) {
+	return openServerStore(startup.ctx, startup.boot, giveWayOption(&startup.giveWays))
+}
+
+// openStepStore opens a step-on boot's store (openStepDatabase) with the same give-way, so the
+// server's own index builds and drops cancel a maintenance statement as a step-off boot's do. It
+// answers nil where the boot's context ended first.
+func (startup *startupState) openStepStore() *store.Store {
+	return openStepDatabase(startup.ctx, startup.boot, giveWayOption(&startup.giveWays))
 }
 
 func (startup *startupState) openDatabase() {
@@ -60,7 +90,7 @@ func (startup *startupState) openDatabase() {
 
 	var database *store.Store
 	if boot.MigrateStep {
-		database = openStepDatabase(ctx, boot)
+		database = startup.openStepStore()
 		if database == nil {
 			startup.exitBoot()
 		}
@@ -71,7 +101,7 @@ func (startup *startupState) openDatabase() {
 			startup.exitBoot()
 		}
 	} else {
-		database, err = openServerStore(ctx, boot)
+		database, err = startup.openStore()
 		if err != nil {
 			slog.Error("dispatch: open database", "error", err)
 			os.Exit(1)
@@ -81,6 +111,10 @@ func (startup *startupState) openDatabase() {
 			os.Exit(1)
 		}
 	}
+	// A give-way the migrations' lock watch heard was logged at once; it is recorded now, against
+	// the record the migrations have made sure of, and every later one as it is heard. A step-on
+	// process binds once its gate has read this release's migrations applied.
+	startup.giveWays.Bind(database)
 	if err := store.CheckTextTreesPartitioned(ctx, database.Pool, buildCommit); err != nil {
 		slog.Error("dispatch: text_trees is not partitioned; refusing to start", "error", err)
 		fmt.Fprintln(os.Stderr, err)

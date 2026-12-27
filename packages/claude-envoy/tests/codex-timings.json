@@ -1,0 +1,25 @@
+{
+  "version": 1,
+  "files": {
+    "tests/codex-connection-proof.test.ts": 9461,
+    "tests/codex-conversation-kinds.test.ts": 8327,
+    "tests/codex-daemon-records.test.ts": 10931,
+    "tests/codex-delivery.test.ts": 1307,
+    "tests/codex-dispatch-deadline.test.ts": 2312,
+    "tests/codex-dispatch-tool.test.ts": 45227,
+    "tests/codex-history.test.ts": 3082,
+    "tests/codex-no-proc-hook-args-unread.test.ts": 13199,
+    "tests/codex-no-proc-hook-dispatch-error.test.ts": 13283,
+    "tests/codex-no-proc-hook-ps-hangs.test.ts": 12957,
+    "tests/codex-no-proc-hook-slow-config.test.ts": 10122,
+    "tests/codex-owner.test.ts": 7605,
+    "tests/codex-plugin.test.ts": 1538,
+    "tests/codex-prints-no-secret.test.ts": 8380,
+    "tests/codex-reopen.test.ts": 18205,
+    "tests/codex-runtime-race.test.ts": 2526,
+    "tests/codex-runtime.test.ts": 1889,
+    "tests/codex-session.test.ts": 10882,
+    "tests/codex-takes.test.ts": 7790,
+    "tests/codex-transcript.test.ts": 6707
+  }
+}

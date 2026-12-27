@@ -232,6 +232,12 @@ func askWindowsHold(t *testing.T, database *store.Store, askID, phrase string) b
 // project's target issue, which shares no word with the question and can only be found by
 // meaning: that is what says the check embedded the text this case mapped, so a form offering no
 // cross-project item is one the rule left out rather than one whose vector missed.
+//
+// What each form offers is the verdict here, not how long its check waits on its meaning half:
+// the server takes the test's give-up (meaningVerdictBound) for the check's bounds and for the
+// write's search budget. On the held clock a deadline that wall time passed before the check
+// armed it fires at once, and a write's budget runs from its commit, so on a busy machine that
+// budget would answer the three writes by keywords alone.
 // If this test fails because it is brittle, delete it.
 func TestCrossProjectRelatedOffersAnAnsweredQuestionToQuestionWritesOnly(t *testing.T) {
 	t.Parallel()
@@ -239,14 +245,14 @@ func TestCrossProjectRelatedOffersAnAnsweredQuestionToQuestionWritesOnly(t *test
 	for _, text := range crossProjectQueryTexts() {
 		embedder.vectors[text] = queryVector()
 	}
-	handler, database, _ := newTestServer(t, testServerOptions{embedder: embedder, clock: clocktest.Held()})
+	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{embedder: embedder, clock: clocktest.Held(), relatedBound: meaningVerdictBound(t)})
+	served.writeSearchBudget = meaningVerdictBound(t)
 	target, own, host, hostArtifact := crossProjectAsker(t, handler, database, embedder, "XASK")
 	createSuggestionProject(t, handler, "XOTH")
 	owner := createSearchIssue(t, handler, "XOTH", "Backlog runbook", "What to do when the backlog grows.")
 	offered := seedAnsweredQuestion(t, handler, database, embedder, owner,
 		"When the backlog grows, which store do we empty first?",
 		"Empty the page store first; the index store costs more to rebuild.", 0.9, 2)
-	refreshTermStats(t, database, "XASK")
 	processAllPending(t, database, embedder)
 
 	params := url.Values{"title": {crossProjectQuestion}}
@@ -406,7 +412,6 @@ func TestCrossProjectRelatedSkipsAsksThatDoNotQualify(t *testing.T) {
 	keeper := seedAnsweredQuestion(t, handler, database, embedder, owner.Key,
 		"When the backlog grows, which store do we empty first?",
 		"Empty the page store first; the index store costs more to rebuild.", 0.5, 8)
-	refreshTermStats(t, database, "XQUAL")
 	processAllPending(t, database, embedder)
 
 	for _, ask := range []struct {
@@ -473,7 +478,6 @@ func TestCrossProjectRelatedOffersAnAskMatchedThroughTwoPartsOnce(t *testing.T) 
 			len(question), len(answer), itemblocks.WindowTextChars)
 	}
 	offered := seedAnsweredQuestion(t, handler, database, embedder, owner, question, answer, 0.9, 2)
-	refreshTermStats(t, database, "XTWO")
 	processAllPending(t, database, embedder)
 
 	windows := embeddedAskWindows(t, database, offered)
@@ -509,7 +513,6 @@ func TestCrossProjectRelatedOffersTwoQualifyingAsksOfOneIssue(t *testing.T) {
 	second := seedAnsweredQuestion(t, handler, database, embedder, owner,
 		"Which buffer do we flush when the backlog grows?",
 		"Flush the write buffer; the read buffer refills itself.", 0.8, 3)
-	refreshTermStats(t, database, "XPAIR")
 	processAllPending(t, database, embedder)
 
 	suggestions := crossProjectCheckHeld(t, deps, "XPAIR")
@@ -555,7 +558,6 @@ func TestCrossProjectRelatedOffersAtMostTwoAndTheNearest(t *testing.T) {
 		seeded = append(seeded, seedAnsweredQuestion(t, handler, database, embedder, owner,
 			seed.question, seed.answer, seed.similarity, seed.axis))
 	}
-	refreshTermStats(t, database, "XBEST")
 	processAllPending(t, database, embedder)
 
 	suggestions := crossProjectCheckHeld(t, deps, "XBEST")
@@ -570,9 +572,11 @@ func TestCrossProjectRelatedOffersAtMostTwoAndTheNearest(t *testing.T) {
 }
 
 // The leg reads the embedding the stage already made: one check whose cross-project item is
-// offered costs exactly one call of the embedder. The check runs on the server's held clock
-// (crossProjectCheckHeld), and so do the seed writes' checks (clocktest.Held), so each returns
-// only once its meaning stage has embedded, and none embeds inside the count.
+// offered costs exactly one query embedding, which is queryEmbeddingCalls calls of the embedder
+// (queryEmbedders), so a leg that embedded again would double them. The check runs on the
+// server's held clock (crossProjectCheckHeld), and so do the seed writes' checks
+// (clocktest.Held), so each returns only once its meaning stage has embedded, and none embeds
+// inside the count.
 func TestCrossProjectRelatedMakesNoSecondEmbeddingCall(t *testing.T) {
 	t.Parallel()
 	embedder := newCrossProjectEmbedder()
@@ -586,7 +590,6 @@ func TestCrossProjectRelatedMakesNoSecondEmbeddingCall(t *testing.T) {
 	offered := seedAnsweredQuestion(t, handler, database, embedder, owner,
 		"When the backlog grows, which store do we empty first?",
 		"Empty the page store first; the index store costs more to rebuild.", 0.9, 2)
-	refreshTermStats(t, database, "XONCE")
 	processAllPending(t, database, embedder)
 
 	before := embedderCalls(embedder.fakeEmbedder)
@@ -595,10 +598,10 @@ func TestCrossProjectRelatedMakesNoSecondEmbeddingCall(t *testing.T) {
 	if ids := crossProjectItemIDs(suggestions.OtherProjects); !slices.Equal(ids, []string{offered}) {
 		t.Fatalf("offered %v, want %s: a check that offered nothing would say nothing about the call count", ids, offered)
 	}
-	if calls != 1 {
-		t.Fatalf("the check called the embedder %d times, want exactly one: the leg reuses the stage's embedding", calls)
+	if calls != queryEmbeddingCalls {
+		t.Fatalf("the check called the embedder %d times, want one query embedding's %d: the leg reuses the stage's embedding", calls, queryEmbeddingCalls)
 	}
-	t.Logf("measured: one check that offered the ask %s cost %d call of the embedder", offered, calls)
+	t.Logf("measured: one check that offered the ask %s cost %d calls of the embedder, one query embedding", offered, calls)
 }
 
 // With the embedder answering nothing inside the allowance, the check has no vector: it answers
@@ -626,7 +629,6 @@ func TestCrossProjectRelatedWithoutAnEmbeddingOffersNothing(t *testing.T) {
 	offered := seedAnsweredQuestion(t, handler, database, embedder, owner,
 		"When the backlog grows, which store do we empty first?",
 		"Empty the page store first; the index store costs more to rebuild.", 0.9, 2)
-	refreshTermStats(t, database, "XQUIET")
 	processAllPending(t, database, embedder)
 	if ids := crossProjectItemIDs(crossProjectCheckHeld(t, deps, "XQUIET").OtherProjects); !slices.Equal(ids, []string{offered}) {
 		t.Fatalf("offered %v while the embedder answered, want %s", ids, offered)
@@ -680,11 +682,13 @@ func TestCrossProjectRelatedWithoutAnEmbeddingOffersNothing(t *testing.T) {
 // The grace, and nothing later, ends the check's wait for the leg. The server runs production's
 // meaning allowance and grace on a fake clock that stands still through the seeding, so the write's
 // check starts at checkStart and arms its meaning deadline relatedMeaningAllowance after it. The
-// case holds the write's leg until it releases it, whatever the leg's context does, so only the
-// grace can end the check's wait for it: the check arms that grace crossProjectGrace after its
-// start once the meaning stage has answered, and the case moves the clock from that start to the
-// grace in one step, short of the meaning deadline. The write then answers, the check has ended
-// the leg's context with the meaning deadline still ahead.
+// write's search budget, which ends that wait too and in production ends before the grace, takes
+// the test's give-up (meaningVerdictBound), past the clock's one move. The case holds the write's
+// leg until it releases it, whatever the leg's context does, so only the grace can end the check's
+// wait for it: the check arms that grace crossProjectGrace after its start once the meaning stage
+// has answered, and the case moves the clock from that start to the grace in one step, short of
+// the meaning deadline. The write then answers, the check has ended the leg's context with the
+// meaning deadline still ahead.
 func TestCrossProjectRelatedQueryOverrunningKeepsTheOneProjectAnswer(t *testing.T) {
 	t.Parallel()
 	embedder := newCrossProjectEmbedder()
@@ -693,6 +697,7 @@ func TestCrossProjectRelatedQueryOverrunningKeepsTheOneProjectAnswer(t *testing.
 	}
 	clock := clocktest.New(checkStart)
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{embedder: embedder, clock: clock})
+	served.writeSearchBudget = meaningVerdictBound(t)
 	held := newHeldCrossProjectRead(t)
 	served.beforeCrossProjectRead = held.read
 	target, _, host, _ := crossProjectAsker(t, handler, database, embedder, "XSLOW")
@@ -701,7 +706,6 @@ func TestCrossProjectRelatedQueryOverrunningKeepsTheOneProjectAnswer(t *testing.
 	seedAnsweredQuestion(t, handler, database, embedder, owner,
 		"When the backlog grows, which store do we empty first?",
 		"Empty the page store first; the index store costs more to rebuild.", 0.9, 2)
-	refreshTermStats(t, database, "XSLOW")
 	processAllPending(t, database, embedder)
 
 	body, err := json.Marshal(map[string]any{"question": crossProjectQuestion})
@@ -747,14 +751,19 @@ func TestCrossProjectRelatedQueryOverrunningKeepsTheOneProjectAnswer(t *testing.
 }
 
 // A cross-project query that fails leaves the same answer, and records no reason: the leg is
-// offered beside the check's own result and never decides it.
+// offered beside the check's own result and never decides it. The answer is the verdict, not how
+// long the check waits on its meaning half: the server takes the test's give-up
+// (meaningVerdictBound) for the check's bounds and for the write's search budget, which
+// runs from the commit on the held clock, so a busy machine does not answer the ask create by
+// keywords alone.
 func TestCrossProjectRelatedQueryFailingKeepsTheOneProjectAnswer(t *testing.T) {
 	t.Parallel()
 	embedder := newCrossProjectEmbedder()
 	for _, text := range crossProjectQueryTexts() {
 		embedder.vectors[text] = queryVector()
 	}
-	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{embedder: embedder, clock: clocktest.Held()})
+	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{embedder: embedder, clock: clocktest.Held(), relatedBound: meaningVerdictBound(t)})
+	served.writeSearchBudget = meaningVerdictBound(t)
 	failing := &failingCrossProjectRead{}
 	served.beforeCrossProjectRead = failing.read
 	target, _, host, _ := crossProjectAsker(t, handler, database, embedder, "XFAIL")
@@ -763,7 +772,6 @@ func TestCrossProjectRelatedQueryFailingKeepsTheOneProjectAnswer(t *testing.T) {
 	seedAnsweredQuestion(t, handler, database, embedder, owner,
 		"When the backlog grows, which store do we empty first?",
 		"Empty the page store first; the index store costs more to rebuild.", 0.9, 2)
-	refreshTermStats(t, database, "XFAIL")
 	processAllPending(t, database, embedder)
 
 	failing.fail(errors.New("the other projects' read failed"))
@@ -846,7 +854,6 @@ func TestCrossProjectRelatedAnswersWithLessThanTheGraceLeft(t *testing.T) {
 	seedAnsweredQuestion(t, handler, database, embedder, owner,
 		"When the backlog grows, which store do we empty first?",
 		"Empty the page store first; the index store costs more to rebuild.", 0.9, 2)
-	refreshTermStats(t, database, "XEDGE")
 	processAllPending(t, database, embedder)
 
 	called, release := embedder.hold()
@@ -905,7 +912,6 @@ func TestCrossProjectRelatedFiltersNonQualifyingAsksRatherThanPagingPastThem(t *
 	offered := seedAnsweredQuestion(t, handler, database, embedder, owner,
 		"When the backlog grows, which store do we empty first?",
 		"Empty the page store first; the index store costs more to rebuild.", 0.4, 4)
-	refreshTermStats(t, database, "XDEPTH")
 	processAllPending(t, database, embedder)
 
 	suggestions := crossProjectCheckHeld(t, deps, "XDEPTH")

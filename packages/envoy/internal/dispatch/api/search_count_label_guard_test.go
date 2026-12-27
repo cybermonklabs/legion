@@ -19,9 +19,9 @@ func countedCTE(t testing.TB, statement string) string {
 
 func countIndexMissing(t testing.TB) store.SearchIndexSet {
 	t.Helper()
-	at := slices.IndexFunc(store.SearchIndexes(), func(index store.SearchIndex) bool { return index.Name == searchBM25CountIndex })
+	at := slices.IndexFunc(store.PresentSearchIndexes(), func(index store.SearchIndex) bool { return index.Name == searchBM25CountIndex })
 	if at < 0 {
-		t.Fatalf("store.SearchIndexes holds no %s", searchBM25CountIndex)
+		t.Fatalf("store.PresentSearchIndexes holds no %s", searchBM25CountIndex)
 	}
 	return store.SearchIndexSet(1) << at
 }

@@ -137,6 +137,7 @@ go_library(
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",
         "@com_github_jackc_pgx_v5//pgtype",
+        "@com_github_jackc_pgx_v5//pgxpool",
         "@com_github_swaggest_jsonschema_go//:jsonschema-go",
         "@com_github_swaggest_openapi_go//openapi31",
         "@org_golang_x_sync//errgroup",
@@ -159,7 +160,6 @@ _TEST_MEMBERSHIP = {
     ]
     for group in [
         "access_cases",
-        "access_plan",
         "alone",
         "append_cost",
         "architecture_notes",
@@ -192,7 +192,6 @@ go_test(
         anchored(
             NO_DATABASE +
             _TEST_MEMBERSHIP["dispatch_cli"] +
-            _TEST_MEMBERSHIP["access_plan"] +
             _TEST_MEMBERSHIP["access_cases"] +
             _TEST_MEMBERSHIP["architecture_notes"] +
             _TEST_MEMBERSHIP["append_cost"] +
@@ -469,23 +468,6 @@ go_test(
 )
 
 _API_PART_TAGS = ["resources:memory:2500"]
-
-# keep
-go_test_part(
-    name = "api_access_plan_test",
-    size = "medium",
-    timeout = "moderate",
-    of = "api_test",
-    args = [
-        "-test.run",
-        anchored(_TEST_MEMBERSHIP["access_plan"]),
-    ],
-    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/api/api_access_plan_test.tsv",
-    check = "//packages/envoy/scripts:database_skips_check",  # keep
-    deadline = 300,
-    shared = True,
-    tags = _API_PART_TAGS,
-)
 
 # keep
 go_test_part(

@@ -484,6 +484,108 @@ func TestARequestThatNotesNoSearchCarriesNoSearchField(t *testing.T) {
 	}
 }
 
+func TestASearchsLineNamesItsDegradedReasonAndCause(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		reason, cause string
+		want          string
+	}{
+		{"embedder_unavailable", "slots_busy", " search_fallback=keyword search_degraded=embedder_unavailable search_embedder_unavailable=slots_busy "},
+		{"embedder_unavailable", "embed_failed", " search_fallback=keyword search_degraded=embedder_unavailable search_embedder_unavailable=embed_failed "},
+		{"meaning_timeout", "", " search_fallback=keyword search_degraded=meaning_timeout "},
+		{"indexes_building", "", " search_fallback=keyword search_degraded=indexes_building "},
+		{"meaning_partial", "graph_missing", " search_fallback=keyword search_degraded=meaning_partial search_meaning_partial=graph_missing "},
+		{"meaning_partial", "graph_cold", " search_fallback=keyword search_degraded=meaning_partial search_meaning_partial=graph_cold "},
+		{"meaning_partial", "reach_failed", " search_fallback=keyword search_degraded=meaning_partial search_meaning_partial=reach_failed "},
+		{"meaning_partial", "graph_held", " search_fallback=keyword search_degraded=meaning_partial search_meaning_partial=graph_held "},
+		{"meaning_partial", "filter_budget", " search_fallback=keyword search_degraded=meaning_partial search_meaning_partial=filter_budget "},
+		{"", "", " search_fallback=keyword "},
+	} {
+		t.Run(row.reason+"/"+row.cause, func(t *testing.T) {
+			t.Parallel()
+			logged := &lockedBuffer{}
+			HandlerFuncOn("/api/v1/search", func(w http.ResponseWriter, r *http.Request) {
+				NoteSearch(r.Context(), "0123456789abcdef", "meaning-every")
+				NoteSearchFallback(r.Context(), "keyword")
+				if row.reason != "" {
+					NoteSearchDegraded(r.Context(), "indexes_building", "replaced")
+					NoteSearchDegraded(r.Context(), row.reason, row.cause)
+				}
+				NoteSearchDegraded(Detached(r.Context()), "detached_reason", "detached_cause")
+			}, nil, slog.New(slog.NewTextHandler(logged, nil)), nil).
+				ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/api/v1/search", nil))
+			got := line(t, logged) + " "
+			carries(t, got, row.want)
+			for _, forbidden := range []string{"detached", "replaced"} {
+				if strings.Contains(got, forbidden) {
+					t.Errorf("access-log line %q carries %q", got, forbidden)
+				}
+			}
+			switch {
+			case row.reason == "":
+				for _, field := range []string{"search_degraded=", "search_meaning_partial=", "search_embedder_unavailable="} {
+					if strings.Contains(got, field) {
+						t.Errorf("access-log line %q of a search that noted no reason carries %q", got, field)
+					}
+				}
+			case row.cause == "":
+				if field := " search_" + row.reason + "="; strings.Contains(got, field) {
+					t.Errorf("access-log line %q of a reason with no cause carries %q", got, field)
+				}
+			}
+		})
+	}
+}
+
+func TestAnIssueCreatesLineNamesEachSearchStepAndTheMarkOfOneThatDidNotRun(t *testing.T) {
+	t.Parallel()
+	logOf := func(handler http.HandlerFunc) string {
+		t.Helper()
+		logged := &lockedBuffer{}
+		HandlerFuncOn("/api/v1/issues", handler, nil, slog.New(slog.NewTextHandler(logged, nil)), nil).
+			ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/api/v1/issues", nil))
+		return line(t, logged)
+	}
+	gate, check, answer, embedding := 37, 120, 9, 412
+	ran := logOf(func(w http.ResponseWriter, r *http.Request) {
+		NoteCreateSteps(r.Context(), CreateStep{Step: CreateStepRan, MS: &gate}, CreateStep{Step: CreateStepRefused})
+		NoteCreateSteps(r.Context(), CreateStep{Step: CreateStepRan, MS: &gate},
+			CreateStep{Step: CreateStepRan, MS: &check, AnswerMS: &answer, EmbedMS: &embedding})
+		NoteCreateSteps(Detached(r.Context()), CreateStep{Step: CreateStepExternal}, CreateStep{Step: CreateStepRefused})
+	})
+	carries(t, ran, ` near_copy_step=ran near_copy_ms=37 related_check_step=ran related_check_ms=120 related_answer_ms=9 related_embed_ms=412`)
+
+	unembedded := logOf(func(w http.ResponseWriter, r *http.Request) {
+		NoteCreateSteps(r.Context(), CreateStep{Step: CreateStepRan, MS: &gate}, CreateStep{Step: CreateStepRan, MS: &check, AnswerMS: &answer})
+	})
+	carries(t, unembedded, ` near_copy_step=ran near_copy_ms=37 related_check_step=ran related_check_ms=120 related_answer_ms=9`)
+	if strings.Contains(unembedded, "related_embed_ms") {
+		t.Errorf("access-log line %q carries related_embed_ms for a check whose embedding never ran", unembedded)
+	}
+
+	unanswered := logOf(func(w http.ResponseWriter, r *http.Request) {
+		NoteCreateSteps(r.Context(), CreateStep{Step: CreateStepRan, MS: &gate}, CreateStep{Step: CreateStepRan, MS: &check, EmbedMS: &embedding})
+	})
+	carries(t, unanswered, ` near_copy_step=ran near_copy_ms=37 related_check_step=ran related_check_ms=120 related_embed_ms=412`)
+	if strings.Contains(unanswered, "related_answer_ms") {
+		t.Errorf("access-log line %q carries related_answer_ms for a check that chose no answer", unanswered)
+	}
+
+	skipped := logOf(func(w http.ResponseWriter, r *http.Request) {
+		NoteCreateSteps(r.Context(), CreateStep{Step: CreateStepExternal}, CreateStep{Step: CreateStepRefused})
+	})
+	carries(t, skipped, ` near_copy_step=external related_check_step=refused`)
+	for _, forbidden := range []string{"near_copy_ms", "related_check_ms", "related_answer_ms", "related_embed_ms"} {
+		if strings.Contains(skipped, forbidden) {
+			t.Errorf("access-log line %q carries %q for a step that did not run", skipped, forbidden)
+		}
+	}
+
+	if none := logOf(func(http.ResponseWriter, *http.Request) {}); strings.Contains(none, "near_copy") || strings.Contains(none, "related_check") {
+		t.Errorf("access-log line %q carries a create's step that no handler noted", none)
+	}
+}
+
 func TestALineNamesTheReadShapeItWasGiven(t *testing.T) {
 	for _, row := range []struct {
 		name   string

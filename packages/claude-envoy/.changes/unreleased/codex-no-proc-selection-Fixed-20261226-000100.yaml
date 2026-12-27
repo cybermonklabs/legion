@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  The no-/proc Codex test target runs every remaining case without obsolete SessionStart filters. The four moved SessionStart suites continue to run with the Codex test files.
+  The Codex suite uses Bun's measured file timings to start slow files first within its existing four workers and test deadline.
+time: 2026-12-26T00:01:00Z
+custom:
+    Issue: codex-no-proc-selection

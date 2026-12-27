@@ -19,6 +19,12 @@ func repairCount(t *testing.T, db *Store, sql string, args ...any) int {
 	return n
 }
 
+// commentRepairQueued is whether a repair of the comment whose id is comment is queued.
+func commentRepairQueued(t *testing.T, db *Store, comment string) bool {
+	t.Helper()
+	return repairCount(t, db, `select count(*) from meaning_vectors_owner_repairs where owner_id = 'comment/' || $1`, comment) != 0
+}
+
 func repairRun(t *testing.T, db *Store, limit, want int) {
 	t.Helper()
 	n, err := RepairMeaningVectorOwners(context.Background(), db.Pool, limit)

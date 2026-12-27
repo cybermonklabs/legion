@@ -100,8 +100,8 @@ func attachMeaningVectorPartitionInTx(ctx context.Context, tx pgx.Tx, key, table
 		return err
 	}
 	if _, err := tx.Exec(ctx, `with moved as (delete from public.meaning_vectors_default where project_key=$1
-		returning project_key, kind, id, owner_id, author_kind, model, embedding),
-		copied as (insert into `+child+` (project_key, kind, id, owner_id, author_kind, model, embedding)
+		returning project_key, kind, id, owner_id, author_kind, model, embedding, text_repeat),
+		copied as (insert into `+child+` (project_key, kind, id, owner_id, author_kind, model, embedding, text_repeat)
 		  select * from moved returning kind, id)
 		insert into public.meaning_vectors_owner_repairs (kind, owner_id)
 		select distinct kind, case when kind = 'issue' then id else split_part(id, '#', 1) end from copied`, key); err != nil {

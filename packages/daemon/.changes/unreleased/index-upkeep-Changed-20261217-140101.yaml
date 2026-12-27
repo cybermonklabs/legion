@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  The worker image's test PostgreSQL allows 1151 connections, accounting for the Dispatch index
+  upkeep's lease and its separate direct maintenance connection in each of the eight server
+  processes a test binary may start, so those processes keep production's pool sizes.
+time: 2026-12-17T14:01:01Z
+custom:
+  Issue: INFRA-8789

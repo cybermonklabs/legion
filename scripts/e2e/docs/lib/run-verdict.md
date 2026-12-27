@@ -3,7 +3,7 @@
 A proof's last line, and the mark it rests on: the one rule for every script here whose `EXIT` trap prints PASS.
 Sourced by each of them, never run.
 Every other `EXIT` trap here that prints a verdict prints FAIL only, from a mark of its own, and its script does not source the lib.
-[`lib/live-daemon-proof.sh`](./live-daemon-proof.md#liblive-daemon-proofsh), [`lib/two-builds.sh`](./two-builds.md#libtwo-buildssh) and [`lib/hnsw-freeze.sh`](./hnsw-freeze.md#libhnsw-freezesh) source it for the proofs that make their runs, and `burstable-kind.sh`, `controller-sweep-kind.sh`, `share-volumes-kind.sh`, `shared-clone-kind.sh`, `sandbox-patch-answers-kind.sh`, `gateway-class-kind.sh`, `cache-remake-kind.sh`, `issue-pod-start-kind.sh`, `claude-plugin-layout-kind.sh`, `dispatch-claimant-delivery.sh`, `answers-cursor.sh`, `dispatch-served-addresses.sh`, `verification-results.sh`, `typed-block-parity.sh`, `architecture-kinds.sh`, `check-states-publish.sh`, `plan-pointer-drive.sh`, `dispatch-session-settings.sh`, `clean-session-stop-tmux.sh`, `envoy-session-states.sh`, `hook-prompt-two-builds.sh`, `tar-pin.sh` and `write-counts.sh` source it themselves.
+[`lib/live-daemon-proof.sh`](./live-daemon-proof.md#liblive-daemon-proofsh), [`lib/two-builds.sh`](./two-builds.md#libtwo-buildssh) and [`lib/proof-stages.sh`](./proof-stages.md#libproof-stagessh), the stages of [`lib/hnsw-freeze.sh`](./hnsw-freeze.md#libhnsw-freezesh) and [`lib/index-upkeep.sh`](./index-upkeep.md#libindex-upkeepsh), source it for the proofs that make their runs, and `burstable-kind.sh`, `controller-sweep-kind.sh`, `share-volumes-kind.sh`, `shared-clone-kind.sh`, `sandbox-patch-answers-kind.sh`, `gateway-class-kind.sh`, `cache-remake-kind.sh`, `issue-pod-start-kind.sh`, `claude-plugin-layout-kind.sh`, `dispatch-claimant-delivery.sh`, `answers-cursor.sh`, `dispatch-served-addresses.sh`, `verification-results.sh`, `typed-block-parity.sh`, `architecture-kinds.sh`, `check-states-publish.sh`, `plan-pointer-drive.sh`, `dispatch-session-settings.sh`, `clean-session-stop-tmux.sh`, `envoy-session-states.sh`, `hook-prompt-two-builds.sh`, `tar-pin.sh` and `write-counts.sh` source it themselves.
 
 ```sh
 . "$root/scripts/e2e/lib/run-verdict.sh"     # sourced, never run
@@ -34,8 +34,8 @@ A `HUP`, which none of them traps, reaches their `EXIT` trap as status 0 and rea
 `dispatch-session-settings.sh` starts each process it stops in a process group of its own, so in an issue pod those stops hang up none of its callers ([its section](../dispatch-session-settings.md#dispatch-session-settingssh)).
 Its `EXIT` trap ignores `HUP` once it starts, so a second signal does not cut its cleanup or its verdict short.
 
-Unlike those body-level traps, [`lib/hnsw-freeze.sh`](./hnsw-freeze.md#libhnsw-freezesh) installs INT and TERM handlers only after EXIT cleanup begins.
-During proof work it leaves both signals untrapped.
+Unlike those body-level traps, [`lib/proof-stages.sh`](./proof-stages.md#cleanup-and-verdict)'s `cleanup`, the `EXIT` trap of `lib/hnsw-freeze.sh` and `lib/index-upkeep.sh`, installs INT and TERM handlers only once it begins.
+During proof work those scripts leave both signals untrapped.
 During cleanup, it records a signal without skipping either cleanup attempt; an existing proof failure keeps its original status.
 
 Each item below names a function, then what it does.

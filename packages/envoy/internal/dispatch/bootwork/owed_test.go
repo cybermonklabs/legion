@@ -38,7 +38,7 @@ func settle(t *testing.T, database *store.Store) {
 	if err := database.EnsureMeaningVectorPartitions(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := database.BuildMeaningVectorIndexes(ctx); err != nil {
+	if _, err := database.BuildMeaningVectorIndexes(ctx, store.GraphBuildBudget{}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := database.BuildSearchIndexes(ctx); err != nil {

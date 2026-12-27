@@ -39,7 +39,7 @@ func recordedDesignGates(t *testing.T, handler http.Handler, issueKey string) []
 	}](t, response).DesignGates
 }
 
-func setIssueStatus(t *testing.T, handler http.Handler, issueKey, status string) {
+func setIssueStatus(t testing.TB, handler http.Handler, issueKey, status string) {
 	t.Helper()
 	response := dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+issueKey,
 		map[string]string{"status": status}, "alice")

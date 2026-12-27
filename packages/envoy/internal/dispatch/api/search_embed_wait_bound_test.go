@@ -26,8 +26,15 @@ func heldEmbeddingSearch(t *testing.T, held, bound time.Duration) heldEmbeddingA
 	t.Helper()
 	e := newGatedQueryEmbedder("sextant", nil)
 	statements := &backendStatements{}
-	handler, database, _, srv := newRegisteredTestServer(t, testServerOptions{embedder: e, tracer: statements, clock: clocktest.Held()})
+	handler, database, _, srv := newRegisteredTestServer(t, testServerOptions{embedder: e, tracer: statements, clock: clocktest.Held(), embedBudget: pastTheRun})
 	endSearchStatementsAt(t, srv, bound)
+	// The server reads the meaning vector fill's record once and keeps a done answer. Read here,
+	// before the create, whose related-item check reads it under the check's own deadline and keeps
+	// a read that deadline cut off as not done for a second: the search then reads its vector arms'
+	// reach, inside the bound this test holds, rather than every project exactly before the fill.
+	if !srv.meaningVectorsFilled(t.Context()) {
+		t.Fatal("the server reads the meaning vector fill not done on a database whose fill is done")
+	}
 	createInteractionIssue(t, handler, "WAITBOUND", "Sextant calibration", "The sextant drifts by a degree.")
 	awaitBackgroundWrites(t, srv)
 	mark := len(statements.statements())
@@ -119,6 +126,18 @@ func requireWithinTheBound(t *testing.T, what string, seen []backendStatement, r
 	if limit := (bound.Microseconds()-read-wait)/1000 + 1; left > limit {
 		t.Errorf("%s: the page statement ran under a statement_timeout of %d ms after a %d ms read and a %d ms wait for the embedding, want at most %d ms, the %s bound less both",
 			what, left, read/1000, wait/1000, limit, bound)
+	}
+	const setting = "set local "
+	boundAt := -1
+	for at := countAt + 1; at < pageAt; at++ {
+		if seen[at].pid == seen[pageAt].pid && strings.Contains(seen[at].sql, "set local statement_timeout = ") {
+			boundAt = at
+		}
+	}
+	for at := max(boundAt, countAt) + 1; at < pageAt; at++ {
+		if statement := strings.TrimSpace(seen[at].sql); seen[at].pid == seen[pageAt].pid && !strings.HasPrefix(statement, setting) {
+			t.Errorf("%s: the page statement's statement_timeout was set before this statement of its transaction ran, so the page statement had its time as well:\n%.300s", what, statement)
+		}
 	}
 }
 

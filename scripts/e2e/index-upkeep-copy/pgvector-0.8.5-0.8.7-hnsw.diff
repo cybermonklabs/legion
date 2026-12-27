@@ -1,0 +1,423 @@
+pgvector's own source, under the PostgreSQL License (https://github.com/pgvector/pgvector/blob/master/LICENSE).
+Command: git diff v0.8.5 v0.8.7 -- src/hnswbuild.c src/hnswvacuum.c src/hnswutils.c src/hnswinsert.c
+v0.8.5 is 159b79aaad5983fb7459c1e3df2897fbb2d11788, v0.8.7 is f37c13f68b57d2c3472b2214fbcff699d6d34876.
+scripts/e2e/docs/index-upkeep-cycle-copy.md reads each hunk.
+
+diff --git a/src/hnswbuild.c b/src/hnswbuild.c
+index 7b1bf2a..bb2e9dc 100644
+--- a/src/hnswbuild.c
++++ b/src/hnswbuild.c
+@@ -500,6 +500,9 @@ InsertTuple(Relation index, Datum *values, bool *isnull, ItemPointer heaptid, Hn
+ 	if (!HnswFormIndexValue(&value, values, isnull, buildstate->typeInfo, support))
+ 		return false;
+ 
++	/* Check dimensions match index */
++	HnswCheckDim(buildstate->dimensions, buildstate->typeInfo, support->collation, value);
++
+ 	/* Get datum size */
+ 	valueSize = VARSIZE_ANY(DatumGetPointer(value));
+ 
+@@ -514,7 +517,7 @@ InsertTuple(Relation index, Datum *values, bool *isnull, ItemPointer heaptid, Hn
+ 	{
+ 		LWLockRelease(flushLock);
+ 
+-		return HnswInsertTupleOnDisk(index, support, value, heaptid, true);
++		return HnswInsertTupleOnDisk(index, buildstate->typeInfo, support, value, heaptid, true);
+ 	}
+ 
+ 	/*
+@@ -527,7 +530,7 @@ InsertTuple(Relation index, Datum *values, bool *isnull, ItemPointer heaptid, Hn
+ 	 * Check that we have enough memory available for the new element now that
+ 	 * we have the allocator lock, and flush pages if needed.
+ 	 */
+-	if (graph->memoryUsed + memoryMargin >= graph->memoryTotal)
++	if (add_size(graph->memoryUsed, memoryMargin) >= graph->memoryTotal)
+ 	{
+ 		LWLockRelease(&graph->allocatorLock);
+ 
+@@ -546,7 +549,7 @@ InsertTuple(Relation index, Datum *values, bool *isnull, ItemPointer heaptid, Hn
+ 
+ 		LWLockRelease(flushLock);
+ 
+-		return HnswInsertTupleOnDisk(index, support, value, heaptid, true);
++		return HnswInsertTupleOnDisk(index, buildstate->typeInfo, support, value, heaptid, true);
+ 	}
+ 
+ 	/* Ok, we can proceed to allocate the element */
+@@ -662,16 +665,18 @@ HnswSharedMemoryAlloc(Size size, void *state)
+ {
+ 	HnswBuildState *buildstate = (HnswBuildState *) state;
+ 	Size		alignedSize = MAXALIGN(size);
++	Size		newMemoryUsed;
+ 	void	   *chunk;
+ 
+ 	if (alignedSize > 1024 * 1024)
+ 		elog(ERROR, "hnsw allocation too large");
+ 
+-	if (buildstate->graph->memoryUsed + alignedSize > buildstate->graph->memoryTotal)
++	newMemoryUsed = add_size(buildstate->graph->memoryUsed, alignedSize);
++	if (newMemoryUsed > buildstate->graph->memoryTotal)
+ 		elog(ERROR, "hnsw allocator out of memory");
+ 
+ 	chunk = buildstate->hnswarea + buildstate->graph->memoryUsed;
+-	buildstate->graph->memoryUsed += alignedSize;
++	buildstate->graph->memoryUsed = newMemoryUsed;
+ 	return chunk;
+ }
+ 
+@@ -708,7 +713,7 @@ InitBuildState(HnswBuildState * buildstate, Relation heap, Relation index, Index
+ 				(errcode(ERRCODE_PROGRAM_LIMIT_EXCEEDED),
+ 				 errmsg("column cannot have more than %d dimensions for hnsw index", buildstate->typeInfo->maxDimensions)));
+ 
+-	if (buildstate->efConstruction < 2 * buildstate->m)
++	if (buildstate->efConstruction / 2 < buildstate->m)
+ 		ereport(ERROR,
+ 				(errcode(ERRCODE_INVALID_PARAMETER_VALUE),
+ 				 errmsg("ef_construction must be greater than or equal to 2 * m")));
+@@ -719,7 +724,7 @@ InitBuildState(HnswBuildState * buildstate, Relation heap, Relation index, Index
+ 	/* Get support functions */
+ 	HnswInitSupport(&buildstate->support, index);
+ 
+-	InitGraph(&buildstate->graphData, NULL, maintenance_work_mem * (Size) 1024);
++	InitGraph(&buildstate->graphData, NULL, mul_size(maintenance_work_mem, 1024));
+ 	buildstate->graph = &buildstate->graphData;
+ 	buildstate->ml = HnswGetMl(buildstate->m);
+ 	buildstate->maxLevel = HnswGetMaxLevel(buildstate->m);
+@@ -930,9 +935,9 @@ HnswBeginParallel(HnswBuildState * buildstate, bool isconcurrent, int request)
+ 	Size		estother;
+ 	HnswShared *hnswshared;
+ 	char	   *hnswarea;
+-	HnswLeader *hnswleader = (HnswLeader *) palloc0(sizeof(HnswLeader));
++	HnswLeader *hnswleader = palloc0_object(HnswLeader);
+ 	bool		leaderparticipates = true;
+-	int			querylen;
++	Size		querylen;
+ 
+ #ifdef DISABLE_LEADER_PARTICIPATION
+ 	leaderparticipates = false;
+@@ -956,7 +961,7 @@ HnswBeginParallel(HnswBuildState * buildstate, bool isconcurrent, int request)
+ 	/* Leave space for other objects in shared memory */
+ 	/* Docker has a default limit of 64 MB for shm_size */
+ 	/* which happens to be the default value of maintenance_work_mem */
+-	esthnswarea = maintenance_work_mem * (Size) 1024;
++	esthnswarea = mul_size(maintenance_work_mem, 1024);
+ 	estother = 3 * 1024 * 1024;
+ 	if (esthnswarea > estother)
+ 		esthnswarea -= estother;
+@@ -1012,7 +1017,7 @@ HnswBeginParallel(HnswBuildState * buildstate, bool isconcurrent, int request)
+ 	 * https://github.com/postgres/postgres/commit/7201cd18627afc64850537806da7f22150d1a83b
+ 	 */
+ #if PG_VERSION_NUM < 140005
+-	hnswshared->graphData.memoryUsed += MAXALIGN(1);
++	hnswshared->graphData.memoryUsed = add_size(hnswshared->graphData.memoryUsed, MAXALIGN(1));
+ #endif
+ 
+ 	shm_toc_insert(pcxt->toc, PARALLEL_KEY_HNSW_SHARED, hnswshared);
+@@ -1151,7 +1156,7 @@ hnswbuild(Relation heap, Relation index, IndexInfo *indexInfo)
+ 
+ 	BuildIndex(heap, index, indexInfo, &buildstate, MAIN_FORKNUM);
+ 
+-	result = (IndexBuildResult *) palloc(sizeof(IndexBuildResult));
++	result = palloc_object(IndexBuildResult);
+ 	result->heap_tuples = buildstate.reltuples;
+ 	result->index_tuples = buildstate.indtuples;
+ 
+diff --git a/src/hnswinsert.c b/src/hnswinsert.c
+index 08ff27e..c7afa7e 100644
+--- a/src/hnswinsert.c
++++ b/src/hnswinsert.c
+@@ -471,7 +471,7 @@ ConnectionExists(HnswElement e, HnswNeighborTuple ntup, int startIdx, int lm)
+  * Update neighbor
+  */
+ static void
+-UpdateNeighborOnDisk(HnswElement element, HnswElement newElement, int idx, int m, int lm, int lc, Relation index, bool checkExisting, bool building)
++UpdateNeighborOnDisk(HnswElement element, HnswElement newElement, int idx, int m, int lm, int lc, Relation index, bool building)
+ {
+ 	Buffer		buf;
+ 	Page		page;
+@@ -501,7 +501,7 @@ UpdateNeighborOnDisk(HnswElement element, HnswElement newElement, int idx, int m
+ 	startIdx = (element->level - lc) * m;
+ 
+ 	/* Check for existing connection */
+-	if (checkExisting && ConnectionExists(newElement, ntup, startIdx, lm))
++	if (ConnectionExists(newElement, ntup, startIdx, lm))
+ 		idx = -1;
+ 	else if (idx == -2)
+ 	{
+@@ -543,7 +543,7 @@ UpdateNeighborOnDisk(HnswElement element, HnswElement newElement, int idx, int m
+  * Update neighbors
+  */
+ void
+-HnswUpdateNeighborsOnDisk(Relation index, HnswSupport * support, HnswElement e, int m, bool checkExisting, bool building)
++HnswUpdateNeighborsOnDisk(Relation index, HnswSupport * support, HnswElement e, int m, bool building)
+ {
+ 	char	   *base = NULL;
+ 
+@@ -572,7 +572,7 @@ HnswUpdateNeighborsOnDisk(Relation index, HnswSupport * support, HnswElement e,
+ 			if (idx == -1)
+ 				continue;
+ 
+-			UpdateNeighborOnDisk(neighborElement, e, idx, m, lm, lc, index, checkExisting, building);
++			UpdateNeighborOnDisk(neighborElement, e, idx, m, lm, lc, index, building);
+ 		}
+ 	}
+ 
+@@ -682,7 +682,7 @@ UpdateGraphOnDisk(Relation index, HnswSupport * support, HnswElement element, in
+ 		HnswUpdateMetaPage(index, 0, NULL, newInsertPage, MAIN_FORKNUM, building);
+ 
+ 	/* Update neighbors */
+-	HnswUpdateNeighborsOnDisk(index, support, element, m, false, building);
++	HnswUpdateNeighborsOnDisk(index, support, element, m, building);
+ 
+ 	/* Update entry point if needed */
+ 	if (entryPoint == NULL || element->level > entryPoint->level)
+@@ -693,12 +693,13 @@ UpdateGraphOnDisk(Relation index, HnswSupport * support, HnswElement element, in
+  * Insert a tuple into the index
+  */
+ bool
+-HnswInsertTupleOnDisk(Relation index, HnswSupport * support, Datum value, ItemPointer heaptid, bool building)
++HnswInsertTupleOnDisk(Relation index, const HnswTypeInfo * typeInfo, HnswSupport * support, Datum value, ItemPointer heaptid, bool building)
+ {
+ 	HnswElement entryPoint;
+ 	HnswElement element;
+ 	int			m;
+ 	int			efConstruction = HnswGetEfConstruction(index);
++	int			dimensions;
+ 	LOCKMODE	lockmode = ShareLock;
+ 	char	   *base = NULL;
+ 
+@@ -709,8 +710,11 @@ HnswInsertTupleOnDisk(Relation index, HnswSupport * support, Datum value, ItemPo
+ 	 */
+ 	LockPage(index, HNSW_UPDATE_LOCK, lockmode);
+ 
+-	/* Get m and entry point */
+-	HnswGetMetaPageInfo(index, &m, &entryPoint);
++	/* Get m, dimensions, and entry point */
++	HnswGetMetaPageInfo(index, &m, &dimensions, &entryPoint);
++
++	/* Check dimensions match index */
++	HnswCheckDim(dimensions, typeInfo, support->collation, value);
+ 
+ 	/* Create an element */
+ 	element = HnswInitElement(base, heaptid, m, HnswGetMl(m), HnswGetMaxLevel(m), NULL);
+@@ -758,7 +762,7 @@ HnswInsertTuple(Relation index, Datum *values, bool *isnull, ItemPointer heaptid
+ 	if (!HnswFormIndexValue(&value, values, isnull, typeInfo, &support))
+ 		return;
+ 
+-	HnswInsertTupleOnDisk(index, &support, value, heaptid, false);
++	HnswInsertTupleOnDisk(index, typeInfo, &support, value, heaptid, false);
+ }
+ 
+ /*
+diff --git a/src/hnswutils.c b/src/hnswutils.c
+index 896e66d..8e6ac2a 100644
+--- a/src/hnswutils.c
++++ b/src/hnswutils.c
+@@ -13,6 +13,7 @@
+ #include "sparsevec.h"
+ #include "storage/bufmgr.h"
+ #include "utils/datum.h"
++#include "utils/fmgrprotos.h"
+ #include "utils/memdebug.h"
+ #include "utils/rel.h"
+ #include "vector.h"
+@@ -218,7 +219,7 @@ void
+ HnswInitNeighbors(char *base, HnswElement element, int m, HnswAllocator * allocator)
+ {
+ 	int			level = element->level;
+-	HnswNeighborArrayPtr *neighborList = (HnswNeighborArrayPtr *) HnswAlloc(allocator, sizeof(HnswNeighborArrayPtr) * (level + 1));
++	HnswNeighborArrayPtr *neighborList = (HnswNeighborArrayPtr *) HnswAlloc(allocator, mul_size(sizeof(HnswNeighborArrayPtr), add_size(level, 1)));
+ 
+ 	HnswPtrStore(base, element->neighbors, neighborList);
+ 
+@@ -246,7 +247,8 @@ HnswInitElement(char *base, ItemPointer heaptid, int m, double ml, int maxLevel,
+ {
+ 	HnswElement element = HnswAlloc(allocator, sizeof(HnswElementData));
+ 
+-	int			level = (int) (-log(RandomDouble()) * ml);
++	double		uniform = RandomDouble();
++	int			level = uniform == 0.0 ? maxLevel : (int) (-log(uniform) * ml);
+ 
+ 	/* Cap level */
+ 	if (level > maxLevel)
+@@ -282,7 +284,7 @@ HnswAddHeapTid(HnswElement element, ItemPointer heaptid)
+ HnswElement
+ HnswInitElementFromBlock(BlockNumber blkno, OffsetNumber offno)
+ {
+-	HnswElement element = palloc(sizeof(HnswElementData));
++	HnswElement element = palloc_object(HnswElementData);
+ 	char	   *base = NULL;
+ 
+ 	element->blkno = blkno;
+@@ -296,7 +298,7 @@ HnswInitElementFromBlock(BlockNumber blkno, OffsetNumber offno)
+  * Get the metapage info
+  */
+ void
+-HnswGetMetaPageInfo(Relation index, int *m, HnswElement * entryPoint)
++HnswGetMetaPageInfo(Relation index, int *m, int *dimensions, HnswElement * entryPoint)
+ {
+ 	Buffer		buf;
+ 	Page		page;
+@@ -313,6 +315,9 @@ HnswGetMetaPageInfo(Relation index, int *m, HnswElement * entryPoint)
+ 	if (m != NULL)
+ 		*m = metap->m;
+ 
++	if (dimensions != NULL)
++		*dimensions = metap->dimensions;
++
+ 	if (entryPoint != NULL)
+ 	{
+ 		if (BlockNumberIsValid(metap->entryBlkno))
+@@ -335,7 +340,7 @@ HnswGetEntryPoint(Relation index)
+ {
+ 	HnswElement entryPoint;
+ 
+-	HnswGetMetaPageInfo(index, NULL, &entryPoint);
++	HnswGetMetaPageInfo(index, NULL, NULL, &entryPoint);
+ 
+ 	return entryPoint;
+ }
+@@ -596,7 +601,7 @@ GetElementDistance(char *base, HnswElement element, HnswQuery * q, HnswSupport *
+ static HnswSearchCandidate *
+ HnswInitSearchCandidate(char *base, HnswElement element, double distance)
+ {
+-	HnswSearchCandidate *sc = palloc(sizeof(HnswSearchCandidate));
++	HnswSearchCandidate *sc = palloc_object(HnswSearchCandidate);
+ 
+ 	HnswPtrStore(base, sc->element, element);
+ 	sc->distance = distance;
+@@ -762,7 +767,7 @@ HnswLoadNeighborTids(HnswElement element, ItemPointerData *indextids, Relation i
+ 	Buffer		buf;
+ 	Page		page;
+ 	HnswNeighborTuple ntup;
+-	int			start;
++	Size		start;
+ 
+ 	buf = ReadBuffer(index, element->neighborPage);
+ 	LockBuffer(buf, BUFFER_LOCK_SHARE);
+@@ -781,8 +786,8 @@ HnswLoadNeighborTids(HnswElement element, ItemPointerData *indextids, Relation i
+ 	}
+ 
+ 	/* Copy to minimize lock time */
+-	start = (element->level - lc) * m;
+-	memcpy(indextids, ntup->indextids + start, lm * sizeof(ItemPointerData));
++	start = mul_size(element->level - lc, m);
++	memcpy(indextids, ntup->indextids + start, mul_size(sizeof(ItemPointerData), lm));
+ 
+ 	UnlockReleaseBuffer(buf);
+ 	return true;
+@@ -831,7 +836,7 @@ HnswSearchLayer(char *base, HnswQuery * q, List *ep, int ef, int lc, Relation in
+ 	HnswNeighborArray *localNeighborhood = NULL;
+ 	Size		neighborhoodSize = 0;
+ 	int			lm = HnswGetLayerM(m, lc);
+-	HnswUnvisited *unvisited = palloc(lm * sizeof(HnswUnvisited));
++	HnswUnvisited *unvisited = palloc_array_checked(HnswUnvisited, lm);
+ 	int			unvisitedLength;
+ 	bool		inMemory = index == NULL;
+ 
+@@ -1074,7 +1079,7 @@ SelectNeighbors(char *base, List *c, int lm, HnswSupport * support, bool *closer
+ 	if (list_length(w) <= lm)
+ 		return w;
+ 
+-	wd = palloc(sizeof(HnswCandidate *) * list_length(w));
++	wd = palloc_array_checked(HnswCandidate *, list_length(w));
+ 
+ 	/* Ensure order of candidates is deterministic for closer caching */
+ 	if (sortCandidates)
+@@ -1328,7 +1333,7 @@ HnswFindElementNeighbors(char *base, HnswElement element, HnswElement entryPoint
+ 		foreach(lc2, w)
+ 		{
+ 			HnswSearchCandidate *sc = lfirst(lc2);
+-			HnswCandidate *hc = palloc(sizeof(HnswCandidate));
++			HnswCandidate *hc = palloc_object(HnswCandidate);
+ 
+ 			hc->element = sc->element;
+ 			hc->distance = sc->distance;
+@@ -1354,6 +1359,24 @@ HnswFindElementNeighbors(char *base, HnswElement element, HnswElement entryPoint
+ 	}
+ }
+ 
++/*
++ * Check dimensions match index
++ */
++void
++HnswCheckDim(int expected, const HnswTypeInfo * typeInfo, Oid collation, Datum value)
++{
++	int32		dim = DatumGetInt32(DirectFunctionCall1Coll(typeInfo->dimensions, collation, value));
++
++	if (dim != expected)
++		ereport(ERROR,
++				(errcode(ERRCODE_DATA_EXCEPTION),
++				 errmsg("expected %d dimensions, not %d", expected, dim)));
++}
++
++PGDLLEXPORT Datum vector_dims(PG_FUNCTION_ARGS);
++PGDLLEXPORT Datum halfvec_vector_dims(PG_FUNCTION_ARGS);
++PGDLLEXPORT Datum sparsevec_vector_dims(PG_FUNCTION_ARGS);
++
+ PGDLLEXPORT Datum l2_normalize(PG_FUNCTION_ARGS);
+ PGDLLEXPORT Datum halfvec_l2_normalize(PG_FUNCTION_ARGS);
+ PGDLLEXPORT Datum sparsevec_l2_normalize(PG_FUNCTION_ARGS);
+@@ -1381,6 +1404,7 @@ HnswGetTypeInfo(Relation index)
+ 	{
+ 		static const HnswTypeInfo typeInfo = {
+ 			.maxDimensions = HNSW_MAX_DIM,
++			.dimensions = vector_dims,
+ 			.normalize = l2_normalize,
+ 			.checkValue = NULL
+ 		};
+@@ -1397,6 +1421,7 @@ hnsw_halfvec_support(PG_FUNCTION_ARGS)
+ {
+ 	static const HnswTypeInfo typeInfo = {
+ 		.maxDimensions = HNSW_MAX_DIM * 2,
++		.dimensions = halfvec_vector_dims,
+ 		.normalize = halfvec_l2_normalize,
+ 		.checkValue = NULL
+ 	};
+@@ -1410,6 +1435,7 @@ hnsw_bit_support(PG_FUNCTION_ARGS)
+ {
+ 	static const HnswTypeInfo typeInfo = {
+ 		.maxDimensions = HNSW_MAX_DIM * 32,
++		.dimensions = bitlength,
+ 		.normalize = NULL,
+ 		.checkValue = NULL
+ 	};
+@@ -1423,6 +1449,7 @@ hnsw_sparsevec_support(PG_FUNCTION_ARGS)
+ {
+ 	static const HnswTypeInfo typeInfo = {
+ 		.maxDimensions = SPARSEVEC_MAX_DIM,
++		.dimensions = sparsevec_vector_dims,
+ 		.normalize = sparsevec_l2_normalize,
+ 		.checkValue = SparsevecCheckValue
+ 	};
+diff --git a/src/hnswvacuum.c b/src/hnswvacuum.c
+index 804a573..eb993ca 100644
+--- a/src/hnswvacuum.c
++++ b/src/hnswvacuum.c
+@@ -270,7 +270,7 @@ RepairGraphElement(HnswVacuumState * vacuumstate, HnswElement element, HnswEleme
+ 	UnlockReleaseBuffer(buf);
+ 
+ 	/* Update neighbors */
+-	HnswUpdateNeighborsOnDisk(index, support, element, m, true, false);
++	HnswUpdateNeighborsOnDisk(index, support, element, m, false);
+ }
+ 
+ /*
+@@ -737,7 +737,7 @@ InitVacuumState(HnswVacuumState * vacuumstate, IndexVacuumInfo *info, IndexBulkD
+ 	Relation	index = info->index;
+ 
+ 	if (stats == NULL)
+-		stats = (IndexBulkDeleteResult *) palloc0(sizeof(IndexBulkDeleteResult));
++		stats = palloc0_object(IndexBulkDeleteResult);
+ 
+ 	vacuumstate->index = index;
+ 	vacuumstate->stats = stats;
+@@ -753,7 +753,7 @@ InitVacuumState(HnswVacuumState * vacuumstate, IndexVacuumInfo *info, IndexBulkD
+ 	HnswInitSupport(&vacuumstate->support, index);
+ 
+ 	/* Get m from metapage */
+-	HnswGetMetaPageInfo(index, &vacuumstate->m, NULL);
++	HnswGetMetaPageInfo(index, &vacuumstate->m, NULL, NULL);
+ 
+ 	/* Create hash table */
+ 	vacuumstate->deleting = tidhash_create(CurrentMemoryContext, 256, NULL);

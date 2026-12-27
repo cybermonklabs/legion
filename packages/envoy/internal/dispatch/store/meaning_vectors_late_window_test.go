@@ -10,12 +10,17 @@ import (
 
 func TestMeaningVectorRepairDoesNotOverwriteNewWindow(t *testing.T) {
 	t.Parallel()
-	for _, control := range []bool{false, true} {
-		name := "locked source set"
-		if control {
-			name = "owner-wide rescan control"
-		}
-		t.Run(name, func(t *testing.T) {
+	for _, mode := range []struct {
+		name                        string
+		control, keepFilter, nocopy bool
+	}{
+		{name: "locked source set"},
+		{name: "owner-wide rescan control", control: true},
+		{name: "locked source set, copy not yet made", nocopy: true},
+		{name: "owner-wide rescan control, copy not yet made", control: true, keepFilter: true, nocopy: true},
+	} {
+		control := mode.control
+		t.Run(mode.name, func(t *testing.T) {
 			t.Parallel()
 			db := openLabelTestStore(t)
 			ctx := testwait.Context(t)
@@ -30,7 +35,7 @@ func TestMeaningVectorRepairDoesNotOverwriteNewWindow(t *testing.T) {
 				t.Fatal(err)
 			}
 			var definition string
-			if err := db.Pool.QueryRow(ctx, `select pg_get_functiondef('public.meaning_vectors_repair_owner(text,text)'::regprocedure)`).Scan(&definition); err != nil {
+			if err := db.Pool.QueryRow(ctx, `select pg_get_functiondef('public.meaning_vectors_repair_owner_batch(text,text,integer)'::regprocedure)`).Scan(&definition); err != nil {
 				t.Fatal(err)
 			}
 			const marker = "  select * into v_metadata from public.meaning_vectors_owner(p_kind, v_probe);"
@@ -46,10 +51,18 @@ func TestMeaningVectorRepairDoesNotOverwriteNewWindow(t *testing.T) {
           or e.kind in ('document_block', 'comment_block', 'message_block', 'ask_part') and split_part(e.id, '#', 1) = p_owner)
      and e.embedding is not null and e.model is not null`
 			if control {
-				if strings.Count(definition, lockedFrom) != 1 {
-					t.Fatal("control could not replace the locked source set")
+				// The repair's skip of a window already copied with its vector
+				// (meaning_vectors_window_copied, migration 20261222230001).
+				const copiedFilter = `
+     and not public.meaning_vectors_window_copied(v_metadata.project_key, e.kind, e.id, e.model, e.embedding)`
+				if strings.Count(definition, lockedFrom+copiedFilter) != 1 {
+					t.Fatal("control could not replace the locked source set and its copied-window filter")
 				}
-				definition = strings.Replace(definition, lockedFrom, oldFrom, 1)
+				if mode.keepFilter {
+					definition = strings.Replace(definition, lockedFrom+copiedFilter, oldFrom+copiedFilter, 1)
+				} else {
+					definition = strings.Replace(definition, lockedFrom+copiedFilter, oldFrom, 1)
+				}
 			}
 			if _, err := db.Pool.Exec(ctx, definition); err != nil {
 				t.Fatal(err)
@@ -95,6 +108,11 @@ func TestMeaningVectorRepairDoesNotOverwriteNewWindow(t *testing.T) {
 				values ('document_block',$1 || '#b2','test','v1','v1',
 				('[' || array_to_string(array_fill(0.01::real,array[1536]),',') || ']')::vector,'v1',now())`, artifact); err != nil {
 				t.Fatal(err)
+			}
+			if mode.nocopy {
+				if _, err := db.Pool.Exec(ctx, `delete from meaning_vectors where kind = 'document_block' and id = $1 || '#b2'`, artifact); err != nil {
+					t.Fatal(err)
+				}
 			}
 			writer, err := db.Pool.Begin(ctx)
 			if err != nil {

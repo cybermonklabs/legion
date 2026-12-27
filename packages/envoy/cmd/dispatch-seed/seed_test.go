@@ -74,7 +74,7 @@ const dropBeforeSearchTable = `
 	drop function search_items_bm25_terms_write, search_items_bm25_terms_of, search_items_bm25_min_bytes,
 	              search_items_bm25_fieldnorm, search_items_bm25_fingerprint, search_items_bm25_config cascade;
 	drop function search_items_queue_by_id, issues_search_items_queue, messages_search_items_queue,
-	              document_search_items_queue cascade;
+	              document_search_items_queue, artifact_versions_search_items_queue cascade;
 	drop table search_items_queue, search_items, search_items_fill`
 
 // TestSeedAtASmallScale owns both databases until the checks finish, so the
@@ -666,7 +666,7 @@ func TestSeedOnTheSchemaBeforeTheSearchTable(t *testing.T) {
 	ctx := context.Background()
 	database := storetest.Open(t)
 	if _, err := database.Pool.Exec(ctx, dropBeforeSearchTable); err != nil {
-		t.Fatalf("drop what 20261201082431, 20261201082432 and 20261213152844 made: %v", err)
+		t.Fatalf("drop what 20261201082431, 20261201082432, 20261213152844 and 20261224203453 made: %v", err)
 	}
 	seedAtOnce(t, oldSchemaScale, database)
 	var issues int

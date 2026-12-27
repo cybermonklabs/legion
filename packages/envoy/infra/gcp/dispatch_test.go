@@ -638,6 +638,9 @@ func TestDispatchResolverRefusesInvalidInputs(t *testing.T) {
 		{name: "a zero Azure quota", input: "azureEmbedTokensPerMinute", edit: func(a *gcp.DispatchArgs) { setAzureKey(a); a.AzureEmbedTokensPerMinute = pulumi.IntRef(0) }, err: []string{"azureEmbedTokensPerMinute 0", "positive integer"}},
 		{name: "a negative Azure quota", input: "azureEmbedTokensPerMinute", edit: func(a *gcp.DispatchArgs) { setAzureKey(a); a.AzureEmbedTokensPerMinute = pulumi.IntRef(-1) }, err: []string{"azureEmbedTokensPerMinute -1", "positive integer"}},
 		{name: "an Azure deployment without the endpoint", input: "azureEmbedDeployment", edit: func(a *gcp.DispatchArgs) { a.AzureEmbedDeployment = pulumi.String("example-embed-deployment") }, err: []string{"azureEmbedEndpoint is required when azureEmbedDeployment is set"}},
+		{name: "an Azure hedge deployment without the endpoint", input: "azureEmbedHedgeDeployment", edit: func(a *gcp.DispatchArgs) { a.AzureEmbedHedgeDeployment = pulumi.String("example-hedge-deployment") }, err: []string{"azureEmbedEndpoint is required when azureEmbedHedgeDeployment is set"}},
+		{name: "an Azure keep-warm interval without the endpoint", input: "azureEmbedKeepWarmInterval", edit: func(a *gcp.DispatchArgs) { a.AzureEmbedKeepWarmInterval = pulumi.StringRef("45s") }, err: []string{"azureEmbedEndpoint is required when azureEmbedKeepWarmInterval is set"}},
+		{name: "an Azure keep-warm deployment without the endpoint", input: "azureEmbedKeepWarmDeployment", edit: func(a *gcp.DispatchArgs) { a.AzureEmbedKeepWarmDeployment = pulumi.String("example-embed-deployment") }, err: []string{"azureEmbedEndpoint is required when azureEmbedKeepWarmDeployment is set"}},
 		{name: "an Azure quota without the endpoint", input: "azureEmbedTokensPerMinute", edit: func(a *gcp.DispatchArgs) { a.AzureEmbedTokensPerMinute = pulumi.IntRef(300000) }, err: []string{"azureEmbedEndpoint is required when azureEmbedTokensPerMinute is set"}},
 		{name: "an Azure key without the endpoint", input: "azureEmbedKeySecret", edit: func(a *gcp.DispatchArgs) { a.AzureEmbedKeySecret = pulumi.String(azureEmbedKeySecret) }, err: []string{"azureEmbedEndpoint is required when azureEmbedKeySecret is set"}},
 		{name: "an Azure tenant without either endpoint", input: "azureTenantId", edit: func(a *gcp.DispatchArgs) { a.AzureTenantId = pulumi.String(azureTenantID) }, err: []string{"azureEmbedEndpoint or azureChatEndpoint is required when azureTenantId is set", "the Azure sign-in is shared"}},
@@ -664,6 +667,26 @@ func TestDispatchResolverRefusesInvalidInputs(t *testing.T) {
 			setAzureFederation(a)
 			a.AzureFederationAudience = pulumi.StringRef("")
 		}, err: []string{"azureFederationAudience is empty", "api://AzureADTokenExchange"}},
+		{name: "an empty Azure keep-warm interval", input: "azureEmbedKeepWarmInterval", edit: func(a *gcp.DispatchArgs) {
+			setAzureFederation(a)
+			a.AzureEmbedKeepWarmInterval = pulumi.StringRef("")
+		}, err: []string{"azureEmbedKeepWarmInterval is empty", "leave it unset, or set it to 0, for no keep-warm"}},
+		{name: "an Azure keep-warm interval below a second", input: "azureEmbedKeepWarmInterval", edit: func(a *gcp.DispatchArgs) {
+			setAzureFederation(a)
+			a.AzureEmbedKeepWarmInterval = pulumi.StringRef("999ms")
+		}, err: []string{`azureEmbedKeepWarmInterval "999ms"`, "is not a Go duration of at least 1s, such as 45s, or 0 for no keep-warm"}},
+		{name: "a negative Azure keep-warm interval", input: "azureEmbedKeepWarmInterval", edit: func(a *gcp.DispatchArgs) {
+			setAzureKey(a)
+			a.AzureEmbedKeepWarmInterval = pulumi.StringRef("-1s")
+		}, err: []string{`azureEmbedKeepWarmInterval "-1s"`, "at least 1s"}},
+		{name: "an Azure keep-warm interval with no unit", input: "azureEmbedKeepWarmInterval", edit: func(a *gcp.DispatchArgs) {
+			setAzureFederation(a)
+			a.AzureEmbedKeepWarmInterval = pulumi.StringRef("45")
+		}, err: []string{`azureEmbedKeepWarmInterval "45"`, "Go duration"}},
+		{name: "an Azure keep-warm interval with leading whitespace", input: "azureEmbedKeepWarmInterval", edit: func(a *gcp.DispatchArgs) {
+			setAzureFederation(a)
+			a.AzureEmbedKeepWarmInterval = pulumi.StringRef(" 45s")
+		}, err: []string{`azureEmbedKeepWarmInterval " 45s"`, "Go duration"}},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -800,6 +823,9 @@ func TestDispatchRefusesAnNKeySeedInAPlainInput(t *testing.T) {
 		{"a seed inside a site that may frame the conversation page", "conversationFrameOrigins[1]", func(a *gcp.DispatchArgs) {
 			a.ConversationFrameOrigins = []string{"https://evals.example", "https://" + lower + ".example.com"}
 		}},
+		{"a seed inside an index upkeep table", "indexUpkeepTables[1]", func(a *gcp.DispatchArgs) {
+			a.IndexUpkeepTables = []string{"public.embeddings", "public." + lower}
+		}},
 		{"a seed in the database version", "databaseVersion", func(a *gcp.DispatchArgs) { a.DatabaseVersion = pulumi.StringRef(seed) }},
 		{"a seed in the database tier", "databaseTier", func(a *gcp.DispatchArgs) { a.DatabaseTier = pulumi.StringRef(seed) }},
 		{"a seed as the database availability type", "databaseAvailabilityType", func(a *gcp.DispatchArgs) { a.DatabaseAvailabilityType = pulumi.StringRef(seed) }},
@@ -845,6 +871,10 @@ func TestDispatchRefusesAnNKeySeedInAPlainInput(t *testing.T) {
 		{"a seed as the cancel app private key secret key", "cancelAppPrivateKeySecretKey", func(a *gcp.DispatchArgs) { a.CancelAppPrivateKeySecretKey = seed }},
 		{"a seed in the consumer-name setting", "consumerNames", func(a *gcp.DispatchArgs) { a.ConsumerNames = "fresh-" + seed }},
 		{"a seed as an outage grant's project", "issueCreateOutageProjects[0]", func(a *gcp.DispatchArgs) { a.IssueCreateOutageProjects = []string{seed} }},
+		{"a seed as the Azure keep-warm interval", "azureEmbedKeepWarmInterval", func(a *gcp.DispatchArgs) {
+			setAzureFederation(a)
+			a.AzureEmbedKeepWarmInterval = pulumi.StringRef(seed)
+		}},
 		{"a seed in the Azure federation audience", "azureFederationAudience", func(a *gcp.DispatchArgs) {
 			setAzureFederation(a)
 			a.AzureFederationAudience = pulumi.StringRef("api://" + lower)

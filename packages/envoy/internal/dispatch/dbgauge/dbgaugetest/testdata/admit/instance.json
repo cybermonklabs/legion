@@ -1,0 +1,128 @@
+{
+  "kind": "sql#instance",
+  "state": "RUNNABLE",
+  "databaseVersion": "POSTGRES_18",
+  "settings": {
+    "authorizedGaeApplications": [],
+    "tier": "db-custom-32-212992",
+    "kind": "sql#settings",
+    "availabilityType": "REGIONAL",
+    "pricingPlan": "PER_USE",
+    "replicationType": "SYNCHRONOUS",
+    "activationPolicy": "ALWAYS",
+    "ipConfiguration": {
+      "privateNetwork": "projects/example-project/global/networks/example-network",
+      "authorizedNetworks": [],
+      "sslMode": "ENCRYPTED_ONLY",
+      "ipv4Enabled": false,
+      "requireSsl": false,
+      "enablePrivatePathForGoogleCloudServices": false,
+      "serverCaMode": "GOOGLE_MANAGED_INTERNAL_CA",
+      "serverCertificateRotationMode": "SERVER_CERTIFICATE_ROTATION_MODE_UNSPECIFIED"
+    },
+    "locationPreference": {
+      "zone": "us-central1-b",
+      "kind": "sql#locationPreference"
+    },
+    "databaseFlags": [
+      {
+        "name": "cloudsql.iam_authentication",
+        "value": "on"
+      },
+      {
+        "name": "pg_textsearch.compress_segments",
+        "value": "off"
+      },
+      {
+        "name": "log_connections",
+        "value": "on"
+      },
+      {
+        "name": "max_connections",
+        "value": "800"
+      },
+      {
+        "name": "track_io_timing",
+        "value": "on"
+      },
+      {
+        "name": "cloudsql.enable_pg_textsearch",
+        "value": "on"
+      },
+      {
+        "name": "pg_stat_statements.track_utility",
+        "value": "off"
+      }
+    ],
+    "dataDiskType": "PD_SSD",
+    "backupConfiguration": {
+      "startTime": "08:00",
+      "kind": "sql#backupConfiguration",
+      "backupRetentionSettings": {
+        "retentionUnit": "COUNT",
+        "retainedBackups": 35
+      },
+      "enabled": true,
+      "replicationLogArchivingEnabled": true,
+      "pointInTimeRecoveryEnabled": true,
+      "transactionLogRetentionDays": 7,
+      "transactionalLogStorageState": "CLOUD_STORAGE",
+      "backupTier": "STANDARD"
+    },
+    "insightsConfig": {
+      "queryInsightsEnabled": true,
+      "recordClientAddress": true,
+      "recordApplicationTags": true,
+      "queryStringLength": 4500,
+      "queryPlansPerMinute": 20,
+      "enhancedQueryInsightsEnabled": false
+    },
+    "edition": "ENTERPRISE",
+    "connectorEnforcement": "NOT_REQUIRED",
+    "settingsVersion": "360",
+    "storageAutoResizeLimit": "0",
+    "storageAutoResize": true,
+    "dataDiskSizeGb": "864",
+    "deletionProtectionEnabled": true,
+    "replicationLagMaxSeconds": 31536000,
+    "enableGoogleMlIntegration": false,
+    "enableDataplexIntegration": false,
+    "retainBackupsOnDelete": true
+  },
+  "etag": "1fa7ead39b5ad2049d0d08b79f10e0a81c37f5514e57b248fbfd0fda4fce8833",
+  "failoverReplica": {
+    "available": true
+  },
+  "ipAddresses": [
+    {
+      "type": "PRIVATE",
+      "ipAddress": "192.0.2.1"
+    }
+  ],
+  "serverCaCert": {
+    "kind": "sql#sslCert",
+    "certSerialNumber": "0",
+    "cert": "example-certificate",
+    "commonName": "example-common-name",
+    "sha1Fingerprint": "example-fingerprint",
+    "instance": "example-instance",
+    "createTime": "2026-10-16T04:10:28.721Z",
+    "expirationTime": "2036-10-13T04:11:28.721Z"
+  },
+  "instanceType": "CLOUD_SQL_INSTANCE",
+  "project": "example-project",
+  "serviceAccountEmailAddress": "example-account@gcp-sa-cloud-sql.iam.gserviceaccount.com",
+  "backendType": "SECOND_GEN",
+  "selfLink": "https://sqladmin.googleapis.com/v1/projects/example-project/instances/example-instance",
+  "connectionName": "example-project:us-central1:example-instance",
+  "name": "example-instance",
+  "region": "us-central1",
+  "gceZone": "us-central1-b",
+  "secondaryGceZone": "us-central1-c",
+  "databaseInstalledVersion": "POSTGRES_18_7",
+  "maintenanceVersion": "POSTGRES_18_7.R20261126.04_11",
+  "createTime": "2026-10-16T04:07:54.241Z",
+  "sqlNetworkArchitecture": "NEW_NETWORK_ARCHITECTURE",
+  "satisfiesPzi": true,
+  "includeReplicasForMajorVersionUpgrade": false
+}

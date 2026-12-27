@@ -9,6 +9,7 @@ _PACKAGE = glob(
         ".cache/**",
         "dist/**",
         "legion/**",
+        "tests/codex-timings.json",
     ],
 )
 
@@ -237,7 +238,12 @@ bun_test(
     name = "bun_test_codex",
     size = "small",
     srcs = _CODEX_TESTS,
-    data = _TEST_DATA,
+    bun_args = [
+        "--timings=tests/codex-timings.json",
+        "--update-timings",
+    ],
+    data = _TEST_DATA + ["tests/codex-timings.json"],
+    output_files = ["tests/codex-timings.json"],
     script = "test:main",
     tags = ["cpu:4"],
     tmpdir_left_empty = True,

@@ -1,0 +1,17 @@
+kind: Added
+body: |-
+  A document or comment window that repeats an earlier window of its owner word for word is marked
+  `text_repeat`, and its bits column (`document_bits` or `comment_bits`, the binary quantization of
+  the vector's first 1,024 values) is null, so its bit graph leaves it out (migrations
+  `20261223070000` to `20261223070002`). The graph builder sets every mark of a partition before
+  its first graph build; after that, triggers on `meaning_vectors` and `embeddings` queue each owner
+  a write may change in `meaning_vectors_repeat_queue`, and each maintenance pass runs the repeat
+  pass (`store.MarkMeaningVectorRepeats`) over the queued owners, with the queue rows a pass left
+  in `envoy_dispatch_meaning_vector_repeat_queue_rows`. `embedding_prefix` is null on document and
+  comment windows, which no reader of those windows reads. Migration `20261223070000` rewrites
+  `meaning_vectors` and each partition under ACCESS EXCLUSIVE, which every vector write waits for;
+  on a database whose meaning vector fill has not run, it rewrites only the copies the triggers
+  made.
+time: 2026-12-23T08:00:05Z
+custom:
+  Issue: INFRA-7302

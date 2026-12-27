@@ -1,0 +1,94 @@
+{
+  "timeSeries": [
+    {
+      "metric": {
+        "type": "cloudsql.googleapis.com/database/disk/quota"
+      },
+      "resource": {
+        "type": "cloudsql_database",
+        "labels": {
+          "database_id": "example-project:example-instance",
+          "region": "us-central1",
+          "project_id": "example-project"
+        }
+      },
+      "metricKind": "GAUGE",
+      "valueType": "DOUBLE",
+      "points": [
+        {
+          "interval": {
+            "startTime": "2026-12-17T08:04:02Z",
+            "endTime": "2026-12-17T08:04:02Z"
+          },
+          "value": {
+            "doubleValue": 913013764096
+          }
+        },
+        {
+          "interval": {
+            "startTime": "2026-12-17T08:03:02Z",
+            "endTime": "2026-12-17T08:03:02Z"
+          },
+          "value": {
+            "doubleValue": 913013764096
+          }
+        },
+        {
+          "interval": {
+            "startTime": "2026-12-17T08:02:02Z",
+            "endTime": "2026-12-17T08:02:02Z"
+          },
+          "value": {
+            "doubleValue": 913013764096
+          }
+        },
+        {
+          "interval": {
+            "startTime": "2026-12-17T08:01:02Z",
+            "endTime": "2026-12-17T08:01:02Z"
+          },
+          "value": {
+            "doubleValue": 913013764096
+          }
+        },
+        {
+          "interval": {
+            "startTime": "2026-12-17T08:00:02Z",
+            "endTime": "2026-12-17T08:00:02Z"
+          },
+          "value": {
+            "doubleValue": 913013764096
+          }
+        },
+        {
+          "interval": {
+            "startTime": "2026-12-17T07:59:02Z",
+            "endTime": "2026-12-17T07:59:02Z"
+          },
+          "value": {
+            "doubleValue": 913013764096
+          }
+        },
+        {
+          "interval": {
+            "startTime": "2026-12-17T07:58:02Z",
+            "endTime": "2026-12-17T07:58:02Z"
+          },
+          "value": {
+            "doubleValue": 913013764096
+          }
+        },
+        {
+          "interval": {
+            "startTime": "2026-12-17T07:57:02Z",
+            "endTime": "2026-12-17T07:57:02Z"
+          },
+          "value": {
+            "doubleValue": 913013764096
+          }
+        }
+      ]
+    }
+  ],
+  "unit": "By"
+}

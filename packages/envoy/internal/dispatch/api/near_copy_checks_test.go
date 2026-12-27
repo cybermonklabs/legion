@@ -207,15 +207,15 @@ func gateTermReadWaiting(t *testing.T, ctx context.Context, database *store.Stor
 	var pid int
 	err := database.Pool.QueryRow(ctx, `
 		select l.pid from pg_locks l join pg_stat_activity a on a.pid = l.pid
-		 where not l.granted and l.relation = 'search_term_stats'::regclass
+		 where not l.granted and l.relation = 'search_items'::regclass
 		   and l.database = (select oid from pg_database where datname = current_database())
-		   and a.query like '%search_document_text($2::text)%'
+		   and a.query like '%with queued as materialized%'
 		 limit 1`).Scan(&pid)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return 0
 	}
 	if err != nil {
-		t.Fatalf("read the waiters on search_term_stats: %v", err)
+		t.Fatalf("read the waiters on search_items: %v", err)
 	}
 	return pid
 }
@@ -227,35 +227,36 @@ func TestNearCopyChecksRecordTheStepAReadWaitedAt(t *testing.T) {
 		clock: clocktest.Held(), duplicateBound: nearCopyVerdictBound(t), tracer: trace,
 	})
 	createDuplicateTestProject(t, handler, "STEP")
+	drainSearchItems(t, context.Background(), database)
 	lockTx, err := database.Pool.Begin(context.Background())
 	if err != nil {
 		t.Fatalf("begin the lock transaction: %v", err)
 	}
 	testcleanup.Add(t, func() { _ = lockTx.Rollback(context.Background()) })
-	if _, err := lockTx.Exec(context.Background(), "lock table search_term_stats in access exclusive mode"); err != nil {
-		t.Fatalf("lock search_term_stats: %v", err)
+	if _, err := lockTx.Exec(context.Background(), "lock table search_items in access exclusive mode"); err != nil {
+		t.Fatalf("lock search_items: %v", err)
 	}
 	mark := len(trace.recorded())
 	answered := createIssueOnTheSide(t, handler, map[string]any{
 		"project": "STEP", "title": "Astrolabe calibration drifts after a reseat", "spec": duplicateSpecAstrolabe,
 	})
 	ctx := testwait.Context(t)
-	reader := testwait.Until(t, "the gate's term pick to wait for search_term_stats", func() (int, bool) {
+	reader := testwait.Until(t, "the gate's term count to wait for search_items", func() (int, bool) {
 		pid := gateTermReadWaiting(t, ctx, database)
 		return pid, pid != 0
 	})
 	var cancelled bool
 	if err := database.Pool.QueryRow(ctx, `select pg_cancel_backend($1)`, reader).Scan(&cancelled); err != nil || !cancelled {
-		t.Fatalf("cancel the gate's term pick on backend %d: cancelled %t, %v", reader, cancelled, err)
+		t.Fatalf("cancel the gate's term count on backend %d: cancelled %t, %v", reader, cancelled, err)
 	}
-	testwait.Until(t, "the cancelled term pick to end", func() (string, bool) {
+	testwait.Until(t, "the cancelled term count to end", func() (string, bool) {
 		ended := slices.ContainsFunc(trace.recorded()[mark:], func(event statementTraceEvent) bool {
-			return event.ended && event.err != nil && int(event.pid) == reader && event.sql == relatedTermsSQL
+			return event.ended && event.err != nil && int(event.pid) == reader && event.sql == relatedTermSetSQL
 		})
-		return fmt.Sprintf("the term pick on backend %d has ended with an error: %t", reader, ended), ended
+		return fmt.Sprintf("the term count on backend %d has ended with an error: %t", reader, ended), ended
 	})
 	if err := lockTx.Rollback(context.Background()); err != nil {
-		t.Fatalf("release search_term_stats: %v", err)
+		t.Fatalf("release search_items: %v", err)
 	}
 	created := requireCreatedIssue(t, testwait.Receive(t, "the create's answer", answered))
 

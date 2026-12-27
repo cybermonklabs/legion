@@ -1,0 +1,11 @@
+kind: Added
+body: |-
+  `loadgen stub-embed -query-delays <file>` answers each query embedding call (`input_type`
+  `query`) after a delay drawn at random from the file's times, one whole number of microseconds a
+  line, such as production's `embed_us` of `GET /api/v2/search-records`, and logs the delay it drew
+  on that call's line. Batch calls and refusals still answer at once. A file that is missing, holds
+  no time or holds a line that is no whole number of 0 or more is refused before the port is taken.
+  Each call's line also names the model (deployment) the request named.
+time: 2026-12-18T21:30:02Z
+custom:
+    Issue: INFRA-7302

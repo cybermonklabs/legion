@@ -23,9 +23,12 @@ Past results: [historical readings](dispatch://INFRA-514/artifact/loadtest-histo
 
 - Use quiet Linux for local runs: samplers read Linux process and cgroup data.
 
-- Install the Go toolchain, `jq`, `curl`, `flock` and GNU `find` 4.9 or later. `stack.sh setup` builds the binaries and `nats-server`.
+- Install the Go toolchain, `jq`, `curl`, `flock` and GNU `find` 4.9 or later.
+  `stack.sh setup` builds the binaries and `nats-server`.
 
-- Install a native PostgreSQL 18 whose bin directory holds `postgres`, `initdb`, `pg_config`, `psql`, `pg_dump` and `pg_restore`, with the extensions `vector`, `btree_gin` and `pg_textsearch` 1.5.1. The default is `/usr/lib/postgresql/18/bin`, as in the worker and browser images; `LOADTEST_PG_BINDIR` selects another. The stack installs none of these files and needs no Docker, Python or `uv`.
+- Install a native PostgreSQL 18 whose bin directory holds `postgres`, `initdb`, `pg_config`, `psql`, `pg_dump` and `pg_restore`, with the extensions `vector`, `btree_gin` and `pg_textsearch` 1.5.1.
+  The default is `/usr/lib/postgresql/18/bin`, as in the worker and browser images; `LOADTEST_PG_BINDIR` selects another.
+  The stack installs none of these files and needs no Docker, Python or `uv`.
 
 - Install `taskset` to pin the server or generator to a CPU list (the runtime must enforce the mask), and `git` to build a commit other than the checkout.
 
@@ -35,7 +38,8 @@ Past results: [historical readings](dispatch://INFRA-514/artifact/loadtest-histo
 
 - Use one run at a time per `LOADTEST_ROOT`, the same root for every command of one local comparison, and stop the local stack when done.
 
-Run examples from the repo root against **isolated test deployments**, never production. Give credentials through help's file inputs, never command arguments.
+Run examples from the repo root against **isolated test deployments**, never production.
+Give credentials through help's file inputs, never command arguments.
 Use absolute paths through the stack wrapper: the generator starts in `LOADTEST_ROOT`.
 
 ## Local stack
@@ -58,7 +62,8 @@ packages/envoy/loadtest/run-series.sh
 packages/envoy/loadtest/stack.sh stop
 ```
 
-For comparisons, fix generator, seed, mix and limits. Build and seed from this checkout; use `LOADTEST_DISPATCH_SRC` for the baseline:
+For comparisons, fix generator, seed, mix and limits.
+Build and seed from this checkout; use `LOADTEST_DISPATCH_SRC` for the baseline:
 
 ```bash
 packages/envoy/loadtest/stack.sh setup
@@ -70,7 +75,8 @@ packages/envoy/loadtest/run-step.sh after --events 4 --sessions 400 --requests 6
 packages/envoy/loadtest/stack.sh stop
 ```
 
-Both builds must open the seed. Missing migrations refuse it; newer builds can migrate or backfill each restored copy.
+Both builds must open the seed.
+Missing migrations refuse it; newer builds can migrate or backfill each restored copy.
 Interleave at least five runs per build on one quiet machine and compare medians.
 
 `run-step.sh --help` gives the schedule, restart and `--before-window` options; `restart-step.sh --help` restarts the listener.
@@ -78,7 +84,8 @@ Interleave at least five runs per build on one quiet machine and compare medians
 ### Read a step
 
 Start with the step's *TABLES.md* in `LOADTEST_ROOT`'s runs directory; use summaries, logs and profiles to explain changes.
-A step without a measurement window has an adjacent *.not-run.json*. A *set aside* step kept or recorded no valid schedule and proves neither pass nor fail.
+A step without a measurement window has an adjacent *.not-run.json*.
+A *set aside* step kept or recorded no valid schedule and proves neither pass nor fail.
 Unmeasured is not zero.
 
 ```bash
@@ -87,25 +94,31 @@ packages/envoy/loadtest/stack.sh loadgen step-check -h
 packages/envoy/loadtest/stack.sh loadgen server-latency -h
 ```
 
-`loadgen server-latency` judges each route's server time in *dispatch.log*: p95 ≤ 300 ms, p99 ≤ 1,000 ms, 5xx share ≤ 1/1,000. With *summary.json*, it judges listed routes' 200s against their schedule.
+`loadgen server-latency` judges each route's server time in *dispatch.log*: p95 ≤ 300 ms, p99 ≤ 1,000 ms, 5xx share ≤ 1/1,000.
+With *summary.json*, it judges listed routes' 200s against their schedule.
 
 ### Conditional reads and server cost
 
 Use `--route-mix routes-conditional.txt` on both comparison builds: baseline GETs plus GET-IF events/comments.
 Route lines accept `<weight> <caller> <person|agent> <GET|GET-IF> <path>`.
 GET-IF retains each reader/URL's ETag, primes twice before load (*conditional-prime.json*) and tolerates validated 304s; plain GET sends no validator.
-Afterward, `stack.sh loadgen route-cost --step "$step_dir"` writes *route-cost.json*: seven reads' server p95 and status counts over `[window_start, window_end)`.
-Missing warm rows fail; no latency gate is added. `loadgen route-cost -h` gives selection and refusals; [fixtures](testdata/route-cost/README.md) record expectations.
+Afterward, `stack.sh loadgen route-cost --step "$step_dir"` writes *route-cost.json*:
+seven reads' server p95 and status counts over `[window_start, window_end)`.
+Missing warm rows fail; no latency gate is added.
+`loadgen route-cost -h` gives selection and refusals; [fixtures](testdata/route-cost/README.md) record expectations.
 
 ### Editors and the hold check
 
 `run-step.sh --editors N` adds browser editors: Yjs peers on the document websocket, each typing into one of the first `--editor-docs` seeded specs.
-They dial before the warm-up, and the step waits up to 2 min until every editor is synced (`run.log`: `editors: <n> of <N> synced ...`), since an unsynced editor sends nothing.
+They dial before the warm-up, and the step waits up to 2 min until every editor is synced (`run.log`:
+`editors: <n> of <N> synced ...`), since an unsynced editor sends nothing.
 An editor whose connection ends reconnects 1 s later with a new copy of the document and drops the edits the room had not stored, so a marker edit whose room closed with 4412 before storing it is lost, not resent.
 Every 50th update is a marker; its durable latency runs from its send to the commit (not the WAL flush) of the transaction that stored its `doc_updates` row, read (`durable_probe.go`) from the row's copy that the trigger of [commit-trigger.sql](commit-trigger.sql) inserts in that transaction, since Dispatch rewrites a `doc_updates` row in place.
-`stack.sh seed`, each step's reset and `cluster.sh`'s reset install the trigger, one small insert in each marker's transaction; without it or `track_commit_timestamp = on` the probe does not start, and `editors.durable_note` says which. Off the local stack the latency needs `loadgen` and Postgres on one clock.
-*summary.json* gives each marker's relay latency less its durable latency (`editors.delivery_over_store_ms`, over `editors.paired_markers`; below 0, a delivery before the commit), each marker found and delivered or not (`editors.marker_deliveries`), and the edits read that the store never held (`editors.markers_delivered_not_found`).
-*TABLES.md*'s Store wait parts table reads `dispatch_rooms.hold_ms` on a build that serves it; its Hold check judges each step with editors on the hold's own part, delivery beyond the store and delivery with the longest store wait (`hold_check.go`), and `loadgen tables -h` gives their limits and floors.
+`stack.sh seed`, each step's reset and `cluster.sh`'s reset install the trigger, one small insert in each marker's transaction;
+without it or `track_commit_timestamp = on` the probe does not start, and `editors.durable_note` says which.
+Off the local stack the latency needs `loadgen` and Postgres on one clock. *summary.json* gives each marker's relay latency less its durable latency (`editors.delivery_over_store_ms`, over `editors.paired_markers`;
+below 0, a delivery before the commit), each marker found and delivered or not (`editors.marker_deliveries`), and the edits read that the store never held (`editors.markers_delivered_not_found`). *TABLES.md*'s Store wait parts table reads `dispatch_rooms.hold_ms` on a build that serves it;
+its Hold check judges each step with editors on the hold's own part, delivery beyond the store and delivery with the longest store wait (`hold_check.go`), and `loadgen tables -h` gives their limits and floors.
 
 ### Polls run
 
@@ -117,7 +130,8 @@ packages/envoy/loadtest/polls-limits.sh "$base" "$head" "$out"
 packages/envoy/loadtest/polls-limits.sh "$base" "$head" "$out" --step control --control-src "$head_copy_with_change"
 ```
 
-Run it from a checkout of the head. `polls-limits.sh --help` lists its steps, files and verdicts.
+Run it from a checkout of the head.
+`polls-limits.sh --help` lists its steps, files and verdicts.
 
 ### Open documents
 
@@ -127,11 +141,48 @@ It carries `open-docs-2026-11-30.json` ([Standing inputs](#standing-inputs), fro
 On the cluster copy, `cluster.sh open-docs`, `--open-docs M`, and the pre-window phase (`loadgen open-docs-lists`) use the binary's reading, and `cluster.sh` reads its rows and bands from `loadgen open-docs-reading`.
 Each command's `-h` gives its rules, files and fields.
 
+## The embedding gate and the stub embedder
+
+`loadgen seed-finish -url <dispatch-url> -token-file <path>` waits for meaning-search coverage after the seed, with `-embed-timeout` bounding the wait.
+`loadgen stub-embed` serves Dispatch's Azure embeddings contract over HTTPS, with a generated certificate written to `-cert-out` for Dispatch's `SSL_CERT_FILE`.
+It returns deterministic 1,536-dimensional vectors and checks the API key, API version, input kind, dimensions and batch limits.
+`-throttle-every N` refuses every Nth decoded batch with HTTP 429.
+
+Query calls (`input_type` `query`) use `-sample`, or the stated `-latency` fallback and `-no-record` reason.
+Document batches (`input_type` `document`) use `-documents-latency` independently.
+The `/loadgen/served` counters and `-describe` output distinguish `embed` queries from `embed_documents` batches.
+
+`-query-delays <file>` adds a uniformly drawn delay to each successful query call, independently of those answer times.
+The file holds one whole number of microseconds, 0 or more, per nonblank line: the non-null `embed_us` values of `GET /api/v2/search-records` for the measured window.
+Read every page of the window, since the route returns at most 500 records per page; `jq -r '.items[].embed_us // empty'` extracts each page's values.
+A missing or unreadable file, an invalid or negative value, and a file with no times are refused before the stub takes its port.
+Each drawn call's log line ends `, query delay <n>us`, including when its caller cancels during that delay.
+Document batches and refusals draw no query delay.
+Without `-query-delays`, no extra delay is added; with all timing options unset, every call is answered at once.
+Each decoded request's line names its model as `model "<name>"`, so calls to two deployments can be counted separately.
+
+```bash
+packages/envoy/loadtest/stack.sh loadgen stub-embed -key-file "$embed_key_file" \
+  -cert-out "$embed_certificate" -query-delays "$query_delays_file"
+```
+
+`LOADTEST_DISPATCH_ENV` can name a file containing these settings for the local stack:
+
+```text
+DISPATCH_EMBEDDER=azure
+DISPATCH_AZURE_EMBED_ENDPOINT=https://127.0.0.1:8443
+DISPATCH_AZURE_EMBED_KEY=<the key in the stub's -key-file>
+DISPATCH_AZURE_EMBED_TOKENS_PER_MINUTE=1000000
+SSL_CERT_FILE=<the stub's -cert-out>
+```
+
 ## Replay
 
 Use the [replay manifest](replay-2026-10-26.json), matching bundle and seed dump.
-Search Dispatch for a manifest part's name without its archive suffix. Set `LOADTEST_REPLAY_ISSUE` to its issue, and `DISPATCH_URL` and `DISPATCH_TOKEN_FILE` for downloads.
-Replay sends writes only to the local stack. Run one replay step, not a series:
+Search Dispatch for a manifest part's name without its archive suffix.
+Set `LOADTEST_REPLAY_ISSUE` to its issue, and `DISPATCH_URL` and `DISPATCH_TOKEN_FILE` for downloads.
+Replay sends writes only to the local stack.
+Run one replay step, not a series:
 
 ```bash
 export LOADTEST_REPLAY_ISSUE DISPATCH_URL DISPATCH_TOKEN_FILE
@@ -145,7 +196,8 @@ On the cluster copy, `replay-prepare` does the same, each replay step keeps *rep
 It then resets from that template and replays every write of each selected issue within the chosen window, and writes the step tables; the source log holds writes alone, so any reads the replay adds are simulated.
 
 `stack.sh --help` gives the procedure to compare two Dispatch builds with replay, and `replay-get --from-dir` for parts you already have.
-After restoring the bundle, inspect the plan without sending load. The following uses the default root if `LOADTEST_ROOT` is unset:
+After restoring the bundle, inspect the plan without sending load.
+The following uses the default root if `LOADTEST_ROOT` is unset:
 
 ```bash
 packages/envoy/loadtest/stack.sh loadgen replay-plan \
@@ -153,14 +205,16 @@ packages/envoy/loadtest/stack.sh loadgen replay-plan \
   -replay-rate 0.05
 ```
 
-For replay in Kubernetes, prepare the same inputs with the cluster script after bringing up the copy. See [Cluster copy](#cluster-copy).
+For replay in Kubernetes, prepare the same inputs with the cluster script after bringing up the copy.
+See [Cluster copy](#cluster-copy).
 
 ## Cluster copy
 
 Use a dedicated namespace with permission to manage the copy's workloads, Jobs, Services, Secrets and volumes.
 Check quota and storage against `cluster/cluster.sh --help`.
 The worker needs `kubectl`, `gh` and read access to the deployment repo; help lists other tools and prebuilt binaries.
-Use a Dispatch commit with an image and production's Postgres major. Supply a stored-order checker commit if that build lacks one.
+Use a Dispatch commit with an image and production's Postgres major.
+Supply a stored-order checker commit if that build lacks one.
 
 Run the quick profile first:
 
@@ -181,14 +235,17 @@ Postgres defaults to production's tier (`up --pg-cpu`, `--pg-memory`, `--pg-comp
 With `up --database cloudsql`, the run's database is one outside the pod, named by `--db-host`, `--db-port`, `--db-instance` and the login Secret `--db-login-secret`; the target guard refuses production's address and any instance outside `--instance-prefix`.
 The runner uses credentials made for this copy.
 
-**The migrate step.** `up` probes Dispatch's image for `envoy-dispatch migrate`.
+**The migrate step.**
+`up` probes Dispatch's image for `envoy-dispatch migrate`.
 When present, every Dispatch start (`up`, step reset, `copy`, `start --reuse-copy`, `redeploy`, `replay-prepare`, `--fleet`, `--rollback-after-ddl`) and roll (`rollout`, `replay-mix --rollout-at`) first runs `migrate-<deployment>` (`manifests/dispatch-migrate.yaml`), then starts servers with `DISPATCH_MIGRATE_STEP=on` and waits for `/readyz`.
 A failed Job stops the command and logs to `logs/migrate-<deployment>.log`.
 Builds without `migrate` migrate at boot and wait for `/healthz`; `up --no-migrate-job` skips the Job.
 
-**The layout.** `up --layout split` runs `dispatch` (`api,rooms`) and `dispatch-worker` (`worker`) with separate replicas, sizes and pools (`--api-replicas`, `--api-cpu`, `--api-memory`, `--api-pools DISPATCH_POOL_SIZE_SHARED=48,...`, and `--worker-*`), saved in *state.json*.
+**The layout.**
+`up --layout split` runs `dispatch` (`api,rooms`) and `dispatch-worker` (`worker`) with separate replicas, sizes and pools (`--api-replicas`, `--api-cpu`, `--api-memory`, `--api-pools DISPATCH_POOL_SIZE_SHARED=48,...`, and `--worker-*`), saved in *state.json*.
 Load Services target only `api` pods; cgroup samples name each Deployment.
-Default `--layout all` runs one Deployment; `replay-prepare` and `all` require it, while `replay-mix` refuses `--fleet` and `--rollback-after-ddl` under `split`.
+Default `--layout all` runs one Deployment;
+`replay-prepare` and `all` require it, while `replay-mix` refuses `--fleet` and `--rollback-after-ddl` under `split`.
 `--grace-seconds` (35) and `--prestop-seconds` (5) set pod shutdown; both 0 disable production shutdown.
 
 For a manual step, replace `all` above with `up`; then seed, run, collect and tear down:
@@ -201,10 +258,13 @@ packages/envoy/loadtest/cluster/cluster.sh down --namespace "$test_namespace"
 ```
 
 For a manual replay, use `replay-prepare` then `replay` in place of `seed` and `step`, with the artifact access of [Replay](#replay).
-Browser typing, an option of a manual step or replay, needs a copy brought up with `--browsertype-commit`. The reports are under `LOADTEST_CLUSTER_ROOT` on the worker.
+Browser typing, an option of a manual step or replay, needs a copy brought up with `--browsertype-commit`.
+The reports are under `LOADTEST_CLUSTER_ROOT` on the worker.
 
-Keep run commands in the PID namespace that started the copy. Use `status` to inspect the lock and `hold` to keep an idle copy for later steps.
-If a worker dies, a stale heartbeat does not prove abandonment. Confirm that the run is abandoned before using `down --run ID` to delete its resources.
+Keep run commands in the PID namespace that started the copy.
+Use `status` to inspect the lock and `hold` to keep an idle copy for later steps.
+If a worker dies, a stale heartbeat does not prove abandonment.
+Confirm that the run is abandoned before using `down --run ID` to delete its resources.
 
 The sampler stops its role loops, pod lookups and exec streams before exiting after heartbeat loss or a TERM from `down`, including timeout-wrapped calls in other process groups.
 
@@ -212,7 +272,8 @@ The sampler stops its role loops, pod lookups and exec streams before exiting af
 
 Use the [example deployment file](vm/deployment.example.json) to prepare a private configuration for a provisioned VM and Cloud SQL test deployment.
 The file names the machines, container image digests, test database and its template, credentials, load parameters, and production addresses that must be unreachable.
-The driver needs OS Login and a built generator at the path named by the config. Build it with `packages/envoy/loadtest/stack.sh setup` if using the default path.
+The driver needs OS Login and a built generator at the path named by the config.
+Build it with `packages/envoy/loadtest/stack.sh setup` if using the default path.
 Keep the filled-in file outside the repository with permissions restricted to its owner.
 
 Start the containers, verify the deployment and its isolation, prepare the seed, then run one step or the series:
@@ -235,19 +296,26 @@ Reports are collected under `LOADTEST_VM_ROOT` on the worker; `down` stops the c
 
 This workflow separates copying the data, replaying the workload, and judging the run.
 
-**The copy.** A fenced CronJob in the deployment repository dumps production's `dispatch` database at one snapshot with every credential column masked, plus an ordered SHA-256 manifest under its own prefix.
+**The copy.**
+A fenced CronJob in the deployment repository dumps production's `dispatch` database at one snapshot with every credential column masked, plus an ordered SHA-256 manifest under its own prefix.
 `cluster.sh restore --dump-bucket <bucket> --dump-prefix dumps/<snapshot>/` loads it into the copy's Postgres pod (production's major version, CPU and memory) as ServiceAccount `dispatch-copy-restore` (`--restore-service-account`), the namespace's only bucket reader, mounting only that prefix read-only via Cloud Storage FUSE CSI.
 `loadgen restore` refuses manifest/part mismatches, snapshots over 24 h old, or missing Postgres extensions before loading, creating extensions before tables.
-`cluster.sh copy` multiplies rows per project by `--multiple` (or the smallest multiple reaching 10× per item kind; `cluster.sh --help`), scrubs private text, renames private project keys (recorded renamed in *copy.json*), and ranks source and copy; each replica holds its own workflow plans and runs.
-*copy.json* records the dump, restore start, multiple and its rule, and ready time.
-On an unrestored database outside the pod, `--recovery-point` and `--build-start` supply the snapshot and build start; `start --reuse-copy` restarts a finished copy.
+`cluster.sh copy` multiplies rows per project by `--multiple` (or the smallest multiple reaching 10× per item kind;
+`cluster.sh --help`), scrubs private text, renames private project keys (recorded renamed in *copy.json*), and ranks source and copy;
+each replica holds its own workflow plans and runs. *copy.json* records the dump, restore start, multiple and its rule, and ready time.
+On an unrestored database outside the pod, `--recovery-point` and `--build-start` supply the snapshot and build start;
+`start --reuse-copy` restarts a finished copy.
 See `cluster.sh restore --help`, `cluster.sh copy --help`, `stack.sh loadgen restore -h` and `stack.sh loadgen copy -h`.
 
-**Where each run goes.** Runs execute as Jobs in `dispatch-scratch` under `dispatch-scratch-runner` (`cluster.sh --help`, including EndpointSlices) with no Google identity; only the restore Job reads the dump bucket.
-`cluster.sh run-job` submits each manifest as the account that runs it; the Cloud SQL shape campaign (`cloudsql-shapes.md`) runs it from INFRA's issue pod as `legion-infra-worker`, which RoleBinding `dispatch-scratch` admits.
+**Where each run goes.**
+Runs execute as Jobs in `dispatch-scratch` under `dispatch-scratch-runner` (`cluster.sh --help`, including EndpointSlices) with no Google identity;
+only the restore Job reads the dump bucket.
+`cluster.sh run-job` submits each manifest as the account that runs it;
+the Cloud SQL shape campaign (`cloudsql-shapes.md`) runs it from INFRA's issue pod as `legion-infra-worker`, which RoleBinding `dispatch-scratch` admits.
 Production data goes to no shared build namespace or bucket; single-machine checks without it (`stack.sh`) run in the build namespace.
 
-1. Fetch the day's mix with read-only telemetry access, not the workload API. Use a worker with metadata-server Google credentials; the stack wrapper clears credential environment variables.
+1. Fetch the day's mix with read-only telemetry access, not the workload API.
+   Use a worker with metadata-server Google credentials; the stack wrapper clears credential environment variables.
 
    ```bash
    packages/envoy/loadtest/stack.sh setup
@@ -259,11 +327,16 @@ Production data goes to no shared build namespace or bucket; single-machine chec
 
    `-schedule-hours 22` (UTC hours, or `all`) also counts every request line of each hour named and writes `schedule-<day>T<HH>.json`, its per-minute counts and factors (`mix-fetch -h`).
 
-2. Set `mix_file` to the mix JSON and export `LEGION_ISSUE` for the lock. Pin Job, Dispatch and listener images by digest. `run-job` prints `tenfold`'s manifest. Its ConfigMap holds local inputs and stand-in sample fields that `loadgen sample-filter` keeps and the stand-in reads.
+2. Set `mix_file` to the mix JSON and export `LEGION_ISSUE` for the lock.
+   Pin Job, Dispatch and listener images by digest.
+   `run-job` prints `tenfold`'s manifest.
+   Its ConfigMap holds local inputs and stand-in sample fields that `loadgen sample-filter` keeps and the stand-in reads.
    Submit it with `kubectl create -f`: `kubectl apply` also copies the object into an annotation, which a day's mix takes past 256 KiB.
    `tenfold` runs `up`, `restore`, `copy`, `replay-mix` and `down`, on Cloud SQL too ([shapes](cloudsql-shapes.md)), where `--recovery-point` and `--build-start`, or `--reuse-copy`, may replace the restore; `--seed` swaps in synthetic data.
-   `<up's flags>` here stand for up's flags and the stub embedder's: `--embed-sample FILE` or `--embed-no-record WHY --stub-embed-latency D`, and `--stub-embed-documents-latency D`.
-   Set the rate from `loadgen replay-plan -source mix`: `tenfold.rate_multiple` reaches 3,340 offered requests/s in `tenfold.hour`, rounded up to one decimal. The judge checks `load.rate_multiple`; `cluster.sh tenfold --help` gives the flags.
+   `<up's flags>` here stand for up's flags and the stub embedder's:
+   `--embed-sample FILE` or `--embed-no-record WHY --stub-embed-latency D`, and `--stub-embed-documents-latency D`.
+   Set the rate from `loadgen replay-plan -source mix`: `tenfold.rate_multiple` reaches 3,340 offered requests/s in `tenfold.hour`, rounded up to one decimal.
+   The judge checks `load.rate_multiple`; `cluster.sh tenfold --help` gives the flags.
    `-schedule FILE -schedule-start-minute N` (`--schedule` in `cluster.sh`) runs minute k of the window at `factor[N + k]` times the hour's mean (`loadgen run -h`).
 
    ```bash
@@ -279,22 +352,39 @@ Production data goes to no shared build namespace or bucket; single-machine chec
      > "$job_manifest"
    ```
 
-   `replay-mix` drives the mix and writes Postgres pod CPU to *db-cpu.json* (`loadgen pod-cpu`).
-   Flags add merges (`--merges-per-day`, `--merge-views`, needing `--github-fake`), signed webhooks (`--webhook-rates`, refused unless of `-mix`'s day), access probes, faults and rolls.
-   `--create-project KEY` (`loadgen run`: `-mix-create-project KEY`) moves only issue creates. Prepare the copy project and memberships before the window. Empty keeps `original` spread. Plans/*summary.json.mix* record `mix_mode`, `create_project`, `creates_by_project` (planned/sent creates). *REPORT.md* names `original`/`one-project-creates`.
-   Production `tenfold` needs `--github-fake`; with it, `tenfold` and the pre-window phase need `--webhook-rates` or `--webhook-no-record WHY`; `loadgen webhook-rates -split` needs `-split-why`.
-   Under `--layout split`, `--background-multiple M` (≤ copy multiple) adds the pre-window phase; a failed step, or an open-documents drive that does not stay open through step 4 and exit on SIGTERM with its report, stops the run naming its error.
-   Steps count covered background work at both window edges (`loadgen background`), giving reasons for excluded, inactive or unmeasured loops.
-   With `--github-fake`, `loadgen pr-subscribers` holds the day's peak PR subscriptions × multiple through teardown.
-   Stand-ins (`loadgen`) cover chat, model gateway, embedding, broker, merge window, file store, Legion and identity on a 04:00Z–04:00Z sample of the mix's day, or (all but Legion) `--<name>-no-record` plus a stated fallback.
-   `up --mix` and `replay-mix` refuse wrong-day samples up front; *stand-ins.json* records timings and counts.
-   People sign in via `stub-identity` (`loadtest/signin`); `DISPATCH_IDENTITY=header:X-Dispatch-User` stays where no issuer runs (local stack, `vm/vm.sh`).
-   Agents use `loadgen mix-credentials` files (`-h` lists them). Missing credentials refuse startup.
-   `replay-mix --help` lists flags/files. Logs list window-start Deployments, pods, endpoints and rolls.
-   **The CI lane** (`cluster/cilane.sh`): results routes read the copy's CI record (none copied) when `ci_lane_serving` is true, else the fake.
-   `--ci-lane serve` (`--github-fake`, Postgres pod) or a serving restore switches it (`replay-mix --help`) when `/healthz` names the measured commit.
-   A main lacking the spacing hook needs `--ci-backfill-*`: one parent (the `main` parent of the head's last merge) plus the head's hook files, checked by `run-job` (`git`) for the head's loadtest image.
-   A failed switch, wrong window mode, or serving with no `ci_check_runs` row stops before load.
+   - `replay-mix` drives the mix and writes Postgres pod CPU to *db-cpu.json* (`loadgen pod-cpu`).
+
+   - Flags add merges (`--merges-per-day`, `--merge-views`, needing `--github-fake`), signed webhooks (`--webhook-rates`, refused unless of `-mix`'s day), access probes, faults and rolls.
+
+   - `--create-project KEY` (`loadgen run`: `-mix-create-project KEY`) moves only issue creates.
+     Prepare the copy project and memberships before the window.
+     Empty keeps `original` spread.
+     Plans/*summary.json.mix* record `mix_mode`, `create_project`, `creates_by_project` (planned/sent creates). *REPORT.md* names `original`/`one-project-creates`.
+
+   - Production `tenfold` needs `--github-fake`; with it, `tenfold` and the pre-window phase need `--webhook-rates` or `--webhook-no-record WHY`; `loadgen webhook-rates -split` needs `-split-why`.
+
+   - Under `--layout split`, `--background-multiple M` (≤ copy multiple) adds the pre-window phase; a failed step, or an open-documents drive that does not stay open through step 4 and exit on SIGTERM with its report, stops the run naming its error.
+
+   - Steps count covered background work at both window edges (`loadgen background`), giving reasons for excluded, inactive or unmeasured loops.
+
+   - With `--github-fake`, `loadgen pr-subscribers` holds the day's peak PR subscriptions × multiple through teardown.
+
+   - Stand-ins (`loadgen`) cover chat, model gateway, embedding, broker, merge window, file store, Legion and identity on a 04:00Z–04:00Z sample of the mix's day, or (all but Legion) `--<name>-no-record` plus a stated fallback.
+
+   - `up --mix` and `replay-mix` refuse wrong-day samples up front; *stand-ins.json* records timings and counts.
+
+   - People sign in via `stub-identity` (`loadtest/signin`); `DISPATCH_IDENTITY=header:X-Dispatch-User` stays where no issuer runs (local stack, `vm/vm.sh`).
+
+   - Agents use `loadgen mix-credentials` files (`-h` lists them).
+     Missing credentials refuse startup.
+
+   - `replay-mix --help` lists flags/files.
+     Logs list window-start Deployments, pods, endpoints and rolls.
+
+   - **The CI lane** (`cluster/cilane.sh`): results routes read the copy's CI record (none copied) when `ci_lane_serving` is true, else the fake.
+     `--ci-lane serve` (`--github-fake`, Postgres pod) or a serving restore switches it (`replay-mix --help`) when `/healthz` names the measured commit.
+     A main lacking the spacing hook needs `--ci-backfill-*`: one parent (the `main` parent of the head's last merge) plus the head's hook files, checked by `run-job` (`git`) for the head's loadtest image.
+     A failed switch, wrong window mode, or serving with no `ci_check_runs` row stops before load.
 
 3. After the Job ends, read its run ID and time bounds, and run the judge with access to the Job's log: it reassembles and verifies the inputs from the log, reads the database's CPU (*db-cpu.json*, or Cloud Monitoring by `-instance` for a Cloud SQL database) and writes *REPORT.md* and *report.json*; `-floors tenfold` gates the load lines.
 
@@ -311,9 +401,13 @@ Production data goes to no shared build namespace or bucket; single-machine chec
 
 ### Runs of the migrate step, the layout, the background work and the roll
 
-These four runs use a seed, not production's data: `tenfold --seed` writes the harness's seed into the copy's Postgres pod in place of the restore (`loadgen seed`, `seed-refs` and `seed-finish`, as `cluster.sh seed` does), then copies it at multiple 1 (`--seed-multiple N` for more) with no private project, the seed's creation time its snapshot; the replayed mix is step 1's.
-On a seed, `replay-mix` stages 120 pull requests at the window's start (`loadgen run -attribution-stage 120`); delivery reconcile moves them in one transaction of 120 events on one issue. This needs `--github-fake` and `--merges-per-day`; `loadgen attribution-passes` writes *attribution-passes.json*.
-Each run is one in-cluster `run-job` manifest in `dispatch-scratch`, judged as in step 3. The bash array `up_flags` holds step 2's `<up's flags>` without the dump's and `--dispatch-image`, with `--pg-cpu 8 --pg-memory 32Gi --pg-compute-class none`, the file store's flag, `--legion-sample`, `--github-fake sample|0`, its image, and `--webhook-rates` or `--webhook-no-record`.
+These four runs use a seed, not production's data:
+`tenfold --seed` writes the harness's seed into the copy's Postgres pod in place of the restore (`loadgen seed`, `seed-refs` and `seed-finish`, as `cluster.sh seed` does), then copies it at multiple 1 (`--seed-multiple N` for more) with no private project, the seed's creation time its snapshot; the replayed mix is step 1's.
+On a seed, `replay-mix` stages 120 pull requests at the window's start (`loadgen run -attribution-stage 120`);
+delivery reconcile moves them in one transaction of 120 events on one issue.
+This needs `--github-fake` and `--merges-per-day`; `loadgen attribution-passes` writes *attribution-passes.json*.
+Each run is one in-cluster `run-job` manifest in `dispatch-scratch`, judged as in step 3.
+The bash array `up_flags` holds step 2's `<up's flags>` without the dump's and `--dispatch-image`, with `--pg-cpu 8 --pg-memory 32Gi --pg-compute-class none`, the file store's flag, `--legion-sample`, `--github-fake sample|0`, its image, and `--webhook-rates` or `--webhook-no-record`.
 The seed's Postgres is smaller: Autopilot refuses over 30 CPU or 110Gi without a ComputeClass.
 Give each image by digest: the build under test as `--dispatch-image`, an older build as `--seed-image`, and a roll's second build as `--to-image`, beside its commit as `--to-commit`.
 
@@ -340,10 +434,12 @@ Submit and judge that run before printing the second; the judge holds the pair t
 ## The GitHub fake and the results check
 
 `loadgen github-fake` answers Dispatch's REST calls and GraphQL queries at sampled GitHub delays or immediately.
-Its test derives requests from server code. Unknown paths and queries answer 501 and count as unhandled.
+Its test derives requests from server code.
+Unknown paths and queries answer 501 and count as unhandled.
 It counts requests by endpoint/token and installation budgets between window snapshots.
 `cluster.sh up --github-fake sample|0 --github-fake-image <ref>` gives the copy a throwaway App, one installation per repository owner and production-shaped rate-limit headers.
-The copy runs production's merge window with `stub-merge-window` answering conflicts; its listener uses production's GitHub route, `ENVOY_CI_VERIFY=on` and a throwaway webhook secret in state.json.
+The copy runs production's merge window with `stub-merge-window` answering conflicts;
+its listener uses production's GitHub route, `ENVOY_CI_VERIFY=on` and a throwaway webhook secret in state.json.
 
 Add `-graphql-costs FILE` to `loadgen github-fake`, or `--github-fake-graphql-costs FILE` to `cluster.sh up`/`tenfold`, including through `run-job`.
 The JSON array entries hold `kind`, `query_sha256`, optional `variables` (an object), integer `cost` ≥ 1 and measurement `source`.
@@ -351,9 +447,9 @@ The JSON array entries hold `kind`, `query_sha256`, optional `variables` (an obj
 The first fingerprint and named-variable match wins; unnamed variables do not restrict it, and explicit null is not absent.
 Unreadable/malformed tables, missing required fields, invalid costs/fingerprints and exact duplicate entries refuse startup.
 The price sets `rateLimit.cost`, rate-limit headers and GraphQL budget points; request/App counts stay requests, REST stays 1 and 304 stays free.
-Unmatched queries answer at 1 but are unpriced, not measured.
-*github-fake.json* records `graphql_pricing.table_sha256` over unchanged file bytes, `priced` request counts by kind and `unpriced` counts by fingerprint.
-Reports retain window deltas. Missing/changed tables or unpriced window requests leave GraphQL budgets unmeasured, naming fingerprints/counts; REST/App judgments stay unchanged.
+Unmatched queries answer at 1 but are unpriced, not measured. *github-fake.json* records `graphql_pricing.table_sha256` over unchanged file bytes, `priced` request counts by kind and `unpriced` counts by fingerprint.
+Reports retain window deltas.
+Missing/changed tables or unpriced window requests leave GraphQL budgets unmeasured, naming fingerprints/counts; REST/App judgments stay unchanged.
 Without a file the hash is empty; `[]` has a hash but prices nothing.
 Cluster inputs must be readable, nonempty regular files ≤ 1 MiB; `run-job` also caps all carried inputs together at 1 MiB.
 The wrapper preserves bytes in a read-only ConfigMap, mounts `/etc/github-fake/graphql-costs.json` and records `github_fake.graphql_costs.sha256` in *state.json*.
@@ -419,9 +515,13 @@ Its room and per-pod stop gates remain required without a comparison base; only 
 Phase send events and stop observations share the coordinator's `/proc/uptime` clock; probes bound sends without comparing host wall clocks.
 `phase.json` records the cutoff, old pod UIDs and probes; producer reports retain attempts and receipts.
 HTTP receipts need the tested server's additive `X-Dispatch-Process` response header; older builds remain usable but provide no positive receiver identity.
-Broker acknowledgements and listener answers do not prove old-pod receipt; unresolved sends remain unmeasured unless strictly dominated by a later confirmed send to the same UID.
-A missing or unread file of a declared part makes its lines unmeasured. `summary.json` names `probe`, `github_fake`, `merges` and `effects` from run flags; `-step-parts` declares `pod_restarts`, `pg_statements`, `hub_store`, `pr_subscribers`, `layout`, `rollout`, `background`, `phase`, `webhooks`, `stand_ins`, `attribution`, `bus_stream` and `ci_lane`.
-An entry the replay sent under 0.95 of its offer (`summary.json`'s `unmeasured_entries`) leaves every line over its route unmeasured: its family and kind's, its route's, the results or deploy lines it belongs to, and `errors.all.5xx_rate`.
+Broker acknowledgements and listener answers do not prove old-pod receipt;
+unresolved sends remain unmeasured unless strictly dominated by a later confirmed send to the same UID.
+A missing or unread file of a declared part makes its lines unmeasured.
+`summary.json` names `probe`, `github_fake`, `merges` and `effects` from run flags;
+`-step-parts` declares `pod_restarts`, `pg_statements`, `hub_store`, `pr_subscribers`, `layout`, `rollout`, `background`, `phase`, `webhooks`, `stand_ins`, `attribution`, `bus_stream` and `ci_lane`.
+An entry the replay sent under 0.95 of its offer (`summary.json`'s `unmeasured_entries`) leaves every line over its route unmeasured:
+its family and kind's, its route's, the results or deploy lines it belongs to, and `errors.all.5xx_rate`.
 Sends count completed transport writes, including requests whose reply was lost, but not failed dials or authentication setup.
 Routes quiet in the selected hour retain their daily-qualified unmeasured judgments without added traffic.
 Without `-floors tenfold` the load lines are reported and not gated.
@@ -468,9 +568,14 @@ For the generator examples, run the local setup first to build its binary.
 
 ## Differences from production
 
-- The local stack shares one host with its generator: one Dispatch process, NATS server and listener on a local PostgreSQL 18, behind a latency proxy by default. Its CPU limits, sandbox and network paths may differ from production's, so its results are no production capacity numbers.
+- The local stack shares one host with its generator:
+  one Dispatch process, NATS server and listener on a local PostgreSQL 18, behind a latency proxy by default.
+  Its CPU limits, sandbox and network paths may differ from production's, so its results are no production capacity numbers.
 
-- The default seed is synthetic. A project replay restores a reconstructed seed, not a live production database. The ten-times run's copy is production's data with its credential columns masked and its private text scrubbed, multiplied, so its largest issues and its spread of sizes are production's. The cluster and VM copies isolate the services but do not reproduce every production dependency.
+- The default seed is synthetic.
+  A project replay restores a reconstructed seed, not a live production database.
+  The ten-times run's copy is production's data with its credential columns masked and its private text scrubbed, multiplied, so its largest issues and its spread of sizes are production's.
+  The cluster and VM copies isolate the services but do not reproduce every production dependency.
 
 - By default the cluster copy's database is a Postgres pod at production's major version, CPU and memory, not Cloud SQL: it has none of Cloud SQL's storage layer or agents, and the report names its database as the pod.
 
@@ -480,15 +585,20 @@ For the generator examples, run the local setup first to build its binary.
   Without it, the copy has no GitHub App, no fake and no seeded pull request heads.
   `--merges-per-day` has `loadgen delivery-settings` give a copy lacking delivery settings agent-infra's.
 
-- Outside services are stand-ins, never production endpoints. Rewrite returns its input and Define a fixed sentence. Sampled service timings exclude recorded database waits and remain upper bounds on service time.
+- Outside services are stand-ins, never production endpoints.
+  Rewrite returns its input and Define a fixed sentence.
+  Sampled service timings exclude recorded database waits and remain upper bounds on service time.
   `--file-store-sample` uses request lines of routes that can call storage, which do not distinguish stored bytes from database-held bytes.
   Embedding queries use their sample; document batches, which have no per-call record, take the positive `--stub-embed-documents-latency`.
   Legion replays failed reads as failures and holds publishing during the stopped-worker phase except its M-fold step-3 schedule.
 
-- Service tokens use the copy's issuer and audience. The boot gives the stand-in's refusal of each refresh token the dump masks 30 s, and goes on.
+- Service tokens use the copy's issuer and audience.
+  The boot gives the stand-in's refusal of each refresh token the dump masks 30 s, and goes on.
   People sign in before the window, so their hourly confirmations come in one burst at the hour's end, not spread as production's are.
 
-- Test identities and session delivery approximate real clients. Simulated dashboard streams do not hold a browser's query cache. Document editors run only when requested and simulate no formatting, deletions or awareness updates.
+- Test identities and session delivery approximate real clients.
+  Simulated dashboard streams do not hold a browser's query cache.
+  Document editors run only when requested and simulate no formatting, deletions or awareness updates.
 
 - Workloads on a stub embedder, as the local stack's, do not measure production's embedding service.
 
