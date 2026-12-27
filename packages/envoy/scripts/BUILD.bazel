@@ -523,24 +523,6 @@ _FORCED_ORDER_WRITER_HOLD_SOURCES = [
 ]
 
 # keep
-go_module_seed(
-    name = "forced_order_writer_hold_seed",
-    testonly = True,
-    cgo = True,
-    flags = [
-        "-tags",
-        "odatrace",
-        "-trimpath",
-        "-race",
-    ],
-    module = "packages/envoy/infra",
-    deps = [
-        "//packages/envoy/infra/streams:streams_test",
-        "//packages/envoy/infra/writerhold:writerhold_test",
-    ],
-)
-
-# keep
 [
     forced_order_binaries(
         name = "forced_order_writer_hold_%s_binaries" % name,
@@ -549,7 +531,7 @@ go_module_seed(
         memory = 4000,
         module = "packages/envoy/infra",
         packages = _FORCED_ORDER_WRITER_HOLD,
-        seed = ":forced_order_writer_hold_seed",
+        seed = "//packages/envoy:forced_order_writer_hold_seed",
         server = server,
     )
     for name, server in [
