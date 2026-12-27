@@ -134,7 +134,11 @@ var priorityStoredOriginTerms = `backlog_origins as (
 			and m.status in (` + store.QuoteLiterals(priorityBacklogStatuses) + `)
 	)`
 
-var priorityReadQuery = `with recursive ` + priorityStoredFieldTerms + `, ` + priorityNewestEventTerm + ` as materialized (
+var priorityReadQuery, priorityReadReaderQuery = priorityReadQueryOf(issueAdvancesTerms),
+	priorityReadQueryOf(issueInheritedValuesTerm("backlog_values", `select key from subjects`) + `, ` + issueAdvancesValuesTerm("backlog_values", false))
+
+func priorityReadQueryOf(advances string) string {
+	return `with recursive ` + priorityStoredFieldTerms + `, ` + priorityNewestEventTerm + ` as materialized (
 		select probed.key, probed.last_seq,
 		       (select last_seq_event.created_at
 		        from events last_seq_event
@@ -176,24 +180,50 @@ var priorityReadQuery = `with recursive ` + priorityStoredFieldTerms + `, ` + pr
 		limit ` + strconv.Itoa(priorityFaultRows) + `
 	), subjects as (
 		select key from backlog_listed
-	), ` + issueAdvancesTerms + priorityReadSelect(
-	`member_counts counted`,
-	`
+	), ` + advances + priorityReadSelect(
+		`member_counts counted`,
+		`
 			select counted.priority, max(counted.newest_at) as newest_at
 			from member_counts counted
 			where counted.evented
 			group by counted.priority`,
-	`(
+		`(
 			           select listed.key from unplaced listed
 			           order by listed.updated_at desc, listed.key collate "C" asc
 			           limit `+strconv.Itoa(priorityFaultRows)+`
 			         ) listed
 			         join issues i on i.key = listed.key`,
-	`listed`,
-	`backlog_listed listed
+		`listed`,
+		`backlog_listed listed
 			         join issues i on i.key = listed.key`)
+}
 
-var priorityReadWalkQuery = `with recursive ` + priorityMemberTerms + `, ` + priorityMemberIssueTerm + ` as materialized (
+var priorityReadWalkQuery = `with recursive ` + priorityMemberTerms + `, ` + priorityWalkReads + priorityReadParts
+
+// priorityReadReaderWalkQuery is priorityReadWalkQuery for a reader who may not see every issue:
+// the membership passes through the issues that reader cannot see.
+var priorityReadReaderWalkQuery = `with recursive ` + priorityReaderMemberTerms + `, ` + priorityWalkReads +
+	priorityReadPartsOf(priorityReaderOriginTerms, issueAdvancesValuesTerm(priorityMemberValuesTerm, false))
+
+const priorityMemberValuesTerm = "member_values"
+
+var priorityReaderMemberTerms = issueInheritedValuesTerm(priorityMemberValuesTerm, `select i.key from issues i where `+priorityProjectFilter) + `, members as materialized (
+		select distinct v.issue_key as key, held.priority
+		from ` + priorityMemberValuesTerm + ` v cross join unnest(v.ids || v.inherited) as held(priority)
+		where held.priority = any($1::text[])
+	)`
+
+var priorityReaderOriginTerms = `backlog_origins as (
+		select i.key, stated.priority
+		from ` + priorityMemberValuesTerm + ` v
+		join issues i on i.key = v.issue_key
+		cross join unnest(v.origins) as stated(priority)
+		where i.closed_at is null
+			and i.status in (` + store.QuoteLiterals(priorityBacklogStatuses) + `)
+			and stated.priority = any($1::text[])
+	)`
+
+var priorityWalkReads = priorityMemberIssueTerm + ` as materialized (
 		select i.key, i.title, i.project_key, i.status, i.assignee, i.claimed_by, i.claimed_at, i.updated_at,
 		       i.closed_at, i.last_seq, i.last_event_at, i.last_event_at_seq
 		from (select distinct key collate "C" as key from members) m
@@ -201,7 +231,7 @@ var priorityReadWalkQuery = `with recursive ` + priorityMemberTerms + `, ` + pri
 		where ` + priorityProjectFilter + `
 	), ` + priorityNewestEventTerms(``) + `, unplaced as (
 		select i.key, i.title, i.project_key, i.status, i.assignee, i.claimed_by, i.claimed_at, i.updated_at` + priorityUnplacedFrom + `
-	), ` + priorityReadParts
+	), `
 
 var priorityUnplacedFrom = `
 		from issues i
@@ -223,7 +253,10 @@ func priorityNewestEventTerms(member string) string {
 	)`
 }
 
-var priorityReadParts = priorityBacklogTerms(`members_seed s join member_issue i on i.key = s.key`) + `, in_backlog as (
+var priorityReadParts = priorityReadPartsOf(priorityBacklogTerms(`members_seed s join member_issue i on i.key = s.key`), issueAdvancesTerms)
+
+func priorityReadPartsOf(origins, advances string) string {
+	return origins + `, in_backlog as (
 		select p.key, p.title, p.project_key, p.status, p.assignee, p.claimed_by, p.claimed_at, p.updated_at
 		from member_issue p
 		where p.key in (select key from backlog_origins)
@@ -235,8 +268,8 @@ var priorityReadParts = priorityBacklogTerms(`members_seed s join member_issue i
 		limit ` + strconv.Itoa(priorityFaultRows) + `
 	), subjects as (
 		select key from backlog_listed
-	), ` + issueAdvancesTerms + priorityReadSelect(
-	`(
+	), ` + advances + priorityReadSelect(
+		`(
 			select m.priority, i.status,
 			       count(*) filter (where i.closed_at is null) as open,
 			       count(*) filter (where i.closed_at is null and i.claimed_by is not null) as claimed,
@@ -252,18 +285,19 @@ var priorityReadParts = priorityBacklogTerms(`members_seed s join member_issue i
 			) open_asks on open_asks.issue_key = i.key
 			group by m.priority, i.status
 		 ) counted`,
-	`
+		`
 			select m.priority, max(member_event.created_at) as newest_at
 			from members m
 			join member_event on member_event.key = m.key
 			group by m.priority`,
-	`(
+		`(
 			           select * from unplaced
 			           order by updated_at desc, key collate "C" asc
 			           limit `+strconv.Itoa(priorityFaultRows)+`
 			         ) i`,
-	`i`,
-	`backlog_listed i`)
+		`i`,
+		`backlog_listed i`)
+}
 
 func priorityReadSelect(counts, newest, unplaced, moved, parked string) string {
 	return `
@@ -298,6 +332,8 @@ func priorityReadSelect(counts, newest, unplaced, moved, parked string) string {
 
 var prioritySummaryWalkQuery = `with recursive ` + priorityMemberTerms + `, ` +
 	priorityBacklogTerms(`members_seed s join issues i on i.key = s.key and `+priorityProjectFilter) + prioritySummaryCounts
+
+var prioritySummaryReaderWalkQuery = `with recursive ` + priorityReaderMemberTerms + `, ` + priorityReaderOriginTerms + prioritySummaryCounts
 
 var prioritySummaryCounts = `
 	select count(*) filter (where member_key.key is null),
@@ -356,10 +392,16 @@ func (s *server) priorityMembersOrderFilled(ctx context.Context) bool {
 
 func (s *server) readPriorities(ctx context.Context, projects []string, summary bool) (displaymodel.Priorities, int, error) {
 	read, summarize := priorityReadQuery, prioritySummaryQuery
-	switch {
-	case !s.priorityMembersFilled(ctx):
+	membersFilled := s.priorityMembersFilled(ctx)
+	fieldsFilled := membersFilled && s.priorityMembersFieldsFilled(ctx)
+	switch hides := viewerHidesRows(ctx); {
+	case hides && fieldsFilled:
+		read = priorityReadReaderQuery
+	case hides:
+		read, summarize = priorityReadReaderWalkQuery, prioritySummaryReaderWalkQuery
+	case !membersFilled:
 		read, summarize = priorityReadWalkQuery, prioritySummaryWalkQuery
-	case !s.priorityMembersFieldsFilled(ctx):
+	case !fieldsFilled:
 		read, summarize = priorityReadIssuesQuery, prioritySummaryIssuesQuery
 	}
 	nodes, err := prioritystore.List(ctx, s.deps.Store.Pool)
