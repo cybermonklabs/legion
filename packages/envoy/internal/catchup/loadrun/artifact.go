@@ -67,12 +67,14 @@ type Request struct {
 }
 
 type ReplicaSample struct {
-	Replica     int               `json:"replica"`
-	At          time.Time         `json:"at"`
-	Slots       int               `json:"slots"`
-	Admitted    map[string]uint64 `json:"admitted"`
-	Refused     map[string]uint64 `json:"refused"`
-	Unavailable map[string]uint64 `json:"unavailable"`
+	Replica  int               `json:"replica"`
+	At       time.Time         `json:"at"`
+	Slots    int               `json:"slots"`
+	Admitted map[string]uint64 `json:"admitted"`
+	Refused  map[string]uint64 `json:"refused"`
+	// FollowsRefused counts the followers page requests the replica refused, by reason.
+	FollowsRefused map[string]uint64 `json:"follows_refused"`
+	Unavailable    map[string]uint64 `json:"unavailable"`
 }
 
 type Edge struct {

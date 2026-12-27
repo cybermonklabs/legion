@@ -16,6 +16,7 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/internal/catchup"
 	"github.com/sjawhar/envoy/internal/catchup/catchuptest"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
@@ -152,7 +153,7 @@ func (l *Load) sample(ctx context.Context) (Edge, error) {
 		if err != nil {
 			return edge, err
 		}
-		point := ReplicaSample{Replica: replica.id, At: time.Now(), Admitted: map[string]uint64{}, Refused: map[string]uint64{}, Unavailable: map[string]uint64{}}
+		point := ReplicaSample{Replica: replica.id, At: time.Now(), Admitted: map[string]uint64{}, Refused: map[string]uint64{}, FollowsRefused: map[string]uint64{}, Unavailable: map[string]uint64{}}
 		for _, metric := range metrics {
 			switch metric.Name {
 			case "envoy_catchup_slots_held":
@@ -161,6 +162,8 @@ func (l *Load) sample(ctx context.Context) (Edge, error) {
 				point.Admitted[metric.Labels["kind"]] += uint64(metric.Value)
 			case "envoy_catchup_stored_read_refusals_total":
 				point.Refused[metric.Labels["kind"]+":"+metric.Labels["reason"]] += uint64(metric.Value)
+			case catchup.FollowsRefusalsSeries:
+				point.FollowsRefused[metric.Labels["reason"]] += uint64(metric.Value)
 			case "envoy_catchup_unavailable_answers_total":
 				point.Unavailable[metric.Labels["reason"]] += uint64(metric.Value)
 			}

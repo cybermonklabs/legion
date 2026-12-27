@@ -60,11 +60,11 @@ func refusalsSeries(text string) string {
 	return strings.Join(lines, "\n")
 }
 
-// A followers read holds its topic's slot until its answer is published: while the test holds the
-// first read's answer after it is built and before it is published, the topic stays in flight, a
-// read of the topic's old form alone is refused unavailable and counted under in_flight; once the
-// first answer is published, the slot is free and the next read of the topic is answered.
-func TestAFollowersReadHoldsItsTopicUntilItsAnswerIsPublished(t *testing.T) {
+// A followers read holds its topic's slot until its answer is built: while the test holds the first
+// read as it has its answer, the topic stays in flight, a read of the topic's old form alone is
+// refused unavailable and counted under in_flight; once the first read goes on, the slot is free and
+// the next read of the topic is answered.
+func TestAFollowersReadHoldsItsTopicUntilItsAnswerIsBuilt(t *testing.T) {
 	reached := make(chan struct{}, 1)
 	release := make(chan struct{})
 	var holding atomic.Bool
@@ -85,21 +85,17 @@ func TestAFollowersReadHoldsItsTopicUntilItsAnswerIsPublished(t *testing.T) {
 	answer := requestAsync[listenerwire.CatchupDispatchFollowsAnswer](t, d.dispatch, followsEndpoint(t), encode(t, first))
 	testwait.Receive(t, "the first followers answer, built and not yet published", reached)
 	if got := catchup.FollowsInFlightForTest(d.a.service); got != 1 {
-		t.Fatalf("while the first answer waits to be published, %d topics are in flight, want 1", got)
+		t.Fatalf("while the first read is held with its answer, %d topics are in flight, want 1", got)
 	}
 	followsUnavailable(t, followers(t, d, followsRequest(followsForms[1])))
 	if !strings.Contains(metricText(d.a.service), catchup.FollowsRefusalsSeries+`{reason="in_flight"} 1`) {
-		t.Fatalf("the read refused while the first answer waited to be published was not counted under in_flight:\n%s", refusalsSeries(metricText(d.a.service)))
+		t.Fatalf("the read refused while the first was held with its answer was not counted under in_flight:\n%s", refusalsSeries(metricText(d.a.service)))
 	}
 	close(release)
 	got := testwait.Receive(t, "the first followers answer", answer)
 	if got.err != nil || got.answer.RequestID != first.RequestID || got.answer.Result == nil {
 		t.Fatalf("the first followers read answered %+v, want its page", got)
 	}
-	testwait.Until(t, "the first read to release its topic", func() (int, bool) {
-		n := catchup.FollowsInFlightForTest(d.a.service)
-		return n, n == 0
-	})
 	followsPage(t, followers(t, d, followsRequest(followsForms...)))
 }
 

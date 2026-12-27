@@ -12,10 +12,8 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/catchup"
 	"github.com/sjawhar/envoy/internal/catchup/catchuptest"
 	"github.com/sjawhar/envoy/internal/contextstate"
-	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
@@ -127,10 +125,6 @@ func TestAFollowersHeadPayloadReusePreservesReadEvidence(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			var reads atomic.Int64
-			testwait.Until(t, "the previous followers read to release its topic", func() (int, bool) {
-				n := catchup.FollowsInFlightForTest(d.a.service)
-				return n, n == 0
-			})
 			var changed atomic.Bool
 			restore := answerPinnedReads(t, d.a, func(read bus.StreamRead, leader func() (bus.SubjectMessage, error)) (bus.SubjectMessage, error) {
 				if row.noProgress && read.Stream == bus.Stream && read.Subject == native.ContextPrefix+">" {
@@ -169,10 +163,6 @@ func TestAFollowersHeadPayloadReusePreservesReadEvidence(t *testing.T) {
 		})
 	}
 	t.Run("terminal source epoch changes under unchanged stream identities", func(t *testing.T) {
-		testwait.Until(t, "the previous followers read to release its topic", func() (int, bool) {
-			n := catchup.FollowsInFlightForTest(d.a.service)
-			return n, n == 0
-		})
 		bucketID, notificationsID := d.r.writer.ContextRecordsIdentity(), d.r.writer.NotificationsIdentity()
 		before := d.bucketLast()
 		var changed atomic.Bool
@@ -193,10 +183,6 @@ func TestAFollowersHeadPayloadReusePreservesReadEvidence(t *testing.T) {
 			t.Fatalf("source reattachment changed stream identities from %s/%s to %s/%s", bucketID, notificationsID, bucket, notifications)
 		}
 		followsUnavailable(t, answer)
-		testwait.Until(t, "the previous followers read to release its topic", func() (int, bool) {
-			n := catchup.FollowsInFlightForTest(d.a.service)
-			return n, n == 0
-		})
 		fresh := followers(t, d, followsRequest(followsForms...))
 		want := &listenerwire.CatchupDispatchFollowsPage{Followers: []listenerwire.CatchupDispatchFollower{{SessionID: sid, Removable: true, Topics: []string{topic}}}}
 		if fresh.Refusal != nil || !reflect.DeepEqual(fresh.Result, want) {

@@ -666,8 +666,7 @@ type client struct {
 	// each delivery catchUpBy reads, in order.
 	lose func(delivery) bool
 	// js reads the catch-up queue, in the store account (awaitDequeued).
-	js       jetstream.JetStream
-	replicas *replicaSet
+	js jetstream.JetStream
 }
 
 // delivery is one message a client received: a frame on its live subject, or an answer on the
@@ -703,7 +702,7 @@ func (r *rig) clientOf(member int, sid, ctx string) *client {
 	if err != nil {
 		r.t.Fatalf("the reply prefix: %v", err)
 	}
-	c := &client{t: r.t, conn: conn, sid: sid, ctx: ctx, live: live, catchups: prefix + ".catchup", log: &recorder[delivery]{}, js: r.js, replicas: r.replicas}
+	c := &client{t: r.t, conn: conn, sid: sid, ctx: ctx, live: live, catchups: prefix + ".catchup", log: &recorder[delivery]{}, js: r.js}
 	deliveries := make(chan *natsgo.Msg, 8192)
 	for _, subject := range []string{live, c.catchups + ".>"} {
 		if _, err := conn.ChanSubscribe(subject, deliveries); err != nil {

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/sjawhar/envoy/consumernames"
@@ -88,8 +89,8 @@ func badRequest() *listenerwire.CatchupRefusal {
 // which the drain limit outlasts (finishingPinned). A read that reached the replica while it covers
 // no rate slot, which only its draining subscription or a server that has not yet learnt of the
 // drain hands it, is refused unavailable for reason rate and reads nothing. An admitted read answers
-// itself, its refusal too, before its admission ends, so its context stays in flight until its
-// answer has gone.
+// itself, its refusal too, and gives up its context once the answer is decided, before the send, so a
+// caller that holds the answer can read again at once.
 func (s *Service) serveStoredRead(ctx context.Context, req *bus.ServiceRequest, request listenerwire.CatchupStoredReadRequest) (listenerwire.CatchupStoredReadAnswer, bool) {
 	ctx = s.headWriteBound(storedReadCaller(ctx))
 	refuse := func(refusal *listenerwire.CatchupRefusal) (listenerwire.CatchupStoredReadAnswer, bool) {
@@ -110,12 +111,14 @@ func (s *Service) serveStoredRead(ctx context.Context, req *bus.ServiceRequest, 
 	default:
 		return refuse(badRequest())
 	}
-	release, refusal := s.admission.admit(listenerwire.CatchupStoredReadSession, caller)
+	admitted, refusal := s.admission.admit(listenerwire.CatchupStoredReadSession, caller)
 	if refusal != nil {
 		return refuse(refusal)
 	}
+	release := sync.OnceFunc(admitted)
 	defer release()
-	if refusal := s.readStored(ctx, req, request, sid, cid, waitEnds); refusal != nil {
+	if refusal := s.readStored(ctx, req, request, sid, cid, waitEnds, release); refusal != nil {
+		release()
 		answer := listenerwire.CatchupStoredReadAnswer{RequestID: request.RequestID, Refusal: refusal}
 		data, err := listenerwire.EncodeCatchup(answer)
 		if err == nil {
@@ -128,7 +131,9 @@ func (s *Service) serveStoredRead(ctx context.Context, req *bus.ServiceRequest, 
 	return listenerwire.CatchupStoredReadAnswer{}, false
 }
 
-func (s *Service) readStored(ctx context.Context, req *bus.ServiceRequest, request listenerwire.CatchupStoredReadRequest, sid, cid string, waitEnds time.Time) *listenerwire.CatchupRefusal {
+// readStored sends an admitted read's page, running release as that answer is decided, or answers why
+// the read is refused.
+func (s *Service) readStored(ctx context.Context, req *bus.ServiceRequest, request listenerwire.CatchupStoredReadRequest, sid, cid string, waitEnds time.Time, release func()) *listenerwire.CatchupRefusal {
 	if restrictedLane(request.Subject) {
 		return &listenerwire.CatchupRefusal{Code: listenerwire.CatchupRefusalRestrictedLane}
 	}
@@ -165,7 +170,7 @@ func (s *Service) readStored(ctx context.Context, req *bus.ServiceRequest, reque
 		err = s.readFence(ctx, conn, h, readFenceStoredRead)
 		switch {
 		case err == nil:
-			if err := s.sendStoredPage(ctx, req, request, sid, scope, page); err != nil {
+			if err := s.sendStoredPage(ctx, req, request, sid, scope, page, release); err != nil {
 				return s.readRefusal(err, req.Subject(), request.RequestID)
 			}
 			return nil

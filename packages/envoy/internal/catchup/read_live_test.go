@@ -171,28 +171,7 @@ func waiting(request listenerwire.CatchupStoredReadRequest, waitMs uint64) liste
 	return request
 }
 
-func (c *client) awaitStoredReadIdle() {
-	c.t.Helper()
-	context := c.sid + "." + c.ctx
-	testwait.Until(c.t, "the context's earlier stored read to release its admission", func() (string, bool) {
-		c.replicas.mu.Lock()
-		defer c.replicas.mu.Unlock()
-		for _, p := range c.replicas.all {
-			if catchup.StoredReadInFlightForTest(p.service, context) {
-				return p.name, false
-			}
-		}
-		return "", true
-	})
-}
-
 func (c *client) storedRead(request listenerwire.CatchupStoredReadRequest) listenerwire.CatchupStoredReadAnswer {
-	c.t.Helper()
-	c.awaitStoredReadIdle()
-	return c.storedReadOnce(request)
-}
-
-func (c *client) storedReadOnce(request listenerwire.CatchupStoredReadRequest) listenerwire.CatchupStoredReadAnswer {
 	c.t.Helper()
 	body, err := listenerwire.EncodeCatchup(request)
 	if err != nil {
@@ -230,7 +209,6 @@ func (c *client) storedReadBody(ctx context.Context, body []byte) (listenerwire.
 // channel its answer, or what failed, comes on.
 func (c *client) storedReadLater(request listenerwire.CatchupStoredReadRequest) <-chan readAnswer {
 	c.t.Helper()
-	c.awaitStoredReadIdle()
 	answers := make(chan readAnswer, 1)
 	body, err := listenerwire.EncodeCatchup(request)
 	if err != nil {
@@ -2482,37 +2460,89 @@ func TestAStoredReadThatWaitedStoresNoFenceOnceTheHubCheckRefuses(t *testing.T) 
 	}
 }
 
-// A stored read refused once admitted holds its context in flight until its refusal is sent: while
-// the refusal of a read of a restricted lane waits for its send, a second read of the same context
-// is refused unavailable with a retry, counted in_flight; once the refusal is sent, the context's
-// next read is answered its page.
-func TestARefusedStoredReadHoldsItsContextUntilItsAnswerIsSent(t *testing.T) {
-	held, release := make(chan struct{}), make(chan struct{})
-	var once atomic.Bool
-	rc := newReadCase(t, catchup.Hooks{SendHeld: func(ctx context.Context, msg bus.SubjectWrite) {
-		if bytes.Contains(msg.Data, []byte(listenerwire.CatchupRefusalRestrictedLane)) && once.CompareAndSwap(false, true) {
+// A stored read holds its context in flight until its answer is decided, and gives it up before that
+// answer is sent, so a caller that holds the answer can read again at once. While a read waits for a
+// copy, a second read of the context is refused unavailable with a retry, counted in_flight. Once the
+// first has its page, and while that page waits for its send, the context is free: a second read takes
+// it, and still holds it once the first has ended, so a third is refused. The read sent as the second's
+// page arrives is answered. A read refused once admitted gives the context up too: while the
+// refusal of a read of a restricted lane waits for its send, the context's next read is answered.
+func TestAStoredReadHoldsItsContextUntilItsAnswerIsDecided(t *testing.T) {
+	page, refusal := make(chan struct{}), make(chan struct{})
+	releasePage, releaseRefusal := make(chan struct{}), make(chan struct{})
+	hold := func(ctx context.Context, once *atomic.Bool, held, release chan struct{}) {
+		if once.CompareAndSwap(true, false) {
 			close(held)
 			select {
 			case <-release:
 			case <-ctx.Done():
 			}
 		}
-	}})
+	}
+	var holdPage, holdRefusal atomic.Bool
+	admitted := make(chan struct{}, 8)
+	rc := newReadCase(t, catchup.Hooks{
+		ReadAdmitted: func(listenerwire.CatchupStoredReadKind, []int, time.Duration, uint64) { admitted <- struct{}{} },
+		HandoverHeld: func(ctx context.Context, _ bus.SubjectWrite) { hold(ctx, &holdPage, page, releasePage) },
+		SendHeld: func(ctx context.Context, msg bus.SubjectWrite) {
+			if bytes.Contains(msg.Data, []byte(listenerwire.CatchupRefusalRestrictedLane)) {
+				hold(ctx, &holdRefusal, refusal, releaseRefusal)
+			}
+		},
+	})
 	c := rc.reader(catchuptest.CopyProject)
-	refused := c.storedReadLater(readAfter(native.AuthorityPassSubject, rc.identity, 0, 10))
-	testwait.Receive(t, "the refusal of the read of a restricted lane to wait for its send", held)
+	inFlight := func() bool { return catchup.StoredReadInFlightForTest(rc.a.service, c.sid+"."+c.ctx) }
+	first := c.storedReadLater(waiting(readAfter(alphaTopic, rc.identity, 0, 10), native.StoredReadMaxWaitMs))
+	testwait.Receive(t, "the first read to be admitted", admitted)
 	before, _ := storedReadRefusals(t, rc.a.service, "session", "in_flight")
-	requireAdmissionRefusal(t, "the context's read while its first read's refusal waits for its send", c.storedReadOnce(readAfter(alphaTopic, rc.identity, 0, 10)).Refusal)
+	requireAdmissionRefusal(t, "the context's read while its first read waits for a copy", c.storedRead(readAfter(alphaTopic, rc.identity, 0, 10)).Refusal)
 	if after, _ := storedReadRefusals(t, rc.a.service, "session", "in_flight"); after != before+1 {
 		t.Errorf("envoy_catchup_stored_read_refusals_total{kind=\"session\",reason=\"in_flight\"} went from %d to %d, want one more", before, after)
 	}
-	close(release)
-	got := testwait.Receive(t, "the refusal of the read of a restricted lane", refused)
+	holdPage.Store(true)
+	stored := rc.r.writer.Notification(alphaTopic, []byte(`{"stored":1}`))
+	testwait.Receive(t, "the first read's page to wait for its send", page)
+	if inFlight() {
+		t.Error("the context is still in flight while the first read's page waits for its send")
+	}
+	second := c.storedReadLater(waiting(readAfter(alphaTopic, rc.identity, stored, 10), native.StoredReadMaxWaitMs))
+	testwait.Receive(t, "the second read to be admitted", admitted)
+	close(releasePage)
+	paged := func(what string, answer listenerwire.CatchupStoredReadAnswer, want ...uint64) {
+		if seqs := seqsOf(pageOf(t, what, answer)); !slices.Equal(seqs, want) {
+			t.Errorf("%s paged %v, want %v", what, seqs, want)
+		}
+	}
+	got := testwait.Receive(t, "the first read's page", first)
+	if got.err != nil {
+		t.Fatal(got.err)
+	}
+	paged("the first read", got.answer, stored)
+	testwait.Until(t, "the first read's handler to return", func() (int64, bool) {
+		n := catchup.HandlersRunning(rc.a.service)
+		return n, n == 1
+	})
+	if !inFlight() {
+		t.Error("the end of the first read freed the context that the second holds")
+	}
+	requireAdmissionRefusal(t, "the context's third read while its second waits for a copy", c.storedRead(readAfter(alphaTopic, rc.identity, 0, 10)).Refusal)
+	next := rc.r.writer.Notification(alphaTopic, []byte(`{"stored":2}`))
+	got = testwait.Receive(t, "the second read's page", second)
+	if got.err != nil {
+		t.Fatal(got.err)
+	}
+	paged("the second read", got.answer, next)
+	paged("the read sent as the second's page arrived", c.storedRead(readAfter(alphaTopic, rc.identity, 0, 10)), stored, next)
+	holdRefusal.Store(true)
+	refused := c.storedReadLater(readAfter(native.AuthorityPassSubject, rc.identity, 0, 10))
+	testwait.Receive(t, "the refusal of the read of a restricted lane to wait for its send", refusal)
+	pageOf(t, "the context's read while the refusal waits for its send", c.storedRead(readAfter(alphaTopic, rc.identity, 0, 10)))
+	close(releaseRefusal)
+	got = testwait.Receive(t, "the refusal of the read of a restricted lane", refused)
 	if got.err != nil {
 		t.Fatal(got.err)
 	}
 	refusedWith(t, "the read of a restricted lane", got.answer, listenerwire.CatchupRefusalRestrictedLane)
-	pageOf(t, "the context's read once the refusal was sent", c.storedRead(readAfter(alphaTopic, rc.identity, 0, 10)))
 }
 
 // A stored read resolves the registration and writes its witness ((24d) through the stored read):

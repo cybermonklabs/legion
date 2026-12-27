@@ -9,7 +9,7 @@ import (
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
-func (s *Service) sendStoredPage(ctx context.Context, req *bus.ServiceRequest, request listenerwire.CatchupStoredReadRequest, sid string, scope contextScope, page native.StoredReadPage) error {
+func (s *Service) sendStoredPage(ctx context.Context, req *bus.ServiceRequest, request listenerwire.CatchupStoredReadRequest, sid string, scope contextScope, page native.StoredReadPage, release func()) error {
 	if _, err := s.copyView(ctx, s.store); err != nil {
 		return err
 	}
@@ -36,6 +36,7 @@ func (s *Service) sendStoredPage(ctx context.Context, req *bus.ServiceRequest, r
 		if err != nil {
 			return bus.SubjectWrite{}, copyWait, err
 		}
+		release()
 		return bus.SubjectWrite{Subject: req.Reply(), Data: data}, copySend, nil
 	})
 	return err

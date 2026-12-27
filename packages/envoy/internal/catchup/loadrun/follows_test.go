@@ -555,7 +555,7 @@ func runFollowers(t *testing.T, contexts, seconds int) FollowersWindow {
 	var latencies []float64
 	for _, answer := range window.Reads {
 		if answer.Error != "" {
-			t.Error(answer.Error)
+			t.Errorf("%s; the replica's refusals by reason: %v", answer.Error, window.CPUEnd.Replicas[0].FollowsRefused)
 		}
 		got := make([]string, len(answer.Followers))
 		for i, follower := range answer.Followers {

@@ -14,7 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/catchup"
 	"github.com/sjawhar/envoy/internal/catchup/catchuptest"
 	"github.com/sjawhar/envoy/internal/testnats"
-	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
@@ -118,10 +117,9 @@ func parallelFollowersReads(t *testing.T, heads bool) {
 					t.Fatalf("followers answered %s, want both followers in sid order: %+v", encoded(answer), want)
 				}
 			}
-			testwait.Until(t, "the followers read to release its topic", func() (int, bool) {
-				n := catchup.FollowsInFlightForTest(d.a.service)
-				return n, n == 0
-			})
+			if n := catchup.FollowsInFlightForTest(d.a.service); n != 0 {
+				t.Errorf("%d topics are in flight once the followers read is answered, want none", n)
+			}
 		})
 	}
 }
