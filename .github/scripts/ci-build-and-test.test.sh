@@ -61,10 +61,12 @@ if mode == "crash":
     sys.exit(37)
 if mode == "finding":
     event("actionCompleted", {"label": "//a:b"}, action={"type": "ValidateNogo", "exitCode": 1})
-event("targetCompleted", {"label": "//a:b"}, completed={"success": mode == "pass"})
+event("targetCompleted", {"label": "//a:b"}, completed={"success": mode != "finding"})
+if args[0] == "test":
+    event("testSummary", {"label": "//a:b"}, testSummary={"overallStatus": "FAILED" if mode == "failed" else "PASSED"})
 if mode == "pass":
     finish(0, "SUCCESS", 2)
-finish(3 if kind == "test" else 1, "TESTS_FAILED" if kind == "test" else "BUILD_FAILURE", 2)
+finish(*(3, "TESTS_FAILED") if mode == "failed" else (1, "BUILD_FAILURE"), 2)
 PY
 chmod +x "$work/bin/bazel"
 
@@ -103,21 +105,29 @@ partial='::error::The lint of every package is not complete, it'
 echo "case: everything passes"
 run pass 60
 check "passes" "$(is "$status" 0)"
-check "says that the lint is whole" "$(contains "$out" "$complete, 0 of them with a finding or a failure below; 2 validations ran, 0 of them with findings (exit 0)")"
-check "runs the validations of every package" \
-  "$(contains "$(sed -n 3p "$root/calls")" 'build --jobs=1 //... --build_tag_filters=-manual --run_validations --output_groups=_validation')"
-check "records the tests" "$(is "$(recorded command)|$(recorded termination)" '"test"|"exited"')"
+check "says that the lint is whole" \
+  "$(contains "$out" "$complete, 0 of them with a finding or a failure below; 2 validations ran, 0 of them with findings; 1 of 1 tests of findings passed (exit 0)")"
+check "runs the validations of every package and the tests of findings" \
+  "$(contains "$(sed -n 3p "$root/calls")" 'test --jobs=1 //... --build_tag_filters=-manual --test_tag_filters=lint-findings --run_validations --output_groups=_validation')"
+check "records the tests before it" "$(is "$(recorded command)|$(recorded tests_judged)|$(recorded failed_targets)" '"test"|1|[]')"
 
 echo "case: a finding where every test passed"
 run finding 60 LINT=finding
 check "fails with the lint's exit" "$(is "$status" 1)"
-check "counts it" "$(contains "$out" "::error::$complete, 1 of them with a finding or a failure below; 2 validations ran, 1 of them with findings (exit 1)")"
-check "records the target" "$(is "$(recorded command)|$(recorded event_file)|$(recorded failed_targets)" \
-  '"build"|"complete"|[{"configuration": null, "kind": "build_failure", "label": "//a:b", "status": "FAILED_TO_BUILD"}]')"
+check "counts it" "$(contains "$out" "::error::$complete, 1 of them with a finding or a failure below; 2 validations ran, 1 of them with findings; 1 of 1 tests of findings passed (exit 1)")"
+check "records the target" "$(is "$(recorded exit_code)|$(recorded event_file)|$(recorded failed_targets)" \
+  '1|"complete"|[{"configuration": null, "kind": "build_failure", "label": "//a:b", "status": "FAILED_TO_BUILD"}]')"
+
+echo "case: a finding that only a test reads"
+run vet 60 LINT=failed
+check "fails with the lint's exit" "$(is "$status" 3)"
+check "counts it" "$(contains "$out" "::error::$complete, 0 of them with a finding or a failure below; 2 validations ran, 0 of them with findings; 0 of 1 tests of findings passed (exit 3)")"
+check "records the test" "$(is "$(recorded exit_code)|$(recorded failed_targets)" \
+  '3|[{"configuration": null, "kind": "test_failure", "label": "//a:b", "status": "FAILED"}]')"
 
 echo "case: tests that failed, with and without a finding"
 for lint in pass finding; do
-  run "tests-$lint" 60 TEST=finding LINT="$lint"
+  run "tests-$lint" 60 TEST=failed LINT="$lint"
   check "$lint: fails with the tests' exit" "$(is "$status" 3)"
   check "$lint: the lint ran to its end" "$(contains "$out" "$complete")"
   check "$lint: records the tests" "$(is "$(recorded command)|$(recorded exit_code)" '"test"|3')"
@@ -134,8 +144,8 @@ echo "case: a lint that is cut off"
 run cut 36 LINT=slow
 check "fails" "$(is "$status" 124)"
 check "says how much ran" \
-  "$(contains "$out" "$partial ran out of time: 2 of 3 targets ended, 0 of them with a finding or a failure below; 1 validations ran, 0 of them with findings (exit 124)")"
-check "records the time limit" "$(is "$(recorded command)|$(recorded termination)" '"build"|"timed_out"')"
+  "$(contains "$out" "$partial ran out of time: 2 of 3 targets ended, 0 of them with a finding or a failure below; 1 validations ran, 0 of them with findings; 0 of 0 tests of findings passed (exit 124)")"
+check "records the time limit" "$(is "$(recorded command)|$(recorded termination)" '"test"|"timed_out"')"
 
 echo "case: a lint with no time left"
 run late 30

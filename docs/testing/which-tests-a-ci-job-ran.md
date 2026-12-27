@@ -37,8 +37,9 @@ An interrupted or timed-out client cannot attest its file, so no event in it cou
 A timeout in `build` reports `tests_judged: 0` because the test command did not run.
 
 A change of the lint program adds a lint of every package after the tests, with its own event file, `lint.json`.
-Where the build and the tests passed and that lint did not, the record describes the lint: `command` is `build`, `tests_judged` is 0 and the tests' events are in `bep.json`.
-The job log says how many targets the lint reached and how many validations ran.
+It also runs the tests that read lint findings, such as `//packages/envoy:go_vet_linux`, which the tests before it then leave out.
+Where the build and the tests passed and that lint did not, the record describes the lint, and the events of the tests before it are in `bep.json`.
+The job log says how many targets the lint reached, how many validations ran and how many of its tests passed.
 
 `test_attempts` identifies each observed attempt by label, configuration, run, shard and attempt, with its Bazel status, cache provenance and the report URIs Bazel emitted.
 Where available, `xml_path` points to the collected XML, and `case_signals` preserves the XML's retry and failure markers and any case file or line it names.

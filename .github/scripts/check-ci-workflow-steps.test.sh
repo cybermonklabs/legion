@@ -78,7 +78,7 @@ build_step=$(
         run: |
           validate=false match=0
           grep -qxE '//\.\.\.|(@@?)?//bazel/go:nogo' "$selected" || match=$?
-          if [[ $match == 1 ]]; then validate=true; fi
+          if [[ $match == 1 ]]; then validate=true later=; fi
           status=0
           echo test || status=$?
           if [[ $validate == false ]]; then

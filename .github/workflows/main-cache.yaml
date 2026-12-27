@@ -444,23 +444,23 @@ jobs:
           patterns="--target_pattern_file=$selected"
           # No Go package's hash holds the lint program (bazel/go/lint_repository.bzl), so a change to it
           # selects //bazel/go:nogo and not the packages it checks. The lint of every package then ends
-          # this step, and the build and the tests leave their findings to it. An exit of grep other
-          # than 1, which says that no line matches, lints too.
-          validate=false match=0
+          # this step, and the build and the tests leave to it their findings and the tests that read
+          # findings. An exit of grep other than 1, which says that no line matches, lints too.
+          validate=false later=,-lint-findings match=0
           grep -qxE '//\.\.\.|(@@?)?//bazel/go:nogo' "$selected" || match=$?
-          if [[ $match == 1 ]]; then validate=true; fi
+          if [[ $match == 1 ]]; then validate=true later=; fi
           # Affected labels can include native Arm tests not runnable on this x86 runner.
           # Unlike //..., Bazel-diff's explicit labels can include manual fixtures.
           # Preserve the invocation syntax read by the deadline inventory.
           status=0
-          bazel build "${bazel_flags[@]}" "$patterns" --build_tag_filters=-manual \
+          bazel build "${bazel_flags[@]}" "$patterns" "--build_tag_filters=-manual$later" \
             "--run_validations=$validate" \
             --build_event_json_file="$BEP_DIR/build.json" \
             --execution_log_compact_file="$BEP_DIR/build-exec.binpb.zst" || status=$?
           if [[ $status == 0 ]]; then
             bazel test "${bazel_flags[@]}" "$patterns" --build_tests_only \
               "--run_validations=$validate" \
-              --test_tag_filters=-manual --test_size_filters=small --test_timeout=60,300,900,4200 \
+              "--test_tag_filters=-manual$later" --test_size_filters=small --test_timeout=60,300,900,4200 \
               --build_event_json_file="$BEP_DIR/bep.json" \
               --execution_log_compact_file="$BEP_DIR/test-exec.binpb.zst" || status=$?
             # Bazel exits 4 if none of the affected targets is an eligible test, which passes only for

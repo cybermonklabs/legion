@@ -268,7 +268,9 @@ def go_vet(name, variants, data = [":vet_inputs_tree"], derived_host = False, ta
         name = name,
         size = "small",
         input_labels = [str(native.package_relative_label(label)) for label in data],
-        tags = tags + ["block-network"],
+        # The ci job runs these with its lint of every package, after the other tests: a changed lint
+        # program lints a whole module for each of them.
+        tags = tags + ["block-network", "lint-findings"],
         variants = variants,
     )
     derived = []

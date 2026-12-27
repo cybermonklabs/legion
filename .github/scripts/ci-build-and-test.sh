@@ -29,9 +29,10 @@ ci_bazel_run() {
   return "$status"
 }
 
-# ci_lint_every_package <status> <bazel flag>...: run the validations of every package, after a build and
-# test that ended with <status>, and say how much of the lint ran. Return <status>, or the lint's own exit
-# where <status> is 0. An exit of 0 counts only with every target linted.
+# ci_lint_every_package <status> <bazel flag>...: run the validations of every package and the tests that
+# read lint findings (the tag lint-findings, bazel/go/vet.bzl), after a build and test that ended with
+# <status>, and say how much of the lint ran. Return <status>, or the lint's own exit where <status> is 0.
+# An exit of 0 counts only with every target linted, and Bazel exits 4 where no test has the tag.
 ci_lint_every_package() {
   local before=$1 lint=0 state=$state/lint
   # Time to stop Bazel and to count, within the step's limit.
@@ -40,7 +41,8 @@ ci_lint_every_package() {
   # The record describes the lint only where the build and the tests passed.
   if [[ $before != 0 ]]; then state+=-after-failure; fi
   mkdir -p "$state"
-  ci_bazel_run build "$@" //... --build_tag_filters=-manual --run_validations --output_groups=_validation \
+  ci_bazel_run test "$@" //... --build_tag_filters=-manual --test_tag_filters=lint-findings \
+    --run_validations --output_groups=_validation \
     --build_event_json_file="$BEP_DIR/lint.json" \
     --execution_log_compact_file="$BEP_DIR/lint-exec.binpb.zst" || lint=$?
   python3 "$script_dir/ci-lint-count.py" "$BEP_DIR/lint.json" "$lint" || lint=$?
@@ -57,9 +59,9 @@ record() {
   fi
   local termination=not_started bep=$test_bep command='' status=''
   local args=(--producer "$1" --run-id "$2" --head-sha "${TESTED_SHA:-${CI_TEST_HEAD:?}}")
-  if [[ -d "$state/lint" && $(cat "$state/lint/build.exit" 2> /dev/null) != 0 ]]; then
+  if [[ -d "$state/lint" && $(cat "$state/lint/test.exit" 2> /dev/null) != 0 ]]; then
     state+=/lint
-    build_bep=$BEP_DIR/lint.json
+    bep=$BEP_DIR/lint.json
   fi
   if [[ -s "$state/command" ]]; then
     command=$(<"$state/command")

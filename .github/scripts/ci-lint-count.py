@@ -16,6 +16,7 @@ ENDINGS = {8: 'was interrupted', 37: "lost Bazel's server", 124: 'ran out of tim
 
 def count(path):
     asked, ended, unclean, found, validations = set(), set(), set(), 0, None
+    tests = {}
     try:
         with open(path, encoding='utf-8', errors='replace') as events:
             for line in events:
@@ -36,23 +37,26 @@ def count(path):
                         unclean.add(kinds['targetCompleted'].get('label'))
                 elif 'actionCompleted' in kinds and event.get('action', {}).get('type') == 'ValidateNogo':
                     found += event['action'].get('exitCode', 0) != 0
+                elif 'testSummary' in kinds:
+                    tests[kinds['testSummary'].get('label')] = event.get('testSummary', {}).get('overallStatus')
                 elif 'buildMetrics' in kinds:
                     actions = event.get('buildMetrics', {}).get('actionSummary', {}).get('actionData', [])
                     validations = sum(int(a.get('actionsExecuted', 0)) for a in actions if a.get('mnemonic') == 'ValidateNogo')
     except FileNotFoundError:
         pass
-    return asked, ended & asked, unclean, found, validations
+    return asked, ended & asked, unclean, found, validations, tests
 
 
 def main():
     path, status = sys.argv[1], int(sys.argv[2])
-    asked, ended, unclean, found, validations = count(path)
+    asked, ended, unclean, found, validations, tests = count(path)
     if not asked:
         print(f'::error::The lint of every package did not start: no target of it is known (exit {status}).')
         return status or 1
     ran = 'an unknown number of' if validations is None else f'{validations:,}'
     said = (f'{len(ended):,} of {len(asked):,} targets ended, {len(unclean):,} of them with a finding or a failure below; '
-            f'{ran} validations ran, {found:,} of them with findings')
+            f'{ran} validations ran, {found:,} of them with findings; '
+            f'{sum(status == "PASSED" for status in tests.values()):,} of {len(tests):,} tests of findings passed')
     if len(ended) < len(asked):
         why = ENDINGS.get(status, 'left targets out')
         print(f'::error::The lint of every package is not complete, it {why}: {said} (exit {status}).')
