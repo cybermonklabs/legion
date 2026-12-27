@@ -1496,36 +1496,37 @@ export const LegionOwedResponse = z
 
 export type LegionOwed = z.output<typeof LegionOwedResponse>;
 
-const legionClaimTaskCaller = {
-  claimToken: nonEmptyString,
-  sessionId: nonEmptyString,
-  secret: nonEmptyString,
-};
-
-/** The form an older plugin sends: ask for the task, or answer for one already given. */
-export const LegionClaimTaskAskRequest = z.strictObject({
-  ...legionClaimTaskCaller,
-  forget: nonEmptyString.optional(),
-  carried: nonEmptyString.optional(),
-});
-
-/** The read-only form: what should this claim's agent be doing now? It changes nothing. */
-export const LegionClaimTaskReadRequest = z.strictObject({
-  ...legionClaimTaskCaller,
-  read: z.literal(true),
-});
-
-/** The form that says the task of one delivery started. A repeat changes nothing. */
-export const LegionClaimTaskStartedRequest = z.strictObject({
-  ...legionClaimTaskCaller,
-  started: nonEmptyString,
-});
-
-export const LegionClaimTaskRequest = z.union([
-  LegionClaimTaskReadRequest,
-  LegionClaimTaskStartedRequest,
-  LegionClaimTaskAskRequest,
-]);
+/**
+ * The body of `POST /legion/v1/claims/task`, in one of its forms. The three credentials are always
+ * required. Then a body names at most one of:
+ *
+ * - `forget` or `carried`, the form an older plugin sends about a task it was already answered;
+ * - `read`, the read-only form, which asks what the claim's agent should be doing and changes
+ *   nothing (`LegionClaimTaskReadResponse`);
+ * - `started`, which says that the task of that delivery started. A repeat changes nothing, and an
+ *   id that is not the claim's current task is refused.
+ *
+ * The forms are fields of one object rather than a union of three, so that a reader of the body can
+ * still reach `forget` and `carried` without narrowing. #13801's launcher form adds its fields the
+ * same way, and extends the rule below.
+ */
+export const LegionClaimTaskRequest = z
+  .strictObject({
+    claimToken: nonEmptyString,
+    sessionId: nonEmptyString,
+    secret: nonEmptyString,
+    forget: nonEmptyString.optional(),
+    carried: nonEmptyString.optional(),
+    read: z.literal(true).optional(),
+    started: nonEmptyString.optional(),
+  })
+  .refine(
+    (request) =>
+      [request.forget, request.carried, request.read, request.started].filter(
+        (named) => named !== undefined
+      ).length <= 1,
+    { message: "a task request names at most one of forget, carried, read and started" }
+  );
 
 export type LegionClaimTaskRequestBody = z.output<typeof LegionClaimTaskRequest>;
 
