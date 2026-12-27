@@ -192,13 +192,11 @@ The daemon starts each task's phase workers itself and runs the steps of the iss
 [plan](#the-plan-of-an-issue) in the order the plan names for that task. Independent tasks can run
 at the same time; a step that shares an agent with another task waits for that agent to be free.
 The table below lists the default steps. A role keeps its session between its assignments, and also
-after its issue leaves the workflow, so its next task reaches
+after its issue leaves the workflow, so its next task can reach
 the same session.
-Under the Kubernetes runtime the pod is shorter-lived than the session: an issue's pod stands while a claim of the issue is live, until the issue leaves the workflow, a launch finds the pod gone or ended, or an update round replaces it.
-The daemon releases a pod for idle time only once every claim of its issue has stopped and the pod has stood quiet for ten minutes, and only where its workspace read finds neither a working-copy change nor a commit that origin does not hold under a working copy, bookmark, local tag or locally made side head.
-A release that retains the disk follows its retained-volume rule.
-The next start of one of its roles brings a new pod and resumes the same sessions where they stopped.
-A commit that an origin fetch left visible after origin rewrote or deleted its branch may not be kept.
+Under the Kubernetes runtime, the pod and the role's session have separate lifetimes, and an admitted issue's pod is not released for idle time.
+A later launch can resume the recorded session in a new pod, or start a fresh session when the recorded session is unavailable or the launch requires a new one.
+Pod deletion does not save the working copy, so durable work belongs in pushed commits or Dispatch.
 
 | Phase | Worker | What it does | GitHub identity |
 | --- | --- | --- | --- |
@@ -555,8 +553,8 @@ work it out from the order.
 An issue gets the label in one of three ways:
 
 - **A person hands it over**, from the issue header in the Dispatch dashboard.
-- **A person asks the controller to**, in a message, a Slack request, or the answer to one of its
-  asks, and the controller sets the label for them.
+- **A person asks the controller to**, in a message or the answer to one of its asks, and the
+  controller sets the label for them.
 - **A Legion agent reports a clear defect**, one whose fix needs no choice of
   yours, and the controller files it with the label.
 
@@ -846,10 +844,11 @@ Legion uses GitHub's own review mechanisms rather than labels:
   A step of a role the issue's plan defines moves back from `step`, the phase it
   runs as: its fail back to the implementer is `step-implementing`, and a move from one such step
   back to another is `step-step`.
-  A failed step with no implementation step before it runs again at its own place, and counts that
-  return as the pair of its phase with itself: `testing-testing`, `reviewing-reviewing`, `step-step`,
-  and `implementing-implementing` for an implementation step a failed attestation sends back to
-  itself. The `work_back` hook counts these returns as it counts every other.
+  A failed step with no implementation step before it can run again at its own place.
+  The daemon counts that return under the pair of the phase with itself, such as `testing-testing`, `reviewing-reviewing` or `step-step`.
+  It also counts `implementing-implementing` when a failed attestation sends an implementation step back to itself.
+  When a failed attestation sends an input back to its implementer, the dependent task waits for that input before it runs the step again.
+  The `work_back` hook counts these returns as it counts every other.
   `GET /legion/v1/state` serves the counts as `workers.implementer.backwardMoves`, left out for an
   issue that has had no move back.
 - **Hooks** put a deployment's own words in front of the workers on a move back. A hook is an
