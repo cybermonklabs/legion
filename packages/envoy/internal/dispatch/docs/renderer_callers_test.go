@@ -525,7 +525,7 @@ var rendererCallerTable = map[string]rendererCallerRow{
 		"a decision's words, which a Keep sums, from its version's parse"},
 	"internal/dispatch/api.blockContent": {ruleUnsearched,
 		"results: a typed block's content from the parse of the document's rendering"},
-	"internal/dispatch/api.checkWordsMemo.recordedCheckText": {ruleUnsearched,
+	"internal/dispatch/api.checkTextsOfTree": {ruleUnsearched,
 		"results: a check's recorded words, from the parse of the Verification version the result names"},
 	"internal/dispatch/api.stampChecksFromStoredVersion": {ruleUnsearched,
 		"results: each check's digest, from the parse of the approved Verification version"},
