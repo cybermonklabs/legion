@@ -14,7 +14,7 @@ Report what the change left, and record what it taught. The retro returns no wor
 
 The task's last step starts the merger and the retro together. The retro is a task with no phase, in your own session. In an older run whose `Steps:` line ends `then Legion's retro and merge.`, the retro comes before the merge. Every step below holds there too, and after a close. `<issue>` is your `LEGION_ISSUE`. Run every step, also on a small change.
 
-The retro commits nothing and pushes nothing. The merger merges the head that the last step passed, and a push would put an unreviewed commit above it. Change no file of the workspace, no branch and no bookmark, and write no handoff.
+The retro commits nothing and pushes nothing. Only the merger may integrate the base during the merge. Change no file of the workspace, no branch and no bookmark, and write no handoff.
 
 ## Steps
 
@@ -22,6 +22,7 @@ The retro commits nothing and pushes nothing. The merger merges the head that th
    Use each command's `--help`.
    Keep `<head>` as the last worker step's full lowercase commit ID, not the merge commit.
    Never refresh it, even from the PR.
+   Read the change and give each reader the diff at `<head>`, even if the merger has already pushed.
    - A pass must stand at the last step's head for each `before_merge` check whose `dispatch results` lists this PR (`#<n>` in the issue's repo, else `<owner>/<repo>#<n>`; once merged, maybe only `--json` `compared_with`). Never use `--at`.
    - A check with `ci_check` takes its pass from CI's result. A fail, and a run that concluded `skipped`, `neutral` or `cancelled`, are no pass. A failed `ci_check` is the merger's: it decides at the merge whether the base or the change broke it.
    - A run that has not concluded is neither a pass nor a fail. Never wait for it: name it as step 3 says, and go on.
@@ -67,6 +68,14 @@ When a step fails, because a read fails or Dispatch or GitHub refuses a write, d
 
 ## Before you complete
 
-- `jj -R "$LEGION_WORKSPACE" diff --from <head> --to @ --name-only` must succeed and list no paths.
-- Each defect is reported, and the pull request's head is still the head that you found.
-- The comment is posted, or your summary says that it had nothing to record.
+Report each defect. Confirm that you posted the comment or explained in your summary why you had nothing to record.
+If any check below fails or evidence is missing, follow “When the retro stops”. Never move the checkout.
+
+1. **Identify the revision.** For a task without a PR, set `<revision>` to `<head>` and continue at step 3. Otherwise read the PR head from GitHub as `<revision>`. If it equals `<head>`, continue at step 3.
+2. **Verify a changed PR head.** Stop unless your retro runs beside the merge.
+   - Trace every push from `<head>` to the current PR head. Confirm each with the assigned merger's record or directly with that merger. Match the task, PR, previous head, new head, base branch and base tip at each push.
+   - Require exactly two parents per update: the previous head first and that base tip second. Run `git show --remerge-diff --format= --no-ext-diff --no-textconv <new-head>` in the backing Git repository for each update. Require success with no diff.
+   - Name both the accepted and current heads in the summary. Keep the assessment, checks and plan rating on `<head>`. Never carry a pass to the integration commit.
+3. **Check the shared workspace.** Require `@` to be `<revision>` or its direct child with no other parent.
+   Run `jj -R "$LEGION_WORKSPACE" diff --from <revision> --to @ --name-only`. Require success with no paths.
+4. **Confirm stability.** If there is a PR, read its head again. Require the same commit as in step 1.
