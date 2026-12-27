@@ -6,6 +6,8 @@ body: |-
   not read, so a tab of another build keeps its list during a rolling release. The count route tests
   the issue's own row and loads no node, and a credential that proves a session and names another
   session in `session` gets `403 ACTOR_SESSION_MISMATCH`, as the routes declared.
+  Reference node loaders read comment, ask and message scope paths for the whole list instead of
+  repeating document and visibility reads for each node, preserving each reader's selected document.
 time: 2026-12-27T03:05:00Z
 custom:
     Issue: INFRA-7284
