@@ -392,7 +392,7 @@ func requireReservedSpecDecisions(t *testing.T, rig *liveSocketRig, f *scopedRea
 
 func requireReservedSpecThreads(t *testing.T, rig *liveSocketRig, f *scopedReadFixture, reads []scopedRead) {
 	t.Helper()
-	key := createProjectIssue(t, rig.handler, scopedReadProject, "Threads on a spec its author keeps", "# Spec\n\nThe kept threads.\n")
+	key := createProjectIssue(t, rig.handler, scopedReadProject, "Thread subjects and newest writes", "# Spec\n\nThe kept threads.\n")
 	spec, specKey := scopedIssueSpec(t, rig.database, key)
 	comment := func(login string, input map[string]any) string {
 		t.Helper()
