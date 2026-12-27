@@ -750,36 +750,31 @@ func TestAReportWithNoKeyAtAllSaysSoFirst(t *testing.T) {
 	}
 }
 
-// storeFake answers compare's calls, counts them, and remembers how many were in flight at once.
-// Its enter holds each caller until want of them have arrived, so that a test of the workers
-// fails on the count rather than hanging when the calls come one at a time: the first caller
-// waits two seconds, gives up for all of them, and the run goes on with most at 1.
-type storeFake struct {
+// overlap counts the calls a fake store has in flight, and holds each caller until want of them
+// have arrived, so that a test of the workers fails on the count rather than hanging when the
+// calls come one at a time: the first caller waits two seconds, gives up for all of them, and
+// the run goes on with the peak at 1.
+type overlap struct {
 	mu       sync.Mutex
-	records  map[string][]byte
 	inFlight int
 	most     int
-	gets     int
-	puts     int
 	want     int
 	gaveUp   bool
-	failGet  func(key string) bool
-	failPut  func(key string) bool
 }
 
-func (f *storeFake) enter() {
-	f.mu.Lock()
-	f.inFlight++
-	f.most = max(f.most, f.inFlight)
-	f.mu.Unlock()
+func (o *overlap) enter() {
+	o.mu.Lock()
+	o.inFlight++
+	o.most = max(o.most, o.inFlight)
+	o.mu.Unlock()
 	deadline := time.Now().Add(2 * time.Second)
 	for {
-		f.mu.Lock()
-		enough := f.most >= f.want || f.gaveUp
+		o.mu.Lock()
+		enough := o.most >= o.want || o.gaveUp
 		if !enough && time.Now().After(deadline) {
-			f.gaveUp, enough = true, true
+			o.gaveUp, enough = true, true
 		}
-		f.mu.Unlock()
+		o.mu.Unlock()
 		if enough {
 			return
 		}
@@ -787,10 +782,25 @@ func (f *storeFake) enter() {
 	}
 }
 
-func (f *storeFake) leave() {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.inFlight--
+func (o *overlap) leave() {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	o.inFlight--
+}
+
+func (o *overlap) peak() int {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return o.most
+}
+
+// storeFake answers compare's calls with the answer the test chose for each key.
+type storeFake struct {
+	overlap
+	mu      sync.Mutex
+	records map[string][]byte
+	failGet func(key string) bool
+	failPut func(key string) bool
 }
 
 func (f *storeFake) Get(_ context.Context, key string) ([]byte, bool, error) {
@@ -798,7 +808,6 @@ func (f *storeFake) Get(_ context.Context, key string) ([]byte, bool, error) {
 	defer f.leave()
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.gets++
 	if f.failGet != nil && f.failGet(key) {
 		return nil, false, errors.New("the store could not be read")
 	}
@@ -811,7 +820,6 @@ func (f *storeFake) Put(_ context.Context, key string, value []byte) error {
 	defer f.leave()
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.puts++
 	if f.failPut != nil && f.failPut(key) {
 		return errors.New("the store could not be written")
 	}
@@ -854,25 +862,27 @@ func storedPass(t *testing.T, st store.Store, k keys.TestKey) passRecord {
 // read the store at once.
 func TestADamagedStoredPassIsNeverTakenUnderManyWorkers(t *testing.T) {
 	tests, out := manyTests(200)
-	f := &storeFake{records: map[string][]byte{}, want: storeWorkers}
+	f := &storeFake{overlap: overlap{want: storeWorkers}, records: map[string][]byte{}}
+	t.Setenv("GITHUB_EVENT_NAME", "pull_request")
+	t.Setenv("GITHUB_REF", "refs/pull/1/merge")
 	for i, k := range tests {
-		var damaged []byte
+		// Each record names a run of this run's kind, so that only its damage can refuse it.
+		rec := passRecord{Format: passFormat, State: "candidate", Target: target, Test: k.Name, Key: k.Key,
+			Event: "pull_request", Ref: "refs/pull/1/merge"}
 		switch i % 4 {
-		case 0:
-			damaged = []byte("not a record")
 		case 1:
-			damaged, _ = json.Marshal(passRecord{Format: passFormat, State: "candidate", Target: target,
-				Test: "TestSomeoneElse", Key: k.Key, Event: "push"})
+			rec.Test = "TestSomeoneElse"
 		case 2:
-			damaged, _ = json.Marshal(passRecord{Format: passFormat, State: "candidate", Target: target,
-				Test: k.Name, Key: "another key", Event: "push"})
-		default:
-			damaged, _ = json.Marshal(passRecord{Format: passFormat + 1, State: "candidate", Target: target,
-				Test: k.Name, Key: k.Key, Event: "push"})
+			rec.Key = "another key"
+		case 3:
+			rec.Format = passFormat + 1
+		}
+		damaged, _ := json.Marshal(rec)
+		if i%4 == 0 {
+			damaged = damaged[:len(damaged)-1]
 		}
 		f.records[passKey(target, k.Name, k.Key)] = damaged
 	}
-	t.Setenv("GITHUB_EVENT_NAME", "pull_request")
 	r := compareOver(tests, out, f, "abc123")
 	if len(r.covered) != 0 || len(r.wrong) != 0 {
 		t.Fatalf("damaged records covered %d tests and marked %d wrong, want none taken", len(r.covered), len(r.wrong))
@@ -880,8 +890,8 @@ func TestADamagedStoredPassIsNeverTakenUnderManyWorkers(t *testing.T) {
 	if r.written != len(tests) || r.kept != 0 {
 		t.Fatalf("the run wrote %d passes and kept %d, want all %d written over the damaged records", r.written, r.kept, len(tests))
 	}
-	if f.most < 2 {
-		t.Fatalf("the store had %d calls in flight at once, want the workers of compare to overlap", f.most)
+	if f.peak() < 2 {
+		t.Fatalf("the store had %d calls in flight at once, want the workers of compare to overlap", f.peak())
 	}
 	if got := storedPass(t, f, tests[0]); got.Test != tests[0].Name || got.Key != tests[0].Key || got.Commit != "abc123" {
 		t.Fatalf("the store now holds %+v for %s, want this run's own pass", got, tests[0].Name)
@@ -899,7 +909,7 @@ func TestEveryStoreCallThatFailedIsCountedUnderManyWorkers(t *testing.T) {
 			unwritten[passKey(target, k.Name, k.Key)] = true
 		}
 	}
-	f := &storeFake{records: map[string][]byte{}, want: storeWorkers,
+	f := &storeFake{overlap: overlap{want: storeWorkers}, records: map[string][]byte{},
 		failGet: func(key string) bool { return unread[key] },
 		failPut: func(key string) bool { return unwritten[key] }}
 	r := compareOver(tests, out, f, "abc123")
@@ -912,8 +922,8 @@ func TestEveryStoreCallThatFailedIsCountedUnderManyWorkers(t *testing.T) {
 	if text := r.markdown(); !strings.Contains(text, "| Store calls that failed | 17 |") {
 		t.Fatalf("the table does not count the failed calls:\n%s", text)
 	}
-	if f.most < 2 {
-		t.Fatalf("the store had %d calls in flight at once, want the workers of compare to overlap", f.most)
+	if f.peak() < 2 {
+		t.Fatalf("the store had %d calls in flight at once, want the workers of compare to overlap", f.peak())
 	}
 }
 
@@ -959,9 +969,15 @@ func TestAPassIsWrittenAgainOnlyByAnotherKindOfRun(t *testing.T) {
 	if r := ran("push", "refs/heads/automation/merge-bot/staging/8", "another-group"); r.written != 0 || r.kept != 1 {
 		t.Fatalf("the next staging push wrote %d passes and kept %d, want the record of a run of its own kind left as it is", r.written, r.kept)
 	}
+	if r := ran("push", "refs/heads/main", "commit-main"); r.written != 1 || r.kept != 0 {
+		t.Fatalf("a push to main wrote %d passes and kept %d over a staging push's record, want it written over: the event is one, the refs are not", r.written, r.kept)
+	}
+	if r := ran("workflow_dispatch", "refs/heads/main", "by-hand"); r.written != 1 || r.kept != 0 {
+		t.Fatalf("a run started by hand on main wrote %d passes and kept %d over a push's record of the same ref, want it written over: the events differ", r.written, r.kept)
+	}
 	last := ran("pull_request", "refs/pull/14502/merge", "commit-pr-again")
 	if last.written != 1 || last.kept != 0 {
-		t.Fatalf("a pull request's job wrote %d passes and kept %d over a staging push's record, want it written over: the kinds differ", last.written, last.kept)
+		t.Fatalf("a pull request's job wrote %d passes and kept %d over a push's record, want it written over: the kinds differ", last.written, last.kept)
 	}
 	kept := ran("pull_request", "refs/pull/14503/merge", "and-again")
 	text := kept.markdown()
@@ -976,6 +992,7 @@ func TestAPassIsWrittenAgainOnlyByAnotherKindOfRun(t *testing.T) {
 // nothing. With corrupt set, each blob comes back with a space more, which JSON allows, so that only
 // the check of its hash can refuse it.
 type remoteCache struct {
+	overlap
 	mu      sync.Mutex
 	entries map[string][]byte
 	corrupt bool
@@ -983,6 +1000,8 @@ type remoteCache struct {
 }
 
 func (c *remoteCache) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	c.enter()
+	defer c.leave()
 	body, err := io.ReadAll(r.Body)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
@@ -1012,7 +1031,7 @@ func TestABlobThatFailsItsHashIsCountedAndNeverTakenUnderManyWorkers(t *testing.
 	t.Setenv("GITHUB_EVENT_NAME", "pull_request")
 	t.Setenv("GITHUB_REF", "refs/pull/1/merge")
 	tests, out := manyTests(60)
-	cache := &remoteCache{entries: map[string][]byte{}}
+	cache := &remoteCache{overlap: overlap{want: storeWorkers}, entries: map[string][]byte{}}
 	server := httptest.NewServer(cache)
 	defer server.Close()
 	st := store.NewRemote(server.URL)
@@ -1022,7 +1041,12 @@ func TestABlobThatFailsItsHashIsCountedAndNeverTakenUnderManyWorkers(t *testing.
 	if r := compareOver(tests, out, st, "second"); r.kept != 60 || len(r.covered) != 60 {
 		t.Fatalf("over whole blobs the run kept %d passes and found %d covered, want 60 of each", r.kept, len(r.covered))
 	}
+	if cache.peak() < 2 {
+		t.Fatalf("the cache had %d requests in flight at once, want the workers of compare to overlap", cache.peak())
+	}
+	cache.mu.Lock()
 	cache.corrupt = true
+	cache.mu.Unlock()
 	if r := compareOver(tests, out, st, "third"); len(r.covered) != 0 || r.kept != 0 || r.failures != 60 || r.written != 60 {
 		t.Fatalf("over corrupt blobs the run found %d covered, kept %d, counted %d failed calls and wrote %d, want 0, 0, 60 and 60",
 			len(r.covered), r.kept, r.failures, r.written)
@@ -1036,7 +1060,7 @@ func TestACancelledRunLeavesNoHalfWrittenPass(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	entries := 0
-	cache := &remoteCache{entries: map[string][]byte{}, onPut: func(path string) {
+	cache := &remoteCache{overlap: overlap{want: storeWorkers}, entries: map[string][]byte{}, onPut: func(path string) {
 		if strings.HasPrefix(path, "/ac/") {
 			if entries++; entries == 20 {
 				cancel()
@@ -1049,8 +1073,8 @@ func TestACancelledRunLeavesNoHalfWrittenPass(t *testing.T) {
 	r := &report{target: target, keys: &keys.Result{Tests: tests}, outcome: out}
 	r.compare(ctx, st, target, "abc123")
 	server.CloseClientConnections()
-	if r.failures == 0 || r.written >= len(tests) {
-		t.Fatalf("the cancelled run wrote %d passes with %d failed calls, want it cut short", r.written, r.failures)
+	if r.failures == 0 || r.written >= len(tests) || cache.peak() < 2 {
+		t.Fatalf("the cancelled run wrote %d passes with %d failed calls and %d requests at once, want it cut short with its workers overlapping", r.written, r.failures, cache.peak())
 	}
 	stored := 0
 	for _, k := range tests {
@@ -1079,9 +1103,9 @@ func TestAPassNamesTheTreeOfTheCommitTheJobTested(t *testing.T) {
 	dir := t.TempDir()
 	git := func(args ...string) string {
 		t.Helper()
-		cmd := exec.Command("git", append([]string{"-C", dir}, args...)...)
-		cmd.Env = append(os.Environ(), "GIT_AUTHOR_NAME=t", "GIT_AUTHOR_EMAIL=t@example.com",
-			"GIT_COMMITTER_NAME=t", "GIT_COMMITTER_EMAIL=t@example.com")
+		cmd := exec.Command("git", append([]string{"-C", dir, "-c", "user.name=t", "-c", "user.email=t@example.com"}, args...)...)
+		// The temporary directory can lie inside a checkout, and git walks up to its root.
+		cmd.Env = append(os.Environ(), "GIT_CEILING_DIRECTORIES="+filepath.Dir(dir))
 		out, err := cmd.Output()
 		if err != nil {
 			t.Fatalf("git %v: %v", args, err)
@@ -1116,7 +1140,7 @@ func TestAPassNamesTheTreeOfTheCommitTheJobTested(t *testing.T) {
 	if edited := treeOf(context.Background(), dir); edited == tree {
 		t.Fatalf("an edited file left the tree at %q", edited)
 	}
-	if none := treeOf(context.Background(), t.TempDir()); none != "" {
-		t.Fatalf("a directory that is no repository has the tree %q, want none", none)
+	if none := treeOf(context.Background(), filepath.Join(dir, "no-such-directory")); none != "" {
+		t.Fatalf("a directory that is not there has the tree %q, want none", none)
 	}
 }

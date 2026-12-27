@@ -48,8 +48,8 @@ type passRecord struct {
 }
 
 // runOf names the run a record comes from, as the runner states it and with nothing read into it:
-// GITHUB_EVENT_NAME and GITHUB_REF. What may be taken from a pass turns on who could have written
-// it, so the record carries that and every later rule reads it from there.
+// GITHUB_EVENT_NAME and GITHUB_REF. It says which runs are alike and not which to trust: any job
+// that can write the store can write any event and ref into a record.
 type runOf struct {
 	event string
 	ref   string
@@ -78,9 +78,8 @@ func sameKind(stored, mine runOf) bool {
 
 // treeOf is the tree of the commit the job tested, as git writes it: the content the tests ran
 // on. The merge bot squashes a staging group again when it lands it, so the commit on main is
-// never the commit a job tested, while the tree can be the same tree; a later rule compares
-// trees to say which passes it may take. The record keeps it as git gives it, and an empty one,
-// where the checkout is no repository or git cannot be run, is unknown.
+// never the commit a job tested, while the tree can be the same tree. The record keeps it as git
+// gives it, and an empty one, where the checkout is no repository or git cannot be run, is unknown.
 func treeOf(ctx context.Context, root string) string {
 	out, err := exec.CommandContext(ctx, "git", "-C", root, "rev-parse", "HEAD^{tree}").Output()
 	if err != nil {
@@ -482,15 +481,16 @@ func readJUnit(path string) (map[string]string, error) {
 	return out, nil
 }
 
-// storeWorkers is how many store calls compare makes at once. A job's store is a bazel-remote
-// cache that reads and writes an R2 bucket over the network, so a call waits far longer than it
-// computes and the count is not bounded by the processors. Measured over cistore_test's 371
-// tests against a local bazel-remote with 30 ms added to each request, where the code that made
-// the calls one at a time took 52 s: 50.8 s with one worker, 12.8 s with four, 4.4 s with twelve
-// and 2.3 s with twenty-four. Twelve takes the gain that counts for a step whose limit is five
-// minutes, and six jobs sharing one bucket then ask it for 72 requests at once rather than 144.
-// Where that one store served two requests at a time, more workers bought nothing (157 s against
-// the 163 s of one at a time) and only the writes left out did (71 s).
+// storeWorkers is how many store calls compare makes at once. A job's store is the bazel-remote
+// cache on the job's own loopback, which reads from the R2 bucket whatever its disk lacks, and
+// its disk is empty when the job starts; so a call waits on the network far longer than it
+// computes, and the count is not bounded by the processors. Measured over cistore_test's 371
+// tests, with 30 ms added to each call, where the code that made them one at a time took 52 s:
+// 50.8 s with one worker, 12.8 s with four, 4.4 s with twelve and 2.3 s with twenty-four. With
+// the delay moved behind the job's own cache, where it falls on the reads alone as it does in
+// CI, the same tests took 30.0 s one at a time and 2.9 s with twelve. Twelve takes the gain
+// that counts for a step whose limit is five minutes, and six jobs sharing one bucket then ask
+// it for 72 requests at once rather than 144.
 const storeWorkers = 12
 
 // compared is what the store said about one test, as the table counts it. Each worker fills its
