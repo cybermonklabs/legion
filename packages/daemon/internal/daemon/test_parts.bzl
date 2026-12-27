@@ -4,25 +4,7 @@ load("//bazel/bun:defs.bzl", "bun_output")
 load("//bazel/go:defs.bzl", "anchored", "go_case_cap", "go_test_part")
 load("//bazel/tools:defs.bzl", "with_tools_test")
 load("//scripts/e2e/lib:plugin_pack.bzl", "PLUGIN_SOURCES", "plugin_pack")
-
-def _merged_directories_impl(ctx):
-    output = ctx.actions.declare_directory(ctx.label.name)
-    ctx.actions.run_shell(
-        command = 'set -eu; out=$1; shift; mkdir -p "$out"; for dir in "$@"; do cp -RL -- "$dir/." "$out/"; done',
-        arguments = [output.path] + [directory.path for directory in ctx.files.directories],
-        inputs = ctx.files.directories,
-        outputs = [output],
-        mnemonic = "MergedDirectories",
-        progress_message = "Merging the directories of %{label}",
-    )
-    return [DefaultInfo(files = depset([output]), runfiles = ctx.runfiles(files = [output]))]
-
-_merged_directories = rule(
-    implementation = _merged_directories_impl,
-    attrs = {"directories": attr.label_list(mandatory = True)},
-    doc = "One directory holding the files of each of directories, so a test that reads one directory " +
-          "takes outputs that separate actions write, and no action does another's work again.",
-)
+load(":merged_directories.bzl", _merged_directories = "merged_directories_rule")
 
 _PLUGIN_PACK = [
     "TestTheAgentModelCheckOnTheRealOhMyPi",
