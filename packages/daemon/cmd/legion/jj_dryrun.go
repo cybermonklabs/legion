@@ -8,25 +8,26 @@ import (
 )
 
 var (
-	jjRefLine    = regexp.MustCompile(`^  (?:bookmark|tag): .+ \[(.+)\]$`)
+	jjRefLine    = regexp.MustCompile(`^(?:bookmark|tag): .+ \[(.+)\]$`)
 	jjRefActions = []*regexp.Regexp{
 		regexp.MustCompile(`^add to ([0-9a-f]+)$`),
 		regexp.MustCompile(`^move (?:forward|backward|sideways) from [0-9a-f]+ to ([0-9a-f]+)$`),
 		regexp.MustCompile(`^delete from [0-9a-f]+$`),
 	}
 	jjOldRefLines = []*regexp.Regexp{
-		regexp.MustCompile(`^  Add (?:bookmark|tag) .+ to ([0-9a-f]+)$`),
-		regexp.MustCompile(`^  Move (?:forward|backward|sideways) (?:bookmark|tag) .+ from [0-9a-f]+ to ([0-9a-f]+)$`),
-		regexp.MustCompile(`^  Delete (?:bookmark|tag) .+ from [0-9a-f]+$`),
+		regexp.MustCompile(`^Add (?:bookmark|tag) .+ to ([0-9a-f]+)$`),
+		regexp.MustCompile(`^Move (?:forward|backward|sideways) (?:bookmark|tag) .+ from [0-9a-f]+ to ([0-9a-f]+)$`),
+		regexp.MustCompile(`^Delete (?:bookmark|tag) .+ from [0-9a-f]+$`),
 	}
 	jjNoAuthorRefusal = regexp.MustCompile(`^Error: Won't push commit ([0-9a-f]+) since it has no author and/or committer set$`)
+	jjDryRunEnds      = []string{"Nothing changed.", "Dry-run requested, not pushing."}
 )
 
 func parseJJDryRun(stderr string) ([]string, error) {
 	var sends []string
 	heading, placed := "", 0
-	blocks, nothing := 0, false
-	end := func() error {
+	blocks, ended := 0, false
+	closeBlock := func() error {
 		if heading != "" && placed == 0 {
 			return errors.New(heading + " with no line under it")
 		}
@@ -36,7 +37,7 @@ func parseJJDryRun(stderr string) ([]string, error) {
 	for line := range strings.SplitSeq(strings.TrimSuffix(stderr, "\n"), "\n") {
 		switch {
 		case heading != "" && strings.HasPrefix(line, "  "):
-			id, ok := parseJJRefLine(line)
+			id, ok := parseJJRefLine(line[2:])
 			if !ok {
 				return nil, errors.New(strings.TrimSpace(line))
 			}
@@ -45,23 +46,27 @@ func parseJJDryRun(stderr string) ([]string, error) {
 				sends = append(sends, id)
 			}
 		case strings.HasPrefix(line, "Changes to push to ") && strings.HasSuffix(line, ":"):
-			if err := end(); err != nil {
+			if err := closeBlock(); err != nil {
 				return nil, err
 			}
 			heading, placed = line, 0
 			blocks++
 		default:
-			if err := end(); err != nil {
+			if changes := strings.TrimLeft(line, " \t"); jjRefLine.MatchString(changes) ||
+				slices.ContainsFunc(jjOldRefLines, func(shape *regexp.Regexp) bool { return shape.MatchString(changes) }) {
+				return nil, errors.New("a line of changes under no `Changes to push to` heading: " + strings.TrimSpace(line))
+			}
+			if err := closeBlock(); err != nil {
 				return nil, err
 			}
-			nothing = nothing || line == "Nothing changed." || line == "Dry-run requested, not pushing."
+			ended = ended || slices.Contains(jjDryRunEnds, line)
 		}
 	}
-	if err := end(); err != nil {
+	if err := closeBlock(); err != nil {
 		return nil, err
 	}
-	if blocks == 0 && !nothing {
-		return nil, errors.New("the dry run printed neither a block of changes nor `Nothing changed.` nor `Dry-run requested, not pushing.`")
+	if blocks == 0 && !ended {
+		return nil, errors.New("the dry run printed no block of changes and none of the lines that end one: `" + strings.Join(jjDryRunEnds, "`, `") + "`")
 	}
 	return sends, nil
 }

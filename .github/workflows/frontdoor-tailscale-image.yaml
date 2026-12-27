@@ -8,19 +8,20 @@ name: Front-door Tailscale Image
 # pin to a build of a main commit by this workflow. The Dockerfile's build runs the Serve proxy
 # regression against the tailscaled it builds, so a push is an image whose proxy passed it.
 #
-# On a pull request that changes the recipe or this file, it builds the pull request's head and
-# pushes nothing, so the regression runs before the merge. On a push to main that changes them,
-# and on a dispatch, which GitHub accepts only once this file is on the default branch, it builds
-# and, on main alone, pushes.
+# Changes to the recipe, the image naming script or this workflow build the pull request's head
+# without publishing it. A matching push to main builds and publishes; a dispatch publishes only
+# when it runs on main.
 on:
   pull_request:
     paths:
       - packages/envoy/infra/frontdoor-tailscale/**
+      - .github/scripts/repo-paths.sh
       - .github/workflows/frontdoor-tailscale-image.yaml
   push:
     branches: [main]
     paths:
       - packages/envoy/infra/frontdoor-tailscale/**
+      - .github/scripts/repo-paths.sh
       - .github/workflows/frontdoor-tailscale-image.yaml
   workflow_dispatch:
 
@@ -107,8 +108,6 @@ jobs:
           persist-credentials: false
 
       - name: Derive the image repository
-        # The id is BUILD_PLUMBING_STEPS's key in .github/scripts/check-image-trigger-paths.sh,
-        # which pins this step as the image build's own plumbing.
         id: image
         run: |
           # Assigned first, never `echo "image=$(…)"`, so a refusal from the script fails the step.

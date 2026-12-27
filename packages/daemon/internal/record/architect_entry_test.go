@@ -31,12 +31,12 @@ func TestARootArchitectEntryIsHeldOnItsPhasesRowAsAPhaseWorkersIsOnItsRun(t *tes
 		must(t, records.PutPhase(ctx, tx, PhaseRow{Issue: issue.Key, Role: claim.RoleTester, Claim: testerToken}))
 		seedEntry(t, tx, issue.Key, claim.RoleTester, RunEntry{Entry: 2, Task: testerTask}, raised)
 	})
-	must(t, st.PutClaim(ctx, supervise.Claim{Token: architectToken, Project: issue.Project, Tree: issue.Tree,
+	must(t, claimWritten(st.PutClaim(ctx, supervise.Claim{Token: architectToken, Project: issue.Project, Tree: issue.Tree,
 		Issue: issue.Key, Role: claim.RoleArchitect, Generation: issue.Generation, State: supervise.StateReady,
-		GivenEntry: 2, ServedEntry: 2}))
-	must(t, st.PutClaim(ctx, supervise.Claim{Token: testerToken, Project: issue.Project, Tree: issue.Tree,
+		GivenEntry: 2, ServedEntry: 2})))
+	must(t, claimWritten(st.PutClaim(ctx, supervise.Claim{Token: testerToken, Project: issue.Project, Tree: issue.Tree,
 		Issue: issue.Key, Role: claim.RoleTester, Generation: issue.Generation, State: supervise.StateWorking,
-		GivenEntry: 2, ServedEntry: 2}))
+		GivenEntry: 2, ServedEntry: 2})))
 
 	rows := map[claim.Role]PhaseRow{}
 	var tester Run
@@ -95,9 +95,9 @@ func TestARootArchitectEntryIsHeldOnItsPhasesRowAsAPhaseWorkersIsOnItsRun(t *tes
 	}
 	assertOwed("as the fixture wrote them", true, false)
 
-	must(t, st.PutClaim(ctx, supervise.Claim{Token: architectToken, Project: issue.Project, Tree: issue.Tree,
+	must(t, claimWritten(st.PutClaim(ctx, supervise.Claim{Token: architectToken, Project: issue.Project, Tree: issue.Tree,
 		Issue: issue.Key, Role: claim.RoleArchitect, Generation: issue.Generation, State: supervise.StateWorking,
-		GivenEntry: 3, ServedEntry: 2}))
+		GivenEntry: 3, ServedEntry: 2})))
 	assertOwed("once the architect's claim was queued entry 3's task", false, false)
 
 	claims, err := testpg.ClaimSnapshot(ctx, st, issue.Project)
