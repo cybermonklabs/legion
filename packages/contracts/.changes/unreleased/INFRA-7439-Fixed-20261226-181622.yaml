@@ -1,8 +1,7 @@
 kind: Fixed
 body: |-
-  The check-state event fixture compares decoded payloads without constraining expected
-  input types. Contract tests no longer require bus payloads and reader-specific HTTP
-  shapes to expose identical field sets.
+  Contract tests no longer require bus payloads and reader-specific HTTP shapes to expose
+  identical field sets.
 time: 2026-12-26T18:16:22Z
 custom:
     Issue: INFRA-7439
