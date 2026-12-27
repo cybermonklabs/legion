@@ -7,13 +7,10 @@ driver's run at that control, after every step before it ran. This test makes th
 compile in the build graph, so a merge group whose change touches the patch, its driver, the
 package or anything the package's compile reads runs it, and fails, naming the control.
 
-The patch applies to a copy of the package's sources and embedded files, each at its path from the
-repository root, with `patch --batch --forward --fuzz=0 -p1`: no fuzz, as each driver applies its
-controls, and no reversal of a patch the package already holds. A patch that names a file the
-package does not hold, or that adds or removes a file, fails. The copy then compiles as the package
-does: the library's own GoInfo with the copied files in place of its own, against the archives of
-its dependencies that the graph already holds, so a run compiles the mutated package alone, not the
-binary the driver links.
+The patch applies to a copy of the package, and the copy compiles, by go_patch.bzl's
+patched_go_archive, with no fuzz, as each driver applies its controls: a patch that does not apply,
+that names a file the package does not hold, or that adds or removes a file, fails, and a run
+compiles the mutated package alone, not the binary the driver links.
 
 go_control_run_test: link a patched library into a test and its data binaries in a separate
 configuration, then require the named test to run and fail with its expected assertion.
@@ -29,7 +26,8 @@ control_run_inventory_test: every patch under the control directories has a go_c
 that runs its mutant; an apply or compile test alone does not count.
 """
 
-load("@rules_go//go:def.bzl", "GoInfo", "go_context", "go_rule")
+load("@rules_go//go:def.bzl", "GoInfo", "go_rule")
+load("//bazel:go_patch.bzl", "PATCH_ATTRS", "patched_go_archive")
 load("//bazel/bun:defs.bzl", "API_GENERATED", "bun_script_test")
 load("//bazel/control:defs.bzl", "apply_control")
 load("//bazel/go:services.bzl", "SERVICES", "external_job_env_inherit", "service_env", "service_test_tags")
@@ -41,19 +39,8 @@ ControlPatchInfo = provider(
 )
 
 def _go_control_test_impl(ctx):
-    info = ctx.attr.library[GoInfo]
     control = ctx.file.patch.basename.removesuffix(".patch")
-    patched = apply_control(ctx, ctx.file.patch, info.srcs + info.embedsrcs)
-    fields = {name: getattr(info, name) for name in dir(info) if name not in ("to_json", "to_proto")}
-    fields.update(
-        label = ctx.label,
-        name = ctx.label.name,
-        srcs = [patched[f] for f in info.srcs],
-        embedsrcs = [patched[f] for f in info.embedsrcs],
-        cover = depset(),
-    )
-    go = go_context(ctx, importpath = info.importpath, importmap = info.importmap)
-    archive = go.archive(go, GoInfo(**fields))
+    _, archive = patched_go_archive(ctx, ctx.attr.library, ctx.file.patch, "control " + control)
     script = ctx.actions.declare_file(ctx.label.name + ".sh")
     ctx.actions.write(
         script,
@@ -65,7 +52,7 @@ def _go_control_test_impl(ctx):
 
 _go_control_test = go_rule(
     _go_control_test_impl,
-    attrs = {
+    attrs = PATCH_ATTRS | {
         "library": attr.label(mandatory = True, providers = [GoInfo], doc = "The go_library the patch mutates."),
         "patch": attr.label(
             mandatory = True,
@@ -81,7 +68,6 @@ _go_control_test = go_rule(
             allow_files = True,
             doc = "More files the test holds: the repository's pins (//:bazel_pins), as every test does, so a new Bazel runs it again.",
         ),
-        "_go_context_data": attr.label(default = Label("@rules_go//:go_context_data")),
     },
     test = True,
     doc = "A control patch applied to a copy of the Go package it mutates, and the copy compiled.",
