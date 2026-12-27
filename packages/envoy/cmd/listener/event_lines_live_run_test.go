@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"maps"
 	"net/http"
 	"os"
@@ -152,6 +153,7 @@ type linesRun struct {
 	readsMu   sync.Mutex
 	reads     []linesRead
 	selected  map[time.Time]linesRead
+	readErrs  []string
 	stopReads chan struct{}
 	readsDone chan struct{}
 }
@@ -164,7 +166,7 @@ type linesRead struct {
 func newLinesRun(t *testing.T) *linesRun {
 	t.Helper()
 	r := &linesRun{ledger: &linesLedger{recipients: map[uint64][]linesRecipient{}, deregistrations: map[[2]string]int{}},
-		stopReads: make(chan struct{}), readsDone: make(chan struct{})}
+		selected: map[time.Time]linesRead{}, stopReads: make(chan struct{}), readsDone: make(chan struct{})}
 	r.started = time.Now().UTC()
 	_, r.uri = testnats.StartConfig(t, "max_payload: 65536\n", []string{"-js"}, true)
 	r.publisher = connectPublisher(t, r.uri)
@@ -262,12 +264,41 @@ func (r *linesRun) readConsumers(t *testing.T) {
 	ticker := time.NewTicker(3 * time.Second)
 	defer ticker.Stop()
 	for {
-		_, _ = r.readConsumerList(t)
+		if _, err := r.readConsumerList(t); err != nil {
+			r.readsMu.Lock()
+			r.readErrs = append(r.readErrs, time.Now().UTC().Format(time.RFC3339Nano)+": "+err.Error())
+			r.readsMu.Unlock()
+		}
 		select {
 		case <-r.stopReads:
 			return
 		case <-ticker.C:
 		}
+	}
+}
+
+func (r *linesRun) requireMinuteReads(t *testing.T, stored []linequery.StoredMessage, windowEnd time.Time) {
+	t.Helper()
+	r.readsMu.Lock()
+	defer r.readsMu.Unlock()
+	read := map[time.Time]bool{}
+	for minute := range r.selected {
+		read[minute] = true
+	}
+	for _, each := range r.reads {
+		read[each.at.Truncate(time.Minute)] = true
+	}
+	var missing []string
+	for _, m := range stored {
+		if m.Time.Before(r.started) || !m.Time.Before(windowEnd) {
+			continue
+		}
+		if !read[m.Time.UTC().Truncate(time.Minute)] {
+			missing = append(missing, fmt.Sprintf("%d at %s", m.Seq, m.Time.UTC().Format(time.RFC3339Nano)))
+		}
+	}
+	if len(missing) > 0 {
+		t.Fatalf("UNKNOWN: the minutes of the window's stored messages %v have no complete consumer-list read, so the queries cannot judge their recipients; the reads that failed: %q", missing, r.readErrs)
 	}
 }
 
@@ -305,9 +336,6 @@ func (r *linesRun) selectRead(t *testing.T) linesRead {
 	if _, ok := r.selected[minute]; ok {
 		t.Fatalf("UNKNOWN: a second read was selected for the minute %s", minute)
 	}
-	if r.selected == nil {
-		r.selected = map[time.Time]linesRead{}
-	}
 	r.selected[minute] = read
 	return read
 }
@@ -318,9 +346,6 @@ func (r *linesRun) minuteReads() []linequery.Consumer {
 	r.readsMu.Lock()
 	defer r.readsMu.Unlock()
 	byMinute := maps.Clone(r.selected)
-	if byMinute == nil {
-		byMinute = map[time.Time]linesRead{}
-	}
 	for _, read := range r.reads {
 		minute := read.at.Truncate(time.Minute)
 		if _, chosen := r.selected[minute]; chosen {

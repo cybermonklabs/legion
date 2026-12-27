@@ -83,7 +83,7 @@ func shutdownCensusObservation(t *testing.T, scenario string) observation {
 	if _, err := r.js.CreateKeyValue(&natsgo.KeyValueConfig{Bucket: bus.KnownSessionBucket}); err != nil {
 		t.Fatal(err)
 	}
-	before := r.state(t)
+	r.before = r.state(t)
 	binary, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
@@ -92,10 +92,10 @@ func shutdownCensusObservation(t *testing.T, scenario string) observation {
 	testwait.Until(t, "the shutdown writer to be ready", func() (string, bool) {
 		p.running(t)
 		output := p.stderr.String()
-		return output, logged(output, shutdownWriterReady)
+		return output, logged(output, shutdownWriterReady, nil)
 	})
-	o := r.observe(t, program{name: "listener"}, p, "", before, time.Now())
-	if !slices.Equal(o.held, before) || len(o.censusKeys) != 0 {
+	o := r.observe(t, program{name: "listener"}, p, "", time.Now())
+	if !slices.Equal(o.held, r.before) || len(o.censusKeys) != 0 {
 		t.Fatalf("the %s control had census state before stop: resources %q, census keys %q", scenario, o.held, o.censusKeys)
 	}
 	t.Logf("%s: pre-stop census state is clean", scenario)
@@ -104,8 +104,8 @@ func shutdownCensusObservation(t *testing.T, scenario string) observation {
 	if scenario == "key" {
 		wantKeys = []string{shutdownOnlyKey}
 	}
-	if !slices.Equal(held, before) || !slices.Equal(keys, wantKeys) {
-		t.Fatalf("the %s control left resources %q and census keys %q after exit, want %q and %q", scenario, held, keys, before, wantKeys)
+	if !slices.Equal(held, r.before) || !slices.Equal(keys, wantKeys) {
+		t.Fatalf("the %s control left resources %q and census keys %q after exit, want %q and %q", scenario, held, keys, r.before, wantKeys)
 	}
 	t.Logf("post-stop census state matches %s: resources %q, census keys %q", scenario, held, keys)
 	return o

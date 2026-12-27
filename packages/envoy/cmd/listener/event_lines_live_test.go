@@ -459,6 +459,7 @@ func (r *linesRun) queries(t *testing.T, output string, lines []map[string]any, 
 	if want := map[string][]uint64{"dead_letter": {r.ledger.deadLetter}}; !maps.EqualFunc(noticed, want, slices.Equal) {
 		t.Fatalf("the stream's notices to a sender are %v, want %v", noticed, want)
 	}
+	r.requireMinuteReads(t, stored, windowEnd)
 	consumers := r.minuteReads()
 	in := linequery.Input{WindowStart: r.started, WindowEnd: windowEnd, Entries: entries, Stream: stored, Consumers: consumers}
 	ledger := r.ledger
@@ -623,6 +624,18 @@ func (r *linesRun) queries(t *testing.T, output string, lines []map[string]any, 
 		}
 		if len(ledger.handovers) == 0 {
 			t.Fatal("UNKNOWN: the run drove no handover receipt, so no done line came without a received line")
+		}
+		for _, k := range ledger.handovers {
+			if _, ok := confirmed[k]; !ok {
+				t.Fatalf("UNKNOWN: no frame the session answered holds the handover of %v at %d, so no done line of it is proven", k.recipient, k.seq)
+			}
+		}
+		short := 0
+		for k, n := range counts {
+			short += n - receivedOnly[k]
+		}
+		if short != len(ledger.handovers) {
+			t.Fatalf("UNKNOWN: counting received lines alone leaves out %d deliveries, want the %d handovers", short, len(ledger.handovers))
 		}
 		want := rowsOf(counts)
 		requireRows(t, "deliveries.sql", run(t, "deliveries.sql"), want)

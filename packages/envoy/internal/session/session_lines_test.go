@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/eventline/eventlinetest"
 	"github.com/sjawhar/envoy/internal/metrics"
@@ -19,7 +20,7 @@ import (
 func TestEachSessionStartAndEndWritesOneLine(t *testing.T) {
 	t.Parallel()
 	lines := eventlinetest.Install(t, eventline.Listener, "session-lines", time.Hour)
-	now := &heldClock{now: time.Now()}
+	now := clocktest.New(time.Now())
 	r := reapingRegistry(t, setupNATS(t), now.Now)
 	ctx := t.Context()
 	const reaped = "ses_lines_reaped"
@@ -28,7 +29,7 @@ func TestEachSessionStartAndEndWritesOneLine(t *testing.T) {
 			t.Fatalf("register %s: %v", reaped, err)
 		}
 	}
-	now.advance(3 * time.Minute)
+	now.Advance(3 * time.Minute)
 	met := metrics.New()
 	if got := r.ReapSessions(ctx, SessionReaper{Reaped: met.NewCounter("envoy_sessions_reaped_total", "Reaped sessions")}); got != 1 {
 		t.Fatalf("the pass reaped %d records, want %s's alone", got, reaped)

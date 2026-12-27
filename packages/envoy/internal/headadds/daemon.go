@@ -148,6 +148,9 @@ func (d *daemonTools) drive(t *testing.T, r *run, binary string) (*process, stri
 	p.awaitHealthy(t, base+"/healthz", "")
 	started := time.Now()
 	metrics := "http://" + quotaAddress(t, r, p, held.Port) + "/metrics"
+	if status, body := get(t, testwait.Context(t), base+"/metrics"); status != http.StatusNotFound {
+		t.Fatalf("%s: the daemon's API answered /metrics %d, want the base's 404, so series it served there would go uncompared: %s", r.kind.label, status, body)
+	}
 	p.awaitSeries(t, metrics, quotaSamples, daemonRunAtLeast)
 
 	ack, err := r.js.Publish(daemonWakes, []byte(fmt.Sprintf(`{"kind":"headadds","at":%d}`, time.Now().UnixMilli())), natsgo.Context(testwait.Context(t)))
@@ -174,14 +177,11 @@ func quotaAddress(t *testing.T, r *run, p *process, apiPort int) string {
 	t.Helper()
 	address := testwait.Until(t, p.name+" to log the address of its GitHub quota exporter", func() (string, bool) {
 		p.running(t)
-		for line := range strings.Lines(p.stderr.String()) {
-			var entry struct {
-				Msg     string `json:"msg"`
-				Address string `json:"address"`
-			}
-			if json.Unmarshal([]byte(line), &entry) == nil && entry.Msg == quotaListening && entry.Address != "" {
-				return entry.Address, true
-			}
+		var entry struct {
+			Address string `json:"address"`
+		}
+		if logged(p.stderr.String(), quotaListening, &entry) && entry.Address != "" {
+			return entry.Address, true
 		}
 		return "no " + quotaListening + " line", false
 	})

@@ -54,19 +54,7 @@ func listenerProgram() program {
 
 func driveListener(t *testing.T, r *run, binary string) (*process, string) {
 	t.Helper()
-	held := cmdtest.HoldPort(t)
-	url := "http://127.0.0.1:" + strconv.Itoa(held.Port)
-	cmd := exec.Command(binary)
-	cmd.Env = r.env(
-		"PORT="+strconv.Itoa(held.Port),
-		"ENVOY_LISTEN_HOST=127.0.0.1",
-		"ENVOY_MACHINE_ID="+runMachine,
-		"NATS_URLS="+r.proxy.URL(),
-		"ENVOY_API_TOKEN="+listenerToken,
-	)
-	held.Pass(cmd, "ENVOY_LISTEN_FD")
-	p := startProcess(t, "the listener", cmd)
-	p.awaitHealthy(t, url+"/healthz", "healthy")
+	p, url := launchListener(t, "the listener", binary, runMachine, r.proxy.URL(), r.env()...)
 	started := time.Now()
 
 	stands := map[string]*listenertest.StandIn{}
@@ -101,6 +89,24 @@ func driveListener(t *testing.T, r *run, binary string) (*process, string) {
 	p.awaitSeries(t, url+"/metrics", keptSweepPasses, listenerRunLength)
 	p.requireNoRelayPause(t, r.kind.label, stands)
 	return p, url + "/metrics"
+}
+
+func launchListener(t *testing.T, name, binary, machine, natsURL string, environment ...string) (*process, string) {
+	t.Helper()
+	held := cmdtest.HoldPort(t)
+	url := "http://127.0.0.1:" + strconv.Itoa(held.Port)
+	cmd := exec.Command(binary)
+	cmd.Env = append([]string{
+		"PORT=" + strconv.Itoa(held.Port),
+		"ENVOY_LISTEN_HOST=127.0.0.1",
+		"ENVOY_MACHINE_ID=" + machine,
+		"NATS_URLS=" + natsURL,
+		"ENVOY_API_TOKEN=" + listenerToken,
+	}, environment...)
+	held.Pass(cmd, "ENVOY_LISTEN_FD")
+	p := startProcess(t, name, cmd)
+	p.awaitHealthy(t, url+"/healthz", "healthy")
+	return p, url
 }
 
 func subscribeSession(t *testing.T, url, session string) {

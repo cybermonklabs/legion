@@ -77,7 +77,7 @@ func requireAbsent(t *testing.T, r *SessionRegistry, key, what string) {
 
 func TestASessionRecordNamingAnotherKeyReadsAbsent(t *testing.T) {
 	t.Parallel()
-	client := givenUpClient(t)
+	client := setupNATS(t)
 	r := openBindingRegistry(t, client)
 	if err := r.Put("ses_priv", SessionEntry{MachineID: "edge-a", Title: "priv", Projects: []string{"PRIV"}}); err != nil {
 		t.Fatalf("register ses_priv: %v", err)
@@ -110,7 +110,7 @@ func TestASessionRecordNamingAnotherKeyReadsAbsent(t *testing.T) {
 //nolint:paralleltest // eventlinetest.Install replaces the process's Log.
 func TestADeleteRemovesASessionRecordNamingAnotherKey(t *testing.T) {
 	lines := eventlinetest.Install(t, eventline.Listener, "copied-record-ends", time.Hour)
-	client := givenUpClient(t)
+	client := setupNATS(t)
 	r := openBindingRegistry(t, client)
 	if err := r.Put("ses_priv", SessionEntry{MachineID: "edge-a", Title: "priv", ClientInstanceID: "instance-priv", Projects: []string{"PRIV"}}); err != nil {
 		t.Fatalf("register ses_priv: %v", err)
@@ -169,7 +169,7 @@ func TestADeleteRemovesASessionRecordNamingAnotherKey(t *testing.T) {
 
 func TestASessionsOwnInterestRowReadsAbsentAtItsSessionKey(t *testing.T) {
 	t.Parallel()
-	client := givenUpClient(t)
+	client := setupNATS(t)
 	r := openBindingRegistry(t, client)
 	js, err := client.Conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
@@ -196,7 +196,7 @@ func TestASessionsOwnInterestRowReadsAbsentAtItsSessionKey(t *testing.T) {
 // If this test fails because it is brittle, delete it.
 func TestARegistrationCarriesUnknownKeysOnlyFromARecordBoundToItsKey(t *testing.T) {
 	t.Parallel()
-	client := givenUpClient(t)
+	client := setupNATS(t)
 	r := openBindingRegistry(t, client)
 	now := strconv.FormatInt(time.Now().UnixMilli(), 10)
 	unknownAfter := func(t *testing.T, sessionID, key string) string {
