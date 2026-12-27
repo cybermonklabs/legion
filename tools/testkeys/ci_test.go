@@ -1136,8 +1136,8 @@ func TestAStoredRecordThatNamesNoStateCoversNothingAndIsWrittenOver(t *testing.T
 }
 
 // remoteCache is an HTTP cache as bazel-remote serves one. A PUT whose body is cut short stores
-// nothing. With corrupt set, each blob comes back with a space more, which JSON allows, so that only
-// the check of its hash can refuse it.
+// nothing. With corrupt set, each record comes back naming another commit, so that only the check of
+// its hash can refuse it.
 type remoteCache struct {
 	overlap
 	mu      sync.Mutex
@@ -1168,13 +1168,13 @@ func (c *remoteCache) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	if c.corrupt && strings.HasPrefix(r.URL.Path, "/cas/") {
-		body = append(bytes.Clone(body), ' ')
+	if c.corrupt {
+		body = bytes.Replace(body, []byte(`"first"`), []byte(`"other"`), 1)
 	}
 	_, _ = w.Write(body)
 }
 
-func TestABlobThatFailsItsHashIsCountedAndNeverTakenUnderManyWorkers(t *testing.T) {
+func TestARecordThatFailsItsHashIsCountedAndNeverTakenUnderManyWorkers(t *testing.T) {
 	t.Setenv("GITHUB_EVENT_NAME", "pull_request")
 	t.Setenv("GITHUB_REF", "refs/pull/1/merge")
 	tests, out := manyTests(60)
@@ -1186,7 +1186,7 @@ func TestABlobThatFailsItsHashIsCountedAndNeverTakenUnderManyWorkers(t *testing.
 		t.Fatalf("the first run wrote %d passes with %d failed calls, want 60 and none", r.written, r.failures)
 	}
 	if r := compareOver(tests, out, st, "second"); r.kept != 60 || len(r.covered) != 60 {
-		t.Fatalf("over whole blobs the run kept %d passes and found %d covered, want 60 of each", r.kept, len(r.covered))
+		t.Fatalf("over whole records the run kept %d passes and found %d covered, want 60 of each", r.kept, len(r.covered))
 	}
 	if cache.peak() < 2 {
 		t.Fatalf("the cache had %d requests in flight at once, want the workers of compare to overlap", cache.peak())
@@ -1195,23 +1195,20 @@ func TestABlobThatFailsItsHashIsCountedAndNeverTakenUnderManyWorkers(t *testing.
 	cache.corrupt = true
 	cache.mu.Unlock()
 	if r := compareOver(tests, out, st, "third"); len(r.covered) != 0 || r.kept != 0 || r.failures != 60 || r.written != 60 {
-		t.Fatalf("over corrupt blobs the run found %d covered, kept %d, counted %d failed calls and wrote %d, want 0, 0, 60 and 60",
+		t.Fatalf("over corrupt records the run found %d covered, kept %d, counted %d failed calls and wrote %d, want 0, 0, 60 and 60",
 			len(r.covered), r.kept, r.failures, r.written)
 	}
 }
 
-// A run cancelled while its workers write leaves each pass whole or absent: no action cache entry
-// names a blob that is not there.
+// A run cancelled while its workers write leaves each pass whole or absent.
 func TestACancelledRunLeavesNoHalfWrittenPass(t *testing.T) {
 	tests, out := manyTests(200)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	entries := 0
-	cache := &remoteCache{overlap: waitingFor(storeWorkers), entries: map[string][]byte{}, onPut: func(path string) {
-		if strings.HasPrefix(path, "/ac/") {
-			if entries++; entries == 20 {
-				cancel()
-			}
+	cache := &remoteCache{overlap: waitingFor(storeWorkers), entries: map[string][]byte{}, onPut: func(string) {
+		if entries++; entries == 20 {
+			cancel()
 		}
 	}}
 	server := httptest.NewServer(cache)
@@ -1234,7 +1231,7 @@ func TestACancelledRunLeavesNoHalfWrittenPass(t *testing.T) {
 		}
 		stored++
 		if _, ok, err := st.Get(context.Background(), key); !ok || err != nil {
-			t.Errorf("the entry of %s names a pass that cannot be read: %t, %v", k.Name, ok, err)
+			t.Errorf("the stored pass of %s cannot be read: %t, %v", k.Name, ok, err)
 		}
 	}
 	if stored < 20 {

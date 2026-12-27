@@ -12,6 +12,8 @@ seconds=${TEST_KEYS_SECONDS:-90}
 # The job's own timeout-minutes, and what the steps after this one need of it.
 job_minutes=100
 reserve_minutes=10
+# Far more than the report writes. The runner itself dies when its disk is full, and the job with it.
+disk_gb=2
 bazel=${BAZEL:-bazel}
 out="$RUNNER_TEMP/test-keys"
 child=
@@ -65,6 +67,11 @@ fi
 job_seconds=$(($(date +%s) - $(stat -c %Y -- "$GITHUB_EVENT_PATH")))
 if ((job_seconds > (job_minutes - reserve_minutes) * 60)); then
   say "There is no table of the test keys of \`$target\`: this job has less than $reserve_minutes of its $job_minutes minutes left."
+  exit 0
+fi
+free_kb=$(df --output=avail "$RUNNER_TEMP" | tail -n 1)
+if ((free_kb < disk_gb * 1024 * 1024)); then
+  say "There is no table of the test keys of \`$target\`: this runner has less than $disk_gb GB of its disk left."
   exit 0
 fi
 

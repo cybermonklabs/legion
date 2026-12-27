@@ -279,7 +279,7 @@ pending_uploads() {
     }
     index($0, " PUT 200 ") {
       n = split($NF, part, "/")
-      if (n == 3 && part[1] == "" && (part[2] == "ac" || part[2] == "cas") && hex64(part[3]) && part[3] != empty) accepted[part[2] ":" part[3]] = 1
+      if (n == 3 && part[2] == "ac" && hex64(part[3])) accepted["ac:" part[3]] = 1
       next
     }
     index($0, "S3 UPLOAD ") {

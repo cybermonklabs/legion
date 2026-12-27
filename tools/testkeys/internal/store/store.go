@@ -137,10 +137,10 @@ func (d Dir) Put(_ context.Context, key string, value []byte) error {
 	return os.Rename(tmp.Name(), p)
 }
 
-// Remote keeps records in a bazel-remote cache over its HTTP API. A record's bytes go in the
-// content-addressed store under their own SHA-256, and the action cache entry of its key names
-// them as the one output file of an ActionResult, the only form bazel-remote's action cache takes.
-// bazel-remote serves that entry only while the blob it names is present.
+// Remote keeps records in a bazel-remote cache over its HTTP API. A record is the action cache entry
+// of its key, an ActionResult with one output file that holds the record's bytes, since an
+// ActionResult is the only form the action cache takes. Were those bytes a blob beside the entry, a
+// read would cost bazel-remote three requests to the bucket behind it, and a write two uploads.
 type Remote struct {
 	base   string
 	client *http.Client
@@ -171,29 +171,17 @@ func (r *Remote) Get(ctx context.Context, key string) ([]byte, bool, error) {
 	if err != nil || !ok {
 		return nil, false, err
 	}
-	digest, size, err := outputDigest(entry)
-	if err != nil {
-		return nil, false, fmt.Errorf("action cache entry %s: %w", key, err)
-	}
-	value, ok, err := r.get(ctx, "/cas/"+digest)
-	if err != nil || !ok {
-		return nil, false, err
-	}
-	sum := sha256.Sum256(value)
-	if int64(len(value)) != size || hex.EncodeToString(sum[:]) != digest {
-		return nil, false, fmt.Errorf("blob %s came back with other bytes", digest)
+	file := field(entry, 2)
+	value := field(file, 5)
+	if string(field(field(file, 2), 1)) != hashOf(value) {
+		return nil, false, fmt.Errorf("the entry of %s came back with other bytes", key)
 	}
 	return value, true, nil
 }
 
 // Put implements Store.
 func (r *Remote) Put(ctx context.Context, key string, value []byte) error {
-	sum := sha256.Sum256(value)
-	digest := hex.EncodeToString(sum[:])
-	if err := r.put(ctx, "/cas/"+digest, value); err != nil {
-		return err
-	}
-	return r.put(ctx, "/ac/"+key, actionResult(digest, int64(len(value))))
+	return r.put(ctx, "/ac/"+key, actionResult(value))
 }
 
 func (r *Remote) get(ctx context.Context, path string) ([]byte, bool, error) {
@@ -235,112 +223,46 @@ func (r *Remote) put(ctx context.Context, path string, body []byte) error {
 	return nil
 }
 
-func actionResult(digest string, size int64) []byte {
-	var d []byte
-	d = protowire.AppendTag(d, 1, protowire.BytesType)
-	d = protowire.AppendString(d, digest)
-	d = protowire.AppendTag(d, 2, protowire.VarintType)
-	d = protowire.AppendVarint(d, uint64(size))
+func hashOf(value []byte) string {
+	sum := sha256.Sum256(value)
+	return hex.EncodeToString(sum[:])
+}
+
+func actionResult(value []byte) []byte {
+	var digest []byte
+	digest = protowire.AppendTag(digest, 1, protowire.BytesType)
+	digest = protowire.AppendString(digest, hashOf(value))
+	digest = protowire.AppendTag(digest, 2, protowire.VarintType)
+	digest = protowire.AppendVarint(digest, uint64(len(value)))
 	var file []byte
 	file = protowire.AppendTag(file, 1, protowire.BytesType)
 	file = protowire.AppendString(file, outputName)
 	file = protowire.AppendTag(file, 2, protowire.BytesType)
-	file = protowire.AppendBytes(file, d)
+	file = protowire.AppendBytes(file, digest)
+	file = protowire.AppendTag(file, 5, protowire.BytesType)
+	file = protowire.AppendBytes(file, value)
 	var result []byte
 	result = protowire.AppendTag(result, 2, protowire.BytesType)
 	return protowire.AppendBytes(result, file)
 }
 
-func outputDigest(entry []byte) (string, int64, error) {
-	for len(entry) > 0 {
-		num, typ, n := protowire.ConsumeTag(entry)
+// field is the first field of that number in a message, where it holds bytes, and nil where the
+// message has none or cannot be read.
+func field(message []byte, want protowire.Number) []byte {
+	for len(message) > 0 {
+		num, typ, n := protowire.ConsumeTag(message)
 		if n < 0 {
-			return "", 0, protowire.ParseError(n)
+			return nil
 		}
-		entry = entry[n:]
-		if num != 2 || typ != protowire.BytesType {
-			n = protowire.ConsumeFieldValue(num, typ, entry)
-			if n < 0 {
-				return "", 0, protowire.ParseError(n)
-			}
-			entry = entry[n:]
-			continue
+		message = message[n:]
+		if num == want && typ == protowire.BytesType {
+			value, _ := protowire.ConsumeBytes(message)
+			return value
 		}
-		file, n := protowire.ConsumeBytes(entry)
-		if n < 0 {
-			return "", 0, protowire.ParseError(n)
+		if n = protowire.ConsumeFieldValue(num, typ, message); n < 0 {
+			return nil
 		}
-		entry = entry[n:]
-		if digest, size, ok := fileDigest(file); ok {
-			return digest, size, nil
-		}
+		message = message[n:]
 	}
-	return "", 0, errors.New("names no " + outputName)
-}
-
-func fileDigest(file []byte) (string, int64, bool) {
-	var name, digest string
-	var size int64
-	for len(file) > 0 {
-		num, typ, n := protowire.ConsumeTag(file)
-		if n < 0 {
-			return "", 0, false
-		}
-		file = file[n:]
-		switch {
-		case num == 1 && typ == protowire.BytesType:
-			v, n := protowire.ConsumeString(file)
-			if n < 0 {
-				return "", 0, false
-			}
-			name, file = v, file[n:]
-		case num == 2 && typ == protowire.BytesType:
-			v, n := protowire.ConsumeBytes(file)
-			if n < 0 {
-				return "", 0, false
-			}
-			file = file[n:]
-			digest, size = digestOf(v)
-		default:
-			n = protowire.ConsumeFieldValue(num, typ, file)
-			if n < 0 {
-				return "", 0, false
-			}
-			file = file[n:]
-		}
-	}
-	return digest, size, name == outputName && len(digest) == 64
-}
-
-func digestOf(d []byte) (string, int64) {
-	var hash string
-	var size int64
-	for len(d) > 0 {
-		num, typ, n := protowire.ConsumeTag(d)
-		if n < 0 {
-			return "", 0
-		}
-		d = d[n:]
-		switch {
-		case num == 1 && typ == protowire.BytesType:
-			v, n := protowire.ConsumeString(d)
-			if n < 0 {
-				return "", 0
-			}
-			hash, d = v, d[n:]
-		case num == 2 && typ == protowire.VarintType:
-			v, n := protowire.ConsumeVarint(d)
-			if n < 0 {
-				return "", 0
-			}
-			size, d = int64(v), d[n:]
-		default:
-			n = protowire.ConsumeFieldValue(num, typ, d)
-			if n < 0 {
-				return "", 0
-			}
-			d = d[n:]
-		}
-	}
-	return hash, size
+	return nil
 }

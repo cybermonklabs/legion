@@ -45,7 +45,12 @@ sleep "${JQ_SECONDS:-0}"
 if [ -n "${JQ_FAILS:-}" ]; then echo 'jq: error' >&2; exit "$JQ_FAILS"; fi
 printf -- '--config=ci\n--jobs=8\n'
 STANDIN
-chmod +x "$root/bin/bazel" "$root/bin/jq"
+# A stand-in df: 50 GB are free, or what the case says.
+cat > "$root/bin/df" <<'STANDIN'
+#!/usr/bin/env bash
+printf 'Avail\n%s\n' "${FREE_KB:-52428800}"
+STANDIN
+chmod +x "$root/bin/bazel" "$root/bin/jq" "$root/bin/df"
 
 events="{\"id\":{\"testResult\":{\"label\":\"${target}_shard_2\"}}}"
 
@@ -117,6 +122,10 @@ check 'a job in its last ten minutes: it says so, and runs no bazel' \
   "$(is "$code|$said|$calls" "0|There is no table of the test keys of \`$target\`: this job has less than 10 of its 100 minutes left.|")"
 CASE_JOB_AGE=5340 run eleven-minutes
 check 'a job with eleven minutes left gets its table' "$(is "$code|$said" '0|the table')"
+
+run little-disk FREE_KB=2097151
+check 'a runner with little disk left: it says so, and runs no bazel' \
+  "$(is "$code|$said|$calls" "0|There is no table of the test keys of \`$target\`: this runner has less than 2 GB of its disk left.|")"
 
 fails() { # fails <command> <what the script calls it> <its exit code>
   run "$1-fails" FAIL="$1" CODE="$3"

@@ -6,7 +6,6 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"strings"
 	"sync"
 	"testing"
 )
@@ -30,8 +29,8 @@ func (f *fakeRemote) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			http.NotFound(w, r)
 			return
 		}
-		if f.corrupt && strings.HasPrefix(r.URL.Path, "/cas/") {
-			body = append(bytes.Clone(body), '!')
+		if f.corrupt {
+			body = bytes.Replace(body, []byte("summary"), []byte("summarY"), 1)
 		}
 		_, _ = w.Write(body)
 	}
@@ -59,12 +58,12 @@ func TestEachStoreGivesBackWhatItWasGiven(t *testing.T) {
 			t.Fatalf("%s: a record came back under another key", name)
 		}
 	}
-	if len(fake.entries) != 2 {
-		t.Fatalf("the remote holds %d entries, want one action result and one blob", len(fake.entries))
+	if len(fake.entries) != 1 {
+		t.Fatalf("the remote holds %d entries, want one: a read or a write of a record is one request", len(fake.entries))
 	}
 	fake.corrupt = true
 	if got, ok, err := stores["remote"].Get(ctx, key); ok || err == nil {
-		t.Fatalf("a blob that came back with other bytes was read as %q", got)
+		t.Fatalf("an entry that came back with other bytes was read as %q", got)
 	}
 }
 

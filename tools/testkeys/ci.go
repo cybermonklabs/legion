@@ -120,7 +120,7 @@ func (r *report) treeCell() string {
 }
 
 func passKey(target, test, key string) string {
-	return store.Key("pass/v2", target, test, key)
+	return store.Key("pass/v3", target, test, key)
 }
 
 // attempt is one result of a public test. public numbers the public tests that share out the tests of
