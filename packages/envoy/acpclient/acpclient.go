@@ -115,9 +115,12 @@ type Update struct {
 	Err error
 }
 
-// Handler gets what the agent sends.
+// Handler gets what the agent sends. No method of it calls Prompt: Update would then wait for an
+// answer that waits for it, and Extension runs inside the SDK's own handler, where a request made
+// on another context returns only when that context ends or the connection does
+// (acp-go-sdk connection.go, SendRequest).
 type Handler interface {
-	// Update gets each session/update, in the order the agent sent them. It never calls Prompt.
+	// Update gets each session/update, in the order the agent sent them.
 	Update(Update)
 	// Permission answers a tool permission request. No person is present.
 	Permission(context.Context, acp.RequestPermissionRequest) (acp.RequestPermissionResponse, error)
@@ -224,7 +227,9 @@ func (c *Conn) Err() error {
 	return c.err
 }
 
-// Close ends the connection.
+// Close ends the connection. The handler can still get the updates the queue holds after it
+// returns, and after Done closes, because no update is dropped: a caller that frees what its
+// handler touches waits for its own last Update, not for Close.
 func (c *Conn) Close() error {
 	c.setErr(errClosedByCaller)
 	return c.rw.Close()
