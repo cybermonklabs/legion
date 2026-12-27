@@ -181,7 +181,6 @@ The daemon adds a reason of that kind for each such start itself, where the runt
 A round opens over drift of a kind that breaks or that a start waits on, and only while a role waits for the pod or where the drift is the repository (`reconcileIssuePodUpdate`).
 A role waits where its start's row or its claim waits on a slot or a role the pod lacks or on review commits the pod cannot prepare, where a delivery to a running review role is held for those commits (`waitBegan`), or where a launch of a claim with no process was refused for this pod for any reason, such as another session store, a missing exchange identity or a Codex role's ServiceAccount (`AwaitsPod`).
 An agent that the issue's plan only names does not wait yet.
-An update of every pod that differed interrupted work that needed no new pod, and could take commits that no role had pushed.
 Any other drifted pod opens no round, whatever the kind, the pod's age and the number of daemon restarts, and no key bounds that age:
 it keeps working on its old image and settings until one of the other ends above, and the issue's next pod is built from the configuration then.
 The two limits below hold back an opening.
@@ -349,7 +348,7 @@ For the no-reader case of a breaking round, see [A pod no reader can read](a-pod
 If the next pod uses another repository, the round's `workspace-taken` notice distinguishes the old branch from the new origin.
 If the next pod mounts the same volume, the notice also gives the old workspace's path.
 A round that does not break the pod replaces the pod only over its own clean read, so it tells the architect only where its finish takes another act's record of the same pod whose read found work or failed, a launch's own replacement that did not finish among them (`tellingRecord`); its notice then says that the round's own read found nothing and that the read it tells of was made for another act on the same pod.
-A round keeps the reasons it recorded at its open: a drift that breaks the pod and comes while a round is open is the next round's, which opens once the open round has ended.
+A round keeps the reasons it recorded at its open: a drift that breaks the pod and comes while a round is open is no reason of that round, and counts only in a later round over the pod.
 
 The daemon records each replacement that may take a disk before the runtime acts (`pod_replacements`): a round's replacement before its call to the runtime, so the last word under the pod's launch turn is the last decision before the suspension, a launch's replacement as the round's own, and a launch's own replacement where the read before it found work or could not be made (`TakenPod.Tells`); a launch's own replacement over a read that found nothing owes nobody a notice and is not recorded.
 Each record has an identity of its own (`operation`), never the pod's: two acts on one pod are two records, and no record is written over another.
@@ -404,7 +403,7 @@ No reading of drift decides a round that keeps its terms at the boot (`keepsItsT
 
 Each round the daemon opens records its reasons as one string (`update_reasons` on each claim of the round), and the reason of each kind that breaks starts with the marker `[breaks the pod] ` (`runtime.BreakingDrift`), and comes first; no reason of a kind that drains carries it.
 A round opened over an image change and an account change, for example, records `[breaks the pod] account <old>, now <new>, image <old>, now <new>`, so the recorded string opens on the marker wherever one of its reasons breaks.
-The marker tells a reader of the round's reasons a round over a drift that breaks the pod from one the controller asked for and from one only a waiting start or claim opened, which carry none.
+The marker tells a reader of the round's reasons a round over a drift that breaks the pod from one the controller asked for and from one over drift that only drains, such as a slot the pod lacks, which carry none.
 
 A round open when the release that brought the bound is deployed starts its bound and its ask at the deploy.
 That release's migration `20261113110610_drop_claim_update_answer_marks` sets the opening of every claim in a pod round to the moment of the migration, and clears the claim's ask mark (`update_tasked_at`) and its notice mark (`update_told_at`).
