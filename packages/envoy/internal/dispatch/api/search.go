@@ -330,10 +330,10 @@ const searchProtectionLateralSQL = `  left join lateral (
     select a.subject_project, a.owner, a.parties, '{}'::text[], false, '{}'::text[]
       from public.artifacts a where r.kind = 'document' and a.id = r.artifact_id
     union all
-    select c.project_key, c.owner, c.parties, c.target_project_keys, c.target_owner_required, c.target_parties
+    select c.project_key, null::text, null::text[], '{}'::text[], false, '{}'::text[]
       from public.comments c where r.kind = 'comment' and c.id = hit_key.id
     union all
-    select k.project_key, k.owner, k.parties, '{}'::text[], false, '{}'::text[]
+    select k.project_key, null::text, null::text[], '{}'::text[], false, '{}'::text[]
       from public.asks k where r.kind = 'ask' and k.id = hit_key.id
     union all
     select m.project_key, m.owner, m.parties, m.target_project_keys, m.target_owner_required, m.target_parties
@@ -1657,6 +1657,10 @@ func (s *server) runSearch(ctx context.Context, origin searchorigin.Origin, para
 	}
 	trace.take(origin, parameters)
 	defer func() { trace.settle(ctx, response, err) }()
+	// The record and the answer's filters keep the author that the request sent.
+	if parameters.author, err = s.sessionReadBy(ctx, parameters.viewer, parameters.author); err != nil {
+		return displaymodel.SearchResponse{}, err
+	}
 	if parameters.versions == nil {
 		indexStep := trace.start(searchStepIndexes)
 		read, err := s.prepareSearchOfThePresent(ctx)

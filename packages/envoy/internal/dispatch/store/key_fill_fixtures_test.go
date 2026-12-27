@@ -40,7 +40,6 @@ type keyFillFixture struct {
 	repairs int
 	clear   string
 	guard   string
-	after   string
 	cleanup string
 	inPlace bool
 	scaled  bool
@@ -91,12 +90,6 @@ func keyFillFixtureOf(fill keyFill, place int) keyFillFixture {
 		"created_at":  `'2020-01-01'::timestamptz`,
 		"payload":     `jsonb_build_object('id', ` + keyFillSource("messages", "n") + `, 'title', 'Key fill measurement', 'body', ` + keyFillWords + `)`,
 	}
-	reply := map[string]string{
-		"answers":          keyFillSource("comments", "1"),
-		"reply_to":         keyFillSource("comments", "2"),
-		"ask_id":           keyFillSource("asks", "1"),
-		"replies_to_quote": `'quoted words'`,
-	}
 	switch fill.progress {
 	case "agent_sessions":
 		fixture.row = event
@@ -142,6 +135,11 @@ func keyFillFixtureOf(fill keyFill, place int) keyFillFixture {
 		fixture.row = map[string]string{"issue": keyFillIssue}
 	case "embedding_issue_sources", "search_coverage_issues":
 		fixture.row = map[string]string{"key": keyFillIssue}
+	case "issues_never_appended":
+		fixture.row = map[string]string{"key": keyFillIssue}
+		fixture.clear = fmt.Sprintf(`delete from public.issues_never_appended held using generate_series(1, %d) n where held.key = %s`, keyFillDearest, keyFillIssue)
+	case "workflow_run_reports":
+		fixture.row = map[string]string{"run_id": keyFillID("workflow_run_reports-run", "n")}
 	case "comment_watermarks":
 		fixture.row = map[string]string{"issue_key": keyFillIssue, "artifact_id": `null`}
 		fixture.guard = "comment_watermarks_guard"
@@ -185,14 +183,6 @@ func keyFillFixtureOf(fill keyFill, place int) keyFillFixture {
 		fixture.clear = fmt.Sprintf(`delete from public.comment_list_marks held using generate_series(1, %d) n where held.comment_id = %s`, keyFillDearest, keyFillSource("comments", "n"))
 	case "comments":
 		fixture.row = map[string]string{"body": keyFillWords}
-		fixture.dearest = reply
-		fixture.sources = 4
-	case "comment_list_mark_sources":
-		fixture.row = map[string]string{"body": keyFillWords}
-		fixture.dearest = reply
-		fixture.sources = 4
-		fixture.after = `set constraints all immediate; delete from public.comment_list_mark_sources held using public.comments planted
-			where held.comment_id = planted.id and planted.xmin = pg_current_xact_id()::xid`
 	case "message_block_state", "message_send_request_keys":
 		fixture.row = map[string]string{"message_id": keyFillSource("messages", "n")}
 	case "message_deliveries":
@@ -262,7 +252,7 @@ func keyFillFixtureOf(fill keyFill, place int) keyFillFixture {
 	case "search_opened_hits":
 		fixture.sources = 1
 	case "search_term_queue":
-		queued := map[string]string{
+		fixture.row = map[string]string{
 			"id":          `1000000 + n`,
 			"xid":         `'5'`,
 			"kind":        `'message'`,
@@ -271,12 +261,7 @@ func keyFillFixtureOf(fill keyFill, place int) keyFillFixture {
 			"item_id":     keyFillSource("messages", "n"),
 			"old_search":  `null`,
 		}
-		captured := maps.Clone(queued)
-		captured["source_before"] = `null`
-		captured["source_after"] = `(select public.dispatch_search_term_source_keys(to_jsonb(held)) from public.messages held where held.id = ` + keyFillSource("messages", "n") + `)`
-		fixture.row = queued
-		fixture.beside = []keyFillClone{{relation: "search_term_queue_sources", row: captured}}
-		fixture.sources = 1
+		fixture.sources = 2
 	case "route_roster":
 		fixture.inPlace = true
 

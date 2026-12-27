@@ -857,8 +857,14 @@ func (s *server) readableThreadAs(w http.ResponseWriter, r *http.Request, id, se
 				"a direct conversation is read as a session in it: name yours in ?session=")
 			return messageRead{}, false
 		}
-		if !read.hasSession(session) {
-			replaced, err := s.threadReplacedSession(r, read, session)
+		// The listener is asked about a hidden session too, as about one that nobody has: its silence answers both.
+		named, err := s.sessionToRead(r.Context(), session)
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return messageRead{}, false
+		}
+		if !read.hasSession(named) {
+			replaced, err := s.threadReplacedSession(r, read, named)
 			if err != nil {
 				s.writeHandlerError(w, r, err)
 				return messageRead{}, false
@@ -1040,12 +1046,12 @@ var agentConversationRootsCTE = `
 		targeted as (
 			select m.id, m.issue_key, m.author, m.body, m.target, m.in_reply_to, m.broadcast_id, m.created_at, m.replies_to_block, m.edited_at, m.deleted_at, m.deleted_by
 			from messages m
-			where m.in_reply_to is null and m.target = 'session:' || $3::text
+			where m.in_reply_to is null and m.target = 'session:' || $3::text and ` + messageOfListSQL("m", "$4::boolean") + `
 			union
 			select m.id, m.issue_key, m.author, m.body, m.target, m.in_reply_to, m.broadcast_id, m.created_at, m.replies_to_block, m.edited_at, m.deleted_at, m.deleted_by
 			from messages m
 			join message_deliveries d on d.message_id = m.id
-			where m.in_reply_to is null and d.session_id = $3::text
+			where m.in_reply_to is null and d.session_id = $5::text and ` + messageOfListSQL("m", "$4::boolean") + `
 		),
 		candidates as (
 			select m.* from targeted m
@@ -1075,6 +1081,10 @@ var agentConversationRootsCTE = `
 			left join (select distinct root_id from unread_direct_replies) unread
 			  on unread.root_id = c.id
 		)`
+
+const conversationSidesScope = "A caller who may not see the session gets only the messages that were sent to its id by writers who " +
+	"could not see it, as for an id that nobody has. The session itself, and a caller who may see it, get the others. " +
+	"A caller from whom nothing is hidden gets both. "
 
 func (s *server) listAgentMessages(w http.ResponseWriter, r *http.Request) {
 	actor, ok := s.actingPerson(w, r)
@@ -1107,9 +1117,9 @@ var agentConversationWindow = agentConversationRootsCTE + `,
 var agentConversationPage = agentConversationRootsCTE + `
 	select ` + messageColumns + `, unread
 	from roots
-	where not $4::boolean or unread
+	where not $6::boolean or unread
 	order by moved desc, id desc
-	limit $5 offset $6`
+	limit $7 offset $8`
 
 func conversationVisibility(ctx context.Context, q store.Queryer) ([]byte, error) {
 	caller, ok := ctx.Value(resolvedCallerKey{}).(resolvedCaller)
@@ -1127,6 +1137,14 @@ func conversationVisibility(ctx context.Context, q store.Queryer) ([]byte, error
 }
 
 func (s *server) agentConversations(ctx context.Context, actor model.Actor, session string, query *agentMessagesV2Query, trees bool) ([]agentConversationRead, int, error) {
+	read, err := s.sessionToRead(ctx, session)
+	if err != nil {
+		return nil, 0, err
+	}
+	var seen *bool
+	if viewerHidesRows(ctx) {
+		seen = new(read == session)
+	}
 	tx, err := s.deps.Store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	if err != nil {
 		return nil, 0, err
@@ -1136,14 +1154,14 @@ func (s *server) agentConversations(ctx context.Context, actor model.Actor, sess
 		return nil, 0, err
 	}
 	statement := agentConversationWindow
-	args := unreadDirectRepliesArgs(actor.ID, &session)
+	args := append(unreadDirectRepliesArgs(actor.ID, &session), seen, read)
 	var total int
 	if query != nil {
 		statement = agentConversationPage
 		args = append(args, query.Unread, query.Limit, query.Offset)
 		if err := tx.QueryRow(ctx, agentConversationRootsCTE+`
-			select count(*) from roots where not $4::boolean or unread
-		`, args[:4]...).Scan(&total); err != nil {
+			select count(*) from roots where not $6::boolean or unread
+		`, args[:6]...).Scan(&total); err != nil {
 			return nil, 0, fmt.Errorf("count the session's conversations: %w", err)
 		}
 	}

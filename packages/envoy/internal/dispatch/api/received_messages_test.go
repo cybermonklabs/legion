@@ -62,7 +62,7 @@ func newReceiverRig(t *testing.T) *privateProjectRig {
 	listener.claim("shared", sharedReceiver, true)
 	listener.claim("copy", copyReceiver, true)
 	rig := newPrivateProjectRig(t, testServerOptions{envoyURL: listener.server.URL})
-	seedMember(t, rig.database, rig.deps, "bob", "restricted", "")
+	seedMember(t, rig.database, rig.deps, "bob", "restricted", brokerTestProject)
 	seedMember(t, rig.database, rig.deps, "dave", "full", "")
 	for _, held := range []struct{ token, person, session string }{
 		{bobAsShared, "bob", sharedReceiver}, {daveAsShared, "dave", sharedReceiver}, {bobAsOther, "bob", bobsOtherSession},
@@ -122,7 +122,7 @@ func requireNoneOf(t *testing.T, what, body string, secrets ...string) {
 func TestASessionAnswersAMessageThatItsPersonMayNotRead(t *testing.T) {
 	t.Parallel()
 	rig := newReceiverRig(t)
-	named := mintPersonalToken(t, rig.handler, "bob", "names-the-session-in-its-body", nil).Token
+	named := mintPersonalToken(t, rig.handler, "bob", "names-the-session-in-its-body", nil, brokerTestProject).Token
 	for _, version := range []string{"v1", "v2"} {
 		t.Run(version, func(t *testing.T) {
 			words := "The question that alice asked over " + version + "."
@@ -218,6 +218,33 @@ func TestASessionAnswersAMessageThatItsPersonMayNotRead(t *testing.T) {
 			requireTaken(t, "bob reads the session's conversation", conversation, http.StatusOK)
 			requireNoneOf(t, "bob's conversation with the session", conversation.Body.String(), words, asked)
 		})
+	}
+}
+
+// TestAReplysNodeNamesNoMessageThatItsReaderMayNotRead reads a reply as what cites an issue: its node names the
+// message that it answers as its parent, to a reader of that message alone.
+func TestAReplysNodeNamesNoMessageThatItsReaderMayNotRead(t *testing.T) {
+	t.Parallel()
+	rig := newReceiverRig(t)
+	issue := rig.issue(t, brokerTestProject, "The issue that the reply cites", nil)
+	asked := deliverToShared(t, rig, "Which issue is it?")
+	reply := createdID(t, sendAsReceiver(t, rig, bobAsShared, sharedReceiver, "", "v1", asked,
+		receiverCall{http.MethodPost, "/reply", map[string]any{"attempt": 1, "body": "It is dispatch://" + issue + " here."}}))
+	for _, version := range []string{"v1", "v2"} {
+		path := "/api/" + version + "/references?to=dispatch://" + issue
+		read := func(login string) string {
+			t.Helper()
+			response := dispatchRequest(t, rig.handler, http.MethodGet, path, nil, login)
+			requireTaken(t, login+" reads "+path, response, http.StatusOK)
+			if !strings.Contains(response.Body.String(), reply) {
+				t.Fatalf("%s's %s lacks the reply %s: %s", login, path, reply, response.Body)
+			}
+			return response.Body.String()
+		}
+		requireNoneOf(t, "bob's "+path, read("bob"), asked)
+		if sender := read(brokerTestPerson); !strings.Contains(sender, asked) {
+			t.Errorf("the sender's %s does not name the message %s that the reply answers: %s", path, asked, sender)
+		}
 	}
 }
 

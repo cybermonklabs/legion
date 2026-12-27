@@ -24,7 +24,11 @@ const (
 	insideDaemonToken  = "a-daemon-token-of-the-private-project"
 	fullOutsider       = "bob"
 	limitedOutsider    = "carol"
+	secondOutsider     = "erin"
 )
+
+// holderOutsiders may not see privateTestProject. secondOutsider may see another private project.
+var holderOutsiders = []string{fullOutsider, limitedOutsider, secondOutsider}
 
 var roleHolderReads = []string{
 	"/api/v1/issues/{key}/role-holders",
@@ -37,6 +41,7 @@ func newHiddenHolderRig(t *testing.T, serving testServerOptions) *privateProject
 	rig := newPrivateProjectRig(t, serving)
 	seedMember(t, rig.database, rig.deps, fullOutsider, "full", "")
 	seedMember(t, rig.database, rig.deps, limitedOutsider, "restricted", brokerTestProject)
+	rig.seedReader(t, followerReader{login: secondOutsider, kind: "full", project: secondPrivateProject})
 	rig.broker.Says(insideDaemonToken, liveDaemonTokenOf(rig.caller.jkt, privateTestProject))
 	for session, project := range map[string]string{hiddenHolder: privateTestProject, visibleHolder: brokerTestProject} {
 		seedBroadcastSession(t, rig, session, project)
@@ -156,7 +161,7 @@ func TestHiddenRoleHoldersLeaveTheCollaboratorAndHolderReads(t *testing.T) {
 			if replaced := inside.Agents[1].Legion; replaced == nil || replaced.ReplacedBy == nil || *replaced.ReplacedBy != change.second {
 				t.Errorf("the member reads the replaced architect as %+v, want it replaced by %s", replaced, change.second)
 			}
-			for _, login := range []string{fullOutsider, limitedOutsider} {
+			for _, login := range holderOutsiders {
 				t.Run(login, func(t *testing.T) {
 					for _, path := range paths(issue) {
 						queries.take()
@@ -224,7 +229,7 @@ func TestAHiddenFoldHolderHasNoStandIn(t *testing.T) {
 		if got := rolesHeld(decodeBody[issueRoleHolderSet](t, readRoleAnswerAs(t, rig, path, brokerTestPerson)).Holders); !slices.Equal(got, inside) {
 			t.Errorf("the member reads %s as %v, want %v", path, got, inside)
 		}
-		for _, login := range []string{fullOutsider, limitedOutsider} {
+		for _, login := range holderOutsiders {
 			answer := decodeBody[issueRoleHolderSet](t, readRoleAnswerAs(t, rig, path, login))
 			if answer.Holders == nil || !slices.Equal(rolesHeld(answer.Holders), outside) {
 				t.Errorf("%s reads %s as %+v, want %v", login, path, answer.Holders, outside)
@@ -369,9 +374,11 @@ func TestHiddenRoleHoldersLeaveTheirChangeEvents(t *testing.T) {
 			servedBy(rig.database).read()
 	}
 	after := eventHead(t, rig.database)
-	readers := []string{brokerTestPerson, fullOutsider, limitedOutsider}
+	readers := append([]string{brokerTestPerson}, holderOutsiders...)
+	// GET /ws/live refuses a limited member.
+	watchers := slices.DeleteFunc(slices.Clone(readers), func(login string) bool { return login == limitedOutsider })
 	live := map[string]*socketClient{}
-	for _, login := range readers {
+	for _, login := range watchers {
 		live[login] = dial(login)
 		subscribeEvents(t, live[login], "events", nil)
 	}
@@ -421,7 +428,7 @@ func TestHiddenRoleHoldersLeaveTheirChangeEvents(t *testing.T) {
 			check(t, login, issue, events)
 		}
 	}
-	for _, login := range readers {
+	for _, login := range watchers {
 		t.Run(login+"/live", func(t *testing.T) { read(t, login, live[login]) })
 		t.Run(login+"/replay", func(t *testing.T) {
 			client := dial(login)
@@ -470,7 +477,7 @@ func TestACollaboratorsTitleFollowsItsOwnProtection(t *testing.T) {
 		if body := readRoleAnswerAs(t, rig, path, brokerTestPerson).Body.String(); !strings.Contains(body, visibleHolder) || !strings.Contains(body, hiddenHolderTitle) {
 			t.Errorf("the member reads %s without the session or its title: %s", path, body)
 		}
-		for _, login := range []string{fullOutsider, limitedOutsider} {
+		for _, login := range holderOutsiders {
 			body := readRoleAnswerAs(t, rig, path, login).Body.String()
 			if !strings.Contains(body, visibleHolder) || strings.Contains(body, hiddenHolderTitle) {
 				t.Errorf("%s reads %s as %s, want the session without the title it may not see", login, path, body)

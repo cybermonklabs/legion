@@ -27,22 +27,41 @@ const (
 	hiddenFollower  = "follower-of-the-hidden-project"
 	shownFollower   = "follower-of-the-shown-project"
 	unknownFollower = "follower-that-names-no-session"
+	liveFollower    = "follower-that-only-the-listener-lists"
 )
 
-type followerReader struct {
-	login, kind, project string
-	seesUnknown          bool
+type followerReader struct{ login, kind, project string }
+
+// followerReaders are the readers who may not see privateTestProject. The last one may see another
+// private project, so a rule that asks only whether a reader sees some private project fails.
+var followerReaders = []followerReader{
+	{login: "bob@example.com", kind: "full"},
+	{login: "carol@example.com", kind: "restricted", project: brokerTestProject},
+	{login: "erin@example.com", kind: "full", project: secondPrivateProject},
 }
 
-var followerReaders = []followerReader{
-	{login: "bob@example.com", kind: "full", seesUnknown: true},
-	{login: "carol@example.com", kind: "restricted", project: brokerTestProject},
+func (rig *privateProjectRig) seedReader(t *testing.T, reader followerReader) {
+	t.Helper()
+	if reader.project == secondPrivateProject {
+		requireTaken(t, "create "+secondPrivateProject, rig.asPerson(t, http.MethodPost, "/api/v1/projects",
+			map[string]any{"key": secondPrivateProject, "name": secondPrivateProject}), http.StatusCreated)
+		rig.alsoPrivate = append(rig.alsoPrivate, secondPrivateProject)
+	}
+	seedMember(t, rig.database, rig.deps, reader.login, reader.kind, reader.project)
+}
+
+// liveFollowerListener lists liveFollower, which has no stored row. GET /agents shows such an agent to a full member and
+// not to a limited one.
+func liveFollowerListener(t *testing.T) string {
+	t.Helper()
+	listener, _ := newBroadcastListener(t, `[{"session_id":"`+liveFollower+`"}]`)
+	return listener.URL
 }
 
 func newFollowerRig(t *testing.T, reader followerReader) *privateProjectRig {
 	t.Helper()
-	rig := newPrivateProjectRig(t, testServerOptions{lifetime: t.Context()})
-	seedMember(t, rig.database, rig.deps, reader.login, reader.kind, reader.project)
+	rig := newPrivateProjectRig(t, testServerOptions{lifetime: t.Context(), envoyURL: liveFollowerListener(t)})
+	rig.seedReader(t, reader)
 	seedExec(t, rig.database, "the sessions of both projects", `insert into agent_sessions (id, project_key, placed_by_broker, person)
 		values ($1, $2, true, $5), ($3, $4, true, $5), ($6, $4, true, $5)`,
 		hiddenFollower, privateTestProject, shownFollower, brokerTestProject, brokerTestPerson, brokerTestSession)
@@ -58,8 +77,8 @@ func (rig *privateProjectRig) changeFollowers(t *testing.T, login, method, base 
 	}
 }
 
-// followUnknown leaves a follower whose id names no session, as one from before Dispatch refused such
-// ids has, or one whose session ended before it used Dispatch.
+// followUnknown leaves a follower without a stored row that no list of live agents holds, as one from before Dispatch
+// refused such ids has, or an agent of a hidden project whose use was not recorded.
 func (rig *privateProjectRig) followUnknown(t *testing.T, login, base string) {
 	t.Helper()
 	seedStoredSessions(t, rig.database, unknownFollower)
@@ -188,7 +207,7 @@ func TestAQuestionsHiddenFollowersLeaveEveryAnswer(t *testing.T) {
 					response := dispatchRequest(t, rig.handler, http.MethodGet, read.path, nil, login)
 					requireTaken(t, read.path+" as "+login, response, http.StatusOK)
 					body := response.Body.String()
-					for _, session := range []string{brokerTestSession, hiddenFollower, shownFollower, unknownFollower} {
+					for _, session := range []string{brokerTestSession, hiddenFollower, shownFollower, unknownFollower, liveFollower} {
 						lists := 0
 						if slices.Contains(want, session) {
 							lists = read.lists
@@ -219,36 +238,43 @@ func TestAQuestionsHiddenFollowersLeaveEveryAnswer(t *testing.T) {
 				}
 			}
 			visible := []string{brokerTestSession, shownFollower}
-			unknown := "-"
-			if reader.seesUnknown {
-				visible = append(visible, unknownFollower)
-				unknown = unknownFollower
+			listed := "-"
+			if reader.kind == "full" {
+				visible = append(visible, liveFollower)
+				listed = liveFollower
+			}
+			agents := dispatchRequest(t, rig.handler, http.MethodGet, "/api/v1/agents", nil, reader.login)
+			requireTaken(t, "list the agents as "+reader.login, agents, http.StatusOK)
+			if shown := strings.Contains(agents.Body.String(), liveFollower); shown != (listed == liveFollower) {
+				t.Fatalf("the reader's own list shows the live agent without a row: %t, so the followers prove nothing: %s", shown, agents.Body)
 			}
 			for _, ask := range questions {
 				rig.changeFollowers(t, brokerTestPerson, http.MethodPut, "/api/v1/asks/"+ask, hiddenFollower, shownFollower)
 				rig.followUnknown(t, brokerTestPerson, "/api/v1/asks/"+ask)
+				rig.changeFollowers(t, brokerTestPerson, http.MethodPut, "/api/v1/asks/"+ask, liveFollower)
 			}
 			requireFollowers("added by another person", reader.login, visible...)
 			requireEdges(slices.Clone(visible)...)
-			requireFollowers("added by another person", brokerTestPerson, brokerTestSession, hiddenFollower, shownFollower, unknownFollower)
+			requireFollowers("added by another person", brokerTestPerson, brokerTestSession, hiddenFollower, shownFollower, unknownFollower, liveFollower)
 			for _, ask := range questions {
 				requireTaken(t, "reply in the thread", rig.asPerson(t, http.MethodPost, "/api/v1/issues/"+issue+"/comments",
 					map[string]any{"ask_id": ask, "body": "Readable reply."}), http.StatusCreated)
-				rig.changeFollowers(t, brokerTestPerson, http.MethodDelete, "/api/v1/asks/"+ask, hiddenFollower, unknownFollower)
+				rig.changeFollowers(t, brokerTestPerson, http.MethodDelete, "/api/v1/asks/"+ask, hiddenFollower, unknownFollower, liveFollower)
 				rig.changeFollowers(t, brokerTestPerson, http.MethodPut, "/api/v1/asks/"+ask, hiddenFollower)
 				rig.followUnknown(t, brokerTestPerson, "/api/v1/asks/"+ask)
+				rig.changeFollowers(t, brokerTestPerson, http.MethodPut, "/api/v1/asks/"+ask, liveFollower)
 			}
 			want := []string{
-				"ask.follower_added -", "ask.follower_added " + shownFollower, "ask.follower_added " + unknown,
+				"ask.follower_added -", "ask.follower_added " + shownFollower, "ask.follower_added -", "ask.follower_added " + listed,
 				"reply " + strings.Join(visible, ","),
-				"ask.follower_removed -", "ask.follower_removed " + unknown,
-				"ask.follower_added -", "ask.follower_added " + unknown,
+				"ask.follower_removed -", "ask.follower_removed -", "ask.follower_removed " + listed,
+				"ask.follower_added -", "ask.follower_added -", "ask.follower_added " + listed,
 			}
 			inside := []string{
-				"ask.follower_added " + hiddenFollower, "ask.follower_added " + shownFollower, "ask.follower_added " + unknownFollower,
-				"reply " + strings.Join([]string{brokerTestSession, hiddenFollower, shownFollower, unknownFollower}, ","),
-				"ask.follower_removed " + hiddenFollower, "ask.follower_removed " + unknownFollower,
-				"ask.follower_added " + hiddenFollower, "ask.follower_added " + unknownFollower,
+				"ask.follower_added " + hiddenFollower, "ask.follower_added " + shownFollower, "ask.follower_added " + unknownFollower, "ask.follower_added " + liveFollower,
+				"reply " + strings.Join([]string{brokerTestSession, hiddenFollower, shownFollower, unknownFollower, liveFollower}, ","),
+				"ask.follower_removed " + hiddenFollower, "ask.follower_removed " + unknownFollower, "ask.follower_removed " + liveFollower,
+				"ask.follower_added " + hiddenFollower, "ask.follower_added " + unknownFollower, "ask.follower_added " + liveFollower,
 			}
 			for kind, ask := range questions {
 				if got := rig.followerEvents(t, issue, reader.login, ask); !slices.Equal(got, want) {
@@ -326,25 +352,26 @@ func TestAThreadsHiddenFollowersLeaveItsList(t *testing.T) {
 				}
 				return followers
 			}
-			visible, unknown := []string{shownFollower}, "-"
-			if reader.seesUnknown {
-				visible, unknown = append(visible, unknownFollower), unknownFollower
+			visible, listed := []string{shownFollower}, "-"
+			if reader.kind == "full" {
+				visible, listed = append(visible, liveFollower), liveFollower
 			}
 			base := "/api/v1/comments/" + root
 			rig.changeFollowers(t, brokerTestPerson, http.MethodPut, base, hiddenFollower, shownFollower)
 			rig.followUnknown(t, brokerTestPerson, base)
+			rig.changeFollowers(t, brokerTestPerson, http.MethodPut, base, liveFollower)
 			if got := list(reader.login); !slices.Equal(got, explicit(visible...)) {
 				t.Errorf("the reader's followers = %+v, want %v", got, visible)
 			}
-			inside := explicit(hiddenFollower, shownFollower, unknownFollower)
+			inside := explicit(hiddenFollower, shownFollower, unknownFollower, liveFollower)
 			inside[0].Title = "The hidden session's title"
 			if got := list(brokerTestPerson); !slices.Equal(got, inside) {
 				t.Errorf("the owner's followers = %+v, want %+v", got, inside)
 			}
-			rig.changeFollowers(t, brokerTestPerson, http.MethodDelete, base, hiddenFollower, unknownFollower)
+			rig.changeFollowers(t, brokerTestPerson, http.MethodDelete, base, hiddenFollower, unknownFollower, liveFollower)
 			want := []string{
-				"thread.follower_added -", "thread.follower_added " + shownFollower, "thread.follower_added " + unknown,
-				"thread.follower_removed -", "thread.follower_removed " + unknown,
+				"thread.follower_added -", "thread.follower_added " + shownFollower, "thread.follower_added -", "thread.follower_added " + listed,
+				"thread.follower_removed -", "thread.follower_removed -", "thread.follower_removed " + listed,
 			}
 			if got := rig.followerEvents(t, issue, reader.login, root); !slices.Equal(got, want) {
 				t.Errorf("the reader's events are\n%q, want\n%q", got, want)
@@ -698,6 +725,13 @@ func TestAKeyedFollowerWriteRefusesAHiddenAndAnUnknownSessionAlike(t *testing.T)
 			if after := followerStoredState(t, rig, issue, ask, root); after != before {
 				t.Error("a refused keyed write changed follower rows, events, nodes or tuples")
 			}
+			for _, row := range []struct {
+				method string
+				status int
+			}{{http.MethodPut, http.StatusOK}, {http.MethodDelete, http.StatusNoContent}} {
+				requireTaken(t, row.method+" a visible session", keyedRequest(t, rig.handler, row.method, "/api/v2/asks/"+ask+"/followers/"+shownFollower, nil,
+					writer.login, "taken-"+row.method), row.status)
+			}
 		})
 	}
 }
@@ -741,8 +775,63 @@ func TestAFollowerAddWaitsForASilentListener(t *testing.T) {
 	silent.Store(false)
 	expireStoredRoster(t, rig.served)
 	requireTaken(t, "add the live session again under its key", add(seenLiveOnly), http.StatusOK)
+	if rows := countRows(t, rig.database, `select count(*) from ask_followers where ask_id = $1::uuid and session_id = $2`, ask, seenLiveOnly); rows != 1 {
+		t.Errorf("the follow that was sent again after the outage left %d rows, want 1", rows)
+	}
+	listed := dispatchRequest(t, rig.handler, http.MethodGet, "/api/v1/asks/"+ask+"/followers", nil, followerReaders[0].login)
+	requireTaken(t, "list the followers after the outage", listed, http.StatusOK)
+	if !strings.Contains(listed.Body.String(), `"session_id":"`+seenLiveOnly+`"`) {
+		t.Errorf("after the outage the reader's followers are %s, want the live session among them", listed.Body)
+	}
 	for _, session := range []string{seenHiddenLive, seenNever} {
 		requireTaken(t, "add "+session+" again under its key", add(session), http.StatusBadRequest)
+	}
+}
+
+// TestAReplyMakesItsAgentFollowOnlyForThoseWhoSeeIt: a reply in a question's thread makes its agent a follower, with no
+// request that names it. A hidden agent that replied is in no answer of a reader outside its project, the answer to that
+// reader's own reply included. The visible agent beside it is in each list.
+func TestAReplyMakesItsAgentFollowOnlyForThoseWhoSeeIt(t *testing.T) {
+	t.Parallel()
+	for _, reader := range followerReaders {
+		t.Run(reader.login, func(t *testing.T) {
+			t.Parallel()
+			rig := newFollowerRig(t, reader)
+			for session, project := range map[string]string{hiddenFollower: privateTestProject, shownFollower: brokerTestProject} {
+				answer := liveNamedToken(rig.caller.jkt)
+				answer.Session, answer.Projects = session, []string{project}
+				rig.broker.Says("a-token-of-"+session, answer)
+			}
+			issue := rig.issue(t, brokerTestProject, "A question that agents answer", nil)
+			ask := createdID(t, rig.asPerson(t, http.MethodPost, "/api/v1/issues/"+issue+"/asks", map[string]any{"question": "Which day do we ship?"}))
+			at := "/api/v1/issues/" + issue + "/comments"
+			for _, session := range []string{hiddenFollower, shownFollower} {
+				requireTaken(t, "reply as "+session, rig.send(t, "a-token-of-"+session, http.MethodPost, at,
+					map[string]any{"ask_id": ask, "body": "An agent's reply."}), http.StatusCreated)
+			}
+			own := dispatchRequest(t, rig.handler, http.MethodPost, at, map[string]any{"ask_id": ask, "body": "The reader's own reply."}, reader.login)
+			requireTaken(t, "reply as the reader", own, http.StatusCreated)
+			if strings.Contains(own.Body.String(), hiddenFollower) {
+				t.Errorf("the answer to the reader's own reply names the hidden agent: %s", own.Body)
+			}
+			for _, path := range []string{
+				"/api/v1/asks/" + ask, "/api/v1/asks/" + ask + "/followers", "/api/v2/asks/" + ask + "?include=thread",
+				"/api/v1/references?kind=followed_by&from=dispatch://" + issue + "/ask/" + ask,
+				"/api/v1/issues/" + issue + "/events", "/api/v2/issues/" + issue + "/events?limit=200",
+			} {
+				for _, login := range []string{reader.login, brokerTestPerson} {
+					response := dispatchRequest(t, rig.handler, http.MethodGet, path, nil, login)
+					requireTaken(t, "GET "+path+" as "+login, response, http.StatusOK)
+					body := response.Body.String()
+					if named := strings.Contains(body, hiddenFollower); named != (login == brokerTestPerson) {
+						t.Errorf("%s names the hidden agent to %s: %t, want %t: %s", path, login, named, !named, body)
+					}
+					if !strings.Contains(body, shownFollower) {
+						t.Errorf("%s does not name the visible agent to %s: %s", path, login, body)
+					}
+				}
+			}
+		})
 	}
 }
 
@@ -866,10 +955,12 @@ func TestFollowerBodyActorDoesNotProveAnUnseenSession(t *testing.T) {
 			rig := newFollowerRig(t, member)
 			seedStoredSessions(t, rig.database, seenUnplaced)
 			refused := []string{hiddenFollower}
+			var lists []string
 			if member.kind == "restricted" {
 				refused = append(refused, seenUnplaced)
+				lists = []string{member.project}
 			}
-			token := mintPersonalToken(t, rig.handler, member.login, "body-named follower", nil).Token
+			token := mintPersonalToken(t, rig.handler, member.login, "body-named follower", nil, lists...).Token
 			issue := rig.issue(t, brokerTestProject, "Body-only follower identity", nil)
 			ask := createdID(t, rig.asPerson(t, http.MethodPost, "/api/v1/issues/"+issue+"/asks", map[string]any{"question": "Ship?"}))
 			root := createdID(t, rig.asPerson(t, http.MethodPost, "/api/v1/issues/"+issue+"/comments", map[string]any{"body": "A thread."}))
@@ -919,15 +1010,19 @@ func TestFollowerBodyActorDoesNotProveAnUnseenSession(t *testing.T) {
 
 // TestANewAgentFollowsItself holds that an agent which only the request's body names, and which has
 // no stored row, is taken for each kind of member and without the listener. Its first use makes its
-// row. From then on it is a limited member's own only where its history is complete.
+// row. A limited member's token that lists one project places the agent there. One that lists more
+// places it nowhere, and then the agent stays the member's own only where its history is complete.
 func TestANewAgentFollowsItself(t *testing.T) {
 	t.Parallel()
+	full, limited := followerReaders[0], followerReaders[1]
+	one, more := []string{brokerTestProject}, []string{brokerTestProject, secondPrivateProject}
 	for _, private := range []bool{false, true} {
 		for _, row := range []struct {
 			member   followerReader
+			lists    []string
 			complete bool
-		}{{followerReaders[0], false}, {followerReaders[1], false}, {followerReaders[1], true}} {
-			t.Run(fmt.Sprintf("private=%t/%s/complete=%t", private, row.member.login, row.complete), func(t *testing.T) {
+		}{{full, nil, false}, {limited, one, false}, {limited, more, false}, {limited, more, true}} {
+			t.Run(fmt.Sprintf("private=%t/%s/lists=%d/complete=%t", private, row.member.login, len(row.lists), row.complete), func(t *testing.T) {
 				t.Parallel()
 				rig := newSeenSessionsRig(t, nil, func(w http.ResponseWriter, r *http.Request) bool {
 					if r.URL.Path != "/v1/sessions" {
@@ -936,13 +1031,14 @@ func TestANewAgentFollowsItself(t *testing.T) {
 					http.Error(w, "listener restarting", http.StatusServiceUnavailable)
 					return true
 				})
+				seedMember(t, rig.database, rig.deps, limited.login, limited.kind, secondPrivateProject)
 				if private {
 					rig.makePrivate(t)
 				}
 				if row.complete {
 					storetest.CompleteSessionHistory(t, rig.database)
 				}
-				token := mintPersonalToken(t, rig.handler, row.member.login, "new agent", nil).Token
+				token := mintPersonalToken(t, rig.handler, row.member.login, "new agent", nil, row.lists...).Token
 				issue := rig.issue(t, brokerTestProject, "A new agent's follows", nil)
 				ask := createdID(t, rig.asPerson(t, http.MethodPost, "/api/v1/issues/"+issue+"/asks", map[string]any{"question": "Ship?"}))
 				root := createdID(t, rig.asPerson(t, http.MethodPost, "/api/v1/issues/"+issue+"/comments", map[string]any{"body": "A thread."}))
@@ -960,7 +1056,7 @@ func TestANewAgentFollowsItself(t *testing.T) {
 					}
 					body := map[string]any{"actor": model.Actor{Kind: "session", ID: agent}}
 					unfollowed, followedAgain := http.StatusNoContent, surface.put
-					if row.member.kind == "restricted" && !row.complete {
+					if row.member.kind == "restricted" && len(row.lists) > 1 && !row.complete {
 						unfollowed, followedAgain = http.StatusNotFound, http.StatusBadRequest
 					}
 					for _, step := range []struct {
@@ -987,7 +1083,7 @@ func TestANewAgentFollowsItself(t *testing.T) {
 
 func TestAFollowerReadDropsTheReadersEarlierFollow(t *testing.T) {
 	t.Parallel()
-	rig := newPrivateProjectRig(t, testServerOptions{lifetime: t.Context()})
+	rig := newPrivateProjectRig(t, testServerOptions{lifetime: t.Context(), envoyURL: liveFollowerListener(t)})
 	seedMember(t, rig.database, rig.deps, followerReaders[0].login, "full", "")
 	seedExec(t, rig.database, "the later-hidden follower", `insert into agent_sessions (id, project_key, placed_by_broker, person)
 		values ($1, $2, true, $3)`, hiddenFollower, privateTestProject, brokerTestPerson)
@@ -997,6 +1093,7 @@ func TestAFollowerReadDropsTheReadersEarlierFollow(t *testing.T) {
 	for _, base := range []string{"/api/v1/asks/" + ask, "/api/v1/comments/" + root} {
 		rig.changeFollowers(t, followerReaders[0].login, http.MethodPut, base, hiddenFollower)
 		rig.followUnknown(t, followerReaders[0].login, base)
+		rig.changeFollowers(t, followerReaders[0].login, http.MethodPut, base, liveFollower)
 	}
 	refs := "/api/v1/references?kind=followed_by&from=dispatch://" + issue + "/ask/" + ask
 	beforeRefs := dispatchRequest(t, rig.handler, http.MethodGet, refs, nil, followerReaders[0].login)
@@ -1013,27 +1110,24 @@ func TestAFollowerReadDropsTheReadersEarlierFollow(t *testing.T) {
 	} {
 		response := dispatchRequest(t, rig.handler, http.MethodGet, path, nil, followerReaders[0].login)
 		requireTaken(t, "read after the session becomes hidden", response, http.StatusOK)
-		if strings.Contains(response.Body.String(), hiddenFollower) || !strings.Contains(response.Body.String(), unknownFollower) {
-			t.Errorf("%s preserves a reader-added hidden session or loses the unknown id: %s", path, response.Body)
+		body := response.Body.String()
+		if strings.Contains(body, hiddenFollower) || strings.Contains(body, unknownFollower) || !strings.Contains(body, liveFollower) {
+			t.Errorf("%s shows a follower that the reader's own list lacks, or loses the live one: %s", path, body)
 		}
 	}
 	afterRefs := dispatchRequest(t, rig.handler, http.MethodGet, refs, nil, followerReaders[0].login)
 	afterEdges := decodeBody[struct {
 		Edges []model.GraphEdge `json:"edges"`
 	}](t, afterRefs).Edges
-	var beforeUnknown, afterUnknown *model.GraphEdge
-	for index := range beforeEdges {
-		if beforeEdges[index].Node.ID == unknownFollower {
-			beforeUnknown = &beforeEdges[index]
+	liveEdge := func(edges []model.GraphEdge) *model.GraphEdge {
+		index := slices.IndexFunc(edges, func(edge model.GraphEdge) bool { return edge.Node.ID == liveFollower })
+		if index < 0 {
+			return nil
 		}
+		return &edges[index]
 	}
-	for index := range afterEdges {
-		if afterEdges[index].Node.ID == unknownFollower {
-			afterUnknown = &afterEdges[index]
-		}
-	}
-	if beforeUnknown == nil || afterUnknown == nil || !reflect.DeepEqual(beforeUnknown, afterUnknown) {
-		t.Errorf("an unknown follower's reference metadata changed: before=%+v after=%+v", beforeUnknown, afterUnknown)
+	if before, after := liveEdge(beforeEdges), liveEdge(afterEdges); before == nil || after == nil || !reflect.DeepEqual(before, after) {
+		t.Errorf("the reference metadata of a live follower changed: before=%+v after=%+v", before, after)
 	}
 	for _, base := range []string{"/api/v1/asks/" + ask, "/api/v1/comments/" + root} {
 		rig.changeFollowers(t, brokerTestPerson, http.MethodDelete, base, hiddenFollower)
@@ -1043,9 +1137,9 @@ func TestAFollowerReadDropsTheReadersEarlierFollow(t *testing.T) {
 	}{
 		{ask, "ask"}, {root, "thread"},
 	} {
-		want := []string{row.prefix + ".follower_added -", row.prefix + ".follower_added " + unknownFollower, row.prefix + ".follower_removed -"}
+		want := []string{row.prefix + ".follower_added -", row.prefix + ".follower_added -", row.prefix + ".follower_added " + liveFollower, row.prefix + ".follower_removed -"}
 		if got := rig.followerEvents(t, issue, followerReaders[0].login, row.subject); !slices.Equal(got, want) {
-			t.Errorf("an old addition or another actor's removal retained the reader's hidden id: got=%q want=%q", got, want)
+			t.Errorf("an old addition or another actor's removal retained an id that the reader's list lacks: got=%q want=%q", got, want)
 		}
 	}
 }

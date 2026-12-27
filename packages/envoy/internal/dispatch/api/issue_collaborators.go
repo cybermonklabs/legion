@@ -162,14 +162,14 @@ func (s *server) issueCollaboratorsOf(ctx context.Context, key string) (issueCol
 		return issueCollaborators{}, fmt.Errorf("read issue role holders by session: %w", err)
 	}
 	held.addStored(stored.Holders...)
-	if err := dropHiddenCollaborators(ctx, tx, viewer, sessions, held); err != nil {
-		return issueCollaborators{}, err
-	}
-	agents, err := s.collaboratorAgents(ctx, tx, viewer, sessions, roleHolderAgentsOf(key, held))
-	if err != nil {
-		return issueCollaborators{}, err
-	}
 	if err := tx.Commit(ctx); err != nil {
+		return issueCollaborators{}, err
+	}
+	if err := s.dropHiddenCollaborators(ctx, viewer, sessions, held); err != nil {
+		return issueCollaborators{}, err
+	}
+	agents, err := s.collaboratorAgents(ctx, s.deps.Store.Pool, viewer, sessions, roleHolderAgentsOf(key, held))
+	if err != nil {
 		return issueCollaborators{}, err
 	}
 	return issueCollaborators{
@@ -180,8 +180,8 @@ func (s *server) issueCollaboratorsOf(ctx context.Context, key string) (issueCol
 	}, nil
 }
 
-func dropHiddenCollaborators(
-	ctx context.Context, q store.Queryer, viewer model.Viewer, sessions map[string]*collaboratorTally, held collaboratorRoleHolders,
+func (s *server) dropHiddenCollaborators(
+	ctx context.Context, viewer model.Viewer, sessions map[string]*collaboratorTally, held collaboratorRoleHolders,
 ) error {
 	if viewerSeesEveryRow(viewer) {
 		return nil
@@ -195,7 +195,7 @@ func dropHiddenCollaborators(
 			ids = append(ids, pair.Session)
 		}
 	}
-	seen, err := visibleSessions(ctx, q, ids, viewer)
+	seen, err := s.sessionsInList(ctx, ids, viewer)
 	if err != nil {
 		return fmt.Errorf("read which collaborators the caller sees: %w", err)
 	}

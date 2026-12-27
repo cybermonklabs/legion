@@ -10,7 +10,7 @@ as $$
    where t.anchor->>'artifact_id' = document_id
      and t.anchor->>'block_id' is not null
      and t.anchor->>'block_id' <> ''
-     and ((("t"."project_key" = any(((select public.dispatch_viewer_projects()))::text[]) or ("t"."project_key" is null and (((select public.dispatch_viewer_open())) or ("t"."owner" is not null and "t"."parties" && ((select public.dispatch_viewer_parties()))::text[])))) and ("t"."reader_person" is null or ('person:' || "t"."reader_person") = any(((select public.dispatch_viewer_parties()))::text[]))))
+     and (("t"."project_key" = any(((select public.dispatch_viewer_projects()))::text[]) or ("t"."project_key" is null and ((select public.dispatch_viewer_open())))))
 $$;
 revoke all on function public.dispatch_ask_block_anchor_keys(text) from public;
 grant execute on function public.dispatch_ask_block_anchor_keys(text) to dispatch_app;
@@ -23,7 +23,7 @@ as $$
    where t.anchor->>'artifact_id' = document_id
      and t.anchor->>'block_id' is not null
      and t.anchor->>'block_id' <> ''
-     and ((("t"."project_key" = any(((select public.dispatch_viewer_projects()))::text[]) or ("t"."project_key" is null and (((select public.dispatch_viewer_open())) or ("t"."owner" is not null and "t"."parties" && ((select public.dispatch_viewer_parties()))::text[])))) and ("t"."reader_person" is null or ('person:' || "t"."reader_person") = any(((select public.dispatch_viewer_parties()))::text[]))) and (("t"."target_project_keys" <@ ((select public.dispatch_viewer_projects()))::text[]) or ("t"."target_project_keys" is null and ((select public.dispatch_viewer_open())))) and ((not "t"."target_owner_required" or ((select public.dispatch_viewer_open())) or "t"."target_parties" && ((select public.dispatch_viewer_parties()))::text[]) or ("t"."target_owner_required" is null and ((select public.dispatch_viewer_open())))))
+     and (("t"."project_key" = any(((select public.dispatch_viewer_projects()))::text[]) or ("t"."project_key" is null and ((select public.dispatch_viewer_open())))))
 $$;
 revoke all on function public.dispatch_comment_block_anchor_keys(text) from public;
 grant execute on function public.dispatch_comment_block_anchor_keys(text) to dispatch_app;

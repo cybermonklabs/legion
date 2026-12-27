@@ -20,6 +20,10 @@ type knownSessions struct {
 	Sessions []knownSession `json:"sessions"`
 }
 
+var knownSessionsEveryRow = `(` + access.ViewerFlag("$2", "all") + ` or (` + access.ViewerFlag("$2", "open") + ` and not ` + access.ViewerFlag("$2", "private") + `))`
+
+// knownSessionsStatement answers an id with no stored row as sessionsInList does. What names such an id can be a follow
+// that the lists keep from the reader.
 var knownSessionsStatement = `
 	with listed as (
 		select distinct on (entry->>'session_id')
@@ -27,14 +31,17 @@ var knownSessionsStatement = `
 		from route_roster roster, jsonb_array_elements(roster.sessions) entry
 		order by entry->>'session_id'
 	)
-	select asked.id, case when ` + access.ViewerFlag("$2", "all") + ` or (` + access.ViewerFlag("$2", "open") + ` and not ` + access.ViewerFlag("$2", "private") + `) then listed.title
+	select asked.id, case when ` + knownSessionsEveryRow + ` then listed.title
 		when stored.present then stored.title
 		when ` + access.SessionContentClause("asked.id", "$2") + ` then listed.title end
 	from unnest($1::text[]) with ordinality as asked (id, position)
 	cross join lateral (select 'session:' || asked.id as target offset 0) addressed
 	left join listed on listed.id = asked.id
 	left join lateral public.session_title_readable(asked.id, $2::jsonb) stored on true
-	where ` + access.SessionClause("asked.id", "$2") + ` and (listed.id is not null
+	where ` + access.SessionClause("asked.id", "$2") + `
+	  and (` + knownSessionsEveryRow + ` or listed.id is not null or asked.id = $2::jsonb->>'session'
+	   or exists (select from public.agent_sessions kept where kept.id = asked.id))
+	  and (listed.id is not null
 	   or asked.id in (select e.actor->>'id' from events e
 	                   where e.id = any(array(select found.id from public.dispatch_session_last_event_keys($1::text[]) found)))
 	   or exists (select 1 from messages m

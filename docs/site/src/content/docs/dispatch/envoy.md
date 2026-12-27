@@ -376,6 +376,7 @@ All of them are kept in the stream. Some are also delivered straight to an agent
   and so does `dispatch follow --comment <id>` (`PUT` on the same path), which also lets a session
   hear a thread it never wrote in.
   Each change appends `thread.follower_added` or `thread.follower_removed`, naming the thread's root comment (`comment_id`), the session and who made the change (`by`).
+  For a reader who may not see the session, the event leaves the session out.
   A person can move any session they can see, which then hears of it on its inbox topic.
   An ask's thread is the ask's: its comments answer `409 ASK_THREAD`, and `dispatch unfollow --ask <id>` leaves it.
 - The session holding an issue's claim gets, on its own inbox topic, a person's answers,
@@ -397,6 +398,8 @@ A session that only the request's `actor` names can follow itself, also when Dis
 It gets the same `400 FOLLOWER_INPUT` if Dispatch holds a session with that ID and the caller cannot see it.
 While the Envoy listener does not answer, adding another session whose ID only the listener's session list could show returns `503 ENVOY_UNAVAILABLE` or `503 ENVOY_REFILLING`, and the caller can send the request again.
 Unfollowing for a session that the caller cannot see returns `404 FOLLOWER_NOT_FOUND`, and the session stays following.
+If Dispatch has not recorded a session's use, a follower list shows that session to a caller who sees every project, and to another caller only if `GET /api/v1/agents` lists it for them.
+While the Envoy listener does not answer, the list leaves such a session out for that other caller, and unfollowing it returns the same `404`.
 Unfollowing an ask or leaving a comment thread can still remove an older entry with an invalid ID.
 Dispatch skips an invalid stored direct destination without dropping the event for its other recipients.
 

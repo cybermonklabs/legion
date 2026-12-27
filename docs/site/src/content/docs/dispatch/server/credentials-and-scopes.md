@@ -532,19 +532,21 @@ A handler can read the grants again, as the result routes do above, without drop
 The gate holds every read by that token, and every write by a credential that names no project, as it holds any other request.
 A deployment that holds no private project and no restricted member answers every request as before: an open viewer sees every row while no project is private, and the gate reads no row for it.
 
-- `sightPath`: the path names one row, an issue, a project, a document, an ask, a comment, a message or a check result, or, for the upload into an agent's conversation, the session, held to the rule that reads that conversation's files.
+- `sightPath`: the path names one row, an issue, a project, a document, an ask, a comment, a message, a check result, a handoff or a broadcast.
   For a caller that does not see every row, a row it does not see and a row nobody holds get one answer from the gate, before the project check, the body's decoder, the idempotency key or the route read anything: a 404 with the code the route answers for a missing row of that kind, or, on a write by a credential that names one project, the project check's `403 PROJECT_SCOPE`.
-  So the upload's `400 INVALID_SESSION_ID` for a malformed session id reaches only a caller that sees every row.
+  A session whose credential proves it can still accept and answer a message that was sent to it and that it may not read.
   An ask its path names by its id, and the issue a comment's create names, are judged instead by the hidden-target check in front of the gate, the one check of that row: it hands a request for a row its caller does not see on, marked, so the route answers it exactly as it answers a missing row, the decoder's refusal included, and the gate reads no second check of it.
   A check result is also held to the project of the issue its check belongs to.
-  A route that admits a bearer alone answers a browser its own refusal, whatever row its path names.
+  A route that admits a bearer alone answers a signed-in browser as the gate answers any other caller while the path names a row that the browser does not see, and otherwise with its own refusal.
 
-- `sightFiltered`: the handler's statements bind the viewer themselves: search, the search records, the search coverage, the answerer and `GET /api/v2/issues`; or each member of a batch read runs its own route's gate.
+- `sightFiltered`: the path names no row that the gate holds, and the route's statements return only what the caller sees: the lists, the Inbox, the marks, the event feeds, search and the agents' conversations among them.
+  The row security of the database holds each row to the request's viewer ([the store's README](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/README.md)), and a statement whose rows that cannot decide alone binds the viewer itself.
+  Each member of a batch read runs its own route's gate.
+  An upload into an agent's conversation checks the session in front of the handler: a limited member who may not see it gets `404 NOT_FOUND`, as for a session that does not exist, before the file is read.
 
-- `sightUntilPrivate`: no statement holds the route's rows to the viewer yet.
-  The gate admits every full member, whatever is private, and answers a restricted member `403 RESTRICTED_MEMBER`, so the class refuses no caller this deployment serves today and the route answers a full member as it did before the gate;
-  what the route's own reads hold they still hold, such as the prefix layer's document clause.
-  A later slice holds each of these rows to the projects its caller sees, which is what an outside collaborator needs and this class does not give.
+- `sightUntilPrivate`: the route's answer can hold something that is not yet held to the projects its caller sees, such as the priorities, the lenses, the deploys, the merge window's decisions and an agent's live stream.
+  The gate admits every full member, whatever is private, and answers a restricted member `403 RESTRICTED_MEMBER`.
+  What the route's own reads hold they still hold.
   `GET /ws/live` and `GET /ws/doc/{room}` apply the same rule when the socket opens only, and refuse a restricted member there alone.
   After that, the live socket's heartbeat re-checks the credential;
   the document socket's heartbeat re-checks its browser credential and whether its person still reads the room's document project (`signInStillReadsRoom`).
@@ -553,7 +555,7 @@ A deployment that holds no private project and no restricted member answers ever
   a replay whose log was reset ends with `behind` rather than using the replacement log's rows.
   Scoped delivery reads and agent replay retries use the renewed viewer.
   Document admission also renews its viewer if access changes during the room check.
-  These steps do not change which rows the queries can read.
+  Each query of the feed returns only the events that the renewed viewer sees.
 
 - `sightOpenOnly`: `403 RESTRICTED_MEMBER` to a restricted member: the merge bot, the forward-merge read, GitHub's reads, the credential decisions but a personal token's mint and change, the revoke of a credential grant and the deployment's own writes.
   The GitHub proxy (`/api/github/rest/`) refuses a restricted member the same way.
@@ -568,7 +570,8 @@ A deployment that holds no private project and no restricted member answers ever
 - `sightOwn` and `sightDeployment`: the caller's own rows, and rows of no project or conversation.
 
 An id written short (the prefix layer) names only rows the caller sees, so a prefix of a row it does not see matches nothing.
-A kept comment list or event feed is keyed by the projects its caller sees.
+An event feed that is kept is keyed by the projects its caller sees.
+A kept comment list is shared by the full members who see the same projects, and a limited member has a list of their own.
 A limited member's event feed includes a person in `thread_logins` only if that person is visible on a readable item in the event's project now.
 This also applies to older pages: adding or removing the naming evidence can change the people listed on a stored event.
 Limited feeds are not cached.

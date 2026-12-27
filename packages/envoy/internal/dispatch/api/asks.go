@@ -687,11 +687,7 @@ func (s *server) writeAskEdit(ctx context.Context, tx pgx.Tx, ledger *docs.Ledge
 	var askNode graphstore.Uncaused
 	if askWordsChanged(previous, ask) {
 		askNode, err = graphstore.PlanChangedForRun(ctx, editedAt, actor, func() (graphstore.Node, error) {
-			var project string
-			var parties []string
-			err := tx.QueryRow(ctx, `
-				select coalesce(project_key, ''), coalesce(parties, '{}'::text[]) from asks where id = $1
-			`, ask.ID).Scan(&project, &parties)
+			project, parties, err := graphstore.ScopeOf(ctx, tx, ask.IssueKey, ask.ArtifactID)
 			if err != nil {
 				return graphstore.Node{}, err
 			}
@@ -837,7 +833,12 @@ func (s *server) listOpenAsks(w http.ResponseWriter, r *http.Request) {
 		since = &value
 	}
 
-	clock, args := `statement_timestamp()`, []any{sessionID, since, project}
+	author, err := s.sessionToRead(r.Context(), sessionID)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	clock, args := `statement_timestamp()`, []any{author, since, project}
 	cut, atCut := asof.CutFrom(r.Context())
 	if atCut {
 		clock, args = `$4::timestamptz`, append(args, cut.Time())

@@ -48,7 +48,7 @@ func TestOpenAsksListAQuestionWhoseKeysAreEmpty(t *testing.T) {
 		if _, err := tx.Exec(t.Context(), `set local session_replication_role = replica`); err != nil {
 			return err
 		}
-		_, err := tx.Exec(t.Context(), `update asks set project_key = null, owner = null, parties = null`)
+		_, err := tx.Exec(t.Context(), `update asks set project_key = null`)
 		return err
 	}); err != nil {
 		t.Fatal(err)

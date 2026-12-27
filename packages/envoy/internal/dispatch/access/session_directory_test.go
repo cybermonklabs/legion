@@ -41,7 +41,8 @@ func TestRosterSessionsMatchTheScalarVisibilityRule(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			want := slices.Clone(row.want)
 			slices.Sort(want)
-			for _, sql := range []string{RosterSessionsSQL, `select listed.id from unnest($1::text[]) listed(id) where ` + SessionClause("listed.id", "$2")} {
+			ask := func(sql string) []string {
+				t.Helper()
 				rows, err := database.Pool.Query(ctx, sql, ids, VisibilityArgument(row.viewer))
 				if err != nil {
 					t.Fatal(err)
@@ -51,9 +52,16 @@ func TestRosterSessionsMatchTheScalarVisibilityRule(t *testing.T) {
 					t.Fatal(err)
 				}
 				slices.Sort(got)
-				if !slices.Equal(got, want) {
+				return got
+			}
+			for _, sql := range []string{`select id from (` + RosterSessionsSQL + `) listed`, `select listed.id from unnest($1::text[]) listed(id) where ` + SessionClause("listed.id", "$2")} {
+				if got := ask(sql); !slices.Equal(got, want) {
 					t.Errorf("sessions=%v; want %v", got, want)
 				}
+			}
+			recorded := slices.DeleteFunc(slices.Clone(want), func(id string) bool { return id == "missing" })
+			if got := ask(`select id from (` + RosterSessionsSQL + `) listed where recorded`); !slices.Equal(got, recorded) {
+				t.Errorf("sessions with a stored row=%v; want %v", got, recorded)
 			}
 		})
 	}

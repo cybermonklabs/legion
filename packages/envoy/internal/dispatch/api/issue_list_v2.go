@@ -59,6 +59,11 @@ func newChangedAfterPageV2(items []issueListItemV2, query pageQuery, through int
 }
 
 func (s *server) writeIssueListPageV2(w http.ResponseWriter, r *http.Request, page issueListPageV2) {
+	if copiesContent(r.Context()) {
+		for index := range page.Items {
+			collectIssueSummary(r.Context(), &page.Items[index].IssueSummary)
+		}
+	}
 	if reader := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r)); reader != nil {
 		for index := range page.Items {
 			componentsReasonOf(reader, &page.Items[index].IssueSummary)

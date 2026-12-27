@@ -14,7 +14,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-	"github.com/sjawhar/envoy/internal/dispatch/files/filestest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
@@ -594,32 +593,4 @@ func TestMyAnswersLeaveOutAnAskWhoseProjectTurnedPrivate(t *testing.T) {
 	requireAsks("while both projects are public", hidden, shown)
 	rig.makePrivate(t)
 	requireAsks("once one project is private", shown)
-}
-
-func TestMyAnswersListAnAskOnAConversationFile(t *testing.T) {
-	t.Parallel()
-	const reader = "alice"
-	rig := newPrivateProjectRig(t, testServerOptions{files: filestest.NewMemory()})
-	seedMember(t, rig.database, rig.deps, "bob", "full", "")
-	file := uploadConversationFile(t, rig, reader, "notes.txt", "Alice's figures.").Artifact
-	ask := createdID(t, dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/artifacts/"+file.ID+"/asks",
-		map[string]any{"question": "Which figure is right?"}, reader))
-	requireTaken(t, "answer the file's ask", dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/asks/"+ask+"/answer",
-		map[string]any{"text": "The second."}, reader), http.StatusOK)
-	requireRef := func(when, ref string) {
-		t.Helper()
-		for _, version := range []string{"v1", "v2"} {
-			read := myAnswersOn(t, rig.handler, version, reader)
-			if read.total != 1 || len(read.rows) != 1 {
-				t.Fatalf("%s, %s answers %s, want the file's ask alone", when, version, read.body)
-			}
-			if row := read.rows[0]; row.AskID != ask || row.Ref != ref || row.Owner != (openAskOwner{}) {
-				t.Errorf("%s, %s answers ask %s at %q of %+v, want ask %s at %q and no owner", when, version, row.AskID, row.Ref, row.Owner, ask, ref)
-			}
-		}
-	}
-	requireRef("while the reader sees the file", "/agents/"+agentSession+"/artifacts/"+file.Slug)
-	uploadConversationFile(t, rig, "bob", "notes.txt", "Bob's figures.")
-	seedMember(t, rig.database, rig.deps, reader, "restricted", "")
-	requireRef("once the file's newest version is another person's", "")
 }

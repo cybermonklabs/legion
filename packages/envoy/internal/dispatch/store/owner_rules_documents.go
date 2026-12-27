@@ -12,9 +12,9 @@ const OwnerNumbersArtifactVersion OwnerRule = "number a file's next version acro
 // reading its content. No routing metadata is returned before that exact version passes row security.
 const OwnerReadsVersionAddress OwnerRule = "resolve the address of a visible file version"
 
-// OwnerMaintainsDocumentAnchors moves the anchors of a document's asks and comments with the text
-// of a permitted write, and finds the rows whose marks a table edit would remove. An anchor that the
-// writer cannot see must follow the text too. The writer is told only of rows its own read returns.
+// OwnerMaintainsDocumentAnchors searches a document's asks and comments by the document of their anchor, for the write
+// that moves an anchor with its text or removes its table row. Row security gives a request no index for that search,
+// and an anchor is always on a document of its row's own project.
 const OwnerMaintainsDocumentAnchors OwnerRule = "maintain the anchors of a document's asks and comments"
 
 // OwnerMaintainsDocumentWork reads and changes only a permitted document write's compaction

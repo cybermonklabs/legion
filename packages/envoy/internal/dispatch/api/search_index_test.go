@@ -385,8 +385,9 @@ func TestSearchMeaningLegsUseTheHNSWIndexNotASequentialScan(t *testing.T) {
 		issueEmbeddingText(title, spec): angledVector(0.9, 2),
 	}}
 	handler, database, _ := newTestServer(t, testServerOptions{embedder: embedder})
-	createInteractionIssue(t, handler, "IDX1", title, spec)
+	issue := createInteractionIssue(t, handler, "IDX1", title, spec)
 	processAllPending(t, database, embedder)
+	seedCommentsOverTime(t, database, issue.Key)
 
 	root, planJSON := meaningQueryPlan(t, database, embedder)
 
@@ -426,6 +427,17 @@ var searchMeaningArmIndexes = map[string]string{
 	"issue":   "embeddings_cosine_issue",
 	"ask":     "embeddings_cosine_ask_part",
 	"message": "embeddings_cosine_message_block",
+}
+
+// seedCommentsOverTime gives search_items enough rows for a lookup by kind and id to cost least in its primary key. Over
+// one item, search_items_kind_written_at costs the same.
+func seedCommentsOverTime(t *testing.T, database *store.Store, issue string) {
+	t.Helper()
+	seedExec(t, database, "comments a minute apart", `
+		insert into comments (issue_key, author, body, created_at)
+		select $1, '{"kind":"user","id":"alice"}', 'Remark ' || n, now() - n * interval '1 minute'
+		  from generate_series(1, 40) n`, issue)
+	drainThenAnalyze(t, t.Context(), database, "analyze search_items")
 }
 
 func meaningQueryPlan(t *testing.T, database *store.Store, embedder embed.Embedder) (planNode, []byte) {
@@ -585,6 +597,7 @@ func TestTheScopedMeaningStatementReadsTheProjectIndex(t *testing.T) {
 	crowd := createIssueMessage(t, handler, loud.Key, map[string]any{"body": "Another project's message."}, "alice")
 	crowdOneItemsWindows(t, database, embedder, "message", "message/"+crowd.ID, "LOUD", searchWindowCandidates+1, angledVector(0.9, 1))
 	processAllPending(t, database, embedder)
+	seedCommentsOverTime(t, database, issue.Key)
 	if err := testdb.ExecSetupMaintenance(context.Background(), database.Pool, "analyze embeddings"); err != nil {
 		t.Fatalf("analyze embeddings: %v", err)
 	}
@@ -664,8 +677,9 @@ func TestSearchMeaningIssueArmTakesItsIssuesBeforeItsJoin(t *testing.T) {
 		issueEmbeddingText(title, spec): angledVector(0.9, 2),
 	}}
 	handler, database, _ := newTestServer(t, testServerOptions{embedder: embedder})
-	createInteractionIssue(t, handler, "IARM", title, spec)
+	issue := createInteractionIssue(t, handler, "IARM", title, spec)
 	processAllPending(t, database, embedder)
+	seedCommentsOverTime(t, database, issue.Key)
 	recordEmbeddingProjectKeyFill(t, database, true)
 	index := searchMeaningArmIndexes["issue"]
 

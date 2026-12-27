@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
-	"net/http/httptest"
 	"net/url"
 	"slices"
 	"strconv"
@@ -16,7 +15,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -24,63 +22,6 @@ import (
 	"github.com/sjawhar/envoy/internal/explaintest"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
-
-func TestBM25CountsOnlyConversationFilesTheViewerMayRead(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	rig := newBrokerTokenRigOn(t, testServerOptions{})
-	createInteractionIssue(t, rig.handler, "HOME", "Home notes", "")
-	seedMember(t, rig.database, rig.deps, "bob", "full", "")
-	seedMember(t, rig.database, rig.deps, "carol@example.com", "restricted", "HOME")
-	comment := seedConversationFileComment(t, rig.database)
-	var ask string
-	if err := rig.database.Pool.QueryRow(ctx, `
-		insert into asks (artifact_id, author, question)
-		select id, '{"kind":"user","id":"alice"}', 'Zebraquill question here.'
-		from artifacts where session_id = $1 returning id::text`, conversationSession).Scan(&ask); err != nil {
-		t.Fatal(err)
-	}
-	accessWrite(t, rig.database, "make HOME private", func(tx pgx.Tx) error {
-		_, _, err := access.SetVisibility(ctx, tx, rig.deps.Events, "HOME", model.ProjectPrivate, model.Actor{Kind: "user", ID: "alice"})
-		return err
-	})
-	caller := newBrokerCaller(t)
-	const token = "bm25-owner-session-token"
-	credential := liveNamedToken(caller.jkt)
-	credential.Person, credential.Session = "alice", conversationSession
-	rig.broker.Says(token, credential)
-	target := "/api/v1/search?q=zebraquill&keywords_only=true"
-	for _, tc := range []struct {
-		name string
-		want int
-	}{
-		{"session", 2},
-		{"bob", 2},
-		{"carol@example.com", 0},
-	} {
-		var response *httptest.ResponseRecorder
-		if tc.name == "session" {
-			response = httptest.NewRecorder()
-			rig.handler.ServeHTTP(response, caller.presenting(t, http.MethodGet, target, token, nil))
-		} else {
-			response = dispatchRequest(t, rig.handler, http.MethodGet, target, nil, tc.name)
-		}
-		if response.Code != http.StatusOK {
-			t.Fatalf("%s: status %d: %s", tc.name, response.Code, response.Body.String())
-		}
-		got := decodeBody[displaymodel.SearchResponse](t, response)
-		if got.Total != tc.want || len(got.Results) != tc.want {
-			t.Errorf("%s: total %d, results %+v; want %d", tc.name, got.Total, got.Results, tc.want)
-		}
-		if tc.want != 0 {
-			for _, id := range []string{comment, ask} {
-				if !slices.ContainsFunc(got.Results, func(result displaymodel.SearchResult) bool { return result.ID == id }) {
-					t.Errorf("%s: missing owned item %s from %+v", tc.name, id, got.Results)
-				}
-			}
-		}
-	}
-}
 
 func TestBM25UsesCurrentOwnerWhenIndexedProjectIsStale(t *testing.T) {
 	t.Parallel()

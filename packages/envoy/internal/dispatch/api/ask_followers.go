@@ -15,7 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
@@ -86,7 +85,7 @@ func (s *server) listAskFollowers(w http.ResponseWriter, r *http.Request) {
 			s.writeHandlerError(w, r, err)
 			return
 		}
-		if err := projectAskFollowers(r.Context(), s.deps.Store.Pool, viewer, []askFollowerList{{ask: ask, followers: &followers}}); err != nil {
+		if err := s.projectAskFollowers(r.Context(), viewer, []askFollowerList{{ask: ask, followers: &followers}}); err != nil {
 			s.writeHandlerError(w, r, err)
 			return
 		}
@@ -99,14 +98,14 @@ type askFollowerList struct {
 	followers *[]model.AskFollower
 }
 
-func projectAskFollowers(ctx context.Context, q store.Queryer, viewer model.Viewer, lists []askFollowerList) error {
+func (s *server) projectAskFollowers(ctx context.Context, viewer model.Viewer, lists []askFollowerList) error {
 	var sessions []string
 	for _, list := range lists {
 		for _, follower := range *list.followers {
 			sessions = append(sessions, follower.SessionID)
 		}
 	}
-	seen, err := visibleSessions(asof.WithoutCut(ctx), q, sessions, viewer)
+	seen, err := s.sessionsInList(ctx, sessions, viewer)
 	if err != nil {
 		return err
 	}
@@ -201,7 +200,9 @@ const followerAddScope = "The caller names a session that they can see: one that
 	"same 400. An id that Dispatch has never seen is then a new agent and is taken."
 
 const followerRemoveScope = "A session the caller cannot see answers 404 FOLLOWER_NOT_FOUND and stays following, also " +
-	"where only the request's actor names it. A credential's proven session always unfollows itself."
+	"where only the request's actor names it. For a caller who does not see every project, that includes a session " +
+	"whose use Dispatch has not recorded, unless GET /agents lists it for them: while the Envoy listener does not " +
+	"answer, nothing lists it. A credential's proven session always unfollows itself."
 
 type followerCaller struct {
 	actor         model.Actor
@@ -385,14 +386,20 @@ func (s *server) seesFollower(ctx context.Context, caller followerCaller, sessio
 	case !itself && !caller.human && !caller.person:
 		// askFollowerActor refuses this caller every session but its own, so nothing here depends on the id.
 		return true, nil
-	case follow && !itself:
+	case !follow && viewerSeesEveryRow(viewer):
+		return true, nil
+	case !follow:
+		// While the listener is silent, a list leaves out each id that only the live list could show. The removal answers
+		// as the list does, so it takes that id as one that does not follow.
+		seen, _, err := s.seenSessionsOrSilence(ctx, []string{sessionID})
+		return seen[sessionID], err
+	case !itself:
 		seen, err := s.seenSessions(ctx, []string{sessionID})
 		return seen[sessionID], err
 	}
 	ctx = asof.WithoutCut(ctx)
-	// A follower whose session has ended can have no stored row, and the session list's rule still shows it to a full member.
 	seen, err := s.projectVisibleSessions(ctx, []string{sessionID}, viewer)
-	if err != nil || seen[sessionID] || !follow {
+	if err != nil || seen[sessionID] {
 		return seen[sessionID], err
 	}
 	stored, err := s.sessionIsStored(ctx, sessionID)

@@ -12,6 +12,7 @@ alter function public.dispatch_search_coverage(text) parallel safe;
 alter function public.dispatch_session_reader_person(text, timestamptz, boolean) parallel safe;
 alter function public.dispatch_writer_keys(jsonb, text, text, boolean, text, text) parallel safe;
 alter function public.dispatch_title_writer_keys(jsonb, text, text, boolean, text, text) parallel safe;
+alter function public.dispatch_issue_inheritance(text[], timestamptz) parallel safe;
 
 create or replace function public.dispatch_search_items_statement(mode text, index_name text, by_items boolean, by_ids boolean)
 returns text
@@ -110,28 +111,4 @@ begin
   if mode <> 'status' then statement := statement || ' limit $12'; end if;
   return statement;
 end
-$$;
-
-create or replace function public.dispatch_search_coverage_author_visible(window_kind text, window_id text)
-returns boolean
-language sql stable parallel safe security definer
-set search_path = pg_catalog, public, pg_temp
-as $$
-  select $1 in ('comment_block', 'ask_part')
-    and not exists (
-      select from public.graph_nodes n
-       where n.kind = case $1 when 'comment_block' then 'comment' when 'ask_part' then 'ask' end
-         and n.id = split_part(split_part($2, '#', 1), '/', 2)
-         and n.visibility = 'author'
-         and coalesce(nullif(lower(btrim(n.made_by ->> 'owner', E' \t\n\x0b\f\r')), ''),
-               case when n.made_by ->> 'kind' = 'user' then lower(btrim(n.made_by ->> 'id', E' \t\n\x0b\f\r')) end, '')
-             is distinct from public.dispatch_viewer_person())
-    and not exists (
-      select from public.comments c
-       where $1 = 'comment_block' and c.id::text = split_part(split_part($2, '#', 1), '/', 2)
-         and c.reader_person is not null and c.reader_person is distinct from public.dispatch_viewer_person())
-    and not exists (
-      select from public.asks a
-       where $1 = 'ask_part' and a.id::text = split_part(split_part($2, '#', 1), '/', 2)
-         and a.reader_person is not null and a.reader_person is distinct from public.dispatch_viewer_person())
 $$;

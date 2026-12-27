@@ -127,11 +127,11 @@ type roleHolderAnswer[A any] interface {
 	seenBy(seen map[string]bool) A
 }
 
-func visibleRoleHolderAnswer[A roleHolderAnswer[A]](ctx context.Context, q store.Queryer, viewer model.Viewer, answer A) (A, error) {
+func visibleRoleHolderAnswer[A roleHolderAnswer[A]](ctx context.Context, s *server, viewer model.Viewer, answer A) (A, error) {
 	if viewerSeesEveryRow(viewer) {
 		return answer, nil
 	}
-	seen, err := visibleSessions(ctx, q, answer.sessions(), viewer)
+	seen, err := s.sessionsInList(ctx, answer.sessions(), viewer)
 	if err != nil {
 		var zero A
 		return zero, fmt.Errorf("read which role holders the caller sees: %w", err)
@@ -474,17 +474,27 @@ func putIssueRoleHoldersFrom[A roleHolderAnswer[A]](
 		}
 	}
 
+	viewer, err := s.requestViewer(r.Context())
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	sessions := make([]string, len(entries))
+	for index, holder := range entries {
+		sessions[index] = holder.Session
+	}
+	// The answer names no session but these, and its judgement can turn on the listener, which no transaction waits for.
+	seen, err := s.sessionsInList(r.Context(), sessions, viewer)
+	if err != nil {
+		s.writeHandlerError(w, r, fmt.Errorf("read which role holders the caller sees: %w", err))
+		return
+	}
 	tx, err := s.begin(r.Context())
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
 	defer tx.Rollback(r.Context())
-	txCtx, viewer, err := snapshotViewerOf(r.Context(), tx)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
 	if _, err := tx.Exec(r.Context(), `set local legion.role_holders_by_session = 'on'`); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -513,11 +523,7 @@ func putIssueRoleHoldersFrom[A roleHolderAnswer[A]](
 	}
 	previous := foldRoleHolders(before.Holders)
 	storedSession, storedV1 := roleHoldersToStore(entries, before.Holders, now)
-	answer, err := visibleRoleHolderAnswer(txCtx, tx, viewer, shape.answer(issue, storedV1, storedSession))
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
+	answer := shape.answer(issue, storedV1, storedSession).seenBy(seen)
 
 	if _, err := tx.Exec(r.Context(), `
 		with cleared_sessions as (
@@ -622,7 +628,7 @@ func getRoleHolders[A roleHolderAnswer[A]](s *server, w http.ResponseWriter, r *
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	answer, err := visibleRoleHolderAnswer(r.Context(), s.deps.Store.Pool, viewer, set)
+	answer, err := visibleRoleHolderAnswer(r.Context(), s, viewer, set)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return

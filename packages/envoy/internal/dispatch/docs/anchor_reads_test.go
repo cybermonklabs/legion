@@ -194,15 +194,8 @@ func TestAnchorReadsReturnTheRowsMainsStatementsDo(t *testing.T) {
 func anchorReadRows(t *testing.T, ctx context.Context, fixture anchorFixture, statement string, ordered bool) []string {
 	t.Helper()
 	arguments := []any{fixture.document}
-	switch {
-	case strings.Contains(statement, "$2"):
+	if strings.Contains(statement, "$2") {
 		arguments = append(arguments, fixture.markIDs)
-	case strings.Contains(statement, "id = any($1::uuid[])"):
-		rowIDs, err := markedRowIDs(ctx, fixture.database.Pool, fixture.document, fixture.markIDs)
-		if err != nil {
-			t.Fatalf("list the rows of the fixture's marks: %v", err)
-		}
-		arguments = []any{rowIDs}
 	}
 	rows, err := fixture.database.Pool.Query(ctx, statement, arguments...)
 	if err != nil {

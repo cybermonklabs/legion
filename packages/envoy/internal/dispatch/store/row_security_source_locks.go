@@ -52,13 +52,9 @@ func (l RowSecurityList) lockCondition(name string, source stampSource, lock sou
 	if followed {
 		return when, nil
 	}
-	table := l[name]
 	when += " or was_unfilled"
-	if table.HasTargets() {
+	if l[name].HasTargets() {
 		when += " or new.copied_project_keys is null or new.copied_owner_required is null"
-	}
-	if table.Reader {
-		when += " or new.copied_reader_people is null"
 	}
 	return when, nil
 }

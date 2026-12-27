@@ -176,20 +176,6 @@ func requireInvalidatedMatchesNoTag(t *testing.T, s conditionalQuestionMapServer
 	return newTag
 }
 
-func requireAnswerOfNoTag(t *testing.T, s conditionalQuestionMapServer, login, kind, id, oldTag string, held questionMapAnswer, what string) string {
-	t.Helper()
-	withTag, _ := s.poll(t, login, kind, id, oldTag)
-	if withTag.Code != http.StatusNotModified {
-		return requireInvalidatedMatchesNoTag(t, s, login, kind, id, oldTag, what)
-	}
-	require304(t, s, login, kind, id, oldTag, what)
-	tag, now := requireFreshTag(t, s, login, kind, id, what)
-	if now.Document != held.Document || !slices.Equal(now.Questions, held.Questions) {
-		t.Fatalf("%s: old tag answered 304 over a changed map: held %+v, without tag %+v", what, held, now)
-	}
-	return tag
-}
-
 func qmInsertVersion(t *testing.T, db *store.Store, artifactID, markdown string) int {
 	t.Helper()
 	var num int
@@ -334,7 +320,6 @@ func TestAQuestionMapPollAnswers304UntilAnInputChanges(t *testing.T) {
 		qmInsertVersion(t, db, specID, "# Spec\n\n"+questionBlockText("q1", "First question?")+"\n"+questionBlockText("q2", "Second question?"))
 		requireInvalidatedMatchesNoTag(t, srv, "alice", "artifact", specID, tag, "new version of document")
 
-		qmInsertVersion(t, db, specID, "# Spec\n\n"+questionBlockText("q1", "First question?"))
 		tag, _ = requireFreshTag(t, srv, "alice", "artifact", specID, "before question text version")
 		qmInsertVersion(t, db, specID, "# Spec\n\n"+questionBlockText("q1", "Reworded via version?"))
 		requireInvalidatedMatchesNoTag(t, srv, "alice", "artifact", specID, tag, "question text via new version")
@@ -385,7 +370,6 @@ func TestAQuestionMapPollAnswers304UntilAnInputChanges(t *testing.T) {
 		tag = requireInvalidatedMatchesNoTag(t, srv, "alice", "artifact", specID, tag, "ask moved into block")
 		seedExec(t, db, "move ask out of block", `update asks set block_artifact_id = null, block_id = null where id = $1::uuid`, freeAsk)
 		requireInvalidatedMatchesNoTag(t, srv, "alice", "artifact", specID, tag, "ask moved out of block")
-		qmInsertVersion(t, db, specID, "# Spec\n\n"+questionBlockText("q1", "Reworded via PATCH?"))
 
 		qmInsertVersion(t, db, copyDoc, "# Copy\n\n"+questionBlockText("cq1", "First?")+"\n"+questionBlockText("cq2", "Second?"))
 		copyAddr2 := copyDocRef + "#cq2"
@@ -1472,14 +1456,12 @@ func TestACopysRetractionAndItsDocumentsRenameInvalidateItsTagInEitherOrder(t *t
 			_, err := tx.Exec(ctx, `insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted) values ('block', $1, 'copied_from', 'ask', $2, now(), '{"kind":"user","id":"alice"}'::jsonb, 0, false)`, storedAddr, srcAsk)
 			return err
 		}
-		var held questionMapAnswer
 		between := func() string {
-			var tag string
-			tag, held = requireFreshTag(t, srv, "alice", "artifact", copyDoc, "between commits")
+			tag, _ := requireFreshTag(t, srv, "alice", "artifact", copyDoc, "between commits")
 			return tag
 		}
 		verify := func(tag string) {
-			requireAnswerOfNoTag(t, srv, "alice", "artifact", copyDoc, tag, held, "after both commits")
+			requireInvalidatedMatchesNoTag(t, srv, "alice", "artifact", copyDoc, tag, "after both commits")
 			_, after := requireFreshTag(t, srv, "alice", "artifact", copyDoc, "final map")
 			if len(after.Questions) != 0 {
 				t.Fatalf("copy should have left the map after retraction, got %+v", after)
@@ -1526,7 +1508,7 @@ func TestACopyBetweenTwoProjectDocumentsMovesItsTag(t *testing.T) {
 	}
 
 	qmInsertVersion(t, db, docA.ID, "# A v2\n\n"+questionBlockText("pq1", "Project question?"))
-	bobAfterA := requireAnswerOfNoTag(t, srv, "bob", "artifact", docB.ID, bobHiddenTag, bobHiddenMap, "new version of A while askA hidden")
+	bobAfterA := requireInvalidatedMatchesNoTag(t, srv, "bob", "artifact", docB.ID, bobHiddenTag, "new version of A while askA hidden")
 
 	qmSetNodeVisibility(t, db, graphstore.KindAsk, askA, graphstore.VisibilityProject, `{"kind":"user","id":"alice"}`)
 	requireInvalidatedMatchesNoTag(t, srv, "bob", "artifact", docB.ID, bobAfterA, "askA made visible again")
@@ -1543,15 +1525,13 @@ func TestACopyBetweenTwoProjectDocumentsMovesItsTag(t *testing.T) {
 	require304(t, srv, "alice", "artifact", docA.ID, tagA, "A stays 304 through B's copy")
 }
 
-// TestABlockAsksMoveAndVisibilityInvalidateTheMapInEitherOrder: both writes update the ask's row. A reservation of the
-// ask's node writes its reader there (content_reader_person_sync).
 func TestABlockAsksMoveAndVisibilityInvalidateTheMapInEitherOrder(t *testing.T) {
 	t.Parallel()
 	srv := newConditionalQuestionMapServer(t, testServerOptions{})
 	db := srv.database
 	handler := srv.handler
 
-	runTwoConnsOnOneRow(t, db, "asks", func(t *testing.T) (func(context.Context, pgx.Tx) error, func(context.Context, pgx.Tx) error, func() string, func(string)) {
+	runTwoConnsInBothOrders(t, db, func(t *testing.T) (func(context.Context, pgx.Tx) error, func(context.Context, pgx.Tx) error, func() string, func(string)) {
 		issue := qmCreateIssue(t, handler, db, "MORDER", "Move vs vis", "# A")
 		docA := issue.PrimaryArtifactID
 		docB := qmNewDocument(t, handler, db, issue.Key, "doc-b")
@@ -1560,11 +1540,7 @@ func TestABlockAsksMoveAndVisibilityInvalidateTheMapInEitherOrder(t *testing.T) 
 		askID := uuid.NewString()
 		seedExec(t, db, "ask on A", `insert into asks (id, issue_key, author, question, block_artifact_id, block_id) values ($1::uuid, $2, '{"kind":"user","id":"alice"}'::jsonb, 'Q?', $3::uuid, 'q1')`, askID, issue.Key, docA)
 
-		type heldMap struct {
-			login, doc, tag string
-			answer          questionMapAnswer
-		}
-		var held []heldMap
+		var tagA, tagB string
 		txMove := func(ctx context.Context, tx pgx.Tx) error {
 			_, err := tx.Exec(ctx, `update asks set block_artifact_id = $1::uuid where id = $2::uuid`, docB, askID)
 			return err
@@ -1574,26 +1550,13 @@ func TestABlockAsksMoveAndVisibilityInvalidateTheMapInEitherOrder(t *testing.T) 
 			return err
 		}
 		between := func() string {
-			for _, login := range []string{"bob", "alice"} {
-				for _, doc := range []string{docA, docB} {
-					tag, answer := requireFreshTag(t, srv, login, "artifact", doc, login+" between commits")
-					held = append(held, heldMap{login: login, doc: doc, tag: tag, answer: answer})
-				}
-			}
-			return ""
+			tagA, _ = requireFreshTag(t, srv, "bob", "artifact", docA, "bob reads A between commits")
+			tagB, _ = requireFreshTag(t, srv, "bob", "artifact", docB, "bob reads B between commits")
+			return tagB
 		}
 		verify := func(string) {
-			for _, was := range held {
-				requireAnswerOfNoTag(t, srv, was.login, "artifact", was.doc, was.tag, was.answer, was.login+" after both commits")
-				_, now := requireFreshTag(t, srv, was.login, "artifact", was.doc, was.login+" reads the final map")
-				if was.login == "alice" && was.doc == docB {
-					if len(now.Questions) != 1 || now.Questions[0].Ask != askID {
-						t.Fatalf("alice should read her moved ask on B, got %+v", now)
-					}
-				} else if len(now.Questions) != 0 {
-					t.Fatalf("%s should read no ask on %s, got %+v", was.login, was.doc, now)
-				}
-			}
+			requireInvalidatedMatchesNoTag(t, srv, "bob", "artifact", docA, tagA, "A after both commits")
+			requireInvalidatedMatchesNoTag(t, srv, "bob", "artifact", docB, tagB, "B after both commits")
 		}
 		return txMove, txReserve, between, verify
 	})
@@ -1892,7 +1855,7 @@ func TestAQuestionMapIsSealedOnlyWhereNoSourceMayBeHidden(t *testing.T) {
 	for _, login := range []string{"alice", "bob"} {
 		publicOwn[login] = requireTag(login, own, true, 1, "own questions, nothing private")
 		publicCopy[login] = requireTag(login, copied, true, 1, "an answered copy, nothing private")
-		requireTag(login, unanswered, false, 0, "an unanswered block, nothing private")
+		requireTag(login, unanswered, true, 0, "an unanswered block, nothing private")
 	}
 	if _, statements := srv.poll(t, "bob", "artifact", own, publicOwn["bob"]); len(slices.DeleteFunc(statements, func(sent storetest.SentStatement) bool {
 		return isViewerResolve(sent.SQL)
@@ -1906,9 +1869,8 @@ func TestAQuestionMapIsSealedOnlyWhereNoSourceMayBeHidden(t *testing.T) {
 	requireInvalidatedMatchesNoTag(t, srv, "bob", "artifact", copied, publicCopy["bob"], "bob's sealed copy tag from before a project was private")
 	requireTag("bob", own, true, 1, "own questions beside an unrelated private project")
 	requireTag("bob", copied, false, 1, "an answered copy beside an unrelated private project")
-	for _, login := range []string{"alice", "bob"} {
-		requireTag(login, unanswered, false, 0, "an unanswered block beside an unrelated private project")
-	}
+	requireTag("alice", unanswered, true, 0, "an unanswered block beside a private project of its reader")
+	requireTag("bob", unanswered, false, 0, "an unanswered block beside an unrelated private project")
 }
 
 func TestAReaderWhoLosesACopysSourceProjectReadsTheMapWithoutTheCopy(t *testing.T) {

@@ -24,7 +24,8 @@ type interactionStatements struct {
 }
 
 // The sources of a short answer are stored with its going_requests row, so without that row nobody can judge whether a
-// reader may see them. Only a reader from whom nothing is hidden still gets a run whose row is gone.
+// reader may see them. Only a reader from whom nothing is hidden still gets a run whose row is gone. Of a reader whose
+// viewer the caller does not give, the connection's own role and settings say so.
 var interactionNodesStatements = sync.OnceValue(func() interactionStatements {
 	everyRow := `
 		select id, made_by, made_at, state, visibility, project_key, coalesce(attributes->>'` + graphstore.AttributeWords + `', '')
@@ -36,7 +37,10 @@ var interactionNodesStatements = sync.OnceValue(func() interactionStatements {
 					join going_requests r on r.id = run.id
 					where ` + graphstore.AuthorCredentialIsSQL("r.author", "$4")
 	return interactionStatements{
-		everyRow: everyRow, bare: held + `))`,
+		everyRow: everyRow,
+		bare: held + `)
+				or not (select public.dispatch_request_role())
+				or ((select public.dispatch_viewer_open()) and (select public.dispatch_search_sees_every_project())))`,
 		viewed: held + ` and ` + shortCardStoredReadable("going_requests", "r", "$5") + `))`,
 	}
 })
@@ -88,7 +92,7 @@ var interactionFramesStatements = sync.OnceValue(func() interactionFrameStatemen
 	return interactionFrameStatements{
 		everyRow: interactionFramesSQL(graphstore.RunWithdrawnSQL("run.id"),
 			`coalesce(`+graphstore.RunEndingSQL("run.id")+`, `+graphstore.RunNextSequenceSQL("run.id")+`)`),
-		viewed: interactionFramesSQL(`not (`+shortCardSourcesReadable("run.id", "$8", "$4", "$9")+`)`, "$10::integer"),
+		viewed: interactionFramesSQL(`not (`+shortCardSourcesReadable("run.id", "$8", "$9")+`)`, "$10::integer"),
 	}
 })
 

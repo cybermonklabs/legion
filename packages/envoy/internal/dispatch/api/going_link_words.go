@@ -160,9 +160,9 @@ var (
 		refs.VisibleKind("issue", "i.key", "$2") + ` and ` + goingStoredSourceSeen("issues", "i", "$3")
 	goingAnswerDocumentQuery = `select a.name, a.subject_project, a.owner, a.parties, '{}'::text[], false, '{}'::text[], a.id::text from artifacts a where a.ref_key = $1 and ` +
 		refs.VisibleKind("artifact", "a.ref_key", "$2") + ` and ` + goingStoredSourceSeen("artifacts", "a", "$3")
-	goingAnswerAskQuery = `select k.question, k.project_key, k.owner, k.parties, '{}'::text[], false, '{}'::text[], k.id::text from asks k where k.id = ` + store.CastableUUID("$1::text") + ` and ` +
+	goingAnswerAskQuery = `select k.question, k.project_key, null::text, null::text[], '{}'::text[], false, '{}'::text[], k.id::text from asks k where k.id = ` + store.CastableUUID("$1::text") + ` and ` +
 		refs.VisibleKind("ask", "k.id::text", "$2") + ` and ` + goingStoredSourceSeen("asks", "k", "$3")
-	goingAnswerCommentQuery = `select c.body, c.project_key, c.owner, c.parties, c.target_project_keys, coalesce(c.target_owner_required, false), c.target_parties, c.id::text from comments c where c.id = ` + store.CastableUUID("$1::text") + ` and ` +
+	goingAnswerCommentQuery = `select c.body, c.project_key, null::text, null::text[], '{}'::text[], false, '{}'::text[], c.id::text from comments c where c.id = ` + store.CastableUUID("$1::text") + ` and ` +
 		refs.VisibleKind("comment", "c.id::text", "$2") + ` and ` + goingStoredSourceSeen("comments", "c", "$3")
 	goingAnswerMessageQuery = `select m.body, m.project_key, m.owner, m.parties, m.target_project_keys, coalesce(m.target_owner_required, false), m.target_parties, m.id::text from messages m where m.id = ` + store.CastableUUID("$1::text") +
 		` and coalesce(m.issue_key, '') = $2 and ` + refs.VisibleKind("message", "m.id::text", "$3") + ` and ` + goingStoredSourceSeen("messages", "m", "$4")

@@ -252,7 +252,7 @@ func build(ctx context.Context, r Request, which half) (template, error) {
 		//
 		// It reads them in two steps, the cheap tests first. `mine` keeps the asks whose own row
 		// is open (AskRowOpenOf, the asks_open index), whose issue, if any, is open (InboxIssueOpen), of a
-		// project the viewer sees or on a conversation file (InboxAskVisibleByLookup), whose person
+		// project the viewer sees or on a conversation file (InboxAskVisible), whose person
 		// is the reader (AskedOfPersonLookup: the person through the issue, and the project only for an
 		// ask whose recipient and issue name nobody). Only
 		// then does `waiting_asks` test those rows' node state (AskOpenOf, unchanged), which costs
@@ -275,7 +275,7 @@ func build(ctx context.Context, r Request, which half) (template, error) {
 		) i on true
 		where ` + inboxsql.AskRowOpenOf("a") + `
 		  and ` + inboxsql.InboxIssueOpen + `
-		  and ` + inboxsql.InboxAskVisibleByLookup(viewer) + `
+		  and ` + inboxsql.InboxAskVisible(viewer) + `
 		  and ` + inboxsql.AskedOfPersonLookup + ` = ` + login + inAskIDs() + `
 	),
 	waiting_asks as materialized (

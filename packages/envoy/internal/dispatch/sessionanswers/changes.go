@@ -293,7 +293,7 @@ func touchedSources(commandOutcomes bool) string {
 // renderStatement renders the touched items the session's list holds, as query renders its
 // window: every row query would read for a touched item, and no other.
 func renderStatement(commandOutcomes bool) string {
-	return touchedSources(commandOutcomes) + itemRows("$9", false) + itemOrder
+	return touchedSources(commandOutcomes) + itemRows("$9") + itemOrder
 }
 
 // reachStatement lists the touched items the session reached, by kind and id: each its sources
@@ -309,10 +309,10 @@ func reachStatement(commandOutcomes bool) string {
 		union all
 		select 'declined', id from decline_ids
 	) x` + itemJoin("asks", "a", "x.id") + `
-	where ` + readablePost("$9", false) + `
+	where ` + readablePost("$9") + `
 	union all
 	select 'comment', x.id from comment_ids x` + itemJoin("comments", "c", "x.id") + `
-	where c.author->>'kind' = 'user' and ` + readableComment("$9", false) + `
+	where c.author->>'kind' = 'user' and ` + readableComment("$9") + `
 	union all
 	select 'message', x.id
 	from (
@@ -320,7 +320,7 @@ func reachStatement(commandOutcomes bool) string {
 		union all
 		select id from failed_receipt_ids
 	) x` + itemJoin("messages", "m", "x.id") + `
-	where m.author->>'kind' = 'user' and ` + readableMessage("$9", false)
+	where m.author->>'kind' = 'user' and ` + readableMessage("$9")
 }
 
 var (

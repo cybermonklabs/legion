@@ -14,9 +14,15 @@ See [Two builds at once](../../../../docs/site/src/content/docs/dispatch/server/
 
 ## Content row-security cutover
 
-`//packages/envoy/cmd/dispatch:dispatch_content_cutover_test` compares actual candidate and exact main merge-base builds.
-It is an explicit manual target, not the pinned-release `dispatch_basebuild_test`.
-Its build action compiles both executables with the declared Go SDK and offline module proxy before the 60-second runtime proof starts.
+Two targets of `//packages/envoy/cmd/dispatch` compare actual candidate and exact main merge-base builds, each in one state of the database:
+
+- `dispatch_content_cutover_test`: every stored row has its keys, with every project public and then beside private projects.
+
+- `dispatch_content_cutover_release_day_test`: the rows are at the main build's own schema, which the candidate migrates, so they have no keys and the key fill waits for an operator.
+  Every project is public.
+
+Both are explicit manual targets, not the pinned-release `dispatch_basebuild_test`.
+Their build action compiles both executables with the declared Go SDK and offline module proxy before the 60-second runtime proof starts.
 The runtime proof retains the mounted-route, restore, socket and source-identity assertions.
 The public wrapper declares both executables' runtime inputs; the fixture executable does not inherit the ordinary API test suite's data.
 Handler-drift and role-only negative controls remain separate required runs; the command below does not replace them.
@@ -72,11 +78,14 @@ status=0
   --build_metadata=COMMIT_SHA="$head" \
   --build_event_json_file="$evidence/bep.json" \
   --nobuild_event_json_file_path_conversion \
-  //packages/envoy/cmd/dispatch:dispatch_content_cutover_test || status=$?
+  //packages/envoy/cmd/dispatch:dispatch_content_cutover_test \
+  //packages/envoy/cmd/dispatch:dispatch_content_cutover_release_day_test || status=$?
 testlogs=$("$bazel" --output_user_root="$TMPDIR/bazel" --host_jvm_args=-Xmx1536m info bazel-testlogs)
-if [[ -d $testlogs/packages/envoy/cmd/dispatch/dispatch_content_cutover_test ]]; then
-  cp -a "$testlogs/packages/envoy/cmd/dispatch/dispatch_content_cutover_test" "$evidence/test"
-fi
+for target in dispatch_content_cutover_test dispatch_content_cutover_release_day_test; do
+  if [[ -d $testlogs/packages/envoy/cmd/dispatch/$target ]]; then
+    cp -a "$testlogs/packages/envoy/cmd/dispatch/$target" "$evidence/$target"
+  fi
+done
 "$bazel" --output_user_root="$TMPDIR/bazel" --host_jvm_args=-Xmx1536m shutdown
 exit "$status"
 '

@@ -639,8 +639,8 @@ func TestSearchTableHoldsFixedValuesOnly(t *testing.T) {
 	}
 	rows.Close()
 	want := append(searchItemColumns[:],
-		"subject_project", "owner", "parties", "target_project_keys", "target_owner_required", "target_parties", "reader_person",
-		"copied_project_keys", "copied_owner_required", "copied_parties", "copied_reader_people")
+		"subject_project", "owner", "parties", "target_project_keys", "target_owner_required", "target_parties",
+		"copied_project_keys", "copied_owner_required", "copied_parties")
 	if !slices.Equal(columns, want) {
 		t.Fatalf("search_items has the columns %v, want exactly %v", columns, want)
 	}

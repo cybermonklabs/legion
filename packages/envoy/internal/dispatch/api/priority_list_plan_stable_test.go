@@ -70,7 +70,12 @@ func requirePlannedForItsValues(t *testing.T, database *store.Store, target stri
 	began := time.Now()
 	_, statement := requestStatement(t, forced.handler, forced.trace, target, texts)
 	runs := forced.warm(t, target, began, planStableWarmBudget)
-	generic, custom := plannedRuns(t, forced.store.Pool, statement)
+	connection, err := forced.connection(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer connection.Release()
+	generic, custom := plannedRuns(t, connection, statement)
 	t.Logf("%s on a connection that forces the generic plan: %d runs under plans made for their values, %d under the generic plan", target, custom, generic)
 	if generic != 0 || custom < int64(runs) {
 		t.Errorf("%s ran %d times under the generic plan and %d under plans made for their values on a connection that forces the generic plan, want all of its %d runs planned for their values",

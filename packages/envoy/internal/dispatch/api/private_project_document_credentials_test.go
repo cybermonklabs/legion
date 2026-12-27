@@ -1004,7 +1004,7 @@ func TestReadablePlanReviewAndApprovalGatesConcealPrivateSessions(t *testing.T) 
 				}
 			}
 			for _, session := range []string{opened.Ask.Author.ID, renewing.Session, handback.Session} {
-				ctx := withHeldViewer(t.Context(), model.Viewer{Open: true, AnyPrivate: true, Sees: []string{brokerTestProject}})
+				ctx := rig.served.requestContext(withHeldViewer(t.Context(), model.Viewer{Open: true, AnyPrivate: true, Sees: []string{brokerTestProject}}))
 				if authorized {
 					ctx = withHeldViewer(ctx, model.Viewer{Open: true, AnyPrivate: true, Sees: []string{brokerTestProject, privateTestProject}})
 				}
@@ -1593,6 +1593,7 @@ func TestApprovalFollowerMembershipUsesTheLatestAdditionAfterRemoval(t *testing.
 		path+"/followers/"+answer.Session, nil), http.StatusNoContent)
 	assertCopiedRequester("The human readded the follower without changing who requested approval.")
 	otherFollower = "other-follow-target"
+	seedStoredSessions(t, rig.database, otherFollower)
 	accessWrite(t, rig.database, "add another target with the private actor", func(tx pgx.Tx) error {
 		event := ownerOf(ask.IssueKey, ask.ArtifactID).event("ask.follower_added", ask.Author,
 			model.AskFollowerEventPayload{AskID: ask.ID, SessionID: otherFollower, By: ask.Author})
@@ -1611,7 +1612,7 @@ func TestApprovalFollowerMembershipUsesTheLatestAdditionAfterRemoval(t *testing.
 	if !slices.Contains(followerSessions(decodeBody[askFollowersRead](t, response).Followers), otherFollower) {
 		t.Fatalf("private operation actor hid another follower: %s", response.Body)
 	}
-	ctx := withHeldViewer(t.Context(), model.Viewer{Open: true, AnyPrivate: true, Sees: []string{brokerTestProject}})
+	ctx := rig.served.requestContext(withHeldViewer(t.Context(), model.Viewer{Open: true, AnyPrivate: true, Sees: []string{brokerTestProject}}))
 	for _, direction := range []string{"in", "out"} {
 		query := refs.Query{Direction: direction, Kind: "ask", ID: ask.ID}
 		node := model.GraphNode{Kind: "session", ID: otherFollower}
