@@ -1,10 +1,20 @@
 {
   "additionalProperties": false,
   "properties": {
+    "applicability": {
+      "enum": [
+        "applicable",
+        "excluded"
+      ],
+      "type": "string"
+    },
     "branch": {
       "type": "string"
     },
     "commit": {
+      "type": "string"
+    },
+    "head_repo": {
       "type": "string"
     },
     "kind": {

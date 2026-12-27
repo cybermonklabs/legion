@@ -1,0 +1,5 @@
+kind: Fixed
+body: Dispatch results list scoped deliveries for unscoped checks without making those deliveries required for standing or close.
+time: 2026-12-25T21:34:09.798793171Z
+custom:
+    Issue: INFRA-3570

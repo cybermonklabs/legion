@@ -495,6 +495,19 @@ func TestTheGateRequiresAtEachPullRequestTheChecksThatApplyToItsBranch(t *testin
 	r.head(t, 72, "legion/GATE-1-other", ciEachHeadH3, nil)
 	r.pass(t, "w1", newHeadCommit)
 	r.pass(t, "w1", ciEachHeadH3)
+	read := readResults(t, r.handler, r.issue)
+	bothKinds := []string{headCommit, newHeadCommit, ciEachHeadH3}
+	slices.Sort(bothKinds)
+	gateRead, _, err := r.served.readIssueChecks(t.Context(), r.issue, noCommitNamed, newCIGate(r.repo, 70), nil)
+	if err != nil {
+		t.Fatalf("read unpinned comparisons in gate mode: %v", err)
+	}
+	unnamed := []string{newHeadCommit, ciEachHeadH3}
+	slices.Sort(unnamed)
+	requireBranchCheck(t, "the public result lists all heads but requires only applicable subjects",
+		checkOf(t, read, "w1"), bothKinds, unnamed, "yes", "")
+	requireBranchCheck(t, "the unpinned result in gate mode", checkOf(t, issueResults{Checks: gateRead.Checks}, "w1"),
+		unnamed, unnamed, "yes", "")
 	requireGateFailures(t, r, headCommit, 70, []string{"p1"})
 	requireGateFailures(t, r, newHeadCommit, 71, nil)
 	requireGateFailures(t, r, ciEachHeadH3, 72, nil)

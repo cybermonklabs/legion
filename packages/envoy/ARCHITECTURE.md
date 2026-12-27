@@ -94,8 +94,8 @@ The three share one module, which pins their dependency versions, and one image;
   A plan, step or role-holder change can change whether an absent-job result counts.
   Its write marks the issue that owns the check for publication and the merge window in the same transaction.
 
-- Which `before_merge` checks of an issue apply to a pull request is one function, `internal/dispatch/checkapply`'s `ChecksForPR`, which the results read, the check states settler and the merge bot's gate call.
-  A check that names branches applies to the pull requests on them, and one that names none to the pull requests on branches no check names.
+- The results reader, merge gate and check-state settler use `internal/dispatch/checkapply.ChecksForPR` for `before_merge` applicability.
+  The results route keeps scoped deliveries visible in the inventory of a check that names no branch, without making them required subjects.
 
 - Dispatch delivers and retries a comment's mentions, role mentions included, so a sender adds no liveness check or relay.
 

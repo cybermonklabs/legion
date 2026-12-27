@@ -1643,16 +1643,23 @@ const (
 // repository where its only merges are linked), and where Dispatch cannot learn or order the
 // merge now.
 type CheckBasis struct {
-	Kind        string          `json:"kind" enum:"named,pull_request,branch"`
-	Repo        string          `json:"repo,omitempty"`
-	Commit      string          `json:"commit,omitempty"`
-	Branch      string          `json:"branch,omitempty"`
-	MergeCommit string          `json:"merge_commit,omitempty"`
-	PullRequest *int            `json:"pull_request,omitempty"`
-	Merged      bool            `json:"merged,omitempty"`
-	LearnedAt   *BasisLearnedAt `json:"learned_at,omitempty"`
-	HeadRepo    string          `json:"-"`
+	Kind        string `json:"kind" enum:"named,pull_request,branch"`
+	Repo        string `json:"repo,omitempty"`
+	Commit      string `json:"commit,omitempty"`
+	Branch      string `json:"branch,omitempty"`
+	MergeCommit string `json:"merge_commit,omitempty"`
+	PullRequest *int   `json:"pull_request,omitempty"`
+	Merged      bool   `json:"merged,omitempty"`
+	// Applicability says whether this pull request head is eligible for the check, even when it does not decide standing now.
+	Applicability string          `json:"applicability,omitempty" enum:"applicable,excluded"`
+	LearnedAt     *BasisLearnedAt `json:"learned_at,omitempty"`
+	HeadRepo      string          `json:"head_repo,omitempty"`
 }
+
+const (
+	CheckBasisApplicable = "applicable"
+	CheckBasisExcluded   = "excluded"
+)
 
 // BasisLearnedAt is when Dispatch last learned a pull request's head and which time that is
 // (BasisLearnedReadAt, BasisLearnedUpdatedAt). A basis Dispatch learned neither way carries
@@ -1721,6 +1728,8 @@ type ResultCommitStands struct {
 	Basis  *CheckBasis `json:"basis,omitempty"`
 	Reason string      `json:"reason,omitempty" enum:"repository_unreadable,read_failed"`
 	Repo   string      `json:"repo,omitempty"`
+	// ScopeExcluded distinguishes an inapplicable result from one at another commit.
+	ScopeExcluded bool `json:"-"`
 }
 
 // CheckResultRetracted is the retraction one result carries on a read of the results

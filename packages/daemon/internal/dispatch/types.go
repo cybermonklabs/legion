@@ -23,7 +23,7 @@ type Client interface {
 	IssueRow(ctx context.Context, key string) (Issue, error)
 	IssueChildren(ctx context.Context, key string) ([]IssueChild, error)
 	IssueResults(ctx context.Context, key string) (IssueResults, error)
-	IssueResultsAt(ctx context.Context, key, commit string) (IssueResults, error)
+	IssueResultsAt(ctx context.Context, key, commit, repo string) (IssueResults, error)
 	SetStatusAt(ctx context.Context, issue Issue, status string) (Issue, error)
 	SetStatusAtKeyed(ctx context.Context, issue Issue, status, key string) (Issue, error)
 	SetAcceptanceStatus(ctx context.Context, write AcceptanceWrite) (Issue, error)
@@ -284,14 +284,21 @@ type CheckBlock struct {
 }
 
 type CheckBasis struct {
-	Kind        string `json:"kind"`
-	Repo        string `json:"repo,omitempty"`
-	Commit      string `json:"commit,omitempty"`
-	Branch      string `json:"branch,omitempty"`
-	MergeCommit string `json:"merge_commit,omitempty"`
-	PullRequest *int   `json:"pull_request,omitempty"`
-	Merged      bool   `json:"merged,omitempty"`
+	Kind          string `json:"kind"`
+	Repo          string `json:"repo,omitempty"`
+	Commit        string `json:"commit,omitempty"`
+	Branch        string `json:"branch,omitempty"`
+	MergeCommit   string `json:"merge_commit,omitempty"`
+	PullRequest   *int   `json:"pull_request,omitempty"`
+	Merged        bool   `json:"merged,omitempty"`
+	Applicability string `json:"applicability,omitempty"`
+	HeadRepo      string `json:"head_repo,omitempty"`
 }
+
+const (
+	CheckBasisApplicable = "applicable"
+	CheckBasisExcluded   = "excluded"
+)
 
 type PassStands struct {
 	Answer   string              `json:"answer"`

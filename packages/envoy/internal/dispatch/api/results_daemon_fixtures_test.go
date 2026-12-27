@@ -178,7 +178,7 @@ func TestTheResultsReadOfEachCodeState(t *testing.T) {
 		t.Parallel()
 		rig, issue, _ := beforeMerge(t, "pass")
 		holdResultsFixture(t, "before-merge-second-pull-request-open", wantResultsAnswer(t, rig.handler, issue, "", "k1", "no", ""))
-		holdResultsFixture(t, "before-merge-at-first-head", wantResultsAnswer(t, rig.handler, issue, "?at="+headCommit, "k1", "yes", ""))
+		holdResultsFixture(t, "before-merge-at-first-head", wantResultsAnswer(t, rig.handler, issue, "?at="+headCommit+"&at_repo=acme/widgets", "k1", "yes", ""))
 	})
 	for _, tc := range []struct{ name, verdict, reason string }{
 		{name: "before-merge-fail", verdict: "fail", reason: "fail"},
@@ -188,7 +188,7 @@ func TestTheResultsReadOfEachCodeState(t *testing.T) {
 			t.Parallel()
 			rig, issue, result := beforeMerge(t, tc.verdict)
 			open := wantResultsAnswer(t, rig.handler, issue, "", "k1", "no", "")
-			atHead := wantResultsAnswer(t, rig.handler, issue, "?at="+headCommit, "k1", "no", tc.reason)
+			atHead := wantResultsAnswer(t, rig.handler, issue, "?at="+headCommit+"&at_repo=acme/widgets", "k1", "no", tc.reason)
 			var read issueResults
 			if err := json.Unmarshal(atHead, &read); err != nil || len(read.Checks) != 1 {
 				t.Fatalf("decode the read at %s: %v (%d checks): %s", headCommit, err, len(read.Checks), atHead)
