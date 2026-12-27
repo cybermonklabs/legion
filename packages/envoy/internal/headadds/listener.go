@@ -130,7 +130,7 @@ func checkListener(t *testing.T, first, _, head observation) {
 	}
 	checkListenerCensusKeys(t, head)
 	if !slices.ContainsFunc(first.series, absenceSeries) {
-		t.Errorf("listener: the base with the census on serves no envoy_absence_census_ series, so this run cannot tell the producer's series apart")
+		t.Errorf("listener: the base with the census on serves no envoy_absence_census_ series, so the series comparison cannot verify that the head dropped them")
 	}
 }
 

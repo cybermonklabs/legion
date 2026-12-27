@@ -448,7 +448,13 @@ func TestAnOlderCopyThatNamesTheAppFillsARunStoredWithNone(t *testing.T) {
 			}
 			named := none
 			named.AppID, named.ObservedAt = app, "2026-12-24T00:01:00Z"
-			recordAll(t, s, named)
+			wantDecision := DecisionTransition
+			if row.withNone < row.withApp {
+				wantDecision = DecisionRepeat
+			}
+			if decision, err := s.Record(t.Context(), named); err != nil || decision != wantDecision {
+				t.Errorf("run %d's App-only fill answered %q, %v, want %q", row.withNone, decision, err, wantDecision)
+			}
 			st, _ := recordRunsStored(t, s)
 			var got Check
 			for run := range st.eachRun() {
@@ -503,7 +509,9 @@ func TestAnAppFillThatMovesARunByAppReArmsASettledHead(t *testing.T) {
 			fake.Advance(time.Second)
 			named := row.second
 			named.AppID, named.ObservedAt = row.fillApp, "2026-12-24T00:00:30Z"
-			recordAll(t, s, named)
+			if decision, err := s.Record(t.Context(), named); err != nil || decision != DecisionTransition {
+				t.Errorf("run %d's App fill changed the per-App evidence and answered %q, %v, want transition", row.fill, decision, err)
+			}
 			st, _ := recordRunsStored(t, s)
 			var filled Check
 			for run := range st.eachRun() {

@@ -42,7 +42,6 @@ GROUPS = [
     [
         "TestAKeepAliveNamesTheSessionsCurrentTopics",
         "TestALoadRunThatHangsEndsFailedWithNoProgress",
-        "TestALostAnswerAndAnExpiredStreamArePlantedThroughTheStep",
         "TestAStepThatDropsAHeldRoleIsRefused",
         "TestBaselineBuildIsResolvedBeforeSubmission",
         "TestDropAfterStorageIsPlantedOnTheNormalRunPath",
@@ -68,6 +67,32 @@ GROUPS = [
     ],
     [
         "TestBuildScheduleResolvesFeasibleProfilesAndRefusesInfeasibleOnes",
+    ],
+    [
+        "TestANormalLoadLeavesNoSessionMessageUnacknowledged",
+        "TestASendToASessionTheSystemStoppedRegisteringIsRefusedByTheSystem",
+        "TestCarriedSessionWithChangedTopicsRegistersNewFollows",
+        "TestLoadWorkloadCarriesSessionsAcrossStepsAndLeavesThemRegistered",
+        "TestLoadWorkloadReconcilesServiceConsumersAcrossSteps",
+        "TestLoadWorkloadStoresEachDeclaredSubjectFamily",
+    ],
+    [
+        "TestARunGoesOnPastARefusalAndEndsOnTheHarnesssOwnFault",
+        "TestASetupHookRunsOnceBeforeAnythingElseTheRunStores",
+        "TestAnEventTakesOnlyTheMessagesItMarked",
+        "TestLoadWorkloadGivesEachDriveItsHooks",
+        "TestLoadWorkloadRunsEndToEndWithInProcessStubs",
+        "TestOnePublicationReachesEachFollowerAndEachFilteredReader",
+    ],
+    [
+        "TestADriverHookThatFailsOrIsRefusedEndsTheRunNamingIt",
+        "TestAListenerNATSInterpositionCarriesEachGenerationsConnection",
+        "TestAnObservedRunsPhaseRecordNamesTheLabelValuesItsStepOffered",
+        "TestProgramsStoppedKeepsObservationAliveAndCleansEveryHook",
+        "TestTheWorkloadCutComesBeforeTheEndStopInEveryRun",
+    ],
+    [
+        "TestALostAnswerAndAnExpiredStreamArePlantedThroughTheStep",
     ],
 ]
 

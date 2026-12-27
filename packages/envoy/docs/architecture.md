@@ -1311,10 +1311,10 @@ What the outcome counter does not count writes no line: a relay's move, the pres
 
 ### Answers on service durables
 
-Each program that answers a message on a service durable writes one `envoy.durable_ack` line for each acknowledgement, nak, term and give-up that it sends, naming the durable by its logical name, whatever name the consumer naming mode gives it on the server.
-Its `stream_seq` is the message's sequence in the durable's own stream: `ENVOY_NOTIFICATIONS` for every durable but Dispatch's CI lanes `dispatch-ci` and `dispatch-ci-receipts`, which read the CI copies and receipts streams.
+The listener, Dispatch and the daemon write `envoy.durable_ack` for the answers on the service durables listed below.
+The line's `stream_seq` is the message's sequence in the durable's own stream: `ENVOY_NOTIFICATIONS` for every durable but Dispatch's CI lanes `dispatch-ci` and `dispatch-ci-receipts`, which read the CI copies and receipts streams.
 A give-up writes one `give_up` line and no `ack` or `term` line, whether the program acknowledges the message to the server, as Dispatch does, or terms it, as the daemon does.
-Each builds the line with `eventline.NewDurableAck` from the delivery's metadata, in nats.go's form or in jetstream's: its stream sequence and delivery count, both 0 where the metadata did not parse.
+Each program builds the line with `eventline.NewDurableAck` from the delivery's metadata, in nats.go's form or in jetstream's: its stream sequence and delivery count, both 0 where the metadata did not parse.
 
 - The listener, on its own durable, `listener-<machineID>` (`bus.ListenerDurable`): `jetStreamDeliveryHandler`'s acknowledgements and `finalize` and `finalizeAfter` (`cmd/listener/delivery.go`) write `ack` and `nak`, each only where the client sent the answer (`deliveryMessage.answered`).
   The listener answers that durable only with `Ack` and `NakWithDelay`, so it writes no `term` and no `give_up`: a nak at the last delivery is a `nak`.
@@ -1838,10 +1838,10 @@ point names another stream or lies past the stream's end (`resumeGap`), and a re
 second stream read for that fails is refused. A relay restart pauses, and a delete waits for the
 create within its bound before it reads the bucket. The landing repairs the consumer under the
 session's lock, as a registration's confirm does, and then starts the relay, unless the session
-was deleted meanwhile (`land`). A create that fails after its answer is logged at WARN, and the
-session's next registration creates the consumer at the answered start, reporting a gap if that
-start aged out and warning of the failure (`keptCreate`). The fresh naming mode creates
-synchronously.
+was deleted meanwhile (`land`). A create that fails after its answer is logged at WARN. The
+session's next registration warns of the failure and either adopts a consumer that appeared
+meanwhile or creates it at the answered start, reporting a gap if that start aged out
+(`keptCreate`). The fresh naming mode creates synchronously.
 
 ## Request body limits
 
