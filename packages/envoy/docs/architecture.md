@@ -832,6 +832,7 @@ The relay's first receipt for a sequence at or below its stream's H counts in `e
 Every other first receipt counts as `received`, and a later receipt for the same message in the same relay, in any of its runs, counts nothing; a copy whose first answer comes while no client entry of the message is open is a new delivery, which counts a receipt only where the relay counted none for that message ("Outcomes", `refused`, above).
 The consumer's delivered position before a start kept or recreated it (`PriorDelivered`) classifies copies and never receipts: a first send of the relay at or below the largest such position of its starts on that same stream counts as `redelivered`.
 Neither a boundary nor a prior-delivered position from another stream classifies a new stream's messages.
+A consumer is created by the stream's name, so a restart that creates one reads the stream's identity again after the create, and where the start names another stream, or none, it fails and is retried (`bus.ErrStreamUnconfirmed`): the relay never counts the new stream's messages under the old one's identity, where a done sequence would fold them and hold back their role receipts.
 A copy of a message another relay framed counts as a first send, not as `redelivered`, when this relay has not sent it before, receives it as delivery 1, and holds it at a sequence above every delivered position its starts read, since no record across listeners says that an earlier relay framed it.
 Such a copy comes from a reset of the consumer's history between the two relays' pulls of the message, in either order and whichever relay frames it first, by a recreation or by a delete and a new create at any process, or, in the fresh naming mode (`ENVOY_CONSUMER_NAMES=fresh`), from a replaced consumer that still delivers to one relay while a later consumer of the session delivers to the other, from the replacement's publication until the replaced consumer's delete, which can come late or fail.
 
@@ -866,6 +867,7 @@ Each records the done sequence, so the floor drops the message once no client en
 A completed message keeps no entry once the relay has acknowledged it with `Ack()` and sent the role receipt it owes, whichever of the three came last (`dropFinishedLocked`), since nothing is left to count.
 Until then it keeps its entry, completed, and its forgotten reply tokens, until the floor passes it, whatever client entry of it is open, since nothing counts after the completion: a completion through a forgotten token acknowledges nothing, and a live `done` whose role receipt's publish failed naks the message instead, so a copy sent after a later `nak` of it still counts in `nak`.
 Where the presence observer drops a message the relay never acknowledged, the record still keeps whether a `nak` asked for its next copy (`relayRecord.unacked`), so a copy the relay's run had already pulled counts in `nak` too; an acknowledgement, a floor past it or the relay's next start ends that.
+Every `nak` that counts in `nak` leaves that mark, whichever way it came (`edgeRefuses`).
 Done sequences are kept as sorted ranges, and two join one range only where they are adjacent in the stream, so a session whose messages fall between another session's holds one range for each completion, however orderly its answers.
 A done range goes once the consumer can no longer hand its messages back, which the record learns from the consumer's ack floor.
 Each consumer start of any of the relay's runs drops the ranges at or below the floor it read, and those of another stream: a run ends its earlier pull before it starts, so no copy of another stream comes after it.
@@ -1002,6 +1004,7 @@ Each cycle reads the stream's identity, first sequence, `num_deleted` and retent
    A cycle's read also drops the done sequence that a completion adds after the relay left its message's stream.
    A read that began before a relay started on a stream says nothing of that stream, so it retires none of its messages (`streamStartedLocked`), and the next cycle's read decides.
    A restart of the relay on the retired stream, whose own read of it was the older one, leaves it retired.
+   A later read of that stream itself ends the retirement: a restore brings a stream back under its own identity.
 
 The observer changes no acknowledgement, and with no hole in the stream, or under interest retention, it costs one stream info read a minute.
 Each successful read of the stream's state also gives the listener the stream's identity and first sequence it holds, as soon as the read answers, and that pair decides the `delivery.gap` of a heartbeat on the unchanged path for a resume point whose next sequence is below that first sequence ("Gap notices").

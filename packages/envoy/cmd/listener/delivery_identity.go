@@ -350,12 +350,6 @@ func (m *sessionRelays) identityLocked(record *relayRecord, key relayIdentityKey
 func (m *sessionRelays) dropIdentityLocked(record *relayRecord, identity *relayIdentity) {
 	m.dropForgottenLocked(identity)
 	delete(record.identities, identity.key)
-	if !identity.phase.acknowledged() {
-		if record.unacked == nil {
-			record.unacked = map[relayIdentityKey]bool{}
-		}
-		record.unacked[identity.key] = identity.nakPending
-	}
 	if identity.role != relayRoleInFlight {
 		return
 	}
@@ -550,7 +544,11 @@ func (m *sessionRelays) floorReadDueLocked(record *relayRecord, streamID string)
 	if !record.floorReadAt.IsZero() && now.Sub(record.floorReadAt) < m.floorReadInterval {
 		return
 	}
-	if len(*record.done[streamID])+keptOn(record, streamID)+len(record.unacked) <= m.doneRangesBound {
+	ranges := 0
+	if done := record.done[streamID]; done != nil {
+		ranges = len(*done)
+	}
+	if ranges+keptOn(record, streamID)+len(record.unacked) <= m.doneRangesBound {
 		return
 	}
 	ctx, end := context.WithCancel(m.ctx)

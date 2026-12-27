@@ -602,6 +602,27 @@ func TestARestartOnAReplacedStreamLeavesItRetired(t *testing.T) {
 	}
 }
 
+// A stream that a restore brings back under its own identity is the relay's again at the next read
+// of it: its messages are owed and take their retries, and the relay's end counts them.
+func TestAReadOfTheRelaysOwnStreamEndsItsRetirement(t *testing.T) {
+	t.Parallel()
+	const sessionID = "ses_presence_restored"
+	rig := newPresenceRig(t, bus.StreamPresence{StreamID: presenceStream, FirstSeq: 1})
+	rig.owe(sessionID, presenceStream, 7)
+	rig.stream.set(bus.StreamPresence{StreamID: "stream-between", FirstSeq: 1})
+	rig.cycle(t)
+	if owed := rig.owedOf(sessionID); len(owed) != 0 {
+		t.Fatalf("the plant did not take: after a read of another stream the relay owes %v, want nothing", owed)
+	}
+	rig.relays.relayStarted(rig.runs[sessionID], bus.SessionConsumerStart{StreamID: presenceStream, CreatedAt: presenceStart})
+	rig.stream.set(bus.StreamPresence{StreamID: presenceStream, FirstSeq: 1})
+	rig.cycle(t)
+	if owed := rig.owedOf(sessionID); !slices.Equal(owed, []uint64{7}) {
+		t.Errorf("after a read of the relay's own stream the relay owes %v, want its message 7", owed)
+	}
+	requireCounts(t, rig.met, outcomeCounts{awaitingReceiptMetric: 1})
+}
+
 // Acknowledged messages of a retired stream that its run can still frame take their places at the
 // record's limit, so the limit holds while they stay.
 func TestARetiredStreamsHistoryCountsAtTheRecordsLimitWhileItStays(t *testing.T) {

@@ -417,7 +417,14 @@ func (s *SessionConsumers) freshRestartAtFloor(ctx context.Context, sessionID st
 			return SessionConsumerStart{}, fmt.Errorf("%w: session %s", ErrSessionConsumerNotFound, sessionID)
 		}
 		if sel.Created {
-			return s.published(ctx, sel, result, filters)
+			start, err := s.published(ctx, sel, result, filters)
+			if err != nil {
+				return start, err
+			}
+			if err := s.createdOnItsStream(ctx, start); err != nil {
+				return SessionConsumerStart{}, err
+			}
+			return start, nil
 		}
 		name, info := sel.Record.Current, sel.Info
 		if mayKeepAtFloor(info, dropRequests) {
@@ -448,6 +455,9 @@ func (s *SessionConsumers) freshRestartAtFloor(ctx context.Context, sessionID st
 		start, err := s.published(ctx, replaced, result, filters)
 		if err != nil {
 			return start, err
+		}
+		if err := s.createdOnItsStream(ctx, start); err != nil {
+			return SessionConsumerStart{}, err
 		}
 		start.Redeliver = info.NumAckPending > 0
 		return start.withPrior(info), nil

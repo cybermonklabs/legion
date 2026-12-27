@@ -546,8 +546,8 @@ func TestASweepAfterTheRelaysAcknowledgementCountsNoRemoval(t *testing.T) {
 
 // A copy that a session's nak asked for, and that the relay's run had pulled when its message left
 // the record with no acknowledgement, counts in nak and not as a redelivery, whatever dropped the
-// message. A nak of such a copy asks for the next one again, and one after an acknowledgement does
-// not.
+// message. A nak of such a copy asks for the next one again, whichever way it comes, except an
+// edge's refusal of a whole copy; one after an acknowledgement does not.
 func TestACopyPulledAfterANakCountsInNakOnceItsMessageIsDropped(t *testing.T) {
 	t.Parallel()
 	completedLate := []orderEvent{
@@ -555,27 +555,33 @@ func TestACopyPulledAfterANakCountsInNakOnceItsMessageIsDropped(t *testing.T) {
 		replyTo(0, false, bus.RelayReplyDone), frameCopy(1, 2), publishCopy(1), replyTo(1, false, bus.RelayReplyNak),
 	}
 	naked := []orderEvent{frameCopy(0, 1), publishCopy(0), replyTo(0, false, bus.RelayReplyNak)}
+	withheldNoticeNak := replyTo(1, true, bus.RelayReplyNak)
+	withheldNoticeNak.withheld, withheldNoticeNak.reason = orderWithheldAnswer, withheldNotInProject
 	for _, row := range []struct {
 		name        string
 		before      []orderEvent
 		drop        orderEventKind
 		copies      int
+		notice      bool
 		after       []orderEvent
 		redelivered int
 	}{
-		{"completed late, swept", completedLate, orderSwept, 3, nil, 1},
-		{"naked alone, removed", naked, orderRemoved, 2, nil, 0},
-		{"naked alone, swept", naked, orderSwept, 2, nil, 0},
-		{"naked alone, swept, the next publish fails", naked, orderSwept, 3, []orderEvent{frameCopy(1, 2), {kind: orderPublishFailed, copy: 1}}, 0},
-		{"naked alone, swept, naked again", naked, orderSwept, 3, []orderEvent{frameCopy(1, 2), publishCopy(1), replyTo(1, false, bus.RelayReplyNak)}, 0},
-		{"naked alone, swept, then acknowledged", naked, orderSwept, 3, []orderEvent{frameCopy(1, 2), publishCopy(1), replyTo(1, false, bus.RelayReplyDone)}, 1},
-		{"naked alone, swept, then acknowledged by another path", naked, orderSwept, 2, []orderEvent{{kind: orderAckedOutOfBand}}, 1},
+		{"completed late, swept", completedLate, orderSwept, 3, false, nil, 1},
+		{"naked alone, removed", naked, orderRemoved, 2, false, nil, 0},
+		{"naked alone, swept", naked, orderSwept, 2, false, nil, 0},
+		{"naked alone, swept, the next publish fails", naked, orderSwept, 3, false, []orderEvent{frameCopy(1, 2), {kind: orderPublishFailed, copy: 1}}, 0},
+		{"naked alone, swept, naked again", naked, orderSwept, 3, false, []orderEvent{frameCopy(1, 2), publishCopy(1), replyTo(1, false, bus.RelayReplyNak)}, 0},
+		{"naked alone, swept, then acknowledged", naked, orderSwept, 3, false, []orderEvent{frameCopy(1, 2), publishCopy(1), replyTo(1, false, bus.RelayReplyDone)}, 1},
+		{"naked alone, swept, then acknowledged by another path", naked, orderSwept, 2, false, []orderEvent{{kind: orderAckedOutOfBand}}, 1},
+		{"naked alone, swept, naked again through an edge that only marks it", naked, orderSwept, 3, false, []orderEvent{frameCopy(1, 2), publishCopy(1), markedTo(1, bus.RelayReplyNak)}, 0},
+		{"naked alone, swept, its notice naked through an edge that withholds it", naked, orderSwept, 3, true, []orderEvent{frameCopy(1, 2), tooLargeCopy(1), publishCopy(1), withheldNoticeNak}, 0},
+		{"naked alone, swept, its whole copy withheld by an edge", naked, orderSwept, 3, false, []orderEvent{frameCopy(1, 2), publishCopy(1), withheldTo(1, bus.RelayReplyNak, withheldNotInProject)}, 1},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			var copies []orderCopy
 			for i := range row.copies {
-				copies = append(copies, orderCopy{frame: i})
+				copies = append(copies, orderCopy{frame: i, notice: row.notice && i == 1})
 			}
 			last := row.copies - 1
 			s := orderSequence{message: orderMessage{age: time.Hour, copies: copies},

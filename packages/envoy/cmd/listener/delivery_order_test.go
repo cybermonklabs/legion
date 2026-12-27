@@ -749,6 +749,11 @@ func (w *orderWalk) spare(feature orderFeature) bool {
 	return w.extras < w.scope.extras && w.scope.features&feature != 0
 }
 
+var orderEdgeNaks = []orderEvent{
+	{kind: orderAnswered, answer: orderAnswer{reply: bus.RelayReplyNak}, withheld: orderWithheldAnswer, reason: withheldNotInProject},
+	{kind: orderAnswered, answer: orderAnswer{reply: bus.RelayReplyNak}, withheld: orderWithheldMark},
+}
+
 var orderWithheldAnswers = []orderEvent{
 	{kind: orderAnswered, answer: orderAnswer{reply: bus.RelayReplyDone}, withheld: orderWithheldAnswer, reason: withheldProjectNotHeld},
 	{kind: orderAnswered, answer: orderAnswer{reply: bus.RelayReplyDone}, withheld: orderWithheldMark},
@@ -1399,17 +1404,20 @@ func TestTheRelayCountsEveryOrderOfThreeCopiesUnderThreeFramesAsTheOracleDoes(t 
 	t.Parallel()
 	scope, floor := orderScope{copies: 3, frames: 3, plain: true, firstHandling: true, extras: 1, breaks: 1, features: orderRemoving,
 		roles: []bool{true}}, 136_000
-	pulled, pulledFloor := orderScope{copies: 3, chosen: [][]orderCopy{{{frame: 0}, {frame: 1}, {frame: 2}}}, plain: true, pulled: true, extras: 2, breaks: 1,
-		features: orderSweeping | orderFailingHost, forgets: []orderEventKind{orderRestart}, roles: []bool{true}}, 44_000
 	if raceEnabled || testing.Short() {
 		scope.chosen, scope.firstHandling, floor = [][]orderCopy{
 			{{frame: 0, notice: true}, {frame: 1, notice: true}, {frame: 2, notice: true}},
 			{{frame: 0, notice: true}, {frame: 1}, {frame: 2, notice: true}},
 		}, false, 18_000
-		pulled.copies, pulled.chosen, pulled.features, pulledFloor = 2, [][]orderCopy{{{frame: 0}, {frame: 1}}}, pulled.features|orderRemoving, 4_900
 	}
 	checkOrderScope(t, scope, floor)
-	checkOrderScope(t, pulled, pulledFloor)
+	pulled := orderScope{copies: 2, chosen: [][]orderCopy{{{frame: 0}, {frame: 1}}, {{frame: 0, notice: true}, {frame: 1}}}, plain: true, pulled: true, extras: 2, breaks: 1,
+		features: orderRemoving | orderSweeping | orderFailingHost, withholdings: orderEdgeNaks, forgets: []orderEventKind{orderRestart}, roles: []bool{true}}
+	checkOrderScope(t, pulled, 13_200)
+	if !raceEnabled && !testing.Short() {
+		pulled.copies, pulled.chosen, pulled.features, pulled.withholdings = 3, [][]orderCopy{{{frame: 0}, {frame: 1}, {frame: 2}}}, orderSweeping|orderFailingHost, nil
+		checkOrderScope(t, pulled, 44_000)
+	}
 }
 
 func threeCopyFailureScopes() []orderScope {

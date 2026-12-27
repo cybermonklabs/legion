@@ -2926,7 +2926,7 @@ func (m *sessionRelays) onReply(msg *nats.Msg) {
 			m.lines.Add()
 		}
 	}
-	if reply == bus.RelayReplyNak && !edge {
+	if reply == bus.RelayReplyNak && !edgeRefuses(answered, reply, countedWithheld) {
 		m.nextFollowsNakLocked(frame)
 	}
 	if reply == bus.RelayReplyDone || reply == bus.RelayReplyNak {

@@ -87,6 +87,13 @@ var ErrSessionConsumerNotFound = errors.New("bus: no session consumer")
 
 var ErrNoSessionConsumerName = errors.New("bus: a session id no consumer can be named after")
 
+// ErrStreamUnconfirmed is the error of a restart that has a new consumer for its session and no
+// proof that the consumer stands on the stream its start names. A consumer is created by the
+// stream's name, so a stream made again since the restart's plan takes it, and that stream's
+// sequences name other messages; and a consumer whose create was never answered comes with a start
+// that names no stream. The next restart reads the stream the consumer stands on.
+var ErrStreamUnconfirmed = errors.New("bus: a created session consumer's stream is not the one its start names")
+
 var ErrNoStreamID = fmt.Errorf("bus: %s carries no %s metadata", Stream, StreamIDMetadataKey)
 
 func SessionConsumerName(sessionID string) (string, bool) {
@@ -435,11 +442,25 @@ func (s *SessionConsumers) restartAtFloor(ctx context.Context, sessionID string,
 		return SessionConsumerStart{}, err
 	}
 	s.setPendingStart(name, 0)
+	if err := s.createdOnItsStream(ctx, start); err != nil {
+		return SessionConsumerStart{}, err
+	}
 	start.Redeliver = redeliver
 	if prior != nil {
 		start = start.withPrior(prior)
 	}
 	return start, nil
+}
+
+func (s *SessionConsumers) createdOnItsStream(ctx context.Context, start SessionConsumerStart) error {
+	state, err := s.streamState(ctx)
+	if err != nil {
+		return err
+	}
+	if state.id != start.StreamID {
+		return fmt.Errorf("%w: consumer %s has a start on stream %q, and the stream is %q", ErrStreamUnconfirmed, start.Name, start.StreamID, state.id)
+	}
+	return nil
 }
 
 func (s *SessionConsumers) keepAtFloor(ctx context.Context, sessionID, name string, info *jetstream.ConsumerInfo, filters []string, stream *streamRead) (SessionConsumerStart, bool, *judgedEnd, error) {

@@ -144,13 +144,17 @@ func (m *sessionRelays) sessionNakLocked(token *relayToken, record *relayRecord,
 	closeEntryThrough(token, identity)
 }
 
+func edgeRefuses(token *relayToken, reply string, refused bool) bool {
+	return refused && (!token.notice || reply == bus.RelayReplyReceived)
+}
+
 func (m *sessionRelays) edgeAnsweredLocked(token *relayToken, record *relayRecord, identity *relayIdentity, reply string, live, refused bool, reason string) {
 	m.proveLocked(token, record, identity)
 	if reply == bus.RelayReplyNak || reply == bus.RelayReplyDone {
 		noticeAnsweredLocked(token, identity)
 	}
 	switch {
-	case refused && (!token.notice || reply == bus.RelayReplyReceived):
+	case edgeRefuses(token, reply, refused):
 		switch {
 		case !m.countingLocked(record, identity):
 		case reply == bus.RelayReplyDone:
@@ -385,17 +389,27 @@ const (
 	relayRemovalBelowFirst
 )
 
+func (m *sessionRelays) dropRemovedLocked(record *relayRecord, identity *relayIdentity) {
+	if !identity.phase.acknowledged() {
+		if record.unacked == nil {
+			record.unacked = map[relayIdentityKey]bool{}
+		}
+		record.unacked[identity.key] = identity.nakPending
+	}
+	m.dropAfterReceiptCheckLocked(record, identity)
+}
+
 func (m *sessionRelays) removedLocked(record *relayRecord, identity *relayIdentity, how relayRemoval, owed bool) bool {
 	switch {
 	case identity.phase == relayPhaseUnsent:
 		m.settleLocked(record, identity)
-		m.dropAfterReceiptCheckLocked(record, identity)
+		m.dropRemovedLocked(record, identity)
 	case owed && !identity.phase.acknowledged():
 		m.settleLocked(record, identity)
-		m.dropAfterReceiptCheckLocked(record, identity)
+		m.dropRemovedLocked(record, identity)
 		return true
 	case how == relayRemovalBelowFirst && !owed:
-		m.dropAfterReceiptCheckLocked(record, identity)
+		m.dropRemovedLocked(record, identity)
 	}
 	return false
 }
@@ -450,5 +464,8 @@ func (m *sessionRelays) refuse(run *relayRun, streamID string, msg bus.SessionMe
 		return
 	}
 	m.acknowledgedLocked(record, identity)
+	if held.identity == identity {
+		held.identity = nil
+	}
 	m.heldAcknowledgedLocked(held)
 }

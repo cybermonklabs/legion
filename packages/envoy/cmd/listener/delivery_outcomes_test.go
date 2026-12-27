@@ -1930,6 +1930,40 @@ func TestARelayWhoseCompletionsInterleaveKeepsItsDoneRangesWithinTheBound(t *tes
 	}
 }
 
+// Adjacent messages that one sweep removes leave one done range and an entry each, for the copies
+// the relay's run may still have pulled. A bound's worth of them passes the bound only with the
+// last, and that sweep still starts the relay's read of its consumer.
+func TestASweepOfABoundsWorthOfAdjacentMessagesReadsTheConsumer(t *testing.T) {
+	t.Parallel()
+	const sessionID, bound = "ses_floor_removed", 8
+	rig := newOutcomeRig(t)
+	rig.relays.doneRangesBound, rig.relays.floorReadInterval = bound, time.Minute
+	rig.relays.setOwned(true)
+	standIn := startSessionStandIn(t, rig.url, sessionID, answerByPrefix)
+	rig.register(t, sessionID)
+	rig.awaitStarted(t, sessionID)
+	infoReads := consumerInfoReads(t, rig, sessionID)
+	var last uint64
+	for range bound {
+		_, last = storeAs(t, rig.relayRig, sessionID, "open-")
+		standIn.receive(t, 1)
+	}
+	rig.awaitRelay(t, sessionID, "hold every message's open receipt", func(view relayView) bool { return view.open == bound })
+	before := infoReads()
+	streamID, err := rig.harness.client.StreamID(testwait.Context(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	rig.relays.presenceSweep(streamID, last+1, rig.relays.presenceReadStarts())
+	view := rig.awaitRelay(t, sessionID, "end any read of its consumer", func(view relayView) bool { return !view.reading })
+	if len(view.identities) != 0 || len(view.done) != 1 {
+		t.Fatalf("the plant did not take: after the sweep the relay holds %+v, want no message and one done range", view)
+	}
+	if reads := infoReads() - before; reads != 1 {
+		t.Errorf("the sweep of %d adjacent messages, the bound, started %d reads of the consumer, want 1", bound, reads)
+	}
+}
+
 // A message a done marked withheld settles keeps its record until the floor passes it, and adjacent
 // settled sequences join one done range, so the relay's read of its consumer counts the records it
 // keeps beside its done ranges. The bound is set low, and the session answers each of a bound and
