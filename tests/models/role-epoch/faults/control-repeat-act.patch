@@ -1,0 +1,11 @@
+--- a/tests/models/role-epoch/lease_control.qnt
++++ b/tests/models/role-epoch/lease_control.qnt
+@@ -197,7 +197,7 @@
+   // The winner of the start runs its opaque act.
+   action controlAct(id: int): bool = all {
+     controls.ready.contains(id),
+-    commitControls({ ...controls, acts: counted(controls.acts, id), ready: controls.ready.exclude(Set(id)) }, controlKeys,
++    commitControls({ ...controls, acts: counted(controls.acts, id), ready: controls.ready }, controlKeys,
+       { ...controlEvent("act", id, "ran"), held: lease.state == "active" or lease.activation.phase == "quiesced" }),
+   }
+ 

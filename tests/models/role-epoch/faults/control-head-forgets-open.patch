@@ -1,0 +1,11 @@
+--- a/tests/models/role-epoch/lease_control.qnt
++++ b/tests/models/role-epoch/lease_control.qnt
+@@ -180,7 +180,7 @@
+     val won = answer == "won"
+     val started = {
+       ...withRecord(k, id, { ...r, state: "started", started: controls.tick + 1, executor: executor }),
+-      head: { ...k.head, present: true, open: k.head.open + 1 },
++      head: { ...k.head, present: true, open: k.head.open },
+       operations: k.operations.put(id, { executor: executor, ended: false, clears: 0 }),
+     }
+     all {

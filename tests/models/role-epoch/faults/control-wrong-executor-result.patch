@@ -1,0 +1,11 @@
+--- a/tests/models/role-epoch/lease_control.qnt
++++ b/tests/models/role-epoch/lease_control.qnt
+@@ -129,7 +129,7 @@
+   // keeps.
+   pure def fromWinner(r: ControlRecord, executor: ControlExecutor, carried: ControlExecutor, attempt: int): bool = all {
+     r.executor != NO_EXECUTOR,
+-    executor == r.executor,
++    executor.instance == r.executor.instance,
+     carried == r.executor,
+     attempt == r.binding.attempt,
+   }

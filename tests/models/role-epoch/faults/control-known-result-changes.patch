@@ -1,0 +1,11 @@
+--- a/tests/models/role-epoch/lease_control.qnt
++++ b/tests/models/role-epoch/lease_control.qnt
+@@ -231,7 +231,7 @@
+     val k = controlKeys
+     val r = controlRecord(id)
+     val real = fromWinner(r, executor, carried, attempt)
+-    val won = real and r.state != "done"
++    val won = real and (r.state != "done" or r.result != result)
+     val keyed = k.operations.keys().contains(id)
+     val done = withRecord(k, id, { ...r, state: "done", result: result })
+     val answer = if (not(real)) "stale" else if (won or r.result == result) "result" else "conflict"

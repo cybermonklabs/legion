@@ -1,0 +1,11 @@
+--- a/tests/models/role-epoch/lease_control.qnt
++++ b/tests/models/role-epoch/lease_control.qnt
+@@ -120,7 +120,7 @@
+   // The answer to a start by executor, which names the first condition that refuses it.
+   pure def startAnswer(k: ControlKeys, r: ControlRecord, executor: ControlExecutor): str =
+     if (executor.instance == "") "no_instance"
+-    else if (k.head.closed != 0 or k.head.clearing != 0) "unavailable"
++    else if (k.head.clearing != 0) "unavailable"
+     else if (r.closedBy != 0) "closed"
+     else if (r.state != "dispatched") "claimed"
+     else "won"

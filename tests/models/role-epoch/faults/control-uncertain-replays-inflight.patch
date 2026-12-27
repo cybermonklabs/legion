@@ -1,0 +1,11 @@
+--- a/tests/models/role-epoch/lease_control.qnt
++++ b/tests/models/role-epoch/lease_control.qnt
+@@ -113,7 +113,7 @@
+   // marked or not, and only a move's close of an id that never started admits the retry fresh.
+   pure def controlReplay(r: ControlRecord): str =
+     if (r.state == "done") "result"
+-    else if (Set("started", "effect_unknown").contains(r.state)) "effect_unknown"
++    else if (Set("started", "effect_unknown").contains(r.state)) "in_flight"
+     else if (r.state == "never_executed") "fresh"
+     else "in_flight"
+ 
