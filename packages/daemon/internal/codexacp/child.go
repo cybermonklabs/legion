@@ -24,7 +24,7 @@ type liveChild struct {
 }
 
 func (c *liveChild) running() bool {
-	return c.turn != "" || !c.mailed.IsZero() && time.Since(c.mailed) < childStartGrace
+	return c.turn != "" || time.Since(c.mailed) < childStartGrace
 }
 
 func (c *liveChild) stopped(turn string) bool {
@@ -35,7 +35,6 @@ func (c *liveChild) stopped(turn string) bool {
 	if c.turn == turn || c.turn == childStarting {
 		c.turn = ""
 	}
-	c.mailed = time.Time{}
 	return true
 }
 
@@ -83,7 +82,7 @@ func (w *Wakes) readChild(child *liveChild) error {
 		switch record.Payload.Type {
 		case "task_started":
 			if !child.ended[turn] {
-				child.turn, child.mailed = turn, time.Time{}
+				child.turn = turn
 			}
 		case "task_complete":
 			state := "completed"

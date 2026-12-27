@@ -65,25 +65,28 @@ func (c *recordedChild) requireRunning(t *testing.T, want bool) {
 
 func TestAChildThatWorksAgainWakesOnceForEachAnswer(t *testing.T) {
 	t.Parallel()
-	c := childOf(t, "follow-up")
-	c.wakes.Update(c.Updates[0])
-	c.requireRunning(t, true)
-	c.writes(t, c.Thread[:3]...)
-	c.wakes.Update(c.Updates[1])
-	requireSays(t, requireDue(t, c.wakes), "/root/one ended: completed")
-	c.requireRunning(t, false)
+	synctest.Test(t, func(t *testing.T) {
+		c := childOf(t, "follow-up")
+		c.wakes.Update(c.Updates[0])
+		c.requireRunning(t, true)
+		c.writes(t, c.Thread[:3]...)
+		c.wakes.Update(c.Updates[1])
+		requireSays(t, requireDue(t, c.wakes), "/root/one ended: completed")
+		c.requireRunning(t, false)
 
-	c.wakes.TurnStarted()
-	c.wakes.Update(c.Updates[2])
-	c.writes(t, c.Thread[3])
-	c.wakes.TurnEnded()
-	requireNothingDue(t, c.wakes)
-	c.requireRunning(t, true)
-	c.wakes.Update(c.Updates[3])
-	c.writes(t, c.Thread[4:]...)
-	requireSays(t, requireDue(t, c.wakes), "/root/one ended: completed")
-	requireNothingDue(t, c.wakes)
-	c.requireRunning(t, false)
+		c.wakes.TurnStarted()
+		c.wakes.Update(c.Updates[2])
+		c.writes(t, c.Thread[3])
+		c.wakes.TurnEnded()
+		requireNothingDue(t, c.wakes)
+		c.requireRunning(t, true)
+		c.wakes.Update(c.Updates[3])
+		c.writes(t, c.Thread[4:]...)
+		requireSays(t, requireDue(t, c.wakes), "/root/one ended: completed")
+		requireNothingDue(t, c.wakes)
+		time.Sleep(childStartGrace)
+		c.requireRunning(t, false)
+	})
 }
 
 func TestAChildWhoseModelFailedWakesAlthoughCodexReportsNoEnd(t *testing.T) {
@@ -137,6 +140,23 @@ func TestAMessageToAnIdleChildCountsAsWorkOnlyUntilAStartWouldShow(t *testing.T)
 		time.Sleep(childStartGrace)
 		c.requireRunning(t, false)
 		requireNothingDue(t, c.wakes)
+	})
+}
+
+func TestANewTaskKeepsAChildRunningAlthoughItsLastTurnIsReadLater(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		c := childOf(t, "follow-up")
+		c.wakes.Update(c.Updates[0])
+		c.wakes.TurnStarted()
+		c.wakes.Update(c.Updates[2])
+		c.writes(t, c.Thread[:3]...)
+		c.requireRunning(t, true)
+		c.writes(t, c.Thread[3])
+		time.Sleep(childStartGrace)
+		c.requireRunning(t, true)
+		c.writes(t, c.Thread[4:]...)
+		c.requireRunning(t, false)
 	})
 }
 
