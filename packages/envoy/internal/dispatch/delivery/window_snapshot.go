@@ -11,11 +11,11 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/attributiontext"
 	"github.com/sjawhar/envoy/internal/dispatch/deliveryrank"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/prtext"
 )
 
 func everyProject(string, bool) bool { return true }
@@ -177,7 +177,8 @@ func (a *Attributor) loadWindowSnapshot(ctx context.Context, db windowStore, rep
 // pull request holds what its base requires of its reviews, and its code owners where that is a
 // code owner's review (windowReviewsOf).
 func WindowSnapshotInput(read WindowRead, repo string) mergewindow.SnapshotInput {
-	in := mergewindow.SnapshotInput{Repo: repo, MergeGroups: read.MergeGroups, Queue: read.Queue, QueueReadAt: read.QueueReadAt, ApprovalCheck: read.ApprovalCheck, Issues: map[string]mergewindow.IssueFacts{}}
+	in := mergewindow.SnapshotInput{Repo: repo, MergeGroups: read.MergeGroups, Queue: read.Queue, QueueReadAt: read.QueueReadAt, ApprovalCheck: read.ApprovalCheck,
+		EventCIEvidence: read.EventCIEvidence, Issues: map[string]mergewindow.IssueFacts{}}
 	var check mergewindow.ApprovalCheck
 	if r := read.Repository; r != nil {
 		in.ReadAt, in.DefaultBranch, in.BaseSHA, in.RequiredChecks, in.Rules = &r.ReadAt, r.DefaultBranch, r.BaseSHA, r.RequiredChecks, r.Rules
@@ -236,7 +237,7 @@ func dispatchClaimKey(body string) string {
 func dispatchClaimKeyOf(lines iter.Seq[string]) string {
 	for line := range lines {
 		key, ok := strings.CutPrefix(strings.TrimSuffix(line, "\r"), "Dispatch: ")
-		if ok && len(key) <= 21 && prtext.IsKey(key) {
+		if ok && len(key) <= 21 && attributiontext.IsKey(key) {
 			return key
 		}
 	}
@@ -270,7 +271,6 @@ func windowPullRequest(p WindowPullRequest) mergewindow.PullRequest {
 	}
 	pr.FailedChecks, pr.PassedChecks, pr.RunningChecks, pr.NotPassedChecks = f.FailedChecks, f.PassedChecks, f.RunningChecks, f.NotPassedChecks
 	pr.Mergeable, pr.SuccessfulChecks, pr.ReviewDecision, pr.CheckRuns = f.Mergeable, f.SuccessfulChecks, f.ReviewDecision, f.CheckRuns
-	pr.StatusContexts, pr.EventCIEvidence = f.StatusContexts, f.EventCIEvidence
 	pr.Labels = f.Labels
 	pr.GitHubReadiness = f.GitHubReadiness
 	if f.Draft != nil {
