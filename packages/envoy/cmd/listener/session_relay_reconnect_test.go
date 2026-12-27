@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -360,19 +361,85 @@ func TestRelayRestartsKeepTheConsumerOfASessionWithAnUnconfirmedMessage(t *testi
 
 func pullAsAnEndedListener(t *testing.T, rig *relayRig, sessionID string, seq uint64) {
 	t.Helper()
-	ctx := testwait.Context(t)
+	if err := pulledByAnEndedListener(testwait.Context(t), rig, sessionID, seq); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func pulledByAnEndedListener(ctx context.Context, rig *relayRig, sessionID string, seq uint64) error {
 	info, err := rig.consumers.Info(ctx, sessionID)
 	if err != nil {
-		t.Fatalf("read the consumer of %s: %v", sessionID, err)
+		return fmt.Errorf("read the consumer of %s: %w", sessionID, err)
 	}
 	ended, err := rig.consumers.Pull(ctx, sessionID, info.Name)
 	if err != nil {
-		t.Fatalf("pull as the listener that ends: %v", err)
+		return fmt.Errorf("pull as the listener that ends: %w", err)
 	}
+	defer ended.Stop()
 	if msg, err := ended.Next(ctx); err != nil || msg.StreamSeq != seq {
-		t.Fatalf("the ending listener pulled %d, %v; want %d", msg.StreamSeq, err, seq)
+		return fmt.Errorf("the ending listener pulled %d, %w; want %d", msg.StreamSeq, err, seq)
 	}
-	ended.Stop()
+	return nil
+}
+
+func TestAMessageAnEndedListenerPulledDuringTheRestartComesAsAFirstDelivery(t *testing.T) {
+	t.Parallel()
+	rig := newRelayRigUnowned(t, relayPauseFirst, relayPauseMax)
+	sessionID := "ses_relay_pulled_during_" + id.New()
+	standIn := startSessionStandIn(t, rig.url, sessionID, answerDone)
+	rig.subscribe(t, consumerRegistration(sessionID, "epoch-1"))
+	topic := contracts.LegacyAgentSubject(sessionID)
+	held, heldSeq := rig.storeEvent(t, topic)
+	pullAsAnEndedListener(t, rig, sessionID, heldSeq)
+	var late contracts.Envelope
+	var pulled sync.Once
+	rig.deps.consumers.consumers.SetRequeueFault(func() bool {
+		pulled.Do(func() {
+			var lateSeq uint64
+			late, lateSeq = rig.storeEvent(t, topic)
+			if err := pulledByAnEndedListener(testwait.Context(t), rig, sessionID, lateSeq); err != nil {
+				t.Error(err)
+			}
+		})
+		return false
+	})
+	rig.relays.setOwned(true)
+	frames := standIn.receive(t, 2)
+	requireFrames(t, frames, held, late)
+	for _, frame := range frames {
+		if delivered := frame.msg.Header.Get(bus.RelayHeaderDelivered); delivered != "1" {
+			t.Errorf("the message at %d, which no session was shown, came with %s %q, want 1", frame.seq, bus.RelayHeaderDelivered, delivered)
+		}
+	}
+}
+
+func TestACopyFromAConsumerMadeAgainUnderARunningPullCountsFromOne(t *testing.T) {
+	t.Parallel()
+	url := testnats.URL(t)
+	rig := relayRigOver(t, newSessionConsumerRigWithConnections(t, relayRigClient(t, url), url, url, nil, []bus.ConnectOption{bus.WithPullExpires(time.Second)}), url, relayPauseFirst, relayPauseMax, nil)
+	sessionID := "ses_relay_made_again_" + id.New()
+	standIn := startSessionStandIn(t, rig.url, sessionID, answerReceived)
+	rig.subscribe(t, consumerRegistration(sessionID, "epoch-1"))
+	topic := contracts.LegacyAgentSubject(sessionID)
+	held, heldSeq := rig.storeEvent(t, topic)
+	pullAsAnEndedListener(t, rig, sessionID, heldSeq)
+	var restarted sync.Once
+	rig.deps.consumers.consumers.SetBeforeNextPull(func(string) {
+		restarted.Do(func() {
+			start, err := rig.consumers.RestartAtFloor(testwait.Context(t), sessionID, []string{topic, "notifications.github.example.repository.pr.1"})
+			if err != nil || !start.Created {
+				t.Errorf("another listener's restart with a changed filter = %+v, %v; want the consumer made again", start, err)
+			}
+		})
+	})
+	rig.relays.setOwned(true)
+	for copies := range 2 {
+		frames := standIn.receive(t, 1)
+		requireFrames(t, frames, held)
+		if delivered := frames[0].msg.Header.Get(bus.RelayHeaderDelivered); delivered != "1" {
+			t.Fatalf("copy %d of the message, the first of its consumer, came with %s %q, want 1", copies+1, bus.RelayHeaderDelivered, delivered)
+		}
+	}
 }
 
 func TestARelayRestartsAgainWhenTheServerPutNoUnconfirmedMessageBack(t *testing.T) {

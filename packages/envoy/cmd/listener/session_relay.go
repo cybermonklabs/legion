@@ -2237,8 +2237,8 @@ func (m *sessionRelays) relayNATS(ctx context.Context, run *relayRun) relayOutco
 				slog.String("session_id", sessionID), slog.Int("unconfirmed", start.Requeued), slog.Int("repeat", run.requeueRepeats))
 			return relayRewind
 		}
-		run.requeueRepeats = 0
 	}
+	run.requeueRepeats = 0
 	m.pruneRefusals(run, start)
 	m.pruneProofs(run, start)
 	for {
@@ -2267,7 +2267,7 @@ func (m *sessionRelays) relayNATS(ctx context.Context, run *relayRun) relayOutco
 			return m.pullEnded(run, err)
 		}
 		if start.Requeued > 0 && msg.StreamSeq <= start.PriorDelivered {
-			if _, seen := earlier[msg.StreamSeq]; !seen {
+			if before, seen := earlier[msg.StreamSeq]; !seen || msg.Delivered <= before {
 				earlier[msg.StreamSeq] = msg.Delivered - 1
 			}
 			msg.Delivered -= earlier[msg.StreamSeq]

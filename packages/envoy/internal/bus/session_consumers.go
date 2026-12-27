@@ -391,8 +391,9 @@ func (s *SessionConsumers) UpdateFilter(ctx context.Context, sessionID string, s
 // sequence, and a CONSUMER.RESET, make nats-server count the messages pending from there: the count
 // can read each later block of the stream while writes to the stream wait for its lock. It deletes
 // the consumer and creates it at the sequence after its ack floor where the consumer has delivered
-// past the stream's end, and where a message awaits an acknowledgement while a pull request waits,
-// which would take what is put back, or while the filter changes.
+// past the stream's end, where the server answers an update that the consumer is gone, and where a
+// message awaits an acknowledgement while a pull request waits, which would take what is put back,
+// or while the filter changes.
 func (s *SessionConsumers) RestartAtFloor(ctx context.Context, sessionID string, subjects []string) (SessionConsumerStart, error) {
 	return s.restartAtFloor(ctx, sessionID, subjects, false)
 }
@@ -447,7 +448,7 @@ func keepFailed(err error) (SessionConsumerStart, recreateCause, *judgedEnd, err
 	return SessionConsumerStart{}, "", nil, err
 }
 
-func (s *SessionConsumers) requeueUnacked(ctx context.Context, name string, config jetstream.ConsumerConfig) (waiting int, err error) {
+func (s *SessionConsumers) requeueUnacked(ctx context.Context, name string, config jetstream.ConsumerConfig) (*jetstream.ConsumerInfo, error) {
 	s.pendingMu.Lock()
 	fault, hold := s.requeueFault, s.requeueHold
 	s.pendingMu.Unlock()
@@ -467,9 +468,10 @@ func (s *SessionConsumers) requeueUnacked(ctx context.Context, name string, conf
 	defer cancel()
 	restored, restoreErr := s.upsert(restore, name, config, "update")
 	if err := errors.Join(namedOn(ctx, s.client.Connection(), err), restoreErr); err != nil {
-		return 0, err
+		return nil, err
 	}
-	return max(info.NumWaiting, restored.NumWaiting), nil
+	restored.NumWaiting = max(info.NumWaiting, restored.NumWaiting)
+	return restored, nil
 }
 
 func (s *SessionConsumers) restartAtFloor(ctx context.Context, sessionID string, subjects []string, dropRequests bool) (SessionConsumerStart, error) {
@@ -556,12 +558,12 @@ func (s *SessionConsumers) keepAtFloor(ctx context.Context, sessionID, name stri
 	}
 	if info.NumAckPending > 0 {
 		config, _ := s.updated(info.Config, filters)
-		waiting, err := s.requeueUnacked(ctx, name, config)
+		requeued, err := s.requeueUnacked(ctx, name, config)
 		if err != nil {
 			return keepFailed(err)
 		}
-		if waiting > 0 {
-			info.NumWaiting = waiting
+		info.Delivered, info.NumAckPending, info.NumWaiting = requeued.Delivered, requeued.NumAckPending, requeued.NumWaiting
+		if info.NumWaiting > 0 {
 			return SessionConsumerStart{}, recreateWaitingRequest, nil, nil
 		}
 	}
