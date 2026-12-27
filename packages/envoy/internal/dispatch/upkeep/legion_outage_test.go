@@ -141,13 +141,26 @@ func TestLegionOutageWritesAreUpkept(t *testing.T) {
 
 func outageWriter(t *testing.T, f *fixture) func(*testing.T, map[string]any) []byte {
 	t.Helper()
-	const origin = "https://dispatch.example"
-	const path = "/api/v2/projects/UP/legion-outages"
+	daemon := daemonWriter(t, f)
+	return func(t *testing.T, body map[string]any) []byte {
+		t.Helper()
+		return daemon(t, http.MethodPost, outagesPath, body)
+	}
+}
+
+const (
+	outagesPath         = "/api/v2/projects/UP/legion-outages"
+	fixtureDaemonOfUP   = "legion-daemon:UP"
+	fixtureDaemonOrigin = "https://dispatch.example"
+)
+
+func daemonWriter(t *testing.T, f *fixture) func(t *testing.T, method, path string, body map[string]any) []byte {
+	t.Helper()
 	const token = "upkeep-outage-daemon-token"
 	broker := ciphertokentest.NewStubBroker(t)
 	caller := ciphertokentest.NewCaller(t)
 	broker.Says(token, ciphertoken.Introspection{
-		Active: true, Session: "legion-daemon:UP", Person: "alice",
+		Active: true, Session: fixtureDaemonOfUP, Person: "alice",
 		ProjectScope: ciphertoken.ProjectScopeNamed, Projects: []string{"UP"},
 		Scope: ciphertoken.ScopeLegionStatus, ExpiresAt: time.Now().Add(time.Hour).Unix(), ValidFor: new(int64(8)),
 		ClientID: ciphertoken.ExchangeClientID, Thumbprint: caller.JKT(),
@@ -157,7 +170,7 @@ func outageWriter(t *testing.T, f *fixture) func(*testing.T, map[string]any) []b
 	verifier, err := ciphertoken.New(ciphertoken.Options{
 		BrokerURL: broker.Server.URL,
 		Account:   ciphertoken.NewAccountToken("DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE", account),
-		Origins:   []string{origin}, Replay: dpopreplay.NewDPoPProofs(f.Pool),
+		Origins:   []string{fixtureDaemonOrigin}, Replay: dpopreplay.NewDPoPProofs(f.Pool),
 		Address: auth.ForwardedAddress, WaitArm: testwait.BoundArm(t),
 		ServesReadOnly: true, ServesResults: true, ServesApproveOnly: true,
 	})
@@ -168,11 +181,11 @@ func outageWriter(t *testing.T, f *fixture) func(*testing.T, map[string]any) []b
 		input.OutageIssueProjects = []string{"UP"}
 	})
 	var sequence int
-	return func(t *testing.T, body map[string]any) []byte {
+	return func(t *testing.T, method, path string, body map[string]any) []byte {
 		t.Helper()
-		req := request(t, http.MethodPost, path, body)
+		req := request(t, method, path, body)
 		req.Header.Del("X-Dispatch-User")
-		signed := caller.Signed(t, http.MethodPost, origin+path, token)
+		signed := caller.Signed(t, method, fixtureDaemonOrigin+path, token)
 		req.Header.Set("Authorization", signed.Header.Get("Authorization"))
 		req.Header.Set("DPoP", signed.Header.Get("DPoP"))
 		sequence++

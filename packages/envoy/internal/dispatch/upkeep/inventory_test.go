@@ -409,9 +409,13 @@ func TestEveryWriteOfAnUpkeepInputHasASource(t *testing.T) {
 		}
 	}
 	recordingHandler := f.handler
-	outage := outageWriter(t, f)
+	daemon := daemonWriter(t, f)
 	router = f.handler
 	f.handler = recordingHandler
+	outage := func(t *testing.T, body map[string]any) {
+		t.Helper()
+		daemon(t, http.MethodPost, outagesPath, body)
+	}
 	check("v2 outage creates issue, spec and comment", []string{"issue_text", "document_version"}, func() {
 		outage(t, map[string]any{
 			"action": "join", "item": 1, "effect": 1, "kind": "step",
@@ -422,6 +426,20 @@ func TestEveryWriteOfAnUpkeepInputHasASource(t *testing.T) {
 		outage(t, map[string]any{
 			"action": "join", "item": 1, "effect": 2, "kind": "step",
 			"subject": "UP-2/upkeep", "episode": 2, "last_error": "another launch refused",
+		})
+	})
+	const reportedRun, reportBinding = "6f0a1f0e-1f5e-4b61-9d53-0a3b8f6b7c11", "0f6f8e0a-7f0b-4a55-8f3b-5d1f2f1f6a22"
+	const reporter = "legion-up-inventory-implementer"
+	runPath := v2Issue + "/runs/" + reportedRun
+	daemon(t, http.MethodPut, v2Issue+"/steps/"+reportedRun, map[string]any{
+		"actor": map[string]string{"kind": "session", "id": fixtureDaemonOfUP}, "task": "default", "step": 2, "kind": "step",
+		"role": "implementer", "type": "implementation", "generation": 1, "agent": reporter, "started_at": "2026-11-16T10:00:00Z",
+	})
+	daemon(t, http.MethodPut, runPath+"/launches/1", map[string]any{"session": reporter, "start": 1, "binding_id": reportBinding})
+	check("v2 run report with a handoff", []string{"handoff"}, func() {
+		daemon(t, http.MethodPut, runPath+"/report", map[string]any{
+			"launch": 1, "binding_id": reportBinding, "session": reporter,
+			"summary": "Finished the reported run.", "commit": strings.Repeat("c", 40), "body": `{"what":"Finished the run"}`,
 		})
 	})
 	for pattern := range sources {
@@ -578,6 +596,7 @@ POST /issues/{key}/results # result
 POST /issues/{key}/result-carries # result
 PUT /going-runs/{id}/reversal # issue_text, document_version if a close settles a pending document
 POST /issues/{key}/handoffs # handoff
+PUT /issues/{key}/runs/{run}/report # handoff
 POST /projects/{key}/architecture-syncs # component
 DELETE /projects/{key}/architecture-sources/{owner}/{repo} # component
 DELETE /comments/{id} # window, document_version, issue_text if a pending insert is removed
@@ -743,6 +762,10 @@ POST /issues/{key}/results/dry-run
 POST /issues/{key}/result-carries/dry-run
 PUT /issues/{key}/role-holder-session-set
 PUT /issues/{key}/role-holder-set
+DELETE /issues/{key}/runs/{run}/launches/{number}
+PUT /issues/{key}/runs/{run}/launches/{number}
+PUT /issues/{key}/runs/{run}/report-applications/{receipt}
+PUT /issues/{key}/runs/{run}/report-returns/{receipt}
 POST /issues/{key}/status-writes
 PUT /issues/{key}/steps/{id}
 PUT /issues/{key}/steps/{id}/commit-set
