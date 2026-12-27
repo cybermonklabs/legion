@@ -1323,6 +1323,7 @@ function receiptLog(standIn: RoleStandIn) {
       await standIn.sendFrame(copy.sequence);
       expect((await settled("the session's end", run.session.ended)).reason).toBe("failed");
       expect(standIn.receipts).toEqual([]);
+      for (const reads of readStandIns.splice(0)) await reads.close();
       const again = await begin(MISANSWERED, standIn);
       hold(again.session, standIn);
       await until("its receipt", () => again.session.counters().receipts.completed === 1);
