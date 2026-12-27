@@ -136,6 +136,41 @@ func TestAFailedSessionUseReportKeepsItsCredentialAndRetries(t *testing.T) {
 	}
 }
 
+func TestAnUnsettledReportLeavesTheNextListenerToReportTheCredential(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name    string
+		settled bool
+		want    int32
+	}{
+		{"an edge's report, which Dispatch never settles", false, 1},
+		{"a settled report", true, 0},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			rig := newPrivateRig(t)
+			var reports atomic.Int32
+			listenerAccessService(t, rig, func(context.Context, bus.DispatchSessionAccessRequest) (bus.DispatchSessionAccessAnswer, error) {
+				reports.Add(1)
+				return bus.DispatchSessionAccessAnswer{Allowed: true, Settled: row.settled}, nil
+			})
+			token := rig.namedToken(privIntruder, "INFRA")
+			for _, call := range []string{"the registration at the first listener", "the heartbeat that stores the answer"} {
+				requireStatus(t, rig.subscribe(t, token, privIntruder, infraEvent), http.StatusOK, call)
+				awaitReceivingReports(t, rig)
+			}
+			rig.deps.receivingReports.stop()
+			rig.deps.receivingReports = nil
+			rig.deps.initReceivingReports(rig.harness.config.logger)
+			reports.Store(0)
+			requireStatus(t, rig.subscribe(t, token, privIntruder, infraEvent), http.StatusOK, "the registration at a listener that shares only the stores")
+			awaitReceivingReports(t, rig)
+			if got := reports.Load(); got != row.want {
+				t.Errorf("the next listener reported the credential %d times, want %d", got, row.want)
+			}
+		})
+	}
+}
+
 func TestReceivingReportsReadOnlyTheCachedPriorCredential(t *testing.T) {
 	t.Parallel()
 	rig := newPrivateRig(t)

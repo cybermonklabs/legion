@@ -23,6 +23,10 @@ const unreadDeliverySight = "could not read the receiving registration's access"
 
 var errUnreadRecipient = errorf(apicode.EnvoyUnavailable, unreadDeliverySight)
 
+var errUnprovenSession = errors.New("only an edge listener has reported this session, and no broker credential has proven it yet")
+
+const unprovenSessionProcedure = "docs/site/src/content/docs/dispatch/server/project-ownership.md#a-session-that-only-an-edge-listener-has-reported"
+
 type recipientCheckKey struct{}
 
 // recipientCheck is the receiving credential of each target, and none for a target that names no session which the
@@ -53,13 +57,21 @@ func (s *server) receivingRegistration(ctx context.Context, sessionID string) (a
 	return access.RecipientActor(sessionID, credential.Person, credential.Projects, credential.Broker, credential.HeldTo), true, nil
 }
 
+// callerSeesSession is whether the caller sees the session. It answers errUnreadRecipient for one that the caller sees
+// and that only an edge listener has reported: a message to it would be stored without a project, and the session's
+// credential could never read it. A caller who does not see the session learns nothing of that.
 func (s *server) callerSeesSession(ctx context.Context, sessionID string) (visible bool, err error) {
 	viewer, err := s.requestViewer(ctx)
 	if err != nil {
 		return false, err
 	}
-	err = s.deps.Store.Pool.QueryRow(ctx, `select `+access.SessionClause("$1::text", "$2"),
-		sessionID, access.VisibilityArgument(viewer)).Scan(&visible)
+	var unproven bool
+	err = s.deps.Store.Pool.QueryRow(ctx, `select `+access.SessionClause("$1::text", "$2")+`,
+		exists (select from public.agent_sessions held where held.id = $1::text and held.placed_by_edge)`,
+		sessionID, access.VisibilityArgument(viewer)).Scan(&visible, &unproven)
+	if err == nil && visible && unproven {
+		return false, s.refuseUnreadRecipient("session:"+sessionID, sessionID, errUnprovenSession, "procedure", unprovenSessionProcedure)
+	}
 	return visible, err
 }
 
@@ -145,9 +157,9 @@ func (s *server) prepareRoleHolder(ctx context.Context, target, role string) (mo
 	return actor, nil
 }
 
-func (s *server) refuseUnreadRecipient(target, sessionID string, err error) error {
+func (s *server) refuseUnreadRecipient(target, sessionID string, err error, more ...any) error {
 	s.log().Warn("dispatch: could not read a receiving registration before a write",
-		"target", target, "session", sessionID, "error", err)
+		append([]any{"target", target, "session", sessionID, "error", err}, more...)...)
 	return errUnreadRecipient
 }
 
@@ -212,6 +224,9 @@ func (s *server) refuseOutsidersNamed(ctx context.Context, askID string, targets
 			continue
 		}
 		visible, err := s.callerSeesSession(ctx, sessionID)
+		if errors.Is(err, errUnreadRecipient) {
+			continue
+		}
 		if err != nil {
 			return err
 		}

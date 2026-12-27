@@ -325,6 +325,7 @@ func TestAnOlderSessionThatResumesIsMarked(t *testing.T) {
 	t.Parallel()
 	database := openBeforeHistoricalSessions(t)
 	applyHistoricalSessions(t, database)
+	migrateAbove(t, database, historicalSessionVersion, latestVersion)
 	plantEarlierEvent(t, database, map[string]any{"kind": "session", "id": "actor"})
 	plantEarlierEvent(t, database, map[string]any{"kind": "user", "id": "inside", "act": map[string]any{"session": "acting"}})
 	changeRow(t, database, `insert into session_owners (session_id, login) values ('tied', 'inside')`)
@@ -379,6 +380,7 @@ func TestEverySessionTheDatabaseHeldBeforeIsMarked(t *testing.T) {
 	]', now(), now())`)
 	applyHistoricalSessions(t, database)
 	wantHistoricalSession(t, database, "held", "- - inside {} seen before")
+	migrateAbove(t, database, historicalSessionVersion, latestVersion)
 	if _, err := RecordSessionUse(context.Background(), database.Pool, SessionUse{Session: "listed", Person: "outside"}); err != nil {
 		t.Fatalf("record a use of the listed session: %v", err)
 	}
@@ -401,6 +403,7 @@ func TestANewSessionIsNotMarkedOnceItHasWritten(t *testing.T) {
 	t.Parallel()
 	database := openBeforeHistoricalSessions(t)
 	applyHistoricalSessions(t, database)
+	migrateAbove(t, database, historicalSessionVersion, latestVersion)
 	use := func(person string) {
 		t.Helper()
 		if _, err := RecordSessionUse(context.Background(), database.Pool, SessionUse{Session: "fresh", Person: person}); err != nil {

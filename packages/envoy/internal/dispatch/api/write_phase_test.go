@@ -467,7 +467,7 @@ func TestAFailedWritePhaseLeavesNothing(t *testing.T) {
 				s.id = $1 and s.first_at between $2 and clock_timestamp()
 				and to_jsonb(s) - 'first_at' = jsonb_build_object(
 					'id', $1::text, 'project_key', null, 'placed_by_broker', null, 'person', null,
-					'target_project_keys', '[]'::jsonb, 'seen_before', false,
+					'target_project_keys', '[]'::jsonb, 'seen_before', false, 'placed_by_edge', false,
 					'owner', 'session:' || $1::text, 'parties', '[]'::jsonb)
 			), false)
 			from agent_sessions s

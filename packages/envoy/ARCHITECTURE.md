@@ -92,6 +92,14 @@ The three share one module, which pins their dependency versions, and one image;
 
 - An agent session belongs to the project of the first credential held to one that used it, and `agent_sessions` keeps that project for good.
   A limited member's personal token can place an unplaced session only while that person alone has used it.
+  The report of an edge listener only hides a session, because an edge stands at a public address, and whoever breaks into it can report any session with any credential.
+  It adds its projects to those that a reader of the transcript must see, and it ends another sole person.
+  A session with no row gets one in the project that the edge names, marked `placed_by_edge`, so that an honest outside agent is hidden from its first report.
+  The first use by a broker's credential that no edge reports proves the session, takes the mark away and decides the row as a first use does; a use that only names the session proves nothing.
+  Until then nobody reads the transcript while a project is private.
+  A message to the session is refused while anything is restricted, like one whose receiving registration cannot be read, because a message takes its project when it is stored.
+  Dispatch never answers an edge's report as settled, because the listener in the cluster where the same credential registers would then not send the report that proves the session.
+  An operator can end the mark of a session that never gets a broker's credential (`docs/site/src/content/docs/dispatch/server/project-ownership.md`).
   Dispatch attempts to record a proven or writer-named credential's use before the request writes content.
   A failed record refuses the request unless authoritative status shows only public projects and full members; that case logs the failure and retries on a later request.
   A session-owner tie first waits at most 200 milliseconds for a lock; only that limit permits an uncached public request to continue without the tie, while other tie failures keep their existing refusal.

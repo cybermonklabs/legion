@@ -19,7 +19,8 @@ func readSessionRow(t *testing.T, database *Store, session string) string {
 	var row string
 	if err := database.Pool.QueryRow(context.Background(), `
 		select coalesce((select coalesce(project_key, '-') || ' ' || case placed_by_broker when true then 'broker' when false then 'personal' else '-' end || ' ' || coalesce(person, '-') || ' ' || target_project_keys::text
-			from agent_sessions where id = $1), 'no row')`, session).Scan(&row); err != nil {
+				|| case when to_jsonb(held) ->> 'placed_by_edge' = 'true' then ' edge' else '' end
+			from agent_sessions held where id = $1), 'no row')`, session).Scan(&row); err != nil {
 		t.Fatalf("read the row of the session %s: %v", session, err)
 	}
 	return row
@@ -34,13 +35,16 @@ func TestASessionUseRecordsItsProjectAndItsOnlyUser(t *testing.T) {
 	}
 	plant(t, database, "people", map[string]any{"email": "carol", "member_kind": "restricted"})
 	plant(t, database, "people", map[string]any{"email": "dave", "member_kind": "full"})
-	plant(t, database, "events", map[string]any{"type": "issue.updated", "actor": map[string]any{"kind": "session", "id": "wrote-before"}})
-	plant(t, database, "events", map[string]any{"type": "issue.updated", "actor": map[string]any{"kind": "user", "id": "carol", "act": map[string]any{"session": "acted-before"}}})
-	plant(t, database, "session_owners", map[string]any{"session_id": "tied-before", "login": "carol"})
+	for _, reported := range []string{"", " an edge's report"} {
+		plant(t, database, "events", map[string]any{"type": "issue.updated", "actor": map[string]any{"kind": "session", "id": "wrote-before" + reported}})
+		plant(t, database, "events", map[string]any{"type": "issue.updated", "actor": map[string]any{"kind": "user", "id": "carol", "act": map[string]any{"session": "acted-before" + reported}}})
+		plant(t, database, "session_owners", map[string]any{"session_id": "tied-before" + reported, "login": "carol"})
+	}
 
 	carol := SessionUse{Person: "carol", Projects: []string{"ALPHA"}}
 	dave := SessionUse{Person: "dave", Projects: []string{"BETA"}}
 	broker := func(use SessionUse) SessionUse { use.Broker = true; return use }
+	edge := func(use SessionUse) SessionUse { use.AtEdge = true; return use }
 	worker := func(project string) SessionUse {
 		return SessionUse{Broker: true, Project: project, Projects: []string{project}}
 	}
@@ -66,6 +70,28 @@ func TestASessionUseRecordsItsProjectAndItsOnlyUser(t *testing.T) {
 		{"wrote-before", []SessionUse{carol}, []bool{true}, "- - - {ALPHA}"},
 		{"acted-before", []SessionUse{carol}, []bool{true}, "- - - {ALPHA}"},
 		{"tied-before", []SessionUse{carol}, []bool{true}, "- - - {ALPHA}"},
+		{"an edge's report", []SessionUse{edge(worker("ALPHA"))}, []bool{false}, "ALPHA - - {ALPHA} edge"},
+		{"an edge's report of a limited member's token", []SessionUse{edge(carol)}, []bool{false}, "ALPHA - - {ALPHA} edge"},
+		{"an edge's report of a full member's token", []SessionUse{edge(dave)}, []bool{false}, "- - - {BETA} edge"},
+		{"an edge's second report", []SessionUse{edge(worker("ALPHA")), edge(worker("BETA"))}, []bool{false, false}, "ALPHA - - {ALPHA,BETA} edge"},
+		{"an edge's second report after one of no project", []SessionUse{edge(SessionUse{}), edge(worker("BETA"))}, []bool{true, false}, "- - - {BETA} edge"},
+		{"a worker after an edge", []SessionUse{edge(worker("ALPHA")), worker("BETA")}, []bool{false, true}, "BETA broker - {ALPHA,BETA}"},
+		{"a limited member's broker token after an edge", []SessionUse{edge(worker("BETA")), broker(carol)}, []bool{false, true}, "ALPHA broker carol {ALPHA,BETA}"},
+		{"a full member's broker token after an edge", []SessionUse{edge(worker("ALPHA")), broker(dave)}, []bool{false, false}, "- - dave {ALPHA,BETA}"},
+		{"the same credential after an edge", []SessionUse{edge(broker(carol)), broker(carol)}, []bool{false, true}, "ALPHA broker carol {ALPHA}"},
+		{"a limited member's personal token after an edge", []SessionUse{edge(worker("BETA")), carol}, []bool{false, false}, "BETA - - {ALPHA,BETA} edge"},
+		{"a full member's personal token after an edge", []SessionUse{edge(worker("ALPHA")), dave}, []bool{false, false}, "ALPHA - - {ALPHA,BETA} edge"},
+		{"a credential of no person after an edge", []SessionUse{edge(worker("ALPHA")), {}}, []bool{false, true}, "ALPHA - - {ALPHA} edge"},
+		{"a broker token after an edge and another person", []SessionUse{edge(worker("BETA")), {Person: "dave"}, broker(carol)}, []bool{false, true, true}, "ALPHA broker - {ALPHA,BETA}"},
+		{"a broker token after an edge and a credential of no person", []SessionUse{edge(worker("BETA")), {}, broker(carol)}, []bool{false, true, true}, "ALPHA broker - {ALPHA,BETA}"},
+		{"a broker token after two reports of an edge", []SessionUse{edge(worker("BETA")), edge(broker(dave)), broker(carol)}, []bool{false, false, true}, "ALPHA broker carol {ALPHA,BETA}"},
+		{"an edge after a worker", []SessionUse{worker("BETA"), edge(worker("ALPHA"))}, []bool{true, true}, "BETA broker - {ALPHA,BETA}"},
+		{"an edge after a session of no project", []SessionUse{{}, edge(worker("ALPHA"))}, []bool{true, false}, "- - - {ALPHA}"},
+		{"another person at an edge", []SessionUse{{Person: "carol"}, edge(broker(SessionUse{Person: "dave"}))}, []bool{true, true}, "- - - {}"},
+		{"the only person at an edge", []SessionUse{carol, edge(carol)}, []bool{true, true}, "ALPHA personal carol {ALPHA}"},
+		{"wrote-before an edge's report", []SessionUse{edge(worker("ALPHA"))}, []bool{false}, "- - - {ALPHA} edge"},
+		{"acted-before an edge's report", []SessionUse{edge(worker("ALPHA"))}, []bool{false}, "- - - {ALPHA} edge"},
+		{"tied-before an edge's report", []SessionUse{edge(carol), broker(carol)}, []bool{false, true}, "ALPHA broker - {ALPHA}"},
 	} {
 		for i, use := range row.uses {
 			use.Session = row.session
@@ -182,6 +208,20 @@ func TestASessionUseRecordsItsProjectAndItsOnlyUser(t *testing.T) {
 	}
 	if held := readSessionRow(t, database, early.Session); held != "LATE broker - {LATE}" {
 		t.Errorf("the session of a project that came later holds %q", held)
+	}
+
+	unplaced := edge(worker("LATER"))
+	unplaced.Session = "an edge's project that comes later"
+	for _, there := range []bool{false, true} {
+		if there {
+			plant(t, database, "projects", map[string]any{"key": "LATER"})
+		}
+		if _, err := RecordSessionUse(ctx, database.Pool, unplaced); err != nil {
+			t.Fatalf("an edge's report with its project there %t: %v", there, err)
+		}
+		if held := readSessionRow(t, database, unplaced.Session); held != "- - - {LATER} edge" {
+			t.Errorf("an edge's report with its project there %t left the row %q, want no project", there, held)
+		}
 	}
 
 	long := carol

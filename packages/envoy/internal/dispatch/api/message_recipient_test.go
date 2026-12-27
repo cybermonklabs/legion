@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
+	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/legionclaim"
@@ -49,12 +50,17 @@ const (
 
 	// recipientNoProject is a Legion project that no daemon ever answered for.
 	recipientNoProject = "nobody"
+
+	registeredTitle = "A registered session's title"
 )
 
 type messageRecipientOptions struct {
 	everythingPublic, relay bool
 	broker                  *ciphertokentest.StubBroker
 	queue                   AgentPublisher
+	stream                  agentstream.Source
+	// registered are more sessions that the listener knows, each with the credential of its registration.
+	registered map[string]listenerwire.SessionCredential
 	// wholeAnswers takes off the time limits that leave a part out of an answer on a loaded machine.
 	wholeAnswers bool
 }
@@ -150,9 +156,13 @@ func newMessageRecipientRig(t *testing.T, options messageRecipientOptions) *mess
 	rig := &messageRecipientRig{
 		published: &recordingOutboxPublisher{}, holders: map[string]string{recipientVaultRole: recipientInVault},
 	}
+	registered := ""
+	for sessionID := range options.registered {
+		registered += `,{"session_id":"` + sessionID + `","title":"` + registeredTitle + `","capabilities":["steer","btw"]}`
+	}
 	listener, sends := newBroadcastListener(t, `[
 		{"session_id":"`+recipientInVault+`","title":"Vault","capabilities":["steer","btw"]},
-		{"session_id":"`+recipientInOpen+`","title":"Open","capabilities":["steer","btw"]}
+		{"session_id":"`+recipientInOpen+`","title":"Open","capabilities":["steer","btw"]}`+registered+`
 	]`, func(w http.ResponseWriter, r *http.Request) bool {
 		sessionID, registry := strings.CutPrefix(r.URL.Path, "/v1/registry/")
 		role, namesRole := strings.CutPrefix(r.URL.Path, "/v1/roles/")
@@ -170,14 +180,16 @@ func newMessageRecipientRig(t *testing.T, options messageRecipientOptions) *mess
 			WriteJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "the store behind " + r.Host + " did not answer"})
 		default:
 			rig.accessReads.Add(1)
-			projects, found := recipientProjects[sessionID]
+			credential, found := options.registered[sessionID]
+			if projects, placed := recipientProjects[sessionID]; placed {
+				credential, found = listenerwire.SessionCredential{Person: recipientInsider, Projects: projects, Broker: true}, true
+			}
 			if !found {
 				w.WriteHeader(http.StatusNotFound)
 				return true
 			}
 			WriteJSON(w, http.StatusOK, listenerwire.SessionAccessRegistration{
-				SessionID: sessionID, Registration: "registration-of-" + sessionID,
-				Credential: &listenerwire.SessionCredential{Person: recipientInsider, Projects: projects, Broker: true},
+				SessionID: sessionID, Registration: "registration-of-" + sessionID, Credential: &credential,
 			})
 		}
 		return true
@@ -186,6 +198,7 @@ func newMessageRecipientRig(t *testing.T, options messageRecipientOptions) *mess
 	rig.sends, rig.logs, rig.listenerHost = sends, logs, strings.TrimPrefix(listener.URL, "http://")
 	serving := testServerOptions{
 		envoyURL: listener.URL, logger: logger, relay: options.relay, outboxPublisher: rig.published, agentPublisher: options.queue,
+		agentStream:         options.stream,
 		liveSocketPingClock: clocktest.Held(), liveSocketClock: clocktest.Held(),
 	}
 	if options.broker != nil {
@@ -704,8 +717,10 @@ func TestAnOrdinaryFailedAttemptStillNamesItsSession(t *testing.T) {
 func TestAMessageToAnySessionIsSentWhileEverythingIsPublic(t *testing.T) {
 	t.Parallel()
 	rig := newMessageRecipientRig(t, messageRecipientOptions{everythingPublic: true, relay: true})
+	seedExec(t, rig.database, "a session that only an edge listener reported",
+		`update agent_sessions set placed_by_edge = true, placed_by_broker = null where id = $1`, recipientInOpen)
 	sent := map[string]string{}
-	for _, session := range []string{recipientInVault, recipientMissing} {
+	for _, session := range []string{recipientInVault, recipientInOpen, recipientMissing} {
 		message := requireCreatedMessage(t, rig.person(recipientOutside).send(t, http.MethodPost, "/api/v2/issues/"+rig.issue+"/messages", messageTo("session:"+session)))
 		if intents := intentsOf(t, rig.database, message.ID); len(intents) != 1 {
 			t.Fatalf("the message to %s has the intents %+v, want one", session, intents)
@@ -713,14 +728,16 @@ func TestAMessageToAnySessionIsSentWhileEverythingIsPublic(t *testing.T) {
 		sent[session] = message.ID
 	}
 	relayOutOfItsRetries(t, rig.database, sent[recipientMissing])
-	if settled := settledMessageDelivery(t, rig.database, sent[recipientInVault], 1); settled.State != model.DeliveryStateSent {
-		t.Errorf("the attempt to a registered session is %+v, want it sent", settled)
+	for _, session := range []string{recipientInVault, recipientInOpen} {
+		if settled := settledMessageDelivery(t, rig.database, sent[session], 1); settled.State != model.DeliveryStateSent {
+			t.Errorf("the attempt to the registered session %s is %+v, want it sent", session, settled)
+		}
 	}
 	if settled := settledMessageDelivery(t, rig.database, sent[recipientMissing], 1); settled.State != model.DeliveryStateQueued {
 		t.Errorf("the attempt to an unknown session is %+v, want it queued by Dispatch", settled)
 	}
-	if targets, queued := rig.sends.targets(), publishedBy(t, rig.served.deps); !slices.Equal(targets, []string{recipientInVault}) || len(queued) != 1 {
-		t.Errorf("the listener took messages for %v and Dispatch queued %d, want %s and one", targets, len(queued), recipientInVault)
+	if targets, queued := rig.sends.targets(), publishedBy(t, rig.served.deps); !slices.Equal(targets, []string{recipientInOpen, recipientInVault}) || len(queued) != 1 {
+		t.Errorf("the listener took messages for %v and Dispatch queued %d, want %s, %s and one", targets, len(queued), recipientInOpen, recipientInVault)
 	}
 	if reads := rig.accessReads.Load(); reads != 0 {
 		t.Errorf("Dispatch read %d receiving registrations while everything is public, want none", reads)

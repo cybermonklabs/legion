@@ -233,11 +233,14 @@ func listenerSessionAccess(ctx context.Context, system *store.Store, authorize L
 	defer func() { _ = tx.Rollback(context.Background()) }()
 	settled, err := store.RecordSessionUse(ctx, tx, store.SessionUse{
 		Session: request.Session, Person: model.CanonicalLogin(credential.Person),
-		Project: credential.HeldTo, Projects: credential.Projects, Broker: credential.Broker,
+		Project: credential.HeldTo, Projects: credential.Projects, Broker: credential.Broker, AtEdge: request.AtEdge,
 	})
 	if err != nil {
 		return envoybus.SessionAccessAnswer{}, err
 	}
+	// A listener keeps a settled answer with the registration, and the listener in the cluster where the same credential
+	// registers would then never send the report that proves the session.
+	settled = settled && !request.AtEdge
 	marked, err := sessionTuplesMarked(ctx, tx, request.Session)
 	if err != nil {
 		return envoybus.SessionAccessAnswer{}, err

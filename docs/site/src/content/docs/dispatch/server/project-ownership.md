@@ -46,6 +46,38 @@ A lock wait that reaches 200 milliseconds permits the request to continue withou
 While access is restricted or unreadable, the tie retries under a five-second transaction bound and returns a retryable 503 if that bound ends it.
 Other tie failures answer the request 500.
 
+### A session that only an edge listener has reported
+
+An edge listener stands at a public address, and whoever breaks into it can report any session with any credential.
+So its report of a session that Dispatch does not know hides the session in the project it names, and marks the session's row in `agent_sessions` (`placed_by_edge`).
+The mark ends with the first use that a broker's credential proves and that no edge listener reports: the session's own request to Dispatch, or its registration at a listener in the cluster.
+Until then nobody reads the session's conversation while a project is private.
+While a project is private or a person is a limited member, a message, a mention or a broadcast to the session answers a person who sees it `503 ENVOY_UNAVAILABLE`.
+
+A session that never gets a broker's credential keeps the mark, and an operator can end it.
+Each refused write leaves a log line, `dispatch: could not read a receiving registration before a write`, whose `session` is the session's id and whose `error` is `only an edge listener has reported this session, and no broker credential has proven it yet`.
+
+First check that the session is real.
+`GET /v1/sessions` at a listener in the cluster lists each registered session with its `machine_id`, `host` and `dir`.
+Ask the person who runs the agent on that machine whether the session is theirs.
+Leave the mark on a session that the list lacks or that nobody knows, since the edge listener can have made it up.
+
+Then run this one statement as the login that owns the tables, with the session's id in place of `<session id>`:
+
+```sql
+update public.agent_sessions set project_key = null, placed_by_edge = false
+where id = '<session id>' and placed_by_edge;
+```
+
+`UPDATE 1` says that the mark and the project are gone.
+`UPDATE 0` says that the session has no mark, and nothing changed.
+The rows that copy the session's project follow in the same transaction, or within seconds for a session that more than 200 graph facts name.
+
+The session then belongs to no project, so every full member sees its name and can write to it.
+`target_project_keys` keeps the projects that the edge listener reported, so only a full member who sees each of them reads the title and the conversation.
+A limited member sees none of it.
+A broker's credential that is held to one project still gives the session that project later, and another report of an edge listener does not bring the mark back.
+
 ### The records of a project's issues, for a reader outside Dispatch
 
 A reader outside Dispatch that derives each issue's timeline itself takes every record that timeline is derived from in one bulk read, which an operator runs with the database credential alone:

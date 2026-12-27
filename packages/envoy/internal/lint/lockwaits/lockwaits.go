@@ -248,7 +248,7 @@ var HelperSites = map[string][]string{
 		"ownerLockShared", "ownersLock", "ownersLockShared"},
 	"internal/dispatch/store/pool.go":           {"TakeGraphQLSlot"},
 	"internal/dispatch/store/search_items.go":   {"bm25CountsFillLockQuery", "lockBM25CountsFillRows", "lockSearchItems", "lockSearchItemsQuery"},
-	"internal/dispatch/store/session_use.go":    {"firstUseLock", "lockFirstUse"},
+	"internal/dispatch/store/session_use.go":    {"firstUseLock", "lockFirstUse", "recordSessionUseIn", "sessionRowLock"},
 	"internal/dispatch/textversions/restore.go": {"lockCursorRow"},
 }
 

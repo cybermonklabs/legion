@@ -285,7 +285,7 @@ func sessionClauseFunctionBody() string {
 
 // SessionContentClause passes a complete transcript only when the viewer covers every project
 // any credential used with it could read. A limited viewer must also be its sole person.
-// A session name alone grants no content access.
+// A session name alone grants no content access, and neither does the report of an edge listener.
 func SessionContentClause(sessionExpr, viewerParam string) string {
 	return clause("SessionContentClause", fmt.Sprintf(`(%[3]s or (%[4]s and not %[5]s)
 		or public.session_content_visible((%[1]s), %[2]s::jsonb))`,
@@ -295,7 +295,8 @@ func SessionContentClause(sessionExpr, viewerParam string) string {
 
 func sessionContentFunctionBody() string {
 	return `select coalesce((
-		select (coalesce(($2->>'open')::boolean, false) or held.person = $2->>'person')
+		select not held.placed_by_edge
+			and (coalesce(($2->>'open')::boolean, false) or held.person = $2->>'person')
 			and (held.project_key is null or ($2->'sees') ? held.project_key)
 			and not exists (
 				select from unnest(held.target_project_keys) project(key)
