@@ -50,6 +50,7 @@ import {
   controlPlantMark,
   parseShellFile,
   parseShellText,
+  parseShellTexts,
   type ShellNode,
   type SourceScan,
   scanSources,
@@ -1855,23 +1856,30 @@ function unitsOf(files: readonly { file: string; text: string; tree: ShellNode }
     scope: `script ${file}`,
     followed: true,
   }));
-  for (let index = 0; index < units.length; index++) {
-    const unit = units[index] as Unit;
-    commandsOf(unit, (node, scope) => {
-      for (const string of stringsOf(node)) {
-        const tree = parsedString(unit, string.text);
-        if (typeof tree === "string") continue;
-        const line = unit.line + lineOf(string.text) - 1;
-        units.push({
-          file: unit.file,
-          text: Buffer.from(literalWord(string.text) ?? ""),
-          tree,
-          line,
-          scope: string.own ? `string ${unit.file}:${line}` : scope,
-          followed: unit.followed && string.command === "trap",
-        });
-      }
+  for (let from = 0; from < units.length; ) {
+    const strings = units.slice(from).flatMap((unit) => {
+      const found: { unit: Unit; scope: string; string: ReturnType<typeof stringsOf>[number] }[] =
+        [];
+      commandsOf(unit, (node, scope) => {
+        for (const string of stringsOf(node)) found.push({ unit, scope, string });
+      });
+      return found;
     });
+    parseShellTexts(strings.flatMap(({ string }) => literalWord(string.text) ?? []));
+    from = units.length;
+    for (const { unit, scope, string } of strings) {
+      const tree = parsedString(unit, string.text);
+      if (typeof tree === "string") continue;
+      const line = unit.line + lineOf(string.text) - 1;
+      units.push({
+        file: unit.file,
+        text: Buffer.from(literalWord(string.text) ?? ""),
+        tree,
+        line,
+        scope: string.own ? `string ${unit.file}:${line}` : scope,
+        followed: unit.followed && string.command === "trap",
+      });
+    }
   }
   return units;
 }
