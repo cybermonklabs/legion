@@ -38,6 +38,7 @@ The three share one module, which pins their dependency versions, and one image;
   Candidate presence proves neither role ownership nor import eligibility; a failed required read returns no census.
   An unreadable kept copy or an agent copy that names the role and cannot be read whole refuses only that role, while an unreadable agent copy naming no role is passed over, counted and logged by subject and sequence without altering the stream.
   Ordinary listener delivery keeps its own connection and recovery, so an unavailable or unauthorized executor does not disable legacy routes.
+  On a lease bucket that no generation ever stamped, the old path keeps serving: a turn is admitted only over a whole leader listing that shows neither a stamp nor a lease of the role, and any trace of either, a delete marker included, refuses it.
 
 - Accepted role-service settling work shares one attempt-owned full-store hold per physical stream, across request continuations and start/minute passes.
   Capacity comes from a leader's finite byte limit and stored-byte count; only increased positive room releases the oldest waiting work, which rereads durable state before deciding again.
@@ -58,13 +59,6 @@ The three share one module, which pins their dependency versions, and one image;
   It imports no NATS client and makes no NATS call: the role service runs its decisions on real storage, and Dispatch and the daemon read leases through `rolelease.Reader` over a transport each of them supplies.
   Every decision runs on the package's fakes, which serve stale reads, lose answers and refuse writes at a full store, and the one-holder model's traces (`tests/models/role-epoch/`) drive the same decisions in its Go replay.
   A decision refuses evidence that is about something else, older than what it must show, or not known to be complete: the caller hands in what it read, with its position or its end, and never a bare yes.
-  A SEND admission's replay-retention horizon starts when its first conditional decision to return the stored outcome to an authorized caller commits, not at completion, settlement or physical reply.
-  Retries preserve that horizon, and purge waits for both the horizon and settlement; missing answer-time evidence prevents purge, including for never-answered background-completed records.
-  A send's expiry, loss or recipient refusal is decided once, and its SEND record keeps that decision with what the sender's notice prints of the message, so a recovery finishes the decision after the lease or the stored copy is lost.
-  A stored marker, dead letter or sender notice that is no older than the send names its decision; a handled position or a floor alone names none, since either can cover the other kind.
-  A decision that still owes a write stays owed in its record: every read of its copy takes the copy as decided, and it takes the project's one pending slot only behind the earlier undecided copies.
-  A send's answer is selected once, before its copy is published, and its record and its copy's wrapper keep it with the holder and epoch pair observed then; no retry, move or recovery selects it again or takes the pair from the current lease.
-  A send to a role that has no lease finishes in its own record: the record owes the loss's marker and notice, and an executed action's answer does not make it a canonical send, which only a move does.
   A listing names the filters that it was asked for and the last sequence that the bucket's leader held then, since only a listing that reached that sequence shows that a key it lacks is absent.
   The old claim names no live-push context, so a first move's lease states that its holder's context is unknown, and nothing is pushed to a native subject for it until the holder claims again.
 

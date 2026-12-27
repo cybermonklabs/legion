@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 
@@ -157,8 +158,15 @@ func TestLeaseReadRefusesAbsentStampWithRetainedLeaseKeys(t *testing.T) {
 		t.Fatal("missing role lease bucket read as no lease; want fail closed")
 	}
 	listenertest.ProvisionRoleLease(t, uri, 1)
-	if lease, err := runner.ReadLease(ctx, "lease-read-role"); !errors.Is(err, errNoGenerationStamp) {
-		t.Fatalf("an empty lease bucket read as %+v, %v; want the refusal that names the missing generation stamp", lease, err)
+	if _, err := runner.ReadLease(ctx, "lease-read-role"); !errors.Is(err, roleturn.ErrNoStamp) {
+		t.Fatalf("the lease read of a bucket with no stamp = %v; want ErrNoStamp", err)
+	}
+	turn, err := runner.Acquire(ctx, "lease-read-role")
+	if err != nil {
+		t.Fatalf("a turn before any generation = %v; want it admitted", err)
+	}
+	if err := turn.Release(ctx); err != nil {
+		t.Fatal(err)
 	}
 	key, err := rolelease.LeaseKey(1, "lease-read-role")
 	if err != nil {
@@ -171,8 +179,17 @@ func TestLeaseReadRefusesAbsentStampWithRetainedLeaseKeys(t *testing.T) {
 	if _, err := kv.PutWithin(ctx, key, []byte(`{}`)); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := runner.ReadLease(ctx, "lease-read-role"); err == nil || errors.Is(err, errNoGenerationStamp) {
-		t.Fatalf("a retained lease key with no generation stamp read as %v; want a refusal that does not call the bucket empty", err)
+	if _, err := runner.Acquire(ctx, "lease-read-role"); !errors.Is(err, roleturn.ErrNoStamp) || !strings.Contains(err.Error(), key) {
+		t.Fatalf("a turn over a retained lease key with no stamp = %v; want ErrNoStamp naming %s", err, key)
+	}
+	if _, err := runner.Acquire(ctx, "another-role"); err != nil {
+		t.Fatalf("a turn of a role with no retained lease = %v; want it admitted", err)
+	}
+	if err := kv.Delete(key); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := runner.Acquire(ctx, "lease-read-role"); !errors.Is(err, roleturn.ErrNoStamp) {
+		t.Fatalf("a turn over a lease's delete marker with no stamp = %v; want ErrNoStamp", err)
 	}
 }
 
@@ -186,7 +203,7 @@ func TestLeaseReadServingGenerationQualifiesAbsenceAndMarkers(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	stampBody, err := rolelease.EncodeStamp(rolelease.ServingStamp(3, "serving-token", "11111111111111111111111111111111"))
+	stampBody, err := rolelease.EncodeStamp(rolelease.ServingStamp(3, "serving-token", "11111111111111111111111111111111", executorTestStreams))
 	if err != nil {
 		t.Fatal(err)
 	}

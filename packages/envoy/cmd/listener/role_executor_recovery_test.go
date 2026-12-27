@@ -19,6 +19,47 @@ import (
 	"github.com/sjawhar/envoy/roleturn"
 )
 
+func TestExecutorDecidesNothingFromEvidenceThatEndsBeforeItsTurn(t *testing.T) {
+	e, client := executorRig(t)
+	ctx := testwait.Context(t)
+	a := executorAction(t, "executor-read-behind", "", "read-behind")
+	item, err := executorEnvelope(a)
+	if err != nil {
+		t.Fatal(err)
+	}
+	streamID, last, err := client.StreamIDAndLastSequence(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	copied := rolelease.StreamPosition{StreamID: streamID, Sequence: last + 2}
+	for _, turn := range []rolelease.StreamPosition{
+		copied,
+		{StreamID: strings.Repeat("e", 32), Sequence: 1},
+	} {
+		window, cancel := context.WithTimeout(ctx, 5*roleExecutorEvidenceRetry)
+		_, decision, err := e.decide(window, a, item, executorRecord(a), turn)
+		cancel()
+		if err == nil || decision.Step != "" {
+			t.Fatalf("a decision for a turn at %+v over a stream that ends at %d of %s = %q, %v; want none", turn, last, streamID, decision.Step, err)
+		}
+	}
+	type decided struct {
+		decision rolelease.ActDecision
+		err      error
+	}
+	later := make(chan decided, 1)
+	go func() {
+		_, decision, err := e.decide(ctx, a, item, executorRecord(a), copied)
+		later <- decided{decision, err}
+	}()
+	if result, err := e.execute(ctx, a); err != nil || result.Copy == nil || result.Copy.Sequence != copied.Sequence {
+		t.Fatalf("the earlier execution = %+v, %v; want its copy at %d", result, err, copied.Sequence)
+	}
+	if got := testwait.Receive(t, "the decision once its evidence reaches the turn", later); got.err != nil || got.decision.Step != rolelease.ActOwnCopy || got.decision.Copy.Sequence != copied.Sequence {
+		t.Fatalf("the decision once its evidence reaches the turn = %+v, %v; want the earlier execution's copy at %d", got.decision, got.err, copied.Sequence)
+	}
+}
+
 func TestExecutorKeepDuplicateStopsAtOwnEndedStampedLink(t *testing.T) {
 	e, client := executorRig(t)
 	ctx := testwait.Context(t)

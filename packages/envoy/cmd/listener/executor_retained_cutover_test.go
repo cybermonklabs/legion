@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/config"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/listenertest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire/native"
@@ -34,7 +35,7 @@ func newExecutorRetainedRig(t *testing.T) *executorRetainedRig {
 	t.Helper()
 	_, uri := testnats.Start(t)
 	client := setupPublishTestClientOn(t, uri)
-	provisionServingRoleLease(t, uri)
+	listenertest.ProvisionRoleLease(t, uri, 1)
 	harness := newListenerDeliveryHarnessOn(t, client)
 	clk := clocktest.New(time.Now().Truncate(roleWakeInterval).Add(time.Second))
 	cfg := harness.config

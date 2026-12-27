@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
+	"github.com/sjawhar/envoy/internal/listenertest"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -45,7 +46,7 @@ func TestExecutorAcceptedWorkEndsWithListenerConnectionLife(t *testing.T) {
 				Subscribe: testnats.GrantRules{Allow: permissions.Subscribe, Deny: permissions.SubscribeDeny},
 			}})
 			bustest.ProvisionURL(t, server.AdminURL, 1)
-			provisionServingRoleLease(t, server.AdminURL)
+			listenertest.ProvisionRoleLease(t, server.AdminURL, 1)
 			owner := setupPublishTestClientOn(t, server.AdminURL, bus.WithEnvironment(testnats.SeedOnly("")))
 			observer := testnats.Connect(t, server.AdminURL)
 			defer observer.Close()
@@ -90,7 +91,7 @@ func TestExecutorAcceptedWorkEndsWithListenerConnectionLife(t *testing.T) {
 				readLease := cfg.roleTurns.ReadLease
 				cfg.roleTurns.ReadLease = func(readCtx context.Context, role string) (rolelease.LeaseRead, error) {
 					lease, err := readLease(readCtx, role)
-					if err != nil {
+					if err != nil && !errors.Is(err, roleturn.ErrNoStamp) {
 						return rolelease.LeaseRead{}, err
 					}
 					switch role {
@@ -102,10 +103,10 @@ func TestExecutorAcceptedWorkEndsWithListenerConnectionLife(t *testing.T) {
 						<-readCtx.Done()
 						defer close(shutdownReadEnded)
 					}
-					if err := readCtx.Err(); err != nil {
-						return rolelease.LeaseRead{}, err
+					if ended := readCtx.Err(); ended != nil {
+						return rolelease.LeaseRead{}, ended
 					}
-					return lease, nil
+					return lease, err
 				}
 				configured <- attempt
 				return cfg

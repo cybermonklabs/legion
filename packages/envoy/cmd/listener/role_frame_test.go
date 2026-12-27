@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"reflect"
 	"testing"
@@ -153,7 +154,6 @@ func TestACopiedRoleMessageCarriesEveryFieldAmongManyKeys(t *testing.T) {
 		HolderEpoch:       &holderEpoch,
 		HolderGeneration:  &holderGeneration,
 		ReadState:         new("unknown"),
-		OriginalCopy:      contracts.EnvelopeOriginalCopy{StreamID: "0123456789abcdef0123456789abcdef", Sequence: 42},
 		MentionDedupeKeys: map[string]string{"ses_mentioned": "mention-key"},
 		Role:              "reader",
 		PayloadSummary:    "every field",

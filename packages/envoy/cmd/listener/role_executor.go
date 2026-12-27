@@ -31,6 +31,8 @@ const roleExecutorMaxInFlight = 64
 
 const roleExecutorEvidenceWindow = bus.RequestTimeout
 
+const roleExecutorEvidenceRetry = 50 * time.Millisecond
+
 const roleExecutorAttemptWindow = roleExecutorEvidenceWindow + roleKeepPublishWindow + 2*time.Second
 
 type roleExecutor struct {
@@ -267,6 +269,10 @@ func (e roleExecutor) execute(ctx context.Context, a native.RoleExecuteRequest) 
 	}
 	turnCtx, cancel := context.WithDeadline(ctx, a.Deadline)
 	defer cancel()
+	streamID, err := e.cfg.client.StreamID(turnCtx)
+	if err != nil {
+		return result, err
+	}
 	runner := *e.turns
 	runner.Duration = roleExecutorEvidenceWindow + roleKeepPublishWindow + time.Second
 	turn, err := runner.Acquire(turnCtx, a.Role)
@@ -287,7 +293,8 @@ func (e roleExecutor) execute(ctx context.Context, a native.RoleExecuteRequest) 
 		}
 	}()
 	evidenceCtx, cancelEvidence := context.WithTimeout(turnCtx, roleExecutorEvidenceWindow)
-	ev, streamID, err := e.evidence(evidenceCtx, a, item)
+	record := executorRecord(a)
+	ev, decision, err := e.decide(evidenceCtx, a, item, record, rolelease.StreamPosition{StreamID: streamID, Sequence: turn.Sequence})
 	cancelEvidence()
 	if err != nil {
 		return result, err
@@ -301,11 +308,6 @@ func (e roleExecutor) execute(ctx context.Context, a native.RoleExecuteRequest) 
 	act = bus.WithPublishHeaders(act, nats.Header(headers.Map()))
 	act = context.WithValue(act, rolePayloadStepKey{}, &rolePayloadStep{role: a.Role, turn: turn})
 	act = context.WithValue(act, roleExecutionDigestKey{}, a.PublicationDigest)
-	record := executorRecord(a)
-	decision, err := rolelease.DecideAct(record, ev)
-	if err != nil {
-		return result, err
-	}
 	if decision.Step == rolelease.ActPublish {
 		var ack bus.StoredAck
 		if a.Kind == "keep" {
@@ -422,30 +424,54 @@ func executionTooLarge(err error) bool {
 		answered && refused.ErrorCode == nats.ErrorCode(jetstream.JSErrCodeStreamMessageExceedsMaximum)
 }
 
-func (e roleExecutor) evidence(ctx context.Context, a native.RoleExecuteRequest, item contracts.Envelope) (rolelease.ExecutionEvidence, string, error) {
+func (e roleExecutor) decide(ctx context.Context, a native.RoleExecuteRequest, item contracts.Envelope, record rolelease.SendRecord, turn rolelease.StreamPosition) (rolelease.ExecutionEvidence, rolelease.ActDecision, error) {
+	for {
+		ev, err := e.evidence(ctx, a, item)
+		if err != nil {
+			return ev, rolelease.ActDecision{}, err
+		}
+		ev.Turn = turn
+		decision, err := rolelease.DecideAct(record, ev)
+		if !errors.Is(err, rolelease.ErrReadBehind) {
+			return ev, decision, err
+		}
+		retry := time.NewTimer(roleExecutorEvidenceRetry)
+		select {
+		case <-ctx.Done():
+			retry.Stop()
+			return ev, decision, err
+		case <-retry.C:
+		}
+	}
+}
+
+func (e roleExecutor) evidence(ctx context.Context, a native.RoleExecuteRequest, item contracts.Envelope) (rolelease.ExecutionEvidence, error) {
 	ev := rolelease.ExecutionEvidence{}
-	binding, err := (listenerRoleMailbox{client: e.cfg.client}).Last(ctx, roleturn.BindingSubject(a.PublicationDigest))
+	mailbox := listenerRoleMailbox{client: e.cfg.client}
+	binding, bound, err := mailbox.lastAt(ctx, roleturn.BindingSubject(a.PublicationDigest))
 	if err == nil {
 		b, err := rolelease.DecodeFenceBinding(binding.Body)
 		if err != nil {
-			return ev, "", err
+			return ev, err
 		}
 		ev.Binding = &b
-		return ev, "", nil
+		return ev, nil
 	}
 	if !errors.Is(err, rolelease.ErrNotFound) {
-		return ev, "", err
+		return ev, err
 	}
-	streamID, err := e.cfg.client.StreamID(ctx)
+	last, at, err := mailbox.subject(ctx, a.Target)
 	if err != nil {
-		return ev, "", err
+		return ev, err
 	}
-	stored, err := e.cfg.client.FirstStoredMessageSince(ctx, a.Target, a.CreatedAt.Add(-time.Hour))
+	since, reached := a.CreatedAt.Add(-time.Hour), uint64(0)
+	stored, err := e.cfg.client.FirstStoredMessageSince(ctx, a.Target, since)
 	for err == nil {
+		reached = stored.Sequence
 		if a.Kind == "keep" || stored.MsgID == a.MsgID {
-			copyEv, copyErr := e.copyEvidence(ctx, streamID, a, item, stored)
+			copyEv, copyErr := e.copyEvidence(ctx, at.StreamID, a, item, stored)
 			if copyErr != nil {
-				return ev, streamID, copyErr
+				return ev, copyErr
 			}
 			if a.Kind == "forward" || copyEv.Stamp == a.PublicationDigest {
 				ev.Copies = append(ev.Copies, copyEv)
@@ -454,18 +480,29 @@ func (e roleExecutor) evidence(ctx context.Context, a native.RoleExecuteRequest,
 		stored, err = e.cfg.client.NextStoredMessage(ctx, a.Target, stored.Sequence+1)
 	}
 	if !errors.Is(err, nats.ErrMsgNotFound) {
-		return ev, streamID, err
+		return ev, err
 	}
 	if len(ev.Copies) > 0 {
-		return ev, streamID, nil
+		return ev, nil
+	}
+	missed := false
+	if last.Listed && reached < last.Seq {
+		stored, err := e.cfg.client.NextStoredMessage(ctx, a.Target, last.Seq)
+		if err != nil && !errors.Is(err, nats.ErrMsgNotFound) {
+			return ev, err
+		}
+		missed = err == nil && !stored.Time.Before(since)
+	}
+	if bound.StreamID == at.StreamID && !missed {
+		ev.Read = rolelease.StreamPosition{StreamID: at.StreamID, Sequence: min(bound.Sequence, at.Sequence)}
 	}
 	if a.DeliveryMode == string(rolelease.ModeConnectedOnly) || a.SenderKind == string(rolelease.CallerDaemon) {
 		if e.cfg.executorHolder == nil {
-			return ev, streamID, errors.New("role executor: attempt holder-policy reader is required")
+			return ev, errors.New("role executor: attempt holder-policy reader is required")
 		}
 		resolved, err := e.cfg.executorHolder(ctx, a.Role)
 		if err != nil {
-			return ev, streamID, err
+			return ev, err
 		}
 		if resolved.Holder != "" {
 			state := rolelease.HolderState(resolved.HolderState)
@@ -482,7 +519,7 @@ func (e roleExecutor) evidence(ctx context.Context, a native.RoleExecuteRequest,
 			}
 		}
 	}
-	return ev, streamID, nil
+	return ev, nil
 }
 
 func (e roleExecutor) copyEvidence(ctx context.Context, streamID string, a native.RoleExecuteRequest, item contracts.Envelope, stored bus.StoredMessage) (rolelease.EvidenceCopy, error) {

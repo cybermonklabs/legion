@@ -6,8 +6,10 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/nats-io/nats.go"
@@ -35,60 +37,65 @@ func (r listenerRoleRequests) ConnectedClusterName() string {
 	return r.client.Connection().ConnectedClusterName()
 }
 
-var errNoGenerationStamp = errors.New("role executor: lease bucket has no serving generation stamp")
-
-type listenerSubjectRequests struct {
-	client  *bus.Client
-	lastSeq uint64
+type listenerPositionRequests struct {
+	listenerRoleRequests
+	stream string
+	at     rolelease.StreamPosition
 }
 
-func (r *listenerSubjectRequests) RequestWithContext(ctx context.Context, subject string, body []byte) (*nats.Msg, error) {
-	msg, err := bus.RequestConfirmedOnConn(ctx, r.client.Connection(), subject, body)
-	if err != nil {
+func (r *listenerPositionRequests) RequestWithContext(ctx context.Context, subject string, body []byte) (*nats.Msg, error) {
+	msg, err := r.listenerRoleRequests.RequestWithContext(ctx, subject, body)
+	if err != nil || subject != "$JS.API.STREAM.INFO."+r.stream {
+		return msg, err
+	}
+	var info struct {
+		Config struct {
+			Metadata map[string]string `json:"metadata"`
+		} `json:"config"`
+		State struct {
+			LastSeq uint64 `json:"last_seq"`
+		} `json:"state"`
+	}
+	if err := json.Unmarshal(msg.Data, &info); err != nil {
 		return nil, err
 	}
-	if subject == "$JS.API.STREAM.INFO.KV_"+rolelease.LeaseBucket {
-		var info struct {
-			Error *nats.APIError `json:"error"`
-			State *struct {
-				LastSeq uint64 `json:"last_seq"`
-			} `json:"state"`
-		}
-		if err := json.Unmarshal(msg.Data, &info); err != nil {
-			return nil, err
-		}
-		if info.Error == nil && info.State != nil {
-			r.lastSeq = info.State.LastSeq
-		}
-	}
+	r.at = rolelease.StreamPosition{StreamID: info.Config.Metadata[bus.StreamIDMetadataKey], Sequence: info.State.LastSeq}
 	return msg, nil
 }
 
-func (r *listenerSubjectRequests) ConnectedClusterName() string {
-	return r.client.Connection().ConnectedClusterName()
+func (m listenerRoleMailbox) subject(ctx context.Context, subject string) (bus.SubjectRead, rolelease.StreamPosition, error) {
+	requests := &listenerPositionRequests{listenerRoleRequests: listenerRoleRequests{client: m.client}, stream: bus.Stream}
+	read, err := bus.ReadSubject(ctx, bus.JetStreamAPI{Requests: requests}, bus.Stream, subject, "role_turn")
+	return read, requests.at, err
 }
 
 func (m listenerRoleMailbox) Last(ctx context.Context, subject string) (rolelease.MailboxCopy, error) {
-	read, err := bus.ReadSubject(ctx, bus.JetStreamAPI{Requests: listenerRoleRequests{client: m.client}}, bus.Stream, subject, "role_turn")
+	stored, _, err := m.lastAt(ctx, subject)
+	return stored, err
+}
+
+func (m listenerRoleMailbox) lastAt(ctx context.Context, subject string) (rolelease.MailboxCopy, rolelease.StreamPosition, error) {
+	read, at, err := m.subject(ctx, subject)
 	if err != nil {
-		return rolelease.MailboxCopy{}, err
+		return rolelease.MailboxCopy{}, at, err
 	}
 	if !read.Listed {
-		return rolelease.MailboxCopy{}, rolelease.ErrNotFound
+		return rolelease.MailboxCopy{}, at, rolelease.ErrNotFound
 	}
 	stored, err := m.client.NextStoredMessage(ctx, subject, read.Seq)
 	if err != nil {
-		return rolelease.MailboxCopy{}, err
+		return rolelease.MailboxCopy{}, at, err
 	}
 	if stored.Sequence != read.Seq || stored.Subject != subject {
-		return rolelease.MailboxCopy{}, errors.New("role turn: leader returned another fence or binding sequence")
+		return rolelease.MailboxCopy{}, at, errors.New("role turn: leader returned another fence or binding sequence")
 	}
 	return rolelease.MailboxCopy{
+		StreamID: at.StreamID,
 		Sequence: stored.Sequence,
 		StoredAt: stored.Time,
 		Subject:  stored.Subject,
 		Body:     stored.Data,
-	}, nil
+	}, at, nil
 }
 
 func (m listenerRoleMailbox) Publish(ctx context.Context, p rolelease.Publish) (rolelease.Published, error) {
@@ -118,22 +125,7 @@ func listenerRoleTurns(client *bus.Client, writer string) *roleturn.Runner {
 				return rolelease.LeaseRead{}, err
 			}
 			if entry.Kind == bus.LeaderAbsent {
-				api := bus.JetStreamAPI{Requests: listenerRoleRequests{client: client}}
-				stampRead, err := bus.ReadSubject(ctx, api, "KV_"+rolelease.LeaseBucket, "$KV."+rolelease.LeaseBucket+"."+rolelease.StampKey, "role_turn")
-				if err != nil {
-					return rolelease.LeaseRead{}, err
-				}
-				if stampRead.Listed {
-					return rolelease.LeaseRead{}, rolelease.ErrAbsenceUnconfirmed
-				}
-				absent, lastSeq, err := noRetainedRoleLease(ctx, client, role)
-				if err != nil {
-					return rolelease.LeaseRead{}, err
-				}
-				if absent {
-					return rolelease.LeaseRead{}, fmt.Errorf("%w: leader confirmed stamp and lease.*.%s absent through sequence %d", errNoGenerationStamp, role, lastSeq)
-				}
-				return rolelease.LeaseRead{}, errors.New("role executor: absent generation stamp with retained role lease keys")
+				return rolelease.LeaseRead{}, roleturn.ErrNoStamp
 			}
 			if entry.Kind != bus.LeaderPut {
 				return rolelease.LeaseRead{}, errors.New("role executor: generation stamp is not a value")
@@ -156,7 +148,7 @@ func listenerRoleTurns(client *bus.Client, writer string) *roleturn.Runner {
 			read := rolelease.LeaseRead{Key: key}
 			switch entry.Kind {
 			case bus.LeaderAbsent:
-				req := &listenerSubjectRequests{client: client}
+				req := &listenerPositionRequests{listenerRoleRequests: listenerRoleRequests{client: client}, stream: "KV_" + rolelease.LeaseBucket}
 				listed, err := bus.ReadSubject(ctx, bus.JetStreamAPI{Requests: req}, "KV_"+rolelease.LeaseBucket, "$KV."+rolelease.LeaseBucket+"."+key, "role_turn")
 				if err != nil {
 					if errors.Is(err, bus.ErrUnreadableSubject) {
@@ -168,7 +160,7 @@ func listenerRoleTurns(client *bus.Client, writer string) *roleturn.Runner {
 					return rolelease.LeaseRead{}, rolelease.ErrAbsenceUnconfirmed
 				}
 				read.Absent = true
-				read.UpTo = req.lastSeq
+				read.UpTo = req.at.Sequence
 			case bus.LeaderMarker:
 				read.Found = true
 				read.Entry = rolelease.Entry{Key: key, Revision: entry.Revision, Deleted: true, UpTo: entry.Revision}
@@ -180,25 +172,42 @@ func listenerRoleTurns(client *bus.Client, writer string) *roleturn.Runner {
 			}
 			return read, nil
 		},
+		ListBeforeStamp: func(ctx context.Context, role string) (rolelease.Listing, error) {
+			return listRoleLeaseKeys(ctx, client.Connection(), rolelease.BeforeStampFilters(role))
+		},
 	}
 }
 
-func noRetainedRoleLease(ctx context.Context, client *bus.Client, role string) (bool, uint64, error) {
-	body, err := json.Marshal(struct {
-		Filter string `json:"subjects_filter"`
-	}{Filter: "$KV." + rolelease.LeaseBucket + ".lease.*." + role})
-	if err != nil {
-		return false, 0, err
+func listRoleLeaseKeys(ctx context.Context, conn *nats.Conn, filters []string) (rolelease.Listing, error) {
+	const prefix = "$KV." + rolelease.LeaseBucket + "."
+	listing := rolelease.Listing{Filters: filters}
+	for i, filter := range filters {
+		body, err := json.Marshal(struct {
+			Filter string `json:"subjects_filter"`
+		}{Filter: prefix + filter})
+		if err != nil {
+			return rolelease.Listing{}, err
+		}
+		reply, err := bus.RequestConfirmedOnConn(ctx, conn, "$JS.API.STREAM.INFO.KV_"+rolelease.LeaseBucket, body)
+		if err != nil {
+			return rolelease.Listing{}, err
+		}
+		subjects, last, err := roleLeaseSubjects(reply.Data, conn.ConnectedClusterName())
+		if err != nil {
+			return rolelease.Listing{}, err
+		}
+		for _, subject := range subjects {
+			listing.Entries = append(listing.Entries, rolelease.Entry{Key: strings.TrimPrefix(subject, prefix)})
+		}
+		if i == 0 {
+			listing.LastSequence = last
+		}
+		listing.Tail = last
 	}
-	conn := client.Connection()
-	reply, err := bus.RequestConfirmedOnConn(ctx, conn, "$JS.API.STREAM.INFO.KV_"+rolelease.LeaseBucket, body)
-	if err != nil {
-		return false, 0, err
-	}
-	return roleLeaseSubjectsAbsent(reply.Data, conn.ConnectedClusterName())
+	return listing, nil
 }
 
-func roleLeaseSubjectsAbsent(body []byte, clusterName string) (bool, uint64, error) {
+func roleLeaseSubjects(body []byte, clusterName string) ([]string, uint64, error) {
 	var info struct {
 		Error *nats.APIError `json:"error"`
 		Total int            `json:"total"`
@@ -209,21 +218,24 @@ func roleLeaseSubjectsAbsent(body []byte, clusterName string) (bool, uint64, err
 		Cluster *jetstream.ClusterInfo `json:"cluster"`
 	}
 	if err := json.Unmarshal(body, &info); err != nil {
-		return false, 0, err
+		return nil, 0, err
 	}
 	if info.Error != nil {
-		return false, 0, info.Error
+		return nil, 0, info.Error
 	}
 	if info.State == nil {
-		return false, 0, errors.New("role turn: lease stream info holds no state")
+		return nil, 0, errors.New("role turn: lease stream info holds no state")
 	}
 	unclustered := clusterName == ""
 	if !(info.Cluster == nil && unclustered) && (info.Cluster == nil || info.Cluster.Leader == "" || slices.ContainsFunc(info.Cluster.Replicas, func(peer *jetstream.PeerInfo) bool {
 		return peer != nil && peer.Name == info.Cluster.Leader
 	})) {
-		return false, 0, errors.New("role turn: lease stream info did not come from its leader")
+		return nil, 0, errors.New("role turn: lease stream info did not come from its leader")
 	}
-	return info.Total == 0 && len(info.State.Subjects) == 0, info.State.LastSeq, nil
+	if info.Total > len(info.State.Subjects) {
+		return nil, 0, fmt.Errorf("role turn: lease stream info counts %d keys and lists %d", info.Total, len(info.State.Subjects))
+	}
+	return slices.Sorted(maps.Keys(info.State.Subjects)), info.State.LastSeq, nil
 }
 
 type rolePayloadStepKey struct{}

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"math/rand/v2"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -18,6 +19,10 @@ import (
 // ErrLeased means that the leader found a prepared or active role lease.
 var ErrLeased = errors.New("roleturn: the role has an activating or active lease")
 
+// ErrNoStamp is a ReadLease answer: the leader holds no generation stamp, so no generation names the
+// lease to read.
+var ErrNoStamp = errors.New("roleturn: the lease bucket has no generation stamp")
+
 // ErrReleaseFailed wraps a non-conflict error returned while releasing a turn after its step succeeded.
 var ErrReleaseFailed = errors.New("roleturn: failed to release role turn")
 
@@ -29,12 +34,16 @@ type Mailbox interface {
 
 // Runner acquires short role turns. ReadLease must read the role's lease in the serving generation at
 // the leader, and return that read with what qualifies it: a read that is of another role, or that
-// confirms neither a value nor an absence, refuses the turn.
+// confirms neither a value nor an absence, refuses the turn. Where the leader holds no stamp it answers
+// ErrNoStamp, and ListBeforeStamp lists the lease bucket for the role's rolelease.BeforeStampFilters:
+// only a whole and empty listing shows that no generation ever began. A nil ListBeforeStamp refuses
+// that turn.
 type Runner struct {
-	Mailbox   Mailbox
-	ReadLease func(context.Context, string) (rolelease.LeaseRead, error)
-	Writer    string
-	Duration  time.Duration
+	Mailbox         Mailbox
+	ReadLease       func(context.Context, string) (rolelease.LeaseRead, error)
+	ListBeforeStamp func(context.Context, string) (rolelease.Listing, error)
+	Writer          string
+	Duration        time.Duration
 }
 
 // FenceSubject is the listener-own fence lane of role.
@@ -77,24 +86,12 @@ func (r Runner) Acquire(ctx context.Context, role string) (*Turn, error) {
 			}
 			read = rolelease.FenceRead{Subject: last.Subject, Sequence: last.Sequence, Message: &turn, StoredAt: last.StoredAt}
 		}
-		lease, err := r.ReadLease(ctx, role)
+		decision, err := r.decide(ctx, role, read)
 		if err != nil {
 			return nil, err
 		}
-		held, err := lease.Record()
-		if err != nil {
-			return nil, err
-		}
-		key, err := rolelease.ParseKey(lease.Key)
-		if err != nil {
-			return nil, err
-		}
-		if key.Role != role || read.Subject != subject {
-			return nil, fmt.Errorf("roleturn: the reads of %q and %q are not both of role %s", read.Subject, lease.Key, role)
-		}
-		decision := rolelease.DecideTurn(read, lease, time.Now())
 		if !decision.Admit {
-			if held.State != rolelease.RecordAbsent || read.Message != nil && read.Message.Kind == rolelease.TurnCommit {
+			if read.Message != nil && read.Message.Kind == rolelease.TurnCommit {
 				return nil, ErrLeased
 			}
 			if err := backoff(ctx); err != nil {
@@ -121,6 +118,43 @@ func (r Runner) Acquire(ctx context.Context, role string) (*Turn, error) {
 		}
 		return &Turn{Sequence: ack.Sequence, subject: subject, writer: r.Writer, mailbox: r.Mailbox}, nil
 	}
+}
+
+func (r Runner) decide(ctx context.Context, role string, read rolelease.FenceRead) (rolelease.TurnDecision, error) {
+	lease, err := r.ReadLease(ctx, role)
+	if errors.Is(err, ErrNoStamp) && r.ListBeforeStamp != nil {
+		return r.decideBeforeStamp(ctx, role, read)
+	}
+	if err != nil {
+		return rolelease.TurnDecision{}, err
+	}
+	held, err := lease.Record()
+	if err != nil {
+		return rolelease.TurnDecision{}, err
+	}
+	key, err := rolelease.ParseKey(lease.Key)
+	if err != nil {
+		return rolelease.TurnDecision{}, err
+	}
+	if key.Role != role || read.Subject != FenceSubject(role) {
+		return rolelease.TurnDecision{}, fmt.Errorf("roleturn: the reads of %q and %q are not both of role %s", read.Subject, lease.Key, role)
+	}
+	if held.State != rolelease.RecordAbsent {
+		return rolelease.TurnDecision{}, ErrLeased
+	}
+	return rolelease.DecideTurn(read, lease, time.Now()), nil
+}
+
+func (r Runner) decideBeforeStamp(ctx context.Context, role string, read rolelease.FenceRead) (rolelease.TurnDecision, error) {
+	keys, err := r.ListBeforeStamp(ctx, role)
+	if err != nil {
+		return rolelease.TurnDecision{}, err
+	}
+	stamped := slices.ContainsFunc(keys.Entries, func(e rolelease.Entry) bool { return e.Key == rolelease.StampKey })
+	if len(keys.Entries) > 0 && !stamped && keys.LastSequence >= keys.Tail {
+		return rolelease.TurnDecision{}, fmt.Errorf("%w, and it holds %s", ErrNoStamp, keys.Entries[0].Key)
+	}
+	return rolelease.DecideTurnBeforeStamp(read, keys, time.Now()), nil
 }
 
 func backoff(ctx context.Context) error {

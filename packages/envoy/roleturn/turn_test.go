@@ -244,6 +244,52 @@ func TestTurnTakesOnlyAConfirmedAbsenceOfItsOwnRolesLease(t *testing.T) {
 	}
 }
 
+func TestTurnBeforeAnyGenerationNeedsAWholeEmptyListing(t *testing.T) {
+	r, s := turnFixture(t)
+	ctx := testwait.Context(t)
+	const role = "controller"
+	r.ReadLease = func(context.Context, string) (rolelease.LeaseRead, error) { return rolelease.LeaseRead{}, ErrNoStamp }
+	if _, err := r.Acquire(ctx, role); !errors.Is(err, ErrNoStamp) {
+		t.Fatalf("a turn with no listing to read = %v, want ErrNoStamp", err)
+	}
+	filters := rolelease.BeforeStampFilters(role)
+	empty := rolelease.Listing{Filters: filters, LastSequence: 7, Tail: 7}
+	for _, row := range []struct {
+		name  string
+		first rolelease.Listing
+	}{
+		{"one that ends before the leader's tail", rolelease.Listing{Filters: filters, LastSequence: 6, Tail: 7}},
+		{"one that was not asked for the leases", rolelease.Listing{Filters: filters[:1], LastSequence: 7, Tail: 7}},
+		{"one that holds a stamp written since", rolelease.Listing{Filters: filters, LastSequence: 7, Tail: 7, Entries: []rolelease.Entry{{Key: rolelease.StampKey}}}},
+	} {
+		fence, err := s.Last(ctx, FenceSubject(role))
+		if err != nil && !errors.Is(err, rolelease.ErrNotFound) {
+			t.Fatal(err)
+		}
+		listed := 0
+		r.ListBeforeStamp = func(context.Context, string) (rolelease.Listing, error) {
+			if listed++; listed > 1 {
+				return empty, nil
+			}
+			return row.first, nil
+		}
+		turn, err := r.Acquire(ctx, role)
+		if err != nil || listed != 2 || turn.Sequence <= fence.Sequence {
+			t.Fatalf("a turn over %s = %+v after %d listings, %v; want it refused once and admitted over the whole empty one", row.name, turn, listed, err)
+		}
+		if err := turn.Release(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	key := leaseKey(t, role)
+	r.ListBeforeStamp = func(context.Context, string) (rolelease.Listing, error) {
+		return rolelease.Listing{Filters: filters, LastSequence: 7, Tail: 7, Entries: []rolelease.Entry{{Key: key, Deleted: true}}}, nil
+	}
+	if turn, err := r.Acquire(ctx, role); turn != nil || !errors.Is(err, ErrNoStamp) {
+		t.Fatalf("a turn over a lease that outlived its stamp = %+v, %v; want ErrNoStamp", turn, err)
+	}
+}
+
 type failingReleaseMailbox struct {
 	Mailbox
 	err error

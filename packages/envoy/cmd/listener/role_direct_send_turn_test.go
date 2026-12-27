@@ -67,7 +67,7 @@ func TestRoleMarkedDirectSendStoresFenceAndPlainSendTakesNoTurn(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			d, uri := directTurnRig(t)
 			if tc.role != "" {
-				provisionServingRoleLease(t, uri)
+				listenertest.ProvisionRoleLease(t, uri, 1)
 			} else {
 				d.delivery.roleTurns.ReadLease = func(_ context.Context, role string) (rolelease.LeaseRead, error) {
 					t.Error("a plain agent send read role lease authority")
@@ -124,9 +124,9 @@ func TestRoleMarkedDirectSendRefusesActiveOrMovingAuthority(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			stamp := rolelease.ServingStamp(1, "direct-turn-object", "11111111111111111111111111111111")
+			stamp := rolelease.ServingStamp(1, "direct-turn-object", "11111111111111111111111111111111", executorTestStreams)
 			if moving {
-				stamp = rolelease.MovingStamp(2, "direct-turn-next")
+				stamp = rolelease.MovingStamp(2, "direct-turn-next", executorTestStreams)
 			}
 			stampBody, err := rolelease.EncodeStamp(stamp)
 			if err != nil {

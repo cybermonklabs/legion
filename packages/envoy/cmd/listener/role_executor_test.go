@@ -25,6 +25,11 @@ import (
 	"github.com/sjawhar/envoy/roleturn"
 )
 
+var executorTestStreams = rolelease.StreamIdentities{
+	Lease:   "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+	Mailbox: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+}
+
 func executorAction(t *testing.T, name, holder, publication string) native.RoleExecuteRequest {
 	t.Helper()
 	role := contracts.RoleClaimKey("INFRA", name)
@@ -109,9 +114,9 @@ func TestExecutorRequiresReadableNoLeaseAuthorityBeforePayload(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				stamp := rolelease.ServingStamp(1, "executor-authority-object", "11111111111111111111111111111111")
+				stamp := rolelease.ServingStamp(1, "executor-authority-object", "11111111111111111111111111111111", executorTestStreams)
 				if authority == "moving" {
-					stamp = rolelease.MovingStamp(2, "executor-authority-next")
+					stamp = rolelease.MovingStamp(2, "executor-authority-next", executorTestStreams)
 				}
 				body, err := rolelease.EncodeStamp(stamp)
 				if err != nil {
@@ -210,29 +215,6 @@ func TestExecutorRequiresReadableNoLeaseAuthorityBeforePayload(t *testing.T) {
 				}
 			}
 		})
-	}
-}
-
-func provisionServingRoleLease(t *testing.T, uri string) {
-	t.Helper()
-	listenertest.ProvisionRoleLease(t, uri, 1)
-	conn := testnats.Connect(t, uri)
-	defer conn.Close()
-	js, err := conn.JetStream()
-	if err != nil {
-		t.Fatal(err)
-	}
-	ctx := testwait.Context(t)
-	kv, err := bus.OpenKeyValue(ctx, conn, js, rolelease.LeaseBucket)
-	if err != nil {
-		t.Fatal(err)
-	}
-	body, err := rolelease.EncodeStamp(rolelease.ServingStamp(1, "executor-serving-object", "11111111111111111111111111111111"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := kv.PutWithin(ctx, rolelease.StampKey, body); err != nil {
-		t.Fatal(err)
 	}
 }
 
@@ -643,7 +625,7 @@ func TestExecutorHandlesPermissionRefusalGracefullyAndServesWhenGranted(t *testi
 		testnats.GrantedUser{Public: grantedPublic, Grant: asGrant(grantedPerm)},
 	)
 	bustest.ProvisionURL(t, server.AdminURL, 1)
-	provisionServingRoleLease(t, server.AdminURL)
+	listenertest.ProvisionRoleLease(t, server.AdminURL, 1)
 	owner, err := bus.ConnectOwningStream([]string{server.AdminURL}, bus.WithName("executor-grant-owner"), bus.WithEnvironment(testnats.SeedOnly("")))
 	if err != nil {
 		t.Fatal(err)
