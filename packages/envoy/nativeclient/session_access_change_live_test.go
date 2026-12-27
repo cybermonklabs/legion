@@ -1104,11 +1104,14 @@ func TestGoVAccessChangeCase7HeldCopiesOutliveANewReadOfTheSameContextOnRealNATS
 				}
 			}
 			if !restarted {
+				r.copyIn(r.ctx, newPublication(3), "")
 				r.clock.Advance(sessionPeriods.Heartbeat)
 				r.viewOf(s, r.ctx, "the read the tail check started", func(v nativeclient.ContextView) bool { return v.Reading })
 			}
 			ready.Store(true)
-			r.copyIn(r.ctx, newPublication(3), "")
+			if restarted {
+				r.copyIn(r.ctx, newPublication(3), "")
+			}
 			accessSawMail(r, host, 1, 2, 3)
 			accessKeptDigest(t, r, second, 1)
 			r.positionOf(r.ctx, "the later mail handled", func(p native.NativePosition) bool { return p.SourceSeq == 3 })

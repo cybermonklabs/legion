@@ -539,6 +539,15 @@ func TestGoVUnopenedCase5MissingStoredCopyOnRealNATS(t *testing.T) {
 	position := proxy.Withhold(key, fmt.Sprintf(`"mailbox_seq":%d,`, first))
 	r.expireThrough(first)
 	r.until("accounted position held after copy_not_found", func() bool {
+		if n := finalAnswerCodeCounts(r.counts.all(), string(listenerwire.CatchupRefusalCopyNotFound)); n != 0 {
+			v, err := s.View(testwait.Context(t))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if v.MailboxSeq != first {
+				t.Fatalf("after copy_not_found the context stands at %d, want it past the missing copy %d", v.MailboxSeq, first)
+			}
+		}
 		select {
 		case <-position.Held():
 			return true
@@ -620,6 +629,17 @@ func TestGoVUnopenedCase6SameLaneCallsStayOrderedOnRealNATS(t *testing.T) {
 	unopenedTimes(t, r.host.calls.all(), r.mailbox, map[uint64]time.Time{first: unopenedStoredTime(t, r, first), later: unopenedStoredTime(t, r, later)})
 }
 
+func unopenedRoleEnds(t *testing.T, r *roleLive) {
+	t.Helper()
+	r.until("the receipt's refusal to end the role", func() bool {
+		if n := r.svc.receiptsOf(30); n != 1 {
+			t.Fatalf("the role service got %d receipts of copy 30, want the one it refused for good", n)
+		}
+		return r.roleView().Ended
+	})
+	r.countOf(nativeclient.CountRoleEnded, 1)
+}
+
 func TestGoVUnopenedCase7OtherHolderGetsCopyAsNewOnRealNATS(t *testing.T) {
 	t.Parallel()
 	r := startRoleLiveWith(t, liveHeldRole(1, 7, 10), func(cfg *nativeclient.SessionConfig) {
@@ -637,7 +657,7 @@ func TestGoVUnopenedCase7OtherHolderGetsCopyAsNewOnRealNATS(t *testing.T) {
 
 	r.svc.set(func(svc *roleService) { svc.epoch = 8 })
 	r.svc.answer(first, refused(30, native.ReceiptRefusalOtherHolder))
-	r.countOf(nativeclient.CountRoleEnded, 1)
+	unopenedRoleEnds(t, r)
 	if v := r.roleView(); !v.Ended || v.Pending != 0 || len(v.Queued) != 0 || v.Committed != 10 {
 		t.Fatalf("old holder role view %+v, want ended hold with no pending receipt at 10", v)
 	}
@@ -756,7 +776,7 @@ func TestGoVUnopenedCase7NewerPairRefusalRetriesUnderNewPairOnRealNATS(t *testin
 
 	r.svc.set(func(svc *roleService) { svc.epoch = 9 })
 	r.svc.commit(first)
-	r.countOf(nativeclient.CountRoleEnded, 1)
+	unopenedRoleEnds(t, r)
 	if v := r.roleView(); !v.Ended || v.Pending != 0 || len(v.Queued) != 0 || v.Committed != 10 {
 		t.Fatalf("role view %+v after other_pair, want ended hold with no pending receipt at 10", v)
 	}
@@ -1088,6 +1108,9 @@ func unopenedCase9OpenHostAcrossPairChange(t *testing.T, answerUnopened bool) {
 	close(oldGate)
 
 	r.until("replacement message at seq 30 reached host as new", func() bool {
+		if n := r.svc.receiptsOf(30); n != 0 {
+			t.Fatalf("the role service got %d receipts of seq 30 before the host answered for its new message", n)
+		}
 		select {
 		case <-otherEntered:
 			return true
