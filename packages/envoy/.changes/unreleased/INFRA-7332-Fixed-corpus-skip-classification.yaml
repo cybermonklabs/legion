@@ -1,7 +1,0 @@
-kind: Fixed
-custom:
-  Issue: INFRA-7332
-body: |-
-  Classify the exact corpus search measurement skip when its corpus database is
-  unset, while preserving ordinary test selection and unexpected-skip failures.
-  A skipped measurement does not count as an executed corpus comparison.
