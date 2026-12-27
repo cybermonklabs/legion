@@ -892,7 +892,9 @@ go_test_part(
     of = "docs_norace_test",
     args = [
         "-test.run",
-        anchored(_ROOM_HEAP) + "/^asks-checks$$",
+        anchored(_ROOM_HEAP),
+        "-test.skip",
+        anchored(_ROOM_HEAP) + "/^(prose|ask|task)$$",
         "-test.v",
     ],
     deadline = 60,
