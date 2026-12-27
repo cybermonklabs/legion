@@ -5,6 +5,7 @@ import (
 	"errors"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"unicode/utf8"
@@ -102,12 +103,20 @@ func TestATooLargeNoticeNamesEachFieldItCutAndNoOther(t *testing.T) {
 		{"a message that names its repo under two keys", github, message(github, func(item *contracts.Envelope) {
 			item.Payload = `{"repo":"acme/widgets","repo":"acme/other"}`
 		}), "", true, false, []string{"repo"}},
+		{"a message whose holder_epoch is no positive integer", github, message(github, func(item *contracts.Envelope) {
+			zero := int64(0)
+			item.HolderEpoch = &zero
+		}), "", false, false, []string{"holder_epoch"}},
 		{"the bare notice of a message stored on its own topic", agent, message(agent, func(item *contracts.Envelope) {
 			item.PayloadSummary = strings.Repeat("s", 150)
 		}), "", false, true, []string{"event_id", "source", "payload_summary", "trace_id"}},
 		{"the bare notice of a message stored away from its topic", agent, message(github, func(item *contracts.Envelope) {
 			item.Payload = `{"repo":"acme/widgets"}`
 		}), "acme/widgets", false, true, []string{"event_id", "original_topic", "source", "payload_summary", "repo", "trace_id"}},
+		{"the bare notice of a message that carries a holder epoch", agent, message(agent, func(item *contracts.Envelope) {
+			epoch := int64(1_794_992_400_000_000)
+			item.PayloadSummary, item.HolderEpoch = strings.Repeat("s", 150), &epoch
+		}), "", false, true, []string{"event_id", "source", "payload_summary", "holder_epoch", "trace_id"}},
 	} {
 		msg := bus.SessionMessage{StreamSeq: 7, Subject: row.stored, Data: marshalListenerEnvelope(t, row.item)}
 		room := int64(1 << 20)
@@ -145,7 +154,8 @@ func TestATooLargeNoticePastItsRoomIsBuiltBareAndABareOnePastItIsRefused(t *test
 	t.Parallel()
 	agent := contracts.LegacyAgentSubject("ses_notice_bare")
 	item := listenerTestEnvelope("notifications.team.bare", "notice-bare")
-	item.SourceSession, item.Role, item.Payload = "ses_bare_sender", "bare-role", `{"repo":"acme/widgets"}`
+	epoch := int64(1_794_992_400_000_000)
+	item.SourceSession, item.Role, item.Payload, item.HolderEpoch = "ses_bare_sender", "bare-role", `{"repo":"acme/widgets"}`, &epoch
 	msg := bus.SessionMessage{StreamSeq: 9, Subject: agent, Data: marshalListenerEnvelope(t, item)}
 	build := func(room int64) ([]byte, error) {
 		data, _, err := relayTooLargeNotice(msg, "stream", 1<<20+1, 1<<20, room, relayNoticeTestIssuedAt)
@@ -161,6 +171,7 @@ func TestATooLargeNoticePastItsRoomIsBuiltBareAndABareOnePastItIsRefused(t *test
 		t.Fatalf("control: the notice under the max payload carries event id %q, source session %q, repo %q, role %q and trace id %q, want the message's own",
 			full.EventID, full.SourceSession, full.Repo, fullNotice.Role, fullNotice.TraceID)
 	}
+	requireFrameEpoch(t, "control: the notice under the max payload", whole, uint64(epoch))
 
 	room := int64(len(whole)) - 1
 	bare, err := build(room)
@@ -179,6 +190,9 @@ func TestATooLargeNoticePastItsRoomIsBuiltBareAndABareOnePastItIsRefused(t *test
 	if payload.EventID != "" || payload.Source != "" || payload.SourceSession != "" || payload.PayloadSummary != "" || payload.Repo != "" || notice.Role != "" || notice.TraceID != notice.EventID {
 		t.Errorf("the bare notice carries event id %q, source %q, source session %q, summary %q, repo %q, role %q and trace id %q, want no text of the message, its trace id the notice's own %s",
 			payload.EventID, payload.Source, payload.SourceSession, payload.PayloadSummary, payload.Repo, notice.Role, notice.TraceID, notice.EventID)
+	}
+	if _, carried := frameHolderEpoch(t, "the bare notice", bare); carried {
+		t.Errorf("the bare notice carries a holder_epoch, want none: %s", bare)
 	}
 
 	refused, err := build(int64(len(bare)) - 1)
@@ -201,6 +215,12 @@ func decodeNotice(t *testing.T, data []byte) (contracts.Envelope, relayTooLargeP
 }
 
 func wantNoticeCut(message contracts.Envelope, repo string, repoUnread bool, notice contracts.Envelope, payload relayTooLargePayload) []string {
+	epoch := func(value *int64) string {
+		if value == nil {
+			return ""
+		}
+		return strconv.FormatInt(*value, 10)
+	}
 	var want []string
 	for _, text := range []struct {
 		name, held, carried string
@@ -212,6 +232,7 @@ func wantNoticeCut(message contracts.Envelope, repo string, repoUnread bool, not
 		{"source_session", message.SourceSession, payload.SourceSession, false},
 		{"payload_summary", message.PayloadSummary, payload.PayloadSummary, false},
 		{"repo", repo, payload.Repo, repoUnread},
+		{"holder_epoch", epoch(message.HolderEpoch), epoch(notice.HolderEpoch), false},
 		{"role", message.Role, notice.Role, false},
 		{"trace_id", message.TraceID, notice.TraceID, false},
 	} {
