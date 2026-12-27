@@ -457,6 +457,8 @@ func TestATermSettlesWhatTheDurableShowsOutstanding(t *testing.T) {
 				b = startReceiverRig(t, uri, machineID, "pod-b", handle, testReceiveTiming(), patientLeaseTiming())
 			}
 			waitFor(t, "pod-a to stop receiving", func() bool { return a.receiver.report().State == receiveStandby })
+			b.awaitState(t, receiveActive, 15*time.Second)
+			publishDurable(t, b.client, "fourth")
 			progress := func() int {
 				return len(slices.DeleteFunc(acks.of(a.consumer, first), func(answer ackRecord) bool { return answer.answer != "+WPI" }))
 			}
@@ -469,8 +471,6 @@ func TestATermSettlesWhatTheDurableShowsOutstanding(t *testing.T) {
 			if answer := acks.answer(t, a.consumer, first, 1); !answer.acknowledged() {
 				t.Fatalf("the ended handler answered its in-hand message %s, want an ACK", answer)
 			}
-			b.awaitState(t, receiveActive, 15*time.Second)
-			publishDurable(t, b.client, "fourth")
 			var got []string
 			for range 3 {
 				got = append(got, awaitReceived(t, received, 2*consumerAckWait+5*time.Second, "pod-b's next message").data)
