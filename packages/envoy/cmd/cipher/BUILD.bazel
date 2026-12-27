@@ -38,7 +38,17 @@ LOGIN = [
     "TestLoginWithApproveFollowsTheStateTable",
 ]
 
-_PENDING_SIGNIN_RENEWAL = "TestAPendingRequestWaitsAcrossTheSignInsLease"
+# keep
+RENEWER = [
+    "TestACommandThatCannotKeepTheSignInRenewedSaysSoAndGoesOn",
+    "TestAPendingRequestWaitsAcrossTheSignInsLease",
+    "TestAPersonApprovedGrantOutlivesTheSignInsLease",
+    "TestAPlainRenewRefusesASignInAndStillRenewsABox",
+    "TestARenewerFollowsTheEnrollmentTheRecordNames",
+    "TestASignInsRenewerStopsWhenItsRequestOrRecordOrEnrollmentEnds",
+    "TestASignInsRenewerStopsWhenNothingNeedsTheEnrollment",
+    "TestCommandsAtOnceKeepOneRenewer",
+]
 
 _POD_KEY_RETRY = "TestEnrollPodAgainstTheBrokerWaitsOutAnUnreadableKeySetsRetryAfter"
 
@@ -475,10 +485,7 @@ go_test(
     ],
     args = [
         "-test.skip",
-        anchored(ALONE + BACKEND_COUNT + GITHUB_SESSION + LOGIN + [
-            _POD_KEY_RETRY,
-            _PENDING_SIGNIN_RENEWAL,
-        ]),
+        anchored(ALONE + BACKEND_COUNT + GITHUB_SESSION + LOGIN + RENEWER + [_POD_KEY_RETRY]),
     ],  # keep
     data = _CIPHER_TEST_DATA,  # keep
     embed = [":cipher_lib"],
@@ -745,13 +752,13 @@ go_test_part(
 
 # keep
 go_test_part(
-    name = "cipher_pending_signin_renewal_test",
+    name = "cipher_renewer_test",
     size = "small",
-    timeout = "short",
     of = "cipher_test",
     args = [
         "-test.run",
-        anchored([_PENDING_SIGNIN_RENEWAL]),
+        anchored(RENEWER),
+        "-test.parallel=14",
     ],
     deadline = 60,
     shared = True,
