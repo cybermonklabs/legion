@@ -10,19 +10,12 @@ export const dispatch_artifact_rename = {
   order: 4100,
   example: { issue: "DSP-1", artifact: "plan.md", name: "Rollout plan.md" },
   description:
-    "Correct the name of an issue's or a project's document, the title a reader sees, and " +
-    "nothing else: its slug, the dispatch:// reference it gives and the part it plays (an " +
-    "issue's plan or Verification document) do not move, so every reference to it still " +
-    "reads it. The rename is this session's write. Dispatch refuses a name another document " +
-    "of the owner holds, as its name or as the slug it gives (409 ARTIFACT_NAME_TAKEN); a " +
-    "name whose slug is that of an issue's plan or Verification document, on a document that " +
-    "is not that one (400 ARTIFACT_ROLE_NAME); a name whose slug is a decisions document's, " +
-    "on an issue's document that is not one (409 DECISIONS_ARE_NODES: a decision is a " +
-    "`decision` block in the spec); the " +
-    "issue's spec, whose name does not change (400 ARTIFACT_PRIMARY); an uploaded file or " +
-    "picture (400 ARTIFACT_KIND_MISMATCH); a name that is blank or too long (400 " +
-    "INVALID_ARTIFACT); and a document of a closed issue (409 ISSUE_CLOSED). To change a " +
-    `document's text, use dispatch doc-edit. ${OWNER_REFERENCE}`,
+    "Rename an issue or project document. Its slug, references, text and role stay the same. " +
+    "Choose a nonblank name within the length limit. It must not duplicate a document name or slug under the same owner. " +
+    "Use a name that gives the reserved plan or Verification slug only on the document for that role. " +
+    "Use decision blocks in the spec instead of a reserved decisions slug. " +
+    "The issue's spec, files, pictures and documents of closed issues cannot be renamed here. " +
+    `Use dispatch doc-edit to change the text. ${OWNER_REFERENCE}`,
   arguments: (z) => ({
     issue: z.string().describe(ISSUE_REFERENCE).optional(),
     project: z.string().describe("Project key owning the document.").optional(),

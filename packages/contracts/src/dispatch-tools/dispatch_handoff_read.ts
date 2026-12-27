@@ -5,10 +5,9 @@ export const dispatch_handoff_read = {
   order: 6100,
   example: { issue: "DSP-1", phase: "implement" },
   description:
-    "Read the newest handoff recorded for one phase of an issue, or the version you name: one " +
-    "line naming the phase, version, id, the session that wrote it and when, then the body " +
-    "exactly as stored. A closed issue's handoffs read too. A phase with no handoff, or no " +
-    `such version, is 404 HANDOFF_NOT_FOUND. ${ISSUE_REFERENCE}`,
+    "Read a handoff for one phase of an issue, even if the issue is closed. " +
+    "The first line names its phase, version, ID, writer session and time. The stored body follows without changes. " +
+    "HANDOFF_NOT_FOUND means the phase or version has no handoff. Check the phase or omit --version to try the latest.",
   arguments: (z) => ({
     issue: z.string().describe(ISSUE_REFERENCE),
     phase: z

@@ -10,7 +10,11 @@ export const dispatch_deploy = {
     commit: "1111111111111111111111111111111111111111",
   },
   description:
-    "Record a deployed program's build. Dispatch records the credential's writer; the body cannot choose one. A repeat of the current commit changes nothing, including its time. An older time at another commit is DEPLOY_NOT_NEWEST and names the current build. The repository must hold the commit. A project-scoped credential cannot write a deployment-wide fact. --dry-run checks the arguments and sends nothing; --json prints the complete wire answer.",
+    "Record a deployed program's build. Use a credential without a project restriction. " +
+    "Dispatch records the writer from that credential. " +
+    "For a new record, Dispatch refuses if GitHub confirms the commit is absent. A failed GitHub read does not block recording. " +
+    "Recording the current commit again leaves the deployment and its time unchanged. " +
+    "DEPLOY_NOT_NEWEST names the current build when you report a different build with an older time.",
   arguments: (z) => ({
     repo: z.string().describe("The deployed repository, owner/repo."),
     program: z
@@ -20,11 +24,11 @@ export const dispatch_deploy = {
     deployed_at: z
       .string()
       .describe(
-        "The deployment time in RFC3339. Omit it for the server's clock; a time over five minutes ahead is refused."
+        "Deployment time in RFC 3339 format. Omit to use the server's clock. The time cannot be more than five minutes ahead."
       )
       .optional(),
     url: z.string().describe("The deployment's URL, if it has one.").optional(),
-    json: z.boolean().describe("Print the complete wire answer as JSON.").optional(),
+    json: z.boolean().describe("Print the full response as JSON.").optional(),
   }),
   validation: {
     check: (value) => deployProblem(value) === undefined,

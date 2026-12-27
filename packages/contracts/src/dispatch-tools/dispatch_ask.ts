@@ -1,7 +1,6 @@
 import { ASK_URGENCIES } from "../dispatch-tools-constants";
 import {
   ASK_BOUND_RULE,
-  ASK_IS_FOR_A_PERSON,
   ASK_OPTIONS_CONTRACT,
   ASK_QUESTION_CONTRACT,
   ASK_WAITS_ON_THE_ASSIGNEE,
@@ -13,7 +12,6 @@ import {
   OWNER_REFERENCE,
   RELATED_CHECK_RESULT,
   RELEASE_ASK_OPTIONS,
-  WRITE_RECIPIENTS_RULE,
   WRITE_REFUSAL_RETRY,
 } from "./shared";
 
@@ -26,62 +24,56 @@ export const dispatch_ask = {
     options: RELEASE_ASK_OPTIONS,
   },
   description:
-    `${ASK_IS_FOR_A_PERSON} ${ASK_WAITS_ON_THE_ASSIGNEE} ` +
-    "Open a to-do or permission only a human can give, or a decision that has no document to " +
-    "live in. Ask for a decision only when two or more choices are real. Where only one is " +
-    "real, make it, and tell the person what you did and why. A question about the design an " +
-    "issue's document records is not this tool: write " +
-    "it into that document as an ask block (dispatch doc-edit inserting an ask block at the " +
-    "end of the section it concerns), at every phase, approved spec or not; the block reaches " +
-    "the Inbox and its answer lands next to its context. Never give an ask an Approve option: a " +
-    "document is approved through dispatch request-approval. Do not use this tool for a status " +
-    "update or discussion; use dispatch message instead. Never create an issue to park a " +
-    "question: the question is an ask on the issue it concerns. " +
-    ASK_QUESTION_CONTRACT +
-    " " +
-    ASK_OPTIONS_CONTRACT +
-    " For an action only a human can perform, state what it changes and risks as constraints, " +
-    "and a safer alternative as a fact, never as an option. " +
-    "Anything that requires a human to do, including a credential or grant renewal, is an ask, " +
-    "never a message. Measure what you can first, and put the measurement and the size of the " +
-    "population it covers in the question; drop an option that cannot fix most of that " +
-    "population, and never offer it cut down. Offer an option not to act (Hold) only where not " +
-    "acting is a real choice. Its option says what not acting costs. Set urgency high " +
-    "when your work halts on the answer, and keep working on everything else. " +
-    "Anchor a to-do about a document passage, thread reply_to/reply_to_ask, or cite a dispatch:// " +
-    `reference — it must be answerable from its own text and anchor alone, never "see above". ` +
-    `A quote anchor is pinned to its block. ${CLI_ASK_QUESTION_BOUND} ${ASK_BOUND_RULE} ` +
-    "Image references count toward the server bound. An ask has at most 8 options. " +
-    `${RELATED_CHECK_RESULT} ` +
-    `An ask among the related items shows its state and a link to the original ask. ` +
+    "Ask a person for an action, permission, or a choice that needs their judgment. " +
+    `Ask another agent through Envoy or in an issue comment. ${ASK_WAITS_ON_THE_ASSIGNEE} ` +
+    "For a decision about a design a document records, put an ask block in its section with dispatch doc-edit, even after approval. " +
+    "Use dispatch plan-approve to record a plan review. Use dispatch request-approval for a person's approval of another document version. " +
+    "Use dispatch message for information a person needs now. " +
+    `${RELATED_CHECK_RESULT} Related asks have links and show their answer state when available. ` +
     `${WRITE_REFUSAL_RETRY} ${OWNER_REFERENCE}`,
   arguments: (z) => ({
     issue: z.string().describe(ISSUE_REFERENCE).optional(),
     project: z.string().describe("Project key owning the document.").optional(),
-    artifact: z.string().describe("Project document artifact id, slug, or filename.").optional(),
+    artifact: z
+      .string()
+      .describe(
+        "Document ID, slug, or filename. Required with --project. Use --anchor-json to quote a passage."
+      )
+      .optional(),
     ref: z
       .string()
       .describe(
-        "Optional dispatch:// reference (issue, document, block, message, or ask); appended to the question and rendered as a link."
+        "Pass a dispatch:// reference to an issue, document, block, message, or ask. Dispatch appends it unless the question already includes it."
       )
       .optional(),
     question: z
       .string()
       .describe(
-        `${CLI_ASK_QUESTION_BOUND} ${ASK_QUESTION_CONTRACT} ${ASK_BOUND_RULE} ${WRITE_RECIPIENTS_RULE}`
+        `Write one question the person can answer from its text and anchor. ${ASK_QUESTION_CONTRACT} ` +
+          "Measure first when you can. Include the result and how many items it covers. " +
+          "For a request to act, state the risks and any safer alternative in the question, not in the options. " +
+          `${CLI_ASK_QUESTION_BOUND} ${ASK_BOUND_RULE} Appended references and images count toward the server limit. ` +
+          "When the result lists an audience, Dispatch calculates it at reply time and recalculates it on replay. " +
+          "This list is not a delivery receipt. Unknown or missing does not mean nobody."
       ),
     options: z
       .array(
         z.object({
           label: z.string().describe("Selectable option label."),
-          description: z.string().optional().describe("What this option costs."),
+          description: z.string().optional().describe("Consequence of choosing this option."),
         }),
         { max: 8 }
       )
       .optional()
-      .describe(`${ASK_OPTIONS_CONTRACT} Up to 8 objects { label, description? }.`),
+      .describe(
+        `Give at most 8 options. ${ASK_OPTIONS_CONTRACT} Keep only options that address most of the measured cases. ` +
+          "Offer Hold only if not acting is a real choice. Say what not acting costs."
+      ),
     multiple: z.boolean().describe("Whether multiple choices may be selected.").optional(),
-    urgency: z.enum(ASK_URGENCIES).describe("Optional decision urgency.").optional(),
+    urgency: z
+      .enum(ASK_URGENCIES)
+      .describe("Use high when work on this issue stops until the person answers.")
+      .optional(),
     anchor: z
       .object({
         artifact: z.string().describe("Artifact slug or id containing the quoted text."),
@@ -91,7 +83,9 @@ export const dispatch_ask = {
           .describe("Zero-based occurrence of the quote.")
           .optional(),
       })
-      .describe("Optional document location for the question.")
+      .describe(
+        "Select the document passage this question concerns. Dispatch marks the quoted text."
+      )
       .optional(),
     images: imagesArgument(z, "the issue (or the project document's project)"),
   }),

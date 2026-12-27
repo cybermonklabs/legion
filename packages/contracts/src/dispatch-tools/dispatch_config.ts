@@ -12,8 +12,9 @@ export const dispatch_config = {
     "with controller_p0 on (Dispatch binds a controller for P0 and settings only from that daemon's publication), the project's registered " +
     "Legion controller, on a broker credential that proves its session, sets and unsets its own project's default-assignee, " +
     "proven-sessions, architecture-sources and spec-sources without it, and no other setting, no deployment setting included. " +
-    "Adding an architecture source imports nothing until the scheduled import or dispatch architecture-sync; " +
-    "removing it also removes the components it projected. " +
+    "For either source setting, use an existing branch name, not a commit, HEAD or a refs/ path. On SOURCE_ACCESS, check GitHub App access and the branch name. " +
+    "Adding an architecture source imports nothing until the scheduled import or dispatch architecture-sync. Changing its branch keeps existing components until import. " +
+    "Removing an architecture source removes its components. Other sources stay. On SOURCE_NOT_FOUND, list the sources to check the repository name. " +
     "Structured values are JSON objects with the setting's fields; server-owned read-only fields may be sent back and are dropped. Any other key, including actor, is refused, since this session is always the writer. " +
     "Delivery JSON replaces the whole record, so read the current value first; omitted optional fields are cleared. " +
     "gated-steps is read-only: the daemon publishes its configured steps at every boot. " +

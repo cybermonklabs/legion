@@ -53,62 +53,52 @@ export function dispatchToolSchema<E extends SchemaNode<E>>(
 }
 
 const ISSUE_REFERENCE =
-  "An issue is a native KEY or external owner/repo#n reference. An external reference addresses an existing Dispatch issue, including one linked to that GitHub pull request; only dispatch issue with --external creates a native issue.";
+  "For issue, use a Dispatch key. The CLI also resolves owner/repo#n for a tracked GitHub issue or linked pull request. " +
+  "Use dispatch read --issue to find the key for a catalogue call. Import missing GitHub issues with dispatch issue --external. " +
+  "Link a pull request with dispatch issue-update --external-link.";
 
 const BOARD_NEIGHBOUR_REFUSAL =
-  "The server refuses a key that does not exist, one of a project you may not see (in the same words), this issue itself, an empty value, and a pair the board does not hold in that order; a move between two neighbours of one rank while a process of an earlier release of Dispatch serves answers 409 RANK_CONTENDED, and so does any move whose place changed three times while it ran; you can retry either.";
+  "Use nonempty keys for other issues you can see. When using both flags, give the neighbors in board order. " +
+  "On RANK_CONTENDED, read the board and retry. The place may have changed, or an older server may reject a tie between neighbors.";
 
 const OWNER_REFERENCE =
-  "Exactly one of issue and project is required. An issue is a native KEY or external owner/repo#n reference; a project is a project key such as CORE and addresses an unlinked project document named by artifact.";
+  "In the CLI, choose one owner, or use --ref where supported. Where supported, select a document not attached to an issue with project and artifact. " +
+  "For dispatch artifact, use project and name instead. For a conversation picture in dispatch doc-read, use only --ref dispatch://agent/<session>/artifact/<slug>. " +
+  "Catalogue routes take the path value directly. If the route needs an artifact ID, read it from the issue or project artifact list with dispatch api.";
 
 const DOC_EDIT_ANCHOR_PLACEMENT_RULE =
-  "With after or before, an insert or move normally lands beside the anchored block in its own parent. " +
-  "The parent is the innermost typed block, list item or blockquote holding it, or the document. " +
-  "To write beside a typed block, anchor on that typed block's own block:<id>. " +
-  "If the parent cannot hold the content there, INSERT_DOES_NOT_FIT refuses the edit and writes nothing.\n\n" +
-  "An insert of only pipe-table rows anchored in a cell places those rows beside that cell's row. " +
-  "List-only inserts join the innermost list holding the anchor, unless an intervening typed block or blockquote holds the content. " +
-  "A moved list item joins the innermost list holding its anchor. " +
-  "Moving an item's paragraph moves that item only when the paragraph is its whole content. " +
-  "Otherwise the move takes the paragraph alone. " +
+  "Use after or before to place content beside the block that holds the anchor, inside that block's container. " +
+  "The container is the innermost typed block, list item, blockquote or document that holds the block. " +
+  "To place content beside a typed block, anchor on that block's own block:<id>. " +
+  "If the container cannot hold the content, Dispatch returns INSERT_DOES_NOT_FIT and writes nothing.\n\n" +
+  "If inserting only pipe-table rows, anchor in a cell to place them beside its row. " +
+  "List-only inserts join the innermost list containing the anchor, unless a typed block or blockquote intervenes. " +
+  "A moved list item joins the innermost list containing its anchor. " +
+  "Moving a paragraph moves its list item only when the paragraph is the item's entire content. Otherwise only the paragraph moves. " +
   "For list content at a list's own anchor, before selects its start and after selects its end.\n\n" +
   "To write inside a container, insert with into or replace a paragraph's text in place. " +
   "Move does not accept into.";
 
 const WRITE_REFUSAL_RETRY =
-  "OVERLOADED (the server had no room for the request) and EDIT_QUEUE_FULL (too many writes " +
-  "already waiting for the same document; any write to a document can get it) are refusals sent " +
-  "before anything ran: wait the Retry-After they name and send the same call again. " +
-  "But a write whose error also says it may or may not have taken effect, and any write that got " +
-  "DATABASE_BUSY or COMMIT_OUTCOME_UNKNOWN, may have landed: the call already asked again under " +
-  "its own Idempotency-Key, and a new call sends a new key, so read what it would have written " +
-  "before sending the call again.";
+  "When an outcome is uncertain, including DATABASE_BUSY or COMMIT_OUTCOME_UNKNOWN, check what was saved before retrying. " +
+  "Automatic CLI retries use the same key for the request. A new CLI call uses a new key and can repeat the write. " +
+  "On OVERLOADED or EDIT_QUEUE_FULL with no uncertain outcome, wait for Retry-After before resending. Check any separate picture uploads before resending the whole command.";
 
 const PRIORITY_SCHEDULING =
-  "Numeric levels do not order delivery rank. " +
-  "The admission line, the merge window and the next issue follow board rank. " +
-  "The following P0 effects remain until a later change retires them: " +
-  "starts bypass the ordinary admission cap and measured-signal limits subject to a separate P0 bound, " +
-  "and a holder's resolved level determines which cap counts it. ";
+  "Board rank orders admission, the merge window and the next issue. Numeric priority does not. " +
+  "P0 starts bypass ordinary start limits, subject to a separate P0 cap. A holder's resolved priority determines which cap counts it. ";
 
 const WRITE_RECIPIENTS_RULE =
-  "The result lists receiving people, sessions and addressed roles from the write-time routing snapshot. " +
-  "It says nobody only for a known empty audience. Unknown never means nobody. " +
-  "An older server sends no recipient field, so the command prints no recipient line. " +
-  "Claims and routes can change before publication. The published delivery record remains authoritative.";
+  "The CLI prints the people, sessions and roles selected when the write ran, when the response names them. Nobody means the audience was known and empty. " +
+  "An unknown or missing audience does not mean nobody. Claims and routes may change before publication. Check the delivery record for the outcome.";
 
 const ASK_QUESTION_CONTRACT =
-  "Name the concrete decision and who or what it affects. Keep only facts that change the decision. " +
-  "State each choice and its consequence in the selectable options, not in the question. Neither a " +
-  "recommendation nor a fixed number of options is required; give a recommendation only when you " +
-  "have a clear reason. A request for one act only the person can do (an approval, a credential, " +
-  "a grant, a setting of their own account) says what the act is, what it changes and how to do it, and gives no recommendation.";
+  "State the decision, who or what it affects, and only the facts that change it. Put choices and consequences in options. " +
+  "Recommend a choice only when you have a clear reason. For an action only the person can do, state what to do, what changes and how. Omit a recommendation for that action.";
 
 const ASK_OPTIONS_CONTRACT =
-  "The options field may be omitted. Offer only real choices that obey the applicable " +
-  "constraints. Put each in a separate selectable option with a label and its consequence. " +
-  "Do not invent alternatives for a free-text question or a request for one act. " +
-  "For a request for one act, Done and Can't are optional completion responses.";
+  "Offer only real choices within the constraints. Give each a label and consequence. Use no choices for a free-text question. " +
+  "For a request for one action, you may offer Done and Can't as completion responses.";
 
 const RELEASE_ASK_OPTIONS = [
   {
@@ -122,17 +112,19 @@ const RELEASE_ASK_OPTIONS = [
 ];
 
 export const ASK_IS_FOR_A_PERSON =
-  "An ask is a question for a person, never a request to another agent. Ask an agent by envoy_send or a comment on the issue.";
+  "Use an ask for a person. To ask an agent, use envoy_send or comment on the issue.";
 
 export const ASK_WAITS_ON_THE_ASSIGNEE =
-  "An ask waits on its asked-of person, else the issue's assignee, else the project's default assignee; no agent hands one on.";
+  "Dispatch selects a person from the explicit recipient, issue assignee or project default, in that order. " +
+  "That person is whom the ask addresses, not necessarily who replies next. A person's reply to an open ask gives the agent the turn. " +
+  "Only a person can hand the ask to another person.";
 
 const HUMAN_AGREED_TO_DOCUMENT = "the human has agreed to every point in the document";
 
 const DOCUMENT_OWNER_RULE =
-  "Exactly one of issue and project is required; with project, artifact names the document.";
+  "Use issue or a supported ref. For a document not attached to an issue, use project and artifact.";
 const NAMED_DOCUMENT_OWNER_RULE =
-  "Exactly one of issue and project is required; artifact or ref must name the document.";
+  "Name the document by a supported ref, or give artifact with issue or project. With project, select a document not attached to an issue.";
 
 function documentOwnerValidation(
   requireArtifact: boolean,
@@ -161,8 +153,10 @@ function documentOwnerValidation(
 }
 
 const ARTIFACT_SOURCE_RULE =
-  "Give at most one of path and content. A call with neither makes an empty document under the name, which a person or an agent writes in afterwards with dispatch doc-edit.";
-const ARTIFACT_OWNER_AND_SOURCE_RULE = `${ARTIFACT_SOURCE_RULE} ${DOCUMENT_OWNER_RULE}`;
+  "Use at most one of path and content. Only the CLI reads a local path. Omit both to create a new empty document under an unused name. " +
+  "Missing or blank inline content cannot create an issue's plan or Verification document. This check does not apply to Markdown file uploads, even zero-byte ones.";
+const ARTIFACT_OWNER_RULE = "Use one of issue or project and give the upload's name.";
+const ARTIFACT_OWNER_AND_SOURCE_RULE = `${ARTIFACT_SOURCE_RULE} ${ARTIFACT_OWNER_RULE}`;
 
 function brokenParts(parts: ReadonlyArray<readonly [boolean, string]>): string | undefined {
   const broken = parts.filter(([kept]) => !kept).map(([, message]) => message);
@@ -177,15 +171,16 @@ export function withoutOwnerRule(refusal: string): string | undefined {
   return refusal === rule ? undefined : refusal.slice(rule.length + 1);
 }
 
-const CONTENT_IS_MARKDOWN =
-  "content is stored as a Markdown document, which rewrites other text (a JSONL file's lines come back joined into one paragraph)";
-
 const DOCUMENT_IS_MARKDOWN =
-  "a document holds Markdown, which rewrites other text (a JSONL file's lines come back joined into one paragraph)";
+  "a document stores Markdown, so parsing can join lines of other text such as JSONL";
 
-const ARTIFACT_CONTENT_NAME_RULE = `${CONTENT_IS_MARKDOWN}, so a document's name has the extension .md or .markdown or none, under content and under neither flag alike; upload any other file (.jsonl, .tsv, .json, .txt) with ${PATH_KEEPS_BYTES}.`;
+const ARTIFACT_CONTENT_NAME_RULE =
+  "For content or an empty document, use a name ending in .md or .markdown, or a name with no extension. " +
+  `To preserve bytes in files such as JSONL, TSV, JSON or plain text, upload with ${PATH_KEEPS_BYTES}.`;
 
-const ARTIFACT_DOCUMENT_BYTES_ORDER = `in the order its upload refuses a Markdown file in: past ${MARKDOWN_DOCUMENT_MAX_BYTES / (1 << 20)} MiB with CAP_EXCEEDED, and otherwise at the first NUL character or byte that is not UTF-8, with NUL_CHARACTER or INVALID_UTF8, Dispatch's own refusal of it, naming the field (content, or file for path), the character and where it stands.`;
+const ARTIFACT_DOCUMENT_BYTES_ORDER =
+  `checking the ${MARKDOWN_DOCUMENT_MAX_BYTES / (1 << 20)} MiB limit first (CAP_EXCEEDED), then the first NUL_CHARACTER or INVALID_UTF8 error. ` +
+  "Byte errors name the field and position: content for inline text or file for a path upload.";
 
 function preconditionArgument<E extends SchemaNode<E>>(z: SchemaApi<E>): E {
   return z
@@ -236,13 +231,12 @@ function asOfArgument<E extends SchemaNode<E>>(
   return z
     .string()
     .describe(
-      "A past time in RFC 3339, such as 2026-11-10T12:00:00Z. The command reads Dispatch as it " +
-        `stood at that time. ${parts} The first line, "Left out at <time>:", names each part ` +
-        "that the command did not read and each field that Dispatch cannot give at that time. " +
+      "Read at a past RFC 3339 time, such as 2026-11-10T12:00:00Z. " +
+        `${parts} The first line, "Left out at <time>:", lists what the read omitted or Dispatch could not supply. ` +
         (json
           ? "With json, standard output is the JSON alone, and that line goes to standard error. "
           : "") +
-        "A token that carries a cut reads at its cut, and its cut replaces this time."
+        "A credential restricted to one historical time always reads at that time, even without --as-of."
     )
     .optional();
 }
@@ -260,12 +254,13 @@ function uploadPreconditionArgument<E extends SchemaNode<E>>(z: SchemaApi<E>): E
       { strict: true }
     )
     .describe(
-      "The token of the version this upload replaces, which an upload over a document, a file or a picture the owner already holds names; a first upload under a name replaces nothing and names none."
+      "For an ordinary replacement, use the version token from dispatch doc-read. Omit it for a new name or when no token exists. " +
+        "When converting an issue's plan or Verification file or picture to a document, use --force without a token."
     )
     .optional();
 }
 
-const artifactOwner = documentOwnerValidation(false);
+const artifactOwner = { ...documentOwnerValidation(false), message: ARTIFACT_OWNER_RULE };
 
 const SPEC_FORM_ROOT_RULE =
   "root walks every issue under that root: name no issue, project, artifact, version, ref or terms with it.";
@@ -452,15 +447,15 @@ const commentValidation: NonNullable<DispatchToolSpec["validation"]> = {
 const ISSUE_UPDATE_FIELDS_RULE =
   "Issue update requires at least one field besides issue: status, title, labels, labels_add, priority, assignee, external_links, remove_external_link, route, parent, advances, components, repo, due_date, before, or after.";
 const ISSUE_UPDATE_DONE_RULE =
-  "status done requires reason, a non-empty note saying why the issue is closing, posted on the issue before it closes so the close carries its note";
+  "status done requires a nonblank reason. Dispatch posts it as a message before closing";
 const ISSUE_UPDATE_REASON_RULE = "reason goes only with status done";
 const ISSUE_UPDATE_FENCE_RULE = "expected_sequence goes without reason and without status done";
-const ISSUE_UPDATE_FENCE_REFUSAL = `${ISSUE_UPDATE_FENCE_RULE}: a close posts its reason on the issue as a message before the close is sent, and that message moves the issue's last event sequence, so a fenced close would always be refused 409 ISSUE_CHANGED and leave its reason on the issue. Drop expected_sequence to close the issue.`;
+const ISSUE_UPDATE_FENCE_REFUSAL = `${ISSUE_UPDATE_FENCE_RULE}. Posting the closing reason changes the issue's sequence. Omit expected_sequence to close the issue.`;
 const ISSUE_UPDATE_LABELS_RULE = "labels_add goes without labels";
-const ISSUE_UPDATE_LABELS_REFUSAL = `${ISSUE_UPDATE_LABELS_RULE}: labels replaces every label the issue holds and labels_add adds to them, so name the labels to add in labels_add alone, or the whole set in labels alone.`;
+const ISSUE_UPDATE_LABELS_REFUSAL = `${ISSUE_UPDATE_LABELS_RULE}. Use labels_add to keep existing labels or labels to replace the full set.`;
 const ISSUE_UPDATE_REMOVE_LINK_RULE =
   "remove_external_link goes without external_links, reason and status done";
-const ISSUE_UPDATE_REMOVE_LINK_REFUSAL = `${ISSUE_UPDATE_REMOVE_LINK_RULE}: the removal writes the links of the command's own read less one URL, fenced on that read's sequence, so it names no links to add or clear, and a close posts its reason first, which moves that sequence. Send those in a call of their own.`;
+const ISSUE_UPDATE_REMOVE_LINK_REFUSAL = `${ISSUE_UPDATE_REMOVE_LINK_RULE}. Remove the link in a separate call.`;
 
 export const ISSUE_STATUS_OPTIONS = ["include_children", "unlink_children"] as const;
 
@@ -490,8 +485,8 @@ export const ISSUE_UPDATE_PATCH_FIELDS = [
 ] as const;
 
 const ISSUE_UPDATE_OPTIONS_RULE =
-  "include_children and unlink_children go with status, with reason when the status is done, with expected_sequence when it is not, and with no other field. include_children does not go with unlink_children.";
-const ISSUE_UPDATE_RULE = `${ISSUE_UPDATE_FIELDS_RULE} ${ISSUE_UPDATE_DONE_RULE}; ${ISSUE_UPDATE_REASON_RULE}; ${ISSUE_UPDATE_FENCE_RULE}; ${ISSUE_UPDATE_LABELS_RULE}. ${ISSUE_UPDATE_REMOVE_LINK_RULE}. ${ISSUE_UPDATE_OPTIONS_RULE}`;
+  "Use include_children or unlink_children with status. Give reason for done. For other statuses you can give expected_sequence. Omit all other update fields.";
+const ISSUE_UPDATE_RULE = `${ISSUE_UPDATE_FIELDS_RULE} ${ISSUE_UPDATE_DONE_RULE}. ${ISSUE_UPDATE_REASON_RULE}. ${ISSUE_UPDATE_FENCE_RULE}. ${ISSUE_UPDATE_LABELS_RULE}. ${ISSUE_UPDATE_REMOVE_LINK_RULE}. ${ISSUE_UPDATE_OPTIONS_RULE}`;
 
 function issueStatusOptionsProblem(input: Readonly<Record<string, unknown>>): string | undefined {
   const options = issueStatusOptionsOf(input);
@@ -612,18 +607,18 @@ const messageValidation: NonNullable<DispatchToolSpec["validation"]> = {
 
 const readOwner = documentOwnerValidation(false);
 const READ_OWNER_RULE =
-  "Exactly one of issue and project is required; project alone lists its documents, and with artifact names one.";
+  "Use issue, project or ref. A project alone lists its documents. To select one, add artifact.";
 const READ_MESSAGE_RULE =
-  "message stands alone: it names the conversation, so name no issue, project, artifact, or ref with it.";
-const READ_HISTORY_RULE =
-  "history reads each body an edit or the delete of one post replaced, so it needs a ref naming one comment or one issue message: message stands alone and names a whole conversation, which keeps no history of its own.";
+  "Use message without issue, project, artifact or ref to read a conversation.";
+const READ_HISTORY_RULE = "For history, use ref to name one comment or issue message.";
 const READ_VIEWS = ["plan"] as const;
 const READ_VIEW_RULE =
-  "view reads one issue's Plan, so name it with issue alone: no project, artifact, ref, message, history, events, all_events or as_of.";
+  "Use view plan with issue alone. Omit project, artifact, ref, message, history, events, all_events and as_of.";
 
 const DISPATCH_OWNER_RULES: readonly string[] = [
   DOCUMENT_OWNER_RULE,
   NAMED_DOCUMENT_OWNER_RULE,
+  ARTIFACT_OWNER_RULE,
   READ_OWNER_RULE,
   MESSAGE_OWNER_RULE,
 ];
@@ -689,12 +684,12 @@ function componentsArgument<E extends SchemaNode<E>>(z: SchemaApi<E>): E {
         mode: z
           .enum(ISSUE_COMPONENTS_MODES)
           .describe(
-            "inherit: take the parent chain's attachment within the issue's own project (the default; deletes this issue's own). explicit: attach to ids, which it requires. none: not architectural work, with the reason it requires."
+            "inherit takes a same-project ancestor's attachment and clears your own. explicit attaches to ids. none requires a reason."
           ),
         ids: z
           .array(z.string({ min: 1 }), { min: 1, max: MAX_ISSUE_COMPONENTS })
           .describe(
-            "Required for mode explicit: bare component ids from the project's architecture model (web, dispatch-server), not external ones."
+            "For explicit, use component IDs from this project's architecture model, such as web or dispatch-server. Omit external components."
           )
           .optional(),
         reason: z
@@ -718,47 +713,38 @@ function componentsArgument<E extends SchemaNode<E>>(z: SchemaApi<E>): E {
       COMPONENTS_RULE
     )
     .describe(
-      `Attach the issue to architecture components. Attach the root before decomposing it; children inherit unless they choose. ${COMPONENTS_RULE}`
+      "Attach the root issue to architecture components before splitting the work. Children inherit unless they set their own attachment."
     );
 }
 
-const SPEC_WRITING_POINTER = "Write a spec as skill://dispatch-writing-specs says.";
+const SPEC_WRITING_POINTER = "Follow skill://dispatch-writing-specs when writing a spec.";
 
 const CI_CHECK_RULE =
-  "A check block whose ci_check names the CI check run that proves it names neither merge-bot nor " +
-  "merge-window, whose runs prove no check, carries no run, keeps when before_merge, and names its " +
-  "negative_control. Its ci_check names the job that runs the check, " +
-  "never ci-ok (or ci-ok (<why>)), which judges every job of a run and passes on a run that tested " +
-  "nothing; a check the document already holds with ci-ok keeps it. A write that adds a " +
-  "check block, or changes a check's ci_check, ci_repo, run, when or negative_control, so that it " +
-  "breaks one of those rules is refused with 400 INVALID_CI_CHECK, which names the block and the " +
-  "rule. To add or change ci_check on a check with a recorded result, write a new check block under a new id, " +
-  "or reuse the block if Dispatch recorded the result for a job it treated as absent. " +
-  'A check may carry ci_repo="<owner>/<repo>". It names the GitHub repository at whose pull ' +
-  "request heads Dispatch reads that check. For a CI-derived check, name the repository whose " +
-  "CI runs ci_check. Give ci_repo when the issue has pull requests in more than one repository " +
-  "and the check applies to only one: Dispatch reads it at that repository's heads alone. " +
-  "ci_repo is valid without ci_check and derives no CI result on its own. A ci_repo that is " +
-  "not one valid owner/repo pair is refused with the same 400 INVALID_CI_CHECK.";
+  "To derive a check result from CI, set ci_check to the job that runs the check. Set when to before_merge, supply negative_control, and omit run. " +
+  "To add or change ci_check when a result already exists, write a new check with a new ID. " +
+  "You can reuse the existing block if Dispatch recorded the result for a job it treated as absent. " +
+  "Use a specific job name, not merge-bot, merge-window, ci-ok or ci-ok (<why>). An unchanged ci-ok check can stay. " +
+  "These CI rules apply only to checks with ci_check. Dispatch checks them when a write adds one or changes ci_check, ci_repo, run, when or negative_control. " +
+  'Set ci_repo="<owner>/<repo>" when a check applies to only one of the issue\'s pull request repositories. ' +
+  "Dispatch compares the check at pull request heads only in that repository. ci_repo alone does not derive a result. " +
+  "On INVALID_CI_CHECK, correct the named block, including an invalid ci_repo pair.";
 
 const CHECK_BRANCHES_RULE =
-  "When present, a check's branches attribute must list one or more entries separated by whitespace. " +
-  "Each entry is a Git branch name or <owner>/<repo>:<branch> with a valid GitHub owner and repository name. " +
-  "A repository name cannot end in .git, regardless of letter case. " +
-  "If a write adds or changes branches, Dispatch refuses an empty list or any invalid entry with 400 INVALID_CHECK_BRANCHES.";
+  "If you set branches, give one or more whitespace-separated Git branch names or <owner>/<repo>:<branch> entries. " +
+  "Use a valid GitHub owner and repository. A repository name cannot end in .git, regardless of letter case. " +
+  "On INVALID_CHECK_BRANCHES, correct the empty list or invalid entry.";
 const CHECK_WRITE_RULES = `${CI_CHECK_RULE} ${CHECK_BRANCHES_RULE} `;
 
 const PLAN_ROLE_WRITE_RULE =
-  'A plan_role block defines a role: write :::plan_role{#<name> type="<type>" model="<model>"}, then the role\'s prompt in markdown, then :::. ' +
-  "Its id is the role's name, type and model are the role's type and model, and its body is the role's prompt; a plan_task's steps may name it. ";
+  'Define a role with :::plan_role{#<name> type="<type>" model="<model>"}, its prompt in Markdown, and a closing :::. ' +
+  "A plan_task can name the role in steps. ";
 
 const PLAN_TASK_WRITE_RULES =
-  "A plan_task's size is the task's estimate, a whole number of minutes from 1 to 10000, written as the count (size=\"90\"); " +
-  "a write refuses any other form, such as a unit (90m, 1h30m), a fraction, a sign or a zero. " +
-  "A plan_task's issue names one issue, written as dispatch://<KEY>. " +
-  "A plan_task's attests names plan_task blocks in the same document. " +
-  "A plan_task's workspace says where the task works: issue, its issue's working copy, which an absent workspace also means; worktree, a working copy of its own; or pod, a pod of its own. " +
-  "Dispatch reads attests and pull_request from block schema 20 and workspace from 22; it refuses to introduce pull_request before schema 23, and attests and workspace before schema 24. " +
+  'Set plan_task size to a whole number of minutes from 1 to 10000, such as size="90". Omit signs and units. ' +
+  "The plan_task issue attribute names one issue as dispatch://<KEY>. The attests attribute names plan_task blocks in the same document. " +
+  "Set workspace to issue for the issue's working copy, worktree for its own working copy, or pod for its own pod. " +
+  "Omitting workspace uses issue. To add pull_request, use block schema 23 or later. To add attests or workspace, use schema 24 or later. " +
+  "Reads show attests and pull_request from schema 20, and workspace from schema 22. " +
   PLAN_ROLE_WRITE_RULE;
 
 const CHECK_PROVED_BY_CI =
@@ -771,7 +757,13 @@ function imagesArgument<E extends SchemaNode<E>>(z: SchemaApi<E>, owner: string)
   return z
     .array(z.string({ min: 1 }), { min: 1 })
     .describe(
-      `Optional local picture files to show inline: PNG, JPEG, GIF or WebP (by their bytes, not their name), each at most 25 MiB. Each is uploaded to ${owner} and appended after a blank line as one ![<file name>](dispatch://…@vN) line, in this order; those lines count toward the bound Dispatch holds the text to, which it names in its refusal.`
+      `In the CLI, attach local PNG, JPEG, GIF or WebP files, each up to 25 MiB. The command checks the bytes, not the extension. ` +
+        `The CLI uploads to ${owner} and appends a Markdown image reference per file, in order after a blank line. ` +
+        "A post refusal does not undo those uploads. Check the post and uploads before retrying. For an issue or project, use dispatch read to list artifact slugs. " +
+        "Listing recent conversation uploads requires the person scope: dispatch api --path /api/v1/agents/<session>/artifacts. " +
+        "To reuse a saved picture, embed its Markdown reference and omit its --image flag. If you cannot verify the upload, do not resend the file. " +
+        "If the post needs that picture, recover its reference before posting. " +
+        "Catalogue calls take picture references in text, not local paths. Image references count toward the server's text limit."
     )
     .optional();
 }
@@ -779,12 +771,8 @@ function imagesArgument<E extends SchemaNode<E>>(z: SchemaApi<E>, owner: string)
 export const DISPATCH_ITEM_BLOCKS = 32768;
 
 const BODY_BLOCK_RULE =
-  `Each block (a paragraph, list, quote, table or code block) holds at most ${DISPATCH_BLOCK_UNITS} ` +
-  `characters and a body at most ${DISPATCH_ITEM_BLOCKS} blocks; Dispatch refuses a longer one and ` +
-  "names it, and `dispatch limits` prints the bounds. A body holding an ask block (`:::ask`) " +
-  "is refused however short it is, since nobody can answer a question put in a comment or a " +
-  "message: ask the question in the issue's own document, as an ask block there, or open an " +
-  "ask with `dispatch ask`.";
+  `Use at most ${DISPATCH_BLOCK_UNITS} UTF-16 units per block and ${DISPATCH_ITEM_BLOCKS} blocks per body. Dispatch refuses larger bodies. Run dispatch limits for the bounds. ` +
+  "For an ask, add a :::ask block to the issue's document or use dispatch ask. Comments and messages reject ask blocks.";
 
 const COMMENT_ARGUMENT =
   "Comment id (uuid), or a dispatch://KEY/comment/<id> or " +
@@ -792,11 +780,8 @@ const COMMENT_ARGUMENT =
   "8+ character id prefix that is unique on its owner.";
 
 const SUGGESTION_DECISION_RULE =
-  "Any session or human may decide any suggestion on an open issue or project document, once: " +
-  "a suggestion already accepted or rejected is refused 409 ALREADY_ACTIONED, a comment that is " +
-  "no suggestion 400 INVALID_SUGGESTION, a deleted suggestion 409 POST_DELETED, one whose quoted " +
-  "text the document no longer holds 409 ANCHOR_ORPHANED (close its thread with dispatch " +
-  "resolve-comment), and one on a closed issue 409 ISSUE_CLOSED.";
+  "Any session or person may decide a suggestion on an open issue or a project document. Each suggestion takes one decision total. " +
+  "On ALREADY_ACTIONED, read the existing decision. On ANCHOR_ORPHANED, use dispatch resolve-comment to close the thread.";
 
 const FOLLOW_TARGET_RULE =
   "Name exactly one of ask and comment: ask for an ask, comment for a comment thread.";
@@ -848,9 +833,7 @@ const MESSAGE_ARGUMENT =
   "8+ character id prefix that is unique on its owner.";
 
 const ASK_BOUND_RULE =
-  "Dispatch bounds an ask's question and its options together, refuses a longer one and names " +
-  "the bound, and `dispatch limits` prints it. An ask is short and asks one thing; its reasoning " +
-  "goes in the document, not in the question.";
+  "The server limits the question and options together. Use dispatch limits to read the bound. Ask one thing and put the reasoning in the document.";
 
 export const DISPATCH_ASK_QUESTION_MAX_UNITS = 1000;
 const CLI_ASK_QUESTION_BOUND =
@@ -1208,20 +1191,15 @@ export const DOC_EDIT_OPS = [
 ] as const;
 
 const RELATED_CHECK_RESULT =
-  "Dispatch then runs the related-item check (waiting at most five seconds; dispatch related runs " +
-  "it without writing), and the result says, right after the line naming what was created, " +
-  "which items it found and how it searched, that it searched and found nothing, or that no " +
-  "check was made, why, and the dispatch search to run instead.";
+  "After creating the item, Dispatch waits up to five seconds for the related-item check. " +
+  "The result lists matches, says none were found, or explains why the check could not run and suggests a dispatch search. Use dispatch related to check without writing.";
 
 const BLOCK_INDEX_OWED_RULE =
-  "Document visibility and issue-scope checks run first. " +
-  "A block address in a visible document whose newest markdown version is not indexed returns " +
-  "409 BLOCK_INDEX_OWED, naming the document and version. Visible stored decision or reading " +
-  "nodes that are not gone still resolve, but all other block ids answer alike, whether unknown " +
-  "or hidden. The refusal's Retry-After is a retry interval, not an indexing deadline: unsaved " +
-  "edits can keep the index owed, so a new call can be refused again. Send the call again after " +
-  "its Retry-After, as a new call: a write sent again under the same Idempotency-Key gets this " +
-  "refusal back";
+  "Dispatch first checks document access and whether the command permits references from that issue or project. " +
+  "If the newest version still needs indexing, a block reference without @vN can return BLOCK_INDEX_OWED, naming the document and version. " +
+  "A visible decision or reading resolves if its state is not gone. Every other block ID returns BLOCK_INDEX_OWED, including hidden and unknown IDs. " +
+  "Wait for Retry-After and start a new call. Unsaved edits can keep the index behind. " +
+  "A write retried under the same Idempotency-Key returns the same refusal";
 
 const NODE_UNDER_ISSUE =
   "the dispatch:// address of a node of the issue you may see: the issue itself " +
@@ -1238,8 +1216,7 @@ const LENS_KIND_RULE =
   "does not hold is refused with 400 INVALID_POINTER";
 
 const REASONING_WRITE_RULE =
-  "The write appends no event and notifies nobody: a reader finds what it wrote by reading it. " +
-  "A refused write stores nothing.";
+  "The write adds no event and sends no notification. Readers see the change when they read the node. A refusal stores nothing.";
 
 export const POINTER_KINDS = [
   "has_kind",

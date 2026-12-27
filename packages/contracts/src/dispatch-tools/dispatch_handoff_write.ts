@@ -14,25 +14,21 @@ export const dispatch_handoff_write = {
     body: '{"head":"0123456789abcdef0123456789abcdef01234567","note":"Run the checks with bun test src/x.test.ts in packages/x."}',
   },
   description:
-    "Record this session's handoff for one phase of an issue: the body, one JSON object, is " +
-    "stored on the issue as sent with each CR LF and lone CR of its whitespace written as a line " +
-    "feed, under this session, and read back byte for byte as stored. Each " +
-    "write is the next version (1, 2, ...) of that phase's handoff; earlier versions stay. Write " +
-    "the body to a file outside your workspace and pass it with --body-file (- reads stdin). A " +
-    "closed issue refuses it with 409 ISSUE_CLOSED, and a body over " +
-    `${DISPATCH_HANDOFF_BODY_MAX} bytes with 413 CAP_EXCEEDED. Read it back with dispatch ` +
-    `handoff-read. ${ISSUE_REFERENCE}`,
+    "Record a handoff for one phase of an open issue. " +
+    "Each write creates the next version for that phase under your session and keeps older versions. " +
+    "Use dispatch handoff-read to retrieve any version. " +
+    "For ISSUE_CLOSED, use handoff-read to check for a saved handoff. For CAP_EXCEEDED, shorten the body.",
   arguments: (z) => ({
     issue: z.string().describe(ISSUE_REFERENCE),
     phase: z
       .string()
       .describe(
-        "The phase the handoff ends: a lowercase slug such as plan, implement, test or review."
+        "Phase this handoff ends, such as implement. Use a lowercase letter followed by up to 31 lowercase letters, digits or hyphens."
       ),
     body: z
       .string({ min: 1 })
       .describe(
-        `The handoff: one JSON object, at most ${DISPATCH_HANDOFF_BODY_MAX} bytes, stored as sent with each CR LF and lone CR of its whitespace written as a line feed, and read back as stored.`
+        `One JSON object, up to ${DISPATCH_HANDOFF_BODY_MAX} bytes. Keep the body file outside your workspace and pass --body-file <path>. Use --body-file - for standard input. Dispatch converts CRLF and lone CR in whitespace to line feeds and keeps the other bytes.`
       ),
   }),
   validation: handoffValidation,

@@ -6,7 +6,6 @@ import {
   deleteCountArgument,
   documentEditValidation,
   ISSUE_REFERENCE,
-  OWNER_REFERENCE,
   PLAN_TASK_WRITE_RULES,
   preconditionArgument,
   SPEC_WRITING_POINTER,
@@ -24,36 +23,53 @@ export const dispatch_doc_edit = {
     precondition: { blocks: [{ id: "table-123", token: "sha256:current-table-token" }] },
   },
   description:
-    "Apply deterministic document edits: replace or delete quoted text, insert markdown at an anchor, retype an identified paragraph or typed block into a schema-declared typed block, delete or move a whole block by its id, or delete a table row or column in place. " +
-    "Do not use it for review feedback or for reading; use dispatch comment, dispatch suggest, or dispatch doc-read instead. " +
-    "For replace, delete, and quote anchors, find text as rendered: inline Markdown (**bold**, `code`) is tolerated and must be balanced; a leading '# ' matches a heading at any level whose whole text is the rest. A find that opens with a list marker ('- ', '5. ', with an optional '[ ] ' or '[x] ' after it) and matches no text as written selects an item of that kind of list whose text starts with the rest, its number not matched and a box matching only a task item in that state. A find or quote anchor stays inside one block, and in a table inside one cell: ' | ' is the boundary markdown writes between two cells, not text a cell holds, so a quote that runs across cells is refused, naming the cells; change several cells with one operation per cell in the same batch, and anchor on one cell's text. replace parses with as markdown, as insert parses its markdown: a with that parses to one paragraph is the new text of the matched span, and one that parses to blocks ('---' over a paragraph, a list, a table, two paragraphs) writes those blocks where the match sits, so a marker of a different kind from the block's own opens the block it names ('4. Design' is an ordered list, which a heading cannot hold) unless you escape it ('4\\. Design'). A with that opens with a marker of the same kind as the matched block's own would write it twice and is INVALID_OP - including prose that merely looks like one ('1999. was a year' into an ordered item), which you write as text by escaping it ('1999\\. was a year'). The exceptions are an item a find's list marker selected (it matched no text as written): replace(find=\"5. Old\", with=\"5. New\") gives the item the text 'New' under its own number, and a with that is the marker alone is INVALID_OP; and a heading rename whose find carried a heading marker: replace(find=\"## Old\", with=\"## New\") gives '## New', where a different level applies only when find named the heading's actual level (find \"## Old\" with \"### New\" makes it an h3), since '# ' selects a heading without naming its level. A task item (`- [ ]` / `- [x]`) is ticked the same way: when find matches from the start of the item's text and with opens with '[x] ' or '[ ] ', the opening sets the item's box and the rest is its new text (replace(find=\"Write it\", with=\"[x] Write it\") ticks it); the same opening over a plain list item or a paragraph stays literal text. Any non-empty with that renders to no text - whitespace alone - is INVALID_OP rather than a silent deletion; pass an empty with to delete the matched text on purpose - a list item, quote, typed block or footnote definition left holding only the emptied paragraph keeps it. " +
-    "The blocks a with writes are refused, with the document unchanged, where the block holding the match cannot hold them: a heading and any cell of a table, which hold one line of text, and a typed block whose content rule they break - write that block's new text alone, and insert the blocks beside it (beside a typed block, anchor the insert on the typed block's own block:<id>). A hard break in with is INVALID_OP when the matched text is in a heading or a table cell, which are written on one line. In a table cell, with is the cell's text: write a | in it bare, in code too, since code whose text has an odd run of backslashes right before a | cannot be stored in a cell and is INVALID_OP, naming the cell. " +
-    "A delete whose find is a block's entire text removes the block (a list emptied of its items goes too), and one whose find's list marker selected an item removes that whole item, the items nested in it included; delete with block removes any block by id, and move with block relocates one. A delete or retype that would take an ask block out of the document while its ask is open is refused, with nothing sent; an answered ask block stays in its document (only a resolved one may be removed, and an agent's removal or retype of an answered one is refused 409 ANSWERED_ASK_KEPT). delete_row and delete_column take a table block and a zero-based index, preserving the table block id and refusing to remove cells with open asks or unresolved comments. " +
-    "The ops apply in order, each reading the document as the ops before it left it, and none removes or changes a block it does not name: a delete of a block removes all it holds but the blocks an earlier insert or move wrote into it, so a list an earlier insert joined to it stays where it stood. An op whose block field names a block an earlier delete with block removed, that block or one inside it, is refused with INVALID_OP naming that delete; an after or before anchor block:<id> naming such a block, and an op naming any other block, text or heading an earlier op removed, get TARGET_NOT_FOUND, the document unchanged. " +
-    'Insert and move anchors also accept "start", "end", "heading:<exact heading text>", and "block:<id>"; dispatch doc-read --blocks lists every block\'s id, type, opening words and token, and each table\'s rows and cells with the indexes delete_row and delete_column take (GET /api/v1/artifacts/{artifact UUID}/blocks serves the same list). ' +
-    `${DOC_EDIT_ANCHOR_PLACEMENT_RULE} ` +
-    'An insert writes inside a block instead with into, "block:<id>", after that block\'s last child: that is how a reading goes into a decision or an answered ask. ' +
-    "Optionally require the state just read: precondition selects exactly one of a document token from dispatch doc-read, or block {id, token} values from dispatch doc-read --blocks. A block guard must include the block each op names or whose text it matches, and for a move the block it moves; Dispatch resolves quote targets and rejects an uncovered batch rather than applying it, naming each block it lacks. A guarded removal is refused when it takes a block that neither the guard names nor a named block contains, such as the nested lists of a list item a find's marker selects: it is refused with PRECONDITION_FAILED and nothing is written, and the refusal's unguarded_blocks, and a line of it, name each such block with the token it carries now. A list or quote a removal empties of blocks the guard covers is taken. A typed block a replace's with of blocks rewrites in place under its own id the guard need not name: the result's unguarded_blocks, and a line of the result, name each such block the guard left out with the token it carried before the edit, and naming it in the guard refuses the edit with PRECONDITION_FAILED if it changed. Use a document token for insert or move, which depend on document order. Prefer block tokens when the covered content blocks are independent sections. Tokens include inline marks, so a fresh human comment also makes a stale edit fail. A PRECONDITION_FAILED carrying unguarded_blocks is answered by comparing each block's token there with the token your own read listed for it, never by sending the token it names: where they match, add the block to precondition.blocks at the token you read and send the edit again; where they differ, or your read listed no token for it, another writer changed or added that block since your read, so read the document again before you remove it. Any other PRECONDITION_FAILED means re-read. " +
+    "Edit a live document in one ordered batch. Use --ref, --issue with optional --artifact, or --project with --artifact. " +
+    "Use dispatch comment or dispatch suggest for feedback. Use dispatch doc-read for the text.\n\n" +
+    "Use replace or delete with quoted text. Use insert with an anchor. Use move or delete with a block ID. " +
+    "Use retype to change a paragraph or typed block to a supported typed block. " +
+    "Use delete_row or delete_column with a table ID and zero-based index from dispatch doc-read --blocks. " +
+    "The table keeps its ID. Dispatch refuses removal of cells with open asks or unresolved comments. Resolve them first. " +
+    "Dispatch refuses removal or retyping of open ask blocks. A session also gets ANSWERED_ASK_KEPT for an answered block. Keep the answer in the document.\n\n" +
+    "Each operation sees the previous operations' changes. A block delete removes its original descendants but keeps blocks inserted or moved there earlier in the batch. " +
+    "If the block field names a block deleted earlier by ID, INVALID_OP identifies that delete. Reorder only if that still makes the intended edit. " +
+    "Other missing targets get TARGET_NOT_FOUND, including anchors or text removed earlier in the batch. Nothing was written. Fix the batch before retrying.\n\n" +
+    `${DOC_EDIT_ANCHOR_PLACEMENT_RULE}\n\n` +
+    "Use a document token for insert or move, which depend on document order. Prefer block tokens for independent edits. " +
+    "Include each named or matched block in a block guard. Include the block a move relocates. " +
+    "A guarded removal can delete descendants of a guarded parent. Otherwise removing an unguarded block gives PRECONDITION_FAILED. " +
+    "Dispatch can remove a list or quote when the deletion empties it of guarded blocks. " +
+    "A replacement that rewrites a typed block in place can succeed without that block's token. " +
+    "The result's `unguarded_blocks` lists those blocks with their previous tokens. Guard them too if a change to them must refuse the batch. " +
+    "A comment can change a token even if the text stays the same.\n\n" +
+    "On PRECONDITION_FAILED with `unguarded_blocks`, compare the current tokens to your last block read. " +
+    "If all match, add those blocks using the tokens you read and retry. " +
+    "If a token differs or is missing from your read, read again before deciding what to remove. " +
+    "On other PRECONDITION_FAILED responses, read again. " +
     `${WRITE_REFUSAL_RETRY} ` +
     CHECK_WRITE_RULES +
     PLAN_TASK_WRITE_RULES +
-    "The result carries the document token this edit produced and the delete count it was made at, so a chain of guarded edits passes each result's token as the next edit's precondition and its delete count as that edit's delete_count, with no dispatch doc-read between them. " +
-    "A batch that leaves the document exactly as it was mints no version, named or not, and the result says nothing changed and names each operation that did nothing. " +
-    "A change a browser removes while the edit is in flight is never reported as applied: EDIT_LOST_TO_CONCURRENT_CHANGE means the write was refused and nothing was written, so re-read the document and decide again, as with a PRECONDITION_FAILED that carries no unguarded_blocks; lost_ops on a successful result names operations whose text the live document no longer has, because the deletion landed after the version was written. " +
-    "Several paragraphs, or a list, go in one replace, since with writes the blocks its markdown names; blocks beside a block go in one insert, since two inserts at one anchor come out reversed. The result prints the markdown of each block the edit wrote, so read that rather than the document again. " +
-    "Each ask block the edit adds gets the related-item check dispatch ask gets, waiting at most five seconds for all of them together: the result prints, after its first line, `Ask block <id>:` and what that check found, that it found nothing, or that it was not made and why. " +
-    "A block id written as {#id} longer than 256 bytes is stored, but its block is no graph node, so no reference reaches it. " +
-    `The spec holds requirements, design, and decisions - never progress, status, or timestamps. Work still to do is a task in the issue's plan, an issue, or an ask, never a separate document that lists it. ${OWNER_REFERENCE} ${SPEC_WRITING_POINTER}`,
+    "Use the returned `Document token:` and, if shown, `Delete count:` as the next edit's `precondition` and `delete_count`. " +
+    "The edit preview has at most 2,000 characters, including block notes. " +
+    "Moved, empty or removed blocks can have a note instead of Markdown. If the result says text is not shown, use dispatch doc-read. " +
+    "A no-op batch creates no version and lists the operations that did nothing. " +
+    "On EDIT_LOST_TO_CONCURRENT_CHANGE, nothing was written. Read the live document and decide again. " +
+    "On success, a `lost_ops` list names edits a concurrent change removed after the version was written. Read the live document again. " +
+    "If the result cannot confirm the edit survived, read again before relying on it. " +
+    "Read `Ask block <id>:` for matches, no matches or why the check did not run. " +
+    "The first five new asks share up to five seconds for related-item checks. Later asks report no check, not no matches. " +
+    "Use {#id} block IDs of at most 256 bytes. Dispatch stores longer IDs but cannot resolve references to them. " +
+    `Put requirements, design and decisions in the spec. Record progress separately and put work in the plan, an issue or an ask. ${SPEC_WRITING_POINTER}`,
   arguments: (z) => ({
     issue: z.string().describe(ISSUE_REFERENCE).optional(),
     project: z.string().describe("Project key owning the document.").optional(),
     artifact: z
       .string()
-      .describe(
-        "Optional project document artifact id, slug, or filename; primary document by default for an issue."
-      )
+      .describe("Document ID, slug or filename. Omit on an issue to edit its primary document.")
       .optional(),
-    ref: z.string().describe("Optional dispatch:// issue or document reference.").optional(),
+    ref: z
+      .string()
+      .describe("A dispatch:// issue or live document reference without a version pin.")
+      .optional(),
     ops: z
       .array(
         z.object(
@@ -62,13 +78,25 @@ export const dispatch_doc_edit = {
             find: z
               .string()
               .describe(
-                "Text of the target as rendered, for replace or delete; inline markdown (**bold**, `code`) is tolerated and must be balanced; a leading '# ' matches a heading at any level whose whole text is the rest. A delete of a block's entire text removes the block."
+                "Quote text as rendered for replace or delete. Use balanced inline Markdown to name formatting. After '# ', quote the whole heading at any level. " +
+                  "If a quote starting with a list marker like '- ' or '5. ' finds no literal match, match the start of an item of that list kind. " +
+                  "The item number does not matter. A checkbox must match the task's state. Quote within one block or cell. Edit multiple cells with one operation per cell. " +
+                  "Use block to delete a whole block. Deleting a cell's full text leaves the cell. " +
+                  "Deleting a list item's full text can keep its nested items. Match the list marker to delete the item and its nested items. " +
+                  "Dispatch removes a list when no items remain."
               )
               .optional(),
             with: z
               .string()
               .describe(
-                "Replacement text for replace, which every replace names: an empty value deletes the match on purpose. A replace takes op, find, with and occurrence alone, and one without with, or carrying any other key whatever it holds, is refused before it is sent, and by the server with 400 REPLACE_FIELDS, the document unchanged. Inside a code block, with is the code's literal text as sent (line breaks at its end do not survive a read); elsewhere parsed as markdown, as insert's markdown is. Text that parses to one paragraph is written inside the matched block, where a backslash escape keeps prose that merely looks like a marker, a leading '[x] ' or '[ ] ' over a task item's text matched from its start sets the item's checkbox, and any non-empty value that renders to no text is refused - only an empty value deletes the match. Such text keeps every bold, italic, strikethrough, link or code span the match lies wholly inside, so replacing 'said' in '**Sami said bold**' gives '**Sami answered bold**'; a find that spells a span's own markup ('**Sami bold**') lets with decide that span's formatting, keeping it by writing it or dropping it by leaving it off. A find that matched the text as written spells no markup: '2*3*4' in '*a 2\\*3\\*4 b*' is the span's own text, so the italic stays. A find that crosses a span's edge, covering text inside it and text outside it ('wrote this' where only 'this' is a link), is refused with 400 FIND_CROSSES_SPAN, naming the span and the find that keeps the text it names, and nothing is written: spell the span's markup over the part of it find covers ('wrote [this](https://example.com/Sami)', a link with the URL and title it has), which lets with decide that part's formatting. A bold or italic span the find cuts so that its kept part would end or start on a space is refused, and no find keeps that range ('bold now' and '**bold** now' over '**Sami said bold** now'): move the space out of the span. A link the edit removes whole must be spelled as it is wherever find spells it, since the edit would remove a link another writer may have changed: a find, a replace's or a delete's, that spells it with another URL or title is refused the same way, over the link's whole text ('[this](https://wrong.example/9)') or over part of it where the edit removes the rest - a delete whose list marker selects the item holding the link, or a with of blocks, which drops the whitespace beside find - while an edit that removes only part of any other link changes only the text find names, and the rest of the link keeps the document's URL and title. A find, a replace's or a delete's, over part of a link written as its own text (a bare URL, an autolink, a www link, an email address) is refused the same way whatever it spells, since the link would show one address and go to another: find the whole link text the refusal names, with the whole new address in with. A find over the whole text of such a link spells its markup, so with decides the link: an address in with is a link to that address, and words that are no address are written with no link. No find spells strikethrough's markup, so replace the text outside a struck span in an operation of its own. Text that parses to blocks ('---' over a paragraph, a list, a table, two paragraphs) writes those blocks where the match sits, fitted as the editor fits them, and keeps none of the spans the match lies inside; it is refused, with the document unchanged, where the block holding the match cannot hold them: a heading, any cell of a table, and a typed block whose content rule they break. A leading marker of the same kind as the matched block's own is refused either way, since the block renders it already, unless it is a heading rename (where a level named by find is what lets with change it) or an item find's own marker selected. A CR LF or a lone carriage return in it is written as a line feed."
+                'Give each replace op, find and with, plus optional occurrence. On REPLACE_FIELDS, supply with and remove extra keys. Use "" to delete the match. A nonempty value that renders no text is refused. An emptied paragraph stays if it is the only child of a list item, quote, typed block or footnote.\n\n' +
+                  "In a code block, give literal code. A read omits trailing line breaks. Elsewhere give Markdown. Carriage returns and CRLF become line feeds. One paragraph replaces just the match in its block. Other Markdown replaces the match with blocks and keeps none of the matching text's inline formatting. Use one replace for multiple paragraphs or a list.\n\n" +
+                  "Use one line of replacement text in a heading or table cell. These blocks cannot hold other blocks or hard line breaks. In a cell's replacement text, write | unescaped, including in code. Code with an odd number of backslashes immediately before | is refused. If a typed block cannot hold the replacement blocks, edit its text alone. Insert the blocks beside its own block:<id>.\n\n" +
+                  "Escape prose that starts like a Markdown block, for example '4\\. Design'. A marker that repeats the target block's kind is refused, except in a heading rename or list-marker match. For a heading rename, include a heading marker in find. To change the level, name its actual level instead of using the generic '# ' selector. For a list-marker match, you can repeat the marker and supply new text. A marker alone is refused. To set a task checkbox, match from the start of the item text and begin with '[x] ' or '[ ] '. In other text those prefixes stay literal.\n\n" +
+                  "A literal match inside a block takes priority over Markdown. The occurrence field does not switch to markup matches. " +
+                  "A literal find of '2*3*4' replaces the text without removing surrounding italics. " +
+                  "When find matches by markup instead, with controls the matched span's formatting. " +
+                  "On FIND_CROSSES_SPAN, use the span's markup over the part your quote covers. If your quote names a link removed by the edit, use the exact URL and title. If part of the link survives, it keeps the URL and title. For a bare URL, autolink, www link or email address, match its full text. Give a complete new address or use other text to remove the link. Adjust the range if a split would leave a space at the edge of bold or italic text. You cannot match strikethrough markup. Edit the text outside it separately."
               )
               .optional(),
             occurrence: z
@@ -78,27 +106,25 @@ export const dispatch_doc_edit = {
             markdown: z
               .string()
               .describe(
-                "Markdown to insert; a CR LF or a lone carriage return in it is written as a line feed."
+                "Markdown to insert. Carriage returns and CRLF become line feeds. Use one insert per anchor to keep the blocks in order."
               )
               .optional(),
             after: z
               .string()
               .describe(
-                'Insert or move after this anchor: a quote of a block\'s text, or one of "start", "end", "heading:<exact heading text>", "block:<id>". ' +
-                  DOC_EDIT_ANCHOR_PLACEMENT_RULE
+                'Insert or move after a quote of rendered text from one block or cell, "start", "end", "heading:<exact heading text>" or "block:<id>".'
               )
               .optional(),
             before: z
               .string()
               .describe(
-                'Insert or move before this anchor: a quote of a block\'s text, or one of "start", "end", "heading:<exact heading text>", "block:<id>". ' +
-                  DOC_EDIT_ANCHOR_PLACEMENT_RULE
+                'Insert or move before a quote of rendered text from one block or cell, "start", "end", "heading:<exact heading text>" or "block:<id>".'
               )
               .optional(),
             into: z
               .string()
               .describe(
-                'Insert inside this block, after its last child: "block:<id>" is the one form it takes. The markdown is read as that block\'s content, so it may hold what only that block holds, such as a reading closing a decision or an answered ask: {"op":"insert","into":"block:a1","markdown":":::reading{#r1}\\nThe agent reads the answer as REST for every service.\\n:::"}. An insert names exactly one of after, before and into. A Dispatch server older than into ignores it and refuses that insert with INVALID_OP naming after or before, writing nothing.'
+                'Use "block:<id>" to insert after the last child and apply that block\'s content rules. An insert takes exactly one of after, before and into. For example, add a reading inside an answered ask: {"op":"insert","into":"block:a1","markdown":":::reading{#r1}\\nThe agent reads the answer as REST for every service.\\n:::"}. If an older server refuses into with INVALID_OP and asks for after or before, it wrote nothing.'
               )
               .optional(),
             block: z
@@ -123,7 +149,7 @@ export const dispatch_doc_edit = {
         )
       )
       .describe(
-        `Flat tagged edits; an operation takes only the keys below, a misspelled one is refused rather than ignored, and the server validates the fields its op requires. ${WRITE_RECIPIENTS_RULE}`
+        `Give an array of edits in the order to apply them. Use only the keys the operation takes. ${WRITE_RECIPIENTS_RULE}`
       ),
     precondition: preconditionArgument(z),
     delete_count: deleteCountArgument(z),

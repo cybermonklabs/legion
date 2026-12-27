@@ -14,14 +14,11 @@ export const dispatch_constraint = {
     reference: "section 9.2.2, idempotent methods",
   },
   description:
-    "Write one constraint under an issue: what forced a requirement from outside the " +
-    "conversation. A constraint is a standard with its reference (standard, reference), or a " +
-    "measurement with its value and where it was taken (measurement, value, taken_where); a " +
-    "call that is neither, leaves out a field of its shape, or names fields of both is " +
-    "refused with 400 CONSTRAINT_INPUT. Point a requirement of the issue's spec at it with " +
-    "dispatch pointer (kind constrained_by). The result names the constraint's " +
-    "dispatch://constraint/<uuid> address; dispatch constraints lists the issue's constraints. " +
-    `${REASONING_WRITE_RULE} ${ISSUE_REFERENCE}`,
+    "Record an external standard or measurement that constrains a requirement. " +
+    "Pass --standard and --reference, or --measurement, --value and --taken-where. Use one complete set. " +
+    "The response gives the address, dispatch://constraint/<uuid>. " +
+    "Link a spec requirement to it with dispatch pointer --kind constrained_by. " +
+    `Read the issue's constraints with dispatch constraints. ${REASONING_WRITE_RULE}`,
   arguments: (z) => ({
     issue: z.string().describe(ISSUE_REFERENCE),
     standard: z.string({ min: 1 }).describe("The standard, with reference.").optional(),

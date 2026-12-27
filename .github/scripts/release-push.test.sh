@@ -883,7 +883,7 @@ plugin_tree() {
   local dir=$1 marker=$2 file role plugin
   local helpers=legion/roles/implementer/superpowers/skills
   local files=(dist/envoy-channel.js dist/session-hook.js dist/session-title-hook.js dist/dispatch.js
-    dist/THIRD_PARTY_NOTICES)
+    dist/THIRD_PARTY_NOTICES legion/codex-role-server.js legion/THIRD_PARTY_NOTICES)
   for role in architect planner implementer tester reviewer merger controller; do
     for plugin in legion superpowers compound-engineering; do
       files+=("legion/roles/$role/$plugin/.claude-plugin/plugin.json")
@@ -940,6 +940,12 @@ check_refused() {
 built_tar good rebuilt
 check_built "$tars/good.tar"
 check "check-built, a good build: exits 0, printing nothing and writing nothing" "$(is "$rc|$out|$written" "0||0|true")"
+built_tar missing-codex-role rebuilt 'rm legion/codex-role-server.js'
+check_built "$tars/missing-codex-role.tar"
+check_refused "the native Codex role server is missing" ".*missing-codex-role\.tar lacks legion/codex-role-server\.js, a file every build of the plugin holds"
+built_tar codex-role-link rebuilt 'rm legion/codex-role-server.js && ln -s ../dist/envoy-channel.js legion/codex-role-server.js'
+check_built "$tars/codex-role-link.tar"
+check_refused "a symlink in place of the Codex role server" "member legion/codex-role-server\.js of .*codex-role-link\.tar is a symlink"
 # A role's skill is copied whole, including files nested below its SKILL.md.
 built_tar nested rebuilt 'mkdir -p legion/roles/implementer/legion/skills/legion-fast-feedback/references && printf "x\n" > legion/roles/implementer/legion/skills/legion-fast-feedback/references/phases.md'
 nested_listing=$(tar -tf "$tars/nested.tar")

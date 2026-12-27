@@ -17,31 +17,24 @@ export const dispatch_risk = {
     prevention: "Build the index concurrently.",
   },
   description:
-    "Write one risk under a pre-mortem lens of an issue: the failure it names (heading), the " +
-    "sign it is seen coming by (early_warning) and what keeps it from happening (prevention). " +
-    "lens is the dispatch://lens/<uuid> address of a lens of kind pre-mortem; a lens of any " +
-    "other kind is refused with 400 INVALID_POINTER, which says a risk belongs under a " +
-    "pre-mortem. prevented_by is the dispatch:// address of a check block that covers the " +
-    "risk, of any issue of the issue's project " +
-    "(dispatch://KEY-1/artifact/verification-md#b-<id>); a block that is no check, a check " +
-    "of another project and a check of a retired document are 400 INVALID_POINTER, the last " +
-    "two naming the check. Add a second check, or move one, with dispatch pointer. A lens " +
-    "outside the issue, and a lens or a check you may not see, are 404 NOT_FOUND, and a gone " +
-    "lens is 409 NODE_GONE, naming it. The result names the risk's dispatch://risk/<uuid> " +
-    "address. For document blocks supplied as lens or prevented_by, this rule takes precedence: " +
-    `${BLOCK_INDEX_OWED_RULE}. ${REASONING_WRITE_RULE} ${ISSUE_REFERENCE}`,
+    "Record a risk under a pre-mortem lens on this issue. " +
+    "Give the failure, its early warning and how to prevent it. " +
+    "If Dispatch rejects the lens, select a visible, current pre-mortem on this issue. " +
+    "Use dispatch pointer to add another check or change the one that prevents the risk. " +
+    "The response gives the risk address, dispatch://risk/<uuid>. " +
+    `\n\nCheck the block address rule before checking the type of --lens or --prevented-by: ${BLOCK_INDEX_OWED_RULE}. ${REASONING_WRITE_RULE}`,
   arguments: (z) => ({
     issue: z.string().describe(ISSUE_REFERENCE),
     lens: z
       .string({ min: 1 })
       .describe("The dispatch://lens/<uuid> address of the pre-mortem the risk stands under."),
     heading: z.string({ min: 1 }).describe("The failure the risk names."),
-    early_warning: z.string({ min: 1 }).describe("The sign the failure is seen coming by."),
+    early_warning: z.string({ min: 1 }).describe("The sign that the failure may occur."),
     prevention: z.string({ min: 1 }).describe("What keeps the failure from happening."),
     prevented_by: z
       .string({ min: 1 })
       .describe(
-        "The dispatch:// address of a check block that covers the risk, of any issue of the issue's project."
+        "Use a visible check block in an active document on any issue in this project. For example, dispatch://KEY-1/artifact/verification-md#b-<id>."
       )
       .optional(),
     visibility: reasoningVisibility(z, "the risk is"),

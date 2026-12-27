@@ -17,34 +17,20 @@ export const dispatch_premortem_convert = {
     preview: true,
   },
   description:
-    "Convert a pre-mortem document of an issue into nodes, once, in one transaction. It first " +
-    "retires the document: it leaves the issue's document list and takes no new text, its " +
-    "address answers the lens the conversion then writes, and each prevented_by at a check " +
-    "it holds is removed, since nobody runs its checks. Then it writes one lens of kind " +
-    "pre-mortem under the issue, whose verdict is the document's verdict followed by its two " +
-    'closing sections, "What a world-class implementation looks like" and "The smallest ' +
-    'first slice that proves the model", word for word, and under it one risk for risk 0 ' +
-    "and each numbered risk, each with its heading, its early warning and its prevention, " +
-    "and a prevented_by pointer to each check its entry names. " +
-    "prevented_by holds one entry for each risk the document holds: its number as the " +
-    "document numbers it, the dispatch:// addresses of the check blocks that prevent it, of " +
-    "any issue of the issue's project ([] for none), and why. An entry for a number the " +
-    "document does not hold, a number twice, a risk with no entry, an address that names no " +
-    "check block you may see, a blank reason, and an entry of any other shape are refused " +
-    "with 400 ARTIFACT_INPUT, naming the entry by its position from 1 and its risk number, " +
-    "and an entry naming a check of another project, of a retired document or of the document " +
-    "itself, which the conversion retires, with 400 INVALID_POINTER, naming the entry, its " +
-    "risk and the check, with preview as without it; nothing is written and the document " +
-    "stays unretired. For check addresses in the map, this document-block rule takes precedence: " +
-    `${BLOCK_INDEX_OWED_RULE}. A map entry whose block lookup returns BLOCK_INDEX_OWED wraps that refusal, ` +
-    "naming the entry, its risk, the document and owed version, with preview as without it. " +
-    "A decision or reading that resolves is no check, so its entry remains 400 ARTIFACT_INPUT. " +
-    "preview answers what the conversion would write and writes nothing; run it first. " +
-    "A document converted already is answered as such, naming its lens, and " +
-    "nothing is written. The result names the lens's dispatch://lens/<uuid> address and each " +
-    "risk's dispatch://risk/<uuid> address. The conversion appends one event, the document's " +
-    "document.retired, whose reason names the lens; a refused call stores nothing. " +
-    ISSUE_REFERENCE,
+    "Convert an issue's pre-mortem document into a lens and risks. " +
+    "Run --preview first to validate without writing. Repeat without --preview to convert the document. " +
+    "Supply one prevented_by entry for every risk in the document. Include risk 0 only if the document has it. " +
+    "Use each number once. Give a nonempty reason even when no check covers the risk. " +
+    "\n\nDispatch retires the document and creates the pre-mortem lens and its risks in one transaction. " +
+    'The lens verdict includes the original verdict and both closing sections verbatim: "What a world-class implementation looks like" and "The smallest first slice that proves the model". ' +
+    "Each risk under the lens keeps its heading, warning and prevention, with links to the checks you supplied. " +
+    "The retired document leaves the document list and accepts no edits. Its address points to the lens. " +
+    "Dispatch removes prevented_by links to its checks and records one document.retired event naming the lens. " +
+    "The response gives the lens and risk addresses. If the document was already converted, it gives the existing lens without writing. " +
+    "\n\nFor ARTIFACT_INPUT, fix the document or map entry named in the refusal. Each check address must name a visible check block. " +
+    "For INVALID_POINTER, use a check in a different, active document in this project. " +
+    "Preview checks the same map as conversion. A refusal writes nothing and does not retire the document. " +
+    `\n\nThe block address rule applies before checking the type. BLOCK_INDEX_OWED also names the entry and risk: ${BLOCK_INDEX_OWED_RULE}.`,
   arguments: (z) => ({
     issue: z.string().describe(ISSUE_REFERENCE),
     artifact: z
@@ -59,7 +45,7 @@ export const dispatch_premortem_convert = {
           checks: z
             .array(z.string({ min: 1 }))
             .describe(
-              "The dispatch:// addresses of the check blocks that prevent the risk, such as dispatch://KEY-1/artifact/verification-md#b-<id>; [] for none."
+              "Addresses of visible check blocks in active documents in the same project. Exclude checks in the document being converted. Use [] if no check covers the risk."
             ),
           reason: z
             .string({ min: 1 })

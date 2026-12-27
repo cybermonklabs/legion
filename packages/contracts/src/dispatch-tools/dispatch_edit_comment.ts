@@ -8,20 +8,12 @@ export const dispatch_edit_comment = {
     body: "Corrected: the retry window is 72 hours, not 24.",
   },
   description:
-    "Replace the body of a comment or a suggestion you wrote, to correct it. The author alone " +
-    "may edit a comment: every other caller is refused 403 NOT_AUTHOR. The comment keeps its " +
-    "id, its place in its thread and its anchor, and every read of it carries the time of the " +
-    "edit. A Dispatch of this release keeps the body you replace: " +
-    "dispatch read --ref dispatch://KEY/comment/<id> --history lists each earlier body with the " +
-    "actor that replaced it and the time. Use it to correct what you wrote, never to answer: a " +
-    "new point is a reply (dispatch comment --reply-to), which the thread shows in its own " +
-    "place. A comment of a closed issue is edited too, and a deleted comment is refused 409 " +
-    `POST_DELETED. ${BODY_BLOCK_RULE}`,
+    "Correct a comment you wrote, even on a closed issue. For a suggestion, this changes its rationale, not its replacement. " +
+    "Use dispatch comment --reply-to for a new point. The edit keeps the ID, thread, and anchor. Dispatch refuses edits to deleted comments. " +
+    "Use dispatch read --ref <comment reference> --history for earlier bodies, who replaced them, and when.",
   arguments: (z) => ({
     comment: z.string().describe(COMMENT_ARGUMENT),
-    body: z
-      .string()
-      .describe(`The comment's new body, which replaces the old one whole. ${BODY_BLOCK_RULE}`),
+    body: z.string().describe(`Supply the entire replacement body. ${BODY_BLOCK_RULE}`),
   }),
   strict: true,
 } as const satisfies DispatchToolSpec;

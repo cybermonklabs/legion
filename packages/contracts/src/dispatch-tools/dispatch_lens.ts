@@ -18,19 +18,13 @@ export const dispatch_lens = {
     findings: ["A second region doubles the write path's cost."],
   },
   description:
-    "Invoke a lens on one node of an issue: one analysis, of one kind of the lens catalogue, " +
-    `logged under the node it looks at. ${LENS_KIND_RULE}, and a call naming no kind with 400 ` +
-    `LENS_KIND_REQUIRED. on is ${NODE_UNDER_ISSUE}. An on that is gone is refused with 409 ` +
-    "NODE_GONE, naming it. verdict is what the analysis concluded. " +
-    "Each findings item is one finding of the lens, in order; add one later with dispatch " +
-    "finding. A pre-mortem's findings are its risks: write each with dispatch risk. " +
-    "triggered_by is the dispatch://lens/<uuid> address of the lens of the issue whose " +
-    "finding asked for this one. For document blocks supplied as on or triggered_by, this " +
-    `rule takes precedence: ${BLOCK_INDEX_OWED_RULE}. ` +
-    "Change a lens's kind, or add or remove a triggered_by, with dispatch pointer; " +
-    "a lens of kind pre-mortem keeps that kind. The result names the lens's " +
-    "dispatch://lens/<uuid> address and each finding's dispatch://lens/<uuid>#b-<id> address. " +
-    `${REASONING_WRITE_RULE} ${ISSUE_REFERENCE}`,
+    "Record a lens, a named kind of analysis, on one issue node. " +
+    "Include a verdict and findings if you have them. Use dispatch finding to add findings later. " +
+    "A pre-mortem also accepts findings. To record a failure with its warning and prevention, use dispatch risk. " +
+    "Use dispatch pointer to change the kind or add, remove or change a trigger. A pre-mortem keeps its kind. " +
+    "The response gives addresses for the lens and its findings. " +
+    "If NODE_GONE names the target, choose a current node. " +
+    `\n\nCheck the block address rule before the type of --on or --triggered-by: ${BLOCK_INDEX_OWED_RULE}. ${REASONING_WRITE_RULE}`,
   arguments: (z) => ({
     issue: z.string().describe(ISSUE_REFERENCE),
     on: z.string({ min: 1 }).describe(`The node the lens looks at: ${NODE_UNDER_ISSUE}.`),
@@ -43,7 +37,7 @@ export const dispatch_lens = {
     triggered_by: z
       .string({ min: 1 })
       .describe(
-        "The dispatch://lens/<uuid> address of the lens of the issue whose finding asked for this one."
+        "Address of the earlier lens on this issue whose finding prompted this one: dispatch://lens/<uuid>."
       )
       .optional(),
     visibility: reasoningVisibility(z, "the lens and its findings are"),
