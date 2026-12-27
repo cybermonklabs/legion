@@ -364,16 +364,10 @@ func applyOrderDifference(t *testing.T, ctx context.Context, deployed, fresh *St
 	if diff := schemaDiff(deployedSchema, freshSchema); diff != "" {
 		return "the schemas differ; the deployed order's dump (-, before) against the fresh order's (+, after):\n" + diff
 	}
-	deployedTypes, err := applyOrderTableRowTypes(ctx, deployed.Pool)
-	if err != nil {
-		t.Fatalf("read the deployed order's table-rowtype interfaces: %v", err)
-	}
-	freshTypes, err := applyOrderTableRowTypes(ctx, fresh.Pool)
-	if err != nil {
-		t.Fatalf("read the fresh order's table-rowtype interfaces: %v", err)
-	}
-	if diff := schemaDiff(deployedTypes, freshTypes); diff != "" {
-		return "the schemas differ in their ordered table-rowtype interfaces; the deployed order (-, before) against the fresh order (+, after):\n" + diff
+	if diff, err := applyOrderLayoutDifference(ctx, deployed.Pool, fresh.Pool); err != nil {
+		t.Fatalf("assess ordered table-rowtype interfaces: %v", err)
+	} else if diff != "" {
+		return diff
 	}
 	deployedRows, deployedTables, err := rowDigests(ctx, deployed.Pool, varying)
 	if err != nil {
@@ -392,55 +386,6 @@ func applyOrderDifference(t *testing.T, ctx context.Context, deployed, fresh *St
 		}
 	}
 	return ""
-}
-
-const applyOrderStoredTypeUses = `
-	select adbin::text, '{}'::oid[] from pg_attrdef where d.classid = 'pg_attrdef'::regclass and oid = d.objid
-	union all select conbin::text, '{}'::oid[] from pg_constraint where d.classid = 'pg_constraint'::regclass and oid = d.objid
-	union all select concat_ws(' ', indexprs, indpred), '{}'::oid[] from pg_index where d.classid = 'pg_class'::regclass and indexrelid = d.objid
-	union all select partexprs::text, '{}'::oid[] from pg_partitioned_table where d.classid = 'pg_class'::regclass and partrelid = d.objid
-	union all select concat_ws(' ', polqual, polwithcheck), '{}'::oid[] from pg_policy where d.classid = 'pg_policy'::regclass and oid = d.objid
-	union all select concat_ws(' ', proargdefaults, prosqlbody), array[prorettype] || proargtypes::oid[] || coalesce(proallargtypes, '{}'::oid[])
-		from pg_proc where d.classid = 'pg_proc'::regclass and oid = d.objid
-	union all select prqual::text, '{}'::oid[] from pg_publication_rel where d.classid = 'pg_publication_rel'::regclass and oid = d.objid
-	union all select concat_ws(' ', ev_qual, ev_action), '{}'::oid[] from pg_rewrite where d.classid = 'pg_rewrite'::regclass and oid = d.objid
-	union all select stxexprs::text, '{}'::oid[] from pg_statistic_ext where d.classid = 'pg_statistic_ext'::regclass and oid = d.objid
-	union all select tgqual::text, '{}'::oid[] from pg_trigger where d.classid = 'pg_trigger'::regclass and oid = d.objid
-	union all select typdefaultbin::text, array[typbasetype]
-		from pg_type where d.classid = 'pg_type'::regclass and typtype = 'd' and oid = d.objid`
-
-func applyOrderTableRowTypes(ctx context.Context, q pgmigrate.Querier) (string, error) {
-	read, err := q.Query(ctx, `select jsonb_build_array(n.nspname, c.relname,
-			coalesce(jsonb_agg(jsonb_build_array(a.attname, tn.nspname, t.typname, a.atttypmod) order by a.attnum)
-				filter (where a.attnum > 0 and not a.attisdropped), '[]'::jsonb))::text
-		from pg_class c join pg_namespace n on n.oid = c.relnamespace
-		join pg_type rowtype on rowtype.oid = c.reltype
-		left join pg_attribute a on a.attrelid = c.oid and a.attnum > 0 and not a.attisdropped
-		left join pg_type t on t.oid = a.atttypid
-		left join pg_namespace tn on tn.oid = t.typnamespace
-		where `+comparedRelations+` and exists (
-			select from pg_depend d
-			cross join (values (format('[{]CONST :consttype %s [^}]*[}]', 'pg_catalog.regtype'::regtype::oid))) identity(node)
-			left join lateral (`+applyOrderStoredTypeUses+`) uses(trees, types) on d.objsubid = 0
-			where d.refclassid = 'pg_type'::regclass and d.refobjid in (rowtype.oid, rowtype.typarray)
-				and not (d.classid = 'pg_type'::regclass and d.objid = rowtype.typarray and d.objsubid = 0 and d.deptype = 'i')
-				and (uses.trees ~ identity.node and not (uses.types && array[rowtype.oid, rowtype.typarray])
-					and not exists (
-						select from regexp_matches(uses.trees,
-							' :[a-z_]*(?:type(?:id|oid|s)?|typid) (?:([0-9]+)|[(]o ([0-9 ]+)[)])', 'gi') field
-						where coalesce(field[1], field[2]) ~ format('[[:<:]](%s|%s)[[:>:]]', rowtype.oid, rowtype.typarray)
-					)) is not true
-		)
-		group by n.nspname, c.relname
-		order by n.nspname collate "C", c.relname collate "C"`)
-	if err != nil {
-		return "", fmt.Errorf("read ordered table-rowtype interfaces: %w", err)
-	}
-	descriptors, err := pgx.CollectRows(read, pgx.RowTo[string])
-	if err != nil {
-		return "", fmt.Errorf("read ordered table-rowtype interfaces: %w", err)
-	}
-	return strings.Join(descriptors, "\n"), nil
 }
 
 func divergentPair(t *testing.T, ctx context.Context, admin url.URL, seeded string, head fs.FS, pairs []applyOrderPair, varying runVaryingColumns, whole string) string {

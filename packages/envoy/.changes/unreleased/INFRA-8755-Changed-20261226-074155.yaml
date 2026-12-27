@@ -1,12 +1,11 @@
 kind: Changed
 body: |-
-  The migration apply-order test compares table columns and row values by column name, so
-  migrations that only add columns in different orders agree. Other schema and row differences
-  still fail, including ordered keys, indexes, composite fields, function arguments and view
-  outputs. Column comments align across dump output-state boundaries without moving those
-  settings, and consumed table rowtypes keep their ordered names and types. Type-identity
-  references alone do not make a table rowtype ordered; mixed identity and layout uses still
-  do. The down-file test and baseline command keep their exact column-order comparisons.
+  The migration apply-order test compares table columns and row values by name when only their
+  positions differ. It still fails for other schema or row differences, including table row types
+  whose order another object uses. A type name alone does not make its columns ordered.
+  When an implementation needed to decide the comparison lacks a current review, the failure
+  explains how to review it or avoid the reordered migration pair. The down-file test and
+  baseline command keep their exact column-order comparisons.
   No stored table layout or migration changes.
   The file-read cancellation test stops its fake clock at the read's cutoff so an unfinished
   advance cannot expire the evaluator notification's separate timeout.

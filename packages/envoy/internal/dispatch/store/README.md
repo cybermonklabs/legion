@@ -36,11 +36,26 @@ Where a pair exists, it seeds every table of a database migrated through the mig
 The apply-order comparison matches each table's column definitions and row values by column name, ignoring only a column's position in its table.
 It preserves every other schema difference, including column comments and privileges, and the order within keys, indexes, composite types, function arguments and views.
 Column-owned dump statements move without the following object's output-state settings, and column privilege grants keep their session-authorization wrappers and internal order.
-When another object uses a table's rowtype or its array type, the comparison also checks that rowtype's ordered column names and types; its composite interface remains ordered even in an empty consumer table.
-A `regtype` constant names a type without using its column order, so that dependency alone does not make the type an ordered interface.
-An object whose stored expressions name the type only in such constants is therefore no consumer.
-The comparison checks PostgreSQL 18's serialized type fields and type-OID lists, together with the owner's declared types; unrelated numbers and names are not type references.
-A column of the type, and any object whose use the comparison cannot read this way, still makes the rowtype ordered.
+Where a table's column order differs, the comparison preserves any ordered interface another object needs, including one it acquires from a type identity or column default.
+Its composite interface remains ordered even in an empty consumer table.
+A type identity alone leaves column order free to differ.
+Serializing a whole table row to text consumes its ordered interface, even when the stored expression returns a scalar.
+A direct `to_jsonb(row)` use matches fields by name; a joined row requires names that no column alias list can rebind.
+Equality of two whole rows of a table's own type permits reordering only when every field's equality implementation is supported.
+These exceptions apply to that occurrence, not to another ordered consumer in the same expression.
+The comparison reads catalog uses and accepts a routine or extension only when an existing rule or reviewed summary covers its effect.
+`apply_order_layout_summaries_test.go` holds the summaries, with the exact implementation, relevant names and types, and either the tables whose order each uses or why it uses none.
+A changed definition, overload, column, trigger or other assumption invalidates the summaries that depend on it.
+When any table's layout differs, every created non-extension function body that PostgreSQL keeps as text needs a current review, called or not, except the recognized constant-return and unchanged-trigger-row forms.
+Equal layouts need no body review.
+An actual system-relation read in a stored expression or parsed body is unsupported when layouts differ; a type identity or the comparison's own catalog query is not such a read.
+
+If the test names a missing or stale summary, the team whose comparison failed updates it and gets a second reader to check the implementation and assumptions.
+Tests of invalidation cannot establish that a summary is true.
+When a reviewed definition changes, update its copied invalidation fixtures with the summary.
+When the added migration has not merged or shipped, giving it a newer timestamp can instead remove its pair with an older base migration.
+Never renumber a merged migration.
+
 Database-local OIDs classify dependencies within one database but never enter the compared descriptors.
 Rows remain a multiset of whole rows, so exchanging values between columns or rows still fails.
 Unrecognized comparison input fails the test.

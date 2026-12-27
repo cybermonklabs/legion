@@ -243,6 +243,7 @@ func TestTheApplyOrderTestKeepsTableRowTypeInterfaces(t *testing.T) {
 		{"array", "create table h (v public.t[]);"},
 		{"domain", "create domain wrapped as public.t; create table h (v wrapped);"},
 		{"nested", "create domain wrapped as public.t[]; create type nested as (v wrapped); create table h (v nested);"},
+		{"range", "create type wrapped as range (subtype = public.t); create table h (v wrapped);"},
 		{"function argument", "create function f(v public.t[]) returns integer language sql as 'select 1';"},
 		{"function result", "create function f() returns public.t language sql as 'select t from t';"},
 		{"view column", "create view v as select t as value from t;"},
@@ -284,6 +285,34 @@ func TestTheApplyOrderTestAlignsUnconsumedTableRowTypes(t *testing.T) {
 			`(2,"other alpha","other zulu")`, `(2,"other alpha","other zulu")`)
 		logicalEquality(t, one, other)
 	})
+	t.Run("whole row JSONB", func(t *testing.T) {
+		one, other := logicalTableRowTypeStores(t, "create view h as select to_jsonb(t) as value from t;")
+		logicalObservation(t, one, other, "select value::text from h",
+			`{"id": 1, "a_text": "alpha", "z_text": "zulu"}`, `{"id": 1, "a_text": "alpha", "z_text": "zulu"}`)
+		logicalEquality(t, one, other)
+	})
+	t.Run("whole row change trigger", func(t *testing.T) {
+		one, other := logicalTableRowTypeStores(t, `create function fire() returns trigger language plpgsql as 'begin return new; end';
+			create trigger h before update on t for each row when (old.* is distinct from new.*) execute function fire();`)
+		for _, store := range []*Store{one, other} {
+			logicalExec(t, store, "update t set a_text = a_text || '_changed'")
+		}
+		logicalObservation(t, one, other, "select row(a_text,z_text)::text from t", "(alpha_changed,zulu)", "(alpha_changed,zulu)")
+		logicalEquality(t, one, other)
+	})
+	for _, row := range []struct {
+		name, expression, value string
+	}{
+		{"whole row equality", "one = other", "true"},
+		{"whole row inequality", "one <> other", "false"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			one, other := logicalTableRowTypeStores(t,
+				"create view h as select "+row.expression+" as value from t one cross join t other;")
+			logicalObservation(t, one, other, "select value::text from h", row.value, row.value)
+			logicalEquality(t, one, other)
+		})
+	}
 }
 
 type tableRowTypeOwner struct {
@@ -292,31 +321,31 @@ type tableRowTypeOwner struct {
 }
 
 func (o tableRowTypeOwner) run(t *testing.T, one, other *Store, compare func(*testing.T)) {
-	t.Run(o.name, func(t *testing.T) {
-		logicalEquality(t, one, other)
-		for _, store := range []*Store{one, other} {
-			logicalExec(t, store, o.create)
-			defer logicalExec(t, store, o.drop)
-		}
-		count := strconv.Itoa(o.references)
-		logicalObservation(t, one, other, `select count(*)::text from pg_depend where refclassid = 'pg_type'::regclass
-			and refobjid in ('public.t'::regtype,'public.t[]'::regtype) and deptype <> 'i'`, count, count)
-		compare(t)
-	})
+	t.Run(o.name, func(t *testing.T) { o.compare(t, one, other, compare) })
+}
+
+func (o tableRowTypeOwner) compare(t *testing.T, one, other *Store, compare func(*testing.T)) {
+	t.Helper()
+	logicalEquality(t, one, other)
+	for _, store := range []*Store{one, other} {
+		logicalExec(t, store, o.create)
+		defer logicalExec(t, store, o.drop)
+	}
+	count := strconv.Itoa(o.references)
+	logicalObservation(t, one, other, `select count(*)::text from pg_depend where refclassid = 'pg_type'::regclass
+		and refobjid in ('public.t'::regtype,'public.t[]'::regtype) and deptype <> 'i'`, count, count)
+	compare(t)
 }
 
 func TestTheApplyOrderTestAcceptsTableRowTypeIdentities(t *testing.T) {
 	t.Parallel()
-	one, other := logicalTableRowTypeStores(t, `create table u (kind regtype, v integer);
-		create function fire() returns trigger language plpgsql as 'begin return new; end';`)
-	oid := logicalText(t, one, "select 'public.t'::regtype::oid::text")
 	for _, owner := range []tableRowTypeOwner{
 		{"default", "create table h (kind regtype default 'public.t'::regtype)", "drop table h", 1},
 		{"array default", "create table h (kind regtype default 'public.t[]'::regtype)", "drop table h", 1},
 		{"check", "alter table u add constraint h check (kind <> 'public.t'::regtype)", "alter table u drop constraint h", 1},
 		{"domain default", "create domain h as regtype default 'public.t'::regtype", "drop domain h", 1},
 		{"view", "create view h as select 'public.t'::regtype::text as name, v from u where kind = 'public.t'::regtype", "drop view h", 1},
-		{"view with numeric lookalikes", "create view h as select 'public.t'::regtype as " + pgx.Identifier{oid}.Sanitize() + ", repeat('x', " + oid + ") as w", "drop view h", 1},
+		{"view with numeric lookalikes", "create view h as select 'public.t'::regtype as %[1]s, repeat('x', %[2]s) as w", "drop view h", 1},
 		{"index expression", "create index h on u ((kind = 'public.t'::regtype))", "drop index h", 1},
 		{"index predicate", "create index h on u (v) where kind = 'public.t'::regtype", "drop index h", 1},
 		{"partition key", "create table h (kind regtype) partition by list ((kind = 'public.t'::regtype))", "drop table h", 1},
@@ -327,7 +356,16 @@ func TestTheApplyOrderTestAcceptsTableRowTypeIdentities(t *testing.T) {
 		{"statistics", "create statistics h on (kind = 'public.t'::regtype), v from u", "drop statistics h", 1},
 		{"publication filter", "create publication h for table u where (kind = 'public.t'::regtype)", "drop publication h", 1},
 	} {
-		owner.run(t, one, other, func(t *testing.T) { logicalEquality(t, one, other) })
+		t.Run(owner.name, func(t *testing.T) {
+			t.Parallel()
+			one, other := logicalTableRowTypeStores(t, `create table u (kind regtype, v integer);
+				create function fire() returns trigger language plpgsql as 'begin return new; end';`)
+			if strings.Contains(owner.create, "%[") {
+				oid := logicalText(t, one, "select 'public.t'::regtype::oid::text")
+				owner.create = fmt.Sprintf(owner.create, pgx.Identifier{oid}.Sanitize(), oid)
+			}
+			owner.compare(t, one, other, func(t *testing.T) { logicalEquality(t, one, other) })
+		})
 	}
 }
 
@@ -336,7 +374,6 @@ func TestTheApplyOrderTestKeepsTableRowTypeExpressions(t *testing.T) {
 	const identity = "'public.t'::regtype"
 	const cast = "(row(1,'alpha','zulu')::public.t)::text"
 	const mixed = identity + "::text || " + cast
-	one, other := logicalTableRowTypeStores(t, "create table u (w text);")
 	for _, owner := range []tableRowTypeOwner{
 		{"default cast", "create table h (w text default " + cast + ")", "drop table h", 1},
 		{"default constant", "create table h (w text default '(1,alpha,zulu)'::public.t::text)", "drop table h", 1},
@@ -352,8 +389,579 @@ func TestTheApplyOrderTestKeepsTableRowTypeExpressions(t *testing.T) {
 		{"column beside identity partition key", "create table h (kind regtype, v public.t) partition by list ((kind = " + identity + "))", "drop table h", 2},
 		{"domain beside identity check", "create domain h as public.t check (" + identity + " is not null)", "drop domain h", 2},
 	} {
-		owner.run(t, one, other, func(t *testing.T) {
+		t.Run(owner.name, func(t *testing.T) {
+			t.Parallel()
+			one, other := logicalTableRowTypeStores(t, "create table u (w text);")
+			owner.compare(t, one, other, func(t *testing.T) {
+				logicalDifference(t, one, other, true, "table-rowtype", "a_text", "z_text")
+			})
+		})
+	}
+	t.Run("whole row text", func(t *testing.T) {
+		t.Parallel()
+		one, other := logicalTableRowTypeStores(t, "create view h as select t::text as value from t;")
+		logicalObservation(t, one, other, "select value from h", "(1,zulu,alpha)", "(1,alpha,zulu)")
+		logicalDifference(t, one, other, true, "table-rowtype", "a_text", "z_text")
+	})
+	t.Run("equal layout whole row text", func(t *testing.T) {
+		t.Parallel()
+		const setup = `create table t (id integer, a_text text, z_text text);
+			insert into t (id,a_text,z_text) values (1,'alpha','zulu');
+			create view h as select t::text as value from t;`
+		one, other := logicalStores(t, setup, setup)
+		logicalObservation(t, one, other, "select value from h", "(1,alpha,zulu)", "(1,alpha,zulu)")
+		logicalEquality(t, one, other)
+	})
+	t.Run("JSONB beside ordered text", func(t *testing.T) {
+		t.Parallel()
+		one, other := logicalTableRowTypeStores(t, "create view h as select to_jsonb(t)::text || t::text as value from t;")
+		logicalObservation(t, one, other, "select value from h",
+			`{"id": 1, "a_text": "alpha", "z_text": "zulu"}(1,zulu,alpha)`,
+			`{"id": 1, "a_text": "alpha", "z_text": "zulu"}(1,alpha,zulu)`)
+		logicalDifference(t, one, other, true, "table-rowtype", "a_text", "z_text")
+	})
+	t.Run("whole row equals positional row", func(t *testing.T) {
+		t.Parallel()
+		one, other := logicalTableRowTypeStores(t, "create view h as select (t = row(1,'alpha','zulu')::t)::text as value from t;")
+		logicalObservation(t, one, other, "select value from h", "false", "true")
+		logicalDifference(t, one, other, true, "table-rowtype", "a_text", "z_text")
+	})
+	for _, row := range []struct {
+		name, prefix, column, value string
+	}{
+		{"JSON field equality", "", "json", `'{}'::json`},
+		{"nested JSON field equality", "create type pt as (x json);", "pt", `row('{}'::json)::pt`},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			common := row.prefix + "create table n (id integer);"
+			a, z := "alter table n add column a integer;", "alter table n add column z "+row.column+";"
+			finish := "insert into n (id,a,z) values (1,1," + row.value + `);
+				create function fire() returns trigger language plpgsql as 'begin return new; end';
+				create trigger h before update on n for each row
+				when (old.* is distinct from new.*) execute function fire();`
+			one, other := logicalStores(t, common+a+z+finish, common+z+a+finish)
+			for i, store := range []*Store{one, other} {
+				tx, err := store.Pool.Begin(t.Context())
+				if err != nil {
+					t.Fatal(err)
+				}
+				_, updateErr := tx.Exec(t.Context(), "update n set a = a + 1")
+				if err := tx.Rollback(t.Context()); err != nil {
+					t.Fatal(err)
+				}
+				if i == 0 && updateErr != nil {
+					t.Fatalf("changed integer before JSON must short-circuit equality: %v", updateErr)
+				}
+				if i == 1 {
+					state, ok := updateErr.(interface{ SQLState() string })
+					if !ok || state.SQLState() != "42883" {
+						t.Fatalf("JSON before changed integer must lack equality: %v", updateErr)
+					}
+				}
+			}
+			logicalLayoutRefusal(t, one, other, "equality", "json")
+			same, again := logicalStores(t, common+a+z+finish, common+a+z+finish)
+			logicalEquality(t, same, again)
+		})
+	}
+}
+
+func TestTheApplyOrderTestKeepsJoinedRowInterfaces(t *testing.T) {
+	t.Parallel()
+	const extra = "create table u (id integer, v integer); insert into u values (1,7);"
+	for _, row := range []struct {
+		name, setup, probe, before, after string
+		reported                          bool
+	}{
+		{"view", "create view h as select j::text as value from (u join t using (id)) j",
+			"select value from h", "(1,7,zulu,alpha)", "(1,7,alpha,zulu)", true},
+		{"parsed function", "create function h() returns text language sql begin atomic select j::text from (u join t using (id)) j; end",
+			"select h()", "(1,7,zulu,alpha)", "(1,7,alpha,zulu)", true},
+		{"join equality", "create view h as select (j = s)::text as value from (u join t using (id)) j, (select 1 as id,7 as v,'alpha'::text as a,'zulu'::text as z) s",
+			"select value from h", "false", "true", true},
+		{"join JSONB", "create view h as select to_jsonb(j)::text as value from (u join t using (id)) j",
+			"select value from h", `{"v": 7, "id": 1, "a_text": "alpha", "z_text": "zulu"}`, `{"v": 7, "id": 1, "a_text": "alpha", "z_text": "zulu"}`, false},
+		{"join aliases", "create view h as select to_jsonb(j)::text as value from (u join t using (id)) j(id,v,p,q)",
+			"select value from h", `{"p": "zulu", "q": "alpha", "v": 7, "id": 1}`, `{"p": "alpha", "q": "zulu", "v": 7, "id": 1}`, true},
+		{"input aliases", "create view h as select to_jsonb(j)::text as value from (u join t x(id,p,q) using (id)) j",
+			"select value from h", `{"p": "zulu", "q": "alpha", "v": 7, "id": 1}`, `{"p": "alpha", "q": "zulu", "v": 7, "id": 1}`, true},
+		{"unrelated join", "create table n (id integer, k text); insert into n values (1,'fixed'); create view h as select j::text as value from (u join n using (id)) j",
+			"select value from h", "(1,7,fixed)", "(1,7,fixed)", false},
+		{"named subquery", "create view h as select s::text as value from (select id,a_text,z_text from t) s",
+			"select value from h", "(1,alpha,zulu)", "(1,alpha,zulu)", false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			one, other := logicalTableRowTypeStores(t, extra)
+			logicalEquality(t, one, other)
+			for _, store := range []*Store{one, other} {
+				logicalExec(t, store, row.setup)
+			}
+			logicalObservation(t, one, other, row.probe, row.before, row.after)
+			if row.reported {
+				logicalDifference(t, one, other, true, "table-rowtype", "a_text", "z_text")
+			} else {
+				logicalEquality(t, one, other)
+			}
+			const common = "create table t (id integer,a_text text,z_text text); insert into t (id,a_text,z_text) values (1,'alpha','zulu');"
+			same, again := logicalStores(t, common+extra+row.setup, common+extra+row.setup)
+			logicalEquality(t, same, again)
+		})
+	}
+}
+
+func TestTheApplyOrderTestRefusesStoredCatalogReads(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct{ name, expression, before, after string }{
+		{"attributes", "select attname::text as value from pg_catalog.pg_attribute where attrelid='public.t'::regclass and attnum=2", "z_text", "a_text"},
+		{"information schema", "select column_name::text as value from information_schema.columns where table_schema='public' and table_name='t' and ordinal_position=2", "z_text", "a_text"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			one, other := logicalTableRowTypeStores(t, "")
+			logicalEquality(t, one, other)
+			for _, store := range []*Store{one, other} {
+				logicalExec(t, store, "create view h as "+row.expression)
+			}
+			logicalObservation(t, one, other, "select value from h", row.before, row.after)
+			logicalLayoutRefusal(t, one, other, "system relation")
+			const common = "create table t (id integer,a_text text,z_text text); insert into t (id,a_text,z_text) values (1,'alpha','zulu');"
+			same, again := logicalStores(t, common+"create view h as "+row.expression, common+"create view h as "+row.expression)
+			logicalEquality(t, same, again)
+		})
+	}
+}
+
+func TestTheApplyOrderTestAcceptsANewerUnshippedMigration(t *testing.T) {
+	t.Parallel()
+	base := map[string]string{
+		"0001_t.up.sql": "create table t (id integer); create function opaque() returns integer language sql as 'select 2';",
+		"0003_z.up.sql": "alter table t add column z text;",
+	}
+	const added = "alter table t add column a text;"
+	old := compareApplyOrders(t, t.Context(), craftedSet(base), craftedSet(base, map[string]string{"0002_a.up.sql": added}), seedStatements("insert into t (id) values (1)"), nil)
+	requirePairs(t, old, [2]string{"0002_a.up.sql", "0003_z.up.sql"})
+	if !strings.Contains(old.difference, "unsupported") || !strings.Contains(old.difference, "opaque") {
+		t.Fatalf("unknown body did not refuse reordered migration: %s", old.difference)
+	}
+	newer := compareApplyOrders(t, t.Context(), craftedSet(base), craftedSet(base, map[string]string{"0004_a.up.sql": added}), seedStatements("insert into t (id) values (1)"), nil)
+	if len(newer.pairs) != 0 || newer.difference != "" {
+		t.Fatalf("newer unshipped migration still refuses: pairs=%v difference=%s", newer.pairs, newer.difference)
+	}
+}
+
+func TestTheApplyOrderTestKeepsExtensionRoutineInterfaces(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, definition, probe, before, after string
+	}{
+		{"result", "create function h() returns public.t language sql return row(1,'alpha'::text,'zulu'::text)::public.t",
+			"select (h()).a_text", "zulu", "alpha"},
+		{"parsed body", "create function h() returns text language sql begin atomic select t::text from t; end",
+			"select h()", "(1,zulu,alpha)", "(1,alpha,zulu)"},
+		{"default", "create function h(value text default ('(1,alpha,zulu)'::public.t).a_text) returns text language sql as 'select $1'",
+			"select h()", "zulu", "alpha"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			one, other := logicalTableRowTypeStores(t, "")
+			for _, store := range []*Store{one, other} {
+				logicalExec(t, store, "create extension btree_gin; "+row.definition+"; alter extension btree_gin add function h")
+			}
+			logicalObservation(t, one, other, row.probe, row.before, row.after)
 			logicalDifference(t, one, other, true, "table-rowtype", "a_text", "z_text")
+			const common = "create table t (id integer,a_text text,z_text text); insert into t (id,a_text,z_text) values (1,'alpha','zulu');"
+			same, again := logicalStores(t, common+"create extension btree_gin; "+row.definition+"; alter extension btree_gin add function h", common+"create extension btree_gin; "+row.definition+"; alter extension btree_gin add function h")
+			logicalEquality(t, same, again)
+		})
+	}
+}
+
+func TestTheApplyOrderTestKeepsAcquiredTableRowTypes(t *testing.T) {
+	t.Parallel()
+	one, other := logicalTableRowTypeStores(t, `create table type_source (kind regtype);
+		insert into type_source (kind) values ('public.t'::regtype);
+		create view type_identity as select 'public.t'::regtype as kind;`)
+	for _, row := range []struct {
+		name, setup, probe, drop string
+	}{
+		{
+			"ordinary cast",
+			`create table h (value json default pg_catalog.row_to_json('(1,alpha,zulu)'::public.t))`,
+			`select pg_catalog.row_to_json('(1,alpha,zulu)'::public.t)`,
+			"drop table h",
+		},
+		{
+			"record input by type OID",
+			`create table h (value json default pg_catalog.row_to_json(pg_catalog.record_in('(1,alpha,zulu)', 'public.t'::regtype, -1)))`,
+			`select pg_catalog.row_to_json(pg_catalog.record_in('(1,alpha,zulu)', 'public.t'::regtype, -1))`,
+			"drop table h",
+		},
+		{
+			"cross view",
+			`create view h as select pg_catalog.row_to_json(pg_catalog.record_in('(1,alpha,zulu)', kind, -1)) as value from type_identity`,
+			"select value from h",
+			"drop view h",
+		},
+		{
+			"source column",
+			`create view h as select pg_catalog.row_to_json(pg_catalog.record_in('(1,alpha,zulu)', kind, -1)) as value from type_source`,
+			"select value from h",
+			"drop view h",
+		},
+		{
+			"type name",
+			`create view h as select pg_catalog.row_to_json(pg_catalog.record_in('(1,alpha,zulu)', pg_catalog.to_regtype('public.t'), -1)) as value`,
+			"select value from h",
+			"drop view h",
+		},
+		{
+			"array element type name",
+			`create view h as select pg_catalog.row_to_json(pg_catalog.record_in('(1,alpha,zulu)',
+				(select typelem from pg_catalog.pg_type where oid = pg_catalog.to_regtype('public.t[]')), -1)) as value`,
+			"select value from h",
+			"drop view h",
+		},
+		{
+			"type identity array",
+			`create view h as select pg_catalog.row_to_json(pg_catalog.record_in('(1,alpha,zulu)',
+				(array[pg_catalog.to_regtype('public.t')])[1], -1)) as value`,
+			"select value from h",
+			"drop view h",
+		},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			logicalEquality(t, one, other)
+			for _, store := range []*Store{one, other} {
+				logicalExec(t, store, row.setup)
+				defer logicalExec(t, store, row.drop)
+			}
+			probe := "select row(value->>'a_text',value->>'z_text')::text from (" + row.probe + ") observed(value)"
+			logicalObservation(t, one, other, probe, "(zulu,alpha)", "(alpha,zulu)")
+			logicalDifference(t, one, other, true, "table-rowtype", "a_text", "z_text")
+		})
+	}
+}
+
+func TestTheApplyOrderTestAcceptsAcquiredTypeIdentities(t *testing.T) {
+	t.Parallel()
+	one, other := logicalTableRowTypeStores(t, `create table type_source (kind regtype);
+		insert into type_source (kind) values ('public.t'::regtype);
+		create view type_identity as select 'public.t'::regtype as kind;
+		create view h as select kind::text as name from type_identity
+			union all select kind::text from type_source
+			union all select pg_catalog.to_regtype('public.t')::text
+			union all select pg_catalog.to_regtype('public.t[]')::text;`)
+	logicalObservation(t, one, other, `select string_agg(name, ',' order by name collate "C") from h`,
+		"t,t,t,t[]", "t,t,t,t[]")
+	logicalEquality(t, one, other)
+}
+
+func logicalLayoutRefusal(t *testing.T, one, other *Store, words ...string) {
+	t.Helper()
+	difference := applyOrderDifference(t, t.Context(), one, other, nil)
+	for _, word := range append([]string{"unsupported", "table-rowtype"}, words...) {
+		if !strings.Contains(difference, word) {
+			t.Errorf("layout refusal lacks %q: %s", word, difference)
+		}
+	}
+	if strings.Contains(difference, "the rows of") {
+		t.Errorf("unsupported layout use was reported as a row difference: %s", difference)
+	}
+}
+
+func TestTheApplyOrderTestRefusesHiddenTableRowTypeAcquisition(t *testing.T) {
+	t.Parallel()
+	one, other := logicalTableRowTypeStores(t, "")
+	logicalEquality(t, one, other)
+	for _, store := range []*Store{one, other} {
+		logicalExec(t, store, `create function hidden_value() returns json language sql as $$
+			select pg_catalog.row_to_json(pg_catalog.record_in('(1,alpha,zulu)', pg_catalog.to_regtype('public.t'), -1))
+			$$;
+			create view h as select hidden_value() as value;`)
+	}
+	logicalObservation(t, one, other, "select row(value->>'a_text',value->>'z_text')::text from h",
+		"(zulu,alpha)", "(alpha,zulu)")
+	logicalLayoutRefusal(t, one, other, "hidden_value")
+}
+
+func TestTheApplyOrderTestAcceptsEqualLayoutsWithUnknownCalls(t *testing.T) {
+	t.Parallel()
+	const setup = `create table t (id integer,a_text text,z_text text);
+		insert into t (id,a_text,z_text) values (1,'alpha','zulu');
+		create function hidden_value() returns json language sql as $$
+			select pg_catalog.row_to_json(pg_catalog.record_in('(1,alpha,zulu)', pg_catalog.to_regtype('public.t'), -1))
+			$$;
+		create view h as select hidden_value() as value;`
+	one, other := logicalStores(t, setup, setup)
+	logicalObservation(t, one, other, "select row(value->>'a_text',value->>'z_text')::text from h",
+		"(alpha,zulu)", "(alpha,zulu)")
+	logicalEquality(t, one, other)
+}
+
+func TestTheApplyOrderTestKeepsUncalledParsedTableRowTypeAcquisition(t *testing.T) {
+	t.Parallel()
+	one, other := logicalTableRowTypeStores(t, `create function uncalled_value() returns json language sql
+		begin atomic
+			select pg_catalog.row_to_json(pg_catalog.record_in('(1,alpha,zulu)', pg_catalog.to_regtype('public.t'), -1));
+		end;`)
+	logicalObservation(t, one, other, `select count(*)::text from pg_depend
+		where refclassid = 'pg_proc'::regclass and refobjid = 'uncalled_value()'::regprocedure`, "0", "0")
+	logicalObservation(t, one, other, `select row(value->>'a_text',value->>'z_text')::text
+		from (select uncalled_value() as value) observed`, "(zulu,alpha)", "(alpha,zulu)")
+	logicalDifference(t, one, other, true, "table-rowtype", "a_text", "z_text")
+}
+
+func TestTheApplyOrderTestAcceptsHarmlessStoredBodies(t *testing.T) {
+	t.Parallel()
+	one, other := logicalTableRowTypeStores(t, `create function unused_one() returns integer language sql as 'select 1';
+		create function default_one(kind regtype default 'public.t'::regtype) returns integer language sql as 'select 1';
+		create function unused_identity() returns regtype language sql begin atomic select 'public.t'::regtype; end;
+		create function harmless_fire() returns trigger language plpgsql as 'begin return new; end';
+		create trigger harmless before update on t for each row execute function harmless_fire();`)
+	logicalObservation(t, one, other, "select row(unused_one(),default_one(),unused_identity()::text)::text",
+		"(1,1,t)", "(1,1,t)")
+	for _, store := range []*Store{one, other} {
+		logicalExec(t, store, "update t set id = id")
+	}
+	logicalObservation(t, one, other, "select row(a_text,z_text)::text from t", "(alpha,zulu)", "(alpha,zulu)")
+	logicalEquality(t, one, other)
+}
+
+func TestTheApplyOrderTestRefusesUnsupportedTriggerBodies(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, body, wantOne, wantOther string
+	}{
+		{"positional new assignment", `begin new := row(new.id,'first'::text,'second'::text); return new; end`,
+			"(second,first)", "(first,second)"},
+		{"positional new equals assignment", `begin new = row(new.id,'first'::text,'second'::text); return new; end`,
+			"(second,first)", "(first,second)"},
+		{"record default", `declare ignored record := pg_catalog.record_in('(1,alpha,zulu)', pg_catalog.to_regtype('public.t'), -1);
+			begin return new; end`, "(alpha,zulu)", "(alpha,zulu)"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			one, other := logicalTableRowTypeStores(t, "")
+			logicalEquality(t, one, other)
+			for _, store := range []*Store{one, other} {
+				logicalExec(t, store, "create function unsupported_fire() returns trigger language plpgsql as "+
+					QuoteLiteral(row.body)+"; create trigger h before update on t for each row execute function unsupported_fire()")
+			}
+			for i, store := range []*Store{one, other} {
+				tx, err := store.Pool.Begin(t.Context())
+				if err != nil {
+					t.Fatal(err)
+				}
+				var got string
+				err = tx.QueryRow(t.Context(), "update t set id = id returning row(a_text,z_text)::text").Scan(&got)
+				rollback := tx.Rollback(t.Context())
+				if err != nil || rollback != nil {
+					t.Fatalf("execute and roll back trigger: %v; %v", err, rollback)
+				}
+				want := row.wantOne
+				if i == 1 {
+					want = row.wantOther
+				}
+				if got != want {
+					t.Fatalf("trigger named values %q, want %q", got, want)
+				}
+			}
+			logicalObservation(t, one, other, "select row(a_text,z_text)::text from t", "(alpha,zulu)", "(alpha,zulu)")
+			logicalLayoutRefusal(t, one, other, "unsupported_fire")
+		})
+	}
+}
+
+func TestTheApplyOrderTestRefusesStaleReviewedDefinitions(t *testing.T) {
+	t.Parallel()
+	one, other := logicalTableRowTypeStores(t, `create function public.backlink_ask_of_part(node_id text) returns text
+		language sql immutable parallel safe as $$
+  select case when $1 like 'ask/%#%' then pg_catalog.split_part(pg_catalog.substr($1, 5), '#', 1) end
+$$;
+		create view h as select public.backlink_ask_of_part('ask/example#part') as value;`)
+	logicalObservation(t, one, other, "select value from h", "example", "example")
+	logicalEquality(t, one, other)
+	for _, store := range []*Store{one, other} {
+		logicalExec(t, store, `create or replace function public.backlink_ask_of_part(node_id text) returns text
+			language sql immutable parallel safe as $$
+				select pg_catalog.row_to_json(pg_catalog.record_in('(1,alpha,zulu)', pg_catalog.to_regtype('public.t'), -1))->>'a_text'
+			$$`)
+	}
+	logicalObservation(t, one, other, "select value from h", "zulu", "alpha")
+	logicalLayoutRefusal(t, one, other, "backlink_ask_of_part")
+}
+
+func TestTheApplyOrderTestRefusesStaleReviewedCallees(t *testing.T) {
+	t.Parallel()
+	one, other := logicalTableRowTypeStores(t, `create function search_text(body text) returns text
+		language sql immutable parallel safe strict as $$
+  select regexp_replace(body, '((?:[A-Za-z0-9.-]+_){16})', '\1 ', 'g')
+$$;
+		create function search_document_text(markdown text) returns text
+		language sql immutable parallel safe strict as $$
+  select search_text(regexp_replace(markdown, '(?s):::ask\{.*?:::', '', 'g'))
+$$;
+		create view h as select search_document_text('alpha') as value;`)
+	logicalObservation(t, one, other, "select value from h", "alpha", "alpha")
+	logicalEquality(t, one, other)
+	for _, store := range []*Store{one, other} {
+		logicalExec(t, store, `create or replace function search_text(body text) returns text
+			language sql immutable parallel safe strict as $$
+				select pg_catalog.row_to_json(pg_catalog.record_in('(1,alpha,zulu)', pg_catalog.to_regtype('public.t'), -1))->>'a_text'
+			$$`)
+	}
+	logicalObservation(t, one, other, "select value as current from h", "zulu", "alpha")
+	logicalLayoutRefusal(t, one, other, "public.search_document_text", "binding routine candidate public.search_text")
+}
+
+func TestTheApplyOrderTestRefusesRelevantColumnRebinding(t *testing.T) {
+	t.Parallel()
+	one, other := logicalTableRowTypeStores(t, `create table document_blocks (node_id text, type text);
+		insert into document_blocks (node_id,type) values ('node','alpha');
+		create function public.block_ref_listed(to_types text[], to_id text) returns boolean
+		language sql stable as $$
+  select $1 is null or not exists (select 1 from document_blocks t where t.node_id = $2 and not (t.type = any($1)))
+$$;
+		create view h as select public.block_ref_listed(array['alpha'], 'node') as value;`)
+	logicalObservation(t, one, other, "select value::text from h", "true", "true")
+	logicalEquality(t, one, other)
+	for _, store := range []*Store{one, other} {
+		logicalExec(t, store, "alter table document_blocks add column unrelated integer")
+	}
+	logicalEquality(t, one, other)
+	for _, store := range []*Store{one, other} {
+		logicalExec(t, store, `alter table document_blocks rename column type to previous_type;
+			create function public.type(public.document_blocks) returns text language sql as $$
+				select pg_catalog.row_to_json(pg_catalog.record_in('(1,alpha,zulu)', pg_catalog.to_regtype('public.t'), -1))->>'a_text'
+			$$`)
+	}
+	logicalObservation(t, one, other, "select value::text from h", "false", "true")
+	logicalObservation(t, one, other, "select public.type(document_blocks) from document_blocks", "zulu", "alpha")
+	logicalLayoutRefusal(t, one, other, "block_ref_listed", "binding")
+}
+
+func TestTheApplyOrderTestKeepsCreatedOperatorEffects(t *testing.T) {
+	t.Parallel()
+	const common = "create table n (id integer);"
+	const number = "alter table n add column a integer;"
+	const text = "alter table n add column z text;"
+	const finish = `create operator public.=== (leftarg = text, rightarg = text, function = pg_catalog.pg_input_is_valid);
+		create view h as select '(1,2,x)'::text operator(public.===) 'public.n'::text as value;`
+	one, other := logicalStores(t, common+text+number+finish, common+number+text+finish)
+	logicalObservation(t, one, other, "select value::text from h", "false", "true")
+	logicalDifference(t, one, other, true, "table-rowtype", "a", "z")
+}
+
+func TestTheApplyOrderTestKeepsImplicitCompositeIO(t *testing.T) {
+	t.Parallel()
+	one, other := logicalTableRowTypeStores(t, `create view h as
+		select ((pg_catalog.json_populate_record(null::public.t, '{"id":1,"a_text":"alpha","z_text":"zulu"}'))::text) as value;`)
+	logicalObservation(t, one, other, "select value from h", "(1,zulu,alpha)", "(1,alpha,zulu)")
+	logicalDifference(t, one, other, true, "table-rowtype", "a_text", "z_text")
+}
+
+func TestTheApplyOrderTestKeepsSQLTextLayoutAcquisition(t *testing.T) {
+	t.Parallel()
+	one, other := logicalTableRowTypeStores(t, `create view h as select
+		pg_catalog.query_to_xml($query$select ('(1,alpha,zulu)'::public.t).a_text as named$query$, true, false, '') as value;`)
+	logicalObservation(t, one, other, `select (xpath('/table/row/named/text()',value))[1]::text from h`,
+		"zulu", "alpha")
+	logicalDifference(t, one, other, true, "table-rowtype", "a_text", "z_text")
+}
+
+func TestTheApplyOrderTestKeepsTypeNameInputEffects(t *testing.T) {
+	t.Parallel()
+	const common = "create table n (id integer);"
+	const number = "alter table n add column a integer;"
+	const text = "alter table n add column z text;"
+	const finish = `create view h as select pg_catalog.pg_input_is_valid('(1,2,x)', 'public.n') as value;`
+	one, other := logicalStores(t, common+text+number+finish, common+number+text+finish)
+	logicalObservation(t, one, other, "select value::text from h", "false", "true")
+	logicalDifference(t, one, other, true, "table-rowtype", "a", "z")
+}
+
+func TestTheApplyOrderTestRefusesBuiltinShadowCandidates(t *testing.T) {
+	t.Parallel()
+	one, other := logicalTableRowTypeStores(t, `create function search_text(body text) returns text
+		language sql immutable parallel safe strict as $$
+  select regexp_replace(body, '((?:[A-Za-z0-9.-]+_){16})', '\1 ', 'g')
+$$;
+		create view h as select search_text(a_text) as value from t;`)
+	logicalObservation(t, one, other, "select value from h", "alpha", "alpha")
+	logicalEquality(t, one, other)
+	for _, store := range []*Store{one, other} {
+		logicalExec(t, store, `create function public.regexp_replace(text,text,text,character) returns text
+			language sql immutable as $$
+				select pg_catalog.row_to_json(pg_catalog.record_in('(1,alpha,zulu)', pg_catalog.to_regtype('public.t'), -1))->>'a_text'
+			$$`)
+	}
+	logicalObservation(t, one, other, "select value as current from h", "alpha", "alpha")
+	logicalLayoutRefusal(t, one, other, "public.search_text", "binding routine candidate public.regexp_replace")
+}
+
+func TestTheApplyOrderTestRefusesDefinitionReadingMetadataChanges(t *testing.T) {
+	t.Parallel()
+	seed := openEmptyTestStore(t)
+	if err := seed.Migrate(t.Context()); err != nil {
+		t.Fatalf("migrate the definition-reader fixture: %v", err)
+	}
+	template := seed.Pool.Config().ConnConfig.Database
+	seed.Pool.Close()
+	one := openTemplateCopy(t, adminDatabaseURL(t), template)
+	other := openTemplateCopy(t, adminDatabaseURL(t), template)
+	common := pgdumpFixture(t, "column-order-common.sql")
+	a, z := pgdumpFixture(t, "column-order-a.sql"), pgdumpFixture(t, "column-order-z.sql")
+	logicalExec(t, one, common+z+a)
+	logicalExec(t, other, common+a+z)
+	for _, store := range []*Store{one, other} {
+		logicalExec(t, store, "create view h as select public.attribution_reading() as value")
+	}
+	before := logicalText(t, one, "select value from h")
+	logicalObservation(t, one, other, "select value from h", before, before)
+	logicalEquality(t, one, other)
+	for _, store := range []*Store{one, other} {
+		logicalExec(t, store, "alter function public.attribution_keys(text,text,text,text,text[]) strict")
+	}
+	after := logicalText(t, one, "select value as current from h")
+	if before == after {
+		t.Fatal("definition reader did not observe changed strictness")
+	}
+	logicalObservation(t, one, other, "select value as current from h", after, after)
+	logicalLayoutRefusal(t, one, other, "attribution_reading", "attribution_keys")
+}
+
+func TestTheApplyOrderTestAcceptsCreatedScalarOperations(t *testing.T) {
+	t.Parallel()
+	one, other := logicalTableRowTypeStores(t, `create operator public.=== (
+			leftarg = oid, rightarg = oid, function = pg_catalog.oideq);
+		create aggregate scalar_sum(integer) (sfunc = pg_catalog.int4pl, stype = integer, initcond = '0');
+		create view h as select 'public.t'::regtype::oid operator(public.===) 'public.t'::regtype::oid as identity,
+			scalar_sum(value) over () as total from (values (1),(2)) source(value);`)
+	logicalObservation(t, one, other, "select string_agg(row(identity,total)::text, ',' order by total) from h",
+		"(t,3),(t,3)", "(t,3),(t,3)")
+	logicalEquality(t, one, other)
+}
+
+func TestTheApplyOrderTestRefusesNecessaryUnreviewedCallbacks(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, setup, expression, value, callback string
+	}{
+		{"text search", "create text search template layout_words (init = pg_catalog.dsimple_init, lexize = pg_catalog.dsimple_lexize)",
+			"to_tsvector('pg_catalog.simple'::regconfig, 'alpha')::text", "'alpha':1", "text search template"},
+		{"conversion", "create conversion layout_encoding for 'UTF8' to 'LATIN1' from pg_catalog.utf8_to_iso8859_1",
+			"encode(convert_to('alpha','UTF8'),'hex')", "616c706861", "conversion"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			one, other := logicalTableRowTypeStores(t, row.setup)
+			logicalEquality(t, one, other)
+			for _, store := range []*Store{one, other} {
+				logicalExec(t, store, "create view h as select "+row.expression+" as value")
+			}
+			logicalObservation(t, one, other, "select value from h", row.value, row.value)
+			logicalLayoutRefusal(t, one, other, row.callback)
 		})
 	}
 }
