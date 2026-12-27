@@ -250,6 +250,7 @@ CONTAINER_PARTS = {
         "TestLegionReaderReadsNoLaneRowOfAProjectNotMarkedPublic",
     ],
     "telemetry_containers_5_test": [
+        "TestTheReaderRolesReadTheStoreUnderTheirLimits",
         "TestTheRunnerRecordsWhenItAppliedEachVersion",
     ],
     "telemetry_containers_github_use_private_stops_test": [
@@ -257,9 +258,6 @@ CONTAINER_PARTS = {
     ],
     "telemetry_containers_github_use_one_hold_test": [
         "TestGithubUseViewsReadOneHoldOfTwoProcessesAndNoMalformedMessage",
-    ],
-    "telemetry_containers_reader_limits_test": [
-        "TestTheReaderRolesReadTheStoreUnderTheirLimits",
     ],
     "telemetry_containers_6_test": [
         "TestStoreIngestionAndSchemaLogin",
@@ -423,7 +421,6 @@ _PART_BUDGETS = {
     "telemetry_containers_project_deploys_public_test": ("small", 60),
     "telemetry_containers_project_deploys_test": ("small", 60),
     "telemetry_containers_prompt_deliveries_test": ("small", 60),
-    "telemetry_containers_reader_limits_test": ("small", 60),
     "telemetry_containers_repository_ci_critical_paths_test": ("small", 60),
     "telemetry_containers_repository_ci_public_test": ("small", 60),
     "telemetry_containers_repository_ci_queue_test": ("small", 60),
@@ -535,7 +532,6 @@ _CLICKHOUSE_SERVICE = {
     "telemetry_containers_project_deploys_public_test": _MIGRATED_CLICKHOUSE,
     "telemetry_containers_project_deploys_test": _MIGRATED_CLICKHOUSE,
     "telemetry_containers_prompt_deliveries_test": _MIGRATED_CLICKHOUSE,
-    "telemetry_containers_reader_limits_test": _MIGRATED_CLICKHOUSE,
     "telemetry_containers_reference_columns_test": _MIGRATED_CLICKHOUSE,
     "telemetry_containers_repository_ci_critical_paths_test": _MIGRATED_CLICKHOUSE,
     "telemetry_containers_repository_ci_public_test": _MIGRATED_CLICKHOUSE,
