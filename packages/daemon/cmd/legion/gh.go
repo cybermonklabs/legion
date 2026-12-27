@@ -23,7 +23,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
 )
 
-const ghUsage = "usage: legion gh [gh args…]  (the gh first on a Legion pane's or pod's PATH: runs LEGION_GH_PATH through a private relay with the token of the owner the command names, under LEGION_GH_OWNERS_DIR; run watch polls at intervals of at least 60 seconds)"
+const ghUsage = "usage: legion gh [gh args…]  (the gh first on a Legion pane's or pod's PATH: runs LEGION_GH_PATH through a private relay with the token of the owner the command names, under LEGION_GH_OWNERS_DIR; refuses gh run watch and gh pr checks --watch, whose end Envoy's GitHub topics announce)"
 
 func runGh(ctx context.Context, args []string, stdout, stderr io.Writer) (status int) {
 	started := time.Now()
@@ -97,6 +97,9 @@ func runGh(ctx context.Context, args []string, stdout, stderr io.Writer) (status
 		help := newGhHelpKeep(beforeGh, gh, ghRoleStateBase, env, helpEnv).read
 		target, err = ghroute.TargetOf(args, env, help, remotes,
 			func(owner, name string) (string, error) { return ghroute.DirFor(ownersDir, owner, name) })
+		if err == nil && target.Watches {
+			err = ghroute.WatchRefusal(target.Command)
+		}
 		if status, ok := signalled(beforeGh); ok {
 			return status
 		}
@@ -179,12 +182,6 @@ func runGh(ctx context.Context, args []string, stdout, stderr io.Writer) (status
 	stopHangup()
 	if status, ok := signalled(beforeGh); ok {
 		return status
-	}
-	if call.command == "run watch" && !target.PrintsOnly {
-		var raised bool
-		if args, raised = ghRunWatchArgs(args); raised {
-			fmt.Fprintln(stderr, ghRunWatchNotice)
-		}
 	}
 	steps.write(ghStepGh)
 	status = runGhChild(ctx, gh, args, childEnv, buffered, stderr, call)

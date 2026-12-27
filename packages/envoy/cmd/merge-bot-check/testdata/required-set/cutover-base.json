@@ -2,7 +2,13 @@
   "repo": "acme/widgets",
   "ruleset": {
     "id": 12331919,
-    "bypass_actors": [],
+    "bypass_actors": [
+      {
+        "actor_id": 5,
+        "actor_type": "RepositoryRole",
+        "bypass_mode": "always"
+      }
+    ],
     "rules": [
       {
         "type": "required_status_checks",
@@ -35,8 +41,8 @@
   "ci_workflow": {
     "path": ".github/workflows/ci.yaml",
     "ref": "main",
-    "sha": "6ace826a9acf182dad4e429a32cd415a8f2fb9be",
-    "text": "on:\n  pull_request:\n    types: [opened, reopened, synchronize, ready_for_review]\njobs:\n  ci:\n    # A condition that names merge_group is not a trigger.\n    if: github.event_name != 'merge_group'\n    runs-on: ubuntu-24.04\n    steps:\n      - run: \"true\""
+    "sha": "6cf76a90494465bc909eefd83adb9aa64044bcdc",
+    "text": "on:\n  pull_request:\n    types: [opened, reopened, synchronize, ready_for_review]\n  push:\n    branches: ['automation/merge-bot/**']\njobs:\n  ci:\n    runs-on: ubuntu-24.04\n    steps:\n      # A step that names merge_group is not a trigger.\n      - run: echo merge_group"
   },
   "main_rules": [
     {

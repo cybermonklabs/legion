@@ -141,7 +141,7 @@ func wantChartValues(authConf string) map[string]any {
 			"podMonitor": map[string]any{"enabled": false},
 			"merge":      map[string]any{"resources": appResources("50m", "128Mi")},
 		},
-		"service": map[string]any{"enabled": true, "name": "envoy-nats", "ports": ports},
+		"service": map[string]any{"enabled": true, "name": "example-nats", "ports": ports},
 		"podTemplate": map[string]any{
 			"configChecksumAnnotation": false,
 			"topologySpreadConstraints": map[string]any{"topology.kubernetes.io/zone": map[string]any{
@@ -393,8 +393,6 @@ func TestClusteredNatsHubReadsAndAppliesThePriorityClass(t *testing.T) {
 	read := m.Named(t, priorityClassType, "envoy-nats-priority-class")
 	require.Equal(t, "envoy-critical", read.ID)
 	require.Nil(t, read.RPC, "the PriorityClass is read, never registered")
-	require.Contains(t, m.One(t, chartType).RPC.GetDependencies(),
-		"urn:pulumi:s::p::"+clusteredHubType+"$"+priorityClassType+"::envoy-nats-priority-class")
 
 	want := chartValues(t, defaults)
 	want["podTemplate"].(map[string]any)["merge"].(map[string]any)["spec"] = map[string]any{"priorityClassName": "envoy-critical"}

@@ -34,7 +34,6 @@ const (
 	callerReviewPermission  = "review_permission"
 	callerDefaultBranch     = "default_branch"
 	callerRoleFile          = "role_file"
-	callerWatchedRun        = "watched_run"
 	callerBootLinks         = "boot_links"
 	callerRepositoryRefresh = "repository_refresh"
 	callerAppLogins         = "app_logins"

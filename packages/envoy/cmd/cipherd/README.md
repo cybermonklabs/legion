@@ -45,6 +45,24 @@ The docs site's "Operating the broker" page
 (`docs/site/src/content/docs/broker/operate.md`) gives a minimal production configuration and
 everything the broker depends on, and its generated configuration reference lists every variable
 with its default.
+
+With `BROKER_AIRLOCK_TLS_LISTEN_ADDR`, `BROKER_AIRLOCK_TLS_CERT_FILE`, and
+`BROKER_AIRLOCK_TLS_KEY_FILE` set, the airlock also accepts HTTP proxy requests
+inside TLS. Give this port its own address and a certificate for the name
+clients dial. It uses the same grant checks as the cleartext port, but carries
+only hosts a grant binds, and only as tunnels: a `CONNECT` to any other host
+and every plain-HTTP request are refused 403 (`HOST_NOT_BOUND`, or
+`MINTED_GRANT_HOST_ONLY` for a minted capability's request to any host and port
+other than the ones its grant binds). The existing proxy URL stays unchanged.
+Clients reach this port directly, as a proxy they speak TLS to: an Agent
+Substrate actor sets `CIPHER_AIRLOCK_TLS_URL` to its origin, and `agent-secrets`
+points a released command's `HTTPS_PROXY` there. curl trusts the port by the
+airlock's roots alone, the ones the release carries; git by those and the
+machine's CA directory; a Go program by those, its own trusted roots and its CA
+directories. So the port's certificate must chain to the airlock's authority. A
+client that cannot use a TLS proxy, such as Python's `urllib` or GNU Wget,
+cannot use it.
+
 The NATS auth service also admits a standalone webhook receiver through
 `BROKER_NATS_SERVICES=intake-receiver/-/*=<service account>`.
 This kind takes no machine ID, requires the all-projects scope `*`, and receives exactly `natsgrant.IntakeReceiver()`.
@@ -105,8 +123,8 @@ The operate page's "The airlock's value cache" has the rules and how to observe 
 
 The proxy's conditional cache of GitHub API answers keys each entry by the grant, the token after the swap, the escaped path and the raw query, so two grants that hold the same token share no validator and no body.
 It stores no GraphQL answer.
-`broker_airlock_github_calls_total` on the metrics port counts each call the proxy forwards to the GitHub API host and GitHub answers, by `installation`, `profile` and `repeat`.
-A repeat is a `GITHUB_READ` REST `GET` that GitHub answered `304`, or one of a URL that a `GITHUB_READ` REST `GET` of the same grant, one GitHub answered, already sent from that pod in the same UTC hour.
+`broker_airlock_github_calls_total` on the metrics port counts each call the proxy forwards to the GitHub API host, and each repository owner lookup it sends there to forward one, once GitHub answers it, by `installation`, `profile` and `repeat`; a lookup counts under the profile of the call it was sent for.
+A repeat is a `GITHUB_READ` REST `GET` that GitHub answered `304`, or one of a URL that GitHub already answered a `GITHUB_READ` REST `GET` of the same grant for on that pod in the same UTC hour, the hour each answer arrived in.
 The operate page's "GitHub calls and repeats" has the rules.
 
 `envoy-broker` with no argument serves.
@@ -184,18 +202,19 @@ a row on a host the kind does not bind, rows outside the kind's `allow`, a tag n
 narrowed rule
 (`Profiles.NarrowedFaults`) for a secret tagged `proxy-narrowed=true`, and a profile whose source
 the load does not serve: refused, absent, or another profile, which is never a source. With
-`--secrets-json` it holds the name, namespace and word rules of the load the same way, in its
-words: a secret in another person's namespace (`namespace-owner-mismatch`), a secret of no
-person's in a namespace the file does not declare (`namespace-undeclared`), a secret named as an
+`--secrets-json` it holds the owner, name, namespace and word rules of the load the same way, in
+its words: a secret with no `owner` tag (`owner-tag-missing`), a secret in another person's
+namespace (`namespace-owner-mismatch`), a secret of no person's in a namespace the file does not
+declare (`namespace-undeclared`), a secret named as an
 access word (`name-is-access-word`), a dotted secret whose first label is not the kind its `proxy`
 tag names (`name-kind-mismatch`), and a profile in a namespace its source's owner does not hold.
 For that profile it reports no fault of its blocks or its proxy, since the load reaches none; a
 profile the narrowed rule refuses too is reported with the narrowed rule's fault first and the
 namespace fault after it, where the load names the narrowed rule alone.
-It reads a secret's owner from its `owner` tag, reads an owner that is neither a person, `shared`
-nor a group as a service, which it cannot list, and takes no namespace rule for a secret with no
-`owner` tag; so a change that removes a namespace, while a secret of a non-person owner still
-stands in it, exits 1 with `--against` and names that secret. It reads the
+It reads a secret's owner from its `owner` tag through the load's own reader, and reads an owner
+that is neither a person, `shared` nor a group as a service, which it cannot list; so a change that
+removes a namespace, while a secret of a non-person owner still stands in it, exits 1 with
+`--against` and names that secret. It reads the
 store's tags and not its values, so a source the load refuses for its value, or one still waiting
 for its value, reads as a served one. A profile's kind is its own `proxy` string, or else its
 source's `proxy` tag, which is in the secret store, not the file: `--secrets-json` reads the tags
@@ -645,7 +664,8 @@ tests.
 `TestARevocationStopsEveryHolderWithinTenSeconds` revokes an access token and an airlock grant while a `ciphertoken.Verifier`, a batch renewer and the airlock admit them, each probed every 100 ms.
 It holds the verifier's and the renewer's answers, written before the token's revocation commits, on their way past the commit.
 It fails when a holder admits a revoked credential more than 10 s after the revocation was sent.
-It runs serially, since it holds a wall-clock bound.
+It runs serially, since it holds a wall-clock bound, and in a test target of its own, `//packages/envoy/cmd/cipherd:cipherd_holder_bound_test`, which `cipherd_test` skips it for: Go starts no parallel test of a binary until its serial tests have run, so in a shard of `cipherd_test` it would hold every parallel test past the waits a 60 s test binary allows.
+`TestTheBinaryEndsARevokedGrantsWebSocketWithinFifteenSeconds` runs in `//packages/envoy/cmd/cipherd:cipherd_websocket_bound_test` for the same reason.
 `TestEveryIndependentHolderHasARevocationRow` reads registered routes through `api.TokenAnswerRoutes` and fails when a route requiring token introspection has no holder in that test.
 The inventory inspects evaluated power masks, including variable and combined powers.
 `TestTheBinaryRecordsTheNormalizedPrincipalForEachCredentialClass` drives the compiled broker through each kind of credential it accepts: no credential, a missing proof, a service's token login, its launcher credential, a pod's session proof, Dispatch's listed account, an edge listener's token and a person signed in to the approval page.

@@ -68,28 +68,18 @@ export interface DocumentConnection {
   readonly doc: Doc;
   destroy(): void;
   readmit(): void;
-  /**
-   */
   saved(): Promise<SaveOutcome>;
-  /**
-   */
   onUnsavedChanged(listener: () => void): () => void;
-  /**
-   */
   unsavedRows(): UnloadRow[];
 }
 
 export interface ConnectionCallbacks {
   schemaVersion: number;
   schemaCreatable: number;
-  /**
-   */
   deleteCount: number | undefined;
   onAdmission(readOnly: boolean): void;
   onOutsideSchema(): void;
   onUpdateRefused(outcome: Promise<RefusalOutcome>): void;
-  /**
-   */
   readUnreadInput?(): void;
   onDeletedSinceOpened(): void;
   onStatus(state: ConnectionStatus): void;

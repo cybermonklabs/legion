@@ -1,0 +1,5 @@
+kind: Added
+body: Approved Dispatch command plans can post a suggestion without changing the document or its version, or apply an explicit direct edit to the reviewed version. Undo rejects only that run's open suggestions.
+time: 2026-12-22T04:13:03Z
+custom:
+  Issue: INFRA-1588

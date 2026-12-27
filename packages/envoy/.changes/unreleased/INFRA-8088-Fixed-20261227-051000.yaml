@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  Service-broker tests wait for enrollment and helper replies until the test gives up.
+  Their signer check requires the request's issue time to fall within the observed
+  signing call, then verifies the request at that time, so scheduler delays do not
+  make an otherwise valid session-signing check fail.
+time: 2026-12-27T05:10:00Z
+custom:
+  Issue: INFRA-8088
