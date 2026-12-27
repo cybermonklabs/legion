@@ -407,6 +407,26 @@ func TestABatchRecordedAfterItsProcessTookTheHoldAgainMarksNothing(t *testing.T)
 	scene.assertPublishedWithoutAttempts(t, written)
 }
 
+func TestATakeByAnotherProcessThatLeavesTheTakesIDEndsTheTurn(t *testing.T) {
+	t.Parallel()
+	scene := newLaneScene(t)
+	hold := takeHold(t, scene.outbox)
+	written := scene.append(t, 20, 0, 0, 0)
+	tag, err := scene.database.Pool.Exec(t.Context(), `
+		update duty_holds set holder = $2, expires_at = now() + interval '1 hour' where name = $1 and token_write = $3
+	`, publisherHold, uuid.New(), hold.TakeID())
+	if err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("take the hold as a build that writes no take id: %d rows, %v", tag.RowsAffected(), err)
+	}
+	if end := scene.outbox.scan(t.Context(), hold); !end.fenced {
+		t.Fatalf("the scan ended %+v, want it fenced by its read", end)
+	}
+	if calls, singles := scene.publisher.snapshot(); len(calls) != 0 || len(singles) != 0 {
+		t.Fatalf("the scan sent %d batches and %d single publishes beside the hold's new process", len(calls), len(singles))
+	}
+	scene.requireUnmarked(t, written)
+}
+
 func TestAnEarlierTakeThatLandsLateEndsTheTurn(t *testing.T) {
 	t.Parallel()
 	scene := newLaneScene(t)
