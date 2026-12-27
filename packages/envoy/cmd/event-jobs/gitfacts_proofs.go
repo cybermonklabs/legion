@@ -305,6 +305,11 @@ const (
 	leanEnd
 	leanBlank
 	leanDot
+	leanPipeDot
+	leanBar
+	leanMinus
+	leanListStart
+	leanModifier
 	leanCloseBracket
 	leanString
 	leanName
@@ -316,6 +321,18 @@ const (
 
 var leanNameKinds = map[string]leanKind{
 	"sorry": leanPlaceholder, "admit": leanPlaceholder, "s!": leanPrefix, "m!": leanPrefix, "f!": leanPrefix, "v!": leanPrefix,
+	"private": leanModifier, "public": leanModifier, "protected": leanModifier, "meta": leanModifier,
+	"noncomputable": leanModifier, "unsafe": leanModifier, "partial": leanModifier, "nonrec": leanModifier,
+	"raw⟦": leanUncertain, "html%": leanUncertain,
+}
+
+var leanOperators = []struct {
+	text string
+	kind leanKind
+}{
+	{"|>.", leanPipeDot}, {"|||", leanOther}, {"||", leanOther}, {"<|", leanOther}, {"|", leanBar},
+	{"...", leanDot}, {"..", leanDot}, {".", leanDot}, {"-", leanMinus},
+	{"@[", leanListStart}, {"[", leanListStart}, {",", leanListStart}, {"]", leanCloseBracket},
 }
 
 var leanFormArguments = map[string][]leanKind{
@@ -370,12 +387,15 @@ type leanToken struct {
 }
 
 type leanLexer struct {
-	rest       []byte
-	line       int
-	termEnded  bool
-	afterField bool
-	afterLoose bool
-	openBraces []int
+	rest         []byte
+	line         int
+	last         leanKind
+	beforeLast   leanKind
+	termEnded    bool
+	afterField   bool
+	afterLoose   bool
+	openBraces   []int
+	inAttributes int
 }
 
 func (l *leanLexer) next(interpolated bool) leanToken {
@@ -386,10 +406,37 @@ func (l *leanLexer) next(interpolated bool) leanToken {
 	l.rest = l.rest[len(token.text):]
 	l.line += bytes.Count(token.text, []byte("\n"))
 	isDot := token.kind == leanDot && len(token.text) == 1
-	l.afterField, l.afterLoose = isDot && l.termEnded, isDot && !l.termEnded
+	l.afterField, l.afterLoose = isDot && l.termEnded || token.kind == leanPipeDot, isDot && !l.termEnded
 	last, _ := utf8.DecodeLastRune(token.text)
 	l.termEnded = leanNameRest(last) || strings.ContainsRune(`)]}⟩"`, last)
+	if last == '[' && (l.inAttributes > 0 || token.text[0] == '@') {
+		l.inAttributes++
+	}
+	if token.kind == leanCloseBracket && l.inAttributes > 0 {
+		if l.inAttributes--; l.inAttributes == 0 {
+			token.kind = leanModifier
+		}
+	}
+	if token.kind != leanBlank {
+		l.last, l.beforeLast = token.kind, l.last
+	}
 	return token
+}
+
+// mayBeRawName says whether the next name may stand where Lean's grammar takes a rawIdent, which
+// reads a keyword such as sorry as a name. Lean's grammar takes one in these places:
+//   - ctor, a constructor's name, after a | or after the constructor's modifiers and attributes.
+//     A | also starts a match arm, a tactic's alternative and the text of a syntax quotation.
+//   - eraseAttr, an attribute to remove, as in attribute [-sorry].
+//   - proj, a field, as in (f x).sorry. l.afterField covers it.
+//   - pipeProj, a field after a pipe, as in x |>.sorry. l.afterField covers it.
+//   - dotIdent, a name after a dot, as in (.sorry : T). l.afterLoose covers it.
+//   - role and ArgVal.ident, in the text of a documentation comment, which is blank here.
+//
+// A file's own syntax can take one too, so a name that ends in rawIdent leaves the file uncertain.
+func (l *leanLexer) mayBeRawName() bool {
+	return l.last == leanBar || l.last == leanModifier ||
+		l.last == leanMinus && (l.beforeLast == leanListStart || l.beforeLast == leanBar)
 }
 
 func (l *leanLexer) read(interpolated bool) leanToken {
@@ -414,10 +461,6 @@ func (l *leanLexer) read(interpolated bool) leanToken {
 			l.openBraces[level]--
 		}
 		return of(leanOther, 1)
-	case ']':
-		return of(leanCloseBracket, 1)
-	case '.':
-		return of(leanDot, len(text)-len(bytes.TrimLeft(text, ".")))
 	case '\'':
 		return of(leanOther, leanCharacter(text))
 	case '`':
@@ -442,24 +485,33 @@ func (l *leanLexer) read(interpolated bool) leanToken {
 	}
 	width, closed := leanNameWidth(text)
 	if width == 0 {
+		for _, operator := range leanOperators {
+			if bytes.HasPrefix(text, []byte(operator.text)) {
+				return of(operator.kind, len(operator.text))
+			}
+		}
 		_, width = utf8.DecodeRune(text)
 		return of(leanOther, width)
 	}
 	kind, width := leanNameKind(text, width)
 	switch {
-	case !closed || l.afterLoose && kind != leanName:
+	case !closed, l.afterLoose && kind != leanName && kind != leanModifier, kind == leanPlaceholder && l.mayBeRawName():
 		return of(leanUncertain, width)
-	case l.afterField:
+	case l.afterField, l.afterLoose:
 		return of(leanOther, width)
 	}
 	return of(kind, width)
 }
 
 func leanNameKind(text []byte, width int) (leanKind, int) {
-	if kind, special := leanNameKinds[string(text[:width])]; special {
-		return kind, width
+	if bytes.HasSuffix(text[:width], []byte("rawIdent")) {
+		return leanUncertain, width
 	}
-	for _, end := range []int{width, min(width+1, len(text))} {
+	_, mark := utf8.DecodeRune(text[width:])
+	for _, end := range []int{width, width + mark} {
+		if kind, special := leanNameKinds[string(text[:end])]; special {
+			return kind, end
+		}
 		if _, form := leanFormArguments[string(text[:end])]; form {
 			return leanForm, end
 		}

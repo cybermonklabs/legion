@@ -211,8 +211,15 @@ func TestLeanPlaceholdersCountsStandaloneTokensInCode(t *testing.T) {
 		{"a dot that is a bullet", "by\n  . sorry\n  . admit", 2},
 		{"a dot before a name that is no placeholder", "by\n  .simp\n  exact .inl sorry", 1},
 		{"a dot that ends a range", "[a..sorry]", 1},
+		{"three dots that end a range", "a...sorry", 1},
+		{"a field after a pipe", "x |>.sorry (x |>.1.sorry)", 0},
+		{"each operator that holds a bar", "f <| sorry || sorry ||| sorry <|> sorry |> sorry <||> sorry", 6},
+		{"a match arm", "match x with\n  | a => sorry\n  | _ => sorry", 2},
+		{"a minus that is no erased attribute's", "x - sorry (-sorry) [x - sorry]", 3},
+		{"a declaration after its modifiers", "@[simp, a [b]] private theorem c : p := d[0] sorry", 1},
 		{"an escaped or quoted name", "«sorry» Foo.«sorry» `sorry ``admit", 0},
-		{"inside a syntax quotation", "`(tactic| sorry)", 1},
+		{"inside a syntax quotation", "`(tactic| exact sorry)", 1},
+		{"names that open no raw text", "raw html % (html, raw) ⟦sorry⟧", 1},
 		{"another case", "Sorry ADMIT", 0},
 		{"a string inside an interpolation", `s!"{("sorry" : String)}" m!"{("admit" : String)}"`, 0},
 		{"code after a string inside an interpolation", `s!"{("sorry" : String)} sorry" sorry`, 1},
@@ -311,15 +318,39 @@ func TestLeanPlaceholdersAreUncertainWhenTheMessageIsUnclear(t *testing.T) {
 		"a placeholder after a dot in an interpolation":      `s!"{.sorry}"`,
 		"a form after a dot that follows a blank":            `by .throwError "{sorry}"`,
 		"a trace form after a dot that follows a blank":      `by .trace[a] "x"`,
-		"an escaped name left open":                          "sorry «a sorry",
-		"an escaped name left open after a dot":              "a.«b sorry",
-		"a quoted escaped name left open":                    "`«a sorry",
-		"an escaped name left open inside an interpolation":  `s!"{«a"} sorry`,
+		"a dot after a pipe's dot":                           "x |>..sorry",
+		"a dot after three dots":                             "(*....sorry).size",
+		"a constructor":                                      "inductive T where\n| sorry : T",
+		"a constructor with a binder":                        "inductive T where\n| sorry (n : Nat) : T",
+		"a constructor with no type":                         "inductive T | a | sorry",
+		"a constructor after its comment":                    "inductive T where\n| /-- a -/ sorry : T",
+		"a constructor after its attributes":                 "inductive T where\n| @[simp, a [b], c (d := e[0])] sorry : T",
+		"a constructor after an attribute with a trace":      "inductive T where\n| @[a (by trace[b] \"c\")] sorry : T",
+		"a constructor after an attribute and modifiers":     "inductive T where\n| @[simp] private noncomputable sorry : T",
+		"the first alternative of a tactic":                  "by first | sorry | simp",
+		"the last alternative of a tactic":                   "by first | simp | sorry",
+		"a pattern":                                          "match x with | sorry => y",
+		"a placeholder between bars":                         "|sorry|",
+		"an erased attribute":                                "attribute [-sorry] a",
+		"an erased attribute after another":                  "attribute [-simp, - /- a -/ sorry] b",
+		"the start of a syntax quotation":                    "`(tactic| sorry)",
+		"an erased attribute in a syntax quotation":          "`(Lean.Parser.Command.eraseAttr| -sorry)",
+		"raw text":                                          "raw⟦ sorry ⟧",
+		"raw text in a markup literal":                      "html%{<p>sorry</p>}",
+		"syntax that takes a raw identifier":                "syntax \"a \" rawIdent : command\na sorry",
+		"a parser that takes a raw identifier":              "def a := leading_parser \"a \" >> Lean.Parser.rawIdent",
+		"an escaped name left open":                         "sorry «a sorry",
+		"an escaped name left open after a dot":             "a.«b sorry",
+		"a quoted escaped name left open":                   "`«a sorry",
+		"an escaped name left open inside an interpolation": `s!"{«a"} sorry`,
 	}
 	for _, form := range []string{"println!", "throwError", "dbg_trace", "reportIssue!", "reportDbgIssue!", "reportEMatchIssue!",
 		"trace[a]", "trace_goal[a]", "Macro.trace[a]", "throwErrorAt x", "throwNamedError a.b", "throwNamedErrorAt x a.b", "logNamedError a.b",
 		"logNamedErrorAt x a.b", "logNamedWarning a.b", "logNamedWarningAt x a.b"} {
 		texts["a line's end after "+form] = form + "\n  \"{sorry}\""
+	}
+	for _, modifier := range []string{"private", "public", "protected", "meta", "noncomputable", "unsafe", "partial", "nonrec"} {
+		texts["a constructor after "+modifier] = "inductive T where\n| " + modifier + " sorry : T"
 	}
 	for name, text := range texts {
 		t.Run(name, func(t *testing.T) {
@@ -433,6 +464,52 @@ func TestGitFactsRecordsNoFallingCountFromTheTextOfAName(t *testing.T) {
 	sha := h.landed("Rename a trace and prove B (#5)", map[string]string{a: trace("«x] done»"), b: proofText("B", 0)})
 	wantProofs(t, h.only(3, sha), "complete",
 		proofFile{OldPath: a, NewPath: a, Status: "modified", Before: countOf(0), After: countOf(0), Complete: 1},
+		proofFile{OldPath: b, NewPath: b, Status: "modified", Before: countOf(1), After: countOf(0), Complete: 1})
+}
+
+func TestLeanPlaceholdersNeverCountARawIdentifier(t *testing.T) {
+	t.Parallel()
+	for _, context := range []struct{ name, asName, asCode string }{
+		{"a constructor", "inductive T where\n|~@ : T", "match x with\n|~_ => by @"},
+		{"a constructor after a modifier", "inductive T where\n| protected~@ : T", "protected~theorem a : p := by @"},
+		{"a constructor after an attribute", "inductive T where\n| @[simp]~@ : T", "@[simp]~theorem a : p := by @"},
+		{"an erased attribute", "attribute [-~@] a", "[a -~(by @)]"},
+		{"an erased attribute after another", "attribute [-simp, -~@] a", "[a, b -~(by @)]"},
+		{"a field", "(f x).@", "(f x).a~(by @)"},
+		{"a field after a pipe", "x |>.@", "x |>.a~(by @)"},
+		{"a name after a dot", "(.@ : T)", "(.a~(by @) : T)"},
+		{"documentation", "/--~@ -/ def a := 1", "/-- a -/~def a := by @"},
+		{"syntax that takes a raw identifier", "syntax \"a \" rawIdent : command\na~@", "syntax \"a \" ident : command\na~b := by @"},
+	} {
+		t.Run(context.name, func(t *testing.T) {
+			t.Parallel()
+			for _, word := range []string{"sorry", "admit"} {
+				for _, blank := range []string{" ", "\n  ", " /- a -/ ", " -- | sorry\n"} {
+					for _, wrap := range []string{"%", "%\ntheorem b : q := by trivial", "theorem b : q := by trivial\n%", `s!"{%}"`} {
+						fill := strings.NewReplacer("@[", "@[", "@", word, "~", blank)
+						text := strings.Replace(wrap, "%", fill.Replace(context.asName), 1)
+						if got, certain := leanPlaceholders([]byte(text)); certain && got != 0 {
+							t.Errorf("placeholders of %q, where it is a name, = %d, certain; want 0 or an uncertain count", text, got)
+						}
+						text = strings.Replace(wrap, "%", fill.Replace(context.asCode), 1)
+						if got, certain := leanPlaceholders([]byte(text)); got != 1 || !certain {
+							t.Errorf("placeholders of %q = %d, certain %v; want 1, certain", text, got, certain)
+						}
+					}
+				}
+			}
+		})
+	}
+}
+
+func TestGitFactsRecordsNoFallingCountFromAConstructorsName(t *testing.T) {
+	t.Parallel()
+	const a, b = "Linux/lib/a/A/Proof.lean", "Linux/lib/b/B/Proof.lean"
+	declared := func(name string) string { return "inductive T where\n  | " + name + " : T\n" + proofText("A", 0) }
+	h := newProofHistory(t, proofRepo, map[string]string{a: declared("sorry"), b: proofText("B", 1)})
+	sha := h.landed("Rename a constructor and prove B (#5)", map[string]string{a: declared("done"), b: proofText("B", 0)})
+	wantProofs(t, h.only(3, sha), "incomplete",
+		proofFile{OldPath: a, NewPath: a, Status: "modified", After: countOf(0)},
 		proofFile{OldPath: b, NewPath: b, Status: "modified", Before: countOf(1), After: countOf(0), Complete: 1})
 }
 
