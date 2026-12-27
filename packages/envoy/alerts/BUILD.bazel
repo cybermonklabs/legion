@@ -16,6 +16,7 @@ exports_files(
     ],
     visibility = [
         "//packages/envoy/alertrules:__pkg__",
+        "//packages/envoy/internal/fanout/markcheck:__pkg__",
         "//packages/envoy/internal/fanout/turnon:__pkg__",
     ],
 )

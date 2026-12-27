@@ -21,6 +21,16 @@ go_test(
         "judgerule_test.go",
         "receiptwaits_test.go",
     ],
+    data = [
+        "//packages/envoy/alerts:delivery.rules.yaml",  # keep
+        "@promtool_linux_amd64//:promtool",  # keep
+    ],
     embed = [":markcheck"],
+    env = {"PROMTOOL_RUNFILE": "$(rlocationpath @promtool_linux_amd64//:promtool)"},
+    tags = ["x86_64"],
+    target_compatible_with = [
+        "@platforms//cpu:x86_64",
+        "@platforms//os:linux",
+    ],
     deps = ["//packages/envoy/alertrules"],
 )
