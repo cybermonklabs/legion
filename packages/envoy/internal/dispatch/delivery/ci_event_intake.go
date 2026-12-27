@@ -916,9 +916,6 @@ func (c *CIIntake) readDedicatedCIStream(ctx context.Context, from ciConsumerRea
 		return ciStreamReading{}, consumer, errCIDurableGone
 	}
 	covers := ciConsumerCoversStream(consumer.Config, stream.Subjects)
-	// Kept even when a later read fails: the next fetch comes from this consumer.
-	c.seen = ciConsumerRead{of: ciDeliveryFrontier{epoch: stream.Epoch, created: consumer.Created},
-		covers: c.stream == cievidence.CopiesStream && covers}
 	var after bus.NotificationStreamState
 	if hook := c.tuning.beforeClock.Load(); hook != nil {
 		err = (*hook)(consumer.Created)
@@ -932,6 +929,9 @@ func (c *CIIntake) readDedicatedCIStream(ctx context.Context, from ciConsumerRea
 	if after.Epoch != stream.Epoch {
 		return ciStreamReading{}, consumer, fmt.Errorf("stream %s changed during its position watch", c.stream)
 	}
+	// Kept even when a later read fails: the next fetch comes from this consumer.
+	c.seen = ciConsumerRead{of: ciDeliveryFrontier{epoch: stream.Epoch, created: consumer.Created},
+		covers: c.stream == cievidence.CopiesStream && covers}
 	if hook := c.tuning.streamFirst.Load(); hook != nil {
 		stream.FirstSeq = (*hook)(stream.FirstSeq)
 	}
