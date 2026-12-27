@@ -1,0 +1,29 @@
+565b5de3
+== finding 2
+    zz_tester_unsent_batch_test.go:31: the second pass made 0 batches and 40 single publishes
+    zz_tester_unsent_batch_test.go:32: batches [], want one covered batch of the 19 events no process had sent
+--- FAIL: TestEventsABatchNeverHandedOffGoAsOneBatchAtTheNextPass (12.48s)
+FAIL
+FAIL	github.com/sjawhar/envoy/internal/dispatch/outbox	13.711s
+FAIL
+== finding 1
+    dispatch_test.go:1884: 
+        	Error Trace:	/legion/scratch/tmp/infra9586-tester-v41-hAjXgJ/clone/packages/envoy/infra/gcp/dispatch_test.go:1884
+        	Error:      	Not equal: 
+        	            	expected: string("example-dispatch")
+        	            	actual  : <nil>(<nil>)
+    dispatch_test.go:1884: 
+        	Error Trace:	/legion/scratch/tmp/infra9586-tester-v41-hAjXgJ/clone/packages/envoy/infra/gcp/dispatch_test.go:1884
+        	Error:      	Not equal: 
+        	            	expected: string("example-dispatch")
+        	            	actual  : <nil>(<nil>)
+--- FAIL: TestDispatchAppRunsAsItsListenersMachine (0.00s)
+    --- FAIL: TestDispatchAppRunsAsItsListenersMachine/by_its_seed (0.04s)
+    --- FAIL: TestDispatchAppRunsAsItsListenersMachine/through_the_auth_service (0.07s)
+--- PASS: TestDispatchAppAndListenerAgreeOnNats (0.19s)
+--- PASS: TestTheMigrateJobGetsTheMachineIDOnlyWithOwnReplyInbox (0.12s)
+--- PASS: TestDispatchGetsItsMachineIDOnlyWithItsOwnReplyInbox (0.30s)
+FAIL
+FAIL	github.com/sjawhar/envoy/infra/gcp	0.612s
+FAIL
+REPRO DONE

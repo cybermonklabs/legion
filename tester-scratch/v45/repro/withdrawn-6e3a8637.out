@@ -1,0 +1,13 @@
+6e3a8637
+    zz_tester_withdrawn_test.go:67: confirmed: /healthz 200 inbox=confirmed refused=<nil>
+    zz_tester_withdrawn_test.go:93: a withdrawn row after a confirmation: /healthz 503, /readyz 503, want 200 on both
+    zz_tester_withdrawn_test.go:98: withdrawn, 1 times: healthz=503 ok=false inbox=refused refusal named=true readyz=503 missing=[outbox_inbox] livez=204
+    zz_tester_withdrawn_test.go:100: the outbox's connections seen while withdrawn: 1, the confirmed one was 25
+    zz_tester_withdrawn_test.go:112: Error line: time=2026-12-27T22:12:57.029Z level=ERROR msg="envoy nats async error" name=dispatch-outbox error="nats: permissions violation: Permissions Violation for Subscription to \"_INBOX_envoy.dispatch.whole-withdrawn.outbox.sCdmrv.*\" (sid \"3\")"
+    zz_tester_withdrawn_test.go:112: Error line: time=2026-12-27T22:12:57.029Z level=ERROR msg="envoy nats async error" name=dispatch-outbox error="nats: permissions violation: Permissions Violation for Subscription to \"_INBOX_envoy.dispatch.whole-withdrawn.outbox.y7SkA5w1HMpKKpgE4Lhlh0.*\" (sid \"1\")"
+    zz_tester_withdrawn_test.go:115: 2 Error lines name the inbox, of 3 Error lines
+    zz_tester_withdrawn_test.go:120: all sent 878ms after the row came back
+--- FAIL: TestAWholeDispatchKeepsServingWhenItsConfirmedRowIsWithdrawn (60.51s)
+FAIL
+FAIL	github.com/sjawhar/envoy/cmd/dispatch	66.400s
+FAIL

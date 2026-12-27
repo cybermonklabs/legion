@@ -1,0 +1,17 @@
+565b5de3
+== whole
+exit 0
+    zz_tester_whole_start_test.go:83: 40 sends of the lane, 0 in a fast batch, 0 answered outside _INBOX.
+--- PASS: TestAWholeDispatchWithoutItsMachineIDStartsUnderAGrantWithoutTheRow (28.41s)
+ok  	github.com/sjawhar/envoy/cmd/dispatch	29.415s
+== whole29
+exit 1
+    zz_tester_whole_start_test.go:58: /healthz = 200 {"ok":true,"db":true,"nats":true,"outbox_nats":true,"outbox_inbox":"confirmed","outbox_inbox_refused":null,"outbox_one_at_a_time":false,"missing_streams":[],"files":null,"signin":null,"service_tokens":null,"github":null,"commit":null,"fleet_commit":null,"schema_version":20261225135946,"outbox_publisher":true,"idempotency_keys":true,"decisions_step_owed":0}
+    zz_tester_whole_start_test.go:83: 40 sends of the lane, 40 in a fast batch, 0 answered outside _INBOX.
+    zz_tester_whole_start_test.go:85: want 40 single publishes answered under _INBOX.
+    zz_tester_whole_start_test.go:88: /metrics counts a run handed to a fast batch
+--- FAIL: TestAWholeDispatchWithoutItsMachineIDStartsUnderAGrantWithoutTheRow (88.41s)
+FAIL
+FAIL	github.com/sjawhar/envoy/cmd/dispatch	91.284s
+FAIL
+WHOLE DONE

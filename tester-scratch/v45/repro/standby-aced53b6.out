@@ -1,0 +1,6 @@
+aced53b6
+    zz_tester_standby_test.go:78: 15s after the connection was confirmed and 3 events were committed, nothing is published: the standby still waits, with Connected true
+--- FAIL: TestAStandbyWhoseConnectionConfirmsBetweenTheWatchersReadsTakesTheHold (16.08s)
+FAIL
+FAIL	github.com/sjawhar/envoy/internal/dispatch/outbox	16.835s
+FAIL

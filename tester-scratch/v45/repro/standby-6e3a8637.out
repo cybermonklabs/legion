@@ -1,0 +1,12 @@
+6e3a8637
+    zz_tester_standby_test.go:99: the 3 waiting events published within 408ms of the confirmation
+--- PASS: TestAStandbyWhoseConnectionConfirmsBetweenTheWatchersReadsTakesTheHold (5.79s)
+    zz_tester_standby_test.go:99: the 3 waiting events published within 373ms of the confirmation
+--- PASS: TestAStandbyWhoseConnectionConfirmsBetweenTheWatchersReadsTakesTheHold (5.90s)
+    zz_tester_standby_test.go:99: the 3 waiting events published within 414ms of the confirmation
+--- PASS: TestAStandbyWhoseConnectionConfirmsBetweenTheWatchersReadsTakesTheHold (4.99s)
+    zz_tester_standby_test.go:99: the 3 waiting events published within 271ms of the confirmation
+--- PASS: TestAStandbyWhoseConnectionConfirmsBetweenTheWatchersReadsTakesTheHold (5.43s)
+    zz_tester_standby_test.go:99: the 3 waiting events published within 134ms of the confirmation
+--- PASS: TestAStandbyWhoseConnectionConfirmsBetweenTheWatchersReadsTakesTheHold (3.80s)
+ok  	github.com/sjawhar/envoy/internal/dispatch/outbox	28.409s

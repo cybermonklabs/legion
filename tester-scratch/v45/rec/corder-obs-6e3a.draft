@@ -1,0 +1,9 @@
+Tester's own runs at @HEAD@ (tree 647f8c2b), 2026-12-27, against Verification v43. Nothing is carried.
+
+Named cases, on the remote route: @POS@ passed, none skipped, none failed (outbox with its lease, order and window files; bus windows and reply path; cmd/dispatch; natsgrant; duty; containment; infra/aws; infra/gcp). go test -count=1, with -race for the outbox, the bus, natsgrant and duty. @POSARCH@
+nats-server 2.10.29: @LABEL@
+The roll of two real builds, main 8c236b76 and this head: @ROLL@
+
+The failure recorded at aced53b6 is gone: the tester's TestAStandbyWhoseConnectionConfirmsBetweenTheWatchersReadsTakesTheHold passes 5 of 5 (waiting events published 134 to 414 ms after the confirmation). The same file failed 2 of 2 at aced53b6.
+
+Real dispatch, listener and natsd binaries, in the issue pod: @DRIVES@

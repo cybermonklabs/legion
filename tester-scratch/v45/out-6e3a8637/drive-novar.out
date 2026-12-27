@@ -1,0 +1,26 @@
+== 22:05:10 dev-stack did not get ready
+dev-stack: SIGINT was ignored when this run started, so Ctrl-C cannot stop it; stop it with TERM
+dev-stack: workdir /legion/scratch/tmp/dev-stack.GSkZka
+dev-stack: created databases dev_stack_broker_gskzka and dev_stack_dispatch_gskzka
+dev-stack: copying broker dev-oidc-issuer dispatch listener agent-secrets agent-secrets-helper natsd natsprobe fixturebuckets from /legion/scratch/tmp/infra9586-tester-v41-hAjXgJ/real/bin...
+dev-stack: holding a port for Dispatch...
+dev-stack: starting dev-oidc-issuer...
+dev-stack: dev-oidc-issuer http://127.0.0.1:46787
+dev-stack: starting natsd...
+dev-stack: natsd nats://127.191.206.241:25685
+dev-stack: starting broker...
+dev-stack: broker http://127.0.0.1:41557
+dev-stack: holding a port for the listener...
+dev-stack: starting listener...
+dev-stack: listener http://127.0.0.1:54800
+dev-stack: starting dispatch at http://127.0.0.1:29898...
+dev-stack: dispatch did not report the address it serves on within 60s
+time=2026-12-27T22:04:05.732Z level=INFO msg="dispatch: no connection budget is set"
+time=2026-12-27T22:04:05.733Z level=INFO msg="dispatch: no app credentials yet — dashboard will respond 503 until configured"
+time=2026-12-27T22:04:05.733Z level=WARN msg="dispatch: dev sign-in mounted: any email signs in at /auth/_dev/signin without the sign-in issuer; cookies are valid on this process only" origin=http://127.0.0.1:29898
+time=2026-12-27T22:04:05.737Z level=INFO msg="envoy nats connected" name="dispatch legion@6e3a86376585e7ac4a73cdcfbe79e1f589023ec7" server="1 of 1"
+time=2026-12-27T22:04:05.739Z level=INFO msg="envoy nats connected" name="dispatch-outbox legion@6e3a86376585e7ac4a73cdcfbe79e1f589023ec7" server="1 of 1"
+time=2026-12-27T22:04:05.743Z level=INFO msg="envoy nats connected" name="dispatch-agent-stream legion@6e3a86376585e7ac4a73cdcfbe79e1f589023ec7" server="1 of 1"
+dev-stack: dropped this run's broker database dev_stack_broker_gskzka
+dev-stack: dropped this run's Dispatch database dev_stack_dispatch_gskzka
+dev-stack: stopped; logs kept in /legion/scratch/tmp/dev-stack.GSkZka/logs
