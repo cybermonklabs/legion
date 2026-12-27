@@ -931,7 +931,7 @@ func (e *Engine) leaveStoppedMember(ctx context.Context, tx pgx.Tx, member recor
 
 // The issue can still be open when its previous run ended or verification was parked.
 func stopReaches(issue record.Issue) bool {
-	return issue.StoppedBy == "" && (!record.OutOfWorkflow(issue.Status) || record.VerificationParked(issue))
+	return !record.OutOfWorkflow(issue.Status) || record.VerificationParked(issue)
 }
 
 func (e *Engine) stopMembers(ctx context.Context, tx pgx.Tx, root record.Issue, members []record.Issue, status, stopBy string) error {
@@ -982,7 +982,7 @@ func (e *Engine) openStopMembers(ctx context.Context, tx pgx.Tx, issue record.Is
 	if i := slices.IndexFunc(members, func(member record.Issue) bool { return member.Key == issue.Tree }); i >= 0 {
 		root = members[i]
 	}
-	open := slices.DeleteFunc(record.Beneath(issue, members), func(member record.Issue) bool { return !stopReaches(member) })
+	open := slices.DeleteFunc(record.Beneath(issue, members), func(member record.Issue) bool { return member.StoppedBy != "" || !stopReaches(member) })
 	return root, open, nil
 }
 
@@ -1078,7 +1078,7 @@ func (e *Engine) ApplyStop(ctx context.Context, tx pgx.Tx, issue record.Issue, i
 			return err
 		}
 		trees = append(trees, treeStop{root: below, members: open})
-		if stopReaches(below) {
+		if below.StoppedBy == "" && stopReaches(below) {
 			keys = append(keys, below.Key)
 		}
 		for _, member := range open {
@@ -1101,7 +1101,7 @@ func (e *Engine) ApplyStop(ctx context.Context, tx pgx.Tx, issue record.Issue, i
 		if err := e.stopMembers(ctx, tx, tree.root, tree.members, status, in.By); err != nil {
 			return err
 		}
-		if !stopReaches(tree.root) {
+		if tree.root.StoppedBy != "" || !stopReaches(tree.root) {
 			continue
 		}
 		if !tree.root.Lingers() && tree.root.Phase != phase.Done {
@@ -1132,7 +1132,8 @@ func (e *Engine) stopReached(ctx context.Context, tx pgx.Tx, fact intake.StopRea
 			"issue", fact.Issue, "by", fact.By, "cause", string(fact.Cause))
 		return intake.Result{}, nil
 	}
-	if !stopReaches(*issue) {
+	held := issue.StoppedBy != ""
+	if !held && !stopReaches(*issue) {
 		return intake.Result{}, nil
 	}
 	if fact.BySeq <= 0 {
@@ -1143,8 +1144,13 @@ func (e *Engine) stopReached(ctx context.Context, tx pgx.Tx, fact intake.StopRea
 		return intake.Result{}, err
 	}
 	if !claimed {
-		e.logOnCommit(ctx, "workflow: a stop of another project's issue already applied to this one",
+		e.logOnCommit(ctx, "workflow: a stop of another project's issue already reached this one",
 			"issue", fact.Issue, "by", fact.By, "bySeq", fact.BySeq, "cause", string(fact.Cause))
+		return intake.Result{}, nil
+	}
+	if held {
+		e.logOnCommit(ctx, "workflow: a stop of another project's issue reached one that a stop already holds; the stop is recorded as seen and applies nothing",
+			"issue", fact.Issue, "by", fact.By, "bySeq", fact.BySeq, "heldBy", issue.StoppedBy, "cause", string(fact.Cause))
 		return intake.Result{}, nil
 	}
 	status := labelRemovedLeave
