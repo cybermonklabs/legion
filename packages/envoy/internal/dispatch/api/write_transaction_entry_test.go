@@ -7,6 +7,7 @@ import (
 	"go/ast"
 	"go/token"
 	"go/types"
+	"maps"
 	"slices"
 	"strings"
 	"testing"
@@ -18,7 +19,6 @@ var rawWriteExceptions = map[guardSite]string{
 	{"docs", "PgVersioned.writeCompaction"}:     "Compaction() folds document history in a snapshot and takes the room lock only to write, on the pool reserved for compaction.",
 	{"docs", "forgetCompactionCandidate"}:       "Compaction() removes a background sweep entry after rechecking it under the room lock.",
 	{"docs", "PgVersioned.appendRoomTx"}:        "RoomAppends() pipelines browser updates and the session lock on a connection reserved for room workers.",
-	{"docs", "schemaAdmission.canWrite"}:        "A socket's write check reads the caller's access to the room's project on the room-appends connection the append holds; it writes nothing.",
 	{"duty", "recordPassOn"}:                    "Leases().For reserves the worker's lease connection; this row records the boundary the leased pass has served.",
 	{"duty", "TryHold"}:                         "Leases().For isolates background holds; this statement admits one worker while no other worker holds the name.",
 	{"duty", "Hold.SetToken"}:                   "Leases().For isolates background holds; only the holder's row can receive its new fence token.",
@@ -41,6 +41,7 @@ func TestEveryWriteTransactionComesFromTheType(t *testing.T) {
 	reached := s.writeRouteReach(writeRouteRoots(t, s))
 	checked := s.serverFunctions(t, func(*lockFunction) bool { return true })
 	s.report(t, s.oneWayIn(checked, reached, rawWriteExceptions))
+	s.refuseUndeclared(t, "rawWriteExceptions", maps.Keys(rawWriteExceptions))
 }
 
 func TestTheOneWayInCheckSeesWhatItGuards(t *testing.T) {

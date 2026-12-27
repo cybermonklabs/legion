@@ -6,6 +6,7 @@ import (
 	"go/ast"
 	"go/token"
 	"go/types"
+	"maps"
 	"regexp"
 	"slices"
 	"strings"
@@ -60,16 +61,14 @@ var attemptReworkReasons = map[guardSite]string{
 	{"delivery", "repositoryRead"}:                  "Gets a read token for the repository whose commit will be checked; it does not mutate the repository.",
 	{"delivery", "RepositoryHoldsCommit"}:           "Checks that a commit exists on GitHub before storing the Dispatch record that refers to it.",
 	{"delivery", "readGitHubPage"}:                  "Reads a page of repository data; it neither changes the repository nor starts delivery.",
-	{"delivery", "readGitHubPageWithin"}:            "Reads a page under a caller's deadline; the read-through attribution also runs only after the result committed.",
-	{"delivery", "queryGitHubPage"}:                 "Runs a GitHub GraphQL read; attribution can ask for the same facts again without changing GitHub.",
 	{"delivery", "fetchAttributionFacts"}:           "Gets a token to read attribution facts from GitHub; it does not change the repository.",
 	{"delivery", "fetchCommitMessages"}:             "Gets a token to read commit messages; the call does not write GitHub state.",
-	{"delivery", "fetchCommitMessagesWithToken"}:    "Reads a pull request's commit messages a page at a time with the installation's read token; the read changes nothing at GitHub.",
+	{"delivery", "fetchCommitList"}:                 "Reads a pull request's commits from GitHub a page at a time; the read changes nothing at GitHub, and a later attempt reads them again.",
+	{"delivery", "CommitMessageReads.compare"}:      "Reads the commits between two commits from GitHub and keeps the answer in memory for the other pull requests of the same read; it changes nothing at GitHub, and a later attempt reads them again.",
 	{"delivery", "fetchCommitPullPayloads"}:         "Lists the pull requests that hold a commit; the read changes nothing at GitHub, and a later attempt reads the list again.",
 	{"delivery", "installedForEvents"}:              "Reads whether the App is installed on the repository (GET /repos/{owner}/{repo}/installation with the App's JWT); the read changes nothing at GitHub, and the results routes run it only after their write committed.",
 	{"delivery", "readThroughRowKey"}:               "Gets a repository installation token to read attribution facts before the close write; it does not mutate the repository.",
 	{"delivery", "Attributor.readOwnRepository"}:    "Gets a repository installation token and reads the pull request before the close write; it does not mutate the repository.",
-	{"delivery", "Intake.recordPullRequestHead"}:    "Gets a read token to fetch pull request facts before recording its head.",
 	{"delivery", "notifyDeployFanOut"}:              "Postgres sends this only when the transaction that recorded the deploy commits, which makes the attempt durable; a rollback sends none, and the fan-out worker reads the owed deploys from their rows.",
 	{"embed", "EntraTokenSource.exchange"}:          "Exchanges the deployment's federated assertion for an Entra access token, a client-credentials grant that changes no Dispatch or Azure record; the source keeps the token until shortly before it expires, so asking again mostly reads that cache.",
 	{"docs", "roomQueries.askRead"}:                 "Sends the query askMembers asks: peers flush only their still-pending updates or answer a read. A fresh query ID separates replies, and a peer that already flushed cannot append those updates again.",
@@ -93,9 +92,8 @@ var attemptReworkReasons = map[guardSite]string{
 	{"store", "Store.InsertWritingCheckEvent"}:      "The audit insert is not the request's own write and must not make its attempt durable. rewriteAsk skips this attempt's own conflicts; every attempt that records a Rewrite request ends the request, so whether the row's COMMIT answered or not, no other attempt repeats its audit row.",
 	{"store", "ExecLockWaitTag"}:                    "Sends on the caller's transaction the timeout save and lift, one lock-only statement and the restore; all of it ends with that transaction, and a new attempt takes the lock again in its own.",
 	{guardModule + "agentloop", "run.ask"}:          "A Define's or a Rewrite's run calls it only after the request's transaction committed and its detached launch was recorded on the attempt, so no new attempt starts that run again.",
-	{guardModule + "going", "runLoop"}:              "The model runs only after the Going request committed and its detached run was recorded on that attempt.",
 	{"api", "server.readCloseChecks"}:               "Reads the issue's checks for the close gate outside the attempt; what that read records caches what its GitHub reads found, stamped with each read's time, or asks once for a head's whole CI read, and a repeat reads GitHub again and records the later read, as any later read does. The GitHub App lookup under it is shared by the process and can outlast this read's own deadline; a repeat joins it or reads what it kept, and it stores nothing of the request, only a rate limit that GitHub answered.",
-	{"api", "server.scanLegacyCIRuns"}:              "Reads GitHub for the close gate before the write transaction begins; a repeat changes nothing on GitHub.",
+	{"api", "server.readCIRunPages"}:                "Gets the repository's read token and reads a head's check runs from GitHub before the write transaction begins; a repeat changes nothing at GitHub.",
 	{"delivery", "readRepository"}:                  "Reads GitHub for the close gate before the write transaction begins; a repeat changes nothing on GitHub.",
 	{"delivery", "askGitHubCommitOnBranch"}:         "Reads GitHub for the close gate before the write transaction begins; a repeat changes nothing on GitHub.",
 	{"delivery", "Branches.commitHolds"}:            "Reads GitHub for the close gate before the write transaction begins; a repeat changes nothing on GitHub.",
@@ -138,6 +136,9 @@ func TestEveryPlaceANewAttemptDoesAgainHasItsReason(t *testing.T) {
 	t.Parallel()
 	s := newWriteGuardGraph(t)
 	s.report(t, s.attemptRework(writeRouteRoots(t, s), attemptReworkReasons))
+	s.refuseUndeclared(t, "attemptReworkReasons", maps.Keys(attemptReworkReasons))
+	s.refuseUndeclared(t, "attemptReadBoundaries", maps.Keys(attemptReadBoundaries))
+	s.refuseUndeclared(t, "attemptHandoffs", maps.Keys(attemptHandoffs))
 }
 
 func TestTheReworkCheckSeesWhatItGuards(t *testing.T) {
@@ -176,6 +177,12 @@ func TestTheReworkCheckSeesWhatItGuards(t *testing.T) {
 		if d.fn.site == "writeguards.OutsideAttemptHandler" {
 			t.Errorf("work outside the attempt with its reason was refused: %s", d.why)
 		}
+	}
+
+	gone := guardSite{"api/testdata/writeguards", "RenamedHandler"}
+	reasoned[gone] = "The fixture's reason."
+	if got := s.undeclared(maps.Keys(reasoned)); !slices.Equal(got, []guardSite{gone}) {
+		t.Errorf("reasons that name no function = %v, want %v alone", got, gone)
 	}
 }
 

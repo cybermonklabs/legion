@@ -3,11 +3,13 @@
 package api
 
 import (
+	"cmp"
 	"fmt"
 	"go/ast"
 	"go/constant"
 	"go/token"
 	"go/types"
+	"iter"
 	"maps"
 	"slices"
 	"strings"
@@ -31,6 +33,30 @@ type guardSite struct{ pkg, function string }
 
 func (fn *lockFunction) guardSite() guardSite {
 	return guardSite{strings.TrimPrefix(fn.path, guardDispatch), strings.TrimPrefix(fn.site, fn.pkg+".")}
+}
+
+func (s *writeGuardGraph) undeclared(sites iter.Seq[guardSite]) []guardSite {
+	declared := map[guardSite]bool{}
+	for _, fn := range s.functions {
+		declared[fn.guardSite()] = true
+	}
+	var out []guardSite
+	for site := range sites {
+		if !declared[site] {
+			out = append(out, site)
+		}
+	}
+	slices.SortFunc(out, func(a, b guardSite) int {
+		return cmp.Or(strings.Compare(a.pkg, b.pkg), strings.Compare(a.function, b.function))
+	})
+	return out
+}
+
+func (s *writeGuardGraph) refuseUndeclared(t *testing.T, table string, sites iter.Seq[guardSite]) {
+	t.Helper()
+	for _, site := range s.undeclared(sites) {
+		t.Errorf("%s names %s.%s, which no code declares: delete the entry, or read the function that took its place and name that one", table, site.pkg, site.function)
+	}
 }
 
 type guardDiagnostic struct {
