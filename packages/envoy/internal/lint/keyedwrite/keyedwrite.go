@@ -199,8 +199,9 @@ var WritingSQLFunctions = []string{
 	"refs_forms_owe_deleted_message_block_refs", "refs_forms_owe_version", "refs_grammar_owe",
 	"refs_grammar_owe_ask_scope", "refs_grammar_owe_version", "refs_one_source_relay", "refs_result_forms_relay",
 	"refs_store_forms_relay", "role_holders_mirror", "search_coverage_issue_refresh",
-	"search_items_bm25_counts_write",
-	"search_items_queue_by_id", "sync_route_roster_session_projects", "task_progress_owe",
+	"search_items_bm25_counts_write", "search_items_queue_by_id", "search_items_word_counts_after_delete",
+	"search_items_word_counts_after_insert", "search_items_word_counts_after_update",
+	"search_word_counts_add", "sync_route_roster_session_projects", "task_progress_owe",
 	"user_agent_thread_dismissed_clear", "user_threads_ask", "user_threads_comment",
 	"user_threads_message", "user_threads_record",
 }
