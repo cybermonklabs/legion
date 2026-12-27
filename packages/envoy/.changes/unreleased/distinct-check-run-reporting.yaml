@@ -28,3 +28,6 @@ body: |-
   The block-index drain helper of the API checks wakes the next pass while work is
   owed, instead of waiting for the 30-second tick.
   An API check names the type of each value that a search binds.
+  A record's evidence is bounded at 383 KiB, apart from its claim, verification and
+  stop marks, so that no write leaves the record past 384 KiB. A head whose record
+  an earlier build left between the two stops at its next claim, review or evidence.

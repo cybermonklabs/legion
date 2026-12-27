@@ -437,7 +437,7 @@ func TestARecordWithNoRoomKeepsNoListingFromTheHeadsOthers(t *testing.T) {
 			t.Fatal(err)
 		}
 		deploy := st.Checks["deploy"]
-		deploy.URL = strings.Repeat("x", maxRecordBytes-len(raw)-20)
+		deploy.URL = strings.Repeat("x", maxEvidenceBytes-len(raw)-20)
 		st.Checks["deploy"] = deploy
 	})
 	rewriteAsEarlierBuild(t, r.store, func(*State) {})

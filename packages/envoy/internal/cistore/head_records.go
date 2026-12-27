@@ -389,7 +389,7 @@ func (s *Store) reviewHead(key string, row cachedRecord) error {
 	if !news && report.runsWhole == own.RunsWhole && report.others.equal(own.Others) {
 		return nil
 	}
-	_, refused, err := s.editOrStop(key, func(st *State) bool {
+	_, _, err = s.editOrStop(key, func(st *State) bool {
 		return st.SettledEmitted == own.SettledEmitted && st.Generation == own.Generation && !st.Overflowed
 	}, func(st *State) {
 		st.Others, st.RunsWhole = report.others, st.RunsWhole && report.runsWhole
@@ -398,9 +398,6 @@ func (s *Store) reviewHead(key string, row cachedRecord) error {
 			st.LastEventAt = s.clock.Now().UnixMilli()
 		}
 	})
-	if err == nil && refused != nil {
-		s.logger.Error("checks head stopped: its record has no room for what its other records hold", slog.String("sha", own.SHA), slog.String("error", refused.Error()))
-	}
 	return err
 }
 

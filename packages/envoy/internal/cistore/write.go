@@ -19,6 +19,7 @@ import (
 
 const (
 	maxRecordBytes     = 384 << 10
+	maxEvidenceBytes   = maxRecordBytes - 1<<10
 	maxSettlementBytes = 1<<20 - 64<<10
 )
 
@@ -152,7 +153,10 @@ func sealRecord(key string, st *State, existing bool, hash string, generation ui
 	if err != nil {
 		return nil, err
 	}
-	if err := boundsRefusal(key, len(buf), settlement); err != nil {
+	if err := evidenceRefusal(key, *st, len(buf)); err != nil {
+		return nil, err
+	}
+	if err := settlementRefusal(key, settlement); err != nil {
 		return nil, err
 	}
 	return buf, nil
@@ -280,51 +284,71 @@ func (s *Store) atBounds(key string, stored func() (State, error), existing bool
 		return bounded, nil
 	}
 	st.Overflowed = true
-	if bounded.buf, err = encodeRecord(&st); err != nil {
+	stopped, err := encodeRecord(&st)
+	if err != nil {
 		return boundWrite{}, err
+	}
+	if len(stopped) <= maxRecordBytes {
+		bounded.buf = stopped
 	}
 	return bounded, nil
 }
 
-func boundsRefusal(key string, record, settlement int) error {
-	switch {
-	case record > maxRecordBytes:
-		return fmt.Errorf("%w: head %s's record would be %d bytes, past its %d-byte bound",
-			bus.ErrTooLarge, key, record, maxRecordBytes)
-	case settlement > maxSettlementBytes:
-		return fmt.Errorf("%w: head %s's settlement would be %d bytes, past its %d-byte bound",
-			bus.ErrTooLarge, key, settlement, maxSettlementBytes)
+func evidenceRefusal(key string, st State, record int) error {
+	if record <= maxEvidenceBytes {
+		return nil
 	}
-	return nil
+	st.Claim, st.SettledEmitted, st.Overflowed = nil, true, false
+	st.VerifiedRev, st.VerifiedStream = 0, 0
+	st.VerifyHeldRev, st.VerifyHeldStream, st.VerifyHeldAt = 0, 0, 0
+	st.VerifyStopped, st.VerifyStops, st.VerifyRetryAt = "", 0, 0
+	evidence, err := encodeRecord(&st)
+	if err != nil {
+		return err
+	}
+	return recordRefusal(key, len(evidence), maxEvidenceBytes)
 }
 
-// editOrStop applies edit to the record while current holds of it. Where the record would then pass its bound, it stops
-// the head in the same write instead and gives the refusal, since a stop written on its own could land on a newer record
-// that fits. The stop ends the record's claim, so it leaves the record no larger than its last write did.
-func (s *Store) editOrStop(key string, current func(*State) bool, edit func(*State)) (edited bool, refused, err error) {
-	_, written, err := s.casState(key, func(st *State) (bool, error) {
+func recordRefusal(key string, record, bound int) error {
+	if record <= bound {
+		return nil
+	}
+	return fmt.Errorf("%w: head %s's record would be %d bytes, past its %d-byte bound", bus.ErrTooLarge, key, record, bound)
+}
+
+func settlementRefusal(key string, settlement int) error {
+	if settlement <= maxSettlementBytes {
+		return nil
+	}
+	return fmt.Errorf("%w: head %s's settlement would be %d bytes, past its %d-byte bound",
+		bus.ErrTooLarge, key, settlement, maxSettlementBytes)
+}
+
+func (s *Store) editOrStop(key string, current func(*State) bool, edit func(*State)) (st State, edited bool, err error) {
+	var refused error
+	st, edited, err = s.casState(key, func(st *State) (bool, error) {
 		refused = nil
 		if !current(st) {
 			return false, nil
 		}
 		kept := *st
 		edit(st)
-		err := recordBound(key, st)
+		record, err := encodeRecord(st)
+		if err != nil {
+			return false, err
+		}
+		err = evidenceRefusal(key, *st, len(record))
 		if errors.Is(err, bus.ErrTooLarge) {
 			*st, refused, err = kept, err, nil
-			st.Overflowed, st.Claim = true, nil
+			st.Overflowed = true
 		}
 		return true, err
 	})
-	return written && refused == nil, refused, err
-}
-
-func recordBound(key string, st *State) error {
-	record, err := encodeRecord(st)
-	if err != nil {
-		return err
+	if err != nil || refused == nil {
+		return st, edited, err
 	}
-	return boundsRefusal(key, len(record), 0)
+	s.logger.Error("checks head stopped: its record is full", slog.String("sha", st.SHA), slog.String("error", refused.Error()))
+	return st, false, nil
 }
 
 func settlementSize(st State) (int, error) {
@@ -351,7 +375,10 @@ func publicationBound(key string, env contracts.Envelope, published State) error
 	if err != nil {
 		return err
 	}
-	return boundsRefusal(key, len(record), size)
+	if err := evidenceRefusal(key, settled, len(record)); err != nil {
+		return err
+	}
+	return settlementRefusal(key, size)
 }
 
 var errKVRewatched = errors.New("cistore: store rewatched before the KV call was answered")

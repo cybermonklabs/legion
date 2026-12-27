@@ -22,6 +22,7 @@ import (
 	"log/slog"
 	"maps"
 	"math/rand/v2"
+	"reflect"
 	"slices"
 	"sort"
 	"strconv"
@@ -2620,6 +2621,11 @@ func (s *Store) casRecord(ctx context.Context, kv bus.KeyValue, key string, upda
 		if err != nil {
 			return State{}, 0, false, err
 		}
+		if len(buf) > len(entry.Value()) {
+			if err := recordRefusal(key, len(buf), maxRecordBytes); err != nil {
+				return State{}, 0, false, err
+			}
+		}
 		if s.casHook != nil {
 			s.casHook(key)
 		}
@@ -2648,14 +2654,13 @@ func (s *Store) casRecord(ctx context.Context, kv bus.KeyValue, key string, upda
 // settles the head again with no read (resettles).
 func (s *Store) ClaimSettlement(key, expectedHash string, expectedGeneration uint64, now int64, debounce time.Duration) (State, bool, error) {
 	var claimID string
-	state, claimed, err := s.casState(key, func(state *State) (bool, error) {
+	state, claimed, err := s.editOrStop(key, func(state *State) bool {
 		if state.Claim != nil || state.Generation != expectedGeneration {
-			return false, nil
+			return false
 		}
 		current := cachedOf(*state, 0, s.verdictApp)
-		if current.Hash() != expectedHash || !due(current, now, debounce) {
-			return false, nil
-		}
+		return current.Hash() == expectedHash && due(current, now, debounce)
+	}, func(state *State) {
 		verify := s.verify && !state.resettles(expectedHash)
 		if verify && claimID == "" {
 			claimID = id.New()
@@ -2669,7 +2674,6 @@ func (s *Store) ClaimSettlement(key, expectedHash string, expectedGeneration uin
 		if verify {
 			state.Claim.ID = claimID
 		}
-		return true, nil
 	})
 	if err != nil || !claimed {
 		return State{}, false, err
@@ -2853,16 +2857,16 @@ func (s *Store) ReleaseClaim(key string, generation uint64, claimID string, clai
 // settlement, a digest of what it reported, and the runs it reported that no record held any more
 // (headReport), so a later change to one, or the return of such a run, settles this record again
 // (reviewHead). The loss of a record is neither. Where a write enlarged the record since that read, so that
-// the mark would leave it past its bound, it is stopped instead (editOrStop), and the answer is bus.ErrTooLarge.
+// the mark would leave it past its bound, the head is stopped instead (editOrStop), and the answer is false.
 func (s *Store) MarkSettled(key string, published State) (bool, error) {
 	generation := published.Generation
 	if published.Claim == nil || published.Claim.Generation != generation {
 		return false, nil
 	}
-	marked, refused, err := s.editOrStop(key, func(state *State) bool {
+	_, marked, err := s.editOrStop(key, func(state *State) bool {
 		return state.Claim.sameHolder(published.Claim.ID, generation, published.Claim.ClaimedAt)
 	}, func(state *State) { state.settle(published) })
-	return marked, cmp.Or(err, refused)
+	return marked, err
 }
 
 func (s *State) settle(published State) {
@@ -2896,9 +2900,9 @@ func sameMergeWindowRuns(a, b State) bool {
 	return true
 }
 
-func (s *Store) markOverflowed(key string, generation uint64) error {
+func (s *Store) markOverflowed(key string, sized State) error {
 	_, _, err := s.casState(key, func(state *State) (bool, error) {
-		if state.Overflowed || state.Generation != generation {
+		if state.Overflowed || !reflect.DeepEqual(*state, sized) {
 			return false, nil
 		}
 		state.Overflowed = true

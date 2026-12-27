@@ -548,7 +548,7 @@ func withCheck(i int) func(*State) {
 func fillChecks(t *testing.T, s *Store, h head, from, room int) int {
 	t.Helper()
 	i := from
-	for ; sizeWith(t, s, h, withCheck(i)) <= maxRecordBytes-room; i++ {
+	for ; sizeWith(t, s, h, withCheck(i)) <= maxEvidenceBytes-room; i++ {
 		if err := recordBigCheck(s, h, i); err != nil {
 			t.Fatalf("record check %d: %v", i, err)
 		}
@@ -601,8 +601,8 @@ func TestAStatusPastTheRecordBoundLeavesTheChecksSettling(t *testing.T) {
 		status := bigStatus(t, h, 0)
 		if size := sizeWith(t, s, h, func(st *State) {
 			st.Statuses = map[string]Status{status.Context: {Context: status.Context, State: status.State, URL: status.URL, Description: status.Description}}
-		}); size <= maxRecordBytes {
-			t.Fatalf("the record with the status is %d bytes, within its %d-byte bound; the test needs it past", size, maxRecordBytes)
+		}); size <= maxEvidenceBytes {
+			t.Fatalf("the record with the status is %d bytes, within its %d-byte bound; the test needs it past", size, maxEvidenceBytes)
 		}
 		if changed, err := recordStatus(t, s, status); err != nil || changed {
 			t.Fatalf("a status past the bound: changed %v, %v; want no change and no error", changed, err)
@@ -638,8 +638,8 @@ func TestAStatusPastTheRecordBoundLeavesTheChecksSettling(t *testing.T) {
 			}
 		}
 		next := fillChecks(t, s, h, 0, 0)
-		if with, without := sizeWith(t, s, h, withCheck(next)), sizeWith(t, s, h, func(st *State) { st.Statuses = nil; withCheck(next)(st) }); with <= maxRecordBytes || without > maxRecordBytes {
-			t.Fatalf("the record with check %d is %d bytes with its statuses and %d without; the test needs it past the %d-byte bound with them alone", next, with, without, maxRecordBytes)
+		if with, without := sizeWith(t, s, h, withCheck(next)), sizeWith(t, s, h, func(st *State) { st.Statuses = nil; withCheck(next)(st) }); with <= maxEvidenceBytes || without > maxEvidenceBytes {
+			t.Fatalf("the record with check %d is %d bytes with its statuses and %d without; the test needs it past the %d-byte bound with them alone", next, with, without, maxEvidenceBytes)
 		}
 		if err := recordBigCheck(s, h, next); err != nil {
 			t.Fatalf("a check run past the bound for the record's statuses: %v, want it recorded", err)
@@ -717,9 +717,9 @@ func TestAStatusPastTheRecordBoundLeavesTheChecksSettling(t *testing.T) {
 		cost := sizeWith(t, s, h, withCheck(1)) - sizeWith(t, s, h, func(*State) {})
 		first := fillChecks(t, s, h, 1, cost)
 		second := first + 1
-		if one, two := sizeWith(t, s, h, withCheck(first)), sizeWith(t, s, h, func(st *State) { withCheck(first)(st); withCheck(second)(st) }); one > maxRecordBytes || two <= maxRecordBytes {
+		if one, two := sizeWith(t, s, h, withCheck(first)), sizeWith(t, s, h, func(st *State) { withCheck(first)(st); withCheck(second)(st) }); one > maxEvidenceBytes || two <= maxEvidenceBytes {
 			t.Fatalf("the record is %d bytes with check %d and %d with check %d beside it; the test needs the first within the %d-byte bound and the second past it",
-				one, first, two, second, maxRecordBytes)
+				one, first, two, second, maxEvidenceBytes)
 		}
 		status := bigStatus(t, h, 0)
 		var statusChanged bool

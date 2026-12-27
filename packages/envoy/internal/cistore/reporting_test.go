@@ -1,11 +1,13 @@
 package cistore
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
+	"math"
 	"reflect"
 	"slices"
 	"strconv"
@@ -909,7 +911,7 @@ func TestRunDetailsAreNeverTrimmedToTheSettlementBound(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := boundsRefusal("head", 0, size); !errors.Is(err, bus.ErrTooLarge) {
+	if err := settlementRefusal("head", size); !errors.Is(err, bus.ErrTooLarge) {
 		t.Fatalf("a settlement of %d bytes listing every run was not refused: %v", size, err)
 	}
 }
@@ -952,7 +954,7 @@ func TestOneSettlementOfSeveralRecordsIsHeldToTheBound(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := boundsRefusal("the other record", len(raw), size); err != nil {
+		if err := cmp.Or(evidenceRefusal("the other record", alias, len(raw)), settlementRefusal("the other record", size)); err != nil {
 			t.Fatalf("the head's other record is not one the store would hold: %v", err)
 		}
 		awaitRowAtStored(t, r.store, head{alias.Owner, alias.Repo, alias.Number, alias.SHA})
@@ -2366,10 +2368,10 @@ func TestARecordIsHeldToItsBoundAsItsSettlementLeavesIt(t *testing.T) {
 	for _, shared := range []bool{false, true} {
 		t.Run(fmt.Sprintf("beside another record %t", shared), func(t *testing.T) {
 			_, small := settle(t, shared, 0)
-			if published, size := settle(t, shared, maxRecordBytes-small); !published || size != maxRecordBytes {
-				t.Fatalf("a record its settlement leaves at %d bytes, its bound of %d, published %t", size, maxRecordBytes, published)
+			if published, size := settle(t, shared, maxEvidenceBytes-small); !published || size != maxEvidenceBytes {
+				t.Fatalf("a record its settlement leaves at %d bytes, its bound of %d, published %t", size, maxEvidenceBytes, published)
 			}
-			if published, _ := settle(t, shared, maxRecordBytes-small+1); published {
+			if published, _ := settle(t, shared, maxEvidenceBytes-small+1); published {
 				t.Fatal("a record its settlement would leave one byte past its bound published")
 			}
 		})
@@ -2885,21 +2887,170 @@ func TestASettlementIsMarkedOnlyInARecordItStillFits(t *testing.T) {
 	room := 0
 	t.Run("the size its settlement leaves", func(t *testing.T) {
 		_, small, _ := settle(t, 0, false)
-		room = maxRecordBytes - small
+		room = maxEvidenceBytes - small
 	})
 	t.Run("at its bound", func(t *testing.T) {
-		if published, size, left := settle(t, room, false); published != 1 || size != maxRecordBytes || !left.SettledEmitted {
-			t.Fatalf("a record its settlement leaves at %d bytes, its bound of %d, published %d settlements, settled %t", size, maxRecordBytes, published, left.SettledEmitted)
+		if published, size, left := settle(t, room, false); published != 1 || size != maxEvidenceBytes || !left.SettledEmitted {
+			t.Fatalf("a record its settlement leaves at %d bytes, its bound of %d, published %d settlements, settled %t", size, maxEvidenceBytes, published, left.SettledEmitted)
 		}
 	})
 	t.Run("grown as its settlement goes out", func(t *testing.T) {
-		if published, size, left := settle(t, room, true); published != 1 || size > maxRecordBytes || left.SettledEmitted || !left.Overflowed {
+		if published, size, left := settle(t, room, true); published != 1 || size > maxEvidenceBytes || left.SettledEmitted || !left.Overflowed {
 			t.Fatalf("the record holds %d bytes of %d after %d settlements, settled %t, overflowed %t, want it stopped within its bound",
-				size, maxRecordBytes, published, left.SettledEmitted, left.Overflowed)
+				size, maxEvidenceBytes, published, left.SettledEmitted, left.Overflowed)
 		}
 	})
 }
 
+func TestAFullRecordOfAnEarlierBuildIsNeverOverfilled(t *testing.T) {
+	h := head{recordRunsOwner, recordRunsRepo, recordRunsNumber, recordRunsSHA}
+	stop := len(`"overflowed":true,`)
+	for _, tc := range []struct {
+		name    string
+		free    int
+		stopped bool
+	}{
+		{"with no byte free", 0, false},
+		{"a byte short of the stop's room", stop - 1, false},
+		{"with room for the stop alone", stop, true},
+		{"with room for its claim alone", 140, true},
+		{"with room for its claim and the stop", 600, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newMissedRig(t)
+			r.record(passedAppRun(h))
+			filled := func(pad int) (size int) {
+				r.put(h, func(st *State) {
+					run := st.Checks["test"]
+					run.URL = "https://example.test/" + strings.Repeat("x", pad)
+					st.Checks["test"] = run
+					raw, err := encodeRecord(st)
+					if err != nil {
+						t.Fatal(err)
+					}
+					size = len(raw)
+				})
+				return size
+			}
+			if size := filled(maxRecordBytes - tc.free - filled(0)); size != maxRecordBytes-tc.free {
+				t.Fatalf("the record holds %d bytes, want %d", size, maxRecordBytes-tc.free)
+			}
+			largest := 0
+			measure := func() {
+				entry, err := r.store.watcher.KV().WatchHandle().Get(testnats.Context(t), h.key())
+				if err != nil {
+					t.Error(err)
+					return
+				}
+				largest = max(largest, len(entry.Value()))
+			}
+			r.pub.beforePublish = measure
+			for range 4 {
+				r.settle(h)
+				measure()
+			}
+			left := getState(t, r.store, h.owner, h.repo, h.number, h.sha)
+			if largest > maxRecordBytes || left.Overflowed != tc.stopped || r.pub.count() != 0 || len(left.Checks) != 1 {
+				t.Fatalf("the record reached %d bytes of %d, stopped %t, after %d settlements, want it kept within its bound", largest, maxRecordBytes, left.Overflowed, r.pub.count())
+			}
+		})
+	}
+}
+func TestAClaimTakesNoRoomFromEvidence(t *testing.T) {
+	r := newMissedRig(t)
+	h := head{recordRunsOwner, recordRunsRepo, recordRunsNumber, recordRunsSHA}
+	r.record(passedAppRun(h))
+	size := func(st State) int {
+		raw, err := encodeRecord(&st)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return len(raw)
+	}
+	r.put(h, func(st *State) {
+		run := st.Checks["test"]
+		run.URL = "https://example.test/" + strings.Repeat("x", maxEvidenceBytes-1000-size(*st))
+		st.Checks["test"] = run
+	})
+	publish := r.claimed(h)
+	claimed := getState(t, r.store, h.owner, h.repo, h.number, h.sha)
+	pad := maxEvidenceBytes - size(claimed) + 100
+	if changed, err := r.store.update(t.Context(), h.owner, h.repo, h.number, h.sha, "", func(st *State) bool {
+		run := st.Checks["test"]
+		run.URL += strings.Repeat("x", pad)
+		st.Checks["test"] = run
+		return true
+	}); err != nil || !changed {
+		t.Fatalf("evidence that fits without its claim: changed %t, %v", changed, err)
+	}
+	if after := getState(t, r.store, h.owner, h.repo, h.number, h.sha); after.Overflowed || after.Claim == nil || size(after) <= maxEvidenceBytes || size(after) > maxRecordBytes {
+		t.Fatalf("the claimed record holds %d bytes, stopped %t, want it kept past %d with its claim", size(after), after.Overflowed, maxEvidenceBytes)
+	}
+	publish()
+	if after := getState(t, r.store, h.owner, h.repo, h.number, h.sha); r.pub.count() != 1 || !after.SettledEmitted || size(after) > maxEvidenceBytes {
+		t.Fatalf("the record whose evidence fits published %d settlements and stands settled %t at %d bytes", r.pub.count(), after.SettledEmitted, size(after))
+	}
+}
+func TestTheMarksOfAFullRecordFit(t *testing.T) {
+	size := func(st State) int {
+		raw, err := encodeRecord(&st)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return len(raw)
+	}
+	hash := strings.Repeat("a", 64)
+	st := reportingState(reportingCheck(101, "501", "failure", "2026-12-18T21:55:12Z", 1))
+	bare := size(st)
+	st.Overflowed, st.Generation = true, math.MaxUint64
+	st.Claim = &SettlementClaim{ID: strings.Repeat("a", 36), Hash: hash, Generation: math.MaxUint64, ClaimedAt: math.MaxInt64, Verify: true}
+	st.VerifiedRev, st.VerifiedStream = math.MaxUint64, math.MaxInt64
+	st.VerifyHeldRev, st.VerifyHeldStream, st.VerifyHeldAt = math.MaxUint64, math.MaxInt64, math.MaxInt64
+	st.VerifyStopped, st.VerifyStops, st.VerifyRetryAt = hash, math.MaxInt, math.MaxInt64
+	if marks := size(st) - bare; maxEvidenceBytes+marks > maxRecordBytes {
+		t.Fatalf("a full record's marks take %d bytes, past the %d kept for them", marks, maxRecordBytes-maxEvidenceBytes)
+	}
+}
+func TestAStoppedRecordKeepsAllItHeld(t *testing.T) {
+	h := head{recordRunsOwner, recordRunsRepo, recordRunsNumber, recordRunsSHA}
+	settled := func(t *testing.T, pad int) (*missedRig, State, int) {
+		r := newMissedRig(t)
+		r.record(passedAppRun(h))
+		r.put(h, func(st *State) {
+			run := st.Checks["test"]
+			run.URL = "https://example.test/" + strings.Repeat("x", pad)
+			st.Checks["test"] = run
+		})
+		r.settle(h)
+		st := getState(t, r.store, h.owner, h.repo, h.number, h.sha)
+		raw, err := encodeRecord(&st)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return r, st, len(raw)
+	}
+	_, _, small := settled(t, 0)
+	r, before, size := settled(t, maxEvidenceBytes-small)
+	if size != maxEvidenceBytes || !before.SettledEmitted || before.Claim != nil {
+		t.Fatalf("the record holds %d bytes of %d, settled %t, claim %+v, want it settled at its bound", size, maxEvidenceBytes, before.SettledEmitted, before.Claim)
+	}
+	siblingOf(t, r, nil)
+	runSummaryTick(r.store, r.pub, heldDebounce, r.logger)
+	after := getState(t, r.store, h.owner, h.repo, h.number, h.sha)
+	if raw, err := encodeRecord(&after); err != nil || len(raw) > maxRecordBytes {
+		t.Fatalf("the stopped record holds %d bytes, past the %d that no record passes: %v", len(raw), maxRecordBytes, err)
+	}
+	if !after.Overflowed || r.pub.count() != 1 {
+		t.Fatalf("a settled record with no room for another record's run stands overflowed %t after %d settlements, want it stopped", after.Overflowed, r.pub.count())
+	}
+	after.Overflowed = before.Overflowed
+	if !reflect.DeepEqual(after, before) {
+		t.Fatalf("the stop left %+v, want the record as it was", after)
+	}
+	if logged := r.logs.String(); strings.Count(logged, "head "+h.key()+"'s record would be") != 1 {
+		t.Fatalf("the stop of %s is logged %d times, want once: %s", h.key(), strings.Count(logged, "head "+h.key()), logged)
+	}
+}
 func TestARefusedWriteStopsOnlyTheRecordItSized(t *testing.T) {
 	h := head{recordRunsOwner, recordRunsRepo, recordRunsNumber, recordRunsSHA}
 	grow := func(st *State) {
@@ -2948,7 +3099,7 @@ func TestARefusedWriteStopsOnlyTheRecordItSized(t *testing.T) {
 					return
 				}
 				landed, r.store.casHook = true, nil
-				r.put(h, func(st *State) { st.Statuses, st.Claim = nil, nil; bumpGeneration(st) })
+				r.put(h, func(st *State) { st.Statuses, st.Claim = nil, nil })
 			}
 			tc.refused(t, r)
 			if after := getState(t, r.store, h.owner, h.repo, h.number, h.sha); !landed || after.Overflowed {
@@ -2957,9 +3108,10 @@ func TestARefusedWriteStopsOnlyTheRecordItSized(t *testing.T) {
 			if logged := r.logs.String(); strings.Contains(logged, "checks head stopped") {
 				t.Fatalf("a head left to settle is logged as stopped: %s", logged)
 			}
+			before := r.pub.count()
 			r.settle(h)
-			if sum, settled := latestSettlements(t, r.pub)[h.owner+"/"+h.repo]; !settled || len(sum.CheckRunDetails) != 101 {
-				t.Fatalf("the newer record settled %t with %d runs, want its own and the 100 of the other record", settled, len(sum.CheckRunDetails))
+			if sum, settled := latestSettlements(t, r.pub)[h.owner+"/"+h.repo]; !settled || r.pub.count() == before || len(sum.CheckRunDetails) != 101 {
+				t.Fatalf("the newer record published %d settlements with %d runs, want its own and the 100 of the other record", r.pub.count()-before, len(sum.CheckRunDetails))
 			}
 		})
 	}
@@ -2991,9 +3143,9 @@ func TestTheSizeCheckedIsTheSizeAVerifiedSettlementLeaves(t *testing.T) {
 	for _, others := range []*OtherRecords{nil, {Partial: []string{"other"}}} {
 		_, small := sized(others, 0)
 		for over, refused := range []bool{false, true} {
-			published, size := sized(others, maxRecordBytes-small+over)
-			if err := publicationBound("the record", contracts.Envelope{}, published); size != maxRecordBytes+over || errors.Is(err, bus.ErrTooLarge) != refused {
-				t.Fatalf("a verified settlement that keeps %+v of other records and leaves %d bytes of %d answered %v", others, size, maxRecordBytes, err)
+			published, size := sized(others, maxEvidenceBytes-small+over)
+			if err := publicationBound("the record", contracts.Envelope{}, published); size != maxEvidenceBytes+over || errors.Is(err, bus.ErrTooLarge) != refused {
+				t.Fatalf("a verified settlement that keeps %+v of other records and leaves %d bytes of %d answered %v", others, size, maxEvidenceBytes, err)
 			}
 		}
 	}
@@ -3031,11 +3183,11 @@ func TestAVerifiedRecordThatSettlesAgainIsHeldToItsBound(t *testing.T) {
 		return pub.count(), len(entry.Value()), left
 	}
 	_, small, _ := settle(t, 0)
-	published, size, left := settle(t, maxRecordBytes-small)
-	if published != 1 || size != maxRecordBytes || !left.SettledEmitted || left.SettledHash == "" || left.Others != nil {
-		t.Fatalf("a verified record its settlement leaves at %d bytes, its bound of %d, published %d settlements, settled %t", size, maxRecordBytes, published, left.SettledEmitted)
+	published, size, left := settle(t, maxEvidenceBytes-small)
+	if published != 1 || size != maxEvidenceBytes || !left.SettledEmitted || left.SettledHash == "" || left.Others != nil {
+		t.Fatalf("a verified record its settlement leaves at %d bytes, its bound of %d, published %d settlements, settled %t", size, maxEvidenceBytes, published, left.SettledEmitted)
 	}
-	published, _, left = settle(t, maxRecordBytes-small+1)
+	published, _, left = settle(t, maxEvidenceBytes-small+1)
 	if published != 0 || left.SettledEmitted || !left.Overflowed {
 		t.Fatalf("a verified record its settlement would leave one byte past its bound published %d settlements, settled %t, overflowed %t, want it refused", published, left.SettledEmitted, left.Overflowed)
 	}

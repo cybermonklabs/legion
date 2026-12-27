@@ -37,6 +37,10 @@ The three share one module, which pins their dependency versions, and one image;
   That evidence stays apart from the fields that earlier builds, the hash and the readiness rule read, and joins every later report as a present record would: a kept queued or running run still holds the head, also after a restart, and a kept run that no present record holds is unresolved until one holds it again or the projection replaces it.
   The loss of a record therefore settles nothing by itself; where that record was damaged, incomplete or overflowed, its runs were never all known, so the head's own census becomes incomplete.
   A record without room for that evidence overflows, as one past any other bound does, and nothing is dropped to make it fit.
+  No write leaves a record past 384 KiB (`maxRecordBytes`).
+  A head's evidence, its record without the claim, verification and stop marks, is held to a KiB less (`maxEvidenceBytes`), so that those marks always fit beside it.
+  An earlier build may have left a record between the two: its head stops at its next claim, review or evidence, and where not even the stop fits, the write is refused and the record stays as it was.
+  A refused write stops the head only at the record it was refused for, since a newer record may fit: the stop is part of that write, or compares the whole record that was read.
   The summary loop makes no pass until its copy of the bucket has loaded, nor while that copy is too stale to serve, since a head read beside records that are not in it would be reported without them.
   Incomplete records cannot take the carried-head shortcut; an existing successful full-head reconciler listing, with the head's completed suites, goes into every record of a head that has an incomplete one, or that remembers one whose runs were never all known, the incomplete ones last, so a write that fails leaves the listing owed.
   Each record that listing completes says so (`State.Listed`): a record made anew under the same key does not, so another record's doubt about the lost one stands until a listing answers it.

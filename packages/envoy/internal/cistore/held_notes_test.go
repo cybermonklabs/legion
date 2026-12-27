@@ -50,9 +50,9 @@ func TestANotePastTheRecordBoundGivesWay(t *testing.T) {
 					}
 				}
 			}
-			n := sort.Search(1<<16, func(n int) bool { return sizeWith(t, s, h, fill(n+1)) > maxRecordBytes })
+			n := sort.Search(1<<16, func(n int) bool { return sizeWith(t, s, h, fill(n+1)) > maxEvidenceBytes })
 			if n == 1<<16 {
-				t.Fatalf("%d job attempts fit the record's %d-byte bound; the test needs it past", n, maxRecordBytes)
+				t.Fatalf("%d job attempts fit the record's %d-byte bound; the test needs it past", n, maxEvidenceBytes)
 			}
 			if _, err := s.update(t.Context(), h.owner, h.repo, h.number, h.sha, "", func(st *State) bool {
 				fill(n)(st)
