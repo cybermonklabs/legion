@@ -36,9 +36,6 @@ export const SHAPES: Readonly<Record<string, Shape>> = {
 
 export const A_BLOCKS = ["q1", "q2", "q3"] as const;
 
-/** One question-map read, sent directly or as a member of a reference-reads request. A source
- *  counts against only the document its successful answer names. Failed or refused reads,
- *  bodyless 304s and sources that name no document count against null. */
 export interface MapRequest {
   readonly kind: string;
   readonly id: string;
@@ -52,8 +49,6 @@ export interface MapRequest {
 const FILLER =
   "the ledger and the mirror each keep a clock of their own, and a reader compares the two. ";
 
-/** A spec of exactly `bytes` bytes: a heading, prose, and the question blocks `blocks`. The prose
- *  writes no `#` and no word shaped like an issue key, so the spec cites nothing. */
 export function specOf(title: string, bytes: number, blocks: readonly string[]): string {
   const head = `# ${title}\n\n`;
   const tail = blocks.map((id) => `${questionBlock(id)}\n`).join("\n");
@@ -83,7 +78,6 @@ export function commentBody(shape: Shape, index: number): string {
     : `Note ${index}: the fix landed in #${6224 + before}.`;
 }
 
-/** Records reads at send time and marks them answered only after their response is decoded. */
 export function recordMapRequests(page: Page): MapRequest[] {
   const sent: MapRequest[] = [];
   const byRequest = new Map<Request, { entry: MapRequest; index: number | null }[]>();
@@ -172,7 +166,6 @@ function askIdOf(reference: string): string {
   return reference.slice(reference.lastIndexOf("/") + 1);
 }
 
-/** The page address of the ask a question map's `reference` names, on issue `key`. */
 export function askHref(key: string, reference: string): string {
   return `/issues/${key}/asks/${askIdOf(reference)}`;
 }
@@ -181,7 +174,6 @@ export function questionBlock(id: string): string {
   return `:::ask{#${id} urgency="med" multiple="false"}\nWhich way does ${id} settle?\n\n- Yes\n- No\n:::`;
 }
 
-/** Wait on the real server, not the page clock: a version can precede its settled block asks. */
 export async function settledQuestions(document: string, blocks: readonly string[]) {
   const read = async () => (await getDocumentQuestions(document)).questions ?? [];
   await expect
@@ -209,8 +201,6 @@ interface ShownText {
 
 const SECOND_QUOTE = "The second document keeps its own ledger.";
 
-/** Writes issue A and its second document, and answers the four texts the page draws with their
- *  settled ask links (`texts`). `ciShape` adds the CI shape's comments and plain asks first. */
 export async function seedQuestionPage(ciShape: boolean) {
   const shape = SHAPES.ci;
   await createProject({ key: "CORE", name: "Core" });
@@ -253,8 +243,6 @@ export async function seedQuestionPage(ciShape: boolean) {
   return { a, second, texts };
 }
 
-/** The href of the one `reference` link `scope` draws, or null where the wait ends with no such
- *  link or with several, so a row can still write its evidence before it asserts. */
 export async function linkHref(scope: Locator, reference: string): Promise<string | null> {
   const links = scope.locator(`a[data-dispatch-ref="${reference}"]`);
   const deadline = Date.now() + expectTimeout;
