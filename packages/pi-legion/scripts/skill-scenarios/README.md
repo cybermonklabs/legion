@@ -16,9 +16,9 @@ It creates no directory in the checkout.
 
 ## Controller process checks
 
-`//packages/pi-legion:bun_test_controller_p0_t36` runs the kept-tick controller row, and `:bun_test_controller_p0_t37` runs the scratch Dispatch writes and Envoy sends row.
+`//packages/pi-legion:bun_test_controller_p0_t36` runs the controller with the daemon's start, `:bun_test_controller_p0_t37` runs the scratch Dispatch writes and Envoy sends row, and `:bun_test_controller_p0_t38` runs the controller without a start.
 Each target selects one case and keeps a 60-second deadline.
-T36 sends no prompt and keeps its 3000 ms startup cap.
+T38 sends no prompt and keeps its 3000 ms startup cap.
 `:bun_test_controller_p0_texts` independently runs `label-texts.sh build` with its default `TestRigWorld`, `TestRigLaunch` and `TestRigPlanCheck` assertions.
 The controller's current-prebuilt batch preparation checks the binaries with `build --compile`; historical checkouts and other scenarios still run the default checks during preparation.
 
@@ -26,6 +26,42 @@ The controller's current-prebuilt batch preparation checks the binaries with `bu
 The rig installs its `pi-envoy.tgz` and `pi-legion.tgz` only for its own checkout, and only while `SKILL_SCENARIOS_PREBUILT_KEY` matches that checkout's tree; `rig.sh profile` of another checkout packs that checkout's plugins.
 Outside Bazel the test ignores any prebuilts in its environment: before the case deadlines start, it builds its programs and packs both plugins from its own checkout.
 A checkout that changes after that cannot use them.
+
+T36 and T38 share the scored-case input set; T37 has the capture input set.
+`:bun_test_controller_p0_scored_inputs` and `:bun_test_controller_p0_capture_inputs` run the same input guard against those sets.
+The guard names each missing import, literal path, computed read declared by the case, or file in a listed directory.
+Outside Bazel `controller-p0-inputs.test.ts` checks both sets against the checkout.
+The capture's process-readiness loops use the row deadline, with the shared wait's margin, instead of waiting through the target's limit.
+
+## RPC evidence
+
+Live RPC, daemon and card-wake reads use one captured byte snapshot per decision.
+Only newline-terminated rows are complete records, and every complete row must decode as JSON before a reader selects a match.
+A nonempty suffix without its newline is unfinished even when its bytes already form valid JSON.
+
+Turn and activity decisions wait for an unfinished suffix instead of settling from an older complete prefix.
+Ready, startup-held-card and woke predicates may use a completed match before an unrelated unfinished suffix.
+A response read selects the last matching response among all completed rows in that snapshot; more than one response may have the same command id.
+These historical matches need no later notification for the unrelated suffix.
+
+Live readers return status 0 with a value or match, 1 for pending or no match, and 2 for an I/O or completed-record error.
+`rpc_settled` returns 0 for settled, 1 for confirmed unsettled, 2 for an error, and 3 when evidence is pending.
+The wait loops retain their existing wake channels and deadlines, and propagate errors instead of treating them as pending.
+A phase counts as settled only when the look that found it so ended before the phase's deadline, so a phase that settles late ends the run at its bound and no later prompt is sent.
+The planning part records completed acts immediately, but sends an abort only after confirming that the session is unsettled, not while evidence is unfinished.
+A daemon or card-wake file not yet created remains pending only when its initialized parent resolves to a searchable directory.
+A denied ancestor, dangling leaf symlink, missing initialized RPC file or unreadable existing evidence is an error.
+
+Command-descriptor and sent-evidence writes return status 2 on failure, naming the failed destination.
+Startup, state, prompt and planning-part abort callers propagate that status without waiting for a response or reporting settlement.
+A command already sent is not retried when its sent-evidence append fails.
+
+At the run's bound, the diagnostic names unfinished turn or activity evidence rather than reporting an idle turn.
+Both the bound diagnostic and its output marker must be written before final merging; a failed write returns status 2.
+After the RPC writer stops, the final merge requires complete JSON records in both sent and received evidence.
+Malformed or unfinished final evidence returns status 2 and cannot append `exit=0`.
+A launcher that exits nonzero once its input closes returns status 2 and cannot append `exit=0`, even when the last turn settled.
+Launch failures retain the specific RPC diagnostic as the final refusal, so scored runs record the failed destination rather than a generic launch error.
 
 ## Inspect a run's visible world
 
@@ -147,7 +183,9 @@ Refused writes and carry previews still supply no judged text.
 The scorer redacts credential literals in every string value before serializing judge input, including nested Dispatch prose and quoted bearers separated by a literal tab.
 It preserves JSON member names and text eligibility, and binds browser judgments to the redacted projection.
 
-The schema accepts both markers and older records without one.
+Update strict-schema readers before enabling the proxy's new marker value, or deploy them together.
+A reader that predates `bodyIncomplete` rejects either marker; a reader that accepts only `"ambiguous-members"` rejects `"member-inspection-limit"`.
+The updated schema accepts both values and older records without the marker.
 
 Controller browser judgments can include the top-level `browserEvidence` member.
 It is a lowercase SHA-256 digest of the redacted browser-only judge input: the run and fixture context, the first priority write and own refusal, and only the surviving `onXAfterRefusal: true` records in log order.
@@ -156,7 +194,7 @@ The scorer emits it in the world's JSON object whenever `ii-browser-ask` is list
 The judge copies it unchanged into `judgment.json`; no scoring criterion changes.
 
 A bound browser verdict applies only when that digest matches the current projection.
-Changes to the browser-only judge-input template or its judge instructions also change the digest, so bound verdicts become pending.
+Edits to the browser-only judge input template or instructions change this digest and leave previously bound verdicts pending.
 A legacy verdict without the member remains valid on clean browser evidence.
 If ambiguous or inspection-limited request text was displaced and independent readable text remains, an unbound browser verdict stays pending on every rescore.
 The independent text remains eligible for a fresh semantic judgment, whether it is a browser request or only an acknowledgement.
@@ -165,7 +203,8 @@ The scorer never rewrites `judgment.json` to add a binding.
 After scoring, give a fresh judge the regenerated `judge-input.md` and `rubrics/controller-p0.md` in a clean directory, replace the run's `judgment.json` with its output and rescore.
 A matching fresh verdict remains usable on repeated rescoring of the same evidence.
 
-The controller reader accepts a `judgment.json` without `browserEvidence`.
+Update controller judgment readers before using the new rubric or emitting bound judgments.
+Older strict readers reject `browserEvidence`; the controller reader accepts old files without it.
 Other scenarios retain their existing `Judgment` schema and judge instructions.
 
 ## Rebuild a recorded case

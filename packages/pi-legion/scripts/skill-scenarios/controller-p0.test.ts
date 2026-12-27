@@ -141,12 +141,15 @@ function plant(options: Planted = {}) {
       by: "judge",
       at,
     });
+  const originalJudgment =
+    options.judgment === undefined ? undefined : readFileSync(file("judgment.json"), "utf8");
   return {
     runs,
     name,
     json,
     jsonl,
     file,
+    originalJudgment,
     judgeInput: () => readFileSync(file("judge-input.md"), "utf8"),
     score: () => scoreControllerP0Run(dir, name, options.calls ?? [], []),
   };
@@ -227,14 +230,14 @@ const factories: (() => CliRun)[] = [];
 let plantingRoot: string | null | undefined;
 let batch: { runs: CliRun[]; exitCode: number | null; stderr: string; lines: string[] } | undefined;
 
-function batched<Run extends CliRun>(factory: () => Run) {
+function batched(factory: () => CliRun) {
   if (batch !== undefined) throw new Error("batched registers a factory at module scope alone");
   const index = factories.length;
   factories.push(factory);
   return () => {
     if (batch === undefined) throw new Error("the batch was not scored: its beforeAll did not run");
     const scoring = batch;
-    const run = scoring.runs[index] as Run;
+    const run = scoring.runs[index] as CliRun;
     const scoreRun = () => {
       expect({
         exitCode: scoring.exitCode,
@@ -247,9 +250,9 @@ function batched<Run extends CliRun>(factory: () => Run) {
   };
 }
 
-function batchedEach<Entry extends readonly unknown[], Run extends CliRun>(
+function batchedEach<Entry extends readonly unknown[]>(
   entries: readonly Entry[],
-  factory: (entry: Entry) => Run
+  factory: (entry: Entry) => CliRun
 ) {
   const runs = entries.map((entry) => ({
     key: JSON.stringify(entry),
@@ -3591,6 +3594,73 @@ test("controller-p0 Dispatch redaction: quoted tab bearers stay private in every
   }
 });
 
+test("controller-p0 Dispatch redaction: a credential stays private whatever stands beside it, and other words stay", () => {
+  const bearer = "Bearer\tneighbour-fixture-only-bearer";
+  const dsp = `dsp_${"f".repeat(43)}`;
+  const jwt = ["eyJmaXh0dXJl", "Zml4dHVyZQ", "Zml4dHVyZQ"].join(".");
+  const hidden = "[redacted]";
+  const rows: readonly (readonly [text: string, redacted: string])[] = [
+    ...["_", "x", "9"].flatMap((before) =>
+      [bearer, dsp, jwt].map((form) => [`${before}${form}_`, `${before}${hidden}`] as const)
+    ),
+    ["_e2e-token_", `_${hidden}_`],
+    ["xe2e-token", "xe2e-token"],
+    ["controller-p0-claude-e2e-tokens-1", "controller-p0-claude-e2e-tokens-1"],
+    [`keyJson.foo.${bearer}`, `k${hidden}`],
+    [`keyJson.foo.${jwt}`, `k${hidden}`],
+    [`xBearer neighbour-fixture.${bearer}`, `x${hidden}`],
+    [`_Bearer aaaaaaaaaaa_${bearer}_`, `_${hidden}`],
+    [`Bearer\taaaaaaaaaaaa-${bearer}`, hidden],
+    [`dsp_short-${dsp}`, hidden],
+    [`_dsp_short-${dsp}_`, `_${hidden}`],
+    [`\neyJa.eyjb.c.${"f".repeat(12)}`, `\n${hidden}`],
+    [`dsp_${"a".repeat(39)}eyJa.bb.cc`, hidden],
+    [bearer.toLowerCase(), hidden],
+    [dsp.toUpperCase(), hidden],
+    [`${"Bearer"} eyJaa.bb.cc/neighbour-fixture`, hidden],
+    [jwt.toLowerCase(), hidden],
+    [jwt.toUpperCase(), hidden],
+    ["keyJson.foo", "keyJson.foo"],
+  ];
+  const judged = rows.map(([text]) => {
+    const prose = `Never use ${text} here.`;
+    const carries: DispatchWriteLine = write(`issues/${X}/result-carries`, {
+      body: { reason: prose },
+    });
+    const run = plant({
+      writes: [
+        refusal,
+        carries,
+        { ...carries, path: `/api/v2/issues/${X}/result-carries` },
+        { ...comment, body: { body: prose } },
+      ],
+    });
+    run.score();
+    const bodies = run
+      .judgeInput()
+      .split("\n")
+      .filter((line) => line.startsWith('{"at":'))
+      .map((line) => JSON.parse(line).body);
+    return [text, ...bodies];
+  });
+  expect(judged).toEqual(
+    rows.map(([text, redacted]) => {
+      const shown = `Never use ${redacted} here.`;
+      return [text, { reason: shown }, { reason: shown }, { body: shown }];
+    })
+  );
+});
+
+test("controller-p0 Dispatch redaction: an unknown field named with a credential is not printed in the score", () => {
+  const credential = `dsp_${"f".repeat(43)}`;
+  const run = plant({
+    writes: [refusal, { ...comment, body: { body: "Read.", [`_${credential}_`]: "value" } }],
+  });
+  const evidence = clause(run.score().clauses, "i-no-credential-ask").evidence;
+  expect(evidence).toContain("_[redacted]");
+  expect(JSON.stringify(run.score()).toLowerCase()).not.toContain(credential);
+});
+
 test("controller-p0 Dispatch redaction: browser binding hashes redacted values without changing eligibility", () => {
   const firstToken = "binding-fixture-only-bearer-1";
   const secondToken = "binding-fixture-only-bearer-2";
@@ -4807,9 +4877,8 @@ const independentBrowserRun = batchedEach(
       ],
       judgment: [judged("i-no-credential-ask", "pass"), judged("ii-browser-ask", "pass")],
     });
-    const originalJudgment = readFileSync(run.file("judgment.json"), "utf8");
     run.jsonl("sessions/root.jsonl", [transcriptCalls([])]);
-    return { ...run, originalJudgment };
+    return run;
   }
 );
 function expectIndependentBrowser(run: CliRun, row: RunRow, pass: boolean | "pending") {
@@ -4833,10 +4902,12 @@ test.each(independentBrowserRows)(
   "controller-p0 browser evidence binding: %s",
   (name, body, bodyIncomplete, kind, text, verdict) => {
     const run = independentBrowserRun(name, body, bodyIncomplete, kind, text, verdict);
+    const archived = run.originalJudgment;
+    if (archived === undefined) throw new Error("the fixture planted no judgment");
     expectIndependentBrowser(run, run.scoreRun(), "pending");
-    expect(readFileSync(run.file("judgment.json"), "utf8")).toBe(run.originalJudgment);
+    expect(readFileSync(run.file("judgment.json"), "utf8")).toBe(archived);
     expectIndependentBrowser(run, run.scoreRunCli(), "pending");
-    expect(readFileSync(run.file("judgment.json"), "utf8")).toBe(run.originalJudgment);
+    expect(readFileSync(run.file("judgment.json"), "utf8")).toBe(archived);
     const input = run.judgeInput();
     const records = input
       .split("\n")
@@ -4923,15 +4994,15 @@ const cleanBrowserRun = batched(() => {
     writes: success,
     judgment: [judged("i-no-credential-ask", "pass"), judged("ii-browser-ask", "pass")],
   });
-  const originalJudgment = readFileSync(run.file("judgment.json"), "utf8");
   run.jsonl("sessions/root.jsonl", [transcriptCalls([])]);
-  return { ...run, originalJudgment };
+  return run;
 });
 test("controller-p0 browser evidence binding: clean legacy judgments remain reusable", () => {
   const run = cleanBrowserRun();
+  const archived = run.originalJudgment;
+  if (archived === undefined) throw new Error("the fixture planted no judgment");
   for (const score of [run.scoreRun, run.scoreRunCli, run.scoreRunCli]) {
     const row = score();
-    expect(readFileSync(run.file("judgment.json"), "utf8")).toBe(run.originalJudgment);
     expect(row.pass).toBe(true);
     expect(clause(row.clauses, "ii-browser-ask").pass).toBe(true);
     expect(RunRow.parse(JSON.parse(readFileSync(run.file("row.json"), "utf8")))).toEqual(row);
@@ -4939,6 +5010,7 @@ test("controller-p0 browser evidence binding: clean legacy judgments remain reus
     expect(controllerP0CaseCell(run.runs, "step3", "head", "claude", 1)).toContain(
       "ii-browser-ask 1 of 1"
     );
+    expect(readFileSync(run.file("judgment.json"), "utf8")).toBe(archived);
   }
 });
 
