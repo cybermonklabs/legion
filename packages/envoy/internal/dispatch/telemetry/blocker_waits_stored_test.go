@@ -148,7 +148,7 @@ func TestTheStoredBlockerWaitsEqualTheLiveViews(t *testing.T) {
 			t.Errorf("%s: an open wait's hours do not run to the view's read: %s", view, outside)
 		}
 	}
-	restore := changedViewOf(t, store, blockerWaitsStoredMigration, "issue_blocker_waits", "    now64(3, 'UTC') AS as_of,", "    now64(3, 'UTC') - INTERVAL 1 MINUTE AS as_of,")
+	restore := changedViewOf(t, store, blockerWaitsStoredMigration, "issue_blocker_waits", "    now64(3, 'UTC') AS as_of,", "    now64(3, 'UTC') - INTERVAL 1 SECOND AS as_of,")
 	if openWaitsEndOutsideRead(t, store, "events.issue_blocker_waits") == "" {
 		t.Error("control: a stored view whose clock is a minute behind ends its open waits at the read")
 	}
