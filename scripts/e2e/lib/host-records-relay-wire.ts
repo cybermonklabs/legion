@@ -52,6 +52,15 @@ export class Relay {
     this.receiptObserver = observer;
     return () => { this.receiptObserver = undefined; };
   }
+  /** The turn that runs a held prompt. A start or a restart can run turns of its own before that prompt's turn. */
+  heldTurn(session: string, prompt: string): Promise<Json> {
+    return until(`the turn that runs ${prompt}`, () => {
+      const rows = this.turns.filter((row) => row.session === session);
+      const shown = rows.some(({ frame }) => frame.kind === "message" && JSON.stringify(frame.message).includes(prompt));
+      const latest = rows.findLast(({ frame }) => frame.kind === "turn");
+      return shown && latest?.frame.running === true && latest.frame.stoppable === true ? latest : undefined;
+    });
+  }
   async post(base: string, path: string, body: Json, person = false): Promise<Json> {
     const response = await fetch(`${base}${path}`, { method: "POST", headers: { "content-type": "application/json", ...(person ? { "X-Dispatch-User": "host-records-proof" } : {}) }, body: JSON.stringify(body), signal: AbortSignal.timeout(30_000) });
     const raw = await response.text();
