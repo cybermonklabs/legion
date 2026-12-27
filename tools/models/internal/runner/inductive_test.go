@@ -466,7 +466,8 @@ func TestCIPartsRunOnlyTheirOwnChecks(t *testing.T) {
 		{"proof", "inductive", []string{"proved inductive PASS"}, 0},
 		{"hold", "hold", []string{"mutex simulate PASS"}, 0},
 		{"unconfirmed hold", "hold", []string{"simulate NORESULT"}, 1},
-		{"witness", "witness", []string{"reached simulate PASS", "simulate PASS"}, 0},
+		{"witness", "witness", []string{"mutex simulate PASS", "reached simulate PASS", "simulate PASS"}, 0},
+		{"unconfirmed witness", "witness", []string{"simulate NORESULT"}, 1},
 		{"caught fault", "faults", []string{"proved planted simulate PASS"}, 0},
 		{"escaped fault", "faults", []string{"proved planted simulate NOTRUN"}, 3},
 	} {
@@ -490,7 +491,7 @@ func TestCIPartsRunOnlyTheirOwnChecks(t *testing.T) {
 					}
 					return checker.Output{}
 				}
-				if tc.name == "unconfirmed hold" {
+				if strings.HasPrefix(tc.name, "unconfirmed ") {
 					return checker.Output{Text: "checker did not report a model verdict"}
 				}
 				return capture(ctx, c)

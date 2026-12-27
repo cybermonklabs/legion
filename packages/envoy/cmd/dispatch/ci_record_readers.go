@@ -13,6 +13,12 @@ func ciRecordReaders(client *envoybus.Publisher, scanClock clock.Clock) (window,
 	return delivery.NewHubCIRecords(client, false, nil), delivery.NewHubCIRecords(client, true, scanClock)
 }
 
+func startCIRecordRevisions(ctx context.Context, client *envoybus.Publisher) *envoybus.CIRecordRevisions {
+	revisions := client.CIRecordRevisions(clock.Real())
+	go revisions.Run(ctx)
+	return revisions
+}
+
 type ciRecordStamps struct{ records delivery.CIRecords }
 
 func (s ciRecordStamps) Stamp(ctx context.Context, owner, repo, number, sha string) (api.CIStamp, bool, error) {

@@ -124,17 +124,21 @@ func TestCIRecordReadsAnswerTheStoredBytesOfEverySpelling(t *testing.T) {
 	require.Empty(t, absent)
 }
 
-func TestTheCIRecordWatchDeliversWritesAfterItAttaches(t *testing.T) {
+func TestTheCIRecordWatchReadsWhatTheBucketHoldsThenDeliversLaterWrites(t *testing.T) {
 	t.Parallel()
 	publisher, js := readRig(t)
 	bucket, err := js.CreateKeyValue(&nats.KeyValueConfig{Bucket: bus.CIStateBucket, TTL: time.Hour, Storage: nats.MemoryStorage})
 	require.NoError(t, err)
-	_, err = bucket.Put("acme.widgets.pr1.before", []byte("before"))
+	heldAt, err := bucket.Put("acme.widgets.pr1.before", []byte("before"))
 	require.NoError(t, err)
+	var held []CIRecordWrite
 	stopped := errors.New("the writer stopped the watch")
 	attached, writes, ended := make(chan time.Duration, 1), make(chan CIRecordWrite, 1), make(chan error, 1)
 	go func() {
-		ended <- publisher.WatchCIRecords(testwait.Context(t), func(maxAge time.Duration) error {
+		ended <- publisher.WatchCIRecords(testwait.Context(t), func(record CIRecordWrite) error {
+			held = append(held, record)
+			return nil
+		}, func(maxAge time.Duration) error {
 			attached <- maxAge
 			return nil
 		}, func(write CIRecordWrite) error {
@@ -143,6 +147,11 @@ func TestTheCIRecordWatchDeliversWritesAfterItAttaches(t *testing.T) {
 		})
 	}()
 	require.Equal(t, time.Hour, testwait.Receive(t, "the watch to attach", attached))
+	require.Len(t, held, 1, "the watch attached before it had read each record the bucket held")
+	require.Equal(t, "acme.widgets.pr1.before", held[0].Key)
+	require.Equal(t, []byte("before"), held[0].Value)
+	require.Equal(t, heldAt, held[0].Revision)
+	require.False(t, held[0].Created.IsZero())
 	revision, err := bucket.Put("acme.widgets.pr2.after", []byte("after"))
 	require.NoError(t, err)
 	write := testwait.Receive(t, "the write after the watch attached", writes)
@@ -151,6 +160,12 @@ func TestTheCIRecordWatchDeliversWritesAfterItAttaches(t *testing.T) {
 	require.Equal(t, revision, write.Revision)
 	require.ErrorIs(t, testwait.Receive(t, "the watch to end with its writer's error", ended), stopped)
 	cancelled, cancel := context.WithCancel(testwait.Context(t))
-	err = publisher.WatchCIRecords(cancelled, func(time.Duration) error { cancel(); return nil }, func(CIRecordWrite) error { return nil })
+	dropped := func(CIRecordWrite) error { return nil }
+	err = publisher.WatchCIRecords(cancelled, dropped, func(time.Duration) error { cancel(); return nil }, dropped)
 	require.NoError(t, err)
+	err = publisher.WatchCIRecords(testwait.Context(t), func(CIRecordWrite) error { return stopped }, func(time.Duration) error {
+		t.Error("the watch attached although its first read failed")
+		return nil
+	}, dropped)
+	require.ErrorIs(t, err, stopped)
 }

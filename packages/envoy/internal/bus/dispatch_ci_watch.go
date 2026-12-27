@@ -9,8 +9,12 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 )
 
+const dispatchCIRecordKeys = "*.*.*.*"
+
 // WatchDispatchCIRecords follows put records on one connection until it is replaced or ctx ends.
-func WatchDispatchCIRecords(ctx context.Context, client *Client, attached func(time.Duration) error, write func(string, []byte, uint64, time.Time) error) error {
+// Once the watch is attached it hands held each record the bucket holds, then calls attached.
+func WatchDispatchCIRecords(ctx context.Context, client *Client, held func(string, []byte, uint64, time.Time) error,
+	attached func(time.Duration) error, write func(string, []byte, uint64, time.Time) error) error {
 	changed := client.ConnectionChanged()
 	conn := client.Connection()
 	if conn == nil || !conn.IsConnected() {
@@ -28,7 +32,7 @@ func WatchDispatchCIRecords(ctx context.Context, client *Client, attached func(t
 	}
 	watching, stop := context.WithCancel(ctx)
 	defer stop()
-	watcher, err := kv.WatchKeys(watching, "*.*.*.*", jetstream.UpdatesOnly(), jetstream.IgnoreDeletes())
+	watcher, err := kv.WatchKeys(watching, dispatchCIRecordKeys, jetstream.UpdatesOnly(), jetstream.IgnoreDeletes())
 	if err != nil {
 		return fmt.Errorf("watch the CI records: %w", err)
 	}
@@ -36,6 +40,9 @@ func WatchDispatchCIRecords(ctx context.Context, client *Client, attached func(t
 		_ = watcher.Stop()
 		go DrainWatcher(watcher)
 	}()
+	if err := readDispatchCIRecords(ctx, kv, held); err != nil {
+		return err
+	}
 	if err := attached(state.MaxAge); err != nil {
 		return err
 	}
@@ -56,6 +63,35 @@ func WatchDispatchCIRecords(ctx context.Context, client *Client, attached func(t
 				if err := write(entry.Key(), entry.Value(), entry.Revision(), entry.Created()); err != nil {
 					return err
 				}
+			}
+		}
+	}
+}
+
+func readDispatchCIRecords(ctx context.Context, kv KeyValue, held func(string, []byte, uint64, time.Time) error) error {
+	reading, stop := context.WithCancel(ctx)
+	defer stop()
+	watcher, err := kv.WatchKeys(reading, dispatchCIRecordKeys, jetstream.IgnoreDeletes())
+	if err != nil {
+		return fmt.Errorf("read the CI records the bucket holds: %w", err)
+	}
+	defer func() {
+		_ = watcher.Stop()
+		go DrainWatcher(watcher)
+	}()
+	for {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case entry, open := <-watcher.Updates():
+			if !open {
+				return errors.New("the read of the CI records the bucket holds ended before it had read every record")
+			}
+			if entry == nil {
+				return nil
+			}
+			if err := held(entry.Key(), entry.Value(), entry.Revision(), entry.Created()); err != nil {
+				return err
 			}
 		}
 	}

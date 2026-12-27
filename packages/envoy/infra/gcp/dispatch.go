@@ -158,9 +158,10 @@ type DispatchArgs struct {
 	AgentSecretsUrl      string `pulumi:"agentSecretsUrl,optional"`
 	AgentSecretsAudience string `pulumi:"agentSecretsAudience,optional"`
 
-	BrokerUrl         string `pulumi:"brokerUrl,optional"`
-	BrokerProxyUrl    string `pulumi:"brokerProxyUrl,optional"`
-	BrokerCaConfigMap string `pulumi:"brokerCaConfigMap,optional"`
+	BrokerUrl            string  `pulumi:"brokerUrl,optional"`
+	BrokerProxyUrl       string  `pulumi:"brokerProxyUrl,optional"`
+	BrokerCaConfigMap    string  `pulumi:"brokerCaConfigMap,optional"`
+	BrokerServiceAccount *string `pulumi:"brokerServiceAccount,optional"`
 
 	OidcAudience string `pulumi:"oidcAudience,optional"`
 	OidcIssuer   string `pulumi:"oidcIssuer,optional"`
@@ -273,6 +274,10 @@ func (a *DispatchArgs) Annotate(an infer.Annotator) {
 			"Unset or empty keeps _INBOX. Set, it must equal _INBOX_envoy.dispatch.<hostname in listener spelling>. "+
 			"The app receives ENVOY_MACHINE_ID from hostname; the listener retains its own inbox configuration. "+
 			"Configure only after the hub grants Dispatch this reply root. clusterOnly refuses this input.")
+	an.Describe(&a.BrokerServiceAccount,
+		"Google service account already served by the broker as dispatch-writer. "+
+			"Set with brokerUrl, brokerProxyUrl and brokerCaConfigMap. "+
+			"Sets DISPATCH_BROKER_SERVICE_ACCOUNT in the app container without granting permissions.")
 	an.Describe(&a.SharedAgentToken,
 		"Whether to give Dispatch a shared agent token. "+
 			"When true (the default when unset), the component generates the RandomPassword "+
@@ -519,6 +524,9 @@ func dispatchSeededInput(args *DispatchArgs) (string, bool) {
 	}
 	if args.PriorityClassName != nil && bus.HoldsSeed(*args.PriorityClassName) {
 		return "priorityClassName", true
+	}
+	if args.BrokerServiceAccount != nil && bus.HoldsSeed(*args.BrokerServiceAccount) {
+		return "brokerServiceAccount", true
 	}
 	if args.Namespace != nil && bus.HoldsSeed(*args.Namespace) {
 		return "namespace", true
@@ -958,6 +966,7 @@ func dispatchClusterOnlyRefusals(args *DispatchArgs) []dispatchInput {
 		{"brokerUrl", args.BrokerUrl != ""},
 		{"brokerProxyUrl", args.BrokerProxyUrl != ""},
 		{"brokerCaConfigMap", args.BrokerCaConfigMap != ""},
+		{"brokerServiceAccount", args.BrokerServiceAccount != nil},
 		{"oidcAudience", args.OidcAudience != ""},
 		{"oidcIssuer", args.OidcIssuer != ""},
 		{"sessionMoveConsumers", len(args.SessionMoveConsumers) != 0},

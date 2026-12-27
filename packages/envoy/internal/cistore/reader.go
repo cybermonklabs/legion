@@ -18,10 +18,12 @@ import (
 )
 
 type Reader struct {
-	bucket  bus.KeyValue
-	settler bool
-	clock   clock.Clock
-	maxAge  atomic.Int64
+	bucket   bus.KeyValue
+	settler  bool
+	clock    clock.Clock
+	mu       sync.Mutex
+	maxAge   time.Duration
+	maxAgeAt time.Time
 }
 
 type readerOpts struct {
@@ -37,8 +39,9 @@ func WithSettlerLookup() ReaderOption {
 	}
 }
 
-// WithReaderClock sets the clock a settler lookup's key scan, bounded by RecordWait, is timed on,
-// clock.Real() by default and when c is nil.
+// WithReaderClock sets the clock a settler's reader reads the time on, clock.Real() by default and
+// when c is nil: the moment past which it leaves a key out of its fold (pastMaxAge), when it reads
+// the bucket's MaxAge again (every revisionsProbeEvery), and its wait for a head's keys.
 func WithReaderClock(c clock.Clock) ReaderOption {
 	return func(o *readerOpts) {
 		if c != nil {
@@ -150,6 +153,7 @@ func (r *Reader) settlerHead(ctx context.Context, owner, repo, number, sha strin
 func (r *Reader) HeadRecords(ctx context.Context, owner, repo, number, sha string) ([]cievidence.StoredRecord, time.Duration, error) {
 	key := Key(owner, repo, number, sha)
 	if !r.settler {
+		countRead(ctx, 0, 1)
 		entry, err := r.bucket.GetFromLeader(ctx, key)
 		if errors.Is(err, nats.ErrKeyNotFound) {
 			return nil, 0, nil
@@ -163,12 +167,14 @@ func (r *Reader) HeadRecords(ctx context.Context, owner, repo, number, sha strin
 	if err != nil || len(scanned) == 0 {
 		return nil, 0, err
 	}
-	maxAge, err := r.bucketMaxAge()
+	maxAge, err := r.bucketMaxAge(ctx)
 	if err != nil {
 		return nil, 0, err
 	}
+	now := r.clock.Now()
 	records := make([]cievidence.StoredRecord, 0, len(scanned))
 	for _, found := range scanned {
+		countRead(ctx, 0, 1)
 		entry, err := r.bucket.GetFromLeader(ctx, found.Key())
 		if errors.Is(err, nats.ErrKeyNotFound) {
 			continue
@@ -176,30 +182,65 @@ func (r *Reader) HeadRecords(ctx context.Context, owner, repo, number, sha strin
 		if err != nil {
 			return nil, 0, err
 		}
+		if pastMaxAge(entry.Created(), maxAge, now) {
+			continue
+		}
 		records = append(records, cievidence.StoredRecord{Key: entry.Key(), Value: entry.Value(), Created: entry.Created()})
 	}
 	return records, maxAge, nil
 }
 
-func (r *Reader) bucketMaxAge() (time.Duration, error) {
-	if age := r.maxAge.Load(); age != 0 {
-		return max(time.Duration(age), 0), nil
+// ReadCount counts the requests a Reader sends on the bucket under a context that carries it
+// (WithReadCount): one for each WatchKeys of a head's keys (headKeys) and one for each
+// GetFromLeader of a key, whatever each answered. The merge gate writes the count of its read at a
+// head in a log line, so the line shows what one read of the record cost.
+type ReadCount struct {
+	watches, gets atomic.Int64
+}
+
+// Watches is the count of watches of a head's keys.
+func (c *ReadCount) Watches() int64 { return c.watches.Load() }
+
+// Gets is the count of gets of a key.
+func (c *ReadCount) Gets() int64 { return c.gets.Load() }
+
+type readCountKey struct{}
+
+// WithReadCount is ctx carrying a new ReadCount, which each read of a Reader under it adds to.
+func WithReadCount(ctx context.Context) (context.Context, *ReadCount) {
+	count := &ReadCount{}
+	return context.WithValue(ctx, readCountKey{}, count), count
+}
+
+func countRead(ctx context.Context, watches, gets int64) {
+	if count, ok := ctx.Value(readCountKey{}).(*ReadCount); ok {
+		count.watches.Add(watches)
+		count.gets.Add(gets)
 	}
-	status, err := r.bucket.Status()
+}
+
+func (r *Reader) bucketMaxAge(ctx context.Context) (time.Duration, error) {
+	now := r.clock.Now()
+	r.mu.Lock()
+	maxAge, at := r.maxAge, r.maxAgeAt
+	r.mu.Unlock()
+	if !at.IsZero() && now.Sub(at) < revisionsProbeEvery {
+		return maxAge, nil
+	}
+	state, err := r.bucket.ReadStreamState(ctx)
 	if err != nil {
 		return 0, fmt.Errorf("read the CI bucket's MaxAge: %w", err)
 	}
-	age := time.Duration(maxAgeNone)
-	if ttl := status.TTL(); ttl > 0 {
-		age = ttl
-	}
-	r.maxAge.Store(int64(age))
-	return max(age, 0), nil
+	r.mu.Lock()
+	r.maxAge, r.maxAgeAt = state.MaxAge, now
+	r.mu.Unlock()
+	return state.MaxAge, nil
 }
 
 func headKeys(ctx context.Context, c clock.Clock, kv bus.KeyValue, number, sha, key string) ([]jetstream.KeyValueEntry, error) {
 	ctx, cancel := c.WithTimeout(ctx, RecordWait)
 	defer cancel()
+	countRead(ctx, 1, 0)
 	watcher, err := kv.WatchKeys(ctx, "*.*.pr"+cievidence.Segment(number)+"."+cievidence.Segment(sha), jetstream.MetaOnly(), jetstream.IgnoreDeletes())
 	if err != nil {
 		return nil, err

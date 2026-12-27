@@ -32,26 +32,26 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-const rulesWebhookSecret = "results-rules-webhook-secret"
+const rulesWebhookSecretEvent = "results-rules-webhook-secret"
 
-const rulesListenerAPIToken = "results-rules-listener"
+const rulesListenerAPITokenEvent = "results-rules-listener"
 
 const rulesDispatchAppID = "4242"
 
-var rulesDeliveries atomic.Int64
+var rulesDeliveriesEvent atomic.Int64
 
-type rulesListener struct {
+type rulesListenerEvent struct {
 	process  *cmdtest.Process
 	port     int
 	ci       *publishertest.Stream
 	ciStream string
 }
 
-func startRulesListenerFrom(t *testing.T, natsURL, binary, machineID string) *rulesListener {
-	return startRulesListenerOn(t, natsURL, binary, machineID, cievidence.CopiesStream)
+func startRulesListenerFromEvent(t *testing.T, natsURL, binary, machineID string) *rulesListenerEvent {
+	return startRulesListenerOnEvent(t, natsURL, binary, machineID, cievidence.CopiesStream)
 }
 
-func startRulesListenerOn(t *testing.T, natsURL, binary, machineID, stream string) *rulesListener {
+func startRulesListenerOnEvent(t *testing.T, natsURL, binary, machineID, stream string) *rulesListenerEvent {
 	t.Helper()
 	if binary == "" {
 		binary = cmdtest.BuildCommand(t, cmdtest.Command{Name: "envoy-listener", Dir: "../listener"})
@@ -71,13 +71,13 @@ func startRulesListenerOn(t *testing.T, natsURL, binary, machineID, stream strin
 	cmd.Dir = t.TempDir()
 	cmd.Env = []string{
 		"PORT=" + strconv.Itoa(held.Port), "ENVOY_LISTEN_HOST=127.0.0.1", "ENVOY_MACHINE_ID=" + machineID,
-		"NATS_URLS=" + natsURL, "ENVOY_API_TOKEN=" + rulesListenerAPIToken,
-		"ENVOY_WEBHOOKS=github", "ENVOY_GITHUB_WEBHOOK_SECRET=" + rulesWebhookSecret, "ENVOY_REVIEWER_APP_ID=1",
+		"NATS_URLS=" + natsURL, "ENVOY_API_TOKEN=" + rulesListenerAPITokenEvent,
+		"ENVOY_WEBHOOKS=github", "ENVOY_GITHUB_WEBHOOK_SECRET=" + rulesWebhookSecretEvent, "ENVOY_REVIEWER_APP_ID=1",
 		"ENVOY_GITHUB_CI_COPIES=on", "ENVOY_MERGE_WINDOW_APP_ID=" + rulesDispatchAppID,
 		"ENVOY_NOTIFICATIONS_ALLOW_MSG_TTL=true",
 	}
 	held.Pass(cmd, "ENVOY_LISTEN_FD")
-	listener := &rulesListener{process: cmdtest.Start(t, "the listener "+machineID, cmd), port: held.Port, ci: ci, ciStream: stream}
+	listener := &rulesListenerEvent{process: cmdtest.Start(t, "the listener "+machineID, cmd), port: held.Port, ci: ci, ciStream: stream}
 	t.Cleanup(func() {
 		if t.Failed() {
 			t.Logf("the output of the listener:\n%s", listener.process.Output.String())
@@ -112,7 +112,7 @@ func startRulesListenerOn(t *testing.T, natsURL, binary, machineID, stream strin
 	return listener
 }
 
-func (l *rulesListener) url(path string) string {
+func (l *rulesListenerEvent) url(path string) string {
 	return "http://127.0.0.1:" + strconv.Itoa(l.port) + path
 }
 
@@ -121,7 +121,7 @@ var rulesCIEvents = []string{
 	contracts.GithubStatusKind,
 }
 
-func (l *rulesListener) postGitHubWebhook(t *testing.T, event string, payload any) {
+func (l *rulesListenerEvent) postGitHubWebhook(t *testing.T, event string, payload any) {
 	t.Helper()
 	l.sendGitHubWebhook(t, event, payload)
 	if slices.Contains(rulesCIEvents, event) {
@@ -129,7 +129,7 @@ func (l *rulesListener) postGitHubWebhook(t *testing.T, event string, payload an
 	}
 }
 
-func (l *rulesListener) sendGitHubWebhook(t *testing.T, event string, payload any) {
+func (l *rulesListenerEvent) sendGitHubWebhook(t *testing.T, event string, payload any) {
 	t.Helper()
 	status, answer, err := l.send(testwait.Context(t), event, payload)
 	if err != nil {
@@ -140,7 +140,7 @@ func (l *rulesListener) sendGitHubWebhook(t *testing.T, event string, payload an
 	}
 }
 
-func (l *rulesListener) awaitCIApplied(t *testing.T) {
+func (l *rulesListenerEvent) awaitCIApplied(t *testing.T) {
 	t.Helper()
 	testwait.Until(t, "Dispatch's CI intake to apply every CI copy the stream holds", func() (string, bool) {
 		info, err := l.ci.ReadConsumer(l.ciStream, envoybus.DispatchCIDurable)
@@ -152,14 +152,14 @@ func (l *rulesListener) awaitCIApplied(t *testing.T) {
 	})
 }
 
-func (l *rulesListener) send(ctx context.Context, event string, payload any) (int, []byte, error) {
+func (l *rulesListenerEvent) send(ctx context.Context, event string, payload any) (int, []byte, error) {
 	body, err := json.Marshal(payload)
 	if err != nil {
 		return 0, nil, fmt.Errorf("encode the %s delivery: %w", event, err)
 	}
-	mac := hmac.New(sha256.New, []byte(rulesWebhookSecret))
+	mac := hmac.New(sha256.New, []byte(rulesWebhookSecretEvent))
 	mac.Write(body)
-	delivery := fmt.Sprintf("results-rules-%d-%d", time.Now().UnixNano(), rulesDeliveries.Add(1))
+	delivery := fmt.Sprintf("results-rules-%d-%d", time.Now().UnixNano(), rulesDeliveriesEvent.Add(1))
 	request, err := http.NewRequestWithContext(ctx, http.MethodPost, l.url("/webhook/github"), bytes.NewReader(body))
 	if err != nil {
 		return 0, nil, err
@@ -179,7 +179,7 @@ func (l *rulesListener) send(ctx context.Context, event string, payload any) (in
 	return response.StatusCode, answer, nil
 }
 
-func rulesPullRequests(repo, head string, number int) (branch string, pullRequests []any) {
+func rulesPullRequestsEvent(repo, head string, number int) (branch string, pullRequests []any) {
 	if number == 0 {
 		return "main", []any{}
 	}
@@ -189,16 +189,16 @@ func rulesPullRequests(repo, head string, number int) (branch string, pullReques
 	return branch, []any{map[string]any{
 		"number": number, "url": fmt.Sprintf("https://api.github.com/repos/%s/pulls/%d", repo, number),
 		"head": map[string]any{"ref": branch, "sha": head, "repo": repository},
-		"base": map[string]any{"ref": "main", "sha": rulesObjectID("base of " + head), "repo": repository},
+		"base": map[string]any{"ref": "main", "sha": rulesObjectIDEvent("base of " + head), "repo": repository},
 	}}
 }
 
-func rulesRepository(repo string) map[string]any {
+func rulesRepositoryEvent(repo string) map[string]any {
 	owner, name, _ := strings.Cut(repo, "/")
-	return map[string]any{"id": rulesInstallations[repo], "name": name, "full_name": repo, "owner": map[string]any{"login": owner}}
+	return map[string]any{"id": rulesInstallationsEvent[repo], "name": name, "full_name": repo, "owner": map[string]any{"login": owner}}
 }
 
-func rulesWorkflowRunWebhook(repo, head string, pullRequest int, action string, run rulesWorkflowRun) map[string]any {
+func rulesWorkflowRunWebhookEvent(repo, head string, pullRequest int, action string, run rulesWorkflowRunEvent) map[string]any {
 	status := run.Status
 	if status == "" {
 		status = map[string]string{"requested": "queued", "in_progress": "in_progress", "completed": "completed"}[action]
@@ -207,27 +207,27 @@ func rulesWorkflowRunWebhook(repo, head string, pullRequest int, action string, 
 	if status == "completed" {
 		conclusion = run.Conclusion
 	}
-	branch, pullRequests := rulesPullRequests(repo, head, pullRequest)
-	repository := rulesRepository(repo)
+	branch, pullRequests := rulesPullRequestsEvent(repo, head, pullRequest)
+	repository := rulesRepositoryEvent(repo)
 	return map[string]any{
 		"action": action,
 		"workflow_run": map[string]any{
 			"id": run.ID, "name": path.Base(run.Path), "path": run.Path, "head_sha": head, "head_branch": branch,
-			"event": run.Event, "status": status, "conclusion": nullable(conclusion),
-			"run_attempt": run.RunAttempt, "run_started_at": nullable(run.RunStartedAt), "check_suite_id": run.CheckSuiteID,
+			"event": run.Event, "status": status, "conclusion": nullableEvent(conclusion),
+			"run_attempt": run.RunAttempt, "run_started_at": nullableEvent(run.RunStartedAt), "check_suite_id": run.CheckSuiteID,
 			"pull_requests": pullRequests, "head_repository": repository, "repository": repository,
 			"html_url": fmt.Sprintf("https://github.com/%s/actions/runs/%d", repo, run.ID),
 		},
 		"repository":   repository,
-		"installation": map[string]any{"id": rulesInstallations[repo]},
+		"installation": map[string]any{"id": rulesInstallationsEvent[repo]},
 		"sender":       map[string]any{"login": "github-actions[bot]", "type": "Bot"},
 	}
 }
 
 const rulesSuiteCreatedAt = "2026-11-01T00:00:00Z"
 
-func rulesCheckRunWebhook(repo, head string, pullRequest int, action string, run map[string]any) map[string]any {
-	branch, pullRequests := rulesPullRequests(repo, head, pullRequest)
+func rulesCheckRunWebhookEvent(repo, head string, pullRequest int, action string, run map[string]any) map[string]any {
+	branch, pullRequests := rulesPullRequestsEvent(repo, head, pullRequest)
 	checkRun := maps.Clone(run)
 	suite := map[string]any{"head_branch": branch, "head_sha": head, "created_at": rulesSuiteCreatedAt}
 	if listed, ok := run["check_suite"].(map[string]any); ok {
@@ -237,53 +237,53 @@ func rulesCheckRunWebhook(repo, head string, pullRequest int, action string, run
 	return map[string]any{
 		"action":       action,
 		"check_run":    checkRun,
-		"repository":   rulesRepository(repo),
-		"installation": map[string]any{"id": rulesInstallations[repo]},
+		"repository":   rulesRepositoryEvent(repo),
+		"installation": map[string]any{"id": rulesInstallationsEvent[repo]},
 		"sender":       map[string]any{"login": "github-actions[bot]", "type": "Bot"},
 	}
 }
 
-func (l *rulesListener) postCheckRun(t *testing.T, repo, head string, pullRequest int, action string, run map[string]any) {
+func (l *rulesListenerEvent) postCheckRun(t *testing.T, repo, head string, pullRequest int, action string, run map[string]any) {
 	t.Helper()
-	l.postGitHubWebhook(t, "check_run", rulesCheckRunWebhook(repo, head, pullRequest, action, run))
+	l.postGitHubWebhook(t, "check_run", rulesCheckRunWebhookEvent(repo, head, pullRequest, action, run))
 }
 
-func (l *rulesListener) postWorkflowRun(t *testing.T, repo, head string, pullRequest int, action string, run rulesWorkflowRun) {
+func (l *rulesListenerEvent) postWorkflowRun(t *testing.T, repo, head string, pullRequest int, action string, run rulesWorkflowRunEvent) {
 	t.Helper()
-	l.postGitHubWebhook(t, "workflow_run", rulesWorkflowRunWebhook(repo, head, pullRequest, action, run))
+	l.postGitHubWebhook(t, "workflow_run", rulesWorkflowRunWebhookEvent(repo, head, pullRequest, action, run))
 }
 
-func (l *rulesListener) postCheckRuns(t *testing.T, repo, head string, number int, runs ...map[string]any) {
+func (l *rulesListenerEvent) postCheckRuns(t *testing.T, repo, head string, number int, runs ...map[string]any) {
 	t.Helper()
 	l.sendCheckRuns(t, repo, head, number, runs...)
 	l.awaitCIApplied(t)
 }
 
-func (l *rulesListener) sendCheckRuns(t *testing.T, repo, head string, number int, runs ...map[string]any) {
+func (l *rulesListenerEvent) sendCheckRuns(t *testing.T, repo, head string, number int, runs ...map[string]any) {
 	t.Helper()
 	for _, run := range runs {
 		action := "created"
 		if run["status"] == "completed" {
 			action = "completed"
 		}
-		l.sendGitHubWebhook(t, "check_run", rulesCheckRunWebhook(repo, head, number, action, run))
+		l.sendGitHubWebhook(t, "check_run", rulesCheckRunWebhookEvent(repo, head, number, action, run))
 	}
 }
 
-func (l *rulesListener) postWorkflowRuns(t *testing.T, repo, head string, number int, attempts ...rulesWorkflowRun) {
+func (l *rulesListenerEvent) postWorkflowRuns(t *testing.T, repo, head string, number int, attempts ...rulesWorkflowRunEvent) {
 	t.Helper()
 	l.sendWorkflowRuns(t, repo, head, number, attempts...)
 	l.awaitCIApplied(t)
 }
 
-func (l *rulesListener) sendWorkflowRuns(t *testing.T, repo, head string, number int, attempts ...rulesWorkflowRun) {
+func (l *rulesListenerEvent) sendWorkflowRuns(t *testing.T, repo, head string, number int, attempts ...rulesWorkflowRunEvent) {
 	t.Helper()
 	for _, attempt := range attempts {
 		action := "completed"
 		if attempt.Conclusion == "" {
 			action = "in_progress"
 		}
-		l.sendGitHubWebhook(t, "workflow_run", rulesWorkflowRunWebhook(repo, head, number, action, attempt))
+		l.sendGitHubWebhook(t, "workflow_run", rulesWorkflowRunWebhookEvent(repo, head, number, action, attempt))
 	}
 }
 
@@ -309,7 +309,7 @@ func rulesSuiteUpdated(id any) string {
 }
 
 func rulesCheckSuiteWebhook(repo, head string, pullRequest int, action string, suite rulesCheckSuite) map[string]any {
-	branch, pullRequests := rulesPullRequests(repo, head, pullRequest)
+	branch, pullRequests := rulesPullRequestsEvent(repo, head, pullRequest)
 	conclusion := suite.Conclusion
 	if conclusion == "" {
 		conclusion = "success"
@@ -321,23 +321,23 @@ func rulesCheckSuiteWebhook(repo, head string, pullRequest int, action string, s
 			"latest_check_runs_count": suite.Count, "app": suite.App, "pull_requests": pullRequests,
 			"created_at": rulesSuiteCreatedAt, "updated_at": rulesSuiteUpdated(suite.ID),
 		},
-		"repository":   rulesRepository(repo),
-		"installation": map[string]any{"id": rulesInstallations[repo]},
+		"repository":   rulesRepositoryEvent(repo),
+		"installation": map[string]any{"id": rulesInstallationsEvent[repo]},
 		"sender":       map[string]any{"login": "github-actions[bot]", "type": "Bot"},
 	}
 }
 
-func (l *rulesListener) postCheckSuite(t *testing.T, repo, head string, pullRequest int, suite rulesCheckSuite) {
+func (l *rulesListenerEvent) postCheckSuite(t *testing.T, repo, head string, pullRequest int, suite rulesCheckSuite) {
 	t.Helper()
 	l.postGitHubWebhook(t, "check_suite", rulesCheckSuiteWebhook(repo, head, pullRequest, "completed", suite))
 }
 
-func (l *rulesListener) sendCheckSuite(t *testing.T, repo, head string, pullRequest int, suite rulesCheckSuite) {
+func (l *rulesListenerEvent) sendCheckSuite(t *testing.T, repo, head string, pullRequest int, suite rulesCheckSuite) {
 	t.Helper()
 	l.sendGitHubWebhook(t, "check_suite", rulesCheckSuiteWebhook(repo, head, pullRequest, "completed", suite))
 }
 
-func rulesWorkflowJobWebhook(repo, head string, attempt rulesWorkflowRun, run map[string]any) map[string]any {
+func rulesWorkflowJobWebhook(repo, head string, attempt rulesWorkflowRunEvent, run map[string]any) map[string]any {
 	action := "in_progress"
 	if run["status"] == "completed" {
 		action = "completed"
@@ -349,13 +349,13 @@ func rulesWorkflowJobWebhook(repo, head string, attempt rulesWorkflowRun, run ma
 			"workflow_name": path.Base(attempt.Path), "head_sha": head, "status": run["status"], "conclusion": run["conclusion"],
 			"started_at": run["started_at"], "completed_at": run["completed_at"], "html_url": run["html_url"],
 		},
-		"repository":   rulesRepository(repo),
-		"installation": map[string]any{"id": rulesInstallations[repo]},
+		"repository":   rulesRepositoryEvent(repo),
+		"installation": map[string]any{"id": rulesInstallationsEvent[repo]},
 		"sender":       map[string]any{"login": "github-actions[bot]", "type": "Bot"},
 	}
 }
 
-func (l *rulesListener) postWorkflowJobs(t *testing.T, repo, head string, attempt rulesWorkflowRun, runs ...map[string]any) {
+func (l *rulesListenerEvent) postWorkflowJobs(t *testing.T, repo, head string, attempt rulesWorkflowRunEvent, runs ...map[string]any) {
 	t.Helper()
 	for _, run := range runs {
 		l.sendGitHubWebhook(t, contracts.GithubWorkflowJob, rulesWorkflowJobWebhook(repo, head, attempt, run))
@@ -379,14 +379,14 @@ func rulesSuitesOf(runs []map[string]any) []rulesCheckSuite {
 			suites = append(suites, rulesCheckSuite{ID: listed["id"], App: run["app"]})
 		}
 		suites[at].Count++
-		if rulesFailed(run) {
+		if rulesFailedEvent(run) {
 			suites[at].Conclusion = "failure"
 		}
 	}
 	return suites
 }
 
-func (l *rulesListener) postWholeHead(t *testing.T, repo, head string, number int, runs []map[string]any, attempts ...rulesWorkflowRun) {
+func (l *rulesListenerEvent) postWholeHead(t *testing.T, repo, head string, number int, runs []map[string]any, attempts ...rulesWorkflowRunEvent) {
 	t.Helper()
 	l.sendCheckRuns(t, repo, head, number, runs...)
 	l.sendWorkflowRuns(t, repo, head, number, attempts...)
@@ -396,8 +396,8 @@ func (l *rulesListener) postWholeHead(t *testing.T, repo, head string, number in
 	l.awaitCIApplied(t)
 }
 
-func rulesCountedSuite(number int) rulesWorkflowRun {
-	return rulesWorkflowRun{
+func rulesCountedSuiteEvent(number int) rulesWorkflowRunEvent {
+	return rulesWorkflowRunEvent{
 		ID: 48800000000 + int64(number), CheckSuiteID: 131800000000 + int64(number), Path: ".github/workflows/ci.yaml",
 		Event: "pull_request", RunAttempt: 1, RunStartedAt: "2026-12-03T09:00:00Z", Conclusion: "success",
 	}
@@ -405,9 +405,9 @@ func rulesCountedSuite(number int) rulesWorkflowRun {
 
 func rulesAppSuite(number int, app int64) int64 { return 131900000000 + int64(number)*100000 + app }
 
-func (s *rulesServer) serveHead(t *testing.T, repo, head string, number int, runs ...map[string]any) []map[string]any {
+func (s *rulesServerEvent) serveHead(t *testing.T, repo, head string, number int, runs ...map[string]any) []map[string]any {
 	t.Helper()
-	suite := rulesCountedSuite(number)
+	suite := rulesCountedSuiteEvent(number)
 	listed := make([]map[string]any, len(runs))
 	for index, run := range runs {
 		listed[index] = run
@@ -420,7 +420,7 @@ func (s *rulesServer) serveHead(t *testing.T, repo, head string, number int, run
 			t.Fatalf("check run %v names no App id: %v", run["id"], err)
 		}
 		listed[index] = maps.Clone(run)
-		if appID != rulesActionsApp {
+		if appID != rulesActionsAppEvent {
 			listed[index]["check_suite"] = map[string]any{"id": rulesAppSuite(number, appID)}
 			continue
 		}
@@ -431,10 +431,10 @@ func (s *rulesServer) serveHead(t *testing.T, repo, head string, number int, run
 	return listed
 }
 
-func (s *rulesServer) ciSettled(t *testing.T, issue string, number int, head string) {
+func (s *rulesServerEvent) ciSettled(t *testing.T, issue string, number int, head string) {
 	t.Helper()
 	records := ciStateBucket(t, s.natsURL)
-	key := cistore.Key(rulesOwner, rulesName, strconv.Itoa(number), head)
+	key := cistore.Key(rulesOwnerEvent, rulesNameEvent, strconv.Itoa(number), head)
 	testwait.Until(t, fmt.Sprintf("the listener to publish its settlement of #%d at %s", number, head), func() (string, bool) {
 		entry, err := records.Get(key)
 		if err != nil {
@@ -447,7 +447,7 @@ func (s *rulesServer) ciSettled(t *testing.T, issue string, number int, head str
 		return fmt.Sprintf("settled_emitted %t, emitted_count %d", state.SettledEmitted, state.EmittedCount), state.SettledEmitted
 	})
 	testwait.Until(t, "Dispatch's delivery intake to take every envelope", func() (string, bool) {
-		info, err := s.stream.ReadConsumer(envoybus.Stream, envoybus.DispatchDeliveryDurable)
+		info, err := publishertest.ConsumerInfo(s.publisher, envoybus.DispatchDeliveryDurable)
 		if err != nil {
 			return err.Error(), false
 		}
@@ -455,6 +455,11 @@ func (s *rulesServer) ciSettled(t *testing.T, issue string, number int, head str
 			info.NumPending == 0 && info.NumAckPending == 0
 	})
 	s.listener.awaitCIApplied(t)
+	s.awaitMarksTaken(t, issue)
+}
+
+func (s *rulesServerEvent) awaitMarksTaken(t *testing.T, issue string) {
+	t.Helper()
 	testwait.Until(t, "the check states settler to take every mark of "+issue, func() (string, bool) {
 		var marks int
 		err := s.database.Pool.QueryRow(t.Context(), `select count(*) from check_states_owed where issue_key = $1`, issue).Scan(&marks)
@@ -467,12 +472,12 @@ func ambiguousSuiteOf(run map[string]any) string {
 	return fmt.Sprint(suite["id"])
 }
 
-func ambiguousPostHead(t *testing.T, server *rulesServer, repo, head string, number int, runs []map[string]any, placed map[string]int, attempts ...rulesWorkflowRun) {
+func ambiguousPostHead(t *testing.T, server *rulesServerEvent, repo, head string, number int, runs []map[string]any, placed map[string]int, attempts ...rulesWorkflowRunEvent) {
 	t.Helper()
 	listener := server.listener
 	listener.sendCheckRuns(t, repo, head, number, runs...)
 	listener.sendWorkflowRuns(t, repo, head, number, attempts...)
-	newest := map[string]rulesWorkflowRun{}
+	newest := map[string]rulesWorkflowRunEvent{}
 	for _, attempt := range attempts {
 		key := strconv.FormatInt(attempt.CheckSuiteID, 10)
 		if held, ok := newest[key]; !ok || attempt.RunAttempt > held.RunAttempt {
@@ -488,7 +493,7 @@ func ambiguousPostHead(t *testing.T, server *rulesServer, repo, head string, num
 				}
 				listener.sendGitHubWebhook(t, "workflow_job", ambiguousWorkflowJobWebhook(repo, head, number, run, attempt))
 				suite.Count++
-				if rulesFailed(run) {
+				if rulesFailedEvent(run) {
 					suite.Conclusion = "failure"
 				}
 			}
@@ -498,7 +503,7 @@ func ambiguousPostHead(t *testing.T, server *rulesServer, repo, head string, num
 	listener.awaitCIApplied(t)
 }
 
-func ambiguousNewestOfEachName(t *testing.T, runs []map[string]any, attempts []rulesWorkflowRun) map[string]int {
+func ambiguousNewestOfEachName(t *testing.T, runs []map[string]any, attempts []rulesWorkflowRunEvent) map[string]int {
 	t.Helper()
 	newest := map[string]int{}
 	for _, attempt := range attempts {
@@ -524,8 +529,8 @@ func ambiguousNewestOfEachName(t *testing.T, runs []map[string]any, attempts []r
 	return placed
 }
 
-func ambiguousWorkflowJobWebhook(repo, head string, number int, run map[string]any, attempt rulesWorkflowRun) map[string]any {
-	branch, _ := rulesPullRequests(repo, head, number)
+func ambiguousWorkflowJobWebhook(repo, head string, number int, run map[string]any, attempt rulesWorkflowRunEvent) map[string]any {
+	branch, _ := rulesPullRequestsEvent(repo, head, number)
 	action := "completed"
 	if run["status"] != "completed" {
 		action = "in_progress"
@@ -540,8 +545,8 @@ func ambiguousWorkflowJobWebhook(repo, head string, number int, run map[string]a
 			"run_url":       fmt.Sprintf("https://api.github.com/repos/%s/actions/runs/%d", repo, attempt.ID),
 			"check_run_url": fmt.Sprintf("https://api.github.com/repos/%s/check-runs/%v", repo, run["id"]),
 		},
-		"repository":   rulesRepository(repo),
-		"installation": map[string]any{"id": rulesInstallations[repo]},
+		"repository":   rulesRepositoryEvent(repo),
+		"installation": map[string]any{"id": rulesInstallationsEvent[repo]},
 		"sender":       map[string]any{"login": "github-actions[bot]", "type": "Bot"},
 	}
 }

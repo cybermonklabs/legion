@@ -63,7 +63,7 @@ func (s *startupState) runLegacyCIPolling(ctx context.Context, record githubread
 				break
 			}
 			r, err := ciReconciler(client, s.database, s.appCfg, s.boot.GitHubAPIBase, s.boot.VerdictAppID,
-				s.ciReconcileInterval, s.ciInstance, s.gitHubCalls, watch, s.ciRecordClock)
+				s.ciReconcileInterval, s.ciInstance, s.gitHubCalls, s.gitHubConditional, watch, s.ciRecordClock)
 			if err != nil {
 				client.Close()
 				retry = true

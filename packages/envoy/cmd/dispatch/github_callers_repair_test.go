@@ -34,7 +34,7 @@ func (c *ciRepairCensus) drive(t *testing.T, natsClient, publicClient *envoybus.
 	sha := strings.Repeat("e", 40)
 	publishertest.CreateCIDurable(t, natsClient)
 	seedCIRepairReceipts(t, natsClient, database.Pool, sha)
-	step, err := ciRepairStep(publicClient, database, app, apiBase, counted, envoybus.Stream)
+	step, err := ciRepairStep(publicClient, database, app, apiBase, counted, nil, envoybus.Stream)
 	if err != nil || step == nil {
 		t.Fatalf("build the CI repair step: %v, %v", step, err)
 	}
