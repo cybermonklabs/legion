@@ -1123,10 +1123,14 @@ daemon at its start.
 For those consumers, the NATS user the daemon connects as needs these permissions:
 
 When `envoy-infra:gcp:NatsHub` or `envoy-infra:gcp:ClusteredNatsHub` renders this user, its
-`daemon` field set to `true` selects `core.DaemonPermissions()`, which is this table and nothing
-more. That set cannot hold the delete of the daemon's earlier consumers (below), so a daemon user
-of either hub that should delete them sets `permissions` instead: the table's entries and that
-delete.
+`daemon` field set to `true` selects `core.DaemonPermissions()`, which is this table, and the hub
+adds the publish denies of the protected consumers that a daemon does not own. That set cannot hold
+the delete of the daemon's earlier consumers (below), so a daemon user of either hub that should
+delete them sets `permissions` instead: the table's entries, that delete, and a copy of those
+publish denies. A hub renders a `permissions` user's rules as they are given and adds no deny.
+Without the copy, the user can create, drain and acknowledge every consumer of the stream. Take the
+list from the configuration that the hub renders for a `daemon: true` user, and copy it again when
+the hub's `protectedConsumers` or its `envoy-infra` release changes.
 
 | Publish | Subscribe |
 | --- | --- |
@@ -1162,8 +1166,9 @@ done. The table holds no consumer delete, since the delete names the project and
 `daemon: true` is refused the delete at every start, and so is a daemon the NATS auth service
 admits by its service token, which the service answers with the same set. A user of either hub
 that should delete sets `permissions` in place of `daemon` (both hubs refuse a user that sets
-both): the table's entries, and
-`$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.legion-go-<project>-dispatch-server` for its project.
+both): the table's entries,
+`$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.legion-go-<project>-dispatch-server` for its project,
+and a copy of the publish denies that the hub renders for `daemon: true`, as above.
 A daemon whose user lacks the delete still starts. NATS does not answer the delete it refuses, so
 the daemon waits two seconds for it, logs `NATS refused the daemon a permission` with the subject
 at error and `intake: an earlier release's durable consumer's delete was not answered in time` at
@@ -1189,7 +1194,8 @@ included, such as the listener's `envoy_roles` and `envoy_sessions` watchers.
 
 When `envoy-infra:gcp:NatsHub` or `envoy-infra:gcp:ClusteredNatsHub` renders this user,
 `daemon: true` selects `core.DaemonPermissions()`, the table without the earlier consumers'
-delete, and `permissions` names the table's entries with that delete; a user sets one of the two.
+delete, with the hub's denies of protected consumers. `permissions` names the table's entries, that
+delete and a copy of those denies. A user sets one of the two.
 
 The `$JS.API` subjects are chosen by the NATS client library, not by Legion's code: the same
 consumers written against another client library ask for different ones. So a grant is proven by

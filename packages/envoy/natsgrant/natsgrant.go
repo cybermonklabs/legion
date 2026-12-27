@@ -272,9 +272,10 @@ func EdgeRelayReplyPrefix(machineID string) string {
 //     for its session (bus.SessionConsumerName). A NATS wildcard matches a whole token and a
 //     consumer name is one token, so no permission can hold these calls to the edge's own
 //     consumers: the edge can create, update (a create with the update action), delete, read,
-//     pull, pause and reset any consumer of the stream, every other listener's durable,
-//     Dispatch's and every session's consumer among them, and so take another listener's push
-//     deliveries.
+//     pull, pause and reset any consumer of the stream, every session's consumer among them, and
+//     so take the push deliveries of a listener that no inventory names. Where the grant is issued
+//     or rendered, ProtectedConsumers.Deny takes away those calls, the read apart, on each
+//     protected consumer that the edge does not own.
 //   - nats-server checks a push consumer's deliver subject against no permission: 2.15.4, which
 //     the clustered hub runs, checks only that it is not reserved, which refuses one under
 //     $JS.API. (consumer.go:840 at v2.15.4), and that the stream does not carry it, and it

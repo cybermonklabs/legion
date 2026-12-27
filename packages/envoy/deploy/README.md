@@ -656,7 +656,8 @@ before the add can recreate it at its cursor.
 For a `listener`, `webhook-listener` or `edge-listener` machine, use that machine's own listener credential.
 It keeps the create and delete of its own durable; another machine's credential and the operator's credential are denied both.
 For an edge machine, pass `--inbox-prefix` to every `nats` command with the value returned by `natsgrant.EdgeInboxPrefix(<machine id>)`: `_INBOX_envoy_edge_` followed by the machine id in the listener's spelling, including `%2E` for each dot.
-The listener beside Dispatch cannot use this procedure: its Dispatch credential holds no delete of its durable, and no other grant authorizes that delete.
+The listener beside Dispatch cannot use this procedure yet: its Dispatch credential holds no delete of its durable, and no other grant authorizes that delete.
+That delete is refused until a later release gives Dispatch's grant the delete of its own listener's durable.
 
 ```bash
 d='listener-<machine id>'

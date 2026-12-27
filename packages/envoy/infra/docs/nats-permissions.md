@@ -13,6 +13,7 @@ The [NATS authorization service](nats-hub.md#the-auth-service) uses the same gra
 static users of the same kind.
 It adds the private-projects bucket grants described below.
 The auth service and the GCP hubs add the stack's protected-consumer denies where they issue or render each grant.
+A hub user with `permissions` is the exception: the hub renders its rules as they are given and adds no deny ([The hub's users](nats-hub.md#the-hubs-users)).
 The inventory uses the stack's project keys and listener machine ids and denies create, delete, pause, reset, pull and acknowledgement forms reached by an allow unless the owner list keeps the call.
 It protects both names of each alternating pair and retention generations `keep-to-max-age-g1` through `keep-to-max-age-g32`.
 The held operator keeps the delete of `dispatch-ci` on `ENVOY_NOTIFICATIONS` and of each retention generation below the current one, and of no other protected consumer.
@@ -344,8 +345,9 @@ without a filter subject in its subject), `INFO`, `DELETE`, `MSG.NEXT`, `PAUSE` 
 consumer list `$JS.API.CONSUMER.LIST.ENVOY_NOTIFICATIONS`, which a listener that starts relaying
 every session at once reads instead of one info per session (a grant without it costs that
 listener one info per session). A NATS wildcard is a whole token, so these entries reach every
-consumer of the stream, other listeners' durables and Dispatch's included, and let the listener
-create a push consumer that delivers the stream's messages to any subject. That reach is why only
+consumer of the stream, and let the listener create a push consumer that delivers the stream's
+messages to any subject. The auth service and the GCP hubs deny it the calls, the info apart, on
+each protected consumer that it does not own. That reach is why only
 a user no session shares holds them: `HostPermissions` and `DispatchPermissions` keep the
 per-durable scope of the base entries above. A listener connecting as one of those users keeps its
 own durable alone; the server refuses its consumer calls, so it refuses every registration that
@@ -703,7 +705,8 @@ which an `aws:NatsService`'s `auth-error` filter counts into `AuthErrors`, and t
 `NATS refused the daemon a permission` at error and
 `intake: an earlier release's durable consumer's delete was not answered in time` at warn, and
 starts. A daemon user that should delete that consumer takes `permissions` in place of
-`daemon: true`: this set's entries and that delete, for its project.
+`daemon: true`: this set's entries, that delete for its project, and a copy of the publish denies
+that the hub renders for `daemon: true`, since the hub adds none to a `permissions` user.
 
 This set holds no subject of the task bucket `legion_tasks` (`packages/envoy/legiontasks`).
 

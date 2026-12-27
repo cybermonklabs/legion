@@ -198,7 +198,8 @@ It refuses:
   into `AuthErrors`; the daemon logs `NATS refused the daemon a permission` at error and
   `intake: an earlier release's durable consumer's delete was not answered in time` at warn, and
   starts. A daemon user that should delete that consumer takes `permissions` instead: the set's
-  entries and that delete, for its project.
+  entries, that delete for its project, and a copy of the publish denies that the hub renders for
+  `daemon: true`, since the hub adds none to a `permissions` user (below).
 
   The set holds nothing of the task bucket `legion_tasks`.
 - `clickHouse: true`: the user of the event store's NATS reader, Redpanda Connect, granted
@@ -212,7 +213,11 @@ It refuses:
   `envoy-infra topology apply`, or the webhook listener before it, creates `clickhouse-ci`.
   A hub with a layout step (`accountLayout`) refuses such a user ([The account layout](#the-account-layout)).
 - `permissions`: `{publish, subscribe}`, each a `nats:Rules`, an `allow` list and an optional
-  `deny` list of subject patterns, for any other client.
+  `deny` list of subject patterns, for any other client. The hub renders these rules as they are
+  given: it adds neither the protected-consumer denies nor the denies of the subject families that
+  only named writers publish. A user that copies a built set therefore copies the denies that the
+  hub renders for that kind too, and copies them again when `protectedConsumers` or the
+  `envoy-infra` release changes.
 
 `daemon: false`, `clickHouse: false` and `githubWebhook: false` select no permission set.
 `nats:Rules` is the one rules type every NATS component takes, whatever its cloud, and `nkey` is
