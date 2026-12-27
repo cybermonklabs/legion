@@ -1,5 +1,6 @@
+import { join } from "node:path";
+import { runReportingProcess } from "@legion/pi-shared/test/report-process";
 import { timeLeft } from "@legion/test-fixtures/wait";
-import { runReportingProcess } from "./report-process";
 
 export const REPORT_MARKER = "session-pod-report ";
 
@@ -18,7 +19,7 @@ export async function runSessionPod(options: {
 }): Promise<Report> {
   const deadline = String(Date.now() + Math.floor(timeLeft() / 2));
   return (await runReportingProcess({
-    script: "session-pod-process.ts",
+    script: join(import.meta.dir, "session-pod-process.ts"),
     args: [options.session, ...(options.spawn === true ? ["spawn"] : [])],
     marker: REPORT_MARKER,
     what: `the session pod process for ${options.session}`,
