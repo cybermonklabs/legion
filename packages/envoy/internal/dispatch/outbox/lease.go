@@ -142,11 +142,12 @@ type Outbox struct {
 	// wait it armed, and when - rather than measuring the wall clock the publish landed on. Set
 	// it only before Run starts, so nothing races it.
 	afterRetryArmed func(wait time.Duration)
-	// afterIntentPassArmed is given the wait the intent pass armed its back-off timer for, each
-	// time it arms one (intentPasses, intentPassDue.relay); the adoption's timer beside it is no
-	// part of it. Nil in production; a test uses it to read what the pass decided to wait for, a
-	// pass that arms no wait at all being one that runs again at once, over and over. Set it
-	// only before Run starts, so nothing races it.
+	// afterIntentPassArmed is given the wait until the earliest back-off of a pending intent, each
+	// time the intent pass arms its timer while an intent waits on one (intentPasses,
+	// intentPassDue.relay). The timer itself ends sooner where the next adoption is due before
+	// that. Nil in production; a test uses it to read what the pass decided to wait for, a pass
+	// that arms no wait at all being one that runs again at once, over and over. Set it only
+	// before Run starts, so nothing races it.
 	afterIntentPassArmed func(wait time.Duration)
 	// afterIntentSend and afterIntentSettle are the relay's two kill points
 	// (dispatch://INFRA-7343, plan v9 Decision 2), each given the delivery intent the relay is
@@ -266,8 +267,9 @@ func (o *Outbox) Publishing() bool {
 // connection redials), the NATS connection changing (the prompt resend of the events a lost
 // connection released), and the holder's one retry timer, armed to the earliest back-off due
 // (nextRetry), which the intent pass beside it is no part of (nextIntentPass). Nothing scans on
-// a period: the one read on a period is the expiry notices'
-// (keptExpiryReadEvery, passKeptExpiries), which the listeners write to NATS and no insert wakes.
+// a period. Two other reads run on one: the expiry notices' (keptExpiryReadEvery,
+// passKeptExpiries), which the listeners write to NATS and no insert wakes, and the intent pass's
+// of the attempts an older build left (adoptEvery).
 //
 // On ctx's end the holder takes no further batch. In each batch in flight it makes no further
 // send, settles the sends still in flight as lost (sendChains), records what NATS already

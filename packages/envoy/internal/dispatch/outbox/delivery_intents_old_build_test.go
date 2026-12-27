@@ -130,8 +130,8 @@ func TestAPendingAttemptAnOldBuildLeftIsFinishedOnce(t *testing.T) {
 // event, no delivery intent - so none of the pass's other wakes can come: a
 // dispatch_delivery_intents notice, a batch that recorded an event carrying intents and a new
 // LISTEN connection are all of them (Outbox.signalIntents). The pass must therefore arm its own
-// timer for the moment those claims lapse, and adopt and send each attempt then, once, under the
-// attempt's own key. The timer is on the outbox's clock, which this test moves past every
+// timer for its next adoption, and adopt and send each attempt then, once, under the attempt's
+// own key. The timer is on the outbox's clock, which this test moves past every
 // deadline the outbox armed (awaitFiring); the lapse itself is on the database's clock, which
 // runs on its own.
 func TestAnAttemptAnOldBuildLeftIsAdoptedOnceItsClaimLapses(t *testing.T) {
@@ -380,8 +380,8 @@ func TestSteadyWakesDoNotPutOffTheAdoption(t *testing.T) {
 		}
 		return message
 	}
-	// An intent that is due in an hour makes each pass arm its relay timer, which is how this test
-	// reads that a pass has ended (afterIntentPassArmed).
+	// While an intent waits on its back-off, each pass reports the wait it read, which is how this
+	// test reads that a pass has ended (afterIntentPassArmed).
 	const later = "s-later"
 	waiting := seedMessage(later, 0)
 	if _, err := rig.database.Pool.Exec(t.Context(), `
