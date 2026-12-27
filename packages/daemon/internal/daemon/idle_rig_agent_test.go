@@ -1441,7 +1441,7 @@ func (p *idleRigRoleProcess) post(url string, body, answer any) error {
 }
 
 func (p *idleRigRoleProcess) postDaemon(url string, body, answer any) error {
-	end := time.Now().Add(testwait.DefaultSpan + replySpare)
+	end := time.Now().Add(testwait.DefaultSpan + replySpare())
 	if !p.daemonDeadline.IsZero() && p.daemonDeadline.Before(end) {
 		end = p.daemonDeadline
 	}
