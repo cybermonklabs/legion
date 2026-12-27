@@ -108,12 +108,6 @@ type sharedTB struct {
 
 func (s *sharedTB) Cleanup(clean func()) { s.cleanups = append(s.cleanups, clean) }
 
-func (s *sharedTB) Helper() {
-	if s.TB != nil {
-		s.TB.Helper()
-	}
-}
-
 func (s *sharedTB) Errorf(format string, args ...any) {
 	s.failed = true
 	report := s.report
@@ -290,6 +284,7 @@ var serverIDs atomic.Uint64
 type Server struct {
 	id string
 
+	dir                string
 	store              string
 	configPath         string
 	args               []string
@@ -304,7 +299,7 @@ type Server struct {
 
 	mu        sync.Mutex
 	srv       *natsserver.Server
-	retiring  bool
+	retiring  *retirement
 	jetStream bool
 	monitor   string
 	started   time.Time
@@ -1036,6 +1031,7 @@ func newServerIn(t testing.TB, parent, config string, serverArgs []string, authe
 	}
 	address := listener.Addr().String()
 	server := &Server{
+		dir:                dir,
 		store:              filepath.Join(dir, "store"),
 		configPath:         filepath.Join(dir, "nats.conf"),
 		args:               serverArgs,
@@ -1050,19 +1046,20 @@ func newServerIn(t testing.TB, parent, config string, serverArgs []string, authe
 		server.id = fmt.Sprintf("nats-%d", serverIDs.Add(1))
 	}
 	server.relay = newRelay(tcpListener, server.address, true, settings.announce)
-	registerServer(address, server)
+	registerServer(server)
 	t.Cleanup(func() {
-		unregisterServer(address)
-		stopInCleanup(t, []*Server{server})
 		server.mu.Lock()
 		retiring := server.retiring
 		server.mu.Unlock()
-		if retiring {
+		if retiring != nil && !server.awaitRetirement(retiring, boundOf(t)) {
 			return
 		}
-		server.relay.Close(t)
-		if err := os.RemoveAll(dir); err != nil {
-			t.Errorf("remove the test NATS server's directory: %v", err)
+		unregisterServer(server)
+		if retiring == nil {
+			stopInCleanup(t, []*Server{server})
+		}
+		if err := server.free(); err != nil {
+			t.Error(err)
 		}
 	})
 	if err := os.WriteFile(server.configPath, []byte(config), 0o600); err != nil {
@@ -1189,11 +1186,7 @@ type launching struct {
 func (s *Server) launch(t testing.TB) startTimes {
 	t.Helper()
 	launch := s.begin(t)
-	defer func() {
-		if launch.abandon() {
-			go launch.retire()
-		}
-	}()
+	defer launch.abandon()
 	return s.finish(t, launch)
 }
 
@@ -1220,25 +1213,66 @@ func (s *Server) begin(t testing.TB) *launching {
 	return launch
 }
 
-func (l *launching) abandon() bool {
-	if l.transferred {
-		return false
-	}
-	l.transferred = true
-	l.server.mu.Lock()
-	l.server.retiring = true
-	l.server.mu.Unlock()
-	return true
+type retirement struct {
+	down     chan struct{}
+	detached bool
 }
 
-func (l *launching) retire() {
+func (l *launching) abandon() {
+	if l.transferred {
+		return
+	}
+	l.transferred = true
+	retiring := &retirement{down: make(chan struct{})}
+	l.server.mu.Lock()
+	l.server.retiring = retiring
+	l.server.mu.Unlock()
+	go l.retire(retiring)
+}
+
+func (l *launching) retire(retiring *retirement) {
 	<-l.returned
 	l.srv.Shutdown()
 	l.srv.WaitForShutdown()
-	l.server.relay.Close(&sharedTB{})
-	if err := os.RemoveAll(filepath.Dir(l.server.configPath)); err != nil {
-		fmt.Fprintf(os.Stderr, "remove the abandoned test NATS server's directory: %v\n", err)
+	l.server.mu.Lock()
+	close(retiring.down)
+	detached := retiring.detached
+	l.server.mu.Unlock()
+	if !detached {
+		return
 	}
+	unregisterServer(l.server)
+	if err := l.server.free(); err != nil {
+		fmt.Fprintf(os.Stderr, "testnats: free the abandoned NATS server %s: %v\n", l.server.label(), err)
+	}
+}
+
+func (s *Server) awaitRetirement(retiring *retirement, end waitEnd) (freeHere bool) {
+	if end.bounded {
+		timer := time.NewTimer(time.Until(end.end))
+		select {
+		case <-retiring.down:
+		case <-timer.C:
+		}
+		timer.Stop()
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	select {
+	case <-retiring.down:
+		return true
+	default:
+		retiring.detached = true
+		return false
+	}
+}
+
+func (s *Server) free() error {
+	err := s.relay.close()
+	if removeErr := os.RemoveAll(s.dir); removeErr != nil {
+		err = errors.Join(err, fmt.Errorf("remove the test NATS server's directory: %w", removeErr))
+	}
+	return err
 }
 
 func (s *Server) finish(t testing.TB, launch *launching) startTimes {
@@ -1263,6 +1297,7 @@ func (s *Server) finish(t testing.TB, launch *launching) startTimes {
 	s.srv = launch.srv
 	s.started = launch.started
 	launch.transferred = true
+	s.retiring = nil
 	s.jetStream = launch.jetStream
 	s.routing = launch.routing
 	if addr := launch.srv.MonitorAddr(); addr != nil {

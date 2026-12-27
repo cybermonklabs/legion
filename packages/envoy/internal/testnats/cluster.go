@@ -165,14 +165,9 @@ func (l FileStoreLimit) startClusterAs(t testing.TB, parent string, n int, confi
 	}
 	launches := make([]*launching, n)
 	defer func() {
-		for i, launch := range launches {
-			if launch != nil && !launch.abandon() {
-				launches[i] = nil
-			}
-		}
 		for _, launch := range launches {
 			if launch != nil {
-				go launch.retire()
+				launch.abandon()
 			}
 		}
 	}()

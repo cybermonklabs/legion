@@ -24,17 +24,21 @@ var (
 	servers   = map[string]*Server{}
 )
 
-func registerServer(address string, server *Server) {
+func registerServer(server *Server) {
 	serversMu.Lock()
 	defer serversMu.Unlock()
-	servers[address] = server
+	servers[registered(server)] = server
 }
 
-func unregisterServer(address string) {
+func unregisterServer(server *Server) {
 	serversMu.Lock()
 	defer serversMu.Unlock()
-	delete(servers, address)
+	if address := registered(server); servers[address] == server {
+		delete(servers, address)
+	}
 }
+
+func registered(server *Server) string { return strings.TrimPrefix(server.url, "nats://") }
 
 func ServerAt(uri string) *Server {
 	parsed, err := url.Parse(uri)
