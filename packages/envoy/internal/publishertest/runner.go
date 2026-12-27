@@ -37,7 +37,8 @@ type RunnerStream struct {
 	Messages uint64
 }
 
-// OpenRunnerHub opens a runner publisher with the test's pull timeout and reconnect policy.
+// OpenRunnerHub opens a runner publisher that reconnects promptly and whose JetStream requests and
+// pulls wait for wait, or until the test gives up where wait is zero.
 func OpenRunnerHub(t testing.TB, urls []string, environment func(string) (string, bool), prefix string, wait time.Duration) (*envoybus.Publisher, *RunnerHub) {
 	t.Helper()
 	if environment == nil {
@@ -47,7 +48,7 @@ func OpenRunnerHub(t testing.TB, urls []string, environment func(string) (string
 		wait = bustest.AnsweredWait(t)
 	}
 	client, err := bus.Connect(urls, bus.WithName(t.Name()), bus.WithEnvironment(environment), bus.WithInboxPrefix(prefix),
-		bus.WithPromptReconnect(), bus.WithJetStreamDefaultTimeout(wait))
+		bus.WithPromptReconnect(), bus.WithRequestWait(wait))
 	if err != nil {
 		t.Fatal(err)
 	}

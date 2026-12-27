@@ -167,11 +167,11 @@ func newRunnerConsumerRig(t *testing.T) *runnerConsumerRig {
 	return &runnerConsumerRig{pool: pool, publisher: publisher, hub: hub, url: url}
 }
 
-func newReconnectingRunnerConsumerRig(t *testing.T, urls []string, connect string, s testnatsstream.Settings) *runnerConsumerRig {
+func newReconnectingRunnerConsumerRig(t *testing.T, urls []string, s testnatsstream.Settings) *runnerConsumerRig {
 	t.Helper()
 	pool := runnerConsumerPool(t)
 	publishertest.ProvisionRunnerStream(t, urls, s)
-	publisher, hub := publishertest.OpenRunnerHub(t, []string{connect}, nil, "", 2*time.Second)
+	publisher, hub := publishertest.OpenRunnerHub(t, urls, nil, "", 2*time.Second)
 	return &runnerConsumerRig{pool: pool, publisher: publisher, hub: hub, url: urls[0]}
 }
 
@@ -633,7 +633,7 @@ func TestRunnerConsumerRunSurvivesIdlePulls(t *testing.T) {
 func TestRunnerConsumerRunKeepsReadingThroughAConsumerLeaderChange(t *testing.T) {
 	t.Parallel()
 	cluster := testnats.StartCluster(t, 3)
-	r := newReconnectingRunnerConsumerRig(t, cluster.URLs(), cluster.URL(), testnatsstream.Settings{Replicas: 3})
+	r := newReconnectingRunnerConsumerRig(t, cluster.URLs(), testnatsstream.Settings{Replicas: 3})
 	running := r.run(t, r.consumer(t, "acme/widgets"))
 	r.publish(t, "started", "run-before")
 	r.awaitWrites(t, 1, running)
@@ -659,7 +659,7 @@ func TestRunnerConsumerRunKeepsReadingThroughAConsumerLeaderChange(t *testing.T)
 
 func TestRunnerConsumerRunKeepsReadingThroughAReconnect(t *testing.T) {
 	_, url := testnats.Start(t)
-	r := newReconnectingRunnerConsumerRig(t, []string{url}, url, testnatsstream.Settings{})
+	r := newReconnectingRunnerConsumerRig(t, []string{url}, testnatsstream.Settings{})
 	running := r.run(t, r.consumer(t, "acme/widgets"))
 	r.awaitPull(t, running)
 	reconnects := r.hub.Reconnects()

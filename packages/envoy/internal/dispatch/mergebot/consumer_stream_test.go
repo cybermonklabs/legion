@@ -101,7 +101,7 @@ func TestRunnerConsumerAppliesAStreamCreatedAgainFromItsStart(t *testing.T) {
 
 func TestRunnerConsumerRunBindsAgainToAStreamCreatedAgain(t *testing.T) {
 	_, url := testnats.Start(t)
-	r := newReconnectingRunnerConsumerRig(t, []string{url}, url, testnatsstream.Settings{})
+	r := newReconnectingRunnerConsumerRig(t, []string{url}, testnatsstream.Settings{})
 	running := r.run(t, r.consumer(t, "acme/widgets"))
 	for i := range 5 {
 		if _, err := r.hub.Publish("notifications.legion.infra.filler", []byte(strconv.Itoa(i)), ""); err != nil {
