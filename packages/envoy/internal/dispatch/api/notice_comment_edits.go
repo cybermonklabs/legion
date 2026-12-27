@@ -20,7 +20,7 @@ var noticeEditDescription = fmt.Sprintf(
 	" Only a header credential proving legion-daemon:<PROJECT> and its project selects a %d-byte request ceiling on this edit route; all other callers keep %d bytes. "+
 		"Within that ceiling, only the daemon's own unanchored root comment on its own project's issue may edit past ordinary bounds under that single sent-request byte limit, with no block count and no unit count, whether or not it has a notice marker. "+
 		"Submitted source is stored unchanged after ordinary line-ending normalization, with its own decision checks, references, block offsets, author/deletion rules and preconditions. "+
-		"An outer policy refusal within the selected ceiling stands; ineligible placement or authorship keeps its ordinary bound refusal, a body that is itself beyond the selected ceiling is 413 REQUEST_TOO_LARGE on all three routes, and on v1 bytes after the JSON value past that ceiling answer 400 INVALID_JSON.",
+		"An outer policy refusal within the selected ceiling stands; ineligible placement or authorship keeps its ordinary bound refusal, and a body that is itself beyond the selected ceiling is 413 REQUEST_TOO_LARGE.",
 	noticeEditBytes, maxJSONRequestBytes,
 )
 
