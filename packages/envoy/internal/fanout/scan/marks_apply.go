@@ -231,13 +231,19 @@ func (l *marksLoop) setBack(job *markJob) {
 	l.post(viewChange{sid: job.sid, set: true, view: job.before, end: true})
 }
 
-// apply decides job's mark and acts on the decision.
+// apply decides job's mark and acts on the decision. It asks offBeforeState again once the guard has
+// probed, since the mark step hands it a mark that came before that, and the gate knows no owner.
 func (l *marksLoop) apply(ctx context.Context, job *markJob) {
 	p := l.p
 	select {
 	case <-l.guard.Probed():
 	case <-ctx.Done():
 		l.setBack(job)
+		return
+	}
+	if off, refused := l.offBeforeState(job.owner); refused {
+		l.setBack(job)
+		l.refuseOff(ctx, job, off)
 		return
 	}
 	switch g := l.gate.MarksOn(ctx).(type) {

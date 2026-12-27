@@ -5,7 +5,7 @@ It must fail TestRefusedOffComesAheadOfEveryHold, its row
 
 --- a/packages/envoy/internal/fanout/scan/marks_loop.go
 +++ b/packages/envoy/internal/fanout/scan/marks_loop.go
-@@ -194,15 +194,15 @@ type MarksGate struct {
+@@ -191,15 +191,15 @@ type MarksGate struct {
  // MarksOn answers the gate now; it reads the mark stores and wake-key past the setting and the
  // guard, and waits for the reconcile's first read of the identities.
  func (g MarksGate) MarksOn(ctx context.Context) GateAnswer {
@@ -35,3 +35,15 @@ It must fail TestRefusedOffComesAheadOfEveryHold, its row
  		p.setMarkedBack(sid, prior)
  		job.mark = native.MarkSource{Owner: owner, Session: sid}
  		if body, err := native.DecodeMarkSource(src.Subject, src.Data); err == nil {
+@@ -241,11 +241,6 @@ func (l *marksLoop) apply(ctx context.Context, job *markJob) {
+ 		l.setBack(job)
+ 		return
+ 	}
+-	if off, refused := l.offBeforeState(job.owner); refused {
+-		l.setBack(job)
+-		l.refuseOff(ctx, job, off)
+-		return
+-	}
+ 	switch g := l.gate.MarksOn(ctx).(type) {
+ 	case Off:
+ 		l.setBack(job)

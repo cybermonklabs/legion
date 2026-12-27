@@ -224,6 +224,34 @@ func TestAMarkAppliedBeforeATakeoverStands(t *testing.T) {
 	}
 }
 
+// A mark that arrives before the start guard's first probe has a result waits for it, and is then held
+// to the same rules as any other: an owner that ENVOY_FANOUT_OWNER_LANES does not list is answered
+// refused: off, and no record is written.
+func TestAnUndeclaredOwnersMarkBeforeTheFirstProbeIsRefusedOff(t *testing.T) {
+	t.Parallel()
+	w := startMarksWorld(t, fanouttest.Options{})
+	sid := w.sessionIn(t, "ses_before_probe", 0)
+	w.owned(t, sid, ctxN(1), 1)
+	id, _ := w.mark(t, sid, 1, 1)
+	cfg := marksOn()
+	cfg.OwnerLanes = []string{"another-owner"}
+	var probe *testnats.Withheld
+	p, _ := w.startVia(t, w.marksConfig("fanout-a", cfg), func(proxy *testnats.Proxy) {
+		probe = proxy.Withhold("$JS.API.STREAM.INFO.KV_"+native.MarksBucket, "")
+	})
+	testwait.Until(t, "the mark pending while the start guard's probe is withheld", func() (protocol.MarkView, bool) {
+		_, pending := p.MarkView(sid).(protocol.PendingView)
+		return p.MarkView(sid), pending
+	})
+	probe.Release()
+	if answer := w.awaitAnswer(t, sid, id); answer.Refused == nil || answer.Refused.Reason != native.MarkRefusalOff {
+		t.Errorf("the undeclared owner's mark is answered %+v, want refused: off", answer)
+	}
+	if rec, _, ok := w.record(t, sid); ok {
+		t.Errorf("the undeclared owner's mark left the record %+v, want none", rec)
+	}
+}
+
 // fillMarks fills envoy_session_marks with filler keys, as the operator, until its byte limit
 // refuses one byte more, and returns the filler's sequences.
 func (w *marksWorld) fillMarks(t *testing.T) []uint64 {

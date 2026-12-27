@@ -1,0 +1,17 @@
+Control mm-vmail-undeclared-before-probe-applies of marks-v-mail (10): a mark that waited for the start
+guard's first probe is decided without its owner, so an owner that ENVOY_FANOUT_OWNER_LANES does not
+list has it applied.
+It must fail TestAnUndeclaredOwnersMarkBeforeTheFirstProbeIsRefusedOff:
+  go -C packages/envoy test -tags natslive -count=1 -parallel 1 -timeout 120s -run '^TestAnUndeclaredOwnersMarkBeforeTheFirstProbeIsRefusedOff$' ./internal/fanout/scan/
+
+--- a/packages/envoy/internal/fanout/scan/marks_apply.go
++++ b/packages/envoy/internal/fanout/scan/marks_apply.go
+@@ -240,7 +240,7 @@ func (l *marksLoop) apply(ctx context.Context, job *markJob) {
+ 		l.setBack(job)
+ 		return
+ 	}
+-	if off, refused := l.offBeforeState(job.owner); refused {
++	if off, refused := l.offBeforeState(""); refused {
+ 		l.setBack(job)
+ 		l.refuseOff(ctx, job, off)
+ 		return
