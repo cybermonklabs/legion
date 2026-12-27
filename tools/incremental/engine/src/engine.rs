@@ -945,6 +945,7 @@ impl<'a> Engine<'a> {
                     self.facts.push(told);
                 }
             }
+            Event::Stamps(stamps) => self.world.remember(stamps),
             Event::Shared(name, asked) => {
                 let asked = asked.into_iter().map(|one| self.told(one)).collect::<Result<_>>()?;
                 if self.shared.insert(name.clone(), asked).is_some() {

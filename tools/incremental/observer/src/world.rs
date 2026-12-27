@@ -14,8 +14,9 @@
 use crate::answer::{self, Stamp};
 use crate::cache::Cache;
 use crate::span::{FILE, Gap, Item, LINK, Mark, NAMES, SHARED, Spans};
-use crate::{Ask, Fact, Got, Seen, Settings, mem, net};
+use crate::{Ask, Digest, Fact, Got, Seen, Settings, mem, net};
 use libc::*;
+use std::cell::Cell;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ffi::OsString;
 use std::net::SocketAddr;
@@ -47,8 +48,8 @@ struct Answers {
     link: Option<Got>,
     /// Its names with what each is, as they were at the listing.
     names: Option<Vec<(Vec<u8>, u32)>>,
-    /// The stamp that the file had at the question, and whether it may be run.
-    stamp: Option<(Stamp, bool)>,
+    /// The stamp that the file had at the question, and its mode.
+    stamp: Option<(Stamp, u32)>,
     /// The work changed the path after these answers, so they are not asked again.
     closed: bool,
 }
@@ -108,6 +109,8 @@ pub struct World {
     given: BTreeMap<String, Got>,
     st: Mutex<State>,
     cache: Mutex<Cache>,
+    /// The files that were read, until the client takes them.
+    read: Mutex<Vec<Digest>>,
     mark: Option<Mark>,
     /// How many calls stopped.
     pub calls: AtomicU64,
@@ -142,7 +145,8 @@ impl World {
         Self {
             mark: settings.mark.as_deref().map(Mark::new),
             st: Mutex::new(state),
-            cache: Mutex::new(Cache::open(settings.cache.as_deref())),
+            cache: Mutex::new(Cache::open(settings.cache.as_deref(), settings.known.clone())),
+            read: Mutex::default(),
             settings,
             given,
             calls: AtomicU64::new(0),
@@ -326,17 +330,17 @@ fn join(dir: &[u8], name: &[u8]) -> Vec<u8> {
 type Look<'a> = &'a dyn Fn(&World, &mut Answers) -> Option<(&'static str, String)>;
 
 impl World {
-    /// Asks one question about a path, for the unit whose thread this is.
-    fn ask(&self, tid: i32, path: &[u8], kind: u8, look: Look) {
+    /// Asks one question about a path, for the unit whose thread this is. Gives whether it is a new one for that unit.
+    fn ask(&self, tid: i32, path: &[u8], kind: u8, look: Look) -> bool {
         let mut state = self.state();
         let target = state.spans.target(tid);
         if let Some(place) = state.places.get(path).copied()
             && state.spans.targets[target].has(&Item::Path(place, kind))
         {
-            return;
+            return false;
         }
         match state.owner(path, kind != LINK, target) {
-            Owner::Own => return,
+            Owner::Own => return false,
             Owner::Via(to) => {
                 drop(state);
                 return self.ask(tid, &to, kind, look);
@@ -356,6 +360,7 @@ impl World {
         if let Some((kind, what)) = gap {
             state.spans.gap(target, kind, path, what);
         }
+        true
     }
 
     /// Asks what is at the end of a path and what is in it.
@@ -372,7 +377,7 @@ impl World {
                 // What the kernel makes up has no stamp that says anything, so it is read at once.
                 Ok(found) if found.st_mode & S_IFMT == S_IFREG && !answer::is_made_up(&had.path) => {
                     let stamp = answer::stamp(found);
-                    had.stamp = Some((stamp, answer::runs(found.st_mode)));
+                    had.stamp = Some((stamp, found.st_mode));
                     // A write within one tick of the clock would not move the stamp, so content that has only just changed
                     // is read now, while the stamp still tells the two apart.
                     if mem::age_ms(stamp.ctime) < 20 {
@@ -387,14 +392,16 @@ impl World {
 
     /// Asks what is at a path itself, not following a link at its end.
     fn look_at(&self, tid: i32, path: &[u8]) {
-        self.ask(tid, path, LINK, &|_, had| {
+        let is_file = Cell::new(false);
+        let is_new = self.ask(tid, path, LINK, &|_, had| {
             if had.link.is_none() {
                 had.link = Some(answer::link(&had.path, &answer::stat(&had.path, false)));
             }
+            is_file.set(had.link == Some(Got::Found(answer::kind(S_IFREG).to_owned())));
             None
         });
         // The look told the file's time and size as well, and its content stands for those.
-        if answer::stat(path, false).is_ok_and(|there| there.st_mode & S_IFMT == S_IFREG) {
+        if is_new && is_file.get() {
             self.look(tid, path);
         }
     }
@@ -402,6 +409,12 @@ impl World {
     /// The work opens what is at a path.
     fn content(&self, tid: i32, path: &[u8]) {
         self.look(tid, path);
+        // What was asked says already that it is a file.
+        let state = self.state();
+        if state.places.get(path).is_some_and(|place| state.answers[*place].stamp.is_some()) {
+            return;
+        }
+        drop(state);
         let is_known = |there: &stat64| match there.st_mode & S_IFMT {
             S_IFREG | S_IFDIR => true,
             S_IFCHR => KNOWN_DEVICES.iter().any(|one| below(path, one)),
@@ -445,27 +458,35 @@ impl World {
 
     /// Reads the content that a question left open, where the file is still the one that the work got.
     fn settle(&self, had: &mut Answers) {
-        let (Some((was, runs)), None) = (had.stamp, &had.file) else {
+        let (Some((was, mode)), None) = (had.stamp, &had.file) else {
             return;
         };
-        let now = || answer::stat(&had.path, true).ok().map(|there| answer::stamp(&there));
-        if now() != Some(was) {
-            had.file = Some(Got::Unknown);
-            return;
-        }
-        let known = self.digests().get(&was).cloned();
-        had.file = Some(match known.map_or_else(|| answer::hash(&had.path), Ok) {
-            // A stamp never goes back, so one that is still the stamp of the question says that nothing wrote to the file
-            // before the read or during it.
-            Ok(sum) if now() == Some(was) => {
-                if mem::age_ms(was.ctime) >= 20 {
-                    self.digests().note(was, &sum);
+        let is_same = || answer::stat(&had.path, true).is_ok_and(|there| answer::stamp(&there) == was);
+        let content = |sum: &str| if answer::runs(mode) { format!("{sum} x") } else { sum.to_owned() };
+        let known = self.digests().get(&was).map(|sum| content(sum));
+        // A stamp never goes back, so one that is still the stamp of the question says that nothing wrote to the file until
+        // now.
+        had.file = Some(match known {
+            Some(known) if is_same() => Got::Found(known),
+            Some(_) => Got::Unknown,
+            None => match answer::hash(&had.path) {
+                Ok(sum) if is_same() => {
+                    if mem::age_ms(was.ctime) >= 20 {
+                        self.digests().note(was, &sum);
+                        let digest = Digest { path: answer::path(&had.path), stamp: was, mode, content: content(&sum) };
+                        self.read.lock().unwrap_or_else(|held| held.into_inner()).push(digest);
+                    }
+                    Got::Found(content(&sum))
                 }
-                Got::Found(if runs { sum + " x" } else { sum })
-            }
-            Ok(_) => Got::Unknown,
-            Err(error) => answer::from(error),
+                Ok(_) => Got::Unknown,
+                Err(error) => answer::from(error),
+            },
         });
+    }
+
+    /// The digests of the files that it had to read since the last time.
+    pub fn read_now(&self) -> Vec<Digest> {
+        std::mem::take(&mut self.read.lock().unwrap_or_else(|held| held.into_inner()))
     }
 
     /// Something else is at a path from now on: every answer about it is closed, under each name it was asked by.
@@ -1193,6 +1214,8 @@ impl World {
             if is_own && results.iter().any(|at| below(&path, at) || is_new && below(at, &path)) {
                 continue;
             }
+            // What is read only now is the same now.
+            let is_fresh = state.answers[place].file.is_none();
             self.settle(&mut state.answers[place]);
             let had = &state.answers[place];
             let gap = |what: &str| Gap { kind: "moved", at: path.clone(), what: what.to_owned() };
@@ -1201,7 +1224,7 @@ impl World {
                     let Some(got) = had.file.clone() else {
                         continue;
                     };
-                    if got == Got::Unknown || (!had.closed && !is_same_file(had, &got)) {
+                    if got == Got::Unknown || (!had.closed && !is_fresh && !is_same_file(had, &got)) {
                         moved.push(gap("its content changed while the work ran, or can not be read"));
                     }
                     facts.push((Ask::File(self.named(&path)), got));
@@ -1275,6 +1298,11 @@ impl World {
     /// Where the results of a unit are, with those that the client named for all.
     fn results<'a>(&'a self, results: &'a [PathBuf]) -> Vec<&'a [u8]> {
         results.iter().chain(&self.settings.results).map(|at| at.as_os_str().as_encoded_bytes()).collect()
+    }
+
+    /// Whether some process marked the begin of this unit.
+    pub fn is_marked(&self, unit: &str) -> bool {
+        self.state().spans.is_marked(unit)
     }
 
     /// What families of processes used outside the units.
@@ -1352,8 +1380,8 @@ impl World {
 /// Whether the file at a path is still the one that the work got. A stamp that did not move says so without a read.
 fn is_same_file(had: &Answers, got: &Got) -> bool {
     let there = answer::stat(&had.path, true);
-    let is_still = |(was, runs): (Stamp, bool)| {
-        there.as_ref().is_ok_and(|there| answer::stamp(there) == was && answer::runs(there.st_mode) == runs)
+    let is_still = |(was, mode): (Stamp, u32)| {
+        there.as_ref().is_ok_and(|there| answer::stamp(there) == was && there.st_mode == mode)
     };
     had.stamp.is_some_and(is_still) || answer::file(&had.path, &there) == *got
 }

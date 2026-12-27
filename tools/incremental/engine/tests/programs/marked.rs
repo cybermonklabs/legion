@@ -102,6 +102,14 @@ fn main() {
                 say(&json!({"ran": {"unit": name, "ended": "done", "outputs": outputs, "parts": parts}}));
                 continue;
             }
+            // One that runs nothing, and one that says the same though something ran.
+            if name == "runs_nothing" {
+                let known = json!([[{"own": ["plan", "1"]}, "yes"]]);
+                let ran =
+                    json!({"unit": name, "ended": "done", "asked": known, "complete": true, "observed_by": "plug-in"});
+                say(&json!({"ran": ran}));
+                continue;
+            }
             mark("begin", name);
             let outputs = work(how, what);
             // One that forgets to say where it ends.
@@ -110,6 +118,9 @@ fn main() {
             }
             let mut ran = json!({"unit": name, "ended": "done", "outputs": outputs});
             // One that knows of something that nobody can see.
+            if name == "claims" {
+                (ran["complete"], ran["observed_by"]) = (json!(true), json!("plug-in"));
+            }
             if name == "doubts" {
                 ran["complete"] = json!("it asked a person");
             }

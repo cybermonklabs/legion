@@ -336,6 +336,11 @@ impl Spans {
         (counts, !more.is_empty())
     }
 
+    /// Whether some process marked the begin of this unit.
+    pub fn is_marked(&self, unit: &str) -> bool {
+        self.units.contains_key(unit)
+    }
+
     /// What families of processes used outside the units.
     pub fn beside(&self) -> Vec<Item> {
         let families = self.targets[1..].iter().filter(|one| !one.is_unit);

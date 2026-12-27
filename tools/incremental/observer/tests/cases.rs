@@ -496,7 +496,7 @@ fn cases() -> Vec<Case> {
     input.input = Input::File("a");
     all.extend([own_net, pipe, input]);
     all.push(
-        case("a FIFO", &["/bin/sh", "-c", "read x < {d}/p; echo $x"], gap("device: {d}/p"))
+        case("a FIFO", &["/bin/sh", "-c", "test -p {d}/p; read x < {d}/p; echo $x"], gap("device: {d}/p"))
             .setup(|d| assert!(Command::new("/usr/bin/mkfifo").arg(d.join("p")).status().unwrap().success()))
             .during(|d| fs::write(d.join("p"), "x\n").unwrap()),
     );

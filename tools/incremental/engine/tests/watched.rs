@@ -321,3 +321,41 @@ fn the_kit_finds_a_value_that_the_plug_in_read_and_handed_over_without_a_questio
     assert!(is_good && missed.is_empty(), "{missed:?} {said}");
     assert!(said.contains("1 files were changed, 3 kept units ran again, and 0 gave something else"), "{said}");
 }
+
+#[test]
+fn the_word_of_the_plug_in_stands_for_a_unit_that_runs_nothing_and_for_no_other() {
+    let units = ["runs_nothing=read:a.txt", "claims=read:a.txt", "other=read:b.txt"];
+    let project = Project::new(&units, &["--watch"]);
+    project.scratch.write("a.txt", "one");
+    project.scratch.write("b.txt", "one");
+    project.run();
+    let again = project.run();
+    assert!(again["runs_nothing"].contains("the plug-in vouches"), "{again:?}");
+    assert!(again["claims"].contains("the engine saw its run"), "{again:?}");
+    project.scratch.write("a.txt", "two");
+    assert_eq!(project.ran(), ["claims"], "it read the file, though the plug-in says that this is all");
+}
+
+#[test]
+fn the_reason_names_each_gap() {
+    let project = Project::new(&["two=shell:df . > /dev/null; kill -0 1 2> /dev/null; echo x"], &["--watch"]);
+    project.run();
+    let again = project.run();
+    assert!(
+        again["two"].contains("how much space is free") && again["two"].contains("a process that is not"),
+        "{again:?}"
+    );
+}
+
+#[test]
+fn the_engine_takes_the_digests_that_the_recorder_made() {
+    let project = Project::new(&["one=read:a.txt"], &["--watch"]);
+    project.scratch.write("a.txt", "one");
+    // Older than one tick of the clock, so that its times say whether it changed.
+    std::thread::sleep(std::time::Duration::from_millis(80));
+    // A unit without a record: nothing but the recorder asks for this file.
+    project.run();
+    let stamps = fs::read(project.scratch.store_dir().join("stamps")).unwrap();
+    let digest = incremental::world::digest(b"one");
+    assert!(String::from_utf8_lossy(&stamps).contains(&digest));
+}

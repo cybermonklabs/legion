@@ -97,15 +97,15 @@ impl Drop for Put<'_> {
 /// copy of the project and a store of its own.
 pub fn change_what_the_plug_in_read(
     open: &mut dyn FnMut() -> Result<(World, Store)>,
-    start: &mut dyn FnMut(&World) -> Result<Program>,
+    start: &mut dyn FnMut(&World, &mut Store) -> Result<Program>,
     maker: &Maker,
     count: usize,
     jobs: usize,
 ) -> Result<Report> {
     let mut report = Report::default();
     let used = {
-        let (world, store) = open()?;
-        let mut plugin = start(&world)?;
+        let (world, mut store) = open()?;
+        let mut plugin = start(&world, &mut store)?;
         let mut engine = Engine::new(world, store, Some(&mut plugin), maker.clone())?;
         drive(&mut engine, &[], jobs)?;
         drop(engine);
@@ -121,7 +121,7 @@ pub fn change_what_the_plug_in_read(
     let files: BTreeSet<String> = files.collect();
     for file in files.into_iter().take(count) {
         for change in Change::ALL {
-            let (world, store) = open()?;
+            let (world, mut store) = open()?;
             let at: PathBuf = world.place(&file);
             let Ok(there) = fs::metadata(&at) else { continue };
             if !there.is_file() {
@@ -133,7 +133,7 @@ pub fn change_what_the_plug_in_read(
             fs::write(&at, changed).on(at.display())?;
             report.files.insert(file.clone());
             // The plug-in starts anew each time, since it can have read the file only once.
-            let done = start(&world).and_then(|mut plugin| {
+            let done = start(&world, &mut store).and_then(|mut plugin| {
                 let mut engine = Engine::new(world, store, Some(&mut plugin), maker.clone())?;
                 drive(&mut engine, &[], jobs)?;
                 let done = rerun(&mut engine, &[], usize::MAX, jobs)?;

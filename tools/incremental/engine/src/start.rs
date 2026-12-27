@@ -4,6 +4,7 @@
 //! [`recorder`] starts it under the general recorder, which says for each unit what its processes used.
 
 use crate::message::{Answer, Question};
+use crate::world::Stamps;
 use crate::{Error, On, Result};
 use std::ffi::OsString;
 use std::io::{Read, Write};
@@ -22,6 +23,8 @@ pub struct Watch {
     pub given: Vec<String>,
     /// What the client accepts not to know or not to compare ([`accepts`]).
     pub accepted: Vec<String>,
+    /// The digests that are known already, so that no file is read for one.
+    pub stamps: Stamps,
 }
 
 /// Whether one of these names this gap or this fact of the machine: by its kind (`host`), or by the start of its text
@@ -44,6 +47,8 @@ pub struct Seen {
     pub names: Vec<String>,
     /// What the unit used and the recorder could not see, or `None` where it saw all.
     pub missing: Option<String>,
+    /// The digests of the files that it had to read since the last unit.
+    pub stamps: Stamps,
 }
 
 /// A way to start a program.
@@ -59,6 +64,8 @@ pub type Pipes = (Box<dyn Write>, Box<dyn Read + Send>);
 pub trait Started {
     /// Takes its input and its output. They can be taken once.
     fn pipes(&mut self) -> Option<Pipes>;
+    /// Whether this program is watched, and some process of it marked the begin of this unit.
+    fn is_marked(&mut self, unit: &str) -> bool;
     /// What a unit used that has just ended and made these files, or `None` where nobody watched. The plug-in answers for
     /// the paths in `parts` and for all below them, so nothing about them is missing.
     fn seen(&mut self, unit: &str, made: &[PathBuf], parts: &[PathBuf]) -> Option<Seen>;
@@ -92,6 +99,10 @@ impl Started for Child {
     fn pipes(&mut self) -> Option<Pipes> {
         let (to, from) = self.stdin.take().zip(self.stdout.take())?;
         Some((Box::new(to), Box::new(from)))
+    }
+
+    fn is_marked(&mut self, _: &str) -> bool {
+        false
     }
 
     fn seen(&mut self, _: &str, _: &[PathBuf], _: &[PathBuf]) -> Option<Seen> {
@@ -129,7 +140,9 @@ mod watched {
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 mod watched {
     use super::*;
+    use crate::world::Stamp;
     use observer::{Ask, Got, Settings};
+    use std::sync::Arc;
 
     pub fn recorder(watch: Watch) -> Result<Box<dyn Start>> {
         Ok(Box::new(Recorder(watch)))
@@ -154,11 +167,19 @@ mod watched {
                 variables,
                 accepted: self.0.accepted.clone(),
                 mark: Some(MARK.into()),
+                known: Arc::new(self.0.stamps.values().map(known).collect()),
                 ..Settings::default()
             };
             let process = observer::start(command, root, &env, &settings, true).on(program)?;
             Ok(Box::new(Watched(process)))
         }
+    }
+
+    /// A digest as the recorder keeps it.
+    fn known((stamp, content): &(Stamp, String)) -> (observer::answer::Stamp, String) {
+        let Stamp { file: (dev, ino), size, changed: ctime, modified: mtime, .. } = *stamp;
+        let sum = content.strip_suffix(" x").unwrap_or(content).to_owned();
+        (observer::answer::Stamp { dev, ino, size: size.cast_signed(), mtime, ctime }, sum)
     }
 
     struct Watched(observer::Watched);
@@ -169,6 +190,10 @@ mod watched {
             Some((Box::new(to), Box::new(from)))
         }
 
+        fn is_marked(&mut self, unit: &str) -> bool {
+            self.0.is_marked(unit)
+        }
+
         fn seen(&mut self, unit: &str, made: &[PathBuf], parts: &[PathBuf]) -> Option<Seen> {
             let seen = self.0.seen(unit, made, parts);
             let missing = seen.missing();
@@ -176,7 +201,12 @@ mod watched {
             let accepted = |what| (Question::Accepted(what), Answer::Found(ACCEPTED.to_owned()));
             own.extend(seen.accepted.into_iter().map(accepted));
             let lists = seen.shared.into_iter().map(|(name, used)| (name, facts(used))).collect();
-            Some(Seen { own, lists, names: seen.names, missing })
+            let stamps = self.0.read_now().into_iter().map(|one| {
+                let observer::answer::Stamp { dev, ino, size, mtime, ctime } = one.stamp;
+                let (file, size) = ((dev, ino), size.unsigned_abs());
+                (one.path, (Stamp { file, size, mode: one.mode, changed: ctime, modified: mtime }, one.content))
+            });
+            Some(Seen { own, lists, names: seen.names, missing, stamps: stamps.collect() })
         }
 
         fn beside(&mut self) -> Vec<(Question, Answer)> {

@@ -125,15 +125,19 @@ fn open(options: &Options) -> Result<(World, Store)> {
 }
 
 /// Starts the plug-in, under the recorder if this run is watched.
-fn start(options: &Options, world: &World) -> Result<Program> {
-    let starter: Box<dyn Start> = if options.is_watched { recorder(options.watch.clone())? } else { Box::new(Plain) };
+fn start(options: &Options, world: &World, store: &mut Store) -> Result<Program> {
+    let starter: Box<dyn Start> = if options.is_watched {
+        recorder(Watch { stamps: store.stamps()?, ..options.watch.clone() })?
+    } else {
+        Box::new(Plain)
+    };
     Program::start_with(starter, options.plugin.clone(), world.place(""))
 }
 
 fn run(options: &Options) -> Result<bool> {
-    let (world, store) = open(options)?;
+    let (world, mut store) = open(options)?;
     let _lock = world.lock()?;
-    let mut plugin = start(options, &world)?;
+    let mut plugin = start(options, &world, &mut store)?;
     let mut engine = Engine::new(world, store, Some(&mut plugin), options.maker.clone())?;
     let ends = drive(&mut engine, &options.units, options.jobs)?;
     drop(engine);
@@ -143,9 +147,9 @@ fn run(options: &Options) -> Result<bool> {
 }
 
 fn say_status(options: &Options) -> Result<()> {
-    let (world, store) = open(options)?;
+    let (world, mut store) = open(options)?;
     let _lock = world.lock()?;
-    let mut plugin = start(options, &world)?;
+    let mut plugin = start(options, &world, &mut store)?;
     let mut engine = Engine::new(world, store, Some(&mut plugin), options.maker.clone())?;
     for (unit, now) in status(&mut engine, &options.units)? {
         match now {
@@ -165,7 +169,7 @@ fn check_beside(options: &Options) -> Result<bool> {
         return Err(Error::new("--beside needs --watch and --accept plug-in: without them all that is seen counts"));
     }
     let _lock = open(options)?.0.lock()?;
-    let (mut open, mut start) = (|| open(options), |world: &World| start(options, world));
+    let (mut open, mut start) = (|| open(options), |world: &World, store: &mut Store| start(options, world, store));
     let report = change_what_the_plug_in_read(&mut open, &mut start, &options.maker, options.beside, options.jobs)?;
     for one in &report.missed {
         let one = json!({
@@ -189,9 +193,9 @@ fn check(options: &Options) -> Result<bool> {
     if options.beside > 0 {
         return check_beside(options);
     }
-    let (world, store) = open(options)?;
+    let (world, mut store) = open(options)?;
     let _lock = world.lock()?;
-    let mut plugin = start(options, &world)?;
+    let mut plugin = start(options, &world, &mut store)?;
     let mut engine = Engine::new(world, store, Some(&mut plugin), options.maker.clone())?;
     let (answers, differences) = engine.check()?;
     for one in &differences {
@@ -274,13 +278,13 @@ fn because(why: &Why) -> String {
 }
 
 fn serve(options: &Options) -> Result<()> {
-    let (world, store) = open(options)?;
+    let (world, mut store) = open(options)?;
     let _lock = world.lock()?;
     let (from, to) = (std::io::stdin().lock(), std::io::stdout().lock());
     if options.plugin.is_empty() {
         return host::serve(&mut Engine::new(world, store, None, options.maker.clone())?, from, to);
     }
-    let mut plugin = start(options, &world)?;
+    let mut plugin = start(options, &world, &mut store)?;
     let plugged: &mut dyn Plugin = &mut plugin;
     host::serve(&mut Engine::new(world, store, Some(plugged), options.maker.clone())?, from, to)?;
     plugin.end()

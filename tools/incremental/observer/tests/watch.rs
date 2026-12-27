@@ -181,3 +181,22 @@ fn a_fact_of_the_machine_that_the_client_accepts_is_named_and_not_asked() {
     assert!(asked(&facts, &Ask::Host("limits".to_owned())).is_some(), "only what it named is accepted");
     assert!(seen.accepted.contains("host: uname"), "{:?}", seen.accepted);
 }
+
+#[test]
+fn a_digest_that_the_client_has_is_used_and_the_file_is_not_read() {
+    let scratch = Scratch::new("known");
+    let at = scratch.write("in.txt", "one");
+    // Older than one tick of the clock, so that the stamp says whether it changed.
+    std::thread::sleep(std::time::Duration::from_millis(50));
+    let there = answer::stat(std::os::unix::ffi::OsStrExt::as_bytes(at.as_os_str()), true).expect("the file");
+    let mut settings = settings(&scratch.at);
+    // A wrong one, which only the client can have given.
+    settings.known = std::sync::Arc::new([(answer::stamp(&there), "given".to_owned())].into());
+    let (_, seen) = run(&scratch.at, &settings, "cat in.txt > /dev/null");
+    assert_eq!(asked(&all(&seen), &Ask::File("in.txt".to_owned())), Some(Got::Found("given".to_owned())));
+    // With another stamp it is another file.
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    scratch.write("in.txt", "one");
+    let (_, seen) = run(&scratch.at, &settings, "cat in.txt > /dev/null");
+    assert_eq!(asked(&all(&seen), &Ask::File("in.txt".to_owned())), Some(Got::Found(answer::digest(b"one"))));
+}

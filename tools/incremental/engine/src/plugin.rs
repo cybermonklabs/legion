@@ -5,6 +5,7 @@ use crate::message::{
     Request, SPEAKS,
 };
 use crate::start::{ACCEPTED, PLUG_IN, Plain, Start, Started};
+use crate::world::Stamps;
 use crate::{Error, On, Result};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::ffi::OsString;
@@ -49,6 +50,8 @@ pub enum Event {
     Ran(Ran),
     /// A unit ended, and the engine itself saw what it used, which comes beside it.
     Watched(Ran, Vec<Asked>),
+    /// Digests of files that the engine did not have.
+    Stamps(Stamps),
     /// Nothing more comes for this request.
     Done(u64),
 }
@@ -247,6 +250,11 @@ impl Program {
 
     /// Adds what the engine saw of a unit that ended, if it watched.
     fn watched(&mut self, mut ran: Ran) -> Event {
+        // A unit for which no process did anything, such as one that only says which units there are. Its record says that
+        // the plug-in vouches. Where a process marked it, what was seen counts, whatever the plug-in says.
+        if ran.observed_by == Some(Observer::PlugIn) && !self.process.is_marked(&ran.unit) {
+            return Event::Ran(ran);
+        }
         let made = |output: &Output| match output {
             Output::Path(path) => Some(self.root.join(path)),
             Output::Text(_) => None,
@@ -257,6 +265,7 @@ impl Program {
         let Some(seen) = self.process.seen(&ran.unit, &made, &parts) else { return Event::Ran(ran) };
         let asked =
             |used: Vec<(Question, Answer)>| used.into_iter().map(|(question, answer)| Asked::Got(question, answer));
+        self.events.push_back(Event::Stamps(seen.stamps));
         for (name, used) in seen.lists {
             self.events.push_back(Event::Shared(name, asked(used).collect()));
         }

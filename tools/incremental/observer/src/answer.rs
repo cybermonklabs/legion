@@ -41,6 +41,11 @@ pub fn errno() -> i32 {
     std::io::Error::last_os_error().raw_os_error().unwrap_or(0)
 }
 
+/// A path as the standard library has it.
+pub fn path(path: &[u8]) -> std::path::PathBuf {
+    OsStr::from_bytes(path).into()
+}
+
 /// A path as a C string, or `None` where it holds a zero byte.
 pub fn cstr(path: &[u8]) -> Option<CString> {
     CString::new(path).ok()

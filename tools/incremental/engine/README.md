@@ -210,6 +210,10 @@ incremental-engine run --watch --give HOME --store store --root project -- my-pl
 
 - `parts` works as without `--watch`: a file that you name there goes out of what the engine saw.
 
+- A unit for which nothing runs, such as one that only names other units, has no marks.
+  Say `"observed_by": "plug-in"` for it: then your word stands, as without `--watch`.
+  Where a unit was marked, what the engine saw counts, whatever you say.
+
 What the engine could not see is the reason in `complete`, and the record is not used.
 `--accept <kind>` or `--accept "<kind>: <start of the text>"` accepts such a gap, or a fact of the machine that is not to be compared, such as `--accept "host: cpus"`.
 Each record then has the question `{"accepted": "host: cpus"}`, and it holds only for a client that still accepts that.

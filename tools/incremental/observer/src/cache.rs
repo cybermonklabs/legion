@@ -5,19 +5,22 @@ use crate::answer::Stamp;
 use std::collections::HashMap;
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 /// The digest of each file by its stamp.
 #[derive(Default)]
 pub struct Cache {
     path: Option<PathBuf>,
+    /// What the client gave.
+    given: Arc<HashMap<Stamp, String>>,
     known: HashMap<Stamp, String>,
     /// Lines for the file: what this run had to read.
     new: String,
 }
 
 impl Cache {
-    /// What an earlier run wrote to this file, if there is one.
-    pub fn open(path: Option<&Path>) -> Self {
+    /// What the client gives, and what an earlier run wrote to this file, if there is one.
+    pub fn open(path: Option<&Path>, given: Arc<HashMap<Stamp, String>>) -> Self {
         let text = path.and_then(|path| std::fs::read_to_string(path).ok()).unwrap_or_default();
         let known = text.lines().filter_map(|line| {
             let mut words = line.split(' ');
@@ -28,12 +31,12 @@ impl Cache {
             let sum = words.next().filter(|sum| sum.len() == 64)?;
             Some((Stamp { dev, ino, size, mtime, ctime }, sum.to_owned()))
         });
-        Self { path: path.map(Path::to_owned), known: known.collect(), new: String::new() }
+        Self { path: path.map(Path::to_owned), given, known: known.collect(), new: String::new() }
     }
 
     /// The digest of the file that has this stamp.
     pub fn get(&self, stamp: &Stamp) -> Option<&String> {
-        self.known.get(stamp)
+        self.known.get(stamp).or_else(|| self.given.get(stamp))
     }
 
     /// Takes the digest of a file that was read.

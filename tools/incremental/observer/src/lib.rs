@@ -129,6 +129,8 @@ pub struct Settings {
     pub threads: usize,
     /// A file with the digests of files whose stamp has not moved, from an earlier run.
     pub cache: Option<PathBuf>,
+    /// The same from a client that keeps them itself, without the ` x` of a file that may be run.
+    pub known: Arc<std::collections::HashMap<answer::Stamp, String>>,
     /// A planted fault: these calls pass the filter unseen, so that the recorder misses what they did. Only the controls
     /// of the tests give any, to show that a check of the record can fail at all.
     pub blind: Vec<i64>,
@@ -145,9 +147,23 @@ impl Default for Settings {
             way: Way::Either,
             threads: 2,
             cache: None,
+            known: Arc::default(),
             blind: Vec::new(),
         }
     }
+}
+
+/// A file that the recorder had to read, for a client that keeps the digests.
+#[derive(Clone, Debug)]
+pub struct Digest {
+    /// Its path.
+    pub path: PathBuf,
+    /// The stamp that it had before the read and after it.
+    pub stamp: answer::Stamp,
+    /// Its mode.
+    pub mode: u32,
+    /// Its content, as the answer to [`Ask::File`].
+    pub content: String,
 }
 
 /// What one unit, or one whole process, used.
@@ -166,12 +182,15 @@ pub struct Seen {
 }
 
 impl Seen {
-    /// Why the record of this unit may not be used, or `None` where nothing is missing.
+    /// Why the record of this unit may not be used, or `None` where nothing is missing. It names ten gaps at most.
     pub fn missing(&self) -> Option<String> {
-        let first = self.gaps.first()?;
-        match self.gaps.len() {
-            1 => Some(first.clone()),
-            many => Some(format!("{first} (and {} more)", many - 1)),
+        const NAMED: usize = 10;
+        let more = self.gaps.len().saturating_sub(NAMED);
+        let named = self.gaps[..self.gaps.len() - more].join("; ");
+        match (self.gaps.is_empty(), more) {
+            (true, _) => None,
+            (_, 0) => Some(named),
+            _ => Some(format!("{named} (and {more} more)")),
         }
     }
 }
@@ -249,6 +268,16 @@ impl Watched {
     /// the client answers, with all that is below them: nothing about them is a gap.
     pub fn seen(&self, unit: &str, results: &[PathBuf], parts: &[PathBuf]) -> Seen {
         self.world.seen_of(Some(unit), results, parts)
+    }
+
+    /// Whether some process marked the begin of this unit.
+    pub fn is_marked(&self, unit: &str) -> bool {
+        self.world.is_marked(unit)
+    }
+
+    /// The files that it had to read since the last time that this was asked.
+    pub fn read_now(&self) -> Vec<Digest> {
+        self.world.read_now()
     }
 
     /// What was used outside the units by families of processes, where the client accepts [`PLUG_IN`]. A unit's record has
