@@ -123,14 +123,14 @@ func reaperDir(root string, session uuid.UUID) string {
 // launchToolwrap asks this generation's reaper to fork the helper with the call's three streams.
 // The reaper is the forking process, so the tool's parent is the reaper and the identity recorded
 // for the fork right is the reaper's own.
-func (e *Executor) launchToolwrap(gen *generation, attempt uuid.UUID, argv []string, dir string, stdio [3]*os.File) (reaper.Child, error) {
+func (e *Executor) launchToolwrap(gen *generation, attempt uuid.UUID, argv []string, dir string, stdio [3]*os.File, namespaced bool) (reaper.Child, error) {
 	if gen.launcher == nil {
 		return reaper.Child{}, ErrNoReaperLaunch
 	}
 	if err := gen.launcher.Claim(attempt); err != nil && !errors.Is(err, reaper.ErrClaimed) {
 		return reaper.Child{}, err
 	}
-	return gen.launcher.Launch(attempt, argv, dir, stdio)
+	return gen.launcher.Launch(attempt, argv, dir, stdio, namespaced)
 }
 
 var _ = toolwrap.ModeNamespace
