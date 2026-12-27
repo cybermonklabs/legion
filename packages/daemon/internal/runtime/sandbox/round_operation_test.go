@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -12,6 +13,7 @@ import (
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	k8sruntime "k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/watch"
 	k8stesting "k8s.io/client-go/testing"
 
@@ -564,4 +566,82 @@ func TestARoundAnswersOnlyOnceTheSweepReadsItsPodAsDecided(t *testing.T) {
 		t.Fatalf("PodDrift once the round answered = %v, want %v: the sweep would open a second round over a pod already decided", err, runtime.ErrPodDecided)
 	}
 	letGo()
+}
+
+// restartedFromTheStore rebuilds the runtime over the same cluster, as a daemon restart does, and
+// waits until its stores hold the pod and every role's launcher has connected to it again.
+func restartedFromTheStore(t *testing.T, g *rig, name, recorded string) *Runtime {
+	t.Helper()
+	r2 := secondRuntime(t, g, func(*Options) {})()
+	g.eventually("the restarted runtime's store to hold the pod "+recorded, func() bool {
+		pod := r2.storedPod(name)
+		return pod != nil && string(pod.UID) == recorded
+	})
+	g.connectEveryRole(name)
+	return r2
+}
+
+// TestTheDaemonsOwnRoundFindsItsMarkAfterARestart holds the daemon's own round across a restart.
+// It names no operation (podupdate.go passes none to ReplacePod and ReplaceIssuePod): its identity,
+// "pod:" and the pod's UID, is what the mark already records as round-displaced-pod. Retried by a
+// runtime rebuilt from the cluster, it finds that mark, asks no due and writes nothing; the daemon
+// then ends the round from its record (TestTheRoundEndsOverAPodTheRuntimeFoundAlreadyMarkedAsOverOneGone).
+func TestTheDaemonsOwnRoundFindsItsMarkAfterARestart(t *testing.T) {
+	t.Parallel()
+	g := newRig(t, nil)
+	loc := g.spawn(workerSpec(t))
+	name, recorded := loc.Sandbox.Name, loc.Sandbox.PodUID
+	g.connectEveryRole(name)
+	if mark, err := g.r.ReplaceIssuePod(g.ctx, testTree, recorded, stillDue); err != nil || mark != runtime.Marked {
+		t.Fatalf("the daemon's round over pod %s = %s, %v; want %s", recorded, mark, err, runtime.Marked)
+	}
+	r2 := restartedFromTheStore(t, g, name, recorded)
+	g.clearActions()
+	asked := 0
+	mark, err := r2.ReplaceIssuePod(g.ctx, testTree, recorded, countingDue(&asked))
+	if err != nil || mark != runtime.AlreadyMarked || asked != 0 {
+		t.Fatalf("the daemon's round retried after a restart = %s, %v, due asked %d times; want %s with no due asked", mark, err, asked, runtime.AlreadyMarked)
+	}
+	if wrote := sandboxWrites(g, name); len(wrote) > 0 {
+		t.Fatalf("the round retried after a restart wrote %v, want nothing", wrote)
+	}
+}
+
+// TestACallersOperationOutlivesARestart holds an external caller's operation across a restart: it
+// is kept on the Sandbox beside the mark, so a runtime rebuilt from the cluster replays the caller's
+// own mark, refuses another operation as foreign, and carries out a launch fenced on the caller's
+// round.
+func TestACallersOperationOutlivesARestart(t *testing.T) {
+	t.Parallel()
+	g := newRig(t, nil)
+	loc := g.spawn(workerSpec(t))
+	name, recorded := loc.Sandbox.Name, loc.Sandbox.PodUID
+	markedWith(t, g, g.r, recorded, firstOperation)
+	r2 := restartedFromTheStore(t, g, name, recorded)
+	g.clearActions()
+	replayed := false
+	mark, err := r2.ReplaceCheckedIssuePod(g.ctx, testTree, recorded, firstOperation, func(_ context.Context, write func() error, replay bool) error {
+		replayed = replay
+		return write()
+	})
+	if err != nil || mark != runtime.Marked || !replayed {
+		t.Fatalf("the caller's retry under its operation after a restart = %s, %v, replay %t; want %s and a replay", mark, err, replayed, runtime.Marked)
+	}
+	applied := false
+	mark, err = r2.ReplaceCheckedIssuePod(g.ctx, testTree, recorded, secondOperation, func(context.Context, func() error, bool) error {
+		applied = true
+		return nil
+	})
+	if err != nil || mark != runtime.AlreadyMarked || applied {
+		t.Fatalf("a call under another operation after the restart = %s, %v, applied %t; want %s with no apply", mark, err, applied, runtime.AlreadyMarked)
+	}
+	if writes := markWrites(g, name); writes != 0 {
+		t.Fatalf("the calls after the restart wrote the round's mark %d times, want none: the caller's mark stands", writes)
+	}
+	if err := fencedResume(t, g, r2, loc, &runtime.RoundFence{PodUID: recorded, Operation: firstOperation}); err != nil {
+		t.Fatalf("the launch fenced on the caller's round after the restart = %v, want the round carried out", err)
+	}
+	if evicted := evictionsOf(g); !slices.Equal(evicted, []types.UID{types.UID(recorded)}) {
+		t.Fatalf("the launch after the restart asked to evict %v, want exactly the pod the round recorded, %s", evicted, recorded)
+	}
 }
