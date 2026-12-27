@@ -635,6 +635,24 @@ func TestNativeClockCompatibilityPatch(t *testing.T) {
 		library := func(value string) string {
 			return "go_library(\n    name = \"clock\",\n    importpath = " + value + ",\n)\n"
 		}
+		override := func(directive string) string {
+			return module + "go_deps.gazelle_override(\n    path = \"example.com/outside\",\n    directives = [\n        " + directive + ",\n    ],\n)\n"
+		}
+		defaults := func(directive string) string {
+			return module + "go_deps.gazelle_default_attributes(\n    directives = [\n        " + directive + ",\n    ],\n)\n"
+		}
+		defaultData := func(data string) string {
+			return load + "\ndef go_test(name, data = " + data + ", **kwargs):\n    _go_test(name = name, data = data + [\"@example//:runtime\"], **kwargs)\n"
+		}
+		indexed := func(statement string) string {
+			return load + "\ndef go_library(**kwargs):\n" + statement + "    _go_library(**kwargs)\n"
+		}
+		selection := func(deps string) string {
+			return "go_library(\n    name = \"clock\",\n    deps = " + deps + ",\n)\n"
+		}
+		options := func(value string) string {
+			return "go_test(\n    name = \"pmdoc_tables_noinline_test\",\n    gc_goopts = " + value + ",\n)\n"
+		}
 		for _, tc := range []struct {
 			name, file, before, after string
 			allowed                   bool
@@ -728,6 +746,58 @@ func TestNativeClockCompatibilityPatch(t *testing.T) {
 			{"git_path_with_spaces", "dir with spaces/helper.go", "package helper\n\nvar n = 1\n", "package helper\n\nvar n = 2\n", true, 0},
 			{"module_override_local_patch", "MODULE.bazel", module + "go_deps.module_override(path = \"example.com/a\", patches = [\"@example//:old.patch\"])\n", module + "go_deps.module_override(path = \"example.com/a\", patches = [\"clock.patch\"])\n", false, 5},
 			{"module_override_outside_patch", "MODULE.bazel", module + "go_deps.module_override(path = \"example.com/a\", patches = [\"@example//:old.patch\"])\n", module + "go_deps.module_override(path = \"example.com/a\", patches = [\"@example//:new.patch\"])\n", true, 0},
+			{"five_effects_override_named_self", "MODULE.bazel", override(`"gazelle:resolve go example.com/clock @example//:clock"`), override(`"gazelle:resolve go example.com/clock @legion//packages/envoy/internal/clock:clock"`), false, 8},
+			{"five_effects_override_canonical_self", "MODULE.bazel", override(`"gazelle:resolve go example.com/clock @example//:clock"`), override(`"gazelle:resolve go example.com/clock @@legion+//packages/envoy/internal/clock:clock"`), false, 8},
+			{"five_effects_override_apparent_main", "MODULE.bazel", override(`"gazelle:resolve go example.com/clock @example//:clock"`), override(`"gazelle:resolve go example.com/clock @//packages/envoy/internal/clock:clock"`), false, 8},
+			{"five_effects_override_canonical_main", "MODULE.bazel", override(`"gazelle:resolve go example.com/clock @example//:clock"`), override(`"gazelle:resolve go example.com/clock @@//packages/envoy/internal/clock:clock"`), false, 8},
+			{"five_effects_override_regexp_self", "MODULE.bazel", override(`"gazelle:resolve_regexp proto go example.com/.* @example//:clock"`), override(`"gazelle:resolve_regexp proto go example.com/.* @legion//packages/envoy/internal/clock:clock"`), false, 8},
+			{"five_effects_override_decoded_self", "MODULE.bazel", override(`"gazelle:resolve go example.com/clock @example//:clock"`), override(`"gazelle:resolve go example.com/clock \x40legion//packages/envoy/internal/clock:clock"`), false, 8},
+			{"five_effects_override_self_deletion", "MODULE.bazel", override(`"gazelle:resolve go example.com/clock @legion//packages/envoy/internal/clock:clock"`), override(`"gazelle:resolve go example.com/clock @example//:clock"`), false, 8},
+			{"five_effects_override_outside", "MODULE.bazel", override(`"gazelle:resolve go example.com/clock @example//:old"`), override(`"gazelle:resolve go example.com/clock @@example+//:new"`), true, 0},
+			{"five_effects_override_bare", "MODULE.bazel", override(`"gazelle:resolve go example.com/clock clock"`), override(`"gazelle:resolve go example.com/clock new_clock"`), true, 0},
+			{"five_effects_override_absolute", "MODULE.bazel", override(`"gazelle:resolve go example.com/clock //clock:old"`), override(`"gazelle:resolve go example.com/clock //clock:new"`), true, 0},
+			{"five_effects_override_regexp_absolute", "MODULE.bazel", override(`"gazelle:resolve_regexp go example.com/.* //clock:old"`), override(`"gazelle:resolve_regexp go example.com/.* //clock:new"`), true, 0},
+			{"five_effects_override_folded_path", "MODULE.bazel", override(`"gazelle:resolve go example.com/clock clock"`), override(`"gazelle:resolve go github.com/sjawhar/envoy/internal/clock clock"`), false, 8},
+			{"five_effects_override_import_not_target", "MODULE.bazel", override(`"gazelle:resolve go @legion//example.com/clock @example//:old"`), override(`"gazelle:resolve go @legion//example.com/clock @example//:new"`), true, 0},
+			{"five_effects_override_layout", "MODULE.bazel", override(`"gazelle:resolve go example.com/clock @legion//packages/envoy/internal/clock:clock"`), module + "go_deps.gazelle_override(path = 'example.com/outside', directives = ['gazelle:resolve  go   example.com/clock   @@legion+//packages/envoy/internal/clock:clock'])\n", true, 0},
+			{"five_effects_comment_bare_target", "BUILD.bazel", "# gazelle:resolve go example.com/clock clock\n" + library(`"example.com/x"`), "# gazelle:resolve go example.com/clock new_clock\n" + library(`"example.com/x"`), false, 1},
+			{"five_effects_default_data", "bazel/go/defs.bzl", defaultData("[]"), defaultData(`["go_files"]`), false, 8},
+			{"five_effects_default_data_outside", "bazel/go/defs.bzl", defaultData(`["@example//:old"]`), defaultData(`["@example//:new"]`), true, 0},
+			{"five_effects_default_data_layout", "bazel/go/defs.bzl", defaultData(`["go_files"]`), defaultData("[\n    'go_files',\n]"), true, 0},
+			{"five_effects_default_args", "bazel/go/defs.bzl", load + "\ndef go_test(name, args = [\"-l\"], **kwargs):\n    _go_test(name = name, args = args, **kwargs)\n", load + "\ndef go_test(name, args = [\"-N\"], **kwargs):\n    _go_test(name = name, args = args, **kwargs)\n", true, 0},
+			{"five_effects_exports_files", "packages/envoy/internal/testnats/BUILD.bazel", "exports_files(\n    [\n        \"nats.go\",\n    ],\n    visibility = [\"//visibility:public\"],\n)\n", "exports_files(\n    [\n        \"nats.go\",\n        \"nats_test.go\",\n    ],\n    visibility = [\"//visibility:public\"],\n)\n", false, 4},
+			{"five_effects_exports_files_layout", "packages/envoy/internal/testnats/BUILD.bazel", "exports_files([\"nats.go\"], visibility = [\"//visibility:public\"])\n", "exports_files(\n    [\n        'nats.go',\n    ],\n    visibility = ['//visibility:public'],\n)\n", true, 0},
+			{"five_effects_other_positional", "defs.bzl", "consume([\"old\"])\n", "consume([\"new\"])\n", true, 0},
+			{"five_effects_indexed_visibility", "bazel/go/defs.bzl", indexed(""), indexed("    kwargs[\"visibility\"] = None\n"), false, 9},
+			{"five_effects_indexed_name", "bazel/go/defs.bzl", indexed(""), indexed("    kwargs[\"name\"] = None\n"), false, 9},
+			{"five_effects_indexed_default_visibility", "bazel/go/defs.bzl", indexed(""), indexed("    kwargs[\"default_visibility\"] = None\n"), false, 9},
+			{"five_effects_indexed_other_identifier", "defs.bzl", "def go_library(**attrs):\n    _go_library(**attrs)\n", "def go_library(**attrs):\n    attrs[\"visibility\"] = None\n    _go_library(**attrs)\n", false, 2},
+			{"five_effects_indexed_change", "bazel/go/defs.bzl", indexed("    kwargs[\"visibility\"] = None\n"), indexed("    kwargs[\"visibility\"] = []\n"), false, 9},
+			{"five_effects_indexed_deletion", "bazel/go/defs.bzl", indexed("    kwargs[\"visibility\"] = None\n"), indexed(""), false, 9},
+			{"five_effects_indexed_owner", "defs.bzl", "def f(left, right):\n    left[\"visibility\"] = None\n    _go_library(**left)\n    _go_library(**right)\n", "def f(left, right):\n    right[\"visibility\"] = None\n    _go_library(**left)\n    _go_library(**right)\n", false, 2},
+			{"five_effects_indexed_layout", "bazel/go/defs.bzl", indexed("    kwargs[\"visibility\"] = None\n"), indexed("    kwargs['visibility'] = (None)\n"), true, 0},
+			{"five_effects_indexed_outside_dependency", "bazel/go/defs.bzl", indexed("    kwargs[\"deps\"] = [\"@example//:old\"]\n"), indexed("    kwargs[\"deps\"] = [\"@example//:new\"]\n"), true, 0},
+			{"five_effects_select_external_default_addition", "BUILD.bazel", selection(`["@example//:base"]`), selection("[\"@example//:base\"] + select({\n        \"@rules_go//go/platform:linux\": [\"@example//:linux\"],\n        \"//conditions:default\": [],\n    })"), true, 0},
+			{"five_effects_select_external_default_removal", "BUILD.bazel", selection("select({\n        \"@rules_go//go/platform:linux\": [\"@example//:linux\"],\n        \"//conditions:default\": [\"@example//:other\"],\n    })"), selection(`["@example//:base"]`), true, 0},
+			{"five_effects_select_local_condition", "BUILD.bazel", selection(`["@example//:base"]`), selection("select({\n        \":linux\": [\"@example//:linux\"],\n        \"//conditions:default\": [],\n    })"), false, 4},
+			{"five_effects_select_default_local_value", "BUILD.bazel", selection("select({\n        \"//conditions:default\": [\"@example//:old\"],\n    })"), selection("select({\n        \"//conditions:default\": [\":clock\"],\n    })"), false, 4},
+			{"five_effects_default_spelling_in_deps", "BUILD.bazel", selection(`["@example//:old"]`), selection(`["//conditions:default"]`), false, 3},
+			{"five_effects_default_spelling_unknown_macro", "BUILD.bazel", "opaque(name = \"clock\", setting = \"@example//:old\")\n", "opaque(name = \"clock\", setting = \"//conditions:default\")\n", false, 1},
+			{"five_effects_gc_goopts_addition", "BUILD.bazel", options(`["-l"]`), options("[\n        \"-l\",\n        \"-N\",\n    ]"), true, 0},
+			{"five_effects_gc_goopts_removal", "BUILD.bazel", options(`["-l", "-N"]`), options(`["-N"]`), true, 0},
+			{"five_effects_gc_goopts_location", "BUILD.bazel", options(`["$(location @example//:old)"]`), options(`["$(location //tools:go)"]`), false, 3},
+			{"five_effects_gc_goopts_outside_location", "BUILD.bazel", options(`["$(location @example//:old)"]`), options(`["$(location @example//:new)"]`), true, 0},
+			{"five_effects_gc_goopts_folded_path", "BUILD.bazel", options(`["-trimpath=example.com/old"]`), options(`["-trimpath=github.com/sjawhar/envoy/internal/clock"]`), false, 3},
+			{"five_effects_opaque_options_stay_labels", "BUILD.bazel", "opaque(name = \"clock\", setting = [\"-l\"])\n", "opaque(name = \"clock\", setting = [\"-N\"])\n", false, 1},
+			{"five_effects_followup_default_attributes_self", "MODULE.bazel", defaults(`"gazelle:resolve go example.com/clock @example//:clock"`), defaults(`"gazelle:resolve go example.com/clock @legion//packages/envoy/internal/clock:clock"`), false, 7},
+			{"five_effects_followup_default_attributes_bare", "MODULE.bazel", defaults(`"gazelle:resolve go example.com/clock clock"`), defaults(`"gazelle:resolve go example.com/clock new_clock"`), true, 0},
+			{"five_effects_followup_default_attributes_absolute", "MODULE.bazel", defaults(`"gazelle:resolve go example.com/clock //clock:old"`), defaults(`"gazelle:resolve go example.com/clock //clock:new"`), true, 0},
+			{"five_effects_followup_indexed_bare_dependency", "bazel/go/defs.bzl", indexed(""), indexed("    kwargs[\"deps\"] = [\"clock\"]\n"), false, 9},
+			{"five_effects_followup_indexed_string_option", "bazel/go/defs.bzl", indexed("    kwargs[\"args\"] = [\"-l\"]\n"), indexed("    kwargs[\"args\"] = [\"-N\"]\n"), true, 0},
+			{"five_effects_followup_native_exports_files", "packages/envoy/internal/testnats/defs.bzl", "def testnats_files():\n    native.exports_files(\n        [\n            \"nats.go\",\n        ],\n        visibility = [\"//visibility:public\"],\n    )\n", "def testnats_files():\n    native.exports_files(\n        [\n            \"nats.go\",\n            \"nats_test.go\",\n        ],\n        visibility = [\"//visibility:public\"],\n    )\n", false, 5},
+			{"five_effects_followup_native_exports_files_layout", "packages/envoy/internal/testnats/defs.bzl", "def testnats_files():\n    native.exports_files(\n        [\n            \"nats.go\",\n        ],\n        visibility = [\"//visibility:public\"],\n    )\n", "def testnats_files():\n    native.exports_files(['nats.go'], visibility = ['//visibility:public'])\n", true, 0},
+			{"five_effects_followup_multiline_directive_self", "MODULE.bazel", override(`"gazelle:proto disable"`), override(`"gazelle:proto disable\n# gazelle:resolve go example.com/clock @legion//packages/envoy/internal/clock:clock"`), false, 8},
+			{"five_effects_followup_multiline_directive_outside", "MODULE.bazel", override(`"gazelle:proto disable"`), override(`"gazelle:proto disable\n# gazelle:resolve go example.com/clock @example//:clock"`), true, 0},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				dir := testrepo.Init(t, map[string]string{tc.file: tc.before})

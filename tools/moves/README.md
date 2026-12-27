@@ -696,9 +696,12 @@ It requires the derived targets, and the `go_test_part` targets among them that 
 It requires no target of the build test's closure to carry `no-sandbox`, `requires-network` or `local`, which Bazel copies into the target's actions (`:native_clock_tagged`, a `genquery` of that closure).
 The compatibility patch carries complete old and new files, generated with `git diff --full-index -U1000000`.
 The test reconstructs both versions and verifies their Git blob IDs before parsing BUILD, `.bzl` and `MODULE.bazel` files with buildtools, Go module files with modfile, and Go source with `go/parser`.
-It accepts edits to existing files only: renames, copies, mode changes, additions, deletions, binary sections and incomplete file contents are refused.
+It accepts edits only to existing `BUILD`, `BUILD.bazel`, `.bzl`, `MODULE.bazel`, `go.mod`, `go.work`, `go.sum`, `go.work.sum` and `.go` files; renames, copies, mode changes, additions, deletions, binary sections and incomplete file contents are refused.
 It compares the ordered protected items and their owners, refusing the first difference with its file and line.
 These items are folded module paths, carried labels including bare labels and Gazelle resolve labels, BUILD and `.bzl` names and visibility, the root module declaration, the pinned `go_deps` extension binding, and module-file `module`, `replace` and `tool` entries.
+Literal label defaults, `exports_files` inputs and indexed name or visibility assignments have the same protection.
+Explicit references to this repository remain carried labels inside outside-module Gazelle override directives.
+The reserved `select` default key and `gc_goopts` strings remain configuration, not carried labels.
 Layout changes pass when the items, their order and their owners stay unchanged.
 The native action checks the fixture's repository identity before and after applying the patch.
 Outside-module dependency and configuration changes remain permitted; whether a dependency change needs each hunk, and whether a Go hunk changes a declaration named by a carried map, stays with review.

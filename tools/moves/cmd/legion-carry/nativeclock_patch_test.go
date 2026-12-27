@@ -524,38 +524,35 @@ func nativeClockBuildLabelContext(file string, stack []build.Expr, expr build.Ex
 		case *build.LoadStmt:
 			return parent.Module == expr
 		case *build.KeyValueExpr:
-			if key, ok := parent.Key.(*build.StringExpr); ok && parent.Key != expr {
-				if tables.IsLabelArg[key.Value] || slices.Contains([]string{"embed", "embedsrcs", "cdeps", "of"}, key.Value) {
-					return true
-				}
+			if key, ok := parent.Key.(*build.StringExpr); ok && parent.Key != expr && nativeClockLabelKey(key.Value) {
+				return true
 			}
 		case *build.AssignExpr:
+			if index, ok := parent.LHS.(*build.IndexExpr); ok {
+				child := expr
+				if i+1 < len(stack) {
+					child = stack[i+1]
+				}
+				if key, ok := index.Y.(*build.StringExpr); ok && child == parent.RHS && nativeClockLabelKey(key.Value) {
+					return true
+				}
+				continue
+			}
 			attr, ok := parent.LHS.(*build.Ident)
 			if !ok {
 				continue
 			}
-			kind := ""
 			if i > 0 {
-				if call, ok := stack[i-1].(*build.CallExpr); ok {
-					kind = nativeClockCallName(call.X)
+				switch outer := stack[i-1].(type) {
+				case *build.CallExpr:
+					return nativeClockAttributeLabel(file, nativeClockCallName(outer.X), attr.Name)
+				case *build.DefStmt:
+					if slices.Contains(outer.Params, build.Expr(parent)) {
+						return nativeClockForwardedLabel(file, outer, attr.Name)
+					}
 				}
 			}
-			if path.Base(file) == "MODULE.bazel" {
-				return (kind == "go_deps.module_override" || kind == "go_deps.archive_override") && attr.Name == "patches"
-			}
-			if kind == "" {
-				return false
-			}
-			if tables.IsLabelArg[attr.Name] && !tables.LabelDenylist[kind+"."+attr.Name] || slices.Contains([]string{"embed", "embedsrcs", "cdeps", "of"}, attr.Name) {
-				return true
-			}
-			switch lang.TypeOf[attr.Name] {
-			case buildpb.Attribute_LABEL, buildpb.Attribute_LABEL_LIST, buildpb.Attribute_LABEL_LIST_DICT, buildpb.Attribute_LABEL_DICT_UNARY, buildpb.Attribute_LABEL_KEYED_STRING_DICT:
-				return true
-			case buildpb.Attribute_STRING, buildpb.Attribute_STRING_LIST, buildpb.Attribute_STRING_DICT, buildpb.Attribute_STRING_LIST_DICT:
-				return false
-			}
-			return !slices.Contains([]string{"name", "visibility", "default_visibility", "tags", "importpath", "importmap"}, attr.Name)
+			return nativeClockAttributeLabel(file, "", attr.Name)
 		case *build.CallExpr:
 			name := nativeClockCallName(parent.X)
 			if name == "Label" {
@@ -569,10 +566,107 @@ func nativeClockBuildLabelContext(file string, stack []build.Expr, expr build.Ex
 				}
 				continue
 			}
+			if name == "exports_files" || name == "native.exports_files" {
+				child := expr
+				if i+1 < len(stack) {
+					child = stack[i+1]
+				}
+				return len(parent.List) > 0 && parent.List[0] == child
+			}
 			return false
 		}
 	}
 	return false
+}
+
+func nativeClockLabelKey(key string) bool {
+	return tables.IsLabelArg[key] || slices.Contains([]string{"embed", "embedsrcs", "cdeps", "of"}, key)
+}
+
+func nativeClockAttributeLabel(file, kind, attr string) bool {
+	if path.Base(file) == "MODULE.bazel" {
+		return (kind == "go_deps.module_override" || kind == "go_deps.archive_override") && attr == "patches"
+	}
+	if kind == "" {
+		return false
+	}
+	if tables.IsLabelArg[attr] && !tables.LabelDenylist[kind+"."+attr] || slices.Contains([]string{"embed", "embedsrcs", "cdeps", "of"}, attr) {
+		return true
+	}
+	switch lang.TypeOf[attr] {
+	case buildpb.Attribute_LABEL, buildpb.Attribute_LABEL_LIST, buildpb.Attribute_LABEL_LIST_DICT, buildpb.Attribute_LABEL_DICT_UNARY, buildpb.Attribute_LABEL_KEYED_STRING_DICT:
+		return true
+	case buildpb.Attribute_STRING, buildpb.Attribute_STRING_LIST, buildpb.Attribute_STRING_DICT, buildpb.Attribute_STRING_LIST_DICT:
+		return false
+	}
+	return !slices.Contains([]string{"name", "visibility", "default_visibility", "tags", "importpath", "importmap", "gc_goopts"}, attr)
+}
+
+func nativeClockForwardedLabel(file string, def *build.DefStmt, param string) bool {
+	label := false
+	for _, stmt := range def.Body {
+		build.Walk(stmt, func(expr build.Expr, _ []build.Expr) {
+			call, ok := expr.(*build.CallExpr)
+			if !ok {
+				return
+			}
+			for _, arg := range call.List {
+				if keyword, ok := arg.(*build.AssignExpr); ok {
+					if attr, ok := keyword.LHS.(*build.Ident); ok && nativeClockForwards(keyword.RHS, param) {
+						label = label || nativeClockAttributeLabel(file, nativeClockCallName(call.X), attr.Name)
+					}
+				}
+			}
+		})
+	}
+	return label
+}
+
+func nativeClockForwards(expr build.Expr, param string) bool {
+	switch value := expr.(type) {
+	case *build.Ident:
+		return value.Name == param
+	case *build.ParenExpr:
+		return nativeClockForwards(value.X, param)
+	case *build.BinaryExpr:
+		return value.Op == "+" && (nativeClockForwards(value.X, param) || nativeClockForwards(value.Y, param))
+	}
+	return false
+}
+
+func nativeClockSelectDefault(stack []build.Expr, key *build.StringExpr) bool {
+	if key.Value != "//conditions:default" || len(stack) < 3 {
+		return false
+	}
+	entry, ok := stack[len(stack)-1].(*build.KeyValueExpr)
+	call, isCall := stack[len(stack)-3].(*build.CallExpr)
+	return ok && entry.Key == key && isCall && nativeClockCallName(call.X) == "select"
+}
+
+func nativeClockOverrideDirective(file string, stack []build.Expr) bool {
+	if path.Base(file) != "MODULE.bazel" || len(stack) < 3 {
+		return false
+	}
+	call, ok := stack[1].(*build.CallExpr)
+	attr, isAttr := stack[2].(*build.AssignExpr)
+	return ok && isAttr && slices.Contains([]string{"go_deps.gazelle_override", "go_deps.gazelle_default_attributes"}, nativeClockCallName(call.X)) && nativeClockCallName(attr.LHS) == "directives"
+}
+
+func nativeClockResolveDirective(comment string) (string, string, bool) {
+	match := nativeClockDirective.FindStringSubmatch(comment)
+	if match == nil {
+		return "", "", false
+	}
+	fields := strings.Fields(match[2])
+	if len(fields) != 3 && len(fields) != 4 {
+		return "", "", false
+	}
+	if match[1] == "resolve_regexp" {
+		if _, err := regexp.Compile(fields[len(fields)-2]); err != nil {
+			return "", "", false
+		}
+	}
+	return match[1] + ":" + strings.Join(fields[:len(fields)-1], " "), fields[len(fields)-1], true
 }
 
 func nativeClockBuildItems(file string, data []byte) ([]nativeClockProtectedItem, error) {
@@ -662,8 +756,14 @@ func nativeClockBuildItems(file string, data []byte) ([]nativeClockProtectedItem
 					record(expr, owner, "go_deps binding", nativeClockBuildValue(value))
 				}
 			}
-			if path.Base(file) != "MODULE.bazel" && slices.Contains([]string{"name", "visibility", "default_visibility"}, name) {
-				record(value.RHS, owner+"/attribute:"+name, name, nativeClockBuildValue(value.RHS))
+			field, fieldOwner := name, owner+"/attribute:"+name
+			if index, ok := value.LHS.(*build.IndexExpr); ok {
+				if key, ok := index.Y.(*build.StringExpr); ok {
+					field, fieldOwner = key.Value, owners[expr]
+				}
+			}
+			if path.Base(file) != "MODULE.bazel" && slices.Contains([]string{"name", "visibility", "default_visibility"}, field) {
+				record(value.RHS, fieldOwner, field, nativeClockBuildValue(value.RHS))
 			}
 		case *build.KeyValueExpr:
 			owners[expr] = owner + "/key:" + nativeClockBuildValue(value.Key)
@@ -680,12 +780,23 @@ func nativeClockBuildItems(file string, data []byte) ([]nativeClockProtectedItem
 			if nativeClockHasFoldedPath(value.Value) {
 				record(expr, owner, "folded module path", value.Value)
 			}
-			if label, ok := nativeClockSelfLabel(value.Value, pkg, nativeClockBuildLabelContext(file, stack, expr)); ok {
-				record(expr, owner, "carried label", label)
+			if !nativeClockSelectDefault(stack, value) {
+				if label, ok := nativeClockSelfLabel(value.Value, pkg, nativeClockBuildLabelContext(file, stack, expr)); ok {
+					record(expr, owner, "carried label", label)
+				}
 			}
 			for _, expansion := range nativeClockLocation.FindAllStringSubmatch(value.Value, -1) {
 				if label, ok := nativeClockSelfLabel(strings.TrimSpace(expansion[1]), pkg, true); ok {
 					record(expr, owner, "carried location label", label)
+				}
+			}
+			if nativeClockOverrideDirective(file, stack) {
+				for _, line := range strings.Split("# "+value.Value, "\n") {
+					if key, target, ok := nativeClockResolveDirective(line); ok && strings.HasPrefix(target, "@") {
+						if label, ok := nativeClockSelfLabel(target, pkg, true); ok {
+							record(expr, owner+"/gazelle:"+key, "Gazelle resolve label", label)
+						}
+					}
 				}
 			}
 		}
@@ -695,22 +806,12 @@ func nativeClockBuildItems(file string, data []byte) ([]nativeClockProtectedItem
 			groups := stmt.Comment()
 			for _, group := range [][]build.Comment{groups.Before, groups.After} {
 				for _, comment := range group {
-					match := nativeClockDirective.FindStringSubmatch(comment.Token)
-					if match == nil {
+					key, target, ok := nativeClockResolveDirective(comment.Token)
+					if !ok {
 						continue
 					}
-					fields := strings.Fields(match[2])
-					if len(fields) != 3 && len(fields) != 4 {
-						continue
-					}
-					if match[1] == "resolve_regexp" {
-						if _, err := regexp.Compile(fields[len(fields)-2]); err != nil {
-							continue
-						}
-					}
-					if label, ok := nativeClockSelfLabel(fields[len(fields)-1], pkg, true); ok {
-						key := strings.Join(fields[:len(fields)-1], " ")
-						items = append(items, nativeClockProtectedItem{owner + "/gazelle:" + match[1] + ":" + key, "Gazelle resolve label", label, comment.Start.Line})
+					if label, ok := nativeClockSelfLabel(target, pkg, true); ok {
+						items = append(items, nativeClockProtectedItem{owner + "/gazelle:" + key, "Gazelle resolve label", label, comment.Start.Line})
 					}
 				}
 			}
