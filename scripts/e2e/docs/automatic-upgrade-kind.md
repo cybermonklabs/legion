@@ -30,6 +30,9 @@ GitHub's REST stand-in, which answers the repository and its branches from that 
 the Dispatch stand-in of the live proofs, with Dispatch's `ask.opened` of a person's question on the task published on the stream the daemon consumes;
 and a model stand-in, which scripts the implementer's acts with its own `bash` tool: a `jj commit` it does not push, a `jj git push` of the issue's branch, and a read of which commits its workspace holds.
 
+The script gives that container a route to the pods' addresses through the kind node.
+After the image upgrade the daemon reads the repository cache's `/healthz` at its pod's address before it replaces that pod, and a round opens only once the cache is ready.
+
 Before starting the listener, the driver provisions its NATS server through the server's loopback address with this checkout's `fixturebuckets` (`packages/envoy/internal/testnats/cmd/fixturebuckets`).
 The script builds that static binary beside the listener and passes their directory through `LEGION_E2E_PREBUILT_ENVOY`, so provisioning needs no Go compiler or source tree in the driver container.
 

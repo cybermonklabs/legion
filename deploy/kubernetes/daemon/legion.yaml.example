@@ -160,10 +160,10 @@ projects:
   #                                    # be in a pod.volume_mounts mount below: uncomment the
   #                                    # operator-experiments volume and mount there too, a
   #                                    # ConfigMap legion-operator-experiments mounted at
-  #                                    # /etc/legion-experiments. The day a project declares an arm
-  #                                    # with overlay files, every live issue pod of the deployment
-  #                                    # drifts and is replaced: a role cannot read a file its pod
-  #                                    # does not mount
+  #                                    # /etc/legion-experiments. A role cannot read a file its pod
+  #                                    # does not mount, so an issue pod made before the project
+  #                                    # declared the arm stays, and its roles run without the
+  #                                    # file until the issue's next pod
   #         - name: control            # the arm that names no file at all is the control the others
   #                                    # are measured against
   #     planning: {mode: random, unit: issue, variants: [{name: owner, plan: owner}, {name: default, plan: default}]}

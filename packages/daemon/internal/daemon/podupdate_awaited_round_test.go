@@ -7,6 +7,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
 func (r *podUpdateRig) sweepsWithNoOtherWait(n int) {
@@ -39,6 +40,62 @@ func TestNoDifferenceOfAPodButItsRepositoryOpensARoundWhileNoRoleWaits(t *testin
 			next.wantNoRound("the sweeps of a restarted daemon over that pod")
 		})
 	}
+}
+
+func TestARoundAnEarlierReleaseLeftOpenRunsToItsEndWhileNoRoleWaits(t *testing.T) {
+	t.Parallel()
+	roles := []claim.Role{claim.RoleImplementer, claim.RoleTester}
+	for _, asked := range []bool{true, false} {
+		name := "the earlier release had asked"
+		if !asked {
+			name = "the earlier release had not asked yet"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			var next *podUpdateRig
+			if asked {
+				rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer), readyWorker(claim.RoleTester))
+				rig.drifts(podUpdateDrift)
+				rig.tick()
+				for _, role := range roles {
+					rig.awaitAsked(role, podUpdateRound)
+				}
+				next = rig.restart()
+			} else {
+				left := func(role claim.Role) podUpdateRole {
+					r := leftByTheEarlierRelease(role, false)
+					r.unasked = true
+					return r
+				}
+				next = newPodUpdateRig(t, left(claim.RoleImplementer), left(claim.RoleTester)).restart()
+			}
+			next.drifts(podUpdateDrift)
+			next.podAwaited = false
+			next.tick()
+			for _, role := range roles {
+				if c := next.awaitAsked(role, podUpdateRound); c.UpdateRound != podUpdateRound {
+					t.Fatalf("the %s after the upgrade is in round %q, want the open round %s", role, c.UpdateRound, podUpdateRound)
+				}
+			}
+			if calls := next.replacements(); len(calls) != 0 {
+				t.Fatalf("the pod was replaced %d times while nobody had answered", len(calls))
+			}
+			for _, role := range roles {
+				next.signal(role, "a1b2c3d")
+			}
+			next.awaitReplacement(1, "once both roles have answered the round that the earlier release left open")
+		})
+	}
+}
+
+func TestAStoppedRoleIsNoWaitForThePod(t *testing.T) {
+	t.Parallel()
+	failed := queuedRole(claim.RolePlanner)
+	failed.state = supervise.StateFailed
+	rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer), queuedRole(claim.RoleTester), failed)
+	rig.drifts(podUpdateDrift)
+	rig.sweepsWithNoOtherWait(3)
+	rig.wantNoRound("three sweeps over a pod that differs while a queued and a failed role wait for nothing")
 }
 
 func TestALaunchRefusedForItsPodOpensTheRoundThatItsPodsDifferenceOpens(t *testing.T) {
