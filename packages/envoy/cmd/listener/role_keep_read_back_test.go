@@ -2,29 +2,23 @@ package main
 
 import (
 	"context"
-	"errors"
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/clock"
-	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
 )
 
 type silentCursorReader struct {
-	clk    *clocktest.Fake
 	silent int
-	reads  int
 	cursor bus.StoredKeptRoleCursor
+	left   []time.Duration
 }
 
 func (r *silentCursorReader) ReadKeptRoleCursorAt(ctx context.Context, _, _ string) (bus.StoredKeptRoleCursor, error) {
-	r.reads++
-	if r.reads <= r.silent {
-		r.clk.Advance(keptCursorReadTry)
-		if ctx.Err() == nil {
-			return bus.StoredKeptRoleCursor{}, errors.New("the read outlasts one try's limit")
-		}
+	deadline, _ := ctx.Deadline()
+	r.left = append(r.left, time.Until(deadline))
+	if len(r.left) <= r.silent {
+		<-ctx.Done()
 		return bus.StoredKeptRoleCursor{}, ctx.Err()
 	}
 	return r.cursor, nil
@@ -35,19 +29,33 @@ func (r *silentCursorReader) ReadKeptRoleCursorAt(ctx context.Context, _, _ stri
 // costs the walk one try, not its whole window, and the read is never taken as no cursor.
 func TestTheKeptCursorReadBackAsksAgainAfterATryThatGetsNoAnswer(t *testing.T) {
 	t.Parallel()
-	clk := clocktest.New(time.Now())
 	want := bus.StoredKeptRoleCursor{Sequence: 7, Cursor: bus.KeptRoleCursor{Kept: 3}}
-	reader := &silentCursorReader{clk: clk, silent: 1, cursor: want}
-	walk, cancel := clock.WithShownTimeout(clk, context.Background(), roleKeepDrainWindow)
+	reader := &silentCursorReader{silent: 1, cursor: want}
+	walk, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
 	defer cancel()
-	got, err := readBackKeptCursor(walk, clk, reader, "a-role", bus.KeptRoleCursorSubject("a-role"))
+	got, err := readKeptCursorInTries(walk, 7*time.Millisecond, reader, "a-role", bus.KeptRoleCursorSubject("a-role"))
 	if err != nil || got != want {
 		t.Fatalf("the read-back = %+v, %v, want %+v once the second read is answered", got, err, want)
 	}
-	if reader.reads != 2 {
-		t.Errorf("the read-back read %d times, want 2: the unanswered try and the answered one", reader.reads)
+	if len(reader.left) != 2 {
+		t.Errorf("the read-back read %d times, want 2: the unanswered try and the answered one", len(reader.left))
 	}
 	if walk.Err() != nil {
-		t.Errorf("the walk ended with %v, want one try's limit, %s, spent of its %s", walk.Err(), keptCursorReadTry, roleKeepDrainWindow)
+		t.Errorf("the walk ended with %v, want it to outlast the unanswered try", walk.Err())
+	}
+}
+
+// The read-back a walk makes gives a try five seconds at most, so a silent leader leaves the walk
+// time to ask again.
+func TestTheKeptCursorReadBackLeavesTheWalkTimeForAnotherTry(t *testing.T) {
+	t.Parallel()
+	reader := &silentCursorReader{}
+	walk, cancel := context.WithTimeout(context.Background(), 2*time.Hour)
+	defer cancel()
+	if _, err := readBackKeptCursor(walk, reader, "a-role", bus.KeptRoleCursorSubject("a-role")); err != nil {
+		t.Fatalf("the read-back = %v, want its one answered read", err)
+	}
+	if len(reader.left) != 1 || reader.left[0] > 5*time.Second {
+		t.Errorf("the read-back's tries had %v left, want one with at most 5s", reader.left)
 	}
 }

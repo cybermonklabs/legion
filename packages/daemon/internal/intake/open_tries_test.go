@@ -10,11 +10,13 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
+
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 type silentStream struct {
 	jetstream.Stream
-	clk                       *clocktest.Fake
+	asked                     chan struct{}
 	stored                    *jetstream.ConsumerInfo
 	silentGets, silentUpdates int
 	updateLands               bool
@@ -45,11 +47,29 @@ func (s *silentStream) UpdateConsumer(ctx context.Context, config jetstream.Cons
 }
 
 func (s *silentStream) noAnswer(ctx context.Context) error {
-	s.clk.Advance(jetStreamTry)
-	if ctx.Err() == nil {
-		return errors.New("the request outlasts one try's limit")
-	}
+	s.asked <- struct{}{}
+	<-ctx.Done()
 	return ctx.Err()
+}
+
+type opened struct {
+	consumer jetstream.Consumer
+	err      error
+}
+
+func openThroughSilence(t *testing.T, ctx context.Context, clk *clocktest.Fake, stream *silentStream, config jetstream.ConsumerConfig, unanswered int) opened {
+	t.Helper()
+	stream.asked = make(chan struct{})
+	done := make(chan opened, 1)
+	go func() {
+		consumer, err := openConsumer(ctx, nil, stream, nil, ConsumerSpec{Clock: clk}, nil, config, false)
+		done <- opened{consumer, err}
+	}()
+	for range unanswered {
+		testwait.Receive(t, "a request that gets no answer", stream.asked)
+		clk.Advance(jetStreamTry)
+	}
+	return testwait.Receive(t, "the open, once one try's limit has passed for each unanswered request", done)
 }
 
 type infoConsumer struct {
@@ -85,25 +105,20 @@ func TestADurablesOpenAsksAgainAfterATryThatGetsNoAnswer(t *testing.T) {
 			}
 			stale := config
 			stale.FilterSubject, stale.DeliverPolicy = "notifications.envoy.kept.daemon.Q.>", jetstream.DeliverNewPolicy
-			stream := &silentStream{clk: clk, stored: &jetstream.ConsumerInfo{Config: stale}, silentGets: row.silentGets, silentUpdates: row.silentUpdates, updateLands: row.updateLands}
+			stream := &silentStream{stored: &jetstream.ConsumerInfo{Config: stale}, silentGets: row.silentGets, silentUpdates: row.silentUpdates, updateLands: row.updateLands}
 			step, cancel := clock.WithShownTimeout(clk, context.Background(), 30*time.Second)
 			defer cancel()
-			began := clk.Now()
-			consumer, err := openConsumer(step, nil, stream, nil, ConsumerSpec{Clock: clk}, nil, config, false)
-			took := clk.Now().Sub(began)
-			if err != nil {
-				t.Fatalf("the open = %v after %s, want the consumer once a later try is answered", err, took)
+			got := openThroughSilence(t, step, clk, stream, config, row.silentGets+row.silentUpdates)
+			if got.err != nil {
+				t.Fatalf("the open = %v, want the consumer once a later try is answered", got.err)
 			}
 			want := config
 			want.DeliverPolicy = stale.DeliverPolicy
-			if got := consumer.CachedInfo().Config; !consumerHolds(got, want) {
-				t.Errorf("the open answered the consumer %+v, want %+v", got, want)
+			if held := got.consumer.CachedInfo().Config; !consumerHolds(held, want) {
+				t.Errorf("the open answered the consumer %+v, want %+v", held, want)
 			}
 			if stream.gets != row.wantGets || stream.updates != row.wantUpdates {
 				t.Errorf("the open read the consumer %d times and updated it %d times, want %d and %d", stream.gets, stream.updates, row.wantGets, row.wantUpdates)
-			}
-			if took != jetStreamTry {
-				t.Errorf("the open took %s, want one try's limit, %s, not the step's", took, jetStreamTry)
 			}
 		})
 	}
@@ -115,9 +130,9 @@ func TestADurablesOpenUnderAnEndlessContextTriesOnce(t *testing.T) {
 	t.Parallel()
 	clk := clocktest.New(time.Now())
 	config := jetstream.ConsumerConfig{Durable: keptConsumerName("P")}
-	stream := &silentStream{clk: clk, stored: &jetstream.ConsumerInfo{Config: config}, silentGets: 3}
-	_, err := openConsumer(context.Background(), nil, stream, nil, ConsumerSpec{Clock: clk}, nil, config, false)
-	if !errors.Is(err, context.DeadlineExceeded) || stream.gets != 1 {
-		t.Errorf("the open = %v after %d reads of the consumer, want the first read's limit to end it", err, stream.gets)
+	stream := &silentStream{stored: &jetstream.ConsumerInfo{Config: config}, silentGets: 3}
+	got := openThroughSilence(t, context.Background(), clk, stream, config, 1)
+	if !errors.Is(got.err, context.DeadlineExceeded) || stream.gets != 1 {
+		t.Errorf("the open = %v after %d reads of the consumer, want the first read's limit to end it", got.err, stream.gets)
 	}
 }

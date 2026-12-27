@@ -551,10 +551,10 @@ func parallel[S any](r *runner, n int, activity *activity, scratch func() S, wor
 	}
 	wg.Wait()
 	activity.end()
-	r.checkStopped()
 	if first != "" {
 		panic(first)
 	}
+	r.checkStopped()
 }
 
 func (r *runner) changedLinks(l *listing, main *listedPkg) []string {

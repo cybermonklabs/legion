@@ -4,7 +4,6 @@ body: |-
   and recognize migration rollback tables without requiring runtime write fences on them.
   Role-push fixtures reuse an immutable Git seed while keeping each origin, clone and JJ state
   private. Workspace-init fixtures copy binary-owned bare templates keyed by branch and JJ path.
-  Controller sandbox fixtures use the existing short keeper cadence.
   The issue-pod first-message fixture binds its first delivery to the run that is open, and the rig
   daemon states a negative control when it records a pass after a merge.
   Database fixtures start spare makers only when a matching-prefix clone requests a spare.

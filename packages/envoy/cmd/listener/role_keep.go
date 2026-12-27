@@ -153,7 +153,7 @@ func (c *roleKeepLaneCursor) confirm(ctx context.Context, cursor bus.KeptRoleCur
 	if bus.RequestUnsent(err) {
 		return false, &unsentCursorWrite{lane: c, cursor: cursor, err: err}
 	}
-	stored, readErr := readBackKeptCursor(ctx, c.cfg.clk(), c.cfg.client, c.role, c.subject)
+	stored, readErr := readBackKeptCursor(ctx, c.cfg.client, c.role, c.subject)
 	switch {
 	case lostConnection(readErr) != nil:
 		return false, &unsettledConfirm{role: c.role, holder: c.holder, subject: c.subject, kept: cursor.Kept, err: err, readErr: readErr}
@@ -184,9 +184,13 @@ type keptCursorReader interface {
 	ReadKeptRoleCursorAt(ctx context.Context, role, subject string) (bus.StoredKeptRoleCursor, error)
 }
 
-func readBackKeptCursor(ctx context.Context, clk clock.Clock, reader keptCursorReader, role, subject string) (bus.StoredKeptRoleCursor, error) {
+func readBackKeptCursor(ctx context.Context, reader keptCursorReader, role, subject string) (bus.StoredKeptRoleCursor, error) {
+	return readKeptCursorInTries(ctx, keptCursorReadTry, reader, role, subject)
+}
+
+func readKeptCursorInTries(ctx context.Context, limit time.Duration, reader keptCursorReader, role, subject string) (bus.StoredKeptRoleCursor, error) {
 	for {
-		try, cancel := clock.WithShownTimeout(clk, ctx, keptCursorReadTry)
+		try, cancel := context.WithTimeout(ctx, limit)
 		stored, err := reader.ReadKeptRoleCursorAt(try, role, subject)
 		unanswered := err != nil && try.Err() != nil && ctx.Err() == nil
 		cancel()

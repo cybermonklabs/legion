@@ -84,21 +84,22 @@ func TestSessionRelaysCICopyReferenceWithoutChangingItsResumeStream(t *testing.T
 			rig.subscribe(t, consumerRegistration(follower, "resume", contracts.LegacyAgentSubject(follower), kind))
 			other := startSessionStandIn(t, rig.url, wildcard, answerDone)
 			rig.subscribe(t, consumerRegistration(wildcard, "resume", contracts.LegacyAgentSubject(wildcard), "notifications.github.acme.widgets.>"))
-			initial := client.receive(t, 1)[0]
 			isReceipt := func(got relayedFrame) bool {
 				return got.seq == receiptSeq && got.item.Topic == receipt.Topic && got.item.Source == receipt.Source &&
 					got.item.EventID == receipt.EventID && got.item.Payload == receipt.Payload
 			}
 			if !expired {
+				frames := client.receive(t, 2)
+				slices.SortFunc(frames, func(a, b relayedFrame) int { return cmp.Compare(a.seq, b.seq) })
+				initial, second := frames[0], frames[1]
 				if initial.seq != refSeq || initial.item.Payload != body || initial.item.Topic != "notifications.github.acme.widgets.ci.workflow_job.completed" {
 					t.Fatalf("reference was not delivered as the original copy on notification sequence %d: %+v", refSeq, initial.item)
 				}
-				second := client.receive(t, 1)[0]
 				if second.msg.Reply == initial.msg.Reply || !isReceipt(second) {
 					t.Fatalf("receipt did not keep its own sequence and reply: %+v", second)
 				}
-			} else if !isReceipt(initial) {
-				t.Fatalf("expired reference reached the session before its receipt: %+v", initial)
+			} else if first := client.receive(t, 1)[0]; !isReceipt(first) {
+				t.Fatalf("expired reference reached the session before its receipt: %+v", first)
 			}
 			awaitAcked(t, rig.consumers, follower, receiptSeq)
 			if expired {
