@@ -63,6 +63,9 @@ func itemBlockNodes(ctx context.Context, q store.Queryer, who model.Actor, kind 
 	scope := scopes.column(func() string { return itemBlockNodeScopes()[kind] }, viewer, func() string {
 		return loaderScopeColumn(string(kind), "t.id", "$3", viewer)
 	})
+	// Planned for its values on every run: the generic plan that a kept connection's prepared
+	// statement may take from its sixth run is made without the list of ids, and on a long list it
+	// walks each block's scope several times slower.
 	rows, err := q.Query(ctx, `
 		select b.node_id, b.block_id, b.excerpt, b.made_at, b.changed_revision, b.changed_at, b.removed_at,
 		       t.id::text, t.issue_key, coalesce(i.project_key, a.project_key, ''), coalesce(a.slug, ''), coalesce(a.name, ''), `+maker+`,
@@ -73,7 +76,7 @@ func itemBlockNodes(ctx context.Context, q store.Queryer, who model.Actor, kind 
 		left join artifacts a on a.id = t.artifact_id
 		`+storedJoin+`
 		where b.node_id = any($1) and ($2 or b.position is not null)
-		and `+seen, args...)
+		and `+seen, plannedWithValues(args)...)
 	if err != nil {
 		return nil, fmt.Errorf("load %s block nodes: %w", string(kind), err)
 	}
