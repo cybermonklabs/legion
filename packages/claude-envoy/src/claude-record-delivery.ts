@@ -2,11 +2,7 @@ import { randomUUID } from "node:crypto"
 import { setTimeout as delay } from "node:timers/promises"
 import { MOVED_ACCEPTED_SEND_REPLY } from "@legion/contracts"
 import { outage } from "@legion/contracts/http-status"
-import {
-  type ConsumerFrame,
-  type ConsumerGapNotice,
-  gapNoticeText,
-} from "@legion/envoy-client/consumer-delivery"
+import { type ConsumerGapNotice, gapNoticeText } from "@legion/envoy-client/consumer-delivery"
 import {
   type DeliveryReplyArgs,
   type DispatchDelivery,
@@ -23,13 +19,13 @@ import {
   DispatchWriteLandedError,
 } from "@legion/envoy-client/dispatch-http"
 import { messageFor } from "@legion/envoy-client/errors"
+import { deliveryTarget, frameIdentity } from "@legion/envoy-client/host/frame-identity"
 import {
   attemptKey,
   decideDelivery,
   type HandledIdentity,
   identitiesMatch,
   identityKeys,
-  PersonIdentitySchema,
   textVersion,
 } from "@legion/envoy-client/host/identity"
 import { createDeliveryCoordinator } from "@legion/envoy-client/host/record-delivery"
@@ -435,7 +431,7 @@ export function createClaudeRecordRuntime(
         resource: delivery.resource,
         id: delivery.id,
         attempt: delivery.attempt,
-        target: deliveryTarget(binding, delivery),
+        target: deliveryTarget(binding.sessionId, delivery),
         mode: delivery.mode,
         confirmedAt: now(),
       }
@@ -468,75 +464,6 @@ export function createClaudeRecordRuntime(
     },
   }
   return runtime
-}
-
-function deliveryTarget(binding: Binding, delivery: DispatchDelivery): string {
-  return delivery.replyFields["target"] ?? `session:${binding.sessionId}`
-}
-
-function editedAt(payload: string | undefined): string | undefined {
-  if (payload === undefined) return undefined
-  let value: unknown
-  try {
-    value = JSON.parse(payload)
-  } catch {
-    return undefined
-  }
-  const field = (holder: unknown, key: string): unknown =>
-    typeof holder === "object" && holder !== null ? Reflect.get(holder, key) : undefined
-  const edited = field(field(field(value, "event") ?? value, "payload"), "edited_at")
-  const parsed = PersonIdentitySchema.shape.edited_at.safeParse(edited)
-  return parsed.success ? parsed.data : undefined
-}
-
-const named = (value: string | undefined): string | undefined => (value === "" ? undefined : value)
-
-/** The identity a frame carries, its source taken from the envelope and never from its words. */
-export function claudeHandledIdentity(
-  binding: Binding,
-  rendered: RenderInboundResult,
-  frame?: Pick<ConsumerFrame, "streamID" | "streamSeq">,
-): HandledIdentity {
-  const { envelope, delivery } = rendered
-  const eventId = named(envelope?.event_id)
-  const sourceEventId = named(envelope?.source_event_id)
-  const dedupeKey = named(envelope?.dedupe_key)
-  const source = named(envelope?.source) ?? "envoy"
-  const edited = delivery === undefined ? undefined : editedAt(envelope?.payload)
-  const person =
-    delivery === undefined || source !== "dispatch"
-      ? undefined
-      : PersonIdentitySchema.safeParse({
-          resource: delivery.resource,
-          id: delivery.id,
-          target: deliveryTarget(binding, delivery),
-          attempt: delivery.attempt,
-          mode: delivery.mode,
-          ...(edited === undefined ? {} : { edited_at: edited }),
-        }).data
-  return {
-    sessionId: binding.sessionId,
-    source,
-    ...(source === "agent" || source === "envoy"
-      ? {
-          sessionMail: true,
-          sender: envelope?.source_session ?? source,
-          words:
-            readInboundCard(rendered.content)?.words?.text ??
-            envelope?.payload ??
-            envelope?.payload_summary ??
-            rendered.content,
-        }
-      : {}),
-    eventId:
-      eventId ??
-      (frame === undefined
-        ? `delivery:${randomUUID()}`
-        : `relay:${frame.streamID}:${frame.streamSeq}`),
-    ...(sourceEventId === undefined ? {} : { sourceEventId }),
-    ...(dedupeKey === undefined ? {} : { dedupeKey }),
-    ...(person === undefined ? {} : { person }),
-  }
 }
 
 function markableCard(content: string): string {
@@ -648,7 +575,7 @@ export function createClaudeRecordDelivery(
       }
       const recipient = input.identity.id
       const rendered = renderInbound(raw, recipient, subject)
-      const identity = claudeHandledIdentity(runtime.binding, rendered, frame)
+      const identity = frameIdentity(runtime.binding.sessionId, rendered, frame)
       const target = rendered.delivery
       const candidate = isUserTurnCandidate(rendered) ? rendered.delivery : undefined
       const passedOver = late === true && target?.mode === "btw"

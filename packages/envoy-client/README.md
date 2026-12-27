@@ -231,7 +231,8 @@ check on a client's own compiled list is `pi-envoy`'s refusal of a deployment ro
 ## Durable host records
 
 `@legion/envoy-client/host/records` defines the append-only record format and its indexed
-projection. `host/identity` owns repeat matching, `host/record-delivery` owns delivery ordering,
+projection. `host/identity` owns repeat matching, `host/frame-identity` gives the identity that a
+relay frame carries, `host/record-delivery` owns delivery ordering,
 and `host/legacy-takeover` imports prior host records. Storage adapters implement `HostRecords`;
 they do not decide which messages are repeats.
 

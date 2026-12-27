@@ -3,13 +3,13 @@ import { appendFile, writeFile } from "node:fs/promises"
 import { join } from "node:path"
 import { type DeliveryReplyArgs, renderInbound } from "@legion/envoy-client/delivery"
 import type { DispatchClient } from "@legion/envoy-client/dispatch-http"
+import { frameIdentity } from "@legion/envoy-client/host/frame-identity"
 import { attemptKey, commandKey } from "@legion/envoy-client/host/identity"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
 import { until } from "@legion/test-fixtures/wait"
 import { createClaudeHostRecords } from "../src/claude-host-records"
 import {
   type ClaudeRecordRuntime,
-  claudeHandledIdentity,
   createClaudeRecordDelivery,
   createClaudeRecordRuntime,
 } from "../src/claude-record-delivery"
@@ -63,7 +63,7 @@ async function fixture(
     options.mode ?? "steer",
   )
   const rendered = renderInbound(raw, sessionId, subject)
-  const identity = claudeHandledIdentity(binding, rendered)
+  const identity = frameIdentity(binding.sessionId, rendered)
   return { configDir, transcriptPath, records, runtime, raw, rendered, identity, body }
 }
 function routerOn(

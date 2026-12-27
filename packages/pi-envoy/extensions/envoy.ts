@@ -127,6 +127,7 @@ import {
   messageFor,
   natsFailureReason,
 } from "@legion/envoy-client/errors";
+import { frameIdentity } from "@legion/envoy-client/host/frame-identity";
 import type { HandledIdentity } from "@legion/envoy-client/host/identity";
 import { decideCommand } from "@legion/envoy-client/host/legacy-takeover";
 import type { DeliveryWork, RecordView } from "@legion/envoy-client/host/records";
@@ -318,7 +319,7 @@ import {
   type SubagentTopicTarget,
   type WorkerDirectReplyLink,
 } from "../src/envoy-session";
-import { cardDetails, cardIdentity, frameIdentity, type HandledOutcome } from "../src/host-records";
+import { cardDetails, cardIdentity, type HandledOutcome } from "../src/host-records";
 import { INBOUND_RESTORED_LINES, INBOUND_UNAVAILABLE_LINES } from "../src/inbound-outage-lines";
 import { listenerRoleKey } from "../src/listener-role-name";
 import {
