@@ -139,7 +139,7 @@ func mergeSoleReviewPull(t *testing.T, r *rig) {
 	none := 0
 	r.write(func(ctx context.Context, tx pgx.Tx) error {
 		return record.NewStore().PutPullRequest(ctx, tx, record.PullRequest{Issue: issueKey, Task: "b", Repo: "sjawhar/legion",
-			Number: 42, Branch: claim.IssueBranch(issueKey), HeadSHA: soleReviewHead, State: record.PullRequestMerged,
+			Number: 42, Branch: claim.TaskBranch(issueKey, "b"), HeadSHA: soleReviewHead, State: record.PullRequestMerged,
 			MergeSHA: "merged-" + soleReviewHead, MergedAt: epoch, MergeState: record.MergeStateClean,
 			Mergeability: record.MergeabilityMergeable, HeadChecks: record.HeadChecksConcluded, ReviewsRequested: &none,
 			StateReadAt: epoch, EvidenceReadAt: epoch, HeadUpdatedAt: epoch.Add(-time.Hour), Generation: 7, Failing: []string{}})
@@ -304,6 +304,10 @@ func seedSoleReviewer(t *testing.T, r *rig, name, reviewerKey string, readStands
 		if err := records.SetJoinedHeads(ctx, tx, issueKey, 7, "b", soleReviewHead, joined); err != nil {
 			return err
 		}
+		if _, err := tx.Exec(ctx, `update plan_tasks set branch = $4 where issue = $1 and generation = $2 and task = $3`,
+			issueKey, 7, "b", claim.TaskBranch(issueKey, "b")); err != nil {
+			return err
+		}
 		return standTask(ctx, tx, "b", contractStep(1), record.TaskRunning)
 	})
 }
@@ -318,7 +322,7 @@ func seedSoleReviewerWork(t *testing.T, r *rig, step workflow.LineStep, session 
 		records := record.NewStore()
 		none := 0
 		if err := records.PutPullRequest(ctx, tx, record.PullRequest{Issue: issueKey, Task: "b", Repo: "sjawhar/legion",
-			Number: 42, Branch: claim.IssueBranch(issueKey), HeadSHA: soleReviewHead, State: record.PullRequestOpen,
+			Number: 42, Branch: claim.TaskBranch(issueKey, "b"), HeadSHA: soleReviewHead, State: record.PullRequestOpen,
 			MergeState: record.MergeStateClean, Mergeability: record.MergeabilityMergeable, HeadChecks: record.HeadChecksConcluded,
 			ReviewsRequested: &none, StateReadAt: epoch, EvidenceReadAt: epoch, HeadUpdatedAt: epoch.Add(-time.Hour),
 			Generation: 7, Failing: []string{}}); err != nil {
