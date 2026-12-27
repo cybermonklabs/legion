@@ -3,6 +3,7 @@ package daemon
 import (
 	"encoding/json"
 	"fmt"
+	stdlog "log"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -69,9 +70,20 @@ func TestEachRateRefusalThroughTheDaemonsRESTTransportSetsItsGaugeAndWritesOneLi
 			}))
 			t.Cleanup(github.Close)
 			var logs testlog.Buffer
-			previous := slog.Default()
+			previous, writer, flags := slog.Default(), stdlog.Writer(), stdlog.Flags()
+			t.Cleanup(func() {
+				if stdlog.Writer() != writer || stdlog.Flags() != flags {
+					t.Errorf("after the test the standard log writes to %v with flags %d, want %v with flags %d as before it", stdlog.Writer(), stdlog.Flags(), writer, flags)
+				}
+			})
+			// slog.SetDefault also points the standard log at the new handler and clears its flags,
+			// and setting the previous logger back does not undo either.
 			slog.SetDefault(slog.New(slog.NewJSONHandler(&logs, nil)))
-			t.Cleanup(func() { slog.SetDefault(previous) })
+			t.Cleanup(func() {
+				slog.SetDefault(previous)
+				stdlog.SetOutput(writer)
+				stdlog.SetFlags(flags)
+			})
 			t.Cleanup(func() { githubrest.SetTransport(nil) })
 			tokens, counter := countingTokens(config.GitHubApps{}, github.URL, nil, quietLogger())
 			t.Cleanup(tokens.Close)
