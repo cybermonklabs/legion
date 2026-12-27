@@ -85,6 +85,9 @@ The three share one module, which pins their dependency versions, and one image;
 - A results read discovers whole-read requests before persisting them in one conditional batch.
   Close preflight uses that discovery without flushing on the pool; it persists a nonempty batch in a short transaction outside the close action's commit hooks, so a refused close stores the refresh without committing its Idempotency-Key.
   Dry-run, read-only and at-cut reads add no refresh writes.
+  A close confirms, against durable rows in the close transaction, the stored-head answers and the merge and branch-landing selections its checks used.
+  An answer that only the closing request holds can refuse a close but cannot permit one: while durable rows lack a head that answer stored or leave a pull request at a result's commit unattributed, the close reads again.
+  A changed query result alone does not invalidate a close when the selected merge is unchanged; an unknown or changed selection is read again outside the transaction before the write retries.
 
 - Dispatch's CI intake writes a Postgres CI record from the listener's copies of GitHub's CI deliveries on `ENVOY_CI_COPIES`, its receipt of each copy on `ENVOY_CI_RECEIPTS` and the repair's answers on the GitHub lane, through the durables `dispatch-ci`, `dispatch-ci-receipts` and `dispatch-ci-notifications`.
   The intake binds the `dispatch-ci` and `dispatch-ci-receipts` the topology declares and creates `dispatch-ci-notifications` itself; it deletes and changes none of them, because deleting a consumer of an interest-retention stream can remove its unread messages.

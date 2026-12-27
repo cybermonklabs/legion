@@ -117,7 +117,13 @@ func (c *comparisonReader) inMergeOrder(ctx context.Context, pulls []delivery.Me
 	for index, pull := range pulls {
 		times[index] = pull.MergeTime()
 	}
-	if !c.server.fillMergeTimes(ctx, c.fills, times) {
+	if c.confirmOn != nil {
+		for _, row := range times {
+			if row.MergedAt == nil {
+				return false
+			}
+		}
+	} else if !c.server.fillMergeTimes(ctx, c.fills, times) {
 		return false
 	}
 	for index := range pulls {
@@ -130,6 +136,13 @@ func (c *comparisonReader) inMergeOrder(ctx context.Context, pulls []delivery.Me
 type mergeSet struct {
 	pulls []delivery.MergedPullRequest
 	read  bool
+}
+
+func (c *comparisonReader) mergeQueryer() queryer {
+	if c.confirmOn != nil {
+		return c.confirmOn
+	}
+	return c.server.deps.Store.Pool
 }
 
 func mergeRepoKey(repo string, linked bool) string {
@@ -147,15 +160,18 @@ func (c *comparisonReader) mergesIn(ctx context.Context, issueKey, repo string, 
 	var pulls []delivery.MergedPullRequest
 	var err error
 	if linked {
-		pulls, err = c.server.deps.Attributor.MergeIn(ctx, c.server.deps.Store.Pool, issueKey, repo, c.answers)
+		pulls, err = c.server.deps.Attributor.MergeIn(ctx, c.mergeQueryer(), issueKey, repo, c.answers)
 	} else {
-		pulls, err = c.server.deps.Attributor.MergeOfIssue(ctx, c.server.deps.Store.Pool, issueKey, c.answers)
+		pulls, err = c.server.deps.Attributor.MergeOfIssue(ctx, c.mergeQueryer(), issueKey, c.answers)
 	}
 	set := mergeSet{read: err == nil}
 	if err != nil {
 		slog.Warn("dispatch: read the merges of a result's issue", "issue", issueKey, "repo", repo, "error", err)
 	} else {
 		set.pulls = pulls
+	}
+	if c.closing != nil {
+		c.closing.mergeSets[key] = closeMergeSet{repo: repo, pulls: slices.Clone(set.pulls), read: set.read}
 	}
 	c.mergeSets[key] = set
 	return set
@@ -175,6 +191,9 @@ func (c *comparisonReader) afterMergeIn(ctx context.Context, issueKey, repo stri
 	}
 	selection := c.selectAfterMerge(ctx, issueKey, repo, linked)
 	c.afterMerges[key] = selection
+	if c.closing != nil {
+		c.closing.afterMerges[key] = selection
+	}
 	return selection
 }
 
@@ -241,6 +260,9 @@ func (c *comparisonReader) newestAfterMerge(ctx context.Context, repo, branch st
 func (c *comparisonReader) afterMergePullBase(ctx context.Context, pull delivery.MergedPullRequest) (delivery.MergedPullRequest, bool) {
 	if pull.BaseRef != noMergedBranch {
 		return pull, true
+	}
+	if c.confirmOn != nil {
+		return delivery.MergedPullRequest{}, false
 	}
 	learned := c.server.refreshMerge(ctx, c.fills, pull.Repo, pull.Number)
 	return learned.pull, learned.found && learned.pull.BaseRef != noMergedBranch
@@ -313,6 +335,9 @@ func (c *comparisonReader) mergeOn(ctx context.Context, issueKey, repo, branch s
 	}
 	answer := c.readMergeOn(ctx, issueKey, repo, branch, linked)
 	c.merges[key] = answer
+	if c.closing != nil {
+		c.closing.merges[key] = answer
+	}
 	return answer
 }
 
@@ -369,11 +394,14 @@ func (c *comparisonReader) landingsFrom(ctx context.Context, repo, branch string
 	if set, ok := c.landingSets[key]; ok {
 		return set
 	}
-	pulls, err := delivery.LandingOf(ctx, c.server.deps.Store.Pool, repo, branch, c.answers)
+	pulls, err := delivery.LandingOf(ctx, c.mergeQueryer(), repo, branch, c.answers)
 	if err != nil {
 		slog.Warn("dispatch: read the landing of a branch", "repo", repo, "branch", branch, "error", err)
 	}
 	set := mergeSet{pulls: pulls, read: err == nil}
+	if c.closing != nil {
+		c.closing.landingSets[key] = mergeSet{pulls: slices.Clone(pulls), read: set.read}
+	}
 	c.landingSets[key] = set
 	return set
 }
@@ -381,6 +409,9 @@ func (c *comparisonReader) landingsFrom(ctx context.Context, repo, branch string
 func (c *comparisonReader) mergeCommitOf(ctx context.Context, pull delivery.MergedPullRequest) (string, bool) {
 	if pull.MergeCommitSHA != "" {
 		return pull.MergeCommitSHA, true
+	}
+	if c.confirmOn != nil {
+		return "", false
 	}
 	learned := c.server.refreshMerge(ctx, c.fills, pull.Repo, pull.Number)
 	return learned.pull.MergeCommitSHA, learned.found && learned.pull.MergeCommitSHA != ""
@@ -393,6 +424,18 @@ func (c *comparisonReader) holds(ctx context.Context, repo, commit, merge string
 	key := [3]string{strings.ToLower(repo), commit, merge}
 	if answer, memoized := c.holdAnswers[key]; memoized {
 		return answer
+	}
+	if c.confirmOn != nil {
+		var holds *bool
+		if err := c.confirmOn.QueryRow(ctx, `
+			select (select holds from commit_holds where repo = lower($1) and commit_sha = $2 and merge_sha = $3)
+		`, repo, commit, merge).Scan(&holds); err != nil || holds == nil {
+			return delivery.HoldUnknown
+		}
+		if *holds {
+			return delivery.Holds
+		}
+		return delivery.DoesNotHold
 	}
 	answer := c.server.branches.CommitHolds(ctx, c.server.deps.Store.Pool, c.server.deps.resultsGitHub(), repo, commit, merge, c.server.resultsNow(), c.readOnly)
 	c.holdAnswers[key] = answer

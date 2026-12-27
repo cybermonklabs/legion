@@ -31,6 +31,8 @@ type comparisonReader struct {
 	server            *server
 	words             checkWordsMemo
 	readOnly          bool
+	closing           *closeComparisonRead
+	confirmOn         queryer
 	at                string
 	repos             map[string]repositoryAnswer
 	defaults          map[string]defaultBranchAnswer
@@ -871,6 +873,7 @@ func (c *comparisonReader) readThroughHead(ctx context.Context, result displaymo
 		c.discoveryFailed(issue, repo)
 		return true
 	case stored && !unattributed:
+		c.headsForClose(repo, sha, issue, stored, unattributed)
 		return true
 	}
 	pair := [2]string{repo, sha}
@@ -879,6 +882,7 @@ func (c *comparisonReader) readThroughHead(ctx context.Context, result displaymo
 			c.discoveryFailed(issue, repo)
 			return true
 		}
+		c.headsForClose(repo, sha, issue, stored, unattributed)
 		return false
 	}
 	if c.server.resultsClaiming != nil {
@@ -890,14 +894,22 @@ func (c *comparisonReader) readThroughHead(ctx context.Context, result displaymo
 	}
 	c.askedPulls[pair] = discovered.failed
 	failed := discovered.failed
-	if !failed && (unattributed || discovered.recheck) {
-		_, stillUnattributed, err := c.headStoredAt(ctx, repo, sha, issue)
-		failed = err != nil || stillUnattributed
+	if !failed && (unattributed || discovered.recheck || c.closing != nil) {
+		stored, unattributed, err = c.headStoredAt(ctx, repo, sha, issue)
+		failed = err != nil || unattributed
 	}
 	if failed {
 		c.discoveryFailed(issue, repo)
+	} else {
+		c.headsForClose(repo, sha, issue, stored, unattributed)
 	}
 	return discovered.learned || failed
+}
+
+func (c *comparisonReader) headsForClose(repo, sha, issueKey string, stored, unattributed bool) {
+	if c.closing != nil {
+		c.closing.heads[[3]string{repo, sha, issueKey}] = closeHeadAnswer{stored: stored, unattributed: unattributed}
+	}
 }
 
 type commitDiscovery struct {
@@ -1112,6 +1124,9 @@ func (c *comparisonReader) repositoryOf(ctx context.Context, issueKey string) (*
 func (c *comparisonReader) defaultBranchIn(ctx context.Context, repo string) (string, delivery.RepositoryRead) {
 	if answer, memoized := c.defaults[repo]; memoized {
 		return answer.branch, answer.read
+	}
+	if c.confirmOn != nil {
+		return noDefaultBranchNamed, delivery.RepositoryReadFailed
 	}
 	var branch string
 	var read delivery.RepositoryRead

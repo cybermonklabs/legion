@@ -217,6 +217,7 @@ type closeCheckRead struct {
 	deploys      map[string]currentDeploysAnswer
 	commits      map[[3]string]comparedBranchCommit
 	defaults     map[string]defaultBranchAnswer
+	reader       *comparisonReader
 	refusal      error
 }
 
@@ -246,7 +247,7 @@ func (s *server) readCloseChecks(ctx context.Context, key string, edit *closeBas
 		return read, nil
 	}
 	ctx = store.WithoutBeforeCommit(ctx)
-	results, reader, err := s.discoverIssueChecksView(ctx, key, noCommitNamed, nil, nil, resultsView{})
+	results, reader, err := s.discoverIssueChecksView(ctx, key, noCommitNamed, nil, nil, resultsView{closeChecks: true})
 	if reader != nil && len(reader.wholeReads) > 0 {
 		flushErr := func() error {
 			tx, beginErr := pool.Begin(ctx)
@@ -271,6 +272,7 @@ func (s *server) readCloseChecks(ctx context.Context, key string, edit *closeBas
 	if reader != nil {
 		read.deploys = reader.deploys
 		read.commits = reader.commits
+		read.reader = reader
 		if !reader.readOnly {
 			read.defaults = reader.defaults
 		}
@@ -296,6 +298,12 @@ func (s *server) confirmCloseCheckRead(ctx context.Context, q queryer, key strin
 	}
 	if read.basisRefused || !read.inputs.equal(inputs) {
 		return false, errStaleCloseChecks
+	}
+	if err := confirmCloseHeads(ctx, q, read.reader); err != nil {
+		return false, err
+	}
+	if err := s.confirmCloseMerges(ctx, q, read.reader); err != nil {
+		return false, err
 	}
 	for repo, before := range read.deploys {
 		if before.err != nil {
@@ -328,6 +336,118 @@ func (s *server) confirmCloseCheckRead(ctx context.Context, q queryer, key strin
 		}
 	}
 	return recheck, read.refusal
+}
+
+type closeMergeSet struct {
+	repo  string
+	pulls []delivery.MergedPullRequest
+	read  bool
+}
+
+type closeHeadAnswer struct {
+	stored, unattributed bool
+}
+
+type closeComparisonRead struct {
+	heads       map[[3]string]closeHeadAnswer
+	mergeSets   map[[2]string]closeMergeSet
+	landingSets map[[2]string]mergeSet
+	afterMerges map[[2]string]afterMergeSelection
+	merges      map[[3]string]mergeAnswer
+}
+
+func newCloseComparisonRead() *closeComparisonRead {
+	return &closeComparisonRead{
+		heads:       map[[3]string]closeHeadAnswer{},
+		mergeSets:   map[[2]string]closeMergeSet{},
+		landingSets: map[[2]string]mergeSet{},
+		afterMerges: map[[2]string]afterMergeSelection{},
+		merges:      map[[3]string]mergeAnswer{},
+	}
+}
+
+func confirmCloseHeads(ctx context.Context, q queryer, before *comparisonReader) error {
+	if before == nil || before.closing == nil {
+		return nil
+	}
+	for key, answer := range before.closing.heads {
+		stored, unattributed, err := delivery.HeadStoredAt(ctx, q, key[0], key[1], key[2], delivery.HeadAnswers{})
+		if err != nil {
+			return err
+		}
+		if answer.stored != stored || answer.unattributed != unattributed {
+			return errStaleCloseChecks
+		}
+	}
+	return nil
+}
+
+func (s *server) confirmCloseMerges(ctx context.Context, q queryer, before *comparisonReader) error {
+	if before == nil || before.closing == nil || len(before.closing.mergeSets) == 0 {
+		return nil
+	}
+	reads := before.closing
+	current := comparisonReader{
+		server:      s,
+		confirmOn:   q,
+		defaults:    before.defaults,
+		holdAnswers: before.holdAnswers,
+		mergeSets:   make(map[[2]string]mergeSet, len(reads.mergeSets)),
+		landingSets: make(map[[2]string]mergeSet, len(reads.landingSets)),
+		afterMerges: make(map[[2]string]afterMergeSelection, len(reads.afterMerges)),
+		merges:      make(map[[3]string]mergeAnswer, len(reads.merges)),
+	}
+	changed := false
+	for key, set := range reads.mergeSets {
+		repo, linked := set.repo, key[1] != ""
+		var pulls []delivery.MergedPullRequest
+		var err error
+		if linked {
+			pulls, err = s.deps.Attributor.MergeIn(ctx, q, key[0], repo, delivery.HeadAnswers{})
+		} else {
+			pulls, err = s.deps.Attributor.MergeOfIssue(ctx, q, key[0], delivery.HeadAnswers{})
+		}
+		if err != nil {
+			return err
+		}
+		current.mergeSets[key] = mergeSet{pulls: pulls, read: true}
+		if !set.read || (len(set.pulls) == 0) != (len(pulls) == 0) {
+			return errStaleCloseChecks
+		}
+		changed = changed || !equalCloseMerges(set.pulls, pulls)
+	}
+	for key, set := range reads.landingSets {
+		pulls, err := delivery.LandingOf(ctx, q, key[0], key[1], delivery.HeadAnswers{})
+		if err != nil {
+			return err
+		}
+		current.landingSets[key] = mergeSet{pulls: pulls, read: true}
+		changed = changed || !set.read || !equalCloseMerges(set.pulls, pulls)
+	}
+	if !changed {
+		return nil
+	}
+	for key, selection := range reads.afterMerges {
+		repo, linked := reads.mergeSets[key].repo, key[1] != ""
+		if current.afterMergeIn(ctx, key[0], repo, linked) != selection {
+			return errStaleCloseChecks
+		}
+	}
+	for key, selection := range reads.merges {
+		repo, linked := reads.mergeSets[[2]string{key[0], key[1]}].repo, key[1] != ""
+		if current.mergeOn(ctx, key[0], repo, key[2], linked) != selection {
+			return errStaleCloseChecks
+		}
+	}
+	return nil
+}
+
+func equalCloseMerges(a, b []delivery.MergedPullRequest) bool {
+	return slices.EqualFunc(a, b, func(a, b delivery.MergedPullRequest) bool {
+		return a.Repo == b.Repo && a.Number == b.Number && a.BaseRef == b.BaseRef && a.HeadSHA == b.HeadSHA &&
+			a.MergeCommitSHA == b.MergeCommitSHA && a.AttributionRule == b.AttributionRule &&
+			(a.MergedAt == nil && b.MergedAt == nil || a.MergedAt != nil && b.MergedAt != nil && a.MergedAt.Equal(*b.MergedAt))
+	})
 }
 
 func closeChecksRefusal(key string, results issueCheckResults) error {

@@ -642,6 +642,7 @@ type resultsView struct {
 	standing      bool
 	check         string
 	noComparisons bool
+	closeChecks   bool
 }
 
 func (s *server) readIssueChecksView(ctx context.Context, issueKey, at string, gate *ciGate, trees *displayTreeReader, view resultsView) (issueCheckResults, *comparisonReader, error) {
@@ -716,6 +717,9 @@ func (s *server) discoverIssueChecksView(ctx context.Context, issueKey, at strin
 			defer func() { <-s.resultsReads }()
 		}
 		reader = newComparisonReader(ctx, s, at, map[string]repositoryAnswer{issueKey: repo})
+		if view.closeChecks {
+			reader.closing = newCloseComparisonRead()
+		}
 		if gate != nil {
 			reader.gateHeads = gate.heads
 		}
