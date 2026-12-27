@@ -24,7 +24,6 @@ if (import.meta.main) {
   const [entry] = process.argv.slice(2);
   if (entry === undefined) throw new Error("packed-contract.ts needs the packed bundle path");
 
-  // The packed plugin's own logging writes nowhere: this fixture owns no Oh My Pi log directory.
   piUtils.logger.setTransports({ console: false, file: false });
 
   plugin({
@@ -72,7 +71,6 @@ if (import.meta.main) {
   }) as typeof fetch;
 
   const commands = new Map<string, CommandHandler>();
-  // The unpacked tarball's bundle path is created at test run time, so it cannot be statically imported.
   const entryModule = (await import(entry)) as PackedLegionEntry;
   entryModule.default({
     on() {},

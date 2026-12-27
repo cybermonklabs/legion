@@ -275,7 +275,6 @@ interface Launch {
 /** Every scratch path not yet removed, and the omp now running: a signal removes and ends them. */
 const scratch = new Set<string>();
 let running: Subprocess | undefined;
-/** Writes the running pair's or round's file when a signal ends it: its readings and the start cut off. */
 let recordInterrupted: ((signal: string) => void) | undefined;
 
 const progress = (line: string) => console.error(`plugin-start-memory: ${line}`);
@@ -939,7 +938,6 @@ async function pair(argv: string[]): Promise<void> {
         : `wrote ${out}: the ${readings.length} readings before arm ${failure.arm} failed, and its failure`
     );
   };
-  // Keeps the accepted readings and the failed start without retrying; combine refuses it.
   const writeFailure = (arm: Arm, launched: Launch | null, reason: string) => {
     try {
       write(
@@ -1368,8 +1366,6 @@ async function round(argv: string[]): Promise<void> {
         : `wrote ${out}: the ${readings.length} readings before arm ${failure.arm} failed, and its failure`
     );
   };
-  // The round ends at its first failed start, which is not retried; the file keeps what the round
-  // measured before it and why it failed, and attribute refuses it.
   const writeFailure = (arm: Arm, launched: Launch | null, reason: string) => {
     try {
       write({
