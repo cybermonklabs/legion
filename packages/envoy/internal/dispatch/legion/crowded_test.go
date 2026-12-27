@@ -443,6 +443,31 @@ func TestAMessagePastTheCapWhoseStoreHoldsU0000IsFinished(t *testing.T) {
 		return fmt.Sprintf("the message whose store holds U+0000 is not finished: %+v, and its database steps tried again: %v",
 			rig.consumerInfo(), rig.logRecords("legion intake: a database step failed; trying it again"))
 	})
+	rig.awaitLogRecords("legion intake: decode a state message; acknowledging it", 1)
+}
+
+func TestABurstWhoseProjectHoldsU0000IsFinished(t *testing.T) {
+	t.Parallel()
+	const burst = 2 * stateMaxWaiting
+	rig := newIntakeRig(t)
+	rig.start()
+	rig.stop()
+	for seq := 1; seq <= burst; seq++ {
+		rig.publishMessage("INFRA", map[string]any{
+			"project": "INFRA\x00", "run": rig.run, "stateId": rigStateID, "firstSeq": seq, "seq": seq,
+			"at":     time.Now().UTC().Format("2006-01-02T15:04:05.000000Z"),
+			"events": []map[string]any{change(seq, "INFRA-1", moved("phase", "implementing"))},
+		})
+	}
+	last := rig.lastStreamSeq()
+	rig.start()
+	rig.waitFor(20*time.Second, func() bool {
+		info := rig.consumerInfo()
+		return info.Delivered.Stream >= last && info.NumPending == 0 && info.NumAckPending == 0
+	}, func() string {
+		return fmt.Sprintf("a burst of %d messages whose project holds U+0000 is not finished: %+v", burst, rig.consumerInfo())
+	})
+	rig.awaitLogRecords("legion intake: decode a state message; acknowledging it", burst)
 }
 
 func readsLockWaiters(t *testing.T, rig *intakeRig) int {

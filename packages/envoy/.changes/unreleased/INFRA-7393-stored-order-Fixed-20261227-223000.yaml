@@ -5,9 +5,9 @@ body: |-
   longer replays.
   A run without `--artifact` exits 1 for a document with a mismatched update that has no version
   left to compare. It exited 0 and named the mismatch in its lines alone.
-  Dispatch acknowledges a Legion state message whose `stateId` holds U+0000 and logs an error. It
-  retried such a message without end when the project's queue was full, since PostgreSQL refuses
-  the value.
+  Dispatch acknowledges a Legion state message whose `project` or `stateId` holds U+0000 and logs
+  an error. It retried such a message without end when the project's queue was full, since
+  PostgreSQL refuses the value.
 time: 2026-12-27T22:30:00Z
 custom:
   Issue: INFRA-7393

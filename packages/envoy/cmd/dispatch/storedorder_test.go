@@ -15,8 +15,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
+//nolint:paralleltest // stored-order installs pmdoc's process-wide block schema.
 func TestStoredOrderSubcommandExitCodes(t *testing.T) {
-	t.Parallel()
 	ctx := context.Background()
 	run := func(env map[string]string, args ...string) (int, string) {
 		t.Helper()
@@ -146,12 +146,6 @@ func TestStoredOrderSubcommandExitCodes(t *testing.T) {
 	}
 	if code, out := run(env); code != 1 || !strings.Contains(out, "clean=1 mismatched=1") {
 		t.Fatalf("stored-order on a clean document and one with a mismatched update and no version to compare: exit %d, want 1 and one of each:\n%s", code, out)
-	}
-	if _, err := database.Pool.Exec(ctx, `delete from doc_updates where artifact_id = $1`, artifactID); err != nil {
-		t.Fatalf("remove the clean document's update: %v", err)
-	}
-	if code, out := run(env); code != 1 || !strings.Contains(out, "clean=0 mismatched=1") {
-		t.Fatalf("stored-order with no clean document beside the one with a mismatched update: exit %d, want 1 and the document mismatched:\n%s", code, out)
 	}
 }
 

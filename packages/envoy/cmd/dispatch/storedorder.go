@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/schemanodes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 type artifactFlags []string
@@ -60,7 +61,7 @@ func storedOrder(ctx context.Context, args []string, databaseURL string, out io.
 		return 1
 	}
 	defer database.Pool.Close()
-	if err := schemanodes.InstallFromStore(ctx, database.Pool); err != nil {
+	if err := schemanodes.InstallFromStore(poolguard.WithTransactionTracking(ctx), database.Pool); err != nil {
 		fmt.Fprintf(out, "stored-order: install the block schema from the store: %v\n", err)
 		return 1
 	}
