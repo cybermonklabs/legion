@@ -184,6 +184,8 @@ The scorer redacts credential literals in every string value before serializing 
 It preserves JSON member names and text eligibility.
 A Dispatch token literal is `dsp_` and at least 43 URL-safe base64 characters, including `_` and `-`, in any letter case.
 It needs no word boundary: one inside a longer value is redacted from `dsp_` to the end of its run of those characters.
+Where a value holds JSON strings of its own, as a report or handoff body does, the scorer decodes each one, at any depth, before it looks for a credential.
+It rewrites only a string that held one, so other prose and repeated members keep their exact text.
 
 Update strict-schema readers before enabling the proxy's new marker value, or deploy them together.
 A reader that predates `bodyIncomplete` rejects either marker; a reader that accepts only `"ambiguous-members"` rejects `"member-inspection-limit"`.

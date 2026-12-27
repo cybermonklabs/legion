@@ -4,6 +4,8 @@ body: |-
   It also classifies the fields of the run-report routes. A report's summary, handoff body and rating reason, and the reason of a returned report, reach the credential judge. A successful write without its required summary or reason fails.
   A saved credential verdict counts only when its `credentialEvidence` matches the digest of the text the scorer now lists; one with a missing or different digest leaves the run pending until a fresh judge reads it.
   Update readers of `judgment.json` before producing judgments with `credentialEvidence`: older strict readers refuse it.
+  Judge input also redacts a credential that a JSON string inside a report or handoff body encodes.
+  A required summary or reason that holds only characters Go's `strings.TrimSpace` removes, U+0085 among them, counts as missing.
 time: 2026-12-26T16:35:00Z
 custom:
   Issue: INFRA-7352
