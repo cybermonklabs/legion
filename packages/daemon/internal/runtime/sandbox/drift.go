@@ -10,6 +10,7 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -485,10 +486,7 @@ func (r *Runtime) replaceRoundPod(ctx context.Context, name, podUID string, op r
 	// missed it would not refuse another operation and would mark again instead of replaying.
 	s, err := r.readSandbox(ctx, name)
 	if err != nil {
-		// The launch's own read of its Sandbox classifies with the same rules (relaunch.go:1051). A
-		// refusal the API server will give again (Forbidden, Invalid) is the caller's to see and
-		// charge; waiting on it would retry the round for ever with no signal.
-		if class := fault.Kubernetes(fault.KubeSandboxGet, err).Class; class == fault.Permanent || class == fault.CallerFault {
+		if permanentSandboxRead(err) {
 			return 0, fmt.Errorf("replace %s's pod: read its sandbox %s: %w", of, name, err)
 		}
 		return 0, fmt.Errorf("replace %s's pod: %w", of, errors.Join(&runtime.AwaitingPodRound{
@@ -586,6 +584,21 @@ func (r *Runtime) replaceRoundPod(ctx context.Context, name, podUID string, op r
 	r.log.Info("sandbox runtime: an update round decided to replace the pod; its roles are stopped, and the next launch into its sandbox evicts it",
 		"sandbox", name, "pod", podUID, key, of, "mark", mark.String(), "operation", string(op), "replayed", replay)
 	return mark, nil
+}
+
+// permanentSandboxRead reports whether a failed read of a round's Sandbox fails the same way on the
+// next try, so the round answers it for the caller to see and charge instead of the wait, which
+// would retry the round for ever with no signal. The launch's own read classifies with the same
+// rules (relaunch.go:1051) and answers every failure but Gone as itself (:1067-1080). Permanent here:
+// a refusal those rules class as permanent or as the caller's fault (Forbidden, Invalid);
+// Unauthorized, which the Sandbox read's rules leave unclassed, so Transient (fault/kubernetes.go:59,
+// 70; fault.go:59-60), while the probe's rules class it as permanent (fault/kubernetes.go:62); and a
+// Sandbox that does not decode. Everything else (a timeout, a conflict, a server error, a lost
+// connection) is the wait, and the next try reads again.
+func permanentSandboxRead(err error) bool {
+	class := fault.Kubernetes(fault.KubeSandboxGet, err).Class
+	var undecodable *undecodableSandbox
+	return class == fault.Permanent || class == fault.CallerFault || apierrors.IsUnauthorized(err) || errors.As(err, &undecodable)
 }
 
 // markLanded reads the Sandbox from the API server after a mark whose write answered an error, and
