@@ -154,6 +154,8 @@ bazel test --test_output=all --test_arg=--case=TestEveryGitHubCallerCountsUnderI
 
 The checker lists the built binary without running the cases, verifies the partition, and fails if no shard lists that name.
 Use the reported one-based number: shard 1 is `dispatch_test`; shard N is `dispatch_test_shard_N` for N greater than 1.
+A shard lists every case its partition holds, including the cases its wrapper then skips with `-test.skip`, so the checker can name a shard that does not run the case.
+Where a `go_test_part` takes those cases, run them under that part instead: `sandbox_test` and its shards skip the cases that `sandbox_postgres_test` runs.
 
 Remove stale rows when deleting statically enumerated cases.
 The graph can reject an exception for a missing static registration, but it does not infer deletion of a computed registration.

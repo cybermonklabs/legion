@@ -59,6 +59,7 @@ type specs struct {
 	runtimeName             string
 	plugins                 *runtime.PluginInstall
 	backendFor              func(claim.Role) runtime.Backend
+	codexIssues             *codexIssuePolicy
 	hostWorkspaces          bool
 	ensureWorkspace         func(ctx context.Context, issue string, repo ghrepo.Repository, defaultBranch string) error
 	prepareReview           func(ctx context.Context, issue string, repo ghrepo.Repository, git, base, head string) error
@@ -78,9 +79,18 @@ func (s specs) ownersOf(app appauth.AppRole) []string {
 }
 
 func (s specs) SpawnSpec(ctx context.Context, c supervise.Claim) (runtime.SpawnSpec, error) {
+	kept, err := s.codexIssues.checkClaim(ctx, c)
+	if err != nil {
+		return runtime.SpawnSpec{}, err
+	}
+	if kept {
+		cfg := s.codexIssues.cfg
+		s.backendFor = func(role claim.Role) runtime.Backend {
+			return cfg.BackendForIssue(c.Issue, role)
+		}
+	}
 	s.copies.refresh(ctx)
 	var spec runtime.SpawnSpec
-	var err error
 	if c.Role == claim.RoleController {
 		spec, err = s.controllerSpawnSpec(ctx, c)
 	} else {
@@ -89,6 +99,7 @@ func (s specs) SpawnSpec(ctx context.Context, c supervise.Claim) (runtime.SpawnS
 	if err != nil {
 		return runtime.SpawnSpec{}, appauth.LaunchFailure(err)
 	}
+	spec.KeepIssueVolume = kept
 	passthrough(spec.Env, stallLimitVariables...)
 	spec.Env[runtime.RoleProfileVariable] = runtime.RebuiltRoleProfile
 	if s.gitBase != "" {

@@ -86,6 +86,7 @@ type outbox struct {
 	gitOrigin               workspace.GitOrigin
 	gatedSteps              []record.DesignStep
 	engine                  *workflow.Engine
+	ownerStepWorkingCopy    func(context.Context, record.Issue, supervise.Claim, string) (string, ownerStepPlacement, error)
 	log                     *slog.Logger
 	alerts                  *alertline.Route
 	owedDelivered           func(ctx context.Context, issue string, id core.EffectID, at time.Time) error
@@ -2100,6 +2101,22 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 			return err
 		}
 		told = view.Claim
+		if row.FirstPublish == nil && r.ownerStepWorkingCopy != nil {
+			reason, placement, err := r.ownerStepWorkingCopy(ctx, issue, told, payload.Reason)
+			if err != nil {
+				return fmt.Errorf("locate the working copy of %s's owner-step: %w", row.Issue, err)
+			}
+			switch placement {
+			case ownerStepNoHolder:
+				return r.noticeAnswered(ctx, row, payload, tree, architect, notify.ErrNoHolder)
+			case ownerStepWaitsForCheckout:
+				if err := r.wakeRootForNotice(ctx, tree, architect); err != nil {
+					return fmt.Errorf("start the architect %s for its notice of %s: %w", architect, row.Issue, err)
+				}
+				return fmt.Errorf("%w: the owner-step of %s waits for the architect %s's receiving checkout", errNoticeWaits, row.Issue, architect)
+			}
+			payload.Reason, notice.Reason = reason, reason
+		}
 	}
 	if payload.GoalCheck != nil {
 		link := r.goalCheckPlanLink(ctx, row.Issue, tree.goalPlan)

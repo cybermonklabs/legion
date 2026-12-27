@@ -1,7 +1,9 @@
 # A kept volume on a microVM pod
 
-`runtime.kubernetes.sandbox.microvm.keep_volume` makes a checkout volume outlive its microVM issue pod.
-Its default is `false`, and with `false` or with no key each pod has the disk that [The disk dies with its pod](the-disk-dies-with-its-pod.md#the-disk-dies-with-its-pod) describes.
+`runtime.kubernetes.sandbox.microvm.keep_volume` lets a native checkout volume outlive its microVM issue pod.
+Its default is `false`.
+An issue admitted under `codex_issues` keeps its volume from its first role launch, independently of `keep_volume` ([Implementer on Codex](../deployment.md#implementer-on-codex)).
+Other issues with `keep_volume: false` or no key have the disk that [The disk dies with its pod](the-disk-dies-with-its-pod.md#the-disk-dies-with-its-pod) describes.
 The loader refuses a value that is not a boolean: `runtime.kubernetes.sandbox.microvm.keep_volume must be true or false`.
 `legion config reference --json` prints the key, and `legion state --json` shows it as `keep_volume` in the `microvm` block of `settings.runtime.kubernetes.sandbox`.
 
@@ -19,13 +21,16 @@ runtime:
 Only a microVM issue pod with a checkout can keep its volume.
 This includes a microVM canary on a gVisor project ([Pods in microVMs](pods-in-microvms.md#pods-in-microvms)).
 Virtual and gVisor issue pods use ephemeral volumes.
-The key changes nothing for the controller, repository cache or image probe pods.
+A `codex_issues` selection requires a microVM and a native checkout, even when its repository defaults to virtual.
+The same issue cannot be named in both `codex_issues` and `virtual.issues`.
+Neither setting changes retention for the controller, repository cache or image probe pods.
 When the virtual selector names an issue with a kept checkout volume, its next pod keeps using the checkout while `keep_volume` is true ([A virtual workspace](a-virtual-workspace.md#a-virtual-workspace)).
 
 **The claim.**
 The volume is the claim `issue-<sandbox name>`, which is `issue-legion-<project>-<issue key lowercased>` (`IssueClaimName`, `names.go`).
 The issue's Sandbox declares it as its one claim template, named `issue`, as the controller's Sandbox does (`issuePod.disk`, `podkind.go`).
 The template carries three labels, `legion.dev/project`, `legion.dev/issue` and `legion.dev/volume: kept`, and Agent Sandbox copies them onto the claim.
+The claim template of an issue admitted under `codex_issues` also carries `legion.dev/scoped-issue-volume: "true"`.
 It carries no tree label, because a launch can relabel the Sandbox for a new tree and the daemon cannot relabel a claim.
 The claim's class is `microvm.storage_class`, its size is `issue_volume` and its access mode is `ReadWriteOnce`, as for the ephemeral volume of a microVM pod.
 The pod mounts the claim at `/legion`.
@@ -56,11 +61,14 @@ These ends of a pod keep the Sandbox, so the issue's next pod mounts the same cl
 
 - The relabel of the Sandbox for the issue's new tree (`ensureSandbox`).
 
-When a kept pod goes before its update round is over, the message that Legion writes on the issue says that the work the roles did not push is still on the kept volume.
-It says so only where the issue's next launch keeps the volume.
-Where the Sandbox carries the reset mark `legion.dev/volume-reset` (below), or where its disk shape is not the one that the configuration now gives the issue, the next launch deletes the volume.
-There the message is the one for a pod with an ephemeral volume: the work that the roles did not push is lost.
-The round's message still tells each role to push its work, because the ends below delete the volume.
+When a pod goes before its update round is over and Legion finds its kept volume, the report says that unpushed work is still on that volume.
+For an issue admitted under `codex_issues`, an incompatible storage class or size blocks recovery without replacing its Sandbox or deleting its claim.
+Its report names the kept volume and explains why recovery is blocked.
+Recovery stays blocked until the operator restores compatible storage settings.
+For other kept volumes, Legion does not reuse a volume whose Sandbox carries the reset mark `legion.dev/volume-reset` (below) or has a different disk shape.
+Their report says that unpushed work is lost, though the volume stays until one of the ends below deletes it.
+On these volumes, a Codex launch that needs its saved session home can neither replace the Sandbox nor reset the volume: it fails, and a later launch can do either.
+The round's message still tells each role to push its work, because the ends below can delete the volume.
 
 **The ends that delete the volume.**
 Each of these ends deletes the Sandbox with foreground propagation.
@@ -77,16 +85,18 @@ Where the class's reclaim policy is `Delete`, the disk goes with the claim.
   A root's leave suspends every issue of its tree.
 
 - The tree's cleanup when its linger ends (`CleanupTree`), and the orphan sweep (`ReconcileOrphans`).
+  Both preserve a scoped volume when its issue has another live home.
 
 - The project release ([Releasing a project's pods](releasing-a-projects-pods.md#releasing-a-projects-pods)), which ends each issue pod through `SuspendIssue`.
 
 - The reset (below).
 
 - A launch into a Sandbox of the other disk shape.
+  This replacement does not apply to a scoped retained volume: its launch refuses incompatible storage settings.
   A claim template cannot change, so a change of `keep_volume`, of the issue's sandbox, of `microvm.storage_class` or of `issue_volume` needs a new Sandbox.
   Each of these changes is in the pod's shape record as drift that drains, so it opens no update round, and the pod keeps its volume until it ends.
-  The launch after that end replaces the Sandbox, and the new pod gets a new, empty volume.
-  A launch that replaces the pod for another reason replaces such a Sandbox at the same time.
+  After that end, the next launch that can replace the Sandbox replaces it, and the new pod gets a new, empty volume.
+  A launch that replaces the pod for another reason and can replace such a Sandbox does both at once.
 
 So a kept volume does not outlive its issue's time in the workflow, or, after a close that spares a claim, the suspension above.
 A tree that the operator holds is the exception.
@@ -97,8 +107,9 @@ Each launch that replaces the Sandbox logs `sandbox runtime: replacing the issue
 
 **The reset.**
 A fault on a kept volume can fail an init container in each pod that mounts the volume.
-So the issue's next launch replaces the Sandbox and its claim before it provisions, and the new pod provisions on a new, empty volume.
-The launch does this when the pod shows all of these:
+An issue admitted under `codex_issues` keeps its volume after such an init failure instead of resetting it automatically.
+For other kept volumes, the issue's next launch that can reset the volume replaces the Sandbox and its claim before provisioning a new, empty volume.
+The automatic reset requires all of these:
 
 - An init container failed, as `failedInit` reads it (`provisioning.go`): `workspace-init` after
   the three kubelet-restart grace retries it receives have all failed.
@@ -112,18 +123,19 @@ The launch does this when the pod shows all of these:
 
 - The container did not end as `OOMKilled`.
 
-- The container did not end as `ContainerStatusUnknown` with exit 137.
+- The container did not end as `ContainerStatusUnknown`, whatever its exit code.
   The kubelet writes that end itself when the node or its container runtime restarts while the container runs.
   That end is a node loss, so it keeps the volume, as an `OOMKilled` end does.
-  The rule reads the reason: an exit 137 with another reason, such as `Error`, still resets the volume.
+  The rule reads the reason: an exit 137 with another reason, such as `Error`, still counts toward a reset.
 
-The launch logs one line that names the issue, the claim and the init container: the replacement's line above, with the reason `an init container failed on the kept volume: <container> exited <code> in pod <uid>`.
+For an automatic reset, the launch logs one line that names the issue, the claim and the init container: the replacement's line above, with the reason `an init container failed on the kept volume: <container> exited <code> in pod <uid>`.
 `ReplacePod` and a release end the pod, so the launch after them reads no pod.
-When the pod that they end shows such a failure, each of them writes the annotation `legion.dev/volume-reset` on the Sandbox, and the next launch resets the volume on that mark.
+For a kept volume without scoped retention, these operations write `legion.dev/volume-reset` on the Sandbox when the pod they end shows such a failure.
+The next launch that can reset the volume resets it.
 A launch that resets the volume of a `Running` Sandbox writes the same mark in the patch that sets the Sandbox `Suspended`.
 A launch that resets the volume of a Sandbox that is already `Suspended` writes the mark in a patch of its own.
 Each launch writes the mark before it deletes the Sandbox, and it deletes the Sandbox only after the pod is gone.
-So when the launch stops before that delete, for example because its wait for the pod runs out or the daemon stops, the next launch resets the volume on the mark.
+So when the launch stops before that delete, for example because its wait for the pod runs out or the daemon stops, the next launch that can reset the volume resets it on the mark.
 The Sandbox that the reset makes carries no mark.
 A reset loses all the work on the volume that no role pushed.
 
@@ -142,7 +154,7 @@ Exit 2 is the usage error of every `legion` command.
 Every other failure exits 1.
 A failed init container in a pod that is being deleted keeps the volume: an eviction through the API, a drain or a preemption ends the container with SIGTERM or SIGKILL, and that move is the reason the volume is kept.
 A pod that the kubelet ended itself keeps the volume too.
-Exit 2, exit 3, an `OOMKilled` end and a `ContainerStatusUnknown` end each replace the pod, and keep the Sandbox and its volume.
+Exit 2, exit 3, an `OOMKilled` end and a `ContainerStatusUnknown` end do not trigger the automatic reset, so by themselves they keep the Sandbox and its volume.
 
 **What stays open.**
 While provisioning the issue's own workspace, exit 1 can also report failures outside the volume.
@@ -187,7 +199,8 @@ Until the volume detaches, the next pod stands `Pending`, and a launch reads a p
 So for a pod with a kept volume, a launch uses 7 minutes, or the boot timeout where that is longer, in place of the boot timeout in two places.
 The first is before it reads the pod as never started (`neverStarted`), and the second is before it ends its wait for the pod's launcher (`awaitRoleLauncher`).
 Every other pod keeps the boot timeout.
-With the key on, the whole bound of a launch try (`LaunchBound`) is 5 minutes longer at the default boot timeout.
+With `keep_volume`, the whole bound of a launch try (`LaunchBound`) is 5 minutes longer at the default boot timeout.
+Without `keep_volume`, scoped issue retention adds the same 5 minutes to each launch try of its issue (`tryBound`).
 The attach-detach controller's setting `disableForceDetachOnTimeout` disables the force-detach, and no read-only command shows whether GKE sets it.
 Where it is set, the volume stays on the node that stopped answering until that node is gone or carries the taint `node.kubernetes.io/out-of-service`, and the launch budget of each role's claim bounds the waits, as for every pod.
 
