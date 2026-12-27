@@ -20,6 +20,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -170,9 +171,25 @@ type rigServer struct {
 	path, head string
 }
 
+func rigDir(t *testing.T) string {
+	t.Helper()
+	const root, tmpfs, ramfs = "/dev/shm", 0x01021994, 0x858458f6
+	var stat syscall.Statfs_t
+	require.NoError(t, syscall.Statfs(root, &stat), "the live rig keeps its servers' files in memory, at %s", root)
+	require.Contains(t, []uint32{tmpfs, ramfs}, uint32(stat.Type), "the live rig keeps its servers' files in memory, and %s is no memory filesystem", root)
+	dir, err := os.MkdirTemp(root, "layout-rig-")
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		if err := os.RemoveAll(dir); err != nil {
+			t.Errorf("remove the rig's directory: %v", err)
+		}
+	})
+	return dir
+}
+
 func startRigServer(t *testing.T, name, clusterBlock, text string) *rigServer {
 	t.Helper()
-	dir := t.TempDir()
+	dir := rigDir(t)
 	host := testport.LoopbackIP().String()
 	head := fmt.Sprintf("server_name: %q\nlisten: %q\njetstream {\n  store_dir: %q\n}\n%s", name,
 		net.JoinHostPort(host, strconv.Itoa(natsserver.RANDOM_PORT)), filepath.Join(dir, "jetstream"), clusterBlock)
