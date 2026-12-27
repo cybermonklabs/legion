@@ -981,6 +981,51 @@ func TestR9TTwoProcessesKeepTheirOwnTokens(t *testing.T) {
 	}
 }
 
+// TestR9TResolvedCanonicalReadByTheOtherProcess: process A resolves a topic an `added` woke, with
+// a token it minted after the event, and writes the canonical record owed; process B, whose cached
+// token predates the event, takes that record's first read.
+func TestR9TResolvedCanonicalReadByTheOtherProcess(t *testing.T) {
+	t.Parallel()
+	r := newR9tRig(t, map[int64]*r9tInstallation{7: {login: "acme", repos: map[string]int{"acme/other": 0}}})
+	topic := mergestate.PullRequest{Owner: "acme", Repo: "newrepo", Number: "7", TopicOnly: true}
+	canonical := mergestate.PullRequest{Owner: "acme", Repo: "newrepo", Number: "7"}
+	warm := mergestate.PullRequest{Owner: "acme", Repo: "other", Number: "1"}
+	r.subs.add(topic, "s1")
+	r.subs.add(warm, "s1")
+	r.run(3 * time.Minute)
+	other := r.newReader("r9t-b")
+	r.observe(r9tSynchronize("other", 1))
+	r.passN.Add(1)
+	other.Pass(r.ctx)
+	if r.w.count(r9tAnd(r9tKind("mint"), func(c r9tCall) bool { return strings.Contains(c.Agent, "r9t-b") })) != 1 {
+		t.Fatalf("UNKNOWN: process B cached no token before the add")
+	}
+	r.w.add(7, "acme/newrepo")
+	event := r.w.mark()
+	r.observe(r9tAdded("newrepo"))
+	r.passN.Add(1)
+	r.reader.Pass(r.ctx)
+	if s := r.state(canonical); !r9tBool(r.state(topic), "resolved") || !r9tBool(s, "owed") {
+		t.Fatalf("UNKNOWN: process A's pass left the topic %s and the canonical record %s, want resolved and owed", r9tShow(r.state(topic)), r9tShow(s))
+	}
+	for end := r.elapsed() + time.Minute; r.elapsed() < end; {
+		r.clock.Add(mergestate.PassInterval.Milliseconds())
+		r.passN.Add(1)
+		other.Pass(r.ctx)
+		r.passN.Add(1)
+		r.reader.Pass(r.ctx)
+	}
+	preEvent := r.w.count(r9tAnd(r9tKind("graphql"), r9tAfter(event), r9tMintedBefore(event), func(c r9tCall) bool { return c.Repo == "acme/newrepo" }))
+	read := r.w.pick(func(c r9tCall) bool {
+		return c.Kind == "graphql" && c.Repo == "acme/newrepo" && c.Status == http.StatusOK && c.Minted > event
+	})
+	t.Logf("R9T G1c: B's queries of the resolved acme/newrepo#7 with its pre-event token=%d post-event queries=%d lookups=%d canonical=%s",
+		preEvent, len(read), r.w.count(func(c r9tCall) bool { return c.Kind == "repo_installation" && c.Seq >= event }), r9tShow(r.state(canonical)))
+	if preEvent != 0 {
+		t.Errorf("G1c: %d queries of the canonical record a resolution wrote used a token minted before the event; want 0", preEvent)
+	}
+}
+
 // r9tMainListings is the installation listings main 9d3ea867 makes in the replay below, the bound
 // the head must not pass.
 const r9tMainListings = 37
