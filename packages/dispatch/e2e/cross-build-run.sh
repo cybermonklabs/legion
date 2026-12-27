@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
+echo "PROBE wrapper-start $EPOCHREALTIME"
 
 : "${TEST_SRCDIR:?}" "${BUN_RUNNER_RUNFILE_ONLY_PREVIOUS_RELEASE:?the target must declare the earlier Dispatch release}"
 : "${TEST_UNDECLARED_OUTPUTS_DIR:?Bazel must supply a test output directory}"
@@ -14,4 +15,4 @@ export DISPATCH_PREVIOUS_BUILD="$dir"
 export DISPATCH_E2E_PG_BIN="$PGBIN"
 export DISPATCH_E2E_BINARY_B="$dir/envoy-dispatch"
 export DISPATCH_E2E_WEB_DIST_B="$dir/web"
-exec bun e2e/browser-run89-preflight.ts
+bun e2e/browser-run89-preflight.ts 2>&1 | while IFS= read -r line; do printf '%s %s\n' "$EPOCHREALTIME" "$line"; done
