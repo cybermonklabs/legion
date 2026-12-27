@@ -13,6 +13,7 @@ import (
 )
 
 type receiveTerm struct {
+	receiver      *durableReceiver
 	subject       string
 	sub           *nats.Subscription
 	conn          *nats.Conn
@@ -104,7 +105,7 @@ func (t *receiveTerm) handBackLocked(m *nats.Msg) {
 	} else {
 		t.naked++
 	}
-	_ = m.NakWithDelay(t.handBackDelay)
+	_ = t.publishAnswer(m, durableNak, t.handBackDelay)
 }
 
 func (t *receiveTerm) handBackCounts() (naked, renaked, dropped int) {
@@ -142,6 +143,26 @@ func (t *receiveTerm) settled(m *nats.Msg) {
 	t.mu.Lock()
 	delete(t.unsettled, m)
 	t.mu.Unlock()
+}
+
+func (t *receiveTerm) publishAnswer(m *nats.Msg, kind durableReplyKind, delay time.Duration) error {
+	if t.receiver == nil {
+		return publishDurableAnswer(nil, m, kind, delay)
+	}
+	return publishDurableAnswer(t.receiver.client, m, kind, delay)
+}
+
+func (t *receiveTerm) answer(m *nats.Msg, kind durableReplyKind, delay time.Duration) error {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if _, pending := t.unsettled[m]; !pending {
+		return nats.ErrMsgAlreadyAckd
+	}
+	err := t.publishAnswer(m, kind, delay)
+	if err == nil && kind != durableProgress {
+		delete(t.unsettled, m)
+	}
+	return err
 }
 
 func (t *receiveTerm) gather(done bool) int {
@@ -323,7 +344,7 @@ func (t *receiveTerm) keepAlive(interval time.Duration) {
 		}
 		t.mu.Unlock()
 		for _, m := range unsettled {
-			_ = m.InProgress()
+			_ = t.answer(m, durableProgress, 0)
 		}
 	}
 }

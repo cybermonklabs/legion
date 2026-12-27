@@ -244,18 +244,18 @@ func TestAHolderWhoseDurableReadTheGrantRefusesNamesItAtOnceAndTriesAgain(t *tes
 // pod that receives. It catches a holder that retries forever and renews its lease, so that no
 // standby ever tries, /healthz answers 200 healthy and no alarm fires.
 func TestAHolderThatCannotPrepareItsDurableAlarmsAndGivesTheLeaseUp(t *testing.T) {
-	// Not parallel: its test lease lapses if one renewal is 300 ms late.
+	t.Parallel()
 	const machineID = "box-stuck"
 	granted, denied := consumerInfoUnansweredNATS(t, machineID)
 	handle, received := recordingHandler()
-	standby := newReceiverRig(t, granted, machineID, "pod-b", handle, testReceiveTiming(), testLeaseTiming())
+	standby := newReceiverRig(t, granted, machineID, "pod-b", handle, testReceiveTiming(), patientLeaseTiming())
 	if _, _, err := attemptListenerDurable(context.Background(), standby.client, standby.consumer, durableReceivable, nil, ""); err != nil {
 		t.Fatalf("create the durable: %v", err)
 	}
 	timing := testReceiveTiming()
 	timing.alarmAfter = 15 * time.Second
 	stuckHandle, stuckReceived := recordingHandler()
-	stuck := newReceiverRigVia(t, denied, granted, machineID, "pod-stuck", stuckHandle, timing, testLeaseTiming())
+	stuck := newReceiverRigVia(t, denied, granted, machineID, "pod-stuck", stuckHandle, timing, patientLeaseTiming())
 	stuck.lease.Start(context.Background(), nil)
 	stuck.receiver.Start(nil)
 	stuck.awaitState(t, receivePreparing, 10*time.Second)
@@ -578,6 +578,49 @@ func TestATermThatNeverSubscribedReleasesTheRecordUnsettled(t *testing.T) {
 			for _, want := range []string{"older", "newer"} {
 				if message := awaitReceived(t, received, consumerAckWait+10*time.Second, "pod-b's "+want); message.data != want {
 					t.Fatalf("pod-b delivered %q, want %q: the messages in the order they were published", message.data, want)
+				}
+			}
+		})
+	}
+}
+
+func TestOneDurableTakeoverFailureAlarmsOnceAtEachBound(t *testing.T) {
+	for _, refused := range []bool{false, true} {
+		t.Run(fmt.Sprintf("refused=%t", refused), func(t *testing.T) {
+			t.Parallel()
+			const subject = "refused.durable.delivery"
+			timing := testReceiveTiming()
+			timing.alarmAfter, timing.alarmEvery = 300*time.Millisecond, 2*time.Second
+			handle, _ := recordingHandler()
+			var rig *receiverRig
+			if refused {
+				seed, public := testnats.User(t)
+				_, uri := testnats.StartConfig(t, testnats.SubscribeGrantConfig(public, "_INBOX.>", "$KV.>"), []string{"-js"}, false)
+				rig = newReceiverRigAs(t, uri, uri, seed, "alarm-refused", "pod-a", handle, timing, patientLeaseTiming())
+				config := natsgo.ConsumerConfig{Durable: rig.consumer, DeliverSubject: subject}
+				applyListenerConsumerPolicy(&config)
+				if _, err := rig.client.JS().AddConsumer(bus.Stream, &config); err != nil {
+					t.Fatalf("create the durable outside the subscription grant: %v", err)
+				}
+			} else {
+				uri := testnats.URL(t)
+				rig = newReceiverRig(t, uri, "alarm-bound", "pod-a", handle, timing, patientLeaseTiming())
+				durableHeldElsewhere(t, uri, rig.consumer)
+			}
+			rig.lease.now = clocktest.New(time.Now()).Now
+			rig.lease.Start(t.Context(), nil)
+			rig.receiver.Start(nil)
+			for bound := 1; bound <= 2; bound++ {
+				testwait.WithinPolling(t, 10*time.Second, 5*time.Millisecond, "the takeover alarm to reach its next bound", func() bool {
+					return durableAlarms(rig.logs) >= bound
+				})
+				testwait.Pause(100 * time.Millisecond)
+				alarms := durableAlarmRecords(rig.logs)
+				if len(alarms) != bound {
+					t.Fatalf("the takeover alarm logged %d times at bound %d, want once per bound: %v", len(alarms), bound, alarms)
+				}
+				if waited, _ := alarms[bound-1]["waited_ms"].(float64); waited < float64(timing.alarmAfter.Milliseconds()) {
+					t.Fatalf("the takeover alarm fired before its bound: %v", alarms[bound-1])
 				}
 			}
 		})

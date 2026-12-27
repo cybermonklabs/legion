@@ -49,19 +49,27 @@ func (r *durableReceiver) alarm(reason string, waited time.Duration) {
 	)
 }
 
+func grantRefused(err error) bool {
+	return errors.Is(err, bus.ErrSubscriptionRefused) || errors.Is(err, bus.ErrPublishDenied)
+}
+
 func (r *durableReceiver) failed(attempt time.Time, err error) bool {
 	now := time.Now()
-	refused := errors.Is(err, bus.ErrPublishDenied) || errors.Is(err, bus.ErrSubscriptionRefused)
+	refused := grantRefused(err)
 	r.mu.Lock()
 	if r.failingSince.IsZero() {
 		r.failingSince = attempt
 	}
 	r.failingReason, r.failingRefused = err.Error(), refused
 	failing := now.Sub(r.failingSince)
-	alarm := r.failAlarm.due(r.timing, now, failing)
+	throttle, waited := &r.failAlarm, failing
+	if take := r.taking; take != nil {
+		throttle, waited = &take.alarm, now.Sub(take.start)
+	}
+	alarm := throttle.due(r.timing, now, waited)
 	r.mu.Unlock()
 	if alarm {
-		r.alarm(err.Error(), failing)
+		r.alarm(err.Error(), waited)
 	}
 	return r.lease != nil && !refused && failing >= r.timing.alarmAfter
 }

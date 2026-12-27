@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -327,5 +328,194 @@ func TestAnOrdinaryClaimFailureUsesTheWholeTakeoverAlarmClock(t *testing.T) {
 	last := records[len(records)-1]
 	if reason, _ := last["reason"].(string); !strings.Contains(reason, "subscribe") {
 		t.Fatalf("the overdue takeover alarm lost the ordinary claim error: %v", last)
+	}
+}
+
+func TestAReplacedConnectionAcknowledgesQueuedMessagesOnTheCurrentConnection(t *testing.T) {
+	for _, queued := range []bool{false, true} {
+		t.Run(fmt.Sprintf("queued=%t", queued), func(t *testing.T) {
+			t.Parallel()
+			const inHand = "in hand before replacement"
+			uri := testnats.URL(t)
+			entered, released := make(chan struct{}), make(chan struct{})
+			release := sync.OnceFunc(func() { close(released) })
+			defer release()
+			handled := make(chan string, 64)
+			handle := func(ctx context.Context, msg *natsgo.Msg) {
+				if string(msg.Data) == inHand {
+					select {
+					case <-entered:
+					default:
+						close(entered)
+					}
+					<-released
+				}
+				handled <- string(msg.Data)
+				deliveryMessage{mode: durableDelivery, msg: msg, ctx: ctx}.finalize(false)
+			}
+			rig := startReceiverRigOnHeldLeaseClock(t, uri, fmt.Sprintf("closed-acks-%t", queued), "pod-a", handle, testReceiveTiming(), patientLeaseTiming())
+			rig.awaitState(t, receiveActive, 10*time.Second)
+			publisher := connectStreamOwner(t, uri)
+			publishDurable(t, publisher, inHand)
+			testwait.Receive(t, "the first message to enter the handler", entered)
+			var messages []string
+			if queued {
+				messages = publishNumbered(t, publisher, "queued")
+			}
+			testwait.WithinPolling(t, 10*time.Second, 20*time.Millisecond, "every message to reach the old connection's queue", func() bool {
+				return rig.unsettledCount() == 1+len(messages)
+			})
+			term := rig.term()
+			replaceTheReceiveConnection(t, rig, func() {
+				awaitPushBound(t, publisher, rig.consumer, false, "the closed connection's binding to end")
+			})
+			testwait.WithinPolling(t, 10*time.Second, 20*time.Millisecond, "the same term to subscribe on the replacement connection", func() bool {
+				report := rig.receiver.report()
+				return report.State == receiveActive && report.SubscriptionValid
+			})
+			if rig.term() != term {
+				t.Fatal("the replacement began a new term")
+			}
+			release()
+			if !queued {
+				messages = publishNumbered(t, publisher, "after replacement")
+			}
+			times := map[string]int{}
+			limit := time.NewTimer(2 * consumerAckWait)
+			defer limit.Stop()
+		collect:
+			for {
+				select {
+				case data := <-handled:
+					times[data]++
+				case <-limit.C:
+					break collect
+				}
+			}
+			for _, data := range append(messages, inHand) {
+				if times[data] != 1 {
+					t.Errorf("handled %q %d times, want once; all deliveries: %v", data, times[data], times)
+				}
+			}
+			info := awaitDurableInfo(t, publisher, rig.consumer, true)
+			if info.NumAckPending != 0 {
+				t.Errorf("the durable still has %d messages awaiting acknowledgement", info.NumAckPending)
+			}
+		})
+	}
+}
+
+func TestAReplacedConnectionHandsQueuedMessagesBackOnTheCurrentConnection(t *testing.T) {
+	for _, queued := range []bool{false, true} {
+		t.Run(fmt.Sprintf("queued=%t", queued), func(t *testing.T) {
+			t.Parallel()
+			const inHand = "in hand before replacement"
+			uri := testnats.URL(t)
+			acks := watchAcks(t, uri)
+			entered, released := make(chan struct{}), make(chan struct{})
+			release := sync.OnceFunc(func() { close(released) })
+			defer release()
+			handle := func(ctx context.Context, msg *natsgo.Msg) {
+				if string(msg.Data) == inHand {
+					select {
+					case <-entered:
+					default:
+						close(entered)
+					}
+					<-released
+				}
+				deliveryMessage{mode: durableDelivery, msg: msg, ctx: ctx}.finalize(false)
+			}
+			rig := startReceiverRigOnHeldLeaseClock(t, uri, fmt.Sprintf("closed-handback-%t", queued), "pod-a", handle, testReceiveTiming(), patientLeaseTiming())
+			rig.awaitState(t, receiveActive, 10*time.Second)
+			old := connectReleasedBuild(t, uri, rig.consumer, "")
+			inHandSequence := publishDurable(t, old.client, inHand)
+			testwait.Receive(t, "the first message to enter the handler", entered)
+			var messages []string
+			if queued {
+				messages = publishNumbered(t, old.client, "queued")
+			}
+			testwait.WithinPolling(t, 10*time.Second, 20*time.Millisecond, "every message to reach the old connection's queue", func() bool {
+				return rig.unsettledCount() == 1+len(messages)
+			})
+			replaceTheReceiveConnection(t, rig, func() {
+				awaitPushBound(t, old.client, rig.consumer, false, "the closed connection's binding to end")
+				if err := old.start(); err != nil {
+					t.Fatalf("bind the old build during replacement: %v", err)
+				}
+			})
+			testwait.WithinPolling(t, 10*time.Second, 20*time.Millisecond, "the receiver to leave the old build's durable", func() bool {
+				return rig.receiver.report().State != receiveActive
+			})
+			release()
+			messages = append(messages, publishNumbered(t, old.client, "after the old build bound")...)
+			came := map[string]bool{}
+			limit := time.NewTimer(20 * time.Second)
+			defer limit.Stop()
+		collect:
+			for len(came) < len(messages) {
+				select {
+				case data := <-old.handled:
+					if data == inHand {
+						t.Error("the old build received the message the ended term was finishing")
+					}
+					if slices.Contains(messages, data) {
+						came[data] = true
+					}
+				case <-limit.C:
+					break collect
+				}
+			}
+			if len(came) != len(messages) {
+				info := awaitDurableInfo(t, old.client, rig.consumer, true)
+				t.Fatalf("the old build handled %d of %d messages within 20s; %d remain outstanding under %s AckWait; received: %v",
+					len(came), len(messages), info.NumAckPending, info.Config.AckWait, came)
+			}
+			if answer := acks.answer(t, old.consumer, inHandSequence, 1); !answer.acknowledged() {
+				t.Fatalf("the ended handler answered its in-hand message %s, want one ACK", answer)
+			}
+		})
+	}
+}
+
+func TestADelayedNakStopsKeepAliveBeforeTheHandlerReturns(t *testing.T) {
+	t.Parallel()
+	uri := testnats.URL(t)
+	timing := testReceiveTiming()
+	timing.inProgressEvery = 20 * time.Millisecond
+	answered, released := make(chan struct{}), make(chan struct{})
+	release := sync.OnceFunc(func() { close(released) })
+	defer release()
+	handle := func(ctx context.Context, msg *natsgo.Msg) {
+		deliveryMessage{mode: durableDelivery, msg: msg, ctx: ctx}.retryAfter(30 * time.Second)
+		close(answered)
+		<-released
+	}
+	rig := startReceiverRigOnHeldLeaseClock(t, uri, "nak-before-settled", "pod-a", handle, timing, patientLeaseTiming())
+	rig.awaitState(t, receiveActive, 10*time.Second)
+	observer := testnats.Connect(t, uri)
+	t.Cleanup(observer.Close)
+	replies := make(chan string, 128)
+	if _, err := observer.Subscribe("$JS.ACK.>", func(msg *natsgo.Msg) {
+		replies <- string(msg.Data)
+	}); err != nil {
+		t.Fatalf("observe the durable's answers: %v", err)
+	}
+	if err := observer.Flush(); err != nil {
+		t.Fatalf("flush the answer observer: %v", err)
+	}
+	publishDurable(t, rig.client, "wait for retry")
+	testwait.Receive(t, "the handler to NAK before returning", answered)
+	var first string
+	for first != `-NAK {"delay":30000000000}` {
+		first = testwait.Receive(t, "the delayed NAK to reach the server", replies)
+		if first != "+WPI" && first != `-NAK {"delay":30000000000}` {
+			t.Fatalf("the handler answered %q, want a 30s delayed NAK", first)
+		}
+	}
+	select {
+	case reply := <-replies:
+		t.Fatalf("keep-alive answered %q after the delayed NAK while the handler still ran", reply)
+	case <-time.After(10 * timing.inProgressEvery):
 	}
 }

@@ -973,7 +973,54 @@ func tbReleasedLinkDrop(t *testing.T, old, plain string) {
 	stop()
 	messages := publisher.all()
 	serving.awaitAll(t, messages, 30*time.Second)
-	publisher.quiesce(t, serving, func() {})
+	mpEventually(t, 2*time.Second, "every published message to have an observed durable answer after the handler finishes", func() bool {
+		for _, message := range messages {
+			read.mu.Lock()
+			sequence := read.stored[message.event]
+			read.mu.Unlock()
+			answers := acks.of(publisher.consumer, sequence)
+			if len(answers) == 0 {
+				return false
+			}
+		}
+		return true
+	})
+	pending := 0
+	for _, message := range messages {
+		read.mu.Lock()
+		sequence := read.stored[message.event]
+		read.mu.Unlock()
+		answers := acks.of(publisher.consumer, sequence)
+		if slices.ContainsFunc(answers, func(answer ackRecord) bool { return answer.acknowledged() }) {
+			continue
+		}
+		var last ackRecord
+		if len(answers) > 0 {
+			last = answers[len(answers)-1]
+		}
+		stored, err := publisher.client.JS().GetMsg(bus.Stream, sequence, natsgo.Context(t.Context()))
+		if err != nil {
+			t.Fatalf("read pending stream sequence %d for %s: %v", sequence, message.event, err)
+		}
+		t.Logf("pending durable message: sequence %d, subject %q, last answer %s", sequence, stored.Subject, last)
+		if !strings.HasPrefix(stored.Subject, contracts.AgentTopicPrefix) || !last.waited(consumerCopyHold) {
+			t.Fatalf("pending stream sequence %d on %q has last answer %s, want an agent message sent back for %s", sequence, stored.Subject, last, consumerCopyHold)
+		}
+		pending++
+	}
+	t.Logf("released policy drain starts with %d agent messages sent back for %s", pending, consumerCopyHold)
+	sessions := mpSessionsOf(messages)
+	mpEventually(t, 75*time.Second, "the durable and session acknowledgements to settle after the released policy extended a delayed return", func() bool {
+		if publisher.ackPending() != 0 {
+			return false
+		}
+		for _, sessionID := range sessions {
+			if publisher.sessionAckPending(sessionID) != 0 {
+				return false
+			}
+		}
+		return true
+	})
 	tbRequireReleasedAcks(t, publisher, read, acks, messages)
 	tbRequireReleasedSessions(t, serving, messages, oldA, newB, restored)
 	t.Logf("released link-drop proof: %d messages, durable %q stayed on %q for %s after restoration",

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -168,6 +169,58 @@ type deliveryMessage struct {
 	consumerCopy    bool
 }
 
+type durableReplyKind uint8
+
+const (
+	durableAck durableReplyKind = iota
+	durableNak
+	durableProgress
+)
+
+type durableReplyContextKey struct{}
+
+var (
+	durableAckBody      = []byte("+ACK")
+	durableNakBody      = []byte("-NAK")
+	durableProgressBody = []byte("+WPI")
+)
+
+func answerDurable(ctx context.Context, msg *nats.Msg, kind durableReplyKind, delay time.Duration) error {
+	if ctx != nil {
+		if term, ok := ctx.Value(durableReplyContextKey{}).(*receiveTerm); ok {
+			return term.answer(msg, kind, delay)
+		}
+	}
+	return publishDurableAnswer(nil, msg, kind, delay)
+}
+
+func publishDurableAnswer(client *bus.Client, msg *nats.Msg, kind durableReplyKind, delay time.Duration) error {
+	if client == nil {
+		switch kind {
+		case durableAck:
+			return msg.Ack()
+		case durableProgress:
+			return msg.InProgress()
+		default:
+			return msg.NakWithDelay(delay)
+		}
+	}
+	body := durableAckBody
+	switch kind {
+	case durableProgress:
+		body = durableProgressBody
+	case durableNak:
+		body = durableNakBody
+		if delay > 0 {
+			var delayed [64]byte
+			body = append(delayed[:0], `-NAK {"delay":`...)
+			body = strconv.AppendInt(body, delay.Nanoseconds(), 10)
+			body = append(body, '}')
+		}
+	}
+	return client.Connection().Publish(msg.Reply, body)
+}
+
 func (message deliveryMessage) cancelled() bool {
 	return message.ctx != nil && message.ctx.Err() != nil
 }
@@ -187,7 +240,7 @@ func (message deliveryMessage) finalize(retry bool) {
 	if message.mode != durableDelivery {
 		return
 	}
-	_ = message.msg.Ack()
+	_ = answerDurable(message.ctx, message.msg, durableAck, 0)
 }
 
 func (message deliveryMessage) retryAfter(delay time.Duration) {
@@ -197,7 +250,7 @@ func (message deliveryMessage) retryAfter(delay time.Duration) {
 	if message.cancelled() {
 		delay = cancelledRetryDelay(message.ctx)
 	}
-	_ = message.msg.NakWithDelay(delay)
+	_ = answerDurable(message.ctx, message.msg, durableNak, delay)
 }
 
 type durableHandler func(ctx context.Context, msg *nats.Msg)
@@ -215,7 +268,7 @@ func jetStreamDeliveryHandler(cfg listenerDeliveryHandlerConfig) durableHandler 
 			message.heldForConsumer = cfg.deferredUnplaceable.release(metadata.Sequence.Stream)
 		}
 		if isLegionHandoffSubject(msg.Subject) {
-			_ = msg.Ack()
+			message.finalize(false)
 			return
 		}
 		verdict, skipped := durableNeedsDelivery(cfg, msg.Subject, message.storedSeq(), message.heldForConsumer)
@@ -230,7 +283,7 @@ func jetStreamDeliveryHandler(cfg listenerDeliveryHandlerConfig) durableHandler 
 			for range skipped {
 				cfg.messagesDelivered.Inc([2]string{"delivery_status", "skipped"})
 			}
-			_ = msg.Ack()
+			message.finalize(false)
 			return
 		case durableHoldForConsumer:
 			message.consumerCopy = true

@@ -280,13 +280,13 @@ func TestAFollowedMessageWaitsForTheCopiesThatDecideIt(t *testing.T) {
 		if answer := pod.hand(t, acks, sub, followedTeamTopic, 5, 20); !answer.acknowledged() {
 			t.Fatalf("the last delivery of a waiting message was answered %s, want an acknowledgement", answer)
 		}
-		if answer := pod.hand(t, acks, sub, followedTeamTopic, 140, 1); !answer.waited(30 * time.Second) {
-			t.Fatalf("with 127 messages waiting, a new message was answered %s, want it sent back for 30s", answer)
-		}
 		for i, report := range []string{bus.LegionWakeTopic, contracts.LegionWakeSubject("infra")} {
 			if answer := pod.hand(t, acks, sub, report, 141+uint64(i), 1); !answer.acknowledged() {
-				t.Fatalf("the listener's own wake report on %s was answered %s, want an acknowledgement", report, answer)
+				t.Fatalf("with 127 messages waiting, the listener's own wake report on %s was answered %s, want an acknowledgement", report, answer)
 			}
+		}
+		if answer := pod.hand(t, acks, sub, followedTeamTopic, 140, 1); !answer.waited(30 * time.Second) {
+			t.Fatalf("with 127 messages waiting, a new message was answered %s, want it sent back for 30s", answer)
 		}
 		pod.ahead.Store(int64(time.Minute))
 		above(132, 1)
@@ -378,28 +378,52 @@ func TestAFollowedMessageWaitsForTheCopiesThatDecideIt(t *testing.T) {
 		}
 	})
 
-	t.Run("a term that starts with 128 agent messages lets a followed message wait once they are finished", func(t *testing.T) {
+	t.Run("followed messages that come back wait while agent messages are still outstanding", func(t *testing.T) {
 		t.Parallel()
 		uri := testnats.URL(t)
 		acks := watchAcks(t, uri)
 		agent := contracts.LegacyAgentSubject("ses_undecided_absent")
-		held := leftOutstanding(t, uri, heldUntilTheStop, slices.Repeat([]string{agent}, 128)...)
+		held := leftOutstanding(t, uri, heldUntilTheStop, append(slices.Repeat([]string{followedTeamTopic}, 100), slices.Repeat([]string{agent}, 100)...)...)
 		pod := newUndecidedPod(t, uri, "pod-after")
 		pod.read(t, "session")
 		pod.start(t)
-		for _, sequence := range held {
-			if answer := pod.answerAfterTheStop(t, acks, sequence); !answer.acknowledged() {
-				t.Fatalf("agent message %d was answered %s, want it finished", sequence, answer)
+		for i, sequence := range held[:100] {
+			if answer := pod.answerAfterTheStop(t, acks, sequence); answer.acknowledged() {
+				t.Fatalf("followed message %d of the 100 that came back was answered %s with fewer than 128 waiting, want it sent back", i+1, answer)
 			}
 		}
-		if wakes := storedWakeCount(t, pod.client); wakes != 128 {
-			t.Fatalf("%d wakes stored, want one for each of the 128 agent messages", wakes)
-		}
-		sequence := pod.publish(t, followedTeamTopic, "after-the-agents")
-		if answer := acks.answer(t, pod.consumer, sequence, 1); !answer.waited(30 * time.Second) {
-			t.Fatalf("the followed message was answered %s once the 128 agent messages were finished, want it sent back for 30s", answer)
-		}
 	})
+
+	for _, row := range []struct {
+		name   string
+		topics []string
+		wakes  int
+	}{
+		{name: "128 agent messages", topics: slices.Repeat([]string{contracts.LegacyAgentSubject("ses_undecided_absent")}, 128), wakes: 128},
+		{name: "128 wake reports", topics: slices.Repeat([]string{bus.LegionWakeTopic, contracts.LegionWakeSubject("infra")}, 64), wakes: 64},
+	} {
+		t.Run("a term that starts with "+row.name+" lets a followed message wait once they are finished", func(t *testing.T) {
+			t.Parallel()
+			uri := testnats.URL(t)
+			acks := watchAcks(t, uri)
+			held := leftOutstanding(t, uri, heldUntilTheStop, row.topics...)
+			pod := newUndecidedPod(t, uri, "pod-after")
+			pod.read(t, "session")
+			pod.start(t)
+			for _, sequence := range held {
+				if answer := pod.answerAfterTheStop(t, acks, sequence); !answer.acknowledged() {
+					t.Fatalf("message %d of the %s was answered %s, want it finished", sequence, row.name, answer)
+				}
+			}
+			if wakes := storedWakeCount(t, pod.client); wakes != row.wakes {
+				t.Fatalf("%d wakes stored once the %s were finished, want %d", wakes, row.name, row.wakes)
+			}
+			sequence := pod.publish(t, followedTeamTopic, "after-the-outstanding")
+			if answer := acks.answer(t, pod.consumer, sequence, 1); !answer.waited(30 * time.Second) {
+				t.Fatalf("the followed message was answered %s once the %s were finished, want it sent back for 30s", answer, row.name)
+			}
+		})
+	}
 
 	t.Run("each message the term started with gives up one place and a later message none", func(t *testing.T) {
 		t.Parallel()

@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/nats-io/nats.go"
@@ -112,8 +113,10 @@ func EncodeKeeping(value any, unknown map[string]json.RawMessage) ([]byte, error
 
 type Registry struct {
 	requestWait     time.Duration
+	rewatchMu       sync.Mutex
 	kvMu            sync.RWMutex
 	roleKV          bus.KeyValue
+	interestReadKV  atomic.Pointer[bus.KeyValue]
 	log             *slog.Logger
 	now             func() time.Time
 	epochNow        func() time.Time
@@ -378,21 +381,44 @@ func (r *Registry) roles() bus.KeyValue {
 	return r.roleKV
 }
 
-func (r *Registry) Rewatch(ctx context.Context, conn *nats.Conn) error {
+func (r *Registry) rewatchInterest(ctx context.Context, conn *nats.Conn, rolesRequired bool) error {
 	js, err := bus.JetStreamOn(conn, nats.MaxWait(r.requestWait))
 	if err != nil {
-		return fmt.Errorf("open role registry JetStream: %w", err)
+		return fmt.Errorf("open interest registry JetStream: %w", err)
 	}
-	roleKV, err := bus.OpenKeyValue(ctx, conn, js, r.roles().Bucket())
+	var roleKV bus.KeyValue
+	if rolesRequired {
+		roleKV, err = bus.OpenKeyValue(ctx, conn, js, r.roles().Bucket())
+		if err != nil {
+			return fmt.Errorf("open role KV bucket: %w", err)
+		}
+	}
+	interestKV, err := bus.OpenKeyValue(ctx, conn, js, r.interests().Bucket())
 	if err != nil {
-		return fmt.Errorf("open role KV bucket: %w", err)
+		return fmt.Errorf("open interest registry KV bucket: %w", err)
 	}
-	if err := r.watcher.Rewatch(ctx, conn); err != nil {
+	if rolesRequired {
+		r.kvMu.Lock()
+		r.roleKV = roleKV
+		r.kvMu.Unlock()
+	}
+	r.interestReadKV.Store(&interestKV)
+	err = r.watcher.Rewatch(ctx, conn)
+	if err == nil || conn.IsClosed() {
+		r.interestReadKV.Store(nil)
+	}
+	return err
+}
+
+func (r *Registry) Rewatch(ctx context.Context, conn *nats.Conn) error {
+	r.rewatchMu.Lock()
+	defer r.rewatchMu.Unlock()
+	if conn.IsClosed() {
+		return nats.ErrConnectionClosed
+	}
+	if err := r.rewatchInterest(ctx, conn, true); err != nil {
 		return err
 	}
-	r.kvMu.Lock()
-	r.roleKV = roleKV
-	r.kvMu.Unlock()
 	return r.roleWatcher.Rewatch(ctx, conn)
 }
 
@@ -434,8 +460,13 @@ func (c WatcherCache) StopWatch() { c.watcher().Stop() }
 func (c WatcherCache) EndWatch(ctx context.Context) { c.watcher().End(ctx) }
 
 func (c WatcherCache) Rewatch(ctx context.Context, conn *nats.Conn) error {
+	c.r.rewatchMu.Lock()
+	defer c.r.rewatchMu.Unlock()
+	if conn.IsClosed() {
+		return nats.ErrConnectionClosed
+	}
 	if !c.roles {
-		return c.r.watcher.Rewatch(ctx, conn)
+		return c.r.rewatchInterest(ctx, conn, false)
 	}
 	js, err := bus.JetStreamOn(conn, nats.MaxWait(10*time.Second))
 	if err != nil {

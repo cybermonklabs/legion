@@ -683,7 +683,7 @@ func (l *lease) write(ctx context.Context, record leaseRecord, rev uint64) (uint
 	}
 	if err == nil {
 		l.mu.Lock()
-		l.knownRev = next
+		l.knownRev, l.lastRead = next, l.now()
 		l.mu.Unlock()
 	}
 	return next, err
@@ -786,6 +786,8 @@ const (
 
 var errLeaseUnproven = errors.New("the bucket answered no record as new as the one this pod wrote")
 
+var errLeaseWinnerUnseen = errors.New("the server holds a newer record, which this pod's reads do not show")
+
 func recordOf(entry nats.KeyValueEntry) leaseRecord {
 	record, err := decodeLeaseRecord(entry.Value())
 	if err != nil {
@@ -864,7 +866,7 @@ func (l *lease) sightLocked(record leaseRecord, rev uint64, at time.Time) (moved
 		return false, rev < l.seen.rev
 	}
 	l.ready = l.ready || same && !record.Released && record.Boot != l.boot
-	l.record, l.seen = record, leaseSighting{id: id, rev: rev, at: at}
+	l.record, l.seen, l.lostOnce = record, leaseSighting{id: id, rev: rev, at: at}, false
 	l.bindingKnown = record.bound()
 	return true, false
 }
@@ -975,7 +977,6 @@ func (l *lease) pollAbsent(at time.Time, down bool) time.Duration {
 	}
 	lost := leaseRecord{leaseFields: leaseFields{StaleBinding: l.bindingKnown, Unsettled: true}}
 	l.mu.Unlock()
-	l.watched = leaseSighting{}
 	switch {
 	case down:
 		l.noteFailure("take", errLeaseReceiveDown)
@@ -1040,7 +1041,7 @@ func (l *lease) resume(created time.Time) time.Duration {
 	if err != nil {
 		l.doubt(claim)
 		if bus.IsCASConflict(err) {
-			return l.lostRace(leaseSighting{id: record.id(), rev: rev})
+			return l.lostRace(leaseSighting{id: record.id(), rev: rev}, "renew", err)
 		}
 		l.noteFailure("renew", err)
 		return l.cfg.renewEvery
@@ -1081,7 +1082,7 @@ func (l *lease) acquire(previous nats.KeyValueEntry, record leaseRecord, how lea
 		if place, _, _ := l.locate(ctx); place == leaseOurs {
 			return 0
 		}
-		return l.lostRace(claim.replaced)
+		return l.lostRace(claim.replaced, "take", err)
 	}
 	l.absentLost, l.absentSince = true, time.Time{}
 	l.mu.Lock()
@@ -1113,12 +1114,16 @@ func (l *lease) acquire(previous nats.KeyValueEntry, record leaseRecord, how lea
 	return l.renew()
 }
 
-func (l *lease) lostRace(over leaseSighting) time.Duration {
-	if l.lostOnce && l.lostTo.id == over.id && l.lostTo.rev == over.rev {
-		return l.cfg.standbyPoll
+func (l *lease) lostRace(over leaseSighting, action string, err error) time.Duration {
+	now := l.now()
+	if !l.lostOnce || l.lostTo.id != over.id || l.lostTo.rev != over.rev {
+		l.lostOnce, l.lostTo = true, leaseSighting{id: over.id, rev: over.rev, at: now}
+		return 0
 	}
-	l.lostOnce, l.lostTo = true, over
-	return 0
+	if now.Sub(l.lostTo.at) >= l.cfg.ttl {
+		l.noteFailure(action, fmt.Errorf("%w: %w", errLeaseWinnerUnseen, err))
+	}
+	return l.cfg.standbyPoll
 }
 
 func (l *lease) hold(claim *leaseClaim, rev uint64, start time.Time) bool {

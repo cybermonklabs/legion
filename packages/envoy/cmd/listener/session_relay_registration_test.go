@@ -220,6 +220,51 @@ func TestARegistrationThroughTheStandbyRestartsTheActivePodsRelay(t *testing.T) 
 		requireFrames(t, []relayedFrame{frame}, item)
 	})
 
+	t.Run("one registration tries an ended relay once", func(t *testing.T) {
+		t.Parallel()
+		rig := newRelayRigPatient(t)
+		owner := &outcomeRig{relayRig: rig}
+		register := func(sessionID, token string) {
+			t.Helper()
+			if _, err := rig.deps.registry.Upsert(store.Interest{
+				SessionID: sessionID, MachineID: "test-machine",
+			}, []string{contracts.LegacyAgentSubject(sessionID)}); err != nil {
+				t.Fatalf("store the interest of %s: %v", sessionID, err)
+			}
+			if err := rig.deps.sessions.Put(sessionID, session.SessionEntry{
+				MachineID: "test-machine", Delivery: session.DeliveryConsumer, Epoch: "epoch-1", SelfSubscribed: true, AdmissionToken: token,
+			}); err != nil {
+				t.Fatalf("store the %s registration of %s: %v", token, sessionID, err)
+			}
+		}
+		endedAfter := func(sessionID, previous string) *relayRun {
+			t.Helper()
+			owner.awaitRelay(t, sessionID, fmt.Sprintf("attempt its missing consumer in a run after %q", previous), func(view relayView) bool {
+				return view.owner != "" && view.owner != previous
+			})
+			run := owner.ownerOf(t, sessionID)
+			awaitEnded(t, run)
+			return run
+		}
+
+		const sessionID = "ses_registration_tried_once"
+		register(sessionID, "first")
+		first := endedAfter(sessionID, "")
+		heard := rig.deps.consumers.mark()
+		register(sessionID, "second")
+		second := endedAfter(sessionID, first.id)
+		rig.relays.registered(sessionID, false, heard, relayConsumerFloor{})
+		for _, later := range []string{"ses_registration_later_one", "ses_registration_later_two"} {
+			register(later, "first")
+			endedAfter(later, "")
+		}
+		if run := owner.ownerOf(t, sessionID); run != second {
+			t.Fatalf("the registration that run %s tried started run %s when its route reported it, want no other run", second.id, run.id)
+		}
+		register(sessionID, "third")
+		endedAfter(sessionID, second.id)
+	})
+
 	for _, row := range []struct {
 		name string
 		gap  bool

@@ -46,7 +46,10 @@ func (w *durableTake) bound() {
 
 func (r *durableReceiver) overdue(take *durableTake, reason string) {
 	waited := time.Since(take.start)
-	if take.alarm.due(r.timing, time.Now(), waited) {
+	r.mu.Lock()
+	alarm := take.alarm.due(r.timing, time.Now(), waited)
+	r.mu.Unlock()
+	if alarm {
 		r.alarm(reason, waited)
 	}
 }

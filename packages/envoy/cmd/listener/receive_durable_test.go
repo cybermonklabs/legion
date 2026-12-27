@@ -196,7 +196,7 @@ func TestAStandbyOutlivesThreeSelfHealthIntervals(t *testing.T) {
 	go func() {
 		defer close(done)
 		runSelfHealthMonitor(ctx, fake, logging.NewWithWriter("test", logs),
-			func() error { return checkSelfHealth(caches, nil, probe) },
+			func() error { return checkSelfHealth(caches, nil, probe, nil) },
 			func(err error) bool { return isUnrecoverableSelfHealthFailure(err, standby.client, caches) },
 			standby.client.Connected,
 			func() error {
