@@ -265,7 +265,7 @@ fn what_the_recorder_could_not_see_forbids_a_keep_unless_the_client_accepts_it()
     assert_eq!(project.ran(), ["space"]);
     assert_eq!(project.ran(), NONE);
     let record = project.records("space")[0].to_string();
-    assert!(record.contains(r#"{"accepted":"host: /"#) && record.contains("how much space is free"), "{record}");
+    assert!(record.contains(r#"{"accepted":"host: .: "#) && record.contains("how much space is free"), "{record}");
     // A client that no longer accepts it does not get what was made while it did.
     project.options = vec!["--watch"];
     let strict = project.run();

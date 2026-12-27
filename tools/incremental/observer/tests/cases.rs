@@ -3,6 +3,9 @@
 //! Each case runs one small program under the recorder and asks the record at once. Then it changes one input and asks
 //! again. The controls hide one call at a time from the recorder: at least one case must then fail, or no case rests on it.
 
+mod outside;
+mod small;
+
 use std::collections::BTreeMap;
 use std::fs;
 use std::os::unix::fs::{PermissionsExt, symlink};
@@ -78,6 +81,17 @@ fn case(name: &'static str, command: &[&str], want: Want) -> Case {
 /// A case of the program `odd`.
 fn odd(name: &'static str, way: &[&str], want: Want) -> Case {
     case(name, &[&[ODD], way].concat(), want)
+}
+
+/// A line of the shell, in the directory of the case.
+fn sh(name: &'static str, line: &str, want: Want) -> Case {
+    case(name, &["/bin/sh", "-c", line], want)
+}
+
+/// The record has this text.
+fn has(mut case: Case, text: &'static str) -> Case {
+    case.has = Some(text);
+    case
 }
 
 impl Case {
@@ -205,14 +219,17 @@ fn cases() -> Vec<Case> {
         case.env_after.insert(name, value.to_owned());
         case
     };
-    let has = |mut case: Case, text| {
-        case.has = Some(text);
-        case
-    };
     let mut all = vec![
         // The five kinds of input, in their plain form.
         odd("a file read", &["read", "{d}/a"], changed("file a")).setup(old()).change(new()),
         odd("a file read, same size", &["read", "{d}/a"], changed("file a")).setup(old()).change(file("a", "dlo")),
+        odd("a file read, same size, its time put back", &["read", "{d}/a"], changed("file a")).setup(old()).change(
+            |d| {
+                let time = fs::metadata(d.join("a")).unwrap().modified().unwrap();
+                write(d.join("a"), "dlo");
+                fs::File::options().write(true).open(d.join("a")).unwrap().set_modified(time).unwrap();
+            },
+        ),
         odd("a file looked for and absent", &["read", "{d}/a"], changed("file a: was nothing")).change(old()),
         odd("a directory entry added", &["list", "{d}/s"], changed("names in s"))
             .setup(file("s/a", "old"))
@@ -329,6 +346,13 @@ fn cases() -> Vec<Case> {
             .setup(file("s/a", "old"))
             .change(remove("s/own"))
             .leaves(),
+        odd("a directory entry that the work took away itself", &["list-then-take", "{d}/s"], changed("file s/a"))
+            .setup(both(file("s/a", "old"), file("s/b", "old")))
+            .leaves(),
+        odd("listed again after it took something away, and that is back", &["list-take-list", "{d}/s"], Want::Same)
+            .setup(both(file("s/a", "old"), file("s/b", "old")))
+            .change(file("s/a", "old"))
+            .leaves(),
         odd("read, then deleted: the content counts", &["read-then-unlink", "{d}/a"], Want::Same)
             .setup(old())
             .change(old())
@@ -343,7 +367,7 @@ fn cases() -> Vec<Case> {
             .change(file("a", "dlo")),
         odd("the same, by its link", &["link", "{d}/a"], changed("file a")).setup(old()).change(file("a", "dlo")),
         // What comes from outside the files is a gap.
-        odd("an outsider changes a file during the run", &["slow-read", "{d}/a"], gap("moved: {d}/a"))
+        odd("an outsider changes a file during the run", &["slow-read", "{d}/a"], gap("moved: a"))
             .setup(old())
             .during(once_ready(new())),
         odd(
@@ -357,8 +381,7 @@ fn cases() -> Vec<Case> {
         odd("its own server on a port that the kernel picked", &["port-closed"], Want::Same),
         odd("a UDP server of its own", &["udp-own"], Want::Same),
         odd("a Unix server of its own", &["unix-own", "{d}/sock"], Want::Same).change(remove("sock")).leaves(),
-        odd("a Unix socket outside", &["unix", "{d}/sock"], gap("network: unix {d}/sock"))
-            .setup(|d| serve(d.join("sock"))),
+        odd("a Unix socket outside", &["unix", "{d}/sock"], gap("network: unix sock")).setup(|d| serve(d.join("sock"))),
         odd("a Unix socket that is absent", &["unix", "{d}/sock"], changed("file sock: was nothing"))
             .change(|d| serve(d.join("sock"))),
         odd("a port where nobody listens", &["tcp", &free], gap(&format!("network: {free}: nobody listens"))),
@@ -368,8 +391,13 @@ fn cases() -> Vec<Case> {
                 // Its own server there has closed by then.
                 once_ready(move |_| hold(std::net::TcpListener::bind(&again).unwrap()))
             }),
-        odd("a try for a lock", &["lock-try", "{d}/l"], gap("lock: {d}/l")).setup(file("l", "")),
-        odd("a try for a lock, by fcntl", &["setlk", "{d}/l"], gap("lock: {d}/l")).setup(file("l", "")),
+        odd("a try for a lock", &["lock-try", "{d}/l"], gap("lock: l")).setup(file("l", "")),
+        odd("a try for a lock that a stranger holds", &["lock-try", "{d}/l"], gap("lock: l")).setup(|d| {
+            let held = fs::File::create(d.join("l")).unwrap();
+            held.lock().unwrap();
+            hold(held);
+        }),
+        odd("a try for a lock, by fcntl", &["setlk", "{d}/l"], gap("lock: l")).setup(file("l", "")),
         odd("a lock that waits", &["lock-wait", "{d}/l"], Want::Same).setup(file("l", "")),
         odd("a try for a lock of its own", &["lock-try", "{d}/l"], Want::Same).change(remove("l")).leaves(),
         has(odd("the working directory", &["cwd"], Want::Same), r#"{"file":"."}"#),
@@ -392,13 +420,19 @@ fn cases() -> Vec<Case> {
             assert!(Command::new("/bin/sh").args(["-c", line, "sh"]).arg(d.join("t")).status().unwrap().success());
         }),
         odd("a path that is not UTF-8", &["look-ff", "{d}"], gap("name: ")),
-        odd("a file through io_uring", &["uring", "{d}/a"], gap("io_uring")).setup(old()),
+        // The kernel seems to have none, so the program reads the file in the plain way.
+        odd("a file by a program that would like io_uring", &["uring-or-read", "{d}/a"], changed("file a"))
+            .setup(old())
+            .change(new()),
         odd("a file by a 32-bit call", &["int80", "{d}/a"], gap("32-bit")).setup(old()),
         odd("shared memory of the system", &["shm"], gap("call: call 29")),
         odd("the free space of a disk", &["statfs", "{d}"], gap("how much space is free")),
         odd("the free space of what the kernel makes up", &["statfs", "/sys"], Want::Same),
         odd("the free space where nothing is", &["statfs", "{d}/a"], changed("file a: was nothing")).change(old()),
-        odd("the free space of a disk, by descriptor", &["fstatfs", "{d}"], gap("how much space is free")),
+        has(
+            odd("the free space of a disk, by descriptor", &["fstatfs", "{d}"], Want::Same),
+            "through an open file (`fstatfs`)",
+        ),
         odd("a file handle", &["handle", "{d}/a"], gap("call: call 303")).setup(old()),
         odd("a program run from memory", &["memfd-exec"], gap("program: ")),
         odd("a mount of its own", &["mount", "{d}/s", "{d}/t"], gap("namespace: "))
@@ -476,7 +510,8 @@ fn cases() -> Vec<Case> {
             assert!(set.status.success(), "{set:?}");
         })));
     }
-    for call in ["umount2", "pivot_root", "move_mount", "fsmount"] {
+    // A container can refuse a real mount, also in a user namespace of the work's own.
+    for call in ["mount", "umount2", "pivot_root", "move_mount", "fsmount"] {
         all.push(odd("a try to change where a path leads", &["try", call], gap("namespace: ")));
     }
     all.push(odd("a try to record under the recorder", &["try", "seccomp"], gap("a second recorder")));
@@ -486,7 +521,13 @@ fn cases() -> Vec<Case> {
     all.push(odd("a server that no bind named", &["listen-only"], Want::Same));
     all.push(odd("another root", &["chroot", "{d}/s"], gap("namespace: ")).setup(file("s/x", "old")));
     all.push(odd("a write into another process", &["vm-write", &me, "4096"], gap("process: it takes hold")));
-    all.push(odd("a hold on another process by number", &["raw", "pidfd_open", &me], gap("call: call 434")));
+    all.push(odd(
+        "a hold on another process by number",
+        &["raw", "pidfd_open", &me],
+        gap("process: it asks for a process"),
+    ));
+    all.extend(small::cases());
+    all.extend(outside::cases());
     let mut own_net =
         odd("a server of its own, in a network of its own", &["netns-own"], gap("a question about the network"));
     own_net.lacks = Some("network: ");
@@ -496,7 +537,7 @@ fn cases() -> Vec<Case> {
     input.input = Input::File("a");
     all.extend([own_net, pipe, input]);
     all.push(
-        case("a FIFO", &["/bin/sh", "-c", "test -p {d}/p; read x < {d}/p; echo $x"], gap("device: {d}/p"))
+        case("a FIFO", &["/bin/sh", "-c", "test -p {d}/p; read x < {d}/p; echo $x"], gap("device: p"))
             .setup(|d| assert!(Command::new("/usr/bin/mkfifo").arg(d.join("p")).status().unwrap().success()))
             .during(|d| fs::write(d.join("p"), "x\n").unwrap()),
     );
@@ -524,6 +565,8 @@ fn cases() -> Vec<Case> {
         .setup(many)
         .change(file("s/no0-0-0", "new")),
     );
+    // The Go runtime asks for each process that it starts, and for its own, by number.
+    all.push(odd("its own process and its own child by number", &["pidfd-own"], Want::Same));
     if Path::new("/usr/bin/strace").exists() {
         let line = ["/usr/bin/strace", "-f", "-o", "/dev/null", ODD, "read", "{d}/a"];
         let mut strace = case("a read under strace", &line, changed("file a")).setup(old()).change(new());
@@ -730,7 +773,7 @@ const NUMBERS: &[(&str, i64)] = numbers! {
     SYS_utimes SYS_setxattr SYS_removexattr SYS_utimensat SYS_futimesat SYS_fchmodat SYS_fchmodat2 SYS_fchownat SYS_connect
     SYS_sendto SYS_sendmsg SYS_sendmmsg SYS_bind SYS_listen SYS_socket SYS_uname SYS_sched_getaffinity SYS_sysinfo
     SYS_seccomp SYS_io_uring_setup SYS_mount SYS_umount2 SYS_pivot_root SYS_chroot SYS_move_mount SYS_fsmount SYS_flock
-    SYS_fork SYS_vfork SYS_clone SYS_clone3 SYS_fcntl SYS_getcwd SYS_ioctl SYS_kill SYS_ptrace SYS_process_vm_readv SYS_process_vm_writev
+    SYS_fork SYS_vfork SYS_clone SYS_clone3 SYS_fcntl SYS_getcwd SYS_ioctl SYS_kill SYS_pidfd_open SYS_ptrace SYS_process_vm_readv SYS_process_vm_writev
 };
 
 #[test]

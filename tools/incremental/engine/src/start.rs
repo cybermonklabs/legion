@@ -281,6 +281,7 @@ mod watched {
             Ask::Dir(path, without) if without.is_empty() => Question::Dir(path),
             Ask::Dir(path, without) => Question::DirWithout(path, without),
             Ask::Variable(name) => Question::Variable(name),
+            Ask::Others(path, own) => Question::OthersIn(path, own),
             Ask::Host(name) => Question::Host(name),
         }
     }
