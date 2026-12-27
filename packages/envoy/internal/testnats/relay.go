@@ -32,6 +32,8 @@ type relay struct {
 	closed  bool
 	moved   *sync.Cond
 	joins   map[*joined]struct{}
+	member  string
+	holdsOf *routeHolds
 }
 
 type joined struct {
@@ -82,6 +84,10 @@ func (r *relay) join(client net.Conn) {
 		_ = upstream.Close()
 		_ = client.Close()
 	})
+	if r.holdsOf != nil {
+		r.joinRoute(client, upstream, ended)
+		return
+	}
 	go func() {
 		defer ended()
 		r.stream(upstream, client)

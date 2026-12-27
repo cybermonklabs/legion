@@ -22,6 +22,7 @@ import (
 type Cluster struct {
 	Servers        []*Server
 	routes         []*relay
+	holds          *routeHolds
 	readySeed      string
 	fileStoreLimit FileStoreLimit
 }
@@ -96,6 +97,7 @@ func (l FileStoreLimit) startCluster(t testing.TB, parent string, n int, config 
 	routes := make([]string, n)
 	listeners := make([]net.Listener, n)
 	relays := make([]*relay, n)
+	holds := &routeHolds{gates: map[[2]string]chan struct{}{}}
 	for i := range n {
 		listener, err := testport.ListenLoopback()
 		if err != nil {
@@ -116,10 +118,11 @@ func (l FileStoreLimit) startCluster(t testing.TB, parent string, n int, config 
 			}
 			return server.clusterAddress()
 		}, false, "")
+		routeRelay.member, routeRelay.holdsOf = memberName(i), holds
 		t.Cleanup(func() { routeRelay.Close(t) })
 		relays[i] = routeRelay
 	}
-	cluster := &Cluster{Servers: make([]*Server, n), routes: relays, fileStoreLimit: l}
+	cluster := &Cluster{Servers: make([]*Server, n), routes: relays, holds: holds, fileStoreLimit: l}
 	for i := range n {
 		server := startIn(t, parent, clusterConfig(i, routes, listeners[i].Addr().(*net.TCPAddr).IP.String(), l)+config, []string{"-js"}, nil)
 		server.name = memberName(i)
