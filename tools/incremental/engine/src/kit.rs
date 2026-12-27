@@ -1,17 +1,19 @@
-//! Finds a value that a plug-in read itself and handed to a unit with no question for it.
+//! Finds what a record misses, by a change that the record says nothing of.
 //!
-//! Where the client accepts `plug-in`, what the plug-in's own processes used outside the units counts for no unit, and the
-//! record says so. The recorder still has the list. Each file of it is changed in turn; what the engine keeps then has to be
-//! what a new run gives.
+//! [`change_what_the_plug_in_read`]: where the client accepts `plug-in`, what the plug-in's own processes used outside the
+//! units counts for no unit, and the record says so. The recorder still has the list. Each file of it is changed in turn;
+//! what the engine keeps then has to be what a new run gives.
+//!
+//! [`in_another_place`]: what the engine keeps where the work is done somewhere else has to be what a new run gives there.
 
-use crate::drive::{Rerun, drive, rerun, status};
+use crate::drive::{End, Rerun, drive, rerun, status};
 use crate::engine::Engine;
 use crate::message::{Answer, Question};
 use crate::plugin::Program;
 use crate::store::{Maker, Store, remove};
 use crate::today::{Answers, Difference};
 use crate::world::{Moment, World};
-use crate::{On, Result};
+use crate::{Error, On, Result};
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::PathBuf;
@@ -211,6 +213,36 @@ pub fn change_what_the_plug_in_read(
         report.missed.extend(done.1.into_iter().map(|unit| Missed { file: (*file).clone(), change: *change, unit }));
     }
     Ok(report)
+}
+
+/// Compares each output that the engine puts into another place with the one that a run gives there. `fresh` has an empty
+/// store, and `moved` one that was filled where the root or another place was elsewhere. Both work in the new place. Gives
+/// how many units were kept, and which of them would have given something else: such a unit knows where it is, by a way that
+/// neither its questions nor the bytes of its outputs show.
+pub fn in_another_place(moved: &mut Engine, fresh: &mut Engine, jobs: usize) -> Result<(usize, Vec<Rerun>)> {
+    let mut ran = drive(fresh, &[], jobs)?;
+    if let Some(unit) =
+        ran.iter().find_map(|(unit, end)| matches!(end, End::Kept(_) | End::Restored(_)).then_some(unit))
+    {
+        return Err(Error::new(format!("{unit} was kept, and its new run is what counts: the store has to be empty")));
+    }
+    let ends = drive(moved, &[], jobs)?;
+    let kept = ends.into_iter().filter(|(_, end)| matches!(end, End::Kept(_) | End::Restored(_)));
+    let (mut count, mut differ) = (0, Vec::new());
+    for (unit, _) in kept {
+        count += 1;
+        let outputs = |engine: &Engine| engine.outputs(&unit).cloned().unwrap_or_default();
+        let (kept, now) = (outputs(moved), outputs(fresh));
+        let failed = match ran.remove(&unit) {
+            Some(End::Failed(_, why) | End::CannotRun(why)) => Some(why),
+            Some(_) => None,
+            None => Some("there is no such unit".to_owned()),
+        };
+        if failed.is_some() || kept != now {
+            differ.push(Rerun { unit, kept, now, failed, new: Vec::new() });
+        }
+    }
+    Ok((count, differ))
 }
 
 #[cfg(test)]

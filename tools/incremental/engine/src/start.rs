@@ -318,6 +318,7 @@ pub fn never_compared(observed_by: Option<Observer>) -> &'static [&'static str] 
         _ => &[
             "permission bits other than execute, and the owner, of a path",
             "the time of a file whose content is the same, and the time of a directory",
+            "where the project is, if no question names it and no output has it in its bytes",
         ],
     }
 }
