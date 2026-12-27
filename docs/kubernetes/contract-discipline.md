@@ -120,15 +120,16 @@ A role reporting which plugin build it runs reports what that call answers, neve
 An unfiltered `legion claims list` shows live claims and the over claims of open or lingering trees: a claim is over once it is queued and its issue has left the workflow for good (`done`, `triage` or `icebox`).
 The token- and issue-keyed operator reads also answer over claims whose trees have ended.
 
-The shape of an operator claim answer follows the request's `Legion-Plugin-Contract` header alone, never a pod's recorded contract.
+The state word of an operator claim answer, and whether it holds `inTurn`, follow the request's `Legion-Plugin-Contract` header alone, never a pod's recorded contract.
 This applies to the claim lists and to the single claim that a spawn, deliver, stop, retry or close answers.
+Whether a retry's answer names the wait of a start (`phaseNotRestarted`) still follows the contracts of the caller's pod.
 A request with no header, with one that is not a positive number, or with a contract below `claim-words` (entry `20261225163408`) is answered each claim's stored state and no `inTurn`.
 A request that states a contract at or above that entry is answered the claim word and `inTurn`, which is always present, `false` included.
 Entry `20261226074928` defines this default, because a `legion` from before the claim words states no contract on these requests and refuses an answer that holds a key it does not know.
 The current `legion` states its own contract on every operator request.
 A `legion` that knows the claim words but states no contract must be upgraded before the daemon: its `legion claims retry --failed` looks for `failed to start`, is served the stored `failed`, and retries nothing.
 Until it is upgraded, name each claim with `legion claims retry --claim <token>`.
-The default covers no other answer: a state read or an agent action that states no contract is served by its pod's recorded contracts, or else as the daemon's own contract has it.
+The default covers no other answer.
 
 `legion claims list` also prints one line of its own under the claims, what the daemon's last pod-update sweep decided about the project's two limits on opening rounds ([The disk dies with its pod](the-disk-dies-with-its-pod.md#the-disk-dies-with-its-pod), `podUpdateRoundsLine` in `packages/daemon/cmd/legion/claims.go`):
 `pod update rounds: max open 2, 1 a minute; in a round: 2 — INFRA-10, INFRA-1000; waiting on the open-round limit: 25 — <keys>; waiting on the limit a minute: none`, with `no limit` in place of a limit the file does not set, at most 20 keys of a list and then `and <n> more`, and `pod update rounds: the daemon has not swept yet` before the first sweep.

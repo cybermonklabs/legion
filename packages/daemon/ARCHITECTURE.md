@@ -81,8 +81,8 @@ A fact passes through one pipeline:
 
 - Go is the source of truth of the API: `packages/contracts/src/legion-api.ts` mirrors `internal/api`, and its golden fixture holds the two together.
   A contract entry can hold a key or value it adds to the state back from a caller below that entry, so an older caller reads the shape it knows.
-  The shape of an operator claim answer follows only the contract its request states: a request that states none, or an invalid one, is answered the shape from before the claim words, because a `legion claims` of that time states none and refuses a key it does not know.
-  The current `legion` states its own contract on every operator request, so it is answered the full current shape, the one the mirror declares.
+  The state word of an operator claim answer, and whether it holds `inTurn`, follow only the contract its request states: a request that states none, or an invalid one, is answered the stored state and no `inTurn`, as before the claim words, because a `legion claims` of that time states none and refuses a key it does not know.
+  The current `legion` states its own contract on every operator request, so it is answered the claim word and `inTurn`, the form the mirror declares.
 
 - The daemon imports Envoy packages only from outside Envoy's `internal/`, which Go bars to another module.
 
