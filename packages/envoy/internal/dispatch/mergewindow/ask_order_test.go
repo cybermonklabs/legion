@@ -568,7 +568,7 @@ func numbers1To(n int) []int {
 
 // The order a pass asks its questions in serves every subject (runAskCase): least recently served
 // first, a subject that fits the budget whole, a larger one split on its turn from where its last
-// turn ended. The random windows vary the budget, cuts, failing questions and base moves.
+// turn ended.
 func TestTheAskOrderServesEverySubject(t *testing.T) {
 	t.Parallel()
 	thirty := func() mergewindow.Snapshot {
@@ -675,8 +675,38 @@ func TestTheAskOrderServesEverySubject(t *testing.T) {
 	for _, c := range seeds {
 		t.Run(c.name, func(t *testing.T) { runAskCase(t, c) })
 	}
+}
+
+const (
+	randomAskWindows     = 120
+	randomAskWindowParts = 4
+)
+
+func TestTheAskOrderServesEverySubjectOfRandomWindowsPart1(t *testing.T) {
+	t.Parallel()
+	runRandomAskWindows(t, 0)
+}
+
+func TestTheAskOrderServesEverySubjectOfRandomWindowsPart2(t *testing.T) {
+	t.Parallel()
+	runRandomAskWindows(t, 1)
+}
+
+func TestTheAskOrderServesEverySubjectOfRandomWindowsPart3(t *testing.T) {
+	t.Parallel()
+	runRandomAskWindows(t, 2)
+}
+
+func TestTheAskOrderServesEverySubjectOfRandomWindowsPart4(t *testing.T) {
+	t.Parallel()
+	runRandomAskWindows(t, 3)
+}
+
+// Each part draws every window, so a window is the same whichever part runs it.
+func runRandomAskWindows(t *testing.T, part int) {
+	t.Helper()
 	rng := rand.New(rand.NewPCG(12464, 7964))
-	for r := range 120 {
+	for r := range randomAskWindows {
 		n := 3 + rng.IntN(12)
 		prs := queuedPulls(numbers1To(rng.IntN(40))...)
 		var queuedNumbers []int
@@ -718,7 +748,9 @@ func TestTheAskOrderServesEverySubject(t *testing.T) {
 			largest = max(largest, len(mergewindow.QuestionsOf(s, p.Number)))
 		}
 		c.passes = min(80, (n+len(queuedNumbers))*((largest+c.budget-1)/c.budget+2))
-		t.Run(c.name, func(t *testing.T) { runAskCase(t, c) })
+		if r%randomAskWindowParts == part {
+			t.Run(c.name, func(t *testing.T) { runAskCase(t, c) })
+		}
 	}
 }
 

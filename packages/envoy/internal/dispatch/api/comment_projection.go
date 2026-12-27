@@ -111,11 +111,11 @@ type commentWriteResponse struct {
 	JoinedThread string   `json:"joined_thread,omitempty" description:"The first comment of a thread this write made the calling session follow, so a person's later replies there reach it: the new comment where it starts a thread, else the thread's first comment where the session had neither written in it nor followed it, or had left it since. Absent otherwise, on a reply to an ask, on the answer to a mention's delivery and for a person's write."`
 }
 
-func (s *server) commentEventPayload(ctx context.Context, tx pgx.Tx, comment *model.Comment, artifactName string, thread commentEventThread, changes model.ReferenceChanges) (model.CommentEventPayload, error) {
-	if err := hydrateCommentReplyBlocks(withHeldViewer(ctx, *model.ServerViewer), tx, everyReader, comment); err != nil {
+func (s *server) commentEventPayload(ctx context.Context, q queryer, comment *model.Comment, artifactName string, thread commentEventThread, changes model.ReferenceChanges) (model.CommentEventPayload, error) {
+	if err := hydrateCommentReplyBlocks(withHeldViewer(ctx, *model.ServerViewer), q, everyReader, comment); err != nil {
 		return model.CommentEventPayload{}, fmt.Errorf("load the block comment %s answers: %w", comment.ID, err)
 	}
-	projects, err := replyBlockSourceProjects(ctx, tx, comment.ReplyBlock)
+	projects, err := replyBlockSourceProjects(ctx, q, comment.ReplyBlock)
 	if err != nil {
 		return model.CommentEventPayload{}, err
 	}
@@ -141,13 +141,13 @@ func (s *server) commentEventPayload(ctx context.Context, tx pgx.Tx, comment *mo
 	if comment.ArtifactID == nil {
 		return payload, nil
 	}
-	if err := tx.QueryRow(ctx, `select coalesce(project_key, ''), slug from artifacts where id = $1`, *comment.ArtifactID).Scan(&payload.ProjectKey, &payload.ArtifactSlug); err != nil {
+	if err := q.QueryRow(ctx, `select coalesce(project_key, ''), slug from artifacts where id = $1`, *comment.ArtifactID).Scan(&payload.ProjectKey, &payload.ArtifactSlug); err != nil {
 		return model.CommentEventPayload{}, fmt.Errorf("load artifact comment event owner: %w", err)
 	}
 	return payload, nil
 }
 
-func replyBlockSourceProjects(ctx context.Context, tx pgx.Tx, block *model.ReplyBlock) (*[]string, error) {
+func replyBlockSourceProjects(ctx context.Context, q queryer, block *model.ReplyBlock) (*[]string, error) {
 	if block == nil {
 		return nil, nil
 	}
@@ -156,7 +156,7 @@ func replyBlockSourceProjects(ctx context.Context, tx pgx.Tx, block *model.Reply
 		return nil, nil
 	}
 	var generatedBody *string
-	err := tx.QueryRow(ctx, `
+	err := q.QueryRow(ctx, `
 		select case when author->>'kind' = 'system' and author->>'id' = $2 then body end
 		from comments where id = $1
 	`, id, contracts.DispatchStatusCommentActor).Scan(&generatedBody)
