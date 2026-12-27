@@ -70,5 +70,7 @@ def main (args : List String) : IO UInt32 := do
       -- as `Project.compile` does, for a module that is not strict, which the capture does not say
       let flags := (private% Lake.Build.Usage.Decide Lake.Usage.refusingFlags) false t
       return {
-        questions := t.questions, texts := #[("olean", (tree.getD m {}).olean)], lost := flags.any (lostImports ·.1)
+        identity := ← identity m
+        questions := t.questions, texts := #[("olean", (tree.getD m {}).olean)]
+        below? := if flags.any (lostImports ·.1) then some (← w.below m).deep else none
         missing := flags.filter (!lostImports ·.1) |>.map fun (f, why) => s!"{f.label}: {why}" } }

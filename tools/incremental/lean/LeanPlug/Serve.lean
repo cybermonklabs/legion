@@ -311,13 +311,12 @@ def Server.ran (s : Server) (m : Name) (c : Compiled) : IO Unit := do
     s.say (failed why)
     return
   let file (f : String) : Json := Json.mkObj [("file", .str f)]
-  let mut used := c.used.map fun
+  let used := c.used.map fun
     | .file f => file f
     | .absent f => .arr #[file f, .bool false]
     | .dir d => Json.mkObj [("dir", .str d)]
-  if c.lost then
-    let all := match ← s.backend.below m with | .ok b => .str b.deep.hex | .error _ => .null
-    used := used.push (.arr #[own "below" m.toString, all])
+  let below := c.below?.toArray.map fun d => .arr #[own "below" m.toString, .str d.hex]
+  let used := #[.arr #[own "compile" m.toString, .str c.identity]] ++ below ++ used
   -- another closure changes the list of its modules, and the engine asks in this order until an answer differs
   let (first, others) := c.questions.partition fun (q, _) => q.kind.ofClosure && q.kind != .module
   let facts ← s.facts (first ++ others)

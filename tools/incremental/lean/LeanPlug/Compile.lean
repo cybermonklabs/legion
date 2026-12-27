@@ -22,6 +22,9 @@ inductive Used where
 structure Compiled where
   /-- Why it failed. -/
   failed? : Option String := none
+  /-- The inputs that it had, as `compile M` answers them. It is what went to Lean, so an input that was another one for a
+  while shows. -/
+  identity : String := ""
   /-- Its files, each as the engine names it (`outputOf`), and its outputs that are texts. -/
   outputs : Array (String × Json) := #[]
   texts : Array (String × String) := #[]
@@ -32,8 +35,9 @@ structure Compiled where
   /-- Puts its files in their places and takes its record in, so that answers change. The server does this in one step with
   the line that says that the module ended. -/
   settle : IO Unit := pure ()
-  /-- Lean lost track of what it read of its imports, so that it needs all that is below it to be the same. -/
-  lost : Bool := false
+  /-- What was below it (`Below.deep`), where Lean lost track of what the compile read of its imports: it then needs all of
+  that to be the same. -/
+  below? : Option Digest := none
   /-- What may be missing from the questions, each a sentence. -/
   missing : Array String := #[]
   ms : Nat := 0
@@ -90,14 +94,15 @@ def Project.compile (p : Project) (m : Name) : IO Compiled := do
   let (spec, answerer) ← match ← p.answerer s with
     | .ok r => pure r
     | .error r => return {failed? := some r.render}
+  let .ok below ← p.mayKeep s | return {failed? := some "what is below it changed before it compiled"}
   -- each process has its own, since a compile can outlive an engine that is killed, and the next one compiles here too
   let stage := stages mod.pkg / s!"{m}.{← IO.Process.getPID}"
   IO.FS.createDirAll stage
   let staged (file : FilePath) : FilePath := stage / (file.fileName.getD "out")
   let reads := stage / "reads.lean.json"
+  let identity := (compileIdentity spec).hex
   let args := mod.weakLeanArgs ++ mod.leanArgs ++ #[s!"--reads={reads}", s!"--qtrace={staged mod.qtraceFile}",
-    s!"--qcontrib={staged mod.qcontribFile}", s!"--qtimes={staged mod.qtimesFile}",
-    s!"--qtrace-identity={(compileIdentity spec).hex}"]
+    s!"--qcontrib={staged mod.qcontribFile}", s!"--qtimes={staged mod.qtimesFile}", s!"--qtrace-identity={identity}"]
   let ofModules : Array (String × FilePath) := #[("olean.server", mod.oleanServerFile), ("olean.private", mod.oleanPrivateFile),
     ("ir.sig", mod.irSigFile), ("ir", mod.irFile)]
   let parts : Array (String × FilePath) := #[("olean", mod.oleanFile), ("ilean", mod.ileanFile), ("c", mod.cFile)] ++
@@ -120,7 +125,7 @@ def Project.compile (p : Project) (m : Name) : IO Compiled := do
   let trace ← ofExcept "its question trace" (Trace.decode? bytes)
   -- the reads that no question stands for, as Lake's decision refuses them (`candidateFailure`, `searchFreeRefusal?`)
   let strict ← mayBeStrict spec
-  let lost := trace.flags.any (lostImports ·.1)
+  let below? := if trace.flags.any (lostImports ·.1) then some below.deep else none
   for (flag, detail) in trace.flags do
     unless lostImports flag || flag == .sealed && clockOnly strict trace.sealedReaders do
       missing := missing.push s!"{flag.label}: {detail}"
@@ -149,7 +154,7 @@ def Project.compile (p : Project) (m : Name) : IO Compiled := do
     p.readRecord m
   return {
     settle
-    outputs := outputs.map fun (n, f) => (n, outputOf mod.pkg f), questions := trace.questions, used, inParts, lost
+    identity, outputs := outputs.map fun (n, f) => (n, outputOf mod.pkg f), questions := trace.questions, used, inParts, below?
     missing := missing ++ unread
     ms := (← IO.monoMsNow) - start }
 

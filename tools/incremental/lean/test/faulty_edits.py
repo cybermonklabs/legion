@@ -20,10 +20,12 @@ import edits
 from run_edits import HERE, Builds, built, errors, replace_tree, verdict
 
 FAULTS = ["order", "flags", "empty", "still", "stale"]
-# The kinds that the garden's modules ask, of which the answer for all can change. `scope` is not among them: what an open
-# namespace adds reaches a compile only through the state of the extension, and `inst` and `whole` ask for that with all its
-# scoped entries (`ContribWriter.lean` of the fork). So no edit can show a wrong answer to `scope` alone.
-KINDS = ["const", "resolve", "ns", "entry", "modEntries", "inst", "spec", "whole", "tables", "inits", "extra", "closureLoads"]
+# The kinds that the garden's modules ask, of which the answer for all can change, but three. In each edit that changes one of
+# those, another answer changes too, so that a wrong one alone leaves nothing wrong:
+# - `scope`: what an open namespace adds reaches a compile through the state of its extension, for which `inst` and `whole` ask;
+# - `inits`: a compile that runs what an import does at the start also asks for that function by its name (`const`);
+# - `extra`: a notation that is read in another way is another declaration (`const`).
+KINDS = ["const", "resolve", "ns", "entry", "modEntries", "inst", "spec", "whole", "tables", "closureLoads"]
 
 
 def one(options, nothing, fault):

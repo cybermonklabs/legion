@@ -226,6 +226,8 @@ def main():
     lean.answer({"units": None})
     lean.run("Garden.Look")
     check("a file that was not there is said to be absent", [{"file": "nowhere.txt"}, False] in lean.asked["Garden.Look"])
+    inputs = own("compile", "Garden.Look")
+    check("a compile says itself which inputs it had", [inputs, lean.one(inputs)] in lean.asked["Garden.Look"])
     (project / "Garden/Path.lean").write_text('import Lean.Elab.Command\n\nrun_cmd do\n  discard <| IO.getEnv "PATH"\n')
     root.write_text(root.read_text() + "import Garden.Path\n")
     lean.answer({"units": None})
