@@ -27,7 +27,7 @@ func TestPlainMail(t *testing.T) {
 	r := startPlainRun(t, plainConfig{
 		aged: *plainAged, unread: *plainUnread, present: *plainPresent, away: *plainAway, replicas: *plainReplicas,
 		steady: *plainSteady, busy: *plainBusy, after: *plainAfter, reference: *plainReference, passes: *plainPasses,
-		copies: *plainCopies, outage: *plainOutage, copyBytes: *plainCopyBytes, messageBytes: *plainMessageBytes, messages: *plainStored, oldReceipts: *plainOldReceipts, state: 820, busyCopies: 500, busyMessages: *plainBusyStored, receipt: *plainReceiptBy,
+		copies: *plainCopies, outage: *plainOutage, copyBytes: *plainCopyBytes, messageBytes: *plainMessageBytes, messages: *plainStored, oldReceipts: *plainOldReceipts, state: 820, busyCopies: *plainBusyCopies, busyMessages: *plainBusyStored, receipt: *plainReceiptBy,
 		hour: cmp.Or(*plainHour, int(*plainCopies*3600)), clears: *plainClears, ramp: plainRates(), rampTime: *plainRampTime,
 	}, artifactDir(t))
 	defer r.writeAll()
@@ -230,6 +230,7 @@ func (r *plainRun) measure(question, way, interval string, besides []func(contex
 		phase, from, until := interval+" "+part.phase, windows[i].from, windows[i].until
 		r.judgeTimes(question, way, phase, from, until)
 		r.reportLate(question, phase, from, until)
+		r.reportListings(question, phase, from, until)
 		r.judgeClears(question, phase, from, until)
 		r.judgeServers(question, phase, from, until, 0.7, time.Minute)
 		r.reportDisks(question, phase, from, until)
@@ -341,7 +342,7 @@ func (r *plainRun) storeCarries(interval string) bool {
 	r.event("the load waits %s for the server's passes over its files", r.config.passes)
 	time.Sleep(r.config.passes)
 	measured := func(parts ...plainPart) {
-		r.measure("1", "2", interval, []func(context.Context){r.lateReceipts}, parts...)
+		r.measure("1", "2", interval, []func(context.Context){r.lateReceipts, r.listAll}, parts...)
 	}
 	measured(
 		plainPart{"steady", r.config.steady, r.config.copies, r.config.messages},

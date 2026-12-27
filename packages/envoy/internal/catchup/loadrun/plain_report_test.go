@@ -236,6 +236,20 @@ func (r *plainRun) judgeOthers(question, phase string, from, until time.Time) {
 	}
 }
 
+func (r *plainRun) reportListings(question, phase string, from, until time.Time) {
+	r.rowsMu.Lock()
+	defer r.rowsMu.Unlock()
+	longest, count, subjects := 0.0, 0, 0
+	for _, l := range r.listings {
+		if !l.asked.Before(from) && l.asked.Before(until) {
+			longest, count, subjects = max(longest, between(l.asked, l.answered)), count+1, max(subjects, l.subjects)
+		}
+	}
+	if count != 0 {
+		r.report(question, fmt.Sprintf("%s: longest of %d listings of every subject, at most %d of them", phase, count, subjects), longest, "s")
+	}
+}
+
 // reportLate tells how long the receipts for old copies took, and the longest wait of a publish that
 // one of them ran beside.
 func (r *plainRun) reportLate(question, phase string, from, until time.Time) {
@@ -709,6 +723,11 @@ func (r *plainRun) writeAll() {
 	keep(r.writeRows("quiet-reads.tsv", "asked\tseconds", func(row func(string, ...any)) {
 		for _, q := range r.quiet {
 			row("%s\t%.6f", at(q.due), q.took)
+		}
+	}))
+	keep(r.writeRows("listings.tsv", "asked\tanswered\tsubjects", func(row func(string, ...any)) {
+		for _, l := range r.listings {
+			row("%s\t%s\t%d", at(l.asked), at(l.answered), l.subjects)
 		}
 	}))
 	keep(r.writeRows("late-receipts.tsv", "seq\tsent\tanswered\ttries\tpurged\tposition", func(row func(string, ...any)) {

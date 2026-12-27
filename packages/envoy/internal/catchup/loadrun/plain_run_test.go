@@ -45,25 +45,27 @@ var (
 	plainAway         = flag.Int("plain.away", 4_300, "sessions that are away")
 	plainReplicas     = flag.Int("plain.replicas", 12, "replicas of the stand-in, each a process")
 	plainCopies       = flag.Float64("plain.copies", 240, "copies a second outside the busiest minutes")
+	plainBusyCopies   = flag.Float64("plain.busy-copies", 500, "copies a second in the busiest minutes")
 	plainStored       = flag.Float64("plain.messages", 270, "stored messages a second beside the copies, outside the busiest minutes")
 	plainBusyStored   = flag.Float64("plain.busy-messages", 700, "stored messages a second beside the copies in the busiest minutes and at each of the rates above them")
 	plainMessageBytes = flag.Int("plain.message-bytes", 3250, "bytes of a stored message")
 	plainCopyBytes    = flag.Int("plain.copy-bytes", 3300, "bytes of a copy")
 	plainOldReceipts  = flag.Float64("plain.old-receipts", 1, "receipts a second, in every part of question 1, for copies that lie in the store since the ageing; 0 sends none")
 	plainOldFor       = flag.Duration("plain.old-receipts-for", 0, "how long the receipts for old copies are sent from the start of each part; 0 is all of it")
+	plainListAll      = flag.Duration("plain.list-all", 0, "time between two listings of every subject of the mailbox stream, in every part of question 1; 0 lists none")
 	plainOutage       = flag.Int("plain.outage", 40, "unread copies of each session that comes back in question 4: an hour of plain.copies")
 	plainSteady       = flag.Duration("plain.steady", 30*time.Minute, "time at plain.copies")
-	plainBusy         = flag.Duration("plain.busy", 2*time.Minute, "time at 500 copies a second")
+	plainBusy         = flag.Duration("plain.busy", 2*time.Minute, "time at plain.busy-copies")
 	plainAfter        = flag.Duration("plain.after", 3*time.Minute, "time at plain.copies right after plain.busy, long enough for the server's next pass over its files")
 	plainPasses       = flag.Duration("plain.passes", 4*time.Minute+30*time.Second, "time between the restart and the measured load, long enough for two of the server's passes over its files, one every 2 minutes")
-	plainReference    = flag.Duration("plain.reference", 5*time.Minute, "time at plain.copies with a position write in place of each delete; as long as plain.busy follows at 500")
+	plainReference    = flag.Duration("plain.reference", 5*time.Minute, "time at plain.copies with a position write in place of each delete; as long as plain.busy follows at plain.busy-copies")
 	plainSync         = flag.String("plain.sync", "always", "sync_interval of the three servers, always or 2m; of two separated by a comma the second runs question 1 again on the same store where it failed with the first")
 	plainReceiptBy    = flag.String("plain.receipt", plainByPurge, "how a receipt ends its copy, also in the ageing: purge, one purge of the copy's own subject, or delete, a read, a comparison and a delete of its sequence")
 	plainRoot         = flag.String("plain.disk", "", "directories on disks that take the stores, one for all three servers or one for each, separated by commas; empty takes the temporary directory")
-	plainQuestions    = flag.String("plain.questions", "1,3,4,away,rates", "the questions to run, in order; 1 holds question 2 as well, away is the return of sessions that were away for days, and rates raises the load past 500 copies a second once all is judged; these two are reported and not judged; D2 runs alone, on a store of its own: receipts that write a place, and a slow purge over the branch of one session after another")
+	plainQuestions    = flag.String("plain.questions", "1,3,4,away,rates", "the questions to run, in order; 1 holds question 2 as well, away is the return of sessions that were away for days, and rates raises the load past plain.busy-copies once all is judged; these two are reported and not judged; D2 runs alone, on a store of its own: receipts that write a place, and a slow purge over the branch of one session after another")
 	plainHour         = flag.Int("plain.hour", 0, "confirmed copies that D2's store holds before it starts; 0 is an hour of plain.copies")
 	plainClears       = flag.Float64("plain.clears", 6, "purges a second over a whole branch in D2")
-	plainRampTime     = flag.Duration("plain.ramp", 2*time.Minute, "time at each of the rates above 500 copies a second; 0 runs none")
+	plainRampTime     = flag.Duration("plain.ramp", 2*time.Minute, "time at each of the rates above the busiest minutes, 750, 1,000 and 1,500 copies a second; 0 runs none")
 )
 
 type plainConfig struct {
@@ -163,6 +165,7 @@ type plainRun struct {
 	waits       []plainWait
 	quiet       []plainTime
 	late        []plainLate
+	listings    []plainListing
 	outstanding plainOutstanding
 	back        []plainReturn
 	// unread is the sequence of each unread copy of the ageing, ended those that a receipt has ended.
@@ -712,6 +715,53 @@ func (r *plainRun) requireNoConsumer() {
 	}
 }
 
+type plainListing struct {
+	asked, answered time.Time
+	subjects        int
+}
+
+// listAll asks the leader for every subject of the mailbox stream each plain.list-all until ctx ends,
+// over a connection of its own, so that its long answer delays no other one on the way.
+func (r *plainRun) listAll(ctx context.Context) {
+	if *plainListAll == 0 {
+		return
+	}
+	conn := must(natsgo.Connect(r.cluster.urls(), plainOptions("listing")...))
+	defer conn.Close()
+	ticker := time.NewTicker(*plainListAll)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+		listing := plainListing{asked: time.Now()}
+		for listing.answered.IsZero() {
+			var page struct {
+				Total int `json:"total"`
+				State struct {
+					Subjects map[string]uint64 `json:"subjects"`
+				} `json:"state"`
+			}
+			wait, cancel := context.WithTimeout(r.ctx, time.Minute)
+			err := plainAPI(wait, conn, "STREAM.INFO."+plainMail, map[string]any{"subjects_filter": ">", "offset": listing.subjects}, &page)
+			cancel()
+			if err != nil {
+				r.event("a listing of the mailbox stream's subjects answered an error: %v", err)
+				break
+			}
+			listing.subjects += len(page.State.Subjects)
+			if len(page.State.Subjects) == 0 || listing.subjects >= page.Total {
+				listing.answered = time.Now()
+			}
+		}
+		r.rowsMu.Lock()
+		r.listings = append(r.listings, listing)
+		r.rowsMu.Unlock()
+	}
+}
+
 // lateReceipts sends receipts, until ctx ends, for unread copies of the ageing, which end the copy or
 // write a position as the receipts beside them do. Two that follow each other within a minute lie far
 // apart in the store, so that the block of each has not been used for that long.
@@ -735,7 +785,12 @@ func (r *plainRun) lateReceipts(ctx context.Context) {
 		r.rowsMu.Lock()
 		_, at := math.Modf(float64(len(r.late)+1) * (math.Sqrt(5) - 1) / 2)
 		n := int(at * float64(len(r.unread)))
-		for r.ended[n] {
+		for tried := 0; r.ended[n]; tried++ {
+			if tried == len(r.unread) {
+				r.rowsMu.Unlock()
+				r.event("no old copy is left for a receipt")
+				return
+			}
 			n = (n + 1) % len(r.unread)
 		}
 		r.rowsMu.Unlock()
