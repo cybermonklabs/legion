@@ -678,7 +678,7 @@ func TestAGrantReadsOnceASourceWhoseReadTheAppWasRefused(t *testing.T) {
 			if made := countsOf(fake).since(before); made.heads != want {
 				t.Fatalf("the grant made %+v GitHub calls; want %d head lookups", made, want)
 			}
-			if recorded := recordedImport(t, database); row.read != strings.Contains(recorded, commitOne) {
+			if recorded := recordedImport(t, database); row.read != strings.HasPrefix(recorded, commitOne) {
 				t.Fatalf("after the grant the source records %s; want an import of %s: %t", recorded, commitOne, row.read)
 			}
 		})
@@ -721,7 +721,7 @@ func TestASaveReadsTheSourceOnce(t *testing.T) {
 	if made := countsOf(fake).since(before); made.heads != 1 {
 		t.Fatalf("the save made %+v GitHub calls; want 1 head lookup", made)
 	}
-	if recorded := recordedImport(t, database); !strings.Contains(recorded, commitTwo) {
+	if recorded := recordedImport(t, database); !strings.HasPrefix(recorded, commitTwo) {
 		t.Fatalf("after the save the source records %s; want an import of %s", recorded, commitTwo)
 	}
 	requireNoPassReads(t, fake, importer, database, "the save's import")
@@ -758,7 +758,7 @@ func TestAPushImportThatGitHubFailsWithA5xxTriesAgain(t *testing.T) {
 			if _, heads := fake.lookups(); heads != row.heads {
 				t.Fatalf("the push's import looked the head up %d times; want %d", heads, row.heads)
 			}
-			if recorded := recordedImport(t, database); row.imported != strings.Contains(recorded, commitOne) {
+			if recorded := recordedImport(t, database); row.imported != strings.HasPrefix(recorded, commitOne) {
 				t.Fatalf("after the push the source records %s; want an import of %s: %t", recorded, commitOne, row.imported)
 			}
 		})

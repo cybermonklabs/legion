@@ -26,6 +26,13 @@ type authorityCase struct {
 	want          GitHubAuthorityEvent
 }
 
+func installationAccount(body map[string]any) string {
+	installation, _ := body["installation"].(map[string]any)
+	account, _ := installation["account"].(map[string]any)
+	login, _ := account["login"].(string)
+	return login
+}
+
 func TestGitHubAuthorityEventNormalizerPublishesEachActionThatEndsAuthority(t *testing.T) {
 	t.Parallel()
 	cases := []authorityCase{
@@ -61,6 +68,9 @@ func TestGitHubAuthorityEventNormalizerPublishesEachActionThatEndsAuthority(t *t
 			got, ok, err := DecodeGitHubAuthorityEvent(envelopes[0])
 			want := tc.want
 			want.Action, want.Delivery = tc.action, envelopes[0].SourceEventID
+			if strings.HasPrefix(tc.event, "installation") {
+				want.Account = installationAccount(tc.body)
+			}
 			if err != nil || !ok || !reflect.DeepEqual(got, want) {
 				t.Fatalf("DecodeGitHubAuthorityEvent = %+v, %v, %v; want %+v", got, ok, err, want)
 			}
@@ -160,7 +170,7 @@ func TestGitHubAuthorityEventInstallationListPastTheFieldBoundNamesEveryReposito
 		t.Fatalf("payload %v, want repositories_truncated and no repository_ids", flat)
 	}
 	got, ok, err := DecodeGitHubAuthorityEvent(envelopes[0])
-	want := GitHubAuthorityEvent{Kind: "installation", Action: "deleted", Delivery: envelopes[0].SourceEventID, InstallationID: 2, EveryRepository: true}
+	want := GitHubAuthorityEvent{Kind: "installation", Action: "deleted", Delivery: envelopes[0].SourceEventID, InstallationID: 2, Account: installationAccount(body), EveryRepository: true}
 	if err != nil || !ok || !reflect.DeepEqual(got, want) {
 		t.Fatalf("DecodeGitHubAuthorityEvent = %+v, %v, %v; want %+v", got, ok, err, want)
 	}

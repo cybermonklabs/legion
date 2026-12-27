@@ -150,7 +150,11 @@ func (i *Importer) importEvents(source EnabledSource) {
 		pending := i.pushes[key]
 		newest, branch, event := pending.at[len(pending.at)-1], pending.branch, pending.event
 		i.pushMu.Unlock()
-		synced, servedAt, err := i.syncAfter(owner, source.Project, source.Repo, newest)
+		after := newest
+		if tries > 0 {
+			after = time.Now()
+		}
+		synced, servedAt, err := i.syncAfter(owner, source.Project, source.Repo, after)
 		if i.afterPushSync != nil {
 			i.afterPushSync()
 		}
