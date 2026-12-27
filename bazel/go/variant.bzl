@@ -18,7 +18,10 @@ gotags and race, which must be those of the program's go_binary, so that both re
 """
 
 load("@rules_go//go:def.bzl", "GoArchive", "GoInfo", "go_context", "go_rule")
-load("@rules_go//go/private/rules:transition.bzl", "go_transition")
+load("@rules_go//go/private/rules:transition.bzl", "go_transition", "non_go_transition")
+
+# The cfg of an attribute of a go_variant_rule whose target the program's tags and race do not reach.
+WITHOUT_GO_SETTINGS = non_go_transition
 
 def go_variant_rule(implementation, attrs, **kwargs):
     """A rule whose implementation may call link_variant.

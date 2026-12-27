@@ -23,8 +23,7 @@ envoy-dispatch-newer, with a block schema manifest a version ahead, newer-blocks
 step of the merge bot (the merge bot runtime proof's inactive cases)."""
 
 load("@rules_go//go:def.bzl", "GoArchive", "GoInfo")
-load("@rules_go//go/private/rules:transition.bzl", "non_go_transition")
-load("//bazel/go:variant.bzl", "go_variant_rule", "link_variant", "variant_path")
+load("//bazel/go:variant.bzl", "WITHOUT_GO_SETTINGS", "go_variant_rule", "link_variant", "variant_path")
 
 _SERVER = "envoy-dispatch"
 
@@ -155,7 +154,7 @@ _STORE_ATTR = attr.label(default = "//packages/envoy/internal/dispatch/store", p
 dispatch_next_release_build = go_variant_rule(
     _dispatch_next_release_build_impl,
     attrs = {
-        "edits": attr.label(mandatory = True, cfg = non_go_transition, providers = [_NextReleaseEditsInfo], doc = "The dispatch_next_release_edits of the releases N+1, built without this rule's tags."),
+        "edits": attr.label(mandatory = True, cfg = WITHOUT_GO_SETTINGS, providers = [_NextReleaseEditsInfo], doc = "The dispatch_next_release_edits of the releases N+1, built without this rule's tags."),
         "server": _SERVER_ATTR,
         "store": _STORE_ATTR,
     },
