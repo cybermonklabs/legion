@@ -290,12 +290,15 @@ type report struct {
 	noReport int
 	apart    []string
 	covered  []string
-	wrong    []string
-	written  int
-	kept     int
-	local    bool
-	failures int
-	err      error
+	// unread are the tests whose lookup failed, and unreadErr says why the last of them did.
+	unread    []string
+	unreadErr error
+	wrong     []string
+	written   int
+	kept      int
+	local     bool
+	failures  int
+	err       error
 
 	reading   time.Duration
 	comparing time.Duration
@@ -560,6 +563,7 @@ const storeWorkers = 12
 // own, and compare folds them in the order of the tests, so the report does not turn on which
 // worker answered first.
 type compared struct {
+	unread   error
 	covered  bool
 	wrong    bool
 	written  bool
@@ -601,6 +605,10 @@ func (r *report) compare(ctx context.Context, st store.Store, target, commit str
 		if c.kept {
 			r.kept++
 		}
+		if c.unread != nil {
+			r.unread = append(r.unread, name)
+			r.unreadErr = c.unread
+		}
 		r.failures += c.failures
 	}
 }
@@ -614,6 +622,7 @@ func (r *report) pass(ctx context.Context, st store.Store, target, commit, run s
 	b, ok, err := st.Get(ctx, key)
 	if err != nil {
 		c.failures++
+		c.unread = err
 	}
 	var prev passRecord
 	// Every field the record names of itself is checked, as each analysis record of internal/keys
@@ -704,9 +713,12 @@ func (r *report) markdown() string {
 		return b.String()
 	}
 	total, subtests, ran, skipped, cachedOnly, notRun := 0, 0, 0, 0, 0, 0
-	covered := map[string]bool{}
+	covered, unread := map[string]bool{}, map[string]bool{}
 	for _, name := range r.covered {
 		covered[name] = true
+	}
+	for _, name := range r.unread {
+		unread[name] = true
 	}
 	var fresh []string
 	reasons := map[string][]string{}
@@ -728,7 +740,7 @@ func (r *report) markdown() string {
 		switch {
 		case t.Key == "":
 			reasons[t.Unknown] = append(reasons[t.Unknown], t.Name)
-		case !covered[t.Name]:
+		case !covered[t.Name] && !unread[t.Name]:
 			fresh = append(fresh, t.Name)
 		}
 	}
@@ -741,14 +753,16 @@ func (r *report) markdown() string {
 	case unknown == total:
 		fmt.Fprintf(&b, "**No test has a key, so nothing could be compared:** %s\n\n", noKeyReason(reasons))
 	case r.local:
-		b.WriteString("**Nothing was compared:** the job has no LEGION_PLATFORM, so its keys are its own.\n\n")
+		b.WriteString("**Nothing was compared:** this job does not use the shared cache, which holds the passes of earlier runs (it has no LEGION_PLATFORM).\n\n")
+	case len(r.unread) == total-unknown:
+		fmt.Fprintf(&b, "**Nothing was compared:** the store of earlier runs did not answer: %v\n\n", r.unreadErr)
 	default:
 		fmt.Fprintf(&b, "| Tests and subtests of this target | %d |\n|---|---:|\n", total)
 		fmt.Fprintf(&b, "| Key unchanged since a run that passed: need not run again | %d |\n", len(r.covered))
 		fmt.Fprintf(&b, "| Key not seen in a run that passed: has to run | %d |\n", len(fresh))
 		fmt.Fprintf(&b, "| No key, since the tool cannot tell what the test uses: has to run | %d |\n\n", unknown)
-		if failures > 0 {
-			fmt.Fprintf(&b, "**%d calls to the store of earlier runs failed,** so tests can be missing from the second row.\n\n", failures)
+		if len(r.unread) > 0 {
+			fmt.Fprintf(&b, "**The store of earlier runs did not answer for %d of these tests, so they have to run:** %v\n\n", len(r.unread), r.unreadErr)
 		}
 		if len(r.wrong) > 0 {
 			fmt.Fprintf(&b, "**Failed here although the key is unchanged since a run that passed:** %s. Such a test is flaky, or its key misses something.\n\n", strings.Join(r.wrong, ", "))

@@ -450,7 +450,7 @@ func TestKeysWithoutThePlatformAreLocalAndNeverCompared(t *testing.T) {
 	if _, ok, _ := st.Get(context.Background(), passKey(target, "TestRan", "k1")); ok || r.written != 0 {
 		t.Fatal("a job with local keys stored a pass")
 	}
-	if text := r.markdown(); !strings.Contains(text, "**Nothing was compared:** the job has no LEGION_PLATFORM") || strings.Contains(text, "has to run") {
+	if text := r.markdown(); !strings.Contains(text, "**Nothing was compared:** this job does not use the shared cache") || strings.Contains(text, "has to run") {
 		t.Fatalf("the report does not say its keys are local:\n%s", text)
 	}
 	t.Setenv("LEGION_PLATFORM", "digest")
@@ -775,13 +775,22 @@ func TestTheReportStartsWithItsCountsOrWithWhyThereAreNone(t *testing.T) {
 		"one test has a key":            {&report{keys: &keys.Result{Tests: some}}, "| Tests and subtests of this target | 4 |"},
 		"no test has a key":             {&report{keys: &keys.Result{Tests: none}}, "**No test has a key, so nothing could be compared:** a (and 1 more reason, below)"},
 		"the binary holds no test":      {&report{keys: &keys.Result{}}, "**No test has a key, so nothing could be compared:** the binary holds no test"},
-		"the keys are the job's own":    {&report{keys: &keys.Result{Tests: some}, local: true}, "**Nothing was compared:** the job has no LEGION_PLATFORM, so its keys are its own."},
+		"the keys are the job's own":    {&report{keys: &keys.Result{Tests: some}, local: true}, "**Nothing was compared:** this job does not use the shared cache, which holds the passes of earlier runs (it has no LEGION_PLATFORM)."},
 		"the build could not be read":   {&report{err: os.ErrNotExist}, "**There is no table for this run:** file does not exist"},
 		"the results could not be read": {&report{keys: &keys.Result{Tests: some}, err: os.ErrInvalid}, "**There is no table for this run:** invalid argument"},
 	} {
 		if got := first(c.r); got != c.want {
 			t.Errorf("%s: the report starts with\n%s\nand not\n%s", name, got, c.want)
 		}
+	}
+}
+
+func TestAStoreThatAnswersNothingGivesNoCounts(t *testing.T) {
+	tests, out := manyTests(60)
+	f := &storeFake{overlap: waitingFor(storeWorkers), records: map[string][]byte{}, failGet: func(string) bool { return true }, failPut: func(string) bool { return true }}
+	text := compareOver(tests, out, f, "abc123").markdown()
+	if !strings.Contains(text, "**Nothing was compared:** the store of earlier runs did not answer: ") || strings.Contains(text, "has to run") {
+		t.Errorf("no lookup was answered and the report reads as if the keys had been compared:\n%s", text)
 	}
 }
 
@@ -1001,8 +1010,11 @@ func TestEveryStoreCallThatFailedIsCountedUnderManyWorkers(t *testing.T) {
 	if r.written != len(tests)-7 {
 		t.Fatalf("the run wrote %d passes, want %d: a write that failed is no pass", r.written, len(tests)-7)
 	}
-	if text := r.markdown(); !strings.Contains(text, "**17 calls to the store of earlier runs failed,**") {
-		t.Fatalf("the table does not count the failed calls:\n%s", text)
+	text := r.markdown()
+	for _, want := range []string{"did not answer for 10 of these tests, so they have to run:**", "Key not seen in a run that passed: has to run | 50 |", "| Store calls that failed | 17 |"} {
+		if !strings.Contains(text, want) {
+			t.Errorf("the report lacks %q:\n%s", want, text)
+		}
 	}
 	if f.peak() < 2 {
 		t.Fatalf("the store had %d calls in flight at once, want the workers of compare to overlap", f.peak())

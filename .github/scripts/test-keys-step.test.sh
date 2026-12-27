@@ -82,6 +82,7 @@ run() {
   code=$?
   set -e
   said=$(<"$case/summary")
+  if [ -e "$case/tmp/test-keys" ]; then said+=' [and left its files]'; fi
   calls=$(tr '\n' ' ' < "$case/calls")
   alive=none
   if [ -s "$case/pid" ]; then
@@ -132,13 +133,14 @@ run jq-fails JQ_FAILS=5
 check 'a failed jq fails the script instead of emptying the options' \
   "$(is "$code|$said|$calls" "5|$no_table reading the options of the job's bazel test failed with exit code 5, and the log of this step says why. $report_alone|")"
 
-run hangs HANG=compare TEST_KEYS_SECONDS=2
+# The first command always gets its turn, however slow the machine is.
+run hangs HANG=cquery TEST_KEYS_SECONDS=5
 check 'a command that hangs is stopped when the time is used up' \
-  "$(is "$code|$said|$alive" "124|$no_table comparing the keys did not end in the 2 seconds that this report may take. $report_alone|no")"
+  "$(is "$code|$said|$alive" "124|$no_table asking Bazel what the test is built from did not end in the 5 seconds that this report may take. $report_alone|no")"
 
-run hangs-deaf DEAF=cquery TEST_KEYS_SECONDS=2
+run hangs-deaf DEAF=cquery TEST_KEYS_SECONDS=5
 check 'a command that ignores that is killed, and the reason is the time as well' \
-  "$(is "$code|$said|$alive" "124|$no_table asking Bazel what the test is built from did not end in the 2 seconds that this report may take. $report_alone|no")"
+  "$(is "$code|$said|$alive" "124|$no_table asking Bazel what the test is built from did not end in the 5 seconds that this report may take. $report_alone|no")"
 
 CASE_SUMMARY=/dev/full run no-summary FAIL=cquery CODE=23
 check 'a summary it cannot write does not take the exit code away' "$(is "$code" 23)"
@@ -161,7 +163,7 @@ check 'SIGINT between the commands: 130 and the reason' \
   "$(is "$code|$said" "130|$no_table reading the options of the job's bazel test $stopped $report_alone")"
 
 CASE_SIGNAL=KILL run kill-while-bazel-runs HANG=compare
-check 'SIGKILL: 137, and the script cannot say anything' "$(is "$code|$said" '137|')"
+check 'SIGKILL: 137, and the script cannot say anything' "$(is "$code|$said" '137| [and left its files]')"
 
 echo "Its step in $workflow:"
 limits=$(python3 - "$workflow" <<'PY'

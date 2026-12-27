@@ -13,6 +13,7 @@ seconds=${TEST_KEYS_SECONDS:-90}
 job_minutes=100
 reserve_minutes=10
 bazel=${BAZEL:-bazel}
+out="$RUNNER_TEMP/test-keys"
 child=
 doing='starting'
 
@@ -25,6 +26,8 @@ finish() {
   trap - EXIT INT TERM
   # A command left behind would go on writing to the cache that the end of the job waits for.
   [[ -z $child ]] || kill -TERM "$child" 2>/dev/null || true
+  # Where these files have filled the disk, the reason below needs their room.
+  rm -rf -- "$out" || true
   case $status in
     0) exit 0 ;;
     124) how="did not end in the $seconds seconds that this report may take" ;;
@@ -65,7 +68,6 @@ if ((job_seconds > (job_minutes - reserve_minutes) * 60)); then
   exit 0
 fi
 
-out="$RUNNER_TEMP/test-keys"
 mkdir -p "$out"
 doing="reading the options of the job's bazel test"
 # The queries must describe the build that the test ran in, so they take its options.
