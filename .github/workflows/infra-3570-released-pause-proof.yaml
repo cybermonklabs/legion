@@ -1,0 +1,109 @@
+name: INFRA-3570 released pause diagnostic
+on:
+  push:
+    branches: [scratch/infra-3570-released-pause]
+
+permissions:
+  contents: read
+
+jobs:
+  released-pause:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 175
+    env:
+      TESTED_SHA: e8dedbad69c97bcdd0535bd35985847dcd956ea0
+      WRITER_SHA: a1e28d8b4f2ccc2dbd8b499c16e89eaff108e5e7
+      LEGION_E2E_IMAGE: ghcr.io/cybermonklabs/legion-worker@sha256:bbc71d8187958cf634a4a0dabdad420dace6483e4363e857671c0a96760ceb66
+      LEGION_E2E_IMAGE_NEW: ghcr.io/cybermonklabs/legion-worker@sha256:2e03d35a3fb844ed777b8231debc854dc6dc87641048115bfea869b467aee096
+    steps:
+      - name: Free disk space on the isolated runner
+        run: |
+          df -h /
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL
+          df -h /
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 2
+          path: proof-input
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.TESTED_SHA }}
+          fetch-depth: 0
+          filter: blob:none
+          path: candidate
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.WRITER_SHA }}
+          path: released
+          persist-credentials: false
+      - name: Make the exact Bun pin available to setup
+        run: cp candidate/.bun-version .bun-version
+      - uses: ./candidate/.github/actions/setup-bun
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: candidate/packages/daemon/go.mod
+          token: ''
+          cache: false
+      - name: Confirm exact images and proof source
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p evidence
+          test "$(git -C candidate rev-parse HEAD)" = "$TESTED_SHA"
+          test "$(git -C released rev-parse HEAD)" = "$WRITER_SHA"
+          test "$(git -C proof-input rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git -C candidate rev-parse HEAD^{tree})" = 27fe546060a3058f5127f30c1577a0c6582485f0
+          test "$(git -C released rev-parse HEAD^{tree})" = e63783ddd43d83223ac2a7487d637cf1d54175dd
+          test "$(git -C proof-input rev-parse HEAD^1)" = "$TESTED_SHA"
+          {
+            echo "tested_sha=$TESTED_SHA"
+            echo "writer_sha=$WRITER_SHA"
+            echo "workflow_sha=$GITHUB_SHA"
+            echo "run=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID attempt $GITHUB_RUN_ATTEMPT"
+            echo "runner=$RUNNER_NAME $RUNNER_OS $RUNNER_ARCH $ImageOS $ImageVersion"
+            echo "candidate_worker_build=https://github.com/cybermonklabs/legion/actions/runs/52075715673/job/161020526675"
+            echo "candidate_worker_publication=https://github.com/cybermonklabs/legion/actions/runs/52077520827/job/161026239897"
+            printf '%s\n' "$LEGION_E2E_IMAGE" "$LEGION_E2E_IMAGE_NEW"
+            docker version --format 'docker server {{.Server.Version}}'
+          } | tee evidence/host.txt
+          git -C proof-input diff --name-only "$TESTED_SHA" HEAD | tee evidence/overlay-files.txt
+          test "$(wc -l < evidence/overlay-files.txt)" -eq 4
+      - name: Install candidate fixture support
+        working-directory: candidate
+        run: bun install --frozen-lockfile --ignore-scripts
+      - name: Run the existing Kind driver with released daemons
+        shell: bash
+        timeout-minutes: 155
+        run: |
+          set -euo pipefail
+          export AUTOMATIC_UPGRADE_KIND_EVIDENCE_DIR="$PWD/evidence"
+          export LEGION_E2E_RELEASED_SOURCE="$PWD/released"
+          case_path=packages/daemon/internal/daemon/automatic_upgrade_released_pause_live_test.go
+          rig=packages/daemon/internal/daemon/automatic_upgrade_live_test.go
+          driver=scripts/e2e/automatic-upgrade-kind.sh
+          for path in "$case_path" "$rig" "$driver"; do
+            git -C proof-input ls-files --error-unmatch -- "$path" >/dev/null
+          done
+          sha256sum "proof-input/$case_path" "proof-input/$rig" "proof-input/$driver" | tee evidence/overlays.sha256
+          jq -n --arg original "$PWD/candidate/$rig" --arg edited "$PWD/proof-input/$rig" \
+            --arg added "$PWD/candidate/$case_path" --arg probe "$PWD/proof-input/$case_path" \
+            '{Replace:{($original):$edited,($added):$probe}}' > "$RUNNER_TEMP/released-pause-overlay.json"
+          export GOFLAGS="-overlay=$RUNNER_TEMP/released-pause-overlay.json"
+          bash -c "$(<"$PWD/proof-input/$driver")" "$PWD/candidate/$driver" --released-pause
+      - name: Upload proof evidence
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: released-pause-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            evidence/host.txt
+            evidence/overlay-files.txt
+            evidence/overlays.sha256
+            evidence/*-daemon-version.txt
+            evidence/positive/proof.log
+            evidence/positive/report.json
+            evidence/positive/daemon-*.log
+          if-no-files-found: error

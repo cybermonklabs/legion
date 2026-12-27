@@ -21,6 +21,7 @@ transcript_to "$evidence/transcript.log"
 pg_image=ghcr.io/cybermonklabs/legion/ci@sha256:2358fcba361ed2233a5ed81b5fe4ca779ccb304120ce531a3bf51c0ed7e2bc11
 nats_version=v2.15.4
 test_name=TestAnAutomaticUpgradeKeepsAndResumesTheTaskLive
+released_pause=
 
 declare -A control_step=(
   [controller-minute]=part1-the-controller-agrees-the-upgrade-minute
@@ -33,6 +34,7 @@ runs=(positive controller-minute replace-unsafe discard-task discard-work)
 case "${1:-}" in
   "") ;;
   --positive) runs=(positive) ;;
+  --released-pause) released_pause=1; runs=(positive); test_name=TestReleasedDaemonPauseSurvivesKindReupgrade ;;
   --control)
     if [ -z "${2:-}" ] || [ -z "${control_step[${2:-}]:-}" ]; then
       usage
@@ -97,6 +99,25 @@ pass
 
 begin build
 mkdir -p "$work/bin" "$work/tmp"
+if [ -n "$released_pause" ]; then
+  : "${LEGION_E2E_RELEASED_SOURCE:?}" "${LEGION_E2E_IMAGE_NEW:?}"
+  writer=a1e28d8b4f2ccc2dbd8b499c16e89eaff108e5e7
+  candidate=e8dedbad69c97bcdd0535bd35985847dcd956ea0
+  test "$head" = "$candidate" || fail "the driver is not at the exact candidate"
+  test "$(git -C "$root" rev-parse "$head^{tree}")" = 27fe546060a3058f5127f30c1577a0c6582485f0 ||
+    fail "the candidate tree does not match"
+  test "$(git -C "$LEGION_E2E_RELEASED_SOURCE" rev-parse HEAD)" = "$writer" ||
+    fail "the seed checkout is not v35.2.2"
+  test "$(git -C "$LEGION_E2E_RELEASED_SOURCE" rev-parse HEAD^{tree})" = e63783ddd43d83223ac2a7487d637cf1d54175dd ||
+    fail "the v35.2.2 tree does not match"
+  source "$root/scripts/e2e/lib/two-tree-completion.sh"
+  two_tree_seed_prepare "$root" "$writer" "$LEGION_E2E_RELEASED_SOURCE" "$evidence" ||
+    fail "the released native seed source was not prepared"
+  CGO_ENABLED=0 go -C "$LEGION_E2E_RELEASED_SOURCE/packages/daemon" build -buildvcs=false \
+    -o "$work/bin/released-seed" ./cmd/two-tree-seed ||
+    fail "the released native seed did not build"
+  sha256sum "$work/bin/released-seed"
+fi
 CGO_ENABLED=0 go -C "$root/packages/daemon" test -c -tags e2e -o "$work/automatic-upgrade.test" ./internal/daemon ||
   fail "the driver did not build"
 CGO_ENABLED=0 go -C "$root/packages/envoy" build -o "$work/bin/envoy-listener" ./cmd/listener ||
@@ -130,6 +151,24 @@ kind_broker_start "$root" "$work" "$image"
 pass
 
 begin upgrade-image
+if [ -n "$released_pause" ]; then
+  new_image=$LEGION_E2E_IMAGE_NEW
+  [[ $new_image == *@sha256:* && $new_image != "$image" ]] ||
+    fail "the candidate image must be a different immutable digest"
+  kind_sandbox_load_image "$new_image"
+  for arm in released candidate; do
+    if [ "$arm" = released ]; then pinned=$image; expected=$writer; else pinned=$new_image; expected=$candidate; fi
+    revision=$(docker image inspect --format '{{ index .Config.Labels "org.opencontainers.image.revision" }}' "$pinned")
+    test "$revision" = "$expected" || fail "$pinned carries revision $revision, want $expected"
+    fixture=$(docker create --network none --entrypoint /opt/legion/bin/legiond "$pinned" version)
+    status=0
+    docker cp "$fixture:/opt/legion/bin/legiond" "$work/bin/$arm-daemon" || status=$?
+    docker rm "$fixture" >/dev/null
+    [ "$status" = 0 ] || fail "could not copy the verified $arm daemon executable"
+    "$work/bin/$arm-daemon" version | tee "$evidence/$arm-daemon-version.txt"
+    sha256sum "$work/bin/$arm-daemon"
+  done
+else
 docker pull --quiet "$image" >/dev/null || fail "docker could not pull $image"
 printf 'FROM %s\nLABEL dev.legion.e2e.automatic-upgrade=%s\n' "$image" "$cluster" |
   docker build --quiet --tag "$new_tag" - >/dev/null || fail "docker could not build $new_tag from $image"
@@ -148,6 +187,7 @@ done
 size=$(docker exec "$kind_node" crictl inspecti -o go-template --template '{{.status.size}}' "$new_image") ||
   fail "the node's CRI does not resolve $new_image within 30s, so a pod pinned to it would pull it from a registry"
 note "the image the run upgrades to is $new_image: the node's containerd holds it, $size bytes"
+fi
 pass
 
 begin store
@@ -182,6 +222,8 @@ run_driver() {
     -e LEGION_E2E_DAEMON_LOG="$out/daemon.log" \
     -e LEGION_E2E_KUBECONFIG="$work/kubeconfig-internal" -e LEGION_E2E_KUBE_CONTEXT="$kind_context" \
     -e LEGION_E2E_IMAGE="$image" -e LEGION_E2E_IMAGE_NEW="$new_image" \
+    -e LEGION_E2E_RELEASED_PAUSE="$released_pause" -e LEGION_E2E_RELEASED_SEED="$work/bin/released-seed" \
+    -e LEGION_E2E_RELEASED_DAEMON="$work/bin/released-daemon" -e LEGION_E2E_CANDIDATE_DAEMON="$work/bin/candidate-daemon" \
     --env-file "$work/driver.env" \
     -e LEGION_E2E_BROKER_URL="$kind_broker_url" -e LEGION_E2E_BROKER_TOKEN_FILE="$kind_broker_token_file" -e SSL_CERT_DIR="$kind_broker_ca_dir" \
     -e LEGION_E2E_NATS_BIN="$work/bin/nats-server" -e LEGION_E2E_LISTENER_BIN="$work/bin/envoy-listener" \

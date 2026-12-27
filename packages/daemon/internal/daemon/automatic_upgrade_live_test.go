@@ -38,6 +38,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
+	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
@@ -229,14 +230,21 @@ func newUpgradeRun(t *testing.T) *upgradeRun {
 		t.Fatalf("the image the run starts from and the one it upgrades to are both %s", r.images[0])
 	}
 	r.sessionDSN = roleProfileEnv(t, "LEGION_E2E_SESSION_DSN")
-	r.dsn = testDSN(t)
+	releasedPause := os.Getenv("LEGION_E2E_RELEASED_PAUSE") == "1"
+	if releasedPause {
+		r.dsn = testdb.Database(t, "released_pause")
+	} else {
+		r.dsn = testDSN(t)
+	}
 	ctx := context.Background()
 	var err error
 	if r.st, err = testpg.OpenStore(ctx, r.dsn); err != nil {
 		t.Fatalf("open the store: %v", err)
 	}
 	t.Cleanup(r.st.Close)
-	migrateTestStore(t, ctx, r.dsn, r.st)
+	if !releasedPause {
+		migrateTestStore(t, ctx, r.dsn, r.st)
+	}
 	r.project = "U" + strings.ToUpper(upgradeHex(t, 4))
 	if r.ptoken, err = claim.ProjectToken(r.project); err != nil {
 		t.Fatal(err)
@@ -298,7 +306,15 @@ func newUpgradeRun(t *testing.T) *upgradeRun {
 		Data:       map[string][]byte{"SESSION_DSN": []byte(r.sessionDSN)},
 	})
 	r.apiSocket, r.apiPort = r.holdSocket()
-	r.streamSocket, r.streamPort = r.holdSocket()
+	if releasedPause {
+		stream, port := heldPort(t, r.bind)
+		r.streamPort = port
+		if err := stream.Close(); err != nil {
+			t.Fatal(err)
+		}
+	} else {
+		r.streamSocket, r.streamPort = r.holdSocket()
+	}
 	r.model.enqueue(upgradeAction{kind: "commit", n: 1, holdEnd: true})
 	return r
 }
