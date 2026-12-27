@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/agentsession/modelcall"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/reqctx"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/sessionlog"
+	"github.com/sjawhar/legion/daemon/internal/agentsession/tools"
 	core "github.com/sjawhar/legion/daemon/internal/core/agentsession"
 )
 
@@ -43,29 +44,32 @@ type session struct {
 	depth      int
 	workspace  *event.WorkspaceRef
 
-	state        core.State
-	fed          int64
-	window       reqctx.Window
-	origin       snap
-	since        []replayEvent
-	facts        facts
-	planned      map[core.CallID]event.ToolPlanned
-	replyCalls   map[core.CallID]event.Item
-	startedOn    map[core.CallID]string
-	incarnations map[string]uuid.UUID
-	unregistered map[string]bool
-	terminal     map[int64]core.Fault
-	queue        []core.Effect
+	state              core.State
+	fed                int64
+	window             reqctx.Window
+	origin             snap
+	since              []replayEvent
+	facts              facts
+	planned            map[core.CallID]event.ToolPlanned
+	replyCalls         map[core.CallID]event.Item
+	startedOn          map[core.CallID]string
+	startedIncarnation map[core.CallID]string
+	incarnations       map[string]uuid.UUID
+	unregistered       map[string]bool
+	terminal           map[int64]core.Fault
+	queue              []core.Effect
 
-	model        *modelRun
-	modelDone    chan modelResult
-	retried      core.CallModel
-	stopping     bool
-	callID       string
-	fixedWarned  bool
-	shrinkWarned bool
-	scanned      int64
-	wrote        atomic.Bool
+	model              *modelRun
+	modelDone          chan modelResult
+	retried            core.CallModel
+	manual             manualCompaction
+	retryStopsOnNotice bool
+	stopping           bool
+	callID             string
+	fixedWarned        bool
+	shrinkWarned       bool
+	scanned            int64
+	wrote              atomic.Bool
 }
 
 type snap struct {
@@ -90,11 +94,12 @@ func (d *Driver) runSession(ctx context.Context, sid uuid.UUID, e *entry) (err e
 	defer l.end()
 	s := &session{
 		d: d, entry: e, id: sid, lease: l, historySeq: -1,
-		planned:    map[core.CallID]event.ToolPlanned{},
-		replyCalls: map[core.CallID]event.Item{},
-		startedOn:  map[core.CallID]string{},
-		terminal:   map[int64]core.Fault{},
-		modelDone:  make(chan modelResult, 1),
+		planned:            map[core.CallID]event.ToolPlanned{},
+		replyCalls:         map[core.CallID]event.Item{},
+		startedOn:          map[core.CallID]string{},
+		startedIncarnation: map[core.CallID]string{},
+		terminal:           map[int64]core.Fault{},
+		modelDone:          make(chan modelResult, 1),
 	}
 	err = s.runHeld(ctx)
 	l.stop()
@@ -247,6 +252,9 @@ func (s *session) runHeld(run context.Context) (err error) {
 			if err := s.catchUp(); err != nil {
 				return err
 			}
+			if err := s.retryStopsAfterNotice(); err != nil {
+				return err
+			}
 		case r := <-s.modelDone:
 			if err := s.modelFinished(r); err != nil {
 				return err
@@ -288,6 +296,9 @@ func (s *session) resume() error {
 	if err := s.replay(loaded); err != nil {
 		return historyFault(err)
 	}
+	if err := s.restoreManualCompaction(); err != nil {
+		return historyFault(err)
+	}
 	rec, err := s.reconcile()
 	if err != nil {
 		return err
@@ -303,70 +314,6 @@ func (s *session) resume() error {
 		}
 	}
 	s.stopAtCostLimit()
-	if s.head.State == sessionlog.StateEnded {
-		return s.closeChildren()
-	}
-	return nil
-}
-
-func (s *session) restoreReplay(loaded sessionlog.Snapshot) error {
-	for _, group := range [...][]event.Event{loaded.Tail, loaded.Inputs, loaded.Calls} {
-		for _, ev := range group {
-			if err := ev.CheckLayout(); err != nil {
-				return err
-			}
-		}
-	}
-	var err error
-	var floor int64
-	var baseFacts facts
-	if loaded.Checkpoint != nil {
-		s.faultSeq = loaded.Checkpoint.Seq
-		if err := loaded.Checkpoint.CheckLayout(); err != nil {
-			return err
-		}
-		cp, err := event.Decode[event.Checkpoint](loaded.Checkpoint.Body)
-		if err != nil {
-			return fmt.Errorf("checkpoint seq %d: %w", loaded.Checkpoint.Seq, err)
-		}
-		if cp.CoreStateVersion > core.StateVersion {
-			return fmt.Errorf("%w: checkpoint seq %d holds core_state layout %d, newer than this release reads (%d)",
-				event.ErrUnsupportedLayout, loaded.Checkpoint.Seq, cp.CoreStateVersion, core.StateVersion)
-		}
-		if s.state, err = core.Init(cp.CoreStateVersion, cp.CoreState); err != nil {
-			return fmt.Errorf("checkpoint seq %d: %w", loaded.Checkpoint.Seq, err)
-		}
-		floor = cp.CoversToSeq
-		baseFacts = factsOf(cp, s.state)
-	} else {
-		parent := ""
-		if s.head.Spec.Parent != nil {
-			parent = s.head.Spec.Parent.String()
-		}
-		s.state = core.State{}
-		s.apply(core.Opened{Parent: parent})
-	}
-	if s.window, err = reqctx.Resume(loaded.Checkpoint, loaded.Tail); err != nil {
-		return err
-	}
-	baseFacts.child = s.head.Spec.Parent != nil
-	s.fed = floor
-	s.origin, s.facts = snap{seq: floor, state: s.state, facts: baseFacts}, baseFacts
-	s.state.Calls = slices.Clone(s.state.Calls)
-	return nil
-}
-
-func (s *session) replay(loaded sessionlog.Snapshot) error {
-	for _, ev := range slices.Concat(loaded.Calls, loaded.Tail) {
-		s.index(ev)
-	}
-	s.refreshAllowed()
-	s.terminal = terminalReplies(loaded.Tail)
-	for _, ev := range loaded.Tail {
-		if err := s.feed(ev, false, true); err != nil {
-			return err
-		}
-	}
 	return nil
 }
 
@@ -386,11 +333,11 @@ func (s *session) setup() {
 	if err != nil {
 		s.setupErr = fmt.Errorf("agent %q: %w", spec.Agent, err)
 		s.def = agentdef.Definition{Compaction: slices.Clone(agentdef.DefaultCompaction)}
-		s.base = s.d.tools.Allowed([]string{}, s.bound)
+		s.base = s.allowed([]string{})
 		return
 	}
 	s.def = def
-	s.base = s.d.tools.Allowed(def.Tools, s.bound)
+	s.base = s.allowed(def.Tools)
 	s.reqHead = reqctx.Head{Role: def.Prompt, Rules: s.d.cfg.Rules}
 	if s.reqHead.Skills, err = agentdef.LoadSkills(s.d.cfg.SkillDirs, def.Skills); err != nil {
 		s.setupErr = fmt.Errorf("agent %q: %w", spec.Agent, err)
@@ -403,6 +350,14 @@ func (s *session) setup() {
 	if len(s.routes) == 0 {
 		s.setupErr = fmt.Errorf("agent %q resolves to no model", spec.Agent)
 	}
+}
+
+func (s *session) allowed(defined []string) []string {
+	names := s.d.tools.Allowed(defined, s.bound)
+	if s.head.Spec.Parent == nil {
+		names = slices.DeleteFunc(names, func(name string) bool { return name == tools.SendResult })
+	}
+	return names
 }
 
 func (s *session) definition(name, digest string) (agentdef.Definition, error) {
@@ -475,7 +430,7 @@ func (s *session) newWindowHead() event.WindowHead {
 			return previous
 		}
 		head = reqctx.Head{Role: def.Prompt, Rules: s.d.cfg.Rules, Skills: skills}
-		base, order = s.d.tools.Allowed(def.Tools, s.bound), def.Compaction
+		base, order = s.allowed(def.Tools), def.Compaction
 	}
 	snapshot := reqctx.WindowHead(head, s.d.tools.Specs(base))
 	snapshot.Compaction = order
@@ -503,6 +458,10 @@ func (s *session) reconcile() (executor.Reconciliation, error) {
 			if c.Status == core.Started {
 				out.Missing = append(out.Missing, string(c.ID))
 			}
+			continue
+		}
+		if c.Status == core.Started && s.callFenced(s.head, c.ID) {
+			out.Missing = append(out.Missing, string(c.ID))
 			continue
 		}
 		id, ok := s.startedOn[c.ID]
@@ -567,13 +526,10 @@ func (s *session) reconcileWith(ctx context.Context, id string, calls []string) 
 }
 
 func (s *session) apply(e core.Event) []core.Effect {
-	var effects []core.Effect
 	if observe := s.d.cfg.Stepped; observe != nil {
-		observe(s.id, s.state, e)
-		s.state, effects = core.Step(s.state, e)
-	} else {
-		effects = core.StepOwned(&s.state, e)
+		observe(s.id, cloneCoreState(s.state), e)
 	}
+	effects := core.StepOwned(&s.state, e)
 	if _, ok := e.(core.CancelApplied); ok {
 		s.stopping = false
 	}
@@ -587,181 +543,6 @@ func (s *session) apply(e core.Event) []core.Effect {
 
 func (s *session) step(e core.Event) {
 	s.queue = append(s.queue, s.apply(e)...)
-}
-
-func (s *session) feed(ev event.Event, act, inWindow bool) error {
-	if ev.Seq <= s.fed {
-		return nil
-	}
-	s.faultSeq = ev.Seq
-	s.fed = ev.Seq
-	if s.liveOwn(ev) {
-		s.d.live.Committed(ev)
-	}
-	if !inWindow {
-		switch ev.Kind {
-		case event.KindCheckpoint:
-			if err := s.window.Rebase(ev); err != nil {
-				return fmt.Errorf("checkpoint seq %d: %w", ev.Seq, err)
-			}
-			s.refreshAllowed()
-		case event.KindWorkspaceSet:
-			set, err := event.Decode[event.WorkspaceSet](ev.Body)
-			if err != nil {
-				return fmt.Errorf("seq %d (%s): %w", ev.Seq, ev.Kind, err)
-			}
-			s.workspace = set.Workspace
-			s.window.Append(ev)
-		default:
-			s.window.Append(ev)
-		}
-		s.grow()
-	}
-	s.index(ev)
-	replay := s.decoded(ev)
-	ce, err := s.translate(replay, s.facts.turn.Refusal)
-	if err != nil {
-		return fmt.Errorf("seq %d (%s): %w", ev.Seq, ev.Kind, err)
-	}
-	if ce != nil {
-		effects := s.apply(ce)
-		if act {
-			s.queue = append(s.queue, effects...)
-		}
-	}
-	if in, ok := ce.(core.Input); ok {
-		replay.Event.Body = nil
-		replay.wake = in.Wake
-	}
-	s.since = append(s.since, replay)
-	s.facts = s.facts.add(replay, s.planned)
-	switch ce.(type) {
-	case core.Reply, core.Checkpoint:
-		if act {
-			s.stopAtCostLimit()
-		}
-	}
-	if cp, ok := ce.(core.Checkpoint); ok {
-		s.rebase(cp.CoversTo)
-		s.forget(cp.CoversTo)
-	}
-	return nil
-}
-
-func (s *session) stopAtCostLimit() {
-	t := s.facts.turn
-	if !s.stopping && s.d.cfg.CostLimit > 0 && s.state.Phase == core.Running && s.state.Cancel == core.CancelNone &&
-		int64(t.Turn) == s.state.Turn && t.Usage.CostUSD >= s.d.cfg.CostLimit {
-		s.queue = slices.Insert(s.queue, 0, s.apply(core.LimitReached{Turn: s.state.Turn})...)
-	}
-}
-
-func (s *session) liveOwn(ev event.Event) bool {
-	return ev.Author == event.AuthorDriver && ev.Epoch == s.lease.epoch && ev.Kind != event.KindModelReply
-}
-
-func (s *session) flushLive(ctx context.Context) {
-	if !s.wrote.Load() {
-		return
-	}
-	evs, err := s.log().Range(ctx, s.id, s.fed+1, math.MaxInt64)
-	if err != nil {
-		s.d.cfg.Logger.Warn("driver: the live sink may lack events this lease wrote", "session", s.id, "after_seq", s.fed, "error", err)
-		return
-	}
-	for _, ev := range evs {
-		if s.liveOwn(ev) {
-			s.d.live.Committed(ev)
-		}
-	}
-}
-
-func (s *session) index(ev event.Event) {
-	switch ev.Kind {
-	case event.KindToolPlanned:
-		if p, err := event.Decode[event.ToolPlanned](ev.Body); err == nil {
-			s.planned[core.CallID(p.CallID)] = p
-		}
-	case event.KindToolStarted:
-		if st, err := event.Decode[event.ToolStarted](ev.Body); err == nil {
-			s.startedOn[core.CallID(st.CallID)] = st.ExecutorID
-		}
-	}
-}
-
-type replayEvent struct {
-	event.Event
-	wake   bool
-	reply  *event.ModelReply
-	result *event.ToolResult
-}
-
-func (s *session) decoded(ev event.Event) replayEvent {
-	out := replayEvent{Event: ev}
-	switch ev.Kind {
-	case event.KindModelReply:
-		if r, err := s.window.Reply(ev); err == nil {
-			out.reply, out.Body = &r, nil
-		}
-	case event.KindToolResult:
-		if r, err := s.window.Result(ev); err == nil {
-			out.result, out.Body = &r, nil
-		}
-	}
-	return out
-}
-
-func (e replayEvent) modelReply() (event.ModelReply, error) {
-	if e.reply != nil {
-		return *e.reply, nil
-	}
-	return event.Decode[event.ModelReply](e.Body)
-}
-
-func (e replayEvent) toolResult() (event.ToolResult, error) {
-	if e.result != nil {
-		return *e.result, nil
-	}
-	return event.Decode[event.ToolResult](e.Body)
-}
-
-func (s *session) at(seq int64) (core.State, facts) {
-	st, f := s.origin.state, s.origin.facts
-	for _, ev := range s.since {
-		if ev.Seq > seq {
-			break
-		}
-		if ev.Kind == event.KindInput {
-			st, _ = core.Step(st, core.Input{Seq: ev.Seq, Wake: ev.wake})
-			continue
-		}
-		if ce, err := s.translate(ev, f.turn.Refusal); err == nil && ce != nil {
-			st, _ = core.Step(st, ce)
-		}
-		f = f.add(ev, s.planned)
-	}
-	return st, f
-}
-
-func (s *session) rebase(coversTo int64) {
-	st, f := s.at(coversTo)
-	s.origin = snap{seq: coversTo, state: st, facts: f}
-	i := slices.IndexFunc(s.since, func(ev replayEvent) bool { return ev.Seq > coversTo })
-	if i < 0 {
-		i = len(s.since)
-	}
-	s.since = slices.Clone(s.since[i:])
-}
-
-func (s *session) forget(coversTo int64) {
-	held := make(map[core.CallID]bool, len(s.state.Calls))
-	for _, c := range s.state.Calls {
-		held[c.ID] = true
-	}
-	maps.DeleteFunc(s.planned, func(id core.CallID, _ event.ToolPlanned) bool { return !held[id] })
-	maps.DeleteFunc(s.replyCalls, func(id core.CallID, _ event.Item) bool { return !held[id] })
-	maps.DeleteFunc(s.startedOn, func(id core.CallID, _ string) bool { return !held[id] })
-	maps.DeleteFunc(s.terminal, func(seq int64, _ core.Fault) bool { return seq <= coversTo })
 }
 
 func (s *session) catchUp() error {
@@ -782,7 +563,8 @@ func (s *session) catchUp() error {
 				return historyFault(err)
 			}
 			s.scanned = ev.Seq
-			if ev.Kind == event.KindCancelRequested || ev.Kind == event.KindCloseRequested {
+			if ev.Kind == event.KindCancelRequested ||
+				((ev.Kind == event.KindStopRequested || ev.Kind == event.KindHoldSet) && s.model.turn != 0) {
 				s.model.stop()
 			}
 		}
@@ -804,8 +586,26 @@ func historyFault(err error) error {
 }
 
 func (s *session) drain() error {
-	for len(s.queue) > 0 && !s.state.Lost {
+	for !s.state.Lost {
+		if s.manual.seq != 0 && s.model == nil && !s.state.Compacting {
+			started, err := s.startManualCompaction()
+			if err != nil {
+				return err
+			}
+			if started {
+				if s.model != nil {
+					return nil
+				}
+				continue
+			}
+		}
+		if len(s.queue) == 0 {
+			break
+		}
 		eff := s.queue[0]
+		if _, completes := eff.(core.CompleteStop); completes && s.manual.seq != 0 && s.model != nil {
+			return nil
+		}
 		if s.model != nil && runsBeside(eff) {
 			return nil
 		}
@@ -827,11 +627,8 @@ func runsBeside(eff core.Effect) bool {
 
 func (s *session) idle() bool {
 	st := s.state
-	waits := st.Session == core.SessionOpen && len(st.Waiting) > 0
-	if s.model != nil || len(s.queue) > 0 || st.Phase != core.Idle || waits || st.Compacting {
-		return false
-	}
-	if st.Session == core.SessionEnding || st.Session == core.SessionPublishing || st.Session == core.SessionClosing {
+	waits := len(st.Waiting) > 0 && len(st.Stops) == 0 && len(st.Held) == 0
+	if s.model != nil || len(s.queue) > 0 || s.manual.seq != 0 || st.Phase != core.Idle || waits || st.Compacting {
 		return false
 	}
 	for _, c := range st.Calls {

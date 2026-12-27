@@ -1,24 +1,3 @@
-// Package driver is the lease holder of harness sessions. It hears each session's log through
-// sessionlog's Wake, takes the session's lease, rebuilds the pure core's State from the newest
-// checkpoint and the events after it, and carries out the core's effects: fenced writes to the
-// log, model calls, the executor's Run, Kill and Reconcile, and the driver-side tools. A session
-// stays in a driver's memory only while it has work; once its turn ended and nothing waits, the
-// driver releases its lease and forgets it.
-//
-// The core's rules are in internal/core/agentsession's package doc; this package keeps the
-// driver's side of them:
-//
-//   - It feeds the log's events to Step in seq order, its own included, as it reads them back:
-//     after each write it reads the log from the last seq it fed.
-//   - On acquire it writes nothing before the executor answered Reconcile, which also tells the
-//     executor the new epoch, so a Run of an older holder can start nothing afterwards.
-//   - A model call runs beside the session's loop, which meanwhile feeds nothing: the attempts the
-//     call records are judged once it returns, so a failed attempt that another model follows is
-//     no end of the turn. A cancel request read during the call cancels it. A compaction runs
-//     beside the loop the same way, bounded as one model attempt is, and writes its checkpoint
-//     or compaction_failed once it returns.
-//   - A failed fenced write, a refused renewal, or Stop without a renewal loses the lease: Step
-//     gets LeaseLost and the driver writes and starts nothing more for the session.
 package driver
 
 import (
@@ -43,57 +22,24 @@ import (
 	core "github.com/sjawhar/legion/daemon/internal/core/agentsession"
 )
 
-// The lease timing of the spec: a lease lasts 30 s by the database's clock (sessionlog.Config),
-// its holder renews it every 5 s and stops after 20 s without a renewal; the other 10 s cover
-// clock drift and slow writes.
 const (
-	DefaultRenew = 5 * time.Second
-	DefaultStop  = 20 * time.Second
-	// DefaultExecutorCallTimeout bounds one HTTP request to an executor.
+	DefaultRenew               = 5 * time.Second
+	DefaultStop                = 20 * time.Second
 	DefaultExecutorCallTimeout = 10 * time.Second
-	// DefaultModelTime bounds one model attempt, its one retry included.
-	DefaultModelTime = 10 * time.Minute
-	// DefaultOutputTokens is the answer allowance for a route whose catalog does not set it.
-	DefaultOutputTokens = 16384
-	// DefaultMaxModelSteps leaves headroom for the single-turn, 1,000-step workload.
-	DefaultMaxModelSteps = 5_000
-	// DefaultDepth is the recursion limit of a root session created with none.
-	DefaultDepth = 3
-	// CompactAtWindow, as Config.CompactAt, compacts at windowShare of the serving model's
-	// context window.
-	CompactAtWindow = -1
-	windowShare     = 0.85
-	// DefaultShakeProtectTokens, DefaultShakeMinSavings and DefaultKeepRecentTokens are what the
-	// legion-harness binary sets Config.ShakeProtectTokens, Config.ShakeMinSavings and
-	// Config.KeepRecentTokens to: Oh My Pi's automatic shake (DEFAULT_SHAKE_CONFIG in
-	// packages/agent/src/compaction/shake.ts) keeps the newest 16,000 tokens intact and clears
-	// nothing unless it frees 4,000 tokens, and its soft compaction keeps the newest 20,000 tokens
-	// word for word (keepRecentTokens in DEFAULT_COMPACTION_SETTINGS, compaction.ts).
-	DefaultShakeProtectTokens = 16000
-	DefaultShakeMinSavings    = 4000
-	DefaultKeepRecentTokens   = 20000
-	// DefaultMemoryBudget is what the legion-harness binary sets Config.MemoryBudget to: the
-	// 512 MiB peak a role process may hold (INFRA-3862).
-	DefaultMemoryBudget = 512 << 20
-	// TogetherMemory is what the gateway and the executor may hold beside the driver where one
-	// process serves all three (legion-harness run), which admission and the soft memory limit
-	// count beside the driver's own idle allowance (Config.MemoryBeside). Measured with the A40
-	// load (200,000 tokens, two rounds alternating the modes on one machine): a together process's
-	// peak resident memory was 1.24 and 10.76 MiB above the split driver's at 32 turns, and 18.38
-	// and 48.18 MiB at 112; the largest with 5% added is 50.6 MiB. At 112 turns that is more than a
-	// together process admits at the default budget, 96 turns of 200,000 tokens.
-	TogetherMemory = 51 << 20
-	// DefaultGCPercent is the Go collector's percent (GOGC) the legion-harness binary's driver sets
-	// when it starts (Config.GCPercent): the heap grows to this percent above the live heap before
-	// the next collection. 90 is the largest percent at which the split driver's anonymous growth
-	// stayed under 4 MiB a busy turn in every repeat at 32, 64 and 112 turns of 200,000 tokens, in
-	// A48's build-machine Job at 6b9eceb49255 (reports/A-A48-gc-job.log, five repeats each): its
-	// largest repeats were 3.96, 3.77 and 3.58, where 100 reached 4.09 at 32 turns. CPU per turn at
-	// 32 turns was 56.73 ms against 55.37 at 100.
-	DefaultGCPercent = 90
+	DefaultModelTime           = 10 * time.Minute
+	DefaultOutputTokens        = 16384
+	DefaultMaxModelSteps       = 5_000
+	DefaultDepth               = 3
+	CompactAtWindow            = -1
+	windowShare                = 0.85
+	DefaultShakeProtectTokens  = 16000
+	DefaultShakeMinSavings     = 4000
+	DefaultKeepRecentTokens    = 20000
+	DefaultMemoryBudget        = 512 << 20
+	TogetherMemory             = 51 << 20
+	DefaultGCPercent           = 90
 )
 
-// NewExecutorDirectory bounds each request without changing the client's connection pool.
 func NewExecutorDirectory(log sessionlog.Log, timeout time.Duration) *executor.Directory {
 	if timeout <= 0 {
 		timeout = DefaultExecutorCallTimeout
@@ -101,7 +47,6 @@ func NewExecutorDirectory(log sessionlog.Log, timeout time.Duration) *executor.D
 	return executor.NewDirectory(log.ResolveExecutor, &http.Client{Timeout: timeout})
 }
 
-// Config is a driver's setting. Log, Executor, Owner and Agents are required.
 type Config struct {
 	Log                                                   sessionlog.Log
 	Activity                                              func(delta int)
@@ -134,10 +79,6 @@ type Config struct {
 	Logger                                                *slog.Logger
 }
 
-// LiveSink takes what a gateway in this process streams to its clients beside the log: each
-// reply's text as it streams, the failure of an attempt the next model follows (so a client can
-// mark the text it already showed), each event the driver commits, and each wait a model call
-// makes on a provider's limit.
 type LiveSink interface {
 	Delta(session uuid.UUID, turn, step int, thought bool, text string)
 	AttemptFailed(session uuid.UUID, turn, step int, reason string)
@@ -145,32 +86,25 @@ type LiveSink interface {
 	Wait(session uuid.UUID, turn int, until time.Time, reason string)
 }
 
-// ChildEnd is a child's end on its way to its parent: the input the parent's log took, and the
-// child's session_ended.
-type ChildEnd struct {
-	Parent, Child uuid.UUID
-	DeliveryID    string
-	Ended         event.SessionEnded
+type ChildResult struct {
+	Parent, Child      uuid.UUID
+	DeliveryID, CallID string
+	Items              []event.Item
+	Summary            event.Summary
 }
 
-// ChildEndPublisher publishes a child's end beyond the parent's log, as Envoy does in a later
-// slice. The driver calls it after the parent's log took the end and before it marks the end
-// published, again on each acquire until it succeeds, so a receiver drops a repeat by DeliveryID.
-type ChildEndPublisher interface {
-	PublishChildEnd(ctx context.Context, end ChildEnd) error
+type ChildResultPublisher interface {
+	PublishChildResult(ctx context.Context, result ChildResult) error
 }
 
-// Option adds to a driver what its deployment compiles in.
 type Option func(*Driver)
 
-// WithLiveSink streams to a gateway in this process.
 func WithLiveSink(sink LiveSink) Option { return func(d *Driver) { d.live = sink } }
 
-// WithChildEndPublisher publishes children's ends beyond their parents' logs.
-func WithChildEndPublisher(p ChildEndPublisher) Option { return func(d *Driver) { d.publisher = p } }
+func WithChildResultPublisher(p ChildResultPublisher) Option {
+	return func(d *Driver) { d.publisher = p }
+}
 
-// WithTools adds compiled-in tools beside the built-in ones; each is driver-placed and runs in the
-// driver (tools.NewRegistry says what each must carry).
 func WithTools(extra ...tools.Tool) Option {
 	return func(d *Driver) { d.extra = append(d.extra, extra...) }
 }
@@ -184,13 +118,12 @@ func (noLive) Wait(uuid.UUID, int, time.Time, string)    {}
 
 type noPublisher struct{}
 
-func (noPublisher) PublishChildEnd(context.Context, ChildEnd) error { return nil }
+func (noPublisher) PublishChildResult(context.Context, ChildResult) error { return nil }
 
-// Driver holds the leases of the sessions that have work and drives each one.
 type Driver struct {
 	cfg       Config
 	live      LiveSink
-	publisher ChildEndPublisher
+	publisher ChildResultPublisher
 	extra     []tools.Tool
 	tools     *tools.Registry
 
@@ -214,7 +147,6 @@ type entry struct {
 	reserved         int64
 }
 
-// New checks cfg and fills its defaults.
 func New(cfg Config, opts ...Option) (*Driver, error) {
 	switch {
 	case cfg.Log == nil, cfg.Executor == nil, cfg.Owner == "", cfg.Agents == nil:
@@ -285,10 +217,6 @@ func New(cfg Config, opts ...Option) (*Driver, error) {
 	return d, nil
 }
 
-// Run serves every session Wake yields until ctx ends, then waits for each session's loop to
-// release its lease. A uuid.Nil, which Wake yields after it dialled again, kicks every session
-// this driver holds: a notification sent while Wake was down is lost, and Wake's sweep yields
-// only sessions with no live lease.
 func (d *Driver) Run(ctx context.Context) error {
 	wakes, err := d.cfg.Log.Wake(ctx)
 	if err != nil {
@@ -314,7 +242,6 @@ func (d *Driver) Run(ctx context.Context) error {
 	}
 }
 
-// Kick has sid served: its loop reads the log again, or a new loop takes its lease.
 func (d *Driver) Kick(ctx context.Context, sid uuid.UUID) {
 	d.notice(ctx, sessionlog.Notice{Session: sid})
 }
@@ -383,8 +310,6 @@ func (d *Driver) reserveLocked(ctx context.Context, e *entry, size int64) {
 	}
 }
 
-// Admission is how much of its MemoryBudget the driver has reserved, and how many sessions wait
-// in the log for room.
 func (d *Driver) Admission() (reserved, budget int64, waiting int) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -425,11 +350,8 @@ func (e *entry) takeNotice(fed int64) bool {
 	return force || notified > fed
 }
 
-// Wait returns once every session loop has ended: those of Run's, once its ctx ended, and those
-// a Kick started, once the ctx given to Kick ended or they left.
 func (d *Driver) Wait() { d.wg.Wait() }
 
-// Held is the number of sessions this driver serves now.
 func (d *Driver) Held() int {
 	d.mu.Lock()
 	defer d.mu.Unlock()

@@ -169,10 +169,6 @@ func TestAFedReplyAndResultDoNotRetainTheirRawBodies(t *testing.T) {
 	}
 }
 
-// Neither the window nor the replay slice keeps a fed model reply's or tool result's raw bytes, so
-// every reader of one reads the window's decoded body: the facts (the turn's model and spend, and
-// the files a write changed), the request's size and metered ratio, the size of a result, and the
-// session's final message. A reader that decoded the event's own body would read nothing.
 func TestEveryReaderOfAFedReplyAndResultReadsItsDecodedBody(t *testing.T) {
 	registry, err := tools.NewRegistry()
 	if err != nil {
@@ -217,7 +213,8 @@ func TestEveryReaderOfAFedReplyAndResultReadsItsDecodedBody(t *testing.T) {
 	if s.meteredRatio() == 0 {
 		t.Error("the metered ratio found no metered reply")
 	}
-	if end := s.sessionEnded(core.CodeDone); text(end.FinalMessage) != long {
-		t.Errorf("the session's final message is %d bytes, want the reply's %d", len(text(end.FinalMessage)), len(long))
+	reply, err := s.window.Reply(s.window.Events[2])
+	if err != nil || text(reply.Items) != long {
+		t.Errorf("the decoded reply has %d bytes, want %d: %v", len(text(reply.Items)), len(long), err)
 	}
 }

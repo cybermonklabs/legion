@@ -60,6 +60,29 @@ func TestTheResolverStartsEachWorkspaceTool(t *testing.T) {
 		}
 	}
 }
+func TestAllowedKeepsSendResultForChildren(t *testing.T) {
+	t.Parallel()
+	reg := builtins(t)
+	parent := reg.Allowed([]string{Bash})
+	if !slices.Contains(parent, SendResult) {
+		t.Fatal("the child holds no send_result")
+	}
+	child, err := Narrow(parent, []string{Bash})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Contains(child, SendResult) {
+		t.Fatal("the child holds no send_result after narrowing")
+	}
+	implicit, err := Narrow([]string{Bash}, nil)
+	if err != nil || !slices.Contains(implicit, SendResult) {
+		t.Fatalf("implicit child tools = %v, %v; want send_result even when the root lacks it", implicit, err)
+	}
+	bounded := reg.Allowed([]string{Bash}, []string{Bash})
+	if slices.Contains(bounded, SendResult) {
+		t.Fatal("the overlay did not remove send_result")
+	}
+}
 
 func TestPlan(t *testing.T) {
 	t.Parallel()
@@ -110,6 +133,9 @@ type fakeSession struct {
 	chunks     []byte
 	chunkReads [][2]int
 	saveErr    error
+	results    [][2]string
+	parentHead int64
+	marks      []int64
 }
 
 func (s *fakeSession) StartChild(_ context.Context, c Child, start func() error) (uuid.UUID, error) {
@@ -118,6 +144,16 @@ func (s *fakeSession) StartChild(_ context.Context, c Child, start func() error)
 	}
 	s.children = append(s.children, c)
 	return uuid.MustParse("00000000-0000-0000-0000-00000000000c"), nil
+}
+
+func (s *fakeSession) ResultReceipt(context.Context) (int64, error) {
+	return s.parentHead, nil
+}
+
+func (s *fakeSession) SendResult(_ context.Context, callID, text string, receivedAfter int64) error {
+	s.results = append(s.results, [2]string{callID, text})
+	s.marks = append(s.marks, receivedAfter)
+	return nil
 }
 
 func (s *fakeSession) SaveNotes(_ context.Context, text string) error {
@@ -138,6 +174,33 @@ func (s *fakeSession) Range(_ context.Context, from, to int64) ([]event.Event, e
 	return out, nil
 }
 
+func TestSendResultRequiresFencedStart(t *testing.T) {
+	t.Parallel()
+	reg := builtins(t)
+	s := &fakeSession{}
+	fenced := errors.New("fenced")
+	_, err := reg.RunDriver(t.Context(), s, Env{}, func() error { return fenced }, "call-1", SendResult, args(t, map[string]string{"text": "result"}))
+	if !errors.Is(err, fenced) || len(s.results) != 0 {
+		t.Fatalf("unstarted send_result returned %v, wrote %v", err, s.results)
+	}
+	result, err := reg.RunDriver(t.Context(), s, Env{}, allowToolStart, "call-1", SendResult, args(t, map[string]string{"text": "result"}))
+	if err != nil || result.IsError || !slices.Equal(s.results, [][2]string{{"call-1", "result"}}) {
+		t.Fatalf("send_result returned %+v, %v, wrote %v", result, err, s.results)
+	}
+}
+
+func TestSendResultMarksParentHeadBeforeItsStart(t *testing.T) {
+	t.Parallel()
+	s := &fakeSession{parentHead: 7}
+	start := func() error {
+		s.parentHead = 8
+		return nil
+	}
+	result, err := builtins(t).RunDriver(t.Context(), s, Env{}, start, "result-call", SendResult, args(t, map[string]string{"text": "ready"}))
+	if err != nil || result.IsError || !slices.Equal(s.marks, []int64{7}) {
+		t.Fatalf("send_result returned %+v, %v with parent marks %v; want the mark before its start", result, err, s.marks)
+	}
+}
 func (s *fakeSession) Chunks(_ context.Context, _ string, from, to int) ([]byte, error) {
 	s.chunkReads = append(s.chunkReads, [2]int{from, to})
 	return s.chunks, nil
@@ -165,8 +228,8 @@ func TestTheDriverToolsActThroughTheSession(t *testing.T) {
 	if err != nil || res.IsError || len(s.children) != 1 {
 		t.Fatalf("task: %+v, %v, children %+v", res, err, s.children)
 	}
-	if c := s.children[0]; !slices.Equal(c.Tools, []string{Read, History, Notes}) || c.Depth != 0 || c.Agent != "reviewer" || c.Key != "call-1" {
-		t.Errorf("the child %+v; want read, history and notes at depth 0, keyed by the task call", c)
+	if c := s.children[0]; !slices.Equal(c.Tools, []string{Read, History, Notes, SendResult}) || c.Depth != 0 || c.Agent != "reviewer" || c.Key != "call-1" {
+		t.Errorf("the child %+v; want read, history, notes and send_result at depth 0, keyed by the task call", c)
 	}
 	if res, _ := reg.RunDriver(ctx, s, parent, allowToolStart, "call-2", Task, args(t, map[string]any{"agent": "a", "task": "t", "tools": []string{"edit"}})); !res.IsError {
 		t.Error("task gave a child a tool its parent lacks")

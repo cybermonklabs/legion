@@ -584,3 +584,76 @@ func TestCallSkipsUnrenderableRoute(t *testing.T) {
 		t.Errorf("m1 got %d requests; want none", n)
 	}
 }
+
+func TestGuardRefusalDoesNotFallBackAndKeepsAttemptUsage(t *testing.T) {
+	t.Parallel()
+	refused := errors.New("stop committed")
+	var checks, sends, records int
+	model := func(ctx context.Context, req agentloop.CallRequest) (agentloop.CallResult, error) {
+		if err := req.BeforeAttempt(ctx); err != nil {
+			return agentloop.CallResult{}, &agentloop.AttemptGuardError{Err: err}
+		}
+		sends++
+		if err := req.BeforeAttempt(ctx); err != nil {
+			return agentloop.CallResult{Step: agentloop.Step{Usage: agentloop.Usage{Input: 12, CostUSD: 0.25, Metered: true, Estimated: true}}}, &agentloop.AttemptGuardError{Err: err}
+		}
+		return agentloop.CallResult{}, nil
+	}
+	client := Client{Model: model, BeforeAttempt: func(context.Context) error {
+		checks++
+		if checks > 1 {
+			return refused
+		}
+		return nil
+	}}
+	routes := []Route{{Route: agentdef.Route{Provider: "one", Model: "m1"}}, {Route: agentdef.Route{Provider: "two", Model: "m2"}}}
+	out, err := client.Call(t.Context(), routes, 0, same(request()), func(Attempt) error { records++; return nil })
+	if !errors.Is(err, refused) || sends != 1 || checks != 2 || records != 0 || len(out.Attempts) != 1 {
+		t.Fatalf("Call = %+v, %v; sends %d checks %d records %d", out, err, sends, checks, records)
+	}
+	usage := out.Attempts[0].Result.AttemptUsage()
+	if usage.Input != 12 || usage.CostUSD != 0.25 || !usage.Metered || !usage.Estimated {
+		t.Fatalf("discarded attempt usage %+v; want first send charged exactly once", usage)
+	}
+}
+
+func TestGuardRefusalStopsFallbackBeforeItsSend(t *testing.T) {
+	t.Parallel()
+	refused := errors.New("stop committed")
+	var checks, sends, records int
+	client := Client{
+		BeforeAttempt: func(context.Context) error {
+			checks++
+			if checks > 1 {
+				return refused
+			}
+			return nil
+		},
+		Model: func(ctx context.Context, req agentloop.CallRequest) (agentloop.CallResult, error) {
+			if err := req.BeforeAttempt(ctx); err != nil {
+				return agentloop.CallResult{}, &agentloop.AttemptGuardError{Err: err}
+			}
+			sends++
+			return agentloop.CallResult{Fault: agentloop.FaultProviderError}, nil
+		},
+	}
+	routes := []Route{{Route: agentdef.Route{Provider: "one", Model: "m1"}}, {Route: agentdef.Route{Provider: "two", Model: "m2"}}}
+	out, err := client.Call(t.Context(), routes, 0, same(request()), func(Attempt) error { records++; return nil })
+	if !errors.Is(err, refused) || sends != 1 || checks != 2 || records != 1 || len(out.Attempts) != 2 {
+		t.Fatalf("Call = %+v, %v; sends %d checks %d records %d", out, err, sends, checks, records)
+	}
+	if out.Attempts[0].ID == "" || out.Attempts[1].ID == "" || out.Attempts[0].ID == out.Attempts[1].ID {
+		t.Fatalf("fallback attempts do not have distinct identities: %+v", out.Attempts)
+	}
+	reply, err := ReplyEvent(1, 1, 1, out.Attempts[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, err := event.Decode[event.ModelReply](reply.Body)
+	if err != nil || body.AttemptID != out.Attempts[0].ID {
+		t.Fatalf("reply identity %q, %v; want %q", body.AttemptID, err, out.Attempts[0].ID)
+	}
+	if usage := out.Attempts[1].Result.AttemptUsage(); usage != (agentloop.Usage{}) {
+		t.Fatalf("the blocked fallback charged %+v", usage)
+	}
+}

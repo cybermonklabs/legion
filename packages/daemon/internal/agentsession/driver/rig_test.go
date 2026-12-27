@@ -150,8 +150,10 @@ func (r *rig) openExecutor() {
 
 func (r *rig) registerExecutor(url, token string) {
 	r.t.Helper()
-	incarnation, err := r.log.RegisterExecutor(testwait.Context(r.t), sessionlog.Executor{
-		ID: r.ws.ExecutorID, URL: url, Token: token,
+	incarnation, err := r.log.RegisterExecutor(testwait.Context(r.t), sessionlog.Registration{
+		Executor: sessionlog.Executor{ID: r.ws.ExecutorID, URL: url, Token: token, Incarnation: uuid.New()},
+		HostRef:  "driver-test-host",
+		Evidence: "reaper",
 	})
 	if err != nil {
 		r.t.Fatal(err)
@@ -379,6 +381,11 @@ func (m *model) call(ctx context.Context, req agentloop.CallRequest) (agentloop.
 	if req.OutputTokens <= 0 || req.Time <= 0 {
 		return agentloop.CallResult{}, errors.New("agentloop: the call has no output token or time bound")
 	}
+	if req.BeforeAttempt != nil {
+		if err := req.BeforeAttempt(ctx); err != nil {
+			return agentloop.CallResult{}, &agentloop.AttemptGuardError{Err: err}
+		}
+	}
 	r := request{system: req.System, model: req.Model.ID, msgs: slices.Concat(req.History, req.Input), toolChanges: req.ToolChanges}
 	for _, t := range req.Tools {
 		r.tools = append(r.tools, t.Name)
@@ -491,3 +498,15 @@ func (l *liveRecord) Committed(e event.Event) {
 }
 
 func (l *liveRecord) Wait(uuid.UUID, int, time.Time, string) {}
+func text(items []event.Item) string {
+	var b strings.Builder
+	for _, item := range items {
+		if item.Type != event.ItemMessage || item.Role != event.RoleAssistant {
+			continue
+		}
+		for _, p := range item.Content {
+			b.WriteString(p.Text + p.Refusal)
+		}
+	}
+	return b.String()
+}

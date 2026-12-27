@@ -3,6 +3,8 @@ package driver
 import (
 	"context"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"sync"
@@ -14,7 +16,9 @@ import (
 	"github.com/sjawhar/envoy/agentloop"
 
 	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
+	"github.com/sjawhar/legion/daemon/internal/agentsession/executor"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/sessionlog"
+	"github.com/sjawhar/legion/daemon/internal/testport"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -300,6 +304,10 @@ func TestAStepCutByTheWindowWaitsForAQueuedCompaction(t *testing.T) {
 }
 
 func softSummaryRig(t *testing.T, summary func(ctx context.Context) (agentloop.CallResult, error), tweak func(*Config)) (*rig, uuid.UUID) {
+	return softSummaryRigWithMode(t, summary, func(_ *rig, c *Config) { tweak(c) })
+}
+
+func softSummaryRigWithMode(t *testing.T, summary func(ctx context.Context) (agentloop.CallResult, error), tweak func(*rig, *Config)) (*rig, uuid.UUID) {
 	r := newRig(t, rigOptions{lease: 2 * time.Second})
 	const prompt = "You code."
 	r.agents["coder"] = []byte("---\nname: coder\nmodel: [fake/m1]\ncompaction: [soft]\n---\n" + prompt + "\n")
@@ -314,11 +322,97 @@ func softSummaryRig(t *testing.T, summary func(ctx context.Context) (agentloop.C
 	}
 	r.start("driver", func(c *Config) {
 		c.CompactAt = 1
-		tweak(c)
+		tweak(r, c)
 	})
 	sid := r.session(sessionlog.SessionSpec{Agent: "coder", Tools: []string{"bash"}, Workspace: r.ws})
 	r.send(sid, "d1", "go")
 	return r, sid
+}
+
+func TestAutomaticCompactionSettlesBeforeStoppedTurnEnd(t *testing.T) {
+	t.Parallel()
+	for _, split := range []bool{false, true} {
+		t.Run(fmt.Sprintf("split=%v", split), func(t *testing.T) {
+			t.Parallel()
+			testAutomaticCompactionStop(t, split)
+		})
+	}
+}
+
+func testAutomaticCompactionStop(t *testing.T, split bool) {
+	started := make(chan struct{})
+	release := make(chan struct{})
+	var once sync.Once
+	r, sid := softSummaryRigWithMode(t, func(ctx context.Context) (agentloop.CallResult, error) {
+		once.Do(func() { close(started) })
+		select {
+		case <-release:
+			return say("summary"), nil
+		case <-ctx.Done():
+			return agentloop.CallResult{}, ctx.Err()
+		}
+	}, func(r *rig, c *Config) {
+		c.ModelTime = 30 * time.Second
+		if !split {
+			return
+		}
+		handler, err := executor.Handler(r.exec, "token")
+		if err != nil {
+			t.Fatal(err)
+		}
+		listener, err := testport.ListenLoopback()
+		if err != nil {
+			t.Fatal(err)
+		}
+		server := &httptest.Server{Listener: listener, Config: &http.Server{Handler: handler}}
+		server.Start()
+		t.Cleanup(server.Close)
+		client := executor.NewClient(server.URL, "token", server.Client())
+		c.Executor = func(context.Context, string) (executor.Commander, error) { return client, nil }
+		c.CurrentExecutor = func(context.Context, string) (executor.Commander, error) { return client, nil }
+	})
+	testwait.Receive(t, "the automatic summary call", started)
+	manual := mustEvent(t, event.KindCompactRequested, event.AuthorGateway, event.CompactRequested{DeliveryID: "manual-during-summary", Method: event.MethodSoft})
+	manualSeq, _, err := r.log.AppendInput(testwait.Context(t), sid, testOwner, manual, sessionlog.AppendOpts{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	requestsBeforeStop := len(r.model.seen())
+	stop := mustEvent(t, event.KindStopRequested, event.AuthorGateway, event.StopRequested{DeliveryID: "stop-during-summary"})
+	stopSeq, _, err := r.log.AppendInput(testwait.Context(t), sid, testOwner, stop, sessionlog.AppendOpts{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	close(release)
+	complete := r.await(sid, "the stop to complete", kind(event.KindStopComplete))
+	var outcomeSeq, manualEndSeq, turnEndSeq int64
+	for _, ev := range r.events(sid) {
+		switch ev.Kind {
+		case event.KindCompactionFailed:
+			failed := decode[event.CompactionFailed](t, ev)
+			if failed.RequestSeq == manualSeq && failed.Reason == event.ReasonStopping {
+				manualEndSeq = ev.Seq
+			}
+		case event.KindCheckpoint:
+			cp := decode[event.Checkpoint](t, ev)
+			if cp.Method != event.MethodOpen && cp.RequestSeq == 0 {
+				outcomeSeq = ev.Seq
+			}
+		case event.KindTurnEnded:
+			if decode[event.TurnEnded](t, ev).Turn == 1 {
+				turnEndSeq = ev.Seq
+			}
+		}
+	}
+	if outcomeSeq <= stopSeq || manualEndSeq <= outcomeSeq || complete.Seq <= manualEndSeq || turnEndSeq <= outcomeSeq {
+		t.Fatalf("stop %d, automatic outcome %d, manual outcome %d, turn end %d, completion %d; want automatic outcome then matching manual outcome before completion", stopSeq, outcomeSeq, manualEndSeq, turnEndSeq, complete.Seq)
+	}
+	if h := r.head(sid); h.CompactPending {
+		t.Fatalf("manual request %d remained pending at stop completion", manualSeq)
+	}
+	if got := len(r.model.seen()); got != requestsBeforeStop {
+		t.Fatalf("sent %d requests after stop; want none", got-requestsBeforeStop)
+	}
 }
 
 // A cancel request read while a soft compaction's summary call runs stops the summary at once, as

@@ -29,31 +29,33 @@ import (
 )
 
 type modelTransport struct {
-	base        http.RoundTripper
-	kind        Kind
-	token       func(context.Context) (string, error)
-	query       url.Values
-	session     string
-	endpoint    string
-	posted      atomic.Pointer[string]
-	deployment  string
-	streamLimit int64
-	idled       atomic.Bool
-	meter       *attemptMeter
-	sentTokens  atomic.Int64
-	replyBytes  atomic.Int64
-	tooLarge    atomic.Bool
-	status      atomic.Int32
-	named       atomic.Int64
-	filtered    atomic.Bool
-	filterWords atomic.Pointer[string]
-	final       json.RawMessage
-	log         *slog.Logger
-	clock       Clock
-	end         time.Time
-	onWait      func(until time.Time)
-	tools       toolRewrite
-	prompt      *wirePrompt
+	base           http.RoundTripper
+	kind           Kind
+	token          func(context.Context) (string, error)
+	query          url.Values
+	session        string
+	endpoint       string
+	posted         atomic.Pointer[string]
+	deployment     string
+	streamLimit    int64
+	idled          atomic.Bool
+	meter          *attemptMeter
+	sentTokens     atomic.Int64
+	replyBytes     atomic.Int64
+	tooLarge       atomic.Bool
+	status         atomic.Int32
+	named          atomic.Int64
+	filtered       atomic.Bool
+	filterWords    atomic.Pointer[string]
+	final          json.RawMessage
+	log            *slog.Logger
+	clock          Clock
+	end            time.Time
+	onWait         func(until time.Time)
+	beforeAttempt  func(context.Context) error
+	attemptRefused atomic.Pointer[attemptRefusal]
+	tools          toolRewrite
+	prompt         *wirePrompt
 }
 
 const filterPeek = 64 << 10
@@ -66,6 +68,8 @@ const (
 )
 
 var errStreamTooLarge = errors.New("the model's response passed its stream limit")
+
+type attemptRefusal struct{ err error }
 
 func (t *modelTransport) overLimit() bool {
 	return t.tooLarge.Load()
@@ -208,6 +212,14 @@ func (t *modelTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 				}
 			}
 			r.URL.RawQuery = q.Encode()
+		}
+		if t.beforeAttempt != nil {
+			if err := t.beforeAttempt(ctx); err != nil {
+				t.attemptRefused.Store(&attemptRefusal{err: err})
+				_ = r.Body.Close()
+				cancel()
+				return nil, &ownFailure{err}
+			}
 		}
 		resp, err := t.base.RoundTrip(r)
 		noRetry := err == nil && resp.Header.Get("X-Should-Retry") == "false"
