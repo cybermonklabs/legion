@@ -2652,7 +2652,8 @@ func (p IssueEventPayload) WithEligibility(unmet []string) any {
 // IssueEligibilityChangedEventType is the event a change of an issue's done-ness appends on each
 // issue that is not done and holds a blocked_by link to it, in the transaction of that change
 // (api's queueEligibilityChangedEvents): the dependent's eligibility can change with no write of
-// its own.
+// its own. Dispatch's own system actor writes it, not the blocker's writer, since a reader of the
+// dependent may not see the blocker's project or its people.
 const IssueEligibilityChangedEventType = "issue.eligibility_changed"
 
 // IssueEligibilityChangedEventPayload is `issue.eligibility_changed`: the dependent and its
