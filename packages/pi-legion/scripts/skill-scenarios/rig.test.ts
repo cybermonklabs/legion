@@ -78,14 +78,7 @@ function expectRefusalVisible(text: string, guard: string) {
   ).toEqual([]);
   const at = mounts.findIndex(({ mode, dest }) => mode === "--ro-bind" && dest === guard);
   expect(at).toBeGreaterThanOrEqual(0);
-  expect(
-    mounts.slice(at + 1).filter(({ dest }) => {
-      const target = path.posix.normalize(dest);
-      return [guard, `${guard}/docker`, `${guard}/docker-compose`].some(
-        (file) => target === "/" || file === target || file.startsWith(`${target}/`)
-      );
-    })
-  ).toEqual([]);
+  expect(mounts.slice(at + 1)).toEqual([]);
 }
 
 test("the ordered mount reading includes source-less and file-producing Bubblewrap options", () => {
@@ -1422,7 +1415,7 @@ exec "\${argv[@]}"
     expect(stderr.toString()).toContain("judge-image: docker is not on PATH");
   });
 
-  test("the Bubblewrap judge mounts its Docker refusal after every covering mount", () => {
+  test("the Bubblewrap judge mounts its Docker refusal last", () => {
     const { exitCode, stderr, read, rigWork } = judgeHost(true, "memory\n");
     expect({ exitCode, stderr: stderr.toString() }).toEqual({ exitCode: 3, stderr: "" });
     const guard = "/opt/rig/docker-path";
@@ -1474,7 +1467,6 @@ exec "\${argv[@]}"
     );
     const system = systemMountSources();
     const own = binds.filter(({ mode, source, dest }) => {
-      // The dedicated refusal row checks the source and destination of this bind.
       if (
         dest === "/opt/rig/docker-path" &&
         mode === "--ro-bind" &&

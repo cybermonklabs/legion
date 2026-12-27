@@ -1172,7 +1172,8 @@ docker_refusal_view() {
   local staged=$1 target=${2:-${LEGION_E2E_DOCKER_GUARD:-}}
   [ -n "${LEGION_E2E_DOCKER_GUARD:-}" ] || return 0
   # Call after every other mount: a later parent mount can hide the refusal.
-  # Stage outside any checkout under test; mount only these two executables.
+  # The run-file audit flags binds from inside the run directory, and
+  # view_check_checkouts rejects binds from any checkout under test.
   install -d -m 0700 -- "$staged" &&
     install -m 0555 -- "$LEGION_E2E_DOCKER_GUARD"/{docker,docker-compose} "$staged/" ||
     fail "cannot stage the Docker refusal programs for the sandbox"
