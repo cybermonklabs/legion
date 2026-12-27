@@ -209,15 +209,59 @@ func TestV2InboxMuteStatusRequiresCurrentAccessAndOwnDirectRoot(t *testing.T) {
 		}
 	}
 	read(t, handler, "reply/"+root.ID, bob, http.StatusOK, true)
+	public := requireCreatedIssue(t, dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues",
+		map[string]any{"project": countsPublicProject, "title": "Public release"}, bob))
+	control := createThreadComment(t, handler, public.Key, map[string]any{"body": "Public thread"}, bob)
+	message := createIssueMessage(t, handler, private.Key, map[string]any{"body": "Private message"}, bob)
+	const marks = "/api/v2/me/marks"
+	list := func(query string) page[markV2] {
+		t.Helper()
+		answer := dispatchRequest(t, handler, http.MethodGet, marks+"?kind=thread&"+query, nil, bob)
+		if answer.Code != http.StatusOK {
+			t.Fatalf("list thread marks: %d %s", answer.Code, answer.Body.String())
+		}
+		return decodeBody[page[markV2]](t, answer)
+	}
+	ids := "id=" + root.ID + "&id=" + message.ID + "&id=" + control.ID
+	if before := list(ids); before.Total != 3 || len(before.Items) != 3 {
+		t.Fatalf("expected both private marks and the public control before revocation: %+v", before)
+	}
+	through, _ := threadMark(t, database, bob, root.ID)
 	accessWrite(t, database, "revoke Bob's private project membership", func(tx pgx.Tx) error {
 		_, _, err := access.RemovePrincipal(t.Context(), tx, deps.Events, countsPrivateProject, access.PrincipalPerson,
 			bob, model.Actor{Kind: "user", ID: "alice"})
 		return err
 	})
+	createThreadComment(t, handler, private.Key, map[string]any{"body": "Private update", "reply_to": root.ID}, "alice")
+	if after, unread := threadMark(t, database, bob, root.ID); !after.After(through) || unread {
+		t.Fatalf("the muted private reply did not advance the read mark: %v -> %v, unread=%t", through, after, unread)
+	}
 	if threadDismissal(t, database, bob, root.ID) == nil {
 		t.Fatal("the inaccessible private mark no longer exists")
 	}
 	read(t, handler, "reply/"+root.ID, bob, http.StatusNotFound, false)
+	if after := list(ids + "&limit=1"); after.Total != 1 || len(after.Items) != 1 || after.Items[0].ID != control.ID {
+		t.Errorf("the marks page must count and list only the public control: %+v", after)
+	}
+	if privateOnly := list("id=" + root.ID); privateOnly.Total != 0 || len(privateOnly.Items) != 0 {
+		t.Errorf("the revoked reader still sees the private mark: %+v", privateOnly)
+	}
+	for _, id := range []string{root.ID, message.ID} {
+		for _, method := range []string{http.MethodGet, http.MethodPatch} {
+			var body any
+			if method == http.MethodPatch {
+				body = map[string]any{"dismissed": false}
+			}
+			answer := dispatchRequest(t, handler, method, marks+"/thread/"+id, body, bob)
+			if answer.Code != http.StatusNotFound || decodeBody[map[string]any](t, answer)["code"] != "THREAD_NOT_FOUND" {
+				t.Errorf("%s exposed an inaccessible thread mark: %d %s", method, answer.Code, answer.Body.String())
+			}
+		}
+	}
+	visible := dispatchRequest(t, handler, http.MethodGet, marks+"/thread/"+control.ID, nil, bob)
+	if visible.Code != http.StatusOK || decodeBody[markV2](t, visible).ID != control.ID {
+		t.Fatalf("the public mark must remain readable: %d %s", visible.Code, visible.Body.String())
+	}
 
 	t.Run("direct Agent", func(t *testing.T) {
 		seed := seedInboxMute(t)

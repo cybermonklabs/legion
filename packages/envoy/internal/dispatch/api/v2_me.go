@@ -15,9 +15,11 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -62,7 +64,7 @@ const markText = "A mark is the caller's own state on one object, a field that i
 	"pinned items; agent (id a session) {cleared_before, read_through, unread_replies, pinned, pinned_at}, " +
 	"unread_replies the session's replies to the caller's direct messages newer than both marks and not read by id; " +
 	"document (id a document); thread (id an ask, or the root of a comment or an issue " +
-	"message thread), a row only for a thread the caller wrote in; " +
+	"message thread), a row only for a thread the caller wrote in and can still read; " +
 	"message (id the root of a direct conversation); ask snoozed_until"
 
 const markWriteText = "issue: each field replaces the stored " +
@@ -72,7 +74,7 @@ const markWriteText = "issue: each field replaces the stored " +
 	"at least one: cleared_before replaces, read_through moves forward only, each RFC3339 and no more than a minute " +
 	"ahead of the server, read_replies marks the session's own replies read by id, and pinned pins the session to the " +
 	"caller's sidebar or unpins it. document read_version: replaces, from 0 to 2147483647 (the largest version " +
-	"number the store holds). thread, at least one of " +
+	"number the store holds). thread, 404 THREAD_NOT_FOUND if the caller cannot read it, otherwise at least one of " +
 	"read_through and dismissed: read_through moves forward only, and dismissed true, which takes the version " +
 	"GET /api/v2/me/threads answered for the thread, takes it out of the Inbox and marks it read only while that " +
 	"version is still the thread's, so a dismissal buries no write nobody has read; dismissed false puts it back. " +
@@ -340,12 +342,21 @@ func markTargetID(kind, id string) string {
 	return id
 }
 
+var visibleThreadTarget = `
+	select exists (select 1 from asks a where a.id = $1 and ` + access.ItemOwnerClause("a.issue_key", "a.artifact_id", "$2") + `)
+	    or exists (select 1 from comments c where c.id = $1 and c.ask_id is null and c.reply_to is null
+	        and ` + access.ItemOwnerClause("c.issue_key", "c.artifact_id", "$2") + `)
+	    or exists (select 1 from messages m where m.id = $1 and m.in_reply_to is null
+	        and ` + access.MessageClause("m", "$2") + `)`
+
 func (s *server) requireThreadV2(w http.ResponseWriter, r *http.Request, id string) bool {
-	return s.requireHeldV2(w, r, id, "thread", `
-		select exists (select 1 from asks where id = $1)
-		    or exists (select 1 from comments where id = $1 and ask_id is null and reply_to is null)
-		    or exists (select 1 from messages where id = $1 and in_reply_to is null)
-	`, errorf(apicode.ThreadNotFound, "no ask, root comment or root message has the id %s", id))
+	viewer, err := s.requestViewer(r.Context())
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return false
+	}
+	return s.requireHeldV2(w, r, id, "thread", visibleThreadTarget,
+		errorf(apicode.ThreadNotFound, "no ask, root comment or root message has the id %s", id), access.VisibilityArgument(viewer))
 }
 
 func (s *server) requireMarkTarget(w http.ResponseWriter, r *http.Request, kind, id string) bool {
@@ -404,15 +415,22 @@ const (
 		where r.login = $1 and ($2::text is null or r.artifact_id::text = $2)
 		  and not exists (select 1 from artifact_deletions d where d.artifact_id = r.artifact_id and d.deleted_at is not null)
 		order by r.artifact_id`
-	threadMarksQuery = `select thread_id::text, read_through, dismissed_at, version, muted from user_threads
-		where login = $1 and ($2::text is null or thread_id::text = $2) order by thread_id`
 	messageMarksQuery = `select message_id::text, dismissed_at, muted from user_agent_thread_dismissed
 		where login = $1 and ($2::text is null or message_id::text = $2) order by message_id`
 	askMarksQuery = `select ask_id::text, snoozed_until from user_ask_snooze
 		where login = $1 and ($2::text is null or ask_id::text = $2) order by ask_id`
 )
 
-func (s *server) marksOf(ctx context.Context, actor model.Actor, kind string, only *string) ([]markV2, error) {
+var threadMarksQuery = `
+	with reply_visibility as materialized (select ` + access.ResolveArgumentSQL("$3") + ` as arg)
+	select t.thread_id::text, t.read_through, t.dismissed_at, t.version, t.muted
+	from user_threads t
+	where t.login = $1 and ($2::uuid is null or t.thread_id = $2)
+	  and ` + inboxsql.ThreadVisible("t.project_key", "(select arg from reply_visibility)") + `
+	order by t.thread_id`
+
+func (s *server) marksOf(r *http.Request, actor model.Actor, kind string, only *string) ([]markV2, error) {
+	ctx := r.Context()
 	if kind == "agent" {
 		states, err := s.loadUserAgentStates(ctx, actor.ID, only)
 		if err != nil {
@@ -433,7 +451,11 @@ func (s *server) marksOf(ctx context.Context, actor model.Actor, kind string, on
 	case "document":
 		rows, err = s.deps.Store.Pool.Query(ctx, documentMarksQuery, login, only)
 	case "thread":
-		rows, err = s.deps.Store.Pool.Query(ctx, threadMarksQuery, login, only)
+		credential, credentialErr := s.requestCredentialArgument(r)
+		if credentialErr != nil {
+			return nil, credentialErr
+		}
+		rows, err = s.deps.Store.Pool.Query(ctx, threadMarksQuery, login, only, credential)
 	case "message":
 		rows, err = s.deps.Store.Pool.Query(ctx, messageMarksQuery, login, only)
 	case "ask":
@@ -496,8 +518,8 @@ func scanMark(kind string, row pgx.CollectableRow) (markV2, error) {
 	return mark, nil
 }
 
-func (s *server) markOf(ctx context.Context, actor model.Actor, kind, id string) (markV2, error) {
-	marks, err := s.marksOf(ctx, actor, kind, &id)
+func (s *server) markOf(r *http.Request, actor model.Actor, kind, id string) (markV2, error) {
+	marks, err := s.marksOf(r, actor, kind, &id)
 	switch {
 	case err != nil:
 		return markV2{}, err
@@ -523,7 +545,7 @@ func (s *server) listMarksV2(w http.ResponseWriter, r *http.Request) {
 		for _, id := range query.ID {
 			wanted[markTargetID(kind, id)] = true
 		}
-		of, err := s.marksOf(r.Context(), actor, kind, nil)
+		of, err := s.marksOf(r, actor, kind, nil)
 		if err != nil {
 			s.writeHandlerError(w, r, err)
 			return
@@ -546,7 +568,7 @@ func (s *server) getMarkV2(w http.ResponseWriter, r *http.Request) {
 	if !s.requireMarkTarget(w, r, kind, id) {
 		return
 	}
-	mark, err := s.markOf(r.Context(), actor, kind, id)
+	mark, err := s.markOf(r, actor, kind, id)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -563,7 +585,7 @@ func (s *server) patchMarkV2(w http.ResponseWriter, r *http.Request) {
 	if _, ok := s.writeMarks(w, r, actor, []markWrite{{kind: kind, id: id, arm: v2BodyArm(r)}}); !ok {
 		return
 	}
-	mark, err := s.markOf(r.Context(), actor, kind, id)
+	mark, err := s.markOf(r, actor, kind, id)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return

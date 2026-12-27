@@ -46,7 +46,7 @@ var (
 	SigninMissing            = Condition{"sign-in missing"}
 	PushSubscriptionMissing  = Condition{"push subscription not held by the caller"}
 	// ThreadMissing is the {id} of a thread mark (PATCH and GET /api/v2/me/marks/thread/{id})
-	// that names no thread's root: no ask, no root comment and no root message.
+	// that names no visible thread root: no ask, root comment or root message.
 	ThreadMissing = Condition{"thread missing"}
 	// StepMissing is a step record's {id} (PUT /api/v2/issues/{key}/steps/{id}, its /rating and
 	// its /experiment) that no record holds, under a write that does not name the run's identity:

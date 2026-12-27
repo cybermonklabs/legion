@@ -1037,8 +1037,8 @@ var (
 	MachineLoginNotFound      = v2Only("MACHINE_LOGIN_NOT_FOUND", http.StatusNotFound)
 	SigninNotFound            = v2Only("SIGNIN_NOT_FOUND", http.StatusNotFound)
 	// ThreadNotFound is a thread mark's {id} that names no ask, root comment or root message
-	// (ThreadMissing): /api/v1 wrote nothing for such an id and answered 204. It also answers the
-	// thread of an ask its caller cannot see ([IssueNotFound]).
+	// (ThreadMissing): /api/v1 wrote nothing for such an id and answered 204. It also answers a
+	// thread whose root the caller cannot see.
 	ThreadNotFound = v2Only("THREAD_NOT_FOUND", http.StatusNotFound)
 	// SourceMapNotFound is a {file} of GET /api/v2/source-maps/{file} that names no source map a
 	// build stored: a name that is no chunk's map (`<chunk>.js.map`), or one no build stored.
