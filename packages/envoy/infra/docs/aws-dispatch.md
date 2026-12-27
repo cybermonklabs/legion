@@ -55,8 +55,16 @@ The file system has a mount target in each subnet, on the component's own networ
 See the [shared network example](aws-nats-and-webhooks.md#the-defaults).
 
 Dispatch connects to `natsUrl` with no NATS credential and runs as the machine id `<N>`, the
-component's name, which the task gets as `ENVOY_MACHINE_ID`. An image that reads the setting
-refuses to start without it, so deploy the component that sets it before such an image. The component refuses, naming
+component's name, which the task gets as `ENVOY_MACHINE_ID`. An image that reads the setting starts
+without it too: its outbox then takes the replies to its sends under `_INBOX.` and sends one publish at
+a time, with no fast batch, and `/healthz` reports `outbox_inbox_shared` true.
+
+One step comes before a rollback of the image, on a stream that allows fast batches
+(`allow_batched`): clear `ENVOY_MACHINE_ID` on the running service, and wait until every task runs
+without it (`outbox_inbox_shared` true on each). Dispatch then sends no fast batch while the two builds
+take turns at the outbox. An apply of the component sets the variable again.
+
+The component refuses, naming
 `name`, every name Dispatch refuses as its machine id at startup (`natsgrant.DispatchMachineID`):
 one that holds a wildcard (`*`, `>`), a space, a percent sign, a double quote, a character that does
 not print, such as a control character or U+200B, or a byte that is not UTF-8, and one whose durable

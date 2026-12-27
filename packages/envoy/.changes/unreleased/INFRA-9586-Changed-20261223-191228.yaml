@@ -28,14 +28,16 @@ body: |-
 
   The outbox sends on a NATS connection of its own, `dispatch-outbox`, whose replies come under
   `_INBOX_envoy.dispatch.<machine id>.outbox`, which only Dispatch's grant subscribes to and no
-  grant publishes to, so no session can answer a send in the stream's place. Dispatch now requires
-  `ENVOY_MACHINE_ID` while NATS is on: the machine id of Dispatch's NATS grant, which
-  `gcp:Dispatch` renders from the machine id it gives Dispatch's listener. Unset, holding a
-  wildcard, a space, a percent sign, a double quote, a character that does not print, such as a
-  control character or U+200B, or a byte that is not UTF-8, or making a durable name
-  `listener-<machine id>` over NATS's 255-byte limit, it refuses startup, and `envoy-dispatch config
-  check` and `migrate` refuse it too. `aws:Dispatch` refuses a name that breaks any of these rules,
-  since it runs Dispatch as the machine id of its name.
+  grant publishes to, so no session can answer a send in the stream's place. The machine id is the new
+  setting `ENVOY_MACHINE_ID`, the machine id of Dispatch's NATS grant, which `gcp:Dispatch` renders
+  from the machine id it gives Dispatch's listener. Unset, the connection takes its replies under
+  `_INBOX.`, where a session can publish, so the outbox sends one publish at a time and no fast batch,
+  whatever `DISPATCH_OUTBOX_LANE_WINDOW` says: Dispatch logs one Warn line at startup, and `/healthz`
+  reports `outbox_inbox_shared` true. A value that holds a wildcard, a space, a percent sign, a double
+  quote, a character that does not print, such as a control character or U+200B, or a byte that is not
+  UTF-8, or that makes a durable name `listener-<machine id>` over NATS's 255-byte limit, refuses
+  startup, and `envoy-dispatch config check` and `migrate` refuse it too. `aws:Dispatch` refuses a name
+  that breaks any of these rules, since it runs Dispatch as the machine id of its name.
 
   One type of the bus, the reply path, holds that connection, its inbox and the subscription that
   hears the stream's answers. For each life of the connection, from a connect to the next
@@ -71,14 +73,10 @@ body: |-
   subscribe deny overlapping `<inbox>.>`: nats-server 2.15.4 refuses a subscription for a deny only
   where the deny covers all of it, so a deny of part of the inbox lets `<inbox>.>` through, and
   Dispatch serves while that deny can still refuse a reply subscription or drop the stream's
-  answers to its sends. Deploy the `gcp:Dispatch` or `aws:Dispatch` version that renders
-  `ENVOY_MACHINE_ID` with or before the Dispatch image that reads it: new pods or tasks of an image
-  that arrives first refuse startup. The earlier release keeps serving only where the deployment
-  starts the new release before it stops the earlier one: `gcp:Dispatch` above one replica without
-  `replaceUnderHold`, and `aws:Dispatch` behind a `listener`. A `gcp:Dispatch` at one replica, its
-  default, or with `replaceUnderHold: true` is recreated, and an `aws:Dispatch` on a tailnet stops
-  its earlier task first, so either is down until the component's version that renders
-  `ENVOY_MACHINE_ID` is deployed.
+  answers to its sends. The image and the `gcp:Dispatch` or `aws:Dispatch` version that renders
+  `ENVOY_MACHINE_ID` can arrive in either order. Before a rollback of the image on a stream that allows
+  fast batches, clear `ENVOY_MACHINE_ID` on the running deployment and wait until every process runs
+  without it, so no fast batch goes while the two builds take turns at the outbox.
 
   When the outbox's pass stops, a send that went to NATS and had no answer before the stop settles
   lost and goes again in the next scan, with no attempt counted: an answer that reaches it after

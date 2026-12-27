@@ -89,6 +89,9 @@ var (
 	ErrStreamTakesNoBatch = errors.New("bus: the stream does not allow fast batches")
 	// ErrServerTakesNoBatch is the gate's read of a server before 2.14.0.
 	ErrServerTakesNoBatch = errors.New("bus: the server is older than nats-server 2.14")
+	// ErrSharedInboxTakesNoBatch is the refusal of every batch of a reply path whose inbox is under
+	// _INBOX. (DialReplyPath).
+	ErrSharedInboxTakesNoBatch = errors.New("bus: a session can answer on an inbox under _INBOX., so no fast batch goes from it")
 	// ErrBatchSubjectTooLong refuses an item whose subject fits a single publish's reply but not a batch's.
 	ErrBatchSubjectTooLong = errors.New("bus: the subject leaves a batch message's reply no room")
 )
@@ -101,9 +104,10 @@ func (e *BatchStopError) Error() string { return fmt.Sprintf("%s: %v", ErrBatchS
 
 func (e *BatchStopError) Is(target error) bool { return target == ErrBatchStopped }
 
-// BatchesNotAllowed reports a stop the gate made: the stream or its server takes no fast batch.
+// BatchesNotAllowed reports a stop made before the batch: the stream or its server takes no fast
+// batch, or the window's inbox is shared.
 func (e *BatchStopError) BatchesNotAllowed() bool {
-	return errors.Is(e.Cause, ErrStreamTakesNoBatch) || errors.Is(e.Cause, ErrServerTakesNoBatch)
+	return errors.Is(e.Cause, ErrStreamTakesNoBatch) || errors.Is(e.Cause, ErrServerTakesNoBatch) || errors.Is(e.Cause, ErrSharedInboxTakesNoBatch)
 }
 
 func (w *window) payloadLimit() int64 {
@@ -236,6 +240,9 @@ func (w *window) PublishBatchAsync(ctx context.Context, items []contracts.Envelo
 	}
 	if w.answers.isStopped() {
 		return refuse(ErrWindowStopped)
+	}
+	if w.sharedInbox {
+		return refuse(&BatchStopError{Cause: ErrSharedInboxTakesNoBatch})
 	}
 	if err := w.expired(); err != nil {
 		return refuse(err)

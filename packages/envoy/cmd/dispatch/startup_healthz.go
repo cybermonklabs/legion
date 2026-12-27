@@ -37,6 +37,7 @@ type outboxStatus interface {
 type outboxBody struct {
 	OutboxNATS    *bool   `json:"outbox_nats"`
 	OutboxInbox   *string `json:"outbox_inbox"`
+	OutboxShared  *bool   `json:"outbox_inbox_shared"`
 	OutboxRefused *string `json:"outbox_inbox_refused"`
 }
 
@@ -45,8 +46,8 @@ func outboxProbe(outbox outboxStatus) (ready bool, body outboxBody) {
 		return true, body
 	}
 	status := outbox.Status()
-	up, inbox := status.Up, replyPathStateName(status.State)
-	body.OutboxNATS, body.OutboxInbox = &up, &inbox
+	up, inbox, shared := status.Up, replyPathStateName(status.State), status.Shared
+	body.OutboxNATS, body.OutboxInbox, body.OutboxShared = &up, &inbox, &shared
 	if refused, ok := status.Settled.(bus.RefusedOutcome); ok {
 		body.OutboxRefused = &refused.Reason
 	}

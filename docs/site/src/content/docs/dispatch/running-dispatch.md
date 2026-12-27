@@ -545,7 +545,8 @@ otherwise, with `missing` naming each part that is not: `database`, `outbox_inbo
 does not check the release prerequisites again, and the file store does not decide readiness.
 NATS decides it only through the outbox's reply path: the outbox's own connection, its inbox and
 the subscription under that inbox that hears the stream's answers, which Dispatch's grant for
-`ENVOY_MACHINE_ID` admits. `/readyz` reads the reply path's last settled outcome directly, with
+`ENVOY_MACHINE_ID` admits. With that setting unset, the inbox is under `_INBOX.`, which the grant
+admits too, and the outbox sends no fast batch. `/readyz` reads the reply path's last settled outcome directly, with
 no cache, so it answers without waiting on NATS. A subscription the NATS server confirmed is
 ready; while the server's refusal is the last settled outcome, `missing` names `outbox_inbox`
 and the outbox sends nothing. Before any outcome has settled, a subscription sent and not yet
@@ -564,7 +565,7 @@ fields below; `/readyz` says why. After that, `/healthz` answers `200` when Post
 the outbox's reply path is ready, as `/readyz` reads it:
 
 ```json
-{"ok":true,"db":true,"nats":null,"outbox_nats":null,"outbox_inbox":null,"outbox_inbox_refused":null,"missing_streams":null,"files":null,"signin":null,"service_tokens":null,"github":null,"commit":null,"fleet_commit":null,"schema_version":121,"outbox_publisher":false}
+{"ok":true,"db":true,"nats":null,"outbox_nats":null,"outbox_inbox":null,"outbox_inbox_shared":null,"outbox_inbox_refused":null,"missing_streams":null,"files":null,"signin":null,"service_tokens":null,"github":null,"commit":null,"fleet_commit":null,"schema_version":121,"outbox_publisher":false}
 ```
 
 - `ok` is whether this server can serve requests: `db` is true and the outbox's reply path is
@@ -584,6 +585,8 @@ the outbox's reply path is ready, as `/readyz` reads it:
   `pending` (sent and not yet confirmed), `confirmed` or `refused`, or `null` when NATS is turned
   off. It decides `ok` and readiness only while no outcome has settled, when `pending` is not
   ready.
+- `outbox_inbox_shared` is `true` while `ENVOY_MACHINE_ID` is unset: the inbox is under `_INBOX.`, and
+  the outbox sends one publish at a time, with no fast batch.
 - `outbox_inbox_refused` is the server's refusal of that subscription while a refusal is the last
   settled outcome, or `null` otherwise and when NATS is turned off. While it is set, `/healthz`
   answers `503` with `ok: false`, `/readyz` answers `503`, and the outbox sends nothing. A
@@ -768,7 +771,7 @@ event that reaches the dead-letter threshold logs at ERROR however it was held.
 `envoy_dispatch_outbox_send_seconds` is a histogram, with no label, of the seconds from each acknowledged publish of the outbox's NATS client, to a topic or to a session's subject, to its answer, leaving out role forwards: a one-at-a-time publish counts once, and a fast batch counts twice, its first message and its commit.
 Its buckets run from 1 ms to 50 ms, each at most 1.25 times the one below, and are coarser above, so its median reads the round trip to NATS.
 `envoy_dispatch_outbox_windows_total` counts each run of one owner's topic publishes the outbox handed to a JetStream fast batch, labelled `outcome`: `batch` where the batch covered the run whole, `stopped` where it stopped or went unanswered part-way with some of it sent, and `one_at_a_time` where none of it was sent.
-`DISPATCH_OUTBOX_LANE_WINDOW` sets how many publishes a run holds: a whole number from 1 to 1000, default 200.
+`DISPATCH_OUTBOX_LANE_WINDOW` sets how many publishes a run holds: a whole number from 1 to 1000, default 200. While `ENVOY_MACHINE_ID` is unset, every publish goes alone, whatever this setting says.
 `1` sends one publish at a time and hands nothing to a batch; a window of `2` also never batches because a batch requires at least three sends; a value outside the permitted range refuses startup.
 A stopped run's rest goes again at once, one publish at a time.
 So does every event that may have been sent before, which is each one numbered no higher than the last event the server read once it had taken the publisher hold and each one it sent and has not marked published: on a stream with more than one copy a fast batch counts as stored a message the stream has not committed yet, where a single publish answers that it is still in process and the outbox backs it off.

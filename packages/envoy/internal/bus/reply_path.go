@@ -46,6 +46,7 @@ func (RefusedOutcome) replyOutcome() {}
 // ReplyPathStatus is the reply path's state as the probes read it.
 type ReplyPathStatus struct {
 	Up      bool           // a life of the current connection has begun and not ended (health's outbox_nats)
+	Shared  bool           // the inbox is under _INBOX., where sessions publish, so no window sends a fast batch
 	State   ReplyPathState // the current life's
 	Settled ReplyOutcome   // the last settled outcome across lives and connections
 }
@@ -109,6 +110,7 @@ type ReplyPath struct {
 	client     *Client
 	conn       replyConn
 	inbox      string
+	shared     bool
 	clk        clock.Clock
 	hooks      ReplyPathHooks
 	observer   *connectionObserver
@@ -151,19 +153,27 @@ type probeSub interface {
 	Unsubscribe() error
 }
 
-// DialReplyPath connects the outbox's own connection under inbox, never under _INBOX., with
+// SharedInbox is a fresh inbox under _INBOX., where the grant of every session publishes.
+func SharedInbox() string { return nats.NewInbox() }
+
+// DialReplyPath connects the outbox's own connection under inbox, with
 // nats.PermissionErrOnSubscribe in the client's connection settings, so every redial carries it,
 // and gives observe each acknowledged send's round trip (Client.ObserveAcknowledgedSends).
 //
-// It refuses, before any dial, an inbox QuotedAsItIs does not hold, whose refusal would never reach
-// the probe's own record.
+// Under an inbox beneath _INBOX. (SharedInbox) a session can answer a send in the stream's place,
+// and a fast batch takes any message on its inbox as the stream's answer, so every window of such a
+// reply path refuses each batch with nothing sent (ErrSharedInboxTakesNoBatch): its messages go by
+// single publishes.
+//
+// It refuses, before any dial, an empty inbox, all of _INBOX. itself, and an inbox QuotedAsItIs does
+// not hold, whose refusal would never reach the probe's own record.
 //
 // When the dial's first attempt connected, DialReplyPath returns once the first life's first probe
 // has run, at most connectTimeout and coreSendAnswerWait after the dial, so a caller never reads a
 // state from before that probe; a probe that has not settled by then leaves ReplyPending, which is
 // not ready. With NATS down it returns at once, ReplyNotSubscribed with nothing settled.
 func DialReplyPath(urls []string, inbox string, observe func(time.Duration), opts ...ConnectOption) (*ReplyPath, error) {
-	if inbox == "" || strings.HasPrefix(inbox+".", nats.InboxPrefix) {
+	if inbox == "" || strings.HasPrefix(nats.InboxPrefix, inbox) {
 		return nil, fmt.Errorf("bus: the reply path's inbox %q is not one of its own", inbox)
 	}
 	if !QuotedAsItIs(inbox) {
@@ -208,6 +218,7 @@ func openReplyPath(inbox string, clk clock.Clock, hooks ReplyPathHooks) *ReplyPa
 	ctx, cancel := context.WithCancel(context.Background())
 	rp := &ReplyPath{
 		inbox:   inbox,
+		shared:  strings.HasPrefix(inbox, nats.InboxPrefix),
 		clk:     clk,
 		hooks:   hooks,
 		ctx:     ctx,
@@ -247,7 +258,9 @@ func (rp *ReplyPath) awaitFirstProbe() {
 func (rp *ReplyPath) Status() ReplyPathStatus {
 	rp.mu.Lock()
 	defer rp.mu.Unlock()
-	return rp.rec.status()
+	status := rp.rec.status()
+	status.Shared = rp.shared
+	return status
 }
 
 // Connected is the fence of the outbox's sends: the subscription is confirmed in a life that is
@@ -285,9 +298,11 @@ func (rp *ReplyPath) ConnectionChanged() <-chan struct{} {
 // WindowUntil is Client.WindowUntil on the reply path's connection with Connected as the window's
 // fence: each publish and request of the window asks it immediately before its write, and each
 // batch before its first message, and a shut fence refuses the send with ErrReplyPathShut, nothing
-// sent. Probe asks nothing.
+// sent. Probe asks nothing. Under a shared inbox the window refuses each batch (DialReplyPath).
 func (rp *ReplyPath) WindowUntil(deadline func() time.Time) Sender {
-	return rp.client.fencedWindowUntil(deadline, rp.Connected)
+	w := rp.client.fencedWindowUntil(deadline, rp.Connected)
+	w.sharedInbox = rp.shared
+	return w
 }
 
 // Close ends the reply path's goroutine and closes its connection.

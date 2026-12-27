@@ -1,0 +1,165 @@
+package main
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"slices"
+	"strings"
+	"testing"
+
+	natsgo "github.com/nats-io/nats.go"
+
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
+)
+
+const fastBatchReplySuffix = ".$FI"
+
+// repliesOf is the reply subject of every send of written's events that sends has heard and no
+// earlier call read.
+func repliesOf(t *testing.T, admin *natsgo.Conn, sends *natsgo.Subscription, written []model.Event) []string {
+	t.Helper()
+	if err := admin.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	heard, _, err := sends.Pending()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var replies []string
+	for range heard {
+		msg, err := sends.NextMsgWithContext(testnats.Context(t))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var item contracts.Envelope
+		if err := json.Unmarshal(msg.Data, &item); err != nil {
+			t.Fatal(err)
+		}
+		if slices.ContainsFunc(written, func(event model.Event) bool { return fmt.Sprint(event.ID) == item.SourceEventID }) {
+			replies = append(replies, msg.Reply)
+		}
+	}
+	return replies
+}
+
+func requireNoBatchUnderASharedInbox(t *testing.T, path *bus.ReplyPath) {
+	t.Helper()
+	items := make([]contracts.Envelope, 3)
+	for i := range items {
+		id := fmt.Sprintf("shared-inbox-%d", i)
+		items[i] = contracts.Envelope{EventID: id, DedupeKey: id, Source: "dispatch", SourceEventID: id,
+			Topic: contracts.LegacyDispatchIssueSubject("T-2", "message.created"), Payload: `{}`}
+	}
+	outcome := testwait.Receive(t, "a batch asked of a shared inbox", path.WindowUntil(nil).PublishBatchAsync(t.Context(), items).Outcome)
+	var stopped *bus.BatchStopError
+	if !errors.As(outcome.Err, &stopped) || !errors.Is(stopped.Cause, bus.ErrSharedInboxTakesNoBatch) || outcome.Sent != 0 {
+		t.Fatalf("a batch asked of a shared inbox = %+v, want it refused with nothing sent", outcome)
+	}
+}
+
+// ENVOY_MACHINE_ID may be unset, and set and cleared between two starts on one database and one
+// stream that allows fast batches. A process without it takes NATS's answers under _INBOX. and sends
+// each publish alone; one with it takes them under the outbox's own inbox and sends a lane of 20
+// events as one fast batch. Each process ends with one event sent and not marked, and the next one
+// stores it once.
+func TestDispatchSendsInOrderWithAndWithoutItsMachineID(t *testing.T) {
+	t.Parallel()
+	const machine = "outbox-machine-id"
+	server, seed, _ := outboxInboxServer(t, machine, true)
+	database, broker := storetest.Open(t), events.NewBroker()
+	seedIssues(t, database,
+		`insert into projects (key, name, default_assignee) values ('TT', 'Test', 'alice')`,
+		`insert into issues (key, project_key, number, title, created_by, rank) values ('T-1', 'TT', 1, 'Test issue', '{"kind":"user","id":"alice"}', 'U')`,
+	)
+	admin := testnats.Connect(t, server.AdminURL)
+	t.Cleanup(admin.Close)
+	sends, err := admin.SubscribeSync(bus.NotificationTopicPrefix + ">")
+	if err != nil {
+		t.Fatal(err)
+	}
+	js, err := admin.JetStream(testnats.MaxWait(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var written []model.Event
+	for index, row := range []struct{ name, machine string }{
+		{"without the machine id", ""},
+		{"with the machine id", machine},
+		{"without the machine id again", ""},
+	} {
+		if !t.Run(row.name, func(t *testing.T) {
+			proxy := testnats.StartProxy(t, server.URL())
+			inbox, window := outboxReplies(row.machine, 200)
+			path, err := dialOutbox([]string{proxy.URL()}, testnats.SeedOnly(seed), inbox, nil)
+			if err != nil {
+				t.Fatalf("dial the outbox's reply path: %v", err)
+			}
+			t.Cleanup(path.Close)
+			awaitReplyPath(t, path, "the outbox's inbox confirmed", confirmedAndOpen)
+			shared := row.machine == ""
+			if health := requireOutboxReady(t, database, path, row.name); health["outbox_inbox_shared"] != shared {
+				t.Fatalf("/healthz %s reports outbox_inbox_shared %v, want %t", row.name, health["outbox_inbox_shared"], shared)
+			}
+			if shared {
+				requireNoBatchUnderASharedInbox(t, path)
+			}
+			startup := runOutboxOn(t, path, sharedClientAs(t, server.URL(), seed), database, broker, window)
+			sent := func(what string) {
+				t.Helper()
+				testwait.Until(t, what, func() (int, bool) { left := unsentEvents(t, database); return left, left == 0 })
+				requireStoredOnceInOrder(t, server.AdminURL, "T-1", written)
+			}
+			sent("the event the process before sent and did not mark, marked")
+			lane := laneEvents("T-1", fmt.Sprintf("run-%d", index), 20)
+			appendEvents(t, database, broker, lane)
+			written = append(written, lane...)
+			sent("the lane of 20 events sent")
+			replies := repliesOf(t, admin, sends, lane)
+			batches := map[string]int{}
+			for _, reply := range replies {
+				under, ok := strings.CutPrefix(reply, inbox+".")
+				if !ok {
+					t.Fatalf("a send of the lane is answered on %q, want a reply subject under %s", reply, inbox)
+				}
+				if strings.HasSuffix(reply, fastBatchReplySuffix) {
+					id, _, _ := strings.Cut(under, ".")
+					batches[id]++
+				}
+			}
+			response := httptest.NewRecorder()
+			startup.met.Handler().ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+			handed := strings.Contains(response.Body.String(), "envoy_dispatch_outbox_windows_total{")
+			switch {
+			case len(replies) != 40:
+				t.Fatalf("the lane went in %d sends, want 40", len(replies))
+			case shared && (len(batches) != 0 || handed):
+				t.Fatalf("the lane went in batches %v, a run handed to the bus as a batch %t; want each publish alone", batches, handed)
+			case !shared && (len(batches) != 1 || !handed):
+				t.Fatalf("the lane went in batches %v, want one fast batch of 40", batches)
+			}
+			info, err := js.StreamInfo(bus.Stream)
+			if err != nil {
+				t.Fatal(err)
+			}
+			answer := proxy.WithholdPublishAck(bus.Stream, info.State.LastSeq+1)
+			left := laneEvents("T-1", fmt.Sprintf("left-%d", index), 1)
+			appendEvents(t, database, broker, left)
+			written = append(written, left...)
+			testwait.Receive(t, "one more event stored with its answer withheld", answer.Held())
+		}) {
+			return
+		}
+		if left := unsentEvents(t, database); left != 1 {
+			t.Fatalf("setup: the process %s left %d events unmarked, want the one it had sent", row.name, left)
+		}
+	}
+}

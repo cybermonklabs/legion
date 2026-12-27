@@ -220,7 +220,7 @@ func runOutboxOn(t *testing.T, path *bus.ReplyPath, shared *bus.Client, database
 	ctx, cancel := context.WithCancel(t.Context())
 	serving := make(chan struct{})
 	close(serving)
-	startup := &startupState{ctx: ctx, boot: bootConfig{OutboxLaneWindow: window}, replyPath: path, natsClient: shared,
+	startup := &startupState{ctx: ctx, outboxLaneWindow: window, replyPath: path, natsClient: shared,
 		database: database, broker: broker, met: metrics.New(), serving: serving}
 	startup.startOutbox(startup.openOutboxPools())
 	t.Cleanup(func() {

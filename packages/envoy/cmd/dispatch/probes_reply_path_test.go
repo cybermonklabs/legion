@@ -32,35 +32,35 @@ func TestTheProbesFollowTheReplyPathsSettledOutcome(t *testing.T) {
 		{
 			name:  "no reply path, NATS off",
 			ready: true,
-			body:  `{"outbox_nats":null,"outbox_inbox":null,"outbox_inbox_refused":null}`,
+			body:  `{"outbox_nats":null,"outbox_inbox":null,"outbox_inbox_shared":null,"outbox_inbox_refused":null}`,
 		},
 		{
 			name:   "nothing settled, the subscription not yet sent while NATS is down",
 			status: &bus.ReplyPathStatus{State: bus.ReplyNotSubscribed},
 			ready:  true,
-			body:   `{"outbox_nats":false,"outbox_inbox":"not_subscribed","outbox_inbox_refused":null}`,
+			body:   `{"outbox_nats":false,"outbox_inbox":"not_subscribed","outbox_inbox_shared":false,"outbox_inbox_refused":null}`,
 		},
 		{
 			name:   "nothing settled, the subscription sent and not yet confirmed",
 			status: &bus.ReplyPathStatus{Up: true, State: bus.ReplyPending},
-			body:   `{"outbox_nats":true,"outbox_inbox":"pending","outbox_inbox_refused":null}`,
+			body:   `{"outbox_nats":true,"outbox_inbox":"pending","outbox_inbox_shared":false,"outbox_inbox_refused":null}`,
 		},
 		{
 			name:   "settled confirmed, the current life's subscription pending",
 			status: &bus.ReplyPathStatus{Up: true, State: bus.ReplyPending, Settled: bus.ConfirmedOutcome{}},
 			ready:  true,
-			body:   `{"outbox_nats":true,"outbox_inbox":"pending","outbox_inbox_refused":null}`,
+			body:   `{"outbox_nats":true,"outbox_inbox":"pending","outbox_inbox_shared":false,"outbox_inbox_refused":null}`,
 		},
 		{
 			name:   "settled refused",
 			status: &bus.ReplyPathStatus{Up: true, State: bus.ReplyRefused, Settled: bus.RefusedOutcome{Reason: refusal}},
-			body:   `{"outbox_nats":true,"outbox_inbox":"refused","outbox_inbox_refused":` + quoted(t, refusal) + `}`,
+			body:   `{"outbox_nats":true,"outbox_inbox":"refused","outbox_inbox_shared":false,"outbox_inbox_refused":` + quoted(t, refusal) + `}`,
 		},
 		{
 			name:   "the connection lost, ConfirmedOutcome settled",
 			status: &bus.ReplyPathStatus{State: bus.ReplyNotSubscribed, Settled: bus.ConfirmedOutcome{}},
 			ready:  true,
-			body:   `{"outbox_nats":false,"outbox_inbox":"not_subscribed","outbox_inbox_refused":null}`,
+			body:   `{"outbox_nats":false,"outbox_inbox":"not_subscribed","outbox_inbox_shared":false,"outbox_inbox_refused":null}`,
 		},
 	} {
 		t.Run(row.name, func(t *testing.T) {

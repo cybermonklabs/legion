@@ -197,7 +197,7 @@ func (c *Client) WindowUntil(deadline func() time.Time) Sender {
 // false refuses the send with ErrUnsent wrapping ErrReplyPathShut and nothing sent, and
 // BatchRefusals answers it so as the window's refusal. Probe asks nothing. WindowUntil leaves the
 // fence nil, and a nil fence asks nothing.
-func (c *Client) fencedWindowUntil(deadline func() time.Time, fence func() bool) Sender {
+func (c *Client) fencedWindowUntil(deadline func() time.Time, fence func() bool) *window {
 	return &window{client: c, deadline: deadline, fence: fence, newFastPublisher: newOrbitFastPublisher}
 }
 
@@ -205,6 +205,7 @@ type window struct {
 	client           *Client
 	deadline         func() time.Time
 	fence            func() bool
+	sharedInbox      bool
 	answers          answerBook
 	newFastPublisher func(jetstream.JetStream, ...jetstreamext.FastPublisherOpt) (fastPublisher, error)
 

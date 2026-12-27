@@ -43,9 +43,11 @@ func (state *startupState) connectMessageBus() (closeStream, closeNATS func()) {
 	} else {
 		sends := state.met.NewHistogram("envoy_dispatch_outbox_send_seconds",
 			"Seconds from each acknowledged send's hand-off to NATS to its answer, a fast batch's first message and its commit each one send", outboxSendBuckets)
+		inbox, laneWindow := outboxReplies(boot.MachineID, boot.OutboxLaneWindow)
+		state.outboxLaneWindow = laneWindow
 		outboxDialed := make(chan outboxDial, 1)
 		go func() {
-			path, err := dialOutbox(envoyConfig.Envoy.NatsURLs, env.lookup, boot.MachineID, func(d time.Duration) { sends.Observe(d.Seconds()) })
+			path, err := dialOutbox(envoyConfig.Envoy.NatsURLs, env.lookup, inbox, func(d time.Duration) { sends.Observe(d.Seconds()) })
 			outboxDialed <- outboxDial{path, err}
 		}()
 		var err error
@@ -131,9 +133,22 @@ type outboxDial struct {
 	err  error
 }
 
-func dialOutbox(urls []string, lookup func(string) (string, bool), machineID string, observe func(time.Duration), extra ...bus.ConnectOption) (*bus.ReplyPath, error) {
+// outboxReplies decides, from the machine id alone, the inbox the stream's answers to the outbox's
+// sends come under and how many of a lane's publishes go in one fast batch. With no machine id there
+// is no inbox that only Dispatch's grant admits: the answers come under _INBOX., where a session can
+// publish, so each publish goes alone, whatever DISPATCH_OUTBOX_LANE_WINDOW says, and the bus refuses
+// a batch there (bus.DialReplyPath).
+func outboxReplies(machineID string, laneWindow int) (inbox string, window int) {
+	if machineID != "" {
+		return natsgrant.DispatchOutboxInbox(machineID), laneWindow
+	}
+	slog.Warn("dispatch: " + machineIDSetting + " is unset, so the outbox takes NATS's answers under _INBOX. and sends one publish at a time, with no fast batch")
+	return bus.SharedInbox(), 1
+}
+
+func dialOutbox(urls []string, lookup func(string) (string, bool), inbox string, observe func(time.Duration), extra ...bus.ConnectOption) (*bus.ReplyPath, error) {
 	options := append(serverClient(bus.WithEnvironment(lookup), bus.WithName("dispatch-outbox")), extra...)
-	return bus.DialReplyPath(urls, natsgrant.DispatchOutboxInbox(machineID), observe, options...)
+	return bus.DialReplyPath(urls, inbox, observe, options...)
 }
 
 func serverBus() []bus.DialOption {
