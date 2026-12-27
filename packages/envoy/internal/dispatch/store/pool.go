@@ -1766,11 +1766,13 @@ func (p *Pool) SendBatch(ctx context.Context, batch *pgx.Batch) pgx.BatchResults
 	return p.pgxFor(ctx).SendBatch(ctx, batch)
 }
 
+const boundedReadSettings = `select set_config('transaction_read_only', 'on', true), set_config('statement_timeout', $1, true)`
+
 // SendBoundedRead sends the read sql in a read-only transaction of its own under a
 // statement_timeout of d, and hands back its results, which the caller closes. It takes no round
-// trip more than the read takes bare: at the present the settings go in the read's own pipeline
-// (QueueBoundedRead), and under a cut, whose statements each take a round trip, the transaction's
-// begin carries the bound.
+// trip more than the read takes bare: at the present both settings go in the read's own pipeline, in
+// one statement that binds d, since a text that held d would be prepared anew for each d, and under a
+// cut, whose statements each take a round trip, the transaction's begin carries the bound.
 func (p *Pool) SendBoundedRead(ctx context.Context, d time.Duration, sql string, args ...any) (pgx.BatchResults, error) {
 	if err := p.guard(ctx); err != nil {
 		return nil, err
@@ -1779,15 +1781,12 @@ func (p *Pool) SendBoundedRead(ctx context.Context, d time.Duration, sql string,
 		return p.sendBoundedReadAtCut(ctx, cut, d, sql, args)
 	}
 	batch := &pgx.Batch{}
-	QueueBoundedRead(batch, d)
-	settings := batch.Len()
+	batch.Queue(boundedReadSettings, strconv.FormatInt(StatementTimeout(d).Milliseconds(), 10))
 	batch.Queue(sql, args...)
 	results := p.pgxFor(ctx).SendBatch(ctx, batch)
-	for range settings {
-		if _, err := results.Exec(); err != nil {
-			_ = results.Close()
-			return nil, err
-		}
+	if _, err := results.Exec(); err != nil {
+		_ = results.Close()
+		return nil, err
 	}
 	return results, nil
 }

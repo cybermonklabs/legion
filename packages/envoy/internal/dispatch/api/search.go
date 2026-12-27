@@ -547,7 +547,6 @@ type searchMeaningForms struct {
 
 type searchMeaningForm struct {
 	text     *string
-	name     string
 	projects searchProjectScope
 	window   searchWindow
 	scope    meaningProjectScope
@@ -555,13 +554,13 @@ type searchMeaningForm struct {
 
 func (f *searchMeaningForms) forms() [7]searchMeaningForm {
 	return [...]searchMeaningForm{
-		{&f.meaningEvery, "meaningEvery", searchOneProject, searchSince, meaningEveryProject},
-		{&f.meaningScoped, "meaningScoped", searchOneProject, searchSince, meaningOneProject},
-		{&f.meaningJoined, "meaningJoined", searchOneProject, searchSince, meaningOneProjectJoined},
-		{&f.meaningSeveral, "meaningSeveral", searchSeveralProjects, searchSince, meaningSeveralProjects},
-		{&f.meaningSeveralJoined, "meaningSeveralJoined", searchSeveralProjects, searchSince, meaningSeveralProjectsJoined},
-		{&f.meaningJoinedUntil, "meaningJoinedUntil", searchOneProject, searchUntil, meaningOneProjectJoined},
-		{&f.meaningSeveralJoinedUntil, "meaningSeveralJoinedUntil", searchSeveralProjects, searchUntil, meaningSeveralProjectsJoined},
+		{&f.meaningEvery, searchOneProject, searchSince, meaningEveryProject},
+		{&f.meaningScoped, searchOneProject, searchSince, meaningOneProject},
+		{&f.meaningJoined, searchOneProject, searchSince, meaningOneProjectJoined},
+		{&f.meaningSeveral, searchSeveralProjects, searchSince, meaningSeveralProjects},
+		{&f.meaningSeveralJoined, searchSeveralProjects, searchSince, meaningSeveralProjectsJoined},
+		{&f.meaningJoinedUntil, searchOneProject, searchUntil, meaningOneProjectJoined},
+		{&f.meaningSeveralJoinedUntil, searchSeveralProjects, searchUntil, meaningSeveralProjectsJoined},
 	}
 }
 
@@ -2073,7 +2072,7 @@ func (s *server) runMeaningSearch(ctx context.Context, parameters searchParamete
 	}
 	degraded := ""
 	var arguments []any
-	vector, _, err := embedding.collect(deadline.Add(-searchEmbedWaitReserve))
+	vector, waited, err := embedding.collect(deadline.Add(-searchEmbedWaitReserve))
 	meaning := err == nil
 	if !meaning {
 		slog.Warn(searchEmbeddingUnavailableLine, "error", err)
@@ -2102,7 +2101,7 @@ func (s *server) runMeaningSearch(ctx context.Context, parameters searchParamete
 			arguments[number-1] = nil
 		}
 	}
-	if parameters.versions == nil || queue != nil {
+	if waited || queue != nil {
 		if _, err := tx.Exec(ctx, store.StatementTimeoutSetting(deadline.Sub(boundClock.Now()))); err != nil {
 			return displaymodel.SearchResponse{}, searchEndedAt(err, bound)
 		}
