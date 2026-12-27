@@ -650,13 +650,13 @@ func reverseOnce(ctx context.Context, tx *pg.MigrationTx, project string) (inver
 		if step.version == migrations.UpgradeRepair {
 			continue
 		}
-		if _, err := tx.Exec(ctx, step.wayBack); err != nil {
-			var guard *pgconn.PgError
-			if errors.As(err, &guard) && guard.Code == raiseException {
-				check.refused = append(check.refused, UpgradeFinding{Migration: step.version, Condition: guard.Message, Rows: 1, Issues: []string{}})
-				return check, &inverseRefusedError{check: check}
-			}
-			return check, fmt.Errorf("run the way back of %d: %w", step.version, err)
+		found, err := reverseVersion(ctx, tx, step)
+		if err != nil {
+			return check, err
+		}
+		if found != nil {
+			check.refused = append(check.refused, *found)
+			return check, &inverseRefusedError{check: check}
 		}
 		run.reach(ctx, "inverse:reversed:"+strconv.FormatInt(step.version, 10))
 	}
@@ -690,6 +690,20 @@ func reverseOnce(ctx context.Context, tx *pg.MigrationTx, project string) (inver
 	}
 	run.reach(ctx, "inverse:commit")
 	return check, nil
+}
+
+// reverseVersion runs one version's way back. A RAISE in it (SQLSTATE P0001) is that way back refusing
+// the downgrade: the finding names the version and the raise's message. Any other error is an
+// error, not a refusal.
+func reverseVersion(ctx context.Context, tx *pg.MigrationTx, step inverseStep) (*UpgradeFinding, error) {
+	if _, err := tx.Exec(ctx, step.wayBack); err != nil {
+		var guard *pgconn.PgError
+		if errors.As(err, &guard) && guard.Code == raiseException {
+			return &UpgradeFinding{Migration: step.version, Condition: guard.Message, Rows: 1, Issues: []string{}}, nil
+		}
+		return nil, fmt.Errorf("run the way back of %d: %w", step.version, err)
+	}
+	return nil, nil
 }
 
 type inverseRestoreStep struct {
