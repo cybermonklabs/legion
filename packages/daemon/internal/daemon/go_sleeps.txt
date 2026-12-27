@@ -6,9 +6,6 @@ automatic_upgrade_live_test.go 1 pending
 broker_boot_recovery_infra_live_test.go 1 pending
 broker_boot_recovery_live_test.go 2 pending
 busy_relaunch_live_test.go 4 pending
-check_states_live_ci_results_test.go 4 pending
-check_states_live_github_test.go 1 pending
-check_states_live_listener_test.go 1 pending
 claim_compaction_live_test.go 4 pending
 completion_rollback_live_test.go 3 pending
 controller_sweep_live_test.go 3 pending
