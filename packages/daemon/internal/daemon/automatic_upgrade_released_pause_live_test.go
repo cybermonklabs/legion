@@ -211,8 +211,12 @@ func (r *upgradeRun) bootReleasedPause(s *upgradeStep, binary, image string, wri
 		forward.ServeHTTP(w, req)
 		return true
 	})
+	brokerURL, err := url.Parse(r.broker.URL)
+	if err != nil || brokerURL.Hostname() == "" {
+		s.fail("the local Kind broker has no valid address: %v", err)
+	}
 	env := append(fixtureenv.Isolated(dir), "LEGION_LISTEN_FD=3", "HTTPS_PROXY="+proxy, "HTTP_PROXY="+proxy,
-		"NO_PROXY=127.0.0.0/8,localhost,::1,"+r.host, "SSL_CERT_FILE="+ca,
+		"NO_PROXY=127.0.0.0/8,localhost,::1,"+r.host+","+brokerURL.Host, "SSL_CERT_FILE="+ca,
 		"SSL_CERT_DIR="+os.Getenv("SSL_CERT_DIR"), "AGENT_SECRETS_URL="+r.broker.URL,
 		"AGENT_SECRETS_MACHINE_IDENTITY=kubernetes", "AGENT_SECRETS_MACHINE_TOKEN_FILE="+r.broker.TokenFile)
 	check := exec.CommandContext(testwait.Context(t), binary, "config", "check", "--config", path)
