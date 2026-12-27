@@ -4,7 +4,7 @@ import { isLiveSocketUrl } from "../../live-socket-watch";
 import { requestKey, type SentRequest } from "../known-misses";
 import { answerTo, type LiveClientFrame } from "../live-frames";
 import { REPLAYED_ROUTES, recordable } from "../recording";
-import { type Ask, type Endpoint, modelled, taken, UnmodelledQuery } from "./endpoint";
+import { type Answer, type Ask, type Endpoint, modelled, taken, UnmodelledQuery } from "./endpoint";
 import type { World, WorldInput } from "./world";
 import { world as aWorld } from "./world";
 
@@ -51,14 +51,15 @@ export function fixtured(pages: readonly Endpoint[], given: WorldInput = {}) {
             });
             return route.abort();
           }
+          let answer: Answer;
           try {
             modelled(endpoint, ask);
+            answer = endpoint.answer(world, ask);
           } catch (thrown) {
             if (!(thrown instanceof UnmodelledQuery)) throw thrown;
             refused.push(thrown.message);
             return route.abort();
           }
-          const answer = endpoint.answer(world, ask);
           return route.fulfill({
             body: JSON.stringify(answer.body),
             contentType: "application/json",
@@ -80,6 +81,7 @@ export function fixtured(pages: readonly Endpoint[], given: WorldInput = {}) {
       },
       { auto: true },
     ],
+    // biome-ignore lint/correctness/noEmptyPattern: the world takes no other fixture.
     world: async ({}, use) => {
       await use(aWorld(given));
     },

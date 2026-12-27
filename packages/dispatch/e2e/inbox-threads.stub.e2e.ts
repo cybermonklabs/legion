@@ -2,11 +2,12 @@
  *  The Inbox's thread rows: the Reply and Agent rows that stand in the one list
  *  beside the reader's open asks and approvals, and what the Type filter makes of them.
  *
- *  Each row reads what the page draws over one fixed list, so each runs against a recording
- *  rather than against a harness (packages/dispatch/e2e/stub/README.md, "The stubbed layer").
- *  Two rows of this family stayed in `inbox-threads.e2e.ts`, each with its reason written there.
+ *  Each row reads what the page draws over one fixed list. The deleted-root row states the one
+ *  thread it reads, answered by the fixtures' endpoints; the other two still run against a
+ *  recording (packages/dispatch/e2e/stub/README.md, "The stubbed layer"). Two rows of this family
+ *  stayed in `inbox-threads.e2e.ts`, each with its reason written there.
  *
- *  Three seeds, because the first row counts a whole Inbox of its own and the last reads one
+ *  Three worlds, because the first row counts a whole Inbox of its own and the last reads one
  *  thread whose root its author deleted.
  *
  *  Everything here is made up: this repository is public, so nothing names a real person, host or
@@ -17,7 +18,7 @@ import { expect } from "@playwright/test";
 import { CONTROL } from "../web/src/components/control-names";
 
 import { setLiveSessions } from "./agents";
-import { createAsk, createComment, createIssue, createProject, deleteComment } from "./api";
+import { createAsk, createIssue, createProject } from "./api";
 import { setPendingCredentialRequests } from "./fake-broker-helpers";
 import { control } from "./filters";
 import {
@@ -35,6 +36,9 @@ import {
 } from "./inbox-threads";
 import { openField } from "./inbox-view";
 import { measureLayout } from "./layout-measure";
+import { shellEndpoints } from "./stub/fixtures/endpoints/shell";
+import { fixtured } from "./stub/fixtures/fixtured";
+import { issue, postThread, project } from "./stub/fixtures/world";
 import { knownMisses } from "./stub/known-misses";
 import { stubbed } from "./stub/stub-test";
 
@@ -205,31 +209,41 @@ test("the Type filter counts and narrows the one list of asks, approvals, replie
 
 const LONG_LOGIN = "maximiliana-featherstonehaugh-cholmondeley-worthington-smythe";
 
-const deletedRoot = stubbed(async () => {
-  await setLiveSessions([THREAD_SESSION]);
-  await createProject({ key: "CORE", name: "Core" });
-  const issue = await createIssue({ project: "CORE", title: "Mirror replay" });
-  const root = await createComment(
-    issue.key,
-    { body: "The mirror replay note, soon withdrawn." },
-    { login: LONG_LOGIN }
-  );
-  await createComment(issue.key, { body: "Which mirror?", reply_to: root.id });
-  await createComment(
-    issue.key,
-    { body: "The nightly one.", reply_to: root.id },
-    { login: LONG_LOGIN }
-  );
-  await deleteComment(root.id, { login: LONG_LOGIN });
-  return { row: replyRowId(root.id) };
+const DELETED_ROOT = "019a2c02-0000-7000-8000-000000000001";
+const longLogin = { id: LONG_LOGIN, kind: "user" };
+
+const deletedRoot = fixtured(shellEndpoints, {
+  posts: [
+    postThread({
+      at: "2026-01-01T00:00:00.000Z",
+      author: longLogin,
+      body: "The mirror replay note, soon withdrawn.",
+      deletedBy: longLogin,
+      id: DELETED_ROOT,
+      issue: { ...issue({ key: "CORE-1", title: "Mirror replay" }), project: "CORE" },
+      kind: "comment",
+      readThrough: 1,
+      replies: [
+        {
+          author: { id: "alice", kind: "user" },
+          body: "Which mirror?",
+          id: "019a2c02-0000-7000-8000-000000000011",
+        },
+        { author: longLogin, body: "The nightly one.", id: "019a2c02-0000-7000-8000-000000000012" },
+      ],
+    }),
+  ],
+  projects: [project({ key: "CORE", name: "Core" })],
 });
 
 deletedRoot(
   "below 1280 px a deleted root's line ends in an ellipsis inside the row's title, however long the deleting name @phone",
-  async ({ page, scene }) => {
+  async ({ page }) => {
     await page.setViewportSize({ height: 844, width: 390 });
     await page.goto("/");
-    const line = page.locator(`[data-inbox-row="${scene.row}"] a [data-post-deleted]`);
+    const line = page.locator(
+      `[data-inbox-row="${replyRowId(DELETED_ROOT)}"] a [data-post-deleted]`
+    );
     await expect(line).toContainText(LONG_LOGIN);
     const cut = await line.evaluate((element) => {
       const link = element.closest("a");

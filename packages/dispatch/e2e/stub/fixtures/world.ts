@@ -34,6 +34,18 @@ export interface AskThread {
   readonly readThrough: string | null;
 }
 
+export interface PostThread {
+  readonly kind: "comment" | "message";
+  readonly id: string;
+  readonly issue: Issue & { readonly project: string };
+  readonly author: Actor;
+  readonly at: string;
+  readonly body: string;
+  readonly deleted: { readonly by: Actor; readonly at: string } | null;
+  readonly replies: readonly ThreadReply[];
+  readonly readThrough: string;
+}
+
 export interface World {
   readonly agentSessions: readonly unknown[];
   readonly asksBySession: readonly unknown[];
@@ -45,6 +57,7 @@ export interface World {
   readonly inbox: readonly unknown[];
   readonly credentialRequests: readonly unknown[];
   readonly threads: readonly AskThread[];
+  readonly posts: readonly PostThread[];
   readonly at: string;
 }
 
@@ -59,6 +72,7 @@ export interface WorldInput {
   readonly inbox?: readonly unknown[];
   readonly credentialRequests?: readonly unknown[];
   readonly threads?: readonly AskThread[];
+  readonly posts?: readonly PostThread[];
   readonly at?: string;
 }
 
@@ -84,6 +98,7 @@ export function world(given: WorldInput = {}): World {
     inbox: [],
     issues: [],
     pods: [],
+    posts: [],
     projects: [],
     signedInAs: person(),
     threads: [],
@@ -152,6 +167,38 @@ export function askThread(given: AskThreadInput): AskThread {
     options: given.options ?? [],
     question: given.question,
     readThrough: given.readThrough === 0 ? null : (replies[given.readThrough - 1]?.at ?? null),
+    replies,
+  };
+}
+
+export interface PostThreadInput {
+  readonly kind: PostThread["kind"];
+  readonly id: string;
+  readonly issue: Issue & { readonly project: string };
+  readonly author: Actor;
+  readonly at: string;
+  readonly body: string;
+  readonly replies: readonly Omit<ThreadReply, "at">[];
+  readonly readThrough: number;
+  readonly deletedBy?: Actor;
+}
+
+/** A comment or a message and its replies, one second apart, read through the `readThrough`th
+ *  reply (0 for the root alone). A deleted root went a second after the last reply. */
+export function postThread(given: PostThreadInput): PostThread {
+  const start = Date.parse(given.at);
+  const later = (seconds: number) => new Date(start + seconds * 1000).toISOString();
+  const replies = given.replies.map((reply, at) => ({ ...reply, at: later(at + 1) }));
+  return {
+    at: given.at,
+    author: given.author,
+    body: given.body,
+    deleted:
+      given.deletedBy === undefined ? null : { at: later(replies.length + 1), by: given.deletedBy },
+    id: given.id,
+    issue: given.issue,
+    kind: given.kind,
+    readThrough: replies[given.readThrough - 1]?.at ?? given.at,
     replies,
   };
 }
