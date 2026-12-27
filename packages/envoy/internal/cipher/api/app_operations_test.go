@@ -714,3 +714,115 @@ func TestAppOperationsHoldAScopedAccountToItsRepositories(t *testing.T) {
 		}
 	}
 }
+
+// A person and a service are refused where this route looks its caller up, before any binding:
+// 403 ACCOUNT_NOT_LISTED, with no request to GitHub and no new signature. The person presents the
+// credential a person holds, a Google identity token whose verified email is their own address,
+// which does name an account; the service presents the ServiceAccount token of the account it
+// runs as, and the same token is admitted as that service on a route that takes services, so it
+// is a service here and not a workload named one. The listed App caller is the positive control.
+//
+// What each check shows. The status and code of a refused answer are what catch an unintended
+// admission, since an admitted caller gets GitHub's answer. The count of requests the GitHub
+// stand saw catches work sent to GitHub behind a 403. The Cloud KMS count shows only that no
+// extra mint happened: the broker reuses the App token the binding check already signed
+// (secrets/githubapp_kms.go, kmsJWT holds it for eight minutes), so an admitted caller moves that
+// count by nothing, and the check that it is not zero is what says the counter counts. The one
+// request's bearer carries the App's id as its iss, which is what shows the admitted operation
+// went out as the App. No failure here prints a token or a header that carries one.
+//
+// This route has one admission path and no converted one in this change: appOperation reads no
+// policy snapshot, so these denials under a converted policy are not driven here and that half
+// stays unverified.
+func TestAppOperationsRefuseAPersonAndAServiceAtAdmission(t *testing.T) {
+	t.Parallel()
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	kms := kmssigntest.Start(t)
+	kms.AddVersion(policytest.FixtureKMSKeyVersion, key)
+	github := newAppGitHub(t)
+	value := policytest.TypeValue(policy.TypeGitHubAppKMS)
+	store := memory.New(policytest.TypeSecret(appSource, policy.OwnerShared, policy.TierAgent, policy.TypeGitHubAppKMS, value))
+	current := policytest.ProfiledCurrent(t, store, policytest.ProfilesFile(
+		`{"name": "GITHUB_READ", "source": "`+appSource+`", "github": {"accounts": ["acme", "ada"], "permissions": {"metadata": "read"}}}`))
+	githubApp := secrets.GitHubApp{Base: github.server.URL, KMS: &secrets.KMS{Signers: kms.Client()},
+		KMSKeyVersions: map[string]string{appSource: policytest.FixtureKMSKeyVersion}}
+	if err := githubApp.CheckValue(t.Context(), appSource, policy.TypeGitHubAppKMS, value); err != nil {
+		t.Fatalf("check the github-app-kms binding: %v", err)
+	}
+	github.reset()
+
+	directory := oidctest.New(t)
+	directoryKey := directory.PublishKey(t, "app-operations-google-key")
+	keys, err := oidc.NewKeys(t.Context(), directory.URL(), oidc.WithWaitArm(testwait.BoundArm(t)))
+	if err != nil {
+		t.Fatalf("oidc.NewKeys for Google: %v", err)
+	}
+	ts := newTestServerWith(t, func(d *api.Deps) {
+		d.APIAccounts[inCluster(appDaemonAccount)] = ciphertest.Caller(t, "legion-daemond")
+		d.Callers = append(d.Callers, googleCaller(t, directory.URL(), keys, machineAudience))
+		d.AppOperations = &appops.Executor{Policy: current, Store: store, GitHub: githubApp,
+			Bindings: map[string]appops.Binding{"legion-daemond": {Source: appSource, AppID: appID}}}
+	})
+	ask := func(bearer string) (int, []byte) {
+		t.Helper()
+		return ts.req(t, http.MethodPost, cipherappops.Path, map[string]string{"Authorization": "Bearer " + bearer},
+			map[string]any{"operation": wire.AppOperationGetApp})
+	}
+
+	const person = "ada@example.com"
+	claims := directory.Claims("sub-"+person, machineAudience)
+	claims["email"], claims["email_verified"] = person, true
+	claims["iat"] = time.Now().Add(-5 * time.Second).Unix()
+	claims["exp"] = time.Now().Add(20 * time.Minute).Unix()
+	personToken := directory.Mint(t, directoryKey, claims)
+	serviceToken := ts.accountToken(t, daemonAccount, "daemon-pod", 20*time.Minute)
+	// The same account and the same token, admitted as a service on a route that takes services.
+	if status, body := ts.releasePodSessions(t, serviceToken, map[string]any{"sessions": []string{"not-registered"}}); status != http.StatusOK {
+		t.Fatalf("the service route answered %d %s for %s; want the admission that makes it a service here", status, body, daemonAccount)
+	}
+
+	signed := len(kms.Asked())
+	if signed == 0 {
+		t.Fatal("the binding check asked Cloud KMS for no signature, so its count says nothing about what follows")
+	}
+	for _, row := range []struct{ what, token string }{
+		{"a person's own Google identity token", personToken},
+		{"the service's own ServiceAccount token", serviceToken},
+	} {
+		status, body := ask(row.token)
+		if status != http.StatusForbidden || decode[wireError](t, body).Code != "ACCOUNT_NOT_LISTED" {
+			t.Fatalf("%s answered %d %s, want 403 ACCOUNT_NOT_LISTED where the route looks its caller up", row.what, status, body)
+		}
+	}
+	if sent := github.requests(); len(sent) != 0 {
+		t.Fatalf("a refused caller sent GitHub %d requests, %v; want none", len(sent), sentRoutes(sent))
+	}
+	if asked := len(kms.Asked()); asked != signed {
+		t.Fatalf("a refused caller had Cloud KMS sign %d more times; want none", asked-signed)
+	}
+
+	status, body := ask(ts.accountToken(t, appDaemonAccount, "", 20*time.Minute))
+	if status != http.StatusOK {
+		t.Fatalf("the listed App caller answered %d %s, want GitHub's answer to its operation", status, body)
+	}
+	sent := github.requests()
+	if len(sent) != 1 || sent[0].method != http.MethodGet || sent[0].path != "/app" {
+		t.Fatalf("the listed App caller sent GitHub %d requests, %v; want one GET /app", len(sent), sentRoutes(sent))
+	}
+	if issuer := jwtIssuer(t, sent[0].bearer); issuer != appID {
+		t.Fatalf("the operation the stand saw carried a bearer whose iss is %q; want the App's id %s", issuer, appID)
+	}
+}
+
+// sentRoutes names each request a stand saw by its method and path alone: an appSeen also holds
+// the bearer that was sent, which no failure of this file prints.
+func sentRoutes(sent []appSeen) []string {
+	routes := make([]string, 0, len(sent))
+	for _, one := range sent {
+		routes = append(routes, one.method+" "+one.path)
+	}
+	return routes
+}

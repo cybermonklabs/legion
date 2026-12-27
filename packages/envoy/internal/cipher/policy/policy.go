@@ -906,6 +906,17 @@ func (secret Secret) approver() string {
 	return secret.Owner
 }
 
+// CredentialPolicies is the Cedar snapshot of one committed revision.
+type CredentialPolicies interface {
+	Revision() int64
+	Digest() string // SHA-256 in hexadecimal of the canonical rows
+	Rows() policyrev.Rows
+	Groups() []string // every group:<email> a policy in this revision names
+	Decide(action Action, name string, r Requester, l Lifetime, target Target, judgeAsked bool, groups record.Groups) (Decision, error)
+	JudgeSeconds(name string) (uint32, bool)
+	MaxGrant(name string) time.Duration
+}
+
 // Set is the policy as one load read it, or as a single name's reread left it (NewSet builds both).
 type Set struct {
 	// Head is the committed complete identity. Revision zero means this set has no committed
@@ -957,10 +968,11 @@ type Set struct {
 	// ReasonGitHubInstallationsNoProfile). Evaluate answers it ErrProfileRefused. Refused itself
 	// is keyed by store id, which Evaluate, holding no prefix, cannot form.
 	profileRefused map[string]Refusal
-	// groups is the group reader of the Current that published the set (Loader.Groups), which
-	// every decision on the set asks who is a member of a group, and nil for a set no Current
-	// published. It is in neither Version nor any digest: who is a member changes with no change
-	// of the policy's tags.
+	// groups is the group reader every decision on the set asks who is a member of a group: the
+	// Loader stamps its own on each set it loads (loadListed) and Current re-stamps the same
+	// reader on each set it publishes, so a set a Loader made carries it with no Current. It is
+	// in neither Version nor any digest: who is a member changes with no change of the policy's
+	// tags.
 	groups record.Directory
 	// rules is ProxyRules, built once with the set (setOf, apply), since the proxy reads it on
 	// every request and the release on every use of a grant.
@@ -1045,12 +1057,13 @@ type Pending struct {
 }
 
 // setOf rebuilds from: NewSet(from.Secrets) carrying from's Refused, Pending and versions, which
-// NewSet's Version leaves out, its raw source observations and its committed head, with the proxy
-// rules of profiles' kinds over the secrets it serves (Profiles.proxyRules) and the kinds the
-// profiles file declares (Profiles.Kinds). It reads no other field of from.
+// NewSet's Version leaves out, its raw source observations, its committed head and its group
+// reader, with the proxy rules of profiles' kinds over the secrets it serves
+// (Profiles.proxyRules) and the kinds the profiles file declares (Profiles.Kinds). It reads no
+// other field of from.
 func setOf(profiles Profiles, from *Set) *Set {
 	set := NewSet(from.Secrets)
-	set.Head, set.observed = from.Head, from.observed
+	set.Head, set.observed, set.groups = from.Head, from.observed, from.groups
 	set.Refused, set.Pending, set.versions = from.Refused, from.Pending, from.versions
 	set.rules, set.kinds = profiles.proxyRules(from.Secrets), profiles.Kinds()
 	return set

@@ -181,6 +181,7 @@ use_repo(
     "com_github_aws_smithy_go",
     "com_github_bazelbuild_buildtools",
     "com_github_blang_semver",
+    "com_github_cedar_policy_cedar_go",
     "com_github_coder_acp_go_sdk",
     "com_github_coreos_go_oidc_v3",
     "com_github_docker_docker",
