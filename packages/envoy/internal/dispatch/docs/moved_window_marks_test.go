@@ -14,7 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// movedWindowsProcess is a process of this build over database, with the embedder its queue calls.
 type movedWindowsProcess struct {
 	database *store.Store
 	service  *Service
@@ -26,8 +25,6 @@ func newMovedWindowsProcess(t *testing.T, database *store.Store) movedWindowsPro
 	return movedWindowsProcess{database, blockIndexProcess(t, database, ""), &countedEmbedder{texts: map[string]int{}}}
 }
 
-// settle runs the queue, the moved posts' tick and the block index, in the order that lets each
-// see what the one before it left, until none has work.
 func (p movedWindowsProcess) settle(t *testing.T) {
 	t.Helper()
 	for range 30 {
@@ -48,8 +45,6 @@ func (p movedWindowsProcess) settle(t *testing.T) {
 	t.Fatal("30 rounds of the ticks and the queue left work")
 }
 
-// requireWindows fails t, naming what, unless post id holds on kind's side a window that starts at
-// each of suffixes and no other, each embedded at its text, the last holding word.
 func (p movedWindowsProcess) requireWindows(t *testing.T, what, kind, id, word string, suffixes ...string) {
 	t.Helper()
 	windows := postWindowsOf(t, p.database.Pool, kind, id)
@@ -67,7 +62,6 @@ func (p movedWindowsProcess) requireWindows(t *testing.T, what, kind, id, word s
 	}
 }
 
-// owesWindows is whether post id's block state on kind's side marks its windows owed.
 func (p movedWindowsProcess) owesWindows(t *testing.T, kind, id string) bool {
 	t.Helper()
 	var owed bool

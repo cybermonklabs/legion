@@ -310,9 +310,8 @@ type liveAheadDocuments map[string]owedDocument
 // the same id, whose rows owe an index where the message's owe one, and the mirror carries what the
 // comment's drain writes to the message, its windows apart. The item blocks run after the block
 // grammar's items, so an item that batch indexed, blocks included, is no longer owed, and before
-// the windows, so an
-// item either batch indexed - which leaves its windows to this arm (refs.ItemIndexing.Queue) -
-// is windowed by this tick rather than the next; the whole grammar's sources run after them, so
+// the windows, so an item either batch indexed - which leaves its windows to this arm
+// (refs.ItemIndexing.Queue) - is windowed by this tick rather than the next; the whole grammar's sources run after them, so
 // an item it would index the blocks of again is indexed once by each queue that holds it rather
 // than twice by one. A document that batch owes an index is indexed by the documents batch,
 // which owns that index, in this tick when it was already owed and in the next otherwise. The
