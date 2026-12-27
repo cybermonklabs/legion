@@ -103,6 +103,9 @@ func (m *messageRelay) inspectAndClaim(ctx context.Context) (relayAttemptState, 
 func (m *messageRelay) resolve(ctx context.Context) ResolvedMention {
 	route := messageTarget(m.message.Target)
 	if m.read.SessionID != "" {
+		if refused, denied := m.s.pinnedRoleRefusal(ctx, messageWriter(m.message), route); denied {
+			return ResolvedMention{Target: route, Delivery: m.read.Delivery, ResolveError: refused}
+		}
 		route = "session:" + m.read.SessionID
 	}
 	return m.s.resolveMentionTarget(ctx, messageWriter(m.message), route, m.read.Delivery)

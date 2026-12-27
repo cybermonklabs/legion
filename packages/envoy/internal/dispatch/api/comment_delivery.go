@@ -428,6 +428,9 @@ func (s *server) mentionResolutionFor(
 		resumed.ResolveError = *pending.ResolveError
 	}
 	if pending.SessionID != nil {
+		if refused, denied := s.pinnedRoleRefusal(ctx, writer, target.Target); denied {
+			return ResolvedMention{Target: target.Target, Delivery: pending.Delivery, ResolveError: refused}, &refused
+		}
 		recheck := s.resolveMentionTarget(ctx, writer, "session:"+*pending.SessionID, pending.Delivery)
 		resumed.SessionID = recheck.SessionID
 		resumed.ResolveError = recheck.ResolveError

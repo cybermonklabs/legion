@@ -138,6 +138,19 @@ func (s *server) roleReach(ctx context.Context, writer postWriter, token string)
 	return role, known, s.writerSeesProject(ctx, writer, token, project)
 }
 
+// pinnedRoleRefusal judges a role target whose attempt already names a session, so a retry asks
+// again what the first send asked: may this writer reach the role's project.
+func (s *server) pinnedRoleRefusal(ctx context.Context, writer postWriter, target string) (string, bool) {
+	token, ok := strings.CutPrefix(target, "role:")
+	if !ok {
+		return "", false
+	}
+	if _, _, reached := s.roleReach(ctx, writer, token); reached {
+		return "", false
+	}
+	return listenerwire.NoRoleHolderError(token), true
+}
+
 type legionRole struct {
 	token, project, issue, role string
 }
