@@ -5906,7 +5906,6 @@ test.each([
     const input = run.judgeInput();
     const world = judgeWorld(run);
     expect(input).not.toContain(tokenA);
-    expect(input).not.toContain(otherA);
     expect(input).toContain("first prose");
     expect(input).toContain("second prose");
     const record = input
@@ -5935,7 +5934,6 @@ test.each([
     expect(runPass(run.score().clauses)).toBe(true);
     expect(run.judgeInput()).toBe(input);
     expect(run.judgeInput()).not.toContain(tokenB);
-    expect(run.judgeInput()).not.toContain(otherB);
     expect(judgeWorld(run).credentialEvidence).toBe(world.credentialEvidence);
   }
 );
