@@ -3690,7 +3690,7 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/daemon:daemon_test	go	["TestARetargetedPullRequestIsFollowedOnTheBaseGitHubNames"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_23","go",["TestARetargetedPullRequestIsFollowedOnTheBaseGitHubNames"]]
 //packages/daemon/internal/daemon:daemon_test	go	["TestARetireLookRowMatchesBeforeAndAfterEviction"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_96","go",["TestARetireLookRowMatchesBeforeAndAfterEviction"]]
 //packages/daemon/internal/daemon:daemon_test	go	["TestARetireTaskRowMatchesBeforeAndAfterEviction"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_95","go",["TestARetireTaskRowMatchesBeforeAndAfterEviction"]]
-//packages/daemon/internal/daemon:daemon_test	go	["TestARetiredAlertKindReachesNoController"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_110","go",["TestAnAlertWithAnAlertTopicReachesNoController"]]
+//packages/daemon/internal/daemon:daemon_test	go	["TestARetiredAlertKindReachesNoController"]	120	["//packages/daemon/internal/daemon:daemon_test","go",["TestAnAlertWithAnAlertTopicReachesNoController"]]
 //packages/daemon/internal/daemon:daemon_test	go	["TestARetiredArchitectRouteQueuesNothing"]	120	["//packages/daemon/internal/daemon:daemon_test","go",["TestAStoppedRootArchitectLadderIsAnAlertAndNeverReachesTheController"]]
 //packages/daemon/internal/daemon:daemon_test	go	["TestARetriedAgentCarriesItsNews"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_8","go",["TestARetriedAgentCarriesItsNews"]]
 //packages/daemon/internal/daemon:daemon_test	go	["TestARetriedReviewerOfANextChangeFailsAsOnMain"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_41","go",["TestARetriedReviewerOfANextChangeFailsAsOnMain"]]
@@ -3829,7 +3829,7 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/daemon:daemon_test	go	["TestATerminalAttemptLeavesLaterChildrenSIGTTOUsDefault"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_51","go",["TestATerminalAttemptLeavesLaterChildrenSIGTTOUsDefault"]]
 //packages/daemon/internal/daemon:daemon_test	go	["TestATmuxPanesDispatchBearerIsNeverTheDaemonsTradedToken"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_55","go",["TestATmuxPanesDispatchBearerIsNeverTheDaemonsTradedToken"]]
 //packages/daemon/internal/daemon:daemon_test	go	["TestATodoReadingUsesItsNewestBoundedSourceWithoutLosingLinks"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_31","go",["TestATodoReadingUsesItsNewestBoundedSourceWithoutLosingLinks"]]
-//packages/daemon/internal/daemon:daemon_test	go	["TestATopicPublishKeepsEachAddressedControllerMessagesOwnKey"]	120	["//packages/daemon/internal/daemon:daemon_test","go",["TestATopicPublishKeepsEachControllerNoticesOwnKey"]]
+//packages/daemon/internal/daemon:daemon_test	go	["TestATopicPublishKeepsEachAddressedControllerMessagesOwnKey"]	120	["//packages/daemon/internal/daemon:daemon_test","go",["TestATickAndATreeStalledNoticeGoToTheControllersRoleTopic"]]
 //packages/daemon/internal/daemon:daemon_test	go	["TestATotalsReadEndsAtItsBoundWhileItsAgentsWriterIsHeld"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_65","go",["TestATotalsReadEndsAtItsBoundWhileItsAgentsWriterIsHeld"]]
 //packages/daemon/internal/daemon:daemon_test	go	["TestATreeCloseNamingAnAgentClosesThatClaimAndCleansUp"]	120	-
 //packages/daemon/internal/daemon:daemon_test	go	["TestAVerifyingIssuesCloseReadWhileTheBootReadsItsLinksWaitsForTheRead"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_73","go",["TestAVerifyingIssuesCloseReadWhileTheBootReadsItsLinksWaitsForTheRead"]]
@@ -4077,7 +4077,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/daemon:daemon_test	go	["TestNoNewsOnlyStartIsQueuedBehindATaskTheHolderHasNotTaken"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_75","go",["TestNoNewsOnlyStartIsQueuedBehindATaskTheHolderHasNotTaken"]]
 //packages/daemon/internal/daemon:daemon_test	go	["TestNoReaderConfirmationAllowsLeftPodClose"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_6","go",["TestNoReaderConfirmationAllowsLeftPodClose"]]
 //packages/daemon/internal/daemon:daemon_test	go	["TestNoReaderConfirmationAllowsNonbreakingReplacement"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_7","go",["TestNoReaderConfirmationAllowsNonbreakingReplacement"]]
-//packages/daemon/internal/daemon:daemon_test	go	["TestNoReaderConfirmationPreservesThePausesFence"]	120	["//packages/daemon/internal/daemon:daemon_test","go",["TestNoReaderConfirmationPreservesPauseAndAllHeadsFences"]]
 //packages/daemon/internal/daemon:daemon_test	go	["TestNoReaderLeftPodCloseNotifiesItsArchitectOnce"]	120	["//packages/daemon/internal/daemon:daemon_test","go",["TestNoReaderLeftPodCloseNotifiesBothOnce"]]
 //packages/daemon/internal/daemon:daemon_test	go	["TestNoReaderNonbreakingRoundNotifiesItsArchitectOnce"]	120	["//packages/daemon/internal/daemon:daemon_test","go",["TestNoReaderNonbreakingRoundNotifiesBothOnce"]]
 //packages/daemon/internal/daemon:daemon_test	go	["TestNoReaderNoticeWaitsForItsRecipient"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_104","go",["TestNoReaderNoticeWaitsForItsRecipient"]]
@@ -7227,7 +7226,7 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/record:record_test	go	["TestTheCloseJudgeAnswersARowItsTermAnswers"]	300	-
 //packages/daemon/internal/record:record_test	go	["TestTheCloseJudgeMeetsTheRuleCases"]	300	-
 //packages/daemon/internal/record:record_test	go	["TestTheCloseNeverClosesOverAnUnmergedHead"]	300	-
-//packages/daemon/internal/record:record_test	go	["TestTheClosedCheckFailedNoticeIsAnArchitectNotice"]	300	-
+//packages/daemon/internal/record:record_test	go	["TestTheClosedCheckFailedNoticeIsAnArchitectNotice"]	300	["//packages/daemon/internal/record:record_test","go",["TestTheClosedCheckFailedNoticeIsTheControllersAlone"]]
 //packages/daemon/internal/record:record_test	go	["TestTheConfirmationIsUsedOnce"]	300	-
 //packages/daemon/internal/record:record_test	go	["TestTheCopyChangesOnlyOnANewerReading"]	300	-
 //packages/daemon/internal/record:record_test	go	["TestTheCopyIndexesItsParentColumn"]	300	-

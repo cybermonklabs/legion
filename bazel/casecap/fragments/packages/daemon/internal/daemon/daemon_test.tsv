@@ -920,7 +920,6 @@
 ["TestNoNewsOnlyStartIsQueuedBehindATaskTheHolderHasNotTaken"]	120
 ["TestNoReaderConfirmationAllowsLeftPodClose"]	120
 ["TestNoReaderConfirmationAllowsNonbreakingReplacement"]	120
-["TestNoReaderConfirmationPreservesThePausesFence"]	120
 ["TestNoReaderLeftPodCloseNotifiesItsArchitectOnce"]	120
 ["TestNoReaderNonbreakingRoundNotifiesItsArchitectOnce"]	120
 ["TestNoReaderNoticeWaitsForItsRecipient"]	120
