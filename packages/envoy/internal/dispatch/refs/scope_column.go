@@ -167,7 +167,7 @@ func (scope loaderScopeAccess) commentStepJoins() string {
 	return commentOwnScopeJoin + `
 		cross join lateral (select ` + scope.askHidden() + ` as ask_hidden offset 0) scope_ask
 		cross join lateral (select ` + commentOwnScopeOf(`case when scope_ask.ask_hidden then null::uuid else `+askScope+` end`) + ` as own_doc,
-			case when ` + scope.replyHidden() + ` then null::uuid else c.reply_to end as reply_to offset 0) scope_step`
+			c.reply_to as reply_to offset 0) scope_step`
 }
 
 func (scope loaderScopeAccess) commentBlocked() string {
@@ -198,7 +198,7 @@ func (scope loaderScopeAccess) commentWalk(start string) string {
 			from walk w
 			join comments c on c.id = w.reply_to ` + joins + `
 			where w.own_doc is null and not w.blocked and w.reply_to is not null
-			  and not (w.reply_to = any(w.path))` + readable + `
+			  and not (w.reply_to = any(w.path)) and ` + scope.visible("comment", `c.id::text`) + `
 		),
 		ending as (select * from walk order by depth desc limit 1),
 		resolved as (
