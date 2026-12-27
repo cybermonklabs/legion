@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "anchored", "go_binary", "go_library", "go_tagged_test", "go_test")
+load("//bazel/go:defs.bzl", "anchored", "go_binary", "go_library", "go_tagged_test", "go_test", "go_test_part")
 
 # gazelle:build_tags cipher_test_time_unit
 # gazelle:build_tags multiprocess
@@ -115,6 +115,10 @@ go_binary(
     x_defs = {"github.com/sjawhar/envoy/internal/cipher/config.uppercaseNamesDefault": "off"},
 )
 
+_WEBSOCKET_BOUND = "TestTheBinaryEndsARevokedGrantsWebSocketWithinFifteenSeconds"
+
+_HOLDER_BOUND = "TestARevocationStopsEveryHolderWithinTenSeconds"
+
 _CIPHERD_BINARIES = [
     {
         "binaries": [{
@@ -172,6 +176,7 @@ go_test(
         "airlock_mint_live_test.go",
         "airlock_reread_test.go",
         "airlock_settings_test.go",
+        "airlock_tls_test.go",
         "answer_record_test.go",
         "app_operations_check_test.go",
         "approval_page_test.go",
@@ -227,6 +232,7 @@ go_test(
         "policyhead_test.go",
         "principal_record_test.go",
         "private_secret_test.go",
+        "profilescheck_alias_test.go",
         "profilescheck_kinds_test.go",
         "profilescheck_load_test.go",
         "profilescheck_minted_test.go",
@@ -270,6 +276,13 @@ go_test(
         "watchdog_test.go",
         "workflow_exchange_test.go",
     ],
+    args = [
+        "-test.skip",
+        anchored([
+            _HOLDER_BOUND,
+            _WEBSOCKET_BOUND,
+        ]),
+    ],  # keep
     check = "//packages/envoy/scripts:database_skips_check",  # keep
     data = glob(["testdata/**"]) + [
         ":cipherd",  # keep
@@ -442,4 +455,28 @@ go_tagged_test(
     deadline = 60,
     shards = 2,
     tag = "multiprocess",
+)
+
+# keep
+go_test_part(
+    name = "cipherd_websocket_bound_test",
+    size = "small",
+    of = "cipherd_test",
+    args = [
+        "-test.run",
+        anchored([_WEBSOCKET_BOUND]),
+    ],
+    check = "//packages/envoy/scripts:database_skips_check",
+)
+
+# keep
+go_test_part(
+    name = "cipherd_holder_bound_test",
+    size = "small",
+    of = "cipherd_test",
+    args = [
+        "-test.run",
+        anchored([_HOLDER_BOUND]),
+    ],
+    check = "//packages/envoy/scripts:database_skips_check",
 )

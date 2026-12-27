@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+    A merger can declare a wait after GitHub refuses to queue its pull request, even if the
+    merger already recorded its handoff. The wait can bring back the released session so it
+    can retry when the required check passes.
+time: 2026-12-25T04:22:37Z
+custom:
+    Issue: INFRA-3570

@@ -1,16 +1,26 @@
+import { Database } from "bun:sqlite";
 import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { linkOmpNatives } from "@legion/pi-shared/test/omp-natives";
-import { keepParseCache, keptParseCache } from "@legion/pi-shared/test/omp-parse-cache";
+import {
+  fillNativesCache,
+  linkTree,
+  parseCachePath,
+  writeBuiltSize,
+} from "@legion/pi-shared/test/omp-natives";
+import { keepParseCache } from "@legion/pi-shared/test/omp-parse-cache";
 
-const binary = process.env.LEGION_TEST_OMP;
-if (!binary) throw new Error("Oh My Pi cache setup requires the pinned binary (LEGION_TEST_OMP)");
+const [output] = process.argv.slice(2);
+if (!output)
+  throw new Error("usage: bun packages/pi-legion/test/prewarm-omp.ts <output directory>");
+const binary = Bun.which("omp");
+if (!binary) throw new Error("Oh My Pi cache setup finds no omp on PATH");
 
 const home = await mkdtemp(path.join(tmpdir(), "pi-legion-warm-"));
 try {
   await mkdir(path.join(home, ".omp", "agent"), { recursive: true });
-  await linkOmpNatives(binary, home);
+  const cache = await fillNativesCache(path.resolve(output), binary);
+  await linkTree(cache, path.join(home, ".omp", "natives"));
   const probe = Bun.spawn(
     [
       binary,
@@ -43,7 +53,27 @@ try {
   );
   const [code, stderr] = await Promise.all([probe.exited, new Response(probe.stderr).text()]);
   if (code !== 0) throw new Error(`Oh My Pi cache setup exited ${code}: ${stderr}`);
-  await keepParseCache(await keptParseCache(binary), home);
+  const kept = parseCachePath(cache);
+  await keepParseCache(kept, home);
+  if (!(await Bun.file(kept).exists())) {
+    throw new Error(
+      `Oh My Pi's start kept no parse of the plugins, so the built cache would hold no ${path.basename(kept)}`
+    );
+  }
+  orderRowsForIdenticalBuilds(kept);
+  await writeBuiltSize(cache, binary);
 } finally {
   await rm(home, { recursive: true, force: true });
+}
+
+function orderRowsForIdenticalBuilds(parseCache: string): void {
+  const database = new Database(parseCache);
+  try {
+    database.run("CREATE TEMP TABLE parsed AS SELECT * FROM extension_parse_cache");
+    database.run("DELETE FROM extension_parse_cache");
+    database.run("INSERT INTO extension_parse_cache SELECT * FROM parsed ORDER BY cache_key");
+    database.run("VACUUM");
+  } finally {
+    database.close();
+  }
 }
