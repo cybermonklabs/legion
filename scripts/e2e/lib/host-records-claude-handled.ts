@@ -13,12 +13,13 @@ const HOUR_MS = 3_600_000;
 const tag = (name: string): string => `HOST-RECORDS-${name}-${randomUUID()}`;
 const header = (delivery: Json, name: string): string => [delivery.headers[name]].flat()[0];
 
-export async function follow(scenarios: Scenarios, host: Host, topic: string): Promise<void> {
-  const done = await host.promptStarted(`HOST-RECORDS-FOLLOW:${topic}`);
-  await until(`the subscription to ${topic}`, async () => {
-    const interests = await scenarios.relay.get(scenarios.rig.listener, `/v1/interests/${host.id}`);
-    return interests.topics?.includes(topic) ? true : undefined;
-  });
+export async function interests(scenarios: Scenarios, host: Host): Promise<string[]> {
+  return (await scenarios.relay.get(scenarios.rig.listener, `/v1/interests/${host.id}`)).topics ?? [];
+}
+
+export async function follow(scenarios: Scenarios, host: Host, topic: string, leave = false): Promise<void> {
+  const done = await host.promptStarted(`HOST-RECORDS-${leave ? "UNFOLLOW" : "FOLLOW"}:${topic}`);
+  await until(`the listener to ${leave ? "drop" : "take"} the follow of ${topic}`, async () => (await interests(scenarios, host)).includes(topic) !== leave ? true : undefined);
   await done();
 }
 
@@ -42,14 +43,14 @@ export async function handled(scenarios: Scenarios, host: Host, name: string): P
   return { words, delivery, completion: await settled(scenarios, host, delivery) };
 }
 
-async function repeated(scenarios: Scenarios, host: Host, { words, delivery }: Pick<Handled, "words" | "delivery">, expected = 1): Promise<void> {
+export async function repeated(scenarios: Scenarios, host: Host, { words, delivery }: Pick<Handled, "words" | "delivery">, expected = 1): Promise<void> {
   const floor = scenarios.relay.deliveries.length;
   await scenarios.relay.replay(delivery, host.id);
   await scenarios.relay.done(await scenarios.relay.delivery(host.id, words, floor));
   assert.equal(await rows(host, words), expected, "A repeat at a new sequence changed the conversation");
 }
 
-async function handed(scenarios: Scenarios, host: Host, data: string, words: string, expected: number): Promise<void> {
+export async function handed(scenarios: Scenarios, host: Host, data: string, words: string, expected: number): Promise<void> {
   await scenarios.relay.done(await scenarios.relay.deliverDirectly(host.id, data));
   assert.equal(await rows(host, words), expected, "The host's own decision on a frame changed the conversation");
 }

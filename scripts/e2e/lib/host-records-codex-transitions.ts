@@ -8,6 +8,7 @@ import type { Rollout } from "./host-records-codex-rollout";
 import { deleteRecords, dispatchDatabase, marker, type CodexScenarios, type Sent } from "./host-records-codex-scenarios";
 import { command, type Json, jsonl, record, Refusal, until } from "./host-records-runtime";
 import { newEventsAfterRestore } from "./host-records-transitions";
+import { returnAndBack } from "./host-records-return";
 import { unreadLosses } from "./host-records-unread-losses";
 
 async function dispatchSql(scenarios: CodexScenarios, sql: string): Promise<Json[]> {
@@ -93,6 +94,42 @@ export async function legacyTakeover(scenarios: CodexScenarios, dir: string): Pr
   await scenarios.handled(host, marker("after-the-upgrade"));
   assert.deepEqual([turnsPath, replayPath].map((path) => readFileSync(path, "utf8")), left, "An old writer still changes the base release's files");
   await host.capture("upgraded");
+}
+
+export async function returned(scenarios: CodexScenarios, dir: string): Promise<void> {
+  const { relay, install } = scenarios;
+  const { base, head } = install;
+  if (base === undefined) throw new Refusal("upgrade/return-and-back requires --base <40-hex commit>");
+  const host = scenarios.host(join(dir, "returned"));
+  await host.start(base);
+  await returnAndBack({
+    relay,
+    session: () => host.id,
+    handle: async (label, from) => {
+      const sent = await scenarios.send(host, marker(label), from === "person" ? "person" : "card");
+      await scenarios.shown(host, sent.words);
+      await relay.done(sent.delivery);
+      await host.idle();
+      return sent;
+    },
+    changeBuild: async (build, between) => {
+      await host.capture(`before-${build}-${host.generation}`);
+      await host.kill();
+      await between?.();
+      await host.installPlugin(build === "base" ? base : head, "upgrade");
+      await host.resume();
+      await host.idle();
+    },
+    follow: (topic) => host.follow(topic),
+    unfollow: (topic) => host.follow(topic, true),
+    interests: () => host.interests(),
+    shown: (words, expected) => scenarios.shown(host, words, expected),
+    again: async (sent) => {
+      await scenarios.repeated(host, sent);
+      await scenarios.handed(host, sent.delivery.data, sent.words, 1);
+    },
+  });
+  await host.capture("returned-and-back");
 }
 
 async function broughtTo(scenarios: CodexScenarios, fork: CodexHost, sent: Pick<Sent, "words" | "delivery">, expected: number): Promise<void> {

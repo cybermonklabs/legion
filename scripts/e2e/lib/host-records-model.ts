@@ -28,16 +28,18 @@ export class Model {
         const words = text(last?.content);
         const hold = [...this.held].find(([marker]) => words.includes(marker))?.[1];
         const tools: Json[] = input.tools ?? [];
-        const setup = /HOST-RECORDS-FOLLOW:(\S+)/.exec(text(prompt?.content));
+        const setup = /HOST-RECORDS-(FOLLOW|UNFOLLOW):(\S+)/.exec(text(prompt?.content));
+        const wanted = setup?.[1] === "UNFOLLOW" ? "envoy_unsubscribe" : "envoy_subscribe";
+        const isWanted = (name = ""): boolean => name === wanted || name.endsWith(`__${wanted}`);
         const result = isToolResult(last);
         const previousAssistant = result ? [...messages].reverse().find((message: Json) => message.role === "assistant") : undefined;
-        const subscribed = Array.isArray(previousAssistant?.content) && previousAssistant.content.some((part: Json) => part.type === "tool_use" && /(?:^|__)envoy_subscribe$/.test(part.name ?? ""));
-        const subscribeTool = setup && !subscribed ? tools.find((item: Json) => /(?:^|__)envoy_subscribe$/.test(item.name)) : undefined;
-        const searchTool = setup && !result && !subscribeTool ? tools.find((item: Json) => item.name === "ToolSearch") : undefined;
-        const tool = subscribeTool ?? searchTool;
+        const called = Array.isArray(previousAssistant?.content) && previousAssistant.content.some((part: Json) => part.type === "tool_use" && isWanted(part.name));
+        const topicTool = setup && !called ? tools.find((item: Json) => isWanted(item.name)) : undefined;
+        const searchTool = setup && !result && !topicTool ? tools.find((item: Json) => item.name === "ToolSearch") : undefined;
+        const tool = topicTool ?? searchTool;
         const reply = "HOST-RECORDS-MODEL-ACK";
         const toolId = `toolu_${randomUUID()}`;
-        const toolInput = subscribeTool ? { topics: [setup![1]] } : { query: "select:mcp__legion__envoy_subscribe", max_results: 5 };
+        const toolInput = topicTool ? { topics: [setup![2]] } : { query: `select:mcp__legion__${wanted}`, max_results: 5 };
         const block = tool ? { type: "tool_use", id: toolId, name: tool.name, input: toolInput } : { type: "text", text: reply };
         const message = { id: `msg_${randomUUID()}`, type: "message", role: "assistant", model: input.model, stop_sequence: null, usage: { input_tokens: 10, output_tokens: 5 } };
         if (input.stream !== true) {

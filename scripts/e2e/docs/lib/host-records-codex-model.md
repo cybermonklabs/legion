@@ -6,7 +6,7 @@ The constructor takes an evidence path and listens on a kernel-selected loopback
 
 Requests retain their thread header, latest user input and full input in memory; the evidence file records request summaries and selected response/tool types.
 The backend serves Responses streams and compaction responses, supplies schema-shaped title replies, and otherwise acknowledges the input.
-`HOST-RECORDS-FOLLOW` requests the offered Envoy subscribe tool.
+`HOST-RECORDS-FOLLOW` requests the offered Envoy subscribe tool, and `HOST-RECORDS-UNFOLLOW` the unsubscribe tool.
 `HOST-RECORDS-TOOL` requests a sleep probe through the offered `exec_command` tool for busy-turn schedules.
 Tool discovery handles namespaced tools and tool-search results, and call IDs prevent repeating a requested call that has completed since the newest user message.
 An earlier call does not count, because a fork's conversation holds the calls of its source.

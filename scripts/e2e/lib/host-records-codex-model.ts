@@ -14,8 +14,8 @@ function listed(items: unknown, namespace?: string): Tool[] {
 }
 
 function plan(latest: string): { tool: string; key: string; args: Json } | undefined {
-  const follow = /HOST-RECORDS-FOLLOW:([^\s"\\]+)/.exec(latest);
-  if (follow) return { tool: "envoy_subscribe", key: follow[1]!, args: { topics: [follow[1]] } };
+  const topic = /HOST-RECORDS-(FOLLOW|UNFOLLOW):([^\s"\\]+)/.exec(latest);
+  if (topic) return { tool: topic[1] === "UNFOLLOW" ? "envoy_unsubscribe" : "envoy_subscribe", key: `${topic[1]}_${topic[2]}`, args: { topics: [topic[2]] } };
   const shell = /HOST-RECORDS-TOOL:([0-9a-f-]{36}):(\d+)/.exec(latest);
   if (shell) return { tool: "exec_command", key: shell[1]!, args: { cmd: `sleep ${shell[2]}; echo finished-${shell[1]}` } };
   return undefined;

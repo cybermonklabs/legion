@@ -7,7 +7,7 @@ import { CodexHost, prepareCodex, type CodexInstall, type CodexMode } from "./ho
 import { CodexModel } from "./host-records-codex-model";
 import { backUpStream, restoreStream } from "./host-records-codex-nats";
 import type { ShownRow } from "./host-records-codex-rollout";
-import { databaseRestore, expiryLosses, follows, forkedCards, legacyTakeover, newSession, originCollision, quotedNative, reconnectLosses, unreadMail, recordDeleted } from "./host-records-codex-transitions";
+import { databaseRestore, expiryLosses, follows, forkedCards, legacyTakeover, newSession, originCollision, quotedNative, reconnectLosses, recordDeleted, returned, unreadMail } from "./host-records-codex-transitions";
 import type { Rig } from "./host-records-host";
 import type { Schedule, Selection } from "./host-records-options";
 import type { Relay } from "./host-records-relay-wire";
@@ -378,6 +378,7 @@ export class CodexScenarios {
         case "handled/codex-queue-refused": await queueRefused(this, dir); break;
         case "handled/codex-go-back": await goBack(this, dir); break;
         case "upgrade/legacy-takeover": await legacyTakeover(this, dir); break;
+        case "upgrade/return-and-back": await returned(this, dir); break;
         case "lost-record/marked-card-fork": await forkedCards(this, dir); break;
         case "lost-record/record-deleted": await recordDeleted(this, dir); break;
         case "lost-record/quoted-native-line": await quotedNative(this, dir); break;

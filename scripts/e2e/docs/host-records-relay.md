@@ -73,7 +73,7 @@ Omitting `--host` runs every applicable host for the selected case and schedule;
 Unknown or inapplicable host, case or schedule combinations exit 2 without starting the stack.
 `HOST_RECORDS_VALIDATE_ONLY=1` checks CLI selection and prints the resolved schedule list as JSON without requiring PostgreSQL or starting services.
 
-`--base <40-hex commit>` is required whenever `upgrade/legacy-takeover` is selected (including `--case upgrade` and `--case all`).
+`--base <40-hex commit>` is required whenever `upgrade/legacy-takeover` or `upgrade/return-and-back` is selected (including `--case upgrade` and `--case all`).
 
 ### Claude Code schedules
 
@@ -87,7 +87,8 @@ Unknown or inapplicable host, case or schedule combinations exit 2 without start
 
 - `outage`: `before-admission`, `after-exposure`.
 
-- `upgrade`: `legacy-takeover`, `keeper-blank-line`.
+- `upgrade`: `legacy-takeover`, `return-and-back`, `keeper-blank-line`.
+  The [return schedule](lib/host-records-return.md) goes from the base release to the head, back, and forward again.
 
 - `lost-record`: `record-deleted`, `marked-card-fork`, `quoted-native-line`.
 
@@ -139,7 +140,7 @@ Excluded for Oh My Pi: `lost-record` (Pi stores records in the conversation jour
 
 - `outage`: `before-admission`, `after-exposure`.
 
-- `upgrade`: `legacy-takeover`.
+- `upgrade`: `legacy-takeover`, `return-and-back`.
 
 - `lost-record`: `marked-card-fork`, `record-deleted`, `quoted-native-line`.
 

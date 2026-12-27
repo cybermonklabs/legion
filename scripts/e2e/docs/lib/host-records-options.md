@@ -12,6 +12,6 @@ The dedicated `host-records-startup.sh` entrypoint fixes the case and placement.
 `--evidence-dir` is required and resolved to an absolute path; the driver enforces directory isolation before execution.
 
 `selectedSchedules(selection)` dynamically loads the Pi and Codex tables alongside the Claude table, filters by placement, host, case and schedule, and orders receipt measurements last.
-A selected `upgrade/legacy-takeover` requires `--base` with an exact 40-character lowercase hexadecimal commit.
+A selected schedule whose row says `base` starts its session on the base release, and requires `--base` with an exact 40-character lowercase hexadecimal commit.
 A selected rollback requires `--base-image` with an immutable SHA-256 image digest.
 An invalid selection or prerequisite is a `Refusal` of [host-records-runtime.ts](host-records-runtime.md), which the entrypoint maps to exit 2, so that it reads as no failed proof.

@@ -2,12 +2,13 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { appendFileSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { follow, handled, laterAttempts, manyRecords, messageKinds, sideQuestion, streamRestored, twoRoutes } from "./host-records-claude-handled";
+import { follow, handed, handled, interests, laterAttempts, manyRecords, messageKinds, repeated, sideQuestion, streamRestored, twoRoutes } from "./host-records-claude-handled";
 import { Host, type Rig } from "./host-records-host";
 import { Model } from "./host-records-model";
 import type { Schedule, Selection } from "./host-records-options";
 import { measureReceipts, readReceiptWorkload, RECEIPT_LIMIT_MS, type ReceiptWorkload } from "./host-records-receipt-workload";
 import { Relay } from "./host-records-relay-wire";
+import { returnAndBack } from "./host-records-return";
 import { eligible, type Json, jsonl, matching, record, Refusal, rowText, until } from "./host-records-runtime";
 import { originCollision, sourceCollisions, terminalRetained } from "./host-records-terminal";
 import { databaseRestore, expiryLosses, legacyTakeover, lossesTold, quotedNative, reconnectLosses, requireKeyedGaps, rollback, stopRetry } from "./host-records-transitions";
@@ -295,6 +296,34 @@ export class Scenarios {
     } else await this.shown(host, backlog);
     await next.capture("follows-after");
   }
+  private async returned(host: Host): Promise<void> {
+    await returnAndBack({
+      relay: this.relay,
+      session: () => host.id,
+      handle: async (label, from) => {
+        const words = marker(label);
+        const delivery = await this.send(host, words, from === "person");
+        await this.shown(host, words);
+        await this.relay.done(delivery);
+        return { words, delivery };
+      },
+      changeBuild: async (build, between) => {
+        await host.capture(`before-${build}-${host.generation}`);
+        await host.kill();
+        await between?.();
+        await host.start(true, build === "base" ? this.rig.basePlugin : this.rig.plugin);
+      },
+      follow: (topic) => follow(this, host, topic),
+      unfollow: (topic) => follow(this, host, topic, true),
+      interests: () => interests(this, host),
+      shown: (words, expected) => this.shown(host, words, expected),
+      again: async (sent) => {
+        await repeated(this, host, sent);
+        await handed(this, host, sent.delivery.data, sent.words, 1);
+      },
+    });
+    await host.capture("returned-and-back");
+  }
   async receipt(host: Host, name: string, workload: ReceiptWorkload): Promise<void> {
     const control = name === "periodic-save-control";
     if (control) await host.periodicOnly();
@@ -308,14 +337,14 @@ export class Scenarios {
   }
   async run(schedule: Schedule, dir: string): Promise<void> {
     if (schedule.case === "expiry") requireKeyedGaps(this.rig);
-    if (schedule.name === "legacy-takeover" && !this.rig.basePlugin) {
-      throw new Refusal("upgrade/legacy-takeover requires --base <40-hex commit> packed by host-records-stack.sh");
+    if (schedule.base && !this.rig.basePlugin) {
+      throw new Refusal(`${schedule.case}/${schedule.name} requires --base <40-hex commit> packed by host-records-stack.sh`);
     }
     const workload = schedule.case === "receipt-time" ? readReceiptWorkload() : undefined;
-    const terminal = ["terminal-retained-handle", "legacy-takeover", "side-question", "terminal-save"].includes(schedule.name);
+    const terminal = schedule.base || ["terminal-retained-handle", "side-question", "terminal-save"].includes(schedule.name);
     const host = this.host(dir, terminal);
     host.localKeeper = host.placement === "local" && ["keeper-message", "database-save", "periodic-save-control"].includes(schedule.name);
-    await host.start(false, schedule.name === "legacy-takeover" ? this.rig.basePlugin : this.rig.plugin);
+    await host.start(false, schedule.base ? this.rig.basePlugin : this.rig.plugin);
     const inputs = schedule.case === "handled" && this.selection.host === "claude" ? ["session", "steer"] as const : ["session"] as const;
     const crashes = async (operation: string): Promise<void> => {
       for (const input of inputs) await this.crash(host, operation, input, false, input === "steer" ? "person-" : "");
@@ -383,6 +412,7 @@ export class Scenarios {
           break;
         case "terminal-retained-handle": await terminalRetained(this, host); break;
         case "legacy-takeover": await legacyTakeover(this, host); break;
+        case "return-and-back": await this.returned(host); break;
         case "source-collisions": await sourceCollisions(this, host); break;
         case "session-dispatch-collision": await originCollision(this, host); break;
         case "quoted-native-line": await quotedNative(this, host); break;

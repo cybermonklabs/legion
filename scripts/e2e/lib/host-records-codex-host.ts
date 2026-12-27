@@ -395,10 +395,10 @@ export class CodexHost {
     assert(answer.ok, `The listener answered ${answer.status} for the interests of ${this.id}`);
     return ((await answer.json()) as Json).topics ?? [];
   }
-  /** Has the agent follow a topic with the plugin's own tool. */
-  async follow(topic: string): Promise<void> {
-    await this.prompt(`HOST-RECORDS-FOLLOW:${topic}`);
-    await until(`the follow of ${topic}`, async () => (await this.interests()).includes(topic) ? true : undefined);
+  /** Has the agent follow or leave a topic with the plugin's own tool. */
+  async follow(topic: string, leave = false): Promise<void> {
+    await this.prompt(`HOST-RECORDS-${leave ? "UNFOLLOW" : "FOLLOW"}:${topic}`);
+    await until(`the listener to ${leave ? "drop" : "take"} the follow of ${topic}`, async () => (await this.interests()).includes(topic) !== leave ? true : undefined);
   }
   /** Takes the id and the mark out of a card's rows, byte for byte, so a control can show what they decide. */
   hideCard(eventId: string, rollouts: readonly Rollout[] = this.rollouts()): void {

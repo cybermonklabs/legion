@@ -32,7 +32,7 @@ const table: readonly (Omit<PiSchedule, "host"> & { readonly run?: Run })[] = [
   { case: "outage", name: "before-admission", placement: ["local"] },
   { case: "outage", name: "after-exposure", placement: ["local"] },
   { case: "outage", name: "database-stall", placement: ["local"], run: modelWaitsForLine },
-  { case: "upgrade", name: "legacy-takeover", placement: ["local"], run: legacyTakeover },
+  { case: "upgrade", name: "legacy-takeover", placement: ["local"], base: true, run: legacyTakeover },
   { case: "follows", name: "restart-backlog", placement: ["local", "pod"] },
   { case: "follows", name: "new-session", placement: ["local", "pod"] },
   { case: "follows", name: "session-switch", placement: ["local", "pod"], run: sessionSwitch },

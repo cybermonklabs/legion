@@ -12,7 +12,8 @@ export type Selection = {
   baseImage?: string;
   evidence: string;
 };
-export type Schedule = { case: string; name: string; placement: readonly Placement[] };
+/** A schedule with `base` starts its session on the base release. */
+export type Schedule = { case: string; name: string; placement: readonly Placement[]; base?: true };
 
 export const schedules: readonly Schedule[] = [
   { case: "startup", name: "keeper-message", placement: ["local"] },
@@ -37,7 +38,8 @@ export const schedules: readonly Schedule[] = [
   { case: "handled", name: "bridge-repeat-echo", placement: ["local"] },
   { case: "outage", name: "before-admission", placement: ["local"] },
   { case: "outage", name: "after-exposure", placement: ["local"] },
-  { case: "upgrade", name: "legacy-takeover", placement: ["local"] },
+  { case: "upgrade", name: "legacy-takeover", placement: ["local"], base: true },
+  { case: "upgrade", name: "return-and-back", placement: ["local"], base: true },
   { case: "upgrade", name: "keeper-blank-line", placement: ["local", "pod"] },
   { case: "lost-record", name: "marked-card-fork", placement: ["local"] },
   { case: "lost-record", name: "record-deleted", placement: ["local", "pod"] },
@@ -83,7 +85,7 @@ export async function select(args: string[], placement: Placement): Promise<Sele
   const selection: Selection = { placement, host: host as Host | undefined, case: chosen, schedule: fields.get("--schedule"), base, baseImage, evidence: resolve(evidence) };
   const selected = await selectedSchedules(selection);
   if (selected.length === 0) throw new Refusal(`Case or schedule does not apply to ${placement}/${host ?? "all"}/${chosen}/${selection.schedule ?? "all"}`);
-  if (selected.some((item) => item.case === "upgrade" && item.name === "legacy-takeover") && !base) throw new Refusal(`${chosen} requires --base <exact commit>`);
+  if (selected.some((item) => item.base) && !base) throw new Refusal(`${chosen} requires --base <exact commit>`);
   if (selected.some((item) => item.case === "rollback") && !baseImage) throw new Refusal(`${chosen} requires --base-image <image@sha256:digest>`);
   return selection;
 }
