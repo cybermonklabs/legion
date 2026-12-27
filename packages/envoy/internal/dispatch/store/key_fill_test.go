@@ -221,7 +221,21 @@ func TestTheSessionFillStoresEachSessionThatWroteBeforeItsRow(t *testing.T) {
 	stored(map[string]any{"kind": "user", "id": "carol", "act": map[string]any{"session": "helper"}})
 	stored(map[string]any{"kind": "user", "id": "carol"})
 	stored(session("returned", "ALPHA"))
-	plant(t, database, "events", map[string]any{"type": "issue.updated", "actor": session("later", "ALPHA")})
+	later := func(id, project, person string) {
+		actor := session(id, project)
+		if person != "" {
+			actor["owner"] = person
+		}
+		plant(t, database, "events", map[string]any{"type": "issue.updated", "actor": actor})
+	}
+	later("later", "ALPHA", "Carol")
+	later("shared", "", "carol")
+	later("shared", "GAMMA", "dave")
+	later("unknown", "", "")
+	later("missed", "GAMMA", "carol")
+	plant(t, database, "events", map[string]any{"type": "issue.updated", "actor": map[string]any{"kind": "user", "id": "dave", "act": map[string]any{"session": "lent"}}})
+	changeRow(t, database, `insert into agent_sessions (id, person) select id, 'carol' from unnest('{shared,unknown,lent,tied,tied-to-its-own}'::text[]) id`)
+	changeRow(t, database, `insert into session_owners (session_id, login) values ('tied', 'dave'), ('tied-to-its-own', 'Carol')`)
 	plant(t, database, "projects", map[string]any{"key": "BETA"})
 	changeRow(t, database, `insert into agent_sessions (id, person, target_project_keys) values ('later', 'carol', '{ALPHA}')`)
 	changeRow(t, database, `insert into agent_sessions (id, project_key, placed_by_broker, person, target_project_keys) values ('returned', 'BETA', true, 'carol', '{BETA}')`)
@@ -236,7 +250,10 @@ func TestTheSessionFillStoresEachSessionThatWroteBeforeItsRow(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"helper - - {}", "later - carol {ALPHA}", "returned BETA - {ALPHA,BETA}", "worker - - {ALPHA,BETA}"}
+	want := []string{
+		"helper - - {}", "later - carol {ALPHA}", "lent - - {}", "missed - - {GAMMA}", "returned BETA - {ALPHA,BETA}",
+		"shared - - {GAMMA}", "tied - - {}", "tied-to-its-own - carol {}", "unknown - - {}", "worker - - {ALPHA,BETA}",
+	}
 	if fmt.Sprint(held) != fmt.Sprint(want) {
 		t.Errorf("agent_sessions holds\n%s\nwant\n%s", strings.Join(held, "\n"), strings.Join(want, "\n"))
 	}

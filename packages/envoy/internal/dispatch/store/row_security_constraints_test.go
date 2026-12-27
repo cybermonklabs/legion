@@ -76,7 +76,7 @@ func TestTheBackgroundFillValidatesEveryConstraintThatNoStoredRowBreaks(t *testi
 	if held, err := database.KeysHeld(t.Context()); held || err != nil {
 		t.Errorf("the keys are held: %t (%v), want them not held", held, err)
 	}
-	changeRow(t, database, `update comments set body = body || ' again'`)
+	changeRow(t, database, `update comments set id = id`)
 	if err := fill(); err != nil {
 		t.Fatalf("the fill once an update gave the comment its keys: %v", err)
 	}

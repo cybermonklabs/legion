@@ -21,7 +21,7 @@ type aroundBatch func(ctx context.Context, batch func() (bool, error)) (bool, er
 // not it failed, it sleeps on c for what wait answers for the batch's duration and the write-ahead log
 // that the whole cluster wrote during it.
 func (s *Store) FillKeysInBackground(ctx context.Context, log *slog.Logger, c clock.Clock, wait func(elapsed time.Duration, walBytes int64) time.Duration) error {
-	fills, around := rowSecurityKeyFills(), s.pausedAndPaced(c, wait)
+	fills, around := allKeyFills(), s.pausedAndPaced(c, wait)
 	for index := range fills {
 		fills[index].around = around
 	}

@@ -52,8 +52,16 @@ func TestTheReleaseWaitsForTheKeyFillsOfADatabaseThatHoldsWork(t *testing.T) {
 	if err := database.FillKeys(t.Context(), slog.New(slog.DiscardHandler)); err != nil {
 		t.Fatal(err)
 	}
+	var later []string
+	for _, fill := range laterSessionFills() {
+		later = append(later, fill.progress)
+	}
+	changeRow(t, database, `delete from key_fills where table_name = any('{`+strings.Join(later, ",")+`}')`)
 	if err := run(); err != nil {
-		t.Errorf("the release once every key fill has ended: %v", err)
+		t.Errorf("the release once every key fill of the release before has ended: %v", err)
+	}
+	if done, err := database.KeyFillsDone(t.Context()); err != nil || done {
+		t.Errorf("KeyFillsDone before this release's own fills answers %t (%v), want false", done, err)
 	}
 }
 

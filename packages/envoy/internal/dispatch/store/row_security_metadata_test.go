@@ -206,7 +206,7 @@ func TestInactiveBaselineCommentPropagationStillCoversInstalledChildren(t *testi
 func TestCanonicalFillScheduleContainsEachTableOnce(t *testing.T) {
 	t.Parallel()
 	seen := map[string]bool{}
-	for index, fill := range rowSecurityKeyFills() {
+	for index, fill := range allKeyFills() {
 		progress := fill.progress
 		if progress == "" {
 			progress = fill.table

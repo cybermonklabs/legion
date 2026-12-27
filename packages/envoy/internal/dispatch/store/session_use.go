@@ -152,26 +152,65 @@ const recordSessionUse = `
 		or (c.named is null and (c.person is null or cardinality(c.projects) <> 1))
 	from credential c`
 
-const sessionEvents = `
+// sessionEvents names the sessions, with their projects and people, of the events that were written
+// on the given side of the migration that made agent_sessions.
+func sessionEvents(side string) string {
+	return `
 	with named as (
-		select distinct writer.session, writer.project
+		select distinct writer.session, writer.project, lower(writer.person) as person
 		from public.events e
 		cross join lateral (values
-			(case when e.actor ->> 'kind' = 'session' then e.actor ->> 'id' end, e.actor ->> 'project'),
-			(e.actor -> 'act' ->> 'session', null)
-		) writer (session, project)
+			(case when e.actor ->> 'kind' = 'session' then e.actor ->> 'id' end, e.actor ->> 'project', e.actor ->> 'owner'),
+			(e.actor -> 'act' ->> 'session', null, case when e.actor ->> 'kind' = 'user' then e.actor ->> 'id' else e.actor ->> 'owner' end)
+		) writer (session, project, person)
 		where e.ctid >= $1::tid and e.ctid < $2::tid
-			and e.created_at < (select migration.applied_at from public.schema_migrations migration where migration.name like '%\_agent\_sessions.up.sql')
+			and e.created_at ` + side + ` (select migration.applied_at from public.schema_migrations migration where migration.name like '%\_agent\_sessions.up.sql')
 			and writer.session <> '' and octet_length(writer.session) <= 1024
 	)`
+}
 
-// newSessionsOfEvents names the sessions that sessionsOfEvents makes a row for in the same blocks.
-const newSessionsOfEvents = sessionEvents + `
+const sessionsWithoutARow = `
 	select coalesce(array_agg(distinct named.session order by named.session), '{}') from named
 	where not exists (select from public.agent_sessions held where held.id = named.session)`
 
-const sessionsOfEvents = sessionEvents + `, stored as (
-		select session, coalesce(array_agg(project order by project) filter (where project <> ''), '{}') as projects from named group by session
+// newSessionsOfEvents names the sessions that sessionsOfEvents makes a row for in the same blocks, and
+// newSessionsOfLaterEvents those of sessionsOfLaterEvents.
+var (
+	newSessionsOfEvents      = sessionEvents("<") + sessionsWithoutARow
+	newSessionsOfLaterEvents = sessionEvents(">=") + sessionsWithoutARow
+)
+
+// sessionsOfLaterEvents adds what an older build wrote beside the first release that recorded a session's
+// uses: a project that a later event names, and that a second person used the session, or one unknown.
+var sessionsOfLaterEvents = sessionEvents(">=") + `, stored as (
+		select session, coalesce(array_agg(distinct project) filter (where project <> ''), '{}') as projects,
+			case when count(*) filter (where coalesce(person, '') = '') = 0 and count(distinct person) = 1 then max(person) end as person
+		from named group by session
+	), stale as materialized (
+		select stored.session, stored.projects, case when lower(held.person) = stored.person then held.person end as person
+		from stored left join public.agent_sessions held on held.id = stored.session
+		where held.id is null or lower(held.person) is distinct from stored.person and held.person is not null
+			or not held.target_project_keys @> stored.projects
+	), written as (
+		insert into public.agent_sessions as held (id, person, target_project_keys)
+		select session, person, projects from stale
+		on conflict (id) do update set person = case when held.person = excluded.person then held.person end,
+			target_project_keys = array(select distinct listed from unnest(held.target_project_keys || excluded.target_project_keys) listed order by listed)
+	)
+	select count(*) from stale`
+
+// sessionsOfOtherOwners clears the person of a session that session_owners ties to another one.
+const sessionsOfOtherOwners = `
+	with changed as (
+		update public.agent_sessions held set person = null
+		where held.ctid >= $1::tid and held.ctid < $2::tid and held.person is not null
+			and exists (select from public.session_owners tied where tied.session_id = held.id and lower(tied.login) <> lower(held.person))
+		returning 1
+	)
+	select count(*) from changed`
+
+var sessionsOfEvents = sessionEvents("<") + `, stored as (
+		select session, coalesce(array_agg(distinct project) filter (where project <> ''), '{}') as projects from named group by session
 	), stale as materialized (
 		select stored.* from stored left join public.agent_sessions held on held.id = stored.session
 		where held.id is null or held.person is not null or not held.target_project_keys @> stored.projects

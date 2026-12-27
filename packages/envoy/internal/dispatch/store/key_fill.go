@@ -87,6 +87,16 @@ const (
 	keyFillRoomToGrow = `select clock_timestamp() - transaction_timestamp() < current_setting('transaction_timeout')::interval / 2`
 )
 
+// laterSessionFills follow the fills of the release before this one, which end before this one starts.
+func laterSessionFills() []keyFill {
+	return []keyFill{
+		{table: "agent_sessions", over: "events", progress: "agent_sessions_later_events", statement: sessionsOfLaterEvents, firstUses: newSessionsOfLaterEvents},
+		{table: "agent_sessions", progress: "agent_sessions_other_owners", statement: sessionsOfOtherOwners},
+	}
+}
+
+func allKeyFills() []keyFill { return append(rowSecurityKeyFills(), laterSessionFills()...) }
+
 // FillKeys gives the rows stored before their table had key columns what they belong to.
 // It commits batches of blocks, or parts of a block that does not fit, and records each batch's
 // counts and completed blocks in key_fills. A later call repeats any partly filled block.
@@ -95,7 +105,7 @@ func (s *Store) FillKeys(ctx context.Context, log *slog.Logger) error {
 	if err := s.SettleItemClaimMarks(ctx, ""); err != nil {
 		return err
 	}
-	if err := s.fillKeys(ctx, log, RowSecurityClasses, rowSecurityKeyFills()); err != nil {
+	if err := s.fillKeys(ctx, log, RowSecurityClasses, allKeyFills()); err != nil {
 		return err
 	}
 	return s.SettleItemClaimMarks(ctx, "")
@@ -116,7 +126,7 @@ func RowSecurityOwedTables() []string {
 // KeyFillsDone says whether every key fill has its done_at, the fill is not paused,
 // and no class-declared stored-key repair mark remains.
 func (s *Store) KeyFillsDone(ctx context.Context) (bool, error) {
-	keyFills := rowSecurityKeyFills()
+	keyFills := allKeyFills()
 	tables := make([]string, len(keyFills))
 	for index, fill := range keyFills {
 		tables[index] = fill.table

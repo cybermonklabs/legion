@@ -33,13 +33,11 @@ func (c keyConstraint) validateSQL() string {
 // beside each foreign key to a parent whose own keys never change (FixedKeys) a second one that holds the copied key to
 // the parent's. A parent that can move passes its new key on after its own write, so no foreign key can hold a copy of it.
 //
-// search_term_queue has no check. An edit puts the old state of its row there, and where that row had no keys yet, a check
-// would refuse the edit.
 func (l RowSecurityList) keyConstraints() ([]keyConstraint, error) {
 	var constraints []keyConstraint
 	for _, name := range slices.Sorted(maps.Keys(l)) {
 		table := l[name]
-		if !table.installed() || table.TargetOnly || name == "search_term_queue" {
+		if !table.installed() || table.TargetOnly {
 			continue
 		}
 		check := keyConstraint{Table: name, Name: name + "_row_security_key_check"}
@@ -219,7 +217,7 @@ func checkRowSecurityKeys(ctx context.Context, q Queryer, classes RowSecurityLis
 		constraintTables, names = append(constraintTables, constraint.Table), append(names, constraint.Name)
 	}
 	var fills []string
-	for _, fill := range rowSecurityKeyFills() {
+	for _, fill := range allKeyFills() {
 		fills = append(fills, cmp.Or(fill.progress, fill.table))
 	}
 	for _, held := range []struct {
