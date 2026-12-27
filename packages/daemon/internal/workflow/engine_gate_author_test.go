@@ -48,6 +48,7 @@ func TestTheEngineGateReadsWhoAttested(t *testing.T) {
 			passed.AttestationRead = &intake.AttestationRead{Task: "c", Position: 1, Entry: passed.Entry,
 				Attempt: c.JoinAttempt, Head: passed.Commit, Inputs: inputs}
 			mustTake(t, "c's test of a", completeRaw(t, f.pool, f.engine, "passed-c", passed))
+			t.Logf("STAGE %s: after c's test, a is %s", tc.name, tasksOf(t, f.pool, f.engine, f.issue.Key)["a"].State)
 
 			deliverStart(t, f.pool, f.issue.Key, "c", claim.RoleReviewer)
 			reviewRun := taskRoleRun(t, f.pool, f.engine, f.issue.Key, "c", claim.RoleReviewer)
@@ -55,6 +56,7 @@ func TestTheEngineGateReadsWhoAttested(t *testing.T) {
 			reviewed.Commit, reviewed.HandoffRecord, reviewed.Claim = "head-c", "review-report-c", reviewRun.Claim
 			reviewed.Entry = reviewRun.Entry.Entry
 			mustTake(t, "c's review", completeRaw(t, f.pool, f.engine, "reviewed-c", reviewed))
+			t.Logf("STAGE %s: after c's review, a is %s", tc.name, tasksOf(t, f.pool, f.engine, f.issue.Key)["a"].State)
 			onTask(t, f.pool, f.engine, f.issue.Key, "c", func(ctx context.Context, tx pgx.Tx, s TaskScope) error {
 				row, err := f.engine.phaseRowOn(ctx, tx, s.issue, s.walk, claim.RoleReviewer)
 				if err != nil {
@@ -73,8 +75,10 @@ func TestTheEngineGateReadsWhoAttested(t *testing.T) {
 				}
 				return f.engine.transition(ctx, tx, s, TriggerReviewApproved, record.TaskPlace{}, row, nil, "")
 			})
+			t.Logf("STAGE %s: after the approval's transition, a is %s", tc.name, tasksOf(t, f.pool, f.engine, f.issue.Key)["a"].State)
 			for _, id := range []string{"a", "c"} {
 				proveTaskHead(t, f.pool, f.engine, f.issue.Key, id)
+				t.Logf("STAGE %s: after proving %s's head, a is %s", tc.name, id, tasksOf(t, f.pool, f.engine, f.issue.Key)["a"].State)
 			}
 
 			tasks := tasksOf(t, f.pool, f.engine, f.issue.Key)
