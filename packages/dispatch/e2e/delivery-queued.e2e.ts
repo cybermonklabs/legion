@@ -248,7 +248,7 @@ test("a message to a session Envoy does not know is queued by Dispatch itself, w
     const queued = await queuedEnvelopesOf(message.id);
     expect(queued).toEqual([
       expect.objectContaining({
-        dedupe_key: `agent.${planner.session_id}.${message.id}:session:${planner.session_id}:steer`,
+        dedupe_key: `agent.${planner.session_id}.${message.id}:steer`,
         source: "dispatch",
         subject: `notifications.agent.${planner.session_id}`,
       }),

@@ -59,6 +59,7 @@ const (
 	mirrorKeepsSearch     = "a moved post's twin is searched as the post itself is, so its search rows and words follow the mirror's write"
 	mirrorKeepsVectors    = "meaning_vectors follows each window and owner, the mirror's writes among them"
 	mirrorKeepsWatermark  = "the comment lists' watermarks move on every write of a comment, the mirror's among them"
+	mirrorKeepsScopeMarks = "a list's row names the document its comment resolves against, read from the comments above it and the item it quotes, so a write of any of those, the mirror's among them, marks the comments below it"
 	mirrorKeepsCoverage   = "the search coverage counts every window, the mirror's among them"
 	mirrorKeepsBacklinks  = "the kept backlink count of an ask reads these rows (the base's on both sides, release 1's on the comment side), so the mirror's write of a twin changes what a count reads and marks the ask as the writer's write does; a mark asks the worker to count again, so a second mark costs a recount, never a wrong count"
 	mirrorKeepsAddress    = "every attempt's address is checked against its reservation or its twin, the mirror's and the copy's writes among them, since they write addresses too"
@@ -193,6 +194,8 @@ var mirrorSortedTriggers = map[string]mirrorSortedTrigger{
 	"comments.comments_written_version":                            {sort: sortedKept, reason: "it stamps a document comment's version, which no moved post is"},
 	"refs.refs_excerpts_owed_notify":                               {sort: sortedKept, reason: "it notifies for a document's references alone, which no moved post holds"},
 	"comments.comments_watermark":                                  {sort: sortedKept, reason: mirrorKeepsWatermark},
+	"comments.comments_scope_marks":                                {sort: sortedKept, reason: mirrorKeepsScopeMarks},
+	"messages.messages_scope_marks":                                {sort: sortedKept, reason: mirrorKeepsScopeMarks},
 	"comment_mentions.comment_mentions_watermark":                  {sort: sortedKept, reason: mirrorKeepsWatermark},
 	"comment_deliveries.comment_deliveries_watermark":              {sort: sortedKept, reason: mirrorKeepsWatermark},
 	"request_keys.request_keys_wire_answer":                        {sort: sortedKept, reason: "it encodes a kept answer, which no mirror write sets"},

@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -393,7 +394,7 @@ func scopedReadInventory() []scopedRead {
 		{route: "/api/v1/issues/{key}/messages/{id}", form: "at a cut", kinds: message,
 			target: atCut(func(f *scopedReadFixture) string { return "/api/v1/issues/" + f.issue + "/messages/" + f.id("mS") }),
 			texts:  scopedMessageThread, expect: scopedNames("mS", "mSr"), asOf: true},
-		{route: "/api/v1/issues/{key}/messages/{id}", form: "a short id", kinds: message, status: http.StatusConflict,
+		{route: "/api/v1/issues/{key}/messages/{id}", form: "a short id", kinds: comment, status: http.StatusConflict,
 			target: issue("/messages/" + scopedReadMessagePrefix), texts: scopedCandidates, expect: scopedNames("pm1", "pm2")},
 		{route: "/api/v1/messages/{id}", form: "a thread on the spec", kinds: message,
 			target: item("/api/v1/messages/", "mS", ""), texts: scopedMessageThread, expect: scopedNames("mS", "mSr")},
@@ -405,9 +406,9 @@ func scopedReadInventory() []scopedRead {
 			target: item("/api/v1/messages/", "mX", ""), texts: scopedMessageThread, expect: scopedNames("mX", "mXr")},
 		{route: "/api/v1/messages/{id}", form: "at a cut", kinds: message,
 			target: atCut(item("/api/v1/messages/", "mS", "")), texts: scopedMessageThread, expect: scopedNames("mS", "mSr"), asOf: true},
-		{route: "/api/v1/messages/{id}", form: "a short id", kinds: message, status: http.StatusConflict,
+		{route: "/api/v1/messages/{id}", form: "a short id", kinds: comment, status: http.StatusConflict,
 			target: fixed("/api/v1/messages/" + scopedReadMessagePrefix), texts: scopedCandidates, expect: scopedNames("pm1", "pm2")},
-		{route: "/api/v1/messages/{id}", form: "a reply to a block", kinds: message,
+		{route: "/api/v1/messages/{id}", form: "a reply to a block", kinds: comment,
 			target: item("/api/v1/messages/", "mSb", ""), texts: scopedMessageBlocks, expect: scopedNames("mS")},
 		{route: "/api/v2/issues/{key}/messages", kinds: message, target: issueV2("/messages?limit=200"),
 			texts: scopedMessageItems, expect: scopedNames("mS", "mSr")},
@@ -419,7 +420,7 @@ func scopedReadInventory() []scopedRead {
 			target: item("/api/v2/messages/", "mR", ""), texts: scopedMessageThreadV2, expect: scopedNames("mR", "mRr")},
 		{route: "/api/v2/messages/{id}", form: "with its blocks", kinds: message,
 			target: item("/api/v2/messages/", "mS", "?include=blocks"), texts: scopedMessageThreadV2, expect: scopedNames("mS", "mSr")},
-		{route: "/api/v2/messages/{id}", form: "a short id", kinds: message, status: http.StatusConflict,
+		{route: "/api/v2/messages/{id}", form: "a short id", kinds: comment, status: http.StatusConflict,
 			target: fixed("/api/v2/messages/" + scopedReadMessagePrefix), texts: scopedCandidates, expect: scopedNames("pm1", "pm2")},
 
 		{route: "/api/v1/inbox", kinds: askAndComment, target: fixed("/api/v1/inbox"), texts: scopedAskRows,
@@ -596,13 +597,13 @@ func scopedReadInventory() []scopedRead {
 			target: events("aRvr", "aPubr", "aSr"), texts: scopedQuotedAsks, expect: scopedNames("aRv", "aPub", "aS"), kept: true},
 		{route: "/api/v1/issues/{key}/events", form: "leaving a type out", kinds: every(),
 			target: issue("/events?exclude_types=artifact.version"), texts: scopedArrayOfEvents, expect: scopedNames("cS", "aS", "mS"), kept: true},
-		{route: "/api/v1/issues/{key}/events", form: "an issue whose spec is reserved", kinds: message,
+		{route: "/api/v1/issues/{key}/events", form: "an issue whose spec is reserved", kinds: comment,
 			target: reserved("/api/v1/issues/", "/events"), texts: scopedArrayOfEvents, expect: scopedNames("mR", "mRr"), kept: true},
 		{route: "/api/v1/issues/{key}/events", form: "at a cut", kinds: every(), target: atCut(issue("/events")),
 			texts: scopedArrayOfEvents, expect: scopedNames("cS", "aS", "mS", "cOld"), asOf: true},
 		{route: "/api/v2/issues/{key}/events", kinds: every(), target: issueV2("/events?limit=200"),
 			texts: scopedItemsOfEvents, expect: issueEvents, kept: true},
-		{route: "/api/v2/issues/{key}/events", form: "an issue whose spec is reserved", kinds: message,
+		{route: "/api/v2/issues/{key}/events", form: "an issue whose spec is reserved", kinds: comment,
 			target: reserved("/api/v2/issues/", "/events?limit=200"), texts: scopedItemsOfEvents, expect: scopedNames("mR", "mRr"), kept: true},
 		{route: "/api/v2/issues/{key}/events", form: "replies quoting their asks, by id", kinds: ask,
 			target: func(f *scopedReadFixture) string {
