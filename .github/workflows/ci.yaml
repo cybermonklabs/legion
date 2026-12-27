@@ -182,6 +182,9 @@ jobs:
           cache-r2-access-key-id: ${{ secrets.LEGION_CACHE_R2_ACCESS_KEY_ID }}
           cache-r2-secret-access-key: ${{ secrets.LEGION_CACHE_R2_SECRET_ACCESS_KEY }}
 
+      - name: Give Bazel a 6 GiB heap
+        run: echo 'startup --host_jvm_args=-Xmx6g' >> "$HOME/.bazelrc"
+
       - name: Use the pull request build toolchain
         if: github.event_name == 'pull_request'
         run: |
@@ -434,6 +437,7 @@ jobs:
           bazel build "${bazel_flags[@]}" "$patterns" --build_tag_filters=-manual \
             --build_event_json_file="$BEP_DIR/build.json" \
             --execution_log_compact_file="$BEP_DIR/build-exec.binpb.zst"
+          bazel info used-heap-size-after-gc || true
           status=0
           bazel test "${bazel_flags[@]}" "$patterns" --build_tests_only \
             --test_tag_filters=-manual --test_size_filters=small --test_timeout=60,300,900,4200 \
