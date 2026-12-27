@@ -201,15 +201,17 @@ test("a sign-in holding approve is marked, and one without is not", async () => 
   }
 });
 
-test("Sign-ins: Revoke requires confirmation and cancellation keeps the sign-in", async () => {
+test("Sign-ins: declining Revoke keeps the sign-in, and accepting a later press revokes it", async () => {
+  const section = sections.find((entry) => entry.heading === "Sign-ins");
+  if (section === undefined) throw new Error("the Sign-ins behavior fixture is missing");
   const user = userEvent.setup();
-  const section = sections[2];
   const stubs = section.stub(async () => stubs.clearList());
   const confirm = spyOn(window, "confirm").mockReturnValue(false);
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   try {
     const button = await renderSection(section, queryClient);
-    const row = screen.getByRole("row", { name: /devbox\.example\.com/ });
+    const region = within(screen.getByRole("region", { name: section.heading }));
+    const row = region.getByRole("row", { name: /devbox\.example\.com/ });
 
     await user.click(button);
     expect(confirm).toHaveBeenCalledTimes(1);
@@ -222,9 +224,9 @@ test("Sign-ins: Revoke requires confirmation and cancellation keeps the sign-in"
     confirm.mockReturnValue(true);
     await user.click(button);
     expect(confirm).toHaveBeenCalledTimes(2);
-    expect(await screen.findByText(section.empty)).toBeInTheDocument();
-    expect(row).not.toBeInTheDocument();
+    expect(await region.findByText(section.empty)).toBeInTheDocument();
     expect(stubs.revokeCalls()).toEqual([[section.rowId, keyedAttempt]]);
+    expect(row).not.toBeInTheDocument();
   } finally {
     cleanup();
     queryClient.clear();
@@ -234,6 +236,35 @@ test("Sign-ins: Revoke requires confirmation and cancellation keeps the sign-in"
 });
 
 for (const section of sections) {
+  if (section.heading === "Sign-ins") {
+    test("Sign-ins: declining confirmation keeps the sign-in, and accepting a later press revokes it", async () => {
+      const user = userEvent.setup();
+      const stubs = section.stub(async () => stubs.clearList());
+      const confirm = spyOn(window, "confirm").mockReturnValueOnce(false).mockReturnValueOnce(true);
+      try {
+        const button = await renderSection(section);
+        const row = button.closest("tr");
+        expect(row).toBeInTheDocument();
+        const region = within(screen.getByRole("region", { name: section.heading }));
+
+        await user.click(button);
+        expect(confirm).toHaveBeenCalledTimes(1);
+        expect(stubs.revokeCalls()).toEqual([]);
+        expect(row).toBeInTheDocument();
+
+        await user.click(button);
+        expect(confirm).toHaveBeenCalledTimes(2);
+        expect(stubs.revokeCalls()).toEqual([[section.rowId, keyedAttempt]]);
+        expect(await region.findByText(section.empty)).toBeInTheDocument();
+        expect(row).not.toBeInTheDocument();
+      } finally {
+        cleanup();
+        confirm.mockRestore();
+        stubs.restore();
+      }
+    });
+  }
+
   test(`${section.heading}: Revoke, held while its revoke is out, keeps the focus, and a second press sends nothing`, async () => {
     const user = userEvent.setup();
     const out = Promise.withResolvers<void>();
