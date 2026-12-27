@@ -36,7 +36,9 @@ claude-envoy is the same design for Claude Code.
 
 - A card reaches the session as an aside that triggers a turn, never as a steer:
   a steer joins the queue a person's typed message waits in, which releases one per step, so cards would pile up ahead of the person.
-  The exceptions are a startup-phase card (`src/card-wake.ts`) and an inert card, a steer handed only to a settled host (`src/unwritten-frames.ts`).
+  The exceptions are an idle card during the Remote Procedure Call (RPC) startup drain and an inert card handed only to a settled host.
+  The first starts one wake after the drain (`src/card-wake.ts`).
+  The second starts no turn (`src/unwritten-frames.ts`).
 
 - A `task` subagent's private address is an exact subject on its parent's consumer, so broker-bound pods do not need a new token or connection.
   The plugin advertises it only after the listener confirms support and accepts the subject.
@@ -46,7 +48,14 @@ claude-envoy is the same design for Claude Code.
   The parent also routes ordinary topics to the main-thread conversations that follow them.
   Subagent interests are not restored as the parent's on resume.
 
-- A Legion controller is told every event delivered to its conversation; a person's Dispatch message is first checked against Dispatch's stored copy.
+- A Legion controller is told every event delivered to its conversation; a person's targeted Dispatch request is checked against Dispatch's stored copy first.
+
+- In a controller process, transport diagnostics go to the host session's notification and log.
+  Gap notices, failed-delivery cards, and shell results remain in its conversation.
+  The broker's expiry or denial receipt for a secret request reaches the session the request's enrollment records and no other, a controller included, as the answer to its own request.
+
+- A controller does not restore the retired `notifications.legion.<project>.controller` interest.
+  Role claims and Slack mention subscriptions use their own paths.
 
 - Every path that runs per model request, per watch or per history page follows pi-shared's read-once rule (`packages/pi-shared/ARCHITECTURE.md`): a typed turn's tag and a card's details are read once per process, and the projection of a card names the entry it wraps (`STORED_SOURCE`), so its readers share that read.
   A model request's card ages and failed replies, and a history page's handled deliveries and history start, are walked only over the entries the session gained since the last walk (pi-shared's grown fold).

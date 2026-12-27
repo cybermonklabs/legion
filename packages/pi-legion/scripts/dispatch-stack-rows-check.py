@@ -7,13 +7,17 @@ DISPATCH = "extensions/controller-start-omp-dispatch.test.ts"
 HANDOVER = "extensions/controller-start-omp-handover-live.test.ts"
 ROWS = (
     (DISPATCH,
-     "a daemon-launched controller receives Dispatch requests, peer messages and side turns"),
+     "a daemon-launched controller takes a Dispatch request as its first turn and receives peer cards"),
     (HANDOVER,
      "a person's message that the listener hands from the controller's dead session to the session "
      "replacing it reaches the new session's model"),
     (HANDOVER,
      "a person's request waits in the relay while Dispatch cannot answer the read of its stored copy, "
      "and reaches the model after recovery"),
+    (HANDOVER,
+     "a person's direct message and comment can start side turns whose replies reach Dispatch"),
+    (HANDOVER,
+     "an agent using a person's Dispatch credential reaches the controller as a card"),
 )
 FILES = " and ".join(dict.fromkeys(file for file, _ in ROWS))
 USAGE = "usage: dispatch-stack-rows-check.py <Bun's JUnit report> | --list"

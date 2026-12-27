@@ -260,6 +260,26 @@ func (c *operatorMachine) run(extra ...string) (int, string, string) {
 	return code, out.String(), errb.String()
 }
 
+//nolint:paralleltest // Sets the start message variable and swaps stdinIsTerminal.
+func TestControllerStartGivesOlderPluginsTheStartMessage(t *testing.T) {
+	const startMessage = "LEGION_CONTROLLER_START_MESSAGE"
+	d := legiontest.NewControllerDaemon(t)
+	c := newControllerStart(t, d, controllerOptions{})
+	t.Setenv(startMessage, "inherited start message")
+	if code, _, errb := c.run(); code != 0 {
+		t.Fatalf("legion controller start = %d, stderr %q", code, errb)
+	}
+	if args := c.argv(); len(args) != 3 || args[0] != "--append-system-prompt" || args[2] != "/legion-controller-start" {
+		t.Fatalf("Oh My Pi's argv = %q, want --append-system-prompt <file> /legion-controller-start", args)
+	}
+	if text := c.env()[startMessage]; text != controllerStartMessage {
+		t.Errorf("Oh My Pi's %s = %q, want %q, which an older pi-legion needs to claim", startMessage, text, controllerStartMessage)
+	}
+	if text := c.probeEnv()[startMessage]; text != controllerStartMessage {
+		t.Errorf("the Oh My Pi probe's %s = %q, want %q", startMessage, text, controllerStartMessage)
+	}
+}
+
 func (c *operatorMachine) refused(want string, extra ...string) {
 	c.t.Helper()
 	code, _, errb := c.run(extra...)
@@ -464,7 +484,7 @@ func TestControllerStartLaunchesOhMyPiWithTheSharedControllerEnvironment(t *test
 		"GH_HOST":                         "",
 		"LEGION_GH_OWNERS_DIR":            filepath.Join(c.defaultDir, "gh"),
 		"LEGION_GH_PATH":                  c.gh,
-		"LEGION_CONTROLLER_START_MESSAGE": daemon.ControllerStartMessage,
+		"LEGION_CONTROLLER_START_MESSAGE": controllerStartMessage,
 		"PERSON_SIGNIN_TRADE":             "off",
 		"DISPATCH_URL":                    "https://dispatch.test",
 		"DISPATCH_TOKEN_FILE":             filepath.Join(c.dir, "dispatch-token"),
@@ -618,6 +638,82 @@ func TestControllerStartTellsTheControllerTheDaemonsGatedSteps(t *testing.T) {
 	}
 }
 
+func joinControllerRoleParts(t *testing.T, composer *prompts.Composer, names ...string) string {
+	t.Helper()
+	parts := make([]string, 0, len(names))
+	for _, name := range names {
+		raw, err := os.ReadFile(composer.Part(name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		parts = append(parts, strings.TrimRight(string(raw), "\n"))
+	}
+	return strings.Join(parts, "\n\n")
+}
+
+func requireNoControllerStartMessage(t *testing.T, prompt string) {
+	t.Helper()
+	if strings.Contains(strings.ToLower(prompt), "start message") || strings.Contains(prompt, "Legion controller start:") {
+		t.Errorf("controller prompt refers to a synthetic start message: %q", prompt)
+	}
+}
+
+func TestControllerPromptPrintsTheAssembledText(t *testing.T) {
+	t.Parallel()
+	composer, err := prompts.New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, variant := range []struct {
+		name, part string
+		flags      []string
+	}{
+		{"headless", "controller-headless.md", nil},
+		{"terminal", "controller-interactive.md", []string{"--terminal"}},
+	} {
+		roleParts := []string{"controller.md", "common.md", variant.part}
+		for _, mode := range []string{"none", "overlay", "replace"} {
+			t.Run(variant.name+"/"+mode, func(t *testing.T) {
+				args := append([]string{"legion", "controller", "prompt"}, variant.flags...)
+				parts := roleParts
+				if mode == "replace" {
+					parts = parts[1:]
+				}
+				want := joinControllerRoleParts(t, composer, parts...)
+				if mode != "none" {
+					const guidance = "The repository's controller guidance."
+					file := filepath.Join(t.TempDir(), "controller.md")
+					if err := os.WriteFile(file, []byte("---\nmode: "+mode+"\n---\n\n"+guidance+"\n"), 0o600); err != nil {
+						t.Fatal(err)
+					}
+					args = append(args, "--repository-role", file)
+					want += "\n\n" + runtime.RepositoryRolePreamble + "\n\n" + guidance
+				}
+				var out, errb bytes.Buffer
+				if code := run(context.Background(), args, &out, &errb); code != 0 || errb.Len() != 0 {
+					t.Fatalf("legion controller prompt = %d, stderr %q", code, errb.String())
+				}
+				got := out.String()
+				requireNoControllerStartMessage(t, got)
+				if got != want+"\n" {
+					t.Errorf("controller prompt = %q, want %q", got, want+"\n")
+				}
+			})
+		}
+	}
+	t.Run("invalid repository role mode", func(t *testing.T) {
+		file := filepath.Join(t.TempDir(), "controller.md")
+		if err := os.WriteFile(file, []byte("---\nmode: invalid\n---\nRepository guidance.\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		var out, errb bytes.Buffer
+		code := run(context.Background(), []string{"legion", "controller", "prompt", "--repository-role", file}, &out, &errb)
+		if code != 1 || out.Len() != 0 || !strings.Contains(errb.String(), `mode is "invalid"`) {
+			t.Fatalf("invalid repository role = %d, stdout %q, stderr %q", code, out.String(), errb.String())
+		}
+	})
+}
+
 //nolint:paralleltest // it sets environment variables of the whole process (newControllerStart); it sets the package variable stdinIsTerminal (newControllerStart).
 func TestControllerStartComposesTheRepositoryRoleFileTheDaemonAnswers(t *testing.T) {
 	steps := config.DesignGateRootIssues.Steps()
@@ -638,7 +734,8 @@ func TestControllerStartComposesTheRepositoryRoleFileTheDaemonAnswers(t *testing
 		{"replace", []string{"common.md", "controller-interactive.md"}},
 	} {
 		t.Run("a daemon that answers a file whose mode is "+tc.mode, func(t *testing.T) {
-			file := "---\nmode: " + tc.mode + "\n---\nthe controller's repository file\n"
+			const guidance = "the controller's repository file"
+			file := "---\nmode: " + tc.mode + "\n---\n" + guidance + "\n"
 			d := legiontest.NewControllerDaemonWithOptions(t, legiontest.ControllerDaemonOptions{Steps: steps,
 				ControllerRepository: func(context.Context) (api.ControllerRepository, error) {
 					return api.ControllerRepository{Role: file, Skills: skills}, nil
@@ -656,22 +753,15 @@ func TestControllerStartComposesTheRepositoryRoleFileTheDaemonAnswers(t *testing
 				t.Fatalf("legion controller start = %d, stderr %q", code, errb)
 			}
 			prompt := c.systemPrompt()
-			var parts []string
-			for _, name := range tc.parts {
-				role, err := os.ReadFile(composer.Part(name))
-				if err != nil {
-					t.Fatal(err)
-				}
-				parts = append(parts, strings.TrimRight(string(role), "\n"))
-			}
-			role := strings.Join(parts, "\n\n")
+			requireNoControllerStartMessage(t, prompt)
+			role := joinControllerRoleParts(t, composer, tc.parts...)
 			if !strings.HasPrefix(prompt, role+"\n\n"+runtime.RepositoryRolePreamble) {
 				t.Fatalf("Oh My Pi's system prompt = %q; want only %v before the repository part under %s", prompt, tc.parts, tc.mode)
 			}
 			if strings.Contains(prompt, "mode: "+tc.mode) {
 				t.Fatalf("Oh My Pi's system prompt = %q; want no front matter in it", prompt)
 			}
-			preamble, at := strings.Index(prompt, runtime.RepositoryRolePreamble), strings.Index(prompt, "the controller's repository file")
+			preamble, at := strings.Index(prompt, runtime.RepositoryRolePreamble), strings.Index(prompt, guidance)
 			addressing := strings.LastIndex(prompt, daemon.DesignGateFragment(steps))
 			if preamble <= 0 || at <= preamble || addressing <= at {
 				t.Fatalf("Oh My Pi's system prompt holds the repository part at %d, the file at %d and the addressing at %d; want the part after the role text, then the file, then the addressing",
@@ -698,7 +788,13 @@ func TestControllerStartComposesTheRepositoryRoleFileTheDaemonAnswers(t *testing
 		if code, _, errb := c.run(); code != 0 {
 			t.Fatalf("legion controller start = %d, stderr %q", code, errb)
 		}
-		if strings.Contains(c.systemPrompt(), runtime.RepositoryRolePreamble) {
+		prompt := c.systemPrompt()
+		requireNoControllerStartMessage(t, prompt)
+		whole := joinControllerRoleParts(t, composer, "controller.md", "common.md", "controller-interactive.md")
+		if !strings.HasPrefix(prompt, whole+"\n\n") {
+			t.Fatalf("Oh My Pi's system prompt = %q; want the full terminal role text without a repository role file", prompt)
+		}
+		if strings.Contains(prompt, runtime.RepositoryRolePreamble) {
 			t.Fatal("Oh My Pi's system prompt carries a repository part, want none")
 		}
 	})

@@ -63,7 +63,6 @@ import {
   type StallWatchdog,
   type StallWatchdogProcesses,
 } from "@legion/pi-shared/stall-watchdog";
-import { clearStartupTurn } from "@legion/pi-shared/startup-turn";
 import { subagentSessionCheck } from "@legion/pi-shared/subagent-session";
 import { markUpdateAnswered } from "@legion/pi-shared/update-answered";
 import { logger } from "@oh-my-pi/pi-utils";
@@ -374,7 +373,6 @@ export default function legionExtension(pi: PiApi): void {
   const controllerSession = createControllerSession({
     daemon: roleDaemon,
     persistedTranscript,
-    pi,
     exitProcess: (code) => exitProcess(code),
     hostStop: ompHostStop,
     repositorySkills: (registration) => {
@@ -681,7 +679,6 @@ export default function legionExtension(pi: PiApi): void {
   });
   pi.on("agent_start", async (_event, context) => {
     recreatedNotice = undefined;
-    clearStartupTurn(context.sessionManager.getSessionId());
     turnOutcomes.runStarted(context.sessionManager.getSessionId());
     controllerSession.handleAgentStart(context);
     if (!subagentEvent(context)) {
@@ -691,12 +688,11 @@ export default function legionExtension(pi: PiApi): void {
     }
     if (await modelFallbackSession(context)) modelFallback.runStarted();
   });
-  pi.on("session_shutdown", async (_event, context) => {
+  pi.on("session_shutdown", async () => {
     trialHost?.lineage.forget(trialHost.sessionID);
     trialHost = undefined;
     claimSession.stop();
     controllerSession.stop();
-    clearStartupTurn(context.sessionManager.getSessionId());
     stallWatch?.sessionChanged();
   });
   pi.on("context", async (event) => {
@@ -897,8 +893,7 @@ export default function legionExtension(pi: PiApi): void {
   });
 
   pi.registerCommand("legion-controller-start", {
-    description:
-      "Claim the Legion controller and send its start message as the session's first turn; `legion controller start` passes this command on Oh My Pi's command line",
+    description: "Claim the Legion controller after terminal startup without starting a model turn",
     handler: async (_args, context) => {
       await controllerSession.startCommand(context);
     },

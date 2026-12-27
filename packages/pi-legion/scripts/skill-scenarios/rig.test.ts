@@ -2690,11 +2690,7 @@ describe("owner_launch", () => {
   });
 });
 
-function controllerLaunch(
-  start: string | undefined,
-  through: "launch" | "session",
-  env: Record<string, string> = {}
-) {
+function controllerLaunch(start: string | undefined, through: "launch" | "session") {
   const R = freshDir("controller-launch");
   const co = freshDir("controller-label");
   const work = freshDir("controller-work");
@@ -2769,7 +2765,7 @@ function controllerLaunch(
       ...(through === "launch" ? launch : session),
     ].join("\n"),
     [R, co, work, services, scenarios, evidence, bun],
-    { USER: "rig", ...env }
+    { USER: "rig" }
   );
   const read = (file: string) => readFileSync(path.join(R, file), "utf8");
   return { R, work, token, fixture, files, result, read };
@@ -2810,7 +2806,7 @@ test("controller-p0 T31: the launch names only the controller claim and kept tic
   expect(result.stdout).toBe(`start sent from: ${R}/start.txt\n`);
 });
 
-test("controller-p0 T31: a launch answer with no start, from a label tree older than the controller's start, launches with no start sent", () => {
+test("controller-p0 T31: a label launch answer with no start launches without a startup prompt", () => {
   const { R, token, result, read } = controllerLaunch(undefined, "session");
   expect({
     code: result.code,
@@ -2819,24 +2815,6 @@ test("controller-p0 T31: a launch answer with no start, from a label tree older 
     start: existsSync(path.join(R, "start.txt")),
   }).toEqual({ code: 0, stderr: "", stdout: "start sent from: \n", start: false });
   expect(read("pane.env")).not.toContain("ENVOY_CARD_WAKE_RECORD_FILE=");
-});
-
-test("controller-p0 T31: a startup cap sends no start, though the label's answer holds one, and names the cap in the pane", () => {
-  const { R, token, result, read } = controllerLaunch(
-    "Start as the label daemon says.",
-    "session",
-    {
-      SKILL_SCENARIOS_STARTUP_TURN_CAP_MS: "3000",
-    }
-  );
-  expect({
-    code: result.code,
-    stderr: result.stderr.replaceAll(token, "<token>"),
-    stdout: result.stdout,
-    start: existsSync(path.join(R, "start.txt")),
-  }).toEqual({ code: 0, stderr: "", stdout: "start sent from: \n", start: false });
-  expect(read("pane.env")).toContain("ENVOY_STARTUP_TURN_CAP_MS=3000\n");
-  expect(read("pane.env")).toContain(`ENVOY_CARD_WAKE_RECORD_FILE=${R}/card-wake.jsonl\n`);
 });
 
 describe("role_pane", () => {
