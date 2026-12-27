@@ -2293,17 +2293,12 @@ session such a listener deregistered holds its rebuilds on a listener of this bu
 registration writes the row, or, for a session that stopped with no clean stop, until it is gone.
 `envoy_listener_handovers_pending_total` counts the handover passes that copied nothing because the
 replaced session has no known-session record while its subject holds unread messages, or while the
-check for them did not finish in time: those messages wait until the handover record ends after the
-stream's retention or the replaced session registers again as the successor's principal, the
-successor was told once, and each five-minute pass counts it again; a subject too long to read in
-time counts at every pass until the handover record ends, whether or not it holds mail. On a rise,
-find why `envoy_known_sessions` lost the replaced session's record, and write no known-session
-record by hand: nothing verifies that a written copy is the session's last registration. The
-listener logs an ERROR at each held rebuild, each minute for each session it still holds and at
-each pending pass, naming the session and the hold (`session_id`, `writer`, `cause`) or the
-handover (`role`, `previous_session_id`, `session_id`, `record_ends_at`, when the handover record
-ends, and `mail_check`, `found mail` or `did not finish`). Alert, with no hold, while any session
-is held, and on each rise of the pending count over three passes:
+check for them times out or returns `bus.ErrUnreadableSubject` while the parent context remains active.
+Those messages wait until the handover record ends after the stream's retention or the replaced session registers again as the successor's principal, and the successor was told once.
+Each five-minute pass counts it again on unread mail or either check failure while its parent remains active, whether or not the subject holds mail; other immediate read errors return without that alert.
+On a rise, find why `envoy_known_sessions` lost the replaced session's record, and write no known-session record by hand: nothing verifies that a written copy is the session's last registration.
+The listener logs an ERROR at each held rebuild, each minute for each session it still holds and at each pending pass, naming the session and the hold (`session_id`, `writer`, `cause`) or the handover (`role`, `previous_session_id`, `session_id`, `record_ends_at`, when the handover record ends, and `mail_check`, `found mail` or `did not finish`).
+Alert, with no hold, while any session is held, and on each rise of the pending count over three passes:
 
 ```promql
 sum(envoy_listener_interest_rows_held) > 0
