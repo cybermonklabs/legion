@@ -106,7 +106,7 @@ func table(t *testing.T, n int) *Pkg {
 		decls[i] = "example.com/" + t.Name() + "." + strconv.Itoa(i)
 		hashes[i] = strconv.Itoa(i)
 	}
-	p := Package("example.com/"+t.Name(), decls, hashes, 0)
+	p := Package("example.com/"+t.Name(), decls, hashes, make([]string, len(decls)), 0)
 	if p == nil {
 		t.Fatal("Package gave no handle while the process records")
 	}
@@ -311,6 +311,31 @@ func TestATestLineNamesThePackageOfItsRegistration(t *testing.T) {
 	}
 }
 
+// A reader of the raw files must be able to tell a declaration that makes an operation Go's test
+// logger does not report from one that does not, by the rewriter's own reading rather than its own.
+func TestThePackageLineSaysWhichDeclarationsMakeAnUnseenOperation(t *testing.T) {
+	read := recordInto(t)
+	decls := []string{"example.com/u.Clean", "example.com/u.Locks"}
+	p := Package("example.com/u", decls, []string{"c", "l"}, []string{"", "syscall"}, 0)
+	if p == nil {
+		t.Fatal("Package gave no handle while the process records")
+	}
+	done := Enter(p, "TestUnseen", pass)
+	p.F(1)
+	done()
+	for _, line := range read() {
+		if line["kind"] != "pkg" {
+			continue
+		}
+		got, ok := line["unseen"].([]any)
+		if !ok || len(got) != 2 || got[0] != "" || got[1] != "syscall" {
+			t.Fatalf("the package line says unseen %v, want one empty and one syscall", line["unseen"])
+		}
+		return
+	}
+	t.Fatal("the run wrote no package line")
+}
+
 func TestAPackageLineComesBeforeTheFirstLineThatMarksIntoIt(t *testing.T) {
 	read := recordInto(t)
 	quiet := table(t, 4)
@@ -334,7 +359,7 @@ func TestAPackageLineComesBeforeTheFirstLineThatMarksIntoIt(t *testing.T) {
 
 func TestAPackageWithADeclarationThatCarriesNoMarkIsNamedWhereNoTestMarksIt(t *testing.T) {
 	read := recordInto(t)
-	holed := Package("example.com/"+t.Name()+"/holed", []string{"example.com/holed.F"}, []string{"h"}, 2)
+	holed := Package("example.com/"+t.Name()+"/holed", []string{"example.com/holed.F"}, []string{"h"}, []string{""}, 2)
 	p := table(t, 1)
 
 	for _, name := range []string{"TestFirst", "TestSecond"} {
@@ -392,7 +417,7 @@ func TestAProcessThatDoesNotRecordHasNoHandleAndMarksNothing(t *testing.T) {
 	if Recording() {
 		t.Fatal("the process records while no directory is named")
 	}
-	p := Package("example.com/none", []string{"example.com/none.A"}, []string{"a"}, 0)
+	p := Package("example.com/none", []string{"example.com/none.A"}, []string{"a"}, []string{""}, 0)
 	if p != nil {
 		t.Fatalf("Package gave the handle %v while the process does not record", p)
 	}
@@ -635,7 +660,7 @@ func benchPackage(b *testing.B) *Pkg {
 		file.Close()
 		raw.file = previous
 	})
-	p := Package("example.com/bench", []string{"example.com/bench.F"}, []string{"f"}, 0)
+	p := Package("example.com/bench", []string{"example.com/bench.F"}, []string{"f"}, []string{""}, 0)
 	if p == nil {
 		b.Fatal("Package gave no handle while the process records")
 	}

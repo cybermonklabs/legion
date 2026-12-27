@@ -29,6 +29,10 @@ type DeclReport struct {
 	Hash  string `json:"hash"`
 	File  string `json:"file"`
 	Line  int    `json:"line"`
+	// Unseen is the kinds of operation its body makes that Go's test logger does not report
+	// (unseen.go), sorted, and empty where it makes none. A shared set-up span must claim each
+	// such declaration that ran in it.
+	Unseen []string `json:"unseen,omitempty"`
 }
 
 // SkipReport is one declaration, or with no Name one whole file, that runs without a trace in the
