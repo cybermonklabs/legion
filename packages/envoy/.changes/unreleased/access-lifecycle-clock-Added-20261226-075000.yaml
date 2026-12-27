@@ -1,0 +1,14 @@
+kind: Added
+body: |-
+  Broker tests can opt into one access-token lifecycle clock across device, refresh and exchange
+  issuance, stored expiry, advertised `expires_in`, validation and introspection, while existing
+  lifetime, admission and subject bounds still apply and proof, grant, database and I/O clocks keep
+  their own time. The listener's observation build can drive named token-lifecycle and socket-check
+  clocks and reports each socket check by instance and ordinal. Live relay socket tests retain
+  the real broker's 20-second expiry, revocation and project outcomes and the stub broker's hold
+  outcomes without using wall time to advance token state. Connection probes keep their one-second
+  silence window when a fixture extends its I/O budget. Production builds select no test clock
+  and keep every timing default.
+time: 2026-12-26T07:50:00Z
+custom:
+  Issue: INFRA-8446

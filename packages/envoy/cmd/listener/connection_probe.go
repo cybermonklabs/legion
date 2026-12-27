@@ -21,7 +21,7 @@ const (
 const connectionProbeTimeout = 1 * time.Second
 
 func probeSessionConnection(ctx context.Context, c clock.Clock, client *bus.Client, sessionID string, logger *logging.Logger) bool {
-	probeCtx, cancel := c.WithTimeout(ctx, sendRequestBound(connectionProbeTimeout))
+	probeCtx, cancel := c.WithTimeout(ctx, connectionProbeTimeout)
 	defer cancel()
 	reply := bus.SessionReplySubject(client.Connection().NewInbox(), sessionID)
 	_, err := client.RequestCore(probeCtx, bus.DeliverSubject(sessionID), reply, nats.Header{bus.ConnectionProbeHeader: []string{"1"}})

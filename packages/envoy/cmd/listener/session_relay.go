@@ -138,6 +138,8 @@ const (
 	relayRefusedReplyLogEvery = time.Minute
 )
 
+var relayReceiptWaitBuild string
+
 type relayEvent uint8
 
 const (
@@ -828,7 +830,7 @@ func startSessionRelays(delivery *sessionDelivery, cfg listenerDeliveryHandlerCo
 		pauseFirst:        relayPauseFirst,
 		nakDelay:          relayNakDelay,
 		pauseMax:          relayPauseMax,
-		receiptWait:       relayReceiptWait,
+		receiptWait:       listenerBuildDuration("relayReceiptWaitBuild", relayReceiptWaitBuild, relayReceiptWait),
 		doneRangesBound:   relayDoneRangesBound,
 		floorReadInterval: relayFloorReadInterval,
 		handOverWait:      bus.SessionPullDrainWait,

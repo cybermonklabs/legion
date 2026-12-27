@@ -81,6 +81,14 @@ A zero duration is expired. A passed not-held deadline keeps its separate deadli
 Neither wire `exp` nor `not_held_until` sets a reader's local admission timer.
 Those absolute fields remain readable, and NATS still uses them for its user's protocol expiry.
 
+The OAuth provider defaults to the library's wall-time access-token lifecycle.
+Tests can opt into `oauth.Config.AccessTokenNow` and use the same source for `IntrospectionNow`, `ExchangeConfig.Clock.Now` and a constructed hold gate's `Now`.
+The opt-in covers access tokens from device, refresh and exchange grants, their stored expiry and advertised lifetime, and their validation.
+It retains the existing lifetime, admission and subject bounds, signature validation and expiry errors.
+Device-code and refresh-token lifetimes, DPoP proof time, database maintenance and I/O cancellation remain on their own clocks.
+A fixture that also controls a listener's lifecycle time advances only after its signed calls and socket checks have completed; a timed-out or abandoned check ends further advancement.
+No broker deployment setting selects this clock.
+
 The shared verifier retains up to 44,000 answers through an expiry index.
 Dispatch and the listener export distinct-live-token peak gauges independently of retained cache occupancy.
 Keep capacity at least twice the measured peak.

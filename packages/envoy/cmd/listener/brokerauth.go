@@ -136,6 +136,8 @@ func newBrokerTokens(config listenerBrokerConfig) *brokerTokens {
 
 const spentProofRequestWait = 10 * time.Second
 
+var brokerTokenGiveUpBuild string
+
 type spentProofOption func(*spentProofOpts)
 
 type spentProofOpts struct {
@@ -194,6 +196,8 @@ func (b *brokerTokens) open(ctx context.Context, conn *nats.Conn, replicas int, 
 		Replay:           spentProofs{kv: kv},
 		ServesDelegation: true,
 		Address:          listenerSourceAddress,
+		WaitArm:          listenerDeadlineWaitArm("brokerTokenGiveUpBuild", brokerTokenGiveUpBuild),
+		Now:              relayTokenNow(),
 		Logger:           b.logger,
 	})
 	if err != nil {

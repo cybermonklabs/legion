@@ -69,7 +69,14 @@ const (
 	relayErrSubscriptionLimit = "subscription_limit"
 )
 
-var relaySocketCheckBuild string
+var (
+	relaySocketCheckBuild      string
+	relaySocketCheckWaitBuild  string
+	relaySocketPongFloorBuild  string
+	relaySocketCloseGraceBuild string
+	relaySocketFlushWaitBuild  string
+	relaySocketWriteWaitBuild  string
+)
 
 func relaySocketCheckInterval() time.Duration {
 	return listenerBuildDuration("relaySocketCheckBuild", relaySocketCheckBuild, relaySocketCheckDefault)
@@ -84,6 +91,10 @@ type relaySockets struct {
 	relaySocketCheckEvery     time.Duration
 	closeGrace                time.Duration
 	writeWait                 time.Duration
+	flushWait                 time.Duration
+	pongFloor                 time.Duration
+	clock                     clock.Clock
+	checkContext              func() (context.Context, context.CancelFunc)
 	maxSockets                int
 	pendingMsgs, pendingBytes int
 	budget, callerBudget      int64
@@ -99,18 +110,22 @@ type relaySockets struct {
 }
 
 func newRelaySockets(client *bus.Client, brokers *brokerTokens, logger *logging.Logger) *relaySockets {
-	return &relaySockets{
+	writeWait := listenerBuildDuration("relaySocketWriteWaitBuild", relaySocketWriteWaitBuild, relaySocketWriteWait)
+	s := &relaySockets{
 		client:  client,
 		brokers: brokers,
 		logger:  logger,
 		upgrader: websocket.Upgrader{
 			Subprotocols:     []string{relaySubprotocol},
-			HandshakeTimeout: relaySocketWriteWait,
+			HandshakeTimeout: writeWait,
 			WriteBufferSize:  relaySocketWriteFragment,
 		},
 		relaySocketCheckEvery: relaySocketCheckInterval(),
-		closeGrace:            relaySocketCloseGrace,
-		writeWait:             relaySocketWriteWait,
+		closeGrace:            listenerBuildDuration("relaySocketCloseGraceBuild", relaySocketCloseGraceBuild, relaySocketCloseGrace),
+		writeWait:             writeWait,
+		flushWait:             listenerBuildDuration("relaySocketFlushWaitBuild", relaySocketFlushWaitBuild, relaySocketFlushWait),
+		pongFloor:             listenerBuildDuration("relaySocketPongFloorBuild", relaySocketPongFloorBuild, relaySocketPongFloor),
+		checkContext:          listenerRelaySocketCheckContext(relaySocketCheckWaitBuild),
 		maxSockets:            relaySocketMaxPerListener,
 		pendingMsgs:           relaySocketPendingMsgs,
 		pendingBytes:          relaySocketPendingBytes,
@@ -121,6 +136,8 @@ func newRelaySockets(client *bus.Client, brokers *brokerTokens, logger *logging.
 		open:                  map[string]map[*relaySocket]struct{}{},
 		callers:               map[string]*relayCaller{},
 	}
+	configureRelaySocketObservation(s)
+	return s
 }
 
 func relaySocketRoute(sockets *relaySockets) http.Handler {
@@ -173,6 +190,9 @@ func (s *relaySockets) serve(w http.ResponseWriter, r *http.Request) {
 		pumped:       make(chan struct{}),
 		wake:         make(chan struct{}, 1),
 	}
+	if newRelaySocketObservation != nil {
+		socket.observation = newRelaySocketObservation(socket)
+	}
 	if status, refusal := s.admit(socket); status != 0 {
 		writeJSONError(w, status, refusal)
 		return
@@ -183,7 +203,7 @@ func (s *relaySockets) serve(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !s.attach(socket, conn) {
-		_ = conn.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(websocket.CloseServiceRestart, relaySocketReasonStopping), time.Now().Add(relaySocketWriteWait))
+		_ = conn.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(websocket.CloseServiceRestart, relaySocketReasonStopping), time.Now().Add(s.writeWait))
 		_ = conn.Close()
 		return
 	}
@@ -233,6 +253,7 @@ type relaySocket struct {
 	expires      time.Time
 	check        *http.Request
 	repositories *edgeRepositories
+	observation  *relaySocketObservation
 
 	writeMu sync.Mutex
 	ended   atomic.Bool
@@ -287,7 +308,7 @@ type relayErrFrame struct {
 }
 
 func (s *relaySockets) pongWait() time.Duration {
-	return max(3*s.relaySocketCheckEvery, relaySocketPongFloor)
+	return max(3*s.relaySocketCheckEvery, s.pongFloor)
 }
 
 func (socket *relaySocket) read() {
@@ -380,7 +401,7 @@ func (socket *relaySocket) subscribe(frame relayClientFrame) {
 		socket.endNATS("bound a subscription's pending frames", err)
 		return
 	}
-	if err := conn.FlushTimeout(relaySocketFlushWait); err != nil {
+	if err := conn.FlushTimeout(socket.sockets.flushWait); err != nil {
 		_ = sub.Unsubscribe()
 		socket.endNATS("flush a subscribe", err)
 		return
@@ -407,7 +428,7 @@ func (socket *relaySocket) unsubscribe(frame relayClientFrame) {
 		return
 	}
 	_ = sub.Unsubscribe()
-	if err := socket.sockets.client.Connection().FlushTimeout(relaySocketFlushWait); err != nil {
+	if err := socket.sockets.client.Connection().FlushTimeout(socket.sockets.flushWait); err != nil {
 		socket.endNATS("flush an unsubscribe", err)
 	}
 }
@@ -424,7 +445,7 @@ func (socket *relaySocket) publish(frame relayClientFrame) {
 		socket.endNATS("publish a receipt", err)
 		return
 	}
-	if err := conn.FlushTimeout(relaySocketFlushWait); err != nil {
+	if err := conn.FlushTimeout(socket.sockets.flushWait); err != nil {
 		socket.endNATS("flush a receipt", err)
 	}
 }
@@ -628,6 +649,9 @@ func (socket *relaySocket) endNATS(step string, err error) {
 
 func (socket *relaySocket) end(code int, reason string) {
 	socket.endOnce.Do(func() {
+		if socket.observation != nil {
+			socket.observation.ended(socket.sockets.now(), code, reason)
+		}
 		socket.ended.Store(true)
 		socket.subsMu.Lock()
 		subs := socket.subs
@@ -654,31 +678,82 @@ func (socket *relaySocket) end(code int, reason string) {
 }
 
 func (socket *relaySocket) watch() {
-	ticker := time.NewTicker(socket.sockets.relaySocketCheckEvery)
-	defer ticker.Stop()
+	s := socket.sockets
+	var ticks <-chan time.Time
+	var ticker *time.Ticker
+	var watchTimer clock.Timer
+	var nextWatch time.Time
+	if s.clock == nil {
+		ticker = time.NewTicker(s.relaySocketCheckEvery)
+		ticks = ticker.C
+	} else {
+		nextWatch = s.clock.Now().Add(s.relaySocketCheckEvery)
+		watchTimer = s.clock.NewTimerAt(nextWatch)
+		ticks = watchTimer.C()
+	}
 	var expiry <-chan time.Time
-	if !socket.expires.IsZero() {
-		timer := socket.sockets.newExpiryTimer(socket.expires.Sub(socket.sockets.now()))
-		defer timer.Stop()
-		expiry = timer.C()
+	var expiryTimer clock.Timer
+	nextExpiry := socket.expires
+	if !nextExpiry.IsZero() {
+		expiryTimer = s.newExpiryTimer(nextExpiry.Sub(s.now()))
+		expiry = expiryTimer.C()
+	}
+	var ordinal uint64
+	if socket.observation != nil {
+		ordinal = 1
+	}
+	defer func() {
+		if ticker != nil {
+			ticker.Stop()
+		}
+		if watchTimer != nil {
+			watchTimer.Stop()
+		}
+		if expiryTimer != nil {
+			expiryTimer.Stop()
+		}
+		if socket.observation != nil {
+			socket.observation.emit(observationSocketWatchExited, ordinal, s.now(), time.Time{}, time.Time{})
+		}
+	}()
+	if socket.observation != nil {
+		socket.observation.emit(observationSocketCheckArmed, ordinal, s.now(), nextWatch, nextExpiry)
 	}
 	for {
+		tookWatch := false
 		select {
 		case <-socket.done:
 			return
-		case <-ticker.C:
+		case <-ticks:
+			tookWatch = true
 		case <-expiry:
-			expiry = nil
+			expiry, nextExpiry = nil, time.Time{}
 		}
-		if code, reason := socket.verdict(); code != 0 {
+		code, reason := socket.verdict()
+		if code == 0 && !socket.subscribed() {
+			code, reason = websocket.CloseTryAgainLater, relaySocketReasonNATSUnavailable
+		}
+		if code != 0 {
 			socket.end(code, reason)
-			return
 		}
-		if !socket.subscribed() {
-			socket.end(websocket.CloseTryAgainLater, relaySocketReasonNATSUnavailable)
+		if socket.observation != nil {
+			socket.observation.emit(observationSocketCheckCompleted, ordinal, s.now(), time.Time{}, time.Time{})
+		}
+		if socket.ended.Load() {
 			return
 		}
 		socket.ping()
+		if tookWatch && watchTimer != nil {
+			now := s.clock.Now()
+			for !nextWatch.After(now) {
+				nextWatch = nextWatch.Add(s.relaySocketCheckEvery)
+			}
+			watchTimer.ResetAt(nextWatch)
+		}
+		if socket.observation != nil {
+			ordinal++
+			socket.observation.emit(observationSocketCheckArmed, ordinal, s.now(), nextWatch, nextExpiry)
+		}
 	}
 }
 
@@ -705,9 +780,12 @@ func (socket *relaySocket) subscribed() bool {
 	return true
 }
 
-func (socket *relaySocket) verdict() (int, string) {
-	ctx, cancel := context.WithTimeout(context.Background(), relaySocketCheckWait)
+func (socket *relaySocket) verdict() (code int, reason string) {
+	ctx, cancel := socket.sockets.checkContext()
 	defer cancel()
+	if socket.observation != nil {
+		defer func() { socket.observation.checked(ctx, reason) }()
+	}
 	verifier := socket.sockets.brokers.verifier.Load()
 	caller, until, err := verifier.LiveUntil(ctx, socket.check)
 	var why string
