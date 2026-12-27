@@ -86,6 +86,81 @@ bun_test(
     script = None,
 )
 
+_SOURCE_SCAN_DATA = glob(
+    ["**"],
+    exclude = ["**/*.test.ts"],
+) + [
+    "//:.github/scripts/ci-tools.sh",
+    "//packages/dispatch:reads_scripts_e2e_lib_shell",
+    "//packages/envoy/deploy/scripts:compose-refusal.sh",
+    "//packages/envoy/scripts:reads_scripts_e2e_lib",
+    "//packages/pi-envoy:reads_scripts_e2e_lib_shell",
+    "//packages/test-fixtures:srcs",
+    "//scripts:e2e_files",
+    "//tools/shelltree",
+]
+
+bun_test(
+    name = "bun_test_source_scan",
+    size = "small",
+    srcs = ["source-scan.test.ts"],
+    bun_args = [
+        "--timeout",
+        "60000",
+        "scripts/e2e/lib/source-scan.test.ts",
+    ],
+    data = _SOURCE_SCAN_DATA,
+    deadline = 60,
+    directory = "",
+    env = {"LEGION_TEST_SHELLTREE": "$(rlocationpath //tools/shelltree)"},
+    script = None,
+    target_compatible_with = ["@platforms//os:linux"],
+    tools = [
+        "pyyaml",
+    ],
+)
+
+# The rows of start-settings.test.ts that read every e2e script of the checkout.
+_CHECKOUT_ROWS = "every start of an e2e script keeps its secrets out of its arguments (the scan reads|no file the scan reads|no start writes|every )"
+
+[
+    bun_test(
+        name = name,
+        size = "small",
+        srcs = ["start-settings.test.ts"],
+        bun_args = [
+            "--timeout",
+            "60000",
+            "scripts/e2e/lib/start-settings.test.ts",
+            "-t",
+            "'%s'" % pattern,
+        ],
+        data = _SOURCE_SCAN_DATA,
+        deadline = 60,
+        directory = "",
+        env = dict(
+            env,
+            LEGION_TEST_SHELLTREE = "$(rlocationpath //tools/shelltree)",
+        ),
+        script = None,
+        tags = ["cpu:4"] if name == "bun_test_start_settings_checkout" else [],
+        target_compatible_with = ["@platforms//os:linux"],
+        tools = ["pyyaml"],
+    )
+    for name, pattern, env in [
+        (
+            "bun_test_start_settings",
+            "^(?!%s)" % _CHECKOUT_ROWS,
+            {},
+        ),
+        (
+            "bun_test_start_settings_checkout",
+            "^" + _CHECKOUT_ROWS,
+            {"START_SETTINGS_CHECKOUT_ROWS": "1"},
+        ),
+    ]
+]
+
 bun_test(
     name = "bun_test_worker_tar",
     size = "small",
@@ -608,11 +683,13 @@ exports_files(
         "dispatch-read.sh",
         "host-tools.sh",
         "pack-plugin.sh",
+        "plugin_pack.bzl",
         "step-models-check.ts",
     ],
     visibility = [
         "//packages/daemon/internal/daemon:__pkg__",
         "//packages/pi-envoy:__pkg__",
+        "//packages/pi-legion:__pkg__",
     ],
 )
 

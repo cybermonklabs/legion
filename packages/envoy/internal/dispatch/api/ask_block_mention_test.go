@@ -91,10 +91,6 @@ func drainBlockIndexes(t *testing.T, database *store.Store, service *docs.Servic
 		<-done
 	}()
 	testwait.UntilPolling(t, 20*time.Millisecond, "the block index to owe nothing (scopes, documents and items owed)", func() (string, bool) {
-		select {
-		case wake <- struct{}{}:
-		default:
-		}
 		var scopes, documents, items int
 		if err := database.Pool.QueryRow(context.Background(), `
 			select (select count(*) from refs_grammar_owed where kind = 'scope'),
@@ -105,8 +101,14 @@ func drainBlockIndexes(t *testing.T, database *store.Store, service *docs.Servic
 		`).Scan(&scopes, &documents, &items); err != nil {
 			t.Fatalf("read what the block index owes: %v", err)
 		}
-		return fmt.Sprintf("%d scopes, %d documents and %d items owed", scopes, documents, items),
-			scopes == 0 && documents == 0 && items == 0
+		drained := scopes == 0 && documents == 0 && items == 0
+		if !drained {
+			select {
+			case wake <- struct{}{}:
+			default:
+			}
+		}
+		return fmt.Sprintf("%d scopes, %d documents and %d items owed", scopes, documents, items), drained
 	})
 }
 

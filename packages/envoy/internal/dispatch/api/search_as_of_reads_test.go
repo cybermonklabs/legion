@@ -472,14 +472,14 @@ type cutReadsCorpus struct {
 
 func newCutReadsCorpus(t *testing.T, counts asOfSyntheticCounts, ties bool) cutReadsCorpus {
 	t.Helper()
-	return readCutReadsCorpus(t, storetest.OpenFilled(t, cutReadsCorpusFilled(t, counts, ties)))
+	return readCutReadsCorpus(t, storetest.OpenFilled(t, cutReadsCorpusFilled(t, counts, cutReadsCorpusOptions{ties: ties})))
 }
 
-func cutReadsCorpusFilled(t *testing.T, counts asOfSyntheticCounts, ties bool) storetest.Filled {
+func cutReadsCorpusFilled(t *testing.T, counts asOfSyntheticCounts, options cutReadsCorpusOptions) storetest.Filled {
 	return storetest.Filled{
-		Key: fmt.Sprintf("the search-at-a-cut corpus of %+v, ties %t (buildCutReadsCorpus)", counts, ties),
+		Key: fmt.Sprintf("the search-at-a-cut corpus of %+v, %+v (buildCutReadsCorpus)", counts, options),
 		Fill: func(_ context.Context, database *store.Store) error {
-			buildCutReadsCorpus(t, database, counts, cutReadsCorpusOptions{ties: ties})
+			buildCutReadsCorpus(t, database, counts, options)
 			return nil
 		},
 	}
@@ -506,7 +506,7 @@ func readCutReadsCorpus(t *testing.T, database *store.Store) cutReadsCorpus {
 }
 
 type cutReadsCorpusOptions struct {
-	ties, compact bool
+	ties, compact, unindexed bool
 }
 
 func buildCutReadsCorpus(t *testing.T, database *store.Store, counts asOfSyntheticCounts, options cutReadsCorpusOptions) {
@@ -542,7 +542,9 @@ func buildCutReadsCorpus(t *testing.T, database *store.Store, counts asOfSynthet
 		cut := asof.CutAt(time.UnixMicro(corpus.newest).Add(time.Hour))
 		// Nothing serves the template while it fills, so the production rest would protect no readers.
 		fillOfflineTextVersionsPast(t, database, cut)
-		asOfSyntheticFinish(t, database, "128MB", 0)
+		if !options.unindexed {
+			asOfSyntheticFinish(t, database, "128MB", 0)
+		}
 	}
 	var retiredGraphPresent bool
 	if err := database.Pool.QueryRow(ctx, `select exists (select from pg_index
@@ -567,7 +569,11 @@ func buildCutReadsCorpus(t *testing.T, database *store.Store, counts asOfSynthet
 		t.Fatalf("turn autovacuum off for the corpus database's tables: %v", err)
 	}
 	if !options.compact {
-		if err := testdb.ExecSetupMaintenance(ctx, database.Pool, "vacuum analyze"); err != nil {
+		maintenance := "vacuum analyze"
+		if options.unindexed {
+			maintenance += " public.embeddings, public.search_text_versions"
+		}
+		if err := testdb.ExecSetupMaintenance(ctx, database.Pool, maintenance); err != nil {
 			t.Fatalf("vacuum the corpus database: %v", err)
 		}
 	}
