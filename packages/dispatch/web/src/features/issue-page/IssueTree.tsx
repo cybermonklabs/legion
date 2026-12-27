@@ -20,7 +20,7 @@ import { buildIssuePath } from "../refs/page-routes";
 import { postDeletion } from "../refs/post-marks";
 import { PublishedReferenceNames, type PublishedReferences } from "../refs/reference-names";
 import { EVENT_FRESH } from "../refs/reference-target";
-import { focusIsLoose, focusOnDocument } from "../shell/roving";
+import { focusIsLoose, focusOnDocument, watchPageMainLandings } from "../shell/roving";
 import { useMediaQuery } from "../shell/useDialog";
 import { pointMarks } from "./current-point";
 import { ChangeDraftsProvider } from "./DecisionActions";
@@ -127,7 +127,11 @@ export function IssueTree({
   const [zoom, setZoom] = useState<string | undefined>(branchAtMount.current);
   const [cycle, setCycle] = useState(0);
   const [foldedInEverything, setFoldedInEverything] = useState<ReadonlySet<string>>(NO_FOLDS);
-  const [wanted, setWanted] = useState<{ id: string; mayFocus?: () => boolean }>();
+  const [wanted, setWanted] = useState<{
+    following?: AbortSignal;
+    id: string;
+    mayFocus?: () => boolean;
+  }>();
   const [zoomMade, setZoomMade] = useState<{ readonly lined: boolean }>();
   const [report, setReport] = useState<{ readonly line: string; readonly row?: string }>();
   const zoomed = useMediaQuery(ZOOMED_TREE_QUERY) && rootRow;
@@ -346,17 +350,17 @@ export function IssueTree({
     );
   }, []);
   const unfoldTo = useCallback(
-    (id: string, mayFocus?: () => boolean): readonly string[] => {
+    (id: string, mayFocus?: () => boolean, following?: AbortSignal): readonly string[] => {
       const above = (pathTo(root, id) ?? []).slice(0, -1).map((node) => node.id);
       unfoldPath(above);
-      setWanted({ id, mayFocus });
+      setWanted({ following, id, mayFocus });
       return above;
     },
     [root, unfoldPath]
   );
   const goToNode = useCallback(
-    (id: string, mayFocus?: () => boolean) => {
-      const above = unfoldTo(id, mayFocus);
+    (id: string, mayFocus?: () => boolean, following?: AbortSignal) => {
+      const above = unfoldTo(id, mayFocus, following);
       setZoom((held) =>
         zoomed
           ? held === id
@@ -383,7 +387,10 @@ export function IssueTree({
     if (wanted === undefined) return;
     setWanted(undefined);
     if (wanted.mayFocus?.() === false) return;
-    body.current?.querySelector<HTMLElement>(nodeRowSelectorOf(wanted.id))?.focus();
+    const row = body.current?.querySelector<HTMLElement>(nodeRowSelectorOf(wanted.id));
+    // A focus made for a following is the following's own, which its watch does not take for a
+    // move of the reader's.
+    if (row !== null && row !== undefined) focusForFollowing(wanted.following, row);
   }, [wanted]);
 
   const zoomHold = useRef<AbortController | undefined>(undefined);
@@ -481,8 +488,8 @@ export function IssueTree({
     { readonly row: HTMLElement; readonly signal: AbortSignal } | undefined
   >(undefined);
   const targetId = target?.id;
-  const [drawing, setDrawing] = useState(0);
-  const drawnBefore = useRef(false);
+  const [arrival, setArrival] = useState(0);
+  const following = useFollowing();
   useEffect(() => {
     if (landingKey === undefined || targetId === undefined || !focusReveal) return;
     const held = taken.current?.key === landingKey ? taken.current : undefined;
@@ -516,7 +523,7 @@ export function IssueTree({
     };
   }, [
     addressActs,
-    drawing,
+    arrival,
     focusReveal,
     landingKey,
     landingReport,
@@ -530,6 +537,8 @@ export function IssueTree({
   const opening = useRef<{
     done: boolean;
     failed?: boolean;
+    /** The page's main element, where the shell landed the focus as the reader arrived. */
+    from?: HTMLElement;
     landing?: { readonly from: Element | null; readonly signal: AbortSignal };
     lost?: boolean;
     next?: { readonly frame: number; readonly row: HTMLElement };
@@ -537,25 +546,70 @@ export function IssueTree({
     question?: string;
     row?: HTMLElement;
   }>({ done: false });
-  // The shell draws one Suspense fallback while a route's code loads (`app.tsx`), which hides
-  // this page instead of taking it away, and draws it again where the reader comes back to it.
-  // The browser drops the focus of the row the hidden page had placed, so the page places it
-  // once for each drawing rather than once for the tree: its opening, and the landing of a node
-  // the address names, both begin again, and the reader's acts before they left end only what
-  // they were in. React makes the layout effects again as it draws the page, which is how the
-  // page knows it is drawn again.
-  useLayoutEffect(() => {
-    if (!drawnBefore.current) {
-      drawnBefore.current = true;
-      return;
-    }
+  // The page opens again where the reader arrives at it again while it stays mounted, and only
+  // there: a redraw with no navigation leaves the focus where the reader put it. A navigation the
+  // tree is drawn under is a new following. The shell draws one Suspense fallback while a route's
+  // code loads (`app.tsx`), which hides this page instead of taking it away, and draws the same
+  // tree again where the reader comes back before that code arrives: that tree sees the following
+  // it had, so the arrival it reads is the shell's own landing on main, in the commit that draws it
+  // again, before any act of the reader's.
+  const arrivedFor = useRef(following);
+  const pageShown = useRef(false);
+  const drawnAgain = useRef<AbortController | undefined>(undefined);
+  const drawnBefore = useRef(false);
+  const arrive = useCallback((from: HTMLElement | undefined) => {
     const held = opening.current;
     if (held.next !== undefined) cancelAnimationFrame(held.next.frame);
-    opening.current = { done: false };
+    opening.current = from === undefined ? { done: false } : { done: false, from };
     taken.current?.acts.abort();
     taken.current = undefined;
-    setDrawing((count) => count + 1);
+    setArrival((count) => count + 1);
   }, []);
+  useLayoutEffect(() => {
+    pageShown.current = true;
+    if (drawnBefore.current) drawnAgain.current = abortOnReaderAct();
+    drawnBefore.current = true;
+    return () => {
+      pageShown.current = false;
+      drawnAgain.current?.abort();
+      drawnAgain.current = undefined;
+    };
+  }, []);
+  useEffect(() => {
+    if (arrivedFor.current === following) return;
+    arrivedFor.current = following;
+    // Only where the focus sits on what holds the outline: a reader on a control of their own, or
+    // on a row, keeps it.
+    if (!pageShown.current || focusOnDocument() || !focusIsLoose(body.current)) return;
+    arrive(undefined);
+  }, [arrive, following]);
+  useEffect(() => {
+    const listening = new AbortController();
+    watchPageMainLandings((main) => {
+      if (!pageShown.current || !main.contains(body.current)) return;
+      const again = drawnAgain.current;
+      drawnAgain.current = undefined;
+      if (again === undefined || again.signal.aborted) return;
+      again.abort();
+      arrive(main);
+    }, listening.signal);
+    // After the shell has handed the opening's focus to main, a blur of main is the reader's: it
+    // ends the opening, and main's focus taken back after it does not begin it again. A switch to
+    // another window blurs main too, and leaves it the document's focus.
+    document.addEventListener(
+      "focusout",
+      (event) => {
+        const held = opening.current;
+        if (held.done || held.from === undefined || event.target !== held.from) return;
+        if (event.relatedTarget !== null || document.activeElement === held.from) return;
+        held.done = true;
+        if (held.next !== undefined) cancelAnimationFrame(held.next.frame);
+        held.next = undefined;
+      },
+      { capture: true, signal: listening.signal }
+    );
+    return () => listening.abort();
+  }, [arrive]);
   useEffect(() => {
     const settle = abortOnReaderAct(() => {
       opening.current.done = true;
@@ -563,7 +617,7 @@ export function IssueTree({
       setUnplaced(undefined);
     });
     return () => settle.abort();
-  }, [drawing]);
+  }, [arrival]);
   useEffect(() => {
     const held = opening.current;
     if (held.done) return;
@@ -650,13 +704,13 @@ export function IssueTree({
         };
         if (!openedOn) {
           holdOnFocus.current = question;
-          goToNode(question, stillOpening);
+          goToNode(question, stillOpening, following);
           return;
         }
         if (held.row?.isConnected !== false) return;
         held.row = undefined;
         holdOnFocus.current = question;
-        unfoldTo(question, stillOpening);
+        unfoldTo(question, stillOpening, following);
         return;
       }
       if (questionRow.contains(active)) return;
@@ -709,7 +763,7 @@ export function IssueTree({
     held.next = { frame, row };
   }, [
     addressActs,
-    drawing,
+    arrival,
     goToNode,
     readsSettled,
     retryLine,
@@ -731,7 +785,6 @@ export function IssueTree({
     }
     return () => listening.abort();
   }, []);
-  const following = useFollowing();
   const landedOn = useRef<{ readonly node: string; readonly presses: number } | undefined>(
     undefined
   );

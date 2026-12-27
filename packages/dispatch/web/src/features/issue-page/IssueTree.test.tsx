@@ -23,6 +23,7 @@ import {
   type CSSProperties,
   Profiler,
   type ReactNode,
+  Suspense,
   useEffect,
   useMemo,
   useRef,
@@ -77,6 +78,7 @@ import { buildDispatchReference } from "../refs/routes";
 import { WHOLE_TEXT } from "../refs/task-comments";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { useKeymapScope } from "../shell/keymap";
+import { focusPageMain } from "../shell/roving";
 import { writesOf } from "../writes/write-store";
 import { decisionsRead, issueDetails } from "./decisions-filter/decisions-fixtures";
 import { DocumentAdmissionProvider } from "./document-admission";
@@ -403,6 +405,7 @@ function renderTree(
 }
 
 interface PageHold {
+  acts?: PageActs;
   ask?: (id: string | undefined, focusBranch: boolean) => void;
   focusBranch?: (next: boolean) => void;
   show?: (shown: boolean) => void;
@@ -439,24 +442,27 @@ function PageBody({
   const published = useMemo(() => publishedTree(drawn), [drawn]);
   usePublishReferenceNames(published);
   if (!shown) return null;
-  const tree = (addressActs?: PageActs): ReactNode => (
-    <IssueTree
-      {...(addressActs === undefined ? {} : { addressActs })}
-      artifacts={new Map()}
-      context={new Set()}
-      emptyLine="Nothing here."
-      filtering={false}
-      focusReveal={false}
-      holdsEscape={false}
-      isClosed={false}
-      onEditing={() => {}}
-      published={published}
-      {...(request === undefined ? {} : { request })}
-      reveal={undefined}
-      root={drawn}
-      rootRow
-    />
-  );
+  const tree = (addressActs?: PageActs): ReactNode => {
+    held.acts = addressActs;
+    return (
+      <IssueTree
+        {...(addressActs === undefined ? {} : { addressActs })}
+        artifacts={new Map()}
+        context={new Set()}
+        emptyLine="Nothing here."
+        filtering={false}
+        focusReveal={false}
+        holdsEscape={false}
+        isClosed={false}
+        onEditing={() => {}}
+        published={published}
+        {...(request === undefined ? {} : { request })}
+        reveal={undefined}
+        root={drawn}
+        rootRow
+      />
+    );
+  };
   const drawnTree = following ? (
     <FollowingReaderActsProvider>
       <FollowedTree>{tree}</FollowedTree>
@@ -525,6 +531,8 @@ function renderPageTree(
     focusBranch: (next: boolean) => act(async () => held.focusBranch?.(next)),
     land: (under: string, to: Landing["to"] = "newest", mayFocus?: () => boolean) =>
       act(async () => held.writer?.land({ mayFocus, to, under: { id: under, kind: "comment" } })),
+    /** Whether the page's watch of the reader's acts has ended, as a move of the reader's ends it. */
+    readerMoved: () => held.acts?.current?.signal.aborted,
     redraw: (drawn: TreeNode) => view.rerender(draw(drawn)),
     show: (shown: boolean) => act(async () => held.show?.(shown)),
     view,
@@ -8582,6 +8590,289 @@ test("Back to an address after a fold on its path draws its node again", async (
     );
     expect(rowsFor(container, "head-b")[0]?.getAttribute("aria-expanded")).toBe("true");
   } finally {
+    names.mockRestore();
+  }
+});
+
+test("Back to the address a kept outline opened on opens it on its row again, and a redraw after the reader acted does not", async () => {
+  setViewport(1440);
+  const user = userEvent.setup();
+  const names = spyOn(api, "getReferenceTargets").mockResolvedValue({ targets: [] } as never);
+  const address = `/issues/${KEY}/conversation`;
+  try {
+    const body = renderAddressedBody(address, TWO_THREADS);
+    const { container } = body.view;
+    container.tabIndex = -1;
+    await waitFor(() => expect(focusedRow(container)).toBe("head-a"));
+    const row = rowsFor(container, "head-a")[0];
+    const actThenHoldFocus = async () => {
+      await user.keyboard("{Shift}");
+      act(() => container.focus());
+    };
+
+    await actThenHoldFocus();
+    body.redraw();
+    await framesPass();
+    expect(document.activeElement, "a redraw opened the outline again").toBe(container);
+
+    await body.follow(address);
+    await waitFor(() => expect(focusedRow(container)).toBe("head-a"));
+    await actThenHoldFocus();
+    await body.back();
+    await waitFor(() =>
+      expect(focusedRow(container), "Back left the focus on what holds the outline").toBe("head-a")
+    );
+    expect(rowsFor(container, "head-a")[0], "Back drew the outline anew").toBe(row);
+
+    await actThenHoldFocus();
+    body.redraw();
+    await framesPass();
+    expect(document.activeElement, "a redraw after Back opened the outline again").toBe(container);
+    body.view.unmount();
+  } finally {
+    names.mockRestore();
+  }
+});
+
+test("a folded question the page opens on is held and taken back under the page's reader watch", async () => {
+  setViewport(1440);
+  const sizes = sizesByHand();
+  const scrolled = spyOn(window, "scrollBy").mockImplementation(() => {});
+  const replaced = (id: string, child: TreeNode) =>
+    node({
+      children: [child],
+      held: 1,
+      id,
+      replaced: true,
+      text: `Words of ${id}.`,
+      type: "comment",
+    });
+  const question = node({
+    id: "ask-mine",
+    question: true,
+    text: "Yours?",
+    type: "ask",
+    waiting: true,
+  });
+  const page = (child: TreeNode) => node({ children: [child], id: KEY, type: "issue" });
+  const tree = renderPageTree(page(replaced("comment-1", question)), "alice", { following: true });
+  const { container } = tree.view;
+  try {
+    await waitFor(() => expect(focusedRow(container)).toBe("ask-mine"));
+    const expectHeld = async (when: string) => {
+      const row = rowsFor(container, "ask-mine")[0];
+      if (row === undefined) throw new Error(`${when} drew no row for ask-mine`);
+      expect(tree.readerMoved(), `${when} was taken for the reader's move`).toBe(false);
+      spyOn(row, "getBoundingClientRect").mockReturnValue(
+        new DOMRect(0, window.innerHeight + 400, 600, 28)
+      );
+      scrolled.mockClear();
+      await sizes.resized(document.body);
+      expect(scrolled, `${when} left the question off the screen`).toHaveBeenCalledWith(0, 436);
+      return row;
+    };
+    const opened = await expectHeld("the opening");
+
+    tree.redraw(page(replaced("comment-0", replaced("comment-1", question))));
+    await nextFrame();
+    expect(rowsFor(container, "ask-mine")[0], "the read kept the question's row").not.toBe(opened);
+    expect(focusedRow(container), "the read left the focus off the question").toBe("ask-mine");
+    await expectHeld("the read");
+  } finally {
+    tree.view.unmount();
+    sizes.restore();
+    scrolled.mockRestore();
+  }
+});
+
+/** Stands for a part of the page whose code or data is still out: while `hold` holds a promise it
+ *  suspends, so the boundary around the page draws its fallback and hides the page. */
+function Suspending({ hold }: { hold: { pending?: Promise<void>; set?: () => void } }): null {
+  const [, set] = useState(0);
+  hold.set = () => set((count) => count + 1);
+  if (hold.pending !== undefined) throw hold.pending;
+  return null;
+}
+
+/** The shell's main element, which lands the focus on itself at a change of page from an effect of
+ *  its own, after the effects of the page it holds, as `app.tsx` does. */
+function ShellMain({
+  children,
+  landing,
+}: {
+  children: ReactNode;
+  landing: { land?: () => void };
+}): ReactNode {
+  const main = useRef<HTMLElement>(null);
+  const [lands, setLands] = useState(0);
+  landing.land = () => setLands((count) => count + 1);
+  useEffect(() => {
+    if (lands > 0) focusPageMain(main.current);
+  }, [lands]);
+  return (
+    <main data-testid="page-main" ref={main} tabIndex={-1}>
+      {children}
+    </main>
+  );
+}
+
+/** The addressed body inside the shell's main element and one Suspense boundary, as the shell
+ *  draws it (`app.tsx`): `hide` hides the page under the fallback, and `reveal` draws it again,
+ *  with the shell's landing on main in the same commit where the page drawn again is the reader's
+ *  arrival from another page, and with none where nothing was navigated. */
+function renderBodyUnderFallback(path: string, comments: readonly Comment[] | undefined) {
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
+  });
+  seedBodyReads(client, { comments });
+  answerRequests(
+    http.get("/api/v1/issues/:key/steps", ({ params }) =>
+      Response.json({ issue: params.key, tasks: [] })
+    )
+  );
+  const held: { navigate?: NavigateFunction } = {};
+  const hold: { pending?: Promise<void>; set?: () => void } = {};
+  const landing: { land?: () => void } = {};
+  let release: (() => void) | undefined;
+  const issue = { ...issueDetails(), artifacts: [] };
+  const view = render(
+    <MemoryRouter initialEntries={[path]}>
+      <QueryClientProvider client={client}>
+        <KeymapProvider>
+          <MarginProvider>
+            <ShellMain landing={landing}>
+              <Suspense fallback={<p data-testid="fallback">Loading</p>}>
+                <AddressedBody held={held} issue={issue} Slot={BodySlot} />
+                <Suspending hold={hold} />
+              </Suspense>
+            </ShellMain>
+          </MarginProvider>
+        </KeymapProvider>
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  const main = view.getByTestId("page-main");
+  return {
+    hide: () =>
+      act(async () => {
+        const pending = Promise.withResolvers<void>();
+        hold.pending = pending.promise;
+        release = pending.resolve;
+        hold.set?.();
+      }),
+    main,
+    reveal: ({ arrival }: { readonly arrival: boolean }) =>
+      act(async () => {
+        hold.pending = undefined;
+        release?.();
+        hold.set?.();
+        if (arrival) landing.land?.();
+      }),
+    view,
+  };
+}
+
+test("a page hidden and drawn again with no navigation opens nothing once the reader has acted", async () => {
+  setViewport(1440);
+  const user = userEvent.setup();
+  const names = spyOn(api, "getReferenceTargets").mockResolvedValue({ targets: [] } as never);
+  try {
+    const page = renderBodyUnderFallback(`/issues/${KEY}/conversation`, TWO_THREADS);
+    const { main } = page;
+    await waitFor(() => expect(focusedRow(main), "the page opened on no row").toBe("head-a"));
+    await user.keyboard("{Shift}");
+    act(() => main.focus());
+
+    await page.hide();
+    expect(page.view.queryByTestId("fallback"), "the boundary drew no fallback").not.toBeNull();
+    await page.reveal({ arrival: false });
+    await framesPass();
+    expect(page.view.queryByTestId("fallback"), "the page was not drawn again").toBeNull();
+    expect(
+      document.activeElement,
+      "a page drawn again with no navigation took the focus the reader had left on main"
+    ).toBe(main);
+  } finally {
+    names.mockRestore();
+  }
+});
+
+test("a page hidden and drawn again where the shell lands the reader on main opens on its row again", async () => {
+  setViewport(1440);
+  const user = userEvent.setup();
+  const names = spyOn(api, "getReferenceTargets").mockResolvedValue({ targets: [] } as never);
+  try {
+    const page = renderBodyUnderFallback(`/issues/${KEY}/conversation`, TWO_THREADS);
+    const { main } = page;
+    await waitFor(() => expect(focusedRow(main), "the page opened on no row").toBe("head-a"));
+    // The browser drops the focus of what it hides; where the reader went away, the shell landed
+    // the focus on main already, so its landing at the reader's return moves no focus.
+    for (const left of ["nobody", "main"] as const) {
+      // The reader's key ends the opening they are in, as `Shift+S` does in the browser row.
+      await user.keyboard("{Shift}");
+      await page.hide();
+      act(() =>
+        left === "main" ? main.focus() : (document.activeElement as HTMLElement | null)?.blur()
+      );
+      await page.reveal({ arrival: true });
+      await waitFor(() =>
+        expect(
+          focusedRow(main),
+          `the page the reader came back to, with the focus on ${left}, opened on no row`
+        ).toBe("head-a")
+      );
+    }
+  } finally {
+    names.mockRestore();
+  }
+});
+
+test("the shell's landing on main for a page drawn again gives way to a blur, not to a window switch", async () => {
+  setViewport(1440);
+  const user = userEvent.setup();
+  const names = spyOn(api, "getReferenceTargets").mockResolvedValue({ targets: [] } as never);
+  const page = renderBodyUnderFallback(`/issues/${KEY}/conversation`, TWO_THREADS);
+  const { main } = page;
+  let frames: ReturnType<typeof framesByHand> | undefined;
+  try {
+    await waitFor(() => expect(focusedRow(main), "the page opened on no row").toBe("head-a"));
+    await user.keyboard("{Shift}");
+    frames = framesByHand();
+    const comeBack = async () => {
+      await page.hide();
+      act(() => (document.activeElement as HTMLElement | null)?.blur());
+      await page.reveal({ arrival: true });
+      expect(document.activeElement, "the shell's landing put the focus elsewhere").toBe(main);
+    };
+
+    await comeBack();
+    await act(async () => main.blur());
+    await frames.run();
+    expect(document.activeElement, "the opening took the focus after the reader blurred main").toBe(
+      document.body
+    );
+
+    await comeBack();
+    await act(async () => {
+      main.blur();
+      main.focus();
+    });
+    await frames.run();
+    expect(
+      document.activeElement,
+      "a blur taken back in the same task did not end the opening"
+    ).toBe(main);
+
+    await comeBack();
+    await act(async () => {
+      main.dispatchEvent(new FocusEvent("focusout", { bubbles: true, relatedTarget: null }));
+    });
+    expect(document.activeElement).toBe(main);
+    await frames.run();
+    expect(focusedRow(main), "a switch to another window ended the opening").toBe("head-a");
+  } finally {
+    frames?.restore();
+    page.view.unmount();
     names.mockRestore();
   }
 });
