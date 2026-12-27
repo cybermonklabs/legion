@@ -1,0 +1,30 @@
+load("@rules_oci//oci:defs.bzl", "oci_image")
+load("//bazel/images:debian.bzl", "debian_layers")
+load("//bazel/images:defs.bzl", "built_image_loader")
+
+# Test-only systemd host for N5e's CI probe and N9's shipped-unit checks.
+# Packages are resolved against the pinned Ubuntu base without recommends,
+# from the 2026-12-20 Ubuntu snapshot; no test downloads or installs packages.
+oci_image(
+    name = "ubuntu_image",
+    testonly = True,
+    base = "@ci_ubuntu_24_04",
+    cmd = ["/sbin/init"],
+    env = {"container": "docker"},
+    tars = debian_layers(
+        name = "systemd",
+        base = "@ci_ubuntu_24_04",
+        repos = {
+            "amd64": "harness_systemd_debs_amd64",
+            "arm64": "harness_systemd_debs_arm64",
+        },
+    ),
+    visibility = ["//packages/daemon:__subpackages__"],
+)
+
+built_image_loader(
+    name = "ubuntu",
+    testonly = True,
+    image = ":ubuntu_image",
+    visibility = ["//packages/daemon:__subpackages__"],
+)
