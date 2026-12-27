@@ -94,13 +94,13 @@ const makeRoot = temporaryDirectories(ROOT_PREFIX, {
 afterEach(() => {
   const failures = cleanupFailures.splice(0)
   if (failures.length > 0) throw failures[0]
-}, 150_000)
+})
 afterAll(() => {
   const lost = [...skippedCleanupFailures.splice(0), ...cleanupFailures.splice(0)]
   if (lost.length > 0) {
     throw new AggregateError(lost, "release failures whose report a failed afterEach skipped")
   }
-}, 150_000)
+})
 beforeAll(() => {
   if (skipped || releasedPlugin !== undefined) return
   buildPlugin(plugin)
