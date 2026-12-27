@@ -1153,6 +1153,21 @@ describe.skipIf(skip)("a final workspace save", () => {
     ]);
   });
 
+  test("warns when a recorded shutdown omitted scratch without reporting the workspace as local", async () => {
+    const { socket } = await recordSocket([enabled, "1206520408032801"]);
+    const pane = await bootPane({ role: "implementer", workspace, recordSocket: socket });
+    const { warnings } = await loggedWarnings(async () =>
+      hook(pane.handlers, "session_shutdown")({}, pane.context)
+    );
+    expect(finalReports(pane)).toEqual([]);
+    expect(warnings).toContainEqual(
+      expect.objectContaining({
+        message: expect.stringContaining("omitted scratch"),
+        context: { session: pane.context.sessionManager.getSessionId() },
+      })
+    );
+  });
+
   for (const [state, wire] of [
     ["local", local],
     ["stored", stored],
