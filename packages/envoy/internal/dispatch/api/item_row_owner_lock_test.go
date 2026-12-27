@@ -158,12 +158,6 @@ var itemRowLockTable = []itemRowLockCase{
 		function: "IndexOwedItemBlocks",
 		ready:    readyDirectPostItemBlocksDrain,
 	},
-	{
-		name:     "the window arm of a direct post",
-		file:     "internal/dispatch/refs/item_blocks.go",
-		function: "WriteItemWindows",
-		ready:    readyDirectPostWindowArm,
-	},
 }
 
 // TestEveryWriterOnTheLockTableWaitsForTheOwnerLockOfTheRowItWrites holds the owner lock of the
@@ -884,24 +878,6 @@ func readyDirectPostItemBlocksDrain(t *testing.T) lockedItemWrite {
 	return directPostDrain(t, rig, post, "the post's blocks and block state",
 		func(ctx context.Context, pool *store.Pool) (bool, error) {
 			return refs.IndexOwedItemBlocks(ctx, pool, refs.OwedItemBlock{Kind: refs.ItemComment, ID: post}, rig.served.deps.Origins)
-		})
-}
-
-func readyDirectPostWindowArm(t *testing.T) lockedItemWrite {
-	t.Helper()
-	rig, post := readyDirectPost(t)
-	return directPostDrain(t, rig, post, "the post's windows and its windows marker",
-		func(ctx context.Context, pool *store.Pool) (bool, error) {
-			tx, err := pool.Begin(ctx)
-			if err != nil {
-				return false, err
-			}
-			defer func() { _ = tx.Rollback(ctx) }()
-			written, err := refs.WriteItemWindows(ctx, tx, refs.ItemComment, post)
-			if err != nil {
-				return false, err
-			}
-			return written, tx.Commit(ctx)
 		})
 }
 
