@@ -54,6 +54,7 @@ const SHARED_TREE_PAIRS: readonly string[] = [
   "SessionAnswer.selected",
   "SessionAnswer.text",
   "SessionAnswerAsk.question",
+  "SuggestionWithTrees.replace_with",
   "TextAsk.answer",
   "TextAsk.selected",
   "TextWordingWithTrees.body",

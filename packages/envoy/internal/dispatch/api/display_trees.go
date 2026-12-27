@@ -316,14 +316,30 @@ func newReplyBlockRead(block *model.ReplyBlock, reader *displayTreeReader) *repl
 	return read
 }
 
+type suggestionRead struct {
+	model.Suggestion
+	ReplaceWithTree displaymodel.DisplayTree `json:"replace_with_tree,omitempty"`
+}
+
+func newSuggestionRead(suggestion *model.Suggestion, reader *displayTreeReader) *suggestionRead {
+	if suggestion == nil {
+		return nil
+	}
+	read := &suggestionRead{Suggestion: *suggestion}
+	reader.body(&read.ReplaceWithTree, suggestion.ReplaceWith)
+	return read
+}
+
 type shapedComment struct {
 	model.Comment
 	BodyTree   displaymodel.DisplayTree `json:"body_tree,omitempty"`
+	Suggestion *suggestionRead          `json:"suggestion"`
 	ReplyBlock *replyBlockRead          `json:"reply_block"`
 	model.NamedDocument
 }
 
 func (c *shapedComment) shape(reader *displayTreeReader) {
+	c.Suggestion = newSuggestionRead(c.Comment.Suggestion, reader)
 	c.ReplyBlock = newReplyBlockRead(c.Comment.ReplyBlock, reader)
 	c.NamedDocument = model.NamedDocumentOf(c.Scope)
 	reader.body(&c.BodyTree, c.Comment.Body)

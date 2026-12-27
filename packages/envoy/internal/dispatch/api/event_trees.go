@@ -54,10 +54,10 @@ func eventPayloadTexts(event model.Event, visit func(path, text string, mode pmd
 		askEventPayloadTexts(payload, visit)
 		return
 	}
-	question := !strings.HasPrefix(event.Type, "message.")
-	body, askQuestion := eventBodyTexts(payload, question)
-	visitText(visit, pmdoc.DisplayBody, eventPayloadPrefix, "body", body)
-	visitText(visit, pmdoc.DisplayLatest, eventPayloadPrefix, "ask_question", askQuestion)
+	texts := eventPostTextsOf(payload, !strings.HasPrefix(event.Type, "message."))
+	visitText(visit, pmdoc.DisplayBody, eventPayloadPrefix, "body", texts.body)
+	visitText(visit, pmdoc.DisplayLatest, eventPayloadPrefix, "ask_question", texts.askQuestion)
+	visitText(visit, pmdoc.DisplayBody, eventPayloadPrefix+".suggestion", "replace_with", texts.suggestion.ReplaceWith)
 }
 
 func eventTypeHoldsBody(eventType string) bool {
@@ -124,9 +124,16 @@ func eventPayloadJSON(event model.Event) json.RawMessage {
 const (
 	quotedBodyName        = `"body"`
 	quotedAskQuestionName = `"ask_question"`
+	quotedSuggestionName  = `"suggestion"`
 )
 
-func eventBodyTexts(raw json.RawMessage, question bool) (body, askQuestion string) {
+type eventPostTexts struct {
+	body, askQuestion string
+	suggestion        model.Suggestion
+}
+
+func eventPostTextsOf(raw json.RawMessage, comment bool) eventPostTexts {
+	var texts eventPostTexts
 	scanner, held := eventPayloadScanners.Get().(*eventPayloadScanner)
 	if !held {
 		scanner = &eventPayloadScanner{}
@@ -136,36 +143,38 @@ func eventBodyTexts(raw json.RawMessage, question bool) (body, askQuestion strin
 	scanner.reader.Reset(raw)
 	scanner.decoder.Reset(&scanner.reader)
 	if scanner.decoder.PeekKind() != '{' {
-		return "", ""
+		return texts
 	}
 	if _, err := scanner.decoder.ReadToken(); err != nil {
-		return "", ""
+		return texts
 	}
-	foundBody, foundQuestion := false, !question
-	for scanner.decoder.PeekKind() == '"' && !(foundBody && foundQuestion) {
+	foundBody, foundQuestion, foundSuggestion := false, !comment, !comment
+	for scanner.decoder.PeekKind() == '"' && !(foundBody && foundQuestion && foundSuggestion) {
 		name, err := scanner.decoder.ReadValue()
 		if err != nil {
-			return body, askQuestion
+			return texts
 		}
-		var into *string
+		var into any
 		switch {
 		case string(name) == quotedBodyName:
-			into, foundBody = &body, true
-		case question && string(name) == quotedAskQuestionName:
-			into, foundQuestion = &askQuestion, true
+			into, foundBody = &texts.body, true
+		case comment && string(name) == quotedAskQuestionName:
+			into, foundQuestion = &texts.askQuestion, true
+		case comment && string(name) == quotedSuggestionName:
+			into, foundSuggestion = &texts.suggestion, true
 		default:
 			if err := scanner.decoder.SkipValue(); err != nil {
-				return body, askQuestion
+				return texts
 			}
 			continue
 		}
 		value, err := scanner.decoder.ReadValue()
 		if err != nil {
-			return body, askQuestion
+			return texts
 		}
 		_ = json.Unmarshal(value, into)
 	}
-	return body, askQuestion
+	return texts
 }
 
 type eventPayloadScanner struct {

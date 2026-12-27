@@ -18,7 +18,9 @@ body: |-
   block text and rendering context.
   With the same header, `GET /api/v1/reference-targets` and `GET /api/v2/reference-targets` give
   `name_tree` on a member that names an ask, a comment, a message or a check result, as they do on
-  one that names a reasoning node.
+  one that names a reasoning node. Every answer that holds a comment gives a suggestion's
+  `replace_with` its `replace_with_tree`, and an event gives it at
+  `trees["payload.suggestion.replace_with"]`.
   A check appears under one reachable parent, permanently unprojectable block addresses do not
   cause endless index retries, and generated status comments conceal private-child details.
   Search SQL and Go conceal those generated lines by the same project-extraction grammar,

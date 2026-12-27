@@ -3,4 +3,6 @@ body: |-
   The v2 issue-tree response declares optional `attribute_trees` beside known stored prose in a
   node's `attributes`. The map is present only with `Dispatch-Trees: 1`; its values use the same
   display-tree shape as `text_tree`, including nodes selected by `view=plan`.
+  The `suggestion` of `CommentWithTrees` and of the comment writes' answers is the new
+  `SuggestionWithTrees`, which adds an optional `replace_with_tree` under the same header.
 time: 2026-12-25T19:00:00Z

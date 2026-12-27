@@ -207,6 +207,20 @@ func (w *driveWorld) seedStoredTexts(t *testing.T) {
 		}, http.StatusCreated))
 	w.values["pieceReply"] = pieceReply.ID
 
+	suggestion := decodeBody[model.Comment](t, write("a suggested replacement in the issue's spec", http.MethodPost,
+		"/api/v1/issues/"+issue+"/comments", map[string]any{
+			"body": "Say it **shorter**.", "anchor": map[string]any{"artifact": "spec", "quote": "every open ask"},
+			"suggestion": map[string]string{"replace_with": "each **open** ask<!-- a note no reader is shown -->"},
+		}, http.StatusCreated))
+	w.values["suggestion"] = suggestion.ID
+	guideSuggestion := decodeBody[model.Comment](t, write("a suggested replacement in the guide", http.MethodPost,
+		"/api/v1/artifacts/"+w.values["guide"]+"/comments", map[string]any{
+			"body": "Name the **project**.", "anchor": map[string]any{"artifact": w.values["guideSlug"], "quote": "the drive project"},
+			"suggestion": map[string]string{"replace_with": "the *drive* project"},
+		}, http.StatusCreated))
+	write("the refusal of the guide's suggested replacement", http.MethodPost, "/api/v1/comments/"+guideSuggestion.ID+"/reject",
+		map[string]any{}, http.StatusOK)
+
 	guideAsk := decodeBody[model.Ask](t, write("an ask on the guide with two described options", http.MethodPost,
 		"/api/v1/artifacts/"+w.values["guide"]+"/asks", map[string]any{
 			"question": "Does the **guide** say how the drive runs?",

@@ -133,6 +133,7 @@ func nameTreeTarget(holder map[string]any) bool {
 
 var storedTextRegistry = []storedTextField{
 	{model.Comment{}, "Body", treeSibling, bodyMode, "the comment lists and threads, one comment, the inbox, the event logs", nil},
+	{model.Suggestion{}, "ReplaceWith", treeSibling, bodyMode, "every read that answers a comment", nil},
 	{postHistoryEntry{}, "Body", treeSibling, bodyMode, "a comment's and a message's history and corrections entries", nil},
 	{displaymodel.MyAnswerReply{}, "Body", treeSibling, bodyMode, "the reply of a row of the caller's answer history", nil},
 	{model.Message{}, "Body", treeSibling, bodyMode, "the message lists and threads, one message, the agent's messages, the event logs", nil},
@@ -589,12 +590,12 @@ var storedTextReads = map[string]storedTextRead{
 			"&text=Which+ledger+posts+each+row%2C+and+which+ledger+does+the+page+draw+its+rows+from%3F",
 		why: "the drive reads the related check of a project with no work at all, which offers no item",
 	},
-	"GET /api/v1/comments/{id}": {also: []string{"/api/v1/comments/$blockReply", "/api/v1/comments/$pieceReply"},
-		why: "the drive names a thread root, which answers no reply_block"},
+	"GET /api/v1/comments/{id}": {also: []string{"/api/v1/comments/$blockReply", "/api/v1/comments/$pieceReply", "/api/v1/comments/$suggestion"},
+		why: "the drive names a thread root, which answers no reply_block and suggests no replacement"},
 	"GET /api/v2/comments/{id}": {also: []string{
 		"/api/v2/comments/$blockReply?include=blocks", "/api/v2/comments/$footerComment?include=blocks",
-		"/api/v2/comments/$pieceComment?include=blocks", "/api/v2/comments/$pieceReply",
-	}, why: "the drive names a thread root, which answers no reply_block, and a comment that carries no footer"},
+		"/api/v2/comments/$pieceComment?include=blocks", "/api/v2/comments/$pieceReply", "/api/v2/comments/$suggestion",
+	}, why: "the drive names a thread root, which answers no reply_block and suggests no replacement, and a comment that carries no footer"},
 	"GET /api/v1/issues/{key}/messages/{id}": {also: []string{"/api/v1/issues/$issue/messages/$blockReplyMessage"},
 		why: "the drive names a thread root, which answers no reply_block"},
 	"GET /api/v1/comments/{id}/blocks": {also: []string{"/api/v1/comments/$footerComment/blocks", "/api/v1/comments/$pieceComment/blocks"},
@@ -787,6 +788,9 @@ func (w *driveWorld) driveStoredText(t *testing.T, route apiRoute, targets []str
 	}
 	for _, path := range paths {
 		why, exempt := noTextAtPath[name][path.at()]
+		if !exempt && strings.HasSuffix(path.at(), "replies.[].suggestion.replace_with") {
+			why, exempt = noSuggestionInAReply, true
+		}
 		switch {
 		case held[path.at()] && exempt:
 			t.Errorf("%s answers %s (%s) filled, and noTextAtPath exempts it (%s): take that entry off",
@@ -854,7 +858,8 @@ const (
 		"and a markdown, an approval and an ask block are a document's"
 	noBlockAboveARoot = "the rows are thread roots, which reply to nothing, and a reply_block is the block the " +
 		"post it replies to holds (hydrateThreadReplyBlocks, from in_reply_to_block)"
-	noAnswerOnAnOpenAsk = "the rows are open asks, which have neither an answer nor a resolution " +
+	noSuggestionInAReply = "a write that replies, to a comment or in an ask's thread, may suggest no replacement (comment_create.go)"
+	noAnswerOnAnOpenAsk  = "the rows are open asks, which have neither an answer nor a resolution " +
 		"(inboxsql.AskOpenOf, and inbox_queries.go's shapeAskThread leaves Answers empty)"
 	noThreadOnTheseAsks = "these ask rows carry no thread: specOpenQuestions (decisions.go) sets none, and " +
 		"openIssueAsksV2 (v2_issues.go) completes its rows with thread false (completeAsksV2)"
@@ -1193,8 +1198,9 @@ func expectedEventTrees(t *testing.T, event map[string]any) map[string]json.RawM
 				want[at] = sameShape(t, pmdoc.DisplayJSON(text, pmdoc.DisplayLatest))
 			}
 		}
-	case "comment.created", "comment.edited":
+	case "comment.created", "comment.edited", "suggestion.accepted", "suggestion.rejected":
 		add(payload, "payload", "body", pmdoc.DisplayBody)
+		add(child(payload, "suggestion"), "payload.suggestion", "replace_with", pmdoc.DisplayBody)
 		add(payload, "payload", "ask_question", pmdoc.DisplayLatest)
 	case "message.answered", "message.created", "message.delivery", "message.edited":
 		add(payload, "payload", "body", pmdoc.DisplayBody)
