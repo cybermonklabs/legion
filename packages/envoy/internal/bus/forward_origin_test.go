@@ -31,8 +31,8 @@ func TestTheOriginHeaderIsTheForwardersOwnAndTrustedOnlyOnTheListenersSubjects(t
 			t.Fatalf("a keep naming every field writes Envoy-Origin-Subject %q, want [%s]", got, origin)
 		}
 		for _, other := range []string{"notifications.role.EXAMPLE.architect", "notifications.agent.EXAMPLE.ses_origin_first", "notifications.envoy.kept.role.EXAMPLE.architect"} {
-			if got := (Keep{Origin: other}).header(); got != nil {
-				t.Errorf("a keep whose origin is %s writes the header %v, want none: only a form's copy names its origin", other, got)
+			if got := (Keep{Origin: other}).header()["Envoy-Origin-Subject"]; !reflect.DeepEqual(got, []string{other}) {
+				t.Errorf("a keep whose origin is %s writes Envoy-Origin-Subject %q, want it once", other, got)
 			}
 		}
 	})

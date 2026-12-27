@@ -36,13 +36,9 @@ func originsOf(t *testing.T, client *bus.Client, subject, eventID string) []stri
 	return raw.Header[originWire]
 }
 
-func requireOrigin(t *testing.T, what string, got []string, source string) {
+func requireOrigin(t *testing.T, what string, got []string, want string) {
 	t.Helper()
-	var want []string
-	if _, form := contracts.PerSessionFormOf(source); form {
-		want = []string{source}
-	}
-	if !slices.Equal(got, want) {
-		t.Errorf("%s, first stored on %s, carries Envoy-Origin-Subject %q, want %q", what, source, got, want)
+	if !slices.Equal(got, []string{want}) {
+		t.Errorf("%s carries Envoy-Origin-Subject %q, want [%s] alone", what, got, want)
 	}
 }

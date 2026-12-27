@@ -44,7 +44,7 @@ func (s *roleSend) answeredLateForward(ctx context.Context, resolvedAt time.Time
 		s.maybeStored(fmt.Errorf("%w: %v, and it could not be withdrawn: %v", errLateFrameUnsettled, late, err))
 		return true, nil
 	case withdrawn:
-		return false, &pastWithdrawn{frame: frame, holder: s.holder, msgID: withdrawnForwardMsgID(msgID, seq), keep: stored.Keep}
+		return false, &pastWithdrawn{frame: frame, holder: s.holder, msgID: withdrawnForwardMsgID(msgID, seq), keep: bus.ForwardKeep(s.item.Topic, stored.Keep)}
 	}
 	return false, nil
 }
@@ -142,7 +142,9 @@ func lateFrameWithdrawn(ctx context.Context, cfg listenerDeliveryHandlerConfig, 
 		err = faults.lateCopyPublish(role, seq)
 	}
 	if err == nil {
-		ack, err = keepTakenRoleFrame(copyCtx, cfg, role, frame, seq, takenFrameKeep(stored.Keep, frame, stored.Time))
+		keep := takenFrameKeep(stored.Keep, frame, stored.Time)
+		ack, err = keepTakenRoleFrame(copyCtx, cfg, role, frame, seq, keep)
+		reportOriginDropped(cfg, originCopyLate, keep, frame, ack)
 	}
 	if err != nil {
 		return false, fmt.Errorf("%w: %w", errLateFrameUnsettled, err)
@@ -151,12 +153,7 @@ func lateFrameWithdrawn(ctx context.Context, cfg listenerDeliveryHandlerConfig, 
 	if ack.Duplicate {
 		readCtx, cancelRead := context.WithTimeout(context.WithoutCancel(ctx), roleForwardTimeout)
 		defer cancelRead()
-		if faults.lateMarkRead != nil {
-			err = faults.lateMarkRead(role, ack.Sequence)
-		}
-		if err == nil {
-			withdrawn, err = keptMarkAt(readCtx, cfg, role, ack.Sequence)
-		}
+		withdrawn, err = lateMarkAt(readCtx, cfg, role, ack.Sequence)
 		if err != nil {
 			return false, fmt.Errorf("%w: %w", errLateFrameUnsettled, err)
 		}

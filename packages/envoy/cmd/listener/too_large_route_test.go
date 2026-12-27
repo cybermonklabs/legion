@@ -30,6 +30,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/internal/webhook"
 	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 func TestEachPathOfAWaitingSenderAnswersABandMessageByItsRule(t *testing.T) {
@@ -98,12 +99,15 @@ func TestEachPathOfAWaitingSenderAnswersABandMessageByItsRule(t *testing.T) {
 			if answer.Code != row.status {
 				t.Fatalf("calibration: status %d, want %d; body %.400s", answer.Code, row.status, answer.Body.String())
 			}
-			overhead, headerBytes := 0, 0
+			overhead, headerBytes, originBytes := 0, 0, 0
 			subject := row.subject
 			if subject != "" {
 				stored := inventoryLastStored(t, rig.harness.client, subject)
 				overhead = len(stored.Data) - len(calibration)
-				headerBytes = inventoryMessageBytes(&natsgo.Msg{Header: stored.Header})
+				withoutOrigin := maps.Clone(stored.Header)
+				withoutOrigin.Del(native.HeaderOriginSubject)
+				headerBytes = inventoryMessageBytes(&natsgo.Msg{Header: withoutOrigin})
+				originBytes = inventoryMessageBytes(&natsgo.Msg{Header: stored.Header}) - headerBytes
 				if stored.Header.Get(natsgo.MsgIdHdr) == "" {
 					t.Fatal("the stored calibration has no Nats-Msg-Id")
 				}
@@ -176,8 +180,12 @@ func TestEachPathOfAWaitingSenderAnswersABandMessageByItsRule(t *testing.T) {
 						t.Fatalf("stored count on %s = %d, want %d", row.subject, after, before+1)
 					}
 					stored := inventoryLastStored(t, rig.harness.client, row.subject)
-					if len(stored.Data) != probe.data || inventoryMessageBytes(&natsgo.Msg{Data: stored.Data, Header: stored.Header}) != probe.data+headerBytes {
-						t.Fatalf("stored calibration drift: data %d, physical %d; want %d, %d", len(stored.Data), inventoryMessageBytes(&natsgo.Msg{Data: stored.Data, Header: stored.Header}), probe.data, probe.data+headerBytes)
+					wantBytes := probe.data + headerBytes
+					if wantBytes+originBytes <= maxPayload {
+						wantBytes += originBytes
+					}
+					if storedBytes := inventoryMessageBytes(&natsgo.Msg{Data: stored.Data, Header: stored.Header}); len(stored.Data) != probe.data || storedBytes != wantBytes {
+						t.Fatalf("stored calibration drift: data %d, physical %d; want %d, %d", len(stored.Data), storedBytes, probe.data, wantBytes)
 					}
 					var response contracts.Envelope
 					if err := json.Unmarshal(answer.Body.Bytes(), &response); err != nil {

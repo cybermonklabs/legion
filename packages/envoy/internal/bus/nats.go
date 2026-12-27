@@ -2066,10 +2066,13 @@ func (c *Client) PublishReportingDuplicateWithin(ctx context.Context, item contr
 	return ack.Duplicate, err
 }
 
+// StoredAck is the stream's answer to one store. OriginDropped reports that the copy was sent without
+// its Envoy-Origin-Subject header, which alone took it past the server's max payload.
 type StoredAck struct {
 	Sequence        uint64
 	Duplicate       bool
 	Resent          bool
+	OriginDropped   bool
 	copiedFileBytes int
 }
 
@@ -2109,10 +2112,13 @@ func (c *Client) publishStoredEnvelope(ctx context.Context, subject string, item
 		return StoredAck{}, err
 	}
 	msg := &nats.Msg{Subject: subject, Data: data, Header: withMsgID(header, msgID)}
-	if err := c.checkSend(msg); err != nil {
+	originDropped, err := c.fitForward(msg, item)
+	if err != nil {
 		return StoredAck{}, err
 	}
-	return c.sendStoredWithin(ctx, msg)
+	ack, err := c.sendStoredWithin(ctx, msg)
+	ack.OriginDropped = originDropped
+	return ack, err
 }
 
 func (c *Client) PublishStoredAs(ctx context.Context, subject string, item contracts.Envelope, msgID string) error {
@@ -2454,7 +2460,8 @@ func (c *Client) startStoredForward(ctx context.Context, subject string, item co
 		return nil, err
 	}
 	forward := &nats.Msg{Subject: subject, Data: data, Header: forwardHeader(msgID, keep)}
-	if err := c.checkSend(forward); err != nil {
+	originDropped, err := c.fitForward(forward, item)
+	if err != nil {
 		return nil, err
 	}
 	if err := c.connForRequest(ctx); err != nil {
@@ -2475,12 +2482,12 @@ func (c *Client) startStoredForward(ctx context.Context, subject string, item co
 	stopWatching()
 	if err != nil && !errors.Is(err, ErrPublishUnconfirmed) {
 		if queued, _, pendingErr := replies.Pending(); errors.Is(err, ErrRequestLostWithConnection) && pendingErr == nil && queued > 0 {
-			return &PendingForward{replies: replies, watch: watch, unconfirmed: err}, nil
+			return &PendingForward{replies: replies, watch: watch, unconfirmed: err, originDropped: originDropped}, nil
 		}
 		endReplies(replies, false)
 		return nil, err
 	}
-	return &PendingForward{replies: replies, watch: watch, unconfirmed: err}, nil
+	return &PendingForward{replies: replies, watch: watch, unconfirmed: err, originDropped: originDropped}, nil
 }
 
 type PendingForward struct {
@@ -2489,6 +2496,8 @@ type PendingForward struct {
 	ctx         context.Context
 	deadline    time.Time
 	unconfirmed error
+
+	originDropped bool
 }
 
 func (f *PendingForward) Wait() (StoredAck, error) {
@@ -2534,7 +2543,7 @@ func (f *PendingForward) Wait() (StoredAck, error) {
 		if ack.Error != nil {
 			return StoredAck{}, fmt.Errorf("%w: %w", ErrForwardNotStored, duplicateInProcess(ack.Error))
 		}
-		return StoredAck{Sequence: ack.Seq, Duplicate: ack.Duplicate}, nil
+		return StoredAck{Sequence: ack.Seq, Duplicate: ack.Duplicate, OriginDropped: f.originDropped}, nil
 	}
 	if f.unconfirmed != nil {
 		return StoredAck{}, fmt.Errorf("%w: %w", ErrForwardNotStored, f.unconfirmed)

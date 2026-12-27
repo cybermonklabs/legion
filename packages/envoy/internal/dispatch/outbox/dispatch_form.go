@@ -19,7 +19,10 @@ func sessionOfSubject(subject string) (string, bool) {
 		return session, true
 	}
 	session, ok := strings.CutPrefix(subject, contracts.AgentTopicPrefix)
-	return session, ok && session != ""
+	if !ok || session == "" {
+		return "", false
+	}
+	return session, true
 }
 
 func recordedKey(subject string) string {

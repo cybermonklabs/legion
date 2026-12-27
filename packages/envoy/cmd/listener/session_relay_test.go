@@ -1310,6 +1310,7 @@ func testDelayedDirectSend(t *testing.T, holdSettlement, withholdFirstCopy bool)
 // The host can start handling an already queued Send after the relay retires its reply
 // token on a pause, but before the oldest frame answers and lets the relay resend the Send.
 func TestPausedRelayRecordsFirstHandlingOnARetiredToken(t *testing.T) {
+	t.Parallel()
 	for _, row := range []struct {
 		name, prefix string
 	}{
@@ -1451,7 +1452,7 @@ type relayEnrolledSend struct {
 	seq     uint64
 }
 
-func (rig *relayRig) storeEnrolledSend(t *testing.T, sessionID, epoch, message string, subject ...string) relayEnrolledSend {
+func (rig *relayRig) storeEnrolledSend(t *testing.T, sessionID, epoch, message, subject string) relayEnrolledSend {
 	t.Helper()
 	ctx := testwait.Context(t)
 	client := rig.harness.client
@@ -1463,9 +1464,7 @@ func (rig *relayRig) storeEnrolledSend(t *testing.T, sessionID, epoch, message s
 	event := messagePayloadForRelaySend(sessionID, message, text)
 	payload := payloadJSON(t, map[string]any{"event": event, "delivery": map[string]any{"attempt": 1, "mode": "steer"}})
 	item := contracts.AgentSendEnvelope(sessionID, message+":steer", contracts.Message{Source: "dispatch", Text: text, Payload: &payload})
-	if len(subject) > 0 {
-		item.Topic = subject[0]
-	}
+	item.Topic = subject
 	ack, err := client.PublishEnrolledDirectSend(ctx, item, listenerwire.DirectSend{MessageID: message, Attempt: 1}, epoch)
 	if err != nil || ack.Duplicate || ack.Sequence == 0 {
 		t.Fatalf("store the Send: %+v, %v", ack, err)
@@ -1506,7 +1505,7 @@ func TestPausedRelayRecordsFirstHandlingFromTheOnlyBufferedDelivery(t *testing.T
 	standIn := startSessionStandIn(t, rig.url, sessionID, nil)
 	rig.subscribe(t, consumerRegistration(sessionID, epoch))
 	blocker, _ := rig.storeEvent(t, contracts.LegacyAgentSubject(sessionID))
-	send := rig.storeEnrolledSend(t, sessionID, epoch, "6f1c2b9a-4d3e-4f5a-8b7c-9d0e1f2a3b4a")
+	send := rig.storeEnrolledSend(t, sessionID, epoch, "6f1c2b9a-4d3e-4f5a-8b7c-9d0e1f2a3b4a", contracts.LegacyAgentSubject(sessionID))
 	rig.relays.setOwned(true)
 	var buffered relayedFrame
 	var replies [3]string
@@ -1608,7 +1607,7 @@ func testReplacedRelayReceipt(t *testing.T, sameReceiver, originalFirst bool) {
 	const claimKey = "09cfdc3a-615f-4751-b4b8-0a4a6ac331c8"
 	standIn := startSessionStandIn(t, rig.url, sessionID, nil)
 	rig.subscribe(t, consumerRegistration(sessionID, initialEpoch))
-	send := rig.storeEnrolledSend(t, sessionID, initialEpoch, "6f1c2b9a-4d3e-4f5a-8b7c-9d0e1f2a3b4e")
+	send := rig.storeEnrolledSend(t, sessionID, initialEpoch, "6f1c2b9a-4d3e-4f5a-8b7c-9d0e1f2a3b4e", contracts.LegacyAgentSubject(sessionID))
 	rig.relays.setOwned(true)
 	original := standIn.receive(t, 1)[0]
 	requireFrames(t, []relayedFrame{original}, send.item)
@@ -1680,7 +1679,7 @@ func TestPausedRelayRefusesRetiredFirstHandlingAfterBindingLoss(t *testing.T) {
 	standIn := startSessionStandIn(t, rig.url, sessionID, nil)
 	rig.subscribe(t, consumerRegistration(sessionID, epoch))
 	blocker, _ := rig.storeEvent(t, contracts.LegacyAgentSubject(sessionID))
-	send := rig.storeEnrolledSend(t, sessionID, epoch, "6f1c2b9a-4d3e-4f5a-8b7c-9d0e1f2a3b4f")
+	send := rig.storeEnrolledSend(t, sessionID, epoch, "6f1c2b9a-4d3e-4f5a-8b7c-9d0e1f2a3b4f", contracts.LegacyAgentSubject(sessionID))
 	rig.relays.setOwned(true)
 	frames := standIn.receive(t, 2)
 	requireFrames(t, frames, blocker, send.item)
@@ -1760,7 +1759,7 @@ func TestRelayRefreshesTheConfirmedFloorWhenItsProofStateFills(t *testing.T) {
 	rig.relays.proofs[sessionID] = proofs
 	rig.relays.framesMu.Unlock()
 
-	send := rig.storeEnrolledSend(t, sessionID, epoch, "6f1c2b9a-4d3e-4f5a-8b7c-9d0e1f2a3b4f")
+	send := rig.storeEnrolledSend(t, sessionID, epoch, "6f1c2b9a-4d3e-4f5a-8b7c-9d0e1f2a3b4f", contracts.LegacyAgentSubject(sessionID))
 	next := standIn.receive(t, 1)[0]
 	requireFrames(t, []relayedFrame{next}, send.item)
 	standIn.claim(next, key)

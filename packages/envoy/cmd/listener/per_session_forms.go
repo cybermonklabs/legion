@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log/slog"
 	"math"
 	"slices"
 	"strings"
@@ -13,7 +12,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
@@ -38,38 +36,6 @@ func takenSubjects(session string) []string {
 	return slices.DeleteFunc(bus.SessionOwnSubjects(session), func(subject string) bool {
 		return strings.HasPrefix(subject, contracts.AgentTopicPrefix) && subject != agent
 	})
-}
-
-const (
-	originCopyTakeover = "takeover"
-	originCopyHandover = "handover"
-	originCopyRelay    = "relay"
-	originCopyDrain    = "drain"
-
-	originCopyTooLargeLine = "listener ended a message whose copy is too large with the header that names the subject it was first published on"
-)
-
-func newOriginCopiesTooLargeCounter(met *metrics.Registry) *metrics.Counter {
-	return met.NewCounter("envoy_origin_copies_too_large_total",
-		"Messages the listener ended because their copy is past the server's max payload with the Envoy-Origin-Subject header it may not lose, by path: takeover, handover, relay or drain. Each is logged at ERROR")
-}
-
-func originCopyTooLarge(keep bus.Keep, err error) bool {
-	_, form := contracts.PerSessionFormOf(keep.Origin)
-	return form && errors.Is(err, bus.ErrTooLarge)
-}
-
-func reportOriginCopyTooLarge(cfg listenerDeliveryHandlerConfig, path string, keep bus.Keep, seq uint64, item contracts.Envelope, attrs ...slog.Attr) {
-	cfg.originCopiesTooLarge.Inc([2]string{"path", path})
-	cfg.logger.Error(originCopyTooLargeLine,
-		append([]slog.Attr{
-			slog.String("path", path),
-			slog.String("origin_subject", keep.Origin),
-			slog.String("event_id", item.EventID),
-			slog.String("source_session", item.SourceSession),
-			slog.String("topic", item.Topic),
-			slog.Uint64("sequence", seq),
-		}, attrs...)...)
 }
 
 var formLanes = [...]string{native.DispatchAgentPrefix, native.GithubMergeStatePrefix, native.BrokerWakePrefix, native.NoticePrefix}

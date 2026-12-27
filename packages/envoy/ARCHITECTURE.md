@@ -150,10 +150,12 @@ The three share one module, which pins their dependency versions, and one image;
   The private rule, the edge rule and the edge socket judge one scope of a copy that one function derives (`copyScopeOf`, `cmd/listener/copy_scope.go`): its session from the subject it is stored and shown under, its projects and repository from the subject it was first read on.
   An edge socket takes the scope subject only in the one form the relay writes, judges the copy's scope from it with that function, and strips every case of the header before its host.
 
-- A copy the listener makes of a message first stored on a per-session form names that form in `Envoy-Origin-Subject` (`native.HeaderOriginSubject`), one value the listener sets and never takes from a route's caller, since the form alone may name the project the message belongs to.
+- Each forward and keep the listener stores names, in `Envoy-Origin-Subject` (`native.HeaderOriginSubject`), the subject its message was first published on, one value the listener sets and never takes from a route's caller, since that subject alone may name the project the message belongs to.
   The listener reads that header back only on the three-token agent subject and its own kept, resume and takeover lanes, and takes the stored subject everywhere else, so a publisher's own header proves nothing (`bus.KeepOf`).
   An edge listener's NATS user can publish on those subjects too (`natsgrant`), and so can Dispatch, whose grant builds on the listener's `notifications.>` (`natsgrant.Dispatch`) and which stores a person's message on the three-token agent subject, so the header proves where a message was first published only against publishers that are neither listeners nor Dispatch.
-  The listener never stores such a copy without the header: where the copy does not fit the server's max payload with it, the listener ends the message with an ERROR line and a count, tells its sender where the kept lane holds it, and holds back no message behind it.
+  The header alone stops no copy: where only it takes a copy past the server's max payload, the listener stores the copy without it, with a WARN line and a count.
+  The one exception is a header that names a project or repository the copy's own role and topic do not: the listener then stores no copy, tells the session the message names as its sender, and holds back no message behind it.
+  A missing header permits nothing: a reader judges such a copy by the subject it is stored on.
 
 - A message stored on the broker's lane or the notice lane reaches a session only under its writer's id form (`native.LaneMessageIDAllowed`), read with JetStream's header syntax and judged by the subject it is stored under.
   Its raw header block must be one JetStream itself reads as written: canonical CRLF lines up to its first empty line and nothing after it, one `Nats-Msg-Id`, and no header a direct get adds.

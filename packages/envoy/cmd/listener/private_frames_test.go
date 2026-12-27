@@ -502,3 +502,53 @@ func TestPrivateRelayUsesRegistrationFromAnotherReplica(t *testing.T) {
 		t.Errorf("service registration from another replica: action %v, want pass", got.action)
 	}
 }
+
+// TestAPrivateProjectsRoleMessageThatNamesNoProjectItselfReachesOnlyAHolderWithThatProject publishes a
+// message on a private project's role subject whose own topic is a role of no project. The role lane's
+// forward names the project only in its origin header, by which the relay judges it.
+func TestAPrivateProjectsRoleMessageThatNamesNoProjectItselfReachesOnlyAHolderWithThatProject(t *testing.T) {
+	t.Parallel()
+	const role = "lead-reviewer"
+	for _, row := range []struct {
+		name     string
+		projects []string
+		withheld bool
+	}{
+		{"a holder without the project", []string{"INFRA"}, true},
+		{"a holder with the project (control)", []string{"INFRA", "PRIV"}, false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newPrivateRig(t)
+			token := rig.personToken(privIntruder, row.projects...)
+			standIn := startSessionStandIn(t, rig.url, privIntruder, answerDone)
+			requireStatus(t, rig.subscribe(t, token, privIntruder), http.StatusOK, "the holder's registration")
+			requireStatus(t, rig.claimAs(t, token, privIntruder, role), http.StatusOK, "the role's claim")
+			rig.makePrivate(t, "PRIV")
+
+			cfg := wireTestRoleForwarder(t, rig.harness.config)
+			item := listenerCopy(role, "", "for the holder of PRIV's role")
+			coreNATSDeliveryHandler(cfg)(&natsgo.Msg{Subject: contracts.RoleTopicPrefix + "PRIV." + role, Data: marshalListenerEnvelope(t, item)})
+			cfg.roleForwards.settled(t)
+
+			marker, _ := rig.storeEvent(t, contracts.LegacyAgentSubject(privIntruder))
+			want := []string{item.EventID, marker.EventID}
+			if row.withheld {
+				want = []string{marker.EventID}
+			}
+			var got []string
+			for _, frame := range receiveFrames(t, standIn, len(want)) {
+				got = append(got, frame.item.EventID)
+			}
+			if !slices.Equal(got, want) {
+				t.Errorf("the holder received %v, want %v", got, want)
+			}
+			if !row.withheld {
+				return
+			}
+			if count := rig.withheld(t, withheldPrivateProject); count != 1 {
+				t.Errorf("envoy_private_frames_withheld_total{reason=%q} = %d, want 1", withheldPrivateProject, count)
+			}
+		})
+	}
+}

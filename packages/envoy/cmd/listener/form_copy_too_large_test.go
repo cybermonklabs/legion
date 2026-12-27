@@ -35,8 +35,11 @@ func TestAHandOverEndsAFormsMessageItCannotCopyAndStopsAtAnyOther(t *testing.T) 
 				t.Fatalf("claim the role for the successor: %v", err)
 			}
 			subject := contracts.LegacyAgentSubject(previous)
+			tooLarge := bus.MessageTooLargeError{Size: 2, MaxPayload: 1}
+			var refusal error = &tooLarge
 			if row.form {
 				subject = formSubject(t, "INFRA", previous)
+				refusal = &bus.OriginTooLargeError{MessageTooLargeError: tooLarge, Origin: subject}
 			}
 			large := map[string]bool{}
 			store := func(topic string, tooLarge bool) string {
@@ -54,7 +57,7 @@ func TestAHandOverEndsAFormsMessageItCannotCopyAndStopsAtAnyOther(t *testing.T) 
 			publish := cfg.keepPublish
 			cfg.keepPublish = func(ctx context.Context, subject string, item contracts.Envelope, msgID string, keep bus.Keep) (bus.StoredAck, error) {
 				if large[item.EventID] {
-					return bus.StoredAck{}, &bus.MessageTooLargeError{Size: 2, MaxPayload: 1}
+					return bus.StoredAck{}, refusal
 				}
 				return publish(ctx, subject, item, msgID, keep)
 			}
@@ -106,12 +109,11 @@ func TestAHandOverEndsAFormsMessageItCannotCopyAndStopsAtAnyOther(t *testing.T) 
 
 // TestTheKeptWalkEndsAFormsCopyItCannotForwardAndTellsItsSender holds the kept walk over a form's copy
 // whose forward does not fit: the walk ends that copy at once as it ends an expired one, telling
-// whoever its sender's kind has to be told, and forwards the next copy. A copy of an ordinary origin,
-// which carries no header, stops the walk.
+// whoever its sender's kind has to be told, and forwards the next copy. A copy that is
+// too large whatever its origin stops the walk.
 func TestTheKeptWalkEndsAFormsCopyItCannotForwardAndTellsItsSender(t *testing.T) {
 	t.Parallel()
 	const role, previous, holder, sender = "form-walk", "ses_form_walk_old", "ses_form_walk_new", "ses_form_walk_sender"
-	tooLarge := &bus.MessageTooLargeError{Size: 2, MaxPayload: 1}
 	for _, row := range []struct {
 		name                       string
 		from                       func(item *contracts.Envelope)
@@ -138,8 +140,10 @@ func TestTheKeptWalkEndsAFormsCopyItCannotForwardAndTellsItsSender(t *testing.T)
 			t.Cleanup(release)
 			claimRoleFor(t, harness.registry, harness.sessions, holder, role, nil)
 			origin := formSubject(t, "INFRA", previous)
+			size := bus.MessageTooLargeError{Size: 2, MaxPayload: 1}
+			var tooLarge error = &bus.OriginTooLargeError{MessageTooLargeError: size, Origin: origin}
 			if row.noForm {
-				origin = contracts.RoleTopicPrefix + role
+				origin, tooLarge = contracts.RoleTopicPrefix+role, &size
 			}
 			keep := func() string {
 				item := listenerTestEnvelope(contracts.RoleTopicPrefix+role, "form-walk-"+id.New())
@@ -263,7 +267,7 @@ func TestTheRelayEndsAFormsRoleMessageItCannotCopy(t *testing.T) {
 	const role, reader, holder = "form-relay", "ses_form_relay_old", "ses_form_relay_new"
 	rig := newRelayRig(t)
 	setTakeoverFaults(t, rig.harness.config, takeoverFaultSet{relayCopy: func(string, uint64) error {
-		return &bus.MessageTooLargeError{Size: 2, MaxPayload: 1}
+		return &bus.OriginTooLargeError{MessageTooLargeError: bus.MessageTooLargeError{Size: 2, MaxPayload: 1}, Origin: formSubject(t, "INFRA", reader)}
 	}})
 	standIn := startSessionStandIn(t, rig.url, reader, func(relayedFrame) []string { return []string{bus.RelayReplyDone} })
 	claimRoleFor(t, rig.harness.registry, rig.harness.sessions, holder, role, nil)

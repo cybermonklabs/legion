@@ -340,12 +340,8 @@ func TestTheOutboxReadsEachFormAsTheSQLReadersDo(t *testing.T) {
 		{built(native.NoticeSubject("TT", "s1")), ""},
 		{built(native.MergeStateSubject("acme", "widgets", "7", "s1")), ""},
 	} {
-		outbox := ""
-		if session, ok := sessionOfSubject(row.subject); ok {
-			outbox = session
-		}
-		if outbox != row.session {
-			t.Errorf("the outbox reads %s as session %q, want %q", row.subject, outbox, row.session)
+		if outbox, ok := sessionOfSubject(row.subject); outbox != row.session || ok != (row.session != "") {
+			t.Errorf("the outbox reads %s as session %q (%t), want %q", row.subject, outbox, ok, row.session)
 		}
 		var read *string
 		if err := database.Pool.QueryRow(context.Background(), `select `+model.SessionOfTopicSQL("$1::text"), row.subject).Scan(&read); err != nil {

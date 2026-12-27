@@ -614,6 +614,7 @@ func storeKeptRoleCopy(ctx context.Context, cfg listenerDeliveryHandlerConfig, r
 			return fail(fmt.Errorf("keep the role %s message on its kept lane under %s: %w", role, msgID, err))
 		}
 		if !ack.Duplicate {
+			reportOriginDropped(cfg, originCopyKeep, keep, item, ack)
 			return keptRoleCopy{item: item, until: keptRoleCopyUntil(ctx, cfg, role, item, ack.Sequence, published, keep), sequence: ack.Sequence}, nil
 		}
 		held, inside, err := heldKeptRoleCopy(ctx, cfg, role, ack.Sequence)
@@ -719,8 +720,12 @@ var errRoleNotKeepable = errors.New("no claim can be keyed by this role, so noth
 
 var errEdgeKeepsNothing = errors.New("an edge listener keeps no role message: its grant publishes no kept role lane")
 
-func keepRoleLaneMessage(cfg listenerDeliveryHandlerConfig, role string, item contracts.Envelope, reason roleKeepReason, holder string) bool {
-	kept, err := keepForNextHolder(cfg, role, item, bus.Keep{})
+func keepRoleLaneMessage(cfg listenerDeliveryHandlerConfig, role string, item contracts.Envelope, origin string, reason roleKeepReason, holder string) bool {
+	kept, err := keepForNextHolder(cfg, role, item, bus.ForwardKeep(origin, bus.Keep{}))
+	if originCopyTooLarge(err) {
+		endLaneMessage(cfg, role, origin, item, err)
+		return true
+	}
 	if err != nil {
 		return false
 	}
@@ -977,9 +982,10 @@ func walkKeptRole(ctx context.Context, cfg listenerDeliveryHandlerConfig, keptLa
 		keep.Since = keptCopyStart(stored)
 		keep.Receipt = keptCopyReceipt(role, msgID, stored, item)
 		ack, forwarded := cfg.forwardAndWait(ctx, subject, forward, msgID, roleForwardBound(), keep)
+		reportOriginDropped(cfg, originCopyDrain, keep, forward, ack)
 		duplicate := forwarded == nil && ack.Duplicate
 		if duplicate {
-			forwarded = forwardPastLateFrame(ctx, cfg, role, subject, forward, msgID, ack.Sequence)
+			forwarded = forwardPastLateFrame(ctx, cfg, role, subject, keep.Origin, forward, msgID, ack.Sequence)
 		}
 		if errors.Is(forwarded, errLateFrameKeyConflict) {
 			cfg.attemptCache.Clear(key, holder)
@@ -989,7 +995,7 @@ func walkKeptRole(ctx context.Context, cfg listenerDeliveryHandlerConfig, keptLa
 			}
 			continue
 		}
-		if originCopyTooLarge(stored.Keep, forwarded) {
+		if originCopyTooLarge(forwarded) {
 			cfg.attemptCache.Clear(key, holder)
 			if err := endCopy(stored, keptTooLargeVerdict(&cfg, role, stored, item, judged.at, duplicate || claim.forwardUnconfirmed())); err != nil {
 				result.end, err = roleKeepWriteFailed(err)
@@ -1031,7 +1037,7 @@ func walkKeptRole(ctx context.Context, cfg listenerDeliveryHandlerConfig, keptLa
 	}
 }
 
-func forwardPastLateFrame(ctx context.Context, cfg listenerDeliveryHandlerConfig, role, subject string, forward contracts.Envelope, msgID string, seq uint64) error {
+func forwardPastLateFrame(ctx context.Context, cfg listenerDeliveryHandlerConfig, role, subject, origin string, forward contracts.Envelope, msgID string, seq uint64) error {
 	for {
 		frame, stored, err := readStoredFrame(ctx, cfg.client, cfg.takeoverFaults, subject, forward, seq)
 		if err != nil {
@@ -1043,7 +1049,9 @@ func forwardPastLateFrame(ctx context.Context, cfg listenerDeliveryHandlerConfig
 		}
 		frame.HolderEpoch = forward.HolderEpoch
 		forward, msgID = frame, withdrawnForwardMsgID(msgID, seq)
-		ack, err := cfg.forwardAndWait(ctx, subject, forward, msgID, roleForwardBound(), stored.Keep)
+		keep := bus.ForwardKeep(origin, stored.Keep)
+		ack, err := cfg.forwardAndWait(ctx, subject, forward, msgID, roleForwardBound(), keep)
+		reportOriginDropped(cfg, originCopyDrain, keep, forward, ack)
 		if err != nil || !ack.Duplicate {
 			return err
 		}
@@ -1263,7 +1271,7 @@ func keptTooLargeVerdict(cfg *listenerDeliveryHandlerConfig, role string, stored
 		drop: keptRoleDrop{reason: deadLetterTooLarge, forwarded: forwarded},
 		report: func() {
 			untold.count(*cfg)
-			reportOriginCopyTooLarge(*cfg, originCopyDrain, stored.Keep, stored.Sequence, item,
+			reportOriginCopyTooLarge(*cfg, slog.LevelError, originCopyDrain, stored.Keep.Origin, stored.Sequence, item,
 				append([]slog.Attr{slog.String("role", role)}, untold.attrs()...)...)
 		},
 	}

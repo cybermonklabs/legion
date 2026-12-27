@@ -412,11 +412,21 @@ func handOverDirectFrame(ctx context.Context, cfg listenerDeliveryHandlerConfig,
 	if handed.EventID == "" {
 		handed.EventID = handedOverEventID(previous, message.Sequence)
 	}
-	msgID := handedOverMsgID(successor, handed.EventID)
-	if _, err := publishPastInProcess(ctx, cfg.clk(), func() (bus.StoredAck, error) {
-		return cfg.keepPublish(ctx, handed.Topic, handed, msgID, bus.ForwardKeep(message.Keep.Origin, bus.Keep{}))
-	}); err != nil {
+	msgID, keep := handedOverMsgID(successor, handed.EventID), bus.ForwardKeep(message.Keep.Origin, bus.Keep{})
+	ack, err := publishPastInProcess(ctx, cfg.clk(), func() (bus.StoredAck, error) {
+		return cfg.keepPublish(ctx, handed.Topic, handed, msgID, keep)
+	})
+	if err != nil {
 		return fmt.Errorf("hand %s's message %s over to %s: %w", previous, handed.EventID, successor, err)
+	}
+	reportOriginDropped(cfg, originCopyHandover, keep, handed, ack)
+	if _, publishers := contracts.PublisherOf(handed.Source); publishers && !ack.Duplicate && strings.HasPrefix(keep.Origin, contracts.AgentTopicPrefix) {
+		cfg.logger.Info(publishersHandOverLine,
+			slog.String("source", handed.Source),
+			slog.String("event_id", handed.EventID),
+			slog.String("previous_session_id", previous),
+			slog.String("session_id", successor),
+			slog.String("origin_subject", keep.Origin))
 	}
 	return nil
 }

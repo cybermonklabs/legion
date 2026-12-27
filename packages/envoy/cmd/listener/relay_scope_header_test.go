@@ -23,7 +23,7 @@ func scopeNames(header natsgo.Header) map[string][]string {
 	return named
 }
 
-func TestTheRelayWritesTheScopeSubjectOnlyForAFormOrATrustedProjectOrigin(t *testing.T) {
+func TestTheRelayWritesTheScopeSubjectOnlyForAFormOrATrustedOrigin(t *testing.T) {
 	t.Parallel()
 	rig := newRelayRig(t)
 	addStreamSubject(t, rig.harness.client.JS(), native.NoticePrefix+">")
@@ -96,10 +96,10 @@ func TestTheRelayWritesTheScopeSubjectOnlyForAFormOrATrustedProjectOrigin(t *tes
 				t.Fatalf("store the role forward: %v", err)
 			}
 			return holderStandIn, item
-		}, nil},
+		}, []string{contracts.RoleTopicPrefix + pubRole}},
 		{"a hand-over copy whose origin is the predecessor's three-token agent subject", func() (*sessionStandIn, contracts.Envelope) {
 			return standIn, handOver(contracts.LegacyAgentSubject(previous))
-		}, nil},
+		}, []string{contracts.LegacyAgentSubject(previous)}},
 		{"a hand-over copy of a direct message on the predecessor's Dispatch form", func() (*sessionStandIn, contracts.Envelope) {
 			return standIn, handOver(native.DispatchAgentPrefix + relaySocketProject + "." + previous)
 		}, []string{native.DispatchAgentPrefix + relaySocketProject + "." + previous}},

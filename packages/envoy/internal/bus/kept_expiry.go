@@ -80,13 +80,6 @@ func originHeaderTrusted(subject string) bool {
 	return ListenerOwnLaneOf(subject) != ""
 }
 
-func (k Keep) formOrigin() string {
-	if _, form := contracts.PerSessionFormOf(k.Origin); form {
-		return k.Origin
-	}
-	return ""
-}
-
 func (k Keep) header() nats.Header {
 	var header nats.Header
 	if k.For > 0 {
@@ -95,8 +88,7 @@ func (k Keep) header() nats.Header {
 			KeptKeepKeyHeader: {k.Key},
 		}
 	}
-	origin := k.formOrigin()
-	if k.Receipts || k.Receipt.ID != "" || !k.Since.IsZero() || origin != "" {
+	if k.Receipts || k.Receipt.ID != "" || !k.Since.IsZero() || k.Origin != "" {
 		if header == nil {
 			header = make(nats.Header, 6)
 		}
@@ -111,8 +103,8 @@ func (k Keep) header() nats.Header {
 			header.Set(KeptReceiptKeyHeader, k.Receipt.Key)
 			header.Set(KeptReceiptRoleHeader, k.Receipt.Role)
 		}
-		if origin != "" {
-			header.Set(native.HeaderOriginSubject, origin)
+		if k.Origin != "" {
+			header.Set(native.HeaderOriginSubject, k.Origin)
 		}
 	}
 	return header

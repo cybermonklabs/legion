@@ -28,6 +28,7 @@ type roleForward struct {
 	sessionID   string
 	holderEpoch uint64
 	resolvedAt  time.Time
+	origin      string
 }
 
 type roleForwarder struct {
@@ -100,13 +101,19 @@ func (f *roleForwarder) publish(sessionID string) {
 			forward = refreshed
 		}
 		subject := contracts.LegacyAgentSubject(forward.sessionID)
-		wait, err := f.cfg.forwardRole(context.Background(), subject, forward.forwarded(), forward.msgID(subject), listenerLaneForwardTimeout, bus.Keep{})
+		item, keep := forward.forwarded(), bus.ForwardKeep(forward.origin, bus.Keep{})
+		wait, err := f.cfg.forwardRole(context.Background(), subject, item, forward.msgID(subject), listenerLaneForwardTimeout, keep)
+		if originCopyTooLarge(err) {
+			go f.endTooLarge(forward, err)
+			continue
+		}
 		if err != nil {
 			f.finish(forward, err)
 			continue
 		}
 		go func() {
-			_, err := wait()
+			ack, err := wait()
+			reportOriginDropped(f.cfg, originCopyLane, keep, item, ack)
 			f.finish(forward, lateForwardFailure(f.cfg, forward, err))
 		}()
 	}
@@ -128,7 +135,7 @@ func refreshStaleRoleForward(cfg listenerDeliveryHandlerConfig, forward roleForw
 		slog.String("session_id", forward.sessionID),
 		slog.String("topic", item.Topic),
 		slog.Duration("age", cfg.now().Sub(forward.resolvedAt)))
-	return resolveRoleForward(cfg, item)
+	return resolveRoleForward(cfg, item, forward.origin)
 }
 
 func (f *roleForwarder) release() {
@@ -138,6 +145,13 @@ func (f *roleForwarder) release() {
 
 func (f *roleForwarder) finish(forward roleForward, err error) {
 	finishRoleForward(f.cfg, forward, err)
+	f.release()
+}
+
+func (f *roleForwarder) endTooLarge(forward roleForward, err error) {
+	f.cfg.attemptCache.Clear(bus.MsgIDKey(forward.item), forward.sessionID)
+	role, _ := roleOfLaneTopic(forward.item.Topic)
+	endLaneMessage(f.cfg, role, forward.origin, forward.item, err)
 	f.release()
 }
 

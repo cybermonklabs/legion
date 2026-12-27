@@ -262,7 +262,7 @@ func (s *roleSend) noHolder(result roles.Resolution) {
 		refuse = s.record.refuseRoleNoSourceSession
 	}
 	if keeps {
-		kept, err := keepForNextHolder(*s.d.delivery, s.role, s.item, s.retention)
+		kept, err := keepForNextHolder(*s.d.delivery, s.role, s.item, bus.ForwardKeep(s.item.Topic, s.retention))
 		reportRoleWake(s.d, s.d.delivery.logger, s.role, err == nil)
 		if err == nil {
 			s.kept(result, kept)
@@ -497,7 +497,7 @@ func sendToRole(ctx context.Context, w http.ResponseWriter, scope *edgeScope, pr
 	forwarded := send.forwarded()
 	resolved := first
 	var inProcess error
-	past := pastWithdrawn{keep: retention}
+	past := pastWithdrawn{keep: bus.ForwardKeep(item.Topic, retention)}
 	pastLate := false
 	for pass := 0; ; pass++ {
 		if pass > 0 || !sessionIsLive(first.HolderState) || roles.ResolutionTooOld(resolvedAt, d.delivery.now()) {
@@ -544,6 +544,7 @@ func sendToRole(ctx context.Context, w http.ResponseWriter, scope *edgeScope, pr
 			}
 			send.attempts++
 			ack, err := d.delivery.forwardAndWait(ctx, subject, attempt, msgID, window, keep)
+			reportOriginDropped(*d.delivery, originCopyRoute, keep, attempt, ack)
 			if err == nil {
 				send.record.charge.stored()
 				answered, withdrawn := send.answeredLateForward(ctx, resolvedAt, attempt, msgID, ack)
@@ -574,7 +575,7 @@ func sendToRole(ctx context.Context, w http.ResponseWriter, scope *edgeScope, pr
 						return
 					}
 					if withdrawn {
-						past = pastWithdrawn{frame: held, holder: send.holder, msgID: withdrawnForwardMsgID(msgID, ack.Sequence), keep: stored.Keep}
+						past = pastWithdrawn{frame: held, holder: send.holder, msgID: withdrawnForwardMsgID(msgID, ack.Sequence), keep: bus.ForwardKeep(item.Topic, stored.Keep)}
 						continue
 					}
 				}

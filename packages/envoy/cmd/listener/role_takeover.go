@@ -547,22 +547,30 @@ func runTakeoverPass(ctx context.Context, cfg listenerDeliveryHandlerConfig, sto
 		case takenRoleCopy:
 			result.mayHaveCopied = result.mayHaveCopied || frame.role == record.Role
 			item := frame.envelope()
-			_, err := keepTakenRoleFrame(ctx, cfg, frame.role, item, message.Sequence, takenFrameKeep(message.Keep, item, message.Time))
-			if originCopyTooLarge(message.Keep, err) {
-				reportOriginCopyTooLarge(cfg, originCopyTakeover, message.Keep, message.Sequence, item, slog.String("error", err.Error()))
+			keep := takenFrameKeep(message.Keep, item, message.Time)
+			ack, err := keepTakenRoleFrame(ctx, cfg, frame.role, item, message.Sequence, keep)
+			if originCopyTooLarge(err) {
+				ended := endedOriginCopy{path: originCopyTakeover, sentTo: "role " + frame.role, origin: keep.Origin, sequence: message.Sequence, item: item, refusal: err}
+				if err := ended.end(ctx, cfg); err != nil {
+					return stop(err)
+				}
 				break
 			}
 			if err != nil {
 				return stop(err)
 			}
+			reportOriginDropped(cfg, originCopyTakeover, keep, item, ack)
 			copied++
 			if frame.role != record.Role && !slices.Contains(others, frame.role) {
 				others = append(others, frame.role)
 			}
 		case takenDirectCopy:
 			err := handOverDirectFrame(ctx, cfg, record.Previous, successor, frame, message)
-			if originCopyTooLarge(message.Keep, err) {
-				reportOriginCopyTooLarge(cfg, originCopyHandover, message.Keep, message.Sequence, frame.envelope(), slog.String("error", err.Error()))
+			if originCopyTooLarge(err) {
+				ended := endedOriginCopy{path: originCopyHandover, sentTo: "session " + record.Previous, origin: message.Keep.Origin, sequence: message.Sequence, item: frame.envelope(), refusal: err}
+				if err := ended.end(ctx, cfg); err != nil {
+					return stop(err)
+				}
 				break
 			}
 			if err != nil {
@@ -783,10 +791,12 @@ func withdrawLateForward(ctx context.Context, cfg listenerDeliveryHandlerConfig,
 		}
 		withdrawn := !ack.Duplicate
 		if ack.Duplicate {
-			mark, err := keptMarkAt(publishCtx, cfg, role, ack.Sequence)
-			withdrawn = err != nil || mark
+			withdrawn, err = lateMarkAt(publishCtx, cfg, role, ack.Sequence)
 		}
 		cancel()
+		if err != nil {
+			return false, fmt.Errorf("read what holds the withdrawal of role %s's forward at %d: %w", role, seq, err)
+		}
 		cfg.logger.Info("listener role send's forward was stored past its fence",
 			slog.String("role", role),
 			slog.String("event_id", forwarded.EventID),
@@ -801,6 +811,15 @@ func withdrawLateForward(ctx context.Context, cfg listenerDeliveryHandlerConfig,
 		slog.Uint64("forward_sequence", seq),
 		slog.String("error", failed.Error()))
 	return false, failed
+}
+
+func lateMarkAt(ctx context.Context, cfg listenerDeliveryHandlerConfig, role string, seq uint64) (bool, error) {
+	if hook := cfg.takeoverFaults.faults().lateMarkRead; hook != nil {
+		if err := hook(role, seq); err != nil {
+			return false, err
+		}
+	}
+	return keptMarkAt(ctx, cfg, role, seq)
 }
 
 func keptMarkAt(ctx context.Context, cfg listenerDeliveryHandlerConfig, role string, seq uint64) (bool, error) {
@@ -863,12 +882,12 @@ func (m *sessionRelays) takeOverFrame(ctx context.Context, sessionID string, msg
 	item := frame.envelope()
 	keep := takenFrameKeep(bus.KeepOf(msg.Subject, msg.Header), item, msg.StoredAt)
 	err = relayCopyFrame(ctx, m.cfg, role, item, msg.StreamSeq, keep)
-	tooLarge := originCopyTooLarge(keep, err)
-	if err != nil && !tooLarge {
-		return giveBack("its copy to the role's kept lane did not store", err)
-	}
+	tooLarge := originCopyTooLarge(err)
 	if tooLarge {
-		reportOriginCopyTooLarge(m.cfg, originCopyRelay, keep, msg.StreamSeq, item, slog.String("error", err.Error()))
+		err = endedOriginCopy{path: originCopyRelay, sentTo: "role " + role, origin: keep.Origin, sequence: msg.StreamSeq, item: item, refusal: err}.end(ctx, m.cfg)
+	}
+	if err != nil {
+		return giveBack("its copy to the role's kept lane did not store", err)
 	}
 	ended := true
 	if err := msg.Ack(); err != nil {
@@ -910,6 +929,7 @@ func relayCopyFrame(ctx context.Context, cfg listenerDeliveryHandlerConfig, role
 	}
 	copyCtx, cancel := clock.WithShownTimeout(cfg.clk(), ctx, roleKeepPublishWindow)
 	defer cancel()
-	_, err := keepTakenRoleFrame(copyCtx, cfg, role, item, seq, keep)
+	ack, err := keepTakenRoleFrame(copyCtx, cfg, role, item, seq, keep)
+	reportOriginDropped(cfg, originCopyRelay, keep, item, ack)
 	return err
 }

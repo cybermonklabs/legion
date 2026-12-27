@@ -43,6 +43,7 @@
 # TYPE envoy_messages_naked_total counter
 # TYPE envoy_messages_received_total counter
 # TYPE envoy_origin_copies_too_large_total counter
+# TYPE envoy_origin_headers_dropped_total counter
 # TYPE envoy_private_frames_withheld_total counter
 # TYPE envoy_private_projects_absent gauge
 # TYPE envoy_private_projects_unknown gauge

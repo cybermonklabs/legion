@@ -1074,7 +1074,8 @@ func main() {
 	handoversPending := newHandoversPending(met)
 	roleKeptSweepWalked := met.NewCounter("envoy_role_kept_sweep_walked_total", "Kept role copies the kept-role sweep's walks read, one stream read each, from where the last completed pass left off through the newest kept copy at walk start")
 	roleKeptSweepPasses := met.NewCounter("envoy_role_kept_sweep_passes_total", "Completed passes of the kept-role sweep: one for each pass whose bounded walk read to its end and whose context did not end, the passes that move where the next walk starts and set envoy_role_kept_sweep_hold_age_seconds. A pass whose walk failed or whose context ended counts none, though the copies its walk read count on envoy_role_kept_sweep_walked_total, so a completed pass can be told from a walk that only read copies")
-	laneRefused, originCopiesTooLarge := newLaneRefusedCounter(met), newOriginCopiesTooLargeCounter(met)
+	laneRefused := newLaneRefusedCounter(met)
+	originCopiesTooLarge, originsDropped := newOriginCopiesTooLargeCounter(met), newOriginsDroppedCounter(met)
 	roleKeptSweepHoldAge := met.NewGauge("envoy_role_kept_sweep_hold_age_seconds", "Age in seconds, by the listener's clock, of the kept role copy the kept-role sweep's next walk starts at because a role's lane holds it unfinished (copies past its cursor, or a head read that did not answer); 0 when no copy holds the walk. Set by each completed pass")
 	deliveryDuration := met.NewHistogram("envoy_delivery_duration_seconds", "Duration of message delivery attempts", metrics.DefaultBuckets)
 	var ciLegacyHeld *metrics.Gauge
@@ -1405,6 +1406,7 @@ func main() {
 		keepPublish:           client.PublishStoredAckKeptFor,
 		laneRefused:           laneRefused,
 		originCopiesTooLarge:  originCopiesTooLarge,
+		originsDropped:        originsDropped,
 
 		roleKeptExpiredUnaccounted: roleKeptExpiredUnaccounted,
 

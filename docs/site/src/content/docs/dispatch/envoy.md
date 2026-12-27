@@ -532,10 +532,12 @@ dropped it. A dead letter quotes nothing of a message from Dispatch. A comment o
 named by its id and its `dispatch://` reference, where its event carries them, because its author
 can edit or delete it; any other message from Dispatch, such as an ask's, an issue's or a delivery
 receipt, is named by its event id alone. The listener also sends one when it drops a kept message
-inside its hour because the live holder does not take the message's delivery mode, and when a copy
-of a message first published on one of the four subjects that name one session does not fit the
-server's payload limit with the `Envoy-Origin-Subject` header that names that subject.
-`envoy_role_dead_letters_total` counts each. A kept message is dropped one hour after it was first
+inside its hour because the live holder does not take the message's delivery mode, and when its
+copy fits the server's payload limit only without the `Envoy-Origin-Subject` header, and that
+header alone names the message's project. `envoy_role_dead_letters_total` counts each of these. A
+message that a listener ends for that last reason before it keeps it, or while it takes over or hands
+over its session's messages, also sends one, which quotes nothing of the message;
+`envoy_origin_copies_too_large_total` counts those. A kept message is dropped one hour after it was first
 kept, also when a takeover copied it from a holder that did not read it: the copy keeps that time.
 A Legion daemon's role publish under its own session also asks for a receipt: once the role
 holder's session answers the message done to the listener that relays it, which is the message

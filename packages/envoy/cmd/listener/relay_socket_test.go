@@ -84,7 +84,7 @@ func TestAReconnectedRelaySocketCarriesOnlyItsSessionsOutstandingFirstClaim(t *t
 		rig.owner.subscribe(t, consumerRegistration(sessionID, epoch))
 		socket, bearer := rig.open(t, sessionID)
 		socket.subscribeOwn(sessionID)
-		send := rig.owner.storeEnrolledSend(t, sessionID, epoch, message)
+		send := rig.owner.storeEnrolledSend(t, sessionID, epoch, message, contracts.LegacyAgentSubject(sessionID))
 		frame := socket.next(5 * time.Second)
 		var item contracts.Envelope
 		if frame.Op != "msg" || frame.Subject != bus.DeliverSubject(sessionID) ||

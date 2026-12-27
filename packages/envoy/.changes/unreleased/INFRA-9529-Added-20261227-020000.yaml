@@ -1,0 +1,16 @@
+kind: Added
+body: |-
+  Each forward and keep the listener stores names the subject its message was first published on in
+  `Envoy-Origin-Subject`: the role subject for the role lane, the request's topic for the publish and
+  send routes, and the first-published subject for a kept copy's forward, a takeover's copy and a
+  successor's hand-over. No route takes the header from a caller. A role message published on a private
+  project's role subject whose own topic names no project now reaches only a holder with that project.
+  Where only the header takes a copy past the server's max payload, the copy is stored without it, with a
+  WARN line and a count on `envoy_origin_headers_dropped_total{path,source}`. A header that alone names
+  the message's project or repository is never left out: the message ends, counted on
+  `envoy_origin_copies_too_large_total{path}`, and the session it names as its sender gets one dead
+  letter. A hand-over logs one line for each copy under Dispatch's or GitHub's source that was first
+  published on an agent subject.
+time: 2026-12-27T02:00:00Z
+custom:
+    Issue: INFRA-9529
