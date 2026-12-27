@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"encoding/json"
+	"log/slog"
 	"strconv"
 	"strings"
 	"testing"
@@ -31,9 +32,8 @@ const outboxDeferredMsg = "outbox row deferred behind a GitHub rate limit"
 // line: the deferred row, its kind and issue, the budget the limit spent, when the limit ends, the
 // row that met it, and the window of GitHub's primary limit the limit names (githubrest.WindowLimit),
 // its X-RateLimit-Resource and its X-RateLimit-Reset, both "" for a limit that names no window, such
-// as a secondary limit. A task branch row, 41, met the limit; the issue branch row of LEGION-208,
-// which spends the same budgets, is claimed next and deferred, and GitHub gets no create. Each
-// limit outlasts the minute the run moves the runner's clock on (branchAdmission.run).
+// as a secondary limit. A task attestation read, row 41, met the limit; the merge read of
+// LEGION-208, which spends the same budgets, is claimed next and deferred to the limit's end.
 func TestEachOutboxDeferralLogsTheLimitItWaitsBehind(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -55,21 +55,30 @@ func TestEachOutboxDeferralLogsTheLimitItWaitsBehind(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			admitted, github := newBranchAdmission(t, branchCreated)
-			at := *admitted.clock
-			admitted.runner.noteLimit(record.OutboxRow{ID: 41, Kind: record.OutboxKindTaskBranch}, tc.limit(at))
-
-			admitted.run(t)
-
-			if creates := github.created(); len(creates) != 0 {
-				t.Fatalf("GitHub saw creates %+v while the limit stood, want none", creates)
+			pool := isolatedOutboxPool(t)
+			records := record.NewStore()
+			at := time.Now().UTC().Truncate(time.Second)
+			enqueueOutbox(t, pool, records, mustOutboxRow(t, "LEGION-208", record.MergeRead{Issue: "LEGION-208", Generation: 1,
+				Requester: record.RequesterPerson, Request: "new work", Person: "person-1"}, at))
+			ids := outboxIDs(t, pool)
+			if len(ids) != 1 {
+				t.Fatalf("outbox rows = %v, want the merge read alone", ids)
 			}
-			var row int64
-			if err := admitted.runner.pool.QueryRow(context.Background(), "select id from outbox where kind = 'issue_branch'").Scan(&row); err != nil {
-				t.Fatalf("read the branch's row: %v", err)
+			logs := &syncBuffer{}
+			now := func() time.Time { return at }
+			runner := &outbox{pool: pool, records: records, log: slog.New(slog.NewJSONHandler(logs, nil)),
+				owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: now, now: now}
+			runner.noteLimit(record.OutboxRow{ID: 41, Kind: record.OutboxKindTaskAttestationRead}, tc.limit(at))
+
+			if err := runner.runRow(context.Background(), record.OutboxRow{ID: ids[0], Kind: record.OutboxKindMergeRead, Issue: "LEGION-208"}); err != nil {
+				t.Fatalf("run the merge read: %v", err)
+			}
+
+			if state := rowStateOf(t, pool, ids[0]); !state.nextAt.Equal(at.Add(tc.after)) {
+				t.Fatalf("the merge read is due at %v, want the limit's end %s", state.nextAt, at.Add(tc.after))
 			}
 			var lines []deferralLine
-			for text := range strings.Lines(admitted.logs.String()) {
+			for text := range strings.Lines(logs.String()) {
 				var line deferralLine
 				if err := json.Unmarshal([]byte(text), &line); err != nil {
 					t.Fatalf("decode log line %q: %v", text, err)
@@ -78,14 +87,13 @@ func TestEachOutboxDeferralLogsTheLimitItWaitsBehind(t *testing.T) {
 					lines = append(lines, line)
 				}
 			}
-			until := at.Add(tc.after).UTC().Format(time.RFC3339)
-			want := deferralLine{Msg: outboxDeferredMsg, Level: "INFO", Row: row, Kind: string(record.OutboxKindIssueBranch), Issue: "LEGION-208",
-				Budget: tc.budget, Until: until, Behind: 41, Resource: tc.resource}
+			want := deferralLine{Msg: outboxDeferredMsg, Level: "INFO", Row: ids[0], Kind: string(record.OutboxKindMergeRead), Issue: "LEGION-208",
+				Budget: tc.budget, Until: at.Add(tc.after).Format(time.RFC3339), Behind: 41, Resource: tc.resource}
 			if tc.reset > 0 {
-				want.Reset = at.Add(tc.reset).UTC().Format(time.RFC3339)
+				want.Reset = at.Add(tc.reset).Format(time.RFC3339)
 			}
 			if len(lines) != 1 || lines[0] != want {
-				t.Fatalf("the deferral lines = %+v, want one, %+v:\n%s", lines, want, admitted.logs)
+				t.Fatalf("the deferral lines = %+v, want one, %+v:\n%s", lines, want, logs)
 			}
 		})
 	}
