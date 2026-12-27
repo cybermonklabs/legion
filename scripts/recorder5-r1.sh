@@ -21,6 +21,10 @@ for setting in false true; do
   grep -qE '^//.* PASSED' "$RUNNER_TEMP/fixture-$setting.log" || status=1
 done
 
+for setting in false true; do
+  echo "PROBE the nogo of record=$setting, read with cquery:"
+  bazel cquery --config=ci --//bazel/go:record=$setting --output=label 'deps(//bazel/go:nogo, 1)' 2>/dev/null | sed 's/ (.*//' | sort -u | head -5
+done
 bazel test --config=ci --nocache_test_results //bazel/go:nogo_in_the_ordinary_configuration_test //bazel/go:nogo_in_the_recorded_configuration_test > "$RUNNER_TEMP/nogo.log" 2>&1
 echo "PROBE the nogo rows: exit $?"
 grep -E '^(//.*(PASSED|FAILED)|Executed|ERROR)' "$RUNNER_TEMP/nogo.log" | cut -c1-200 | head -8
