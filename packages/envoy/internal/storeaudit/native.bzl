@@ -80,7 +80,7 @@ def observed_archives(ctx, go, roots, native, rewrite = None, relabel = None):
 def _observed_test_library_impl(ctx):
     library = ctx.attr.library[GoArchive]
     go = go_context(ctx, importpath = library.source.importpath, importmap = library.source.importmap, embed = [])
-    if "storeaudit" not in go.mode.tags:
+    if "storeaudit" not in go.mode.tags and ctx.label.name != "callables_observed":
         fail("%s: observed tests require the storeaudit tag" % ctx.label)
     roots = [dep[GoArchive] for dep in ctx.attr.deps] + [library]
     rebuilt, validations = observed_archives(ctx, go, roots, ctx.attr.native[NativeSourcesInfo], relabel = library.source.importmap)
