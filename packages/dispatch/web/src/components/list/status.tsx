@@ -1,8 +1,10 @@
+import { issueRing } from "@legion/design/forms";
 import type { HTMLAttributes, ReactNode } from "react";
 
 import { type IssueStatus, statusLabel, statusText } from "../../features/project/board-model";
 import {
   badgeLow,
+  dsStrokePaper,
   hasFocusVisibleRing,
   statusPill,
   textPrimaryOnSurface,
@@ -13,23 +15,10 @@ import type { PageWords } from "../tooltips";
 import {
   GLYPH_BOX,
   GLYPH_VIEW_BOX,
-  type GlyphShape,
   statusGlyphClassName,
   statusIconTestId,
-  statusShapes,
   statusTone,
 } from "./status-glyph";
-
-function reactAttributes(shape: GlyphShape): Readonly<Record<string, string>> {
-  return Object.fromEntries(
-    Object.entries(shape.attributes).map(([name, value]) => [
-      name === "class"
-        ? "className"
-        : name.replace(/-([a-z])/gu, (_, letter: string) => letter.toUpperCase()),
-      value,
-    ])
-  );
-}
 
 export function StatusGlyph({
   decorative = false,
@@ -40,11 +29,6 @@ export function StatusGlyph({
   readonly status: string;
   readonly testId?: boolean;
 }): ReactNode {
-  const shapes = statusShapes(status).map((shape, index) => {
-    const Shape = shape.tag;
-    // biome-ignore lint/suspicious/noArrayIndexKey: a status's shapes are one fixed list in one fixed order (`statusShapes`), so the index names the same shape on every render of that status.
-    return <Shape key={index} {...reactAttributes(shape)} />;
-  });
   return (
     <svg
       aria-hidden={decorative || undefined}
@@ -57,7 +41,7 @@ export function StatusGlyph({
       role={decorative ? undefined : "img"}
       viewBox={GLYPH_VIEW_BOX}
     >
-      {shapes}
+      {issueRing(status, dsStrokePaper)}
     </svg>
   );
 }

@@ -15,6 +15,27 @@ export const NOTHING_READ = "nothing read:";
 export async function expectFieldRow(row: Locator): Promise<void> {
   const box = await row.boundingBox();
   expect(Math.round(box?.height ?? 0)).toBe(CONTROL_HEIGHT.coarse);
+  await row.scrollIntoViewIfNeeded();
+  const misses = await row.evaluate((control, side) => {
+    const rect = control.getBoundingClientRect();
+    const x = rect.left + rect.width / 2;
+    const y = rect.top + rect.height / 2;
+    const radius = side / 2 - 1;
+    const misses: string[] = [];
+    for (const dx of [-radius, 0, radius]) {
+      for (const dy of [-radius, 0, radius]) {
+        const hit = document.elementFromPoint(x + dx, y + dy);
+        if (control.contains(hit)) continue;
+        if (control instanceof HTMLInputElement && Math.abs(dy) < rect.height / 2) {
+          misses.push(`native input at ${dx},${dy}`);
+        } else if (hit?.closest("label")?.control !== control) {
+          misses.push(`${dx},${dy}`);
+        }
+      }
+    }
+    return misses;
+  }, PRESS_SQUARE);
+  expect(misses).toEqual([]);
 }
 
 export type DesignAudit =
@@ -155,6 +176,13 @@ export async function designFindings(
         );
         if (pressed.length === 0) return [`${nothing} no drawn control under ${roots}`];
         for (const element of pressed) {
+          const scroller = element.closest('[role="listbox"]')?.parentElement;
+          const savedTop = scroller?.scrollTop ?? 0;
+          if (scroller && scroller.scrollHeight > scroller.clientHeight) {
+            const row = element.getBoundingClientRect();
+            const panel = scroller.getBoundingClientRect();
+            scroller.scrollTop += row.top + row.height / 2 - (panel.top + panel.height / 2);
+          }
           const box = element.getBoundingClientRect();
           const across = Math.max(box.width, pressSquare);
           const down = Math.max(box.height, pressSquare);
@@ -176,7 +204,7 @@ export async function designFindings(
             if (hit === null) return true;
             if (element.contains(hit)) return false;
             const target = hit.closest("label")?.control ?? hit;
-            return target !== element && target.closest(controls) === null;
+            return target !== element && !element.contains(target);
           });
           if (missed.length > 0) {
             report(
@@ -212,6 +240,7 @@ export async function designFindings(
               `${nameOf(element)}: ${count} presses on its own box land on ${nameOf(owner)}'s press square`
             );
           }
+          if (scroller) scroller.scrollTop = savedTop;
         }
       }
 

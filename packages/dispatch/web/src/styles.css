@@ -186,25 +186,6 @@
 }
 
 @theme static {
-  --color-chart-axis: #cbd5e1;
-  --color-chart-label: #64748b;
-  --color-chart-split: #e2e8f0;
-  --color-chart-outline: #ffffff;
-  --color-chart-deploy: #22c55e;
-  --color-chart-failure: #ef4444;
-  --color-chart-waiting: #f59e0b;
-  --color-series-1: #38bdf8;
-  --color-series-2: #f472b6;
-  --color-series-3: #a3e635;
-  --color-series-4: #fb923c;
-  --color-series-5: #c084fc;
-  --color-series-6: #facc15;
-  --color-series-7: #2dd4bf;
-  --color-series-8: #f87171;
-  --color-series-9: #818cf8;
-  --color-series-10: #4ade80;
-  --color-series-placeholder: #64748b;
-  --color-series-other: #a8a29e;
   --color-presence-1: #0284c7;
   --color-presence-2: #7c3aed;
   --color-presence-3: #c2410c;
@@ -282,11 +263,6 @@
     --color-diff-added-ink: var(--color-emerald-100);
     --color-status-connected: var(--color-emerald-950);
     --color-dot-success: var(--color-emerald-400);
-
-    --color-chart-axis: #334155;
-    --color-chart-label: #94a3b8;
-    --color-chart-split: #1e293b;
-    --color-chart-outline: #0f172a;
 
     --color-prose-link: #00bcff;
     --color-prose-counters: var(--color-slate-400);
@@ -750,12 +726,34 @@ html[data-issue-page-drawn] {
 }
 
 @media (any-pointer: coarse) {
-  .field-search::after {
+  .field-search + [role="listbox"] {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 8px;
+    padding-block: 8px 4px;
+  }
+
+  .field-control {
+    isolation: isolate;
+  }
+
+  .field-search::before {
     content: "";
     position: absolute;
     inset-inline: 0;
-    top: min(0px, calc(100% - 44px));
-    bottom: 0;
+    /* design-allow spacing: center the 44 px label target behind the native search input. */
+    inset-block: min(0px, calc(50% - 22px));
+  }
+
+  .field-search > input {
+    position: relative;
+  }
+}
+
+@media (any-pointer: coarse) and (pointer: fine) {
+  .field-search + [role="listbox"] {
+    gap: 16px;
+    padding-block: 16px 8px;
   }
 }
 

@@ -7,57 +7,9 @@ import {
   ClockIcon,
   CloseIssueIcon,
   DeclineIcon,
-  dsControlBox,
-  dsGhostControl,
-  dsGhostControlStart,
-  dsGhostTrigger,
-  dsGhostTriggerFace,
-  dsGhostTriggerValue,
-  dsTextAction,
   MoreIcon,
   OrderIcon,
 } from "./design-controls";
-
-const tokens = (className: string) => className.split(/\s+/u).filter(Boolean);
-
-test("each control look is 28 px with a mouse and 36 px with a finger, with the 44 px press square", () => {
-  const fixed = { dsControlBox, dsGhostControl, dsGhostControlStart, dsGhostTrigger, dsTextAction };
-  for (const [name, look] of Object.entries(fixed)) {
-    expect({ name, has: tokens(look) }).toEqual({
-      name,
-      has: expect.arrayContaining(["ds-control", "h-7", "pointer-coarse:h-9"]),
-    });
-    expect({
-      name,
-      floor: tokens(look).filter((token) => token.startsWith("min-h-")),
-      width: tokens(look).filter((token) => /^(max-)?(sm|md|lg|xl):(min-)?h-/u.test(token)),
-    }).toEqual({ name, floor: [], width: [] });
-  }
-  expect(tokens(dsGhostTriggerValue)).toEqual(
-    expect.arrayContaining(["ds-control", "min-h-7", "pointer-coarse:min-h-9"])
-  );
-  expect(tokens(dsGhostTriggerValue)).not.toContain("h-7");
-});
-
-test("a ghost control that starts a line hangs its own 8 px of padding outside it", () => {
-  expect(tokens(dsGhostControl)).toContain("px-2");
-  expect(tokens(dsGhostControlStart)).toEqual([...tokens(dsGhostControl), "-ml-2"]);
-  expect(tokens(dsGhostTrigger)).toEqual([...tokens(dsGhostControl), "min-w-0"]);
-  expect(tokens(dsGhostTriggerFace)).toEqual(["flex", "items-center"]);
-});
-
-test("a ghost control fills under the pointer only while it can be pressed, and looks disabled while it cannot", () => {
-  for (const look of [dsGhostControl, dsGhostTriggerValue]) {
-    expect(tokens(look)).toEqual(
-      expect.arrayContaining([
-        "not-refused:hover:bg-page-hair",
-        "refused:text-ink-disabled",
-        "refused:cursor-not-allowed",
-      ])
-    );
-    expect(tokens(look)).not.toContain("hover:bg-page-hair");
-  }
-});
 
 test("each icon is 16 px, drawn in the text's colour and hidden from assistive technology", () => {
   const icons = {

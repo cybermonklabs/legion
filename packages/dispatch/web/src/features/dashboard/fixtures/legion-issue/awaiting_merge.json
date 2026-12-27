@@ -1,18 +1,21 @@
 {
-  "issue": "ACME-6",
+  "issue": "ACME-7",
   "project": "ACME",
   "configured": true,
   "state": {
     "phase": "awaiting_merge",
-    "phase_since": "2026-11-25T14:04:45.982061Z",
+    "phase_since": "2026-12-19T05:54:00.138782Z",
     "phase_start_seen": false,
-    "roles": [{ "role": "architect", "state": "working" }, { "role": "planner", "state": "idle" }],
+    "roles": [
+      { "role": "architect", "state": "working", "in_turn": true },
+      { "role": "planner", "state": "idle", "in_turn": false }
+    ],
     "slot": null,
     "waiting_line": null,
     "blocked_by": [],
     "needs": [],
     "waiting_on": null
   },
-  "read": { "at": "2026-11-25T14:04:45.982061Z", "ok": true, "error": null },
+  "read": { "at": "2026-12-19T06:54:00.138782Z", "ok": true, "error": null },
   "runs_revision": 0
 }

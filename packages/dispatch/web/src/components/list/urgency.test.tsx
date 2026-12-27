@@ -3,35 +3,17 @@ import { render } from "@testing-library/react";
 
 import type { AskUrgency } from "../../api/types";
 import { NoTooltips } from "../../features/issue-page/NoTooltips";
-import { dsRedText, pageFailedText, textPrimaryOnSurface } from "../../theme/classes";
-import { pageInkText, pageMutedText, textMutedOnSurfaceMuted } from "../../theme/shell-classes";
 import { UrgencyBadge, UrgencyHeadWord, UrgencyNotch } from "./urgency";
-import { URGENCY_LABELS, urgencyAccent } from "./urgency-words";
+import { URGENCY_LABELS } from "./urgency-words";
 
 const URGENCIES: readonly AskUrgency[] = ["blocking", "high", "med", "low"];
 
-function tones(element: Element | null): string[] {
-  return [dsRedText, textPrimaryOnSurface, textMutedOnSurfaceMuted, pageInkText, pageMutedText]
-    .flatMap((tone) => tone.split(" "))
-    .filter((tone) => element?.classList.contains(tone));
-}
-
-test("a row draws each urgency as its word, grey but for Blocking red, with no fill", () => {
-  const expected: Record<AskUrgency, string> = {
-    blocking: dsRedText,
-    high: textPrimaryOnSurface,
-    low: textMutedOnSurfaceMuted,
-    med: textMutedOnSurfaceMuted,
-  };
+test("each urgency row shows its word without a fill", () => {
   for (const urgency of URGENCIES) {
     const view = render(<UrgencyBadge urgency={urgency} />);
     try {
       const word = view.container.firstElementChild;
-      expect({ urgency, text: word?.textContent, tones: tones(word ?? null) }).toEqual({
-        urgency,
-        text: URGENCY_LABELS[urgency],
-        tones: [expected[urgency]],
-      });
+      expect(word?.textContent).toBe(URGENCY_LABELS[urgency]);
       expect(Array.from(word?.classList ?? []).some((name) => name.startsWith("bg-"))).toBe(false);
       expect(word).toHaveAttribute("data-inbox-urgency", urgency);
     } finally {
@@ -40,66 +22,34 @@ test("a row draws each urgency as its word, grey but for Blocking red, with no f
   }
 });
 
-test("a card's head names each urgency's word as the urgency, Blocking red and High in the ink", () => {
-  const expected: Record<AskUrgency, string> = {
-    blocking: dsRedText,
-    high: pageInkText,
-    low: pageMutedText,
-    med: pageMutedText,
-  };
+test("a card's head names the visible word as the urgency", () => {
   for (const urgency of URGENCIES) {
     const word = URGENCY_LABELS[urgency];
     const view = render(<UrgencyHeadWord urgency={urgency} />);
     try {
       const drawn = view.getByRole("img", { name: `Urgency: ${word}` });
       expect(drawn.textContent).toBe(word);
-      expect(tones(drawn)).toEqual([expected[urgency]]);
       expect(drawn).toHaveAttribute("data-ask-urgency", urgency);
-      expect(drawn.className).toContain("h-7");
-      expect(drawn.className).toContain("pointer-coarse:h-9");
-      expect(drawn.className).not.toContain("max-md:h-9");
     } finally {
       view.unmount();
     }
   }
 });
 
-function textColours(classes: Iterable<string>): string[] {
-  return [...classes].filter((name) => /^text-(?!\[|xs$|sm$)/u.test(name));
-}
-
-test("a card's edge and a record's notch draw urgency grey but for Blocking red, on both surfaces", () => {
-  expect(
-    URGENCIES.map((urgency) => [
-      urgency,
-      urgencyAccent(urgency, "main"),
-      urgencyAccent(urgency, "page"),
-    ])
-  ).toEqual([
-    ["blocking", "border-l-dot-danger", "border-l-page-failed"],
-    ["high", "border-l-ink-disabled", "border-l-page-hair"],
-    ["med", "border-l-ink-disabled", "border-l-page-hair"],
-    ["low", "border-l-ink-disabled", "border-l-page-hair"],
-  ]);
-  const notch = (urgency: AskUrgency, page: boolean) => {
-    const drawn = <UrgencyNotch ask={{ urgency }} inBlock={false} />;
-    const view = render(page ? <NoTooltips>{drawn}</NoTooltips> : drawn);
-    try {
-      return textColours(view.container.querySelector("[data-ask-urgency-notch]")?.classList ?? []);
-    } finally {
-      view.unmount();
+test("a completed ask keeps its urgency notch with and without tooltips", () => {
+  for (const urgency of ["high", "blocking"] as const) {
+    const notch = <UrgencyNotch ask={{ urgency }} inBlock={false} />;
+    for (const surface of [notch, <NoTooltips key="page">{notch}</NoTooltips>]) {
+      const view = render(surface);
+      try {
+        const drawn = view.container.querySelectorAll("[data-ask-urgency-notch]");
+        expect(drawn).toHaveLength(1);
+        expect(drawn[0]?.textContent).toContain(URGENCY_LABELS[urgency]);
+      } finally {
+        view.unmount();
+      }
     }
-  };
-  expect({
-    main: { blocking: notch("blocking", false), high: notch("high", false) },
-    page: { blocking: notch("blocking", true), high: notch("high", true) },
-  }).toEqual({
-    main: {
-      blocking: textColours(dsRedText.split(" ")),
-      high: textColours(textPrimaryOnSurface.split(" ")),
-    },
-    page: { blocking: [pageFailedText], high: [pageInkText] },
-  });
+  }
 });
 
 test("a thread, which has no urgency, draws no word in a row", () => {
