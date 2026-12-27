@@ -1,38 +1,3 @@
-// Package copylockorder holds the order the copy lock's deadlock freedom rests on
-// (lockProjectCopies, internal/dispatch/docs/copied_asks.go): no transaction takes a project's
-// copy lock after it has written a doc_settlements_pending row or appended an event. A holder of
-// the copy lock goes on to take other documents' pending rows and to append events, each of which
-// locks its event owner's row (events.Broker.Append), so a transaction waiting on the copy lock
-// while holding a pending row, or an owner row an append of its own took, could close a cycle
-// with it.
-//
-// The rule reads the server program as package program summarises it, in each root pass (a main
-// package, a test package), over the non-test files of every package of the module that root's
-// closure holds. A lock is read from the SQL that takes it: the copy lock from the statement of
-// docs' projectCopiesLock, a pending row from an insert into, an update of or a delete from
-// doc_settlements_pending, and an event append from an insert into events. A function takes a
-// lock when its own statements do or a function it calls takes it, a call of a go statement left
-// out. Each function body, a function literal's included, is read in path order, and a call that
-// takes the copy lock is reported when a call before it, on some path that reaches it, took a
-// pending row or appended an event.
-//
-// A call reaches what the type checker says it names, every method of the closure's types that
-// implements an interface method it calls, and every function the closure stores in a variable
-// or field it calls through (package program). A function passed as an argument runs at the
-// call, except to the AfterFunc of a package AfterFuncPackages lists or to a Go method, which run
-// it on a goroutine of its own and so in a transaction of its own; a go statement is passed over
-// for the same reason, and a deferred call counts toward what a function takes but not toward its
-// order. A branch that ends in a return or a panic carries nothing past its if.
-//
-// It orders calls, not statements: what a statement takes is read into the function whose body
-// holds it and ordered only where that function is called. Nor does it tell transactions apart,
-// except across a call of a function OwnTransactionFunctions lists, which runs in a transaction
-// of its own and commits it, so what it takes does not order its caller's later calls; a call of
-// it that takes the copy lock is still reported after its caller took a pending row or appended
-// an event. LockTakers holds the rule to the chains it is about, so it cannot pass by losing
-// them: each lock taker must still take what it names. An entry of either census whose function
-// is gone, or the copy lock's statement gone, is reported, at the entry's function or its
-// package's clause.
 package copylockorder
 
 import (
@@ -46,9 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/lint/internal/program"
 )
 
-// Analyzer reports, in each root pass, a call that takes the copy lock after a call that took a
-// pending row or appended an event, and each entry of OwnTransactionFunctions and LockTakers the
-// program no longer holds as it says.
 var Analyzer = &analysis.Analyzer{
 	Name:     "copylockorder",
 	Doc:      "reports a call that takes the copy lock (docs.projectCopiesLock) after a call that wrote a doc_settlements_pending row or appended an event, on some path of a function of the server program's non-test files, and a stale entry of copylockorder.OwnTransactionFunctions or copylockorder.LockTakers",
@@ -58,15 +20,11 @@ var Analyzer = &analysis.Analyzer{
 
 const docsPackage = "github.com/sjawhar/envoy/internal/dispatch/docs"
 
-// Effect is what a function takes in the transaction it runs in.
 type Effect uint8
 
 const (
-	// CopyLock is a project's copy lock (docs.lockProjectCopies).
 	CopyLock Effect = 1 << iota
-	// PendingRow is a doc_settlements_pending row.
 	PendingRow
-	// EventAppend is the event owner's row an event append locks.
 	EventAppend
 )
 
@@ -87,34 +45,19 @@ func (e Effect) String() string {
 	return strings.Join(names, ", ")
 }
 
-// Function is a function of the module: the file, relative to packages/envoy, whose package
-// declares it, and its name there, "F" or "Recv.M".
 type Function struct {
 	File, Name string
 }
 
-// OwnTransactionFunctions are the functions that run in a transaction of their own, never their
-// caller's, and commit it before they return: each settlement settleOwedNow runs opens and
-// commits its own, and SettleIssueDocuments, which settleIssueBeforeClose calls, refuses a joined
-// context; sweepClosedIssueAsks begins and commits its own; writeIssue, the PATCH's write core,
-// runs each attempt (writeIssueAttempt) in a transaction the attempt begins and commits or rolls
-// back, so what one attempt or one call takes does not order the next attempt or its caller's
-// later calls; the parent status repair reads its candidates without a transaction and reopens
-// each through writeIssue, so it holds nothing between reopens. Each
-// wording restoration commits or rolls back one ask before it starts the next
-// (docs.Service.restoreDecidedWording); the issue ask repair likewise owns one transaction per
-// issue (api.server.repairIssueAsksOf). Each attempt at a one-shot repair (main.tryBootRepair)
-// likewise finishes its own transactions before returning. Each release pass (main.releasePass.run)
-// also finishes its own transactions before returning. Database startup
-// (main.startupState.openDatabase) likewise holds no transaction across its return: migrations
-// finish their own transactions, the schema read rolls back before install, delivery.DrainPending
-// drains in standalone statements, and releasePass.run ends each pass's transactions. Later
-// startup actions receive the pool, not an open transaction.
 var OwnTransactionFunctions = []Function{
 	{"internal/dispatch/docs/ask_lifecycle.go", "Service.settleOwedNow"},
 	{"internal/dispatch/api/issue_ask_lifecycle.go", "server.settleIssueBeforeClose"},
 	{"internal/dispatch/api/issue_ask_lifecycle.go", "server.sweepClosedIssueAsks"},
 	{"internal/dispatch/api/issue_patch.go", "server.writeIssueAttempt"},
+	{"internal/dispatch/api/issue_patch_rank.go", "server.writeIssueWithRank"},
+	{"internal/dispatch/api/close_checks.go", "server.readCloseChecks"},
+	{"internal/dispatch/api/close_checks.go", "statusChangeRun.readClosingChecks"},
+	{"internal/dispatch/api/close_checks.go", "statusChangeRun.settleClosingChecks"},
 	{"internal/dispatch/api/issue_patch_rank.go", "server.writeIssue"},
 	{"internal/dispatch/api/parent_status_repair.go", "server.repairParentStatuses"},
 	{"internal/dispatch/docs/decided_wording.go", "Service.RestoreDecidedWordings"},
@@ -125,25 +68,17 @@ var OwnTransactionFunctions = []Function{
 	{"cmd/dispatch/startup_database.go", "startupState.openDatabase"},
 }
 
-// AfterFuncPackages are the packages whose AfterFunc runs the function it is passed on a
-// goroutine of its own, never at the call: the standard library's time, this module's clock (the
-// Clock interface, and the real clock, whose AfterFunc is time.AfterFunc) and clocktest (the
-// fake, which starts the function on a goroutine of its own when a move reaches its moment, or as
-// it is armed for a moment already reached).
 var AfterFuncPackages = []string{
 	"time",
 	"github.com/sjawhar/envoy/clock",
 	"github.com/sjawhar/envoy/clock/clocktest",
 }
 
-// LockTaker is a function the rule must see take at least Takes.
 type LockTaker struct {
 	Function
 	Takes Effect
 }
 
-// LockTakers are the chains the rule is about: if a rename or a refactor hid one of them from it,
-// the rule would pass by seeing nothing.
 var LockTakers = []LockTaker{
 	{Function{"internal/dispatch/docs/copied_asks.go", "lockProjectCopies"}, CopyLock},
 	{Function{"internal/dispatch/docs/copied_asks.go", "Service.SettleCopiesOf"}, CopyLock},
@@ -159,10 +94,6 @@ var LockTakers = []LockTaker{
 	{Function{"internal/dispatch/api/issue_create.go", "server.createIssue"}, PendingRow | EventAppend},
 }
 
-// Callees is what call runs on its caller's goroutine, as the rule reads a call: each function it
-// can run (program.CallSite.Targets), unless it is a Go method or the AfterFunc of a package
-// AfterFuncPackages lists, which runs each function it is passed on a goroutine of its own, so
-// only what the call itself runs (program.CallSite.Runs).
 func Callees(call *program.CallSite) iter.Seq[*program.Func] {
 	name := call.Callee.Name[strings.LastIndex(call.Callee.Name, ".")+1:]
 	if name == "Go" || (name == "AfterFunc" && slices.Contains(AfterFuncPackages, call.Callee.Path)) {

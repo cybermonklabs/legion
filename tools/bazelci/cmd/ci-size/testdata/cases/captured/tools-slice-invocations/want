@@ -1,3 +1,0 @@
-exit 1
-invocation	playwright test	//packages/dispatch:e2e_visual	packages/dispatch		bun x playwright test --project=visual --project=visual-phone	0 spec files, config packages/dispatch/playwright.config.ts	run by .github/scripts/dispatch-browser-visual-suite.sh
-PARTIAL-GRAPH	//tools/...

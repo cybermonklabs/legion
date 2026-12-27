@@ -76,7 +76,7 @@ func (s *server) listSessionAnswers(w http.ResponseWriter, r *http.Request) {
 	}
 	var cursor string
 	if !atCut && !limited {
-		horizon, err := s.sinceHorizon(r.Context())
+		horizon, err := s.sinceHorizon(r.Context(), referencesSinceWait)
 		if err != nil {
 			s.writeHandlerError(w, r, err)
 			return
@@ -167,7 +167,7 @@ func (s *server) listSessionAnswerChanges(w http.ResponseWriter, r *http.Request
 		WriteJSON(w, http.StatusOK, answer)
 		return
 	}
-	horizon, err := s.sinceHorizon(r.Context())
+	horizon, err := s.sinceHorizon(r.Context(), referencesSinceWait)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return

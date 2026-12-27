@@ -86,7 +86,9 @@
     "deny": [
       "notifications.dispatch.>",
       "notifications.github.>",
-      "notifications.ci.>"
+      "notifications.ci.>",
+      "notifications.envoy.hold.barrier",
+      "notifications.envoy.mailbox.hold.barrier"
     ]
   },
   "subscribe": {

@@ -2280,6 +2280,9 @@ func (s *Service) runEditBatch(ctx context.Context, artifactID string, txn *crdt
 			return none, none, anchorWatch{}, operationTouch{}, adviseRemovedPreconditionBlock(start, ops, err)
 		}
 	}
+	if expected := reviewedDocument(ctx); expected != "" && expected != before {
+		return none, none, anchorWatch{}, operationTouch{}, reviewedDocumentChanged(expected, before)
+	}
 	if len(snapshots) > 0 {
 		if err := verifyTableAnchors(start, ops, snapshots, before); err != nil {
 			return none, none, anchorWatch{}, operationTouch{}, err
@@ -3133,6 +3136,7 @@ type latestVersionRow struct {
 	docUpdateVersion int64
 	rendererVersion  *int
 	schemaVersion    int
+	taskRunStarts    map[string]int
 	queued           bool
 }
 
@@ -3353,15 +3357,29 @@ func queueVersionInsert(ctx context.Context, tx pgx.Tx, artifactID, markdown str
 	if err != nil {
 		return model.Version{}, err
 	}
-	version, insert, err := versionInsert(artifactID, markdown, authors, number, createdAt, named, summary, cursor, stamp, schemaVersion, splice)
+	ledger := queueFor(ctx, tx)
+	var pending map[string]int
+	if ledger != nil {
+		if previous, ok := ledger.latest[artifactID]; ok && previous.Number == number-1 {
+			pending = previous.taskRunStarts
+		}
+	}
+	starts, err := versions.TaskRunStartsForWrite(ctx, tx, artifactID, number, markdown, pending)
+	if err != nil {
+		return model.Version{}, fmt.Errorf("read task run starts for document %s version %d: %w", artifactID, number, err)
+	}
+	version, insert, err := versionInsert(artifactID, markdown, authors, number, createdAt, named, summary, cursor, stamp, schemaVersion, splice, starts)
 	if err != nil {
 		return model.Version{}, err
 	}
 	if err := write(ctx, tx, insert); err != nil {
 		return model.Version{}, err
 	}
-	if ledger := queueFor(ctx, tx); ledger != nil {
-		ledger.queuedVersion(artifactID, latestVersionRow{Version: version, markdown: markdown, docUpdateVersion: cursor, rendererVersion: stamp.Renderer, schemaVersion: schemaVersion})
+	if ledger != nil {
+		ledger.queuedVersion(artifactID, latestVersionRow{
+			Version: version, markdown: markdown, docUpdateVersion: cursor, rendererVersion: stamp.Renderer,
+			schemaVersion: schemaVersion, taskRunStarts: starts,
+		})
 	}
 	return version, nil
 }
@@ -3444,7 +3462,7 @@ func spliceRun(read, markdown string) (at, cut int, with string) {
 	return prefix, len(read) - suffix - prefix, markdown[prefix:end]
 }
 
-func versionInsert(artifactID, markdown string, authors []model.Actor, number int, createdAt time.Time, named bool, summary *string, docUpdateVersion int64, stamp RenderStamp, schemaVersion int, splice versionSplice) (model.Version, WriteStep, error) {
+func versionInsert(artifactID, markdown string, authors []model.Actor, number int, createdAt time.Time, named bool, summary *string, docUpdateVersion int64, stamp RenderStamp, schemaVersion int, splice versionSplice, taskRunStarts map[string]int) (model.Version, WriteStep, error) {
 	encodedAuthors, err := json.Marshal(authors)
 	if err != nil {
 		return model.Version{}, nil, fmt.Errorf("encode document version authors: %w", err)
@@ -3461,6 +3479,7 @@ func versionInsert(artifactID, markdown string, authors []model.Actor, number in
 		Args:          []any{artifactID, number, encodedAuthors, named, summary, docUpdateVersion, createdAt, stamp.Token, stamp.Renderer},
 		Markdown:      markdown,
 		SchemaVersion: schemaVersion,
+		TaskRunStarts: taskRunStarts,
 	}
 	if splice.previous == 0 {
 		statement, args, err := versions.Insert(params)
@@ -3549,4 +3568,109 @@ func actorSlice(actors map[string]model.Actor) []model.Actor {
 		result = append(result, actors[key])
 	}
 	return result
+}
+
+type reviewedDocumentKey struct{}
+
+// WithReviewedDocument binds a command write to the document displayed for approval.
+// ApplyOps and MarkQuote compare the token on their actual write fork.
+func WithReviewedDocument(ctx context.Context, token string) context.Context {
+	return context.WithValue(ctx, reviewedDocumentKey{}, token)
+}
+
+func reviewedDocument(ctx context.Context) string {
+	token, _ := ctx.Value(reviewedDocumentKey{}).(string)
+	return token
+}
+
+func reviewedDocumentChanged(expected, current string) error {
+	return &ErrPreconditionFailed{
+		CurrentDocument: current,
+		Mismatches: []model.EditPreconditionMismatch{{
+			Scope: "document", Expected: expected, Current: &current,
+		}},
+	}
+}
+
+func checkReviewedDocument(ctx context.Context, tree pmdoc.ValidDocument) error {
+	expected := reviewedDocument(ctx)
+	if expected == "" {
+		return nil
+	}
+	current, err := validToken(tree)
+	if err != nil {
+		return err
+	}
+	if current != expected {
+		return reviewedDocumentChanged(expected, current)
+	}
+	return nil
+}
+
+// PreviewEdit runs the same structural operations and guard checks as ApplyOps
+// on a read-only tree. It returns the canonical before and proposed renderings.
+func (s *Service) PreviewEdit(ctx context.Context, artifactID string, ops []model.EditOp, base model.EditPrecondition) (before, after, token string, err error) {
+	tree, _, err := s.loadTree(ctx, artifactID)
+	if err != nil {
+		return "", "", "", err
+	}
+	if tree == nil {
+		return "", "", "", &ErrInvalidOp{Field: "ops", Reason: "the document has no live content"}
+	}
+	token, err = checkEditPrecondition(tree, base)
+	if err != nil {
+		return "", "", "", err
+	}
+	start := newBatchTree(tree)
+	batch, err := applyBatch(start, ops, nil, token)
+	if err != nil {
+		return "", "", "", err
+	}
+	if _, err := requirePreconditionCoverage(start, ops, base, token); err != nil {
+		return "", "", "", err
+	}
+	batch, err = settleBatchTree(batch)
+	if err != nil {
+		return "", "", "", err
+	}
+	before, err = renderTree(tree)
+	if err != nil {
+		return "", "", "", err
+	}
+	after, err = renderTree(batch.tree)
+	return before, after, token, err
+}
+
+// PreviewSuggestion resolves the quote and uses Accept's splice on a read-only
+// tree. The mark and replacement are not written.
+func (s *Service) PreviewSuggestion(ctx context.Context, artifactID, quote, replacement string, occurrence *int) (before, after, token string, err error) {
+	tree, _, err := s.loadTree(ctx, artifactID)
+	if err != nil {
+		return "", "", "", err
+	}
+	if tree == nil {
+		return "", "", "", &ErrInvalidOp{Field: "quote", Reason: "the document has no live content"}
+	}
+	valid, err := pmdoc.ValidateDocument(tree, "EncodeTokenJSON")
+	if err != nil {
+		return "", "", "", err
+	}
+	match, err := pmdoc.FindQuote(tree, quote, occurrence, nil)
+	if err != nil {
+		return "", "", "", err
+	}
+	next, err := acceptedSuggestionTree(valid, match, "", pmdoc.LineFeeds(replacement))
+	if err != nil {
+		return "", "", "", err
+	}
+	token, err = validToken(valid)
+	if err != nil {
+		return "", "", "", err
+	}
+	before, err = renderTree(tree)
+	if err != nil {
+		return "", "", "", err
+	}
+	after, err = renderTree(next)
+	return before, after, token, err
 }

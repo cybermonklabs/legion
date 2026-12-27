@@ -1,21 +1,3 @@
-// Package copyrule holds the rule that copyrule.Holder (internal/dispatch/outbox/copyrule) is the
-// one reader of the order rule of a comment's mention copies.
-//
-// The rule is three statements of package model (MentionCopyHolderSQL, MentionCopyRolesSQL and
-// MentionCopyRuleSQL, declared in non-test files of internal/dispatch/model): the earlier event of
-// the comment's owner that a copy waits behind before it reaches its session. Two roads take a copy
-// outside the outbox's chains, the relay's send of a mention's delivery intent (relayIntentLane, in
-// internal/dispatch/outbox/intents.go) and the outbox's fallback pass (internal/dispatch/outbox/
-// mentions.go), and both ask Holder, which reads the rule in one statement, so in one snapshot. No
-// write of the API sends a mention (dispatch://INFRA-7343), so the API is no road of a copy. A
-// second reader, or a copy of the rule's SQL, could read it in two snapshots, or drift from it, and
-// a copy would then pass an earlier event that the rule holds it behind.
-//
-// The rule reads every non-test file of the module: outside the definitions of the rule's
-// statements in package model and the body of Holder, no identifier names one of the three
-// statements, qualified or not, and no string literal holds a fragment of their SQL; and the files
-// of the two roads each name copyrule.Holder. A test reads the rule's statements on purpose, to run
-// them on rows of its own, so test files are outside it.
 package copyrule
 
 import (
@@ -32,8 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/lint/internal/report"
 )
 
-// Analyzer reports each reader of the mention copy rule beside copyrule.Holder in a non-test
-// file, and a road of a mention's copy that names no copyrule.Holder.
 var Analyzer = &analysis.Analyzer{
 	Name: "copyrule",
 	Doc: "reports a name of a statement of the mention copy rule, or a fragment of its SQL in a string, in a non-test file outside the rule's definitions in package internal/dispatch/model " +
@@ -41,17 +21,11 @@ var Analyzer = &analysis.Analyzer{
 	Run: run,
 }
 
-// RulePackage is the package directory, and HolderFile the file, by their paths within
-// packages/envoy, that may name the rule: each non-test file of the package only in the
-// declarations of the rule's statements, and copyrule.go only in Holder's body.
 const (
 	RulePackage = "internal/dispatch/model"
 	HolderFile  = "internal/dispatch/outbox/copyrule/copyrule.go"
 )
 
-// Callers are the files of the two roads of a copy, by their paths within packages/envoy, each of
-// which reads the rule through Holder: the relay's send of a mention's delivery intent and the
-// outbox's fallback pass.
 var Callers = []string{"internal/dispatch/outbox/intents.go", "internal/dispatch/outbox/mentions.go"}
 
 var ruleNames = []string{"MentionCopyHolderSQL", "MentionCopyRolesSQL", "MentionCopyRuleSQL"}

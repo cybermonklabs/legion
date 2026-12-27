@@ -1,4 +1,3 @@
-# Kept separate so the change-only filter never reaches the full boundary rules.
 version: "2"
 
 run:
@@ -10,10 +9,7 @@ linters:
     - forbidigo
   settings:
     forbidigo:
-      # Types resolve an aliased import (import t "time") and a value use of time.Sleep to the
-      # package time, which the text of the call does not name.
       analyze-types: true
-      # Examples run too and must not bypass the test-file rule.
       exclude-godoc-examples: false
       forbid:
         - pattern: ^time\.Sleep$
@@ -23,7 +19,6 @@ linters:
             Until, Receive or Eventually, move time with clock/clocktest.Fake, or call
             synctest.Sleep inside a synctest bubble
   exclusions:
-    # A file headed as generated is read too: the rule names no file it leaves out.
     generated: disable
     rules:
       - path-except: _test\.go$

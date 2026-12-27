@@ -1,7 +1,3 @@
-// At the job's end: wait a bounded time for the uploads the job's bazel-remote has queued, and
-// print the job's remote cache hits (../setup-bazel/remote-cache.sh drain). The drain succeeds at
-// its bound and with no bazel-remote, so this step fails only when the drain cannot start or is
-// called wrongly.
 import { spawnSync } from "node:child_process";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";

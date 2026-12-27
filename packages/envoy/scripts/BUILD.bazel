@@ -5,17 +5,32 @@ load("//bazel/go:defs.bzl", "all_files")  # keep
 load("//bazel/go:srcs.bzl", "go_source_tree", "go_srcs")
 load("//bazel/go:static_binaries.bzl", "static_binaries")  # keep
 load("//bazel/sh:defs.bzl", "harness_test")
-load("//bazel/tools:defs.bzl", "with_tools_test")
+load("//bazel/tools:defs.bzl", "tool_harness_test", "with_tools_test")
 load(":defs.bzl", "dispatch_release_build")
 load(":forced-order.bzl", "forced_order_binaries")  # keep
 load(":hooked_binaries.bzl", "hooked_test_binaries")
+load(":lastseqfault.bzl", "lastseqfault_tests")
 
-exports_files(
-    [
-        "code-rules-vet.sh",
-        "database-skips.sh",
+tool_harness_test(
+    name = "daemon_release_gate_test",
+    size = "small",
+    src = "//bazel/sh:python-unittest.sh",
+    args = [
+        "packages/envoy/scripts",
+        "daemon_release_gate_test",
     ],
-    visibility = ["//.github/scripts:__pkg__"],
+    data = [
+        "daemon-release-gate.sh",
+        "daemon_release_gate_test.py",
+        "lib/daemon-release-gate-read-developer-box.sh",
+        "lib/daemon-release-gate-read-image-clients.sh",
+        "lib/daemon-release-gate-read-vm-hub.sh",
+    ],
+    tags = ["block-network"],
+    tools = [
+        "jq",
+        "pyyaml",
+    ],
 )
 
 sh_binary(
@@ -84,6 +99,12 @@ static_binaries(
         "//packages/envoy/internal/testnats/cmd/natsd": "natsd",
         "//packages/envoy/internal/testnats/cmd/refillrig": "refillrig",
     },
+)
+
+filegroup(
+    name = "reads_dispatch_config",
+    srcs = ["fixtures/shell-quote.json"],
+    visibility = ["//packages/envoy/internal/dispatch/config:__pkg__"],
 )
 
 filegroup(
@@ -194,13 +215,6 @@ exports_files(
     ],
 )
 
-exports_files(
-    ["forced-order.sh"],
-    visibility = [
-        "//.github/scripts:__pkg__",
-    ],
-)
-
 # keep
 exports_files(
     [
@@ -213,6 +227,12 @@ exports_files(
         "//packages/envoy/internal/cipher/natscallout:__pkg__",
         "//packages/envoy/pgdsn:__pkg__",
     ],
+)
+
+# keep
+exports_files(
+    ["excerpt-writes.sh"],
+    visibility = ["//packages/envoy/internal/dispatch/processes:__pkg__"],
 )
 
 _FORCED_ORDER_INTAKE = ["./internal/intake"]
@@ -252,6 +272,14 @@ _FORCED_ORDER_V2_10_29_SOURCES = [
     "//:go_work",
     "//packages/envoy/internal/testnats:forced_order_v2_10_29_hooks",
 ]
+
+# keep
+harness_test(
+    name = "forced_order_prepare_test",
+    size = "small",
+    src = "forced-order-prepare.test.sh",
+    data = ["forced-order.sh"],
+)
 
 # keep
 go_source_tree(
@@ -303,30 +331,37 @@ forced_order_binaries(
 )
 
 # keep
-with_tools_test(
-    name = "forced_order_intake_test",
-    size = "small",
-    args = [
-        "packages/daemon",
-        "github.com/sjawhar/legion/daemon",
-        "$(rootpath :forced_order_intake_binaries)",
-        "$(rootpath //bazel/go:test2json)",
-        "TestForcedOrderAMissingCurrentIsMadeAgainOutOfReachOfItsPredecessorsLateWrite",
-    ] + _FORCED_ORDER_INTAKE,
-    data = _FORCED_ORDER_INTAKE_SOURCES + [
-        ":forced_order_intake_binaries",
-        "//bazel/go:test2json",
-    ],
-    services = ["postgres"],
-    shard_count = 12,
-    tags = [
-        "cpu:2",
-        "resources:memory:1700",
-        "x86_64",
-    ],
-    test = ":forced-order-run.sh",
-    tools = ["jq"],
-)
+[
+    with_tools_test(
+        name = "forced_order_intake%s_test" % suffix,
+        size = "small",
+        args = [
+            "packages/daemon",
+            "github.com/sjawhar/legion/daemon",
+            "$(rootpath :forced_order_intake_binaries)",
+            "$(rootpath //bazel/go:test2json)",
+            "TestForcedOrderAMissingCurrentIsMadeAgainOutOfReachOfItsPredecessorsLateWrite",
+        ] + _FORCED_ORDER_INTAKE,
+        data = _FORCED_ORDER_INTAKE_SOURCES + [
+            ":forced_order_intake_binaries",
+            "//bazel/go:test2json",
+        ],
+        env = {} if order < 0 else {"FORCED_ORDER_INTAKE_R3_TREATMENT": str(order)},
+        services = ["postgres"],
+        shard_count = 12 if order < 0 else 0,
+        tags = [
+            "cpu:2",
+            "resources:memory:1700",
+            "x86_64",
+        ],
+        test = ":forced-order-run.sh",
+        tools = ["jq"],
+    )
+    for suffix, order in [("", -1)] + [(
+        "_r3_treatment_%d" % (order + 1),
+        order,
+    ) for order in range(4)]
+]
 
 # keep
 with_tools_test(
@@ -432,65 +467,79 @@ hooked_test_binaries(
     packages = ["./cmd/listener/"],
 )
 
-# keep
-harness_test(
-    name = "lastseqfault_test",
-    timeout = "long",
-    src = "forced-order.sh",
-    args = [
-        "-C",
-        "packages/envoy",
-        "-binaries",
-        "$(rootpath :lastseqfault_binaries)",
-        "-tests",
-        "TestLastSeqFault",
-        "-timeout",
-        "12m",
-        "./internal/lastseqfault/",
-    ],
-    checkout = True,
-    data = [
-        ":all_files",
-        ":lastseqfault_binaries",
-        "//packages/envoy/internal/lastseqfault:all_files",
-    ],
-    deadline = 900,
-    env = {"LASTSEQFAULT_REQUIRE": "1"},
-    tags = [
-        "merge-group-placement",
-        "no-sandbox",
-    ],
+_LASTSEQFAULT_AFTER_LANDING = [
+    "leader-copy/before-reads/envoy",
+    "leader-copy/before-reads/planted-success",
+    "leader-copy/after-reads/envoy",
+    "leader-copy/after-reads/planted-success",
+    "every-copy/before-reads/envoy",
+    "every-copy/before-reads/planted-success",
+    "every-copy/after-reads/envoy",
+    "every-copy/after-reads/planted-success",
+    "transient/envoy",
+    "transient/planted-no-gate",
+    "transient/faulted-read",
+]
+
+_LASTSEQFAULT_BEFORE_LANDING = [
+    "leader-copy/after-reads/envoy",
+    "leader-copy/after-reads/planted-success",
+    "every-copy/after-reads/envoy",
+    "every-copy/after-reads/planted-success",
+    "transient/envoy",
+    "transient/planted-no-gate",
+    "transient/faulted-read",
+]
+
+lastseqfault_tests(
+    name = "lastseqfault",
+    binaries = ":lastseqfault_binaries",
+    cases = {
+        "TestLastSeqFaultTheRoleClaim": _LASTSEQFAULT_AFTER_LANDING,
+        "TestLastSeqFaultTheRoleClaimBeforeLanding": _LASTSEQFAULT_BEFORE_LANDING,
+    },
+    data = ["//packages/envoy/internal/lastseqfault:all_files"],
+    package = "./internal/lastseqfault/",
 )
 
-# keep
-harness_test(
-    name = "lastseqfault_listener_test",
-    timeout = "long",
-    src = "forced-order.sh",
-    args = [
-        "-C",
-        "packages/envoy",
-        "-binaries",
-        "$(rootpath :lastseqfault_listener_binaries)",
-        "-tests",
-        "TestLastSeqFault",
-        "-timeout",
-        "12m",
-        "./cmd/listener/",
-    ],
-    checkout = True,
+lastseqfault_tests(
+    name = "lastseqfault_listener",
+    binaries = ":lastseqfault_listener_binaries",
+    cases = {
+        "TestLastSeqFaultTheHandoverRecord": _LASTSEQFAULT_AFTER_LANDING,
+        "TestLastSeqFaultTheHandoverRecordInFlight": _LASTSEQFAULT_BEFORE_LANDING,
+        "TestLastSeqFaultTheKeptRoleCursor": _LASTSEQFAULT_AFTER_LANDING,
+        "TestLastSeqFaultTheKeptRoleCursorBeforeLanding": _LASTSEQFAULT_BEFORE_LANDING,
+        "TestLastSeqFaultTheTakeoverRecord": _LASTSEQFAULT_AFTER_LANDING,
+        "TestLastSeqFaultTheTakeoverRecordInFlight": _LASTSEQFAULT_BEFORE_LANDING,
+    },
     data = [
-        ":all_files",
-        ":lastseqfault_listener_binaries",
         "//packages/envoy/cmd/listener:all_files",
         "//packages/envoy/internal/lastseqfault:all_files",
     ],
-    deadline = 900,
-    env = {"LASTSEQFAULT_REQUIRE": "1"},
-    tags = [
-        "merge-group-placement",
-        "no-sandbox",
+    package = "./cmd/listener/",
+)
+
+# keep
+with_tools_test(
+    name = "hooked_copy_path_test",
+    size = "small",
+    args = [
+        "$(rootpath :forced_order_intake_binaries)",
+        "$(rootpath :forced_order_linked_binaries)",
+        "$(rootpath :forced_order_v2_10_29_binaries)",
+        "$(rootpath :lastseqfault_binaries)",
+        "$(rootpath :lastseqfault_listener_binaries)",
     ],
+    data = [
+        ":forced_order_intake_binaries",
+        ":forced_order_linked_binaries",
+        ":forced_order_v2_10_29_binaries",
+        ":lastseqfault_binaries",
+        ":lastseqfault_listener_binaries",
+    ],
+    test = ":hooked-copy-path.test.sh",
+    tools = ["go_sdk"],
 )
 
 # keep
@@ -552,6 +601,7 @@ static_binaries(
 _COUNT_FILTERS_DATA = glob(["count-filters/**"]) + [
     "//packages/contracts:api_documents",
     "//packages/contracts:srcs",
+    "//packages/design:srcs",
     "//packages/dispatch:count_filters_reads",
     "//packages/envoy-client:test_support",
     "//packages/proof-editor:srcs",
@@ -584,6 +634,7 @@ bun_script_test(
         "packages/envoy/scripts/count-filters/run.ts",
     ],
     data = _COUNT_FILTERS_DATA + ["//packages/envoy:envoy_stack_binaries"],
+    deadline = 60,
     directory = "",
     env = {
         "BUN_RUNNER_RUNFILE_ONLY_ENVOY_STACK_BINARIES": "$(rlocationpath //packages/envoy:envoy_stack_binaries)",
@@ -607,6 +658,11 @@ exports_files(
     ],
 )
 
+exports_files(
+    ["dispatch-build-pins.txt"],
+    visibility = ["//:__pkg__"],
+)
+
 filegroup(
     name = "dispatch_build_prepare",
     srcs = [
@@ -615,7 +671,6 @@ filegroup(
         "dispatch-build-prepare.sh",
     ],
     visibility = [
-        "//.github/scripts:__pkg__",
         "//packages/envoy/cmd/dispatch:__pkg__",
     ],
 )
@@ -692,6 +747,31 @@ sh_binary(
 )
 
 sh_binary(
+    name = "required_cases_check",
+    srcs = ["required-cases-check.sh"],
+    data = [
+        "database-skips.sh",
+        "database-skips-check.sh",
+        "//bazel/go:test2json",
+    ],
+    visibility = ["//packages/envoy/internal/dispatch/api:__pkg__"],
+)
+
+tool_harness_test(
+    name = "required_cases_check_test",
+    size = "small",
+    src = "required-cases-check.test.sh",
+    args = ["$(rootpath //bazel/go:test2json)"],
+    data = [
+        "database-skips.sh",
+        "database-skips-check.sh",
+        "required-cases-check.sh",
+        "//bazel/go:test2json",
+    ],
+    tools = ["jq"],
+)
+
+sh_binary(
     name = "api_no_database_skips_check",
     srcs = ["api-no-database-skips.sh"],
     data = ["database-skips.sh"],
@@ -718,7 +798,7 @@ harness_test(
     src = "squawk-migrations.test.sh",
     data = [
         "squawk-migrations.sh",
-        "//.github/scripts:test-lib.sh",
         "//bazel:change-base.sh",
+        "//bazel/sh:test-lib.sh",
     ],
 )

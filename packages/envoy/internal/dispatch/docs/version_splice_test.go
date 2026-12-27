@@ -73,7 +73,7 @@ func TestASplicedVersionInsertStoresTheVersionsMarkdown(t *testing.T) {
 	authors := []model.Actor{{Kind: "user", ID: "alice"}}
 	insert := func(number int, markdown string, splice versionSplice) {
 		t.Helper()
-		_, step, err := versionInsert(artifactID, markdown, authors, number, time.Now(), false, nil, 0, RenderStamp{}, pmdoc.SchemaVersion(), splice)
+		_, step, err := versionInsert(artifactID, markdown, authors, number, time.Now(), false, nil, 0, RenderStamp{}, pmdoc.SchemaVersion(), splice, nil)
 		if err != nil {
 			t.Fatalf("make the insert of version %d: %v", number, err)
 		}

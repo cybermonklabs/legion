@@ -448,7 +448,7 @@ func TestSlowMembershipCheckDoesNotHoldAnotherRecipientsFirstPush(t *testing.T) 
 			select {
 			case <-ctx.Done():
 				return ctx.Err()
-			case <-time.After(12 * time.Second):
+			case <-f.clock.After(12 * time.Second):
 				return ErrMembershipUnavailable
 			}
 		}
@@ -456,9 +456,16 @@ func TestSlowMembershipCheckDoesNotHoldAnotherRecipientsFirstPush(t *testing.T) 
 	}
 	f.sender = NewSender(cfg)
 	f.reconcile()
-	start := time.Now()
-	f.send()
-	if elapsed := time.Since(start); elapsed >= 10*time.Second {
+	start := f.clock.Now()
+	sent := make(chan error, 1)
+	go func() {
+		_, err := f.sender.sendDue(f.ctx, f.waiting)
+		sent <- err
+	}()
+	armed := f.clock.AwaitArmedAt(t, "the slow membership check's own wait", start.Add(12*time.Second))
+	f.clock.Set(armed[0])
+	checkTest(t, testwait.Receive(t, "the sender's pass", sent))
+	if elapsed := f.clock.Now().Sub(start); elapsed >= 10*time.Second {
 		t.Fatalf("first push to the other recipient took %s, want less than 10s", elapsed)
 	}
 	if !slices.Equal(checked, []string{subscriberLogin, other}) {
@@ -569,14 +576,13 @@ func TestTheNextHolderSendsTheDueDeliveries(t *testing.T) {
 }
 
 func TestSenderMeetsItsDelayUnderLoad(t *testing.T) {
-	// Not parallel: this row measures delivery delay on the wall clock.
+	t.Parallel()
 	f := newSenderTest(t)
 	f.device(canonical, 0)
 	f.pass()
 	hub, listen := f.hub()
 	cfg := f.config()
 	cfg.Events = hub.Wake(api.EventsChannel)
-	cfg.Clock = nil
 	type receipt struct {
 		ask string
 		at  time.Time
@@ -588,22 +594,29 @@ func TestSenderMeetsItsDelayUnderLoad(t *testing.T) {
 		if err == nil && response.StatusCode == http.StatusCreated {
 			bytes, _ := base64.RawURLEncoding.DecodeString(r.Header.Get("Topic"))
 			id, _ := uuid.FromBytes(bytes)
-			receipts <- receipt{id.String(), time.Now()}
+			receipts <- receipt{id.String(), f.clock.Now()}
 		}
 		return response, err
 	})}
 	listen()
+	start := f.clock.Now()
 	f.start(cfg)
+	f.clock.AwaitArmedAt(t, "first periodic compare", start.Add(time.Minute))
 
 	commits := make(map[string]time.Time, 100)
-	start := time.Now()
-	for i := range 600 {
-		if delay := time.Until(start.Add(time.Duration(i+1) * 100 * time.Millisecond)); delay > 0 {
-			time.Sleep(delay)
+	arrived := make(map[string]time.Time, len(commits))
+	settle := func() {
+		f.clock.AwaitArmed(t, "the sender waits for its next compare", 1)
+		for len(receipts) > 0 {
+			received := <-receipts
+			arrived[received.ask] = received.at
 		}
+	}
+	for i := range 600 {
+		settle()
+		f.clock.Advance(100 * time.Millisecond)
 		if i%6 == 0 {
 			id := uuid.NewString()
-			began := time.Now()
 			f.exec(`with opened as (
 				insert into asks (id, issue_key, author, question)
 				values ($1, $2, '{"kind":"user","id":"author"}', 'New ask under load?')
@@ -611,21 +624,12 @@ func TestSenderMeetsItsDelayUnderLoad(t *testing.T) {
 			)
 			insert into events (issue_key, seq, type, actor, payload, notify)
 			select $2, $3, 'ask.opened', '{"kind":"user","id":"author"}', jsonb_build_object('id', id), false from opened`, id, issueKey, i+601)
-			commits[id] = began
+			commits[id] = f.clock.Now()
 		}
 		f.exec(`insert into events (issue_key, seq, type, actor, payload, notify) values ($1, $2, 'issue.updated', '{"kind":"user","id":"author"}', '{}', false)`, issueKey, i+1)
 	}
-	deadline := time.NewTimer(time.Until(start.Add(70 * time.Second)))
-	defer deadline.Stop()
-	arrived := make(map[string]time.Time, len(commits))
-readReceipts:
-	for len(arrived) < len(commits) {
-		select {
-		case received := <-receipts:
-			arrived[received.ask] = received.at
-		case <-deadline.C:
-			break readReceipts
-		}
+	for settle(); len(arrived) < len(commits) && f.clock.Now().Before(start.Add(70*time.Second)); settle() {
+		f.clock.Advance(100 * time.Millisecond)
 	}
 	within := 0
 	for id, at := range commits {
@@ -634,8 +638,8 @@ readReceipts:
 		}
 	}
 	seen := len(f.service.Requests())
-	t.Logf("%d of %d waits sent within 10s; service got %d pushes", within, len(commits), seen)
-	if within < 95 || len(commits) != 100 || seen != 100 {
+	t.Logf("%d of %d waits sent within 10s of their commit on the fake clock (event pacing; real processing time is not counted); service got %d pushes", within, len(commits), seen)
+	if within != 100 || len(commits) != 100 || seen != 100 {
 		t.Fail()
 	}
 }

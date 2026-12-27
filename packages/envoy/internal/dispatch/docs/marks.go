@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"slices"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -89,16 +88,13 @@ func (s *Service) MarkQuote(ctx context.Context, artifactID string, mark MarkSpe
 		if err != nil {
 			return pmdoc.ValidDocument{}, err
 		}
+		if err := checkReviewedDocument(ctx, valid); err != nil {
+			return pmdoc.ValidDocument{}, err
+		}
 		marked, err := markQuoteInTxn(txn, fragment, valid.Node(), quote, occurrence, nil, mark)
 		if err != nil {
 			return pmdoc.ValidDocument{}, err
 		}
-		// The mark goes on the fragment's text, so the tree read above is not the tree the write
-		// leaves. The operation takes the marked tree from here rather than reading the document
-		// again inside the same speculation (liveMutation): marking a range leaves every node's
-		// type, attributes and structure as they were, so the tree the mark was written over with
-		// that mark on its text is the tree a read back would give, block ids included
-		// (pmdoc.MarkTreeRange).
 		return writtenDocument(marked)
 	})
 	if err != nil {
@@ -264,6 +260,14 @@ func (s *Service) RejectSuggestion(ctx context.Context, artifactID, id string, a
 	return err
 }
 
+type replaceSuggestionOnlyKey struct{}
+
+func WithReplacementRejection(ctx context.Context) context.Context {
+	return context.WithValue(ctx, replaceSuggestionOnlyKey{}, true)
+}
+
+var ErrSuggestionNoLongerReplacement = errors.New("the suggestion no longer marks a replacement")
+
 func (s *Service) RejectDeletedCommentSuggestion(ctx context.Context, artifactID, id string, actor model.Actor) (string, error) {
 	retired, err := retiredOutsideLiveWrite(ctx, artifactID)
 	if err != nil {
@@ -296,6 +300,9 @@ func (s *Service) applySuggestion(ctx context.Context, artifactID, id, replaceWi
 		kind, err = suggestionKind(attrs, id)
 		if err != nil {
 			return pmdoc.ValidDocument{}, err
+		}
+		if !accept && kind != "replace" && ctx.Value(replaceSuggestionOnlyKey{}) == true {
+			return pmdoc.ValidDocument{}, ErrSuggestionNoLongerReplacement
 		}
 
 		splice := (accept && (kind == "replace" || kind == "delete")) || (!accept && kind == "insert")
@@ -334,65 +341,8 @@ func (s *Service) applySuggestion(ctx context.Context, artifactID, id, replaceWi
 		}
 
 		with := pmdoc.LineFeeds(replaceWith)
-		budget := pmdoc.NewWriteBudget()
-		at, _ := pmdoc.ContainingTextblock(tree, range_.From)
-		if err := refuseCutLink(tree, at, range_, with); err != nil {
-			return pmdoc.ValidDocument{}, err
-		}
-		code := at.Node.Type == "code_block"
-		var replacement *pmdoc.Node
-		if code {
-			replacement = codeReplacement(acceptedCode(tree, with, at, range_))
-		} else if replacement, err = inlineAware(with, edgesOf(at, range_), opensDocument(tree, range_.From), budget, tree); err != nil {
-			return pmdoc.ValidDocument{}, err
-		}
-		inline := code || isInlineDocument(replacement)
-		if inline {
-			anchors, spans := pmdoc.MarksCovering(tree, range_)
-			pmdoc.AddMarks(replacement, slices.DeleteFunc(anchors, func(mark pmdoc.Mark) bool {
-				markID, held := mark.Attrs.ID().Get()
-				return mark.Type == string(MarkSuggestion) && held && markID == id
-			}))
-			pmdoc.AddSpanMarks(replacement, pmdoc.WithoutWholeLinkWrittenAsItsText(tree, spans, range_))
-		}
-		next, cut, err := valid.SpliceCut(range_, replacement)
+		next, err := acceptedSuggestionTree(valid, range_, id, with)
 		if err != nil {
-			return pmdoc.ValidDocument{}, acceptSpliceRefusal(err)
-		}
-		found, err := matchedBlocks(valid, range_)
-		if err != nil {
-			return pmdoc.ValidDocument{}, err
-		}
-		if padsLikeTheBrowser(tree, range_, at, inline) {
-			if next, err = padCutTables(next, found, cut, budget); err != nil {
-				return pmdoc.ValidDocument{}, acceptSpliceRefusal(err)
-			}
-		}
-		backs := blockReadBacks{}
-		if code {
-			if err := refuseAcceptedCodeThatReshapes(valid, next, found, at, with, backs); err != nil {
-				return pmdoc.ValidDocument{}, err
-			}
-		}
-		next = settleAccepted(valid, next, found, with)
-		if err := refuseCodePipeInTableCell(valid, next, found, "replace_with", "replace_with", with, "reject the suggestion, or reply asking for text the cell can hold"); err != nil {
-			return pmdoc.ValidDocument{}, err
-		}
-		if !insideAsk(at) {
-			if err := refuseUnreadableAccept(valid, next, found, range_, at, with, replacement, backs); err != nil {
-				return pmdoc.ValidDocument{}, err
-			}
-			if err := refuseReshapedAccept(valid, next, found, range_, at, with, replacement, backs); err != nil {
-				return pmdoc.ValidDocument{}, err
-			}
-		}
-		if err := pmdoc.RepeatedBlockID(tree, next, replacement); err != nil {
-			return pmdoc.ValidDocument{}, fmt.Errorf("%w: %v", ErrInvalidMarkdown, err)
-		}
-		if err := refuseBrokenAsks(tree, next); err != nil {
-			return pmdoc.ValidDocument{}, err
-		}
-		if err := refuseMisreadAccept(tree, next, with); err != nil {
 			return pmdoc.ValidDocument{}, err
 		}
 		return write(next, func(refusal error) error {

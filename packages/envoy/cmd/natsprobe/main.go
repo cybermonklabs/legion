@@ -1,32 +1,3 @@
-// Command natsprobe tries one subject on a NATS hub whose connections the auth service admits
-// (internal/cipher/natscallout), as a session, as a service or with no credential at all, and
-// says what the hub answered:
-//
-//	natsprobe --servers <url> (--subscribe <subject> | --publish <subject>)
-//	          [--service-token-file <path> | --service-google-audience <audience> | --no-credential]
-//	          [--wait 3s]
-//
-// With no credential flag it connects as a session: it trades this machine's identity for one of
-// the broker's access tokens, as every Go client of the broker does (AGENT_SECRETS_URL,
-// AGENT_SECRETS_MACHINE_IDENTITY and its variables, AGENT_SECRETS_SESSION, AGENT_SECRETS_PROJECTS;
-// internal/cipherclient). With AGENT_SECRETS_MACHINE_IDENTITY=kubernetes and AGENT_SECRETS_KEY_DIR
-// set, it proves key.pem in that directory and stops before the trade when that file cannot be
-// read or is not a PKCS#8 P-256 key (cipherclient.MachineKey); otherwise it proves a fresh key. A
-// dev-stack.sh banner shell exports AGENT_SECRETS_KEY_DIR for a directory with no key.pem, so a
-// hand run there unsets it or runs under env -i with only the variables a trade reads, as
-// scripts/callout-check.sh does. It presents the token with natscred.Session. With a service flag
-// it presents that platform token with natscred.Service, and with --no-credential nothing.
-//
-// It prints `connected as <name>`, the name the hub reports the connection by for a session
-// (session/<id>) and the account its token names for a service, then one of: `served <subject>`,
-// exit 0; `refused: <the server's text>`, exit 3, when the hub refused the subscribe or publish;
-// `not admitted: <the server's text>`, exit 4, when the hub refused the connection, its
-// Authorization Violation (nats.ErrAuthorization). A usage error exits 2 and any other failure 1,
-// a connection that fails any other way, such as a hub that is not listening, included; a
-// session's credential tried on a hub with no auth service, which sends no nonce to sign, is such
-// a failure, and names the flags of the credentials that hub takes. It prints no token.
-//
-// It is an operator tool: no image or release ships it.
 package main
 
 import (

@@ -361,6 +361,32 @@ func (b *BlockIndexing) placements(index BlockIndex, askParents map[string]strin
 	return blockPlacements{refKey: b.refKey, derived: derived, moved: index.movedBlocks(), placed: index.placed, asks: askParents, allAsks: unproved}
 }
 
+func (b *BlockIndexing) takeUpsertPlacements() ([]*string, []*int32) {
+	if len(b.ids) == 0 || len(b.placedIDs) == 0 {
+		return nil, nil
+	}
+	parents := make([]*string, len(b.ids))
+	positions := make([]*int32, len(b.ids))
+	upserts := make(map[string]int, len(b.ids))
+	for i, id := range b.ids {
+		upserts[id] = i
+	}
+	var remainingIDs []string
+	var remainingParents []*string
+	var remainingPositions []int32
+	for placed, id := range b.placedIDs {
+		if i, written := upserts[id]; written {
+			parents[i], positions[i] = b.placedParents[placed], &b.placedPositions[placed]
+			continue
+		}
+		remainingIDs = append(remainingIDs, id)
+		remainingParents = append(remainingParents, b.placedParents[placed])
+		remainingPositions = append(remainingPositions, b.placedPositions[placed])
+	}
+	b.placedIDs, b.placedParents, b.placedPositions = remainingIDs, remainingParents, remainingPositions
+	return parents, positions
+}
+
 func (b BlockIndexing) queueBlockParents(batch *store.WriteBatch) {
 	if len(b.placedIDs) == 0 {
 		return

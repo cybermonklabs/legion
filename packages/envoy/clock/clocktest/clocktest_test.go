@@ -155,6 +155,14 @@ func TestAParentsEarlierDeadlineEndsItsChildAcrossOneMove(t *testing.T) {
 						child, cancelChild := c.WithDeadlineCause(parent, s.Add(2*time.Minute), childCause)
 						return child, func() { cancelChild(); cancelParent() }
 					}, want: ending{context.DeadlineExceeded, parentCause}},
+				{name: "the grandparent through a cancellable context at each level", parentAt: time.Minute,
+					child: func(p context.Context, s time.Time) (context.Context, context.CancelFunc) {
+						first, cancelFirst := context.WithCancel(p)
+						parent, cancelParent := c.WithDeadlineCause(first, s.Add(3*time.Minute), errors.New("the middle deadline"))
+						second, cancelSecond := context.WithCancel(parent)
+						child, cancelChild := c.WithDeadlineCause(second, s.Add(2*time.Minute), childCause)
+						return child, func() { cancelChild(); cancelSecond(); cancelParent(); cancelFirst() }
+					}, want: ending{context.DeadlineExceeded, parentCause}},
 				{name: "the parent cancelled before the move", parentAt: time.Hour, cancelParent: true,
 					child: func(p context.Context, s time.Time) (context.Context, context.CancelFunc) {
 						return c.WithDeadlineCause(p, s.Add(2*time.Minute), childCause)
@@ -238,10 +246,40 @@ func TestAChildWithoutCancelDetachedKeepsItsOwnDeadline(t *testing.T) {
 	}
 }
 
-// A child under context.WithCancel(context.WithoutCancel(parent)) needs its own timer even when
-// the fake parent has an earlier deadline. Capture the child's Done before advancing the clock
-// to check that a goroutine already waiting on it wakes without reading Done again. The child
-// takes the parent's error and cause, as documented in the package.
+// A child of a live fake parent arms its own deadline at its own moment: at the parent's deadline,
+// after it (where context.WithDeadline would start no timer), and, the control, before it. A test
+// that counts the bounds its code sets on the fake then sees each nested bound, and a bound set on
+// another clock is missing from the count. The parent's earlier end still gives the child the
+// parent's error and cause (TestAParentsEarlierDeadlineEndsItsChildAcrossOneMove).
+func TestAChildOfALiveParentArmsItsOwnDeadline(t *testing.T) {
+	for _, fakes := range fakeClockVariants {
+		t.Run(fakes.name, func(t *testing.T) {
+			f, c := fakes.make()
+			for _, row := range []struct {
+				name    string
+				childAt time.Duration
+			}{
+				{"at the parent's deadline", time.Minute},
+				{"after the parent's deadline", 2 * time.Minute},
+				{"control: before the parent's deadline", 30 * time.Second},
+			} {
+				t.Run(row.name, func(t *testing.T) {
+					start := c.Now()
+					parent, cancelParent := c.WithDeadline(t.Context(), start.Add(time.Minute))
+					defer cancelParent()
+					_, cancelChild := c.WithDeadline(parent, start.Add(row.childAt))
+					defer cancelChild()
+					want := []time.Time{start.Add(time.Minute), start.Add(row.childAt)}
+					slices.SortFunc(want, time.Time.Compare)
+					if armed := f.Armed(); !slices.Equal(armed, want) {
+						t.Fatalf("the fake holds %v armed, want the parent's and the child's own deadlines %v", armed, want)
+					}
+				})
+			}
+		})
+	}
+}
+
 func TestAChildUnderAWithCancelOfAWithoutCancelEndsByItsOwnTimer(t *testing.T) {
 	defer runtimeGOMAXPROCS(1)()
 	parentCause, childCause := errors.New("the parent's earlier deadline"), errors.New("the child's own deadline")
@@ -251,10 +289,9 @@ func TestAChildUnderAWithCancelOfAWithoutCancelEndsByItsOwnTimer(t *testing.T) {
 			for _, row := range []struct {
 				name   string
 				cancel bool
-				want   contextEnding
 			}{
-				{"the parent ending at its deadline", false, contextEnding{context.DeadlineExceeded, parentCause}},
-				{"the parent ending by its cancel", true, contextEnding{context.Canceled, context.Canceled}},
+				{"the parent ending at its deadline", false},
+				{"the parent ending by its cancel", true},
 			} {
 				t.Run(row.name, func(t *testing.T) {
 					start := c.Now()
@@ -268,18 +305,56 @@ func TestAChildUnderAWithCancelOfAWithoutCancelEndsByItsOwnTimer(t *testing.T) {
 					if row.cancel {
 						cancelParent()
 					}
-					f.Advance(3 * time.Minute)
+					f.Advance(90 * time.Second)
+					if parent.Err() == nil {
+						t.Fatal("control: the original parent did not end")
+					}
+					if err := child.Err(); err != nil {
+						t.Fatalf("the detached child ended before its own deadline: %v, cause %v", err, context.Cause(child))
+					}
+					late, cancelLate := c.WithDeadlineCause(between, start.Add(2*time.Minute), childCause)
+					defer cancelLate()
+					if err := late.Err(); err != nil {
+						t.Fatalf("a new detached child inherited the old parent's error: %v", err)
+					}
+					f.Advance(time.Minute)
 					select {
 					case <-done:
 					default:
 						t.Fatalf("the child's Done, read before the parent ended, is still open after one move past the child's own deadline")
 					}
-					if got := (contextEnding{child.Err(), context.Cause(child)}); got != row.want {
-						t.Fatalf("the child ended %v, want the parent's %v", got, row.want)
+					if got, want := (contextEnding{child.Err(), context.Cause(child)}), (contextEnding{context.DeadlineExceeded, childCause}); got != want {
+						t.Fatalf("the detached child ended %v, want its own deadline's %v", got, want)
+					}
+					if got, want := (contextEnding{late.Err(), context.Cause(late)}), (contextEnding{context.DeadlineExceeded, childCause}); got != want {
+						t.Fatalf("the new detached child ended %v, want its own deadline's %v", got, want)
 					}
 				})
 			}
 		})
+	}
+}
+
+func TestTheClockCancelsAStandardContextBeforeAdvanceReturns(t *testing.T) {
+	defer runtimeGOMAXPROCS(1)()
+	type wrapperKey struct{}
+	fake := clocktest.New(epoch)
+	for range 30 {
+		cause := errors.New("the fake parent's deadline")
+		parent, cancelParent := fake.WithTimeoutCause(t.Context(), time.Minute, cause)
+		child, cancelChild := context.WithCancel(context.WithValue(parent, wrapperKey{}, "value"))
+		done := child.Done()
+		fake.Advance(time.Minute)
+		select {
+		case <-done:
+		default:
+			t.Fatal("the standard child did not end in the fake parent's deadline")
+		}
+		if got, want := (contextEnding{child.Err(), context.Cause(child)}), (contextEnding{context.DeadlineExceeded, cause}); got != want {
+			t.Fatalf("the standard child ended %v, want %v", got, want)
+		}
+		cancelChild()
+		cancelParent()
 	}
 }
 
@@ -288,6 +363,7 @@ func TestAChildUnderAWithCancelOfAWithoutCancelEndsByItsOwnTimer(t *testing.T) {
 // clock.WithShownDeadline view.
 func TestACancelUnderAnUnsettledFakeParentReturns(t *testing.T) {
 	defer runtimeGOMAXPROCS(1)()
+	cause := errors.New("the request was cancelled")
 	f := clocktest.New(epoch)
 	for _, shape := range []struct {
 		name  string
@@ -300,17 +376,20 @@ func TestACancelUnderAnUnsettledFakeParentReturns(t *testing.T) {
 	} {
 		t.Run(shape.name, func(t *testing.T) {
 			for try := range 50 {
-				request, cancelRequest := context.WithCancel(t.Context())
+				request, cancelRequest := context.WithCancelCause(t.Context())
 				parent, cancelParent := f.WithTimeout(request, time.Hour)
 				under, release := shape.under(parent)
-				_, cancelChild := f.WithTimeout(under, time.Hour)
-				cancelRequest()
+				child, cancelChild := f.WithTimeout(under, time.Hour)
+				cancelRequest(cause)
 				returned := make(chan struct{})
 				go func() {
 					defer close(returned)
 					cancelChild()
 				}()
 				testwait.Receive(t, fmt.Sprintf("try %d: the child's cancel, after its parent's parent was cancelled", try), returned)
+				if got, want := (contextEnding{child.Err(), context.Cause(child)}), (contextEnding{context.Canceled, cause}); got != want {
+					t.Fatalf("try %d: cancellation ended the child %v, want the request's %v", try, got, want)
+				}
 				release()
 				cancelParent()
 			}

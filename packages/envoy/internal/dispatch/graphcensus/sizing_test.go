@@ -1117,6 +1117,7 @@ func publishAFallbackCopy(t *testing.T, database *store.Store) {
 // stops it and waits for it to stop, so nothing it writes lands after this returns.
 func runTheOutbox(t *testing.T, database *store.Store, what, settled string) {
 	t.Helper()
+	commits := watchOutboxCommits(t, database)
 	ctx, cancel := context.WithCancel(context.Background())
 	holders := newCensusRoles(time.Now())
 	done := make(chan struct{})
@@ -1131,13 +1132,19 @@ func runTheOutbox(t *testing.T, database *store.Store, what, settled string) {
 		cancel()
 		testwait.Receive(t, "the outbox to stop once its context ended", done)
 	}()
-	testwait.Until(t, "the outbox to "+what, func() (bool, bool) {
+	wait := testwait.Context(t)
+	for {
 		var ok bool
-		if err := database.Pool.QueryRow(context.Background(), settled).Scan(&ok); err != nil {
+		if err := database.Pool.QueryRow(wait, settled).Scan(&ok); err != nil {
 			t.Fatalf("read whether the outbox did %s: %v", what, err)
 		}
-		return ok, ok
-	})
+		if ok {
+			return
+		}
+		if _, err := commits.WaitForNotification(wait); err != nil {
+			t.Fatalf("wait for the outbox to %s: %v", what, err)
+		}
+	}
 }
 
 // The sizing counts every tuple the writers append, term by term: rows a day is the sum over the
@@ -1338,11 +1345,6 @@ var owedDocumentsLine = regexp.MustCompile(`(?m)^census: sizing backlog owed_doc
 // a column that is not there. So the sizing reads the form from the catalogue (versions.ReadForm)
 // and writes its two reads of a version for it: the replay of the moved parents, which reads each
 // version's text, and the dates of the backlog, which reads which versions hold document text.
-//
-// The test seeds one history on a database this tree's runner migrated with every migration but
-// the three of the version form (storetest.OpenBeforeVersionForm) and on one it migrated whole.
-// The sizing passes on both, and reads on the first what it reads on the second: the same terms,
-// the three versions of the document replayed and none unreadable, and the same documents owed.
 func TestTheSizingReadsADatabaseBeforeTheVersionForm(t *testing.T) {
 	ctx := context.Background()
 	before, head := storetest.OpenBeforeVersionForm(t), storetest.Open(t)

@@ -49,12 +49,8 @@ go_test(
         "tools_test.go",
     ],
     args = ["-test.parallel=5"],  # keep
-    case_caps = {
-        "answer_test": "//bazel/casecap/fragments:packages/daemon/internal/answer/answer_test.tsv",
-        "answer_test_shard_2": "//bazel/casecap/fragments:packages/daemon/internal/answer/answer_test_shard_2.tsv",
-    },
+    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/answer/answer_test.tsv",
     embed = [":answer"],
-    env_inherit = ["LEGION_TEST_OMP"],  # keep
     race = "on",  # keep
     services = ["postgres_bun"],
     shards = 2,  # keep
@@ -63,6 +59,7 @@ go_test(
         "resources:memory:2100",
         "x86_64",
     ],  # keep
+    tools = ["omp"],  # keep
     deps = [
         "//packages/daemon/internal/claim",
         "//packages/daemon/internal/config",
