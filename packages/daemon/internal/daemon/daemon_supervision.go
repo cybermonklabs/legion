@@ -474,5 +474,11 @@ func (s *supervision) start(starting context.Context, settle func() error) error
 	if len(unfinished) > 0 || len(deaths) > 0 {
 		s.relaunchUnfinished(unfinished, deaths, reconciled)
 	}
+	relaunched := slices.Concat(unfinished, deaths)
+	s.wg.Add(1)
+	go func() {
+		defer s.wg.Done()
+		s.letOutOwedHoldLaunches(s.supervisor.ctx, relaunched)
+	}()
 	return nil
 }

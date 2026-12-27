@@ -611,6 +611,15 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 		}
 		launch.RecoveryNotice = c.Pending.ID
 	}
+	if m.View().Claim.StopFenced() {
+		row, err := w.bootStore.TaskTakeStartRow(ctx, launch.Issue, launch.Attempt)
+		if err != nil {
+			return err
+		}
+		if err := m.TaskStartHandedOver(ctx, row); err != nil {
+			return err
+		}
+	}
 	starting := withTaskLaunch(ctx, launchSpec)
 	if recoverNotice == nil {
 		err = m.StartTaskProcess(starting, prepare)
