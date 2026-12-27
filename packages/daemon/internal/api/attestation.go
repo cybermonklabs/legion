@@ -1,11 +1,14 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
 	"slices"
+	"strings"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/githubrate"
 
 	"github.com/sjawhar/legion/daemon/internal/appauth"
@@ -15,13 +18,40 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/store/storetext"
 )
+
+// rejectedKeyMark joins a completion's key to the review that had rejected merged work, so the
+// reviewer's completion after that review is a new one where it had completed the round before it.
+const rejectedKeyMark = ":rejected:"
 
 func failedTasksKey(tasks []string) string {
 	ordered := slices.Clone(tasks)
 	slices.Sort(ordered)
 	encoded, _ := json.Marshal(ordered)
 	return ":failedTasks:" + string(encoded)
+}
+
+// takenBefore is each completion identity taken at a pass before pass: that pass's key, alone or
+// with any review's rejectedKeyMark, since a restarted step's cleared row no longer names the review.
+func (s *server) takenBefore(ctx context.Context, pass int, completionKey func(pass int) string) ([]string, error) {
+	var taken []string
+	err := store.TransactWith(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		taken = nil
+		for earlier := range pass {
+			key := storetext.Text(completionKey(earlier))
+			under, err := record.ProcessedUnder(ctx, tx, "api", key)
+			if err != nil {
+				return err
+			}
+			taken = append(taken, slices.DeleteFunc(under, func(id string) bool {
+				return id != key && !strings.HasPrefix(id, key+rejectedKeyMark)
+			})...)
+		}
+		return nil
+	})
+	return taken, err
 }
 
 func (p completionPosition) attestationPlace() record.TaskPlace {
@@ -53,21 +83,14 @@ func (s *server) readAttestation(w http.ResponseWriter, r *http.Request, p compl
 	if intake.LateAttestationReport(p.plan, p.task, place.Position, row, run, head) {
 		return nil, true
 	}
-	if task.StepWait == record.StepWaitNone && record.AttestingStep(step) && !row.CompletedAt.IsZero() {
-		earlier := make([]string, 0, p.pass)
-		for pass := range p.pass {
-			earlier = append(earlier, completionKey(pass))
-		}
-		applied, err := intake.Applied(r.Context(), s.pool, "api", earlier)
+	if task.StepWait == record.StepWaitNone && record.AttestingStep(step) && !row.CompletedAt.IsZero() && p.pass > 0 {
+		earlier, err := s.takenBefore(r.Context(), p.pass, completionKey)
 		if err != nil {
 			s.logRequestFailure(r, err, "api: read whether an earlier pass took this completion", "issue", p.issue.Key)
 			s.writeFailure(w, r, http.StatusInternalServerError, "RECORD_UNAVAILABLE", "could not read whether this completion was already received")
 			return nil, false
 		}
 		for _, key := range earlier {
-			if !applied[key] {
-				continue
-			}
 			refused, err := s.spentOnRefusal(r.Context(), p.issue.Key, key)
 			if err != nil {
 				s.logRequestFailure(r, err, "api: read whether the workflow core refused a completion", "issue", p.issue.Key)

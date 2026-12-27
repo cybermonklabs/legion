@@ -21,11 +21,13 @@ func TestALateReviewWhoseStepStartsItsTaskAgainTellsTheReportTheStepCarried(t *t
 	t.Parallel()
 	const key = "LEGION-211"
 	for _, tc := range []struct {
-		name        string
-		passedAgain bool
+		name                string
+		passedAgain, merged bool
 	}{
 		{name: "a passed again: c starts its step again", passedAgain: true},
 		{name: "control: a not passed again, c keeps waiting", passedAgain: false},
+		{name: "c's own pull request merged, a passed again: c starts its step again", passedAgain: true, merged: true},
+		{name: "c's own pull request merged, a not passed again: c keeps waiting", passedAgain: false, merged: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var adjust func(*Options)
@@ -41,10 +43,13 @@ func TestALateReviewWhoseStepStartsItsTaskAgainTellsTheReportTheStepCarried(t *t
 			}
 			h, _, reviewer, req := attestationHandoffFixture(t, claim.RoleReviewer, adjust)
 			lateReviewOfReturnedInput(t, h, key, tc.passedAgain)
+			if tc.merged {
+				mergeAttesterPullRequest(t, h, key)
+			}
 			req.FailedTasks, req.GrantID = []string{"a"}, reviewer.grant(t)
 			completion(t, h.complete(req))
-			if keys := completionKeys(t, h, key); len(keys) != 1 {
-				t.Fatalf("the reviewer's completion keys = %v, want the one completion", keys)
+			if keys := completionKeys(t, h, key); len(keys) != 1 || strings.Contains(keys[0], ":rejected:") != tc.merged {
+				t.Fatalf("the reviewer's completion keys = %v, want the one completion, naming the rejecting review only of merged work (%t)", keys, tc.merged)
 			}
 
 			told := capPrompts(t, h, key)
@@ -186,6 +191,25 @@ func lateReviewOfReturnedInput(t *testing.T, h *harness, key string, passedAgain
 			return records.SetPassedHead(ctx, tx, key, 1, "a", "source-a2")
 		}
 		return records.MoveTask(ctx, tx, storedTaskID(t, tx, records, key, 1, "a"), record.TaskPlace{Kind: record.PlaceStep, Position: 1}, record.TaskRunning)
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func mergeAttesterPullRequest(t *testing.T, h *harness, key string) {
+	t.Helper()
+	records := record.NewStore()
+	if err := store.Transact(context.Background(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		branch, err := records.AssignTaskBranch(ctx, tx, storedTaskID(t, tx, records, key, 1, "c"))
+		if err != nil {
+			return err
+		}
+		// c's run opened before c had a branch; a run names the pull request of its own branch.
+		if _, err := tx.Exec(ctx, `update step_starts set branch = $2 where issue = $1 and task = 'c'`, key, branch); err != nil {
+			return err
+		}
+		return records.PutPullRequest(ctx, tx, record.PullRequest{Issue: key, Repo: "acme/widgets", Number: 50,
+			Branch: branch, Base: "main", HeadSHA: attesterJoinedHead, State: record.PullRequestMerged, Failing: []string{}})
 	}); err != nil {
 		t.Fatal(err)
 	}

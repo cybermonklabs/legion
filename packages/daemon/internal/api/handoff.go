@@ -305,7 +305,7 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 	}
 	eventID := completionKey(pass)
 	if decision := position.roleRow(role).Decision; record.IssueMerged(position.pullRequest) && decision != nil && decision.State == coreworkflow.DecisionChangesRequested {
-		eventID += fmt.Sprintf(":rejected:%d", decision.ReviewID)
+		eventID += fmt.Sprintf("%s%d", rejectedKeyMark, decision.ReviewID)
 	}
 	returnTo := 0
 	if req.ReturnTo != nil {
