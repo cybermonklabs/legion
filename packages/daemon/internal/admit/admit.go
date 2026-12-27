@@ -3,6 +3,7 @@ package admit
 import (
 	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -1325,7 +1326,58 @@ func (a *Admission) applyListed(ctx context.Context, tx pgx.Tx, summary intake.D
 			return nil
 		}
 	}
+	if err := a.stampMovePastQueuedClose(ctx, tx, stored, summary); err != nil {
+		return err
+	}
 	return a.recordObservation(ctx, tx, *stored, o)
+}
+
+// stampMovePastQueuedClose records on the child's stored wait a move that is not the daemon's and
+// reaches it past the close it asked Dispatch for. record.ChildOpen reads that stamp, so the
+// parent waits for the child again.
+//
+// The queued close request is the key, not ClosedOnChecksAt: a child whose request still waits in
+// the outbox has asked for a close Dispatch has not given, and that is the whole interval in which
+// a person's move takes it back into its work. A child with no queued request is one Dispatch has
+// already closed, or one that never asked, and neither is taken back by a listing.
+//
+// An actor is the whole proof of the writer. The daemon's own echo of the status the child ended
+// in carries DaemonActor, and a listing whose event window holds no status change carries no actor
+// at all; neither stamps. A stale listing never reaches here, since applyListed returns above for
+// a sequence the record outdates, and the stamp only ever rises.
+func (a *Admission) stampMovePastQueuedClose(ctx context.Context, tx pgx.Tx, stored *record.Issue, summary intake.DispatchIssue) error {
+	if summary.DaemonActor || summary.DispatchUser() == "" || record.OutOfWorkflow(summary.Status) ||
+		!record.ClosedByItsRecord(*stored) || !stored.Behind(summary.Seq) {
+		return nil
+	}
+	queued, err := a.store.CloseRequestQueued(ctx, tx, stored.Key, stored.Generation)
+	if err != nil {
+		return err
+	}
+	if !queued {
+		return nil
+	}
+	var wait record.StoredWait
+	if len(stored.CloseWait) > 0 {
+		if err := json.Unmarshal(stored.CloseWait, &wait); err != nil {
+			return fmt.Errorf("read the stored wait of %s for the move past its queued close: %w", stored.Key, err)
+		}
+	}
+	if wait.ClosedAtSeq == 0 {
+		wait.ClosedAtSeq = stored.LastDispatchSeq
+	}
+	if summary.Seq <= wait.PersonMovedAtSeq {
+		return nil
+	}
+	wait.PersonMovedAtSeq = summary.Seq
+	encoded, err := json.Marshal(wait)
+	if err != nil {
+		return fmt.Errorf("record the move of %s past its queued close: %w", stored.Key, err)
+	}
+	stored.CloseWait = encoded
+	a.log.Info("admission: a move that is not the daemon's reached an issue past the close it asked Dispatch for; its parent waits for it again",
+		"issue", stored.Key, "status", summary.Status, "sequence", summary.Seq, "closedAtSeq", wait.ClosedAtSeq)
+	return nil
 }
 
 func (a *Admission) unrecordedSummaryStale(ctx context.Context, tx pgx.Tx, summary intake.DispatchIssue) (bool, error) {
