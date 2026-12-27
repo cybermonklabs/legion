@@ -13,6 +13,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	envoyclock "github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -24,8 +25,8 @@ import (
 
 func TestAReapedSessionsStoredCountTakesEitherFormOfItsSubject(t *testing.T) {
 	t.Parallel()
-	client := givenUpClient(t)
-	clock := &heldClock{now: time.Now()}
+	client := setupNATS(t)
+	clock := clocktest.New(time.Now())
 	var logs logtest.Buffer
 	r := reapingRegistry(t, client, clock.Now, WithSessionLogger(slog.New(slog.NewTextHandler(&logs, nil))))
 	const sessionID = "ses_counted_forms"
@@ -52,11 +53,11 @@ func TestAReapedSessionsStoredCountTakesEitherFormOfItsSubject(t *testing.T) {
 	publish("no-project", contracts.AgentSubject(contracts.NoProject, sessionID))
 	publish("a-project", contracts.AgentSubject("INFRA", sessionID))
 	publish("another-session", contracts.AgentSubject("INFRA", "ses_other"))
-	clock.moveTo(time.UnixMilli(first.Time.UnixMilli() - 1))
+	clock.Set(time.UnixMilli(first.Time.UnixMilli() - 1))
 	if err := r.Put(sessionID, SessionEntry{Port: 1, MachineID: "m1", SelfSubscribed: true}); err != nil {
 		t.Fatalf("register %s: %v", sessionID, err)
 	}
-	clock.advance(3 * time.Minute)
+	clock.Advance(3 * time.Minute)
 
 	met := metrics.New()
 	stored := met.NewCounter("stored", "test")
@@ -87,8 +88,8 @@ func TestAReapersProjectWildcardReadNamesItsKnownSession(t *testing.T) {
 			met := metrics.New()
 			logs := &logtest.Buffer{}
 			logger := slog.New(slog.NewJSONHandler(logs, nil))
-			client := setupSessionBus(t, reads.URL(), bus.WithLogger(logger),
-				bus.WithUnreadableSubjects(bus.RegisterUnreadableSubjects(met), row.writer))
+			client := setupSessionBus(t, reads.URL(), append(givenUpOptions(t), bus.WithLogger(logger),
+				bus.WithUnreadableSubjects(bus.RegisterUnreadableSubjects(met), row.writer))...)
 			now := &knownClock{at: time.Now().Add(-time.Minute)}
 			registry := reapingRegistry(t, client, time.Now, WithSessionClock(now.Now), WithSessionLogger(logger))
 			const sessionID = "ses_reaper_project"
@@ -116,6 +117,7 @@ func TestAReapersProjectWildcardReadNamesItsKnownSession(t *testing.T) {
 			reaper := SessionReaper{
 				Client: client, Reaped: met.NewCounter("reaped", "test"),
 				StoredAfterLastSeen: met.NewCounter("stored", "test"),
+				clock:               envoyclock.Real(),
 			}
 			before := len(reads.Reads())
 			if reaped := registry.ReapSessions(ctx, reaper); reaped != 1 {
@@ -182,7 +184,7 @@ func TestAReapersProjectWildcardReadNamesItsKnownSession(t *testing.T) {
 				}
 				return found
 			}
-			summaries := logged("session reaper deleted the record of a session that reached the gone horizon with no clean stop")
+			summaries := logged(reaperDeletedWarning)
 			if len(summaries) != 1 || summaries[0]["level"] != "WARN" || summaries[0]["session_id"] != sessionID ||
 				summaries[0]["messages_stored_after_last_seen"] != float64(wantCount) ||
 				summaries[0]["messages_stored_after_last_seen_bounded"] != persistent {
@@ -219,7 +221,7 @@ func TestAReapersProjectWildcardReadNamesItsKnownSession(t *testing.T) {
 			requireReaperUnreadableMetrics(t, met, row.writer, int64(wantErrors))
 
 			reads.Heal()
-			count, bounded := reaper.storedAfterLastSeen(ctx, sessionID, lastSeen, reaper.streamState(ctx), readBudget{clock: envoyclock.Real(), deadline: time.Now().Add(reapStoredReadBudget)})
+			count, bounded := reaper.storedAfterLastSeen(ctx, sessionID, lastSeen, reaper.streamState(ctx), reaper.clock.Now().Add(reapStoredReadBudget))
 			if count != 1 || bounded {
 				t.Errorf("the healed stored-message walk = %d, bounded=%t; want the one project message and a complete count", count, bounded)
 			}

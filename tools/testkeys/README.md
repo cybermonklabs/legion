@@ -5,6 +5,14 @@ A comment edit, a reformat, or an edit to code the test cannot reach leaves the 
 A test whose key is unchanged since a run that passed could be skipped; nothing skips a test yet, and no job decides anything by a result that `testkeys` writes.
 
 A test here is what a plain `go test` runs: a `Test` function, a `Fuzz` target, or an `Example` that states its output.
+A constant-named subtest has a key of its own as well, under the name a `go test` run reports: its parent's name, a `/` and its own, with Go's own rewriting of a space into `_` and of a character that is not printable into its quoted form, and `#01`, `#02` … for each registration after the first that makes one full name.
+The analysis follows a registration whose receiver is the `*testing.T` of the function or closure it is written in, whose name is a constant string and whose second argument is a function literal, and that no loop encloses; everything else stays in its parent's key, so a subtest whose name the code makes while it runs, that a `for` or `range` registers, or whose body is a named function, a method value or a value from a variable, has no key of its own and runs again with its parent.
+A test may also register its subtests through a helper that receives the test, and no such helper escapes the analysis: its code is in the key of every name of the scope that calls it, whether it is written in the test's own package or another, whether it takes the `*testing.T` or the `testing.TB`, and whether the call names a function, a method of a value, a function value the code holds, a method expression, an interface method or a call written inside a closure. The **names** such a helper registers are known for fewer of those: a function or a method of a value that the call names directly. A registration made through a function value, a method expression, an interface method or a call inside a closure has no name of its own and runs with the test that called it, as a loop's registration does. Where the test goes somewhere the analysis cannot follow at all, into a field or a closure that keeps it, the names below it are unknown and every one of its closures stays in the parent's key.
+Several registrations can make one full name, as two registrations of one name do, as a name holding a `/` and a nesting of that depth do, and as two packages of one binary with a test of one name do. Which closure `testing` then runs under which of the names turns on the order in which they register, which the source does not say, so each of those names holds the closures of all of them and they share one key.
+The subtests of one test keep keys apart from each other only while they cannot see one another: where a closure uses a variable the code around it declares, where the code takes the value of a `t.Run` call, where it reads its own test after a registration, or where it gives the test to a helper, every name of that test holds every closure of it and all of them move together. A helper can read how any subtest of its caller went, at a time the source does not say, which is why handing the test over is enough.
+Measured on three real test programs, that rule leaves few siblings apart: of the parents with two or more keyed subtests, the subtest keys are all distinct for 0 of 9 in `internal/dispatch/telemetry`, 1 of 5 in `cmd/event-jobs` and 2 of 9 in `internal/dispatch/graphstore`; `TestCodeSurvivalLive`'s eight subtests carry one key, as do `TestANodeStatesItsProjectOnce`'s five.
+Nearly every test of this repository hands its test to a setup helper, which is what holds its subtests together, so an edit inside one subtest moves the keys of its siblings as well, and the gap a skip reports for one subtest can name code that only a sibling runs.
+The static key decides no skip, so this costs no correctness: it costs precision in what a skip's gap list names and in what a static-only comparison can show.
 A benchmark runs only when asked for, and has no key.
 
 ## Commands
@@ -18,12 +26,12 @@ go run ./testkeys ci -target //pkg:pkg_test -bep FILE -reports DIR -bazel-query 
 
 Run them from `tools/`, or with `bazel run //tools/testkeys -- …`.
 A package is a directory from the repository's root: `BUILD_WORKSPACE_DIRECTORY` under `bazel run`, and otherwise the top level of the current Git checkout.
-`-tags` names the build tags of the test binary, and each `-setting` a build setting the go command does not see, such as a Bazel `x_defs` value.
+`-tags` names the build tags of the test binary, `-race` builds it with the race detector, as a Bazel target with `race = "on"` does, and each `-setting` a build setting the go command does not see, such as a Bazel `x_defs` value.
 
-- `keys` prints the key of each test, or why it has none, and the tests that share state (below). A subtest has no key of its own: it runs again with its parent.
+- `keys` prints the key of each test and subtest, or why it has none, and the top-level tests that share state (below).
 - `explain` computes the keys at `-against` (and at `-at`, by default the working tree) and names what changed for each test whose key changed: a setting, the init order or a declaration it reaches.
 - `check` computes the keys from the store and from nothing and fails when they differ.
-- `ci` reads one Bazel Go test target's Build Event Protocol file and test reports, writes a table to the job summary, and stores a candidate pass for each test that ran and passed.
+- `ci` reads one Bazel Go test target's Build Event Protocol file and test reports, writes a table to the job summary, and stores a candidate pass for each test and subtest that ran and passed.
 
 `-store` names a directory, or the HTTP address of a bazel-remote cache.
 `keys`, `explain` and `check` read the packages as the go command that runs them builds them, with its `CGO_ENABLED`; `ci` reads them with cgo, as rules_go builds them.
@@ -33,7 +41,7 @@ A package is a directory from the repository's root: `BUILD_WORKSPACE_DIRECTORY`
 A key holds every declaration of the repository's own modules that the test can use, and the versions of everything else.
 
 **One rule finds the declarations.**
-A key starts with the test's function, `TestMain`, and all code that runs when a package of the binary initializes.
+A key starts with the test's function — for a subtest, its own body and the code above it that runs it — with `TestMain` and all code that runs when a package of the binary initializes.
 It then holds each declaration that one it already holds mentions: a declaration mentions what Go's type checker resolves each of its identifiers to.
 A type also mentions each of its methods, exported or not, with a value or a pointer receiver, because code that holds a value of the type can call one without naming it: through an interface, a constraint, reflection, or a type that embeds this one.
 
@@ -65,6 +73,7 @@ A map literal, `new` and `make` allocate, so each makes its package's initializa
 
 The analysis does not follow everything a Go build can do.
 Where it does not, no test of the binary has a key, so none is ever reusable, and `keys` prints the reason.
+A subtest the analysis does not follow is a different thing: it runs with its parent (above), and the top-level tests of the binary keep their keys.
 
 Our own code:
 
@@ -84,7 +93,7 @@ The command:
 
 - `GOFLAGS` holds a flag `testkeys` does not know;
 - in `ci`, Bazel compiles other files into a package than the go command lists, or lists them in another order than by name, or one of our own rules embeds a file that is not in the checkout, such as a generated one;
-- in `ci`, one of our own rules sets an attribute that `testkeys` does not model, such as `race`, `pure`, `goarch`, `gc_goopts` or a library's own `gotags`, or a link-time value from the workspace status;
+- in `ci`, one of our own rules sets an attribute that `testkeys` does not model, such as `pure`, `goarch`, `gc_goopts` or a library's own `gotags`, a link-time value from the workspace status, or a `race` that is neither `on` nor `off` on the test rule;
 - in `ci`, the `bazel test` command holds an option or a Starlark flag that `testkeys` does not know, such as `--platforms`, `--config=race` or `--config=memory`, or the Build Event Protocol file does not list the options.
 
 ## What no key shows
@@ -94,10 +103,16 @@ The command:
 - the files, environment and services that a test uses when it runs, a fuzz target's seed files under `testdata/fuzz` among them;
 - source positions and the bytes of the test binary. An edit that only moves lines changes no key, not even that of a test that reads line numbers through `runtime.Caller` or hashes its own binary;
 - the list of tests and examples that `testing.M` holds, which a `TestMain` could read only by reflection into private fields;
-- the state that another test left behind (below).
+- the state that another test left behind (below);
+- whether a subtest ends the test binary by a panic, after which the tests of its run never run at all;
+- the state a subtest leaves to a later subtest of the same test through a package-level variable. A closure that uses a variable the code around it declares is in the key of every subtest of that scope; a package-level variable is not, and the report of tests that share state is over top-level tests alone (below).
 
-The stored summary of a package is named by the hashes of its files and by the shapes of what it imports: their source without function bodies.
-So an edit to a body analyses its own package again and no other.
+The store keeps the analysis of each package under the hashes of its files and the shapes of what it imports: their source without function bodies.
+A run parses or type-checks the packages it has no stored analysis of, which are the changed packages and those that depend on them, and no others.
+For every other package it reads the shape and the summary, and the types its importers need come from the export data the record holds, so an unchanged package is only hashed.
+An importer takes its imports' types from export data also when the same run type-checked them, so that one package is one set of types in a run, whatever the store held.
+A record is named by the build as well: another build tag, or the race detector, reads none of a plain build's records.
+`keys -analysed FILE` writes the ID of every package a run parsed or type-checked, and `keys -json` holds the same list.
 
 Without `LEGION_PLATFORM`, on a developer's machine for one, the keys are local: `keys`, `explain` and `check` work and say so, and `ci` compares no key and writes no pass. A local key is never equal to a CI key, since the platform is part of every key.
 
@@ -115,6 +130,7 @@ A use writes a variable when it, or a field, element or pointee reached from it,
 A method call writes the variable it is called on when the method writes through its own receiver, or calls another method on it that does; a method of code the report cannot read writes it unless the method only locks a `sync.Mutex` or `sync.RWMutex` or reads a `sync/atomic` value with `Load`.
 The code a test runs is what the walk reaches from the test's own function, without what only a variable's initializer runs.
 The table gives the number of such groups, the tests in them and the largest, and lists the variables that join the most tests.
+The report leaves subtests out: a subtest leaves its state to the tests after it as its parent does.
 
 ## Records
 
