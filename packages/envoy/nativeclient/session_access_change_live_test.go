@@ -590,9 +590,11 @@ func TestGoVAccessChangeCase3AWriteThatNeverLandsAndThenLandsLateOnRealNATS(t *t
 	handled := r.positionOf(n, "the later mail handled", func(p native.NativePosition) bool { return p.SourceSeq == 3 })
 	held.Release()
 	r.positionOf(r.ctx, "the late write stored", func(p native.NativePosition) bool { return p.MailboxSeq == firstSeq })
+	r.flushed(s)
 	r.copyIn(n, mailOf("DOCS", 4), "")
-	accessSawMail(r, host, 1, 2, 3, 4)
-	if p := r.positionOf(n, "the mail after the late write handled", func(p native.NativePosition) bool { return p.SourceSeq == 4 }); p.ReadSeq <= handled.ReadSeq {
+	r.copyIn(n, mailOf("DOCS", 5), "")
+	accessSawMail(r, host, 1, 2, 3, 4, 5)
+	if p := r.positionOf(n, "the mail after the late write handled", func(p native.NativePosition) bool { return p.SourceSeq == 5 }); p.ReadSeq <= handled.ReadSeq {
 		t.Fatalf("the late write moved the new context from %s to %s", writeLine(handled), writeLine(p))
 	}
 	retire.Release()
@@ -1068,46 +1070,55 @@ func TestGoVAccessChangeCase7HeldCopiesTheStreamLostOnRealNATS(t *testing.T) {
 	}
 }
 
-func TestGoVAccessChangeCase7HeldCopiesOutliveANewStartOfTheSameViewOnRealNATS(t *testing.T) {
+func TestGoVAccessChangeCase7HeldCopiesOutliveANewReadOfTheSameContextOnRealNATS(t *testing.T) {
 	t.Parallel()
-	r := newLiveRig(t, true)
-	r.position()
-	host, tap := r.durableHost(), newWireTap()
-	first, second := newPublication(1), newPublication(2)
-	firstSeq := r.copyIn(r.ctx, first, "")
-	registration := r.recordRegistration(r.ctx, liveToken)
-	storeRegistrationMarkerUnder(t, r, r.writer.NotificationsIdentity(), registration)
-	secondSeq := r.copyIn(r.ctx, second, "")
-	var ready atomic.Bool
-	s := r.startWith(r.cluster.URLs(), "nativeclient-"+t.Name(), func(cfg *nativeclient.SessionConfig) {
-		tap.on(cfg)
-		cfg.Host = accessWaits(host.run(nil), func(c nativeclient.Copy) bool { return c.Envelope.EventID == "live-event-1" && !ready.Load() })
-	})
-	r.until("the host's wait", func() bool { return len(host.answers.all()) > 0 })
-	live, _, _ := r.subjects()
-	r.until("the queued copy on the session's wire", func() bool { return len(framesOfCopy(tap.carried.all(), live, secondSeq)) > 0 })
-	r.readsEnded()
-	r.flushed(s)
-	mailboxes, err := r.operator.Stream(testwait.Context(t), native.MailboxStream)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, seq := range []uint64{firstSeq, secondSeq} {
-		if err := mailboxes.DeleteMsg(testwait.Context(t), seq); err != nil {
-			t.Fatal(err)
-		}
-	}
-	ready.Store(true)
-	r.copyIn(r.ctx, newPublication(3), "")
-	accessSawMail(r, host, 1, 2, 3)
-	accessKeptDigest(t, r, first, 2)
-	accessKeptDigest(t, r, second, 1)
-	r.positionOf(r.ctx, "the later mail handled", func(p native.NativePosition) bool { return p.SourceSeq == 3 })
-	written := positionsWritten(t, tap.carried.all(), r.ctx)
-	if !slices.ContainsFunc(written, func(p native.NativePosition) bool {
-		return p.Outcome == native.OutcomeRegistered && p.ReadSeq == 0 && p.RegistrationSeq == registration
-	}) {
-		t.Fatalf("the context wrote %q, want its view started again under registration %d", writeLines(written), registration)
+	for _, restarted := range []bool{true, false} {
+		t.Run(map[bool]string{true: "its view starts again", false: "a tail check starts a read"}[restarted], func(t *testing.T) {
+			t.Parallel()
+			r := newLiveRig(t, true)
+			r.position()
+			host, tap := r.durableHost(), newWireTap()
+			first, second := newPublication(1), newPublication(2)
+			var ready atomic.Bool
+			s := r.startWith(r.cluster.URLs(), "nativeclient-"+t.Name(), func(cfg *nativeclient.SessionConfig) {
+				tap.on(cfg)
+				cfg.Host = accessWaits(host.run(nil), func(c nativeclient.Copy) bool { return c.Envelope.EventID == "live-event-1" && !ready.Load() })
+			})
+			accessIdle(r, s)
+			firstSeq := r.copyIn(r.ctx, first, "")
+			r.until("the host's wait", func() bool { return len(host.answers.all()) > 0 })
+			registration := r.registration
+			if restarted {
+				registration = r.recordRegistration(r.ctx, liveToken)
+				storeRegistrationMarkerUnder(t, r, r.writer.NotificationsIdentity(), registration)
+			}
+			secondSeq := r.copyIn(r.ctx, second, "")
+			r.view(s, "the copy queued behind the waiting one", func(v nativeclient.ContextView) bool { return slices.Contains(v.Live, secondSeq) })
+			mailboxes, err := r.operator.Stream(testwait.Context(t), native.MailboxStream)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, seq := range []uint64{firstSeq, secondSeq} {
+				if err := mailboxes.DeleteMsg(testwait.Context(t), seq); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if !restarted {
+				r.clock.Advance(sessionPeriods.Heartbeat)
+				r.viewOf(s, r.ctx, "the read the tail check started", func(v nativeclient.ContextView) bool { return v.Reading })
+			}
+			ready.Store(true)
+			r.copyIn(r.ctx, newPublication(3), "")
+			accessSawMail(r, host, 1, 2, 3)
+			accessKeptDigest(t, r, second, 1)
+			r.positionOf(r.ctx, "the later mail handled", func(p native.NativePosition) bool { return p.SourceSeq == 3 })
+			written := positionsWritten(t, tap.carried.all(), r.ctx)
+			if again := slices.ContainsFunc(written, func(p native.NativePosition) bool {
+				return p.Outcome == native.OutcomeRegistered && p.ReadSeq == 0 && p.RegistrationSeq == registration && p.MailboxSeq >= firstSeq
+			}); again != restarted {
+				t.Fatalf("the context wrote %q: its view started again under registration %d past copy %d is %t, want %t", writeLines(written), registration, firstSeq, again, restarted)
+			}
+		})
 	}
 }
 

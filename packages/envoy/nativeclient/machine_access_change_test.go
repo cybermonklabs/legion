@@ -515,6 +515,40 @@ func TestAHeldCopyOutlivesANewStartOfTheView(t *testing.T) {
 	accessWant(t, accessDrain(r, r.live(r.catchCopy(id, r.mailbox, 7, 5))), r.ctx, 6, 7)
 }
 
+func TestAQueuedLiveCopyOutlivesAReadThatNoLongerBringsIt(t *testing.T) {
+	t.Parallel()
+	t.Run("the view started again", func(t *testing.T) {
+		t.Parallel()
+		r := newRig(t, activatedAt(9))
+		r.settle()
+		pair := native.ContextRetirementPair{Seq: registrationSeq + 1, Stream: registrationStream}
+		d := one[nativeclient.Deliver](t, r.live(r.liveCopy(10, 9)))
+		r.live(republished(t, registrationMarkerHeader(streamA, pair.Seq), r.mailbox, 11, 10, nil))
+		r.live(r.liveCopy(12, 11))
+		w := one[nativeclient.WritePosition](t, r.host(d.Ticket, nativeclient.HostApplied))
+		again := one[nativeclient.WritePosition](t, r.inForce(r.written(w.Write), pair, 9, r.now))
+		if again.Position.ReadSeq != 0 || again.Position.RegistrationSeq != pair.Seq {
+			t.Fatalf("write %+v, want the view started again under the new pair", again.Position)
+		}
+		id := one[nativeclient.SendCatchup](t, r.written(again.Write)).Request.RequestID
+		_, effects := r.accounted(r.live(r.catchRegistration(id, r.mailbox, 11, 0, pair.Seq)))
+		none[nativeclient.Deliver](t, effects)
+		accessWant(t, accessDrain(r, r.readDone(id, 12, 11)), r.ctx, 12)
+	})
+	t.Run("a tail check started a read of the same view", func(t *testing.T) {
+		t.Parallel()
+		r := newRig(t, activatedAt(9))
+		r.settle()
+		d := one[nativeclient.Deliver](t, r.live(r.liveCopy(10, 9)))
+		r.live(r.liveCopy(11, 10))
+		tail := one[nativeclient.SendTail](t, r.fire(nativeclient.TimerHeartbeat, r.now.Add(nativeclient.DefaultHeartbeat)))
+		r.tailOK(tail.Request.RequestID, streamA, 11)
+		w := one[nativeclient.WritePosition](t, r.host(d.Ticket, nativeclient.HostApplied))
+		id := one[nativeclient.SendCatchup](t, r.written(w.Write)).Request.RequestID
+		accessWant(t, accessDrain(r, r.readDone(id, 11, 10)), r.ctx, 11)
+	})
+}
+
 func TestAHeldCopyOfAnEarlierStreamGoesFirstAndMovesNoPosition(t *testing.T) {
 	t.Parallel()
 	still := func(t *testing.T, r *rig, before nativeclient.ContextView) {

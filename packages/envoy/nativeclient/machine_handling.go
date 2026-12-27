@@ -12,10 +12,11 @@ import (
 // the position write of the last is confirmed. A notice of the machine's own goes first, then an
 // operator replay's copies; then the held copies of an earlier stream identity; then, while a read
 // is in progress, the frames its attempts accepted; otherwise the buffered live frames, by the
-// activation rule. A held copy whose place the view passed goes before the next of them. A frame at
-// or behind read_seq is a duplicate, dropped without moving the position; it raises repeats, which a
-// write makes durable within a second. A refused copy takes its turn the same way, with its dead
-// letter in place of the host.
+// activation rule. A held copy whose place the view passed goes before the next of them, and so does
+// a live copy that the read in progress passes without bringing it. Any other frame at or behind
+// read_seq is a duplicate, dropped without moving the position; it raises repeats, which a write
+// makes durable within a second. A refused copy takes its turn the same way, with its dead letter in
+// place of the host.
 
 // pump moves the context, and each role mailbox it holds, as far as their state allows, then sends
 // the reads they wait for, the change in progress and the dead letter in progress. A context a scope
@@ -92,6 +93,9 @@ func (m *Machine) next(c *contextState, now time.Time) bool {
 	if c.earlierOwes() {
 		return false
 	}
+	if m.keepPassed(c, i) {
+		return true
+	}
 	if k := m.nextKept(c, i); k >= 0 {
 		m.takeKept(c, k)
 		return true
@@ -159,6 +163,31 @@ func (m *Machine) accepted(c *contextState, e *entry) bool {
 		return !c.pos.Activated && f.Sequence > c.pos.ReadSeq
 	}
 	return f.Sequence > max(c.pos.ReadSeq, c.pos.MailboxSeq)
+}
+
+func (m *Machine) keepPassed(c *contextState, next int) bool {
+	if !c.reading || c.inherited.attempt != nil || c.inherited.wanted && !c.inherited.hold {
+		return false
+	}
+	var before uint64
+	switch a := c.attempt; {
+	case next >= 0 && c.buf[next].framed():
+		before = c.buf[next].frame.Sequence
+	case next < 0 && a != nil && a.closed && a.result != nil:
+		before = a.result.TailSeq + 1
+	default:
+		return false
+	}
+	held := len(c.buf)
+	for i := 0; i < len(c.buf); {
+		if e := c.buf[i]; e.state == entryLive && e.frame.Sequence < before && m.accepted(c, e) {
+			m.keep(c, e)
+			c.remove(i)
+			continue
+		}
+		i++
+	}
+	return len(c.buf) < held
 }
 
 func (m *Machine) nextKept(c *contextState, next int) int {

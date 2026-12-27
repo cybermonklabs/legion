@@ -203,7 +203,10 @@ func TestAScopeChangeRegistersStopsReadsAndRetiresInOrder(t *testing.T) {
 	r.step(nativeclient.PositionWritten{Now: r.now, Context: n, Write: w.Write})
 	// A live copy before N's activation point only wakes a merged read.
 	none[nativeclient.Deliver](t, r.liveOn(n, republished(t, copyHeader(t, r.siblingMailbox, streamA, 13), r.siblingMailbox, 13, 12, envelopeBody(t, 13))))
-	r.liveOn(n, serviceFrame(t, registrationMarkerHeader(streamA, 20), r.siblingMailbox, 14, streamA, id, 5, nil))
+	d = one[nativeclient.Deliver](t, r.liveOn(n, serviceFrame(t, copyHeader(t, r.siblingMailbox, streamA, 13), r.siblingMailbox, 13, streamA, id, 5, envelopeBody(t, 13))))
+	w = one[nativeclient.WritePosition](t, r.step(nativeclient.HostAnswer{Now: r.now, Context: n, Ticket: d.Ticket, Outcome: nativeclient.HostApplied}))
+	none[nativeclient.Deliver](t, r.step(nativeclient.PositionWritten{Now: r.now, Context: n, Write: w.Write}))
+	r.liveOn(n, serviceFrame(t, registrationMarkerHeader(streamA, 20), r.siblingMailbox, 14, streamA, id, 13, nil))
 	if v, _ := r.m.View(n); !v.Activated || v.ReadSeq != 14 {
 		t.Fatalf("N's view %+v, want N activated at its registration's marker 14", v)
 	}
