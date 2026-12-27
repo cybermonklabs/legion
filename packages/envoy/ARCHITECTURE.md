@@ -70,7 +70,10 @@ The three share one module, which pins their dependency versions, and one image;
   NATS acknowledges no subscription, so under a refused reply right a request would arrive and its answer never would.
   The client therefore probes the prefix on each new connection before a request goes out, and fails each request while the server refuses the probe.
   It then connects again every 30 seconds, since the server gives a connection its rights at the sign-in.
+  It dials another connection where the NATS library closes one for good, which it does on a server error that it does not know.
   It publishes a request at most once: a request whose connection is lost after the publish ends with that loss, and its caller decides whether to ask again.
+  Each error of a request says whether the role service can have taken it (`RoleService.Request`), since a caller decides on a repeat by it.
+  NATS refuses a send by its subject and names no request, so a refusal that can be another request's reads as one that the service can have taken.
 
 - Dispatch, not the daemon, posts the `merge-window` check; its conflict questions go to `cmd/merge-window`, which has no authentication of its own, so its deployment admits Dispatch's pods alone.
 

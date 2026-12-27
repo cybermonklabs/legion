@@ -8,7 +8,8 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 )
 
-// ErrNobodyListens is the server's answer to a request on a subject that no client subscribes.
+// ErrNobodyListens is the server's answer to a RoleService request on a subject that no client
+// subscribes. It is not ErrNoResponders, which Rooms.Request answers, and errors.Is tells them apart.
 var ErrNobodyListens error = bus.ErrNobodyListens
 
 // ErrNotRoleServiceEndpoint refuses a subject that is not one of the role service's two endpoints
@@ -56,8 +57,9 @@ const (
 	RepliesPending ReplyState = ReplyState(bus.RepliesPending)
 	// RepliesConfirmed says that the server admits the subscriptions that answers arrive on.
 	RepliesConfirmed ReplyState = ReplyState(bus.RepliesConfirmed)
-	// RepliesRefused says that the server refuses them. The connection is opened again every 30
-	// seconds until the server admits them.
+	// RepliesRefused says that the server refuses them, or that a connection closed for good could not
+	// be dialled again. The client opens a refused connection again every 30 seconds until the server
+	// admits them.
 	RepliesRefused ReplyState = ReplyState(bus.RepliesRefused)
 )
 
@@ -80,12 +82,25 @@ func ConnectRoleService(name string, urls []string, environment func(string) (st
 // Request publishes body at most once and returns the first answer. It reads neither body. It waits
 // until ctx ends, or 10 seconds under a ctx with no deadline, for the connection and for the answer.
 //
-// Its error names the reply subject it allocated. The role service has not taken the request where
-// the error matches ErrRefused (the server refuses the send or the replies), ErrTooLarge (the body
-// is past the server's max payload), ErrNobodyListens, or ErrReconnecting (ctx ended before the
-// connection could carry the request). Under any other error it may have taken it:
-// ErrLostWithConnection where the connection was lost or closed, and ctx's own error alone where no
-// answer came in time.
+// Its error names the reply subject it allocated and matches exactly one of these. The role service
+// has not taken the request, so a repeat is no second one:
+//
+//   - ErrTooLarge: body is past the server's max payload. A smaller one can pass.
+//   - ErrRefused: the server refuses the send, or the subscription that the answer arrives on
+//     (ReplyState is then RepliesRefused). A repeat fails until the grant changes.
+//   - ErrNobodyListens: no client subscribes the endpoint.
+//   - ErrReconnecting: ctx ended before the connection could carry the request.
+//   - ErrClosed: the request was made after Close.
+//
+// The role service may have taken the request, so a repeat is safe only where the service knows it
+// by its body for the same request:
+//
+//   - ctx's own error: no answer came in time. The error carries the server's words where the server
+//     refused a send while several were on their way, since its refusal does not say which.
+//   - ErrLostWithConnection: the connection was lost or closed, or its write failed.
+//
+// A body whose write had stalled when ctx ended can still reach the role service after Request has
+// returned, so the caller never changes body.
 func (s *RoleService) Request(ctx context.Context, body []byte) (RoleServiceAnswer, error) {
 	reply, answer, err := s.requester.Request(ctx, body)
 	if err != nil {
@@ -109,5 +124,7 @@ func (s *RoleService) ReplyState() (ReplyState, string) {
 // ctx ends first, and ErrLostWithConnection where Close comes first.
 func (s *RoleService) AwaitReplies(ctx context.Context) error { return s.requester.AwaitReplies(ctx) }
 
-// Close closes the connection and ends each waiting call with ErrLostWithConnection.
+// Close closes the connection and ends each waiting call with ErrLostWithConnection. It has no bound
+// of its own: it waits for a dial, a handshake or a stalled write of the NATS client, 5 seconds each,
+// so a caller at its exit bounds it.
 func (s *RoleService) Close() { s.requester.Close() }
