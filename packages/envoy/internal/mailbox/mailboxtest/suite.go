@@ -33,19 +33,6 @@ type Rig struct {
 	// StopLeader leaves the stream without a leader until start is called. It is nil for a store
 	// on one server.
 	StopLeader func(t *testing.T) (start func())
-	// Split starts another empty store of the same kind and prefix, and is nil like StopLeader.
-	Split func(t *testing.T) Split
-}
-
-// Split is a store on several servers, of which one can be cut off. That one then misses every
-// write and still holds what it had.
-type Split struct {
-	// Store is seen through a server that goes on, Behind through the one that Cut cuts off.
-	Store  mailbox.Store
-	Behind func() mailbox.Store
-	// Cut returns once the server is alone and still has the copy on the subject held.
-	Cut  func(held string)
-	Heal func()
 }
 
 // Run runs every case on a store of its own.
@@ -60,7 +47,6 @@ func Run(t *testing.T, start func(t *testing.T) Rig) {
 		{"an end takes one copy", endTakesOne},
 		{"an end without one exact copy is not sent", endIsExact},
 		{"a listing knows mailboxes and copies", listing},
-		{"no read is old, also through a server that is behind", readsAreCurrent},
 		{"a full store refuses and loses nothing", fullStore},
 		{"an expiry makes room in a full store", expiryMakesRoom},
 		{"a copy that cannot be read is never gone", unreadable},
@@ -289,25 +275,19 @@ func listing(t *testing.T, r Rig) {
 	}
 }
 
-func readsAreCurrent(t *testing.T, r Rig) {
-	if r.Split == nil {
-		t.Skip("this store runs on one server, which is never behind")
-	}
-	split := r.Split(t)
+// RunBehind runs the case of a server that is behind the others: no read through it is old. store
+// and behind are one empty store, seen through a server that goes on and through one that cut takes
+// away from the others. cut returns once that one is alone and still holds the message of a subject.
+func RunBehind(t *testing.T, prefix string, store, behind mailbox.Store, cut func(held string)) {
+	r := Rig{Store: store, Prefix: prefix}
 	ended, later := r.subject("a.b", "ended"), r.subject("a.b", "later")
-	old, err := split.Store.Put(t.Context(), ended, nil, []byte("x"))
-	if err != nil {
+	old := r.put(t, ended, "x")
+	cut(ended)
+	if err := store.End(t.Context(), ended, old.Sequence); err != nil {
 		t.Fatal(err)
 	}
-	split.Cut(ended)
-	if err := split.Store.End(t.Context(), ended, old.Sequence); err != nil {
-		t.Fatal(err)
-	}
-	wrote, err := split.Store.Put(t.Context(), later, nil, []byte("x"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	answers := func(store mailbox.Store) (certain int) {
+	wrote := r.put(t, later, "x")
+	answers := func(through mailbox.Store) (certain int) {
 		judge := func(what string, right bool, got any, err error) {
 			if right {
 				certain++
@@ -315,23 +295,18 @@ func readsAreCurrent(t *testing.T, r Rig) {
 				t.Errorf("%s: %+v, %v", what, got, err)
 			}
 		}
-		got, err := store.Read(t.Context(), later)
+		got, err := through.Read(t.Context(), later)
 		judge("the copy that was stored later", err == nil && got.Ref == wrote.Ref, got, err)
-		got, err = store.Read(t.Context(), ended)
+		got, err = through.Read(t.Context(), ended)
 		judge("the copy that had ended", errors.Is(err, mailbox.ErrGone), got, err)
-		listed, err := store.Subjects(t.Context(), mailbox.Name(r.Prefix+"a.b"))
+		listed, err := through.Subjects(t.Context(), mailbox.Name(prefix+"a.b"))
 		judge("the list", err == nil && slices.Equal(listed, []string{later}), listed, err)
 		return certain
 	}
-	if got := answers(split.Store); got != 3 {
+	if got := answers(store); got != 3 {
 		t.Errorf("a server that goes on gave %d of 3 answers", got)
 	}
-	answers(split.Behind())
-	split.Heal()
-	testwait.Until(t, "the server that was behind to give all three answers", func() (int, bool) {
-		got := answers(split.Behind())
-		return got, got == 3
-	})
+	answers(behind)
 }
 
 func large(i int) []byte { return bytes.Repeat(fmt.Append(nil, i%10), 10_000) }

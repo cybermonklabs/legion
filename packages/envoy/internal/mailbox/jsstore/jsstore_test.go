@@ -39,7 +39,7 @@ func TestStoreContract(t *testing.T) {
 		}
 		rig.Break = func(t *testing.T, unopenable, damaged string) func() {
 			const broken = 2
-			last := lastSequence(t, cluster.JetStream(t), stream)
+			last := streamState(t, cluster.JetStream(t), stream).LastSeq
 			cluster.AwaitStreamStored(t, "$G", stream, 3, last)
 			mend := breakCopies(t, cluster.Servers[broken], stream, unopenable, damaged)
 			cluster.AwaitReady(t)
@@ -47,15 +47,14 @@ func TestStoreContract(t *testing.T) {
 			cluster.MoveStreamLeader(t, stream, broken)
 			return mend
 		}
-		rig.Split = func(t *testing.T) mailboxtest.Split { return startSplit(t, stream, prefix) }
 		rig.StopLeader = func(t *testing.T) func() {
 			info := testnats.AwaitStreamCopies(t, cluster.JetStream(t), stream, 3)
-			stopped := []int{cluster.Member(info.Cluster.Leader), cluster.Member(info.Cluster.Replicas[0].Name)}
+			stopped := []int{cluster.Member(info.Cluster.Replicas[0].Name), cluster.Member(info.Cluster.Leader)}
 			left := cluster.MemberJetStream(t, cluster.Member(info.Cluster.Replicas[1].Name))
 			for _, member := range stopped {
 				cluster.Servers[member].Stop(t)
 			}
-			testwait.Until(t, "the server left alone to lead no longer, if the first stop made it the leader", func() (string, bool) {
+			testwait.Until(t, "the server left alone to lead no longer, if the last stop made it the leader", func() (string, bool) {
 				info, err := left.StreamInfo(stream, nats.MaxWait(200*time.Millisecond))
 				if err != nil {
 					return err.Error(), true
@@ -116,13 +115,13 @@ func connect(t *testing.T, url string) *nats.Conn {
 	return conn
 }
 
-func lastSequence(t *testing.T, js nats.JetStreamContext, stream string) uint64 {
+func streamState(t *testing.T, js nats.JetStreamContext, stream string) nats.StreamState {
 	t.Helper()
 	info, err := js.StreamInfo(stream)
 	if err != nil {
 		t.Fatal(err)
 	}
-	return info.State.LastSeq
+	return info.State
 }
 
 func breakCopies(t *testing.T, server *testnats.Server, stream, unopenable, damaged string) (mend func()) {
@@ -189,7 +188,7 @@ func TestALostAnswerIsNeverARefusal(t *testing.T) {
 	if stored, err := through.Put(t.Context(), subject, nil, []byte("x")); err != nil || !stored.Found || stored.Sequence != 1 {
 		t.Fatalf("the same put again: %+v, %v", stored, err)
 	}
-	if last := lastSequence(t, jetStream(t, direct), stream); last != 1 {
+	if last := streamState(t, jetStream(t, direct), stream).LastSeq; last != 1 {
 		t.Fatalf("the stream ends at %d: the put was sent more than once", last)
 	}
 

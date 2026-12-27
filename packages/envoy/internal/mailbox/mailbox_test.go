@@ -509,6 +509,30 @@ func TestPutAndFind(t *testing.T) {
 	}
 }
 
+func TestALostStoreIsANewOne(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	f.put(t, inbox, "a", "x")
+	f.breakCopy(inbox, "a")
+	before, err := f.Identity(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.store.Lose()
+	if after, err := f.Identity(t.Context()); err != nil || after == before {
+		t.Errorf("the store called itself %q before the loss, and %q, %v after it", before, after, err)
+	}
+	if left, err := f.store.Subjects(t.Context(), ""); err != nil || len(left) != 0 {
+		t.Errorf("after the loss the store holds %q, %v", left, err)
+	}
+	if again := f.put(t, inbox, "a", "y"); again.Sequence != 1 {
+		t.Errorf("the first copy after the loss has the sequence %d", again.Sequence)
+	}
+	if got, err := f.Find(t.Context(), inbox, "a"); err != nil || string(got.Body) != "y" {
+		t.Errorf("the copy after the loss: %+v, %v", got, err)
+	}
+}
+
 func TestStoreContract(t *testing.T) {
 	t.Parallel()
 	mailboxtest.Run(t, func(t *testing.T) mailboxtest.Rig {
@@ -522,21 +546,19 @@ func TestStoreContract(t *testing.T) {
 				store.Break(damaged, true)
 				return func() { store.Break(unopenable, false) }
 			},
-			Split: func(*testing.T) mailboxtest.Split {
-				alone := mailboxtest.NewStore(time.Now, mailboxtest.Room)
-				alone.StopLeader(true)
-				behind := store
-				return mailboxtest.Split{
-					Store: store, Behind: func() mailbox.Store { return behind },
-					Cut: func(string) { behind = alone }, Heal: func() { behind = store },
-				}
-			},
 			StopLeader: func(*testing.T) func() {
 				store.StopLeader(true)
 				return func() { store.StopLeader(false) }
 			},
 		}
 	})
+}
+
+func TestStoreContractBehind(t *testing.T) {
+	t.Parallel()
+	store, alone := mailboxtest.NewStore(time.Now, mailboxtest.Room), mailboxtest.NewStore(time.Now, mailboxtest.Room)
+	alone.StopLeader(true)
+	mailboxtest.RunBehind(t, "notifications.envoy.mailbox.test.", store, alone, func(string) {})
 }
 
 func TestAPassThatFailsKeepsWhatItRead(t *testing.T) {

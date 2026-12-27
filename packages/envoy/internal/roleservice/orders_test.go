@@ -1,0 +1,817 @@
+package roleservice_test
+
+import (
+	"cmp"
+	"context"
+	"flag"
+	"fmt"
+	"log/slog"
+	"math/rand/v2"
+	"slices"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"testing/synctest"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/mailbox"
+	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/roleservice"
+	"github.com/sjawhar/envoy/internal/roleservice/storetest"
+	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/sjawhar/envoy/rolelease"
+)
+
+var orderSeed = flag.Uint64("order-seed", 0, "run this seed of TestTwoEnginesInEveryOrder alone, and print its order")
+
+const (
+	orderSeeds  = 10_000
+	orderShards = 16
+	ownerLane   = "notifications.envoy.ownerwake.owner"
+)
+
+// Two engines share one world, which lets one store call go at a time, in the order of the seed. Each
+// seed ends with a holder that reads to the end. The four statements of the design are read from the
+// calls and the answers alone.
+func TestTwoEnginesInEveryOrder(t *testing.T) {
+	if seed := *orderSeed; seed != 0 {
+		problem, order := playSeed(t, seed, nil)
+		again, second := playSeed(t, seed, nil)
+		t.Logf("seed %d:\n%s", seed, strings.Join(order, "\n"))
+		if problem != again || !slices.Equal(order, second) {
+			t.Error("the seed gives another order the second time")
+		}
+		if problem != "" {
+			t.Error(problem)
+		}
+		return
+	}
+	for shard := range uint64(orderShards) {
+		t.Run(fmt.Sprintf("shard %d", shard), func(t *testing.T) {
+			t.Parallel()
+			for seed := shard + 1; seed <= orderSeeds; seed += orderShards {
+				if problem, order := playSeed(t, seed, nil); problem != "" {
+					t.Fatalf("seed %d: %s\n%s\nrun it again with -order-seed=%d", seed, problem, strings.Join(order[max(0, len(order)-60):], "\n"), seed)
+				}
+			}
+		})
+	}
+}
+
+func TestASeedGivesTheSameOrderAgain(t *testing.T) {
+	for seed := range uint64(20) {
+		_, first := playSeed(t, seed+1, nil)
+		if _, second := playSeed(t, seed+1, nil); !slices.Equal(first, second) {
+			t.Errorf("seed %d gives two orders", seed+1)
+		}
+	}
+}
+
+// Each fault is planted between an engine and its stores. A set of seeds that did not find it would
+// prove nothing about the engine without it.
+func TestPlantedOrdersAreFound(t *testing.T) {
+	for what, plant := range map[string]planted{
+		"a receipt that checks no lease": func(r *orders, stores roleservice.Stores) roleservice.Stores {
+			stores.Leases = forgedForReceipts{stores.Leases}
+			return stores
+		},
+		"a lease write without its revision": func(r *orders, stores roleservice.Stores) roleservice.Stores {
+			stores.Leases = writesOver{stores.Leases}
+			return stores
+		},
+		"a decision on an old read": func(r *orders, stores roleservice.Stores) roleservice.Stores {
+			stores.Leases = &readsOld{Bucket: stores.Leases}
+			return stores
+		},
+		"a pass that ends a message on a fast clock": func(r *orders, stores roleservice.Stores) roleservice.Stores {
+			r.fast = 73 * time.Hour
+			stores.Groups = agreesWith{stores.Groups, r.fast}
+			return stores
+		},
+		"a pass that never pushes and never wakes": func(r *orders, stores roleservice.Stores) roleservice.Stores {
+			stores.Notices = silent{stores.Notices}
+			return stores
+		},
+	} {
+		t.Run(what, func(t *testing.T) {
+			t.Parallel()
+			for seed := range uint64(orderSeeds) {
+				if problem, _ := playSeed(t, seed+1, plant); problem != "" {
+					t.Logf("seed %d finds it: %s", seed+1, problem)
+					return
+				}
+			}
+			t.Errorf("%d seeds do not find it", orderSeeds)
+		})
+	}
+}
+
+type planted func(r *orders, stores roleservice.Stores) roleservice.Stores
+
+type forgedForReceipts struct{ roleservice.Bucket }
+
+func (b forgedForReceipts) Read(ctx context.Context, key string) (roleservice.Record, error) {
+	record, err := b.Bucket.Read(ctx, key)
+	if a := ctx.Value(actKey{}).(*act); err == nil && a.receipt != nil {
+		lease := rolelease.Lease{Role: orderRole, Epoch: a.receipt.HolderEpoch, Holder: &rolelease.Holder{
+			Session: a.client.by.Session, Process: a.client.process, Principal: a.client.by.Principal, ClaimedAt: time.Now(),
+		}}
+		record.Found = true
+		record.Value, err = rolelease.EncodeLease(lease)
+	}
+	return record, err
+}
+
+type writesOver struct{ roleservice.Bucket }
+
+func (b writesOver) Write(ctx context.Context, key string, value []byte, _ uint64) (bool, error) {
+	record, err := b.Bucket.Read(ctx, key)
+	if err != nil {
+		return false, err
+	}
+	return b.Bucket.Write(ctx, key, value, record.Revision)
+}
+
+type readsOld struct {
+	roleservice.Bucket
+	mu   sync.Mutex
+	last map[string]roleservice.Record
+	uses int
+}
+
+func (b *readsOld) Read(ctx context.Context, key string) (roleservice.Record, error) {
+	b.mu.Lock()
+	old, known := b.last[key]
+	b.uses++
+	stale := known && b.uses%8 != 0
+	b.mu.Unlock()
+	if stale {
+		return old, nil
+	}
+	record, err := b.Bucket.Read(ctx, key)
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.last == nil {
+		b.last = map[string]roleservice.Record{}
+	}
+	if err == nil {
+		b.last[key] = record
+	}
+	return record, err
+}
+
+type agreesWith struct {
+	roleservice.GroupRecords
+	fast time.Duration
+}
+
+func (g agreesWith) Read(ctx context.Context) (roleservice.Groups, error) {
+	groups, err := g.GroupRecords.Read(ctx)
+	groups.StoreTime = groups.StoreTime.Add(g.fast)
+	return groups, err
+}
+
+type silent struct{ roleservice.Notices }
+
+func (silent) Push(context.Context, string, []byte) error { return nil }
+
+func (n silent) Store(ctx context.Context, subject, id string, body []byte) error {
+	if strings.Contains(id, "wake") {
+		return nil
+	}
+	return n.Notices.Store(ctx, subject, id, body)
+}
+
+var orderRole = rolelease.Role{Project: "ACME", Name: "reviewer"}
+
+type actKey struct{}
+
+// act is one call that a client has under way.
+type act struct {
+	id      int
+	what    string
+	client  *client
+	started int
+	receipt *native.RoleReceiptRequest
+	ended   func()
+	over    atomic.Bool
+}
+
+// held is a store call that waits until the seed lets it go.
+type held struct {
+	act  *act
+	call storetest.Call
+	goes chan struct{}
+}
+
+// client is whoever calls: a session that can hold the role, a sender, a pass or the owner of a session.
+type client struct {
+	by      rolelease.Caller
+	process string
+	runs    bool
+	epoch   uint64
+	after   uint64
+	unread  []native.RoleMailCopy
+	busy    bool
+}
+
+// orders is one seed at work.
+type orders struct {
+	rng     *rand.Rand
+	world   *storetest.World
+	engines [2]*roleservice.Engine
+	fast    time.Duration
+	end     context.CancelFunc
+	ctx     context.Context
+
+	mu      sync.Mutex
+	waiting []*held
+	acts    []*act
+
+	step, ids int
+	order     []string
+	problem   string
+
+	agents   []*client
+	sender   *client
+	passes   [2]*client
+	mark     rolelease.Mark
+	told     int
+	pushes   int
+	notices  int
+	pushed   map[string]bool
+	epochs   []answeredEpoch
+	messages []*message
+	lost     string
+}
+
+type answeredEpoch struct {
+	session string
+	epoch   uint64
+	at      int
+}
+
+type message struct {
+	id                         string
+	began                      time.Time
+	accepted, refused, settled bool
+	handled, told, excused     bool
+}
+
+func playSeed(t *testing.T, seed uint64, plant planted) (problem string, order []string) {
+	synctest.Test(t, func(t *testing.T) {
+		r := newOrders(seed, plant)
+		r.play()
+		r.end()
+		synctest.Wait()
+		problem, order = r.problem, r.order
+	})
+	return problem, order
+}
+
+func newOrders(seed uint64, plant planted) *orders {
+	r := &orders{rng: rand.New(rand.NewPCG(seed, 7348)), world: storetest.NewWorldOn(time.Now), pushed: map[string]bool{}}
+	r.ctx, r.end = context.WithCancel(context.Background())
+	for i := range r.engines {
+		stores := storetest.Around(r.world.Stores(), r.hold)
+		if plant != nil {
+			stores = plant(r, stores)
+		}
+		now := func() time.Time { return r.world.Now().Add(r.fast) }
+		r.engines[i] = roleservice.New(stores, roleservice.Options{Now: now, Logger: slog.New(slog.DiscardHandler), Metrics: metrics.New()})
+		r.passes[i] = &client{}
+	}
+	for i, principal := range []string{"person-1", "person-1", "person-2"} {
+		r.agents = append(r.agents, &client{process: "p1", runs: true, by: rolelease.Caller{
+			Kind: rolelease.CallerSession, Principal: principal, Session: "ses_" + string(rune('a'+i)), Context: strings.Repeat(string(rune('a'+i)), 64), Projects: []string{"ACME"},
+		}})
+	}
+	r.sender = &client{by: rolelease.Caller{Kind: rolelease.CallerSession, Principal: "person-3", Session: "ses_sender", Context: strings.Repeat("d", 64), Projects: []string{"ACME"}}}
+	r.beat()
+	return r
+}
+
+func (r *orders) hold(ctx context.Context, call storetest.Call, do func() error) error {
+	h := &held{act: ctx.Value(actKey{}).(*act), call: call, goes: make(chan struct{})}
+	r.mu.Lock()
+	r.waiting = append(r.waiting, h)
+	r.mu.Unlock()
+	select {
+	case <-h.goes:
+		return do()
+	case <-ctx.Done():
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		r.waiting = slices.DeleteFunc(r.waiting, func(other *held) bool { return other == h })
+		if strings.HasPrefix(call.Name, "Mail.") {
+			return fmt.Errorf("%w: %w", mailbox.ErrTryAgain, ctx.Err())
+		}
+		return ctx.Err()
+	}
+}
+
+func (r *orders) note(format string, args ...any) {
+	r.order = append(r.order, fmt.Sprintf("%4d ", r.step)+fmt.Sprintf(format, args...))
+}
+
+func (r *orders) fail(format string, args ...any) {
+	if r.problem == "" {
+		r.problem = fmt.Sprintf(format, args...)
+		r.note("PROBLEM %s", r.problem)
+	}
+}
+
+// begin starts a call. Its answer is taken by ended, once every goroutine rests.
+func (r *orders) begin(c *client, what string, receipt *native.RoleReceiptRequest, call func(ctx context.Context, e *roleservice.Engine) (ended func())) {
+	r.ids++
+	a := &act{id: r.ids, what: what, client: c, started: r.step, receipt: receipt}
+	c.busy = true
+	engine := r.engines[r.rng.IntN(2)]
+	for i, pass := range r.passes {
+		if c == pass {
+			engine = r.engines[i]
+		}
+	}
+	r.acts = append(r.acts, a)
+	r.note("%s #%d %s", c.by.Session, a.id, what)
+	go func() {
+		a.ended = call(context.WithValue(r.ctx, actKey{}, a), engine)
+		a.over.Store(true)
+	}()
+}
+
+// settle waits until each goroutine rests, and takes the answers that are in.
+func (r *orders) settle() {
+	synctest.Wait()
+	r.acts = slices.DeleteFunc(r.acts, func(a *act) bool {
+		if !a.over.Load() {
+			return false
+		}
+		a.client.busy = false
+		a.ended()
+		return true
+	})
+	r.hear()
+}
+
+// goOn lets one waiting call go.
+func (r *orders) goOn() bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if len(r.waiting) == 0 {
+		return false
+	}
+	slices.SortFunc(r.waiting, func(a, b *held) int {
+		return cmp.Or(cmp.Compare(a.act.id, b.act.id), cmp.Compare(a.call.Name, b.call.Name), cmp.Compare(a.call.Key, b.call.Key))
+	})
+	i := r.rng.IntN(len(r.waiting))
+	h := r.waiting[i]
+	r.waiting = slices.Delete(r.waiting, i, i+1)
+	r.note("  #%d %s %s", h.act.id, h.call.Name, h.call.Key)
+	close(h.goes)
+	return true
+}
+
+func (r *orders) pass(d time.Duration) {
+	r.note("%v pass", d)
+	time.Sleep(d)
+	r.beat()
+}
+
+func (r *orders) beat() {
+	for _, a := range r.agents {
+		if a.runs {
+			r.world.Seen(a.by.Session, a.process)
+		}
+	}
+}
+
+func (r *orders) play() {
+	for range 40 + r.rng.IntN(160) {
+		r.step++
+		if n := r.rng.IntN(100); n < 70 && r.goOn() {
+		} else if n < 92 {
+			r.startOne()
+		} else if n < 98 {
+			r.pass([]time.Duration{time.Second, 11 * time.Second, 31 * time.Second, time.Minute, 5*time.Minute + time.Second, time.Hour, 73 * time.Hour}[r.rng.IntN(7)])
+		} else {
+			r.lose()
+		}
+		r.settle()
+		if r.problem != "" {
+			return
+		}
+	}
+	r.close()
+}
+
+func (r *orders) startOne() {
+	switch n := r.rng.IntN(10); {
+	case n < 6:
+		if a := r.agents[r.rng.IntN(len(r.agents))]; !a.busy {
+			r.agentActs(a)
+		}
+	case n < 8:
+		if !r.sender.busy {
+			r.send()
+		}
+	case n < 9:
+		if p := r.passes[r.rng.IntN(2)]; !p.busy {
+			r.passOnce(p)
+		}
+	default:
+		r.ownerActs()
+	}
+}
+
+func (r *orders) passOnce(p *client) {
+	r.begin(p, "pass", nil, func(ctx context.Context, e *roleservice.Engine) func() {
+		err := e.Pass(ctx)
+		return func() { r.note("a pass ends (%v)", err != nil) }
+	})
+}
+
+func (r *orders) agentActs(a *client) {
+	n := r.rng.IntN(20)
+	switch {
+	case !a.runs:
+		if n < 5 && (r.mark.Stands != rolelease.Yes || a != r.agents[0]) {
+			a.runs, a.epoch, a.unread = true, 0, nil
+			r.note("%s starts again", a.by.Session)
+			r.beat()
+		}
+	case a.epoch == 0:
+		mode := native.RoleClaimModeSoft
+		if n == 0 {
+			mode = native.RoleClaimModeHard
+		}
+		r.claim(a, mode)
+	case n < 10 && len(a.unread) > 0:
+		r.receipt(a, n == 0)
+	case n < 16:
+		if n < 12 || r.pushed[a.by.Session] {
+			a.after = 0
+		}
+		r.read(a)
+	case n < 17:
+		r.claim(a, native.RoleClaimModeSoft)
+	case n < 19:
+		r.release(a, []string{native.RoleReleaseModeRelease, native.RoleReleaseModeHandBack}[n-17])
+	default:
+		a.runs = false
+		r.note("%s stops", a.by.Session)
+		r.world.Gone(a.by.Session, a.process)
+	}
+}
+
+func (r *orders) claim(a *client, mode string) {
+	started := r.step
+	ask := native.RoleClaimRequest{Role: orderRole.Name, Project: orderRole.Project, ClientInstanceID: a.process, Mode: mode}
+	r.begin(a, mode+" claim", nil, func(ctx context.Context, e *roleservice.Engine) func() {
+		got := e.Claim(ctx, a.by, ask)
+		return func() {
+			r.note("%s hears %s %d %s", a.by.Session, got.Result, got.HolderEpoch, got.Reason)
+			if got.Result != native.RoleClaimResultHeld {
+				a.epoch = 0
+				return
+			}
+			for _, earlier := range r.epochs {
+				if earlier.at < started && (got.HolderEpoch < earlier.epoch || got.HolderEpoch == earlier.epoch && earlier.session != a.by.Session) {
+					r.fail("%s got epoch %d after %s had %d", a.by.Session, got.HolderEpoch, earlier.session, earlier.epoch)
+				}
+			}
+			if slices.ContainsFunc(r.epochs, func(other answeredEpoch) bool { return other.epoch == got.HolderEpoch && other.session != a.by.Session }) {
+				r.fail("two sessions hold the role with epoch %d", got.HolderEpoch)
+			}
+			if mode == native.RoleClaimModeSoft && a != r.agents[0] && r.told != 0 && r.told < started && r.mark.Stands == rolelease.Yes {
+				r.fail("%s took the role of a suspended session after its owner had heard that none waits", a.by.Session)
+			}
+			if a != r.agents[0] {
+				r.told = 0
+			}
+			if a.epoch != got.HolderEpoch {
+				a.after = 0
+			}
+			a.epoch = got.HolderEpoch
+			r.epochs = append(r.epochs, answeredEpoch{a.by.Session, got.HolderEpoch, r.step})
+		}
+	})
+}
+
+// judge holds an answer to the second statement: whoever acts under an epoch after a newer one was
+// answered changes nothing.
+func (r *orders) judge(a *client, what, result, good string, epoch uint64, started int) {
+	r.note("%s hears %s for its %s", a.by.Session, result, what)
+	if result == good && slices.ContainsFunc(r.epochs, func(newer answeredEpoch) bool { return newer.epoch > epoch && newer.at < started }) {
+		r.fail("%s has a %s under epoch %d after a newer one was answered", a.by.Session, what, epoch)
+	}
+	switch result {
+	case native.RoleEndResultClaimAgain:
+		a.epoch = 0
+	case native.RoleEndResultSuperseded, native.RoleCatchupResultNotAllowed:
+		a.epoch, a.unread = 0, nil
+	}
+}
+
+func (r *orders) read(a *client) {
+	started, ask := r.step, native.RoleCatchupRequest{HeldRole: a.role(), After: a.after}
+	r.begin(a, fmt.Sprintf("read after %d", a.after), nil, func(ctx context.Context, e *roleservice.Engine) func() {
+		got := e.Page(ctx, a.by, ask)
+		return func() {
+			r.judge(a, "page", got.Result, native.RoleCatchupResultPage, ask.HolderEpoch, started)
+			if got.Result != native.RoleCatchupResultPage {
+				return
+			}
+			r.pushed[a.by.Session] = false
+			last := ask.After
+			for _, c := range got.Copies {
+				if c.Seq <= last {
+					r.fail("a page after %d has copy %d after %d", ask.After, c.Seq, last)
+				}
+				last = c.Seq
+				if !slices.ContainsFunc(a.unread, func(known native.RoleMailCopy) bool { return known.Copy == c.Copy }) {
+					a.unread = append(a.unread, c)
+				}
+				if m := r.messageOf(c.Copy); m == nil || m.refused {
+					r.fail("a page has copy %s, which nobody sent or which was refused", c.Copy)
+				}
+			}
+			if last > got.Next || got.More && got.Next <= ask.After {
+				r.fail("a page after %d ends at %d (more %t)", ask.After, got.Next, got.More)
+			}
+			a.after = got.Next
+		}
+	})
+}
+
+func (a *client) role() native.HeldRole {
+	return native.HeldRole{Role: orderRole.Name, Project: orderRole.Project, HolderEpoch: a.epoch}
+}
+
+func (r *orders) receipt(a *client, refuse bool) {
+	c := a.unread[r.rng.IntN(len(a.unread))]
+	started, ask := r.step, native.RoleReceiptRequest{HeldRole: a.role(), Copy: c.Copy, Seq: c.Seq}
+	what := "receipt"
+	if refuse {
+		what = "refusal"
+	}
+	r.begin(a, what+" of "+c.Copy[:6], &ask, func(ctx context.Context, e *roleservice.Engine) func() {
+		var got native.RoleEndAnswer
+		if refuse {
+			got = e.Refuse(ctx, a.by, native.RoleRefuseRequest{RoleReceiptRequest: ask, Reason: native.DeadLetterReason{Kind: "agent_input_refused", Case: "unreadable"}})
+		} else {
+			got = e.Receipt(ctx, a.by, ask)
+		}
+		return func() {
+			r.judge(a, what, got.Result, native.RoleEndResultDone, ask.HolderEpoch, started)
+			if got.Result == native.RoleEndResultDone {
+				if !refuse {
+					r.messageOf(c.Copy).handled = true
+				}
+				a.unread = slices.DeleteFunc(a.unread, func(known native.RoleMailCopy) bool { return known.Copy == c.Copy })
+			}
+		}
+	})
+}
+
+func (r *orders) release(a *client, mode string) {
+	started, ask := r.step, native.RoleReleaseRequest{HeldRole: a.role(), Mode: mode}
+	r.begin(a, mode, nil, func(ctx context.Context, e *roleservice.Engine) func() {
+		got := e.Release(ctx, a.by, ask)
+		return func() {
+			r.judge(a, mode, got.Result, native.RoleEndResultDone, ask.HolderEpoch, started)
+			if got.Result == native.RoleEndResultDone {
+				a.epoch, a.unread = 0, nil
+				if a == r.agents[0] && mode == native.RoleReleaseModeRelease {
+					r.told = 0
+				}
+			}
+		}
+	})
+}
+
+func (r *orders) messageOf(copyID string) *message {
+	from := rolelease.Sender{Kind: rolelease.CallerSession, Principal: r.sender.by.Principal, Session: r.sender.by.Session}
+	for _, m := range r.messages {
+		if rolelease.CopyID(from, m.id, orderRole) == copyID {
+			return m
+		}
+	}
+	return nil
+}
+
+// send sends the first message without an answer again, or a new one.
+func (r *orders) send() {
+	i := slices.IndexFunc(r.messages, func(m *message) bool { return !m.settled })
+	if i < 0 {
+		i = len(r.messages)
+		r.messages = append(r.messages, &message{id: fmt.Sprintf("message-%03d", i), began: r.world.Now()})
+	}
+	m := r.messages[i]
+	envelope := fmt.Sprintf(`{"event_id":"","source":"agent","topic":"notifications.role.%s","dedupe_key":%q,"payload_summary":"s","payload":"p"}`, orderRole.Name, m.id)
+	ask := roleservice.SendRequest{Role: orderRole.Name, Project: orderRole.Project, ID: m.id, Origin: "envoy.roles.v1.send.session.ses_sender." + r.sender.by.Context, Mode: rolelease.ModeOrdinary, Envelope: []byte(envelope)}
+	r.begin(r.sender, "send "+m.id, nil, func(ctx context.Context, e *roleservice.Engine) func() {
+		got, err := e.Send(ctx, r.sender.by, ask)
+		return func() {
+			r.note("the sender hears %s %s (%v)", got.Result, got.Reason, err)
+			switch got.Result {
+			case rolelease.SendDelivered, rolelease.SendStored:
+				m.accepted, m.settled = true, true
+			case rolelease.SendEnded:
+				m.accepted, m.settled, m.told = true, true, true
+			case rolelease.SendRefused:
+				m.refused, m.settled = true, true
+			}
+		}
+	})
+}
+
+// ownerActs is the owner of the first agent. It resumes in the order that it promises: the session
+// starts, and then the mark ends.
+func (r *orders) ownerActs() {
+	a := r.agents[0]
+	switch {
+	case r.mark.Stands != rolelease.Yes:
+		r.mark = rolelease.Mark{Stands: rolelease.Yes, Number: r.mark.Number + 1, Actor: "actor-1", Lane: ownerLane, Sees: native.Visibility{Known: true, Projects: []string{"ACME"}}}
+		r.told = 0
+		r.note("the owner suspends %s", a.by.Session)
+	case r.told != 0 && a.runs && !a.busy:
+		a.runs = false
+		r.world.Gone(a.by.Session, a.process)
+		r.note("the owner stops %s", a.by.Session)
+		return
+	case r.rng.IntN(3) == 0:
+		r.resume()
+		return
+	default:
+		return
+	}
+	r.world.Mark(a.by.Session, r.mark)
+}
+
+func (r *orders) resume() {
+	a := r.agents[0]
+	r.note("the owner resumes %s", a.by.Session)
+	if !a.runs {
+		a.runs, a.epoch, a.unread = true, 0, nil
+	}
+	r.beat()
+	r.mark.Stands, r.mark.EndedAt, r.told = rolelease.No, r.world.Now(), 0
+	r.world.Mark(a.by.Session, r.mark)
+}
+
+// lose makes one store again, empty. It happens once in a seed.
+func (r *orders) lose() {
+	if r.lost != "" {
+		return
+	}
+	stores := []string{"the leases", "the links", "the outcomes", "the mail", "the presences"}
+	r.lost = stores[r.rng.IntN(len(stores))]
+	r.note("%s are lost", r.lost)
+	switch r.lost {
+	case "the leases":
+		r.world.Leases.Lose()
+		service := roleservice.Group{Side: roleservice.SideService, LeasesLostAt: r.world.Now()}
+		r.world.Serve(roleservice.Groups{Small: service, Rest: service})
+	case "the links":
+		r.world.Links.Lose()
+	case "the outcomes":
+		r.world.Outcomes.Lose()
+	case "the mail":
+		r.world.Mail.Lose()
+		for _, m := range r.messages {
+			m.excused = true
+		}
+	case "the presences":
+		r.world.LosePresence()
+	}
+}
+
+// hear takes the pushes, the notices and the owner's answers. Half of the pushes get lost.
+func (r *orders) hear() {
+	pushes := r.world.Pushes()
+	for _, push := range pushes[r.pushes:] {
+		lost := r.rng.IntN(2) == 0
+		r.note("a push on %s (lost %t)", push.Subject, lost)
+		for _, a := range r.agents {
+			if !lost && strings.Contains(push.Subject, "."+a.by.Session+".") {
+				r.pushed[a.by.Session] = true
+			}
+		}
+	}
+	r.pushes = len(pushes)
+	notices := r.world.Notices()
+	for _, notice := range notices[r.notices:] {
+		r.note("a notice on %s: %s", notice.Subject, notice.ID)
+		body := string(notice.Body)
+		switch {
+		case notice.Subject == ownerLane && strings.Contains(body, `"nonewaits"`):
+			if r.mark.Stands == rolelease.Yes && strings.Contains(body, fmt.Sprintf(`"n":%d`, r.mark.Number)) {
+				r.told = r.step
+			}
+		case strings.HasPrefix(notice.Subject, "notifications.envoy.notice."):
+			for _, m := range r.messages {
+				if !strings.Contains(body, "The key of the message is "+m.id+".") {
+					continue
+				}
+				m.told = true
+				if age := r.world.Now().Sub(m.began); !strings.Contains(body, "refused") && age < 72*time.Hour-10*time.Second {
+					r.fail("%s ended by its age %v after it was sent", m.id, age)
+				}
+			}
+		}
+	}
+	r.notices = len(notices)
+}
+
+// finish lets every call go until nobody has one under way.
+func (r *orders) finish() {
+	for len(r.acts) > 0 && r.problem == "" {
+		r.step++
+		if !r.goOn() {
+			r.pass(time.Second)
+		}
+		r.settle()
+	}
+}
+
+// close ends a seed with a holder that has claimed last. It hears of three messages only from the
+// passes, since their first pushes are lost. Then nothing may be left.
+func (r *orders) close() {
+	r.finish()
+	r.note("the end begins")
+	if r.mark.Stands == rolelease.Yes {
+		r.resume()
+	}
+	a := r.agents[1]
+	a.runs = true
+	r.beat()
+	r.until(func() bool { return a.epoch != 0 }, func() { r.claim(a, native.RoleClaimModeHard) })
+	r.until(func() bool { return !slices.ContainsFunc(r.messages, func(m *message) bool { return !m.settled }) }, r.send)
+	r.handleAll(a)
+	for range 3 {
+		sent := len(r.messages)
+		r.until(func() bool { return len(r.messages) > sent && r.messages[sent].settled }, r.send)
+	}
+	clear(r.pushed)
+	for range 3 {
+		r.pass(time.Minute)
+		r.passOnce(r.passes[r.rng.IntN(2)])
+		r.finish()
+		if r.world.Pushes(); r.heardPush(a) {
+			r.handleAll(a)
+		}
+	}
+	r.checkMessages()
+}
+
+// heardPush is a push of the last pass, which the end does not lose.
+func (r *orders) heardPush(a *client) bool {
+	pushes := r.world.Pushes()
+	return len(pushes) > 0 && strings.Contains(pushes[len(pushes)-1].Subject, "."+a.by.Session+".")
+}
+
+func (r *orders) until(done func() bool, call func()) {
+	for range 30 {
+		if done() || r.problem != "" {
+			return
+		}
+		call()
+		r.finish()
+		if !done() {
+			r.pass(5 * time.Second)
+		}
+	}
+	r.fail("the end hears unavailable 30 times")
+}
+
+func (r *orders) handleAll(a *client) {
+	a.after = 0
+	r.until(func() bool { return r.lastPageWasEmpty(a) }, func() { r.read(a) })
+	r.until(func() bool { return len(a.unread) == 0 }, func() { r.receipt(a, false) })
+	for len(a.unread) > 0 && r.problem == "" {
+		r.receipt(a, false)
+		r.finish()
+	}
+}
+
+func (r *orders) lastPageWasEmpty(a *client) bool {
+	subjects, _ := r.world.Mail.Subjects(context.Background(), "")
+	return len(a.unread) >= len(subjects)
+}
+
+func (r *orders) checkMessages() {
+	if r.problem != "" {
+		return
+	}
+	subjects, err := r.world.Mail.Subjects(context.Background(), "")
+	if err != nil || len(subjects) > 0 {
+		r.fail("mail stands still: %d copies are left (%v)", len(subjects), err)
+	}
+	for _, m := range r.messages {
+		if m.accepted && !m.handled && !m.told && !m.excused {
+			r.fail("%s was accepted, and it has no receipt and no notice", m.id)
+		}
+	}
+}

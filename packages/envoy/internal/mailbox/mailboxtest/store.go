@@ -20,6 +20,7 @@ type Store struct {
 	room int
 
 	mu         sync.Mutex
+	losses     int
 	last       uint64
 	messages   map[string]message
 	broken     map[string]bool
@@ -52,6 +53,16 @@ func (s *Store) StopLeader(stopped bool) {
 	s.leaderless = stopped
 }
 
+// Lose makes the store a new one: empty, with another identity, and with sequences from 1.
+func (s *Store) Lose() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.losses++
+	s.last = 0
+	clear(s.messages)
+	clear(s.broken)
+}
+
 func (s *Store) answers(ctx context.Context) error {
 	if s.leaderless || ctx.Err() != nil {
 		return mailbox.ErrTryAgain
@@ -63,7 +74,7 @@ func (s *Store) answers(ctx context.Context) error {
 func (s *Store) Identity(ctx context.Context) (string, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return "in-memory", s.answers(ctx)
+	return fmt.Sprintf("in-memory-%d", s.losses), s.answers(ctx)
 }
 
 // Put implements mailbox.Store.

@@ -12,7 +12,6 @@ import (
 
 	"github.com/nats-io/nats-server/v2/server"
 
-	"github.com/sjawhar/envoy/internal/mailbox"
 	"github.com/sjawhar/envoy/internal/mailbox/jsstore"
 	"github.com/sjawhar/envoy/internal/mailbox/mailboxtest"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -66,21 +65,18 @@ func (l *link) join(from net.Conn) bool {
 	return true
 }
 
-func (l *link) set(cut bool) {
+func (l *link) end() {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	l.cut = cut
-	if cut {
-		for _, conn := range l.conns {
-			_ = conn.Close()
-		}
-		l.conns = nil
+	l.cut = true
+	for _, conn := range l.conns {
+		_ = conn.Close()
 	}
 }
 
-func startSplit(t *testing.T, stream, prefix string) mailboxtest.Split {
-	t.Helper()
-	const size = 3
+func TestStoreContractBehind(t *testing.T) {
+	t.Parallel()
+	const size, stream, prefix = 3, "MAILBOXES", "notifications.envoy.mailbox.behind."
 	var servers [size]atomic.Pointer[server.Server]
 	var links [size][size]*link
 	host := testport.LoopbackIP().String()
@@ -132,32 +128,32 @@ func startSplit(t *testing.T, stream, prefix string) mailboxtest.Split {
 		}
 	}
 	cutOff := connect(t, servers[off].Load().ClientURL())
-	behind := jsstore.New(cutOff, stream)
-	set := func(cut bool) {
+	store := jsstore.New(connect(t, servers[on].Load().ClientURL()), stream)
+	mailboxtest.RunBehind(t, prefix, store, jsstore.New(cutOff, stream), func(held string) {
+		testwait.Until(t, "the server to store the copy that it will hold alone", func() (string, bool) {
+			state, err := servers[off].Load().Jsz(&server.JSzOptions{Account: server.DEFAULT_GLOBAL_ACCOUNT, Streams: true})
+			if err != nil || len(state.AccountDetails) != 1 || len(state.AccountDetails[0].Streams) != 1 {
+				return fmt.Sprintf("%+v, %v", state, err), false
+			}
+			stored := state.AccountDetails[0].Streams[0].State.LastSeq
+			return fmt.Sprintf("sequence %d", stored), stored == 1
+		})
 		for i := range size {
 			if i != off {
-				links[i][off].set(cut)
-				links[off][i].set(cut)
+				links[i][off].end()
+				links[off][i].end()
 			}
 		}
-	}
-	return mailboxtest.Split{
-		Store:  jsstore.New(connect(t, servers[on].Load().ClientURL()), stream),
-		Behind: func() mailbox.Store { return behind },
-		Cut: func(held string) {
-			set(true)
-			testwait.Until(t, "the server that is cut off to have no route", func() (int, bool) {
-				routes := servers[off].Load().NumRoutes()
-				return routes, routes == 0
-			})
-			testwait.Until(t, "the server that is cut off to give the old copy to a direct get", func() (string, bool) {
-				reply, err := cutOff.Request("$JS.API.DIRECT.GET."+stream+"."+held, nil, 200*time.Millisecond)
-				if err != nil {
-					return err.Error(), false
-				}
-				return fmt.Sprint(reply.Header), reply.Header.Get("Nats-Sequence") != ""
-			})
-		},
-		Heal: func() { set(false) },
-	}
+		testwait.Until(t, "the server that is cut off to have no route", func() (int, bool) {
+			routes := servers[off].Load().NumRoutes()
+			return routes, routes == 0
+		})
+		testwait.Until(t, "the server that is cut off to give the old copy to a direct get", func() (string, bool) {
+			reply, err := cutOff.Request("$JS.API.DIRECT.GET."+stream+"."+held, nil, 200*time.Millisecond)
+			if err != nil {
+				return err.Error(), false
+			}
+			return fmt.Sprint(reply.Header), reply.Header.Get("Nats-Sequence") != ""
+		})
+	})
 }

@@ -45,3 +45,20 @@ func (e *Engine) writeLink(ctx context.Context, link rolelease.Link) error {
 	_, err = e.stores.Links.Write(ctx, link.Key(), value, record.Revision)
 	return err
 }
+
+func (e *Engine) outcome(ctx context.Context, copyID string) (*rolelease.Outcome, uint64, error) {
+	record, err := e.stores.Outcomes.Read(ctx, copyID)
+	if err != nil || !record.Found {
+		return nil, record.Revision, err
+	}
+	outcome, err := rolelease.DecodeOutcome(record.Value)
+	return &outcome, record.Revision, err
+}
+
+func (e *Engine) writeOutcome(ctx context.Context, copyID string, next rolelease.Outcome, read uint64) (bool, error) {
+	value, err := rolelease.EncodeOutcome(next)
+	if err != nil {
+		return false, err
+	}
+	return e.stores.Outcomes.Write(ctx, copyID, value, read)
+}

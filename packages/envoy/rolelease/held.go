@@ -44,8 +44,8 @@ type Facts struct {
 	// Mark and Presence are those of the session and the process that Named names.
 	Mark     Mark
 	Presence Presence
-	// LeasesLostAt is when the leases of the role's group were last lost, zero for never. ReadHolder
-	// alone looks at it.
+	// LeasesLostAt is when the leases of the role's group were last lost, zero for never. A claim and
+	// an act of the holder do not look at it.
 	LeasesLostAt time.Time
 	Now          time.Time
 }
@@ -67,7 +67,8 @@ type Held struct {
 	ByKey bool
 }
 
-func (p Presence) state(now time.Time) native.HolderState {
+// State is how the process counts at this time, empty if nobody can say.
+func (p Presence) State(now time.Time) native.HolderState {
 	switch age := now.Sub(p.Seen); {
 	case !p.Read, p.Seen.IsZero() && now.Sub(p.Since) <= sessiontiming.LiveWindow:
 		return ""
@@ -98,7 +99,7 @@ func (f Facts) Named() *Holder {
 // Held weighs the lease, the key of a suspended role, the suspend mark and the presence. A standing
 // mark comes first: neither a hand-back nor a missing presence frees the role then.
 func (f Facts) Held() Held {
-	h := Held{Holds: Yes, Holder: f.Named(), State: f.Presence.state(f.Now), Suspended: f.Mark.Stands}
+	h := Held{Holds: Yes, Holder: f.Named(), State: f.Presence.State(f.Now), Suspended: f.Mark.Stands}
 	switch {
 	case h.Holder == nil:
 		h.Holds = No
@@ -115,6 +116,12 @@ func (f Facts) Held() Held {
 		return Held{Holds: No}
 	}
 	return h
+}
+
+// justLost says that a role without a lease can still have a holder: the agents at work claim again
+// within one live window after the leases were lost.
+func (f Facts) justLost() bool {
+	return f.Lease.None() && f.Now.Sub(f.LeasesLostAt) < sessiontiming.LiveWindow
 }
 
 func (f Facts) tell(h Held, by Caller) *native.RoleLeaseHolder {
