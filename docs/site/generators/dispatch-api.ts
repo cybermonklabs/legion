@@ -21,7 +21,8 @@ const CALLERS: Record<string, { label: string; meaning: string }> = {
   },
   "sign-in": {
     label: "Current sign-in only",
-    meaning: "a person's own current sign-in; an agent token is refused, whatever scopes it holds.",
+    meaning:
+      "a human's current sign-in. Agent credentials, including personal and broker-issued tokens, are refused.",
   },
 };
 

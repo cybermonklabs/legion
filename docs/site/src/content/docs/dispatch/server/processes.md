@@ -265,8 +265,8 @@ What the two processes share, and what each keeps to itself:
   those four, the shared listener hub, the room sync's NOTIFY sender and the commit stamps' sender, the hub's and the relay's held only while something subscribes to them.
   The commit stamps' listener and sender (`dispatch_event_commits`, [the load test's series](/legion/dispatch/server/load-test-series/)) are held from the process's start, the sender from its first send, until its final metrics lines, past the shutdown's wait for the live sockets and its close of the pools, so the listener is not a registration on the listener hub, which ends with the process context.
 
-- A Delivery page configuration warning is logged once across the processes.
-  Every read judges each deploy run, and a successful run holding none of `production_job_names`, or whose production job lists no step named `production_apply_step_name`, is named in the log;
+- A warning of a deploy run that counts as no deploy is logged once across the processes.
+  Each reconcile pass judges the deploy runs on `main` of the last 28 days that completed at least five minutes before it, and a successful run holding none of `production_job_names`, or whose production job lists no step named `production_apply_step_name`, is named in the log;
   the process whose insert into `delivery_run_warnings` (migration `0161`) writes the run's row logs it, and every other process finds the row and stays quiet.
   A database that cannot record the row leaves the process to log it anyway.
 
