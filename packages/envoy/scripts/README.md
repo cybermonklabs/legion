@@ -446,7 +446,29 @@ A refused banner stops that check with an `UNKNOWN` step: exit 3, or exit 1 if a
 A wait has no time limit of its own: it ends at its fact, at the exit of a process it watches, or when the caller stops the script, and a stopped script prints the wait it was in (`dev-broker: stopped while waiting for …`).
 What the broker's code has already done by the end of a wait is read once, so a broker that does it late fails: the grant once the approval page has answered, the proxy's address once the metrics port's is logged, and the lines of k47's refused calls once those of its allowed calls are there.
 k47 sends its refused calls first for that: the broker logs a refusal before it answers it, and a call that it carried only after.
-`airlock-check.sh`, `judge-check.sh`, `proxy-chain-check.sh` and `github-profile-check.sh` print that line from the log of the stack they stopped.
+`airlock-check.sh`, `judge-check.sh`, `proxy-chain-check.sh` and `github-profile-check.sh` print that line from the log of the stack they stopped (`stack_stop` in `lib/await.sh` holds the stop for the first three).
+Each producer that `dev-broker.sh` or `dev-airlock.sh` starts writes its own log directly and `mirror_log` copies it to stderr, so a dead mirror cannot hold back a producer's readiness line.
+`dev-broker.sh`'s own output is the exception: it reaches `dev-airlock.sh`'s log through a watched `tee`, because the checks read `dev-broker.sh`'s exports from there, so the copy must be in place before `dev-airlock.sh` is ready.
+A stack's script and its mirrors write to one log at once, so both print through `copy_lines` (`lib/await.sh`), a loop of the shell's own `read` and `printf`.
+`cat` must not take its place: it copies one file to another with `copy_file_range`, which moves the log's shared position without the lock of a plain write, and other writers' lines are then lost.
+
+## dev-stack.sh
+
+`dev-stack.sh --callout` starts a development issuer, two brokers, a NATS hub, a listener and Dispatch on one machine.
+Its database input is the last `--database-url VALUE` or `--database-url=VALUE` option when nonempty, then `LEGION_TEST_PG_DSN`, then `DATABASE_URL`.
+Prefer an environment variable when the URL holds a password; a caller's CLI arguments are visible in the process list.
+Before creating a work directory or starting a client or build, the script clears `PGHOSTADDR`, `PGSERVICE` and `PGSERVICEFILE` and checks the effective URL with the shared libpq loopback guard.
+It refuses any `service` or `sslpassword` key, including an empty or percent-encoded key, without printing connection-string values.
+`pg_url_run` (`lib/pg-url.sh`) moves only the password forms its URL splitter recognizes into `PGPASSWORD`; a libpq-accepted spelling such as the raw query key `password ` remains in psql's URL argument.
+The SSL-key passphrase is refused because the splitter would leave it in psql's arguments.
+
+Dispatch's migrations need `vector` and `btree_gin`.
+`pg_textsearch` is optional in a database that does not hold it: preload it in `shared_preload_libraries` to rank search by BM25; without it Dispatch uses PostgreSQL's built-in ranking.
+Where the database already holds the extension and the server does not preload it, Dispatch refuses to start.
+A new database copies `template1`, so it can already hold the extension.
+For `pg_textsearch` 1.5.1, set `pg_textsearch.compress_segments=off`: the compressed posting reader can read beyond a segment and fail reads or vacuum ([timescale/pg_textsearch#584](https://github.com/timescale/pg_textsearch/issues/584), fixed in 1.6.0).
+`dev-postgres.sh` supplies these development settings.
+The stack creates and drops its own broker and Dispatch databases and checks that each derived URL selects the intended database.
 
 ## dev-airlock.sh
 
@@ -498,13 +520,17 @@ Everything it makes lives under `${TMPDIR:-/tmp}`, as `dev-broker.sh`'s work
 directory now does. Each bound host (`s.airlock.test` and the rest) listens on port
 443 of a loopback address of its own, because the airlock refuses a request whose
 `Host` header is not its CONNECT target and a client writes the port into that
-header for every port but 443. The airlock's secrets are owned by the service the
+header for every port but 443. `dev-airlock-stands` binds each at the first address at or
+above 127.0.0.2 that has port 443 free and reports it, and the script reads that report, so
+a second stack takes other addresses. The bind itself is the choice, since an address found free
+beforehand could be taken before the bind. When none is free, the start fails and the log lists
+the port's listeners (`ss -ltnpe`). The airlock's secrets are owned by the service the
 enrolled pod runs as, so its requests for them are granted at once; the
 `azure-login` secret and the two `anthropic-federation` secrets
 (`AIRLOCK_ANTHROPIC_NARROWED`, `proxy-narrowed=true` with one profile of the kind's three
 `allow` rows, and `AIRLOCK_ANTHROPIC_KIND`, with none) are human tier, and the exports
 name the approver and the sign-in URL a check approves them with. `api.anthropic.com`
-resolves to the Admin API stand on 127.0.0.6 (`BROKER_AIRLOCK_TEST_RESOLVE`), and the
+resolves to the Admin API stand on `AIRLOCK_ANTHROPIC_ADDRESS` (`BROKER_AIRLOCK_TEST_RESOLVE`), and the
 broker mints at the IAM and token exchange stands (`BROKER_AIRLOCK_TEST_IAM_CREDENTIALS_URL`,
 `BROKER_AIRLOCK_TEST_ANTHROPIC_TOKEN_URL`); a POST of `{"expires_in": <seconds>}` to
 `AIRLOCK_ANTHROPIC_ANSWER_URL` changes the lifetime the exchange answers.
@@ -514,8 +540,9 @@ of `GITHUB_WRITE`'s permissions on the owner `acme` (installation 8, which holds
 by the service the pod session enrols as, behind the kind `podgithub`, which binds `github.com`,
 `api.github.com` and `uploads.github.com`. Its source is `AIRLOCK_POD_GITHUB_APP`, a copy of the
 App tagged with that kind. With `DEV_AIRLOCK_PROXIED_GITHUB=1` the `github-tls` stand answers
-them on 127.0.0.7:443, and the brokers are told that address for them and may dial them there;
-`scripts/e2e/pod-airlock.sh` sets it and points the machine's own `/etc/hosts` at that address.
+them on port 443 of `AIRLOCK_GITHUB_PROXIED_ADDRESS`, and the brokers are told that address for
+them and may dial them there; `scripts/e2e/pod-airlock.sh` sets it and points the machine's own
+`/etc/hosts` at that address.
 Without it the stack says nothing of those names, so a call through the proxy resolves them as
 it resolves any host and reaches GitHub, as `airlock-check.sh`'s k7 and k9 do.
 `DEV_AIRLOCK_GITHUB_TOKEN_LIFETIME` (a Go duration, an hour unless set) is how long the GitHub
@@ -548,9 +575,9 @@ so it drives days of a broker's life without a restart, and makes each call at a
 clock with `openssl s_client` under `agent-secrets`, through the grant's own proxy URL,
 verifying the chain the broker presented against the test root alone at that moment
 (`-attime`). A step that needs another broker starts one beside the stack's, with the stack
-broker's environment (`lib/exec-env.sh`), and points the two fronts at it. The stack's start and
-stop, its banner reading and the extra-broker launch are `lib/check-stack.sh`, which
-`judge-check.sh` sources too.
+broker's environment (`lib/exec-env.sh`), and points the two fronts at it. The stack's start,
+its banner reading and the extra-broker launch are `lib/check-stack.sh`, which `judge-check.sh`
+sources too.
 
 ```bash
 DEV_BROKER_POSTGRES_URL="$LEGION_TEST_PG_DSN" packages/envoy/scripts/proxy-chain-check.sh [k27|k21|compat]
@@ -571,7 +598,7 @@ DEV_BROKER_POSTGRES_URL="$LEGION_TEST_PG_DSN" packages/envoy/scripts/proxy-chain
   verifies against the root alone; its control, the same intermediate with no chain, is
   refused at start.
 - `compat`: `agent-secrets` built from a release before the chain (`--old-client-ref`, the
-  newest `legion-envoy-v*` tag by default), given a release that carries two roots
+  newest public `legion-envoy-v*` release by default), given a release that carries two roots
   (`BROKER_PROXY_RELEASE_ROOTS_FILE`), writes both into its bundle and reaches S through a broker
   signing under either; its control, a release carrying one root, cannot verify a broker
   signing under the other.
@@ -579,9 +606,9 @@ DEV_BROKER_POSTGRES_URL="$LEGION_TEST_PG_DSN" packages/envoy/scripts/proxy-chain
 It ends `check <part>: passed`, `check <part>: failed (<n> of <m>)`, or `check <part>: UNKNOWN`
 when it evaluated no property, and exits 0 only when every property passed. It needs what
 `dev-airlock.sh` needs and openssl 3; `compat` also builds the old client from git. Each bound
-host listens on port 443 of a loopback address, so run it where this user may bind 443 and no
-other stack holds it (a container's network namespace does). `--keep-stack` leaves the stack
-and the run's work directory up.
+host listens on port 443 of a loopback address, so run it where this user may bind 443, as in
+a container's network namespace. `--keep-stack` leaves the stack and the run's work directory
+up.
 
 ## airlock-check.sh
 
@@ -749,8 +776,8 @@ script, which `AIRLOCK_OLD_CLI_TAG` overrides, and `k7`'s consumer files come fr
 `wget`, `git`, `uv` and the clients `airlock-clients.sh` installs, `k9` needs `git`,
 and `k15` needs `lake` from the Lean toolchain the environment names; `bound-github` fetches its gh from
 github.com. Each bound host
-listens on one loopback address and port 443, so only one stack runs on a machine at a
-time.
+listens on port 443 of a loopback address of its own.
+The stand binds the first free one, so a second stack can run beside the first.
 
 ## github-profile-check.sh
 
@@ -774,8 +801,8 @@ It starts `dev-broker.sh`, whose profiles file declares the kind `github` and th
 of `DEMO_GITHUB_APP` tagged `proxy=github`, and `github.demo.app`, the profile of the App's own
 token of `github.demo`, a dotted App that serves its five access words with no profile of theirs.
 It sets `DEV_BROKER_GITHUB_PERMISSIONS`, so the App's installations hold less than the profiles
-and the words ask for, and `DEV_BROKER_PROXIED_GITHUB_IP`, so the stand-in GitHub is served over
-TLS on port 443 of a loopback address (`GITHUB_PROFILE_CHECK_GITHUB_IP`, 127.0.0.9 unless set),
+and the words ask for, and `DEV_BROKER_PROXIED_GITHUB_IP=loopback`, so the stand-in GitHub is
+served over TLS on port 443 of the first loopback address that has it free,
 where the broker's proxy reaches it as `api.github.test`. It is the one driver that hands the
 stand-in an installation map (`dev-airlock-stands --installation-permissions`). It enrols one pod
 session of the service that owns the secrets, as the Legion daemon enrols a worker pod.
@@ -1017,7 +1044,9 @@ packages/envoy/scripts/database-skips.sh --report REPORT.json [-run=PATTERN] [-s
 
 `--report` names the report, and `--package` names its package by the import path the report gives it (`github.com/sjawhar/envoy/<dir>`); both are required, and events of any other package are not read.
 `database-skips-check.sh` converts a Bazel test's own log with `//bazel/go:test2json` and checks the report in the sandbox.
+`required-cases-check.sh`, the check of the API's issue-list targets, first refuses a run whose case record does not hold each test that `-test.run` names exactly once, and no other, then runs `database-skips-check.sh`.
 To read a local run, write its report with `go test -json ./internal/dispatch/api/ >REPORT.json` and name the package with `--package`.
+Such a run of the API package names its scale tests as skips unless `DISPATCH_ISSUE_LIST_SCALE_TESTS=1` is set.
 `-run=PATTERN` and `-skip=PATTERN` say which tests the run that wrote the report took, as a Bazel target's `-test.run` and `-test.skip` do, each in one shape only, `^(Name|Name|…)$`, each alternative a whole test name: `Test`, `Fuzz` or `Example`, then no whitespace and no regex metacharacter, the rule the test groups list tests by.
 Any other shape (`^(.*)$`, `^(A)|(B)$`, a bare name) is refused as a usage error.
 An `EXPECTED_SKIPS` line of the package whose test the pattern leaves out is not held, and every other line of the package is, a line whose test the package no longer has among them, which reads UNKNOWN in the report whose pattern takes it.
@@ -1060,6 +1089,8 @@ for a module with no workspace, on a copy of the
 module's `go.mod`. A workspace that does not use the module, or that replaces a module with a
 directory, is refused.
 Replacements whose targets are module versions remain in the copied workspace.
+The workspace and sum copies are writable inside the build, even when Bazel stages the original files read-only.
+`-prepare <dir>` requires an empty existing directory and refuses it before writing if it already holds files or links.
 A module whose `go.mod` replaces nats-server is refused because the hooked copy would take
 the replacement's place. It reads go's JSON with `jq`. Nothing else of nats-server
 changes, the repository's own files are never written, and no other build sees a hook.
@@ -1109,6 +1140,11 @@ package fails unless one of those subtests ran; a path element is letters, digit
 hyphens. Any other value is refused.
 `-norace` builds the tests without the race detector, for rows whose outcomes no timing decides.
 Every build passes `-trimpath`, so the hooked copy's temporary directory stays out of the build cache's keys.
+Go also writes a replaced module's path into the binary. The copy of `go.work` names the hooked copy beside it as `./nats-server`, so two builds of one tree give the same bytes and Bazel can reuse what follows from them; `hooked_copy_path_test` reads that path from every test binary the build actions make.
+The build actions of both rules (`forced_order_binaries`, `hooked_test_binaries`) start from a seed, `forced_order_seed` and `lastseqfault_seed` (`go_module_seed`, `bazel/go/module_seed.bzl`): a Go build cache that holds the standard library and the other modules' packages compiled with the action's flags, so an edit to a file of this repository compiles only this repository's packages and the hooked nats-server.
+Each action's log says how many cache entries came from the seed and how many it did not hold (`seedcache exec`), and an action that took none fails: its flags and the seed's then differ.
+The race builds of `forced_order_binaries` also compile C with Zig, which lies at another path on each run: the action calls it by name and leaves out debug information, C's and the binary's, since both the path given in `CC` and the paths in that information changed the bytes.
+A module with no workspace has no such name: Go reads a `go.mod`'s relative path from the module's own directory, so that build keeps the copy's absolute path and its binary differs each time.
 `-build-only <dir>` builds each package's test binary into the directory and runs nothing, with a `manifest` (binary, import path and directory a line), `nats-version` and `test2json`; `-binaries <dir>` runs those binaries in place of a build, each in its package's directory with the packages side by side, through `test2json`, with the same checks of the prefix's tests and of skips, and refuses `-server`, `-drop` and `-norace`, which belong to the build.
 Each binary's output reaches the log as it comes, and a binary that ends with no verdict of its package, as one that panics on its timeout does, gets its package's `FAIL` line and fails the run.
 
@@ -1116,10 +1152,11 @@ Each binary's output reaches the log as it comes, and a binary that ends with no
 An empty flag value is refused.
 Without the flag, `GO_TEST_TIMEOUT` sets the timeout, defaulting to `10m` if unset or empty.
 Under a Bazel target's deadline (`LEGION_DEADLINE_END`, from `bazel/sh/deadline.sh`), each test binary's timeout is held to what the deadline leaves at that binary's own start, less 60 s for a goroutine dump, so a hung test prints every goroutine's stack before the deadline's TERM, which prints nothing; go test starts each binary through a launcher (`-exec`) that takes the cap, a timeout of 0 takes it too, a binary that starts with 60 s or less left fails at once, and the timeout must be whole hours, minutes and seconds.
-The linked-server target prebuilds the tests for `internal/bus`, `consumernames`, `cmd/listener` and `internal/dispatch/legion` against the version the workspace links. Each test runs in its own process.
+Three targets run prebuilt tests against the version the workspace links, each test in its own process: `forced_order_linked_test` those of `internal/bus` and `consumernames`, `forced_order_listener_test` those of `cmd/listener`, and `forced_order_dispatch_test` those of `cmd/dispatch` and `internal/dispatch/legion`.
+The last two share one build (`forced_order_dispatch_binaries`), since both link Dispatch's server; the first reads none of Dispatch, so an edit there leaves its result cached.
 The Legion package's three regressions hold `stream.signal` to check that the intake rig's `quiet` and `judgedOrWaiting`, and the window read of `TestAProjectPastTheCapDuringAGoodReadThatGoesQuietIsReadWithinTheMinute`, wait for an acknowledged message that the durable has not counted.
 They run on the linked server alone and need `DISPATCH_TEST_DATABASE_URL`, which the target's own Postgres service gives them (`services = ["postgres"]`).
-The linked target's listener row holds `dedupe.reset`.
+The listener target's row holds `dedupe.reset`.
 The rows of nats-server 2.15.4's `LoadLastSeq` fault (nats-io/nats-server#9072), which run Envoy's
 own writes through `internal/lastseqfault`'s `Run`, are named `TestLastSeqFault…`, so no target's
 `TestForcedOrder` run selects them.
@@ -1239,8 +1276,9 @@ from that wheel's own requirements.
 
 ## airlock-mutants.sh
 
-Proves that the airlock's differential fuzz test, the Lean proofs, the proxy's own tests and
-the policy's and the request state machine's tests catch a defect. Each file of
+Proves that the airlock's differential fuzz test, the Lean proofs, the proxy's own tests,
+the policy's and the request state machine's tests, and the NATS grant and layout tests catch a
+defect. Each file of
 `internal/cipher/proxyrules/testdata/mutants`, `internal/cipher/proxy/testdata/mutants`,
 `internal/cipher/policy/testdata/mutants` and `internal/cipher/requests/testdata/mutants` is one
 defect as a unified diff; for each, the script copies `packages/envoy` to a fresh directory under
@@ -1282,6 +1320,58 @@ makes the proxy package's `TestMain` run that one protocol alone; unset, `TestMa
 the deadline of every later named test, and `go test` kills the binary in the h2 run before that
 run gives a verdict, so the catch would rest on the HTTP/1.1 run of the first named test alone.
 
+A `nats-*.patch` is a NATS mutant. It lives in the `testdata/mutants` of one of the packages the
+script's `NATS_MUTANT_PACKAGES` names: `natsgrant`, `natslayout`, `natslayout/reviewed`,
+`natslayout/verify`, `natscensus`, `internal/cipher/natscallout`, `internal/bus`, `infra/core`,
+`infra/gcp` and `infra/barrierread`. Its header names each package whose tests
+must fail, each followed by its tests:
+
+```text
+# nats-<defect>: what the patch breaks, and why each named test sees it.
+# package: ./natsgrant/
+# must fail: TestOneGrant
+# must fail: TestTheGrantTable/held/narrow
+# package: ./infra/core/
+# must fail: TestTheRender
+```
+
+A package is a directory of `packages/envoy`, written `./<dir>/`. A test may be a subtest, of
+one level or more, each level only letters, digits, `_` and `-`; the script runs it with each
+level anchored (`-test.run '^TestTheGrantTable$/^held$/^narrow$'`) and reads the `--- FAIL:` line
+of its full name at any indent. Every line of the header, the lines before the unified diff, is a
+`# package:` or `# must fail:` line, but the first, which may be the patch's own
+`# <name>: <the defect>`. A header that names no package, a package that names no test, a name
+two patches share or a line of another form is refused, and the run exits 2.
+
+The mutant is caught only when every named test fails. Each named test first runs on the
+original, one unpatched copy of `packages/envoy` per run of the script at
+`$TMPDIR/airlock-mutants/original`, under `AIRLOCK_MUTANT_BASELINE_TIMEOUT` (whole seconds or
+minutes above `30s`, `30m` by default). Each (package, test) runs there once per run of the script,
+however many mutants name it, and a pass prints `BASELINE: <package> <test> <seconds>`, the
+seconds the test's own verdict line gives. A baseline that fails, skips or gives no verdict leaves
+the mutant `UNKNOWN:`. The patched copy is one more copy at `$TMPDIR/airlock-mutants/copy`, made
+again from the original for each mutant; both paths stay the same from one mutant and one run to
+the next, so Go's build cache, which keys a compile by its package's directory, serves every
+package the patch does not touch. There the script applies the patch, builds each named package,
+and runs each named test under twice its baseline plus testwait's 30 s, or under
+`AIRLOCK_MUTANT_RUN_TIMEOUT` where that is longer, printed as
+`DEADLINE: <package> <test> <seconds>s`. A named test that passes, skips or does not run there is
+a hole and fails the run; one that gives no verdict, or a package or `calloutd` that does not
+build, leaves the mutant `UNKNOWN:`, never caught. The script then reverses the patch with the
+tool that applied it, and a copy that is not the original again fails the mutant, whatever its
+tests said. Two runs would share those two copies, and each run's exit removes them, so a run
+with a `nats-*` mutant holds `$TMPDIR/airlock-mutants.lock` from before its first build to its
+exit; while another process holds it, the run exits 2 naming the lock, having built and removed
+nothing.
+
+A package under `./infra/` is built from the copy's `packages/envoy/infra` module with
+`GOWORK=off`, whose `replace` of the envoy module names the copy's own `packages/envoy`. Before
+`./infra/core/`'s test binary, whose live tests start `calloutd`, the script builds `calloutd`
+from the same tree into `<tree>/.test-bin/calloutd`, outside the test's deadline, and runs each of
+the package's tests with cmdtest's `ENVOY_TEST_BINARIES` manifest naming it and `TEST_SRCDIR` at
+the tree. So no test builds a command inside its deadline, and a patched tree's tests never start
+an unpatched `calloutd`.
+
 ```bash
 BROKER_TEST_DATABASE_URL=<a Postgres server> \
   packages/envoy/scripts/airlock-mutants.sh [--skip-database-mutants] [<name>...]
@@ -1291,12 +1381,16 @@ The `go-*` mutants compare against the model this checkout built, at
 `internal/cipher/proxyrules/lean/.lake/build/bin/airlock-model` (`lake build` in
 `internal/cipher/proxyrules/lean`); the script reads no `AIRLOCK_MODEL` of its caller's.
 With no name it runs every mutant; a name is a patch's file name with or without
-`.patch`. It prints one `PASS:`, `FAIL:`, `UNKNOWN:` or `SKIPPED:` line per mutant. It
+`.patch`. It prints one `PASS:`, `FAIL:`, `UNKNOWN:` or `SKIPPED:` line per mutant, beside a
+NATS mutant's `BASELINE:` and `DEADLINE:` lines. It
 exits 1 when any was not caught, else 3 when any was not run or none ran, else 0, and 2 when a
 tool it needs is missing (`go`, GNU `patch` or `git`, coreutils `timeout` for the `proxy-*`,
-`policy-*` and `requests-*` mutants, and `lake` for the model mutants) or
-`AIRLOCK_MUTANT_RUN_TIMEOUT` is not a deadline it takes. `airlock-check.sh k15` runs it on its ten
-`go-*` and `lean-*` mutants, which need no database. No patch ever touches this repository.
+`policy-*`, `requests-*` and `nats-*` mutants, `diff` and `flock` for the `nats-*` mutants, and
+`lake` for the model mutants), when `AIRLOCK_MUTANT_RUN_TIMEOUT` or
+`AIRLOCK_MUTANT_BASELINE_TIMEOUT` is not a deadline it takes, when it refuses a `nats-*.patch`
+header, or when another process holds the lock of the `nats-*` mutants. `airlock-check.sh k15`
+runs it on its ten `go-*` and `lean-*` mutants, which need no database. No patch ever touches
+this repository.
 
 ## listener-deploy-probe.sh
 
@@ -1403,31 +1497,50 @@ issue event named in the new form for another project's and acknowledges it with
 producer that moves first stops the fleet's workflow in silence.
 
 ```bash
-packages/envoy/scripts/daemon-release-gate.sh --deployment <owner/repo> <commit>
+DAEMON_RELEASE_GATE_PROJECTS=/path/to/projects.json \
+DAEMON_RELEASE_GATE_PROJECTS_RENDERER=/trusted/bin/render-projects \
+  packages/envoy/scripts/daemon-release-gate.sh --deployment <owner/repo> [--deployment-ref <sha>] <commit>
+DAEMON_RELEASE_GATE_PROJECTS=/path/to/projects.json \
+DAEMON_RELEASE_GATE_PROJECTS_RENDERER=/trusted/bin/render-projects \
+  packages/envoy/scripts/daemon-release-gate.sh --deployment <owner/repo> --clients [--dotfiles <dir>] <commit>
 packages/envoy/scripts/daemon-release-gate.sh --deployment <owner/repo> --listeners <commit>
-packages/envoy/scripts/daemon-release-gate.sh --deployment <owner/repo> --clients [--dotfiles <dir>] <commit>
 ```
 
-`--deployment` names the deployment repository whose Pulumi stacks pin the readers' images; it is
-required, and the gate compiles in no deployment's name. Each stack's config keys are under its
-Pulumi project's name, which the gate reads from that stack's own `Pulumi.yaml` (`name:`): a stack
-whose `Pulumi.yaml` is missing, declares no name, or declares one Pulumi refuses (anything but
-letters, digits, `_`, `.` and `-`) prints `UNKNOWN` by name, and no name is guessed.
+`--deployment` names the deployment repository for the listener and session stack pins on its default branch.
+The gate reads each stack's config keys under the name declared in its `Pulumi.yaml`.
+A missing or invalid project name prints `UNKNOWN`.
 
-The deployment's Legion projects are the files of its `legion/projects/` (`<nn>-<KEY>.yaml`, one
-mapping of a project's settings each, in file-name order), as the deployment's legion program reads
-them. Only a deployment with no such directory (GitHub answers 404) still declares them in the
-projects list of `legion/Pulumi.prod.yaml`, as that program did before the files. Any other failed
-listing, a listing of 1,000 entries or more (GitHub lists no more, so it may have stopped short),
-an entry that is no file (a link or a directory), a file with no download URL (GitHub lists a
-submodule so), a file that is not one mapping, a file that program refuses (a name that is not
-`<nn>-<KEY>.yaml`, or a `key` that is not that KEY), and a deployment that declares no project
-print `UNKNOWN` naming what the gate read. A file GitHub serves with any encoding but base64 (it
-serves a file of 1 to 100 MB with encoding `none` and no content) is a file the gate cannot read,
-never an empty one. A project whose `key` is no project key (`[A-Z][A-Z0-9]*`, which the list is
-held to as the files are), whose `replicas` is no count, whose `daemon` is no boolean, or whose
-image is no plain reference prints `UNKNOWN` by name: it is never skipped, and its image is never
-read cut short.
+Produce the project manifest from the deployment's production stack.
+The gate requires its repository and revision to match the selected deployment and the default branch head it resolves from GitHub.
+For a direct daemon check of a feature branch, pass its full deployment commit to `--deployment-ref`.
+Set `DAEMON_RELEASE_GATE_PROJECTS` to the local manifest and `DAEMON_RELEASE_GATE_PROJECTS_RENDERER` to an absolute executable path from trusted deployment tooling.
+The gate runs the renderer with the deployment repository, the independently resolved full commit, and `prod` as three arguments.
+The renderer must read that deployment revision and print its production manifest to standard output.
+The gate compares the complete project records by key, including activity fields, both pins, repository renames, and rendered daemon configuration.
+Listener checks need these inputs only when an image names an older repository that must be recognized through `repositoryRenames`.
+The manifest is a JSON object with a nonempty `projects` array. For example,
+
+```json
+{
+  "repository": "example-org/example-deployment",
+  "revision": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+  "stack": "prod",
+  "projects": [
+    {
+      "key": "EXAMPLE",
+      "replicas": 1,
+      "runtime": "kubernetes",
+      "image": "registry.example/legion@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "daemonConfig": "runtime:\n  kubernetes:\n    image: registry.example/legion@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n"
+    }
+  ]
+}
+```
+
+Use one entry per project, with a unique `key` matching `[A-Z][A-Z0-9]*`.
+`replicas` is an optional nonnegative integer and `daemon` is an optional boolean.
+`image` and `daemonImage` name image references and `repositoryRenames` can contain objects with `from` and `to` GitHub `owner/repo` names.
+An unreadable or invalid manifest, a renderer that fails or exceeds five minutes, or any difference in the project records prints `UNKNOWN`.
 
 Without a mode it reads the image each Legion daemon runs: each project's `daemonImage` when
 set, else its `image`; a project at `replicas: 0` or `daemon: false` prints `SKIPPED` by name. An entry at
@@ -1438,7 +1551,7 @@ by name, as does an entry on any runtime but `kubernetes`, the default. Each pin
 labels are read with `docker buildx imagetools inspect`, an OCI image index one platform at a time
 (its `.Image.Config.Labels` is `null`), its `unknown/unknown` attestation entries left out, every
 platform agreeing. A pin built from `https://github.com/cybermonklabs/legion`, or from a name the
-deployment records as the same repository — the `repositoryRenames` pairs of its Legion projects,
+deployment records as the same repository through the `repositoryRenames` pairs in the manifest,
 which the daemon reads as `repository_renames`, so a build made as `sjawhar/legion` before the
 transfer is a build of this repository — passes when GitHub's compare of `<commit>...<revision>`
 answers `ahead` or `identical`, its line naming the rename; a pin built from any other repository
@@ -1478,6 +1591,14 @@ leaves it, and an `envoy/` with no Go file or no `go.mod` print `UNKNOWN`, so a 
 reads as a hub that is gone. A stack pin that is no plain image reference prints `UNKNOWN` and is
 never read.
 
+`--listeners` also judges, under the key `envoy-infra`, the envoy-infra plugin
+`envoy-cluster/Pulumi.yaml` pins in its packages (`envoy-infra: envoy-infra@<version>`): the writer
+hold's operator runs that plugin's commands, and its held grant publishes the stream barriers, so
+(a3) maps the operator's entry to this key. The version is judged as a client's is, by the commit
+its release tag `envoy-infra-v<version>` names in cybermonklabs/legion, compared with `<commit>`;
+a `Pulumi.yaml` it cannot read, one that pins no envoy-infra plugin, a pin of another source and a
+version no release tag names print `UNKNOWN`.
+
 With `--clients` it reads the clients that deliver to a session, each of which must carry the
 client follow filter of `<commit>`, since an older one passes a frame in a form it does not match
 in silence:
@@ -1501,16 +1622,12 @@ in silence:
   `ResolvedPlugins`): the project's `runtime.kubernetes.plugins` when its `legion.yaml` sets one,
   else the pair linked into the image's legion, which `legion version` prints on its second line
   (`plugins @sjawhar/pi-legion <v> @sjawhar/pi-envoy <v>`). That version is judged by the commit of
-  its release tag, never by the image's build commit. The gate reads a project's `legion.yaml` from
-  the deployment's rendering of it, `legion/testdata/<key in lower case>-legion.yaml`, which the
-  deployment's `TestCommittedStackConfig` holds byte for byte to what its legion program renders
-  (`renderLegionYAML`); the project files carry no `legion.yaml` key of their own. That program
-  renders no `plugins` key today and refuses a project field it does not know, so the linked pair
-  decides, and reading the rendering keeps the gate right if the program starts to set it. A
-  rendering it cannot read or that sets no `runtime.kubernetes` (every kubernetes project's
-  rendering holds it), a legion that links no pair where the rendering sets none, and a second
-  line that names no pi-envoy version print `UNKNOWN`. A project with no `daemonImage` runs its
-  daemon from its `image`, which is then judged both ways.
+  its release tag.
+  For each active Kubernetes project, supply `daemonConfig` as a string containing the deployment's rendered `legion.yaml`.
+  Its `runtime.kubernetes.image` must match the manifest's `image` so the gate checks the worker the daemon launches.
+  The gate prints `UNKNOWN` if it cannot read the rendering or if the rendering sets no `runtime.kubernetes`.
+  When the rendering sets no plugin override, a missing or invalid linked plugin version prints `UNKNOWN`.
+  A project with no `daemonImage` runs its daemon from its `image`, which is then judged both ways.
 - Each command runs in the image with `docker run --rm --quiet --network none --read-only
   --cap-drop ALL --security-opt no-new-privileges --entrypoint`, and every text read from an image
   is printed with its control characters written as `\x<hh>`, so no image can print a line of the
@@ -1562,10 +1679,11 @@ and it read at least one, `GATE SHUT` (exit 1), or `UNKNOWN` (exit 3) for a pin,
 version or comparison it could not read. Every text it reads from outside it (an image, the
 deployment's files and archive, a marketplace, npm, the dotfiles, an error a command printed) is
 printed with its control characters written as `\x<hh>`, so none can start or rewrite a line of
-the gate's own. A usage error, a missing `--deployment`, both modes, or a `--dotfiles` without
-`--clients` among them, exits 2 and reads nothing. It needs `gh` with read access to both
-repositories, docker with buildx able to read each pin's registry, `jq`, python3 with PyYAML and,
-for `--clients`, `npm`. Make each registry login into a `DOCKER_CONFIG` of your own, so the shared
+the gate's own. A usage error, such as a missing required input, both modes, or `--dotfiles` without
+`--clients`, exits 2 and reads nothing. It needs `gh` with read access to both
+repositories, Docker with Buildx able to read each pin's registry, `jq`, and Python 3 with PyYAML.
+Rendering uses GNU `timeout`, and client checks need `npm`.
+Make each registry login into a `DOCKER_CONFIG` of your own, so the shared
 one is untouched: for ghcr.io, a token holding `read:packages`, such as `gh auth token`, given to
 `docker login ghcr.io -u x --password-stdin`; for the Artifact Registry images
 (`<region>-docker.pkg.dev`), a Google login that may read them, in the same `DOCKER_CONFIG`, for
@@ -1590,6 +1708,8 @@ the first, so each listener's counter line at the second is newer than the one t
 ```bash
 packages/envoy/scripts/legacy-subjects-gate.sh --context <kube-context> --record first.json [--listener <machine>=<url>]... [--bus-alias <nats-urls>]...
 # at or after the time the first run names:
+DAEMON_RELEASE_GATE_PROJECTS=/path/to/projects.json \
+DAEMON_RELEASE_GATE_PROJECTS_RENDERER=/trusted/bin/render-projects \
 packages/envoy/scripts/legacy-subjects-gate.sh --context <kube-context> --record second.json --since first.json [--listener <machine>=<url>]... [--bus-alias <nats-urls>]... \
   --deployment <owner/repo> --new-form-commit <commit> --hub-statefulset <name> [--hub-server <name>]... \
   --publisher <identity>=<pin key>... [--broker <namespace>/<deployment>]
@@ -1619,11 +1739,12 @@ printed on lines that name it first, `(a1) the pins`, `(a2) the running clients`
 `true`, `false` or `unknown`; a fact the gate cannot read, and a census that enumerated nothing, is
 `unknown`, never `true`.
 
-- **(a1) The pins**, for the clients that start later: `daemon-release-gate.sh --deployment
-  <owner/repo> --clients [--dotfiles <dir>] <commit>`, run beside the gate, where `<commit>` is
-  `--new-form-commit`, the full commit from which every client writes only new-form names. It is
-  true when that gate prints `GATE OPEN` having read at least one pin, false on any of its
-  `GATE SHUT` lines, and unknown otherwise.
+- **(a1) The pins**, for the clients that start later. The gate runs `daemon-release-gate.sh
+  --deployment <owner/repo> --clients [--dotfiles <dir>] <commit>` with the manifest and renderer
+  it inherits in `DAEMON_RELEASE_GATE_PROJECTS` and `DAEMON_RELEASE_GATE_PROJECTS_RENDERER`.
+  The commit is `--new-form-commit`, the full commit from which every client writes only new-form names.
+  The fact is true when the release gate prints `GATE OPEN` after reading at least one pin, false on any
+  of its `GATE SHUT` lines, and unknown otherwise.
 - **(a2) The running clients**: every connection of every hub server, read with
   `$SYS.REQ.SERVER.PING.CONNZ`, page by page, each from the last connection of the page before,
   from a Job of its own (`lib/legacy-subjects-gate-census.sh`) as the `legacy-cutover` user, under
@@ -1662,12 +1783,14 @@ printed on lines that name it first, `(a1) the pins`, `(a2) the running clients`
   service gives its user (`<kind>/<machine id>`). That list classifies every kind config declares,
   and a session's token; natscallout's
   `TestTheGateCountsEveryCalloutKindWhoseGrantPublishesANotificationSubject` holds it to those kinds
-  and to the grants the service answers (`dispatch`, `edge-listener`, `listener` and
-  `webhook-listener` publish today). Nothing the gate reads links a user to the stack that runs it,
-  so the operator maps each
+  and to the grants the service answers (`dispatch`, `edge-listener`, `listener`, `operator`, whose
+  held grant publishes the stream barriers, and `webhook-listener` publish today). Nothing the gate
+  reads links a user to the stack that runs it, so the operator maps each
   with `--publisher <identity>=<pin key>`, repeated for a user more than one process runs, to a key
   of `daemon-release-gate.sh --listeners`, run beside the gate: `envoy` (the VM hub's listener),
-  `envoy-cluster`, `dispatch` (Dispatch's listener) or `dispatch-server`. An edge listener's entry
+  `envoy-cluster`, `dispatch` (Dispatch's listener), `dispatch-server` or `envoy-infra`. The
+  operator's entry (`operator/<account>`) maps to `envoy-infra`, the plugin whose commands the hold
+  runs as the operator. An edge listener's entry
   (`edge-listener/<machine id>`) maps to `envoy-cluster`: the deployment names the edge listener's
   replicas as that stack's. No edge listener runs yet, so until that stack runs one on a pin
   `--listeners` reads, the mapping is the operator's claim. It is true when every such user is
@@ -2165,12 +2288,17 @@ packages/envoy/scripts/build-dispatch-build.sh --commit <sha|tag> [--web-only] -
 packages/envoy/scripts/build-dispatch-build.sh --commit <sha> --archive <tar> [--node-modules <tar>] [--web-only] --out <dir> [--receipt <file>]
 packages/envoy/scripts/build-dispatch-build.sh --commit <sha|tag> --repo <git-dir> --web-only --out <dir> [--receipt <file>]
 packages/envoy/scripts/build-dispatch-build.sh (--commit <sha|tag> | --previous-release) --resolve
+packages/envoy/scripts/build-dispatch-build.sh --previous-release --resolve-tag
 ```
 
-`--previous-release` builds the newest `legion-envoy-v*` tag that is an ancestor of the merge base
-of `HEAD` and `origin/main`. `DISPATCH_RELEASE_BASE`, when set, names another commit or ref in place
-of `origin/main`; `dispatch-build-prepare.sh` sets it to CI's pinned change base or to its own
-private main ref. `--commit HEAD` builds the current branch the same way.
+`--previous-release` builds the newest public `legion-envoy-v*` release whose tag is an ancestor of the merge base of `HEAD` and `origin/main`.
+`newest-public-release.sh` reads each tag's GitHub release with `gh`, newest first, and skips absent releases, drafts and prereleases.
+Any other failed read ends the script rather than selecting an older release.
+Bare reservation tags therefore never become comparison builds.
+`GITHUB_REPOSITORY` names the repository to read, or `cybermonklabs/legion` when unset.
+`--commit` reads no release.
+`DISPATCH_RELEASE_BASE`, when set, names another commit or ref in place of `origin/main`; `dispatch-build-prepare.sh` sets it to CI's pinned change base or its private main ref.
+`--commit HEAD` builds the current branch the same way.
 Without `--repo` or `--archive`, the script refuses a commit that is not an ancestor of `HEAD`.
 A full build also refuses a commit older than the release `legion-envoy-v30.11.0`, the oldest build either test
 can run as the earlier side: that release carries migration 0117, from which two builds share one
@@ -2219,6 +2347,7 @@ Without `--receipt` it writes neither a receipt file nor a snapshot, since calle
 
 `--resolve` in place of `--out <dir>` builds nothing.
 It applies the same validation and prints the full commit that it would build.
+`--resolve-tag`, with `--previous-release` alone, prints the selected public release tag instead.
 
 ```bash
 packages/envoy/scripts/build-dispatch-build.sh --previous-release --resolve
@@ -2234,7 +2363,7 @@ packages/envoy/scripts/dispatch-build-prepare.sh resolve <build>
 packages/envoy/scripts/dispatch-build-prepare.sh prepare <build> <dir>
 ```
 
-`<build>` is `previous` (the commit `TWO_BUILDS_PREVIOUS` names, else the newest `legion-envoy-v*`
+`<build>` is `previous` (the commit `TWO_BUILDS_PREVIOUS` names, else the newest public `legion-envoy-v*`
 release in main's history) or `first-rollout` (the commit `dispatch-build-pins.txt` pins; the
 first-rollout tag must still name it). `resolve` prints the full commit with
 `build-dispatch-build.sh --resolve`'s checks.
@@ -2278,9 +2407,13 @@ include `//packages/envoy/scripts:dispatch_previous_release`, `:dispatch_first_r
 `//packages/envoy/cmd/dispatch:dispatch_current_build`. `dispatch_next_release_build` builds release
 N+1, this tree with shipped migrations edited, offline in one action from `dispatch_go_sources`, the
 edits written by `//packages/envoy/cmd/dispatch/nextrelease`.
-`.github/workflows/release-envoy-listener.yaml` moves `PREVIOUS_RELEASE_COMMIT` to each release it
-tags, on the branch `release-pin` (`release-push.sh push-pin`, with the deploy key, in the step that
-pushes the tag); INFRA's controller opens or updates the one pull request from that branch.
+`.github/workflows/release-envoy-listener.yaml` moves `PREVIOUS_RELEASE_COMMIT` to each published
+release's commit on the branch `release-pin` (`release-push.sh push-pin`, with the deploy key).
+When checkout lacks the release tag, the helper fetches its exact remote object and verifies its commit before creating the pin-push key.
+A rerun of an older release leaves the branch at a later release's pin.
+The helper checks that pin against the release tags on origin, so the checkout needs no tags of its own.
+If it cannot read a tag or a pins file it needs for that check, or the checkout holds one of those tags at another object, the command fails and the branch stays where it is.
+INFRA's controller opens or updates the one pull request from that branch.
 
 `dispatch_build_test` (`defs.bzl`) starts the target's services and runs `dispatch-build-test.sh`.
 The script exports each build's runfiles path and runs the inner Go test binary through
@@ -2339,9 +2472,8 @@ They never use a session-store database.
 
 The script takes one of two selections:
 
-- `--previous-release` takes the newest `legion-envoy-v*` tag in the history of
-  `git merge-base HEAD origin/main`, through `build-dispatch-build.sh --previous-release --resolve`
-  and its ancestry rule.
+- `--previous-release` takes the newest public `legion-envoy-v*` release in the history of `git merge-base HEAD origin/main`, through `build-dispatch-build.sh --previous-release --resolve-tag` and its ancestry rule.
+  `RELEASE` records that exact tag even when a newer bare tag points at the same commit.
 
 - `--commit <release-tag-or-sha>` takes an explicit release: a commit that at least one
   `legion-envoy-v*` tag points at.
@@ -2396,13 +2528,16 @@ The live row must preserve the session's identity, projects and scope, and the r
 return `not_active`.
 A second compiled broker, with the project-access check on, answers three people: one with a future
 not-held deadline, one held, and one whose deadline passed.
-The released verifier must keep its own behaviour for each: it verifies all three, it reports the
-held caller as held, and its own `Lapsed` judges only the passed deadline as lapsed, so no reader
-of that release takes it as a fresh admission.
+The released verifier verifies the future-deadline and held callers and reports the held caller as held.
+For the passed deadline, it must either verify with its own `Lapsed` judging the caller lapsed or refuse with `standing_lapsed`.
+Neither outcome admits a fresh caller.
 The test logs the candidate binary's VCS revision and modified flag, and the client's version and commit.
 
 The second test starts the released broker on another isolated database and captures four of its
 actual scalar answers: live, inactive (a revoked token), held, and a future not-held deadline.
+It uses `projectaccesstest.NewReleasedServer` for every release, so both `/api/v1/projects/{key}/membership` and the old `/api/v1/access/projects/{key}` read the same mutable rows and people through one authenticated fixture handler.
+The first test uses the strict `NewServer` fixture, which refuses the old route.
+Both starts wait for the released broker's listening and token-exchange lines, then poll an authenticated inactive-token read at a one-second pace (retrying `503 ISSUER_UNAVAILABLE`) so the broker has read its issuer's keys before registration and before the six-second future-hold window starts.
 It logs, for each, whether `valid_for` is present, and holds the released verifier to its own
 producer's live, held and deadline answers.
 A release that omits validity does not thereby satisfy a strict reader.
@@ -2766,7 +2901,7 @@ is read by its row count alone, because the serving clock moves its beat every
 | `tokens.principal.baseline-parity` | The same flows on the baseline broker give the same outcomes. |
 | `tokens.validity.delay-0s`, `-3s`, `-4.9s` | With each answer delayed that long, the revoked token is last admitted at most 10 s after the revocation was sent. The answer in flight across the commit is kept until its send plus `valid_for` and no longer. No admission comes at or after its answer's send plus `valid_for`. The kept token is still admitted 12 s later. |
 | `tokens.validity.waiters` | Eight requests on a cold token share one introspection, and each is admitted before its send plus `valid_for`. |
-| `tokens.validity.exhausted` | An answer that arrives after its send plus `valid_for` admits neither its opener nor any waiter: each is refused as the broker unreachable. |
+| `tokens.validity.exhausted` | A live answer that carries `valid_for` and arrives after its send plus `valid_for` admits neither its opener nor any waiter: each is refused as the broker unreachable because that answer ran out. A refusal for another cause, or an answer with no `valid_for`, fails the row. |
 | `tokens.validity.cache-expiry` | A live token probed every 100 ms for 18 s is introspected again each time its answer's deadline passes, and every probe is admitted. |
 | `tokens.bucket.drained` | Introspections from one source address run their own bucket dry (429) only past the literal burst 22,400: the first 429 answers request 22,336 or later, the burst less the 64 concurrent senders. |
 | `tokens.bucket.bounded` | The drain's 200s stay within the bucket from above. Up to each 200's arrival, the 200s number at most the literal burst 22,400 plus the literal rate 2,800 for each second from the first request's send to that arrival, and at least one 200 arrives. Every 200 of the drain counts, those that arrive while the controls are in flight among them. Of 200s that arrive at the same time, the last carries the full count. The observation names the count, the time from the first send to the last 200, and the largest excess over the bound, or else the smallest headroom under it, with the 200 and the time it is at. |
