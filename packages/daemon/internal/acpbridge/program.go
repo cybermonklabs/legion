@@ -80,6 +80,10 @@ type Message struct {
 	// ID names the message to the one who sent it. Two messages can have the same text.
 	ID     string
 	Blocks []acp.ContentBlock
+	// Dir is the working copy that the message's turn runs in, and empty for where the session is.
+	// It comes only from the daemon's answer for a task, never from a message or a text. A program
+	// that cannot move its session does not read it.
+	Dir string
 }
 
 // Turn is how a turn ended.
