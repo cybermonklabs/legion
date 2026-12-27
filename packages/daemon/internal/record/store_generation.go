@@ -450,6 +450,9 @@ func (s *Postgres) clearGates(ctx context.Context, tx pgx.Tx, where, key, descri
 	if len(cleared) > 0 {
 		noteRecordWrite(ctx)
 	}
+	if err := keepClearedApprovals(ctx, tx, cleared); err != nil {
+		return nil, fmt.Errorf("%s: %w", describe, err)
+	}
 	steps := DesignSteps()
 	slices.SortFunc(cleared, func(a, b DesignGate) int {
 		return cmp.Or(strings.Compare(a.Issue, b.Issue), cmp.Compare(slices.Index(steps, a.Step), slices.Index(steps, b.Step)))
