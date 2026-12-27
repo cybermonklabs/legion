@@ -141,7 +141,7 @@ func TestManagingParentResumeRetriesCommitOneMove(t *testing.T) {
 	rig.broker.Says("r35-architect", token)
 	for _, route := range []childStatusRoute{childStatusRoutes[0], childStatusRoutes[1], childStatusRoutes[4], childStatusRoutes[5]} {
 		t.Run(route.name, func(t *testing.T) {
-			child := rig.issue(t, nil, parent, "todo")
+			child := rig.issue(t, nil, parent, "in_progress")
 			architect := rig.provenSession(t, childStatusArchitect)
 			path := "/api/" + route.version + "/issues/" + child + route.suffix
 			for _, status := range []string{"backlog", "todo"} {
@@ -174,8 +174,8 @@ func TestManagingParentResumeRetriesCommitOneMove(t *testing.T) {
 			var resumes int
 			if err := rig.database.Pool.QueryRow(t.Context(), `select count(*) from events
 				where issue_key = $1 and type = $2 and payload->>'child_key' = $3 and payload->>'to' = 'todo'`,
-				parent, contracts.DispatchChildStatus, child).Scan(&resumes); err != nil || resumes != 2 {
-				t.Fatalf("child %s has %d parent events moving to todo, want the initial start and one resume: %v", child, resumes, err)
+				parent, contracts.DispatchChildStatus, child).Scan(&resumes); err != nil || resumes != 1 {
+				t.Fatalf("child %s has %d parent events moving to todo, want the one resume: %v", child, resumes, err)
 			}
 		})
 	}

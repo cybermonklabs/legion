@@ -148,8 +148,14 @@ func (s *server) authorizeManagementWrite(ctx context.Context, q queryer, writer
 	child := childBefore || (parent != nil && after.managed)
 	managed := before.managed || after.managed
 	working := step.statusBefore == "todo" || slices.Contains(model.IssueStatusesInFlight, step.statusBefore)
+	// The managing architect's park reaches an active child, as the right above says: a child in
+	// todo is admitted to nothing yet, and the daemon, a person or the project's controller moves
+	// it. The status read here is the row this write locked, so it is the child's status now; the
+	// child's start history is another question and answers it wrongly, because a child that ran
+	// and went back to todo has started and is waiting again.
+	active := slices.Contains(model.IssueStatusesInFlight, step.statusBefore)
 	daemon := writer.provesProjectDaemon(step.project)
-	managingPark := status == "backlog" && child && working && before.architect && after.architect && writer.actor.Proven && !daemon
+	managingPark := status == "backlog" && child && active && before.architect && after.architect && writer.actor.Proven && !daemon
 	resume := childBefore && changesStatus && status == "todo" && slices.Contains(model.IssueStatusesParked, step.statusBefore)
 	repeatPark := repeatsBacklog && childBefore
 	listedProtected := listed && (child || (status == "backlog" && managed)) && !managingPark
