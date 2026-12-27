@@ -288,10 +288,10 @@ func (c *plainCluster) urls() string {
 	return strings.Join(urls, ",")
 }
 
-// streamFiles is the size of the files that member i keeps of the mailbox stream's messages.
-func (c *plainCluster) streamFiles(i int) uint64 {
+// streamFiles is the size of the files that member i keeps of the messages of stream.
+func (c *plainCluster) streamFiles(i int, stream string) uint64 {
 	var size uint64
-	_ = filepath.WalkDir(filepath.Join(c.dir(i), "jetstream", "$G", "streams", plainMail, "msgs"), func(_ string, entry fs.DirEntry, err error) error {
+	_ = filepath.WalkDir(filepath.Join(c.dir(i), "jetstream", "$G", "streams", stream, "msgs"), func(_ string, entry fs.DirEntry, err error) error {
 		if err != nil || entry.IsDir() {
 			return nil
 		}

@@ -15,6 +15,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -22,22 +23,44 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 )
 
-// plainSample is one second of the run: what each server has used and holds, and what the mailbox
-// stream says of itself. A server that does not run has no reading.
+// plainSample is one second of the run: what each server has used and holds, and what the mailbox says
+// of itself, over all of its streams and in each of them, in their order. A server that does not run has
+// no reading.
 type plainSample struct {
 	at       time.Time
 	phase    string
 	cpu      [3]float64
 	resident [3]uint64
-	files    [3]uint64
 	disk     [3]diskCount
+	plainMailSample
+	streams  []plainMailSample
+	driver   float64
+	memory   uint64
+	replicas float64
+}
+
+type plainMailSample struct {
+	files    [3]uint64
 	leader   string
 	messages uint64
 	bytes    uint64
 	deleted  int
-	driver   float64
-	memory   uint64
-	replicas float64
+}
+
+// together adds up streams. Its leader names each server that leads one of them, so it is n1 only where
+// n1 leads them all.
+func together(streams []plainMailSample) (all plainMailSample) {
+	leaders := make([]string, len(streams))
+	for n, s := range streams {
+		for i, bytes := range s.files {
+			all.files[i] += bytes
+		}
+		all.messages, all.bytes, all.deleted = all.messages+s.messages, all.bytes+s.bytes, all.deleted+s.deleted
+		leaders[n] = s.leader
+	}
+	slices.Sort(leaders)
+	all.leader = strings.Join(slices.Compact(leaders), "+")
+	return all
 }
 
 // plainCheck is one bound of the measurement, or with Judged false one number that is reported
@@ -87,6 +110,7 @@ func (r *plainRun) failed(question string) []plainCheck {
 
 // startSampling reads every server once a second until the run ends.
 func (r *plainRun) startSampling() {
+	names := r.config.mail.names()
 	go func() {
 		ticker := time.NewTicker(time.Second)
 		defer ticker.Stop()
@@ -96,19 +120,31 @@ func (r *plainRun) startSampling() {
 				return
 			case <-ticker.C:
 			}
-			sample := plainSample{at: time.Now(), phase: *r.phase.Load()}
+			sample := plainSample{at: time.Now(), phase: *r.phase.Load(), streams: make([]plainMailSample, len(names))}
 			for i, member := range r.cluster.running() {
-				sample.files[i], sample.disk[i] = r.cluster.streamFiles(i), r.cluster.disk(i)
+				for n, stream := range names {
+					sample.streams[n].files[i] = r.cluster.streamFiles(i, stream)
+				}
+				sample.disk[i] = r.cluster.disk(i)
 				if member != nil {
 					sample.cpu[i], sample.resident[i] = member.usage()
 				}
 			}
-			if info, err := r.info(plainMail); err == nil {
-				sample.messages, sample.bytes, sample.deleted = info.State.Msgs, info.State.Bytes, info.State.NumDeleted
-				if info.Cluster != nil {
-					sample.leader = info.Cluster.Leader
-				}
+			// All at once, so that one stream that stands still does not hold back the reading of the others.
+			var asks sync.WaitGroup
+			for n, stream := range names {
+				asks.Go(func() {
+					if info, err := r.info(stream); err == nil {
+						each := &sample.streams[n]
+						each.messages, each.bytes, each.deleted = info.State.Msgs, info.State.Bytes, info.State.NumDeleted
+						if info.Cluster != nil {
+							each.leader = info.Cluster.Leader
+						}
+					}
+				})
 			}
+			asks.Wait()
+			sample.plainMailSample = together(sample.streams)
 			sample.driver, sample.memory = processUsage(os.Getpid())
 			r.replicasMu.Lock()
 			for _, replica := range r.replicas {
@@ -218,6 +254,66 @@ func (r *plainRun) judgeTimes(store, way, phase string, from, until time.Time) {
 	r.report(store, fmt.Sprintf("%s: worst minute's p99 of %d reads at a heartbeat that found nothing", phase, count), worst, "s")
 	r.report(store, phase+": longest read at a heartbeat that found nothing", longest, "s")
 	r.judgeOthers(store, phase, from, until)
+	r.reportStreams(store, phase)
+}
+
+// reportStreams tells the longest waits in each stream, where there are several.
+func (r *plainRun) reportStreams(question, phase string) {
+	if r.config.mail == 1 {
+		return
+	}
+	type longest struct {
+		copies                int
+		publish, receipt, way float64
+	}
+	streams := make([]longest, r.config.mail)
+	for _, e := range r.ledger.snapshot(phase) {
+		in := &streams[r.config.mail.index(e.sid)]
+		in.copies++
+		in.publish = max(in.publish, between(e.due, e.acked))
+		if e.acked.IsZero() {
+			continue
+		}
+		if !e.receipt.IsZero() {
+			in.receipt = max(in.receipt, between(e.receipt, e.confirmed))
+		}
+		if e.signal == "sent" {
+			in.way = max(in.way, between(e.stored, e.confirmed))
+		}
+	}
+	for i, in := range streams {
+		stream := r.config.mail.name(i)
+		r.report(question, fmt.Sprintf("%s: longest of the %d answers to a publish in %s", phase, in.copies, stream), in.publish, "s")
+		r.report(question, fmt.Sprintf("%s: longest answer to a receipt in %s", phase, stream), in.receipt, "s")
+		r.report(question, fmt.Sprintf("%s: longest way from the store to the receipt's answer in %s", phase, stream), in.way, "s")
+	}
+}
+
+// reportWhole tells the p99 over all of phases together, where judgeTimes compares each minute's: of the
+// publishes, of the receipts for their copies, and of those for old copies since from.
+func (r *plainRun) reportWhole(question, label string, from time.Time, phases ...string) {
+	var publishes, receipts, old []float64
+	for _, phase := range phases {
+		for _, e := range r.ledger.snapshot(phase) {
+			publishes = append(publishes, between(e.due, e.acked))
+			if !e.receipt.IsZero() {
+				receipts = append(receipts, between(e.receipt, e.confirmed))
+			}
+		}
+	}
+	r.rowsMu.Lock()
+	for _, l := range r.late {
+		if !l.sent.Before(from) {
+			old = append(old, between(l.sent, l.answered))
+		}
+	}
+	r.rowsMu.Unlock()
+	for _, each := range []struct {
+		what  string
+		times []float64
+	}{{"answers to a publish", publishes}, {"answers to a receipt for a new copy", receipts}, {"answers to a receipt for an old copy", old}} {
+		r.report(question, fmt.Sprintf("%s: p99 of %d %s", label, len(each.times), each.what), measure(each.times, 0, nil).P99Seconds, "s")
+	}
 }
 
 func (r *plainRun) judgeOthers(question, phase string, from, until time.Time) {
@@ -244,14 +340,16 @@ func (r *plainRun) judgeOthers(question, phase string, from, until time.Time) {
 func (r *plainRun) reportListings(question, phase string, from, until time.Time) {
 	r.rowsMu.Lock()
 	defer r.rowsMu.Unlock()
-	longest, count, subjects := 0.0, 0, 0
-	for _, l := range r.listings {
-		if !l.asked.Before(from) && l.asked.Before(until) {
-			longest, count, subjects = max(longest, between(l.asked, l.answered)), count+1, max(subjects, l.subjects)
+	for _, stream := range r.config.mail.names() {
+		longest, count, subjects := 0.0, 0, 0
+		for _, l := range r.listings {
+			if l.stream == stream && !l.asked.Before(from) && l.asked.Before(until) {
+				longest, count, subjects = max(longest, between(l.asked, l.answered)), count+1, max(subjects, l.subjects)
+			}
 		}
-	}
-	if count != 0 {
-		r.report(question, fmt.Sprintf("%s: longest of %d listings of every subject, at most %d of them", phase, count, subjects), longest, "s")
+		if count != 0 {
+			r.report(question, fmt.Sprintf("%s: longest of %d listings of every subject%s, at most %d of them", phase, count, r.config.mail.tell(" in ", stream), subjects), longest, "s")
+		}
 	}
 }
 
@@ -279,6 +377,18 @@ func (r *plainRun) reportLate(question, phase string, from, until time.Time) {
 	r.report(question, fmt.Sprintf("%s: worst minute's p99 of %d receipts for old copies", phase, count), worst, "s")
 	r.report(question, phase+": longest receipt for an old copy", longest, "s")
 	r.report(question, phase+": longest answer to a publish beside a receipt for an old copy", beside, "s")
+	if r.config.mail == 1 {
+		return
+	}
+	for _, stream := range r.config.mail.names() {
+		longest, count := 0.0, 0
+		for i, l := range late {
+			if r.config.mail.of(l.sid) == stream {
+				longest, count = max(longest, times[i].took), count+1
+			}
+		}
+		r.report(question, fmt.Sprintf("%s: longest of %d receipts for old copies in %s", phase, count, stream), longest, "s")
+	}
 }
 
 // judgeServers compares each server's resident memory with share of a production server's limit,
@@ -297,7 +407,7 @@ func (r *plainRun) judgeServers(question, phase string, from, until time.Time, s
 			elsewhere++
 		}
 	}
-	r.report(question, phase+": seconds in which the mailbox stream did not name n1 as its leader", float64(elsewhere), "s")
+	r.report(question, phase+": seconds in which "+r.config.mail.or("the", "a")+" mailbox stream did not name n1 as its leader", float64(elsewhere), "s")
 	r.atMost(question, phase+": largest resident memory of a server", resident/(1<<30), share*plainServerMemory/(1<<30), "GiB")
 	for i := range 3 {
 		mean, worst := processors(samples, i, span)
@@ -415,11 +525,11 @@ func (r *plainRun) judgePlaces(question, label string) {
 	held := r.holding(label)
 	ids := make(map[string]uint64, len(held))
 	away := 0
-	for seq, id := range held {
+	for at, id := range held {
 		if kind := plainKind(id); kind == 'u' || kind == 'o' {
 			away++
 		} else {
-			ids[id] = seq
+			ids[id] = at.seq
 		}
 	}
 	r.rowsMu.Lock()
@@ -504,27 +614,44 @@ func (r *plainRun) judgeClears(question, phase string, from, until time.Time) {
 	r.report(question, phase+": blocks between the first and the last copy of a branch, mean, by blocks of 8 MB", blocks/float64(len(clears)), "blocks")
 }
 
-// judgeHolding compares what the stream holds with what the program knows. A copy that a session was to
+// judgeHolding compares what the mailbox holds with what the program knows. A copy that a session was to
 // read is gone, and its own receipt removed it: a receipt that was sent once found the copy there. A
 // copy of a session that is away is there, unless a receipt for it was answered.
 func (r *plainRun) judgeHolding(question, label string) {
 	held := r.holding(label)
-	ids := make(map[string]uint64, len(held))
-	unread, old, undone := 0, 0, 0
+	ids := make(map[string]plainAt, len(held))
 	r.rowsMu.Lock()
 	ended := maps.Clone(r.ended)
 	r.rowsMu.Unlock()
-	for seq, id := range held {
+	// missing begins as every copy of a session that is away that has to be there.
+	type tally struct{ lost, kept, missing int }
+	streams := map[string]*tally{}
+	for _, stream := range r.config.mail.names() {
+		streams[stream] = &tally{}
+	}
+	for n := range r.config.unread {
+		if !ended[n] {
+			streams[r.config.mail.of(r.config.awaySession(n))].missing++
+		}
+	}
+	for i := range plainOldSessions {
+		streams[r.config.mail.of(oldSession(i))].missing++
+	}
+	undone := 0
+	for at, id := range held {
 		switch {
 		case plainKind(id) == 'u' && ended[r.config.unreadIndex(id)]:
 			undone++
-		case plainKind(id) == 'u':
-			unread++
-		case plainKind(id) == 'o':
-			old++
+			streams[at.stream].kept++
+		case plainKind(id) == 'u' || plainKind(id) == 'o':
+			streams[at.stream].missing--
 		default:
-			ids[id] = seq
+			ids[id] = at
 		}
+	}
+	missing := 0.0
+	for _, in := range streams {
+		missing += math.Abs(float64(in.missing))
 	}
 	lost, kept, repeated, late, unanswered, waiting, nothing := 0, undone, 0, 0, 0, 0, 0
 	r.rowsMu.Lock()
@@ -533,15 +660,15 @@ func (r *plainRun) judgeHolding(question, label string) {
 	for _, l := range olds {
 		if l.tries == 1 && l.ended == 0 && !l.answered.IsZero() && !l.position {
 			nothing++
-			r.event("%s: the only receipt for the old copy at %d removed none", label, l.seq)
+			r.event("%s: the only receipt for the old copy at %s removed none", label, r.config.mail.at(l.sid, l.seq))
 		}
 	}
 	for _, e := range r.ledger.snapshot("") {
-		seq, there := ids[e.id]
+		at, there := ids[e.id]
 		if e.receiptTries == 1 && e.ended == 0 && !e.position {
 			nothing++
 			if nothing <= 20 {
-				r.event("%s: the only receipt for %s of %s at %d removed none", label, e.id, e.sid, e.seq)
+				r.event("%s: the only receipt for %s of %s at %s removed none", label, e.id, e.sid, r.config.mail.at(e.sid, e.seq))
 			}
 		}
 		switch {
@@ -549,30 +676,32 @@ func (r *plainRun) judgeHolding(question, label string) {
 			unanswered++
 		case !there && !e.swept && (e.receipt.IsZero() || e.position):
 			lost++
+			streams[r.config.mail.of(e.sid)].lost++
 			if lost <= 20 {
-				r.event("%s: lost %s of %s at %d, stored %s, signal %s, read %d times", label, e.id, e.sid, e.seq, e.acked.UTC().Format(time.RFC3339Nano), e.signal, e.reads)
+				r.event("%s: lost %s of %s at %s, stored %s, signal %s, read %d times", label, e.id, e.sid, r.config.mail.at(e.sid, e.seq), e.acked.UTC().Format(time.RFC3339Nano), e.signal, e.reads)
 			}
 		case there && (e.swept || !e.confirmed.IsZero() && !e.position):
 			// A receipt can be answered while the stream is listed, so the leader has the last word.
 			ctx, cancel := context.WithTimeout(r.ctx, 10*time.Second)
-			_, _, err := plainGetAt(ctx, r.conns[0], seq)
+			_, _, err := plainGetAt(ctx, r.conns[0], r.config.mail, e.sid, at.seq)
 			cancel()
 			if errors.Is(err, errPlainNoCopy) {
 				late++
 				break
 			}
-			if seq > e.readSeq && e.publishTries > 1 {
+			if at.seq > e.readSeq && e.publishTries > 1 {
 				repeated++
 				break
 			}
 			kept++
+			streams[at.stream].kept++
 			if kept <= 20 {
-				r.event("%s: %s at %d is still there after the answer on its receipt; the leader's own answer: %v", label, e.id, seq, err)
+				r.event("%s: %s at %s is still there after the answer on its receipt; the leader's own answer: %v", label, e.id, r.config.mail.at(e.sid, at.seq), err)
 			}
 		case there && !e.position && !e.left:
 			waiting++
 			if waiting <= 20 {
-				r.event("%s: %s of %s at %d is there and unread, stored %s, signal %s", label, e.id, e.sid, e.seq, e.acked.UTC().Format(time.RFC3339Nano), e.signal)
+				r.event("%s: %s of %s at %s is there and unread, stored %s, signal %s", label, e.id, e.sid, r.config.mail.at(e.sid, e.seq), e.acked.UTC().Format(time.RFC3339Nano), e.signal)
 			}
 		}
 		delete(ids, e.id)
@@ -581,19 +710,29 @@ func (r *plainRun) judgeHolding(question, label string) {
 	r.atMost(question, label+": copies still there after the answer on their receipt", float64(kept), 0, "copies")
 	r.report(question, label+": copies that the server listed still had, and the leader no longer when it was asked again", float64(late), "copies")
 	r.report(question, label+": copies stored a second time after their receipt, since the publish had no answer in time and was sent again", float64(repeated), "copies")
-	r.atMost(question, label+": unread copies missing of the sessions that are away", math.Abs(float64(r.config.unread-len(ended)+plainOldSessions-unread-old)), 0, "copies")
+	r.atMost(question, label+": unread copies missing of the sessions that are away", missing, 0, "copies")
 	r.atMost(question, label+": deleted copies of the ageing that are there", float64(len(ids)), 0, "copies")
 	r.atMost(question, label+": copies lost between a read and their receipt, which removed none", float64(nothing), 0, "copies")
 	r.atMost(question, label+": copies that no session read, still there after the time for it", float64(waiting), 0, "copies")
 	r.report(question, label+": publishes that never had an answer and stored nothing", float64(unanswered), "copies")
+	if r.config.mail > 1 {
+		for _, stream := range r.config.mail.names() {
+			in := streams[stream]
+			r.report(question, label+": copies lost in "+stream, float64(in.lost), "copies")
+			r.report(question, label+": copies still there after their receipt in "+stream, float64(in.kept), "copies")
+			r.report(question, label+": unread copies missing in "+stream, math.Abs(float64(in.missing)), "copies")
+		}
+	}
 	r.judgeEachServer(question, label)
 }
 
-// judgeEachServer compares what each server itself says that it holds of the mailbox stream. The listing
+// judgeEachServer compares what each server itself says that it holds of each mailbox stream. The listing
 // reads one of the three, which the servers choose, so a copy that another one lost shows only here.
 func (r *plainRun) judgeEachServer(question, label string) {
 	r.t.Helper()
-	r.judgeEachServerOf(question, label, plainMail, "mailbox stream")
+	for _, stream := range r.config.mail.names() {
+		r.judgeEachServerOf(question, label+r.config.mail.tell(" ", stream), stream, "mailbox stream")
+	}
 }
 
 func (r *plainRun) judgeEachServerOf(question, label, name, called string) {
@@ -665,18 +804,23 @@ func (r *plainRun) writeMachine() {
 	}
 }
 
-func (r *plainRun) writeHolding(label string, info *jetstream.StreamInfo, held map[uint64]string) error {
+// writeHolding writes what the stream that info describes holds.
+func (r *plainRun) writeHolding(label string, info *jetstream.StreamInfo, held map[plainAt]string) error {
+	stream := info.Config.Name
+	label += r.config.mail.tell("-", stream)
 	if err := os.WriteFile(r.artifact("stream-"+label+".json"), must(json.MarshalIndent(info, "", "  ")), 0o644); err != nil {
 		return err
 	}
-	sequences := make([]uint64, 0, len(held))
-	for seq := range held {
-		sequences = append(sequences, seq)
+	sequences := make([]uint64, 0, info.State.Msgs)
+	for at := range held {
+		if at.stream == stream {
+			sequences = append(sequences, at.seq)
+		}
 	}
 	slices.Sort(sequences)
 	return r.writeRows("sequences-"+label+".tsv", "seq\tid", func(row func(string, ...any)) {
 		for _, seq := range sequences {
-			row("%d\t%s", seq, held[seq])
+			row("%d\t%s", seq, held[plainAt{stream, seq}])
 		}
 	})
 }
@@ -696,7 +840,8 @@ func (r *plainRun) writeRows(name, header string, rows func(row func(string, ...
 }
 
 // writeAll writes every row of the run and the report beside them. Times are nanoseconds of one
-// clock; an answer that never came is empty.
+// clock; an answer that never came is empty. Where the copies lie in several streams, the last column of
+// a row that has a sequence or a listing names the stream.
 func (r *plainRun) writeAll() {
 	at := func(t time.Time) string {
 		if t.IsZero() {
@@ -712,7 +857,8 @@ func (r *plainRun) writeAll() {
 	if r.config.stored {
 		keep(r.writePositions())
 	}
-	keep(r.writeRows("copies.tsv", "id\tsession\tphase\tseq\tdue\tpublish_answered\tpublish_tries\tsignal\tstored\tread_answered\tread_replica\treads\treceipt_sent\treceipt_answered\treceipt_replica\treceipt_tries\treceipt_unanswered\tpurged\tdelete_ns\tposition\tswept\tread_seq", func(row func(string, ...any)) {
+	in := r.config.mail.tell
+	keep(r.writeRows("copies.tsv", "id\tsession\tphase\tseq\tdue\tpublish_answered\tpublish_tries\tsignal\tstored\tread_answered\tread_replica\treads\treceipt_sent\treceipt_answered\treceipt_replica\treceipt_tries\treceipt_unanswered\tpurged\tdelete_ns\tposition\tswept\tread_seq"+in("\t", "stream"), func(row func(string, ...any)) {
 		for _, e := range r.ledger.snapshot("") {
 			took, seq := "", ""
 			if !e.confirmed.IsZero() {
@@ -721,7 +867,7 @@ func (r *plainRun) writeAll() {
 			if e.seq != 0 {
 				seq = fmt.Sprint(e.seq)
 			}
-			row("%s\t%s\t%s\t%s\t%s\t%s\t%d\t%s\t%s\t%s\t%s\t%d\t%s\t%s\t%s\t%d\t%d\t%d\t%s\t%t\t%t\t%d", e.id, e.sid, e.phase, seq, at(e.due), at(e.acked), e.publishTries, e.signal, at(e.stored), at(e.read), e.readReplica, e.reads, at(e.receipt), at(e.confirmed), e.receiptReplica, e.receiptTries, e.receiptTimeouts, e.ended, took, e.position, e.swept, e.readSeq)
+			row("%s\t%s\t%s\t%s\t%s\t%s\t%d\t%s\t%s\t%s\t%s\t%d\t%s\t%s\t%s\t%d\t%d\t%d\t%s\t%t\t%t\t%d%s", e.id, e.sid, e.phase, seq, at(e.due), at(e.acked), e.publishTries, e.signal, at(e.stored), at(e.read), e.readReplica, e.reads, at(e.receipt), at(e.confirmed), e.receiptReplica, e.receiptTries, e.receiptTimeouts, e.ended, took, e.position, e.swept, e.readSeq, in("\t", r.config.mail.of(e.sid)))
 		}
 	}))
 	r.rowsMu.Lock()
@@ -741,14 +887,14 @@ func (r *plainRun) writeAll() {
 			row("%s\t%.6f", at(q.due), q.took)
 		}
 	}))
-	keep(r.writeRows("listings.tsv", "asked\tanswered\tsubjects", func(row func(string, ...any)) {
+	keep(r.writeRows("listings.tsv", "asked\tanswered\tsubjects"+in("\t", "stream"), func(row func(string, ...any)) {
 		for _, l := range r.listings {
-			row("%s\t%s\t%d", at(l.asked), at(l.answered), l.subjects)
+			row("%s\t%s\t%d%s", at(l.asked), at(l.answered), l.subjects, in("\t", l.stream))
 		}
 	}))
-	keep(r.writeRows("late-receipts.tsv", "seq\tsent\tanswered\ttries\tpurged\tposition", func(row func(string, ...any)) {
+	keep(r.writeRows("late-receipts.tsv", "seq\tsent\tanswered\ttries\tpurged\tposition"+in("\t", "stream"), func(row func(string, ...any)) {
 		for _, l := range r.late {
-			row("%d\t%s\t%s\t%d\t%d\t%t", l.seq, at(l.sent), at(l.answered), l.tries, l.ended, l.position)
+			row("%d\t%s\t%s\t%d\t%d\t%t%s", l.seq, at(l.sent), at(l.answered), l.tries, l.ended, l.position, in("\t", r.config.mail.of(l.sid)))
 		}
 	}))
 	keep(r.writeRows("clears.tsv", "session\tdue\tanswered\ttries\tbefore\tunfinished\tlisted\tpurged\tlist_ns\tpurge_ns", func(row func(string, ...any)) {
@@ -770,6 +916,15 @@ func (r *plainRun) writeAll() {
 			}
 		}
 	}))
+	if r.config.mail > 1 {
+		keep(r.writeRows("streams.tsv", "at\tphase\tstream\tleader\tmessages\tbytes\tdeleted\tn1_file_bytes\tn2_file_bytes\tn3_file_bytes", func(row func(string, ...any)) {
+			for _, s := range r.samples {
+				for i, each := range s.streams {
+					row("%s\t%s\t%s\t%s\t%d\t%d\t%d\t%d\t%d\t%d", at(s.at), s.phase, r.config.mail.name(i), each.leader, each.messages, each.bytes, each.deleted, each.files[0], each.files[1], each.files[2])
+				}
+			}
+		}))
+	}
 	report := map[string]any{"checks": r.checks, "events": r.events, "asks_unanswered": r.timeouts.Load(), "ask_errors": r.askErrors.Load(), "busy_answers": r.busy.Load(), "error_answers": r.refused.Load(), "copies_read_unknown_to_the_program": r.ledger.unknown, "listed_and_gone_when_read": r.unfound.Load()}
 	keep(os.WriteFile(r.artifact("plain-report.json"), must(json.MarshalIndent(report, "", "  ")), 0o644))
 }

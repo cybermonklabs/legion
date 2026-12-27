@@ -52,7 +52,7 @@ var (
 	plainCopyBytes    = flag.Int("plain.copy-bytes", 3300, "bytes of a copy")
 	plainOldReceipts  = flag.Float64("plain.old-receipts", 1, "receipts a second, in every part of question 1, for copies that lie in the store since the ageing; 0 sends none")
 	plainOldFor       = flag.Duration("plain.old-receipts-for", 0, "how long the receipts for old copies are sent from the start of each part; 0 is all of it")
-	plainListAll      = flag.Duration("plain.list-all", 0, "time between two listings of every subject of the mailbox stream, in every part of question 1; 0 lists none")
+	plainListAll      = flag.Duration("plain.list-all", 0, "time between two listings of every subject of the mailbox stream, or of all mailbox streams one after another, in every part of question 1; 0 lists none")
 	plainOutage       = flag.Int("plain.outage", 40, "unread copies of each session that comes back in question 4: an hour of plain.copies")
 	plainSteady       = flag.Duration("plain.steady", 30*time.Minute, "time at plain.copies")
 	plainBusy         = flag.Duration("plain.busy", 2*time.Minute, "time at plain.busy-copies")
@@ -66,6 +66,7 @@ var (
 	plainHour         = flag.Int("plain.hour", 0, "confirmed copies that D2's store holds before it starts; 0 is an hour of plain.copies")
 	plainClears       = flag.Float64("plain.clears", 6, "purges a second over a whole branch in D2")
 	plainRampTime     = flag.Duration("plain.ramp", 2*time.Minute, "time at each of the rates above the busiest minutes, 750, 1,000 and 1,500 copies a second; 0 runs none")
+	plainStreams      = flag.Int("plain.streams", 1, "streams that the copies lie in, each session's in one of them by a hash of its name, and all led by n1; the questions positions and D2 take 1 alone")
 )
 
 type plainConfig struct {
@@ -79,6 +80,7 @@ type plainConfig struct {
 	rampTime                               time.Duration
 	busyCopies, busyMessages               float64
 	fault, receipt                         string
+	mail                                   plainMailbox
 	// small says that the store is too small for its files to show whether they grow.
 	small bool
 	// stored says that a receipt moves the stored position and that a read takes it from the store, and
@@ -105,6 +107,7 @@ type plainWait struct {
 
 // plainLate is one receipt for a copy that lay in the store since the ageing.
 type plainLate struct {
+	sid            string
 	seq            uint64
 	sent, answered time.Time
 	tries          int
@@ -290,12 +293,15 @@ func (r *plainRun) quietRead(first, answered time.Time) {
 
 func (r *plainRun) createStreams() {
 	r.t.Helper()
-	for _, config := range []jetstream.StreamConfig{
-		{Name: plainMail, Subjects: []string{plainMailPrefix + ">"}, Discard: jetstream.DiscardNew},
+	var configs []jetstream.StreamConfig
+	for i, stream := range r.config.mail.names() {
+		configs = append(configs, jetstream.StreamConfig{Name: stream, Subjects: []string{r.config.mail.prefix(i) + ">"}, Discard: jetstream.DiscardNew})
+	}
+	for _, config := range append(configs, []jetstream.StreamConfig{
 		{Name: plainMessages, Subjects: []string{"plain.msg.>"}, Duplicates: 2 * time.Minute},
 		{Name: plainState, Subjects: []string{"$KV.plain_state.>"}, MaxMsgsPerSubject: 1, AllowRollup: true, Discard: jetstream.DiscardNew},
 		{Name: plainPosition, Subjects: []string{"$KV.plain_position.>"}, MaxMsgsPerSubject: 1, AllowRollup: true, Discard: jetstream.DiscardNew},
-	} {
+	}...) {
 		config.Storage, config.Replicas = jetstream.FileStorage, 3
 		deadline := time.Now().Add(time.Minute)
 		for {
@@ -312,13 +318,28 @@ func (r *plainRun) createStreams() {
 		}
 	}
 	r.place()
+	if r.config.mail > 1 {
+		present, away := make([]int, r.config.mail), make([]int, r.config.mail)
+		for i := range r.config.present {
+			present[r.config.mail.index(presentSession(i))]++
+		}
+		for i := range r.config.away {
+			away[r.config.mail.index(plainAwayName(i))]++
+		}
+		r.event("n1 leads all %d mailbox streams, %s; in this order they hold the copies of %v sessions that are present and of %v that are away", r.config.mail, strings.Join(r.config.mail.names(), ", "), present, away)
+	}
 }
 
-// place moves the lead of each stream to a server of its own, the mailbox stream's and the position
-// bucket's to the first, and waits until every copy is current.
+// place moves the lead of each stream to a server of its own, but that of every mailbox stream and of the
+// position bucket to the first, and waits until every copy is current. One server that leads all mailbox
+// streams is the harder case than several that share them.
 func (r *plainRun) place() {
 	r.t.Helper()
-	for stream, want := range map[string]string{plainMail: "n1", plainPosition: "n1", plainMessages: "n2", plainState: "n3"} {
+	leaders := map[string]string{plainPosition: "n1", plainMessages: "n2", plainState: "n3"}
+	for _, stream := range r.config.mail.names() {
+		leaders[stream] = "n1"
+	}
+	for stream, want := range leaders {
 		deadline := time.Now().Add(5 * time.Minute)
 		for {
 			info, err := r.info(stream)
@@ -358,7 +379,7 @@ func (r *plainRun) info(stream string) (*jetstream.StreamInfo, error) {
 
 // message is the copy id of sid, which the stream stores only while its subject is empty.
 func (r *plainRun) message(sid, id string) *natsgo.Msg {
-	msg := natsgo.NewMsg(plainSubject(sid, id))
+	msg := natsgo.NewMsg(r.config.mail.subject(sid, id))
 	msg.Header.Set(plainIDHeader, id)
 	msg.Header.Set(natsgo.ExpectedLastSubjSeqHdr, "0")
 	msg.Data = plainLetters[:r.config.copyBytes]
@@ -377,7 +398,7 @@ var plainLetters = func() []byte {
 func presentSession(i int) string { return fmt.Sprintf("present%06d", i) }
 
 // awaySession is the session of the nth unread copy. The first plainOldSessions sessions that are
-// away hold one copy each, at the very start of the stream, and none of the others.
+// away hold one copy each, at the very start of their stream, and none of the others.
 func (c plainConfig) awaySession(n int) string {
 	return fmt.Sprintf("away%06d", plainOldSessions+n%(c.away-plainOldSessions))
 }
@@ -417,8 +438,8 @@ func (r *plainRun) age() {
 		unread int
 	}
 	type stored struct {
-		subject string
-		seq     uint64
+		stream, subject string
+		seq             uint64
 	}
 	pending, doomed := make(chan sent, 4000), make(chan stored, 100_000)
 	var failures atomic.Uint64
@@ -431,7 +452,7 @@ func (r *plainRun) age() {
 				for copied := range doomed {
 					for try := 0; ; try++ {
 						ctx, cancel := context.WithTimeout(r.ctx, 20*time.Second)
-						_, err := plainEnd(ctx, conn, r.config.receipt, copied.subject, copied.seq)
+						_, err := plainEnd(ctx, conn, r.config.receipt, copied.stream, copied.subject, copied.seq)
 						cancel()
 						if err == nil {
 							break
@@ -451,7 +472,7 @@ func (r *plainRun) age() {
 			select {
 			case ack := <-s.future.Ok():
 				if s.unread < 0 {
-					doomed <- stored{s.future.Msg().Subject, ack.Sequence}
+					doomed <- stored{ack.Stream, s.future.Msg().Subject, ack.Sequence}
 				} else {
 					r.unread[s.unread] = ack.Sequence
 				}
@@ -525,7 +546,7 @@ func (r *plainRun) startReplicas(n int) {
 		r.started++
 		name := fmt.Sprintf("replica%02d", r.started)
 		replica := startPlainProcess(r.t, name, "TestPlainReplicaProcess", r.artifacts,
-			"PLAIN_REPLICA="+name, "PLAIN_URLS="+r.cluster.urls(), "PLAIN_FAULT="+r.config.fault, "PLAIN_RECEIPT="+r.config.receipt, "GOMAXPROCS=2")
+			"PLAIN_REPLICA="+name, "PLAIN_URLS="+r.cluster.urls(), "PLAIN_FAULT="+r.config.fault, "PLAIN_RECEIPT="+r.config.receipt, "PLAIN_STREAMS="+strconv.Itoa(int(r.config.mail)), "GOMAXPROCS=2")
 		r.replicasMu.Lock()
 		r.replicas = append(r.replicas, replica)
 		r.replicasMu.Unlock()
@@ -627,13 +648,13 @@ func (r *plainRun) writeCopy(phase, sid string, due time.Time, signal bool) {
 	for try := 1; r.ctx.Err() == nil && time.Since(due) < 5*time.Minute; try++ {
 		n := rand.IntN(len(r.streams))
 		wait, cancel := context.WithTimeout(r.ctx, 5*time.Second)
-		r.outstanding.begin(entry.id)
+		r.outstanding.begin(entry.id, r.config.mail.of(sid))
 		ack, err := r.streams[n].PublishMsg(wait, msg)
 		r.outstanding.end(entry.id)
 		var refused *jetstream.APIError
 		if errors.As(err, &refused) && (refused.ErrorCode == 10071 || refused.ErrorCode == 10164) {
 			var stored plainCopy
-			if stored, _, err = plainGetOf(wait, r.conns[n], plainSubject(sid, entry.id)); err == nil {
+			if stored, _, err = plainGetOf(wait, r.conns[n], r.config.mail, sid, msg.Subject); err == nil {
 				ack = &jetstream.PubAck{Sequence: stored.Seq}
 			}
 		}
@@ -669,76 +690,92 @@ func (r *plainRun) settleWithin(wait time.Duration) {
 	r.event("%d stored copies have no answer on a receipt", r.ledger.unconfirmed(""))
 }
 
-// holding is what the mailbox stream holds: each sequence with the id of its copy.
-func (r *plainRun) holding(label string) map[uint64]string {
+// plainAt is the place of a copy in the store. Each stream counts its sequences on its own.
+type plainAt struct {
+	stream string
+	seq    uint64
+}
+
+// holding is what the mailbox holds, in all of its streams: each place with the id of its copy.
+func (r *plainRun) holding(label string) map[plainAt]string {
 	r.t.Helper()
-	info, err := r.info(plainMail)
+	held := map[plainAt]string{}
+	for _, stream := range r.config.mail.names() {
+		r.addHolding(label, stream, held)
+	}
+	return held
+}
+
+func (r *plainRun) addHolding(label, stream string, held map[plainAt]string) {
+	r.t.Helper()
+	called := "mailbox stream" + r.config.mail.tell(" ", stream)
+	info, err := r.info(stream)
 	if err != nil {
-		r.t.Fatalf("read the mailbox stream: %v", err)
+		r.t.Fatalf("read the %s: %v", called, err)
 	}
 	state := info.State
-	r.event("%s: the mailbox stream holds %d copies in %d bytes, from %d to %d, with %d deleted between them", label, state.Msgs, state.Bytes, state.FirstSeq, state.LastSeq, state.NumDeleted)
-	held := make(map[uint64]string, state.Msgs)
-	consumer, err := r.streams[1].OrderedConsumer(r.ctx, plainMail, jetstream.OrderedConsumerConfig{HeadersOnly: true})
+	r.event("%s: the %s holds %d copies in %d bytes, from %d to %d, with %d deleted between them", label, called, state.Msgs, state.Bytes, state.FirstSeq, state.LastSeq, state.NumDeleted)
+	consumer, err := r.streams[1].OrderedConsumer(r.ctx, stream, jetstream.OrderedConsumerConfig{HeadersOnly: true})
 	if err != nil {
-		r.t.Fatalf("list the mailbox stream: %v", err)
+		r.t.Fatalf("list the %s: %v", called, err)
 	}
 	if state.Msgs != 0 {
 		messages, err := consumer.Messages(jetstream.PullMaxMessages(5000))
 		if err != nil {
-			r.t.Fatalf("list the mailbox stream: %v", err)
+			r.t.Fatalf("list the %s: %v", called, err)
 		}
 		for {
 			msg, err := messages.Next()
 			if err != nil {
-				r.t.Fatalf("list the mailbox stream after %d copies: %v", len(held), err)
+				r.t.Fatalf("list the %s after %d copies: %v", called, len(held), err)
 			}
 			meta := must(msg.Metadata())
-			_, held[meta.Sequence.Stream] = parsePlain(msg.Subject())
+			_, held[plainAt{stream, meta.Sequence.Stream}] = r.config.mail.parse(msg.Subject())
 			if meta.NumPending == 0 {
 				break
 			}
 		}
 		messages.Stop()
 	}
-	r.requireNoConsumer()
+	r.requireNoConsumer(stream)
 	if err := r.writeHolding(label, info, held); err != nil {
 		r.t.Fatal(err)
 	}
-	return held
 }
 
-// requireNoConsumer removes the consumer that a listing of the mailbox stream leaves, since each purge
-// passes over every consumer of its stream, and fails the run unless the stream then has none.
-func (r *plainRun) requireNoConsumer() {
+// requireNoConsumer removes the consumer that a listing of the mailbox stream called name leaves, since
+// each purge passes over every consumer of its stream, and fails the run unless the stream then has none.
+func (r *plainRun) requireNoConsumer(name string) {
 	r.t.Helper()
 	deadline := time.Now().Add(30 * time.Second)
 	for {
 		ctx, cancel := context.WithTimeout(r.ctx, 5*time.Second)
-		stream, err := r.streams[1].Stream(ctx, plainMail)
+		stream, err := r.streams[1].Stream(ctx, name)
 		if err == nil {
 			for name := range stream.ConsumerNames(ctx).Name() {
 				_ = stream.DeleteConsumer(ctx, name)
 			}
 		}
 		cancel()
-		if info, err := r.info(plainMail); err == nil && info.State.Consumers == 0 {
+		if info, err := r.info(name); err == nil && info.State.Consumers == 0 {
 			return
 		}
 		if time.Now().After(deadline) {
-			r.t.Fatal("the mailbox stream still has a consumer 30 seconds after its listing")
+			r.t.Fatalf("the mailbox stream%s still has a consumer 30 seconds after its listing", r.config.mail.tell(" ", name))
 		}
 		time.Sleep(200 * time.Millisecond)
 	}
 }
 
 type plainListing struct {
+	stream          string
 	asked, answered time.Time
 	subjects        int
 }
 
-// listAll asks the leader for every subject of the mailbox stream each plain.list-all until ctx ends,
-// over a connection of its own, so that its long answer delays no other one on the way.
+// listAll asks the leader for every subject of the mailbox stream, or of all of them one after another,
+// each plain.list-all until ctx ends, over a connection of its own, so that its long answer delays no
+// other one on the way.
 func (r *plainRun) listAll(ctx context.Context) {
 	if *plainListAll == 0 {
 		return
@@ -753,29 +790,31 @@ func (r *plainRun) listAll(ctx context.Context) {
 			return
 		case <-ticker.C:
 		}
-		listing := plainListing{asked: time.Now()}
-		for listing.answered.IsZero() {
-			var page struct {
-				Total int `json:"total"`
-				State struct {
-					Subjects map[string]uint64 `json:"subjects"`
-				} `json:"state"`
+		for _, stream := range r.config.mail.names() {
+			listing := plainListing{stream: stream, asked: time.Now()}
+			for listing.answered.IsZero() {
+				var page struct {
+					Total int `json:"total"`
+					State struct {
+						Subjects map[string]uint64 `json:"subjects"`
+					} `json:"state"`
+				}
+				wait, cancel := context.WithTimeout(r.ctx, time.Minute)
+				err := plainAPI(wait, conn, "STREAM.INFO."+stream, map[string]any{"subjects_filter": ">", "offset": listing.subjects}, &page)
+				cancel()
+				if err != nil {
+					r.event("a listing of the mailbox stream's subjects%s answered an error: %v", r.config.mail.tell(" in ", stream), err)
+					break
+				}
+				listing.subjects += len(page.State.Subjects)
+				if len(page.State.Subjects) == 0 || listing.subjects >= page.Total {
+					listing.answered = time.Now()
+				}
 			}
-			wait, cancel := context.WithTimeout(r.ctx, time.Minute)
-			err := plainAPI(wait, conn, "STREAM.INFO."+plainMail, map[string]any{"subjects_filter": ">", "offset": listing.subjects}, &page)
-			cancel()
-			if err != nil {
-				r.event("a listing of the mailbox stream's subjects answered an error: %v", err)
-				break
-			}
-			listing.subjects += len(page.State.Subjects)
-			if len(page.State.Subjects) == 0 || listing.subjects >= page.Total {
-				listing.answered = time.Now()
-			}
+			r.rowsMu.Lock()
+			r.listings = append(r.listings, listing)
+			r.rowsMu.Unlock()
 		}
-		r.rowsMu.Lock()
-		r.listings = append(r.listings, listing)
-		r.rowsMu.Unlock()
 	}
 }
 
@@ -812,8 +851,8 @@ func (r *plainRun) lateReceipts(ctx context.Context) {
 		}
 		r.rowsMu.Unlock()
 		id := plainID(r.config.unreadPlace(n), 'u')
-		row := plainLate{seq: r.unread[n], sent: time.Now(), position: r.position.Load()}
-		request := encodePlain(plainReceiptRequest{SID: r.config.awaySession(n), plainCopy: plainCopy{Seq: row.seq, ID: id}, Position: row.position})
+		row := plainLate{sid: r.config.awaySession(n), seq: r.unread[n], sent: time.Now(), position: r.position.Load()}
+		request := encodePlain(plainReceiptRequest{SID: row.sid, plainCopy: plainCopy{Seq: row.seq, ID: id}, Position: row.position})
 		for try := 0; try < 60 && row.answered.IsZero() && r.ctx.Err() == nil; try++ {
 			row.tries++
 			var answer plainReceiptAnswer
@@ -949,18 +988,20 @@ func (r *plainRun) clearBranch(n int, due time.Time) {
 	}
 }
 
-// stopServer stops the server that leads the mailbox stream while the load goes on, with kill as a
-// crash does, starts it again on its store, and answers the moments of the stop, of the start and of every copy being current.
+// stopServer stops the server that leads the mailbox stream, or all of them, while the load goes on, with
+// kill as a crash does, starts it again on its store, and answers the moments of the stop, of the start
+// and of every copy being current.
 func (r *plainRun) stopServer(kill bool) (stopped, started, current time.Time) {
 	r.t.Helper()
+	led := r.config.mail.or("the mailbox stream", fmt.Sprintf("all %d mailbox streams", r.config.mail))
 	leader := r.cluster.running()[0]
 	stopped = time.Now()
 	if kill {
 		leader.signal(r.t, syscall.SIGKILL)
 		<-leader.ended
-		r.event("n1, which led the mailbox stream, is killed")
+		r.event("n1, which led %s, is killed", led)
 	} else {
-		r.event("n1, which leads the mailbox stream, is asked to stop")
+		r.event("n1, which leads %s, is asked to stop", led)
 		leader.stop(r.t)
 		r.event("n1 has ended")
 	}
@@ -968,17 +1009,20 @@ func (r *plainRun) stopServer(kill bool) (stopped, started, current time.Time) {
 	started = time.Now()
 	r.event("n1 starts again")
 	r.cluster.startMember(r.t, 0)
-	for deadline := time.Now().Add(20 * time.Minute); ; time.Sleep(250 * time.Millisecond) {
-		info, err := r.info(plainMail)
-		if err == nil && info.Cluster != nil && info.Cluster.Leader != "" && currentCopies(info) == 2 {
-			break
-		}
-		if time.Now().After(deadline) {
-			r.t.Fatalf("not every copy of the mailbox stream is current 20 minutes after the start: %+v, %v", info, err)
+	deadline := time.Now().Add(20 * time.Minute)
+	for _, stream := range r.config.mail.names() {
+		for ; ; time.Sleep(250 * time.Millisecond) {
+			info, err := r.info(stream)
+			if err == nil && info.Cluster != nil && info.Cluster.Leader != "" && currentCopies(info) == 2 {
+				break
+			}
+			if time.Now().After(deadline) {
+				r.t.Fatalf("not every copy of %s is current 20 minutes after the start: %+v, %v", led, info, err)
+			}
 		}
 	}
 	current = time.Now()
-	r.event("every copy of the mailbox stream is current")
+	r.event("every copy of %s is current", led)
 	return stopped, started, current
 }
 

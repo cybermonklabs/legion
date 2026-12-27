@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"hash/fnv"
 	"io"
 	"maps"
 	"os"
@@ -159,12 +160,67 @@ func plainRequest(ctx context.Context, nc *natsgo.Conn, subject string, request,
 	return json.Unmarshal(reply.Data, answer)
 }
 
-// plainSubject is the subject of the copy id of sid. Each copy has one of its own.
-func plainSubject(sid, id string) string { return plainMailPrefix + sid + "." + id }
+// plainMailbox is how many streams the copies lie in. All copies of one session lie in one of them.
+type plainMailbox int
 
-// parsePlain is the session and the id that the subject of a copy names.
-func parsePlain(subject string) (sid, id string) {
+// or is one where the copies lie in one stream, and several where they lie in more.
+func (m plainMailbox) or(one, several string) string {
+	if m == 1 {
+		return one
+	}
+	return several
+}
+
+// tell is the name of stream behind before, and nothing where there is one stream alone.
+func (m plainMailbox) tell(before, stream string) string { return m.or("", before+stream) }
+
+func (m plainMailbox) name(i int) string {
+	if m == 1 {
+		return plainMail
+	}
+	return fmt.Sprintf("%s_%d", plainMail, i+1)
+}
+
+func (m plainMailbox) names() []string {
+	names := make([]string, m)
+	for i := range names {
+		names[i] = m.name(i)
+	}
+	return names
+}
+
+// prefix is what the subject of every copy in the ith stream begins with.
+func (m plainMailbox) prefix(i int) string {
+	if m == 1 {
+		return plainMailPrefix
+	}
+	return fmt.Sprintf("%s%d.", plainMailPrefix, i+1)
+}
+
+// index is the stream of the copies of sid, by the hash that nats-server's own partition of a subject
+// takes.
+func (m plainMailbox) index(sid string) int {
+	hash := fnv.New32a()
+	_, _ = io.WriteString(hash, sid)
+	return int(hash.Sum32() % uint32(m))
+}
+
+func (m plainMailbox) of(sid string) string { return m.name(m.index(sid)) }
+
+// at is the sequence of a copy of sid as an event tells it.
+func (m plainMailbox) at(sid string, seq uint64) string {
+	return fmt.Sprintf("%d%s", seq, m.tell(" of ", m.of(sid)))
+}
+
+// subject is the subject of the copy id of sid. Each copy has one of its own.
+func (m plainMailbox) subject(sid, id string) string { return m.prefix(m.index(sid)) + sid + "." + id }
+
+// parse is the session and the id that the subject of a copy names.
+func (m plainMailbox) parse(subject string) (sid, id string) {
 	sid, id, _ = strings.Cut(strings.TrimPrefix(subject, plainMailPrefix), ".")
+	if m > 1 {
+		sid, id, _ = strings.Cut(id, ".")
+	}
 	return sid, id
 }
 
@@ -177,17 +233,17 @@ func plainID(place uint64, kind byte) string {
 
 func plainKind(id string) byte { return id[21] }
 
-// plainGetAt and plainGetOf read one message of the mailbox stream at the stream's leader: the one at
-// seq, and the one on subject.
-func plainGetAt(ctx context.Context, nc *natsgo.Conn, seq uint64) (stored plainCopy, sid string, err error) {
-	return plainGet(ctx, nc, map[string]any{"seq": seq})
+// plainGetAt and plainGetOf read one message at the leader of the stream that holds the copies of sid:
+// the one at seq, and the one on subject. owner is the session that the message names.
+func plainGetAt(ctx context.Context, nc *natsgo.Conn, mail plainMailbox, sid string, seq uint64) (stored plainCopy, owner string, err error) {
+	return plainGet(ctx, nc, mail, sid, map[string]any{"seq": seq})
 }
 
-func plainGetOf(ctx context.Context, nc *natsgo.Conn, subject string) (stored plainCopy, sid string, err error) {
-	return plainGet(ctx, nc, map[string]any{"last_by_subj": subject})
+func plainGetOf(ctx context.Context, nc *natsgo.Conn, mail plainMailbox, sid, subject string) (stored plainCopy, owner string, err error) {
+	return plainGet(ctx, nc, mail, sid, map[string]any{"last_by_subj": subject})
 }
 
-func plainGet(ctx context.Context, nc *natsgo.Conn, request map[string]any) (stored plainCopy, sid string, err error) {
+func plainGet(ctx context.Context, nc *natsgo.Conn, mail plainMailbox, sid string, request map[string]any) (stored plainCopy, owner string, err error) {
 	var answer struct {
 		Message struct {
 			Subject string    `json:"subject"`
@@ -196,7 +252,7 @@ func plainGet(ctx context.Context, nc *natsgo.Conn, request map[string]any) (sto
 			Time    time.Time `json:"time"`
 		} `json:"message"`
 	}
-	err = plainAPI(ctx, nc, "STREAM.MSG.GET."+plainMail, request, &answer)
+	err = plainAPI(ctx, nc, "STREAM.MSG.GET."+mail.of(sid), request, &answer)
 	var refused *plainAPIError
 	if errors.As(err, &refused) && refused.ErrCode == 10037 {
 		return plainCopy{}, "", errPlainNoCopy
@@ -204,26 +260,26 @@ func plainGet(ctx context.Context, nc *natsgo.Conn, request map[string]any) (sto
 	if err != nil {
 		return plainCopy{}, "", err
 	}
-	sid, id := parsePlain(answer.Message.Subject)
-	return plainCopy{Seq: answer.Message.Seq, ID: id, Stored: answer.Message.Time, Data: answer.Message.Data}, sid, nil
+	owner, id := mail.parse(answer.Message.Subject)
+	return plainCopy{Seq: answer.Message.Seq, ID: id, Stored: answer.Message.Time, Data: answer.Message.Data}, owner, nil
 }
 
-// plainList is the subjects on which the stream holds a copy of sid.
-func plainList(ctx context.Context, nc *natsgo.Conn, sid string) (map[string]uint64, error) {
+// plainList is the subjects on which the store holds a copy of sid.
+func plainList(ctx context.Context, nc *natsgo.Conn, mail plainMailbox, sid string) (map[string]uint64, error) {
 	var answer struct {
 		State struct {
 			Subjects map[string]uint64 `json:"subjects"`
 		} `json:"state"`
 	}
-	err := plainAPI(ctx, nc, "STREAM.INFO."+plainMail, map[string]string{"subjects_filter": plainSubject(sid, ">")}, &answer)
+	err := plainAPI(ctx, nc, "STREAM.INFO."+mail.of(sid), map[string]string{"subjects_filter": mail.subject(sid, ">")}, &answer)
 	return answer.State.Subjects, err
 }
 
-// plainEnd removes the copy at seq on subject, and answers how many it removed. By its form it is one
-// purge of that subject up to and with seq, or a delete of that sequence.
-func plainEnd(ctx context.Context, nc *natsgo.Conn, form, subject string, seq uint64) (ended uint64, err error) {
+// plainEnd removes the copy at seq of stream on subject, and answers how many it removed. By its form it
+// is one purge of that subject up to and with seq, or a delete of that sequence.
+func plainEnd(ctx context.Context, nc *natsgo.Conn, form, stream, subject string, seq uint64) (ended uint64, err error) {
 	if form == plainByDelete {
-		if err := plainDelete(ctx, nc, seq); isGone(err) {
+		if err := plainDelete(ctx, nc, stream, seq); isGone(err) {
 			return 0, nil
 		} else if err != nil {
 			return 0, err
@@ -233,7 +289,7 @@ func plainEnd(ctx context.Context, nc *natsgo.Conn, form, subject string, seq ui
 	var answer struct {
 		Purged uint64 `json:"purged"`
 	}
-	err = plainAPI(ctx, nc, "STREAM.PURGE."+plainMail, map[string]any{"filter": subject, "seq": seq + 1}, &answer)
+	err = plainAPI(ctx, nc, "STREAM.PURGE."+stream, map[string]any{"filter": subject, "seq": seq + 1}, &answer)
 	return answer.Purged, err
 }
 
@@ -243,8 +299,8 @@ func isGone(err error) bool {
 	return errors.As(err, &refused) && refused.ErrCode == 10043
 }
 
-func plainDelete(ctx context.Context, nc *natsgo.Conn, seq uint64) error {
-	return plainAPI(ctx, nc, "STREAM.MSG.DELETE."+plainMail, map[string]any{"seq": seq, "no_erase": true}, nil)
+func plainDelete(ctx context.Context, nc *natsgo.Conn, stream string, seq uint64) error {
+	return plainAPI(ctx, nc, "STREAM.MSG.DELETE."+stream, map[string]any{"seq": seq, "no_erase": true}, nil)
 }
 
 // plainFault is what a replica does wrong on purpose, for the run that shows that the program sees
@@ -262,6 +318,7 @@ type plainReplica struct {
 	name  string
 	nc    *natsgo.Conn
 	form  string
+	mail  plainMailbox
 	fault plainFault
 	slots chan struct{}
 	held  atomic.Int64
@@ -273,7 +330,7 @@ func TestPlainReplicaProcess(t *testing.T) {
 	if name == "" {
 		return
 	}
-	r := &plainReplica{name: name, form: os.Getenv("PLAIN_RECEIPT"), slots: make(chan struct{}, plainHandlers)}
+	r := &plainReplica{name: name, form: os.Getenv("PLAIN_RECEIPT"), mail: plainMailbox(must(strconv.Atoi(os.Getenv("PLAIN_STREAMS")))), slots: make(chan struct{}, plainHandlers)}
 	if kind, every, ok := strings.Cut(os.Getenv("PLAIN_FAULT"), ":"); ok {
 		n := must(strconv.ParseUint(every, 10, 64))
 		switch kind {
@@ -344,7 +401,7 @@ func (r *plainReplica) admit(serve func(context.Context, *natsgo.Msg) any) natsg
 }
 
 // read answers the session's copies that it does not hold, in the order of their names. It asks the
-// stream's leader for the list of the session's subjects, and then for each copy by its own subject.
+// leader of its stream for the list of the session's subjects, and then for each copy by its own subject.
 func (r *plainReplica) read(ctx context.Context, msg *natsgo.Msg) any {
 	answer := plainReadAnswer{Replica: r.name, Copies: []plainCopy{}}
 	fail := func(err error) any { return plainReadAnswer{Replica: r.name, Error: err.Error()} }
@@ -358,20 +415,20 @@ func (r *plainReplica) read(ctx context.Context, msg *natsgo.Msg) any {
 			return fail(err)
 		}
 	}
-	listed, err := plainList(ctx, r.nc, request.SID)
+	listed, err := plainList(ctx, r.nc, r.mail, request.SID)
 	if err != nil {
 		return fail(err)
 	}
 	for _, id := range request.Held {
-		delete(listed, plainSubject(request.SID, id))
+		delete(listed, r.mail.subject(request.SID, id))
 	}
 	if request.Place != "" {
-		place := plainSubject(request.SID, request.Place)
+		place := r.mail.subject(request.SID, request.Place)
 		maps.DeleteFunc(listed, func(name string, _ uint64) bool { return name <= place })
 	}
 	if request.Stored {
 		maps.DeleteFunc(listed, func(name string, _ uint64) bool {
-			_, id := parsePlain(name)
+			_, id := r.mail.parse(name)
 			return plainPlaceOf(id) <= answer.Mark.Place
 		})
 	}
@@ -380,7 +437,7 @@ func (r *plainReplica) read(ctx context.Context, msg *natsgo.Msg) any {
 		names, answer.More = names[:plainPageMax], true
 	}
 	for _, name := range names {
-		stored, _, err := plainGetOf(ctx, r.nc, name)
+		stored, _, err := plainGetOf(ctx, r.nc, r.mail, request.SID, name)
 		if errors.Is(err, errPlainNoCopy) {
 			answer.Unfound++
 			continue
@@ -391,7 +448,7 @@ func (r *plainReplica) read(ctx context.Context, msg *natsgo.Msg) any {
 		answer.Copies = append(answer.Copies, stored)
 	}
 	if n := len(answer.Copies); r.fault.lose != 0 && n != 0 && r.fault.pages.Add(1)%r.fault.lose == 0 {
-		_ = plainDelete(ctx, r.nc, answer.Copies[n-1].Seq)
+		_ = plainDelete(ctx, r.nc, r.mail.of(request.SID), answer.Copies[n-1].Seq)
 		answer.Copies = answer.Copies[:n-1]
 	}
 	return answer
@@ -411,7 +468,7 @@ func (r *plainReplica) receipt(ctx context.Context, msg *natsgo.Msg) any {
 		return r.move(ctx, request)
 	}
 	if r.form == plainByDelete {
-		stored, sid, err := plainGetAt(ctx, r.nc, request.Seq)
+		stored, sid, err := plainGetAt(ctx, r.nc, r.mail, request.SID, request.Seq)
 		if errors.Is(err, errPlainNoCopy) {
 			return answer
 		}
@@ -433,7 +490,7 @@ func (r *plainReplica) receipt(ctx context.Context, msg *natsgo.Msg) any {
 		if r.fault.slow != 0 && n%r.fault.slow == 0 {
 			time.Sleep(1500 * time.Millisecond)
 		}
-		answer.Ended, err = plainEnd(ctx, r.nc, r.form, plainSubject(request.SID, request.ID), request.Seq)
+		answer.Ended, err = plainEnd(ctx, r.nc, r.form, r.mail.of(request.SID), r.mail.subject(request.SID, request.ID), request.Seq)
 	}
 	answer.Took = time.Since(began)
 	if err != nil {
@@ -451,7 +508,7 @@ func (r *plainReplica) clear(ctx context.Context, msg *natsgo.Msg) any {
 	if err == nil {
 		began := time.Now()
 		var listed map[string]uint64
-		listed, err = plainList(ctx, r.nc, request.SID)
+		listed, err = plainList(ctx, r.nc, r.mail, request.SID)
 		answer.Listed, answer.ListTook = len(listed), time.Since(began)
 	}
 	if err == nil {
@@ -463,7 +520,7 @@ func (r *plainReplica) clear(ctx context.Context, msg *natsgo.Msg) any {
 			Purged uint64 `json:"purged"`
 		}
 		began := time.Now()
-		err = plainAPI(ctx, r.nc, "STREAM.PURGE."+plainMail, map[string]any{"filter": plainSubject(request.SID, ">"), "seq": before}, &purged)
+		err = plainAPI(ctx, r.nc, "STREAM.PURGE."+r.mail.of(request.SID), map[string]any{"filter": r.mail.subject(request.SID, ">"), "seq": before}, &purged)
 		answer.Ended, answer.Took = purged.Purged, time.Since(began)
 	}
 	if err != nil {

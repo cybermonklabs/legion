@@ -242,7 +242,7 @@ func (r *plainRun) readOldCopies(ctx context.Context) {
 			row := plainOldRead{seq: r.unread[copied], asked: time.Now(), idle: idle}
 			wait, cancel := context.WithTimeout(r.ctx, time.Minute)
 			defer cancel()
-			stored, _, err := plainGetAt(wait, r.conns[rand.IntN(len(r.conns))], row.seq)
+			stored, _, err := plainGetAt(wait, r.conns[rand.IntN(len(r.conns))], r.config.mail, r.config.awaySession(copied), row.seq)
 			row.wrong = errors.Is(err, errPlainNoCopy) || err == nil && stored.ID != plainID(r.config.unreadPlace(copied), 'u')
 			if err == nil {
 				row.answered = time.Now()
@@ -686,14 +686,14 @@ func (r *plainRun) judgeMarks(question, label string, from time.Time) {
 	// The listing asks one of the three servers, so the leader has the last word on a missing copy.
 	late := 0
 	there := func(id, sid string, seq uint64) bool {
-		if held[seq] == id {
+		if held[plainAt{r.config.mail.of(sid), seq}] == id {
 			return true
 		}
 		var err error
 		var stored plainCopy
 		for range 5 {
 			ctx, cancel := context.WithTimeout(r.ctx, 10*time.Second)
-			stored, _, err = plainGetAt(ctx, r.conns[0], seq)
+			stored, _, err = plainGetAt(ctx, r.conns[0], r.config.mail, sid, seq)
 			cancel()
 			if err == nil && stored.ID == id {
 				late++
@@ -826,6 +826,7 @@ func (r *plainRun) writePositions() error {
 // time of that write does not, and with one that answers a receipt in a thousand and stores nothing a
 // confirmed copy comes back.
 func TestPlainMailWithPositionsSeesAFault(t *testing.T) {
+	requireOneStream(t, "positions")
 	for _, row := range []struct {
 		name, fault string
 		fails       []string
@@ -845,7 +846,7 @@ func TestPlainMailWithPositionsSeesAFault(t *testing.T) {
 				unread: 4_000, present: 300, away: 60, replicas: 8,
 				steady: time.Minute, busy: 20 * time.Second, after: 20 * time.Second,
 				copies: 40, copyBytes: 1670, messageBytes: 1670, messages: 20, state: 50, busyCopies: 100, busyMessages: 40, fault: row.fault, receipt: plainByPurge, small: true,
-				agedPositions: 100_000, stored: true, oldReads: 1,
+				agedPositions: 100_000, stored: true, oldReads: 1, mail: 1,
 			}, artifactDir(t)+"/positions-"+strings.ReplaceAll(row.name, " ", "-"))
 			defer r.writeAll()
 			r.positionsHold(settings)

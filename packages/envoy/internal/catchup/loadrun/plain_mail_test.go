@@ -19,6 +19,24 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 )
 
+// askedMailbox is the mailbox that -plain.streams asks for.
+func askedMailbox(t *testing.T) plainMailbox {
+	t.Helper()
+	if *plainStreams < 1 {
+		t.Fatalf("-plain.streams=%d: want 1 or more", *plainStreams)
+	}
+	return plainMailbox(*plainStreams)
+}
+
+// requireOneStream refuses question, which is asked of one mailbox stream alone, where -plain.streams asks
+// for more.
+func requireOneStream(t *testing.T, question string) {
+	t.Helper()
+	if askedMailbox(t) != 1 {
+		t.Fatalf("-plain.streams=%d: the question %s takes one mailbox stream", *plainStreams, question)
+	}
+}
+
 // TestPlainMail measures a mailbox in which a copy is unread until its own receipt deletes it, on an
 // aged store: question 1, whether the store carries it, with question 2, whether a signal with a
 // read is fast enough; question 3, whether a session gets its mail when a replica stops; question 4,
@@ -28,9 +46,13 @@ func TestPlainMail(t *testing.T) {
 		aged: *plainAged, unread: *plainUnread, present: *plainPresent, away: *plainAway, replicas: *plainReplicas,
 		steady: *plainSteady, busy: *plainBusy, after: *plainAfter, reference: *plainReference, passes: *plainPasses,
 		copies: *plainCopies, outage: *plainOutage, copyBytes: *plainCopyBytes, messageBytes: *plainMessageBytes, messages: *plainStored, oldReceipts: *plainOldReceipts, state: 820, busyCopies: *plainBusyCopies, busyMessages: *plainBusyStored, receipt: *plainReceiptBy,
-		hour: cmp.Or(*plainHour, int(*plainCopies*3600)), clears: *plainClears, ramp: plainRates(), rampTime: *plainRampTime,
+		hour: cmp.Or(*plainHour, int(*plainCopies*3600)), clears: *plainClears, ramp: plainRates(), rampTime: *plainRampTime, mail: askedMailbox(t),
+	}
+	if strings.Contains(*plainQuestions, "D2") {
+		requireOneStream(t, "D2")
 	}
 	if strings.Contains(*plainQuestions, "positions") {
+		requireOneStream(t, "positions")
 		if *plainQuestions != "positions" {
 			t.Fatalf("-plain.questions=%s: positions runs alone", *plainQuestions)
 		}
@@ -129,7 +151,7 @@ func TestPlainMailSeesAFault(t *testing.T) {
 				aged: 40_000, unread: 2_000, present: 300, away: 60, replicas: 8,
 				steady: time.Minute, busy: 20 * time.Second, after: 20 * time.Second, reference: 20 * time.Second,
 				copies: 40, outage: 26, copyBytes: 1670, messageBytes: 1670, messages: 20, oldReceipts: 1, state: 50, busyCopies: 100, busyMessages: 40, fault: row.fault, receipt: plainByPurge, small: true,
-				ramp: []float64{150}, rampTime: 10 * time.Second,
+				ramp: []float64{150}, rampTime: 10 * time.Second, mail: askedMailbox(t),
 			}, artifactDir(t)+"/"+strings.ReplaceAll(row.name, " ", "-"))
 			defer r.writeAll()
 			r.prepare()
@@ -154,9 +176,78 @@ func TestPlainMailSeesAFault(t *testing.T) {
 	}
 }
 
+// TestPlainMailSeesAFaultInEachStream plants in each of the four streams of a small mailbox, one after
+// another, what a judgement has to find: a copy that is gone with no receipt, one that is still there after
+// the answer on its receipt, and a missing one of a session that is away. Each has to count once, in its
+// own stream and in the sum.
+func TestPlainMailSeesAFaultInEachStream(t *testing.T) {
+	r := startPlainRun(t, plainConfig{
+		aged: 4_000, unread: 400, present: 40, away: 60, copyBytes: 1670, receipt: plainByPurge, small: true, mail: 4,
+	}, artifactDir(t)+"/each-stream")
+	defer r.writeAll()
+	r.setPhase("ageing")
+	r.age()
+	r.judgeHolding("1", "aged")
+	r.requireBounds()
+	mail := r.config.mail
+	// in is the first n whose session lies in stream.
+	in := func(stream string, session func(int) string) (n int) {
+		for mail.of(session(n)) != stream {
+			n++
+		}
+		return n
+	}
+	end := func(sid, id string, seq uint64) {
+		ctx, cancel := context.WithTimeout(r.ctx, 10*time.Second)
+		defer cancel()
+		if ended, err := plainEnd(ctx, r.conns[0], plainByPurge, mail.of(sid), mail.subject(sid, id), seq); err != nil || ended != 1 {
+			t.Fatalf("plant the loss of %s of %s at %s: %d ended, %v", id, sid, mail.at(sid, seq), ended, err)
+		}
+	}
+	for planted, stream := range mail.names() {
+		sid := presentSession(in(stream, presentSession))
+		r.writeCopy("planted", sid, time.Now(), false)
+		r.writeCopy("planted", sid, time.Now(), false)
+		copies := r.ledger.snapshot("planted")
+		gone, kept := copies[len(copies)-2], copies[len(copies)-1]
+		end(sid, gone.id, gone.seq)
+		r.ledger.receiptSent(kept.id, time.Now(), false)
+		r.ledger.receiptAnswered(kept.id, time.Now(), "none", 0, 1, 0, 1)
+		away := in(stream, r.config.awaySession)
+		end(r.config.awaySession(away), plainID(r.config.unreadPlace(away), 'u'), r.unread[away])
+
+		label, before := "planted in "+stream, len(r.checks)
+		r.judgeHolding("1", label)
+		got := map[string]float64{}
+		for _, check := range r.checks[before:] {
+			got[check.What] = check.Got
+		}
+		want := func(what string, count int) {
+			if found, ok := got[label+what]; !ok || found != float64(count) {
+				t.Errorf("%s%s: %g, reported %t, want %d", label, what, found, ok, count)
+			}
+		}
+		want(": copies lost, gone with no receipt of their own", planted+1)
+		want(": copies still there after the answer on their receipt", planted+1)
+		want(": unread copies missing of the sessions that are away", planted+1)
+		want(": deleted copies of the ageing that are there", 0)
+		for i, each := range mail.names() {
+			count := 0
+			if i <= planted {
+				count = 1
+			}
+			want(": copies lost in "+each, count)
+			want(": copies still there after their receipt in "+each, count)
+			want(": unread copies missing in "+each, count)
+			want(" "+each+": servers whose own count of the mailbox stream is not that of n1 a minute after the load", 0)
+		}
+	}
+}
+
 // TestPlainMailWithPlacesSeesAFault runs plan D2 on a small store: with a sound replica each count is
 // right, and with one whose purge goes past the first unfinished copy the count of the lost ones is not.
 func TestPlainMailWithPlacesSeesAFault(t *testing.T) {
+	requireOneStream(t, "D2")
 	for _, row := range []struct {
 		name, fault string
 		fails       []string
@@ -171,7 +262,7 @@ func TestPlainMailWithPlacesSeesAFault(t *testing.T) {
 				aged: 40_000, unread: 2_000, present: 300, away: 60, replicas: 8,
 				steady: time.Minute, busy: 20 * time.Second, after: 20 * time.Second,
 				copies: 40, outage: 26, copyBytes: 1670, messageBytes: 1670, messages: 20, oldReceipts: 1, state: 50, busyCopies: 100, busyMessages: 40, fault: row.fault, receipt: plainByPurge, small: true,
-				hour: 8_000, clears: 6, ramp: []float64{150}, rampTime: 10 * time.Second,
+				hour: 8_000, clears: 6, ramp: []float64{150}, rampTime: 10 * time.Second, mail: 1,
 			}, artifactDir(t)+"/places-"+strings.ReplaceAll(row.name, " ", "-"))
 			defer r.writeAll()
 			r.prepare()
@@ -372,10 +463,14 @@ func (r *plainRun) storeCarries(interval string) bool {
 	measured := func(parts ...plainPart) {
 		r.measure("1", "2", interval, []func(context.Context){r.lateReceipts, r.listAll}, parts...)
 	}
+	from := time.Now()
 	measured(
 		plainPart{"steady", r.config.steady, r.config.copies, r.config.messages},
 		plainPart{"busy", r.config.busy, r.config.busyCopies, r.config.busyMessages},
 		plainPart{"after the busiest", r.config.after, r.config.copies, r.config.messages})
+	if explicitlySet("plain.streams") || explicitlySet("plain.copies") {
+		r.reportWhole("1", name("whole run"), from, name("steady"), name("busy"), name("after the busiest"))
+	}
 	r.judgeHolding("1", name("deletes"))
 	r.readBehindAnOldCopy(name("old"))
 	r.readAway(name("away"))
@@ -469,14 +564,14 @@ func (r *plainRun) sweep(phases ...string) {
 			for e := range left {
 				for try := 0; ; try++ {
 					ctx, cancel := context.WithTimeout(r.ctx, 20*time.Second)
-					_, err := plainEnd(ctx, r.conns[int(e.seq)%len(r.conns)], r.config.receipt, plainSubject(e.sid, e.id), e.seq)
+					_, err := plainEnd(ctx, r.conns[int(e.seq)%len(r.conns)], r.config.receipt, r.config.mail.of(e.sid), r.config.mail.subject(e.sid, e.id), e.seq)
 					cancel()
 					if err == nil {
 						r.ledger.change(e.id, func(e *plainEntry) { e.swept = true })
 						break
 					}
 					if try == 20 {
-						r.event("could not sweep %s at %d: %v", e.id, e.seq, err)
+						r.event("could not sweep %s at %s: %v", e.id, r.config.mail.at(e.sid, e.seq), err)
 						break
 					}
 					time.Sleep(100 * time.Millisecond)
@@ -498,8 +593,8 @@ func (r *plainRun) sweep(phases ...string) {
 	r.event("%d copies whose receipt wrote a position are deleted after %s", n, time.Since(began).Round(time.Millisecond))
 }
 
-// serverStops stops the server that leads the mailbox stream, with kill as a crash does, and starts
-// it again on its aged store while the load goes on.
+// serverStops stops the server that leads the mailbox stream, or all of them, with kill as a crash does,
+// and starts it again on its aged store while the load goes on.
 func (r *plainRun) serverStops(phase string, kill bool) {
 	r.t.Helper()
 	ctx, stop := context.WithCancel(r.ctx)
@@ -519,8 +614,9 @@ func (r *plainRun) serverStops(phase string, kill bool) {
 		longest = max(longest, between(e.due, e.acked))
 	}
 	r.atMost("1", phase+": longest wait of a publish while the leading server stops and comes back", longest, 120, "s")
+	r.reportStreams("1", phase)
 	r.report("1", phase+": time from the stop of the server to its start", started.Sub(stopped).Seconds(), "s")
-	r.report("1", phase+": time from its start until every copy of the stream is current", current.Sub(started).Seconds(), "s")
+	r.report("1", phase+": time from its start until every copy of "+r.config.mail.or("the", "every")+" stream is current", current.Sub(started).Seconds(), "s")
 	r.place()
 }
 
@@ -652,6 +748,7 @@ func (r *plainRun) comeBack() {
 	worst, slowest, count := byMinute(publishes, from, until)
 	r.atMost("4", fmt.Sprintf("%s: worst minute's p99 of %d answers to a publish", phase, count), worst, 1, "s")
 	r.report("4", phase+": longest of the answers to a publish", slowest, "s")
+	r.reportStreams("4", phase)
 	r.judgeOthers("4", phase, from, until)
 	r.judgeServers("4", phase, from, until, 0.85, time.Minute)
 	r.reportDisks("4", phase, from, until)
