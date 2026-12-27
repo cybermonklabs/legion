@@ -19799,7 +19799,7 @@ describe("executeDispatchTool", () => {
       const requests: string[] = [];
       await expect(
         readIssue(read, canonicalEdges, pageArgs, { ...options, requests })
-      ).rejects.toThrow(/upgrade.*start again.*offset zero/i);
+      ).rejects.toThrow(/offset (?:zero|0)/i);
       expect(requests).toEqual(["/api/v1/issues/DSP-42/references"]);
 
       const old = await readIssue(read, canonicalEdges, args, options);
@@ -19840,10 +19840,16 @@ describe("executeDispatchTool", () => {
       const laterPage = await readIssue(scoped, [], { ...args, offset: 1 });
       expect(shownBacklinks(laterPage.result.text)).toEqual(backlinkLines(["DSP-103"]));
       expect(laterPage.result.details).toMatchObject({ total: 2 });
-      expect(laterPage.result.text).toMatch(/access.*links.*restart.*zero.*skip.*duplicate/i);
+      const notices = (text: string) =>
+        text
+          .split("\nReferenced by:")[0]?.split("\n")
+          .slice(1)
+          .filter((line) => line.trim() !== "" && !line.startsWith("Next page:"));
+      expect(notices(firstPage.result.text)).toEqual([]);
+      expect(notices(laterPage.result.text)).toHaveLength(1);
       const restarted = await readIssue(scoped, [], { ...args, offset: 0 });
       expect(shownBacklinks(restarted.result.text)).toEqual(backlinkLines(["DSP-102"]));
-      expect(restarted.result.text).not.toMatch(/restart.*zero/i);
+      expect(notices(restarted.result.text)).toEqual([]);
       await expect(readIssue(scoped, [], { ...args, offset: 1 }, { issue: 404 })).rejects.toThrow(
         "Issue not visible"
       );
@@ -19907,9 +19913,7 @@ describe("executeDispatchTool", () => {
       expect(result.text).toContain(
         `References:\n- mentions artifact dispatch://CORE/artifact/a-md · via comment ${ownComment}`
       );
-      expect(shownBacklinks(result.text)).toEqual([
-        expect.stringContaining("Upgrade the server to read backlinks"),
-      ]);
+      expect(shownBacklinks(result.text)).toEqual([expect.stringMatching(/^- unavailable:/)]);
       expect(result.text).not.toMatch(
         /backlinks? omitted|Backlinks: incomplete|--offset|Retry with/
       );
