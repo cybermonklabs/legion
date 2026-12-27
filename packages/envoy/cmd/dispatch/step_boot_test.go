@@ -153,7 +153,7 @@ func TestAStepOnProcessStartsTheMeaningVectorIndexBuildOnceReady(t *testing.T) {
 	p := stepProcess(t, db, env)
 	waitReadyz(t, p)
 	started := `msg="` + meaningVectorIndexBuildStartLine + `"`
-	const built = `msg="dispatch: building a meaning vector index"`
+	const built = `msg="dispatch: building a meaning graph"`
 	p.WaitForOutput(t, started, built)
 	out := p.Output.String()
 	gate := strings.Index(out, gateOpenedLine)
