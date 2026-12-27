@@ -68,6 +68,13 @@ func referencedByR3(t *testing.T, pool *store.Pool, reader referencedByReader, q
 			list.sources = append(list.sources, whole.sources[at])
 		}
 	}
+	rows := map[string]int{}
+	for _, source := range list.sources {
+		rows[source.Key]++
+	}
+	for at := range list.sources {
+		list.sources[at].Rows = rows[list.sources[at].Key]
+	}
 	excerpted := slices.Clone(list.edges)
 	if err := SetDocumentMentionExcerpts(ctx, tx, reader.who, read, excerpted); err != nil {
 		t.Fatalf("read the stored excerpts of %s: %v", query.Issue, err)
