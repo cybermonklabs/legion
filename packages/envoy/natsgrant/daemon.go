@@ -110,7 +110,7 @@ func DaemonGenerationGrant(projects []string, account, connection string) (Permi
 					grant.Publish = append(grant.Publish, daemonConsumerCall("CREATE", physical)+"."+variant.Filter)
 				}
 			}
-			return grant, nil
+			return built(grant), nil
 		}
 	}
 	return Permissions{}, fmt.Errorf("natsgrant: daemon consumer %q is outside the account's projects", logical)
@@ -142,12 +142,12 @@ func InboxPrefix(account string) string {
 
 // WithinProjects narrows the daemon grant using the account's exchange projects.
 // Recognize every input entry so a wider grant cannot silently enter this path.
+// A source deny that a narrowed row still reaches must stay a deny of the result, or the
+// narrowing would allow what the source refuses. built() adds its own denies wherever a row
+// reaches one, so they never refuse a source.
 func WithinProjects(grant Permissions, projects []string, account string) (Permissions, error) {
 	if account == "" || len(projects) == 0 {
 		return Permissions{}, fmt.Errorf("natsgrant: scoped daemon needs an account and at least one project")
-	}
-	if len(grant.PublishDeny)+len(grant.SubscribeDeny) != 0 {
-		return Permissions{}, fmt.Errorf("natsgrant: scoped daemon does not accept deny entries in its source grant")
 	}
 	projects = slices.Compact(slices.Sorted(slices.Values(projects)))
 	var consumers, probes []DaemonConsumer
@@ -227,5 +227,32 @@ func WithinProjects(grant Permissions, projects []string, account string) (Permi
 		}
 	}
 	pub(daemonFanoutReadiness)
+	out = built(out)
+	if err := keepsSourceDenies(grant, out); err != nil {
+		return Permissions{}, err
+	}
 	return out, nil
+}
+
+// keepsSourceDenies names every deny of source that an allow of scoped overlaps and scoped lacks,
+// so no deny is lost in silence. A deny no allow overlaps refuses nothing there, so it may go.
+func keepsSourceDenies(source, scoped Permissions) error {
+	var lost []string
+	for _, side := range []struct {
+		name                 string
+		denies, allows, kept []string
+	}{
+		{"publish", source.PublishDeny, scoped.Publish, scoped.PublishDeny},
+		{"subscribe", source.SubscribeDeny, scoped.Subscribe, scoped.SubscribeDeny},
+	} {
+		for _, deny := range side.denies {
+			if !slices.Contains(side.kept, deny) && slices.ContainsFunc(side.allows, func(allow string) bool { return SubjectsOverlap(allow, deny) }) {
+				lost = append(lost, fmt.Sprintf("%s deny %q", side.name, deny))
+			}
+		}
+	}
+	if len(lost) > 0 {
+		return fmt.Errorf("natsgrant: the scoped daemon grant would drop its source's %s", strings.Join(lost, ", "))
+	}
+	return nil
 }

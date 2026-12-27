@@ -42,6 +42,7 @@ go_test(
         "ci_repairs_test.go",
         "clickhouse_test.go",
         "consumer_names_grant_test.go",
+        "daemon_denies_test.go",
         "daemon_scope_live_test.go",
         "dispatch_ci_grant_test.go",
         "dispatch_runner_events_grant_test.go",
