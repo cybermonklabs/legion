@@ -213,9 +213,9 @@ func (p *memoryServer) uploadHistoryVersion(t *testing.T, issue createdIssue, in
 	}
 }
 
-// appendHistoryVersions stores the versions from first up to end as uploads store them in the log
-// and among the saved versions, without the search data that an upload spends most of its time on
-// and no cold read loads. No server may hold the document open.
+// appendHistoryVersions stores the versions from first up to end in the log and among the saved
+// versions, as uploads do. It leaves out the events, block texts and search rows of an upload,
+// which take most of its time and which no cold read loads. No server may hold the document open.
 func (h *memoryHarness) appendHistoryVersions(t *testing.T, artifactID string, first, end int) {
 	t.Helper()
 	ctx := t.Context()
@@ -230,10 +230,13 @@ func (h *memoryHarness) appendHistoryVersions(t *testing.T, artifactID string, f
 	}
 	fragment := document.GetXmlFragment("prosemirror")
 	for index := first; index < end; index++ {
-		markdown := historyVersion(index)
-		tree, err := pmdoc.Parse(markdown)
+		tree, err := pmdoc.Parse(historyVersion(index))
 		if err != nil {
 			t.Fatalf("parse version %d: %v", index, err)
+		}
+		markdown, err := pmdoc.Render(tree)
+		if err != nil {
+			t.Fatalf("render version %d: %v", index, err)
 		}
 		before := document.StateVector()
 		if err := document.TransactE(func(txn *crdt.Transaction) error { return pmdoc.Update(txn, fragment, tree) }); err != nil {
