@@ -3,10 +3,15 @@
 package publish
 
 import (
+	"context"
+	"errors"
+	"fmt"
 	"testing"
+	"time"
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -90,7 +95,7 @@ func TestNewRegistersNoClosedConnection(t *testing.T) {
 	if registered(conn) != nil {
 		t.Fatal("New registered an already-closed connection")
 	}
-	if _, err := closed.calls.begin(testwait.Context(t), "closed", func() {}); err == nil {
+	if err := closed.calls.begin("closed", &refusalWait{ctx: testwait.Context(t), cancel: func() {}}); err == nil {
 		t.Fatal("the closed connection began a publication")
 	}
 }
@@ -126,5 +131,74 @@ func TestTheRegistryKeepsTheCoordinatorOfAConnectionThatReconnects(t *testing.T)
 	}
 	if second.calls != first.calls {
 		t.Fatal("a publisher made after the reconnect has a coordinator of its own")
+	}
+}
+
+// A call that ended leaves nothing of its subject behind, whatever its answer. It catches a
+// coordinator that keeps a subject after an uncertain call, so a daemon's memory grows by one entry
+// for each session it ever wrote to.
+func TestAnEndedCallLeavesNoSubjectBehind(t *testing.T) {
+	t.Parallel()
+	_, uri := testnats.Start(t)
+	conn, err := nats.Connect(uri, nats.Name("publish-"+t.Name()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(conn.Close)
+	p, err := New(conn, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ended, cancel := context.WithCancel(testwait.Context(t))
+	cancel()
+	for i := range 100 {
+		if _, err := p.publish(ended, fmt.Sprintf("notifications.ended.%d", i), "id", nil); err == nil {
+			t.Fatal("a publish whose context had ended was stored")
+		}
+	}
+	testwait.Until(t, "the coordinator to hold no subject", func() (int, bool) {
+		p.calls.mu.Lock()
+		defer p.calls.mu.Unlock()
+		return len(p.calls.subjects), len(p.calls.subjects) == 0
+	})
+}
+
+// The server's refusal of a publish can reach the call just as its wait ends. The call then answers
+// the refusal, not an outage that its caller would send again. Each round gives the call its refusal
+// before the clock ends its wait, and no answer from the subject's subscriber. It catches a call
+// that leaves at its wait without looking.
+func TestARefusalKnownAtTheWaitsEndIsTheAnswer(t *testing.T) {
+	t.Parallel()
+	const subject = "notifications.refused"
+	_, uri := testnats.Start(t)
+	conn, err := nats.Connect(uri, nats.Name("publish-"+t.Name()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(conn.Close)
+	received := make(chan struct{}, 1)
+	if _, err := conn.Subscribe(subject, func(*nats.Msg) { received <- struct{}{} }); err != nil {
+		t.Fatal(err)
+	}
+	fake := clocktest.New(time.Date(2026, 12, 12, 9, 0, 0, 0, time.UTC))
+	p, err := New(conn, Options{Clock: fake})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range 50 {
+		answered := make(chan error, 1)
+		go func() { _, err := p.publish(testwait.Context(t), subject, "id", nil); answered <- err }()
+		testwait.Receive(t, "the publish at its subscriber", received)
+		p.calls.mu.Lock()
+		wait := p.calls.active[subject]
+		p.calls.mu.Unlock()
+		wait.mu.Lock()
+		wait.violation = nats.ErrPermissionViolation
+		wait.mu.Unlock()
+		fake.Advance(DefaultAcknowledgementWait)
+		err := testwait.Receive(t, "the call to end", answered)
+		if refused := (*Refused)(nil); !errors.As(err, &refused) || refused.Reason != ReasonOutsideGrant {
+			t.Fatalf("the call answered %v, want the refusal it had", err)
+		}
 	}
 }

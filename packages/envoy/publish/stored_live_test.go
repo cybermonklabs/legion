@@ -32,14 +32,9 @@ import (
 var start = time.Date(2026, 12, 12, 9, 0, 0, 0, time.UTC)
 
 const (
-	// token is the daemon's Legion project token, INFRA's, whose state lane and agent-input family
-	// its grant publishes, and otherToken another project's, whose lanes that grant leaves out.
-	token      = "infra"
-	otherToken = "acme"
-	// session is the session the agent-input family's subjects address.
-	session = "ses_publish"
-	// streamMessageSize is the largest message the stream of the size test takes, well below the
-	// server's max payload, so a message between the two reaches the stream and is refused there.
+	token             = "infra"
+	otherToken        = "acme"
+	session           = "ses_publish"
 	streamMessageSize = 4 << 10
 )
 
@@ -309,7 +304,6 @@ func TestAStoredMessageTakesNoCharge(t *testing.T) {
 	r.createStream(t, nil, instruction, state)
 	proxy := testnats.StartProxy(t, r.cluster.Servers[0].URL(), testnats.ProxyRecordSubjects())
 	p, _ := publisher(t, r.daemonAt(t, proxy.URL()))
-	// The connect and New publish nothing; anything they did is no publish of Stored's.
 	proxy.TakeSubjects(t)
 
 	for _, row := range []row{newRow(t, instruction, "input:INFRA:uncharged"), newRow(t, state, "state:INFRA:uncharged")} {
@@ -317,8 +311,6 @@ func TestAStoredMessageTakesNoCharge(t *testing.T) {
 		require.NoError(t, err, row.subject)
 		require.Equal(t, publish.ResultStored, stored.Result, row.subject)
 	}
-	// Stored returns once the server has acknowledged its publish, which the proxy read before it
-	// passed it on, and everything the connection sent before it.
 	sent := proxy.TakeSubjects(t)
 	require.Equal(t, []string{instruction, state}, sent, "the subjects the daemon's connection published")
 	require.Equal(t, uint64(2), r.messages(t))
@@ -333,35 +325,39 @@ func TestAStoredMessageTakesNoCharge(t *testing.T) {
 // session's message, and the outbox would finish the row with nothing of the daemon's stored.
 func TestAMessageUnderTheRowsKeyAndSubjectWithoutTheNonceDoesNotTakeTheRowsID(t *testing.T) {
 	t.Parallel()
-	r := startRig(t)
-	subject := contracts.LegionStateSubject(token)
-	r.createStream(t, nil, subject)
-	p, _ := publisher(t, r.daemon(t, 0))
-	const dedupeKey = "state:INFRA:taken"
-	state := newRow(t, subject, dedupeKey)
-	nonceless := bus.ForwardMsgID(dedupeKey, subject)
-	require.NotEqual(t, nonceless, string(state.id), "the row's id carries its nonce")
+	onEachLane(t, func(t *testing.T, l lane) {
+		r := startRig(t)
+		subjects := l.subjects(t, token)
+		r.createStream(t, nil, subjects...)
+		p, _ := publisher(t, r.daemon(t, 0))
+		stream, err := r.admin.Stream(r.ctx, bus.Stream)
+		require.NoError(t, err)
+		for _, subject := range subjects {
+			dedupeKey := keyOf("INFRA:taken", subject)
+			row := newRow(t, subject, dedupeKey)
+			nonceless := bus.ForwardMsgID(dedupeKey, subject)
+			require.NotEqual(t, nonceless, string(row.id), "the row's id carries its nonce")
 
-	body, err := json.Marshal(envelope(subject, dedupeKey))
-	require.NoError(t, err)
-	taken, err := r.admin.PublishMsg(r.ctx, &natsgo.Msg{Subject: subject, Data: body}, jetstream.WithMsgID(nonceless))
-	require.NoError(t, err)
-	require.False(t, taken.Duplicate)
+			body, err := json.Marshal(envelope(subject, dedupeKey))
+			require.NoError(t, err)
+			taken, err := r.admin.PublishMsg(r.ctx, &natsgo.Msg{Subject: subject, Data: body}, jetstream.WithMsgID(nonceless))
+			require.NoError(t, err)
+			require.False(t, taken.Duplicate)
 
-	own, err := state.stored(r.ctx, p)
-	require.NoError(t, err)
-	require.Equal(t, publish.ResultStored, own.Result)
-	require.Greater(t, own.Sequence, taken.Sequence)
-	stream, err := r.admin.Stream(r.ctx, bus.Stream)
-	require.NoError(t, err)
-	held, err := stream.GetMsg(r.ctx, own.Sequence)
-	require.NoError(t, err)
-	require.Equal(t, string(state.id), held.Header.Get(jetstream.MsgIDHeader), "the id the row's message is stored under")
+			own, err := row.stored(r.ctx, p)
+			require.NoError(t, err)
+			require.Equal(t, publish.ResultStored, own.Result, subject)
+			require.Greater(t, own.Sequence, taken.Sequence)
+			held, err := stream.GetMsg(r.ctx, own.Sequence)
+			require.NoError(t, err)
+			require.Equal(t, string(row.id), held.Header.Get(jetstream.MsgIDHeader), "the id the row's message is stored under")
 
-	again, err := state.stored(r.ctx, p)
-	require.NoError(t, err)
-	require.Equal(t, publish.Stored{Result: publish.ResultDuplicate, Sequence: own.Sequence}, again)
-	require.Equal(t, uint64(2), r.messages(t))
+			again, err := row.stored(r.ctx, p)
+			require.NoError(t, err)
+			require.Equal(t, publish.Stored{Result: publish.ResultDuplicate, Sequence: own.Sequence}, again)
+		}
+		require.Equal(t, uint64(2*len(subjects)), r.messages(t))
+	})
 }
 
 // A message past the server's max payload is refused by nats.go before it is sent, and one below
@@ -702,10 +698,11 @@ func TestASubjectNoBuilderMadeOrAMalformedIDIsRefusedWithNothingPublished(t *tes
 	r := startRig(t)
 	state := contracts.LegionStateSubject(token)
 	r.createStream(t, nil, state)
-	p, _ := publisher(t, r.daemon(t, 0))
+	proxy := testnats.StartProxy(t, r.cluster.Servers[0].URL(), testnats.ProxyRecordSubjects())
+	conn := r.daemonAt(t, proxy.URL())
+	p, _ := publisher(t, conn)
 	const dedupeKey = "state:INFRA:refused"
 	good := newRow(t, state, dedupeKey)
-	// A nonce of letters and digits both, so its upper case is not a nonce.
 	nonce, err := publish.ParseNonce("00112233445566778899aabbccddeeff")
 	require.NoError(t, err)
 
@@ -717,6 +714,7 @@ func TestASubjectNoBuilderMadeOrAMalformedIDIsRefusedWithNothingPublished(t *tes
 		"notifications.legion." + token + ".input.v1." + session + ".note",
 		"notifications.legion._.input.v1." + session + "." + native.AgentInputControl,
 		contracts.AgentSubject("INFRA", session),
+		contracts.LegionStateSubject(strings.Repeat("a", native.SubjectMaxBytes)),
 		"",
 	} {
 		_, err := p.Stored(r.ctx, subject, good.id, envelope(subject, dedupeKey))
@@ -743,7 +741,11 @@ func TestASubjectNoBuilderMadeOrAMalformedIDIsRefusedWithNothingPublished(t *tes
 	retopic.Topic = contracts.LegionStateSubject(otherToken)
 	unnamed := good.env
 	unnamed.EventID = ""
-	for _, env := range []listenerwire.Envelope{retopic, unnamed} {
+	newer := good.env
+	newer.Format = 2
+	short := good.env
+	short.GithubBody = "x"
+	for _, env := range []listenerwire.Envelope{retopic, unnamed, newer, short} {
 		_, err := p.Stored(r.ctx, state, good.id, env)
 		requireRefused(t, err, publish.ReasonEnvelope)
 	}
@@ -755,12 +757,32 @@ func TestASubjectNoBuilderMadeOrAMalformedIDIsRefusedWithNothingPublished(t *tes
 		_, err := publish.NewPublicationID(refused.dedupeKey, state, refused.nonce)
 		require.Error(t, err, "NewPublicationID made an id of dedupe key %q and nonce %q", refused.dedupeKey, refused.nonce)
 	}
-	dedupe, split, err := good.id.Split(state)
-	require.NoError(t, err)
-	require.Equal(t, dedupeKey, dedupe)
-	require.Equal(t, good.nonce, split)
 	_, err = publish.ParseNonce(strings.ToUpper(string(nonce)))
 	require.Error(t, err)
 
+	require.NoError(t, conn.FlushWithContext(r.ctx))
+	require.Empty(t, proxy.TakeSubjects(t), "the subjects the daemon's connection published")
 	require.Zero(t, r.messages(t))
+}
+
+// A subscriber that answers in the stream's place is not the stream: an answer that names another
+// stream, or no sequence, is an outage of no acknowledgement. It catches a Publisher that takes any
+// answer with no error in it as stored, so the outbox drops a row that nothing holds.
+func TestAnAnswerThatIsNotTheStreamsIsNoAcknowledgement(t *testing.T) {
+	t.Parallel()
+	r := startRig(t)
+	p, _ := publisher(t, r.daemon(t, 0))
+	subject := contracts.LegionStateSubject(token)
+	answers := []string{`{"stream":"OTHER"}`, `{"stream":"OTHER","seq":7}`, `{"stream":"` + bus.Stream + `"}`, `{}`, `stored`}
+	next := make(chan string, 1)
+	conn := r.admin.Conn()
+	_, err := conn.Subscribe(subject, func(msg *natsgo.Msg) { _ = msg.Respond([]byte(<-next)) })
+	require.NoError(t, err)
+	require.NoError(t, conn.FlushWithContext(r.ctx))
+	for i, answer := range answers {
+		next <- answer
+		stored, err := newRow(t, subject, fmt.Sprintf("INFRA:not-the-stream:%d", i)).stored(r.ctx, p)
+		require.Zero(t, stored, answer)
+		requireOutage(t, err, publish.ReasonNoAcknowledgement)
+	}
 }

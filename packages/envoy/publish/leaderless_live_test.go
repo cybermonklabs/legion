@@ -35,8 +35,6 @@ func outlivesNoLeader(t *testing.T, l lane) {
 	r := startRig(t)
 	subjects := l.subjects(t, token)
 	r.createStream(t, nil, subjects...)
-	// The lane's subjects are captured by one pattern of the stream, so a member with no
-	// interest in the first has none in the others.
 	kept, stopped := r.holdWithoutLeader(t, subjects[0])
 	p, _ := publisher(t, r.daemon(t, kept))
 	var rows []row

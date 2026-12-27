@@ -1,7 +1,6 @@
 package publish
 
 import (
-	"context"
 	"errors"
 	"maps"
 	"sync"
@@ -49,16 +48,12 @@ func coordinate(conn *nats.Conn) *coordinator {
 		}
 		connections.Unlock()
 	})
-	// The release waits for this lock, so the release of a close before this check finds nothing
-	// to delete: a connection closed by now is not stored.
 	if !conn.IsClosed() {
 		connections.calls[conn] = calls
 	}
 	return calls
 }
 
-// The status events tell of a close that the owner's closed handler can miss: the owner can replace
-// that handler, and NoCallbacksAfterClientClose skips it on the owner's own Close.
 func atClose(conn *nats.Conn, closed func()) {
 	events := conn.StatusChanged(nats.CLOSED)
 	go func() {
@@ -67,13 +62,11 @@ func atClose(conn *nats.Conn, closed func()) {
 		closed()
 	}()
 	if conn.IsClosed() {
-		// nats.go sends a close that came before the listener to no listener. Removing the listener
-		// closes events, which ends the wait above.
 		conn.RemoveStatusListener(events)
 	}
 }
 
-func (c *coordinator) begin(ctx context.Context, subject string, cancel context.CancelFunc) (*refusalWait, error) {
+func (c *coordinator) begin(subject string, wait *refusalWait) error {
 	c.mu.Lock()
 	state := c.subjects[subject]
 	if state == nil {
@@ -84,29 +77,26 @@ func (c *coordinator) begin(ctx context.Context, subject string, cancel context.
 	c.mu.Unlock()
 	select {
 	case state.turn <- struct{}{}:
-	case <-ctx.Done():
+	case <-wait.ctx.Done():
 		c.release(subject, state, false)
-		return nil, ctx.Err()
+		return wait.ctx.Err()
 	}
-	if err := ctx.Err(); err != nil {
+	if err := wait.ctx.Err(); err != nil {
 		c.release(subject, state, true)
-		return nil, err
+		return err
 	}
 	if state.dirty {
-		// PONG follows every earlier PUB's permission error through the parser. Those errors
-		// captured the old handler already, even when its asynchronous callback is still queued.
-		if err := c.conn.FlushWithContext(ctx); err != nil {
+		if err := c.conn.FlushWithContext(wait.ctx); err != nil {
 			c.release(subject, state, true)
-			return nil, err
+			return err
 		}
 	}
-	wait := &refusalWait{cancel: cancel, ctx: ctx}
 	c.mu.Lock()
 	state.dirty = false
 	c.active[subject] = wait
 	c.install()
 	c.mu.Unlock()
-	return wait, nil
+	return nil
 }
 
 func (c *coordinator) end(subject string, wait *refusalWait, err error) error {
@@ -133,7 +123,7 @@ func (c *coordinator) release(subject string, state *subjectCalls, owns bool) {
 	if owns {
 		<-state.turn
 	}
-	if state.users == 0 && !state.dirty {
+	if state.users == 0 {
 		delete(c.subjects, subject)
 	}
 	c.mu.Unlock()

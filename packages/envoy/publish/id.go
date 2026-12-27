@@ -61,12 +61,7 @@ func NewPublicationID(dedupeKey, subject string, nonce Nonce) (PublicationID, er
 	return PublicationID(bus.ForwardMsgID(dedupeKey, subject) + ":" + string(nonce)), nil
 }
 
-// Split reads id as the id NewPublicationID made for a publication to subject, and returns its
-// dedupe key and nonce. It refuses an id that does not end in a colon, subject, a colon and a
-// nonce, or whose dedupe key NewPublicationID would refuse. It reads id against subject because a
-// dedupe key and a session id can each hold a colon, so no split of the id alone finds where the
-// subject starts. It does not judge subject itself, which Stored and NewPublicationID do.
-func (id PublicationID) Split(subject string) (dedupeKey string, nonce Nonce, err error) {
+func (id PublicationID) split(subject string) (dedupeKey string, nonce Nonce, err error) {
 	rest, nonceText, found := cutLast(string(id), ":")
 	if !found {
 		return "", "", fmt.Errorf("publish: publication id %q ends in no nonce", string(id))

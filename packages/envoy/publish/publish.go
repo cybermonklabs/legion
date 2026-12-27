@@ -1,8 +1,8 @@
 // Package publish stores the Legion daemon's own messages in Envoy's notification stream,
-// ENVOY_NOTIFICATIONS, over the daemon's own NATS connection and under the daemon's own grant in
-// the account that holds the stream: its state lane (contracts.LegionStateSubject) and its
-// agent-input family (native.AgentInputSubject). It is public, so the daemon's module, which Go's
-// internal rule keeps out of this module's internal packages, can call it.
+// ENVOY_NOTIFICATIONS, over the daemon's own NATS connection and under the daemon's own grant: its
+// state lane (contracts.LegionStateSubject) and its agent-input family (native.AgentInputSubject).
+// It is public, so the daemon's module, which Go's internal rule keeps out of this module's internal
+// packages, can call it.
 //
 // # One publication, one id
 //
@@ -21,13 +21,14 @@
 // stream names for the copy it already holds. Every failure is a *Refused, which asking again
 // cannot clear, or an *Outage, which it can, each with a Reason:
 //
-//   - a subject neither builder made, a malformed id, an id for another subject, and an envelope
-//     that does not validate or names another topic are refused before anything is published;
+//   - a subject neither builder made or one past native.SubjectMaxBytes, a malformed id, an id for
+//     another subject, and an envelope that its readers refuse (listenerwire.DecodeEnvelope) or that
+//     names another topic are refused before anything is published;
 //   - a message past the server's max payload (nats.go's own check, nats.ErrMaxPayload) or past the
-//     stream's message or header size (JetStream 10054, 10097) is refused, ReasonTooLarge;
+//     stream's message or header size (JetStream 10054, 10097, and 10077 for "message too large") is
+//     refused, ReasonTooLarge;
 //   - a subject outside the connection's grant is refused, ReasonOutsideGrant: the server says so
-//     only in its asynchronous permission error. Subject-local ordering and a PONG frontier keep
-//     that error attached to its own call even when the error callback runs after that call ended;
+//     only in its asynchronous permission error, which New ties to its own call;
 //   - a "no responders" answer is refused, ReasonUncaptured, only when a read of the stream's
 //     configuration (STREAM.INFO) confirms the stream does not capture the subject; a read that
 //     finds the subject captured is ReasonNoLeader, since no copy of the stream took the publish,
@@ -39,10 +40,12 @@
 //   - a full stream under its discard-new rule (JetStream 10077 naming a limit) is ReasonStreamFull,
 //     a publish under an id the stream still has in process (JetStream 10158) ReasonInProcess, and
 //     any other answer of the stream ReasonStreamError;
-//   - a connection that is closed, draining or disconnected before the publish goes out is
-//     ReasonUnavailable; a connection lost once it has gone out, while it waits for its
-//     acknowledgement, an acknowledgement that did not arrive within the acknowledgement wait, and
-//     any other failure of the send are ReasonNoAcknowledgement, since the stream may hold it.
+//   - a connection that is closed or draining before the publish goes out, or whose buffer for a
+//     reconnect is full, is ReasonUnavailable. While a connection reconnects, nats.go keeps the
+//     publish in that buffer and sends it later;
+//   - a connection lost while the publish waits for its acknowledgement, an acknowledgement that did
+//     not arrive within the wait, an answer that is not the stream's or names no sequence, and any
+//     other failure of the send are ReasonNoAcknowledgement, since the stream may hold the message.
 //
 // A retry of an *Outage keeps the publication id and the body, so the stream's duplicate window
 // keeps one copy. Stored takes no charge of a sender budget: the daemon's own messages are
@@ -70,25 +73,18 @@ import (
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
-// DefaultAcknowledgementWait is the acknowledgement wait of a Publisher whose Options name none:
-// the module's bound on one stored publish, internal/bus's publishBound, the bound of the stored
-// publish the listener's publish route makes for the daemon.
-const DefaultAcknowledgementWait = 5 * time.Second
-
-// Clock is the part of the module's clock package Stored waits on, with that interface's
-// signature, so its Real and a test's clocktest.Fake both fit: WithTimeout arms each publish's
-// acknowledgement wait.
-type Clock interface {
-	WithTimeout(ctx context.Context, d time.Duration) (context.Context, context.CancelFunc)
-}
+// DefaultAcknowledgementWait is the acknowledgement wait of a Publisher whose Options name none,
+// the bound of the publish that the listener's publish route makes for the daemon.
+const DefaultAcknowledgementWait = bus.PublishBound
 
 // Options are what a Publisher publishes with. Each zero value is the default.
 type Options struct {
-	// AcknowledgementWait bounds the subject's turn, its permission-error fence, the stream's
-	// acknowledgement and any confirming read of its configuration. 0 is DefaultAcknowledgementWait.
+	// AcknowledgementWait bounds each call of Stored as a whole: the wait for the subject's turn,
+	// the flush before the publish, the stream's acknowledgement and any confirming read of its
+	// configuration. 0 is DefaultAcknowledgementWait.
 	AcknowledgementWait time.Duration
 	// Clock arms the acknowledgement wait. nil is the wall clock (clock.Real).
-	Clock Clock
+	Clock clock.Timeouts
 }
 
 // Publisher stores the daemon's messages over one NATS connection (Stored). It is safe for
@@ -96,28 +92,35 @@ type Options struct {
 type Publisher struct {
 	js    jetstream.JetStream
 	wait  time.Duration
-	clock Clock
+	clock clock.Timeouts
 	calls *coordinator
 }
 
 type refusalWait struct {
-	mu        sync.Mutex
-	cancel    context.CancelFunc
 	ctx       context.Context
+	cancel    context.CancelFunc
+	mu        sync.Mutex
 	ended     bool
 	violation error
 }
 
-// New uses nc without taking ownership of the connection. The first New owns nc's error handler
-// until nc closes; install external error handlers before that call.
-// Each error reaches the original external handler once. New sets no closed handler: nc's stays
-// its owner's.
+func (w *refusalWait) refusal() error {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.violation
+}
+
+// New makes a Publisher on nc, which stays its owner's. The first New on nc takes nc's error handler
+// until nc closes, since the server reports a subject outside the grant only there: install any
+// other handler before that call, and it still hears each error once. New leaves nc's closed handler
+// alone.
 //
-// While a subject has an active managed call, route every publish to that subject through this
-// package, including stream-configuration reads. Publishers on the same connection share subject
-// ordering, not clocks or acknowledgement waits. The first call on a subject and a call after an
-// uncertain result fence earlier permission errors with PING/PONG within the calling Publisher's
-// bound. A failed fence publishes no successor and the next call must fence again.
+// Publishers on one connection share each subject's turns, and keep their own clocks and waits. One
+// call at a time publishes on a subject, so route every publish to a subject through this package
+// while a call on it is open. Each call flushes the connection before it publishes, unless it takes
+// its turn from an open call whose answer was certain, and publishes nothing when that flush fails.
+// nats.go picks the error handler when it reads an error, not when it calls it, so the flush leaves
+// each permission error with the call that caused it, however late nats.go calls the handler.
 func New(nc *nats.Conn, opts Options) (*Publisher, error) {
 	if nc == nil {
 		return nil, errors.New("publish: no NATS connection")
@@ -127,7 +130,7 @@ func New(nc *nats.Conn, opts Options) (*Publisher, error) {
 	}
 	p := &Publisher{
 		wait:  cmp.Or(opts.AcknowledgementWait, DefaultAcknowledgementWait),
-		clock: cmp.Or[Clock](opts.Clock, clock.Real()),
+		clock: cmp.Or[clock.Timeouts](opts.Clock, clock.Real()),
 	}
 	js, err := jetstream.New(nc)
 	if err != nil {
@@ -162,12 +165,12 @@ type Reason string
 // The reasons of a *Refused: the same publish is refused again however often it is sent.
 const (
 	// ReasonSubject is a subject neither contracts.LegionStateSubject nor native.AgentInputSubject
-	// built.
+	// built, or one past native.SubjectMaxBytes.
 	ReasonSubject Reason = "subject"
 	// ReasonPublicationID is an id NewPublicationID did not make for the subject: one with another
 	// destination, a malformed nonce or no dedupe key.
 	ReasonPublicationID Reason = "publication_id"
-	// ReasonEnvelope is an envelope that does not validate, or whose topic is not the subject.
+	// ReasonEnvelope is an envelope that its readers refuse, or whose topic is not the subject.
 	ReasonEnvelope Reason = "envelope"
 	// ReasonTooLarge is a message past the server's max payload or the stream's message or header
 	// size.
@@ -181,8 +184,8 @@ const (
 
 // The reasons of an *Outage: the same publish may be stored once the outage ends.
 const (
-	// ReasonUnavailable is a connection that is closed, draining or not connected before the
-	// publish goes out: the stream holds nothing of it.
+	// ReasonUnavailable is a connection that is closed or draining before the publish goes out, or
+	// whose buffer for a reconnect is full: the stream holds nothing of it.
 	ReasonUnavailable Reason = "unavailable"
 	// ReasonStreamFull is a stream that holds one of its limits and discards new messages.
 	ReasonStreamFull Reason = "stream_full"
@@ -198,8 +201,8 @@ const (
 	// ReasonStreamError is any other answer of the stream's that stored nothing.
 	ReasonStreamError Reason = "stream_error"
 	// ReasonNoAcknowledgement is a publish whose acknowledgement did not arrive within the wait,
-	// whose connection was lost while it waited, or whose send failed for a reason no other names.
-	// The stream may hold it.
+	// whose connection was lost while it waited, that something else than the stream answered, or
+	// whose send failed for a reason no other names. The stream may hold it.
 	ReasonNoAcknowledgement Reason = "no_acknowledgement"
 )
 
@@ -226,14 +229,11 @@ type Outage struct {
 }
 
 func (e *Outage) Error() string {
-	return fmt.Sprintf("publish: %s not stored (%s): %v", e.Subject, e.Reason, e.Err)
+	return fmt.Sprintf("publish: %s not confirmed as stored (%s): %v", e.Subject, e.Reason, e.Err)
 }
 
 func (e *Outage) Unwrap() error { return e.Err }
 
-// The JetStream error codes Stored reads that nats.go names no constant for (nats-server's
-// jetstream_errors_generated.go): JSStreamHeaderExceedsMaximumErr, JSStreamNotMatchErr,
-// JSStreamStoreFailedF and JSStreamDuplicateMessageConflict.
 const (
 	codeHeaderExceedsMaximum jetstream.ErrorCode = 10097
 	codeStreamNotMatch       jetstream.ErrorCode = 10060
@@ -241,9 +241,8 @@ const (
 	codeDuplicateInProcess   jetstream.ErrorCode = 10158
 )
 
-// limitsReached are the descriptions nats-server gives codeStoreFailed when a stream under its
-// discard-new rule holds one of its limits (ErrMaxMsgs, ErrMaxBytes and ErrMaxMsgsPerSubject in its
-// store.go): a full stream, which takes the same publish once age has made room.
+const storeMessageTooLarge = "message too large"
+
 var limitsReached = []string{
 	"maximum messages exceeded",
 	"maximum bytes exceeded",
@@ -253,14 +252,19 @@ var limitsReached = []string{
 // Stored publishes env to subject, under id as its Nats-Msg-Id and Nats-Expected-Stream set to
 // ENVOY_NOTIFICATIONS (bus.Stream), and answers the stream's acknowledgement (the package's doc
 // names every answer). subject must be one contracts.LegionStateSubject or native.AgentInputSubject
-// built, id one NewPublicationID made for it, and env an envelope that validates with subject as
-// its topic; anything else is a *Refused before anything is published. The publish waits for its
-// acknowledgement within ctx and the Publisher's acknowledgement wait, armed on its clock.
+// built, id one NewPublicationID made for it, and env an envelope that its readers take with subject
+// as its topic; anything else is a *Refused before anything is published.
+//
+// A call ends when ctx or the Publisher's acknowledgement wait does, also while nats.go is stuck in
+// a write or a dial, which hold the connection's lock and read no context. The send then ends on its
+// own and keeps the subject's turn until it has, so it never overlaps a later call. nats.go's own
+// retry after a "no responders" answer is off: it would wait on the wall clock, and the read of the
+// stream's configuration says what that answer means.
 func (p *Publisher) Stored(ctx context.Context, subject string, id PublicationID, env listenerwire.Envelope) (Stored, error) {
 	if err := checkSubject(subject); err != nil {
 		return Stored{}, &Refused{Reason: ReasonSubject, Subject: subject, Err: err}
 	}
-	if _, _, err := id.Split(subject); err != nil {
+	if _, _, err := id.split(subject); err != nil {
 		return Stored{}, &Refused{Reason: ReasonPublicationID, Subject: subject, Err: err}
 	}
 	body, err := envelopeBody(subject, env)
@@ -271,26 +275,48 @@ func (p *Publisher) Stored(ctx context.Context, subject string, id PublicationID
 }
 
 func (p *Publisher) publish(ctx context.Context, subject, msgID string, body []byte) (Stored, error) {
-	// nats.go bounds a JetStream call whose context reports no deadline by a wait of its own on the
-	// wall clock, and a fake clock's context reports none, so the wait is shown one
-	// (clock.WithShownTimeout) and still ends only where the Publisher's clock ends it.
+	type answer struct {
+		stored Stored
+		err    error
+	}
 	waited, release := clock.WithShownTimeout(p.clock, ctx, p.wait)
-	defer release()
-	sent, cancel := context.WithCancel(waited)
-	defer cancel()
-	wait, err := p.calls.begin(sent, subject, cancel)
-	if err != nil {
-		return Stored{}, p.failure(waited, subject, err)
+	answered, wait := make(chan answer, 1), new(refusalWait)
+	go func() {
+		defer release()
+		stored, err := p.send(waited, wait, subject, msgID, body)
+		answered <- answer{stored, err}
+	}()
+	select {
+	case a := <-answered:
+		return a.stored, a.err
+	case <-waited.Done():
+	}
+	select {
+	case a := <-answered:
+		return a.stored, a.err
+	default:
+	}
+	if violation := wait.refusal(); violation != nil {
+		return Stored{}, &Refused{Reason: ReasonOutsideGrant, Subject: subject, Err: violation}
+	}
+	return Stored{}, &Outage{Reason: ReasonNoAcknowledgement, Subject: subject, Err: waited.Err()}
+}
+
+func (p *Publisher) send(ctx context.Context, wait *refusalWait, subject, msgID string, body []byte) (Stored, error) {
+	wait.ctx, wait.cancel = context.WithCancel(ctx)
+	defer wait.cancel()
+	if err := p.calls.begin(subject, wait); err != nil {
+		return Stored{}, p.failure(ctx, subject, err)
 	}
 	open := !p.calls.conn.IsClosed()
-	// nats.go would send again after a "no responders" answer, waiting between the sends on the wall
-	// clock (time.After); none is made, so every wait runs on the Publisher's clock, and the read of
-	// the stream's configuration decides what the answer means (noResponders).
-	ack, err := p.js.PublishMsg(sent, &nats.Msg{
+	ack, err := p.js.PublishMsg(wait.ctx, &nats.Msg{
 		Subject: subject,
 		Header:  nats.Header{jetstream.MsgIDHeader: {msgID}, jetstream.ExpectedStreamHeader: {bus.Stream}},
 		Data:    body,
 	}, jetstream.WithRetryAttempts(0))
+	if err == nil && (ack.Stream != bus.Stream || ack.Sequence == 0) {
+		err = fmt.Errorf("%w: stream %q at sequence %d answered for %s", jetstream.ErrInvalidJSAck, ack.Stream, ack.Sequence, bus.Stream)
+	}
 	violation := p.calls.end(subject, wait, err)
 	switch {
 	case err == nil && ack.Duplicate:
@@ -302,17 +328,21 @@ func (p *Publisher) publish(ctx context.Context, subject, msgID string, body []b
 	case open && (errors.Is(err, nats.ErrConnectionClosed) || errors.Is(err, nats.ErrDisconnected)):
 		return Stored{}, &Outage{Reason: ReasonNoAcknowledgement, Subject: subject, Err: err}
 	}
-	return Stored{}, p.failure(waited, subject, err)
+	return Stored{}, p.failure(ctx, subject, err)
 }
 
 func envelopeBody(subject string, env listenerwire.Envelope) ([]byte, error) {
-	if err := env.Validate(); err != nil {
-		return nil, fmt.Errorf("the envelope does not validate: %w", err)
-	}
 	if env.Topic != subject {
 		return nil, fmt.Errorf("the envelope's topic %q is not the subject", env.Topic)
 	}
-	return json.Marshal(env)
+	body, err := json.Marshal(env)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := listenerwire.DecodeEnvelope(body); err != nil {
+		return nil, fmt.Errorf("the envelope's readers refuse it: %w", err)
+	}
+	return body, nil
 }
 
 func (p *Publisher) failure(ctx context.Context, subject string, err error) error {
@@ -338,6 +368,9 @@ func streamAnswer(subject string, code jetstream.ErrorCode, description string, 
 	case codeStreamNotMatch:
 		return &Refused{Reason: ReasonUncaptured, Subject: subject, Err: err}
 	case codeStoreFailed:
+		if description == storeMessageTooLarge {
+			return &Refused{Reason: ReasonTooLarge, Subject: subject, Err: err}
+		}
 		if slices.Contains(limitsReached, description) {
 			return &Outage{Reason: ReasonStreamFull, Subject: subject, Err: err}
 		}
@@ -349,15 +382,14 @@ func streamAnswer(subject string, code jetstream.ErrorCode, description string, 
 
 const streamInfoSubject = "$JS.API.STREAM.INFO." + bus.Stream
 
-// A "no responders" answer alone cannot tell a subject no stream captures from a stream whose group
-// is between leaders, which takes the same publish once it has elected one.
 func (p *Publisher) noResponders(ctx context.Context, subject string, answer error) error {
-	read, cancel := context.WithCancel(ctx)
-	defer cancel()
-	wait, err := p.calls.begin(read, streamInfoSubject, cancel)
+	wait := new(refusalWait)
+	wait.ctx, wait.cancel = context.WithCancel(ctx)
+	defer wait.cancel()
+	err := p.calls.begin(streamInfoSubject, wait)
 	var stream jetstream.Stream
 	if err == nil {
-		stream, err = p.js.Stream(read, bus.Stream)
+		stream, err = p.js.Stream(wait.ctx, bus.Stream)
 		if violation := p.calls.end(streamInfoSubject, wait, err); violation != nil {
 			err = violation
 		}
@@ -376,6 +408,9 @@ func (p *Publisher) noResponders(ctx context.Context, subject string, answer err
 }
 
 func checkSubject(subject string) error {
+	if len(subject) > native.SubjectMaxBytes {
+		return fmt.Errorf("the subject has %d bytes, more than %d", len(subject), native.SubjectMaxBytes)
+	}
 	tokens := strings.Split(subject, ".")
 	if len(tokens) == 4 {
 		token := tokens[2]
