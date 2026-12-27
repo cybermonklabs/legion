@@ -5,6 +5,8 @@ import type { ReactNode } from "react";
 
 import { DispatchQueryClient } from "../../api/query-client";
 import { IssueCoverageOwner, useCoverageTrees, useIssueCoverageRead } from "./coverage-owner";
+import { issueQuery } from "../../api/queries";
+import { MemoryRouter } from "react-router-dom";
 
 // What a page sends is read from the requests themselves: the address, how many of them there are,
 // and the `Dispatch-Trees` header, which is the only thing that tells the two shapes apart.
@@ -35,10 +37,13 @@ function watchFetch() {
     });
     sent.push({ headers, url });
     const coverage = sent.filter((one) => one.url.includes("/coverage"));
-    return new Response(
-      JSON.stringify(coverageAnswer(headers["dispatch-trees"] === "1", coverage.length)),
-      { headers: { "content-type": "application/json" }, status: 200 }
-    );
+    const body = url.includes("/coverage")
+      ? coverageAnswer(headers["dispatch-trees"] === "1", coverage.length)
+      : [];
+    return new Response(JSON.stringify(body), {
+      headers: { "content-type": "application/json" },
+      status: 200,
+    });
   }) as typeof fetch;
   return {
     coverage: () => sent.filter((one) => one.url.includes("/coverage")),
@@ -166,3 +171,61 @@ test("a Dashboard-only visit reads the plain coverage, once, with no trees", asy
     watch.restore();
   }
 });
+
+// The cold outline, with the page's REAL readers. The view row and the foot both draw from the
+// issue tree (`slots/view-row.tsx`, `slots/foot.tsx` through `outline-reads.ts` to
+// `useIssueTree`), so they are what declares the trees, and the issue arrives only after the page
+// has begun drawing. A synthetic reader cannot show that a page's own slots declare in time.
+function ColdOutline({ rowFirst }: { rowFirst: boolean }): ReactNode {
+  const issue = useQuery(issueQuery("CORE-1", true));
+  if (issue.data === undefined) return <output aria-label="outline">loading</output>;
+  const props = { issue: issue.data, route: { key: "CORE-1", kind: "issue" } as const };
+  return (
+    <IssueCoverageOwner issueKey="CORE-1">
+      <output aria-label="outline">drawn</output>
+      {rowFirst ? (
+        <>
+          <ViewRowSlot {...props} />
+          <FootSlot {...props} />
+        </>
+      ) : (
+        <>
+          <FootSlot {...props} />
+          <ViewRowSlot {...props} />
+        </>
+      )}
+    </IssueCoverageOwner>
+  );
+}
+
+for (const rowFirst of [true, false]) {
+  const order = rowFirst ? "the row before the foot" : "the foot before the row";
+  test(`a cold outline drawing its real slots, ${order}, reads its coverage once, with the trees`, async () => {
+    const watch = watchFetch();
+    const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
+    const view = render(
+      <MemoryRouter initialEntries={["/issues/CORE-1"]}>
+        <QueryClientProvider client={client}>
+          <ColdOutline rowFirst={rowFirst} />
+        </QueryClientProvider>
+      </MemoryRouter>
+    );
+    try {
+      await waitFor(() => expect(screen.getByLabelText("outline").textContent).toBe("drawn"));
+      await waitFor(() => expect(watch.coverage().length).toBeGreaterThan(0));
+      await act(async () => {});
+      const sent = watch.coverage();
+      expect(
+        sent.map((one) => one.url.replace(/^https?:\/\/[^/]+/, "")),
+        "the cold outline read its coverage more than once"
+      ).toEqual(["/api/v1/issues/CORE-1/coverage"]);
+      expect(
+        sent[0]?.headers["dispatch-trees"],
+        "the cold outline's one read lost the trees its slots draw from"
+      ).toBe("1");
+    } finally {
+      view.unmount();
+      watch.restore();
+    }
+  });
+}
