@@ -1016,6 +1016,59 @@ fn a_record_is_not_stated_anew_where_the_answer_of_its_asker_does_not_say_what_c
     }
 }
 
+/// `reads` comes to need `makes` by an edit after the units were listed, so both run side by side and it sees the old result.
+/// The answer for all is asked after both, and says the new one. Where the edit is undone at once, that shows only later.
+#[test]
+fn the_answer_for_all_is_no_word_for_a_unit_that_ran_beside_what_it_needs() {
+    for is_undone in [false, true] {
+        let scratch = Scratch::new();
+        scratch.write("def", "alone");
+        let (result, edits, sees) = (Cell::new("old"), Cell::new(true), own("result", "makes"));
+        let is_needed = || scratch.read("def") == "needs";
+        let answer = |asker: Option<&str>, asked: &Question| match asked {
+            Question::Units(None) => {
+                let reads = needs("reads", if is_needed() { &["makes"] } else { &[] });
+                let reads = Unit { asker: Some("A".to_owned()), standpoint: Some(own("view", "A")), ..reads };
+                value(json!([reads, unit("makes")]))
+            }
+            Question::Asks(of) if of == "reads" => {
+                if edits.take() {
+                    scratch.write("def", "needs");
+                }
+                value(json!({"asks": [file("def")]}))
+            }
+            Question::Own(kind, _) if kind == "view" => steady("the same"),
+            Question::Own(..) => {
+                let (answer, rests_on) = (Some(Answer::Found(result.get().to_owned())), vec![Question::Made(())]);
+                Given::Full(Full { answer, by_asker: asker.is_none(), rests_on, complete: Complete::Yes, ..full() })
+            }
+            _ => yes(asked),
+        };
+        let run = |name: &str| {
+            if name == "makes" {
+                result.set("new");
+                if is_undone {
+                    scratch.write("def", "alone");
+                }
+                return done(name, Vec::new());
+            }
+            let saw = if is_needed() { result.get() } else { "nothing" };
+            scratch.write("seen", saw);
+            let asked = if is_needed() { vec![got(sees.clone(), saw)] } else { Vec::new() };
+            with_path(done(name, asked), "text", "seen")
+        };
+        let mut plugin = Closures::new(Vec::new(), answer, run);
+        let mut ends = drive(&mut scratch.engine(&mut plugin), &[], 1).unwrap();
+        if is_undone {
+            scratch.drive(&mut plugin);
+            assert_eq!(scratch.read("seen"), "nothing");
+            scratch.write("def", "needs");
+            ends = scratch.drive(&mut plugin);
+        }
+        assert_eq!(scratch.read("seen"), "new", "undone {is_undone}: {ends:?}");
+    }
+}
+
 #[test]
 fn an_older_record_whose_questions_no_newer_one_has_is_found_for_an_asker() {
     let scratch = Scratch::new();

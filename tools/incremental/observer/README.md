@@ -25,16 +25,24 @@ to everything below that process, never to the whole request: eight test program
 eight spans and nothing of the eight is mixed.
 
 Everything else is shared, and counts for each unit that ends after it: what was done before a unit can have gone into that
-unit, and what is done after the unit's end can not. If the client accepts `plug-in`, it counts only for the units of its own
-family: a program that was started, with the processes that it forked and all that these started. They share its memory or
-read from it. What one family hands to another as an argument, a variable or over a pipe is then the client's to answer for. Where a process and those above it have two marks open at
-once, nothing is guessed: it is shared for both.
+unit, and what is done after the unit's end can not. Where a process and those above it have two marks open at once, nothing
+is guessed: it is shared for both.
 
-A record says that it may not be used where the begin or the end mark is missing, and where a process that the unit started
-was still running at its end mark: it can answer a later unit with what it read for this one.
+If the client accepts `plug-in`, what is shared counts only for the units of its own family: a program that was started, with
+the processes that it forked and all that these started. They share its memory or read from it. What one family hands to
+another as an argument, a variable or over a pipe is then the client's to answer for.
 
-A file that one unit made or changed is an input of every other unit that reads it, and a server that one unit started is a
-gap for the others.
+A process that did something for one unit and lives on, such as a helper that answers over a pipe, can hand that to a later
+unit. So all that the first unit used counts for the later ones as well.
+
+These make a record that is never used:
+
+- The begin or the end mark is missing.
+- A process that the unit started was still running at its end mark, since it can still be at work for the unit.
+- The two marks came from two processes, such as `/usr/bin/test` for each, and the client accepts `plug-in`.
+
+A file that one unit made or wrote is an input of every other unit that reads it, and a server that one unit started is a gap
+for the others.
 
 What this does not tell: what a unit left in the memory of the process, such as a module that it loaded. The plug-in has to
 ask a question for that.
@@ -52,8 +60,12 @@ None of it is about a language (`Settings`):
 - `accepted`: the gaps that the client accepts, and the facts of the machine that it does not want compared: by kind
   (`host`), or by kind and the start of the text (`host: cpus`, `host: /work: how much space`). They do not make a record
   incomplete, and every record that has one names it. A path that changed during the run and is accepted by its name
-  (`moved: /proc/stat`) is no question any more. With `moved` alone it stays one, with the answer that the work got. `plug-in` is for a program that only
-  hands out the work (above).
+  (`moved: /proc/stat`) is no question any more. With `moved` alone it stays one, with the answer that the work got.
+  `file: <path>`, `link: <path>` and `dir: <path>` take that question out in the same way, also for all below the path. It
+  is written as in the record.
+  Each Go program reads `/proc/self/cgroup`, `/proc/self/mountinfo` and the group's `cpu.max` as it starts. They hold the
+  numbers of the container, so without that no record of a Go program holds in another container. For `uname` and
+  `hostname` the same is true of another machine. `plug-in` is for a program that only hands out the work (above).
 
 A file that a unit looked for, did not find and then made stays a question (`nothing` was there), unless the client calls it
 a result. So a unit that keeps a cache runs a second time before it is kept: the first run made the cache, and the second
@@ -63,11 +75,20 @@ one read it.
 
 | Way | Where | What it costs |
 | --- | --- | --- |
-| seccomp user notification | this pod and a native build Job | 5.5 µs a stopped call |
+| seccomp user notification | this pod and a native build Job | 5.5 µs a stopped call on Linux 6.6 and later, 13 µs before |
 | `ptrace` with the same filter | also gVisor, where notification is refused | 13 µs, 21 µs on gVisor |
 
 `src/filter.rs` is the list of calls that bring nothing in and pass without a stop. Every other call stops, **also one that
 no list here names**, so a call that the recorder does not know becomes a named gap and never passes unseen.
+
+Three things are different for the work when it is watched:
+
+- `io_uring` seems not to be there (`ENOSYS`), since files that are opened through a ring make no call that stops. Node and
+  others do without then, as they do in most containers.
+- A program gets no rights from its file (set-user-ID, capabilities), since the filter needs that. It is a named gap.
+- A signal can end a call that never fails for that else, such as a look at a path, if it comes before the recorder has
+  taken the call. If its handler has `SA_RESTART`, the kernel makes the call again and nobody notices. Else the program
+  sees `EINTR`, and that is a named gap (`signal`). In Python, `signal.siginterrupt(number, False)` sets the flag.
 
 ## Try it
 
@@ -81,9 +102,10 @@ machine lets a recorder do.
 
 ## How it is tested
 
-`tests/cases.rs` runs small programs that each use one input in one way, changes the input, and asks the record. Its
-control takes every call that `src/world.rs` reads, from its text, and hides one at a time from the recorder (`--blind`).
-For each, at least one case has to fail. `tests/marks.rs` does the same for units with a toy worker.
+`tests/cases.rs`, with `tests/small` and `tests/outside`, runs small programs that each use one input in one way, changes the
+input, and asks the record. Its control takes every call that `src/world.rs` reads, from its text, and hides one at a time
+from the recorder (`--blind`). For each, at least one case has to fail. `tests/marks.rs` does the same for units with a toy
+worker.
 
 ## What it does not do
 

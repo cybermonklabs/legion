@@ -8,6 +8,7 @@ use libc::*;
 
 pub const RET_TRACE: u32 = 0x7ff0_0000;
 pub const RET_ALLOW: u32 = 0x7fff_0000;
+const RET_ERRNO: u32 = 0x0005_0000;
 pub const RET_USER_NOTIF: u32 = 0x7fc0_0000;
 const ARCH_X86_64: u32 = 0xc000_003e;
 const X32_BIT: u32 = 0x4000_0000;
@@ -36,23 +37,28 @@ const HARMLESS: &[c_long] = &[
     SYS_pkey_mprotect, SYS_remap_file_pages, SYS_mbind, SYS_set_mempolicy, SYS_get_mempolicy,
     // processes, threads, signals
     SYS_unshare, SYS_exit, SYS_exit_group, SYS_wait4, SYS_waitid,
-    SYS_tkill, SYS_tgkill, SYS_pidfd_send_signal, SYS_rt_sigaction, SYS_rt_sigprocmask, SYS_rt_sigreturn,
-    SYS_rt_sigpending, SYS_rt_sigtimedwait, SYS_rt_sigqueueinfo, SYS_rt_tgsigqueueinfo, SYS_rt_sigsuspend,
+    SYS_pidfd_send_signal, SYS_rt_sigprocmask, SYS_rt_sigreturn,
+    SYS_rt_sigpending, SYS_rt_sigtimedwait, SYS_rt_sigsuspend,
     SYS_sigaltstack, SYS_pause, SYS_restart_syscall, SYS_futex, SYS_futex_waitv, SYS_set_robust_list,
-    SYS_get_robust_list, SYS_set_tid_address, SYS_rseq, SYS_getpid, SYS_getppid, SYS_gettid, SYS_getpgid,
-    SYS_getpgrp, SYS_setpgid, SYS_getsid, SYS_setsid, SYS_arch_prctl, SYS_prctl, SYS_personality,
+    SYS_get_robust_list, SYS_set_tid_address, SYS_rseq, SYS_getpid, SYS_getppid, SYS_gettid,
+    SYS_getpgrp, SYS_setpgid, SYS_setsid, SYS_arch_prctl, SYS_personality,
     // the identity and the limits the process was given (the record holds them from its start)
     SYS_getuid, SYS_geteuid, SYS_getgid, SYS_getegid, SYS_getresuid, SYS_getresgid, SYS_getgroups,
     SYS_setuid, SYS_setgid, SYS_setreuid, SYS_setregid, SYS_setresuid, SYS_setresgid, SYS_setgroups,
-    SYS_setfsuid, SYS_setfsgid, SYS_capget, SYS_capset, SYS_getrlimit, SYS_setrlimit, SYS_prlimit64,
-    SYS_getrusage, SYS_getpriority, SYS_setpriority, SYS_umask, SYS_ioprio_get, SYS_ioprio_set,
+    SYS_setfsuid, SYS_setfsgid, SYS_capset, SYS_getrlimit, SYS_setrlimit,
+    SYS_getrusage, SYS_setpriority, SYS_umask, SYS_ioprio_set,
     // scheduling
-    SYS_sched_yield, SYS_sched_setaffinity, SYS_sched_getparam, SYS_sched_setparam, SYS_sched_getscheduler,
-    SYS_sched_setscheduler, SYS_sched_get_priority_max, SYS_sched_get_priority_min, SYS_sched_getattr,
-    SYS_sched_setattr, SYS_sched_rr_get_interval, SYS_getcpu,
-    // clocks and random numbers: never watched, and every record says so (NEVER_SEEN in main.rs)
+    SYS_sched_yield, SYS_sched_setaffinity, SYS_sched_setparam,
+    SYS_sched_setscheduler, SYS_sched_get_priority_max, SYS_sched_get_priority_min,
+    SYS_sched_setattr, SYS_getcpu,
+    // what a process takes from itself: the right to open files
+    SYS_landlock_create_ruleset, SYS_landlock_add_rule, SYS_landlock_restrict_self,
+    // how much space is free, through a descriptor: every program that walks a tree asks so for the kind of file system
+    // (find, rm -r, grep -r), and no record holds the space (NEVER_SEEN in lib.rs)
+    SYS_fstatfs,
+    // clocks and random numbers: never watched, and every record says so (NEVER_SEEN in lib.rs)
     SYS_clock_gettime, SYS_clock_getres, SYS_clock_nanosleep, SYS_gettimeofday, SYS_time, SYS_times,
-    SYS_nanosleep, SYS_getitimer, SYS_setitimer, SYS_alarm, SYS_timer_create, SYS_timer_settime,
+    SYS_nanosleep, SYS_getitimer, SYS_timer_create,
     SYS_timer_gettime, SYS_timer_getoverrun, SYS_timer_delete, SYS_getrandom,
 ];
 
@@ -77,6 +83,19 @@ const JGE: u16 = 0x35;
 const JGT: u16 = 0x25;
 const JSET: u16 = 0x45;
 const RET: u16 = 0x06;
+
+/// Calls that ask about a process, by the place of its number among the arguments. There 0 is the caller itself.
+const OF_A_PROCESS: &[(c_long, u32)] = &[
+    (SYS_getpgid, 0),
+    (SYS_getsid, 0),
+    (SYS_sched_getparam, 0),
+    (SYS_sched_getscheduler, 0),
+    (SYS_sched_getattr, 0),
+    (SYS_sched_rr_get_interval, 0),
+    (SYS_prlimit64, 0),
+    (SYS_getpriority, 1),
+    (SYS_ioprio_get, 1),
+];
 
 pub struct Filter(Vec<Insn>);
 
@@ -104,6 +123,9 @@ pub fn build(stop: u32, blind: &[c_long]) -> Filter {
     for call in blind {
         p.extend([i(JEQ, 0, 1, *call as u32), i(RET, 0, 0, RET_ALLOW)]);
     }
+    // As on a kernel without it: files that are opened through a ring make no call that stops. Programs that can use one,
+    // such as Node, do without then, and so they do in most containers.
+    p.extend([i(JEQ, 0, 1, SYS_io_uring_setup as u32), i(RET, 0, 0, RET_ERRNO | ENOSYS as u32)]);
     // Calls that depend on an argument come first: the runs below would only delay them. Each block
     // answers for its own call and leaves the number in place for the next.
     let block = |p: &mut Vec<Insn>, nr: c_long, body: &[Insn]| {
@@ -127,26 +149,39 @@ pub fn build(stop: u32, blind: &[c_long]) -> Filter {
             no,
         ],
     );
-    // fcntl stops only to take a lock; flock only to take one, not to give it back.
-    let sets = [F_SETLK, F_SETLKW, F_OFD_SETLK, F_OFD_SETLKW].map(|c| c as u32);
-    block(
-        &mut p,
-        SYS_fcntl,
-        &[
-            i(LD, 0, 0, 24),
-            i(JEQ, 4, 0, sets[0]),
-            i(JEQ, 3, 0, sets[1]),
-            i(JEQ, 2, 0, sets[2]),
-            i(JEQ, 1, 0, sets[3]),
-            go,
-            no,
-        ],
-    );
+    for (call, at) in OF_A_PROCESS {
+        block(&mut p, *call, &[i(LD, 0, 0, 16 + 8 * at), i(JEQ, 0, 1, 0), go, no]);
+    }
+    // Go sends this signal to its own threads all the time.
+    for (call, at) in [(SYS_tkill, 1), (SYS_tgkill, 2)] {
+        block(&mut p, call, &[i(LD, 0, 0, 16 + 8 * at), i(JEQ, 0, 1, SIGURG as u32), go, no]);
+    }
+    // fcntl stops to take a lock, and to ask who has one. flock stops only to take one, not to give it back.
+    const F_OFD_GETLK: c_int = 36;
+    let locks = [F_SETLK, F_SETLKW, F_OFD_SETLK, F_OFD_SETLKW, F_GETLK, F_OFD_GETLK, F_SETLEASE].map(|c| c as u32);
+    let mut body = vec![i(LD, 0, 0, 24)];
+    body.extend(locks.iter().enumerate().map(|(at, lock)| i(JEQ, (locks.len() - at) as u8, 0, *lock)));
+    body.extend([go, no]);
+    block(&mut p, SYS_fcntl, &body);
     block(&mut p, SYS_flock, &[i(LD, 0, 0, 24), i(JEQ, 0, 1, LOCK_UN as u32), go, no]);
     // ioctl 0x89xx asks about network interfaces; the rest works on a descriptor already seen.
     block(&mut p, SYS_ioctl, &[i(LD, 0, 0, 24), i(JGE, 0, 2, 0x8900), i(JGT, 1, 0, 0x89ff), no, go]);
     // clone stops where it makes a process and no thread. clone3 has its flags in memory, so it always stops.
     block(&mut p, SYS_clone, &[i(LD, 0, 0, 16), i(JSET, 0, 1, CLONE_THREAD as u32), go, no]);
+    // rt_sigaction stops where it sets a handler for a signal that can come at any moment while the work goes on. A traced
+    // call is not ended by one.
+    if stop == RET_USER_NOTIF {
+        let signals = [SIGALRM, SIGCHLD, SIGIO, SIGPROF, SIGUSR1, SIGUSR2, SIGVTALRM].map(|signal| signal as u32);
+        let mut body = vec![i(LD, 0, 0, 16)];
+        body.extend(signals.iter().enumerate().map(|(at, signal)| i(JEQ, (signals.len() - at) as u8, 0, *signal)));
+        // Without a new handler it only asks for the one that is there.
+        body.extend([go, i(LD, 0, 0, 24), i(JEQ, 0, 1, 0), go, i(LD, 0, 0, 28), no]);
+        block(&mut p, SYS_rt_sigaction, &body);
+    } else {
+        block(&mut p, SYS_rt_sigaction, &[go]);
+    }
+    // prctl stops where a process says that it takes in the orphans below it.
+    block(&mut p, SYS_prctl, &[i(LD, 0, 0, 16), i(JEQ, 1, 0, PR_SET_CHILD_SUBREAPER as u32), go, no]);
     // ptrace stops where it takes hold of a process, which may be a stranger's.
     #[allow(clippy::unnecessary_cast)] // musl gives these another type than glibc
     let (attach, seize) = (PTRACE_ATTACH as u32, PTRACE_SEIZE as u32);
@@ -208,11 +243,28 @@ mod tests {
     fn a_call_that_can_bring_something_in_stops() {
         let filter = build(RET_USER_NOTIF, &[]);
         let answer = |call: c_long, first: u64| filter.answer(call as u32, ARCH_X86_64, [first, 0, 0, 0, 0, 0]);
-        for call in [SYS_openat, SYS_mount, SYS_kill, SYS_fstatfs, SYS_fgetxattr, SYS_flistxattr, SYS_pidfd_open, 9999]
-        {
+        for call in [SYS_openat, SYS_mount, SYS_kill, SYS_capget, SYS_fgetxattr, SYS_flistxattr, SYS_pidfd_open, 9999] {
             assert_eq!(answer(call, 0), RET_USER_NOTIF, "call {call}");
         }
         assert_eq!(answer(SYS_read, 0), RET_ALLOW);
+        assert_eq!(answer(SYS_io_uring_setup, 0), RET_ERRNO | ENOSYS as u32);
+        // About itself, and about another process.
+        for (call, at) in OF_A_PROCESS {
+            assert_eq!(answer(*call, 0), RET_ALLOW, "call {call}");
+            let mut args = [0; 6];
+            args[*at as usize] = 77;
+            assert_eq!(filter.answer(*call as u32, ARCH_X86_64, args), RET_USER_NOTIF, "call {call}");
+        }
+        for (signal, wants) in [(0, RET_USER_NOTIF), (SIGURG, RET_ALLOW)] {
+            assert_eq!(filter.answer(SYS_tgkill as u32, ARCH_X86_64, [1, 1, signal as u64, 0, 0, 0]), wants);
+        }
+        for (what, wants) in [(F_SETLK, RET_USER_NOTIF), (F_SETLEASE, RET_USER_NOTIF), (F_GETFD, RET_ALLOW)] {
+            assert_eq!(
+                filter.answer(SYS_fcntl as u32, ARCH_X86_64, [1, what as u64, 0, 0, 0, 0]),
+                wants,
+                "fcntl {what}"
+            );
+        }
         // A planted fault comes before every other rule, so that nothing can hide it.
         let blind = build(RET_USER_NOTIF, &[SYS_openat]);
         assert_eq!(blind.answer(SYS_openat as u32, ARCH_X86_64, [0; 6]), RET_ALLOW);

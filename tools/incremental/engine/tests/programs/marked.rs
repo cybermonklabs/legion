@@ -33,6 +33,12 @@ fn work(how: &str, what: &str) -> Value {
         "told" | "asks" => what.to_owned(),
         "link" => text(std::fs::read_link(what).map(|to| to.display().to_string())),
         "variable" => std::env::var(what).unwrap_or_else(|_| "not set".to_owned()),
+        // Writes where it is into a file, in letters that say it otherwise.
+        "where" => {
+            let at = std::env::current_dir().expect("a directory").display().to_string();
+            std::fs::write(what, at.to_uppercase()).expect("its output");
+            return json!({"file": {"path": what}});
+        }
         "shell" => {
             let out = std::process::Command::new("/bin/sh").args(["-c", what]).output();
             text(out.map(|out| String::from_utf8_lossy(&out.stdout).into_owned()))

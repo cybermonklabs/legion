@@ -113,16 +113,20 @@ fn a_process_that_outlives_its_unit_is_named_and_its_unit_has_no_record() {
 fn what_a_thread_reads_after_the_end_mark_is_shared_and_not_the_units() {
     let (scratch, settings) = ready("thread-over");
     let mut worker = start(&settings, &scratch.at);
-    for order in ["begin one", "thread c.txt", "end one", "wait", "begin two", "read b.txt", "end two"] {
+    for order in ["begin one", "thread c.txt", "end one"] {
         worker.ask(order);
     }
+    // As the engine does: it takes what a unit used as soon as it hears that the unit ended.
     let mut lists = Lists::default();
     let one = worker.watched.seen("one", &[], &[]);
-    let _one_all = lists.all(&one);
+    let one_all = lists.all(&one);
+    for order in ["wait", "begin two", "read b.txt", "end two"] {
+        worker.ask(order);
+    }
+    assert!(!files(&one_all).contains(&"c.txt".to_owned()), "what comes after the end is not in it: {one_all:?}");
     let two = worker.watched.seen("two", &[], &[]);
     let two_all = lists.all(&two);
     // The thread read c.txt after the end mark: that is in no span, so it is shared and counts for the units after it.
-    assert!(!files(&one.asked).contains(&"c.txt".to_owned()), "{:?}", files(&one.asked));
     assert!(files(&two_all).contains(&"c.txt".to_owned()), "{:?}", files(&two_all));
     worker.end();
 }
@@ -381,4 +385,221 @@ fn what_moved_and_is_accepted_by_its_name_is_no_question() {
         assert_eq!(one.accepted.iter().any(|what| what.starts_with("moved: /proc/uptime")), is_whole, "{accepted}");
         worker.end();
     }
+}
+
+#[test]
+fn a_file_that_the_client_does_not_want_compared_is_named_as_in_the_record() {
+    let (scratch, mut settings) = ready("not-compared");
+    // A path, and not the start of one: `b` is not `b.txt`.
+    settings.accepted = ["file: a.txt", "file: b", "file: /proc/self/cgroup"].map(str::to_owned).to_vec();
+    let mut worker = start(&settings, &scratch.at);
+    for order in ["begin one", "read a.txt", "read b.txt", "read /proc/self/cgroup", "end one"] {
+        worker.ask(order);
+    }
+    let one = worker.watched.seen("one", &[], &[]);
+    assert_eq!(files(&one.asked), ["b.txt"]);
+    // No name of the scratch directory: the record holds where the project is at another place.
+    let accepted: Vec<&str> = one.accepted.iter().map(String::as_str).collect();
+    assert_eq!(accepted, ["file: /proc/self/cgroup", "file: a.txt"]);
+    assert_eq!(one.gaps, Vec::<String>::new());
+    worker.end();
+}
+
+#[test]
+fn a_unit_that_lists_the_directory_that_it_made_for_its_result_has_a_question_for_the_others_there() {
+    let (scratch, settings) = ready("own-result-dir");
+    let mut worker = start(&settings, &scratch.at);
+    for order in ["begin one", "read out", "dir out", "make out/a", "list out", "end one"] {
+        assert_eq!(worker.ask(order), "ok", "{order}");
+    }
+    let one = worker.watched.seen("one", &[scratch.at.join("out/a")], &[]);
+    // Its result is there after the run, so that `out` was absent is no question. What anybody else puts there is one.
+    assert!(!files(&one.asked).contains(&"out".to_owned()), "{:?}", one.asked);
+    let ask = Ask::Others("out".to_owned(), vec!["a".to_owned()]);
+    assert_eq!(asked(&one.asked, &ask), Some(Got::Found(answer::list(&[]))), "{:?}", one.asked);
+    worker.end();
+}
+
+#[test]
+fn what_others_have_beside_the_own_is_nothing_where_nothing_is() {
+    let scratch = Scratch::new("others");
+    let ask = |path: &str| answer::now(&Ask::Others(scratch.at.join(path).display().to_string(), vec!["a".to_owned()]));
+    let nobody = Got::Found(answer::list(&[]));
+    assert_eq!(ask("out"), nobody);
+    scratch.write("out/a", "");
+    assert_eq!(ask("out"), nobody);
+    scratch.write("out/b", "");
+    assert_eq!(ask("out"), Got::Found(answer::list(&[(b"b".to_vec(), libc::S_IFREG)])));
+    // A file is there, or on the way there: that is no empty directory.
+    assert_eq!((ask("out/a"), ask("out/a/x")), (Got::Absent, Got::Absent));
+}
+
+/// A helper that is asked over a pipe tells `two` what it read for `one`.
+fn asks_a_helper(orders: &[&str], name: &str) {
+    let (scratch, settings) = ready(name);
+    let mut worker = start(&settings, &scratch.at);
+    for order in orders {
+        assert_eq!(worker.ask(order), "ok", "{order}");
+    }
+    let mut lists = Lists::default();
+    let one = worker.watched.seen("one", &[], &[]);
+    assert!(files(&lists.all(&one)).contains(&"a.txt".to_owned()), "{:?}", one.asked);
+    let two = worker.watched.seen("two", &[], &[]);
+    assert!(files(&lists.all(&two)).contains(&"a.txt".to_owned()), "{name}: `two` got what was in a.txt");
+    worker.end();
+}
+
+#[test]
+fn what_a_helper_read_for_one_unit_counts_for_the_next() {
+    asks_a_helper(
+        &["helper", "begin one", "ask a.txt", "end one", "begin two", "ask b.txt", "end two"],
+        "helper-before",
+    );
+    asks_a_helper(
+        &["begin one", "helper", "ask a.txt", "end one", "begin two", "ask b.txt", "end two"],
+        "helper-by-one",
+    );
+    asks_a_helper(
+        &["begin one", "begin two", "helper", "ask a.txt", "end one", "ask b.txt", "end two"],
+        "helper-while-two",
+    );
+}
+
+#[test]
+fn a_helper_that_was_started_while_two_units_were_open_is_found_at_both_ends() {
+    let (scratch, settings) = ready("two-open-helper");
+    let mut worker = start(&settings, &scratch.at);
+    for order in ["begin one", "begin two", "helper", "end one", "end two"] {
+        worker.ask(order);
+    }
+    for unit in ["one", "two"] {
+        let seen = worker.watched.seen(unit, &[], &[]);
+        assert!(seen.gaps.iter().any(|gap| gap.contains("left the process")), "{unit}: {:?}", seen.gaps);
+    }
+    worker.end();
+}
+
+#[test]
+fn eight_programs_side_by_side_are_eight_spans() {
+    let unit = "/bin/sh -c 'test -e $INCREMENTAL_MARK/begin/u$0; read x < f$0; sleep 0.1; read x < g$0; \
+                test -e $INCREMENTAL_MARK/end/u$0'";
+    let line = format!("for n in 1 2 3 4 5 6 7 8; do {unit} $n & done; wait; echo ok; read stop");
+    for accepts in [false, true] {
+        let (scratch, mut worker) =
+            hand_out("read x < a.txt; WORKER", if accepts { "eight-warm-family" } else { "eight-warm" }, accepts);
+        drop(worker.ask("read a.txt"));
+        worker.end();
+        for n in 1..=8 {
+            scratch.write(&format!("f{n}"), "f\n");
+            scratch.write(&format!("g{n}"), "g\n");
+        }
+        let mut settings = settings(&scratch.at);
+        settings.variables = vec!["PATH".to_owned()];
+        settings.mark = Some(scratch.at.join("marks"));
+        if accepts {
+            settings.accepted = vec![observer::PLUG_IN.to_owned()];
+        }
+        let mut worker = Worker::start(&["/bin/sh", "-c", &line], &scratch.at, &settings);
+        assert_eq!(worker.hear(), "ok");
+        let mut lists = Lists::default();
+        for n in 1..=8 {
+            let seen = worker.watched.seen(&format!("u{n}"), &[], &[]);
+            assert_eq!(seen.gaps, Vec::<String>::new());
+            assert_eq!(
+                files(&seen.asked).iter().filter(|path| !path.starts_with('/')).collect::<Vec<_>>(),
+                [&format!("f{n}"), &format!("g{n}")]
+            );
+            let all = files(&lists.all(&seen));
+            let others = (1..=8).filter(|other| *other != n && all.contains(&format!("f{other}")));
+            assert_eq!(others.count(), 0, "u{n}: {all:?}");
+            assert_eq!(seen.gaps, Vec::<String>::new());
+        }
+        worker.end();
+    }
+}
+
+#[test]
+fn a_program_that_the_kernel_refused_changes_no_family() {
+    let (scratch, mut settings) = ready("refused-exec");
+    settings.accepted = vec![observer::PLUG_IN.to_owned()];
+    let none = scratch.write("none", "\x7fELF and nothing more");
+    std::fs::set_permissions(&none, std::os::unix::fs::PermissionsExt::from_mode(0o755)).expect("its mode");
+    let mut worker = start(&settings, &scratch.at);
+    for order in ["read a.txt", "refused one"] {
+        assert_eq!(worker.ask(order), "ok", "{order}");
+    }
+    // The process that did the unit still has the memory of the one that read a.txt.
+    let mut lists = Lists::default();
+    let one = worker.watched.seen("one", &[], &[]);
+    let used = files(&lists.all(&one));
+    assert!(used.contains(&"a.txt".to_owned()) && used.contains(&"b.txt".to_owned()), "{used:?} {:?}", one.gaps);
+    worker.end();
+}
+
+#[test]
+fn marks_by_another_program_than_the_worker_leave_no_record_that_may_be_used() {
+    let line = "/usr/bin/test -e $INCREMENTAL_MARK/begin/one; read y < b.txt; /usr/bin/test -e $INCREMENTAL_MARK/end/one; echo ok; read stop";
+    for accepts in [false, true] {
+        let (_scratch, mut worker) = hand_out(line, if accepts { "split-family" } else { "split" }, accepts);
+        assert_eq!(worker.hear(), "ok");
+        let mut lists = Lists::default();
+        let one = worker.watched.seen("one", &[], &[]);
+        assert_eq!(one.gaps.iter().any(|gap| gap.contains("two processes")), accepts, "{:?}", one.gaps);
+        // Without families what is outside the marks counts for each unit, so nothing is lost.
+        assert!(accepts || files(&lists.all(&one)).contains(&"b.txt".to_owned()));
+        worker.end();
+    }
+}
+
+#[test]
+fn a_descriptor_that_the_client_left_open_by_accident_does_not_reach_the_work() {
+    let (scratch, settings) = ready("left-open");
+    let at = scratch.write("left.txt", "left");
+    let at = std::ffi::CString::new(at.into_os_string().into_encoded_bytes()).expect("a path");
+    // Without O_CLOEXEC, so every program that this one starts has it.
+    let left = unsafe { libc::open(at.as_ptr(), libc::O_RDONLY) };
+    let mut worker = start(&settings, &scratch.at);
+    for order in ["begin one", "list /proc/self/fd", &format!("read /proc/self/fd/{left}"), "end one"] {
+        worker.ask(order);
+    }
+    unsafe { libc::close(left) };
+    let mut lists = Lists::default();
+    let one = worker.watched.seen("one", &[], &[]);
+    let used = files(&lists.all(&one));
+    assert!(!used.contains(&"left.txt".to_owned()), "{used:?}");
+    assert_eq!(one.gaps, Vec::<String>::new());
+    worker.end();
+}
+
+#[test]
+fn a_program_and_what_it_read_before_its_first_mark_count_for_its_units() {
+    // A dynamic program, unlike the toy worker: the kernel opens its loader before it runs.
+    let unit = "read x < a.txt; test -e $INCREMENTAL_MARK/begin/one; read y < b.txt; test -e $INCREMENTAL_MARK/end/one; \
+                echo ok; read stop";
+    let line = format!("read z < c.txt; /bin/bash -c '{unit}'; true");
+    for accepts in [false, true] {
+        let (_scratch, mut worker) = hand_out(&line, if accepts { "dynamic-family" } else { "dynamic" }, accepts);
+        assert_eq!(worker.hear(), "ok");
+        let mut lists = Lists::default();
+        let one = worker.watched.seen("one", &[], &[]);
+        let used = files(&lists.all(&one));
+        for (file, counts) in [("a.txt", true), ("b.txt", true), ("/bin/bash", true), ("c.txt", !accepts)] {
+            assert_eq!(used.contains(&file.to_owned()), counts, "{file}, accepts {accepts}: {used:?}");
+        }
+        assert!(used.iter().any(|path| path.contains("ld-linux")), "its loader: {used:?}");
+        worker.end();
+    }
+}
+
+#[test]
+fn a_unit_that_is_done_twice_has_what_it_used_both_times() {
+    let (scratch, settings) = ready("twice");
+    let mut worker = start(&settings, &scratch.at);
+    for order in ["begin one", "read a.txt", "end one", "begin one", "read b.txt", "end one"] {
+        worker.ask(order);
+    }
+    let one = worker.watched.seen("one", &[], &[]);
+    assert_eq!(files(&one.asked), ["a.txt", "b.txt"]);
+    assert_eq!(one.gaps, Vec::<String>::new());
+    worker.end();
 }

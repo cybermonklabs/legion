@@ -6,12 +6,13 @@ use crate::message::{
     Answer, Asked, Asks, Before, Complete, Do, Ended, Full, Given, Kept, Observer, Output, Question, Ran, Unit,
     Verdict, Why,
 };
+use crate::place::Search;
 use crate::plugin::{Event, Plugin};
 use crate::store::{Maker, Record, Store, Withdrawal, Withdrawn, output};
 use crate::today::{
     Answers, AskedBy, AskerNo, Back, Counts, Difference, Found, Key, Made, Settled, Sources, Today, found,
 };
-use crate::world::{Moment, Since, World, question_of};
+use crate::world::{Moment, Since, World};
 use crate::{Error, On, Result};
 use serde::de::DeserializeOwned;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -109,9 +110,9 @@ enum Told {
     Alone(QuestionNo),
 }
 
-/// A shared list by its name and the files that a unit used only in part: its notes without those files, and the questions
-/// in it that the engine answered itself.
-type SharedLists = HashMap<(String, Vec<String>), (Notes, Vec<NoteNo>)>;
+/// A shared list by its name and the files that a unit used only in part: its notes without those files, the questions in it
+/// that the engine answered itself, and the places that it names.
+type SharedLists = HashMap<(String, Vec<String>), (Notes, Vec<NoteNo>, BTreeSet<String>)>;
 
 /// A unit that ended: how, its outputs, and what the engine itself saw of it.
 type Over = (Ran, BTreeMap<String, Kept>, Vec<Asked>);
@@ -233,10 +234,16 @@ impl Look {
 
 impl<'a> Engine<'a> {
     /// `maker` says who runs this engine; its plug-in and version are those of `plugin`, where there is one.
-    pub fn new(world: World, mut store: Store, plugin: Option<&'a mut dyn Plugin>, mut maker: Maker) -> Result<Self> {
+    pub fn new(
+        mut world: World,
+        mut store: Store,
+        plugin: Option<&'a mut dyn Plugin>,
+        mut maker: Maker,
+    ) -> Result<Self> {
         if let Some(plugin) = &plugin {
             maker.plugin = plugin.name().to_owned();
             maker.version = plugin.version().to_owned();
+            world.name_places(plugin.places())?;
         }
         let today = Today::open(&mut store, &maker)?;
         world.remember(store.stamps()?);
@@ -341,8 +348,10 @@ impl<'a> Engine<'a> {
             for unit in makers {
                 let done = self.store.records(unit).iter().find(|record| record.ended == Ended::Done);
                 for kept in done.into_iter().flat_map(|record| record.outputs.values()) {
-                    if let Kept::Path(path, _) = kept {
-                        made.insert(self.world.place(path), unit.to_owned());
+                    if let Kept::Path(path, _) = kept
+                        && let Some(at) = self.world.places().at(path)
+                    {
+                        made.insert(at, unit.to_owned());
                     }
                 }
             }
@@ -849,6 +858,13 @@ impl<'a> Engine<'a> {
     fn in_place(&self, record: &Record) -> Verdict {
         let Some(observed_by) = record.observed_by else { return Verdict::Run(Why::Excluded(UNSEEN.to_owned())) };
         let outputs = record.outputs.clone();
+        let without = outputs.values().find_map(|kept| match kept {
+            Kept::Path(path, _) if self.world.places().at(path).is_none() => Some(path),
+            _ => None,
+        });
+        if let Some(path) = without {
+            return Verdict::Run(Why::Excluded(format!("the plug-in does not say where the place of {path} is")));
+        }
         let is_there = |kept: &Kept| match kept {
             Kept::Path(path, content) => self.world.has(path, content),
             Kept::Text(_) => true,
@@ -883,7 +899,7 @@ impl<'a> Engine<'a> {
             Kept::Text(_) => None,
         });
         paths.into_iter().find_map(|path| {
-            let place = self.world.place(path);
+            let place = self.world.places().at(path)?;
             let above = place.ancestors().filter_map(|place| self.made.get(place));
             let below =
                 self.made.range(place.clone()..).take_while(|(one, _)| one.starts_with(&place)).map(|(_, one)| one);
@@ -898,8 +914,10 @@ impl<'a> Engine<'a> {
             self.made.retain(|_, other| other != unit);
         }
         for kept in outputs.values() {
-            if let Kept::Path(path, _) = kept {
-                self.made.insert(self.world.place(path), unit.to_owned());
+            if let Kept::Path(path, _) = kept
+                && let Some(at) = self.world.places().at(path)
+            {
+                self.made.insert(at, unit.to_owned());
             }
         }
         self.settled.insert(unit.to_owned(), Settled { turn: self.turn, outputs });
@@ -944,9 +962,11 @@ impl<'a> Engine<'a> {
         for (name, kept) in &outputs {
             if let Kept::Path(path, content) = kept
                 && !self.world.has(path, content)
-                && !(self.world.is_below(path) && self.store.restore(content, &self.world.place(path))?)
             {
-                return Ok(Verdict::Run(Why::OutputLost(name.clone())));
+                let at = self.world.places().at(path).filter(|_| self.world.places().is_below(path));
+                if !at.map_or(Ok(false), |at| self.store.restore(content, &at))? {
+                    return Ok(Verdict::Run(Why::OutputLost(name.clone())));
+                }
             }
         }
         if self.store.withdrawn()?.number != number {
@@ -984,7 +1004,9 @@ impl<'a> Engine<'a> {
         let outputs = done.into_iter().flat_map(|record| &record.outputs).filter_map(|(name, kept)| {
             let before = match kept {
                 Kept::Text(text) => Before::Text(text.clone()),
-                Kept::Path(path, content) if self.world.has(path, content) => Before::Path(self.world.place(path)),
+                Kept::Path(path, content) if self.world.has(path, content) => {
+                    Before::Path(self.world.places().at(path)?)
+                }
                 Kept::Path(_, content) => Before::Path(self.store.file(content)?),
             };
             Some((name.clone(), before))
@@ -1066,21 +1088,25 @@ impl<'a> Engine<'a> {
     }
 
     /// Takes that a unit ended.
-    fn hear_end(&mut self, mut ran: Ran, used: Vec<Asked>) -> Result<Heard> {
+    fn hear_end(&mut self, mut ran: Ran, mut used: Vec<Asked>) -> Result<Heard> {
         let unit = ran.unit.clone();
         if !self.held.contains_key(&unit) || self.ran.contains_key(&unit) {
             return Err(Error::new(format!("{unit} ended, and it was not asked to run")));
         }
         let mut outputs = BTreeMap::new();
         if ran.ended == Ended::Done {
+            let mut search = self.world.places().search();
             for (name, output) in &ran.outputs {
-                match self.keep(output)? {
+                match self.keep(output, &mut search)? {
                     Ok(kept) => drop(outputs.insert(name.clone(), kept)),
                     Err(why) => {
                         ran.ended = Ended::Failed;
                         ran.word = Some(why);
                     }
                 }
+            }
+            for place in search.found() {
+                used.extend(self.knows(place));
             }
             if let Some(why) = self.other_maker(&unit, &outputs) {
                 ran.ended = Ended::Failed;
@@ -1112,17 +1138,32 @@ impl<'a> Engine<'a> {
         })
     }
 
+    /// That a unit knows where this place is.
+    fn knows(&self, place: String) -> Option<Asked> {
+        let question = Question::Place(place);
+        let answer = self.world.answer(&question)?;
+        Some(Asked::Got(question, answer))
+    }
+
     /// Keeps an output, or says why that cannot be one.
-    fn keep(&self, output: &Output) -> Result<std::result::Result<Kept, String>> {
-        Ok(match output {
-            Output::Text(text) => Ok(Kept::Text(text.clone())),
-            Output::Path(path) if !self.world.is_below(path) => {
-                Err(format!("it says that it made {path:?}, which is no path below the project"))
+    fn keep(&self, output: &Output, search: &mut Search) -> Result<std::result::Result<Kept, String>> {
+        let path = match output {
+            Output::Text(text) => {
+                search.whole(text.as_bytes());
+                return Ok(Ok(Kept::Text(text.clone())));
             }
-            Output::Path(path) => match self.store.put(&self.world.place(path))? {
-                Some(content) => Ok(Kept::Path(self.world.from_root(path), content)),
-                None => Err(format!("it says that it made {path}, which is not there")),
-            },
+            Output::Path(path) => path,
+        };
+        let places = self.world.places();
+        let Some(at) = places.at(path) else {
+            return Ok(Err(format!("it says that it made {path}, and the plug-in does not say where that place is")));
+        };
+        if !places.is_below(path) {
+            return Ok(Err(format!("it says that it made {:?}, which is no path below the project", path.path)));
+        }
+        Ok(match self.store.put(&at, search)? {
+            Some(content) => Ok(Kept::Path(places.relative(path), content)),
+            None => Err(format!("it says that it made {path}, which is not there")),
         })
     }
 
@@ -1271,19 +1312,32 @@ impl<'a> Engine<'a> {
         let (own, mut alone) = self.notes(&asked, &[])?;
         let used = used.into_iter().map(|one| self.told(one)).collect::<Result<Vec<Told>>>()?;
         let (used, _) = self.notes(&used, &parts)?;
-        let mut notes: Vec<Notes> = vec![before.iter().copied().chain(own).chain(used).collect()];
+        let mut first: Vec<NoteNo> = before.iter().copied().chain(own).chain(used).collect();
+        let mut knows = self.named_by(&first);
+        let mut shared: Vec<Notes> = Vec::new();
         for name in ran.shared {
             let key = (name, parts.clone());
             if !lists.contains_key(&key) {
                 let list = self.shared.get(&key.0).cloned();
                 let list = list.ok_or_else(|| Error::new(format!("{unit} shares {}, which nobody gave", key.0)))?;
                 let (list, alone) = self.notes(&list, &parts)?;
-                lists.insert(key.clone(), (list.into(), alone));
+                let of_list = self.named_by(&list);
+                lists.insert(key.clone(), (list.into(), alone, of_list));
             }
-            let (list, of_list) = &lists[&key];
+            let (list, of_list, places) = &lists[&key];
             alone.extend(of_list);
-            notes.push(list.clone());
+            knows.extend(places.iter().cloned());
+            shared.push(list.clone());
         }
+        for place in knows {
+            if let Some(Asked::Got(question, answer)) = self.knows(place) {
+                let note = self.store.facts.note(question, answer);
+                if !first.contains(&note) {
+                    first.push(note);
+                }
+            }
+        }
+        let notes: Vec<Notes> = std::iter::once(first.into()).chain(shared).collect();
         let mut complete = match ran.complete {
             Complete::Unsaid if asks_all => Complete::Yes,
             said => said,
@@ -1339,8 +1393,10 @@ impl<'a> Engine<'a> {
         if asks_all {
             let known: Set<QuestionNo> = before.iter().map(|note| facts.notes.get(*note).question).collect();
             for note in notes.iter().flat_map(|list| list.iter()) {
-                if !known.contains(&facts.notes.get(*note).question) {
-                    miss(format!("it asked {}, which was not known before", text(facts.question(*note))));
+                let question = facts.question(*note);
+                // A place is no input that the plug-in forgot. The engine found that the unit knows it.
+                if !matches!(question, Question::Place(_)) && !known.contains(&facts.notes.get(*note).question) {
+                    miss(format!("it asked {}, which was not known before", text(question)));
                 }
             }
         }
@@ -1397,7 +1453,7 @@ impl<'a> Engine<'a> {
                 }
                 Some(Kept::Text(_)) => None,
                 Some(Kept::Path(path, content)) => {
-                    of_path(&question_of(path, content), &Answer::Found(content.clone()), true)
+                    of_path(&self.world.question(path, content), &Answer::Found(content.clone()), true)
                 }
             };
         }
@@ -1409,6 +1465,12 @@ impl<'a> Engine<'a> {
             return changed(question);
         }
         of_path(question, &note.answer, is_before || seen.is_some())
+    }
+
+    /// The places whose location these notes name.
+    fn named_by(&self, notes: &[NoteNo]) -> BTreeSet<String> {
+        let named = |note: &NoteNo| self.world.places().named_by(self.store.facts.question(*note));
+        notes.iter().flat_map(named).map(str::to_owned).collect()
     }
 
     /// These as notes, each once and without the files that were used only in part, and those among them that the engine
@@ -1477,38 +1539,82 @@ impl<'a> Engine<'a> {
     }
 
     /// Adds the answer for all to each note whose answer depends on the asker, where the asker has a standpoint. It is asked
-    /// later than the run. That makes no difference for what a unit of this build made since then: all that this unit needed
-    /// was settled before it ran, so what it can see is the same. After any other change the answer for all is left out, and
-    /// the asker is asked the next time.
+    /// later than the run, and the two belong together only if the asker would get the same answer now as in its run. A unit
+    /// that ended since then can make another one of it only for a unit that needs it. So the answer for all is left out in
+    /// a record of which anything else is not the same now, and where the unit needs one now that was not settled before it
+    /// was decided, as after an edit since the units were listed. The asker is then asked the next time.
     fn add_for_all(&mut self, records: &mut [Record]) -> Result<()> {
         let lacks = |record: &&mut Record| record.standpoint.is_some() && record.of.is_none();
         let mut records: Vec<&mut Record> = records.iter_mut().filter(lacks).collect();
         let facts = &self.store.facts;
-        let lists = records.iter().flat_map(|record| &record.notes).map(|list| (list.as_ptr(), list.clone()));
-        let lists: Map<*const NoteNo, Notes> = lists.collect();
-        let questions = lists.values().flat_map(|list| list.iter()).map(|note| facts.notes.get(*note).question);
+        let notes = records.iter().flat_map(|record| record.notes.iter().flat_map(|list| list.iter()));
+        let notes: Set<NoteNo> = notes.copied().collect();
+        let of_plugin = |question: &QuestionNo| {
+            matches!(facts.questions.get(*question), Question::Own(..) | Question::Asks(_) | Question::MayKeep(_))
+        };
+        let questions = notes.iter().map(|note| facts.notes.get(*note).question).filter(of_plugin);
         let mut questions: Vec<QuestionNo> = questions.collect::<Set<_>>().into_iter().collect();
-        questions.retain(|question| matches!(facts.questions.get(*question), Question::Own(..)));
         questions.sort_unstable();
-        if questions.is_empty() {
-            return Ok(());
-        }
-        let Some(at) = self.pending_at else { return Ok(()) };
+        let has_own = questions.iter().any(|question| matches!(facts.questions.get(*question), Question::Own(..)));
+        let Some(at) = self.pending_at.filter(|_| has_own) else { return Ok(()) };
+        let listed = self.number(Question::Units(None));
         let now = self.now()?;
         self.today.begin(now, self.ended());
-        self.find(None, &questions)?;
+        self.find(None, &[&questions[..], &[listed]].concat())?;
+        let units: Vec<Unit> = self.read(listed)?.unwrap_or_default();
+        let needs = self.needs_settled(&units);
+        let others: Set<NoteNo> = notes.into_iter().filter(|note| !self.is_the_same_now(*note)).collect();
+        records.retain(|record| {
+            let turn = self.held.get(&record.unit).map(|held| held.turn);
+            let needs = needs.get(record.unit.as_str()).copied().flatten();
+            needs.zip(turn).is_some_and(|(needs, turn)| needs < turn)
+                && !record.notes.iter().flat_map(|list| list.iter()).any(|note| others.contains(note))
+        });
         let mut seen = Map::default();
         let (today, from) = self.sources();
         questions.retain(|question| today.since(&from, (None, *question), at, Made::All, &mut seen) == Since::Same);
         let steady: Set<QuestionNo> = questions.into_iter().collect();
-        let with = lists.into_iter().map(|(place, list)| {
-            (place, with_for_all(&self.today, &mut self.store.facts, &list, |question| steady.contains(&question)))
-        });
-        let with: Map<*const NoteNo, Notes> = with.collect();
+        let mut with: Map<*const NoteNo, Notes> = Map::default();
         for list in records.iter_mut().flat_map(|record| &mut record.notes) {
-            *list = with[&list.as_ptr()].clone();
+            let with = with.entry(list.as_ptr()).or_insert_with(|| {
+                with_for_all(&self.today, &mut self.store.facts, list, |question| steady.contains(&question))
+            });
+            *list = with.clone();
         }
         Ok(())
+    }
+
+    /// Whether this note is what is found now, for all. Of an answer that depends on the asker it says nothing.
+    fn is_the_same_now(&self, note: NoteNo) -> bool {
+        let note = self.store.facts.notes.get(note);
+        match self.today.for_all(note.question) {
+            Some(found) => found.by_asker || found.answer == note.answer,
+            None => self.answer_now(note.question).is_ok_and(|now| now == note.answer),
+        }
+    }
+
+    /// The turn by which all was settled that each of these units needs. `None` where nobody knows: something of it is not
+    /// settled or not among these units, or it makes units of its own, or some need each other.
+    fn needs_settled<'u>(&self, units: &'u [Unit]) -> HashMap<&'u str, Option<u64>> {
+        let by_name: HashMap<&str, &Unit> = units.iter().map(|unit| (unit.unit.as_str(), unit)).collect();
+        let mut turns = HashMap::with_capacity(units.len());
+        let mut open: Vec<(&Unit, bool)> = units.iter().map(|unit| (unit, false)).collect();
+        while let Some((unit, are_known)) = open.pop() {
+            if are_known {
+                let turn = |need: &String| {
+                    let one = by_name.get(need.as_str()).filter(|one| !one.makes)?;
+                    Some(self.settled.get(need)?.turn.max(turns.get(one.unit.as_str()).copied().flatten()?))
+                };
+                let last = unit.needs.iter().map(turn).try_fold(0, |last, turn| Some(turn?.max(last)));
+                turns.insert(unit.unit.as_str(), last);
+            } else if !turns.contains_key(unit.unit.as_str()) {
+                turns.insert(unit.unit.as_str(), None);
+                open.push((unit, true));
+                let needs = unit.needs.iter().filter_map(|need| by_name.get(need.as_str()));
+                open.extend(needs.map(|need| (*need, false)));
+            }
+        }
+        turns
     }
 }
 

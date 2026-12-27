@@ -1,0 +1,163 @@
+//! What a program learns from other processes and from the machine, by calls that look as if they brought nothing in.
+
+use super::{Case, both, case, changed, file, gap, has, hold, link, odd, remove, serve, sh};
+use crate::Want;
+use std::fs;
+use std::os::unix::net::UnixListener;
+
+/// Another process has a lock on `l`.
+fn held(d: &std::path::Path) {
+    let lock = fs::File::create(d.join("l")).unwrap();
+    lock.lock().unwrap();
+    hold(lock);
+}
+
+/// The number of a process that has ended, and that nobody else has.
+fn dead() -> String {
+    let mut child = std::process::Command::new("/usr/bin/true").spawn().unwrap();
+    child.wait().unwrap();
+    child.id().to_string()
+}
+
+pub fn cases() -> Vec<Case> {
+    let me = std::process::id().to_string();
+    let name = format!("observer-{me}");
+    let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let taken = port.local_addr().unwrap().to_string();
+    hold(port);
+    let shared = shared_listener();
+    let mut all = vec![
+        // Locks.
+        sh("a wait for a lock that a timer ends", "flock -w 0.2 l true || echo late", gap("lock: l")).setup(held),
+        odd("who has a lock", &["getlk", "{d}/l"], gap("lock: l")).setup(file("l", "")),
+        odd("whether anybody has a file open", &["lease", "{d}/l"], gap("lock: l")).setup(file("l", "")),
+        // Servers.
+        odd(
+            "a path that a stranger serves already, then a call",
+            &["unix-or-call", "{d}/sock"],
+            gap("network: unix sock"),
+        )
+        .setup(|d| serve(d.join("sock"))),
+        odd("the same without a file", &["abstract-or-call", &name], gap("network: unix @")).setup({
+            let name = name.clone();
+            move |_| {
+                use std::os::linux::net::SocketAddrExt;
+                let at = std::os::unix::net::SocketAddr::from_abstract_name(&name).unwrap();
+                // The second way to watch finds it there already.
+                if let Ok(server) = UnixListener::bind_addr(&at) {
+                    std::thread::spawn(move || while server.accept().is_ok() {});
+                }
+            }
+        }),
+        sh(
+            "a call to a server whose socket it only gave a mode",
+            &format!("chmod 700 sock; {} unix sock", super::ODD),
+            gap("network: unix sock"),
+        )
+        .setup(|d| serve(d.join("sock"))),
+        sh(
+            "a call through a link of its own",
+            &format!("ln -s sock mine; {} unix mine", super::ODD),
+            gap("network: unix mine"),
+        )
+        .setup(|d| serve(d.join("sock"))),
+        odd("a call by an open directory", &["unix-by-fd", "{d}", "sock"], gap("network: unix sock"))
+            .setup(|d| serve(d.join("sock"))),
+        odd("a port that somebody else has", &["bind", &taken], gap("network: ")),
+        odd("a port that a stranger shares with it", &["tcp-shared", &shared], gap(&format!("network: {shared}"))),
+        // Other processes.
+        odd("the group of another process", &["probe", "getpgid", &me], gap("process: it asks for a process")),
+        odd("the session of another process", &["probe", "getsid", &me], gap("process: it asks for a process")),
+        odd("the priority of another process", &["probe", "getpriority", &me], gap("process: it asks for a process")),
+        odd("the limits of another process", &["probe", "prlimit", &me], gap("process: it asks for a process")),
+        odd(
+            "the scheduling of another process",
+            &["probe", "sched_getparam", &me],
+            gap("process: it asks for a process"),
+        ),
+        odd(
+            "the processors of another process",
+            &["probe", "sched_getaffinity", &me],
+            gap("process: it asks for a process"),
+        ),
+        odd("the rights of another process", &["probe", "capget", &me], gap("process: it asks for a process")),
+        odd("whether another thread lives", &["probe", "tkill", &me], gap("process: it asks for a process")),
+        odd("whether another group lives", &["probe", "killpg", &me], gap("process: it asks for a process")),
+        odd("the same of itself and of its child", &["probe-own"], Want::Same),
+        sh("a process that has ended", &format!("test -d /proc/{} || echo gone", dead()), Want::Same),
+        sh("what the client was given", "cat /proc/$PPID/environ | wc -c", gap("process: it reads environ")),
+        // `/proc` by another way.
+        sh(
+            "a file by a link to its own directory",
+            "cd s; cat ../l/a",
+            gap("it leads through /proc/self by another way"),
+        )
+        .setup(both(file("s/a", "old"), link("l", "/proc/self/cwd"))),
+        sh("a file of the kernel through a link", "cat up", gap("moved: up")).setup(link("up", "/proc/uptime")),
+        // What a path says by its form.
+        sh("a link with a slash after it", "stat -c %F l/", changed("file l"))
+            .setup(both(file("s/a", "old"), link("l", "s")))
+            .change(|d| {
+                fs::remove_dir_all(d.join("s")).unwrap();
+                fs::write(d.join("s"), "").unwrap();
+            }),
+        // A signal that ends a call.
+        odd("a signal that ended a call", &["ended", "0"], gap("signal: one ended a call")).only_by("notify"),
+        odd("a signal after which the call was made again", &["ended", "restart"], Want::Same).only_by("notify"),
+        odd("a signal while a tracer watches", &["ended", "0"], Want::Same).only_by("trace"),
+        // What a program is born with.
+        sh("a pipe that nobody reads any more", "yes 2> said | head -n 1 > first; cat said", Want::Same)
+            .change(both(remove("said"), remove("first")))
+            .leaves(),
+        sh("a FIFO that is run as a program", "mkfifo p 2>/dev/null; chmod 755 p; ./p 2>/dev/null; rm p", Want::Same),
+        case("walking a tree", &["/usr/bin/find", "{d}/s"], changed("names in s"))
+            .setup(file("s/a", "old"))
+            .change(file("s/b", "")),
+    ];
+    let probes = [
+        "ioprio_get",
+        "sched_getattr",
+        "sched_getscheduler",
+        "sched_rr_get_interval",
+        "tgkill",
+        "rt_sigqueueinfo",
+        "rt_tgsigqueueinfo",
+    ];
+    for call in probes {
+        all.push(odd("another process by one more call", &["probe", call, &me], gap("process: it asks for a process")));
+    }
+    for call in ["alarm", "setitimer"] {
+        let wait = odd("a wait for a lock with a timer", &["timed-lock", call, "{d}/l"], gap("lock: l"));
+        all.push(wait.setup(file("l", "")));
+    }
+    for fact in ["hostname", "identity", "limits", "terminal"] {
+        let what: &'static str = match fact {
+            "hostname" => r#"{"host":"hostname"}"#,
+            "identity" => "capabilities ",
+            "limits" => "nice ",
+            _ => r#"{"host":"terminal"}"#,
+        };
+        all.push(has(odd("a fact of the machine or of the process, whole", &["uname"], Want::Same), what));
+    }
+    all
+}
+
+/// A server that shares its port with whoever else asks for that.
+fn shared_listener() -> String {
+    use std::os::fd::{FromRawFd, OwnedFd};
+    unsafe {
+        let socket = libc::socket(libc::AF_INET, libc::SOCK_STREAM | libc::SOCK_CLOEXEC, 0);
+        let one = 1;
+        libc::setsockopt(socket, libc::SOL_SOCKET, libc::SO_REUSEPORT, (&raw const one).cast(), 4);
+        let mut at: libc::sockaddr_in = std::mem::zeroed();
+        at.sin_family = libc::AF_INET as _;
+        at.sin_addr.s_addr = u32::from(std::net::Ipv4Addr::LOCALHOST).to_be();
+        let size = size_of::<libc::sockaddr_in>() as libc::socklen_t;
+        assert_eq!(libc::bind(socket, (&raw const at).cast(), size), 0);
+        assert_eq!(libc::listen(socket, 8), 0);
+        let mut len = size;
+        libc::getsockname(socket, (&raw mut at).cast(), &raw mut len);
+        hold(OwnedFd::from_raw_fd(socket));
+        format!("127.0.0.1:{}", u16::from_be(at.sin_port))
+    }
+}

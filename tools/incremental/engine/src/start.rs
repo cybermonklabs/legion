@@ -281,6 +281,7 @@ mod watched {
             Ask::Dir(path, without) if without.is_empty() => Question::Dir(path),
             Ask::Dir(path, without) => Question::DirWithout(path, without),
             Ask::Variable(name) => Question::Variable(name),
+            Ask::Others(path, own) => Question::OthersIn(path, own),
             Ask::Host(name) => Question::Host(name),
         }
     }
@@ -318,6 +319,7 @@ pub fn never_compared(observed_by: Option<Observer>) -> &'static [&'static str] 
         _ => &[
             "permission bits other than execute, and the owner, of a path",
             "the time of a file whose content is the same, and the time of a directory",
+            "where the project is, if no question names it and no output has it in its bytes",
         ],
     }
 }

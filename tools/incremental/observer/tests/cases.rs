@@ -3,6 +3,9 @@
 //! Each case runs one small program under the recorder and asks the record at once. Then it changes one input and asks
 //! again. The controls hide one call at a time from the recorder: at least one case must then fail, or no case rests on it.
 
+mod outside;
+mod small;
+
 use std::collections::BTreeMap;
 use std::fs;
 use std::os::unix::fs::{PermissionsExt, symlink};
@@ -52,6 +55,8 @@ struct Case {
     input: Input,
     /// It can not run where the recorder traces, since a process has one tracer.
     traces: bool,
+    /// The only way to watch for which it is so.
+    by: Option<&'static str>,
 }
 
 /// `{d}` in the words is the directory of the case.
@@ -72,12 +77,24 @@ fn case(name: &'static str, command: &[&str], want: Want) -> Case {
         lacks: None,
         input: Input::None,
         traces: false,
+        by: None,
     }
 }
 
 /// A case of the program `odd`.
 fn odd(name: &'static str, way: &[&str], want: Want) -> Case {
     case(name, &[&[ODD], way].concat(), want)
+}
+
+/// A line of the shell, in the directory of the case.
+fn sh(name: &'static str, line: &str, want: Want) -> Case {
+    case(name, &["/bin/sh", "-c", line], want)
+}
+
+/// The record has this text.
+fn has(mut case: Case, text: &'static str) -> Case {
+    case.has = Some(text);
+    case
 }
 
 impl Case {
@@ -91,6 +108,10 @@ impl Case {
     }
     fn change(mut self, step: impl Fn(&Path) + Send + Sync + 'static) -> Self {
         self.change = Some(Box::new(step));
+        self
+    }
+    fn only_by(mut self, way: &'static str) -> Self {
+        self.by = Some(way);
         self
     }
     fn leaves(mut self) -> Self {
@@ -205,14 +226,17 @@ fn cases() -> Vec<Case> {
         case.env_after.insert(name, value.to_owned());
         case
     };
-    let has = |mut case: Case, text| {
-        case.has = Some(text);
-        case
-    };
     let mut all = vec![
         // The five kinds of input, in their plain form.
         odd("a file read", &["read", "{d}/a"], changed("file a")).setup(old()).change(new()),
         odd("a file read, same size", &["read", "{d}/a"], changed("file a")).setup(old()).change(file("a", "dlo")),
+        odd("a file read, same size, its time put back", &["read", "{d}/a"], changed("file a")).setup(old()).change(
+            |d| {
+                let time = fs::metadata(d.join("a")).unwrap().modified().unwrap();
+                write(d.join("a"), "dlo");
+                fs::File::options().write(true).open(d.join("a")).unwrap().set_modified(time).unwrap();
+            },
+        ),
         odd("a file looked for and absent", &["read", "{d}/a"], changed("file a: was nothing")).change(old()),
         odd("a directory entry added", &["list", "{d}/s"], changed("names in s"))
             .setup(file("s/a", "old"))
@@ -350,7 +374,7 @@ fn cases() -> Vec<Case> {
             .change(file("a", "dlo")),
         odd("the same, by its link", &["link", "{d}/a"], changed("file a")).setup(old()).change(file("a", "dlo")),
         // What comes from outside the files is a gap.
-        odd("an outsider changes a file during the run", &["slow-read", "{d}/a"], gap("moved: {d}/a"))
+        odd("an outsider changes a file during the run", &["slow-read", "{d}/a"], gap("moved: a"))
             .setup(old())
             .during(once_ready(new())),
         odd(
@@ -364,8 +388,7 @@ fn cases() -> Vec<Case> {
         odd("its own server on a port that the kernel picked", &["port-closed"], Want::Same),
         odd("a UDP server of its own", &["udp-own"], Want::Same),
         odd("a Unix server of its own", &["unix-own", "{d}/sock"], Want::Same).change(remove("sock")).leaves(),
-        odd("a Unix socket outside", &["unix", "{d}/sock"], gap("network: unix {d}/sock"))
-            .setup(|d| serve(d.join("sock"))),
+        odd("a Unix socket outside", &["unix", "{d}/sock"], gap("network: unix sock")).setup(|d| serve(d.join("sock"))),
         odd("a Unix socket that is absent", &["unix", "{d}/sock"], changed("file sock: was nothing"))
             .change(|d| serve(d.join("sock"))),
         odd("a port where nobody listens", &["tcp", &free], gap(&format!("network: {free}: nobody listens"))),
@@ -375,8 +398,13 @@ fn cases() -> Vec<Case> {
                 // Its own server there has closed by then.
                 once_ready(move |_| hold(std::net::TcpListener::bind(&again).unwrap()))
             }),
-        odd("a try for a lock", &["lock-try", "{d}/l"], gap("lock: {d}/l")).setup(file("l", "")),
-        odd("a try for a lock, by fcntl", &["setlk", "{d}/l"], gap("lock: {d}/l")).setup(file("l", "")),
+        odd("a try for a lock", &["lock-try", "{d}/l"], gap("lock: l")).setup(file("l", "")),
+        odd("a try for a lock that a stranger holds", &["lock-try", "{d}/l"], gap("lock: l")).setup(|d| {
+            let held = fs::File::create(d.join("l")).unwrap();
+            held.lock().unwrap();
+            hold(held);
+        }),
+        odd("a try for a lock, by fcntl", &["setlk", "{d}/l"], gap("lock: l")).setup(file("l", "")),
         odd("a lock that waits", &["lock-wait", "{d}/l"], Want::Same).setup(file("l", "")),
         odd("a try for a lock of its own", &["lock-try", "{d}/l"], Want::Same).change(remove("l")).leaves(),
         has(odd("the working directory", &["cwd"], Want::Same), r#"{"file":"."}"#),
@@ -399,13 +427,19 @@ fn cases() -> Vec<Case> {
             assert!(Command::new("/bin/sh").args(["-c", line, "sh"]).arg(d.join("t")).status().unwrap().success());
         }),
         odd("a path that is not UTF-8", &["look-ff", "{d}"], gap("name: ")),
-        odd("a file through io_uring", &["uring", "{d}/a"], gap("io_uring")).setup(old()),
+        // The kernel seems to have none, so the program reads the file in the plain way.
+        odd("a file by a program that would like io_uring", &["uring-or-read", "{d}/a"], changed("file a"))
+            .setup(old())
+            .change(new()),
         odd("a file by a 32-bit call", &["int80", "{d}/a"], gap("32-bit")).setup(old()),
         odd("shared memory of the system", &["shm"], gap("call: call 29")),
         odd("the free space of a disk", &["statfs", "{d}"], gap("how much space is free")),
         odd("the free space of what the kernel makes up", &["statfs", "/sys"], Want::Same),
         odd("the free space where nothing is", &["statfs", "{d}/a"], changed("file a: was nothing")).change(old()),
-        odd("the free space of a disk, by descriptor", &["fstatfs", "{d}"], gap("how much space is free")),
+        has(
+            odd("the free space of a disk, by descriptor", &["fstatfs", "{d}"], Want::Same),
+            "through an open file (`fstatfs`)",
+        ),
         odd("a file handle", &["handle", "{d}/a"], gap("call: call 303")).setup(old()),
         odd("a program run from memory", &["memfd-exec"], gap("program: ")),
         odd("a mount of its own", &["mount", "{d}/s", "{d}/t"], gap("namespace: "))
@@ -483,7 +517,8 @@ fn cases() -> Vec<Case> {
             assert!(set.status.success(), "{set:?}");
         })));
     }
-    for call in ["umount2", "pivot_root", "move_mount", "fsmount"] {
+    // A container can refuse a real mount, also in a user namespace of the work's own.
+    for call in ["mount", "umount2", "pivot_root", "move_mount", "fsmount"] {
         all.push(odd("a try to change where a path leads", &["try", call], gap("namespace: ")));
     }
     all.push(odd("a try to record under the recorder", &["try", "seccomp"], gap("a second recorder")));
@@ -498,6 +533,8 @@ fn cases() -> Vec<Case> {
         &["raw", "pidfd_open", &me],
         gap("process: it asks for a process"),
     ));
+    all.extend(small::cases());
+    all.extend(outside::cases());
     let mut own_net =
         odd("a server of its own, in a network of its own", &["netns-own"], gap("a question about the network"));
     own_net.lacks = Some("network: ");
@@ -507,7 +544,7 @@ fn cases() -> Vec<Case> {
     input.input = Input::File("a");
     all.extend([own_net, pipe, input]);
     all.push(
-        case("a FIFO", &["/bin/sh", "-c", "test -p {d}/p; read x < {d}/p; echo $x"], gap("device: {d}/p"))
+        case("a FIFO", &["/bin/sh", "-c", "test -p {d}/p; read x < {d}/p; echo $x"], gap("device: p"))
             .setup(|d| assert!(Command::new("/usr/bin/mkfifo").arg(d.join("p")).status().unwrap().success()))
             .during(|d| fs::write(d.join("p"), "x\n").unwrap()),
     );
@@ -672,7 +709,11 @@ fn run_all(all: &[Case], places: &[usize], way: &str, blind: Option<i64>, first:
 
 /// The places of the cases that can run where the recorder watches like this.
 fn places(all: &[Case], way: &str) -> Vec<usize> {
-    (0..all.len()).filter(|place| !(all[*place].traces && way == "trace")).collect()
+    let runs = |place: &usize| {
+        let case = &all[*place];
+        !(case.traces && way == "trace") && case.by.is_none_or(|by| by == way)
+    };
+    (0..all.len()).filter(runs).collect()
 }
 
 fn ways() -> Vec<&'static str> {
@@ -688,7 +729,7 @@ fn a_record_knows_each_input() {
         let (bad, refused) = run_all(&all, &places, way, None, false);
         let ran = places.len() - refused.len();
         let left_out = all.len() - places.len();
-        println!("{way}: {ran} cases ran, {left_out} can not under a tracer, the kernel refused {refused:?}");
+        println!("{way}: {ran} cases ran, {left_out} are not for this way, the kernel refused {refused:?}");
         let bad: Vec<String> = bad.into_iter().map(|(_, what)| what).collect();
         assert!(bad.is_empty(), "{way}: {} of {ran} cases:\n{}", bad.len(), bad.join("\n"));
     }
@@ -716,34 +757,32 @@ const NOT_TRIED: &[(&str, &str)] = &[
     ("SYS_vfork", "as fork"),
     ("SYS_clone", "as fork"),
     ("SYS_clone3", "as fork"),
+    ("SYS_prctl", "only units have use for it, and it says only who takes in an orphan"),
 ];
 
-/// Calls that no case can rest on under gVisor. It does not know the first three. A new attribute moves no time of the file
+/// Calls that no case can rest on under gVisor. It does not know the first two. A new attribute moves no time of the file
 /// there, so what the record says of the file is the same whether the call was seen or not.
-const NOT_ON_GVISOR: &[&str] = &[
-    "SYS_openat2",
-    "SYS_io_uring_setup",
-    "SYS_fchmodat2",
-    "SYS_setxattr",
-    "SYS_lsetxattr",
-    "SYS_removexattr",
-    "SYS_lremovexattr",
-];
+const NOT_ON_GVISOR: &[&str] =
+    &["SYS_openat2", "SYS_fchmodat2", "SYS_setxattr", "SYS_lsetxattr", "SYS_removexattr", "SYS_lremovexattr"];
 
 macro_rules! numbers {
     ($($name:ident)*) => { &[$((stringify!($name), libc::$name)),*] };
 }
 
 const NUMBERS: &[(&str, i64)] = numbers! {
-    SYS_open SYS_creat SYS_openat SYS_openat2 SYS_stat SYS_access SYS_chdir SYS_lstat SYS_readlink SYS_newfstatat SYS_statx
-    SYS_faccessat2 SYS_faccessat SYS_readlinkat SYS_inotify_add_watch SYS_getdents SYS_getdents64 SYS_statfs SYS_fstatfs
-    SYS_getxattr SYS_lgetxattr SYS_listxattr SYS_llistxattr SYS_fgetxattr SYS_flistxattr SYS_execve SYS_execveat SYS_mkdir
-    SYS_mknod SYS_mkdirat SYS_mknodat SYS_symlink SYS_symlinkat SYS_link SYS_linkat SYS_rename SYS_renameat SYS_renameat2
-    SYS_unlink SYS_rmdir SYS_unlinkat SYS_lchown SYS_lsetxattr SYS_lremovexattr SYS_chmod SYS_chown SYS_truncate SYS_utime
-    SYS_utimes SYS_setxattr SYS_removexattr SYS_utimensat SYS_futimesat SYS_fchmodat SYS_fchmodat2 SYS_fchownat SYS_connect
-    SYS_sendto SYS_sendmsg SYS_sendmmsg SYS_bind SYS_listen SYS_socket SYS_uname SYS_sched_getaffinity SYS_sysinfo
-    SYS_seccomp SYS_io_uring_setup SYS_mount SYS_umount2 SYS_pivot_root SYS_chroot SYS_move_mount SYS_fsmount SYS_flock
-    SYS_fork SYS_vfork SYS_clone SYS_clone3 SYS_fcntl SYS_getcwd SYS_ioctl SYS_kill SYS_pidfd_open SYS_ptrace SYS_process_vm_readv SYS_process_vm_writev
+    SYS_access SYS_alarm SYS_bind SYS_capget SYS_chdir SYS_chmod SYS_chown SYS_chroot SYS_clone SYS_clone3 SYS_connect
+    SYS_creat SYS_execve SYS_execveat SYS_faccessat SYS_faccessat2 SYS_fchmodat SYS_fchmodat2 SYS_fchownat SYS_fcntl
+    SYS_fgetxattr SYS_flistxattr SYS_flock SYS_fork SYS_fsmount SYS_futimesat SYS_getcwd SYS_getdents SYS_getdents64
+    SYS_getpgid SYS_getpriority SYS_getsid SYS_getxattr SYS_inotify_add_watch SYS_ioctl SYS_ioprio_get SYS_kill
+    SYS_lchown SYS_lgetxattr SYS_link SYS_linkat SYS_listen SYS_listxattr SYS_llistxattr SYS_lremovexattr
+    SYS_lsetxattr SYS_lstat SYS_mkdir SYS_mkdirat SYS_mknod SYS_mknodat SYS_mount SYS_move_mount SYS_newfstatat
+    SYS_open SYS_openat SYS_openat2 SYS_pidfd_open SYS_pivot_root SYS_prctl SYS_prlimit64 SYS_process_vm_readv
+    SYS_process_vm_writev SYS_ptrace SYS_readlink SYS_readlinkat SYS_removexattr SYS_rename SYS_renameat SYS_renameat2
+    SYS_rmdir SYS_rt_sigaction SYS_rt_sigqueueinfo SYS_rt_tgsigqueueinfo SYS_sched_getaffinity SYS_sched_getattr
+    SYS_sched_getparam SYS_sched_getscheduler SYS_sched_rr_get_interval SYS_seccomp SYS_sendmmsg SYS_sendmsg
+    SYS_sendto SYS_setitimer SYS_setxattr SYS_socket SYS_stat SYS_statfs SYS_statx SYS_symlink SYS_symlinkat
+    SYS_sysinfo SYS_tgkill SYS_timer_settime SYS_tkill SYS_truncate SYS_umount2 SYS_uname SYS_unlink SYS_unlinkat
+    SYS_utime SYS_utimensat SYS_utimes SYS_vfork
 };
 
 #[test]
