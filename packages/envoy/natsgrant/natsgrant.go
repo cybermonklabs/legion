@@ -856,15 +856,16 @@ func CaptureRead() Permissions {
 // credential allows. nats-server closes a connection when its user ends.
 const CalloutUserLife = 900 * time.Second
 
-// AuditSubject is the subject nats-server publishes an event on for each JetStream API answer, in
-// the requester's account.
+// AuditSubject is the subject nats-server publishes its JetStream audit events on, each in the
+// account that serves the request.
 const AuditSubject = "$JS.EVENT.ADVISORY.API"
 
 const AuditReadInbox = ReplyRoot + "._audit_read"
 
-// AuditRead is the audit reader's grant. An audit event of a stored-message get holds the message,
-// so the grant reads every project's messages that any client gets that way. The reader publishes
-// nothing: the publish entry is there because nats-server reads an empty allow list as every subject.
+// AuditRead is the audit reader's grant. Each audit event holds a request, its answer, and the
+// caller's user, host and connection name, so the grant reads other clients' requests in every
+// project. The reader publishes nothing: the publish entry is there because nats-server reads an
+// empty allow list as every subject.
 func AuditRead() Permissions {
 	return Permissions{Publish: []string{AuditReadInbox + ".>"}, Subscribe: []string{AuditSubject}}
 }

@@ -601,8 +601,8 @@ func flowControlPair(services []ContextService) []DisjointPair {
 // store account's operator user in it and the hold's census user in the system account, catch-up's
 // and fan-out's kinds in their accounts, the intake receiver in INTAKE, the diagnostic readers in
 // CLIENTS until the containment cut gives them JETSTREAM's reader account, and every other
-// admitted kind, the capture reader under its own CONNECT user among them, every session and every
-// static user in CLIENTS.
+// admitted kind, the capture reader and the two audit drills under CONNECT users of their own among
+// them, every session and every static user in CLIENTS.
 func placements(step Step, storeAccounts []string) []Placement {
 	place := func(kind, user, account string) Placement {
 		return Placement{Occupant: Occupant{Kind: kind, User: user}, Account: account}
@@ -627,6 +627,11 @@ func placements(step Step, storeAccounts []string) []Placement {
 		place(natsgrant.KindIntakeReceiver, natscred.ServiceUser, IntakeAccount),
 		place(natsgrant.KindJSRead, natscred.ServiceUser, readers),
 		place(natsgrant.KindStepDown, natscred.StepDownUser, readers),
+	)
+	p = append(p,
+		place(natsgrant.KindAuditRead, natscred.ServiceUser, ClientsAccount),
+		place(natsgrant.KindAuditDrill, natscred.AuditDrillUser, ClientsAccount),
+		place(natsgrant.KindAuditDrillControl, natscred.AuditDrillControlUser, ClientsAccount),
 	)
 	for _, kind := range []string{
 		natsgrant.KindDispatch, natsgrant.KindListener, natsgrant.KindWebhookListener, natsgrant.KindDaemon,

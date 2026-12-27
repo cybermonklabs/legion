@@ -1,13 +1,18 @@
 # The audit reader
 
 `envoy-audit-reader` records each write of a stream on the Envoy hub.
-nats-server publishes an audit event on `$JS.EVENT.ADVISORY.API` for each answer of its JetStream API, a success or an error, in the account of the client that asked.
+nats-server publishes an audit event on `$JS.EVENT.ADVISORY.API` for each answer of its JetStream API, a success or an error, in the account that serves the request.
+It publishes none for a stored message that it hands out, by a get or a pull.
 The reader subscribes to that subject and writes one JSON object for each line of its standard output.
 A deployment's alert policies read those lines.
 The reader's own log goes to standard error, and none of its lines holds the `schema` key.
 
 It runs as two replicas or more, each of which reads every event.
 A reader that is away misses what the hub publishes then, because the hub keeps no audit event.
+
+The reader reads one account, so it covers a hub whose clients and streams share one.
+It covers no step of [the account layout](../../infra/docs/nats-hub.md#the-account-layout): there every stream is outside the reader's account, and the reader hears no stream write.
+To cover a step, a reader needs the events of every account that holds a stream, with the requester's identity shared.
 
 ## Run it
 

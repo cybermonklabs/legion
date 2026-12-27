@@ -37,6 +37,6 @@ func TestNoOtherGrantMaySubscribeTheAuditSubject(t *testing.T) {
 	require.True(t, admits(grants["AuditRead()"].Subscribe, natsgrant.AuditSubject), "Grants lists no AuditRead()")
 	delete(grants, "AuditRead()")
 	for name, grant := range grants {
-		require.False(t, admits(grant.Subscribe, natsgrant.AuditSubject), "%s may subscribe the audit events, which carry stored messages", name)
+		require.False(t, admits(grant.Subscribe, natsgrant.AuditSubject), "%s may subscribe the audit events, which carry other clients' requests", name)
 	}
 }

@@ -1,6 +1,6 @@
-// Package auditreader reads the Envoy hub's JetStream audit events, one for each answer of the
-// JetStream API, and writes a line for each write of a stream, with whether a maker made it, a
-// heartbeat for each minute, and a line for each span in which it may have missed an event.
+// Package auditreader reads the Envoy hub's JetStream audit events and writes a line for each write
+// of a stream, with whether a maker made it, a heartbeat for each minute, and a line for each gap
+// that it finds.
 // cmd/audit-reader/README.md holds the lines' form.
 package auditreader
 
@@ -181,7 +181,7 @@ func (r *Reader) stop() error {
 	return r.ledger.err
 }
 
-// Ready is nil while the reader reads and its latest heartbeat counts a whole minute that it read.
+// Ready is nil while the reader reads, it has read an event in the last minute, and its latest heartbeat counts a whole minute.
 func (r *Reader) Ready(ctx context.Context) error {
 	ask := make(chan error, 1)
 	select {

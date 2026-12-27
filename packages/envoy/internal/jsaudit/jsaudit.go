@@ -1,7 +1,7 @@
-// Package jsaudit reads the events nats-server publishes on $JS.EVENT.ADVISORY.API, one for each
-// answer of its JetStream API, and tells which of them answer a write of a stream: a create, an
-// update, a delete or a restore. It keeps no request and no answer, since an event of a
-// stored-message get holds the message.
+// Package jsaudit reads the events nats-server publishes on $JS.EVENT.ADVISORY.API for answers of
+// its JetStream API, and tells which of them answer a write of a stream: a create, an update, a
+// delete or a restore. It reports nothing of a request's body, and of an answer only the stream's
+// name and a refusal.
 package jsaudit
 
 import (

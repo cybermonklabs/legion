@@ -947,11 +947,12 @@ before rolling back to a broker without it.
 
 ### Audit reader and drills
 
-nats-server publishes an event on `$JS.EVENT.ADVISORY.API` for each answer of its JetStream API, in the account of the client that asked.
+nats-server publishes an event on `$JS.EVENT.ADVISORY.API` for each answer of its JetStream API, in the account that serves the request.
+It publishes none for a stored message that it hands out, by a get or a pull.
 `natsgrant.AuditRead()` is the grant of the reader of those events (`cmd/audit-reader/README.md`): it subscribes to that subject alone and publishes only under its own inbox prefix, `_INBOX_envoy._audit_read.>`.
 The reader sends no request.
 The publish entry is there because nats-server reads an empty allow list as every subject.
-The event of a stored-message get holds the message, so give `audit-read/-/*=system:serviceaccount:<namespace>:<name>` to the reader's service account alone, one that nothing else runs under.
+Each event holds a request, its answer, and the caller's user, host and connection name, so give `audit-read/-/*=system:serviceaccount:<namespace>:<name>` to the reader's service account alone, one that nothing else runs under.
 No other grant subscribes to the subject.
 
 `natsgrant.AuditDrill()` and `natsgrant.AuditDrillControl()` are the grants of two drills of the alert on a stream's write.
@@ -962,6 +963,7 @@ A client sends the delete as a plain request, because nats.go's JetStream calls 
 Each drill has a CONNECT user of its own, the name of its kind, so the account that runs the drills can also hold a `service` and a `capture-read` entry.
 
 Each of the three kinds takes no machine id, `*` alone as its scope, and a Kubernetes service account.
+Each step of [the account layout](nats-hub.md#the-account-layout) places them in `CLIENTS`, which holds no stream, so the reader covers no step.
 A broker built before these kinds refuses to start while `BROKER_NATS_SERVICES` lists one, so deploy a broker that knows them before you add an entry.
 
 ### Leader step-down
