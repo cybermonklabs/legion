@@ -8,7 +8,6 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptest"
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -28,18 +27,16 @@ const compatibleClaimant = "s-claimant"
 
 type compatibleRig struct {
 	*relayRig
-	copies *rolePublisher
-	box    *Outbox
+	box *Outbox
 }
 
 func newCompatibleRig(t *testing.T, answers, holders map[string]string) *compatibleRig {
 	t.Helper()
 	rig := newRelayRigOn(t, storetest.OpenRelease1Mapping(t), newStandInListener(t, answers, holders))
 	claimIssue(t, rig.database, relayIssue, model.Actor{Kind: "session", ID: compatibleClaimant})
-	copies := &rolePublisher{lanePublisher: rig.published}
 	deps := rig.deps(t)
-	deps.Publisher = copies
-	return &compatibleRig{relayRig: rig, copies: copies, box: holding(t, deps)}
+	deps.Publisher = &rolePublisher{lanePublisher: rig.published}
+	return &compatibleRig{relayRig: rig, box: holding(t, deps)}
 }
 
 func (rig *compatibleRig) scan(t *testing.T) {
@@ -241,10 +238,7 @@ func (rig *compatibleRig) commentIntent(t *testing.T, tx pgx.Tx, post, target st
 	return err
 }
 
-type rolePublisher struct {
-	*lanePublisher
-	kept []keptPublish
-}
+type rolePublisher struct{ *lanePublisher }
 
 func (p *rolePublisher) WindowUntil(deadline func() time.Time) bus.Sender {
 	return deadlineWindow{Sender: p, deadline: deadline}
@@ -255,17 +249,8 @@ func (p *rolePublisher) Request(subject string, item contracts.Envelope, _ bus.R
 	return p.PublishAsync(item)
 }
 
-func (p *rolePublisher) PublishStoredAsync(subject string, item contracts.Envelope, msgID string) <-chan error {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	p.kept = append(p.kept, keptPublish{subject: subject, item: item, msgID: msgID})
+func (p *rolePublisher) PublishStoredAsync(string, contracts.Envelope, string) <-chan error {
 	return answered(nil)
-}
-
-func (p *rolePublisher) keeps() []keptPublish {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	return slices.Clone(p.kept)
 }
 
 func (rig *compatibleRig) endKeep(t *testing.T, post, role, envelope string, sequence int) {

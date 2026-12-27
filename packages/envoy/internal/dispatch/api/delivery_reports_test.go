@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 )
@@ -104,6 +105,7 @@ func (l *reportStream) set(change func()) {
 type reportRig struct {
 	*inventoryRig
 	stream        *reportStream
+	issuer        *serviceTokenIssuer
 	first, second string
 	unlisted      string
 }
@@ -133,7 +135,8 @@ func newReportRigWith(t *testing.T, opened *store.Store, options testServerOptio
 	stream := &reportStream{stored: map[string]string{}, registry: map[string]any{}, successors: map[string]any{}, down: map[string]bool{}}
 	rig.listened.answerWith(stream.answer)
 	return &reportRig{
-		inventoryRig: rig, stream: stream, first: issuer.mintAs(t, reportingListener), second: issuer.mintAs(t, secondListener),
+		inventoryRig: rig, stream: stream, issuer: issuer,
+		first: issuer.mintAs(t, reportingListener), second: issuer.mintAs(t, secondListener),
 		unlisted: issuer.mintAs(t, serviceTokenSubject),
 	}
 }
@@ -402,11 +405,17 @@ func TestAReportFromAnyoneButTheSessionsListenerChangesNothing(t *testing.T) {
 		report[member] = value
 		return report
 	}
-	listener := func(token string, report map[string]any) func() *httptest.ResponseRecorder {
+	sendTo := func(handler http.Handler, token string, report map[string]any) func() *httptest.ResponseRecorder {
 		return func() *httptest.ResponseRecorder {
-			return agentRequest(t, rig.handler, http.MethodPost, deliveryReportsPath, report, token)
+			return agentRequest(t, handler, http.MethodPost, deliveryReportsPath, report, token)
 		}
 	}
+	listener := func(token string, report map[string]any) func() *httptest.ResponseRecorder {
+		return sendTo(rig.handler, token, report)
+	}
+	noListDeps := rig.served.deps
+	noListDeps.ListenerAccounts = nil
+	noList, _ := oneConnectionHandler(t, noListDeps)
 	for _, row := range []struct {
 		name   string
 		send   func() *httptest.ResponseRecorder
@@ -423,6 +432,11 @@ func TestAReportFromAnyoneButTheSessionsListenerChangesNothing(t *testing.T) {
 			return dispatchRequest(t, rig.handler, http.MethodPost, deliveryReportsPath, valid, "")
 		}, http.StatusUnauthorized, ""},
 		{"an unlisted service account", listener(rig.unlisted, valid), http.StatusUnauthorized, "UNAUTHORIZED"},
+		{"an unlisted service account that names the session's machine", listener(rig.unlisted, changed("machine_id", reportMachine)),
+			http.StatusUnauthorized, "UNAUTHORIZED"},
+		{"the session's listener while the list is empty", sendTo(noList, rig.first, valid), http.StatusUnauthorized, "UNAUTHORIZED"},
+		{"the session's listener while the list is empty, its machine named", sendTo(noList, rig.first, changed("machine_id", reportMachine)),
+			http.StatusUnauthorized, "UNAUTHORIZED"},
 		{"the listener of another machine", listener(rig.second, valid), http.StatusForbidden, "NOT_AUTHOR"},
 		{"another machine named in the body", listener(rig.second, changed("machine_id", reportMachine)), http.StatusForbidden, "NOT_AUTHOR"},
 		{"a session the listener does not know", listener(rig.first, changed("session_id", "s-gone")), http.StatusForbidden, "NOT_AUTHOR"},
@@ -452,26 +466,58 @@ func TestAReportFromAnyoneButTheSessionsListenerChangesNothing(t *testing.T) {
 	})
 }
 
+func TestAReportComesFromTheListedAccountsOwnIssuer(t *testing.T) {
+	t.Parallel()
+	rig := newReportRig(t, storetest.OpenRelease1Mapping(t))
+	frame := rig.sentMention(t, "steer", reportedTarget)
+	report := frame.report("s-beta", withheldReason)
+	other := newServiceTokenIssuer(t)
+	deps := rig.served.deps
+	deps.OIDC = oidc.NewVerifierSet([]oidc.NamedIssuer{{Name: "first", URL: rig.issuer.URL()}, {Name: "other", URL: other.URL()}},
+		serviceTokenAudience, oidc.WithWaitArm(testwait.BoundArm(t)))
+	deps.ListenerAccounts = ListenerAccounts{{Issuer: "first", Subject: reportingListener}: reportMachine}
+	rig.handler, _ = oneConnectionHandler(t, deps)
+
+	requireRefused(t, agentRequest(t, rig.handler, http.MethodPost, deliveryReportsPath, report, other.mintAs(t, reportingListener)),
+		http.StatusUnauthorized, "UNAUTHORIZED")
+	rig.requireAttempts(t, "after the other issuer's report", frame.kind, frame.post, "1 sent in "+frame.event)
+	rig.requireRecorded(t, "the listed account's report", report, 1)
+	rig.requireAttempts(t, "after the listed account's report", frame.kind, frame.post, "1 failed: "+withheldReason+" in nothing")
+}
+
 func TestAListedListenerReportsWhicheverOtherListIsSet(t *testing.T) {
 	t.Parallel()
 	const otherAccount = "system:serviceaccount:agent-secrets:broker"
+	other := []ServiceSubject{{Subject: otherAccount}}
 	for _, row := range []struct {
 		name      string
 		others    testServerOptions
+		listed    string
 		elsewhere int
 	}{
-		{"the listeners' list alone", testServerOptions{}, http.StatusOK},
-		{"beside the access accounts", testServerOptions{accessAccounts: []ServiceSubject{{Subject: otherAccount}}}, http.StatusUnauthorized},
-		{"beside the privacy stores", testServerOptions{privacyStores: PrivacyStores{{Subject: otherAccount}: "archive"}}, http.StatusUnauthorized},
+		{"the listeners' list alone", testServerOptions{}, "", http.StatusOK},
+		{"beside the access accounts", testServerOptions{accessAccounts: other}, "/api/v2/access/person?person=someone@example.com", http.StatusUnauthorized},
+		{"beside the privacy stores", testServerOptions{privacyStores: PrivacyStores{other[0]: "archive"}}, "/api/v2/projects/PAIR/privacy-state", http.StatusUnauthorized},
+		{"beside the repository readers", testServerOptions{projectRepositoryReaders: other}, "/api/v2/access/projects/PAIR/repositories", http.StatusUnauthorized},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			rig := newReportRigWith(t, storetest.OpenRelease1Mapping(t), row.others)
 			frame := rig.sentMention(t, "steer", reportedTarget)
 			report := frame.report("s-beta", withheldReason)
+			reads := []string{"/api/v1/whoami"}
+			if row.listed != "" {
+				reads = append(reads, row.listed)
+				if read := agentRequest(t, rig.handler, http.MethodGet, row.listed, nil, rig.issuer.mintAs(t, otherAccount)); read.Code != http.StatusOK {
+					t.Errorf("the other list's account reads %s: status=%d body=%s, want 200", row.listed, read.Code, read.Body.String())
+				}
+			}
 			for _, caller := range []struct{ name, token string }{{"the listed listener", rig.first}, {"an unlisted account", rig.unlisted}} {
-				if read := agentRequest(t, rig.handler, http.MethodGet, "/api/v1/whoami", nil, caller.token); read.Code != row.elsewhere {
-					t.Errorf("%s reads whoami: status=%d body=%s, want %d", caller.name, read.Code, read.Body.String(), row.elsewhere)
+				for _, path := range reads {
+					read := agentRequest(t, rig.handler, http.MethodGet, path, nil, caller.token)
+					if read.Code != row.elsewhere || (read.Code == http.StatusUnauthorized && responseCode(t, read) != "UNAUTHORIZED") {
+						t.Errorf("%s reads %s: status=%d body=%s, want %d", caller.name, path, read.Code, read.Body.String(), row.elsewhere)
+					}
 				}
 			}
 			requireRefused(t, agentRequest(t, rig.handler, http.MethodPost, deliveryReportsPath, report, rig.unlisted),
@@ -579,14 +625,20 @@ func (rig *reportRig) requireReturned(t *testing.T, what, route, post string, wa
 	if response.Code != http.StatusOK {
 		t.Fatalf("read %s %s: status=%d body=%s", route, post, response.Code, response.Body.String())
 	}
-	type read struct {
-		Deliveries []returnedAttempt `json:"deliveries"`
+	posts := postsByID(decodeBody[any](t, response))[post]
+	if len(posts) != 1 {
+		t.Fatalf("the read of %s %s holds the post %d times, want once: %s", route, post, len(posts), response.Body.String())
 	}
-	answer := decodeBody[struct {
-		Comment, Message read
-	}](t, response)
+	encoded, err := json.Marshal(posts[0].object["deliveries"])
+	if err != nil {
+		t.Fatalf("encode the attempts of %s: %v", post, err)
+	}
+	var attempts []returnedAttempt
+	if err := json.Unmarshal(encoded, &attempts); err != nil {
+		t.Fatalf("decode the attempts of %s from %s: %v", post, encoded, err)
+	}
 	var got []string
-	for _, attempt := range append(answer.Comment.Deliveries, answer.Message.Deliveries...) {
+	for _, attempt := range attempts {
 		got = append(got, attempt.String())
 	}
 	if !slices.Equal(got, want) {
@@ -725,9 +777,12 @@ func TestAReadAtACutGivesNoFactOfAReport(t *testing.T) {
 	})
 	message := world.message(t, map[string]any{"body": "Is it ready?", "target": "session:" + asOfListenerSession, "delivery": "btw"}, "alice").ID
 	database := world.served.deps.Store
-	testwait.Until(t, "the mention's send to be recorded", func() (string, bool) {
-		state := readText(t, database, `select state from comment_deliveries where comment_id = $1`, comment)
-		return state, state != model.DeliveryStatePending
+	testwait.Until(t, "both sends to be recorded", func() (string, bool) {
+		pending := readText(t, database, `
+			select ((select count(*) from comment_deliveries where comment_id = $1 and state = 'pending')
+				+ (select count(*) from message_deliveries where message_id = $2 and state = 'pending'))::text
+		`, comment, message)
+		return pending + " attempts pending", pending == "0"
 	})
 	execRows(t, database, 1, `update comment_deliveries set shown_as_comment = true, error_session_id = 's-error' where comment_id = $1`, comment)
 	cut := takeCut()

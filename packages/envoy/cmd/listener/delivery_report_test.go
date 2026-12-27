@@ -189,8 +189,13 @@ func TestAListenerWithNoReportSettingsLogsAndCountsTheWithholdsOwnReason(t *test
 	requireStatus(t, rig.subscribe(t, rig.namedToken(privIntruder, "INFRA"), privIntruder), http.StatusOK, "the registration")
 	rig.makePrivate(t, "PRIV")
 	attempt := markedFrameFor(t, privIntruder, markedSend{mode: "steer"})
-	seq := rig.storeMarked(t, attempt)
-	awaitAcked(t, rig.consumers, privIntruder, seq)
+	aside := markedSend{target: "session:" + privIntruder, mode: "aside"}
+	unplaced, disagreeing := markedFrameFor(t, privIntruder, aside), markedCommentEvent("PRIV")
+	disagreeing.IssueKey = new("INFRA-1")
+	unplaced.Payload = payloadJSON(t, map[string]any{"event": disagreeing, "delivery": aside.delivery(t)})
+	for _, item := range []contracts.Envelope{attempt, unplaced} {
+		awaitAcked(t, rig.consumers, privIntruder, rig.storeMarked(t, item))
+	}
 	subject := contracts.LegacyAgentSubject(privIntruder)
 	ack, err := rig.harness.client.JS().Publish(subject, routed(t, issueEvent("PRIV", "comment.created", comment("PRIV-1", "PRIV's comment")), subject, ""))
 	if err != nil {
@@ -201,16 +206,22 @@ func TestAListenerWithNoReportSettingsLogsAndCountsTheWithholdsOwnReason(t *test
 	if got := rig.withheld(t, withheldPrivateProject); got != 2 {
 		t.Errorf("envoy_private_frames_withheld_total{reason=%q} = %d, want 2: the attempt and the copy both count under the withhold's own reason", withheldPrivateProject, got)
 	}
+	if got := rig.withheld(t, withheldDispatchProjectUnread); got != 1 {
+		t.Errorf("envoy_private_frames_withheld_total{reason=%q} = %d, want 1: the attempt whose project and issue disagree", withheldDispatchProjectUnread, got)
+	}
 	if got := max(rig.withheld(t, "report_not_configured"), 0); got != 0 {
 		t.Errorf("envoy_private_frames_withheld_total{reason=\"report_not_configured\"} = %d, want 0: report_not_configured is logged alone", got)
 	}
+	want := []struct{ reason, event string }{{withheldPrivateProject, attempt.EventID}, {withheldDispatchProjectUnread, unplaced.EventID}}
 	lines := edgeLogLines(rig.harness.logs.String(), "WARN", unreportedAttemptLine)
-	if len(lines) != 1 {
-		t.Fatalf("the listener logged %d lines %q, want 1: the copy names no attempt", len(lines), unreportedAttemptLine)
+	if len(lines) != len(want) {
+		t.Fatalf("the listener logged %d lines %q, want %d: the copy names no attempt", len(lines), unreportedAttemptLine, len(want))
 	}
-	if lines[0]["report"] != "report_not_configured" || lines[0]["reason"] != withheldPrivateProject || lines[0]["event_id"] != attempt.EventID {
-		t.Errorf("the line names report %v, reason %v, event %v; want report_not_configured, %s, %s",
-			lines[0]["report"], lines[0]["reason"], lines[0]["event_id"], withheldPrivateProject, attempt.EventID)
+	for i, line := range lines {
+		if line["report"] != "report_not_configured" || line["reason"] != want[i].reason || line["event_id"] != want[i].event {
+			t.Errorf("line %d names report %v, reason %v, event %v; want report_not_configured, %s, %s",
+				i, line["report"], line["reason"], line["event_id"], want[i].reason, want[i].event)
+		}
 	}
 }
 
