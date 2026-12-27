@@ -473,25 +473,30 @@ func catalogFitReply(t *testing.T, c checker.Command, model selection.Model, fam
 		case "env":
 			return checker.Output{Text: cache + "\n"}
 		case "test":
+			listed := func(pattern string) string { return strings.TrimPrefix(pattern, "^") }
+			if i := slices.Index(c.Args, "-list"); i >= 0 {
+				return checker.Output{Text: listed(c.Args[i+1]) + "\n"}
+			}
 			if i := slices.Index(c.Args, "-run"); i >= 0 && slices.Contains(c.Args, "-json") {
 				if model.Kind == "lean" {
 					requireFile(c.Env[model.Lean.ExeEnv])
 				}
+				names := []string{listed(c.Args[i+1])}
 				if match := manifest.LiteralGoRun.FindStringSubmatch(c.Args[i+1]); match != nil {
-					var text strings.Builder
-					names := strings.Split(match[1]+match[2], "|")
-					for i, name := range names {
-						events := goEvents(name, "pass")
-						if i != 0 {
-							_, events, _ = strings.Cut(events, "\n")
-						}
-						if i != len(names)-1 {
-							events = events[:strings.LastIndexByte(strings.TrimSuffix(events, "\n"), '\n')+1]
-						}
-						text.WriteString(events)
-					}
-					return checker.Output{Text: text.String()}
+					names = strings.Split(match[1]+match[2], "|")
 				}
+				var text strings.Builder
+				for i, name := range names {
+					events := goEvents(name, "pass")
+					if i != 0 {
+						_, events, _ = strings.Cut(events, "\n")
+					}
+					if i != len(names)-1 {
+						events = events[:strings.LastIndexByte(strings.TrimSuffix(events, "\n"), '\n')+1]
+					}
+					text.WriteString(events)
+				}
+				return checker.Output{Text: text.String()}
 			}
 		}
 	case c.Args[0] == "quint":

@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 )
 
@@ -142,6 +143,12 @@ type GoTest struct {
 	Tags                             []string
 	Postgres                         bool
 	Parallel                         int
+}
+
+// Tree names the scratch tree that the runner checks t in: its module, package and tag set. Ordinary
+// tests of one tree run one after another, so that the package compiles once.
+func (t GoTest) Tree() [3]string {
+	return [3]string{filepath.Clean(t.Module), filepath.Clean(t.Package), strings.Join(slices.Sorted(slices.Values(t.Tags)), ",")}
 }
 
 // Timeout, when set, replaces the fault kind's TLC bound for this fault's run. Tests, when set,
