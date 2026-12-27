@@ -3,6 +3,7 @@ package record_test
 import (
 	"context"
 	"reflect"
+	"slices"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -142,6 +143,42 @@ func TestPreparationGoesToTheAgentThatProducedOrJoinedTheWork(t *testing.T) {
 			place := TaskPlace{Kind: PlaceStep, Position: 1}
 			if got := stored.PreparesAt("join", place, PullRequestSnapshot{Known: true}); got != tc.want {
 				t.Fatalf("the plan prepares the branch of join at step %d, want %d", got, tc.want)
+			}
+		})
+	}
+}
+
+// R24 tests authorship of each included implementation, not who prepared the branch. On the three
+// shapes whose preparer is their task's only checker, a joiner that wrote neither input may attest
+// both of them: preparing the branch disqualifies nobody.
+//
+// The other half of R24, that a joiner which authored an input may not satisfy that input with its
+// own pass, is NOT asserted here because the engine does not carry it. Measured on all three
+// shapes with the author's step given the joiner's own agent key: AttestedInputs returns [a c]
+// where R24 wants [c]. ImplementationInputs walks the needs with no reference to any agent, and
+// plan.Step.Attests reads only the role, the owner key and the step type, so no code path compares
+// an attester with the author of the work it attests. Asserting the current answer here would
+// certify that gap, so it is reported instead.
+func TestAJoinersPassCountsForWorkItDidNotAuthor(t *testing.T) {
+	t.Parallel()
+	joinSteps := map[string][]PlanStep{
+		"reviewer:prep":             {{Task: "join", Position: 1, Role: "reviewer", Type: plan.TypeReview, AgentKey: "prep"}},
+		"reviewer:prep tester:prep": {{Task: "join", Position: 1, Role: "reviewer", Type: plan.TypeReview, AgentKey: "prep"}, {Task: "join", Position: 2, Role: "tester", Type: plan.TypeTesting, AgentKey: "prep"}},
+		"tester:prep":               {{Task: "join", Position: 1, Role: "tester", Type: plan.TypeTesting, AgentKey: "prep"}},
+	}
+	for shape, steps := range joinSteps {
+		t.Run(shape, func(t *testing.T) {
+			stored := &StoredPlan{
+				TaskAttestations: true,
+				Tasks:            []PlanTask{{Task: "a"}, {Task: "c"}, {Task: "join", Needs: []string{"a", "c"}}},
+				Steps: map[string][]PlanStep{
+					"a":    {{Task: "a", Position: 1, Role: "implementer", Type: plan.TypeImplementation, Agent: "impl-a"}},
+					"c":    {{Task: "c", Position: 1, Role: "implementer", Type: plan.TypeImplementation, Agent: "impl-c"}},
+					"join": steps,
+				},
+			}
+			if got := stored.AttestedInputs("join", 1); !slices.Equal(got, []string{"a", "c"}) {
+				t.Fatalf("the pass of %s step 1 attests %v, want both inputs it did not author", shape, got)
 			}
 		})
 	}

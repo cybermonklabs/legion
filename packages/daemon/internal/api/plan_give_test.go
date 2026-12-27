@@ -121,17 +121,19 @@ func TestAFreshRunKeepsATaskWithNoImplementerFromAnEarlierPlan(t *testing.T) {
 		t.Fatalf("record a fresh generation: %v", err)
 	}
 	w.firstStep(t)
-	var previous, current, upstream string
-	if err := w.h.store.Pool().QueryRow(t.Context(), `select old.state, copy.state, upstream.state
+	var previous, current, upstream, steps string
+	if err := w.h.store.Pool().QueryRow(t.Context(), `select old.state, copy.state, upstream.state,
+		(select string_agg(position || ' ' || role, ', ' order by position) from plan_steps
+			where issue = copy.issue and generation = copy.generation and task = copy.task)
 		from plan_tasks old join plan_tasks copy on copy.issue = old.issue and copy.task = old.task
 		join plan_tasks upstream on upstream.issue = copy.issue and upstream.generation = copy.generation and upstream.task = 'a'
 		where old.issue = 'LEGION-209' and old.generation = 1 and old.task = 'b' and copy.generation = 2`).
-		Scan(&previous, &current, &upstream); err != nil {
+		Scan(&previous, &current, &upstream, &steps); err != nil {
 		t.Fatalf("read both runs' task rows: %v", err)
 	}
-	if previous != "done" || current != "waiting" || upstream != "running" {
-		t.Fatalf("prior b=%q, fresh b=%q, upstream a=%q; want the earlier work preserved, b waiting for a with its reviewer step, and a running",
-			previous, current, upstream)
+	if previous != "done" || current != "waiting" || upstream != "running" || steps != "1 reviewer" {
+		t.Fatalf("prior b=%q, fresh b=%q with steps %q, upstream a=%q; want the earlier work preserved, b waiting for a with the one reviewer step its plan declares, and a running",
+			previous, current, steps, upstream)
 	}
 }
 

@@ -1158,12 +1158,11 @@ func TestRegisterPlanTakesADependentReviewerWithNoImplementer(t *testing.T) {
 
 // Plans registered today, not carried through an upgrade. Selection takes each, and the steps
 // Legion stores are the ones the plan declares, so Legion adds no implementer of its own
-// (INFRA-3570 R12, R13). The second case is the negative control of the first: its task reads one
-// input and merges nothing, so nothing of it is prepared, and a rule that gave preparation to
-// whichever agent launches first would make its reader prepare a pull request for unchanged work.
-// Which step prepares is read in record's TestPreparationGoesToTheAgentThatProducedOrJoinedTheWork,
-// and daemon's TestACustomCheckWithoutAnImplementerReadsTheInputWithoutCreatingItsBranch shows the
-// check-only consumer of one input creating neither branch nor pull request.
+// (INFRA-3570 R12, R13). Both cases read registration alone and neither reads who prepares, so
+// neither can tell a first-to-launch rule from the rule Legion has; record's
+// TestPreparationGoesToTheAgentThatProducedOrJoinedTheWork is the test that can, and daemon's
+// TestACustomCheckWithoutAnImplementerReadsTheInputWithoutCreatingItsBranch shows the check-only
+// consumer of one input creating neither branch nor pull request.
 func TestRegisterPlanTakesANewPlanWhoseTaskHasNoImplementer(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -1202,10 +1201,14 @@ func TestRegisterPlanTakesANewPlanWhoseTaskHasNoImplementer(t *testing.T) {
 
 // R14: "Independent evidence holds merge, not plan selection." Each of these three joins gives
 // every check to the agent its first step makes, which is the agent that prepares the branch.
-// Selection takes all three with the steps their plan authored, and nothing is added. Whether the
-// preparer's own result can release the merge is decided at merge, by workflowcore's
-// TestTheReviewAfterBranchPreparationGivesTheIndependentPass: the preparer's own approval leaves no
-// evidence, and only a later independent pass on the same revision records one.
+// Selection takes all three with the steps their plan authored, and nothing is added.
+//
+// This test says nothing about whether those checks release the merge, and no test of this file
+// does. For all three, record's ReviewPreparesForLaterReview is false, so the preparer's own pass
+// is recorded and counts: in "reviewer:prep" there is no later step at all, and in the other two
+// the later step is not an attesting review. Under R24 the question is authorship of the
+// implementation being attested, not who prepared the branch, which record's
+// TestAJoinersPassCountsForWorkItDidNotAuthor reads on these same three shapes.
 func TestRegisterPlanTakesAJoinWhosePreparerIsItsOnlyChecker(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct{ steps, stored string }{

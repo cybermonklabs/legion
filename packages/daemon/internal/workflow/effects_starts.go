@@ -58,7 +58,9 @@ func (e *Engine) startWith(ctx context.Context, tx pgx.Tx, s TaskScope, role cla
 			return err
 		}
 		if pull.snapshot().WithCurrent(pull.row).Number == 0 {
-			return e.waitForPreparation(ctx, tx, s, begun)
+			// R20: no step is added and the saved attempt stands. With no pull request to reuse,
+			// this step prepares the branch itself rather than waiting for one that nobody opens.
+			begun.StartPull = record.PullRequestSnapshot{Known: true}
 		}
 	}
 	if err := e.reviveArchitect(ctx, tx, s.issue, s.workPhase()); err != nil {
@@ -100,26 +102,6 @@ func (e *Engine) startWith(ctx context.Context, tx pgx.Tx, s TaskScope, role cla
 		}
 	}
 	return nil
-}
-
-func (e *Engine) waitForPreparation(ctx context.Context, tx pgx.Tx, s TaskScope, begun record.WaitedStart) error {
-	task, position := s.walk.Task, s.walk.Place.Position
-	since := e.now()
-	begun.StartReason = fmt.Sprintf("Task %s needs a step that can prepare its branch, added before the review at step %d.", task, position)
-	begun.AgentWaitEffect = 0
-	if err := e.store.SetStepWait(ctx, tx, s.issue.Key, s.issue.Generation, task, record.StepWaitPreparation, &since); err != nil {
-		return err
-	}
-	if err := e.store.KeepWaitedStart(ctx, tx, s.issue.Key, s.issue.Generation, task, begun); err != nil {
-		return err
-	}
-	s.walk.Wait, s.walk.WaitSince = record.StepWaitPreparation, &since
-	if _, err := e.putScope(ctx, tx, &s); err != nil {
-		return err
-	}
-	return e.notice(ctx, tx, s.issue.Key, record.Notice{Kind: "task-preparation-wait", Role: claim.RoleArchitect,
-		Reason: fmt.Sprintf("%s In the plan, insert a non-review step that prepares the branch immediately before step %d of task %s. Register the new plan version.",
-			begun.StartReason, position, task)})
 }
 
 func (e *Engine) startOne(ctx context.Context, tx pgx.Tx, s TaskScope, role claim.Role, begun record.WaitedStart, marks startMarks, pull taskPull) error {
