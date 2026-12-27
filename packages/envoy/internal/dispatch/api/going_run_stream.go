@@ -323,11 +323,7 @@ func (s *server) streamGoingRunEvents(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	login := model.CanonicalLogin(caller.ID)
-	_, err := goingrun.Read(r.Context(), s.deps.Store.Pool, id, login)
-	if err == nil {
-		err = s.checkGoingReplay(r.Context(), caller, id)
-	}
-	if err != nil {
+	if _, err := goingrun.Read(r.Context(), s.deps.Store.Pool, id, login); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			writeGoingRunNotFound(w, r)
 		} else {
@@ -356,14 +352,29 @@ func (s *server) streamGoingRunEvents(w http.ResponseWriter, r *http.Request) {
 	defer idle.Stop()
 	check := time.NewTicker(goingRunStreamCheck)
 	defer check.Stop()
+	withdrawn := false
 	pass := func() bool {
 		woken, done := s.goingRunEvents.wait(id)
 		defer done()
 		state, frames, err := goingrun.Frames(r.Context(), s.deps.Store.Pool, id, login, after)
-		if err != nil || (len(frames) > 0 && s.checkGoingReplay(r.Context(), caller, id) != nil) {
+		if err != nil {
 			return false
 		}
+		if len(frames) > 0 && !withdrawn {
+			err := s.checkGoingReplay(r.Context(), caller, id)
+			withdrawn = errors.Is(err, pgx.ErrNoRows)
+			if err != nil && !withdrawn {
+				return false
+			}
+		}
 		for _, frame := range frames {
+			if withdrawn {
+				if frame.Name != "end" {
+					after = frame.Sequence
+					continue
+				}
+				frame.Data = fmt.Appendf(nil, `{"state":%q,"reason":"CALL_REFUSED","offers":[]}`, state)
+			}
 			if _, err := fmt.Fprintf(w, "id: %d\nevent: %s\ndata: %s\n\n", frame.Sequence, frame.Name, frame.Data); err != nil {
 				return false
 			}

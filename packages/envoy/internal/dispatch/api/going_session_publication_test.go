@@ -202,8 +202,13 @@ func workerSessionRace(t *testing.T, change, membership string) {
 			workerTLSRequireRefusalEnd(t, w.db, client, run, agentwire.StateFailed, agentwire.CodeCallRefused)
 			for _, suffix := range []string{"", "/events"} {
 				response := dispatchRequest(t, w.alice, http.MethodGet, commandBarRuns+"/"+run.ID+suffix, nil, "")
-				if response.Code != http.StatusNotFound || strings.Contains(response.Body.String(), marker) ||
-					strings.Contains(response.Body.String(), "Accessible before the change") {
+				body := response.Body.String()
+				denied := response.Code == http.StatusNotFound
+				if suffix == "/events" {
+					denied = response.Code == http.StatusOK && strings.Count(body, "event: ") == 1 && strings.Contains(body, "event: end\n") &&
+						strings.Contains(body, agentwire.CodeCallRefused)
+				}
+				if !denied || strings.Contains(body, marker) || strings.Contains(body, "Accessible before the change") {
 					t.Errorf("replay of a withdrawn source at %q returned %d: %s", suffix, response.Code, response.Body)
 				}
 			}
