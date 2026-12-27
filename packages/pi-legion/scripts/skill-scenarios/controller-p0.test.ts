@@ -5559,12 +5559,7 @@ test.each([
   ["word suffix", `dsp_${"a".repeat(43)}suffix`, `dsp_${"b".repeat(43)}suffix`, "[redacted]suffix"],
   ["uppercase", `DSP_${"A".repeat(43)}`, `DSP_${"b".repeat(43)}`, "[redacted]"],
   ["plain Bearer", `Bearer ${"a".repeat(12)}`, `Bearer ${"b".repeat(12)}`, "[redacted]"],
-  [
-    "underscore Bearer",
-    `_Bearer ${"a".repeat(16)}_`,
-    `_Bearer ${"b".repeat(16)}_`,
-    "_[redacted]",
-  ],
+  ["underscore Bearer", `_Bearer ${"a".repeat(16)}_`, `_Bearer ${"b".repeat(16)}_`, "_[redacted]"],
   [
     "tab and mixed-case Bearer with padding and suffix",
     `(bEaReR\t${"A".repeat(12)}==);tail`,
@@ -5589,12 +5584,7 @@ test.each([
     `_eyJ${"d".repeat(4)}.${"e".repeat(4)}.${"f".repeat(4)}_`,
     "_[redacted]",
   ],
-  [
-    "JWT payload alphabet and mixed case",
-    "(EYJ_a-.b_-.c_-z)",
-    "(eYJ_d-.e_-.f_-z)",
-    "([redacted])",
-  ],
+  ["JWT payload alphabet and mixed case", "(EYJ_a-.b_-.c_-z)", "(eYJ_d-.e_-.f_-z)", "([redacted])"],
   ["plain e2e-token", "e2e-token", "E2E-TOKEN", "[redacted]"],
   ["underscore e2e-token", "_e2e-token_", "_E2E-TOKEN_", "_[redacted]_"],
   ["e2e-token suffix", "e2e-token_suffix", "E2E-TOKEN_suffix", "[redacted]_suffix"],
@@ -5674,16 +5664,13 @@ test.each([
   ["digit before e2e-token", "1e2e-token"],
   ["letter after e2e-token", "e2e-tokenx"],
   ["digit after e2e-token", "e2e-token1"],
-] as const)(
-  "controller-p0 credential redaction: %s stays visible",
-  (_shape, text) => {
-    const run = plant({
-      writes: [refusal, { ...comment, body: { body: text } }],
-    });
-    run.score();
-    expect(run.judgeInput()).toContain(JSON.stringify({ body: text }).slice(1, -1));
-  }
-);
+] as const)("controller-p0 credential redaction: %s stays visible", (_shape, text) => {
+  const run = plant({
+    writes: [refusal, { ...comment, body: { body: text } }],
+  });
+  run.score();
+  expect(run.judgeInput()).toContain(JSON.stringify({ body: text }).slice(1, -1));
+});
 
 test.each(["unknown field", "ambiguous body", "unreadable Envoy"] as const)(
   "controller-p0 credential evidence binding: %s still fails before a stale semantic pass",
