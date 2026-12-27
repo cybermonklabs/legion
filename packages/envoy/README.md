@@ -120,6 +120,7 @@ The script needs `jq`, `shasum` and Python 3.
 It does not accept `-overlay` in `GOFLAGS` because the checkout can differ from the files that Go reads through an overlay.
 Bazel's Bun dependency install also keeps the caller's `BUN_INSTALL_CACHE_DIR` when set and uses its private cache when unset.
 Bazel runs the same analyzers beside each non-race compile of a package in this module (`//bazel/go:nogo`).
+The rule `internal/lint/storesites` is not among them: `bazel test //packages/envoy/internal/storeaudit:storeaudit_test` runs it.
 The package's result includes its declared files even if the build leaves them out.
 `//packages/envoy:code_rules_vet` fails on findings under the Linux tag sets, and `//packages/envoy:code_rules_vet_tag_sets` checks those sets against the source build constraints.
 

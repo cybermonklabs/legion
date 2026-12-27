@@ -49,7 +49,6 @@ CODE_RULES = [
     "sessiontopics",
     "specgraphimports",
     "storereads",
-    "storesites",
     "storewriters",
     "threadwrites",
     "v2rawquery",
