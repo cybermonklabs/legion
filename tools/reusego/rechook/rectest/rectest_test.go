@@ -7,6 +7,7 @@ import (
 	"maps"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -59,10 +60,15 @@ func child(t *testing.T, pattern string, pass bool) []line {
 // lines of the file it writes.
 func childWith(t *testing.T, pattern string, pass bool, env ...string) []line {
 	t.Helper()
+	return childIn(t, t.TempDir(), pattern, pass, env...)
+}
+
+// childIn is childWith where the file stands in dir.
+func childIn(t *testing.T, dir, pattern string, pass bool, env ...string) []line {
+	t.Helper()
 	if rechook.Recording() {
 		t.Skip("this process is the recorded child")
 	}
-	dir := t.TempDir()
 	binary, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
@@ -256,8 +262,8 @@ func TestASubtestNamesThePackageOfTheTestAroundIt(t *testing.T) {
 // that a run has. Its line names no package, which keeps its record from being whole, and what it
 // ran is in the record of the test that called it.
 // What a test looks at through the os package is in its own line, with the files and variables of the tests
-// above it and below it, and nothing of the test beside it. A subtest's line holds what the test above it looked
-// at itself, whenever it did, as it holds what that test ran. What a process looks at before its first test
+// above it and below it, and nothing of the test beside it. A subtest's line holds what the test above it had
+// looked at itself when the subtest ended, as it holds what that test had run. What a process looks at before its first test
 // belongs to no test. Saw is called by the test logger of the standard library, which only code compiled into
 // the standard library can hand over, so the fixture calls it as that logger would.
 func TestEachTestNamesWhatItLookedAtOutsideTheProcess(t *testing.T) {
@@ -290,6 +296,106 @@ func init() {
 	if os.Getenv("RECTEST_LOOK_FIRST") != "" {
 		rechook.Saw("getenv", "BEFORE_ANY_TEST")
 	}
+	for _, name := range strings.Fields(os.Getenv("RECTEST_LOOK_AT")) {
+		rechook.Saw("open", name)
+	}
+}
+
+// A subtest cannot depend on what the test above it looks at once the subtest has ended.
+func TestALookAfterASubtestIsInTheLineOfTheTestThatMadeIt(t *testing.T) {
+	want := map[string][][2]string{
+		"TestRecordedLookingAfter":       {{"getenv", "AFTER"}, {"getenv", "BEFORE"}, {"getenv", "INNER"}},
+		"TestRecordedLookingAfter/inner": {{"getenv", "BEFORE"}, {"getenv", "INNER"}},
+	}
+	for _, held := range child(t, "^TestRecordedLookingAfter$", true) {
+		if name := strings.Join(held.Parts, "/"); held.Kind == "test" && !slices.Equal(held.Seen, want[name]) {
+			t.Errorf("%s saw %q, want %q", name, held.Seen, want[name])
+		} else {
+			delete(want, name)
+		}
+	}
+	if len(want) != 0 {
+		t.Errorf("no line for %v", want)
+	}
+}
+
+func TestRecordedLookingAfter(t *testing.T) {
+	childOnly(t)
+	rectest.Start(marks, t)
+	rechook.Saw("getenv", "BEFORE")
+	rectest.Run(t, "inner", func(t *testing.T) { rechook.Saw("getenv", "INNER") })
+	rechook.Saw("getenv", "AFTER")
+}
+
+// A relative path can be meant from a directory that the process has left, as one of an os.Root is.
+func TestARelativeLookIsNamedFromEachDirectoryTheProcessWasIn(t *testing.T) {
+	here, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := [][2]string{{"stat", "/etc/hosts"}, {"stat", here + "/etc/hosts"}, {"stat", here + "/first"}}
+	slices.SortFunc(want, func(a, b [2]string) int { return strings.Compare(a[1], b[1]) })
+	for _, held := range child(t, "^TestRecordedLookingFromElsewhere$", true) {
+		if held.Kind == "test" && !slices.Equal(held.Seen, want) {
+			t.Errorf("the test saw %q, want %q", held.Seen, want)
+		}
+	}
+}
+
+func TestRecordedLookingFromElsewhere(t *testing.T) {
+	childOnly(t)
+	rectest.Start(marks, t)
+	rechook.Saw("stat", "first")
+	t.Chdir("/")
+	rechook.Moved("/")
+	rechook.Saw("stat", "etc/hosts")
+}
+
+// The hook writes its file while it holds a lock, and a look at that file that went into the file would wait
+// for the same lock. It knows its own files by their directory, also where that is given as a relative path.
+// A test that looks there made a look like any other.
+func TestTheHooksOwnFilesAreLeftOutHoweverTheirDirectoryIsNamed(t *testing.T) {
+	here, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, form := range []string{"absolute", "relative", "with a dot in it"} {
+		t.Run(form, func(t *testing.T) {
+			parent := t.TempDir()
+			dir, given := filepath.Join(parent, "marks"), filepath.Join(parent, "marks")
+			switch form {
+			case "relative":
+				if given, err = filepath.Rel(here, dir); err != nil {
+					t.Fatal(err)
+				}
+			case "with a dot in it":
+				given = parent + "/./marks"
+			}
+			other, beside := filepath.Join(parent, "other"), dir+"/../beside"
+			var unheld, held [][2]string
+			for _, l := range childIn(t, dir, "^TestRecordedLookingAtTheMarks$", true, "LEGION_RECORD_RAW="+given,
+				"RECTEST_LOOK_AT="+strings.Join([]string{dir, dir + "/1.jsonl", parent, other, beside}, " "), "RECTEST_MARKS="+dir) {
+				if l.Kind == "unattributed" {
+					unheld = append(unheld, l.Seen...)
+				} else {
+					held = append(held, l.Seen...)
+				}
+			}
+			slices.SortFunc(unheld, func(a, b [2]string) int { return strings.Compare(a[1], b[1]) })
+			if want := [][2]string{{"open", beside}, {"open", other}}; !slices.Equal(unheld, want) {
+				t.Errorf("no test saw %q, want %q", unheld, want)
+			}
+			if want := [][2]string{{"open", dir + "/data.txt"}}; !slices.Equal(held, want) {
+				t.Errorf("the test saw %q, want %q", held, want)
+			}
+		})
+	}
+}
+
+func TestRecordedLookingAtTheMarks(t *testing.T) {
+	childOnly(t)
+	rectest.Start(marks, t)
+	rechook.Saw("open", os.Getenv("RECTEST_MARKS")+"/data.txt")
 }
 
 func TestRecordedLooking(t *testing.T) {
