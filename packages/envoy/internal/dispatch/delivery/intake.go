@@ -400,7 +400,8 @@ func flatPayload(fields map[string]json.RawMessage) map[string]string {
 
 var githubIntakeSubjects = append(contracts.GithubFiltersWithoutNamedOnly(contracts.GithubTopicPrefix+"*.*"),
 	contracts.GithubTopicPrefix+"*.*.stream.*.merge_conflict",
-	contracts.GithubTopicPrefix+"*.*."+contracts.GithubReadinessKind)
+	contracts.GithubTopicPrefix+"*.*."+contracts.GithubReadinessKind,
+	contracts.GithubTopicPrefix+"*.*.body")
 
 const intakeMessageTimeout = time.Minute
 
