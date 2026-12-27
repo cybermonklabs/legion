@@ -281,8 +281,9 @@ func TestAPublishWhoseDeadlineEndsFirstNamesTheProxy(t *testing.T) {
 	start := time.Now()
 	clock := clocktest.New(start)
 	dialClock := clocktest.New(start)
+	options := bus.Answered(t, bus.WithEnvironment(proxied(fake.Addr)), bus.WithClock(clock), bus.WithDialClock(dialClock))
 	client, err := bus.CallOnDialClock(t, dialClock, "the connect through the proxy", func() (*bus.Client, error) {
-		return bus.Connect([]string{withHost(t, uri, unresolvable)}, bus.Answered(t, bus.WithEnvironment(proxied(fake.Addr)), bus.WithClock(clock), bus.WithDialClock(dialClock))...)
+		return bus.Connect([]string{withHost(t, uri, unresolvable)}, options...)
 	})
 	if err != nil {
 		t.Fatalf("connect through the proxy: %v", err)
