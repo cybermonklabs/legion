@@ -13,6 +13,7 @@ import { MemoryRouter } from "react-router-dom";
 import { realClock, settle } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { pressHeld } from "../../__tests__/held-press";
+import { holdListReads } from "../../__tests__/inbox-send-fixture";
 import { pickIn } from "../../__tests__/issue-picks";
 import {
   answerAskSnoozes,
@@ -815,6 +816,78 @@ test.each([
   } finally {
     stopFocusFixup();
     await act(async () => answer.resolve({ dismissed: 1 }));
+    cleanup();
+    client.clear();
+  }
+});
+
+test.each([
+  {
+    leaves: false,
+    title:
+      "control: `e` again after an injected lost answer and a read restoring the row gives focus to the next thread without departure",
+  },
+  {
+    leaves: true,
+    title:
+      "`e` again after an injected lost answer and a read restoring the row, after leaving and returning, gives the focus to the thread now at its place",
+  },
+])("$title", async ({ leaves }) => {
+  const user = userEvent.setup();
+  const answer = Promise.withResolvers<{ dismissed: number }>();
+  const landing = Promise.withResolvers<{ dismissed: number }>();
+  const dismissed = answerInboxDismisses()
+    .mockReturnValueOnce(answer.promise)
+    .mockReturnValue(landing.promise);
+  restores.push(spyOn(api, "getInbox").mockResolvedValue([]));
+  const client = seeded([replyRow("c1"), replyRow("c9")]);
+  renderInbox(client);
+  const stopFocusFixup = emulateChromiumFocusFixup();
+  const listed = () =>
+    client
+      .getQueryData<{ rows: readonly MyReplyRow[] }>(inboxThreadsQuery().queryKey)
+      ?.rows.map((row) => row.thread_id);
+  let showReads: (() => Promise<void>) | null = null;
+  try {
+    await waitFor(() => expect(rowIds()).toEqual(["reply:c1", "reply:c9"]));
+    const row = document.querySelector<HTMLElement>('[data-inbox-row="reply:c1"]');
+    if (row === null) throw new Error("no row reply:c1");
+    act(() => row.focus());
+    showReads = await holdListReads("later", client);
+    await user.keyboard("e");
+    await waitFor(() => expect(dismissed).toHaveBeenCalledTimes(1));
+    expect(listed()).toEqual(["c9"]);
+
+    if (leaves) {
+      const newMessage = screen.getByRole("button", { name: "New message" });
+      for (let i = 0; i < 30 && document.activeElement !== newMessage; i += 1) {
+        await user.tab({ shift: true });
+      }
+      expect(newMessage).toHaveFocus();
+      for (let i = 0; i < 30 && !row.contains(document.activeElement); i += 1) await user.tab();
+      await user.keyboard("{Escape}");
+      expect(row).toHaveFocus();
+    }
+
+    await act(async () =>
+      answer.reject(new ApiError(409, { code: "KEY_COMMITTED", error: "already committed" }))
+    );
+    await waitFor(() => expect(client.isMutating()).toBe(0));
+    await waitFor(() => expect(listed()).toEqual(["c1", "c9"]));
+    expect(row).toHaveFocus();
+
+    await user.keyboard("e");
+    await waitFor(() => expect(dismissed).toHaveBeenCalledTimes(2));
+    expect(listed()).toEqual(["c9"]);
+    await showReads?.();
+    showReads = null;
+    await waitFor(() => expect(row).not.toBeInTheDocument());
+    await afterFrameAndTasks();
+    expect(document.querySelector('[data-inbox-row="reply:c9"]')).toHaveFocus();
+  } finally {
+    await showReads?.();
+    stopFocusFixup();
+    await act(async () => landing.resolve({ dismissed: 1 }));
     cleanup();
     client.clear();
   }

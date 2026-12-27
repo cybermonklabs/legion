@@ -846,7 +846,7 @@ interface ArmedPress {
   left: Element | null;
   note: { readonly element: Element; readonly region: Element | null } | null;
   readonly regionAtArm: Element | null;
-  readonly roots: ReadonlySet<Element>;
+  readonly roots: ReadonlyMap<Element, (() => readonly Element[]) | undefined>;
   sight: Sight | null;
   takenFrom: Element | null;
   readonly wrote: () => void;
@@ -863,13 +863,17 @@ interface Keepers {
 
 let armed: ArmedPress | null = null;
 
+function pressedControl(target: Element): Element {
+  return target.matches(ROW_CONTROL) ? target : (target.closest(ROW_CONTROL) ?? target);
+}
+
 export function armHandOff(
   pressed: Element,
   root?: Element,
   rows?: () => readonly Element[]
 ): void {
   const target = nativePressTarget(pressed);
-  const control = target.matches(ROW_CONTROL) ? target : (target.closest(ROW_CONTROL) ?? target);
+  const control = pressedControl(target);
   const before = armed;
   if (
     before !== null &&
@@ -896,6 +900,36 @@ export function armHeldControl(control: Element, fromDialog?: HTMLElement): void
       handleOfPress.set(armed, handle);
     }
   }
+  if (armed?.control === control) armed.watchControl();
+}
+
+/**
+ * Arms the press of an action its control accepts. A press the reader left on that control ends
+ * first, so the action has a press of its own, which the earlier writes can neither keep nor end.
+ */
+export function armAcceptedHandOff(
+  control: Element,
+  root?: Element,
+  rows?: () => readonly Element[]
+): void {
+  const left = armed;
+  if (
+    left !== null &&
+    left.control === pressedControl(nativePressTarget(control)) &&
+    leftPress(left)
+  ) {
+    left.end();
+    armed = armPress(left.control, {});
+    for (const [surrounding, rowsOf] of left.roots) {
+      if (surrounding.contains(left.control)) armed.addRoot(surrounding, rowsOf);
+    }
+  }
+  armHandOff(control, root, rows);
+}
+
+/** Arms an accepted action and watches its control for removal or disablement. */
+export function armAcceptedPress(control: Element): void {
+  armAcceptedHandOff(control);
   if (armed?.control === control) armed.watchControl();
 }
 
@@ -1156,7 +1190,7 @@ function armPress(
 ): ArmedPress {
   const heldBefore = handedOver === undefined && isHeld(control);
   const madeIn = control.closest(PRESS_REGION) ?? control.closest("main");
-  const roots = new Set<Element>();
+  const roots = new Map<Element, (() => readonly Element[]) | undefined>();
   const heldAtArm = new Set<Element>();
   let markedList: Element | null = null;
   let namedRows: readonly Element[] = [];
@@ -1165,8 +1199,8 @@ function armPress(
   const addRoot = (added: Element, rowsOfBar?: () => readonly Element[]) => {
     if (roots.has(added)) return;
     let covered = false;
-    for (const each of roots) covered ||= each.contains(added);
-    roots.add(added);
+    for (const each of roots.keys()) covered ||= each.contains(added);
+    roots.set(added, rowsOfBar);
     if (!covered) for (const held of added.querySelectorAll(HELD)) heldAtArm.add(held);
     if (markedList !== null || !added.matches(SELECTION_BAR)) return;
     markedRows = barSelections.get(added) ?? markedRows;
@@ -1182,7 +1216,7 @@ function armPress(
     const held = heldControl(pressed);
     if (held === null) return false;
     if (!heldAtArm.has(held)) {
-      for (const each of roots) {
+      for (const each of roots.keys()) {
         if (each.contains(held)) return true;
       }
     }
@@ -1273,7 +1307,7 @@ function armPress(
   };
   const blankInBar = (pressed: Element): boolean => {
     if (!writeOut() || pastBound) return false;
-    for (const each of roots) {
+    for (const each of roots.keys()) {
       if (each.matches(SELECTION_BAR) && each.contains(pressed)) {
         const hit = pressed.closest(ROW_CONTROL);
         return hit === null || !each.contains(hit);
@@ -1468,7 +1502,7 @@ function pressPlaces(element: Element): Element[] {
 
 function madeInPlace(press: ArmedPress, place: Element): boolean {
   if (place.contains(press.control)) return true;
-  for (const root of press.roots) {
+  for (const root of press.roots.keys()) {
     if (place.contains(root)) return true;
   }
   return false;

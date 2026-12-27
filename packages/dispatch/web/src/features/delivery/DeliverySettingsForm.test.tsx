@@ -6,7 +6,7 @@ import userEvent from "@testing-library/user-event";
 import { type HeldNotifications, holdNotifications, recordCommits } from "../../__tests__/commits";
 
 import { realClock } from "../../__tests__/fake-clock";
-import { afterFrameAndTasks } from "../../__tests__/frames";
+import { afterFrameAndTasks, holdFrames } from "../../__tests__/frames";
 import { focusedName, pressHeld } from "../../__tests__/held-press";
 import { boxTakes, serverTakes } from "../../__tests__/repository-rows";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
@@ -110,10 +110,16 @@ function renderHeldReread() {
   };
   const answer = Promise.withResolvers<DeliverySettings>();
   const reread = Promise.withResolvers<DeliverySettings>();
+  const nextAnswer = Promise.withResolvers<DeliverySettings>();
+  const nextReread = Promise.withResolvers<DeliverySettings>();
+  const savedAgain = { ...saved, updated_at: "2026-10-09T12:00:00Z" };
   const getDeliverySettings = spyOn(api, "getDeliverySettings")
     .mockResolvedValueOnce(record)
-    .mockReturnValue(reread.promise);
-  const putDeliverySettings = spyOn(api, "putDeliverySettings").mockReturnValue(answer.promise);
+    .mockReturnValueOnce(reread.promise)
+    .mockReturnValue(nextReread.promise);
+  const putDeliverySettings = spyOn(api, "putDeliverySettings")
+    .mockReturnValueOnce(answer.promise)
+    .mockReturnValue(nextAnswer.promise);
   const restoreFocus = emulateChromiumFocusFixup();
   const queryClient = renderForm({ inMain: true, outside: true });
   return {
@@ -132,7 +138,7 @@ function renderHeldReread() {
       await afterFrameAndTasks();
       return pressed;
     },
-    failReread: async (): Promise<HTMLElement> => {
+    failReread: async (beforeSettle?: () => Promise<void>): Promise<HTMLElement> => {
       expect(queryClient.getQueryState(["delivery-settings"])).toMatchObject({
         data: saved,
         fetchStatus: "fetching",
@@ -140,6 +146,7 @@ function renderHeldReread() {
       });
       await act(async () => reread.reject(new ApiError(503, { error: "the read failed" })));
       const alert = await screen.findByRole("alert");
+      await beforeSettle?.();
       await afterFrameAndTasks();
       expect(alert).toHaveTextContent("Couldn't load the delivery settings.");
       expect(getDeliverySettings).toHaveBeenCalledTimes(2);
@@ -150,9 +157,52 @@ function renderHeldReread() {
       });
       return within(alert).getByRole("button", { name: "Retry" });
     },
+    saveAgainAndFailReread: async (
+      user: UserEvent,
+      beforeReadFails?: () => Promise<void>
+    ): Promise<HTMLElement> => {
+      await user.keyboard("{Enter}");
+      await waitFor(() => expect(putDeliverySettings).toHaveBeenCalledTimes(2));
+      expect(getDeliverySettings).toHaveBeenCalledTimes(2);
+      expect(queryClient.isMutating()).toBe(2);
+      const save = screen.getByRole("button", { name: "Save delivery settings" });
+      expect(save).toHaveAttribute("aria-disabled", "true");
+      expect(field("Deploy workflow")).toHaveAttribute("readonly");
+
+      await act(async () => reread.resolve(saved));
+      await waitFor(() => expect(queryClient.isMutating()).toBe(1));
+      expect(save).toHaveAttribute("aria-disabled", "true");
+      await user.keyboard("{Enter}");
+      expect(putDeliverySettings).toHaveBeenCalledTimes(2);
+
+      await act(async () => nextAnswer.resolve(savedAgain));
+      await waitFor(() => expect(getDeliverySettings).toHaveBeenCalledTimes(3));
+      await waitFor(() => expect(save).not.toHaveAttribute("aria-disabled"));
+      expect(field("Deploy workflow")).not.toHaveAttribute("readonly");
+      expect(queryClient.getQueryState(["delivery-settings"])).toMatchObject({
+        data: savedAgain,
+        fetchStatus: "fetching",
+        status: "success",
+      });
+      await beforeReadFails?.();
+      await act(async () => nextReread.reject(new ApiError(503, { error: "second read failed" })));
+      const alert = await screen.findByRole("alert");
+      await afterFrameAndTasks();
+      expect(alert).toHaveTextContent("Couldn't load the delivery settings.");
+      expect(putDeliverySettings).toHaveBeenCalledTimes(2);
+      expect(getDeliverySettings).toHaveBeenCalledTimes(3);
+      expect(queryClient.getQueryState(["delivery-settings"])).toMatchObject({
+        data: savedAgain,
+        fetchStatus: "idle",
+        status: "error",
+      });
+      return within(alert).getByRole("button", { name: "Retry" });
+    },
     release: () => {
       answer.resolve(saved);
       reread.resolve(saved);
+      nextAnswer.resolve(savedAgain);
+      nextReread.resolve(savedAgain);
       restoreFocus();
       cleanup();
       queryClient.clear();
@@ -963,9 +1013,19 @@ test("a Save with no answer keeps its press through an offline refresh and hands
   }
 });
 
-for (const [press, name, control] of [
-  ["on Save", "Save", () => screen.getByRole("button", { name: "Save delivery settings" })],
-  ["in the Deploy workflow box", "Deploy workflow", () => field("Deploy workflow")],
+for (const [press, name, control, previous] of [
+  [
+    "on Save",
+    "Save",
+    () => screen.getByRole("button", { name: "Save delivery settings" }),
+    "Excluded repositories",
+  ],
+  [
+    "in the Deploy workflow box",
+    "Deploy workflow",
+    () => field("Deploy workflow"),
+    "Deploy repository",
+  ],
 ] as const) {
   test(`Enter ${press} keeps the focus until the save's own refresh fails, then the error's Retry has it`, async () => {
     const user = userEvent.setup();
@@ -984,7 +1044,112 @@ for (const [press, name, control] of [
       form.release();
     }
   });
+
+  test(`a second accepted Enter ${press} after leaving and returning hands focus to Retry when its own refresh fails`, async () => {
+    const user = userEvent.setup();
+    const form = renderHeldReread();
+    try {
+      const pressed = await form.save(user, control);
+      await user.tab({ shift: true });
+      expect(field(previous)).toHaveFocus();
+      await user.tab();
+      expect(pressed).toHaveFocus();
+      expect(pressed).not.toHaveAttribute("aria-disabled");
+
+      const retry = await form.saveAgainAndFailReread(user);
+      expect(pressed).not.toBeInTheDocument();
+      expect(retry).toBeEnabled();
+      expect(focusedName(retry, "Retry")).toBe("Retry");
+    } finally {
+      form.release();
+    }
+  });
+
+  test(`control: a second accepted Enter ${press} without leaving hands focus to Retry when its own refresh fails`, async () => {
+    const user = userEvent.setup();
+    const form = renderHeldReread();
+    try {
+      const pressed = await form.save(user, control);
+      expect(pressed).toHaveFocus();
+      expect(pressed).not.toHaveAttribute("aria-disabled");
+
+      const retry = await form.saveAgainAndFailReread(user);
+      expect(pressed).not.toBeInTheDocument();
+      expect(retry).toBeEnabled();
+      expect(focusedName(retry, "Retry")).toBe("Retry");
+    } finally {
+      form.release();
+    }
+  });
+
+  test(`guard: returning ${press} without another Save does not reclaim its failed refresh's focus`, async () => {
+    const user = userEvent.setup();
+    const form = renderHeldReread();
+    try {
+      const pressed = await form.save(user, control);
+      await user.tab({ shift: true });
+      expect(field(previous)).toHaveFocus();
+      await user.tab();
+      expect(pressed).toHaveFocus();
+      expect(pressed).not.toHaveAttribute("aria-disabled");
+
+      const retry = await form.failReread();
+      expect(pressed).not.toBeInTheDocument();
+      expect(retry).toBeEnabled();
+      expect(focusedName(retry, "Retry")).toBe("BODY");
+    } finally {
+      form.release();
+    }
+  });
+
+  test(`guard: leaving a second accepted Enter ${press} and returning without a third Save does not reclaim its refresh`, async () => {
+    const user = userEvent.setup();
+    const form = renderHeldReread();
+    try {
+      const pressed = await form.save(user, control);
+      await user.tab({ shift: true });
+      expect(field(previous)).toHaveFocus();
+      await user.tab();
+      expect(pressed).toHaveFocus();
+
+      const retry = await form.saveAgainAndFailReread(user, async () => {
+        await user.tab({ shift: true });
+        expect(field(previous)).toHaveFocus();
+        await user.tab();
+        expect(pressed).toHaveFocus();
+      });
+      expect(pressed).not.toBeInTheDocument();
+      expect(retry).toBeEnabled();
+      expect(focusedName(retry, "Retry")).toBe("BODY");
+    } finally {
+      form.release();
+    }
+  });
 }
+
+test("guard: clicking back into a field without submitting does not reclaim the first Save's refresh", async () => {
+  const user = userEvent.setup();
+  const form = renderHeldReread();
+  try {
+    const pressed = await form.save(user, () => field("Deploy workflow"));
+    await user.tab({ shift: true });
+    expect(field("Deploy repository")).toHaveFocus();
+    const flushFrames = holdFrames();
+    let retry: HTMLElement;
+    try {
+      await user.click(pressed);
+      expect(pressed).toHaveFocus();
+      retry = await form.failReread(flushFrames);
+    } finally {
+      await flushFrames();
+    }
+    expect(pressed).not.toBeInTheDocument();
+    expect(retry).toBeEnabled();
+    expect(focusedName(retry, "Retry")).toBe("BODY");
+  } finally {
+    form.release();
+  }
+});
 
 test("guard: a reader who leaves the form by keyboard before the save's own refresh fails keeps the focus they moved", async () => {
   const user = userEvent.setup();

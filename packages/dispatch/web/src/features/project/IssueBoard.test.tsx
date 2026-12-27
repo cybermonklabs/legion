@@ -24,7 +24,7 @@ import {
 import { controlBar } from "../../__tests__/chips-line";
 import { stubFailedCopy } from "../../__tests__/clipboard";
 import { realClock, settle, tick } from "../../__tests__/fake-clock";
-import { afterFrameAndTasks } from "../../__tests__/frames";
+import { afterFrameAndTasks, holdFrames } from "../../__tests__/frames";
 import { pressHeld } from "../../__tests__/held-press";
 import {
   type IntersectionControl,
@@ -1147,6 +1147,33 @@ test("guard: Load more that holds the focus when its read starts hands the focus
 
 test("Load more pressed with Enter hands the focus on once its last page lands", () =>
   loadMoreThenLastPageLands("Enter"));
+
+test("guard: returning to held Load more by keyboard does not revive its last-page hand-off", () =>
+  inMainWithPagedColumn(async (column, user) => {
+    const { more, todo } = await loadMoreAfterLastCard(user);
+    act(() => viewport.show(more));
+    await waitFor(() => expect(column.nextReads()).toBe(1));
+    await user.tab();
+    expect(more).toHaveFocus();
+    expect(more).toHaveAttribute("aria-disabled", "true");
+
+    await user.tab({ shift: true });
+    expect(within(todo).getByRole("button", { name: /^Priority of CORE-50\b/ })).toHaveFocus();
+    const flushFrames = holdFrames();
+    try {
+      await user.tab();
+      expect(more).toHaveFocus();
+      expect(column.nextReads()).toBe(1);
+
+      await act(async () => column.nextPage.resolve());
+      await waitFor(() => expect(within(todo).getAllByRole("article")).toHaveLength(52));
+    } finally {
+      await flushFrames();
+    }
+    await afterFrameAndTasks();
+    expect(more).not.toBeInTheDocument();
+    expect(document.activeElement).toBe(document.body);
+  }));
 
 test("Load more held by a refresh of its column says the column is refreshing, reads no next page and keeps the focus; it says it loads more only while the next page is read", async () => {
   const user = userEvent.setup();
