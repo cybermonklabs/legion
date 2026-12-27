@@ -383,10 +383,8 @@ test("the broker client comparison keeps embedded Go-looking data byte-exact", (
     write(
       arm.root,
       client,
-      readFileSync(join(arm.root, client), "utf8").replace(
-        "import (",
-        'import (\n  _ "embed"'
-      ) + "\n//go:embed data/source.go\nvar EmbeddedSource string\n"
+      readFileSync(join(arm.root, client), "utf8").replace("import (", 'import (\n  _ "embed"') +
+        "\n//go:embed data/source.go\nvar EmbeddedSource string\n"
     );
     write(arm.root, data, 'package data\nimport "example.test/unchanged"\n');
   }
@@ -1385,7 +1383,11 @@ describe("selected Envoy archive boundaries", () => {
       const metadata = layout === "old" ? "packages/envoy/go.mod" : "go.mod";
       const sourcePrefix =
         layout === "old" ? `${rootModule}/packages/envoy` : "github.com/sjawhar/envoy";
-      write(tree, metadata, `module ${layout === "old" ? "github.com/sjawhar/envoy" : rootModule}\n\ngo 1.24.0\n`);
+      write(
+        tree,
+        metadata,
+        `module ${layout === "old" ? "github.com/sjawhar/envoy" : rootModule}\n\ngo 1.24.0\n`
+      );
       write(
         tree,
         "packages/envoy/internal/identity/identity.go",
@@ -1497,7 +1499,15 @@ build_at_commit ${selected} ./cmd/dispatch ${shellQuote(output)} ${overlay}
       const helpers =
         reader === "cluster"
           ? definition("build_at_commit")
-          : ["resolve_commit", "newest_migration", "migration_versions", "write_build_json", "build_dispatch_at"].map(definition).join("\n");
+          : [
+              "resolve_commit",
+              "newest_migration",
+              "migration_versions",
+              "write_build_json",
+              "build_dispatch_at",
+            ]
+              .map(definition)
+              .join("\n");
       const refused = shell(`
 REPO_DIR=${shellQuote(tree)}
 SRC=${shellQuote(tree)}
@@ -1521,7 +1531,8 @@ describe("revocation selected module inputs", () => {
     test(`the ${layout}-layout revocation checkout checks only its owning module pins`, () => {
       const target = brokerClientTree(layout);
       write(target.root, "go.sum", "");
-      if (layout === "old") write(target.root, "go.mod", "module example.test/outer\n\ngo 1.24.0\n");
+      if (layout === "old")
+        write(target.root, "go.mod", "module example.test/outer\n\ngo 1.24.0\n");
       commit(target.root);
       expect(
         success(

@@ -10,4 +10,3 @@ go_library(
     visibility = ["//visibility:public"],
     deps = ["//packages/envoy/programfile"],
 )
-

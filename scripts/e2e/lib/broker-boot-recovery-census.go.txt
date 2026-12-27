@@ -93,9 +93,9 @@ type rawCensus struct {
 
 type comparisonCensus struct {
 	Dependencies map[string]moduleIdentity `json:"dependencies"`
-	External     []externalPackage        `json:"externalPackages"`
-	Packages     []comparePackage         `json:"packages"`
-	Roots        []string                 `json:"roots"`
+	External     []externalPackage         `json:"externalPackages"`
+	Packages     []comparePackage          `json:"packages"`
+	Roots        []string                  `json:"roots"`
 }
 
 func clientCensus(args []string) error {

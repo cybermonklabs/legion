@@ -57,69 +57,69 @@ const GO_MOD = ["module github.com/sjawhar/envoy", "", "go 1.27.3"];
 const built = repositoryParser();
 
 for (const layout of ["nested", "root"] as const) {
-test(`uncommitted ${layout} parser sources and owning module pins have distinct stable kept-build keys`, () => {
-  const directory = fresh();
-  const env = {
-    ...gitEnvironment,
-    GIT_AUTHOR_NAME: "Fixture Author",
-    GIT_AUTHOR_EMAIL: "fixture@example.invalid",
-    GIT_COMMITTER_NAME: "Fixture Committer",
-    GIT_COMMITTER_EMAIL: "fixture@example.invalid",
-  };
-  const git = (...args: string[]) => {
-    const result = spawnWithin(VCS_COMMAND, ["git", "-c", "core.hooksPath=/dev/null", ...args], {
-      cwd: directory,
-      env,
-    });
-    expect(result.exitCode, result.stderr.toString()).toBe(0);
-  };
-  const module = path.join(directory, "envoy");
-  mkdirSync(module);
-  const pins = layout === "nested" ? module : directory;
-  writeFileSync(path.join(pins, "go.mod"), "module example.test/parser\n\ngo 1.24.0\n");
-  writeFileSync(path.join(pins, "go.sum"), "");
-  const source = path.join(directory, "glue.go");
-  const tracked = path.join(module, "parser.go");
-  writeFileSync(tracked, "package parser\n");
-  writeFileSync(source, "package glue\n");
-  git("init", "--quiet", "--template=");
-  git("add", ".");
-  git("commit", "--quiet", "-m", "Fixture sources");
-  const clean = parserCheckoutKey(module, [source]);
-  expect(clean.key).toBe(clean.commit);
-  writeFileSync(tracked, "package changed\n");
-  const changed = parserCheckoutKey(module, [source]);
-  expect(changed.commit).toBe(clean.commit);
-  expect(changed.key).not.toBe(clean.key);
-  expect(parserCheckoutKey(module, [source])).toEqual(changed);
-  git("add", ".");
-  expect(parserCheckoutKey(module, [source])).toEqual(changed);
-  const untracked = path.join(module, "extra.go");
-  writeFileSync(untracked, "package extra\n");
-  const added = parserCheckoutKey(module, [source]);
-  expect(added.key).not.toBe(changed.key);
-  writeFileSync(untracked, "package different\n");
-  const revised = parserCheckoutKey(module, [source]);
-  expect(revised.key).not.toBe(added.key);
-  writeFileSync(source, "package anotherglue\n");
-  expect(parserCheckoutKey(module, [source]).key).not.toBe(revised.key);
-  git("add", ".");
-  const shared = parserCheckoutKey(module, [source]);
-  for (const pin of ["go.mod", "go.sum"]) {
-    const file = path.join(pins, pin);
-    const original = readFileSync(file, "utf8");
-    writeFileSync(file, `${original}\n`);
-    const changedPin = parserCheckoutKey(module, [source]);
-    expect(changedPin.key).not.toBe(shared.key);
-    expect(parserCheckoutKey(module, [source])).toEqual(changedPin);
+  test(`uncommitted ${layout} parser sources and owning module pins have distinct stable kept-build keys`, () => {
+    const directory = fresh();
+    const env = {
+      ...gitEnvironment,
+      GIT_AUTHOR_NAME: "Fixture Author",
+      GIT_AUTHOR_EMAIL: "fixture@example.invalid",
+      GIT_COMMITTER_NAME: "Fixture Committer",
+      GIT_COMMITTER_EMAIL: "fixture@example.invalid",
+    };
+    const git = (...args: string[]) => {
+      const result = spawnWithin(VCS_COMMAND, ["git", "-c", "core.hooksPath=/dev/null", ...args], {
+        cwd: directory,
+        env,
+      });
+      expect(result.exitCode, result.stderr.toString()).toBe(0);
+    };
+    const module = path.join(directory, "envoy");
+    mkdirSync(module);
+    const pins = layout === "nested" ? module : directory;
+    writeFileSync(path.join(pins, "go.mod"), "module example.test/parser\n\ngo 1.24.0\n");
+    writeFileSync(path.join(pins, "go.sum"), "");
+    const source = path.join(directory, "glue.go");
+    const tracked = path.join(module, "parser.go");
+    writeFileSync(tracked, "package parser\n");
+    writeFileSync(source, "package glue\n");
+    git("init", "--quiet", "--template=");
     git("add", ".");
-    expect(parserCheckoutKey(module, [source])).toEqual(changedPin);
-    writeFileSync(file, original);
+    git("commit", "--quiet", "-m", "Fixture sources");
+    const clean = parserCheckoutKey(module, [source]);
+    expect(clean.key).toBe(clean.commit);
+    writeFileSync(tracked, "package changed\n");
+    const changed = parserCheckoutKey(module, [source]);
+    expect(changed.commit).toBe(clean.commit);
+    expect(changed.key).not.toBe(clean.key);
+    expect(parserCheckoutKey(module, [source])).toEqual(changed);
+    git("add", ".");
+    expect(parserCheckoutKey(module, [source])).toEqual(changed);
+    const untracked = path.join(module, "extra.go");
+    writeFileSync(untracked, "package extra\n");
+    const added = parserCheckoutKey(module, [source]);
+    expect(added.key).not.toBe(changed.key);
+    writeFileSync(untracked, "package different\n");
+    const revised = parserCheckoutKey(module, [source]);
+    expect(revised.key).not.toBe(added.key);
+    writeFileSync(source, "package anotherglue\n");
+    expect(parserCheckoutKey(module, [source]).key).not.toBe(revised.key);
+    git("add", ".");
+    const shared = parserCheckoutKey(module, [source]);
+    for (const pin of ["go.mod", "go.sum"]) {
+      const file = path.join(pins, pin);
+      const original = readFileSync(file, "utf8");
+      writeFileSync(file, `${original}\n`);
+      const changedPin = parserCheckoutKey(module, [source]);
+      expect(changedPin.key).not.toBe(shared.key);
+      expect(parserCheckoutKey(module, [source])).toEqual(changedPin);
+      git("add", ".");
+      expect(parserCheckoutKey(module, [source])).toEqual(changedPin);
+      writeFileSync(file, original);
+      expect(parserCheckoutKey(module, [source])).toEqual(shared);
+    }
+    writeFileSync(path.join(directory, "unrelated.txt"), "not a parser input\n");
     expect(parserCheckoutKey(module, [source])).toEqual(shared);
-  }
-  writeFileSync(path.join(directory, "unrelated.txt"), "not a parser input\n");
-  expect(parserCheckoutKey(module, [source])).toEqual(shared);
-});
+  });
 }
 
 for (const layout of ["nested", "root"] as const) {
@@ -129,14 +129,20 @@ for (const layout of ["nested", "root"] as const) {
     const module = layout === "nested" ? envoy : root;
     mkdirSync(envoy, { recursive: true });
     const metadata = path.join(module, "go.mod");
-    const selectedPrefix = layout === "nested" ? "example.test/selected" : "example.test/selected/packages/envoy";
+    const selectedPrefix =
+      layout === "nested" ? "example.test/selected" : "example.test/selected/packages/envoy";
     writeFileSync(metadata, 'module "example.test/selected"\n\ngo 1.24.0\n');
     expect(envoyImportPrefix(envoy)).toBe(selectedPrefix);
     expect(templateEnvoyImportPrefix(root)).toBe(selectedPrefix);
     for (const control of ["\0", "\t", "\n", "\r", "\x1b", "\x7f", "\x85"]) {
-      writeFileSync(metadata, `module ${JSON.stringify(`example.test/selected${control}injected`)}\n\ngo 1.24.0\n`);
+      writeFileSync(
+        metadata,
+        `module ${JSON.stringify(`example.test/selected${control}injected`)}\n\ngo 1.24.0\n`
+      );
       expect(() => envoyImportPrefix(envoy)).toThrow(/^Go module Path contains control bytes$/);
-      expect(() => templateEnvoyImportPrefix(root)).toThrow(/^Go module Path contains control bytes$/);
+      expect(() => templateEnvoyImportPrefix(root)).toThrow(
+        /^Go module Path contains control bytes$/
+      );
     }
   });
 }
