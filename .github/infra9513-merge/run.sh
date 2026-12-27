@@ -31,6 +31,12 @@ cmp "$out/compiled-declared.txt" "$packet/source-declared.txt" > "$out/order.txt
 note order_as_derived $?
 go run ./tools/tagged-tests --tag natslive packages/envoy/internal/catchup > "$out/selector.txt" 2> "$out/selector.err"
 note selector $?
+mkdir -p "$out/source"
+cp "$packet/source-labels.txt" "$out/source/labels.txt"
+mapfile -t source_labels < "$packet/source-labels.txt"
+bazel test "${common[@]}" --remote_download_minimal "--test_timeout=60,300,900,4200" --nocache_test_results --runs_per_test=1 --flaky_test_attempts=1 --test_output=errors \
+  "--build_event_json_file=$out/source/bep.json" "${source_labels[@]}" > "$out/source/bazel.log" 2>&1
+note source_and_codecs $?
 DOCKER_HOST=$LEGION_TEST_DOCKER_HOST bazel run "${common[@]}" --remote_download_minimal //bazel/images:ci_nats_2_15_4_alpine > "$out/preload-image.log" 2>&1
 note image $?
 arm=$out/long

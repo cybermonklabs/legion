@@ -1,4 +1,0 @@
-//packages/envoy/internal/catchup:catchup_natslive_TestAHeldSendReachesNoServerAfterTheConfirmationPart2Of4
-//packages/envoy/internal/catchup:catchup_natslive_sharded_test_shard_321
-//packages/envoy/internal/catchup:catchup_natslive_sharded_test_shard_322
-//packages/envoy/internal/catchup:catchup_natslive_sharded_test_shard_324

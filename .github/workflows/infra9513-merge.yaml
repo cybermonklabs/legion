@@ -1,14 +1,14 @@
-name: catch-up long-case targets
+name: catch-up merge check
 
 on:
   push:
-    branches: ['scratch/INFRA-9513-long']
+    branches: ['scratch/INFRA-9513-merge']
 
 permissions:
   contents: read
 
 concurrency:
-  group: catchup-long-${{ github.sha }}
+  group: catchup-merge-${{ github.sha }}
   cancel-in-progress: false
 
 jobs:
@@ -26,13 +26,13 @@ jobs:
         with:
           ref: ${{ github.sha }}
           fetch-depth: 1
-          sparse-checkout: .github/infra9513-long
+          sparse-checkout: .github/infra9513-merge
           persist-credentials: false
       - name: Preserve exact measurement inputs
         run: |
           set -euo pipefail
-          cp -a .github/infra9513-long "$RUNNER_TEMP/infra9513-long"
-          input="$RUNNER_TEMP/infra9513-long"
+          cp -a .github/infra9513-merge "$RUNNER_TEMP/infra9513-merge"
+          input="$RUNNER_TEMP/infra9513-merge"
           (cd "$input" && sha256sum --check SHA256SUMS)
           head=$(tr -d '[:space:]' < "$input/head")
           [[ "$head" =~ ^[a-f0-9]{40}$ ]]
@@ -47,7 +47,7 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$TESTED_SHA"
-          base=$(tr -d '[:space:]' < "$RUNNER_TEMP/infra9513-long/base")
+          base=$(tr -d '[:space:]' < "$RUNNER_TEMP/infra9513-merge/base")
           git -c protocol.version=2 fetch --no-tags --unshallow --filter=blob:none origin "$TESTED_SHA" "$base"
           git merge-base --is-ancestor "$base" HEAD
       - uses: ./.github/actions/setup-bazel
@@ -71,11 +71,11 @@ jobs:
           net=$(printf '%s\n' "$settings" | sed -n 's/^LEGION_TEST_NET_CGROUP=//p')
           echo "build --sandbox_writable_path=/sys/fs/cgroup${net:?missing test cgroup}" >> "$HOME/.bazelrc"
           printf '%s\n' "$settings" >> "$GITHUB_ENV"
-      - name: Check the layout and run the long-case targets
+      - name: Check the merge and run the targets it touches
         timeout-minutes: 110
         run: |
           set -euo pipefail
-          input="$RUNNER_TEMP/infra9513-long"
+          input="$RUNNER_TEMP/infra9513-merge"
           bash "$input/run.sh" "$PWD" "$RUNNER_TEMP/infra9513-results"
       - name: Stop isolated test Docker
         if: always() && (steps.docker.outcome == 'success' || steps.docker.outcome == 'failure')
@@ -84,13 +84,13 @@ jobs:
         if: always()
         run: |
           mkdir -p "$RUNNER_TEMP/infra9513-results"
-          cp -a "$RUNNER_TEMP/infra9513-long" "$RUNNER_TEMP/infra9513-results/inputs"
+          cp -a "$RUNNER_TEMP/infra9513-merge" "$RUNNER_TEMP/infra9513-results/inputs"
           printf '%s\n' "tested=$TESTED_SHA" "driver=$DRIVER_SHA" > "$RUNNER_TEMP/infra9513-results/identity.txt"
           df -h / > "$RUNNER_TEMP/infra9513-results/disk.txt"
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         if: always()
         with:
-          name: catchup-long
+          name: catchup-merge
           path: ${{ runner.temp }}/infra9513-results/
           retention-days: 14
           if-no-files-found: error
