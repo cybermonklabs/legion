@@ -225,14 +225,15 @@ The three share one module, which pins their dependency versions, and one image;
   Run `check --exact` to compare markers and the baseline with `write`'s output; the plain check allows a build constraint to change which files are active.
   `internal/dispatch/text` is a leaf: it imports no other package of the server.
 
-- Each Dispatch table has one owner module named by its record under `internal/dispatch/tables/records/`, and only that module's store packages, functions and migrations write the table, except the existing writes listed under `internal/dispatch/tables/baseline/`.
+- Each Dispatch table has one owner module named by its record under `internal/dispatch/tables/records/`.
+  Only that module's store packages and functions write the table, except the existing writes listed under `internal/dispatch/tables/baseline/`, and a new migration runs with its owner's rights alone.
   During the cutoff transition, an older pull request's migration below the version cutoff may omit its owner line and runs without the owner check; every table it creates still needs a record.
 
 - A schema contraction must preserve the operational SQL and installed schema dependencies of both the previous release and the comparison base.
   Historical execution summaries and their independent coverage are bound to the original sources, selected build, dependencies and driver implementation, so today's source cannot authorize a change that an older build cannot use.
-  The Go reader judges each statement of every program that opens the store, and a search of the whole tree judges every other source, because a script, a manifest or a document can hold SQL that no Go program shows.
-  A statement or a table's name that can come from outside the tree refuses the contraction rather than counting as unused.
-  Saved external statements are outside this guarantee, and the loader's input format stays as it is.
+  The Go reader judges each statement of the programs that open the store, except one that makes its own test database, and a search of the whole tree judges every other source, because a script, a manifest or a document can hold SQL that no Go program shows.
+  A table's name or a part of a statement that can come from outside the tree refuses the contraction rather than counting as unused.
+  A whole statement that a person saved or passes to a script is outside this guarantee, and the loader's input format stays as it is.
   Shipped PostgreSQL catalog adaptation is an explicit assumption, not proof of a custom client's contents or archive reconstruction.
   Dispatch's configured database input defines its source-analysis boundary; separate broker inputs establish no physical separation.
   Restore compatibility reconstructs a self-contained archive with its explicit prerequisites rather than retaining target-owned user objects.

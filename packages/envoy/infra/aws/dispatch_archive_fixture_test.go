@@ -190,7 +190,7 @@ func archiveRequireOwners(t *testing.T, d *dataRig, database string) {
 
 func archiveLogRuntime(t *testing.T, d *dataRig) {
 	t.Helper()
-	t.Logf("runtime_test=%s public_label=//packages/envoy/infra/aws:dispatch_archive_reconstruction_test fixture=loaded_pg17 rendered_dump_image=%s rendered_restore_image=%s execution_inside_image=false binary_source=//bazel/postgres:postgres17_textsearch source_definition=//bazel/postgres/extensions.bzl", t.Name(), d.dump.Image, d.restore.Image)
+	t.Logf("runtime_test=%s fixture=loaded_pg17 rendered_dump_image=%s rendered_restore_image=%s execution_inside_image=false binary_source=//bazel/postgres:postgres17_textsearch source_definition=//bazel/postgres/extensions.bzl", t.Name(), d.dump.Image, d.restore.Image)
 	t.Logf("restore_script_sha256=%s backup_script_sha256=%s", archiveDigest([]byte(d.restore.Command[0])), archiveDigest([]byte(d.dump.Command[0])))
 	sourcePath := archiveRunfile(t, os.Getenv("DISPATCH_ARCHIVE_POSTGRES_SOURCE"))
 	t.Logf("postgres_source_definition_sha256=%s", archiveDigest(archiveRead(t, sourcePath)))

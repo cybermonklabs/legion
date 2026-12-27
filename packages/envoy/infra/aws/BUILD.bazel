@@ -174,17 +174,23 @@ go_test(
 )
 
 # keep
+DISPATCH_ARCHIVE_CASES = {
+    "dispatch_archive_reconstruction_test": ["TestDispatchArchiveReconstruction"],
+    "dispatch_archive_controls_test": [
+        "TestDispatchArchiveRestoreControls",
+        "TestDispatchArchiveInventoryDetectsMissingDefinitions",
+        "TestDispatchArchiveSchemaComparisonRejectsMissingDefinitions",
+    ],
+}
+
+# keep
 go_tagged_test(
     name = "aws_natslive_test",
     size = "small",
     of = "aws_test",
     args = [
         "-test.skip",
-        anchored([
-            "TestDispatchArchiveReconstruction",
-            "TestDispatchArchiveInventoryDetectsMissingDefinitions",
-            "TestDispatchArchiveSchemaComparisonRejectsMissingDefinitions",
-        ]),
+        anchored([case for cases in DISPATCH_ARCHIVE_CASES.values() for case in cases]),
     ],
     deadline = 60,
     tag = "natslive",
@@ -278,35 +284,34 @@ dispatch_archive_inputs(
 )
 
 # keep
-go_test_part(
-    name = "dispatch_archive_reconstruction_test",
-    size = "small",
-    timeout = "short",
-    of = "aws_natslive_test",
-    args = [
-        "-test.run",
-        anchored([
-            "TestDispatchArchiveReconstruction",
-            "TestDispatchArchiveInventoryDetectsMissingDefinitions",
-            "TestDispatchArchiveSchemaComparisonRejectsMissingDefinitions",
-        ]),
-        "-test.v",
-    ],
-    data = glob(["testdata/**"]) + [
-        ":dispatch_archive_inputs",
-        ":dispatch_archive_postgres_source",
-        "//packages/envoy:docker/rds-global-bundle.pem",
-        "//packages/envoy/infra:go.mod",
-    ],
-    deadline = 60,
-    env = {
-        "DISPATCH_ARCHIVE_INPUTS": "$(rlocationpath :dispatch_archive_inputs)",
-        "DISPATCH_ARCHIVE_POSTGRES_SOURCE": "$(rlocationpath :dispatch_archive_postgres_source)",
-    },
-    shared_inner = True,
-    tools = [
-        "dispatch_script_postgres",
-        "dispatch_script_shells",
-        "jq",
-    ],
-)
+[
+    go_test_part(
+        name = name,
+        size = "small",
+        timeout = "short",
+        of = "aws_natslive_test",
+        args = [
+            "-test.run",
+            anchored(cases),
+            "-test.v",
+        ],
+        data = glob(["testdata/**"]) + [
+            ":dispatch_archive_inputs",
+            ":dispatch_archive_postgres_source",
+            "//packages/envoy:docker/rds-global-bundle.pem",
+            "//packages/envoy/infra:go.mod",
+        ],
+        deadline = 60,
+        env = {
+            "DISPATCH_ARCHIVE_INPUTS": "$(rlocationpath :dispatch_archive_inputs)",
+            "DISPATCH_ARCHIVE_POSTGRES_SOURCE": "$(rlocationpath :dispatch_archive_postgres_source)",
+        },
+        shared_inner = True,
+        tools = [
+            "dispatch_script_postgres",
+            "dispatch_script_shells",
+            "jq",
+        ],
+    )
+    for name, cases in DISPATCH_ARCHIVE_CASES.items()
+]

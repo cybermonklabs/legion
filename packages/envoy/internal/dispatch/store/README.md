@@ -199,36 +199,40 @@ A Squawk exception stays statement-local with `-- squawk-ignore <rule>` beside t
 File-wide `-- squawk-ignore-file` directives are refused.
 A contraction of a table or column added after the pinned previous release (unless added by the same change) is refused until the previous-release pin moves.
 `//packages/envoy:contract_migrations` refuses any contraction still used by operational SQL, views or functions of the pinned previous release or the change base.
+A write of `cmd/dispatch-seed` that marks a finished fill is no such use.
 Its build actions generate typed execution summaries and independent coverage from each historical tree with that tree's module dependencies.
 The comparison consumes those declared artifacts without compiling either tree again.
-The pinned release's summary changes only with the pin and the reader, so CI's cache holds it.
+The pinned release's summary changes only with the pin, the reader and the Go toolchain, so CI's cache holds it.
 The base's summary is built only where the change adds a migration; without one there is no contraction, and nothing reads it.
-The Go reader takes every program of this module that opens the store, finds them itself in each tree, and leaves out one that makes its own test database.
-It follows each statement that they run back to the texts that build it, and refuses where a text can come from outside the build.
+The Go reader takes every program of this module that opens the store, and finds them itself in each tree.
+It leaves out one that makes its own test database, and one that needs a build tag, whose source is searched like any other.
+It follows each statement that they run back to the texts that build it, and refuses where a part of the text can come from outside the build.
 Missing or mismatched source, build, dependency, driver or coverage inputs refuse the contraction.
 Historical source archives retain symbolic-link text and the canonical target bytes at their original paths.
 A protected link must resolve wholly inside that archive; missing targets, cycles and unsupported file types refuse the comparison.
 Migration aliases are refused rather than silently omitted.
 Every other source of both trees is searched for the name that goes away, in any case, in quotes and inside a longer name: scripts, SQL files, web code, build files, images, workflows, and the code blocks and inline code of documents.
-The search leaves out the schema and its records, history, and a source that only tests reach.
-A test's directory does not prove that alone: a script that a document, a workflow or a deployment starts counts wherever it stands.
-It also leaves out a few sources by their path, each listed in `tables/contractstore/search.go`: the evaluations that work on a copy that they make, and `packages/dispatch/e2e/reset.ts`, which empties its whole database and has to name every table.
+The search leaves out the comments of programs and scripts, the names of files and targets in a build file or an image, the schema and its records, history, and a source that only tests reach.
+A test's directory does not prove that alone: a script that a workflow, a deployment or a document outside the tests starts counts wherever it stands.
+It also leaves out a few sources by their path, each with its reason in `tables/contractstore/search.go`: the evaluations and measurements that work on a database that they make or copy, and `packages/dispatch/e2e/reset.ts`, which empties its whole database and has to name every table.
 The refusal names the file and the line; remove the use there, release, and then contract.
-A place where a table's name is open, such as `psql -c "vacuum $1"`, and a statement that no source writes, such as `psql -c "$PLAN"`, refuse the contraction of every table that the name can be.
+A place where a table's name is open, such as `psql -c "vacuum $1"` or `pg_dump -t 'draft_*'`, refuses the contraction of every table that the name can be.
 Write such a name as a constant or a list of constants, or read it from the catalog.
+A statement from a setting or a command that no source writes, such as `psql -c "$PLAN"`, refuses every contraction.
+A whole statement or file that a person passes to a script, such as `psql -f "$1"`, is saved external SQL.
 A bare key of a JavaScript object counts as a written table name, because a program can list the keys.
 A column also needs every whole row of its table (`select *`, `to_jsonb(t)`, an insert with no column list) gone.
-A Go program that does not import the store and does not name `DATABASE_URL` works on another product's database, and so does `psql "$BROKER_DATABASE_URL"`.
+A Go program that does not import the store, does not name `DATABASE_URL` and runs no PostgreSQL client works on another product's database, and so does `psql "$BROKER_DATABASE_URL"`.
 Saved external SQL statements are outside this guarantee, regardless of age, author or origin.
 The loader's `sql` and `version` JSONL format is unchanged; loading a saved plan creates no provenance review or compatibility exception.
 SQL that a source of either compared revision writes stays protected, also where its bytes match a saved external statement.
 
 Catalog-driven operations use upstream PostgreSQL behavior for the shipped clients.
 This assumption does not establish the contents of a custom image or wrapper.
-Fixed SQL, inclusion selectors, generated operations, required outputs and analyzed database targets remain checked.
+Fixed SQL, inclusion selectors, generated operations, the archive entries that a restore requires and analyzed database targets remain checked.
 Dispatch's SQL stays protected for its configured database input, including an existing server or renamed database.
 Separate configured Dispatch and broker inputs do not prove physical database separation.
-Only source-established broker-only operations target another product's database; an unresolved analyzed target refuses.
+A client call targets another product's database only where a source establishes that; any other target counts as Dispatch's.
 
 Restore reconstructs the archive's own schema and retained rows rather than adapting its historical object inventory to the current catalog.
 A supported archive supplies every user object its SQL needs, includes `TABLE DATA public issues`, and meets the role, extension, server and client prerequisites.

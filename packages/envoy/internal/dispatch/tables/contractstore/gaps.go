@@ -464,12 +464,11 @@ func clientGaps(origin *origins, file *sourceFile, script *shellScript) []source
 			}
 		case "pg_dump", "pg_restore":
 			for index, word := range client.words {
-				value, option := strings.CutPrefix(word.text, "--table=")
-				if !option && index > 0 && (client.words[index-1].text == "-t" || client.words[index-1].text == "--table") {
-					value, option = word.text, true
-				}
-				if option && strings.IndexByte(value, hole) >= 0 {
+				selector := tableSelector(client.words, index)
+				if strings.IndexByte(selector, hole) >= 0 {
 					add(client.call.line, origin.nameGap(word.holes[len(word.holes)-1], false))
+				} else if pattern := tablePattern(selector); pattern != "" {
+					gaps = append(gaps, sourceGap{source: file.name, line: client.call.line, name: pattern, reason: "a selector that names tables by the pattern " + selector})
 				}
 			}
 		}
@@ -478,6 +477,32 @@ func clientGaps(origin *origins, file *sourceFile, script *shellScript) []source
 		add(call.line, unknownProgram(origin, call))
 	}
 	return gaps
+}
+
+func tableSelector(words []sourceText, index int) string {
+	text := words[index].text
+	if index > 0 && (words[index-1].text == "-t" || words[index-1].text == "--table") {
+		return text
+	}
+	for _, option := range []string{"--table=", "-t"} {
+		if selector, ok := strings.CutPrefix(text, option); ok {
+			return selector
+		}
+	}
+	return ""
+}
+
+var patternClass = regexp.MustCompile(`\[[^\]]*\]`)
+
+func tablePattern(selector string) string {
+	name := strings.ToLower(strings.ReplaceAll(selector[strings.LastIndexByte(selector, '.')+1:], `"`, ""))
+	if strings.ContainsAny(name, "|(+{") {
+		return "*"
+	}
+	if name = patternClass.ReplaceAllString(name, "?"); !strings.ContainsAny(name, "*?") || strings.Trim(name, "*") == "" {
+		return ""
+	}
+	return name
 }
 
 func callerInput(origin *origins, script *shellScript, call *shellCall) string {

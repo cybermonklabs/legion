@@ -26,5 +26,4 @@ go_test(
     srcs = ["binding_test.go"],
     embed = [":contractcheck_lib"],
     tools = ["go_stdlib"],  # keep
-    deps = ["//packages/envoy/internal/dispatch/tables/contractsource"],
 )

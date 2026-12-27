@@ -57,6 +57,18 @@ tool_harness_test(
     ],
 )
 
+tool_harness_test(
+    name = "dispatch_contract_test",
+    size = "small",
+    src = "dispatch-contract.test.sh",
+    data = [
+        "change-base-archive.sh",
+        "dispatch-contract.sh",
+        "//bazel/sh:test-lib.sh",
+    ],
+    tools = ["tar"],
+)
+
 harness_test(
     name = "size_ratchet_test",
     size = "small",

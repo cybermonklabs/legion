@@ -203,8 +203,10 @@ func (f *sourceFile) read() {
 	case "jq":
 		f.texts = jqTexts(f.text)
 	case "build":
-		for _, text := range programTexts(f.text, 1, true).texts {
-			if strings.ContainsAny(text.text, " \t\n") {
+		program := programTexts(f.text, 1, true)
+		passed := passedWords(program.tokens)
+		for index, text := range program.texts {
+			if passed[index] || strings.ContainsAny(text.text, " \t\n") {
 				f.texts = append(f.texts, text)
 			}
 		}
@@ -264,6 +266,21 @@ func (f *sourceFile) read() {
 			f.script(text)
 		}
 	}
+}
+
+func passedWords(tokens []sourceToken) map[int]bool {
+	passed := map[int]bool{}
+	for index, part := range tokens {
+		if part.string || !slices.Contains([]string{"args", "cmd", "env"}, part.value) || index+1 >= len(tokens) || tokens[index+1].value != "=" {
+			continue
+		}
+		for _, word := range tokens[index+2 : argumentEnd(tokens, index+2)] {
+			if word.string {
+				passed[word.text] = true
+			}
+		}
+	}
+	return passed
 }
 
 func (f *sourceFile) script(text sourceText) bool {

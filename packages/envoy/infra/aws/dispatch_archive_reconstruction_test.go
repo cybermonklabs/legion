@@ -16,37 +16,50 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
+type archiveRun struct {
+	*dataRig
+	inputs    []archiveSource
+	prepared  map[string]archivePrepared
+	candidate archivePrepared
+}
+
+func newArchiveRun(t *testing.T) *archiveRun {
+	t.Helper()
+	run := &archiveRun{inputs: archiveRevisionInputs(t), dataRig: newDataRig(t, loadsPgTextsearch...), prepared: map[string]archivePrepared{}}
+	archiveLogRuntime(t, run.dataRig)
+	run.candidate = run.source(t, "candidate")
+	return run
+}
+
+func (run *archiveRun) source(t *testing.T, role string) archivePrepared {
+	t.Helper()
+	if source, ok := run.prepared[role]; ok {
+		return source
+	}
+	for _, input := range run.inputs {
+		if input.role == role {
+			run.prepared[role] = archivePrepare(t, run.dataRig, input)
+			return run.prepared[role]
+		}
+	}
+	t.Fatalf("declared archive inputs have no comparison role %s", role)
+	return archivePrepared{}
+}
+
+func (run *archiveRun) reset(t *testing.T) {
+	t.Helper()
+	archiveResetTarget(t, run.dataRig, run.candidate)
+	archiveNoClients(t, run.dataRig)
+	archiveRequireOwners(t, run.dataRig, "dispatch")
+}
+
 func TestDispatchArchiveReconstruction(t *testing.T) {
-	inputs := archiveRevisionInputs(t)
-	d := newDataRig(t, loadsPgTextsearch...)
-	archiveLogRuntime(t, d)
-	prepared := map[string]archivePrepared{}
-	sourceFor := func(t *testing.T, role string) archivePrepared {
-		t.Helper()
-		if source, ok := prepared[role]; ok {
-			return source
-		}
-		for _, input := range inputs {
-			if input.role == role {
-				source := archivePrepare(t, d, input)
-				prepared[role] = source
-				return source
-			}
-		}
-		t.Fatalf("declared archive inputs have no comparison role %s", role)
-		return archivePrepared{}
-	}
-	candidate := sourceFor(t, "candidate")
-	reset := func(t *testing.T) {
-		t.Helper()
-		archiveResetTarget(t, d, candidate)
-		archiveNoClients(t, d)
-		archiveRequireOwners(t, d, "dispatch")
-	}
-	for _, input := range inputs {
+	run := newArchiveRun(t)
+	d := run.dataRig
+	for _, input := range run.inputs {
 		t.Run(input.role, func(t *testing.T) {
-			source := sourceFor(t, input.role)
-			reset(t)
+			source := run.source(t, input.role)
+			run.reset(t)
 			code, out := d.restoreFrom(t, source.archive)
 			require.Zero(t, code, out)
 			require.NoError(t, archiveWarningMissing(out))
@@ -59,9 +72,14 @@ func TestDispatchArchiveReconstruction(t *testing.T) {
 			t.Logf("outcome=%s exit=%d scratch=%t migration_version=%d TABLE_DATA=%d issues_sentinel=true schema_ledger_rows=equal\n%s", source.source.role, code, source.source.role != "candidate", source.version, source.tables, out)
 		})
 	}
+}
+
+func TestDispatchArchiveRestoreControls(t *testing.T) {
+	run := newArchiveRun(t)
+	d := run.dataRig
 	t.Run("refusals", func(t *testing.T) {
-		valid := sourceFor(t, "previous_release")
-		reset(t)
+		valid := run.source(t, "previous_release")
+		run.reset(t)
 		prior := archiveReadState(t, d, "dispatch")
 		refusal := func(t *testing.T, name, reason string) {
 			t.Helper()
@@ -93,7 +111,7 @@ func TestDispatchArchiveReconstruction(t *testing.T) {
 			require.Regexp(t, `type "(public\.)?(vector|halfvec)" does not exist`, out)
 			require.Equal(t, before, archiveReadState(t, d, "dispatch"))
 			t.Logf("outcome=missing_extension exit=%d prior_target=unchanged trusted_fixture_creation_privilege_not_tested=true\n%s", code, out)
-			reset(t)
+			run.reset(t)
 		})
 		t.Run("live_application_client", func(t *testing.T) {
 			archiveNoClients(t, d)
@@ -126,7 +144,7 @@ func TestDispatchArchiveReconstruction(t *testing.T) {
 			arguments := archiveRead(t, filepath.Join(d.root, "work/psql-args"))
 			require.Contains(t, string(arguments), "DROP OWNED BY CURRENT_USER")
 			t.Logf("destructive_transaction_input_sha256=%s rollback=true", archiveDigest(input))
-			reset(t)
+			run.reset(t)
 		})
 		t.Run("always_refusing_client", func(t *testing.T) {
 			d.stub(t, "psql", "printf '%s\\n' 'archive control: client refuses' >&2\nexit 73\n")
@@ -136,7 +154,7 @@ func TestDispatchArchiveReconstruction(t *testing.T) {
 		require.Equal(t, prior, archiveReadState(t, d, "dispatch"))
 	})
 	t.Run("completeness", func(t *testing.T) {
-		valid := sourceFor(t, "previous_release")
+		valid := run.source(t, "previous_release")
 		for _, omission := range []struct {
 			name  string
 			index string
@@ -147,7 +165,7 @@ func TestDispatchArchiveReconstruction(t *testing.T) {
 			t.Run(omission.name, func(t *testing.T) {
 				omittedDatabase := "archive_" + omission.name
 				d.sql(t, "postgres", "create database "+pgx.Identifier{omittedDatabase}.Sanitize()+" with template "+pgx.Identifier{valid.database}.Sanitize()+" owner "+pgx.Identifier{d.login.username}.Sanitize()+" strategy file_copy")
-				reset(t)
+				run.reset(t)
 				archiveExec(t, d, omittedDatabase, "drop index public."+pgx.Identifier{omission.index}.Sanitize())
 				name := omission.name + ".dump"
 				archiveBackup(t, d, omittedDatabase, name)
@@ -163,7 +181,7 @@ func TestDispatchArchiveReconstruction(t *testing.T) {
 		}
 	})
 	t.Run("warning_observers", func(t *testing.T) {
-		reset(t)
+		run.reset(t)
 		savedDump := d.dump
 		d.dump.Command = append([]string(nil), savedDump.Command...)
 		d.dump.Command[0] = strings.ReplaceAll(d.dump.Command[0], "echo \""+archiveWarning+"\" >&2\n", "")
@@ -175,11 +193,11 @@ func TestDispatchArchiveReconstruction(t *testing.T) {
 		savedRestore := d.restore
 		d.restore.Command = append([]string(nil), savedRestore.Command...)
 		d.restore.Command[0] = strings.ReplaceAll(d.restore.Command[0], "echo \""+archiveWarning+"\" >&2\n", "")
-		code, out = d.restoreFrom(t, candidate.archive)
+		code, out = d.restoreFrom(t, run.candidate.archive)
 		d.restore = savedRestore
 		require.Zero(t, code, out)
 		require.ErrorContains(t, archiveWarningMissing(out), "archive warning")
-		archiveRequireComplete(t, d, candidate)
+		archiveRequireComplete(t, d, run.candidate)
 		t.Log("warning_omissions=backup,restore scripts_exit=0 output_observers=refused archive_bytes=clean")
 	})
 }

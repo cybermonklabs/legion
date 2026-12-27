@@ -42,7 +42,7 @@ if [ "$mode" = base ]; then migrations=$(readlink -f "$migrations"); fi
 work=$(mktemp -d "$PWD/dispatch-contract.XXXXXX")
 trap 'chmod -R u+w -- "$work" 2>/dev/null; rm -rf -- "$work"' EXIT
 if [ "$mode" = base ]; then
-  tar -tf "$archive" > "$work/base-files"
+  tar -tf "$archive" | sed 's,^\./,,' > "$work/base-files"
   if [ ! -s "$migrations" ]; then
     echo "dispatch-contract: the head's list of migrations is empty" >&2
     exit 1
