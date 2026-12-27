@@ -1,10 +1,16 @@
 import { expect, test } from "bun:test"
-import { mkdir, readFile, rm, writeFile } from "node:fs/promises"
+import { mkdir, readFile, rm, utimes, writeFile } from "node:fs/promises"
 import { join } from "node:path"
+import { decideDelivery } from "@legion/envoy-client/host/identity"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
 import { createClaudeHostRecords } from "../src/claude-host-records"
-import { claudeRecordReplay, takeOverClaudeRecords } from "../src/claude-record-takeover"
+import {
+  claudeRecordReplay,
+  personIdentity,
+  takeOverClaudeRecords,
+} from "../src/claude-record-takeover"
 import { replayStateFile } from "../src/replay-state"
+import { recordTakenMessage, takenMarkerName, takenMessagesDirectory } from "../src/taken-messages"
 import { userTurnStateFile } from "../src/user-turn-state"
 
 const temp = temporaryDirectories("claude-takeover-")
@@ -32,6 +38,34 @@ test("accepted attempt imports without completion or a second acceptance", async
   if (result.kind !== "found") throw new Error(JSON.stringify(result))
   expect(result.value.attempts.size).toBeGreaterThan(0)
   expect(result.value.completions).toEqual([])
+})
+
+test("a Retry of a message that an earlier release showed is a repeat for 72 hours from then, and not from the upgrade", async () => {
+  const f = await setup()
+  const hour = 3_600_000
+  const shownAt = Date.parse("2026-12-24T00:00:00Z")
+  await writeFile(
+    userTurnStateFile(f.stateDirectory, sessionId),
+    JSON.stringify({ handled: [`${message}#1`], commands: [], rows: [] }),
+  )
+  await recordTakenMessage(f.stateDirectory, { sessionId, messageId: message })
+  const marker = join(takenMessagesDirectory(f.stateDirectory, sessionId), takenMarkerName(message))
+  await utimes(marker, new Date(shownAt), new Date(shownAt))
+  const result = await takeOverClaudeRecords({ ...f, now: () => shownAt + 48 * hour })
+  if (result.kind !== "found") throw new Error(JSON.stringify(result))
+  const { value } = result
+  const at = (attempt: number, hours: number) =>
+    decideDelivery(
+      value,
+      personIdentity(binding, message, attempt, "steer"),
+      undefined,
+      shownAt + hours * hour,
+    ).kind
+  expect({ retry71h: at(2, 71), retry73h: at(2, 73), same73h: at(1, 73) }).toEqual({
+    retry71h: "handled",
+    retry73h: "unseen",
+    same73h: "handled",
+  })
 })
 
 test("a command an earlier release left queued imports as result not known", async () => {

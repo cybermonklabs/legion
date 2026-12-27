@@ -213,7 +213,12 @@ async function takeoverBatch(
   for (const { id, attempt } of attempts) {
     const row = typed.get(id);
     const shown = row === undefined ? undefined : effect(row);
-    const taken: LegacyEvidence = { kind: "take", source: OLDER_PLUGIN, fingerprint: id };
+    const taken: LegacyEvidence = {
+      kind: "take",
+      source: OLDER_PLUGIN,
+      fingerprint: id,
+      ...(row === undefined ? {} : { takenAt: writtenAt(row, now) }),
+    };
     const evidence: LegacyEvidence | undefined =
       shown !== undefined
         ? { kind: "conversation", effect: shown }

@@ -132,9 +132,14 @@ export function completionEffectTime(completion: ProjectedCompletion): number | 
     case "answered-side-question":
       return outcome.answer.confirmedAt;
     case "legacy-unknown":
-      return outcome.evidence.kind === "conversation"
-        ? outcome.evidence.effect.confirmedAt
-        : undefined;
+      switch (outcome.evidence.kind) {
+        case "conversation":
+          return outcome.evidence.effect.confirmedAt;
+        case "take":
+          return outcome.evidence.takenAt;
+        default:
+          return undefined;
+      }
     default:
       return completion.firstDisplayAt;
   }

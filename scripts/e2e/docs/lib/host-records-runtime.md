@@ -6,6 +6,8 @@ The caller supplies isolated paths, command environments and operation names; th
 `jsonl` reads complete newline-terminated JSON rows, `present` treats only a missing file as empty, and `record` appends JSONL evidence.
 `jsonlFile` yields the complete rows of a file one at a time, and `writeJsonlFile` streams rows to a file, for evidence that is too large to hold in memory.
 `eligible`, `rowText` and `matching` count Claude conversation rows without accepting sidechains, summaries or tool results as user input.
+A message that comes to a busy terminal is a note of the plugin (`isMeta`), and it counts.
+The prompt that quotes such a note, because the agent has not read it, shows no message of its own and does not count.
 `cleanEnvironment` retains PATH, locale, HOME and selected build caches, then applies explicit additions rather than copying the caller's entire environment.
 
 `until(what, read, ms = 60000, observe?)` polls every 50 ms until a read returns something other than `undefined`.

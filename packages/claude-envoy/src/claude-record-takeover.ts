@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from "node:crypto"
 import { constants } from "node:fs"
 import { open, readdir, stat } from "node:fs/promises"
+import { join } from "node:path"
 import {
   type ConsumerDeliverySnapshot,
   ConsumerDeliverySnapshotSchema,
@@ -34,7 +35,12 @@ import {
   readReplayState,
   replayStateFile,
 } from "./replay-state"
-import { readTakenMessages, TAKEN_SUFFIX, takenMessagesDirectory } from "./taken-messages"
+import {
+  readTakenMessages,
+  TAKEN_SUFFIX,
+  takenMarkerName,
+  takenMessagesDirectory,
+} from "./taken-messages"
 import { readUserTurnState, type UserTurnStateFile, userTurnStateFile } from "./user-turn-state"
 
 /** The stream name of a position saved before the session learned its stream. */
@@ -141,6 +147,9 @@ export async function takeOverClaudeRecords(options: {
       if (name.endsWith(TAKEN_SUFFIX))
         ids.add(decodeURIComponent(name.slice(0, -TAKEN_SUFFIX.length)))
     const taken = await readTakenMessages(options.stateDirectory, binding.sessionId, ids)
+    const takenAt = new Map<string, number>()
+    for (const id of taken)
+      takenAt.set(id, Math.trunc((await stat(join(takesPath, takenMarkerName(id)))).mtimeMs))
     for (const row of turns.rows) taken.add(row.message_id)
     if (names.length > 0)
       sources.push({
@@ -204,6 +213,7 @@ export async function takeOverClaudeRecords(options: {
       const attempt = Number(match?.[2])
       if (id === undefined || !Number.isSafeInteger(attempt))
         return { kind: "unavailable", reason: "Legacy Dispatch attempt has invalid attribution" }
+      const at = takenAt.get(id)
       for (const mode of ["aside", "steer"] as const) {
         const identity = personIdentity(binding, id, attempt, mode)
         const state = commandStates.get(key)
@@ -237,6 +247,7 @@ export async function takeOverClaudeRecords(options: {
                   kind: "take",
                   source: turnsPath,
                   fingerprint: turnsSource?.fingerprint ?? "retained-take",
+                  ...(at === undefined ? {} : { takenAt: at }),
                 } as const,
               }
             : {}),

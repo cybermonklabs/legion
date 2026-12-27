@@ -89,7 +89,13 @@ export type NoDisplayOutcome =
   | { readonly kind: "stop-not-known"; readonly shown: false; readonly answer: DispatchAnswer };
 export type LegacyEvidence =
   | { readonly kind: "conversation"; readonly effect: DurableEffect }
-  | { readonly kind: "take"; readonly source: string; readonly fingerprint: string }
+  | {
+      readonly kind: "take";
+      readonly source: string;
+      readonly fingerprint: string;
+      /** When the earlier release showed the message, where it left that. */
+      readonly takenAt?: number;
+    }
   | { readonly kind: "command"; readonly source: string; readonly fingerprint: string };
 export type ConfirmedOutcome =
   | { readonly kind: "conversation"; readonly shown: true; readonly effect: DurableEffect }
@@ -416,7 +422,14 @@ export const UnconfirmedOutcomeSchema = z.union([
 ]);
 export const LegacyEvidenceSchema = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("conversation"), effect: DurableEffectSchema }).passthrough(),
-  z.object({ kind: z.literal("take"), source: text, fingerprint: text }).passthrough(),
+  z
+    .object({
+      kind: z.literal("take"),
+      source: text,
+      fingerprint: text,
+      takenAt: z.number().optional(),
+    })
+    .passthrough(),
   z.object({ kind: z.literal("command"), source: text, fingerprint: text }).passthrough(),
 ]);
 export const ImportedOutcomeSchema = z

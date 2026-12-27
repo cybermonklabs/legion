@@ -36,10 +36,15 @@ export function text(value: unknown): string {
   if (typeof value === "string") return value;
   return Array.isArray(value) ? value.map((part) => part?.type === "text" ? part.text : "").join("\n") : "";
 }
+/** In a terminal the plugin quotes a note that the agent has not read, in a prompt that shows no message of its own. */
+const QUOTED_NOTE = /while your last request was already running, so you have not read (?:it|them) yet\./;
 export function eligible(row: Json, session: string): boolean {
   if (row.sessionId !== session || row.isSidechain === true || row.agentId !== undefined || row.isCompactSummary === true) return false;
   if (row.type === "attachment") return row.attachment?.type === "queued_command";
-  return row.type === "user" && row.message?.role === "user" && row.isMeta !== true && !(Array.isArray(row.message.content) && row.message.content.some((part: Json) => part.type === "tool_result"));
+  if (row.type !== "user" || row.message?.role !== "user") return false;
+  const plugin = row.origin?.kind === "plugin" && row.origin.name === "claude-envoy";
+  if (row.isMeta === true ? !plugin : plugin && QUOTED_NOTE.test(rowText(row))) return false;
+  return !(Array.isArray(row.message.content) && row.message.content.some((part: Json) => part.type === "tool_result"));
 }
 export function rowText(row: Json): string {
   return row.type === "attachment" ? [text(row.attachment?.prompt), ...(row.rendered ?? []).map((part: Json) => text(part.content))].join("\n") : text(row.message?.content);
