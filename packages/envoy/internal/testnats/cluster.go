@@ -300,14 +300,20 @@ func (c *Cluster) awaitMeta(t testing.TB) {
 	t.Helper()
 	listening := time.Now()
 	restarts := 0
+	var streamed time.Time
 	untilErr(t, boundOf(t), "the JetStream meta group to be ready on every running member, over settled routes", func() (error, bool) {
 		err := c.settledMeta(memberRoutes)
 		if err == nil {
 			return nil, true
 		}
+		if streamDir != "" && time.Since(streamed) >= time.Second {
+			c.streamHeard(err)
+			streamed = time.Now()
+		}
 		if startsMute[natsserver.VERSION] && restarts < muteRestarts {
 			if i := c.mute(time.Since(listening)); i >= 0 {
 				t.Logf("restart cluster member %s: no other member's JetStream meta group heard from it within %s (%v)", c.Name(i), muteAfter, err)
+				streamLine(c.Name(i), "TST", fmt.Sprintf("restart: no other member's JetStream meta group heard from it within %s (%v)", muteAfter, err))
 				c.Servers[i].stop(t)
 				c.Servers[i].launch(t)
 				restarts++
@@ -316,6 +322,35 @@ func (c *Cluster) awaitMeta(t testing.TB) {
 		}
 		return err, false
 	})
+}
+
+// streamHeard appends, for each member, how long ago each other running member's meta group last
+// heard from it, and why the meta group is not ready yet.
+func (c *Cluster) streamHeard(why error) {
+	groups := make([]*natsserver.RaftzGroup, len(c.Servers))
+	for i, server := range c.Servers {
+		if srv := server.natsServer(); srv != nil {
+			groups[i] = metaGroup(srv)
+		}
+	}
+	for i, group := range groups {
+		if group == nil {
+			streamLine(c.Name(i), "TST", "meta group: none running")
+			continue
+		}
+		heard := make([]string, 0, len(groups)-1)
+		for j, other := range groups {
+			if j == i || other == nil {
+				continue
+			}
+			seen := "never"
+			if peer, ok := other.Peers[group.ID]; ok && peer.LastSeen != "" {
+				seen = peer.LastSeen + " ago"
+			}
+			heard = append(heard, c.Name(j)+" last heard it "+seen)
+		}
+		streamLine(c.Name(i), "TST", "meta group: "+strings.Join(heard, "; ")+" (not ready: "+why.Error()+")")
+	}
 }
 
 func (c *Cluster) settledMeta(read func(*natsserver.Server) ([]*natsserver.RouteInfo, error)) error {
