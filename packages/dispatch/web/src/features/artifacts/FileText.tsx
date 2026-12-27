@@ -8,7 +8,7 @@ import { TEXT_FILE_BYTES } from "./file-bounds";
 import { loading, notUtf8, textTooLarge } from "./file-words";
 import { readFailedLine, useFileBytes } from "./useFileBytes";
 
-async function utf8Text(blob: Blob): Promise<string | null> {
+export async function utf8Text(blob: Blob): Promise<string | null> {
   try {
     return new TextDecoder("utf-8", { fatal: true }).decode(await blob.arrayBuffer());
   } catch (error) {

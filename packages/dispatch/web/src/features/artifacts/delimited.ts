@@ -1,0 +1,79 @@
+export type DelimitedResult =
+  | { ok: true; header: string[]; rows: string[][] }
+  | { ok: false; row: number };
+
+export function parseDelimited(text: string, separator: "," | "\t"): DelimitedResult {
+  const lines: string[][] = [];
+  let row: string[] = [];
+  let pieces: string[] = [];
+  let start = 0;
+  let line = 1;
+  let quoted = false;
+  let quoteLine = 0;
+
+  function finishField(end: number): void {
+    pieces.push(text.slice(start, end));
+    row.push(pieces.join(""));
+    pieces = [];
+  }
+
+  for (let index = 0; index < text.length; index += 1) {
+    const character = text[index];
+    if (quoted) {
+      if (character === '"') {
+        pieces.push(text.slice(start, index));
+        if (text[index + 1] === '"') {
+          pieces.push('"');
+          index += 1;
+        } else {
+          quoted = false;
+        }
+        start = index + 1;
+      } else if (character === "\n" || (character === "\r" && text[index + 1] !== "\n")) {
+        line += 1;
+      }
+      continue;
+    }
+    if (character === '"' && index === start && pieces.length === 0) {
+      quoted = true;
+      quoteLine = line;
+      start = index + 1;
+      continue;
+    }
+    if (character === separator) {
+      finishField(index);
+      start = index + 1;
+      continue;
+    }
+    if (character === "\n" || (character === "\r" && text[index + 1] === "\n")) {
+      finishField(index);
+      lines.push(row);
+      row = [];
+      if (character === "\r") index += 1;
+      start = index + 1;
+      line += 1;
+    }
+  }
+  if (quoted) return { ok: false, row: quoteLine };
+  if (start < text.length || row.length > 0 || pieces.length > 0) {
+    finishField(text.length);
+    lines.push(row);
+  }
+  return { ok: true, header: lines[0] ?? [], rows: lines.slice(1) };
+}
+
+export function tableColumns(
+  header: readonly string[],
+  rows: readonly (readonly string[])[],
+  pad = true
+): { header: string[]; rows: string[][] } {
+  let width = header.length;
+  for (const row of rows) width = Math.max(width, row.length);
+  const names = Array.from({ length: width }, (_, index) => header[index] || `Column ${index + 1}`);
+  return {
+    header: names,
+    rows: rows.map((row) =>
+      pad ? Array.from({ length: width }, (_, index) => row[index] ?? "") : Array.from(row)
+    ),
+  };
+}

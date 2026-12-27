@@ -17,6 +17,7 @@ const PageFrame = lazy(() =>
 const MediaView = lazy(() =>
   import("./MediaView").then((module) => ({ default: module.MediaView }))
 );
+const FileTable = lazy(() => import("./FileTable").then((module) => ({ default: module.FileTable })));
 
 const PICTURE_TYPE: ReadonlyMap<string, string> = new Map([
   ["bmp", "image/bmp"],
@@ -117,8 +118,15 @@ export function FileView({
           />
         </Suspense>
       );
-    case "text":
+    case "csv":
+    case "tsv":
     case "json":
+      return (
+        <Suspense fallback={<FileLine words={loading(artifact.name)} />}>
+          <FileTable key={`${artifact.id}:${version.number}`} artifact={artifact} version={version} format={kind} />
+        </Suspense>
+      );
+    case "text":
       return (
         <Suspense fallback={<FileLine words={loading(artifact.name)} />}>
           <FileText artifact={artifact} version={version} />

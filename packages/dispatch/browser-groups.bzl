@@ -8,6 +8,7 @@ BROWSER_REAL_GROUPS = [
             "e2e/ask-card-rewrite-instructions.e2e.ts",
             "e2e/file-views-html.e2e.ts",
             "e2e/file-views-media.e2e.ts",
+            "e2e/file-views-table.e2e.ts",
             "e2e/reference-picker.e2e.ts",
         ],
     },

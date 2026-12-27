@@ -1,0 +1,1 @@
+{ "columns": ["prompt", "score", "details"], "data": [["a", 0.5, { "k": 1 }], ["b", null, [1, 2]]] }

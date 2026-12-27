@@ -610,6 +610,9 @@ export async function seedReviewRoutes({
     throw new Error(`seedReviewRoutes: unexpected video slug ${video.slug}`);
   }
 
+  const csv = await uploadFixture(issue, "metrics.csv");
+  if (csv.slug !== "metrics-csv") throw new Error(`seedReviewRoutes: unexpected CSV slug ${csv.slug}`);
+
   await sql(
     `INSERT INTO projects (key, name, default_assignee) VALUES ('ACME', 'Acme', 'alice') ON CONFLICT DO NOTHING`
   );
