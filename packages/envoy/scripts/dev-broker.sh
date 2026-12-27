@@ -512,7 +512,7 @@ if [ -n "${DEV_BROKER_GITHUB_PERMISSIONS:-}" ]; then
   GITHUB_HOLDS="$DEV_BROKER_GITHUB_PERMISSIONS"
 fi
 
-cat <<EOF
+copy_lines <<EOF
 
 dev-broker: ready.
 

@@ -99,7 +99,7 @@ port_start_saved=$(sysctl -n net.ipv4.ip_unprivileged_port_start)
 sudo sysctl -q -w net.ipv4.ip_unprivileged_port_start=443
 echo "pod-airlock: starting dev-airlock.sh (two brokers, GitHub's names on port 443 of a loopback address, tokens of 5m30s)..." >&2
 DEV_AIRLOCK_PROXIED_GITHUB=1 DEV_AIRLOCK_GITHUB_TOKEN_LIFETIME=5m30s \
-  setsid bash "$envoy_scripts/dev-airlock.sh" >"$stack_log" 2>&1 &
+  setsid bash "$envoy_scripts/dev-airlock.sh" >>"$stack_log" 2>&1 &
 stack_pid=$!
 for _ in $(seq 1 1500); do
   rig_banner_complete "$stack_log" "${DEV_AIRLOCK_BANNER[@]}" && break

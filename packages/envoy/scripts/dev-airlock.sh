@@ -640,7 +640,7 @@ done
 BROKER_BANNER+=$'\n'"  session renewer:     pid $RENEW_PID, agent-secrets renew --pod-token-file $POD_TOKEN_FILE, log $RENEW_LOG"
 BROKER_BANNER+=$'\n'"  dev-airlock-stands:  pid $STANDS_PID, log $STANDS_LOG"
 
-cat <<EOF
+copy_lines <<EOF
 
 dev-airlock: ready.
 

@@ -20,7 +20,7 @@ await_within() {
 stack_start() {
 	echo "${CHECK_NAME:-${0##*/}}: starting the stack (dev-airlock.sh $*)..." >&2
 	: >"$STACK_LOG"
-	bash "$SCRIPT_DIR/dev-airlock.sh" "$@" >"$STACK_LOG" 2>&1 &
+	bash "$SCRIPT_DIR/dev-airlock.sh" "$@" >>"$STACK_LOG" 2>&1 &
 	STACK_PID=$!
 	await_within "the stack" 900 "$STACK_LOG" "$STACK_PID" grep -qsE "^${DEV_AIRLOCK_BANNER[1]//./\\.}\$" "$STACK_LOG"
 	rig_banner_export "$STACK_LOG" "${DEV_BROKER_BANNER[@]}"

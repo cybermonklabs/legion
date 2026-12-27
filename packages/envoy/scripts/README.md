@@ -447,7 +447,10 @@ A wait has no time limit of its own: it ends at its fact, at the exit of a proce
 What the broker's code has already done by the end of a wait is read once, so a broker that does it late fails: the grant once the approval page has answered, the proxy's address once the metrics port's is logged, and the lines of k47's refused calls once those of its allowed calls are there.
 k47 sends its refused calls first for that: the broker logs a refusal before it answers it, and a call that it carried only after.
 `airlock-check.sh`, `judge-check.sh`, `proxy-chain-check.sh` and `github-profile-check.sh` print that line from the log of the stack they stopped (`stack_stop` in `lib/await.sh` holds the stop for the first three).
-Each producer in `dev-broker.sh` and `dev-airlock.sh` writes its own log directly and `mirror_log` copies it to stderr, so a dead copier cannot hold back a readiness line.
+Each producer that `dev-broker.sh` or `dev-airlock.sh` starts writes its own log directly and `mirror_log` copies it to stderr, so a dead mirror cannot hold back a producer's readiness line.
+`dev-broker.sh`'s own output is the exception: it reaches `dev-airlock.sh`'s log through a watched `tee`, because the checks read `dev-broker.sh`'s exports from there, so the copy must be in place before `dev-airlock.sh` is ready.
+A stack's script and its mirrors write to one log at once, so both print through `copy_lines` (`lib/await.sh`), a loop of the shell's own `read` and `printf`.
+`cat` must not take its place: it copies one file to another with `copy_file_range`, which moves the log's shared position without the lock of a plain write, and other writers' lines are then lost.
 
 ## dev-airlock.sh
 
@@ -755,8 +758,8 @@ script, which `AIRLOCK_OLD_CLI_TAG` overrides, and `k7`'s consumer files come fr
 `wget`, `git`, `uv` and the clients `airlock-clients.sh` installs, `k9` needs `git`,
 and `k15` needs `lake` from the Lean toolchain the environment names; `bound-github` fetches its gh from
 github.com. Each bound host
-listens on one loopback address and port 443, so only one stack runs on a machine at a
-time.
+listens on port 443 of a loopback address of its own.
+The stand binds the first free one, so a second stack can run beside the first.
 
 ## github-profile-check.sh
 

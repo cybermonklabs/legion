@@ -135,7 +135,7 @@ echo "github-profile-check: starting the stack (dev-broker.sh, the proxied GitHu
 : >"$STACK_LOG"
 DEV_BROKER_PROXIED_GITHUB_IP=loopback DEV_BROKER_GITHUB_PERMISSIONS="$INSTALLATION_PERMISSIONS" \
 	BROKER_GITHUB_APP_FIELD=off \
-	setsid bash "$SCRIPT_DIR/dev-broker.sh" >"$STACK_LOG" 2>&1 &
+	setsid bash "$SCRIPT_DIR/dev-broker.sh" >>"$STACK_LOG" 2>&1 &
 STACK_PID=$!
 STACK_STARTED=$SECONDS
 await_stack "the stack's build" 1800 "$STACK_LOG" '^dev-broker: built ' "$STACK_PID"

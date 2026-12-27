@@ -33,13 +33,19 @@ await_fail() {
 
 LOG_MIRROR_PIDS=()
 
+copy_lines() {
+  local line
+  while IFS= read -r line; do printf '%s\n' "$line" || return; done
+  printf '%s' "$line"
+}
+
 follow_log() {
   trap '' TERM INT
   while kill -0 "$1" 2>/dev/null; do
-    cat || return
+    copy_lines || return
     sleep 0.2
   done
-  cat
+  copy_lines
 }
 
 mirror_log() {
@@ -116,10 +122,11 @@ await_stop_line() { [ -z "$AWAITING" ] || echo "$AWAIT_SCRIPT: $AWAIT_STOPPED $A
 await_inner_stop_lines() { grep -E "^dev-(airlock|broker): $AWAIT_STOPPED " "$1" >&2 || true; }
 
 stack_stop() {
-  [ -n "$STACK_PID" ] || return 0
-  if kill -0 "$STACK_PID" 2>/dev/null; then
-    kill "$STACK_PID" 2>/dev/null || true
-    wait "$STACK_PID" 2>/dev/null || true
+  local pid=$1 log=$2
+  [ -n "$pid" ] || return 0
+  if kill -0 "$pid" 2>/dev/null; then
+    kill "$pid" 2>/dev/null || true
+    wait "$pid" 2>/dev/null || true
   fi
-  await_inner_stop_lines "$STACK_LOG"
+  await_inner_stop_lines "$log"
 }

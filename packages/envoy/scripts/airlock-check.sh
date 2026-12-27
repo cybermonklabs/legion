@@ -35,9 +35,9 @@ without them.
 bound-github starts the stack with DEV_AIRLOCK_PROXIED_GITHUB=1, so GitHub's names reach its GitHub
 stand, and runs the GitHub CLI release it pins, fetched from github.com and held to its SHA-256.
 
---keep-stack does not work with k6: k6 starts a second stack (its --no-kind control) after the
-first, and with the first kept up both write the one log this script reads the second's exports
-from. Use --keep-stack with the other checks.
+--keep-stack does not work with k5, k6 and k9: each starts a second stack after the first, and with
+the first kept up both write the one log this script reads the second's exports from. Use
+--keep-stack with the other checks.
 
 It exits 0 only when every property passed, 1 when one did not, 2 on a usage error, and 3 when
 every property it judged passed and one it could not judge here (an UNKNOWN: or DEFERRED: line),
@@ -114,7 +114,7 @@ cleanup() {
 		echo "airlock-check: stop it with kill $STACK_PID, which drops its databases" >&2
 		return
 	fi
-	stack_stop
+	stack_stop "$STACK_PID" "$STACK_LOG"
 	if [ "$KEEP_STACK" = true ]; then
 		echo "airlock-check: work directory kept at $WORK_DIR" >&2
 	else
@@ -219,7 +219,7 @@ await_intermediate() {
 start_stack() {
 	echo "airlock-check: starting the stack (dev-airlock.sh $*)..." >&2
 	: >"$STACK_LOG"
-	bash "$SCRIPT_DIR/dev-airlock.sh" "$@" >"$STACK_LOG" 2>&1 &
+	bash "$SCRIPT_DIR/dev-airlock.sh" "$@" >>"$STACK_LOG" 2>&1 &
 	STACK_PID=$!
 	await "the stack" "$STACK_LOG" "^${DEV_AIRLOCK_BANNER[1]//./\\.}\$" "$STACK_PID"
 	rig_banner_export "$STACK_LOG" "${DEV_BROKER_BANNER[@]}"
@@ -252,7 +252,7 @@ stop_stack() {
 	EXTRA_BROKER_PIDS=()
 	if [ -n "$STACK_PID" ] && kill -0 "$STACK_PID" 2>/dev/null; then
 		echo "airlock-check: stopping the stack..." >&2
-		stack_stop
+		stack_stop "$STACK_PID" "$STACK_LOG"
 	fi
 	STACK_PID=""
 }
