@@ -187,7 +187,7 @@ func (w *ghKeyedWrites) prepare(r *ghRelay, request *http.Request) *ghKeyedWrite
 		return nil
 	}
 	if write.attempt, write.earlier, write.sending, err = w.begin(request.Context(), write.key); err != nil {
-		if r.owner.deadline.IsZero() || !errors.Is(request.Context().Err(), context.DeadlineExceeded) {
+		if !r.owner.budgetIncomplete(request, false) {
 			fmt.Fprintf(r.owner.stderr, "legion gh: the write could not be journaled, so a run of it again after a lost answer may make it twice: %v\n", err)
 		}
 		return nil
@@ -533,7 +533,7 @@ func (w *ghKeyedWrites) update(ctx context.Context, sweep bool, change func(*ghK
 	})
 }
 
-func (k *ghKeyedWrite) recover(r *ghRelay, w http.ResponseWriter, upstream *http.Request, answered *bool) bool {
+func (k *ghKeyedWrite) recover(r *ghRelay, w http.ResponseWriter, upstream *http.Request, responseWritten *bool) bool {
 	if k == nil || !k.earlier {
 		return false
 	}
@@ -546,9 +546,15 @@ func (k *ghKeyedWrite) recover(r *ghRelay, w http.ResponseWriter, upstream *http
 	}
 	switch {
 	case status == 0 && k.dispatch != nil:
+		if !r.owner.deadline.IsZero() {
+			k.settle(upstream.Context())
+		}
 		ghKeyedAnswer(w, http.StatusBadGateway, ghUnfoundDispatch(k.attempt.ID))
-		*answered = true
-		k.settle(upstream.Context())
+		ghRelayFlushed(upstream, true)
+		*responseWritten = true
+		if r.owner.deadline.IsZero() {
+			k.settle(upstream.Context())
+		}
 		return true
 	case status == 0:
 		k.resending(upstream.Context())
@@ -556,9 +562,15 @@ func (k *ghKeyedWrite) recover(r *ghRelay, w http.ResponseWriter, upstream *http
 	}
 	k.seen.Reset()
 	k.observe(answer)
+	if !r.owner.deadline.IsZero() {
+		k.answered(upstream.Context(), status)
+	}
 	ghKeyedAnswer(w, status, answer)
-	*answered = true
-	k.answered(upstream.Context(), status)
+	ghRelayFlushed(upstream, true)
+	*responseWritten = true
+	if r.owner.deadline.IsZero() {
+		k.answered(upstream.Context(), status)
+	}
 	return true
 }
 
