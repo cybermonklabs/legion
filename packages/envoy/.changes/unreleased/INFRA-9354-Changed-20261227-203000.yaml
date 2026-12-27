@@ -11,8 +11,8 @@ body: |-
   A copy that Dispatch keeps for a role again now holds what Dispatch's own record of the event says,
   and not what is left of the expired copy in Envoy's stream. So an event whose copy the stream no
   longer holds is kept again and no longer ends undelivered with reason `copy_gone`. An event over
-  the size limit is kept again with its payload left out. Where NATS refuses an event for good, the
-  comment gives the refusal, where the `role.undelivered` event said `expired`.
+  the size limit is kept again with its payload left out. Where Envoy refuses an event, and would
+  refuse it again, the comment gives the refusal, where the `role.undelivered` event said `expired`.
 time: 2026-12-27T20:30:00Z
 custom:
   Issue: INFRA-9354

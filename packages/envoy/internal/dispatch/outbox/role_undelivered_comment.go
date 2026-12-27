@@ -15,10 +15,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
-const undeliveredAfterEveryKeep = "no session took it in three keeps"
+const undeliveredAfterEveryKeep = "it was kept for this role three times, and no session took it"
 
 func undeliveredRefused(refusal error) string {
-	return fmt.Sprintf("NATS refused the copy for good (`%v`)", refusal)
+	return fmt.Sprintf("Envoy refused it, and would refuse it again (`%v`)", refusal)
 }
 
 type undeliveredCopy struct {

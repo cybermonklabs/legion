@@ -112,7 +112,7 @@ func TestARoleNobodyTakesGetsOneCommentAfterThreeKeeps(t *testing.T) {
 	const messageID = "8f14e45f-ceea-467a-9c1e-000000000001"
 	want := "Dispatch did not deliver `message.created` (dispatch://TT-1/message/" + messageID + ") to the role `" + role + "`. " +
 		"It was first kept at 2026-11-03 10:02 UTC, and Dispatch stopped at " + stopped.UTC().Format("2006-01-02 15:04") + " UTC: " +
-		"no session took it in three keeps. " +
+		"it was kept for this role three times, and no session took it. " +
 		"To deliver it, find the session that should hold this role, and send it the work again."
 	if comments[0].body != want {
 		t.Fatalf("the comment on TT-1 is\n%s\nwant\n%s", comments[0].body, want)
