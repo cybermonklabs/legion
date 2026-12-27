@@ -39,6 +39,7 @@ func TestTheUpgradeMarksEachRetiredClaimAsOneWhoseEndKeptItsTask(t *testing.T) {
 	}
 	applyVersion(t, st, claimsReleaseStoppedVersion)
 	applyVersion(t, st, IssueStoppedByVersion)
+	applyVersion(t, st, upgradeRepairVersion)
 	for token, want := range map[string]bool{
 		"legion-legion-legion-2-implementer": true,
 		"legion-legion-legion-2-planner":     false,

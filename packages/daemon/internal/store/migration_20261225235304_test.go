@@ -55,6 +55,7 @@ func TestTheUpgradeQueuesEveryRetiredClaimAndLaunchesEveryUncertainOne(t *testin
 	applyVersion(t, st, endKeptTaskVersion)
 	applyVersion(t, st, claimsReleaseStoppedVersion)
 	applyVersion(t, st, IssueStoppedByVersion)
+	applyVersion(t, st, upgradeRepairVersion)
 	live, err := st.LiveClaims(ctx, "legion")
 	if err != nil {
 		t.Fatal(err)
