@@ -71,7 +71,7 @@ const (
 	CountReplyUnmatched = "reply_unmatched"
 	// CountReplyRefused: a message on a request's reply subject that is not the answer the request
 	// expects, or names another request; the request still waits for its answer. Detail names the
-	// request (a catch-up verb, "receipt" or "lease") and why.
+	// request (its catch-up verb) and why.
 	CountReplyRefused = "reply_refused"
 	// CountNoResponders: a request no responder took, as NATS answered it. Detail names the
 	// request.
@@ -131,7 +131,7 @@ func (c moduleClock) AfterFunc(d time.Duration, f func()) ClockTimer {
 
 // Host is the session's host: the agent host whose durable record holds each message and gap it
 // was shown. Each method is called on a goroutine of its own. At most one Handle or ReportGap runs
-// at a time for a context or each role mailbox, except that ReportGap may run during the Handle
+// at a time for a context, except that ReportGap may run during the Handle
 // whose UnfollowInEachContext needs that context's recovery, and only when that call runs on
 // Handle's ctx or a context derived from it: on any other context the recovery waits for the
 // Handle to return, which waits for the unfollow. No other Handle or ReportGap overlaps.
@@ -145,13 +145,12 @@ type Host interface {
 	Handle(ctx context.Context, c Copy) (HostOutcome, error)
 	// SavedSourcePlace tells the host the start's saved source, or nil when none was saved.
 	// It is called once per context start, not on reconnect or a restarted view, and must return.
-	// Every first Handle of that start, including role mail, waits for this call to return.
+	// Every first Handle of that start waits for this call to return.
 	// ctx ends when the session closes; the call must return then. There is no answer or retry.
 	SavedSourcePlace(ctx context.Context, session, context string, source *SourcePlace)
 	// ReportGap shows the host one gap, as a gap and never as a handled message, keyed by the
-	// receiving session and, for a role mailbox's gap, g.RoleGap.Digest, and for a challenge's
-	// report or a context_unknown marker's, each of which names its context in g.Context,
-	// g.RecordKey. HostApplied once its record holds the gap, HostAlreadyApplied for a gap it
+	// receiving session and, for a challenge's report or a context_unknown marker's, each of which
+	// names its context in g.Context, g.RecordKey. HostApplied once its record holds the gap, HostAlreadyApplied for a gap it
 	// already recorded. A report with a record key whose answer does not come within
 	// SessionConfig.HostAnswer has its ctx ended, and is given again after Periods.Retry, as after
 	// HostWait or an error; no registration replaces the challenged state before HostApplied or
@@ -186,9 +185,6 @@ type SessionConfig struct {
 	Token native.TokenAnswer
 	// Topics are the follows the host holds, which a registration of the context sends.
 	Topics []string
-	// Roles are the role leases the context holds, each the role its claim request named and the
-	// granted claim's answer, whose holder must be this session at Presence.ClientInstanceID.
-	Roles []HeldRole
 
 	// Servers are the NATS server URLs, which the session dials through natsdial under Plan, with
 	// Resolver and Dialer (each nil for the real one).
@@ -237,11 +233,10 @@ type SessionConfig struct {
 	// lock of its own. nil is crypto/rand.
 	Random io.Reader
 
-	// Retention, BufferFrames, BufferBytes and RoleBuffer are the machine's (Config).
+	// Retention, BufferFrames and BufferBytes are the machine's (Config).
 	Retention    RetentionRule
 	BufferFrames int
 	BufferBytes  int
-	RoleBuffer   RoleBuffer
 
 	// OnCount, when not nil, is told each Count the machine or the session makes: every message
 	// dropped, and every answer not taken, with its reason. It is called one count at a time, on
@@ -340,9 +335,9 @@ type contextLink struct {
 	run         uint64
 	resuming    bool
 	stopWrites  *atomic.Bool
-	// pending is each request in flight by its reply token, and slots the token of each slot's.
+	// pending is each request in flight by its reply token, and sent the token of each kind's.
 	pending map[string]*pendingRequest
-	slots   map[slot]string
+	sent    map[requestKind]string
 }
 
 // armedTimer is one timer the machine armed, armed on the clock under its arm number.
@@ -389,13 +384,11 @@ func start(ctx context.Context, cfg SessionConfig, clk Clock, dial dialFunc) (*S
 			Projects: cfg.Token.Projects,
 			Topics:   cfg.Topics,
 			Position: read.Position,
-			Roles:    cfg.Roles,
 		}},
 		Periods:      cfg.Periods,
 		Retention:    cfg.Retention,
 		BufferFrames: cfg.BufferFrames,
 		BufferBytes:  cfg.BufferBytes,
-		RoleBuffer:   cfg.RoleBuffer,
 		NewRequestID: id.New,
 		NewChangeID:  s.newChangeID,
 	})
@@ -423,11 +416,6 @@ func newSession(cfg SessionConfig, clk Clock, dial dialFunc) (*Session, error) {
 	}
 	if cfg.Host == nil {
 		return nil, errors.New("nativeclient: SessionConfig.Host is nil")
-	}
-	for _, h := range cfg.Roles {
-		if err := holderIs(cfg.Session, cfg.Presence.ClientInstanceID, h); err != nil {
-			return nil, err
-		}
 	}
 	if cfg.PresencePeriod < 0 || cfg.ReconnectPeriod < 0 || cfg.StoreAnswer < 0 || cfg.HostAnswer < 0 {
 		return nil, errors.New("nativeclient: a period is negative")
@@ -498,7 +486,7 @@ func newContextLink(sid, cid string) (*contextLink, error) {
 	if err != nil {
 		return nil, fmt.Errorf("nativeclient: %w", err)
 	}
-	return &contextLink{id: cid, live: live, replyStem: prefix + ".", stopWrites: &atomic.Bool{}, pending: map[string]*pendingRequest{}, slots: map[slot]string{}}, nil
+	return &contextLink{id: cid, live: live, replyStem: prefix + ".", stopWrites: &atomic.Bool{}, pending: map[string]*pendingRequest{}, sent: map[requestKind]string{}}, nil
 }
 
 // abandon ends a session whose start failed, before its loop ran.
@@ -613,7 +601,7 @@ func onLoop[T any](s *Session, ctx context.Context, f func() T) (T, error) {
 // the scope change's order (the ChangeScope input): the new context connects on a connection of its
 // own, registers with the follows topics and reads its merged view up to its registration marker;
 // the old one ends its open calls, its unsaved reports and, for at most two Periods.Heartbeat, its
-// owed writes and receipts, retires once the new registration is in force, and its connection
+// owed writes and dead letters, retires once the new registration is in force, and its connection
 // closes after the retirement's final answer. A message the host answered wait or an error for goes
 // to the new context where its access and topics admit it. It returns the new context's id once the
 // machine holds it and its connection is subscribed, or ctx's error first, when the move goes on. A
@@ -914,12 +902,6 @@ func (s *Session) apply(e Effect) {
 		if c := s.contexts[e.Context]; c != nil {
 			c.dropChange(e)
 		}
-	case SendReceipt:
-		s.requestOn(e.Context, e)
-	case ReadLease:
-		s.requestOn(e.Context, e)
-	case SendRoleCatchup:
-		s.requestOn(e.Context, e)
 	case Deliver:
 		s.deliver(e)
 	case TellSavedSource:

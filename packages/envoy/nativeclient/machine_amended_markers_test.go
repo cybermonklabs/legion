@@ -98,11 +98,11 @@ func TestAmendedMarkersEachKindPassesOnlyAfterItsAnswer(t *testing.T) {
 	}
 }
 
-func TestAmendedMarkersSelfUnknownHoldsSessionAndRoleUntilRecovery(t *testing.T) {
+func TestAmendedMarkersSelfUnknownHoldsMailUntilRecovery(t *testing.T) {
 	for _, challenged := range []bool{false, true} {
 		t.Run(map[bool]string{false: "registered", true: "challenge"}[challenged], func(t *testing.T) {
-			r := newRoleRig(t, 10)
-			r.connect()
+			r := newRig(t, activatedAt(3))
+			r.settle()
 			g := one[nativeclient.ReportGap](t, r.live(republished(t, amendedMarker(native.GapKindContextUnknown, r.ctx), r.mailbox, 4, 3, nil)))
 			r.live(r.liveCopy(5, 4))
 			effects := r.host(g.Ticket, nativeclient.HostApplied)
@@ -110,12 +110,10 @@ func TestAmendedMarkersSelfUnknownHoldsSessionAndRoleUntilRecovery(t *testing.T)
 			for _, w := range all[nativeclient.WritePosition](effects) {
 				effects = append(effects, r.written(w.Write)...)
 			}
-			effects = append(effects, r.live(r.liveRole(roleCopy(11, 10)))...)
 			none[nativeclient.Deliver](t, effects)
 			effects = r.step(nativeclient.TailAnswer{Now: r.now, Context: r.ctx, Answer: listenerwire.CatchupTailAnswer{RequestID: tail.Request.RequestID, Refusal: &listenerwire.CatchupRefusal{Code: listenerwire.CatchupRefusalUnavailable}}})
 			none[nativeclient.Deliver](t, effects)
 			tail = one[nativeclient.SendTail](t, r.fire(nativeclient.TimerTail, r.armedAt(effects, nativeclient.TimerTail)))
-			none[nativeclient.Deliver](t, r.live(r.liveRole(roleCopy(12, 11))))
 			if !challenged {
 				effects = r.tailOK(tail.Request.RequestID, streamA, 5)
 				none[nativeclient.SendRegistration](t, effects)
@@ -132,12 +130,8 @@ func TestAmendedMarkersSelfUnknownHoldsSessionAndRoleUntilRecovery(t *testing.T)
 				read := one[nativeclient.SendCatchup](t, effects)
 				effects = append(effects, r.live(r.catchCopy(read.Request.RequestID, r.mailbox, 5, cursorOf(read.Request)))...)
 			}
-			var subjects []string
-			for _, d := range all[nativeclient.Deliver](effects) {
-				subjects = append(subjects, d.Copy.MailboxSubject)
-			}
-			if !slices.Contains(subjects, r.mailbox) || !slices.Contains(subjects, r.subject) {
-				t.Fatalf("recovery released Handle lanes %v, want session and role", subjects)
+			if d := one[nativeclient.Deliver](t, effects); d.Copy.MailboxSeq != 5 {
+				t.Fatalf("recovery released %+v, want copy 5", d.Copy)
 			}
 		})
 	}
@@ -226,15 +220,6 @@ func TestAmendedMarkersCopySourceMetadata(t *testing.T) {
 		pred := one[nativeclient.Deliver](t, inheritedResult(r, id, []native.PredecessorSeq{{Session: "predecessor", LastSeq: 20}}, ""))
 		if pred.Copy.Source == nil || *pred.Copy.Source != (nativeclient.SourcePlace{StreamID: sourceStream, Seq: 20}) {
 			t.Fatalf("predecessor copy source %+v, want %s/20", pred.Copy.Source, sourceStream)
-		}
-	})
-	t.Run("role", func(t *testing.T) {
-		t.Parallel()
-		r := newRoleRig(t, 10)
-		r.connect()
-		role := one[nativeclient.Deliver](t, r.live(r.liveRole(roleCopy(11, 10))))
-		if role.Copy.Source != nil {
-			t.Fatalf("role copy source %+v, want nil", role.Copy.Source)
 		}
 	})
 }
@@ -362,4 +347,52 @@ func TestAmendedMarkersQueuedEarlierViewMarkerCannotMoveNewView(t *testing.T) {
 	if d.Copy.MailboxSeq != 5 || r.view().ReadSeq != 0 {
 		t.Fatalf("delivered %+v at view %+v, want older sibling copy 5 before marker 20", d.Copy, r.view())
 	}
+}
+
+// lossOfAStartedContext is a rig whose context started again, is not registered yet, and has met
+// its own loss marker, which the host applied. It returns the registration in flight and the
+// effects of that answer.
+func lossOfAStartedContext(t *testing.T) (*rig, nativeclient.SendRegistration, []nativeclient.Effect) {
+	t.Helper()
+	r := newRig(t, activatedAt(3))
+	r.settle()
+	busy := one[nativeclient.Deliver](t, r.live(r.liveCopy(4, 3)))
+	accessChange(r, r.ctx, accessPerson(r.sibling))
+	none[nativeclient.ResumeContext](t, accessChange(r, r.sibling, accessPerson(r.ctx)))
+	w := one[nativeclient.WritePosition](t, r.host(busy.Ticket, nativeclient.HostApplied))
+	one[nativeclient.ResumeContext](t, r.written(w.Write))
+	r.step(nativeclient.ContextResumed{Now: r.now, Context: r.ctx, Position: &w.Position})
+	start := r.step(nativeclient.Subscribed{Now: r.now, Context: r.ctx})
+	reg := one[nativeclient.SendRegistration](t, start)
+	r.tailOK(one[nativeclient.SendTail](t, start).Request.RequestID, streamA, 4)
+	marker := one[nativeclient.ReportGap](t, r.live(republished(t, amendedMarker(native.GapKindContextUnknown, r.ctx), r.mailbox, 5, 4, nil)))
+	return r, reg, r.host(marker.Ticket, nativeclient.HostApplied)
+}
+
+// Catch-up's registered answer ends the check after a context's own loss, also where the context
+// still waits for the answer to its own registration.
+func TestAmendedMarkersARegisteredTailAnswerEndsTheOwnLossCheck(t *testing.T) {
+	t.Parallel()
+	r, _, told := lossOfAStartedContext(t)
+	r.written(one[nativeclient.WritePosition](t, told).Write)
+	none[nativeclient.Deliver](t, r.live(r.liveCopy(6, 5)))
+	if d := one[nativeclient.Deliver](t, r.tailOK(one[nativeclient.SendTail](t, told).Request.RequestID, streamA, 6)); d.Copy.MailboxSeq != 6 {
+		t.Fatalf("delivered %+v, want copy 6", d.Copy)
+	}
+}
+
+// Catch-up can have given a registration's answer before the loss that the context then meets, so
+// only the answer to the check's own tail request ends the check.
+func TestAmendedMarkersAnOlderRegistrationAnswerDoesNotEndTheOwnLossCheck(t *testing.T) {
+	t.Parallel()
+	r, reg, told := lossOfAStartedContext(t)
+	effects := r.written(one[nativeclient.WritePosition](t, told).Write)
+	effects = append(effects, r.registered(r.ctx, reg, 30)...)
+	for _, w := range all[nativeclient.WritePosition](effects) {
+		effects = append(effects, r.written(w.Write)...)
+	}
+	if v := r.view(); !v.Registered {
+		t.Fatalf("view %+v, want the registration taken", v)
+	}
+	none[nativeclient.Deliver](t, append(effects, r.live(r.liveCopy(6, 5))...))
 }

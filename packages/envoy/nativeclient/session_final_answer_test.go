@@ -440,35 +440,3 @@ func TestGoVFinalAnswerImmediatePositionAndRestart(t *testing.T) {
 		t.Fatalf("terminal logs/counts %+v; %s", r.counts.all(), logs)
 	}
 }
-
-func TestGoVFinalAnswerReadyRoleContinues(t *testing.T) {
-	t.Parallel()
-	logs := &logtest.Buffer{}
-	r := startReasonsRigWith(t, func(cfg *nativeclient.SessionConfig) {
-		cfg.Periods.Heartbeat = finalAnswerHeartbeat
-		cfg.Logger = slog.New(slog.NewJSONHandler(logs, nil))
-	})
-	r.readDone()
-	f := &finalAnswerSession{sessionRig: r.sessionRig, logs: logs, seq: 3}
-	f.bad(3, 2)
-	p, req := f.letter()
-	f.answer(p, req, listenerwire.CatchupRefusalNotNative)
-	r.drainB()
-	if v := r.roleView(r.ctx, projectB); v.Committed != 12 || v.Pending != 0 {
-		t.Fatalf("independent role receipts did not complete: %+v", v)
-	}
-	if p, _, _ := r.bucket.held(t); p.MailboxSeq != 2 {
-		t.Fatalf("ready role mail passed held session copy: %+v", p)
-	}
-	f.clock.AwaitArmedAt(t, "held session copy retry", f.clock.Now().Add(finalAnswerHeartbeat))
-	f.clock.Advance(finalAnswerHeartbeat)
-	p, req = f.letter()
-	f.heartbeat()
-	f.answer(p, req, "")
-	if p, _, _ := r.positionAtLeast(3); p.Outcome != native.OutcomeRefused {
-		t.Fatalf("durable completion wrote %+v, want copy 3 refused", p)
-	}
-	if n := finalAnswerErrors(t, logs, 3); n != 1 {
-		t.Fatalf("copy 3 has %d ERRORs, want 1:\n%s", n, logs)
-	}
-}

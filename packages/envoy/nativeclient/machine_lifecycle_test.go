@@ -139,55 +139,6 @@ func TestAFirstWriteThatFindsAnActivatedRecordIsActivated(t *testing.T) {
 	}
 }
 
-// moveToN moves the role rig's context O to N, whose registration answers; it returns O's
-// retirement.
-func (r *roleRig) moveToN() nativeclient.SendRetirement {
-	r.t.Helper()
-	n := r.sibling
-	r.step(nativeclient.ChangeScope{Now: r.now, From: r.ctx, To: nativeclient.ContextConfig{ID: n, Scope: "scope-n", Projects: []string{"INFRA"}, Topics: []string{originTopic}}})
-	effects := r.step(nativeclient.Subscribed{Now: r.now, Context: n})
-	reg := one[nativeclient.SendRegistration](r.t, effects)
-	r.step(nativeclient.TailAnswer{Now: r.now, Context: n, Answer: listenerwire.CatchupTailAnswer{RequestID: one[nativeclient.SendTail](r.t, effects).Request.RequestID, Result: &listenerwire.CatchupTailResult{MailboxStreamID: streamA, TailSeq: r.tail(), TailAt: r.now, Registration: tailRegistration(streamA, r.now)}}})
-	return one[nativeclient.SendRetirement](r.t, r.step(nativeclient.RegistrationAnswer{Now: r.now, Context: n, RequestID: reg.Request.RequestID, Result: &listenerwire.CatchupRegisterResult{Commit: commitOf(reg.Request, 8, 3, r.now), MailboxStreamID: streamA}}))
-}
-
-// The old context O stays open past its retirement's final answer while a Handle of a role mailbox
-// no other context holds yet still runs, so N's later hold of that mailbox waits for it. Catches: a
-// close of O mid-Handle, after which N reads the mailbox while O's Handle runs.
-func TestARetiredOldContextStaysOpenWhileItsRoleHandleRuns(t *testing.T) {
-	t.Parallel()
-	r := newRoleRig(t, 10)
-	r.connect()
-	r.holdReads = true
-	delivery := one[nativeclient.Deliver](t, r.live(r.liveRole(roleCopy(15, 10))))
-	o, n := r.ctx, r.sibling
-	none[nativeclient.Close](t, r.retirementAnswer(r.moveToN(), nil))
-	none[nativeclient.SendRoleCatchup](t, r.step(nativeclient.RoleHeld{Now: r.now, Context: n, Role: heldRole(1, 7, map[string]listenerwire.RoleClaimProject{roleProject: {HandledPosition: 10, ExpiryFloor: 10}})}))
-	receipt := r.wantReceipt(r.host(delivery.Ticket, nativeclient.HostApplied), 15)
-	effects := r.answer(receipt, success(15, 15))
-	if c := one[nativeclient.Close](t, effects); c.Context != o {
-		t.Fatalf("close %+v, want O's once its Handle returned and its receipt is durable", c)
-	}
-	if read := one[nativeclient.SendRoleCatchup](t, effects); read.Context != n {
-		t.Fatalf("read %+v, want N's after the handover", read)
-	}
-}
-
-// The old context O stays open past its retirement's final answer while it owes a receipt of a role
-// mailbox no other context holds. Catches: a close of O that loses the receipt.
-func TestARetiredOldContextStaysOpenWhileItOwesARoleReceipt(t *testing.T) {
-	t.Parallel()
-	r := newRoleRig(t, 10)
-	r.connect()
-	r.holdReads = true
-	delivery := one[nativeclient.Deliver](t, r.live(r.liveRole(roleCopy(15, 10))))
-	receipt := r.wantReceipt(r.host(delivery.Ticket, nativeclient.HostApplied), 15)
-	none[nativeclient.Close](t, r.retirementAnswer(r.moveToN(), nil))
-	if c := one[nativeclient.Close](t, r.answer(receipt, success(15, 15))); c.Context != r.ctx {
-		t.Fatalf("close %+v, want O's once its receipt is durable", c)
-	}
-}
-
 // A context the session returns to after it retired and closed is another incarnation of the same
 // id: its first host call takes a ticket no earlier call of that id took, so a late answer of the
 // earlier incarnation's call is stale. Catches: tickets counted per context, which restart at 1.
@@ -480,76 +431,6 @@ func TestAnEndedChangeDropsItsAttemptInFlight(t *testing.T) {
 		follow := one[nativeclient.SendFollow](t, r.follow(r.ctx, 1, extraTopic))
 		none[nativeclient.DropChange](t, r.followAnswer(follow, refusalOf(listenerwire.CatchupRefusalSubjectNotVisible)))
 	})
-}
-
-// releasedHandle is a role rig whose role copy 15 is with the host when a claim at the held pair
-// names no project: the role holds the mailbox no more, and its Handle still runs. It returns the
-// rig and that copy's Deliver.
-func releasedHandle(t *testing.T) (*roleRig, nativeclient.Deliver) {
-	t.Helper()
-	r := newRoleRig(t, 10)
-	r.connect()
-	r.holdReads = true
-	delivery := one[nativeclient.Deliver](t, r.live(r.liveRole(roleCopy(15, 10))))
-	r.step(nativeclient.RoleHeld{Now: r.now, Context: r.ctx, Role: heldRole(1, 7, map[string]listenerwire.RoleClaimProject{})})
-	return r, delivery
-}
-
-// heldAgain is the claim at the role rig's pair that names the mailbox again.
-func heldAgain() nativeclient.HeldRole {
-	return heldRole(1, 7, map[string]listenerwire.RoleClaimProject{roleProject: {HandledPosition: 10, ExpiryFloor: 10}})
-}
-
-// A role mailbox a claim no longer names stays busy while its Handle runs: a hold of it again, by
-// the same context or by a scope change's new context, reads it only once that Handle returns,
-// and neither the session's end nor the old context's close goes before. Catches: a claim that
-// drops the mailbox mid-Handle, so a later hold works the mailbox beside that Handle.
-func TestARoleMailboxAClaimNoLongerNamesStaysBusyWhileItsHandleRuns(t *testing.T) {
-	t.Parallel()
-	t.Run("held again", func(t *testing.T) {
-		t.Parallel()
-		r, delivery := releasedHandle(t)
-		none[nativeclient.SendRoleCatchup](t, r.step(nativeclient.RoleHeld{Now: r.now, Context: r.ctx, Role: heldAgain()}))
-		effects := r.host(delivery.Ticket, nativeclient.HostApplied)
-		none[nativeclient.SendReceipt](t, effects)
-		one[nativeclient.SendRoleCatchup](t, effects)
-	})
-	t.Run("the end", func(t *testing.T) {
-		t.Parallel()
-		r, delivery := releasedHandle(t)
-		retire := one[nativeclient.SendRetirement](t, r.step(nativeclient.EndSession{Now: r.now}))
-		none[nativeclient.Close](t, r.retirementAnswer(retire, nil))
-		wantEnd(t, r.host(delivery.Ticket, nativeclient.HostApplied))
-	})
-	t.Run("a new context", func(t *testing.T) {
-		t.Parallel()
-		r, delivery := releasedHandle(t)
-		o, n := r.ctx, r.sibling
-		none[nativeclient.Close](t, r.retirementAnswer(r.moveToN(), nil))
-		none[nativeclient.SendRoleCatchup](t, r.step(nativeclient.RoleHeld{Now: r.now, Context: n, Role: heldAgain()}))
-		effects := r.host(delivery.Ticket, nativeclient.HostApplied)
-		if c := one[nativeclient.Close](t, effects); c.Context != o {
-			t.Fatalf("close %+v, want O's once its Handle returned", c)
-		}
-		if read := one[nativeclient.SendRoleCatchup](t, effects); read.Context != n {
-			t.Fatalf("read %+v, want N's once O's Handle returned", read)
-		}
-	})
-}
-
-// The session's end waits for a Handle of a role copy, as for one of its context's own: while the
-// host holds a copy of a mailbox the claim still names, the end's retirement answer closes nothing,
-// and the host's answer closes the session. Catches: an end that waits only for the context's own
-// host calls and for released mailboxes, and closes the connection under a role copy's Handle.
-func TestTheEndWaitsForARoleCopyWithTheHost(t *testing.T) {
-	t.Parallel()
-	r := newRoleRig(t, 10)
-	r.connect()
-	r.holdReads = true
-	delivery := one[nativeclient.Deliver](t, r.live(r.liveRole(roleCopy(15, 10))))
-	retire := one[nativeclient.SendRetirement](t, r.step(nativeclient.EndSession{Now: r.now}))
-	none[nativeclient.Close](t, r.retirementAnswer(retire, nil))
-	wantEnd(t, r.host(delivery.Ticket, nativeclient.HostApplied))
 }
 
 // A first write that meets a record of another pair, while a registration is in force, writes

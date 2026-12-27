@@ -60,7 +60,7 @@ func (s *Session) stageChange(c *contextLink, p *pendingRequest, e Effect) ([]by
 	default:
 		return nil, fmt.Errorf("nativeclient: %T is no change in parts", e)
 	}
-	if old := c.pending[c.slots[p.slot]]; old != nil && old.change == p.change && old.staged != nil && len(old.staged.bodies) > 1 {
+	if old := c.pending[c.sent[p.kind]]; old != nil && old.change == p.change && old.staged != nil && len(old.staged.bodies) > 1 {
 		p.staged = old.staged
 		return p.staged.bodies[p.staged.next], nil
 	}
@@ -185,10 +185,10 @@ func (s *Session) publishRequest(c *contextLink, p *pendingRequest, body []byte)
 		return
 	}
 	token := id.New()
-	if old, ok := c.slots[p.slot]; ok {
+	if old, ok := c.sent[p.kind]; ok {
 		delete(c.pending, old)
 	}
-	c.pending[token], c.slots[p.slot] = p, token
+	c.pending[token], c.sent[p.kind] = p, token
 	if err := c.link.Publish(&nats.Msg{Subject: subject, Reply: c.replyStem + token, Data: body}); err != nil {
 		s.unsent(c, p, err)
 	}
@@ -206,7 +206,7 @@ func (s *Session) contextAnswer(c *contextLink, p *pendingRequest, msg *nats.Msg
 		switch word := msg.Header.Get(micro.ErrorHeader); listenerwire.CatchupRefusalCode(word) {
 		case listenerwire.CatchupRefusalBadRequest, "private_subject", listenerwire.CatchupRefusalRestrictedLane:
 			var err error = &ServiceRefused{Code: word}
-			if p.slot.kind == requestFollow || p.slot.kind == requestUnfollow {
+			if p.kind == requestFollow || p.kind == requestUnfollow {
 				err = &TopicsRefused{Refusal: listenerwire.CatchupRefusal{Code: listenerwire.CatchupRefusalCode(word)}}
 			}
 			return s.contextInput(c, p, contextAnswers{err: err}), nil
@@ -224,7 +224,7 @@ func (s *Session) contextAnswer(c *contextLink, p *pendingRequest, msg *nats.Msg
 		s.sendStaged(c, p)
 		return nil, nil
 	}
-	if challenge, err := native.DecodeContextChallenge(msg.Data); err == nil && p.slot.kind == requestRegister {
+	if challenge, err := native.DecodeContextChallenge(msg.Data); err == nil && p.kind == requestRegister {
 		if challenge.Change != p.change {
 			return nil, fmt.Errorf("the challenge names change %q", challenge.Change)
 		}
@@ -242,7 +242,7 @@ func (s *Session) contextAnswer(c *contextLink, p *pendingRequest, msg *nats.Msg
 		s.sendStaged(c, p)
 		return nil, nil
 	}
-	if p.slot.kind == requestRegister {
+	if p.kind == requestRegister {
 		result, err := listenerwire.DecodeCatchup[listenerwire.CatchupRegisterResult](msg.Data)
 		if err != nil {
 			return nil, err
@@ -288,7 +288,7 @@ type contextAnswers struct {
 
 func (s *Session) contextInput(c *contextLink, p *pendingRequest, a contextAnswers) Input {
 	now := s.now()
-	switch p.slot.kind {
+	switch p.kind {
 	case requestRegister:
 		return RegistrationAnswer{Now: now, Context: c.id, RequestID: p.requestID, Result: a.registration, Challenge: a.challenge, Refusal: a.refusal, Err: a.err}
 	case requestFollow:

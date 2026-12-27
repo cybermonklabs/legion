@@ -2,9 +2,7 @@ package nativeclient_test
 
 import (
 	"slices"
-	"strings"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
@@ -219,75 +217,4 @@ func TestAccessReturnThatMovesOnAgainStillRetiresTheEarlierRun(t *testing.T) {
 		t.Fatalf("retired %s, want A", retire.Context)
 	}
 	accessWant(t, accessDrain(r, accessLater(r, c, accessRead(r, effects, c), 12)), c, 10, 11, 12)
-}
-
-func TestAccessReturnKeepsTheDeadlineOfAnEarlierRunsReceipt(t *testing.T) {
-	t.Parallel()
-	held := heldRole(1, 7, map[string]listenerwire.RoleClaimProject{roleProject: {HandledPosition: 10, ExpiryFloor: 10}})
-	for _, again := range []string{"before the deadline", "before the deadline and a third change", "after the deadline", "after a third change"} {
-		t.Run("held again "+again, func(t *testing.T) {
-			t.Parallel()
-			r := newRoleRig(t, 10)
-			r.connect()
-			r.holdReads = true
-			a, b := r.ctx, r.sibling
-			d := one[nativeclient.Deliver](t, r.live(r.liveRole(roleCopy(11, 10))))
-			receipt := one[nativeclient.SendReceipt](t, r.host(d.Ticket, nativeclient.HostApplied))
-			start := r.now
-			accessChange(r.rig, a, accessPerson(b))
-			effects := accessChange(r.rig, b, accessPerson(a))
-			one[nativeclient.ResumeContext](t, effects)
-			accessResume(r.rig, activatedPosition(a, 3), 30)
-			hold := func() []nativeclient.Effect {
-				return r.step(nativeclient.RoleHeld{Now: r.now, Context: a, Role: held})
-			}
-			if strings.HasPrefix(again, "before") {
-				none[nativeclient.Deliver](t, hold())
-			}
-			last := a
-			if strings.HasSuffix(again, "third change") {
-				r.now = r.now.Add(nativeclient.DefaultHeartbeat)
-				last = contextID(t, "scope-third")
-				accessChange(r.rig, a, accessPerson(last))
-			}
-			deadline := start.Add(2 * nativeclient.DefaultHeartbeat)
-			timer := nativeclient.Timer{Kind: nativeclient.TimerHandover, Context: a, Mailbox: d.Copy.MailboxSubject}
-			none[nativeclient.SendRoleCatchup](t, r.step(nativeclient.TimerFired{Now: deadline.Add(-time.Nanosecond), Timer: timer}))
-			r.now = deadline
-			effects = r.step(nativeclient.TimerFired{Now: deadline, Timer: timer})
-			if last != a || again == "after the deadline" {
-				effects = append(effects, r.step(nativeclient.RoleHeld{Now: r.now, Context: last, Role: held})...)
-			}
-			if last != a {
-				effects = append(effects, accessRegister(r.rig, last, 31, streamA, 12)...)
-			}
-			if read := one[nativeclient.SendRoleCatchup](t, effects); read.Context != last || read.Request.Position != 10 {
-				t.Fatalf("role read %+v, want %s's from the handled position 10", read, last)
-			}
-			wantCounts(t, r.answer(receipt, success(11, 11)), nativeclient.CountStaleAnswer)
-		})
-	}
-}
-
-func TestAccessReturnKeepsARoleMailboxExclusive(t *testing.T) {
-	t.Parallel()
-	r := newRoleRig(t, 10)
-	r.connect()
-	r.holdReads = true
-	a, b := r.ctx, r.sibling
-	d := one[nativeclient.Deliver](t, r.live(r.liveRole(roleCopy(11, 10))))
-	accessChange(r.rig, a, accessPerson(b))
-	effects := accessChange(r.rig, b, accessPerson(a))
-	one[nativeclient.ResumeContext](t, effects)
-	accessResume(r.rig, activatedPosition(a, 3), 30)
-	effects = r.step(nativeclient.RoleHeld{Now: r.now, Context: a, Role: heldRole(1, 7, map[string]listenerwire.RoleClaimProject{
-		roleProject: {HandledPosition: 10, ExpiryFloor: 10},
-	})})
-	none[nativeclient.SendRoleCatchup](t, effects)
-	none[nativeclient.Deliver](t, effects)
-	effects = r.host(d.Ticket, nativeclient.HostApplied)
-	r.wantReceipt(effects, 11)
-	if read := one[nativeclient.SendRoleCatchup](t, effects); read.Context != a || read.Request.Position != 11 {
-		t.Fatalf("role read %+v, want A's past the copy its earlier run handled", read)
-	}
 }

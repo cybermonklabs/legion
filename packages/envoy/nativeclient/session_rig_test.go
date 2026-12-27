@@ -31,9 +31,9 @@ import (
 // does, and puts frames on the context's live subject.
 
 // sessionPeriods are the machine's periods of the rig and of the live tests: a heartbeat no test
-// reaches unless it moves the clock that far, a catch-up answer wait (R) and a role answer wait
-// none reaches either, and the machine's Retry.
-var sessionPeriods = nativeclient.Periods{Heartbeat: time.Hour, CatchupAnswer: 10 * time.Minute, Retry: time.Second, RoleAnswer: 10 * time.Second}
+// reaches unless it moves the clock that far, a catch-up answer wait (R) none reaches either, and
+// the machine's Retry.
+var sessionPeriods = nativeclient.Periods{Heartbeat: time.Hour, CatchupAnswer: 10 * time.Minute, Retry: time.Second}
 
 const (
 	rigReconnect = 5 * time.Second

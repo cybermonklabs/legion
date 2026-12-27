@@ -10,8 +10,8 @@ import (
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
-// ErrContextLeaving ends a Follow, an Unfollow or a HoldRole of a context a scope change stops:
-// that context takes no change and no hold, and retires.
+// ErrContextLeaving ends a Follow or an Unfollow of a context a scope change stops: that context
+// takes no change, and retires.
 var ErrContextLeaving = errors.New("nativeclient: the context is leaving in a scope change")
 
 // TopicsRefused is the final refusal of a Follow or an Unfollow: catch-up refused it with Refusal,
@@ -45,7 +45,7 @@ type topicChange struct {
 	handleTicket uint64
 }
 
-// refusal is why context id takes no follow, unfollow or hold of a role, nil where it takes them:
+// refusal is why context id takes no follow or unfollow, nil where it takes them:
 // the session holds no such context, the service refused its registration for good, the session is
 // ending, or a scope change stops the context.
 func (m *Machine) refusal(id string) error {

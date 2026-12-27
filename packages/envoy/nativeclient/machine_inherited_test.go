@@ -255,7 +255,6 @@ func TestMachineInheritedTerminalExclusionPassesOnlyTheCompletedPrefix(t *testin
 			if next.Request.From != "" || !slices.Equal(next.Request.Progress, native.ProgressReport{{Session: "predecessor", LastSeq: 20}}) {
 				t.Fatalf("after excluding A the next page is %+v, want progress through 20 alone, not the unprocessed covered tail 30", next.Request)
 			}
-			none[nativeclient.SendReceipt](t, effects)
 			r.live(r.catchCopy(next.Request.Request, p, 30, 0))
 			effects = inheritedResult(r, next.Request.Request, []native.PredecessorSeq{{Session: "predecessor", LastSeq: 30}}, "")
 			d := one[nativeclient.Deliver](t, effects)

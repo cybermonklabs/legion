@@ -8,7 +8,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/nativeclient"
@@ -33,7 +32,7 @@ func TestAHandleRetryHeldByAQuestionGoesOnceTheQuestionIsAnswered(t *testing.T) 
 			r.settle()
 			hostTimer := func(effects []nativeclient.Effect) (time.Time, bool) {
 				for _, a := range all[nativeclient.Arm](effects) {
-					if a.Timer.Kind == nativeclient.TimerHost && a.Timer.Context == r.ctx && a.Timer.Mailbox == "" {
+					if a.Timer.Kind == nativeclient.TimerHost && a.Timer.Context == r.ctx {
 						return a.At, true
 					}
 				}
@@ -96,85 +95,19 @@ func TestAHandleRetryHeldByAQuestionGoesOnceTheQuestionIsAnswered(t *testing.T) 
 	}
 }
 
-// The old context O releases its role mailbox while O's Handle of copy 15 still runs; the scope
-// change's new context N holds that mailbox again and waits for O's Handle. N's tail check, sent
-// before EndSession and answered after it, names a new mailbox identity, so N's mailbox owes a
-// stream_replaced gap. When O's Handle returns, every retirement has its final answer and no host
-// call made before the end is outstanding, so the end closes, and no host call starts after
-// EndSession. Catches: a released mailbox's answer that resumes the contexts holding it past the
-// end's check, so a role host call the end's gate drops holds the end for ever.
-func TestAReleasedRoleHandleReturningDuringTheEndLetsTheEndClose(t *testing.T) {
-	t.Parallel()
-	r, delivery := releasedHandle(t)
-	o, n := r.ctx, r.sibling
-
-	r.step(nativeclient.ChangeScope{Now: r.now, From: o, To: nativeclient.ContextConfig{ID: n, Scope: "scope-n", Projects: []string{"INFRA"}, Topics: []string{originTopic}}})
-	effects := r.step(nativeclient.Subscribed{Now: r.now, Context: n})
-	reg := one[nativeclient.SendRegistration](t, effects)
-	r.step(nativeclient.TailAnswer{Now: r.now, Context: n, Answer: listenerwire.CatchupTailAnswer{RequestID: one[nativeclient.SendTail](t, effects).Request.RequestID, Result: &listenerwire.CatchupTailResult{MailboxStreamID: streamA, TailSeq: r.tail(), TailAt: r.now, Registration: tailRegistration(streamA, r.now)}}})
-	effects = r.step(nativeclient.RegistrationAnswer{Now: r.now, Context: n, RequestID: reg.Request.RequestID, Result: &listenerwire.CatchupRegisterResult{Commit: commitOf(reg.Request, 8, 3, r.now), MailboxStreamID: streamA}})
-	retireO := one[nativeclient.SendRetirement](t, effects)
-	r.step(nativeclient.PositionWritten{Now: r.now, Context: n, Write: one[nativeclient.WritePosition](t, effects).Write})
-	none[nativeclient.Close](t, r.retirementAnswer(retireO, nil))
-	none[nativeclient.SendRoleCatchup](t, r.step(nativeclient.RoleHeld{Now: r.now, Context: n, Role: heldAgain()}))
-	tail := one[nativeclient.SendTail](t, r.step(nativeclient.Subscribed{Now: r.now, Context: n})).Request.RequestID
-
-	retireN := one[nativeclient.SendRetirement](t, r.step(nativeclient.EndSession{Now: r.now}))
-	if retireN.Context != n {
-		t.Fatalf("precondition: the end retired %s, want only N (%s), since O retired before the end", retireN.Context, n)
-	}
-	after := r.step(nativeclient.TailAnswer{Now: r.now, Context: n, Answer: listenerwire.CatchupTailAnswer{RequestID: tail, Result: &listenerwire.CatchupTailResult{MailboxStreamID: streamB, TailSeq: 3, TailAt: r.now, Registration: r.registrationOf(n)}}})
-	after = append(after, r.retirementAnswer(retireN, nil)...)
-	none[nativeclient.Close](t, after)
-	stepped := make(chan []nativeclient.Effect, 1)
-	go func() { stepped <- r.host(delivery.Ticket, nativeclient.HostApplied) }()
-	answered := testwait.Receive(t, "the step of O's host answer, which closes the end", stepped)
-	after = append(after, answered...)
-	if calls := len(all[nativeclient.Deliver](after)) + len(all[nativeclient.ReportGap](after)); calls > 0 {
-		t.Errorf("a host call went after EndSession: %s", show(after))
-	}
-	if len(all[nativeclient.Close](answered)) == 0 {
-		t.Fatalf("O's released Handle returned during the end, with every retirement answered and no host call made before the end outstanding, but the session did not close; effects of O's host answer: %s", show(answered))
-	}
-	wantEnd(t, answered)
-}
-
-// A copy or gap the host answered wait for, of the context or of a role mailbox, whose retry falls
-// due during the session's end goes to the host no more and holds no lane: the end closes once its
-// retirement has its answer. Catches: a host-call start that marks the call outstanding before the
-// end's gate drops it, so the end waits for a call that never went.
+// A copy the host answered wait for, whose retry falls due during the session's end, goes to the
+// host no more and holds no lane: the end closes once its retirement has its answer. Catches: a
+// host-call start that marks the call outstanding before the end's gate drops it, so the end waits
+// for a call that never went.
 func TestARetryTheEndsGateStopsHoldsNoLane(t *testing.T) {
 	t.Parallel()
-	t.Run("context", func(t *testing.T) {
-		t.Parallel()
-		r := newRig(t, activatedAt(3))
-		r.settle()
-		d := one[nativeclient.Deliver](t, r.live(r.liveCopy(4, 3)))
-		at := r.armedAt(r.host(d.Ticket, nativeclient.HostWait), nativeclient.TimerHost)
-		retire := one[nativeclient.SendRetirement](t, r.step(nativeclient.EndSession{Now: r.now}))
-		none[nativeclient.Deliver](t, r.fire(nativeclient.TimerHost, at))
-		wantEnd(t, r.retirementAnswer(retire, nil))
-	})
-	t.Run("role mailbox", func(t *testing.T) {
-		t.Parallel()
-		r := newRoleRig(t, 10)
-		r.connect()
-		r.holdReads = true
-		d := one[nativeclient.Deliver](t, r.live(r.liveRole(roleCopy(15, 10))))
-		var at time.Time
-		for _, a := range all[nativeclient.Arm](r.host(d.Ticket, nativeclient.HostWait)) {
-			if a.Timer.Kind == nativeclient.TimerHost && a.Timer.Mailbox == r.subject {
-				at = a.At
-			}
-		}
-		if at.IsZero() {
-			t.Fatal("precondition: Handle wait for role copy 15 armed no retry")
-		}
-		retire := one[nativeclient.SendRetirement](t, r.step(nativeclient.EndSession{Now: r.now}))
-		r.now = at
-		none[nativeclient.Deliver](t, r.step(nativeclient.TimerFired{Now: at, Timer: nativeclient.Timer{Kind: nativeclient.TimerHost, Context: r.ctx, Mailbox: r.subject}}))
-		wantEnd(t, r.retirementAnswer(retire, nil))
-	})
+	r := newRig(t, activatedAt(3))
+	r.settle()
+	d := one[nativeclient.Deliver](t, r.live(r.liveCopy(4, 3)))
+	at := r.armedAt(r.host(d.Ticket, nativeclient.HostWait), nativeclient.TimerHost)
+	retire := one[nativeclient.SendRetirement](t, r.step(nativeclient.EndSession{Now: r.now}))
+	none[nativeclient.Deliver](t, r.fire(nativeclient.TimerHost, at))
+	wantEnd(t, r.retirementAnswer(retire, nil))
 }
 
 // A suspension ends the follows and unfollows in progress as the session's end does: the unfollow
@@ -902,7 +835,7 @@ func TestAScopeRetirementAfterAReportAppliedDuringTheMoveEndsRetired(t *testing.
 		var at time.Time
 		found := false
 		for tm, when := range r.inv.armed {
-			if tm.Context != o || tm.Mailbox != "" {
+			if tm.Context != o {
 				continue
 			}
 			if !found || when.Before(at) || when.Equal(at) && tm.Kind < next.Kind {
@@ -1366,34 +1299,6 @@ func TestAnEndedChangeDropsTheRetryThatTookItsLostAttemptsPlace(t *testing.T) {
 				t.Fatalf("the %s dropped %+v, want the retry's attempt %s and not the lost attempt %s", end, drop, retry.RequestID, lost.RequestID)
 			}
 		})
-	}
-}
-
-// A role copy the host answered wait for goes to the host again from the Step tail once its retry
-// is due, under a new ticket, and not before. Catches: a role mailbox whose retry nothing resumes,
-// so the copy never comes again against Host.Handle's "the same copy comes again after
-// Periods.Retry", and one that gives the copy again before its retry is due.
-func TestARoleCopyTheHostAnsweredWaitForGoesAgainOnceItsRetryIsDue(t *testing.T) {
-	t.Parallel()
-	r := newRoleRig(t, 10)
-	r.connect()
-	r.holdReads = true
-	first := one[nativeclient.Deliver](t, r.live(r.liveRole(roleCopy(15, 10))))
-	timer := nativeclient.Timer{Kind: nativeclient.TimerHost, Context: r.ctx, Mailbox: r.subject}
-	var at time.Time
-	for _, a := range all[nativeclient.Arm](r.host(first.Ticket, nativeclient.HostWait)) {
-		if a.Timer == timer {
-			at = a.At
-		}
-	}
-	if at.IsZero() {
-		t.Fatal("precondition: Handle wait for role copy 15 armed no retry")
-	}
-	none[nativeclient.Deliver](t, r.step(nativeclient.TimerFired{Now: at.Add(-time.Millisecond), Timer: timer}))
-	r.now = at
-	again := one[nativeclient.Deliver](t, r.step(nativeclient.TimerFired{Now: at, Timer: timer}))
-	if again.Copy.MailboxSubject != r.subject || again.Copy.MailboxSeq != 15 || again.Ticket == first.Ticket {
-		t.Fatalf("the retry gave the host %s %d under ticket %d, want role copy 15 under a ticket other than %d", again.Copy.MailboxSubject, again.Copy.MailboxSeq, again.Ticket, first.Ticket)
 	}
 }
 

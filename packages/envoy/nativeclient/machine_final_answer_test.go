@@ -254,21 +254,3 @@ func TestGoVFinalAnswerMachineAReturnToAContextLogsItsHeldCopyAgain(t *testing.T
 	dl = one[nativeclient.SendDeadLetter](t, r.live(serviceFrame(t, header, r.mailbox, 10, streamA, read, 0, body)))
 	finalAnswerHold(t, r, dl, listenerwire.CatchupRefusalNotNative, true)
 }
-
-func TestGoVFinalAnswerMachineRoleIndependent(t *testing.T) {
-	t.Parallel()
-	r := newRoleRig(t, 10, finalAnswerPeriods)
-	r.connect()
-	refused := r.liveCopy(4, 3)
-	refused.data = []byte("not json")
-	dl := one[nativeclient.SendDeadLetter](t, r.run(r.live(refused)))
-	finalAnswerHold(t, r.rig, dl, listenerwire.CatchupRefusalNotNative, true)
-	seen := r.run(r.live(r.liveRole(roleCopy(11, 10))))
-	if d := one[nativeclient.Deliver](t, seen); d.Copy.MailboxSeq != 11 {
-		t.Fatalf("delivered %+v, want role copy 11 while own copy 4 is held", d.Copy)
-	}
-	one[nativeclient.SendReceipt](t, seen)
-	if v := r.view(); v.MailboxSeq != 3 {
-		t.Fatalf("session position %d crossed held copy 4, want 3", v.MailboxSeq)
-	}
-}

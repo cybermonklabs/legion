@@ -58,18 +58,9 @@ body: |-
   session it succeeds, is reported with its mailbox, stream identity and
   sequence, and passed once the host has answered; it changes no registration,
   view or stream identity. A `context_unknown` marker that names the reading
-  context holds all its deliveries, role mail included, until a tail check
-  answers. A view that starts again passes the context's own copies and markers
+  context holds all its deliveries until a tail check answers. A view that starts again passes the context's own copies and markers
   up to its saved `mailbox_seq` with no second call to the host.
-  It delivers a held role's copies in stored order with ordered role receipts,
-  and retires every context of a session that ends.
-  A refused role receipt acts by its reason: only `other_holder` and
-  `other_pair` end the hold; `not_owed` or a reason the library does not know
-  ends that receipt alone and passes a refused copy with no host call; and
-  `input_claimed` keeps the receipt pending, sends it again after
-  `Periods.Retry` and counts each answer (`CountInputClaimed`) with the copy's
-  age from its stored time, except in a scope change's old context, which
-  counts it as refused so it can hand the mailbox over.
+  The end of a session retires every context.
   Each context change, a registration, a follow, an unfollow or a retirement,
   draws one change id of 128 bits from the session's random source and keeps
   it for every retry, a lost answer, an `unavailable`, a reconnect, a recovery
@@ -135,8 +126,8 @@ body: |-
   request for the predecessors its answer covers. Each completed contiguous
   prefix is reported in the next tail check or inherited read: a copy is
   handled, durably dead-lettered, or excluded by an explicit `bad_request` or
-  `copy_not_found` answer. Exclusion creates no handled/refused record or role
-  receipt. Catch-up validates and writes the progress key, and neither
+  `copy_not_found` answer. Exclusion creates no handled or refused record.
+  Catch-up validates and writes the progress key, and neither
   `read_seq` nor `mailbox_seq` takes a predecessor's sequence.
   A predecessor's retention gap item is reported as a `retention`
   gap of that predecessor's mailbox at the item's sequence, and its progress
@@ -165,8 +156,7 @@ body: |-
   absent boundary activates at the registration marker in force, and an
   unavailable answer establishes no identity. Gap reports retain their kind
   and range and name the Dispatch issue state the host can reload, classified
-  from applied follows, never pending changes; role gaps name no reloadable
-  state. The list is a hint, not recovered mail.
+  from applied follows, never pending changes. The list is a hint, not recovered mail.
   `nativeclient.Start` runs that machine as a `Session` on a real connection:
   it dials through `natsdial` with the context's reply prefix as its inbox,
   confirms the context's position, read by its exact-key direct get, at the
@@ -175,25 +165,9 @@ body: |-
   request's own token as the answer that request expects, writes each position
   by a compare-and-set on the revision it holds, writes its presence, dials
   again after a lost connection on its own period, and ends or suspends the
-  session, every period on a clock its caller can hold. It holds a role from
-  its granted claim's canonical answer (`SessionConfig.Roles` and
-  `Session.HoldRole`) only for this session at its presence's client
-  instance, keeps the handled position and expiry floor apart, and reads each
-  role mailbox through the ordered role read on the context's connection,
-  giving the host none of a page's items until its answer has placed the
-  page's gap evidence among them in stored order.
+  session, every period on a clock its caller can hold.
   `presence.WriteOn` is `presence.Write` with the clock on which a write whose
   context carries no deadline arms nats.go's JetStream default timeout.
-  The ordered role read goes in pages on the role service's subject, each request carrying `RoleBuffer`'s frame bound and a byte bound within the role mailbox's live buffer less a reserve for live frames: the next page asks from where the mailbox's stored order is passed, a live frame that finds the reserve full is discarded and read past without restarting the read, a page that would ask from where the last one started waits `Periods.Retry`, and `NewMachine` refuses a buffer smaller than its page bounds plus its reserve or a byte bound below the largest role service frame.
-  Each hold of a role mailbox at a pair at which the context did not hold it,
-  at a session's start or through `Session.HoldRole`, reads the mailbox from
-  the claim's handled position to its tail; a hold at the held pair sends no
-  read. A reconnect and a new mailbox identity owe such a read too, and one that
-  a change of identity ends stays owed, also where the earlier identity comes
-  back. The tail is a page that brings no frame and ends where it was asked from,
-  so a page of gap evidence alone does not end the read. A page that lost a
-  frame, by the `frames` that its answer counts, gives the host nothing and is
-  asked for again.
   A scope change ends even while the agent's host holds a message back. The old
   context stops trying a message once the host's last answer for it is `wait` or
   an error, and the new context gets the message again where its access admits
@@ -203,10 +177,7 @@ body: |-
   waits for every earlier context that still owes session work, also where one
   between them never registered: an open host call, a report the host has not
   saved, and for at most two heartbeats a position write or a dead letter. A
-  role mailbox is handed over apart from session mail, once no copy of it is
-  with the host and its pending receipt is answered or two heartbeats have
-  passed. The host still gets one call of a role mailbox at a time where two
-  contexts of the session share it. A return to an earlier scope starts a new
+  return to an earlier scope starts a new
   run of its context after the earlier run's writes have ended, and after the
   final answer of a retirement that was already sent. The session's end
   still retires both at once. The end and a suspension start no other work,

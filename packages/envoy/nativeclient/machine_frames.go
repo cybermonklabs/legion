@@ -39,7 +39,6 @@ func (m *Machine) subscribe(c *contextState, now time.Time) {
 	if c.reg != nil || !c.registered {
 		m.register(c, now)
 	}
-	m.rolesReconnected(c, now)
 }
 
 // disconnect drops what went with the connection: the buffered frames, the requests in progress
@@ -89,7 +88,6 @@ func (m *Machine) disconnect(c *contextState) {
 		m.disarm(c, TimerRegistration)
 	}
 	m.disarm(c, TimerHeartbeat)
-	m.rolesDisconnected(c)
 }
 
 // take applies the frame-acceptance rule to one live message, and buffers the frame it takes.
@@ -114,10 +112,6 @@ func (m *Machine) take(c *contextState, header map[string][]string, data []byte)
 		for _, value := range values {
 			size += len(name) + len(value)
 		}
-	}
-	if f.Mailbox == native.MailboxKindRole {
-		m.takeRole(c, f, data, size)
-		return
 	}
 	if !native.AcceptFrameMailbox(f, native.FrameAcceptanceContext{Session: m.session}) && !c.inheritedFrame(&f) {
 		m.count(c, CountWrongMailbox, f.Subject)
@@ -197,7 +191,7 @@ func (m *Machine) replayOf(c *contextState, header map[string][]string, f *nativ
 // native.ReadOrigin reads from the frame alone; the permanent refusal it takes its place with, a
 // family copy the host must not see, a body that is no envelope of a format the library reads, or
 // an envelope whose source native.PublisherSourceAllowed refuses on the frame's
-// Envoy-Origin-Subject, which fan-out or the role service wrote, never on the envelope's topic,
+// Envoy-Origin-Subject, which fan-out wrote, never on the envelope's topic,
 // which its publisher wrote; or, for an envelope whose format is above that, the copy that waits
 // for a newer reader.
 func (m *Machine) decodeCopy(f *native.Frame, data []byte) (*Copy, *deadLetter, *NewerFormatCopy) {
@@ -385,7 +379,6 @@ func (m *Machine) decide(c *contextState, id string, sentAt uint64, restored *ui
 		i++
 	}
 	c.held = id
-	m.decideRoles(c, id, sentAt)
 	if restored != nil {
 		c.restored = restoreBound{stream: id, through: *restored}
 	}

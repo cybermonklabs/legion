@@ -23,8 +23,7 @@ import (
 // A context's work runs one item at a time, in order: one copy or gap is with the host, or one
 // position write is in flight, and the next waits for it. So a receipt is durable before the next
 // message counts as received, and a reset of the view (a new registration, a replaced stream)
-// never meets a copy of the view it replaces. Each role mailbox the context holds runs its own
-// items the same way, beside the context's, and its receipts one at a time (machine_roles.go).
+// never meets a copy of the view it replaces.
 
 const (
 	// DefaultHeartbeat is the tail check's period when Periods.Heartbeat is zero.
@@ -35,12 +34,6 @@ const (
 	DefaultBufferBytes  = 64 << 20
 	// DefaultReadBound is the catch-up service's D default.
 	DefaultReadBound = 5 * time.Minute
-	// DefaultRoleAnswer is Periods.RoleAnswer when it is zero.
-	DefaultRoleAnswer = 10 * time.Second
-	// DefaultRolePageFrames and DefaultRolePageBytes are the bounds of each page of an ordered role
-	// read when RoleBuffer's are zero: the most frames a request may name, and 16 MiB.
-	DefaultRolePageFrames = native.StoredReadPageMaxItems
-	DefaultRolePageBytes  = 16 << 20
 
 	// repeatsFlush is how soon a raised repeats count is durable with no later mail.
 	repeatsFlush = time.Second
@@ -81,8 +74,6 @@ type Config struct {
 	// in the stream for the next read instead.
 	BufferFrames int
 	BufferBytes  int
-	// RoleBuffer bounds each role mailbox's live buffer and the pages of its ordered role read.
-	RoleBuffer RoleBuffer
 	// NewRequestID draws the request id of each catch-up service request: 32 lowercase hex
 	// characters of 128 random bits.
 	NewRequestID func() string
@@ -107,40 +98,6 @@ type ContextConfig struct {
 	// with none, which the machine registers before it reads. Its Activated counts only where the
 	// start's first registered tail answer names its mailbox_stream_id and its registration pair.
 	Position *native.NativePosition
-	// Roles are the role leases the context holds, whose role mailboxes it reads.
-	Roles []HeldRole
-}
-
-// RoleBuffer is each role mailbox's live buffer: its capacity, the bounds of each page of its
-// ordered role read, which every request carries, and the reserve it keeps for live frames while
-// it reads. A page's frames are held apart from the live frames. While the mailbox reads, a live
-// frame that finds the reserve full is discarded, displaces no frame of the page and restarts
-// nothing: the read goes on past its sequence, since the copy stays stored. While it reads
-// nothing, a live frame that finds the capacity full is discarded with every frame the buffer
-// holds, and the mailbox reads past them. NewMachine refuses a capacity smaller than the page's
-// bounds plus the reserve, and page bounds a request cannot carry.
-type RoleBuffer struct {
-	// Frames and Bytes are the capacity. Zero is DefaultBufferFrames and DefaultBufferBytes.
-	Frames int
-	Bytes  int
-	// PageFrames is each page's frame bound, from 1 to native.StoredReadPageMaxItems, and zero is
-	// DefaultRolePageFrames. PageBytes is its byte bound, from native.RoleServiceFrameMaxBytes, so
-	// that every page holds a frame, to native.JSONSequenceMax, and zero is DefaultRolePageBytes.
-	PageFrames int
-	PageBytes  int
-	// ReserveFrames and ReserveBytes are the reserve. Zero is the capacity less the page's bound.
-	ReserveFrames int
-	ReserveBytes  int
-}
-
-// HeldRole is a role lease a context holds: the role the claim request named, and the granted
-// claim's answer (listenerwire.DecodeRoleClaimAnswer), whose holder is the machine's session. The
-// answer carries no role of its own. Each project of the answer names one role mailbox,
-// native.RoleMailboxSubject(project, role), with its handled position and its expiry floor; an
-// answer with no project holds no mailbox.
-type HeldRole struct {
-	Role  string
-	Claim listenerwire.RoleClaimAnswer
 }
 
 // Periods are the machine's waits.
@@ -154,10 +111,6 @@ type Periods struct {
 	// answers wait or error, a position write or a request that failed), and the least wait an
 	// answer's retry_after_ms can ask for. Zero is DefaultRetry.
 	Retry time.Duration
-	// RoleAnswer is the wait for a role receipt's or a lease read's answer: a receipt with no
-	// answer after it has an unknown result, which a lease read resolves, and a lease read with
-	// none is read again. Zero is DefaultRoleAnswer.
-	RoleAnswer time.Duration
 }
 
 // RetentionRule is the catch-up service's rule for a session mailbox's retention gap: a read that
@@ -182,7 +135,6 @@ type Machine struct {
 	retention    RetentionRule
 	bufferFrames int
 	bufferBytes  int
-	roleBuffer   RoleBuffer
 	newRequestID func() string
 	newChangeID  func() (string, error)
 	contexts     map[string]*contextState
@@ -193,13 +145,11 @@ type Machine struct {
 	// armed is the time each armed timer is set for.
 	armed map[Timer]time.Time
 	out   []Effect
-	// tickets is the session's one ticket counter (ticket), of every host call of every context
-	// and role mailbox, writes its one counter of position writes, and attempts its one counter of
-	// role receipts and lease reads, so an answer names one call, write or attempt however many
-	// runs of one context id the session held.
-	tickets  uint64
-	writes   uint64
-	attempts uint64
+	// tickets is the session's one ticket counter (ticket), of every host call of every context,
+	// and writes its one counter of position writes, so an answer names one call or write however
+	// many runs of one context id the session held.
+	tickets uint64
+	writes  uint64
 
 	// moves are the old contexts of the scope changes in progress, in the order they began.
 	moves []*contextState
@@ -213,7 +163,7 @@ type Machine struct {
 }
 
 // lossCheck is the state of the tail check that follows the context's own context_unknown marker
-// (markerTold). While it is open, the context gives the host no message and no role report.
+// (markerTold). While it is open, the context gives the host nothing.
 type lossCheck uint8
 
 const (
@@ -310,13 +260,6 @@ type contextState struct {
 	writing     *write
 	writeHold   bool
 	writeQueued bool
-
-	// roles are the role leases the context holds, by role name in order. released are the role
-	// mailboxes a claim no longer names whose host call is still out: its answer moves nothing,
-	// and until it comes no context reads the mailbox or gives the host an item of it (handingOver,
-	// roleCallOpen).
-	roles    []*roleState
-	released []*roleMailbox
 
 	// successor is, for a context a scope change stops, the next context the session moved to
 	// (leaving), and predecessor, for a new context, the one before it that the machine still holds.
@@ -457,9 +400,8 @@ const (
 )
 
 // entry is one buffered frame, or a gap a read's answer named (frame zero, gap set) among a read's
-// frames. A copy frame holds its copy, the permanent refusal it takes its place with, whose reason
-// and detail a role copy's refusal receipt carries, or, for a newer envelope format, the copy that
-// waits for a newer reader.
+// frames. A copy frame holds its copy, the permanent refusal it takes its place with, or, for a
+// newer envelope format, the copy that waits for a newer reader.
 type entry struct {
 	frame   native.Frame
 	copy    *Copy
@@ -489,9 +431,8 @@ func (e *entry) isCopy() bool {
 	return e.copy != nil || e.refusal != nil || e.newer != nil
 }
 
-// frameBuffer is a buffer of entries in arrival order, a context's or a role mailbox's. frames and
-// bytes measure its frames against the machine's bounds; a gap a read's answer placed among them
-// counts in neither.
+// frameBuffer is a buffer of entries in arrival order. frames and bytes measure its frames against
+// the machine's bounds; a gap a read's answer placed among them counts in neither.
 type frameBuffer struct {
 	buf    []*entry
 	frames int
@@ -585,17 +526,12 @@ func NewMachine(cfg Config) (*Machine, error) {
 		return nil, errors.New("nativeclient: a buffer bound is negative")
 	}
 	bufferFrames, bufferBytes := cmp.Or(cfg.BufferFrames, DefaultBufferFrames), cmp.Or(cfg.BufferBytes, DefaultBufferBytes)
-	roleBuffer, err := roleBufferWithDefaults(cfg.RoleBuffer)
-	if err != nil {
-		return nil, err
-	}
 	m := &Machine{
 		session:      cfg.Session,
 		periods:      periods,
 		retention:    retention,
 		bufferFrames: bufferFrames,
 		bufferBytes:  bufferBytes,
-		roleBuffer:   roleBuffer,
 		newRequestID: cfg.NewRequestID,
 		newChangeID:  cfg.NewChangeID,
 		contexts:     make(map[string]*contextState, len(cfg.Contexts)),
@@ -609,26 +545,18 @@ func NewMachine(cfg Config) (*Machine, error) {
 		if _, dup := m.contexts[c.id]; dup {
 			return nil, fmt.Errorf("nativeclient: context %s is named twice", c.id)
 		}
-		for _, r := range c.roles {
-			for _, mb := range r.mailboxes {
-				if other := m.roleMailboxHolder(c, mb.subject); other != nil {
-					return nil, fmt.Errorf("nativeclient: role mailbox %s is held by contexts %s and %s", mb.subject, other.id, c.id)
-				}
-			}
-		}
 		m.contexts[c.id] = c
 	}
 	return m, nil
 }
 
 func withDefaults(p Periods) (Periods, error) {
-	if p.Heartbeat < 0 || p.CatchupAnswer < 0 || p.Retry < 0 || p.RoleAnswer < 0 {
+	if p.Heartbeat < 0 || p.CatchupAnswer < 0 || p.Retry < 0 {
 		return p, errors.New("nativeclient: a period is negative")
 	}
 	p.Heartbeat = cmp.Or(p.Heartbeat, DefaultHeartbeat)
 	p.CatchupAnswer = cmp.Or(p.CatchupAnswer, DefaultCatchupAnswer)
 	p.Retry = cmp.Or(p.Retry, DefaultRetry)
-	p.RoleAnswer = cmp.Or(p.RoleAnswer, DefaultRoleAnswer)
 	return p, nil
 }
 
@@ -640,29 +568,6 @@ func retentionWithDefaults(r RetentionRule) (RetentionRule, error) {
 	r.ReadBound = cmp.Or(r.ReadBound, DefaultReadBound)
 	r.ClockSkew = cmp.Or(r.ClockSkew, contracts.ClockSkewBound)
 	return r, nil
-}
-
-// roleBufferWithDefaults is b with its defaults, or an error naming a bound that leaves a page no
-// room beside the reserve, or that a request cannot carry.
-func roleBufferWithDefaults(b RoleBuffer) (RoleBuffer, error) {
-	if b.Frames < 0 || b.Bytes < 0 || b.PageFrames < 0 || b.PageBytes < 0 || b.ReserveFrames < 0 || b.ReserveBytes < 0 {
-		return b, errors.New("nativeclient: a role buffer bound is negative")
-	}
-	b.Frames, b.Bytes = cmp.Or(b.Frames, DefaultBufferFrames), cmp.Or(b.Bytes, DefaultBufferBytes)
-	b.PageFrames, b.PageBytes = cmp.Or(b.PageFrames, DefaultRolePageFrames), cmp.Or(b.PageBytes, DefaultRolePageBytes)
-	if b.PageFrames > native.StoredReadPageMaxItems {
-		return b, fmt.Errorf("nativeclient: a role page's frame bound %d is above %d", b.PageFrames, native.StoredReadPageMaxItems)
-	}
-	if b.PageBytes < native.RoleServiceFrameMaxBytes || int64(b.PageBytes) > native.JSONSequenceMax {
-		return b, fmt.Errorf("nativeclient: a role page's byte bound %d is not from the largest role service frame, %d, to %d", b.PageBytes, native.RoleServiceFrameMaxBytes, int64(native.JSONSequenceMax))
-	}
-	b.ReserveFrames = cmp.Or(b.ReserveFrames, max(b.Frames-b.PageFrames, 0))
-	b.ReserveBytes = cmp.Or(b.ReserveBytes, max(b.Bytes-b.PageBytes, 0))
-	if b.Frames < b.PageFrames+b.ReserveFrames || b.Bytes < b.PageBytes+b.ReserveBytes {
-		return b, fmt.Errorf("nativeclient: a role mailbox's live buffer of %d frames and %d bytes is smaller than its page bound of %d frames and %d bytes plus its reserve of %d frames and %d bytes",
-			b.Frames, b.Bytes, b.PageFrames, b.PageBytes, b.ReserveFrames, b.ReserveBytes)
-	}
-	return b, nil
 }
 
 func newContextState(sid string, cc ContextConfig) (*contextState, error) {
@@ -684,16 +589,6 @@ func newContextState(sid string, cc ContextConfig) (*contextState, error) {
 			return nil, err
 		}
 		c.registered = true
-	}
-	for _, h := range cc.Roles {
-		if c.role(h.Role) != nil {
-			return nil, fmt.Errorf("nativeclient: context %s holds role %q twice", cc.ID, h.Role)
-		}
-		r, err := newRoleState(sid, h)
-		if err != nil {
-			return nil, fmt.Errorf("nativeclient: context %s: %w", cc.ID, err)
-		}
-		c.addRole(r)
 	}
 	return c, nil
 }
@@ -822,18 +717,6 @@ func (m *Machine) Step(in Input) []Effect {
 		} else {
 			m.count(c, CountStaleAnswer, "saved source")
 		}
-	case RoleHeld:
-		m.roleHeld(c, in.Role)
-	case RoleCatchupAnswer:
-		if mb := c.roleReadOf(in.Answer.Request); mb != nil {
-			m.roleReadAnswer(c, mb, now, in.Answer)
-		} else {
-			m.count(c, CountStaleAnswer, roleReadDetail)
-		}
-	case ReceiptAnswer:
-		m.receiptAnswer(c, now, in)
-	case LeaseAnswer:
-		m.leaseAnswer(c, now, in)
 	case TimerFired:
 		m.timerFired(c, now, in.Timer)
 	}
@@ -933,23 +816,10 @@ func (c *contextState) handling(ticket uint64) bool {
 // hostBusy says a host call of the context's own is outstanding: the copy or gap with the host
 // that it has not answered yet, the recovery report that overlaps a Handle, or the question over a
 // missing head. It is the one test of an outstanding host call: handling one item at a time (idle),
-// a redelivery, a scope change's steps and the session's end read it, and with roles
-// (rolesBusy) the role mailboxes' too.
+// a redelivery, a scope change's steps and the session's end read it.
 func (c *contextState) hostBusy(beside *item) bool {
 	it := c.item
 	return it != nil && it != beside && it.refusal == nil && !c.hostWaiting || c.question != 0 || c.overlap != nil
-}
-
-// rolesBusy says a host call of one of the context's role mailboxes is outstanding.
-func (c *contextState) rolesBusy() bool {
-	for _, r := range c.roles {
-		for _, mb := range r.mailboxes {
-			if mb.hostBusy() {
-				return true
-			}
-		}
-	}
-	return len(c.released) > 0
 }
 
 // emit hands effect e to the driver, and says whether it did. While the session ends it is the one
@@ -1036,10 +906,6 @@ func (m *Machine) timerFired(c *contextState, now time.Time, t Timer) {
 	if m.ending && t.Kind != TimerRetirement && t.Kind != TimerWrite && t.Kind != TimerRepeats {
 		// The session's end keeps the retirements and the position writes in flight; every other
 		// wait ends with it.
-		return
-	}
-	if t.Mailbox != "" {
-		m.roleTimerFired(c, now, t)
 		return
 	}
 	switch t.Kind {

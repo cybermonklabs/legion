@@ -50,9 +50,7 @@ func (m *Machine) heartbeat(c *contextState, now time.Time) {
 }
 
 // tailAnswer takes a tail request's answer, whose restored_through, for a new mailbox identity,
-// is restored (nil for none). The first registered answer since the live subscription was confirmed
-// starts the role reads the connection owes, whatever the request's purpose (readRoles). A
-// registration refused registration_moved takes the registration in force a request sent after that
+// is restored (nil for none). A registration refused registration_moved takes the registration in force a request sent after that
 // refusal names as its answer (inForce), and one sent before it is followed by another check. The
 // first one after a start is compared with the start's record: another pair is taken before
 // anything is read (takePair), since no marker of that pair need ever be stored.
@@ -86,7 +84,6 @@ func (m *Machine) tailAnswer(c *contextState, now time.Time, ans listenerwire.Ca
 	if r.PredecessorMail {
 		c.inherited.wanted = true
 	}
-	m.readRoles(c)
 	if t.recheck {
 		c.recheckOwed = false
 		m.rechecked(c)
@@ -800,10 +797,6 @@ func (m *Machine) requestFailed(c *contextState, now time.Time, verb listenerwir
 			m.closeAttempt(c)
 			c.readHold = true
 			m.arm(c, TimerCatchup, retryAt)
-			return
-		}
-		if mb := c.roleReadOf(id); mb != nil {
-			m.roleReadFailed(c, mb, retryAt)
 			return
 		}
 	case listenerwire.CatchupVerbInherited:

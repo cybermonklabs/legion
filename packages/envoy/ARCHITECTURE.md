@@ -62,14 +62,11 @@ The four share one module, which pins their dependency versions, and one image; 
   The host alone says when a message is finished, and the library ends no wait by age.
   The host's record of a message is durable before the context's position passes the message.
   So before the first `Handle` of a start the library gives the host the source place of the saved position, and a place that the host's record lacks shows the host that an older conversation was put back.
-  A context's session mail is one lane and each role mailbox it holds is another, and what one lane waits for holds up no other lane.
-  There are three exceptions.
-  A stored marker that says the context's own registration was lost holds every lane until the tail check that follows it.
-  A message in a newer format than the library reads stops every lane of its context until a newer library runs.
-  A start holds every lane's messages until the host has taken the saved source place, which a start with no saved position learns from its first position write.
-  A change of scope waits at most two heartbeats for a write, a dead letter or a receipt that an earlier context owes, since each names a finished message that is safe to meet again; an open host call and a report that the host has not saved have no limit, because both wait for the host alone.
-  The contexts of a session share a role mailbox by what each wants to do there: a read or a new message waits until every other context has finished its work there, a report or a message given again waits only for another open host call of that mailbox, and a receipt waits for no other context.
-  Their order decides nothing, because a return to an earlier scope can make one context both the first and the last.
+  A context gives the host one message or report at a time, in stored order.
+  A stored marker that says the context's own registration was lost holds its mail until the tail check that follows it.
+  A message in a newer format than the library reads stops its context until a newer library runs.
+  A start holds its messages until the host has taken the saved source place, which a start with no saved position learns from its first position write.
+  A change of scope waits at most two heartbeats for a write or a dead letter that an earlier context owes, since each names a finished message that is safe to meet again; an open host call and a report that the host has not saved have no limit, because both wait for the host alone.
   A message that the host still holds back does not delay the change: the new context gets it again, from the stream or from the earlier context's held copies where the new access admits it.
   One run of a context writes its position record at a time, so a return to an earlier scope starts a new run only once the earlier run writes no more.
   A gap marker from another mailbox of the session, or from an ended session it succeeds, is told to the host and then passed; it never starts a rebuild, a registration or a new view.

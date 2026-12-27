@@ -26,11 +26,6 @@ func TestGoVAfterCrashEachHandleCallGivesTheStoredTimeInTheMachine(t *testing.T)
 			r.live(r.catchCopy(id, inheritedMailbox(t, r, "predecessor"), 20, 0))
 			return inheritedResult(r, id, []native.PredecessorSeq{{Session: "predecessor", LastSeq: 20}}, "predecessor0")
 		}},
-		{"a role's", 11, func(t *testing.T) []nativeclient.Effect {
-			r := newRoleRig(t, 10)
-			r.connect()
-			return r.live(r.liveRole(roleCopy(11, 10)))
-		}},
 		{"an operator's replay", 4, func(t *testing.T) []nativeclient.Effect {
 			r := newRig(t, activatedAt(5))
 			r.settle()

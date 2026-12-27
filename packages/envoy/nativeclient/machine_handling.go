@@ -18,12 +18,11 @@ import (
 // makes durable within a second. A refused copy takes its turn the same way, with its dead letter in
 // place of the host.
 
-// pump moves the context, and each role mailbox it holds, as far as their state allows, then sends
-// the reads they wait for, the change in progress and the dead letter in progress. A context a scope
-// change stops only finishes its item, reports a stream_replaced gap it owes and sends the receipts
-// its role mailboxes owe, and while it retires it takes its notices, so a retirement refused retired
-// or unknown shows its gap and takes its registration again. At the session's end no context takes
-// or sends anything new.
+// pump moves the context as far as its state allows, then sends the read it waits for, the change
+// in progress and the dead letter in progress. A context a scope change stops only finishes its
+// item and reports a stream_replaced gap it owes, and while it retires it takes its notices, so a
+// retirement refused retired or unknown shows its gap and takes its registration again. At the
+// session's end no context takes or sends anything new.
 func (m *Machine) pump(c *contextState, now time.Time) {
 	if m.ending {
 		return
@@ -37,14 +36,12 @@ func (m *Machine) pump(c *contextState, now time.Time) {
 				break
 			}
 		}
-		m.pumpRoles(c, now)
 		if !c.formatWaiting {
 			m.sendInherited(c, now)
 			m.sendRead(c, now)
 		}
 		m.sendChange(c, now)
 	} else {
-		m.pumpRoles(c, now)
 		for c.idle() && (c.replaceQueued || c.retiring != nil && len(c.notices) > 0) {
 			m.takeNotice(c, now)
 		}
@@ -134,14 +131,10 @@ func (m *Machine) next(c *contextState, now time.Time) bool {
 	return false
 }
 
+// awaitsSource says entry i is a copy, which goes to the host only once it has taken the start's
+// saved source place. A gap does not wait for it.
 func (c *contextState) awaitsSource(i int) bool {
-	return i >= 0 && c.holdsForSource(c.buf[i])
-}
-
-// holdsForSource says e is a copy, which goes to the host only once it has taken the start's saved
-// source place. A gap does not wait for it.
-func (c *contextState) holdsForSource(e *entry) bool {
-	return !c.source.told && e.copy != nil
+	return !c.source.told && i >= 0 && c.buf[i].copy != nil
 }
 
 func (m *Machine) keep(c *contextState, e *entry) {
@@ -521,7 +514,7 @@ func markedPair(f *native.Frame) (native.ContextRetirementPair, bool) {
 	return native.ContextRetirementPair{Seq: src.Seq, Stream: stream}, err == nil
 }
 
-// hostAnswer takes the host's answer for the item with it, the context's or a role mailbox's.
+// hostAnswer takes the host's answer for the item with it.
 // applied passes a copy as handled; already_applied passes it as a repeat and raises repeats; a
 // gap passes with outcome gap; a replay's copy and a held copy of an earlier stream identity pass
 // nothing. wait and error move nothing, and the same item goes to the host again after
@@ -539,11 +532,6 @@ func (m *Machine) hostAnswer(c *contextState, now time.Time, ticket uint64, outc
 				m.arm(c, TimerQuestion, now.Add(m.periods.Retry))
 			}
 		}
-		return
-	}
-	if mb := c.roleItemOf(ticket); mb != nil {
-		m.roleHostAnswer(c, mb, now, outcome)
-		m.roleCallReturned(c, mb, now)
 		return
 	}
 	it := c.item

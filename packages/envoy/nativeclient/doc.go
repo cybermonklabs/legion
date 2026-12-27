@@ -2,29 +2,9 @@
 // a session connects to NATS directly in the session account, takes only the frames that pass the
 // frame-acceptance rule, reads what it missed through the catch-up service, hands each message to
 // its host with its verified origin, dead-letters each copy it refuses permanently, and commits
-// each receipt to the context's position in envoy_session_positions. The machine also reads each
-// role mailbox a context holds in stored order, shows the host each gap in it, and sends the role
-// service each role receipt, one at a time, a refused role copy's as a refusal receipt, whose dead
-// letter the role service stores. A Session takes a role from its granted claim's canonical answer
-// (SessionConfig.Roles, Session.HoldRole), reads the role's frames on the context's live subject
-// with no role subscription, and reads a role mailbox in order through the ordered role read on the
-// context's connection, page by page within its RoleBuffer, giving the host nothing of a page
-// before that page's answer. Each hold of a mailbox at a pair at which the context did not hold it
-// reads the mailbox to its tail from the handled position the claim answer names, and so does each
-// reconnect and each new mailbox identity, from where the mailbox's stored order is passed.
-// An unavailable role page releases none of its frames or gaps and keeps that read owed.
-// Its retry starts from the then-current released head under a new request id, after at least
-// retry_after_ms and Periods.Retry. The full integer interval is retained across timer arms bounded
-// by the largest whole milliseconds a time.Duration holds. A disconnect keeps a known unavailable
-// wait, including its current deadline and remaining arms, until it elapses or a new pair or stream
-// identity ends that traversal.
-// It moves the session from one context to another in the scope change's order. The new context reads
-// a role mailbox that both hold, and takes its messages, once the old one has no host call of it open,
-// no report of it that the host has not saved, and no receipt for it owed. The first two wait for the
-// host without a limit. A receipt is owed until its answer, a newer claim, the old connection's end or
-// two Periods.Heartbeat since the change. The session has one host call of a role mailbox open at a
-// time, in whichever context, and a receipt waits for no other context. It retires every context when
-// the session itself ends.
+// each receipt to the context's position in envoy_session_positions. It moves
+// the session from one context to another in the scope change's order, and retires every context
+// when the session itself ends.
 //
 // Its core is Machine, the client state machine of a session's native contexts. The machine does
 // no I/O: whatever drives it feeds it Inputs, each stamped with the moment it happened, and carries
@@ -57,7 +37,7 @@
 // Registration, rebuild_complete and term markers account for their place without handling mail;
 // activation still requires the matching registration marker above the saved floor and restore bound.
 // Gap.ReloadableIssueState names current Dispatch issue state from the context's applied follows.
-// It is a reload hint, not recovered mail; a role mailbox's gap has no such state.
+// It is a reload hint, not recovered mail.
 //
 // A tail check or a registration that meets a missing, lost or retired head is answered with a
 // challenge. The machine reports the challenge's gap to the host first, keyed by its binding's
@@ -71,15 +51,14 @@
 // disconnect or session end; it needs no later request. A copy whose envelope's source
 // native.PublisherSourceAllowed refuses on its Envoy-Origin-Subject is refused permanently as
 // forged_source.
-// Before the first Handle of each context start, including role delivery, Host.SavedSourcePlace
+// Before the first Handle of each context start, Host.SavedSourcePlace
 // receives the saved source position or nil and must return. Until it has, the machine keeps every
 // copy in its queues, so a barrier or a change that comes meanwhile applies to it. The notification
 // runs off the owner loop, takes the session's cancellable context, has no answer or retry, and is
-// not repeated on a reconnect or view restart. Session copies, including predecessor copies, carry
-// Copy.Source; role copies carry nil. The host records each session copy's source even for
-// already-applied mail.
+// not repeated on a reconnect or view restart. Every copy, a predecessor's too, carries
+// Copy.Source, and the host records it even for already-applied mail.
 // After accepting a stored context_unknown marker naming the reading context itself, the machine
-// stops session and role delivery and checks the tail immediately. A registered answer resumes
+// stops delivery and checks the tail immediately. A registered answer resumes
 // without another registration or view restart; a challenge follows report-before-registration
 // recovery. Markers naming another context or an ended session impose no such barrier.
 //
@@ -115,7 +94,7 @@
 //
 // A message that the host holds back does not hold up a change of scope. The old context ends its
 // open host calls and unsaved reports, and for at most two Periods.Heartbeat its owed position
-// writes, dead letters and role receipts; a message whose last answer is wait or an error stays
+// writes and dead letters; a message whose last answer is wait or an error stays
 // unhandled and goes to the new context. An accepted, unfinished copy is kept over a lost
 // connection, a new start of the view and a change of scope until the view brings it again or
 // passes its place. It then goes to the host in stored order, where the new context's access and the

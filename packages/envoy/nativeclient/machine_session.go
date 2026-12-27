@@ -66,8 +66,6 @@ func (m *Machine) changeScope(in ChangeScope) {
 		why = "context " + in.From + " is already leaving"
 	case m.ending:
 		why = "the session is ending"
-	case len(in.To.Roles) > 0:
-		why = "a scope change names no role"
 	case to != nil && (!to.leaving() || to.returning != nil):
 		why = "context " + in.To.ID + " is held already"
 	}
@@ -96,8 +94,6 @@ func (m *Machine) changeScope(in ChangeScope) {
 	prev.successor, n.predecessor = n, prev
 	if pending == nil {
 		m.leave(o, in.Now)
-	} else {
-		m.stopRoles(o, in.Now)
 	}
 	if to == nil {
 		m.contexts[n.id] = n
@@ -136,7 +132,6 @@ func (m *Machine) leave(o *contextState, now time.Time) {
 	m.endInherited(o)
 	o.frameBuffer = frameBuffer{}
 	o.gapQueued, o.lossCheck = false, lossChecked
-	m.stopRoles(o, now)
 	if !o.subscribed {
 		m.expireStorage(o)
 	}
@@ -243,7 +238,7 @@ func (m *Machine) moveScopes(now time.Time) {
 			m.resume(o)
 			m.pumpLatest(n, now)
 			continue
-		case o.returning == nil && retired && m.handedOver(o, true):
+		case o.returning == nil && retired:
 			m.emit(Close{Context: o.id})
 			m.drop(o)
 			m.pumpLatest(n, now)
@@ -251,7 +246,7 @@ func (m *Machine) moveScopes(now time.Time) {
 		}
 		i++
 		m.pumpLatest(n, now)
-		if !owes && o.returning == nil && o.retiring == nil && n.registered && m.handedOver(o, false) {
+		if !owes && o.returning == nil && o.retiring == nil && n.registered {
 			o.retiring = &retirement{}
 			m.retire(o, now)
 		}
@@ -259,19 +254,15 @@ func (m *Machine) moveScopes(now time.Time) {
 }
 
 func (m *Machine) pumpLatest(n *contextState, now time.Time) {
-	if c := m.contexts[n.id]; c == n {
+	if m.contexts[n.id] == n {
 		m.pump(n, now)
-	} else {
-		m.pumpRoles(c, now)
 	}
 }
 
 func (m *Machine) resume(o *contextState) {
 	n := o.returning
-	m.disarmContext(o, false)
+	m.disarmContext(o)
 	m.forget(o)
-	n.roles, n.released, n.arrivals = o.roles, o.released, o.arrivals
-	m.settleRoles(n)
 	m.contexts[n.id] = n
 	m.emit(ResumeContext{Context: n.id})
 }
@@ -358,21 +349,19 @@ func (m *Machine) retirementAnswer(c *contextState, now time.Time, ans Retiremen
 
 // drop takes a context out of the machine, with its timers.
 func (m *Machine) drop(c *contextState) {
-	m.disarmContext(c, true)
+	m.disarmContext(c)
 	m.forget(c)
 	delete(m.contexts, c.id)
 }
 
-func (m *Machine) disarmContext(c *contextState, roles bool) {
+func (m *Machine) disarmContext(c *contextState) {
 	var timers []Timer
 	for t := range m.armed {
-		if t.Context == c.id && (roles || t.Mailbox == "") {
+		if t.Context == c.id {
 			timers = append(timers, t)
 		}
 	}
-	slices.SortFunc(timers, func(a, b Timer) int {
-		return cmp.Or(cmp.Compare(a.Kind, b.Kind), cmp.Compare(a.Mailbox, b.Mailbox))
-	})
+	slices.SortFunc(timers, func(a, b Timer) int { return cmp.Compare(a.Kind, b.Kind) })
 	for _, t := range timers {
 		m.disarmTimer(t)
 	}
@@ -403,8 +392,8 @@ func (m *Machine) endSession(now time.Time) {
 		var change string
 		if rt := c.retiring; rt != nil {
 			if rt.done {
-				// A retired old context stays open only to hand over role work, which the end
-				// does not wait for: it retires nothing again.
+				// A retired old context stays open only for its last work, which the end does not
+				// wait for: it retires nothing again.
 				continue
 			}
 			if rt.id != "" {
@@ -429,7 +418,7 @@ func (m *Machine) halt(c *contextState) {
 	c.recheckOwed = false
 }
 
-// finishEnd closes the session's connection once no host call of any context or role mailbox is
+// finishEnd closes the session's connection once no host call of any context is
 // outstanding (hostBusy) and every position write the end let finish is durable: none is in
 // flight, held for its retry or queued behind another. At the session's end it waits too for
 // every context's retirement's final answer and reports the end first; a suspension retires
@@ -439,7 +428,7 @@ func (m *Machine) finishEnd() {
 		return
 	}
 	for _, c := range m.contexts {
-		if !m.suspended && !c.retiring.done || c.hostBusy(nil) || c.rolesBusy() || c.writing != nil || c.writeQueued || m.isArmed(c, TimerRepeats) {
+		if !m.suspended && !c.retiring.done || c.hostBusy(nil) || c.writing != nil || c.writeQueued || m.isArmed(c, TimerRepeats) {
 			return
 		}
 	}

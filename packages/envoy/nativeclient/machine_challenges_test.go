@@ -564,61 +564,6 @@ func TestTheInvariantCheckerKeepsTheReportedChallengeThroughAnEarlierChecksAnswe
 	}
 }
 
-// A context restarted at its position holds role architect, whose role copy 15 is stored above the
-// handled position 10. Its connect tail check meets a lost head, the host applies its report, and
-// catch-up refuses the registration that acknowledges the head registration_moved. The tail check
-// the refusal sends answers registered: the first answer since the subscription that names the
-// identity, so the role mailbox reads what the connection missed, and copy 15 reaches the host
-// with no later frame. A heartbeat's tail check after that read starts no other role read.
-// Catches: a machine that starts the connection's role read only on a connect tail check's
-// answer, one that drops it at the challenge, and one that reads every role mailbox again on each
-// registered tail answer.
-func TestARoleCopyStoredBeforeAChallengedConnectReachesTheHostAfterRegistrationMoved(t *testing.T) {
-	t.Parallel()
-	r := newRoleRig(t, 10)
-	r.items = []stored{roleCopy(15, 10)}
-	head := bindingOf(t, r.ctx, native.ContextChallengeUnknown, lostState, r.now)
-	report := oneAt[nativeclient.ReportGap](t, "the report of the lost head", r.challengeTail(r.ctx, r.subscribe(), head))
-	reg := oneAt[nativeclient.SendRegistration](t, "the registration that acknowledges the lost head", r.host(report.Ticket, nativeclient.HostApplied)).Request
-	recheck := oneAt[nativeclient.SendTail](t, "the tail check registration_moved sends", r.movedRegistration(r.ctx, reg)).Request.RequestID
-	r.tailed(recheck, streamA)
-	if v := r.view(); !v.Registered || v.Held != streamA {
-		t.Fatalf("precondition: view %+v after the tail check named the registration in force; want it registered holding %s", v, streamA)
-	}
-	r.wantShown("copy 15")
-
-	r.now = r.now.Add(nativeclient.DefaultHeartbeat)
-	beat := oneAt[nativeclient.SendTail](t, "the heartbeat's tail check", r.fire(nativeclient.TimerHeartbeat, r.now)).Request.RequestID
-	if reads := all[nativeclient.SendRoleCatchup](r.tailed(beat, streamA)); len(reads) != 0 {
-		t.Fatalf("the heartbeat's tail check answered registered after the role mailbox read what the connection missed, and the context sent role reads %+v; want none", reads)
-	}
-}
-
-// A context that holds a role meets a lost head at its connect tail check. It subscribes again
-// while the acknowledged registration is out, so its new connect check goes before catch-up refuses
-// that registration registration_moved, and answers registered after the refusal; the check goes
-// again, and once that one is answered the role copy stored before the subscription reaches the
-// host once. Catches: a machine that starts no role read while it recovers the registration that
-// catch-up refused, though a tail answer named the identity.
-func TestARoleCopyReachesTheHostWhenACheckSentBeforeRegistrationMovedAnswers(t *testing.T) {
-	t.Parallel()
-	r := newRoleRig(t, 10)
-	r.items = []stored{roleCopy(15, 10)}
-	head := bindingOf(t, r.ctx, native.ContextChallengeUnknown, lostState, r.now)
-	report := one[nativeclient.ReportGap](t, r.challengeTail(r.ctx, r.subscribe(), head))
-	one[nativeclient.SendRegistration](t, r.host(report.Ticket, nativeclient.HostApplied))
-	back := r.step(nativeclient.Subscribed{Now: r.now, Context: r.ctx})
-	early := one[nativeclient.SendTail](t, back).Request.RequestID
-	reg := one[nativeclient.SendRegistration](t, back).Request
-	none[nativeclient.SendTail](t, r.movedRegistration(r.ctx, reg))
-	again := one[nativeclient.SendTail](t, r.tailed(early, streamA)).Request.RequestID
-	r.tailed(again, streamA)
-	if v := r.view(); !v.Registered {
-		t.Fatalf("view %+v, want the registration in force the later check named", v)
-	}
-	r.wantShown("copy 15")
-}
-
 // go-v-report-before-replacement, at the session's end: a challenge taken at the end asks nothing,
 // reports nothing and registers nothing, and a report's success at the end sends no registration.
 // Catches: a machine that keeps recovering during the end, which registers a context the end retires.

@@ -2,13 +2,10 @@ package nativeclient_test
 
 import (
 	"context"
-	"encoding/json"
 	"slices"
 	"sync"
 	"testing"
-	"testing/synctest"
 
-	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -16,7 +13,7 @@ import (
 	"github.com/sjawhar/envoy/nativeclient"
 )
 
-func TestSessionSavedSourcePlaceHoldsFirstHandleForSessionAndRole(t *testing.T) {
+func TestSessionSavedSourcePlaceHoldsTheFirstHandle(t *testing.T) {
 	t.Parallel()
 	pos := activatedPosition(contextID(t, "scope-o"), 3)
 	pos.SourceStreamID, pos.SourceSeq = sourceStream, 77
@@ -32,9 +29,7 @@ func TestSessionSavedSourcePlaceHoldsFirstHandleForSessionAndRole(t *testing.T) 
 		events = append(events, event)
 		mu.Unlock()
 	}
-	r := startPreparedSessionRig(t, pos, func(cfg *nativeclient.SessionConfig) {
-		cfg.Roles = []nativeclient.HeldRole{sessionHeldRole()}
-	}, func(r *sessionRig) {
+	r := startPreparedSessionRig(t, pos, nil, func(r *sessionRig) {
 		r.host.savedSource = func(ctx context.Context, sid, cid string, src *nativeclient.SourcePlace) {
 			if sid != session || cid != r.ctx || src == nil || *src != (nativeclient.SourcePlace{StreamID: sourceStream, Seq: 77}) {
 				t.Errorf("SavedSourcePlace(%q, %q, %+v), want (%q, %q, %s/77)", sid, cid, src, session, r.ctx, sourceStream)
@@ -64,8 +59,6 @@ func TestSessionSavedSourcePlaceHoldsFirstHandleForSessionAndRole(t *testing.T) 
 	r.answerTail(r.requestOf(listenerwire.CatchupVerbTail, 1), 4)
 	r.read(r.requestOf(listenerwire.CatchupVerbCatchup, 1), 4, 4)
 
-	roleSubject := serveSessionRoleCopy(r, 1)
-
 	r.frame(message{})
 	r.countOf(nativeclient.CountFrameRefused, 1)
 	mu.Lock()
@@ -76,81 +69,24 @@ func TestSessionSavedSourcePlaceHoldsFirstHandleForSessionAndRole(t *testing.T) 
 	}
 
 	close(release)
-	testwait.Until(t, "both session and role Handle calls completed", func() (int, bool) {
+	testwait.Until(t, "the Handle call to end", func() (int, bool) {
 		mu.Lock()
 		defer mu.Unlock()
-		return len(copies), len(copies) == 2
+		return len(copies), len(copies) == 1
 	})
 	mu.Lock()
 	gotEvents := slices.Clone(events)
 	gotCopies := slices.Clone(copies)
 	mu.Unlock()
-	if gotEvents[0] != "saved-enter" || gotEvents[1] != "saved-return" {
-		t.Fatalf("event order %q, want saved-enter then saved-return before any Handle", gotEvents)
+	if want := []string{"saved-enter", "saved-return", "handle:" + r.mailbox}; !slices.Equal(gotEvents, want) {
+		t.Fatalf("event order %q, want %q", gotEvents, want)
 	}
-	var sawSession, sawRole bool
-	for _, c := range gotCopies {
-		switch c.MailboxSubject {
-		case r.mailbox:
-			sawSession = true
-			if c.Source == nil || *c.Source != (nativeclient.SourcePlace{StreamID: sourceStream, Seq: 4}) {
-				t.Fatalf("session copy source %+v, want %s/4", c.Source, sourceStream)
-			}
-		case roleSubject:
-			sawRole = true
-			if c.Source != nil {
-				t.Fatalf("role copy source %+v, want nil", c.Source)
-			}
-		}
-	}
-	if !sawSession || !sawRole {
-		t.Fatalf("handled copies %+v, want both session and role", gotCopies)
+	if src := gotCopies[0].Source; src == nil || *src != (nativeclient.SourcePlace{StreamID: sourceStream, Seq: 4}) {
+		t.Fatalf("copy source %+v, want %s/4", src, sourceStream)
 	}
 	if calls := r.host.sources.all(); len(calls) != 1 {
 		t.Fatalf("SavedSourcePlace calls %d, want 1", len(calls))
 	}
-}
-
-func sessionHeldRole() nativeclient.HeldRole {
-	role := heldRole(1, 7, map[string]listenerwire.RoleClaimProject{roleProject: {HandledPosition: 10, ExpiryFloor: 10}})
-	role.Claim.Holder.ClientInstanceID = "instance-1"
-	return role
-}
-
-// serveSessionRoleCopy answers the session's nth role read with role copy 11, on the connection
-// that asked, and returns the role's mailbox.
-func serveSessionRoleCopy(r *sessionRig, nth int) string {
-	r.t.Helper()
-	subject, err := native.RoleMailboxSubject(roleProject, roleName)
-	if err != nil {
-		r.t.Fatal(err)
-	}
-	read := r.roleReadOf(nth)
-	header, err := native.BuildRoleCopyHeader(native.RoleCopy{
-		OriginSubject:   roleOrigin,
-		Sender:          "s9",
-		PublicationID:   native.MsgIDPublicationID("role-pub-11"),
-		OriginProject:   roleProject,
-		MailboxSubject:  subject,
-		MailboxStreamID: streamA,
-		Predecessor:     10,
-	})
-	if err != nil {
-		r.t.Fatal(err)
-	}
-	frame, err := native.BuildServiceFrame(native.ServiceFrame{
-		Kind:         native.FrameKindCatchup,
-		Stored:       native.StoredCopy{Subject: subject, Sequence: 11, StoredAt: storedAt(11), Headers: header.Map()},
-		ReadStreamID: streamA,
-		RequestID:    read.req.Request,
-		LastSequence: 10,
-	})
-	if err != nil {
-		r.t.Fatal(err)
-	}
-	read.p.link.in <- &nats.Msg{Subject: r.live, Header: nats.Header(frame.Map()), Data: envelopeBody(r.t, 11)}
-	r.answerRoleRead(read.p, native.RoleCatchupAnswer{Request: read.req.Request, MailboxStreamID: streamA, Frames: 1, LastSeq: 11}, read.req)
-	return subject
 }
 
 func handledOf(r *sessionRig, mailbox string) int {
@@ -181,85 +117,6 @@ func TestAReplayBeforeTheFirstWriteDoesNotStopTheStart(t *testing.T) {
 	if p, _, stores := r.bucket.held(t); stores == 0 || p.RegistrationSeq != registrationSeq {
 		t.Fatalf("the start stored %+v in %d writes, want its registration %d", p, stores, registrationSeq)
 	}
-}
-
-func TestAReturnDoesNotStrandARoleMessageThatWaitsForTheSavedPlace(t *testing.T) {
-	t.Parallel()
-	gate := make(chan struct{})
-	open := sync.OnceFunc(func() { close(gate) })
-	t.Cleanup(open)
-	r := startPreparedSessionRig(t, nil, func(cfg *nativeclient.SessionConfig) {
-		cfg.Roles = []nativeclient.HeldRole{sessionHeldRole()}
-	}, func(r *sessionRig) { r.bucket.gate = gate })
-	registerSession(r, r.requestOf(listenerwire.CatchupVerbRegister, 1), registrationSeq, 20)
-	r.answerTail(r.requestOf(listenerwire.CatchupVerbTail, 1), 20)
-	testwait.Until(t, "the first write on its way", func() (bool, bool) {
-		r.bucket.mu.Lock()
-		defer r.bucket.mu.Unlock()
-		return r.bucket.gate == nil, r.bucket.gate == nil
-	})
-	mailbox := serveSessionRoleCopy(r, 1)
-	r.frame(message{})
-	r.countOf(nativeclient.CountFrameRefused, 1)
-	accessSessionMove(r, "scope-n")
-	accessSessionMove(r, "scope-o")
-	r.clock.Advance(2 * sessionPeriods.Heartbeat)
-	again := r.publishedOn(verbSubject(t, listenerwire.CatchupVerbRegister, r.ctx), 2)
-	open()
-	r.answerTail(r.publishedOn(verbSubject(t, listenerwire.CatchupVerbTail, r.ctx), 2), 20)
-	registerSession(r, again, registrationSeq+1, 20)
-	role := sessionHeldRole()
-	claim, err := json.Marshal(role.Claim)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := r.s.HoldRole(testwait.Context(t), r.ctx, role.Role, claim); err != nil {
-		t.Fatal(err)
-	}
-	if n := handledOf(r, mailbox); n != 0 {
-		t.Fatalf("the host got the role message %d times before its context's new run read it", n)
-	}
-	serveSessionRoleCopy(r, 2)
-	testwait.Until(t, "the role message at the host", func() (int, bool) { n := handledOf(r, mailbox); return n, n == 1 })
-}
-
-func TestARoleMessageThatWaitsForTheSavedPlaceWaitsForTheOwnLossCheckToo(t *testing.T) {
-	t.Parallel()
-	testwait.Bubble(t, func(t testing.TB) {
-		entered, release := make(chan struct{}), make(chan struct{})
-		free := sync.OnceFunc(func() { close(release) })
-		t.Cleanup(free)
-		r := startPreparedSessionRig(t, activatedPosition(contextID(t, "scope-o"), 3), func(cfg *nativeclient.SessionConfig) {
-			cfg.Roles = []nativeclient.HeldRole{sessionHeldRole()}
-		}, func(r *sessionRig) {
-			r.host.savedSource = func(ctx context.Context, _, _ string, _ *nativeclient.SourcePlace) {
-				close(entered)
-				select {
-				case <-release:
-				case <-ctx.Done():
-				}
-			}
-		})
-		testwait.Receive(t, "SavedSourcePlace entered", entered)
-		r.connect(3)
-		r.readDone()
-		mailbox := serveSessionRoleCopy(r, 1)
-		r.frame(republished(t, amendedMarker(native.GapKindContextUnknown, r.ctx), r.mailbox, 12, 3, nil))
-		tail := r.requestOf(listenerwire.CatchupVerbTail, 2)
-		free()
-		testwait.Until(t, "the machine to take the saved place", func() (bool, bool) {
-			r.checkMu.Lock()
-			defer r.checkMu.Unlock()
-			waits := slices.ContainsFunc(nativeclient.HostLanes(r.inv.m), func(l nativeclient.HostLane) bool { return l.Untold })
-			return !waits, !waits
-		})
-		synctest.Wait()
-		if n := handledOf(r, mailbox); n != 0 {
-			t.Fatalf("the host got the role message %d times while the check after the context's own loss had no answer", n)
-		}
-		r.answerTail(tail, 12)
-		testwait.Until(t, "the role message at the host", func() (int, bool) { n := handledOf(r, mailbox); return n, n == 1 })
-	})
 }
 
 func TestSessionSavedSourcePlaceAbsentConflictLifecycleAndClose(t *testing.T) {
