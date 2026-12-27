@@ -17,20 +17,17 @@ import (
 	"unicode/utf8"
 )
 
-// envelopeShape is one field of the schema, or the items of a list or a record.
 type envelopeShape struct {
-	key      string
-	required bool
-	kind     string
-	// text refuses a blank string.
+	key              string
+	required         bool
+	kind             string
 	text             bool
 	minLength        int
 	minimum, maximum float64
 	values           []string
-	// oldForms is the value each form that senders no longer write is read as, empty for an absent field.
-	oldForms map[string]string
-	fields   []envelopeShape
-	items    *envelopeShape
+	oldForms         map[string]string
+	fields           []envelopeShape
+	items            *envelopeShape
 }
 
 var envelopeWireShape = envelopeShape{kind: "object", fields: []envelopeShape{
@@ -106,8 +103,8 @@ func ReadEnvelope(body []byte) (map[string]json.RawMessage, error) {
 		return nil, errors.New("malformed envelope: it is no JSON object")
 	}
 	if raw, present := members["format"]; present {
-		var format float64
-		if json.Unmarshal(raw.value, &format) != nil || format < 1 || math.Trunc(format) != format {
+		format, ok := jsNumber(raw.value)
+		if !ok || format < 1 || math.Trunc(format) != format {
 			return nil, errors.New("malformed envelope: format is no whole number of at least 1")
 		}
 		if format > 1 {
@@ -121,8 +118,6 @@ func ReadEnvelope(body []byte) (map[string]json.RawMessage, error) {
 	return fields, nil
 }
 
-// readFields is each declared field that members holds, and the first problem with them, in the
-// schema's order.
 func (s envelopeShape) readFields(members map[string]jsMember) (map[string]json.RawMessage, string) {
 	fields := make(map[string]json.RawMessage, len(members))
 	for _, field := range s.fields {
@@ -144,8 +139,6 @@ func (s envelopeShape) readFields(members map[string]jsMember) (map[string]json.
 	return fields, ""
 }
 
-// read is raw in the form a sender writes, empty where it stands for an absent field, and what is
-// wrong with it, which follows the field's name.
 func (s envelopeShape) read(raw json.RawMessage) (json.RawMessage, string) {
 	raw = bytes.TrimSpace(raw)
 	if s.kind == "enum" {
@@ -171,8 +164,8 @@ func (s envelopeShape) read(raw json.RawMessage) (json.RawMessage, string) {
 		}
 		return raw, ""
 	case "integer":
-		var value float64
-		if json.Unmarshal(raw, &value) != nil || math.Trunc(value) != value || value < s.minimum || value > s.maximum {
+		value, ok := jsNumber(raw)
+		if !ok || math.Trunc(value) != value || value < s.minimum || value > s.maximum {
 			return nil, fmt.Sprintf(" is no whole number from %.0f to %.0f", s.minimum, s.maximum)
 		}
 		return strconv.AppendInt(nil, int64(value), 10), ""
@@ -224,7 +217,6 @@ func (s envelopeShape) readWord(raw json.RawMessage) (json.RawMessage, string) {
 	return nil, " is none of " + strings.Join(s.values, ", ")
 }
 
-// readRecord leaves out a __proto__ key, as the record that zod reads does.
 func (s envelopeShape) readRecord(members map[string]jsMember) (json.RawMessage, string) {
 	pairs := make([]json.RawMessage, 0, len(members))
 	for _, key := range slices.Sorted(maps.Keys(members)) {
@@ -277,6 +269,22 @@ func jsObjectMembers(raw json.RawMessage) (map[string]jsMember, bool) {
 		members[jsString(key)] = jsMember{key: key, value: value}
 	}
 	return members, true
+}
+
+// strconv stops counting an exponent near 10,000, so it misreads a number whose digits cancel a longer
+// one. The point moves to the first digit that counts, which leaves the exponent the number's size.
+func jsNumber(raw json.RawMessage) (float64, bool) {
+	if len(raw) == 0 || raw[0] != '-' && (raw[0] < '0' || raw[0] > '9') {
+		return 0, false
+	}
+	number, exponent, _ := strings.Cut(strings.ToLower(string(raw)), "e")
+	unsigned := strings.TrimPrefix(number, "-")
+	whole, fraction, _ := strings.Cut(unsigned, ".")
+	digits := strings.TrimLeft(whole+fraction, "0")
+	shift, _ := strconv.Atoi(exponent)
+	shift = max(min(shift, math.MaxInt32), math.MinInt32) + len(digits) - len(fraction)
+	value, err := strconv.ParseFloat(number[:len(number)-len(unsigned)]+"0."+digits+"e"+strconv.Itoa(shift), 64)
+	return value, err == nil
 }
 
 // jsString is the JSON string token as JSON.parse reads it, written as WTF-8: a lone surrogate

@@ -194,11 +194,13 @@ func TestNewPublicationIDIs128BitsOfTheSessionsRandomSource(t *testing.T) {
 // A send that cannot carry a message, or names no id NewPublicationID draws, is refused before
 // anything goes out, with no charge and no store: an id of another kind, case or length, a subject
 // with a space, which nats.go refuses, an envelope that does not validate or names another topic,
-// and one with no text to read, a blank payload_summary and no payload, which fails the envelope's
-// validation. A send whose body is a payload_ref alone carries one, and goes; so does a one-line
-// send, whose text is its payload_summary with no payload and no payload_ref, stored as its
-// envelope's JSON. Catches: a send that stores a message with no text, one that refuses a one-line
-// message as empty, and one that takes a charge for a send it then refuses.
+// one with a time or a github_body that every reader of the message refuses, and one with no text to
+// read, a blank payload_summary and no payload, which fails the envelope's validation. A send whose
+// body is a payload_ref alone carries one, and goes; so do a send with that time and that body at the
+// bound a reader takes, in a format this release does not read, and a one-line send, whose text is
+// its payload_summary with no payload and no payload_ref, stored as its envelope's JSON. Catches: a
+// send that stores a message with no text or one its readers refuse for good, one that refuses a
+// one-line message as empty, and one that takes a charge for a send it then refuses.
 func TestASendThatCannotCarryABodyIsRefusedBeforeAnythingGoesOut(t *testing.T) {
 	t.Parallel()
 	r := startSessionRig(t, nil, nil)
@@ -211,6 +213,12 @@ func TestASendThatCannotCarryABodyIsRefusedBeforeAnythingGoesOut(t *testing.T) {
 	blank.PayloadSummary, blank.Payload = " \n", ""
 	spaced := sendEnvelope("agent", 1)
 	spaced.Topic += " x"
+	latest := int64(1<<53 - 1)
+	past := latest + 1
+	late := sendEnvelope("agent", 1)
+	late.ExpiresAt = &past
+	short := sendEnvelope("agent", 1)
+	short.GithubBody = "é"
 	for _, c := range []struct {
 		name    string
 		subject string
@@ -225,6 +233,8 @@ func TestASendThatCannotCarryABodyIsRefusedBeforeAnythingGoesOut(t *testing.T) {
 		{"an invalid envelope", sendSubject, good, invalid, publish.ReasonEnvelope},
 		{"another topic", sendSubject, good, elsewhere, publish.ReasonEnvelope},
 		{"a blank payload_summary and no payload", sendSubject, good, blank, publish.ReasonEnvelope},
+		{"an expires_at past every reader's bound", sendSubject, good, late, publish.ReasonEnvelope},
+		{"a github_body of one character", sendSubject, good, short, publish.ReasonEnvelope},
 	} {
 		got := r.sent(c.name, sendTo(t, r.s, c.subject, c.id, c.env), 0)
 		if got.err == nil {
@@ -241,6 +251,11 @@ func TestASendThatCannotCarryABodyIsRefusedBeforeAnythingGoesOut(t *testing.T) {
 	if _, err := r.s.Send(testwait.Context(t), sendSubject, newSendID(t, r.s), ref); err != nil {
 		t.Fatalf("a send whose body is a payload_ref: %v", err)
 	}
+	bounded := sendEnvelope("human", 4)
+	bounded.Format, bounded.ExpiresAt, bounded.GithubBody = 2, &latest, "éé"
+	if _, err := r.s.Send(testwait.Context(t), sendSubject, newSendID(t, r.s), bounded); err != nil {
+		t.Fatalf("a send of format 2 with its fields at the readers' bounds: %v", err)
+	}
 	oneLine := sendEnvelope("human", 3)
 	oneLine.Payload = ""
 	if _, err := r.s.Send(testwait.Context(t), sendSubject, newSendID(t, r.s), oneLine); err != nil {
@@ -251,11 +266,11 @@ func TestASendThatCannotCarryABodyIsRefusedBeforeAnythingGoesOut(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if n := len(stores); n != 2 {
-		t.Fatalf("the rig stored %d sends, want the payload_ref send and then the one-line send", n)
+	if n := len(stores); n != 3 {
+		t.Fatalf("the rig stored %d sends, want the payload_ref send, the bounded send and then the one-line send", n)
 	}
-	if !bytes.Equal(stores[1].body, body) {
-		t.Fatalf("the rig stored the one-line send as %q, want its envelope %q", stores[1].body, body)
+	if !bytes.Equal(stores[2].body, body) {
+		t.Fatalf("the rig stored the one-line send as %q, want its envelope %q", stores[2].body, body)
 	}
 }
 

@@ -939,7 +939,8 @@ func TestEnvelopeFormatsDeliverRefuseOrWaitInOrder(t *testing.T) {
 				none[nativeclient.SendDeadLetter](t, effects)
 				r.handled(effects)
 			case "refuse":
-				dl := wantDeadLetter(t, effects, 4, nativeclient.CountEnvelopeRefused, "malformed envelope: source_session is null")
+				_, refusal := listenerwire.DecodeEnvelope(tc.body)
+				dl := wantDeadLetter(t, effects, 4, nativeclient.CountEnvelopeRefused, refusal.Error())
 				w := one[nativeclient.WritePosition](t, r.deadLettered(dl))
 				if w.Position.MailboxSeq != 4 || w.Position.ReadSeq != 4 || w.Position.Outcome != native.OutcomeRefused || w.Position.SourceSeq != 3 {
 					t.Fatalf("position %+v, want refusal at 4 with source position 3", w.Position)

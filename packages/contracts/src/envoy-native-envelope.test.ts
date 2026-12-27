@@ -9,6 +9,7 @@ type BodyRow = {
   readonly body?: string | undefined;
   readonly with?: Readonly<Record<string, string | undefined>> | undefined;
   readonly nest?: { readonly at: string; readonly depth: number } | undefined;
+  readonly zeros?: { readonly at: string; readonly count: number } | undefined;
   readonly splice?:
     | {
         readonly at: string;
@@ -33,6 +34,7 @@ function bodies(row: BodyRow): (string | Uint8Array)[] {
   if (row.nest) {
     text = text.replace(row.nest.at, "[".repeat(row.nest.depth) + "]".repeat(row.nest.depth));
   }
+  if (row.zeros) text = text.replace(row.zeros.at, "0".repeat(row.zeros.count));
   if (!row.splice) return [text, textBytes(text)];
   const at = text.indexOf(row.splice.at);
   const before = text.slice(0, at);

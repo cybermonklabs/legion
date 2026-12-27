@@ -27,6 +27,10 @@ type bodyVector struct {
 		At    string
 		Depth int
 	}
+	Zeros *struct {
+		At    string
+		Count int
+	}
 }
 
 type senderVector struct {
@@ -55,6 +59,9 @@ func (row bodyVector) body(base [][2]string) []byte {
 	if row.Nest != nil {
 		text = strings.Replace(text, row.Nest.At, strings.Repeat("[", row.Nest.Depth)+strings.Repeat("]", row.Nest.Depth), 1)
 	}
+	if row.Zeros != nil {
+		text = strings.Replace(text, row.Zeros.At, strings.Repeat("0", row.Zeros.Count), 1)
+	}
 	if row.Splice != nil {
 		return bytes.Replace([]byte(text), []byte(row.Splice.At), row.Splice.Bytes, 1)
 	}
@@ -66,9 +73,8 @@ type envelopeVectors struct {
 		bodyVector
 		Status string
 		Format float64
-		// Reads is what the decoded envelope holds, by key, and Omits the keys it lacks.
-		Reads map[string]any
-		Omits []string
+		Reads  map[string]any
+		Omits  []string
 	}
 	SenderBase [][2]string `json:"sender_base"`
 	Senders    []senderVector

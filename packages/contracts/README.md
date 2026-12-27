@@ -26,9 +26,9 @@ Change the source and regenerate; never edit these by hand.
 
 - `scripts/gen-go.ts` writes, in `packages/envoy`, `listenerwire/envelope_generated.go` (the
   envelope's types and format-first decoder, from `schemas/envelope.schema.json`),
-  `listenerwire/native/envelope_generated.go` (only the schema's raw-field reading that
-  `StatedSender` uses), `listenerwire/role_claim_generated.go` (a role claim's request and answer,
-  from `schemas/role-claim.schema.json`), `internal/contracts/generated.go` (the aliases and shared
+  `listenerwire/native/envelope_generated.go` (the schema's one Go reader, which `DecodeEnvelope`
+  and `StatedSender` use), `listenerwire/role_claim_generated.go` (a role claim's request and
+  answer, from `schemas/role-claim.schema.json`), `internal/contracts/generated.go` (the aliases and shared
   constants), `internal/dispatch/toolspec/dispatch_tool_*_generated.go` (one per
   `src/dispatch-tools.ts` tool)
   and `dispatch_tools_head_generated.go` (the first tool; each entry links to its successor),
@@ -143,7 +143,7 @@ The Go twins, `DecodeEnvelope` and `UnsupportedEnvelopeFormatError`, are generat
 
 - a text field with the schema of `$defs.text` holds a character that Go's `strings.TrimSpace` keeps, and a minimum length counts characters, not bytes or UTF-16 units;
 
-- an integer is any JSON number whose double is whole and within the field's bounds, so `0`, `1.0` and `1e3` are integers, and none is past ±(2^53 − 1), `format` apart;
+- an integer is any JSON number whose double is whole and within the field's bounds, so `0`, `1.0` and `1e3` are integers, however many digits its exponent cancels, and none is past ±(2^53 − 1), `format` apart;
 
 - JSON nested more than 10,000 levels deep is no envelope;
 
@@ -159,7 +159,7 @@ The Go twins, `DecodeEnvelope` and `UnsupportedEnvelopeFormatError`, are generat
 `statedSender(body)` and `native.StatedSender(body)` return `sender.session_id`, unchanged, only from a supported envelope as the generated `EnvelopeSchema` reads it.
 They return the empty string for any other body and for an envelope with no sender.
 Fan-out and the role service hash that string, so a message must give one sender in both languages.
-In Go one generated reader, `native.ReadEnvelope`, serves both `StatedSender` and `DecodeEnvelope`.
+In Go one generated reader, `native.ReadEnvelope`, serves both `StatedSender` and `DecodeEnvelope`, and `Envelope.Validate`, the check of a message before it is sent, passes none that it refuses.
 A body that is not UTF-8 is no envelope, and a sender with no UTF-8 encoding gives the empty string.
 `statedSender` takes the body's bytes, which it decodes strictly, or a string, which it refuses when it holds a lone surrogate.
 An envelope's sender id remains any envelope text that is not blank, not a native session-id token.

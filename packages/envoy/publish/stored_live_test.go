@@ -798,7 +798,9 @@ func TestASubjectNoBuilderMadeOrAMalformedIDIsRefusedWithNothingPublished(t *tes
 	retopic.Topic = contracts.LegionStateSubject(otherToken)
 	unnamed := good.env
 	unnamed.EventID = ""
-	for _, env := range []listenerwire.Envelope{retopic, unnamed} {
+	late := good.env
+	late.IssuedAt = 1 << 53
+	for _, env := range []listenerwire.Envelope{retopic, unnamed, late} {
 		_, err := p.Stored(r.ctx, state, good.id, env)
 		requireRefused(t, err, publish.ReasonEnvelope)
 	}

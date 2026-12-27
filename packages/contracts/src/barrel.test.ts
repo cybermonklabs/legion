@@ -4,10 +4,10 @@ import { join, resolve } from "node:path";
 /**
  * The barrel re-exports no module of native delivery, so a bundle that imports it, such as
  * Dispatch's web app, carries none of native delivery's codecs: it reaches native delivery only
- * through the subject constants and `legionTokenProject` that `subject-project.ts` reads
- * (ARCHITECTURE.md, "Import rules"). A function that a module of native delivery exports is found
- * in the bundle by its definition, under its own name or under that name and the number the
- * bundler appends when two modules define one name.
+ * through the subject constants and `legionTokenProject` that `subject-project.ts` reads, and the
+ * JSON depth check that the envelope decoder reads (ARCHITECTURE.md, "Import rules"). A function
+ * that a module of native delivery exports is found in the bundle by its definition, under its own
+ * name or under that name and the number the bundler appends when two modules define one name.
  */
 
 const packageDir = resolve(import.meta.dir, "..");

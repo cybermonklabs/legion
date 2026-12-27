@@ -691,6 +691,168 @@
         "depth": 10000
       },
       "status": "malformed"
+    },
+    {
+      "name": "an issued_at of 1 and 100,000 zeros that its exponent cancels",
+      "with": {
+        "issued_at": "1ZEROSe-100000"
+      },
+      "zeros": {
+        "at": "ZEROS",
+        "count": 100000
+      },
+      "format": 1,
+      "status": "supported",
+      "reads": {
+        "issued_at": 1
+      }
+    },
+    {
+      "name": "an issued_at of 200,000 zeros and a 1 that its exponent cancels",
+      "with": {
+        "issued_at": "0.ZEROS1e200001"
+      },
+      "zeros": {
+        "at": "ZEROS",
+        "count": 200000
+      },
+      "format": 1,
+      "status": "supported",
+      "reads": {
+        "issued_at": 1
+      }
+    },
+    {
+      "name": "an issued_at of -25 with its point 100,000 digits away",
+      "with": {
+        "issued_at": "-2.5ZEROSe1"
+      },
+      "zeros": {
+        "at": "ZEROS",
+        "count": 100000
+      },
+      "format": 1,
+      "status": "supported",
+      "reads": {
+        "issued_at": -25
+      }
+    },
+    {
+      "name": "a format of 1 and 100,000 zeros that its exponent cancels",
+      "with": {
+        "format": "1ZEROSe-100000"
+      },
+      "zeros": {
+        "at": "ZEROS",
+        "count": 100000
+      },
+      "format": 1,
+      "status": "supported"
+    },
+    {
+      "name": "a format of 2 and 100,000 zeros that its exponent cancels",
+      "with": {
+        "format": "2ZEROSe-100000"
+      },
+      "zeros": {
+        "at": "ZEROS",
+        "count": 100000
+      },
+      "format": 2,
+      "status": "unsupported"
+    },
+    {
+      "name": "an issued_at past every double",
+      "with": {
+        "issued_at": "1e99999999999999999999"
+      },
+      "status": "malformed"
+    },
+    {
+      "name": "an issued_at too small for a double, read as 0",
+      "with": {
+        "issued_at": "1e-99999999999999999999"
+      },
+      "format": 1,
+      "status": "supported",
+      "reads": {
+        "issued_at": 0
+      }
+    },
+    {
+      "name": "an issued_at of 0 with a long exponent",
+      "with": {
+        "issued_at": "0e99999999999999999999"
+      },
+      "format": 1,
+      "status": "supported",
+      "reads": {
+        "issued_at": 0
+      }
+    },
+    {
+      "name": "a sender with no session_id",
+      "with": {
+        "sender": "{\"machine\":\"box\"}"
+      },
+      "status": "malformed"
+    },
+    {
+      "name": "a github_body_omitted with no body_omitted",
+      "with": {
+        "github_body_omitted": "{\"body_bytes\":2000,\"event\":\"push\",\"delivery\":\"d-1\",\"repository\":\"acme/widgets\"}"
+      },
+      "status": "malformed"
+    },
+    {
+      "name": "a github_body_omitted with no body_bytes",
+      "with": {
+        "github_body_omitted": "{\"body_omitted\":\"past the limit\",\"event\":\"push\",\"delivery\":\"d-1\",\"repository\":\"acme/widgets\"}"
+      },
+      "status": "malformed"
+    },
+    {
+      "name": "a github_body_omitted with no event",
+      "with": {
+        "github_body_omitted": "{\"body_omitted\":\"past the limit\",\"body_bytes\":2000,\"delivery\":\"d-1\",\"repository\":\"acme/widgets\"}"
+      },
+      "status": "malformed"
+    },
+    {
+      "name": "a github_body_omitted with no delivery",
+      "with": {
+        "github_body_omitted": "{\"body_omitted\":\"past the limit\",\"body_bytes\":2000,\"event\":\"push\",\"repository\":\"acme/widgets\"}"
+      },
+      "status": "malformed"
+    },
+    {
+      "name": "a github_body_omitted with no repository",
+      "with": {
+        "github_body_omitted": "{\"body_omitted\":\"past the limit\",\"body_bytes\":2000,\"event\":\"push\",\"delivery\":\"d-1\"}"
+      },
+      "status": "malformed"
+    },
+    {
+      "name": "holder_epoch of 10,000 digits after the point and an exponent past every double",
+      "with": {
+        "holder_epoch": "0.ZEROS1e100000"
+      },
+      "zeros": {
+        "at": "ZEROS",
+        "count": 9999
+      },
+      "status": "malformed"
+    },
+    {
+      "name": "format of 10,000 digits after the point and an exponent past every double",
+      "with": {
+        "format": "0.ZEROS1e100000"
+      },
+      "zeros": {
+        "at": "ZEROS",
+        "count": 9999
+      },
+      "status": "malformed"
     }
   ],
   "sender_base": [

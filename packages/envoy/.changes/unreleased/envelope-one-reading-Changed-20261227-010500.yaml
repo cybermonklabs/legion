@@ -6,7 +6,9 @@ body: |-
   2^53 - 1. It takes a time or a byte count of 0 and whole numbers such as `1e3`, and it reads a
   declared key only in its own case and the last of a repeated key. `StatedSender` now gives the
   sender of a message whose `expects_reply` is `"none"` or `null`, so such a message's publication
-  digest names its sender. A refusal names the field at fault.
+  digest names its sender. A refusal names the field at fault. `Envelope.Validate` refuses the same
+  values before a send: a number outside its field's bounds and a `github_body` of one character. A
+  copy whose `event_id` is white space alone is no envelope, so its dead letter names no notice.
 time: 2026-12-27T01:05:00Z
 custom:
     Issue: envelope-one-reading

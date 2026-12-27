@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"math"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
@@ -67,7 +68,6 @@ type EnvelopeGithubBodyOmitted struct {
 	HeadSubject string `json:"head_subject,omitempty"`
 }
 
-// field is where the value of the declared key goes, format apart.
 func (e *Envelope) field(key string) any {
 	switch key {
 	case "event_id":
@@ -167,6 +167,21 @@ func (e Envelope) Validate() error {
 	if e.GithubBody != "" && strings.TrimSpace(e.GithubBody) == "" {
 		return fmt.Errorf("github_body must not be empty")
 	}
+	if e.IssuedAt < -9007199254740991 || e.IssuedAt > 9007199254740991 {
+		return fmt.Errorf("issued_at must be from -9007199254740991 to 9007199254740991")
+	}
+	if e.ExpiresAt != nil && (*e.ExpiresAt < -9007199254740991 || *e.ExpiresAt > 9007199254740991) {
+		return fmt.Errorf("expires_at must be from -9007199254740991 to 9007199254740991")
+	}
+	if e.KeptAt != nil && (*e.KeptAt < -9007199254740991 || *e.KeptAt > 9007199254740991) {
+		return fmt.Errorf("kept_at must be from -9007199254740991 to 9007199254740991")
+	}
+	if e.HolderEpoch != nil && (*e.HolderEpoch < 1 || *e.HolderEpoch > 9007199254740991) {
+		return fmt.Errorf("holder_epoch must be from 1 to 9007199254740991")
+	}
+	if e.GithubBody != "" && utf8.RuneCountInString(e.GithubBody) < 2 {
+		return fmt.Errorf("github_body must hold at least 2 characters")
+	}
 	if err := e.Format.Validate(); err != nil {
 		return err
 	}
@@ -206,6 +221,9 @@ func (e Envelope) Validate() error {
 		if strings.TrimSpace(e.GithubBodyOmitted.Repository) == "" {
 			return fmt.Errorf("github_body_omitted.repository is required")
 		}
+		if e.GithubBodyOmitted.BodyBytes < 0 || e.GithubBodyOmitted.BodyBytes > 9007199254740991 {
+			return fmt.Errorf("github_body_omitted.body_bytes must be from 0 to 9007199254740991")
+		}
 	}
 	return nil
 }
@@ -243,7 +261,7 @@ type UnsupportedEnvelopeFormatError = native.UnsupportedEnvelopeFormatError
 
 // DecodeEnvelope is the envelope whose fields native.ReadEnvelope reads from body, so a stored
 // message means the same to it, to StatedSender and to the TypeScript readers. Validate, the check
-// of a message before it is sent, is stricter: it takes a zero for a field that was never set.
+// of a message before it is sent, passes none that DecodeEnvelope refuses.
 func DecodeEnvelope(body []byte) (Envelope, error) {
 	fields, err := native.ReadEnvelope(body)
 	if err != nil {

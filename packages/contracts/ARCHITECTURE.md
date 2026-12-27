@@ -52,7 +52,7 @@ The assembled OpenAPI documents and `src/dispatch-api*.generated.ts` are not, so
 
 - Import `@legion/contracts/legion-api`, never the barrel, so a bundle that does not speak to the daemon does not carry it.
 
-- Import `@legion/contracts/envoy-native`, never the barrel, so a bundle that does not speak native delivery carries none of its codecs; the barrel reaches native delivery only through the subject constants and `legionTokenProject` that `src/subject-project.ts` reads.
+- Import `@legion/contracts/envoy-native`, never the barrel, so a bundle that does not speak native delivery carries none of its codecs; the barrel reaches native delivery only through the subject constants and `legionTokenProject` that `src/subject-project.ts` reads, and the JSON depth check that the envelope decoder reads.
 
 - Import a catch-up module (`envoy-catchup`, `envoy-catchup-codec`, `envoy-catchup-shapes`) from its own subpath, `@legion/contracts/<module>`: the barrel re-exports none of them, so a bundle that imports the barrel, such as Dispatch's web app, does not carry them.
 

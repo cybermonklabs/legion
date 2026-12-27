@@ -290,6 +290,7 @@ type Prop = {
   enum?: (string | boolean)[];
   minLength?: number;
   minimum?: number;
+  maximum?: number;
   properties?: Record<string, Prop>;
   required?: string[];
   items?: Prop;
@@ -1734,8 +1735,42 @@ function objectChecks(key: string, prop: Prop) {
     if (!nestedProp) throw new Error(`missing property for required field ${key}.${nestedKey}`);
     return check(`${access}.${name(nestedKey)}`, `${key}.${nestedKey}`, nestedProp, 2);
   });
+  const required = new Set(prop.required ?? []);
+  for (const [nestedKey, nestedProp] of Object.entries(prop.properties)) {
+    const bounds = boundCheck(
+      `${access}.${name(nestedKey)}`,
+      `${key}.${nestedKey}`,
+      nestedProp,
+      !required.has(nestedKey),
+      2
+    );
+    if (bounds) checks.push(bounds);
+  }
   if (!checks.length) return "";
   return `\tif ${access} != nil {\n${checks.join("\n")}\n\t}`;
+}
+
+/** The check that a value which is set is within the bounds the schema gives its readers. */
+function boundCheck(access: string, path: string, prop: Prop, pointer: boolean, depth = 1) {
+  if (prop["x-go-type"]) return "";
+  const indent = "\t".repeat(depth);
+  const refuse = (test: string, why: string) =>
+    `${indent}if ${test} {\n${indent}\treturn fmt.Errorf("${path} ${why}")\n${indent}}`;
+  if (prop.type === "integer") {
+    const value = pointer ? `*${access}` : access;
+    const past = `${value} < ${prop.minimum} || ${value} > ${prop.maximum}`;
+    return refuse(
+      pointer ? `${access} != nil && (${past})` : past,
+      `must be from ${prop.minimum} to ${prop.maximum}`
+    );
+  }
+  if (prop.type === "string" && (prop.minLength ?? 0) > 1) {
+    return refuse(
+      `${access} != "" && utf8.RuneCountInString(${access}) < ${prop.minLength}`,
+      `must hold at least ${prop.minLength} characters`
+    );
+  }
+  return "";
 }
 
 function renderEnvelopeObject(key: string, prop: Prop) {
@@ -1790,6 +1825,10 @@ function renderEnvelope(schema: Schema) {
       ];
     })
     .join("\n");
+  const boundChecks = keys
+    .map((key) => boundCheck(`e.${name(key)}`, key, schema.properties[key], !req.has(key)))
+    .filter(Boolean)
+    .join("\n");
   const propertyChecks = keys
     .map((key) => valueChecks(key, schema.properties[key], !req.has(key)))
     .filter(Boolean)
@@ -1799,7 +1838,14 @@ function renderEnvelope(schema: Schema) {
     .map((key) => objectChecks(key, schema.properties[key]))
     .filter(Boolean)
     .join("\n");
-  const validate = [checks, optionalStringChecks, propertyChecks, nestedChecks, "\treturn nil"]
+  const validate = [
+    checks,
+    optionalStringChecks,
+    boundChecks,
+    propertyChecks,
+    nestedChecks,
+    "\treturn nil",
+  ]
     .filter(Boolean)
     .join("\n");
   const nested = objects
@@ -1811,7 +1857,6 @@ ${body}
 
 ${nested}
 
-// field is where the value of the declared key goes, format apart.
 func (e *Envelope) field(key string) any {
 	switch key {
 ${keys
@@ -1913,6 +1958,7 @@ import (
 	"fmt"
 	"math"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
