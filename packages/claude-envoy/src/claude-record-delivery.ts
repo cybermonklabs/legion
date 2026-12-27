@@ -70,6 +70,7 @@ import type {
 import { hostRecordsProof } from "./host-records-proof"
 import type { SessionIdentity } from "./session-identity"
 import type { PreparedRecordedTurn, UserTurnRouter } from "./user-turn-router"
+import type { UserTurnState } from "./user-turn-state"
 
 const STORE_RETRY_MS = 250
 const ROW_POLL_FIRST_MS = 50
@@ -1025,6 +1026,58 @@ function preparedTurnKind(
   prepared: Prepared | undefined,
 ): PreparedRecordedTurn["kind"] | undefined {
   return prepared?.kind === "turn" ? prepared.turn.kind : undefined
+}
+
+export interface ClaudeRecordLifetime {
+  readonly recordRuntimes: Set<ClaudeRecordRuntime>
+  readonly retireRecords: (active: ClaudeRecordRuntime | undefined) => void
+  readonly recordsEnd: AbortController
+  readonly closeRecords: () => Promise<unknown>
+}
+
+export function claudeRecordLifetime(): ClaudeRecordLifetime {
+  const recordRuntimes = new Set<ClaudeRecordRuntime>()
+  const retireRecords = (active: ClaudeRecordRuntime | undefined): void => {
+    if (active === undefined) return
+    void active
+      .idle()
+      .then(() => active.close())
+      .finally(() => recordRuntimes.delete(active))
+      .catch(() => undefined)
+  }
+  const recordsEnd = new AbortController()
+  const closeRecords = (): Promise<unknown> => {
+    recordsEnd.abort()
+    return Promise.all(Array.from(recordRuntimes, (active) => active.close()))
+  }
+  return { recordRuntimes, retireRecords, recordsEnd, closeRecords }
+}
+
+export function claudeRecordTurnState(
+  runtime: Pick<ClaudeRecordRuntime, "messageOf">,
+): UserTurnState {
+  const sameIdlePromise = Promise.resolve()
+  return {
+    handled: () => false,
+    handle: async () => {
+      throw new Error("Claude acceptance must use HostRecords")
+    },
+    command: () => undefined,
+    queueCommand: async () => {
+      throw new Error("Claude commands must use HostRecords")
+    },
+    startCommand: async () => {
+      throw new Error("Claude commands must use HostRecords")
+    },
+    settleCommand: async () => {
+      throw new Error("Claude commands must use HostRecords")
+    },
+    messageOf: runtime.messageOf,
+    delivered: async () => {
+      throw new Error("Claude row attribution must use HostRecords")
+    },
+    idle: () => sameIdlePromise,
+  }
 }
 
 export function settledWork<Outcome>(effect: Promise<Outcome>): DeliveryWork<Outcome> {
