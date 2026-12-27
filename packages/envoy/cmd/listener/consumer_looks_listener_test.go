@@ -78,7 +78,8 @@ func (r *leftReplacement) awaitNoRelay(t *testing.T) {
 
 func (r *landedCreateRig) otherProcess(t *testing.T, mode consumernames.Mode) *bus.SessionConsumers {
 	t.Helper()
-	other, err := bus.ConnectSessionConsumers([]string{r.url}, 0, nil, bus.WithReplicas(1), bus.WithConsumerNames(mode))
+	threshold := inactiveThresholdFor(r.harness.sessions, defaultSessionReapInterval, defaultSessionConsumerSweepInterval)
+	other, err := bus.ConnectSessionConsumers([]string{r.url}, threshold, nil, bus.WithReplicas(1), bus.WithConsumerNames(mode))
 	if err != nil {
 		t.Fatalf("connect the other process: %v", err)
 	}

@@ -3,6 +3,7 @@ package bus
 import (
 	"context"
 	"errors"
+	"sync"
 	"time"
 
 	"github.com/nats-io/nats.go/jetstream"
@@ -19,45 +20,95 @@ const (
 	ConsumerReplaced
 	// ConsumerCreateSent: a create of the session's consumer may reach the server from here on.
 	ConsumerCreateSent
-	// ConsumerCreateRefused: the server refused the create sent last.
-	ConsumerCreateRefused
-	// ConsumerMade: the server answered the create sent last with the consumer it made.
-	ConsumerMade
 )
 
-// SessionConsumerStep is one thing that a call did to a session's consumer or read of it. CreatedAt
-// is the creation time of the consumer that a found or a made step names. Plan is what a replaced
-// or a sent step knows of the consumer to come: the facts of the one it replaces, and, once the
-// create is sent, the stream and its last sequence as read just before.
+// SessionConsumerStep is one thing that a call did to a session's consumer or read of it. Name and
+// CreatedAt are those of a found consumer. Open says of a missing one that a restart's replacement
+// was still open, its start kept. Prior holds what a replaced step knows of the consumer that it
+// replaces, and Create is the create of a sent step.
 type SessionConsumerStep struct {
 	Kind      SessionConsumerStepKind
+	Name      string
 	CreatedAt time.Time
-	Plan      SessionConsumerStart
+	Open      bool
+	Prior     SessionConsumerStart
+	Create    *SentCreate
+}
+
+// SentCreate is one create of a session's consumer, however often it is sent. Whoever sends it
+// records here how it ended, so whoever holds it knows that from then on.
+type SentCreate struct {
+	// Plan names the consumer and holds the stream and its last sequence as read before the create.
+	Plan SessionConsumerStart
+
+	mu         sync.Mutex
+	unanswered int
+	made       time.Time
+	disowned   bool
+}
+
+// Sends records that the create goes out once more.
+func (c *SentCreate) Sends() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.unanswered++
+}
+
+// Answers records the answer to the create sent last: the consumer, or a refusal. Any other error is
+// no answer.
+func (c *SentCreate) Answers(info *jetstream.ConsumerInfo, err error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	var refused *jetstream.APIError
+	switch {
+	case err == nil:
+		c.unanswered--
+		c.made = info.Created
+	case errors.As(err, &refused) && !errors.Is(err, ErrConsumerWriteUnconfirmed):
+		c.unanswered--
+	}
+}
+
+// Disown records that a create with no answer did not make the consumer that a later read found.
+func (c *SentCreate) Disown() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.disowned = true
+}
+
+// MadeAt is the creation time of the consumer that the create was answered with, and zero where it
+// was not answered with one.
+func (c *SentCreate) MadeAt() time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.made
+}
+
+// Open reports whether the create can have made a consumer that the listener does not know of.
+func (c *SentCreate) Open() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.made.IsZero() && c.unanswered > 0 && !c.disowned
+}
+
+// Made reports whether the create made the consumer of this name and creation time. Where the
+// create got no answer, the name decides. Under fixed names that is a guess, since another call's
+// consumer has the same name, and so is an answer: the server answers a create of the same
+// settings with the consumer that it holds, whoever made it.
+func (c *SentCreate) Made(name string, created time.Time) bool {
+	if made := c.MadeAt(); !made.IsZero() {
+		return made.Equal(created)
+	}
+	return c.Open() && c.Plan.Name == name
 }
 
 // SentStep is the step of the create once it may have reached the server.
 func (c *SessionConsumerCreate) SentStep() SessionConsumerStep {
-	return SessionConsumerStep{Kind: ConsumerCreateSent, Plan: c.Start}
+	return SessionConsumerStep{Kind: ConsumerCreateSent, Create: c.sent}
 }
 
-// MadeHere reports whether the call created the consumer that start names with a create of its own.
-// It is false where the call found that consumer again and kept it, since LastSeq was then read
-// after the create. Where the create got no answer it is a guess: a consumer that another call made
-// under the same name is taken for this call's.
-func (start SessionConsumerStart) MadeHere() bool {
-	made := false
-	for _, step := range start.Steps {
-		switch step.Kind {
-		case ConsumerCreateSent:
-			made = true
-		case ConsumerCreateRefused:
-			made = false
-		case ConsumerMade:
-			made = step.CreatedAt.Equal(start.CreatedAt)
-		}
-	}
-	return start.Created && made
-}
+// Disown is SentCreate.Disown of the create.
+func (c *SessionConsumerCreate) Disown() { c.sent.Disown() }
 
 type consumerSteps struct{ steps []SessionConsumerStep }
 
@@ -76,20 +127,15 @@ func takeStep(ctx context.Context, step SessionConsumerStep) {
 
 func stepFound(ctx context.Context, info *jetstream.ConsumerInfo) {
 	if info != nil {
-		takeStep(ctx, SessionConsumerStep{Kind: ConsumerFound, CreatedAt: info.Created})
+		takeStep(ctx, SessionConsumerStep{Kind: ConsumerFound, Name: info.Name, CreatedAt: info.Created})
 	}
+}
+
+func (s *SessionConsumers) stepMissing(ctx context.Context, name string) {
+	_, pending := s.pendingStart(name)
+	takeStep(ctx, SessionConsumerStep{Kind: ConsumerMissing, Open: pending})
 }
 
 func stepReplaced(ctx context.Context, prior *jetstream.ConsumerInfo) {
-	takeStep(ctx, SessionConsumerStep{Kind: ConsumerReplaced, Plan: SessionConsumerStart{Created: true}.replacing(prior)})
-}
-
-func stepCreateEnded(ctx context.Context, info *jetstream.ConsumerInfo, err error) {
-	var refused *jetstream.APIError
-	switch {
-	case err == nil:
-		takeStep(ctx, SessionConsumerStep{Kind: ConsumerMade, CreatedAt: info.Created})
-	case errors.As(err, &refused) && !errors.Is(err, ErrConsumerWriteUnconfirmed):
-		takeStep(ctx, SessionConsumerStep{Kind: ConsumerCreateRefused})
-	}
+	takeStep(ctx, SessionConsumerStep{Kind: ConsumerReplaced, Prior: SessionConsumerStart{Created: true}.replacing(prior)})
 }

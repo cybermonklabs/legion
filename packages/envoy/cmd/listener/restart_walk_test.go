@@ -3,10 +3,13 @@ package main
 import (
 	"fmt"
 	"slices"
+
+	"github.com/sjawhar/envoy/internal/bus"
 )
 
 const (
-	walkTick = 10
+	walkTick    = 10
+	walkChoices = 3
 
 	walkOpenCreates = 2
 	walkOwed        = 2
@@ -29,21 +32,19 @@ type walk struct {
 
 // walkPassing is a pass between its call and its start. It holds the session's lock until its look.
 type walkPassing struct {
-	pass    *walkPass
-	run     *relayRun
-	a       walkAnswer
-	at      uint64
-	mark    uint64
-	told    bool
-	unasked bool
-	looked  bool
+	pass   *walkPass
+	run    *relayRun
+	a      walkAnswer
+	steps  []bus.SessionConsumerStep
+	at     uint64
+	told   bool
+	looked bool
 }
 
 type walkSlowCreate struct {
-	create  *walkCreate
-	ended   bool
-	endedAt uint64
-	a       walkAnswer
+	create *walkCreate
+	ended  bool
+	a      walkAnswer
 }
 
 // newWalk is a relay that has started on its session's consumer.
@@ -79,7 +80,8 @@ func (w *walk) takesSession() {
 
 func (w *walk) relayEnds(cause relayCancelReason) []string {
 	w.p.exits(cause)
-	w.run, w.listed = nil, nil
+	w.run = nil
+	w.dropsList()
 	return w.forgets(w.o.relayEnds())
 }
 
@@ -117,7 +119,7 @@ func (w *walk) hears(change walkChange) []string {
 		return nil
 	case change.entry == walkEnded && w.bound:
 		if w.o.last == nil && !w.o.none {
-			w.o.ran = walkWriter{}
+			w.o.outlives(w.o.writer())
 			return nil
 		}
 		w.o.ended = true
@@ -171,20 +173,25 @@ func (w *walk) looks(a walkAnswer, at uint64, look bool) (right [][]walkReason) 
 // A pass is three events, since the session and its consumer can change between them.
 
 func (w *walk) calls(call func() walkAnswer) []string {
-	w.listed = nil
-	w.passing = &walkPassing{pass: w.run, run: w.p.run, at: w.tick, mark: w.p.mark()}
-	w.passing.a = call()
+	w.dropsList()
+	a := call()
+	w.passing = &walkPassing{pass: w.run, run: w.p.run, a: a, steps: w.p.steps(a), at: w.tick}
 	return nil
+}
+
+func (w *walk) dropsList() {
+	w.listed = nil
+	w.p.dropsList()
 }
 
 func (w *walk) callsList() []string {
 	listed, at := w.listed, w.listedAt
 	a, kept := w.keepsListed(listed)
-	w.listed = nil
+	w.dropsList()
 	if !kept {
 		return nil
 	}
-	w.passing = &walkPassing{pass: w.run, run: w.p.run, a: a, at: at, mark: at}
+	w.passing = &walkPassing{pass: w.run, run: w.p.run, a: a, at: at}
 	return nil
 }
 
@@ -325,7 +332,7 @@ func (w *walk) slowEnds(end walkEnd) []string {
 		a.refused(create)
 		a.ends, a.given = other(), true
 	}
-	w.slow.ended, w.slow.endedAt, w.slow.a = true, w.tick, a
+	w.slow.ended, w.slow.a = true, a
 	w.p.slowEnds(a)
 	return nil
 }
@@ -336,7 +343,6 @@ func (w *walk) lands(end walkEnd) []string {
 	a := w.slow.a
 	w.slow = nil
 	w.looks(a, w.tick, false)
-	w.p.lands()
 	if !a.given || w.entry != walkHere {
 		return w.judges(nil, nil)
 	}
@@ -408,7 +414,8 @@ func (w *walk) gains(lists bool) {
 	}
 	w.takesSession()
 	if lists {
-		w.listed, w.listedAt = w.current, w.p.mark()
+		w.listed, w.listedAt = w.current, w.tick
+		w.p.lists()
 	}
 }
 
@@ -423,8 +430,11 @@ type walkEvent struct {
 func (w *walk) plays(event walkEvent) []string {
 	w.tick += walkTick
 	w.ticks(w.tick)
-	w.p.ticks(w.tick)
+	w.p.ticks()
 	wrong := event.do(w)
+	if w.listed != nil && !w.p.listIsTrue() {
+		w.dropsList()
+	}
 	w.o.settles()
 	return wrong
 }
@@ -521,7 +531,7 @@ func (w *walk) passEvents(add func(string, func(*walk) []string), creates bool) 
 		}
 		failures := []walkDelete{deleteFails, deleteUnanswered, deleteAdrift}
 		if w.mode == walkFresh {
-			failures = []walkDelete{deleteOutraced}
+			failures = []walkDelete{deleteOutraced, deleteUnreserved}
 		}
 		for _, deletes := range failures {
 			calls("replaces the consumer, and its delete "+string(deletes), true, true, deletes, "")
@@ -633,15 +643,18 @@ func (w *walk) surroundings(add, follows func(string, func(*walk) []string)) {
 		})
 	}
 	switch {
-	case w.bound && w.passing == nil:
+	case w.bound:
 		add("the binding is lost", func(w *walk) []string {
 			w.bound = false
-			if w.run == nil {
-				return nil
+			switch {
+			case w.passing != nil:
+				w.passing.told = true
+			case w.run != nil:
+				return w.relayEnds(relayCancelBindingLost)
 			}
-			return w.relayEnds(relayCancelBindingLost)
+			return nil
 		})
-	case !w.bound:
+	case w.passing == nil:
 		for _, lists := range []bool{false, true} {
 			name := ""
 			if lists {

@@ -418,7 +418,7 @@ func (m *sessionDelivery) repairRegistered(ctx context.Context, d *listenerDeps,
 			m.afterRepairPlan()
 		}
 		start, err := m.consumers.Ensure(ctx, sessionID, want.filter, want.start)
-		look := consumerLook{by: lookRepair, at: m.mark(), steps: start.Steps, start: start}
+		look := consumerLook{by: lookRepair, steps: start.Steps, start: start}
 		if after == repairAfterDelete {
 			look.by = lookRepairAfterDelete
 		}
@@ -840,7 +840,7 @@ func (m *sessionDelivery) consumerFor(ctx context.Context, d *listenerDeps, body
 	var look *consumerLook
 	prepare := func() (err error) {
 		start, create, err = m.consumers.Prepare(ctx, body.SessionID, filter, startSeq, kept.start, wasStopped)
-		look = &consumerLook{by: lookRegistration, at: m.mark(), steps: start.Steps}
+		look = &consumerLook{by: lookRegistration, steps: start.Steps}
 		if err != nil {
 			m.unregistered(body.SessionID, look)
 		}
@@ -945,11 +945,9 @@ const consumerCreateInfoShare = time.Second
 type consumerCreate struct {
 	start       bus.SessionConsumerStart
 	steps       []bus.SessionConsumerStep
-	told        int
 	ends        time.Time
 	done        chan struct{}
 	landed      bus.SessionConsumerStart
-	landedAt    uint64
 	err         error
 	unconfirmed bool
 	detached    bool
@@ -1009,7 +1007,7 @@ func (m *sessionDelivery) sendCreate(ctx context.Context, d *listenerDeps, sessi
 		cancelShown()
 		cancelBound()
 	}
-	creating := &consumerCreate{start: create.Start, steps: steps, told: len(steps) + 1, ends: ends, done: make(chan struct{})}
+	creating := &consumerCreate{start: create.Start, steps: append(slices.Clone(steps), create.SentStep()), ends: ends, done: make(chan struct{})}
 	m.createsMu.Lock()
 	if m.creates == nil {
 		m.creates = make(map[string]*consumerCreate)
@@ -1042,7 +1040,7 @@ func (m *sessionDelivery) sendCreate(ctx context.Context, d *listenerDeps, sessi
 	switch {
 	case detached:
 		outcome := m.consumerAnswer(sessionID, streamID, epoch, creating.start, gap, true, toldResume)
-		outcome.look = &consumerLook{by: lookRegistration, at: m.mark(), steps: append(slices.Clone(steps), create.SentStep())}
+		outcome.look = creating.look()
 		return outcome, nil
 	case creating.err != nil:
 		refusal := m.refused(sessionID, lostWaitEnded(ctx, creating.err))
@@ -1057,14 +1055,7 @@ func (m *sessionDelivery) sendCreate(ctx context.Context, d *listenerDeps, sessi
 }
 
 func (c *consumerCreate) look() *consumerLook {
-	return &consumerLook{by: lookRegistration, at: c.landedAt, steps: c.steps, start: c.landed}
-}
-
-func (c *consumerCreate) landing() consumerLook {
-	look := *c.look()
-	look.steps = look.steps[min(c.told, len(look.steps)):]
-	look.findsNothing = c.err != nil
-	return look
+	return &consumerLook{by: lookRegistration, steps: c.steps, start: c.landed}
 }
 
 func (m *sessionDelivery) unregistered(sessionID string, look *consumerLook) {
@@ -1095,7 +1086,6 @@ func (m *sessionDelivery) runCreate(ctx context.Context, d *listenerDeps, sessio
 	mayHaveWritten := false
 	send := func() (err error) {
 		landed, err = create.Send(sendCtx)
-		creating.steps = append(creating.steps, landed.Steps...)
 		return err
 	}
 	err := m.retryLeaderless(sendCtx, sessionID, func() error {
@@ -1118,12 +1108,14 @@ func (m *sessionDelivery) runCreate(ctx context.Context, d *listenerDeps, sessio
 					slog.String("session_id", sessionID), slog.Uint64("fixed_start", create.Start.StartSeq), slog.Uint64("consumer_start", start))
 				landed.StartSeq, landed.Gap, landed.AckFloor = start, false, start-1
 				created = false
+				create.Disown()
 			}
 			landed.Created = created
 		}
 	}
 	m.createsMu.Lock()
-	creating.landed, creating.landedAt, creating.err, creating.unconfirmed = landed, m.mark(), err, unconfirmed
+	creating.landed, creating.err, creating.unconfirmed = landed, err, unconfirmed
+	m.looks.calls(sessionID)
 	detached := creating.detached
 	if detached {
 		delete(m.creates, sessionID)
@@ -1160,15 +1152,11 @@ func (m *sessionDelivery) land(d *listenerDeps, sessionID string, creating *cons
 	if creating.err != nil {
 		m.logger.Warn("session consumer create failed after its registration was answered; the session's next registration creates it at the start it was answered",
 			slog.String("session_id", sessionID), slog.Uint64("consumer_start", creating.start.StartSeq), slog.String("error", creating.err.Error()))
-		unlock := m.locks.lock(sessionID)
-		defer unlock()
-		m.looks.look(sessionID, creating.landing())
 		return
 	}
 	m.granted()
 	unlock := m.locks.lock(sessionID)
 	m.consumerCounts.clear(sessionID)
-	m.looks.look(sessionID, creating.landing())
 	ctx, cancel := clock.WithShownTimeout(m.clk(), context.Background(), m.createBound())
 	defer cancel()
 	locked := bus.WithLockHeld(ctx)

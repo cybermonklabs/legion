@@ -327,7 +327,7 @@ func (s *SessionConsumers) ensure(ctx context.Context, sessionID string, subject
 	for attempt := 0; ; attempt++ {
 		info, err := s.info(ctx, name)
 		if errors.Is(err, ErrSessionConsumerNotFound) {
-			takeStep(ctx, SessionConsumerStep{Kind: ConsumerMissing})
+			s.stepMissing(ctx, name)
 			created, err := s.create(ctx, sessionID, name, filters, s.startFor(name, startSeq, 0, wasStopped))
 			if errors.Is(err, jetstream.ErrConsumerExists) && attempt == 0 {
 				continue
@@ -380,7 +380,7 @@ func (s *SessionConsumers) prepare(ctx context.Context, sessionID string, subjec
 	}
 	info, err := s.info(ctx, name)
 	if errors.Is(err, ErrSessionConsumerNotFound) {
-		takeStep(ctx, SessionConsumerStep{Kind: ConsumerMissing})
+		s.stepMissing(ctx, name)
 		create, err := s.planCreate(ctx, sessionID, name, filters, s.startFor(name, startSeq, kept, wasStopped))
 		return SessionConsumerStart{}, create, err
 	}
@@ -457,9 +457,12 @@ func (s *SessionConsumers) restartAtFloor(ctx context.Context, sessionID string,
 		if err != nil {
 			return SessionConsumerStart{}, err
 		}
-		stepReplaced(ctx, prior)
 		s.setPendingStart(name, startSeq)
-		if _, err := s.delete(ctx, name); err != nil {
+		_, err := s.delete(ctx, name)
+		if err == nil || errors.Is(err, errDeleteUnanswered) {
+			stepReplaced(ctx, prior)
+		}
+		if err != nil {
 			if errors.Is(err, errDeleteUnanswered) {
 				s.reportUnansweredDelete(ctx, sessionID, name, passedOver)
 			}
@@ -471,7 +474,7 @@ func (s *SessionConsumers) restartAtFloor(ctx context.Context, sessionID string,
 		if !ok {
 			return SessionConsumerStart{}, err
 		}
-		takeStep(ctx, SessionConsumerStep{Kind: ConsumerMissing})
+		takeStep(ctx, SessionConsumerStep{Kind: ConsumerMissing, Open: true})
 		startSeq = pending
 	default:
 		return SessionConsumerStart{}, err
@@ -1294,6 +1297,7 @@ func (s *SessionConsumers) create(ctx context.Context, sessionID, name string, f
 type SessionConsumerCreate struct {
 	Start SessionConsumerStart
 
+	sent         *SentCreate
 	s            *SessionConsumers
 	sessionID    string
 	config       jetstream.ConsumerConfig
@@ -1353,7 +1357,7 @@ func (s *SessionConsumers) planCreate(ctx context.Context, sessionID, name strin
 	}
 	s.applySettings(&config, filters)
 	answer := SessionConsumerStart{Name: name, Created: true, StartSeq: startSeq, Gap: startSeq < bound.firstSeq, Clamped: clamped, StreamID: bound.id, AckFloor: startSeq - 1, LastSeq: bound.lastSeq}
-	planned := &SessionConsumerCreate{Start: answer, s: s, sessionID: sessionID, config: config}
+	planned := &SessionConsumerCreate{Start: answer, sent: &SentCreate{Plan: answer}, s: s, sessionID: sessionID, config: config}
 	planned.lowered, planned.asked, planned.floor, planned.recordStream = lowered, asked, floor, state.id
 	planned.clamped, planned.unclamped, planned.bound = clamped, unclamped, bound
 	return planned, nil
@@ -1372,17 +1376,18 @@ func (c *SessionConsumerCreate) Send(ctx context.Context) (SessionConsumerStart,
 func (c *SessionConsumerCreate) send(ctx context.Context) (SessionConsumerStart, error) {
 	s, name := c.s, c.Start.Name
 	takeStep(ctx, c.SentStep())
+	c.sent.Sends()
 	s.pendingMu.Lock()
 	fault := s.createFault
 	s.pendingMu.Unlock()
 	if fault != nil {
 		if err := fault(name); err != nil {
-			stepCreateEnded(ctx, nil, err)
+			c.sent.Answers(nil, err)
 			return SessionConsumerStart{}, err
 		}
 	}
 	info, err := s.upsert(ctx, name, c.config, "create")
-	stepCreateEnded(ctx, info, err)
+	c.sent.Answers(info, err)
 	if err != nil {
 		return SessionConsumerStart{}, err
 	}

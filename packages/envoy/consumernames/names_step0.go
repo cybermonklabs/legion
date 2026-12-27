@@ -36,6 +36,11 @@ func (n *Names) settleOp(ctx context.Context, sel Selection, create CreateFunc, 
 	if !errors.Is(err, ErrNotFound) {
 		return sel, stepError(sel.Logical, OperationRecover, op.Candidate, err)
 	}
+	if op.Kind == OpCreate {
+		if err := n.gone(ctx, sel, op.Candidate); err != nil {
+			return sel, err
+		}
+	}
 	if n.cfg.Now().Sub(op.ReservedAt) < n.cfg.SettleAge && !waited(op.Candidate) {
 		return sel, errSettleLater
 	}

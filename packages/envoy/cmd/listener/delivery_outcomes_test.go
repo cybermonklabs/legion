@@ -18,6 +18,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/gorilla/websocket"
 	natsgo "github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
@@ -2171,15 +2172,27 @@ func newFloorRig(created time.Time) *floorRig {
 	outcomes.follow(relays)
 	run := &relayRun{sessionID: "ses_floor"}
 	relays.relayFor(run.sessionID, nil, run, relayStartRegistration)
+	relays.looks.relays = func(string) (bool, relayCancelReason, uint64) { return true, relayCancelUnknown, 0 }
+	relays.looks.restarted = func(string) {}
 	rig := &floorRig{relays: relays, met: met, run: run}
+	relays.looks.look(run.sessionID, consumerLook{by: lookRestart, relayID: run.relay.id, start: bus.SessionConsumerStart{CreatedAt: created}})
 	rig.start(created)
 	return rig
 }
 
-func madeHere(start bus.SessionConsumerStart) bus.SessionConsumerStart {
-	start.Created = true
-	start.Steps = []bus.SessionConsumerStep{{Kind: bus.ConsumerMade, CreatedAt: start.CreatedAt}}
-	return start
+// makes is the relay's start on a consumer that its own create was answered with.
+func makes(m *sessionRelays, run *relayRun, start bus.SessionConsumerStart) bus.SessionConsumerStart {
+	createsOwn(m, run, start)
+	return m.relayStarted(run, start)
+}
+
+// createsOwn is a create of the relay's own that was answered with the consumer of start.
+func createsOwn(m *sessionRelays, run *relayRun, start bus.SessionConsumerStart) {
+	create := &bus.SentCreate{Plan: start}
+	create.Sends()
+	create.Answers(&jetstream.ConsumerInfo{Created: start.CreatedAt}, nil)
+	m.looks.look(run.sessionID, consumerLook{by: lookRestart, relayID: run.relay.id, runID: run.id, start: start,
+		steps: []bus.SessionConsumerStep{{Kind: bus.ConsumerCreateSent, Create: create}}})
 }
 
 func (r *floorRig) start(created time.Time) {
@@ -2240,9 +2253,9 @@ func TestReceiptPositionsBelongToTheirStreamAcrossRecreation(t *testing.T) {
 	t.Parallel()
 	created := presenceStart.Add(-time.Hour)
 	rig := newFloorRig(created)
-	rig.relays.relayStarted(rig.run, madeHere(bus.SessionConsumerStart{
+	makes(rig.relays, rig.run, bus.SessionConsumerStart{
 		StreamID: floorStream, LastSeq: 100, PriorDelivered: 90, CreatedAt: created,
-	}))
+	})
 	old := rig.frame(floorStream, 80)
 	acker := &countingAcker{}
 	old.acker, old.whole.name = acker, "old"
@@ -2252,9 +2265,9 @@ func TestReceiptPositionsBelongToTheirStreamAcrossRecreation(t *testing.T) {
 		t.Fatal("forget changed the frames release still needs to return to the server")
 	}
 	const nextStream = "stream-recreated"
-	rig.relays.relayStarted(rig.run, madeHere(bus.SessionConsumerStart{
+	makes(rig.relays, rig.run, bus.SessionConsumerStart{
 		StreamID: nextStream, LastSeq: 2, CreatedAt: created.Add(time.Hour),
-	}))
+	})
 	rig.complete(nextStream, 3)
 	requireCounts(t, rig.met, outcomeCounts{
 		outcomeSeries(outcomeReceived): 1, handoverReceiptsMetric: 0,
@@ -2277,13 +2290,13 @@ func TestReceiptPositionsBelongToTheirStreamAcrossRecreation(t *testing.T) {
 		outcomeSeries(outcomeReceived): 3, handoverReceiptsMetric: 1,
 		outcomeSeries(outcomeRedelivered): 2, outcomeSeries(outcomeDone): 4,
 	})
-	rig.relays.relayStarted(rig.run, madeHere(bus.SessionConsumerStart{
+	makes(rig.relays, rig.run, bus.SessionConsumerStart{
 		StreamID: nextStream, LastSeq: 10, CreatedAt: created.Add(2 * time.Hour),
-	}))
+	})
 	rig.complete(nextStream, 5)
-	rig.relays.relayStarted(rig.run, madeHere(bus.SessionConsumerStart{
+	makes(rig.relays, rig.run, bus.SessionConsumerStart{
 		StreamID: nextStream, LastSeq: 6, CreatedAt: created.Add(3 * time.Hour),
-	}))
+	})
 	rig.complete(nextStream, 7, 11)
 	requireCounts(t, rig.met, outcomeCounts{
 		outcomeSeries(outcomeReceived): 4, handoverReceiptsMetric: 3,

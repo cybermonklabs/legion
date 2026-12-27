@@ -243,6 +243,14 @@ func (n *Names) selectRecord(ctx context.Context, logical string, create CreateF
 			n.observeErr(OperationSelect, err)
 			return sel, err
 		}
+		if err := n.gone(ctx, sel, sel.Record.Current); errors.Is(err, ErrConflict) {
+			if conflicts++; conflicts > MaxConflicts {
+				return sel, err
+			}
+			continue
+		} else if err != nil {
+			return sel, err
+		}
 		if create == nil || current == markMissing {
 			sel.Missing = true
 			return sel, nil
@@ -327,6 +335,32 @@ func (n *Names) safeStart(ctx context.Context, sel Selection) (uint64, error) {
 	return 0, fmt.Errorf("selection of %s names a missing consumer and no safe start is known: %w", sel.Logical, ErrNoSafeStart)
 }
 
+// gone takes the server's answer that it does not hold name, the current of sel's record or the
+// candidate of its open create. The logical name then has no consumer, unless another call replaced
+// that one between the two reads. So gone reads the record again, and answers ErrConflict where it
+// changed. A record that now names another current does not tell whether that one replaced the old, or
+// was made after the old was gone, and gone then does not report that it found none.
+func (n *Names) gone(ctx context.Context, sel Selection, name string) error {
+	now, err := n.read(ctx, sel.Logical)
+	if err != nil {
+		return err
+	}
+	op := now.Record.Op
+	if now.Record.Current == "" || now.Record.Current == name || op != nil && op.Kind == OpCreate {
+		n.foundNone(ctx)
+	}
+	if now.Revision != sel.Revision {
+		return fmt.Errorf("%w: %s changed while the consumer that it named was read", ErrConflict, sel.Logical)
+	}
+	return nil
+}
+
+func (n *Names) foundNone(ctx context.Context) {
+	if n.cfg.FoundNone != nil {
+		n.cfg.FoundNone(ctx)
+	}
+}
+
 func (n *Names) missingStart(ctx context.Context, sel Selection, first func(context.Context) (Start, error), lower uint64) (Start, error) {
 	if first != nil && (n.cfg.NativeMissingCurrent || lower > 0) {
 		start, err := first(ctx)
@@ -351,6 +385,7 @@ func (n *Names) Ensure(ctx context.Context, logical string, req CreateRequest) (
 		if err != nil || sel.Record.Current != "" {
 			return sel, sel.Created, err
 		}
+		n.foundNone(ctx)
 		start, err := n.startFor(ctx, sel, req)
 		if err != nil {
 			return sel, false, err
@@ -395,9 +430,6 @@ func (n *Names) startFor(ctx context.Context, sel Selection, req CreateRequest) 
 }
 
 func (n *Names) reserve(ctx context.Context, sel Selection, start Start, create CreateFunc, operation Operation) (Selection, error) {
-	if n.cfg.FoundNone != nil {
-		n.cfg.FoundNone(ctx)
-	}
 	record := sel.Record.clone()
 	record.Op = &Op{Kind: OpCreate, Owner: n.cfg.Owner, Candidate: FreshName(n.cfg.Prefix(sel.Logical)), Native: start.Native, CreateWithin: n.cfg.CreateBound, ReservedAt: n.cfg.Now()}
 	record.Start = start.Seq
@@ -442,7 +474,7 @@ func (n *Names) launch(ctx context.Context, sel Selection, create CreateFunc, op
 	predecessorDeleted, retried := false, false
 	for attempt := 0; ; attempt++ {
 		op := sel.Record.Op
-		start := Start{Seq: sel.Record.Start, Native: op.Native, Replaces: op.Kind == OpReplace}
+		start := Start{Seq: sel.Record.Start, Native: op.Native}
 		info, err := n.boundedCreate(ctx, create, *op, start)
 		switch {
 		case err == nil:

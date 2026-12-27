@@ -17,6 +17,10 @@ import (
 // lose its answer. The call must say that it found none exactly where a read of its own was made
 // while the session had no consumer and no open replacement. The walk knows that from the store and
 // the server, and does not ask the names.
+//
+// Both are right in one case. The call reads that a consumer is gone, and then that the record names
+// a new one. The record looks the same where another process replaced the old one, and where it made
+// one after the old was gone.
 
 const foundNoneChanges = 2
 
@@ -66,6 +70,7 @@ type foundNoneWalk struct {
 	order     []string
 	said      bool
 	knows     []string
+	missed    string
 	must, may bool
 }
 
@@ -230,6 +235,14 @@ func (c caller) Read(ctx context.Context, logical string) (Record, uint64, error
 	}
 	record, revision, err := c.store.Read(ctx, logical)
 	if err == nil || errors.Is(err, ErrNoRecord) {
+		if c.missed != "" {
+			if record.Current != "" && record.Current != c.missed && record.Op == nil {
+				c.may = true
+			} else {
+				c.must = true
+			}
+			c.missed = ""
+		}
 		c.must = c.must || record.Current == "" && record.Op == nil
 		c.learns(record)
 	}
@@ -257,7 +270,9 @@ func (c caller) Info(ctx context.Context, name string) (*jetstream.ConsumerInfo,
 	}
 	info, err := c.server.Info(ctx, name)
 	if errors.Is(err, ErrNotFound) {
-		c.must = c.must || c.none() && slices.Contains(c.knows, name)
+		if !c.must && c.none() && slices.Contains(c.knows, name) {
+			c.missed = name
+		}
 	}
 	return info, err
 }
@@ -276,7 +291,6 @@ func (c caller) Delete(ctx context.Context, name string) (bool, error) {
 }
 
 func (c caller) create(ctx context.Context, name string, start Start) (*jetstream.ConsumerInfo, error) {
-	c.said = c.said || !start.Replaces
 	made, answered := c.request("create", true)
 	if !made {
 		return nil, errWalkFault

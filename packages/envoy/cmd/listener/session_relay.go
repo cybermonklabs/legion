@@ -577,6 +577,7 @@ type relayRun struct {
 	answered          atomic.Bool
 	listed            *jetstream.ConsumerInfo
 	listedAt          uint64
+	releaseCalls      func()
 	gain              *bindEvidence
 	outstanding       map[string]*relayFrame
 	unanswered        []*relayFrame
@@ -1029,6 +1030,7 @@ func (m *sessionRelays) loop() {
 		m.registering = registrations.take()
 		var owned bool
 		var gain *bindEvidence
+		release := func() {}
 		for {
 			if lost {
 				ownershipChanged = true
@@ -1055,6 +1057,7 @@ func (m *sessionRelays) loop() {
 					events[entry.SessionID] = relayNotice{}
 				}
 			}
+			release = m.looks.holdCalls()
 			m.listedAt = m.delivery.mark()
 			m.listed = m.listConsumers()
 			m.sweep.bindingListed(m.listed)
@@ -1063,6 +1066,7 @@ func (m *sessionRelays) loop() {
 		for sessionID, notice := range events {
 			m.apply(sessionID, notice)
 		}
+		release()
 		m.listed, m.gain, m.gaining = nil, nil, false
 		observeLoopPass(m.owned.Load())
 	}
@@ -1300,6 +1304,9 @@ func (m *sessionRelays) start(sessionID string, previous *relayRun, cause relayS
 	m.framesMu.Lock()
 	run.receiptBinding = m.receiptBinding
 	m.framesMu.Unlock()
+	if run.listed != nil {
+		run.releaseCalls = m.looks.holdCalls()
+	}
 	record, joined := m.relayFor(sessionID, previous, run, cause)
 	if joined {
 		m.log.runReplaced(sessionID, record.id, run.id, replaced)
@@ -1313,6 +1320,7 @@ func (m *sessionRelays) start(sessionID string, previous *relayRun, cause relayS
 	m.relays[sessionID] = run
 	m.runs.Go(func() {
 		defer close(run.done)
+		defer run.dropList()
 		if previous != nil {
 			<-previous.done
 		}
@@ -1517,8 +1525,11 @@ func (m *sessionRelays) restart(ctx context.Context, run *relayRun) (bus.Session
 		return bus.SessionConsumerStart{}, nil, relayEnded
 	}
 	if listed := run.listed; listed != nil {
-		run.listed = nil
 		unlock := m.delivery.locks.lock(sessionID)
+		if m.looks.hasCalled(sessionID) {
+			listed = nil
+		}
+		run.dropList()
 		run.lockedAt, run.sentFrame = m.clk().Now(), false
 		callCtx, cancel := clock.WithShownTimeout(m.clk(), ctx, relayRestartCallBudget())
 		defer cancel()
@@ -1531,7 +1542,7 @@ func (m *sessionRelays) restart(ctx context.Context, run *relayRun) (bus.Session
 		start, kept, err := m.delivery.consumers.KeepListed(locked, sessionID, filter, listed)
 		if err == nil && kept {
 			run.restartedAt.Store(run.listedAt)
-			m.looked(ctx, run, run.listedAt, start, nil)
+			m.looked(ctx, run, start, nil)
 		}
 		unlock()
 		if err == nil && kept {
@@ -1591,7 +1602,7 @@ func (m *sessionRelays) restart(ctx context.Context, run *relayRun) (bus.Session
 	} else {
 		start, err = m.delivery.consumers.RestartAtFloor(locked, sessionID, filter)
 	}
-	m.looked(ctx, run, m.delivery.mark(), start, err)
+	m.looked(ctx, run, start, err)
 	if start.Created || err != nil && !consumerCallAnswered(err) {
 		m.delivery.registrations.mark(sessionID)
 	}
@@ -1739,8 +1750,17 @@ func (m *sessionRelays) settleFilter(ctx context.Context, sessionID string, wrot
 	return errors.Is(end, errFilterHeld) || errors.Is(end, errFilterMissingUnjudged), cmp.Or(lost, lostConnection(end))
 }
 
-func (m *sessionRelays) looked(ctx context.Context, run *relayRun, at uint64, start bus.SessionConsumerStart, err error) {
-	look := consumerLook{by: lookRestart, at: at, steps: start.Steps, start: start, runID: run.id}
+// dropList lets the consumer go that the binding's gain listed, and with it the hold on the calls
+// that would make it untrue.
+func (r *relayRun) dropList() {
+	r.listed = nil
+	if r.releaseCalls != nil {
+		r.releaseCalls()
+	}
+}
+
+func (m *sessionRelays) looked(ctx context.Context, run *relayRun, start bus.SessionConsumerStart, err error) {
+	look := consumerLook{by: lookRestart, steps: start.Steps, start: start, runID: run.id}
 	look.findsNothing = ctx.Err() != nil && relayCancelledFor(ctx) != relayCancelNewEpoch
 	if run.relay != nil {
 		look.relayID = run.relay.id
@@ -1752,17 +1772,16 @@ func (m *sessionRelays) looked(ctx context.Context, run *relayRun, at uint64, st
 	case err != nil:
 		look.start = bus.SessionConsumerStart{}
 	}
-	creates := m.looks.look(run.sessionID, look)
+	m.looks.look(run.sessionID, look)
 	switch {
 	case look.findsNothing:
 		return
 	case errors.Is(err, bus.ErrSessionConsumerNotFound):
 		m.consumerCounts().foundNone(ctx, run.sessionID)
-		m.looks.foundNone(run.sessionID, at)
+		m.looks.foundNone(run.sessionID)
 	case !look.start.CreatedAt.IsZero():
 		m.consumerCounts().clear(run.sessionID)
 	}
-	m.createsLanded(run, creates...)
 }
 
 func (m *sessionRelays) restartFailed(ctx context.Context, run *relayRun, err error) (bus.SessionConsumerStart, *bus.SessionPull, relayOutcome) {

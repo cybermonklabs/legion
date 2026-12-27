@@ -77,6 +77,7 @@ func newLandedCreateRig(t *testing.T, mode consumernames.Mode) (*landedCreateRig
 	r.run = &relayRun{id: "run-landed", sessionID: landedCreateSession, done: make(chan struct{}), resume: make(chan uint64, 1), gain: &bindEvidence{}}
 	r.relays.relayFor(landedCreateSession, nil, r.run, relayStartRegistration)
 	r.pulls = requestsOn(t, r.outcomeRig, "$JS.API.CONSUMER.MSG.NEXT."+bus.Stream+".>")
+	r.playsWhatTheWalkPlays(t, mode)
 	return r, r.info(t)
 }
 
@@ -132,7 +133,7 @@ func (m *sessionRelays) looksAsHolder() {
 func (r *landedCreateRig) relayFoundNone(t *testing.T) {
 	t.Helper()
 	r.deps.consumers.consumerCounts.foundNone(testwait.Context(t), landedCreateSession)
-	r.relays.looks.foundNone(landedCreateSession, r.deps.consumers.mark())
+	r.relays.looks.foundNone(landedCreateSession)
 }
 
 func (r *landedCreateRig) restart(t *testing.T) landedRestart {
@@ -812,8 +813,9 @@ func TestALandedCreateRaisesTheBoundaryOfTheStreamItsConsumerIsFoundOn(t *testin
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			rig := newFloorRig(created)
-			rig.relays.relayStarted(rig.run, madeHere(bus.SessionConsumerStart{CreatedAt: created, StreamID: floorStream, LastSeq: 10}))
-			rig.landed(rig.run, row.landed)
+			first := bus.SessionConsumerStart{CreatedAt: created, StreamID: floorStream, LastSeq: 10}
+			makes(rig.relays, rig.run, first)
+			createsOwn(rig.relays, rig.run, row.landed)
 			for _, start := range row.starts {
 				rig.relays.relayStarted(rig.run, start)
 			}
@@ -822,10 +824,6 @@ func TestALandedCreateRaisesTheBoundaryOfTheStreamItsConsumerIsFoundOn(t *testin
 			}
 		})
 	}
-}
-
-func (r *floorRig) landed(run *relayRun, start bus.SessionConsumerStart) {
-	r.relays.createsLanded(run, landedCreate{start: start, runID: run.id, own: true})
 }
 
 func (r *floorRig) boundary(streamID string) uint64 {
@@ -853,7 +851,7 @@ func TestALandedCreateIsRecordedForTheRunThatMadeIt(t *testing.T) {
 		}},
 		{name: "the next run's own create", boundary: 80, records: 3, third: "run-next", end: func(rig *floorRig, next *relayRun, last bus.SessionConsumerStart) {
 			last.CreatedAt, last.Created, last.LastSeq = last.CreatedAt.Add(time.Minute), true, 80
-			rig.landed(next, last)
+			createsOwn(rig.relays, next, last)
 			rig.relays.relayStarted(next, last)
 		}},
 		{name: "the first run's own create, once the next run owns the relay", boundary: 80, records: 3, third: "run-first", end: func(rig *floorRig, next *relayRun, last bus.SessionConsumerStart) {
@@ -861,7 +859,7 @@ func TestALandedCreateIsRecordedForTheRunThatMadeIt(t *testing.T) {
 				t.Error("the plant did not take: the next run does not own the relay")
 			}
 			last.CreatedAt, last.Created, last.LastSeq = last.CreatedAt.Add(time.Minute), true, 80
-			rig.landed(rig.run, last)
+			createsOwn(rig.relays, rig.run, last)
 			rig.relays.relayStarted(rig.run, last)
 		}},
 		{name: "the relay's end", boundary: 10, records: 2, end: func(rig *floorRig, next *relayRun, _ bus.SessionConsumerStart) {
@@ -881,7 +879,7 @@ func TestALandedCreateIsRecordedForTheRunThatMadeIt(t *testing.T) {
 			var last bus.SessionConsumerStart
 			for i, reading := range []uint64{40, 60} {
 				last = bus.SessionConsumerStart{CreatedAt: created.Add(time.Duration(i+1) * time.Minute), StreamID: floorStream, LastSeq: reading}
-				rig.landed(rig.run, last)
+				createsOwn(rig.relays, rig.run, last)
 			}
 			next := &relayRun{id: "run-next", sessionID: rig.run.sessionID}
 			if record, joined := rig.relays.relayFor(rig.run.sessionID, rig.run, next, relayStartRegistration); record != rig.run.relay || !joined {

@@ -240,7 +240,7 @@ func (m *sessionDelivery) tryDelete(ctx context.Context, d *listenerDeps, sessio
 			listed = nil
 		}
 		deleted, answered, err := m.consumers.DeleteAnswered(locked, sessionID, listed)
-		m.looks.look(sessionID, consumerLook{by: lookDelete, at: m.mark(), steps: deleted.Steps})
+		m.looks.look(sessionID, consumerLook{by: lookDelete, steps: deleted.Steps})
 		if deleted.Deleted {
 			m.outcomes.expired(expirySessionGone, deleted.Owed)
 		}

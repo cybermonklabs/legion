@@ -331,11 +331,8 @@ func (r *orderRelay) storedMessage(delivered uint64) bus.SessionMessage {
 		Delivered: delivered, StoredAt: r.stored, SessionAcker: orderAcker{relay: r}}
 }
 
-func (r *orderRelay) start(recreated, priorDelivered bool) bus.SessionConsumerStart {
+func (r *orderRelay) start(priorDelivered bool) bus.SessionConsumerStart {
 	start := bus.SessionConsumerStart{StreamID: orderStream, CreatedAt: r.created, LastSeq: orderSeq + 5}
-	if recreated {
-		start = madeHere(start)
-	}
 	if priorDelivered {
 		start.PriorDelivered = orderSeq
 	}
@@ -366,16 +363,16 @@ func (r *orderRelay) step(e orderEvent) {
 		r.answer(e)
 	case orderRestart:
 		m.forget(r.run, relayForgetPullEnd)
-		m.relayStarted(r.run, r.start(false, e.priorDelivered))
+		m.relayStarted(r.run, r.start(e.priorDelivered))
 	case orderRestartAtFloor, orderRestartPastFloor:
 		m.forget(r.run, relayForgetOther)
 		r.created = r.created.Add(time.Minute)
 		r.run.consumerCreated = r.created
-		start := r.start(true, e.priorDelivered)
+		start := r.start(e.priorDelivered)
 		if e.kind == orderRestartPastFloor {
 			start.AckFloor = orderSeq
 		}
-		m.relayStarted(r.run, start)
+		makes(m, r.run, start)
 	case orderHandOver:
 		previous := r.run
 		ended, cancel := context.WithCancelCause(context.Background())
@@ -389,7 +386,7 @@ func (r *orderRelay) step(e orderEvent) {
 		m.relayReturned(ended, previous)
 		r.run = r.newRun()
 		m.relayFor(orderSessionID, previous, r.run, relayStartRegistration)
-		m.relayStarted(r.run, r.start(false, e.priorDelivered))
+		m.relayStarted(r.run, r.start(e.priorDelivered))
 	case orderProbeSettled:
 		r.settleProbe()
 	case orderProbeEnded:

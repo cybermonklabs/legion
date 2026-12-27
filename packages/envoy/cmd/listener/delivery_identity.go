@@ -1,7 +1,6 @@
 package main
 
 import (
-	"cmp"
 	"context"
 	"errors"
 	"log/slog"
@@ -45,8 +44,6 @@ type relayRecord struct {
 	streamRetired bool
 	done          map[string]*seqRanges
 	consumer      relayConsumer
-	landed        []landedCreate
-	ran           relayRan
 	gapStream     string
 	pending       relayConsumerFloor
 	floorReadAt   time.Time
@@ -192,6 +189,7 @@ func (m *sessionRelays) relayFor(sessionID string, previous, run *relayRun, caus
 			m.records = map[*relayRecord]struct{}{}
 		}
 		m.records[record] = struct{}{}
+		m.looks.relayBegins(sessionID, record.id)
 	}
 	joined := record.owner != nil && record.started
 	record.owner, run.relay = run, record
@@ -209,23 +207,35 @@ func (m *sessionRelays) relayStarted(run *relayRun, start bus.SessionConsumerSta
 	if record.positions == nil {
 		record.positions = map[string]relayPositions{}
 	}
-	record.landed = append(record.landed, m.looks.takeOwed(record.sessionID)...)
-	start, created := record.withLandedCreates(start)
-	record.holdGap(&start)
 	position, seen := record.positions[start.StreamID]
-	if !seen || start.MadeHere() {
-		position.boundary = max(position.boundary, start.LastSeq)
+	if !seen {
+		position.boundary = start.LastSeq
 	}
-	for _, recreation := range created {
-		if recreation.own && recreation.start.StreamID == start.StreamID {
-			position.boundary = max(position.boundary, recreation.start.LastSeq)
+	made, recreations := m.looks.relayStarts(record.sessionID, record.id, start)
+	for _, create := range made {
+		kept := create.CreatedAt.Equal(start.CreatedAt)
+		if kept {
+			start.PriorCreated, start.PriorSent = create.PriorCreated, create.PriorSent
+		}
+		switch {
+		case create.StreamID == start.StreamID:
+			position.boundary = max(position.boundary, create.LastSeq)
+			start.PriorDelivered = max(start.PriorDelivered, create.PriorDelivered)
+			start.Gap = start.Gap || create.Gap
+		case kept:
+			position.boundary = max(position.boundary, start.LastSeq)
 		}
 	}
+	record.holdGap(&start)
 	position.priorDelivered = max(position.priorDelivered, start.PriorDelivered)
 	record.positions[start.StreamID] = position
 	ran := relayRan{relayID: record.id, runID: run.id, lastSeq: start.LastSeq, boundary: position.boundary}
-	record.ran = ran
-	recreations := record.recreations(created, ran)
+	for i, recreation := range recreations {
+		if recreation.created.Equal(start.CreatedAt) && recreation.streamID != start.StreamID {
+			recreation.streamID, recreation.lastSeq = start.StreamID, start.LastSeq
+		}
+		recreations[i] = record.onItsStream(recreation.by(ran))
+	}
 	m.looks.relayRan(record.sessionID, ran)
 	if first {
 		record.started = true
@@ -264,46 +274,11 @@ func (m *sessionRelays) relayStarted(run *relayRun, start bus.SessionConsumerSta
 	return start
 }
 
-type landedCreate struct {
-	start          bus.SessionConsumerStart
-	relayID, runID string
-	own, uncounted bool
-}
-
-func (m *sessionRelays) createsLanded(run *relayRun, creates ...landedCreate) {
-	m.framesMu.Lock()
-	defer m.framesMu.Unlock()
-	if record := run.relay; record != nil && !record.ended {
-		record.landed = append(record.landed, creates...)
+func (r *relayRecord) onItsStream(recreation relayRecreation) relayRecreation {
+	if position, seen := r.positions[recreation.streamID]; seen {
+		recreation.boundary = position.boundary
 	}
-}
-
-func (r *relayRecord) withLandedCreates(start bus.SessionConsumerStart) (bus.SessionConsumerStart, []landedCreate) {
-	created := make([]landedCreate, 0, len(r.landed))
-	named := start.StreamID != ""
-	for _, create := range r.landed {
-		landed := create.start
-		kept := start.CreatedAt.Equal(landed.CreatedAt)
-		if kept && create.own {
-			start.PriorCreated, start.PriorSent = landed.PriorCreated, landed.PriorSent
-		}
-		switch {
-		case !create.own:
-			landed.StreamID, landed.LastSeq = cmp.Or(landed.StreamID, start.StreamID), cmp.Or(landed.LastSeq, start.LastSeq)
-		case named && landed.StreamID == start.StreamID:
-			start.PriorDelivered = max(start.PriorDelivered, landed.PriorDelivered)
-			start.Gap = start.Gap || landed.Gap
-		case kept:
-			landed.StreamID, landed.LastSeq = start.StreamID, start.LastSeq
-		}
-		create.start = landed
-		created = append(created, create)
-	}
-	if !named {
-		return start, nil
-	}
-	r.landed = nil
-	return start, created
+	return recreation
 }
 
 func (r *relayRecord) holdGap(start *bus.SessionConsumerStart) {
@@ -315,26 +290,6 @@ func (r *relayRecord) holdGap(start *bus.SessionConsumerStart) {
 	if start.Gap {
 		r.gapStream = start.StreamID
 	}
-}
-
-type relayRecreation struct {
-	sessionID, relayID, runID string
-	lastSeq, boundary         uint64
-}
-
-func (r *relayRecord) recreations(created []landedCreate, ran relayRan) []relayRecreation {
-	recreations := make([]relayRecreation, 0, len(created))
-	for _, create := range created {
-		if create.uncounted {
-			continue
-		}
-		on := ran
-		if position, seen := r.positions[create.start.StreamID]; seen {
-			on.boundary = position.boundary
-		}
-		recreations = append(recreations, on.recreation(r.sessionID, create))
-	}
-	return recreations
 }
 
 func (m *sessionRelays) startRecordHold(r relayStartRecord) {
@@ -794,11 +749,10 @@ func (r *relayRun) releaseEndedLocked() {
 
 func (m *sessionRelays) finish(record *relayRecord, cause relayCancelReason) {
 	started, runID := record.started, record.owner.id
-	ran, owed := m.looks.relayEnds(record.sessionID)
-	if started {
-		ran = record.ran
+	recreations := m.looks.relayEnds(record.sessionID, record.id)
+	for i, recreation := range recreations {
+		recreations[i] = record.onItsStream(recreation)
 	}
-	recreations := append(record.recreations(record.landed, ran), owed...)
 	open := m.finishLocked(record)
 	m.framesMu.Unlock()
 	m.log.consumersRecreated(recreations)
@@ -826,7 +780,7 @@ func (m *sessionRelays) finishLocked(record *relayRecord) int {
 		m.dropForgottenLocked(identity)
 	}
 	delete(m.records, record)
-	record.identities, record.done, record.unacked, record.landed, record.open = nil, nil, nil, nil, 0
+	record.identities, record.done, record.unacked, record.open = nil, nil, nil, 0
 	record.owner.releaseEndedLocked()
 	return open
 }

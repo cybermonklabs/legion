@@ -70,6 +70,7 @@ type walkStep struct {
 	pass     *walkPass
 	awaiting bool
 	open     bool
+	unsure   bool
 }
 
 // walkAnswer is what the bus answers one call: its steps, the consumer it ends on, whether the call
@@ -346,10 +347,11 @@ func (w *walkWorld) restarts(pass *walkPass, replaces, awaiting bool, deletes wa
 	}
 	a.found(w.current)
 	if !replaces {
+		w.pending = false
 		a.ends, a.given = w.current, true
 		return a
 	}
-	step := walkStep{kind: walkBegan, consumer: w.current, pass: pass, awaiting: awaiting}
+	step := walkStep{kind: walkBegan, consumer: w.current, pass: pass, awaiting: awaiting, unsure: deletes == deleteUnreserved}
 	if deletes == deleteFails || deletes == deleteOutraced {
 		step.kind = walkTried
 	}
@@ -362,6 +364,9 @@ func (w *walkWorld) restarts(pass *walkPass, replaces, awaiting bool, deletes wa
 		w.undead = w.current
 		return a
 	case deleteFails:
+		return a
+	case deleteUnreserved:
+		w.open = &walkOperation{}
 		return a
 	case deleteOutraced:
 		w.publish(w.consumer(w.name(), nil))
@@ -386,6 +391,7 @@ const (
 	deleteUnanswered walkDelete = "lands and gets no answer"
 	deleteAdrift     walkDelete = "gets no answer and has not landed"
 	deleteFails      walkDelete = "is not made"
+	deleteUnreserved walkDelete = "never comes, since the reservation got no answer"
 	deleteOutraced   walkDelete = "never comes, since another process reserved the name first"
 )
 

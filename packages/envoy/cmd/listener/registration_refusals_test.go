@@ -301,7 +301,7 @@ func TestAMissingConsumerDiscoveryCannotRestoreAStoppedRelaysGauge(t *testing.T)
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		relays.looked(held, &relayRun{sessionID: stopped}, 0, bus.SessionConsumerStart{}, bus.ErrSessionConsumerNotFound)
+		relays.looked(held, &relayRun{sessionID: stopped}, bus.SessionConsumerStart{}, bus.ErrSessionConsumerNotFound)
 	}()
 	testwait.Receive(t, "the discovery to read an uncanceled run", read)
 	cancel()

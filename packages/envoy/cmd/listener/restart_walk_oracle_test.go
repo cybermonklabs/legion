@@ -30,10 +30,15 @@ type walkReason struct {
 }
 
 // walkBegun is a replacement that a pass of this listener's relay began. It explains one consumer:
-// the one that its own create was answered with, or else the first that a look finds.
+// the one that its own create was answered with, or else the first that a look finds. Where that is
+// the old consumer again, the replacement did not happen. sure is false where the pass got no answer
+// to the reservation, so it cannot know that it began. at is when the listener last learned of the
+// replacement: a consumer that was read before that does not end it.
 type walkBegun struct {
 	pass     *walkPass
 	awaiting bool
+	sure     bool
+	at       uint64
 	made     *walkConsumer
 }
 
@@ -80,8 +85,18 @@ func (o *walkOracle) begins(relay string) { o.relay = &walkRelayState{id: relay,
 func (o *walkOracle) forget() {
 	o.looked, o.last, o.none, o.missing, o.began, o.sent = false, nil, false, false, nil, nil
 	if o.ended {
-		o.earlier, o.ran, o.ended = o.ran, walkWriter{}, false
+		o.outlives(o.ran)
+		o.ended = false
 	}
+}
+
+// outlives ends the runs of a session whose record ended. A record written after that, and before a
+// relay runs again, names the last run or none.
+func (o *walkOracle) outlives(last walkWriter) {
+	if last != (walkWriter{}) {
+		o.earlier = last
+	}
+	o.ran = walkWriter{}
 }
 
 // returns is the first look after the session came back: it compares with nothing.
@@ -94,11 +109,12 @@ func (o *walkOracle) learns(step walkStep, now uint64) {
 	switch step.kind {
 	case walkNone:
 		if step.open && o.began != nil && o.began.made == nil {
+			o.began.at = now
 			return
 		}
 		o.began, o.missing, o.noneAt = nil, true, now
 	case walkBegan:
-		o.began = &walkBegun{pass: step.pass, awaiting: step.awaiting}
+		o.began = &walkBegun{pass: step.pass, awaiting: step.awaiting, sure: !step.unsure, at: now}
 	case walkSent:
 		step.create.ends = o.began
 		o.sent = append(slices.Clone(o.sent), walkSentAt{create: step.create, at: now})
@@ -107,7 +123,7 @@ func (o *walkOracle) learns(step walkStep, now uint64) {
 		}
 	case walkMade:
 		if ends := step.create.ends; ends != nil && ends == o.began && ends.made == nil {
-			ends.made = step.consumer
+			ends.made, ends.at = step.consumer, now
 		}
 	}
 }
@@ -138,8 +154,7 @@ func raised(before, by []uint64) (both []uint64) {
 }
 
 func (o *walkOracle) reasons(c *walkConsumer, now uint64) []walkReason {
-	explains := o.began != nil && (o.began.made == nil || o.began.made == c)
-	of := func(made *walkCreate) (reason walkReason) {
+	of := func(made *walkCreate, explains bool) (reason walkReason) {
 		if made != nil {
 			reason.reading = made.reading
 		}
@@ -163,11 +178,15 @@ func (o *walkOracle) reasons(c *walkConsumer, now uint64) []walkReason {
 		}
 		return reason
 	}
-	right := []walkReason{of(c.by)}
+	explains := o.began != nil && (o.began.made == nil || o.began.made == c)
+	right := []walkReason{of(c.by, explains)}
+	if explains && !o.began.sure {
+		right = append(right, of(c.by, false))
+	}
 	if o.mode == walkFixed {
 		for _, sent := range o.sent {
 			if sent.create != c.by && !sent.create.known {
-				right = append(right, of(sent.create))
+				right = append(right, of(sent.create, explains))
 			}
 		}
 	}
@@ -184,15 +203,14 @@ func (o *walkOracle) finds(c *walkConsumer, now uint64) (right []walkReason) {
 	if o.relay != nil {
 		o.relay.closes(o.mode, c)
 	}
-	same := o.last == c
-	if !same && (o.last != nil || o.none) {
+	if o.last != c && (o.last != nil || o.none) {
 		right = o.reasons(c, now)
 		o.owed = append(o.owed, right)
 	}
-	if !same {
+	c.by, o.last, o.none, o.missing = nil, c, false, o.missing && o.noneAt > now
+	if o.began != nil && o.began.at <= now {
 		o.began = nil
 	}
-	c.by, o.last, o.none, o.missing = nil, c, false, o.missing && o.noneAt > now
 	o.sent = slices.DeleteFunc(slices.Clone(o.sent), func(sent walkSentAt) bool { return sent.at <= now })
 	return right
 }
