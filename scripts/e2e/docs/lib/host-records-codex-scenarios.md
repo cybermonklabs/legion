@@ -22,4 +22,3 @@ Unknown runners are refused.
 
 `close()` disposes tracked hosts in reverse order so a shared home's parent is last.
 `stop()` separately stops the scripted model and must be called by the entrypoint after cleanup.
-`dispatchDatabase` derives credentials only from the stack's private scratch Dispatch DSN file; `deleteRecords` requires a stopped host.

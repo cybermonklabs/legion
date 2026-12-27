@@ -645,7 +645,8 @@ export async function newEventsAfterRestore(host: RestoreHost): Promise<void> {
   assert(started.next > newestLost, `The restored Dispatch started at event id ${started.next}, which is not above the lost id ${newestLost}: its start has to raise the ids`);
   const fresh = [await comment("restore-new-1"), await comment("restore-new-2")];
   record(join(host.dir, "event-id-restore.jsonl"), { fresh: fresh.map(({ id }) => id) });
-  assert(fresh.every(({ id }) => id > newestLost) && fresh[1]!.id > fresh[0]!.id, `The restored Dispatch used an event id again: ${fresh.map(({ id }) => id).join(", ")} after ${newestLost}`);
+  const [first, second] = fresh;
+  assert(first && second && first.id > newestLost && second.id > first.id, `The restored Dispatch used an event id again: ${fresh.map(({ id }) => id).join(", ")} after ${newestLost}`);
 
   await host.stackCommand("restore-head");
   const repaired = await nextEventId(host);

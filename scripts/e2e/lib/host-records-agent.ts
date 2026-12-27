@@ -57,7 +57,10 @@ function transcript(): string | undefined {
 }
 function screen(): string {
   const shown = Bun.spawnSync(["tmux", "-u", "-S", tmux, "capture-pane", "-p", "-S", "-", "-t", "claude"], { env });
-  if (shown.exitCode === 0) writeFileSync(raw, output = new TextDecoder().decode(shown.stdout));
+  if (shown.exitCode === 0) {
+    output = new TextDecoder().decode(shown.stdout);
+    writeFileSync(raw, output);
+  }
   return output;
 }
 async function shows(expected: (text: string) => boolean, ms: number): Promise<boolean> {

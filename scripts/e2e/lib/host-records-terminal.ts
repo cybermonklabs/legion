@@ -132,7 +132,7 @@ async function busyNote(scenarios: Scenarios, host: Host, { name, hold }: (typeo
   if (hold === "after-confirmRow") await scenarios.boundary(host, hold, from, JSON.parse(sent.delivery.data).event_id);
   if (hold === undefined) {
     const answer = await relay.done(sent.delivery);
-    assert(before.at <= written!.at && written!.at <= after!.at && after!.at <= answer.at, "The relay was answered before both saves");
+    assert(written && after && before.at <= written.at && written.at <= after.at && after.at <= answer.at, "The relay was answered before both saves");
     const card = `HOST-RECORDS-TERMINAL-busy-card-${randomUUID()}`;
     await relay.done(await scenarios.send(host, card));
     const cards = matching(await host.stored("transcript"), host.id, card);

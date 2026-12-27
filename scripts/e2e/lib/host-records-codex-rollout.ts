@@ -1,4 +1,4 @@
-import { readdirSync, readFileSync } from "node:fs";
+import { type Dirent, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Json } from "./host-records-runtime";
 
@@ -35,7 +35,7 @@ export function readRows(path: string, from = 0): RolloutRow[] {
 export function readRollouts(codexHome: string, thread?: string): Rollout[] {
   const found: Rollout[] = [];
   const visit = (directory: string): void => {
-    let entries;
+    let entries: Dirent[];
     try { entries = readdirSync(directory, { withFileTypes: true }); }
     catch (error) { if ((error as NodeJS.ErrnoException).code === "ENOENT") return; throw error; }
     for (const entry of entries) {

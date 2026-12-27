@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import type { CodexHost } from "./host-records-codex-host";
+import { type CodexHost, deleteRecords, marker } from "./host-records-codex-host";
 import { signal } from "./host-records-codex-process";
 import { companionRows, v7Time, type ShownRow } from "./host-records-codex-rollout";
-import { deleteRecords, marker, type CodexScenarios } from "./host-records-codex-scenarios";
+import type { CodexScenarios } from "./host-records-codex-scenarios";
 import { Process, record, until, type Json } from "./host-records-runtime";
 
 const QUEUE_RUN_MS = 30_000;

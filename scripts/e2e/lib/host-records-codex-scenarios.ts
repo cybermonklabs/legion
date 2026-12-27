@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import { appendFileSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { delayedPerson, firstRowOnly, goBack, queueRefused } from "./host-records-codex-captures";
-import { CodexHost, prepareCodex, type CodexInstall, type CodexMode } from "./host-records-codex-host";
+import { CodexHost, marker, prepareCodex, type CodexInstall, type CodexMode } from "./host-records-codex-host";
 import { CodexModel } from "./host-records-codex-model";
 import { backUpStream, restoreStream } from "./host-records-codex-nats";
 import type { ShownRow } from "./host-records-codex-rollout";
@@ -17,7 +17,6 @@ export type CodexContext = { rig: Rig; relay: Relay; selection: Selection; evide
 export type Sort = "card" | "person";
 export type Sent = { words: string; delivery: Json; id: string };
 
-export const marker = (name: string): string => `HOST-RECORDS-${name}-${randomUUID()}`;
 const HOUR_MS = 60 * 60 * 1000;
 
 /** Whether a record names the message of a delivery, by its event or by the person's message id. */
@@ -400,15 +399,4 @@ export class CodexScenarios {
     for (const host of this.hosts.splice(0).reverse()) await host.dispose();
   }
   stop(): void { this.model.stop(); }
-}
-
-export function dispatchDatabase(rig: Rig): NodeJS.ProcessEnv {
-  assert(rig.dispatchDatabaseFile, "The stack names no scratch Dispatch database");
-  const url = new URL(readFileSync(rig.dispatchDatabaseFile, "utf8").trim());
-  return { PATH: process.env.PATH, PGHOST: url.hostname, PGPORT: url.port || "5432", PGUSER: decodeURIComponent(url.username), PGPASSWORD: decodeURIComponent(url.password), PGDATABASE: url.pathname.slice(1) };
-}
-
-export function deleteRecords(host: CodexHost): void {
-  assert(!host.active, "The record file is deleted only while the host is down");
-  rmSync(host.recordsPath);
 }

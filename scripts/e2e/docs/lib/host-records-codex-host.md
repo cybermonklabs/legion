@@ -30,3 +30,5 @@ The plugin takes no mail while a row that a record names is gone, so the records
 `capture` retains terminal, rollout and record evidence before cleanup.
 `kill` stops and kills the owned process tree, including engine, plugin and standby processes; `dispose` also stops the owning queue watcher and removes its private home.
 A standby leaves its Codex process, so `kill` finds it by the home, and only while no other running host shares that home.
+
+`dispatchDatabase` derives credentials only from the stack's private scratch Dispatch DSN file, and `deleteRecords` requires a stopped host.

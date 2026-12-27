@@ -39,7 +39,8 @@ export async function unreadLosses(options: UnreadLossesOptions): Promise<void> 
   await handle("before-the-losses");
   await lose("first");
   await notices(1);
-  assert((await told())[0]!.includes(FURTHER_LOSSES), "The notice does not say that more messages can be lost");
+  const [first = ""] = await told();
+  assert(first.includes(FURTHER_LOSSES), "The notice does not say that more messages can be lost");
   await lose("second");
   await handle("after-the-second-loss");
   assert.equal((await told()).length, 1, "Two losses at one position are told once");

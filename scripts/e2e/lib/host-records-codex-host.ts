@@ -486,3 +486,16 @@ export class CodexHost {
     }
   }
 }
+
+export const marker = (name: string): string => `HOST-RECORDS-${name}-${randomUUID()}`;
+
+export function dispatchDatabase(rig: Rig): NodeJS.ProcessEnv {
+  assert(rig.dispatchDatabaseFile, "The stack names no scratch Dispatch database");
+  const url = new URL(readFileSync(rig.dispatchDatabaseFile, "utf8").trim());
+  return { PATH: process.env.PATH, PGHOST: url.hostname, PGPORT: url.port || "5432", PGUSER: decodeURIComponent(url.username), PGPASSWORD: decodeURIComponent(url.password), PGDATABASE: url.pathname.slice(1) };
+}
+
+export function deleteRecords(host: CodexHost): void {
+  assert(!host.active, "The record file is deleted only while the host is down");
+  rmSync(host.recordsPath);
+}
