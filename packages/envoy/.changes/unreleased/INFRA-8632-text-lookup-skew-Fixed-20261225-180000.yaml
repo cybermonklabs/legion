@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  Catch-up allows twice the clock skew before using a head key's age to skip the retained
+  registration records in a texts read. A bucket timestamp behind the notification timestamp
+  no longer rejects a text still covered by a commit record of the last 72 hours. The record's
+  own stored time still decides whether its accepted topics are covered.
+time: 2026-12-25T18:00:00Z
+custom:
+    Issue: INFRA-8632

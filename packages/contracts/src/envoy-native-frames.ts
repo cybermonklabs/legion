@@ -38,6 +38,7 @@ import {
 import { NATS_MAX_CONTROL_LINE_BYTES, SUBJECT_MAX_BYTES } from "./subject";
 
 export const ENVOY_MAILBOXES_STREAM = "ENVOY_MAILBOXES";
+export const ENVOY_CONTROL_STREAM = "ENVOY_CONTROL";
 
 export const NATS_STREAM_HEADER = "Nats-Stream";
 export const NATS_SUBJECT_HEADER = "Nats-Subject";
@@ -53,6 +54,7 @@ export const NATS_EXPECTED_LAST_SUBJECT_SEQUENCE_SUBJECT_HEADER =
 export const ORIGIN_SUBJECT_HEADER = "Envoy-Origin-Subject";
 export const ORIGIN_PROJECT_HEADER = "Envoy-Origin-Project";
 export const MAILBOX_STREAM_ID_HEADER = "Envoy-Mailbox-Stream-Id";
+export const MAILBOX_PREDECESSOR_HEADER = "Envoy-Mailbox-Predecessor";
 export const SOURCE_STREAM_ID_HEADER = "Envoy-Source-Stream-Id";
 export const SOURCE_SEQ_HEADER = "Envoy-Source-Seq";
 export const ROLE_PREDECESSOR_HEADER = "Envoy-Role-Predecessor";
@@ -69,6 +71,15 @@ export const GAP_LOSS_HEADER = "Envoy-Gap-Loss";
 export const SESSION_CONTEXTS_HEADER = "Envoy-Session-Contexts";
 
 export const FANOUT_COPY_TTL = "72h";
+/**
+ * The largest partition count fan-out runs, above the 128 at which its benchmark stops. A
+ * readiness entry whose `partitions` is above it, or whose `owner_phases` holds more than one
+ * entry past it (the router's slot), shows no ownership, and fan-out refuses a larger count at its
+ * start; a larger count is selected only once this declaration and both services' specs raise it.
+ */
+export const FANOUT_MAX_PARTITIONS = 256;
+export const FANOUT_HOLD_SECONDS_SERIES = "envoy_fanout_hold_seconds";
+export const FANOUT_HOLD_OLDEST_AGE_SERIES = "envoy_fanout_hold_oldest_age_seconds";
 export const ROLE_COPY_TTL = "never";
 export const FANOUT_MSG_ID_PREFIX = "envoy-fanout:";
 export const ROLE_COPY_MSG_ID_PREFIX = "role-copy:";
@@ -80,7 +91,7 @@ export type ServiceFrameKind = (typeof SERVICE_FRAME_KINDS)[number];
 export const MAILBOX_KINDS = ["session", "role"] as const;
 export type MailboxKind = (typeof MAILBOX_KINDS)[number];
 export const FRAME_ITEM_TYPES = ["copy", "marker", "gap"] as const;
-export const MARKER_KINDS = ["registration", "rebuild_complete", "gap"] as const;
+export const MARKER_KINDS = ["registration", "rebuild_complete", "term", "gap"] as const;
 export type MarkerKind = (typeof MARKER_KINDS)[number];
 export const SESSION_GAP_KINDS = [
   "retention",
@@ -171,6 +182,33 @@ export function parseSequence(value: string): bigint | undefined {
   if (!DECIMAL.test(value) || value.length > DIGITS_U64) return undefined;
   const seq = BigInt(value);
   return seq <= SEQUENCE_MAX ? seq : undefined;
+}
+
+export const MAILBOX_PREDECESSOR_TIME_MAX_MS = Number(INT64_MAX / 1_000_000n);
+
+export const MAILBOX_PREDECESSOR_PATTERN = /^([1-9][0-9]{0,19}) (0|[1-9][0-9]{0,12})$/;
+
+export interface MailboxPredecessor {
+  readonly seq: bigint;
+  readonly unixMs: bigint;
+}
+
+export function formatMailboxPredecessor(predecessor: MailboxPredecessor): string {
+  const { seq, unixMs } = predecessor;
+  if (seq < 1n || seq > SEQUENCE_MAX) throw new RangeError(`${seq} is no predecessor's sequence`);
+  if (unixMs < 0n || unixMs > BigInt(MAILBOX_PREDECESSOR_TIME_MAX_MS)) {
+    throw new RangeError(`${unixMs} ms is no stored time`);
+  }
+  return `${seq} ${unixMs}`;
+}
+
+export function parseMailboxPredecessor(value: string): MailboxPredecessor | undefined {
+  const match = MAILBOX_PREDECESSOR_PATTERN.exec(value);
+  if (match === null) return undefined;
+  const seq = BigInt(match[1] as string);
+  const unixMs = BigInt(match[2] as string);
+  if (seq > SEQUENCE_MAX || unixMs > BigInt(MAILBOX_PREDECESSOR_TIME_MAX_MS)) return undefined;
+  return { seq, unixMs };
 }
 
 export function formatNatsTimeStamp(ns: bigint): string {
@@ -270,6 +308,10 @@ export const FANOUT_COPY_HEADER_BASE_BYTES =
   ) +
   headerLineBytes(MAILBOX_STREAM_ID_HEADER, STREAM_ID_MAX_BYTES) +
   SESSION_COPY_ENVOY_BYTES +
+  headerLineBytes(
+    MAILBOX_PREDECESSOR_HEADER,
+    DIGITS_U64 + 1 + String(MAILBOX_PREDECESSOR_TIME_MAX_MS).length
+  ) +
   LINE_END.length;
 
 export const ROLE_COPY_HEADER_MAX_BYTES =
@@ -386,7 +428,7 @@ export function serviceFrameHeaderMaxBytes(contextCap: number): number {
   );
 }
 
-export const NOTIFICATIONS_SOURCE_LIMIT_MIN_BYTES = 82_589 + 4_608;
+export const NOTIFICATIONS_SOURCE_LIMIT_MIN_BYTES = 83_183 + 4_608;
 
 function checkSourceLimit(sourceLimit: number): void {
   if (!Number.isSafeInteger(sourceLimit) || sourceLimit < 1) {
@@ -547,6 +589,7 @@ export function buildFanoutCopyHeader(input: FanoutCopyInput): NativeHeaders {
 export type FanoutMarkerKind =
   | "registration"
   | "rebuild_complete"
+  | "term"
   | (typeof SESSION_GAP_KINDS)[number];
 
 export interface FanoutMarkerInput {
@@ -565,6 +608,7 @@ export interface FanoutMarkerInput {
   readonly gapLoss?: string;
   readonly fencePartition: bigint;
   readonly fenceSeq: bigint;
+  readonly expectedSeq?: bigint;
   readonly nonce?: string;
 }
 
@@ -596,6 +640,18 @@ function checkFanoutMarker(input: FanoutMarkerInput): void {
   const rebuild = (input.recoveryId ?? "") !== "";
   const gap = gapStreamId !== "" || gapFirstSeq !== 0n;
   const loss = gapContext !== "" || gapLoss !== "";
+  const fenced = input.fencePartition !== 0n || input.fenceSeq !== 0n;
+  if (input.kind === "term") {
+    if (registration || rebuild || gap || loss || fenced) {
+      throw new TypeError(
+        "a term marker names no registration record, recovery, gap, loss or fence: its one condition is its own mailbox subject's last sequence"
+      );
+    }
+    return;
+  }
+  if ((input.expectedSeq ?? 0n) !== 0n) {
+    throw new TypeError("only a term marker names an expected sequence of its own mailbox subject");
+  }
   if (input.kind === "registration") {
     if (
       !isStreamId(sourceStreamId) ||
@@ -655,11 +711,13 @@ export function fanoutMarkerId(input: FanoutMarkerInput): string {
     );
   }
   const kindInputs =
-    input.kind === "rebuild_complete"
-      ? [input.recoveryId as string]
-      : input.kind === "context_unknown"
-        ? [{ digest: input.gapLoss as string }]
-        : [input.gapStreamId as string, input.gapFirstSeq as bigint];
+    input.kind === "term"
+      ? []
+      : input.kind === "rebuild_complete"
+        ? [input.recoveryId as string]
+        : input.kind === "context_unknown"
+          ? [{ digest: input.gapLoss as string }]
+          : [input.gapStreamId as string, input.gapFirstSeq as bigint];
   return fanoutMarkerDigest(input.kind, kindInputs, input.mailboxSubject);
 }
 
@@ -671,8 +729,18 @@ export function buildFanoutMarkerHeader(input: FanoutMarkerInput): NativeHeaders
   if (input.nonce !== undefined && !isRandomId(input.nonce)) {
     throw new TypeError("a retry nonce is 32 lowercase hex characters");
   }
+  if (input.kind === "term" && input.nonce === undefined) {
+    throw new TypeError("each publish of a term marker carries a nonce of its own");
+  }
   const gapKind = isSessionGapKind(input.kind) ? input.kind : undefined;
   const headers = fanoutWriterHeaders(id, input.nonce, input.fencePartition, input.fenceSeq);
+  if (input.kind === "term") {
+    headers[2] = [
+      NATS_EXPECTED_LAST_SUBJECT_SEQUENCE_HEADER,
+      formatSequence(input.expectedSeq ?? 0n),
+    ];
+    headers[3] = [NATS_EXPECTED_LAST_SUBJECT_SEQUENCE_SUBJECT_HEADER, input.mailboxSubject];
+  }
   headers.push(
     [MAILBOX_STREAM_ID_HEADER, input.mailboxStreamId],
     [MARKER_HEADER, gapKind === undefined ? input.kind : "gap"]
@@ -755,7 +823,7 @@ export type FrameItem =
       readonly marker: "registration";
       readonly marker_source: MarkerSource;
     }
-  | { readonly type: "marker"; readonly marker: "rebuild_complete" }
+  | { readonly type: "marker"; readonly marker: "rebuild_complete" | "term" }
   | { readonly type: "gap"; readonly gap: FrameGap };
 
 export interface RoleFrameRequest {
@@ -971,7 +1039,7 @@ function readItem(
     if (seq < 1n) refuse("invalid_header", SOURCE_SEQ_HEADER);
     return { type: "marker", marker, marker_source: { stream_id: sourceStreamId, seq } };
   }
-  if (marker === "rebuild_complete") {
+  if (marker === "rebuild_complete" || marker === "term") {
     forbid(map, GAP_HEADERS);
     return { type: "marker", marker };
   }
@@ -1136,6 +1204,7 @@ export type ServiceFrameInput =
       readonly lastSequence: bigint;
       readonly retentionGap?: boolean;
       readonly withheld?: boolean;
+      readonly retentionGapItem?: boolean;
     }
   | {
       readonly kind: "role";
@@ -1161,6 +1230,7 @@ export function buildServiceFrame(input: ServiceFrameInput): FrameResult<NativeH
       request = `${input.holder}.${formatSequence(input.holderGeneration)}.${formatSequence(input.holderEpoch)}`;
     }
     const withheld = input.kind === "catchup" && input.withheld === true;
+    const gapItem = input.kind === "catchup" && input.retentionGapItem === true;
     const sequence = formatSequence(input.stored.sequence);
     const headers: [string, string][] = [
       [NATS_STREAM_HEADER, ENVOY_MAILBOXES_STREAM],
@@ -1172,7 +1242,7 @@ export function buildServiceFrame(input: ServiceFrameInput): FrameResult<NativeH
       [FRAME_HEADER, input.kind],
       [FRAME_REQUEST_HEADER, request],
     ];
-    if (withheld) {
+    if (withheld || gapItem) {
       if (mailboxKindOf(input.stored.subject) !== "session") {
         refuse("invalid_header", NATS_SUBJECT_HEADER);
       }
@@ -1183,6 +1253,7 @@ export function buildServiceFrame(input: ServiceFrameInput): FrameResult<NativeH
         if (value !== undefined) headers.push([name, value]);
       }
     }
+    if (gapItem) headers.push([MARKER_HEADER, "gap"], [GAP_KIND_HEADER, "retention"]);
     if (input.kind === "catchup" && input.retentionGap === true) {
       headers.push([GAP_KIND_HEADER, "retention"], [GAP_FIRST_SEQ_HEADER, sequence]);
     }
@@ -1213,6 +1284,13 @@ export function decodeCatchupGap(text: string): CatchupGap | null | undefined {
   }
   if (!isWholeNumber(firstSeq, JSON_SEQUENCE_MAX) || firstSeq < 1) return undefined;
   return { kind: kind as CatchupGap["kind"], first_seq: BigInt(firstSeq) };
+}
+
+export function encodeCatchupGap(gap: CatchupGap | null): string {
+  if (gap === null) return "null";
+  if (!CATCHUP_GAP_KINDS.includes(gap.kind))
+    throw new TypeError(`${gap.kind} is no catch-up gap kind`);
+  return `{"kind":${jsonString(gap.kind)},"first_seq":${wholeNumberText(gap.first_seq, JSON_SEQUENCE_MAX)}}`;
 }
 
 export const RESTORED_THROUGH_FIELD = "restored_through" as const;
@@ -1280,14 +1358,86 @@ export function encodeStoredReadPage(page: StoredReadPage): string {
   if (page.messages.length > STORED_READ_PAGE_MAX_ITEMS) {
     throw new RangeError(`a page holds at most ${STORED_READ_PAGE_MAX_ITEMS} messages`);
   }
-  if (page.gap !== null && !CATCHUP_GAP_KINDS.includes(page.gap.kind)) {
-    throw new TypeError(`${page.gap.kind} is no catch-up gap kind`);
+  return `{"stream_id":${jsonString(page.stream_id)},"messages":[${page.messages.map(encodeItem).join(",")}],"next_seq":${wholeNumberText(page.next_seq, JSON_SEQUENCE_MAX)},"gap":${encodeCatchupGap(page.gap)},"bound_ended":${page.bound_ended},"max_wait_ms":${STORED_READ_MAX_WAIT_MS}}`;
+}
+
+type PageFields<K extends string> = { readonly [P in K]?: unknown };
+
+function pageObject<K extends string>(what: string, value: unknown): PageFields<K> {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new TypeError(`${what} is not a JSON object`);
   }
-  const gap =
-    page.gap === null
-      ? "null"
-      : `{"kind":${jsonString(page.gap.kind)},"first_seq":${wholeNumberText(page.gap.first_seq, JSON_SEQUENCE_MAX)}}`;
-  return `{"stream_id":${jsonString(page.stream_id)},"messages":[${page.messages.map(encodeItem).join(",")}],"next_seq":${wholeNumberText(page.next_seq, JSON_SEQUENCE_MAX)},"gap":${gap},"bound_ended":${page.bound_ended},"max_wait_ms":${STORED_READ_MAX_WAIT_MS}}`;
+  return value as PageFields<K>;
+}
+
+function canonicalBase64(what: string, text: string): Uint8Array {
+  let bytes: Uint8Array;
+  try {
+    bytes = Uint8Array.from(atob(text), (character) => character.charCodeAt(0));
+  } catch {
+    throw new TypeError(`${what} is not standard base64`);
+  }
+  if (base64(bytes, BASE64_ALPHABET, true) !== text)
+    throw new TypeError(`${what} is not canonical base64`);
+  return bytes;
+}
+
+export function decodeStoredReadPage(text: string): StoredReadPage {
+  const page = pageObject<
+    "stream_id" | "messages" | "next_seq" | "gap" | "bound_ended" | "max_wait_ms"
+  >("a stored-read page", readNativeJson(text));
+  const streamId = page.stream_id;
+  if (typeof streamId !== "string" || !isStreamId(streamId)) {
+    throw new TypeError("the page's stream_id is no stream id");
+  }
+  const messages = page.messages;
+  if (!Array.isArray(messages) || messages.length > STORED_READ_PAGE_MAX_ITEMS) {
+    throw new TypeError(
+      `the page's messages is not a list of at most ${STORED_READ_PAGE_MAX_ITEMS}`
+    );
+  }
+  const items = messages.map((entry, i): StoredReadItem => {
+    const what = `the page's messages[${i}]`;
+    const item = pageObject<"seq" | "subject" | "stored_at" | "envelope">(what, entry);
+    if (!isWholeNumber(item.seq, JSON_SEQUENCE_MAX))
+      throw new TypeError(`${what} seq is not a sequence`);
+    const subject = item.subject;
+    if (typeof subject !== "string" || subject === "" || utf8Bytes(subject) > SUBJECT_MAX_BYTES) {
+      throw new TypeError(`${what} subject is not a subject`);
+    }
+    const stamp = item.stored_at;
+    const storedAt = typeof stamp === "string" ? parseNatsTimeStamp(stamp) : undefined;
+    if (storedAt === undefined || formatNatsTimeStamp(storedAt) !== stamp) {
+      throw new TypeError(`${what} stored_at is not a Nats-Time-Stamp`);
+    }
+    const envelope = item.envelope;
+    if (typeof envelope !== "string") throw new TypeError(`${what} envelope is not base64`);
+    return {
+      seq: BigInt(item.seq),
+      subject,
+      stored_at_ns: storedAt,
+      envelope: canonicalBase64(`${what} envelope`, envelope),
+    };
+  });
+  if (!isWholeNumber(page.next_seq, JSON_SEQUENCE_MAX)) {
+    throw new TypeError("the page's next_seq is not a sequence");
+  }
+  if (!("gap" in page)) throw new TypeError("the page has no gap");
+  const gap = decodeCatchupGap(JSON.stringify(page.gap));
+  if (gap === undefined) throw new TypeError("the page's gap is not a catch-up gap or null");
+  if (typeof page.bound_ended !== "boolean") {
+    throw new TypeError("the page's bound_ended is not true or false");
+  }
+  if (page.max_wait_ms !== STORED_READ_MAX_WAIT_MS) {
+    throw new TypeError(`the page's max_wait_ms is not ${STORED_READ_MAX_WAIT_MS}`);
+  }
+  return {
+    stream_id: streamId,
+    messages: items,
+    next_seq: BigInt(page.next_seq),
+    gap,
+    bound_ended: page.bound_ended,
+  };
 }
 
 export function storedReadItemBytes(item: StoredReadItem): number {

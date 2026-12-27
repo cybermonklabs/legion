@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  Predecessor progress reports validate a capped record's revision before completing and refuse
+  an unacknowledged same-byte validation. Inherited pages budget gap items for promotion to full
+  copies, and range merges keep their warning when a lost acknowledgement leaves the write
+  uncertain. An unbound chain reader answers inherited requests unavailable before context scope.
+time: 2026-12-25T20:18:00Z
+custom:
+    Issue: INFRA-8632

@@ -1,0 +1,207 @@
+{
+  "apiVersion": "apps/v1",
+  "kind": "Deployment",
+  "metadata": {
+    "name": "envoy-nats-catchup",
+    "namespace": "envoy"
+  },
+  "spec": {
+    "replicas": 2,
+    "selector": {
+      "matchLabels": {
+        "app.kubernetes.io/component": "catchup",
+        "app.kubernetes.io/instance": "envoy-nats",
+        "app.kubernetes.io/name": "nats-catchup"
+      }
+    },
+    "strategy": {
+      "rollingUpdate": {
+        "maxSurge": 1,
+        "maxUnavailable": 0
+      },
+      "type": "RollingUpdate"
+    },
+    "template": {
+      "metadata": {
+        "labels": {
+          "app.kubernetes.io/component": "catchup",
+          "app.kubernetes.io/instance": "envoy-nats",
+          "app.kubernetes.io/name": "nats-catchup"
+        }
+      },
+      "spec": {
+        "automountServiceAccountToken": false,
+        "containers": [
+          {
+            "command": [
+              "/usr/local/bin/envoy-catchup"
+            ],
+            "env": [
+              {
+                "name": "ENVOY_CATCHUP_NATS_URLS",
+                "value": "nats://envoy-nats.envoy.svc.cluster.local:4222"
+              },
+              {
+                "name": "ENVOY_CATCHUP_IDENTITY",
+                "value": "example-catchup"
+              },
+              {
+                "name": "ENVOY_CATCHUP_NATS_TOKEN_FILE",
+                "value": "/var/run/secrets/envoy/nats-token"
+              },
+              {
+                "name": "ENVOY_CATCHUP_HEALTH_PORT",
+                "value": "8080"
+              },
+              {
+                "name": "ENVOY_CATCHUP_CONTEXT_CAP",
+                "value": "8"
+              },
+              {
+                "name": "ENVOY_CATCHUP_READ_BOUND",
+                "value": "2m"
+              },
+              {
+                "name": "ENVOY_CATCHUP_MAX_QUEUE_AGE",
+                "value": "3m"
+              },
+              {
+                "name": "ENVOY_CATCHUP_RESPONSE_THRESHOLD",
+                "value": "30m"
+              },
+              {
+                "name": "ENVOY_CATCHUP_PAGE_BYTES",
+                "value": "1048576"
+              },
+              {
+                "name": "ENVOY_CATCHUP_DRAIN_LIMIT",
+                "value": "45s"
+              },
+              {
+                "name": "ENVOY_SENDER_MESSAGES_PER_MINUTE",
+                "value": "600"
+              },
+              {
+                "name": "ENVOY_SENDER_MESSAGE_BURST",
+                "value": "20"
+              },
+              {
+                "name": "ENVOY_CATCHUP_LANDING_WAIT",
+                "value": "10s"
+              },
+              {
+                "name": "ENVOY_CATCHUP_DISPATCH_HEALTH_URL",
+                "value": "http://example-dispatch.dispatch.svc.cluster.local:8766/healthz"
+              }
+            ],
+            "image": "example.invalid/envoy@sha256:00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff",
+            "livenessProbe": {
+              "failureThreshold": 6,
+              "httpGet": {
+                "path": "/healthz",
+                "port": 8080
+              },
+              "periodSeconds": 10,
+              "timeoutSeconds": 5
+            },
+            "name": "catchup",
+            "ports": [
+              {
+                "containerPort": 8080,
+                "name": "metrics"
+              }
+            ],
+            "readinessProbe": {
+              "failureThreshold": 3,
+              "httpGet": {
+                "path": "/readyz",
+                "port": 8080
+              },
+              "periodSeconds": 10,
+              "timeoutSeconds": 5
+            },
+            "resources": {
+              "limits": {
+                "cpu": "500m",
+                "memory": "1Gi"
+              },
+              "requests": {
+                "cpu": "500m",
+                "memory": "1Gi"
+              }
+            },
+            "securityContext": {
+              "allowPrivilegeEscalation": false,
+              "capabilities": {
+                "drop": [
+                  "ALL"
+                ]
+              }
+            },
+            "volumeMounts": [
+              {
+                "mountPath": "/var/run/secrets/envoy",
+                "name": "nats-token",
+                "readOnly": true
+              }
+            ]
+          }
+        ],
+        "enableServiceLinks": false,
+        "securityContext": {
+          "runAsGroup": 999,
+          "runAsNonRoot": true,
+          "runAsUser": 999,
+          "seccompProfile": {
+            "type": "RuntimeDefault"
+          }
+        },
+        "serviceAccountName": "envoy-nats-catchup",
+        "terminationGracePeriodSeconds": 55,
+        "topologySpreadConstraints": [
+          {
+            "labelSelector": {
+              "matchLabels": {
+                "app.kubernetes.io/component": "catchup",
+                "app.kubernetes.io/instance": "envoy-nats",
+                "app.kubernetes.io/name": "nats-catchup"
+              }
+            },
+            "maxSkew": 1,
+            "minDomains": 2,
+            "topologyKey": "topology.kubernetes.io/zone",
+            "whenUnsatisfiable": "DoNotSchedule"
+          },
+          {
+            "labelSelector": {
+              "matchLabels": {
+                "app.kubernetes.io/component": "catchup",
+                "app.kubernetes.io/instance": "envoy-nats",
+                "app.kubernetes.io/name": "nats-catchup"
+              }
+            },
+            "maxSkew": 1,
+            "topologyKey": "kubernetes.io/hostname",
+            "whenUnsatisfiable": "DoNotSchedule"
+          }
+        ],
+        "volumes": [
+          {
+            "name": "nats-token",
+            "projected": {
+              "sources": [
+                {
+                  "serviceAccountToken": {
+                    "audience": "example-nats-audience",
+                    "expirationSeconds": 3600,
+                    "path": "nats-token"
+                  }
+                }
+              ]
+            }
+          }
+        ]
+      }
+    }
+  }
+}

@@ -1,0 +1,22 @@
+kind: Changed
+body: |-
+  The authority records chain on their subjects. `CatchupRepositoryAuthorityRecord` and
+  `CatchupPassRecord` are protocol 3 and carry `predecessor_seq` first: the sequence of the message
+  stored just before the record on its subject, as the writer's acknowledgement of that message
+  named it, 0 where the subject held none. The decoders refuse the protocol-2 forms. The new header
+  `CATCHUP_AUTHORITY_VALIDATION_HEADER` (`Envoy-Authority-Validation`) marks a validation record, a
+  message with an empty body that fan-out's owner of partition 0 stores on an authority subject or
+  the pass subject in each owner term before its first record there; its one value is the
+  subject's last sequence the owner expected, in `formatSequence`'s form. `decodeCatchupChained`
+  reads one message of either subject with its own sequence and its header values, and answers a
+  validation record or a record with the sequence it names, refusing any other header form, a
+  validation record with a body, and a named sequence not below the message's own. The largest
+  legal authority record now encodes in 6,194 bytes. A pass record lists at most 256 projects, the
+  bound of an authority record's projects, and the decoders refuse a 257th; with both sequences at
+  their maximum and every line at its longest it encodes in at most 26,981 bytes.
+  `scripts/gen-go.ts` writes the header and the fields into
+  `packages/envoy/listenerwire/catchup_generated.go`, and both languages run the new vectors
+  `testdata/catchup/CatchupAuthorityChain.json`.
+time: 2026-12-20T14:58:40Z
+custom:
+    Issue: INFRA-8633

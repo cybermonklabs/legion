@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  An older tail-check observation of a context's oldest-owed age no longer replaces a newer sample
+  on `envoy_messages_oldest_owed_age_seconds` when two checks of the same context complete out of
+  order on one replica.
+time: 2026-12-25T17:10:04Z
+custom:
+    Issue: INFRA-8632

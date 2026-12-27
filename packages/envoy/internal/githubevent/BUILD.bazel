@@ -1,0 +1,24 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "githubevent",
+    srcs = [
+        "fields.go",
+        "repository.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/githubevent",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/roleframe",
+        "//packages/envoy/listenerwire/native",
+    ],
+)
+
+go_test(
+    name = "githubevent_test",
+    size = "small",
+    srcs = ["repository_test.go"],
+    embed = [":githubevent"],
+    deps = ["//packages/envoy/internal/contracts"],
+)

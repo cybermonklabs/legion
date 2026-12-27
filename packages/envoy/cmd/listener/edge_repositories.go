@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/ghrename"
+	"github.com/sjawhar/envoy/internal/githubevent"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/serverwait"
@@ -248,7 +249,7 @@ func (e *edgeRepositories) relayVerdict(projects []string, subject string, data 
 	if contracts.IsGithubCIKindSubject(subject) {
 		repoSubject = e.renames.CanonicalTopic(subject)
 	}
-	owner, name, named, err := eventRepository(repoSubject, data)
+	owner, name, named, err := githubevent.Repository(repoSubject, data)
 	if err != nil {
 		return frameKeyWithheld(err)
 	}
@@ -256,100 +257,13 @@ func (e *edgeRepositories) relayVerdict(projects []string, subject string, data 
 		return frameDrops(withheldNotInProject)
 	}
 	repositories, complete := e.standing(projects)
-	if repositoryNamed(repositories, owner, name) {
+	if githubevent.Named(repositories, owner, name) {
 		return frameVerdict{action: framePass, answered: true}
 	}
 	if complete {
 		return frameVerdict{action: frameDrop, reason: withheldNotInProject, answered: true}
 	}
 	return frameAnswerUnknownVerdict()
-}
-
-func eventRepository(subject string, data []byte) (owner, name string, named bool, err error) {
-	if !frameIsJSON(data) {
-		return "", "", false, nil
-	}
-	payload, named, err := exactFramePayload(data)
-	if err != nil || !named {
-		return "", "", false, err
-	}
-	var repo string
-	ci := contracts.IsGithubCIKindSubject(subject)
-	if ci {
-		repo, named, err = ciFrameRepository(payload)
-	} else {
-		repo, named, err = exactJSONString(payload, "repo")
-	}
-	if err != nil || !named {
-		return "", "", false, err
-	}
-	owner, name, found := strings.Cut(repo, "/")
-	if !found || owner == "" || name == "" || strings.Contains(name, "/") {
-		return "", "", false, nil
-	}
-	if ci {
-		subjectOwner, subjectRepo, ok := githubSubjectRepository(subject)
-		if !ok || !strings.EqualFold(subjectOwner, contracts.SanitizeSubjectSegment(owner)) ||
-			!strings.EqualFold(subjectRepo, contracts.SanitizeSubjectSegment(name)) {
-			return "", "", false, nil
-		}
-	}
-	return owner, name, true, nil
-}
-
-func ciFrameRepository(payload []byte) (string, bool, error) {
-	repository, found, err := exactJSONField(payload, "repository")
-	if err != nil || !found {
-		return "", false, err
-	}
-	var markerRepo string
-	if err := json.Unmarshal(repository, &markerRepo); err == nil && markerRepo != "" {
-		_, marker, err := exactJSONString(payload, "body_omitted")
-		return markerRepo, marker, err
-	}
-	fullName, found, err := exactJSONString(repository, "full_name")
-	if err != nil || found {
-		return fullName, found, err
-	}
-	holder, found, err := exactJSONField(repository, "owner")
-	if err != nil || !found {
-		return "", false, err
-	}
-	owner, found, err := exactJSONString(holder, "login")
-	if err != nil || !found {
-		return "", false, err
-	}
-	name, found, err := exactJSONString(repository, "name")
-	if err != nil || !found {
-		return "", false, err
-	}
-	return owner + "/" + name, true, nil
-}
-
-func repositoryNamed(repositories []string, owner, name string) bool {
-	for _, repository := range repositories {
-		answerOwner, answerName, _ := strings.Cut(repository, "/")
-		if strings.EqualFold(answerOwner, owner) && strings.EqualFold(answerName, name) {
-			return true
-		}
-	}
-	return false
-}
-
-func githubSubjectRepository(subject string) (owner, name string, ok bool) {
-	rest, found := strings.CutPrefix(subject, contracts.GithubTopicPrefix)
-	if !found {
-		return "", "", false
-	}
-	tokens := strings.SplitN(rest, ".", 3)
-	if len(tokens) < 2 || !isRepositoryToken(tokens[0]) || !isRepositoryToken(tokens[1]) {
-		return "", "", false
-	}
-	return tokens[0], tokens[1], true
-}
-
-func isRepositoryToken(token string) bool {
-	return token != "" && token != "*" && token != ">"
 }
 
 func repositoryAmong(repositories []string, owner, name string) bool {

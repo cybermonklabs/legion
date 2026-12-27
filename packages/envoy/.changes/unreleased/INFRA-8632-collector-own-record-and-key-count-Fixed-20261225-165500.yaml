@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  Catch-up's collector now skips the source-position reads for a retired head whose own record is
+  held on its head subject, and counts the head key in a collection record's `keys` field only when
+  the pass deletes that head key. Before, each pass probed the source stream although the own record
+  decided the head, and counted a due head in `keys` even while a young key kept the head stored.
+time: 2026-12-25T16:55:00Z
+custom:
+    Issue: INFRA-8632

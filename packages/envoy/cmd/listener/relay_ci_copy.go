@@ -10,6 +10,7 @@ import (
 	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/githubevent"
 )
 
 func (m *sessionRelays) resolveCICopy(ctx context.Context, sessionID string, msg bus.SessionMessage) (bus.SessionMessage, bool, error) {
@@ -47,7 +48,7 @@ func (m *sessionRelays) resolveCICopy(ctx context.Context, sessionID string, msg
 		envelope.SourceEventID != reference.DeliveryGUID || envelope.DedupeKey != contracts.GithubCICopyDedupeKey(reference.DeliveryGUID) {
 		return msg, false, nil
 	}
-	repo, named, err := ciFrameRepository([]byte(envelope.Payload))
+	repo, named, err := githubevent.CIRepository([]byte(envelope.Payload))
 	if err != nil || !named || !strings.EqualFold(repo, reference.Repository.FullName) {
 		return msg, false, nil
 	}

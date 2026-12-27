@@ -1,0 +1,15 @@
+{
+  "ok": true,
+  "db": true,
+  "nats": true,
+  "missing_streams": [],
+  "files": true,
+  "signin": true,
+  "service_tokens": true,
+  "github": null,
+  "commit": "dcff61693b3933b924330490fd1a86bde7a02375",
+  "fleet_commit": "dcff61693b3933b924330490fd1a86bde7a02375",
+  "schema_version": 412,
+  "outbox_publisher": true,
+  "idempotency_keys": true
+}

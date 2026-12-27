@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  A second retirement finds the retirement already in force when a restore of
+  ENVOY_NOTIFICATIONS copies its record below the registration's old sequence. It answers
+  the retained retirement's commit position instead of refusing retired with no position.
+time: 2026-12-25T17:00:01Z
+custom:
+    Issue: INFRA-8632

@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  Catch-up validates predecessor progress before accepting a dead letter. A retry
+  whose copy already has a dead letter reuses its sequence and nonce without
+  creating another record.
+time: 2026-12-25T21:22:00Z
+custom:
+  Issue: INFRA-8632

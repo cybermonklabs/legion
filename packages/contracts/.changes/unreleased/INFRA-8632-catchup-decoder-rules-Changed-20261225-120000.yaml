@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  `decodeCatchup` holds a field of the other tail arm to its rule before the body drops it: a
+  `transfer_topics` on a registration and `follows` on a challenge are refused where their rules
+  refuse them. A confirmation record whose form is written as `3.0` or `3e0` is refused with
+  `CatchupUnknownFormError` before any other check, as the Go decoder refuses it.
+time: 2026-12-25T12:00:00Z
+custom:
+    Issue: INFRA-8632

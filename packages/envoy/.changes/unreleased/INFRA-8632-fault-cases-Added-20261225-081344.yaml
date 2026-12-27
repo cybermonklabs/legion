@@ -1,0 +1,15 @@
+kind: Added
+body: |-
+  Catch-up's writes that expect an empty subject run through the `LoadLastSeq` fault cases of
+  `internal/lastseqfault`: the creation record (row B1), a session's first slot record (B2), the
+  sender budget record (B4) and predecessor progress (B5), each a case of `internal/catchup` whose
+  contenders are two catch-up replicas on connections of their own. Each trial is a merge-group
+  target of its own, `lastseqfault_catchup_<case>_<trial>_test`, with the census
+  `lastseqfault_catchup_census_test`. A case can require the expected-last-subject-sequence check to
+  take the transient fault (`lastseqfault.Case.CheckTakes`), so that a second writer that writes
+  nothing fails that trial; B2, B4 and B5 require it, and B1, whose guard finds the first record
+  and writes nothing, does not. The hooked nats-server build of `internal/testnats` compiles
+  again: the type of a recorded client publish is `testnats.IngressPublish`.
+time: 2026-12-25T08:13:44Z
+custom:
+    Issue: INFRA-8632

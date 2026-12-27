@@ -1,0 +1,85 @@
+//go:build natslive
+
+package testnats
+
+import (
+	"context"
+	"net"
+	"net/url"
+	"testing"
+
+	"github.com/docker/go-connections/nat"
+)
+
+func TestAnImageCatchupClusterPublishesItsPortsOnOneAddressAlone(t *testing.T) {
+	local, err := localDaemon(context.Background())
+	if err != nil {
+		t.Fatalf("find where the Docker daemon publishes a container's ports: %v", err)
+	}
+	for i, ctr := range startCatchupImageContainers(t, HubImage, "") {
+		info, err := ctr.Inspect(context.Background())
+		if err != nil {
+			t.Fatalf("inspect catch-up cluster member %s: %v", memberName(i), err)
+		}
+		for _, port := range catchupImagePorts {
+			bindings := info.NetworkSettings.Ports[port]
+			if len(bindings) == 0 {
+				t.Errorf("member %s publishes no %s", memberName(i), port)
+			}
+			for _, binding := range bindings {
+				ip := net.ParseIP(binding.HostIP)
+				if ip == nil || ip.IsUnspecified() || (local && !ip.IsLoopback()) {
+					t.Errorf("member %s publishes %s on %q:%s, want a loopback address alone for a local daemon and the daemon's address for a remote one", memberName(i), port, binding.HostIP, binding.HostPort)
+				}
+			}
+		}
+		for _, published := range []struct {
+			port   nat.Port
+			scheme string
+		}{{imageClientPort, "nats"}, {imageMonitorPort, "http"}} {
+			address := imagePortURL(t, ctr, published.port, published.scheme)
+			parsed, err := url.Parse(address)
+			if err != nil {
+				t.Fatalf("member %s's URL %q of %s: %v", memberName(i), address, published.port, err)
+			}
+			binding := info.NetworkSettings.Ports[published.port][0]
+			if parsed.Hostname() != binding.HostIP || parsed.Port() != binding.HostPort {
+				t.Errorf("member %s's URL of %s is %s, want the published %s:%s", memberName(i), published.port, address, binding.HostIP, binding.HostPort)
+			}
+		}
+	}
+}
+
+func TestAnImageMemberPublishesOnLoopbackOrOnARemoteDaemonsAddress(t *testing.T) {
+	for _, host := range []string{"localhost", "127.0.0.1", "::1"} {
+		publishOn, err := publishingFor(host)
+		if err != nil {
+			t.Fatalf("the publishing of a daemon on %s: %v", host, err)
+		}
+		address, ports, err := publishOn(len(catchupImagePorts))
+		if ip := net.ParseIP(address); err != nil || ip == nil || !ip.IsLoopback() || len(ports) != len(catchupImagePorts) {
+			t.Errorf("a daemon on %s publishes on %q %v (%v), want a loopback address with a port for each", host, address, ports, err)
+		}
+	}
+	publishOn, err := publishingFor("10.1.2.3")
+	if err != nil {
+		t.Fatalf("the publishing of a remote daemon: %v", err)
+	}
+	address, ports, err := publishOn(len(catchupImagePorts))
+	if err != nil || address != "10.1.2.3" || len(ports) != len(catchupImagePorts) {
+		t.Errorf("a daemon on 10.1.2.3 publishes on %q %v (%v), want 10.1.2.3 with a port for each", address, ports, err)
+	}
+	chosen := map[int]bool{}
+	for _, port := range ports {
+		if port < 1 || port > 65535 || chosen[port] {
+			t.Errorf("a daemon on 10.1.2.3 publishes on ports %v, want a different host port from 1 to 65535 for each, none left for Docker to choose", ports)
+			break
+		}
+		chosen[port] = true
+	}
+	for _, host := range []string{"0.0.0.0", "::"} {
+		if _, err := publishingFor(host); err == nil {
+			t.Errorf("a daemon on %s publishes with no error, want a refusal of every interface", host)
+		}
+	}
+}

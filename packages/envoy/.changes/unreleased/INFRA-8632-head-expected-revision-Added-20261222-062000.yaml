@@ -1,0 +1,7 @@
+kind: Added
+body: |-
+  `listenerwire.CatchupContextHead` gains `ExpectedRevision`, the head key revision that the head's
+  write expected, which reads 0 for a head written without it.
+time: 2026-12-22T06:20:00Z
+custom:
+    Issue: INFRA-8632

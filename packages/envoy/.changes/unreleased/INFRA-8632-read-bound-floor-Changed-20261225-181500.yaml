@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  Production `envoy-catchup` now refuses `ENVOY_CATCHUP_READ_BOUND` values of `20s` or less at
+  startup, and `envoy-infra:gcp:ClusteredNatsHub` refuses `catchup.readBound` values of `20s` or
+  less before rendering resources. The default remains `5m`. Test-only `-tags natslive` builds
+  retain the `1s` minimum with no production bypass flag or environment variable.
+time: 2026-12-25T18:15:00Z
+custom:
+  Issue: INFRA-8632

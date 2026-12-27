@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  A slow visibility-wait scan no longer delays the replica's next read of the leading pass copies.
+  One worker takes the newest pending view. GitHub waits retain the context's immutable scope, so
+  the scan reads and writes no context record and clears a decided wait after its context retires.
+time: 2026-12-25T17:30:01Z
+custom:
+    Issue: INFRA-8632

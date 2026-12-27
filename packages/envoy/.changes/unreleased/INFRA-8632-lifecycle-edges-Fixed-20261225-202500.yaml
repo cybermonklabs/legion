@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  Catch-up measures each context hold from its first put, excluding the creation
+  guard's reads and preserving that start across renewal retries. Dropping a
+  replica's rate slots stops unsent creates, takes and renewals from the old
+  epoch, including writes delayed at the connection handoff. Writes already in
+  flight keep their outcomes without restoring slot coverage.
+time: 2026-12-25T20:25:00Z
+custom:
+  Issue: INFRA-8632

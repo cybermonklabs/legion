@@ -1,0 +1,5 @@
+# TYPE broker_nats_callout_decisions_total counter
+# TYPE broker_nats_callout_dropped_total counter
+# TYPE broker_nats_callout_hold_unknown gauge
+# TYPE broker_nats_callout_seconds histogram
+# TYPE cipher_callout_iat_offset_exceeded_total counter

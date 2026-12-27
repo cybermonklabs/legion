@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  Catch-up writes a registration's required witness before answering a found follow, a manifest,
+  Dispatch's found removal or a texts read. Each reader decides again after that write. A retry of
+  the newest change uses the descriptor in the head, including a witness another reader wrote,
+  while keeping the sequence of the change's own record.
+time: 2026-12-25T17:16:00Z
+custom:
+    Issue: INFRA-8632

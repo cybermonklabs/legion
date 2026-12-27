@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+  `ClusteredNatsHub` refuses a set `catchup` beside a non-empty `accountLayout`, naming both inputs.
+time: 2026-12-25T11:45:00Z
+custom:
+    Issue: INFRA-8632

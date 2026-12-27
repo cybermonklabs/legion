@@ -1,0 +1,21 @@
+# nats-verify-residual-skips-crossings: capture-residual skips the crossings into the capturing account.
+# package: ./natslayout/verify/
+# must fail: TestTheVerifierRefuses/residual-crossing
+# must fail: TestTheVerifierRefuses/control-residual-crossing-first-hold
+# must fail: TestTheVerifierRefuses/control-residual-crossing
+--- a/packages/envoy/natslayout/verify/rules.go
++++ b/packages/envoy/natslayout/verify/rules.go
+@@ -522,13 +522,6 @@
+ 					j.residual(a.Name, part, part, &o, reviewed.RouteReply)
+ 				}
+ 			}
+-			for _, x := range j.arrivals {
+-				if x.Account == a.Name {
+-					if meet, ok := natsgrant.SubjectsMeet(x.Subject, part); ok {
+-						j.residual(a.Name, part, meet, nil, "")
+-					}
+-				}
+-			}
+ 		}
+ 	}
+ }

@@ -62,8 +62,8 @@ func TestEachRegistrationRefusalCountsItsCause(t *testing.T) {
 		}, run: openAndEdgeRefusals},
 		{name: "a listener under the stub broker", causes: []registrationRefusal{
 			refusedTokenNotActive, refusedTokenRefused, refusedMembershipHeld, refusedMembershipLapsed, refusedDelegationOnly,
-			refusedSessionNotBound, refusedBrokerUnreachable, refusedTokenCheckFailed, refusedKnownRecordUnreadable,
-			refusedRateLimited,
+			refusedSessionNotBound, refusedBrokerUnreachable, refusedPrincipalChangeUnproven, refusedTokenCheckFailed,
+			refusedKnownRecordUnreadable, refusedRateLimited,
 		}, run: brokerRefusals},
 		{name: "a listener taking an issuer's identity tokens", causes: []registrationRefusal{
 			refusedUnauthorized, refusedIdentityIssuerUnavailable, refusedIdentityToken,
@@ -563,6 +563,18 @@ func brokerRefusals(t *testing.T, binary string, rows *refusalRows) {
 		status, body := registerOn(t, "ses_refused_broker", dpop(t, caller, listenerBrokerOrigin, token))
 		requireAnswer(t, "a registration whose token the broker does not answer", status, body, http.StatusServiceUnavailable, "the secrets broker cannot be reached")
 		return oneRefusal(refusedBrokerUnreachable)
+	})
+	rows.row(t, refusedPrincipalChangeUnproven, func(t *testing.T) map[registrationRefusal]int {
+		const sessionID, token = "ses_refused_principal_change", "access-token-of-another-person"
+		status, body := registerOn(t, sessionID, dpop(t, caller, listenerBrokerOrigin, live(sessionID, nil)))
+		requireAnswer(t, "the registration that records the session's principal and key", status, body, http.StatusOK, sessionID)
+		other := ciphertokentest.NewCaller(t)
+		answer := sessionAnswer(sessionID, "another-person@example.test", other.JKT())
+		answer.ExpiresAt = time.Now().Add(time.Hour).Unix()
+		broker.Says(token, answer)
+		status, body = registerOn(t, sessionID, dpop(t, other, listenerBrokerOrigin, token))
+		requireAnswer(t, "a registration as another person on another key with no registration proof", status, body, http.StatusForbidden, "requires its current key or proof")
+		return oneRefusal(refusedPrincipalChangeUnproven)
 	})
 	gate.Close()
 	t.Cleanup(server.Freeze(t))

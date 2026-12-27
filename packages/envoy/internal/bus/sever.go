@@ -18,6 +18,9 @@ type severableDialer struct {
 	dial     func(ctx context.Context, network, address string) (net.Conn, error)
 	severing context.Context
 	cancel   context.CancelFunc
+	latest   atomic.Pointer[hubSocket]
+	admitted atomic.Pointer[hubSocket]
+	ended    atomic.Bool
 
 	mu        sync.Mutex
 	open      []weak.Pointer[severableConn]
@@ -32,6 +35,11 @@ func newSeverableDialer(dial func(ctx context.Context, network, address string) 
 	return &severableDialer{dial: dial, severing: severing, cancel: cancel}
 }
 
+type hubSocket struct {
+	info   atomic.Pointer[serverINFO]
+	closed atomic.Bool
+}
+
 type socketSlot struct{}
 
 func (d *severableDialer) Dial(network, address string) (net.Conn, error) {
@@ -43,7 +51,7 @@ func (d *severableDialer) Dial(network, address string) (net.Conn, error) {
 	if socket == nil {
 		socket = conn
 	}
-	kept := &severableConn{Conn: conn, socket: socket}
+	kept := &severableConn{Conn: conn, socket: socket, hub: new(hubSocket)}
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	kept.marked = d.marking
@@ -58,7 +66,27 @@ func (d *severableDialer) Dial(network, address string) (net.Conn, error) {
 		}
 	}
 	d.open = append(live, weak.Make(kept))
+	d.latest.Store(kept.hub)
 	return kept, nil
+}
+
+func (d *severableDialer) admit(conn *nats.Conn) {
+	socket := d.latest.Load()
+	id := conn.ConnectedServerId()
+	if socket == nil || id == "" || socket != d.latest.Load() || socket.closed.Load() {
+		return
+	}
+	if info := socket.info.Load(); info == nil || info.ID == id {
+		d.admitted.Store(socket)
+	}
+}
+
+func (d *severableDialer) current() *hubSocket {
+	conn := d.admitted.Load()
+	if conn == nil || conn != d.latest.Load() || conn.closed.Load() {
+		return nil
+	}
+	return conn
 }
 
 func (d *severableDialer) sever() {
@@ -70,6 +98,7 @@ func (d *severableDialer) sever() {
 	d.cancel()
 	for _, ref := range open {
 		if conn := ref.Value(); conn != nil {
+			conn.hub.closed.Store(true)
 			reset(conn.socket)
 		}
 	}
@@ -129,10 +158,8 @@ type severableConn struct {
 	net.Conn
 	socket net.Conn
 
-	// first is read only by Read, which nats.go calls from one goroutine at a time; info is
-	// written once, from first, and read by a HubGate.
 	first firstLine
-	info  atomic.Pointer[serverINFO]
+	hub   *hubSocket
 
 	mu          sync.Mutex
 	writeFailed bool
@@ -143,7 +170,7 @@ func (c *severableConn) Read(b []byte) (int, error) {
 	n, err := c.Conn.Read(b)
 	if !c.first.done && n > 0 {
 		if info := c.first.add(b[:n]); info != nil {
-			c.info.Store(info)
+			c.hub.info.Store(info)
 		}
 	}
 	return n, err
@@ -166,6 +193,7 @@ func (c *severableConn) setMarked(marked bool) {
 }
 
 func (c *severableConn) Close() error {
+	c.hub.closed.Store(true)
 	c.mu.Lock()
 	resetting := c.writeFailed || c.marked
 	c.mu.Unlock()

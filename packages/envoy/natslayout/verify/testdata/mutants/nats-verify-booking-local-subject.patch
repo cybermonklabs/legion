@@ -1,0 +1,18 @@
+# nats-verify-booking-local-subject: booking-import judges each import's local subject in place of the exported subject it reaches.
+# package: ./natslayout/verify/
+# must fail: TestTheVerifierRefuses/booking-delete-remapped
+--- a/packages/envoy/natslayout/verify/rules.go
++++ b/packages/envoy/natslayout/verify/rules.go
+@@ -448,10 +448,10 @@
+ 			continue
+ 		}
+ 		for _, i := range a.ServiceImports {
+-			if a.Name == natslayout.RoleAccount && (natsgrant.SubjectsOverlap(i.Subject, checkpointGet) || subjectUnder(streamLevelGet, i.Subject)) {
++			if a.Name == natslayout.RoleAccount && (natsgrant.SubjectsOverlap(i.LocalSubject(), checkpointGet) || subjectUnder(streamLevelGet, i.LocalSubject())) {
+ 				j.refuse(RuleBookingImport, a.Name, i.Subject, "it reaches the direct get of a checkpoint key of %s", topology.FanoutStateBucket)
+ 			}
+-			if subjectUnder(notificationMsgDelete, i.Subject) {
++			if subjectUnder(notificationMsgDelete, i.LocalSubject()) {
+ 				j.refuse(RuleBookingImport, a.Name, i.Subject, "it reaches %s", notificationMsgDelete)
+ 			}
+ 		}

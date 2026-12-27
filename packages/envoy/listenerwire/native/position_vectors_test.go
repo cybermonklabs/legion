@@ -24,11 +24,19 @@ func nativePositionFields(p native.NativePosition) map[string]any {
 		"source_stream_id":    p.SourceStreamID,
 		"source_seq":          float64(p.SourceSeq),
 		"accounted_seq":       float64(p.AccountedSeq),
+		"accounted_at":        p.AccountedAt.UTC().Format(time.RFC3339Nano),
 		"outcome":             string(p.Outcome),
 		"repeats":             float64(p.Repeats),
+		"activated":           p.Activated,
 	}
-	if !p.AccountedAt.IsZero() {
-		m["accounted_at"] = p.AccountedAt.UTC().Format(time.RFC3339Nano)
+	if len(m) != 1+reflect.TypeFor[native.NativePosition]().NumField() {
+		panic("nativePositionFields leaves out a field of NativePosition")
+	}
+	if p.AccountedAt.IsZero() {
+		delete(m, "accounted_at")
+	}
+	if !p.Activated {
+		delete(m, "activated")
 	}
 	return m
 }
@@ -38,12 +46,18 @@ func TestPositionVectors(t *testing.T) {
 	var vectors struct {
 		Legacy  []recordVector  `json:"legacy"`
 		Native  []recordVector  `json:"native"`
+		Longest recordVector    `json:"native_longest"`
+		Orders  []orderVector   `json:"native_orders"`
 		Refused []refusedVector `json:"refused"`
 	}
 	readVectors(t, "position", &vectors)
 	atLeast(t, "legacy positions", len(vectors.Legacy), 2)
-	atLeast(t, "native positions", len(vectors.Native), 9)
-	atLeast(t, "position refusals", len(vectors.Refused), 33)
+	atLeast(t, "native positions", len(vectors.Native), 10)
+	atLeast(t, "native position orders", len(vectors.Orders), 1)
+	atLeast(t, "position refusals", len(vectors.Refused), 38)
+	if got := len(vectors.Longest.Value); got != native.PositionMaxBytes {
+		t.Errorf("%s: %d bytes, want PositionMaxBytes = %d", vectors.Longest.Name, got, native.PositionMaxBytes)
+	}
 	for _, row := range vectors.Legacy {
 		p, err := native.DecodeLegacyPosition([]byte(row.Value))
 		if err != nil {
@@ -61,7 +75,7 @@ func TestPositionVectors(t *testing.T) {
 			t.Errorf("%s: EncodeLegacyPosition = %s, %v; want %s", row.Name, raw, err, row.Value)
 		}
 	}
-	for _, row := range vectors.Native {
+	for _, row := range append(vectors.Native, vectors.Longest) {
 		p, err := native.DecodeNativePosition([]byte(row.Value))
 		if err != nil {
 			t.Errorf("%s: DecodeNativePosition = %v", row.Name, err)
@@ -78,6 +92,13 @@ func TestPositionVectors(t *testing.T) {
 		}
 		if raw, err := native.EncodeNativePosition(p); err != nil || string(raw) != row.Value {
 			t.Errorf("%s: EncodeNativePosition = %s, %v; want %s", row.Name, raw, err, row.Value)
+		}
+	}
+	for _, row := range vectors.Orders {
+		p, err := native.DecodeNativePosition([]byte(row.Value))
+		encoded, encodeErr := native.EncodeNativePosition(p)
+		if err != nil || encodeErr != nil || row.Value == row.Canonical || string(encoded) != row.Canonical {
+			t.Errorf("%s: decoded and encoded again to %s (%v, %v), want %s", row.Name, encoded, err, encodeErr, row.Canonical)
 		}
 	}
 	for _, row := range vectors.Refused {

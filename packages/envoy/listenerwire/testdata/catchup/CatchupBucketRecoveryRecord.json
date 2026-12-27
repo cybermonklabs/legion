@@ -1,0 +1,132 @@
+{
+  "type": "CatchupBucketRecoveryRecord",
+  "valid": [
+    {
+      "name": "test-written bucket restore after completed sync",
+      "value": "{\"recovery_id\":\"bucket-1\",\"previous_stream_id\":\"bucket-old\",\"stream_id\":\"bucket-new\",\"restored_through\":40,\"epoch\":2,\"sync_completed\":true}"
+    },
+    {
+      "name": "test-written bucket restore without completed sync",
+      "value": "{\"recovery_id\":\"bucket-2\",\"previous_stream_id\":\"bucket-new\",\"stream_id\":\"bucket-current\",\"restored_through\":0,\"epoch\":3,\"sync_completed\":false}"
+    },
+    {
+      "name": "maximum native JSON integers and Unicode id",
+      "value": "{\"recovery_id\":\"復元😀\",\"previous_stream_id\":\"old\",\"stream_id\":\"new\",\"restored_through\":9007199254740991,\"epoch\":9007199254740991,\"sync_completed\":false}"
+    },
+    {
+      "name": "unknown fields retain compatibility",
+      "value": "{\"future\":true,\"recovery_id\":\"bucket-1\",\"previous_stream_id\":\"bucket-old\",\"stream_id\":\"bucket-new\",\"restored_through\":40,\"epoch\":2,\"sync_completed\":true}",
+      "encoded": "{\"recovery_id\":\"bucket-1\",\"previous_stream_id\":\"bucket-old\",\"stream_id\":\"bucket-new\",\"restored_through\":40,\"epoch\":2,\"sync_completed\":true}"
+    },
+    {
+      "name": "the old form, with none of the four dating fields",
+      "value": "{\"recovery_id\":\"bucket-3\",\"previous_stream_id\":\"bucket-snapshot\",\"stream_id\":\"bucket-restored\",\"restored_through\":40,\"epoch\":4,\"sync_completed\":false}"
+    },
+    {
+      "name": "the four dating fields at their longest",
+      "value": "{\"recovery_id\":\"bucket-3\",\"previous_stream_id\":\"bucket-snapshot\",\"stream_id\":\"bucket-restored\",\"restored_through\":9007199254740991,\"epoch\":9007199254740991,\"sync_completed\":false,\"replaced_stream_id\":\"rrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrr\",\"landed_through\":9007199254740991,\"started_at\":\"2999-12-31T23:59:59.999999999Z\",\"chain_cut\":false}"
+    },
+    {
+      "name": "a restore whose replaced stream answered, with no proof that a revision landed",
+      "value": "{\"recovery_id\":\"bucket-3\",\"previous_stream_id\":\"bucket-snapshot\",\"stream_id\":\"bucket-restored\",\"restored_through\":40,\"epoch\":4,\"sync_completed\":false,\"replaced_stream_id\":\"bucket-live\",\"started_at\":\"2026-12-24T03:49:00Z\"}"
+    },
+    {
+      "name": "a restore whose replaced stream answered and whose source's progress was 0",
+      "value": "{\"recovery_id\":\"bucket-3\",\"previous_stream_id\":\"bucket-snapshot\",\"stream_id\":\"bucket-restored\",\"restored_through\":40,\"epoch\":4,\"sync_completed\":false,\"replaced_stream_id\":\"bucket-live\",\"landed_through\":0,\"started_at\":\"2026-12-24T03:49:00Z\"}"
+    },
+    {
+      "name": "chain_cut with no replaced_stream_id",
+      "value": "{\"recovery_id\":\"bucket-3\",\"previous_stream_id\":\"bucket-snapshot\",\"stream_id\":\"bucket-restored\",\"restored_through\":40,\"epoch\":4,\"sync_completed\":false,\"started_at\":\"2026-12-24T03:49:00.5Z\",\"chain_cut\":true}"
+    },
+    {
+      "name": "chain_cut false with no replaced_stream_id, which is no cut",
+      "value": "{\"recovery_id\":\"bucket-3\",\"previous_stream_id\":\"bucket-snapshot\",\"stream_id\":\"bucket-restored\",\"restored_through\":40,\"epoch\":4,\"sync_completed\":false,\"started_at\":\"2026-12-24T03:49:00Z\",\"chain_cut\":false}"
+    }
+  ],
+  "refused": [
+    {
+      "name": "missing epoch",
+      "value": "{\"recovery_id\":\"r\",\"previous_stream_id\":\"old\",\"stream_id\":\"new\",\"restored_through\":1,\"sync_completed\":true}"
+    },
+    {
+      "name": "missing sync_completed",
+      "value": "{\"recovery_id\":\"r\",\"previous_stream_id\":\"old\",\"stream_id\":\"new\",\"restored_through\":1,\"epoch\":1}"
+    },
+    {
+      "name": "zero epoch",
+      "value": "{\"recovery_id\":\"r\",\"previous_stream_id\":\"old\",\"stream_id\":\"new\",\"restored_through\":1,\"epoch\":0,\"sync_completed\":true}"
+    },
+    {
+      "name": "negative epoch",
+      "value": "{\"recovery_id\":\"r\",\"previous_stream_id\":\"old\",\"stream_id\":\"new\",\"restored_through\":1,\"epoch\":-1,\"sync_completed\":true}"
+    },
+    {
+      "name": "fractional epoch",
+      "value": "{\"recovery_id\":\"r\",\"previous_stream_id\":\"old\",\"stream_id\":\"new\",\"restored_through\":1,\"epoch\":1.5,\"sync_completed\":true}"
+    },
+    {
+      "name": "exponent epoch",
+      "value": "{\"recovery_id\":\"r\",\"previous_stream_id\":\"old\",\"stream_id\":\"new\",\"restored_through\":1,\"epoch\":1e1,\"sync_completed\":true}"
+    },
+    {
+      "name": "unsafe epoch",
+      "value": "{\"recovery_id\":\"r\",\"previous_stream_id\":\"old\",\"stream_id\":\"new\",\"restored_through\":1,\"epoch\":9007199254740992,\"sync_completed\":true}"
+    },
+    {
+      "name": "string epoch",
+      "value": "{\"recovery_id\":\"r\",\"previous_stream_id\":\"old\",\"stream_id\":\"new\",\"restored_through\":1,\"epoch\":\"1\",\"sync_completed\":true}"
+    },
+    {
+      "name": "null sync_completed",
+      "value": "{\"recovery_id\":\"r\",\"previous_stream_id\":\"old\",\"stream_id\":\"new\",\"restored_through\":1,\"epoch\":1,\"sync_completed\":null}"
+    },
+    {
+      "name": "numeric sync_completed",
+      "value": "{\"recovery_id\":\"r\",\"previous_stream_id\":\"old\",\"stream_id\":\"new\",\"restored_through\":1,\"epoch\":1,\"sync_completed\":0}"
+    },
+    {
+      "name": "string sync_completed",
+      "value": "{\"recovery_id\":\"r\",\"previous_stream_id\":\"old\",\"stream_id\":\"new\",\"restored_through\":1,\"epoch\":1,\"sync_completed\":\"false\"}"
+    },
+    {
+      "name": "bucket self link",
+      "value": "{\"recovery_id\":\"r\",\"previous_stream_id\":\"same\",\"stream_id\":\"same\",\"restored_through\":1,\"epoch\":1,\"sync_completed\":false}"
+    },
+    {
+      "name": "bucket missing restored_through",
+      "value": "{\"recovery_id\":\"r\",\"previous_stream_id\":\"old\",\"stream_id\":\"new\",\"epoch\":1,\"sync_completed\":false}"
+    },
+    {
+      "name": "numeric replaced_stream_id",
+      "value": "{\"recovery_id\":\"bucket-3\",\"previous_stream_id\":\"bucket-snapshot\",\"stream_id\":\"bucket-restored\",\"restored_through\":40,\"epoch\":4,\"sync_completed\":false,\"replaced_stream_id\":7}"
+    },
+    {
+      "name": "replaced_stream_id that is no stream identity",
+      "value": "{\"recovery_id\":\"bucket-3\",\"previous_stream_id\":\"bucket-snapshot\",\"stream_id\":\"bucket-restored\",\"restored_through\":40,\"epoch\":4,\"sync_completed\":false,\"replaced_stream_id\":\"bucket live\"}"
+    },
+    {
+      "name": "string landed_through",
+      "value": "{\"recovery_id\":\"bucket-3\",\"previous_stream_id\":\"bucket-snapshot\",\"stream_id\":\"bucket-restored\",\"restored_through\":40,\"epoch\":4,\"sync_completed\":false,\"landed_through\":\"40\"}"
+    },
+    {
+      "name": "negative landed_through",
+      "value": "{\"recovery_id\":\"bucket-3\",\"previous_stream_id\":\"bucket-snapshot\",\"stream_id\":\"bucket-restored\",\"restored_through\":40,\"epoch\":4,\"sync_completed\":false,\"landed_through\":-1}"
+    },
+    {
+      "name": "numeric started_at",
+      "value": "{\"recovery_id\":\"bucket-3\",\"previous_stream_id\":\"bucket-snapshot\",\"stream_id\":\"bucket-restored\",\"restored_through\":40,\"epoch\":4,\"sync_completed\":false,\"started_at\":1766548140}"
+    },
+    {
+      "name": "started_at not in UTC",
+      "value": "{\"recovery_id\":\"bucket-3\",\"previous_stream_id\":\"bucket-snapshot\",\"stream_id\":\"bucket-restored\",\"restored_through\":40,\"epoch\":4,\"sync_completed\":false,\"started_at\":\"2026-12-24T04:49:00+01:00\"}"
+    },
+    {
+      "name": "string chain_cut",
+      "value": "{\"recovery_id\":\"bucket-3\",\"previous_stream_id\":\"bucket-snapshot\",\"stream_id\":\"bucket-restored\",\"restored_through\":40,\"epoch\":4,\"sync_completed\":false,\"chain_cut\":\"true\"}"
+    },
+    {
+      "name": "numeric chain_cut",
+      "value": "{\"recovery_id\":\"bucket-3\",\"previous_stream_id\":\"bucket-snapshot\",\"stream_id\":\"bucket-restored\",\"restored_through\":40,\"epoch\":4,\"sync_completed\":false,\"chain_cut\":1}"
+    }
+  ]
+}

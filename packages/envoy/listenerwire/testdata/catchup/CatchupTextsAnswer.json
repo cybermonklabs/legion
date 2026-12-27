@@ -1,0 +1,109 @@
+{
+  "description": "A texts read's answer: a result that answers each requested digest exactly once, the stored texts in texts and the digests whose texts are gone in missing, each in request order and absent when empty; or a refusal of the whole request. An uncovered digest is bad_request. Each row of answers and answer_refusals pairs an answer with the request it answers, which DecodeCatchupTextsAnswer and decodeCatchupTextsAnswer check it against; a refusal's reason, where a row names one, ends the decoder's error. The digests are envoy-topic-v1's of notifications.test.z (cb92...), notifications.test.m (95ab...) and notifications.test.a (9efb...).",
+  "type": "CatchupTextsAnswer",
+  "valid": [
+    { "name": "texts alone, in request order", "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"texts\":[\"notifications.test.z\",\"notifications.test.a\"]}}" },
+    { "name": "missing alone, every requested text gone", "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"missing\":[\"cb9285160f2bbb1dd28e79736e731e01dfd50c06cddb097f1c9dfcbe0d402d50\",\"9efbc57e25f3d04f5693f89069b40565db9ab690eda505cec2524052a3c013eb\"]}}" },
+    { "name": "texts and missing, each in request order", "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"texts\":[\"notifications.test.z\",\"notifications.test.a\"],\"missing\":[\"95ab4c9af9cfe3161a2633d28e3c13ab02c5aba918e85beaa14eb5d6c414e8fd\"]}}" },
+    { "name": "uncovered digest", "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"refusal\":{\"code\":\"bad_request\"}}" },
+    { "name": "standing hold", "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"refusal\":{\"code\":\"unavailable\",\"retry_after_ms\":10000}}" }
+  ],
+  "refused": [
+    { "name": "no answer arm", "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\"}" },
+    { "name": "an empty texts", "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"texts\":[]}}" },
+    { "name": "an empty missing", "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"missing\":[]}}" },
+    { "name": "neither texts nor missing", "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{}}" },
+    { "name": "text outside notifications", "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"texts\":[\"private.test\"]}}" },
+    { "name": "a malformed missing digest", "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"missing\":[\"f\"]}}" },
+    { "name": "a digest missing twice", "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"missing\":[\"cb9285160f2bbb1dd28e79736e731e01dfd50c06cddb097f1c9dfcbe0d402d50\",\"cb9285160f2bbb1dd28e79736e731e01dfd50c06cddb097f1c9dfcbe0d402d50\"]}}" },
+    { "name": "text_missing, which is no catch-up refusal code", "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"refusal\":{\"code\":\"text_missing\"}}" },
+    { "name": "both result and refusal", "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"texts\":[\"notifications.test.a\"]},\"refusal\":{\"code\":\"bad_request\"}}" }
+  ],
+  "answers": [
+    {
+      "name": "texts alone, in request order",
+      "request": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"digests\":[\"cb9285160f2bbb1dd28e79736e731e01dfd50c06cddb097f1c9dfcbe0d402d50\",\"9efbc57e25f3d04f5693f89069b40565db9ab690eda505cec2524052a3c013eb\"]}",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"texts\":[\"notifications.test.z\",\"notifications.test.a\"]}}"
+    },
+    {
+      "name": "missing alone, every requested text gone",
+      "request": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"digests\":[\"cb9285160f2bbb1dd28e79736e731e01dfd50c06cddb097f1c9dfcbe0d402d50\",\"9efbc57e25f3d04f5693f89069b40565db9ab690eda505cec2524052a3c013eb\"]}",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"missing\":[\"cb9285160f2bbb1dd28e79736e731e01dfd50c06cddb097f1c9dfcbe0d402d50\",\"9efbc57e25f3d04f5693f89069b40565db9ab690eda505cec2524052a3c013eb\"]}}"
+    },
+    {
+      "name": "texts and missing, a gone text between two stored ones",
+      "request": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"digests\":[\"cb9285160f2bbb1dd28e79736e731e01dfd50c06cddb097f1c9dfcbe0d402d50\",\"95ab4c9af9cfe3161a2633d28e3c13ab02c5aba918e85beaa14eb5d6c414e8fd\",\"9efbc57e25f3d04f5693f89069b40565db9ab690eda505cec2524052a3c013eb\"]}",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"texts\":[\"notifications.test.z\",\"notifications.test.a\"],\"missing\":[\"95ab4c9af9cfe3161a2633d28e3c13ab02c5aba918e85beaa14eb5d6c414e8fd\"]}}"
+    },
+    {
+      "name": "texts and missing, a stored text between two gone ones",
+      "request": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"digests\":[\"cb9285160f2bbb1dd28e79736e731e01dfd50c06cddb097f1c9dfcbe0d402d50\",\"95ab4c9af9cfe3161a2633d28e3c13ab02c5aba918e85beaa14eb5d6c414e8fd\",\"9efbc57e25f3d04f5693f89069b40565db9ab690eda505cec2524052a3c013eb\"]}",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"texts\":[\"notifications.test.m\"],\"missing\":[\"cb9285160f2bbb1dd28e79736e731e01dfd50c06cddb097f1c9dfcbe0d402d50\",\"9efbc57e25f3d04f5693f89069b40565db9ab690eda505cec2524052a3c013eb\"]}}"
+    },
+    {
+      "name": "a refusal of the whole request",
+      "request": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"digests\":[\"cb9285160f2bbb1dd28e79736e731e01dfd50c06cddb097f1c9dfcbe0d402d50\",\"9efbc57e25f3d04f5693f89069b40565db9ab690eda505cec2524052a3c013eb\"]}",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"refusal\":{\"code\":\"bad_request\"}}"
+    }
+  ],
+  "answer_refusals": [
+    {
+      "name": "an empty texts",
+      "request": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"digests\":[\"cb9285160f2bbb1dd28e79736e731e01dfd50c06cddb097f1c9dfcbe0d402d50\",\"9efbc57e25f3d04f5693f89069b40565db9ab690eda505cec2524052a3c013eb\"]}",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"texts\":[],\"missing\":[\"cb9285160f2bbb1dd28e79736e731e01dfd50c06cddb097f1c9dfcbe0d402d50\",\"9efbc57e25f3d04f5693f89069b40565db9ab690eda505cec2524052a3c013eb\"]}}"
+    },
+    {
+      "name": "an empty missing",
+      "request": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"digests\":[\"cb9285160f2bbb1dd28e79736e731e01dfd50c06cddb097f1c9dfcbe0d402d50\",\"9efbc57e25f3d04f5693f89069b40565db9ab690eda505cec2524052a3c013eb\"]}",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"texts\":[\"notifications.test.z\",\"notifications.test.a\"],\"missing\":[]}}"
+    },
+    {
+      "name": "neither texts nor missing",
+      "request": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"digests\":[\"cb9285160f2bbb1dd28e79736e731e01dfd50c06cddb097f1c9dfcbe0d402d50\",\"9efbc57e25f3d04f5693f89069b40565db9ab690eda505cec2524052a3c013eb\"]}",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{}}",
+      "reason": "a result with neither texts nor missing"
+    },
+    {
+      "name": "a missing digest the request did not name",
+      "request": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"digests\":[\"cb9285160f2bbb1dd28e79736e731e01dfd50c06cddb097f1c9dfcbe0d402d50\",\"9efbc57e25f3d04f5693f89069b40565db9ab690eda505cec2524052a3c013eb\"]}",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"texts\":[\"notifications.test.z\",\"notifications.test.a\"],\"missing\":[\"ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff\"]}}",
+      "reason": "missing[0] names a digest the request did not name"
+    },
+    {
+      "name": "a text whose digest is not the requested digest at its place",
+      "request": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"digests\":[\"cb9285160f2bbb1dd28e79736e731e01dfd50c06cddb097f1c9dfcbe0d402d50\",\"9efbc57e25f3d04f5693f89069b40565db9ab690eda505cec2524052a3c013eb\"]}",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"texts\":[\"notifications.test.a\",\"notifications.test.z\"]}}",
+      "reason": "texts[0] is not the text of the requested digest at its place"
+    },
+    {
+      "name": "a text of a digest the request did not name",
+      "request": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"digests\":[\"cb9285160f2bbb1dd28e79736e731e01dfd50c06cddb097f1c9dfcbe0d402d50\",\"9efbc57e25f3d04f5693f89069b40565db9ab690eda505cec2524052a3c013eb\"]}",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"texts\":[\"notifications.test.z\",\"notifications.test.a\",\"notifications.test.m\"]}}",
+      "reason": "texts[2] is not the text of the requested digest at its place"
+    },
+    {
+      "name": "missing out of request order",
+      "request": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"digests\":[\"cb9285160f2bbb1dd28e79736e731e01dfd50c06cddb097f1c9dfcbe0d402d50\",\"9efbc57e25f3d04f5693f89069b40565db9ab690eda505cec2524052a3c013eb\"]}",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"missing\":[\"9efbc57e25f3d04f5693f89069b40565db9ab690eda505cec2524052a3c013eb\",\"cb9285160f2bbb1dd28e79736e731e01dfd50c06cddb097f1c9dfcbe0d402d50\"]}}",
+      "reason": "missing[0] is not the requested digest at its place"
+    },
+    {
+      "name": "a digest answered twice, by its text and in missing",
+      "request": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"digests\":[\"cb9285160f2bbb1dd28e79736e731e01dfd50c06cddb097f1c9dfcbe0d402d50\",\"9efbc57e25f3d04f5693f89069b40565db9ab690eda505cec2524052a3c013eb\"]}",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"texts\":[\"notifications.test.z\",\"notifications.test.a\"],\"missing\":[\"9efbc57e25f3d04f5693f89069b40565db9ab690eda505cec2524052a3c013eb\"]}}",
+      "reason": "the result does not answer each requested digest exactly once"
+    },
+    {
+      "name": "a digest not answered",
+      "request": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"digests\":[\"cb9285160f2bbb1dd28e79736e731e01dfd50c06cddb097f1c9dfcbe0d402d50\",\"9efbc57e25f3d04f5693f89069b40565db9ab690eda505cec2524052a3c013eb\"]}",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"texts\":[\"notifications.test.z\"]}}",
+      "reason": "the result does not answer each requested digest exactly once"
+    },
+    {
+      "name": "the answer of another request",
+      "request": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"digests\":[\"cb9285160f2bbb1dd28e79736e731e01dfd50c06cddb097f1c9dfcbe0d402d50\",\"9efbc57e25f3d04f5693f89069b40565db9ab690eda505cec2524052a3c013eb\"]}",
+      "value": "{\"request_id\":\"fedcba9876543210fedcba9876543210\",\"result\":{\"texts\":[\"notifications.test.z\",\"notifications.test.a\"]}}",
+      "reason": "request_id is not the request's id 0123456789abcdef0123456789abcdef"
+    }
+  ]
+}

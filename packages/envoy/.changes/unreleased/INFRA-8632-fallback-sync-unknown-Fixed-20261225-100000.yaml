@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  A collection pass whose fallback sync's put at 0 is refused, and whose guard read again then finds
+  `h.sync` empty, now stores no sync in that pass, as it does for an unreadable record: it leaves
+  the heads that only that sync would prove to a later pass, which reads `h.sync` again and puts or
+  waits for the sync then. It used to send the put a second time in the same pass.
+time: 2026-12-25T10:00:00Z
+custom:
+    Issue: INFRA-8632

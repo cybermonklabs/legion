@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  A catch-up replica stops deciding project visibility from a pass copy that has aged out of
+  ENVOY_CONTROL. Once a read of the pass subject finds no copy, a message whose sending depends on
+  a project's visibility waits with cause `control_empty`, until a later read finds a copy. Before,
+  the replica went on sending by the aged-out copy for as long as its sending connection lasted, at
+  most ten minutes.
+time: 2026-12-25T15:05:00Z
+custom:
+    Issue: INFRA-8632

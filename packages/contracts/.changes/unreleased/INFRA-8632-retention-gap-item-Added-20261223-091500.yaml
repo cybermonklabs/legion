@@ -1,0 +1,9 @@
+kind: Added
+body: |-
+  The native frame builder takes a retention gap item, built in place of a copy that is not for the
+  reader: `Envoy-Marker: gap` with `Envoy-Gap-Kind: retention`, no copy headers and an empty body,
+  in both languages with shared vectors; `predecessor_mail` also names a predecessor copy that a gap
+  item stands for.
+time: 2026-12-23T09:15:00Z
+custom:
+    Issue: INFRA-8632

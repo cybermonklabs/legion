@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  Catch-up replay sends recovered mailbox records without retention gaps or page
+  truncation, while ordinary reads count each missing predecessor once. Stored
+  and daemon reads keep their original since time when a conservative cursor
+  exposes older rows and when a wait ends. Excluded rows retain no payload, and
+  GitHub visibility waits name the project responsible for their selected cause.
+time: 2026-12-25T00:00:00Z
+custom:
+    Issue: INFRA-8632

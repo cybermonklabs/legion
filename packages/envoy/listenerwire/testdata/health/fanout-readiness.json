@@ -1,0 +1,71 @@
+[
+  {
+    "name": "the scanning layout, four partitions, each owner active",
+    "body": {
+      "google": null,
+      "oidc": null,
+      "owner_phases": [
+        { "slot": "0", "phase": "active" },
+        { "slot": "1", "phase": "active" },
+        { "slot": "2", "phase": "active" },
+        { "slot": "3", "phase": "active" }
+      ],
+      "partitions": 4,
+      "service": "envoy-fanout",
+      "status": "healthy"
+    }
+  },
+  {
+    "name": "the read-once layout, two partitions and the router, each owner active",
+    "body": {
+      "google": null,
+      "oidc": null,
+      "owner_phases": [
+        { "slot": "0", "phase": "active" },
+        { "slot": "1", "phase": "active" },
+        { "slot": "router", "phase": "active" }
+      ],
+      "partitions": 2,
+      "service": "envoy-fanout",
+      "status": "healthy"
+    }
+  },
+  {
+    "name": "the scanning layout, three partitions, one owner acquiring",
+    "body": {
+      "google": null,
+      "oidc": null,
+      "owner_phases": [
+        { "slot": "0", "phase": "active" },
+        { "slot": "1", "phase": "acquiring" },
+        { "slot": "2", "phase": "active" }
+      ],
+      "partitions": 3,
+      "service": "envoy-fanout",
+      "status": "healthy"
+    }
+  },
+  {
+    "name": "the scanning layout, eleven partitions, slot tokens of two widths",
+    "body": {
+      "google": null,
+      "oidc": null,
+      "owner_phases": [
+        { "slot": "0", "phase": "active" },
+        { "slot": "1", "phase": "active" },
+        { "slot": "2", "phase": "active" },
+        { "slot": "3", "phase": "active" },
+        { "slot": "4", "phase": "active" },
+        { "slot": "5", "phase": "active" },
+        { "slot": "6", "phase": "active" },
+        { "slot": "7", "phase": "active" },
+        { "slot": "8", "phase": "active" },
+        { "slot": "9", "phase": "active" },
+        { "slot": "10", "phase": "active" }
+      ],
+      "partitions": 11,
+      "service": "envoy-fanout",
+      "status": "healthy"
+    }
+  }
+]

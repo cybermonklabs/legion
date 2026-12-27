@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  A flagged tail challenge reads the transfer key before the session's slot record. An activation
+  that completes during those reads therefore does not produce a false restored mark from an
+  activated key beside an older reading of the latch.
+time: 2026-12-25T17:10:02Z
+custom:
+    Issue: INFRA-8632

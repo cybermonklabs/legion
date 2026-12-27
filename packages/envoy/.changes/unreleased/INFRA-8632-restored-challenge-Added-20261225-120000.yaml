@@ -1,0 +1,11 @@
+kind: Added
+body: |-
+  A flagged tail check that catch-up answers with a challenge reads the session's transfer key, once.
+  Where the key is activated and the slot record holds no activation latch, or one that names another
+  transfer at a lower place, as a restore of `envoy_context_records` alone leaves it, the challenge
+  names the key's transfer in `session_transfer`, its place in `session_place` and its topic digests
+  in `transfer_topics`, and carries `restored: true`. It writes nothing more than any challenge does.
+  Where that read fails, the check answers `unavailable`.
+time: 2026-12-25T12:00:00Z
+custom:
+    Issue: INFRA-8632

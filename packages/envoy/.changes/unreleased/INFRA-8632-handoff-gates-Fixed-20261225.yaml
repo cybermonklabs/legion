@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  Catch-up rechecks store permission after connection readiness, refuses sending
+  socket dials and direct replies after a bad confirmation, and bounds hub checks
+  without waiting for another connection's reconnect lock. Collector slot removal
+  fences its retired head, and later passes retry unresolved heads and failed
+  fence deletions.
+time: 2026-12-25T20:40:00Z
+custom:
+  Issue: INFRA-8632

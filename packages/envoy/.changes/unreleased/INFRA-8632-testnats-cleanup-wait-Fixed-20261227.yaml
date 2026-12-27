@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  Lets testnats.Server.cleanup wait until DeadlineGivingUpAt(giveUp) minus
+  CleanupShare() when the test has a deadline, instead of capping every bounded
+  cleanup at a single CleanupShare() (4.5 seconds under a 60-second target).
+  Operational stops and unbounded cleanups stay unchanged.
+time: 2026-12-27T12:45:00Z
+custom:
+    Issue: INFRA-8632

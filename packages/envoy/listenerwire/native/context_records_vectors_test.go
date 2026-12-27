@@ -134,7 +134,11 @@ type contextRecordVectors struct {
 		Binding string `json:"binding"`
 		Key     string `json:"key"`
 	} `json:"challenge_record_keys"`
-	SourceLimit struct {
+	Watermarks            []recordVector  `json:"watermarks"`
+	WatermarkRefused      []refusedVector `json:"watermark_refused"`
+	RetirementPairs       []recordVector  `json:"retirement_pairs"`
+	RetirementPairRefused []refusedVector `json:"retirement_pair_refused"`
+	SourceLimit           struct {
 		SourcedHeadBytes    int `json:"sourced_head_bytes"`
 		HeaderBlockBytes    int `json:"header_block_bytes"`
 		SubjectBytes        int `json:"subject_bytes"`
@@ -390,7 +394,7 @@ func TestContextSlotAndFenceKeyVectors(t *testing.T) {
 	t.Parallel()
 	vectors := readContextRecordVectors(t)
 	atLeast(t, "session keys", len(vectors.SessionKeys), 4)
-	atLeast(t, "session key refusals", len(vectors.SessionKeyRefused), 3)
+	atLeast(t, "session key refusals", len(vectors.SessionKeyRefused), 4)
 	headSourceTakes := func(subject string) bool {
 		return slices.ContainsFunc(vectors.HeadSourceFilters, func(filter string) bool { return filterTakes(filter, subject) })
 	}
@@ -465,8 +469,12 @@ func commitAnswerFields(a native.ContextCommitAnswer) map[string]any {
 		"seq":                 float64(a.Seq),
 		"registration_seq":    float64(a.RegistrationSeq),
 		"registration_stream": a.RegistrationStream,
-		"watermark":           map[string]any{"seq": float64(a.Watermark.Seq), "at": a.Watermark.At.UTC().Format(time.RFC3339Nano)},
+		"watermark":           watermarkFields(a.Watermark),
 	}
+}
+
+func watermarkFields(w native.ContextWatermark) map[string]any {
+	return map[string]any{"seq": float64(w.Seq), "at": w.At.UTC().Format(time.RFC3339Nano)}
 }
 
 func manifestFields(m native.ContextManifest) map[string]any {
@@ -475,6 +483,9 @@ func manifestFields(m native.ContextManifest) map[string]any {
 		topics[i] = map[string]any{"t": topic.Digest, "f": topic.Follows}
 	}
 	fields := map[string]any{"change": m.Change, "kind": m.Kind, "topics": topics, "parts": float64(m.Parts)}
+	if m.ExpectsChange != nil {
+		fields["expects_change"] = *m.ExpectsChange
+	}
 	if m.Acknowledges != nil {
 		fields["acknowledges"] = bindingFields(*m.Acknowledges)
 	}
@@ -519,7 +530,7 @@ func TestContextChangeCodecVectors(t *testing.T) {
 	atLeast(t, "manifest refusals", len(vectors.ManifestRefused), 23)
 	atLeast(t, "part answers", len(vectors.PartAnswers), 2)
 	atLeast(t, "part answer refusals", len(vectors.PartAnswerRefused), 5)
-	atLeast(t, "refusal answers", len(vectors.Refusals), 9)
+	atLeast(t, "refusal answers", len(vectors.Refusals), 10)
 	atLeast(t, "refusal answer refusals", len(vectors.RefusalRefused), 7)
 
 	for _, row := range vectors.CommitAnswers {
@@ -592,7 +603,7 @@ func TestContextChangeCodecVectors(t *testing.T) {
 		}
 		words = append(words, a.Refused)
 	}
-	if want := []string{"too_many_topics", "too_many_contexts", "transfer_pending", "unavailable", "text_missing", "authority_missing", "authority_mismatch", "retired", "unknown"}; !slices.Equal(words, want) {
+	if want := []string{"too_many_topics", "too_many_contexts", "transfer_pending", "unavailable", "text_missing", "authority_missing", "authority_mismatch", "retired", "unknown", "registration_moved"}; !slices.Equal(words, want) {
 		t.Errorf("the refusal answers name %q, want each of %q", words, want)
 	}
 	notText := 0
@@ -735,6 +746,51 @@ func TestContextChallengeVectors(t *testing.T) {
 	}
 }
 
+func TestContextWatermarkAndRetirementPairVectors(t *testing.T) {
+	t.Parallel()
+	vectors := readContextRecordVectors(t)
+	atLeast(t, "watermarks", len(vectors.Watermarks), 3)
+	atLeast(t, "watermark refusals", len(vectors.WatermarkRefused), 9)
+	atLeast(t, "retirement pairs", len(vectors.RetirementPairs), 2)
+	atLeast(t, "retirement pair refusals", len(vectors.RetirementPairRefused), 8)
+	for _, row := range vectors.Watermarks {
+		w, err := native.DecodeContextWatermark([]byte(row.Value))
+		if err != nil {
+			t.Errorf("%s: DecodeContextWatermark = %v", row.Name, err)
+			continue
+		}
+		if got, want := watermarkFields(w), fields(t, row.Record); !reflect.DeepEqual(got, want) {
+			t.Errorf("%s: decoded %v, want %v", row.Name, got, want)
+		}
+		if encoded, err := native.EncodeContextWatermark(w); err != nil || string(encoded) != row.Value {
+			t.Errorf("%s: EncodeContextWatermark = %s, %v; want %s", row.Name, encoded, err, row.Value)
+		}
+	}
+	for _, row := range vectors.RetirementPairs {
+		p, err := native.DecodeContextRetirementPair([]byte(row.Value))
+		if err != nil {
+			t.Errorf("%s: DecodeContextRetirementPair = %v", row.Name, err)
+			continue
+		}
+		if got, want := (map[string]any{"seq": float64(p.Seq), "stream": p.Stream}), fields(t, row.Record); !reflect.DeepEqual(got, want) {
+			t.Errorf("%s: decoded %v, want %v", row.Name, got, want)
+		}
+		if encoded, err := native.EncodeContextRetirementPair(p); err != nil || string(encoded) != row.Value {
+			t.Errorf("%s: EncodeContextRetirementPair = %s, %v; want %s", row.Name, encoded, err, row.Value)
+		}
+	}
+	for _, row := range vectors.WatermarkRefused {
+		if w, err := native.DecodeContextWatermark(row.body()); !refusedFor(err, row.Reason) {
+			t.Errorf("watermark %s: decoded %+v (%v), want a refusal %s", row.Name, w, err, row.Reason)
+		}
+	}
+	for _, row := range vectors.RetirementPairRefused {
+		if p, err := native.DecodeContextRetirementPair(row.body()); !refusedFor(err, row.Reason) {
+			t.Errorf("retirement pair %s: decoded %+v (%v), want a refusal %s", row.Name, p, err, row.Reason)
+		}
+	}
+}
+
 func TestContextHistoryVectors(t *testing.T) {
 	t.Parallel()
 	vectors := readContextRecordVectors(t)
@@ -833,7 +889,7 @@ func filledContextItems(bodyBytes int) []native.ContextPartItem {
 func TestContextChangeCodecSizes(t *testing.T) {
 	t.Parallel()
 	maxima := []int{native.ContextCommitAnswerMaxBytes, native.ContextBindingMaxBytes, native.ContextChallengeMaxBytes, native.ContextPartRequestMaxBytes, native.ContextManifestMaxBytes, native.ContextManifestMaxTopics, native.ContextPartAnswerMaxBytes, native.ContextRefusalMaxBytes}
-	if want := []int{293, 517, 632, 524288, 43144, 512, 81, 120}; !slices.Equal(maxima, want) {
+	if want := []int{293, 517, 632, 524288, 43196, 512, 81, 120}; !slices.Equal(maxima, want) {
 		t.Fatalf("the context operation's maxima are %v, want %v", maxima, want)
 	}
 	commit, err := native.EncodeContextCommitAnswer(native.ContextCommitAnswer{
@@ -854,14 +910,15 @@ func TestContextChangeCodecSizes(t *testing.T) {
 	}
 	largest := largestBinding()
 	manifest, err := native.EncodeContextManifest(native.ContextManifest{
-		Change:       contextChange,
-		Kind:         native.ContextChangeRegistration,
-		Topics:       contextManifestTopics(t, native.ContextManifestMaxTopics),
-		Parts:        native.JSONSequenceMax,
-		Acknowledges: &largest,
+		Change:        contextChange,
+		Kind:          native.ContextChangeRegistration,
+		Topics:        contextManifestTopics(t, native.ContextManifestMaxTopics),
+		Parts:         native.JSONSequenceMax,
+		ExpectsChange: new(contextChange),
+		Acknowledges:  &largest,
 	})
-	if err != nil || len(manifest) > native.ContextManifestMaxBytes || len(manifest) != 43_130 {
-		t.Errorf("the largest manifest is %d bytes (%v), want 43,130, at most %d", len(manifest), err, native.ContextManifestMaxBytes)
+	if err != nil || len(manifest) > native.ContextManifestMaxBytes || len(manifest) != 43_182 {
+		t.Errorf("the largest manifest is %d bytes (%v), want 43,182, at most %d", len(manifest), err, native.ContextManifestMaxBytes)
 	}
 	binding, err := native.EncodeContextBinding(largest)
 	if err != nil || len(binding) > native.ContextBindingMaxBytes || len(binding) != 509 {
@@ -923,5 +980,41 @@ func TestContextChangeCodecSizes(t *testing.T) {
 	}
 	if r, err := native.DecodeContextPartRequest(bytes.Repeat([]byte{1}, native.ContextPartRequestMaxBytes+1)); err == nil {
 		t.Errorf("a part request body a byte past its maximum decoded to %d items, want a refusal", len(r.Items))
+	}
+}
+
+func TestContextMaintenanceKeysUseTheirSharedVectors(t *testing.T) {
+	t.Parallel()
+	var vectors struct {
+		Keys []struct {
+			SID           string `json:"sid"`
+			Ctx           string `json:"ctx"`
+			Hold          string `json:"hold"`
+			HoldSubject   string `json:"hold_subject"`
+			Budget        string `json:"budget"`
+			BudgetSubject string `json:"budget_subject"`
+		} `json:"maintenance_keys"`
+	}
+	readVectors(t, "context-records", &vectors)
+	if len(vectors.Keys) == 0 {
+		t.Fatal("no shared maintenance-key vectors")
+	}
+	for _, row := range vectors.Keys {
+		for _, check := range []struct {
+			build func(string, string) (string, error)
+			want  string
+		}{
+			{native.ContextHoldKey, row.Hold},
+			{native.ContextHoldKeySubject, row.HoldSubject},
+			{native.ContextBudgetKey, row.Budget},
+			{native.ContextBudgetKeySubject, row.BudgetSubject},
+		} {
+			if got, err := check.build(row.SID, row.Ctx); err != nil || got != check.want {
+				t.Errorf("maintenance key = %q, %v; want %q", got, err, check.want)
+			}
+			if _, err := check.build("invalid.session", row.Ctx); err == nil {
+				t.Error("maintenance key accepted a dotted session id")
+			}
+		}
 	}
 }

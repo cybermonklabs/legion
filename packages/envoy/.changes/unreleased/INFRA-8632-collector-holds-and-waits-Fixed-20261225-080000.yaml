@@ -1,0 +1,18 @@
+kind: Fixed
+body: |-
+  A catch-up replica now serves `envoy_catchup_collection_passes_unfinished_total` and
+  `envoy_catchup_context_cap_refusals_total` at 0 from its start, so the first unfinished pass and
+  the first refusal at the context cap are a rise that their alerts see. The collector reads a
+  session's slot record before it lists the session's heads and writes it only on that revision, so
+  a registration that commits meanwhile keeps its slot entry. A held collection attempt whose store
+  again or key delete meets a full bucket now ends there, as one the server refuses does, and the
+  next pass starts the context again. A set-aside context whose pinned connection ended during its
+  150-second wait is left to the next pass, not held on the new connection. The delete of a held
+  attempt's hold now has a deadline of its own, so an attempt that ends at its context's 270-second
+  bound still sends it once. A merged read now forgets only the visibility waits on its own
+  session's mailboxes, so an inherited read's wait keeps its start. The visibility wait gauge now
+  forgets decided waits only in the follower of the pass records, never in a stored read or a
+  sending connection's admission.
+time: 2026-12-25T08:00:00Z
+custom:
+    Issue: INFRA-8632

@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+  A catch-up replica makes one connect try for each sending dial, a second apart, and checks before
+  each that it may still dial, so it dials no more once it has read a confirmation record it cannot
+  take. Before, a refused dial was tried up to nine more times without that check. The replica also
+  serves as soon as its first sending connection is admitted: its read of the witness for
+  `envoy_catchup_clock_offset_seconds` now follows the admission, where a slow leader could delay it
+  by up to five seconds.
+time: 2026-12-25T16:02:00Z
+custom:
+    Issue: INFRA-8632

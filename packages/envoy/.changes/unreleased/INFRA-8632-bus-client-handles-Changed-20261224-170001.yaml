@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  `bus.NewHubGate`, `bus.NewHubGateForTest` and `bus.HubGateMaker` take the service's `*bus.Client`s
+  in place of functions that answer a `*nats.Conn`; each check still reads the connection a client
+  holds then. `bus.LeaderEntry.Header` is a `map[string][]string` in place of a `nats.Header`.
+time: 2026-12-24T17:00:01Z
+custom:
+    Issue: INFRA-8632

@@ -1,0 +1,12 @@
+kind: Fixed
+body: |-
+  A catch-up replica whose hub check refuses, or that has read a confirmation record it cannot
+  take, now stores nothing at all. Each stored write asks that gate just before it goes, so a
+  collection pass that began earlier, a stored read that waited for its page, a rate slot's write
+  that was waiting to be sent and the served marker are held too. Such a stored read answers
+  `unavailable`. A refund of a context's byte budget waits and is sent once the replica may store
+  again. Before, these writes asked only when their work began, or not at all. The gate now checks
+  the hub before the record's form, so a record found bad during the check also holds the write.
+time: 2026-12-25T16:00:00Z
+custom:
+    Issue: INFRA-8632

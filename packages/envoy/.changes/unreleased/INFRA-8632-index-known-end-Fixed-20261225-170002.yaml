@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  A change-id lookup refuses an older nonempty end of a context's record history when its
+  landing read already saw a later record. A deposed leader that hides a retained follow
+  can no longer make its retry commit the follow again over a later unfollow.
+time: 2026-12-25T17:00:02Z
+custom:
+    Issue: INFRA-8632

@@ -1,0 +1,12 @@
+kind: Added
+body: |-
+  `envoy-infra:gcp:ClusteredNatsHub`'s `catchup` input takes `builds`, the catch-up builds that
+  the deployment lists beside `catchup.image`, each an image `digest` and the `commit` it was built
+  from (the schema type `envoy-infra:gcp:ClusteredHubCatchupBuild`), and renders only a
+  `catchup.image` whose digest an entry names. A pin that the list does not name is refused naming
+  `catchup.image` (`catchup.image "<image>" names no build that catchup.builds lists`), and an
+  empty or absent list is refused naming `catchup.builds`. A seed in an entry's `digest` or
+  `commit` is refused naming its path, as `catchup.builds[0].commit`.
+time: 2026-12-25T07:11:31Z
+custom:
+    Issue: INFRA-8632

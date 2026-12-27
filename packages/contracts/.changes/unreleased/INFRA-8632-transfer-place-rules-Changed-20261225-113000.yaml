@@ -1,0 +1,10 @@
+kind: Changed
+body: |-
+  `transfer`, `place` and `accepted` come together in a registration's answer and in a flagged tail
+  check's, and `session_transfer` and `session_place` come together in a flagged tail check's:
+  `decodeCatchup` refuses one without the others. A head's `registration` holds `transfer` and `place`
+  together or neither. `decodeCatchup` also refuses `place`, `session_place` or `restored` without
+  `registration_set: true`, `restored` on a registered answer, and a `restored` other than `true`.
+time: 2026-12-25T11:30:00Z
+custom:
+    Issue: INFRA-8632

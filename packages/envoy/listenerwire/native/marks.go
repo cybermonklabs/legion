@@ -566,12 +566,12 @@ func (o *markObject) key(name string) *markObject {
 	if len(o.out) > 1 {
 		o.out = append(o.out, ',')
 	}
-	o.out = append(appendJSONString(o.out, name), ':')
+	o.out = append(AppendJSONString(o.out, name), ':')
 	return o
 }
 
 func (o *markObject) text(name, value string) *markObject {
-	o.key(name).out = appendJSONString(o.out, value)
+	o.key(name).out = AppendJSONString(o.out, value)
 	return o
 }
 
@@ -630,7 +630,7 @@ func (v Visibility) json() []byte {
 		o.raw("unknown", []byte("{}"))
 	}
 	if v.Known || len(v.Projects) > 0 {
-		o.raw("projects", markList(v.Projects, func(key string) []byte { return appendJSONString(nil, key) }))
+		o.raw("projects", markList(v.Projects, func(key string) []byte { return AppendJSONString(nil, key) }))
 	}
 	return o.bytes()
 }
@@ -725,9 +725,9 @@ func ParseEndKey(key string) (EndKey, error) {
 // and envoy_session_ends' stream identity, and where it has none (an end (c) or (m)), the ended
 // mark's binding generation, since N need not rise across bindings.
 func LaneMsgID(key []byte, kind string, inputs ...string) string {
-	message := appendJSONString([]byte{'['}, kind)
+	message := AppendJSONString([]byte{'['}, kind)
 	for _, input := range inputs {
-		message = appendJSONString(append(message, ','), input)
+		message = AppendJSONString(append(message, ','), input)
 	}
 	mac := hmac.New(sha256.New, key)
 	mac.Write(append(message, ']'))
@@ -767,7 +767,7 @@ func DecodeMarkSource(subject string, body []byte) (MarkSource, error) {
 		return MarkSource{}, err
 	}
 	var id string
-	if raw := r.fields["publication_id"]; isJSONNull(raw) || json.Unmarshal(raw, &id) != nil || !isRandomID(id) {
+	if raw := r.fields["publication_id"]; IsJSONNull(raw) || json.Unmarshal(raw, &id) != nil || !isRandomID(id) {
 		return MarkSource{}, &ErrBadPublicationID{Owner: owner, Session: sid, Mark: m}
 	}
 	m.PublicationID = id

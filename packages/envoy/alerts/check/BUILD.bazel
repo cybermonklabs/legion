@@ -6,8 +6,11 @@ load(":build.bzl", "alert_check_binary")
 all_files()
 
 go_srcs(
-    name = "renderer_sources",
-    deps = ["//packages/envoy/alertrules"],
+    name = "envoy_sources",
+    deps = [
+        "//packages/envoy/alertrules",
+        "//packages/envoy/listenerwire/native",
+    ],
 )
 
 go_source_tree(
@@ -15,7 +18,7 @@ go_source_tree(
     srcs = glob(["*.go"]) + [
         "go.mod",
         "go.sum",
-        ":renderer_sources",
+        ":envoy_sources",
         "//packages/envoy:go.mod",
     ],
 )

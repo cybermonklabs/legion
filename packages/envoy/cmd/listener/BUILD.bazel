@@ -155,6 +155,7 @@ go_library(
         "//packages/envoy/internal/envconf",
         "//packages/envoy/internal/fold",
         "//packages/envoy/internal/ghrename",
+        "//packages/envoy/internal/githubevent",
         "//packages/envoy/internal/id",
         "//packages/envoy/internal/kvwatch",
         "//packages/envoy/internal/legionagents",
@@ -228,6 +229,7 @@ go_binary(
         "//packages/daemon/internal/testbuild:__pkg__",
         "//packages/daemon/internal/testenvoy:__pkg__",
         "//packages/envoy/cmd/envoy-probe:__pkg__",
+        "//packages/envoy/internal/listenertest:__pkg__",
         "//scripts:__pkg__",
     ],
 )
@@ -461,6 +463,16 @@ _OBSERVATION_DEFS = {
         ("main.sessionPullExpiresBuild", "6s"),
     ],
 }
+
+# keep
+go_binary(
+    name = "listener_test_observation_plain",
+    basename = "listener",
+    embed = [":listener_lib"],
+    gotags = ["envoy_observation_test"],
+    race = "off",
+    visibility = ["//packages/envoy/internal/listenertest:__pkg__"],
+)
 
 # keep
 go_binary(
@@ -1142,6 +1154,7 @@ go_test(
         "//packages/envoy/internal/fixtureenv",
         "//packages/envoy/internal/forcedorder",
         "//packages/envoy/internal/ghrename",
+        "//packages/envoy/internal/githubevent",
         "//packages/envoy/internal/googleidentity",
         "//packages/envoy/internal/goroutinetest",
         "//packages/envoy/internal/id",
@@ -1175,6 +1188,7 @@ go_test(
         "//packages/envoy/internal/topology",
         "//packages/envoy/internal/webhook",
         "//packages/envoy/listenerwire",
+        "//packages/envoy/listenerwire/native",
         "//packages/envoy/natsgrant",
         "//packages/envoy/natsversion",
         "//packages/envoy/roleholder",

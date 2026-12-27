@@ -152,6 +152,37 @@ func ParseSequence(value string) (uint64, bool) {
 	return seq, err == nil
 }
 
+type MailboxPredecessor struct {
+	Seq    uint64
+	UnixMs int64
+}
+
+func FormatMailboxPredecessor(p MailboxPredecessor) (string, error) {
+	if p.Seq == 0 {
+		return "", errors.New("native: a predecessor's sequence is above 0")
+	}
+	if p.UnixMs < 0 || p.UnixMs > MailboxPredecessorTimeMaxMs {
+		return "", fmt.Errorf("native: %d ms is no stored time", p.UnixMs)
+	}
+	return FormatSequence(p.Seq) + " " + strconv.FormatInt(p.UnixMs, 10), nil
+}
+
+func ParseMailboxPredecessor(value string) (MailboxPredecessor, bool) {
+	match := mailboxPredecessorPattern.FindStringSubmatch(value)
+	if match == nil {
+		return MailboxPredecessor{}, false
+	}
+	seq, err := strconv.ParseUint(match[1], 10, 64)
+	if err != nil {
+		return MailboxPredecessor{}, false
+	}
+	ms, err := strconv.ParseInt(match[2], 10, 64)
+	if err != nil || ms > MailboxPredecessorTimeMaxMs {
+		return MailboxPredecessor{}, false
+	}
+	return MailboxPredecessor{Seq: seq, UnixMs: ms}, true
+}
+
 var (
 	unixEpoch   = time.Unix(0, 0)
 	latestStore = time.Unix(0, math.MaxInt64)
@@ -324,6 +355,7 @@ type FanoutMarker struct {
 	GapLoss               string
 	FencePartition        uint64
 	FenceSeq              uint64
+	ExpectedSeq           uint64
 	Nonce                 string
 }
 
@@ -335,6 +367,15 @@ func checkFanoutMarker(m FanoutMarker) error {
 	rebuild := m.RecoveryID != ""
 	gap := m.GapStreamID != "" || m.GapFirstSeq != 0
 	loss := m.GapContext != "" || m.GapLoss != ""
+	if m.Kind == MarkerTerm {
+		if registration || rebuild || gap || loss || m.FencePartition != 0 || m.FenceSeq != 0 {
+			return errors.New("native: a term marker names no registration record, recovery, gap, loss or fence: its one condition is its own mailbox subject's last sequence")
+		}
+		return nil
+	}
+	if m.ExpectedSeq != 0 {
+		return errors.New("native: only a term marker names an expected sequence of its own mailbox subject")
+	}
 	switch {
 	case m.Kind == MarkerRegistration:
 		if !ValidStreamID(m.SourceStreamID) || m.SourceSeq < 1 || !ValidStreamID(m.RegistrationOrigin) || m.RegistrationRevision < 1 || m.RegistrationRevision > JSONSequenceMax || !ValidStreamID(m.NotificationsStreamID) || rebuild || gap || loss {
@@ -378,6 +419,7 @@ func FanoutMarkerID(m FanoutMarker) (string, error) {
 	w := newDigestWriter(FanoutMarkerIDTag)
 	w.text(m.Kind)
 	switch m.Kind {
+	case MarkerTerm:
 	case MarkerRebuildComplete:
 		w.text(m.RecoveryID)
 	case GapKindContextUnknown:
@@ -402,11 +444,18 @@ func BuildFanoutMarkerHeader(m FanoutMarker) (Headers, error) {
 	if m.Nonce != "" && !isRandomID(m.Nonce) {
 		return nil, errors.New("native: a retry nonce is 32 lowercase hex characters")
 	}
+	if m.Kind == MarkerTerm && m.Nonce == "" {
+		return nil, errors.New("native: each publish of a term marker carries a nonce of its own")
+	}
 	marker := m.Kind
 	if slices.Contains(sessionGapKinds, m.Kind) {
 		marker = MarkerGap
 	}
 	headers := appendFanoutWriterHeaders(make(Headers, 0, 9), id, m.Nonce, m.FencePartition, m.FenceSeq)
+	if m.Kind == MarkerTerm {
+		headers[2] = HeaderField{HeaderNatsExpectedLastSubjectSequence, FormatSequence(m.ExpectedSeq)}
+		headers[3] = HeaderField{HeaderNatsExpectedLastSubjectSequenceSubject, m.MailboxSubject}
+	}
 	headers = append(headers,
 		HeaderField{HeaderMailboxStreamID, m.MailboxStreamID},
 		HeaderField{HeaderMarker, marker},

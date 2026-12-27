@@ -246,7 +246,11 @@ func (c *Client) requestGated(ctx context.Context, msg *nats.Msg) (*nats.Msg, er
 }
 
 func (c *Client) request(ctx context.Context, msg *nats.Msg, gated bool) (*nats.Msg, error) {
-	if _, ok := ctx.Deadline(); !ok {
+	if c.requestTimeout > 0 {
+		var done context.CancelFunc
+		ctx, done = c.timedRequest(ctx, TimedRequest{})
+		defer done()
+	} else if _, ok := ctx.Deadline(); !ok {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, c.confirmedWait())
 		defer cancel()
@@ -322,6 +326,9 @@ func (c *Client) requestConfirmedOn(ctx context.Context, watch connWatch, msg *n
 		if err := c.markerUnreadWithin(ctx, conn); err != nil {
 			return nil, err
 		}
+	}
+	if c != nil && c.withoutReconnect {
+		return c.requestConfirmedSharedOn(ctx, watch, msg)
 	}
 	inbox := conn.NewInbox()
 	replies, err := conn.SubscribeSync(inbox)

@@ -1,0 +1,12 @@
+kind: Changed
+body: |-
+  The authority pass record (`CatchupPassRecord`) is protocol 5: each project line may carry
+  `visibility_revision`, the revision of Dispatch's project record that gave its visibility,
+  present exactly when `visibility` is; `fanout_applied_revision`, the highest revision every
+  fan-out partition applies, only with `visibility_revision` and never above it; and
+  `refused_added`, how many of the project's added repository keys the pass refused at the
+  authority index's 400 keys, from 0 to 400, absent reading as 0. A decoder refuses protocol 4.
+  The largest legal pass record encodes in 53,350 bytes.
+time: 2026-12-21T15:21:33Z
+custom:
+    Issue: INFRA-8632

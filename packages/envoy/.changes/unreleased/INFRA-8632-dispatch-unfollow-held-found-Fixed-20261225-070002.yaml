@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+  Catch-up's Dispatch unfollow answers a held context as the session's own unfollow does:
+  `unavailable` with the hold's 10-second retry, counted under reason `context_held` in
+  `envoy_catchup_unavailable_answers_total`, where it answered the one-second retry and counted
+  nothing. A change that step 2 finds under the unfollow's derived change id on a retry is checked
+  for its kind and touched digests, as the first lookup's is: a follow or another change found
+  there is refused `bad_request` and logged, not answered as Dispatch's removal.
+time: 2026-12-25T07:00:02Z
+custom:
+    Issue: INFRA-8632

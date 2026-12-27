@@ -1,0 +1,9 @@
+kind: Added
+body: |-
+  Catch-up counts each dead letter it refuses for good in
+  `envoy_catchup_dead_letter_refusals_total{code}`, with the codes `copy_not_found` and
+  `bad_request`, both at 0 from its start. The alert `EnvoyCatchupDeadLetterBadRequest` fires on any
+  increase of `bad_request`, and the log line of each names the session, the context and the reason.
+time: 2026-12-25T16:10:00Z
+custom:
+    Issue: INFRA-8632

@@ -4,10 +4,11 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"unicode/utf8"
 )
 
-func checkJSONText(raw []byte) error {
+func CheckJSONText(raw []byte) error {
 	if !utf8.Valid(raw) {
 		return errors.New("not UTF-8")
 	}
@@ -33,6 +34,21 @@ func checkJSONText(raw []byte) error {
 	return nil
 }
 
+// CheckJSONMembers checks one complete UTF-8 JSON value, including escaped surrogates, and
+// refuses any object member named twice at any depth, including names written with escapes.
+func CheckJSONMembers(raw []byte) error {
+	if err := CheckJSONText(raw); err != nil {
+		return err
+	}
+	if !json.Valid(raw) {
+		return errors.New("not one complete JSON value")
+	}
+	if _, name, found := scanJSONValue(raw, skipJSONSpace(raw, 0)); found {
+		return fmt.Errorf("repeated member %s", name)
+	}
+	return nil
+}
+
 func escapedUnit(raw []byte, at int) (rune, bool) {
 	if at+6 > len(raw) || raw[at] != '\\' || raw[at+1] != 'u' {
 		return 0, false
@@ -53,19 +69,37 @@ func escapedUnit(raw []byte, at int) (rune, bool) {
 	return unit, true
 }
 
-func isJSONNull(raw json.RawMessage) bool {
+func IsJSONNull(raw json.RawMessage) bool {
 	return string(bytes.TrimSpace(raw)) == "null"
 }
 
-func wholeNumber(raw json.RawMessage, max uint64) (uint64, bool) {
+func WholeNumber(raw json.RawMessage, max uint64) (uint64, bool) {
 	var number uint64
-	if isJSONNull(raw) || json.Unmarshal(raw, &number) != nil || number > max {
+	if IsJSONNull(raw) || json.Unmarshal(raw, &number) != nil || number > max {
 		return 0, false
 	}
 	return number, true
 }
 
-func appendJSONString(dst []byte, s string) []byte {
+// jsonObject is raw as one JSON object's members, and false for any other JSON value.
+func jsonObject(raw json.RawMessage) (map[string]json.RawMessage, bool) {
+	var fields map[string]json.RawMessage
+	if json.Unmarshal(raw, &fields) != nil || fields == nil {
+		return nil, false
+	}
+	return fields, true
+}
+
+// jsonString is raw as a JSON string's text, and false for any other JSON value.
+func jsonString(raw json.RawMessage) (string, bool) {
+	var text string
+	if IsJSONNull(raw) || json.Unmarshal(raw, &text) != nil {
+		return "", false
+	}
+	return text, true
+}
+
+func AppendJSONString(dst []byte, s string) []byte {
 	const hexDigits = "0123456789abcdef"
 	dst = append(dst, '"')
 	for i := range len(s) {

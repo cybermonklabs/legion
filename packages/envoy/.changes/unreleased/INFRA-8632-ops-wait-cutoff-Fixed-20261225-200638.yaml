@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  Catch-up's peer alert retains the last leader-read timestamp when both peer series go stale.
+  Visibility-wait scans preserve waits recorded or refreshed after the scan's applied view.
+  Mailbox status reads at startup and on stored reads update the lost-message gauge without a capture.
+  Stored-read refusal alerts name both reasons and identify `in_flight` as a caller error.
+time: 2026-12-25T20:06:38Z
+custom:
+  Issue: INFRA-8632

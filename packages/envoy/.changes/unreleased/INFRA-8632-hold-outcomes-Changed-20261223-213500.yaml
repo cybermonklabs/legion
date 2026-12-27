@@ -1,0 +1,14 @@
+kind: Changed
+body: |-
+  `envoy-catchup` counts every held collection attempt once on `envoy_catchup_context_holds_total`,
+  choosing the outcome when the attempt's work stops: `hold_lost` when a renewal was refused on its
+  revision, else `landed` when the work returned no error, else `connection_ended` or `failed` for
+  a work error that is not the attempt's own end, else the attempt's cause (`connection_ended` for a
+  connection end the renewal met, `timed_out` for T_a or the parent's deadline, `cancelled` for the
+  replica's stop, `failed` otherwise). The pinned connection's planned end counts `cancelled`. A
+  refused hold delete or a later stop changes nothing. A new replica serves each of the six outcomes,
+  `envoy_catchup_context_hold_overdue_total` and every series of
+  `envoy_catchup_context_hold_seconds` at 0.
+time: 2026-12-23T21:35:00Z
+custom:
+    Issue: INFRA-8632

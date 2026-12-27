@@ -31,6 +31,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 func TestAnEdgeRelaysTheGitHubEventsOfItsProjectsRepositories(t *testing.T) {
@@ -72,6 +73,31 @@ func TestAnEdgeRefusesAnotherRepositorysEvents(t *testing.T) {
 	}
 	requireFrames(t, frames, pub)
 	rig.noneThroughMarker(t, standIn, sessionID)
+}
+
+// An edge takes a session's interest in its own merge-state lane by the lane's repository, as any
+// GitHub topic's, and refuses topic_not_in_project for another session's merge-state lane, even one
+// of a repository of the session's projects.
+func TestAnEdgeRefusesAnotherSessionsMergeStateLane(t *testing.T) {
+	t.Parallel()
+	rig := newEdgeRig(t)
+	const sessionID = "ses_edge_merge_state"
+	token := rig.personToken(sessionID, "PRIV")
+	startSessionStandIn(t, rig.url, sessionID, answerDone)
+	lane := func(sid, repo string) string {
+		t.Helper()
+		subject, err := native.MergeStateSubject("acme", repo, "7", sid)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return subject
+	}
+	other := lane("ses_edge_merge_state_other", "pub")
+	requireTopicRefusal(t, rig.subscribe(t, token, sessionID, other), "topic_not_in_project", other)
+	priv := lane(sessionID, "priv")
+	requireTopicRefusal(t, rig.subscribe(t, token, sessionID, priv), "repository_not_in_project", priv)
+	own := lane(sessionID, "pub")
+	requireStatus(t, rig.subscribe(t, token, sessionID, own), http.StatusOK, "an interest in the session's own merge-state lane of acme/pub")
 }
 
 // If this test fails because it is brittle, delete it.

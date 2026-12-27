@@ -1,0 +1,16 @@
+kind: Added
+body: |-
+  `envoy-catchup` asks INFRA-7052's shared hub check (`bus.HubGate` for
+  `natsversion.ServiceCatchUp`) on its pinned, storage and answering connections, at its start, after
+  each reconnect of the storage or answering connection and at each new dial of the pinned one, and
+  serves nothing while any of them fails it, an unread build (`natsversion.ErrHubUnread`) included:
+  it holds no endpoint subscription, answers no request, takes nothing from its queue or the owner
+  retirements, starts no collection pass, and `/readyz` answers 503. A pinned connection that has
+  closed leaves the check until its new dial. Each run logs the `version` and `git_commit` each
+  connection's server announced, and the verdict. `catchup.Config` gains `HubGate`, a
+  `bus.HubGateMaker` whose default is `bus.NewHubGate`, and `bus.Client.HubBuild` answers the build
+  the client's server announced. A connection whose newest socket's INFO does not decode reads as
+  unread, never as an earlier socket's build.
+time: 2026-12-22T18:40:00Z
+custom:
+    Issue: INFRA-8632

@@ -22,7 +22,7 @@ func GapChallengeRecordKey(b ContextBinding) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return textDigest(GapChallengeRecordKeyTag, string(raw))
+	return TextDigest(GapChallengeRecordKeyTag, string(raw))
 }
 
 func GapDigest(roleMailboxSubject, mailboxStreamID string, coveredSeq uint64) (string, error) {

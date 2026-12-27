@@ -1,0 +1,12 @@
+kind: Fixed
+body: |-
+  A context change's charged store of a topic text, an authority part or a staged part is checked
+  against the change's `request_time` and stop on the goroutine that hands it to the connection, as
+  a text's batch already was. Before, the check ran on the goroutine that started that one, so a
+  store delayed between the two could go out after its change had answered `unavailable`. Such a
+  store is now not sent, and its charge is refunded.
+  `bus.Client.PublishIfLastSubjectSequenceSentWithin` takes the context the write may be sent
+  within, and answers `bus.ErrStoreUnsent` where that context ended first.
+time: 2026-12-25T16:00:00Z
+custom:
+    Issue: INFRA-8632

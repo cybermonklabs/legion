@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  An acknowledged registration writes its creation record only at the head key revision that its
+  acknowledgement binds. Where the key's delete marker expires after catch-up checked the
+  acknowledgement, the registration now answers a new challenge instead of committing.
+time: 2026-12-25T15:01:00Z
+custom:
+    Issue: INFRA-8632

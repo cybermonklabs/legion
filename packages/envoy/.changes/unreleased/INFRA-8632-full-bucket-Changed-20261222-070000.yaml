@@ -1,0 +1,12 @@
+kind: Changed
+body: |-
+  Catch-up's writes of `envoy_context_records` take no admission of their own, and no Envoy code
+  counts a stream's bytes: each store keeps its own byte limit with discard new. An ordinary write
+  that the full bucket refuses, a follow's, an unfollow's or a registration's commit, a creation
+  record or a landing wait's sync, answers `unavailable` with its one-second retry and stores
+  nothing. The bus names that refusal: a stored write that the stream of a bucket, or any stream
+  other than ENVOY_NOTIFICATIONS, refuses at its byte limit is `bus.ErrBucketFull` beside
+  `bus.ErrStreamRefused`.
+time: 2026-12-22T07:00:00Z
+custom:
+  Issue: INFRA-8632

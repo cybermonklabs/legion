@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  A registration and a tail check include the context's own saved watermark even after its
+  earlier registration records have expired. A replacement registration with no usable saved
+  watermark answers accounted_seq 0 when its head still shows that it replaced an earlier
+  registration. An idle context that registers different topics no longer adopts a fresh
+  watermark that can hide expired unread mail.
+time: 2026-12-25T17:00:00Z
+custom:
+    Issue: INFRA-8632

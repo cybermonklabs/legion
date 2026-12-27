@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  A catch-up replica now dials its first sending connection as soon as its start wait has ended and
+  it has first read the confirmation record, whichever comes last, rather than up to one second
+  later, so it serves about one second sooner after its start. It still dials only after its start
+  check passes and its served marker stands.
+time: 2026-12-25T04:00:00Z
+custom:
+    Issue: INFRA-8632

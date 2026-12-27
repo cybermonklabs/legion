@@ -1,0 +1,68 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+# gazelle:build_tags natslive
+
+go_library(
+    name = "senderbudget",
+    srcs = ["budget.go"],
+    importpath = "github.com/sjawhar/envoy/internal/senderbudget",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/listenerwire",
+        "//packages/envoy/listenerwire/native",
+        "//packages/envoy/topology",
+    ],
+)
+
+# keep
+go_test(
+    name = "senderbudget_sharded_test",
+    size = "small",
+    srcs = [
+        "budget_live_test.go",
+        "budget_proof_live_test.go",
+        "export_test.go",
+    ],
+    data = ["//packages/envoy/internal/senderbudget/testdata/replica"],
+    deadline = 60,
+    embed = [":senderbudget"],
+    env = {"ENVOY_TEST_BINARIES": json.encode({
+        "command": "senderbudget-replica",
+        "binaries": [{
+            "flags": [],
+            "path": "$(rlocationpath //packages/envoy/internal/senderbudget/testdata/replica)",
+        }],
+    })},
+    shards = 3,
+    # Every test of the package is in a //go:build natslive file (export_test.go holds none), so the
+    # target is the natslive build of them (go_test's tagged): without the tag it holds no test.
+    tagged = "natslive",  # keep
+    # Its live tests start an in-process NATS cluster and dial it, and run the replica as a process:
+    # testdata/replica's go_binary, which ENVOY_TEST_BINARIES hands cmdtest.BuildCommand in place of
+    # a build with the host go.
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],  # keep
+    deps = [
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/catchup",
+        "//packages/envoy/internal/catchup/catchuptest",
+        "//packages/envoy/internal/cmdtest",
+        "//packages/envoy/internal/id",
+        "//packages/envoy/internal/testnats",
+        "//packages/envoy/internal/testwait",
+        "//packages/envoy/listenerwire",
+        "//packages/envoy/listenerwire/native",
+        "//packages/envoy/topology",
+        "@com_github_nats_io_nats_go//:nats_go",
+        "@com_github_nats_io_nats_go//jetstream",
+    ],
+)
+
+# keep
+test_suite(
+    name = "senderbudget_test",
+    tests = [":senderbudget_sharded_test"] + [":senderbudget_sharded_test_shard_%d" % n for n in range(2, 4)],
+)

@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  `envoy_catchup_transfer_latch_written_back_total` no longer counts a write-back batch that the
+  server answers with no stream capturing its subject, since that answer refuses the batch and
+  nothing is stored. A batch whose answer is lost still counts.
+time: 2026-12-25T16:00:01Z
+custom:
+    Issue: INFRA-8632

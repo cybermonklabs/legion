@@ -1,0 +1,20 @@
+load("//bazel/go:defs.bzl", "go_binary", "go_library")
+
+# Gazelle writes no rule under testdata (the root's gazelle:exclude **/testdata/**/*.go), so these
+# are written by hand: the replica senderbudget's live tests run as a process
+# (ENVOY_TEST_BINARIES in ../../BUILD.bazel).
+# keep
+go_library(
+    name = "replica_lib",
+    srcs = ["main.go"],
+    importpath = "github.com/sjawhar/envoy/internal/senderbudget/testdata/replica",
+    visibility = ["//visibility:private"],
+    deps = ["//packages/envoy/internal/catchup"],
+)
+
+# keep
+go_binary(
+    name = "replica",
+    embed = [":replica_lib"],
+    visibility = ["//packages/envoy/internal/senderbudget:__pkg__"],
+)

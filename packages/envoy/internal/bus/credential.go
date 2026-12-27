@@ -49,20 +49,35 @@ func keepAlongside(keeper natscred.Keeper) nats.Option {
 // and NATS_SERVICE_GOOGLE_AUDIENCE; credential), so a process connects as the one identity it was
 // handed and never falls back to another. Every other setting the environment names still applies
 // as it does without it: the refusal of a server that is not this machine's (refuseRemoteNATS)
-// and the SOCKS5 proxy (socks5Proxy).
+// and the SOCKS5 proxy (socks5Proxy). A client made with WithoutReconnect runs no keeper: a keeper
+// moves its connection to a later token by a reconnect in place (nats.Conn.ForceReconnect), which
+// nats.go makes even on a connection made with no reconnect, so such a client's owner ends its
+// connection before the token lapses and dials another.
 func WithCredential(option nats.Option, keeper natscred.Keeper) DialOption {
-	credential := allOf(option)
-	if keeper != nil {
-		credential = allOf(option, keepAlongside(keeper))
-	}
-	return func(o *connectOpts) { o.credential = credential }
+	return func(o *connectOpts) { o.credential, o.keeper = allOf(option), keeper }
 }
 
-func (o connectOpts) connectCredential(environment func(string) (string, bool)) (nats.Option, error) {
-	if o.credential != nil {
+// WithServiceToken has a client connect as user, a service's CONNECT user (natscred.ServiceUser,
+// or a kind's own such as natscred.CatchupStoreUser), presenting as the password the platform
+// identity token reader answers at each CONNECT, with the keeper that moves a reconnecting
+// connection to a later token (natscred.ServiceAs). It is WithCredential of that credential, with
+// its rules: the client reads none of the credential variables, and a client made with
+// WithoutReconnect runs no keeper.
+func WithServiceToken(user string, reader natscred.TokenReader) DialOption {
+	return WithCredential(natscred.ServiceAs(reader, user))
+}
+
+// presentedCredential is the credential every connection of the client presents: WithCredential's,
+// with its keeper unless the client is made WithoutReconnect, or else the one environment names
+// (credential).
+func (o connectOpts) presentedCredential(environment func(string) (string, bool)) (nats.Option, error) {
+	switch {
+	case o.credential == nil:
+		return credential(environment)
+	case o.keeper == nil || o.withoutReconnect:
 		return o.credential, nil
 	}
-	return credential(environment)
+	return allOf(o.credential, keepAlongside(o.keeper)), nil
 }
 
 var HoldsSeed = natscred.HoldsSeed

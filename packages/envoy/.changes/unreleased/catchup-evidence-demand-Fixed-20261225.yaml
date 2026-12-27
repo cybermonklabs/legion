@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  Catch-up reads the stream's first-record time only when registration resolution needs it to
+  recover an excluded pair. Confirmed registrations and retained own records no longer become
+  unavailable because that unrelated read fails.
+time: 2026-12-25T20:00:00Z
+custom:
+  Issue: INFRA-8632

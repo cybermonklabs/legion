@@ -16,6 +16,19 @@ import (
 
 var ErrSubjectExists = errors.New("the subject holds a value")
 
+type SubjectExistsError struct {
+	Stream, Subject string
+	Seq             uint64
+}
+
+func (e *SubjectExistsError) Error() string {
+	return fmt.Sprintf("bus: stream %s, subject %s holds a value at sequence %d: %v", e.Stream, e.Subject, e.Seq, ErrSubjectExists)
+}
+
+func (e *SubjectExistsError) Is(target error) bool { return target == ErrSubjectExists }
+
+var ErrCreateUnknown = errors.New("the guarded create's write was refused and its subject holds no value")
+
 var ErrUnreadableSubject = errors.New("the stream's leader lists the subject but cannot read its last message")
 
 type UnreadableSubjectError struct {
@@ -35,6 +48,8 @@ func RegisterUnreadableSubjects(registry *metrics.Registry) *metrics.Counter {
 	return registry.NewCounter("envoy_unreadable_subject_total",
 		"Subjects a stream's leader lists in its index but whose last message it cannot read, by stream and writer; each read wrote nothing")
 }
+
+const CatchupWriter = "catchup"
 
 type JetStreamAPI struct {
 	Requests interface {
@@ -67,6 +82,13 @@ type SubjectRead struct {
 }
 
 func ReadSubject(ctx context.Context, api JetStreamAPI, stream, subject, writer string) (SubjectRead, error) {
+	if recorder, owner := api.recording(); recorder != nil {
+		return recorder.subjectRead(owner, stream, subject, func() (SubjectRead, error) { return readSubject(ctx, api, stream, subject, writer) })
+	}
+	return readSubject(ctx, api, stream, subject, writer)
+}
+
+func readSubject(ctx context.Context, api JetStreamAPI, stream, subject, writer string) (SubjectRead, error) {
 	if _, ok := ctx.Deadline(); !ok {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, RequestTimeout)
@@ -85,14 +107,14 @@ func ReadSubject(ctx context.Context, api JetStreamAPI, stream, subject, writer 
 }
 
 func readSubjectOnce(ctx context.Context, api JetStreamAPI, stream, subject string) (SubjectRead, error) {
-	listed, err := subjectListed(ctx, api, stream, subject)
+	listed, err := askLeader(ctx, func(ctx context.Context) (bool, error) { return subjectListed(ctx, api, stream, subject) })
 	if err != nil {
 		return SubjectRead{}, fmt.Errorf("bus: read stream %s's index of %s: %w", stream, subject, err)
 	}
 	if !listed {
 		return SubjectRead{}, nil
 	}
-	read, err := lastOnSubject(ctx, api, stream, subject)
+	read, err := askLeader(ctx, func(ctx context.Context) (SubjectRead, error) { return lastOnSubject(ctx, api, stream, subject) })
 	if err != nil && !errors.Is(err, jetstream.ErrMsgNotFound) {
 		return SubjectRead{}, fmt.Errorf("bus: read stream %s's last message on %s: %w", stream, subject, err)
 	}
@@ -118,7 +140,7 @@ func subjectListed(ctx context.Context, api JetStreamAPI, stream, subject string
 	if cluster == nil || cluster.Leader == "" || slices.ContainsFunc(cluster.Replicas, func(peer *jetstream.PeerInfo) bool {
 		return peer != nil && peer.Name == cluster.Leader
 	}) {
-		return false, errors.New("the copy of the stream that answered is not its leader")
+		return false, notLeaderError("the copy of the stream that answered is not its leader")
 	}
 	return page.State.Subjects[subject] > 0, nil
 }
@@ -166,7 +188,37 @@ func CreateIfAbsent[A any](ctx context.Context, api JetStreamAPI, stream, subjec
 		return none, err
 	}
 	if read.Listed && !read.Marker {
-		return none, fmt.Errorf("bus: stream %s, subject %s holds a value at sequence %d: %w", stream, subject, read.Seq, ErrSubjectExists)
+		return none, &SubjectExistsError{Stream: stream, Subject: subject, Seq: read.Seq}
 	}
-	return write(ctx, read.Seq)
+	written, err := write(ctx, read.Seq)
+	if refusedAtZero(err) {
+		return none, &UnreadableSubjectError{Stream: stream, Subject: subject}
+	}
+	if !sequenceRefused(err) {
+		return written, err
+	}
+	again, readErr := ReadSubject(ctx, api, stream, subject, writer)
+	if readErr != nil {
+		return none, readErr
+	}
+	if again.Listed && !again.Marker {
+		return none, &SubjectExistsError{Stream: stream, Subject: subject, Seq: again.Seq}
+	}
+	return none, fmt.Errorf("%w: %w", ErrCreateUnknown, err)
+}
+
+func sequenceRefused(err error) bool {
+	var refusal *jetstream.APIError
+	return errors.Is(err, ErrWrongLastSequence) || errors.As(err, &refusal) &&
+		(refusal.ErrorCode == jetstream.JSErrCodeStreamWrongLastSequence || refusal.ErrorCode == jetstream.JSErrCodeStreamWrongLastSequenceConstant)
+}
+
+func refusedAtZero(err error) bool {
+	var refusal *jetstream.APIError
+	return errors.As(err, &refusal) && lastSequenceZero(refusal)
+}
+
+func lastSequenceZero(refusal *jetstream.APIError) bool {
+	seq, ok := strings.CutPrefix(refusal.Description, "wrong last sequence: ")
+	return refusal.ErrorCode == jetstream.JSErrCodeStreamWrongLastSequence && ok && seq == "0"
 }

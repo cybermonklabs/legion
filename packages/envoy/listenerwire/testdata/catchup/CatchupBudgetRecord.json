@@ -1,0 +1,77 @@
+{
+  "description": "One sender's budget: its balance b and the time t it is refilled to in microseconds since 1970 UTC, each at most 9007199254740991, and nothing else; at most CatchupBudgetRecordMaxBytes encoded.",
+  "type": "CatchupBudgetRecord",
+  "valid": [
+    {
+      "name": "an empty budget holding nothing",
+      "value": "{\"v\":1,\"b\":0,\"t\":1765530000500000}"
+    },
+    {
+      "name": "the largest balance",
+      "value": "{\"v\":1,\"b\":9007199254740991,\"t\":9007199254740991}"
+    },
+    {
+      "name": "the largest balance in the most bytes a record holds",
+      "value": "{\"v\":1,\"b\":9007199254740991, \"t\":9007199254740991}",
+      "encoded": "{\"v\":1,\"b\":9007199254740991,\"t\":9007199254740991}"
+    }
+  ],
+  "refused": [
+    {
+      "name": "not JSON",
+      "value": "{"
+    },
+    {
+      "name": "no v",
+      "value": "{\"b\":5,\"t\":1765530000500000}"
+    },
+    {
+      "name": "v 2",
+      "value": "{\"v\":2,\"b\":5,\"t\":1765530000500000}"
+    },
+    {
+      "name": "v \"1\"",
+      "value": "{\"v\":\"1\",\"b\":5,\"t\":1765530000500000}"
+    },
+    {
+      "name": "protocol in place of v",
+      "value": "{\"protocol\":1,\"b\":5,\"t\":1765530000500000}"
+    },
+    {
+      "name": "a field the decoder does not know",
+      "value": "{\"v\":1,\"b\":5,\"t\":1765530000500000,\"later\":1}"
+    },
+    {
+      "name": "no balance",
+      "value": "{\"v\":1,\"t\":1765530000500000}"
+    },
+    {
+      "name": "a balance past the largest number",
+      "value": "{\"v\":1,\"b\":9007199254740992,\"t\":1765530000500000}"
+    },
+    {
+      "name": "a balance of -1",
+      "value": "{\"v\":1,\"b\":-1,\"t\":1765530000500000}"
+    },
+    {
+      "name": "no refill time",
+      "value": "{\"v\":1,\"b\":5}"
+    },
+    {
+      "name": "a refill time past the largest number",
+      "value": "{\"v\":1,\"b\":5,\"t\":9007199254740992}"
+    },
+    {
+      "name": "a refill time with a fraction",
+      "value": "{\"v\":1,\"b\":5,\"t\":1765530000500000.5}"
+    },
+    {
+      "name": "a refill time in RFC 3339",
+      "value": "{\"v\":1,\"b\":5,\"t\":\"2026-12-12T09:30:00.5Z\"}"
+    },
+    {
+      "name": "a record one byte past its bound",
+      "value": "{\"v\":1,\"b\":9007199254740991,  \"t\":9007199254740991}"
+    }
+  ]
+}

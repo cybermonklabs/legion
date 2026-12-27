@@ -32,7 +32,7 @@ func claimsOf(raw string) (claims, error) {
 	return read, nil
 }
 
-func expiryOf(raw string) (time.Time, error) {
+func Expiry(raw string) (time.Time, error) {
 	read, err := claimsOf(raw)
 	if err != nil {
 		return time.Time{}, err

@@ -1,0 +1,12 @@
+kind: Fixed
+body: |-
+  A registration and a tail check are answered while another context of the session holds a head whose
+  every record has left ENVOY_NOTIFICATIONS by age and which the collector has not deleted yet, as an
+  abandoned registration's does 72 hours on. They were refused `unavailable` until the next hourly
+  collection pass. The first watermark, and the collector's dating of a retirement, take an empty head
+  subject as proved where one STREAM.INFO answer filtered on it lists nothing, reaches the search's
+  bound, names the same stream identity, comes 72 hours or more after the head key's last write and
+  names a first sequence above the record of the registration that the head names.
+time: 2026-12-25T15:00:00Z
+custom:
+    Issue: INFRA-8632

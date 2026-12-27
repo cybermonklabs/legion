@@ -20,7 +20,46 @@ const ServiceUser = "service"
 
 const StepDownUser = "stepdown"
 
+// CaptureReadUser selects an account's capture-read entry and its natsgrant.CaptureRead grant,
+// separately from the default entry.
+const CaptureReadUser = "capture-read"
+
+// CatchupStoreUser and CatchupAnswerUser are the CONNECT users of the catch-up service's two
+// kinds, its storage and its answering identity: each selects its own entry of catch-up's
+// ServiceAccount and that kind's grant, so one token admits a connection as either kind and as no
+// other.
+const (
+	CatchupStoreUser  = "catchup-store"
+	CatchupAnswerUser = "catchup-answer"
+)
+
 const ClickHouseUser = "clickhouse"
+
+// HoldCensusUser is the CONNECT user of the writer hold's census reader, which the auth service
+// admits only while the hold row reads held, in the system account.
+const HoldCensusUser = "hold-census"
+
+// OperatorUserPrefix begins the CONNECT user of the held operator's user in each store account
+// of the account layout, operator-<account word>, which the auth service admits only while the
+// hold row reads held, in that account.
+const OperatorUserPrefix = "operator-"
+
+// IsServiceUser reports whether user is a CONNECT user that a service presents beside its
+// platform identity token: ServiceUser, StepDownUser, CaptureReadUser, HoldCensusUser, or
+// OperatorUserPrefix and one account word of lower-case letters, digits and '_'. Every other user
+// is no service's, so the auth service reads no platform token beside it. Which entry a user asks
+// for, and whether a step declares the store account an operator user names, is the auth service's
+// to decide.
+func IsServiceUser(user string) bool {
+	switch user {
+	case ServiceUser, StepDownUser, CaptureReadUser, HoldCensusUser:
+		return true
+	}
+	word, operator := strings.CutPrefix(user, OperatorUserPrefix)
+	return operator && word != "" && !strings.ContainsFunc(word, func(r rune) bool {
+		return (r < 'a' || r > 'z') && (r < '0' || r > '9') && r != '_'
+	})
+}
 
 const ServiceRenewBefore = 10 * time.Minute
 
@@ -33,14 +72,14 @@ type TokenReader interface {
 }
 
 func Service(reader TokenReader) (nats.Option, Keeper) {
-	return serviceCredentialOf(reader, ServiceUser)
+	return ServiceAs(reader, ServiceUser)
 }
 
 func StepDown(reader TokenReader) (nats.Option, Keeper) {
-	return serviceCredentialOf(reader, StepDownUser)
+	return ServiceAs(reader, StepDownUser)
 }
 
-func serviceCredentialOf(reader TokenReader, user string) (nats.Option, Keeper) {
+func ServiceAs(reader TokenReader, user string) (nats.Option, Keeper) {
 	credential := &serviceCredential{user: user, reader: reader}
 	return allOf(nats.UserInfoHandler(credential.userInfo), nats.IgnoreAuthErrorAbort()), credential
 }
@@ -80,7 +119,7 @@ func (c *serviceCredential) Keep(ctx context.Context, nc *nats.Conn) {
 	defer stop()
 	for {
 		presented := c.token()
-		expiry, err := expiryOf(presented)
+		expiry, err := Expiry(presented)
 		wait := servicePoll
 		if err == nil {
 			wait = expiry.Add(-ServiceRenewBefore).Sub(c.clk().Now())
@@ -110,7 +149,7 @@ func (c *serviceCredential) admitLater(ctx context.Context, nc *nats.Conn, prese
 	cutoff := expiry.Add(-serviceProbeCutoff)
 	for c.clk().Now().Before(cutoff) && c.token() == presented {
 		if token, err := c.reader.Read(); err == nil {
-			if later, err := expiryOf(token); err == nil && later.After(expiry) && probe(nc, c.user, token) == nil {
+			if later, err := Expiry(token); err == nil && later.After(expiry) && probe(nc, c.user, token) == nil {
 				return true, true
 			}
 		}

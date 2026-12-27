@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  A stored read or a daemon read with a wait whose first read of the store finds nothing and ends
+  after the wait does now reads the store once more before it answers `bound_ended`, as one whose
+  first read ends in time does. Before, it left a message stored during that first read to the
+  library's next read.
+time: 2026-12-25T15:31:00Z
+custom:
+    Issue: INFRA-8632

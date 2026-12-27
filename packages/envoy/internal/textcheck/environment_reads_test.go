@@ -2,6 +2,8 @@ package textcheck
 
 //ci:reads packages/envoy/cmd/intake-receiver/*.go !**/*_test.go TestNoReaderBypassesTheSettingsTable environmentReads walks the receiver command
 //ci:reads packages/envoy/internal/intake/**/*.go !**/*_test.go !**/testdata/** TestNoReaderBypassesTheSettingsTable environmentReads walks receiver packages
+//ci:reads packages/envoy/cmd/catchup/*.go !**/*_test.go TestNoReaderBypassesTheSettingsTable environmentReads walks the catch-up command
+//ci:reads packages/envoy/internal/catchup/**/*.go !**/*_test.go !**/testdata/** TestNoReaderBypassesTheSettingsTable environmentReads walks catch-up packages
 
 import (
 	"fmt"
@@ -10,6 +12,7 @@ import (
 	"go/token"
 	"io/fs"
 	"maps"
+	"os"
 	"path"
 	"path/filepath"
 	"slices"
@@ -19,12 +22,16 @@ import (
 )
 
 const (
+	benchtimeImport     = "github.com/sjawhar/envoy/internal/dispatch/benchtime"
+	processestestImport = "github.com/sjawhar/envoy/internal/dispatch/processes/processestest"
 	storetestImport     = "github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	telemetrytestImport = "github.com/sjawhar/envoy/internal/dispatch/telemetry/telemetrytest"
 	xidwindowtestImport = "github.com/sjawhar/envoy/internal/dispatch/xidwindowtest"
 )
 
 var testSupport = map[string]string{
+	benchtimeImport:     "dispatch/benchtime/",
+	processestestImport: "processes/processestest/",
 	storetestImport:     "store/storetest/",
 	telemetrytestImport: "telemetry/telemetrytest/",
 	xidwindowtestImport: "dispatch/xidwindowtest/",
@@ -135,6 +142,7 @@ func TestNoReaderBypassesTheSettingsTable(t *testing.T) {
 	}{
 		{"dispatch", []string{"../../cmd/dispatch", "../dispatch"}, []string{"../../cmd/dispatch/settings.go os.LookupEnv", "../../cmd/dispatch/settings.go os.Environ"}},
 		{"receiver", []string{"../../cmd/intake-receiver", "../intake"}, []string{"../../cmd/intake-receiver/main.go os.Environ"}},
+		{"catchup", []string{"../../cmd/catchup", "../catchup"}, []string{"../../cmd/catchup/main.go os.Environ"}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			reads, supportImporters, err := environmentReads(row.roots...)
@@ -146,6 +154,70 @@ func TestNoReaderBypassesTheSettingsTable(t *testing.T) {
 			}
 			if len(supportImporters) > 0 {
 				t.Errorf("non-test files import environment-reading test support: %q", supportImporters)
+			}
+		})
+	}
+}
+
+func TestEnvironmentReadAuditSeparatesSharedSupportFromProduction(t *testing.T) {
+	t.Parallel()
+	for _, support := range []struct {
+		name, importPath, directory string
+	}{
+		{"storetest", storetestImport, "dispatch/store/storetest"},
+		{"benchtime", "github.com/sjawhar/envoy/internal/dispatch/benchtime", "dispatch/benchtime"},
+		{"processestest", "github.com/sjawhar/envoy/internal/dispatch/processes/processestest", "dispatch/processes/processestest"},
+	} {
+		t.Run(support.name, func(t *testing.T) {
+			for _, consumer := range []struct {
+				name, filename string
+				wantImporter   bool
+			}{
+				{"test", "consumer_test.go", false},
+				{"production", "consumer.go", true},
+			} {
+				t.Run(consumer.name, func(t *testing.T) {
+					root := t.TempDir()
+					plant := func(name, source string) string {
+						t.Helper()
+						at := filepath.Join(root, name)
+						if err := os.MkdirAll(filepath.Dir(at), 0o700); err != nil {
+							t.Fatal(err)
+						}
+						if err := os.WriteFile(at, []byte(source), 0o600); err != nil {
+							t.Fatal(err)
+						}
+						return at
+					}
+					plant("dispatch/store/storetest/storetest.go", `package storetest
+import "os"
+func DatabaseURL() string { return os.Getenv("DISPATCH_TEST_DATABASE_URL") }
+`)
+					if support.name != "storetest" {
+						plant(support.directory+"/support.go", `package `+support.name+`
+import "github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+func DatabaseURL() string { return storetest.DatabaseURL() }
+`)
+					}
+					importer := plant("dispatch/auth/"+consumer.filename, `package auth
+import fixture "`+support.importPath+`"
+func databaseURL() string { return fixture.DatabaseURL() }
+`)
+					reads, importers, err := environmentReads(root)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if len(reads) > 0 {
+						t.Errorf("test support environment reads reported as production: %q", reads)
+					}
+					var want []string
+					if consumer.wantImporter {
+						want = []string{importer}
+					}
+					if !slices.Equal(importers, want) {
+						t.Errorf("production importers of test support = %q, want %q", importers, want)
+					}
+				})
 			}
 		})
 	}

@@ -17,6 +17,7 @@ import (
 
 func (c *Client) callbacks() connectCallbacks {
 	return connectCallbacks{
+		dialGate:     c.dialGate,
 		reconnected:  c.queueReconnect,
 		disconnected: c.onDisconnect,
 		closed:       c.onClosed,
@@ -79,7 +80,9 @@ func (c *Client) onClosed(nc *nats.Conn, written <-chan struct{}) {
 		c.closedHook()
 	}
 	c.connectionChanged()
-	c.runEventWork(c.recover)
+	if !c.withoutReconnect {
+		c.runEventWork(c.recover)
+	}
 	c.closeHandled(nc, written)
 }
 

@@ -32,8 +32,8 @@ type storedMessage struct {
 func TestTheLargestSourcedHeadFitsTheSourceLimit(t *testing.T) {
 	vectors := readContextRecordVectors(t)
 	limit := vectors.SourceLimit
-	if native.NotificationsSourceLimitMinBytes != limit.SourceLimitMinBytes || native.NotificationsSourceLimitMinBytes < limit.SourcedHeadBytes+limit.HeaderBlockBytes || native.NotificationsSourceLimitMinBytes < 87197 {
-		t.Fatalf("NotificationsSourceLimitMinBytes = %d, want the shared %d, at least a %d-byte head under a %d-byte header block, 87197",
+	if native.NotificationsSourceLimitMinBytes != limit.SourceLimitMinBytes || native.NotificationsSourceLimitMinBytes < limit.SourcedHeadBytes+limit.HeaderBlockBytes || native.NotificationsSourceLimitMinBytes < 87791 {
+		t.Fatalf("NotificationsSourceLimitMinBytes = %d, want the shared %d, at least a %d-byte head under a %d-byte header block, 87791",
 			native.NotificationsSourceLimitMinBytes, limit.SourceLimitMinBytes, limit.SourcedHeadBytes, limit.HeaderBlockBytes)
 	}
 	headSubject, err := native.ContextSubject(longestSessionID, contextOfVectors)
