@@ -20,11 +20,12 @@ import (
 )
 
 // The activations a test makes as an arm's acquisition makes them. The arm contends again after
-// every failed attempt; a test makes the attempt again only after an unanswered open or fence
-// write, and any other failure returns to the test at once, so a retry cannot hide it.
+// every failed attempt; a test makes the attempt again only after an unanswered open, fence write
+// or authority write, and any other failure returns to the test at once, so a retry cannot hide it.
 
-// Activate makes another acquisition attempt after an unanswered open or fence write, as an arm
-// contends again after those failures. Other errors return at once so a retry cannot hide them.
+// Activate makes another acquisition attempt after an unanswered open, fence write or authority
+// write, as an arm contends again after those failures. Other errors return at once so a retry
+// cannot hide them.
 // Each failed attempt must close its acquisition before returning, as the production activators do.
 func Activate[T any](ctx context.Context, attempt func(context.Context) (T, error)) (T, error) {
 	for {
@@ -45,6 +46,11 @@ func ContendsAgain(ctx context.Context, err error) bool {
 func unansweredAcquisition(err error) bool {
 	if !errors.Is(err, context.DeadlineExceeded) {
 		return false
+	}
+	// A stop that timed out is judged by its cause: partition 0's authority write with no answer,
+	// which the next term writes again (store.ErrUnanswered).
+	if stop, ok := err.(*store.StopError); ok {
+		return stop.Cause == store.ErrUnanswered
 	}
 	text := err.Error()
 	fence := strings.TrimPrefix(text, store.ErrCopyFenceStored.Error()+": ")

@@ -1,15 +1,17 @@
 Control activation-attempted-once of the fan-out tests' activation retry (fanouttest.Activate):
-each activation makes one attempt, so an attempt whose open or fence write gets no answer within
-its wait fails the test, where the arm contends again.
-It must fail TestAnActivationWhoseFirstReaderResetIsAnsweredLateActivatesAtItsNextAttempt and
-TestAnActivationWhoseFirstMailboxFenceWriteIsAnsweredLateActivatesAtItsNextAttempt, each at its activation:
+each activation makes one attempt, so an attempt whose open, fence write or authority write gets no
+answer within its wait fails the test, where the arm contends again.
+It must fail TestAnActivationWhoseFirstReaderResetIsAnsweredLateActivatesAtItsNextAttempt,
+TestAnActivationWhoseFirstMailboxFenceWriteIsAnsweredLateActivatesAtItsNextAttempt and
+TestAnActivationWhoseFirstValidationRecordIsAnsweredLateActivatesAtItsNextAttempt, each at its activation:
   go -C packages/envoy test -tags natslive -count=1 -timeout 300s -run '^TestAnActivationWhoseFirstReaderResetIsAnsweredLateActivatesAtItsNextAttempt$' ./internal/fanout/store/
   go -C packages/envoy test -tags natslive -count=1 -timeout 300s -run '^TestAnActivationWhoseFirstMailboxFenceWriteIsAnsweredLateActivatesAtItsNextAttempt$' ./internal/fanout/store/
+  go -C packages/envoy test -tags natslive -count=1 -timeout 300s -run '^TestAnActivationWhoseFirstValidationRecordIsAnsweredLateActivatesAtItsNextAttempt$' ./internal/fanout/store/
 
 --- a/packages/envoy/internal/fanout/fanouttest/takeover.go
 +++ b/packages/envoy/internal/fanout/fanouttest/takeover.go
-@@ -27,12 +27,8 @@
- // contends again after those failures. Other errors return at once so a retry cannot hide them.
+@@ -28,12 +28,8 @@
+ // cannot hide them.
  // Each failed attempt must close its acquisition before returning, as the production activators do.
  func Activate[T any](ctx context.Context, attempt func(context.Context) (T, error)) (T, error) {
 -	for {

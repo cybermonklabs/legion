@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"slices"
 	"testing"
+	"time"
 
 	natsgo "github.com/nats-io/nats.go"
 
@@ -460,7 +461,9 @@ func returningRegistrationPair(t *testing.T, firstKept bool) {
 // drain queue, and replaces the owed end phase so release writes only the later restore's
 // rebuild_complete and end-phase marker.
 func TestALaterRestoreReplacesAnAlreadyQueuedHeldEndPhase(t *testing.T) {
-	r := startRestoreRig(t)
+	// The in-place claim rests on the second restore finishing before C's liveness key ages out, so
+	// this world uses an age that outlasts a slow file-store restore.
+	r := &restoreRig{world: startWorldOf(t, fanouttest.Options{FileStore: fanouttest.FileStoreSnapshot, LivenessAge: 35 * time.Second}), records: map[uint64]protocol.ContextRecord{}}
 	o := confirmingOwnerIn(t, r.world)
 	ctx := testnats.Context(t)
 	o.decideThrough(t, o.c.Register(restoreTopic))

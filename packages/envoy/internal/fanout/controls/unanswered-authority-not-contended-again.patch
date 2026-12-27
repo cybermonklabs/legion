@@ -1,0 +1,24 @@
+Control unanswered-authority-not-contended-again of the fan-out tests' activation retry
+(fanouttest.ContendsAgain): an acquisition whose authority write gets no answer within its wait is
+not attempted again, so its activation fails, where the arm contends again.
+It must fail TestAnActivationWhoseFirstValidationRecordIsAnsweredLateActivatesAtItsNextAttempt at
+its activation; TestAnActivationWhoseFirstReaderResetIsAnsweredLateActivatesAtItsNextAttempt and
+TestAnActivationWhoseFirstMailboxFenceWriteIsAnsweredLateActivatesAtItsNextAttempt still pass:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 300s -run '^TestAnActivationWhoseFirstValidationRecordIsAnsweredLateActivatesAtItsNextAttempt$' ./internal/fanout/store/
+  go -C packages/envoy test -tags natslive -count=1 -timeout 300s -run '^TestAnActivationWhoseFirstReaderResetIsAnsweredLateActivatesAtItsNextAttempt$' ./internal/fanout/store/
+  go -C packages/envoy test -tags natslive -count=1 -timeout 300s -run '^TestAnActivationWhoseFirstMailboxFenceWriteIsAnsweredLateActivatesAtItsNextAttempt$' ./internal/fanout/store/
+
+--- a/packages/envoy/internal/fanout/fanouttest/takeover.go
++++ b/packages/envoy/internal/fanout/fanouttest/takeover.go
+@@ -49,8 +49,9 @@
+ 	}
+ 	// A stop that timed out is judged by its cause: partition 0's authority write with no answer,
+ 	// which the next term writes again (store.ErrUnanswered).
+-	if stop, ok := err.(*store.StopError); ok {
+-		return stop.Cause == store.ErrUnanswered
++	if _, ok := err.(*store.StopError); ok {
++		// Control unanswered-authority-not-contended-again: an authority write with no answer fails the activation.
++		return false
+ 	}
+ 	text := err.Error()
+ 	fence := strings.TrimPrefix(text, store.ErrCopyFenceStored.Error()+": ")

@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/sjawhar/envoy/topology"
 )
 
 func noDeadline(t *testing.T) context.Context {
@@ -116,6 +117,47 @@ func TestAnActivationWhoseFirstMailboxFenceWriteIsAnsweredLateActivatesAtItsNext
 		t.Fatalf("the activation stored %s %d times; want it stored again after its first store was answered late", fence, n)
 	}
 	testwait.Receive(t, "the late answer to the first store of "+fence, late.Lost())
+}
+
+// An activation of partition 0's owner whose first validation record on ENVOY_CONTROL's pass
+// subject is answered only after that write's wait stops that attempt (store.ErrUnanswered), and
+// the next attempt, made as the arm contends again (fanouttest.Activate), activates at a later term
+// and writes the validation record again.
+func TestAnActivationWhoseFirstValidationRecordIsAnsweredLateActivatesAtItsNextAttempt(t *testing.T) {
+	w := startWorld(t, scan.Durable(0))
+	fanouttest.ContextHeads(t, w.ops)
+	if _, err := w.ops.JetStream(bus.Stream).CreateConsumer(testnats.Context(t), bus.Stream, scan.ConsumerConfig(0)); err != nil {
+		t.Fatalf("create partition 0's durable: %v", err)
+	}
+	cipher := startCipher(t, project)
+	conn, proxy := w.rig.ConnectFanout(t, 0)
+	cfg := routedConfig(holderA, w.rig.KeepPinned(t, proxy.URL()))
+	cfg.Authority = store.AuthorityConfig{
+		Projects: []string{project}, CipherURL: cipher.url, CipherAccount: cipher.account,
+		Visibility: privateProjects{}, PassEvery: time.Hour,
+	}
+	late := proxy.SlowAnswers(store.ControlPassSubject, listenerwire.CatchupAuthorityValidationHeader, 1, 2*time.Second)
+	p, err := activatePartition(testnats.Context(t), conn, cfg, 0)
+	if err != nil {
+		t.Fatalf("activate partition 0 after the first validation record on %s was answered late: %v", store.ControlPassSubject, err)
+	}
+	t.Cleanup(p.Close)
+	if p.Term() < 2 {
+		t.Fatalf("partition 0 activated at term %d; want a later term after the first attempt's validation record was answered late", p.Term())
+	}
+	if n := late.Requests(); n < 2 {
+		t.Fatalf("the activation wrote a validation record on %s %d times; want it written again after the first was answered late", store.ControlPassSubject, n)
+	}
+	var validations int
+	for _, msg := range w.messagesOn(t, topology.ControlStream, store.ControlPassSubject) {
+		if len(msg.Header[listenerwire.CatchupAuthorityValidationHeader]) > 0 {
+			validations++
+		}
+	}
+	if validations < 2 {
+		t.Fatalf("%s holds %d validation records on %s; want the record written again after the late first answer", topology.ControlStream, validations, store.ControlPassSubject)
+	}
+	testwait.Receive(t, "the late answer to the first validation record on "+store.ControlPassSubject, late.Lost())
 }
 
 func activateRouted(ctx context.Context, conn *natsgo.Conn, cfg scan.Config, partition uint32) (*scan.Partition, error) {

@@ -8,7 +8,7 @@ activation; TestAnActivationWhoseFirstReaderResetIsAnsweredLateActivatesAtItsNex
 
 --- a/packages/envoy/internal/fanout/fanouttest/takeover.go
 +++ b/packages/envoy/internal/fanout/fanouttest/takeover.go
-@@ -50,7 +50,8 @@
+@@ -56,7 +56,8 @@
  	fence := strings.TrimPrefix(text, store.ErrCopyFenceStored.Error()+": ")
  	if strings.HasPrefix(fence, "store: install partition ") &&
  		errors.Is(err, store.ErrFenceWriteFailed) && errors.Is(err, bus.ErrUnacknowledged) {

@@ -36,7 +36,9 @@ const (
 // TestAHeldSessionTakesAFreeSessionsEndPhaseAcrossRestoresOfTwoStreams uses a mailbox snapshot
 // and restore, so its stores must preserve the restored messages and duplicate window.
 func TestAHeldSessionTakesAFreeSessionsEndPhaseAcrossRestoresOfTwoStreams(t *testing.T) {
-	w := startWorld(t, 1, fanouttest.Options{})
+	// The in-place claim rests on both restores finishing before A's liveness key ages out, so this
+	// world uses an age that outlasts a slow restore.
+	w := startWorld(t, 1, fanouttest.Options{LivenessAge: 35 * time.Second})
 	held, free := w.sessionIn(t, "ses_held_end", 0), w.sessionIn(t, "ses_free_end", 0)
 	heldRegistration := w.register(t, held, ctxN(1), alpha)
 	registered := w.register(t, free, ctxN(1), alpha)

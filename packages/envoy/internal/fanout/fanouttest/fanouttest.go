@@ -70,9 +70,10 @@ type Options struct {
 	// ControlAge is ENVOY_CONTROL's age, which a test of a pass copy that ages out sets short; 0 for
 	// its fixed settings' own.
 	ControlAge time.Duration
-	// LivenessAge is the liveness bucket's age, how long it keeps a key after its last write, which a
-	// test that waits for a crashed or stopped owner's key to age out sets short; 0 for its fixed
-	// settings' own. A test that sets it runs its owners at LivenessEvery.
+	// LivenessAge is the liveness bucket's age, how long it keeps a key after its last write: short
+	// where a test waits for a crashed or stopped owner's key to age out, long where an owner's key
+	// must outlast a slow step, such as a cut connection across a restore; 0 for its fixed settings'
+	// own. A test that sets it runs its owners at LivenessEvery.
 	LivenessAge time.Duration
 	// PresenceAge is envoy_presence's age, after which a presence its session does not write again
 	// leaves the bucket with no marker, which a test of the presence rule sets short; 0 for its fixed
