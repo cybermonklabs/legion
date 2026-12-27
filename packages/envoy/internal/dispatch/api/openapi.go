@@ -869,6 +869,12 @@ func openAPIOperationCodes(route apiRoute) map[string]any {
 	for _, code := range codes {
 		named[code.Name()] = openAPICodeStatus(code)
 	}
+	// CONTROL ONLY, never merged: the document drops MEMBERSHIP_HELD from one operation whose
+	// presented tokens get it, so the held walk's document check must fail on the "produced, not
+	// listed" side and name it.
+	if route.Method+" "+route.Pattern == "PUT /api/v2/going-runs/{id}/reversal" {
+		delete(named, apicode.MembershipHeld.Name())
+	}
 	return named
 }
 
