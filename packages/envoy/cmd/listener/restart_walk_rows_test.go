@@ -165,6 +165,10 @@ var walkRows = []walkRow{
 		thePassReplaces + "refused", thePassLooks, theBindingIsLost, "the binding returns after another holder", theLoopHears,
 		"a pass creates, and that is refused", thePassLooks, "a pass creates, and that is answered", thePassLooks, thePassStarts,
 	}},
+	{name: "a look at a session that the listener forgot leaves no replacement", modes: []walkMode{walkFixed}, events: []string{
+		thePassReplaces + "refused", "the session moves away", theChangeIsHeard, thePassLooks, "another process of the machine brings the session back",
+		"a pass creates, and that is landed and unanswered",
+	}},
 	{name: "a relay starts on the consumer of its oldest create with no answer", modes: []walkMode{walkFresh}, events: []string{
 		thePassReplaces + "unanswered, its consumer read back", theBindingIsLost, thePassLooks,
 		thePassReplaces + "not landed, and neither is the next", thePassLooks, "a pass creates, and that is not landed, and neither is the next", thePassLooks,

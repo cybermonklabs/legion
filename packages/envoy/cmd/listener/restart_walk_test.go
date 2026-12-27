@@ -189,8 +189,12 @@ func (w *walk) looks(a walkAnswer, at uint64, look bool, relay *walkRelayState) 
 		}
 	}
 	if !look {
-		if w.relays() && !w.o.begun {
+		switch {
+		case w.o.begun:
+		case w.relays():
 			w.o.begun, w.o.seen = true, w.order
+		default:
+			w.o.forget()
 		}
 		return nil
 	}
