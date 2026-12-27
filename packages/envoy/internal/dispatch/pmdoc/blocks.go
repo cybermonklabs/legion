@@ -759,7 +759,7 @@ func (m *compiledManifest) agreeAtTops(doc, out *Node, tops ...*Node) *Node {
 	if first > last {
 		return out
 	}
-	return m.agreeWithReadBack(doc, out, first, last, false)
+	return m.agreeWithReadBack(doc, out, first, last, false, nil)
 }
 
 type MoveDoesNotFitError struct {

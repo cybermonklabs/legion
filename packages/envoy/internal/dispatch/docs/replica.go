@@ -187,8 +187,16 @@ type commitNote struct {
 }
 
 type touchedBlock struct {
-	id   string
-	kind blockTouch
+	id     string
+	kind   blockTouch
+	item   crdt.ID
+	placed bool
+	at     int
+}
+
+func touchedOf(block roomBlock, kind blockTouch, at int) touchedBlock {
+	item, placed := block.item()
+	return touchedBlock{id: block.id, kind: kind, item: item, placed: placed, at: at}
 }
 
 type blockTouch uint8
@@ -246,14 +254,18 @@ type roomBlock struct {
 	rare *roomBlockRare
 }
 
-// roomBlockRare is what a block holds where it holds a credited block or one the transaction
-// reader refuses: its non-empty credited block ids, each ask, decision and reading visited by
-// pmdoc.WalkCreditedBlocks (askIDsOf), and the strict reader's refusal of it. A block that changes
-// either takes a new one (setAsks, setRefusal) and none is modified, since a copy of the block in
-// the room's other list can share it.
+// roomBlockRare is what a block holds where it holds a credited block, one the transaction
+// reader refuses, or one that carried no block id when the room placed it: its non-empty
+// credited block ids, each ask, decision and reading visited by pmdoc.WalkCreditedBlocks
+// (askIDsOf), the strict reader's refusal of it, and the Yjs item of its top-level element, which
+// names it to a live write's registration (recordForLiveWrite). A block that changes takes a new
+// one (setAsks, setRefusal, setItem) and none is modified, since a copy of the block in the
+// room's other list can share it.
 type roomBlockRare struct {
 	asks               []string
 	refusesTransaction *transactionReaderRefusal
+	item               crdt.ID
+	placed             bool
 }
 
 func (b roomBlock) asks() []string {
@@ -270,19 +282,37 @@ func (b roomBlock) refusesTransaction() *transactionReaderRefusal {
 	return b.rare.refusesTransaction
 }
 
+func (b roomBlock) item() (crdt.ID, bool) {
+	if b.rare == nil {
+		return crdt.ID{}, false
+	}
+	return b.rare.item, b.rare.placed
+}
+
+func (b roomBlock) unplaced() bool {
+	_, placed := b.item()
+	return b.id == "" && !placed
+}
+
 func (b *roomBlock) setAsks(asks []string) {
-	b.rare = newRoomBlockRare(asks, b.refusesTransaction())
+	item, placed := b.item()
+	b.rare = newRoomBlockRare(asks, b.refusesTransaction(), item, placed)
 }
 
 func (b *roomBlock) setRefusal(refusal *transactionReaderRefusal) {
-	b.rare = newRoomBlockRare(b.asks(), refusal)
+	item, placed := b.item()
+	b.rare = newRoomBlockRare(b.asks(), refusal, item, placed)
 }
 
-func newRoomBlockRare(asks []string, refusal *transactionReaderRefusal) *roomBlockRare {
-	if len(asks) == 0 && refusal == nil {
+func (b *roomBlock) setItem(item crdt.ID) {
+	b.rare = newRoomBlockRare(b.asks(), b.refusesTransaction(), item, true)
+}
+
+func newRoomBlockRare(asks []string, refusal *transactionReaderRefusal, item crdt.ID, placed bool) *roomBlockRare {
+	if len(asks) == 0 && refusal == nil && !placed {
 		return nil
 	}
-	return &roomBlockRare{asks: asks, refusesTransaction: refusal}
+	return &roomBlockRare{asks: asks, refusesTransaction: refusal, item: item, placed: placed}
 }
 
 type takenRendering struct {
@@ -331,6 +361,7 @@ type commitHooks struct {
 	// SetAfterFirstSpeculationForTest).
 	afterFirstSpeculation  atomic.Pointer[func()]
 	beforeStoredTextCounts atomic.Pointer[func(room string)]
+	beforeVersionWrite     atomic.Pointer[func(room string) error]
 }
 
 func (r *roomRendering) note(txn *crdt.Transaction, view *crdt.ApplyView) (value any) {
@@ -419,10 +450,14 @@ func (r *roomRendering) note(txn *crdt.Transaction, view *crdt.ApplyView) (value
 	if stale {
 		blocks = r.childBlocks(view, fragment)
 	}
-	if before != nil && !before.madeUnder(r.scratch.schema) {
-		defer wholeRenderAt("note", wholeCauseSchemaInstall)()
+	var write *liveWrite
+	if origin, published := txn.Origin.(*liveWriteOrigin); published {
+		write = origin.write
 	}
-	r.renderWhole(view, fragment, blocks, note, before)
+	if before != nil && !before.madeUnder(r.scratch.schema) {
+		defer write.wholeRenderAt("note", wholeCauseSchemaInstall)()
+	}
+	r.renderWhole(view, fragment, blocks, note, before, write)
 	r.finish(blocks, fragmentChanged || stale, inFragment)
 	return note
 }
@@ -469,21 +504,26 @@ type liveWriteRegistration struct {
 	// commits counts the commits noted since.
 	commits int
 	// touched is every top-level block id those commits changed, inserted or deleted, by how the
-	// last of them touched it. A block the registration holds is one no later operation of the
-	// write may touch.
+	// last of them touched it, and items the Yjs item of each such block that carried no block id
+	// when the room placed it (roomBlockRare). A block the registration holds is one no later
+	// operation of the write may touch.
 	touched map[string]blockTouch
-	// caughtUp holds the ids of touched whose last touching commit was a catch-up of another
-	// process's stored rows (remoteUpdateOrigin), and childrenCaughtUp says the same of the
-	// last commit that changed the fragment's own children. The read point of a cold write that
-	// forked the store past its room already holds what such a commit carries, so a release for
-	// one is counted under releaseCountedCatchUp (Service.refuseStoredStateConflict).
+	items   map[crdt.ID]struct{}
+	// caughtUp and caughtUpItems hold the ids and items of the blocks whose last touching commit
+	// was a catch-up of another process's stored rows (remoteUpdateOrigin), and childrenCaughtUp
+	// says the same of the last commit that changed the fragment's own children. The read point of
+	// a cold write that forked the store past its room already holds what such a commit carries,
+	// so a release for one is counted under releaseCountedCatchUp
+	// (Service.refuseStoredStateConflict).
 	caughtUp         map[string]struct{}
+	caughtUpItems    map[crdt.ID]struct{}
 	childrenCaughtUp bool
 	// children says a commit changed the fragment's own children - a block inserted, deleted or
 	// moved - so a later operation that changes them too is released.
 	children bool
-	// unknown marks a registration a failed note left incomplete, where nothing can say what the
-	// commit touched: every later operation of the write is released.
+	// unknown marks a registration where nothing can say what a commit touched - a failed note
+	// left it incomplete, or the note could not name a block it touched: every later operation of
+	// the write is released.
 	unknown bool
 	// parked, changedFragment and marginOnly count commits by what each did: left work parked,
 	// changed the fragment, or changed only the margin.
@@ -523,7 +563,9 @@ func (r *roomRendering) registerLiveWrite(held *liveWriteRegistration, from uint
 	held.parked, held.changedFragment, held.marginOnly = 0, 0, 0
 	held.unkinded = held.unkinded[:0]
 	clear(held.touched)
+	clear(held.items)
 	clear(held.caughtUp)
+	clear(held.caughtUpItems)
 	r.writeRegistration = held
 }
 
@@ -562,9 +604,11 @@ type registeredCommit struct {
 }
 
 // recordForLiveWrite adds one commit to the registration standing, if any: the top-level blocks
-// it touched, whether it changed the fragment's own children, whether a catch-up of another
+// it touched, by block id and, for a block that carried no block id, by the Yjs item the room
+// placed it at, whether it changed the fragment's own children, whether a catch-up of another
 // process's stored rows carried it (caughtUp), and the commit itself, whose kind the drain
-// settles (kindForLiveWrite).
+// settles (kindForLiveWrite). A commit that touched a block it could name neither way leaves the
+// registration unknown.
 func (r *roomRendering) recordForLiveWrite(note *commitNote, fragmentChanged, inFragment, caughtUp bool) {
 	r.registrationMu.Lock()
 	defer r.registrationMu.Unlock()
@@ -576,6 +620,24 @@ func (r *roomRendering) recordForLiveWrite(note *commitNote, fragmentChanged, in
 	defer held.mu.Unlock()
 	held.commits++
 	for _, block := range note.touched {
+		if block.id == "" && !block.placed {
+			held.unknown = true
+			continue
+		}
+		if block.placed {
+			if held.items == nil {
+				held.items = map[crdt.ID]struct{}{}
+			}
+			held.items[block.item] = struct{}{}
+			if !caughtUp {
+				delete(held.caughtUpItems, block.item)
+			} else {
+				if held.caughtUpItems == nil {
+					held.caughtUpItems = map[crdt.ID]struct{}{}
+				}
+				held.caughtUpItems[block.item] = struct{}{}
+			}
+		}
 		if block.id == "" {
 			continue
 		}
@@ -670,6 +732,7 @@ func (r *roomRendering) touch(view *crdt.ApplyView, fragment *crdt.YXmlFragment,
 	scratch := &r.scratch
 	changed := scratch.changed
 	old := r.blocks
+	unplaced := false
 	if !fragmentChanged {
 		if len(changed) == 0 {
 			return old, false
@@ -682,7 +745,8 @@ func (r *roomRendering) touch(view *crdt.ApplyView, fragment *crdt.YXmlFragment,
 				edit = pmdoc.BlockChanged
 				old[index].id = blockIDOf(view, old[index].node)
 				old[index].setRefusal(transactionRefused(old[index].node))
-				note.touched = append(note.touched, touchedBlock{id: old[index].id, kind: blockTouchChanged})
+				unplaced = unplaced || old[index].unplaced()
+				note.touched = append(note.touched, touchedOf(old[index], blockTouchChanged, index))
 				scratch.reread = append(scratch.reread, index)
 			}
 			scratch.runs = pmdoc.AppendBlockRun(scratch.runs, edit, 1)
@@ -693,7 +757,14 @@ func (r *roomRendering) touch(view *crdt.ApplyView, fragment *crdt.YXmlFragment,
 				break
 			}
 		}
-		return old, hits != len(changed)
+		if hits != len(changed) {
+			nameUnheldBlocks(view, fragment, old, changed, note)
+			return old, true
+		}
+		if unplaced {
+			placeTouched(fragment, old, note)
+		}
+		return old, false
 	}
 	if scratch.index == nil {
 		scratch.index = make(map[crdt.SharedType]int, len(old))
@@ -705,7 +776,7 @@ func (r *roomRendering) touch(view *crdt.ApplyView, fragment *crdt.YXmlFragment,
 	taken := 0
 	deleteThrough := func(end int) {
 		for ; taken < end; taken++ {
-			note.touched = append(note.touched, touchedBlock{id: old[taken].id, kind: blockTouchDeleted})
+			note.touched = append(note.touched, touchedOf(old[taken], blockTouchDeleted, -1))
 			scratch.runs = pmdoc.AppendBlockRun(scratch.runs, pmdoc.BlockDeleted, 1)
 			if len(old[taken].asks()) > 0 {
 				scratch.droppedAsks = true
@@ -715,6 +786,7 @@ func (r *roomRendering) touch(view *crdt.ApplyView, fragment *crdt.YXmlFragment,
 	fragment.EachChild(func(_ int, child crdt.XMLNode) bool {
 		node, named := child.(crdt.SharedType)
 		if !named {
+			note.touched = append(note.touched, touchedBlock{kind: blockTouchChanged, at: -1})
 			stale = true
 			return false
 		}
@@ -728,32 +800,130 @@ func (r *roomRendering) touch(view *crdt.ApplyView, fragment *crdt.YXmlFragment,
 				edit = pmdoc.BlockChanged
 				block.id = blockIDOf(view, node)
 				block.setRefusal(transactionRefused(node))
-				note.touched = append(note.touched, touchedBlock{id: block.id, kind: blockTouchChanged})
+				unplaced = unplaced || block.unplaced()
+				note.touched = append(note.touched, touchedOf(block, blockTouchChanged, len(next)))
 				scratch.reread = append(scratch.reread, len(next))
 			}
 			scratch.runs = pmdoc.AppendBlockRun(scratch.runs, edit, 1)
 			next = append(next, block)
 			return true
 		}
-		block := roomBlock{node: node, id: blockIDOf(view, node), rare: newRoomBlockRare(nil, transactionRefused(node))}
-		note.touched = append(note.touched, touchedBlock{id: block.id, kind: blockTouchInserted})
+		block := roomBlock{node: node, id: blockIDOf(view, node), rare: newRoomBlockRare(nil, transactionRefused(node), crdt.ID{}, false)}
+		unplaced = unplaced || block.unplaced()
+		note.touched = append(note.touched, touchedOf(block, blockTouchInserted, len(next)))
 		scratch.reread = append(scratch.reread, len(next))
 		scratch.runs = pmdoc.AppendBlockRun(scratch.runs, pmdoc.BlockInserted, 1)
 		next = append(next, block)
 		return true
 	})
 	deleteThrough(len(old))
+	if unplaced && !stale {
+		placeTouched(fragment, next, note)
+	}
 	scratch.spare = next
 	return next, stale
 }
 
+func nameUnheldBlocks(view *crdt.ApplyView, fragment *crdt.YXmlFragment, old []roomBlock, changed map[crdt.SharedType]struct{}, note *commitNote) {
+	items := childItems(fragment)
+	held := make(map[crdt.SharedType]struct{}, len(old))
+	for _, block := range old {
+		held[block.node] = struct{}{}
+	}
+	for index := range note.touched {
+		touched := &note.touched[index]
+		if touched.at >= 0 && !touched.placed && touched.id == "" {
+			touched.item, touched.placed = items[old[touched.at].node]
+		}
+	}
+	for node := range changed {
+		if _, holds := held[node]; holds {
+			continue
+		}
+		touched := touchedBlock{id: blockIDOf(view, node), kind: blockTouchChanged, at: -1}
+		touched.item, touched.placed = items[node]
+		note.touched = append(note.touched, touched)
+	}
+}
+
+func childItems(fragment *crdt.YXmlFragment) map[crdt.SharedType]crdt.ID {
+	var ids []crdt.ID
+	whole := true
+	fragment.EachChildItem(func(id crdt.ID, length uint64, deleted bool) bool {
+		if deleted {
+			return true
+		}
+		whole = length == 1
+		ids = append(ids, id)
+		return whole
+	})
+	if !whole {
+		return nil
+	}
+	items := make(map[crdt.SharedType]crdt.ID, len(ids))
+	fragment.EachChild(func(index int, child crdt.XMLNode) bool {
+		node, named := child.(crdt.SharedType)
+		if !named || index >= len(ids) {
+			whole = false
+			return false
+		}
+		items[node] = ids[index]
+		return true
+	})
+	if !whole || len(items) != len(ids) {
+		return nil
+	}
+	return items
+}
+
+func placeTouched(fragment *crdt.YXmlFragment, blocks []roomBlock, note *commitNote) {
+	placeItems(fragment, blocks)
+	for index := range note.touched {
+		touched := &note.touched[index]
+		if touched.at >= 0 && !touched.placed {
+			touched.item, touched.placed = blocks[touched.at].item()
+		}
+	}
+}
+
+func placeItems(fragment *crdt.YXmlFragment, blocks []roomBlock) {
+	live, whole := 0, true
+	fragment.EachChildItem(func(_ crdt.ID, length uint64, deleted bool) bool {
+		if deleted {
+			return true
+		}
+		live++
+		whole = length == 1
+		return whole
+	})
+	if !whole || live != len(blocks) {
+		return
+	}
+	index := 0
+	fragment.EachChildItem(func(id crdt.ID, _ uint64, deleted bool) bool {
+		if deleted {
+			return true
+		}
+		if blocks[index].unplaced() {
+			blocks[index].setItem(id)
+		}
+		index++
+		return true
+	})
+}
+
 func appendChildBlocks(dst []roomBlock, view *crdt.ApplyView, fragment *crdt.YXmlFragment) []roomBlock {
+	from, unplaced := len(dst), false
 	fragment.EachChild(func(_ int, child crdt.XMLNode) bool {
 		node, _ := child.(crdt.SharedType)
-		block := roomBlock{node: node, id: blockIDOf(view, node), rare: newRoomBlockRare(nil, transactionRefused(node))}
+		block := roomBlock{node: node, id: blockIDOf(view, node), rare: newRoomBlockRare(nil, transactionRefused(node), crdt.ID{}, false)}
+		unplaced = unplaced || block.unplaced()
 		dst = append(dst, block)
 		return true
 	})
+	if unplaced {
+		placeItems(fragment, dst[from:])
+	}
 	return dst
 }
 
@@ -927,13 +1097,14 @@ func (r *roomRendering) splice(view *crdt.ApplyView, blocks []roomBlock, before 
 	return spliced
 }
 
-func (r *roomRendering) renderWhole(view *crdt.ApplyView, fragment *crdt.YXmlFragment, blocks []roomBlock, note *commitNote, before *layoutRendering) {
+func (r *roomRendering) renderWhole(view *crdt.ApplyView, fragment *crdt.YXmlFragment, blocks []roomBlock, note *commitNote, before *layoutRendering, write *liveWrite) {
 	r.paths.noteRendered.Add(1)
 	tree, err := r.scratch.schema.ReadInView(view, fragment)
 	var rendering *layoutRendering
 	if err != nil {
 		err = documentSchemaError(err)
 	} else {
+		write.countWholeRender()
 		rendering, err = layoutRenderingForSchema(r.scratch.schema, tree)
 	}
 	if err != nil {

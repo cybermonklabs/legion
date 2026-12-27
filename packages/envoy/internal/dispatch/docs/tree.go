@@ -213,11 +213,11 @@ func parseReplacing(live *pmdoc.Node, markdown string) (*pmdoc.Node, error) {
 }
 
 func parseWrittenReplacing(live *pmdoc.Node, markdown string) (*pmdoc.Node, pmdoc.WrittenReadBack, error) {
-	return parseWrittenReplacingSchema(pmdoc.CurrentSchemaContext(), live, markdown)
+	return parseWrittenReplacingSchema(pmdoc.CurrentSchemaContext(), live, markdown, nil)
 }
 
-func parseWrittenReplacingSchema(schema pmdoc.SchemaContext, live *pmdoc.Node, markdown string) (*pmdoc.Node, pmdoc.WrittenReadBack, error) {
-	parsed, read, err := schema.ParseWritten(markdown, live)
+func parseWrittenReplacingSchema(schema pmdoc.SchemaContext, live *pmdoc.Node, markdown string, count pmdoc.WholeRenderCount) (*pmdoc.Node, pmdoc.WrittenReadBack, error) {
+	parsed, read, err := schema.ParseWrittenCounting(markdown, live, count)
 	if err != nil {
 		_, err = writtenInput(markdown, nil, err)
 		return nil, pmdoc.WrittenReadBack{}, err
@@ -365,9 +365,9 @@ func writeJudged(transaction *crdt.Transaction, fragment *crdt.YXmlFragment, tre
 // rewriteLive rewrites a room's in one of its own: edit is handed the tree as the transaction
 // holds it, read there, and reports whether it changed it; only a changed tree is written. It
 // answers the tree the transaction leaves.
-func rewriteInTransaction(txn *crdt.Transaction, edit func(live *pmdoc.Node) bool) (*pmdoc.Node, error) {
+func rewriteInTransaction(write *liveWrite, txn *crdt.Transaction, edit func(live *pmdoc.Node) bool) (*pmdoc.Node, error) {
 	fragment := txn.GetXmlFragment(fragmentName)
-	countWholeRead("ReadInTransaction")
+	write.countWholeRead("ReadInTransaction")
 	live, err := treeOfTransaction(txn, fragment)
 	if err != nil {
 		return nil, err

@@ -92,7 +92,7 @@ func (c *VersionTexts) put(key versionKey, texts map[string]string) {
 }
 
 func versionTextsOf(stored versions.Stored) map[string]string {
-	rendered, offsets, read := versionBlockOffsets(stored)
+	rendered, offsets, read := versionBlockOffsets(stored, nil)
 	if !read {
 		return nil
 	}

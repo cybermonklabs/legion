@@ -123,6 +123,7 @@ type carryInput struct {
 	offsets               []pmdoc.BlockOffset
 	layout                *pmdoc.Layout
 	read                  func(tops map[int]struct{}) (map[int]*pmdoc.Node, error)
+	write                 *liveWrite
 	// kept for one release: decisions-step
 	decided map[string]bool
 	// kept for one release: decisions-step
@@ -143,7 +144,7 @@ func (input carryInput) pointerLinesTaken(approved bool) func(*pmdoc.Node) bool 
 		if node.Type != "paragraph" || len(*left) == 0 {
 			return false
 		}
-		markdown, err := input.context.Render(&pmdoc.Node{Type: "doc", Children: []*pmdoc.Node{node}})
+		markdown, err := input.context.RenderCounting(&pmdoc.Node{Type: "doc", Children: []*pmdoc.Node{node}}, input.write.wholeRenders())
 		if err != nil {
 			return false
 		}
@@ -224,7 +225,7 @@ func carryVerdictOver(input carryInput, cases []carryCase) (string, bool, error)
 	if input.context.Identity() == (pmdoc.StoredTaskContext{}) {
 		input.context = pmdoc.CurrentSchemaContext()
 	}
-	approvedText, err := input.context.Render(input.approved)
+	approvedText, err := input.context.RenderCounting(input.approved, input.write.wholeRenders())
 	if err != nil || approvedText != input.approvedText && !input.approvedOtherRenderer {
 		return "", false, err
 	}
@@ -233,7 +234,7 @@ func carryVerdictOver(input carryInput, cases []carryCase) (string, bool, error)
 	if !took {
 		return "", false, nil
 	}
-	if same, err := renderSameForSchema(input.context, approved, version); err != nil || !same {
+	if same, err := renderSameForSchema(input.context, approved, version, input.write.wholeRenders()); err != nil || !same {
 		return "", false, err
 	}
 	if !blockIDsStandForSchema(input.context, approved, version) {
@@ -243,7 +244,7 @@ func carryVerdictOver(input carryInput, cases []carryCase) (string, bool, error)
 	for index, carried := range cases {
 		skipped[index] = true
 		approvedWithout, versionWithout, _ := input.neutral(cases, skipped)
-		same, err := renderSameForSchema(input.context, approvedWithout, versionWithout)
+		same, err := renderSameForSchema(input.context, approvedWithout, versionWithout, input.write.wholeRenders())
 		if err != nil {
 			return "", false, err
 		}
@@ -299,7 +300,7 @@ func changesAskAttributesAlone(ctx context.Context, tx pgx.Tx, artifactID string
 		return false, err
 	}
 	input.context = schema
-	input.version, input.read = rendered.tree, read
+	input.version, input.read, input.write = rendered.tree, read, joinedLiveWrite(ctx, artifactID)
 	input.markdown, input.offsets, input.layout = rendered.markdown, rendered.offsets, rendered.layout
 	var alone bool
 	if input.layout != nil {
@@ -317,15 +318,15 @@ func changesAskAttributesAlone(ctx context.Context, tx pgx.Tx, artifactID string
 }
 
 func renderSame(a, b *pmdoc.Node) (bool, error) {
-	return renderSameForSchema(pmdoc.CurrentSchemaContext(), a, b)
+	return renderSameForSchema(pmdoc.CurrentSchemaContext(), a, b, nil)
 }
 
-func renderSameForSchema(schema pmdoc.SchemaContext, a, b *pmdoc.Node) (bool, error) {
-	aText, err := schema.Render(a)
+func renderSameForSchema(schema pmdoc.SchemaContext, a, b *pmdoc.Node, count pmdoc.WholeRenderCount) (bool, error) {
+	aText, err := schema.RenderCounting(a, count)
 	if err != nil {
 		return false, err
 	}
-	bText, err := schema.Render(b)
+	bText, err := schema.RenderCounting(b, count)
 	return err == nil && aText == bText, err
 }
 

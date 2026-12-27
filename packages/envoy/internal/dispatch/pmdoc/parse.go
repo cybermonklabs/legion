@@ -171,6 +171,11 @@ func ParseWritten(markdown string, live *Node) (*Node, WrittenReadBack, error) {
 }
 
 func (c SchemaContext) ParseWritten(markdown string, live *Node) (*Node, WrittenReadBack, error) {
+	return c.ParseWrittenCounting(markdown, live, nil)
+}
+
+// ParseWrittenCounting is ParseWritten telling count of the whole render its read-back makes.
+func (c SchemaContext) ParseWrittenCounting(markdown string, live *Node, count WholeRenderCount) (*Node, WrittenReadBack, error) {
 	if c.manifest == nil {
 		return nil, WrittenReadBack{}, fmt.Errorf("%w: schema context is missing", ErrSchema)
 	}
@@ -178,7 +183,7 @@ func (c SchemaContext) ParseWritten(markdown string, live *Node) (*Node, Written
 	if err != nil {
 		return nil, WrittenReadBack{}, err
 	}
-	return c.manifest.withWrittenReadBack(doc)
+	return c.manifest.withWrittenReadBack(doc, count)
 }
 
 func ParseWrittenAsReplacement(markdown string) (*Node, WrittenReadBack, error) {
@@ -191,11 +196,11 @@ func ParseWrittenAsReplacement(markdown string) (*Node, WrittenReadBack, error) 
 }
 
 func withWrittenReadBack(doc *Node) (*Node, WrittenReadBack, error) {
-	return active.Load().withWrittenReadBack(doc)
+	return active.Load().withWrittenReadBack(doc, nil)
 }
 
-func (m *compiledManifest) withWrittenReadBack(doc *Node) (*Node, WrittenReadBack, error) {
-	read, misread, refused, err := m.documentMisread(doc)
+func (m *compiledManifest) withWrittenReadBack(doc *Node, count WholeRenderCount) (*Node, WrittenReadBack, error) {
+	read, misread, refused, err := m.documentMisread(doc, count)
 	if err := refuseMisread(misread, refused, err); err != nil {
 		return nil, WrittenReadBack{}, err
 	}

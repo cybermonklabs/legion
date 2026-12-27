@@ -58,23 +58,28 @@ func RefuseMisreadStored(before *Node, previous string, after *Node, markdown st
 
 // RefuseMisreadStored judges stored bytes under this captured context.
 func (c SchemaContext) RefuseMisreadStored(before *Node, previous string, after *Node, markdown string) (StoredVerdict, error) {
+	return c.RefuseMisreadStoredCounting(before, previous, after, markdown, nil)
+}
+
+// RefuseMisreadStoredCounting is RefuseMisreadStored telling count of each whole render it makes.
+func (c SchemaContext) RefuseMisreadStoredCounting(before *Node, previous string, after *Node, markdown string, count WholeRenderCount) (StoredVerdict, error) {
 	if c.manifest == nil {
 		return StoredVerdict{}, fmt.Errorf("%w: schema context is missing", ErrSchema)
 	}
-	return c.manifest.refuseMisreadStored(before, previous, after, markdown)
+	return c.manifest.refuseMisreadStored(before, previous, after, markdown, count)
 }
 
-func (m *compiledManifest) refuseMisreadStored(before *Node, previous string, after *Node, markdown string) (StoredVerdict, error) {
+func (m *compiledManifest) refuseMisreadStored(before *Node, previous string, after *Node, markdown string, count WholeRenderCount) (StoredVerdict, error) {
 	reading, refused, err := m.storedMisread(after, markdown)
 	switch {
 	case err != nil:
 		return StoredVerdict{}, err
 	case refused != nil:
-		return m.refusedStoredVerdict(before, previous, after, refused)
+		return m.refusedStoredVerdict(before, previous, after, refused, count)
 	case reading.difference == "":
 		return StoredVerdict{}, nil
 	}
-	known, err := m.storedMisreadsOf(before, previous)
+	known, err := m.storedMisreadsOf(before, previous, count)
 	if err != nil {
 		return StoredVerdict{}, err
 	}
@@ -94,7 +99,7 @@ func (m *compiledManifest) refuseMisreadStored(before *Node, previous string, af
 	return verdict, nil
 }
 
-func (m *compiledManifest) refusedStoredVerdict(before *Node, previous string, after *Node, refused error) (StoredVerdict, error) {
+func (m *compiledManifest) refusedStoredVerdict(before *Node, previous string, after *Node, refused error, count WholeRenderCount) (StoredVerdict, error) {
 	if before == nil {
 		return StoredVerdict{Refusal: refuseMisread(misread{}, refused, nil)}, nil
 	}
@@ -116,11 +121,11 @@ func (m *compiledManifest) refusedStoredVerdict(before *Node, previous string, a
 	if len(rest.Children) == 0 {
 		return StoredVerdict{Excused: parts}, nil
 	}
-	rendered, err := m.renderDocument(rest, maxSpanCells, true, false)
+	rendered, err := m.renderDocumentCounting(count, rest, maxSpanCells, true, false)
 	if err != nil {
 		return StoredVerdict{}, err
 	}
-	verdict, err := m.refuseMisreadStored(before, previous, rest, rendered.b.String())
+	verdict, err := m.refuseMisreadStored(before, previous, rest, rendered.b.String(), count)
 	if err != nil {
 		return StoredVerdict{}, err
 	}
@@ -278,7 +283,7 @@ type storedMisreads struct {
 	before, after map[string]*Node
 }
 
-func (m *compiledManifest) storedMisreadsOf(before *Node, previous string) (*storedMisreads, error) {
+func (m *compiledManifest) storedMisreadsOf(before *Node, previous string, count WholeRenderCount) (*storedMisreads, error) {
 	known := &storedMisreads{}
 	if before == nil {
 		return known, nil
@@ -292,7 +297,7 @@ func (m *compiledManifest) storedMisreadsOf(before *Node, previous string) (*sto
 		if err != nil || len(rest.Children) == 0 {
 			return known, err
 		}
-		rendered, err := m.renderDocument(rest, maxSpanCells, true, false)
+		rendered, err := m.renderDocumentCounting(count, rest, maxSpanCells, true, false)
 		if err != nil {
 			return known, err
 		}

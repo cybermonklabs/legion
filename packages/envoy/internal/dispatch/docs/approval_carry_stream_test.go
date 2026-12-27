@@ -21,7 +21,7 @@ func compareTheBlockCarryToWhole(t testing.TB, input carryInput) (string, bool, 
 		input.context = pmdoc.CurrentSchemaContext()
 	}
 	want, carried, wantErr := carryVerdictOver(input, carryCases[:])
-	entry, err := rereadFactsOf(0, input.approvedText, "", input.context)
+	entry, err := rereadFactsOf(nil, 0, input.approvedText, "", input.context)
 	if err != nil {
 		t.Fatalf("approved carry records: %v", err)
 	}
@@ -185,7 +185,7 @@ func TestTheBlockCarryEqualsTheWholeCarry(t *testing.T) {
 		}
 		version := &pmdoc.Node{Type: "doc", Children: []*pmdoc.Node{paragraph("Changed context."), list}}
 		want, carried, wantErr := carryVerdictOver(carryInput{approved: approved, approvedText: stored, version: version}, carryCases[:])
-		entry, err := rereadFactsOf(1, stored, wholeCauseApprovedVersion, pmdoc.CurrentSchemaContext())
+		entry, err := rereadFactsOf(nil, 1, stored, wholeCauseApprovedVersion, pmdoc.CurrentSchemaContext())
 		if err != nil {
 			t.Fatal(err)
 		}

@@ -1,23 +1,25 @@
 package docs
 
-// The head's side of the schema-install replay's install-gap and late-rendering rows
-// (schema_install_replay_test.go). Each row holds the switch hook, a room load or a resident build
-// at a seam only the head has, so the rendering an edit meets was made under another schema than
-// the one the edit took at its start, and holds each stored version to the whole render the base
-// stores.
+// The head's side of the schema-install replay's install-gap, late-rendering and totals rows
+// (schema_install_replay_test.go). Each row holds the switch hook, a room load, a resident build
+// or a version's write at a seam only the head has, so the rendering an edit meets, or the one a
+// version stores totals of, was made under another schema than the one the process serves then,
+// and holds each stored version to the whole render the base stores.
 
 import (
 	"context"
+	"reflect"
 	"sync"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func init() {
-	schemaInstallHeld = &schemaInstallHolds{lateLoad: heldSchemaInstallLateLoadRow, lateBuild: heldSchemaInstallLateBuildRow}
+	schemaInstallHeld = &schemaInstallHolds{lateLoad: heldSchemaInstallLateLoadRow, lateBuild: heldSchemaInstallLateBuildRow, totals: heldSchemaInstallTotals}
 }
 
 //nolint:paralleltest // Each row installs block schemas for the whole process (pmdoctest.UseBlockSchema).
@@ -99,4 +101,44 @@ func heldSchemaInstallLateBuildRow(t *testing.T, run *replayRun) {
 	if hook != nil {
 		hook()
 	}
+}
+
+func heldSchemaInstallTotals(t *testing.T, run *replayRun, artifactID string, staged pmdoc.BlockSchema) (func(context.Context) error, func(*pmdoc.Node)) {
+	var took pmdoc.SchemaContext
+	var hook func()
+	installed := false
+	install := func(room string) error {
+		if room == artifactID && !installed {
+			installed, took = true, pmdoc.CurrentSchemaContext()
+			hook = installAsTheInstaller(t, run.service, staged)
+		}
+		return nil
+	}
+	commit := func(ctx context.Context) error {
+		run.service.commitHooks.beforeVersionWrite.Store(&install)
+		defer run.service.commitHooks.beforeVersionWrite.Store(nil)
+		_, err := run.service.SnapshotVersion(ctx, artifactID, editCostActor)
+		return err
+	}
+	after := func(met *pmdoc.Node) {
+		if !installed {
+			t.Fatal("totals: the version's write ran no install once it had taken its schema")
+		}
+		if hook != nil {
+			hook()
+		}
+		markdown, _ := run.versionRow(t, artifactID, run.versionNumber(t, artifactID))
+		_, want := totalsContextReference(t, took, met)
+		got, stored, err := readStoredTotals(t.Context(), run.database.Pool, artifactID, markdown, took)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !stored || !reflect.DeepEqual(got, want) {
+			t.Errorf("totals: the write stored under the schema its version took %+v (stored %t), want the totals that schema measures %+v", got, stored, want)
+		}
+		if _, other, err := readStoredTotals(t.Context(), run.database.Pool, artifactID, markdown, pmdoc.CurrentSchemaContext()); err != nil || other {
+			t.Errorf("totals: the write stored totals under the schema installed after its version took its own (stored %t, %v)", other, err)
+		}
+	}
+	return commit, after
 }

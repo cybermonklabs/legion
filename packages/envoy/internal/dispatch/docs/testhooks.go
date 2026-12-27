@@ -34,13 +34,11 @@ func (s *Service) AskWordingDigestForTest(wording []byte) []byte {
 
 var blockReadBacksCounted atomic.Pointer[atomic.Int64]
 
-func countBlockReadBack(id string) {
+func countBlockReadBack(work *blockWorkRecorder, id string) {
 	if count := blockReadBacksCounted.Load(); count != nil {
 		count.Add(1)
 	}
-	if recordsBlockWork() {
-		currentBlockWork().renderedReadBack(id)
-	}
+	work.renderedReadBack(id)
 }
 
 // InjectSchemaInvalidForTest writes the malformed element a crafted client can persist. It is

@@ -37,10 +37,6 @@ import (
 // the layout of its rendering holds neither its blocks' records nor totals (writeVersionTx).
 const wholeCauseNoTaskCounts = "no task counts"
 
-// wholeCauseVersionTotals marks the measure of every block of a version's rendering its index
-// pass makes where the writer carried no totals of it (recordVersionTotals).
-const wholeCauseVersionTotals = "version totals"
-
 // heldTotals is the stored totals of one rendering, markdown, of the document a write holds.
 type heldTotals struct {
 	markdown string
@@ -144,8 +140,8 @@ func (s *Service) roomTotalsOf(ctx context.Context, q totalsQueryer, artifactID 
 	case read.indexed && read.latest.totals == nil && read.mismatched && !read.ownMismatch && read.latest.state.rendererVersion != pmdoc.RendererVersion:
 		next.totalsCause = wholeCauseOtherRenderer
 	case read.indexed && read.latest.totals == nil && (read.ownMismatch || read.mismatched):
-		if scope := currentBlockWorkScope(); scope != nil {
-			scope.countWhole(indexWholeSite, wholeCauseOwedIndex)
+		if write := joinedLiveWrite(ctx, artifactID); write != nil && write.scope != nil {
+			write.scope.countWhole(indexWholeSite, wholeCauseOwedIndex)
 		} else {
 			s.blockWork().wholeDocument(indexWholeSite, wholeCauseOwedIndex)
 		}
@@ -214,8 +210,8 @@ func measureOwedIndexTotals(sparse *sparseBatch, write *liveWrite) error {
 		} else {
 			write.owedIndex = true
 		}
-		done := wholeRenderAt(site, cause)
-		countWholeRead(site)
+		done := write.wholeRenderAt(site, cause)
+		write.countWholeRead(site)
 		done()
 	}
 	if err := sparse.fillAll(); err != nil {
@@ -308,7 +304,7 @@ func recordVersionTotals(ctx context.Context, tx pgx.Tx, artifactID string, numb
 	if err != nil {
 		return nil, err
 	}
-	stored, totalsMarkdown, totalsLayout := versionTotalsForSchema(schema, markdown, tree, layout)
+	stored, totalsMarkdown, totalsLayout := versionTotalsForSchema(joinedLiveWrite(ctx, artifactID), schema, markdown, tree, layout)
 	return stored, storeVersionTotals(ctx, tx, artifactID, number, totalsMarkdown, totalsLayout)
 }
 
@@ -321,7 +317,7 @@ func recordVersionRows(ctx context.Context, tx pgx.Tx, artifactID string, number
 	if err != nil {
 		return err
 	}
-	stored, totalsMarkdown, totalsLayout := versionTotalsForSchema(schema, markdown, tree, layout)
+	stored, totalsMarkdown, totalsLayout := versionTotalsForSchema(joinedLiveWrite(ctx, artifactID), schema, markdown, tree, layout)
 	totals, err := versionTotalsRowOf(artifactID, number, totalsMarkdown, totalsLayout)
 	if err != nil {
 		return err
@@ -363,10 +359,10 @@ func storeVersionRows(ctx context.Context, tx pgx.Tx, artifactID string, number 
 // and the layout whose totals are stored (versionTotalsRowOf), a layout holding none where nothing
 // is.
 func versionTotalsOf(markdown string, tree *pmdoc.Node, layout *pmdoc.Layout) (stored *pmdoc.Layout, totalsMarkdown string, totals *pmdoc.Layout) {
-	return versionTotalsForSchema(pmdoc.CurrentSchemaContext(), markdown, tree, layout)
+	return versionTotalsForSchema(nil, pmdoc.CurrentSchemaContext(), markdown, tree, layout)
 }
 
-func versionTotalsForSchema(schema pmdoc.SchemaContext, markdown string, tree *pmdoc.Node, layout *pmdoc.Layout) (stored *pmdoc.Layout, totalsMarkdown string, totals *pmdoc.Layout) {
+func versionTotalsForSchema(write *liveWrite, schema pmdoc.SchemaContext, markdown string, tree *pmdoc.Node, layout *pmdoc.Layout) (stored *pmdoc.Layout, totalsMarkdown string, totals *pmdoc.Layout) {
 	if _, held := layout.DocumentTotals(); held || tree == nil {
 		return layout, markdown, layout
 	}
@@ -379,6 +375,7 @@ func versionTotalsForSchema(schema pmdoc.SchemaContext, markdown string, tree *p
 	}
 	stored = layout
 	if layout == nil {
+		write.countWholeRender()
 		rendered, _, own, err := schema.RenderWithLayout(tree)
 		if err != nil {
 			return nil, "", nil
@@ -388,14 +385,12 @@ func versionTotalsForSchema(schema pmdoc.SchemaContext, markdown string, tree *p
 		}
 		markdown, layout = rendered, own
 	}
-	done := wholeRenderAt("MeasureVersionTotals", wholeCauseVersionTotals)
 	measured, err := layout.WithMeasuredTotals(markdown, func(index int) (*pmdoc.Node, error) {
 		if index >= len(tree.Children) {
 			return nil, fmt.Errorf("%w: the tree holds no block %d", pmdoc.ErrSchema, index)
 		}
 		return tree.Children[index], nil
 	})
-	done()
 	if err != nil {
 		return stored, "", nil
 	}

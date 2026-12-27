@@ -281,7 +281,7 @@ func (s *Service) indexVersion(ctx context.Context, tx pgx.Tx, artifactID string
 		ArtifactID: artifactID, Record: record, Number: version, At: versionAt,
 		Markdown: markdown, Blocks: blocks, Located: located, Pointers: pointers,
 		Origins: s.origins, Typed: facts, Beside: removalsOf(ctx, artifactID),
-		PublicationSeq: publicationSeq,
+		PublicationSeq: publicationSeq, WholeRenders: joinedLiveWrite(ctx, artifactID).wholeRenders(),
 	})
 	if err != nil {
 		return model.ReferenceChanges{}, graphstore.Uncaused{}, err

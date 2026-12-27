@@ -303,7 +303,7 @@ func indexedBefore(ctx context.Context, q store.Queryer, artifactID string, vers
 // change to the first, and the text-change time a reader takes from the row (c-spec-tie) is that
 // version's. The owed versions are read newest first and only while some block still matches,
 // and not at all on the request path. The read is the plan's, in its write's read phase.
-func textSince(ctx context.Context, q store.Queryer, form versions.Form, artifactID string, version int, versionAt time.Time, indexedBefore int, bodies []*string) ([]int32, []time.Time, error) {
+func textSince(ctx context.Context, q store.Queryer, form versions.Form, artifactID string, version int, versionAt time.Time, indexedBefore int, bodies []*string, count pmdoc.WholeRenderCount) ([]int32, []time.Time, error) {
 	since := make([]int32, len(bodies))
 	at := make([]time.Time, len(bodies))
 	pending := make([]int, len(bodies))
@@ -330,7 +330,7 @@ func textSince(ctx context.Context, q store.Queryer, form versions.Form, artifac
 		if err := rows.Scan(&number, &stored.Text, &stored.SchemaVersion, &created); err != nil {
 			return nil, nil, fmt.Errorf("read a version of %s no pass indexed: %w", artifactID, err)
 		}
-		held := versionBlockTexts(stored)
+		held := versionBlockTexts(stored, count)
 		standing := pending[:0]
 		for _, index := range pending {
 			if _, holds := held[*bodies[index]]; holds {
@@ -350,8 +350,8 @@ func textSince(ctx context.Context, q store.Queryer, form versions.Form, artifac
 // versionBlockTexts is the text of every block of a version's stored text, as the renderer cuts it
 // for the block index (versionBlockOffsets). A version that does not read back, or declares a
 // schema version this build does not read, holds no block textSince can match.
-func versionBlockTexts(stored versions.Stored) map[string]struct{} {
-	rendered, offsets, read := versionBlockOffsets(stored)
+func versionBlockTexts(stored versions.Stored, count pmdoc.WholeRenderCount) map[string]struct{} {
+	rendered, offsets, read := versionBlockOffsets(stored, count)
 	if !read {
 		return nil
 	}
@@ -367,13 +367,16 @@ func versionBlockTexts(stored versions.Stored) map[string]struct{} {
 // before the parse) and rendered with its block offsets, which index that rendering; false for a
 // file version, which holds no text, for a version whose declared schema version this build does
 // not read, and for a version that does not read back.
-func versionBlockOffsets(stored versions.Stored) (string, []pmdoc.BlockOffset, bool) {
+func versionBlockOffsets(stored versions.Stored, count pmdoc.WholeRenderCount) (string, []pmdoc.BlockOffset, bool) {
 	if stored.File {
 		return "", nil, false
 	}
 	tree, err := stored.Tree()
 	if err != nil {
 		return "", nil, false
+	}
+	if count != nil {
+		count()
 	}
 	rendered, offsets, err := pmdoc.RenderWithBlockOffsets(tree)
 	if err != nil {
@@ -426,6 +429,9 @@ type VersionBlocks struct {
 	// PublicationSeq is set only by a late index: its own publication event, rather than the
 	// indexed version's cause, supplies the position of a previously unlisted mention.
 	PublicationSeq *int64
+	// WholeRenders is told of each render of an owed version's stored text the pass makes
+	// (textSince); nil tells no one.
+	WholeRenders pmdoc.WholeRenderCount
 }
 
 // BlockIndexing is one version's block index, planned against what the index holds
@@ -441,6 +447,7 @@ type BlockIndexing struct {
 	versionAt      time.Time
 	firstIndexing  bool
 	publicationSeq *int64
+	wholeRenders   pmdoc.WholeRenderCount
 	won            bool
 	part           bool
 	// form is the database's form, which every read of a stored version the pass makes goes
@@ -645,7 +652,7 @@ type BlockIndexing struct {
 // facts as they stand. A pass that loses the fence states Beside alone, and Queue writes its
 // nodes and nothing else. The zero Beside changes nothing.
 func PlanBlocks(ctx context.Context, q store.Queryer, form versions.Form, index BlockIndex, rule int, now time.Time, version VersionBlocks) (BlockIndexing, error) {
-	indexing := BlockIndexing{artifactID: version.ArtifactID, refKey: version.Record.RefKey, version: version.Number, versionAt: version.At, form: form, rule: rule, held: index, publicationSeq: version.PublicationSeq}
+	indexing := BlockIndexing{artifactID: version.ArtifactID, refKey: version.Record.RefKey, version: version.Number, versionAt: version.At, form: form, rule: rule, held: index, publicationSeq: version.PublicationSeq, wholeRenders: version.WholeRenders}
 	beside := version.Beside
 	// The fence decides first, so a pass that loses it plans nothing and writes nothing of its own.
 	if !index.stand.admits(version.Number, rule) {
@@ -1057,7 +1064,7 @@ func (b *BlockIndexing) planTextSince(ctx context.Context, q store.Queryer, inde
 	if err != nil {
 		return err
 	}
-	if b.since, b.sinceAt, err = textSince(ctx, q, b.form, b.artifactID, b.version, b.versionAt, before, b.texts[:len(b.ids)]); err != nil {
+	if b.since, b.sinceAt, err = textSince(ctx, q, b.form, b.artifactID, b.version, b.versionAt, before, b.texts[:len(b.ids)], b.wholeRenders); err != nil {
 		return err
 	}
 	copy(b.textVersions, b.since)

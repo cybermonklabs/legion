@@ -17,7 +17,12 @@ func (c SchemaContext) AdmitDeclared(declared int) error {
 
 // Render renders a document under this captured context.
 func (c SchemaContext) Render(doc *Node) (string, error) {
-	r, err := c.manifest.renderDocument(doc, maxSpanCells, true, false)
+	return c.RenderCounting(doc, nil)
+}
+
+// RenderCounting is Render telling count of the whole render it makes.
+func (c SchemaContext) RenderCounting(doc *Node, count WholeRenderCount) (string, error) {
+	r, err := c.manifest.renderDocumentCounting(count, doc, maxSpanCells, true, false)
 	if err != nil {
 		return "", err
 	}

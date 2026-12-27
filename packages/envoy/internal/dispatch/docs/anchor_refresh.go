@@ -271,7 +271,7 @@ func (s *Service) streamAnchorMarks(ctx context.Context, write *liveWrite, keys 
 	}
 	var found map[pmdoc.MarkRef]pmdoc.MarkFound
 	if _, _, _, err := s.speculateWrite(ctx, write, doc, func(txn *crdt.Transaction) error {
-		currentBlockWork().streamedPass("anchors")
+		write.blockWork().streamedPass("anchors")
 		var streamErr error
 		found, streamErr = pmdoc.StreamAnchorQuotes(txn, txn.GetXmlFragment(fragmentName), keys)
 		return streamErr

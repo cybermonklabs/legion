@@ -478,7 +478,7 @@ func (l *Layout) readBackWindow(doc *Node, first, last, beforeLast int) ([][]*No
 // ReadBack of the whole document answers it.
 func (l *Layout) StaleSpreads(before *Node) (map[string]bool, bool) {
 	if l == nil || !l.measuredBlocks || !l.BlocksMeasured() {
-		return l.schemaContext().manifest.staleSpreads(before)
+		return l.schemaContext().manifest.staleSpreads(before, nil)
 	}
 	return l.staleSpreadsIn(before, 0, len(before.Children)-1)
 }

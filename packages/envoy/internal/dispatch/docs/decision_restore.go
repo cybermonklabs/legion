@@ -675,6 +675,7 @@ func (r *issueRestore) writeFacts(ctx context.Context, cause int64) error {
 			if converted.keep == nil || converted.keep.keptBy == "" {
 				continue
 			}
+			joinedLiveWrite(ctx, r.spec.id).countWholeRender()
 			words, err := refs.DecisionWords(converted.decision)
 			if err != nil {
 				return err

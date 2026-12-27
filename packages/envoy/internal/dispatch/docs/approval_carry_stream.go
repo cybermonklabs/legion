@@ -202,7 +202,7 @@ func wholeCarryForGuard(input carryInput, cases []carryCase, err error) (string,
 			return "", false, err
 		}
 	}
-	defer wholeRenderAt("carryVerdict", whole.Cause)()
+	defer input.write.wholeRenderAt("carryVerdict", whole.Cause)()
 	return carryVerdictOver(input, cases)
 }
 

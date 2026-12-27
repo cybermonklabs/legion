@@ -95,7 +95,7 @@ func (s *Service) RebuildDocument(ctx context.Context, artifactID string, markdo
 		if !open {
 			return RebuildReport{}, VersionResult{}, ErrIssueClosed
 		}
-		tree, _, err = parseWrittenReplacingSchema(schema, nil, *markdown)
+		tree, _, err = parseWrittenReplacingSchema(schema, nil, *markdown, nil)
 	}
 	if err != nil {
 		return RebuildReport{}, VersionResult{}, err

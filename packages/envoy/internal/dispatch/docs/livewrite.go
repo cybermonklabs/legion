@@ -97,16 +97,21 @@ type liveWrite struct {
 	// own work (wholeCause).
 	loadWhole   bool
 	loadCounted bool
-	// scope is this write's registration on the goroutine that opened it, which says the whole
-	// renders made inside pmdoc for it are its own (enterBlockWork).
+	// scope is what the block-work counts of this write are recorded on: the service whose
+	// recorder holds them and the site and cause a whole render is counted with (wholeRenderAt).
+	// It outlives the write, since the shadow the write leaves counts its renders on it.
 	scope *blockWorkScope
 	// touched is every top-level block the write's recorded operations changed, inserted or
 	// deleted, and touchedChildren whether any of them changed the fragment's own children: the
 	// blocks the version's rendering holds from the write's own state rather than from the room
 	// (operationRendering's splice), which is what a commit of the room since the read point
-	// collides with (Service.refuseStoredStateConflict). They grow as each operation records
+	// collides with (Service.refuseStoredStateConflict). touchedItems names the touched blocks
+	// that had no block id by the Yjs items of their elements, and touchedUnplaced says one of
+	// them had no item the write could read (operationTouch). They grow as each operation records
 	// (recordLiveOperation), so an operation that was refused leaves nothing in them.
 	touched         map[string]struct{}
+	touchedItems    map[crdt.ID]struct{}
+	touchedUnplaced bool
 	touchedChildren bool
 	// registration is the record the rooms of this document add their commits to while this
 	// write is open (liveWriteRegistration), made with the write (openLiveWrite) and never
@@ -152,6 +157,7 @@ type liveWriteOrigin struct {
 	slot      *suppressSlot
 	rendering publishedRendering
 	shadow    *roomShadow
+	write     *liveWrite
 }
 
 type publishedRendering struct {
@@ -230,10 +236,7 @@ func (s *Service) openLiveWrite(ctx context.Context, ledger *Ledger, artifactID 
 			return nil, ctx.Err()
 		}
 	}
-	// The write is registered on the goroutine opening it, which is the one its operations, its
-	// commit and its publish run on, so a whole render made for it inside pmdoc is counted on it
-	// (enterBlockWork).
-	s.enterBlockWork(write)
+	write.scope = &blockWorkScope{service: s, write: write}
 	ledger.addLiveWrite(write)
 	return write, nil
 }
@@ -426,7 +429,7 @@ func (s *Service) coldFork(ctx context.Context, write *liveWrite, head, deletes 
 		return s.warmPoint(write, live)
 	}
 	// The one decode of a stored history a cold write makes (the recorder's `loaded`).
-	currentBlockWork().loadedState(blockWorkColdLoad)
+	write.blockWork().loadedState(blockWorkColdLoad)
 	private, err := buildFork(write.clientID, loaded.Update)
 	loaded.Update = nil
 	if err != nil {
@@ -483,7 +486,7 @@ func (s *Service) takeColdFork(ctx context.Context, write *liveWrite, private *c
 // it none, and the edit reads them itself or owes them (loadHeldTotals).
 func (s *Service) loadRendering(ctx context.Context, write *liveWrite) *layoutRendering {
 	schema := write.schema
-	countWholeRead("treeOfUnshared")
+	write.countWholeRead("treeOfUnshared")
 	var valid pmdoc.ValidDocument
 	var err error
 	write.private.Transact(func(txn *crdt.Transaction) {
@@ -492,8 +495,9 @@ func (s *Service) loadRendering(ctx context.Context, write *liveWrite) *layoutRe
 	if err != nil {
 		return nil
 	}
-	done := wholeRenderAt("layoutRenderingOf", write.loadCause())
+	done := write.wholeRenderAt("layoutRenderingOf", write.loadCause())
 	defer done()
+	write.countWholeRender()
 	rendering, err := layoutRenderingForSchema(schema, valid.Node())
 	if err != nil {
 		return nil
@@ -521,7 +525,7 @@ func (s *Service) loadRendering(ctx context.Context, write *liveWrite) *layoutRe
 func (w *liveWrite) reseatRebuilt(seed []byte) (*crdt.Doc, error) {
 	// The seed is a stored history too - the one this transaction wrote in place of the history
 	// it read - and the write reads it as a cold write reads the store.
-	currentBlockWork().loadedState(blockWorkColdLoad)
+	w.blockWork().loadedState(blockWorkColdLoad)
 	private, err := buildFork(crdt.NewClientID(), seed)
 	if err != nil {
 		return nil, fmt.Errorf("decode rebuilt document: %w", err)
@@ -767,7 +771,7 @@ func (s *Service) docTree(ctx context.Context, artifactID string) (*pmdoc.Node, 
 
 func (s *Service) readForkTree(ctx context.Context, write *liveWrite) (pmdoc.ValidDocument, error) {
 	s.forkTrees.read.Add(1)
-	countForkTreeRead("ReadInTransaction")
+	write.countForkTreeRead("ReadInTransaction")
 	return s.readWriteState(ctx, write)
 }
 
@@ -830,7 +834,7 @@ func (s *Service) publishLiveWrite(write *liveWrite) {
 		if index == len(write.updates)-1 {
 			shadow = write.shadow
 		}
-		err := s.publishLiveUpdate(write.artifactID, update, write.versions[index], write.renderings[index], shadow)
+		err := s.publishLiveUpdate(write.artifactID, update, write.versions[index], write.renderings[index], shadow, write)
 		if err == nil {
 			continue
 		}
@@ -846,10 +850,10 @@ func (s *Service) publishLiveWrite(write *liveWrite) {
 	s.recordPublishedLoss(write)
 }
 
-func (s *Service) publishLiveUpdate(room string, update []byte, version persistence.Version, rendering publishedRendering, shadow *roomShadow) error {
+func (s *Service) publishLiveUpdate(room string, update []byte, version persistence.Version, rendering publishedRendering, shadow *roomShadow, write *liveWrite) error {
 	ctx := withOwnerVerified(context.Background())
 	slot := s.prepareSuppressedPersistence(room)
-	origin := &liveWriteOrigin{slot: slot, rendering: rendering, shadow: shadow}
+	origin := &liveWriteOrigin{slot: slot, rendering: rendering, shadow: shadow, write: write}
 	recorded, err := s.applyCaptured(ctx, room, origin, func(doc *crdt.Doc) error {
 		instance := s.instanceOf(doc)
 		if instance != nil {
@@ -885,14 +889,12 @@ func (s *Service) finishLiveWrite(write *liveWrite) {
 		return
 	}
 	write.finished = true
-	// The write is over, so nothing more a render reaches belongs to it (enterBlockWork).
-	leaveBlockWork(write)
 	write.releaseFork()
 	// The write is over, so the room's commits are nobody's to record (liveWriteRegistration).
 	s.endWriteRegistration(write)
 	write.private, write.pointRendering, write.parked = nil, nil, nil
 	write.prevalidated = nil
-	write.storedState, write.touched = nil, nil
+	write.storedState, write.touched, write.touchedItems = nil, nil, nil
 	write.updates, write.renderings = nil, nil
 	write.shadow = nil
 	write.readTree = nil
@@ -911,6 +913,10 @@ func (s *Service) finishLiveWrite(write *liveWrite) {
 // itself read and rendered, not what the operations of its transaction before it did
 // (logAgentEdit).
 func (w *liveWrite) startAgentEdit() {
+	if w.scope != nil {
+		w.scope.mu.Lock()
+		defer w.scope.mu.Unlock()
+	}
 	w.wholeWork, w.wholeCauses, w.forkTreeReads = 0, nil, 0
 }
 
@@ -967,6 +973,10 @@ func (s *Service) logAgentEdit(write *liveWrite) {
 	path := "warm"
 	if write.cold {
 		path = "cold"
+	}
+	if write.scope != nil {
+		write.scope.mu.Lock()
+		defer write.scope.mu.Unlock()
 	}
 	fields := []any{
 		"room", write.artifactID,

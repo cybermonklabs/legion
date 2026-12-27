@@ -45,38 +45,34 @@ type heldRemoval struct {
 }
 
 func answerDroppedAnsweredAsks(ctx context.Context, q store.Queryer, artifactID string, after *pmdoc.Node, lost func(blockID string) bool, by dropper, standing bool) error {
-	if !by.person {
-		return refuseDroppedAnsweredAsks(ctx, q, artifactID, after, lost, standing)
-	}
-	ledger := ledgerFrom(ctx)
-	if by.remover == "" || !graphstore.AddressFits(by.remover) || ledger == nil {
+	if by.person && !holdsRemovals(ctx, by) {
 		return nil
 	}
-	rows, err := q.Query(ctx, `
-		select k.id::text, k.block_id from asks k
-		where k.block_artifact_id = $1 and k.state = 'answered' and k.block_id is not null
-		  and (not $2 or exists (
-			select 1 from document_blocks d
-			where d.artifact_id = k.block_artifact_id and d.block_id = k.block_id and d.type = any($3::text[])))
-		order by k.block_id
-	`, artifactID, standing, pmdoc.WaitingTypes())
+	answered, err := readAnsweredAskRows(ctx, q, artifactID)
 	if err != nil {
-		return fmt.Errorf("read the answered asks a person's write removes: %w", err)
+		return err
 	}
-	asks, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) ([2]string, error) {
-		var ask [2]string
-		err := row.Scan(&ask[0], &ask[1])
-		return ask, err
-	})
-	if err != nil {
-		return fmt.Errorf("read the answered asks a person's write removes: %w", err)
+	return answerDroppedAsks(ctx, artifactID, answered, after, lost, by, standing)
+}
+
+func holdsRemovals(ctx context.Context, by dropper) bool {
+	return by.remover != "" && graphstore.AddressFits(by.remover) && ledgerFrom(ctx) != nil
+}
+
+func answerDroppedAsks(ctx context.Context, artifactID string, answered []answeredAskRow, after *pmdoc.Node, lost func(blockID string) bool, by dropper, standing bool) error {
+	if !by.person {
+		return refuseDroppedAsks(answered, after, lost, standing)
 	}
+	if !holdsRemovals(ctx, by) {
+		return nil
+	}
+	ledger := ledgerFrom(ctx)
 	at := time.Now().UTC()
-	for _, ask := range asks {
-		if !lost(ask[1]) {
+	for _, ask := range answered {
+		if (standing && !ask.stands) || !lost(ask.block) {
 			continue
 		}
-		if _, held := ledger.removals[artifactID][ask[0]]; held {
+		if _, held := ledger.removals[artifactID][ask.ask]; held {
 			continue
 		}
 		if ledger.removals == nil {
@@ -85,7 +81,7 @@ func answerDroppedAnsweredAsks(ctx context.Context, q store.Queryer, artifactID 
 		if ledger.removals[artifactID] == nil {
 			ledger.removals[artifactID] = map[string]heldRemoval{}
 		}
-		ledger.removals[artifactID][ask[0]] = heldRemoval{person: by.remover, actor: by.actor.Recorded(), at: at}
+		ledger.removals[artifactID][ask.ask] = heldRemoval{person: by.remover, actor: by.actor.Recorded(), at: at}
 	}
 	return nil
 }

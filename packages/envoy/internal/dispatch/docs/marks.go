@@ -84,7 +84,7 @@ func (s *Service) MarkQuote(ctx context.Context, artifactID string, mark MarkSpe
 	}
 	err := s.applyLiveWriting(ctx, artifactID, mark.By, func(txn *crdt.Transaction, current pmdoc.ValidDocument) (pmdoc.ValidDocument, error) {
 		fragment := txn.GetXmlFragment(fragmentName)
-		valid, err := startTree(current, txn)
+		valid, err := startTree(joinedLiveWrite(ctx, artifactID), current, txn)
 		if err != nil {
 			return pmdoc.ValidDocument{}, err
 		}
@@ -284,7 +284,7 @@ func (s *Service) applySuggestion(ctx context.Context, artifactID, id, replaceWi
 	err := s.applyLiveWriting(ctx, artifactID, actor, func(txn *crdt.Transaction, current pmdoc.ValidDocument) (pmdoc.ValidDocument, error) {
 		fragment := txn.GetXmlFragment(fragmentName)
 		since := txn.StateVector()[authoredClient(ctx, artifactID)]
-		valid, err := startTree(current, txn)
+		valid, err := startTree(joinedLiveWrite(ctx, artifactID), current, txn)
 		if err != nil {
 			return pmdoc.ValidDocument{}, err
 		}
@@ -339,7 +339,7 @@ func (s *Service) applySuggestion(ctx context.Context, artifactID, id, replaceWi
 		}
 
 		with := pmdoc.LineFeeds(replaceWith)
-		next, err := acceptedSuggestionTree(valid, range_, id, with)
+		next, err := acceptedSuggestionTree(joinedLiveWrite(ctx, artifactID), valid, range_, id, with)
 		if err != nil {
 			return pmdoc.ValidDocument{}, err
 		}

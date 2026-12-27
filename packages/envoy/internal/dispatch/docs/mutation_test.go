@@ -927,7 +927,7 @@ func TestAJoinedWriteWhoseTransactionChangesNothingAppendsNoUpdateAndKeepsItsSet
 		}},
 		{name: "a rewrite whose edit changes nothing", answers: ygws.ErrNoChanges, write: func(ctx context.Context) error {
 			return service.applyLive(ctx, artifactID, closer, func(txn *crdt.Transaction, _ pmdoc.ValidDocument) error {
-				_, err := rewriteInTransaction(txn, func(*pmdoc.Node) bool { return false })
+				_, err := rewriteInTransaction(joinedLiveWrite(ctx, artifactID), txn, func(*pmdoc.Node) bool { return false })
 				return err
 			})
 		}},

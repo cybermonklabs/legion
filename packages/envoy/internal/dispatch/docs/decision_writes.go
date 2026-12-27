@@ -26,36 +26,48 @@ func (r *issueRestore) writeDecisionsDocument(ctx context.Context) (int64, error
 	dropped := func(node *pmdoc.Node) bool {
 		return drop[node.ID()]
 	}
-	err := r.applyDecisionsStep(ctx, r.decisions.id, func(txn *crdt.Transaction, current pmdoc.ValidDocument) error {
-		tree := current.Node()
-		if tree == nil {
-			return fmt.Errorf("the decisions document of %s is outside the Proof schema, so the decisions step cannot read its sections", r.issue)
-		}
-		var err error
-		if drop, err = r.planSections(ctx, tree); err != nil {
-			return err
-		}
-		r.decisionsDropped = drop
-		left, _ := withoutBlocks(tree, dropped)
-		r.decisionsHoldAsks = pmdoc.HoldsAskBlock(left)
-		if len(drop) == 0 {
-			return nil
-		}
-		// kept for one release: stored-ask-state
-		withAsk, err := askBlocksWithAnAsk(ctx, r.tx, r.decisions.id, tree)
-		if err != nil {
-			return err
-		}
-		_, err = rewriteInTransaction(txn, func(live *pmdoc.Node) bool {
-			next, took := withoutBlocksFilled(live, dropped)
-			if !took {
-				return false
-			}
-			live.Children = next.Children
-			withoutAsklessAskAttributes(live, withAsk)
-			return true
+	// kept for one release: stored-ask-state
+	reads, err := readAskRows(ctx, r.tx, r.decisions.id, nil, false)
+	if err != nil {
+		return graphstore.NoEvent, err
+	}
+	facts, err := r.readSectionFacts(ctx)
+	if err != nil {
+		return graphstore.NoEvent, err
+	}
+	err = r.readingSectionFacts(ctx, facts, func() error {
+		return readingAskSources(ctx, r.tx, func() error {
+			return r.applyDecisionsStep(ctx, r.decisions.id, func(txn *crdt.Transaction, current pmdoc.ValidDocument) error {
+				tree := current.Node()
+				if tree == nil {
+					return fmt.Errorf("the decisions document of %s is outside the Proof schema, so the decisions step cannot read its sections", r.issue)
+				}
+				// kept for one release: stored-ask-state
+				withAsk, err := reads.withAsk(tree)
+				if err != nil {
+					return err
+				}
+				if drop, err = r.planSections(joinedLiveWrite(ctx, r.decisions.id), tree, facts); err != nil {
+					return err
+				}
+				r.decisionsDropped = drop
+				left, _ := withoutBlocks(tree, dropped)
+				r.decisionsHoldAsks = pmdoc.HoldsAskBlock(left)
+				if len(drop) == 0 {
+					return nil
+				}
+				_, err = rewriteInTransaction(joinedLiveWrite(ctx, r.decisions.id), txn, func(live *pmdoc.Node) bool {
+					next, took := withoutBlocksFilled(live, dropped)
+					if !took {
+						return false
+					}
+					live.Children = next.Children
+					withoutAsklessAskAttributes(live, withAsk)
+					return true
+				})
+				return err
+			})
 		})
-		return err
 	})
 	if errors.Is(err, websocket.ErrNoChanges) || err == nil && len(drop) == 0 {
 		if len(r.roomRemovals) == 0 {
@@ -122,44 +134,52 @@ func (r *issueRestore) writeSpec(ctx context.Context) (int64, error) {
 	var refused error
 	var pointerLine string
 	var headingAdded bool
-	err = r.applyDecisionsStep(ctx, r.spec.id, func(txn *crdt.Transaction, current pmdoc.ValidDocument) error {
-		if current.Node() == nil {
-			return fmt.Errorf("the spec of %s is outside the Proof schema, so the decisions step cannot write into it", r.issue)
-		}
-		// kept for one release: stored-ask-state
-		withAsk, err := askBlocksWithAnAsk(ctx, r.tx, r.spec.id, current.Node())
-		if err != nil {
-			return err
-		}
-		_, err = rewriteInTransaction(txn, func(live *pmdoc.Node) bool {
-			for _, block := range added {
-				id := block.ID()
-				if blockIDHeld(live, id) {
-					refused = fmt.Errorf("the spec of %s holds block %s already, which the decisions step writes a block under", r.issue, id)
-					return false
-				}
+	// kept for one release: stored-ask-state
+	reads, err := readAskRows(ctx, r.tx, r.spec.id, nil, false)
+	if err != nil {
+		return graphstore.NoEvent, err
+	}
+	err = readingAskSources(ctx, r.tx, func() error {
+		return r.applyDecisionsStep(ctx, r.spec.id, func(txn *crdt.Transaction, current pmdoc.ValidDocument) error {
+			if current.Node() == nil {
+				return fmt.Errorf("the spec of %s is outside the Proof schema, so the decisions step cannot write into it", r.issue)
 			}
-			changed := r.writePresent(r.spec.id, live, r.present[r.spec.id], withAsk)
-			pointerLine, headingAdded = "", false
-			if len(added) > 0 {
-				headingAdded = !hasDecisionsPart(live)
-				var line *pmdoc.Node
-				live.Children, line = withDecisionsPartBlocks(live.Children, added, func(node *pmdoc.Node) bool {
-					return isPointerLine(node, pointers, r.service.origins)
-				})
-				if line != nil {
-					markdown, err := blockMarkdown(line)
-					if err != nil {
-						refused = fmt.Errorf("render the pointer line the decisions step takes out of the spec of %s: %w", r.issue, err)
+			// kept for one release: stored-ask-state
+			withAsk, err := reads.withAsk(current.Node())
+			if err != nil {
+				return err
+			}
+			_, err = rewriteInTransaction(joinedLiveWrite(ctx, r.spec.id), txn, func(live *pmdoc.Node) bool {
+				for _, block := range added {
+					id := block.ID()
+					if blockIDHeld(live, id) {
+						refused = fmt.Errorf("the spec of %s holds block %s already, which the decisions step writes a block under", r.issue, id)
 						return false
 					}
-					pointerLine = markdown
 				}
-				changed = true
-			}
-			return changed
+				changed := r.writePresent(r.spec.id, live, r.present[r.spec.id], withAsk)
+				pointerLine, headingAdded = "", false
+				if len(added) > 0 {
+					headingAdded = !hasDecisionsPart(live)
+					var line *pmdoc.Node
+					live.Children, line = withDecisionsPartBlocks(live.Children, added, func(node *pmdoc.Node) bool {
+						return isPointerLine(node, pointers, r.service.origins, joinedLiveWrite(ctx, r.spec.id).wholeRenders())
+					})
+					if line != nil {
+						joinedLiveWrite(ctx, r.spec.id).countWholeRender()
+						markdown, err := blockMarkdown(line)
+						if err != nil {
+							refused = fmt.Errorf("render the pointer line the decisions step takes out of the spec of %s: %w", r.issue, err)
+							return false
+						}
+						pointerLine = markdown
+					}
+					changed = true
+				}
+				return changed
+			})
+			return err
 		})
-		return err
 	})
 	if refused != nil {
 		return graphstore.NoEvent, refused
@@ -288,19 +308,26 @@ func (r *issueRestore) writePresentDocuments(ctx context.Context) error {
 		}
 		document := r.documents[id]
 		edits := r.present[id]
-		err := r.applyDecisionsStep(ctx, id, func(txn *crdt.Transaction, current pmdoc.ValidDocument) error {
-			if current.Node() == nil {
-				return fmt.Errorf("%s is outside the Proof schema, so the decisions step cannot write into it", document.address)
-			}
-			// kept for one release: stored-ask-state
-			withAsk, err := askBlocksWithAnAsk(ctx, r.tx, id, current.Node())
-			if err != nil {
-				return err
-			}
-			_, err = rewriteInTransaction(txn, func(live *pmdoc.Node) bool {
-				return r.writePresent(id, live, edits, withAsk)
-			})
+		// kept for one release: stored-ask-state
+		reads, err := readAskRows(ctx, r.tx, id, nil, false)
+		if err != nil {
 			return err
+		}
+		err = readingAskSources(ctx, r.tx, func() error {
+			return r.applyDecisionsStep(ctx, id, func(txn *crdt.Transaction, current pmdoc.ValidDocument) error {
+				if current.Node() == nil {
+					return fmt.Errorf("%s is outside the Proof schema, so the decisions step cannot write into it", document.address)
+				}
+				// kept for one release: stored-ask-state
+				withAsk, err := reads.withAsk(current.Node())
+				if err != nil {
+					return err
+				}
+				_, err = rewriteInTransaction(joinedLiveWrite(ctx, id), txn, func(live *pmdoc.Node) bool {
+					return r.writePresent(id, live, edits, withAsk)
+				})
+				return err
+			})
 		})
 		if errors.Is(err, websocket.ErrNoChanges) {
 			continue

@@ -89,13 +89,14 @@ func renderDroppedRendering(txn *crdt.Transaction, write *liveWrite) {
 	if held == nil || held.madeUnder(write.schema) {
 		return
 	}
-	defer wholeRenderAt("schema install", wholeCauseSchemaInstall)()
+	defer write.wholeRenderAt("schema install", wholeCauseSchemaInstall)()
 	fragment := txn.GetXmlFragment(fragmentName)
-	countWholeRead("ReadUnshared")
+	write.countWholeRead("ReadUnshared")
 	valid, err := write.schema.ReadUnsharedInTransaction(txn, fragment)
 	if err != nil {
 		return
 	}
+	write.countWholeRender()
 	rendering, err := rebuildRendering(write.schema, valid.Node())
 	if err != nil {
 		return

@@ -831,7 +831,7 @@ func (b *sparseBatch) checkPrecondition(document string, precondition model.Edit
 		if err != nil {
 			return "", documentSchemaError(err)
 		}
-		currentBlockWork().streamedPass("block token")
+		b.write.blockWork().streamedPass("block token")
 		if !found {
 			mismatches = append(mismatches, model.EditPreconditionMismatch{
 				Scope: "block", BlockID: expected.ID, Expected: expected.Token,
@@ -1116,6 +1116,7 @@ type editBatch struct {
 	sparse     *sparseBatch
 	moveBlocks map[string]bool
 	backs      blockReadBacks
+	write      *liveWrite
 }
 
 // batchWrite keeps the stored-byte judgment beside the batch that wrote the bytes.
@@ -1169,8 +1170,8 @@ func (w *batchWrite) judgeStored(beforeValid bool, from, now *pmdoc.Layout, prev
 			return nil, err
 		}
 	}
-	done := wholeRenderAt("RefuseMisreadStored", cause)
-	verdict, err := w.batch.schema.RefuseMisreadStored(before, previous, after, markdown)
+	done := w.batch.write.wholeRenderAt("RefuseMisreadStored", cause)
+	verdict, err := w.batch.schema.RefuseMisreadStoredCounting(before, previous, after, markdown, w.batch.write.wholeRenders())
 	done()
 	if err != nil {
 		return nil, err
@@ -1293,11 +1294,12 @@ func writtenField(op model.EditOp) string {
 
 const editReadBackBound = 2000
 
-func (b editBatch) readBack(written pmdoc.ValidDocument) (string, error) {
+func (b editBatch) readBack(write *liveWrite, written pmdoc.ValidDocument) (string, error) {
 	// The render reads the document the batch wrote, so a tree only the renderer refuses is the
 	// document's own refusal (ErrDocOutsideSchema), which the route answers 409 DOC_SCHEMA, as
-	// every other render of a document names it, and the render is counted as every other whole
-	// render of a document is (documentMarkdownValidWithOffsets).
+	// every other render of a document names it, and the render is counted on write as every
+	// other whole render of a document is.
+	write.countWholeRender()
 	markdown, offsets, err := documentMarkdownValidWithOffsets(written)
 	if err != nil {
 		return "", err
@@ -1815,6 +1817,7 @@ type batchTree struct {
 	quotes *pmdoc.QuoteFinder
 	sparse *sparseBatch
 	wrote  map[string]struct{}
+	write  *liveWrite
 }
 
 func newBatchTree(node *pmdoc.Node) *batchTree {
@@ -1834,11 +1837,17 @@ func (t *batchTree) next(node *pmdoc.Node, ids []string) *batchTree {
 			wrote[id] = struct{}{}
 		}
 	}
-	return &batchTree{schema: t.schema, node: node, sparse: t.sparse, wrote: wrote}
+	return &batchTree{schema: t.schema, node: node, sparse: t.sparse, wrote: wrote, write: t.write}
 }
 
 func sparseBatchTree(sparse *sparseBatch) *batchTree {
-	return &batchTree{schema: sparse.schema, node: sparse.doc, sparse: sparse}
+	return &batchTree{schema: sparse.schema, node: sparse.doc, sparse: sparse, write: sparse.write}
+}
+
+func (t *batchTree) readBacks() blockReadBacks {
+	backs := newBlockReadBacks(t.schema)
+	backs.work = t.write.blockWork()
+	return backs
 }
 
 func (t *batchTree) validated(operation string) (pmdoc.ValidDocument, error) {
@@ -2035,7 +2044,7 @@ func (t *batchTree) repeatedBlockID(next, named *pmdoc.Node) error {
 // per-block verdict over, so it fills the sparse document and takes the whole verdict.
 func (t *batchTree) refuseMisreadWrite(next *pmdoc.Node) error {
 	if t.sparse == nil {
-		return t.schema.RefuseMisreadWrite(t.node, next)
+		return t.schema.RefuseMisreadWriteCounting(t.node, next, t.write.wholeRenders())
 	}
 	// The layout describes the document the batch started from, and the runs are the change
 	// from that document to this operation's result, so the blocks it reads are the blocks the
@@ -2051,9 +2060,9 @@ func (t *batchTree) refuseMisreadWrite(next *pmdoc.Node) error {
 	if err := t.sparse.fillAll(); err != nil {
 		return err
 	}
-	done := wholeRenderAt("RefuseMisreadWrite", wholeCauseBlocksUndecided)
+	done := t.write.wholeRenderAt("RefuseMisreadWrite", wholeCauseBlocksUndecided)
 	defer done()
-	return t.schema.RefuseMisreadWrite(t.node, next)
+	return t.schema.RefuseMisreadWriteCounting(t.node, next, t.write.wholeRenders())
 }
 
 // wholeCauseBlocksUndecided marks the whole renders a read-back check makes where the blocks
@@ -2071,7 +2080,7 @@ const wholeCauseBlocksUndecided = "the blocks do not decide the read-back"
 // read-back gives when it fails.
 func (t *batchTree) agreeWithReadBack(before pmdoc.ValidDocument, after *pmdoc.Node, found matchBlocks, with string) *pmdoc.Node {
 	if t.sparse == nil {
-		return settleAccepted(before, after, found, with)
+		return settleAccepted(before, after, found, with, t.write.wholeRenders())
 	}
 	out, decided := t.sparse.layout.AgreeWithReadBackFromBlocks(before.Node(), after, found.first, found.lastAfter(after), with != "")
 	if decided {
@@ -2080,13 +2089,13 @@ func (t *batchTree) agreeWithReadBack(before pmdoc.ValidDocument, after *pmdoc.N
 	if err := t.sparse.fillAll(); err != nil {
 		return after
 	}
-	done := wholeRenderAt("AgreeWithReadBack", wholeCauseBlocksUndecided)
+	done := t.write.wholeRenderAt("AgreeWithReadBack", wholeCauseBlocksUndecided)
 	defer done()
-	return settleAccepted(before, after, found, with)
+	return settleAccepted(before, after, found, with, t.write.wholeRenders())
 }
 
 func applyBatch(start *batchTree, ops []model.EditOp, validate operationValidator, before string) (editBatch, error) {
-	batch, err := runBatch(start, ops, validate, before, newBlockReadBacks(start.schema))
+	batch, err := runBatch(start, ops, validate, before, start.readBacks())
 	if err == nil {
 		return batch, nil
 	}
@@ -2118,7 +2127,9 @@ func (e *ErrInsertDoesNotFit) tryPlacementRetries(start *batchTree, ops []model.
 		} else {
 			retry[index].After = "block:" + id
 		}
-		batch, err := runBatch(batchTreeForSchema(start.schema, start.node), retry, nil, before, newBlockReadBacks(start.schema))
+		retryStart := batchTreeForSchema(start.schema, start.node)
+		retryStart.write = start.write
+		batch, err := runBatch(retryStart, retry, nil, before, retryStart.readBacks())
 		if err != nil {
 			return nil, err
 		}
@@ -2265,6 +2276,7 @@ func runBatch(start *batchTree, ops []model.EditOp, validate operationValidator,
 		sparse:     start.sparse,
 		moveBlocks: moveBlocks,
 		backs:      backs,
+		write:      start.write,
 	}, nil
 }
 
@@ -2376,7 +2388,9 @@ func tableAnchorCheck(tree *batchTree, op model.EditOp) (tableAnchorSnapshot, []
 }
 
 func (s *Service) prevalidateOperations(ctx context.Context, artifactID string, tree *pmdoc.Node, ops []model.EditOp) ([]tableAnchorSnapshot, error) {
-	return s.prevalidateTableOperations(ctx, artifactID, batchTreeForSchema(readerSchema(ctx), tree), ops, "")
+	start := batchTreeForSchema(readerSchema(ctx), tree)
+	start.write = joinedLiveWrite(ctx, artifactID)
+	return s.prevalidateTableOperations(ctx, artifactID, start, ops, "")
 }
 
 // prevalidateTableOperations runs ops in order over start, refusing each table deletion whose
@@ -2516,7 +2530,7 @@ func verifyTableAnchors(start *batchTree, ops []model.EditOp, snapshots []tableA
 		}
 		index++
 		return nil
-	}, before, newBlockReadBacks(start.schema))
+	}, before, start.readBacks())
 	if err != nil {
 		return err
 	}

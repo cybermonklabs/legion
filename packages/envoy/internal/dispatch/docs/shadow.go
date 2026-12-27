@@ -15,6 +15,7 @@ import (
 	"github.com/reearth/ygo/crdt"
 	"github.com/reearth/ygo/persistence"
 
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -34,6 +35,7 @@ type roomShadow struct {
 	room      string
 	readBound time.Duration
 	rebuild   func() (*crdt.Doc, error)
+	renders   pmdoc.WholeRenderCount
 
 	mu       sync.Mutex
 	released bool
@@ -84,7 +86,7 @@ func (w *liveWrite) newShadow(service *Service) *roomShadow {
 	}
 	w.shadow = &roomShadow{
 		cursor: w.point.cursor, from: w.point.seq, service: service, room: w.artifactID, readBound: shadowReadBound,
-		prefix: prefix, parked: w.parked, updates: updates, replayed: replayed,
+		prefix: prefix, parked: w.parked, updates: updates, replayed: replayed, renders: w.shadowRenders(),
 	}
 	return w.shadow
 }
@@ -364,10 +366,10 @@ func (sh *roomShadow) measureBatch(read prefixRead, room string, classes []*queu
 		}
 		was := prevNow
 		if advanced || prevNow == nil {
-			was = shadowMarkdown(doc, applied)
+			was = sh.markdown(doc, applied)
 		}
 		applied = applied && applyToShadow(sh.logger, room, doc, class.update)
-		now := shadowMarkdown(doc, applied)
+		now := sh.markdown(doc, applied)
 		prevNow = now
 		if measuredAt < len(sh.measured) && sh.measured[measuredAt].seq == class.seq {
 			measuredAt++
@@ -609,13 +611,20 @@ func applyToShadow(logger *slog.Logger, room string, doc *crdt.Doc, update []byt
 	return true
 }
 
-// shadowMarkdown is the rendering of a measure's document, and nil where the applies before it
-// failed or the document does not render.
-func shadowMarkdown(doc *crdt.Doc, applied bool) *string {
+// markdown is the rendering of a measure's document, and nil where the applies before it failed
+// or the document does not render.
+func (sh *roomShadow) markdown(doc *crdt.Doc, applied bool) *string {
 	if !applied {
 		return nil
 	}
-	markdown, err := renderFragmentMarkdown(doc.GetXmlFragment(fragmentName))
+	tree, err := readFragmentForRendering(doc.GetXmlFragment(fragmentName))
+	if err != nil {
+		return nil
+	}
+	if sh.renders != nil {
+		sh.renders()
+	}
+	markdown, err := documentMarkdown(tree)
 	if err != nil {
 		return nil
 	}

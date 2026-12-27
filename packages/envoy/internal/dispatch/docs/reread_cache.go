@@ -32,16 +32,17 @@ type rereadEntry struct {
 	closing         map[string]bool
 }
 
-func rereadFactsOf(number int, stored, cause string, schema pmdoc.SchemaContext) (*rereadEntry, error) {
+func rereadFactsOf(write *liveWrite, number int, stored, cause string, schema pmdoc.SchemaContext) (*rereadEntry, error) {
 	tree, err := schema.ParseRendering(stored)
 	if err != nil {
 		return nil, err
 	}
-	return rereadFactsOfTree(number, stored, tree, cause, schema)
+	return rereadFactsOfTree(write, number, stored, tree, cause, schema)
 }
 
-func rereadFactsOfTree(number int, stored string, tree *pmdoc.Node, cause string, schema pmdoc.SchemaContext) (*rereadEntry, error) {
-	defer wholeRenderAt("", cause)()
+func rereadFactsOfTree(write *liveWrite, number int, stored string, tree *pmdoc.Node, cause string, schema pmdoc.SchemaContext) (*rereadEntry, error) {
+	defer write.wholeRenderAt("", cause)()
+	write.countWholeRender()
 	rendering, offsets, layout, err := schema.RenderWithLayout(tree)
 	countDocumentRender(rendering)
 	if err != nil {
@@ -177,7 +178,7 @@ func rereadFacts(ctx context.Context, tx pgx.Tx, version rereadVersion, schema p
 }
 
 func rereadFactsFrom(ctx context.Context, tx pgx.Tx, version rereadVersion, schema pmdoc.SchemaContext) (*rereadEntry, error) {
-	entry, err := rereadFactsOf(version.number, version.stored, version.cause, schema)
+	entry, err := rereadFactsOf(joinedLiveWrite(ctx, version.artifactID), version.number, version.stored, version.cause, schema)
 	if err != nil {
 		return nil, err
 	}

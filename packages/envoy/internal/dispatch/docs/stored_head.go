@@ -104,7 +104,7 @@ func (s *Service) lostAtStoredHead(ctx context.Context, rooms store.Queryer, wri
 	}
 	// Load the stored head when neither a current room nor the write's own document can
 	// answer the judgement. Count this whole load with the loss tag.
-	currentBlockWork().loadedState(blockWorkLossState)
+	write.blockWork().loadedState(blockWorkLossState)
 	loaded, err := s.persistence.Load(ctx, room)
 	if err != nil {
 		return nil, fmt.Errorf("load the stored document: %w", err)

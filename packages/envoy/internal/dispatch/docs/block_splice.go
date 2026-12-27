@@ -62,15 +62,14 @@ func spliceWritten(held *layoutRendering, missing string, sparse *sparseBatch, a
 	if !ok {
 		return nil, cause
 	}
-	recordSplicedBlocks(after, runs, again)
+	recordSplicedBlocks(sparse.write.blockWork(), after, runs, again)
 	return &renderedTree{tree: after, markdown: markdown, offsets: offsets, layout: layout, schema: held.schema}, ""
 }
 
 // recordSplicedBlocks records one render for each block the splice rendered: the changed and
 // inserted blocks of runs, and the blocks at again, the indexes in the new document of the later
 // lists AgentSplice rendered because the change flipped their marker flag.
-func recordSplicedBlocks(after *pmdoc.Node, runs []pmdoc.BlockRun, again []int) {
-	work := currentBlockWork()
+func recordSplicedBlocks(work *blockWorkRecorder, after *pmdoc.Node, runs []pmdoc.BlockRun, again []int) {
 	if work == nil {
 		return
 	}

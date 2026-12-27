@@ -33,6 +33,7 @@ type sparseBatch struct {
 	txn      *crdt.Transaction
 	schema   pmdoc.SchemaContext
 	fragment *crdt.YXmlFragment
+	write    *liveWrite
 	// elements is the live document's top-level children, by index: what a fill reads its block
 	// from. A child that is no element - a text run of the fragment's own - is nil, and filling
 	// it is this layer's fault rather than a document's refusal.
@@ -68,7 +69,7 @@ type sparseBatch struct {
 //
 // The read of the batch's blocks is counted once on the write's fork reads, whatever it fills
 // afterwards (countSparseBatchRead): one agent edit reads its state once.
-func (s *Service) newSparseBatch(txn *crdt.Transaction, fragment *crdt.YXmlFragment, schema pmdoc.SchemaContext, layout *pmdoc.Layout, markdown string, strictRepair bool) (*sparseBatch, error) {
+func (s *Service) newSparseBatch(write *liveWrite, txn *crdt.Transaction, fragment *crdt.YXmlFragment, schema pmdoc.SchemaContext, layout *pmdoc.Layout, markdown string, strictRepair bool) (*sparseBatch, error) {
 	if fragment == nil {
 		return nil, errDocUnloaded
 	}
@@ -85,11 +86,12 @@ func (s *Service) newSparseBatch(txn *crdt.Transaction, fragment *crdt.YXmlFragm
 			return nil, documentSchemaError(err)
 		}
 	}
-	currentBlockWork().streamedPass("BlockIDCensus")
+	write.blockWork().streamedPass("BlockIDCensus")
 	batch := &sparseBatch{
 		txn:      txn,
 		schema:   schema,
 		fragment: fragment,
+		write:    write,
 		elements: make([]*crdt.YXmlElement, census.Blocks()),
 		stand:    make([]*pmdoc.Node, census.Blocks()),
 		census:   census,
@@ -111,7 +113,7 @@ func (s *Service) newSparseBatch(txn *crdt.Transaction, fragment *crdt.YXmlFragm
 	if err != nil {
 		return nil, documentSchemaError(err)
 	}
-	currentBlockWork().streamedPass("BlockBounds")
+	write.blockWork().streamedPass("BlockBounds")
 	if bounds != len(batch.stand) {
 		return nil, fmt.Errorf("%w: the census holds %d top-level blocks and %d block bounds", pmdoc.ErrStandIn, len(batch.stand), bounds)
 	}
@@ -133,10 +135,10 @@ func (s *Service) newSparseBatch(txn *crdt.Transaction, fragment *crdt.YXmlFragm
 			pmdoc.ErrStandIn, children, bounds)
 	}
 	batch.doc = &pmdoc.Node{Type: "doc", Children: batch.stand}
-	s.countSparseBatchRead()
+	s.countSparseBatchRead(write)
 	if layout.TransactionReaderRefused() {
-		done := wholeRenderAt("ReadUnshared", wholeCauseRefusedContent)
-		countWholeRead("ReadUnshared")
+		done := write.wholeRenderAt("ReadUnshared", wholeCauseRefusedContent)
+		write.countWholeRead("ReadUnshared")
 		err := batch.fillAll()
 		done()
 		if err != nil {
@@ -150,10 +152,10 @@ func (s *Service) newSparseBatch(txn *crdt.Transaction, fragment *crdt.YXmlFragm
 // service-wide count its tests read (forkTreeCounts.read) and the write's own, which its log line
 // reports as fork_reads. It records no whole row: the batch reads the blocks it touches, each
 // counted where it is filled, and never the whole document.
-func (s *Service) countSparseBatchRead() {
+func (s *Service) countSparseBatchRead(write *liveWrite) {
 	s.forkTrees.read.Add(1)
-	if scope := currentBlockWorkScope(); scope != nil {
-		scope.write.forkTreeReads++
+	if write != nil {
+		write.forkTreeReads++
 	}
 }
 
@@ -185,7 +187,7 @@ func (b *sparseBatch) fill(index int) error {
 		return err
 	}
 	id := stand.ID()
-	currentBlockWork().readBlock(id)
+	b.write.blockWork().readBlock(id)
 	if b.layout.HoldsDocumentTotals() && !b.wholeFill {
 		// The block is measured as the batch reads it, so the verdicts over the document take its
 		// record from the edit and every other block's share from the totals. A block whose bytes
@@ -336,7 +338,9 @@ func (b *sparseBatch) blockIDOfLive(index int) string {
 // touchedBlocks records the id of each top-level block doc changed, inserted or deleted,
 // and whether it changed the fragment's own children: an insertion or a deletion,
 // which a move is both of. A deleted block is named by the live document's own id at
-// its index, since the new document holds it nowhere.
+// its index, since the new document holds it nowhere. A changed or deleted block whose live
+// element carries no block id - one the batch's stamp then gave an id the room never holds - is
+// named by the Yjs item of that element as well (childItemsAt), read before the batch writes.
 //
 // It is what the stored-state guard weighs against the room's commits
 // (Service.refuseStoredStateConflict) and what the lost-write record reads the authored runs of
@@ -348,6 +352,7 @@ func (b *sparseBatch) touchedBlocks(doc *pmdoc.Node, runs []pmdoc.BlockRun) oper
 			out.ids[id] = struct{}{}
 		}
 	}
+	var idless []int
 	index, live := 0, 0
 	for _, run := range runs {
 		switch run.Edit {
@@ -359,6 +364,8 @@ func (b *sparseBatch) touchedBlocks(doc *pmdoc.Node, runs []pmdoc.BlockRun) oper
 			for range run.Blocks {
 				if id := b.blockIDOfLive(live); id != "" {
 					out.ids[id] = struct{}{}
+				} else {
+					idless = append(idless, live)
 				}
 				live++
 			}
@@ -366,6 +373,9 @@ func (b *sparseBatch) touchedBlocks(doc *pmdoc.Node, runs []pmdoc.BlockRun) oper
 			for range run.Blocks {
 				if index < len(doc.Children) {
 					name(doc.Children[index])
+				}
+				if !b.liveCarriesID(live) {
+					idless = append(idless, live)
 				}
 				index++
 				live++
@@ -380,15 +390,58 @@ func (b *sparseBatch) touchedBlocks(doc *pmdoc.Node, runs []pmdoc.BlockRun) oper
 			}
 		}
 	}
+	if len(idless) > 0 {
+		items, placed := childItemsAt(b.fragment, idless, len(b.elements))
+		out.items, out.unplaced = make(map[crdt.ID]struct{}, len(items)), !placed
+		for _, item := range items {
+			out.items[item] = struct{}{}
+		}
+	}
 	return out
 }
 
+func (b *sparseBatch) liveCarriesID(index int) bool {
+	if index < 0 || index >= len(b.elements) || b.elements[index] == nil {
+		return false
+	}
+	value, held := b.elements[index].GetAttributeValue(pmdoc.BlockIDAttr)
+	id, _ := value.(string)
+	return held && id != ""
+}
+
+func childItemsAt(fragment *crdt.YXmlFragment, indexes []int, children int) ([]crdt.ID, bool) {
+	items := make([]crdt.ID, 0, len(indexes))
+	live, whole := 0, true
+	fragment.EachChildItem(func(id crdt.ID, length uint64, deleted bool) bool {
+		if deleted {
+			return true
+		}
+		if length != 1 {
+			whole = false
+			return false
+		}
+		if len(items) < len(indexes) && indexes[len(items)] == live {
+			items = append(items, id)
+		}
+		live++
+		return true
+	})
+	if !whole || live != children || len(items) != len(indexes) {
+		return nil, false
+	}
+	return items, true
+}
+
 // operationTouch is what one operation did to the document's own blocks: the ids it changed,
-// inserted or deleted, and whether it changed the fragment's own children. A later operation of
-// a write running on its stored state is released where a commit since the read point touched
-// any of them (Service.refuseStoredStateConflict).
+// inserted or deleted, the Yjs items of the blocks among them that carried no block id before it,
+// and whether it changed the fragment's own children. unplaced says such a block's item could not
+// be read, which the guard weighs as a touch of every block a commit named by its item. A later
+// operation of a write running on its stored state is released where a commit since the read
+// point touched any of them (Service.refuseStoredStateConflict).
 type operationTouch struct {
 	ids      map[string]struct{}
+	items    map[crdt.ID]struct{}
+	unplaced bool
 	children bool
 	// repaired says the batch's stamp gave a typed block the id it lacked (stampSparseAskBlockIDs,
 	// typedBlockWithoutID): the document the batch started from was outside the Proof schema,
@@ -397,10 +450,33 @@ type operationTouch struct {
 	repaired bool
 }
 
+type idlessBlocks struct {
+	indexes []int
+	items   []crdt.ID
+	placed  bool
+}
+
+func idlessTopLevel(fragment *crdt.YXmlFragment, tree *pmdoc.Node) idlessBlocks {
+	if tree == nil {
+		return idlessBlocks{}
+	}
+	var found idlessBlocks
+	for index, child := range tree.Children {
+		if child.ID() == "" {
+			found.indexes = append(found.indexes, index)
+		}
+	}
+	if len(found.indexes) > 0 {
+		found.items, found.placed = childItemsAt(fragment, found.indexes, len(tree.Children))
+	}
+	return found
+}
+
 // touchedTopLevel is operationTouch over two whole trees, for an operation that read the document
 // whole: a block id one tree holds and the other does not, and a block whose node changed, with
-// the children changed where the two lists of ids differ.
-func touchedTopLevel(before, after *pmdoc.Node) operationTouch {
+// the children changed where the two lists of ids differ. A block of before that carries no id is
+// named by its item (idless) unless after holds it unchanged at its index.
+func touchedTopLevel(before, after *pmdoc.Node, idless idlessBlocks) operationTouch {
 	out := operationTouch{ids: map[string]struct{}{}}
 	if before == nil || after == nil {
 		return out
@@ -435,6 +511,25 @@ func touchedTopLevel(before, after *pmdoc.Node) operationTouch {
 		if _, held := stands[id]; !held {
 			out.children, out.ids[id] = true, struct{}{}
 		}
+	}
+	for at, index := range idless.indexes {
+		if index >= len(before.Children) {
+			continue
+		}
+		block := before.Children[index]
+		if index < len(after.Children) {
+			if kept := after.Children[index]; kept.ID() == "" && (kept == block || kept.Equal(block)) {
+				continue
+			}
+		}
+		if !idless.placed {
+			out.unplaced = true
+			continue
+		}
+		if out.items == nil {
+			out.items = map[crdt.ID]struct{}{}
+		}
+		out.items[idless.items[at]] = struct{}{}
 	}
 	return out
 }
@@ -472,7 +567,7 @@ func (b *sparseBatch) fillWritten(doc *pmdoc.Node) error {
 				}
 				if run.Edit == pmdoc.BlockChanged {
 					id := block.ID()
-					currentBlockWork().copiedBlock(id)
+					b.write.blockWork().copiedBlock(id)
 				}
 				index++
 			}
@@ -493,7 +588,7 @@ func (s *Service) streamWriteToken(ctx context.Context, write *liveWrite) (strin
 	}
 	var token string
 	if _, _, _, err := s.speculateWrite(ctx, write, doc, func(txn *crdt.Transaction) error {
-		currentBlockWork().streamedPass("token")
+		write.blockWork().streamedPass("token")
 		var streamErr error
 		token, streamErr = write.schema.StreamDocumentToken(txn, txn.GetXmlFragment(fragmentName), nil, nil)
 		return streamErr
@@ -545,13 +640,12 @@ const wholeCauseLocatorMiss = "locator miss"
 
 // countLocatorWholeRead records reads whole reads the locator made, each with the cause it was
 // made for. A read made outside a write is counted on no write, as every whole read is.
-func countLocatorWholeRead(reads int) {
-	scope := currentBlockWorkScope()
-	if scope == nil {
+func countLocatorWholeRead(write *liveWrite, reads int) {
+	if write == nil || write.scope == nil {
 		return
 	}
 	for range reads {
-		scope.countWhole("LiveFinder", wholeCauseLocatorMiss)
+		write.scope.countWhole("LiveFinder", wholeCauseLocatorMiss)
 	}
 }
 
@@ -571,7 +665,7 @@ func (b *sparseBatch) locator(doc *pmdoc.Node) sparseLocator {
 // count records the whole reads the finder has made since the last count.
 func (l sparseLocator) count() {
 	if reads := l.finder.WholeReads(); reads > *l.counted {
-		countLocatorWholeRead(reads - *l.counted)
+		countLocatorWholeRead(l.batch.write, reads-*l.counted)
 		*l.counted = reads
 	}
 }
@@ -636,7 +730,7 @@ func (b *sparseBatch) token() (string, error) {
 	if err != nil {
 		return "", documentSchemaError(err)
 	}
-	currentBlockWork().streamedPass("token")
+	b.write.blockWork().streamedPass("token")
 	return token, nil
 }
 
@@ -648,7 +742,7 @@ func (b *sparseBatch) tokenWithMarks(visit pmdoc.MarkVisitor) (string, error) {
 	if err != nil {
 		return "", documentSchemaError(err)
 	}
-	currentBlockWork().streamedPass("token")
+	b.write.blockWork().streamedPass("token")
 	return token, nil
 }
 

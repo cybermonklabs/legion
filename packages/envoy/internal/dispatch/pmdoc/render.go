@@ -122,8 +122,12 @@ func renderDocument(doc *Node, spanCells int, validate, recordLayout bool) (*ren
 
 func (m *compiledManifest) renderDocument(doc *Node, spanCells int, validate, recordLayout bool) (*renderer, error) {
 	observeWholeRender()
-	countWholeRender()
 	return m.renderTree(doc, spanCells, validate, recordLayout)
+}
+
+func (m *compiledManifest) renderDocumentCounting(count WholeRenderCount, doc *Node, spanCells int, validate, recordLayout bool) (*renderer, error) {
+	count.started()
+	return m.renderDocument(doc, spanCells, validate, recordLayout)
 }
 
 func renderTree(doc *Node, spanCells int, validate, recordLayout bool) (r *renderer, err error) {

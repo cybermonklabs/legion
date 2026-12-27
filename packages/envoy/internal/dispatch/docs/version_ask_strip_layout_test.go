@@ -55,7 +55,7 @@ func TestAnEmptyTrailingChildKeepsTheFollowingTypedBlocksInTheirHolders(t *testi
 	if len(stripped) != 1 || stripped[1] == nil || stripped[1].ID() != "after" {
 		t.Fatalf("the ask-strip consumer changed holders %v, want the ask's holder at index 1 alone", stripped)
 	}
-	stored, err := spliceStrippedBlocks(rendered, stripped)
+	stored, err := spliceStrippedBlocks(nil, rendered, stripped)
 	if err != nil {
 		t.Fatal(err)
 	}

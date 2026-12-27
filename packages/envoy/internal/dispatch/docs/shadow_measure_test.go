@@ -602,23 +602,6 @@ func parkStructOnTheWritesItems(t *testing.T, service *Service, artifactID strin
 	applyParked(t, room, crdt.EncodeStateAsUpdateV1(browser, predicted))
 }
 
-// editDocTree makes a tree change in doc itself, as pmdoc.Update writes it: the same writer an
-// operation of a write and a browser's edit both go through, so an edit predicted on a scratch
-// copy leaves the items the write's own operation leaves.
-func editDocTree(t *testing.T, doc *crdt.Doc, edit func(*pmdoc.Node) *pmdoc.Node) {
-	t.Helper()
-	tree, err := treeOf(doc)
-	if err != nil {
-		t.Fatalf("read the document to edit: %v", err)
-	}
-	fragment := doc.GetXmlFragment(fragmentName)
-	var editErr error
-	doc.Transact(func(txn *crdt.Transaction) { editErr = pmdoc.Update(txn, fragment, edit(tree)) })
-	if editErr != nil {
-		t.Fatalf("make the edit: %v", editErr)
-	}
-}
-
 // appendParagraph appends a paragraph holding text to doc's fragment.
 func appendParagraph(t *testing.T, doc *crdt.Doc, text string) {
 	t.Helper()
@@ -630,18 +613,6 @@ func appendParagraph(t *testing.T, doc *crdt.Doc, text string) {
 		paragraph.InsertText(txn, 0, run)
 		run.Insert(txn, 0, text, nil)
 	})
-}
-
-// applyParked applies update to the room as a browser's update reaches it, and fails the test
-// unless the room parked it: the row needs an update waiting on items the room does not hold.
-func applyParked(t *testing.T, room *crdt.Doc, update []byte) {
-	t.Helper()
-	if err := crdt.ApplyUpdateV1(room, update, "peer"); err != nil {
-		t.Fatalf("apply the browser's update to the room: %v", err)
-	}
-	if pending := room.PendingStats(); pending.Items == 0 && pending.DeleteRanges == 0 {
-		t.Fatal("the room parked nothing of the browser's update, so this row holds no parked edit")
-	}
 }
 
 // withoutTopLevelBlocks removes every top-level block whose own text is one of texts, which is
@@ -656,15 +627,6 @@ func withoutTopLevelBlocks(texts ...string) func(*pmdoc.Node) *pmdoc.Node {
 		}
 		return out
 	}
-}
-
-// boundedContext is a context of its own that gives up after within, so a row that waits for a
-// lock no one lets go of fails by name rather than holding the package's test binary.
-func boundedContext(t *testing.T, within time.Duration) context.Context {
-	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), within)
-	testcleanup.Add(t, cancel)
-	return ctx
 }
 
 // threeParagraphService is a document service holding three paragraphs, settled, with settlement
@@ -844,7 +806,7 @@ func TestARebuildWithNoConnectionHeldReadsOnTheRoomsPool(t *testing.T) {
 	if got.err != nil {
 		t.Fatalf("rebuild the write's state at version %d with every shared connection held: %v", prefix, got.err)
 	}
-	if markdown := shadowMarkdown(got.doc, true); markdown == nil || *markdown != "First.\n\nSecond.\n" {
+	if markdown := shadow.markdown(got.doc, true); markdown == nil || *markdown != "First.\n\nSecond.\n" {
 		t.Errorf("the rebuild at version %d renders %v, want the document as it stood there: %q", prefix, markdown, "First.\n\nSecond.\n")
 	}
 }

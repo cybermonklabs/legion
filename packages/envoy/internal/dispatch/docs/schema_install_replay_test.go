@@ -6,9 +6,9 @@ package docs
 // JSON changed. Each row holds each version it stores to the whole render, under the schema the
 // process serves, of the document the edits leave, which is what the base stores: the base
 // renders each edit whole. The rows run as TestAgentEditsStoreTheBasesVersions/schema-install in
-// both trees and write their versions to the replay file. At the base the install-gap and
-// late-rendering rows run with no hold; schema_install_hold_test.go, which only the head holds,
-// sets schemaInstallHeld so the head runs its held side of those rows in their place.
+// both trees and write their versions to the replay file. At the base the install-gap,
+// late-rendering and totals rows run with no hold; schema_install_hold_test.go, which only the
+// head holds, sets schemaInstallHeld so the head runs its held side of those rows in their place.
 
 import (
 	"context"
@@ -25,9 +25,10 @@ import (
 // schemaInstallDocument holds a minutes attribute in a block that no edit of the rows touches.
 const schemaInstallDocument = "First paragraph.\n\n:::plan_task{#task size=\"30\"}\nWork.\n:::\n\nSecond paragraph.\n"
 
-// schemaInstallHolds is the head's held side of the install-gap and late-rendering rows.
+// schemaInstallHolds is the head's held side of the install-gap, late-rendering and totals rows.
 type schemaInstallHolds struct {
 	lateLoad, lateBuild func(t *testing.T, run *replayRun)
+	totals              func(t *testing.T, run *replayRun, artifactID string, staged pmdoc.BlockSchema) (commit func(ctx context.Context) error, after func(met *pmdoc.Node))
 }
 
 // schemaInstallHeld is nil at the base; the head's schema_install_hold_test.go sets it.
@@ -259,25 +260,37 @@ func schemaInstallNoTextRow(t *testing.T, run *replayRun) {
 
 // The totals row: an agent write runs its operation before an install that tightens
 // creatable_since of a type a sibling block holds and commits after it; then a cold agent edit of
-// another block writes an element of that type.
+// another block writes an element of that type. Held, the install lands in the version's write
+// once the version has taken its schema, before the write stores the version's totals.
 func schemaInstallTotalsRow(t *testing.T, run *replayRun) {
 	pmdoctest.UseBlockSchema(t, servedBlockSchema(t))
 	artifactID, seed := schemaInstallDocumentOf(t, run, "totals", "Intro paragraph.\n\nTarget paragraph.\n\n:::plan_task{#held}\nAlready here.\n:::\n")
 	first := schemaInstallReplace("Intro paragraph.", "Intro paragraph changed.")
+	staged := stagedTypeSchema(t, "plan_task")
+	commit := func(ctx context.Context) error {
+		installNow(t, run.service, staged)
+		_, err := run.service.SnapshotVersion(ctx, artifactID, editCostActor)
+		return err
+	}
+	var after func(met *pmdoc.Node)
+	if schemaInstallHeld != nil {
+		commit, after = schemaInstallHeld.totals(t, run, artifactID, staged)
+	}
 	before := run.versionNumber(t, artifactID)
 	err := joinedWrite(run.service, func(ctx context.Context) error {
 		if _, err := run.service.ApplyOps(ctx, artifactID, []model.EditOp{first}, editCostActor, nil); err != nil {
 			return err
 		}
-		installNow(t, run.service, stagedTypeSchema(t, "plan_task"))
-		_, err := run.service.SnapshotVersion(ctx, artifactID, editCostActor)
-		return err
+		return commit(ctx)
 	})
 	met, want, wantErr := editCostAnswerOf(t, seed, first)
 	if wantErr != nil {
 		t.Fatal(wantErr)
 	}
 	schemaInstallVersion(t, run, artifactID, "totals", "the write across the install", before, err, want)
+	if after != nil {
+		after(met)
+	}
 	closeDocumentRoom(t, run.service, artifactID)
 	retype := model.EditOp{Op: "retype", Block: met.Children[1].ID(), Type: "plan_task"}
 	before = run.versionNumber(t, artifactID)

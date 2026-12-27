@@ -104,9 +104,16 @@ var plannedTests = []plannedTest{
 	{"TestAMarginOperationAfterABrowserCommitLands", docsPkg, parity, "", nil},
 	{"TestABrowserEditOfAFootnoteDefinitionBetweenTwoOperationsLandsBesideThem", docsPkg, parity, "", nil},
 	{"TestAFirstOperationThatChangesNothingKeepsTheRoomsUnstoredText", docsPkg, parity, "", nil},
+	// The read-point guard's rows (c-read-point-guard): rows 1 and 2 are new behaviour, row 3 keeps it.
+	{"TestAnOperationOverABlockWithNoIDThatABrowserTypedInIsReleased", docsPkg, newBehaviour, "the release of an operation over a block with no id a browser typed in the paragraph", nil},
+	{"TestAConditionalReplacementOverABrowserEditSinceItsReadIsReleased", docsPkg, newBehaviour, "TestAConditionalReplacementOverABrowserEditSinceItsReadIsReleased", []string{
+		"a warm room",
+		"a cold document",
+	}},
+	{"TestABrowsersNewParagraphReleasesNoOperationThatKeepsTheBlockList", docsPkg, parity, "", nil},
 	// Inventories, shadow, replay, indexing and carry.
 	{"TestEveryRouteThatOpensTwoLiveOperationsIsListed", docsPkg, parity, "", nil},
-	{"TestAWindowCommitIsMeasuredOnTheStoredPrefix", docsPkg, parity, "", nil},
+	{"TestAWindowCommitIsMeasuredOnTheStoredPrefix", docsPkg, headOnly, "", nil},
 	{"TestAWindowClassWhosePrefixWasFoldedStandsAsObserved", docsPkg, newBehaviour, "a window class whose prefix was folded stands as observed the stored class", nil},
 	{"TestAgentEditsStoreTheBasesVersions", docsPkg, parity, "", nil},
 	{"TestAgentEditsRecordNoWholeWork", docsPkg, headOnly, "", nil},
@@ -128,6 +135,13 @@ var plannedTests = []plannedTest{
 	{"TestTheTailRuleTouchesNoYoungerRow", docsPkg, newBehaviour, "the tail rule touches no younger row a young row below an old row of a higher version", nil},
 	{"TestALiveWritesRowsAreStampedAtTheCommit", docsPkg, newBehaviour, "a live write's rows are stamped at the commit bare path", nil},
 	{"TestTreesAtVersionsRenderEachVersionsMarkdown", docsPkg, headOnly, "", nil},
+	// The block-work scope row of c-edit-cost-records, and the schema-install rows the head runs alone.
+	{"TestAWholeRenderCountsOnTheWriteThatMadeIt", docsPkg, headOnly, "", nil},
+	{"TestASchemaInstallRendersTheRoomWholeOnceAndTheNextEditSplices", docsPkg, headOnly, "", nil},
+	{"TestAnInstallOfTheServedSchemaCostsTheNextEditNoWholeRender", docsPkg, headOnly, "", nil},
+	{"TestAnEditAfterAReadTookTheWholeRenderLeavesAWholeIndex", docsPkg, headOnly, "", nil},
+	{"TestAfterASchemaInstallTheResidentReadsRenderOnce", docsPkg, headOnly, "", nil},
+	{"TestASchemaInstallIsCheckedWhereTheRenderingIsUsed", docsPkg, headOnly, "", nil},
 	// Per-block primitives.
 	{"TestTheStreamedTokenEqualsTokenJSON", pmdocPkg, measuredReference, "", nil},
 	{"TestBlockReadsEqualTheWholeRead", pmdocPkg, measuredReference, "", nil},
@@ -175,6 +189,7 @@ var plannedTests = []plannedTest{
 	{"TestBlocksThatHoldNoBlockReadAsTheWholeParse", pmdocPkg, headOnly, "", nil},
 	{"TestStoredVerdictFromBlocksMatchesRefuseMisreadStored", pmdocPkg, headOnly, "", nil},
 	{"TestMultilineCodeLanguageEqualsItsNormalizedBlock", pmdocPkg, headOnly, "", nil},
+	{"TestAnOperationRendersUnderTheSchemaItTook", pmdocPkg, headOnly, "", nil},
 	{"TestNarrowedVerbatimBlocksMarksWhatDoesNotReadBack", pmdocPkg, headOnly, "", nil},
 	{"TestBlockReadsRespectTheLeadingMarkPosition", pmdocPkg, headOnly, "", nil},
 	{"TestBlockRecordsKeepLeadingContentMarks", pmdocPkg, headOnly, "", nil},
@@ -197,6 +212,7 @@ var plannedTests = []plannedTest{
 	{"TestTheAgentEditTallyCountsEachPathAndCause", dispatchPkg, newBehaviour, "TestTheAgentEditTallyCountsEachPathAndCause/the tally's exit status", nil},
 	{"TestAgentEditShareDiagnosticCountsTheUnknownStates", dispatchPkg, newBehaviour, "TestAgentEditShareDiagnosticCountsTheUnknownStates/the fixture's exit status", nil},
 	{"TestAgentEditShareHoldsNoConnectionIdle", dispatchPkg, headOnly, "", nil},
+	{"TestAgentEditShareJudgesNoWindowWithoutAnAgentEdit", dispatchPkg, headOnly, "", nil},
 	{"TestAgentEditShareReadsTheAccessLogLines", agentEditPkg, headOnly, "", nil},
 	{"TestTheVerdictReadsEachCapturedOutcome", verdictPkg, headOnly, "", nil},
 	{"TestTheReplayRenameIsABijectionOverMintedIds", verdictPkg, headOnly, "", nil},

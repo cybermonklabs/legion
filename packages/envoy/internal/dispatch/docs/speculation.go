@@ -287,7 +287,7 @@ func (s *Service) writeStoredState(ctx context.Context, write *liveWrite) (*crdt
 		}
 		return nil, fmt.Errorf("%w: read the document's rows for a live write's stored state: %w", ErrServiceUnavailable, err)
 	}
-	currentBlockWork().loadedState(blockWorkWriteState)
+	write.blockWork().loadedState(blockWorkWriteState)
 	doc, err := buildFork(write.clientID, loaded.Update)
 	loaded.Update = nil
 	if err != nil {
@@ -516,11 +516,14 @@ func (c *liveWriteCounts) countStoredStatePath(counts liveWriteCommitCounts) {
 // liveWrite.touched, which records earlier operations. The version renders all of those blocks
 // from the write's state, so publishing over a concurrent change would otherwise overwrite it.
 //
-// An operation still running on the room needs no such check. Nor does a write with no recorded
-// update: its next operation can take a fresh read point. The test is the recorded updates,
-// not the number of opened operations, since an operation that changed nothing records none.
+// A block is named by its block id, and a block that had no block id by the Yjs item of its
+// top-level element, which the room and the write both hold, whatever ids either side then gave
+// it. A write whose touched block had no id and no readable item conflicts with every such block
+// a commit touched.
+//
+// An operation still running on the room needs no such check.
 func (s *Service) refuseStoredStateConflict(write *liveWrite, touched operationTouch) error {
-	if (write.storedState == nil && !write.cold) || len(write.updates) == 0 {
+	if write.storedState == nil && !write.cold {
 		return nil
 	}
 	held := write.registration
@@ -546,6 +549,18 @@ func (s *Service) refuseStoredStateConflict(write *liveWrite, touched operationT
 			}
 			return releaseTargetBlock, id
 		}
+		unplaced := touched.unplaced || write.touchedUnplaced
+		for item := range held.items {
+			_, changed := touched.items[item]
+			if _, earlier := write.touchedItems[item]; !changed && !earlier && !unplaced {
+				continue
+			}
+			name := fmt.Sprintf("the block with no id whose item is %d:%d", item.Client, item.Clock)
+			if _, carried := held.caughtUpItems[item]; carried {
+				return releaseCountedCatchUp, name
+			}
+			return releaseTargetBlock, name
+		}
 		if (touched.children || write.touchedChildren) && held.children {
 			if held.childrenCaughtUp {
 				return releaseCountedCatchUp, ""
@@ -564,12 +579,21 @@ func (s *Service) refuseStoredStateConflict(write *liveWrite, touched operationT
 }
 
 // foldTouched folds what one recorded operation did to the document's own blocks into the
-// write's own record of them (liveWrite.touched), which the guard above weighs against the
-// room's commits: a block the write has changed is one its version holds its own text of until
-// the write ends.
+// write's own record of them (liveWrite.touched, touchedItems), which the guard above weighs
+// against the room's commits: a block the write has changed is one its version holds its own
+// text of until the write ends.
 func (w *liveWrite) foldTouched(touched operationTouch) {
 	if touched.children {
 		w.touchedChildren = true
+	}
+	if touched.unplaced {
+		w.touchedUnplaced = true
+	}
+	for item := range touched.items {
+		if w.touchedItems == nil {
+			w.touchedItems = make(map[crdt.ID]struct{}, len(touched.items))
+		}
+		w.touchedItems[item] = struct{}{}
 	}
 	if len(touched.ids) == 0 {
 		return
@@ -792,7 +816,7 @@ func (s *Service) writeStateDocument(write *liveWrite) (*crdt.Doc, error) {
 	if err != nil {
 		return nil, err
 	}
-	currentBlockWork().loadedState(blockWorkLossState)
+	write.blockWork().loadedState(blockWorkLossState)
 	state := newDocumentCopy()
 	if err := crdt.ApplyUpdateV1(state, crdt.EncodeStateAsUpdateV1(doc, nil), nil); err != nil {
 		return nil, fmt.Errorf("copy a write's state to judge it against the other processes' rooms: %w", err)
@@ -829,11 +853,11 @@ func authoredClient(ctx context.Context, artifactID string) crdt.ClientID {
 }
 
 // readOperationTree is the whole tree of the document an operation's speculation holds, counted
-// as one read of the write's state (forkTreeCounts.read, countForkTreeRead): the read the
-// operation starts from, and the read back it makes only where its change answered with no tree
-// of its own (applyLiveOperation).
-func (s *Service) readOperationTree(txn *crdt.Transaction, schema pmdoc.SchemaContext) (pmdoc.ValidDocument, error) {
+// as one read of the write's state (forkTreeCounts.read, liveWrite.countForkTreeRead): the read
+// the operation starts from, and the read back it makes only where its change answered with no
+// tree of its own (applyLiveOperation).
+func (s *Service) readOperationTree(write *liveWrite, txn *crdt.Transaction, schema pmdoc.SchemaContext) (pmdoc.ValidDocument, error) {
 	s.forkTrees.read.Add(1)
-	countForkTreeRead("ReadInTransaction")
+	write.countForkTreeRead("ReadInTransaction")
 	return treeInTransactionSchema(txn, schema)
 }

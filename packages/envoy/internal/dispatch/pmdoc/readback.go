@@ -102,7 +102,11 @@ func readBackWritten(doc *Node, spanCells int) (WrittenReadBack, error) {
 }
 
 func (m *compiledManifest) readBackWritten(doc *Node, spanCells int) (WrittenReadBack, error) {
-	r, err := m.renderDocument(doc, spanCells, true, false)
+	return m.readBackWrittenCounting(doc, spanCells, nil)
+}
+
+func (m *compiledManifest) readBackWrittenCounting(doc *Node, spanCells int, count WholeRenderCount) (WrittenReadBack, error) {
+	r, err := m.renderDocumentCounting(count, doc, spanCells, true, false)
 	if err != nil {
 		return WrittenReadBack{}, err
 	}
@@ -124,15 +128,20 @@ func NewMisread(before, after *Node) (string, error) {
 
 // NewMisread describes a new read-back difference under this captured context.
 func (c SchemaContext) NewMisread(before, after *Node) (string, error) {
+	return c.NewMisreadCounting(before, after, nil)
+}
+
+// NewMisreadCounting is NewMisread telling count of each whole render it makes.
+func (c SchemaContext) NewMisreadCounting(before, after *Node, count WholeRenderCount) (string, error) {
 	if c.manifest == nil {
 		return "", fmt.Errorf("%w: schema context is missing", ErrSchema)
 	}
-	found, err := c.manifest.newMisread(before, after, maxSpanCells)
+	found, err := c.manifest.newMisread(before, after, maxSpanCells, count)
 	return found.reason, err
 }
 
-func (m *compiledManifest) newMisread(before, after *Node, spanCells int) (misread, error) {
-	backAfter, err := m.readBackWritten(after, spanCells)
+func (m *compiledManifest) newMisread(before, after *Node, spanCells int, count WholeRenderCount) (misread, error) {
+	backAfter, err := m.readBackWrittenCounting(after, spanCells, count)
 	if err != nil && !errors.Is(err, ErrSchema) {
 		return misread{}, err
 	}
@@ -140,7 +149,7 @@ func (m *compiledManifest) newMisread(before, after *Node, spanCells int) (misre
 	if err == nil && m.readDifference(written, backAfter.Tree, skip{}) == "" {
 		return misread{}, nil
 	}
-	backBefore, beforeErr := m.readBackWritten(before, spanCells)
+	backBefore, beforeErr := m.readBackWrittenCounting(before, spanCells, count)
 	if beforeErr != nil && !errors.Is(beforeErr, ErrSchema) {
 		return misread{}, beforeErr
 	}
@@ -172,11 +181,11 @@ func refusedMisread(refused error) misread {
 }
 
 func documentMisread(doc *Node) (read WrittenReadBack, found misread, refused error, err error) {
-	return active.Load().documentMisread(doc)
+	return active.Load().documentMisread(doc, nil)
 }
 
-func (m *compiledManifest) documentMisread(doc *Node) (read WrittenReadBack, found misread, refused error, err error) {
-	r, err := m.renderDocument(doc, maxSpanCells, true, false)
+func (m *compiledManifest) documentMisread(doc *Node, count WholeRenderCount) (read WrittenReadBack, found misread, refused error, err error) {
+	r, err := m.renderDocumentCounting(count, doc, maxSpanCells, true, false)
 	if err != nil {
 		if errors.Is(err, ErrSchema) {
 			return WrittenReadBack{}, misread{}, err, nil
@@ -200,11 +209,16 @@ func RefuseMisreadWrite(before, after *Node) error {
 
 // RefuseMisreadWrite compares a write under this captured context.
 func (c SchemaContext) RefuseMisreadWrite(before, after *Node) error {
+	return c.RefuseMisreadWriteCounting(before, after, nil)
+}
+
+// RefuseMisreadWriteCounting is RefuseMisreadWrite telling count of each whole render it makes.
+func (c SchemaContext) RefuseMisreadWriteCounting(before, after *Node, count WholeRenderCount) error {
 	if c.manifest == nil {
 		return fmt.Errorf("%w: schema context is missing", ErrSchema)
 	}
 	observeWholeReadBack()
-	misread, err := c.manifest.newMisread(before, after, 0)
+	misread, err := c.manifest.newMisread(before, after, 0, count)
 	return refuseMisread(misread, nil, err)
 }
 
@@ -334,14 +348,19 @@ func differingSpan(wanted, read string) string {
 }
 
 func AgreeWithReadBack(before, doc *Node, first, last int, halves bool) *Node {
-	return active.Load().agreeWithReadBack(before, doc, first, last, halves)
+	return active.Load().agreeWithReadBack(before, doc, first, last, halves, nil)
 }
 
 func (c SchemaContext) AgreeWithReadBack(before, doc *Node, first, last int, halves bool) *Node {
-	return c.manifest.agreeWithReadBack(before, doc, first, last, halves)
+	return c.AgreeWithReadBackCounting(before, doc, first, last, halves, nil)
 }
 
-func (m *compiledManifest) agreeWithReadBack(before, doc *Node, first, last int, halves bool) *Node {
+// AgreeWithReadBackCounting is AgreeWithReadBack telling count of each whole render it makes.
+func (c SchemaContext) AgreeWithReadBackCounting(before, doc *Node, first, last int, halves bool, count WholeRenderCount) *Node {
+	return c.manifest.agreeWithReadBack(before, doc, first, last, halves, count)
+}
+
+func (m *compiledManifest) agreeWithReadBack(before, doc *Node, first, last int, halves bool, count WholeRenderCount) *Node {
 	out := &Node{Type: doc.Type, Attrs: doc.Attrs, Children: slices.Clone(doc.Children)}
 	if halves {
 		for index := first; index <= last; index++ {
@@ -367,7 +386,7 @@ func (m *compiledManifest) agreeWithReadBack(before, doc *Node, first, last int,
 		out.Children = kept
 		last -= dropped
 	}
-	writtenBack, err := m.readBackWritten(out, maxSpanCells)
+	writtenBack, err := m.readBackWrittenCounting(out, maxSpanCells, count)
 	if err != nil {
 		return out
 	}
@@ -379,7 +398,7 @@ func (m *compiledManifest) agreeWithReadBack(before, doc *Node, first, last int,
 		}
 		return true
 	})
-	stale, known := m.staleSpreads(before)
+	stale, known := m.staleSpreads(before, count)
 	var spreads map[*Node]Attr[bool]
 	m.spreadDifferences(out, back, first, last, func(node, read *Node) {
 		id := node.ID()
@@ -429,11 +448,11 @@ func setSpreadsIn(original, copied *Node, spreads map[*Node]Attr[bool]) {
 }
 
 func staleSpreads(before *Node) (map[string]bool, bool) {
-	return active.Load().staleSpreads(before)
+	return active.Load().staleSpreads(before, nil)
 }
 
-func (m *compiledManifest) staleSpreads(before *Node) (map[string]bool, bool) {
-	written, err := m.readBackWritten(before, maxSpanCells)
+func (m *compiledManifest) staleSpreads(before *Node, count WholeRenderCount) (map[string]bool, bool) {
+	written, err := m.readBackWrittenCounting(before, maxSpanCells, count)
 	if err != nil {
 		return nil, false
 	}

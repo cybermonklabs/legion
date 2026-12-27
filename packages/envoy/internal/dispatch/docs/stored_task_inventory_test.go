@@ -83,7 +83,7 @@ func TestStoredTaskIDsFinalStripMatchesStoredSource(t *testing.T) {
 		if err != nil || len(stripped) == 0 {
 			t.Fatalf("strip inputs: %v %v", stripped, err)
 		}
-		stored, err := spliceStrippedBlocks(rendered, stripped)
+		stored, err := spliceStrippedBlocks(nil, rendered, stripped)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -335,7 +335,7 @@ func TestStoredTaskIDsFinalStripShippedRefusalControls(t *testing.T) {
 				t.Fatalf("strippedAskBlocks = %v (%v), want block 0 stripped", stripped, err)
 			}
 			scanned := pmdoc.ScanWork()
-			stored, err := spliceStrippedBlocks(rendered, stripped)
+			stored, err := spliceStrippedBlocks(nil, rendered, stripped)
 			scanned = pmdoc.ScanWork() - scanned
 			if err != nil {
 				t.Fatal(err)
@@ -439,7 +439,7 @@ func TestStoredTaskIDsFinalStripCustomServerEnumNULChangesOutcome(t *testing.T) 
 	}
 	rendered := renderedTree{tree: tree, markdown: markdown, offsets: offsets, layout: layout}
 	scanned := pmdoc.ScanWork()
-	stored, err := spliceStrippedBlocks(rendered, map[int]*pmdoc.Node{0: &strippedAsk})
+	stored, err := spliceStrippedBlocks(nil, rendered, map[int]*pmdoc.Node{0: &strippedAsk})
 	scanned = pmdoc.ScanWork() - scanned
 	if err != nil {
 		t.Fatalf("spliceStrippedBlocks: %v", err)
@@ -622,7 +622,7 @@ func TestStoredTaskIDsFinalStripRepairedRefusalRevealsUnaffectedHolder(t *testin
 	}
 	rendered := renderedTree{tree: tree, markdown: markdown, offsets: offsets, layout: layout}
 	scanned := pmdoc.ScanWork()
-	stored, err := spliceStrippedBlocks(rendered, map[int]*pmdoc.Node{0: &stripped})
+	stored, err := spliceStrippedBlocks(nil, rendered, map[int]*pmdoc.Node{0: &stripped})
 	scanned = pmdoc.ScanWork() - scanned
 	if err != nil || stored.layout == nil {
 		t.Fatalf("attribute strip error=%v, layout present=%t", err, stored.layout != nil)

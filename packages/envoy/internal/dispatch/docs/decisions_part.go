@@ -254,9 +254,12 @@ func blockMarkdown(node *pmdoc.Node) (string, error) {
 var pointerLineLead = regexp.MustCompile(`^(see|see (the )?decisions (in|at)|(the )?decisions( this spec rests on)? (are|live) (in|at))?$`)
 
 // kept for one release: decisions-step
-func isPointerLine(node *pmdoc.Node, documents map[string]bool, origins text.Origins) bool {
+func isPointerLine(node *pmdoc.Node, documents map[string]bool, origins text.Origins, count pmdoc.WholeRenderCount) bool {
 	if node.Type != "paragraph" || len(documents) == 0 {
 		return false
+	}
+	if count != nil {
+		count()
 	}
 	markdown, err := blockMarkdown(node)
 	if err != nil {

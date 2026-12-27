@@ -61,7 +61,7 @@ func (s *Service) SetAskBlockText(
 	ctx = withCallerContent(ctx, s.safeDeleteHooks, precondition)
 	var stored *AskBlockText
 	err := s.applyLiveWriting(ctx, artifactID, actor, func(txn *crdt.Transaction, current pmdoc.ValidDocument) (pmdoc.ValidDocument, error) {
-		valid, err := startTree(current, txn)
+		valid, err := startTree(joinedLiveWrite(ctx, artifactID), current, txn)
 		if err != nil {
 			return pmdoc.ValidDocument{}, err
 		}
