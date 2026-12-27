@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
@@ -186,6 +187,7 @@ func awaitOutboxSettled(t *testing.T, database *store.Store, issueKey, commentID
 }
 
 type recordingOutboxPublisher struct {
+	bustest.NoBatches
 	mu    sync.Mutex
 	items []contracts.Envelope
 }

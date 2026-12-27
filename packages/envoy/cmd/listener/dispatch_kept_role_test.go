@@ -86,17 +86,19 @@ func runOutboxThrough(t *testing.T, harness listenerDeliveryHarness, database *d
 func runOutboxWithRoleWake(t *testing.T, harness listenerDeliveryHarness, database *dispatchstore.Store, broker *events.Broker, publisher outbox.Publisher, intents model.RelayFunc, watch bool) {
 	t.Helper()
 	holders := roles.NewBuckets(harness.client, roles.Windows{Now: harness.sessionClock.Now})
-	var claims roles.ClaimStore = holders
-	if !watch {
-		claims = struct{ roles.ClaimStore }{holders}
+	deps := outbox.Deps{
+		Store: database, Publisher: publisher, Broker: broker, Listen: database.Pool.Listener,
+		RoleClaims: holders, Sessions: holders, KeptLanes: harness.client, Intents: intents,
+	}
+	if watch {
+		deps.WatchControllerClaims = func(ctx context.Context, wake func(project string)) error {
+			return roles.WatchControllerClaims(ctx, harness.client, wake)
+		}
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	stopped := make(chan struct{})
 	go func() {
-		outbox.New(outbox.Deps{
-			Store: database, Publisher: publisher, Broker: broker, Listen: database.Pool.Listener,
-			RoleClaims: claims, Sessions: holders, KeptLanes: harness.client, Intents: intents,
-		}).Run(ctx)
+		outbox.New(deps).Run(ctx)
 		close(stopped)
 	}()
 	t.Cleanup(func() {

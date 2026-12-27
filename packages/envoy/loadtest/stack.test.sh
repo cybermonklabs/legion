@@ -15,7 +15,7 @@ rig() {
   # shellcheck source=loadtest/stack.sh
   source "$here/stack.sh"
   mkdir -p -- "$BIN" "$LOGS" "$PGBIN" "$ROOT/tmp"
-  printf '%s\n' '{"ports":{"postgres":10001,"proxy":10002,"dispatch":10003,"pprof":10004,"metrics":10005,"nats":10006,"listener":10007,"envoy_proxy":10008},"dispatch_token":"agent-token","listener_token":"listener-token"}' >"$STACK"
+  printf '%s\n' '{"name":"loadtest-test","ports":{"postgres":10001,"proxy":10002,"dispatch":10003,"pprof":10004,"metrics":10005,"nats":10006,"listener":10007,"envoy_proxy":10008},"dispatch_token":"agent-token","listener_token":"listener-token"}' >"$STACK"
   printf 'SET_BY_STACK_TEST=from-file\n' >"$ROOT/dispatch.env"
   export LOADTEST_DISPATCH_ENV=$ROOT/dispatch.env
   trace=$ROOT/trace
@@ -103,7 +103,7 @@ case_migrate_step() (
     'DISPATCH_AGENT_TOKEN="agent-token"' "DISPATCH_WEB_DIST=\"$ROOT/webdist\"" \
     'DISPATCH_IDENTITY="header:X-Dispatch-User"' 'DISPATCH_IDENTITY_HEADER_TRUSTED="1"' \
     'DISPATCH_PORT="10003"' 'DISPATCH_SERVER_URL="http://127.0.0.1:10003"' \
-    'NATS_URLS="nats://127.0.0.1:10006"' 'ENVOY_URL="http://127.0.0.1:10007"' \
+    'NATS_URLS="nats://127.0.0.1:10006"' 'ENVOY_MACHINE_ID="loadtest-test"' 'ENVOY_URL="http://127.0.0.1:10007"' \
     'ENVOY_TOKEN="listener-token"' "ENVOY_ACCOUNT_TOKEN_FILE=\"$RUN/dispatch-listener-token\"" \
     'SET_BY_STACK_TEST="from-file"'; do
     if ! grep -qxF "declare -x $pair" "$ROOT/migrate.env" || ! grep -qxF "declare -x $pair" "$ROOT/launch.env"; then
