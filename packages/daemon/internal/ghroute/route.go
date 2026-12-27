@@ -497,36 +497,54 @@ func ReadHelp(ctx context.Context, gh string, env, path []string) (string, error
 }
 
 func readHelp(ctx context.Context, gh string, env, path []string, bound time.Duration) (string, error) {
-	ctx, cancel := context.WithTimeout(ctx, bound)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, gh, append(slices.Clone(path), "--help")...)
-	killed := procgroup.Configure(cmd)
-	cmd.Env = append(slices.Clone(env), leakguard.RunByRealGhVar+"="+gh)
+	argv := append(slices.Clone(path), "--help")
+	childEnv := append(slices.Clone(env), leakguard.RunByRealGhVar+"="+gh)
 	var stdout, stderr bytes.Buffer
-	cmd.Stdout, cmd.Stderr = &stdout, &stderr
-	if err := cmd.Run(); err != nil {
-		switch {
-		case killed() && errors.Is(ctx.Err(), context.DeadlineExceeded):
-			return "", fmt.Errorf("gh did not answer its help within %s, and its process group was stopped", bound)
-		case killed():
-			return "", fmt.Errorf("gh's help read was stopped, with its process group: %v", context.Cause(ctx))
-		case errors.Is(err, context.DeadlineExceeded):
-			return "", fmt.Errorf("gh did not answer its help within %s: the time passed before gh started", bound)
-		case ctx.Err() != nil && errors.Is(err, ctx.Err()):
-			return "", fmt.Errorf("gh's help read was stopped before gh started: %v", context.Cause(ctx))
+	if IsCooperative(ctx) {
+		cmd := exec.Command(gh, argv...)
+		cmd.Env = childEnv
+		cmd.Stdout, cmd.Stderr = &stdout, &stderr
+		if err := RunWaited(ctx, "gh's help read", cmd); err != nil {
+			if errors.As(err, new(*NotStarted)) {
+				return "", err
+			}
+			return "", helpFailure(gh, err, stderr.Bytes())
 		}
-		reentry := ReentryRefusal(gh)
-		var printed bytes.Buffer
-		PrintRefusal(&printed, reentry)
-		if bytes.Contains(stderr.Bytes(), printed.Bytes()) {
-			return "", reentry
+	} else {
+		bounded, cancel := context.WithTimeout(ctx, bound)
+		defer cancel()
+		cmd := exec.CommandContext(bounded, gh, argv...)
+		killed := procgroup.Configure(cmd)
+		cmd.Env = childEnv
+		cmd.Stdout, cmd.Stderr = &stdout, &stderr
+		if err := cmd.Run(); err != nil {
+			switch {
+			case killed() && errors.Is(bounded.Err(), context.DeadlineExceeded):
+				return "", fmt.Errorf("gh did not answer its help within %s, and its process group was stopped", bound)
+			case killed():
+				return "", fmt.Errorf("gh's help read was stopped, with its process group: %v", context.Cause(bounded))
+			case errors.Is(err, context.DeadlineExceeded):
+				return "", fmt.Errorf("gh did not answer its help within %s: the time passed before gh started", bound)
+			case bounded.Err() != nil && errors.Is(err, bounded.Err()):
+				return "", fmt.Errorf("gh's help read was stopped before gh started: %v", context.Cause(bounded))
+			}
+			return "", helpFailure(gh, err, stderr.Bytes())
 		}
-		return "", fmt.Errorf("gh answered its help with %v; its error output is not printed, since it can quote the command's words", err)
 	}
 	if stdout.Len() == 0 {
 		return "", errors.New("gh printed no help")
 	}
 	return stdout.String(), nil
+}
+
+func helpFailure(gh string, err error, stderr []byte) error {
+	reentry := ReentryRefusal(gh)
+	var printed bytes.Buffer
+	PrintRefusal(&printed, reentry)
+	if bytes.Contains(stderr, printed.Bytes()) {
+		return reentry
+	}
+	return fmt.Errorf("gh answered its help with %v; its error output is not printed, since it can quote the command's words", err)
 }
 
 func ReentryRefusal(real string) error {

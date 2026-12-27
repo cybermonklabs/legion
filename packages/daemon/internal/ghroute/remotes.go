@@ -196,6 +196,9 @@ func readGitRemotes(ctx context.Context, dir string, env []string) ([]Remote, er
 
 func ReadGitBranch(ctx context.Context, env []string) (string, error) {
 	lines, err := gitLines(ctx, "", env, "symbolic-ref", "--quiet", "HEAD")
+	if errors.As(err, new(*NotStarted)) {
+		return "", err
+	}
 	if err != nil || len(lines) != 1 {
 		return "", errors.New("cannot read the current branch")
 	}
@@ -208,18 +211,66 @@ func init() {
 	programbound.Register(&GitReadBound)
 }
 
+type cooperativeKey struct{}
+
+// Cooperative marks ctx for a caller that gave the whole call one deadline. The local git and gh reads of this
+// package then start their program as a plain child, in the caller's process group, and wait for it however long
+// it runs: ctx's deadline is checked only before a child starts, because the caller's pod may not stop a process.
+func Cooperative(ctx context.Context) context.Context {
+	return context.WithValue(ctx, cooperativeKey{}, true)
+}
+
+func IsCooperative(ctx context.Context) bool {
+	on, _ := ctx.Value(cooperativeKey{}).(bool)
+	return on
+}
+
+// NotStarted refuses a read that the call's context had already ended before it could start: the caller's
+// deadline passed, or a signal stopped the call.
+type NotStarted struct {
+	What  string
+	Cause error
+}
+
+func (e *NotStarted) Error() string {
+	if errors.Is(e.Cause, context.DeadlineExceeded) {
+		return "the caller's deadline passed before " + e.What + " could start, so it did not run"
+	}
+	return fmt.Sprintf("the call was stopped (%v) before %s could start, so it did not run", e.Cause, e.What)
+}
+
+// RunWaited starts cmd unless ctx has ended, and then waits for it however long it runs: an end of ctx while cmd
+// runs stops nothing, and the caller checks ctx again before its next step.
+func RunWaited(ctx context.Context, what string, cmd *exec.Cmd) error {
+	if ctx.Err() != nil {
+		return &NotStarted{What: what, Cause: context.Cause(ctx)}
+	}
+	return cmd.Run()
+}
+
 func gitLines(ctx context.Context, dir string, env []string, args ...string) ([]string, error) {
-	ctx, cancel := context.WithTimeout(ctx, programbound.Of(&GitReadBound))
-	defer cancel()
-	cmd := exec.CommandContext(ctx, "git", args...)
-	cmd.Dir = dir
-	procgroup.Configure(cmd)
-	cmd.Env = append(env[:len(env):len(env)], "LC_ALL=C")
 	var stdout, stderr bytes.Buffer
-	cmd.Stdout, cmd.Stderr = &stdout, &stderr
-	err := cmd.Run()
-	if errors.Is(err, exec.ErrWaitDelay) {
-		return nil, fmt.Errorf("git %s exited, but something it started still held its output %s later, so what was read may be cut short", strings.Join(args, " "), procgroup.WaitDelayNow())
+	var err error
+	if IsCooperative(ctx) {
+		cmd := exec.Command("git", args...)
+		cmd.Dir = dir
+		cmd.Env = append(env[:len(env):len(env)], "LC_ALL=C")
+		cmd.Stdout, cmd.Stderr = &stdout, &stderr
+		if err = RunWaited(ctx, "git "+args[0], cmd); errors.As(err, new(*NotStarted)) {
+			return nil, err
+		}
+	} else {
+		bounded, cancel := context.WithTimeout(ctx, programbound.Of(&GitReadBound))
+		defer cancel()
+		cmd := exec.CommandContext(bounded, "git", args...)
+		cmd.Dir = dir
+		procgroup.Configure(cmd)
+		cmd.Env = append(env[:len(env):len(env)], "LC_ALL=C")
+		cmd.Stdout, cmd.Stderr = &stdout, &stderr
+		err = cmd.Run()
+		if errors.Is(err, exec.ErrWaitDelay) {
+			return nil, fmt.Errorf("git %s exited, but something it started still held its output %s later, so what was read may be cut short", strings.Join(args, " "), procgroup.WaitDelayNow())
+		}
 	}
 	end := procgroup.Ended(err)
 	switch {
