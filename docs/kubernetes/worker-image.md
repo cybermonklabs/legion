@@ -1,7 +1,7 @@
 # Worker image
 
-Every Legion agent process under `runtime: kubernetes` — architect, planner, implementer, tester, reviewer, merger, and each role an issue's plan defines
-— runs from one image, `ghcr.io/cybermonklabs/legion-worker` (public), on Oh My Pi or, for a phase worker `worker_backends` puts on `claude`, on Claude Code.
+Every Legion agent process under `runtime: kubernetes` runs from the public `ghcr.io/cybermonklabs/legion-worker` image.
+The image supports Oh My Pi, phase workers on Claude Code and the Codex implementer on a microVM with a kept issue volume.
 It carries:
 
 - the Oh My Pi fork build `.omp-pin` names
@@ -44,10 +44,14 @@ It carries:
   claude-envoy ships as a build of that commit's source, which the image's `plugin` stage makes (`scripts/build.ts --out` on the Bun `.bun-version` pins).
   No commit holds its `dist/` and `legion/`, which the repository ignores (`.gitignore`), so a checkout has them only once it is built there, and the image installs no npm release of it.
   The image is where a Kubernetes deployment gets it.
-  The pin and the plugin are in every image, whatever a deployment's `worker_backends` names
-  — one image serves both harnesses — and the image build's probe checks both, in `legion probe-image`'s Claude lane ([The image is probed before it publishes](the-image-is-probed-before-it-publishes.md#the-image-is-probed-before-it-publishes)) and its `claude-code` row.
+  The image build's probe checks the Claude Code pin and plugin in `legion probe-image`'s Claude lane ([The image is probed before it publishes](the-image-is-probed-before-it-publishes.md#the-image-is-probed-before-it-publishes)) and its `claude-code` row.
   The daemon's boot probe checks them in the `claude-code` row alone, which reads the pin and the root's files, `dist/envoy-channel.js` and each role's generated plugins, `legion/roles/<role>/<plugin>/.claude-plugin/plugin.json` for `legion`, `superpowers` and `compound-engineering`, but not the daemon API contract the root's manifest declares.
   No build and no probe fetches Claude Code;
+
+- Codex CLI at `/opt/legion/codex/bin/codex`, installed from the npm archive named by `.codex-pin` and verified against its integrity.
+  The image carries the Codex Envoy and Dispatch plugin under `/opt/legion/codex-envoy` and the separate Legion role server under `/opt/legion/claude-envoy/legion/codex-role-server.js`.
+  A derived image that serves Codex workers needs these paths and Bun.
+  [Native Codex worker replacement](../../scripts/e2e/docs/codex-worker-release.md) checks the packages and the retained native thread on a replacement pod.
 
 - `@bopstack/pi-codegraph`, installed at `/opt/omp-plugins` from the committed lockfile at `packages/daemon/docker/omp-plugins` (its `package.json` is the pin;
   the build resolves nothing from npm) with the patch in that directory's `patches/`, which the frozen install applies, the one plugin linked into the OMP profile `legion` (`OMP_PROFILE=legion`;

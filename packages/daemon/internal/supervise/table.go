@@ -1427,7 +1427,9 @@ func turnStarted(m *Machine, ctx context.Context, ev Event) error {
 func (m *Machine) beginTurn(ctx context.Context, start StreamTurnStart, dateStart func(delivery string)) error {
 	m.claim.Budgets.PromptFailures, m.claim.Budgets.PromptRetires = 0, 0
 	p := m.claim.Pending
-	m.askRetired = nil
+	if m.claim.RecordedSessionBackend() != runtime.BackendCodex {
+		m.askRetired = nil
+	}
 	news, basis := m.turnAnswers(ctx)
 	if basis == turnByAsk && start.DeliveryID == "" && !m.asked.carried {
 		basis = turnNone
@@ -1644,6 +1646,12 @@ func promptResulted(m *Machine, ctx context.Context, ev Event) error {
 	if r.Status == shimwire.PromptStatusCompleted && r.Error == "" {
 		m.completedTask = m.claim.Pending.ID
 	}
+	recorded := false
+	if r.TurnSequence != 0 && (r.Status == shimwire.PromptStatusCompleted || r.Error != "") {
+		recorded = m.recordTurnOutcome(TurnOutcome{
+			Generation: m.claim.Generation, Sequence: r.TurnSequence, Refused: r.Error != "", Message: r.Error,
+		})
+	}
 	if r.Error != "" {
 		return m.providerErrored(ctx, r)
 	}
@@ -1657,7 +1665,7 @@ func promptResulted(m *Machine, ctx context.Context, ev Event) error {
 		ended = m.providerErrorRunOver("supervise: a turn of this task ended with no provider error; the run of provider errors is over",
 			"delivery", r.DeliveryID)
 	}
-	if ended || again {
+	if ended || again || recorded {
 		if err := m.persist(ctx); err != nil {
 			return err
 		}
@@ -1899,15 +1907,13 @@ func spawn(m *Machine, ctx context.Context, ev Event) error {
 		}
 	}
 	requested := exemptWake(ev) || !m.claim.ProjectReleased()
-	return m.revive(ctx, "spawn", exemptWake(ev), requested, spawn.Place, start, "", m.takingReadmission(spawn.Readmission))
+	return m.revive(ctx, "spawn", exemptWake(ev), requested, spawn.Place, start, reviveSession{}, m.takingReadmission(spawn.Readmission))
 }
 
 func register(m *Machine, ctx context.Context, ev Event) error {
 	r := ev.(RequestRegister)
-	if err := checkSessionNames(r.Session, r.SessionFile, m.paneDataDirs()); err != nil {
-		return err
-	}
-	if err := m.holdRecorded(ctx, r.Session, r.SessionFile); err != nil {
+	activate, err := m.prepareRegistration(ctx, r)
+	if err != nil {
 		return err
 	}
 	if reader, ok := m.deps.Runtime.(runtime.WorkerImageReader); ok && m.recordsWorkerEvents() {
@@ -1933,8 +1939,7 @@ func register(m *Machine, ctx context.Context, ev Event) error {
 	if err := m.persist(ctx); err != nil {
 		return err
 	}
-	m.registered(ctx)
-	if err := m.staleRegistration(ctx, r.PluginContract); err != nil {
+	if err := m.finishRegistration(ctx, r.PluginContract, activate); err != nil {
 		return err
 	}
 	return m.ensureEnrolled(ctx)
@@ -1942,10 +1947,8 @@ func register(m *Machine, ctx context.Context, ev Event) error {
 
 func reregister(m *Machine, ctx context.Context, ev Event) error {
 	r := ev.(RequestRegister)
-	if err := checkSessionNames(r.Session, r.SessionFile, m.paneDataDirs()); err != nil {
-		return err
-	}
-	if err := m.holdRecorded(ctx, r.Session, r.SessionFile); err != nil {
+	activate, err := m.prepareRegistration(ctx, r)
+	if err != nil {
 		return err
 	}
 	m.claim.SessionFile = r.SessionFile
@@ -1957,8 +1960,44 @@ func reregister(m *Machine, ctx context.Context, ev Event) error {
 	if err := m.persist(ctx); err != nil {
 		return err
 	}
+	return m.finishRegistration(ctx, r.PluginContract, activate)
+}
+
+func (m *Machine) prepareRegistration(ctx context.Context, r RequestRegister) (func(context.Context) error, error) {
+	if err := checkSessionNames(r.Session, r.SessionFile, m.paneDataDirs()); err != nil {
+		return nil, err
+	}
+	var activate func(context.Context) error
+	c := &m.claim
+	if adopter, ok := m.deps.Runtime.(runtime.SessionAdopter); ok && c.Locator != nil {
+		var err error
+		activate, err = adopter.PrepareSessionAdoption(ctx, runtime.SessionAdoption{
+			Locator: *c.Locator, Backend: c.SessionRun.Backend, Generation: r.Generation,
+			Session: r.Session, SessionFile: r.SessionFile, PreviousSessionFile: c.SessionFile,
+		})
+		if err != nil {
+			return nil, err
+		}
+	}
+	if err := m.holdRecorded(ctx, r.Session, r.SessionFile); err != nil {
+		return nil, err
+	}
+	return activate, nil
+}
+
+func (m *Machine) finishRegistration(ctx context.Context, plugin int, activate func(context.Context) error) error {
+	if activate == nil {
+		m.registered(ctx)
+		return m.staleRegistration(ctx, plugin)
+	}
+	if err := m.staleRegistration(ctx, plugin); err != nil {
+		return err
+	}
+	if err := activate(ctx); err != nil {
+		return err
+	}
 	m.registered(ctx)
-	return m.staleRegistration(ctx, r.PluginContract)
+	return nil
 }
 
 func ready(m *Machine, ctx context.Context, _ Event) error {
@@ -2023,9 +2062,9 @@ func retry(m *Machine, ctx context.Context, ev Event) error {
 		return err
 	}
 	fresh, why := freshSession(ev)
-	newSession := ""
+	var session reviveSession
 	if fresh {
-		newSession = cmp.Or(m.claim.Failure, why)
+		session.replacementReason = cmp.Or(m.claim.Failure, why)
 	} else if err := m.resumeRefusal(ctx, "retry", start); err != nil {
 		return err
 	}
@@ -2034,7 +2073,9 @@ func retry(m *Machine, ctx context.Context, ev Event) error {
 		oneAttemptLeft = r.OneAttemptLeft
 	}
 	leftSession, refusedRun, lastRefusal := m.claim.Session, m.claim.RefusedRun(), m.claim.LastRefusal()
-	return m.revive(ctx, "retry", exemptWake(ev), true, nil, start, newSession, func() {
+	asked, direct := ev.(RequestAskedRetry)
+	session.newCodexHome = fresh && direct && (asked.By == AskedByOperator || asked.By == AskedByController)
+	return m.revive(ctx, "retry", exemptWake(ev), true, nil, start, session, func() {
 		if fresh {
 			m.log.Info("supervise: retrying in a new session", "why", why, "session", leftSession,
 				"refusedRun", refusedRun, "lastRefusal", lastRefusal)
