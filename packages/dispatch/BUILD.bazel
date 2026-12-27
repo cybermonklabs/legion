@@ -229,6 +229,16 @@ bun_test(
     script = "test:harness",
 )
 
+bun_test(
+    name = "inbox_open_press_record_test",
+    size = "small",
+    srcs = ["e2e/inbox-open-press-record.test.ts"],
+    bun_args = ["e2e/inbox-open-press-record.test.ts"],
+    data = _LANE_DATA,
+    overlay = API_GENERATED,
+    script = "test:harness",
+)
+
 _TYPECHECK_DATA = _LANE_DATA + glob([
     "**/*.test.ts",
     "**/*.test.tsx",
