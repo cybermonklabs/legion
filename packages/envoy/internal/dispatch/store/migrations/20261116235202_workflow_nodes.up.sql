@@ -9,11 +9,13 @@
 --
 -- The two tables are the priority's shape (20261112024320_priority_nodes.up.sql), which is the shape
 -- of the graph's node and tuple store, less `legacy_source_seq`: so the day that store lands, these
--- rows copy into `graph_nodes` and `graph_tuples` column for column. They carry names of their
+-- rows copy into `graph_nodes` and `graph_tuples` column for column, but for the column
+-- `plan_cancellation_answers` that 20261225092611 adds to `workflow_nodes`, whose answers
+-- 20261227072855 also keeps in `workflow_plan_cancellation_answers`. They carry names of their
 -- own, because tables named `graph_nodes` and `graph_tuples` here would collide with that store's
 -- own migration on the day it lands. The columns, the primary keys and the three read indexes are
--- the priority's exactly, which the store's test reads out of the catalogue
--- (workflowstore TestTheTablesAreThePriorityShape).
+-- the priority's exactly, but for that one column, which the store's test reads out of the
+-- catalogue (workflowstore TestTheTablesAreThePriorityShape).
 --
 -- Nothing updates a tuple and nothing deletes one. The node row is the projection of its own
 -- tuples: `attributes` holds each field of the step, written once, and the tuples hold who wrote
@@ -30,6 +32,7 @@
 -- reaches another table, and the release before this one neither reads nor writes them, so this
 -- rolls (`internal/dispatch/store/README.md`).
 -- replaces: 20261116235202_workflow_nodes.up.sql sha256:42e6c34256bc27d404f2a4263746adb5cdf8403e7a04ae2c67e950bbe3ddd8a0
+-- replaces: 20261116235202_workflow_nodes.up.sql sha256:ef0911ae8f966c616cdcdc07f473b0d20adbcbe38f8b421032667be9d5c3915c
 
 create table workflow_nodes (
   kind text not null,
