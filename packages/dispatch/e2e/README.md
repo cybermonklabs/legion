@@ -508,7 +508,8 @@ bazel query 'tests(//packages/dispatch:e2e_multiprocess)'
 ```
 
 Each target uses Bazel's declared Chromium and starts its own PostgreSQL from Bazel's declared binaries.
-The dashboard tests set up the disk stall that the read-mark test needs.
+Bazel builds the library their Chromium preloads (`:cross-build-chromium-netlink.so`) once, for these targets and the cross-build targets below.
+`//packages/dispatch:e2e_multiprocess_disk_stall` alone runs the read-mark test, whose disk stall needs a second library that the harness compiles at each start.
 
 To run the disk-stall case outside Bazel, point the harness at a local PostgreSQL installation:
 
@@ -616,19 +617,17 @@ normal preflight against that target's stack. The launcher stops the stack on ex
 Bazel start from an empty database instead.
 
 The `e2e_multiprocess_two_builds_*` targets use only the declared previous release's web app for B,
-served by this tree's server. To supply B's web app outside Bazel:
+served by this tree's server. The walk opens the search bar's answer card, which needs the stand-in
+answer model that `DISPATCH_E2E_MODELS=fake` turns on. To supply B's web app outside Bazel:
 
 ```bash
-DISPATCH_E2E_MODELS=fake DISPATCH_E2E_WEB_DIST_B=<dir>/web bun run e2e:multiprocess -- two-builds.multiprocess
+DISPATCH_E2E_MODELS=fake DISPATCH_E2E_WEB_DIST_B=<dir>/web \
+  bun run e2e:multiprocess -- two-builds.multiprocess
 ```
 
 Before any row, the spec reads the pair file by file (`e2e/two-builds-pair.ts`) and says what it is, in the log and in an annotation of each row.
 It is one build where B's web dist holds the same files with the same bytes as A's, and two builds otherwise, with each direction's witnesses: the lazily loaded files only the outgoing build of a roll holds.
 The walk and focus rows run either kind.
-The two-build targets set `DISPATCH_E2E_MODELS=fake`, so both Dispatch servers call their stack's stand-in model for the command bar.
-Each walk opts alice into the answer card and, when its page build contains the `GoingCard` chunk, opens Search with the keyboard shortcut and pauses on a question while the model reply is held.
-It waits for the answer card itself before releasing the reply, including on failure.
-A page build without that chunk still reads the project's issues; its asset assertion still covers every script and stylesheet in that build.
 The roll rows stop every process of one build under a tab of that build, and the tab then loads each of its lazy files from the process left.
 The Bazel shards require a lazy file unique to each build and fail before running Playwright if either is missing.
 Outside Bazel, where the pair lacks a witness in either direction, the retention rows use
@@ -2315,7 +2314,8 @@ which this user alone reads and no other run names; the teardown removes it. A m
 `cc` fails the run there. A run whose caller names the library in `DISPATCH_E2E_CHROMIUM_NETLINK`
 builds and removes nothing, and stops there only if it cannot read that file:
 `e2e/visual-run.sh` builds the library on the host, since its pinned Playwright image has no
-`cc`, and mounts it into the container read-only.
+`cc`, and mounts it into the container read-only, and `e2e/multiprocess-run.sh` names the one
+Bazel built.
 
 `webServer`:
 The one server `e2e/playwright.config.ts` declares itself, and it serves files: the built SPA, for the
