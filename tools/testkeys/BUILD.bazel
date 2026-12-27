@@ -5,7 +5,10 @@ go_library(
     srcs = [
         "bazel.go",
         "ci.go",
+        "cquery.go",
         "main.go",
+        "runfiles.go",
+        "source.go",
     ],
     importpath = "github.com/sjawhar/legion/tools/testkeys",
     visibility = ["//visibility:private"],
@@ -25,7 +28,24 @@ go_binary(
 go_test(
     name = "testkeys_test",
     size = "small",  # keep
-    srcs = ["ci_test.go"],
+    srcs = [
+        "captured_test.go",
+        "ci_test.go",
+        "cquery_test.go",
+        "options_test.go",
+        "runfiles_test.go",
+        "source_test.go",
+    ],
+    data = [
+        "//:.bazelrc",
+        "//:.github/actions/setup-bazel/action.yml",
+        "//:.github/actions/setup-bazel/home-rc.sh",
+        "//:.github/actions/setup-bazel/remote-cache.sh",
+        "//:.github/actions/setup-bazel/sandbox.bazelrc",
+        "//:.github/actions/setup-bazel/sandbox-rc.sh",
+        "//:.github/workflows/ci.yaml",
+        "//:.github/workflows/main-cache.yaml",
+    ],  # keep
     embed = [":testkeys_lib"],
     tools = ["go_sdk"],  # keep
     deps = [

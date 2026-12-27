@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  The test that times each streaming route waits for the Going run's stored frame before its first slow write. That write moves the test's clock past the deadline under which the frame is stored, so the stream could wait for a frame that was never written until the test target reached its limit.
+time: 2026-12-27T07:47:00Z
+custom:
+  Issue: INFRA-9109
