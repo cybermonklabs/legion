@@ -531,6 +531,7 @@ func (e *Engine) readTaskPull(ctx context.Context, tx pgx.Tx, s TaskScope, pull 
 
 type planTold struct {
 	inputs                 map[string]string
+	deliveredInput         string
 	inputRefs              map[string]string
 	implements             bool
 	implementerAt          int
@@ -708,16 +709,18 @@ func readDeliveredInspectionInput(ctx context.Context, tx pgx.Tx, records record
 	if !found || !stored.RequiresMergedNeed(w.Task, id) || !stored.TaskDelivered(need) {
 		return nil
 	}
-	pr, _, err := records.PullRequestRowOfLatestRun(ctx, tx, need.ID, need.Place)
+	pr, ran, err := records.PullRequestRowOfLatestRun(ctx, tx, need.ID, need.Place)
+	// A pull can reach the protected branch before the merger has a run.
+	if err == nil && !ran {
+		pr, err = records.PullRequestRowOfTask(ctx, tx, need.ID)
+	}
 	if err != nil {
 		return err
 	}
 	if pr == nil || !pr.MergedIntoDefaultBranch(issue, sameRepo) {
 		return nil
 	}
-	inputs := make(map[string]string, len(told.inputs)+1)
-	maps.Copy(inputs, told.inputs)
-	inputs[id], told.inputs = pr.MergeSHA, inputs
+	told.deliveredInput = pr.MergeSHA
 	return nil
 }
 
@@ -747,17 +750,25 @@ func taskBranchStanding(issue record.Issue, workPhase phase.Phase, dir Workspace
 		}
 		at.offerCopy, at.offerKind = name, readInputsOffer
 		at.offer = readInputsOpening
-		at.branchInputs = inputRevisions(needs, told.inputs)
+		if told.deliveredInput != "" {
+			at.branchInputs = fmt.Sprintf(" Input revisions: %s at `%s`.", needs[0], told.deliveredInput)
+		} else {
+			at.branchInputs = inputRevisions(needs, told.inputs)
+		}
 		if at.branchInputs != "" {
 			at.offer += " If an input commit is missing locally, fetch it with `git -C \"$LEGION_WORKSPACE\" fetch --no-tags --no-write-fetch-head --refmap= origin <revision>`." +
 				" Replace `<revision>` with the listed commit ID. Inspect the commit with `git -C \"$LEGION_WORKSPACE\" show <revision>`."
 		}
-		if slices.ContainsFunc(needs, func(id string) bool { return told.inputs[id] == "" }) {
+		if told.deliveredInput == "" && slices.ContainsFunc(needs, func(id string) bool { return told.inputs[id] == "" }) {
 			at.branchInputs += missingInputRevisions
 		}
 		at.offer += " Do not create or check out the task branch. Leave merges and pushes to the implementer."
 		if workPhase == phase.Step {
-			at.offer += " In `handoff_complete`, give `report` as JSON text with `head` set to the commit you checked."
+			if record.AttestingStep(step) {
+				at.offer += " In `handoff_complete`, give `report` as JSON text with `head` set to the commit you checked."
+			} else {
+				at.offer += " In `handoff_complete`, set `commit` to the commit you read."
+			}
 		}
 		at.offer += workingCopyEnd
 		return at, nil

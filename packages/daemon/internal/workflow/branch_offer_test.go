@@ -1,10 +1,15 @@
 package workflow
 
 import (
+	"context"
 	"strings"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
@@ -129,6 +134,47 @@ func TestAnOwnMergeKeepsTheIssueBranchDeletedUntilTheNextChange(t *testing.T) {
 	}
 	if next != given {
 		t.Fatalf("implementer on the next change got %q, want the creation offer back", next)
+	}
+}
+
+func TestAReadOnlyDependentGetsTheProtectedRevisionEvenWithoutAMergerRun(t *testing.T) {
+	t.Parallel()
+	const revision = "125cf21465d442b478990c0920819a56e0035baf"
+	for _, tc := range []struct {
+		base string
+		want bool
+	}{{"main", true}, {"release", false}} {
+		t.Run(tc.base, func(t *testing.T) {
+			t.Parallel()
+			pool, engine := migratedPool(t), textEngine()
+			issue := stepRoot(t, pool, phase.Step)
+			merge := record.TaskPlace{Kind: record.PlaceMerge}
+			seedTasks(t, pool, issue.Key, issue.Generation,
+				planTask{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"implementer"}, merges: true, state: record.TaskDone, place: merge},
+				planTask{id: "b", steps: []string{"audit"}, agents: []claim.Agent{"audit"}, needs: []string{"a"}, doesNotMerge: true, state: record.TaskRunning, place: stepPlace(1)})
+			seedTaskPRs(t, pool, issue.Key, "a")
+			pr := pullRequestsOf(t, pool, issue.Key)[44]
+			pr.Base, pr.State, pr.MergeSHA, pr.MergedAsOwn = tc.base, record.PullRequestMerged, revision, true
+			seedPR(t, pool, pr)
+			onTask(t, pool, engine, issue.Key, "b", func(ctx context.Context, tx pgx.Tx, s TaskScope) error {
+				a, _ := s.plan.TaskOf("a")
+				if _, ran, err := engine.store.PullRequestRowOfLatestRun(ctx, tx, a.ID, merge); err != nil || ran {
+					t.Fatalf("the early delivery has a merger run or unreadable state: ran=%t, err=%v", ran, err)
+				}
+				at, err := engine.standingPart(ctx, tx, s, nil, taskPull{})
+				if err != nil {
+					return err
+				}
+				brief := startTaskOf(record.WaitedStart{StartPull: record.PullRequestSnapshot{Known: true}}, s.issue, at)
+				if strings.Contains(brief, "a at `"+revision+"`") != tc.want || strings.Contains(brief, "a at `"+pr.HeadSHA+"`") {
+					t.Fatalf("dependent brief after the write to %s = %q", tc.base, brief)
+				}
+				if strings.Contains(brief, "give `report` as JSON text") {
+					t.Fatalf("the brief told the non-attesting reader to submit a report: %q", brief)
+				}
+				return nil
+			})
+		})
 	}
 }
 
