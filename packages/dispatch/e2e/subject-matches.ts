@@ -1,4 +1,3 @@
-/** Whether a NATS filter or subscription matches a subject: `*` is one token, a last `>` one or more. */
 export function subjectMatches(filter: string, subject: string): boolean {
   const filterTokens = filter.split(".");
   const tokens = subject.split(".");
