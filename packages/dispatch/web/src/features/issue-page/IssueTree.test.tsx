@@ -120,7 +120,7 @@ import {
   STATE_LINES,
 } from "./page-words";
 import { nodeLineOf, Publisher, publishedNames, publishedTree } from "./projection-fixture";
-import { FollowingReaderActsProvider } from "./reader-acts";
+import { FollowingReaderActsProvider, useFollowingReaderActs } from "./reader-acts";
 import { EditorBox, ROW_EDITOR_UNDO } from "./StagedDocument";
 import type { SlotProps } from "./slot-props";
 import { BodySlot } from "./slots/body";
@@ -409,8 +409,14 @@ interface PageHold {
   following?: string;
   location?: Location;
   navigate?: NavigateFunction;
+  readerActs?: ReturnType<typeof useFollowingReaderActs>;
   show?: (shown: boolean) => void;
   writer?: OutlineWriter;
+}
+
+function WatchedPageBody({ drawn, held }: { drawn: TreeNode; held: PageHold }): ReactNode {
+  held.readerActs = useFollowingReaderActs();
+  return <PageBody drawn={drawn} held={held} />;
 }
 
 function PageBody({ drawn, held }: { drawn: TreeNode; held: PageHold }): ReactNode {
@@ -427,6 +433,7 @@ function PageBody({ drawn, held }: { drawn: TreeNode; held: PageHold }): ReactNo
   usePublishReferenceNames(published);
   return shown ? (
     <IssueTree
+      addressActs={held.readerActs}
       addressKey={held.addressed ? held.following : undefined}
       artifacts={new Map()}
       context={new Set()}
@@ -452,10 +459,12 @@ function renderPageTree(
     address,
     comments = [],
     messages = [],
+    readerWatch = false,
   }: {
     readonly address?: string;
     readonly comments?: readonly Comment[];
     readonly messages?: readonly MessageRead[];
+    readonly readerWatch?: boolean;
   } = {}
 ) {
   const client = new QueryClient({
@@ -474,7 +483,13 @@ function renderPageTree(
             <OutlineWriterProvider issueKey={KEY} openAsks={[]}>
               <OutlineRequestProvider>
                 <IssueScope />
-                <PageBody drawn={drawn} held={held} />
+                {readerWatch ? (
+                  <FollowingReaderActsProvider>
+                    <WatchedPageBody drawn={drawn} held={held} />
+                  </FollowingReaderActsProvider>
+                ) : (
+                  <PageBody drawn={drawn} held={held} />
+                )}
               </OutlineRequestProvider>
             </OutlineWriterProvider>
           </MarginProvider>
@@ -497,6 +512,7 @@ function renderPageTree(
     },
     land: (under: string, to: Landing["to"] = "newest", mayFocus?: () => boolean) =>
       act(async () => held.writer?.land({ mayFocus, to, under: { id: under, kind: "comment" } })),
+    readerMoved: () => held.readerActs?.current?.signal.aborted,
     navigate: (to: string | number, state?: unknown) =>
       act(async () => {
         if (typeof to === "number") await held.navigate?.(to);
@@ -6220,6 +6236,72 @@ test("a reader move ends the retained opening's frame and main handoff until a r
     tree.view.unmount();
     main.remove();
     frames.restore();
+  }
+});
+
+test("a main handoff dropped before the first row's frame ends the opening it was handed to", async () => {
+  setViewport(1440);
+  const frames = framesByHand();
+  const tree = renderPageTree(twoCommentsTree(), "alice", {
+    address: `/issues/${KEY}/conversation`,
+  });
+  const { container } = tree.view;
+  const main = document.createElement("main");
+  main.tabIndex = -1;
+  container.before(main);
+  main.append(container);
+  try {
+    await frames.run();
+    act(() => (document.activeElement as HTMLElement | null)?.blur());
+    await tree.navigate("/");
+    await tree.navigate(-1);
+    act(() => focusPageMain(main, tree.arrival()));
+    expect(document.activeElement).toBe(main);
+    await act(async () => main.blur());
+    await frames.run();
+    expect(document.activeElement).toBe(document.body);
+
+    await tree.navigate("/");
+    await tree.navigate(-1);
+    act(() => focusPageMain(main, tree.arrival()));
+    await act(async () => {
+      main.dispatchEvent(new FocusEvent("focusout", { bubbles: true, relatedTarget: null }));
+    });
+    expect(document.activeElement).toBe(main);
+    await frames.run();
+    expect(focusedRow(container), "a switch to another window ended the opening").toBe("comment-1");
+  } finally {
+    tree.view.unmount();
+    main.remove();
+    frames.restore();
+  }
+});
+
+test("a question the opening unfolds after its answer is no reader's move, so the opening goes on", async () => {
+  setViewport(1440);
+  const thread = (id: string, child: TreeNode) =>
+    node({ children: [child], held: 1, id, text: `The words of ${id}.`, type: "comment" });
+  const answered = (open: boolean) =>
+    thread(
+      "comment-1",
+      node({ id: "ask-mine", question: open, text: "Yours?", type: "ask", waiting: open })
+    );
+  const page = (child: TreeNode) => node({ children: [child], id: KEY, type: "issue" });
+  const tree = renderPageTree(page(answered(true)), "alice", {
+    address: `/issues/${KEY}/conversation`,
+    readerWatch: true,
+  });
+  const { container } = tree.view;
+  await waitFor(() => expect(focusedRow(container)).toBe("ask-mine"));
+  expect(tree.readerMoved(), "the page opened as if the reader had moved").toBe(false);
+
+  for (const drawn of [page(answered(false)), page(thread("comment-0", answered(false)))]) {
+    const before = rowsFor(container, "ask-mine")[0];
+    tree.redraw(drawn);
+    await nextFrame();
+    expect(rowsFor(container, "ask-mine")[0]).not.toBe(before);
+    expect(focusedRow(container)).toBe("ask-mine");
+    expect(tree.readerMoved(), "the page took its own unfolding for the reader's move").toBe(false);
   }
 });
 
