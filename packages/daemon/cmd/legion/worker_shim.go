@@ -84,6 +84,7 @@ func runWorkerShim(ctx context.Context, cmd *cobra.Command, given workerShimFlag
 		cfg.PreparedHarness, err = preparedHarnessFile()
 		if cfg.PreparedHarness != nil {
 			defer cfg.PreparedHarness.Close()
+			cfg.HarnessReadyPath = filepath.Join(filepath.Dir(given.bootTokenFile), shimwire.HarnessReadyDir)
 		}
 	}
 	if err != nil {

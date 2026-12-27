@@ -105,7 +105,7 @@ def selection(tool, check_minimum=True, env=None):
     key = 'OMP' if tool == 'omp' else 'CLAUDE'
     version = env.get(f'LEGION_HARNESS_{key}_VERSION', '')
     digest = env.get(f'LEGION_HARNESS_{key}_SHA256', '')
-    if not version and not digest and tool == 'omp':
+    if tool == 'omp' and 'LEGION_HARNESS_OMP_VERSION' not in env and 'LEGION_HARNESS_OMP_SHA256' not in env:
         version, digest = (IMAGE_DEFAULTS / 'omp').read_text().split()
     if not re.fullmatch('[0-9a-f]{64}', digest):
         raise ValueError(f'{tool} selection requires a 64-character lowercase executable SHA-256')
@@ -150,11 +150,12 @@ def cached_executable(tool, version, digest):
     return cache_root() / tool / version / digest / tool
 
 
-def prune_cache(root, keep):
+def prune_cache(root, keep, pinned=()):
     tool = keep.name
-    others = (path for path in (root / tool).glob(f'*/*/{tool}') if path != keep and path.is_file())
+    preserve = {keep, *(cached_executable(*artifact) for artifact in pinned if artifact[0] == tool)}
+    others = (path for path in (root / tool).glob(f'*/*/{tool}') if path not in preserve and path.is_file())
     ordered = sorted(others, key=lambda path: path.stat().st_mtime_ns, reverse=True)
-    for expired in ordered[1:]:
+    for expired in ordered[1 if len(preserve) == 1 else 0:]:
         expired.unlink()
 
 
@@ -190,14 +191,20 @@ def resolve(tool, version, expected, cache_url=None, *, verify=True):
 
 class CacheServer(http.server.ThreadingHTTPServer):
     def artifacts(self):
-        file = os.environ.get('LEGION_HARNESS_CONFIG_FILE')
-        env = json.loads(Path(file).read_text()) if file else os.environ
-        artifacts = {}
-        for tool, key in (('omp', 'OMP'), ('claude', 'CLAUDE')):
-            if env.get(f'LEGION_HARNESS_{key}_VERSION'):
-                version, digest = selection(tool, check_minimum=False, env=env)
-                artifacts[artifact_path(tool, version, digest)] = tool, version, digest
-        return artifacts
+        allowed = {}
+        for name, default in (('LEGION_HARNESS_CONFIG_FILE', os.environ), ('LEGION_HARNESS_RETAIN_FILE', {})):
+            file = os.environ.get(name)
+            env = json.loads(Path(file).read_text()) if file else default
+            if file and (not isinstance(env, dict) or any(not isinstance(value, str) for value in env.values())):
+                raise ValueError('harness selection requires a JSON object of strings')
+            for tool, key in (('omp', 'OMP'), ('claude', 'CLAUDE')):
+                if f'LEGION_HARNESS_{key}_VERSION' in env or f'LEGION_HARNESS_{key}_SHA256' in env:
+                    version, digest = selection(tool, check_minimum=False, env=env)
+                    allowed[artifact_path(tool, version, digest)] = tool, version, digest
+        if (IMAGE_DEFAULTS / 'runtime').is_file() and os.environ.get('LEGION_HARNESS_REQUIRE_ROLE_OMP') != '1':
+            version, digest = selection('omp', check_minimum=False, env={})
+            allowed[artifact_path('omp', version, digest)] = 'omp', version, digest
+        return allowed
 
     def __init__(self, address):
         self.requests = threading.BoundedSemaphore(32)
@@ -251,11 +258,14 @@ class CacheRequest(http.server.BaseHTTPRequestHandler):
                     binary = resources.enter_context(open_executable(path))
                 else:
                     with self.server.fills[selected[0]]:
+                        if self.path not in self.server.artifacts():
+                            self.send_error(404)
+                            return
                         path, version, actual, cache = resolve(*selected, verify=False)
                         binary = resources.enter_context(open_executable(path))
                         os.utime(path, None)
                         if cache == 'download':
-                            prune_cache(cache_root(), path)
+                            prune_cache(cache_root(), path, self.server.artifacts().values())
             except FileNotFoundError:
                 self.send_error(404)
                 return
@@ -347,8 +357,7 @@ def main():
         if 'LEGION_HARNESS_PREPARED_FD' in os.environ and args not in (['--path'], ['--prepare-path'], ['--verify']):
             exec_prepared(tool, version, digest, args)
             return
-        key = 'OMP' if tool == 'omp' else 'CLAUDE'
-        cache_url = os.environ.get('LEGION_HARNESS_CACHE_URL') if os.environ.get(f'LEGION_HARNESS_{key}_VERSION') else None
+        cache_url = os.environ.get('LEGION_HARNESS_CACHE_URL')
         path, version, digest, cache = resolve(tool, version, digest, cache_url,
                                                verify=args not in (['--prepare-path'], ['--verify']))
         print(f'legion harness {tool}: release={version} executable_sha256={digest} cache={cache}', file=sys.stderr)

@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ompsessions"
 	"github.com/sjawhar/legion/daemon/internal/sessionproxy"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
+	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"golang.org/x/sys/unix"
 )
@@ -342,6 +343,141 @@ func TestPreparingTheReplacementLeavesTheOldProcessUntilVerifiedStart(t *testing
 		actual, err := os.ReadFile(processExecutable("/proc", process))
 		return err == nil && sha256.Sum256(actual) == sha256.Sum256(body)
 	})
+}
+
+//nolint:paralleltest // sessionDatabaseAt sets PGPASSWORD for this process.
+func TestAStoppedHarnessIsRecoveredFromItsRunningExecutable(t *testing.T) {
+	for _, fault := range []string{"startup", "socket", "credential"} {
+		t.Run(fault, func(t *testing.T) { recoverStoppedHarness(t, fault) })
+	}
+}
+
+func recoverStoppedHarness(t *testing.T, fault string) {
+	t.Helper()
+	if err := helperCopyRefusal(); err != nil {
+		t.Fatal(err)
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	sleep, err := exec.LookPath("sleep")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	helper, cache := filepath.Join(dir, "helper"), filepath.Join(dir, "cache")
+	if err := os.WriteFile(helper, []byte(fmt.Sprintf("#!/bin/sh\nprintf '%%s\\n' %q\n", cache)), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	dsn := testdb.PlainDatabase(t, "legion_harness_recovery")
+	database, dialer := sessionDatabaseAt(t, dsn)
+	file := filepath.Join(dir, "dsn")
+	if err := os.WriteFile(file, []byte(dsn), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	g := claudeRigOn(t, newSessionRig(t, Config{harnessRuntime: helper, StopGrace: time.Second,
+		SessionDatabase: database, SessionDialer: dialer.build}), file)
+	if _, err := ompsessions.Import(t.Context(), g.conn, g.transcript, []byte("{}\n"), time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	prepare := func(id, source, version string, generation uint64) shimwire.HarnessIdentity {
+		t.Helper()
+		data, err := os.ReadFile(source)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(cache, data, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		h := shimwire.HarnessIdentity{Tool: "omp", Version: version, SHA256: fmt.Sprintf("%x", sha256.Sum256(data))}
+		if got := g.answer(shimwire.LauncherPrepareHarness{ID: id, Generation: generation, Harness: h, Env: h.Environment()}).(shimwire.LauncherPrepareHarnessResult); !got.OK {
+			t.Fatalf("prepare: %+v", got)
+		}
+		return h
+	}
+	start := func(generation uint64, prepared string, h shimwire.HarnessIdentity) shimwire.LauncherStart {
+		return shimwire.LauncherStart{ID: fmt.Sprint(generation), Generation: generation, Argv: []string{exe, shimArgument},
+			PreparedHarness: prepared, ResumeFile: g.transcript, Files: map[string]string{"boot": fmt.Sprint(generation)},
+			Env: append(h.Environment(), peerPlanEnv+`={"Sleep":true}`, ompsessions.StorageVariable+"="+ompsessions.SQLStorage,
+				ompsessions.DSNFileVariable+"="+filepath.Join(g.generationDir(generation), ompsessions.DSNFileName))}
+	}
+	prior := prepare("first", sleep, "1.2.3", 1)
+	if got := g.start(start(1, "first", prior)); !got.OK {
+		t.Fatalf("initial start: %+v", got)
+	}
+	running := func() bool {
+		if g.latest.Child == nil {
+			return false
+		}
+		table, err := memoryguard.Scan("/proc")
+		if err != nil {
+			return false
+		}
+		for _, agent := range table.Children(g.latest.Child.PID) {
+			if agent.Exe == harnessMemfdPrefix+prior.SHA256+harnessMemfdSuffix {
+				return true
+			}
+		}
+		return false
+	}
+	testwait.Eventually(t, "serving executable to start", running)
+	failed := prepare("next", "/usr/bin/false", "1.2.4", 2)
+	candidate := start(2, "next", failed)
+	candidate.Replace = &shimwire.LauncherStop{ID: "retire", Generation: 1, GraceMs: 1000}
+	var reason string
+	switch fault {
+	case "socket":
+		candidate.Files[ompsessions.SocketName] = "occupied"
+		reason = "sessionproxy: activate"
+	case "credential":
+		writeHosts(t, g.generationDir(1), "ghs_fixture", "implement")
+		candidate.GitHubCredential = credentialFor("ghs_fixture", 3*time.Second)
+		candidate.Env = append(candidate.Env, "LEGION_GH_OWNERS_DIR="+g.generationDir(1))
+		reason = "credential changed"
+	case "startup":
+		candidate.AgentExecutable = shimwire.DefaultOMPExecutable
+		reason = "role exited"
+	}
+	got := g.start(candidate)
+	if got.OK || !strings.Contains(got.Error, reason) || got.Recovery == nil || got.Recovery.StoppedGeneration != 1 || got.Recovery.Harness != prior {
+		t.Fatalf("late startup failure: %+v", got)
+	}
+	for _, generation := range []uint64{1, 2} {
+		if _, err := os.Lstat(g.generationDir(generation)); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("generation %d left a credential or session socket: %v", generation, err)
+		}
+	}
+	if err := os.Remove(cache); err != nil {
+		t.Fatal(err)
+	}
+	_ = g.rig.conn.Close()
+	g.accept()
+	if replay := g.start(candidate); replay.Recovery == nil || *replay.Recovery != *got.Recovery {
+		t.Fatalf("replay after reconnect: %+v", replay)
+	}
+	wrong := start(3, got.Recovery.ID, prior)
+	wrong.ID, wrong.ResumeFile = "wrong-session", g.transcript+".other"
+	if refused := g.start(wrong); refused.OK || !strings.Contains(refused.Error, "prepared session") {
+		t.Fatalf("recovery bound to a different transcript: %+v", refused)
+	}
+	if result := g.start(start(3, got.Recovery.ID, prior)); !result.OK {
+		t.Fatalf("recovery: %+v", result)
+	}
+	testwait.Eventually(t, "held executable to resume offline", running)
+	if _, err := os.Stat(filepath.Join(g.generationDir(3), ompsessions.SocketName)); err != nil {
+		t.Fatalf("the recovered role has no session socket: %v", err)
+	}
+	if got, ok := g.row(g.transcript); !ok || got != "{}\n" {
+		t.Fatalf("the serving transcript changed during recovery: %q, present=%v", got, ok)
+	}
+	if data, err := os.ReadFile(filepath.Join(g.generationDir(3), "boot")); err != nil || string(data) != "3" {
+		t.Fatalf("recovery credential: %q, %v", data, err)
+	}
+	g.stop(3)
+	if result := g.start(start(4, got.Recovery.ID, prior)); result.OK {
+		t.Fatal("the recovery was usable twice")
+	}
 }
 
 func TestACommittedPreparedStartFinishesAfterADaemonReconnect(t *testing.T) {

@@ -953,6 +953,27 @@ func TestOMPIsSpawnedOnlyAfterTheHelloAck(t *testing.T) {
 	}
 }
 
+func TestReplacementSignalsReadinessOnlyAfterTheAgentIsReady(t *testing.T) {
+	t.Parallel()
+	path := socketPath(t)
+	daemon := listen(t, path)
+	child := scripted(t, modelA, "ready")
+	cfg := config(t, path, child)
+	cfg.HarnessReadyPath = filepath.Join(t.TempDir(), shimwire.HarnessReadyDir)
+	run(t, cfg, newClock())
+	p := daemon.accept(t)
+	p.expectHello(t)
+	if _, err := os.Stat(cfg.HarnessReadyPath); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("ready before the boot credential was accepted: %v", err)
+	}
+	p.send(t, shimwire.HelloAck{})
+	p.expectRaw(t, "fake_ready")
+	p.expectRaw(t, "ready")
+	if info, err := os.Stat(cfg.HarnessReadyPath); err != nil || !info.IsDir() {
+		t.Fatalf("the launcher received no readiness signal: %v", err)
+	}
+}
+
 const theTag = "leak-check-v15"
 
 var installedFiles = map[string]string{

@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claudelaunch"
+	"github.com/sjawhar/legion/daemon/internal/memoryguard"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
@@ -58,6 +59,20 @@ func selectedHarness(tool string, env []string) (shimwire.HarnessIdentity, error
 	return shimwire.HarnessIdentity{}, nil
 }
 
+func requireRoleOMP(defaultOMP *shimwire.HarnessIdentity, tool string, env []string) error {
+	if defaultOMP == nil || tool != "omp" || os.Getenv("LEGION_HARNESS_REQUIRE_ROLE_OMP") != "1" {
+		return nil
+	}
+	omp, err := selectedHarness("omp", env)
+	if err != nil {
+		return err
+	}
+	if omp.Tool == "" {
+		return errors.New("this worker requires an explicit Oh My Pi version and executable SHA-256")
+	}
+	return nil
+}
+
 func startHarnessTool(env []string) string {
 	if shimwire.EnvValue(env, claudelaunch.SessionVariable) != "" {
 		return "claude"
@@ -69,6 +84,100 @@ type preparedHarness struct {
 	request shimwire.LauncherPrepareHarness
 	file    *os.File
 	info    os.FileInfo
+	resume  harnessResume
+}
+
+type harnessResume struct {
+	file, id, claude string
+}
+
+func harnessResumeOf(command shimwire.LauncherStart) harnessResume {
+	return harnessResume{
+		file: command.ResumeFile, id: command.ResumeSession,
+		claude: shimwire.EnvValue(command.Env, claudelaunch.SessionVariable),
+	}
+}
+
+func (m *manager) runningHarness(active *child) *memoryguard.Process {
+	proc := peerProc
+	table, err := memoryguard.Scan(proc)
+	if err != nil {
+		return nil
+	}
+	init, ok := table.Get(active.pid)
+	if !ok {
+		return nil
+	}
+	exe, err := m.cfg.ownExecutable()
+	if err != nil {
+		return nil
+	}
+	shim := init
+	if !isShim(exe, init) {
+		shim = roleShim(table, init, exe)
+	}
+	if shim == nil {
+		return nil
+	}
+	return preparedRoleAgent(table, shim, exe, proc, active.harness)
+}
+
+func (m *manager) awaitHarness(ctx context.Context, active *child, mark startMark, waitReady bool) error {
+	bounded, cancel := context.WithTimeout(ctx, time.Minute)
+	defer cancel()
+	tick := time.NewTicker(100 * time.Millisecond)
+	defer tick.Stop()
+	for {
+		if waitReady {
+			info, err := os.Lstat(filepath.Join(active.dir, shimwire.HarnessReadyDir))
+			if err != nil && !errors.Is(err, os.ErrNotExist) {
+				return err
+			}
+			waitReady = err != nil || !info.IsDir()
+		}
+		if !waitReady && m.runningHarness(active) != nil {
+			return nil
+		}
+		select {
+		case <-active.done:
+			return errors.New("the role exited before the prepared executable was ready")
+		case <-bounded.Done():
+			return fmt.Errorf("waiting for the prepared executable to become ready: %w", bounded.Err())
+		case <-mark.stopped:
+			return errors.New("the prepared generation was stopped before its executable started")
+		case <-tick.C:
+		}
+	}
+}
+
+func (m *manager) holdServingHarness(active *child, candidate shimwire.LauncherStart, resume harnessResume) *preparedHarness {
+	if active.harness == nil || resume.file == "" && resume.id == "" || candidate.Generation == ^uint64(0) {
+		return nil
+	}
+	if active.harness.request.Harness.Tool != startHarnessTool(candidate.Env) ||
+		active.resume.file != "" && active.resume.file != candidate.ResumeFile ||
+		active.resume.claude != "" && active.resume.claude != resume.claude {
+		return nil
+	}
+	agent := m.runningHarness(active)
+	if agent == nil {
+		return nil
+	}
+	file, err := os.Open(processExecutable(peerProc, agent.PID))
+	if err != nil {
+		return nil
+	}
+	info, err := file.Stat()
+	if err != nil || !os.SameFile(info, active.harness.info) {
+		_ = file.Close()
+		return nil
+	}
+	return &preparedHarness{
+		request: shimwire.LauncherPrepareHarness{
+			ID: randomID(), Generation: candidate.Generation + 1, Harness: active.harness.request.Harness,
+		},
+		file: file, info: info, resume: resume,
+	}
 }
 
 func (p *preparedHarness) close() {
@@ -89,6 +198,9 @@ func (m *manager) prepareHarness(ctx context.Context, command shimwire.LauncherP
 		return nil, answer
 	}
 	if err := command.Validate(); err != nil {
+		return refuse(err)
+	}
+	if err := requireRoleOMP(defaultOMP, command.Harness.Tool, command.Env); err != nil {
 		return refuse(err)
 	}
 	selected, _ := selectedHarness(command.Harness.Tool, command.Env)
@@ -141,6 +253,9 @@ func withoutHarnessSelection(env []string) []string {
 func (p *preparedHarness) checkStart(command shimwire.LauncherStart) error {
 	if p == nil || command.PreparedHarness != p.request.ID || command.Generation != p.request.Generation {
 		return errors.New("the launcher holds no matching harness preparation for this generation")
+	}
+	if p.resume != (harnessResume{}) && (p.resume != harnessResumeOf(command) || command.Replace != nil) {
+		return errors.New("the recovery start does not name the prepared session")
 	}
 	tool := startHarnessTool(command.Env)
 	want, err := selectedHarness(tool, command.Env)

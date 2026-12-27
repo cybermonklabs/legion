@@ -2062,6 +2062,18 @@ func (m *Machine) launchTries(ctx context.Context, l launchTry, granted *podGran
 			preserved.Previous.Sandbox.Generation == l.serving.Locator.Sandbox.Generation {
 			return m.keepHarnessServing(ctx, &l, err)
 		}
+		var recovery *runtime.HarnessStartRecovery
+		if starting.Err() == nil && l.serving != nil && errors.As(err, &recovery) && recovery.Claim == l.serving.Token &&
+			recovery.PodUID != "" && recovery.PodUID == locatorPod(l.serving.Locator) && recovery.FailedGeneration == m.claim.Generation &&
+			recovery.Receipt.StoppedGeneration == l.serving.Generation {
+			m.retireHarnessServing(ctx, &l)
+			m.claim.LastStartFailure, m.claim.LastStartFailureAt = storetext.FarSideError(err.Error()), m.deps.Clock.Now()
+			m.logFarSideError(ctx, slog.LevelWarn, "supervise: the replacement failed after stop, resuming the session with its previous executable", err,
+				"generation", m.claim.Generation, "version", recovery.Receipt.Harness.Version)
+			l.harnessContext = func(ctx context.Context) context.Context { return runtime.WithHarnessRecovery(ctx, recovery) }
+			l.charged, l.stopFirst = false, false
+			continue
+		}
 		m.retireHarnessServing(ctx, &l)
 		if starting.Err() != nil {
 			if !stopAsked {
@@ -2534,6 +2546,10 @@ const (
 	wayNone        resumeWay = "none"
 )
 
+func keepRecordedSession(ctx context.Context, err error) bool {
+	return runtime.HarnessRecoveryFrom(ctx) != nil || errors.As(err, new(*runtime.HarnessStartPreserved)) || errors.As(err, new(*runtime.HarnessStartRecovery))
+}
+
 func preserveServingBeforeStart(serving *Claim, err error) error {
 	if serving == nil || serving.Locator == nil || serving.Locator.Sandbox == nil {
 		return err
@@ -2548,7 +2564,11 @@ func (m *Machine) start(ctx context.Context, token string, serving *Claim) (runt
 	if err != nil {
 		return runtime.Locator{}, wayNone, ghrepo.Repository{}, preserveServingBeforeStart(serving, err)
 	}
+	recovering := runtime.HarnessRecoveryFrom(ctx) != nil
 	if m.claim.SessionFile == "" && m.claim.Session == "" {
+		if recovering {
+			return runtime.Locator{}, wayNone, spec.Repository, errors.New("the recorded session is missing during harness recovery")
+		}
 		loc, err := m.spawn(ctx, spec)
 		return loc, wayNone, spec.Repository, err
 	}
@@ -2562,7 +2582,7 @@ func (m *Machine) start(ctx context.Context, token string, serving *Claim) (runt
 	recorded := worksession.Launch{Backend: string(m.claim.recordedSessionBackend()), Role: string(m.claim.SessionRun.Role)}
 	next := worksession.Launch{Backend: string(backend), Role: string(spec.Role)}
 	if change := worksession.ChangeOfLaunch(recorded, next, claude); change != "" {
-		if serving != nil {
+		if serving != nil || recovering {
 			return runtime.Locator{}, wayNone, spec.Repository, preserveServingBeforeStart(serving,
 				errors.New("the selected harness cannot change the backend or role of a live recorded session"))
 		}
@@ -2572,7 +2592,7 @@ func (m *Machine) start(ctx context.Context, token string, serving *Claim) (runt
 	}
 	switch {
 	case m.claim.SessionFile == "" && claude:
-		if serving != nil {
+		if serving != nil || recovering {
 			return runtime.Locator{}, wayNone, spec.Repository, preserveServingBeforeStart(serving,
 				errors.New("the selected Claude Code replacement must keep the live session's recorded transcript"))
 		}
@@ -2581,7 +2601,7 @@ func (m *Machine) start(ctx context.Context, token string, serving *Claim) (runt
 		return m.resumeByID(ctx, token, spec, serving)
 	}
 	if profile := spec.RoleProfile(); claude && profile != launched {
-		if serving != nil {
+		if serving != nil || recovering {
 			return runtime.Locator{}, wayNone, spec.Repository, preserveServingBeforeStart(serving,
 				errors.New("the selected Claude Code replacement must keep the live session's role profile"))
 		}
@@ -2591,7 +2611,7 @@ func (m *Machine) start(ctx context.Context, token string, serving *Claim) (runt
 	spec.ResumeSessionFile, spec.ResumeSessionID = m.claim.SessionFile, m.claim.Session
 	loc, err := m.deps.Runtime.Resume(ctx, m.previous, spec)
 	switch {
-	case errors.As(err, new(*runtime.HarnessStartPreserved)):
+	case keepRecordedSession(ctx, err):
 		return loc, wayFile, spec.Repository, err
 	case errors.Is(err, runtime.ErrSessionFileMissing):
 		return m.startFresh(ctx, token, SessionLossGone, err)
@@ -2608,7 +2628,7 @@ func (m *Machine) resumeByID(ctx context.Context, token string, spec runtime.Spa
 	spec.ResumeSession = m.claim.Session
 	loc, err := m.deps.Runtime.Resume(ctx, m.previous, spec)
 	switch {
-	case errors.As(err, new(*runtime.HarnessStartPreserved)):
+	case keepRecordedSession(ctx, err):
 		return loc, wayID, spec.Repository, err
 	case errors.Is(err, runtime.ErrSessionFileMissing):
 		return m.startFresh(ctx, token, SessionLossGone, err)
@@ -2625,7 +2645,7 @@ func (m *Machine) resumeByID(ctx context.Context, token string, spec runtime.Spa
 	}
 	spec.ResumeSession, spec.ResumeByAgent = m.claim.Session, true
 	loc, err = m.deps.Runtime.Resume(ctx, m.previous, spec)
-	if errors.Is(err, runtime.ErrResumeDirectoryUnknown) && !errors.As(err, new(*runtime.HarnessStartPreserved)) {
+	if errors.Is(err, runtime.ErrResumeDirectoryUnknown) && !keepRecordedSession(ctx, err) {
 		return m.startFresh(ctx, token, SessionLossResumeDirectoryUnknown, err)
 	}
 	if err != nil {

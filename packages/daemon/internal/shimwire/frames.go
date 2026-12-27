@@ -371,12 +371,19 @@ func (r SessionRefusal) Error() string {
 }
 
 type LauncherStartResult struct {
-	ID                  string         `json:"id"`
-	OK                  bool           `json:"ok"`
-	RunningGeneration   uint64         `json:"runningGeneration,omitempty"`
-	Error               string         `json:"error,omitempty"`
-	Session             SessionRefusal `json:"session,omitempty"`
-	PreservedGeneration uint64         `json:"preservedGeneration,omitempty"`
+	ID                  string                   `json:"id"`
+	OK                  bool                     `json:"ok"`
+	RunningGeneration   uint64                   `json:"runningGeneration,omitempty"`
+	Error               string                   `json:"error,omitempty"`
+	Session             SessionRefusal           `json:"session,omitempty"`
+	PreservedGeneration uint64                   `json:"preservedGeneration,omitempty"`
+	Recovery            *LauncherHarnessRecovery `json:"recovery,omitempty"`
+}
+
+type LauncherHarnessRecovery struct {
+	ID                string          `json:"id"`
+	StoppedGeneration uint64          `json:"stoppedGeneration"`
+	Harness           HarnessIdentity `json:"harness"`
 }
 
 type LauncherStop struct {

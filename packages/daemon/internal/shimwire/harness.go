@@ -13,6 +13,7 @@ const (
 	PreparedHarnessFD                = 3
 	RoleInitHarnessFD                = 4
 	PreparedHarnessFDVariable        = "LEGION_HARNESS_PREPARED_FD"
+	HarnessReadyDir                  = ".harness-ready"
 	HarnessConfigFileVariable        = "LEGION_HARNESS_CONFIG_FILE"
 	HarnessReceiptPrefix             = "legion harness verified: "
 	HarnessRuntimeExecutable         = "/opt/legion/bin/harness-runtime"

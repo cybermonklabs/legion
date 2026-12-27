@@ -292,6 +292,7 @@ func newManagers(cfg Config, guard *pidGuard) ([]*manager, error) {
 
 func (m *manager) serveUntil(ctx context.Context, address string) error {
 	defer func() { m.prepared.close() }()
+	defer func() { m.recovery.close() }()
 	clk := m.clock
 	if clk == nil {
 		clk = clock.Real()
@@ -342,6 +343,7 @@ func (m *manager) serve(ctx context.Context, address string) (acknowledged bool,
 	if err != nil {
 		return false, fmt.Errorf("read the runtime image's default harness: %w", err)
 	}
+	m.defaultOMP = defaultOMP
 	hello := shimwire.LauncherHello{
 		Token: m.token, Sandbox: m.cfg.Sandbox, Role: m.role, PodUID: m.cfg.PodUID, LauncherID: m.launcherID, CredentialWait: true,
 		ResumesBySession: true, ReadsWorkspace: true, ActsAfterGiveUp: true,
@@ -417,16 +419,30 @@ func (m *manager) serve(ctx context.Context, address string) (acknowledged bool,
 				p.close()
 				m.prepared = nil
 			}
+			if p := m.recovery; p != nil && p.request.ID == command.ID && p.request.Generation == command.Generation {
+				p.close()
+				m.recovery = nil
+			}
 			answer = shimwire.LauncherPrepareHarnessResult{ID: command.ID, OK: true}
 		case shimwire.LauncherStart:
-			result := m.startPrepared(ctx, command, next.mark, m.prepared)
-			m.mu.Lock()
-			handed := m.child != nil && m.child.harness == m.prepared
-			m.mu.Unlock()
-			if !handed {
-				m.prepared.close()
+			prepared := m.prepared
+			if m.recovery != nil && command.PreparedHarness == m.recovery.request.ID {
+				prepared = m.recovery
 			}
-			m.prepared = nil
+			result := m.startPrepared(ctx, command, next.mark, prepared)
+			m.mu.Lock()
+			handed := m.child != nil && m.child.harness == prepared
+			m.mu.Unlock()
+			if prepared != nil && prepared == m.recovery {
+				if handed || result.OK {
+					m.recovery = nil
+				}
+			} else if !handed {
+				prepared.close()
+			}
+			if prepared == m.prepared {
+				m.prepared = nil
+			}
 			answer = result
 			commands.answered(command.Generation, next.mark)
 		case shimwire.LauncherStop:
@@ -708,6 +724,7 @@ type child struct {
 	pid        int
 	agent      string
 	harness    *preparedHarness
+	resume     harnessResume
 	process    *os.Process
 	dir        string
 	status     *os.File
@@ -754,6 +771,8 @@ type manager struct {
 	lastStop           uint64
 	requests           map[string]request
 	prepared           *preparedHarness
+	defaultOMP         *shimwire.HarnessIdentity
+	recovery           *preparedHarness
 	credentialRead     func(matched bool)
 	childStarting      func(mark startMark)
 	frameDecoded       func(frame shimwire.Frame)
@@ -849,6 +868,11 @@ func (m *manager) startPrepared(ctx context.Context, command shimwire.LauncherSt
 	}
 	body, _ := json.Marshal(command)
 	replacementCommitted := false
+	resume := harnessResumeOf(command)
+	var recovery *preparedHarness
+	var stoppedGeneration uint64
+	oldStopped := false
+	defer func() { recovery.close() }()
 	refuse := func(cause error) shimwire.LauncherStartResult {
 		result := shimwire.LauncherStartResult{ID: command.ID, Error: cause.Error()}
 		if !replacementCommitted && command.PreparedHarness != "" && command.Replace != nil {
@@ -857,6 +881,13 @@ func (m *manager) startPrepared(ctx context.Context, command shimwire.LauncherSt
 				result.PreservedGeneration = current.generation
 			}
 			m.mu.Unlock()
+		}
+		if oldStopped && recovery != nil {
+			result.Recovery = &shimwire.LauncherHarnessRecovery{
+				ID: recovery.request.ID, StoppedGeneration: stoppedGeneration, Harness: recovery.request.Harness,
+			}
+			m.recovery.close()
+			m.recovery, recovery = recovery, nil
 		}
 		for _, kind := range []shimwire.SessionRefusal{shimwire.SessionGone, shimwire.SessionStoreUnreachable} {
 			if errors.Is(cause, kind) {
@@ -879,6 +910,9 @@ func (m *manager) startPrepared(ctx context.Context, command shimwire.LauncherSt
 		return result
 	}
 	m.mu.Unlock()
+	if err := requireRoleOMP(m.defaultOMP, startHarnessTool(command.Env), command.Env); err != nil {
+		return refuse(err)
+	}
 	if command.PreparedHarness == "" {
 		prepared = nil
 	}
@@ -996,11 +1030,21 @@ func (m *manager) startPrepared(ctx context.Context, command shimwire.LauncherSt
 		if err := mark.harnessStartAllowed(); err != nil {
 			return abandon(err)
 		}
+		recovery = m.holdServingHarness(current, command, resume)
+		if (current.harness != nil || resume.file != "" || resume.id != "") && recovery == nil {
+			return abandon(errors.New("the earlier generation's actual executable could not be established for recovery"))
+		}
 		replacementCommitted = true
 		// A daemon reconnect can replay the result once the old process stops.
 		mark.connectionEnded = nil
-		if err := m.endGeneration(current, time.Duration(command.Replace.GraceMs)*time.Millisecond); err != nil {
-			return abandon(err)
+		stopErr := m.endGeneration(current, time.Duration(command.Replace.GraceMs)*time.Millisecond)
+		select {
+		case <-current.done:
+			oldStopped, stoppedGeneration = true, current.generation
+		default:
+		}
+		if stopErr != nil {
+			return abandon(stopErr)
 		}
 	}
 	if prepared != nil && keeper != nil {
@@ -1044,8 +1088,13 @@ func (m *manager) startPrepared(ctx context.Context, command shimwire.LauncherSt
 		refusal = errors.New("the launcher's container is stopping; no generation starts")
 	} else if command.Generation <= m.lastStop {
 		refusal = fmt.Errorf("generation %d was stopped", command.Generation)
-	} else if command.GitHubCredential != nil && !replacementCommitted {
-		refusal = m.credentialEnded(command.Generation, *command.GitHubCredential, mark)
+	} else if credential := command.GitHubCredential; credential != nil {
+		if !replacementCommitted {
+			refusal = m.credentialEnded(command.Generation, *credential, mark)
+		}
+		if refusal == nil && prepared != nil && !m.hasCredential(env, *credential) {
+			refusal = errors.New("the role's GitHub credential changed before the prepared start")
+		}
 	}
 	if refusal == nil && prepared != nil {
 		refusal = mark.harnessStartAllowed()
@@ -1061,6 +1110,7 @@ func (m *manager) startPrepared(ctx context.Context, command shimwire.LauncherSt
 	started = true
 	active := &child{generation: command.Generation, pid: process.cmd.Process.Pid, agent: agent, process: process.cmd.Process, dir: dir, status: process.status, output: process.output, proxy: proxy, keeper: keeper, done: make(chan struct{})}
 	active.harness = prepared
+	active.resume = harnessResumeOf(command)
 	if m.namespaced && m.cfg.MicroVM {
 		user, err := holdRoleNamespace(active.pid)
 		if err != nil {
@@ -1077,11 +1127,27 @@ func (m *manager) startPrepared(ctx context.Context, command shimwire.LauncherSt
 		active.user = user
 	}
 	m.child = active
-	result := shimwire.LauncherStartResult{ID: command.ID, OK: true, RunningGeneration: command.Generation}
-	m.requests[command.ID] = request{body: body, result: result}
 	m.mu.Unlock()
 	go keeper.run()
 	go m.wait(process.cmd, active)
+	if recovery != nil || prepared != nil && prepared.resume != (harnessResume{}) {
+		if err := m.awaitHarness(ctx, active, mark, command.AgentExecutable != ""); err != nil {
+			select {
+			case <-active.done:
+				_ = m.state()
+			default:
+				err = errors.Join(err, m.endGeneration(active, m.cfg.StopGrace))
+				select {
+				case <-active.done:
+				default:
+					oldStopped = false
+				}
+			}
+			return refuse(err)
+		}
+	}
+	result := shimwire.LauncherStartResult{ID: command.ID, OK: true, RunningGeneration: command.Generation}
+	m.remember(command.ID, body, result)
 	_ = m.state()
 	return result
 }
@@ -1141,9 +1207,14 @@ func (m *manager) credentialEnded(generation uint64, want shimwire.LauncherGitHu
 	return nil
 }
 
+func (m *manager) hasCredential(env []string, want shimwire.LauncherGitHubCredential) bool {
+	dir := filepath.Join(m.ghRoot(env), filepath.Dir(filepath.FromSlash(want.HostsFile)))
+	token, err := ghconfig.DirToken(dir)
+	return err == nil && shimwire.GitHubTokenDigest(token) == want.TokenDigest
+}
+
 func (m *manager) awaitGitHubCredential(ctx context.Context, env []string, generation uint64, want shimwire.LauncherGitHubCredential,
 	mark startMark) error {
-	dir := filepath.Join(m.ghRoot(env), filepath.Dir(filepath.FromSlash(want.HostsFile)))
 	ended := func() error {
 		if err := m.credentialEnded(generation, want, mark); err != nil {
 			return err
@@ -1165,8 +1236,7 @@ func (m *manager) awaitGitHubCredential(ctx context.Context, env []string, gener
 		if err := ended(); err != nil {
 			return err
 		}
-		token, err := ghconfig.DirToken(dir)
-		matched := err == nil && shimwire.GitHubTokenDigest(token) == want.TokenDigest
+		matched := m.hasCredential(env, want)
 		if matched {
 			if err := ended(); err != nil {
 				return err

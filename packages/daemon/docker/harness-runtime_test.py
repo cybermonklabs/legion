@@ -120,6 +120,47 @@ class HarnessRuntime(unittest.TestCase):
             self.assertFalse(paths[0].exists())
             self.assertFalse(paths[1].exists())
 
+    def test_image_default_uses_the_shared_cache_without_an_operator_selection(self):
+        runtime = runpy.run_path(str(SCRIPT))['main']
+        version = '18.18.6'
+        data = executable(version)
+        digest = hashlib.sha256(data).hexdigest()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / 'omp').write_text(f'{version} {digest}\n')
+            (root / 'min-omp').write_text(version)
+            (root / 'runtime').touch()
+            with patch.dict(runtime.__globals__, IMAGE_DEFAULTS=root), patch.dict(os.environ, {
+                    'LEGION_HARNESS_CACHE_DIR': str(root / 'cache'),
+                    'LEGION_HARNESS_OMP_MIRROR': 'http://127.0.0.1:1',
+            }, clear=True):
+                cached = runtime.__globals__['cached_executable']('omp', version, digest)
+                cached.parent.mkdir(parents=True)
+                cached.write_bytes(data)
+                with runtime.__globals__['CacheServer'](('127.0.0.1', 0)) as server:
+                    thread = threading.Thread(target=server.serve_forever)
+                    thread.start()
+                    try:
+                        env = dict(os.environ, LEGION_HARNESS_CACHE_DIR=str(root / 'fresh'),
+                                   LEGION_HARNESS_CACHE_URL=f'http://127.0.0.1:{server.server_port}')
+                        client = ("import runpy, sys, pathlib; main = runpy.run_path(sys.argv[1])['main']; "
+                                  "main.__globals__['IMAGE_DEFAULTS'] = pathlib.Path(sys.argv[2]); "
+                                  "sys.argv[1:] = ['omp', '--path']; main()")
+                        result = subprocess.run([sys.executable, '-c', client, SCRIPT, root], env=env,
+                                                text=True, capture_output=True, timeout=10)
+                        self.assertEqual(result.returncode, 0, result.stderr)
+                        self.assertIn('cache=regional-hit', result.stderr)
+                        self.assertEqual(Path(result.stdout.strip()).read_bytes(), data)
+                        for field in ('VERSION', 'SHA256'):
+                            incomplete = dict(env, **{f'LEGION_HARNESS_OMP_{field}': ''})
+                            refused = subprocess.run([sys.executable, '-c', client, SCRIPT, root], env=incomplete,
+                                                     text=True, capture_output=True, timeout=10)
+                            self.assertNotEqual(refused.returncode, 0, refused.stderr)
+                            self.assertEqual(refused.stdout, '')
+                    finally:
+                        server.shutdown()
+                        thread.join()
+
     def test_fetch_reuse_and_rollback(self):
         floor = '18.18.6-sami.20261225-051717'
         next_version = '18.18.6-sami.20261226-171551'
@@ -195,8 +236,11 @@ class HarnessRuntime(unittest.TestCase):
                     }))
                     staged.replace(selected)
                 select(floor, digest)
+                retained = Path(tmp) / 'retained.json'
+                retained.write_bytes(selected.read_bytes())
                 with patch.dict(os.environ, LEGION_HARNESS_CONFIG_FILE=str(selected),
-                                LEGION_HARNESS_OMP_MIRROR=mirror, LEGION_HARNESS_CACHE_DIR=str(Path(tmp) / 'regional')):
+                                LEGION_HARNESS_RETAIN_FILE=str(retained), LEGION_HARNESS_OMP_MIRROR=mirror,
+                                LEGION_HARNESS_CACHE_DIR=str(Path(tmp) / 'regional')):
                     with cache_server(('127.0.0.1', 0)) as regional:
                         regional_thread = threading.Thread(target=regional.serve_forever)
                         regional_thread.start()
@@ -228,16 +272,26 @@ class HarnessRuntime(unittest.TestCase):
                             next_worker = launch(next_version, cache=str(Path(tmp) / 'next'), cache_url=endpoint)
                             self.assertEqual(next_worker.returncode, 0, next_worker.stderr)
                             self.assertIn('cache=download', next_worker.stderr)
+                            unusable = ['18.18.7', '18.18.8']
+                            for version in unusable:
+                                invalid = f'release {version} cannot execute'.encode()
+                                bad_digest = hashlib.sha256(invalid).hexdigest()
+                                upstream[version] = release(version, invalid)
+                                select(version, bad_digest)
+                                failed = launch(version, digest=bad_digest, cache=str(Path(tmp) / version), cache_url=endpoint)
+                                self.assertIn('Exec format error', failed.stderr)
+                                self.assertNotEqual(failed.returncode, 0)
+                            expected_fetches = [floor, next_version, *unusable]
                             upstream.clear()
                             warm = fresh(7)
                             self.assertEqual(warm.returncode, 0, warm.stderr)
                             self.assertIn('cache=regional-hit', warm.stderr)
-                            self.assertEqual(requests, [floor, next_version])
+                            self.assertEqual(requests, expected_fetches)
                             select(floor, digest)
                             rolled_back = fresh(8)
                             self.assertEqual(rolled_back.returncode, 0, rolled_back.stderr)
                             self.assertIn('cache=regional-hit', rolled_back.stderr)
-                            self.assertEqual(requests, [floor, next_version])
+                            self.assertEqual(requests, expected_fetches)
                             self.assertIn('cache=local-hit', fresh(7).stderr)
                         finally:
                             regional.shutdown()

@@ -550,7 +550,14 @@ func (d *launchers) start(ctx context.Context, token claim.Token, session *launc
 				Cause:    startRefusal{token: token, generation: command.Generation, reason: result.Error, session: result.Session},
 			}
 		}
-		return startRefusal{token: token, generation: command.Generation, reason: result.Error, session: result.Session}
+		refused := startRefusal{token: token, generation: command.Generation, reason: result.Error, session: result.Session}
+		if receipt := result.Recovery; receipt != nil && command.PreparedHarness != "" && command.Replace != nil &&
+			result.PreservedGeneration == 0 && receipt.StoppedGeneration == command.Replace.Generation &&
+			receipt.ID != "" && receipt.Harness.Validate() == nil && session.id != "" {
+			return &runtime.HarnessStartRecovery{Cause: refused, Claim: token, PodUID: session.podUID,
+				LauncherID: session.id, FailedGeneration: command.Generation, Receipt: *receipt}
+		}
+		return refused
 	}
 	if result.RunningGeneration != command.Generation {
 		return fmt.Errorf("launcher %s start generation %d: answered OK naming generation %d", token, command.Generation, result.RunningGeneration)

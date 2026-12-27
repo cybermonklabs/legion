@@ -239,6 +239,23 @@ func TestTheSessionPeerCheckAdmitsTheAgentBehindAnInstalledOMPWrapper(t *testing
 	}
 }
 
+//nolint:paralleltest // exercises the image's launch policy in the environment.
+func TestRuntimeOnlyWorkerCanRequireAnOperatorSelection(t *testing.T) {
+	t.Setenv("LEGION_HARNESS_REQUIRE_ROLE_OMP", "1")
+	defaultOMP := &shimwire.HarnessIdentity{Tool: "omp", Version: "1.2.3", SHA256: strings.Repeat("a", 64)}
+	m := &manager{}
+	request := shimwire.LauncherPrepareHarness{ID: "default", Generation: 1, Harness: *defaultOMP}
+	if _, got := m.prepareHarness(t.Context(), request, defaultOMP); got.OK || !strings.Contains(got.Error, "explicit Oh My Pi") {
+		t.Fatalf("unselected runtime role: %+v", got)
+	}
+	if err := requireRoleOMP(defaultOMP, "omp", defaultOMP.Environment()); err != nil {
+		t.Fatalf("explicit version and digest refused: %v", err)
+	}
+	if err := requireRoleOMP(nil, "omp", nil); err != nil {
+		t.Fatalf("installed client refused: %v", err)
+	}
+}
+
 func TestTheSessionPeerRefusesAnUnverifiedExecutableWithTheSelectedName(t *testing.T) {
 	t.Parallel()
 	r := newPeerRig(t)
@@ -617,6 +634,7 @@ const (
 )
 
 type peerPlan struct {
+	Sleep      bool
 	DSNFile    string
 	RolesDir   string
 	End        time.Time
@@ -644,6 +662,9 @@ func sessionPeerShim() int {
 		return 1
 	}
 	args := reentryUntil(plan.End, "TestSessionPeerStandInHelper")
+	if plan.Sleep {
+		args = []string{"600"}
+	}
 	agent := exec.Command(self, args...)
 	if os.Getenv(shimwire.PreparedHarnessFDVariable) != "" {
 		harness := os.NewFile(shimwire.PreparedHarnessFD, "prepared harness")

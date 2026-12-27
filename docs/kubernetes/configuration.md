@@ -81,12 +81,25 @@ Legion reads the whole file for a new generation, verifies that exact selection
 with the image probe, and passes the snapshot to its launcher. The running
 generation keeps its executable. Change a selection between turns, and keep the
 preceding selection available for rollback.
+On a runtime-only image, standalone launches use the image's default Oh My Pi
+selection through the same cache. Set `LEGION_HARNESS_REQUIRE_ROLE_OMP=1` in a
+derived image to refuse Oh My Pi role launches without an operator selection.
+This leaves standalone image checks and installed-client images unchanged.
+
+When replacing a running role, the launcher holds the verified executable and
+checks the session store before stopping the old generation. If the replacement
+cannot start after that stop, the daemon can resume the same session on the held
+executable with a new generation and boot token. This requires the original
+launcher and pod to remain available.
 
 `LEGION_HARNESS_CACHE_URL` can name a deployment's internal cache. The image's
 `/opt/legion/bin/harness-runtime serve 13385` serves configured releases from
 `LEGION_HARNESS_CONFIG_FILE` and stores them in `LEGION_HARNESS_CACHE_DIR`.
-The cache downloads only selected releases, coalesces concurrent fills of one
-artifact, and retains two builds per tool. Deploy it with its own writable volume
+To protect a working release across failed candidates, set
+`LEGION_HARNESS_RETAIN_FILE` on the cache alone. Mount the approved selection
+in the same JSON format and update it only after validating a replacement.
+The cache coalesces concurrent fills, retains the selected and approved builds
+and otherwise keeps one previous build per tool. Deploy it with its own writable volume
 and restrict its endpoint to its intended workers. Workers copy the executable
 into a local cache, then verify those bytes before execution.
 Without a cache URL the source is the official Oh My Pi release or Anthropic's

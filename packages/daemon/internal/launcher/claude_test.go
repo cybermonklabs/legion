@@ -183,6 +183,7 @@ func TestClaudeReplacementChecksLocalRestorePathsWithoutWriting(t *testing.T) {
 	for _, test := range []struct {
 		name, refused string
 		alter         func(*keeperRig) error
+		lateFault     bool
 	}{
 		{name: "a directory in the transcript's place", refused: "transcript", alter: func(c *keeperRig) error {
 			if err := os.Remove(c.transcript); err != nil {
@@ -221,6 +222,7 @@ func TestClaudeReplacementChecksLocalRestorePathsWithoutWriting(t *testing.T) {
 			return os.WriteFile(c.transcript+SavedMarkerSuffix, []byte("saved"), 0o600)
 		}},
 		{name: "a readable partial transcript and absent marker"},
+		{name: "a refused restore after the previous writer stops", lateFault: true},
 		{name: "a missing local directory that the SQL transcript can restore", alter: func(c *keeperRig) error {
 			if err := os.Remove(c.transcript); err != nil {
 				return err
@@ -276,6 +278,21 @@ func TestClaudeReplacementChecksLocalRestorePathsWithoutWriting(t *testing.T) {
 				const finalLine = "{\"n\":3}\n"
 				if err := ompsessions.Append(ctx, c.conn, c.transcript, int64(len(row)), []byte(finalLine), time.Now()); err != nil {
 					t.Fatal(err)
+				}
+				if test.lateFault {
+					if err := os.Remove(c.transcript); err != nil {
+						t.Fatal(err)
+					}
+					if err := os.Symlink(c.record, c.transcript); err != nil {
+						t.Fatal(err)
+					}
+					if err := c.k.restoreForStart(ctx); err == nil {
+						t.Fatal("restore followed a transcript link after preparation")
+					}
+					c.wantRow(c.transcript, row+finalLine, "after failed local restore")
+					if err := os.Remove(c.transcript); err != nil {
+						t.Fatal(err)
+					}
 				}
 				if err := c.k.restoreForStart(ctx); err != nil {
 					t.Fatal(err)

@@ -77,6 +77,7 @@ type Config struct {
 	Env               []string
 	ProviderEnv       []string
 	PreparedHarness   *os.File
+	HarnessReadyPath  string
 	AgentSecrets      *AgentSecrets
 	WarmCodegraph     func(ctx context.Context, start procgroup.Starter, dir string, launched time.Time)
 	ReapOrphans       bool
@@ -585,6 +586,12 @@ func (s *shim) harnessFrame(frame shimwire.Frame, lines [][]byte, raw []byte, si
 		case "message_end":
 			s.totals.call(f.JSON)
 		case "ready":
+			if path := s.cfg.HarnessReadyPath; path != "" {
+				if err := os.Mkdir(path, 0o700); err != nil {
+					s.log.Printf("[worker-shim] cannot signal harness readiness: %v", err)
+				}
+				s.cfg.HarnessReadyPath = ""
+			}
 			if id := s.totals.askReady(); id != "" {
 				s.askHarness(id)
 			}
