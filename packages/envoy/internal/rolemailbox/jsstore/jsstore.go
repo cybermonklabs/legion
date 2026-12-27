@@ -91,11 +91,8 @@ func meaning(refusal *nats.APIError) error {
 	case codeMessageTooLarge, codeHeaderTooLarge:
 		return rolemailbox.ErrTooLarge
 	case codeNotStored:
-		switch refusal.Description {
-		case "maximum bytes exceeded":
+		if refusal.Description == "maximum bytes exceeded" {
 			return rolemailbox.ErrFull
-		case "message too large":
-			return rolemailbox.ErrTooLarge
 		}
 	}
 	return rolemailbox.ErrTryAgain

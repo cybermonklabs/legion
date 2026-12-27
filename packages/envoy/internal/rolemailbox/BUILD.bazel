@@ -16,5 +16,6 @@ go_test(
     deps = [
         ":rolemailbox",
         "//packages/envoy/internal/rolemailbox/rolemailboxtest",
+        "//packages/envoy/internal/testwait",
     ],
 )

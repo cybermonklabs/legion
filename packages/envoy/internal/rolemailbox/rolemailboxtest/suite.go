@@ -146,8 +146,8 @@ func secondCopy(t *testing.T, r Rig) {
 	if again := r.put(t, subject, "again"); again.Ref != first.Ref || !bytes.Equal(again.Body, first.Body) {
 		t.Errorf("a later put made %+v of %+v", again, first)
 	}
-	if next := r.put(t, r.subject("a.b", "2"), "x"); next.Sequence != first.Sequence+1 {
-		t.Errorf("the next copy after %d has the sequence %d: a second copy was stored", first.Sequence, next.Sequence)
+	if next := r.put(t, r.subject("a.b", "2"), "x"); first.Sequence != 1 || next.Sequence != 2 {
+		t.Errorf("the copy has the sequence %d and the next one %d: a second copy was stored", first.Sequence, next.Sequence)
 	}
 	if err := r.Store.End(t.Context(), subject, first.Sequence); err != nil {
 		t.Fatal(err)

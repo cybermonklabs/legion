@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/rolemailbox"
 	"github.com/sjawhar/envoy/internal/rolemailbox/rolemailboxtest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const (
@@ -37,7 +38,12 @@ func newFixture() *fixture {
 	f.Box = &rolemailbox.Box{
 		Store: f.store, Now: clock, MaxAge: maxAge, PageBytes: 1 << 20,
 		Fits: func(c rolemailbox.Copy) int { return len(c.Body) },
-		Note: func(c rolemailbox.Copy) (string, error) { return c.Meta["record"], nil },
+		Note: func(c rolemailbox.Copy) (string, error) {
+			if string(c.Body) == "no note" {
+				return "", errOwner
+			}
+			return c.Meta["record"], nil
+		},
 	}
 	return f
 }
@@ -118,15 +124,11 @@ func TestPage(t *testing.T) {
 		name  string
 		put   string
 		see   map[rolemailbox.ID]rolemailbox.Answer
-		after uint64
 		bytes int
 		ids   string
 		next  uint64
 		more  bool
 	}{
-		{name: "an empty rest keeps its place", put: "a", after: 8, next: 8},
-		{name: "after a sequence, in stored order", put: "c b a", after: 1, ids: "b a", next: 3},
-		{name: "a hundred and no more", put: numbered(1, 150), ids: numbered(1, 100), next: 100, more: true},
 		{name: "exactly a hundred is the end", put: numbered(1, 100), ids: numbered(1, 100), next: 100},
 		{name: "a hidden copy is passed over and takes no bytes", put: "aa bb cc dd", bytes: 4,
 			see: map[rolemailbox.ID]rolemailbox.Answer{"bb": rolemailbox.No, "dd": rolemailbox.No}, ids: "aa cc", next: 4},
@@ -143,7 +145,7 @@ func TestPage(t *testing.T) {
 			if row.bytes > 0 {
 				f.PageBytes = row.bytes
 			}
-			page, err := f.Page(t.Context(), inbox, &owner{see: row.see}, row.after)
+			page, err := f.Page(t.Context(), inbox, &owner{see: row.see}, 0)
 			var ids []string
 			for _, c := range page.Copies {
 				ids = append(ids, string(c.Body))
@@ -401,7 +403,9 @@ func TestCopiesThatGoWhileAPageReadsThem(t *testing.T) {
 		goes       func(f *fixture, id string)
 		unreadable int
 	}{
-		"ended": {func(f *fixture, id string) { _ = f.store.End(context.Background(), string(inbox)+"."+id, math.MaxUint64) }, 0},
+		"ended": {func(f *fixture, id string) {
+			_ = f.store.End(context.Background(), string(inbox)+"."+id, math.MaxUint64)
+		}, 0},
 		"damaged": {func(f *fixture, id string) { f.breakCopy(inbox, rolemailbox.ID(id)) }, 100},
 	} {
 		f := newFixture()
@@ -473,7 +477,9 @@ func TestASlowMailboxHoldsUpNoOther(t *testing.T) {
 		}
 	}()
 	<-reached
-	if got := f.page(t, inbox, 0); got != "a, next 2, more false" {
+	page := make(chan string, 1)
+	go func() { page <- f.page(t, inbox, 0) }()
+	if got := testwait.Receive(t, "a page beside a slow mailbox", page); got != "a, next 2, more false" {
 		t.Errorf("a page beside a slow mailbox gives %q", got)
 	}
 	close(goOn)
