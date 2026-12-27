@@ -920,11 +920,16 @@ func TestAProcessAtEveryFloorDoesItsWork(t *testing.T) {
 			insert into messages (issue_key, author, body, target)
 			values ($1, '{"kind":"user","id":"alice"}', 'Owed at the pool floors', 'session:' || $2)
 			returning id, author
+		), attempt as (
+			insert into message_deliveries (message_id, attempt, delivery, session_id, state, claimed_at, created_at, requested_by)
+			select id, 1, 'steer', $2, 'pending', now() - interval '5 minutes', now() - interval '5 minutes', author from message
+			returning message_id
 		)
-		insert into message_deliveries (message_id, attempt, delivery, session_id, state, claimed_at, created_at, requested_by)
-		select id, 1, 'steer', $2, 'pending', now() - interval '5 minutes', now() - interval '5 minutes', author from message
-		returning message_id::text
-	`, issue, resumeSession.SessionID).Scan(&messageID); err != nil {
+		insert into delivery_intents (post_kind, post_id, target, attempt, addressee, reason, delivery, dedupe_id, claimed_at, created_at)
+		select $3, message_id, 'session:' || $2, 1, $2, $4, 'steer', message_id::text || ':steer',
+		       now() - interval '5 minutes', now() - interval '5 minutes'
+		from attempt returning post_id::text
+	`, issue, resumeSession.SessionID, model.IntentPostMessage, model.IntentReasonDirect).Scan(&messageID); err != nil {
 		t.Fatalf("seed an owed delivery: %v", err)
 	}
 	owed := messageDelivery("the delivery at the pool floors", messageID+":steer")
