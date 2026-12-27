@@ -65,6 +65,11 @@ func messageScope(reader string, msg bus.SessionMessage) copyScope {
 	return copyScopeOf(reader, msg.Subject, bus.KeepOf(msg.Subject, msg.Header).Origin, msg.Data)
 }
 
+func scopeDecides(stored bus.SessionMessage, scope string) bool {
+	var item contracts.Envelope
+	return scope == stored.Subject || json.Unmarshal(stored.Data, &item) != nil || bus.OriginNamesMore(scope, item)
+}
+
 func (s copyScope) ownDirectMessage() (bool, error) {
 	named, err := directMessageSession(s.event, s.delivery)
 	if err != nil || named == "" {

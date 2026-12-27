@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dedupe"
 	"github.com/sjawhar/envoy/internal/id"
+	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -139,11 +140,6 @@ func TestTheOriginHeaderAloneStopsNoCopy(t *testing.T) {
 	}{
 		{"the role lane's forward", originCopyLane, 1, func(t *testing.T) (listenerDeliveryHarness, sizedSend) {
 			rig, role := newSizedRig(t), long("sized-lane")
-			held(t, rig, role)
-			return rig.harness, laneSend(rig, role, holder)
-		}},
-		{"the role lane's forward of a project's role, whose frame names it", originCopyLane, 1, func(t *testing.T) (listenerDeliveryHarness, sizedSend) {
-			rig, role := newSizedRig(t), "ORIGIN.sized-lane"
 			held(t, rig, role)
 			return rig.harness, laneSend(rig, role, holder)
 		}},
@@ -274,11 +270,7 @@ func TestTheOriginHeaderAloneStopsNoCopy(t *testing.T) {
 			}
 			const calibration = 300
 			first := carries("the first message", sizedPayload(calibration), true)
-			room := storedBytes(first.Header, nil)
-			if strings.HasPrefix(first.Subject, contracts.AgentTopicPrefix) {
-				room = max(room, bus.RelayFrameHeaderBytesOf(bus.RelayFrameSubjects(first.Subject, first.Header.Get(originWire))))
-			}
-			most := sizedCap - room - (len(first.Data) - calibration)
+			most := sizedCap - storedBytes(first.Header, nil) - (len(first.Data) - calibration)
 			carries("the message just inside the limit", sizedPayload(most-sizedMargin), true)
 			carries("the message that only its header takes past the limit", sizedPayload(most+sizedMargin), false)
 			carries("the message behind it", sizedPayload(calibration), true)
@@ -311,7 +303,7 @@ func sizedRetry(t *testing.T) (listenerDeliveryHarness, sizedSend) {
 	return rig.harness, func(t *testing.T, payload string) (string, string, string) {
 		sends++
 		withdrawnFrom, next := fmt.Sprintf("ses_sized_retry_a%d", sends), fmt.Sprintf("ses_sized_retry_b%d", sends)
-		role := fmt.Sprintf("ORIGIN.sized-retry-%d", sends)
+		role := fmt.Sprintf("ORIGIN.sized-retry-%s-%d", strings.Repeat("r", 180), sends)
 		rig.relayed(next, answerDone)
 		rig.gone(withdrawnFrom)
 		rig.claim(rig.away, withdrawnFrom, role)
@@ -403,6 +395,49 @@ func TestARoleMessageWhoseHeaderAloneNamesItsProjectEndsAndTellsItsSender(t *tes
 			if got := counterValue(t, metricsBody(t, rig.harness), `envoy_origin_copies_too_large_total{path="lane"}`); got != 2 {
 				t.Errorf("the lane counts %d messages ended, want one for each listener", got)
 			}
+		})
+	}
+}
+
+func TestAPersonsHandedMessageThatLosesItsOriginReachesOnlyASuccessorOfEveryProject(t *testing.T) {
+	t.Parallel()
+	const previous, successor = "ses_sized_person_previous", "ses_sized_person_successor"
+	for _, row := range []struct {
+		name  string
+		entry session.SessionEntry
+		want  frameAction
+	}{
+		{"a successor of every project", session.SessionEntry{MachineID: "test-machine", Projects: []string{}}, framePass},
+		{"a scoped successor", session.SessionEntry{MachineID: "test-machine", Projects: []string{"INFRA"}, BrokerToken: true}, frameDrop},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newSizedRig(t)
+			if err := rig.harness.sessions.Put(successor, row.entry); err != nil {
+				t.Fatalf("register %s: %v", successor, err)
+			}
+			private, now := newPrivateProjects(nil, nil), time.Now()
+			private.now = func() time.Time { return now }
+			private.view.Store(&privateProjectsView{projects: []string{"PRIV"}, readAt: now, known: true})
+			relays := &sessionRelays{sessions: rig.harness.sessions, private: private}
+			handed := func(length int, header bool, want frameAction) *natsgo.RawStreamMsg {
+				t.Helper()
+				item := personsLongMessage(t, previous, sizedPayload(length))
+				handOverOne(t, rig.cfg, rig.harness.client, previous, successor, item)
+				raw := rawCopy(t, rig.harness.client, contracts.LegacyAgentSubject(successor), item.EventID)
+				if got := raw.Header.Get(originWire) != ""; got != header {
+					t.Fatalf("the copy of a message of %d bytes carries its origin: %t, want %t", length, got, header)
+				}
+				if verdict := relays.privateWithholds(successor, bus.SessionMessage{Subject: raw.Subject, Header: raw.Header, Data: raw.Data}); verdict.action != want {
+					t.Errorf("the copy of a message of %d bytes: action %d (%q), want %d", length, verdict.action, verdict.reason, want)
+				}
+				return raw
+			}
+			const calibration = 300
+			first := handed(calibration, true, framePass)
+			most := sizedCap - storedBytes(first.Header, nil) - (len(first.Data) - calibration)
+			handed(most-sizedMargin, true, framePass)
+			handed(most+sizedMargin, false, row.want)
 		})
 	}
 }

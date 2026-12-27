@@ -33,7 +33,7 @@ const (
 
 func newOriginCopiesTooLargeCounter(met *metrics.Registry) *metrics.Counter {
 	return met.NewCounter("envoy_origin_copies_too_large_total",
-		"Messages the listener ended because their copy fits the server's max payload only without the Envoy-Origin-Subject header, which alone names their project or repository, by path: lane, takeover, handover, relay or drain. Each is logged at ERROR where no dead letter tells its sender, and at WARN where one does")
+		"Messages the listener ended because their copy fits the server's max payload only without the Envoy-Origin-Subject header, which alone names their project or repository, by path: lane, takeover, handover, relay or drain. Each is logged at ERROR, or at WARN where the path sends the sender a dead letter; the drain always logs ERROR, and its dead letter has a count and a line of its own")
 }
 
 func newOriginsDroppedCounter(met *metrics.Registry) *metrics.Counter {

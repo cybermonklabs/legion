@@ -2091,7 +2091,7 @@ func (c *Client) PublishReportingDuplicateWithin(ctx context.Context, item contr
 	return ack.Duplicate, err
 }
 
-// StoredAck is the stream's answer to one store. OriginDropped reports that the copy was sent without
+// StoredAck is the stream's answer to one store. OriginDropped reports that the copy was stored without
 // its Envoy-Origin-Subject header, which alone took it past the server's max payload.
 type StoredAck struct {
 	Sequence        uint64
@@ -2142,7 +2142,7 @@ func (c *Client) publishStoredEnvelope(ctx context.Context, subject string, item
 		return StoredAck{}, err
 	}
 	ack, err := c.sendStoredWithin(ctx, msg)
-	ack.OriginDropped = originDropped
+	ack.OriginDropped = originDropped && err == nil
 	return ack, err
 }
 
