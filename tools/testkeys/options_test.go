@@ -80,7 +80,9 @@ var (
 		"build": regexp.MustCompile(`\n +bazel build ((?:.*\\\n)*.*)\n`),
 		"test":  regexp.MustCompile(`(?s)\n +bazel test (.*?)\|\| status=\$\?`),
 	}
-	sandboxLine = regexp.MustCompile(`\n +sandbox_line=\$\(grep -F LEGION_TEST_SANDBOX "\$HOME/\.bazelrc" \|\| true\)\n +if \[\[ ! "\$sandbox_line" =~ (.+) \]\]; then\n +echo "::error::.+"\n +exit 1\n +fi\n`)
+	sandboxLine    = regexp.MustCompile(`\n +sandbox_line=\$\(grep -F LEGION_TEST_SANDBOX "\$HOME/\.bazelrc" \|\| true\)\n +if \[\[ ! "\$sandbox_line" =~ (.+) \]\]; then\n +echo "::error::.+"\n +exit 1\n +fi\n`)
+	leavesAnalysis = regexp.MustCompile(`^(config|sandbox_base|test_output|test_timeout|test_size_filters|(build|test)_tag_filters|build_tests_only|` +
+		`build_event_json_file|execution_log_compact_file|experimental_ui_max_stdouterr_bytes)$`)
 )
 
 // ciOptions gives each option of the bazel command, build or test, of CI's jobs beside the file that holds
@@ -94,11 +96,13 @@ func ciOptions(files map[string]string, command string) (options [][2]string, un
 		for i, text := range texts {
 			switch before := texts[max(i-1, 0)]; {
 			case strings.HasPrefix(text, "--"):
+				name, value, given := strings.Cut(text, "=")
+				if !given && i+1 < len(texts) && !strings.HasPrefix(texts[i+1], "-") {
+					value = texts[i+1]
+					text += "=" + value
+				}
 				configs[config] = append(configs[config], option{file, text})
-				if name, value, given := strings.Cut(text, "="); name == "--config" {
-					if !given && i+1 < len(texts) {
-						value = texts[i+1]
-					}
+				if name == "--config" {
 					configs[config] = append(configs[config], option{file, "config " + value})
 				}
 			case direct && (text == "$patterns" || text == "${bazel_flags[@]}"):
@@ -158,13 +162,8 @@ func ciOptions(files map[string]string, command string) (options [][2]string, un
 			unread = append(unread, file+": the options of its bazel "+command+" command")
 		}
 	}
-	taken := map[string]bool{}
 	var expand func(config string)
 	expand = func(config string) {
-		if taken[config] {
-			return
-		}
-		taken[config] = true
 		if _, defined := configs[config]; !defined {
 			unread = append(unread, "--config="+config+", which no file defines")
 		}
@@ -226,30 +225,47 @@ func TestEveryOptionOfCIsBazelTestIsKnown(t *testing.T) {
 	}
 }
 
+func optionValues(options [][2]string) map[string][]string {
+	values := map[string][]string{}
+	for _, o := range options {
+		name, value, given := strings.Cut(strings.TrimPrefix(o[1], "--"), "=")
+		replacesEarlier := name == "run_under"
+		switch {
+		case !given && strings.HasPrefix(name, "no"):
+			name, value, replacesEarlier = name[len("no"):], "false", true
+		case !given || value == "1" || value == "true":
+			value, replacesEarlier = "true", true
+		case value == "0" || value == "false":
+			value, replacesEarlier = "false", true
+		}
+		if replacesEarlier {
+			values[name] = nil
+		}
+		values[name] = append(values[name], value)
+	}
+	return values
+}
+
 func TestCIsBazelBuildHasTheAnalysisOptionsOfItsBazelTest(t *testing.T) {
 	for _, workflow := range []string{".github/workflows/ci.yaml", ".github/workflows/main-cache.yaml"} {
 		files := readCIFiles(t)
 		maps.DeleteFunc(files, func(name, _ string) bool { return strings.Contains(name, "/workflows/") && name != workflow })
-		of := map[string][]string{}
+		of := map[string]map[string][]string{}
+		names := map[string][]string{}
 		for command := range ciCommands {
 			options, unread := ciOptions(files, command)
 			for _, form := range unread {
 				t.Errorf("this test cannot tell which option bazel %s gets from %s", command, form)
 			}
-			var env []string
-			runUnder := ""
-			for _, o := range options {
-				switch name, _, _ := strings.Cut(o[1], "="); name {
-				case "--test_env":
-					env = append(env, o[1])
-				case "--run_under":
-					runUnder = o[1]
-				}
-			}
-			of[command] = append(env, runUnder)
+			of[command] = optionValues(options)
+			maps.Copy(names, of[command])
 		}
-		if !slices.Equal(of["build"], of["test"]) {
-			t.Errorf("in %s, bazel build has %q\nand bazel test has %q\nwant the same in one order, or Bazel discards the build's analysis at bazel test: put each in a build: config that .bazelrc's test lines and the build step both name", workflow, of["build"], of["test"])
+		for _, name := range slices.Sorted(maps.Keys(names)) {
+			if build, test := of["build"][name], of["test"][name]; !leavesAnalysis.MatchString(name) && !slices.Equal(build, test) {
+				t.Errorf("%s: --%s is %q for bazel build and %q for bazel test, and Bazel discards the build's analysis at bazel test when an option of its configuration differs: "+
+					"give both the same, in a build: config that .bazelrc's test lines and the build step both name, or add the option to leavesAnalysis once a run shows that Bazel keeps the analysis",
+					workflow, name, build, test)
+			}
 		}
 	}
 }
@@ -307,7 +323,9 @@ func TestAnOptionThatCITakesIsFoundHoweverItIsWritten(t *testing.T) {
 			files := readCIFiles(t)
 			files[c.file] = c.plant(files[c.file])
 			options, unread := ciOptions(files, "test")
-			if found := append(unknownTo(options), unread...); len(found) != 1 || !strings.Contains(found[0], c.want) {
+			found := append(unknownTo(options), unread...)
+			slices.Sort(found)
+			if found = slices.Compact(found); len(found) != 1 || !strings.Contains(found[0], c.want) {
 				t.Errorf("the options that fail are %q, want one that holds %q", found, c.want)
 			}
 		})

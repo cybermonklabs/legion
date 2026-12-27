@@ -12,13 +12,23 @@ build:linux --@rules_go//go/config:gc_linkopts=-extldflags,-nostdlib++
 build --@rules_itest//:allow_configuring_tmpdir
 
 build:test-env --test_env=PATH
-build:ci-test-env --test_env=PATH=/__legion_ci__:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
-build:ci --incompatible_strict_action_env
 build:test-env --test_env=LEGION_GH_PATH
 build:test-env --test_env=HOME=
+build:ci-test-env --test_env=PATH=/__legion_ci__:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+build:ci-test-env --run_under=//bazel/sh:test_path_ci
+build:ci-test-env --test_env=GO_TEST_WRAP_TESTV=1
+build:ci-test-env --test_env=CI
+build:ci-test-env --test_env=GITHUB_ACTIONS
+build:ci-test-env --test_env=LEGION_PLATFORM
+build:ci-test-env --test_env=GOMODCACHE
+build:ci-test-env --test_env=GOCACHE
+build:ci-test-env --test_env=GOPATH
+build:ci-test-env --test_env=GOPROXY
+build:ci-test-env --test_env=GOROOT
+build:ci-test-env --test_env=LEGION_BASE_REQUIRED=1
+build:ci --incompatible_strict_action_env
 test --config=test-env
 test --run_under=//bazel/sh:test_path
-build:ci-test-env --run_under=//bazel/sh:test_path_ci
 test --test_output=errors
 
 build:ci --verbose_failures
@@ -29,17 +39,7 @@ build:ci --jobs=HOST_CPUS
 build:ci --local_resources=memory=HOST_RAM*0.5
 test:ci --config=ci-test-env
 test:ci --experimental_ui_max_stdouterr_bytes=-1
-build:ci-test-env --test_env=GO_TEST_WRAP_TESTV=1
 test:ci --test_timeout=60,300,900,4200
-build:ci-test-env --test_env=CI
-build:ci-test-env --test_env=GITHUB_ACTIONS
-build:ci-test-env --test_env=LEGION_PLATFORM
-build:ci-test-env --test_env=GOMODCACHE
-build:ci-test-env --test_env=GOCACHE
-build:ci-test-env --test_env=GOPATH
-build:ci-test-env --test_env=GOPROXY
-build:ci-test-env --test_env=GOROOT
-build:ci-test-env --test_env=LEGION_BASE_REQUIRED=1
 
 build:remote --keep_going
 build:remote --noremote_local_fallback
