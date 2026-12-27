@@ -2916,7 +2916,7 @@ func newChangedAfterFixture(t *testing.T, database *store.Store, corpus issuelis
 		keys[i], projects[i], statuses[i], numbers[i] = row.key, row.project, row.status, int32(row.number)
 		parents[i], routes[i], priorities[i] = row.parent, row.route, row.priority
 	}
-	if _, err := database.Pool.Exec(ctx, `
+	if err := writeChangedAfterIssues(ctx, database, keys, `
 		insert into issues (key, project_key, number, title, status, parent_key, route, priority, created_by, rank)
 		select u.key, u.project, u.number, 'Changed-after fixture issue ' || u.key, u.status, u.parent, u.route, u.priority,
 		       '{"kind":"user","id":"person-0"}'::jsonb, lpad(u.number::text, 8, '0')
@@ -2947,6 +2947,37 @@ func newChangedAfterFixture(t *testing.T, database *store.Store, corpus issuelis
 		t.Fatalf("analyze the fixture: %v", err)
 	}
 	return f
+}
+
+// writeChangedAfterIssues runs insert, which writes the issues keys names, with the two triggers of
+// issues off that fill issue_resolved and priority_members an issue at a time, half of the insert's
+// time, and fills both tables through the functions those triggers call, as issuelistseed's Scale
+// does. The other triggers of issues run as they do for any insert.
+func writeChangedAfterIssues(ctx context.Context, database *store.Store, keys []string, insert string, arguments ...any) error {
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(context.Background()) }()
+	exec := func(statement string, arguments ...any) {
+		if err == nil {
+			if _, err = tx.Exec(ctx, statement, arguments...); err != nil {
+				err = fmt.Errorf("%.80s: %w", strings.TrimSpace(statement), err)
+			}
+		}
+	}
+	exec(`alter table issues disable trigger issues_issue_resolved_insert, disable trigger issues_priority_members_insert`)
+	exec(insert, arguments...)
+	exec(`set constraints all immediate`)
+	exec(`alter table issues enable trigger issues_issue_resolved_insert, enable trigger issues_priority_members_insert`)
+	for batch := range slices.Chunk(keys, 500) {
+		exec(`select public.issue_resolved_recompute($1::text[], false)`, batch)
+		exec(`select public.priority_members_recompute($1::text[], null, false)`, batch)
+	}
+	if err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
 }
 
 func (f *changedAfterFixture) maxEventID() int64 {
