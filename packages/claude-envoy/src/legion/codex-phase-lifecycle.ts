@@ -57,7 +57,6 @@ import { readPrivateRoleState } from "./codex-role-binding"
 const TURN_OUTCOME_BOUND_MS = 2_000
 const TURN_OUTCOME_ATTEMPTS = 3
 
-// /claims/turn-outcome returns this legacy refusal without an error code.
 const STALE_PLUGIN_REFUSAL =
   /^pi-legion (?:registered no daemon API contract|speaks daemon API contract [1-9]\d*); this daemon requires [1-9]\d*: the daemon is relaunching this process onto the current plugin$/u
 
@@ -494,7 +493,7 @@ export async function runCodexPhaseLifecycle(deps: {
           error.status === 409 &&
           error.refusalShape &&
           error.code === undefined &&
-          STALE_PLUGIN_REFUSAL.exec(error.detail)?.[0] === error.detail
+          STALE_PLUGIN_REFUSAL.test(error.detail)
         ) {
           warn(
             "legion: the daemon refused the Codex turn outcome because the plugin contract changed",

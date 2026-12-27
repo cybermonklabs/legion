@@ -101,7 +101,7 @@ func TestClientCheckWritesWhatTheProviderAnsweredAboutTheClient(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			before := time.Now().Add(-time.Second)
-			checkSignInClient(ctx, c.signIn, st, &logged)
+			checkSignInClient(ctx, c.signIn, testwait.BoundArm(t), st, &logged)
 			status, err := st.SignInStatus(ctx)
 			if err != nil {
 				t.Fatalf("SignInStatus: %v", err)
@@ -153,7 +153,7 @@ func passClientChecks(t *testing.T, passes []clientCheckPass) {
 	ctx := testwait.Context(t)
 	for _, pass := range passes {
 		before := len(capture.Records())
-		checkSignInClient(ctx, pass.signIn, pass.st, &logged)
+		checkSignInClient(ctx, pass.signIn, testwait.BoundArm(t), pass.st, &logged)
 		if got := clientCheckLines(capture.Records()[before:]); !slices.Equal(got, pass.want) {
 			t.Fatalf("%s logged %q, want %q", pass.name, got, pass.want)
 		}
@@ -204,7 +204,7 @@ func TestClientCheckLogsNoCredentialOfTheIssuer(t *testing.T) {
 	capture := &logtest.Recorder{}
 	logtest.SetDefault(t, capture)
 	var logged clientCheckLog
-	checkSignInClient(testwait.Context(t), signIn, st, &logged)
+	checkSignInClient(testwait.Context(t), signIn, nil, st, &logged)
 	var lines []string
 	for _, r := range capture.Records() {
 		line := r.Level.String() + " " + r.Message

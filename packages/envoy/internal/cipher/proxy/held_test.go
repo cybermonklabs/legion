@@ -480,14 +480,14 @@ func TestHeldAirlockOpenConnectionIsRefused(t *testing.T) {
 			h.refusedOnOpen(t, s, http.StatusServiceUnavailable, "HOLD_UNCHECKABLE", words, "while Dispatch refuses the broker")
 		}
 		before := h.dispatch.Calls()
-		deadline := time.Now().Add(10 * time.Second)
-		for h.dispatch.Calls() < before+3 {
-			if time.Now().After(deadline) {
-				t.Fatalf("the stand-in was asked %d times in ten seconds; want three more than the %d before", h.dispatch.Calls(), before)
+		testwait.Until(t, fmt.Sprintf("the stand-in to be asked three more times than %d", before), func() (int, bool) {
+			got := h.dispatch.Calls()
+			if got >= before+3 {
+				return got, true
 			}
 			h.clock.set(h.clock.read().Add(2 * time.Second))
-			time.Sleep(watchFast)
-		}
+			return got, false
+		})
 		h.carriesOn(t, ada, "while Dispatch refuses the broker: the uncheckable case leaves a carried call alone")
 		h.carriesOn(t, bob, "while Dispatch refuses the broker")
 	})

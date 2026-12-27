@@ -35,6 +35,7 @@ import {
   uploadTypeFrom,
 } from "./dispatch-tools-constants";
 import { goBlankPattern, goTrimSpace } from "./go-blank";
+import { lazyList } from "./lazy-schema";
 import { LEGION_PLAN_RATING_LEAST, LEGION_PLAN_RATING_MOST } from "./legion-roles";
 import type { SchemaApi, SchemaNode, ToolArgumentsShape } from "./tool-schema";
 
@@ -1348,7 +1349,13 @@ function byOrderThenName<const T extends readonly DispatchToolSpec[]>(
   );
 }
 
-export const dispatchToolSpecs = byOrderThenName([
+function lazyToolSpecs<const T extends readonly DispatchToolSpec[]>(
+  build: () => T
+): readonly T[number][] {
+  return lazyList("dispatchToolSpecs", () => byOrderThenName(build()));
+}
+
+export const dispatchToolSpecs = /* @__PURE__ */ lazyToolSpecs(() => [
   ...issueFieldWrites({
     ISSUE_REFERENCE,
     BOARD_NEIGHBOUR_REFUSAL,

@@ -157,9 +157,10 @@ type DispatchArgs struct {
 	AgentSecretsUrl      string `pulumi:"agentSecretsUrl,optional"`
 	AgentSecretsAudience string `pulumi:"agentSecretsAudience,optional"`
 
-	BrokerUrl         string `pulumi:"brokerUrl,optional"`
-	BrokerProxyUrl    string `pulumi:"brokerProxyUrl,optional"`
-	BrokerCaConfigMap string `pulumi:"brokerCaConfigMap,optional"`
+	BrokerUrl            string  `pulumi:"brokerUrl,optional"`
+	BrokerProxyUrl       string  `pulumi:"brokerProxyUrl,optional"`
+	BrokerCaConfigMap    string  `pulumi:"brokerCaConfigMap,optional"`
+	BrokerServiceAccount *string `pulumi:"brokerServiceAccount,optional"`
 
 	OidcAudience string `pulumi:"oidcAudience,optional"`
 	OidcIssuer   string `pulumi:"oidcIssuer,optional"`
@@ -267,6 +268,10 @@ type DispatchArgs struct {
 
 // Annotate supplies descriptions for the inline inputs; infer does not read field comments.
 func (a *DispatchArgs) Annotate(an infer.Annotator) {
+	an.Describe(&a.BrokerServiceAccount,
+		"Google service account already served by the broker as dispatch-writer. "+
+			"Set with brokerUrl, brokerProxyUrl and brokerCaConfigMap. "+
+			"Sets DISPATCH_BROKER_SERVICE_ACCOUNT in the app container without granting permissions.")
 	an.Describe(&a.SharedAgentToken,
 		"Whether to give Dispatch a shared agent token. "+
 			"When true (the default when unset), the component generates the RandomPassword "+
@@ -512,6 +517,9 @@ func dispatchSeededInput(args *DispatchArgs) (string, bool) {
 	}
 	if args.PriorityClassName != nil && bus.HoldsSeed(*args.PriorityClassName) {
 		return "priorityClassName", true
+	}
+	if args.BrokerServiceAccount != nil && bus.HoldsSeed(*args.BrokerServiceAccount) {
+		return "brokerServiceAccount", true
 	}
 	if args.Namespace != nil && bus.HoldsSeed(*args.Namespace) {
 		return "namespace", true
@@ -948,6 +956,7 @@ func dispatchClusterOnlyRefusals(args *DispatchArgs) []dispatchInput {
 		{"brokerUrl", args.BrokerUrl != ""},
 		{"brokerProxyUrl", args.BrokerProxyUrl != ""},
 		{"brokerCaConfigMap", args.BrokerCaConfigMap != ""},
+		{"brokerServiceAccount", args.BrokerServiceAccount != nil},
 		{"oidcAudience", args.OidcAudience != ""},
 		{"oidcIssuer", args.OidcIssuer != ""},
 		{"sessionMoveConsumers", len(args.SessionMoveConsumers) != 0},
@@ -1911,7 +1920,7 @@ func newDispatchSettings(args *DispatchArgs) (dispatchSettings, error) {
 		major, err := strconv.ParseUint(majorText, 10, 64)
 		if !postgres || err != nil || major < 17 || majorText[0] == '0' {
 			return dispatchSettings{}, core.InputErrorf("databaseVersion", "databaseVersion %q cannot take cloudsql.enable_pg_textsearch, which the component sets on its instance. "+
-				"Dispatch's migrations need this flag, which Cloud SQL offers on POSTGRES_17 and later. "+
+				"Dispatch ranks keyword search with the extension that this flag loads, which Cloud SQL offers on POSTGRES_17 and later. "+
 				"Set POSTGRES_17 or later (a major-version upgrade of an existing instance), or leave it unset for %s",
 				*args.DatabaseVersion, defaultDispatchDatabaseVersion)
 		}
