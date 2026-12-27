@@ -393,6 +393,9 @@ func TestAGateRefusalOrFailedCommitStoresNothingOfTheBatchAndEachUpdateEndsOnce(
 		{name: "the gate refuses the batch", fail: func(t *testing.T, database *store.Store, artifactID string) {
 			replaceStoredHistory(t, database, artifactID, "Rebuilt.\n")
 		}},
+		{name: "the gate refuses the batch after the build before's rebuild", fail: func(t *testing.T, database *store.Store, artifactID string) {
+			rebuildAsTheBuildBefore(t, database, artifactID, "Rebuilt.\n")
+		}},
 		{name: "the batch's commit fails", fail: failDocumentCommits},
 	}
 	for _, test := range cases {

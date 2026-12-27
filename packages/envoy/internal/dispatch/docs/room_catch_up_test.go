@@ -110,7 +110,7 @@ func awaitCatchUpLane(t *testing.T, service *Service) {
 	}
 }
 
-func replaceStoredHistory(t *testing.T, database *store.Store, artifactID, markdown string) {
+func rebuiltSeed(t *testing.T, markdown string) []byte {
 	t.Helper()
 	tree, err := parseInput(markdown)
 	if err != nil {
@@ -120,6 +120,54 @@ func replaceStoredHistory(t *testing.T, database *store.Store, artifactID, markd
 	if err != nil {
 		t.Fatalf("encode the rebuilt document: %v", err)
 	}
+	return seed
+}
+
+func rebuildAsTheBuildBefore(t *testing.T, database *store.Store, artifactID, markdown string) {
+	t.Helper()
+	seed := rebuiltSeed(t, markdown)
+	ctx := testwait.Context(t)
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the build before's rebuild: %v", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if err := lockDocumentRoom(ctx, tx, artifactID); err != nil {
+		t.Fatalf("lock the document for the build before's rebuild: %v", err)
+	}
+	stored, err := readHistoryHead(ctx, tx, artifactID)
+	if err != nil {
+		t.Fatalf("read the head the build before's rebuild replaces: %v", err)
+	}
+	head := stored.head + 1
+	for _, deletion := range []string{
+		`delete from doc_updates where artifact_id = $1`,
+		`delete from doc_checkpoints where artifact_id = $1`,
+		`delete from doc_snapshots where artifact_id = $1`,
+		`delete from doc_guarded_ranges where artifact_id = $1`,
+		`delete from doc_compaction_owed where artifact_id = $1`,
+	} {
+		if _, err := tx.Exec(ctx, deletion, artifactID); err != nil {
+			t.Fatalf("%s for the build before's rebuild: %v", deletion, err)
+		}
+	}
+	if _, err := tx.Exec(ctx, `
+		insert into doc_updates (artifact_id, version, update, content_changed)
+		values ($1, $2, $3, true)
+	`, artifactID, head, seed); err != nil {
+		t.Fatalf("seed the build before's rebuild: %v", err)
+	}
+	if _, err := tx.Exec(ctx, announceAsTheBuildBefore, artifactID, head, "the-build-before"); err != nil {
+		t.Fatalf("announce the build before's rebuild: %v", err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatalf("commit the build before's rebuild: %v", err)
+	}
+}
+
+func replaceStoredHistory(t *testing.T, database *store.Store, artifactID, markdown string) {
+	t.Helper()
+	seed := rebuiltSeed(t, markdown)
 	ctx := context.Background()
 	tx, err := database.Pool.Begin(ctx)
 	if err != nil {
@@ -347,28 +395,54 @@ func TestARemoteUpdateCreditsNoLocalPeerAndAttributesNoAskBlock(t *testing.T) {
 	}
 }
 
+// TestARebuildOnTheOtherProcessClosesAResidentRoom: a rebuild by either build closes the room this
+// process holds. The build before raises no generation and its head goes up, so there the lowest
+// stored version is the only sign that the history the room holds is gone.
 func TestARebuildOnTheOtherProcessClosesAResidentRoom(t *testing.T) {
 	t.Parallel()
-	pair := newProcessPair(t)
-	runCatchUps(t, pair.taskA)
-	browser := connectPeer(t, pair.serverA.URL, pair.artifactID, "alice")
-	if err := browser.WaitForText(peerMarkdown, storedMarkdown(t, pair.database, pair.artifactID), 10*time.Second); err != nil {
-		t.Fatal(err)
-	}
+	for _, build := range []struct {
+		name       string
+		rebuild    func(t *testing.T, database *store.Store, artifactID, markdown string)
+		generation int64
+	}{
+		{"this build's rebuild", replaceStoredHistory, 1},
+		{"the build before's rebuild", rebuildAsTheBuildBefore, 0},
+	} {
+		t.Run(build.name, func(t *testing.T) {
+			t.Parallel()
+			pair := newProcessPair(t)
+			runCatchUps(t, pair.taskA)
+			browser := connectPeer(t, pair.serverA.URL, pair.artifactID, "alice")
+			if err := browser.WaitForText(peerMarkdown, storedMarkdown(t, pair.database, pair.artifactID), 10*time.Second); err != nil {
+				t.Fatal(err)
+			}
+			cursor := pair.taskA.cursorOf(pair.taskA.srv.GetDoc(pair.artifactID))
+			if cursor == nil {
+				t.Fatal("this process holds no room of the document its browser reads")
+			}
+			through := cursor.heldThrough()
 
-	replaceStoredHistory(t, pair.database, pair.artifactID, "Rebuilt elsewhere.\n")
-	select {
-	case <-browser.Ended:
-	case <-testwait.Context(t).Done():
-		t.Fatalf("the browser's socket was still open after the rebuild at the test's give-up; its copy holds %q", peerMarkdown(browser))
-	}
-	waitForNoLiveDocument(t, pair.taskA, pair.artifactID)
-	again := connectPeer(t, pair.serverA.URL, pair.artifactID, "alice")
-	if err := again.WaitForText(peerMarkdown, storedMarkdown(t, pair.database, pair.artifactID), 10*time.Second); err != nil {
-		t.Fatal(err)
-	}
-	if markdown := peerMarkdown(again); !strings.Contains(markdown, "Rebuilt elsewhere.") {
-		t.Fatalf("the reloaded room serves %q, want the rebuilt document", markdown)
+			build.rebuild(t, pair.database, pair.artifactID, "Rebuilt elsewhere.\n")
+			if generation, _ := docRoomStateRow(t, pair.database, pair.artifactID); generation != build.generation {
+				t.Fatalf("the rebuild left generation %d, want %d", generation, build.generation)
+			}
+			if low, head := lowestStoredVersion(t, pair.database, pair.artifactID), storedHead(t, pair.database, pair.artifactID); low != through+1 || head != through+1 {
+				t.Fatalf("the rebuilt history runs from version %d to %d, want the one version %d, just past the room's %d", low, head, through+1, through)
+			}
+			select {
+			case <-browser.Ended:
+			case <-testwait.Context(t).Done():
+				t.Fatalf("the browser's socket was still open after the rebuild at the test's give-up; its copy holds %q", peerMarkdown(browser))
+			}
+			waitForNoLiveDocument(t, pair.taskA, pair.artifactID)
+			again := connectPeer(t, pair.serverA.URL, pair.artifactID, "alice")
+			if err := again.WaitForText(peerMarkdown, storedMarkdown(t, pair.database, pair.artifactID), 10*time.Second); err != nil {
+				t.Fatal(err)
+			}
+			if markdown := peerMarkdown(again); !strings.Contains(markdown, "Rebuilt elsewhere.") || strings.Contains(markdown, "First.") {
+				t.Fatalf("the reloaded room serves %q, want the rebuilt document alone", markdown)
+			}
+		})
 	}
 }
 
