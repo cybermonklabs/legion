@@ -98,6 +98,36 @@ fi
 started=$(now_us)
 printf '%s %s\n' "$server" "$started" >"$data.started"
 
+disk_load=0
+[ ! -r /work/in/disk-load ] || disk_load=$(</work/in/disk-load)
+outputs=${TEST_UNDECLARED_OUTPUTS_DIR:-$TEST_TMPDIR}
+{
+  df -h "$TEST_TMPDIR"
+  find "$data" -type f | wc -l
+  du -sb "$data"
+} >"$outputs/disk-$PORT.log" 2>&1 || true
+(
+  while :; do
+    printf '%s ' "$EPOCHREALTIME"
+    for file in /proc/pressure/io /sys/fs/cgroup/io.pressure; do
+      [ ! -r "$file" ] || tr '\n' ' ' <"$file"
+    done
+    grep -E '^(Dirty|Writeback):' /proc/meminfo | tr -s ' \n' ' '
+    echo
+    sleep 1
+  done
+) </dev/null >>"$outputs/disk-$PORT.log" 2>&1 &
+if ((disk_load > 0)); then
+  mkdir -p "$TEST_TMPDIR/disk-load"
+  for ((writer = 0; writer < disk_load; writer++)); do
+    (
+      while :; do
+        dd if=/dev/zero of="$TEST_TMPDIR/disk-load/$writer" bs=1M count=1024 conv=fdatasync 2>&1 | tail -n 1
+      done
+    ) </dev/null >>"$outputs/disk-load-$PORT-$writer.log" 2>&1 &
+  done
+fi
+
 exec "$bin/postgres" -D "$data" -p "$PORT" \
   -c listen_addresses=127.0.0.1 -c unix_socket_directories= \
   -c fsync=off -c full_page_writes=off -c synchronous_commit=off \
