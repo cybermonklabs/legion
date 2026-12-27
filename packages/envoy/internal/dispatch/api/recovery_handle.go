@@ -16,7 +16,7 @@ import (
 )
 
 type recoveryPoint interface {
-	messageRecovery | broadcastRecovery | commentRecovery | statusChangeRecovery | uploadRecovery | definitionRecovery | outageRecovery
+	messageRecovery | broadcastRecovery | commentRecovery | statusChangeRecovery | uploadRecovery | definitionRecovery | outageRecovery | runReportRecovery
 }
 
 type recoveryHandle[T recoveryPoint] struct {
@@ -244,6 +244,7 @@ func (s *server) readHeldRequestKey(ctx context.Context, login, key string) (hel
 	held.linkValues = takeSuccessorValues(held.headers)
 	held.filePickerUpload = takeFilePickerUpload(held.headers)
 	filterKeyedHeaders(held.headers)
+	delete(held.headers, tokenExpiresHeader)
 	return held, true, nil
 }
 
