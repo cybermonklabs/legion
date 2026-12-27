@@ -53,17 +53,17 @@ func (c bareCall) check(ctx context.Context) (RanStatement, error) {
 // ExecStatement runs a declared Read, Write or Lock on its own, outside a transaction, as Exec runs its SQL.
 // A Write whose context carries a commit step is refused: open a transaction for it.
 func (p *Pool) ExecStatement(ctx context.Context, statement Statement, args ...any) (pgconn.CommandTag, error) {
-	return p.exec(ctx, bareCall{sql: statement.sql, args: args, entry: "ExecStatement", declaration: statement})
+	return bareCall{sql: statement.sql, args: args, entry: "ExecStatement", declaration: statement}.Exec(ctx, p)
 }
 
 // QueryStatement is ExecStatement for rows, which hold their connection until the caller closes them.
 func (p *Pool) QueryStatement(ctx context.Context, statement Statement, args ...any) (pgx.Rows, error) {
-	return p.query(ctx, bareCall{sql: statement.sql, args: args, entry: "QueryStatement", declaration: statement})
+	return bareCall{sql: statement.sql, args: args, entry: "QueryStatement", declaration: statement}.Query(ctx, p)
 }
 
 // QueryRowStatement is ExecStatement for one row; its Scan reports each refusal and failure.
 func (p *Pool) QueryRowStatement(ctx context.Context, statement Statement, args ...any) pgx.Row {
-	return p.queryRow(ctx, bareCall{sql: statement.sql, args: args, entry: "QueryRowStatement", declaration: statement})
+	return bareCall{sql: statement.sql, args: args, entry: "QueryRowStatement", declaration: statement}.QueryRow(ctx, p)
 }
 
 // ExecLockWaitStatement takes a declared Lock outside a transaction, with the session's default

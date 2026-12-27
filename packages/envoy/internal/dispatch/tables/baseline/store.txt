@@ -5,11 +5,8 @@ dynamic func ExecLockWaitTag sites=1 writes=
 dynamic func GitHubConnections.CompleteLink sites=1 writes=
 dynamic func InstallEmbeddingsWriteCountsTriggers sites=3 writes=
 dynamic func Pool.CopyFrom sites=1 writes=
-dynamic func Pool.exec sites=1 writes=
 dynamic func Pool.execAtCut sites=1 writes=
-dynamic func Pool.query sites=1 writes=
 dynamic func Pool.queryAtCut sites=1 writes=
-dynamic func Pool.queryRow sites=1 writes=
 dynamic func Pool.queryRowAtCut sites=1 writes=
 dynamic func QueueBoundedRead sites=1 writes=
 dynamic func QueueExec sites=1 writes=
@@ -29,6 +26,9 @@ dynamic func argumentReleaser.TraceRelease sites=1 writes=
 dynamic func attachMeaningVectorPartitionInTx sites=4 writes=
 dynamic func attachPendingTextTreePartitionAgain sites=1 writes=
 dynamic func attachTextTreePartition sites=1 writes=
+dynamic func bareCall.Exec sites=1 writes=
+dynamic func bareCall.Query sites=1 writes=
+dynamic func bareCall.QueryRow sites=1 writes=
 dynamic func cutBatchResults.Exec sites=1 writes=
 dynamic func cutBatchResults.Query sites=1 writes=
 dynamic func ensureTextTreePartitionInTx sites=2 writes=
@@ -202,12 +202,9 @@ untyped func Pool.CopyFrom sites=3 writes=
 untyped func Pool.Dedicated sites=1 writes=
 untyped func Pool.PingHealthWithin sites=1 writes=
 untyped func Pool.TakeGraphQLSlot sites=2 writes=
-untyped func Pool.exec sites=2 writes=
 untyped func Pool.execAtCut sites=1 writes=
-untyped func Pool.query sites=1 writes=
 untyped func Pool.queryAtCut sites=1 writes=
 untyped func Pool.queryObservedBare sites=1 writes=
-untyped func Pool.queryRow sites=1 writes=
 untyped func Pool.queryRowAtCut sites=2 writes=
 untyped func Pool.readSchemaVersion sites=1 writes=
 untyped func Pool.sampleBareBatch sites=2 writes=
@@ -278,6 +275,9 @@ untyped func armCommitConflict sites=1 writes=
 untyped func attachMeaningVectorPartitionInTx sites=9 writes=
 untyped func attachPendingTextTreePartitionAgain sites=2 writes=
 untyped func attachTextTreePartition sites=1 writes=
+untyped func bareCall.Exec sites=2 writes=
+untyped func bareCall.Query sites=1 writes=
+untyped func bareCall.QueryRow sites=1 writes=
 untyped func classedTx.Begin sites=1 writes=
 untyped func classedTx.CopyFrom sites=2 writes=
 untyped func classedTx.Exec sites=1 writes=

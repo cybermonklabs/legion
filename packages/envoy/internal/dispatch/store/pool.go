@@ -1306,14 +1306,14 @@ func hold(ctx context.Context) func() {
 // done inside the loop - a publish, a follower lookup, a write per row - is exactly the shape
 // that wedges the pool.
 func (p *Pool) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
-	return p.query(ctx, bareCall{sql: sql, args: args})
+	return bareCall{sql: sql, args: args}.Query(ctx, p)
 }
 
-func (p *Pool) query(ctx context.Context, call bareCall) (pgx.Rows, error) {
+func (c bareCall) Query(ctx context.Context, p *Pool) (pgx.Rows, error) {
 	if err := p.guard(ctx); err != nil {
 		return nil, err
 	}
-	attempt, statement, args, err := bareStatement(ctx, call)
+	attempt, statement, args, err := bareStatement(ctx, c)
 	if err != nil {
 		return nil, err
 	}
@@ -1337,14 +1337,14 @@ func (p *Pool) query(ctx context.Context, call bareCall) (pgx.Rows, error) {
 
 // QueryRow runs a single-row query on a pooled connection.
 func (p *Pool) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
-	return p.queryRow(ctx, bareCall{sql: sql, args: args})
+	return bareCall{sql: sql, args: args}.QueryRow(ctx, p)
 }
 
-func (p *Pool) queryRow(ctx context.Context, call bareCall) pgx.Row {
+func (c bareCall) QueryRow(ctx context.Context, p *Pool) pgx.Row {
 	if err := p.guard(ctx); err != nil {
 		return errRow{err: err}
 	}
-	attempt, statement, args, err := bareStatement(ctx, call)
+	attempt, statement, args, err := bareStatement(ctx, c)
 	if err != nil {
 		return errRow{err: err}
 	}
@@ -1363,14 +1363,14 @@ func (p *Pool) queryRow(ctx context.Context, call bareCall) pgx.Row {
 
 // Exec runs a statement on a pooled connection.
 func (p *Pool) Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error) {
-	return p.exec(ctx, bareCall{sql: sql, args: args})
+	return bareCall{sql: sql, args: args}.Exec(ctx, p)
 }
 
-func (p *Pool) exec(ctx context.Context, call bareCall) (pgconn.CommandTag, error) {
+func (c bareCall) Exec(ctx context.Context, p *Pool) (pgconn.CommandTag, error) {
 	if err := p.guard(ctx); err != nil {
 		return pgconn.CommandTag{}, err
 	}
-	attempt, statement, args, err := bareStatement(ctx, call)
+	attempt, statement, args, err := bareStatement(ctx, c)
 	if err != nil {
 		return pgconn.CommandTag{}, err
 	}
