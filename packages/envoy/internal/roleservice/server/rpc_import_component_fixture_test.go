@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
@@ -230,17 +231,31 @@ func (f *rpcImportRig) startComponent(t *testing.T, rpcSeed, storageSeed string)
 		t.Fatal(err)
 	}
 	timer := clock.Real()
-	driver := generation.New(authority.New(object), leaseBucket, mailbox, notifications, timer)
+	records, err := newLeaderRecords(attempt, storage)
+	if err != nil {
+		t.Fatal(err)
+	}
+	claims, err := jsstore.NewBucket(attempt, storage, bus.RoleClaimBucket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	succession, err := jsstore.NewBucket(attempt, storage, rolelease.SuccessionBucket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	driver := generation.New(authority.New(object), leaseBucket, mailbox, notifications, generation.Sources{
+		Succession: succession, Claims: claims, Presence: presenceReader{records},
+		Action: func(ctx context.Context, key string, record rolelease.SendRecord, now time.Time) (rolelease.ActionRead, rolelease.StreamPosition, error) {
+			return roleservice.ActionEvidence(ctx, notifications, key, record, now)
+		},
+		Unattributed: func(context.Context, string, uint64) {},
+	}, timer)
 	t.Cleanup(driver.Invalidate)
 	started, err := driver.Start(testnats.Context(t))
 	if err != nil || !started.Serving() {
 		t.Fatalf("component generation start = %+v, %v", started, err)
 	}
 	f.generation = started.Copy.Body.Generation
-	records, err := newLeaderRecords(attempt, storage)
-	if err != nil {
-		t.Fatal(err)
-	}
 	budget, err := senderbudget.NewOn(attempt, storage, f.budget, timer.Now)
 	if err != nil {
 		t.Fatal(err)

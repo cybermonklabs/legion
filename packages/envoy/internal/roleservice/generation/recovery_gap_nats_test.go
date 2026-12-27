@@ -25,35 +25,48 @@ import (
 func TestMain(m *testing.M) { os.Exit(testnats.Main(m)) }
 
 type recoveryGapNATS struct {
-	ctx    context.Context
-	url    string
-	object *object
-	bucket *jsstore.Bucket
-	mail   *jsstore.Mailbox
-	notes  *jsstore.Mailbox
-	stream jetstream.Stream
-	driver *generation.Driver
+	ctx     context.Context
+	url     string
+	js      jetstream.JetStream
+	object  *object
+	bucket  *jsstore.Bucket
+	mail    *jsstore.Mailbox
+	notes   *jsstore.Mailbox
+	stream  jetstream.Stream
+	sources generation.Sources
+	driver  *generation.Driver
 }
 
 func newRecoveryGapNATS(t *testing.T, descriptor bool) *recoveryGapNATS {
 	t.Helper()
 	fixture, _ := gapRig(t, descriptor)
+	return newRecoveryNATS(t, fixture)
+}
+
+func newRecoveryNATS(t *testing.T, fixture *rig) *recoveryGapNATS {
+	t.Helper()
 	ctx := testnats.Context(t)
 	url := testnats.URL(t)
 	conn := testnats.Connect(t, url, nats.ReconnectBufSize(-1))
 	t.Cleanup(conn.Close)
 	js, err := jetstream.New(conn)
 	must(t, err)
-	_, err = js.CreateStream(ctx, jetstream.StreamConfig{
-		Name: "KV_" + rolelease.LeaseBucket, Subjects: []string{"$KV." + rolelease.LeaseBucket + ".>"},
-		Storage: jetstream.MemoryStorage, MaxMsgsPerSubject: 1, Discard: jetstream.DiscardNew,
-		AllowDirect: true, AllowAtomicPublish: true, Metadata: map[string]string{bus.StreamIDMetadataKey: streamID},
-	})
+	for bucket, identity := range map[string]string{
+		rolelease.LeaseBucket: streams.Lease, rolelease.SuccessionBucket: "5cc55cc55cc55cc55cc55cc55cc55cc5", bus.RoleClaimBucket: "c1a1c1a1c1a1c1a1c1a1c1a1c1a1c1a1",
+	} {
+		_, err = js.CreateStream(ctx, jetstream.StreamConfig{
+			Name: "KV_" + bucket, Subjects: []string{"$KV." + bucket + ".>"},
+			Storage: jetstream.MemoryStorage, MaxMsgsPerSubject: 1, Discard: jetstream.DiscardNew,
+			AllowDirect: true, AllowAtomicPublish: true, Metadata: map[string]string{bus.StreamIDMetadataKey: identity},
+		})
+		must(t, err)
+	}
+	_, err = js.Publish(ctx, "$KV."+bus.RoleClaimBucket+".OTHER.worker", []byte(`{"holder_session_id":"ses_other","claimed_at":1}`))
 	must(t, err)
 	stream, err := js.CreateStream(ctx, jetstream.StreamConfig{
 		Name: native.MailboxStream, Subjects: []string{native.RoleMailboxPrefix + ">"},
 		Storage: jetstream.MemoryStorage, AllowMsgTTL: true, Duplicates: rolelease.CopyWindow,
-		Metadata: map[string]string{bus.StreamIDMetadataKey: streamID},
+		Metadata: map[string]string{bus.StreamIDMetadataKey: streams.Mailbox},
 	})
 	must(t, err)
 	_, err = js.CreateStream(ctx, jetstream.StreamConfig{
@@ -69,16 +82,27 @@ func newRecoveryGapNATS(t *testing.T, descriptor bool) *recoveryGapNATS {
 	for _, entry := range listing.Entries {
 		ops = append(ops, rolelease.PutOp(entry.Key, entry.Value))
 	}
-	_, err = bucket.Apply(ctx, rolelease.NewBatch(rolelease.LeaseBucket, nil, ops...))
+	if len(ops) > 0 {
+		_, err = bucket.Apply(ctx, rolelease.NewBatch(rolelease.LeaseBucket, nil, ops...))
+		must(t, err)
+	}
+	succession, err := jsstore.NewBucket(ctx, conn, rolelease.SuccessionBucket)
+	must(t, err)
+	claims, err := jsstore.NewBucket(ctx, conn, bus.RoleClaimBucket)
 	must(t, err)
 	mail, err := jsstore.NewMailbox(ctx, conn, native.MailboxStream)
 	must(t, err)
 	notes, err := jsstore.NewMailbox(ctx, conn, bus.Stream)
 	must(t, err)
-	return &recoveryGapNATS{
-		ctx: ctx, url: url, object: fixture.o, bucket: bucket, mail: mail, notes: notes, stream: stream,
-		driver: generation.New(fixture.o, bucket, mail, notes, fixedClock{}),
+	r := &recoveryGapNATS{
+		ctx: ctx, url: url, js: js, object: fixture.o, bucket: bucket, mail: mail, notes: notes, stream: stream, sources: sourcesOf(succession, claims),
 	}
+	r.driver = r.driverOn(bucket, mail, notes)
+	return r
+}
+
+func (r *recoveryGapNATS) driverOn(bucket generation.Store, mail generation.Mailbox, notes generation.Notifications) *generation.Driver {
+	return generation.New(r.object, bucket, mail, notes, r.sources, fixedClock{})
 }
 
 func (r *recoveryGapNATS) seed(t *testing.T, subject, id string) uint64 {
@@ -198,7 +222,7 @@ func TestRecoveryGapNATSRereadsAfterASameSubjectConditionConflict(t *testing.T) 
 		}
 		return ack, err
 	}
-	r.driver = generation.New(r.object, r.bucket, mailbox, r.notes, fixedClock{})
+	r.driver = r.driverOn(r.bucket, mailbox, r.notes)
 	result, err := r.driver.Start(r.ctx)
 	must(t, err)
 	if !result.Serving() || len(attempts) != 2 || conflicts != 1 {
@@ -227,7 +251,7 @@ func TestRecoveryGapNATSRecoversAStoredMarkerWhoseReplyWasLost(t *testing.T) {
 			must(t, err)
 			notes, err := jsstore.NewMailbox(r.ctx, conn, bus.Stream)
 			must(t, err)
-			driver := generation.New(r.object, bucket, mail, notes, fixedClock{})
+			driver := r.driverOn(bucket, mail, notes)
 			held := hold.Hold(gapSubject(t))
 			type answer struct {
 				result generation.Result
@@ -263,7 +287,7 @@ func TestRecoveryGapNATSRecoversAStoredMarkerWhoseReplyWasLost(t *testing.T) {
 			must(t, err)
 			notes, err = jsstore.NewMailbox(r.ctx, fresh, bus.Stream)
 			must(t, err)
-			driver = generation.New(r.object, bucket, mail, notes, fixedClock{})
+			driver = r.driverOn(bucket, mail, notes)
 			result, err := driver.Start(r.ctx)
 			must(t, err)
 			if !result.Serving() || !reflect.DeepEqual(original, r.copy(t, 3)) {
@@ -303,7 +327,7 @@ func TestRecoveryGapNATSVerifiesARealDuplicateWithItsPersistedScalarNonce(t *tes
 		duplicate, err = r.mail.Publish(ctx, rebound)
 		return duplicate, err
 	}
-	r.driver = generation.New(r.object, r.bucket, mailbox, r.notes, fixedClock{})
+	r.driver = r.driverOn(r.bucket, mailbox, r.notes)
 	result, err := r.driver.Start(r.ctx)
 	must(t, err)
 	if !result.Serving() || !duplicate.Duplicate || duplicate.Sequence != 3 || duplicate.Sequence != original.Sequence || !reflect.DeepEqual(original, r.copy(t, 3)) {
@@ -330,7 +354,7 @@ func TestRecoveryGapNATSRejectsARealDuplicateFromAnotherSubject(t *testing.T) {
 		duplicate, err = r.mail.Publish(ctx, p)
 		return duplicate, err
 	}
-	r.driver = generation.New(r.object, r.bucket, mailbox, r.notes, fixedClock{})
+	r.driver = r.driverOn(r.bucket, mailbox, r.notes)
 	result, err := r.driver.Start(r.ctx)
 	if !errors.Is(err, rolelease.ErrRecoveryRefused) || !duplicate.Duplicate || duplicate.Sequence != 3 {
 		t.Fatalf("the actual wrong-subject duplicate was not refused: %+v, ack %+v, err %v", result, duplicate, err)

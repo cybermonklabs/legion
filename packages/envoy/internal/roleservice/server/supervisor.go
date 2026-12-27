@@ -379,7 +379,21 @@ func (s *Supervisor) runAttempt(parent context.Context, object generation.Object
 		return false, err
 	}
 
-	driver := generation.New(object, leaseBucket, mailbox, notifications, s.clock)
+	claims, err := jsstore.NewBucket(attempt, storageConn, bus.RoleClaimBucket)
+	if err != nil {
+		return false, err
+	}
+	presence := presenceReader{records}
+
+	driver := generation.New(object, leaseBucket, mailbox, notifications, generation.Sources{
+		Succession: successionBucket, Claims: claims, Presence: presence,
+		Action: func(ctx context.Context, key string, record rolelease.SendRecord, now time.Time) (rolelease.ActionRead, rolelease.StreamPosition, error) {
+			return roleservice.ActionEvidence(ctx, notifications, key, record, now)
+		},
+		Unattributed: func(_ context.Context, subject string, sequence uint64) {
+			s.logger.Warn("role recovery passed over a stored message that names no role and cannot be read", "subject", subject, "sequence", sequence)
+		},
+	}, s.clock)
 	stopInvalidate := context.AfterFunc(attempt, driver.Invalidate)
 	defer func() {
 		stopInvalidate()
@@ -403,7 +417,6 @@ func (s *Supervisor) runAttempt(parent context.Context, object generation.Object
 		capacities[stream] = capacity
 	}
 	legacy := legacyOn(records, s.clock)
-	presence := presenceReader{records}
 	marks, err := jsstore.NewMarksReader(attempt, storageConn)
 	if err != nil {
 		return false, err

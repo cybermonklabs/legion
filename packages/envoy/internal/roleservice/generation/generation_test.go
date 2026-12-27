@@ -3,12 +3,17 @@ package generation_test
 import (
 	"context"
 	"errors"
+	"fmt"
+	"maps"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/roleservice/generation"
+	"github.com/sjawhar/envoy/internal/roleservice/jsstore"
 	"github.com/sjawhar/envoy/rolelease"
 	"github.com/sjawhar/envoy/rolelease/leasetest"
 )
@@ -22,7 +27,10 @@ const (
 	envelope = `{"event_id":"e-1","source":"agent","source_event_id":"se-1","topic":"roles.INFRA.reviewer","dedupe_key":"dk-1","issued_at":1766597581,"payload_summary":"a summary","payload":"hello","trace_id":"t-1","sender":{"session_id":"ses_02sender"}}`
 )
 
-var now = time.Date(2026, 12, 26, 1, 0, 0, 0, time.UTC)
+var (
+	now     = time.Date(2026, 12, 26, 1, 0, 0, 0, time.UTC)
+	streams = rolelease.StreamIdentities{Lease: "1ea5e1ea5e1ea5e1ea5e1ea5e1ea5e1e", Mailbox: streamID}
+)
 
 type fixedClock struct{}
 
@@ -52,6 +60,7 @@ func (o *object) Anchor(ctx context.Context, copy rolelease.GenerationCopy) (tim
 
 type store struct {
 	*leasetest.Bucket
+	identity    string
 	trace       *[]string
 	beforeApply func(rolelease.Batch)
 	beforeList  func()
@@ -93,26 +102,125 @@ func (s *store) Apply(ctx context.Context, batch rolelease.Batch) (rolelease.App
 	return s.Bucket.Apply(ctx, batch)
 }
 
+func (s *store) Info(context.Context) (jsstore.BucketInfo, error) {
+	if s.trace != nil {
+		*s.trace = append(*s.trace, "lease identity")
+	}
+	if s.identity == "" {
+		return jsstore.BucketInfo{}, errors.New("the bucket's stream has no identity")
+	}
+	return jsstore.BucketInfo{StreamID: s.identity, LastSequence: s.LastSequence()}, nil
+}
+
+type mailStream struct {
+	*leasetest.Mailbox
+	trace     *[]string
+	recovered string
+}
+
+func (m *mailStream) Info(ctx context.Context) (rolelease.MailboxInfo, error) {
+	if m.trace != nil {
+		*m.trace = append(*m.trace, "mailbox identity")
+	}
+	return m.Mailbox.Info(ctx)
+}
+
+func (m *mailStream) RecoveryRecord(ctx context.Context) (string, error) {
+	info, err := m.Mailbox.Info(ctx)
+	if err != nil || info.StreamID != m.recovered {
+		return "", err
+	}
+	return m.recovered, nil
+}
+
+func (m *mailStream) Delete(ctx context.Context, copy rolelease.MailboxCopy) error {
+	held, err := m.Get(ctx, copy.Sequence)
+	if err != nil {
+		return err
+	}
+	if !reflect.DeepEqual(held, copy) {
+		return fmt.Errorf("the delete names another copy than %+v", held)
+	}
+	return m.Mailbox.Delete(copy.Sequence)
+}
+
+type noteStream struct {
+	*leasetest.Mailbox
+	ranges int
+}
+
+func (n *noteStream) Range(ctx context.Context, through uint64, filters ...string) (jsstore.MailboxRange, error) {
+	n.ranges++
+	info, err := n.Info(ctx)
+	if err != nil {
+		return jsstore.MailboxRange{}, err
+	}
+	if through > info.LastSequence {
+		return jsstore.MailboxRange{}, fmt.Errorf("the stream ends at %d, below %d", info.LastSequence, through)
+	}
+	read := jsstore.MailboxRange{StreamID: info.StreamID, Created: now.Add(-time.Hour), FirstSequence: info.FirstSequence, ThroughSequence: through}
+	for _, copy := range n.Stored() {
+		if copy.Sequence <= through && slices.ContainsFunc(filters, func(filter string) bool { return bus.SubjectContains(filter, copy.Subject) }) {
+			read.Copies = append(read.Copies, copy)
+		}
+	}
+	return read, nil
+}
+
+func (n *noteStream) Subjects(_ context.Context, filter string) ([]string, error) {
+	held := map[string]bool{}
+	for _, copy := range n.Stored() {
+		if bus.SubjectContains(filter, copy.Subject) {
+			held[copy.Subject] = true
+		}
+	}
+	return slices.Sorted(maps.Keys(held)), nil
+}
+
 type rig struct {
-	o       *object
-	s       *store
-	mail    *leasetest.Mailbox
-	notes   *leasetest.Mailbox
-	journal *leasetest.Journal
-	d       *generation.Driver
+	o             *object
+	s             *store
+	mail          *leasetest.Mailbox
+	mailbox       *mailStream
+	notes         *leasetest.Mailbox
+	notifications *noteStream
+	succession    *leasetest.Bucket
+	claims        *leasetest.Bucket
+	sources       generation.Sources
+	journal       *leasetest.Journal
+	d             *generation.Driver
 }
 
 func newRig() *rig {
 	journal := leasetest.NewJournal()
 	r := &rig{
-		o:       &object{GenerationObject: leasetest.NewGenerationObject()},
-		s:       &store{Bucket: leasetest.NewBucket(rolelease.LeaseBucket, journal)},
-		mail:    leasetest.NewMailbox("ENVOY_MAILBOXES", streamID, journal),
-		notes:   leasetest.NewMailbox("ENVOY_NOTIFICATIONS", streamID, journal),
-		journal: journal,
+		o:          &object{GenerationObject: leasetest.NewGenerationObject()},
+		s:          &store{Bucket: leasetest.NewBucket(rolelease.LeaseBucket, journal), identity: streams.Lease},
+		mail:       leasetest.NewMailbox("ENVOY_MAILBOXES", streams.Mailbox, journal),
+		notes:      leasetest.NewMailbox("ENVOY_NOTIFICATIONS", streamID, journal),
+		succession: leasetest.NewBucket(rolelease.SuccessionBucket, nil),
+		claims:     leasetest.NewBucket(bus.RoleClaimBucket, nil),
+		journal:    journal,
 	}
-	r.d = generation.New(r.o, r.s, r.mail, r.notes, fixedClock{})
+	r.claims.Skip(1)
+	r.mailbox, r.notifications = &mailStream{Mailbox: r.mail}, &noteStream{Mailbox: r.notes}
+	r.sources = sourcesOf(r.succession, r.claims)
+	r.d = r.driver(r.o, r.s, r.mailbox, r.notifications)
 	return r
+}
+
+func sourcesOf(succession, claims generation.Lister) generation.Sources {
+	return generation.Sources{
+		Succession: succession, Claims: claims, Presence: leasetest.NewPresence(),
+		Action: func(_ context.Context, key string, _ rolelease.SendRecord, _ time.Time) (rolelease.ActionRead, rolelease.StreamPosition, error) {
+			return rolelease.ActionRead{}, rolelease.StreamPosition{}, fmt.Errorf("the test holds no evidence of the action at %s", key)
+		},
+		Unattributed: func(context.Context, string, uint64) {},
+	}
+}
+
+func (r *rig) driver(o generation.Object, s generation.Store, mail generation.Mailbox, notes generation.Notifications) *generation.Driver {
+	return generation.New(o, s, mail, notes, r.sources, fixedClock{})
 }
 
 func must(t *testing.T, err error) {
@@ -139,10 +247,10 @@ func indexKey(t *testing.T, generation uint64, sequence uint64) string {
 func (r *rig) serving(t *testing.T) rolelease.GenerationCopy {
 	t.Helper()
 	from := uint64(0)
-	text := rolelease.ServingStamp(4, "move", nonce).String()
+	text := rolelease.ServingStamp(4, "move", nonce, streams).String()
 	copy, err := r.o.Create(rolelease.GenerationBody{Generation: 4, RecoveryID: "recovery", State: rolelease.GenerationServing, From: &from, Stamp: &text})
 	must(t, err)
-	value, err := rolelease.EncodeStamp(rolelease.ServingStamp(4, "move", nonce))
+	value, err := rolelease.EncodeStamp(rolelease.ServingStamp(4, "move", nonce, streams))
 	must(t, err)
 	r.s.Put(rolelease.StampKey, value)
 	return copy
@@ -156,11 +264,29 @@ func (r *rig) moving(t *testing.T, generation uint64) {
 
 func (r *rig) complete(t *testing.T, generation, from uint64) {
 	t.Helper()
+	r.completeOver(t, generation, from, streams)
+}
+
+func (r *rig) completeOver(t *testing.T, generation, from uint64, over rolelease.StreamIdentities) {
+	t.Helper()
 	key, err := rolelease.CompleteKey(generation)
 	must(t, err)
-	value, err := rolelease.EncodeComplete(rolelease.Complete{Generation: generation, From: from})
+	value, err := rolelease.EncodeComplete(rolelease.Complete{Generation: generation, From: from, StreamID: over.Lease, MailboxStreamID: over.Mailbox})
 	must(t, err)
 	r.s.Put(key, value)
+}
+
+func (r *rig) completed(t *testing.T, generation uint64) rolelease.Complete {
+	t.Helper()
+	key, err := rolelease.CompleteKey(generation)
+	must(t, err)
+	entry, ok := r.s.Peek(key)
+	if !ok {
+		t.Fatalf("generation %d has no complete key", generation)
+	}
+	complete, err := rolelease.DecodeComplete(key, entry.Value)
+	must(t, err)
+	return complete
 }
 
 func (r *rig) putRecord(t *testing.T, generation uint64, record rolelease.AdmissionRecord) string {
@@ -228,13 +354,13 @@ func TestStartOrdersReadsAndPinsTheServingAnchor(t *testing.T) {
 	r := newRig()
 	copy := r.serving(t)
 	var trace []string
-	r.o.trace, r.s.trace = &trace, &trace
+	r.o.trace, r.s.trace, r.mailbox.trace = &trace, &trace, &trace
 	result, err := r.d.Start(context.Background())
 	must(t, err)
 	if !result.Serving() || result.Copy.Token != copy.Token || !result.Created.Equal(now.Add(-time.Hour)) {
 		t.Fatalf("serving result = %+v", result)
 	}
-	if want := []string{"object", "leader", "stamp", "object"}; len(trace) < 4 || !reflect.DeepEqual(trace[:4], want) {
+	if want := []string{"object", "leader", "stamp", "lease identity", "mailbox identity", "object"}; len(trace) < len(want) || !reflect.DeepEqual(trace[:len(want)], want) {
 		t.Fatalf("start read order = %v, want %v", trace, want)
 	}
 	r.o.anchorErr = errors.New("metadata unavailable")
@@ -455,7 +581,7 @@ func TestEveryChangedAuthorityFieldEndsServing(t *testing.T) {
 				from := uint64(2)
 				body.From = &from
 			case "stamp":
-				stamp := rolelease.ServingStamp(4, "move", strings.Repeat("ab", 16)).String()
+				stamp := rolelease.ServingStamp(4, "move", strings.Repeat("ab", 16), streams).String()
 				body.Stamp = &stamp
 			case "missing":
 				r.o.Delete()
@@ -498,7 +624,7 @@ func TestTheRightToAnswerNeedsTheAttemptsOwnStampAtTheWritesSequence(t *testing.
 	if answer != rolelease.AnswerPermitted {
 		t.Fatalf("the attempt's own stamp at the write's sequence answered %s", answer)
 	}
-	value, err := rolelease.EncodeStamp(rolelease.MovingStamp(5, "later-move"))
+	value, err := rolelease.EncodeStamp(rolelease.MovingStamp(5, "later-move", streams))
 	must(t, err)
 	r.s.Put(rolelease.StampKey, value)
 	answer, err = r.d.RightToAnswer(context.Background(), started, ack)

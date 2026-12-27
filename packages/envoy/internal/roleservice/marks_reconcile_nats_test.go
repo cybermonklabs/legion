@@ -134,7 +134,13 @@ func newOwnerMarksNATSRig(t *testing.T, writeReconcile bool, wrapRecovery func(f
 	if _, err := object.Create(ctx, rolegeneration.Body{Generation: 1, RecoveryID: "bootstrap", State: rolegeneration.Moving}); err != nil {
 		t.Fatal(err)
 	}
-	driver := generation.New(authority.New(object), bucket, mail, notes, clock.Real())
+	driver := generation.New(authority.New(object), bucket, mail, notes, generation.Sources{
+		Succession: leasetest.NewBucket(rolelease.SuccessionBucket, nil), Claims: leasetest.NewBucket(bus.RoleClaimBucket, nil), Presence: leasetest.NewPresence(),
+		Action: func(ctx context.Context, key string, record rolelease.SendRecord, now time.Time) (rolelease.ActionRead, rolelease.StreamPosition, error) {
+			return ActionEvidence(ctx, notes, key, record, now)
+		},
+		Unattributed: func(context.Context, string, uint64) {},
+	}, clock.Real())
 	t.Cleanup(driver.Invalidate)
 	started, err := driver.Start(ctx)
 	if err != nil || !started.Serving() {
