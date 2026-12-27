@@ -1074,7 +1074,10 @@ func (p *podLife) continuesOnce(s *upgradeStep) {
 	counts.Rows, counts.Finished = p.storedRelease(s)
 	ctx, cancel := context.WithTimeout(p.t.Context(), 10*time.Second)
 	defer cancel()
-	if err := r.st.Pool().QueryRow(ctx, `select count(*) from outbox where kind = $1`, string(record.OutboxKindReleaseCompleted)).Scan(&counts.Completions); err != nil {
+	if err := r.st.Pool().QueryRow(ctx, `select (select count(*) from processed_events where source = 'release-completed'
+			and event_id in (select project || ':' || id::text from project_releases where project = $2)),
+		(select count(*) from outbox where kind = $1 and payload->>'project' = $2)`,
+		string(record.OutboxKindReleaseCompleted), p.ptoken).Scan(&counts.AppliedCompletions, &counts.PendingCompletions); err != nil {
 		s.fail("count the release completions: %v", err)
 	}
 	counts.Completed = len(p.logged(s, boot, "project release: completed"))

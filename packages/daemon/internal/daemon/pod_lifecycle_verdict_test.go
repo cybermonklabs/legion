@@ -345,22 +345,23 @@ func TestTheRestoredClaimMustBeTheStoredOne(t *testing.T) {
 }
 
 type podLifeReleaseCounts struct {
-	Rows, Finished, Completions   int
-	Completed, Deleted, Left      int
-	RefusedFinish, SandboxDeletes int
+	Rows, Finished                         int
+	AppliedCompletions, PendingCompletions int
+	Completed, Deleted, Left               int
+	RefusedFinish, SandboxDeletes          int
 }
 
 func (c podLifeReleaseCounts) onceError() error {
-	if c.Rows != 1 || c.Finished != 1 || c.Completions != 1 || c.Completed != 1 || c.Deleted != 1 || c.Left != 0 ||
+	if c.Rows != 1 || c.Finished != 1 || c.AppliedCompletions != 1 || c.PendingCompletions != 0 || c.Completed != 1 || c.Deleted != 1 || c.Left != 0 ||
 		c.RefusedFinish != 0 || c.SandboxDeletes != 1 {
-		return fmt.Errorf("the release finished more than once, or not once: %+v; want one stored release, finished once, one completion row, one completed line, one deleted line, no left line, no refused finish and one Sandbox delete", c)
+		return fmt.Errorf("the release finished more than once, or not once: %+v; want one stored release, finished once, one completion applied and none pending, one completed line, one deleted line, no left line, no refused finish and one Sandbox delete", c)
 	}
 	return nil
 }
 
 func TestTheReleaseFinishesOnceOnlyWithOneOfEach(t *testing.T) {
 	t.Parallel()
-	once := podLifeReleaseCounts{Rows: 1, Finished: 1, Completions: 1, Completed: 1, Deleted: 1, SandboxDeletes: 1}
+	once := podLifeReleaseCounts{Rows: 1, Finished: 1, AppliedCompletions: 1, Completed: 1, Deleted: 1, SandboxDeletes: 1}
 	if err := once.onceError(); err != nil {
 		t.Fatal(err)
 	}
@@ -369,7 +370,9 @@ func TestTheReleaseFinishesOnceOnlyWithOneOfEach(t *testing.T) {
 		"a second deleted line":                  func(c *podLifeReleaseCounts) { c.Deleted = 2 },
 		"a left line":                            func(c *podLifeReleaseCounts) { c.Left = 1 },
 		"no finish":                              func(c *podLifeReleaseCounts) { c.Finished, c.Completed = 0, 0 },
-		"a second completion":                    func(c *podLifeReleaseCounts) { c.Completions = 2 },
+		"a second completion":                    func(c *podLifeReleaseCounts) { c.AppliedCompletions = 2 },
+		"no completion applied":                  func(c *podLifeReleaseCounts) { c.AppliedCompletions = 0 },
+		"a completion still pending":             func(c *podLifeReleaseCounts) { c.PendingCompletions = 1 },
 		"no Sandbox delete":                      func(c *podLifeReleaseCounts) { c.SandboxDeletes = 0 },
 	} {
 		counts := once
