@@ -4,10 +4,13 @@ import (
 	"context"
 	"encoding/json"
 	"reflect"
+	"slices"
+	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/refs/refstest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
@@ -163,24 +166,67 @@ func TestReferencedByPagesReadEachPartOfARowFromTheItemsTheReaderMayRead(t *test
 	requirePartsAnswerR3(t, partsSeed{database: database, items: items, cases: cases})
 }
 
+// partsLookup is one risk of the seed, the block address it is placed on, and the refs of the documents
+// alice may read that both hold the block under that address: main 2847aebb's lookup of one block names
+// either, since it states no order. open is what bob gets where main's answer names a row he may not read
+// and another row he may read stands in for it.
+type partsLookup struct {
+	id, block string
+	choices   []string
+	open      *partsOpen
+}
+
+type partsOpen struct {
+	form, ref string
+	version   int
+}
+
+var (
+	partsReservedDocuments = []string{"ACME-62/reused-md", "ACME-64/left-md", "ACME-71/reused-md", "ACME-92/pinned-md"}
+	partsReservedBlocks    = []string{"ACME-101/kept-md#b1", "ACME-111/rehomed-md#b1"}
+)
+
+// partsAnswerForBob is main's answer less the names of the seed's reservations: a parent on a reserved
+// block or in a reserved document, and an issue key read from a reserved document or through a reserved
+// block.
+func partsAnswerForBob(node model.GraphNode, block string) model.GraphNode {
+	if node.Parent != nil {
+		named, _, _ := strings.Cut(strings.NewReplacer("dispatch://", "", "/artifact/", "/").Replace(node.Parent.Ref), "#")
+		if slices.Contains(partsReservedDocuments, named) || slices.Contains(partsReservedBlocks, node.Parent.ID) {
+			node.Parent, node.ParentVersion = nil, nil
+		}
+	}
+	addressed, _, _ := strings.Cut(block, "#")
+	if slices.Contains(partsReservedDocuments, addressed) || slices.Contains(partsReservedBlocks, block) {
+		node.IssueKey = nil
+	}
+	return node
+}
+
 func requirePartsLookupShapes(t *testing.T, database *store.Store) {
 	t.Helper()
-	cases := []struct {
-		id, issue, parent, ref, key string
-		version                     int
-		check                       bool
-	}{
-		{"55555555-5555-4555-8555-555555555661", "ACME-6", "ACME-61/reused-md#b1", "dispatch://ACME-61/artifact/reused-md#b-b1", "ACME-61", 0, true},
-		{"55555555-5555-4555-8555-555555555662", "ACME-6", "", "", "", 0, false},
-		{"55555555-5555-4555-8555-555555555663", "ACME-6", "", "", "", 0, false},
-		{"55555555-5555-4555-8555-555555555671", "ACME-7", "ACME-71/reused-md#b1", "dispatch://ACME-73/artifact/reused-md#b-b1", "", 0, true},
-		{"55555555-5555-4555-8555-555555555691", "ACME-9", "ACME-91/pinned-md#b1", "dispatch://ACME-91/artifact/pinned-md#b-b1@v2", "ACME-91", 2, true},
-		{"55555555-5555-4555-8555-555555555610", "ACME-10", "", "", "", 0, true},
-		{"55555555-5555-4555-8555-555555555611", "ACME-11", "", "", "", 0, true},
+	artifact := func(issue, slug string) string { return "dispatch://" + issue + "/artifact/" + slug + "#b-b1" }
+	cases := []partsLookup{
+		{id: "55555555-5555-4555-8555-555555555661", block: "ACME-61/reused-md#b1",
+			choices: []string{artifact("ACME-61", "reused-md"), artifact("ACME-62", "reused-md")},
+			open:    &partsOpen{form: "alone", ref: artifact("ACME-61", "reused-md")}},
+		{id: "55555555-5555-4555-8555-555555555662", block: "ACME-63/other-md#b1"},
+		{id: "55555555-5555-4555-8555-555555555663", block: "ACME-64/left-md#b1",
+			choices: []string{artifact("ACME-64", "left-md"), artifact("ACME-65", "left-md")}},
+		{id: "55555555-5555-4555-8555-555555555671", block: "ACME-71/reused-md#b1",
+			choices: []string{artifact("ACME-71", "reused-md"), artifact("ACME-73", "reused-md")}},
+		{id: "55555555-5555-4555-8555-555555555691", block: "ACME-91/pinned-md#b1",
+			open: &partsOpen{form: "alone and in a batch", ref: artifact("ACME-91", "pinned-md") + "@v2", version: 2}},
+		{id: "55555555-5555-4555-8555-555555555610", block: "ACME-101/kept-md#b1"},
+		{id: "55555555-5555-4555-8555-555555555611", block: "ACME-111/rehomed-md#b1",
+			choices: []string{artifact("ACME-111", "rehomed-md"), artifact("ACME-112", "rehomed-md")}},
 	}
+	registry := main2847aebbRegistry(refstest.Main2847aebbClosure(t))
+	rows := make([]edgeRow, len(cases))
 	targets := make([]Target, len(cases))
 	for at, read := range cases {
 		targets[at] = Target{Kind: graphstore.KindRisk, ID: read.id}
+		rows[at] = edgeRow{otherKind: graphstore.KindRisk, otherID: read.id}
 	}
 	for _, reader := range []referencedByReader{referencedByAlice, referencedByBob, referencedByAllAlice, referencedByAllBob} {
 		t.Run(reader.name+"/one node and batched nodes", func(t *testing.T) {
@@ -188,6 +234,10 @@ func requirePartsLookupShapes(t *testing.T, database *store.Store) {
 			batch, err := Nodes(ctx, database.Pool, reader.actor(), targets)
 			if err != nil {
 				t.Fatalf("read the batched risks: %v", err)
+			}
+			mainBatch, err := main2847aebbResolve(ctx, database.Pool, reader.actor(), true, rows, registry)
+			if err != nil {
+				t.Fatalf("read main 2847aebb's batched risks: %v", err)
 			}
 			for _, surface := range []ReferencedBySurface{ReferencedByHeader, ReferencedByDetails} {
 				for _, issue := range []string{"ACME-6", "ACME-7", "ACME-9", "ACME-10", "ACME-11"} {
@@ -215,7 +265,7 @@ func requirePartsLookupShapes(t *testing.T, database *store.Store) {
 					}
 				}
 			}
-			for _, read := range cases {
+			for at, read := range cases {
 				t.Run(read.id, func(t *testing.T) {
 					node, found, err := Node(ctx, database.Pool, reader.actor(), graphstore.KindRisk, read.id, true)
 					if err != nil || !found {
@@ -230,29 +280,51 @@ func requirePartsLookupShapes(t *testing.T, database *store.Store) {
 						t.Fatalf("encode the single and batched risks: %v", err)
 					}
 					t.Logf("single and batched risk: %s", shapes)
-					if reader.name != referencedByBob.name || !read.check {
-						return
+					mainAlone, err := main2847aebbResolve(ctx, database.Pool, reader.actor(), true, rows[at:at+1], registry)
+					if err != nil {
+						t.Fatalf("read main 2847aebb's single risk: %v", err)
 					}
-					if !reflect.DeepEqual(node, other) {
-						t.Errorf("single risk %#v differs from batched risk %#v", node, other)
-					}
-					var parent *model.NodeParent
-					if read.parent != "" {
-						parent = &model.NodeParent{Kind: BlockNodeKind, ID: read.parent, Ref: read.ref}
-					}
-					if (node.Parent == nil) != (parent == nil) || parent != nil &&
-						(node.Parent.Kind != parent.Kind || node.Parent.ID != parent.ID || node.Parent.Ref != parent.Ref) {
-						t.Errorf("risk parent is %#v, want %#v", node.Parent, parent)
-					}
-					if (node.ParentVersion == nil) != (read.version == 0) || node.ParentVersion != nil && *node.ParentVersion != read.version {
-						t.Errorf("risk parent version is %v, want %d (zero means none)", node.ParentVersion, read.version)
-					}
-					if (node.IssueKey == nil) != (read.key == "") || node.IssueKey != nil && *node.IssueKey != read.key {
-						t.Errorf("risk issue key is %v, want %q (empty means none)", node.IssueKey, read.key)
+					for _, form := range []struct {
+						name      string
+						got, main model.GraphNode
+					}{
+						{"alone", node, mainAlone[[2]string{graphstore.KindRisk, read.id}].GraphNode},
+						{"in a batch", other, mainBatch[[2]string{graphstore.KindRisk, read.id}].GraphNode},
+					} {
+						requirePartsLookup(t, reader, read, form.name, form.got, form.main)
 					}
 				})
 			}
 		})
+	}
+}
+
+func requirePartsLookup(t *testing.T, reader referencedByReader, read partsLookup, form string, got, main model.GraphNode) {
+	t.Helper()
+	if main.ID != read.id {
+		t.Fatalf("main 2847aebb answers no risk %s %s", read.id, form)
+	}
+	want := main
+	if reader.who.ID != privateAuthor.ID {
+		want = partsAnswerForBob(main, read.block)
+		if read.open != nil && strings.Contains(read.open.form, form) {
+			t.Logf("open: %s reads the risk %s %s with %s where main 2847aebb gives %s", reader.name, read.id, form, parentLine(got), parentLine(main))
+			want.Parent, want.ParentVersion = &model.NodeParent{Kind: BlockNodeKind, ID: read.block, Ref: read.open.ref}, nil
+			if read.open.version != 0 {
+				want.ParentVersion = &read.open.version
+			}
+		}
+	} else if form == "alone" && len(read.choices) > 0 && got.Parent != nil && want.Parent != nil && got.Parent.Ref != want.Parent.Ref {
+		t.Logf("open: %s reads the risk %s alone with %s where main 2847aebb gives %s, and may read both", reader.name, read.id, parentLine(got), parentLine(main))
+		if slices.Contains(read.choices, got.Parent.Ref) && slices.Contains(read.choices, want.Parent.Ref) {
+			parent := *want.Parent
+			parent.Ref = got.Parent.Ref
+			want.Parent = &parent
+		}
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("%s reads the risk %s %s with %s, version %s, key %s, want %s, version %s, key %s\n%#v\n%#v", reader.name, read.id, form,
+			parentLine(got), versionLine(got), keyLine(got), parentLine(want), versionLine(want), keyLine(want), got, want)
 	}
 }
 
