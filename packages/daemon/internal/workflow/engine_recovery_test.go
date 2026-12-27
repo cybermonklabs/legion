@@ -98,6 +98,32 @@ func TestAnIndependentPassClearsTheHoldAndNothingElse(t *testing.T) {
 	mustTake(t, "m's independent review", completeRaw(t, f.pool, f.engine, "reviewed-m", mReview))
 	approve("m", claim.RoleReviewer, "head-m")
 
+	onTask(t, f.pool, f.engine, f.issue.Key, "m", func(ctx context.Context, tx pgx.Tx, s TaskScope) error {
+		stored, err := records.Plan(ctx, tx, f.issue.Key, 1)
+		if err != nil {
+			return err
+		}
+		s.plan = stored
+		rows, err := records.Attestations(ctx, tx, f.issue.Key, 1)
+		if err != nil {
+			return err
+		}
+		row, err := f.engine.phaseRowOn(ctx, tx, s.issue, s.walk, claim.RoleReviewer)
+		if err != nil {
+			return err
+		}
+		approved, err := f.engine.approveAttestation(ctx, tx, s, row)
+		if err != nil {
+			return err
+		}
+		ready, err := f.engine.mergeAttested(ctx, tx, &s)
+		if err != nil {
+			return err
+		}
+		t.Logf("PROBE: approveAttestation %t; mergeAttested %t; independent over m %t; walk place %+v",
+			approved, ready, independentPassStands(stored, "m", rows), s.walk.Place)
+		return nil
+	})
 	after := tasksOf(t, f.pool, f.engine, f.issue.Key)
 	mergers := len(startsOfTask(t, f.pool, f.issue.Key, claim.RoleMerger, "m"))
 	var evidence []record.Attestation
