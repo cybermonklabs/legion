@@ -10,7 +10,6 @@ import (
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/retry"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -324,7 +323,7 @@ func TestAnExistingIntentWaitsForAnOldSendersClaimToLapse(t *testing.T) {
 			if sends := listener.sendsUnder(intent.DedupeID); len(sends) != 0 {
 				t.Fatalf("the relay sent while the old claim was live: %v", sends)
 			}
-			due := box.nextIntentPass(ctx, false, time.Time{})
+			due := box.nextIntentPass(ctx, false)
 			if !due.relaying || due.relay <= 0 || due.relay > model.DeliveryClaimLapse {
 				t.Fatalf("the next intent pass is %+v, want a timer at the old claim's lapse", due)
 			}
@@ -336,7 +335,7 @@ func TestAnExistingIntentWaitsForAnOldSendersClaimToLapse(t *testing.T) {
 				}
 				return free
 			})
-			due = box.nextIntentPass(ctx, false, time.Time{})
+			due = box.nextIntentPass(ctx, false)
 			if !due.relaying || due.relay <= 0 {
 				t.Fatalf("the next intent pass is %+v after the claim lapsed, want a retry timer", due)
 			}
@@ -353,9 +352,9 @@ func TestAnExistingIntentWaitsForAnOldSendersClaimToLapse(t *testing.T) {
 	}
 }
 
-// TestSteadyWakesDoNotPutOffTheAdoption: the pass's timer for the adoption is armed again by every
-// pass, so wakes that come faster than retry.BaseDelay would put it off for ever if the moment it
-// was due at were not kept across passes.
+// TestSteadyWakesDoNotPutOffTheAdoption: every pass arms the timer again, so an adoption that only
+// the timer could start would wait for ever behind wakes that come faster. The clock is moved
+// without firing a timer, so what adopts here is a woken pass.
 func TestSteadyWakesDoNotPutOffTheAdoption(t *testing.T) {
 	t.Parallel()
 	const session = "s-old-under-load"
@@ -421,7 +420,7 @@ func TestSteadyWakesDoNotPutOffTheAdoption(t *testing.T) {
 	awaitPass("the hold's first pass, which adopts, to end")
 
 	old := seedMessage(session, model.DeliveryClaimLapse+model.DeliveryClaimLapse/2)
-	const wakes = 10
+	const wakes = 6
 	for range wakes {
 		select {
 		case <-ended:
@@ -429,7 +428,7 @@ func TestSteadyWakesDoNotPutOffTheAdoption(t *testing.T) {
 		}
 		outbox.signalIntents()
 		awaitPass("a woken pass to end")
-		timers.Advance(retry.BaseDelay / 2)
+		timers.StepWall(adoptEvery / 4)
 	}
 	waitFor(t, "the attempt an old build left to be adopted under steady wakes", func() bool {
 		return len(intentsOfPost(t, rig.database, old)) == 1
