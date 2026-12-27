@@ -212,6 +212,20 @@ type Machine struct {
 	report    []RetirementReport
 }
 
+// lossCheck is the state of the tail check that follows the context's own context_unknown marker
+// (markerTold). While it is open, the context gives the host no message and no role report.
+type lossCheck uint8
+
+const (
+	lossChecked lossCheck = iota
+	// lossAsked waits for the answer to a tail request sent after the marker. A registered answer
+	// ends the check. No registration's answer does, since catch-up can have given it before the loss.
+	lossAsked
+	// lossRecovering follows a challenge as that answer. The registration that the context recovers
+	// with ends the check (admit), and so does a registered tail answer.
+	lossRecovering
+)
+
 // contextState is one context's state.
 type contextState struct {
 	id       string
@@ -239,7 +253,7 @@ type contextState struct {
 	// apart from one sent after it.
 	registrations uint64
 	view          uint64
-	markerCheck   bool
+	lossCheck     lossCheck
 	reg           *registration
 
 	subscribed bool
@@ -299,7 +313,8 @@ type contextState struct {
 
 	// roles are the role leases the context holds, by role name in order. released are the role
 	// mailboxes a claim no longer names whose host call is still out: its answer moves nothing,
-	// and no context works the mailbox until it comes (handingOver).
+	// and until it comes no context reads the mailbox or gives the host an item of it (handingOver,
+	// roleCallOpen).
 	roles    []*roleState
 	released []*roleMailbox
 

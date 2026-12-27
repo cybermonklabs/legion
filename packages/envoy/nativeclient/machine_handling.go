@@ -84,7 +84,7 @@ func (m *Machine) next(c *contextState, now time.Time) bool {
 		m.takeNotice(c, now)
 		return true
 	}
-	if c.markerCheck {
+	if c.lossCheck != lossChecked {
 		return false
 	}
 	if j := c.first(entryReplay); j >= 0 && c.source.told {
@@ -620,7 +620,7 @@ func (m *Machine) markerTold(c *contextState, now time.Time, it *item) {
 	}
 	m.passWork(c, it.frame)
 	if it.gap.Kind == GapContextUnknown && it.gap.Context == c.id && !c.leaving() {
-		c.markerCheck = true
+		c.lossCheck = lossAsked
 		purpose := tailRecheck
 		if c.held == "" {
 			purpose = tailConnect

@@ -679,9 +679,15 @@ func TestAccessChangeANewerClaimEndsTheOldContextsRoleWork(t *testing.T) {
 						t.Fatalf("the old receipt's timer is armed for %s after the newer claim, want its wait ended", at)
 					}
 				} else {
+					for _, read := range all[nativeclient.SendRoleCatchup](effects) {
+						if read.Request.Project == roleProject {
+							t.Fatalf("role read %+v while the host has the old context's message of that mailbox", read)
+						}
+					}
 					effects = append(effects, r.host(d.Ticket, nativeclient.HostOutcome(state))...)
 				}
 				none[nativeclient.SendReceipt](t, effects)
+				none[nativeclient.ReadLease](t, effects)
 				for _, read := range all[nativeclient.SendRoleCatchup](effects) {
 					if read.Context != r.sibling || read.Request.Position != 10 {
 						t.Fatalf("role read %+v, want the newer claim's from the handled position 10", read)

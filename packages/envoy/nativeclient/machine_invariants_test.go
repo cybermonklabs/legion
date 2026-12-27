@@ -86,6 +86,8 @@ type invariants struct {
 	// exempt says a context's activation is its start's record's, or the record's its first write
 	// found, and points is the marker each other activated context activated at.
 	exempt map[string]bool
+	// earned is where the activation that exempt is about stands.
+	earned map[string]earnedActivation
 	points map[string]uint64
 	// unmatched says no registered answer has come since a context started from a record, and
 	// answered is the pair that first answer named in this step, where the record names another.
@@ -215,7 +217,7 @@ func newInvariants(t testing.TB, m *nativeclient.Machine, recorded map[string]bo
 		held: map[string]map[uint64]native.NativePosition{}, armed: map[nativeclient.Timer]time.Time{}, unfollows: map[string]map[uint64]uint64{},
 		changes: map[string]map[uint64]bool{}, tails: map[string]tailCheck{}, registrations: map[string]registrationAttempt{}, results: map[string]int{}, moved: map[string]bool{},
 		challenges: map[string]native.ContextBinding{}, recoveries: map[string]string{}, subscribed: map[string]bool{},
-		bounds: map[string]restoreBound{}, floors: map[string]uint64{}, exempt: map[string]bool{}, points: map[string]uint64{},
+		bounds: map[string]restoreBound{}, floors: map[string]uint64{}, exempt: map[string]bool{}, earned: map[string]earnedActivation{}, points: map[string]uint64{},
 		unmatched: map[string]bool{}, answered: map[string]native.ContextRetirementPair{}, written: map[string]native.NativePosition{},
 		markers: map[string][]native.Frame{}, given: map[string][]native.Frame{},
 		captures: map[string]map[native.ContextRetirementPair]listenerwire.CatchupHeadWatermark{}, faults: map[any]bool{}, unresolved: map[string]bool{}, confirmed: map[string]string{},
@@ -234,7 +236,7 @@ func newInvariants(t testing.TB, m *nativeclient.Machine, recorded map[string]bo
 
 // begin takes view as the position context id starts from.
 func (v *invariants) begin(id string, view nativeclient.ContextView) {
-	v.floors[id], v.exempt[id] = view.MailboxSeq, view.Activated
+	v.floors[id], v.exempt[id], v.earned[id] = view.MailboxSeq, view.Activated, earnedActivation{pairIn(view), view.MailboxStreamID, view.ReadSeq}
 	v.written[id] = native.NativePosition{MailboxStreamID: view.MailboxStreamID, MailboxSeq: view.MailboxSeq}
 }
 
@@ -733,7 +735,7 @@ func (v *invariants) view(id string, b contextSnapshot, existed bool, view nativ
 	case !existed:
 		v.begin(id, view)
 	case took:
-		v.floors[id] = found.MailboxSeq
+		v.floors[id], v.earned[id] = found.MailboxSeq, earnedActivation{pair, found.MailboxStreamID, found.ReadSeq}
 		v.exempt[id] = found.Activated && pair == native.ContextRetirementPair{Seq: found.RegistrationSeq, Stream: found.RegistrationStream}
 	default:
 		reset = v.viewRestarts(id, b, view.MailboxStreamID, pair, view.ReadSeq)
@@ -793,6 +795,18 @@ func (v *invariants) activation(id string, view nativeclient.ContextView, point 
 	}
 }
 
+// earnedActivation is the pair, the identity and the read_seq of a record that holds activated. A
+// record of another pair or identity, or from below that read_seq, does not hold it by that.
+type earnedActivation struct {
+	pair    native.ContextRetirementPair
+	stream  string
+	readSeq uint64
+}
+
+func (e earnedActivation) holds(rec native.NativePosition) bool {
+	return e.pair == native.ContextRetirementPair{Seq: rec.RegistrationSeq, Stream: rec.RegistrationStream} && e.stream == rec.MailboxStreamID && rec.ReadSeq >= e.readSeq
+}
+
 // pairIn is the pair of the registration in force that view holds.
 func pairIn(view nativeclient.ContextView) native.ContextRetirementPair {
 	return native.ContextRetirementPair{Seq: view.RegistrationSeq, Stream: view.RegistrationStream}
@@ -812,7 +826,7 @@ func (v *invariants) wrote(w nativeclient.WritePosition) {
 	if rec.MailboxStreamID == last.MailboxStreamID && rec.MailboxSeq < last.MailboxSeq {
 		v.fail("invariant: context %s's write %d lowers mailbox_seq from %d to %d under %s", id, w.Write, last.MailboxSeq, rec.MailboxSeq, rec.MailboxStreamID)
 	}
-	live, why := v.exempt[id], "its start's record or its found one brought no activation that still stands"
+	live, why := v.exempt[id] && v.earned[id].holds(rec), "its start's record or its found one brought no activation that still stands"
 	if r, bounded := v.bounds[id]; !live && bounded && r.kept {
 		live, why = true, "a restore bound came after its activation"
 	} else if !live {
@@ -971,7 +985,7 @@ func (v *invariants) live() {
 		switch {
 		case l.Claimed && l.Leaving:
 			v.fail("invariant: %s keeps a receipt answered input_claimed in a context a scope change stops, which counts it as refused, so the context never hands the mailbox over", lane)
-		case l.Item != 0 && l.Waiting && (!l.Untold || l.Leaving || !l.Message) && !timer(nativeclient.TimerHost) && !slices.ContainsFunc(v.calls, func(c invariantCall) bool { return c.lane == lane }):
+		case l.Item != 0 && l.Waiting && (!l.Untold || l.Leaving || !l.Message) && !l.Checking && !timer(nativeclient.TimerHost) && !slices.ContainsFunc(v.calls, func(c invariantCall) bool { return c.lane == lane }):
 			v.fail("invariant: %s holds the item of ticket %d, which the host answered wait or error for, with no retry armed and no host call outstanding on its lane", lane, l.Item)
 		case l.Refused && l.Mailbox == "" && l.Sendable && !timer(nativeclient.TimerDeadLetter):
 			v.fail("invariant: %s holds a refused copy whose dead letter can go, with no dead letter timer armed", lane)
@@ -979,8 +993,10 @@ func (v *invariants) live() {
 			v.fail("invariant: %s owes a role receipt with no receipt or lease timer armed", lane)
 		case l.Refused && l.Mailbox != "" && !l.Receipt && !l.Ended:
 			v.fail("invariant: %s holds a refused copy whose refusal receipt is neither pending nor queued", lane)
-		case l.Mailbox == "" && l.Untold && !l.Telling && !l.Leaving && !v.sourceComing(l.Context):
-			v.fail("invariant: context %s started, and nothing brings the saved source place its messages wait for: no position write is in flight or waits for its retry", l.Context)
+		case l.Mailbox == "" && l.Untold && !l.Telling && !l.Leaving && !v.sourceComing(l):
+			v.fail("invariant: context %s started, and nothing brings the saved source place its messages wait for: no registration, no tail check and no position write is in flight or waits for its retry", l.Context)
+		case l.Mailbox == "" && l.Checking && !v.checkEnds(l):
+			v.fail("invariant: context %s holds its messages for the check after its own loss, and nothing ends that check: no tail check is in flight or waits for its retry, and no registration follows a challenge", l.Context)
 		case l.ReadHold && !timer(nativeclient.TimerRoleRead):
 			v.fail("invariant: %s holds its role read for its retry with no role read timer armed", lane)
 		case l.Page && !timer(nativeclient.TimerRoleRead):
@@ -1065,12 +1081,37 @@ func (v *invariants) roleReads(in nativeclient.Input, effects []nativeclient.Eff
 	}
 }
 
-// sourceComing says context cid can still learn the saved source place it starts from: it has no
-// registration yet, or its first position write is in flight or waits for its retry.
-func (v *invariants) sourceComing(cid string) bool {
-	view, _ := v.m.View(cid)
-	_, retry := v.armed[nativeclient.Timer{Kind: nativeclient.TimerWrite, Context: cid}]
-	return !v.subscribed[cid] || !view.Registered || len(v.writes[cid]) > 0 || retry
+// sourceComing says the context of own lane l can still learn the saved source place it starts
+// from: its registration still comes, or its first position write is in flight or waits for its
+// retry.
+func (v *invariants) sourceComing(l nativeclient.HostLane) bool {
+	view, _ := v.m.View(l.Context)
+	if !view.Registered {
+		return v.registrationComing(l)
+	}
+	return !v.subscribed[l.Context] || len(v.writes[l.Context]) > 0 || v.waits(l.Context, nativeclient.TimerWrite)
+}
+
+// registrationComing says something still brings the registration of own lane l's context: a new
+// connection, a registration or a tail check in flight or waiting for its retry, a host call of the
+// lane, open or put off, or an answer that waits to be taken.
+func (v *invariants) registrationComing(l nativeclient.HostLane) bool {
+	return !v.subscribed[l.Context] || v.waits(l.Context, nativeclient.TimerRegistration, nativeclient.TimerTail, nativeclient.TimerQuestion) ||
+		l.Item != 0 || l.Refused || l.Question != 0 || l.Overlap != 0 || l.Admitting
+}
+
+// checkEnds says something still ends the own-loss check of own lane l's context: the answer to a
+// tail check, or the registration that follows a challenge.
+func (v *invariants) checkEnds(l nativeclient.HostLane) bool {
+	view, _ := v.m.View(l.Context)
+	return !v.subscribed[l.Context] || v.waits(l.Context, nativeclient.TimerTail) || !view.Registered && v.registrationComing(l)
+}
+
+func (v *invariants) waits(cid string, kinds ...nativeclient.TimerKind) bool {
+	return slices.ContainsFunc(kinds, func(kind nativeclient.TimerKind) bool {
+		_, armed := v.armed[nativeclient.Timer{Kind: kind, Context: cid}]
+		return armed
+	})
 }
 
 // roleReadHeld says a role read that lane i of lanes owes waits for something the context still

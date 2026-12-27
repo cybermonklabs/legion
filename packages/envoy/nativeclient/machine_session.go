@@ -135,7 +135,7 @@ func (m *Machine) leave(o *contextState, now time.Time) {
 	}
 	m.endInherited(o)
 	o.frameBuffer = frameBuffer{}
-	o.gapQueued, o.markerCheck = false, false
+	o.gapQueued, o.lossCheck = false, lossChecked
 	m.stopRoles(o, now)
 	if !o.subscribed {
 		m.expireStorage(o)
