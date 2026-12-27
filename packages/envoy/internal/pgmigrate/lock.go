@@ -107,7 +107,6 @@ type Locking struct {
 	Deadline          clock.Deadline
 	Clock             clock.Clock
 	WatchConn         func(ctx context.Context) (conn *pgx.Conn, release func(), err error)
-	GiveWay           *GiveWay
 	run               *runBudget
 	cuttingBound      watchOption
 }
@@ -310,30 +309,11 @@ func RetryLockTimeouts(ctx context.Context, migration string, attempt func(conte
 	return Locking{}.RetryLockTimeouts(ctx, migration, attempt)
 }
 
-// RetryLockTimeouts runs attempt, which applies the migration named migration, until it succeeds,
-// fails with anything but a *LockTimeoutError or a *DeadlockWithMaintenanceError (retriable), or
-// has timed out with what its budget has spent, plus the next pause, past l's RetryBudget
-// (LockTimeoutRetryBudget in production), or with a pause that woke past it, whatever the attempt's
-// number. A deadlock with a maintenance backend is tried again as a timed-out attempt is, and spends
-// the budget as one does. The budget is l's run's (ForRun), or one
-// of this call's own where ForRun was not called, and only the attempts that time out, with their
-// diagnoses, and the pauses spend it, on l's Clock. It makes the first attempt whatever the budget:
-// a run whose budget is spent past its end has already ended at the step that spent it. Once each
-// attempt returns, it runs the diagnosis of the holders that the attempt's *LockTimeoutError holds
-// (DiagnoseLockTimeout). Dispatch has released its attempt's connection and session key by then;
-// the broker keeps its acquired connection and, on a mixed run, its session key until the run ends.
-// It logs each timed-out attempt, and each deadlock with a maintenance backend, at WARN with its
-// number, what the budget has spent, the budget and its error, which names the lock, the sessions
-// holding it and
-// their diagnoses (LockTimeoutError), and pauses on l's Clock before the next, doubling from
-// LockTimeoutRetryPause up to LockTimeoutRetryPauseMax (2 s, 4 s, 8 s, then 10 s). The last
-// attempt's error comes back, wrapped with the number of attempts, so errors.As still finds the
-// *LockTimeoutError. A Locking whose RetryBudget is negative is refused before the first attempt.
-// A runner that applies every migration in one transaction cannot use it: rolling back an attempt
-// there would roll back the earlier migrations too, and retrying inside it would hold their locks
-// across the pause.
 func (l Locking) RetryLockTimeouts(ctx context.Context, migration string, attempt func(context.Context) error) error {
-	return l.retryLockTimeouts(ctx, "a migration", "migration", migration, retriable, attempt)
+	return l.retryLockTimeouts(ctx, "a migration", "migration", migration, func(err error) bool {
+		var lockTimeout *LockTimeoutError
+		return errors.As(err, &lockTimeout)
+	}, attempt)
 }
 
 func RetryVersionTableLockTimeouts(ctx context.Context, table string, attempt func(context.Context) error) error {
@@ -663,36 +643,14 @@ func (l Locking) watchExec(ctx context.Context, conn *pgx.Conn, bound LockTimeou
 		}
 	}
 	cut, cuts := l.budgetCut()
-	if l.cuttingBound != nil || l.GiveWay != nil {
-		opts = slices.Clip(opts)
-	}
 	if l.cuttingBound != nil {
-		opts = append(opts, l.cuttingBound)
-	}
-	if l.GiveWay != nil {
-		opts = append(opts, withGiveWay(l.GiveWay, bound.Migration))
+		opts = append(slices.Clip(opts), l.cuttingBound)
 	}
 	watch := startWatch(ctx, l.clock(), watchInterval(bound.Timeout), dial, conn.PgConn().PID(), cut, cuts, l.deadline(), opts...)
 	err := fn(ctx)
 	wait, cancelled, watchErr := watch.stop(err)
 	if err == nil {
 		return nil
-	}
-	var pgErr *pgconn.PgError
-	if !errors.As(err, &pgErr) {
-		return fmt.Errorf("migration %s: %w", bound.Migration, err)
-	}
-	if pgErr.Code == deadlockDetected && l.GiveWay != nil {
-		readCtx := ctx
-		if outlives {
-			readCtx = context.WithoutCancel(ctx)
-		}
-		readCtx, cancel := l.deadline().WithTimeout(l.clock(), readCtx, LockTimeout)
-		pid, application, found := maintenanceParty(readCtx, dial, l.GiveWay, conn.PgConn().PID(), deadlockPIDs(pgErr.Detail))
-		cancel()
-		if found {
-			return &DeadlockWithMaintenanceError{Migration: bound.Migration, PID: pid, Application: application, Err: err}
-		}
 	}
 	deadlineCut := cancelled && mayBeTheCutsCancel(err)
 	if !isLockNotAvailable(err) && !deadlineCut {
@@ -1041,57 +999,6 @@ const cancelWaitQuery = lockWaitColumns + `,
 		else false
 		end` + lockWaitRows
 
-const giveWayQuery = `
-	select a.pid, a.backend_start, a.application_name,
-		coalesce((select w.mode || ' on ' || coalesce(w.relation::regclass::text, w.locktype)
-			from pg_locks w where w.pid = $1 and not w.granted limit 1), ''),
-		pg_cancel_backend(a.pid)
-	from pg_stat_activity a
-	where a.pid = any(pg_blocking_pids($1))
-		and a.datname = current_database() and a.usename = current_user
-		and starts_with(a.application_name, $4)
-		and exists (select 1 from pg_locks k
-			where k.pid = a.pid and k.locktype = 'advisory' and k.granted
-				and k.classid::bigint = $2 and k.objid::bigint = $3 and k.objsubid = 2)`
-
-type gaveBackend struct {
-	pid   uint32
-	start int64
-}
-
-func giveWayTo(ctx context.Context, conn *pgx.Conn, g *GiveWay, pid uint32, waiter string, told map[gaveBackend]bool) error {
-	rows, err := conn.Query(ctx, giveWayQuery, pid, int64(uint32(g.Namespace)), int64(uint32(g.Key)), g.ApplicationPrefix)
-	if err != nil {
-		return err
-	}
-	var gave []GaveWay
-	for rows.Next() {
-		w := GaveWay{Waiter: waiter}
-		var signalled bool
-		if err = rows.Scan(&w.PID, &w.BackendStart, &w.Application, &w.Lock, &signalled); err != nil {
-			break
-		}
-		if signalled {
-			gave = append(gave, w)
-		}
-	}
-	rows.Close()
-	if err == nil {
-		err = rows.Err()
-	}
-	for _, w := range gave {
-		backend := gaveBackend{w.PID, w.BackendStart.UnixMicro()}
-		if told[backend] {
-			continue
-		}
-		told[backend] = true
-		if g.Gave != nil {
-			g.Gave(w)
-		}
-	}
-	return err
-}
-
 const watchCloseTimeout = 1 * time.Second
 
 type watch struct {
@@ -1107,8 +1014,6 @@ type watch struct {
 	cuttingBound     func() time.Duration
 	stopDecided      func()
 	waitingMigration string
-	giveWay          *GiveWay
-	waiter           string
 }
 
 type watchOption func(*watch)
@@ -1128,10 +1033,6 @@ func reportIndexBuildWait(ctx context.Context, conn *pgx.Conn, migration string,
 		slog.Warn("pgmigrate: index build is still waiting", "migration", migration,
 			"lock", wait.LockType, "holder", holder.String(), "query", visibleQuery(query))
 	}
-}
-
-func withGiveWay(giveWay *GiveWay, waiter string) watchOption {
-	return func(w *watch) { w.giveWay, w.waiter = giveWay, waiter }
 }
 
 func withCuttingBound(reason string, bound func() time.Duration) watchOption {
@@ -1239,7 +1140,6 @@ func (w *watch) run(ctx, readings context.Context, c clock.Clock, interval time.
 		}
 	}
 	defer closeConn()
-	told := map[gaveBackend]bool{}
 	var nextWaitReport time.Time
 	connect := func(dialCtx context.Context) bool {
 		if conn != nil {
@@ -1264,21 +1164,6 @@ func (w *watch) run(ctx, readings context.Context, c clock.Clock, interval time.
 				w.err = queryCtx.Err()
 			}
 			return
-		}
-		if w.giveWay != nil && !(cancels && w.signalled.Load()) {
-			giveCtx := queryCtx
-			if !cancels {
-				var cancelGive context.CancelFunc
-				giveCtx, cancelGive = context.WithTimeout(context.WithoutCancel(ctx), deadlineCancelTimeout)
-				defer cancelGive()
-			}
-			if err := giveWayTo(giveCtx, conn, w.giveWay, pid, w.waiter, told); err != nil {
-				if ctx.Err() == nil {
-					w.err = err
-				}
-				closeConn()
-				return
-			}
 		}
 		var wait LockWait
 		var answeredAt time.Time

@@ -11598,6 +11598,7 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/cmd/dispatch:dispatch_alone_test	go	["TestHNSWFreezeDiscoversATableCreatedAfterItsFirstPass"]	120	-
 //packages/envoy/cmd/dispatch:dispatch_alone_test	go	["TestHNSWFreezeReportsTheOldSnapshotCutoffAndUnchangedXID"]	120	-
 //packages/envoy/cmd/dispatch:dispatch_alone_test	go	["TestHNSWFreezeRunsOneVacuumAcrossTwoServerProcesses"]	120	-
+//packages/envoy/cmd/dispatch:dispatch_alone_test	go	["TestHNSWFreezeSkipsIndexesAndNonHNSWHeaps"]	120	-
 //packages/envoy/cmd/dispatch:dispatch_alone_test	go	["TestSIGTERMWhileARequestHoldsHTTPShutdownStillSettlesTheOwedDocument"]	120	-
 //packages/envoy/cmd/dispatch:dispatch_alone_test	go	["TestSIGTERMWithOpenStreamsExitsPromptlyAndSettlesTheOwedDocument"]	120	-
 //packages/envoy/cmd/dispatch:dispatch_alone_test	go	["TestTheFirstFreezePassNamesEveryHNSWTableAndItsAge"]	120	-

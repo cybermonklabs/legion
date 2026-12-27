@@ -18,16 +18,15 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/vacuumreport"
 )
 
 const (
-	Interval                    = time.Hour
-	Margin                int64 = 50_000_000
-	Lease                       = "hnsw-freeze"
-	WorkNamespace         int32 = 0x46525A45
-	OldestRelationMessage       = "dispatch: freeze oldest relation"
-	connectionTimeout           = 5 * time.Second
+	Interval                = time.Hour
+	Margin            int64 = 50_000_000
+	Lease                   = "hnsw-freeze"
+	WorkNamespace     int32 = 0x46525A45
+	ApplicationName         = "dispatch-hnsw-freeze"
+	connectionTimeout       = 5 * time.Second
 )
 
 type Worker struct {
@@ -59,21 +58,26 @@ type table struct {
 	OID    uint32 `json:"-"`
 	Schema string `json:"-"`
 	Name   string `json:"-"`
-	HNSW   bool   `json:"-"`
 }
 
+const Population = `c.relkind in ('r', 'm') and c.relpersistence <> 't' and exists (
+		select 1 from pg_catalog.pg_index i
+		join pg_catalog.pg_class idx on idx.oid = i.indexrelid
+		join pg_catalog.pg_am am on am.oid = idx.relam
+		where i.indrelid = c.oid and am.amname = 'hnsw'
+	)`
+
 const catalog = `select c.oid, n.nspname, c.relname,
-	pg_catalog.format('%I.%I', n.nspname, c.relname), ` + Age + `, ` + HNSWIndexed + `
+	pg_catalog.format('%I.%I', n.nspname, c.relname), pg_catalog.age(c.relfrozenxid)::bigint
 	from pg_catalog.pg_class c
 	join pg_catalog.pg_namespace n on n.oid = c.relnamespace
-	left join pg_catalog.pg_class t on t.oid = c.reltoastrelid
-	where ` + FreezePopulation + ` order by n.nspname, c.relname`
+	where ` + Population + ` order by n.nspname, c.relname`
 
 func (w *Worker) Pass(ctx context.Context) {
 	var report string
 	var target string
 	config := w.Pool.Config().ConnConfig
-	config.RuntimeParams["application_name"] = store.MaintenanceFreezeApplication
+	config.RuntimeParams["application_name"] = ApplicationName
 	config.OnNotice = func(_ *pgconn.PgConn, notice *pgconn.Notice) {
 		if target != "" && strings.HasPrefix(notice.Message, "finished vacuuming \""+target+"\": index scans: ") {
 			report = notice.Message
@@ -128,7 +132,7 @@ func (w *Worker) Pass(ctx context.Context) {
 	tables := make([]table, 0)
 	for rows.Next() {
 		var t table
-		if err = rows.Scan(&t.OID, &t.Schema, &t.Name, &t.Table, &t.Age, &t.HNSW); err != nil {
+		if err = rows.Scan(&t.OID, &t.Schema, &t.Name, &t.Table, &t.Age); err != nil {
 			break
 		}
 		tables = append(tables, t)
@@ -173,32 +177,14 @@ func (w *Worker) Pass(ctx context.Context) {
 		}
 		w.log().Info("dispatch: HNSW freeze", fields...)
 	}
-	oldest, oldestErr := w.readOldest(ctx)
-	if oldestErr != nil {
-		w.log().Error(OldestRelationMessage, "error", oldestErr)
-	} else {
-		w.log().Info(OldestRelationMessage, "relation", oldest.Name, "age", oldest.Age, "read_at", oldest.ReadAt)
-	}
 	if !w.inventoried {
-		inventory := make([]table, 0)
-		for _, t := range tables {
-			if t.HNSW {
-				inventory = append(inventory, t)
-			}
-		}
-		encoded, err := json.Marshal(inventory)
+		encoded, err := json.Marshal(tables)
 		if err != nil {
 			panic(err)
 		}
 		w.log().Info("dispatch: HNSW freeze inventory", "threshold", threshold, "tables", string(encoded))
 		w.inventoried = true
 	}
-}
-
-func (w *Worker) readOldest(ctx context.Context) (Relation, error) {
-	read, cancel := context.WithTimeout(context.WithoutCancel(ctx), connectionTimeout)
-	defer cancel()
-	return Oldest(read, w.Pool)
 }
 
 type frozen struct {
@@ -244,41 +230,29 @@ func vacuum(ctx context.Context, conn *pgx.Conn, t table) (result frozen, err er
 	if err != nil {
 		return
 	}
-	return readFrozen(ctx, conn, t.OID)
-}
-
-const frozenRead = `select c.relfrozenxid::text, ` + Age + `
-	from pg_catalog.pg_class c
-	left join pg_catalog.pg_class t on t.oid = c.reltoastrelid
-	where c.oid = $1`
-
-func readFrozen(ctx context.Context, q Querier, oid uint32) (result frozen, err error) {
-	err = q.QueryRow(ctx, frozenRead, oid).Scan(&result.xid, &result.age)
-	return result, err
+	err = conn.QueryRow(ctx, `select relfrozenxid::text, age(relfrozenxid)::bigint from pg_catalog.pg_class where oid = $1`, t.OID).Scan(&result.xid, &result.age)
+	return
 }
 
 var (
+	cutoffPattern   = regexp.MustCompile(`(?m)^removable cutoff: ([0-9]+), which was ([0-9]+) XIDs old`)
 	reportedPattern = regexp.MustCompile(`(?m)^new relfrozenxid: ([0-9]+),`)
 	scansPattern    = regexp.MustCompile(`^finished vacuuming .*: index scans: ([0-9]+)`)
 )
 
 type heapReport struct {
-	cutoff           uint32
-	reported         string
+	cutoff, reported string
 	cutoffAge, scans int64
 }
 
 func parseReport(raw string) (heapReport, error) {
 	var report heapReport
-	scans := scansPattern.FindStringSubmatch(raw)
-	if scans == nil {
-		return report, fmt.Errorf("the heap VACUUM VERBOSE summary has no index scans")
+	cutoff, scans := cutoffPattern.FindStringSubmatch(raw), scansPattern.FindStringSubmatch(raw)
+	if cutoff == nil || scans == nil {
+		return report, fmt.Errorf("the heap VACUUM VERBOSE summary has no removable cutoff or index scans")
 	}
-	cutoff, age, err := vacuumreport.RemovableCutoff(raw)
-	if err != nil {
-		return report, err
-	}
-	report.cutoff, report.cutoffAge = cutoff, age
+	report.cutoff = cutoff[1]
+	report.cutoffAge, _ = strconv.ParseInt(cutoff[2], 10, 64)
 	report.scans, _ = strconv.ParseInt(scans[1], 10, 64)
 	if value := reportedPattern.FindStringSubmatch(raw); value != nil {
 		report.reported = value[1]

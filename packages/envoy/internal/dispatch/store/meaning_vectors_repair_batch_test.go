@@ -29,7 +29,7 @@ func TestALargeOwnersRepairFinishesInBatches(t *testing.T) {
 		}
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			db := openLabelTestStore(t)
+			db := openProjectMoveTestStore(t)
 			ctx := context.Background()
 			exec := func(what, sql string, arguments ...any) { t.Helper(); execFixture(t, ctx, db, what, sql, arguments...) }
 			exec("seed the destination", `insert into projects (key, name, default_assignee) values ('MVTO', 'Destination', 'alice@d.example')`)
@@ -241,7 +241,7 @@ func TestTheReleaseBeforesRepairCallStillCopiesALargeOwnerWhole(t *testing.T) {
 		}
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			db := openLabelTestStore(t)
+			db := openProjectMoveTestStore(t)
 			ctx := context.Background()
 			copies := commentsOwedToMVTO(t, db, []string{comment}, []int{windows})
 			execFixture(t, ctx, db, "queue the comment's repair", `insert into meaning_vectors_owner_repairs (kind, owner_id) values ('comment_block', 'comment/' || $1)`, comment)
@@ -277,7 +277,7 @@ func TestALargeRepairGoesBehindTheRepairsQueuedAfterIt(t *testing.T) {
 		large = "68686868-6868-4686-8686-686868686868"
 		small = "69696969-6969-4696-8696-696969696969"
 	)
-	db := openLabelTestStore(t)
+	db := openProjectMoveTestStore(t)
 	ctx := context.Background()
 	copies := commentsOwedToMVTO(t, db, []string{large, small}, []int{250, 1})
 	execFixture(t, ctx, db, "queue A's repair", `insert into meaning_vectors_owner_repairs (kind, owner_id) values ('comment_block', 'comment/' || $1)`, large)
@@ -327,7 +327,7 @@ func TestALargeRepairKeepsItsFirstObservation(t *testing.T) {
 		large = "6a6a6a6a-6a6a-46a6-86a6-6a6a6a6a6a6a"
 		small = "6b6b6b6b-6b6b-46b6-86b6-6b6b6b6b6b6b"
 	)
-	db := openLabelTestStore(t)
+	db := openProjectMoveTestStore(t)
 	ctx := context.Background()
 	copies := commentsOwedToMVTO(t, db, []string{large, small}, []int{250, 1})
 	for _, comment := range []string{large, small} {

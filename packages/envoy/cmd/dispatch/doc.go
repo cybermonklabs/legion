@@ -443,9 +443,8 @@
 // the migrate process beside them.
 //
 // The server multiplies the processes by store.ConnectionsPerProcess, the connections of one
-// process at its ceiling: every pool plus store.ListenerConnections, store.HNSWFreezeConnections,
-// store.IndexUpkeepConnections and store.HealthRetirementConnections (see the [Operating limits]
-// reference for their values).
+// process at its ceiling: every pool plus store.ListenerConnections, store.HNSWFreezeConnections
+// and store.HealthRetirementConnections (see the [Operating limits] reference for their values).
 // It refuses to start when the product is above the budget, and names the budget, the processes,
 // the connections of one process, the product and how to fix it. It checks the configured worst
 // case, not the connections open now, because the worst case is what reaches the database's

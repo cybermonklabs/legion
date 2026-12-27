@@ -27,7 +27,7 @@ func TestTheStaleCopySweepDeletesUnreadableCopiesAndLeavesTheRest(t *testing.T) 
 		}
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			db := openLabelTestStore(t)
+			db := openProjectMoveTestStore(t)
 			ctx := context.Background()
 			exec := func(what, sql string, arguments ...any) { t.Helper(); execFixture(t, ctx, db, what, sql, arguments...) }
 			exec("seed the other project", `insert into projects (key, name, default_assignee) values ('MVTO', 'Moved to', 'alice@d.example')`)

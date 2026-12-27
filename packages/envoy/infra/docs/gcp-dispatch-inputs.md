@@ -470,7 +470,7 @@ SQL's default `max_connections` follows the instance's memory, and from 15 to un
 500 ([Configure database flags](https://cloud.google.com/sql/docs/postgres/flags),
 `max_connections`). Every app pod opens up to `ConnectionsPerProcess` connections
 (`packages/envoy/internal/dispatch/store/pool.go`: the sum of its counted pools, its
-`LISTEN` connections and the direct HNSW freeze and index upkeep connections); the listener's and the front door's pods open none. During a roll, every
+`LISTEN` connections and the direct HNSW freeze connection); the listener's and the front door's pods open none. During a roll, every
 app pod that holds connections, the replicas, the surge pod and pods still terminating for up to
 their grace period, times `ConnectionsPerProcess` must fit in the instance's `max_connections` less
 PostgreSQL's 3 superuser-reserved slots, so a consumer sets `databaseTier` for its replica count.
@@ -588,7 +588,7 @@ Unset, neither variable renders and nothing is checked, and `clusterOnly` refuse
 Production's values, from its instance (`max_connections` 800, 3 reserved for a superuser, and each database's backends) and the configuration of each process that connects, each at the most connections it is configured to open:
 the other databases keep 165, four Legion daemons at a pool of 32 each, the secrets broker's 33 during its roll (two replicas and a surge pod, each at 10 pooled connections and one `LISTEN`) and 1 for its lock watch, and 3 of `cloudsqladmin`.
 The app runs 2 replicas rolled with a `maxSurge` of 1, so 5 pods hold connections at one time, and `roles.server` is 5 times `dispatchConnectionsPerPod`: raise it with that constant.
-This account assumes `migrateStep` off: with it on, the migrate Job is a sixth process, `roles.server` is 6 times `dispatchConnectionsPerPod`, 840 in this build, the account and the `maxConnections` that covers it each grow by one `dispatchConnectionsPerPod`, and the app pods and the migrate Job render `DISPATCH_CONNECTION_PROCESSES=6`.
+This account assumes `migrateStep` off: with it on, the migrate Job is a sixth process, `roles.server` is 6 times `dispatchConnectionsPerPod`, 828 in this build, the account and the `maxConnections` that covers it each grow by one `dispatchConnectionsPerPod`, and the app pods and the migrate Job render `DISPATCH_CONNECTION_PROCESSES=6`.
 The other Dispatch processes in this baseline are the migration runner's lock watch (1), `versions` (1) and the operator's read login (2), which are 4 together, and two Jobs, each while it is declared: `backfill-files`, during a file move or restore, and `backfill-graph-store`, during the graph-store backfill.
 Each migrates the database before it runs, as `keyword-versions-restore` does below, so its shared pool of 51 (`store.sharedPoolSize`) and two GitHub GraphQL lanes of 4 (`store.githubGraphQLLanePoolSize`), which open only if it calls GitHub's GraphQL API, one detached migration connection and one lock watch total at most 61, though `backfill-files`'s loop holds about 2 of the pool, and nothing stops the deployment from declaring both in one apply.
 
@@ -613,7 +613,7 @@ connectionBudget:
   maxConnections: 880
   otherDatabases: 165
   roles:
-    server: 700 # 5 × dispatchConnectionsPerPod
+    server: 690 # 5 × dispatchConnectionsPerPod
   otherProcesses:
     - { kind: migration-lock-watch, count: 1, connections: 1 }
     - { kind: versions, count: 1, connections: 1 }
@@ -901,22 +901,6 @@ The component refuses invalid or duplicate project keys, and refuses this input 
 The variable is never absent, so that a later Dispatch build that refuses to start without the setting can reach a stack that already renders it; an image that does not read the setting ignores it.
 An unset input renders `off` too, so the first update that renders the variable replaces the app's pods once, as any change to its pod template does.
 `clusterOnly` refuses it, since that mode runs no Dispatch.
-
-`databaseGauge`, unset by default, renders `DISPATCH_DATABASE_GAUGE` on the `envoy-dispatch` container when true, in every mode that runs Dispatch, right before `DISPATCH_LISTEN_HOST`.
-Its value is the connection name of the instance the app pod's `cloud-sql-proxy` sidecar connects to: the component's own, or the one `existingDatabaseInstance` names.
-Before Dispatch's index upkeep starts a rebuild on a table `indexUpkeepTables` names, it reads that instance's free disk and busy cores from Cloud Monitoring and the Cloud SQL Admin API as the app's Google identity, `principal`.
-That identity then needs `monitoring.timeSeries.list` on the instance's project and `cloudsql.instances.get` on the instance.
-`roles/cloudsql.client`, which the proxy needs, holds the second; the consumer grants the first as it grants that role (the `principal` output's paragraph below), since the component writes no project IAM member.
-Unset or false renders nothing, and Dispatch then starts no rebuild; `clusterOnly` refuses it.
-
-`indexUpkeepTables`, unset by default, names the tables whose HNSW indexes Dispatch keeps up: each `<schema>.<table>` or `<schema>.<prefix>*`, as the catalog spells them, with `*` only last.
-It renders `DISPATCH_INDEX_UPKEEP_TABLES` on the `envoy-dispatch` container, the entries comma-joined in the order given, in every mode that runs Dispatch, right before `DISPATCH_LISTEN_HOST` and right after `DISPATCH_DATABASE_GAUGE` where that renders.
-The component holds each entry to Dispatch's own reader of the setting, so no pod renders a list its boot refuses.
-It refuses, naming `indexUpkeepTables` and the entry's index, an entry with no schema, a `*` that is not an entry's last character, a prefix that names every table of its schema, and an empty entry; `clusterOnly` refuses the input.
-Unset or empty, it renders nothing, and Dispatch keeps up no table's indexes.
-What Dispatch does on a named table is `DISPATCH_INDEX_UPKEEP_TABLES`' entry in its settings reference (`packages/envoy/cmd/dispatch/settings_index_upkeep.go`).
-An `envoyImage` whose `envoy-dispatch` predates either setting ignores it, as it ignores every variable its settings table does not list.
-Setting, changing or unsetting either input replaces the app's pods as any change to its pod template does.
 
 ### Pod priority and disruption budgets
 
@@ -1229,7 +1213,6 @@ a `servedOrigins` or `formerOrigins` entry that is not an origin written as a br
 a `servedOrigins` entry that is `http` or whose host Google refuses in a redirect URI while the sign-in inputs are set,
 a `trustedProxyRanges` entry that is no CIDR written as its network, is an IPv4-mapped IPv6 prefix or is `/0`,
 a `conversationFrameOrigins` entry that is not an `https` origin written as a browser writes it or that shares a host name with an address of Dispatch's (the canonical address, the front door's name, a `servedOrigins` or a `formerOrigins` entry),
-an `indexUpkeepTables` entry that is empty, names no schema, holds a `*` that is not its last character or is a prefix that names every table of its schema,
 a `preStopSeconds` below 1, a `terminationGracePeriodSeconds` under `preStopSeconds` plus 30,
 a `migrateDeadlineSeconds` below 120, above 9,223,372,036 or without `migrateStep`,
 a `loadBalancerSourceRanges` or `networkEndpointGroupName` beside the tailnet inputs,
