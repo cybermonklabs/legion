@@ -39,7 +39,7 @@ pub const NEVER_SEEN: &[&str] = &[
     "random numbers",
     "the processor's own answers (cpuid, rdtsc)",
     "the order in which threads and processes ran",
-    "permission bits other than whether anybody may execute it, and the owner, of a path",
+    "permission bits other than execute, which is one for all, and the owner, of a path",
     "the number, the names, the holes and the flags of a file, and whether two names are one file",
     "the time of a file whose content is the same, the time of a directory, and the size of a file that may not be read",
     "the order in which a directory gives its names",
