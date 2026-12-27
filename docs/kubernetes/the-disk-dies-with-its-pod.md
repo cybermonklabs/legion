@@ -46,6 +46,13 @@ Every end of an issue pod is therefore the end of that pod's disk, and the ends 
 - **the pod is closed**: the later cleanup of the pod of a child that left the workflow while its tree runs on, after a workspace read finds nothing that no branch or tag on origin holds, or when no path can read the disk and a valid recorded confirmation for that exact pod permits its deletion, subject to the close's pod and turn checks ([Releasing a pod nothing uses](releasing-a-pod-nothing-uses.md#releasing-a-pod-nothing-uses)).
   No pod that a live claim of an issue in the workflow holds is released for idle time, and the next start of a claim of the issue brings a new pod, whose workspace provisioning makes from the issue's pushed branch;
 
+- **the tree's root leaves the workflow**: the tree lingers, and every issue of it gets the same durable suspend effect, a child still in progress included (`beginLinger`, `internal/workflow/linger.go`).
+  An issue whose retro or open production check keeps an agent is the exception, and its pod stays for that agent.
+  Where the operator runs a tree under the root's key, the root leaves that tree alone and no pod goes (`leaveUnderOperator`);
+
+- **the project is released**: the release asks the roles of each issue pod whose work needs it to push, stops the pod's claims and deletes its Sandbox by the same suspension (`stopAndDelete`, `internal/daemon/projectrelease_pod.go`; [Releasing a project's pods](releasing-a-projects-pods.md)).
+  It leaves a pod standing, and says why, where it could not ask the roles, could not record the stop of a claim, or could not settle a replacement of the pod;
+
 - **the tree closes**: at the linger's expiry its cleanup foreground-deletes every issue Sandbox of the tree, in any order (`CleanupTree`, `internal/runtime/sandbox/cleanup.go`), and hands none over
   — a child carried into a tree of its own gets a Sandbox of its own at its next launch, since there is no disk left to hand it;
 
