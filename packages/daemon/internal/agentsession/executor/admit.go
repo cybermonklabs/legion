@@ -94,6 +94,10 @@ type generation struct {
 	// right of this generation is granted only to this tuple, so a call the executor forked
 	// itself can never consume one.
 	forker sessionlog.Forker
+
+	// adopted marks a generation reached through another incarnation's reaper rather than
+	// opened here, so its client is closed when the work that adopted it is done.
+	adopted bool
 }
 
 // killGroup ends every process of this generation's cgroup. It refuses outright for a shared
@@ -195,7 +199,7 @@ func (e *Executor) openGeneration(ctx context.Context, s *sessionState, session 
 		}
 		return nil, errors.New("executor: the log did not grant the right to start this session's reaper")
 	}
-	cmd, launcher, err := e.startReaper(session, first, cgroupID)
+	cmd, launcher, err := e.startReaper(session, first, cgroupID, instancePath(instance))
 	if err != nil {
 		if abortErr := e.cfg.Log.AbortLaunchTicket(ctx, session, reporter, request.AttemptID, request.LauncherID, "the reaper did not start"); abortErr != nil {
 			e.cfg.Logf("executor: abort the unstarted reaper's right: %v", abortErr)

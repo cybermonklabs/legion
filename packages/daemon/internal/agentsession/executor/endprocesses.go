@@ -59,12 +59,19 @@ func (e *Executor) endProcesses(ctx context.Context, r EndProcesses) ([]Incarnat
 func (e *Executor) endOne(ctx context.Context, reporter sessionlog.ExecutorCredential, r EndProcesses, gen *generation, wait sessionlog.EvidenceWait) (IncarnationOutcome, error) {
 	out := IncarnationOutcome{Incarnation: wait.Incarnation.Incarnation, Status: OutcomeUnknown}
 
-	// An incarnation that is not this process's own, or whose generation this executor no longer
-	// holds, cannot be examined here. Reporting it as ended would be a claim about processes this
-	// executor never looked at.
+	// An incarnation this process does not hold is not automatically lost. Its reaper outlives
+	// the executor that started it and keeps its own socket, so this executor tries to adopt it
+	// through that authenticated socket first. Only an incarnation whose reaper cannot be
+	// reached is reported lost, and lost is a fallback case, not the normal path.
 	if gen == nil || wait.Incarnation.Incarnation.String() != e.incarnation {
-		out.Status = OutcomeLost
-		return out, nil
+		adopted, err := e.adopt(r.Session, wait)
+		if err != nil {
+			out.Status = OutcomeLost
+			e.cfg.Logf("executor: could not adopt incarnation %s for request %d: %v", wait.Incarnation.Incarnation, r.RequestSeq, err)
+			return out, nil
+		}
+		defer adopted.close()
+		gen = adopted
 	}
 	if gen.scope != scopeDelegated {
 		// Without a delegated subtree there is no group to kill or to read empty, and the cgroup
@@ -84,10 +91,16 @@ func (e *Executor) endOne(ctx context.Context, reporter sessionlog.ExecutorCrede
 		return out, fmt.Errorf("executor: the drain for request %d: %w", r.RequestSeq, err)
 	}
 
-	if err := gen.killGroup(); err != nil {
-		return out, err
+	// The kill goes through the reaper, which holds the pinned descriptor. A host-side group
+	// kill is a fallback for an instance already recorded lost, after its retirement; on the
+	// normal path the process that owns the cgroup is the one that ends it.
+	if err := gen.launcher.Kill(); err != nil {
+		return out, fmt.Errorf("%w: ask the reaper to end its group: %w", ErrNoEvidence, err)
 	}
-	seen, err := gen.report(reaper.Challenge{
+	// The emptiness is read by the reaper under the challenge, and the reaper keeps its first
+	// answer for that drain. After a crash the same answer is replayed rather than a fresh
+	// reading of a cgroup that may have changed in between.
+	seen, err := gen.launcher.Report(reaper.Challenge{
 		DrainID:    drain.DrainID.String(),
 		Cutoff:     drain.Cutoff,
 		Generation: drain.Generation,
@@ -95,14 +108,13 @@ func (e *Executor) endOne(ctx context.Context, reporter sessionlog.ExecutorCrede
 		InstanceID: drain.CgroupID,
 	}, gen.number, r.RequestSeq)
 	if err != nil {
-		return out, fmt.Errorf("%w: observe the drained instance: %w", ErrNoEvidence, err)
+		return out, fmt.Errorf("%w: the reaper's challenged observation: %w", ErrNoEvidence, err)
 	}
 	if !seen.Empty {
 		// The kernel still reports the cgroup populated. That is not evidence that the processes
 		// are gone, so none is written and the incarnation still owes it.
 		return out, nil
 	}
-
 	ended, err := event.New(event.KindProcessesEnded, event.AuthorExecutor, event.ProcessesEnded{
 		Incarnation: wait.Incarnation,
 		Generation:  gen.number,

@@ -281,6 +281,22 @@ func New(cfg Config) (*Executor, error) {
 }
 
 func newOnOS(cfg *Config, goos string) (*Executor, error) {
+	settled, err := settleConfig(cfg, goos)
+	if err != nil {
+		return nil, err
+	}
+	locks, err := lockDirs(settled...)
+	if err != nil {
+		return nil, err
+	}
+	return newWithLocks(cfg, locks)
+}
+
+// settleConfig checks what an executor cannot run without and fills in what it may default, then
+// settles its directories. Every constructor calls it before anything is locked or registered,
+// so a second way of building an executor cannot start one with, say, a zero poll interval that
+// panics the first time a call is followed.
+func settleConfig(cfg *Config, goos string) ([]string, error) {
 	if goos != "linux" {
 		return nil, fmt.Errorf("executor: the harness executor runs on Linux only, not %s: it reads each process's start time from /proc", goos)
 	}
@@ -310,15 +326,7 @@ func newOnOS(cfg *Config, goos string) (*Executor, error) {
 	if err := supervisorPresent(cfg.Toolwrap); err != nil {
 		return nil, err
 	}
-	settled, err := settleDirs(cfg)
-	if err != nil {
-		return nil, err
-	}
-	locks, err := lockDirs(settled...)
-	if err != nil {
-		return nil, err
-	}
-	return newWithLocks(cfg, locks)
+	return settleDirs(cfg)
 }
 
 // settleDirs makes the record and output directories absolute and present, and answers the paths

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 
 	"github.com/google/uuid"
@@ -40,7 +41,7 @@ type Prepared struct {
 // registration needs. It does not register and does not serve: the caller registers with
 // Registration() and then calls New with the credential the log gave back.
 func PrepareRegistration(ctx context.Context, cfg Config) (*Prepared, error) {
-	settled, err := settleDirs(&cfg)
+	settled, err := settleConfig(&cfg, runtime.GOOS)
 	if err != nil {
 		return nil, err
 	}
