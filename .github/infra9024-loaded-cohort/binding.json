@@ -375,7 +375,7 @@
     "packages/envoy/internal/catchup/writer_auth_hold_live_test.go": "877d845c168f87637857ad2f6a4268844e268cb0a8bdad152035d1ca120e0d95",
     "packages/envoy/internal/catchup/writerhold_live_test.go": "cc62046e728fc680381a1ee7389aaaa88a51389cd044f83fa45aa477b91ee01f"
   },
-  "source_sha": "a1065e41c47a05550a26bf1578c8eca03d2f557d",
+  "source_sha": "18391beff1100a6c148bbba3abc36353a920b000",
   "state_sha256": "89af502eaa04b4ca91e6d5545a200cbf5de7bd4e5fb10912979e3607c7884028",
   "targets_sha256": "27cb083c550ab1c351250014bc3ba67101a19c572a5a0b3acd3028f678bd70e4"
 }
