@@ -230,6 +230,7 @@ bun_test(
     data = _LANE_DATA,
     script = "test:harness",
     services = ["postgres_bun"],
+    tools = ["postgresql"],
 )
 
 _TYPECHECK_DATA = _LANE_DATA + glob([
