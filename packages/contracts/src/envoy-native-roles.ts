@@ -8,11 +8,14 @@ export const ROLE_LEASE_READ_PROTOCOL = 1;
 /**
  * The results a lease read answers:
  * - `lease`: the role's lease, held or released;
- * - `no_lease`: nobody has held the role, its leases were lost, or the caller may not see its
- *   holder;
- * - `unavailable`: the lease cannot be read now, so the caller asks again.
+ * - `no_lease`: nobody has claimed the role, ever or since its leases were lost, or its holder's
+ *   session is one the caller may not see, in a project the caller sees;
+ * - `not_allowed`: the caller's token does not see the role's project, whether or not the role has
+ *   a holder;
+ * - `unavailable`: the lease cannot be read now, or nobody can say now whether the project is
+ *   public, so the caller asks again.
  */
-export const ROLE_LEASE_RESULTS = ["lease", "no_lease", "unavailable"] as const;
+export const ROLE_LEASE_RESULTS = ["lease", "no_lease", "not_allowed", "unavailable"] as const;
 export type RoleLeaseResult = (typeof ROLE_LEASE_RESULTS)[number];
 /** The state of a held lease's holder session. */
 export const ROLE_HOLDER_STATES = ["live", "unresponsive", "gone"] as const;
@@ -47,6 +50,7 @@ export type RoleLeaseRead =
       readonly holder_epoch: bigint;
     }
   | { readonly result: "no_lease" }
+  | { readonly result: "not_allowed" }
   | { readonly result: "unavailable"; readonly retry_after_ms: number };
 
 const ROLE_LEASE_READ_REQUEST = "role lease read request";
@@ -54,7 +58,7 @@ const ROLE_LEASE_READ = "role lease read";
 
 const REQUEST_FIELDS = ["protocol", "role", "project"] as const;
 const LEASE_FIELDS = ["protocol", "result", "holder", "holder_epoch"] as const;
-const NO_LEASE_FIELDS = ["protocol", "result"] as const;
+const RESULT_ONLY_FIELDS = ["protocol", "result"] as const;
 const UNAVAILABLE_FIELDS = ["protocol", "result", "retry_after_ms"] as const;
 const HOLDER_FIELDS = [
   "session",
@@ -166,7 +170,8 @@ function readRoleLeaseRead(reader: RecordReader): RoleLeaseRead {
         holder_epoch: BigInt(reader.integer("holder_epoch", JSON_SEQUENCE_MAX, 1)),
       };
     case "no_lease":
-      reader.keys(NO_LEASE_FIELDS);
+    case "not_allowed":
+      reader.keys(RESULT_ONLY_FIELDS);
       return { result };
     case "unavailable":
       reader.keys(UNAVAILABLE_FIELDS);

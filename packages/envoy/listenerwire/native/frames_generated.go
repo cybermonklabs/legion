@@ -148,8 +148,6 @@ var (
 // SessionServiceFrameHeaderBaseBytes are every line but Envoy-Session-Contexts.
 // NotificationsSourceLimitMinBytes is the least source limit every budget takes: a sourced head of
 // 82,589 bytes under its 4,608-byte header block, its subject not counted.
-// RoleServiceFrameMaxBytes is the largest role service frame with its wire overhead, the least
-// byte bound of an ordered role catch-up request.
 const (
 	SubjectMaxBytes                    = 4032
 	NatsMaxControlLineBytes            = 4096
@@ -165,7 +163,6 @@ const (
 	RepublishHeaderGrowthBytes         = 4206
 	SessionServiceFrameHeaderBaseBytes = 6742
 	RoleServiceFrameHeaderMaxBytes     = 10526
-	RoleServiceFrameMaxBytes           = 101821
 	StoredReadItemFixedMaxBytes        = 24288
 	StoredReadPageMetadataMaxBytes     = 224
 	StoredReadPageMaxItems             = 100
@@ -249,7 +246,6 @@ const (
 const (
 	CatchupRequestMergedView    = "merged_view"
 	CatchupRequestInheritedRead = "inherited_read"
-	CatchupRequestRole          = "role"
 )
 
 // streamIDPattern is STREAM_ID_PATTERN of src/envoy-native-frames.ts, the form of a mailbox or

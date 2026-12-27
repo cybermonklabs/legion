@@ -107,9 +107,17 @@ test("a page holds as many copies as fit, and never more than 100", () => {
   expect(text.length).toBeLessThanOrEqual(full.length);
 });
 
+test("a body of more than 10,000 brackets is text", () => {
+  const nested = page([{ ...copy, body: "[".repeat(10_001) }]);
+  expect(calls.decodeRoleCatchupAnswer(calls.encodeRoleCatchupAnswer(nested))).toEqual(nested);
+});
+
 test("an encoder refuses what its decoder refuses", () => {
   const claim = { role: "r", project: "ACME", client_instance_id: "", mode: "soft" } as const;
   expect(() => calls.encodeRoleClaimRequest({ ...claim, if_epoch: 1n })).toThrow("if_epoch");
+  expect(() => calls.encodeRoleClaimRequest({ ...claim, mode: "hard", if_epoch: 0n })).toThrow(
+    "if_epoch"
+  );
   expect(() => calls.encodeRoleClaimRequest({ ...claim, role: "\ud800" })).toThrow();
   expect(() => calls.encodeRoleClaimAnswer({ result: "held", holder_epoch: 0n })).toThrow();
   expect(() => calls.encodeRoleCatchupAnswer(page([copy, copy]))).toThrow("copy 1");
