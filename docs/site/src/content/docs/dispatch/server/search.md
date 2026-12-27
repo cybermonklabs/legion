@@ -46,7 +46,7 @@ At production scale, a scan of every project's vectors alone exceeds `api.Search
 To make the next boot's fill of `search_items` read every item again, run `update search_items_fill set kind = '', id = '', done = false, completed_at = null`; where that row is missing, insert it again with `done` false.
 Until that fill ends, a process that has not yet read it done refuses every search of the present.
 A `bm25` index's score is a float4, which before `pg_textsearch` 1.6.0 is computed, for a row still in the index's memtable, from the exact document length, where a text score and a spilled row use a fieldnorm-rounded length, which is exact for each length through 40 tokens:
-with an average length of 300 the two differ, for a word that the text holds once, by about 1.3% at 95 tokens and 6% at 2,500 tokens, so a spill can move a row's rank without an edit.
+with an average length of 300 the two differ, for a word that the text holds once, by about 1.3% at 95 tokens and 6% at 2,500 tokens, so before 1.6.0 a spill can move a row's rank without an edit.
 Do not replace a missing search index with an unrestricted scan: reading a kind's newest rows can exceed the search bound at production scale.
 The search indexes of `search_items` build outside migrations because a production-sized build would hold readiness for many minutes.
 Under load the background build can take over an hour, 3.6 to 5 times its idle-host time.
@@ -98,10 +98,10 @@ The block-index tick, not the write, writes the windows of the blocks a write re
 In the server, only the block index adds windows.
 A repair that invented a window could embed text no reader can reach.
 Block windows give a passage late in a long document its own vector rather than relying on one vector for the whole text.
-Before the active identity's repair drops another identity's vectors, or retries its dead rows, of text that is neither blank nor changed, the configured embedder must answer successfully, through the queue or a canary.
+Before the active identity's repair drops another identity's vectors of text that is not blank, or retries its dead rows of such text that has not changed, the configured embedder must answer successfully, through the queue or a canary.
 Otherwise a bad deployment name or credential could remove the only available vectors.
 Embedding repair keeps checking for other identities because a process with the earlier configuration can keep embedding during a roll, and the scan does not select its completed vectors.
-It also keeps recording issues' inputs, because until a run records an issue's new ones, each write of them builds and hashes its text.
+It also keeps recording issues' inputs, because until a run records an issue's new ones, each later change of its embeddings row builds and hashes its text.
 The source that the repair records for an issue can falsely match after an in-place spec edit only if its row version wraps back to the recorded `xmin` while the title and content hash stay unchanged.
 Checking the recorded inputs of 335 issues with nothing to repair took about 5 ms on a test database, against 150 ms to hash every issue's text.
 An issue written with its embedding triggers disabled keeps its old embedding text until a title or spec write, or until a whole repair pass: one runs when a process with an embedder starts, and again after a failed one.

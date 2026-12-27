@@ -33,8 +33,8 @@ Do not roll the listener back alone to a build that omits the push's `forced` fl
 A Dispatch build that ignores those invalidations can judge by a stale file list, and no command refreshes the lists.
 So before you return to one, switch the window off:
 
-1. Lift each rule that requires `merge-window`: without the window no new head gets the check, and every merge stops.
-2. Take each merge bot from `land` to `drain`, and wait for `drained`.
+1. Lift each rule that requires `merge-window` or `merge-bot`: with both off no new head gets either check, and a rule that still requires one blocks it.
+2. Take each merge bot from `land` to `drain`, and wait until nothing of it is in flight ([Merge bot](/legion/dispatch/merge-bot/#configuration)).
 3. Empty `DISPATCH_MERGE_WINDOW_CI_GATE` alone, and wait until the window has removed its `merge-window:held` labels, since CI tests nothing on a pull request that holds one.
 4. Empty `DISPATCH_MERGE_WINDOW_REPOS` and unset the approval-check, queue-cap and merge-bot settings, which Dispatch refuses at startup while the window serves no repository.
 
@@ -72,7 +72,7 @@ An App has one check suite at a commit unless it creates more, and the runs' fil
 A read that finds a run still running must not stop the ask for its completion, so no read writes `approval_check_asked`.
 
 For repositories whose merge bot is enabled, a pass judges a stored body claim by GitHub's `lastEditedAt`, because reviews and comments can advance `updatedAt` without changing the body.
-A pass that reads the pull request compares it even where the head has not moved, because the event of a body edit can be lost.
+A pass that reads the whole pull request compares `lastEditedAt` even where the head has not moved, because the event of a body edit can be lost.
 GitHub can name a deleted fork's head repository as null, which is an answer, not an unread repository that needs another request.
 A permanent commit-list refusal can stop ordinary retries but does not complete an already-owed issue-link read.
 A pass reads the attributions already owed before it repairs heads, so it does not read a failed repair a second time.
@@ -104,7 +104,7 @@ The file removes its migration record in the same transaction as the storage, so
 ### The `merge-window` check run
 
 For readiness in review approval mode, a standing approval counts at later heads as GitHub counts it under rules that neither dismiss stale approvals nor require approval of the last push.
-To have priority outside the queue, a pull request must belong to no issue in Backlog, and in review mode its approval must be at the head, or at an earlier commit from which only merges of the default branch lead to it.
+To have priority outside the queue, a pull request must be ready, belong to no issue in Backlog, and in review mode its approval must be at the head, or at an earlier commit from which only merges of the default branch lead to it.
 GitHub holds a writer's request for changes until that writer approves or someone with write access dismisses it.
 
 A pull request outside the merge queue waits for a queued entry on the default branch and outside its stack that its merge would conflict with, whatever the entry's rank.
@@ -140,7 +140,7 @@ A patch of a title or summary outside a merge group or a queue stay uses at most
 A title or summary on GitHub can therefore be stale while new runs use that half, and name a pull request that no longer holds it.
 Writes held to half of each limit go last, because a refused attempt stops its repository's writes after it, and a new verdict may still use the rest of the limit.
 A change of the title or summary alone patches a confirmed run, because the CI settlement of a new run wakes a Legion merger.
-The line of a pull request that waits for a lower layer names no queue length or count, so a change of the queue's length alone patches nothing of it.
+The line of a pull request that waits for a lower layer names no queue length or count, so while it waits for the same layer, a change of the queue's length patches nothing of it.
 While GitHub is unread, a pull request that comes, goes or changes can rewrite the give-way summary at each such head, so a head with no queue stay where every pull request gives way gets no patch when only its computed summary changes.
 
 A failure that revokes a recorded pass is ordered before its repository's first success, to keep GitHub from showing as passing both a pull request just freed and one that the same change holds.

@@ -30,7 +30,7 @@ generates a shared bearer, keeps it in the Secret `<hostname>-listener`, and giv
 listener as `ENVOY_API_TOKEN` and to `envoy-dispatch` as `ENVOY_TOKEN`, which Dispatch presents
 only on a read or an unsubscribe after two tries, on each of which the listener answered `401` or
 Dispatch could not present the account token, because its file could not be read, was empty or held
-a token about to expire. The `401` comes in a roll: a
+a token about to expire. The `401` can come in a roll: a
 listener of the release before this one verifies no account token, and the app does not wait for
 the listener's rollout (in the SOCKS5 mode the listener waits for the front door, which the app
 must come back without), so while both roll a new app pod can reach an old listener pod, and such
@@ -231,7 +231,7 @@ of the Deployments that read it; applying the update still rolls those Deploymen
 The listener's bearer, `ENVOY_API_TOKEN` in `<hostname>-listener`, is on both templates,
 since the listener serves with it and `envoy-dispatch` sends it as `ENVOY_TOKEN`:
 the two Deployments roll in the same update. The app presents its own ServiceAccount token first,
-which a listener pod takes whatever `ENVOY_API_TOKEN` it holds, so until both have rolled, only a call
+which a listener pod takes whatever `ENVOY_API_TOKEN` it holds, so until both have rolled, a call
 that falls back on `ENVOY_TOKEN` can be refused. `DISPATCH_AGENT_TOKEN` is also the `agentToken`
 output, so a consumer that hands it to its agents passes them the new value too. With
 `sharedAgentToken: false` there is no such value: no Secret and no container carries

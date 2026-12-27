@@ -22,7 +22,7 @@ kubectl -n <namespace> exec -i <dispatch-pod> -c <app-container> -- envoy-dispat
 - The CI intake: the part of the Dispatch server that reads the lane and alone writes the CI record.
 
 - The CI record: the tables in Dispatch's database (`DATABASE_URL`) that hold each head's CI.
-  A head is a commit a pull request or a merge group points to; it reads whole when the record can show all of its CI.
+  A head is a commit a pull request or a merge group points to; it reads whole when the record knows of no gap in its CI.
 
 - Legacy serving: Dispatch uses the listener's CI record for check-state settling and the merge window, and lists GitHub check runs for the results routes.
   It keeps both legacy polling loops where NATS and a GitHub App key are configured.
@@ -93,7 +93,7 @@ Each does these steps, in order:
    Generation `<N>` recorded with another digest exits 3.
    A wait that ends with none of these exits 3: the control may still apply, so run `ci-lane status`, and then the same command again.
 
-Where the command applied, refused or published the control, it prints one line, on standard output where it exits 0 and on standard error otherwise:
+Where the command applied or published the control, or refused it after it read its arguments and evidence, it prints one line, on standard output where it exits 0 and on standard error otherwise:
 
 ```
 ci-lane: <op> generation <N> id "<id>" digest <sha256>: <outcome>
@@ -167,7 +167,7 @@ Before anything turns the copies off, such as a listener rollback or a roll back
 
 1. Run `envoy-dispatch ci-lane legacy` to restore the old results and merge readers and the CI reconcile and verify loops.
    This changes serving only; copies still arrive and the intake still stores them.
-   Then set `ENVOY_CI_VERIFY=on` again on every serving listener: with it off, the listener asks the verify loop for nothing before it settles a head.
+   Then set `ENVOY_CI_VERIFY=on` again on every serving listener: with it off, a head can settle with no verify read.
 
 2. Run `ci-lane suspend --generation <N> --id <id>`, and wait for it to exit 0.
 
@@ -195,7 +195,7 @@ When the copies are to carry every delivery again:
 6. Run `envoy-dispatch ci-lane serve --generation <N>` for the activation the full backfill covered.
    The first serve in a deployment runs only once both proofs of [Before the first serve](#before-the-first-serve) have passed.
    This switches the results endpoints, check-state settling, merge decisions and the dashboard's GitHub proxy to the stored evidence, and stops both legacy CI polling loops without deploying a release.
-   The proxy answers a head's check runs and workflow runs from it where the record holds all of the head's checks, unless the request asks for GitHub's own answer or the App may not read them; otherwise it reads GitHub.
+   The proxy can answer a head's check runs and workflow runs from it only where the record holds all of the head's checks.
    A new activation does not inherit the switch.
    Run `envoy-dispatch ci-lane legacy` to reverse the switch without stopping copies, then set `ENVOY_CI_VERIFY=on` again on every serving listener.
 
@@ -215,9 +215,9 @@ So before the first serve in a deployment, and before any release that deletes t
    Dispatch finds a missed object from its receipt; past the receipts' 72 hours it reads nothing and reports the window incomplete.
    Take the missed objects from GitHub's deliveries during the outage, not from a list the test supplies, and check that each one's copy expired while its receipt survived.
    Count Dispatch's GitHub requests by object, for the caller `ci_repair` alone, so the legacy loops' reads stay out of the count.
-   It passes when the CI intake records the gap, each missed object's state in the record matches GitHub's, each missed object is read exactly once, an object whose copy Dispatch had read before the outage is read not at all, and the count holds after a restart of Dispatch and its next repair pass.
+   It passes when the CI intake records the gap, each missed object's state in the record matches GitHub's, each missed object is read exactly once, an object whose every copy Dispatch had read before the outage is read not at all, and the count holds after a restart of Dispatch and its next repair pass.
    The gap also leaves each commit status stored before it reading `status_before_lane_gap`, where its head is an open pull request's or has a `merge_group` run first stored in the last 30 days.
-   Such a head reads whole again once each of those statuses is delivered or read again: `ci-backfill --statuses-only` reads those of open pull requests, under `ci_backfill`, not `ci_repair`, and no backfill reads a merge group's.
+   Such a head reads whole again only once each of those statuses is delivered or read again: `ci-backfill --statuses-only` reads those of open pull requests, under `ci_backfill`, not `ci_repair`, and no backfill reads a merge group's.
 
 ## An outage nobody planned
 

@@ -97,7 +97,7 @@ Once the CI intake has applied every answer the run published, the command reads
 ci-backfill: started <RFC 3339>, last call <RFC 3339>, <l> heads listed, <n> heads read, <s> heads whole before read, <v> heads covered after the activation, <h> open heads still held, <m> objects published, <c> GitHub calls, <w> heads still not whole, <r> heads whose only gaps are suites running now, <k> heads GitHub holds no CI for, <u> status contexts the list did not reach, <p> heads whose status list stopped at 10 pages; window <window>; <owner>: reading <core_used>, limit <limit>, allowance <allowance>
 ```
 
-`<l>` counts the heads someone can still ask about (with `--statuses-only`, the open pull requests' current heads), and `<n>` those of them the run read: the others read whole when the run listed them, or by the time it reached them (`<s>`), or belong to an installation that refused or stopped the run, or, with `--statuses-only`, have no row in the record.
+`<l>` counts the heads someone can still ask about (with `--statuses-only`, the open pull requests' current heads), and `<n>` those of them the run read; `<s>` counts those that read whole by the time the run reached them.
 `<c>` leaves out `GET /rate_limit`, which GitHub does not count.
 A head whose only gaps are suites running now counts in `<r>` and not in `<w>`: CI that started after the run read the head is still running.
 The status list is read until every context the record holds at the head has been seen, or to its end where it holds none, and at most 10 pages: `<u>` counts the held contexts it did not reach, and `<p>` the heads whose list it stopped at 10 pages.
@@ -117,7 +117,7 @@ a fact with no such time counts as before.
   `<v>` counts the heads covered.
 
 - `<h>` counts the open pull requests' current heads still held after the run, those the run did not list among them, such as a head whose pull request reached Dispatch after the run listed its heads:
-  each reads `unread`, with the rule named, until a later full run covers it.
+  each can read `unread`, with the rule named, until a later full run covers it.
   Run the backfill again while `<h>` is not 0, unless only heads with a cut status list (`<p>`) are left.
   Of each context the run publishes its newest status alone, the first status of it the list names, without the creator the list gives: the record keeps none.
   An installation that was refused or stopped is marked so after its allowance, with the number of its heads the run did not read, and the command then exits 1.

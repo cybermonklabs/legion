@@ -61,7 +61,7 @@ That command exits 1 for a recorded version that its image has no file of, as af
 
 A reviewed statement-local exception to a Squawk finding uses Squawk's `-- squawk-ignore <rule>` comment beside that statement.
 
-The migration-lock test's held list (`heldRelations`) names tables that long reads hold: add one that a long read comes to hold.
+The migration-lock test's held list (`heldRelations`) names tables that long reads hold: add one that a long read comes to hold, if a migration in `testdata/older_migrations.txt` creates it.
 
 The migration-lock test permits ACCESS EXCLUSIVE on the `graph_edges` view because a production sample found no holder in 66.5% of samples, with unheld gaps up to 9.2 seconds.
 That test passes over an ordinary migration only when the older release held an identity that it accepts and the same body, because a replaces line alone also accepts rewritten SQL, whose locks the test must check.
@@ -79,10 +79,10 @@ An editor swap file in `migrations` is embedded, since `all:` takes names that b
 Go embeds no symlink from a directory, so the binary's loader never sees one; the store's tests compare the directory with the embedded set (`pgmigratetest.CheckEmbedsEveryFile`).
 In a checkout, `go test` also refuses a symlink; the Bazel test does not, because Bazel resolves it.
 
-The runner bounds each lock wait of a transactional migration (`pgmigrate.LockTimeout`, `pgmigrate.FirstLockTimeout` for its first lock, or the `lock_timeout` that the migration sets itself) because PostgreSQL queues the later reads and writes of other transactions behind a waiting ACCESS EXCLUSIVE request for their table.
+The runner bounds each lock wait of a transactional migration (`pgmigrate.LockTimeout`, `pgmigrate.FirstLockTimeout` for its first lock, or the `lock_timeout` that the migration sets itself) because PostgreSQL queues the later reads and writes of transactions that hold no lock on the table behind a waiting ACCESS EXCLUSIVE request for their table.
 After a lock timeout it ends the attempt and releases its advisory key before it diagnoses the holders and pauses, so the queued requests can run.
 The creation of `pg_textsearch` has a retry budget of its own: a boot goes on without the extension, so a creation that waits must not spend the retries that a migration needs.
-Past the retry budget's cut, its lock watch cancels only a wait for ACCESS EXCLUSIVE, the mode that holds readers up: cancelling any other wait frees no reader and can keep the migration from ever applying.
+Past the retry budget's cut, its lock watch cancels only a wait that holds readers up: cancelling any other wait frees no reader and can keep the migration from ever applying.
 It leaves out an ACCESS EXCLUSIVE lock on a relation that the attempt itself created, because no reader can see that relation before the commit.
 It cancels only a wait that began before its last answered reading, or before its own connection, because a reading that it gave up on can still run in PostgreSQL and would otherwise cancel a later statement's wait.
 Its dial for that cancel has no bound of its own, so that a machine that connects slowly still cancels the wait.
@@ -96,12 +96,12 @@ It skips a table on which the runner's login holds none of `UPDATE`, `DELETE` an
 Each `<version>_<name>.down.sql` is a script an operator runs by hand, and no runner applies it.
 
 **A rollback run by hand is one transaction.**
-Run each `.down.sql` file with `psql -v ON_ERROR_STOP=1 --single-transaction -f <file>`.
+Run each `.down.sql` file with `PGOPTIONS='-c statement_timeout=0' psql -v ON_ERROR_STOP=1 --single-transaction -f <file>`, since the server's role ends a statement at `RoleStatementTimeout`.
 A rollback that a migration's comment prints runs the same way, copied into a file of its own without its `-- ` marks.
 For a rollback file of several commands with no `BEGIN` and `COMMIT` of its own, omitting `--single-transaction` lets `psql` commit each command on its own, so a command that fails leaves the ones before it done and the version row still recorded: a recorded version whose schema is partly gone, which no boot puts back.
 With `--single-transaction`, a failure rolls the whole file back.
 A single `DO` block without transaction-control statements is atomic with or without `--single-transaction`.
-One exception is a file that drops an index `concurrently`, which PostgreSQL refuses inside a transaction: run it with `PGOPTIONS='-c statement_timeout=0' psql -v ON_ERROR_STOP=1 -f <file>`, since the server's role ends a statement at `RoleStatementTimeout`.
+One exception is a file that drops an index `concurrently`, which PostgreSQL refuses inside a transaction: run it with the same command without `--single-transaction`.
 Run `grep -li 'drop index concurrently' internal/dispatch/store/migrations/*.down.sql` from `packages/envoy` to find these rollback files.
 Such a file keeps its version row, so no boot builds the index again; its `.up.sql` statement, run by hand with the same command outside a transaction, does.
 Drop an INVALID index of that name first, because `IF NOT EXISTS` skips it.
@@ -134,13 +134,13 @@ order by l.granted desc, l.locktype, l.relation::regclass::text, l.mode;
 
 **An index on a large table can be built concurrently.**
 The concurrent mode avoids holding off the table's ordinary writes during a build.
-The runner leaves a concurrent index build without a statement or transaction timeout, because ending it before it commits leaves an INVALID index.
+The runner leaves a concurrent index build without a statement or transaction timeout, because ending it before it commits can leave an INVALID index.
 Only `transaction_timeout` may be absent, because PostgreSQL 16, on which the broker can run, has no such setting.
 PostgreSQL plans no read with an INVALID index, so after a failed build the reads that it serves stay right, but are slower and can time out until it is built again.
 Use a first line of exactly `-- pgmigrate:non-transactional`, then one `CREATE INDEX CONCURRENTLY IF NOT EXISTS`, named, in the shape [`20261102233630`](migrations/20261102233630_embeddings_window_owner.up.sql) uses.
 PostgreSQL builds no index concurrently on a partitioned table, and `graph_tuples` and `graph_nodes` are unpartitioned, so an index on either can use this mode.
 Give such a migration a header that says which read its index serves, and a `.down.sql` that drops the index with `DROP INDEX CONCURRENTLY IF EXISTS`.
-For a performance index on which no constraint depends, rolling back its release needs only an image rollback, unless the index can refuse a write: one on an expression that can raise an error, or with a row past the index row's size limit, refuses it, INVALID or not, until the index is dropped.
+For a performance index on which no constraint depends, rolling back its release needs only an image rollback, unless the index can refuse a write: one on an expression that can raise an error, or with a row past the index row's size limit, can refuse it, INVALID or not, until the index is dropped.
 
 **A unique index on a large table is built concurrently too.**
 `CREATE UNIQUE INDEX CONCURRENTLY IF NOT EXISTS`, in a migration of its own with the same first line, takes `SHARE UPDATE EXCLUSIVE` on the table, which no ordinary read or write waits on, where a build inside a transaction takes `SHARE` and holds off every write for the whole build.
@@ -151,7 +151,7 @@ Postgres can go on refusing a write that repeats a key through that INVALID inde
 
 **A migration must leave the release before it able to read and write the schema.**
 The app Deployment in `envoy-infra:gcp:Dispatch` rolls above one replica (`minDispatchReplicas` in `infra/gcp/dispatch.go`) unless `replaceUnderHold` selects `Recreate` in `infra/gcp/dispatch_kube.go`.
-During a roll the new build's migrations run, in `envoy-dispatch migrate` before the rollout or at the new build's boot with `DISPATCH_MIGRATE_STEP` off, while the previous build is still serving, but for the deferred index builds, and the previous build's queries also run against the new schema if that build is restarted for a compatible rollback.
+During a roll the new build's migrations run, in `envoy-dispatch migrate` before the rollout or at the new build's boot with `DISPATCH_MIGRATE_STEP` off, while the previous build is still serving, and the previous build's queries also run against the new schema if that build is restarted for a compatible rollback.
 Make a schema change in two releases: the expanding migration adds with a default or a backfill, and its release writes both shapes.
 In the same release as the code that depends on a migration, only add: a table, index, trigger, nullable or defaulted column, or a constraint declared `NOT VALID`.
 Do not then drop or rename a table or column, change a column type in place, or tighten a constraint that a running build can violate.
@@ -162,7 +162,7 @@ Ship the contraction no earlier than the following release, once no running buil
   A later release can remove the default once every running build supplies the column.
 
 - To rename a column, add the new column, backfill it and write both columns in the expanding release.
-  Drop the old column in a later release, after a second backfill; an in-place `ALTER TABLE … RENAME COLUMN` breaks the previous build's queries.
+  The previous build writes only the old column during the roll, so read that one until a second backfill, and drop it in a later release; an in-place `ALTER TABLE … RENAME COLUMN` breaks the previous build's queries.
 
 - To narrow a type, make a nullable column `NOT NULL` or add a check, first release code that writes only values the narrower shape allows.
   Apply the narrowing in a later release.
@@ -200,7 +200,7 @@ Once 25% to 30% of the pages are not all-visible, the planner leaves the list-or
 
 Triggers on `events` keep `issue_last_event`, and not the event append alone, because a process of an earlier release, a `COPY` with explicit ids and a bare insert write events without the append's code.
 The event append upserts the row itself, and the release pass `issue-last-event-fill` wrote it for the events stored before the triggers.
-No trigger covers an update of `events.issue_key`, and the delete trigger takes no lock of the issue, so a delete that races an append can leave the row below the newest event: no production statement may do either.
+None of the triggers that keep it covers an update of `events.issue_key`, and the delete trigger takes no lock of the issue, so a delete that races an append can leave the row below the newest event: no production statement may do either.
 Where an issue has no row yet, the insert trigger reads the events above the inserted id too, so that an insert of a lower explicit id never leaves the row below an existing event.
 It never reads the events by the issue, because an issue can have hundreds of thousands while an append holds its row, and it runs with `enable_seqscan` off, because the planner does not know the lowest id that it needs.
 
@@ -251,7 +251,7 @@ A migration that changes a counting trigger or a function that it or the count c
 Its worker sets its transaction and statement bounds with `SET` before its first read, because a `select set_config(…)` would take a snapshot before any bound could end it.
 
 A data-only restore with `--disable-triggers` leaves the marking triggers and guards of an ask's kept inbound count (migrations `20261221015400` to `20261221015412`) in mode O, which empties the storage identity (`store.StorageIdentity`): every read counts live until each `alter table ... enable always trigger` statement of those migrations runs again, and the workers (`refs.KeptCounts`) then count every ask.
-After logical replication applies INSERT, UPDATE or DELETE changes to counted tables other than `graph_nodes` and `graph_tuples`, insert `('everything', '')` into `backlink_pending`, because replica apply does not fire their statement-level marking triggers.
+After logical replication applies INSERT, UPDATE or DELETE changes to counted tables other than `graph_nodes` and `graph_tuples`, run `insert into public.backlink_pending (kind, key) values ('everything', '')`, because replica apply does not fire their statement-level marking triggers.
 After a rollback past the release that added these triggers, they keep writing marks that no worker takes.
 
 Do not put extracted file text in `artifact_versions.markdown`, which readers treat as a document's content.
@@ -270,7 +270,7 @@ A boot, or with the migrate step on the migrate run, waits where it finds the bu
 Keep `client_connection_check_interval = 0` and `client_min_messages = error` on that build's session: a backend that detects its departed client by polling or sending a notice aborts before commit.
 A concurrent build's SHARE UPDATE EXCLUSIVE lock permits ordinary reads and writes but delays vacuum, `ANALYZE`, other builds and conflicting DDL.
 
-A bm25 index keeps the `text_config` literal it was built with, so a change to `search_items_bm25_config()` reaches an index only when it is built again.
+A bm25 index keeps the `text_config` literal it was built with, so a change to `search_items_bm25_config()` reaches an index only when the builder builds it again.
 After changing the parser, configuration or dictionaries, drop each BM25 index, and the builder builds it again.
 
 **BM25 word counts.**
@@ -296,12 +296,12 @@ The index of a whole document version has `wholeVersionStatementTimeout`, becaus
 Begin a transaction with that bound only where none of its lock waits must stay unbounded, as in a document's settlement and the block-index reconciliation.
 Their lock waits end at the same bound.
 A settlement that starts at shutdown ends sooner: it has at most `ShutdownDrainBudget`, and waits only 100 ms for the document's cursor lock.
-That bound is more than three times the longest hold of a document's owner lock measured, 44 s, by a block-index pass.
+`wholeVersionStatementTimeout` is more than three times the longest hold of a document's owner lock measured, 44 s, by a block-index pass.
 Every other transaction of the server bounds the index alone, so that its lock waits keep the bound they had.
 Queue `refs.ClearExcerpts` after the index gives its bound back, because it waits for row locks.
 
 The stamp of a document's `block_refs` rows, `refs.RecordExcerpts` and `refs.MarkStaleExcerpts` have bounds of their own, because each can write every mention row of a document: at 150,000 rows the last two took up to 20.6 s and 12.0 s, past a third of the default.
-The Inbox's mark-all, dismissal and `PATCH /api/v2/me/marks` writes end each statement, lock waits included, at `inboxReadStatementTimeout`, because they hold owners' locks that other writes wait for.
+The Inbox's mark-all, dismissal and `/api/v2/me/marks` writes end each statement, lock waits included, at `inboxReadStatementTimeout`, because they hold owners' locks that other writes wait for.
 
 ## Retired indexes
 
@@ -395,7 +395,7 @@ pg_repack --host=<instance> --username=<login> --dbname=<database> --no-superuse
 ```
 
 `max_parallel_maintenance_workers=0` keeps the builds serial: pg_textsearch 1.5.1's parallel build has defects of its own with HOT chains and with partial indexes.
-pg_repack takes ACCESS EXCLUSIVE briefly during setup, the swap and cleanup, with the weaker lock named above between phases; ordinary reads and writes can proceed between the exclusive locks.
+pg_repack takes ACCESS EXCLUSIVE briefly during setup, the swap and cleanup, with a weaker lock between phases; ordinary reads and writes can proceed between the exclusive locks.
 It applies the writes made during the copy to the new table before the swap, so none of them is lost.
 `--no-kill-backend` makes a lock attempt give up after its wait window instead of cancelling conflicting queries.
 A repack that is interrupted before the swap leaves the table's rows and indexes as they were.
@@ -439,7 +439,7 @@ A fill batch planned against the old partition map can meet an attach of its des
 Such a batch rolls back without advancing its cursor and is retried; investigate a recurring `23514` rather than assuming every instance is an attach race.
 
 The fill takes each source owner's advisory key exclusively and locks no row of `embeddings`, because a row lock clears the page's all-frozen mark, and the next aggressive vacuum would have to read the page again.
-A writer other than the owner repair takes that key in shared mode before it reads, so it waits for an uncommitted copy and then removes or replaces it; an exclusive key could deadlock a document rewrite with an embedding commit that holds a window's row.
+The triggers that copy a change of `embeddings` take that key in shared mode before they read, so they wait for an uncommitted copy and then remove or replace it; an exclusive key could deadlock a document rewrite with an embedding commit that holds a window's row.
 The key is one for each owner and not for each window, because each key takes a place in PostgreSQL's shared lock table.
 Write vectors at READ COMMITTED, because a fixed snapshot can miss a copy that the fill committed while the writer waited for the key.
 
@@ -464,7 +464,7 @@ To run the first fill:
    To pause the paced fill and each partition's first index build, run `update meaning_vectors_fill set paused = true;`.
    A batch stops at its next boundary; a sent concurrent index build runs on, and can still fail.
    Set `paused = false` to resume.
-   The partition and owner-repair passes still run while paused, once a sent build has ended.
+   A pause does not stop the partition and owner-repair passes.
 
 Once a partition's graph exists, a vector copied by a write of its source also inserts into the graph inside that statement, holding the source row's locks until commit.
 The queue uses `embedqueue.commitChunkRows` because a 96-row statement took 26.5 s on the loaded random-vector fixture, versus 0.85 s for three rows, and without a graph the whole batch in such chunks took only 0.18 s longer than one statement; the production-count prototype measured about 59 ms per vector.

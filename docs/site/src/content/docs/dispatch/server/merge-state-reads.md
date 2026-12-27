@@ -43,7 +43,7 @@ The listener's half is `internal/mergestate`, and `tests/models/stall-notice-env
   The model's README names the control that drops each of these assumptions and must fail.
 
 - Deploy in this order, all from `main`.
-  First the NATS permissions from `packages/envoy/infra`: the nine ordinary permissions of the `envoy_merge_state` bucket, which Dispatch's grant takes from the listener's, and `$JS.API.STREAM.PURGE.KV_envoy_merge_state` for each listener.
+  First the NATS permissions from `packages/envoy/infra`: the nine ordinary permissions of the `envoy_merge_state` bucket, which Dispatch's grant takes from the listener's, and `$JS.API.STREAM.PURGE.KV_envoy_merge_state` for each listener but an edge one.
   Update the listeners' grants, not only Dispatch's user.
   Then the listener, and then Dispatch, since a Dispatch that runs before any upgraded listener finds no bucket and logs that at every pass.
   A listener whose new permissions lag keeps its webhook routes open, accepts the merge-state triggers and retries its store in the background; once the store opens, it owes a fresh read of every retained record with a live subscriber.

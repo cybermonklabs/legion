@@ -42,7 +42,7 @@ At its start, a process moves the rows that wait in the outbox of the delivery c
 ## Embeddings and search
 
 Run no backfill for embeddings: with an embedder configured, Dispatch repairs their coverage itself after a process registers.
-A row that died under the configured embedder needs a new text, or `dead = false` set by hand.
+A row that died under the configured embedder needs a new text, or `dead = false` and `confirmed_failures = 0` set by hand.
 During a roll to another embedder, the vectors of the earlier one remain while a live process carries it.
 Nothing wakes the coverage loop when that process stops, so the loop looks for such vectors again every `identityRecheckInterval`.
 The coverage counts are recounted on a timer as well as folded, because a write that the triggers missed leaves no delta row to fold.
@@ -73,7 +73,7 @@ A command that parses or writes documents must install the store's block schema,
 
 The write of a page locks the cursors of the Legion facts and reads them again, because a reset that deletes them with the event log can come between the page's reads and its write.
 The positions of the old log would otherwise stand above the ids that the new log gives out, and the consumer would pass over those events.
-So a reset of `events` must delete the rows of `issue_facts_cursor` too.
+So a reset of `events` must delete the rows of `issue_facts_cursor` too, in the same transaction or after it.
 The lock is SHARE ROW EXCLUSIVE, because it must conflict with a reset's delete and with another page's write, and not with the read of `CursorAge`.
 The moment at which a page last found two stamped builds serving is a row too, so that a process that starts later judges its own build's records against the same moment.
 The Legion facts recompute an issue after any of its events, whatever the type, because the session title that an event's actor carries can decide whether the issue has Legion phase work.
@@ -101,7 +101,7 @@ A daemon of a build from before `view=observed` ignores it and answers its whole
 
 One project keeps at most `stateMaxWaiting` messages on its runner, so that one daemon that does not answer cannot fill the durable's window and stop the messages of every other project.
 A message past that limit can leave a read owed even while a read is in flight, because its events can be newer than the snapshot of that read.
-A message holds the owed read that it calls for, because no recurring timer reads a daemon: without that message's redelivery, a project that goes quiet would stay stale.
+A message that finds the project's read owed, and held by no other message, holds it, because no recurring timer reads a daemon: without that message's redelivery, a project that goes quiet would stay stale.
 The durable sets no `MaxDeliver`, because the server could otherwise drop the message that holds a project's owed read, and the cursor would name a holder that never comes back.
 Keep `stateAckWait` above `ReadRetryAfter`, the longest hand-back delay, so that the delay and not the ack wait says when that message returns.
 While that message holds the read, the durable's ack floor stays below it, and a take-over that creates the durable again replays every later message.
@@ -123,7 +123,7 @@ Some writes are exceptions, whose failure the intake only logs, such as a push's
 The worker decides on GitHub's own answers, so a missing record of an older run costs at most the cancel of that run; a missing record of the new group's own run delays the cancel of every older run, and loses it where GitHub does not list that run within `askingBound`.
 After `headWriteMaxDeliveries` it acknowledges the event, because each event that goes back keeps one of the few in-flight slots (`intakeMaxAckPending`), and a few events that cannot be written would stop the intake.
 An event whose envelope it must keep for the reconcile, and cannot save, goes back for up to twice that many deliveries, unless PostgreSQL refuses its values (SQLSTATE class 22 or 23).
-It hands back a GitHub authority event that it can decode without a limit on the deliveries, because acknowledging one that was not applied would leave an outdated visibility decision in force.
+It hands back, without a limit on the deliveries, a GitHub authority event that it can decode, because acknowledging one that was not applied would leave an outdated visibility decision in force.
 Each take-over first marks the check states of every issue with an open pull request, because an earlier holder can have acknowledged a settlement that it could not mark.
 The watch of the CI records makes the same marks each time it attaches, because it gets no record that was written while it was not attached.
 A process with no GitHub App key does not run this intake and reads no settlement, so its watch also marks the issues of a record that is ready to settle.
@@ -132,7 +132,7 @@ A take-over that finds no durable and no recorded start begins at the end of the
 An intake that stops hands its waiting messages back only after its running handlers have ended, so that the next holder cannot start a pull request's next message while this process still works on the one before it.
 It keeps its hold until a flush confirms that NATS has its hand-backs and acknowledgements, until its connection has closed, or until the hold is lost.
 A hand-back that arrived after the next holder had recreated the durable would act on that holder's delivery of the message, and an acknowledgement that arrived late would have the next holder receive the message again.
-The bus keeps no reconnect buffer, so a hand-back on a link that is reconnecting is refused, and the message comes back at the latest after the durable's ack wait.
+The bus keeps no reconnect buffer, so a hand-back on a link that is reconnecting is refused, and the message comes back only after the durable's ack wait or a take-over.
 With its link down, the intake unsubscribes instead of draining, and nats.go drops the messages that the subscription has buffered without calling the handler, so they wait for the next take-over.
 An unsubscribe does not wait for a callback that is still running, so the intake seals hand-backs before deciding whether to release its hold.
 

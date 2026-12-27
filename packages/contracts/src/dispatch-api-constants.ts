@@ -325,7 +325,7 @@ export const ASK_TURNS = ["human", "agent"] as const;
 
 /** `row` as the shape its own `kind` names. The route answers both kinds under one schema - the
  *  fields of each are optional on `MyReplyRow`, and `kind` is the open string the Go field
- *  carries - so a surface that reads a field only one kind has narrows here rather than widening
+ *  carries - so a surface that reads a field only one kind has can narrow here rather than widen
  *  itself. A `kind` this build does not know
  *  reads as a Reply row, which is what every surface already draws for one. */
 export function inboxThreadRow(row: MyReplyRow): MyReplyThreadRow | MyReplyAgentRow {
@@ -391,8 +391,8 @@ export const INBOX_DISMISS_ROW_PREFIXES = { reply: "reply:", agent: "agent:" } a
  * capabilities on the Envoy listener (`/v1/interests/subscribe`) and that
  * Dispatch can request for a message. `MessageDeliveryMode`, the delivery event payload schema and
  * the envoy-client targeted-frame schema derive from this constant. The listener (`isDeliveryMode`),
- * the Dispatch server (`validDelivery`), the tool schema (`dispatch-tools.ts`) and three CHECK
- * constraints of Dispatch's database spell the set by hand, so a new mode changes them too.
+ * the Dispatch server (`validDelivery`), the tool schema (`dispatch-tools.ts`), the
+ * dashboard's API client (`client.ts`) and three CHECK constraints of Dispatch's database spell the set by hand, so a new mode changes them too.
  */
 export const DELIVERY_CAPABILITIES = ["aside", "btw", "steer"] as const;
 

@@ -31,8 +31,8 @@ var (
 	AgentTokenInput                    = both("AGENT_TOKEN_INPUT", http.StatusBadRequest)
 	AlreadyActioned                    = both("ALREADY_ACTIONED", http.StatusConflict)
 	AmbiguousIssueRef                  = both("AMBIGUOUS_ISSUE_REF", http.StatusBadRequest)
-	// AnchorMissing must not result from sweeping the unrecorded mark of a person connected to the
-	// same server process: an open composer may still send it.
+	// AnchorMissing refuses a browser's mark_id that docs.Service.VerifyMark cannot find.
+	// See docs.Service.sweepUnrecordedMarks for when settlement removes unrecorded marks.
 	AnchorMissing = both("ANCHOR_MISSING", http.StatusConflict)
 
 	AnchorOrphaned = both("ANCHOR_ORPHANED", http.StatusConflict)
@@ -120,7 +120,7 @@ var (
 	// document that also holds a known element in a broken shape answers this and not [DocSchema],
 	// whose repair would delete the unknown element.
 	DocNewerContent = both("DOC_NEWER_CONTENT", http.StatusConflict)
-	// DocServiceUnavailable calls for a retry, not the destructive rebuild used for
+	// DocServiceUnavailable usually calls for a retry, not the destructive rebuild used for
 	// [DocumentUnloadable].
 	DocServiceUnavailable = both("DOC_SERVICE_UNAVAILABLE", http.StatusServiceUnavailable)
 
@@ -131,7 +131,7 @@ var (
 	DocumentLoads = both("DOCUMENT_LOADS", http.StatusConflict)
 
 	DocumentRetired = both("DOCUMENT_RETIRED", http.StatusConflict)
-	// DocumentUnloadable can be repaired from the latest saved version, but that discards every
+	// DocumentUnloadable can often be repaired from the latest saved version, but that discards every
 	// later edit; a person decides whether to rebuild.
 	DocumentUnloadable = both("DOCUMENT_UNLOADABLE", http.StatusConflict)
 
@@ -297,7 +297,7 @@ var (
 	NoVerificationDocument = both("NO_VERIFICATION_DOCUMENT", http.StatusConflict)
 	NoVersion              = both("NO_VERSION", http.StatusConflict)
 	// NULCharacter protects PostgreSQL text and jsonb, which cannot store U+0000.
-	// Browser document edits instead normalize it to U+FFFD, as CommonMark does.
+	// In a live document, reads and saved versions replace it with U+FFFD, as CommonMark does.
 	NULCharacter          = both("NUL_CHARACTER", http.StatusBadRequest)
 	OAuthScopeRequired    = both("OAUTH_SCOPE_REQUIRED", http.StatusForbidden)
 	OIDCIssuerUnavailable = both("OIDC_ISSUER_UNAVAILABLE", http.StatusServiceUnavailable)
@@ -756,8 +756,8 @@ var (
 	// is: the broker's configuration refused Dispatch, and a 401 would blame the caller's
 	// credential.
 	AccountTokensOff = v2Only("ACCOUNT_TOKENS_OFF", http.StatusBadGateway)
-	// IssuerUnavailable preserves the broker's Retry-After because its unreadable issuer key
-	// set is an outage, not evidence that the caller must replace its own credential.
+	// IssuerUnavailable is an outage that the broker asks to be waited out: a 502 would carry
+	// no Retry-After.
 	IssuerUnavailable = v2Only("ISSUER_UNAVAILABLE", http.StatusServiceUnavailable)
 	// RateLimited is the broker's 429 to Dispatch's calls, whose requests, those of the callers
 	// of Dispatch together, spent the broker's bucket for the address they come from, which the
@@ -800,6 +800,8 @@ var (
 	FilesUnreadable    = v1Only("FILES_UNREADABLE", http.StatusServiceUnavailable)
 	WorkflowUnreadable = v1Only("WORKFLOW_UNREADABLE", http.StatusServiceUnavailable)
 
+	// No route answers RunNotThePairs or the seven codes after it: a refused run is a record
+	// (spec_check_run_reads.reason_code).
 	RunNotThePairs = v1Only("RUN_NOT_THE_PAIRS", http.StatusForbidden)
 
 	CallNotMains = v1Only("CALL_NOT_MAINS", http.StatusForbidden)

@@ -22,7 +22,7 @@ Retry `DOC_SERVICE_UNAVAILABLE` instead of rebuilding: an unavailable room or st
 Rebuilding a `DOCUMENT_UNLOADABLE` document from its latest saved version discards every later edit; a person decides whether to rebuild.
 A `409 DOC_SCHEMA` repair of the present document, which mends no read at a past time, uploads Markdown under the same document name and discards everything that Markdown omits, so a person decides whether to replace it.
 That Markdown must keep the block of every open ask, and each of its ask blocks must meet the rules for a new document, or Dispatch refuses the upload with `400 INVALID_ASK_BLOCK`.
-An agent's upload that drops an answered ask's block is refused too.
+An agent's upload without `person` scope that drops an answered ask's block is refused with `409 ANSWERED_ASK_KEPT`.
 On `/api/v1`, `500 DOC_SCHEMA` is a server fault, so do not replace the document for it.
 For `DOCUMENT_LOADS`, stop and ask a person what to do rather than trying another rebuild.
 For `DOCUMENT_LIVE` because a room still holds the document, stop and ask a person whether to rebuild after two minutes.

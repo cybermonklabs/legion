@@ -17,7 +17,7 @@ Recovery waits for the receipt intake to catch up to the retained boundary.
 A retained copy or a gap in numbering alone does not authorize a read.
 A stream identity change or insufficient receipt coverage leaves the record unknown; older receipts cannot authorize recovery in a replacement stream.
 
-A copy that waits unapplied for the stream's whole age limit records a gap and raises its alarm, but age alone authorizes no GitHub request.
+A copy that waits unapplied for the stream's whole age limit records a gap, but age alone authorizes no GitHub request.
 
 ## How it reads
 

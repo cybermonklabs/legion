@@ -100,7 +100,7 @@ Past the webhook redelivery window, GitHub never sends a missed webhook again: w
   A later check whose webhook is missing or unusable may not appear until the head's stamp expires.
 
 - Dispatch writes an answer into the head's record before it deletes the verify request.
-  It deletes the request with no answer where it gives the episode up (`ci verify gave up an episode`) or the head is a former one.
+  It deletes the request with no answer where it gives the episode up (`ci verify gave up an episode`) or the head no longer needs one.
   So a listener that finds its request gone must read the record again before it gives the episode up.
   An ERROR `checks verify still unanswered` points to Dispatch's verify loop: it is down, behind, or unable to read the head or write its answer.
   Look first for a WARN `checks verify stream not read` or `checks verify request not read` beside it, because the listener then could not see what Dispatch did with the request.

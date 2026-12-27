@@ -12,7 +12,7 @@ Undecodable or poison messages are parked with their payload and error and are n
 Each batch the intake applies, and each batch of parked rows a later build replays, marks owed the check states of every issue that holds an open pull request at a head whose served facts the batch changed, in the batch's own transaction (`check_states_owe_commit`, through `cievents.MarkOwed`).
 So the check states settler reads that head's record again once the batch commits, and reads it committed;
 a batch that changes nothing a reader serves marks nothing.
-Four writes change what every open head reads with no fact of a head, and each marks every issue that holds an open pull request owed in its own transaction (`cievents.MarkOpenHeadsOwed`):
+Four writes of Dispatch's own change what every open head reads with no fact of a head, and each marks every issue that holds an open pull request owed in its own transaction (`cievents.MarkOpenHeadsOwed`):
 a lane control that applies, since an activation or a suspension decides whether any head reads whole;
 `ci-lane serve` and `ci-lane legacy`, since they decide which record the readers use;
 a gap row the intake's watch inserts or extends, or one `envoy-dispatch ci-purge` writes, since a status from before the latest gap's end reads `status_before_lane_gap`;
@@ -32,7 +32,7 @@ its newest attempt is stored completed, and a stored run names the suite while t
 A hole below a suite's lowest attempt is no gap where the record holds those attempts of the same workflow run under another suite.
 A completed suite is short when the record holds fewer check runs of its newest attempt than the suite's `latest_check_runs_count`.
 For attempt 1 every run of the suite counts; for a later attempt only the runs a `workflow_job` row or a `filter=latest` listing places in it.
-A completion counts only when it is the newest attempt's:
+A later attempt's completion counts only when it is the newest attempt's:
 its `updated_at` is after that attempt's `run_started_at`, or, at the same second or with no start stored, the record stored it after that attempt and no run of that attempt started or ended after it.
 Otherwise the suite reads as running, or as `suite_missing` where its newest attempt is stored completed.
 A held suite that has not completed is a gap only where it is GitHub Actions' suite, names no App, or a stored run names it:
@@ -59,7 +59,7 @@ A changed creation time of `dispatch-ci` records a gap because copies could have
 The intake checks for gaps at each bind and after each fetch.
 It compares the stored age of the oldest uncommitted CI message against the stream's maximum age, then advances that stored time to the oldest message still pending, or the server's time when the consumer is quiet.
 A gap is a row of `ci_event_gaps`.
-A row the intake writes for a lost prefix stays open until a quiet check finds that the applied position has passed that prefix, and closes it.
+The intake closes a row it wrote for a lost prefix only at a quiet check that finds that the applied position has passed that prefix.
 `envoy_dispatch_ci_intake_gap_messages_total` adds 1 for each row, at the first check after the row is written, whoever wrote it:
 the intake, `envoy-dispatch ci-purge`, or an operator.
 A changed consumer creation time or a re-created stream that extends an open row adds 1 again; an oldest-uncommitted finding that extends one adds nothing.

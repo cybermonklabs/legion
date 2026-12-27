@@ -1442,7 +1442,8 @@ forwarded to its holder, the publish does not release the claim, and an `unrespo
 the sender starts no replacement for it. It answers `404` with `reason` `unclaimed` or
 `holder_lapsed` when no live session holds the role and nothing was handed off or kept: the sender asked for
 that with `keep: false`, the publish names no `source_session`, no Dispatch post and no keep time (`keep_for`) under the source `dispatch` while `ENVOY_KEEP_ROLE_WITHOUT_SOURCE_SESSION` is unset, or the keep was refused or
-failed, but for two keeps of a role's kept lane that the deployed stream does not capture. A keep
+failed, but for a `connected_only` publish, a keep too large for the bus, a failed hand-off and two
+keeps of a role's kept lane that the deployed stream does not capture. A keep
 the bus refused before it sent anything, as a read of its subjects made for the request confirms
 (`bus.ErrSubjectNotDeployed`), is the not-sent `503` recorded `subject_not_deployed` ("Send and
 publish answers"), with no wake reported when the listener found the refusal before the wake
@@ -1500,9 +1501,9 @@ send is answered `200`. When the claim names another session or none, the route 
 forward. It publishes a withdrawal mark to the role's kept lane under the `Nats-Msg-Id` that a
 takeover pass's or the session relay's copy of that frame takes, and the stream's own duplicate
 window (72 hours, longer than any takeover record's life) decides which landed first; a mark the
-stream answers as a duplicate is read back at the sequence it names. When the mark landed first,
-no copy of the frame can store, and the send forwards the frame again to the role's holder
-as it resolves it then, and answers that forward. When a copy landed first, the mark comes back a duplicate, the copy is
+stream answers as a duplicate is read back at the sequence it names, and counts as the
+first to land where that read fails, so the holder can get the message twice. When the mark landed first,
+no copy of the frame can store, and the send resolves the role again and goes on from that answer. When a copy landed first, the mark comes back a duplicate, the copy is
 already on the kept lane, and the send is answered `200`. When the forward cannot be read back,
 the claim cannot be read, or no mark can be published at all, the send is answered `503` with
 `code: "maybe_stored"` and `Retry-After: 1`. That branch can give the role's holder a second copy
@@ -1539,8 +1540,8 @@ A retry under the same key is the same request, which can be answered as the fir
 copy on the kept lane ended its hour with no holder taking it, a later retry that meets the frame
 as a duplicate is answered `200` while no session receives the message. The sender had the copy's
 dead letter, which tells it to send the message again as a new message with a new key, when its
-publish named a sender session (`judgeKeptRoleCopy`), whatever the copy's age: a stale copy, one kept with no keep time that no
-walk claimed until more than two hours after it was stored (`roleKeepStaleAfter`), gets it too,
+publish named a sender session (`judgeKeptRoleCopy`), whatever the copy's age: a stale copy, one kept with no keep time that a
+walk first claimed long after its window (`roleKeepStaleAfter`), gets it too,
 and its drop line and count name it stale. A copy of a publish that named no sender session ends
 with the drop line (`listener dropped a kept role message older than the keep window`) and no
 notice to anyone: the retry's `200` is the only answer that sender gets. Dispatch's own copies end
@@ -1635,8 +1636,7 @@ relay of an earlier release acknowledges as before; a relay socket of an earlier
 header, so during a roll a frame such a
 socket withholds still sends its receipt, until the roll ends. Only a sender that asked for
 receipts gets one: a Legion daemon's
-role publish under its own session, on the daemon's own broker token (`daemonSendsAsItself`), that does not
-send `keep: false`; the publish route marks its keep and its frames with `Envoy-Keep-Receipts`,
+role publish under its own session, on the daemon's own broker token (`daemonSendsAsItself`); the publish route marks its keep and its frames with `Envoy-Keep-Receipts`,
 and every later forward of the message, from a kept lane or of a takeover's copy, carries the
 mark. Each forward of such a message that Envoy tells its sender the end of
 (`bus.KeptCopySession`) - the publish route's own and the walk's - carries the receipt it owes in
@@ -1652,8 +1652,8 @@ naming the message and `source_dedupe_key` the sender's key. Its text says when 
 message, for a frame from a kept lane, or when the stream stored it for that session, for a frame
 the publish route forwarded at once, and when the session took it. The dead letter of a copy whose
 sender asked for receipts goes to that report subject too, with the sender's key in
-`source_dedupe_key`; every other sender's dead letter stays on its agent subject and carries no
-key.  Who may write there is the trust boundary of the reports: a shared listener's grant publishes every
+`source_dedupe_key`; every other sender's dead letter stays on its agent subject without that
+field. Who may write there is the trust boundary of the reports: a shared listener's grant publishes every
 project's report subject; an edge listener's grant publishes the report subject of each project it
 serves alone (`natsgrant.Edge`), beside that project's role subjects, so its relay's receipt of a
 frame its session answered done is stored, and an edge machine can write a report for its own
@@ -1754,7 +1754,7 @@ still answers 404 for an unheld or lapsed role: only the publish route gained th
 the send route's for a send Dispatch marks with its role, whose role moved before it arrived to a
 session that holds it live, that names a `source_session`, or that asks for a keep time
 (`keep_for`), whose target may then also be a holder that is not live. A
-sender that keeps a queue of its own and redelivers from it asks not to be kept (`keep: false` in
+sender that keeps a queue of its own and redelivers from it asks not to be kept or handed off (`keep: false` and `handoff: false` in
 the publish body) and gets the 404. The Legion daemon's notice queue does, but for its kept role messages. The opt-out is the
 route's alone: a message published straight onto a role lane carries no `keep` field. Dispatch's
 role-routed events do not cross the lane: the outbox keeps its own copies on the kept lane (below).

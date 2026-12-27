@@ -148,9 +148,8 @@ global sign-out, or disabling the app client), then clear any still stored in pl
 — before the cutover: domain mode's own retirement sends such a row's token to Google's
 revocation endpoint instead, which cannot revoke a token Google never issued. The leased startup
 repair logs an error on each attempt until the row is cleared or its person signs in again. A
-person's own next sign-in under the domain overwrites their sealed pool token anyway, and a
-request on a pool-era cookie after the hourly confirmation lapses clears it, since the row records
-no Google account to confirm. Someone who does neither can keep theirs in `people`, redeemable at
+person's own next sign-in under the domain overwrites their sealed pool token anyway, but someone
+who never signs in again can keep theirs in `people`, redeemable at
 the pool until it expires or is revoked there.
 
 Moving the other way, from a domain back to the Cognito pool, needs both steps: the group sign-in
@@ -398,7 +397,7 @@ callback URL of Dispatch's client: the sign-in pool's app client, or a Google we
 `DISPATCH_SIGNIN_ISSUER=https://accounts.google.com` and `DISPATCH_SIGNIN_DOMAIN=example.com` for
 your domain. With Google directly, the server needs no AWS account or credentials. Search by meaning
 needs an AWS region and AWS credentials for Bedrock, or the Azure settings ([What it needs](#what-it-needs)); without
-either, the server logs that meaning search is unavailable and serves everything else.
+either, the server serves everything else.
 
 ## First steps after it starts
 
@@ -421,7 +420,7 @@ Sign in, then open **Settings**:
   model. A project can have several, one per repository, and its model is all of their components
   together. Saving checks that the GitHub App can read the repository.
 - **Delivery timeline**: name the repository that deploys, its deploy and pull-request-check
-  workflows, the jobs whose success is a production deploy, and whose merged pull requests count.
+  workflows, its production jobs, and whose merged pull requests count.
   Three job names are optional: the deploy workflow's staging end-to-end job and staging deploy job
   (each left empty when the pipeline has no such step), and the PR-checks workflow's roll-up job,
   which only reports the other jobs' result. Saving checks that the GitHub App can read the
@@ -602,10 +601,10 @@ and the auto-deployer, and for the five-second default of an Application Load Ba
 - `delivery_reconcile`: the read of pull-request check runs, missing details of stored pull requests,
   and pull request heads, every 5 minutes. Each hour it also reads the open pull requests of a fork's
   parent that Dispatch learned from the fork's commits, of a repository its App is installed on
-  nowhere, which no event reaches. The webhook redelivery sweep recovers merge and deploy-run deliveries that failed in the last 72 hours instead of this pass searching or listing them. Each pass also runs the
+  nowhere, which no event reaches. It neither searches for nor lists missed merge and deploy-run deliveries, which only the webhook redelivery sweep can recover. Each pass also runs the
   [CI-results repair](/legion/dispatch/server/ci-results-repair/), which reads the CI-results runs
   no event brought.
-- `ci_reconcile`: the [legacy CI reconcile](/legion/dispatch/server/ci-reconcile/) reads the open heads for which no webhook recorded a check run, or whose record has expired, every 5 minutes. It stops when [CI lane controls](/legion/dispatch/server/ci-lane/) switch serving to the event-fed record and resumes on `ci-lane legacy` or `ci-lane suspend`.
+- `ci_reconcile`: the [legacy CI reconcile](/legion/dispatch/server/ci-reconcile/) reads the checks of open heads from GitHub, every 5 minutes. It stops when [CI lane controls](/legion/dispatch/server/ci-lane/) switch serving to the event-fed record and resumes on `ci-lane legacy` or `ci-lane suspend`.
 
 Each entry is `{"state": …, "at": …, "cause": …}`:
 
@@ -664,7 +663,7 @@ The second kind is a part of its read that a loop gives up:
 
 - The webhook redelivery sweep: the list of the App webhook's deliveries fails, GitHub refuses a
   redelivery request, or a rate limit stops the sweep.
-- The legacy CI reconcile: a project's default repository without a live App installation (looked for once an hour, so an attempt between two looks can read `succeeded`), an unreadable head or commit-status read, or a rate limit that ends the pass.
+- The legacy CI reconcile: a project's default repository without a live App installation (looked for once an hour, so an attempt between two looks can read `succeeded`), an unreadable head, workflow-run or commit-status read, or a rate limit that ends the pass.
 - The CI-results repair, in the delivery reconcile's pass: a listing of a repository's CI-results
   runs fails, a read of one of those runs fails, a listing of the jobs of a run GitHub holds queued
   fails, a project's default repository is one the App is not installed on or whose App installation is suspended (also looked for once an hour), or a rate limit ends the repair, also one already in force when it
@@ -682,11 +681,10 @@ The second kind is a part of its read that a loop gives up:
   without its commit messages, a partial pull request it cannot complete, or a stored pull request
   whose attribution inputs it cannot read.
 
-At those points a failure counts whatever caused it, a database error inside the step included,
-because that error also ends that part of the read, except the architecture import's refusal of a
-source's files for their size: a note too large, or more notes or bytes than a source may hold
+At those points a database error that ends the read counts too. The architecture import's refusal of a
+source's files for their size does not: a note too large, or more notes or bytes than a source may hold
 (`notes.CheckSize`, `notes.CheckSet`), which the source's own error records instead. The cause is
-the loop's own error, which names what failed and where.
+the first error that the attempt recorded.
 
 These answers are not failures. The loop takes each one as data and goes on, so the attempt stays
 `succeeded`:
@@ -742,8 +740,7 @@ session read that did not answer, and `unclaimed-controller` for a controller-fe
 session holds the controller role. An event's hold is a wait and not a failure - nothing was sent,
 the holder keeps its claim, and the event is retried until the session answers - so it is counted
 here rather than with the failures above. An event whose every failure is such a hold logs its
-back-off at INFO (`dispatch outbox: event waits for its role's holder`), and one that met any
-other failure at ERROR (`dispatch outbox: publish event`). An expired copy held in these states is
+back-off at INFO (`dispatch outbox: event waits for its role's holder`). An expired copy held in these states is
 counted here too, and logged at INFO (`dispatch outbox: an expired copy waits for its role's
 holder`); a mention's fallback copy held in them counts with the failures above, as `holder`. An
 event that reaches the dead-letter threshold logs at ERROR however it was held.
@@ -758,12 +755,9 @@ it shows. When NATS is configured, `envoy_dispatch_outbox_fallback_copies_held` 
 the outbox holds for a mention whose send did not settle, and
 `envoy_dispatch_outbox_fallback_copy_held_oldest_seconds` is how long the oldest has waited.
 These gauges carry no label: an issue key is private,
-and anyone who reaches the port reads this endpoint. A copy that waits a minute logs one WARN
+and anyone who reaches the port reads this endpoint. A copy that one process sees wait a minute logs one WARN
 that names the owner, the earlier event and that event's last publish error. The cause is what
-keeps the earlier event unpublished: a failed publish, which logs `dispatch outbox: publish event`
-at ERROR at each attempt and counts in `envoy_dispatch_outbox_publish_failures_total`, or a hold
-for its role's holder, which logs `dispatch outbox: event waits for its role's holder` at INFO and
-counts in `envoy_dispatch_outbox_role_forwards_held_total`.
+keeps the earlier event unpublished, such as a failed publish or a hold for its role's holder.
 
 Four more counters count events worth watching.
 `envoy_dispatch_document_replacements_unguarded_total` counts the whole-document uploads that
@@ -774,12 +768,12 @@ a restart counts its first replacement; the file counter has no series before it
 `envoy_dispatch_result_roles_named_total` counts the result writes whose body
 named a role, labelled `held`: `yes` where that role is the one Dispatch recorded, `no` where it is
 not. `envoy_dispatch_search_record_failures_total` counts the search records that could not be
-stored; each of those searches still answered. The first two log the artifact and the document or
+stored; the loss changes no search's answer. The first two log the artifact and the document or
 file, not the caller: match the line's time with the access log, which names the caller but not the
 document, so it cannot tell two uploads to one issue at the same time apart.
 
 The other three series count this server's calls to GitHub, from every part of Dispatch but the
-account link (`githuboauth`), the calls signed with the App's own credential included.
+account link (`githuboauth`) and the start's probe of the broker's profiles, the calls signed with the App's own credential included.
 `envoy_dispatch_github_requests_total` counts each
 call, labelled `installation`, `resource`, `caller` and `status_class`. `installation` is the
 installation whose token the call carried, `app-<id>` for a call the App's own credential signed
@@ -940,7 +934,7 @@ charged to no installation, so neither own count holds it: the line's `app_jwt_o
 calls instead, every one GitHub answered since the server started, by the part of Dispatch that
 made them. `/metrics` counts them with every other call (`envoy_dispatch_github_requests_total`,
 under the installation `app-<id>`), a call GitHub did not answer among them, with the status class
-`error`. Neither own count, nor `app_jwt_own`, nor `/metrics` holds a call to GitHub's `GET /rate_limit` endpoint, nor an answer of
+`error`. Neither own count, nor `app_jwt_own`, nor a count on `/metrics` holds a call to GitHub's `GET /rate_limit` endpoint, nor an answer of
 `304 Not Modified`, which GitHub does not charge. A read of a repository that is named
 `rate_limit` is counted.
 
@@ -988,12 +982,12 @@ PASS/FAIL/UNKNOWN fixtures.
 
 Each server connected to NATS publishes its GitHub API use on Envoy's notification stream every minute, at each
 whole minute: one `github_rate` message for each scope of its set, also in a minute with no call.
-The set is each live installation the rate reading last listed or a client minted or registered a
-token of within 7 days (none until its first list; a list
-GitHub refuses keeps the installations listed before it), the App (its numeric id, `DISPATCH_APP_ID`;
+The set is each live installation the rate reading last listed (none until its first list; a list
+GitHub refuses keeps the installations listed before it), any that a repository-scoped mint or a
+broker grant used within 7 days, the App (its numeric id, `DISPATCH_APP_ID`;
 a server without it publishes no App message), the merge-group cancel's App
 where the cancel runs, and the server's none scope, which holds the calls under no installation and
-no App. An installation that leaves the set gets one last message with `leaving` true. The
+no App. The last message of an installation that leaves the set carries `leaving` true. The
 messages make no call to GitHub: the windows and calls are the server's own count, from GitHub's
 answers.
 
@@ -1080,7 +1074,7 @@ is longer than about 20 seconds therefore closes neither while these messages co
 `DISPATCH_TRUSTED_PROXY_RANGES` lists the proxies whose `X-Forwarded-For` Dispatch trusts: comma-separated CIDR ranges, each written as its network, such as `10.129.0.0/23`.
 It is empty by default, so Dispatch trusts no proxy, and a range of length 0, such as `0.0.0.0/0`, refuses the start.
 So does an IPv4-mapped IPv6 range, such as `::ffff:10.129.0.0/119`, which no peer is ever inside, since Dispatch reads each peer's address as the IPv4 address it holds: write it as an IPv4 range.
-Do not list a narrower range that covers every peer: a caller could then choose the address that Dispatch logs and limits.
+Do not list a range longer than `/0` that covers every peer: a caller could then choose the address that Dispatch logs and limits.
 The setting decides the caller address of each request, which the access log names in `address` and the broker token check's per-address limit counts.
 From a listed proxy, the caller address is the entry second from the right of the one `X-Forwarded-For` line: the client address that a proxy such as Google's internal Application Load Balancer appends before the address of its forwarding rule.
 From a listed proxy, an IPv6 client's caller address is the /64 that holds its address, since one host or one site holds a whole /64.
@@ -1124,10 +1118,10 @@ first; Dispatch checks the first for you.
   more: beside a running server whose keys it does not share, it logs why, finishes the requests
   it is answering, and exits 1.
 - **Give every server the same embedder settings.** Each stored vector records the embedder that
-  made it. All servers share one active embedder, which stays active while any running server is
-  set up with it. Only a server whose embedder is the active one embeds stored text, and it drops
+  made it. All servers share one active embedder, which stays active while any live server is set up with
+it. Only a server whose embedder is the active one embeds stored text, and it drops
   the vectors another embedder made and embeds that text again. A server set up differently
-  leaves every row to it, so its embedder embeds no stored text. A rollout that changes the
+embeds no stored text. A rollout that changes the
   settings settles once the last old server stops. For the same reason, a new model on Azure goes
   under a new deployment name: the name, not the model, tells the vectors apart.
 - **Every migration but those that [Migrations](#migrations) calls out leaves the version before it able to read and write the database**
@@ -1193,8 +1187,7 @@ What a reader sees while two servers are serving:
     Each server checks this every [registry live window](/legion/dispatch/reference/limits/) and
     closes such a socket with code 4412; the reconnect is read-only unless a server that admits
     the page serves it.
-  - Its document is retired or deleted. The reconnect of a retired document is refused, and a
-    current page of a deleted one does not reconnect.
+  - Its document is retired or deleted. A reconnect is refused.
 - A server keeps an edit that it took before an issue's close was saved, or up to 2 seconds after
   that, even when the edit reaches the database after the close. An edit typed while the close is
   still being saved is kept too, however long the close takes. The server refuses an edit that it
@@ -1205,7 +1198,8 @@ What a reader sees while two servers are serving:
   not receive the other servers' edits and cursors. They catch up when the connection is back. In
   that time a read through the API still returns the stored text. Nothing anyone writes is lost,
   because each edit is checked against the stored document and its issue under the document's lock,
-  except an edit to a document whose issue closed more than 2 seconds before (above).
+  except an edit to a document whose issue closed more than 2 seconds before (above) or whose
+    project the writer can no longer reach.
 
 - A page of either version keeps loading.
   With `DISPATCH_MIGRATE_STEP=on`, `envoy-dispatch migrate` stores the new version's dashboard files in the database, and the server waits for them before taking traffic.
@@ -1225,7 +1219,7 @@ What a reader sees while two servers are serving:
   Asset pruning takes the asset lock and then the registry lock before reading live builds.
   Publication records no serving commit; the process registry records that commit, and the
   build's first serving registration starts its page-retirement clock.
-  Each server serves both versions' files, so a page one server sent finds its files whichever server answers next.
+  Each server serves both versions' files under `/assets`, so a page one server sent finds them whichever server answers next.
   A version older than the first that stores files stores nothing, so a roll away from one of those versions can still leave a page asking for files no server has.
 
 - A document that a server of the earlier version removes or makes again during the rollout can
@@ -1292,8 +1286,8 @@ the cutover commits, so it
 sees every project created before the cutover, and it takes their owner locks then, before its
 first append. Those events move every project's `last_seq`, the cutover's one write of `projects`,
 and each carries the project's rank revision, which the cutover's row writes advance first. So a
-Legion daemon that read a decision before the cutover discards it once it hears its project's
-event: a daemon that reads rank revisions because the decision holds an earlier revision, and one
+Legion daemon that read a decision before the cutover marks it unread once it hears its
+project's event, and keeps its order until a new answer lands: a daemon that reads rank revisions because the decision holds an earlier revision, and one
 that reads none because the decision read an earlier sequence of the project. The cutover waits
 for two
 kinds of lock, the table lock its default takes and then the owner lock of every project, and each
@@ -1411,7 +1405,7 @@ files and configuration that its servers will use:
 
 1. Run `envoy-dispatch config check` to check the configuration without contacting the database
    or other services. It names each unknown or removed `DISPATCH_` setting, an unknown `_FILE`
-   form among them, and the configuration errors it can find, by the setting's name and never its value. It passes a merge bot in stage, land or drain mode that has no broker settings, with which the server exits at its start. As
+   form among them, and the configuration errors it can find, by the setting's name and never its value. It passes a retired setting, which only the server's start warns of, and a merge bot in stage, land or drain mode that has no broker settings, with which the server exits at its start. As
    the server does at startup, it reads a removed setting set to an empty value as unset.
 2. Run `envoy-dispatch migrate` before rolling out the new servers. It checks the configuration
    again and applies pending migrations. It refuses a `text_trees` that a rollback left a plain
@@ -1453,14 +1447,14 @@ That first lock, SHARE UPDATE EXCLUSIVE, keeps routine autovacuum off the table 
 Where the first lock's bound (`pgmigrate.FirstLockTimeout`) exceeds `deadlock_timeout`, PostgreSQL cancels a routine autovacuum that holds the table, but not one that prevents wraparound, so the first lock can time out behind that one.
 If a lock holder outlasts the migration's attempts, the run fails and names the migration and what it waited on; let the holder finish and try again.
 A holder that is a prepared transaction goes unnamed, because `pg_stat_activity` lists none.
-The runner cancels a statement whose wait outlasts its bounds.
+The runner cancels a statement whose wait holds up readers past its bounds.
 After that cut, a slow connection dial can delay the cancellation until it connects, fails or the watch stops.
-A lock granted just before that cancel can make it stop the statement's work instead, and the watch compares wall-clock times, so a database clock that steps back can cancel a wait too early; the migration then rolls back.
+A lock granted just before that cancel can make it stop the statement's work instead, and the watch compares wall-clock times, so a database clock that steps back can cancel a wait too early; a transactional migration then rolls back.
 A failed release pass fails `migrate` or that start in the same way, and during a roll the earlier version keeps serving.
 
 With the step off or unset, a server starts serving before six optional indexes are built, for unread threads, dismissed threads, the Legion facts tree walk, the build announcer's unpublished announcements and heartbeats, and the task progress loop's stamps by rule, and builds them after it starts serving.
-`envoy-dispatch migrate` builds them with the other migrations, each waiting for its locks with no lock timeout, because a build that gave up would start again behind a new set of older snapshots; a step-on server's readiness waits for them, and a step-on server builds none.
-A concurrent build or drop holds up no plain read or write of its table, but vacuum, `ANALYZE`, another index build and DDL on that table wait for it.
+`envoy-dispatch migrate` builds them with the other migrations, each build waiting for its locks with no lock timeout, because a build that gave up would start again behind a new set of older snapshots; a step-on server's readiness waits for them, and a step-on server builds none.
+A concurrent build or drop holds up no plain read or write of its table, but a manual `VACUUM` or `ANALYZE`, another index build and DDL on that table wait for it.
 A step-off server's `/readyz` names each one's migration until it is built.
 While one of those builds waits, Dispatch logs the blocking process, its redacted query and its transaction age.
 A failed build in a step-off server leaves its migration pending and does not prevent the other builds.
@@ -1539,7 +1533,7 @@ it refuses a database where a later release recorded as applied a text the relea
 is nor names. On a production
 database, created once, that happens
 only on a rollback by hand to a release the database never ran: roll back only to a release it
-ran, as the auto-deployer does, which goes back to the image that was running. An edited text a
+ran. An edited text a
 database ran before this check is not detected: the first start records its own file. To see
 what a start would do, without changing the database, run
 `DATABASE_URL='<your database URL>' envoy-dispatch versions` with the image you mean to roll
@@ -1550,8 +1544,7 @@ gives the commands.
 
 Dispatch has no pre-deploy migration census: `envoy-dispatch census` with no flag exits 2. CI
 lints each migration a change adds with Squawk, a maintained PostgreSQL migration linter.
-Dispatch applies each migration but an optional index's build, in `envoy-dispatch migrate` or at a start with the step off,
-under a lock timeout, with retries.
+Dispatch applies each migration but an optional index's build under a lock timeout.
 Each transactional migration also runs under a five-minute statement timeout, which it can change
 with `SET LOCAL statement_timeout`. A concurrent index build runs with no statement timeout, and a
 migration that declares one for a build is refused; a migration that itself drops an index concurrently runs under its declared bound (`-- pgmigrate:statement-timeout`), or under [`IndexBuildStatementTimeout`](/legion/dispatch/reference/limits/) where it declares none. A migration that exceeds its timeout fails
@@ -1613,7 +1606,7 @@ the rule, and each is crossed only with every server of the earlier version stop
 
 Once a new version has migrated, an image rollback runs against the migrated database: go back only
 to a version that [Two builds at once](/legion/dispatch/server/processes/#two-builds-at-once)
-allows, and otherwise fix the new version forward. Dispatch does not refuse to start against a
+allows, and otherwise fix the new version forward. Dispatch can start against a
 schema newer than its own, so an older server that starts is no proof that it is allowed. Some
 releases depend on no older server running at all: the one that adds each issue's repository (migration `0113`) holds every issue to
 32 links below its root in its API alone, and an issue an older server puts deeper fails to load
@@ -1768,7 +1761,7 @@ answers they had but for a few fixes of this release (the `unsettled` member a d
 read adds among them), and from that release on an answer
 carries a `Deprecation` header and a `Link` header (`rel="successor-version"`)
 naming the `/api/v2` route that answers for it, or `GET /api/v2`. The web app sets no `User-Agent` of its own: its requests carry its
-browser's, so the access log names the web app only by its build, in `web_build`.
+browser's, so the access log names the web app at most by its build, in `web_build`.
 
 `/api/v1` ends at the instant `DISPATCH_API_V1_END` names, an RFC 3339 time with its offset, such
 as `2027-01-01T00:00:00Z`; `envoy-infra`'s `gcp:Dispatch` component sets it from its `apiV1End`

@@ -171,7 +171,7 @@ The [deployment inputs](https://github.com/cybermonklabs/legion/blob/main/packag
 - **Stored documents: renderings.**
   A renderer change and a reference-grammar change are reader-first too, so an unchanged document is not versioned merely for a different rendering and a rewrite preserves references to unknown node kinds.
 
-- The document socket's creation bound keeps a newer page read-only after a rollback where the page can create an element that no live process creates.
+- The document socket's creation bound keeps a newer page read-only after a rollback where the page can create an element with a higher `since` than any that a live process creates.
   In production, a revoked socket attempts a `4412` (`DOC_ADMISSION_REVOKED`) close, waiting at most one second for the frame in flight; if the close frame cannot be written in that time, the peer receives none and reports `1006`.
   The provider reconnects on either code and syncs again, so that second bounds the close-frame attempt, not how long a slow peer takes to receive queued bytes or finish syncing.
   The socket then waits for ygo's five-second closing handshake, unless EOF, a transport error or a server shutdown ends the read first.
@@ -227,7 +227,7 @@ The [deployment inputs](https://github.com/cybermonklabs/legion/blob/main/packag
 
 - **Retiring the owner lock gate.**
   Registration refusal cannot stop a protocol-0 process already serving with a failed heartbeat, so the rollback floor remains required.
-  Stop the processes that migration `20261221082654_owner_lock_gate_retired` names and boot again, or with the migrate step on run `envoy-dispatch migrate` again, after its window ends, up to about an hour past the one last reported.
+  Stop the processes that migration `20261221082654_owner_lock_gate_retired` names, and boot again after the time its refusal gives; with the migrate step on, run `envoy-dispatch migrate` again instead.
   The guard includes a window after a publish with no recorded departure because an older build can begin owner writes before registering.
   A protocol-0 image does not: its dashboard publish comes before such writes and stops it.
   Its registry window is the time before a silent process can be pruned plus the hour in which a departed build still counts.

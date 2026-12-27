@@ -94,4 +94,4 @@ See [CI intake](/legion/dispatch/server/ci-intake/) for records built from event
 
 - `ci_results_runs_abandoned` counts the runs the pass moved past unread because GitHub left them queued for more than a day with no job, and `ci_results_runs_not_found` those it moved past because GitHub answered 404 for the jobs of such a run, each time a listing lists one.
 
-- Each read that ends in results or a refusal is also recorded once, with its outcome, in `spec_check_run_reads`; a pending or failed read writes no row, so a later pass reads the run again.
+- Each read that ends in results or a refusal is also recorded once, with its outcome, in `spec_check_run_reads`; a pending or failed read writes no row, so a later pass that still lists the run reads it again.
