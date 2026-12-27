@@ -260,15 +260,16 @@ func (e *Quarantined) Error() string { return "session set aside: " + e.Reason }
 type Taken struct {
 	Epoch   int64
 	Suspect bool
+	// Holder is the capability of this acquisition, set only by AcquireLeaseAs. It is the
+	// authority of the driver's own route; its secret never prints.
+	Holder HolderCapability
 }
 
 var (
 	// ErrHistory marks deterministic corruption found while decoding stored history, not I/O.
 	ErrHistory = errors.New("sessionlog: invalid stored history")
 	// ErrFenced is a fenced write, renewal or release whose epoch is not the session's live lease.
-	ErrFenced = errors.New("sessionlog: the lease epoch is not the session's live lease")
-	// ErrHeadMoved refuses a reply-and-plan batch after another event advanced the session.
-	ErrHeadMoved            = errors.New("sessionlog: the session head moved after the model request")
+	ErrFenced               = errors.New("sessionlog: the lease epoch is not the session's live lease")
 	ErrCommitOutcomeUnknown = pg.ErrCommitOutcomeUnknown
 	// ErrHeld is an Acquire while another owner's lease is live.
 	ErrHeld = errors.New("sessionlog: another lease on the session is live")
@@ -299,10 +300,18 @@ var (
 	ErrIdle = errors.New("sessionlog: the session is idle")
 	// ErrSchemaOld is CheckSchema's answer for a database that has not applied every migration the
 	// binary embeds: run `legion-harness migrate` first.
-	ErrSchemaOld         = errors.New("sessionlog: the database's schema is older than this binary's")
-	ErrStopping          = fmt.Errorf("sessionlog: a stop of the session or an ancestor is pending: %w", ErrCancelled)
-	ErrNoStop            = errors.New("sessionlog: no stop request has this delivery id")
-	ErrStopNotDone       = errors.New("sessionlog: stop completion still needs evidence")
+	ErrSchemaOld   = errors.New("sessionlog: the database's schema is older than this binary's")
+	ErrStopping    = fmt.Errorf("sessionlog: a stop of the session or an ancestor is pending: %w", ErrCancelled)
+	ErrNoStop      = errors.New("sessionlog: no stop request has this delivery id")
+	ErrStopNotDone = errors.New("sessionlog: stop completion still needs evidence")
+	// ErrUseBegun is a second MCP use of one call, or one use id begun with another body. It is
+	// ambiguous: the caller may not send again, and the call ends may_have_run.
+	ErrUseBegun = errors.New("sessionlog: the call already has a use")
+	// ErrStaleHelper is a use naming a helper right or generation that is not the current one.
+	// Nothing was recorded, so the caller may retry against the new helper under a fresh use id.
+	ErrStaleHelper = errors.New("sessionlog: the helper right or generation is not current")
+	// ErrHeadMoved is a reply and plan whose expected head is not the session's head.
+	ErrHeadMoved         = errors.New("sessionlog: the session head moved after the model request")
 	ErrStaleReport       = errors.New("sessionlog: stale reaper report")
 	ErrStaleGeneration   = errors.New("sessionlog: stale reaper generation")
 	ErrCgroupRetired     = errors.New("sessionlog: cgroup is retired")

@@ -200,7 +200,8 @@ func TestDrainWaitsForEveryOutsideRight(t *testing.T) {
 		t.Fatalf("handoff: %v", err)
 	}
 	first, err := l.ConfirmDrained(ctx, sid, reporter, drain)
-	if err != nil || first.DrainID == uuid.Nil || first.Cutoff <= 0 || first.CoversSeq <= 0 {
+	// This generation started no tool, so its challenge carries cutoff 0 (spec v120).
+	if err != nil || first.DrainID == uuid.Nil || first.Cutoff != 0 || first.CoversSeq <= 0 {
 		t.Fatalf("drain: %+v, %v", first, err)
 	}
 	second, err := l.ConfirmDrained(ctx, sid, reporter, drain)

@@ -119,7 +119,8 @@ alter table public.events add constraint events_kind_check check (kind in (
     'cancel_requested', 'compact_requested', 'workspace_set', 'cancel_applied', 'compaction_failed',
     'turn_ended', 'checkpoint', 'doc_revision', 'stop_requested', 'stop_children', 'stop_complete',
     'child_stopped', 'hold_set', 'hold_released', 'processes_ended', 'processes_lost',
-    'cgroup_retired', 'evidence_asked', 'calls_fenced', 'launch_reserved', 'evidence_settled', 'migrated'
+    'cgroup_retired', 'evidence_asked', 'calls_fenced', 'launch_reserved', 'evidence_settled',
+    'use_begun', 'migrated'
 )) not valid;
 alter table public.events drop constraint events_actor;
 alter table public.events add constraint events_actor check (
@@ -664,7 +665,12 @@ begin
             end if;
             entry := jsonb_set(entry, '{cgroup_ids}', coalesce(entry -> 'cgroup_ids', '{}'::jsonb) || jsonb_build_object(g::text, cgroup::numeric));
         end if;
-        entry := entry || jsonb_build_object('generation', g, 'last_started', event_seq);
+        -- The generation's own last start, by its log sequence, kept per generation and keyed by
+        -- the generation the start named - never by a call's latest identity, which a retry in a
+        -- later generation would overwrite. last_started stays the incarnation's watermark, which
+        -- the aggregate reads; a report's cutoff is read from this generation's entry.
+        entry := entry || jsonb_build_object('generation', g, 'last_started', event_seq,
+            'starts', coalesce(entry -> 'starts', '{}'::jsonb) || jsonb_build_object(g::text, event_seq));
         update public.sessions set reapers = jsonb_set(reapers, array[key], entry, true), evidence_round = 0 where id = sid;
         return 'ok';
     elsif event_kind = 'processes_lost' then
@@ -757,8 +763,15 @@ begin
             end if;
             return 'ok';
         end if;
-        if entry is null or g <> gen or (entry -> 'lost') @> to_jsonb(g) or (entry ->> 'last_started')::bigint > cut then
-            raise sqlstate 'P1008' using message = format('stale_report: generation %s cutoff %s', g, cut);
+        -- A report answers for one generation, and its cutoff is that generation's own last
+        -- committed start, by log sequence - zero when it started none. Equality, not a bound:
+        -- an inflated cutoff would cover work this generation never did, and a stale one would
+        -- leave work uncovered. The incarnation's watermark is a different number, read only by
+        -- the aggregate.
+        if entry is null or g <> gen or (entry -> 'lost') @> to_jsonb(g)
+            or coalesce((entry -> 'starts' ->> g::text)::bigint, 0) <> cut then
+            raise sqlstate 'P1008' using message = format('stale_report: generation %s cutoff %s, this generation started %s',
+                g, cut, coalesce((entry -> 'starts' ->> g::text)::bigint, 0));
         end if;
         if coalesce(event_body ->> 'drain_id', '') = '' and (entry ->> 'cutoff')::bigint = cut then
             return 'repeat';
@@ -1122,6 +1135,7 @@ declare
     payload jsonb;
     placement text := '';
     workdir text := '';
+    workclaim bigint := 0;
     holder text;
 begin
     if p_attempt is null or p_launcher is null or p_generation <= 0
@@ -1138,6 +1152,8 @@ begin
     if not found then
         raise sqlstate 'P1012' using message = 'no such session';
     end if;
+    select coalesce(max(e.seq), 0) into workclaim from public.events e
+        where e.session_id = p_sid and e.kind = 'workspace_set';
     select * into held from public.launch_tickets where attempt_id = p_attempt;
     if found then
         if held.session_id <> p_sid or held.executor_id <> p_id or held.incarnation <> p_reporter
@@ -1178,12 +1194,12 @@ begin
     insert into public.events (session_id, seq, kind, author, epoch, body)
     values (p_sid, head + 1, 'launch_reserved', 'executor', p_epoch, payload);
     insert into public.launch_tickets (attempt_id, session_id, seq, executor_id, incarnation,
-        generation, launch_kind, call_id, cgroup_id, launcher_id, workspace_dir, outside)
+        generation, launch_kind, call_id, cgroup_id, launcher_id, workspace_dir, workspace_seq, outside)
     -- A right is outside when the generation's reaper does not fork it: the reaper itself, which
     -- the executor clones, and a call its plan placed elsewhere. A helper is forked by the reaper
     -- into this generation's own instance, exactly as an executor-placed call is.
     values (p_attempt, p_sid, head + 1, p_id, p_reporter, p_generation, p_kind,
-        nullif(p_call, ''), coalesce(p_cgroup, 0), p_launcher, workdir,
+        nullif(p_call, ''), coalesce(p_cgroup, 0), p_launcher, workdir, workclaim,
         p_kind = 'reaper' or (p_kind = 'call' and placement <> 'executor'));
     update public.sessions set head_seq = head + 1 where id = p_sid
     returning case when lease_expires_at > clock_timestamp() then lease_owner end into holder;
@@ -1325,6 +1341,13 @@ begin
     where t.session_id = p_sid and t.incarnation = p_incarnation
         and (coalesce(p_cgroup, 0) = 0 and t.generation = p_generation
             or coalesce(p_cgroup, 0) <> 0 and t.cgroup_id = p_cgroup);
+    -- The challenge carries the cutoff the report must echo. For one generation that is the
+    -- generation's own last committed start, by log sequence, and 0 when it started none; for a
+    -- group kill of a retired instance it is the head that retirement stood at.
+    if coalesce(p_cgroup, 0) = 0 then
+        select coalesce((s.reapers -> (p_id || '/' || p_incarnation::text) -> 'starts'
+            ->> p_generation::text)::bigint, 0) into head from public.sessions s where s.id = p_sid;
+    end if;
     return query insert into public.stop_drains (session_id, request_seq, executor_id, incarnation,
         generation, cgroup_id, cutoff, covers_seq)
     values (p_sid, p_request, p_id, p_incarnation, p_generation, coalesce(p_cgroup, 0), head, covers)
@@ -1519,3 +1542,233 @@ alter table public.sessions drop column state, drop column close_pending,
     drop column child_end_published, drop column detached;
 alter table public.events validate constraint events_kind_check;
 alter table public.events validate constraint events_actor;
+
+-- The completer login exists for D14: an external driver completes the use it started after the
+-- session's lease has moved on. It may execute one function and holds no other right.
+do $$
+begin
+    create role agentsession_completer nologin;
+exception when duplicate_object or unique_violation then
+    null;
+end
+$$;
+
+-- A lease is held by a driver process, and a use on the driver's route is authorized by a
+-- capability the log issues at acquisition - never by the epoch, the owner name or an
+-- incarnation, all of which are public. Only the verifier is stored, in its own table, which no
+-- ordinary role may read: a reader of the head learns nothing it could present.
+create table public.lease_holders (
+    session_id uuid primary key references public.sessions (id),
+    epoch bigint not null,
+    incarnation uuid not null,
+    digest text not null,
+    issued_at timestamptz not null default clock_timestamp()
+);
+revoke all on public.lease_holders from agentsession_gateway, agentsession_driver,
+    agentsession_executor, agentsession_reader;
+
+-- Issues the capability of one acquisition. A takeover rotates it; a second mint for the same
+-- live epoch is refused, so a re-acquisition under the same owner name neither learns nor
+-- replaces the live credential.
+create function public.agentsession_issue_lease_holder(
+    p_sid uuid, p_epoch bigint, p_incarnation uuid, p_secret text
+) returns void language plpgsql security definer set search_path = public, pg_temp as $$
+declare
+    live bigint;
+begin
+    select s.lease_epoch into live from public.sessions s where s.id = p_sid for no key update;
+    if not found then
+        raise sqlstate 'P1012' using message = 'no such session';
+    end if;
+    if live <> p_epoch then
+        raise sqlstate 'P1007' using message = 'the lease epoch is not the session''s live lease';
+    end if;
+    if exists (select 1 from public.lease_holders h where h.session_id = p_sid and h.epoch = p_epoch) then
+        raise sqlstate 'P1025' using message = 'this lease already has a holder capability';
+    end if;
+    insert into public.lease_holders (session_id, epoch, incarnation, digest)
+    values (p_sid, p_epoch, p_incarnation, encode(sha256(convert_to(p_secret, 'UTF8')), 'hex'))
+    on conflict (session_id) do update set epoch = excluded.epoch, incarnation = excluded.incarnation,
+        digest = excluded.digest, issued_at = clock_timestamp();
+end
+$$;
+revoke execute on function public.agentsession_issue_lease_holder(uuid, bigint, uuid, text) from public;
+grant execute on function public.agentsession_issue_lease_holder(uuid, bigint, uuid, text)
+    to agentsession_driver, agentsession_gateway;
+
+-- The claim a right was taken under. A handoff away and back to the same directory is a new
+-- claim, so the sequence of the workspace_set is compared, not the path.
+alter table public.launch_tickets add column workspace_seq bigint not null default 0;
+
+create table public.mcp_uses (
+    use_id uuid primary key,
+    session_id uuid not null references public.sessions (id),
+    seq bigint not null,
+    call_id text,
+    via text not null check (via in ('helper', 'driver')),
+    body jsonb not null,
+    driver_incarnation uuid,
+    attempt_id uuid,
+    -- D14: the capability that may complete this use once the lease has moved on. Only its
+    -- digest is stored, and it completes nothing else.
+    capability_digest text,
+    state text not null default 'open' check (state in ('open', 'completed')),
+    result jsonb,
+    completed_at timestamptz,
+    begun_at timestamptz not null default clock_timestamp()
+);
+-- One use per planned call: a second one, under any use id, is the ambiguous case and is refused.
+create unique index mcp_uses_one_per_call on public.mcp_uses (session_id, call_id) where call_id is not null;
+revoke insert, update, delete on public.mcp_uses from agentsession_gateway, agentsession_driver, agentsession_executor;
+grant select on public.mcp_uses to agentsession_reader, agentsession_driver, agentsession_gateway, agentsession_executor;
+
+-- Admits one MCP use before it is sent. It writes no event: it answers what the caller may write,
+-- so the log's own append path keeps the head's bookkeeping. Every refusal happens here.
+create function public.agentsession_admit_mcp_use(
+    p_sid uuid, p_epoch bigint, p_id text, p_reporter uuid, p_token text, p_holder text, p_body jsonb
+) returns table(start_body jsonb) language plpgsql security definer set search_path = public, pg_temp as $$
+declare
+    head bigint;
+    live boolean;
+    workdir text;
+    claim bigint;
+    holder uuid;
+    v_call text;
+    v_via text;
+    v_gen bigint;
+    v_cg bigint;
+    v_inc uuid;
+    ticket public.launch_tickets%rowtype;
+    entry jsonb;
+begin
+    v_via := p_body ->> 'via';
+    v_call := nullif(p_body ->> 'call_id', '');
+    if (p_body ->> 'use_id') is null or v_via not in ('helper', 'driver') then
+        raise sqlstate 'P1001' using message = 'invalid use';
+    end if;
+    select s.head_seq, s.lease_epoch = p_epoch and s.lease_expires_at > clock_timestamp(),
+        coalesce(s.workspace ->> 'dir', '')
+    into head, live, workdir from public.sessions s where s.id = p_sid for no key update;
+    if not found then
+        raise sqlstate 'P1012' using message = 'no such session';
+    end if;
+    if not live then
+        raise sqlstate 'P1007' using message = 'the lease epoch is not the session''s live lease';
+    end if;
+    if public.agentsession_blocked(p_sid) then
+        raise sqlstate 'P1006' using message = 'a stop of the session or an ancestor is pending';
+    end if;
+    select coalesce(max(e.seq), 0) into claim from public.events e
+        where e.session_id = p_sid and e.kind = 'workspace_set';
+    if v_via = 'helper' then
+        v_inc := (p_body -> 'helper' ->> 'incarnation')::uuid;
+        if coalesce(p_id, '') = '' or p_reporter is null or v_inc is distinct from p_reporter
+            or not public.agentsession_authorize_executor(p_id, p_reporter, p_token, p_reporter) then
+            raise sqlstate 'P1007' using message = 'executor credential or named incarnation is not current';
+        end if;
+        v_gen := (p_body -> 'helper' ->> 'generation')::bigint;
+        v_cg := coalesce((p_body -> 'helper' ->> 'cgroup_id')::bigint, 0);
+        select * into ticket from public.launch_tickets t
+            where t.attempt_id = (p_body -> 'helper' ->> 'attempt_id')::uuid;
+        if not found or ticket.session_id <> p_sid or ticket.incarnation <> v_inc
+            or ticket.launch_kind <> 'helper' or ticket.outside
+            or ticket.generation <> v_gen or ticket.cgroup_id <> v_cg
+            or ticket.state = 'reserved'
+            or (ticket.state = 'closed' and ticket.closed_reason = 'revoked') then
+            raise sqlstate 'P1022' using message = 'stale_helper: no live helper right of this generation';
+        end if;
+        entry := (select s.reapers -> (p_id || '/' || v_inc::text) from public.sessions s where s.id = p_sid);
+        if entry is null or coalesce((entry ->> 'generation')::bigint, 0) <> v_gen
+            or coalesce((entry ->> 'fenced')::boolean, false) then
+            raise sqlstate 'P1022' using message = 'stale_helper: the generation is not the incarnation''s current one';
+        end if;
+        if ticket.workspace_dir <> workdir or ticket.workspace_seq <> claim then
+            raise sqlstate 'P1007' using message = 'the right was taken under a workspace the session no longer holds';
+        end if;
+    else
+        -- The capability is the authority. The epoch, the owner name and the incarnation are
+        -- public, and no combination of them admits a use; an executor credential admits none
+        -- either, so a caller presents one authority, never both.
+        if coalesce(p_id, '') <> '' or p_reporter is not null then
+            raise sqlstate 'P1007' using message = 'an executor credential does not authorize a driver use';
+        end if;
+        if not exists (select 1 from public.lease_holders h where h.session_id = p_sid
+            and h.epoch = p_epoch and h.incarnation = (p_body ->> 'driver_incarnation')::uuid
+            and h.digest = encode(sha256(convert_to(coalesce(p_holder, ''), 'UTF8')), 'hex')) then
+            raise sqlstate 'P1007' using message = 'the capability does not hold this lease';
+        end if;
+    end if;
+    if v_call is not null then
+        -- One use per call, under any use id: a second is the ambiguous case, and a caller that
+        -- lost an acknowledgement must not reach a fresh send by minting a new identity.
+        if exists (select 1 from public.mcp_uses m where m.session_id = p_sid and m.call_id = v_call) then
+            raise sqlstate 'P1021' using message = 'use_begun: the call already has a use';
+        end if;
+        if not exists (select 1 from public.events e where e.session_id = p_sid
+                and e.kind = 'tool_planned' and e.body ->> 'call_id' = v_call)
+            or exists (select 1 from public.events e where e.session_id = p_sid
+                and e.kind = 'tool_result' and e.body ->> 'call_id' = v_call) then
+            raise sqlstate 'P1023' using message = 'not_planned: the call is not open';
+        end if;
+        if not exists (select 1 from public.events e where e.session_id = p_sid
+                and e.kind = 'tool_started' and e.body ->> 'call_id' = v_call) then
+            return query select json_strip_nulls(json_build_object(
+                'call_id', v_call, 'executor_id', nullif(p_id, ''), 'executor_incarnation', v_inc,
+                'generation', v_gen, 'cgroup_id', nullif(v_cg, 0),
+                'workspace_dir', nullif(workdir, '')))::jsonb;
+            return;
+        end if;
+    end if;
+    return query select null::jsonb;
+end
+$$;
+revoke execute on function public.agentsession_admit_mcp_use(uuid, bigint, text, uuid, text, text, jsonb) from public;
+grant execute on function public.agentsession_admit_mcp_use(uuid, bigint, text, uuid, text, text, jsonb)
+    to agentsession_driver, agentsession_executor;
+
+-- Records the admitted use with the capability that may complete it. The caller has already
+-- written use_begun at p_seq inside this transaction.
+create function public.agentsession_record_mcp_use(
+    p_sid uuid, p_body jsonb, p_seq bigint, p_capability text
+) returns void language plpgsql security definer set search_path = public, pg_temp as $$
+begin
+    insert into public.mcp_uses (use_id, session_id, seq, call_id, via, body,
+        driver_incarnation, attempt_id, capability_digest)
+    values ((p_body ->> 'use_id')::uuid, p_sid, p_seq, nullif(p_body ->> 'call_id', ''),
+        p_body ->> 'via', p_body, (p_body ->> 'driver_incarnation')::uuid,
+        (p_body -> 'helper' ->> 'attempt_id')::uuid,
+        nullif(encode(sha256(convert_to(coalesce(p_capability, ''), 'UTF8')), 'hex'), ''));
+end
+$$;
+revoke execute on function public.agentsession_record_mcp_use(uuid, jsonb, bigint, text) from public;
+grant execute on function public.agentsession_record_mcp_use(uuid, jsonb, bigint, text)
+    to agentsession_driver, agentsession_executor;
+
+-- D14: the capability completes the one use it was minted for, and only that one. It is accepted
+-- after the lease has moved on, and it authorizes no send: it stores an outcome.
+create function public.agentsession_complete_driver_use(
+    p_sid uuid, p_use uuid, p_incarnation uuid, p_capability text, p_result jsonb
+) returns bigint language plpgsql security definer set search_path = public, pg_temp as $$
+declare
+    held public.mcp_uses%rowtype;
+begin
+    select * into held from public.mcp_uses m where m.use_id = p_use for update;
+    if not found or held.session_id <> p_sid or held.via <> 'driver'
+        or held.driver_incarnation is distinct from p_incarnation
+        or held.capability_digest is distinct from encode(sha256(convert_to(coalesce(p_capability, ''), 'UTF8')), 'hex') then
+        raise sqlstate 'P1024' using message = 'the capability does not complete this use';
+    end if;
+    if held.state = 'completed' then
+        if held.result is distinct from p_result then
+            raise sqlstate 'P1024' using message = 'the use already has another result';
+        end if;
+        return held.seq;
+    end if;
+    update public.mcp_uses set state = 'completed', result = p_result, completed_at = clock_timestamp()
+        where use_id = p_use;
+    return held.seq;
+end
+$$;
+revoke execute on function public.agentsession_complete_driver_use(uuid, uuid, uuid, text, jsonb) from public;
+grant execute on function public.agentsession_complete_driver_use(uuid, uuid, uuid, text, jsonb)
+    to agentsession_completer;
