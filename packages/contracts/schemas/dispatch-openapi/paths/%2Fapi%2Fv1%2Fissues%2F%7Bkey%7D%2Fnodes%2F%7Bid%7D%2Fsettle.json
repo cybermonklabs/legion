@@ -32,7 +32,7 @@
       "content": {
         "application/json": {
           "schema": {
-            "$ref": "#/components/schemas/ActorInput"
+            "$ref": "#/components/schemas/NodeSettleInput"
           }
         }
       }

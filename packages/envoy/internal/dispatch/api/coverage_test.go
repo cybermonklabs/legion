@@ -128,6 +128,25 @@ func TestCoverageSaysWhenTheSpecMarksNoRequirements(t *testing.T) {
 	}
 }
 
+func TestCoverageListsUnpositionedOrphansAfterPositionedTasks(t *testing.T) {
+	t.Parallel()
+	handler, database, _ := newTestServer(t, testServerOptions{})
+	issue := createInteractionIssue(t, handler, "COV", "Plan with missing positions", "A spec with prose.\n")
+	plan := uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "plan.md",
+		":::plan_task{#a-owed}\nOne task.\n:::\n\n:::plan_task{#z-positioned}\nAnother task.\n:::\n")
+	change, err := database.Pool.Exec(t.Context(), `
+		update document_blocks set position = null
+		where artifact_id = $1 and block_id = 'a-owed'`, plan.Artifact.ID)
+	if err != nil || change.RowsAffected() != 1 {
+		t.Fatalf("leave one synthetic task without a position: %v, %v", change, err)
+	}
+	got := readCoverage(t, handler, issue.Key).Gaps
+	want := []string{noRequirementsGap, "z-positioned serves no requirement", "a-owed serves no requirement"}
+	if !slices.Equal(got, want) {
+		t.Fatalf("gaps = %v, want %v", got, want)
+	}
+}
+
 func TestCoverageFlagsAMissingPlanTaskOnlyOnceTheIssueHasAPlan(t *testing.T) {
 	t.Parallel()
 	handler, _, _ := newTestServer(t, testServerOptions{})

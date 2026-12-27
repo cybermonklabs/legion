@@ -6,7 +6,7 @@ package toolspec
 import "encoding/json"
 
 var tool_dispatch_risk = dispatchToolEntry{
-	next: &tool_dispatch_constraint,
+	next: &tool_dispatch_requirement,
 	tool: DispatchTool{
 		Name:        "dispatch_risk",
 		Description: "Record a risk under a pre-mortem lens on this issue. Give the failure, its early warning and how to prevent it. If Dispatch rejects the lens, select a visible, current pre-mortem on this issue. Use dispatch pointer to add another check or change the one that prevents the risk. The response gives the risk address, dispatch://risk/<uuid>. \n\nCheck the block address rule before checking the type of --lens or --prevented-by: Dispatch first checks document access and whether the command permits references from that issue or project. If the newest version still needs indexing, a block reference without @vN can return BLOCK_INDEX_OWED, naming the document and version. A visible decision or reading resolves if its state is not gone. Every other block ID returns BLOCK_INDEX_OWED, including hidden and unknown IDs. Wait for Retry-After and start a new call. Unsaved edits can keep the index behind. A write retried under the same Idempotency-Key returns the same refusal. The write adds no event and sends no notification. Readers see the change when they read the node. A refusal stores nothing.",

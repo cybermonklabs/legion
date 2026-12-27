@@ -815,9 +815,12 @@ func openAPIOperationCodes(route apiRoute) map[string]any {
 		codes = append(codes, apicode.RestrictedMember)
 	}
 	tooLarge := route.bodyLimit().TooLarge
+	if route.Method != http.MethodGet || route.ReadBoundLogin {
+		codes = append(codes, apicode.LoginChanged)
+	}
 	if route.Method != http.MethodGet {
 		// or not the caller's, with the one answer a run's stream gives (withinGoingRun).
-		codes = append(codes, apicode.LoginChanged, apicode.SignInRequired, apicode.GoingRequestNotFound)
+		codes = append(codes, apicode.SignInRequired, apicode.GoingRequestNotFound)
 		switch route.Scope {
 		case scopeProject:
 			codes = append(codes, apicode.ProjectScope)

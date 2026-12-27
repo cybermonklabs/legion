@@ -345,12 +345,14 @@ func keyedStoreArm(blockKind string) string {
 	pointers := store.QuoteLiterals(storeArmPointers)
 	placements := store.QuoteLiterals(slices.Concat(storeArmPlacements, []string{graphstore.TupleAuthoredBy}))
 	sources := store.QuoteLiterals([]string{graphstore.KindInteraction, graphstore.KindLens, graphstore.KindRisk, graphstore.KindConstraint})
+	conversation := store.QuoteLiterals(conversationEdgeKinds)
 	return `select ` + graphstore.AddressKindSQL(`newest.from_kind`, `newest.from_id`) + `,
 				       newest.from_id, newest.kind, newest.to_kind, newest.to_id, newest.at, newest.legacy_source_seq
 				from (` + graphstore.CurrentTupleRead(`t.kind, t.from_kind, t.from_id`,
 		`t.from_kind, t.from_id, t.kind, t.to_kind, t.to_id, t.at, t.legacy_source_seq, t.asserted`,
 		`t.to_kind = '`+blockKind+`' and t.to_id = k.node_id
-					and (t.kind in (`+pointers+`) or t.kind in (`+placements+`) and (t.from_kind in (`+sources+`) or `+finding+`))`) + `
+					and (t.kind in (`+pointers+`) or t.kind in (`+placements+`) and (t.from_kind in (`+sources+`) or `+finding+`)
+						or (t.from_kind in ('requirement','check') and t.kind in (`+conversation+`)))`) + `
 				) newest
 				where newest.asserted and exists (select 1 from graph_nodes live
 					where live.kind = newest.from_kind and live.id = newest.from_id and live.state <> '` + graphstore.StateGone + `')`
@@ -375,6 +377,8 @@ var storeArmPointers = append([]string{graphstore.TupleChangedByRun}, graphstore
 // block's placement are part_of tuples no arm of it renders (TupleKinds, backlink_counts.go).
 // Add any new placement in graphstore's pointerRules to this list too.
 var storeArmPlacements = []string{graphstore.TuplePartOf}
+
+var conversationEdgeKinds = []string{graphstore.TuplePartOf, graphstore.TupleAuthoredBy, graphstore.TupleOfIssue, graphstore.TupleServes}
 
 // blockRepliesArm is graph_edges' arm of the replies to a block of an item of kind owner, keyed
 // by the block's node id k.node_id through the replies' partial index on replies_to_block
@@ -1483,7 +1487,21 @@ func loadBlockNodes(ctx context.Context, q store.Queryer, who model.Actor, _ str
 		setStored(&node, stored)
 		nodes[[2]string{"block", nodeID}] = resolvedNode{GraphNode: node, text: excerpt, textSum: textSum}
 	}
-	return rows.Err()
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	rows.Close()
+	var criteria []string
+	for _, id := range ids {
+		document, _, _ := strings.Cut(id, "#")
+		if strings.HasSuffix(document, "/tree") {
+			criteria = append(criteria, id)
+		}
+	}
+	if len(criteria) == 0 {
+		return nil
+	}
+	return loadConversationNodes(ctx, q, who, BlockNodeKind, false, noScopes, criteria, nodes)
 }
 
 // blockNodesAddressed is how loadBlockNodes names the blocks it reads, and the arguments that

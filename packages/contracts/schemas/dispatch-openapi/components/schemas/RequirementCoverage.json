@@ -15,6 +15,9 @@
         "null"
       ]
     },
+    "parent": {
+      "$ref": "#/components/schemas/GraphNodeParent"
+    },
     "plan_tasks": {
       "type": "integer"
     },

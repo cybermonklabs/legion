@@ -45,23 +45,26 @@ function OptionText({
   palette,
   renderText,
   source,
+  wrapLabel,
 }: {
   option: AskOptionWithTrees;
   palette: AskPalette;
   renderText: AskTextRenderer;
   source?: TextSource;
+  wrapLabel?: ((children: ReactNode) => ReactNode) | undefined;
 }): ReactNode {
   const tones = TONES[palette];
+  const label = renderText({
+    markdown: option.label,
+    source,
+    surface: "ask-option-text",
+    tree: option.label_tree,
+    variant: "inline",
+  });
   return (
     <span className="min-w-0">
       <span className={`font-medium ${tones.label}`}>
-        {renderText({
-          markdown: option.label,
-          source,
-          surface: "ask-option-text",
-          tree: option.label_tree,
-          variant: "inline",
-        })}
+        {wrapLabel === undefined ? label : wrapLabel(label)}
       </span>
       {option.description === undefined ? null : (
         <span className={`mt-0.5 block text-sm ${tones.description}`}>
@@ -126,6 +129,7 @@ export function AskRecordRow({
   renderText,
   selected,
   source,
+  wrapLabel,
 }: {
   className?: string;
   option: AskOptionWithTrees;
@@ -133,6 +137,7 @@ export function AskRecordRow({
   renderText: AskTextRenderer;
   selected: boolean;
   source?: TextSource;
+  wrapLabel?: ((children: ReactNode) => ReactNode) | undefined;
 }): ReactNode {
   const tones = TONES[palette];
   return (
@@ -151,7 +156,13 @@ export function AskRecordRow({
       ) : (
         <span aria-hidden className="w-3" />
       )}
-      <OptionText option={option} palette={palette} renderText={renderText} source={source} />
+      <OptionText
+        option={option}
+        palette={palette}
+        renderText={renderText}
+        source={source}
+        wrapLabel={wrapLabel}
+      />
     </li>
   );
 }

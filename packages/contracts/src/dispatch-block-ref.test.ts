@@ -157,6 +157,23 @@ test.each([...DISPATCH_BLOCK_POINTER_VALUES])("decides block[] value %p", (row) 
   }
 });
 
+test("accepts requirement node links only for plan serves and decision shaped", () => {
+  const target = "dispatch://requirement/1ccd9d19-0a0f-4e6f-894a-d76a714996cc";
+  const legacy = "dispatch://SYN-1/spec#b-r1";
+  for (const field of [
+    { block: "plan_task", attribute: "serves" },
+    { block: "decision", attribute: "shaped" },
+  ]) {
+    expect(parseBlockPointerValue(`${target} ${legacy}`, field)).toEqual([target, legacy]);
+    expect(parseBlockPointerValue(`${target}\n`, field)).toBeUndefined();
+    expect(parseBlockPointerValue(`${target} ${target}`, field)).toBeUndefined();
+    expect(parseBlockPointerValue(target.replace("/requirement/", "/check/"), field)).toBeUndefined();
+  }
+  expect(parseBlockPointerValue(target, { block: "plan_task", attribute: "needs" })).toBeUndefined();
+  expect(parseBlockPointerValue(target, { block: "ask", attribute: "shaped" })).toBeUndefined();
+  expect(parseBlockPointerValue(target)).toBeUndefined();
+});
+
 test("each reference of an accepted value is written back as it was", () => {
   for (const row of DISPATCH_BLOCK_POINTER_VALUES.filter((row) => row.ok && row.value !== "")) {
     for (const value of row.value.split(" ")) {

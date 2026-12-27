@@ -1,0 +1,7 @@
+{
+  "basis": "ALTER TABLE removes the NOT NULL constraint from check_results.check_artifact_id. The runner locks check_results first.",
+  "mode": "transactional",
+  "allowed": ["check_results"],
+  "required": ["check_results"],
+  "first": ["check_results"]
+}

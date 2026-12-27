@@ -269,6 +269,7 @@ go_test(
         "render_test.go",
         "render_written_test.go",
         "renderer_version_test.go",
+        "requirement_pointer_test.go",
         "run_segments_test.go",
         "scattered_replace_bench_test.go",
         "schema_order_test.go",

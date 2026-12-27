@@ -1584,27 +1584,40 @@ type laterGraphTuplesIndex struct {
 // kind into a node and keep graph_tuples_as_of_in (storeReads). Its key list is written as
 // indexesOf reads it: the scan cuts a key list at the bracket before `where`, so the columns the
 // index includes are read with the keys they follow.
+const currentInKeys = "to_kind, to_id, kind, from_kind, from_id, seq desc) include (at, legacy_source_seq, asserted"
+
+const previousCurrentInPredicate = "to_kind in ('artifact', 'ask', 'ask_block', 'block', 'comment', 'comment_block', 'component', 'constraint', " +
+	"'interaction', 'issue', 'lens', 'lens_block', 'lens_kind', 'message', 'message_block', 'page', " +
+	"'person', 'result', 'risk', 'role', 'session') " +
+	"and ((not (from_kind = 'block' and from_id like 'lens/%') " +
+	"and (kind in ('changed_by_run', 'has_kind', 'triggered_by', 'constrained_by', 'prevented_by') " +
+	"or (kind in ('part_of', 'authored_by') and from_kind in ('interaction', 'lens', 'risk', 'constraint')))) " +
+	"or (from_kind = 'block' and kind = 'in_document') " +
+	"or (from_kind = 'block' and kind <> 'part_of') " +
+	"or (from_kind = 'comment' and kind in ('anchored_to', 'owned_by')) " +
+	"or (from_kind = 'ask' and kind in ('anchored_to', 'owned_by')) " +
+	"or (from_kind = 'ask' and kind = 'followed_by') " +
+	"or (from_kind = 'ask' and kind = 'shaped') " +
+	"or (from_kind = 'block' and from_id like 'lens/%' " +
+	"and kind in ('part_of', 'authored_by', 'changed_by_run', 'has_kind', 'triggered_by', 'constrained_by', 'prevented_by')))"
+
 var laterGraphTuplesIndexes = []laterGraphTuplesIndex{
 	{
 		requiredGraphIndex: requiredGraphIndex{
 			name: "graph_tuples_current_in", table: "graph_tuples",
-			keys: "to_kind, to_id, kind, from_kind, from_id, seq desc) include (at, legacy_source_seq, asserted",
-			predicate: "to_kind in ('artifact', 'ask', 'ask_block', 'block', 'comment', 'comment_block', 'component', 'constraint', " +
-				"'interaction', 'issue', 'lens', 'lens_block', 'lens_kind', 'message', 'message_block', 'page', " +
-				"'person', 'result', 'risk', 'role', 'session') " +
-				"and ((not (from_kind = 'block' and from_id like 'lens/%') " +
-				"and (kind in ('changed_by_run', 'has_kind', 'triggered_by', 'constrained_by', 'prevented_by') " +
-				"or (kind in ('part_of', 'authored_by') and from_kind in ('interaction', 'lens', 'risk', 'constraint')))) " +
-				"or (from_kind = 'block' and kind = 'in_document') " +
-				"or (from_kind = 'block' and kind <> 'part_of') " +
-				"or (from_kind = 'comment' and kind in ('anchored_to', 'owned_by')) " +
-				"or (from_kind = 'ask' and kind in ('anchored_to', 'owned_by')) " +
-				"or (from_kind = 'ask' and kind = 'followed_by') " +
-				"or (from_kind = 'ask' and kind = 'shaped') " +
-				"or (from_kind = 'block' and from_id like 'lens/%' " +
-				"and kind in ('part_of', 'authored_by', 'changed_by_run', 'has_kind', 'triggered_by', 'constrained_by', 'prevented_by')))",
+			keys: currentInKeys, predicate: previousCurrentInPredicate,
 		},
 		migration: "20261220000107_graph_tuples_current_in.up.sql",
+	},
+	{
+		requiredGraphIndex: requiredGraphIndex{
+			name: "graph_tuples_current_in_authored", table: "graph_tuples",
+			keys: currentInKeys,
+			predicate: "(" + previousCurrentInPredicate + ") " +
+				"or (from_kind in ('requirement', 'check') and kind = 'of_issue' and to_kind = 'issue') " +
+				"or (from_kind = 'check' and kind = 'serves' and to_kind = 'requirement')",
+		},
+		migration: "20261226192134_graph_tuples_current_in_authored.up.sql",
 	},
 }
 

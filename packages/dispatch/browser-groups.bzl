@@ -277,6 +277,8 @@ BROWSER_REAL_GROUPS = [
         "seconds": 35,
         "specs": [
             "e2e/ask-answer-area.e2e.ts",
+            "e2e/conversation-authoring-cli.e2e.ts",
+            "e2e/conversation-authoring.e2e.ts",
             "e2e/inbox-stability.e2e.ts",
         ],
     },

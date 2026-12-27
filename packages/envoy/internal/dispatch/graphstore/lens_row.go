@@ -17,7 +17,10 @@ func placesLens(kind, fromKind string) bool {
 	return kind == TuplePartOf && fromKind == KindLens
 }
 
-func readInWritePhase(kind, fromKind, toKind, toID string) bool {
+func readInWritePhase(kind, fromKind, fromID, toKind, toID string) bool {
+	if IsConversationNode(fromKind) || criterionAddress(fromKind, fromID) {
+		return true
+	}
 	return toKind != KindValue && (pointerRuleOf(kind, fromKind) != nil ||
 		placesUnderAuthorOnly(kind, toKind, toID) || placesLens(kind, fromKind))
 }

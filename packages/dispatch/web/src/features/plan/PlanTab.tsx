@@ -35,7 +35,9 @@ import { type StepTaskRows, stepTasks, stepVariant } from "../steps/steps-model"
 
 function pointers(block: ArtifactBlock, name: string): readonly string[] {
   const value = block.attributes?.find((attribute) => attribute.name === name)?.value;
-  return typeof value === "string" ? (parseBlockPointerValue(value) ?? []) : [];
+  return typeof value === "string"
+    ? (parseBlockPointerValue(value, { block: block.type, attribute: name }) ?? [])
+    : [];
 }
 
 function BlockLink({

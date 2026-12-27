@@ -10,6 +10,9 @@
         }
       ]
     },
+    "revision": {
+      "type": "string"
+    },
     "state": {
       "enum": [
         "live",

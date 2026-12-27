@@ -64,7 +64,7 @@ var versionPattern = regexp.MustCompile(`^[1-9][0-9]*$`)
 // is a block of the lens, `dispatch://lens/<uuid>#b-<block id>` (parseBlock). The dashboard's
 // twin is storeAddressReference in `web/src/features/refs/store-address.ts`, which
 // text-references.ts and the composer read text through.
-var uuidAddressedKinds = []string{"interaction", "lens", "risk", "constraint", "result"}
+var uuidAddressedKinds = []string{"interaction", "lens", "risk", "constraint", "result", "requirement", "check"}
 
 const lensKindAddressed = "lens_kind"
 

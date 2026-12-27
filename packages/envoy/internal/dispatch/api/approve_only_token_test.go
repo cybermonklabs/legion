@@ -139,6 +139,62 @@ func TestAnApproveOnlyTokenApprovesAsItsPersonAndNothingElse(t *testing.T) {
 	}
 }
 
+func TestBrokerApprovalCanSettleButAnActingPersonCannotDeleteSomeoneElsesNode(t *testing.T) {
+	t.Parallel()
+	rig := newApproveOnlyRig(t, testServerOptions{})
+	pod := personScopedTokenAnswer(rig.caller.jkt)
+	pod.PersonPod = true
+	rig.broker.Says(rig.person, pod)
+	issue := createInteractionIssue(t, rig.handler, "APO", "Approve a conversation proposal", "Keep a record of the decision.\n")
+	opened := sessionRequest(t, rig.handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/asks",
+		map[string]any{"question": "What should stay visible?", "actor": sessionActor()})
+	if opened.Code != http.StatusCreated {
+		t.Fatalf("open source ask: %d %s", opened.Code, opened.Body)
+	}
+	ask := decodeBody[struct{ ID string }](t, opened).ID
+	answered := rig.serve(newDispatchRequest(t, http.MethodPost, "/api/v1/asks/"+ask+"/answer",
+		map[string]any{"selected": []string{}, "text": "Keep ten rows", "expected_edited_at": nil}, brokerTestPerson))
+	if answered.Code != http.StatusOK {
+		t.Fatalf("give the source a direct answer: %d %s", answered.Code, answered.Body)
+	}
+	path := "/api/v2/issues/" + issue.Key + "/node-operations"
+	created := sessionRequest(t, rig.handler, http.MethodPost, path,
+		map[string]any{"actor": sessionActor(), "ops": []any{requirementFrom("dispatch://ask/" + ask)}})
+	if created.Code != http.StatusOK {
+		t.Fatalf("create a different session's proposal: %d %s", created.Code, created.Body)
+	}
+	node := decodeBody[conversationNodeAnswer](t, created).Nodes[0]
+	settle := statePath(issue.Key, node.Address, "settle")
+	remove := map[string]any{"ops": []any{map[string]any{"op": "delete", "node": node.Address}}}
+	requireRefusedNaming(t, "the person-scoped broker session does not own this proposal",
+		rig.send(t, rig.person, http.MethodPost, path, remove), http.StatusForbidden, "DELETE_NOT_PERMITTED")
+	requireRefusedNaming(t, "person-scoped broker session has no approve",
+		rig.send(t, rig.person, http.MethodPost, settle, map[string]any{"revision": node.Revision}), http.StatusForbidden, "SETTLE_NOT_PERMITTED")
+	if settled := rig.send(t, rig.approveOnly, http.MethodPost, settle, map[string]any{"revision": node.Revision}); settled.Code != http.StatusOK {
+		t.Fatalf("the approve-only broker credential settles the reviewed revision: %d %s", settled.Code, settled.Body)
+	}
+	requireRefusedNaming(t, "the person-scoped broker session cannot delete the settled node",
+		rig.send(t, rig.person, http.MethodPost, path, remove), http.StatusForbidden, "DELETE_NOT_PERMITTED")
+	if !refusedAsApproveOnly(rig.send(t, rig.approveOnly, http.MethodPost, path, remove)) {
+		t.Fatal("the approve-only token also reached the delete operation")
+	}
+	podMade := rig.send(t, rig.person, http.MethodPost, path,
+		map[string]any{"ops": []any{requirementFrom("dispatch://ask/" + ask)}})
+	if podMade.Code != http.StatusOK {
+		t.Fatalf("person pod creates its own proposal: %d %s", podMade.Code, podMade.Body)
+	}
+	podNode := decodeBody[conversationNodeAnswer](t, podMade).Nodes[0]
+	podRemove := map[string]any{"ops": []any{map[string]any{"op": "delete", "node": podNode.Address}}}
+	other := pod
+	other.Session = "ses_other_approver_1234"
+	rig.broker.Says("second-person-pod-token", other)
+	requireRefusedNaming(t, "a different pod of the same person cannot delete the proposal",
+		rig.send(t, "second-person-pod-token", http.MethodPost, path, podRemove), http.StatusForbidden, "DELETE_NOT_PERMITTED")
+	if deleted := rig.send(t, rig.person, http.MethodPost, path, podRemove); deleted.Code != http.StatusOK {
+		t.Fatalf("the original pod deletes its own proposal: %d %s", deleted.Code, deleted.Body)
+	}
+}
+
 // TestEveryRowTheApproveListDoesNotNameRefusesAnApproveOnlyTokenBeforeItsHandler walks every row of
 // the registered table, its test hooks in: each caller-introspection route answers 200; each other
 // row the approve list does not name, GET /ws/live and GET /ws/doc/{room}, answers 403

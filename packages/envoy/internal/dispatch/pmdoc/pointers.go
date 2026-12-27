@@ -34,6 +34,16 @@ func (p BlockPointer) ChecksIssueTree(issue string) bool {
 	return p.issueTree != issueTreeDisabled && p.Target.IssueKey != issue
 }
 
+func typedBlockPointer(blockType, attribute, value string) (text.Ref, bool) {
+	if blockType == "plan_task" && attribute == "serves" || blockType == "decision" && attribute == "shaped" {
+		ref, ok := text.ParseRef(value, text.Origins{})
+		if ok && ref.Kind == "requirement" && value == "dispatch://requirement/"+ref.ID {
+			return ref, true
+		}
+	}
+	return text.CanonicalBlockRef(value)
+}
+
 func BlockPointers(tree *Node) []BlockPointer {
 	manifest := active.Load()
 	if len(manifest.linkKinds) == 0 {
@@ -67,13 +77,17 @@ func BlockPointers(tree *Node) []BlockPointer {
 				}
 			}
 			for _, ref := range refs {
-				target, canonical := text.CanonicalBlockRef(ref)
+				target, canonical := typedBlockPointer(node.Type, name, ref)
 				if !canonical {
 					continue
 				}
+				targets := declared.Targets
+				if target.Kind == "requirement" {
+					targets = []string{"requirement"}
+				}
 				pointers = append(pointers, BlockPointer{
 					Block: id, BlockType: node.Type, Attribute: name, Ref: ref, Target: target,
-					Targets: declared.Targets, Scope: declared.Scope,
+					Targets: targets, Scope: declared.Scope,
 					issueTree: policy,
 				})
 			}
@@ -138,6 +152,8 @@ func CheckBlockPointers(tree, prior *Node, resolve func([]BlockPointer) (BlockWr
 			}
 		}
 		switch {
+		case pointer.Target.Kind == "requirement" && pointer.Attribute == "shaped" && target.Issue != writing.Issue:
+			return fmt.Errorf("%w: %s; it points only at a requirement of its own issue", ErrBlockPointer, at())
 		case writing.Issue == "":
 			if target.Document != writing.Document {
 				return fmt.Errorf("%w: %s, a block of %s; a document a project holds, which no issue does, points only at a block of itself",

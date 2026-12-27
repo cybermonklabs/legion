@@ -1,0 +1,7 @@
+{
+  "basis": "CREATE INDEX CONCURRENTLY builds graph_tuples_current_in_authored on graph_tuples for incoming relations.",
+  "mode": "nontransactional",
+  "allowed": ["graph_tuples"],
+  "required": ["graph_tuples"],
+  "target": "graph_tuples"
+}

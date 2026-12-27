@@ -1,0 +1,7 @@
+{
+  "basis": "Both ALTER INDEX statements rename indexes on graph_tuples. The runner locks their table first.",
+  "mode": "transactional",
+  "allowed": ["graph_tuples"],
+  "required": ["graph_tuples"],
+  "first": ["graph_tuples"]
+}

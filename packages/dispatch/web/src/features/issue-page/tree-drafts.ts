@@ -227,7 +227,8 @@ function addDocumentBlocks(
       const pointers: Record<string, readonly string[]> = {};
       for (const attribute of block.attributes ?? []) {
         if (attribute.kind === "block[]" && typeof attribute.value === "string") {
-          pointers[attribute.name] = parseBlockPointerValue(attribute.value) ?? [];
+          pointers[attribute.name] =
+            parseBlockPointerValue(attribute.value, { block: block.type, attribute: attribute.name }) ?? [];
         }
       }
       const order = ROOT_ORDER.block + rank + index / document.blocks.length;

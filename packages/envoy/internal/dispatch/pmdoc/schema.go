@@ -291,7 +291,7 @@ func validateAttributeValue(typeName, name string, attr BlockAttributeSchema, va
 		if !ok {
 			return fmt.Errorf("must be an array of block references, got %T", value)
 		}
-		if err := validateBlockPointerValues(items); err != nil {
+		if err := validateBlockPointerValues(typeName, name, items); err != nil {
 			return err
 		}
 		return parentCount(name, items)
@@ -331,6 +331,10 @@ func validateIssueReference(value string) error {
 }
 
 func ParseBlockPointerValue(raw string) ([]string, error) {
+	return parseBlockPointerValue("", "", raw)
+}
+
+func parseBlockPointerValue(typeName, name, raw string) ([]string, error) {
 	if raw == "" {
 		return []string{}, nil
 	}
@@ -338,13 +342,13 @@ func ParseBlockPointerValue(raw string) ([]string, error) {
 		return nil, fmt.Errorf("%q must be block references separated by exactly one space, with none leading or trailing", raw)
 	}
 	values := strings.Split(raw, " ")
-	if err := validateBlockPointerValues(values); err != nil {
+	if err := validateBlockPointerValues(typeName, name, values); err != nil {
 		return nil, err
 	}
 	return values, nil
 }
 
-func validateBlockPointerValues(values []string) error {
+func validateBlockPointerValues(typeName, name string, values []string) error {
 	seen := make(map[string]struct{}, len(values))
 	for _, value := range values {
 		if ref, ok := text.ParseRef(value, text.Origins{}); ok && ref.Kind == "block" && ref.Item != "" {
@@ -354,7 +358,7 @@ func validateBlockPointerValues(values []string) error {
 			}
 			return fmt.Errorf("%q is a block of %s %s: a block[] attribute points only at a block of a document", value, article, ref.Item)
 		}
-		if _, ok := text.CanonicalBlockRef(value); !ok {
+		if _, ok := typedBlockPointer(typeName, name, value); !ok {
 			return fmt.Errorf("%q is not a block reference as Dispatch writes one: dispatch://<ISSUE>/spec#b-<id>, or dispatch://<ISSUE or PROJECT>/artifact/<slug>#b-<id>, the id percent-encoded in upper-case hex except ASCII letters, digits and -, optionally pinned @v<N>", value)
 		}
 		if _, repeated := seen[value]; repeated {
@@ -403,7 +407,7 @@ func parseTypedAttributeValue(typeName, name string, attr BlockAttributeSchema, 
 		}
 		return value, nil
 	case BlockAttributeBlockList:
-		pointers, err := ParseBlockPointerValue(text)
+		pointers, err := parseBlockPointerValue(typeName, name, text)
 		if err != nil {
 			return nil, fmt.Errorf("%w: %w", ErrBlockPointer, err)
 		}

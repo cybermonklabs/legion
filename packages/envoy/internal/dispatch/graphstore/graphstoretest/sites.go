@@ -182,11 +182,15 @@ func StoreWriteCallSites() map[string]string {
 		"cmd/dispatch-seed/write_items.go#writeComments":      "cmd/dispatch-seed#TestTheSeedsCommentWriteTakesTheStoreLockOrder",
 		"cmd/dispatch-seed/write_items.go#writeFollowerNodes": "cmd/dispatch-seed#TestTheSeedsFollowerWriteTakesTheStoreLockOrder",
 		"cmd/dispatch-seed/write_items.go#writeMessages":      "cmd/dispatch-seed#TestTheSeedsObjectNodeWritesTakeTheStoreLockOrder",
-		"docs/approval_carry.go#answerApprovalAsk":            "docs#TestEverySettlementWriterTakesTheStoreLockOrder",
-		"docs/ask_blocks.go#claimCopies":                      "docs#TestEverySettlementWriterTakesTheStoreLockOrder",
-		"docs/ask_blocks.go#createAskBlock":                   "api#TestEveryObjectNodeWriterTakesTheStoreLockOrder",
-		"docs/ask_blocks.go#planRemovalRetractions":           "docs#TestEverySettlementWriterTakesTheStoreLockOrder",
-		"docs/block_index.go#indexStoredVersion":              "docs#TestEveryDocsStoreWriterTakesTheStoreLockOrder",
+		// Both authoring operations hold the issue owner and declare the complete graph
+		// plan before they write. The trace verifies the affected node and the source head.
+		"conversationnodes/operations.go#create":    "conversationnodes#TestConversationWritesLockTheIssueBeforeTheCompleteGraphPlan",
+		"conversationnodes/operations.go#update":    "conversationnodes#TestConversationWritesLockTheIssueBeforeTheCompleteGraphPlan",
+		"docs/approval_carry.go#answerApprovalAsk":  "docs#TestEverySettlementWriterTakesTheStoreLockOrder",
+		"docs/ask_blocks.go#claimCopies":            "docs#TestEverySettlementWriterTakesTheStoreLockOrder",
+		"docs/ask_blocks.go#createAskBlock":         "api#TestEveryObjectNodeWriterTakesTheStoreLockOrder",
+		"docs/ask_blocks.go#planRemovalRetractions": "docs#TestEverySettlementWriterTakesTheStoreLockOrder",
+		"docs/block_index.go#indexStoredVersion":    "docs#TestEveryDocsStoreWriterTakesTheStoreLockOrder",
 		// The decisions step's restore and conversion of an issue,
 		// under the issue's owner row and its asks' rows: each document's version and its event, the
 		// index pass's facts under that event through Caused, then the moves, the restored asks'

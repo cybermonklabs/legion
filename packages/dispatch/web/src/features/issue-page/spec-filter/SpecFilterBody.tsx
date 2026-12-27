@@ -124,6 +124,7 @@ export function SpecFilterBody({
   context,
   counts,
   emptyLine,
+  hasAuthoredContent = false,
   holdsEscape,
   issue,
   namesLine,
@@ -140,6 +141,7 @@ export function SpecFilterBody({
   context: ReadonlySet<string>;
   counts: BriefCounts | undefined;
   emptyLine: string;
+  hasAuthoredContent?: boolean;
   holdsEscape: boolean;
   issue: IssueDetails;
   namesLine: OutlineReads["names"];
@@ -622,7 +624,7 @@ export function SpecFilterBody({
           <OtherRow {...rowProps(node)} key={node.id} node={node} />
         ))}
       </div>
-      {statementsHeld && statements.length === 0 ? (
+      {statementsHeld && statements.length === 0 && !hasAuthoredContent ? (
         <p className={`py-1 text-sm ${pageMutedText}`} data-spec-empty="" {...pageChrome}>
           {emptyLine}
         </p>

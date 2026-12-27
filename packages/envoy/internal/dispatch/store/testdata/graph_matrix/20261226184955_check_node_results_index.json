@@ -1,0 +1,7 @@
+{
+  "basis": "CREATE INDEX CONCURRENTLY builds check_results_node on check_results for rows with no artifact.",
+  "mode": "nontransactional",
+  "allowed": ["check_results"],
+  "required": ["check_results"],
+  "target": "check_results"
+}

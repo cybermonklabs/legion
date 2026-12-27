@@ -1762,6 +1762,9 @@ func (s *server) routeLayers(route apiRoute) http.HandlerFunc {
 	// or the handler reads it, and each read of it by its name answers as for a name no row has
 	// (withinSeenTarget).
 	handler = s.withinSeenTarget(route, handler)
+	if route.Method == http.MethodGet && route.ReadBoundLogin {
+		handler = s.refuseChangedLogin(handler)
+	}
 	// Outside the two scope checks and outside the GET test, so it runs before them and
 	// before every handler, on a read as on a write: the whole id it resolves a path
 	// prefix into is the value the project check resolves and the value the handler
@@ -2306,29 +2309,36 @@ func parseQueryBool(query url.Values, field string, trim, readFirst bool) (value
 // keyed write, the handler's for any other - so a write a session lapsed under waits for the
 // sign-in that follows. A request without the header - the dispatch command, an agent, a script -
 // is not checked. Logins are compared as model.CanonicalLogin compares them.
+// A bound read uses the same check before its project's sight gate.
 func (s *server) refuseChangedLogin(handler http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		pressed := r.Header.Values(contracts.DispatchLoginHeader)
-		if len(pressed) == 0 {
-			handler(w, r)
-			return
+		if checked, ok := s.requestWithBoundLogin(w, r); ok {
+			handler(w, checked)
 		}
-		page, err := s.pageCallerOf(r)
-		if err != nil && !errors.Is(err, errNoPagePerson) {
-			handler(w, r)
-			return
-		}
-		// The caller is resolved once a request: the key layer and the handler read this.
-		r = r.WithContext(context.WithValue(r.Context(), resolvedCallerKey{}, resolvedCaller{actor: page.caller, human: page.human}))
-		login := strings.TrimSpace(pressed[0])
-		if err == nil && s.pressesOnAPage(r, page) && len(pressed) == 1 && login != "" && page.person().ID == model.CanonicalLogin(login) {
-			handler(w, r)
-			return
-		}
-		writeError(w, r, apicode.LoginChanged, fmt.Sprintf(
-			"this write was pressed by %q and its request is not signed in as them: nothing ran; it goes only as the person who pressed it",
-			login))
 	}
+}
+
+func (s *server) requestWithBoundLogin(w http.ResponseWriter, r *http.Request) (*http.Request, bool) {
+	pressed := r.Header.Values(contracts.DispatchLoginHeader)
+	if len(pressed) == 0 {
+		return r, true
+	}
+	page, err := s.pageCallerOf(r)
+	if err != nil && !errors.Is(err, errNoPagePerson) {
+		return r, true
+	}
+	// The caller is resolved once a request: the key layer and the handler read this.
+	r = r.WithContext(context.WithValue(r.Context(), resolvedCallerKey{}, resolvedCaller{actor: page.caller, human: page.human}))
+	login := strings.TrimSpace(pressed[0])
+	if err == nil && s.pressesOnAPage(r, page) && len(pressed) == 1 && login != "" && page.person().ID == model.CanonicalLogin(login) {
+		return r, true
+	}
+	detail := fmt.Sprintf("this write was pressed by %q and its request is not signed in as them: nothing ran; it goes only as the person who pressed it", login)
+	if r.Method == http.MethodGet {
+		detail = fmt.Sprintf("this read is for %q and the request is not signed in as them", login)
+	}
+	writeError(w, r, apicode.LoginChanged, detail)
+	return r, false
 }
 
 // pressesOnAPage is whether page's credential is one a page presents: the browser's sign-in, or a
@@ -2881,7 +2891,7 @@ func (s *server) refuseLimitedToken(name string, route apiRoute, next http.Handl
 		if !resultsScope && resultsOnlyRequest(r) {
 			return apicode.ResultsOnlyToken, s.resultsRefusal, true
 		}
-		if !approveOnly && approveOnlyRequest(r) {
+		if !approveOnly && approveOnlyRequest(r) && !allowsTypedSettlement(name, r.PathValue("id")) {
 			return apicode.ApproveOnlyToken, s.approveRefusal, true
 		}
 		if delegatedRequest(r) && !delegationAdmitted {

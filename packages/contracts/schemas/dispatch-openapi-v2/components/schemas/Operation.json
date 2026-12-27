@@ -1,0 +1,46 @@
+{
+  "properties": {
+    "fields": {
+      "additionalProperties": {},
+      "type": "object"
+    },
+    "kind": {
+      "type": "string"
+    },
+    "node": {
+      "type": "string"
+    },
+    "op": {
+      "enum": [
+        "create",
+        "text",
+        "set",
+        "move",
+        "delete"
+      ],
+      "type": "string"
+    },
+    "revision": {
+      "type": "string"
+    },
+    "selection": {
+      "$ref": "#/components/schemas/Selection"
+    },
+    "serves": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "text": {
+      "type": "string"
+    },
+    "under": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "op"
+  ],
+  "type": "object"
+}

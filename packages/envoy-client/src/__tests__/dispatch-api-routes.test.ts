@@ -68,6 +68,13 @@ test("every write DispatchClient sends has a row in dispatch api's table", async
   );
 });
 
+test("the shared conversation write route offers both authoring commands", () => {
+  expect(writeRoute("POST", "/api/v2/issues/CORE-1/node-operations")?.commands).toEqual([
+    "requirement",
+    "check",
+  ]);
+});
+
 test("settings write routes name dispatch config", () => {
   expect(writeRoute("PUT", "/api/v1/projects/CORE/legion/daemon")?.commands).toContain("config");
   expect(writeRoute("DELETE", "/api/v1/projects/CORE/legion/daemon")?.commands).toContain("config");

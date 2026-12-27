@@ -230,6 +230,41 @@ func TestACarryFromACommitWithoutAPassIsRefused(t *testing.T) {
 	}
 }
 
+func TestACarryRefusesThePreviousGraphCheckRevision(t *testing.T) {
+	r := newCarryRig(t, twoChecks)
+	base := "/api/v1/issues/" + carryIssue
+	comment := dispatchRequest(t, r.handler, http.MethodPost, base+"/comments", map[string]string{"body": "Keep the saved rows."}, "alice")
+	if comment.Code != http.StatusCreated {
+		t.Fatalf("create the source: %d %s", comment.Code, comment.Body)
+	}
+	parent := "dispatch://" + carryIssue + "/comment/" + decodeBody[struct{ ID string }](t, comment).ID
+	write := func(op map[string]any) conversationNodeAnswer {
+		t.Helper()
+		res := dispatchRequest(t, r.handler, http.MethodPost, "/api/v2/issues/"+carryIssue+"/node-operations", map[string]any{"ops": []any{op}}, "alice")
+		if res.Code != http.StatusOK {
+			t.Fatalf("write the graph node: %d %s", res.Code, res.Body)
+		}
+		return decodeBody[conversationNodeAnswer](t, res)
+	}
+	requirement := write(requirementFrom(parent)).Nodes[0]
+	check := write(map[string]any{
+		"op": "create", "kind": "check", "under": parent, "serves": []string{requirement.Address},
+		"text": "Count the saved rows", "fields": map[string]any{"negative_control": "Remove a saved row."},
+	}).Nodes[0]
+	_ = recordResultAsSession(t, r.handler, carryIssue, carrySession, resultBody(check.Address, "pass", formerA, nil))
+	r.writeHead(t, marksOwnRepo, 70, carryIssue, pushOf(formerA, formerB, 10))
+	body := carryBody(formerA, formerB)
+	body["check"] = check.Address
+	before := bearerRequest(t, r.handler, http.MethodPost, carryWritePath+"/dry-run", body)
+	if before.Code != http.StatusOK {
+		t.Fatalf("the source pass must carry before the edit: %d %s", before.Code, before.Body)
+	}
+	write(map[string]any{"op": "text", "node": check.Address, "revision": check.Revision, "text": "Count the saved rows twice"})
+	after := bearerRequest(t, r.handler, http.MethodPost, carryWritePath, body)
+	requireCarryRefusal(t, after, http.StatusConflict, "CARRY_SOURCE_HAS_NO_PASS", formerA)
+	r.requireNoCarryWrite(t)
+}
+
 func TestACIOrLiveCheckCannotBeCarried(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct{ name, attributes, code string }{

@@ -243,12 +243,12 @@ var errPointerInArms = errors.New("a pointer tuple, a part_of at a kind that tak
 
 func refusePointersInArms(tuples []Tuple, claims []Claim) error {
 	for index := range tuples {
-		if tuple := &tuples[index]; readInWritePhase(tuple.Kind, tuple.FromKind, tuple.ToKind, tuple.ToID) {
+		if tuple := &tuples[index]; readInWritePhase(tuple.Kind, tuple.FromKind, tuple.FromID, tuple.ToKind, tuple.ToID) {
 			return fmt.Errorf("%w: %s out of %s", errPointerInArms, tuple.Kind, tuple.FromKind)
 		}
 	}
 	for index := range claims {
-		if claim := &claims[index]; readInWritePhase(claim.Kind, claim.FromKind, claim.ToKind, claim.ToID) {
+		if claim := &claims[index]; readInWritePhase(claim.Kind, claim.FromKind, claim.FromID, claim.ToKind, claim.ToID) {
 			return fmt.Errorf("%w: %s out of %s", errPointerInArms, claim.Kind, claim.FromKind)
 		}
 	}

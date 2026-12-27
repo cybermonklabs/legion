@@ -34,6 +34,10 @@ import {
   textMutedOnSurface,
 } from "../../theme/shell-classes";
 import type { AgentNames } from "../conversation/CachedAuthor";
+import {
+  ConversationAnswerWords,
+  ConversationChoiceWords,
+} from "../issue-page/ConversationAuthoring";
 import { askResolutionReason } from "../refs/actor";
 import { type DocumentOwner, issueArtifactItemPath } from "../refs/routes";
 import { askTextSource } from "../refs/text-references";
@@ -294,6 +298,8 @@ function AnsweredAsk({
   const source = askTextSource(ask);
   const otherText =
     (ask.options ?? []).length > 0 && answer !== null && chosen.length === 0 ? answer.text : null;
+  const personAnswer =
+    answer !== null && answer.user !== "" && !answer.act?.session && !answer.act?.agent;
   return (
     <article
       className={`relative rounded-xl p-4 text-sm ${inBlock || notchRoom ? "mt-3" : ""} ${tones.answered}`}
@@ -360,28 +366,45 @@ function AnsweredAsk({
             palette={palette}
             renderText={renderText}
             selected={chosen}
+            {...(personAnswer && answer !== null
+              ? {
+                  selectedLabel: (choice, children) => (
+                    <ConversationChoiceWords at={answer.at} choice={choice} id={ask.id}>
+                      {children}
+                    </ConversationChoiceWords>
+                  ),
+                }
+              : {})}
             source={source}
           />
           {otherText !== null && otherText !== "" ? (
             <div className="mt-2">
               <p className={`text-sm font-medium ${tones.answeredInk}`}>{ASK_RECORD_WORDS.other}</p>
               <div className="mt-1">
-                {renderText({
-                  markdown: otherText,
-                  source,
-                  surface: "answered-ask",
-                  tree: answer?.text_tree,
-                })}
+                <ConversationAnswerWords answerAt={answer?.at} eligible={personAnswer} id={ask.id}>
+                  {renderText({
+                    markdown: otherText,
+                    source,
+                    surface: "answered-ask",
+                    tree: answer?.text_tree,
+                  })}
+                </ConversationAnswerWords>
               </div>
             </div>
-          ) : answer === null || answer.text === null || answer.text === "" ? null : (
+          ) : answer === null || answer.text === null || answer.text === "" ? (
+            <ConversationAnswerWords eligible={personAnswer} id={ask.id}>
+              {null}
+            </ConversationAnswerWords>
+          ) : (
             <div className="mt-1">
-              {renderText({
-                markdown: answer.text,
-                source,
-                surface: "answered-ask",
-                tree: answer.text_tree,
-              })}
+              <ConversationAnswerWords answerAt={answer.at} eligible={personAnswer} id={ask.id}>
+                {renderText({
+                  markdown: answer.text,
+                  source,
+                  surface: "answered-ask",
+                  tree: answer.text_tree,
+                })}
+              </ConversationAnswerWords>
             </div>
           )}
         </AskHeader>

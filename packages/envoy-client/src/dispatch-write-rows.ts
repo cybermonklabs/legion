@@ -420,6 +420,9 @@ export const WRITE_ROWS = {
     visibility: z.string(),
     prevented_by: z.array(z.string()).nullable(),
   }),
+  conversationNodes: writeObject({
+    nodes: z.array(z.looseObject({ address: z.string(), state: z.string(), revision: z.string() })),
+  }),
   writeConstraint: z.looseObject({
     address: z.string(),
     visibility: z.string(),

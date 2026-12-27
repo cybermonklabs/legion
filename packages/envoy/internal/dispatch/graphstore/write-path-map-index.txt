@@ -101,6 +101,8 @@ call	asks/invalid.go	PlanInvalidReasons	graphstore.QueueWrite#1	W5	`PlanInvalidR
 call	asks/settle.go	Settled.Queue	graphstore.QueueCaused#1	W13	`Settled.Queue` (`asks/settle.go:277-285`)
 call	asks/settle.go	Settled.Queue	graphstore.QueueNodes#1	W13	`Settled.Queue` (`asks/settle.go:277-285`)
 sql	asks/settle.go	Settled.Queue	update asks#1	W13	`Settled.Queue` (`asks/settle.go:277-285`)
+call	conversationnodes/operations.go	create	graphstore.Write#1	W145	`create` (`conversationnodes/operations.go`)
+call	conversationnodes/operations.go	update	graphstore.Write#1	W145	`update` (`conversationnodes/operations.go`)
 sql	delivery/deliveryseed/deliveryseed.go	seeding.writeIssues	insert into issues#1	W139	`seeding.writeIssues` (`delivery/deliveryseed/deliveryseed.go:737-764`
 call	docs/approval_carry.go	answerApprovalAsk	graphstore.QueueCaused#1	W131	`answerApprovalAsk` (`docs/approval_carry.go:866-940`)
 call	docs/ask_blocks.go	createAskBlock	graphstore.QueueNodes#1	W5	`createAskBlock` (`docs/ask_blocks.go:1541-1548`)

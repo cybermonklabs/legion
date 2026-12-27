@@ -137,7 +137,7 @@ func (s *server) referenceTargets(ctx context.Context, caller, who model.Actor, 
 }
 
 func (s *server) namePinnedDocumentBlock(ctx context.Context, who model.Actor, target refs.Target, ref text.Ref, answer *displaymodel.ReferenceTarget, trees *displayTreeReader) error {
-	node, err := s.blockReferenceNode(ctx, who, refs.Query{ID: target.ID}, ref)
+	node, err := s.blockReferenceNode(ctx, s.deps.Store.Pool, who, refs.Query{ID: target.ID}, ref)
 	if err != nil {
 		var deleted *artifactDeletedRefusal
 		var refusal *apiError

@@ -578,12 +578,25 @@ func VisibleGoneRow(alias, param string) string {
 // is there, and a read binds this only where it answers nothing for a node that has none. A stale
 // row of a standing kind is no row it admits, as VisibleKind holds one.
 func VisibleKindRow(kind, alias, param string) string {
+	return visibleKindRow(kind, alias, param, notStaleOfLiteralKind(kind, alias+`.id`))
+}
+
+// VisibleConversationSourceRow uses the first current part_of edge already read by the consumer.
+// The stale walk can reach a lens only if that first edge leads to another standing node.
+func VisibleConversationSourceRow(kind, alias, parent, param string) string {
+	address := graphstore.AddressKindSQL(parent+`.to_kind`, parent+`.to_id`)
+	fresh := `(case when ` + address + ` in ('ask', 'comment', 'message', 'block')
+		then true else ` + notStaleOfLiteralKind(kind, alias+`.id`) + ` end)`
+	return visibleKindRow(kind, alias, param, fresh)
+}
+
+func visibleKindRow(kind, alias, param, fresh string) string {
 	entry, held := registered(kind)
 	if !held {
 		return "false"
 	}
 	return VisibilityMarker + kind + ` */(` + visibleHeldRow(alias, entry.visibility.compares.authorIs(alias, param)) +
-		` and ` + notStaleOfLiteralKind(kind, alias+`.id`) + `)`
+		` and ` + fresh + `)`
 }
 
 // rowAloneRefuses reports whether a kind's visibility can be decided from its node row alone.

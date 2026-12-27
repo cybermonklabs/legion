@@ -63,7 +63,10 @@ function drawnAttributes(
       return [{ children: [attributeValue(value)], name }];
     }
     const pointers =
-      parseBlockPointerValue(Array.isArray(value) ? value.join(" ") : String(value)) ?? [];
+      parseBlockPointerValue(Array.isArray(value) ? value.join(" ") : String(value), {
+        block: node.type.name,
+        attribute: name,
+      }) ?? [];
     return pointers.length === 0
       ? []
       : [

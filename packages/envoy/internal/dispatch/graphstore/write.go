@@ -112,6 +112,7 @@ func QueueWrite(b *store.WriteBatch, nodes []Node, tuples []Tuple) {
 		return
 	}
 	RegisterFacts(b, nodes, tuples)
+	queueConversationSources(b, nodes, tuples)
 	mark := int64(0)
 	if len(nodes) > 0 {
 		mark = nextNodeMark()
@@ -169,6 +170,12 @@ func QueueNodes(b *store.WriteBatch, write Uncaused) {
 		queueRefusal(b, err)
 		return
 	}
+	for _, node := range write.Nodes {
+		if isConversationWrite(node) {
+			queueRefusal(b, ErrConversationState)
+			return
+		}
+	}
 	if err := checkHeldValues(write.Tuples); err != nil {
 		queueRefusal(b, err)
 		return
@@ -214,7 +221,7 @@ func registerWrite(b *store.WriteBatch, nodes []Node, count int, tuple func(inde
 func heldTuplesRead(held []UncausedTuple) bool {
 	for index := range held {
 		tuple := &held[index].Tuple
-		if tuple.Changes || readInWritePhase(tuple.Kind, tuple.FromKind, tuple.ToKind, tuple.ToID) {
+		if tuple.Changes || readInWritePhase(tuple.Kind, tuple.FromKind, tuple.FromID, tuple.ToKind, tuple.ToID) {
 			return true
 		}
 	}
@@ -258,6 +265,7 @@ func QueueCaused(b *store.WriteBatch, write Uncaused, event int64) {
 		return
 	}
 	RegisterWrite(b, write)
+	queueConversationSources(b, write.Nodes, tuples)
 	check.queue(b)
 	queueLensArtifactIDs(b, tuples)
 	changes := changedByRunMarks(b.Run(), write.Nodes, write.changes, tuples)

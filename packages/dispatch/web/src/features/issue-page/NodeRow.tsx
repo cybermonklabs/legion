@@ -43,6 +43,7 @@ import { parseNodeReference, referenceHref } from "../refs/routes";
 import { WHOLE_TEXT } from "../refs/task-comments";
 import { DIALOG_RETURN_ATTRIBUTE } from "../shell/useDialog";
 import { agentRoleWord } from "./agent-role";
+import { ConversationAnswerWords, ConversationChoiceWords } from "./ConversationAuthoring";
 import { type Clamp, clampRedrawn, sameClamp, watchClamp } from "./clamp-measurer";
 import type { PointMark } from "./current-point";
 import { DecisionActions } from "./DecisionActions";
@@ -644,12 +645,26 @@ export function NodeOptions({
   useOutOfTabOrder(list, !tabStops);
   const chosen = new Set(node.answer?.selected ?? []);
   const answering = writer !== undefined && takesAnswer(node);
+  const answer = node.answer;
+  const source = /\/ask\/([^/#]+)$/.exec(node.reference ?? "")?.[1];
   const picks =
     writer?.answer !== undefined && writer.answer.nodeId === node.id ? writer.answer.selected : [];
   return (
     <ul className="my-0.5 text-sm leading-[21px]" data-node-options="" ref={list}>
       {(node.options ?? []).map((option) => {
         const picked = chosen.has(option.label);
+        const choice = answer?.selected.indexOf(option.label) ?? -1;
+        const label = (
+          <MarkdownBody
+            taskComments={WHOLE_TEXT}
+            markdown={option.label}
+            source={node.source}
+            surface="ask-option-text"
+            tree={option.labelTree}
+            variant="inline"
+            wholeText
+          />
+        );
         const words = (
           <>
             <span aria-hidden="true" className="w-3 shrink-0 text-center text-xs" {...pageChrome}>
@@ -657,15 +672,17 @@ export function NodeOptions({
             </span>
             <span className="min-w-0 break-words">
               <span {...authorText}>
-                <MarkdownBody
-                  taskComments={WHOLE_TEXT}
-                  markdown={option.label}
-                  source={node.source}
-                  surface="ask-option-text"
-                  tree={option.labelTree}
-                  variant="inline"
-                  wholeText
-                />
+                {choice >= 0 &&
+                answer?.by.kind === "user" &&
+                !answer.by.act?.session &&
+                !answer.by.act?.agent &&
+                source !== undefined ? (
+                  <ConversationChoiceWords at={answer.at} id={source} choice={choice}>
+                    {label}
+                  </ConversationChoiceWords>
+                ) : (
+                  label
+                )}
               </span>
               {body && option.description !== undefined ? (
                 <span className={`font-normal ${pageQuietText}`}>
@@ -823,6 +840,17 @@ export function AskAnswer({
   const answer = node.answer;
   if (answer === undefined) return null;
   const kind = answer.by.kind === "user" ? "person" : "agent";
+  const source = /\/ask\/([^/#]+)$/.exec(node.reference ?? "")?.[1];
+  const eligible = kind === "person" && !answer.by.act?.session && !answer.by.act?.agent;
+  const words = (
+    <RowText
+      focused={focused}
+      markdown={answer.text}
+      source={node.source}
+      tabStops={tabStops}
+      tree={answer.textTree}
+    />
+  );
   return (
     <div
       className={`mt-1 flex min-w-0 flex-col ${own ? pageOwnWordsRule : ""}`}
@@ -840,21 +868,32 @@ export function AskAnswer({
         </span>
       </p>
       {node.options !== undefined || answer.selected.length === 0 ? null : (
-        <AnswerChoices answer={answer} source={node.source} tabStops={tabStops} />
+        <AnswerChoices
+          answer={answer}
+          source={node.source}
+          tabStops={tabStops}
+          askId={eligible ? source : undefined}
+        />
       )}
-      {answer.text === "" ? null : (
+      {answer.text === "" ? (
+        source === undefined ? null : (
+          <ConversationAnswerWords eligible={eligible} id={source}>
+            {null}
+          </ConversationAnswerWords>
+        )
+      ) : (
         <div
           className={`text-[15px] leading-6 ${own ? pageInkText : pageWordsText}`}
           data-answer-text=""
           {...authorText}
         >
-          <RowText
-            focused={focused}
-            markdown={answer.text}
-            source={node.source}
-            tabStops={tabStops}
-            tree={answer.textTree}
-          />
+          {source === undefined ? (
+            words
+          ) : (
+            <ConversationAnswerWords answerAt={answer.at} eligible={eligible} id={source}>
+              {words}
+            </ConversationAnswerWords>
+          )}
         </div>
       )}
     </div>
@@ -865,22 +904,19 @@ function AnswerChoices({
   answer,
   source,
   tabStops,
+  askId,
 }: {
   answer: NodeAnswer;
   source: TreeNode["source"];
   tabStops: boolean;
+  askId: string | undefined;
 }): ReactNode {
   const list = useRef<HTMLUListElement>(null);
   useOutOfTabOrder(list, !tabStops);
   return (
     <ul className={`flex min-w-0 flex-col text-sm leading-[21px] ${pageInkText}`} ref={list}>
-      {answer.selected.map((option, index) => (
-        <li
-          className="break-words font-semibold"
-          data-answer-choice=""
-          key={option}
-          {...authorText}
-        >
+      {answer.selected.map((option, index) => {
+        const label = (
           <MarkdownBody
             taskComments={WHOLE_TEXT}
             markdown={option}
@@ -890,8 +926,24 @@ function AnswerChoices({
             variant="inline"
             wholeText
           />
-        </li>
-      ))}
+        );
+        return (
+          <li
+            className="break-words font-semibold"
+            data-answer-choice=""
+            key={option}
+            {...authorText}
+          >
+            {askId === undefined ? (
+              label
+            ) : (
+              <ConversationChoiceWords at={answer.at} id={askId} choice={index}>
+                {label}
+              </ConversationChoiceWords>
+            )}
+          </li>
+        );
+      })}
     </ul>
   );
 }

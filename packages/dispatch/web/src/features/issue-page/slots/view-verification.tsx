@@ -7,6 +7,7 @@ import { artifactBlocksQuery, issueCoverageQuery, issueResultsQuery } from "../.
 import type { CheckBlock } from "../../../api/types";
 import { EVENT_FRESH, standsFailed } from "../../refs/reference-target";
 import { useAddressTarget } from "../address-target";
+import { AuthoredChecks } from "../../verification/VerificationTab";
 import { issueAddress } from "../issue-address";
 import { NoTooltips } from "../NoTooltips";
 import { useOutlineReads } from "../outline-reads";
@@ -32,6 +33,19 @@ export function ViewVerificationSlot({
   const address = issueAddress(route, search, hash, primarySpec(issue)?.slug);
   const { failed, names, published, readsSettled, root } = useOutlineReads(issue);
   const { checks, documentId, reads } = useVerificationReads(issue.key);
+  const authored = useMemo(() => {
+    const needle = address.filter.trim().toLocaleLowerCase();
+    return checks.filter((check) => {
+      if (!check.ref.startsWith("dispatch://check/")) return false;
+      if (needle === "") return true;
+      const words = [check.text, check.negative_control, check.ref];
+      for (const requirement of check.requirements ?? []) {
+        words.push(requirement.text ?? requirement.ref);
+      }
+      return words.some((value) => value.toLocaleLowerCase().includes(needle));
+    });
+  }, [checks, address.filter]);
+  const legacy = useMemo(() => checks.filter((check) => !check.ref.startsWith("dispatch://check/")), [checks]);
   const { named } = useAddressTarget(root, address);
   const revealed = [...named].at(0);
   const view = useMemo(
@@ -52,13 +66,14 @@ export function ViewVerificationSlot({
   const addressed = useMemo(() => ({ named, tell: onAddressDrawn }), [named, onAddressDrawn]);
   return (
     <NoTooltips>
-      {}
       <div className="flex w-full min-w-0 flex-col">
+        <AuthoredChecks checks={authored} issue={issue.key} />
         <VerificationFilterBody
           {...(acts === undefined ? {} : { addressActs: acts })}
           {...(tells ? { addressed } : {})}
-          checks={checks}
+          checks={legacy}
           context={view.context}
+          hasAuthoredContent={authored.length > 0}
           namesLine={names}
           published={published}
           reads={reads}
@@ -72,6 +87,7 @@ export function ViewVerificationSlot({
   );
 }
 
+
 export function useVerificationReads(issueKey: string): {
   checks: readonly CheckBlock[];
   documentId: string | undefined;
@@ -80,7 +96,7 @@ export function useVerificationReads(issueKey: string): {
   const coverage = useQuery({ ...issueCoverageQuery(issueKey), ...EVENT_FRESH });
   const results = useQuery({ ...issueResultsQuery(issueKey), ...EVENT_FRESH });
   const checks = useMemo(() => results.data?.checks ?? [], [results.data]);
-  const documentId = checks.length === 0 ? undefined : results.data?.verification_artifact_id;
+  const documentId = checks.length === 0 ? undefined : results.data?.verification_artifact_id || undefined;
   const blocks = useQuery({ ...artifactBlocksQuery(documentId ?? ""), enabled: false });
   const answered =
     coverage.data !== undefined &&

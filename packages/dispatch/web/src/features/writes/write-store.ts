@@ -1,4 +1,3 @@
-import { DISPATCH_LOGIN_CHANGED } from "@legion/contracts/dispatch-api-constants";
 import { hashKey, type QueryClient, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useRef, useSyncExternalStore } from "react";
 
@@ -10,7 +9,7 @@ import {
   type WriteMethod,
   type WriteRequest,
 } from "../../api/client";
-import { askSignInAgain } from "../../api/query-client";
+import { askSignInAgain, isBoundLoginRefusal, refuseBoundLogin } from "../../api/query-client";
 import type { AuthenticatedUser } from "../../api/types";
 import {
   ACTION_BOUND_MS,
@@ -221,6 +220,7 @@ interface WriteSpecBase<D, K> {
   readonly target?: string;
   readonly issue?: string;
   readonly key?: string;
+  readonly login?: string;
   readonly file?: File;
   readonly endsWithSession?: boolean;
   readonly keyed?: false;
@@ -473,7 +473,7 @@ export class Writes {
       );
     }
     const press = Promise.withResolvers<unknown>();
-    const login = signedInLogin(this.#client);
+    const login = spec.login ?? signedInLogin(this.#client);
     const key = spec.key ?? newSendKey();
     const replaces = spec.takesPlaceOf === undefined ? [] : this.#handOver(spec.takesPlaceOf, key);
     if (spec.endsWithSession === true && login !== undefined) {
@@ -1174,14 +1174,10 @@ export class Writes {
     const press = entry.press;
     press?.reject(refusal);
     entry.press = undefined;
-    if (
-      refusal instanceof ApiError &&
-      refusal.status === 409 &&
-      refusal.code === DISPATCH_LOGIN_CHANGED
-    ) {
+    if (isBoundLoginRefusal(refusal)) {
       const login = entry.write.login;
       this.#drop([...this.#entries.values()].filter((other) => other.write.login === login));
-      void askSignInAgain(this.#client);
+      void refuseBoundLogin(this.#client, login);
       return;
     }
     const inline = typeof entry.inline === "function" ? entry.inline(refusal) : entry.inline;

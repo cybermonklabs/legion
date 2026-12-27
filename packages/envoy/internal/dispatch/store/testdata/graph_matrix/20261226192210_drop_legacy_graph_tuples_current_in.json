@@ -1,0 +1,7 @@
+{
+  "basis": "DROP INDEX CONCURRENTLY removes graph_tuples_current_in_legacy from graph_tuples after the replacement takes its name.",
+  "mode": "nontransactional",
+  "allowed": ["graph_tuples"],
+  "required": ["graph_tuples"],
+  "target": "graph_tuples"
+}
