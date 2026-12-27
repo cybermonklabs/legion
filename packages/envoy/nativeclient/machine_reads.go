@@ -71,6 +71,9 @@ func (m *Machine) tailAnswer(c *contextState, now time.Time, ans listenerwire.Ca
 	}
 	r := ans.Result
 	m.seeServiceTime(c, r.TailAt)
+	if c.registered {
+		c.markerCheck = false
+	}
 	m.decide(c, r.MailboxStreamID, t.sentAt, restored)
 	if c.unmatched && c.registered {
 		c.unmatched = false
@@ -455,6 +458,8 @@ func (m *Machine) admit(c *contextState, now time.Time, r *listenerwire.CatchupR
 	c.registered = true
 	c.unmatched = false
 	c.challenge = nil
+	wasChecking := c.markerCheck
+	c.markerCheck = false
 	if rt := c.retiring; rt != nil {
 		rt.recovering = false
 	}
@@ -471,6 +476,9 @@ func (m *Machine) admit(c *contextState, now time.Time, r *listenerwire.CatchupR
 		}
 		m.sendTail(c, now, purpose)
 	}
+	if wasChecking {
+		m.redeliver(c)
+	}
 	m.startRead(c)
 }
 
@@ -480,6 +488,7 @@ func (m *Machine) admit(c *contextState, now time.Time, r *listenerwire.CatchupR
 // stay. The context is activated no more, and waits for a marker of pair above the mailbox_seq kept
 // (activatesAt).
 func (m *Machine) takePair(c *contextState, pair native.ContextRetirementPair, watermarkStream string, accountedSeq uint64, accountedAt time.Time) {
+	c.view++
 	c.pos.RegistrationSeq, c.pos.RegistrationStream = pair.Seq, pair.Stream
 	c.pos.ReadSeq = 0
 	c.pos.AccountedSeq, c.pos.AccountedAt = 0, time.Time{}
@@ -567,6 +576,7 @@ func sameState(a, b native.ContextBinding) bool {
 // endRead ends the read in progress of a context that is registered no more: its accepted frames,
 // its retention gap and its attempt go, and the read starts again once a registration is in force.
 func (m *Machine) endRead(c *contextState) {
+	c.view++
 	for i := 0; i < len(c.buf); {
 		if e := c.buf[i]; e.state == entryChained && e.gap == nil {
 			m.count(c, CountStaleFrame, e.frame.CatchupRequestID)

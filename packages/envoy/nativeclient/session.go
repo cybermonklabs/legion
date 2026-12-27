@@ -143,6 +143,11 @@ type Host interface {
 	// a role copy's refusal receipt of that reason is durable. c.StoredAt is the time the host
 	// counts the wait from. A replay's copy (c.Replay) moves no position, whatever the answer.
 	Handle(ctx context.Context, c Copy) (HostOutcome, error)
+	// SavedSourcePlace tells the host the start's saved source, or nil when none was saved.
+	// It is called once per context start, not on reconnect or a restarted view, and must return.
+	// Every first Handle of that start, including role mail, waits for this call to return.
+	// ctx ends when the session closes; the call must return then. There is no answer or retry.
+	SavedSourcePlace(ctx context.Context, session, context string, source *SourcePlace)
 	// ReportGap shows the host one gap, as a gap and never as a handled message, keyed by the
 	// receiving session and, for a role mailbox's gap, g.RoleGap.Digest, and for a challenge's
 	// report or a context_unknown marker's, each of which names its context in g.Context,
@@ -330,6 +335,8 @@ type contextLink struct {
 	// says the start read no record there, which the first write's conflict then finds.
 	revision    uint64
 	unconfirmed bool
+	sourceReady chan struct{}
+	sourceTold  bool
 	// pending is each request in flight by its reply token, and slots the token of each slot's.
 	pending map[string]*pendingRequest
 	slots   map[slot]string
@@ -400,6 +407,9 @@ func start(ctx context.Context, cfg SessionConfig, clk Clock, dial dialFunc) (*S
 	}
 	go s.run()
 	s.post(func() {
+		if !c.unconfirmed {
+			s.savedSourcePlace(c, read.Position)
+		}
 		s.linkUp(c, c.gen, l)
 		s.armPresence()
 	})
@@ -488,7 +498,7 @@ func newContextLink(sid, cid string) (*contextLink, error) {
 	if err != nil {
 		return nil, fmt.Errorf("nativeclient: %w", err)
 	}
-	return &contextLink{id: cid, live: live, replyStem: prefix + ".", pending: map[string]*pendingRequest{}, slots: map[slot]string{}}, nil
+	return &contextLink{id: cid, live: live, replyStem: prefix + ".", sourceReady: make(chan struct{}), pending: map[string]*pendingRequest{}, slots: map[slot]string{}}, nil
 }
 
 // abandon ends a session whose start failed, before its loop ran.
@@ -675,6 +685,9 @@ func (s *Session) changeScope(c *contextLink, l link, token native.TokenAnswer, 
 		return fmt.Errorf("nativeclient: no scope change to context %s: %s", c.id, why)
 	}
 	s.contexts[c.id] = c
+	if !c.unconfirmed {
+		s.savedSourcePlace(c, position)
+	}
 	s.mu.Lock()
 	s.current, s.token = c.id, token
 	s.mu.Unlock()
@@ -822,6 +835,7 @@ func (s *Session) step(in Input) {
 		for _, e := range s.stepMachine(s.m, next) {
 			s.apply(e)
 		}
+		s.settleSavedSources()
 	}
 	s.queue = nil
 	s.stepping = false
@@ -940,11 +954,58 @@ type handleCall struct {
 
 // deliver gives the host the copy of e.
 func (s *Session) deliver(e Deliver) {
+	c := s.contexts[e.Context]
+	if c == nil {
+		return
+	}
+	ready := c.sourceReady
 	s.tasks.Go(func() {
+		select {
+		case <-ready:
+		case <-s.ctx.Done():
+			return
+		}
+		if s.ctx.Err() != nil {
+			return
+		}
 		ctx := context.WithValue(s.ctx, handleCallKey{}, handleCall{context: e.Context, ticket: e.Ticket})
 		outcome, err := s.host.Handle(ctx, e.Copy)
 		s.post(func() { s.hostAnswered(e.Context, e.Ticket, outcome, err) })
 	})
+}
+
+func (s *Session) savedSourcePlace(c *contextLink, p *native.NativePosition) {
+	if c.sourceTold {
+		return
+	}
+	c.sourceTold = true
+	var source *SourcePlace
+	if p != nil && p.SourceStreamID != "" && p.SourceSeq != 0 {
+		source = &SourcePlace{StreamID: p.SourceStreamID, Seq: p.SourceSeq}
+	}
+	ready := c.sourceReady
+	s.tasks.Go(func() {
+		defer close(ready)
+		s.host.SavedSourcePlace(s.ctx, s.sid, c.id, source)
+	})
+}
+
+func (s *Session) settleSavedSources() {
+	for cid, c := range s.contexts {
+		if c.sourceTold || !c.unconfirmed {
+			continue
+		}
+		mc := s.m.contexts[cid]
+		if mc == nil {
+			continue
+		}
+		if mc.writing != nil || mc.writeQueued {
+			continue
+		}
+		if s.m.ending || mc.leaving() || (mc.reg != nil && mc.reg.failed != nil) {
+			s.savedSourcePlace(c, nil)
+		}
+	}
 }
 
 // reportGap bounds a keyed report's answer. A result after its deadline is no answer even when the
@@ -1041,6 +1102,7 @@ func (s *Session) writePosition(e WritePosition) {
 			case err == nil:
 				c.revision = stored
 				c.unconfirmed = false
+				s.savedSourcePlace(c, nil)
 				s.step(PositionWritten{Now: s.now(), Context: e.Context, Write: e.Write})
 				return
 			case conflict:
@@ -1049,6 +1111,7 @@ func (s *Session) writePosition(e WritePosition) {
 					c.revision = read.Revision
 					if c.unconfirmed && read.Position != nil {
 						c.unconfirmed = false
+						s.savedSourcePlace(c, read.Position)
 						s.step(PositionFound{Now: s.now(), Context: e.Context, Write: e.Write, Position: *read.Position})
 						return
 					}

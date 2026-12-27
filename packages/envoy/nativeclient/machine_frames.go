@@ -211,11 +211,16 @@ func (m *Machine) decodeCopy(f *native.Frame, data []byte) (*Copy, *deadLetter, 
 	if !native.PublisherSourceAllowed(env.Source, cp.OriginSubject) {
 		return nil, forgedSourceRefusal(env.Source), nil
 	}
+	var source *SourcePlace
+	if cp.SourceSeq != nil {
+		source = &SourcePlace{StreamID: cp.SourceStreamID, Seq: *cp.SourceSeq}
+	}
 	return &Copy{
 		MailboxSubject:    f.Subject,
 		MailboxSeq:        f.Sequence,
 		StoredAt:          f.StoredAt(),
 		PublicationDigest: cp.PublicationDigest,
+		Source:            source,
 		Origin:            origin,
 		Envelope:          env,
 	}, nil, nil

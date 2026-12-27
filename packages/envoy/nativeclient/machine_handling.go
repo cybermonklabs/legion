@@ -82,6 +82,9 @@ func (m *Machine) next(c *contextState, now time.Time) bool {
 		m.takeNotice(c, now)
 		return true
 	}
+	if c.markerCheck {
+		return false
+	}
 	if j := c.first(entryReplay); j >= 0 {
 		m.replay(c, j)
 		return true
@@ -177,6 +180,11 @@ func (m *Machine) takeLive(c *contextState, i int) {
 // receipts a withheld item, and passes any other marker. Such a marker carries nothing for the
 // host, so passing it handles nothing: its write has outcome accounted.
 func (m *Machine) handle(c *contextState, e *entry) {
+	if e.frame.Subject == c.mailbox && e.frame.Sequence <= c.pos.MailboxSeq && (e.isCopy() || e.frame.Item.Type == native.ItemTypeGap) {
+		m.pass(c, &e.frame)
+		m.queueWrite(c, native.OutcomeAccounted)
+		return
+	}
 	switch e.frame.Item.Type {
 	case native.ItemTypeCopy:
 		if e.newer != nil {
@@ -196,7 +204,6 @@ func (m *Machine) handle(c *contextState, e *entry) {
 		case native.GapKindWithheld:
 			m.withheld(c, &e.frame)
 		case native.GapKindContextUnknown:
-			// DecodeFrame takes as Envoy-Gap-Loss only a loss identity GapLossRecordKey takes.
 			key, _ := native.GapLossRecordKey(g.Loss)
 			m.reportGap(c, Gap{Kind: GapContextUnknown, Context: g.Context, RecordKey: key}, &e.frame)
 		default:
@@ -232,7 +239,7 @@ func gapAt(f *native.Frame, kind string) Gap {
 func (m *Machine) reportGap(c *contextState, g Gap, f *native.Frame) {
 	g.ReloadableIssueState = m.reloadHints(c, &g)
 	m.hostCall(func(t uint64) Effect { return ReportGap{Context: c.id, Ticket: t, Gap: g} }, func(t uint64) {
-		c.item = &item{ticket: t, frame: f, gap: &g}
+		c.item = &item{ticket: t, frame: f, gap: &g, view: c.view}
 	})
 }
 
@@ -292,6 +299,9 @@ func (m *Machine) redeliver(c *contextState) {
 		}, func(t uint64) {
 			it.ticket, c.hostWaiting = t, false
 		})
+	}
+	if c.markerCheck {
+		return
 	}
 	for _, r := range c.roles {
 		for _, mb := range r.mailboxes {
@@ -439,7 +449,24 @@ func (m *Machine) hostAnswer(c *contextState, now time.Time, ticket uint64, outc
 		if m.passInherited(c, it.frame) {
 			return
 		}
-		m.advance(c, it.frame)
+		own := it.frame.Subject == c.mailbox
+		if it.frame.MailboxStreamID != c.pos.MailboxStreamID || c.replacing != "" || it.view != c.view && !own {
+			return
+		}
+		if it.view != c.view {
+			c.pos.MailboxSeq = max(c.pos.MailboxSeq, it.frame.Sequence)
+			m.queueWrite(c, native.OutcomeGap)
+			return
+		}
+		m.passWork(c, it.frame)
+		if it.gap.Kind == GapContextUnknown && it.gap.Context == c.id {
+			c.markerCheck = true
+			purpose := tailRecheck
+			if c.held == "" {
+				purpose = tailConnect
+			}
+			m.sendTail(c, now, purpose)
+		}
 		m.queueWrite(c, native.OutcomeGap)
 	case it.gap.Kind == native.GapKindStreamReplaced:
 		if m.replace(c, it.gap.MailboxStreamID) {
@@ -457,6 +484,7 @@ func (m *Machine) replace(c *contextState, id string) bool {
 	if c.replacing != id {
 		return false
 	}
+	c.view++
 	c.replacing = ""
 	c.pos.MailboxStreamID = id
 	c.pos.MailboxSeq, c.pos.ReadSeq = 0, 0

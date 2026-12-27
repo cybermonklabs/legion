@@ -169,6 +169,7 @@ type durableHost struct {
 	begun     func(ctx string) bool
 	questions *recorded[hostQuestion]
 	withheld  *recorded[hostWithheld]
+	sources   *recorded[savedSourceCall]
 }
 
 // shownMessage is a message the host showed its agent: its publication digest, its original
@@ -187,7 +188,7 @@ type hostAnswer struct {
 // durableHost is a host for the rig's sessions whose clock stands at the wall clock's moment now
 // until the test moves it.
 func (r *liveRig) durableHost() *durableHost {
-	return &durableHost{clock: clocktest.New(time.Now()), record: newDurableRecord(), shown: &recorded[shownMessage]{}, shownGaps: &recorded[nativeclient.Gap]{}, calls: r.host.calls, answers: &recorded[hostAnswer]{}, begun: r.host.isBegun, questions: r.host.questions, withheld: r.host.withheld}
+	return &durableHost{clock: clocktest.New(time.Now()), record: newDurableRecord(), shown: &recorded[shownMessage]{}, shownGaps: &recorded[nativeclient.Gap]{}, calls: r.host.calls, answers: &recorded[hostAnswer]{}, begun: r.host.isBegun, questions: r.host.questions, withheld: r.host.withheld, sources: r.host.sources}
 }
 
 // run is one run of the host process over the host's record: the Host of one session's start,
@@ -303,6 +304,10 @@ func (s *standIn) WithheldCopies(_ context.Context, session, cid string, count u
 func (s *standIn) AgentStream(_ context.Context, c nativeclient.AgentStreamControl) ([]byte, error) {
 	s.host.calls.add(hostCall{control: &c})
 	return nil, nil
+}
+
+func (s *standIn) SavedSourcePlace(_ context.Context, session, cid string, source *nativeclient.SourcePlace) {
+	s.host.sources.add(savedSourceCall{session: session, context: cid, source: source})
 }
 
 // hostCrash is where a run of the host process dies: at step at of its handling of event's copy.

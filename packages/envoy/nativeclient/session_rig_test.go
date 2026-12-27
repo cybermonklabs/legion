@@ -438,6 +438,7 @@ type fakeHost struct {
 	calls      *recorded[hostCall]
 	questions  *recorded[hostQuestion]
 	withheld   *recorded[hostWithheld]
+	sources    *recorded[savedSourceCall]
 	answer     []byte
 	hold       chan struct{}
 	reportHold chan struct{}
@@ -447,6 +448,7 @@ type fakeHost struct {
 	silent         int
 	handle         func(context.Context, nativeclient.Copy) (nativeclient.HostOutcome, error)
 	report         func(context.Context, nativeclient.Gap) (nativeclient.HostOutcome, error)
+	savedSource    func(context.Context, string, string, *nativeclient.SourcePlace)
 	question       func(context.Context, string, string, *time.Time) (bool, error)
 	lanes          map[string]*fakeHostLane
 	violations     []string
@@ -461,7 +463,19 @@ type fakeHost struct {
 }
 
 func newFakeHost() *fakeHost {
-	return &fakeHost{calls: &recorded[hostCall]{}, questions: &recorded[hostQuestion]{}, withheld: &recorded[hostWithheld]{}, begun: map[string]bool{}, succeeded: map[string]bool{}}
+	return &fakeHost{calls: &recorded[hostCall]{}, questions: &recorded[hostQuestion]{}, withheld: &recorded[hostWithheld]{}, sources: &recorded[savedSourceCall]{}, begun: map[string]bool{}, succeeded: map[string]bool{}}
+}
+
+type savedSourceCall struct {
+	session, context string
+	source           *nativeclient.SourcePlace
+}
+
+func (h *fakeHost) SavedSourcePlace(ctx context.Context, session, cid string, source *nativeclient.SourcePlace) {
+	h.sources.add(savedSourceCall{session: session, context: cid, source: source})
+	if h.savedSource != nil {
+		h.savedSource(ctx, session, cid, source)
+	}
 }
 
 type fakeHostLane struct {

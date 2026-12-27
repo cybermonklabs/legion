@@ -704,15 +704,23 @@ const (
 	CountChangeIDFailed = "change_id_failed"
 )
 
+// SourcePlace identifies one publication's place in its source stream.
+type SourcePlace struct {
+	StreamID string
+	Seq      uint64
+}
+
 // Copy is one copy as the host handler receives it: its mailbox and sequence, its stored time,
-// its publication digest, its verified origin, whether it is an operator's replay, and its
-// decoded envelope.
+// its publication digest, its source place, its verified origin, whether it is an operator's
+// replay, and its decoded envelope.
 type Copy struct {
 	MailboxSubject string
 	MailboxSeq     uint64
 	// StoredAt is when the mailbox stream stored the copy, to the nanosecond in UTC.
 	StoredAt          time.Time
 	PublicationDigest string
+	// Source is the source place of session mail, including predecessor mail, and nil for role mail.
+	Source *SourcePlace
 	// Origin is the verified origin native.ReadOrigin reads from the accepted frame alone: the
 	// Envoy-Origin-Subject and Envoy-Origin-Project fan-out or the role service wrote, and for the
 	// daemon's agent-input family alone the parsed token, session, kind and version. No body field,
@@ -756,8 +764,8 @@ type Gap struct {
 	// native.GapLossRecordKey of the marker's Envoy-Gap-Loss. Both are empty for any other gap.
 	Context   string
 	RecordKey string
-	// MailboxStreamID is the mailbox stream identity the gap is under: for stream_replaced, the
-	// new one.
+	// MailboxStreamID names a stored marker's actual stream; a generated stream_replaced gap
+	// names the new stream. A context_unknown stored marker names only its context and loss.
 	MailboxStreamID string
 	// MailboxSubject and MailboxSeq name the gap marker a mailbox stores, or the predecessor's copy
 	// that a retention gap comes before, and are empty for any other gap the machine learned from a

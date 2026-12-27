@@ -537,8 +537,9 @@ func liveBinding(t *testing.T, r *liveRig, cid, reason, state string, retirement
 // the contexts whose registration it began, on its own clock with a declared margin. It shows its
 // agent each copy once, by its publication, and answers already_applied for one the agent was shown.
 type scriptedHost struct {
-	events *recorded[string]
-	calls  *recorded[hostCall]
+	events  *recorded[string]
+	calls   *recorded[hostCall]
+	sources *recorded[savedSourceCall]
 
 	mu        sync.Mutex
 	outcomes  []string
@@ -566,7 +567,7 @@ const (
 )
 
 func newScriptedHost(events *recorded[string]) *scriptedHost {
-	return &scriptedHost{events: events, calls: &recorded[hostCall]{}, record: map[string]bool{}, minted: map[string]time.Time{}, begun: map[string]bool{}, margin: time.Minute, applied: map[string]bool{}}
+	return &scriptedHost{events: events, calls: &recorded[hostCall]{}, sources: &recorded[savedSourceCall]{}, record: map[string]bool{}, minted: map[string]time.Time{}, begun: map[string]bool{}, margin: time.Minute, applied: map[string]bool{}}
 }
 
 func (h *scriptedHost) Handle(_ context.Context, c nativeclient.Copy) (nativeclient.HostOutcome, error) {
@@ -667,6 +668,10 @@ func (h *scriptedHost) WaitsForNewerReader(context.Context, nativeclient.NewerFo
 
 func (h *scriptedHost) AgentStream(context.Context, nativeclient.AgentStreamControl) ([]byte, error) {
 	return nil, nil
+}
+
+func (h *scriptedHost) SavedSourcePlace(_ context.Context, session, cid string, source *nativeclient.SourcePlace) {
+	h.sources.add(savedSourceCall{session: session, context: cid, source: source})
 }
 
 // gaps is each gap the host recorded, in order.
