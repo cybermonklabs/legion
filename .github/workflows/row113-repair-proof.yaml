@@ -1,0 +1,134 @@
+name: Row 113 repair, two accounts and a proxy
+
+on:
+  push:
+    branches: ['scratch/infra-8094-repair-proof']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.sha }}
+  cancel-in-progress: false
+
+jobs:
+  proof:
+    runs-on: ubuntu-24.04
+    cache-mode: none
+    timeout-minutes: 80
+    env:
+      NEW: 26819b2cd70b532abeea863fe118a6409e3a3d1c
+      NEW_TREE: 6b6332c9bb4d049735ec28e7ac648222a8c0fe09
+      OLD: cd1a05da86acf20b7c121525077e897eace80a8f
+      OLD_TREE: dc15f1a6f767d8edce804c83d9c6b6a5bba2312a
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ env.NEW }}
+          persist-credentials: false
+      - name: Bind both sources, the kit and the runner
+        run: |
+          set -Eeuo pipefail
+          out="$RUNNER_TEMP/proof"; mkdir -p "$out" "$RUNNER_TEMP/kit"
+          git fetch --no-tags --depth=1 origin "$OLD" "$GITHUB_SHA"
+          git worktree add --detach "$RUNNER_TEMP/old" "$OLD"
+          test "$(git rev-parse HEAD 'HEAD^{tree}' | paste -sd' ')" = "$NEW $NEW_TREE"
+          test "$(git -C "$RUNNER_TEMP/old" rev-parse HEAD 'HEAD^{tree}' | paste -sd' ')" = "$OLD $OLD_TREE"
+          for file in second-account.sh postgres18.sh recording-proxy.py proxy-case.sh; do
+            git show "$GITHUB_SHA:kit/$file" > "$RUNNER_TEMP/kit/$file"
+            chmod 0755 "$RUNNER_TEMP/kit/$file"
+          done
+          (cd "$RUNNER_TEMP/kit" && sha256sum -- *) | tee "$out/kit.sha256"
+          printf 'new %s\nold %s\nworkflow %s\n' "$NEW" "$OLD" "$GITHUB_SHA" > "$out/source.txt"
+          docker version > "$out/docker-version.txt"
+          sudo -n -u nobody id | tee "$out/other-account.txt"
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069
+        with:
+          cleanup: false
+          driver-opts: |
+            provenance-add-gha=false
+            image=docker.io/moby/buildkit@sha256:cec9f139f45e93c5c69c60f8b07cfad9f43f4ef6b6a6cd917527fea5ff2e3dea
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e
+        with:
+          go-version-file: packages/envoy/go.mod
+          go-download-base-url: https://go.dev/dl
+          token: ''
+          cache: false
+      - uses: ./.github/actions/setup-bun
+      - name: Install the pinned dependencies
+        run: bun install --frozen-lockfile --ignore-scripts
+      - name: Build the exact-source listener image
+        id: image
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc
+        env:
+          BUILDX_METADATA_PROVENANCE: disabled
+          DOCKER_BUILD_SUMMARY: 'false'
+        with:
+          context: .
+          file: packages/envoy/docker/Dockerfile
+          load: true
+          provenance: false
+          build-args: |
+            LEGION_COMMIT=${{ env.NEW }}
+          tags: legion-release-smoke:${{ env.NEW }}
+      - name: The three smoke cases behind a proxy that records
+        run: |
+          set -Eeuo pipefail
+          image=$(docker image inspect "legion-release-smoke:$NEW" --format '{{.Id}}')
+          test "$(docker image inspect "$image" --format '{{index .Config.Labels "org.opencontainers.image.revision"}}')" = "$NEW"
+          echo "$image" | tee "$RUNNER_TEMP/proof/smoke-image.txt"
+          export ENVOY_SMOKE_IMAGE=$image
+          go -C packages/envoy test -c -tags smoke -o "$RUNNER_TEMP/smoke-new" ./internal/smoke
+          go -C "$RUNNER_TEMP/old/packages/envoy" test -c -tags smoke -o "$RUNNER_TEMP/smoke-old" ./internal/smoke
+          failed=0
+          run() { GITHUB_SHA="$NEW" "$RUNNER_TEMP/kit/proxy-case.sh" "$@" || failed=1; }
+          package=packages/envoy/internal/smoke
+          for case in TestSmoke TestEnvoyInfraInImage TestRDSBundle; do
+            run "$GITHUB_WORKSPACE" "$RUNNER_TEMP/smoke-new" "$package" "$case" "$RUNNER_TEMP/proof/proxy-new" bypass - 5m
+          done
+          run "$RUNNER_TEMP/old" "$RUNNER_TEMP/smoke-old" "$package" TestSmoke "$RUNNER_TEMP/proof/proxy-old" through ':9020/healthz$' 2m
+          run "$RUNNER_TEMP/old" "$RUNNER_TEMP/smoke-old" "$package" TestEnvoyInfraInImage "$RUNNER_TEMP/proof/proxy-old" through ':8222/connz' 3m
+          exit "$failed"
+      - name: The two canary cases behind a proxy that records
+        if: ${{ !cancelled() }}
+        env:
+          LEGION_TEST_CANARY_IMAGE: ghcr.io/cybermonklabs/legion/ci@sha256:a7dbc319b1438115a207e11930dc4bb3e643dcb3ec0bdd694bb36cd8fad289ec
+        run: |
+          set -Eeuo pipefail
+          docker pull -q "$LEGION_TEST_CANARY_IMAGE"
+          go -C packages/envoy test -c -o "$RUNNER_TEMP/canary-new" ./internal/dockercanary
+          go -C "$RUNNER_TEMP/old/packages/envoy" test -c -o "$RUNNER_TEMP/canary-old" ./internal/dockercanary
+          failed=0
+          package=packages/envoy/internal/dockercanary
+          for case in TestTheDeclaredImageStartsAndAnswersAtItsBridgeAddress TestTheDeclaredImageAnswersAtItsAddressOnANetworkOfTheTestsOwn; do
+            "$RUNNER_TEMP/kit/proxy-case.sh" "$GITHUB_WORKSPACE" "$RUNNER_TEMP/canary-new" "$package" "$case" "$RUNNER_TEMP/proof/proxy-new" bypass - 3m || failed=1
+            "$RUNNER_TEMP/kit/proxy-case.sh" "$RUNNER_TEMP/old" "$RUNNER_TEMP/canary-old" "$package" "$case" "$RUNNER_TEMP/proof/proxy-old" through '/hostname$' 3m || failed=1
+          done
+          exit "$failed"
+      - name: Unpack the PostgreSQL 18 that the repository pins
+        if: ${{ !cancelled() }}
+        run: |
+          set -Eeuo pipefail
+          sudo locale-gen en_US.UTF-8
+          "$RUNNER_TEMP/kit/postgres18.sh" "$RUNNER_TEMP/pg18" "$GITHUB_WORKSPACE" | tee "$RUNNER_TEMP/proof/postgres18.txt"
+          PGBIN="$RUNNER_TEMP/pg18/bin" packages/daemon/docker/legion-testpg check | tee -a "$RUNNER_TEMP/proof/postgres18.txt"
+      - name: A second account writes to the old head's database
+        if: ${{ !cancelled() }}
+        env:
+          PGBIN: ${{ runner.temp }}/pg18/bin
+        run: '"$RUNNER_TEMP/kit/second-account.sh" "$RUNNER_TEMP/old" "$RUNNER_TEMP/proof/account-old" open'
+      - name: The new head refuses the second account
+        if: ${{ !cancelled() }}
+        env:
+          PGBIN: ${{ runner.temp }}/pg18/bin
+        run: '"$RUNNER_TEMP/kit/second-account.sh" "$GITHUB_WORKSPACE" "$RUNNER_TEMP/proof/account-new" closed'
+      - name: Hash the evidence
+        if: always()
+        run: cd "$RUNNER_TEMP/proof" && find . -type f ! -name SHA256SUMS -print0 | sort -z | xargs -0 sha256sum > SHA256SUMS
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        if: always()
+        with:
+          name: row113-repair-proof-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/proof
+          if-no-files-found: error
+          retention-days: 30
