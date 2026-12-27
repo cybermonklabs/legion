@@ -135,10 +135,7 @@ func Start(t testing.TB, options Options) *Store {
 	if err != nil {
 		t.Fatalf("open JetStream: %v", err)
 	}
-	provisioned, err := testnatsstream.ProvisionNotifications([]string{natsURL}, streamSettings, options.NotificationLanes...)
-	if err != nil {
-		t.Fatalf("provision the event store's notification stream on %s: %v", natsURL, err)
-	}
+	carried := ProvisionNotifications(t, natsURL, options.NotificationLanes...)
 	admin := telemetry.NewClient(clickHouse, Admin)
 	if options.prebuilt && (options.KeepStore || !prebuiltLeased.Swap(true)) {
 		prebuiltLeased.Store(true)
@@ -152,7 +149,7 @@ func Start(t testing.TB, options Options) *Store {
 	} else if err := ResetStore(ctx, admin, servers); err != nil {
 		t.Fatal(err)
 	}
-	store := &Store{URL: clickHouse, NATSURL: natsURL, JS: js, Carried: provisioned.Carried, reader: reader,
+	store := &Store{URL: clickHouse, NATSURL: natsURL, JS: js, Carried: carried, reader: reader,
 		durables: map[string]string{testnatsstream.NotificationsStream: testnatsstream.NotificationsDurable},
 		servers:  servers, down: map[string]bool{}, managedReplicas: replicated}
 	if !options.WithoutCI {
@@ -218,6 +215,17 @@ func (s *Store) ProvisionCI(t testing.TB) {
 		t.Fatalf("provision the CI stream on %s: %v", s.NATSURL, err)
 	}
 	s.durables[testnatsstream.CIStream] = testnatsstream.CIDurable
+}
+
+// ProvisionNotifications provisions on natsURL the notification stream that Dispatch publishes to,
+// as Start does, for a test whose Dispatch has no ClickHouse server to start a Store on.
+func ProvisionNotifications(t testing.TB, natsURL string, lanes ...string) []string {
+	t.Helper()
+	provisioned, err := testnatsstream.ProvisionNotifications([]string{natsURL}, streamSettings, lanes...)
+	if err != nil {
+		t.Fatalf("provision the event store's notification stream on %s: %v", natsURL, err)
+	}
+	return provisioned.Carried
 }
 
 var streamSettings = testnatsstream.Settings{Environment: testnats.SeedOnly("")}

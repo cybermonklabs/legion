@@ -29,11 +29,52 @@ _EVENT_STORE_PARTS = [
     (
         "event_store_boot_test",
         "TestDispatchAppliesTheEventStoreAtBoot",
-        "clickhouse_before_starting_state",
+        [
+            "clickhouse_before_starting_state",
+            "nats_event_store",
+            "postgres",
+        ],
         {"tags": ["cpu:4"]},
     ),
-    ("event_store_late_repository_test", "TestLegionReaderReadsNoRowOfARepositoryAPrivateProjectNamesAfterBoot", "clickhouse_migrated", {}),
-    ("event_store_reader_filter_test", "TestLegionReaderReadsNoGitHubOrCIRowOfAPrivateProjectsRepository", "clickhouse_migrated", {}),
+    (
+        "event_store_delivery_test",
+        "TestDispatchSendsTheEventStoreLateCIAndEachEventOnce",
+        [
+            "clickhouse_migrated",
+            "nats_event_store",
+            "postgres",
+        ],
+        {"tags": ["cpu:4"]},
+    ),
+    (
+        "event_store_refused_boot_test",
+        "TestDispatchBootsWhileItsEventStoreRefuses",
+        [
+            "nats_event_store",
+            "postgres",
+        ],
+        {"tags": ["cpu:4"]},
+    ),
+    (
+        "event_store_late_repository_test",
+        "TestLegionReaderReadsNoRowOfARepositoryAPrivateProjectNamesAfterBoot",
+        [
+            "clickhouse_migrated",
+            "nats_event_store",
+            "postgres",
+        ],
+        {},
+    ),
+    (
+        "event_store_reader_filter_test",
+        "TestLegionReaderReadsNoGitHubOrCIRowOfAPrivateProjectsRepository",
+        [
+            "clickhouse_migrated",
+            "nats_event_store",
+            "postgres",
+        ],
+        {},
+    ),
 ]
 
 # keep
@@ -980,14 +1021,10 @@ dispatch_test_parts([
                 "DISPATCH_TEST_LAZY_TEMPLATES": "1",
                 "ENVOY_TEST_BINARIES": json.encode(_TEST_BINARIES),
             },
-            services = [
-                clickhouse,
-                "nats_event_store",
-                "postgres",
-            ],
+            services = services,
         ) | attrs,
     )
-    for name, case, clickhouse, attrs in _EVENT_STORE_PARTS
+    for name, case, services, attrs in _EVENT_STORE_PARTS
 ])
 
 test_suite(
