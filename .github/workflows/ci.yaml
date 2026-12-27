@@ -538,7 +538,7 @@ jobs:
           repeated_keys = set()
           # The tests that read lint findings have a file of their own where the lint of every package ran.
           streams = [stream for stream in (dest / 'bep.json', dest / 'lint-tests.json') if stream.is_file()]
-          with fileinput.input(streams) as events:
+          with fileinput.input(streams, encoding='utf-8', errors='replace') as events:
               for line in events:
                   try:
                       event = json.loads(line)
