@@ -659,8 +659,8 @@ Protected comparison uploads keep supported query IDs verbatim. A malformed ID f
 
 The command prints the name of the JSON run record on `record_issue`.
 The record includes the Job manifest, estimate, builds and their `healthz` frames, coverage, step times, script results, restore report, and resources.
-The record's `placement` gives the Workload name and the worker's cluster.
-The manifest in the record replaces each encoded set or file part with its SHA-256.
+For a protected comparison the `placement` record fingerprints the Workload and cluster. The pod template records only the worker fingerprint as `metadata.annotations.requested_worker`, not the deployment's annotation key or value.
+Other runs retain the Workload and cluster names and replace each encoded set or file part in the manifest with its SHA-256.
 For each file, the record lists the build, script, variable, byte size, and SHA-256 digest, not the file contents.
 The bucket report lists new object generations other than scheduled export files.
 Without both inventories, the list of unexpected objects is `null`, not empty.
