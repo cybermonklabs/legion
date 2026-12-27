@@ -110,7 +110,7 @@ jq -e --slurpfile st "$run_dir/state.json" 'map_values(del(.served)) == {chat: $
   "$run_dir/steps/si/stand-ins.json" >/dev/null ||
   fail "the step's stand-ins.json does not name each stand-in's answer time and what it served: $(cat "$run_dir/steps/si/stand-ins.json" 2>/dev/null)"
 start=$(grep '^stub-embed-si ' "$fake/runner-starts") || fail "replay-mix started no stub embedder"
-[[ $start == *" -cert-out /work/stub-embed/si/cert.pem -no-record no record of production's embedding calls holds the test's day -latency 250ms -documents-latency 100ms -key-file "* ]] ||
+[[ $start == *" -cert-out /work/stub-embed/si/cert.pem -pair /work/stub-embed/pair.pem -no-record no record of production's embedding calls holds the test's day -latency 250ms -documents-latency 100ms -key-file "* ]] ||
   fail "the stub embedder does not answer at --embed-no-record's fallback with its words, and each document embedding call at --stub-embed-documents-latency: $start"
 grep -qE -- "^-n $ns cp $run_dir/steps/si/stand-ins.json [^ ]+:/work/steps/si/stand-ins.json " "$fake/kubectl.log" ||
   fail "replay-mix did not put stand-ins.json into the runner's step directory"
@@ -124,7 +124,7 @@ run_cluster replay-mix --namespace "$ns" se --mix "$replay_mix_file" --rate-mult
   --stub-embed-documents-latency 100ms
 ((RC == 0)) || fail "replay-mix --embed-sample exited $RC: $(cat "$tmp/out")"
 start=$(grep '^stub-embed-se ' "$fake/runner-starts") || fail "replay-mix --embed-sample started no stub embedder"
-[[ $start == *" -cert-out /work/stub-embed/se/cert.pem -sample /work/stub-embed/se/sample.json -documents-latency 100ms -key-file "* ]] ||
+[[ $start == *" -cert-out /work/stub-embed/se/cert.pem -pair /work/stub-embed/pair.pem -sample /work/stub-embed/se/sample.json -documents-latency 100ms -key-file "* ]] ||
   fail "the stub embedder does not answer on the run's --embed-sample: $start"
 grep -qE -- "^-n $ns cp $embed_sample [^ ]+:/work/stub-embed/se/sample.json " "$fake/kubectl.log" || fail "replay-mix did not put --embed-sample into the runner"
 jq -e '.embed == {answer_time: "sample", day: "2026-11-30", source: "Cloud Logging, Dispatch'"'"'s meaning searches", answers: 1, p50_seconds: 1.2, p95_seconds: 3.4,
