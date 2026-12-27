@@ -9,6 +9,7 @@ export type HostRecordsProofOperation =
   | "findRow"
   | "confirmRow"
   | "append"
+  | "hand-over"
   | "after-confirmRow"
   | "after-append"
 export interface HostRecordsProofPoint {

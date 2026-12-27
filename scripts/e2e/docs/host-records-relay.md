@@ -95,7 +95,7 @@ Unknown or inapplicable host, case or schedule combinations exit 2 without start
 
 - `expiry`: `two-losses-quiet-control`, `reconnect-losses` (both refuse unless the tested head's `envoy-listener` implements `Envoy-Gap-Stream-Id` / `confirmed_gap`).
 
-- `receipt-time`: `requested-save` (pod also runs `periodic-save-control`).
+- `receipt-time`: `requested-save`, which goes through the bridge of a Legion pane, and `terminal-save`, which goes to a terminal (pod also runs `periodic-save-control`).
 
 - `event-restore`: `database-restore`.
 

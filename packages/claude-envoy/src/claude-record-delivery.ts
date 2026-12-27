@@ -68,6 +68,7 @@ import type {
   ChannelNotification,
   ChannelNotifier,
 } from "./envoy-channel-server"
+import { hostRecordsProof } from "./host-records-proof"
 import type { SessionIdentity } from "./session-identity"
 import type { PreparedRecordedTurn, UserTurnRouter } from "./user-turn-router"
 
@@ -692,6 +693,8 @@ export function createClaudeRecordDelivery(
         check()
         if (entry !== undefined) entry.state = "handed"
         lifetime.started()
+        const { binding } = runtime
+        void hostRecordsProof("hand-over", { binding, identity }).catch(() => undefined)
       }
       const holding = (): readonly Promise<void>[] =>
         entry?.state === "waiting"
