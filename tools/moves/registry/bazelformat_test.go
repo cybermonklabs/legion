@@ -7,8 +7,10 @@ import (
 	"io/fs"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/sjawhar/legion/tools/moves/internal/manifest"
@@ -137,6 +139,52 @@ func TestDeclaredRegistryRegeneratesABazelFormatMapOnTheHeadsModuleGraph(t *test
 		t.Fatalf("declared comparison of the bazel_format map with git alone on PATH = %+v, %v; want one no-bazel-tool refusal naming bazel", report, err)
 	}
 	t.Logf("with git alone on PATH, the declared comparison refuses the map: %v", report.Problems[0])
+}
+
+// TestRegistryHeadTreeHoldsEachHeadPackage holds the head's tree to the head's packages, as
+// @legion_workspace_packages lists them to the head's root package: a macro of that package that
+// reads the list, such as private_name_tests, sees in the tree what it sees in the head.
+func TestRegistryHeadTreeHoldsEachHeadPackage(t *testing.T) {
+	if os.Getenv("TEST_SRCDIR") == "" {
+		t.Skip("run //tools/moves/registry:registry_format_test, which gives this test the head's tree and the head's package list")
+	}
+	raw, err := os.ReadFile(runfile(t, "LEGION_REGISTRY_HEAD_PACKAGES"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]bool{}
+	for _, p := range strings.Split(string(raw), "\n") {
+		want[p] = true
+	}
+	have := map[string]bool{}
+	for name := range headTree(t, runfile(t, "LEGION_REGISTRY_BAZEL_TREE")) {
+		if base := path.Base(name); base != "BUILD.bazel" && base != "BUILD" {
+			continue
+		}
+		dir := path.Dir(name)
+		if dir == "." {
+			dir = ""
+		}
+		have[dir] = true
+	}
+	var missing, extra []string
+	for p := range want {
+		if !have[p] {
+			missing = append(missing, p)
+		}
+	}
+	for p := range have {
+		if !want[p] {
+			extra = append(extra, p)
+		}
+	}
+	slices.Sort(missing)
+	slices.Sort(extra)
+	if len(missing) > 0 || len(extra) > 0 {
+		t.Fatalf("the head's tree leaves out %d of the head's %d packages, first %q, and has %d packages the head lacks, first %q",
+			len(missing), len(want), missing[:min(10, len(missing))], len(extra), extra[:min(10, len(extra))])
+	}
+	t.Logf("the head's tree holds each of the head's %d packages and no other", len(want))
 }
 
 func headTree(t *testing.T, archive string) map[string]string {
