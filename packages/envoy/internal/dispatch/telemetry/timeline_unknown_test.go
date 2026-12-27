@@ -1,13 +1,16 @@
 package telemetry_test
 
 import (
+	"bytes"
 	"context"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry/telemetrytest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // unknownHole is the history load's row of an unknown interval of project TL, 10:40 to 11:00 on
@@ -204,20 +207,19 @@ const unknownVersion = 20261222150227
 // marks TL's issues changed, so one refresh stores TL-2's `unknown` segment. Control: the
 // migration's statements but the marks, as aa6c87e5 wrote it, copy the interval and leave the stored
 // timeline as it was after a refresh, though the live view gives the interval.
-func TestTheMigrationMarksTheIssuesOfTheUnknownRowsStoredBeforeIt(t *testing.T) {
+func unknownMigrationCase(t *testing.T, hold func(*testing.T, *telemetrytest.Store), send func(*testing.T, *telemetrytest.Store, *timelineFixture), settle func(*testing.T, *telemetrytest.Store)) {
 	store := telemetrytest.Start(t, telemetrytest.EnvOptions())
 	schema := store.Client(telemetrytest.Schema)
 	if _, err := telemetry.MigrateBefore(t.Context(), schema, unknownVersion); err != nil {
 		t.Fatalf("apply the migrations before %d: %v", unknownVersion, err)
 	}
 	store.StartReader(t)
-	holdTimelineRefreshes(t, store)
-	timelineIssues(t).send(store)
+	hold(t, store)
+	send(t, store, timelineIssues(t))
 	if err := store.Client(telemetrytest.Admin).Exec(t.Context(), unknownHole); err != nil {
 		t.Fatal(err)
 	}
-	backdateTimelineChanges(t, store)
-	refreshUntilStored(t, store)
+	settle(t, store)
 	stored := strings.Replace(unknownSegmentsQuery, "%s", "events.issue_timeline", 1)
 	live := strings.Replace(unknownSegmentsQuery, "%s", "events.issue_intervals", 1)
 	wantBefore := strings.Join([]string{
@@ -310,4 +312,108 @@ func statementIn(t *testing.T, name, start string) string {
 	}
 	t.Fatalf("%s holds no statement %q", name, start)
 	return ""
+}
+
+func scratchWhole(t *testing.T, store *telemetrytest.Store, f *timelineFixture) { f.send(store) }
+
+func scratchMove(t *testing.T, store *telemetrytest.Store) {
+	t.Helper()
+	backdateTimelineChanges(t, store)
+	refreshUntilStored(t, store)
+}
+
+func scratchHoldNoWait(t *testing.T, store *telemetrytest.Store) {
+	t.Helper()
+	for _, view := range []string{timelineRefresh, timelineReconcile, ciRefresh, ciDue, segmentsRefresh} {
+		if count(t, store, "SELECT count() FROM system.tables WHERE database = 'events' AND name = '"+view+"'") == 0 {
+			continue
+		}
+		if err := store.Client(telemetrytest.Admin).Exec(t.Context(), "ALTER TABLE events."+view+" MODIFY REFRESH EVERY 1 YEAR APPEND"); err != nil {
+			t.Fatalf("hold events.%s's schedule: %v", view, err)
+		}
+	}
+}
+
+const scratchStatus = "SELECT status FROM system.view_refreshes WHERE database = 'events' AND view = '" + timelineRefresh + "'"
+
+// scratchLateRefresh makes the view again, so that ClickHouse starts its first refresh at once, and
+// makes that refresh sleep 6 s before it reads its mark and the changes.
+func scratchLateRefresh(t *testing.T, store *telemetrytest.Store) {
+	t.Helper()
+	schema := store.Client(telemetrytest.Schema)
+	statement := timelineStatement(t, "CREATE MATERIALIZED VIEW IF NOT EXISTS events."+timelineRefresh+"\n")
+	const mark = "(SELECT max(through) FROM events.issue_timeline_rows) AS mark"
+	if strings.Count(statement, mark) != 1 {
+		t.Fatalf("the refresh's statement holds %d marks", strings.Count(statement, mark))
+	}
+	late := strings.Replace(statement, mark, "(SELECT max(through) FROM events.issue_timeline_rows WHERE (SELECT count() FROM (SELECT sleepEachRow(1) FROM numbers(6) SETTINGS max_block_size = 1)) = 6) AS mark", 1)
+	for _, statement := range []string{"DROP VIEW events." + timelineRefresh + " SYNC", late} {
+		if err := schema.Exec(t.Context(), statement); err != nil {
+			t.Fatalf("%s: %v", statement, err)
+		}
+	}
+	testwait.Until(t, "the late refresh to run", func() (string, bool) {
+		got := store.Query(t, telemetrytest.Admin, scratchStatus)
+		return got, got == "Running"
+	})
+	t.Logf("FORCED the late refresh runs before the hold")
+}
+
+// scratchSplit sends the fixture up to its first message on TL-2, lets a refresh that still runs
+// end, and sends the rest.
+func scratchSplit(t *testing.T, store *telemetrytest.Store, f *timelineFixture) {
+	t.Helper()
+	cut := slices.IndexFunc(f.publish, func(p telemetrytest.Publish) bool {
+		return bytes.Contains(p.Event, []byte("TL-2")) || bytes.Contains(p.Payload, []byte("TL-2")) || bytes.Contains(p.Body, []byte("TL-2"))
+	})
+	if cut < 1 {
+		t.Fatalf("the fixture's first message on TL-2 is number %d", cut)
+	}
+	rest := f.publish[cut:]
+	f.publish = f.publish[:cut]
+	f.send(store)
+	t.Logf("FORCED the first %d of %d messages are stored; the refresh is %s", cut, cut+len(rest), store.Query(t, telemetrytest.Admin, scratchStatus))
+	testwait.Until(t, "the late refresh to end", func() (string, bool) {
+		got := store.Query(t, telemetrytest.Admin, scratchStatus)
+		return got, got != "Running" && got != "Scheduling"
+	})
+	t.Logf("FORCED before the rest: %s", store.Query(t, telemetrytest.Admin, "SELECT count(), max(through) FROM events.issue_timeline_rows"))
+	f.publish = rest
+	f.send(store)
+	t.Logf("FORCED the oldest change of TL-2: %s", store.Query(t, telemetrytest.Admin, "SELECT min(changed_at) FROM events.timeline_changes WHERE issue_key = 'TL-2'"))
+}
+
+func TestTheMigrationMarksTheIssuesOfTheUnknownRowsStoredBeforeIt(t *testing.T) {
+	unknownMigrationCase(t, holdTimelineRefreshes, scratchWhole, scratchMove)
+}
+
+func TestScratchTodaysWait(t *testing.T) {
+	unknownMigrationCase(t, scratchHoldNoWait, scratchWhole, settleTimeline)
+}
+
+func TestScratchLateRefreshWithTheWait(t *testing.T) {
+	unknownMigrationCase(t, func(t *testing.T, store *telemetrytest.Store) {
+		scratchLateRefresh(t, store)
+		holdTimelineRefreshes(t, store)
+	}, scratchSplit, scratchMove)
+}
+
+func TestScratchLateRefreshWithNoWait(t *testing.T) {
+	unknownMigrationCase(t, func(t *testing.T, store *telemetrytest.Store) {
+		scratchLateRefresh(t, store)
+		scratchHoldNoWait(t, store)
+	}, scratchSplit, scratchMove)
+}
+
+func TestScratchPlantedNoRefresh(t *testing.T) {
+	unknownMigrationCase(t, holdTimelineRefreshes, scratchWhole, backdateTimelineChanges)
+}
+
+func TestScratchPlantedOldChange(t *testing.T) {
+	unknownMigrationCase(t, holdTimelineRefreshes, scratchWhole, func(t *testing.T, store *telemetrytest.Store) {
+		if err := store.Client(telemetrytest.Admin).Exec(t.Context(), "INSERT INTO events.timeline_changes (changed_at, project, issue_key) VALUES (now64(3, 'UTC') - INTERVAL 2 HOUR, 'TL', 'TL-2')"); err != nil {
+			t.Fatal(err)
+		}
+		scratchMove(t, store)
+	})
 }
