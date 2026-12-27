@@ -5,8 +5,8 @@ title: API errors
 Clients should branch on `code`, not the message in `error`, except for `DOCUMENT_LIVE` and `INSERT_DOES_NOT_FIT` (below) and on `/api/v1`, where the message prefix `no route for ` separates a missing route from a missing item.
 A short ID never lists a candidate from a project the caller cannot see.
 
-For refusal codes and their comments, read [`apicode/codes.go`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/api/apicode/codes.go) or, from `packages/envoy`, run `go doc -all ./internal/dispatch/api/apicode`.
-For a v2 operation's declared refusal codes and statuses, read `x-refusal-codes` in its file under [`dispatch-openapi-v2/paths/`](https://github.com/cybermonklabs/legion/tree/main/packages/contracts/schemas/dispatch-openapi-v2/paths).
+For the API's refusal codes and their comments, read [`apicode/codes.go`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/api/apicode/codes.go) or, from `packages/envoy`, run `go doc -all ./internal/dispatch/api/apicode`.
+For a v2 operation's declared refusal codes and statuses, read `x-refusal-codes`, or where it has none its description, in its file under [`dispatch-openapi-v2/paths/`](https://github.com/cybermonklabs/legion/tree/main/packages/contracts/schemas/dispatch-openapi-v2/paths).
 
 A `410 ARTIFACT_DELETED` answer carries `Cache-Control: no-store`, because HTTP lets a browser cache a `410` that carries no cache header.
 
@@ -17,19 +17,20 @@ After a comment-body `PRECONDITION_FAILED`, read `GET /api/v2/comments/{id}/body
 
 ## Document repair
 
-For `DOC_NEWER_CONTENT`, retry in one minute, a keyed write under a new key; replacing or rebuilding the document would lose an element a newer build may have written.
-Retry `DOC_SERVICE_UNAVAILABLE` instead of rebuilding: an unavailable room or store does not establish that the stored history needs repair.
+For `DOC_NEWER_CONTENT`, retry in one minute, a keyed write under a new key; replacing or rebuilding the document can lose an element that a newer build wrote.
+Retry `DOC_SERVICE_UNAVAILABLE` before you consider a rebuild: an unavailable room or store does not establish that the stored history needs repair.
 Rebuilding a `DOCUMENT_UNLOADABLE` document from its latest saved version discards every later edit; a person decides whether to rebuild.
-A `409 DOC_SCHEMA` repair of the present document, which mends no read at a past time, uploads Markdown under the same document name and discards everything that Markdown omits, so a person decides whether to replace it.
-That Markdown must keep the block of every open ask, and each of its ask blocks must meet the rules for a new document, or Dispatch refuses the upload with `400 INVALID_ASK_BLOCK`.
-An agent's upload without `person` scope that drops an answered ask's block is refused with `409 ANSWERED_ASK_KEPT`.
+Try an ordinary edit of a `409 DOC_SCHEMA` document first: it repairs one whose only fault is a typed block with no id.
+The other repair of the present document, which mends no read at a past time, uploads Markdown under the same document name and discards everything that Markdown omits, so a person decides whether to replace it.
+That Markdown must keep the block of every open ask, and each of its ask blocks must meet the rules for a new document, or Dispatch refuses the upload.
+An agent without `person` scope must keep each answered ask's block too: `409 ANSWERED_ASK_KEPT` refuses an upload that drops one, unless the block index no longer holds that block.
 On `/api/v1`, `500 DOC_SCHEMA` is a server fault, so do not replace the document for it.
 For `DOCUMENT_LOADS`, stop and ask a person what to do rather than trying another rebuild.
 For `DOCUMENT_LIVE` because a room still holds the document, stop and ask a person whether to rebuild after two minutes.
 If the refusal instead says the head moved, read again first because another rebuild may have repaired it.
 While a rebuild is in progress, start no second one, and read the document again after it: it can fail.
 
-When an `INSERT_DOES_NOT_FIT` refusal offers no anchor because block IDs are missing or duplicated, read the document again after it settles those IDs: an anchor cannot safely name such a block.
+When an `INSERT_DOES_NOT_FIT` refusal offers no anchor because block IDs are missing or duplicated, read the document again after it settles those IDs.
 
 ## Closing issues with merged work
 

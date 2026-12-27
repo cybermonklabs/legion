@@ -5,10 +5,10 @@ title: Background loops
 ## Notifications and timers
 
 Do not block in a handler or callback of a process's shared PostgreSQL listener.
-The goroutine that runs them also reads and pings the listener's connection, so a wait delays every notification on every channel of that listener, and a long wait holds off the ping that finds a half-open connection.
+The goroutine that runs them also reads and pings the listener's connection, so a wait in a handler delays every notification on every channel of that listener, and a long wait holds off the ping that finds a half-open connection.
 
 A transaction takes an event's id before it commits, so events do not become visible in the order of their ids.
-A loop that follows the event log with a cursor must read only up to the safe horizon (`events.Horizon`), or it can pass an event that commits later and never read it.
+A loop that follows the event log with a cursor must move it only up to the safe horizon (`events.Horizon`), or it can pass an event that commits later and never read it.
 The horizon is right only if each writer takes its transaction id before its insert draws the event's id, so the migration runner takes one before a transactional migration's first statement.
 The horizon cannot use its fast path while the attempt holds that id; a baseline inserts no event, so its run takes none early.
 

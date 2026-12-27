@@ -11,7 +11,7 @@ On `gcp:Dispatch`, run them from a pod of an `allowedNamespaces` namespace again
 
 1. `bun scripts/e2e/lib/h2-settings.ts https://<dispatch>/` exits 0: the proxy does not advertise [extended CONNECT](/legion/dispatch/server/live-socket-behind-a-proxy/).
 
-2. Run `curl -s https://<dispatch>/healthz` and require `"idempotency_keys":true` before serving traffic: clients retry writes under their keys without asking first, so a build without it can apply a retried write twice.
+2. Once the rollout has ended, run `curl -s https://<dispatch>/healthz` and require `"idempotency_keys":true`: clients retry writes under their keys without asking first, so a build without it can apply a retried write twice.
    A database outage can produce `503` with that field still true; it does not mean the build lacks keyed writes.
 
 3. Run `bun scripts/e2e/lib/dispatch-keyed-comment.ts --url https://<dispatch> --bearer-file <token file> --issue <scratch issue>` while `/api/v1` is enabled.
@@ -32,7 +32,7 @@ On `gcp:Dispatch`, run them from a pod of an `allowedNamespaces` namespace again
    Require its event and exit 0; exit 1 means the probe failed or timed out, and 2 means a usage error.
 
 7. A send across a reload: on the Agents page, open a live agent's row, set the browser offline (the developer tools' Network panel), send a message, and reload the tab, confirming the browser's prompt to leave.
-   Within five minutes set the browser online and open the Agents page again in the same tab.
+   Within five minutes of the send, set the browser online and open the Agents page again in the same tab.
    The message lands: the row shows it once and the agent receives it once.
 
 8. A broadcast across an outage: tick two live agents, set the browser offline and press Send.

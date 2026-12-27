@@ -3,7 +3,7 @@ title: Merge window
 ---
 ## Merge window
 
-Set `DISPATCH_MERGE_WINDOW_APPROVAL_CHECK` and `DISPATCH_MERGE_WINDOW_APPROVAL_APP_ID` before any repository's rules require the approval check they name.
+Set `DISPATCH_MERGE_WINDOW_APPROVAL_CHECK` and `DISPATCH_MERGE_WINDOW_APPROVAL_APP_ID` before any repository's rules require the approval check they name, but not before `DISPATCH_MERGE_WINDOW_REPOS` names a repository: Dispatch then refuses to start.
 
 Before enabling a repository in `DISPATCH_MERGE_WINDOW_REPOS`:
 
@@ -19,14 +19,14 @@ Before enabling a repository in `DISPATCH_MERGE_WINDOW_REPOS`:
 - Grant Contents read, for the conflict worker's fetches, and Pull requests read, for the window's lists of pull requests and changed files, in every repository.
   Reading a team's members needs an organization permission, so the window uses GitHub's `reviewDecision`, which counts team code owners.
 
-Before a ruleset requires `merge-window`, read what a complete read costs in the `dispatch: merge window reconcile pass` line of a repository's first pass.
+Before a ruleset requires `merge-window`, read what a complete read costs in a `dispatch: merge window reconcile pass` line with `complete_reads` above 0 and `failed` 0.
 Its queries, points and time are totals over every repository of the pass; the `dispatch: merge window repository read` line gives the `wall` time of that repository's read, without its reads of changed files.
 A `merge window: answered conflict questions` line of the conflict worker belongs to the `dispatch: merge window pass` line whose `ask_by` equals its `deadline`.
 In the pass line's `requests` field, an empty `installation` means that the client did not know it, and `answer` 0 that no HTTP response came.
 The Envoy App's manifest (`scripts/github-apps/envoy.json`) subscribes to no `repository_ruleset` event, so each repair pass must read the default branch's rules, or the window judges a newly required check by the old ones.
 
-GitHub's push time has whole seconds, so a force push, or a push that creates or deletes the branch, still invalidates the branch's saved file lists when it has the same time as the last recorded push: it can be a replay, or a return to an earlier tip.
-A complete changed-file list becomes eligible for rereading at `windowFileMaxAge` even at an unchanged head and base branch name, because an ordinary base merge can change GitHub's list.
+GitHub's push time has whole seconds, so a force push, or a push that creates or deletes the branch, still invalidates the branch's saved file lists when it has the same time as the last recorded push: it can be a return to an earlier tip.
+A complete changed-file list can be read again from the age `windowFileMaxAge` on, even at an unchanged head and base branch name, because an ordinary base merge can change GitHub's list.
 Keep `windowFileReadTimeout` below `windowFileReadsLeast`, so the first listing ends at its own bound and leaves time for the next pull request.
 Keep `windowPushCommitsWhole` at or below GitHub's [push-payload commit limit](https://docs.github.com/en/webhooks/webhook-events-and-payloads#push): a payload at that limit can omit the commit that changed CODEOWNERS.
 
@@ -37,7 +37,7 @@ So before you return to one, switch the window off:
 
 1. Lift each rule that requires `merge-window` or `merge-bot`: with both off no new head gets either check, and a rule that still requires one blocks it.
 2. Take each merge bot from `land` to `drain`, and wait until nothing of it is in flight ([Merge bot](/legion/dispatch/merge-bot/#configuration)).
-3. Empty `DISPATCH_MERGE_WINDOW_CI_GATE` alone, and wait until the window has removed its `merge-window:held` labels.
+3. Empty `DISPATCH_MERGE_WINDOW_CI_GATE` alone, and wait until the window has removed its `merge-window:held` label from the open pull requests: a closed one keeps it.
 4. Empty `DISPATCH_MERGE_WINDOW_REPOS` and unset the approval-check, queue-cap and merge-bot settings, which Dispatch refuses at startup while the window serves no repository.
 
 Set them again only with a build that heeds invalidations.
@@ -54,14 +54,14 @@ When crossing from a Dispatch build that cannot record or check invalidations, d
 The old writer could otherwise acknowledge an unrecorded invalidation or finish a stale file read after migration.
 
 GitHub counts no approval from an account that cannot write to the repository, but a public repository by default accepts reviews from any account.
-A review event does not say whether its author can write, so an approval counts only after a writers-only read, which waits while a pass holds the lease (`windowPassMost`).
+A review event does not say whether its author can write, so an approval counts only after a writers-only read: a pass's own, or one that waits while a pass holds the lease (`windowPassMost`).
 
 A fork's head branch can share a stack layer's name, so branch-name matching excludes pull requests known to come from forks.
 
 The intake settles a review of a repository outside the window before it decodes it, so that none waits in one of the `intakeMaxAckPending` in-flight slots.
 NATS advances a durable's acknowledgement floor only on subjects that the durable takes, and the stream also carries other lanes.
 A caught-up delivery durable can therefore stay below the stream's last sequence, so the repair pass also takes a bound durable with nothing pending or unacknowledged as caught up.
-The window keys a `mergeable` answer by head and base branch name, not by the base commit, so after a push to the base every answer it holds is GitHub's at the old base.
+The window keys its own `mergeable` answers by head and base branch name, not by the base commit, so after a push to the base each of them is GitHub's at the old base.
 GitHub can answer `mergeable` with `UNKNOWN` while it computes the merges after such a push, so a complete read after it that leaves a pull request unanswered owes more, up to `windowUnknownReads` at that base.
 Only a pull request that the complete read itself wrote counts as unanswered (`mergeable_read_at`): the read can pass over one with no approval, and counting that one would add reads that answer nothing.
 Where many are unanswered, a complete read costs less than owed direct reads, because the open list answers 100 pull requests in a query and a direct read answers 20.
@@ -82,9 +82,9 @@ A read that finds a run still running must not stop the ask for its completion, 
 
 For repositories whose merge bot is enabled, a pass judges a stored body claim by GitHub's `lastEditedAt`, because reviews and comments can advance `updatedAt` without changing the body.
 A pass that reads the whole pull request compares `lastEditedAt` even where the head has not moved, because the event of a body edit can be lost.
-GitHub can name a deleted fork's head repository as null, which is an answer, not an unread repository that needs another request.
+GitHub's answer to a read can name a deleted fork's head repository as null, which is an answer, not an unread repository that needs another request.
 A permanent commit-list refusal can stop ordinary retries but does not complete an already-owed issue-link read.
-A pass reads the attributions already owed before it repairs heads, so it does not read a failed repair a second time.
+A pass reads up to `windowHeadReads` of the attributions already owed before it repairs heads, so it does not read a failed repair a second time.
 An issue link's change and the read it owes commit together, so neither a late head nor a process that stops after the commit loses the read.
 That owed-read statement must not lock a head row: an issue write holds the issue's owner, and a head write locks its row before its owners, so each could wait for the other.
 A link read ends only the generation it selected, so a concurrent link change keeps its own read owed.
@@ -113,7 +113,7 @@ The file removes its migration record in the same transaction as the storage, so
 ### The `merge-window` check run
 
 For readiness in review approval mode, a standing approval counts at later heads as GitHub counts it under rules that neither dismiss stale approvals nor require approval of the last push.
-To have priority outside the queue, a pull request must be ready, belong to no issue in Backlog, and in review mode its approval must be at the head, or at an earlier commit from which only merges of the default branch lead to it.
+To have priority outside the queue, a pull request must be ready, belong to no issue in Backlog, and in review mode an approval of it must be at the head, or at an earlier commit from which only merges of the default branch lead to it.
 Where a rule requires reviews, GitHub holds a writer's request for changes until that writer approves or someone who may dismiss reviews dismisses it.
 
 A queued entry on the default branch can hold a pull request outside the merge queue and outside its stack that would conflict with it, whatever the entry's rank.
@@ -121,17 +121,17 @@ Unless the entry leaves the queue, it normally lands first, and GitHub would onl
 
 GitHub's merge queue takes a stack bottom layer first and queues a layer with the layers below it, so a queue cap must not free a layer before the layers below it.
 While places are short, the cap ranks a head where no pull request has priority after the heads with one that can enter: its success would let it in as soon as it turns ready, ahead of a ready one that waits.
-One check frees every pull request at its head, so a head needs a place for each one that the check would free, unless no place is taken yet.
+One check frees every pull request at its head, so a head can need more than one place, unless no place is taken yet.
 A passing verdict for another pull request at the same head does not show that a pull request's own stack is current, or that its queue place was read under strict head checks.
 A pull request missing either can keep its own verdict.
 While that verdict fails the head's check, the cap usually gives the head no place, since the cap cannot free a head that its own check holds.
-A queue cap does not make a pull request wait whose queue move waits for a read and that the queue record does not name: a failure would stand on a pull request that GitHub may already have queued.
+A queue cap alone does not make a pull request wait whose queue move waits for a read and that the queue record does not name: a failure would stand on a pull request that GitHub may already have queued.
 GitHub answers the queue in pages, so a queue that moves between two of them can be read torn: an order that disagrees with GitHub's positions counts as unread.
 
 GitHub blocks a pull request that conflicts with the default branch until the conflict is resolved, whatever the window has not read about other pull requests.
 So a pull request that nothing holds, with a confirmed base conflict, every conflict question of its run answered and every fact of its own landing read, is published as that conflict, which does not fail the check, rather than as `Not judged`, unless the merge bot's facts are unread or a passing pull request shares its head.
 Only the published verdict changes: the queue cap and the replay of unread facts still count the pull request as not judged.
-On a public repository, issue-link advice must not distinguish a pull request linked to a private project's issue from one with no issue, because the check is public.
+On a public repository, issue-link advice must not say that a pull request belongs to a private project's issue, because the check is public.
 
 A changed pass clears the shared completed input before it posts, and only a complete pass writes it again, so neither a partial pass nor another replica skips a stale verdict.
 An evaluator must run and reach its database and GitHub to replace an existing failure with a success.
@@ -147,7 +147,7 @@ A 408 says only that GitHub could not answer in time, so like a 5xx it leaves th
 `PostsPerMinute` and `PostsPerHour` stay below GitHub's [secondary limits](https://docs.github.com/en/rest/using-the-rest-api/rate-limits-for-the-rest-api#about-secondary-rate-limits) of 80 content-generating requests a minute and 500 an hour.
 A patch of a title or summary outside a merge group or a queue stay uses at most half of each limit, so such patches alone never use up the attempts that a new verdict needs.
 A title or summary on GitHub can therefore be stale while new runs use that half, and name a pull request that no longer holds it.
-Writes held to half of each limit go last, because a refused attempt stops its repository's writes after it, and a new verdict may still use the rest of the limit.
+Writes held to half of each limit go last, because an attempt that a limit refuses stops its repository's writes after it, and a new verdict may still use the rest of the limit.
 A change of the title or summary alone makes no new run where the posted run is confirmed, because the CI settlement of a new run wakes a Legion merger.
 The line of a pull request that waits for a lower layer names no queue length or count, so while it waits for the same layer, a change of the queue's length patches nothing of it.
 While GitHub is unread, a pull request that comes, goes or changes can rewrite the give-way summary at each such head, so such a change alone causes no patch at a head with no queue stay where every pull request gives way.
