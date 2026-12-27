@@ -7,6 +7,7 @@ go_library(
         "event.go",
         "items.go",
         "text.go",
+        "uses.go",
     ],
     importpath = "github.com/sjawhar/legion/daemon/internal/agentsession/event",
     visibility = ["//packages/daemon:__subpackages__"],
@@ -18,7 +19,10 @@ go_library(
 
 go_test(
     name = "event_test",
-    srcs = ["ids_test.go"],
+    srcs = [
+        "ids_test.go",
+        "uses_test.go",
+    ],
     embed = [":event"],
     deps = ["@com_github_google_uuid//:uuid"],
 )
