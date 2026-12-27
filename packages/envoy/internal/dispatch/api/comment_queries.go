@@ -17,6 +17,7 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -40,7 +41,6 @@ func (s *server) listComments(w http.ResponseWriter, r *http.Request) {
 	)
 }
 
-// (refuseThreadPageAtCut).
 func (s *server) answerCommentList(w http.ResponseWriter, r *http.Request, who model.Actor, owner owner, artifactFilter, name string) {
 	var page *threadPage
 	if owner.IssueKey != nil {
@@ -70,6 +70,10 @@ func (s *server) answerCommentList(w http.ResponseWriter, r *http.Request, who m
 			s.writeHandlerError(w, r, err)
 			return
 		}
+		if owner.ArtifactID != nil && !basis.ownerHeld {
+			s.writeHandlerError(w, r, artifactNotFound())
+			return
+		}
 		etag := s.commentListETag(scopeCacheReader(validation, who), owner, artifactFilter, basis, trees, page)
 		if answerNotModified(w, r, etag) {
 			return
@@ -86,6 +90,10 @@ func (s *server) answerCommentList(w http.ResponseWriter, r *http.Request, who m
 		defer func() { _ = tx.Rollback(ctx) }()
 		r = r.WithContext(ctx)
 		basis = current
+		if owner.ArtifactID != nil && !basis.ownerHeld {
+			s.writeHandlerError(w, r, artifactNotFound())
+			return
+		}
 		etag = s.commentListETag(scopeCacheReader(ctx, who), owner, artifactFilter, basis, trees, page)
 		w.Header().Set("ETag", etag)
 		key = listAnswerKeyFor(r, commentListRoute, name, etag)
@@ -153,7 +161,7 @@ func commentListBasisSQL(kind string) string {
 	column, held, created, last := "issue_key", "i.key is not null", "i.created_at", "coalesce(i.last_seq,0)"
 	join := "left join issues i on i.key=$1"
 	if kind == "artifact" {
-		column, held, created, last = "artifact_id", "exists(select from artifacts where id=$1)", "null::timestamptz", "coalesce((select max(seq) from events where artifact_id=$1),0)"
+		column, held, created, last = "artifact_id", "exists(select from artifacts a where a.id=$1 and a.issue_key is null and a.session_id is null and "+access.DocumentClause("a", cacheViewerValue)+")", "null::timestamptz", "coalesce((select max(seq) from events where artifact_id=$1),0)"
 		join = ""
 	}
 	viewer, reader := cacheViewerValue, cacheReaderValue

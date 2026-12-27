@@ -33,8 +33,8 @@ var scopedReaders = []scopedReader{{login: "alice", actor: privateNodeAuthor()},
 // TestEachTextReadNamesItsDocument: every read of the inventory (text_read_inventory_test.go), with
 // and without `Dispatch-Trees: 1`, answers each comment, ask and message it holds, and each
 // document a short document id's 409 lists, with `question_document`, the document refs.ScopeOf
-// answers for the request's reader, under the field placement contract written at the top of that
-// file: a text on the second document names it, a text on a document reserved for its author names
+// answers for the request's reader. A reference link's name tree uses its node's document. A text
+// on the second document names it, a text on a document reserved for its author names
 // it to the author and null to bob, a direct message names null, and a document names itself. Each
 // subtest first proves the answer holds the texts the read is for, by kind and id, and only then
 // judges the member, which must be present (null where there is no document, never left out). A
@@ -80,6 +80,9 @@ func TestEachTextReadNamesItsDocument(t *testing.T) {
 						requireScopedInboxCounts(t, reader, answers[reader.login])
 					} else if read.asOf && read.route == "/api/v2/me/inbox" {
 						requireScopedInboxAtCut(t, reader, answers[reader.login])
+					}
+					if trees && read.route == "/api/v1/issues/{key}/references" && read.form == "incoming disclosure" {
+						requireScopedReferenceNameTrees(t, reader, answers[reader.login])
 					}
 				}
 				for _, kind := range read.kinds {
@@ -140,6 +143,22 @@ func TestEachTextReadNamesItsDocument(t *testing.T) {
 	t.Run("the decisions read's open questions name a spec reserved for its author to its author alone", func(t *testing.T) {
 		requireReservedSpecOpenQuestions(t, rig)
 	})
+}
+
+func requireScopedReferenceNameTrees(t *testing.T, reader scopedReader, answer any) {
+	t.Helper()
+	root, _ := answer.(map[string]any)
+	items, _ := root["items"].([]any)
+	if len(items) == 0 {
+		t.Fatalf("%s's incoming reference disclosure holds no link with a name tree", reader.login)
+	}
+	for index, item := range items {
+		entry, _ := item.(map[string]any)
+		row, _ := entry["row"].(map[string]any)
+		if row["name_tree"] == nil {
+			t.Errorf("%s's incoming reference disclosure link %d carries no name_tree", reader.login, index)
+		}
+	}
 }
 
 func requireScopedInboxCounts(t *testing.T, reader scopedReader, answer any) {
