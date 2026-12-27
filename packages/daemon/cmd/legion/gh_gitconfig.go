@@ -17,14 +17,26 @@ import (
 )
 
 func ghRepoGitConfigRefusal(ctx context.Context, env []string) error {
-	ctx, cancel := context.WithTimeout(ctx, programbound.Of(&ghroute.GitReadBound))
-	defer cancel()
-	cmd := exec.CommandContext(ctx, "git", "config", "--show-origin", "--null", "--get-regexp", `^(http|credential)\.|^include\.path$|^includeif\..*\.path$|^extensions\.worktreeconfig$`)
-	procgroup.Configure(cmd)
-	cmd.Env = append(slices.Clone(env), "LC_ALL=C")
+	args := []string{"config", "--show-origin", "--null", "--get-regexp", `^(http|credential)\.|^include\.path$|^includeif\..*\.path$|^extensions\.worktreeconfig$`}
 	var stdout, stderr bytes.Buffer
-	cmd.Stdout, cmd.Stderr = &stdout, &stderr
-	err := cmd.Run()
+	var err error
+	if ghroute.IsCooperative(ctx) {
+		cmd := exec.Command("git", args...)
+		cmd.Env = append(slices.Clone(env), "LC_ALL=C")
+		cmd.Stdout, cmd.Stderr = &stdout, &stderr
+		cmd.WaitDelay = procgroup.WaitDelayNow()
+		if err = ghroute.RunWaited(ctx, "the read of the repository's git configuration", cmd); errors.As(err, new(*ghroute.NotStarted)) {
+			return err
+		}
+	} else {
+		bounded, cancel := context.WithTimeout(ctx, programbound.Of(&ghroute.GitReadBound))
+		defer cancel()
+		cmd := exec.CommandContext(bounded, "git", args...)
+		procgroup.Configure(cmd)
+		cmd.Env = append(slices.Clone(env), "LC_ALL=C")
+		cmd.Stdout, cmd.Stderr = &stdout, &stderr
+		err = cmd.Run()
+	}
 	if errors.Is(err, exec.ErrWaitDelay) {
 		return fmt.Errorf("cannot read the repository's git configuration: git exited, but something it started still held its output %s later, so what was read may be cut short, and gh's git would read it whole, so it sends nothing", procgroup.WaitDelayNow())
 	}

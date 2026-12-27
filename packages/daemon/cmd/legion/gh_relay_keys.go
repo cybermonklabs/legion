@@ -92,6 +92,7 @@ type ghKeyedWrites struct {
 	stderr       io.Writer
 	ownersDir    string
 	opened       func()
+	deadline     time.Time
 }
 
 func newGhKeyedWrites(env map[string]string, stderr io.Writer) *ghKeyedWrites {
@@ -186,7 +187,9 @@ func (w *ghKeyedWrites) prepare(r *ghRelay, request *http.Request) *ghKeyedWrite
 		return nil
 	}
 	if write.attempt, write.earlier, write.sending, err = w.begin(request.Context(), write.key); err != nil {
-		fmt.Fprintf(r.owner.stderr, "legion gh: the write could not be journaled, so a run of it again after a lost answer may make it twice: %v\n", err)
+		if r.owner.deadline.IsZero() || !errors.Is(request.Context().Err(), context.DeadlineExceeded) {
+			fmt.Fprintf(r.owner.stderr, "legion gh: the write could not be journaled, so a run of it again after a lost answer may make it twice: %v\n", err)
+		}
 		return nil
 	}
 	marked := mark()
@@ -431,7 +434,12 @@ func (k *ghKeyedWrite) answered(ctx context.Context, status int) {
 }
 
 func (k *ghKeyedWrite) settle(ctx context.Context) {
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), ghKeyedJournalBound)
+	var cancel context.CancelFunc
+	if !k.writes.deadline.IsZero() {
+		ctx, cancel = context.WithDeadline(context.WithoutCancel(ctx), k.writes.deadline)
+	} else {
+		ctx, cancel = context.WithTimeout(context.WithoutCancel(ctx), ghKeyedJournalBound)
+	}
 	defer cancel()
 	if err := k.writes.update(ctx, false, func(journal *ghKeyedJournal, _ time.Time) {
 		attempts := journal.Writes[k.key]
@@ -525,7 +533,7 @@ func (w *ghKeyedWrites) update(ctx context.Context, sweep bool, change func(*ghK
 	})
 }
 
-func (k *ghKeyedWrite) recover(r *ghRelay, w http.ResponseWriter, upstream *http.Request) bool {
+func (k *ghKeyedWrite) recover(r *ghRelay, w http.ResponseWriter, upstream *http.Request, answered *bool) bool {
 	if k == nil || !k.earlier {
 		return false
 	}
@@ -539,6 +547,7 @@ func (k *ghKeyedWrite) recover(r *ghRelay, w http.ResponseWriter, upstream *http
 	switch {
 	case status == 0 && k.dispatch != nil:
 		ghKeyedAnswer(w, http.StatusBadGateway, ghUnfoundDispatch(k.attempt.ID))
+		*answered = true
 		k.settle(upstream.Context())
 		return true
 	case status == 0:
@@ -548,6 +557,7 @@ func (k *ghKeyedWrite) recover(r *ghRelay, w http.ResponseWriter, upstream *http
 	k.seen.Reset()
 	k.observe(answer)
 	ghKeyedAnswer(w, status, answer)
+	*answered = true
 	k.answered(upstream.Context(), status)
 	return true
 }
