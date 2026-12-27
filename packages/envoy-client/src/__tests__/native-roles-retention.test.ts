@@ -57,6 +57,7 @@ import {
   PRESENCE,
   PROJECT,
   readPosition,
+  positionWhen,
   requestsAnswered,
   requestsWaiting,
   SOURCE_STREAM,
@@ -1495,6 +1496,11 @@ function receiptLog(standIn: RoleStandIn) {
       } as const;
       await standIn.sendGapFrame(narrow);
       await until("the descriptor (10, 30] shown", () => run.log.length === 1);
+      // A request the cut loses waits on the row's clock, which nothing moves after it.
+      await positionWhen(harness, EIGHT_RECONNECT, "the context activated", (p) => {
+        return p.activated === true;
+      });
+      await requestsAnswered(run.clock, periods);
       const tails = service.requestsOf("tail", EIGHT_RECONNECT).length;
       await run.cut();
       await until(
