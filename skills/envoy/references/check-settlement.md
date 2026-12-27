@@ -31,7 +31,8 @@ A later settlement can carry `superseded_settlement: "true"`. An exact copy can 
   Use `check_runs` when `check_runs_by_app` is absent. A run that does not identify the named App does not prove an App-pinned pass.
   Keep the highest ID for each name and App across every settlement, even one stale by the attempt set.
 - **Know when a head publishes.** At least one check must have a positive run ID; a status alone never causes publication.
-  A legacy check without a positive run ID appears in its status group, and in `failing_checks` if it failed. It is absent from `check_runs`, and the run-level result is then unknown.
+  A legacy check without a positive run ID appears in its status group, and in `failing_checks` if it failed. It is absent from `check_runs` and `check_run_details`, and the run-level result is then unknown.
+  Where the listener's own run list is incomplete, the other runs are listed as unresolved instead and `failing_checks` is empty.
 
 ## Report distinct runs
 

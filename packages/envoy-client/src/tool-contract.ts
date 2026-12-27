@@ -82,6 +82,7 @@ const TOPIC_GUIDE =
   "`run_counts` counts them, `failing_checks` links the current failed ones and `superseded_run_ids` names replaced ones. " +
   "Report all passed only if that list is readable, not empty and holds only `current` runs in the `passed` group. " +
   "If the list is missing, empty or unreadable, the result is unknown. An `unresolved` run makes it incomplete. " +
+  "Keep a run you hold for that commit until a settlement lists its ID or names it in `superseded_run_ids`. " +
   "`check_runs` and the status groups hold one run per name and can hide a failure. " +
   "A `skipped` run did not run on that commit. For each `statuses` context, keep the latest `created_at`. " +
   "Keep a context when the next settlement omits it. " +
