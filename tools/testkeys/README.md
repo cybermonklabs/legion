@@ -40,7 +40,7 @@ A package is a directory from the repository's root: `BUILD_WORKSPACE_DIRECTORY`
 - `keys` prints the key of each test and subtest, or why it has none, and the top-level tests that share state (below).
 - `explain` computes the keys at `-against` (and at `-at`, by default the working tree) and names what changed for each test whose key changed: a setting, the init order or a declaration it reaches.
 - `check` computes the keys from the store and from nothing and fails when they differ.
-- `ci` reads one Bazel Go test target's Build Event Protocol file and test reports, writes a table to the job summary, and stores a candidate pass for each test and subtest that ran and passed. When no test of the target has a key, the report starts by saying so and why.
+- `ci` reads one Bazel Go test target's Build Event Protocol file and test reports, writes a table to the job summary, and stores a candidate pass for each test and subtest that ran and passed. When no test of the target has a key, the report starts by saying so and why. A macro can number test targets as shards are numbered (`x_test_shard_2`) and give each arguments of its own; where the target's arguments do not deal its tests out, the report names such targets and counts none of their results.
 
 `-store` names a directory, or the HTTP address of a bazel-remote cache.
 `keys`, `explain` and `check` read the packages as the go command that runs them builds them, with its `CGO_ENABLED`; `ci` reads them with cgo, as rules_go builds them.
@@ -74,9 +74,20 @@ A map literal, `new` and `make` allocate, so each makes its package's initializa
 - the go command's settings, the Go version, `GOOS`, `GOARCH`, `GOFLAGS`, `GOEXPERIMENT`, the C compilers and `CGO_*` flags among them, without those that only name a place or say how modules are fetched; the build tags, the default `GODEBUG` and the workspace's `go`, `toolchain` and `godebug` lines;
 - where the go command builds C or C-preprocessed assembly, the path and bytes of each header it includes from outside its module and the compiler's own include directories, wherever `-I`, `CPATH` or an absolute path finds it;
 - the path, version and checksum of each module of the binary, with its replacement, our own modules included: `runtime/debug.ReadBuildInfo` shows them to a test. The Go version fixes the standard library's code, and a version with its checksum fixes that of the module cache, so neither is read into a key. A dependency that a `replace` takes from a directory, or that is vendored, is read as our own code;
-- the files that decide how Bazel builds and runs every Go test: `MODULE.bazel` with the files it includes and its lock, `.bazelrc`, `.bazelversion`, every file in `patches`, `bazel/patches`, `bazel/go` and `bazel/sh`, the checker that judges each test's cases (`bazel/casecap/check.go`), and each other `.bzl` file below `bazel` that the Go test macro loads. A patched module or a patched rules_go is therefore never taken for its plain version;
-- in `ci`, the options of the `bazel test` command that can change how a test runs, the linker options that `.bazelrc` or the command gives rules_go (`gc_linkopts`), the link-time values (`x_defs`) that the rules of the test and its libraries set, and what the public test's rule says of the run: the arguments and environment it gives the binary and the programs around it, its deadline, shards, check, the content of its own case caps, services, size, timeout and tags, and any other attribute. What nearly every test says is left out: `size` is `small`, the default case cap, and the wrapper's own variables;
+- the files that decide how Bazel builds and runs every Go test: `MODULE.bazel` with the files it includes and its lock, `.bazelrc`, `.bazelversion`, every file in `patches`, `bazel/patches`, `bazel/go` and `bazel/sh`, the package of the checker that judges each test's cases (the `BUILD.bazel` and the Go files of `bazel/casecap`, without its tests), and each other `.bzl` file below `bazel` that the Go test macro loads. A patched module or a patched rules_go is therefore never taken for its plain version;
+- in `ci`, the options of the `bazel test` command that can change how a test runs, and the linker options that `.bazelrc` or the command gives rules_go (`gc_linkopts`);
+- in `ci`, what the rules of the run say, each attribute with its value under the label of its rule (next paragraph), and the content of each file of the checkout that these rules run or that their arguments and environment name, such as the test's own case caps and the script that sets up its tools;
 - the platform: `LEGION_PLATFORM`, the digest that `setup-bazel` records of the system programs and libraries a test can read outside its declared inputs, libc and the dynamic loader among them.
+
+**One rule holds for every attribute of the rules of the run.**
+These are the public test, the rules between it and the binary, the binary's own rule, and the repository's libraries in the binary.
+A test with services has up to three rules before its binary: `x_test`, which holds the deadline, `x_test_service`, which starts the servers, and `x_test_run`, whose environment names the tools and the memory cap (`bazel/go/test_pipeline.bzl`).
+A shell program that the public test's arguments name, such as its `check`, counts as one of them.
+Each attribute that Bazel writes of such a rule is in one of three lists in `bazel.go`, and an attribute in none of them leaves the binary no key and is named:
+
+- compiled: what the analysis reads and compares with the go command, such as `srcs`, `embedsrcs` and `importpath`;
+- joined: in every key with its value, such as `args`, `env`, `size`, `tags`, `services` and `x_defs`. A size that the rule leaves out is no line, so `size = "small"` never equals Bazel's default, which is `medium`;
+- inert: changes nothing that a key has to show, with the reason beside it, such as `visibility`.
 
 ## When a test has no key
 
@@ -101,17 +112,18 @@ A module dependency, which is otherwise not read:
 The command:
 
 - `GOFLAGS` holds a flag `testkeys` does not know;
-- in `ci`, Bazel compiles other files into a package than the go command lists, or lists them in another order than by name, or one of our own rules embeds a file that is not in the checkout, such as a generated one;
+- in `ci`, Bazel compiles other files into a package than the go command lists, or lists them in another order than by name; it cannot embed a file that the go command embeds, or one of our own rules embeds a file that is not in the checkout, such as a generated one; or the library that a test embeds has another import path than the go command gives it. A file that a rule can embed and the go command does not list, as where the race detector leaves out the source that names it, is in every key by its content instead;
 - in `ci`, the output of cquery leaves open what Bazel builds: a source group or a rule whose files it does not show, a linked rule that is no `go_library`, a dependency that a rule takes in two configurations, or a build option of the test's configuration that neither the command nor the rule's `race` and `gotags` explain, as a transition of another rule can set. The reason names it;
+- in `ci`, the rules from the public test on do not lead to one that runs the binary, or one of them is of a kind that `testkeys` does not know;
 - in `ci`, the cquery ran with other options than the test, so its configuration is not the one the test ran in, or without `--transitions=lite`;
-- in `ci`, one of our own rules sets an attribute that `testkeys` does not model, such as `pure`, `goarch`, `gc_goopts` or a library's own `gotags`, a link-time value from the workspace status, or a `race` that is neither `on` nor `off` on the test rule;
+- in `ci`, one of our own rules sets an attribute that is in no list, such as `pure`, `goarch` or a library's own `gotags`, a compiler option (`gc_goopts`), a link-time value from the workspace status, or a `race` that is none of `on`, `off` and `auto`;
 - in `ci`, the `bazel test` command holds an option or a Starlark flag that `testkeys` does not know, such as `--platforms`, `--config=race` or `--config=memory`, or the Build Event Protocol file does not list the options.
 
 ## What no key shows
 
 - the headers in the C compiler's own include directories, those it searches with no `CPATH` or `*INCLUDE_PATH` variable set, such as `/usr/include` with libc's `stdio.h` and the kernel's `linux/futex.h`, and the compiler itself. In `ci` they are those of the toolchain that `MODULE.bazel` pins, and `MODULE.bazel` is in every key. The Go toolchain's `textflag.h` and `funcdata.h` are fixed by the Go version, and `go_asm.h` is made from the package's own Go code;
 - whether a header exists, which a dependency's `__has_include` can ask without including it;
-- which files a test's `data` lists and what they hold, and the environment and services that it uses when it runs. A fuzz target's seed files under `testdata/fuzz`, the program of a test's `check` and the programs of `bazel/tools` that set up its tools are among them;
+- which files a test's `data` lists and what they hold, and the environment and services that it uses when it runs. A fuzz target's seed files under `testdata/fuzz` are among them, and so are the programs that the rules of the run name by their labels: the tools, `tools/tagged-tests`, which picks the tests of a build tag, and a `check` that is no shell program;
 - source positions and the bytes of the test binary. An edit that only moves lines changes no key, not even that of a test that reads line numbers through `runtime.Caller` or hashes its own binary;
 - the list of tests and examples that `testing.M` holds, which a `TestMain` could read only by reflection into private fields;
 - the state that another test left behind (below);
@@ -145,7 +157,7 @@ The report leaves subtests out: a subtest leaves its state to the tests after it
 
 ## Captured Bazel output
 
-The tests of `ci` read what Bazel wrote for three targets of this repository, in `testdata/bazel`, and a test that needs another build edits a copy.
+The tests of `ci` read what Bazel wrote for six targets of this repository, in `testdata/bazel`, and a test that needs another build edits a copy.
 `testdata/bazel/capture.sh` made the files and refreshes them; it says when to run it again, and it needs Bazel, so an agent runs it in a build Job.
 A new option of CI's `bazel test`, in `.bazelrc`, `setup-bazel` or the two workflows that run it, needs no capture: a test reads those files and fails until `ci.go` lists the option.
 

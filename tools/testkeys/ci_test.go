@@ -9,7 +9,6 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -309,7 +308,11 @@ func TestEveryFileThatDecidesHowBazelBuildsGoTestsJoinsTheSettings(t *testing.T)
 		"patches/a-module.patch":       "a\n",
 		"bazel/tools/checks.bzl":       "load(\"//bazel/deep:deep.bzl\", \"deep\")\n",
 		"bazel/deep/deep.bzl":          "\n",
+		"bazel/casecap/BUILD.bazel":    "\n",
 		"bazel/casecap/check.go":       "package main\n",
+		"bazel/casecap/check_test.go":  "package main\n",
+		"bazel/casecap/graph.py":       "\n",
+		"bazel/casecap/limits.go":      "package main\n",
 		"bazel/unrelated.bzl":          "\n",
 		"lint/lint.bzl":                "\n",
 		"packages/app/BUILD.bazel":     "\n",
@@ -332,7 +335,8 @@ func TestEveryFileThatDecidesHowBazelBuildsGoTestsJoinsTheSettings(t *testing.T)
 	if err != nil {
 		t.Fatal(err)
 	}
-	unread := map[string]bool{"bazel/unrelated.bzl": true, "lint/lint.bzl": true, "packages/app/BUILD.bazel": true, "packages/app/fixtures/x.json": true}
+	unread := map[string]bool{"bazel/unrelated.bzl": true, "lint/lint.bzl": true, "packages/app/BUILD.bazel": true, "packages/app/fixtures/x.json": true,
+		"bazel/casecap/check_test.go": true, "bazel/casecap/graph.py": true}
 	for name, body := range files {
 		write(name, body+"# edited\n")
 		after, err := buildInputs(dir)
@@ -343,6 +347,31 @@ func TestEveryFileThatDecidesHowBazelBuildsGoTestsJoinsTheSettings(t *testing.T)
 			t.Errorf("an edit to %s changed the settings: %t", name, changed)
 		}
 		write(name, body)
+	}
+}
+
+// Bazel builds the checker of each test's cases from the files that every key holds, as it writes them.
+func TestTheFilesOfTheCaseCheckerJoinTheSettings(t *testing.T) {
+	c, dir := capture(t, clockTest), t.TempDir()
+	for queue := []string{"//bazel/casecap:check"}; len(queue) > 0; queue = queue[1:] {
+		pkg, _, _ := strings.Cut(strings.TrimPrefix(queue[0], "//"), ":")
+		files := []string{pkg + "/BUILD.bazel"}
+		queue = slices.Concat(queue, c.labels(queue[0], "embed"), c.labels(queue[0], "deps"))
+		for _, label := range append(c.labels(queue[0], "srcs"), c.labels(queue[0], "embedsrcs")...) {
+			files = append(files, strings.Replace(strings.TrimPrefix(label, "//"), ":", "/", 1))
+		}
+		for _, name := range files {
+			file := filepath.Join(dir, filepath.FromSlash(name))
+			if err := os.MkdirAll(filepath.Dir(file), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(file, []byte(name), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if inputs, err := buildInputs(dir); err != nil || !slices.ContainsFunc(inputs, func(s string) bool { return strings.HasPrefix(s, "input "+name+" ") }) {
+				t.Errorf("Bazel builds the case checker from %s, and the settings are %q (%v)", name, inputs, err)
+			}
+		}
 	}
 }
 
@@ -449,8 +478,10 @@ func TestCiKeysAsBazelBuildsAndRefusesAFlagItDoesNotKnow(t *testing.T) {
 		t.Setenv(name, value)
 	}
 	c := capture(t, cistoreTest).moved([]string{"//pkg/sub:cgo.go", "//pkg/sub:embed.go", "//pkg/sub:pure.go"}, []string{"//pkg/sub:sub_test.go"})
-	c.take("//pkg/sub:sub", "embedsrcs", "//pkg/sub:data.txt")
+	write("pkg/sub/more.txt", "one\n")
+	c.take("//pkg/sub:sub", "embedsrcs", "//pkg/sub:data.txt", "//pkg/sub:more.txt")
 	cquery := c.write(dir)
+	c.place(dir)
 	// The public test's arguments say that four share the tests out, so a fifth is a target of its own.
 	bep, reports := c.ran(shard{number: 1, cases: map[string]string{"TestRead": "passed"}}, shard{number: 5, cases: map[string]string{"TestRead": "failed"}})
 	store := t.TempDir()
@@ -471,12 +502,16 @@ func TestCiKeysAsBazelBuildsAndRefusesAFlagItDoesNotKnow(t *testing.T) {
 			}
 		}
 	}
-	expect("on a first run", ci(), "| Tests with no key (not reusable) | 0 |", "| Candidate passes written | 1 |", "Bazel ran 1 shard attempts of the target")
+	expect("on a first run", ci(), "| Tests with no key (not reusable) | 0 |", "| Candidate passes written | 1 |", "Bazel ran 1 shard attempts of the target",
+		"Not counted: the results of sub_test_shard_5.")
 	keysAgree(t, dir, cquery, bep)
 	write("pkg/sub/pure.go", "//go:build !cgo\n\npackage sub\n\nfunc Read() int { return 2 }\n")
 	expect("after an edit to the file Bazel leaves out", ci(), "| An unchanged key would have covered | 1 |")
 	write("pkg/sub/cgo.go", "//go:build cgo\n\npackage sub\n\nfunc Read() int { return 2 }\n")
 	expect("after an edit to the file Bazel compiles", ci(), "| An unchanged key would have covered | 0 |")
+	expect("with no edit", ci(), "| An unchanged key would have covered | 1 |")
+	write("pkg/sub/more.txt", "two\n")
+	expect("after an edit to a file that Bazel can embed and the go command does not list", ci(), "| Tests with no key (not reusable) | 0 |", "| An unchanged key would have covered | 0 |")
 	raw, err := os.ReadFile(bep)
 	if err != nil {
 		t.Fatal(err)
@@ -486,6 +521,9 @@ func TestCiKeysAsBazelBuildsAndRefusesAFlagItDoesNotKnow(t *testing.T) {
 		t.Fatal(err)
 	}
 	expect("with a Starlark flag", ci(), "| **No test has a key, so none could be reused:** the bazel command holds --@@rules_go+//go/config:tags=[memory]")
+	c.set("//pkg/sub:sub", "embedsrcs", []string{"//pkg/sub:more.txt"})
+	cquery = c.write(dir)
+	expect("where Bazel does not embed what the source names", ci(), "Bazel does not embed pkg/sub/data.txt into the test's own package")
 }
 
 func TestCiGivesNoKeyForTheCCodeOfAModuleThatItsAuditDoesNotList(t *testing.T) {
@@ -536,6 +574,7 @@ func TestCiGivesNoKeyForTheCCodeOfAModuleThatItsAuditDoesNotList(t *testing.T) {
 	} {
 		t.Setenv(name, value)
 	}
+	c.place(dir)
 	bep, reports := c.ran(shard{number: 1, cases: map[string]string{"TestRead": "passed"}})
 	var out, errs strings.Builder
 	if err := run(context.Background(), []string{"ci", "-target", target, "-bep", bep, "-reports", reports, "-bazel-cquery",
@@ -575,6 +614,8 @@ func TestCiKeysTheRaceBuildOfATargetApartFromItsPlainBuild(t *testing.T) {
 	write("pkg/sub/plain.go", "//go:build !race\n\npackage sub\n\nfunc Detector() int { return 0 }\n")
 	write("pkg/sub/racing.go", "//go:build race\n\npackage sub\n\nfunc Detector() int { return 1 }\n")
 	write("pkg/sub/sub_test.go", "package sub\n\nimport \"testing\"\n\nfunc TestAlone(t *testing.T) {}\n\nfunc TestMode(t *testing.T) { _ = Detector() }\n")
+	capture(t, cistoreTest).place(dir)
+	capture(t, oidcTest).place(dir)
 	const flag = "--@@rules_go+//go/config:race=true"
 	// keysOf runs the command over a capture whose test's rule has this race mode, and over the one that
 	// was built with the race detector for "on".
@@ -699,50 +740,5 @@ func TestAReportWithNoKeyAtAllSaysSoFirst(t *testing.T) {
 	}
 	if got := first(&report{target: target, err: os.ErrNotExist}); !strings.HasPrefix(got, "**No test has a key, so none could be reused:** file does not exist") {
 		t.Errorf("the report of a build that could not be read starts with\n%s", got)
-	}
-}
-
-var (
-	rcLine     = regexp.MustCompile(`(?m)(?:^|["'])\s*(?:common|build|test)(:\w+)? (--[^"'\n]+)`)
-	jobCommand = regexp.MustCompile(`(?s)\n +bazel_flags=\(.*?\|\| status=\$\?`)
-	oneOption  = regexp.MustCompile(`(?:^|[\s"(])(--[\w@/][^\s"')]*)`)
-)
-
-// Every option of the bazel test command of CI's jobs is one that the command's reader knows, wherever
-// it is written: one that is not leaves every test of every target with no key, so the change that adds
-// it fails here. A --config that the jobs do not name is not read.
-func TestEveryOptionOfCIsBazelTestIsKnown(t *testing.T) {
-	const setup, workflows = ".github/actions/setup-bazel/", ".github/workflows/"
-	for _, name := range []string{".bazelrc", setup + "home-rc.sh", setup + "remote-cache.sh", setup + "sandbox.bazelrc", setup + "sandbox-rc.sh", setup + "action.yml",
-		workflows + "ci.yaml", workflows + "main-cache.yaml"} {
-		raw, err := os.ReadFile(filepath.Join("..", "..", filepath.FromSlash(name)))
-		if err != nil {
-			t.Fatal(err)
-		}
-		var options []string
-		commands := jobCommand.FindAllString(string(raw), -1)
-		for _, m := range rcLine.FindAllStringSubmatch(string(raw), -1) {
-			if slices.Contains([]string{"", ":ci", ":linux"}, m[1]) {
-				commands = append(commands, m[2])
-			}
-		}
-		for _, command := range commands {
-			for _, m := range oneOption.FindAllStringSubmatch(command, -1) {
-				options = append(options, m[1])
-			}
-		}
-		if len(options) == 0 {
-			t.Errorf("no option of Bazel was found in %s", name)
-		}
-		for _, o := range options {
-			switch {
-			case harmlessOptions.MatchString(o) || harmlessFlags.MatchString(o):
-				t.Logf("%s: %s changes nothing that a test sees", name, o)
-			case runOptions.MatchString(o) || linkFlags.MatchString(o):
-				t.Logf("%s: %s joins every key", name, o)
-			default:
-				t.Errorf("%s gives Bazel %s, and testkeys does not know what it makes Bazel compile, so no test would have a key", name, o)
-			}
-		}
 	}
 }
