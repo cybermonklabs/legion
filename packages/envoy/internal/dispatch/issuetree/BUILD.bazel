@@ -1,4 +1,6 @@
-load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
+
+_FIXTURE_BOUNDS = ["TestTreeProductionFixtureBounds"]
 
 go_library(
     name = "issuetree",
@@ -32,12 +34,18 @@ go_test(
         "page_test.go",
         "source_selection_test.go",
     ],
+    args = [
+        "-test.skip",
+        anchored(_FIXTURE_BOUNDS),
+    ],  # keep
     data = [
         "//:go_work",  # keep
         "//packages/envoy/internal/dispatch/store:files_migrations_any",  # keep
     ],
+    deadline = 55,  # keep
     embed = [":issuetree"],
     services = ["postgres"],
+    shared_inner = True,  # keep
     deps = [
         "//packages/envoy/internal/dispatch/displaymodel",
         "//packages/envoy/internal/dispatch/graphstore",
@@ -50,4 +58,17 @@ go_test(
         "//packages/envoy/internal/dispatch/versions",
         "@com_github_jackc_pgx_v5//:pgx",
     ],
+)
+
+# keep
+go_test_part(
+    name = "issuetree_fixture_bounds_test",
+    size = "small",
+    of = "issuetree_test",
+    args = [
+        "-test.run",
+        anchored(_FIXTURE_BOUNDS),
+    ],
+    shared = True,
+    tags = ["cpu:3"],
 )
