@@ -67,6 +67,8 @@ func (s *Store) requestRead(ctx context.Context, head contracts.CIHead) (bool, e
 	return err == nil, err
 }
 
+// ReadRequests answers the read requests the bucket holds now, one for each head whose record a
+// writer asked to be read again. It answers an error when the watch ends before it has them all.
 func (w *Writer) ReadRequests(ctx context.Context) ([]contracts.CIReadRequest, error) {
 	ctx, cancel := w.store.clock.WithTimeout(ctx, RecordWait)
 	defer cancel()
