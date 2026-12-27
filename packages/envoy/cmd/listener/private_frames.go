@@ -168,7 +168,7 @@ func privateFrameProjects(sessionID string, msg bus.SessionMessage) (named []str
 	case placed || delivery == nil:
 		return nil, withheldDispatchProjectUnread, issue
 	}
-	direct, err := dispatchDirectMessage(event, delivery, sessionID)
+	direct, err := dispatchDirectFrame(event, delivery, sessionID)
 	switch {
 	case err != nil:
 		return nil, frameKeyWithheld(err).reason, issue
