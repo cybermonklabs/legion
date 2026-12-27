@@ -1789,6 +1789,44 @@ describe("executeDispatchTool", () => {
     );
   });
 
+  test("a bare --reply-to to a direct post answers its newest attempt that went to the calling session", async () => {
+    const attempts = (...sessions: readonly (string | null)[]) => ({
+      deliveries: sessions.map((session, index) => ({ attempt: index + 1, session_id: session })),
+    });
+    const root = commentAt("root-1", {}, attempts("ses_reader", "ses_reader", "ses_reader"));
+    for (const [read, attempt] of [
+      [{ comment: commentAt(NAMED_COMMENT, {}, attempts(null, "ses_reader")) }, 2],
+      [{ comment: commentAt(NAMED_COMMENT, {}, attempts(null, "ses_reader", "ses_other")) }, 2],
+      [{ comment: commentAt(NAMED_COMMENT, {}, attempts(null, "ses_other")) }, 1],
+      [{ comment: root, replies: [commentAt(NAMED_COMMENT, {}, attempts(null, "ses_reader"))] }, 2],
+    ] as const) {
+      const dispatch = recordingDispatch((method) =>
+        method === "GET"
+          ? response({ replies: [], ...read })
+          : response(directAnswer("On it."), 201)
+      );
+
+      await sessionCall("dispatch_comment", bareReply("On it."), dispatch.fetchImpl);
+
+      expect(dispatch.calls.at(-1)).toMatchObject({
+        path: `/api/v1/comments/${NAMED_COMMENT}/direct-replies?follow_up=true`,
+        body: { attempt },
+      });
+    }
+  });
+
+  test("a bare --reply-to reports the answer posted though Dispatch stores its line ends as \\n", async () => {
+    const dispatch = directPostAnswering(() => response(directAnswer("Checked.\nAll fine."), 201));
+
+    const result = await sessionCall(
+      "dispatch_comment",
+      bareReply("Checked.\r\nAll fine."),
+      dispatch.fetchImpl
+    );
+
+    expect(result.details).toEqual({ comment: "reply-1", reply_to: NAMED_COMMENT, posted: true });
+  });
+
   test("a bare --reply-to names the reply a follow-up is threaded under", async () => {
     const dispatch = directPostAnswering(() =>
       response(directAnswer("Done.", { id: "reply-2", answers: "reply-1" }), 201)

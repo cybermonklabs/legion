@@ -2186,7 +2186,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     held: DeliveryClaim,
     person: string,
     delivery: DispatchDelivery
-  ): Promise<{ readonly body: string } | undefined> => {
+  ): Promise<WholeBody | undefined> => {
     const session = owner.sessionID;
     const sendAgain = (refusal: RefusalClass): undefined => {
       owner.waitingHandoffs.delete(held);
@@ -2272,7 +2272,8 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     ) {
       return sendAgain("startup_deferral");
     }
-    return { body: stored.body };
+    const { body, edited_at: editedAt } = stored;
+    return editedAt == null ? { body } : { body, editedAt };
   };
 
   const createRelayDeliveryClaim = (
@@ -2393,7 +2394,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
           rendered.delivery
         );
         if (checked === undefined) return;
-        rendered = renderFrame(raw, session, subject, { body: checked.body });
+        rendered = renderFrame(raw, session, subject, checked);
       }
       let accepted: AcceptedUserTurnDelivery | undefined;
       let withdrawnPost: string | undefined;

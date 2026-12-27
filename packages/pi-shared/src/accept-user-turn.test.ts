@@ -696,7 +696,7 @@ describe("a person's direct post", () => {
   });
 
   // If this test fails because it is brittle, delete it.
-  test("a retained take that lost its answer stays pending when the frame comes again and finds no route, and is the turn once the route answers", async () => {
+  test("a retained take that lost its answer stays pending when the frame comes again and finds no route, though the session forgot the attempt, and is the turn once the route answers", async () => {
     const storedAt = "2026-12-03T04:05:06.123456789Z";
     let kept: RetainedUserTurnRequest | undefined;
     let forgotten = 0;
@@ -713,9 +713,9 @@ describe("a person's direct post", () => {
     let answer: () => Response = connectionLost;
     const { dispatch, sent } = wire(() => answer());
     const session = host({ dispatch });
-    const frameComes = (elapsedMs: number) =>
+    const frameComes = (elapsedMs: number, taker = session) =>
       acceptUserTurn({
-        ...session,
+        ...taker,
         frame: { storedAt, receivedAtMonotonicMs: performance.now() - elapsedMs },
         rendered: renderInbound(personPosts("Ship it?"), SESSION, DIRECT),
         retained,
@@ -731,6 +731,8 @@ describe("a person's direct post", () => {
 
     answer = noRoute;
     await expect(frameComes(500)).rejects.toBeInstanceOf(DispatchNoRouteError);
+    expect(kept).toBe(first);
+    await expect(frameComes(700, host({ dispatch }))).rejects.toBeInstanceOf(DispatchNoRouteError);
     expect(kept).toBe(first);
 
     answer = () =>

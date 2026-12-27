@@ -1348,8 +1348,7 @@ function configProblem(value: unknown): string | undefined {
     if (strays.length > 0)
       return `${strays.map((key) => JSON.stringify(key)).join(", ")} ${strays.length === 1 ? "is no field" : "are no fields"} of ${name}, which takes ${fields.join(", ")}.`;
     if (
-      entry.requiredStringFields !== undefined &&
-      entry.requiredStringFields.some(
+      entry.requiredStringFields?.some(
         (field) => typeof (parsed as Record<string, unknown>)[field] !== "string"
       )
     )
@@ -1663,6 +1662,7 @@ export const dispatchToolSpecs = /* @__PURE__ */ lazyToolSpecs(() => [
       "Use --issue for an issue, --project with --artifact for a project document, or --ref to name the issue or document. " +
       "If you omit all three selectors, the command uses LEGION_ISSUE. Explicit selectors must agree. " +
       "With none of them, --reply-to <id> with a whole comment ID posts in that comment's conversation instead, including a direct conversation. " +
+      "An answer in a direct conversation reaches that conversation alone: its links notify nobody, and it takes no mentions. " +
       WRITE_REFUSAL_RETRY,
     arguments: (z) => ({
       issue: z.string().describe(ISSUE_REFERENCE).optional(),

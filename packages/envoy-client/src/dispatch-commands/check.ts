@@ -222,7 +222,7 @@ function argumentProblems(tool: string, args: ToolArguments): string[] {
       const comment = optionalString(args, "comment");
       if (comment !== undefined && normalizeUUID(comment) === undefined) {
         problems.push(
-          "comment must be a full comment id (uuid): a direct conversation belongs to no issue a prefix could be resolved on"
+          "comment must be a full comment id (uuid): a direct conversation belongs to no issue a prefix could be resolved on. Pass a dispatch:// comment reference with --ref"
         );
       }
       const historyRef =
@@ -616,7 +616,11 @@ export async function resolveOwnerArguments(
   }
   const legionIssue = (context.env ?? process.env).LEGION_ISSUE;
   if (!legionIssue) {
-    problems.push(ownerRequiredProblem);
+    problems.push(
+      tool === "dispatch_comment" && typeof replyTo === "string"
+        ? `${ownerRequiredProblem}, or give reply_to a whole comment id, which needs neither`
+        : ownerRequiredProblem
+    );
     return { args, ref, owner: null, ownerMissing: true };
   }
   if (nativeIssueKeyPattern.test(legionIssue) || externalIssueRefPattern.test(legionIssue)) {

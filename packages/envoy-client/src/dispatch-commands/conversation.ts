@@ -419,31 +419,49 @@ export async function commentCommand(context: CommandContext): Promise<DispatchT
   const parent = await replyParent(context, named);
   return parent.kind === "owned"
     ? ownedComment(context, parent.owner, parent.artifact)
-    : directReplyCommand(context, named);
+    : directReplyCommand(context, named, parent.attempt);
+}
+
+/** Whether `reply` is the text sent as `body`, whose line ends Dispatch can store as `\n`. */
+function holdsText(reply: { readonly body: string }, body: string): boolean {
+  const lines = (text: string): string => text.replace(/\r\n?/g, "\n");
+  return lines(reply.body) === lines(body);
 }
 
 type ReplyParent =
   | { readonly kind: "owned"; readonly owner: Owner; readonly artifact?: string }
-  | { readonly kind: "direct" };
+  | { readonly kind: "direct"; readonly attempt: number };
+
+/** The newest attempt of `post` that went to `session`: Dispatch takes an answer to an attempt from
+ *  the session it went to alone, and one that failed before it reached a session names none. */
+function attemptFor(post: Comment | undefined, session: string): number {
+  const own = (post?.deliveries ?? []).filter((delivery) => delivery.session_id === session);
+  return Math.max(1, ...own.map((delivery) => delivery.attempt));
+}
 
 async function replyParent(context: CommandContext, id: string): Promise<ReplyParent> {
   const { client, hostSession } = context;
   let parent: Comment;
+  let named: Comment | undefined;
   try {
-    parent = (await client.getComment(id, {}, undefined, hostSession || undefined)).comment;
+    const read = await client.getComment(id, {}, undefined, hostSession || undefined);
+    parent = read.comment;
+    named = [parent, ...(read.replies ?? [])].find((post) => post.id === id);
   } catch (error) {
     if (
       (dispatchAnswered(error, 403) && error.code === "THREAD_FORBIDDEN") ||
       (dispatchAnswered(error, 400) && error.code === "SESSION_REQUIRED")
     ) {
-      return { kind: "direct" };
+      return { kind: "direct", attempt: 1 };
     }
     throw refuseMissingPost(error, { kind: "comment", id });
   }
   if (parent.issue_key !== null) {
     return { kind: "owned", owner: { kind: "issue", issue: parent.issue_key } };
   }
-  if (parent.artifact_id === null) return { kind: "direct" };
+  if (parent.artifact_id === null) {
+    return { kind: "direct", attempt: attemptFor(named, hostSession) };
+  }
   const artifact = await client.getArtifact(parent.artifact_id);
   return {
     kind: "owned",
@@ -457,7 +475,8 @@ const ANSWERS_FOR_ITS_SESSION =
 
 async function directReplyCommand(
   context: CommandContext,
-  id: string
+  id: string,
+  attempt: number
 ): Promise<DispatchToolResult> {
   const { args, client, actor, input, postWithPictures, hostSession } = context;
   if (!hostSession) {
@@ -472,7 +491,7 @@ async function directReplyCommand(
     client.agentArtifact(hostSession, upload)
   );
   const reply = await client
-    .directReply(id, { body, attempt: 1, actor }, { followUp: true })
+    .directReply(id, { body, attempt, actor }, { followUp: true })
     .catch((error: unknown) => {
       throw dispatchAnswered(error, 403) && error.code === "REPLY_FORBIDDEN"
         ? refusalWithCode(
@@ -481,7 +500,7 @@ async function directReplyCommand(
           )
         : error;
     });
-  if (reply.duplicate === true && reply.body === body) {
+  if (reply.duplicate === true && holdsText(reply, body)) {
     return withWriteRecipients(
       {
         text:
@@ -492,7 +511,7 @@ async function directReplyCommand(
       reply
     );
   }
-  if (reply.body !== body) {
+  if (!holdsText(reply, body)) {
     return withWriteRecipients(
       {
         text:
@@ -695,7 +714,7 @@ export async function messageCommand(context: CommandContext): Promise<DispatchT
       { body, attempt: 1, actor },
       { followUp: true }
     );
-    if (reply.duplicate === true && reply.body === body) {
+    if (reply.duplicate === true && holdsText(reply, body)) {
       return withWriteRecipients(
         {
           text:
@@ -706,7 +725,7 @@ export async function messageCommand(context: CommandContext): Promise<DispatchT
         reply
       );
     }
-    if (reply.body !== body) {
+    if (!holdsText(reply, body)) {
       return withWriteRecipients(
         {
           text:

@@ -104,7 +104,7 @@ describe.skipIf(!dispatchStackEnabled)(
           author: { kind: "session", id: SESSION },
         },
       ]);
-    }, 120_000);
+    });
 
     test("dispatch read --comment prints an issue comment's thread", async () => {
       const issue = await createIssue(PROJECT, "Say when the deploy is done");
@@ -125,7 +125,7 @@ describe.skipIf(!dispatchStackEnabled)(
       expect(read.stdout).toContain("Body: Is the deploy done?");
       expect(read.stdout).toContain(`· session ${SESSION}`);
       expect(read.stdout).toContain("Body: Done at noon.");
-    }, 120_000);
+    });
 
     test("a message's id names no comment, to a bare --reply-to or to read --comment", async () => {
       const issue = await createIssue(PROJECT, "Keep a message a message");
@@ -141,6 +141,6 @@ describe.skipIf(!dispatchStackEnabled)(
         expect(refused.stdout).toContain(`this Dispatch holds no comment ${message}`);
       }
       expect(await asPerson<unknown[]>("GET", `/api/v1/issues/${issue.key}/comments`)).toEqual([]);
-    }, 120_000);
+    });
   }
 );
