@@ -1,5 +1,7 @@
 import { expect, test } from "bun:test";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, screen } from "@testing-library/react";
+import { MemoryRouter } from "react-router-dom";
 
 import type { Actor, MessageDelivery } from "../../api/types";
 import { deliveryAttempts } from "../agents/attempts";
@@ -23,36 +25,41 @@ const stored = {
   state: "sent",
 };
 
-const shown = { ...stored, error_session_id: null, shown_as_comment: true };
+const shown = { ...stored, shown_as_comment: true };
+const fromAnOlderServer = {
+  ...stored,
+  error_session_id: undefined,
+  shown_as_comment: undefined,
+};
 
 function card(rows: readonly object[], answeredBy?: Actor) {
   return (
-    <ul>
-      <TargetedMessageCard
-        answeredBy={answeredBy}
-        body={<p>Is the second part ready?</p>}
-        capabilities={{ judged: ["aside", "btw", "steer"] }}
-        deleted={null}
-        deliveries={deliveryAttempts(rows as MessageDelivery[], "planner", "session:s1")}
-        header={null}
-        onRetry={() => {}}
-        targetName="planner"
-        turnID="turn-1"
-      />
-    </ul>
+    <MemoryRouter future={{ v7_relativeSplatPath: true, v7_startTransition: true }}>
+      <QueryClientProvider client={new QueryClient()}>
+        <ul>
+          <TargetedMessageCard
+            answeredBy={answeredBy}
+            body={<p>Is the second part ready?</p>}
+            capabilities={{ judged: ["aside", "btw", "steer"] }}
+            deleted={null}
+            deliveries={deliveryAttempts(rows as MessageDelivery[], "planner", "session:s1")}
+            header={null}
+            onRetry={() => {}}
+            targetName="planner"
+            turnID="turn-1"
+          />
+        </ul>
+      </QueryClientProvider>
+    </MemoryRouter>
   );
 }
 
 test.each([
   ["a sent attempt", [shown], 1],
   ["a repeat of a shown one", [shown, { ...shown, attempt: 2, duplicate: true }], 2],
-  [
-    "an earlier attempt before a Send",
-    [shown, { ...stored, attempt: 2, delivery: "steer", shown_as_comment: false }],
-    1,
-  ],
+  ["an earlier attempt before a Send", [shown, { ...stored, attempt: 2, delivery: "steer" }], 1],
   ["an attempt that was not shown so", [{ ...shown, shown_as_comment: false }], 0],
-  ["an attempt of an older server", [stored], 0],
+  ["an attempt of an older server", [fromAnOlderServer], 0],
   ["an attempt with an answer", [{ ...shown, reply_id: "reply-1" }], 0],
   ["a failed attempt", [{ ...shown, error: "project_not_held", state: "failed" }], 0],
   ["a queued attempt", [{ ...shown, state: "queued" }], 0],

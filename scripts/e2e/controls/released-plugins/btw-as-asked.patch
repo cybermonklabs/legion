@@ -1,0 +1,11 @@
+--- a/packages/envoy/cmd/listener/session_hand_on.go
++++ b/packages/envoy/cmd/listener/session_hand_on.go
+@@ -37,7 +37,7 @@
+ 		return stored, err
+ 	case marked && send.Retry:
+ 		return rewriteFrame(stored, map[string]string{"event_id": send.EventID, "dedupe_key": send.RetryKey})
+-	case marked && send.Mode == "btw":
++	case marked && send.Mode == "btw" && len(item.Payload) == 0:
+ 		event, err := framedEvent(item.Payload)
+ 		if err != nil {
+ 			return stored, err
