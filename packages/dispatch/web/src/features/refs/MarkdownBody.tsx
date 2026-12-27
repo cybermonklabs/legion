@@ -5,7 +5,6 @@ import { createPortal } from "react-dom";
 
 import type { DisplayTree } from "../../api/types";
 import { useNamedScrollers } from "../../components/scroll-box-names";
-import { INBOX_OPEN_PAINTED_HOLDERS } from "../../lib/inbox-open-end";
 import { useInboxOpenElementTiming } from "../../lib/inbox-open-paint";
 import { INBOX_OPEN_BODY_ATTRIBUTE } from "../../lib/timing-contract";
 import { ItemChip } from "./ItemChip";
@@ -62,13 +61,7 @@ export function markFirstTextBlock(root: HTMLElement, marker: string | null): vo
   }
 }
 
-export function tagHolders(built: Node, identifier: string | undefined): void {
-  if (identifier === undefined || !(built instanceof Element)) return;
-  if (built.matches(INBOX_OPEN_PAINTED_HOLDERS)) built.setAttribute("elementtiming", identifier);
-  for (const holder of built.querySelectorAll(INBOX_OPEN_PAINTED_HOLDERS)) {
-    holder.setAttribute("elementtiming", identifier);
-  }
-}
+export function tagHolders(_built: Node, _identifier: string | undefined): void {}
 
 const paintBlock: PaintMarkdown = (
   element,
