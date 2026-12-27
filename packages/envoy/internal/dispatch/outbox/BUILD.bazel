@@ -100,6 +100,7 @@ go_test(
         "attempt_test.go",
         "claim_test.go",
         "controller_feed_test.go",
+        "controller_wake_test.go",
         "copy_rule_snapshot_test.go",
         "core_denied_test.go",
         "delivery_intents_copy_decision_test.go",

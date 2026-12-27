@@ -40,7 +40,8 @@ body: |-
   The kept-lane, cursor, stream identity, role claim and holder reads use that connection too,
   so a lost or silent outbox connection releases the publisher hold even while the server's
   shared connection stays up. The controller-claims bucket watch and the API's role reads
-  remain on the shared connection.
+  remain on the shared connection; a watch that ends, as when that connection is closed and
+  replaced, starts again within about a second and wakes the feeds of the claims it finds.
   `/healthz` and `/readyz` read that outcome directly, with no cache: a confirmed subscription is
   ready and a refused one is not, and before any outcome has settled a subscription sent and not
   yet confirmed is not ready and one not yet sent is ready, so a Dispatch started while NATS is
@@ -80,8 +81,8 @@ body: |-
   off a send whose wait timed out after the stop. A send marked `bus.ErrUnsent` stays out of the
   `sent` count and the `first_id` to `last_id` range of the pass's log line. A window's own refusal
   releases it unsent; another pre-write refusal still counts a failure and backs its event off.
-  Behind a lost relay, a later intent that completed without sending no longer inflates that pass's
-  sent count or ID range; its destination still completes. Batch-capability evidence takes its order
+  An intent that completed without sending, or whose relay failed before it sent, no longer inflates
+  its pass's sent count or ID range; the completed one's destination still completes. Batch-capability evidence takes its order
   when the bus reads the server's refusal or successful commit, before later windows can overtake it.
   The next scan sends under the same message id, so the stream drops the repeat within its 72-hour
   duplicate window, except a role forward whose role has a new holder by then: it goes to the new

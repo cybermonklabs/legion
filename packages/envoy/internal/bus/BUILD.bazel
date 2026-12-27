@@ -358,6 +358,7 @@ go_test(
         "takeover_resend_test.go",
         "update_stream_loss_test.go",
         "window_answers_test.go",
+        "window_batch_close_internal_test.go",
         "window_batch_internal_test.go",
         "window_batch_test.go",
         "window_fence_test.go",

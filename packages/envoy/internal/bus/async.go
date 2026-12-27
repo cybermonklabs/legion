@@ -170,7 +170,9 @@ type RequestOptions struct {
 // bytes with the reply the send carries (a publish's acknowledgement inbox, a Request's own inbox)
 // and the decimal digits of the message's own sizes. Last comes a message past the max payload,
 // headers included: the client's limit until the window pins its connection, then the limit the
-// window read on that connection, to which it holds each later send (window.checkSend).
+// window read on that connection, to which it holds each later send (window.checkSend). A message
+// refused there once the pinned connection has ended answers that loss instead: the limit read may
+// be the next connection's.
 // Its first send waits for a connection no later than the deadline, and every send checks it again
 // once pinned, the last act before the write; a send that finds it passed at any of these answers
 // ErrWindowDeadline, in the channel when the send returns, and sends nothing. A nil deadline is

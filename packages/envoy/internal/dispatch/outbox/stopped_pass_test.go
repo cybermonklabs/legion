@@ -584,6 +584,7 @@ func TestAStoppedPassSettlesEachSendByWhatCameBeforeTheStop(t *testing.T) {
 			},
 			want:    [][]sendState{{failed}},
 			counted: []string{`envoy_dispatch_outbox_publish_failures_total{reason="failed"} 1`},
+			sent:    []int64{},
 		},
 		{
 			name:    "a window refusal at the run's preflight, the pin finding no connection",

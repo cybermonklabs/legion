@@ -175,6 +175,12 @@ func assertMessageIDForms(t *testing.T, database *store.Store, ids []int64, want
 // the envelope's own identity is the event's whatever the form.
 func assertMessageIDHeaders(t *testing.T, scene *laneScene, written []model.Event, want idForm) {
 	t.Helper()
+	assertMessageIDForms(t, scene.database, eventMessageIDs(written), want)
+	assertRecordedMessageIDHeaders(t, scene, written)
+}
+
+func assertRecordedMessageIDHeaders(t *testing.T, scene *laneScene, written []model.Event) {
+	t.Helper()
 	rows := readMessageIDRows(t, scene.database, eventMessageIDs(written))
 	for _, message := range streamMessages(t, scene.conn) {
 		var item contracts.Envelope
@@ -206,11 +212,8 @@ func assertMessageIDHeaders(t *testing.T, scene *laneScene, written []model.Even
 		if item.DedupeKey != item.EventID {
 			t.Fatalf("event %d's topic send on %s carries dedupe key %q, want its event id", id, message.Subject, item.DedupeKey)
 		}
-		if row.form != want {
-			t.Fatalf("event %d has form %d, want %d", id, row.form, want)
-		}
 		got := message.Header.Get(natsgo.MsgIdHdr)
-		if want == idFormNew && (!strings.HasPrefix(got, "dispatch-m1-") || len(got) != len("dispatch-m1-")+64) {
+		if row.form == idFormNew && (!strings.HasPrefix(got, "dispatch-m1-") || len(got) != len("dispatch-m1-")+64) {
 			t.Fatalf("event %d's topic send on %s goes under %q, want the new form", id, message.Subject, got)
 		}
 		if expected := topicSendID(row, item); got != expected {

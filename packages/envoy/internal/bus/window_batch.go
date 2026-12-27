@@ -130,7 +130,14 @@ func (w *window) payloadLimit() int64 {
 }
 
 func (w *window) checkSend(msg *nats.Msg) error {
-	return payloadTooLarge(int64(MessageBytes(msg)), w.payloadLimit())
+	refused := payloadTooLarge(int64(MessageBytes(msg)), w.payloadLimit())
+	if refused == nil {
+		return nil
+	}
+	if lost := w.pinLost(); lost != nil {
+		return unsentBy(lost)
+	}
+	return refused
 }
 
 func batchMessage(item BatchItem) (*nats.Msg, error) {
@@ -167,7 +174,8 @@ func (c *Client) batchRefusal(msg *nats.Msg, limit int64) error {
 // BatchRefusals pins the window to its connection first, so the max payload it reads is that of the
 // connection the window's sends go out on. Its second result is the window's refusal, answered
 // once with no refusal of any item, wrapped in ErrUnsent: a deadline passed, a pin that fails, the
-// window's stop (ErrWindowStopped) or its fence (ErrReplyPathShut). While the window is open, it
+// window's stop (ErrWindowStopped), its fence (ErrReplyPathShut) or, once an item is refused, the
+// loss of the pinned connection (window.pinLost). While the window is open, it
 // answers for each item the refusal a window send of it would meet there before anything is sent
 // (its subject, the topic the stream captures, its protocol line with a send's reply, its size
 // with its headers under its own MsgID); else ErrBatchSubjectTooLong where a batch message's
@@ -199,6 +207,11 @@ func (w *window) BatchRefusals(items []BatchItem) ([]error, error) {
 		if err == nil {
 			err = w.client.batchRefusal(msg, limit)
 		}
+		if err != nil {
+			if lost := w.pinLost(); lost != nil {
+				return refuse(lost)
+			}
+		}
 		refusals[i] = err
 	}
 	return refusals, nil
@@ -217,12 +230,19 @@ func (w *window) BatchRefusals(items []BatchItem) ([]error, error) {
 // item BatchRefusals refuses, ErrBatchSubjectTooLong included, stops with nothing sent
 // (*BatchStopError). A batch asked of a stopped window answers ErrUnsent wrapping ErrWindowStopped
 // for each item as the call returns, with nothing sent, and one asked of a window whose pinned
-// connection was lost answers ErrUnsent wrapping ErrUnavailable so, before any item is checked.
+// connection was lost, before any item is checked or by the time one is refused, answers ErrUnsent
+// wrapping ErrUnavailable so.
 func (w *window) PublishBatchAsync(ctx context.Context, items []BatchItem) BatchSends {
 	sends, answers, give := w.batchAnswers(len(items))
 	refuse := func(err error) BatchSends {
 		give(BatchOutcome{Err: err})
 		return sends
+	}
+	refuseItem := func(err error) BatchSends {
+		if lost := w.pinLost(); lost != nil {
+			return refuse(lost)
+		}
+		return refuse(&BatchStopError{Cause: err})
 	}
 	if w.answers.isStopped() {
 		return refuse(ErrWindowStopped)
@@ -244,7 +264,7 @@ func (w *window) PublishBatchAsync(ctx context.Context, items []BatchItem) Batch
 			err = w.client.batchRefusal(msg, limit)
 		}
 		if err != nil {
-			return refuse(&BatchStopError{Cause: err})
+			return refuseItem(err)
 		}
 		messages[i] = msg
 	}
@@ -254,7 +274,7 @@ func (w *window) PublishBatchAsync(ctx context.Context, items []BatchItem) Batch
 	if pinned := w.payloadLimit(); pinned != limit {
 		for _, msg := range messages {
 			if err := payloadTooLarge(int64(MessageBytes(msg)), pinned); err != nil {
-				return refuse(&BatchStopError{Cause: err})
+				return refuseItem(err)
 			}
 		}
 	}
@@ -362,12 +382,12 @@ func (w *window) publishBatch(parent context.Context, messages []*nats.Msg, answ
 		}
 		if w.answers.isStopped() {
 			go func() {
-				closeBatch(publisher, life, wait)
+				w.closeBatch(publisher, life, wait)
 				w.closeOnNextLife(publisher, life)
 			}()
 			return
 		}
-		if ack := closeBatch(publisher, life, wait); ack != nil {
+		if ack := w.closeBatch(publisher, life, wait); ack != nil {
 			outcome.Stored = max(outcome.Stored, min(len(messages), int(ack.BatchSize)))
 			cover()
 		}
@@ -472,8 +492,8 @@ func (w *window) publishBatch(parent context.Context, messages []*nats.Msg, answ
 // closeBatch closes the batch only within life, its wait for the answer included: orbit.go v0.4.0
 // pings as it waits, and the close and each ping are empty messages on the batch's first subject,
 // which a server before 2.14, reached by a reconnect, would store as messages of their own.
-func closeBatch(publisher fastPublisher, life <-chan struct{}, wait time.Duration) *jetstreamext.BatchAck {
-	if !lifeCurrent(life) {
+func (w *window) closeBatch(publisher fastPublisher, life <-chan struct{}, wait time.Duration) *jetstreamext.BatchAck {
+	if CurrentLife(w.conn) != life {
 		return nil
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), wait)

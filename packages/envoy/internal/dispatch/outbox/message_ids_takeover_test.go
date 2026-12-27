@@ -2,7 +2,6 @@ package outbox
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -11,11 +10,9 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/duty/dutytest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -276,17 +273,7 @@ func TestATakeOverFromAnEarlierBuildRevertsTheUnsentNewForm(t *testing.T) {
 			}
 			assertMessageIDForms(t, scene.database, eventMessageIDs(written[:4]), idFormNew)
 			assertMessageIDForms(t, scene.database, eventMessageIDs(suffix), idFormToday)
-			forms := readMessageIDRows(t, scene.database, eventMessageIDs(written))
-			for _, message := range streamMessages(t, scene.conn) {
-				var item contracts.Envelope
-				if err := json.Unmarshal(message.Data, &item); err != nil {
-					t.Fatal(err)
-				}
-				row := forms[sourceEventID(t, item)]
-				if got, want := message.Header.Get(natsgo.MsgIdHdr), topicSendID(row, item); got != want {
-					t.Fatalf("event %s on %s has message id %q, want its recorded form's %q", item.SourceEventID, message.Subject, got, want)
-				}
-			}
+			assertRecordedMessageIDHeaders(t, scene, written)
 		})
 	}
 	t.Run("an earlier build still registered clears the cutoff", func(t *testing.T) {

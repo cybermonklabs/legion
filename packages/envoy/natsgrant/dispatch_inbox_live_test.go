@@ -37,10 +37,8 @@ func (c outboxCommitWait) WithTimeout(ctx context.Context, _ time.Duration) (con
 // forged commit is taken, and that window reads covered while its real answer is still held. The
 // same connection's role forward to the session is answered by the stream's acknowledgement of the
 // stored copy, which is the whole of a forward's answer. The kept-lane, stream and bucket reads are
-// answered on that connection too, under Dispatch's grant, although the outbox makes them on
-// Dispatch's shared client (cmd/dispatch's startOutbox), not on its own connection. A connection
-// whose inbox stays under _INBOX. fails at the first window: the native session's forged commit is
-// taken.
+// answered on that connection too, under Dispatch's grant. A connection whose inbox stays under
+// _INBOX. fails at the first window: the native session's forged commit is taken.
 func TestNoSessionAnswersForTheStreamOnDispatchsOutboxInbox(t *testing.T) {
 	t.Parallel()
 	dispatchSeed, dispatchKey := testnats.User(t)

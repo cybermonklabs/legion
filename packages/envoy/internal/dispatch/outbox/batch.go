@@ -315,7 +315,7 @@ func (s *chainSend) sent() bool {
 	if s.handedOff {
 		return true
 	}
-	if !busHandedOff(s.err) || errors.Is(s.err, errIntentSettledUnsent) {
+	if !busHandedOff(s.err) || errors.Is(s.err, errIntentSettledUnsent) || errors.Is(s.err, model.ErrRelayUnsent) {
 		return false
 	}
 	if s.dest.forward != nil && s.dest.forward.skip != "" {

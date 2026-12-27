@@ -3,9 +3,12 @@ package outbox
 import (
 	"context"
 	"sync"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
+
+const controllerWatchRetry = time.Second
 
 type controllerWakes struct {
 	ready    chan struct{}
@@ -47,8 +50,19 @@ func (o *Outbox) startControllerWakes(ctx context.Context) (*controllerWakes, fu
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		if err := watch(ctx, wakes.offer); err != nil && ctx.Err() == nil {
-			o.deps.log().Debug("dispatch outbox: controller claim watch ended; timed retries remain active", "error", err)
+		for {
+			err := watch(ctx, wakes.offer)
+			if ctx.Err() != nil {
+				return
+			}
+			o.deps.log().Warn("dispatch outbox: the controller claim watch ended and starts again after a wait; pending controller feeds keep their timed retries", "instance", o.instance, "wait", controllerWatchRetry, "error", err)
+			retry := o.clock.NewTimer(controllerWatchRetry)
+			select {
+			case <-ctx.Done():
+				retry.Stop()
+				return
+			case <-retry.C():
+			}
 		}
 	}()
 	return wakes, func() {

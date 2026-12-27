@@ -192,24 +192,48 @@ func TestAProcessWhoseOutboxConnectionFailsInAPassGivesThePublisherToTheOther(t 
 	}
 }
 
-func TestAControllersClaimWakesItsPendingFeedOnDispatchsOwnWiring(t *testing.T) {
-	t.Parallel()
-	pair := startOutboxReadsPair(t, "outbox-reads-claim-watch")
+func (p *outboxReadsPair) feedAnHourFromItsRetry(t *testing.T) []model.Event {
+	t.Helper()
 	written := []model.Event{{ProjectKey: new("TT"), Project: "TT", Type: model.ControllerFeedEventType, Actor: model.ControllerFeedActor,
 		Payload: model.ControllerFeedEventPayload{Project: "TT", Text: "a feed waiting for its controller"}}}
-	appendEvents(t, pair.database, pair.broker, written)
+	appendEvents(t, p.database, p.broker, written)
 	testwait.Until(t, "the feed of an unclaimed controller role waiting for a retry", func() (bool, bool) {
 		var waiting bool
-		if err := pair.database.Pool.QueryRow(t.Context(),
+		if err := p.database.Pool.QueryRow(t.Context(),
 			`select published_at is null and next_attempt_at is not null from events where id = $1`, written[0].ID).Scan(&waiting); err != nil {
 			t.Fatalf("read the pending feed: %v", err)
 		}
 		return waiting, waiting
 	})
-	if _, err := pair.database.Pool.Exec(t.Context(),
+	if _, err := p.database.Pool.Exec(t.Context(),
 		`update events set next_attempt_at = now() + interval '1 hour' where id = $1`, written[0].ID); err != nil {
 		t.Fatalf("move the feed's retry an hour away: %v", err)
 	}
+	return written
+}
+
+func TestAControllersClaimWakesItsPendingFeedOnDispatchsOwnWiring(t *testing.T) {
+	t.Parallel()
+	pair := startOutboxReadsPair(t, "outbox-reads-claim-watch")
+	written := pair.feedAnHourFromItsRetry(t)
 	seedRoleHolder(t, pair.admin, readsHolder, readsHost, "legion-tt-controller")
 	pair.awaitPublished(t, written...)
+}
+
+func TestAControllersClaimWakesItsPendingFeedAfterDispatchsSharedConnectionIsReplaced(t *testing.T) {
+	t.Parallel()
+	pair := startOutboxReadsPair(t, "outbox-reads-claim-watch-replaced")
+	written := pair.feedAnHourFromItsRetry(t)
+	closed := pair.sharedClient.Connection()
+	closed.Close()
+	testwait.Until(t, "Dispatch's shared client serving on another connection", func() (bool, bool) {
+		now := pair.sharedClient.Connection()
+		replaced := now != closed && now.IsConnected()
+		return replaced, replaced
+	})
+	seedRoleHolder(t, pair.admin, readsHolder, readsHost, "legion-tt-controller")
+	pair.awaitPublished(t, written...)
+	if first, second := pair.first.outboxPublisher.Publishing(), pair.second.outboxPublisher.Publishing(); !first || second {
+		t.Fatalf("publishing: the process whose shared connection was replaced %t, the standby %t; want the first alone, in the same turn", first, second)
+	}
 }

@@ -110,7 +110,9 @@ type Deps struct {
 	// until ctx ends or the watch does, so that project's pending controller feeds are sent at
 	// the claim rather than at their next timed retry (startControllerWakes). It only wakes the
 	// outbox and decides no send, so cmd/dispatch runs it on the shared client
-	// (roles.WatchControllerClaims). Nil watches nothing, and each turn as the holder with
+	// (roles.WatchControllerClaims). A watch that ends while its turn as the holder goes on, as one
+	// does when that client replaces a closed connection, is called again after
+	// controllerWatchRetry. Nil watches nothing, and each turn as the holder with
 	// RoleClaims set then logs that no watch is wired.
 	WatchControllerClaims func(ctx context.Context, wake func(project string)) error
 	// KeptLanes is where the handover behind a keep reads the role's kept lane and its drain
