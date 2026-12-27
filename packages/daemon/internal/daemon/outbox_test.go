@@ -319,6 +319,9 @@ func (noArtifacts) IssueResults(_ context.Context, key string) (dispatch.IssueRe
 func (noArtifacts) IssueResultsAt(_ context.Context, key, _ string) (dispatch.IssueResults, error) {
 	return dispatch.IssueResults{Issue: key, Checks: []dispatch.CheckBlock{}}, nil
 }
+func (noArtifacts) ApprovedIssueResults(_ context.Context, key string) (dispatch.IssueResults, error) {
+	return dispatch.IssueResults{Issue: key, Checks: []dispatch.CheckBlock{}}, nil
+}
 func (noArtifacts) IssueChildren(context.Context, string) ([]dispatch.IssueChild, error) {
 	return nil, nil
 }

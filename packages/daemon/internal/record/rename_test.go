@@ -3,6 +3,7 @@ package record
 import (
 	"context"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -96,7 +97,8 @@ func TestRenameIssueRepositoryWritesTheNewNameOnEveryColumnThatHoldsTheOld(t *te
 		want := []RenameCandidate{
 			{Issue: "LEGION-1", Rows: map[RenameTable]int{RenameTableIssues: 1, RenameTablePullRequests: 1, RenameTableClearedPullRequests: 1,
 				RenameTableProductionChecks: 1, RenameTableRepoNotes: 1, RenameTableMergeSnapshot: 1},
-				Spellings: []string{"SJAWHAR/Legion", "Sjawhar/legion"}},
+				Spellings: []string{"SJAWHAR/Legion", "Sjawhar/legion"},
+				Merges:    []Merge{{Number: 7, SHA: "merge-7", Repo: "Sjawhar/legion"}}},
 			{Issue: "LEGION-3", Rows: map[RenameTable]int{RenameTableMergeSnapshot: 1}},
 			{Issue: "LEGION-9", Rows: map[RenameTable]int{RenameTableRepoNotes: 1}, Spellings: []string{from}},
 		}
@@ -109,7 +111,7 @@ func TestRenameIssueRepositoryWritesTheNewNameOnEveryColumnThatHoldsTheOld(t *te
 		left := renameLeft(t, ctx, tx, "LEGION", from)
 		if want := map[RenameTable]int{RenameTableIssues: 1, RenameTablePullRequests: 1, RenameTableClearedPullRequests: 1, RenameTableProductionChecks: 1,
 			RenameTableRepoNotes: 2, RenameTableMergeSnapshot: 2, RenameTablePullRequestLinks: 0, RenameTableOutbox: 0, RenameTableReviewAssignments: 0,
-			RenameTableFlowRuns: 0, RenameTableFlowObservations: 0, RenameTableFlowLegacyRepos: 0}; !reflect.DeepEqual(left, want) {
+			RenameTableFlowRuns: 0, RenameTableFlowObservations: 0, RenameTableFlowLegacyRepos: 0, RenameTableOverdueCheckReceipts: 0}; !reflect.DeepEqual(left, want) {
 			t.Fatalf("rows on %s before the write = %v, want %v", from, left, want)
 		}
 	})
@@ -148,7 +150,7 @@ func TestRenameIssueRepositoryWritesTheNewNameOnEveryColumnThatHoldsTheOld(t *te
 		}
 		none := map[RenameTable]int{RenameTableIssues: 0, RenameTablePullRequests: 0, RenameTableClearedPullRequests: 0, RenameTableProductionChecks: 0,
 			RenameTableRepoNotes: 0, RenameTableMergeSnapshot: 0, RenameTablePullRequestLinks: 0, RenameTableOutbox: 0, RenameTableReviewAssignments: 0,
-			RenameTableFlowRuns: 0, RenameTableFlowObservations: 0, RenameTableFlowLegacyRepos: 0}
+			RenameTableFlowRuns: 0, RenameTableFlowObservations: 0, RenameTableFlowLegacyRepos: 0, RenameTableOverdueCheckReceipts: 0}
 		if left := renameLeft(t, ctx, tx, "LEGION", from); !reflect.DeepEqual(left, none) {
 			t.Fatalf("rows on %s after the write = %v, want none", from, left)
 		}
@@ -158,6 +160,115 @@ func TestRenameIssueRepositoryWritesTheNewNameOnEveryColumnThatHoldsTheOld(t *te
 			t.Fatalf("a second write of LEGION-1 = %+v, want nothing written", again)
 		}
 	})
+}
+
+func TestRenameCandidateMergeTimesUseUTC(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	st := migratedStore(t)
+	records := NewStore()
+	const issue, project, from = "LEGION-1", "LEGION", "acme/widgets"
+	at := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
+	snapshot := Merge{Number: 43, SHA: "snapshot", Repo: from, MergedAt: at}
+	linked := Merge{Number: 44, SHA: "linked", Head: "head", Repo: from, Base: "main", MergedAt: at.Add(time.Minute)}
+	inTx(t, st, func(tx pgx.Tx) {
+		must(t, writeIssue(ctx, tx, records, issueFixture(issue)))
+		wrote, err := records.PutMergeSnapshot(ctx, tx, issue, snapshot)
+		must(t, err)
+		if !wrote {
+			t.Fatal("the issue merge snapshot was not written")
+		}
+		must(t, records.PutPullRequest(ctx, tx, PullRequest{Issue: issue, Repo: from, Number: linked.Number,
+			Branch: "fix/linked", State: PullRequestMerged, Base: linked.Base, HeadSHA: linked.Head, MergeSHA: linked.SHA, MergedAt: linked.MergedAt}))
+		must(t, records.ReplacePullRequestLinks(ctx, tx, issue, []PullRequestLink{{Repo: from, Number: linked.Number}}))
+	})
+	inTx(t, st, func(tx pgx.Tx) {
+		candidates, err := RenameCandidates(ctx, tx, project, from, nil)
+		must(t, err)
+		candidateIndex := slices.IndexFunc(candidates, func(candidate RenameCandidate) bool { return candidate.Issue == issue })
+		if candidateIndex < 0 {
+			t.Fatalf("missing rename candidate for %s: %+v", issue, candidates)
+		}
+		merges := candidates[candidateIndex].Merges
+		for _, want := range []Merge{snapshot, linked} {
+			if !slices.Contains(merges, want) {
+				t.Errorf("rename candidate is missing exact merge %+v (including UTC timestamp); got %+v", want, merges)
+			}
+		}
+	})
+}
+
+func TestStoredMergeMadeAtUsesUTC(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	st, records := migratedStore(t), NewStore()
+	const issue, repo = "LEGION-1", "acme/widgets"
+	want := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
+	inTx(t, st, func(tx pgx.Tx) {
+		must(t, writeIssue(ctx, tx, records, issueFixture(issue)))
+		must(t, records.PutPullRequest(ctx, tx, PullRequest{Issue: issue, Repo: repo, Number: 43,
+			Branch: "fix/explicit", State: PullRequestMerged, HeadUpdatedAt: want.Add(-time.Hour), MergedAt: want}))
+		must(t, records.PutPullRequest(ctx, tx, PullRequest{Issue: issue, Repo: repo, Number: 44,
+			Branch: "fix/fallback", State: PullRequestMerged, HeadUpdatedAt: want}))
+	})
+	inTx(t, st, func(tx pgx.Tx) {
+		explicit, err := records.PullRequestRowByNumber(ctx, tx, repo, 43)
+		must(t, err)
+		fallback, err := records.PullRequestRowByNumber(ctx, tx, repo, 44)
+		must(t, err)
+		if explicit == nil || explicit.MergedAt.IsZero() || fallback == nil || !fallback.MergedAt.IsZero() {
+			t.Fatalf("expected #43 with a merge timestamp and #44 without one; got #43 %+v, #44 %+v", explicit, fallback)
+		}
+		a, b := MergeMadeAt(explicit), MergeMadeAt(fallback)
+		t.Logf("MergeMadeAt: #43 explicit=%q, #44 fallback=%q, same instant=%t, identical=%t",
+			a.Location(), b.Location(), a.Equal(b), a == b)
+		if a != want || b != want {
+			t.Errorf("both branches must return %s in UTC; got explicit %s (%s), fallback %s (%s)",
+				want, a, a.Location(), b, b.Location())
+		}
+	})
+}
+
+func TestARenameMovesTheMergeAndItsOverdueReceiptInOneCommit(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	st := migratedStore(t)
+	const issue, from, to, source = "LEGION-1", "acme/old", "acme/new", "post-merge-check-overdue:LEGION"
+	const oldKey, newKey = issue + ":" + from + "#7:merge-7", issue + ":" + to + "#7:merge-7"
+	const otherRepoKey = issue + ":" + from + "-other#7:merge-7"
+	inTx(t, st, func(tx pgx.Tx) {
+		renameFixture(t, ctx, tx, issue, "LEGION", from, from, "legion/LEGION-1", 7)
+		if wrote, err := NewStore().PutMergeSnapshot(ctx, tx, issue, Merge{Number: 7, SHA: "merge-7", Repo: from}); err != nil || !wrote {
+			t.Fatalf("record the merge: wrote=%t, error=%v", wrote, err)
+		}
+		_, err := tx.Exec(ctx, `insert into processed_events (source, event_id) values
+			($1, $2), ($1, $3), ('post-merge-check-overdue:OTHER', $2), ('other-source', $2)`,
+			source, oldKey, otherRepoKey)
+		must(t, err)
+	})
+	wantVisible := func(repo string, old, new bool) {
+		t.Helper()
+		var gotRepo string
+		var oldHeld, newHeld, otherRepoHeld, otherProjectHeld, otherSourceHeld bool
+		must(t, st.Pool().QueryRow(ctx, `select merge_repo,
+			exists (select 1 from processed_events where source = $2 and event_id = $3),
+			exists (select 1 from processed_events where source = $2 and event_id = $4),
+			exists (select 1 from processed_events where source = $2 and event_id = $5),
+			exists (select 1 from processed_events where source = 'post-merge-check-overdue:OTHER' and event_id = $3),
+			exists (select 1 from processed_events where source = 'other-source' and event_id = $3)
+			from issues where key = $1`, issue, source, oldKey, newKey, otherRepoKey).
+			Scan(&gotRepo, &oldHeld, &newHeld, &otherRepoHeld, &otherProjectHeld, &otherSourceHeld))
+		if gotRepo != repo || oldHeld != old || newHeld != new || !otherRepoHeld || !otherProjectHeld || !otherSourceHeld {
+			t.Errorf("visible merge=%s receipts old=%t new=%t other-repo=%t other-project=%t other-source=%t; want merge=%s old=%t new=%t and all controls kept",
+				gotRepo, oldHeld, newHeld, otherRepoHeld, otherProjectHeld, otherSourceHeld, repo, old, new)
+		}
+	}
+	inTx(t, st, func(tx pgx.Tx) {
+		_, err := RenameIssueRepository(ctx, tx, issue, from, to)
+		must(t, err)
+		wantVisible(from, true, false)
+	})
+	wantVisible(to, false, true)
 }
 
 func TestARenameMovesTheRepositoryOfEachCheckRowOfAnIssue(t *testing.T) {

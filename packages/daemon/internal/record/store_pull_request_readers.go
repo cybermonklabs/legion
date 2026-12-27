@@ -807,9 +807,8 @@ func scanPullRequest(row scanner) (*pullRequestRow, error) {
 	if len(pr.DismissedReviewIDs) == 0 {
 		pr.DismissedReviewIDs = nil
 	}
-	if mergedAt != nil {
-		pr.MergedAt = *mergedAt
-	}
+	pr.HeadUpdatedAt = utcOrZero(&pr.HeadUpdatedAt)
+	pr.MergedAt = utcOrZero(mergedAt)
 	pr.DraftAt, pr.DraftChangedAt = utcOrZero(draftAt), utcOrZero(draftChangedAt)
 	var of struct {
 		GitHubRepo    string `json:"githubRepo"`

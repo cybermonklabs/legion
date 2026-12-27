@@ -1781,6 +1781,106 @@ func TestAfterMergeResultWaitsForADefaultBranchMerge(t *testing.T) {
 	}
 }
 
+func TestScopedBranchComparisonNamesTheCurrentRepository(t *testing.T) {
+	t.Parallel()
+	const own, scope = "acme/tools", "acme/gizmos"
+	var id atomic.Int64
+	id.Store(710)
+	handler, database, served := resultsGitHubServed(t, map[string]bool{own: true, scope: true}, nil, "trunk",
+		func(string, string) (int, string) { return http.StatusOK, "diverged" },
+		gitHubRoute{"GET /repos/" + scope, func(w http.ResponseWriter, _ *http.Request) {
+			current := id.Load()
+			switch current {
+			case -3:
+				http.Error(w, "metadata unreadable", http.StatusServiceUnavailable)
+			case -2:
+				fmt.Fprintf(w, `{"full_name":%q,"default_branch":"trunk","id":""}`, scope)
+			case -1:
+				fmt.Fprintf(w, `{"full_name":%q,"default_branch":"trunk"}`, scope)
+			default:
+				fmt.Fprintf(w, `{"full_name":%q,"default_branch":"trunk","id":%d}`, scope, current)
+			}
+		}})
+	standingResultsClock(served)
+	issue := issueInRepository(t, handler, "RESJ", own, "Scoped check without a linked pull")
+	writeKnownMergeOnBase(t, database, own, 43, headCommit, issue.Key, "integration/x", integrationCommit)
+	uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md",
+		ciCheckBlock("scoped", `ci_repo="acme/gizmos" when="default_branch"`))
+	// Keep the former repository in the process cache even after the name is reused.
+	if branch, read := served.branches.DefaultBranchOf(t.Context(), served.deps.GitHub, scope, served.resultsNow()); branch != "trunk" || read != delivery.RepositoryReadable {
+		t.Fatalf("could not prime the former repository metadata: branch=%q read=%v", branch, read)
+	}
+	for _, current := range []int64{710, 973, 0, -1, -2, -3} {
+		id.Store(current)
+		for _, route := range ownerRepoReads {
+			check := checksByBlockID(t, handler, fmt.Sprintf(route.target, issue.Key), route.list)["scoped"]
+			compared, _ := check["compared_with"].([]any)
+			standing, _ := check["pass_stands"].(map[string]any)
+			if len(compared) != 1 || standing["reason"] != model.PassStandsReasonNoResult {
+				t.Fatalf("%s, repository %d: want one branch-only no-result, got %+v", route.name, current, check)
+			}
+			basis, _ := compared[0].(map[string]any)
+			if basis["kind"] != model.CheckBasisBranch || basis["repo"] != scope || basis["branch"] != "trunk" || basis["merge_commit"] != nil {
+				t.Fatalf("%s, repository %d: want a branch-only comparison for %s/trunk, got %+v", route.name, current, scope, basis)
+			}
+			got, present := basis["repository_id"]
+			t.Logf("%s, metadata case %d: repository_id=%v present=%t", route.name, current, got, present)
+			if current <= 0 && present || current > 0 && (!present || got != float64(current)) {
+				t.Errorf("%s, repository %d produced comparison %+v", route.name, current, basis)
+			}
+		}
+	}
+}
+
+func TestScopedIdentityFailureLeavesExactBranchComparisonReadable(t *testing.T) {
+	t.Parallel()
+	const repo, block = "acme/widgets", "c-exact"
+	var metadataFailed atomic.Bool
+	var branchComparisons atomic.Int32
+	handler, database, served := resultsGitHubServed(t, map[string]bool{repo: true}, nil, "main",
+		func(base, head string) (int, string) {
+			if base == "main" && head == strayCommit {
+				branchComparisons.Add(1)
+			}
+			return http.StatusOK, "behind"
+		},
+		gitHubRoute{"GET /repos/" + repo, func(w http.ResponseWriter, _ *http.Request) {
+			if metadataFailed.Load() {
+				http.Error(w, "identity metadata unavailable", http.StatusBadGateway)
+				return
+			}
+			fmt.Fprintf(w, `{"full_name":%q,"default_branch":"main","id":710}`, repo)
+		}})
+	standingResultsClock(served)
+	issue := issueInRepository(t, handler, "RESJ", repo, "Exact repository check with cached default branch")
+	uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md",
+		ciCheckBlock(block, `ci_repo="acme/widgets" when="default_branch"`))
+	writeKnownMergeOnBase(t, database, repo, 43, headCommit, issue.Key, "main", mergeCommit)
+	failed := decodeBody[recordedResult](t, recordResult(t, handler, issue.Key, resultBody(block, "fail", strayCommit, nil)))
+	if branch, read := served.branches.DefaultBranchOf(t.Context(), served.deps.GitHub, repo, served.resultsNow()); branch != "main" || read != delivery.RepositoryReadable {
+		t.Fatalf("need a fresh readable repository cache: branch=%q read=%v", branch, read)
+	}
+	if _, err := database.Pool.Exec(t.Context(), `delete from branch_commits where repo = $1 and branch = 'main' and sha = $2`, repo, strayCommit); err != nil {
+		t.Fatal(err)
+	}
+	before := branchComparisons.Load()
+	metadataFailed.Store(true)
+	check := checkOf(t, readResults(t, handler, issue.Key), block)
+	if len(check.Results) != 1 || check.Results[0].ID != failed.Result.ID || check.Results[0].CommitStands == nil {
+		t.Fatalf("did not read the single exact-scope result %s: %+v", failed.Result.ID, check.Results)
+	}
+	wire, err := json.Marshal(check)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("EXACT_CHECK %s", wire)
+	if placed := check.Results[0].CommitStands.Answer; placed != model.CommitAtBasis || check.PassStands.Answer != model.PassStandsNo || check.PassStands.Reason != model.PassStandsReasonFail ||
+		!slices.Contains(check.PassStands.Results, failed.Result.ID) || branchComparisons.Load() <= before {
+		t.Errorf("%s result %s: placement=%s standing=%+v uncached compares=%d; want the exact-name failure placed",
+			block, failed.Result.ID, placed, check.PassStands, branchComparisons.Load()-before)
+	}
+}
+
 // A default_branch check can follow work from an integration branch to its default-branch landing.
 func TestDefaultBranchResultStaysOnTheTrunkForAnIssueMergedElsewhere(t *testing.T) {
 	t.Parallel()

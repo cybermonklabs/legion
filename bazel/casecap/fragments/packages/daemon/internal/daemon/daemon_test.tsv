@@ -127,7 +127,6 @@
 ["TestACrashBeforeSettlementKeepsOneMerge"]	120
 ["TestACreateOfASupervisedClaimDoesNotReadOrWriteTheStore"]	120
 ["TestACreateThatWaitsOnTheStoreHoldsNoOtherClaim"]	120
-["TestACreateWritingItsPromptHoldsNoOtherClaim"]	120
 ["TestACredentialOrUncodedRefusalIsRiddenOutRatherThanDroppingTheWrite"]	120
 ["TestACreditConfirmedBeforeAChildsReentryNeitherCountsNorFoldsAfterIt"]	120
 ["TestACutShortCopyOfAPlanRolesPromptIsWrittenAgainBeforeALaunch"]	120
@@ -414,7 +413,6 @@
 ["TestAPodGoneOnARepositoryRoundReadsThePodsRepositoryOffTheRound"]	120
 ["TestAPodHeldTreeNotLiveIsTakenOnceItsCloseHasNothingLeftToStop"]	120
 ["TestAPodUpdateRoundSendsTheMergedHeadsAndItsKeepNamesThem"]	120
-
 ["TestAPodWithNoRecordGetsNoUpdateRoundForItsOverlays"]	120
 ["TestAPodWorkspaceReadIsBoundedByItsRoundBudget"]	120
 ["TestAPodlessBootRoundOverALeftRepositoryGoesOn"]	120
@@ -687,7 +685,6 @@
 ["TestAWaitWhoseTimeHadPassedIsTakenAndIsDueAtOnce"]	120
 ["TestAWaitingReviewerTakesNoPacedWake"]	120
 ["TestAWakeAboutAnArchitectReachesTheArchitectAboveIt"]	120
-
 ["TestAWholeIssueStopReachesTheClaimsItsRowsNameAndSparesAnExceptedOne"]	120
 ["TestAWholeMergeAnswerRecordsTheMergeAndStopsTheReader"]	120
 ["TestAWithdrawnHeldChangeEndsAtTheReadItsRecoveryQueued"]	120
@@ -1025,7 +1022,6 @@
 ["TestPollHoldReleaseAppliesNoPositionShortOfTheTarget"]	120
 ["TestPollHoldReleaseRetriesAFailedClosingPass"]	120
 ["TestPollHoldReleaseWarnsWhenAHoldPersistsPastItsBound"]	120
-["TestPostMessageSendsTheRowsKeyOnEveryTry"]	120
 ["TestPrepareIssueReadsWhoSetTheLabelOfAnUnrecordedTriageRoot"]	120
 ["TestPrepareReadsTheDispatchChainAboveAParent"]	120
 ["TestPrepareResolvesThePluginPairFromTheConfiguration"]	120
