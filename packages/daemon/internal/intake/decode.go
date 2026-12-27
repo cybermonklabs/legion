@@ -508,11 +508,13 @@ func decodeDispatchEvent(event dispatchEvent, unread *[]string) (Fact, error) {
 			actorSession = event.Actor.ID
 		}
 		personActor := personOf(dispatch.Actor(event.Actor))
+		moved := statusChanged(event.Type, issue.Changed)
 		labelSetter := ""
 		if actorSession != "" && issue.StatusRole == string(claim.RoleController) &&
 			slices.Contains(issue.Changed, "labels") && !dispatch.CarriesLegionLabel(issue.Labels) {
 			labelSetter = issue.StatusRole
 		}
+		statusRole := sessionStatusRole(actorSession, moved, issue.StatusRole)
 		claimedBy, claimKnown := issueEventClaim(issue.Claim, unread)
 		links, linksKnown := issueEventLinks(issue.ExternalLinks, unread)
 		var writeSeq int64
@@ -522,9 +524,9 @@ func decodeDispatchEvent(event dispatchEvent, unread *[]string) (Fact, error) {
 		return DispatchIssue{Key: event.IssueKey, CreatedAt: issue.CreatedAt.Time, Seq: event.Seq, RankRevision: issue.RankRevision, Type: event.Type, Status: issue.Status, Title: issue.Title, Parent: parent, Rank: issue.Rank,
 			Priority: issueEventPriority("priority", issue.Priority, unread), Resolved: issueEventResolved(issue.ResolvedPriority, issue.PriorityFrom, unread),
 			ResolvedOnly: resolvedOnly(issue.Changed), HandedOver: dispatch.CarriesLegionLabel(issue.Labels), Labels: issue.Labels,
-			ActorSession: actorSession, DaemonActor: daemonActor, PersonActor: personActor, ResolvedRepo: deref(resolved),
+			ActorSession: actorSession, DaemonActor: daemonActor, PersonActor: personActor, StatusRole: statusRole, ResolvedRepo: deref(resolved),
 			ResolvedRepoMissing: missing, Blockers: issue.BlockedBy, ClaimedBy: claimedBy, ClaimKnown: claimKnown, Links: links, LinksKnown: linksKnown,
-			WriteID: issue.WriteID, WriteSeq: writeSeq, StatusChanged: statusChanged(event.Type, issue.Changed), LabelSetter: labelSetter}, nil
+			WriteID: issue.WriteID, WriteSeq: writeSeq, StatusChanged: moved, LabelSetter: labelSetter}, nil
 	}
 	switch event.Type {
 	case "artifact.approved", "artifact.changes_requested":

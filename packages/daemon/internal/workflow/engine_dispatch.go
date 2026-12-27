@@ -113,7 +113,7 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 	if setBack, err := e.closeWaitDoor(ctx, tx, *issue, fact); err != nil || setBack {
 		return intake.Result{}, err
 	}
-	if reasserted, err := e.sessionStatusWrite(ctx, tx, *issue, fact); err != nil || reasserted {
+	if reasserted, err := e.sessionStatusWrite(ctx, tx, *issue, fact, resumed); err != nil || reasserted {
 		return intake.Result{}, err
 	}
 	if taken, err := e.verificationPark(ctx, tx, *issue, fact); err != nil || taken {
@@ -191,7 +191,7 @@ func (e *Engine) resumeStopped(ctx context.Context, tx pgx.Tx, issue record.Issu
 
 func authorizedStoppedTodo(issue record.Issue, fact intake.DispatchIssue, moved bool) bool {
 	return issue.StoppedBy != "" && fact.Status == "todo" && moved &&
-		(fact.PersonActor != "" || !claim.IsTreeRoot(issue.Key, issue.Tree) && controllerStatusWrite(fact))
+		(fact.PersonActor != "" || !claim.IsTreeRoot(issue.Key, issue.Tree) && fact.ControllerMove())
 }
 
 func UnappliedStoppedTodo(issue record.Issue, fact intake.DispatchIssue) bool {
@@ -229,7 +229,8 @@ func (e *Engine) retireSupersededSetBacks(ctx context.Context, tx pgx.Tx, fact i
 
 func (e *Engine) closeWaitDoor(ctx context.Context, tx pgx.Tx, issue record.Issue, fact intake.DispatchIssue) (bool, error) {
 	controller := controllerStatusWrite(fact)
-	if !record.OutOfWorkflow(fact.Status) || fact.ActorSession == "" && (!controller || fact.Status != record.DoneStatus) {
+	session := fact.ActorSession != "" && !controllersOwnStop(fact)
+	if !record.OutOfWorkflow(fact.Status) || !session && (!controller || fact.Status != record.DoneStatus) {
 		return false, nil
 	}
 	waits := issue.Phase == phase.Verifying || record.OnNextChange(issue)
@@ -257,8 +258,14 @@ func controllerStatusWrite(fact intake.DispatchIssue) bool {
 	return fact.DaemonActor && fact.Requester == claim.RoleController
 }
 
+// controllersOwnStop reports a move out of the workflow, other than a close, from the project
+// controller's own session: its stop, which the daemon does not set back.
+func controllersOwnStop(fact intake.DispatchIssue) bool {
+	return fact.StatusRole == claim.RoleController && stopsWork(fact.Status)
+}
+
 func stopHolds(fact intake.DispatchIssue) bool {
-	return fact.PersonActor != "" || controllerStatusWrite(fact)
+	return fact.PersonActor != "" || fact.ControllerMove()
 }
 
 func (e *Engine) verificationPark(ctx context.Context, tx pgx.Tx, issue record.Issue, fact intake.DispatchIssue) (bool, error) {
@@ -266,7 +273,7 @@ func (e *Engine) verificationPark(ctx context.Context, tx pgx.Tx, issue record.I
 		return false, nil
 	}
 	switch {
-	case controllerStatusWrite(fact) && (fact.Status == "backlog" || fact.Status == "icebox"):
+	case fact.ControllerMove() && (fact.Status == "backlog" || fact.Status == "icebox"):
 		if err := e.store.DropStatusWrites(ctx, tx, issue.Key); err != nil {
 			return false, err
 		}
@@ -303,8 +310,8 @@ func resumesPark(issue record.Issue, fact intake.DispatchIssue) bool {
 	return record.VerificationParked(issue) && fact.Status != "" && !record.OutOfWorkflow(fact.Status)
 }
 
-func (e *Engine) sessionStatusWrite(ctx context.Context, tx pgx.Tx, issue record.Issue, fact intake.DispatchIssue) (bool, error) {
-	if fact.ActorSession == "" {
+func (e *Engine) sessionStatusWrite(ctx context.Context, tx pgx.Tx, issue record.Issue, fact intake.DispatchIssue, resumed bool) (bool, error) {
+	if fact.ActorSession == "" || controllersOwnStop(fact) || resumed {
 		return false, nil
 	}
 	agent, err := e.store.SessionClaimsTree(ctx, tx, issue.Tree, fact.ActorSession)

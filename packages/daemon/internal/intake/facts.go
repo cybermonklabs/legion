@@ -60,6 +60,8 @@ type DispatchIssue struct {
 
 	Requester claim.Role
 
+	StatusRole claim.Role
+
 	ResolvedRepo string
 
 	Blockers []string
@@ -95,6 +97,12 @@ type DispatchIssue struct {
 	LabelSetter string
 
 	OutdatedBy int64
+}
+
+// ControllerMove reports a status move of the project's controller: the daemon's write it asked
+// for, or its own session's move Dispatch checked as the controller's (StatusRole).
+func (f DispatchIssue) ControllerMove() bool {
+	return f.DaemonActor && f.Requester == claim.RoleController || f.StatusRole == claim.RoleController
 }
 
 type PullRequestLink struct {

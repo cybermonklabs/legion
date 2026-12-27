@@ -6,6 +6,7 @@ import (
 	"math"
 	"slices"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 )
 
@@ -15,6 +16,7 @@ type StatusChange struct {
 	Actor       dispatch.Actor
 	DaemonActor bool
 	WriteID     string
+	StatusRole  claim.Role
 }
 
 func (c StatusChange) Person() string {
@@ -38,8 +40,9 @@ func StatusChangeOf(raw json.RawMessage) (StatusChange, error) {
 		return change, nil
 	}
 	var issue struct {
-		Changed []string `json:"changed"`
-		WriteID string   `json:"write_id"`
+		Changed    []string `json:"changed"`
+		WriteID    string   `json:"write_id"`
+		StatusRole string   `json:"status_role"`
 	}
 	if len(event.Payload) > 0 {
 		if err := json.Unmarshal(event.Payload, &issue); err != nil {
@@ -48,7 +51,20 @@ func StatusChangeOf(raw json.RawMessage) (StatusChange, error) {
 	}
 	change.WriteID = issue.WriteID
 	change.Changed = statusChanged(event.Type, issue.Changed)
+	if change.Actor.Kind == "session" && !change.DaemonActor {
+		change.StatusRole = sessionStatusRole(change.Actor.ID, change.Changed, issue.StatusRole)
+	}
 	return change, nil
+}
+
+// sessionStatusRole is the role Dispatch checked, under the write's own lock, that the session other
+// than the daemon's which moved the status holds. Dispatch writes status_role only for the
+// project's controller; a status_role on an event that moved no status names a label removal.
+func sessionStatusRole(session string, moved bool, role string) claim.Role {
+	if session == "" || !moved || role != string(claim.RoleController) {
+		return ""
+	}
+	return claim.RoleController
 }
 
 func statusChanged(typ string, changed []string) bool {
