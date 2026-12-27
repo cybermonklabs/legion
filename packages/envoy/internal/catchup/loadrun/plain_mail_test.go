@@ -138,9 +138,11 @@ func TestPlainMailWithPlacesSeesAFault(t *testing.T) {
 	for _, row := range []struct {
 		name, fault string
 		fails       []string
+		// may fail as well: such a purge ends copies that no session has read yet, and removes more
+		may []string
 	}{
-		{"sound", "", nil},
-		{"purges too far", "far:1", []string{"copies lost, gone though no purge reached them"}},
+		{"sound", "", nil, nil},
+		{"purges too far", "far:1", []string{"copies lost, gone though no purge reached them"}, []string{"no session read and confirmed", "whose signal was lost", "purges over a branch"}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			r := startPlainRun(t, plainConfig{
@@ -162,7 +164,7 @@ func TestPlainMailWithPlacesSeesAFault(t *testing.T) {
 					t.Errorf("no bound on %q failed", want)
 				}
 			}
-			r.requireBounds(append([]string{"answers to a publish", "ways from the store"}, row.fails...)...)
+			r.requireBounds(slices.Concat([]string{"answers to a publish", "ways from the store"}, row.fails, row.may)...)
 		})
 	}
 }
