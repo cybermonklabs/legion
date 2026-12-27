@@ -72,10 +72,13 @@ func (s *server) compactClaim(w http.ResponseWriter, r *http.Request) {
 
 func (s *server) compact(w http.ResponseWriter, r *http.Request, m *supervise.Machine, token claim.Token,
 	by supervise.Asker) (CompactResponse, bool) {
-	if c := m.Claim(); s.backend != nil && runtime.Of(s.backend(c.Role)) == runtime.BackendClaude {
-		s.writeFailure(w, r, http.StatusConflict, claimNotOnOmp, fmt.Sprintf(
-			"%s runs on %s, which has no Oh My Pi session to compact; %s is what starts it again",
-			token, runtime.Backends[runtime.BackendClaude].Name, freshSessionName))
+	c := m.Claim()
+	backend := c.RecordedSessionBackend()
+	if backend == "" && s.backend != nil {
+		backend = s.backend(c.Role)
+	}
+	if runtime.Of(backend) != runtime.BackendOmp {
+		s.refuseCompactBackend(w, r, token, backend)
 		return CompactResponse{}, false
 	}
 	ctx, decided := s.decision(r, token)
@@ -86,9 +89,13 @@ func (s *server) compact(w http.ResponseWriter, r *http.Request, m *supervise.Ma
 	if s.refusedWhilePaused(w, r, "compact", m.View().Claim) {
 		return CompactResponse{}, false
 	}
+	var backendRefusal *supervise.CompactBackendError
 	switch err := m.Compact(ctx, compactInstructions); {
 	case err == nil:
 		return CompactResponse{Compacted: true}, true
+	case errors.As(err, &backendRefusal):
+		s.refuseCompactBackend(w, r, token, backendRefusal.Backend)
+		return CompactResponse{}, false
 	case errors.Is(err, supervise.ErrCompactInstructions):
 		s.logFailure("api: the compaction carried no instructions", "claim", token, "error", err)
 		s.writeFailure(w, r, http.StatusInternalServerError, compactionFailed, err.Error())
@@ -119,6 +126,16 @@ func (s *server) compact(w http.ResponseWriter, r *http.Request, m *supervise.Ma
 			"claim", token, "reason", reason)
 		return CompactResponse{Reason: reason}, true
 	}
+}
+
+func (s *server) refuseCompactBackend(w http.ResponseWriter, r *http.Request, token claim.Token, backend runtime.Backend) {
+	name := runtime.Backends[backend].Name
+	if name == "" {
+		name = string(backend)
+	}
+	s.writeFailure(w, r, http.StatusConflict, claimNotOnOmp, fmt.Sprintf(
+		"%s runs on %s, which has no Oh My Pi session to compact; %s is what starts it again",
+		token, name, freshSessionName))
 }
 
 func boundReason(text string) string {

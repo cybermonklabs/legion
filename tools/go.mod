@@ -8,6 +8,7 @@ require (
 	github.com/sjawhar/envoy v0.0.0
 	github.com/spf13/cobra v1.10.2
 	golang.org/x/mod v0.44.0
+	google.golang.org/protobuf v1.36.12
 	gopkg.in/yaml.v3 v3.0.1
 	mvdan.cc/sh/v3 v3.14.1
 )
@@ -17,17 +18,13 @@ require (
 	github.com/golang/protobuf v1.5.4 // indirect
 	github.com/inconshreveable/mousetrap v1.1.0 // indirect
 	github.com/spf13/pflag v1.0.10 // indirect
-	google.golang.org/protobuf v1.36.12 // indirect
 	gopkg.in/check.v1 v1.0.0-20201130134442-10cb98267c6c // indirect
 )
 
 replace github.com/sjawhar/envoy => ../packages/envoy
 
-// A replace acts only in a main module: the root go.work applies packages/envoy/go.mod's to this
-// module, but a build of it on its own (GOWORK=off), as the proof reader's workflow builds
-// ci-test-results, reads only this one; ci-test-results reaches ygo through dispatchbody. Keep it
-// equal to envoy's: the root go.work refuses conflicting replacements of ygo, and overriding in
-// go.work would leave this line stale under GOWORK=off.
+// Keep this equal to the replace in packages/envoy/go.mod: the root go.work refuses conflicting
+// replacements of ygo, and a build with GOWORK=off reads only this one.
 replace github.com/reearth/ygo => github.com/cybermonklabs/ygo v1.55.1-legion.28
 
 // github.com/gorilla/websocket at the ygo fork's version, as the root go.work holds it, for a build
