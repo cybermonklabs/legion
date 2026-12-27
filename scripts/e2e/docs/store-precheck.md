@@ -15,7 +15,7 @@ TMPDIR=<short scratch directory> bash scripts/e2e/store-precheck.sh \
 ```
 
 Tools: `go`, `git`, `tar`, `jq`, `psql`, `pg_restore`, `curl`, `python3`, `unshare`, `ip`, `sha256sum`, `od`, `rev`, `tmux`.
-Cases: `clean`, `second-project`, `already-applied`, `unreachable-proxy`, `wrong-password`, `missing-file`, `invocation`, `loopback-proxy`, `iam-proxy`, `boot-late-finding`, `boot-late-writer`, `unknown-before-refusal`, `server-error-filter`, `server-error-control` (only when `--cases` names it), `fixture-<dump>` (or `workflow-stores` without dumps), `leak-scan`.
+Cases: `effect-map` (first, with `--candidate-tree`, unless `--cases` names only cases that read no store of the old commit), `clean`, `second-project`, `already-applied`, `unreachable-proxy`, `wrong-password`, `missing-file`, `invocation`, `loopback-proxy`, `iam-proxy`, `boot-late-finding`, `boot-late-writer`, `boot-refused-mid-run`, `unknown-before-refusal`, `server-error-filter`, `server-error-control` (only when `--cases` names it), `fixture-<dump>` (or `workflow-stores` without dumps), `leak-scan`.
 It runs no container: the PostgreSQL server, the daemons and the proxy are processes of the run.
 It needs a kernel that lets an unprivileged user make a user and network namespace (`unshare -rn`).
 The run exits 0 only when every case passed.
@@ -46,8 +46,9 @@ The run exits 0 only when every case passed.
 
 - `--fixtures` — optional
 
-  a directory of `<case>.dump` files (`pg_dump -Fc`) of stores that old daemons left through their own workflow, supervisor or CLI paths.
+  a directory of `<case>.dump` files (`pg_dump -Fc`) of stores that old daemons left through their own workflow, supervisor or CLI paths, as `store-precheck-fixture.sh` writes them.
   Without it, the `workflow-stores` case reports UNKNOWN.
+  Without `idle-release-sessions.dump` in it, `effect-map` reports UNKNOWN and names no migration, so every case that reads a store of the old commit fails the cold check's migration point below.
 
 - `--cases` — optional
 
@@ -80,9 +81,26 @@ No command line of the run holds it: a daemon takes its DSN from its environment
 An old daemon is the old commit's `legion start` with a minimal config, the tmux and plugin set-up of [`lib/daemon-rig.sh`](lib/daemon-rig.md) and a port that a [`lib/held-port.py`](lib/held-port.md) keeper holds, as `epoch-gate-two-daemons.sh` starts one.
 It serves when `/healthz` answers.
 The candidate daemon starts the same way.
-Its boot passes the backstop when it serves; it refuses when it exits non-zero without serving, and where its own precheck refused, the run then reads `schema_version` (its row count, newest version and a digest of every version) and a fingerprint of the schema (the columns, indexes, constraints, functions and triggers of `public`) before and after the boot, which must be equal; where a version's own transaction refused (`boot-late-writer`), the store must record what the boot's refusal line says it applied.
+Its boot passes the backstop when it serves; it refuses when it exits non-zero without serving, and where its own precheck refused, the run then reads `schema_version` (its row count, newest version and a digest of every version) and a fingerprint of the schema (the columns, indexes, constraints, functions and triggers of `public`) before and after the boot, which must be equal; where a version's own transaction refused (`boot-late-writer`, `boot-refused-mid-run`), the store must record what the boot's refusal line says it applied.
 The boot must also log an error line that names the status, the error and every finding's condition, issues and projects that the command printed for the same store.
-No case inserts or changes a row of an application table of a store the command reads: SQL is only for readback, and the legacy-wait oracle changes only a copy of the store that it makes and drops.
+No case inserts or changes a row of an application table of a store the command reads: SQL is only for readback.
+Three things write, and none of them a value the command reads: the oracles change only copies of a store that they make and drop, `boot-refused-mid-run` runs the ways back only on template copies with every daemon of the store stopped, and `boot-late-writer` moves the `schema_version.applied_at` of one version.
+
+## The refusal's rollback
+
+Where the candidate's boot refuses, its refusal line (the boot log's last ERROR line with `status` `refused` and a numeric `migration`) must carry:
+
+- `recorded_versions`: the versions `schema_version` records, newest first by `applied_at`, then by version, as the run reads them
+
+- no `ways_back`
+
+- `rollback_target`: `6ca8f1c4` where the store records every migration of `6ca8f1c4`'s tree (`git ls-tree 6ca8f1c4` in the checkout that holds the script), and empty otherwise
+
+- `rollback`: empty where `rollback_target` is, and otherwise exactly what the rollback guide's command prints for that tag on the store: the same versions and migrations in the same order, `way_back` where it prints a way back, and `standing` or `unknown` with a reason where it prints that the migration carries no way back.
+
+The guide's command is run, not retyped: the run takes the fenced `sh` block under "**The command that prints them.**" in the candidate tree's `docs/kubernetes/the-ways-back-a-rollback-runs.md`, fills `<tag>`, `<postgres_url>` (the store's login, database and socket) and `<pgpass file>` (a file of that login's password, mode 0600), and runs it with `sh` from the candidate tree's root.
+A guide with no such block, a placeholder the run does not fill, a command that exits non-zero, or an entry the run cannot read stops the case as UNKNOWN.
+`cases/<case>/guide/` keeps the block as the guide holds it and each output.
 
 ## The loopback proxy
 
@@ -122,7 +140,8 @@ Each receipt quotes, under `reported`, the `reported` entries of every step that
 ## The cold upgrade check
 
 On every store of the old commit that records no later version, the run reads each class of the cold upgrade check: the stored stop, pause, release, queued start and wait state that the upgrade's migrations delete or rewrite, each class with the migrations that change it, whether it refuses, and its rows and issue keys, those of issues in the workflow and those out of it (`triage`, `icebox`, `backlog` or `done`).
-`cold_classes_sql` in the script holds each class's predicate as the cold check has it.
+`cold_class_rows` in the script holds each class's predicate as the cold check has it, one whole query per class that returns `issue`; `cold_classes_sql` joins them, and the effect oracle below reads the same entries, so each predicate has one copy.
+The run stops before any case where `cold_class_values` lists a class with no predicate, or `cold_class_rows` holds one it does not list.
 Six classes refuse: `claim.suspended.operator`, `claim.suspended.controller`, `claim.suspended.kept_phase_task`, `claim.retired.stop_marked`, `claim.retired.start_outlived` and `hold.person`.
 The rig leaves out the cold check's version classes and its legacy agent wait, which the command reads its own way.
 After each such run of the command:
@@ -134,21 +153,36 @@ After each such run of the command:
 
 - `reported` must be in order of migration, then of the cold check's classes, then in-workflow before out-of-workflow
 
-- with `--candidate-tree`, each finding or entry of a class must name a migration that the class's `file:line` list names, resolved among the candidate's migrations newer than the old commit's, and `suspension_versions` must hold one of the migrations of each refusing class (`cold-classes.json` in the evidence directory holds the map).
-  One entry may name a migration the list does not: `release.session_snapshot` at `20261225235258`, whose cascade deletes the session snapshots of an uncommitted idle release before `20261225235356` drops the rest, which is the one migration the cold check names for the class
+- with `--candidate-tree`, each finding or entry of a class must name a migration that the class's `file:line` list names, resolved among the candidate's migrations newer than the old commit's, or one at which the real migrations take rows of that class (`effect-classes.json`, below); and `suspension_versions` must hold one of the migrations of each refusing class (`cold-classes.json` in the evidence directory holds the map)
+
+The effect oracle, `class_effect_oracle`, measures where the real migrations take a class's rows.
+It copies the store (`create database … template`), reads each class's predicate, and applies each candidate migration the store does not record, in version order, each in its own transaction with its `schema_version` row (`apply_pending_on_copy`, the loop the legacy-wait oracle uses too).
+After each migration it reads each predicate again, and counts a row that leaves it as taken by that migration, by issue key; where the predicate meets SQLSTATE `42P01` or `42703`, every row left is taken there.
+Any other error, or a migration that does not apply, stops the case as UNKNOWN.
+It measures the classes with rows on the store, and drops the copy.
+
+`effect-map` restores `idle-release-sessions.dump`, which must hold a session snapshot under an idle release that neither committed nor recorded its teardown and one under a committed release, runs the oracle over its classes with rows, and writes `effect-classes.json` to the evidence directory: the measurement, and the map of each class to the migrations that take its rows there.
+Each case that reads a store of the old commit admits an entry by that map.
+Without the dump the map is empty.
 
 ## The cases
 
 Each item below names a case, then what it runs and what must hold.
 
+- `effect-map` — `idle-release-sessions.dump` restored
+
+  the store must hold a session snapshot under an idle release that neither committed nor recorded its teardown and one under a committed release; the effect oracle runs over its classes with rows, applies at least one migration, and writes `effect-classes.json` with at least one class and a migration that takes its rows
+
 - `clean` — an old daemon of `PROOF` boots on an empty database and serves
 
-  with it live, the command through the proxy exits 0, `clean`, and its own hold is no finding, and the old daemon still answers health; after it stops, the command exits 0 again; each run also holds every point of the cold check above; then the candidate daemon boots on the store, serves, and its migrations grow `schema_version` and record every version the command listed
+  with it live, the command through the proxy exits 0, `clean`, and its own hold is no finding, and the old daemon still answers health; after it stops, the command exits 0 again; each run also holds every point of the cold check above.
+  With `--candidate-tree` and `6ca8f1c4` as the old commit, the run then lays a main package into the candidate tree with `go run -overlay`, which prints `store.RollbackTargetVersions(store.RollbackTo6ca8f1c4)`, and that list must hold exactly the versions the old daemon's own migrations recorded on the fresh store, each once; neither side is a list the run keeps.
+  Then the candidate daemon boots on the store, serves, and its migrations grow `schema_version` and record every version the command listed; control: the same list must not match the store the candidate migrated
 
 - `second-project` — old daemons of `PROOF` and `OTHER` serve one database
 
   the command for `PROOF` exits 2, refused by the writer census, with a finding whose `projects` is `["OTHER"]`; both old daemons still answer health after it, `OTHER`'s still runs, and its leader row is unchanged.
-  With `PROOF`'s daemon stopped it refuses the same way; with `OTHER`'s stopped too, it exits 3 with `writer_unknown`.
+  With `PROOF`'s daemon stopped it refuses the same way; with `OTHER`'s stopped too, it exits 3 with `writer_unknown`, and a census finding (`migration` 0, no issue) must name each project other than `PROOF` that the store's boots record.
   The candidate daemon of `PROOF` then refuses at boot, before any schema change, and logs why
 
 - `already-applied` — an old store the candidate daemon migrated, and, with `--release-commit`, another the published release migrated
@@ -194,13 +228,32 @@ Each item below names a case, then what it runs and what must hold.
   Control: on a clean old store of `PROOF`, the run releases the lock with no late write, and the candidate serves and records every candidate version the store lacked.
   Then, on a second clean old store, while the candidate waits, a real old daemon of `OTHER` starts and serves, and the run releases the lock.
   The candidate must refuse and exit non-zero without serving, and its ERROR line must carry `status` `refused`, a `migration` that is a candidate version the store did not record (not 0, so the refusal came from that version's own transaction), `applied_versions` equal to the versions the boot recorded, in the order it applied them, `applied` equal to their count, and `last_applied` equal to the last of them (0 where there are none); the store must record exactly its old versions and the pending candidate versions below `migration`.
-  The line must also carry `recorded_versions` equal to the versions the store records after the boot, and `ways_back` naming each entry of `applied_versions` in that order as `{version, migration, way_back}`, where `migration` is the candidate tree's file name of that version without `.up.sql` and `way_back` is what the run reads from that file's header with `awk`, as the rollback guide's command reads it: true where the last paragraph of the header ends with `;`, false where it says the migration carries no way back; a header that says neither, or a version with no single file, fails the check.
-  The run notes how many headers it read; where the boot applied none, `ways_back` must be an empty list and the comparison reads no header.
+  The line must also carry the refusal's rollback above.
+  The run moves the `applied_at` of the store's newest version before every other version's, as a store records a late-numbered migration that applied early, and checks that the order by `applied_at` then differs from the order by version, so `recorded_versions` in version order fails.
+  The boot applied nothing, so the store needs no rollback for it: `applied_versions` and `rollback` must be empty, and so must the guide's output for `6ca8f1c4`.
+  Control for that empty output: on the control store, which the candidate migrated, the guide's command for `6ca8f1c4` must print at least one version, each version the store records and `6ca8f1c4`'s tree lacks, newest first.
   A command run afterwards exits 2 with a writer census finding of `["OTHER"]`, which the boot's line names too, and `OTHER` still answers health
+
+- `boot-refused-mid-run` — a boot that refuses after it applied migrations, and the rollback its refusal points to, run end to end on copies
+
+  An old daemon of `PROOF` migrates a fresh store and stops, and the command exits 0 on it; the run keeps a template copy of it as the reference.
+  A session of the run holds `lock table pod_resumes in access share mode`, which `20261225235258_idle_release_removed` must take back to drop that table.
+  The candidate boots, and the run waits until `pg_locks` shows it waiting for `pod_resumes` while `schema_version` records the candidate version below `…258`.
+  A second session, named `legion OTHER boot 9 pid 9 host rig`, then takes `OTHER`'s hold key, and the run ends the first session.
+  The boot must refuse in the transaction of the version after `…258`, having recorded `…258` and each candidate version below it that the store lacked, and its line must list them in that order in `applied_versions` and carry the refusal's rollback above; the guide's output must list exactly those versions.
+  A second boot must refuse with `applied_versions` `[]`, the store unchanged, and the first line's `rollback_target` and `rollback`.
+  With every daemon stopped and that session ended, the run copies the store and runs each way back the guide printed on the copy, each block alone with `psql -X -v ON_ERROR_STOP=1` as the store's login and `<PROJECT>` as `PROOF`, newest first; each must exit 0.
+  The copy must then record the old commit's versions and each version the guide printed as carrying no way back, and nothing else; the reference, with only those migrations' files applied, must record the same, and the copy's schema must equal the reference's: `q_schema_shape` with each relation's columns compared as a set of name, type and not-null.
+  A column's position is recorded and not compared: a way back that adds back a column a migration dropped adds it last, and the old commit reads no relation by column position (its one insert into `issue_releases`, the relation this run finds reordered, names its columns).
+  Where the digests differ, the receipt holds the columns and the indexes that differ.
+  An old daemon of `PROOF` must then serve on the copy, and the old CLI must spawn a claim on `PROOF-1` as `architect`, suspend it and resume it; where it does, each `rollback` entry the guide prints with no way back must be `standing`.
+  The old CLI reads the copy's DSN from a config file of mode 0600 in the case's work directory, never from its arguments or environment.
+  Controls: on a second copy the ways back run oldest first, continuing past a failure, and on a third the way back of `…258` is skipped; on each, the version and schema check or the old daemon's check must fail.
+  Where the old daemon's check passes on the copy that still records `…258`, the receipt notes it UNKNOWN: that probe cannot see the version, and only the version and schema check can fail there
 
 - `unknown-before-refusal` — an earlier check that cannot be read before a later refusal, on `suspended-claims.dump` restored
 
-  the command for the store's project first exits 2, `refused`, with `writer_census` `clean` and `suspension_preservation` `refused` with findings; an old daemon of `OTHER` then starts and stops on the store, leaving rows of `OTHER` and no hold; the command then exits 3, `unknown`, with `writer_census` `unknown` and `writer_unknown`, `suspension_preservation` still `refused`, and exactly the findings it printed before.
+  the command for the store's project first exits 2, `refused`, with `writer_census` `clean` and `suspension_preservation` `refused` with findings; an old daemon of `OTHER` then starts and stops on the store, leaving rows of `OTHER` and no hold; the command then exits 3, `unknown`, with `writer_census` `unknown` and `writer_unknown`, `suspension_preservation` still `refused`, and, beside the findings of the census (`migration` 0), exactly the findings it printed before; one census finding must name `OTHER`.
   The other order, a refusal before a check that cannot be read, is the `legacy-wait` fixture below
 
 - `fixture-<dump>` — each dump of `--fixtures`, restored with `pg_restore --exit-on-error --no-owner --no-privileges` as the fixture login into its own database, leaving out the extensions `template1` already holds
@@ -209,8 +262,9 @@ Each item below names a case, then what it runs and what must hold.
   On a store of the old commit: the cold check's refusing classes with rows in the workflow, and the issues of the nonzero rows of the candidate's `obsolete_holds_precheck.sql`, which the command must name; and the classes that only report.
   On a store without `20261218200127_legacy_agent_waits`, the oracle is that migration itself: the run copies the store (`create database … template`), applies to the copy, each in its own transaction, every earlier migration of the candidate tree that the store does not record, and then runs the candidate's `20261218200127_legacy_agent_waits.up.sql` in a transaction it rolls back.
   Where the migration raises, the run takes the issue, task and generation its error names, clears that row's wait in the copy, and runs it again, until it raises no more; the command's `legacy_agent_waits` check must then refuse with one finding of that version whose rows are the number of rows the migration stopped at and whose issues are theirs, or, where it stopped at none, must not refuse.
+  On `idle-release-sessions.dump`, the effect oracle runs on the restored store after the command stopped, and each finding and `reported` entry of a class with rows, its rows and issues summed over the workflow split, must equal what the oracle measured that migration takes of the class (0 rows where it took none); each migration the oracle saw take rows of a class must have an entry of that class.
   On such a store the run also reads the candidate's `obsolete_holds_precheck.sql`; where it cannot be read there and the legacy check refuses, the command must print `legacy_agent_waits` `refused` and `obsolete_holds` `unknown`, status `refused`, exit 2 and error `null`: a refusal before a check that cannot be read.
-  A store with a refusing condition must make the command exit 2 and the candidate's boot refuse before any schema change and log why.
+  A store with a refusing condition must make the command exit 2 and the candidate's boot refuse before any schema change and log why, with the refusal's rollback above: `legacy-wait`, which lacks migrations of `6ca8f1c4`, names no target, and each store of `6ca8f1c4` names it with an empty `rollback`.
   A store with only classes that report must make the command exit 0, with those classes in `reported`, and the candidate's boot pass the backstop and migrate.
   A store that shows neither makes the case UNKNOWN.
   Where the store holds every migration of the old commit, an old daemon serves it while the command runs and must still answer health after it; otherwise the old daemon would migrate it first, and the receipt says so
