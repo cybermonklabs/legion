@@ -185,29 +185,34 @@ func parsePremortem(markdown string) (premortem, error) {
 			headings = append(headings, documentHeading{line: index, level: level, text: title})
 		}
 	}
-	section := func(at int) []string {
-		end := len(lines)
+	bounds := func(at int) (start, end int) {
+		start, end = headings[at].line+1, len(lines)
 		for _, next := range headings[at+1:] {
 			if next.level <= headings[at].level {
 				end = next.line
 				break
 			}
 		}
-		return lines[headings[at].line+1 : end]
+		return start, end
+	}
+	section := func(at int) []string {
+		start, end := bounds(at)
+		return lines[start:end]
 	}
 
 	var document premortem
 	var found struct{ verdict, worldClass, firstSlice bool }
 	inRisks := false
-	addRisk := func(number int, heading string, body []string) error {
+	addRisk := func(number int, heading string, at int) error {
 		if _, held := document.risk(number); held {
 			return fmt.Errorf("it numbers two risks %d", number)
 		}
-		earlyWarning, held := listItemText(body, premortemEarlyWarningLabel)
+		start, end := bounds(at)
+		earlyWarning, held := listItemText(lines[start:end], code[start:end], premortemEarlyWarningLabel)
 		if !held {
 			return fmt.Errorf("risk %d (%s) holds no list item opening with **%s**", number, heading, premortemEarlyWarningLabel)
 		}
-		prevention, held := listItemText(body, premortemPreventionLabel)
+		prevention, held := listItemText(lines[start:end], code[start:end], premortemPreventionLabel)
 		if !held {
 			return fmt.Errorf("risk %d (%s) holds no list item opening with **%s**", number, heading, premortemPreventionLabel)
 		}
@@ -234,7 +239,7 @@ func parsePremortem(markdown string) (premortem, error) {
 			if err != nil {
 				return premortem{}, fmt.Errorf("the heading %q numbers no risk: %w", heading.text, err)
 			}
-			if err := addRisk(number, heading.text, section(at)); err != nil {
+			if err := addRisk(number, heading.text, at); err != nil {
 				return premortem{}, err
 			}
 		case heading.level == 3 && inRisks && premortemNumberedRisk.MatchString(heading.text):
@@ -242,7 +247,7 @@ func parsePremortem(markdown string) (premortem, error) {
 			if err != nil {
 				return premortem{}, fmt.Errorf("the heading %q numbers no risk: %w", heading.text, err)
 			}
-			if err := addRisk(number, heading.text, section(at)); err != nil {
+			if err := addRisk(number, heading.text, at); err != nil {
 				return premortem{}, err
 			}
 		}
@@ -272,8 +277,11 @@ func sectionText(lines []string) string {
 	return strings.Join(lines[start:end], "\n")
 }
 
-func listItemText(lines []string, label string) (string, bool) {
+func listItemText(lines []string, code []bool, label string) (string, bool) {
 	for index, line := range lines {
+		if code[index] {
+			continue
+		}
 		marker := premortemListItem.FindString(line)
 		if marker == "" {
 			continue
@@ -289,8 +297,9 @@ func listItemText(lines []string, label string) (string, bool) {
 			continue
 		}
 		text := []string{strings.TrimSpace(rest)}
-		for _, next := range lines[index+1:] {
-			if level, _ := markdownHeading(next); level > 0 || blankText(next) || premortemListItem.MatchString(next) {
+		for offset, next := range lines[index+1:] {
+			level, _ := markdownHeading(next)
+			if !code[index+1+offset] && (level > 0 || blankText(next) || premortemListItem.MatchString(next)) {
 				break
 			}
 			text = append(text, strings.TrimSpace(next))

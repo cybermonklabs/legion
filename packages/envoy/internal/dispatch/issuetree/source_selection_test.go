@@ -538,6 +538,23 @@ func TestStoreSourceRelationalOwnerBranches(t *testing.T) {
 			selectionBranch(t, source, Position{Kind: "constraint", ID: "selection-control"}, true)
 		})
 	}
+	for _, kind := range []string{"file", "image"} {
+		t.Run(kind, func(t *testing.T) {
+			tx, source := selectionFixture(t, database)
+			owner := Position{Kind: "artifact"}
+			if err := tx.QueryRow(t.Context(), `insert into artifacts (issue_key,project_key,slug,name,kind,created_by)
+				values ('TREE-1','TREE','diagram-png','diagram.png',$1,'{"kind":"user","id":"alice"}') returning ref_key`, kind).Scan(&owner.ID); err != nil {
+				t.Fatal(err)
+			}
+			lens, risk := selectionOwnedNodes(t, tx, owner)
+			selectionChildren(t, source, owner, lens.ID)
+			selectionChildren(t, source, lens, risk.ID)
+			for _, at := range []Position{owner, lens, risk} {
+				selectionBranch(t, source, at, true)
+			}
+			selectionChildren(t, source, Position{Kind: "issue", ID: "TREE-1"}, "selection-control")
+		})
+	}
 	t.Run("untyped-block-parent", func(t *testing.T) {
 		tx, source := selectionFixture(t, database)
 		doc := selectionDoc(t, tx, "notes-md", "", false)

@@ -53,6 +53,36 @@ func TestTheIssueListRunReadsTheKeyCases(t *testing.T) {
 	}
 }
 
+func TestTheIssueListRunRefusesACorpusThatListsNoKeys(t *testing.T) {
+	t.Parallel()
+	for _, corpus := range []string{
+		`{"largest_project":"INFRA\n","keys":["INFRA-1"]}`,
+		`{"largest_project":"INFRA","keys":["INFRA-1\n"]}`,
+		`{"largest_project":"INFRA","keys":["INFRA-1,CORE-2"]}`,
+		`{"largest_project":"INFRA","keys":["INFRA-1",7]}`,
+		`{"largest_project":"INFRA","keys":"INFRA-1"}`,
+		`{"largest_project":"INFRA","keys":{"a":"INFRA-1"}}`,
+		`{"largest_project":"INFRA","keys":[]}`,
+		`{"largest_project":"INFRA"}`,
+		`{"largest_project":["INFRA"],"keys":["INFRA-1"]}`,
+		`{"keys":["INFRA-1"]}`,
+		`["INFRA-1"]`,
+		`{"largest_project":"INFRA","keys":["INFRA-1"]} {"largest_project":"INFRA","keys":["INFRA-1"]}`,
+		`INFRA-1`,
+		``,
+	} {
+		path := filepath.Join(t.TempDir(), "issue-list-corpus.json")
+		if err := os.WriteFile(path, []byte(corpus), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		run := exec.CommandContext(t.Context(), "bash", "job/issue-list-run.sh", "kinds-corpus", path)
+		said, _ := run.CombinedOutput()
+		if run.ProcessState.ExitCode() != 1 || !strings.Contains(string(said), path+" ") {
+			t.Errorf("kinds-corpus with %q exits %d, want 1 and a line that names the file: %s", corpus, run.ProcessState.ExitCode(), said)
+		}
+	}
+}
+
 func TestTheLoadTestReadsTheKeyCases(t *testing.T) {
 	dir := t.TempDir()
 	absent := filepath.Join(dir, "absent.plan.json")

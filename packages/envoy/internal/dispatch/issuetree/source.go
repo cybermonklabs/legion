@@ -204,7 +204,7 @@ func visibleTreePosition(position, issue, actor, viewer string) string {
 			and ` + access.ProjectClause("placement_issue.project_key", viewer) + `)
 		when 'artifact' then exists (
 			select from artifacts placement_document
-			where placement_document.ref_key=` + id + ` and placement_document.issue_key=` + issue + ` and placement_document.kind='doc'
+			where placement_document.ref_key=` + id + ` and placement_document.issue_key=` + issue + `
 			and ` + visibleDocumentWith("placement_document", actor, viewer) + `)
 		when 'block' then exists (
 			select from document_blocks placement_block join artifacts placement_document on placement_document.id=placement_block.artifact_id

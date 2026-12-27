@@ -119,6 +119,25 @@ func TestTheParserReadsTheCapturedPremortem(t *testing.T) {
 			}
 		}
 	})
+	t.Run("a list item inside a code block is no item", func(t *testing.T) {
+		for _, code := range []string{
+			"- ~~~markdown\n  - **Early warning:** Example only\n  - Another example\n  ~~~\n",
+			"- ```markdown\n  - **Early warning:** Example only\n  - Another example\n  ```\n",
+			"~~~markdown\n- **Early warning:** Example only\n- Another example\n~~~\n\n",
+		} {
+			read, err := parsePremortem(strings.Replace(capture.Document.Markdown, "- **Early warning:**", code+"- **Early warning:**", 1))
+			if err != nil || !slices.Equal(read.risks, document.risks) {
+				t.Errorf("the document with the example %q reads the risks %+v (%v), want those of the document without it", code, read.risks, err)
+			}
+		}
+	})
+	t.Run("a code line inside an item does not end it", func(t *testing.T) {
+		item := "- **Early warning:** Watch the log:\n  ~~~\n  - a line of the log\n\n  # another\n  ~~~\n  then act.\n"
+		read, err := parsePremortem(strings.Replace(capture.Document.Markdown, "- **Early warning:**", item+"- **Early warning:**", 1))
+		if want := "Watch the log:\n~~~\n- a line of the log\n\n# another\n~~~\nthen act."; err != nil || read.risks[0].earlyWarning != want {
+			t.Errorf("the item with a code block reads %q (%v), want %q", read.risks[0].earlyWarning, err, want)
+		}
+	})
 }
 
 // If this test fails because it is brittle, delete it.
