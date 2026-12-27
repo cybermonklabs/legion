@@ -14696,7 +14696,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/api:api_no_database_test	go	["TestTheLiveFixturesAreWhatTheDiffWrites"]	300	-
 //packages/envoy/internal/dispatch/api:api_no_database_test	go	["TestTheLongestAcceptedSummaryFitsTheBoundAtEveryVersion"]	300	-
 //packages/envoy/internal/dispatch/api:api_no_database_test	go	["TestTheParallelFillAnswersTheTreeOfEveryRowInOrder"]	300	-
-//packages/envoy/internal/dispatch/api:api_no_database_test	go	["TestThePipelineJobListsPickAndOrderTheServedRows"]	300	-
 //packages/envoy/internal/dispatch/api:api_no_database_test	go	["TestTheReasonOfAnUnknownCheckNamesAPassAndAFailAtAnyOfItsHeads"]	300	-
 //packages/envoy/internal/dispatch/api:api_no_database_test	go	["TestTheRefusalAndTheIssueReadShareTheGracesBoundary"]	300	-
 //packages/envoy/internal/dispatch/api:api_no_database_test	go	["TestTheRefusalBodyHoldsAtMost500Findings"]	300	-
