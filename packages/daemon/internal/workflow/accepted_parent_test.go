@@ -331,6 +331,20 @@ func TestCloseRootReadsThisGenerationsMergeAndAChildInVerifying(t *testing.T) {
 		}
 		assertPhase(t, pool, phase.Admitted)
 	})
+	t.Run("a delivered child that Dispatch shows reopened, its next change, holds the close", func(t *testing.T) {
+		t.Parallel()
+		pool := migratedPool(t)
+		seedIssue(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
+			Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: phase.Admitted, Generation: 1, Status: "in_progress", Rank: "U"})
+		seedBeneath(t, pool, "LEGION-209", "LEGION-208", "LEGION-208", phase.Done, record.DoneStatus)
+		mirrorChild(t, pool, "LEGION-209", "LEGION-208", "todo", 2)
+		if result := closeNow(t, pool, "close-next-change"); result.Refusal == nil || !strings.Contains(result.Refusal.Message, "LEGION-209") {
+			t.Fatalf("close_root while a delivered child's next change is open = %+v, want a refusal naming LEGION-209: a next change "+
+				"interrupts no current task (R22), and it gives no permission to close over the open child (the owner's ruling of "+
+				"2026-12-27 19:58:01Z; R41)", result.Refusal)
+		}
+		assertPhase(t, pool, phase.Admitted)
+	})
 }
 
 func TestTheRefusalsOverChildrenInTheWorkflowNameTheStatusWrite(t *testing.T) {

@@ -771,3 +771,53 @@ func TestAGrandparentComesBackAfterItsChildHasComeBackAndClosed(t *testing.T) {
 		t.Fatalf("%s once %s closed = %s, want implementing", grandparent, parent, got)
 	}
 }
+
+func TestAChildCancelledAfterAPassingAttestationIsNoDeliveryAndHoldsItsParentWhenItReopens(t *testing.T) {
+	t.Parallel()
+	const ruling = "neither a bare done nor a set of passing attestations proves delivery (the owner's ruling of 2026-12-27 19:58:01Z)"
+	pool := migratedPool(t)
+	admission := quiet(t, 2)
+	const given = "Continue LEGION-300. Issue: LEGION-300. Phase: implementing. Reason: a review asked for changes."
+	spSeedParent(t, pool, spParent, phase.Implementing, true, nil)
+	seedPullRequest(t, pool, spParent, 42, record.PullRequestOpen)
+	seedStandingEntry(t, pool, record.PhaseRow{Issue: spParent, Role: claim.RoleImplementer, Claim: "implementer"}, 3, given, fixedNow.Add(-time.Hour))
+	spMember(t, pool, false)
+	seedOwnersPlan(t, pool, spChild, spParent, 1, record.PlanTask{State: record.TaskPassed})
+	inTx(t, pool, func(tx pgx.Tx) {
+		ctx, records := context.Background(), record.NewStore()
+		if err := records.SetPassedHead(ctx, tx, spChild, 1, "a", "head-a"); err != nil {
+			t.Fatalf("seed the passed head of %s's task: %v", spChild, err)
+		}
+		if err := records.PutAttestation(ctx, tx, record.Attestation{Issue: spChild, Generation: 1, Task: "a", Attester: "a", Position: 2,
+			Entry: 1, Attempt: 1, SourceHead: "head-a", ReadHead: "head-a", Verdict: "pass"}); err != nil {
+			t.Fatalf("seed the passing attestation of %s's task: %v", spChild, err)
+		}
+	})
+
+	apply(t, pool, admission, "child-cancelled", intake.DispatchIssue{Key: spChild, ResolvedRepo: "acme/widgets", Seq: 3, Type: "issue.updated",
+		Status: record.DoneStatus, Title: spChild, Parent: spParent, Rank: spChild, PersonActor: "smoke", StatusChanged: true, Eligible: new(true)},
+		admission.engine)
+	if got := issue(t, pool, spChild); got.Phase != phase.Done || got.Status != record.DoneStatus {
+		t.Fatalf("%s after a person closed it = phase %s, status %s; want done in phase done: the premise that a cancellation ends where a "+
+			"delivery does", spChild, got.Phase, got.Status)
+	}
+	spPass(t, pool, admission)
+	if got := issue(t, pool, spParent); got.Phase != phase.Implementing {
+		t.Fatalf("the parent once its child closed = %s, want implementing", got.Phase)
+	}
+
+	confirmNeverMerged(t, pool, spChild)
+	apply(t, pool, admission, "child-reopened", intake.DispatchIssue{Key: spChild, ResolvedRepo: "acme/widgets", Seq: 4, Type: "issue.updated",
+		Status: "todo", Title: spChild, Parent: spParent, Rank: spChild, PersonActor: "smoke", StatusChanged: true, Eligible: new(true)},
+		admission.engine)
+	spPass(t, pool, admission)
+
+	if got := issue(t, pool, spChild); got.Generation != 2 || got.NextChange != 0 {
+		t.Fatalf("%s reopened after its cancellation = generation %d, next change %d; want generation 2 and no next change: %s",
+			spChild, got.Generation, got.NextChange, ruling)
+	}
+	if got := issue(t, pool, spParent); got.Phase != phase.AwaitingChildren || got.ChildrenWait == nil || got.ChildrenWait.Start != phase.Implementing {
+		t.Fatalf("the parent beside its reopened cancelled child = phase %s, held start %+v; want awaiting_children holding implementing: "+
+			"a child that never delivered is a plain open child, and the children-first rule acts on it; %s", got.Phase, got.ChildrenWait, ruling)
+	}
+}
