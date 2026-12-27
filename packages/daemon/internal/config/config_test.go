@@ -2123,11 +2123,6 @@ func TestLoadRefuses(t *testing.T) {
 			want: "unknown key prot",
 		},
 		{
-			name: "the removed blocker_merge_ends_wait",
-			body: minimalFile + "blocker_merge_ends_wait: true\n",
-			want: "unknown key blocker_merge_ends_wait",
-		},
-		{
 			name: "an unknown runtime name",
 			body: minimalFile + "runtime: docker\n",
 			want: "runtime must be 'tmux' or 'kubernetes'",
@@ -2876,5 +2871,26 @@ func TestAFileYAMLCannotDecodeIsRefusedQuotingNothingOfIt(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestAFileThatStillSetsBlockerMergeEndsWaitLoadsWithOneWarningAndReadsNothingFromIt(t *testing.T) {
+	t.Parallel()
+	without, err := Load(writeConfigFile(t, minimalFile), noEnv)
+	if err != nil || without.Warnings != nil {
+		t.Fatalf("Load without blocker_merge_ends_wait = warnings %q, %v; want the file to load with no warning", without.Warnings, err)
+	}
+	for _, value := range []string{"true", "false"} {
+		cfg, err := Load(writeConfigFile(t, minimalFile+"blocker_merge_ends_wait: "+value+"\n"), noEnv)
+		if err != nil {
+			t.Fatalf("Load with blocker_merge_ends_wait: %s = %v; want it to load with a warning, since R20 keeps an earlier release's legion.yaml loading through the in-place upgrade", value, err)
+		}
+		if len(cfg.Warnings) != 1 || !strings.Contains(cfg.Warnings[0], "setting blocker_merge_ends_wait changes nothing") {
+			t.Fatalf("Load with blocker_merge_ends_wait: %s warned %q; want the one warning that names the retired setting (R20)", value, cfg.Warnings)
+		}
+		cfg.Warnings = nil
+		if !reflect.DeepEqual(cfg, without) {
+			t.Errorf("Load with blocker_merge_ends_wait: %s settles\n%+v\nwant what the file without the key settles\n%+v", value, cfg, without)
+		}
 	}
 }

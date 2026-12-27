@@ -11,7 +11,8 @@ import (
 // under an issue above it on its own parent chain that waited for it. The daemon no longer reads
 // blocker keys (20261225061029 dispatch-eligibility-and-order), so it cannot see such a cycle, and
 // no contract is served `cycle` any more: this entry's band, which took the key off for a caller
-// below it, went with the key, and the entry records no key path of its own.
+// below it, went with the key. The entry is released, so its record keeps the key path it added,
+// and 20261225061029 records the removal.
 // `admission.held` serves `reason: root_merge_read` (record.HeldRootMergeRead), which
 // `LEGION_HELD_REASONS` names from this entry on, for an issue of a tree whose root's request for
 // new work waits for the daemon's read of its earlier merge (record.Issue.MergeReadWaits), held by
