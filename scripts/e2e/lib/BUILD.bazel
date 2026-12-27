@@ -106,6 +106,7 @@ bun_test(
         "testdata/dispatch-log/head.stderr",
         "testdata/dispatch-log/text.stderr",
         "url-query.ts",
+        "//packages/dispatch:pg_url",
         "//packages/test-fixtures:srcs",
         "//scripts:e2e_files",
     ],
