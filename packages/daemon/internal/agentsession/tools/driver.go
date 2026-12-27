@@ -15,15 +15,20 @@ import (
 )
 
 type taskArgs struct {
-	Agent    string   `json:"agent"`
-	Task     string   `json:"task"`
-	Tools    []string `json:"tools"`
-	Detached bool     `json:"detached"`
+	Agent string   `json:"agent"`
+	Task  string   `json:"task"`
+	Tools []string `json:"tools"`
 }
 
 func (a taskArgs) Missing() string {
 	return firstOf(when(a.Agent == "", "agent"), when(a.Task == "", "task"))
 }
+
+type sendResultArgs struct {
+	Text *string `json:"text"`
+}
+
+func (a sendResultArgs) Missing() string { return when(a.Text == nil, "text") }
 
 type notesArgs struct {
 	Text *string `json:"text"`
@@ -46,29 +51,23 @@ func (a historyArgs) Missing() string {
 	return firstOf(when(a.FromSeq < 1, "from_seq"), when(a.ToSeq < a.FromSeq, "to_seq at or past from_seq"))
 }
 
-// Session is what the driver-side tools need of the driver that runs them for one session.
 type Session interface {
 	StartChild(ctx context.Context, c Child, start func() error) (uuid.UUID, error)
+	ResultReceipt(ctx context.Context) (int64, error)
+	SendResult(ctx context.Context, callID, text string, receivedAfter int64) error
 	SaveNotes(ctx context.Context, text string) error
 	Range(ctx context.Context, from, to int64) ([]event.Event, error)
 	Chunks(ctx context.Context, callID string, from, to int) ([]byte, error)
 }
 
-// Child is a child session a task call starts: its key (the task call's id, so a driver that runs
-// the call again after a crash finds the child it created), its agent and task, its tools, already
-// narrowed to the parent's, its recursion limit, one less than the parent's, and whether it
-// outlives its parent's close.
 type Child struct {
-	Key      string
-	Agent    string
-	Task     string
-	Tools    []string
-	Depth    int
-	Detached bool
+	Key   string
+	Agent string
+	Task  string
+	Tools []string
+	Depth int
 }
 
-// Env is the session a driver-side call runs for: the tools it holds, its recursion limit, and the
-// logger that takes what a compiled-in call reports beside its result (nil is slog.Default()).
 type Env struct {
 	Tools  []string
 	Depth  int
@@ -82,17 +81,12 @@ const (
 	historyChunks    = 1
 )
 
-// DriverResult distinguishes a harness refusal from a tool's execution error. Status is set only
-// for a call that did not end by itself, StatusTimeout; else IsError decides between ok and error.
 type DriverResult struct {
 	event.CallToolResult
 	Refused bool
 	Status  event.ResultStatus
 }
 
-// RunDriver runs a log tool, or a compiled-in tool's Run under its deadline (runCompiled). Only a
-// refusal by the harness sets Refused; a tool that ran can still return IsError.
-// A Go error is a session failure, such as a lost lease.
 func (r *Registry) RunDriver(ctx context.Context, s Session, env Env, start func() error, callID, name string, args json.RawMessage) (DriverResult, error) {
 	refuse := func(err error) (DriverResult, error) {
 		return DriverResult{CallToolResult: event.TextResult(fmt.Sprintf("%s: %v", name, err), true), Refused: true}, nil
@@ -116,11 +110,27 @@ func (r *Registry) RunDriver(ctx context.Context, s Session, env Env, start func
 		if err != nil {
 			return refuse(err)
 		}
-		id, err := s.StartChild(ctx, Child{Key: callID, Agent: a.Agent, Task: a.Task, Tools: granted, Depth: env.Depth - 1, Detached: a.Detached}, start)
+		id, err := s.StartChild(ctx, Child{Key: callID, Agent: a.Agent, Task: a.Task, Tools: granted, Depth: env.Depth - 1}, start)
 		if err != nil {
 			return DriverResult{}, err
 		}
-		return DriverResult{CallToolResult: event.TextResult(fmt.Sprintf("Started the subagent %s (agent %s). Its final message wakes this session when it ends.", id, a.Agent), false)}, nil
+		return DriverResult{CallToolResult: event.TextResult(fmt.Sprintf("Started the subagent %s (agent %s). The child sends you its results with send_result; its turn end sends nothing.", id, a.Agent), false)}, nil
+	case SendResult:
+		a, err := toolargs.Decode[sendResultArgs](args)
+		if err != nil {
+			return refuse(err)
+		}
+		receivedAfter, err := s.ResultReceipt(ctx)
+		if err != nil {
+			return DriverResult{}, err
+		}
+		if err := start(); err != nil {
+			return DriverResult{}, err
+		}
+		if err := s.SendResult(ctx, callID, *a.Text, receivedAfter); err != nil {
+			return DriverResult{}, err
+		}
+		return DriverResult{CallToolResult: event.TextResult("Sent the result to the parent.", false)}, nil
 	case Notes:
 		a, err := toolargs.Decode[notesArgs](args)
 		if err != nil {

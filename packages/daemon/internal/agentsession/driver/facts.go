@@ -11,15 +11,14 @@ import (
 )
 
 type facts struct {
-	turn     event.CheckpointTurn
-	open     bool
-	totals   event.CheckpointTotals
-	child    bool
-	childEnd *event.SessionEnded
+	turn   event.CheckpointTurn
+	open   bool
+	totals event.CheckpointTotals
+	seen   map[string]struct{}
 }
 
 func factsOf(cp event.Checkpoint, state core.State) facts {
-	f := facts{totals: cp.Totals, child: state.Parent != "", childEnd: cp.ChildEnd}
+	f := facts{totals: cp.Totals}
 	if cp.Turn != nil {
 		f.turn = *cp.Turn
 		f.open = state.Phase != core.Idle && int64(cp.Turn.Turn) == state.Turn
@@ -29,6 +28,15 @@ func factsOf(cp event.Checkpoint, state core.State) facts {
 }
 
 func (f facts) add(ev replayEvent, planned map[core.CallID]event.ToolPlanned) facts {
+	f.seen = nil
+	return f.fold(ev, planned, false)
+}
+
+func (f *facts) addOwned(ev replayEvent, planned map[core.CallID]event.ToolPlanned) {
+	*f = f.fold(ev, planned, true)
+}
+
+func (f facts) fold(ev replayEvent, planned map[core.CallID]event.ToolPlanned, owned bool) facts {
 	switch ev.Kind {
 	case event.KindTurnStarted:
 		if b, err := event.Decode[event.TurnStarted](ev.Body); err == nil {
@@ -36,10 +44,11 @@ func (f facts) add(ev replayEvent, planned map[core.CallID]event.ToolPlanned) fa
 		}
 	case event.KindTurnEnded:
 		f.open = false
-	case event.KindSessionEnded:
-		if f.child {
-			if end, err := event.Decode[event.SessionEnded](ev.Body); err == nil {
-				f.childEnd = &end
+	case event.KindModelCharge:
+		if b, err := event.Decode[event.ModelCharge](ev.Body); err == nil {
+			f = f.spend(b.Usage, false)
+			if f.open && b.Turn == f.turn.Turn {
+				f.turn.Usage = addUsage(f.turn.Usage, b.Usage)
 			}
 		}
 	case event.KindModelReply:
@@ -54,17 +63,6 @@ func (f facts) add(ev replayEvent, planned map[core.CallID]event.ToolPlanned) fa
 					f.turn.Model = r.ServedModel
 				}
 				f.turn.Refusal, _ = sdkRefusals(r.Items, f.turn.Refusal)
-				if f.child {
-					var msgs []event.Item
-					for _, item := range r.Items {
-						if item.Type == event.ItemMessage && item.Role == event.RoleAssistant {
-							msgs = append(msgs, item)
-						}
-					}
-					if len(msgs) > 0 {
-						f.turn.FinalMessage = msgs
-					}
-				}
 			}
 			f.turn.Usage = addUsage(f.turn.Usage, r.Usage)
 		}
@@ -104,14 +102,31 @@ func (f facts) add(ev replayEvent, planned map[core.CallID]event.ToolPlanned) fa
 		if r.Status != event.StatusOK {
 			break
 		}
-		var added []string
-		for _, path := range changedPaths(p) {
-			if !slices.Contains(f.totals.ChangedFiles, path) && !slices.Contains(added, path) {
-				added = append(added, path)
+		paths := changedPaths(p)
+		if owned && len(paths) > 0 {
+			if f.seen == nil {
+				f.totals.ChangedFiles = slices.Clone(f.totals.ChangedFiles)
+				f.seen = make(map[string]struct{}, len(f.totals.ChangedFiles)+len(paths))
+				for _, path := range f.totals.ChangedFiles {
+					f.seen[path] = struct{}{}
+				}
 			}
-		}
-		if len(added) > 0 {
-			f.totals.ChangedFiles = append(slices.Clip(f.totals.ChangedFiles), added...)
+			for _, path := range paths {
+				if _, exists := f.seen[path]; !exists {
+					f.seen[path] = struct{}{}
+					f.totals.ChangedFiles = append(f.totals.ChangedFiles, path)
+				}
+			}
+		} else {
+			var added []string
+			for _, path := range paths {
+				if !slices.Contains(f.totals.ChangedFiles, path) && !slices.Contains(added, path) {
+					added = append(added, path)
+				}
+			}
+			if len(added) > 0 {
+				f.totals.ChangedFiles = append(slices.Clip(f.totals.ChangedFiles), added...)
+			}
 		}
 	}
 	return f

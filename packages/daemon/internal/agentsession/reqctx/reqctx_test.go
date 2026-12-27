@@ -704,3 +704,15 @@ func TestSoftSummarisesTheCoveredRangeAndCarriesTheNotes(t *testing.T) {
 		t.Errorf("the next window opens with\n%s\nwant the summary and the notes, and none of the covered range", opened)
 	}
 }
+
+func TestMigratedEventsStayOutOfRequest(t *testing.T) {
+	t.Parallel()
+	s := &script{t: t}
+	s.add(event.KindMigrated, event.AuthorDriver, map[string]string{"old_content": "obsolete"})
+	s.input("current input")
+	items, err := Items(Window{Events: s.events}, Target{})
+	if err != nil || len(items) != 1 || items[0].Type != event.ItemMessage || items[0].Role != event.RoleUser ||
+		len(items[0].Content) != 1 || items[0].Content[0].Text != "current input" {
+		t.Fatalf("request items %+v, %v; want only the current input", items, err)
+	}
+}

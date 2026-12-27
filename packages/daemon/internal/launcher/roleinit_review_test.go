@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/lookpath"
 	"github.com/sjawhar/legion/daemon/internal/podsafety"
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
+	"github.com/sjawhar/legion/daemon/internal/procreap"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
@@ -625,12 +626,12 @@ func roleLeftovers(microVM bool) string {
 	self := os.Getpid()
 	var pids []int
 	if microVM {
-		listed, err := roleDescendants(self)
+		listed, err := procreap.Descendants(self)
 		if err != nil {
 			return roleLeftoverPrefix + "unread: " + err.Error()
 		}
 		for _, process := range listed {
-			pids = append(pids, process.pid)
+			pids = append(pids, process.PID)
 		}
 	} else {
 		all, err := procPIDs("/proc")

@@ -109,6 +109,30 @@ type Run struct {
 	Deadline  time.Duration     `json:"deadline"`
 	Env       map[string]string `json:"env,omitempty"`
 	SecretEnv []string          `json:"secret_env,omitempty"`
+	ToolUser  string            `json:"tool_user,omitempty"`
+}
+
+// EndProcesses asks the executor to end every process of a session's incarnation(s) for the
+// given stop request. The executor validates the exact pending request, pins each covered
+// instance, retires and reports evidence, and answers the outcome per incarnation.
+type EndProcesses struct {
+	Session    uuid.UUID `json:"session"`
+	RequestSeq int64     `json:"request_seq"`
+}
+
+// OutcomeStatus is an incarnation's answer to EndProcesses.
+type OutcomeStatus string
+
+const (
+	OutcomeEnded   OutcomeStatus = "ended"
+	OutcomeLost    OutcomeStatus = "lost"
+	OutcomeUnknown OutcomeStatus = "unknown"
+)
+
+// IncarnationOutcome is one incarnation's result from EndProcesses.
+type IncarnationOutcome struct {
+	Incarnation uuid.UUID     `json:"incarnation"`
+	Status      OutcomeStatus `json:"status"`
 }
 
 // Kill stops the named call, or every call in the session when All is set.
@@ -148,6 +172,10 @@ var (
 	ErrRecordDirLost = errors.New("executor: the record directory was removed, replaced or damaged; restart the executor")
 	// ErrLiveTools means a retired executor's records name a live supervisor.
 	ErrLiveTools = errors.New("executor: a record of the directory names a live toolwrap")
+	// ErrNoEvidence means this executor cannot collect the evidence a stop request needs. An
+	// empty outcome list would read as "no incarnation owes evidence" and settle a stop whose
+	// processes were never examined, so the refusal is explicit.
+	ErrNoEvidence = errors.New("executor: this executor cannot collect process evidence for the stop request")
 )
 
 const (
@@ -167,7 +195,7 @@ const ToolwrapName = "legion-toolwrap"
 // per session.
 type Executor struct {
 	cfg             Config
-	locks           []*os.File
+	locks           []lockedDirectory
 	identityPath    string
 	identity        string
 	lost            chan struct{}
@@ -401,7 +429,7 @@ func (e *Executor) Close() error {
 	if graceful {
 		e.logLiveBoundaries()
 	}
-	return closeLocks(e.locks)
+	return closePreparedDirs(e.locks)
 }
 
 func (e *Executor) resume() error {
@@ -998,6 +1026,33 @@ func (e *Executor) Reconcile(ctx context.Context, r Reconcile) (Reconciliation, 
 		}
 	}
 	return out, nil
+}
+
+// EndProcesses ends every process of a session's incarnation(s) for the given stop request. It
+// validates that requestSeq names an exact pending stop, pins each covered instance by fd and
+// kernel identity, retires and reports evidence through the log, and answers the outcome per
+// incarnation.
+//
+// The outcomes are a progress report, never evidence: a stop settles only on the authenticated
+// durable evidence this executor appends for each owed incarnation. Until the reaper and cgroup
+// lifecycle is built, this executor cannot collect that evidence, so it refuses with
+// ErrNoEvidence rather than answer an empty list, which would read as "no incarnation owes
+// evidence" and settle a stop whose processes were never examined.
+func (e *Executor) EndProcesses(ctx context.Context, r EndProcesses) ([]IncarnationOutcome, error) {
+	if e.cfg.Activity != nil {
+		e.cfg.Activity(1)
+		defer e.cfg.Activity(-1)
+	}
+	if err := e.ctx.Err(); err != nil {
+		if cause := e.Err(); cause != nil {
+			return nil, cause
+		}
+		return nil, err
+	}
+	if e.cfg.Logf != nil {
+		e.cfg.Logf("executor: EndProcesses for session %s request %d: the process evidence lifecycle is not built", r.Session, r.RequestSeq)
+	}
+	return nil, ErrNoEvidence
 }
 
 func (e *Executor) dropStarting(rec *toolwrap.Record) {

@@ -21,6 +21,7 @@ type Commander interface {
 	Run(ctx context.Context, r Run) error
 	Kill(ctx context.Context, k Kill) error
 	Reconcile(ctx context.Context, r Reconcile) (Reconciliation, error)
+	EndProcesses(ctx context.Context, r EndProcesses) ([]IncarnationOutcome, error)
 }
 
 var (
@@ -46,6 +47,7 @@ const (
 	codeUnauthorized  = "unauthorized"
 	codeRecordDirLost = "record_dir_lost"
 	codeNotStarted    = "not_started"
+	codeNoEvidence    = "no_evidence"
 )
 
 type failure struct {
@@ -67,6 +69,7 @@ func Handler(c Commander, token string) (http.Handler, error) {
 	mux.HandleFunc("POST /run", serve(func(ctx context.Context, r Run) (any, error) { return nil, c.Run(ctx, r) }))
 	mux.HandleFunc("POST /kill", serve(func(ctx context.Context, k Kill) (any, error) { return nil, c.Kill(ctx, k) }))
 	mux.HandleFunc("POST /reconcile", serve(func(ctx context.Context, r Reconcile) (any, error) { return c.Reconcile(ctx, r) }))
+	mux.HandleFunc("POST /end-processes", serve(func(ctx context.Context, r EndProcesses) (any, error) { return c.EndProcesses(ctx, r) }))
 	return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		bearer, ok := strings.CutPrefix(req.Header.Get("Authorization"), "Bearer ")
 		got := sha256.Sum256([]byte(bearer))
@@ -110,6 +113,8 @@ func serve[T any](do func(context.Context, T) (any, error)) http.HandlerFunc {
 			f.Code = codeRecordDirLost
 		case errors.Is(err, ErrNotStarted):
 			f.Code = codeNotStarted
+		case errors.Is(err, ErrNoEvidence):
+			f.Code = codeNoEvidence
 		}
 		f.Error = err.Error()
 		status := http.StatusInternalServerError
@@ -161,6 +166,12 @@ func (c *Client) Reconcile(ctx context.Context, r Reconcile) (Reconciliation, er
 	return out, err
 }
 
+func (c *Client) EndProcesses(ctx context.Context, r EndProcesses) ([]IncarnationOutcome, error) {
+	var out []IncarnationOutcome
+	err := c.call(ctx, "/end-processes", r, &out)
+	return out, err
+}
+
 func (c *Client) call(ctx context.Context, path string, cmd, out any) error {
 	body, err := json.Marshal(cmd)
 	if err != nil {
@@ -208,6 +219,8 @@ func (c *Client) call(ctx context.Context, path string, cmd, out any) error {
 		return fmt.Errorf("%w: %s", ErrRecordDirLost, f.Error)
 	case codeNotStarted:
 		return fmt.Errorf("%w: %s", ErrNotStarted, f.Error)
+	case codeNoEvidence:
+		return fmt.Errorf("%w: %s", ErrNoEvidence, f.Error)
 	case codeUnauthorized:
 		return fmt.Errorf("%w (%s)", ErrUnauthorized, path)
 	}

@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/programfile"
+	"github.com/sjawhar/legion/daemon/internal/procreap"
 	"github.com/sjawhar/legion/daemon/internal/redact"
 	"github.com/sjawhar/legion/daemon/internal/rolefile"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
@@ -521,7 +522,7 @@ func runRoleShim(stop context.Context, cfg RoleInitConfig, exits <-chan os.Signa
 
 func terminateRole(cfg RoleInitConfig) error {
 	if cfg.MicroVM {
-		return signalDescendants(os.Getpid(), syscall.SIGTERM)
+		return procreap.SignalDescendants(os.Getpid(), syscall.SIGTERM)
 	}
 	return signalGeneration(os.Getpid(), syscall.SIGTERM)
 }
@@ -530,7 +531,7 @@ func endRoleProcesses(cfg RoleInitConfig, terminated bool) {
 	self := os.Getpid()
 	drain := func() (bool, error) { return reapNamespace() }
 	if cfg.MicroVM {
-		drain = func() (bool, error) { return reapDescendants(self) }
+		drain = func() (bool, error) { return procreap.ReapDescendants(self) }
 	}
 	if !terminated {
 		if err := terminateRole(cfg); err != nil {
@@ -558,7 +559,7 @@ func endRoleProcesses(cfg RoleInitConfig, terminated bool) {
 		ticks.Stop()
 	}
 	if cfg.MicroVM {
-		killDescendants(cfg, self)
+		procreap.KillDescendants(self, func(format string, args ...any) { roleLogf(cfg, format, args...) })
 		return
 	}
 	for {
@@ -589,12 +590,12 @@ func endFailedSetup(cfg RoleInitConfig, err error) error {
 func runningRoleProcesses(cfg RoleInitConfig) (int, error) {
 	self, running := os.Getpid(), 0
 	if cfg.MicroVM {
-		listed, err := roleDescendants(self)
+		listed, err := procreap.Descendants(self)
 		if err != nil {
 			return 0, err
 		}
 		for _, process := range listed {
-			if process.live {
+			if process.Live {
 				running++
 			}
 		}

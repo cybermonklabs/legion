@@ -137,7 +137,7 @@ func TestAnOutputDirHasOneExecutor(t *testing.T) {
 func TestClosingAnExecutorReleasesALockAForkStillHolds(t *testing.T) {
 	t.Parallel()
 	r := newRig(t)
-	inherited, err := unix.FcntlInt(r.e.locks[0].Fd(), unix.F_DUPFD_CLOEXEC, 0)
+	inherited, err := unix.FcntlInt(uintptr(r.e.locks[0].lock.Fd()), unix.F_DUPFD_CLOEXEC, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -402,8 +402,8 @@ func (r *rig) openWith(outputDir string, poll time.Duration) *Executor {
 		r.t.Fatal(err)
 	}
 	r.t.Cleanup(func() { _ = e.Close() })
-	incarnation, err := r.log.RegisterExecutor(testwait.Context(r.t), sessionlog.Executor{
-		ID: e.cfg.ID, URL: "http://127.0.0.1:1", Token: "test",
+	incarnation, err := r.log.RegisterExecutor(testwait.Context(r.t), sessionlog.Registration{
+		Executor: sessionlog.Executor{ID: e.cfg.ID, URL: "http://127.0.0.1:1", Token: "test"},
 	})
 	if err != nil {
 		r.t.Fatal(err)

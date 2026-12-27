@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -39,6 +40,9 @@ func (s *session) do(eff core.Effect) error {
 		}
 		return s.write(event.KindCancelApplied, event.CancelApplied{Turn: int(e.Turn), Killed: killed, Code: logCode(e.Code)})
 	case core.MarkMayHaveRun:
+		if status := s.callStatus(e.Call); status != core.Started && status != core.Marking {
+			return nil
+		}
 		return s.write(event.KindToolResult, event.ToolResult{CallID: string(e.Call), Status: event.StatusMayHaveRun,
 			Result: event.TextResult(mayHaveRunText, true)})
 	case core.Attach:
@@ -52,16 +56,10 @@ func (s *session) do(eff core.Effect) error {
 	case core.CompactSkipped:
 		return s.write(event.KindCompactionFailed, event.CompactionFailed{Order: []event.Method{}, Attempts: []event.Attempt{},
 			Reason: e.Reason})
-	case core.EndSession:
-		if err := s.write(event.KindSessionEnded, s.sessionEnded(e.Code)); err != nil {
-			return err
-		}
-		if err := s.stopToolScopes(); err != nil {
-			return err
-		}
-		return s.closeChildren()
-	case core.PublishChildEnd:
-		return s.publishChildEnd(e)
+	case core.EndProcesses:
+		return s.endProcesses(e)
+	case core.CompleteStop:
+		return s.completeStop(e)
 	}
 	return fmt.Errorf("an effect the driver does not know: %T", eff)
 }
@@ -109,7 +107,21 @@ func (s *session) writeEvent(ev event.Event) error {
 
 func (s *session) commit(evs ...event.Event) (int64, error) {
 	ev := evs[0]
-	seqs, err := s.log().Write(s.ctx(), s.id, s.lease.epoch, evs...)
+	var seqs []int64
+	var err error
+	delay := 100 * time.Millisecond
+	for attempt := 0; ; attempt++ {
+		seqs, err = s.log().Write(s.ctx(), s.id, s.lease.epoch, evs...)
+		if !errors.Is(err, sessionlog.ErrCommitOutcomeUnknown) || !hasAttemptIdentity(ev) {
+			break
+		}
+		if attempt > 0 {
+			if waitErr := s.d.cfg.Clock.Sleep(s.ctx(), delay); waitErr != nil {
+				return 0, fmt.Errorf("write %s after unknown commit outcome: %w", ev.Kind, waitErr)
+			}
+			delay = min(delay*2, 5*time.Second)
+		}
+	}
 	if err != nil {
 		return 0, fmt.Errorf("write %s: %w", ev.Kind, err)
 	}
@@ -119,6 +131,18 @@ func (s *session) commit(evs ...event.Event) (int64, error) {
 		s.d.live.Committed(ev)
 	}
 	return seqs[0], nil
+}
+
+func hasAttemptIdentity(ev event.Event) bool {
+	switch ev.Kind {
+	case event.KindModelReply:
+		b, err := event.Decode[event.ModelReply](ev.Body)
+		return err == nil && b.AttemptID != ""
+	case event.KindModelCharge:
+		b, err := event.Decode[event.ModelCharge](ev.Body)
+		return err == nil && b.AttemptID != ""
+	}
+	return false
 }
 
 func (s *session) planTool(e core.PlanTool) error {
@@ -167,6 +191,9 @@ func (s *session) runTool(call core.CallID) error {
 		return fmt.Errorf("resolve executor %q: %w", s.workspace.ExecutorID, err)
 	}
 	run := tools.ExecutorRun(s.id, s.lease.epoch, plan, s.workspace.Dir, s.toolEnv())
+	if s.head.ToolUser != nil {
+		run.ToolUser = *s.head.ToolUser
+	}
 	for _, planned := range s.state.Calls {
 		if planned.ID == call {
 			run.Reply = planned.Opened

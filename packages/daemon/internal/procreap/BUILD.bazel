@@ -1,0 +1,21 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "procreap",
+    srcs = ["procreap_linux.go"],
+    importpath = "github.com/sjawhar/legion/daemon/internal/procreap",
+    visibility = ["//packages/daemon:__subpackages__"],
+    deps = [
+        "//packages/daemon/internal/fault",
+        "@org_golang_x_sys//unix",
+    ],
+)
+
+go_test(
+    name = "procreap_test",
+    srcs = [
+        "procreap_linux_test.go",
+        "tree_linux_test.go",
+    ],
+    embed = [":procreap"],
+)

@@ -1,5 +1,6 @@
 load("@rules_pkg//pkg:tar.bzl", "pkg_tar")
 load("//bazel/go:defs.bzl", "all_files")  # keep
+load("//bazel/sh:defs.bzl", "harness_test")
 load(":defs.bzl", "ci_image_loaders")
 
 exports_files(
@@ -19,4 +20,17 @@ pkg_tar(
     srcs = ["@worker_notice_sources//:files"],
     out = "worker-notice-sources.tar",
     visibility = ["//packages/daemon:__pkg__"],
+)
+
+harness_test(
+    name = "debian_tar_test",
+    size = "small",
+    src = "debian-tar.test.sh",
+    args = ["$(rootpath @bsd_tar_toolchains//:resolved_toolchain)"],
+    data = [
+        "debian-tar.sh",
+        "@bsd_tar_toolchains//:resolved_toolchain",
+    ],
+    deadline = 30,
+    env = {"LEGION_HARNESS_READONLY_RUNFILES": "yes"},
 )

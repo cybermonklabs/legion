@@ -13,7 +13,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/sessionlog"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/tools"
-	core "github.com/sjawhar/legion/daemon/internal/core/agentsession"
 )
 
 var _ tools.Session = (*session)(nil)
@@ -22,8 +21,6 @@ type refusal struct{ err error }
 
 func (r *refusal) Error() string { return r.err.Error() }
 
-// StartChild validates the child's definition before recording a start. The fenced creation
-// commits the child, its pinned agent definition reference and its first wake input together.
 func (s *session) StartChild(ctx context.Context, c tools.Child, start func() error) (uuid.UUID, error) {
 	body, path, err := s.d.cfg.Agents(c.Agent)
 	if err == nil {
@@ -38,7 +35,7 @@ func (s *session) StartChild(ctx context.Context, c tools.Child, start func() er
 	}
 	parent := s.id
 	spec := sessionlog.SessionSpec{
-		Parent: &parent, Root: s.head.Spec.Root, Key: c.Key, Detached: c.Detached,
+		Parent: &parent, Root: s.head.Spec.Root, Key: c.Key,
 		Agent: c.Agent, AgentDigest: digest, AgentOrigin: path, Workspace: s.workspace,
 		Depth: c.Depth, Tools: c.Tools, Env: s.head.Spec.Env,
 	}
@@ -48,7 +45,7 @@ func (s *session) StartChild(ctx context.Context, c tools.Child, start func() er
 	child, err := s.log().CreateTaskChild(ctx, spec, s.lease.epoch, c.Task)
 	if err != nil {
 		err = fmt.Errorf("create the child: %w", err)
-		if errors.Is(err, sessionlog.ErrForbidden) || errors.Is(err, sessionlog.ErrEnded) {
+		if errors.Is(err, sessionlog.ErrForbidden) || errors.Is(err, sessionlog.ErrStopping) {
 			return uuid.Nil, &refusal{err}
 		}
 		return uuid.Nil, err
@@ -56,9 +53,6 @@ func (s *session) StartChild(ctx context.Context, c tools.Child, start func() er
 	return child, nil
 }
 
-// SaveNotes writes a revision of the session's notes document, fenced by the lease. The model
-// sees the change as its notes call at the end of the window, so no earlier part of the next
-// request changes; a soft compaction carries the latest revision into the next window.
 func (s *session) SaveNotes(_ context.Context, text string) error {
 	return s.write(event.KindDocRevision, event.DocRevision{Doc: event.DocNotes, Text: text})
 }
@@ -71,35 +65,51 @@ func (s *session) Chunks(ctx context.Context, callID string, from, to int) ([]by
 	return s.log().Chunks(ctx, s.id, callID, from, to)
 }
 
-func (s *session) sessionEnded(code core.TurnCode) event.SessionEnded {
-	body := event.SessionEnded{Code: logCode(code), FinalMessage: []event.Item{}, Summary: event.Summary{
+func (s *session) ResultReceipt(ctx context.Context) (int64, error) {
+	if s.head.Spec.Parent == nil {
+		return 0, &refusal{errors.New("a root session has no parent")}
+	}
+	head, err := s.log().Head(ctx, *s.head.Spec.Parent)
+	if err != nil {
+		return 0, fmt.Errorf("read the parent head: %w", err)
+	}
+	return head.HeadSeq, nil
+}
+
+func (s *session) SendResult(ctx context.Context, callID, text string, receivedAfter int64) error {
+	if s.head.Spec.Parent == nil {
+		return &refusal{errors.New("a root session has no parent")}
+	}
+	parent := *s.head.Spec.Parent
+	summary := event.Summary{
 		Model: s.facts.turn.Model, Tokens: s.facts.totals.Tokens,
 		ChangedFiles: append([]string{}, s.facts.totals.ChangedFiles...),
 		DurationMS:   s.d.cfg.Clock.Now().Sub(s.head.CreatedAt).Milliseconds(),
-	}}
-	if s.facts.child && len(s.facts.turn.FinalMessage) > 0 {
-		body.FinalMessage = s.facts.turn.FinalMessage
-		return body
 	}
-	for _, ev := range s.window.Events {
-		if ev.Kind != event.KindModelReply {
-			continue
-		}
-		r, err := s.window.Reply(ev)
-		if err != nil || r.Fault != nil {
-			continue
-		}
-		var msgs []event.Item
-		for _, item := range r.Items {
-			if item.Type == event.ItemMessage && item.Role == event.RoleAssistant {
-				msgs = append(msgs, item)
-			}
-		}
-		if msgs != nil {
-			body.FinalMessage = msgs
-		}
+	var notice strings.Builder
+	notice.WriteString(event.HarnessNotice("Subagent result") + "\n")
+	fmt.Fprintf(&notice, "The subagent %s (agent %s) sent a result.", s.id, s.head.Spec.Agent)
+	fmt.Fprintf(&notice, "\nModel: %s. Tokens: %d. Duration: %d ms.", summary.Model, summary.Tokens, summary.DurationMS)
+	if len(summary.ChangedFiles) > 0 {
+		fmt.Fprintf(&notice, "\nChanged files: %s.", strings.Join(summary.ChangedFiles, ", "))
 	}
-	return body
+	notice.WriteString("\n\n" + text)
+	items := []event.Item{event.Text(event.RoleUser, notice.String())}
+	delivery := event.ChildResultDeliveryID(s.id, callID)
+	input, err := event.New(event.KindInput, event.AuthorDriver, event.Input{
+		DeliveryID: delivery, Source: event.SourceChildResult, SourceCall: callID,
+		Wake: true, Items: items, ReceivedAfter: &receivedAfter,
+	})
+	if err != nil {
+		return err
+	}
+	lease := &sessionlog.Held{Session: s.id, Epoch: s.lease.epoch}
+	if _, _, err := s.log().AppendInput(ctx, parent, event.SessionActor(s.id), input, sessionlog.AppendOpts{SourceLease: lease}); err != nil {
+		return fmt.Errorf("append child result to parent %s: %w", parent, err)
+	}
+	return s.d.publisher.PublishChildResult(ctx, ChildResult{
+		Parent: parent, Child: s.id, DeliveryID: delivery, CallID: callID, Items: items, Summary: summary,
+	})
 }
 
 func changedPaths(p event.ToolPlanned) []string {
@@ -127,74 +137,4 @@ func changedPaths(p event.ToolPlanned) []string {
 		return paths
 	}
 	return nil
-}
-
-func (s *session) publishChildEnd(e core.PublishChildEnd) error {
-	parent, err := uuid.Parse(e.Parent)
-	if err != nil {
-		return fmt.Errorf("publish the end to parent %q: %w", e.Parent, err)
-	}
-	end := s.endOfSession()
-	var b strings.Builder
-	b.WriteString(event.HarnessNotice("Subagent completion") + "\n")
-	fmt.Fprintf(&b, "The subagent %s (agent %s) ended with code %s.", s.id, s.head.Spec.Agent, end.Code)
-	fmt.Fprintf(&b, "\nModel: %s. Tokens: %d. Duration: %d ms.", end.Summary.Model, end.Summary.Tokens, end.Summary.DurationMS)
-	if len(end.Summary.ChangedFiles) > 0 {
-		fmt.Fprintf(&b, "\nChanged files: %s.", strings.Join(end.Summary.ChangedFiles, ", "))
-	}
-	if final := text(end.FinalMessage); final != "" {
-		b.WriteString("\n\nIts final message:\n\n" + final)
-	}
-	delivery := event.ChildEndDeliveryID(s.id)
-	in, err := event.New(event.KindInput, event.AuthorDriver, event.Input{DeliveryID: delivery, Source: event.SourceChildEnd,
-		Wake: true, Items: []event.Item{event.Text(event.RoleUser, b.String())}})
-	if err != nil {
-		return err
-	}
-	switch _, _, err := s.log().AppendInput(s.ctx(), parent, event.SessionActor(s.id), in, sessionlog.AppendOpts{}); {
-	case errors.Is(err, sessionlog.ErrEnded):
-		s.d.cfg.Logger.Info("driver: the parent has ended; the child's end is marked published", "session", s.id, "parent", parent)
-	case err != nil:
-		return fmt.Errorf("append the end to parent %s: %w", parent, err)
-	default:
-		if err := s.d.publisher.PublishChildEnd(s.ctx(), ChildEnd{Parent: parent, Child: s.id, DeliveryID: delivery, Ended: end}); err != nil {
-			return fmt.Errorf("publish the end to parent %s: %w", parent, err)
-		}
-	}
-	return s.write(event.KindChildEndPublished, event.ChildEndPublished{Parent: parent, DeliveryID: delivery})
-}
-
-func (s *session) closeChildren() error {
-	children, err := s.log().Children(s.ctx(), s.id)
-	if err != nil {
-		return fmt.Errorf("read the children: %w", err)
-	}
-	actor := event.SessionActor(s.id)
-	for _, child := range children {
-		req, err := event.New(event.KindCloseRequested, event.AuthorDriver, event.CloseRequested{
-			DeliveryID: "parent-ended:" + s.id.String(), Reason: fmt.Sprintf("the parent session %s ended", s.id)})
-		if err != nil {
-			return err
-		}
-		if _, _, err := s.log().AppendInput(s.ctx(), child, actor, req, sessionlog.AppendOpts{}); err != nil && !errors.Is(err, sessionlog.ErrEnded) {
-			return fmt.Errorf("ask child %s to end: %w", child, err)
-		}
-	}
-	return nil
-}
-
-func (s *session) endOfSession() event.SessionEnded {
-	if s.facts.childEnd != nil {
-		return *s.facts.childEnd
-	}
-	for i := len(s.window.Events) - 1; i >= 0; i-- {
-		ev := s.window.Events[i]
-		if ev.Kind != event.KindSessionEnded {
-			continue
-		}
-		if b, err := event.Decode[event.SessionEnded](ev.Body); err == nil {
-			return b
-		}
-	}
-	return event.SessionEnded{Code: logCode(s.state.EndCode)}
 }
