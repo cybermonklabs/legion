@@ -11,10 +11,10 @@ import (
 
 // A cancelled close is the one stop cause whose own project's daemon walks nothing beneath the
 // stopped issue: the daemon ends the cancelled child's own work (leaveCancelledChild) and leaves
-// its open descendants' records in the workflow. So for cause=cancelled the fan-out counts no project as
-// covered, and every open descendant of the cancelled child, its own project's included, gets a
-// stop notification of its own. A backlog and a label removal keep the stopped issue's project
-// covered: that project's daemon walks the tree beneath the stopped issue itself
+// its open descendants' records in the workflow. So for cause=cancelled the fan-out counts no row
+// as covered, and every open descendant of the cancelled child, its own project's included, gets a
+// stop notification of its own. A backlog and a label removal keep the stopped issue's own project
+// path covered: that project's daemon walks the tree beneath the stopped issue itself
 // (TestTheCrossProjectWalkReachesWhatTheLocalStopReaches is the control for those causes).
 
 // sameProjectTree is the cancelled child's descendants in its own project, beside the fold rig's
@@ -22,7 +22,7 @@ import (
 //
 //	child (cancelled)
 //	├── open                 notified
-//	│   └── underOpen        not notified: open's own daemon walk reaches it
+//	│   └── underOpen        notified: a notified issue starts no coverage
 //	└── closed (done)        passed through, not notified
 //	    └── underClosed      notified
 type sameProjectTree struct {
@@ -38,7 +38,7 @@ func (f foldRig) seedSameProjectTree(t *testing.T) sameProjectTree {
 	tree.underClosed = f.rig.issueIn(t, brokerTestProject, tree.closed, "in_progress", "legion")
 	f.rig.moveAsPerson(t, tree.closed, "done")
 	for _, key := range []string{tree.open, tree.underOpen, tree.underClosed} {
-		if got := f.rig.issueStatus(t, key); got == "done" || got == "icebox" {
+		if got := f.rig.issueStatus(t, key); got == "done" {
 			t.Fatalf("premise: %s stands %s, want it open", key, got)
 		}
 	}
@@ -68,16 +68,15 @@ func (f foldRig) requireCancelledNotices(t *testing.T, what string, want []strin
 
 // TestAFoldNotifiesEveryOpenDescendantOfItsOwnProject is the fold half of 8b. Beside the
 // cross-project grandchild, the folded child's own project holds an open child, an open issue
-// beneath it, a closed child and an open issue beneath that. Notified: the open child and the open
-// issue beneath the closed child. Not notified: the closed child (passed through), the issue beneath
-// the open child (the open child's daemon walks to it), the closed cross-project grandchild, the
-// parent, the carrier and the other team's root.
+// beneath it, a closed child and an open issue beneath that. Notified: each open one. Not
+// notified: the closed child (passed through), the closed cross-project grandchild, the parent, the
+// carrier and the other team's root.
 func TestAFoldNotifiesEveryOpenDescendantOfItsOwnProject(t *testing.T) {
 	t.Parallel()
 	f := newFoldRig(t)
 	tree := f.seedSameProjectTree(t)
 	f.foldChild(t)
-	f.requireCancelledNotices(t, "the fold", []string{f.grandchild, tree.open, tree.underClosed})
+	f.requireCancelledNotices(t, "the fold", []string{f.grandchild, tree.open, tree.underOpen, tree.underClosed})
 }
 
 // TestAReasonedCancellationNotifiesTheOpenIssueOfItsOwnProjectBeneathAClosedChild is the reasoned
@@ -123,5 +122,5 @@ func TestARefusedCancellationNotifiesNoIssueOfItsOwnProject(t *testing.T) {
 		t.Fatalf("refused cancellations notified %+v, want nobody", notices)
 	}
 	f.foldChild(t)
-	f.requireCancelledNotices(t, "the permitted fold", []string{f.grandchild, tree.open, tree.underClosed})
+	f.requireCancelledNotices(t, "the permitted fold", []string{f.grandchild, tree.open, tree.underOpen, tree.underClosed})
 }

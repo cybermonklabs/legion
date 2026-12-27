@@ -164,7 +164,7 @@ func TestAnOrdinaryCloseIsNotACancellation(t *testing.T) {
 	// at the moment of the close, one directly beneath and one beneath a closed child. Without
 	// them, a predicate that fanned out on EVERY issue.closed would also notify nobody.
 	for _, key := range []string{beneath, underClosed} {
-		if open := f.rig.issueStatus(t, key); open == "done" || open == "icebox" {
+		if open := f.rig.issueStatus(t, key); open == "done" {
 			t.Fatalf("premise: %s stands %s at the close, want it open so a wrong predicate has someone to notify", key, open)
 		}
 	}
@@ -287,7 +287,7 @@ func TestAFoldReachesTheOpenGrandchildBeneathAClosedChild(t *testing.T) {
 	closedChild := f.rig.issueIn(t, brokerTestProject, f.child, "in_progress", "legion")
 	openUnderClosed := f.rig.issueIn(t, legionOtherProject, closedChild, "in_progress", "legion")
 	f.rig.moveAsPerson(t, closedChild, "done")
-	if got := f.rig.issueStatus(t, openUnderClosed); got == "done" || got == "icebox" {
+	if got := f.rig.issueStatus(t, openUnderClosed); got == "done" {
 		t.Fatalf("premise: %s stands %s, want it open beneath the closed %s", openUnderClosed, got, closedChild)
 	}
 	// Adding children wrote events on the child, so the sequence the fold read at seed time is
@@ -310,8 +310,8 @@ func TestAFoldReachesTheOpenGrandchildBeneathAClosedChild(t *testing.T) {
 //   - beneath a closed child of X's own project, an open issue of X's project is NOT notified: X's
 //     own daemon reaches it, through the closed child, which the local twin measures;
 //   - beneath the same closed child, an open issue of another project IS notified;
-//   - beneath a closed child of ANOTHER project, an open issue of that project IS notified, because
-//     no daemon's walk starts from a closed row that was not notified.
+//   - beneath a closed child of ANOTHER project, an open issue of that project IS notified: the path
+//     has left X's project, and every open row off X's own project path gets a notice.
 func TestTheCrossProjectWalkReachesWhatTheLocalStopReaches(t *testing.T) {
 	t.Parallel()
 	rig := newLegionStatusRig(t)

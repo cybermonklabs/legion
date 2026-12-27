@@ -5,6 +5,7 @@ import (
 	"sort"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/config"
@@ -25,14 +26,16 @@ import (
 //
 // stopReached ignores a stop for an issue out of the workflow, so on this tree the checks on the
 // closed LEGION-302 and the held LEGION-304 cannot fail even if a stop reached them. What keeps
-// LEGION-302 un-notified is the producer's recipient set (TestAFoldNotifiesEveryOpenDescendantOfItsOwnProject);
-// the held issue's recorded stop is TestAStopDeliveredWhileTheChildIsStoppedIsRecordedAndChangesNothing.
+// LEGION-302 un-notified is the producer's recipient set (TestAFoldNotifiesEveryOpenDescendantOfItsOwnProject).
+// LEGION-304 stands for a descendant a person already stopped; it is not work another team holds.
+// The recorded stop on such an issue is TestAStopDeliveredWhileTheChildIsStoppedIsRecordedAndChangesNothing,
+// which passes only with E6's receiver repair and so is not green on this base.
 //
 //	LEGION-208 parent (root, awaiting its children)
 //	└── LEGION-209 the cancelled child (a member of the parent's tree)
 //	    ├── LEGION-210 a member of the parent's tree       notified
 //	    ├── LEGION-300 a tree of its own                   notified
-//	    │   └── LEGION-301 a tree of its own               reached by LEGION-300's walk, not notified
+//	    │   └── LEGION-301 a tree of its own               notified, and reached first by LEGION-300's walk
 //	    ├── LEGION-302 closed                              passed through, not notified
 //	    │   └── LEGION-303 a tree of its own               notified
 //	    └── LEGION-304 already stopped by a person         notified, holds its own stop
@@ -47,10 +50,10 @@ const (
 	ccOutside     = "LEGION-400"
 )
 
-// ccNotified is the recipient set the fan-out writes for this tree with cause=cancelled: every open
-// descendant whose path from the cancelled child no notified issue's own walk already covers.
+// ccNotified is the recipient set the fan-out writes for this tree with cause=cancelled, in the key
+// order it queues them: every open descendant, since a cancelled close covers no row.
 // TestAFoldNotifiesEveryOpenDescendantOfItsOwnProject pins the same shape at the producer.
-var ccNotified = []string{ccMember, ccOpen, ccUnderClosed, ccHeld}
+var ccNotified = []string{ccMember, ccOpen, ccUnderOpen, ccUnderClosed, ccHeld}
 
 func ccSeed(t *testing.T, pool *pgxpool.Pool) {
 	t.Helper()
@@ -120,15 +123,21 @@ func ccClaimEnds(t *testing.T, pool *pgxpool.Pool, keys []string) map[string][]s
 	return ends
 }
 
-// ccStopsSeen counts the stops the daemon applied to issue: one row per stopping issue in
-// issue_stops_seen, which stopReached claims before it applies a stop.
-func ccStopsSeen(t *testing.T, pool *pgxpool.Pool, issue string) int {
+// ccStopsSeen lists the stops the daemon applied to issue, as by_key@by_seq: one row per stopping
+// issue in issue_stops_seen, which stopReached claims before it applies a stop. The table's key is
+// (issue, by_key), so a count of rows cannot show one source applied twice; the row's source and
+// sequence show which stop applied.
+func ccStopsSeen(t *testing.T, pool *pgxpool.Pool, issue string) []string {
 	t.Helper()
-	var n int
-	if err := pool.QueryRow(t.Context(), "select count(*) from issue_stops_seen where issue = $1", issue).Scan(&n); err != nil {
-		t.Fatalf("count the stops seen on %s: %v", issue, err)
+	rows, err := pool.Query(t.Context(), "select by_key || '@' || by_seq from issue_stops_seen where issue = $1 order by by_key", issue)
+	if err != nil {
+		t.Fatalf("read the stops seen on %s: %v", issue, err)
 	}
-	return n
+	seen, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatalf("read the stops seen on %s: %v", issue, err)
+	}
+	return seen
 }
 
 // ccOutboxRows counts every outbox row of issue, of any kind.
@@ -158,6 +167,7 @@ func TestACancelledCloseStopsTheChildsWorkAndEveryOpenDescendantOfItsProject(t *
 			key, got.Phase, got.Status, record.InWorkflow(*got), got.StoppedBy)
 	}
 
+	var underOpenAfterItsParent *record.Issue
 	for i, recipient := range ccNotified {
 		fact, _, err := intake.DecodeDispatchEvent("LEGION", recipient, ccStopEvent(t, 500+i, recipient, 2))
 		if err != nil {
@@ -167,6 +177,10 @@ func TestACancelledCloseStopsTheChildsWorkAndEveryOpenDescendantOfItsProject(t *
 			t.Fatalf("the stop of %s decoded as %#v, want intake.StopReached", recipient, fact)
 		}
 		apply("stop-"+recipient, fact)
+		if recipient == ccOpen {
+			// Read before ccUnderOpen's own notice applies, so only ccOpen's walk can have stopped it.
+			underOpenAfterItsParent = issueRecord(t, pool, ccUnderOpen)
+		}
 	}
 
 	// The cancelled child's own work stops: it leaves the workflow at done and its claim is ended.
@@ -196,9 +210,12 @@ func TestACancelledCloseStopsTheChildsWorkAndEveryOpenDescendantOfItsProject(t *
 			t.Errorf("%s beneath the cancelled %s has no request that ends its sessions", key, cwChild)
 		}
 	}
+	if got := underOpenAfterItsParent; got == nil || got.StoppedBy == "" || record.InWorkflow(*got) {
+		t.Errorf("%s beneath %s, read after %s's notice and before its own, stands %+v, want it reached by %s's walk and stopped",
+			ccUnderOpen, ccOpen, ccOpen, got, ccOpen)
+	}
 	if got := issueRecord(t, pool, ccUnderOpen); got.StoppedBy == "" || record.InWorkflow(*got) {
-		t.Errorf("%s beneath %s stands %s/%s stopped by %q, want it reached by %s's walk and stopped",
-			ccUnderOpen, ccOpen, got.Phase, got.Status, got.StoppedBy, ccOpen)
+		t.Errorf("%s stands %s/%s stopped by %q after every notification, want it stopped", ccUnderOpen, got.Phase, got.Status, got.StoppedBy)
 	}
 	// No stop for the closed intermediate, the parent, another tree or a descendant a person holds.
 	if got := issueRecord(t, pool, ccClosed); got.StoppedBy != "" || got.Phase != phase.Done || got.Status != record.DoneStatus {
@@ -220,17 +237,22 @@ func TestACancelledCloseStopsTheChildsWorkAndEveryOpenDescendantOfItsProject(t *
 		t.Errorf("%s of another tree gained %d outbox rows, want none", ccOutside, got-outsideRows)
 	}
 
-	// Each issue is stopped once: the daemon applied at most one stop to it.
+	// The stops the daemon applied, by source and sequence. Each notified issue still in the workflow
+	// applies the one stop its notification carried, from the cancelled child at its close's
+	// sequence. The parent and another tree apply none. The rest are logged: ccUnderOpen was out of
+	// the workflow when its own notice came, and the held and closed issues are out of it already.
+	want := cwChild + "@2"
 	for _, key := range all {
-		seen := ccStopsSeen(t, pool, key)
-		t.Logf("MEASURED: %s has %d stops seen", key, seen)
-		if seen > 1 {
-			t.Errorf("%s has %d stops applied, want at most one", key, seen)
-		}
+		t.Logf("MEASURED: %s has stops seen %v", key, ccStopsSeen(t, pool, key))
 	}
 	for _, key := range []string{ccMember, ccOpen, ccUnderClosed} {
-		if seen := ccStopsSeen(t, pool, key); seen != 1 {
-			t.Errorf("%s has %d stops applied, want the one its notification carried", key, seen)
+		if seen := ccStopsSeen(t, pool, key); len(seen) != 1 || seen[0] != want {
+			t.Errorf("%s has stops seen %v, want exactly [%s], the one its notification carried", key, seen, want)
+		}
+	}
+	for _, key := range []string{cwParent, ccOutside} {
+		if seen := ccStopsSeen(t, pool, key); len(seen) != 0 {
+			t.Errorf("%s has stops seen %v, want none", key, seen)
 		}
 	}
 

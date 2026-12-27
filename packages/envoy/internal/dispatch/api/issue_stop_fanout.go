@@ -15,52 +15,47 @@ import (
 // project's daemon walks its own tree from its own store, and that walk cannot see a descendant
 // another project's daemon records: `stopTreesBeneath` reads `RootsBeneath(ctx, tx, issue.Project,
 // ...)` and writes local records only. Dispatch is the one writer that sees every project, so it is
-// the one that tells each other project's daemon which of its issues a stop reached.
+// the one that tells each daemon which of its issues a stop reached.
 //
 // The walk below is the subtree walk of issueMapWalkStatement — recursive, capped at
 // parentDepthCapSQL, guarded against cycles by its path. It passes through every row, closed ones
-// included, because R36 names open descendants at every depth and the local traversal does the
-// same: `rootsBeneathSQL` follows parent links through closed rows (measured,
-// TestTheLocalStopPassesAClosedIntermediate). A closed row is passed through and never notified.
+// included, because R36 names open descendants at every depth. A done row is passed through and
+// never notified.
 //
-// For each row it carries the project whose daemon's own walk already reaches that row — `walk` —
-// or NULL where none does. For a backlog stop and a label removal, the stopped issue's project
-// walks from the stopped issue; each notified recipient's project walks from that recipient. A
-// daemon's walk reaches a row only along an unbroken path of its own project's rows
-// (`rootsBeneathSQL` joins `under.project = $1` at every step), so:
+// One daemon walk is certain to run: the stopped issue's own project's, from the stopped issue,
+// for a backlog stop and a label removal. It reaches a row only along an unbroken path of its own
+// project's rows (`rootsBeneathSQL` joins `under.project = $1` at every step) and passes through a
+// closed one (measured, TestTheLocalStopPassesAClosedIntermediate). So `walk` carries the stopped
+// issue's project down that path, and a row on it is covered: its own daemon reaches it, and it gets
+// no notice. Once the path leaves that project, `walk` is NULL for good, and every open row below
+// gets a notice, whatever its project.
 //
-//   - a row whose project is the carried walk's is covered, and passes that walk on unchanged,
-//     whether it is open or closed;
-//   - an open row that is not covered is notified, and its own project's walk starts from it;
-//   - a closed row that is not covered starts no walk — nobody notifies it — so it carries NULL,
-//     and an open row beneath it is notified whatever its project.
+// A notified issue starts no coverage of its own. Its daemon walks beneath it only when it records
+// that issue and the issue is in the workflow (`stopReached` returns before any walk otherwise), and
+// Dispatch cannot see either: an icebox, backlog or triage recipient, or one its daemon never
+// recorded, would leave every row beneath it unstopped. So each open row off the stopped issue's own
+// path gets its own notice, and a daemon that reaches a row twice applies the second stop to an
+// issue already out of the workflow.
 //
-// So in P1 -> P2 -> P1 the P2 child is notified, and so is the P1 grandchild beneath it, which
-// P1's walk cannot reach across the P2 link; and in P1 -> P2(closed) -> P2 the open P2 grandchild is
-// notified, because no P2 walk ever starts from a closed row that was not notified.
+// A cancelled close starts no walk at all: the daemon's cancelled close (leaveCancelledChild) ends
+// the child's own work and the sessions of its own tree's members beneath it, and leaves every
+// descendant's record in the workflow. So for cause=cancelled no row is covered ($2 is NULL), and
+// every open descendant gets a notice, the cancelled child's own project included.
 //
-// A cancelled close is the one cause whose own project walks nothing: the daemon's cancelled close
-// (leaveCancelledChild) ends the child's own work and the sessions of its own tree's members beneath
-// it, and leaves every descendant's record in the workflow. So for cause=cancelled the walk starts
-// with no covered project ($2 is NULL), and every open descendant whose path no notified
-// recipient's walk covers is notified, the cancelled child's own project included. Each daemon then
-// applies the notification as it applies any other.
-//
-// The verified-close guard counts icebox children as open because their status differs from
-// done. The daemon's local walk follows parent links through every status, so Dispatch also
-// includes icebox descendants when it sends stops across projects.
+// "Open" is `closed_at is null` and a status other than done: the verified-close guard counts an
+// icebox child as open for the same reason.
 const stopFanoutOpenSQL = `i.closed_at is null and i.status <> 'done'`
 
 var stopFanoutWalkStatement = `
 	with recursive reached as (
 		select i.key, i.is_open, coalesce(i.project_key = $2, false) as covered,
-		       case when i.project_key = $2 then $2::text when i.is_open then i.project_key end as walk,
+		       case when i.project_key = $2 then $2::text end as walk,
 		       1 as depth, array[$1::text, i.key] as path
 		from (select i.key, i.project_key, (` + stopFanoutOpenSQL + `) as is_open
 		      from issues i where i.parent_key = $1 and i.key <> $1) i
 		union all
 		select i.key, i.is_open, coalesce(i.project_key = r.walk, false),
-		       case when i.project_key = r.walk then r.walk when i.is_open then i.project_key end,
+		       case when i.project_key = r.walk then r.walk end,
 		       r.depth + 1, r.path || i.key
 		from reached r
 		join lateral (
@@ -102,9 +97,9 @@ func isBacklogStatus(status string) bool {
 }
 
 // queueCrossProjectStops queues, in the ledger of the write that stops `stopped`, one stop
-// notification on each open descendant whose project's daemon cannot reach it by its own walk.
-// For a cancelled close no project's walk starts at `stopped`, so every open descendant that no
-// notified recipient's walk reaches is notified, `stopped`'s own project included.
+// notification on each open descendant off `stopped`'s own unbroken project path. For a cancelled
+// close nothing is on that path, so every open descendant is notified, `stopped`'s own project
+// included.
 // It must be called after the stopping event is queued: the notification's by_seq is that event's
 // sequence, read from the stopped issue's row when the notification is inserted. Queued on the
 // same ledger, the notifications commit with the stop or not at all.
