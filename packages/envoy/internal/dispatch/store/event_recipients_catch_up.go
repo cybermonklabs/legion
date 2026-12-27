@@ -7,7 +7,6 @@ import (
 	"log/slog"
 	"math"
 	"slices"
-	"strings"
 	"sync"
 	"time"
 
@@ -16,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/subjectnames"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
@@ -375,18 +375,8 @@ func (r catchUpRows) insert(ctx context.Context, db interface {
 	return tag.RowsAffected(), nil
 }
 
-// SessionOfSubject is the session whose own subject the given subject is: its agent subject in
-// either form (contracts.TopicForms) or one of its per-session forms (contracts.PerSessionFormOf).
-// It is false for a wildcard, a dotted name, an empty session and a subject of another family.
+// SessionOfSubject is subjectnames.SessionOfSubject, the session whose own subject the given subject
+// is.
 func SessionOfSubject(subject string) (string, bool) {
-	if form, ok := contracts.PerSessionFormOf(subject); ok {
-		return form.Session, true
-	}
-	for _, form := range contracts.TopicForms(subject) {
-		session, ok := strings.CutPrefix(form, contracts.AgentTopicPrefix)
-		if ok && session != "" && session != "*" && session != ">" && !strings.Contains(session, ".") {
-			return session, true
-		}
-	}
-	return "", false
+	return subjectnames.SessionOfSubject(subject)
 }
