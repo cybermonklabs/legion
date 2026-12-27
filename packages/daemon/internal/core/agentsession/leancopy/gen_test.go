@@ -243,7 +243,8 @@ func (g *gen) next() {
 		g.restart()
 	case choice == 15 && !g.valid && g.src.intn(3) == 0:
 		g.nextSeq()
-		g.add(agentsession.CompactFailed{HistoryRefused: g.src.intn(2) == 0})
+		g.add(agentsession.CompactFailed{HistoryRefused: g.src.intn(2) == 0,
+			Stopping: g.src.intn(3) == 0, Interrupted: g.src.intn(3) == 0})
 	case choice == 15:
 		if g.valid {
 			g.requestManual()
