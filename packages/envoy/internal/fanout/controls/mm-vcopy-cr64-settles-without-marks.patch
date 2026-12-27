@@ -1,7 +1,7 @@
 Control mm-vcopy-cr64-settles-without-marks of marks-v-copy (15) CR64: a partition 0 that settles
 with envoy_session_marks missing while the marks-on object reads present, so marks-reconciled names
 no marks identity on a stack whose marks a held restore brings back.
-It must fail TestBeforeTheBucketsMarksAreRefusedOff:
+It must fail TestBeforeTheBucketsMarksAreRefusedOff, then TestMarksVCopy15CR64:
   go -C packages/envoy test -tags natslive -parallel 1 -count=1 -timeout 120s -run '^TestBeforeTheBucketsMarksAreRefusedOff$/^an_emptied' ./internal/fanout/scan/
 
 --- a/packages/envoy/internal/fanout/scan/marks_zero.go

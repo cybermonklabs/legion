@@ -1035,6 +1035,81 @@ func TestMarksVLongStop14(t *testing.T) {
 	requireLagLabels(t, scraper.Samples(), 1)
 }
 
+func TestMarksVLongStop15(t *testing.T) {
+	t.Parallel()
+	for _, run := range []struct {
+		name  string
+		fault func(*testing.T, *Rig) (repair func())
+	}{
+		{"envoy_session_marks' ends-identity unreadable", func(t *testing.T, r *Rig) func() {
+			identity, ok := vcopyRawKey(t, r, native.MarksBucket, native.EndsIdentityKey)
+			if !ok {
+				t.Fatalf("envoy_session_marks holds no %s to make unreadable", native.EndsIdentityKey)
+			}
+			vcopyPut(t, r, native.MarksBucket, native.EndsIdentityKey, vcopyUndecodable)
+			return func() { vcopyPut(t, r, native.MarksBucket, native.EndsIdentityKey, identity) }
+		}},
+		{"the end reader's durable missing", func(t *testing.T, r *Rig) func() {
+			stream, config := "KV_"+native.EndsBucket, scan.EndReaderConsumerConfig(0)
+			if err := r.Ops.JetStream(stream).DeleteConsumer(testnats.Context(t), stream, config.Durable); err != nil {
+				t.Fatalf("delete partition 0's end durable: %v", err)
+			}
+			return func() {
+				if _, err := r.Ops.JetStream(stream).CreateConsumer(testnats.Context(t), stream, config); err != nil {
+					t.Fatalf("make partition 0's end durable: %v", err)
+				}
+			}
+		}},
+	} {
+		t.Run(run.name, func(t *testing.T) {
+			r, f := startOwnerRig(t, RigOptions{})
+			c := r.Context(heldSession, 1, 1)
+			registerContexts(t, r, c)
+			_, marked := r.MarkApplied(t, heldSession, 1, 1)
+			r.AwaitCheckpointPast(t, 0, marked)
+			f.Stop(t)
+			repair := run.fault(t, r)
+			scraper := startLagScraper(t)
+			f = r.StartFanout(t, 0, r.FanoutOptions("fanout-faulted"))
+			scraper.Watch(t, f)
+			awaitOwns(t, r, f)
+			retired := retireOwn(t, r, []*fanouttest.HeadContext{c})
+			if frontier := awaitFrontier(t, r, "the fault to carry the frontier", 0); frontier.After(retired) {
+				t.Errorf("while the fault stands the committed frontier is %s, after A's retirement stored at %s", frontier.Format(time.RFC3339Nano), retired.Format(time.RFC3339Nano))
+			}
+			from := time.Now()
+			requireStandsThrough(t, r, "while the fault stands", heldSession, 1, standsFor)
+			requireLagGrows(t, scraper.Samples(), from, retired)
+			repair()
+			requireEnded(t, "A's own retirement once the fault is repaired", endAnswered(t, r, "once the fault is repaired", heldSession, "", native.MarkEndCaseC, 1), native.MarkEndCaseC, 1)
+			testwait.Until(t, "the frontier to clear once end (c) applied", func() (listenerwire.FanoutCheckpoint, bool) {
+				cp, ok := checkpointRecord(t, r, 0)
+				return cp, ok && cp.EndsFrontierAt.IsZero()
+			})
+			requireLagLabels(t, scraper.Samples(), 1)
+		})
+	}
+}
+
+func requireLagGrows(t *testing.T, samples []Sample, from, source time.Time) {
+	t.Helper()
+	var lags []float64
+	for _, s := range samples {
+		name, labels := seriesLabels(t, s.Series)
+		if name != service.EndsLagSeries || labels["partition"] != "0" || s.At.Before(from) {
+			continue
+		}
+		if since := s.At.Sub(source).Seconds(); s.Value < since-2 {
+			t.Errorf("the lag on ends reads %g at %s, want it counted from at or before %s, at least %.1f", s.Value, s.At.Format(time.RFC3339Nano), source.Format(time.RFC3339Nano), since)
+			return
+		}
+		lags = append(lags, s.Value)
+	}
+	if len(lags) < 2 || lags[len(lags)-1] <= lags[0] {
+		t.Errorf("from %s the lag on ends reads %v, want it growing", from.Format(time.RFC3339Nano), lags)
+	}
+}
+
 type longStopTurns struct {
 	calls chan func(context.Context, *scan.Partition)
 }

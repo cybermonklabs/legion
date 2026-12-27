@@ -1,6 +1,6 @@
 Control mm-vmail-retire-done-while-off of marks-v-mail (10): a retire hook that answers done at once
 while ENVOY_FANOUT_MARKS is off, so a move back leaves its mark standing.
-It must fail TestEveryEndAppliesWhileNewMarksAreRefused:
+It must fail TestEveryEndAppliesWhileNewMarksAreRefused, then TestMarksVMail10:
   go -C packages/envoy test -tags natslive -parallel 1 -count=1 -timeout 120s -run '^TestEveryEndAppliesWhileNewMarksAreRefused$/^the_setting_off$' ./internal/fanout/scan/
 
 --- a/packages/envoy/internal/fanout/scan/marks_moveback.go

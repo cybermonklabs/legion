@@ -645,7 +645,7 @@ func faultRowC24() faultRow {
 // its planted controls show no harm.
 func faultRowC25() faultRow {
 	key := native.HeldKeyPrefix + faultSession
-	const replaced = "every writer's held.<sid> is the same zero-byte marker; nothing reads its time; the held alert is `for: 1h` on the markheld count; and the one reader of its sequence, the owner's delete, reads the sequence again at the leader before each try (copy rules, held.<sid>); so a put that replaces A's message changes no read and no decision. The row goes back to harm lost once anything reads held.<sid>'s time or sequence"
+	const replaced = "every writer's held.<sid> is the same zero-byte marker; nothing reads its time; the held-session series counts markheld; and the one reader of its sequence, the owner's delete, reads the sequence again at the leader before each try (copy rules, held.<sid>); so a put that replaces A's message changes no read and no decision. The row goes back to harm lost once anything reads held.<sid>'s time or sequence"
 	return faultRow{
 		row: "C25", key: key, marks: true,
 		record:  "held.<sid>'s first create, the marker of a session a reconcile holds (store.Marks.CreateHeld, scan's reconcile hold)",

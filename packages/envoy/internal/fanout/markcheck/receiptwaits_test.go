@@ -7,8 +7,6 @@ import (
 	"time"
 )
 
-// wakeP99 is the Verification's bound on the 99th percentile of the times from each session-mail
-// message's storage to its owner's receipt of the wake.
 const wakeP99 = 2 * time.Second
 
 type wakeReceipt struct {

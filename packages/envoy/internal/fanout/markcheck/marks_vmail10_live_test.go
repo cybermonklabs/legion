@@ -91,13 +91,17 @@ func ownerMark(t *testing.T, o *fanouttest.Owner, owner, sid string, binding, n 
 // exists throughout. Then let a second owner, whose token is not in ENVOY_FANOUT_OWNER_LANES, mark,
 // through an account of its own that imports its mark subject, a session whose live contexts all name
 // that second owner; then the same while the reconcile's gate holds after a new identity of
-// envoy_session_marks. Pass: the first two marks are answered refused: off and apply nothing, while
-// the setting is off the start guard's series reads 0, once the setting is on it reads 1 with its
-// last answer while the probe is refused, and the third mark is applied, and the second owner's mark
-// is answered refused: off and applies nothing, also while the gate holds.
+// envoy_session_marks. Last, once that gate opens, let the first owner mark one more session, turn
+// the setting off again, let that owner put end (a) of the third mark, and let the move tool's
+// stand-in send retire for the last session. Pass: the first two marks are answered refused: off and
+// apply nothing, while the setting is off the start guard's series reads 0, once the setting is on it
+// reads 1 with its last answer while the probe is refused, and the third mark is applied, and its end
+// (a), put with the setting off again, applies and is answered, and retire answers done for the last
+// session only once its record reads ended with case m, and the second owner's mark is answered
+// refused: off and applies nothing, also while the gate holds.
 func TestMarksVMail10(t *testing.T) {
 	t.Parallel()
-	const undeclared, sid, other = "undeclared", "ses_guarded", "ses_undeclared_owner"
+	const undeclared, sid, other, last = "undeclared", "ses_guarded", "ses_undeclared_owner", "ses_moved_back"
 	r := StartRig(t, RigOptions{Owners: []string{undeclared}})
 	declared := func(opts service.Options) service.Options {
 		opts.Settings.OwnerLanes = slices.DeleteFunc(slices.Clone(opts.Settings.OwnerLanes), func(o string) bool { return o == undeclared })
@@ -186,4 +190,19 @@ func TestMarksVMail10(t *testing.T) {
 		}
 	}
 	once.Do(func() { close(release) })
+
+	r.AwaitMarksOn(t, gated)
+	lastCtx := registered(t, r, last)
+	markApplied(t, r, last, 1, 1)
+	gated.Stop(t)
+	offAgain := declared(r.FanoutOptions("fanout-off-again"))
+	offAgain.Settings.Marks = false
+	awaitOwns(t, r, r.StartFanout(t, 0, offAgain))
+	crcOwnerEnd(t, r, sid, native.MarkEndCaseA, 1, 3)
+	requireEnded(t, "end (a) of the third mark with the setting off again", endAnswered(t, r, "with the setting off again", sid, endKey(t, sid, false), native.MarkEndCaseA, 3), native.MarkEndCaseA, 3)
+	endedAt(t, r, "end (a) of the third mark with the setting off again", sid, native.MarkEndCaseA, 3)
+	vcopyMoveBack(t, r, lastCtx)
+	if rec, ok := r.Record(t, last); !endedBy(native.MarkEndCaseM, 1)(rec, ok) {
+		t.Errorf("at retire's done with the setting off again %s's record reads %+v (found %t), want ended (m) at N 1", last, rec, ok)
+	}
 }

@@ -404,14 +404,25 @@ func TestMarksVCopy15CR47(t *testing.T) {
 }
 
 // copy rules CR57: roll the mark work onto a never-on stack while an owner of an older release
-// holds a partition. Pass: partition 0 writes the identity records and marks-reconciled without
-// waiting for that owner's key, and the partitions that new replicas take are not gated. The older
-// release's owner is a replica that runs no mark work (Options.Marks nil), and the new replica runs
-// it with ENVOY_FANOUT_MARKS off, as a rollout before the turn-on does; "not gated" is read as the
-// gate's acts going on, a session without presence in partition 0 asked to retire for its absence.
+// holds a partition, then put an end key for a session on a partition that a new replica took, and
+// send retire for another session of that partition that has a registered context. Repeat with the
+// marks-on object present and ENVOY_FANOUT_MARKS still off everywhere. Pass: partition 0 writes the
+// identity records and marks-reconciled without waiting for that owner's key, and the partitions that
+// new replicas take are not gated; in both runs retire answers done, the end key stands unanswered,
+// and that replica's lag on ends stays 0 once it has read that state. The older release's owner is a
+// replica that runs no mark work (Options.Marks nil), and the new replica runs it with
+// ENVOY_FANOUT_MARKS off, as a rollout before the turn-on does; "not gated" is read as the gate's
+// acts going on, a session without presence in partition 0 asked to retire for its absence.
 func TestMarksVCopy15CR57(t *testing.T) {
 	t.Parallel()
+	t.Run("the marks-on object absent", func(t *testing.T) { crcFirstRollout(t, fanouttest.MarksObjectAbsent) })
+	t.Run("the marks-on object present", func(t *testing.T) { crcFirstRollout(t, fanouttest.MarksObjectFound) })
+}
+
+func crcFirstRollout(t *testing.T, object fanouttest.MarksObjectState) {
+	t.Helper()
 	r := StartRig(t, RigOptions{Partitions: 2})
+	r.Object.Set(object)
 	oldOpts := r.FanoutOptions("fanout-old")
 	oldOpts.Marks, oldOpts.Settings.Marks = nil, false
 	old := r.StartFanout(t, 0, oldOpts)
@@ -435,6 +446,32 @@ func TestMarksVCopy15CR57(t *testing.T) {
 		t.Fatalf("the older release's replica no longer runs partition 1 (%v): the settle did not run beside its owner key", old.Owned())
 	}
 	crcAwaitRetirementAsked(t, r, "partition 0's owner to ask the absent context retired, its gate's acts going on during the rollout", absent)
+
+	ended := r.SessionIn(t, "ses_cr57_ended", 0)
+	crcContext(t, r, ended)
+	crcOwnerEnd(t, r, ended, native.MarkEndCaseA, 1, 1)
+	vcopyMoveBack(t, r, crcContext(t, r, r.SessionIn(t, "ses_cr57_moved", 0)))
+	testwait.Until(t, "the new replica's lag on ends of partition 0 to read 0 before the turn-on", func() (float64, bool) {
+		lag, ok := crcEndsLag(t, fresh, 0)
+		return lag, ok && lag == 0
+	})
+	crcRequireNever(t, 2*crcQuiet, "before the turn-on, with an end key standing", func() (string, bool) {
+		lag, ok := crcEndsLag(t, fresh, 0)
+		_, stands := r.lastAt(t, "KV_"+native.EndsBucket, "$KV."+native.EndsBucket+"."+endKey(t, ended, false))
+		answers := r.EndAnswersOf(t, nativeaccounts.RigOwner, ended)
+		return fmt.Sprintf("the lag on ends reads %g (served %t), the end key stands %t and is answered %+v; want 0, standing and unanswered", lag, ok, stands, answers), !ok || lag != 0 || !stands || len(answers) > 0
+	})
+}
+
+// crcEndsLag is f's envoy_marks_ends_lag_seconds sample of partition, false where it serves none.
+func crcEndsLag(t *testing.T, f *Fanout, partition uint32) (float64, bool) {
+	t.Helper()
+	for _, s := range f.Series(t, service.EndsLagSeries) {
+		if s.Labels["partition"] == listenerwire.PartitionToken(partition) {
+			return s.Value, true
+		}
+	}
+	return 0, false
 }
 
 // copy rules CR58: before the first rollout, plant a markcopy.<sid> in envoy_fanout, with the
@@ -508,15 +545,22 @@ func TestMarksVCopy15CR59(t *testing.T) {
 }
 
 // copy rules CR60: with wake-key, copies and mark.* records standing, set the setting to none; then
-// again after a held restore that left envoy_session_marks absent. Pass: fan-out purges nothing,
-// holds the gate and raises planted_key, in both runs.
+// again after a held restore that left envoy_session_marks absent; then again with the mark.* records
+// standing and envoy_fanout started empty, so that no wake-key is listed. Pass: fan-out purges
+// nothing, holds the gate and raises planted_key, in each run, and retire for a marked session
+// reports not done.
 func TestMarksVCopy15CR60(t *testing.T) {
 	t.Parallel()
+	t.Run("wake-key, copies and records standing, then envoy_session_marks absent", crcStaleNone)
+	t.Run("the records standing and envoy_fanout started empty", crcStaleNoneEmptyStart)
+}
+
+func crcStaleNone(t *testing.T) {
 	r := StartRig(t, RigOptions{})
 	f := r.StartFanout(t, 0, r.FanoutOptions("fanout-a"))
 	r.AwaitMarksOn(t, f)
 	const sid = "ses_cr60_marked"
-	crcContext(t, r, sid)
+	c := crcContext(t, r, sid)
 	markApplied(t, r, sid, 1, 1)
 	f.Stop(t)
 	standing := crcMarkFamily(t, r)
@@ -536,6 +580,8 @@ func TestMarksVCopy15CR60(t *testing.T) {
 	if _, rev, ok := r.RecordAt(t, sid); !ok || rev != recordRev {
 		t.Fatalf("under the stale none %s's record stands at %d (found %t), want it kept at %d", sid, rev, ok, recordRev)
 	}
+	crcRetireHead(t, r, c)
+	crcRequireRetireNotDone(t, r, "under the stale none", sid)
 
 	crcDeleteStream(t, r, "KV_"+native.MarksBucket)
 	crcRequireNever(t, crcQuiet, "the gate opened with envoy_session_marks absent while marks-identity stands", func() (string, bool) {
@@ -546,6 +592,44 @@ func TestMarksVCopy15CR60(t *testing.T) {
 	crcRequireKept(t, r, "the marks' keys with envoy_session_marks absent", standing)
 	if got := crcPlanted(t, f, 0); !slices.Contains(got, native.WakeKeyKey) {
 		t.Fatalf("with envoy_session_marks absent partition 0 holds %v at planted_key, want wake-key among them", got)
+	}
+	crcRequireRetireNotDone(t, r, "with envoy_session_marks absent", sid)
+}
+
+func crcStaleNoneEmptyStart(t *testing.T) {
+	r := StartRig(t, RigOptions{})
+	f := r.StartFanout(t, 0, r.FanoutOptions("fanout-a"))
+	r.AwaitMarksOn(t, f)
+	const sid = "ses_cr60_empty"
+	c := crcContext(t, r, sid)
+	markApplied(t, r, sid, 1, 1)
+	f.Stop(t)
+	_, recordRev, ok := r.RecordAt(t, sid)
+	if !ok {
+		t.Fatalf("before the empty start %s has no record", sid)
+	}
+	identity := id.New()
+	fanouttest.RecreateBucket(t, r.Ops, native.FanoutBucket, r.partitions, identity, "empty-start-"+identity)
+
+	f = r.StartFanout(t, 0, crcNoneOptions(t, r, "fanout-b", CopyHooks{}))
+	crcAwaitPlanted(t, f, "planted_key naming the record under a stale none with no wake-key listed", native.MarkRecordKeyPrefix+sid)
+	crcRequireGateHeld(t, f, "under the stale none with no wake-key listed")
+	crcRetireHead(t, r, c)
+	crcRequireRetireNotDone(t, r, "under the stale none with no wake-key listed", sid)
+	if _, rev, ok := r.RecordAt(t, sid); !ok || rev != recordRev {
+		t.Fatalf("under the stale none with no wake-key listed %s's record stands at %d (found %t), want it kept at %d", sid, rev, ok, recordRev)
+	}
+}
+
+// crcRequireRetireNotDone sends the move tool's retire of sid, whose contexts fan-out already holds
+// retired, for crcQuiet and checks that fan-out answers it, each time with not_done.
+func crcRequireRetireNotDone(t *testing.T, r *Rig, what, sid string) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(testnats.Context(t), crcQuiet)
+	defer cancel()
+	replies, err := r.Rig.MoveTool(t, 0).Retire(ctx, sid, "run-"+sid)
+	if err == nil || len(replies) == 0 || slices.ContainsFunc(replies, func(reply native.MoveBackReply) bool { return reply.Retire != native.MoveBackRetireNotDone }) {
+		t.Fatalf("%s retire of %s is answered %+v (%v), want not_done each time", what, sid, replies, err)
 	}
 }
 
@@ -686,7 +770,8 @@ func TestMarksVCopy15CR63(t *testing.T) {
 // restore that left envoy_session_marks absent, with the marks-on object present. Pass: the first
 // run takes the before-buckets branch and holds no gate; copies are stored with Nats-TTL: 72h (the
 // checks' copy age), checkpoints move, contexts retire for absence and wakes go on. The second run
-// does not take the branch: it holds as spec Decision 3 says. The wakes are the project wakes a
+// does not take the branch: it holds as spec Decision 3 says, marks-reconciled left as it stood. The
+// wakes are the project wakes a
 // copy to a session absent for protocol.WakeAfter owes. In the second run the replica keeps running
 // while envoy_session_marks is deleted and wake-key purged, as the lowest test has it, so its start
 // guard answered before the bucket went, and a fresh replica's probe of the missing bucket would not.
@@ -724,6 +809,10 @@ func TestMarksVCopy15CR64(t *testing.T) {
 		f := r.StartFanout(t, 0, r.FanoutOptions("fanout-a"))
 		r.AwaitMarksOn(t, f)
 		c := crcContext(t, r, "ses_cr64_held")
+		reconciled, ok := r.FanoutAt(t, native.MarksReconciledKey)
+		if !ok {
+			t.Fatalf("before the held restore envoy_fanout holds no marks-reconciled")
+		}
 		crcDeleteStream(t, r, "KV_"+native.MarksBucket)
 		fanouttest.HeldPurge(t, r.Ops, "$KV."+native.FanoutBucket+"."+native.WakeKeyKey)
 		testwait.Until(t, "the gate to hold as Decision 3 says, not the branch's Off", func() (scan.GateAnswer, bool) {
@@ -732,6 +821,9 @@ func TestMarksVCopy15CR64(t *testing.T) {
 		})
 		id, _ := r.Mark(t, c.SID, 1, 1)
 		crcRequireNoAnswer(t, r, "a mark with envoy_session_marks absent and the object present", c.SID, id)
+		if got, ok := r.FanoutAt(t, native.MarksReconciledKey); !ok || got.Sequence != reconciled.Sequence {
+			t.Fatalf("with envoy_session_marks absent and the object present marks-reconciled reads %q at %d (found %t), want it kept at %d", got.Data, got.Sequence, ok, reconciled.Sequence)
+		}
 	})
 }
 

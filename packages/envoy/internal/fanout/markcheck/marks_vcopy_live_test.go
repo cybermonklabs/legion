@@ -627,18 +627,21 @@ func vcopyStands(t *testing.T, r *Rig, what, sid string, n uint64) {
 // and one whose mark applied after the session had retired its binding's contexts itself while live
 // contexts of binding_generation 0 kept it. Then the last two marks run again in normal running, with
 // both stores current and no loss. The whole case runs again with the retired contexts' stored heads
-// keeping Lost, which fan-out reads raw at the leader while its core holds them unknown. Pass: once
-// the gate opens the ordinary end (c) check ends the first and the last and leaves the other four
-// standing; in normal running the mark over the session's own retirement ends by (c) at its first
-// check, answered ended on its owner's lane, and the one over absence retirements stands.
+// keeping Lost, which fan-out reads raw at the leader while its core holds them unknown; and the
+// restore alone again, ENVOY_FANOUT_MARKS turned off once the marks stand, with envoy_fanout started
+// empty and both stores' identities changed. Pass: also in the loss-mark repeat and with the setting
+// off, once the gate opens the ordinary end (c) check ends the first and the last and leaves the
+// other four standing; in normal running the mark over the session's own retirement ends by (c) at
+// its first check, answered ended on its owner's lane, and the one over absence retirements stands.
 func TestMarksVCopy3(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
-		name string
-		lost bool
+		name      string
+		lost, off bool
 	}{
 		{name: "stored heads as retired"},
 		{name: "stored heads keeping Lost", lost: true},
+		{name: "ENVOY_FANOUT_MARKS off, envoy_fanout started empty", off: true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			r := StartRig(t, RigOptions{})
@@ -669,6 +672,10 @@ func TestMarksVCopy3(t *testing.T) {
 			f.Stop(t)
 			for _, bucket := range []string{native.MarksBucket, native.FanoutBucket} {
 				identity := id.New()
+				if row.off && bucket == native.FanoutBucket {
+					fanouttest.RecreateBucket(t, r.Ops, bucket, r.partitions, identity, "empty-start-"+identity)
+					continue
+				}
 				fanouttest.Reidentify(t, r.Ops, bucket, identity, "recover-"+identity)
 			}
 			for _, family := range []struct{ bucket, prefix string }{
@@ -684,8 +691,17 @@ func TestMarksVCopy3(t *testing.T) {
 				}
 			}
 
-			f = r.StartFanout(t, 0, r.FanoutOptions("fanout-b"))
-			r.AwaitMarksOn(t, f)
+			opts := r.FanoutOptions("fanout-b")
+			opts.Settings.Marks = !row.off
+			f = r.StartFanout(t, 0, opts)
+			if row.off {
+				marksID, fanoutID := r.StreamIdentity(t, "KV_"+native.MarksBucket), r.StreamIdentity(t, "KV_"+native.FanoutBucket)
+				r.AwaitReconciled(t, "marks-reconciled naming both current identities with the setting off", func(m native.MarksReconciled) bool {
+					return m.MarksStreamID == marksID && m.FanoutStreamID == fanoutID
+				})
+			} else {
+				r.AwaitMarksOn(t, f)
+			}
 			// The reconcile settles every session before it puts marks-reconciled, and the ends step's
 			// end (c) waits for that put, so an end (c) written before it is not the ordinary check's.
 			_, reconciledAt, _ := vcopyReconciled(t, r)
@@ -709,6 +725,9 @@ func TestMarksVCopy3(t *testing.T) {
 				}
 			}
 
+			if row.off {
+				return
+			}
 			again, kept := "ses_copy3_own_again", "ses_copy3_absent_again"
 			vcopyRetired(t, r, register(again, 1, 1), false, row.lost)
 			register(again, 2, 0)

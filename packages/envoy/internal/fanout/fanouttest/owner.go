@@ -215,9 +215,10 @@ func (o *Owner) Wakes(sid string) int {
 	return o.session(sid).wakes
 }
 
-// WakeReceivedAt is when the owner first accepted the wake at seq, its sequence in
-// ENVOY_NOTIFICATIONS, from its lane: false where it took no wake there, as for a message it refused,
-// one of another kind, or one a stopped owner never read. A wake read again keeps its first receipt.
+// WakeReceivedAt is when, by the wall clock that the server's stored times are read against, the
+// owner first accepted the wake at seq, its sequence in ENVOY_NOTIFICATIONS, from its lane: false
+// where it took no wake there, as for a message it refused, one of another kind, or one a stopped
+// owner never read. A wake read again keeps its first receipt.
 func (o *Owner) WakeReceivedAt(seq uint64) (time.Time, bool) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
@@ -462,7 +463,6 @@ var rolesMsgID = regexp.MustCompile(`^envoy-roles:[a-z_]+:[0-9a-f]{64}$`)
 
 // take reads one message of the owner's lane, acts on it unless it refuses it, and acknowledges it.
 func (o *Owner) take(msg jetstream.Msg) {
-	// The wall clock, not o.now(): a receipt is measured against the server's stored times.
 	receivedAt := time.Now()
 	meta, err := msg.Metadata()
 	if err != nil {

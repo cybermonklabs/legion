@@ -1,7 +1,7 @@
 Control mm-vlongstop-end-stores-uncounted of marks-v-long-stop, its fifteenth variant: a hold
 predicate that counts neither an unreadable ends-identity record nor a missing end durable, so the
 lag on ends reads 0 while an end waits.
-It must fail TestTheFrontierFollowsTheHoldPredicate:
+It must fail TestTheFrontierFollowsTheHoldPredicate, then TestMarksVLongStop15:
   go -C packages/envoy test -tags natslive -parallel 1 -count=1 -timeout 120s -run '^TestTheFrontierFollowsTheHoldPredicate$/^a_mark_store_' ./internal/fanout/scan/
 
 --- a/packages/envoy/internal/fanout/scan/marks_frontier.go
