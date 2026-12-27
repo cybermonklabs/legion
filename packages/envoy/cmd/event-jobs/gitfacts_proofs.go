@@ -310,9 +310,11 @@ const (
 	leanMinus
 	leanListStart
 	leanModifier
+	leanTacticStart
 	leanCloseBracket
 	leanString
 	leanName
+	leanAdmit
 	leanPlaceholder
 	leanPrefix
 	leanForm
@@ -320,7 +322,7 @@ const (
 )
 
 var leanNameKinds = map[string]leanKind{
-	"sorry": leanPlaceholder, "admit": leanPlaceholder, "s!": leanPrefix, "m!": leanPrefix, "f!": leanPrefix, "v!": leanPrefix,
+	"sorry": leanPlaceholder, "admit": leanAdmit, "by": leanTacticStart, "s!": leanPrefix, "m!": leanPrefix, "f!": leanPrefix, "v!": leanPrefix,
 	"private": leanModifier, "public": leanModifier, "protected": leanModifier, "meta": leanModifier,
 	"noncomputable": leanModifier, "unsafe": leanModifier, "partial": leanModifier, "nonrec": leanModifier,
 	"raw⟦": leanUncertain, "html%": leanUncertain,
@@ -331,7 +333,7 @@ var leanOperators = []struct {
 	kind leanKind
 }{
 	{"|>.", leanPipeDot}, {"|||", leanOther}, {"||", leanOther}, {"<|", leanOther}, {"|", leanBar},
-	{"...", leanDot}, {"..", leanDot}, {".", leanDot}, {"-", leanMinus},
+	{"<;>", leanTacticStart}, {"...", leanDot}, {"..", leanDot}, {".", leanDot}, {"-", leanMinus},
 	{"@[", leanListStart}, {"[", leanListStart}, {",", leanListStart}, {"]", leanCloseBracket},
 }
 
@@ -495,10 +497,21 @@ func (l *leanLexer) read(interpolated bool) leanToken {
 	}
 	kind, width := leanNameKind(text, width)
 	switch {
-	case !closed, l.afterLoose && kind != leanName && kind != leanModifier, kind == leanPlaceholder && l.mayBeRawName():
+	case !closed:
 		return of(leanUncertain, width)
-	case l.afterField, l.afterLoose:
+	case l.afterField:
 		return of(leanOther, width)
+	case l.afterLoose:
+		if kind == leanName || kind == leanModifier || kind == leanTacticStart {
+			return of(leanOther, width)
+		}
+		return of(leanUncertain, width)
+	case kind == leanPlaceholder && l.mayBeRawName():
+		return of(leanUncertain, width)
+	case kind == leanAdmit && l.last == leanTacticStart:
+		return of(leanPlaceholder, width)
+	case kind == leanAdmit:
+		return of(leanUncertain, width)
 	}
 	return of(kind, width)
 }

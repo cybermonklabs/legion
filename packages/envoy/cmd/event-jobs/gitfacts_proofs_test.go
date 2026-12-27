@@ -186,19 +186,20 @@ func TestLeanPlaceholdersCountsStandaloneTokensInCode(t *testing.T) {
 	}{
 		{"empty", "", 0},
 		{"a term and a tactic", "theorem a : p := sorry\ntheorem b : q := by admit", 2},
-		{"against punctuation", "exact ⟨sorry, (admit), ·sorry⟩;sorry", 4},
+		{"each place where admit is a tactic", "by admit (by\n  admit) (by /- a -/ admit) by simp <;> admit", 4},
+		{"against punctuation", "exact ⟨sorry, (by admit), ·sorry⟩;sorry", 4},
 		{"a line comment ends at its line", "-- sorry\nsorry -- sorry", 1},
 		{"a line comment opens no block comment", "-- /- open\nsorry", 1},
 		{"a block comment nests", "/- /- sorry -/ sorry -/ sorry", 1},
-		{"a block comment nested twice", "/- /- /- -/ -/ sorry -/ admit", 1},
+		{"a block comment nested twice", "/- /- /- -/ -/ sorry -/ by admit", 1},
 		{"a line comment inside a block comment ends nothing", "/- -- -/ sorry", 1},
 		{"a quote inside a comment opens no string", "/- \" -/ sorry -- \"\nsorry", 2},
 		{"a doc and a module comment", "/-- sorry -/ /-! sorry -/ def a := 1", 0},
 		{"a block comment left open", "/- sorry", 0},
 		{"a string", `"sorry" ++ s!"admit" ++ "-- /-" ++ sorry`, 1},
 		{"a string with escapes", `"\" sorry \\" sorry`, 1},
-		{"a string over lines", "\"a\nsorry\nb\" admit", 1},
-		{"a raw string", `r"\" sorry r#"a " sorry "# admit`, 2},
+		{"a string over lines", "\"a\nsorry\nb\" (by admit)", 1},
+		{"a raw string", `r"\" sorry r#"a " sorry "# (by admit)`, 2},
 		{"a byte string", `b"\" sorry " sorry throwErrorAt x "{sorry}" b"{sorry}"`, 2},
 		{"a character that is a quote", `'"' sorry '\"' sorry '\'' sorry '\x41' sorry 'λ' sorry`, 5},
 		{"an escape that ends no character", `'\u03b1' sorry a '\ sorry b' sorry`, 3},
@@ -208,7 +209,8 @@ func TestLeanPlaceholdersCountsStandaloneTokensInCode(t *testing.T) {
 		{"part of a dotted name", "Foo.sorry sorry.foo Foo.admit.bar", 0},
 		{"a dot that ends no name", "exact sorry.\nexact h.1 sorry", 2},
 		{"a field", `(goal).admit h.1.sorry f x'.«a».sorry a[0].admit a[0]!.sorry ⟨a⟩.sorry "a".admit {a}.sorry s!"{a}".sorry`, 0},
-		{"a dot that is a bullet", "by\n  . sorry\n  . admit", 2},
+		{"a dot that is a bullet", "by\n  . sorry\n  . sorry", 2},
+		{"a dot before a modifier's name", "exact .private sorry (x).private sorry", 2},
 		{"a dot before a name that is no placeholder", "by\n  .simp\n  exact .inl sorry", 1},
 		{"a dot that ends a range", "[a..sorry]", 1},
 		{"three dots that end a range", "a...sorry", 1},
@@ -224,14 +226,14 @@ func TestLeanPlaceholdersCountsStandaloneTokensInCode(t *testing.T) {
 		{"a string inside an interpolation", `s!"{("sorry" : String)}" m!"{("admit" : String)}"`, 0},
 		{"code after a string inside an interpolation", `s!"{("sorry" : String)} sorry" sorry`, 1},
 		{"a bare token inside an interpolation is code", `s!"sorry {sorry} admit {f (by admit)} sorry"`, 2},
-		{"braces inside an interpolation", `s!"{f { a := "sorry" } sorry} admit" admit`, 2},
+		{"braces inside an interpolation", `s!"{f { a := "sorry" } sorry} admit" (by admit)`, 2},
 		{"braces that close inside an interpolation", `s!"{f {a}} admit admit" sorry`, 1},
 		{"an interpolation inside an interpolation", `s!"{m!"{"sorry"} admit {sorry}"} sorry"`, 1},
-		{"an escaped brace opens no interpolation", `s!"\{sorry}" admit admit`, 2},
+		{"an escaped brace opens no interpolation", `s!"\{sorry}" sorry (by admit)`, 2},
 		{"a comment inside an interpolation", `s!"{/- sorry } " -/ x} admit" sorry`, 1},
-		{"a brace character inside an interpolation", `s!"{'}'} sorry" admit`, 1},
+		{"a brace character inside an interpolation", `s!"{'}'} sorry" (by admit)`, 1},
 		{"an interpolation left open", `s!"{sorry`, 1},
-		{"braces in a plain string", `"{" ++ sorry ++ "}" ++ "{sorry}" ++ panic! "{" ++ admit`, 2},
+		{"braces in a plain string", `"{" ++ sorry ++ "}" ++ "{sorry}" ++ panic! "{" ++ sorry`, 2},
 		{"each name that takes an interpolated string", `f!"{"sorry"}" v!"{"sorry"}" println! "{"sorry"}" throwError "{"sorry"}" dbg_trace "{"sorry"}"
 reportIssue! "{"sorry"}" reportDbgIssue! "{"sorry"}" reportEMatchIssue! "{"sorry"}"`, 0},
 		{"a trace's interpolated string", `trace[Meta.a] "{"sorry"}" trace_goal[a] "{"sorry"}" Macro.trace[a] "{"sorry"}" sorry`, 1},
@@ -251,7 +253,7 @@ logNamedError a.b "{"sorry"}" logNamedErrorAt x a.b "{"sorry"}" logNamedWarning 
 		{"a letter-like neighbour", "sorry℘ ℘admit", 0},
 		{"each range of letter-like neighbours", "sorryé Āadmit sorryΩ ωsorry sorryϕ ἀsorry sorryℕ 𝒜sorry sorry𝔸 ÿadmit", 0},
 		{"a subscript after a name", "sorry₉ sorryₐ sorryᵢ sorryⱼ", 0},
-		{"a letter Lean leaves out of names", "λsorry Πadmit Σsorry ×sorry÷ sorryᵀ admitª sorry²", 7},
+		{"a letter Lean leaves out of names", "λsorry Πsorry Σsorry ×sorry÷ sorryᵀ sorryª sorry²", 7},
 		{"an escaped name", "«sorry» x.«admit» «a sorry b» «admit».y", 0},
 		{"code after an escaped name", "«a»sorry", 1},
 		{"a bracket in a trace's escaped name", `trace[«x] sorry»] "x"`, 0},
@@ -320,6 +322,21 @@ func TestLeanPlaceholdersAreUncertainWhenTheMessageIsUnclear(t *testing.T) {
 		"a trace form after a dot that follows a blank":      `by .trace[a] "x"`,
 		"a dot after a pipe's dot":                           "x |>..sorry",
 		"a dot after three dots":                             "(*....sorry).size",
+		"a declaration named admit":                          "def admit := 1",
+		"a variable named admit":                             "fun admit => x",
+		"admit in a term":                                    "x + admit",
+		"admit in parentheses":                               "(admit)",
+		"admit as an argument":                               "f x\n  admit",
+		"admit on a later line of a tactic":                  "by\n  simp\n  admit",
+		"admit after a semicolon":                            "by simp; admit",
+		"admit after a bullet":                               "by\n  · admit",
+		"admit after a dot and a space":                      "(. admit)",
+		"admit after a tactic's arrow":                       "by cases h with | a => admit",
+		"admit in an interpolation":                          `s!"{admit}"`,
+		"admit after a field named by":                       "(x).by admit",
+		"admit after a constructor named by":                 "(.by admit)",
+		"admit after an escaped by":                          "«by» admit",
+		"admit after a longer name":                          "termination_by admit",
 		"a constructor":                                      "inductive T where\n| sorry : T",
 		"a constructor with a binder":                        "inductive T where\n| sorry (n : Nat) : T",
 		"a constructor with no type":                         "inductive T | a | sorry",
@@ -415,7 +432,7 @@ func TestLeanPlaceholdersNeverReadTheTextOfAnEscapedName(t *testing.T) {
 		"before a string":             {`@ "{sorry}" sorry`, 1, false},
 		"a part after a form's name":  {`throwError.@ "{sorry}" sorry`, 1, false},
 		"a part before a form's name": {`@.throwError "{sorry}" sorry`, 1, false},
-		"in a message":                {`throwError "{f @ sorry} {admit}"`, 2, false},
+		"in a message":                {`throwError "{f @ sorry} {by admit}"`, 2, false},
 		"after a prefix":              {`s! @ "{sorry}" sorry`, 1, false},
 	}
 	for _, trace := range []string{"trace", "trace_goal", "Macro.trace"} {
@@ -502,15 +519,20 @@ func TestLeanPlaceholdersNeverCountARawIdentifier(t *testing.T) {
 	}
 }
 
-func TestGitFactsRecordsNoFallingCountFromAConstructorsName(t *testing.T) {
+func TestGitFactsRecordsNoFallingCountFromADeclaredName(t *testing.T) {
 	t.Parallel()
 	const a, b = "Linux/lib/a/A/Proof.lean", "Linux/lib/b/B/Proof.lean"
-	declared := func(name string) string { return "inductive T where\n  | " + name + " : T\n" + proofText("A", 0) }
-	h := newProofHistory(t, proofRepo, map[string]string{a: declared("sorry"), b: proofText("B", 1)})
-	sha := h.landed("Rename a constructor and prove B (#5)", map[string]string{a: declared("done"), b: proofText("B", 0)})
-	wantProofs(t, h.only(3, sha), "incomplete",
-		proofFile{OldPath: a, NewPath: a, Status: "modified", After: countOf(0)},
-		proofFile{OldPath: b, NewPath: b, Status: "modified", Before: countOf(1), After: countOf(0), Complete: 1})
+	for word, declaration := range map[string]string{"sorry": "inductive T where\n  | @ : T\n", "admit": "def @ := 1\n"} {
+		t.Run(word, func(t *testing.T) {
+			t.Parallel()
+			declared := func(name string) string { return strings.ReplaceAll(declaration, "@", name) + proofText("A", 0) }
+			h := newProofHistory(t, proofRepo, map[string]string{a: declared(word), b: proofText("B", 1)})
+			sha := h.landed("Rename a declaration and prove B (#5)", map[string]string{a: declared("done"), b: proofText("B", 0)})
+			wantProofs(t, h.only(3, sha), "incomplete",
+				proofFile{OldPath: a, NewPath: a, Status: "modified", After: countOf(0)},
+				proofFile{OldPath: b, NewPath: b, Status: "modified", Before: countOf(1), After: countOf(0), Complete: 1})
+		})
+	}
 }
 
 func TestGitFactsKeepsTheClearCountsBesideAnUnclearSide(t *testing.T) {
