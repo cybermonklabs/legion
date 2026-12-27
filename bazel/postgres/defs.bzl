@@ -28,7 +28,8 @@ def postgres_server(
     most 8 at once on a server, and those of its API took up to 478 MiB with up to 14 small
     databases. At 512 MiB, 16 servers fit in 8 GiB. The launcher counts the running servers,
     because the free space does not show what servers that started together have yet to write. It
-    stops a server that outgrows its room, so that its own test fails and not another's.
+    stops a server whose files outgrow its room, which fails that server's own test. The files can
+    hold less than the memory in use for a moment, so a full /dev/shm stays possible.
 
     Args:
       name: the service's name.
