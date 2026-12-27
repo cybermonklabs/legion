@@ -258,7 +258,7 @@ func TestAProvenRefusalOutranksACheckThatCannotBeRead(t *testing.T) {
 			check.Status, check.Code(), UpgradeUnknown, PrecheckErrorSchema)
 	}
 
-	execAll(t, st, `update plan_tasks set step_wait = '' where task = 'a'`)
+	execAll(t, st, `update plan_tasks set step_wait = '', step_wait_since = null where task = 'a'`)
 
 	unknown := precheckRead(t, st, precheckProject)
 	if unknown.Status != UpgradeUnknown || unknown.Error == nil || *unknown.Error != PrecheckErrorSchema {
