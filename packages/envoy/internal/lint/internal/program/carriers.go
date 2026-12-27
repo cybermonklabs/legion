@@ -43,7 +43,7 @@ func (b *builder) interfaceStatement(n *node, c *ast.CallExpr) (InterfaceStateme
 	statement := InterfaceStatement{
 		At:       b.pos(c.Pos()),
 		Receiver: -1,
-		SQL:      *b.sql(n, c.Args[1]),
+		SQL:      *b.sql(n, c),
 	}
 	if index, ok := b.parameter(n, selector.X); ok && !n.assigned[index] {
 		statement.Receiver = index

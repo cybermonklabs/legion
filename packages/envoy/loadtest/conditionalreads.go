@@ -48,16 +48,22 @@ func (c *conditionalReads) retain(k conditionalKey, res callResult) {
 	}
 }
 
-func (a *api) sendRoute(ctx context.Context, rt *route, path string, reader who) (callResult, bool) {
+func (a *api) sendRoute(ctx context.Context, rt *route, path string, reader who, userAgent string) (callResult, bool) {
+	headers := requestHeaders{userAgent: userAgent, trees: rt.Trees}
 	if !rt.Conditional {
-		return a.call(ctx, http.MethodGet, path, reader, nil), false
+		return a.callRawRequest(ctx, http.MethodGet, path, reader, "", nil, headers), false
 	}
 	key := conditionalKey{route: rt.Name, path: path, person: reader.person}
-	headers := callHeaders{userAgent: conditionalUnvalidatedAgent}
+	tag := conditionalUnvalidatedAgent
 	if etag := a.conditional.validator(key); etag != "" {
-		headers = callHeaders{ifNoneMatch: etag, userAgent: conditionalAgent}
+		headers.ifNoneMatch, tag = etag, conditionalAgent
 	}
-	res := a.callRawWithHeaders(ctx, http.MethodGet, path, reader, "", nil, headers)
+	if userAgent == "" {
+		headers.userAgent = tag
+	} else {
+		headers.userAgent += " " + tag
+	}
+	res := a.callRawRequest(ctx, http.MethodGet, path, reader, "", nil, headers)
 	a.conditional.retain(key, res)
 	return res, headers.ifNoneMatch != ""
 }
@@ -127,7 +133,7 @@ func (a *api) primeConditionalRoutes(ctx context.Context, st *step) error {
 		for range min(8, len(keys)) {
 			wg.Go(func() {
 				for i := range work {
-					res, validated := a.sendRoute(ctx, keys[i].rt, keys[i].k.path, who{person: keys[i].k.person})
+					res, validated := a.sendRoute(ctx, keys[i].rt, keys[i].k.path, who{person: keys[i].k.person}, "")
 					rec := &out.Reads[i]
 					rec.Status[pass], rec.SentValidator[pass] = res.status, validated
 					if res.err != nil {

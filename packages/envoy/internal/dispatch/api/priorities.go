@@ -14,6 +14,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	documentwire "github.com/sjawhar/envoy/dispatchwire/documents"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -642,7 +643,7 @@ func priorityIDFromTitle(title string) string {
 	}) {
 		return priorityIDHash(title)
 	}
-	id := priorityIDCut(model.ArtifactSlug(title))
+	id := priorityIDCut(documentwire.ArtifactSlug(title))
 	if id == noAdvancesFilter || id == anyAdvancesFilter {
 		return priorityIDHash(title)
 	}
