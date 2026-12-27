@@ -103,3 +103,25 @@ func TestADeadlineThatEndsAWaitToTryAgainCutsThePageRead(t *testing.T) {
 		t.Errorf("a page whose wait to try again after HTTP %d the deadline ended answers %v, want a cut by the deadline", status, err)
 	}
 }
+
+type endedWaits struct{}
+
+func (endedWaits) Sleep(ctx context.Context, _ time.Duration) error {
+	return ctx.Err()
+}
+
+func TestA502AnsweredAsTheDeadlinePassesCutsThePageRead(t *testing.T) {
+	t.Parallel()
+	errDeadline := errors.New("test GitHub deadline")
+	stop, cancel := context.WithCancelCause(t.Context())
+	defer cancel(nil)
+	ctx := WithGitHubDeadline(t.Context(), stop)
+	_, status, _, err := askGitHubPage(ctx, endedWaits{}, func(asked context.Context) ([]byte, int, http.Header, error) {
+		cancel(errDeadline)
+		<-asked.Done()
+		return nil, http.StatusBadGateway, nil, nil
+	})
+	if !CutByGitHubDeadline(ctx, err) || !errors.Is(err, errDeadline) {
+		t.Errorf("a page GitHub answered HTTP %d as the deadline passed answers %v, want a cut by the deadline", status, err)
+	}
+}

@@ -862,7 +862,9 @@ func (at commitHead) proves(list githubapp.CommitList) bool {
 // comparisonReader.prefetchCommitPulls), so a caller of a key whose read is under way waits for
 // that read's answer, and its merge-time refresh reads through the same memo (api/results_merge.go,
 // refreshMerge; Attributor.RefreshPullRequestHead, Attributor.ReadPullRequestHead). The reader
-// makes one and drops it with its request, so no answer reaches another request (ReadCommitPulls).
+// makes one and drops it with its request, so the memo hands no answer to another request
+// (ReadCommitPulls); a read that joins another read's registered fetch on the same process takes
+// a copy of that fetch's answer instead (api/results_fetch_join.go).
 // Nil holds nothing and reads every time, which every other caller of the attribution passes: the
 // record-time read-through, the reconcile and the intakes. An intake reads no commit list for a
 // head and base whose commits' keys a write stored (storedCommitKeys).

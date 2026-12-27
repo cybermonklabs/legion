@@ -221,7 +221,7 @@ var _ = declareRoute(routeDecl{
 		"Where the store wrote heads and none is headed at the commit, and the long hold below does not apply, the holder settles the claim instead, recording a " + countWord(wholeDurationUnits(delivery.CommitPullSettledFor, time.Hour)) + "-hour hold for every process. " +
 		"The holder fails the claim where a failure the GitHub deadline did not cause failed the discovery (GitHub's commit-pulls read failed, or an open or merged pull request not headed at the commit was left with incomplete attribution not crediting the issue), including when storing that answer also failed, while keeping the writer's request-local overlay for the rest of this read. " +
 		"The holder releases the claim, letting the next read ask GitHub immediately, when the caller's request ended before storing, when the GitHub deadline cut the discovery and no failure the deadline did not cause failed it, or when storing failed with no discovery failure (still keeping the writer's request-local overlay for the rest of this read). " +
-		"A discovery the GitHub deadline cut, in any of its GitHub calls or in a wait to try one again, stores nothing: the read answers that commit for its own request alone from what it read, and each check it could change reads not known. " +
+		"A discovery the GitHub deadline cut, in any of its GitHub calls or in a wait to try one again, stores nothing, and the read answers that commit for its own request alone from what it read: each check it could change reads not known where what the cut left unread fails the discovery by the rules below, while a cut of the history of a closed, unmerged pull request alone leaves the commit answered as a whole read answers it. " +
 		"A writer's read whose request ends before the read does keeps each answer its speculative reads had " +
 		"already received whole: for up to " + countInWords(wholeDurationUnits(keepFetchedBound, time.Second), "second") +
 		" from the moment that pass starts, which is itself up to " + countInWords(wholeDurationUnits(recordAnsweredBound, time.Second), "second") +
@@ -358,7 +358,7 @@ var _ = declareRoute(routeDecl{
 		"conclusion GitHub documents for a check run, a check suite, a job and a workflow run one class: pass, fail, " +
 		"no result, cancelled or not completed. In legacy mode github_unreadable gives unread for " +
 		"a missing App key, token mint failure, HTTP error, rate limit or deadline.\n\n" +
-		routeDescriptionNumbers.Sprintf("detail names the case; where it names an unread check-run listing, a failed read of the CI checks maps or of a CI record, or a read_failed selection, it is bounded to %d runes, but where the fallback of a recorded absence names a failed read of the listener's CI record; other explanatory details (such as ambiguous runs, pending runs, fallback notes and not_derived_at head lists) are not clipped to that bound. For an HTTP refusal, it gives GitHub's status and any ",
+		routeDescriptionNumbers.Sprintf("detail names the case; where it names an unread check-run listing, a failed read of the CI checks maps or of a CI record, or a read_failed selection, it is bounded to %d runes, but not where the fallback of a recorded absence names a failed read of the listener's CI record; other explanatory details (such as ambiguous runs, pending runs, fallback notes and not_derived_at head lists) are not clipped to that bound. For an HTTP refusal, it gives GitHub's status and any ",
 			ciUnreadDetailRunes) +
 		"JSON message, not the response body or token.\n\n" +
 		"For pass or fail, line is - Check <id> (before_merge): <verdict> at <sha>, from CI run <name>. " +
@@ -386,7 +386,7 @@ var _ = declareRoute(routeDecl{
 		routeDescriptionNumbers.Sprintf("%d", resultsCallPoolSize) + ", with at most " +
 		routeDescriptionNumbers.Sprintf("%d", resultsReadCallCap) + " concurrent calls per read; a token mint and an installation lookup take no slot. Each call takes its per-read slot before the shared pool and releases both before it waits to try again. " +
 		"Each results read also bounds its GitHub calls, all but the installation lookup of a fork's parent, to " + countInWords(wholeDurationUnits(resultsGitHubTimeout, time.Second), "second") +
-		" from the moment it begins waiting for its results slot, ending them without cancelling database reads or writes; a discovery that deadline cut reads not known and ends its claim by the rules above, while answers needing no GitHub call stay intact. " +
+		" from the moment it begins waiting for its results slot, ending them without cancelling database reads or writes; a discovery that deadline cut stores nothing, and what it answers and how it ends its claim follow the rules above, while answers needing no GitHub call stay intact. " +
 		"In event mode, CI reads Dispatch's Postgres CI record without GitHub calls or either deadline.",
 	Handler:   (*server).listCheckResults,
 	Successor: successorIs(http.MethodGet, "/issues/{key}/checks"),

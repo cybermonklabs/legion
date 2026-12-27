@@ -206,11 +206,8 @@ func retryGitHubPage(ctx context.Context, attempt, status int, err error) bool {
 	if attempt >= githubPageAttempts {
 		return false
 	}
-	if ctx.Err() != nil {
-		return false
-	}
 	if err != nil {
-		return nettimeout.InChain(err)
+		return ctx.Err() == nil && nettimeout.InChain(err)
 	}
 	return status == http.StatusBadGateway || status == http.StatusGatewayTimeout
 }

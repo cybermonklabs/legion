@@ -715,19 +715,14 @@ func TestTwoListenerRecordFailuresBothReachTheirChecks(t *testing.T) {
 	records.mu.Unlock()
 
 	read := readResults(t, handler, issue)
+	first, later := records.errs["71"].Error(), records.errs["70"].Error()
 	for _, id := range []string{"c1", "c2"} {
 		ci := checkOf(t, read, id).CI
 		if ci == nil || ci.State != model.CIStateUnread {
 			t.Fatalf("%s CI = %+v, want unread", id, ci)
 		}
-		named := 0
-		for _, failure := range records.errs {
-			if strings.Contains(ci.Detail, failure.Error()) {
-				named++
-			}
-		}
-		if named > 1 || id == "c2" && named != 1 {
-			t.Errorf("%s's detail %q names %d of the listener record failures, want the first alone", id, ci.Detail, named)
+		if strings.Contains(ci.Detail, later) || id == "c2" && !strings.Contains(ci.Detail, first) {
+			t.Errorf("%s's detail %q names the listener record failure of #70, or not that of #71, want the first failure the read lists, #71's, alone", id, ci.Detail)
 		}
 	}
 	got := map[float64][]string{}

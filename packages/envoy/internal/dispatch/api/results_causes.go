@@ -108,12 +108,13 @@ type commitPullsVerdict struct {
 }
 
 func judgeCommitPulls(ctx context.Context, sha, issue string, pulls delivery.CommitPulls, readErr error) commitPullsVerdict {
-	verdict := commitPullsVerdict{cut: cutByTheDeadline(ctx, pulls, readErr)}
+	verdict := commitPullsVerdict{cut: pulls.CutByDeadline(ctx, readErr), deadlineFailed: true}
 	if readErr != nil {
-		verdict.failed, verdict.deadlineFailed, verdict.failing = true, delivery.CutByGitHubDeadline(ctx, readErr), readErr
-		return verdict
+		verdict.failed = true
+		if !delivery.CutByGitHubDeadline(ctx, readErr) {
+			verdict.deadlineFailed, verdict.failing = false, readErr
+		}
 	}
-	verdict.deadlineFailed = true
 	for _, head := range pulls.Heads {
 		if !unattributedPastHead(head, sha, issue) {
 			continue
@@ -126,19 +127,17 @@ func judgeCommitPulls(ctx context.Context, sha, issue string, pulls delivery.Com
 			verdict.deadlineFailed = false
 			continue
 		}
-		verdict.deadlineFailed = verdict.deadlineFailed && pulls.Failures[index].CutByDeadline
+		failure := pulls.Failures[index]
+		if failure.CutByDeadline {
+			continue
+		}
+		verdict.deadlineFailed = false
 		if verdict.failing == nil {
-			verdict.failing = pulls.Failures[index].Err
+			verdict.failing = failure.Err
 		}
 	}
 	verdict.deadlineFailed = verdict.failed && verdict.deadlineFailed
 	return verdict
-}
-
-func cutByTheDeadline(ctx context.Context, pulls delivery.CommitPulls, readErr error) bool {
-	return delivery.CutByGitHubDeadline(ctx, readErr) || slices.ContainsFunc(pulls.Failures, func(failure delivery.PullRequestReadFailure) bool {
-		return failure.CutByDeadline
-	})
 }
 
 type causeFrame struct {

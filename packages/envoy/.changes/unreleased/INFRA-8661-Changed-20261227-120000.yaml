@@ -10,9 +10,12 @@ body: |-
   heads) without cancelling database reads or writes. Legacy CI check-run listings take slots from
   the same pool and respect both the 40-second GitHub deadline and their own 10-second deadline. A
   refusal such as a token refusal that a call answers stays that refusal even where the deadline
-  passes as it answers. A commit-pulls discovery the deadline cut, in any of its GitHub calls or in
-  a wait to try one again, stores nothing, answers no read waiting on its fetch and releases its
-  claim, unless a failure the deadline did not cause failed it, which fails the claim as before.
+  passes as it answers, while a 502 or 504 the deadline keeps from being tried again is a cut. A
+  commit-pulls discovery the deadline cut, in any of its GitHub calls or in a wait to try one
+  again, stores nothing, answers no read waiting on its fetch and releases its claim, unless a
+  failure the deadline did not cause failed it, which fails the claim as before and names that
+  failure; a recorded result's read-through the deadline cut stores nothing either. A cut of only
+  a closed, unmerged pull request's history leaves the commit's answer as a whole read gives it.
 
   Writer results reads register planned commit-pulls fetches in a process-local flight map so
   concurrent reads on the same server join the registered flight within their own context instead

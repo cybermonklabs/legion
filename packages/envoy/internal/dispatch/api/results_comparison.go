@@ -694,7 +694,7 @@ func (c *comparisonReader) prefetchCommitPulls(ctx context.Context, checks []dis
 		read.pulls, read.err = c.server.deps.Attributor.ReadCommitPulls(
 			fetchCtx, c.server.deps.Store.Pool, c.server.deps.resultsGitHub(), &c.messages, read.repo, read.sha, c.server.resultsNow())
 		read.fetched = true
-		read.whole = fetchCtx.Err() == nil && !cutByTheDeadline(fetchCtx, read.pulls, read.err)
+		read.whole = fetchCtx.Err() == nil && !read.pulls.CutByDeadline(fetchCtx, read.err)
 		if read.leads {
 			c.server.commitPullFlights.land(fetchCtx, flightKeyOf(read.repo, read.sha), read.flight, started, read.pulls, read.err, read.whole)
 			read.landed = true
@@ -1107,7 +1107,7 @@ func (c *comparisonReader) storeClaimed(ctx, recordOn context.Context, repo, sha
 		} else {
 			claims.Release(repo, sha, claimed)
 		}
-		return commitDiscovery{learned: len(pulls.Heads) > 0, failed: true, causes: causes}
+		return commitDiscovery{learned: len(pulls.Heads) > 0, failed: verdict.failed, recheck: !verdict.failed && unattributedAt(pulls, sha), causes: causes}
 	}
 	written, storeErr := delivery.StoreCommitPulls(ctx, c.server.deps.Store.Pool, c.server.deps.Events, pulls)
 	if storeErr != nil && ctx.Err() != nil {
@@ -1191,7 +1191,7 @@ func (c *comparisonReader) answerAlone(ctx context.Context, repo, sha, issue str
 	c.answers.Add(pulls)
 	learned := len(pulls.Heads) > 0
 	causes := c.discoveryCauses(repo, sha, pulls, readErr, read)
-	if verdict := judgeCommitPulls(ctx, sha, issue, pulls, readErr); verdict.cut || verdict.failed {
+	if judgeCommitPulls(ctx, sha, issue, pulls, readErr).failed {
 		return commitDiscovery{learned: learned, failed: true, causes: causes}
 	}
 	return commitDiscovery{learned: learned, recheck: unattributedAt(pulls, sha), causes: causes}

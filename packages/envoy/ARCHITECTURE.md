@@ -44,7 +44,8 @@ The three share one module, which pins their dependency versions, and one image;
   A call takes its read's slot before a pool slot and lets both go before it waits to try again, so a call waiting on its own read's cap holds no pool slot and a read waiting on another read's registered fetch holds no slot of either.
 
 - Each results read at the present time, and a recorded result's read-through, asks GitHub under a GitHub-only deadline (`delivery.WithGitHubDeadline`), which ends each GitHub call of the read but the installation lookup of a fork's parent, without cancelling database reads or writes.
-  A refusal a call answers stays that refusal even where the deadline passes as it answers, while a call, or a wait to try one again, that the deadline ends is a cut.
+  A refusal a call answers stays that refusal even where the deadline passes as it answers, while a call the deadline ends, a wait to try again that it ends, and a 502 or 504 it keeps from being tried again are cuts.
+  A commit-pulls read the deadline cut (`delivery.CommitPulls.CutByDeadline`) stores nothing of what it read, a recorded result's read-through included; a cut of only a closed, unmerged pull request's history leaves the commit's answer as a whole read gives it, since such a pull request changes no comparison.
 
 - A writer's results read registers each `{repo, sha}` commit-pulls fetch it plans in its process's flight map (`internal/dispatch/api/results_fetch_join.go`).
   A later read on the same process whose planned fetch needs that pair waits on the registered fetch after its own authorization check and within its own context instead of asking GitHub, and takes its own copy of the answer; read-only callers may join a writer's fetch but never lead one, waiters never cancel the leader's work, and separate processes do not join.

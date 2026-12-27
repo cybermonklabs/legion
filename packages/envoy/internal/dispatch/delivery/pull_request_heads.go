@@ -2771,7 +2771,8 @@ func RepositoryUnreadable(err error) bool {
 // has, and answers its error. A write that fails stops the store and answers its error; by then
 // every pull request GitHub named has been attributed, since the read comes first, so that
 // failure can cost the commit-message reads of the pull requests after the failed row, which
-// change nothing stored.
+// change nothing stored. A read the GitHub deadline on ctx cut (CommitPulls.CutByDeadline) writes
+// nothing and answers the error of the read it cut, so a later read asks GitHub again.
 //
 // broker is the caller's own event broker, which a row this read re-attributes records its move
 // through (UpsertPullRequestHead); a caller that holds none hands over nil and the move is
@@ -2781,6 +2782,12 @@ func (a *Attributor) ReadThroughCommitPulls(
 	repoFull, sha string, now time.Time,
 ) (written int, atHead bool, err error) {
 	pulls, readErr := a.ReadCommitPulls(ctx, pool, client, nil, repoFull, sha, now)
+	if pulls.CutByDeadline(ctx, readErr) {
+		if readErr == nil {
+			readErr = pulls.Failures[slices.IndexFunc(pulls.Failures, func(failure PullRequestReadFailure) bool { return failure.CutByDeadline })].Err
+		}
+		return 0, pulls.AtHead, readErr
+	}
 	written, err = StoreCommitPulls(ctx, pool, broker, pulls)
 	if err == nil {
 		err = readErr
@@ -2790,7 +2797,8 @@ func (a *Attributor) ReadThroughCommitPulls(
 
 // PullRequestReadFailure is the failed history read of one head row in a CommitPulls answer:
 // the row's repository, number and head, the read's error, and whether only the GitHub deadline
-// ended it. It lives in the request that read it, never in a stored row.
+// ended it. It lives in the request that read it, or in the copy a read joining that request's
+// fetch on the same process takes, never in a stored row.
 type PullRequestReadFailure struct {
 	Repo          string
 	Number        int
@@ -2816,10 +2824,20 @@ type CommitPulls struct {
 	stamped   bool
 }
 
+// CutByDeadline reports whether the GitHub deadline on ctx cut the read that answered p and
+// readErr: readErr itself, or the history read of a pull request p names (Failures). A read so
+// cut stores nothing; its answer stands for its own request alone.
+func (p CommitPulls) CutByDeadline(ctx context.Context, readErr error) bool {
+	return CutByGitHubDeadline(ctx, readErr) || slices.ContainsFunc(p.Failures, func(failure PullRequestReadFailure) bool {
+		return failure.CutByDeadline
+	})
+}
+
 // ReadCommitPulls is the read half of ReadThroughCommitPulls, and writes nothing: it asks GitHub
 // for the pull requests of one commit (`GET /repos/{o}/{r}/commits/{sha}/pulls`) and answers the
 // head row each one would be written as. An attribution that fails answers the rows attributed
-// before it with its error, so a writer's read still stores those.
+// before it with its error, so a writer's read still stores those, unless the GitHub deadline cut
+// the read (CommitPulls.CutByDeadline).
 //
 // Each row is attributed through all five sources, the commit messages included (attributeHead),
 // exactly as the envelope writer attributes one. Attributing from fewer and calling it complete
