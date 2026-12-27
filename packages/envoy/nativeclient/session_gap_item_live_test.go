@@ -70,8 +70,6 @@ func (h *gapItemHost) ReportGap(ctx context.Context, g nativeclient.Gap) (native
 	return outcome, nil
 }
 
-// gapItemSetup is removedSetup whose C is a copy of gapItemTopic and so not for the successor; no
-// later copy is for the successor.
 func gapItemSetup(t *testing.T) (*liveRig, string, uint64) {
 	t.Helper()
 	return removedSetup(t, func(r *liveRig, mailbox, pctx string, pred native.MailboxPredecessor) uint64 {
@@ -79,11 +77,6 @@ func gapItemSetup(t *testing.T) (*liveRig, string, uint64) {
 	})
 }
 
-// removedSetup starts the rig, its context's position and the real catch-up service, whose chain
-// links the session to predecessor P (inheritedP), gone. P's mailbox gets B, P's direct copy, which
-// is for the successor, then C, the copy store stores, whose Envoy-Mailbox-Predecessor names B. B is
-// then deleted, which leaves the stream as retention would leave it, with no wait for an age. It
-// returns the rig, P's mailbox and C's sequence.
 func removedSetup(t *testing.T, store func(r *liveRig, mailbox, pctx string, pred native.MailboxPredecessor) uint64) (*liveRig, string, uint64) {
 	t.Helper()
 	r := newLiveRig(t, false)
@@ -297,9 +290,10 @@ func awaitAnswered(t *testing.T, r *liveRig, host *gapItemHost) []hostAnswer {
 	return host.answers.all()
 }
 
+func ownAnswered(w wireRead) bool { return !w.inherited && w.answered() }
+
 func releaseReport(t *testing.T, r *liveRig, s *nativeclient.Session, tap *wireTap, host *gapItemHost) {
 	t.Helper()
-	ownAnswered := func(w wireRead) bool { return !w.inherited && w.answered() }
 	before := readsOnWire(t, tap, r.ctx)
 	owed := r.view(s, "the view while the host holds the gap item's report", func(nativeclient.ContextView) bool { return true }).Reading
 	if !owed && !slices.ContainsFunc(before, ownAnswered) {
@@ -324,15 +318,6 @@ func releaseReport(t *testing.T, r *liveRig, s *nativeclient.Session, tap *wireT
 // it answered.
 func heldThenPassed(t *testing.T, r *liveRig, s *nativeclient.Session, tap *wireTap, host *gapItemHost, item uint64, shown ...uint64) {
 	t.Helper()
-	copies := func() []uint64 {
-		var seqs []uint64
-		for _, c := range r.host.calls.all() {
-			if c.copy != nil {
-				seqs = append(seqs, c.copy.MailboxSeq)
-			}
-		}
-		return seqs
-	}
 	tail := serviceSubject(t, listenerwire.CatchupVerbTail, r.ctx)
 	sent := len(sentOn(tap.carried.all(), tail))
 	r.clock.Advance(sessionPeriods.Heartbeat)
@@ -355,7 +340,7 @@ func heldThenPassed(t *testing.T, r *liveRig, s *nativeclient.Session, tap *wire
 	if got := inheritedProgress(t, r, inheritedP).Progress; got >= item {
 		t.Fatalf("catch-up stored P's progress %d through the gap item at %d before the host answered its report", got, item)
 	}
-	if got := copies(); len(got) != 0 {
+	if got := shownSeqs(r.host.calls.all()); len(got) != 0 {
 		t.Fatalf("the host was shown the copies at %v before it answered the gap's report", got)
 	}
 	releaseReport(t, r, s, tap, host)
@@ -368,7 +353,7 @@ func heldThenPassed(t *testing.T, r *liveRig, s *nativeclient.Session, tap *wire
 	if got := host.reports.all(); len(got) != 1 {
 		t.Fatalf("the host got %d reports of the gap item at %d, want one: %+v", len(got), item, got)
 	}
-	if got := copies(); !slices.Equal(got, shown) {
+	if got := shownSeqs(r.host.calls.all()); !slices.Equal(got, shown) {
 		t.Fatalf("the host was shown the copies at %v, want %v", got, shown)
 	}
 	inheritedNoNativeReceipts(t, r, tap)
@@ -478,6 +463,9 @@ func TestGoVGapMarkersCase4APredecessorsRetentionGapItemIsToldOnceWithinARun(t *
 			t.Fatalf("the restarted session's report was answered %+v, want already_applied once", answers)
 		}
 		r.inheritedReadsEnded(s, "the restarted session's own read after the inherited read")
+		if reads := readsOnWire(t, restarted, r.ctx); !slices.ContainsFunc(reads, ownAnswered) {
+			t.Fatalf("the restarted session ended its reads with no own read that catch-up answered: %+v", reads)
+		}
 		inheritedTailReports(t, r, restarted, inheritedP, item)
 		if first, second := host.reports.all(), again.reports.all(); len(first) != 1 || len(second) != 1 {
 			t.Fatalf("the host got %d reports before the stop and %d after, want one in each run", len(first), len(second))

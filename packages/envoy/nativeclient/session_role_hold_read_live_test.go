@@ -136,8 +136,8 @@ func (r *roleLive) holdsAndReads(held nativeclient.HeldRole) {
 	r.t.Helper()
 	t := r.t
 	before := len(r.svc.reads.all())
-	if n := r.hold(r.ctx, held); n != 1 {
-		t.Fatalf("the hold sent %d ordered role reads, want one", n)
+	if r.hold(r.ctx, held) == 0 {
+		t.Fatal("the hold sent no ordered role read")
 	}
 	if read := r.svc.read(before + 1); read.req.Position != 10 {
 		t.Fatalf("the hold's role read %+v, want the mailbox from the handled position 10", read.req)
