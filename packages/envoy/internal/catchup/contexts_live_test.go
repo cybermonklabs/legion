@@ -233,7 +233,10 @@ const acknowledgementRounds = 5
 // that already carries acknowledges, as one that registered sends again after an unavailable answer
 // does, replaces the state its binding names and so commits with no new challenge while that
 // binding holds (R7). It returns the last answer and the request that drew it, which a retry sends
-// again; a refusal of the first request is its answer.
+// again; a refusal of the first request is its answer. Where the result names the request's own
+// change, it returns once the head's record has landed: the service answers a registration once the
+// registration's own record has landed and does not wait for its confirmation's, and a read that
+// proves the landing by its reads alone answers unavailable until that one has.
 func (c *contextClient) admit(request listenerwire.CatchupRegisterRequest) (registrationReply, listenerwire.CatchupRegisterRequest) {
 	c.t.Helper()
 	h := c.r.writer.Head(c.sid, c.ctx)
@@ -243,6 +246,7 @@ func (c *contextClient) admit(request listenerwire.CatchupRegisterRequest) (regi
 		if answer.Result != nil && !inForce && request.Acknowledges == nil {
 			c.t.Fatalf("the registration of %s, whose head %+v holds no registration in force, committed with no challenge: %+v", c.ctx, h, answer.Result.Commit)
 		}
+		c.awaitConfirmation(answer, request)
 		return answer, request
 	}
 	if inForce {
@@ -252,12 +256,20 @@ func (c *contextClient) admit(request listenerwire.CatchupRegisterRequest) (regi
 	for range acknowledgementRounds {
 		request = acknowledging(request, answer.Challenge.Challenge)
 		if answer = c.registerWith(request); answer.Challenge == nil {
+			c.awaitConfirmation(answer, request)
 			return answer, request
 		}
 	}
 	raw, _ := json.Marshal(answer.Challenge)
 	c.t.Fatalf("the registration of %s was still challenged %s after %d acknowledgements", c.ctx, raw, acknowledgementRounds)
 	return answer, request
+}
+
+func (c *contextClient) awaitConfirmation(answer registrationReply, request listenerwire.CatchupRegisterRequest) {
+	c.t.Helper()
+	if answer.Result != nil && answer.Result.Commit.Change == request.Change {
+		c.r.writer.LandedThrough(c.sid, c.ctx)
+	}
 }
 
 // unavailableRetries bounds how many times a helper that wants an operation to succeed sends it

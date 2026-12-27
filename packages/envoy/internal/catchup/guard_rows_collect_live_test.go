@@ -841,9 +841,10 @@ func contextSubjectOf(t *testing.T, cid string) string {
 }
 
 // dropRecordsOf deletes from ENVOY_NOTIFICATIONS every record of each of subjects, as their age
-// does.
+// does, once none is still on its way (AwaitLevel).
 func dropRecordsOf(t *testing.T, r *rig, subjects ...string) {
 	t.Helper()
+	r.writer.AwaitLevel()
 	stream, err := r.js.Stream(testnats.Context(t), bus.Stream)
 	if err != nil {
 		t.Fatal(err)

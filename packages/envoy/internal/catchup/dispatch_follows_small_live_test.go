@@ -87,7 +87,7 @@ func TestAFollowersReadHoldsItsTopicUntilItsAnswerIsPublished(t *testing.T) {
 	if got := catchup.FollowsInFlightForTest(d.a.service); got != 1 {
 		t.Fatalf("while the first answer waits to be published, %d topics are in flight, want 1", got)
 	}
-	followsUnavailable(t, followers(t, d, followsRequest(followsForms[1])))
+	followsUnavailable(t, followersOnce(t, d, followsRequest(followsForms[1])))
 	if !strings.Contains(metricText(d.a.service), catchup.FollowsRefusalsSeries+`{reason="in_flight"} 1`) {
 		t.Fatalf("the read refused while the first answer waited to be published was not counted under in_flight:\n%s", refusalsSeries(metricText(d.a.service)))
 	}

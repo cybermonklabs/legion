@@ -58,6 +58,7 @@ func TestAnAnswerWhoseFinalPermissionCheckExpiresSendsNothing(t *testing.T) {
 	if err != nil || answer.Result == nil || !slices.Equal(answer.Result.Texts, []string{alphaTopic}) {
 		t.Fatalf("the healthy texts request answered %+v (%v), want alpha's text", answer, err)
 	}
+	c.awaitTextsIdle()
 	published := len(a.subjects(t))
 	request.RequestID = newRequestID()
 	armed.Store(true)

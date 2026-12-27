@@ -214,6 +214,51 @@ func sourcedRevision(header map[string][]string) (uint64, bool) {
 	return origin.Revision, ok
 }
 
+// AwaitLevel waits until every message that a head key or h.sync of envoy_context_records holds has
+// landed in ENVOY_NOTIFICATIONS, a delete marker's among them, so a caller that then deletes records
+// there deletes the last of them. The source copies in order, so the newest landed revision shows
+// it. A revision AwaitLevel saw land stays landed for it once its record is deleted.
+func (w *Writer) AwaitLevel() {
+	w.t.Helper()
+	newest, err := w.client().LastBySubject(testnats.Context(w.t), ContextRecordsStream, "$KV."+native.ContextRecordsBucket+"."+native.ContextHeadKeyToken+".>")
+	if errors.Is(err, bus.ErrNoMessage) {
+		return
+	}
+	if err != nil {
+		w.t.Fatalf("read the newest head key of %s: %v", ContextRecordsStream, err)
+	}
+	if newest.Sequence <= w.level {
+		return
+	}
+	testwait.Until(w.t, "the head source to land revision "+strconv.FormatUint(newest.Sequence, 10), func() (uint64, bool) {
+		record, err := w.client().LastBySubject(testnats.Context(w.t), bus.Stream, native.ContextPrefix+">")
+		if errors.Is(err, bus.ErrNoMessage) {
+			return 0, false
+		}
+		if err != nil {
+			w.t.Fatalf("read the newest head record: %v", err)
+		}
+		revision, ok := sourcedRevision(record.Header)
+		return revision, ok && revision >= newest.Sequence
+	})
+	w.level = newest.Sequence
+}
+
+// LandedThrough waits until the head subject of session sid's context ctx holds the record of the
+// value its head key holds now or of a later one: the bucket keeps one version of each key, so a
+// value that another write replaces before the source copies it never lands.
+func (w *Writer) LandedThrough(sid, ctx string) {
+	w.t.Helper()
+	revision := w.Head(sid, ctx).Revision
+	testwait.Until(w.t, "the head record of revision "+strconv.FormatUint(revision, 10)+" or a later one to land", func() (uint64, bool) {
+		var newest uint64
+		for _, record := range w.Records(sid, ctx) {
+			newest = max(newest, record.Revision)
+		}
+		return newest, newest >= revision
+	})
+}
+
 // AwaitLanded waits under ctx until the record of revision of session sid's context cid's head key
 // has landed on its head subject, as Landed does, and answers why it has not where ctx ends or a read
 // fails, rather than failing the test: a hook of the service, which runs on the service's goroutine
@@ -265,7 +310,7 @@ func (w *Writer) WriteKey(key string, value []byte, revision uint64) uint64 {
 	header := natsgo.Header{}
 	header.Set(jetstream.ExpectedStreamHeader, ContextRecordsStream)
 	header.Set(jetstream.ExpectedLastSubjSeqHeader, strconv.FormatUint(revision, 10))
-	return w.store(&natsgo.Msg{Subject: "$KV." + native.ContextRecordsBucket + "." + key, Header: header, Data: value})
+	return w.storeAfter(&natsgo.Msg{Subject: "$KV." + native.ContextRecordsBucket + "." + key, Header: header, Data: value}, revision)
 }
 
 // WriteHead stores value, a head or a creation record, in session sid's context ctx's head key
