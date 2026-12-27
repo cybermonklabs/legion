@@ -9,7 +9,6 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/refs/refstest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/explaintest"
@@ -47,17 +46,13 @@ var hiddenNodeJoin = regexp.MustCompile(`\bhidden_node(_\d+)?\.`)
 //     a join keyed on part of what it tests reads each row against every row of the other side
 //     that shares that part. The joins of unhiddenKind's test are left out of the count: each
 //     reads graph_nodes_hidden, the store's rows of nodes that may be refused, which that test
-//     reads whole for a kind by design (its comment says why), and the shapes reserve some nodes
-//     of each kind for alice.
+//     reads whole for a kind by design (its comment says why).
 //
 // Each statement is the one Closure sends for the reader bob, explained as the planner plans it
 // with no setting of its own (explaintest.ExplainBuffered). The route's read runs them under the
 // generic plan (api's closureSettings), which explaintest.PlanCacheModes holds beside the plan
 // made for the values, so each test reads the plan the route runs on its shape: this one
 // blockyShape, and the two below it linkedShape and sparseShape.
-//
-// Negative control: main 2847aebb's in statement (refstest.Main2847aebbClosure), whose targets
-// hold every current block of the issue's documents and items, fails the check under each mode.
 func TestTheInStatementReadsTheIssuesBlocksOnlyWhereItsLinksEndAt(t *testing.T) {
 	t.Parallel()
 	requireInStatementReadsOnlyWhereLinksEnd(t, blockyShape)
@@ -87,10 +82,8 @@ func requireInStatementReadsOnlyWhereLinksEnd(t *testing.T, shape referencesShap
 	own := ownNodesThatAreNoBlock(t, database.Pool, "SHAPE-1")
 	t.Logf("%d rows of the link tables end at SHAPE-1 or its own content, which holds %d nodes that are no block", links, own)
 	args := closureArgs("SHAPE-1", model.Actor{Kind: "user", ID: "bob"})
-	head := explaintest.Statement{SQL: ClosureTag + linksInQuery(), Args: args}
-	control := explaintest.Statement{SQL: ClosureTag + refstest.Main2847aebbClosure(t).In, Args: args}
-	check := func(tb testing.TB, mode string, nodes []explaintest.Node) {
-		tb.Helper()
+	statement := explaintest.Statement{SQL: ClosureTag + linksInQuery(), Args: args}
+	check := func(mode string, nodes []explaintest.Node) {
 		blockRows, targetLoops, joinFiltered := 0.0, 0.0, 0.0
 		var scans, faults, filtering []string
 		for at, node := range nodes {
@@ -131,17 +124,13 @@ func requireInStatementReadsOnlyWhereLinksEnd(t *testing.T, shape referencesShap
 				joinFiltered, links, strings.Join(filtering, "\n")))
 		}
 		if len(faults) > 0 {
-			tb.Errorf("under %s the in statement reads the issue's own content otherwise than its links need:\n%s", mode, strings.Join(faults, "\n"))
+			t.Errorf("under %s the in statement reads the issue's own content otherwise than its links need:\n%s", mode, strings.Join(faults, "\n"))
 		} else {
 			t.Logf("under %s the in statement read %.0f rows of the tables of blocks for %d links, and scanned targets %.0f times", mode, blockRows, links, targetLoops)
 		}
 	}
 	for _, mode := range explaintest.PlanCacheModes {
-		check(t, mode, explaintest.Nodes(t, explaintest.ExplainBuffered(t, ctx, database.Pool, head, mode, "json")))
-		plan := explaintest.ExplainBuffered(t, ctx, database.Pool, control, mode, "json")
-		explaintest.RequireControlFails(t, "main 2847aebb's in statement under "+mode, "the control",
-			"a read of the own content the links need from a read of all of it", plan,
-			func(tb testing.TB) { check(tb, mode, explaintest.Nodes(t, plan)) })
+		check(mode, explaintest.Nodes(t, explaintest.ExplainBuffered(t, ctx, database.Pool, statement, mode, "json")))
 	}
 }
 

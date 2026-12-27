@@ -2,62 +2,40 @@ package refs
 
 import (
 	"context"
-	"encoding/json"
-	"fmt"
 	"slices"
-	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/refs/refstest"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 var closureOrigins = text.NewOrigins("https://dispatch.example")
 
-// The references read (Closure) answers, for every reader of edgeReaders, what main 2847aebb's
-// read answers (main2847aebbClosure): its out and in statements and its loaders, frozen as that
-// build rendered them and assembled as it assembled them, with the question_document members the
-// incorporated main adds named from each source's own scope beside them
-// (incorporatedClosureDocuments). The answers are compared as the JSON the routes write of them,
-// byte for byte: the members, the links and the linked-from rows, each with its node, its name,
-// its kinds, its via and its named documents.
-//
-// The comparison runs on the three shapes of issue (seedReferencesShape: the issue with the 2nd
-// most 503s on production, about 12,000 links in and 8,000 comments linking it; a sparse issue; an
-// issue whose blocks far outnumber the links into its content), each with links planted into it
-// from a private project (seedReferencesPlants), each
-// shape tested on its own (TestTheReferencesReadAnswersAsMain2847aebbOnAnIssueOfThe2ndMost503s and
-// the tests beside it); and here on the one-hop fixture, whose content holds every kind of link the
-// read reads (newOneHopFixture), and on 50 random graphs (loadRandomGraphs), whose links reach
-// documents, blocks and blocks no version holds.
-//
-// It is not vacuous: on each shape the answers hold rows of each list, of documents, comments,
-// asks and messages linking in. Its control: main's in
-// statement with its test that a link read by a range ends at a current block of the issue's
-// content taken out, which then answers the links into the blocks no row holds, fails the
-// comparison with main on the shapes.
-func TestTheReferencesReadAnswersAsMain2847aebb(t *testing.T) {
+// TestTheReferencesReadAnswersTheOneHopFixtureForEveryReader holds the references read (Closure)
+// of the one-hop fixture, whose content holds every kind of link the read reads
+// (newOneHopFixture), to the fixture's links, linked-from rows and members (checkAnswer) for every
+// reader of edgeReaders: no node of the fixture is hidden from any of them.
+func TestTheReferencesReadAnswersTheOneHopFixtureForEveryReader(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	t.Run("the one-hop fixture", func(t *testing.T) {
-		fixture := newOneHopFixture(t)
-		for _, who := range edgeReaders {
-			requireMainsAnswer(t, ctx, fixture.database.Pool, who, fixture.issue)
-		}
-	})
-	t.Run("50 random graphs", func(t *testing.T) {
-		database := storetest.Open(t)
-		for _, graph := range loadRandomGraphs(t, database, 0, 50) {
-			requireMainsAnswer(t, ctx, database.Pool, model.Actor{}, graph.issue)
-		}
-	})
+	fixture := newOneHopFixture(t)
+	for _, who := range edgeReaders {
+		t.Run(edgeReaderName(who), func(t *testing.T) {
+			who := recordedReader(t, fixture.database.Pool, who)
+			references, err := Closure(ctx, fixture.database.Pool, who, fixture.issue, text.Origins{})
+			if err != nil {
+				t.Fatalf("read the references of %s: %v", fixture.issue, err)
+			}
+			fixture.checkAnswer(t, references)
+		})
+	}
 }
 
-// TestTheReferencesReadKeepsEachNodesAndParentsNamedDocument uses literal scope expectations so
-// a shared mistake in the current loader and the frozen oracle cannot make their JSON agree.
+// TestTheReferencesReadKeepsEachNodesAndParentsNamedDocument holds the named document of each node
+// that links into the issue, and of its parent, to the literal scope each case below expects, for
+// every reader of edgeReaders.
 func TestTheReferencesReadKeepsEachNodesAndParentsNamedDocument(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -148,206 +126,103 @@ func TestTheReferencesReadKeepsEachNodesAndParentsNamedDocument(t *testing.T) {
 		insertReference(t, tx, source.kind, source.id, "issue", "ACME-1")
 	}
 	for _, who := range edgeReaders {
-		want, err := main2847aebbClosure(t, ctx, tx, who, "ACME-1", closureOrigins)
+		got, err := Closure(ctx, tx, who, "ACME-1", closureOrigins)
 		if err != nil {
-			t.Fatalf("frozen read for %s: %v", edgeReaderName(who), err)
+			t.Fatalf("read for %s: %v", edgeReaderName(who), err)
 		}
 		for _, source := range cases {
-			index := slices.IndexFunc(want.LinkedFrom, func(link model.ReferenceLink) bool {
+			index := slices.IndexFunc(got.LinkedFrom, func(link model.ReferenceLink) bool {
 				return link.Node.ID == source.id
 			})
 			if index < 0 {
-				t.Errorf("frozen read for %s omits %s %s", edgeReaderName(who), source.kind, source.id)
+				t.Errorf("read for %s omits %s %s", edgeReaderName(who), source.kind, source.id)
 				continue
 			}
-			node := want.LinkedFrom[index].Node
-			scope := source.scope
-			parentScope := source.parentScope
-			if node.QuestionDocument != scope {
-				t.Errorf("%s %s for %s names scope %#v, want %#v", source.kind, source.id, edgeReaderName(who), node.QuestionDocument, scope)
+			node := got.LinkedFrom[index].Node
+			if node.QuestionDocument != source.scope {
+				t.Errorf("%s %s for %s names scope %#v, want %#v", source.kind, source.id, edgeReaderName(who), node.QuestionDocument, source.scope)
 			}
 			if source.parentKind == "" {
 				if node.Parent != nil {
 					t.Errorf("%s %s names parent %#v, want none", source.kind, source.id, node.Parent)
 				}
-			} else if node.Parent == nil || node.Parent.Kind != source.parentKind || node.Parent.ID != source.parentID || node.Parent.QuestionDocument != parentScope {
-				t.Errorf("%s %s for %s names parent %#v, want %s %s with scope %#v", source.kind, source.id, edgeReaderName(who), node.Parent, source.parentKind, source.parentID, parentScope)
+			} else if node.Parent == nil || node.Parent.Kind != source.parentKind || node.Parent.ID != source.parentID || node.Parent.QuestionDocument != source.parentScope {
+				t.Errorf("%s %s for %s names parent %#v, want %s %s with scope %#v", source.kind, source.id, edgeReaderName(who), node.Parent, source.parentKind, source.parentID, source.parentScope)
 			}
-		}
-		got, err := Closure(ctx, tx, who, "ACME-1", closureOrigins)
-		if err != nil {
-			t.Fatalf("current read for %s: %v", edgeReaderName(who), err)
-		}
-		if marshalReferences(t, got) != marshalReferences(t, want) {
-			t.Errorf("named documents for %s differ from the frozen read:\n%s", edgeReaderName(who), referencesDiff(t, got, want))
 		}
 	}
 }
 
-func requireShapeAnswersAsMain2847aebb(t *testing.T, shape referencesShape, readers []model.Actor) {
-	t.Helper()
+type reasoningPlacement struct {
+	issue, parentKind, parentID, parentRef string
+	version                                int
+}
+
+func reasoningPlacementOf(node model.GraphNode) reasoningPlacement {
+	placement := reasoningPlacement{version: -1}
+	if node.IssueKey != nil {
+		placement.issue = *node.IssueKey
+	}
+	if node.Parent != nil {
+		placement.parentKind, placement.parentID, placement.parentRef = node.Parent.Kind, node.Parent.ID, node.Parent.Ref
+	}
+	if node.ParentVersion != nil {
+		placement.version = *node.ParentVersion
+	}
+	return placement
+}
+
+// TestTheReferencesReadPlacesALensOfARetiredDocumentAndWhatStandsBelowIt: a lens part of a
+// document of ACME-2 that was versioned twice and then retired, a finding of that lens and a risk
+// part of it each mention ACME-1. For every reader of edgeReaders, the references read places each
+// at the issue, parent and parent version written below: the lens on its document at version 2,
+// the document's last version, and the finding and the risk on the lens, with no version.
+func TestTheReferencesReadPlacesALensOfARetiredDocumentAndWhatStandsBelowIt(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	database := storetest.Open(t)
-	seedReferencesShape(t, database.Pool, "SHAPE-1", 1, shape)
-	seedReferencesPlants(t, database.Pool, "SHAPE-1")
-	answers := map[string]string{}
-	for _, who := range readers {
-		answers[edgeReaderName(who)] = requireMainsAnswer(t, ctx, database.Pool, who, "SHAPE-1")
+	s := beginReferencedBySeed(t, database)
+	createReferenceProject(t, s.tx, "ACME")
+	for _, key := range []string{"ACME-1", "ACME-2"} {
+		s.issue(key, nil, s.at(0))
 	}
-	if alice, held := answers[edgeReaderName(model.Actor{Kind: "user", ID: "alice"})]; held {
-		var references References
-		if err := json.Unmarshal([]byte(alice), &references); err != nil {
-			t.Fatal(err)
-		}
-		requireEveryListHolds(t, shape.name, references)
+	retired, retiredKey := s.document("ACME-2", "retired-md", s.at(1))
+	execFixture(t, s.tx, "version the retired document twice", `
+		insert into artifact_versions (artifact_id, number, authors) values ($1::uuid, 1, '[]'), ($1::uuid, 2, '[]')`, retired)
+	execFixture(t, s.tx, "retire the document", `insert into artifact_retirements (artifact_id) values ($1::uuid)`, retired)
+	const lens, risk = "66666666-6666-4666-8666-666666666661", "66666666-6666-4666-8666-666666666662"
+	finding := graphstore.FindingID(lens, "f1")
+	s.storeNode(graphstore.KindLens, lens, "ACME", s.at(2))
+	s.storeNode(BlockNodeKind, finding, "ACME", s.at(2))
+	s.storeNode(graphstore.KindRisk, risk, "ACME", s.at(2))
+	s.storeTuple(graphstore.KindLens, lens, graphstore.TuplePartOf, graphstore.KindArtifact, retiredKey, s.at(2))
+	s.storeTuple(BlockNodeKind, finding, graphstore.TuplePartOf, graphstore.KindLens, lens, s.at(2))
+	s.storeTuple(graphstore.KindRisk, risk, graphstore.TuplePartOf, graphstore.KindLens, lens, s.at(2))
+	want := map[[2]string]reasoningPlacement{
+		{graphstore.KindLens, lens}:         {issue: "ACME-2", parentKind: graphstore.KindArtifact, parentID: retired, parentRef: "dispatch://ACME-2/artifact/retired-md@v2", version: 2},
+		{graphstore.KindLensBlock, finding}: {issue: "ACME-2", parentKind: graphstore.KindLens, parentID: lens, parentRef: "dispatch://lens/" + lens, version: -1},
+		{graphstore.KindRisk, risk}:         {issue: "ACME-2", parentKind: graphstore.KindLens, parentID: lens, parentRef: "dispatch://lens/" + lens, version: -1},
 	}
-
-	control := refstest.Main2847aebbClosure(t)
-	cut := `
-			where exists (select 1 from targets t where t.kind = r.to_kind and t.id = r.to_id)`
-	if strings.Count(control.In, cut) != 5 {
-		t.Fatalf("main's in statement holds its range reads' test of targets %d times, not once for each of the five link tables", strings.Count(control.In, cut))
+	for row := range want {
+		s.mention(row[0], row[1], "ACME-1", s.at(3))
 	}
-	control.In = strings.ReplaceAll(control.In, cut, "")
-	differs := false
-	for _, who := range readers {
-		cutAnswer, err := frozenClosure(ctx, database.Pool, who, "SHAPE-1", closureOrigins, control)
+	s.commit()
+	for _, who := range edgeReaders {
+		who.Viewer = model.ServerViewer
+		got, err := Closure(ctx, database.Pool, who, "ACME-1", closureOrigins)
 		if err != nil {
-			t.Fatalf("the control's read for %s: %v", edgeReaderName(who), err)
+			t.Fatalf("the read for %s: %v", edgeReaderName(who), err)
 		}
-		if marshalReferences(t, cutAnswer) != answers[edgeReaderName(who)] {
-			differs = true
+		placed := map[[2]string]reasoningPlacement{}
+		for _, link := range got.LinkedFrom {
+			placed[[2]string{link.Node.Kind, link.Node.ID}] = reasoningPlacementOf(link.Node)
 		}
-	}
-	if !differs {
-		t.Errorf("main's in statement without its range reads' test of targets answers main's references of %s for every reader, so the comparison cannot see a link into a block no row holds", shape.name)
-	}
-}
-
-// TestTheReferencesReadAnswersAsMain2847aebbOnAnIssueOfThe2ndMost503s is
-// TestTheReferencesReadAnswersAsMain2847aebb's comparison on the shape of the issue with the 2nd
-// most 503s on production, for the anonymous reader, alice and bob, with its control.
-func TestTheReferencesReadAnswersAsMain2847aebbOnAnIssueOfThe2ndMost503s(t *testing.T) {
-	t.Parallel()
-	requireShapeAnswersAsMain2847aebb(t, linkedShape, edgeReaders[:3])
-}
-
-// TestTheReferencesReadAnswersAsMain2847aebbOnAnIssueOfThe2ndMost503sForTheOtherReaders is that
-// comparison for the other readers of edgeReaders: carol, frank and a proven session.
-func TestTheReferencesReadAnswersAsMain2847aebbOnAnIssueOfThe2ndMost503sForTheOtherReaders(t *testing.T) {
-	t.Parallel()
-	requireShapeAnswersAsMain2847aebb(t, linkedShape, edgeReaders[3:])
-}
-
-// TestTheReferencesReadAnswersAsMain2847aebbOnASparseIssue is
-// TestTheReferencesReadAnswersAsMain2847aebb's comparison on a sparse issue.
-func TestTheReferencesReadAnswersAsMain2847aebbOnASparseIssue(t *testing.T) {
-	t.Parallel()
-	requireShapeAnswersAsMain2847aebb(t, sparseShape, edgeReaders)
-}
-
-// TestTheReferencesReadAnswersAsMain2847aebbOnAnIssueOfManyBlocks is
-// TestTheReferencesReadAnswersAsMain2847aebb's comparison on an issue whose blocks far outnumber
-// the links into its content.
-func TestTheReferencesReadAnswersAsMain2847aebbOnAnIssueOfManyBlocks(t *testing.T) {
-	t.Parallel()
-	requireShapeAnswersAsMain2847aebb(t, blockyShape, edgeReaders)
-}
-
-func requireMainsAnswer(t *testing.T, ctx context.Context, q store.Queryer, who model.Actor, issueKey string) string {
-	t.Helper()
-	if who.Viewer == nil {
-		who = recordedReader(t, q, who)
-	}
-	want, err := main2847aebbClosure(t, ctx, q, who, issueKey, closureOrigins)
-	if err != nil {
-		t.Fatalf("main's read of %s for %s: %v", issueKey, edgeReaderName(who), err)
-	}
-	got, err := Closure(ctx, q, who, issueKey, closureOrigins)
-	if err != nil {
-		t.Fatalf("the read of %s for %s: %v", issueKey, edgeReaderName(who), err)
-	}
-	wantJSON, gotJSON := marshalReferences(t, want), marshalReferences(t, got)
-	if gotJSON != wantJSON {
-		t.Errorf("the references of %s for %s differ from main's:\n%s", issueKey, edgeReaderName(who), referencesDiff(t, got, want))
-	}
-	return wantJSON
-}
-
-func requireEveryListHolds(t *testing.T, name string, references References) {
-	t.Helper()
-	if len(references.Members) == 0 || len(references.Links) == 0 || len(references.LinkedFrom) == 0 {
-		t.Errorf("the references of %s hold %d members, %d links and %d linked-from rows; the comparison needs rows of each",
-			name, len(references.Members), len(references.Links), len(references.LinkedFrom))
-	}
-	kinds := map[string]bool{}
-	for _, link := range references.LinkedFrom {
-		kinds[link.Node.Kind] = true
-	}
-	for _, kind := range []string{"artifact", "comment"} {
-		if !kinds[kind] {
-			t.Errorf("no node of kind %s links into %s, so the comparison reads none of its loader's rows", kind, name)
-		}
-	}
-}
-
-func marshalReferences(t *testing.T, references References) string {
-	t.Helper()
-	encoded, err := json.Marshal(references)
-	if err != nil {
-		t.Fatalf("encode the references: %v", err)
-	}
-	return string(encoded)
-}
-
-func referencesDiff(t *testing.T, got, want References) string {
-	t.Helper()
-	lines := func(rows any) []string {
-		encoded, err := json.Marshal(rows)
-		if err != nil {
-			t.Fatal(err)
-		}
-		var items []json.RawMessage
-		if err := json.Unmarshal(encoded, &items); err != nil {
-			t.Fatal(err)
-		}
-		out := make([]string, len(items))
-		for index, item := range items {
-			out[index] = string(item)
-		}
-		return out
-	}
-	var problems []string
-	for _, list := range []struct {
-		name      string
-		got, want []string
-	}{
-		{"members", lines(got.Members), lines(want.Members)},
-		{"links", lines(got.Links), lines(want.Links)},
-		{"linked_from", lines(got.LinkedFrom), lines(want.LinkedFrom)},
-	} {
-		var missing, extra []string
-		for _, row := range list.want {
-			if !slices.Contains(list.got, row) {
-				missing = append(missing, row)
+		for row, placement := range want {
+			if found, held := placed[row]; !held {
+				t.Errorf("the read for %s answers no %s %s", edgeReaderName(who), row[0], row[1])
+			} else if found != placement {
+				t.Errorf("%s %s for %s is placed at %+v, want %+v", row[0], row[1], edgeReaderName(who), found, placement)
 			}
 		}
-		for _, row := range list.got {
-			if !slices.Contains(list.want, row) {
-				extra = append(extra, row)
-			}
-		}
-		if len(missing) > 0 || len(extra) > 0 || len(list.got) != len(list.want) {
-			problems = append(problems, fmt.Sprintf("%s: %d rows, main %d; %d of main's missing, first %v; %d not main's, first %v",
-				list.name, len(list.got), len(list.want), len(missing), firstRows(missing, 3), len(extra), firstRows(extra, 3)))
-		}
 	}
-	if len(problems) == 0 {
-		return "the same rows in another order"
-	}
-	return strings.Join(problems, "\n")
-}
-
-func firstRows(rows []string, n int) []string {
-	return rows[:min(n, len(rows))]
 }

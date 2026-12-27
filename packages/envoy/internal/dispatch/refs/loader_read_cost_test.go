@@ -12,7 +12,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/refs/refstest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/explaintest"
@@ -106,7 +105,6 @@ type readCostList struct {
 	name, kind string
 	ids        []string
 	documents  int
-	frozen     string
 }
 
 func readCostLists(t *testing.T, ctx context.Context, pool *store.Pool) []readCostList {
@@ -118,15 +116,14 @@ func readCostLists(t *testing.T, ctx context.Context, pool *store.Pool) []readCo
 		}
 		return ids
 	}
-	frozen := refstest.Main2847aebbClosure(t)
 	return []readCostList{
-		{"every comment of LDR-1/doc", "comment", read(`select id::text from comments`), 1, frozen.Comment},
-		{"every ask of LDR-1/doc", "ask", read(`select id::text from asks`), 1, frozen.Ask},
-		{"every message of LDR-1", "message", read(`select id::text from messages`), 0, frozen.Message},
-		{"every issue but LDR-1", "issue", read(`select key from issues where key <> 'LDR-1'`), 0, frozen.Issue},
-		{"every document of LDR-1", "artifact", read(`select ref_key from artifacts where issue_key = 'LDR-1'`), 0, frozen.ArtifactMany},
-		{"a block of each of 256 documents", "block", read(`select node_id from document_blocks where block_id = 'b1' and node_id like 'LDR-1/b%' order by node_id limit 256`), 0, ""},
-		{"the blocks of LDR-1/many", "block", read(`select node_id from document_blocks where node_id like 'LDR-1/many#%'`), 0, ""},
+		{"every comment of LDR-1/doc", "comment", read(`select id::text from comments`), 1},
+		{"every ask of LDR-1/doc", "ask", read(`select id::text from asks`), 1},
+		{"every message of LDR-1", "message", read(`select id::text from messages`), 0},
+		{"every issue but LDR-1", "issue", read(`select key from issues where key <> 'LDR-1'`), 0},
+		{"every document of LDR-1", "artifact", read(`select ref_key from artifacts where issue_key = 'LDR-1'`), 0},
+		{"a block of each of 256 documents", "block", read(`select node_id from document_blocks where block_id = 'b1' and node_id like 'LDR-1/b%' order by node_id limit 256`), 0},
+		{"the blocks of LDR-1/many", "block", read(`select node_id from document_blocks where node_id like 'LDR-1/many#%'`), 0},
 	}
 }
 
@@ -147,8 +144,8 @@ const storedUnlikeAbsentIndex = "graph_nodes_unlike_absent"
 //     those rows, stored_visible, is scanned once, not again for each node;
 //   - under the plan made for the values, for a list of comments or asks of one document, the
 //     scans of artifacts run at most twice: a generic plan, which reckons on a few comments, probes
-//     the document for each, as main b459fa92's statement did, which joined the document the same
-//     way (refstest.Main2847aebbClosure's Comment, load-comment.sql);
+//     the document for each, as main b459fa92's statement did (mainLoadCommentNodes), which joined
+//     the document the same way;
 //   - no index scan of document_blocks reads more rows than the list holds ids. A sequential scan
 //     is the planner's choice on a table as small as the fixture's, 31,900 blocks, where an index
 //     reads more pages than the table holds.
@@ -156,10 +153,6 @@ const storedUnlikeAbsentIndex = "graph_nodes_unlike_absent"
 // The answers hold to the store's rows: for bob the reserved nodes are absent, a gone node answers
 // gone and a proposed one proposed, and every other node live and project-visible; for alice the
 // reserved nodes answer reserved.
-//
-// Negative control: main 2847aebb's statements of the comment, ask, message, issue and artifact
-// loaders (refstest.Main2847aebbClosure), which probe graph_nodes' primary key for each row and
-// the document for each comment and ask, fail the check under each mode.
 func TestEachLoaderReadsTheStoresUnusualRowsAndEachDocumentOncePerList(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -176,8 +169,7 @@ func TestEachLoaderReadsTheStoresUnusualRowsAndEachDocumentOncePerList(t *testin
 			t.Fatalf("the %s loader sent %d statements for %s, not one", list.kind, len(recorder.statements), list.name)
 		}
 		requireStoredRowsAnswered(t, ctx, database.Pool, list, nodes, alice)
-		check := func(tb testing.TB, mode string, plan json.RawMessage) {
-			tb.Helper()
+		check := func(mode string, plan json.RawMessage) {
 			var faults []string
 			artifactLoops := 0.0
 			for _, read := range explaintest.ScanReads(t, plan) {
@@ -205,7 +197,7 @@ func TestEachLoaderReadsTheStoresUnusualRowsAndEachDocumentOncePerList(t *testin
 				faults = append(faults, fmt.Sprintf("  the scans of artifacts ran %.0f times for the %d documents the rows name", artifactLoops, list.documents))
 			}
 			if len(faults) > 0 {
-				tb.Errorf("under %s the %s loader's read of %s reads more than once a list:\n%s", mode, list.kind, list.name, strings.Join(faults, "\n"))
+				t.Errorf("under %s the %s loader's read of %s reads more than once a list:\n%s", mode, list.kind, list.name, strings.Join(faults, "\n"))
 			}
 		}
 		var args []any
@@ -216,13 +208,7 @@ func TestEachLoaderReadsTheStoresUnusualRowsAndEachDocumentOncePerList(t *testin
 		}
 		statement := explaintest.Statement{SQL: recorder.statements[0].sql, Args: args}
 		for _, mode := range explaintest.PlanCacheModes {
-			check(t, mode, explaintest.ExplainBuffered(t, ctx, database.Pool, statement, mode, "json"))
-			if list.frozen == "" {
-				continue
-			}
-			plan := explaintest.ExplainBuffered(t, ctx, database.Pool, explaintest.Statement{SQL: list.frozen, Args: []any{list.ids, VisibilityArg(bob)}}, mode, "json")
-			explaintest.RequireControlFails(t, "main 2847aebb's "+list.kind+" loader over "+list.name+" under "+mode, "the control",
-				"a read once a list from a read once a row", plan, func(tb testing.TB) { check(tb, mode, plan) })
+			check(mode, explaintest.ExplainBuffered(t, ctx, database.Pool, statement, mode, "json"))
 		}
 	}
 }

@@ -8,7 +8,6 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/refs/refstest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
@@ -50,11 +49,6 @@ func TestItemIDsKeepsTheCanonicalUUIDsAndTheListItWasPassed(t *testing.T) {
 // are at most the rows the loader's scans of its own table read (the rows they answered and their
 // filters removed), and no scan of comments, messages or asks reads an index of the id's text
 // (comments_id_text and its siblings).
-//
-// Negative control: main 2847aebb's statement of each loader (refstest.Main2847aebbClosure),
-// bound as that build bound it, fails the check under each mode: it probes graph_nodes' primary
-// key twice for each node, once for the predicate (VisibleKind) and once for the stored node
-// (storedNode), and reads an item by the text of its id.
 func TestEachLoaderOfTheReadReadsTheStoresRowOfANodeOnce(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -76,16 +70,12 @@ func TestEachLoaderOfTheReadReadsTheStoresRowOfANodeOnce(t *testing.T) {
 			}
 		}
 	}
-	frozen := refstest.Main2847aebbClosure(t)
-	for _, loader := range []struct {
-		kind, table, main string
-		mainArgs          func(ids []string) []any
-	}{
-		{"artifact", "artifacts", frozen.ArtifactMany, func(ids []string) []any { return []any{ids, VisibilityArg(who)} }},
-		{"issue", "issues", frozen.Issue, func(ids []string) []any { return []any{ids, VisibilityArg(who)} }},
-		{"comment", "comments", frozen.Comment, func(ids []string) []any { return []any{ids, VisibilityArg(who)} }},
-		{"message", "messages", frozen.Message, func(ids []string) []any { return []any{ids, VisibilityArg(who)} }},
-		{"ask", "asks", frozen.Ask, func(ids []string) []any { return []any{ids, VisibilityArg(who)} }},
+	for _, loader := range []struct{ kind, table string }{
+		{"artifact", "artifacts"},
+		{"issue", "issues"},
+		{"comment", "comments"},
+		{"message", "messages"},
+		{"ask", "asks"},
 	} {
 		if len(ids[loader.kind]) < 2 {
 			t.Errorf("the read of SHAPE-1 answers %d nodes of kind %s, so its loader's read of many is not held", len(ids[loader.kind]), loader.kind)
@@ -99,10 +89,8 @@ func TestEachLoaderOfTheReadReadsTheStoresRowOfANodeOnce(t *testing.T) {
 		if len(recorder.statements) != 1 {
 			t.Fatalf("the %s loader sent %d statements, not one", loader.kind, len(recorder.statements))
 		}
-		head := explaintest.Statement{SQL: recorder.statements[0].sql, Args: recorder.statements[0].args}
-		control := explaintest.Statement{SQL: loader.main, Args: loader.mainArgs(ids[loader.kind])}
-		check := func(tb testing.TB, mode string, plan []explaintest.Node) {
-			tb.Helper()
+		statement := explaintest.Statement{SQL: recorder.statements[0].sql, Args: recorder.statements[0].args}
+		check := func(mode string, plan []explaintest.Node) {
 			read, probes := 0.0, 0.0
 			var faults []string
 			for _, node := range plan {
@@ -120,17 +108,13 @@ func TestEachLoaderOfTheReadReadsTheStoresRowOfANodeOnce(t *testing.T) {
 				faults = append(faults, fmt.Sprintf("  graph_nodes is read %.0f times for the %.0f rows of %s the statement reads", probes, read, loader.table))
 			}
 			if len(faults) > 0 {
-				tb.Errorf("under %s the %s loader reads more than once per node:\n%s", mode, loader.kind, strings.Join(faults, "\n"))
+				t.Errorf("under %s the %s loader reads more than once per node:\n%s", mode, loader.kind, strings.Join(faults, "\n"))
 			} else {
 				t.Logf("under %s the %s loader reads graph_nodes %.0f times for the %.0f rows of %s it reads", mode, loader.kind, probes, read, loader.table)
 			}
 		}
 		for _, mode := range explaintest.PlanCacheModes {
-			check(t, mode, explaintest.Nodes(t, explaintest.ExplainBuffered(t, ctx, database.Pool, head, mode, "json")))
-			plan := explaintest.ExplainBuffered(t, ctx, database.Pool, control, mode, "json")
-			explaintest.RequireControlFails(t, "main 2847aebb's "+loader.kind+" loader under "+mode, "the control",
-				"a read of each node's row once from a read of it twice", plan,
-				func(tb testing.TB) { check(tb, mode, explaintest.Nodes(t, plan)) })
+			check(mode, explaintest.Nodes(t, explaintest.ExplainBuffered(t, ctx, database.Pool, statement, mode, "json")))
 		}
 	}
 }

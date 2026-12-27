@@ -301,14 +301,15 @@ func recordGraphRead(t *testing.T, runner *benchtime.Runner, name string, query 
 type timedLoader struct {
 	name, kind string
 	load       nodeLoader
+	main       string
 	table, id  string
 }
 
 var (
-	commentLoader = timedLoader{"loadCommentNodes", "comment", loadCommentNodes, "comments", "id::text"}
-	askLoader     = timedLoader{"loadAskNodes", "ask", loadAskNodes, "asks", "id::text"}
-	messageLoader = timedLoader{"loadMessageNodes", "message", loadMessageNodes, "messages", "id::text"}
-	blockLoader   = timedLoader{"loadBlockNodes", "block", loadBlockNodes, "document_blocks", "node_id"}
+	commentLoader = timedLoader{"loadCommentNodes", "comment", loadCommentNodes, mainLoadCommentNodes, "comments", "id::text"}
+	askLoader     = timedLoader{"loadAskNodes", "ask", loadAskNodes, mainLoadAskNodes, "asks", "id::text"}
+	messageLoader = timedLoader{"loadMessageNodes", "message", loadMessageNodes, mainLoadMessageNodes, "messages", "id::text"}
+	blockLoader   = timedLoader{"loadBlockNodes", "block", loadBlockNodes, mainLoadBlockNodes, "document_blocks", "node_id"}
 )
 
 func (loader timedLoader) statement(t *testing.T, runner *benchtime.Runner, ids []string) recordedStatement {
@@ -412,9 +413,8 @@ func (list loaderList) pair(t *testing.T, runner *benchtime.Runner, what string,
 		t.Fatalf("%s: the list is empty, so %s's pair would measure a read of nothing", name, list.loader.name)
 	}
 	head := list.loader.statement(t, runner, ids)
-	mainSQL, mainArgs := main2847aebbLoaderStatement(refstest.Main2847aebbClosure(t), list.loader.kind, model.Actor{}, ids)
 	runner.PairWithin(t, name,
-		[]benchtime.Statement{{SQL: mainSQL, Args: mainArgs}},
+		[]benchtime.Statement{{SQL: list.loader.main, Args: []any{ids}}},
 		[]benchtime.Statement{{SQL: head.sql, Args: head.args}})
 }
 
