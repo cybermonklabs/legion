@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -276,6 +277,44 @@ func TestNilStartupKeepsItsEightySecondContext(t *testing.T) {
 	if deadline.IsZero() || deadline.Before(started.Add(80*time.Second)) || deadline.After(time.Now().Add(80*time.Second)) {
 		t.Fatalf("nil aggregate deadline=%s; want its 80s production context", deadline)
 	}
+}
+
+func TestAccessAccountReadsRunWithNoGiveUpSet(t *testing.T) {
+	t.Parallel()
+	const ask = "0ca0c519-0940-43a0-8d2d-ea8e99a2a34a"
+	access := filepath.Join(t.TempDir(), "access-token")
+	if err := os.WriteFile(access, []byte("access-token"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]int{
+		"GET /api/v1/issues/EX-42":                     1,
+		"GET /api/v1/issues/EX-42/artifacts/spec/text": 1,
+		"GET /api/v1/asks/" + ask:                      1,
+		"GET /api/v1/projects/EX/membership":           1,
+	}
+	ctx := testwait.Context(t)
+	testwait.Until(t, "one startup check to ask Dispatch once for each access-account read", func() (map[string]int, bool) {
+		var mu sync.Mutex
+		asked := map[string]int{}
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Header.Get("Authorization") == "Bearer access-token" {
+				mu.Lock()
+				asked[r.Method+" "+r.URL.Path]++
+				mu.Unlock()
+			}
+			if strings.HasSuffix(r.URL.Path, "/membership") {
+				_, _ = io.WriteString(w, `{}`)
+				return
+			}
+			w.WriteHeader(http.StatusUnauthorized)
+			_, _ = io.WriteString(w, `{"code":"UNAUTHORIZED"}`)
+		}))
+		defer server.Close()
+		checkJudgeDispatchAtStart(ctx, &judgeDispatchClient{}, config.JudgeDispatchCheck{Issue: "EX-42", Ask: ask}, server.URL, access)
+		mu.Lock()
+		defer mu.Unlock()
+		return maps.Clone(asked), maps.Equal(asked, want)
+	})
 }
 
 func TestAccessBodyRemainsArmedUntilItIsReadAndClosed(t *testing.T) {
