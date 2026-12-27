@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -81,13 +82,22 @@ func (r *durableGapRig) run() (stop func()) {
 
 func (r *durableGapRig) copy(id int64) uint64 {
 	r.t.Helper()
+	seq, err := r.publishCopy(id)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	return seq
+}
+
+// publishCopy returns its failure, so a hook on the lane's goroutine can call it.
+func (r *durableGapRig) publishCopy(id int64) (uint64, error) {
 	item := ciEnvelope(contracts.GithubCheckRun, fmt.Sprintf("durable-gap-%d", id), checkRunBodyAt(id, durableGapHead, "success"))
 	item.Topic = contracts.GitHubCICopyReferenceStreamSubject(item.Topic)
 	ack, err := r.js.PublishMsg(ciMessage(r.t, item))
 	if err != nil || ack.Stream != cievidence.CopiesStream {
-		r.t.Fatalf("publish copy %d: %+v, %v", id, ack, err)
+		return 0, fmt.Errorf("publish copy %d: %+v, %v", id, ack, err)
 	}
-	return ack.Sequence
+	return ack.Sequence, nil
 }
 
 func (r *durableGapRig) awaitFloor(seq uint64) {
@@ -713,5 +723,215 @@ func TestAReplacedConsumersGapHoldsEveryCopyItCannotProve(t *testing.T) {
 	if err := r.pool.QueryRow(t.Context(), `select count(*) from ci_loss_recovery where not durable_proved
 		and first_seq <= $1 and last_seq >= $2`, int64(before), int64(after)).Scan(&unproved); err != nil || unproved != 1 {
 		t.Errorf("%d loss ranges the durable did not prove hold copies %d..%d (%v), want one: %v", unproved, before, after, err, ranges)
+	}
+}
+
+// swapDurable removes the given copies from the stream, replaces the copy durable with consumer,
+// and returns the new consumer's creation time as the lane reads it, or 0 after a failure. It
+// reports a failure without ending the test, so a hook on the lane's goroutine can call it.
+func (r *durableGapRig) swapDurable(consumer *natsgo.ConsumerConfig, remove ...uint64) int64 {
+	if err := r.js.DeleteConsumer(cievidence.CopiesStream, bus.DispatchCIDurable); err != nil {
+		r.t.Errorf("delete the copy durable: %v", err)
+		return 0
+	}
+	for _, seq := range remove {
+		if err := r.js.DeleteMsg(cievidence.CopiesStream, seq); err != nil {
+			r.t.Errorf("remove copy %d from the stream: %v", seq, err)
+		}
+	}
+	info, err := r.js.AddConsumer(cievidence.CopiesStream, consumer)
+	if err != nil {
+		r.t.Errorf("replace the copy durable: %v", err)
+		return 0
+	}
+	return info.Created.UnixMicro()
+}
+
+// onceBeforeRead runs act once, on the lane's goroutine, as a watch starts to read the broker: the
+// first watch that carries a fetched batch, or with batch false the first that carries none.
+func (r *durableGapRig) onceBeforeRead(batch bool, act func()) {
+	var done atomic.Bool
+	hook := func(fetched int) {
+		if (fetched > 0) == batch && done.CompareAndSwap(false, true) {
+			act()
+		}
+	}
+	r.tuning.beforeRead.Store(&hook)
+}
+
+// failClockOnce fails the stream read that follows the consumer read, as a timeout of it does,
+// once: the first time the consumer read names the consumer created at created().
+func (r *durableGapRig) failClockOnce(created func() int64) {
+	var done atomic.Bool
+	hook := func(consumer int64) error {
+		if consumer == 0 || consumer != created() || !done.CompareAndSwap(false, true) {
+			return nil
+		}
+		return context.DeadlineExceeded
+	}
+	r.tuning.beforeClock.Store(&hook)
+}
+
+func (r *durableGapRig) proved(table string) []durableGapRange {
+	r.t.Helper()
+	return r.ranges(table + " where durable_proved")
+}
+
+func (r *durableGapRig) consumerSeen() int64 {
+	r.t.Helper()
+	var created int64
+	if err := r.pool.QueryRow(r.t.Context(), `select coalesce(consumer_created, 0) from ci_event_positions
+		where durable = $1 and worker = 0`, bus.DispatchCICopiesPosition).Scan(&created); err != nil {
+		r.t.Fatal(err)
+	}
+	return created
+}
+
+func (r *durableGapRig) recorded(id int64) bool {
+	r.t.Helper()
+	var held bool
+	if err := r.pool.QueryRow(r.t.Context(), `select exists (select from ci_check_runs where check_run_id = $1)`, id).Scan(&held); err != nil {
+		r.t.Fatal(err)
+	}
+	return held
+}
+
+func holdsCopy(ranges []durableGapRange, seq uint64) bool {
+	return slices.ContainsFunc(ranges, func(g durableGapRange) bool { return g.first <= int64(seq) && int64(seq) <= g.last })
+}
+
+// TestABatchTheReplacedConsumerDeliveredProvesNothingForItsReplacement pins whose deliveries a
+// fetched batch is. The lane fetches by the durable's name, so a consumer replaced between the
+// fetch and the watch's read of the consumer may have delivered the batch. Consumer A starts past
+// two copies and delivers the copy after them as its consumer sequence 1; B replaces A before the
+// watch reads the consumer, and can still deliver both copies. A's delivery follows the
+// replacement's start in consumer sequence, so judged as B's it proves both copies lost while B
+// goes on to deliver them. The lane must take no proof from a batch whose consumer it cannot name,
+// whether the watch commits or its last stream read fails after the consumer read. Mutants: the
+// batch judged as the consumer the watch read (both copies proved lost; fails the first case); a
+// failed watch that keeps the batch for the consumer it read (the next watch proves both lost;
+// fails the second case).
+func TestABatchTheReplacedConsumerDeliveredProvesNothingForItsReplacement(t *testing.T) {
+	t.Parallel()
+	for _, failed := range []bool{false, true} {
+		name := "the watch commits"
+		if failed {
+			name = "the stream read after the consumer read fails"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r := newDurableGapRig(t, time.Minute)
+			stop := r.run()
+			r.awaitFloor(r.copy(91081))
+			stop()
+			r.copy(91082)
+			r.copy(91083)
+			start := r.copy(91084)
+			late := durableGapConsumer(time.Minute)
+			late.DeliverPolicy, late.OptStartSeq = natsgo.DeliverByStartSequencePolicy, start
+			if r.swapDurable(late) == 0 {
+				t.FailNow()
+			}
+			var replacement atomic.Int64
+			r.onceBeforeRead(true, func() { replacement.Store(r.swapDurable(durableGapConsumer(time.Minute))) })
+			if failed {
+				r.failClockOnce(replacement.Load)
+			}
+			r.run()
+			r.requireRecorded(91082, 91083, 91084)
+			r.awaitFloor(start)
+			if gaps, loss := r.proved("ci_event_gaps"), r.proved("ci_loss_recovery"); len(gaps) != 0 || len(loss) != 0 {
+				t.Fatalf("the replaced consumer's batch proved gaps %v and loss ranges %v, want none: its replacement delivered every copy\n%s",
+					gaps, loss, r.logs.String())
+			}
+		})
+	}
+}
+
+// TestACopyLostAfterAReplacementDuringAFetchIsInALossRange pins the replacement's start when the
+// durable is replaced between a fetch and the watch that judges it. The old consumer delivers two
+// copies after the last fetched one, and its replacement takes over before the watch reads the
+// consumer, after both copies left the stream, so it never delivers them. A copy published after
+// that watch then leaves the stream before the replacement's first delivery. Judged as the
+// replacement's, the old batch moved the saved delivery off the replacement's start, so that first
+// delivery proved nothing and the copy lay in no loss range. Every copy the lane never applied must
+// lie in a loss range, and the lost one in a range the durable proved. Mutants: the batch judged as
+// the consumer the watch read (the copy is in no range; fails); the replacement clears the saved
+// delivery (fails).
+func TestACopyLostAfterAReplacementDuringAFetchIsInALossRange(t *testing.T) {
+	t.Parallel()
+	r := newDurableGapRig(t, time.Minute)
+	stop := r.run()
+	floor := r.copy(91091)
+	r.awaitFloor(floor)
+	stop()
+	fetched := map[int64]uint64{91092: r.copy(91092), 91093: r.copy(91093)}
+	var replacement atomic.Int64
+	r.onceBeforeRead(true, func() {
+		replacement.Store(r.swapDurable(durableGapConsumer(time.Minute), floor, fetched[91092], fetched[91093]))
+	})
+	stop = r.run()
+	testwait.Until(t, "the lane to record the replacement", func() (string, bool) {
+		seen := r.consumerSeen()
+		return fmt.Sprintf("consumer %d, replacement %d", seen, replacement.Load()), seen != 0 && seen == replacement.Load()
+	})
+	stop()
+	lost := r.copy(91094)
+	if err := r.js.DeleteMsg(cievidence.CopiesStream, lost); err != nil {
+		t.Fatalf("remove copy %d from the stream: %v", lost, err)
+	}
+	first := r.copy(91095)
+	r.run()
+	r.awaitFloor(first)
+	r.requireRecorded(91095)
+	ranges := r.ranges("ci_loss_recovery")
+	fetched[91094] = lost
+	for id, seq := range fetched {
+		if !r.recorded(id) && !holdsCopy(ranges, seq) {
+			t.Errorf("copy %d was never applied and is outside every loss range %v, so the repair never reads it\n%s", seq, ranges, r.logs.String())
+		}
+	}
+	if proved := r.proved("ci_loss_recovery"); !holdsCopy(proved, lost) {
+		t.Errorf("lost copy %d is in no loss range the durable proved %v: the replacement's first delivery proves it", lost, proved)
+	}
+}
+
+// TestAWatchThatFailsAfterItReadsTheConsumerKeepsThatConsumer pins what a failed watch leaves for
+// the next fetch. The durable is replaced while the lane is idle, and the watch that first reads
+// the replacement fails at its last stream read, as a timeout does. The replacement then delivers a
+// copy, passes one that left the stream, and delivers the next under consecutive consumer
+// sequences. The consumer the failed watch read is the one that delivered the next batch, so that
+// batch proves the copy lost. Mutant: the lane keeps only a committed watch's read of the consumer
+// (the batch cannot be named and is handed back, and nothing proves the copy lost; fails).
+func TestAWatchThatFailsAfterItReadsTheConsumerKeepsThatConsumer(t *testing.T) {
+	t.Parallel()
+	r := newDurableGapRig(t, time.Minute)
+	r.run()
+	r.awaitFloor(r.copy(91101))
+	var replacement atomic.Int64
+	var lost, last atomic.Uint64
+	r.onceBeforeRead(false, func() {
+		var seqs []uint64
+		for _, id := range []int64{91102, 91103, 91104} {
+			seq, err := r.publishCopy(id)
+			if err != nil {
+				r.t.Error(err)
+				return
+			}
+			seqs = append(seqs, seq)
+		}
+		lost.Store(seqs[1])
+		last.Store(seqs[2])
+		replacement.Store(r.swapDurable(durableGapConsumer(time.Minute), seqs[1]))
+	})
+	r.failClockOnce(replacement.Load)
+	testwait.Until(t, "the idle watch to replace the durable", func() (int64, bool) {
+		return replacement.Load(), replacement.Load() != 0
+	})
+	r.awaitFloor(last.Load())
+	r.requireRecorded(91102, 91104)
+	want := []durableGapRange{{int64(lost.Load()), int64(lost.Load())}}
+	if gaps, loss := r.proved("ci_event_gaps"), r.proved("ci_loss_recovery"); !slices.Equal(gaps, want) || !slices.Equal(loss, want) {
+		t.Fatalf("the replacement's batch proved gaps %v and loss ranges %v, want %v\n%s", gaps, loss, want, r.logs.String())
 	}
 }

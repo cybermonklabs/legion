@@ -901,6 +901,9 @@ func (c *CIIntake) watch(ctx context.Context, messages ...bus.CIMessage) error {
 // readDedicatedCIStream does not retrieve messages by sequence. The copy stream contains only
 // copies, so its retained head and the first unacknowledged delivery can supply age evidence.
 func (c *CIIntake) readDedicatedCIStream(ctx context.Context, messages []bus.CIMessage) (ciStreamReading, bus.CIConsumerState, error) {
+	if hook := c.tuning.beforeRead.Load(); hook != nil {
+		(*hook)(len(messages))
+	}
 	stream, err := c.nats.CIStreamInfo(ctx, c.stream)
 	if err != nil {
 		return ciStreamReading{}, bus.CIConsumerState{}, fmt.Errorf("read stream %s: %w", c.stream, err)
@@ -912,7 +915,13 @@ func (c *CIIntake) readDedicatedCIStream(ctx context.Context, messages []bus.CIM
 	if !consumer.Exists {
 		return ciStreamReading{}, consumer, errCIDurableGone
 	}
-	after, err := c.nats.CIStreamInfo(ctx, c.stream)
+	var after bus.NotificationStreamState
+	if hook := c.tuning.beforeClock.Load(); hook != nil {
+		err = (*hook)(consumer.Created)
+	}
+	if err == nil {
+		after, err = c.nats.CIStreamInfo(ctx, c.stream)
+	}
 	if err != nil {
 		return ciStreamReading{}, consumer, fmt.Errorf("read the stream's clock: %w", err)
 	}

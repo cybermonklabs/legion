@@ -604,6 +604,78 @@ func TestTheRepairReadsACopyLostBeforeAReplacedConsumersFirstDelivery(t *testing
 	}
 }
 
+func (c *copyRepairRig) replaceConsumer() {
+	c.t.Helper()
+	if err := c.js.DeleteConsumer(cievidence.CopiesStream, bus.DispatchCIDurable); err != nil {
+		c.t.Fatalf("delete the copy durable: %v", err)
+	}
+	makeDedicatedTestConsumer(c.t, c.js, cievidence.CopiesStream, bus.DispatchCIDurable, cievidence.CopiesSubjects)
+}
+
+// TestAFreshProofReopensALossRangeTheReceiptWindowClosed pins a loss range recorded again from a
+// later bound. The copy durable is replaced after the lane fetched a copy it never applied, while
+// the last copy it applied is older than the 72-hour receipt window, so the replacement's span,
+// dated from that copy, is unknown. The new consumer applies the fetched copy and nothing past it.
+// A second replacement then records the same span, and its first delivery proves that span lost,
+// both dated from the copy applied since, inside the window. The fresh bound must reopen the range
+// for the repair, which then reads each lost copy once. Mutant: the range keeps its old bound and
+// stays unknown (the repair reads nothing; fails).
+func TestAFreshProofReopensALossRangeTheReceiptWindowClosed(t *testing.T) {
+	t.Parallel()
+	c := newCopyRepairRig(t, 125)
+	const kept, unapplied, missedA, missedB, first = 75000, 75001, 75002, 75003, 75004
+	stop := c.start()
+	_, floor := c.copy("kept-before-the-replacements", kept)
+	c.awaitFloor(cievidence.CopiesStream, bus.DispatchCIDurable, floor)
+	stop()
+	_, fetched := c.copy("fetched-and-never-applied", unapplied)
+	old := time.Now().Add(-stepFPastReceiptWindow)
+	if _, err := c.pool.Exec(t.Context(), `update ci_event_positions set fetched_seq = $2, last_applied_published_at = $3,
+		behind_since = $3 where durable = $1 and worker = 0`, bus.DispatchCICopiesPosition, int64(fetched), old); err != nil {
+		t.Fatal(err)
+	}
+	var lost []uint64
+	var receiptSeq uint64
+	for _, id := range []int64{missedA, missedB} {
+		receipt, seq := c.copy(fmt.Sprintf("lost-between-the-replacements-%d", id), id)
+		receiptSeq = c.publishReceipt(receipt)
+		lost = append(lost, seq)
+		c.set(runRead(id), http.StatusOK, c.seed(id).json())
+	}
+	c.remove(lost...)
+	c.replaceConsumer()
+	stop = c.start()
+	c.awaitFloor(cievidence.CopiesStream, bus.DispatchCIDurable, fetched)
+	span := fmt.Sprintf("%d..%d proved=false unknown", lost[0], lost[1])
+	if ranges := c.lossRanges(); !strings.Contains(ranges, span) {
+		t.Fatalf("the first replacement recorded loss ranges %s, want %s: its bound is older than the receipt window", ranges, span)
+	}
+	stop()
+	c.remove(floor, fetched)
+	second := c.consumerSeen()
+	c.replaceConsumer()
+	stop = c.start()
+	defer stop()
+	if !testwait.Holds(time.Minute, testwait.Poll, func() bool { return c.consumerSeen() != second }) {
+		t.Fatalf("the lane did not record the second replacement\n%s", c.logs.String())
+	}
+	_, delivered := c.copy("the-second-replacements-first-delivery", first)
+	c.awaitFloor(cievidence.CopiesStream, bus.DispatchCIDurable, delivered)
+	c.awaitFloor(cievidence.ReceiptsStream, cievidence.ReceiptsDurable, receiptSeq)
+	want := []string{runRead(missedA), runRead(missedB)}
+	if !testwait.Holds(time.Minute, testwait.Poll, func() bool {
+		c.clock.set(time.Now().UTC())
+		c.step.Run(t.Context(), time.Now().Add(5*time.Second))
+		return len(c.paths()) >= len(want)
+	}) {
+		t.Fatalf("the repair read %v for the copies the second replacement proved lost, want %v: loss ranges %s\n%s\n%s",
+			c.paths(), want, c.lossRanges(), c.logs.String(), c.stepLogs.String())
+	}
+	if got := slices.Sorted(slices.Values(c.paths())); !slices.Equal(got, slices.Sorted(slices.Values(want))) {
+		t.Fatalf("the repair read %v, want each of %v once", got, want)
+	}
+}
+
 func TestStepFPrefixRecoveryReadsCanonicalObjectsOnce(t *testing.T) {
 	t.Parallel()
 	r := newStepFRig(t, stepFExpiredTTL)
