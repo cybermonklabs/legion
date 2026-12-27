@@ -577,8 +577,9 @@ func TestAgentStreamHistoryWritesNothingToPostgres(t *testing.T) {
 // read. The exact launch and report routes use the machine-login pair alone, since personal
 // tokens prove no session. Before the personal pair, P's read-only token is left with no last
 // use and P's writer with one staged past the run (startPersonalPair, runLeft): the read-only
-// request makes its last-use write, under both answers, and the writer's request makes none
-// however late in the run it comes, so no row of the drive checks agentTokenUse's minute.
+// request makes its last-use write where the server sent none in the minute, under both
+// answers, and the writer's request makes none however late in the run, so no row checks
+// agentTokenUse's minute.
 //
 // A tracer on the whole pool the server and the broker-token verifier share records every
 // statement on any context (poolStatements), and each read-only request is sent in a window: it
