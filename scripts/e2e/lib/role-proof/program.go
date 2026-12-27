@@ -42,6 +42,8 @@ func (n *funcNode) holder() *ast.FuncDecl {
 	return n.decl
 }
 
+func (n *funcNode) wrapper() bool { return n.decl == nil && n.fn != nil && n.fn.Synthetic != "" }
+
 func (n *funcNode) pos() token.Pos {
 	switch {
 	case n.decl != nil:
@@ -53,7 +55,7 @@ func (n *funcNode) pos() token.Pos {
 	case n.yield != nil:
 		return n.yield.Pos()
 	case n.fn != nil:
-		return n.fn.Pos()
+		return syntheticPos(n.fn, n.pkg)
 	}
 	return token.NoPos
 }
@@ -85,11 +87,11 @@ func (n *funcNode) name(fset *token.FileSet) string {
 	return n.describe(fset)
 }
 
-func syntheticPos(fn *ssa.Function) token.Pos {
+func syntheticPos(fn *ssa.Function, holder *typedPkg) token.Pos {
 	if named, ok := types.Unalias(derefType(receiverOf(fn))).(*types.Named); ok && named.Obj().Pos().IsValid() {
 		return named.Obj().Pos()
 	}
-	return fn.Pos()
+	return holder.files[0].Package
 }
 
 func syntheticName(fn *ssa.Function) string {

@@ -811,7 +811,12 @@ func (g *generator) site(instr ssa.CallInstruction) *callSite {
 		s.method, s.iface = m, c.Value.Type()
 		s.recv, s.hasRecv, s.recvType = g.srcOf(c.Value), true, c.Value.Type()
 		s.natsRecv = isNATS(c.Value.Type())
-		if !g.p.repoInterface(s.iface) && !g.p.inRepo(m.Pkg()) {
+		_, unnamed := types.Unalias(s.iface).(*types.Interface)
+		switch {
+		case g.p.repoInterface(s.iface):
+		case unnamed:
+			s.callee = []source{{obj: g.p.unknown(s.call.Pos(), place{}, "a method of an interface with no name that has an unexported method of a package outside the repository")}}
+		case !g.p.inRepo(m.Pkg()):
 			s.callee = []source{{obj: g.p.funcObj(m)}}
 		}
 		s.fnType = c.Signature()
@@ -984,7 +989,7 @@ func (g *generator) callExpr(instr ssa.CallInstruction) *ast.CallExpr {
 			}
 		}
 		if fn := rootOf(g.fn); fn.Synthetic != "" && fn.Origin() == nil {
-			at := syntheticPos(fn)
+			at := syntheticPos(fn, g.node.pkg)
 			name := syntheticName(fn)
 			return &ast.CallExpr{Fun: &ast.Ident{Name: name, NamePos: at}, Lparen: at, Rparen: at}
 		}
