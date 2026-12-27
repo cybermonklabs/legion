@@ -24,6 +24,7 @@ func TestTheEdgeAddressSharesNoPortWithTheBrokersOtherListeners(t *testing.T) {
 		{name: "the default metrics address", edge: "0.0.0.0:13382", other: "BROKER_METRICS_LISTEN_ADDR"},
 		{name: "the default API address", edge: "0.0.0.0:13380", other: "BROKER_LISTEN_ADDR"},
 		{name: "the default airlock address", edge: "0.0.0.0:13381", other: "BROKER_AIRLOCK_LISTEN_ADDR"},
+		{name: "an airlock TLS address the deployment names", edge: "0.0.0.0:8443", set: map[string]string{"BROKER_AIRLOCK_TLS_LISTEN_ADDR": "0.0.0.0:8443"}, other: "BROKER_AIRLOCK_TLS_LISTEN_ADDR"},
 		{name: "a metrics address the deployment names", edge: ":13390", set: map[string]string{"BROKER_METRICS_LISTEN_ADDR": "0.0.0.0:13390"}, other: "BROKER_METRICS_LISTEN_ADDR"},
 		{name: "an API address the deployment names", edge: "127.0.0.1:8080", set: map[string]string{"BROKER_LISTEN_ADDR": "0.0.0.0:8080"}, other: "BROKER_LISTEN_ADDR"},
 		{name: "the default metrics port written with a leading zero", edge: "0.0.0.0:013382", other: "BROKER_METRICS_LISTEN_ADDR"},
