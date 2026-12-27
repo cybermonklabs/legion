@@ -5,7 +5,7 @@ body: |-
   rule about what the row holds. This covers a row of a project that the caller does not read. It
   also covers a row of no project (a direct message, or a comment or an ask on an agent's
   conversation file) when the caller may not read its conversation.
-  A refusal of the credential or of the request's own values still comes first, with the same answer
+  The checks that run before Dispatch reads the row keep their order. Each gives the same answer
   for a hidden row and an id that no row has.
 
   Before, the answer could tell such a caller about the row. `403 NOT_AUTHOR` named a post's author,
@@ -18,8 +18,8 @@ body: |-
   - `404 MESSAGE_NOT_FOUND` for `PATCH` and `DELETE /api/v2/messages/{id}`.
   - `404 COMMENT_NOT_FOUND` for `PATCH` and `DELETE /api/v2/comments/{id}`,
     `PUT /api/v2/comments/{id}/body` and `PUT /api/v2/comments/{id}/state`.
-  - `404 ASK_NOT_FOUND` for `PATCH /api/v2/asks/{id}` and `PUT /api/v2/asks/{id}/state`. It comes
-    before `403 APPROVE_ONLY_TOKEN` too.
+  - `404 ASK_NOT_FOUND` for `PATCH /api/v2/asks/{id}` and `PUT /api/v2/asks/{id}/state`.
+    It comes before the `403 APPROVE_ONLY_TOKEN` that depends on the ask's kind.
   - `404 RESULT_NOT_FOUND` for `PUT /api/v2/results/{id}/state`, when the caller does not read the
     project of the issue that the result was recorded on, or the project of its check.
 
