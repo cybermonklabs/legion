@@ -34,14 +34,20 @@ func (o *Outbox) readKeptExpiries(ctx context.Context, hold fence) (full, failed
 	if !proceed {
 		return false, failed
 	}
+	next := max(after+1, stream.searched)
 	for range batchSize {
-		stored, err := deps.KeptLanes.NextStoredMessage(ctx, keptExpiryNotices, after+1)
+		stored, searched, err := deps.KeptLanes.NextKeptMessage(ctx, keptExpiryNotices, next)
 		if errors.Is(err, natsgo.ErrMsgNotFound) {
+			stream.searched = 0
 			return false, false
 		}
+		stream.searched = searched
 		if err != nil {
+			if searched > next && ctx.Err() == nil {
+				return true, false
+			}
 			if !lostToContextEnd(ctx, err) {
-				slog.Error("dispatch outbox: read the expiry notices", "after", after, "error", err)
+				slog.Error("dispatch outbox: read the expiry notices", "after", next-1, "error", err)
 			}
 			return false, true
 		}
@@ -56,7 +62,7 @@ func (o *Outbox) readKeptExpiries(ctx context.Context, hold fence) (full, failed
 			}
 			return false, true
 		}
-		after = stored.Sequence
+		next = stored.Sequence + 1
 	}
 	return true, false
 }
@@ -103,6 +109,9 @@ func keptExpiryStart(ctx context.Context, deps Deps, instance uuid.UUID, stream 
 type keptStreamRead struct {
 	id string
 	at time.Time
+	// searched is how far a walk that ran out of its time read the kept messages: no notice past
+	// the cursor lies below it.
+	searched uint64
 }
 
 func (r *keptStreamRead) refresh(ctx context.Context, reader KeptLaneReader, force bool) error {
@@ -113,7 +122,10 @@ func (r *keptStreamRead) refresh(ctx context.Context, reader KeptLaneReader, for
 	if err != nil {
 		return err
 	}
-	*r = keptStreamRead{id: id, at: time.Now()}
+	if id != r.id {
+		r.searched = 0
+	}
+	r.id, r.at = id, time.Now()
 	return nil
 }
 

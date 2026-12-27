@@ -273,7 +273,7 @@ func (s *roleSend) noHolder(result roles.Resolution) {
 			s.refused(err)
 			return
 		}
-		if notSent(err) || keepUnanswered(err) {
+		if notSent(err) || keepUnanswered(err) || errors.Is(err, errStoredCopyUnread) {
 			s.record.charge.keepFailed(err)
 			s.keepNotSent(err)
 			return

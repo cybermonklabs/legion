@@ -941,6 +941,7 @@ go_test(
         "role_keep_lane_holdback_test.go",
         "role_keep_lanes_test.go",
         "role_keep_loss_test.go",
+        "role_keep_next_test.go",
         "role_keep_outbox_expiry_test.go",
         "role_keep_outbox_mode_test.go",
         "role_keep_own_send_test.go",

@@ -88,14 +88,31 @@ type gatedLanes struct {
 	gate    *passGate
 }
 
-func (g gatedLanes) NextStoredMessage(ctx context.Context, subject string, seq uint64) (_ bus.StoredMessage, err error) {
+func (g gatedLanes) NextStoredMessage(ctx context.Context, subject string, seq uint64) (stored bus.StoredMessage, err error) {
+	err = g.gated(ctx, subject, func() error {
+		stored, err = g.KeptLaneReader.NextStoredMessage(ctx, subject, seq)
+		return err
+	})
+	return stored, err
+}
+
+func (g gatedLanes) NextKeptMessage(ctx context.Context, subject string, seq uint64) (stored bus.StoredMessage, next uint64, err error) {
+	next = seq
+	err = g.gated(ctx, subject, func() error {
+		stored, next, err = g.KeptLaneReader.NextKeptMessage(ctx, subject, seq)
+		return err
+	})
+	return stored, next, err
+}
+
+func (g gatedLanes) gated(ctx context.Context, subject string, read func() error) (err error) {
 	if subject == g.subject && g.gate.takes() {
 		defer func() { g.gate.ended <- err }()
 		if err := g.gate.wait(ctx); err != nil {
-			return bus.StoredMessage{}, err
+			return err
 		}
 	}
-	return g.KeptLaneReader.NextStoredMessage(ctx, subject, seq)
+	return read()
 }
 
 type gatedClaims struct {

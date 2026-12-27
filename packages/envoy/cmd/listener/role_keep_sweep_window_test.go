@@ -7,6 +7,7 @@ import (
 	"maps"
 	"slices"
 	"strconv"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -234,9 +235,10 @@ func TestASweepWhoseWalkStopsPartWayHandsOverEachCopyItDidNotRead(t *testing.T) 
 				t.Fatalf("the cursor is at %d and the copies past it at %d and %d, want the three in a row", cursor, first.sequence, second.sequence)
 			}
 			rig.moveClock(roleKeepWindow + time.Minute)
+			var stop sync.Once
 			reads.Before(func(read bustest.StoredRead) {
 				if read.Kind == bustest.NextRead && read.Subject == bus.KeptTopicPrefix+">" && read.Seq == cursor+row.read {
-					reads.Fail(bustest.NextRead, read.Subject, -1)
+					stop.Do(func() { reads.Fail(bustest.NextRead, read.Subject, 2) })
 				}
 			})
 			before := len(reads.Reads())
@@ -250,7 +252,10 @@ func TestASweepWhoseWalkStopsPartWayHandsOverEachCopyItDidNotRead(t *testing.T) 
 			}
 			var starts []uint64
 			for _, read := range reads.Reads()[before:] {
-				if read.Kind == bustest.NextRead && read.Subject == bus.KeptRoleSubject(role) {
+				switch {
+				case read.Unread:
+					starts = nil
+				case read.Kind == bustest.NextRead && (read.Subject == bus.KeptRoleSubject(role) || read.Subject == bus.KeptTopicPrefix+">"):
 					starts = append(starts, read.Seq)
 				}
 			}
@@ -285,7 +290,7 @@ func TestAWalkedCopyStartsAReadOnlyWhileTheStreamHoldsItWithItsStoredTime(t *tes
 		{"no message stands at its sequence", walkedKeptCopy{seq: second + 1, stored: stands.Time}, first},
 	} {
 		starts := map[keptLane]keptLaneStart{lane: {past: []walkedKeptCopy{row.walked}}}
-		got, err := nextKeptCopyOn(context.WithValue(ctx, keptLaneStartsKey{}, starts), harness.client, lane, 0)
+		got, _, err := nextKeptCopyOn(context.WithValue(ctx, keptLaneStartsKey{}, starts), harness.client, lane, 0, 0)
 		if err != nil || got.Sequence != row.want {
 			t.Errorf("%s: the read of the lane from its start answered the copy at %d (%v), want the one at %d", row.name, got.Sequence, err, row.want)
 		}

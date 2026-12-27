@@ -1163,6 +1163,10 @@ func (h *keptHandovers) handed(role, holder string, seq uint64) {
 // covers (natsgrant.Dispatch), and is what cmd/dispatch passes.
 type KeptLaneReader interface {
 	NextStoredMessage(ctx context.Context, subject string, seq uint64) (bus.StoredMessage, error)
+	// NextKeptMessage finds the next message of a kept subject without holding the stream's
+	// publishes back, and says from where a call that ran out of time goes on
+	// (bus.Client.NextKeptMessage).
+	NextKeptMessage(ctx context.Context, subject string, seq uint64) (bus.StoredMessage, uint64, error)
 	// ReadKeptRoleCursor is role's drain cursor as the stream holds it, the zero cursor for a
 	// lane no walk has written one for (bus.Client.ReadKeptRoleCursor).
 	ReadKeptRoleCursor(ctx context.Context, role string) (bus.StoredKeptRoleCursor, error)
@@ -1191,6 +1195,12 @@ func (b boundedKeptLanes) NextStoredMessage(ctx context.Context, subject string,
 	ctx, cancel := clock.WithShownTimeout(*b.clock, ctx, probeTimeout)
 	defer cancel()
 	return b.reader.NextStoredMessage(ctx, subject, seq)
+}
+
+func (b boundedKeptLanes) NextKeptMessage(ctx context.Context, subject string, seq uint64) (bus.StoredMessage, uint64, error) {
+	ctx, cancel := clock.WithShownTimeout(*b.clock, ctx, probeTimeout)
+	defer cancel()
+	return b.reader.NextKeptMessage(ctx, subject, seq)
 }
 
 func (b boundedKeptLanes) ReadKeptRoleCursor(ctx context.Context, role string) (bus.StoredKeptRoleCursor, error) {
@@ -1243,7 +1253,7 @@ func keptCopyLeadsTheLane(ctx context.Context, reader KeptLaneReader, role strin
 		return false, 0, nil
 	}
 	after := max(cursor.Cursor.Kept, handed)
-	next, err := reader.NextStoredMessage(ctx, bus.KeptRoleSubject(role), after+1)
+	next, _, err := reader.NextKeptMessage(ctx, bus.KeptRoleSubject(role), after+1)
 	if errors.Is(err, natsgo.ErrMsgNotFound) {
 		return false, 0, nil
 	}
