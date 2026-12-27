@@ -311,6 +311,7 @@ func TestAHookPromptReachesItsWokenRoleAfterAClaimSlowerThanTwoRetries(t *testin
 	t.Parallel()
 	ctx := context.Background()
 	runner, sup, pool, publisher, topic := unheldHookRunner(t)
+<<<<<<< a76871f8eaf3900f28580fceebd7974755f2e197^1
 	machine := recordedQueuedClaim(t, runner, claim.RoleImplementer)
 	saved := machine.Claim()
 	sup.deps.Conns.(*fake.Conns).Register(saved.Token, fake.NewConn())
@@ -321,22 +322,60 @@ func TestAHookPromptReachesItsWokenRoleAfterAClaimSlowerThanTwoRetries(t *testin
 		t.Fatalf("after its start the claim is %s with locator %+v, want it launching with its process", held.State, held.Locator)
 	}
 	generation := machine.Claim().Generation
+=======
+	clock := &heldClock{at: time.Now().UTC()}
+	sup.deps.Clock, sup.deps.WakePace = clock, parkedFor(clock, time.Minute)
+	machine := recordedQueuedClaim(t, runner, claim.RoleImplementer)
+	queued := machine.Claim()
+	rt := sup.deps.Runtime.(*fake.Runtime)
+	if err := machine.Handle(ctx, supervise.RequestSpawn{Claim: queued.Token}); err != nil && !wait.OnlyRoutine(err) {
+		t.Fatalf("start the queued implementer: %v", err)
+	}
+	launch := machine.View()
+	if launch.State != supervise.StateLaunching || launch.Locator != nil ||
+		launch.WakeWaiting == nil || launch.WakeWaiting.Kind != supervise.WakeLaunch {
+		t.Fatalf("the implementer is %s recording %+v with wake %+v, want it launching with no process while pacing holds its start",
+			launch.State, launch.Locator, launch.WakeWaiting)
+	}
+	pacingAt := launch.WakeWaiting.At
+>>>>>>> a76871f8eaf3900f28580fceebd7974755f2e197^2
 	hookRowMadeAt(t, runner, pool, firedHook, time.Now().Add(-time.Minute))
 	key := rowKey(t, pool, noticeRowID(t, pool))
 
 	if err := runner.RunOnce(ctx); err != nil {
 		t.Fatalf("the row's first attempt: %v", err)
 	}
+<<<<<<< a76871f8eaf3900f28580fceebd7974755f2e197^1
 	if attempts, delivered := publisher.snapshot(); attempts != 1 || len(delivered) != 0 {
 		t.Fatalf("the first attempt made %d publishes, %d delivered; want one refused publish", attempts, len(delivered))
+=======
+	if attempts, _ := publisher.snapshot(); attempts != 0 {
+		t.Fatalf("the first attempt published %d times, want none while pacing holds the implementer's start", attempts)
+>>>>>>> a76871f8eaf3900f28580fceebd7974755f2e197^2
 	}
 	if left := rowsOf(t, pool, record.OutboxKindHookPrompt); left != 1 {
 		t.Fatalf("after the first attempt: hook-prompt rows left = %d, want the row still waiting", left)
 	}
 	for step := 1; step <= 2; step++ {
+<<<<<<< a76871f8eaf3900f28580fceebd7974755f2e197^1
 		drainAt(t, runner, time.Duration(step)*time.Minute, "a retry before the claim")
 		if attempts, delivered := publisher.snapshot(); attempts != step+1 || len(delivered) != 0 {
 			t.Fatalf("after retry %d: %d publishes, %d delivered; want %d refused publishes", step, attempts, len(delivered), step+1)
+=======
+		if step == 1 {
+			clock.advance(pacingAt.Sub(clock.Now()))
+			if fired := clock.fireAt(pacingAt); fired != 1 {
+				t.Fatalf("timers fired at the implementer's pacing turn = %d, want one", fired)
+			}
+			if launch := machine.View(); launch.State != supervise.StateLaunching || launch.Locator == nil || launch.WakeWaiting != nil {
+				t.Fatalf("after its pacing turn the implementer is %s recording %+v with wake %+v, want it launching on its resumed process without a paced wake",
+					launch.State, launch.Locator, launch.WakeWaiting)
+			}
+		}
+		drainAt(t, runner, time.Duration(step)*time.Minute, "a retry before the role has a holder")
+		if attempts, delivered := publisher.snapshot(); attempts != step || len(delivered) != 0 {
+			t.Fatalf("after retry %d: %d publishes, %d delivered; want %d refused publishes", step, attempts, len(delivered), step)
+>>>>>>> a76871f8eaf3900f28580fceebd7974755f2e197^2
 		}
 		if left := rowsOf(t, pool, record.OutboxKindHookPrompt); left != 1 {
 			t.Fatalf("after retry %d: hook-prompt rows left = %d, want the row still waiting", step, left)
@@ -363,7 +402,7 @@ func TestAHookPromptReachesItsWokenRoleAfterAClaimSlowerThanTwoRetries(t *testin
 		}
 	}
 	publisher.setAbsent()
-	drainAt(t, runner, 3*time.Minute, "the attempt after the claim")
+	drainAt(t, runner, 3*time.Minute, "the attempt after the role has a holder")
 
 	attempts, delivered := publisher.snapshot()
 	want := firedHook.Message("LEGION-208")
@@ -377,6 +416,7 @@ func TestAHookPromptReachesItsWokenRoleAfterAClaimSlowerThanTwoRetries(t *testin
 	if posted := issueMessages(t, pool); len(posted) != 0 {
 		t.Fatalf("comments on the issue = %q, want none: the prompt was delivered", posted)
 	}
+<<<<<<< a76871f8eaf3900f28580fceebd7974755f2e197^1
 	rt := sup.deps.Runtime.(*fake.Runtime)
 	if resumes := rt.CallsOf("Resume"); len(resumes) != 1 || resumes[0].Spec.Claim != saved.Token ||
 		resumes[0].Spec.ResumeSessionID != saved.Session || resumes[0].Spec.ResumeSessionFile != saved.SessionFile {
@@ -385,6 +425,13 @@ func TestAHookPromptReachesItsWokenRoleAfterAClaimSlowerThanTwoRetries(t *testin
 	}
 	if spawns := rt.CallsOf("Spawn"); len(spawns) != 0 {
 		t.Fatalf("runtime spawns = %+v, want none: the claim resumes its saved session", spawns)
+=======
+	resumes, spawns := rt.CallsOf("Resume"), rt.CallsOf("Spawn")
+	if len(resumes) != 1 || len(spawns) != 0 || resumes[0].Spec.Claim != queued.Token ||
+		resumes[0].Spec.ResumeSessionFile != queued.SessionFile || resumes[0].Spec.ResumeSessionID != queued.Session {
+		t.Fatalf("runtime calls include resumes %+v and spawns %+v, want only one resume of %s's session %q from %s",
+			resumes, spawns, queued.Token, queued.Session, queued.SessionFile)
+>>>>>>> a76871f8eaf3900f28580fceebd7974755f2e197^2
 	}
 }
 
