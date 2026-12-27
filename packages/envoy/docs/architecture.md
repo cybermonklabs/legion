@@ -1201,6 +1201,10 @@ With the setting off, the listener writes none of these records, and neither the
 The one exception is a loss and a gain that reach the relay loop together: each run of a lost relay that held a pull writes the hand-over line that `sessionRelays.handOver` writes for a binding loss (`relayHandOverLines`), the same line it writes when the loop reads a loss alone.
 No other line is added.
 
+When a successful self-health rebuild leaves only missing required copied buckets, the monitor resets its terminal-repair count and keeps reporting those buckets.
+A restart cannot recreate a copied bucket, so this state stays degraded without ending the listener.
+Three consecutive unrepaired terminal faults still terminate it for restart.
+
 ## Profile server
 
 `ENVOY_PROFILE_PORT` starts a profile server on a port and a mux of its own, bound on `ENVOY_LISTEN_HOST` (`cmd/listener/profile_server.go`).

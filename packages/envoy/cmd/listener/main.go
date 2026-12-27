@@ -405,9 +405,10 @@ func runSelfHealthMonitor(
 					}
 					if err != nil {
 						logger.Warn("self-health probe after rebuild failed", slog.Int("consecutive", terminalFailures), slog.String("error", err.Error()))
+						var missing *bucketsMissingError
 						if readsDisconnected() {
 							disconnectedFailures = 1
-						} else if errors.Is(err, errRoleLaneInactive) {
+						} else if errors.Is(err, errRoleLaneInactive) || errors.As(err, &missing) {
 							terminalFailures = 0
 						}
 					}
