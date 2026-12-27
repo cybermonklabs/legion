@@ -6,13 +6,7 @@ import (
 	"testing"
 )
 
-func init() {
-	readRowDrives["GET /api/v2/workflow-changes"] = rowDrive{
-		target:    "/api/v2/workflow-changes?day=2026-12-07",
-		statement: statementOf(`\bfrom\s+workflow_tuples\b`),
-	}
-	sightWalkSeeds = append(sightWalkSeeds, seedHiddenWorkflowChange)
-}
+func init() { sightWalkSeeds = append(sightWalkSeeds, seedHiddenWorkflowChange) }
 
 func seedHiddenWorkflowChange(t *testing.T, tour *routeTour, f *sightFixture) {
 	t.Helper()

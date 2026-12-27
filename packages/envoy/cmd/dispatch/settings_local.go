@@ -103,7 +103,7 @@ var _ = declareSettingGroup(settingGroup{
 		{Name: blockIndexWakeSetting, Required: "no",
 			Description: "Set to `1` to let a test wake the real block-index pass when it releases a held worker lease. Set only with `DISPATCH_TEST_HOOKS=1`."},
 		{Name: migrateTestRetryBudgetSetting, Required: "no",
-			Description: "Set the retry budget for a test of `envoy-dispatch migrate` giving up on a held lock. The production lock timeout is unchanged. Set only with `DISPATCH_TEST_HOOKS=1`."},
+			Description: "Set the retry budget for a test of `envoy-dispatch migrate` giving up on a held lock. The production lock timeout is unchanged. Set only with `DISPATCH_TEST_HOOKS=1`. Only a server built with `-tags testhooks` acts on it; the production build reads it and does nothing."},
 		{Name: cursorFillBatchSetting, Required: "no",
 			Description: "Set the cursor-fill batch size for a fixture that must span several batches. Set only with `DISPATCH_TEST_HOOKS=1`."},
 		{Name: "DISPATCH_TEST_ROSTER_UNCACHED", Required: "no",
