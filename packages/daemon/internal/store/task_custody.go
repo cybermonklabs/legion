@@ -103,11 +103,11 @@ func (s *Store) OutsideTaskSources(ctx context.Context, team string) ([]string, 
 }
 
 type OutsideTaskGrant struct {
-	Issue    string `json:"issue"`
-	Task     string `json:"task_key"`
-	Attempt  string `json:"attempt"`
-	TeamRun  string `json:"team_run"`
-	Team     string `json:"team_issue"`
+	Issue   string `json:"issue"`
+	Task    string `json:"task_key"`
+	Attempt string `json:"attempt"`
+	TeamRun string `json:"team_run"`
+	Team    string `json:"team_issue"`
 }
 
 func (s *Store) RememberOutsideTaskGrants(ctx context.Context, grants []OutsideTaskGrant) error {

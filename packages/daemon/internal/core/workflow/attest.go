@@ -364,7 +364,7 @@ func joinInputsForReport(tasks []Task, t Task, attests, fails bool) ([]Input, bo
 	}
 	direct := slices.DeleteFunc(slices.Clone(t.Needs), skip)
 	inherited := slices.DeleteFunc(implementationInputs(tasks, t), skip)
-	ready := core.ResolveJoinInputs(direct, inherited, attests && attestsOtherInputs(t),
+	ready := core.ResolveJoinInputs(direct, inherited, attestsOtherInputs(t),
 		func(id string) (core.TaskInput, bool) {
 			need, ok := taskOf(tasks, id)
 			if !ok {
@@ -715,7 +715,7 @@ func (st *stepping) passAttested(ti int) bool {
 	lastStep := isStepPlace(t, t.At) && !isStepPlace(t, t.At+1)
 	implemented := t.At == lastImplementation(t)
 	changed := t.Wait != ""
-	if st.s.Attests && isStepPlace(t, t.At) && t.Wait != WaitAttestation && (implemented || lastStep) {
+	if (st.s.Attests || implemented) && isStepPlace(t, t.At) && t.Wait != WaitAttestation && (implemented || lastStep) {
 		step := t.Line[t.At-1]
 		head := passHead(st.s.Rows, t, step, rowAt(st.s.Rows, t.ID, t.At, step.Role))
 		if implemented || !implements(t) {

@@ -86,10 +86,11 @@ func mainHead(t Task, pr PullRequest) string {
 }
 
 func (st *stepping) applyOnMain(at core.Time, ti int, carried Handoff, ended Notice, worked StepRecord, head string) {
+	before := st.s.Tasks[ti]
 	st.s.MovedAt = at
 	st.moveOn(ti, carried, ended, worked)
 	t := st.s.Tasks[ti]
-	t.PassedHeadOnMain = t.PassedHeadOnMain && head == t.PassedHead
+	t.PassedHeadOnMain = before.PassedHeadOnMain && head == before.PassedHead
 	t.PassedHead = head
 	st.s.Tasks = putTask(st.s.Tasks, ti, t)
 }

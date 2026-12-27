@@ -18,12 +18,20 @@ var sliceRoundTripVersions = []int{
 	claimSuspensionRemovedVersion,
 	pauseStopsOfTheControllerVersion, stopRuleMarksRemovedVersion, claimsOverVersion, endKeptTaskVersion,
 	claimsReleaseStoppedVersion, unownedReleaseRemovedVersion,
-	admissionSlotReservationsVersion,
+	admissionSlotReservationsVersion, observedStartVersion, pullRequestDispatchProtectedVersion,
 }
 
 const deliveryShimRecordVersion = 20261215202014
 
 const admissionSlotReservationsVersion = 20261226171259
+
+const observedStartVersion = 20261227062810
+
+const observedStartRelease = "the release that keeps each run's observed start"
+
+const pullRequestDispatchProtectedVersion = 20261227074556
+
+const pullRequestDispatchProtectedRelease = "the release that keeps Dispatch's answer on each pull request's protection"
 
 const (
 	suspensionRemovedVersion    = 20261225235259

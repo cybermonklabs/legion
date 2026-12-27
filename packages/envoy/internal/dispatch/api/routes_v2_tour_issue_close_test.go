@@ -27,7 +27,9 @@ func issueCloseTourSteps() []tourStep {
 			seedExec(t, tour.database, "the default branch of the toured repository",
 				`insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
 				values ($1, 'main', 'base', '{}', now()) on conflict (repo) do nothing`, tourCloseRepo)
-			writeKnownMergeOnBase(t, tour.database, tourCloseRepo, 1000+int(tour.keys.Add(1)), headCommit, issue.Key, "main", mergeCommit)
+			number := 1000 + int(tour.keys.Add(1))
+			writeKnownMergeOnBase(t, tour.database, tourCloseRepo, number, headCommit, issue.Key, "main", mergeCommit)
+			verifyFixturePullRepository(t, tour.database, tourCloseRepo, number)
 			return tourRequest{Path: map[string]string{"key": issue.Key}, Body: map[string]any{
 				"request_id": uuid.NewString(), "expected_revision": readMarkedIssueState(t, tour.database, issue.Key).lastSeq,
 			}, As: tourPerson("alice")}

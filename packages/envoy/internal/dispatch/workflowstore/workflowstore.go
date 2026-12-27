@@ -303,7 +303,9 @@ type StepRead struct {
 	Attempt int
 }
 
-// PlanTask stores the task's definition in the issue's selected plan.
+// PlanTask stores the task's definition in the issue's selected plan. MergesSeparately is the
+// Legion daemon's decision whether a task of a positional plan merges on its own; nil is a plan
+// from a daemon that publishes none. It is not Merges, whose presence makes a plan of tasks.
 type PlanTask struct {
 	ID               string                 `json:"id"`
 	BlockID          string                 `json:"block_id,omitempty"`
@@ -317,6 +319,7 @@ type PlanTask struct {
 	Attests          []string               `json:"attests,omitempty"`
 	Workspace        *string                `json:"workspace,omitempty" enum:"issue,worktree,pod"`
 	Merges           *bool                  `json:"merges,omitempty"`
+	MergesSeparately *bool                  `json:"merges_separately,omitempty"`
 	Repository       string                 `json:"repository,omitempty"`
 	PullRequest      int                    `json:"pull_request,omitempty"`
 	ChildIssue       string                 `json:"child_issue,omitempty"`

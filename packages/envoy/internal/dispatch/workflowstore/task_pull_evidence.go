@@ -3,6 +3,7 @@ package workflowstore
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"strconv"
 	"strings"
@@ -399,22 +400,36 @@ func (w *TaskWorkflow) readLegacyTaskPulls(ctx context.Context, q store.Queryer)
 		if err := row.Scan(&p.Repository, &p.Number, &p.Head, &p.Merge, &p.State, &p.Base, &p.Protected, &confirmed, &p.carriedReceipts); err != nil {
 			return err
 		}
-		if w.Plan != nil {
-			p.Protected = p.Protected && confirmed && commitid.Valid(p.Head) && !commitid.Zero(p.Head)
-		}
+		p.Protected = p.Protected && confirmed && commitid.Valid(p.Head) && !commitid.Zero(p.Head)
 		w.PullRequests = append(w.PullRequests, p)
 		return nil
 	})
 }
 
-// UndeliveredPositionalMerges reports selected tasks with a pull but no merge
-// at the head their current positional run passed.
-func (w *TaskWorkflow) UndeliveredPositionalMerges() []string {
+// UndeliveredMerge is a selected task that owes a merge and has none. Why names the run whose start
+// commit Dispatch does not hold, where that is what counts its work as changed, and is otherwise
+// empty.
+type UndeliveredMerge struct {
+	Task string
+	Why  string
+}
+
+// UndeliveredPositionalMerges reports the selected positional tasks that owe a merge and have none.
+// A task the Legion daemon's published decision does not merge on its own owes none; a plan without
+// that decision comes from an older daemon. Any other task's work is delivered by a protected merge
+// of a pull attributed to the issue whose head is the commit the task's newest run passed, or the
+// commit the newest run of a task that needs it passed. Work that changed nothing needs no merge
+// only when the task has runs, every one of them observed a start commit equal to its end commit,
+// no pull its runs name and no pull attributed to the issue at one of their commits is unmerged, and
+// the work of every task it needs is delivered. A run's report never stands in for that history.
+func (w *TaskWorkflow) UndeliveredPositionalMerges() []UndeliveredMerge {
 	if w.Plan == nil || w.Plan.TaskForm() {
 		return nil
 	}
-	var missing []string
+	tasks := make(map[string]PlanTask, len(w.Plan.Tasks))
+	runs := make(map[string][]StepRead, len(w.Plan.Tasks))
 	for _, task := range w.Plan.Tasks {
+		tasks[task.ID] = task
 		var roles []string
 		for _, word := range task.Steps {
 			for _, name := range JoinedSteps(word) {
@@ -422,31 +437,77 @@ func (w *TaskWorkflow) UndeliveredPositionalMerges() []string {
 				roles = append(roles, role)
 			}
 		}
-		var latest *StepRead
-		for i := range w.positionalSteps {
-			step := &w.positionalSteps[i]
-			if step.Generation != w.Plan.Generation || step.Task != task.ID || step.Kind != StepKindStep ||
-				!step.madeByDaemonSession() || step.Place < 1 || step.Place > len(roles) || step.Role != roles[step.Place-1] {
-				continue
-			}
-			if latest != nil || step.PullRequest != nil {
-				latest = step
+		for _, step := range w.positionalSteps {
+			if step.Generation == w.Plan.Generation && step.Task == task.ID && step.Kind == StepKindStep &&
+				step.madeByDaemonSession() && step.Place >= 1 && step.Place <= len(roles) && step.Role == roles[step.Place-1] {
+				runs[task.ID] = append(runs[task.ID], step)
 			}
 		}
-		if latest == nil {
+	}
+	passed := func(id string) (string, bool) {
+		own := runs[id]
+		if len(own) == 0 || !own[len(own)-1].MadeByDaemon() {
+			return "", false
+		}
+		return AcceptedCommit(own[len(own)-1].Step)
+	}
+	merged := func(head string) bool {
+		return slices.ContainsFunc(w.PullRequests, func(pull TaskPull) bool { return pull.Protected && strings.EqualFold(pull.Head, head) })
+	}
+	verdicts := make(map[string]bool, len(w.Plan.Tasks))
+	var delivered func(id string) bool
+	delivered = func(id string) bool {
+		if verdict, held := verdicts[id]; held {
+			return verdict
+		}
+		verdicts[id] = false
+		verdict := unchangedTree(runs[id]) && !w.outstandingPull(runs[id]) &&
+			!slices.ContainsFunc(taskNeeds(tasks[id]), func(need string) bool { return !delivered(need) })
+		if head, done := passed(id); !verdict && done {
+			verdict = merged(head) || slices.ContainsFunc(w.Plan.Tasks, func(other PlanTask) bool {
+				needing, done := passed(other.ID)
+				return done && slices.Contains(taskNeeds(other), id) && merged(needing)
+			})
+		}
+		verdicts[id] = verdict
+		return verdict
+	}
+	var missing []UndeliveredMerge
+	for _, task := range w.Plan.Tasks {
+		if task.MergesSeparately != nil && !*task.MergesSeparately || delivered(task.ID) {
 			continue
 		}
-		head, passed := AcceptedCommit(latest.Step)
-		pull := latest.PullRequest
-		if latest.MadeByDaemon() && passed && pull != nil {
-			if merged := w.Pull(pull.Repo, pull.Number); merged != nil && merged.Protected && strings.EqualFold(merged.Head, head) {
-				continue
-			}
+		owed := UndeliveredMerge{Task: task.ID}
+		if at := slices.IndexFunc(runs[task.ID], func(run StepRead) bool { return !knownCommit(run.StartCommit) }); at >= 0 {
+			run := runs[task.ID][at]
+			owed.Why = fmt.Sprintf("Dispatch holds no start commit for %s's %s step %d, so its work counts as changed.",
+				task.ID, run.Role, run.Place)
 		}
-		missing = append(missing, task.ID)
+		missing = append(missing, owed)
 	}
 	return missing
 }
+
+func (w *TaskWorkflow) outstandingPull(runs []StepRead) bool {
+	return slices.ContainsFunc(runs, func(run StepRead) bool {
+		if run.PullRequest != nil {
+			if pull := w.Pull(run.PullRequest.Repo, run.PullRequest.Number); pull == nil || pull.State != "merged" {
+				return true
+			}
+		}
+		return slices.ContainsFunc(w.PullRequests, func(pull TaskPull) bool {
+			return pull.State != "merged" && (strings.EqualFold(pull.Head, run.StartCommit) || strings.EqualFold(pull.Head, run.EndCommit))
+		})
+	})
+}
+
+func unchangedTree(runs []StepRead) bool {
+	return len(runs) > 0 && !slices.ContainsFunc(runs, func(run StepRead) bool {
+		return !knownCommit(run.StartCommit) || !knownCommit(run.EndCommit) || !strings.EqualFold(run.StartCommit, run.EndCommit)
+	})
+}
+
+func knownCommit(id string) bool { return commitid.Valid(id) && !commitid.Zero(id) }
 
 // LegacyMergedPull is the pull assigned before import. Head is empty until the merge is verified.
 type LegacyMergedPull struct {

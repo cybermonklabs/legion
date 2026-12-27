@@ -282,6 +282,7 @@ func heldSequences() []sequence {
 					s.Rows = append(s.Rows, implementerRow(200))
 					s.MovedAt = 200
 					s.Tasks[0].At = 3
+					s.Tasks[0].PassedHead, s.Tasks[0].JoinedHead = "h2", "h2"
 					s.Runs = append(s.Runs, run(3, Tester, cTester, 1))
 					s.Owed = []Owed{{Effect: 1, Claim: cTester, Task: "a", Place: 3, Role: Tester, Entry: 1}}
 					s.LastEffect = 4

@@ -19,6 +19,7 @@ type RegisterRequest struct {
 	OmpSessionFile string `json:"ompSessionFile"`
 	AgentID        string `json:"agentId"`
 	PluginContract int    `json:"pluginContract"`
+	WorkspaceHead  string `json:"workspaceHead,omitempty"`
 }
 
 type RegisterResponse struct {

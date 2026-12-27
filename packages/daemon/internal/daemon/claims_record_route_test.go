@@ -182,30 +182,10 @@ func TestTheRecordRouteReadsOnlyItsTreesAndTheLiveClaims(t *testing.T) {
 			t.Errorf("the record of %s = %s,\nwant its entry in the whole state %s", key, got, want)
 		}
 		sent := trace.since(mark)
-		var pullReads int
 		for _, statement := range sent {
-			if !strings.Contains(statement.SQL, "from pull_requests") {
-				continue
+			if strings.Contains(statement.SQL, "from pull_requests") {
+				t.Errorf("record of %s read pull requests, which the state carries for no issue: %s", key, statement.SQL)
 			}
-			if !strings.Contains(statement.SQL, "from pull_requests where issue = any($1)") {
-				t.Errorf("record of %s sent an unexpected pull request read: %s", key, statement.SQL)
-				continue
-			}
-			pullReads++
-			if len(statement.Args) != 1 {
-				t.Fatalf("record of %s: pull request read has %d arguments, want one", key, len(statement.Args))
-			}
-			issues, ok := statement.Args[0].([]string)
-			if !ok || !slices.Equal(issues, []string{key}) {
-				t.Errorf("record of %s reads pull requests for %v, want only %s", key, statement.Args[0], key)
-			}
-		}
-		wantPullReads := 1
-		if inState.Status == string(api.Unrecorded) {
-			wantPullReads = 0
-		}
-		if pullReads != wantPullReads {
-			t.Errorf("record of %s sent %d batched pull request reads, want %d", key, pullReads, wantPullReads)
 		}
 		var holdReads int
 		for _, statement := range sent {

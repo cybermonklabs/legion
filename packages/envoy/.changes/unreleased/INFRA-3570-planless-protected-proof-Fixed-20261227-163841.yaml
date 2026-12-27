@@ -1,0 +1,5 @@
+kind: Fixed
+body: 'A pull request of an issue with no plan counts as a protected merge only when it merged into the recorded default branch with a merge commit, from a whole, non-zero head that Dispatch confirmed in the same repository. Before, such a merge with no repository proof closed the issue on the verified close and reached the Legion daemon''s Dispatch pull feed as protected.'
+time: 2026-12-27T16:38:41Z
+custom:
+    Issue: INFRA-3570

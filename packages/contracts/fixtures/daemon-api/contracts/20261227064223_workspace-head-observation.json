@@ -1,0 +1,23 @@
+{
+  "answers": [],
+  "routes": [
+    {
+      "route": "POST /legion/v1/claims/register",
+      "addFieldPaths": [
+        "workspaceHead"
+      ]
+    },
+    {
+      "route": "POST /legion/v1/handoff/complete",
+      "addFieldPaths": [
+        "startObservations",
+        "startObservations.*",
+        "startObservations.*.branch",
+        "startObservations.*.head",
+        "startObservations.*.observedAt"
+      ]
+    }
+  ],
+  "answerRows": [],
+  "enumeratedRows": []
+}

@@ -1,0 +1,11 @@
+kind: Changed
+body: |-
+    The `legion` tool's description of `handoff_complete` says that the daemon keeps an implementer's
+    report of implementing that has no pull request of its task open or merged at its commit, and
+    records the refusal `HANDOFF_NO_PULL_REQUEST`. The step ends once, when Dispatch records such a
+    pull request at that commit: the implementer pushes the commit, opens the pull request if none
+    is open, and ends its turn without completing again. A change that needs no commit ends its step
+    when its report names the commit its run started from.
+time: 2026-12-27T14:34:15Z
+custom:
+    Issue: INFRA-3570

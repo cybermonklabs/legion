@@ -30,7 +30,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"delivers, and the refusal names the undelivered task IDs. A task merges separately when merges is true. If merges " +
 			"is omitted, a task that produces work merges separately when no other task that produces work lists it in needs. " +
 			"A task with merges set to false does not merge separately. Delivery requires a merge commit into the repository's " +
-			"recorded default branch. " +
+			"recorded default branch, from a head that Dispatch confirmed in the same repository. " +
 			"Without a qualifying merge, document-only work needs at least one eligible check. " +
 			"A check with a standing failure gives CLOSE_CHECK_FAILED. A check with no standing pass gives " +
 			"CLOSE_CHECK_PENDING. Where the workflow holds a generated production check for a delivered merge (task key " +

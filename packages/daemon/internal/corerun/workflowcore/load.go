@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/commitid"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/core"
@@ -79,6 +80,9 @@ func (c Core) Load(ctx context.Context, tx pgx.Tx, subject string, e workflow.Ev
 		}
 		s.Tasks = append(s.Tasks, task)
 	}
+	if err := c.unchangedWork(ctx, tx, *issue, lines, s.Tasks, e); err != nil {
+		return workflow.State{}, err
+	}
 	projectVerifying(s.Tasks, *issue)
 	verifyUnnamedSinks(*issue, lines, s.Tasks)
 	if err := mergeContract(s.Tasks); err != nil {
@@ -135,19 +139,19 @@ func (c Core) Load(ctx context.Context, tx pgx.Tx, subject string, e workflow.Ev
 	}
 	switch e.Kind {
 	case workflow.EventReport:
-		err = c.subjectOf(ctx, tx, *issue, stored, reportTask(s, e.Report), &s)
+		err = c.subjectOf(ctx, tx, *issue, stored, reportTask(s, e.Report), e.Report.Commit, &s)
 		if err == nil {
 			s.Receipts, err = receipts(ctx, tx, *issue, e.Report)
 		}
 	case workflow.EventPullRequest:
-		err = c.subjectOf(ctx, tx, *issue, stored, e.PullRequest.Task, &s)
+		err = c.subjectOf(ctx, tx, *issue, stored, e.PullRequest.Task, "", &s)
 	case workflow.EventSettle:
 		if task, ok := settleSubject(s); ok {
-			err = c.subjectOf(ctx, tx, *issue, stored, task, &s)
+			err = c.subjectOf(ctx, tx, *issue, stored, task, "", &s)
 		}
 	case workflow.EventSignOff:
 		if refusal, accepted := workflow.SignOffJudgement(s, e.SignOffTask); refusal == nil {
-			err = c.subjectOf(ctx, tx, *issue, stored, accepted, &s)
+			err = c.subjectOf(ctx, tx, *issue, stored, accepted, "", &s)
 		}
 	case workflow.EventBackward:
 		if e.Backward.Role == workflow.Architect {
@@ -337,8 +341,19 @@ func (c Core) task(ctx context.Context, tx pgx.Tx, issue record.Issue, l line) (
 		if pr != nil && c.flow.LeftBehind(&issue, pr) {
 			pr = nil
 		}
+		if pr == nil || pr.DispatchProtected != nil {
+			heads := []string{l.task.PassedHead, l.task.JoinedHead}
+			if pr != nil && !holdsHead(heads, pr.HeadSHA) {
+				pr = nil
+			}
+			if pr == nil && slices.Contains(l.phases, phase.Merging) {
+				if pr, err = c.dispatchPullRequest(ctx, tx, issue, heads); err != nil {
+					return workflow.Task{}, err
+				}
+			}
+		}
 	}
-	merged := pr != nil && pr.State == record.PullRequestMerged
+	merged := pr != nil && coreState(*pr) == string(record.PullRequestMerged)
 	t := l.inputTask(issue, merged)
 	t.Line = steps
 	if !l.planned {
@@ -347,10 +362,70 @@ func (c Core) task(ctx context.Context, tx pgx.Tx, issue record.Issue, l line) (
 	t.OwnersRetro = record.OwnersRetro(l.steps)
 	t.JoinAttempt, t.Wait = int64(l.task.JoinAttempt), string(l.task.StepWait)
 	if pr != nil {
-		t.PullState, t.PullHead = string(pr.State), pr.HeadSHA
+		t.PullState, t.PullHead = coreState(*pr), pr.HeadSHA
 		t.PullRepo, t.PullNumber = pr.Repo, int64(pr.Number)
 	}
 	return t, nil
+}
+
+func (c Core) unchangedWork(ctx context.Context, tx pgx.Tx, issue record.Issue, lines []line, tasks []workflow.Task, e workflow.Event) error {
+	if !slices.ContainsFunc(lines, func(l line) bool { return l.planned }) {
+		return nil
+	}
+	runs, err := record.StepRuns(ctx, tx, issue.Key, issue.Generation)
+	if err != nil || len(runs) == 0 {
+		return err
+	}
+	for i := range runs {
+		if e.Kind == workflow.EventReport && e.Report.Claim != "" && runs[i].Mark == record.RunOpen && string(runs[i].Claim) == e.Report.Claim {
+			runs[i].EndCommit = e.Report.Commit
+		}
+	}
+	attributed, err := record.DispatchPullRequestRows(ctx, tx, issue.Key)
+	if err != nil {
+		return err
+	}
+	var counted []record.Run
+	for i, l := range lines {
+		counted = counted[:0]
+		for _, run := range runs {
+			if l.counts(run) {
+				counted = append(counted, run)
+			}
+		}
+		if l.planned && unchangedHistory(counted) {
+			tasks[i].UnchangedWork, tasks[i].WorkOutstanding = true, workOutstanding(counted, attributed)
+		}
+	}
+	return nil
+}
+
+func (l line) counts(run record.Run) bool {
+	at := run.Ref.Position()
+	return run.Ref.Task().String() == l.task.Task && at >= 1 && at <= len(l.steps) && run.Role == l.role(int64(at))
+}
+
+func unchangedHistory(runs []record.Run) bool {
+	return len(runs) > 0 && !slices.ContainsFunc(runs, func(run record.Run) bool {
+		return !knownCommit(run.ObservedStartCommit) || !knownCommit(run.EndCommit) || !strings.EqualFold(run.ObservedStartCommit, run.EndCommit)
+	})
+}
+
+func knownCommit(id string) bool {
+	return commitid.Valid(id) && !commitid.Zero(id)
+}
+
+func workOutstanding(runs []record.Run, attributed []record.PullRequest) bool {
+	return slices.ContainsFunc(runs, func(run record.Run) bool {
+		if named := record.RunPullRequestOf(run); named != nil && !slices.ContainsFunc(attributed, func(pr record.PullRequest) bool {
+			return pr.State == record.PullRequestMerged && pr.Number == named.Number && strings.EqualFold(pr.Repo, named.Repo)
+		}) {
+			return true
+		}
+		return slices.ContainsFunc(attributed, func(pr record.PullRequest) bool {
+			return pr.State != record.PullRequestMerged && holdsHead([]string{run.ObservedStartCommit, run.EndCommit}, pr.HeadSHA)
+		})
+	})
 }
 
 func projectVerifying(tasks []workflow.Task, issue record.Issue) {
@@ -373,7 +448,7 @@ func projectVerifying(tasks []workflow.Task, issue record.Issue) {
 	}
 }
 
-func (c Core) subjectOf(ctx context.Context, tx pgx.Tx, issue record.Issue, stored *record.StoredPlan, task string, s *workflow.State) error {
+func (c Core) subjectOf(ctx context.Context, tx pgx.Tx, issue record.Issue, stored *record.StoredPlan, task, reported string, s *workflow.State) error {
 	pr, err := c.pullRequestRow(ctx, tx, issue.Key, stored, task)
 	if err != nil {
 		return err
@@ -388,6 +463,17 @@ func (c Core) subjectOf(ctx context.Context, tx pgx.Tx, issue record.Issue, stor
 	if pr != nil && c.flow.LeftBehind(&issue, pr) {
 		pr = nil
 	}
+	if pr == nil || pr.DispatchProtected != nil {
+		heads := subjectHeads(*s, task, reported)
+		if pr != nil && !holdsHead(heads, pr.HeadSHA) {
+			pr = nil
+		}
+		if pr == nil {
+			if pr, err = c.dispatchPullRequest(ctx, tx, issue, heads); err != nil {
+				return err
+			}
+		}
+	}
 	if pr != nil {
 		s.PullRequest = c.pullRequestOf(issue, *pr)
 	}
@@ -399,6 +485,69 @@ func (c Core) subjectOf(ctx context.Context, tx pgx.Tx, issue record.Issue, stor
 		s.Linked = append(s.Linked, c.pullRequestOf(issue, other))
 	}
 	return nil
+}
+
+func subjectHeads(s workflow.State, task, reported string) []string {
+	heads := []string{reported}
+	at := slices.IndexFunc(s.Tasks, func(t workflow.Task) bool { return t.ID == task })
+	if at < 0 {
+		return heads
+	}
+	t := s.Tasks[at]
+	var standing workflow.Phase
+	if t.At > 0 && t.At <= int64(len(t.Line)) {
+		standing = t.Line[t.At-1].Phase
+	}
+	for _, row := range s.Rows {
+		if row.Task == t.ID && (row.Place == t.At || t.ID == "" && standing == workflow.Merging) {
+			heads = append(heads, row.Commit)
+		}
+	}
+	if standing != workflow.Implementing {
+		heads = append(heads, t.PassedHead, t.JoinedHead)
+	}
+	return heads
+}
+
+func holdsHead(heads []string, head string) bool {
+	return head != "" && slices.ContainsFunc(heads, func(h string) bool { return h != "" && strings.EqualFold(h, head) })
+}
+
+func (c Core) dispatchPullRequest(ctx context.Context, tx pgx.Tx, issue record.Issue, heads []string) (*record.PullRequest, error) {
+	if !slices.ContainsFunc(heads, func(h string) bool { return h != "" }) {
+		return nil, nil
+	}
+	rows, err := record.DispatchPullRequestRows(ctx, tx, issue.Key)
+	if err != nil {
+		return nil, err
+	}
+	rank := func(pr record.PullRequest) int {
+		switch coreState(pr) {
+		case string(record.PullRequestMerged):
+			return 0
+		case string(record.PullRequestOpen):
+			return 1
+		}
+		return 2
+	}
+	var bound *record.PullRequest
+	for i := range rows {
+		pr := &rows[i]
+		if !holdsHead(heads, pr.HeadSHA) || c.flow.LeftBehind(&issue, pr) {
+			continue
+		}
+		if bound == nil || rank(*pr) < rank(*bound) {
+			bound = pr
+		}
+	}
+	return bound, nil
+}
+
+func coreState(pr record.PullRequest) string {
+	if pr.State == record.PullRequestMerged && pr.DispatchProtected != nil && !*pr.DispatchProtected {
+		return string(record.PullRequestOpen)
+	}
+	return string(pr.State)
 }
 
 func (c Core) tree(ctx context.Context, tx pgx.Tx, issue record.Issue, s *workflow.State) error {
@@ -667,7 +816,8 @@ func (c Core) runOf(issue record.Issue, lines []line, run record.Run) (workflow.
 	return workflow.Run{Task: l.task.Task, Place: l.place(record.TaskPlace{Kind: run.Ref.Kind(), Position: run.Ref.Position()}),
 		Role: string(run.Role), Claim: string(run.Claim), Entry: run.Entry.Entry, MovedBack: run.Entry.MovedBack, Given: run.Entry.Task != "",
 		Reviewed: c.flow.ProvenReview(run), Phase: workflow.Phase(ran), ReviewType: plan.Type(run.Kept.Type) == plan.TypeReview,
-		Ended: run.Mark == record.RunEnded, BeforeWait: issue.ChildrenWaitedAt != nil && TimeOf(run.StartedAt) < TimeOf(*issue.ChildrenWaitedAt)}, true
+		Ended: run.Mark == record.RunEnded, BeforeWait: issue.ChildrenWaitedAt != nil && TimeOf(run.StartedAt) < TimeOf(*issue.ChildrenWaitedAt),
+		StartCommit: run.ObservedStartCommit}, true
 }
 
 func (c Core) pullRequestRow(ctx context.Context, tx pgx.Tx, issue string, stored *record.StoredPlan, task string) (*record.PullRequest, error) {

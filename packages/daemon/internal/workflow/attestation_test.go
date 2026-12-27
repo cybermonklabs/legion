@@ -302,7 +302,7 @@ func TestAnImplementingDependentContinuesItsOwnStepsDuringAnInputRepair(t *testi
 	f := newAttestationFixture(t,
 		planTask{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"impl-a"}, state: record.TaskPassed, place: stepPlace(1)},
 		planTask{id: "c", steps: []string{"tester"}, agents: []claim.Agent{"test-c"}, needs: []string{"a"}, state: record.TaskRunning, place: stepPlace(1)},
-		planTask{id: "d", steps: []string{"implementer", "tester"}, agents: []claim.Agent{"impl-d", "test-d"}, needs: []string{"a"}, state: record.TaskRunning, place: stepPlace(1)},
+		planTask{id: "d", steps: []string{"implementer", "tester"}, agents: []claim.Agent{"impl-d", "test-d"}, needs: []string{"a"}, state: record.TaskRunning, place: stepPlace(1), doesNotMerge: true},
 		planTask{id: "e", steps: []string{"tester"}, agents: []claim.Agent{"test-e"}, needs: []string{"c", "d"}, state: record.TaskWaiting})
 	deliverStart(t, f.pool, f.issue.Key, "c", claim.RoleTester)
 	deliverStart(t, f.pool, f.issue.Key, "d", claim.RoleImplementer)
@@ -446,16 +446,26 @@ func TestOwnerCanStopPassedWorkWithoutStoppingItsReusedAgent(t *testing.T) {
 func TestPassedWorkKeepsTheRunningTasksTextOnlyPlanRule(t *testing.T) {
 	t.Parallel()
 	f := newAttestationFixture(t,
-		planTask{id: "a", steps: []string{"implementer:a"}, agents: []claim.Agent{"impl-a"}, state: record.TaskPassed, place: stepPlace(1)},
-		planTask{id: "b", steps: []string{"implementer:b"}, agents: []claim.Agent{"impl-b"}, state: record.TaskPassed, place: stepPlace(1)},
-		planTask{id: "c", steps: []string{"tester:c"}, agents: []claim.Agent{"test-c"}, needs: []string{"a", "b"}, state: record.TaskRunning, place: stepPlace(1)})
+		planTask{id: "a", steps: []string{"implementer:a"}, agents: []claim.Agent{"impl-a"}, state: record.TaskPassed, place: stepPlace(1), doesNotMerge: true},
+		planTask{id: "b", steps: []string{"implementer:b"}, agents: []claim.Agent{"impl-b"}, state: record.TaskPassed, place: stepPlace(1), doesNotMerge: true},
+		planTask{id: "c", steps: []string{"tester:c"}, agents: []claim.Agent{"test-c"}, needs: []string{"a", "b"}, state: record.TaskRunning, place: stepPlace(1), merges: true})
 	apply := applyFactsRaw(t, f.pool, f.engine)
 	before := tasksOf(t, f.pool, f.engine, f.issue.Key)["a"]
 	starts := len(superviseRowsOf(t, f.pool, f.issue.Key, "start"))
+	carried := func(id, text string, words ...string) plan.Task {
+		task := keyed(t, id, text, words)
+		task.DoesNotMerge = true
+		return task
+	}
+	merging := func(text string, needs ...string) plan.Task {
+		task := keyed(t, "c", text, []string{"tester:c"}, needs...)
+		task.Merges = true
+		return task
+	}
 	mustTake(t, "a text-only version of passed work", apply("text-version", laterVersion(t, f.issue.Key, 1, 2,
-		keyed(t, "a", "Describe the existing implementation more clearly.", []string{"implementer:a"}),
-		keyed(t, "b", "Do b.", []string{"implementer:b"}),
-		keyed(t, "c", "Do c.", []string{"tester:c"}, "a", "b"))))
+		carried("a", "Describe the existing implementation more clearly.", "implementer:a"),
+		carried("b", "Do b.", "implementer:b"),
+		merging("Do c.", "a", "b"))))
 	after := tasksOf(t, f.pool, f.engine, f.issue.Key)["a"]
 	if after.State != record.TaskPassed || after.Place != before.Place || after.PassedHead != before.PassedHead ||
 		after.JoinedHead != before.JoinedHead || after.Counts.Pass != before.Counts.Pass ||
@@ -466,8 +476,8 @@ func TestPassedWorkKeepsTheRunningTasksTextOnlyPlanRule(t *testing.T) {
 		name  string
 		tasks []plan.Task
 	}{
-		{"steps", []plan.Task{keyed(t, "a", after.BlockText, []string{"implementer:a", "reviewer:r"}), keyed(t, "b", "Do b.", []string{"implementer:b"}), keyed(t, "c", "Do c.", []string{"tester:c"}, "a", "b")}},
-		{"deletion", []plan.Task{keyed(t, "b", "Do b.", []string{"implementer:b"}), keyed(t, "c", "Do c.", []string{"tester:c"}, "b")}},
+		{"steps", []plan.Task{carried("a", after.BlockText, "implementer:a", "reviewer:r"), carried("b", "Do b.", "implementer:b"), merging("Do c.", "a", "b")}},
+		{"deletion", []plan.Task{carried("b", "Do b.", "implementer:b"), merging("Do c.", "b")}},
 	} {
 		result := apply("changed-"+mutation.name, laterVersion(t, f.issue.Key, 1, 3, mutation.tasks...))
 		if result.Refusal == nil || result.Refusal.Code != "PLAN_REFUSED" ||
@@ -769,11 +779,13 @@ func TestAFailureOfMergedWorkSendsNothingBack(t *testing.T) {
 				t.Fatalf("A, whose own pull request merged, after a failure naming it = %+v, want it passed and not returned", a)
 			}
 			if len(tc.failed) == 1 {
-				if c := tasks["c"]; c.State != record.TaskPassed || c.Counts.Pass != 0 {
-					t.Fatalf("C after a failure naming only merged A = %+v, want it passed past its tester step", c)
+				if c := tasks["c"]; c.State != record.TaskDone || c.Counts.Pass != 0 {
+					t.Fatalf("C after a failure naming only merged A = %+v, want it done past its tester step: the implementer z that needs C "+
+						"carries C's work, so C owes no merge of its own", c)
 				}
-				if b := tasks["b"]; b.State != record.TaskPassed || b.Counts.Pass != 0 {
-					t.Fatalf("B after a failure that did not name it = %+v, want it passed and not returned", b)
+				if b := tasks["b"]; b.State != record.TaskDone || b.Counts.Pass != 0 {
+					t.Fatalf("B after a failure that did not name it = %+v, want it finished and not returned: B owes no merge, "+
+						"so its current inputs, checks and attestations finish it", b)
 				}
 				return
 			}
