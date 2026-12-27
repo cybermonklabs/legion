@@ -328,6 +328,7 @@ func TestCampaignStartsEachRunWithProductionsSettingsForItsShape(t *testing.T) {
 		{Key: tableCopyAPrime, Role: campaignRolePrepare, Instance: "loadtest-aprime", Ready: &ready, Shapes: []string{"n4-48-inrow"}},
 		{Key: "derived-1", Role: campaignRoleDerive, Instance: "loadtest-derived", Ready: &ready, Shapes: []string{"n4-48"}},
 	}}
+	writeTestGraphKinds(t, c, d.Index)
 	pairs := func(args []string, flag string) map[string]string {
 		out := map[string]string{}
 		for k, a := range args {

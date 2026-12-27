@@ -1379,12 +1379,15 @@ func graphNotWalkableMeasure(g *judgeMeaningGraphs, notRead string) measure {
 		case e.reading.Unmeasured != "":
 			unread = append(unread, "the reading at the window's "+e.name+" is unmeasured: "+e.reading.Unmeasured)
 		default:
-			cold, unbounded := e.reading.coldLarge()
+			cold, unbounded, unknown := e.reading.coldLarge()
 			if len(cold) > 0 {
 				notWalkable = append(notWalkable, fmt.Sprintf("at the window's %s, %s", e.name, strings.Join(cold, ", ")))
 			}
 			if len(unbounded) > 0 {
 				unread = append(unread, "the reading at the window's "+e.name+" gives no bound for "+strings.Join(unbounded, ", "))
+			}
+			if len(unknown) > 0 {
+				unread = append(unread, "the reading at the window's "+e.name+" holds graphs of unknown kind: "+strings.Join(unknown, ", "))
 			}
 		}
 	}

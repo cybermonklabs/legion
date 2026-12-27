@@ -712,14 +712,14 @@ func meaningVectorPartitionOf(t *testing.T, ctx context.Context, database *store
 }
 
 // TestTheCopyRenamesAPrivateProjectsMeaningVectorPartition copies at multiple 2 a private project
-// QZXP whose meaning vectors stand in a partition of their own, with its HNSW index, whose name,
-// check, index names and bound the server makes from the project's key
-// (store.EnsureMeaningVectorPartitions, store.BuildMeaningVectorIndexes). The copy renames the
-// project: no spelling of QZXP, as the rows hold it or as the schema writes it (lower case in a
-// name, quoted in a check or a bound), stands in the schema of the copy or in any of its rows; its
-// issues and their replicas take the new key; and its meaning vectors, the replicas' among them,
-// stand in the partition of the new key, whose check names the new key, to which a new row of the
-// key routes and on which the server's build makes the partition's HNSW index.
+// QZXP whose meaning vectors stand in a partition of their own, with an HNSW graph for each kind
+// of store.MeaningGraphKinds, whose name, check, graph names and bound the server makes from the
+// project's key (store.EnsureMeaningVectorPartitions, store.BuildMeaningVectorIndexes). The copy
+// renames the project: no spelling of QZXP, as the rows hold it or as the schema writes it (lower
+// case in a name, quoted in a check or a bound), stands in the schema of the copy or in any of its
+// rows; its issues and their replicas take the new key; and its meaning vectors, the replicas'
+// among them, stand in the partition of the new key, whose check names the new key, to which a new
+// row of the key routes and on which the server's build makes the graph of each kind.
 func TestTheCopyRenamesAPrivateProjectsMeaningVectorPartition(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)

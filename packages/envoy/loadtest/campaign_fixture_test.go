@@ -561,7 +561,7 @@ func testHubStreams(growth float64) map[string]any {
 }
 
 func fakeRecallRefusal(args []string) string {
-	binary, command := argAfter(args, "--check-binary"), argAfter(args, "--command-file")
+	command := argAfter(args, "--command-file")
 	file := func(path string) bool { _, err := os.Stat(path); return err == nil }
 	switch {
 	case !regexpClusterSeconds.MatchString(argAfter(args, "--deadline")):
@@ -570,11 +570,9 @@ func fakeRecallRefusal(args []string) string {
 		return "--check-commit SHA is required, 40 hex characters"
 	case slices.Contains(args, "--dry-run") && argAfter(args, "--ready-max") != "":
 		return "--ready-max bounds a counted check's wait for its copy to be ready, which a --dry-run skips"
-	case (binary == "") == (command == ""):
-		return "one of --check-binary FILE and --command-file FILE is required"
-	case binary != "" && (!file(binary) || slices.Contains(args, "--check-input")):
-		return "--check-binary is a file, and reads no --check-input beside it"
-	case command != "" && !file(command):
+	case command == "":
+		return "--command-file FILE is required"
+	case !file(command):
 		return "--command-file is not a file"
 	}
 	dsn := cmp.Or(argAfter(args, "--check-dsn-env"), "DATABASE_URL")
@@ -592,8 +590,7 @@ func fakeRecallRefusal(args []string) string {
 var regexpClusterSeconds = regexp.MustCompile(`^[1-9][0-9]*[smh]$`)
 
 func fakeRecallRecord(outcome string, args []string) map[string]any {
-	binary := slices.Contains(args, "--check-binary")
-	refusal := map[bool]string{true: "REFUSED|input|" + campaignGoTestEnv + "DOCUMENT_CAP", false: "REFUSED|input|document_cap"}
+	const refusedPassed, refusedUnpassed = "REFUSED|input|document_cap", "REFUSED|input|" + campaignRecallEnv + "DOCUMENT_CAP"
 	env, depths := map[string]string{}, map[string]float64{}
 	var argv []string
 	for k := range len(args) - 1 {
@@ -647,13 +644,13 @@ func fakeRecallRecord(outcome string, args []string) map[string]any {
 	switch outcome {
 	case "recall-input-fault":
 		exit, reason = 3, "the check exited 3"
-		lines, readings = []string{refusal[binary], "E|wall_seconds|1|exit|3"}, []any{}
+		lines, readings = []string{refusedPassed, "E|wall_seconds|1|exit|3"}, []any{}
 	case "recall-refused-after-m":
 		exit, reason = 3, "the check exited 3"
-		lines, readings = []string{lines[0], refusal[binary], "E|wall_seconds|60|exit|3"}, []any{}
+		lines, readings = []string{lines[0], refusedPassed, "E|wall_seconds|60|exit|3"}, []any{}
 	case "recall-refused-unpassed":
 		exit, reason = 3, "the check exited 3"
-		lines, readings = []string{refusal[!binary], "E|wall_seconds|1|exit|3"}, []any{}
+		lines, readings = []string{refusedUnpassed, "E|wall_seconds|1|exit|3"}, []any{}
 	case "recall-error-stop":
 		exit, reason = 3, "the check exited 3"
 		lines, readings = []string{`psql:meaning-recall-check.sql:40: ERROR:  relation "copy_scratch.marker" does not exist`, "E|wall_seconds|1|exit|3"}, []any{}
@@ -691,7 +688,7 @@ func fakeRecallRecord(outcome string, args []string) map[string]any {
 			refused = name
 		}
 	}
-	rec := map[string]any{"check": map[string]any{"kind": map[bool]string{true: "binary", false: "psql"}[binary],
+	rec := map[string]any{"check": map[string]any{"kind": "psql",
 		"sha256": strings.Repeat("a", 64), "server_commit": argAfter(args, "--check-commit")},
 		"exit_status": exit, "depths_passed": depths, "readings": readings, "controls": []any{}, "errors": []any{}, "unparsed": []any{},
 		"post": lines, "output_tail": lines, "reason": nil, "verdict": nil, "outcome": map[string]string{"pass": shapeRecallPass, "miss": shapeRecallMiss,
@@ -723,9 +720,6 @@ type fakeCampaignTools struct {
 	plans       [][]string
 	migrations  map[string]string
 	judged      map[string]time.Time
-	builds      [][]string
-	testFiles   map[string]map[string]string
-	unbuildable map[string]bool
 	searchLines map[string][]measure
 	seedFetches []fakeSeedFetch
 	carryMu     sync.Mutex
@@ -763,35 +757,6 @@ func (f *fakeCampaignTools) carried() map[string]int {
 		out[j]++
 	}
 	return out
-}
-
-func (f *fakeCampaignTools) BuildRecallTest(_ context.Context, repo, server, from string, files []string, pkg, goarch, lock, out string) error {
-	f.builds = append(f.builds, []string{repo, server, from, strings.Join(files, ","), pkg, goarch, lock, out})
-	if f.unbuildable[from] && from != server {
-		return fmt.Errorf("go test -c: %s's test files from %s do not build: undefined: meaningVectorWalkDepthV2", server, from)
-	}
-	return os.WriteFile(out, []byte("test binary of "+pkg+" at "+server+" with its test from "+from+" for "+goarch+"\n"), 0o755)
-}
-
-func (f *fakeCampaignTools) RecallTestFiles(_ context.Context, repo, commit string, paths []string) (map[string]string, error) {
-	files, ok := f.testFiles[commit]
-	if !ok {
-		files = testRecallTestFiles
-	}
-	out := map[string]string{}
-	for _, p := range paths {
-		n := len(out)
-		for name, text := range files {
-			if name == p || (strings.HasSuffix(p, "/") && strings.HasPrefix(name, p)) {
-				sum := sha256.Sum256([]byte(text))
-				out[name] = hex.EncodeToString(sum[:])
-			}
-		}
-		if len(out) == n {
-			return nil, fmt.Errorf("%s names no file at %s in %s", p, commit, repo)
-		}
-	}
-	return out, nil
 }
 
 func (f *fakeCampaignTools) StoreMigrations(_ context.Context, repo, commit string) (map[string]string, error) {
@@ -934,7 +899,7 @@ func (f *fakeCampaignTools) UnruledTables(context.Context, string) ([]string, er
 	return f.unruled, nil
 }
 
-func (f *fakeCampaignTools) MeaningBounds(_ context.Context, _, _, commit string, constants []string) (string, error) {
+func (f *fakeCampaignTools) MeaningBounds(_ context.Context, _, _, commit, out string, constants []string) (string, error) {
 	values := map[string]any{}
 	for _, name := range constants {
 		values[name] = map[string]any{"value": f.depths[commit], "decl": "var", "file": "packages/envoy/internal/dispatch/api/search.go", "symbol": name}
@@ -944,9 +909,23 @@ func (f *fakeCampaignTools) MeaningBounds(_ context.Context, _, _, commit string
 	if err := json.Unmarshal([]byte(rest), &rec); err != nil {
 		return "", err
 	}
-	rec["commit"], rec["constants"] = commit, values
+	rec["commit"] = commit
+	if len(values) > 0 {
+		rec["constants"] = values
+	}
 	b, err := json.Marshal(rec)
-	return first + "\n" + string(b) + "\n", err
+	if err != nil {
+		return "", err
+	}
+	if out != "" {
+		if err := os.MkdirAll(filepath.Dir(out), 0o755); err != nil {
+			return "", err
+		}
+		if err := os.WriteFile(out, append(b, '\n'), 0o644); err != nil {
+			return "", err
+		}
+	}
+	return first + "\n" + string(b) + "\n", nil
 }
 
 func (f *fakeCampaignTools) ListInstances(_ context.Context, _, prefix string) ([]json.RawMessage, error) {
@@ -974,9 +953,6 @@ type fakeSeedFetch struct {
 	prepared             int
 }
 
-var testRecallTestFiles = map[string]string{campaignRecallTestFiles[0]: "func TestMeaningRecallCheck(t *testing.T) {}\n",
-	campaignRecallTestFiles[1] + "queries.json": "[]\n"}
-
 const (
 	testBaseCommit      = "5b1f0c2a9d3e4f6a7b8c9d0e1f2a3b4c5d6e7f80"
 	testOlderMainCommit = "0a1b2c3d4e5f60718293a4b5c6d7e8f901234567"
@@ -989,7 +965,19 @@ const (
 	testSearchFailedLine = `time=2026-12-22T09:01:40Z level=ERROR msg="dispatch: the background build of the search indexes failed; trying again later" retry=1m0s`
 )
 
-const testMeaningBounds = "-bound ask_part>10000 -bound issue>=5100\n{\"commit\": \"0123456789abcdef\", \"bounds\": {\"ask_part\": {\"bound\": 10000, \"large_when\": \">\"}, \"issue\": {\"bound\": 5100, \"large_when\": \">=\"}}}\n"
+const testMeaningBounds = "-bound ask_part>10000 -bound issue>=5100\n{\"commit\": \"0123456789abcdef\", \"bounds\": {\"ask_part\": {\"key\": \"ask\", \"column\": \"embedding_prefix\", \"predicate\": \"kind = 'ask_part'\", \"bound\": 10000, \"large_when\": \">\"}, \"issue\": {\"key\": \"issue\", \"column\": \"embedding_prefix\", \"predicate\": \"kind = 'issue'\", \"bound\": 5100, \"large_when\": \">=\"}}}\n"
+
+func writeTestGraphKinds(t *testing.T, c *campaign, index int) {
+	t.Helper()
+	path := c.path("dumps", strconv.Itoa(index), "graph-kinds.json")
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	_, record, _ := strings.Cut(testMeaningBounds, "\n")
+	if err := os.WriteFile(path, []byte(record), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
 
 type testCampaign struct {
 	t          *testing.T
@@ -1316,8 +1304,7 @@ func newTestCampaign(t *testing.T, outcomes map[string][]string) *testCampaign {
 	tc.tools = &fakeCampaignTools{cluster: tc.cluster, help: "usage: loadgen stub-embed\n\n  -query-delays string\n    \tproduction's query-embedding times\n",
 		depths: map[string]int64{"0123456789abcdef": 3000}, judged: map[string]time.Time{}, migrations: map[string]string{
 			campaignMigrations + "/20261222000000_related_checks_legs.up.sql": "ALTER TABLE related_checks ADD COLUMN cross_project_ms integer, " +
-				"ADD COLUMN cross_project_dropped boolean NOT NULL DEFAULT false, ADD COLUMN cross_project_drop_reason text;\n"},
-		testFiles: map[string]map[string]string{}, unbuildable: map[string]bool{}}
+				"ADD COLUMN cross_project_dropped boolean NOT NULL DEFAULT false, ADD COLUMN cross_project_drop_reason text;\n"}}
 	tc.monitoring = &fakeCampaignMonitoring{fails: map[string]int{}, series: map[string]map[string][]cloudsqlPoint{},
 		tuples: map[string]map[string][]cloudsqlPoint{"dispatch": {"insert": testHourPoints(50)}}}
 	for _, metric := range []string{testTransactionsMetric, testStatementsMetric} {
@@ -1367,13 +1354,13 @@ func newTestCampaign(t *testing.T, outcomes map[string][]string) *testCampaign {
 	if err != nil {
 		t.Fatal(err)
 	}
-	tc.start = append(tc.start, "-recall-dry-run", testDryRunProof(t, root, &campaignRecallVersion{Files: files, Time: campaignDuration(20 * time.Minute)}, false))
+	tc.start = append(tc.start, "-recall-dry-run", testDryRunProof(t, root, &campaignRecallVersion{Files: files, Time: campaignDuration(20 * time.Minute)}))
 	return tc
 }
 
-func testDryRunProof(t *testing.T, dir string, v *campaignRecallVersion, goTest bool) string {
+func testDryRunProof(t *testing.T, dir string, v *campaignRecallVersion) string {
 	t.Helper()
-	b, err := json.Marshal(campaignCheckProof{Version: v.Files, Inputs: recallVersionInputs(goTest, v), RecallTime: v.Time, Record: "recall-record.json"})
+	b, err := json.Marshal(campaignCheckProof{Version: v.Files, Inputs: recallVersionInputs(v), RecallTime: v.Time, Record: "recall-record.json"})
 	if err == nil {
 		err = os.WriteFile(filepath.Join(dir, campaignDryRunCheckFile), b, 0o644)
 	}
@@ -1438,27 +1425,7 @@ func testSearchRouteLines(route string, answers int64, degraded map[string]float
 	return out
 }
 
-const (
-	testGoTestServer = "0123456789abcdef0123456789abcdef01234567"
-	testGoTestName   = "TestMeaningRecallCheck"
-)
-
-func newTestGoTestCampaign(t *testing.T, outcomes map[string][]string, dryRunAt string) *testCampaign {
-	t.Helper()
-	tc := newTestCampaign(t, outcomes)
-	tc.tools.depths[testGoTestServer] = 3000
-	tc.start = dropFlags(tc.start, "-recall-command", "-recall-input", "-recall-source", "-recall-commit", "-recall-dry-run")
-	tc.start[slices.Index(tc.start, "-server-commit")+1] = testGoTestServer
-	files, err := tc.tools.RecallTestFiles(context.Background(), "", dryRunAt, campaignRecallTestFiles)
-	if err != nil {
-		t.Fatal(err)
-	}
-	tc.start = append(tc.start, "-recall-test-package", "github.com/sjawhar/envoy/internal/dispatch/api", "-recall-test-run", testGoTestName,
-		"-recall-goarch", "arm64", "-recall-build-lock", filepath.Join(t.TempDir(), "build.lock"),
-		"-recall-test-switch", "dispatch://example/comment/go-test-replaces-the-command",
-		"-recall-dry-run", testDryRunProof(t, t.TempDir(), &campaignRecallVersion{Files: files, Time: campaignDuration(20 * time.Minute)}, true))
-	return tc
-}
+const testFullServerCommit = "0123456789abcdef0123456789abcdef01234567"
 
 const testRecallCommit = "7302730273027302730273027302730273027302"
 
@@ -1576,7 +1543,7 @@ func testRecallRecord(t *testing.T, path string) map[string]json.RawMessage {
 func testRecallOnlyProof(t *testing.T, v *campaignRecallVersion, failure, inputFault string) string {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), campaignDryRunCheckFile)
-	b, err := json.Marshal(campaignCheckProof{Version: v.Files, Inputs: recallVersionInputs(false, v), RecallTime: v.Time, RecallOnly: true, Failure: failure, InputFault: inputFault})
+	b, err := json.Marshal(campaignCheckProof{Version: v.Files, Inputs: recallVersionInputs(v), RecallTime: v.Time, RecallOnly: true, Failure: failure, InputFault: inputFault})
 	if err == nil {
 		err = os.WriteFile(path, b, 0o644)
 	}

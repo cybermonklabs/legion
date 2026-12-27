@@ -154,9 +154,6 @@ type campaignConfig struct {
 	RecallInputs        []string          `json:"recall_inputs,omitempty"`
 	RecallSource        string            `json:"recall_source,omitempty"`
 	RecallCommit        string            `json:"recall_commit,omitempty"`
-	RecallTestPackage   string            `json:"recall_test_package,omitempty"`
-	RecallTestRun       string            `json:"recall_test_run,omitempty"`
-	RecallTestFiles     []string          `json:"recall_test_files,omitempty"`
 	RecallGOARCH        string            `json:"recall_goarch,omitempty"`
 	RecallBuildLock     string            `json:"recall_build_lock,omitempty"`
 	RecallTime          campaignDuration  `json:"recall_time,omitempty"`
@@ -166,7 +163,6 @@ type campaignConfig struct {
 	AfterHourRestart    campaignDuration  `json:"after_hour_restart"`
 	DepthConstants      map[string]string `json:"depth_constants,omitempty"`
 	StandIns            map[string]int64  `json:"stand_ins,omitempty"`
-	RecallTestSwitch    string            `json:"recall_test_switch,omitempty"`
 	RecallDryRun        string            `json:"recall_dry_run,omitempty"`
 	NeighbourPrefix     string            `json:"neighbour_prefix"`
 	MarkSQL             string            `json:"mark_sql"`
@@ -1068,12 +1064,10 @@ type campaignTools interface {
 	ImageDigest(ctx context.Context, image, tag string) (string, error)
 	UnruledTables(ctx context.Context, dsnFile string) ([]string, error)
 	Catalog(ctx context.Context, clusterSh, namespace, image, out string) error
-	MeaningBounds(ctx context.Context, binary, repo, commit string, constants []string) (string, error)
+	MeaningBounds(ctx context.Context, binary, repo, commit, out string, constants []string) (string, error)
 	ListInstances(ctx context.Context, project, prefix string) ([]json.RawMessage, error)
 	MemoryMax(ctx context.Context, project, instance string, from, to time.Time) (float64, bool, error)
 	StoreMigrations(ctx context.Context, repo, commit string) (map[string]string, error)
-	BuildRecallTest(ctx context.Context, repo, server, from string, files []string, pkg, goarch, lock, out string) error
-	RecallTestFiles(ctx context.Context, repo, commit string, paths []string) (map[string]string, error)
 	SeedFetch(ctx context.Context, clusterSh, namespace, manifest, issue, dir string) error
 	SeedCarry(ctx context.Context, clusterSh, namespace, job, manifest, dir, log string) error
 }
@@ -1334,7 +1328,7 @@ func (c *campaign) check(ctx context.Context) error {
 		return fmt.Errorf("no store migration of the server commit %s in %s adds %s to related_checks: the cross-project leg's time, dropped flag and reason are read from them, so the head's build must write them",
 			cfg.ServerCommit, cfg.Repo, strings.Join(missing, ", "))
 	}
-	if cfg.RecallCommand != "" || cfg.RecallTestPackage != "" {
+	if cfg.RecallCommand != "" {
 		if err := c.refuseUnfitTime("-recall-time", c.version().Time); err != nil {
 			return fmt.Errorf("%w; post it for the architect before the first restore", err)
 		}
@@ -1673,20 +1667,18 @@ func (c *campaign) copies(ctx context.Context, d *campaignDump) error {
 			return err
 		}
 	}
-	if d.Bounds == nil {
+	kindsPath := c.path("dumps", strconv.Itoa(d.Index), "graph-kinds.json")
+	if _, err := os.Stat(kindsPath); d.Bounds == nil || errors.Is(err, os.ErrNotExist) {
 		var err error
-		if d.Bounds, d.BoundsRecord, d.Depths, err = c.meaningAt(ctx, d.ServerCommit); err != nil {
+		if d.Bounds, d.BoundsRecord, d.Depths, err = c.meaningAt(ctx, d.ServerCommit, kindsPath); err != nil {
 			return err
 		}
-		c.say("dump %d: the exact-read bounds at %s are %s; its depths %v", d.Index, d.ServerCommit, strings.Join(d.Bounds, " "), d.Depths)
+		c.say("dump %d: the exact-read bounds at %s are %s; its depths %v; graph kinds %s", d.Index, d.ServerCommit, strings.Join(d.Bounds, " "), d.Depths, kindsPath)
 		if err := c.save(); err != nil {
 			return err
 		}
-	}
-	if c.st.Config.RecallTestPackage != "" {
-		if _, err := c.recallBinary(ctx, d.ServerCommit, c.version()); err != nil {
-			return err
-		}
+	} else if err != nil {
+		return fmt.Errorf("dump %d's graph kinds %s: %w", d.Index, kindsPath, err)
 	}
 	if d.Copies == nil {
 		routes := map[string]string{}
@@ -1922,7 +1914,7 @@ func (c *campaign) copyEnded(ctx context.Context, j *campaignJob) error {
 			if cp.Ready = copied.ReadyAt; cp.Ready == nil {
 				return fmt.Errorf("the copy %s's copy.json names no ready_at, the end of its build, from which its runs' 24 hours run", cp.Key)
 			}
-			if c.st.Config.RecallCommand != "" || c.st.Config.RecallTestPackage != "" {
+			if c.st.Config.RecallCommand != "" {
 				cp.Multiple = copied.Multiple
 			}
 		}
@@ -2560,7 +2552,7 @@ var campaignSetFlags = []string{"--namespace", "--prepared", "--instance-part", 
 	"--prewarm-scope-bytes", "--warmup", "--duration", "--fault-delay", "--dump-bucket", "--dump-prefix", "--seed-manifest", "--seed-issue",
 	"--before-multiply-sql", "--shapes", "--hub-claim-bytes", "--pause-after-measured", "--pause-max", "--mark-sql", "--guard-sql", "--neighbour-prefix",
 	"--start-by", "--schedule", "--schedule-start-minute", "--neighbour-start-minute", "--prepare-record", "--search-index-fix", "--swap-index", "--swap-index-bytes",
-	"--production-env", "--database-gauge-project"}
+	"--production-env", "--database-gauge-project", "--graph-kinds"}
 
 func (c *campaign) toolArgs() []string {
 	return append(c.scratchToolArgs(), "--prod-address", c.st.Config.ProdAddress)
@@ -2882,13 +2874,7 @@ func inputFault(rec map[string]json.RawMessage, args []string) string {
 	return "it refused the input " + refused
 }
 
-const (
-	campaignGoTestDSNEnv = "DISPATCH_BENCH_DATABASE_URL"
-	campaignGoTestEnv    = "CB_RECALL_"
-)
-
-var campaignRecallTestFiles = []string{"packages/envoy/internal/dispatch/api/meaning_recall_check_test.go",
-	"packages/envoy/internal/dispatch/api/testdata/meaning_recall_check/"}
+const campaignRecallEnv = "CB_RECALL_"
 
 func (c *campaign) recallArgs(ctx context.Context, d *campaignDump, cp *campaignCopy, host *campaignJob, instance string, deadline time.Duration, v *campaignRecallVersion) ([]string, error) {
 	cfg := c.st.Config
@@ -2922,22 +2908,6 @@ func (c *campaign) recallArgs(ctx context.Context, d *campaignDump, cp *campaign
 	maps.Copy(vars, v.Values)
 	if cfg.RecallLauncher {
 		return c.preparedRecallArgs(ctx, args, d, cp, host, v, vars, inst.Address)
-	}
-	if cfg.RecallTestPackage != "" {
-		binary, err := c.recallBinary(ctx, d.ServerCommit, v)
-		if err != nil {
-			return nil, err
-		}
-		args = append(args, "--check-commit", d.ServerCommit, "--check-binary", binary, "--check-dsn-env", campaignGoTestDSNEnv,
-			"--check-arg", "-test.run=^("+cfg.RecallTestRun+")$", "--check-arg", "-test.timeout="+clusterSeconds(v.Time), "--check-arg", "-test.v")
-		env = append(env, campaignGoTestEnv+"HEAD_SHA="+d.ServerCommit, campaignGoTestEnv+"MAIN_SHA="+cfg.BaseCommit)
-		for _, name := range slices.Sorted(maps.Keys(vars)) {
-			env = append(env, campaignGoTestEnv+strings.ToUpper(name)+"="+vars[name])
-		}
-		for _, kv := range env {
-			args = append(args, "--check-env", kv)
-		}
-		return args, nil
 	}
 	args = append(args, "--check-commit", v.Commit, "--command-file", v.Command)
 	for _, in := range v.Inputs {
@@ -2977,9 +2947,10 @@ func (c *campaign) checkValues(d *campaignDump) map[string]int64 {
 }
 
 const (
-	campaignRecallMargin = 30 * time.Minute
-	campaignRecallStart  = 15 * time.Minute
-	campaignRecallStop   = 10 * time.Minute
+	campaignRecallMargin   = 30 * time.Minute
+	campaignRecallStart    = 15 * time.Minute
+	campaignRecallKill     = 60 * time.Second
+	campaignRecallSessions = 5 * time.Minute
 )
 
 func (c *campaign) recallBound() time.Duration {
@@ -2994,18 +2965,28 @@ func (c *campaign) readyMax() time.Duration {
 }
 
 func (c *campaign) recallStop() time.Duration {
-	if c.st.Config.DryRun && c.st.Config.RecallLauncher {
-		return campaignRecallStop
+	if !c.st.Config.RecallLauncher {
+		return 0
 	}
-	return 0
+	if c.st.Config.DryRun {
+		return campaignRecallKill + campaignRecallSessions
+	}
+	return campaignRecallSessions
+}
+
+func (c *campaign) recallCollection() time.Duration {
+	if !c.st.Config.RecallLauncher {
+		return 0
+	}
+	return recallCollectBound + recallCollectCleanup
 }
 
 func (c *campaign) refuseUnfitTime(flag string, t campaignDuration) error {
-	need := 2*(time.Duration(t)+campaignRecallMargin+c.readyMax()+c.recallStop()) + campaignRecallStart
+	need := 2*(time.Duration(t)+campaignRecallMargin+c.readyMax()+c.recallStop()+c.recallCollection()) + campaignRecallStart
 	for _, s := range c.table.Shapes {
 		if life := c.checkLife(s, campaignPlannedRun{Shape: s.Name, Kind: shapeKindFirst, Headroom: true}); life < need {
-			return fmt.Errorf("the recall check's given time %s %s does not fit: an attempt and its rerun, each the given time, %s, the %s wait for the copy to be ready and the %s stop after its limit, and %s to start them, take %s, more than the %s %s's first run's instance leaves its check (its %s life less %s, its clone, warm-up, window and later steps)",
-				flag, time.Duration(t), campaignRecallMargin, c.readyMax(), c.recallStop(), campaignRecallStart, need, life, s.Name, campaignDeleteAfter, campaignLifeMargin)
+			return fmt.Errorf("the recall check's given time %s %s does not fit: an attempt and its rerun, each the given time, %s, the %s wait for the copy to be ready, the %s to stop the check and confirm its sessions ended and the %s private collection, and %s to start them, take %s, more than the %s %s's first run's instance leaves its check (its %s life less %s, its clone, warm-up, window and later steps)",
+				flag, time.Duration(t), campaignRecallMargin, c.readyMax(), c.recallStop(), c.recallCollection(), campaignRecallStart, need, life, s.Name, campaignDeleteAfter, campaignLifeMargin)
 		}
 	}
 	return nil
@@ -3103,53 +3084,24 @@ func (c *campaign) keepPsqlVersion(command string, inputs []string, commit strin
 	return v, nil
 }
 
-func goTestVersion(ctx context.Context, tools campaignTools, cfg campaignConfig, commit string) (*campaignRecallVersion, error) {
-	files, err := tools.RecallTestFiles(ctx, cfg.Repo, commit, cfg.RecallTestFiles)
-	if err != nil {
-		return nil, fmt.Errorf("the recall check's test files %s at %s: %w", strings.Join(cfg.RecallTestFiles, ", "), commit, err)
-	}
-	return &campaignRecallVersion{Hash: recallVersionHash(files), Files: files, Commit: commit}, nil
-}
-
-func (c *campaign) recallBinary(ctx context.Context, server string, v *campaignRecallVersion) (string, error) {
-	cfg := c.st.Config
-	out := c.path("inputs", fmt.Sprintf("recall-%s-%s-%s.test", server, v.Hash[:12], cfg.RecallGOARCH))
-	if _, err := os.Stat(out); err == nil {
-		return out, nil
-	}
-	if err := c.tools.BuildRecallTest(ctx, cfg.Repo, server, v.Commit, cfg.RecallTestFiles, cfg.RecallTestPackage, cfg.RecallGOARCH, cfg.RecallBuildLock, out); err != nil {
-		return "", fmt.Errorf("building the recall check's test %s at the server commit %s with its own files from %s for %s: %w", cfg.RecallTestPackage, server, v.Commit, cfg.RecallGOARCH, err)
-	}
-	c.say("the recall check's test %s, version %s with its own files from %s, built at the server commit %s for %s, is %s", cfg.RecallTestPackage, v.Hash, v.Commit, server, cfg.RecallGOARCH, out)
-	return out, nil
-}
-
-func recallVersionInputs(goTest bool, v *campaignRecallVersion) []string {
+func recallVersionInputs(v *campaignRecallVersion) []string {
 	var names []string
 	vars := slices.Concat(campaignCheckVars, campaignCheckNames(), slices.Collect(maps.Keys(v.Values)), slices.Collect(maps.Keys(v.Constants)))
 	if v.ContentVersion != "" {
 		names = []string{"CB_RECALL_COPY_DSN", "CB_RECALL_COPY_HOST", "CB_RECALL_PROD_ADDRESS", "CB_RECALL_HEAD_SHA", "CB_RECALL_MAIN_SHA", "CB_RECALL_COPY_MULTIPLE", "CB_RECALL_OUT", "CB_RECALL_FILES", "CB_RECALL_BINARY_SHA256"}
 		for _, name := range vars {
-			names = append(names, campaignGoTestEnv+strings.ToUpper(name))
+			names = append(names, campaignRecallEnv+strings.ToUpper(name))
 		}
 	} else {
-		names = []string{"COPY_HOST", "PROD_ADDRESS", "HEAD_SHA", "MAIN_SHA", "COPY_MULTIPLE"}
-		if goTest {
-			names = append(names, campaignGoTestDSNEnv, campaignGoTestEnv+"HEAD_SHA", campaignGoTestEnv+"MAIN_SHA")
-			for _, name := range vars {
-				names = append(names, campaignGoTestEnv+strings.ToUpper(name))
-			}
-		} else {
-			names = append(append(names, "COPY_DSN"), vars...)
-		}
+		names = append([]string{"COPY_HOST", "PROD_ADDRESS", "HEAD_SHA", "MAIN_SHA", "COPY_MULTIPLE", "COPY_DSN"}, vars...)
 	}
 	slices.Sort(names)
 	return names
 }
 
-func checkProof(proof campaignCheckProof, goTest bool, v *campaignRecallVersion) error {
+func checkProof(proof campaignCheckProof, v *campaignRecallVersion) error {
 	var missing []string
-	for _, name := range recallVersionInputs(goTest, v) {
+	for _, name := range recallVersionInputs(v) {
 		if !slices.Contains(proof.Inputs, name) {
 			missing = append(missing, name)
 		}
@@ -3180,14 +3132,13 @@ type campaignVersionFlags struct {
 	dryRun        string
 }
 
-func (c *campaign) nextVersion(ctx context.Context, f campaignVersionFlags, server string) (*campaignRecallVersion, error) {
+func (c *campaign) nextVersion(f campaignVersionFlags) (*campaignRecallVersion, error) {
 	cfg := c.st.Config
 	cur := c.version()
 	next := &campaignRecallVersion{Hash: cur.Hash, Files: cur.Files, Commit: cur.Commit, Command: cur.Command, Inputs: cur.Inputs,
 		ContentVersion: cur.ContentVersion, Time: cmp.Or(f.time, cur.Time), Values: maps.Clone(cur.Values), Constants: maps.Clone(cur.Constants)}
-	goTest := cfg.RecallTestPackage != ""
-	switch commit := cmp.Or(f.commit, server); {
-	case !goTest && f.command != "":
+	switch {
+	case f.command != "":
 		if len(f.inputs) == 0 || !campaignFullCommit(f.commit) {
 			return nil, fmt.Errorf("-recall-version-command needs its -recall-version-input files and -recall-version-commit, the full commit they came from (given %q)", f.commit)
 		}
@@ -3197,21 +3148,8 @@ func (c *campaign) nextVersion(ctx context.Context, f campaignVersionFlags, serv
 		}
 		next.Hash, next.Files, next.Commit, next.Command, next.Inputs = kept.Hash, kept.Files, kept.Commit, kept.Command, kept.Inputs
 		next.ContentVersion = kept.ContentVersion
-	case !goTest && (len(f.inputs) > 0 || f.commit != ""):
-		return nil, errors.New("-recall-version-input and -recall-version-commit go with -recall-version-command, the psql reference's version")
-	case goTest && (f.command != "" || len(f.inputs) > 0):
-		return nil, errors.New("the Go test's version is its own files at a commit, -recall-version-commit: -recall-version-command and -recall-version-input give the psql reference's")
-	case goTest && commit != "":
-		if !campaignFullCommit(commit) {
-			return nil, fmt.Errorf("the Go test's version's commit %q is not a full commit (40 lower-case hex digits)", commit)
-		}
-		v, err := goTestVersion(ctx, c.tools, cfg, commit)
-		if err != nil {
-			return nil, err
-		}
-		if v.Hash != cur.Hash {
-			next.Hash, next.Files, next.Commit = v.Hash, v.Files, v.Commit
-		}
+	case len(f.inputs) > 0 || f.commit != "":
+		return nil, errors.New("-recall-version-input and -recall-version-commit go with -recall-version-command")
 	}
 	if err := c.refuseUnfitTime("-recall-version-time", next.Time); err != nil {
 		return nil, err
@@ -3266,7 +3204,7 @@ func readRecallOnlyProof(file string) (campaignCheckProof, error) {
 }
 
 func (c *campaign) proveVersion(v *campaignRecallVersion, proof campaignCheckProof) error {
-	if err := checkProof(proof, c.st.Config.RecallTestPackage != "", v); err != nil {
+	if err := checkProof(proof, v); err != nil {
 		return err
 	}
 	dir := c.path("inputs", "recall", v.Hash)
@@ -3494,6 +3432,13 @@ func (c *campaign) recallEnded(ctx context.Context, j *campaignJob) (*campaignJo
 		record = jobRecord
 		if err := writeIndentedJSON(record, rec); err != nil {
 			return nil, err
+		}
+	}
+	if argAfterFlag(j.Args, "--check-claim") != "" {
+		if receipt, err := recallEvidenceFromJob(j.Dir); err == nil && receipt.Sessions != nil && !receipt.Sessions.Confirmed {
+			c.say("dump %d: the copy %s's recall check on %s left its database sessions unconfirmed (%s): its host %s stays paused, the copy takes no other check or run, and its claim %s stays retained; post its record (post in %s) for the architect",
+				j.Dump, cp.Key, a.Instance, receipt.Sessions.Reason, a.Host, a.Claim, record)
+			return nil, fmt.Errorf("the recall check of the copy %s on %s (Job %s) left its database sessions unconfirmed (%s): its host and copy stay held", cp.Key, a.Instance, j.Name, receipt.Sessions.Reason)
 		}
 	}
 	if c.st.Config.DryRun {
@@ -3955,20 +3900,14 @@ func (c *campaign) fixVersion(ctx context.Context, v string, f campaignVersionFl
 		return err
 	}
 	cur := c.version()
-	next, err := c.nextVersion(ctx, f, "")
+	next, err := c.nextVersion(f)
 	if err != nil || next == nil {
 		return err
-	}
-	if c.st.Config.RecallTestPackage != "" && next.Hash != cur.Hash {
-		if _, err := c.recallBinary(ctx, d.ServerCommit, next); err != nil {
-			return fmt.Errorf("-recall-fix %s: the fixed test's own files from %s do not build at the runs' server commit %s, so it is a server-code fix: give the fix beside -server-commit, -base-commit and -dispatch-image: %w",
-				v, next.Commit, d.ServerCommit, err)
-		}
 	}
 	next.Fix = v
 	c.st.RecallVersions = append(c.st.RecallVersions, next)
 	if len(next.Constants) > len(cur.Constants) {
-		if _, _, d.Depths, err = c.meaningAt(ctx, d.ServerCommit); err != nil {
+		if _, _, d.Depths, err = c.meaningAt(ctx, d.ServerCommit, ""); err != nil {
 			return err
 		}
 	}
@@ -3989,7 +3928,7 @@ func (c *campaign) serverFix(ctx context.Context, v, server, base, image string,
 	if err := c.newHead(ctx, d, server, base, image, ref); err != nil {
 		return err
 	}
-	if err := c.headVersion(ctx, f, v, server); err != nil {
+	if err := c.headVersion(f, v, server); err != nil {
 		return err
 	}
 	rc := cp.Recall
@@ -4004,8 +3943,8 @@ func (c *campaign) serverFix(ctx context.Context, v, server, base, image string,
 	return nil
 }
 
-func (c *campaign) headVersion(ctx context.Context, f campaignVersionFlags, v, server string) error {
-	next, err := c.nextVersion(ctx, f, server)
+func (c *campaign) headVersion(f campaignVersionFlags, v, server string) error {
+	next, err := c.nextVersion(f)
 	if err != nil || next == nil {
 		return err
 	}
@@ -4209,7 +4148,7 @@ func (c *campaign) pausesForCheck(d *campaignDump, cp *campaignCopy, kind shapeR
 func (c *campaign) recallOf(d *campaignDump, cp *campaignCopy) *campaignCopyRecall {
 	if cp.Recall == nil {
 		cp.Recall = &campaignCopyRecall{ServerCommit: d.ServerCommit, Depths: c.checkValues(d)}
-		if c.st.Config.RecallCommand == "" && c.st.Config.RecallTestPackage == "" {
+		if c.st.Config.RecallCommand == "" {
 			cp.Recall.NotRun = "no recall check given: the check did not run"
 		}
 	}
@@ -5906,7 +5845,7 @@ func (c *campaign) plan(ctx context.Context, out string, snapshot, ready time.Ti
 	places := c.places(runs)
 	args = append(args, "-wave", strings.Join(names, ","))
 	if len(copies) > 0 {
-		args = append(args, "-recall-time", (time.Duration(cfg.RecallTime) + c.recallStop()).String())
+		args = append(args, "-recall-time", (time.Duration(cfg.RecallTime) + c.recallStop() + c.recallCollection()).String())
 		for _, key := range copies {
 			args = append(args, "-recall-copy", key+"="+strings.Join(recalls[key], ","))
 		}
@@ -6007,6 +5946,11 @@ func (c *campaign) shapeArgs(d *campaignDump, r campaignPlannedRun, wave int, st
 		for _, b := range d.Bounds {
 			args = append(args, "--graph-bound", b)
 		}
+		kindsPath := c.path("dumps", strconv.Itoa(d.Index), "graph-kinds.json")
+		if _, err := os.Stat(kindsPath); err != nil {
+			return nil, nil, nil, fmt.Errorf("dump %d has no graph kinds from meaning-bounds -out at %s: %w", d.Index, kindsPath, err)
+		}
+		args = append(args, "--graph-kinds", kindsPath)
 	}
 	if r.Kind == shapeKindControl {
 		args = append(args, "--base-build", "--dispatch-image", c.st.Checks.BaseImage)
@@ -6796,7 +6740,7 @@ carry. In order:
      The result posts each host's record (swap-index.json), or why it ran none; a dry run where no
      host ran the first commands fails, naming each host's refusal. Each run at the head's build of
      a copy whose recall check has no outcome yet
-     (-recall-command or -recall-test-package) pauses after its measured step
+     (-recall-command) pauses after its measured step
      (--pause-after-measured, --pause-max all its instance's 35 hours less an hour leave after its
      clone, warm-up, window, headroom steps and step 4's least: room for an attempt and a rerun)
      and keeps its instance (--keep-instance) for a fix of the check; the campaign reads
@@ -6806,22 +6750,17 @@ carry. In order:
      version's time and 30 minutes (--deadline), and /work/steps/resume once the check ends; every
      other paused run is resumed at once. Every attempt runs the check's last version: the start's
      (-recall-command and its -recall-input files from -recall-commit, kept under
-     inputs/recall/<hash>/, or the Go test's own files, -recall-test-file, at -server-commit),
-     then each a fix or a new head brings; its record names its check_version (the hash of its
-     files), check_commit (the commit they came from) and the fix it ran for, beside recall.json's
-     hash of what ran. The psql reference is run-job recall --command-file beside each of its
-     files, under its own name, --check-commit its commit, --check-dsn-env COPY_DSN and
-     --check-env COPY_HOST (the host's address), PROD_ADDRESS, HEAD_SHA, MAIN_SHA and
-     COPY_MULTIPLE (copy.json's), and as --check-arg -v NAME=VALUE each depth and constant at the
-     server commit, each -recall-value, neighbour_prefix, instance_prefix and the copy's frozen_at
-     (prepare.json's; a derived copy's is its prepared copy's), refused for a copy with none. The
-     Go test is built once for each server commit and version (go test -c -p 2, CGO_ENABLED=0,
-     GOOS=linux, GOARCH -recall-goarch, under -recall-build-lock, in a git worktree of -repo at the
-     server commit with the version's own files from their commit) into
-     inputs/recall-<commit>-<version>-<arch>.test and run by cluster.sh recall in this pod with
-     --check-binary, --check-commit the server commit, --check-dsn-env DISPATCH_BENCH_DATABASE_URL,
-     -test.run, -test.timeout the version's time and -test.v, the same env, and each of those inputs
-     as CB_RECALL_<NAME in capitals>, with CB_RECALL_HEAD_SHA and CB_RECALL_MAIN_SHA. A check
+     inputs/recall/<hash>/), then each a fix or a new head brings; its record names its
+     check_version (the hash of its files), check_commit (the commit they came from) and the fix
+     it ran for, beside recall.json's hash of what ran. The psql reference is run-job recall
+     --command-file beside each of its files, under its own name, --check-commit its commit,
+     --check-dsn-env COPY_DSN and --check-env COPY_HOST (the host's address), PROD_ADDRESS,
+     HEAD_SHA, MAIN_SHA and COPY_MULTIPLE (copy.json's), and as --check-arg -v NAME=VALUE each
+     depth and constant at the server commit, each -recall-value, neighbour_prefix,
+     instance_prefix and the copy's frozen_at (prepare.json's; a derived copy's is its prepared
+     copy's), refused for a copy with none. With -recall-launcher, the unchanged four-file
+     launcher stages and builds once per server commit and version for -recall-goarch under
+     -recall-build-lock and runs in the prepared writer with CB_RECALL_* env. A check
      that ended with no result (no recall.json, or its outcome no_result: a non-zero exit, no V
      line, a verdict word other than pass, miss, no_proof and invalid, a cut Job, an M line or
      depths other than those given) runs once more on the host's instance while the host is
@@ -6837,11 +6776,10 @@ carry. In order:
      it (the host's step 4 ends where it would no longer fit after step 5), else on the next run of
      the copy at the head's build to end its step 2, else the copy's runs go to the next dump; every
      attempt runs with the fix named by then. A fix may be a later version of the check
-     (-recall-version-command, -recall-version-input and -recall-version-commit, or the Go test's
-     -recall-version-commit alone, a test-only fix whose files that do not build at the runs'
-     server commit are refused as a server-code fix), with its own -recall-version-time; a fix
-     beside -server-commit, -base-commit and -dispatch-image is a server-code fix: the dump ends,
-     the fixed copy's runs go to the next dump, and every run goes again at the new commit. A
+     (-recall-version-command, -recall-version-input and -recall-version-commit), with its own
+     -recall-version-time; a fix beside -server-commit, -base-commit and -dispatch-image is a
+     server-code fix: the dump ends, the fixed copy's runs go to the next dump, and every run goes
+     again at the new commit. A
      version, or a new head's, that takes an input no dry run passed (-recall-value,
      -recall-version-takes) runs no attempt until the recall part's dry run of it passes
      (-recall-version-dry-run): meanwhile the fixed copy's record is marked awaiting_dry_run,
@@ -7014,19 +6952,14 @@ server-code fix, with the version flags of the check their commit carries.`)
 	serverCommit := fs.String("server-commit", "", "the commit of the head's Dispatch build, at which meaning-bounds reads each kind's exact-read bound and the depth constants (required; with -resume, after a recall check missed, the next dump's new head, whose depths must be higher)")
 	repo := fs.String("repo", "", "the git repository holding -server-commit, which meaning-bounds reads (required)")
 	floors := fs.String("floors", floorsTenfold, "judge -floors: tenfold at ten times, or none on a dry run's copy")
-	recallCommand := fs.String("recall-command", "", "the recall check's psql reference, meaning-recall-check.sh, run with bash beside each -recall-input, every file under its own name, on each copy's host run's instance, given COPY_DSN, COPY_HOST, PROD_ADDRESS, HEAD_SHA, MAIN_SHA and COPY_MULTIPLE and as psql -v the depths, the guard's prefixes and the copy's frozen_at (default: none, and no -recall-test-package, so the check does not run and every run of the head's build waits on it)")
+	recallCommand := fs.String("recall-command", "", "the recall check's script, meaning-recall-check.sh, run with bash beside each -recall-input, every file under its own name, on each copy's host run's instance, given COPY_DSN, COPY_HOST, PROD_ADDRESS, HEAD_SHA, MAIN_SHA and COPY_MULTIPLE and as psql -v the depths, the guard's prefixes and the copy's frozen_at, or with -recall-launcher through the prepared writer with CB_RECALL_* env (default: none, so the check does not run and every run of the head's build waits on it)")
 	var recallInputs repeatedValues
-	fs.Var(&recallInputs, "recall-input", "a file the -recall-command script reads beside it, meaning-recall-check.sql or meaning-recall-worker.sql (repeated)")
+	fs.Var(&recallInputs, "recall-input", "a file the -recall-command script reads beside it, meaning-recall-check.sql or meaning-recall-worker.sql, or with -recall-launcher the three original files beside it (repeated)")
 	recallSource := fs.String("recall-source", "", "where -recall-command and its -recall-input files were posted, with their version (required with -recall-command)")
 	recallCommit := fs.String("recall-commit", "", "the full commit -recall-command and its files came from, which the check's record names (required with -recall-command)")
-	recallTestPackage := fs.String("recall-test-package", "", "the recall check's Go test package, such as github.com/sjawhar/envoy/internal/dispatch/api, built with go test -c into each dump's server commit in a git worktree of -repo and run with its DSN alone in DISPATCH_BENCH_DATABASE_URL, in place of -recall-command")
-	recallTestRun := fs.String("recall-test-run", "", "the Go test of -recall-test-package that is the check, run as -test.run=^(NAME)$ (required with -recall-test-package)")
-	var recallTestFiles repeatedValues
-	fs.Var(&recallTestFiles, "recall-test-file", "with -recall-test-package, one of the Go test's own files, or a directory of them ending in /, a path in -repo: their sha256 at their commit is the check's version, which a dry run must have run, and a fix's are taken from its commit into each build (repeated; default "+strings.Join(campaignRecallTestFiles, " and ")+")")
-	recallGOARCH := fs.String("recall-goarch", "", "the architecture of the recall check's pod's node, GOARCH of its static test binary (required with -recall-test-package)")
-	recallBuildLock := fs.String("recall-build-lock", "", "the lock file every build in the issue pod takes, so the check's test build runs alone (required with -recall-test-package)")
-	recallTestSwitch := fs.String("recall-test-switch", "", "where INFRA-7302 posted that its Go test replaces the command, printing the command's lines, running the same guard on the same inputs and taking frozen_at (required with -recall-test-package)")
-	recallDryRun := fs.String("recall-dry-run", "", "the dry run's dry-run-check.json: the check version it ran (the hash of the psql reference's files, or of the Go test's own files at its commit, never the server commit) and every input it passed, which must be this campaign's version, hold every input it passes and record no failure; a -recall-time other than the dry run's is held to the fit rule alone (required with a check but in the dry run)")
+	recallGOARCH := fs.String("recall-goarch", "", "the architecture of the recall check's pod's node, GOARCH of the prepared launcher's static Linux build (required with -recall-launcher)")
+	recallBuildLock := fs.String("recall-build-lock", "", "the lock file every build in the issue pod takes, so the prepared launcher's build runs alone (required with -recall-launcher)")
+	recallDryRun := fs.String("recall-dry-run", "", "the dry run's dry-run-check.json: the check version it ran (the hash of the check's files, never the server commit) and every input it passed, which must be this campaign's version, hold every input it passes and record no failure; a -recall-time other than the dry run's is held to the fit rule alone (required with a check but in the dry run)")
 	recallTime := fs.Duration("recall-time", 0, "the recall check's given time, its posted time from a cold start: each attempt's Job is bounded at it and 30 minutes until a later version brings its own (-recall-version-time), a run that may host its copy's check pauses for all its instance's life leaves the check, and a time whose attempt and rerun do not fit an instance's life is refused before the first restore (required with a check); a dry run's prepared check (-recall-launcher) is cancelled at it, and its schedule, Job and fit hold a 10 minute stop reserve after it")
 	readyMax := fs.Duration("ready-max", 30*time.Minute, "how long a counted copy's recall Job waits for the copy's search_items fill and pass indexes before its check (cluster.sh recall --ready-max): each attempt's Job and the host's pause for it hold it beside the attempt's bound, and the instance's life is read for the sum; a dry run's check waits for none (--dry-run)")
 	afterHourBound := fs.Duration("after-hour-bound", 20*time.Minute, "item 2's bound after a run's measured step at INFRA-7302's head's build: how long the two queue counts may run from the first restarted Dispatch pod's readiness, which each such run takes as cluster.sh shape --after-hour-bound and the state records (INFRA-7302's architect may lower it from the dry run's drain and pass times; a higher one needs INFRA-7170's architect)")
@@ -7057,13 +6990,13 @@ server-code fix, with the version flags of the check their commit carries.`)
 	fs.Var(&copyRulings, "copy-ruling", "with -resume, the architect's ruling on a copy the sweeper deleted on two dumps in a row (before it was ready, or before a run of it could clone it), as KEY@SNAPSHOT=REFERENCE, the copy's key (prepared, aprime, derive-N or restore-DISK) and the second dump's snapshot: the next dump waits for it (repeated)")
 	var searchIndexFixes repeatedValues
 	fs.Var(&searchIndexFixes, "search-index-fix", "with -resume, INFRA-7302's fix of a copy whose search index build broke the rule, as COPY@SNAPSHOT=REFERENCE, the copy's instance and its dump's snapshot: its derives and the runs still queued on it clone it from then on, each given --prepare-record and --search-index-fix REFERENCE (repeated)")
-	recallVersionCommand := fs.String("recall-version-command", "", "with -resume and the one -recall-fix it is, the fix's own version of the psql reference's script, which runs from then on beside its -recall-version-input files, each kept under its own name in inputs/recall/<the version's hash>/")
+	recallVersionCommand := fs.String("recall-version-command", "", "with -resume and the one -recall-fix it is, the fix's own version of the check's script, which runs from then on beside its -recall-version-input files, each kept under its own name in inputs/recall/<the version's hash>/")
 	var versionInputs repeatedValues
 	fs.Var(&versionInputs, "recall-version-input", "with -recall-version-command, a file the fix's script reads beside it (repeated)")
-	recallVersionCommit := fs.String("recall-version-commit", "", "with a fix's version, the full commit it came from: the psql reference's files' (with -recall-version-command), or the Go test's own files', read there and taken into each build of the runs' server commit (a test-only fix; a fixed test that does not build there is a server-code fix, given with -server-commit)")
+	recallVersionCommit := fs.String("recall-version-commit", "", "with -recall-version-command, the full commit the fix's files came from")
 	recallVersionTime := fs.Duration("recall-version-time", 0, "with a fix's version or a new head, its posted time, which bounds each attempt from then on at it and 30 minutes and must fit an attempt and its rerun in an instance's life (default: the version before it's)")
 	versionTakes := map[string]string{}
-	fs.Func("recall-version-takes", "with a fix's version or a new head, an input the version takes from the server build, NAME=PKG.NAME as -depth-constant gives one, read at each dump's server commit and passed as -v NAME=VALUE, or as the Go test's CB_RECALL_NAME (repeated)", func(v string) error {
+	fs.Func("recall-version-takes", "with a fix's version or a new head, an input the version takes from the server build, NAME=PKG.NAME as -depth-constant gives one, read at each dump's server commit and passed as -v NAME=VALUE, or with -recall-launcher as CB_RECALL_<NAME in capitals> (repeated)", func(v string) error {
 		name, constant, ok := strings.Cut(v, "=")
 		pkg, constName, dotted := strings.Cut(constant, ".")
 		if err := campaignCheckInputName(name); !ok || !dotted || pkg == "" || constName == "" || err != nil {
@@ -7073,7 +7006,7 @@ server-code fix, with the version flags of the check their commit carries.`)
 		return nil
 	})
 	recallValues := map[string]string{}
-	fs.Func("recall-value", "an input of the check given directly, NAME=VALUE, passed as -v NAME=VALUE to the psql reference or as CB_RECALL_NAME in the Go test's env: to start a campaign, or a dry run, whose check takes it, or with -resume beside a fix's version or a new head that takes it (repeated)", func(v string) error {
+	fs.Func("recall-value", "an input of the check given directly, NAME=VALUE, passed as -v NAME=VALUE or with -recall-launcher as CB_RECALL_<NAME in capitals>: to start a campaign, or a dry run, whose check takes it, or with -resume beside a fix's version or a new head that takes it (repeated)", func(v string) error {
 		name, value, ok := strings.Cut(v, "=")
 		if err := campaignCheckInputName(name); !ok || err != nil {
 			return fmt.Errorf("%q is not NAME=VALUE, NAME a new input of the check: %v", v, err)
@@ -7252,7 +7185,7 @@ server-code fix, with the version flags of the check their commit carries.`)
 				if err := c.newHead(ctx, last, *serverCommit, *baseCommit, *dispatchImage, ""); err != nil {
 					return err
 				}
-				if err := c.headVersion(ctx, version, "", *serverCommit); err != nil {
+				if err := c.headVersion(version, "", *serverCommit); err != nil {
 					return err
 				}
 			}
@@ -7351,7 +7284,7 @@ server-code fix, with the version flags of the check their commit carries.`)
 				return err
 			}
 			if given["depth-constant"] {
-				if _, _, last.Depths, err = c.meaningAt(ctx, last.ServerCommit); err != nil {
+				if _, _, last.Depths, err = c.meaningAt(ctx, last.ServerCommit, ""); err != nil {
 					return err
 				}
 			}
@@ -7447,8 +7380,7 @@ server-code fix, with the version flags of the check their commit carries.`)
 				RulesSeedDSNFile: *rulesSeed, NamedChanges: *namedChanges, ServerCommit: *serverCommit, Repo: *repo, Floors: *floors,
 				RecallCommand: *recallCommand, RecallInputs: recallInputs, RecallSource: *recallSource, RecallCommit: *recallCommit,
 				RecallLauncher: *recallLauncher, RecallEvidenceGiB: *recallEvidenceGiB, RecallRootIssue: *recallRootIssue, Issue: *issue,
-				RecallTestPackage: *recallTestPackage, RecallTestRun: *recallTestRun, RecallTestFiles: recallTestFiles, RecallGOARCH: *recallGOARCH,
-				RecallBuildLock: *recallBuildLock, RecallTestSwitch: *recallTestSwitch, RecallDryRun: *recallDryRun,
+				RecallGOARCH: *recallGOARCH, RecallBuildLock: *recallBuildLock, RecallDryRun: *recallDryRun,
 				RecallTime: campaignDuration(*recallTime), ReadyMax: campaignDuration(*readyMax), DepthConstants: depthConstants, StandIns: standIns, NeighbourPrefix: *neighbourPrefix,
 				MarkSQL: *markSQL, MarkSource: *markSource, GuardSQL: *guardSQL, GuardSource: *guardSource},
 			headroom: *headroom, values: recallValues, catalogStore: *catalogStore, catalogSnapshots: *catalogSnapshots,
@@ -7672,17 +7604,14 @@ func (c *campaign) start(ctx context.Context, dir string, given map[string]bool,
 			return err
 		}
 	}
-	if cfg.RecallTestPackage != "" && len(cfg.RecallTestFiles) == 0 {
-		cfg.RecallTestFiles = campaignRecallTestFiles
-	}
 	if err := checkRecallInputs(cfg); err != nil {
 		return err
 	}
 	if err := checkPreparedRecallConfig(cfg, dir); err != nil {
 		return err
 	}
-	if len(in.values) > 0 && cfg.RecallCommand == "" && cfg.RecallTestPackage == "" {
-		return errors.New("-recall-value goes with a recall check, -recall-command or -recall-test-package")
+	if len(in.values) > 0 && cfg.RecallCommand == "" {
+		return errors.New("-recall-value goes with a recall check, -recall-command")
 	}
 	if !(cfg.PrewarmSessionMiBps > 0 && cfg.PrewarmProbeMs > 0) {
 		return fmt.Errorf("-prewarm-session-mibps %g and -prewarm-probe-ms %g must be above 0: a run's session count is computed from them", cfg.PrewarmSessionMiBps, cfg.PrewarmProbeMs)
@@ -7815,10 +7744,6 @@ func (c *campaign) start(ctx context.Context, dir string, given map[string]bool,
 			return err
 		}
 		cfg.RecallCommand, cfg.RecallInputs = version.Command, version.Inputs
-	case cfg.RecallTestPackage != "":
-		if version, err = goTestVersion(ctx, c.tools, cfg, cfg.ServerCommit); err != nil {
-			return err
-		}
 	}
 	if cfg.RecallBuildLock != "" {
 		if cfg.RecallBuildLock, err = filepath.Abs(cfg.RecallBuildLock); err != nil {
@@ -7850,29 +7775,23 @@ func (c *campaign) start(ctx context.Context, dir string, given map[string]bool,
 }
 
 func checkRecallInputs(cfg campaignConfig) error {
-	psql, binary := cfg.RecallCommand != "", cfg.RecallTestPackage != ""
+	check := cfg.RecallCommand != ""
 	switch {
-	case psql && binary:
-		return errors.New("-recall-command and -recall-test-package are two checks: give the psql reference or the Go test, one of them")
-	case psql && (len(cfg.RecallInputs) == 0 || cfg.RecallSource == "" || !campaignFullCommit(cfg.RecallCommit)):
+	case check && (len(cfg.RecallInputs) == 0 || cfg.RecallSource == "" || !campaignFullCommit(cfg.RecallCommit)):
 		return fmt.Errorf("-recall-command needs its -recall-input files, -recall-source, where they were posted with their version, and -recall-commit, the full commit they came from (given %q)", cfg.RecallCommit)
-	case !psql && (len(cfg.RecallInputs) > 0 || cfg.RecallSource != "" || cfg.RecallCommit != ""):
+	case !check && (len(cfg.RecallInputs) > 0 || cfg.RecallSource != "" || cfg.RecallCommit != ""):
 		return errors.New("-recall-input, -recall-source and -recall-commit go with -recall-command")
-	case binary && (cfg.RecallTestRun == "" || cfg.RecallGOARCH == "" || cfg.RecallBuildLock == "" || cfg.RecallTestSwitch == ""):
-		return errors.New("-recall-test-package needs -recall-test-run, -recall-goarch, -recall-build-lock and -recall-test-switch: the test that is the check, the recall pod's node architecture, the lock every build in the pod takes, and where INFRA-7302 posted that the test replaces the command")
 	case cfg.DryRun && cfg.RecallDryRun != "":
 		return errors.New("-recall-dry-run goes with a counted campaign: the dry run records its own check")
-	case (psql || binary) && !cfg.DryRun && cfg.RecallDryRun == "":
+	case check && !cfg.DryRun && cfg.RecallDryRun == "":
 		return errors.New("-recall-dry-run is required: a campaign starts only with a check version a dry run ran with every input the campaign passes, its dry-run-check.json")
-	case binary && !campaignFullCommit(cfg.ServerCommit):
-		return fmt.Errorf("-server-commit %q is not a full commit (40 lower-case hex digits): the recall check's test is built at it, and its record names it", cfg.ServerCommit)
-	case !binary && !cfg.RecallLauncher && (cfg.RecallTestRun != "" || cfg.RecallGOARCH != "" || cfg.RecallBuildLock != "" || len(cfg.RecallTestFiles) > 0):
-		return errors.New("-recall-test-run, -recall-test-file, -recall-goarch and -recall-build-lock go with -recall-test-package")
-	case !psql && !binary && cfg.DryRun:
-		return errors.New("-dry-run runs the recall check through its route: give -recall-command or -recall-test-package")
-	case !psql && !binary && (cfg.RecallTime != 0 || len(cfg.DepthConstants) > 0 || cfg.RecallDryRun != ""):
-		return errors.New("-recall-time, -depth-constant and -recall-dry-run go with a recall check, -recall-command or -recall-test-package")
-	case !psql && !binary:
+	case !cfg.RecallLauncher && (cfg.RecallGOARCH != "" || cfg.RecallBuildLock != ""):
+		return errors.New("-recall-goarch and -recall-build-lock go with -recall-launcher")
+	case !check && cfg.DryRun:
+		return errors.New("-dry-run runs the recall check through its route: give -recall-command")
+	case !check && (cfg.RecallTime != 0 || len(cfg.DepthConstants) > 0 || cfg.RecallDryRun != ""):
+		return errors.New("-recall-time, -depth-constant and -recall-dry-run go with a recall check, -recall-command")
+	case !check:
 		return nil
 	case cfg.RecallTime <= 0:
 		return errors.New("the recall check needs -recall-time, its given time, above 0")
@@ -7910,7 +7829,7 @@ type campaignCheckProof struct {
 func refuseUnprovenCheck(cfg campaignConfig, v *campaignRecallVersion) error {
 	proof, _, err := readStepFile[campaignCheckProof](cfg.RecallDryRun, "dry-run check", "a dry run's dry-run-check.json", false)
 	if err == nil {
-		err = checkProof(proof, cfg.RecallTestPackage != "", v)
+		err = checkProof(proof, v)
 	}
 	if err != nil {
 		return fmt.Errorf("-recall-dry-run: %w", err)
@@ -8090,7 +8009,7 @@ type kubeCampaignCluster struct {
 }
 
 func (k kubeCampaignCluster) Create(ctx context.Context, name string, args []string) error {
-	if args[0] == campaignRoleRecall && (slices.Contains(args, "--check-binary") || slices.Contains(args, "--check-stage")) {
+	if args[0] == campaignRoleRecall && slices.Contains(args, "--check-stage") {
 		return k.startRecall(name, args)
 	}
 	cmd := exec.CommandContext(ctx, k.cfg.ClusterSh, append([]string{"run-job", "--create", "--own-names", "--name", name,
@@ -8641,8 +8560,14 @@ func (podCampaignTools) MemoryMax(ctx context.Context, project, instance string,
 	return peak, true, nil
 }
 
-func (podCampaignTools) MeaningBounds(ctx context.Context, binary, repo, commit string, constants []string) (string, error) {
+func (podCampaignTools) MeaningBounds(ctx context.Context, binary, repo, commit, outFile string, constants []string) (string, error) {
 	args := []string{"meaning-bounds", "-repo", repo, "-commit", commit}
+	if outFile != "" {
+		if err := os.MkdirAll(filepath.Dir(outFile), 0o755); err != nil {
+			return "", err
+		}
+		args = append(args, "-out", outFile)
+	}
 	for _, name := range constants {
 		args = append(args, "-constant", name)
 	}
@@ -8662,10 +8587,8 @@ func (c *campaign) newHead(ctx context.Context, from *campaignDump, server, base
 		return fmt.Errorf("-dispatch-image %q is not REF@sha256:<64 hex digits>: a Job runs an image by digest", image)
 	case !campaignFullCommit(base):
 		return fmt.Errorf("-base-commit %q is not a full commit (40 lower-case hex digits): its image is tagged with the full commit", base)
-	case c.st.Config.RecallTestPackage != "" && !campaignFullCommit(server):
-		return fmt.Errorf("-server-commit %q is not a full commit (40 lower-case hex digits): the recall check's test is built at it, and its record names it", server)
 	}
-	_, _, depths, err := c.meaningAt(ctx, server)
+	_, _, depths, err := c.meaningAt(ctx, server, "")
 	if err != nil {
 		return err
 	}
@@ -8703,16 +8626,16 @@ func (c *campaign) constants() map[string]string {
 	return constants
 }
 
-func (c *campaign) meaningAt(ctx context.Context, commit string) ([]string, json.RawMessage, map[string]int64, error) {
+func (c *campaign) meaningAt(ctx context.Context, commit, out string) ([]string, json.RawMessage, map[string]int64, error) {
 	cfg := c.st.Config
 	mapped := c.constants()
 	names := slices.Sorted(maps.Keys(mapped))
 	constants := slices.Compact(slices.Sorted(maps.Values(mapped)))
-	out, err := c.tools.MeaningBounds(ctx, cfg.HarnessLoadgen, cfg.Repo, commit, constants)
+	outText, err := c.tools.MeaningBounds(ctx, cfg.HarnessLoadgen, cfg.Repo, commit, out, constants)
 	if err != nil {
 		return nil, nil, nil, fmt.Errorf("meaning-bounds at the head's commit %s: %w", commit, err)
 	}
-	bounds, record, err := parseMeaningBounds(out)
+	bounds, record, err := parseMeaningBounds(outText)
 	if err != nil {
 		return nil, nil, nil, err
 	}
@@ -8776,89 +8699,6 @@ func (podCampaignTools) UnruledTables(ctx context.Context, dsnFile string) ([]st
 	}
 	defer database.Pool.Close()
 	return copyTablesWithNoRule(ctx, database.Pool)
-}
-
-// BuildRecallTest builds the Go test package pkg at the server commit server, in a git worktree of
-// repo removed after, with the test's own files (files, each a file or a directory ending in /) taken
-// whole from the commit from where it is another, static (CGO_ENABLED=0) for linux and goarch, with
-// go test -c -p 2 since the pod's memory is shared, into out through a file renamed over it, so a cut
-// build leaves no binary. It holds the lock file lock throughout, so no other build in the pod runs
-// beside it.
-func (podCampaignTools) BuildRecallTest(ctx context.Context, repo, server, from string, files []string, pkg, goarch, lock, out string) error {
-	held, err := os.OpenFile(lock, os.O_CREATE|os.O_RDWR, 0o644)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = held.Close() }()
-	if err := syscall.Flock(int(held.Fd()), syscall.LOCK_EX); err != nil {
-		return fmt.Errorf("the build lock %s: %w", lock, err)
-	}
-	run := func(dir string, env []string, name string, args ...string) error {
-		cmd := exec.CommandContext(ctx, name, args...)
-		cmd.Dir, cmd.Env = dir, append(os.Environ(), env...)
-		if b, err := cmd.CombinedOutput(); err != nil {
-			return fmt.Errorf("%s %s: %w: %s", name, strings.Join(args, " "), err, strings.TrimSpace(string(b)))
-		}
-		return nil
-	}
-	tmp, err := os.MkdirTemp("", "recall-build-")
-	if err != nil {
-		return err
-	}
-	defer func() { _ = os.RemoveAll(tmp) }()
-	tree := filepath.Join(tmp, "tree")
-	if err := run(repo, nil, "git", "worktree", "add", "--detach", tree, server); err != nil {
-		return err
-	}
-	defer func() { _ = run(repo, nil, "git", "worktree", "remove", "--force", tree) }()
-	if from != server {
-		if err := run(tree, nil, "git", append([]string{"rm", "-r", "-q", "--ignore-unmatch", "--"}, files...)...); err != nil {
-			return err
-		}
-		if err := run(tree, nil, "git", append([]string{"checkout", from, "--"}, files...)...); err != nil {
-			return err
-		}
-	}
-	if err := run(tree, []string{"CGO_ENABLED=0", "GOOS=linux", "GOARCH=" + goarch}, "go", "test", "-c", "-p", "2", "-o", out+".tmp", pkg); err != nil {
-		return err
-	}
-	return os.Rename(out+".tmp", out)
-}
-
-// RecallTestFiles gives each file under paths (a file, or a directory ending in /) at commit in
-// repo, by its path, the sha256 of its content, refusing a path that names no file there.
-func (podCampaignTools) RecallTestFiles(ctx context.Context, repo, commit string, paths []string) (map[string]string, error) {
-	git := func(args ...string) ([]byte, error) {
-		cmd := exec.CommandContext(ctx, "git", args...)
-		cmd.Dir = repo
-		var stderr bytes.Buffer
-		cmd.Stderr = &stderr
-		out, err := cmd.Output()
-		if err != nil {
-			return nil, fmt.Errorf("git %s: %w: %s", strings.Join(args, " "), err, strings.TrimSpace(stderr.String()))
-		}
-		return out, nil
-	}
-	files := map[string]string{}
-	for _, p := range paths {
-		list, err := git("ls-tree", "-r", "-z", "--name-only", commit, "--", p)
-		if err != nil {
-			return nil, err
-		}
-		names := strings.FieldsFunc(string(list), func(r rune) bool { return r == 0 })
-		if len(names) == 0 {
-			return nil, fmt.Errorf("%s names no file at %s in %s", p, commit, repo)
-		}
-		for _, name := range names {
-			b, err := git("cat-file", "blob", commit+":"+name)
-			if err != nil {
-				return nil, err
-			}
-			sum := sha256.Sum256(b)
-			files[name] = hex.EncodeToString(sum[:])
-		}
-	}
-	return files, nil
 }
 
 func (podCampaignTools) Catalog(ctx context.Context, clusterSh, namespace, image, out string) error {

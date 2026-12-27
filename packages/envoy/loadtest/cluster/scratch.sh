@@ -367,9 +367,9 @@ recall_outcome() {
        else [$want | to_entries[] | select(.value != $m[.key]) | "\(.key) \($m[.key]) where \(.value) was given"]
          | if length == 0 then null else "its M line is not the run the check was given: " + join(", ") end end) as $m_off
     | [$readings[] | select(differs($depths)) | "\(.kind) \(.case) \(.form) at L \(.l), D \(.d)"] as $d_off
-    | (if $limit != null then "the check reached its limit of \($limit.seconds) s and was sent SIGINT: "
+    | (if $limit != null then "the check reached its limit of \($limit.seconds) s and was sent SIGTERM: "
          + (if $limit.stopped then "it stopped \($limit.stop_elapsed) s later"
-            else "it had not stopped \($limit.stop_elapsed) s later, at its \($limit.stop_seconds) s stop reserve, and was sent TERM" end)
+            else "it had not stopped \($limit.stop_elapsed) s later, past its \($limit.stop_seconds) s bound, and was sent SIGKILL" end)
          + ", \($limit.elapsed) s from its start, with \($limit.units) completed units"
        elif $unready != null then "not ready after \($ready_max)"
        elif $x == null then "the Job was cut at its deadline"
@@ -933,7 +933,7 @@ prepare_drop_meaning_graphs() {
     die "prepare: listing the meaning graphs on dispatch ended with $rc; $log says why"
   }
   for idx in $names; do
-    [[ $idx =~ ^[a-z0-9_]+_hnsw$ ]] || {
+    [[ $idx =~ ^[a-z0-9_]+$ ]] || {
       restore_delete
       die "prepare: '$idx' is no meaning graph's index name; nothing after it was dropped"
     }
@@ -1090,6 +1090,7 @@ go_duration_seconds() {
 }
 
 PREPARE_GRAPH_BUILT_LINE='msg="dispatch: built a meaning vector index"'
+PREPARE_GRAPH_BUILT_LINE_PER_KIND='msg="dispatch: built a meaning graph"'
 
 prepare_largest_graph() {
   local counts index="" bytes="" pods pod log took="" s
@@ -1104,7 +1105,7 @@ prepare_largest_graph() {
     for pod in $pods; do
       log=$RUN_DIR/logs/graph-builds-$pod.log
       kube_read logs "$pod" -c envoy-dispatch >"$log.all" 2>&1 || die "prepare: reading the log of the copy's Dispatch pod $pod failed; $log.all holds what kubectl said"
-      grep -F "$PREPARE_GRAPH_BUILT_LINE" "$log.all" >"$log" || :
+      grep -F -e "$PREPARE_GRAPH_BUILT_LINE" -e "$PREPARE_GRAPH_BUILT_LINE_PER_KIND" "$log.all" >"$log" || :
       rm -f -- "$log.all"
       took=$(awk -v i="index=$index" '{ hit = 0; t = ""; for (f = 1; f <= NF; f++) { if ($f == i) hit = 1; if ($f ~ /^took=/) t = substr($f, 6) } }
         hit && t != "" { print t; exit }' "$log")

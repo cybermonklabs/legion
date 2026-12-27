@@ -98,21 +98,13 @@ func TestCampaignRerunsAnExitThreeThatRefusedNoInputItPassed(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct {
 		name, outcome string
-		goTest        bool
 	}{
-		{"psql's error stop", "recall-error-stop", false},
-		{"psql's error stop once its readings began", "recall-error-after-readings", false},
-		{"the command's refusal of a name it was not passed", "recall-refused-unpassed", false},
-		{"the Go test's refusal of a name it was not passed", "recall-refused-unpassed", true},
+		{"psql's error stop", "recall-error-stop"},
+		{"psql's error stop once its readings began", "recall-error-after-readings"},
+		{"the command's refusal of a name it was not passed", "recall-refused-unpassed"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			outcomes := map[string][]string{"recall/prepared": {c.outcome}}
-			var tc *testCampaign
-			if c.goTest {
-				tc = newTestGoTestCampaign(t, outcomes, testGoTestServer)
-			} else {
-				tc = newTestCampaign(t, outcomes)
-			}
+			tc := newTestCampaign(t, map[string][]string{"recall/prepared": {c.outcome}})
 			if err := tc.run(tc.start...); err != nil {
 				t.Fatalf("the campaign ended with %v; it printed:\n%s", err, &tc.out)
 			}
@@ -127,66 +119,53 @@ func TestCampaignRerunsAnExitThreeThatRefusedNoInputItPassed(t *testing.T) {
 
 func TestCampaignTakesAServerCodeFixAsANewServerCommit(t *testing.T) {
 	t.Parallel()
-	for _, goTest := range []bool{false, true} {
-		t.Run(map[bool]string{false: "the command", true: "the Go test"}[goTest], func(t *testing.T) {
-			outcomes := map[string][]string{"recall/prepared": {"recall-invalid"}}
-			var tc *testCampaign
-			head := "fedcba9876543210"
-			if goTest {
-				tc, head = newTestGoTestCampaign(t, outcomes, testGoTestServer), "fedcba9876543210fedcba9876543210fedcba98"
-			} else {
-				tc = newTestCampaign(t, outcomes)
-			}
-			_ = tc.run(tc.start...)
-			cp := copyOfState(tc.stateNow(), 1, tableCopyPrepared)
-			key := cp.Instance + "@" + stampUTC(testCampaignSnapshot)
-			tc.tools.depths[head] = 3000
-			newHead := []string{"-server-commit", head, "-base-commit", testBaseCommit, "-dispatch-image", "example.invalid/envoy-fix" + testDigest}
-			if err := tc.run(append([]string{"-state", tc.state, "-resume", "-recall-fix", "example-scratch-none@" + stampUTC(testCampaignSnapshot) + "=dispatch://example/comment/x"}, newHead...)...); err == nil {
-				t.Errorf("a server-code fix of no copy of the campaign was taken")
-			}
-			var exit exitStatusError
-			err := tc.run(append([]string{"-state", tc.state, "-resume", "-recall-fix", key + "=dispatch://example/comment/graph-build-fix"}, newHead...)...)
-			st := tc.stateNow()
-			rc := copyOfState(st, 1, tableCopyPrepared).Recall
-			switch {
-			case !errors.As(err, &exit) || exit.status != campaignExitNextDump || st.Config.ServerCommit != head || st.Dumps[0].Done == "":
-				t.Fatalf("the server-code fix ended with %v, server commit %s and dump 1 done %q, want the dump ended and the next at %s; it printed:\n%s",
-					err, st.Config.ServerCommit, st.Dumps[0].Done, head, &tc.out)
-			case rc.File != "" || rc.Held != "" || rc.HostLost == "":
-				t.Errorf("the fixed copy's check is %+v, want its runs moved to the next dump, no longer held", rc)
-			}
-			if last := tc.tools.reports[len(tc.tools.reports)-1]; !slices.Contains(last, cp.Instance+"@"+stampUTC(testCampaignSnapshot)) ||
-				slices.ContainsFunc(last, func(a string) bool { return strings.HasPrefix(a, cp.Instance+"=") }) {
-				t.Errorf("the last shapes-report took %v, want the fixed copy's runs moved with -host-lost and its invalid record gone", last)
-			}
-			snapshot := tc.clock.now().Truncate(time.Second)
-			err = tc.run("-state", tc.state, "-resume", "-dump-bucket", "example-dumps", "-dump-prefix", "dumps/"+snapshot.Format(time.RFC3339)+"/",
-				"-dump-snapshot", snapshot.Format(time.RFC3339))
-			st = tc.stateNow()
-			if len(st.Dumps) != 2 || st.Dumps[1].ServerCommit != head {
-				t.Fatalf("the next dump is %+v, want it at the fix's server commit %s; the campaign ended with %v and printed:\n%s", st.Dumps, head, err, &tc.out)
-			}
-			for _, cp := range st.Dumps[1].Copies {
-				rc := cp.Recall
-				if rc == nil || rc.Passed == nil || !*rc.Passed || rc.ServerCommit != head {
-					t.Errorf("dump 2's copy %s's check is %+v, want one that passed at %s", cp.Key, cp.Recall, head)
-					continue
-				}
-				if args := tc.cluster.jobs[rc.Attempts[0].Job].args; goTest && (argAfter(args, "--check-commit") != head || !strings.Contains(argAfter(args, "--check-binary"), head)) {
-					t.Errorf("dump 2's copy %s's Go test ran %q at %q, want it built and run at the fix's commit %s", cp.Key, argAfter(args, "--check-binary"), argAfter(args, "--check-commit"), head)
-				}
-			}
-			for _, shape := range cp.Shapes {
-				if !slices.ContainsFunc(st.Jobs, func(j *campaignJob) bool {
-					return j.Role == campaignRoleShape && j.Dump == 2 && j.Shape == shape && j.Kind == shapeKindFirst && j.Judged
-				}) {
-					t.Errorf("no first run of %s, which the fixed copy serves, was judged on dump 2, at the fix's server commit", shape)
-				}
-			}
-			if err != nil || st.Outcome == nil || st.Outcome.Named == "" {
-				t.Errorf("the campaign at the fix's server commit ended with %v and the outcome %+v, want a named shape; it printed:\n%s", err, st.Outcome, &tc.out)
-			}
-		})
+	tc := newTestCampaign(t, map[string][]string{"recall/prepared": {"recall-invalid"}})
+	const head = "fedcba9876543210"
+	_ = tc.run(tc.start...)
+	cp := copyOfState(tc.stateNow(), 1, tableCopyPrepared)
+	key := cp.Instance + "@" + stampUTC(testCampaignSnapshot)
+	tc.tools.depths[head] = 3000
+	newHead := []string{"-server-commit", head, "-base-commit", testBaseCommit, "-dispatch-image", "example.invalid/envoy-fix" + testDigest}
+	if err := tc.run(append([]string{"-state", tc.state, "-resume", "-recall-fix", "example-scratch-none@" + stampUTC(testCampaignSnapshot) + "=dispatch://example/comment/x"}, newHead...)...); err == nil {
+		t.Errorf("a server-code fix of no copy of the campaign was taken")
+	}
+	var exit exitStatusError
+	err := tc.run(append([]string{"-state", tc.state, "-resume", "-recall-fix", key + "=dispatch://example/comment/graph-build-fix"}, newHead...)...)
+	st := tc.stateNow()
+	rc := copyOfState(st, 1, tableCopyPrepared).Recall
+	switch {
+	case !errors.As(err, &exit) || exit.status != campaignExitNextDump || st.Config.ServerCommit != head || st.Dumps[0].Done == "":
+		t.Fatalf("the server-code fix ended with %v, server commit %s and dump 1 done %q, want the dump ended and the next at %s; it printed:\n%s",
+			err, st.Config.ServerCommit, st.Dumps[0].Done, head, &tc.out)
+	case rc.File != "" || rc.Held != "" || rc.HostLost == "":
+		t.Errorf("the fixed copy's check is %+v, want its runs moved to the next dump, no longer held", rc)
+	}
+	if last := tc.tools.reports[len(tc.tools.reports)-1]; !slices.Contains(last, cp.Instance+"@"+stampUTC(testCampaignSnapshot)) ||
+		slices.ContainsFunc(last, func(a string) bool { return strings.HasPrefix(a, cp.Instance+"=") }) {
+		t.Errorf("the last shapes-report took %v, want the fixed copy's runs moved with -host-lost and its invalid record gone", last)
+	}
+	snapshot := tc.clock.now().Truncate(time.Second)
+	err = tc.run("-state", tc.state, "-resume", "-dump-bucket", "example-dumps", "-dump-prefix", "dumps/"+snapshot.Format(time.RFC3339)+"/",
+		"-dump-snapshot", snapshot.Format(time.RFC3339))
+	st = tc.stateNow()
+	if len(st.Dumps) != 2 || st.Dumps[1].ServerCommit != head {
+		t.Fatalf("the next dump is %+v, want it at the fix's server commit %s; the campaign ended with %v and printed:\n%s", st.Dumps, head, err, &tc.out)
+	}
+	for _, cp := range st.Dumps[1].Copies {
+		rc := cp.Recall
+		if rc == nil || rc.Passed == nil || !*rc.Passed || rc.ServerCommit != head {
+			t.Errorf("dump 2's copy %s's check is %+v, want one that passed at %s", cp.Key, cp.Recall, head)
+			continue
+		}
+	}
+	for _, shape := range cp.Shapes {
+		if !slices.ContainsFunc(st.Jobs, func(j *campaignJob) bool {
+			return j.Role == campaignRoleShape && j.Dump == 2 && j.Shape == shape && j.Kind == shapeKindFirst && j.Judged
+		}) {
+			t.Errorf("no first run of %s, which the fixed copy serves, was judged on dump 2, at the fix's server commit", shape)
+		}
+	}
+	if err != nil || st.Outcome == nil || st.Outcome.Named == "" {
+		t.Errorf("the campaign at the fix's server commit ended with %v and the outcome %+v, want a named shape; it printed:\n%s", err, st.Outcome, &tc.out)
 	}
 }

@@ -10,8 +10,6 @@ import (
 	"strings"
 	"testing"
 	"time"
-
-	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // A missed recall check ends its dump; the next dump runs only at a new head, and only at one whose
@@ -229,96 +227,6 @@ func TestCampaignRefusesACheckWithoutItsCopysFrozenAt(t *testing.T) {
 	}
 }
 
-// The Go test is built once at the dump's server commit and its own files' version for the recall
-// pod's architecture, under the build lock, and run as the check with its DSN alone, its test's name
-// and the given time, and its inputs in its env under their names in capitals with CB_RECALL_.
-func TestCampaignBuildsTheGoTestAtTheServerCommitAndRunsItAlone(t *testing.T) {
-	tc := newTestGoTestCampaign(t, nil, testGoTestServer)
-	if err := tc.run(tc.start...); err != nil {
-		t.Fatalf("the campaign ended with %v; it printed:\n%s", err, &tc.out)
-	}
-	st := tc.stateNow()
-	v := st.RecallVersions[0]
-	binary := filepath.Join(tc.state, "inputs", "recall-"+testGoTestServer+"-"+v.Hash[:12]+"-arm64.test")
-	if want := [][]string{{st.Config.Repo, testGoTestServer, testGoTestServer, strings.Join(campaignRecallTestFiles, ","), "github.com/sjawhar/envoy/internal/dispatch/api", "arm64",
-		st.Config.RecallBuildLock, binary}}; !slices.EqualFunc(tc.tools.builds, want, slices.Equal) {
-		t.Errorf("the check's test was built %v, want once %v", tc.tools.builds, want)
-	}
-	for _, cp := range st.Dumps[0].Copies {
-		args := tc.cluster.jobs[cp.Recall.Attempts[0].Job].args
-		env := checkArgs(args, "--check-env")
-		if argAfter(args, "--check-binary") != binary || argAfter(args, "--check-commit") != testGoTestServer || argAfter(args, "--check-dsn-env") != campaignGoTestDSNEnv ||
-			!slices.Equal(checkArgs(args, "--check-arg"), []string{"-test.run=^(" + testGoTestName + ")$", "-test.timeout=1200s", "-test.v"}) ||
-			slices.Contains(args, "--command-file") || !slices.Contains(env, "CB_RECALL_NEIGHBOUR_PREFIX=example_neighbour_") ||
-			!slices.Contains(env, "CB_RECALL_HEAD_SHA="+testGoTestServer) || !slices.Contains(env, "CB_RECALL_MAIN_SHA="+testBaseCommit) || !slices.Contains(env, "COPY_MULTIPLE=10") ||
-			!slices.Contains(env, "CB_RECALL_ISSUE_L=3000") || !slices.Contains(env, "CB_RECALL_FROZEN_AT="+cp.FrozenAt.UTC().Format(time.RFC3339Nano)) ||
-			!slices.Equal(checkInputNames(args), recallVersionInputs(true, v)) {
-			t.Errorf("the copy %s's check took %q, want the binary built at %s with its DSN alone, its test and the given time", cp.Key, args, testGoTestServer)
-		}
-		for _, kv := range []string{"CB_RECALL_DOCUMENT_T=3000", "CB_RECALL_DOCUMENT_CAP=3000", "CB_RECALL_DOCUMENT_R=3000",
-			"CB_RECALL_COMMENT_T=3000", "CB_RECALL_COMMENT_CAP=3000", "CB_RECALL_COMMENT_R=3000"} {
-			if !slices.Contains(env, kv) {
-				t.Errorf("the copy %s's check took the env %q, want %s, the server build's value", cp.Key, env, kv)
-			}
-		}
-		if len(env) != 36 {
-			t.Errorf("the copy %s's check took %d env variables %q, want 36: the check's five, its DSN's apart, HEAD_SHA and MAIN_SHA after CB_RECALL_, and the 29 -v names after it", cp.Key, len(env), env)
-		}
-	}
-}
-
-// A recall check of a test binary is cluster.sh recall run in the issue pod, under the run name, with
-// the loadtest image and the harness loadgen; its record and log are read from its CLUSTER_ROOT, and
-// a cluster.sh that exits non-zero ends the check failed, naming the exit.
-func TestCampaignRunsABinaryCheckThroughClusterShRecallInThePod(t *testing.T) {
-	dir := t.TempDir()
-	script := filepath.Join(dir, "cluster.sh")
-	if err := os.WriteFile(script, []byte(`#!/bin/bash
-printf '%s\n' "$@" >"$LOADTEST_CLUSTER_ROOT.args"
-d=$LOADTEST_CLUSTER_ROOT/recall/$LOADTEST_RUN_NAME-recall-0a0b0c0d
-mkdir -p "$d"
-printf '{"outcome": "pass", "loadgen": "%s"}\n' "$LOADTEST_CLUSTER_LOADGEN" >"$d/recall.json"
-echo "V|pass" >"$d/recall.log"
-[ "${FAKE_EXIT:-0}" = 0 ] || echo "recall: the check did not run"
-exit "${FAKE_EXIT:-0}"
-`), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	k := kubeCampaignCluster{cfg: campaignConfig{ClusterSh: script, Image: "example.invalid/loadtest" + testDigest, HarnessLoadgen: "/example/loadgen"}, dir: dir}
-	args := []string{campaignRoleRecall, "--namespace", "example-namespace", "--instance", "example-scratch-x", "--check-binary", "/example/recall.test"}
-	await := func(name string) campaignJobStatus {
-		return testwait.Until(t, "cluster.sh recall of "+name+" to end", func() (campaignJobStatus, bool) {
-			s, err := k.Status(context.Background(), name)
-			if err != nil {
-				t.Fatal(err)
-			}
-			return s, s.State != jobRunning
-		})
-	}
-	if err := k.Create(context.Background(), "c1a2c-0a1b2c3d-rc1", args); err != nil {
-		t.Fatal(err)
-	}
-	if s := await("c1a2c-0a1b2c3d-rc1"); s.State != jobSucceeded {
-		t.Errorf("cluster.sh recall that exited 0 ended %+v", s)
-	}
-	out := t.TempDir()
-	if err := k.Fetch(context.Background(), "c1a2c-0a1b2c3d-rc1", time.Time{}, time.Time{}, out); err != nil {
-		t.Fatal(err)
-	}
-	rec, _ := os.ReadFile(filepath.Join(out, campaignRecallFile))
-	given, _ := os.ReadFile(filepath.Join(k.recallDir("c1a2c-0a1b2c3d-rc1"), "root.args"))
-	if !strings.Contains(string(rec), `"loadgen": "/example/loadgen"`) || !strings.HasSuffix(string(given), "--name\nc1a2c-0a1b2c3d-rc1\n--image\nexample.invalid/loadtest"+testDigest+"\n") {
-		t.Errorf("cluster.sh recall ran with %q and gave the record %q, want the check's args, its run name and image, and the harness loadgen", given, rec)
-	}
-	t.Setenv("FAKE_EXIT", "1")
-	if err := k.Create(context.Background(), "c1a2c-0a1b2c3d-rc2", args); err != nil {
-		t.Fatal(err)
-	}
-	if s := await("c1a2c-0a1b2c3d-rc2"); s.State != jobFailed || !strings.Contains(s.Reason, "exited 1: recall: the check did not run") {
-		t.Errorf("cluster.sh recall that exited 1 ended %+v, want failed naming its exit and last line", s)
-	}
-}
-
 // The dry run runs the check through its route on its copies, at the head's depths where they are
 // mapped, else at none, the command's defaults, saying which; its records gate no verdict, so an
 // invalid or no_proof check on the seed fails nothing. A check with no result (a non-zero exit, no V
@@ -485,42 +393,6 @@ func TestCampaignAppliesTheDecisionOnACheckThatHadNoProof(t *testing.T) {
 	if rc.Passed == nil || !*rc.Passed || rc.Held != "" || len(rc.Attempts) != 1 || !strings.Contains(string(b), `"decided_by": "`+ref+`"`) ||
 		!strings.Contains(string(b), `"outcome": "pass"`) || !strings.Contains(string(b), `"verdict": "no_proof"`) {
 		t.Errorf("after the decision the check is %+v with the record %s, want it passed by the decision, recorded with its reference", rc, b)
-	}
-}
-
-// A raise's commit runs the Go test version it carries: test files that changed there, taking the
-// same inputs, run from then on with no dry run of their own, each attempt bounded at the time posted
-// with the raise and 30 minutes.
-func TestCampaignRunsTheGoTestVersionARaisesCommitCarries(t *testing.T) {
-	tc := newTestGoTestCampaign(t, map[string][]string{"recall/prepared": {"recall-miss"}}, testGoTestServer)
-	var exit exitStatusError
-	if err := tc.run(tc.start...); !errors.As(err, &exit) || exit.status != campaignExitNextDump {
-		t.Fatalf("the campaign ended with %v, want the next dump to owe the rest; it printed:\n%s", err, &tc.out)
-	}
-	const head = "fedcba9876543210fedcba9876543210fedcba98"
-	tc.tools.depths[head] = 4000
-	tc.tools.testFiles[head] = maps.Clone(testRecallTestFiles)
-	tc.tools.testFiles[head][campaignRecallTestFiles[1]+"queries.json"] = "[\"a deeper query\"]\n"
-	snapshot := tc.clock.now().Truncate(time.Second)
-	err := tc.run("-state", tc.state, "-resume", "-dump-bucket", "example-dumps", "-dump-prefix", "dumps/"+snapshot.Format(time.RFC3339)+"/",
-		"-dump-snapshot", snapshot.Format(time.RFC3339), "-server-commit", head, "-base-commit", testBaseCommit, "-dispatch-image", "example.invalid/envoy-next"+testDigest,
-		"-recall-version-time", "1h")
-	st := tc.stateNow()
-	if len(st.RecallVersions) != 2 || st.RecallVersions[1].Commit != head || len(st.RecallVersions[1].Unproven) != 0 {
-		t.Fatalf("the campaign keeps the versions %+v, want the test's files at the raise's commit %s after the first; it ended with %v and printed:\n%s", st.RecallVersions, head, err, &tc.out)
-	}
-	v := st.RecallVersions[1]
-	binary := filepath.Join(tc.state, "inputs", "recall-"+head+"-"+v.Hash[:12]+"-arm64.test")
-	for _, cp := range st.Dumps[1].Copies {
-		a := cp.Recall.Attempts[0]
-		if args := tc.cluster.jobs[a.Job].args; a.Version != v.Hash || argAfter(args, "--check-binary") != binary || argAfter(args, "--deadline") != "5400s" ||
-			!slices.Contains(checkArgs(args, "--check-arg"), "-test.timeout=3600s") {
-			t.Errorf("dump 2's copy %s's check ran %s (%q) bounded at %q, want the raise's version %s built as %s, bounded at its hour and 30 minutes", cp.Key, a.Version,
-				argAfter(args, "--check-binary"), argAfter(args, "--deadline"), v.Hash, binary)
-		}
-	}
-	if err != nil || st.Outcome == nil || st.Outcome.Named == "" {
-		t.Errorf("the campaign at the raise ended with %v and the outcome %+v, want a named shape; it printed:\n%s", err, st.Outcome, &tc.out)
 	}
 }
 

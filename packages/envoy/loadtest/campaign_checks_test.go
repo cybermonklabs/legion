@@ -60,20 +60,12 @@ func TestCampaignHoldsACopysRunsWhoseCheckHoldsThem(t *testing.T) {
 func TestCampaignHoldsACheckThatExitsNamingAnInputUntilTheInputIsCorrected(t *testing.T) {
 	for _, c := range []struct {
 		name, outcome string
-		goTest        bool
 	}{
-		{"the command's refusal before any read", "recall-input-fault", false},
-		{"the command's refusal after its M line", "recall-refused-after-m", false},
-		{"the Go test's refusal in capitals", "recall-input-fault", true},
+		{"the command's refusal before any read", "recall-input-fault"},
+		{"the command's refusal after its M line", "recall-refused-after-m"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			outcomes := map[string][]string{"recall/prepared": {c.outcome}}
-			var tc *testCampaign
-			if c.goTest {
-				tc = newTestGoTestCampaign(t, outcomes, testGoTestServer)
-			} else {
-				tc = newTestCampaign(t, outcomes)
-			}
+			tc := newTestCampaign(t, map[string][]string{"recall/prepared": {c.outcome}})
 			_ = tc.run(tc.start...)
 			cp := copyOfState(tc.stateNow(), 1, tableCopyPrepared)
 			b, _ := os.ReadFile(cp.Recall.File)

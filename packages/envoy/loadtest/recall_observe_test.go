@@ -317,3 +317,130 @@ func TestRecallObserveBuildLockCancellationAndRelease(t *testing.T) {
 	}
 	released()
 }
+
+type runSessionsFake struct {
+	calls      []string
+	found      []recallObserveBackend
+	foundErr   error
+	activities []*recallObserveBackend
+}
+
+func (f *runSessionsFake) tagged(_ context.Context, target recallBackendTarget, application string) ([]recallObserveBackend, error) {
+	f.calls = append(f.calls, "tagged "+target.Instance+" "+application)
+	return f.found, f.foundErr
+}
+
+func (f *runSessionsFake) activity(_ context.Context, _ recallBackendTarget, _ recallObserveBackend) (*recallObserveBackend, error) {
+	f.calls = append(f.calls, "activity")
+	if len(f.activities) == 0 {
+		return nil, nil
+	}
+	next := f.activities[0]
+	f.activities = f.activities[1:]
+	return next, nil
+}
+
+func (f *runSessionsFake) signal(_ context.Context, _ recallBackendTarget, b recallObserveBackend, terminate bool) (bool, error) {
+	if b.PID != 42 || b.Application != "a56-run:4e65d3fbe8ad6535" || b.Database != "dispatch" || b.User != "scratch" {
+		return false, errors.New("signal outside the attempt's exact tagged backend")
+	}
+	f.calls = append(f.calls, map[bool]string{false: "cancel", true: "terminate"}[terminate])
+	return true, nil
+}
+
+func runSessionsRequest(t *testing.T, dir string, change func(*recallSessionsRequest)) string {
+	t.Helper()
+	r := recallSessionsRequest{Schema: "recall-sessions-request-v1", Attempt: "run-1", Application: "a56-run:4e65d3fbe8ad6535", Seconds: 300,
+		Target: recallBackendTarget{Instance: "scratch-host", Address: "192.0.2.1", ProductionAddress: "192.0.2.2", InstancePrefix: "scratch-", NeighbourPrefix: "nbr_"}}
+	if err := os.MkdirAll(filepath.Join(dir, "claim", "outcome"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if change != nil {
+		change(&r)
+	}
+	path := filepath.Join(dir, "recall.sessions")
+	if err := writeRecallDispositionJSON(path, r); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+func TestRecallSessionsConfirmsOnlyTheAttemptsTaggedBackends(t *testing.T) {
+	tagged := recallObserveBackend{PID: 42, BackendStart: time.Date(2026, 12, 27, 6, 0, 0, 0, time.UTC), Database: "dispatch", User: "scratch", Application: "a56-run:4e65d3fbe8ad6535"}
+	reused := tagged
+	reused.BackendStart = reused.BackendStart.Add(time.Second)
+	other := tagged
+	other.Application = "a56-run:0000000000000000"
+	for _, tc := range []struct {
+		name              string
+		fake              runSessionsFake
+		signals           []string
+		terminal, unknown int
+	}{
+		{name: "none"},
+		{name: "ended", fake: runSessionsFake{found: []recallObserveBackend{tagged}}, terminal: 1},
+		{name: "cancel", fake: runSessionsFake{found: []recallObserveBackend{tagged}, activities: []*recallObserveBackend{&tagged, &tagged, nil}}, signals: []string{"cancel"}, terminal: 1},
+		{name: "terminate", fake: runSessionsFake{found: []recallObserveBackend{tagged}, activities: []*recallObserveBackend{&tagged, &tagged, &tagged, &tagged, nil}},
+			signals: []string{"cancel", "terminate"}, terminal: 1},
+		{name: "running", fake: runSessionsFake{found: []recallObserveBackend{tagged}, activities: []*recallObserveBackend{&tagged, &tagged, &tagged, &tagged, &tagged}},
+			signals: []string{"cancel", "terminate"}, unknown: 1},
+		{name: "pid-reuse", fake: runSessionsFake{found: []recallObserveBackend{tagged}, activities: []*recallObserveBackend{&tagged, &reused}}, signals: nil, unknown: 1},
+		{name: "unreadable", fake: runSessionsFake{foundErr: errors.New("pg_stat_activity refused")}, unknown: 1},
+		{name: "other-tag", fake: runSessionsFake{found: []recallObserveBackend{other}}, unknown: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			request := runSessionsRequest(t, dir, nil)
+			private := filepath.Join(dir, "claim")
+			f := tc.fake
+			err := recallRunSessions(context.Background(), request, private, &f)
+			if (err != nil) != (tc.unknown != 0) {
+				t.Fatalf("the confirmation with %d unknown backends returned %v, want an error only while one is unknown", tc.unknown, err)
+			}
+			if len(f.calls) == 0 || f.calls[0] != "tagged scratch-host a56-run:4e65d3fbe8ad6535" {
+				t.Errorf("the confirmation read %q, want the attempt's tag on the guarded scratch instance first", f.calls)
+			}
+			var signals []string
+			for _, call := range f.calls {
+				if call == "cancel" || call == "terminate" {
+					signals = append(signals, call)
+				}
+			}
+			if !slices.Equal(signals, tc.signals) {
+				t.Errorf("the confirmation sent %q, want %q", signals, tc.signals)
+			}
+			var monitor recallObserveMonitor
+			if _, err := readRecallDispositionJSON(filepath.Join(private, "outcome", "monitor.json"), &monitor); err != nil {
+				t.Fatal(err)
+			}
+			if monitor.Schema != "recall-run-monitor-v1" || monitor.Attempt != "run-1" || monitor.Application != "a56-run:4e65d3fbe8ad6535" ||
+				monitor.Summary.Terminal != tc.terminal || monitor.Summary.Unknown != tc.unknown || monitor.LimitSeconds != 300 || monitor.EndedAt.Before(monitor.StartedAt) {
+				t.Errorf("the session receipt is %+v, want the attempt's tag with %d terminal and %d unknown backends within its 300 s bound", monitor, tc.terminal, tc.unknown)
+			}
+		})
+	}
+}
+
+func TestRecallSessionsRefusesARequestThatIsNotTheAttemptsTag(t *testing.T) {
+	for name, change := range map[string]func(*recallSessionsRequest){
+		"other-tag":  func(r *recallSessionsRequest) { r.Application = "a56-run:0000000000000000" },
+		"no-bound":   func(r *recallSessionsRequest) { r.Seconds = 0 },
+		"production": func(r *recallSessionsRequest) { r.Target.ProductionAddress = r.Target.Address },
+		"no-prefix":  func(r *recallSessionsRequest) { r.Target.Instance = "other-host" },
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			f := runSessionsFake{}
+			if err := recallRunSessions(context.Background(), runSessionsRequest(t, dir, change), filepath.Join(dir, "claim"), &f); err == nil || len(f.calls) != 0 {
+				t.Fatalf("a request %s was taken (%v) or read the server (%q)", name, err, f.calls)
+			}
+			if _, err := os.Stat(filepath.Join(dir, "claim", "outcome", "monitor.json")); !os.IsNotExist(err) {
+				t.Error("a refused request wrote a session receipt")
+			}
+		})
+	}
+	dir := t.TempDir()
+	if err := runRecallSessions([]string{"-request", runSessionsRequest(t, dir, nil), "-private", dir}); !errors.Is(err, errRecallCustody) {
+		t.Fatalf("an ordinary run of recall-sessions outside the writer returned %v, want the custody refusal", err)
+	}
+}

@@ -1262,6 +1262,28 @@ func TestShapesReportPostsTheColdGraphsAndPassLinesOfEachVoidOrLateRun(t *testin
 	}
 }
 
+func TestShapesReportKeepsEveryColdGraphKindAndBound(t *testing.T) {
+	dir := t.TempDir()
+	err := writeIndentedJSON(filepath.Join(dir, shapeGraphsWarmFile), map[string]any{
+		"graphs": []map[string]any{
+			{"graph": "public.one_issue", "kind": "issue", "kind_key": "issue", "bound": map[string]any{"bound": 5, "large_when": ">="}, "large": true, "walkable": false},
+			{"graph": "public.one_document", "kind": "document_block", "kind_key": "document", "bound": map[string]any{"bound": 3, "large_when": ">"}, "large": true, "walkable": false},
+			{"graph": "public.one_small", "kind": "ask_part", "large": false, "walkable": false},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cold, err := readStillCold(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(cold.Graphs) != 2 || cold.Graphs[1].Kind != "document_block" || cold.Graphs[1].KindKey != "document" ||
+		cold.Graphs[1].Bound == nil || *cold.Graphs[1].Bound != (meaningBound{Bound: 3, LargeWhen: ">"}) {
+		t.Fatalf("still cold = %+v, want each graph and its kind's bound", cold)
+	}
+}
+
 func TestShapesReportPostsTheColdGraphsAndPrewarmLogOfTheStepThatWasVoidOrLate(t *testing.T) {
 	line := func(at string) string {
 		return `dispatch-0: {"time":"` + at + `","level":"INFO","msg":"` + prewarmStartMessage + `"}`

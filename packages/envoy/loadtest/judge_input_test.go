@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"math"
@@ -601,6 +602,58 @@ func TestJudgeInputCarriesTheMeaningGraphsReadings(t *testing.T) {
 	}
 	if m := measureByID(t, runJudgeMeasures(in), "void.search.graph_not_walkable"); m.State != measureUnmeasured || m.Reason == "" {
 		t.Errorf("void.search.graph_not_walkable with no reading is %+v, want it unmeasured with why", m)
+	}
+}
+
+func TestJudgeInputKeepsEachGraphKindAndBound(t *testing.T) {
+	dir := judgeInputFixture(t)
+	path := filepath.Join(dir, pgStatementsFileName)
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var statements map[string]any
+	if err := json.Unmarshal(raw, &statements); err != nil {
+		t.Fatal(err)
+	}
+	reading := map[string]any{
+		"bounds": map[string]any{"issue": map[string]any{"bound": 5, "large_when": ">="}, "ask_part": map[string]any{"bound": 9, "large_when": ">="}},
+		"graphs": []map[string]any{
+			{"graph": "public.shared_issue", "kind": "issue", "kind_key": "issue", "bound": map[string]any{"bound": 5, "large_when": ">="},
+				"predicate": "(kind = 'issue'::text)", "column": "embedding_prefix", "copies": map[string]int64{"issue": 6}, "walkable": true},
+			{"graph": "public.shared_ask", "kind": "ask_part", "kind_key": "ask", "bound": map[string]any{"bound": 9, "large_when": ">="},
+				"predicate": "(kind = 'ask_part'::text)", "column": "embedding_prefix", "copies": map[string]int64{"issue": 6, "ask_part": 6}, "walkable": false},
+		},
+	}
+	statements["meaning_graphs"] = map[string]any{"start": reading, "end": reading}
+	writeJudgeStepJSON(t, dir, pgStatementsFileName, statements)
+	j := readAssembledInput(t, dir)
+	out, err := json.Marshal(j.MeaningGraphs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Contains(out, []byte(`"kind":"ask_part"`)) || !bytes.Contains(out, []byte(`"kind_key":"ask"`)) ||
+		j.MeaningGraphs.End.Graphs[1].Bound == nil || *j.MeaningGraphs.End.Graphs[1].Bound != (meaningBound{Bound: 9, LargeWhen: ">="}) {
+		t.Fatalf("judge input lost graph identity or bound: %s", out)
+	}
+	in, _, err := readJudgeInput(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m := graphNotWalkableMeasure(in.MeaningGraphs, ""); m.State != measurePass {
+		t.Fatalf("the small ask graph inherited issue's large count: %+v", m)
+	}
+	reading["graphs"].([]map[string]any)[1]["kind"] = "unknown"
+	reading["graphs"].([]map[string]any)[1]["unmeasured"] = "predicate matches no kind"
+	statements["meaning_graphs"] = map[string]any{"start": reading, "end": reading}
+	writeJudgeStepJSON(t, dir, pgStatementsFileName, statements)
+	_ = readAssembledInput(t, dir)
+	in, _, err = readJudgeInput(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m := graphNotWalkableMeasure(in.MeaningGraphs, ""); m.State != measureUnmeasured || !strings.Contains(m.Reason, "unknown") {
+		t.Fatalf("an unknown kind was guessed: %+v", m)
 	}
 }
 

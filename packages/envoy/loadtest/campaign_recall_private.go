@@ -30,23 +30,42 @@ type recallCollectedFile struct {
 }
 
 type campaignRecallReceipt struct {
-	Claim          string                `json:"claim"`
-	Absent         bool                  `json:"absent,omitempty"`
-	Bytes          int64                 `json:"bytes"`
-	SHA256         string                `json:"sha256,omitempty"`
-	Rows           int                   `json:"rows"`
-	Full           bool                  `json:"full,omitempty"`
-	Truncated      bool                  `json:"truncated,omitempty"`
-	OverAllowance  bool                  `json:"over_allowance,omitempty"`
-	Identity       bool                  `json:"identity_verified"`
-	ContentVersion string                `json:"content_version,omitempty"`
-	FileVersion    string                `json:"file_version,omitempty"`
-	BinarySHA256   string                `json:"binary_sha256,omitempty"`
-	SourceFiles    map[string]string     `json:"source_files,omitempty"`
-	Files          []recallCollectedFile `json:"files"`
-	CollectedAt    time.Time             `json:"collected_at"`
-	Retention      string                `json:"retention"`
+	Claim             string                 `json:"claim"`
+	Absent            bool                   `json:"absent,omitempty"`
+	Bytes             int64                  `json:"bytes"`
+	SHA256            string                 `json:"sha256,omitempty"`
+	Rows              int                    `json:"rows"`
+	Full              bool                   `json:"full,omitempty"`
+	Truncated         bool                   `json:"truncated,omitempty"`
+	OverAllowance     bool                   `json:"over_allowance,omitempty"`
+	Identity          bool                   `json:"identity_verified"`
+	ContentVersion    string                 `json:"content_version,omitempty"`
+	FileVersion       string                 `json:"file_version,omitempty"`
+	BinarySHA256      string                 `json:"binary_sha256,omitempty"`
+	SourceFiles       map[string]string      `json:"source_files,omitempty"`
+	Files             []recallCollectedFile  `json:"files"`
+	CollectedAt       time.Time              `json:"collected_at"`
+	CollectionSeconds float64                `json:"collection_seconds"`
+	Units             *recallUnitReceipt     `json:"units,omitempty"`
+	Sessions          *recallSessionsReceipt `json:"sessions,omitempty"`
+	Retention         string                 `json:"retention"`
 }
+
+type recallSessionsReceipt struct {
+	Application  string  `json:"application"`
+	Confirmed    bool    `json:"confirmed"`
+	Matched      int     `json:"matched"`
+	Terminal     int     `json:"terminal"`
+	Unknown      int     `json:"unknown"`
+	Seconds      float64 `json:"seconds"`
+	LimitSeconds float64 `json:"limit_seconds"`
+	Reason       string  `json:"reason,omitempty"`
+}
+
+const (
+	recallCollectBound   = 15 * time.Minute
+	recallCollectCleanup = 30 * time.Second
+)
 
 func (r campaignRecallReceipt) qualifies() bool {
 	return !r.Absent && !r.Full && !r.Truncated && !r.OverAllowance && r.Identity
@@ -88,7 +107,8 @@ func (k kubeCampaignCluster) collectRecall(ctx context.Context, claim, dst strin
 	if err := privateRecallOutsideRepo(dst, k.cfg.Repo); err != nil {
 		return r, err
 	}
-	ctx, cancel := context.WithTimeout(ctx, 15*time.Minute)
+	began := time.Now()
+	ctx, cancel := context.WithTimeout(ctx, recallCollectBound)
 	defer cancel()
 	if err := os.MkdirAll(dst, 0o700); err != nil {
 		return r, err
@@ -110,7 +130,7 @@ func (k kubeCampaignCluster) collectRecall(ctx context.Context, claim, dst strin
 		return r, fmt.Errorf("creating the read-only recall collector: %w", err)
 	}
 	defer func() {
-		cleanup, done := context.WithTimeout(context.Background(), 30*time.Second)
+		cleanup, done := context.WithTimeout(context.Background(), recallCollectCleanup)
 		defer done()
 		_, _ = k.kubectl(cleanup, "delete", "pod", pod, "--ignore-not-found", "--wait=false")
 	}()
@@ -162,6 +182,7 @@ func (k kubeCampaignCluster) collectRecall(ctx context.Context, claim, dst strin
 		r.Rows, r.Truncated = rows, truncated
 	}
 	r.CollectedAt = time.Now().UTC()
+	r.CollectionSeconds = r.CollectedAt.Sub(began).Seconds()
 	return r, nil
 }
 
@@ -354,6 +375,12 @@ func (c *campaign) collectRecallAttempt(ctx context.Context, j *campaignJob) err
 		ended, endErr := recallOutcomeTime(dst, "ended")
 		receipt.Identity = receipt.Identity && startErr == nil && endErr == nil && !ended.Before(started) && recallCompleted(dst, identity.Version)
 	}
+	if _, launched := actual["outcome/monitor.json"]; launched {
+		receipt.Sessions = recallSessionsFromCollection(dst, j.Name)
+	}
+	if version != nil {
+		receipt.Units = recallStoppedUnits(dst, version.ContentVersion)
+	}
 	if k, ok := c.kube.(kubeCampaignCluster); ok {
 		if err := k.reconstructRecall(ctx, j, dst); err != nil {
 			return fmt.Errorf("%w: reconstructing claim %s outcome failed: %v", errCampaignWaits, claim, err)
@@ -368,6 +395,46 @@ func recallOutcomeTime(dir, name string) (time.Time, error) {
 		return time.Time{}, err
 	}
 	return time.Parse(time.RFC3339, strings.TrimSpace(string(data)))
+}
+
+func recallSessionsFromCollection(dir, attempt string) *recallSessionsReceipt {
+	s := &recallSessionsReceipt{Application: recallRunApplication(attempt)}
+	var m recallObserveMonitor
+	if _, err := readRecallDispositionJSON(filepath.Join(dir, "outcome", "monitor.json"), &m); err != nil || m.Schema != recallRunMonitorSchema {
+		s.Reason = "the writer recorded the tag but left no session receipt"
+		return s
+	}
+	if m.Attempt != attempt || m.Application != s.Application || m.Summary.Schema != recallRunMonitorSchema || m.Summary.Attempt != attempt ||
+		m.StartedAt.IsZero() || m.EndedAt.Before(m.StartedAt) || m.Summary.Terminal < 0 || m.Summary.Unknown < 0 {
+		s.Reason = "the session receipt belongs to another attempt or tag"
+		return s
+	}
+	terminal, unknown := 0, 0
+	for _, b := range m.Backends {
+		switch {
+		case b.Backend.Application != s.Application:
+			s.Reason = "the session receipt names a backend of another tag"
+			return s
+		case b.State == "terminal":
+			terminal++
+		case b.State == "unknown":
+			unknown++
+		default:
+			s.Reason = "the session receipt holds an invalid backend state"
+			return s
+		}
+	}
+	if terminal != m.Summary.Terminal || unknown > m.Summary.Unknown {
+		s.Reason = "the session receipt's summary differs from its backends"
+		return s
+	}
+	s.Matched, s.Terminal, s.Unknown = len(m.Backends), m.Summary.Terminal, m.Summary.Unknown
+	s.Seconds, s.LimitSeconds = m.EndedAt.Sub(m.StartedAt).Seconds(), m.LimitSeconds
+	s.Confirmed = s.Unknown == 0
+	if !s.Confirmed {
+		s.Reason = fmt.Sprintf("%d of the check's tagged sessions are still running or were not read", s.Unknown)
+	}
+	return s
 }
 
 func recallCompleted(dir, version string) bool {
@@ -420,4 +487,126 @@ func recallPublicReceipt(rec map[string]json.RawMessage, receipt campaignRecallR
 		rec["evidence"] = data
 	}
 	return err
+}
+
+type recallUnitReceipt struct {
+	Check   string            `json:"check"`
+	States  map[string]string `json:"states"`
+	Counts  map[string]int    `json:"counts"`
+	Missing int               `json:"missing_records"`
+}
+
+var recallRunUnit = regexp.MustCompile(`^(connections|setup|exact_references|negative_controls|isolated_diagnostics|report|(issue|ask|message|document|comment)_[A-Za-z0-9_]{1,240}_(every|one)_[0-9]+)$`)
+
+func recallUnitState(state string) bool {
+	return observationOneOf(state, "completed", "incomplete", "unstarted", "refused")
+}
+
+func retainRecallUnit(states map[string]string, id, state string) {
+	if !recallRunUnit.MatchString(id) {
+		return
+	}
+	if old, found := states[id]; found && old != state {
+		state = "conflicting"
+	}
+	states[id] = state
+}
+
+func recallLines(path string, want func([]byte) bool, each func([]byte)) error {
+	file, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	defer file.Close()
+	reader := bufio.NewReaderSize(file, 64*1024)
+	var line []byte
+	first, keep := true, false
+	for {
+		chunk, err := reader.ReadSlice('\n')
+		if first {
+			keep = want(chunk)
+		}
+		if keep && len(line)+len(chunk) > 16<<20 {
+			keep, line = false, line[:0]
+		} else if keep {
+			line = append(line, chunk...)
+		}
+		if first = err != bufio.ErrBufferFull; !first {
+			continue
+		}
+		if keep {
+			each(bytes.TrimSuffix(line, []byte("\n")))
+		}
+		line = line[:0]
+		if err == io.EOF {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+	}
+}
+
+func recallStoppedUnits(dir, version string) *recallUnitReceipt {
+	stdout := map[string]string{}
+	verdicts := 0
+	_ = recallLines(filepath.Join(dir, "outcome", "stdout"), func([]byte) bool { return true }, func(line []byte) {
+		if bytes.HasPrefix(line, []byte("V|")) {
+			verdicts++
+		}
+		fields := strings.Split(string(line), "|")
+		if len(fields) == 12 && fields[0] == "O" && fields[1] == "unit" && fields[4] == "rank" && fields[6] == "state" && fields[8] == "seconds" && fields[10] == "reason" {
+			retainRecallUnit(stdout, fields[2], fields[7])
+		}
+	})
+	exit, _ := os.ReadFile(filepath.Join(dir, "outcome", "exit"))
+	if strings.TrimSpace(string(exit)) == "0" && verdicts == 1 {
+		return nil
+	}
+	records, manifest := map[string]string{}, map[string]string{}
+	_ = recallLines(filepath.Join(dir, "output", "evidence.jsonl"), func(line []byte) bool {
+		return bytes.HasPrefix(line, []byte(`{"kind":"unit",`)) || bytes.HasPrefix(line, []byte(`{"kind":"manifest",`))
+	}, func(line []byte) {
+		var row struct {
+			Kind  string `json:"kind"`
+			Value struct {
+				ID      string `json:"id"`
+				State   string `json:"state"`
+				Version string `json:"version"`
+				Units   []struct {
+					ID    string `json:"id"`
+					State string `json:"state"`
+				} `json:"units"`
+			} `json:"value"`
+		}
+		if json.Unmarshal(line, &row) != nil {
+			return
+		}
+		if row.Kind == "unit" {
+			retainRecallUnit(records, row.Value.ID, row.Value.State)
+		} else if row.Value.Version == version {
+			for _, unit := range row.Value.Units {
+				retainRecallUnit(manifest, unit.ID, unit.State)
+			}
+		}
+	})
+	r := &recallUnitReceipt{Check: "incomplete", States: map[string]string{}, Counts: map[string]int{}}
+	for _, source := range []map[string]string{stdout, records, manifest} {
+		for id := range source {
+			r.States[id] = "incomplete"
+		}
+	}
+	for id := range r.States {
+		public, printed := stdout[id]
+		private, recorded := records[id]
+		listed, inManifest := manifest[id]
+		if printed && recorded && public == private && recallUnitState(public) && (!inManifest || listed == public) {
+			r.States[id] = public
+		}
+		if !printed || !recorded {
+			r.Missing++
+		}
+		r.Counts[r.States[id]]++
+	}
+	return r
 }

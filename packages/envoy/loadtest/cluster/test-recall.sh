@@ -29,6 +29,7 @@ case $1 in
       jq -e '.spec.backoffLimit == 0 and .spec.activeDeadlineSeconds == 60
         and .spec.template.spec.automountServiceAccountToken == false
         and .spec.template.spec.containers[0].resources.limits == {cpu:"1", memory:"2Gi", "ephemeral-storage":"1Gi"}' <<<"$doc" >/dev/null
+      printf '%s\n' "$doc" >"$RECALL_FAKE_ROOT/writer.json"
       printf '%s\n' "$name" >"$RECALL_FAKE_ROOT/writer"
     fi
     ;;
@@ -127,7 +128,8 @@ EOF
     --check-stage "$stage" --check-commit "$head" --check-dsn-env CB_RECALL_COPY_DSN --check-claim "$claim" --check-claim-bytes 32212254720
     --check-version "$version" --check-file-version "$file_version" --check-binary-sha "$binary_sha" "${inputs[@]}"
     --check-env "CB_RECALL_MAIN_SHA=$main" --check-env "CB_RECALL_HEAD_SHA=$head" --check-env CB_RECALL_COPY_MULTIPLE=1
-    --check-env CB_RECALL_OUT=/work/recall-private/output --check-env "CB_RECALL_FILES=$source_dir" --check-env "CB_RECALL_BINARY_SHA256=$binary_sha")
+    --check-env CB_RECALL_OUT=/work/recall-private/output --check-env "CB_RECALL_FILES=$source_dir" --check-env "CB_RECALL_BINARY_SHA256=$binary_sha"
+    --check-env CB_RECALL_PROD_ADDRESS=192.0.2.9 --check-env CB_RECALL_INSTANCE_PREFIX=prepared- --check-env CB_RECALL_NEIGHBOUR_PREFIX=nbr_ --check-sessions 5m)
   for scenario in success nonzero no-exit logs-failed annotation-failed m-version e-version e-exit large-protocol limit; do
     export RECALL_FAKE_ROOT=$root/$scenario LOADTEST_CLUSTER_ROOT=$tmp/prepared-local-$scenario
     export RECALL_FAKE_EXIT=0 RECALL_FAKE_NO_EXIT= RECALL_FAKE_LOG_FAIL=
@@ -154,13 +156,15 @@ EOF
         ;;
       limit)
         export RECALL_FAKE_EXIT=5
-        limit_args=(--check-limit 4h --check-stop 10m)
-        printf 'M|head|%s|main|%s|multiple|1|version|%s\nU|issue|case_1|every|1.0|0.5|0.0\nU|issue|case_2|every|1.0|0.5|0.0\nLIMIT|seconds|14400|elapsed|14412|stop_seconds|600|stop_elapsed|12|stopped|1|units|2\n' "$head" "$main" "$version" >"$RECALL_FAKE_ROOT/protocol"
+        limit_args=(--check-limit 4h --check-stop 60s)
+        printf 'M|head|%s|main|%s|multiple|1|version|%s\nU|issue|case_1|every|1.0|0.5|0.0\nU|issue|case_2|every|1.0|0.5|0.0\nLIMIT|seconds|14400|elapsed|14412|stop_seconds|60|stop_elapsed|12|stopped|1|units|2\n' "$head" "$main" "$version" >"$RECALL_FAKE_ROOT/protocol"
         ;;
     esac
     run_cluster "${args[@]}" ${limit_args[@]+"${limit_args[@]}"}
+    jq -e '.spec.template.spec.terminationGracePeriodSeconds >= 90' "$RECALL_FAKE_ROOT/writer.json" >/dev/null ||
+      fail "the prepared writer's pod gives the check $(jq -r '.spec.template.spec.terminationGracePeriodSeconds' "$RECALL_FAKE_ROOT/writer.json") s after its SIGTERM, under the 90 s it needs before SIGKILL"
     if [ "$scenario" = limit ]; then
-      jq -e '.data["recall.limit"] == "14400 600\n"' "$RECALL_FAKE_ROOT/ConfigMap.$run-recall-command" >/dev/null ||
+      jq -e '.data["recall.limit"] == "14400 60\n"' "$RECALL_FAKE_ROOT/ConfigMap.$run-recall-command" >/dev/null ||
         fail 'prepared recall did not carry --check-limit and --check-stop to the writer in seconds'
       jq -e '.data["recall.env"] | contains("14400") | not' "$RECALL_FAKE_ROOT/ConfigMap.$run-recall-command" >/dev/null ||
         fail "the writer's limit entered the check's own environment"
@@ -168,6 +172,11 @@ EOF
       jq -e '.data | has("recall.limit") | not' "$RECALL_FAKE_ROOT/ConfigMap.$run-recall-command" >/dev/null ||
         fail 'prepared recall gave a limit to a writer given none'
     fi
+    jq -e --arg app "a56-run:$(printf '%s' "$run" | sha256sum | cut -c1-16)" '.data["recall.sessions"] | fromjson
+      == {schema: "recall-sessions-request-v1", attempt: "lt-prepared-rc1", application: $app, seconds: 300,
+        target: {instance: "prepared-instance", address: "192.0.2.1", production_address: "192.0.2.9", instance_prefix: "prepared-", neighbour_prefix: "nbr_"}}' \
+      "$RECALL_FAKE_ROOT/ConfigMap.$run-recall-command" >/dev/null ||
+      fail "prepared recall did not give its writer the attempt's session tag, scratch target and session bound: $(jq -c '.data["recall.sessions"]' "$RECALL_FAKE_ROOT/ConfigMap.$run-recall-command")"
     if [ "$scenario" = annotation-failed ]; then
       ((RC != 0)) && [ -f "$RECALL_FAKE_ROOT/Job.$run-recall" ] || fail 'failed receipt retention deleted its only terminal writer receipt'
       rm "$RECALL_FAKE_ROOT/annotate-fail"
@@ -193,7 +202,7 @@ EOF
     chmod 600 "$private_dir/outcome/stdout" "$private_dir/outcome/stderr"
     if [ "$scenario" = limit ]; then
       {
-        printf 'INT\n'
+        printf 'TERM\n'
         grep '^LIMIT|' "$RECALL_FAKE_ROOT/protocol"
       } >"$private_dir/outcome/signal"
       chmod 600 "$private_dir/outcome/signal"
@@ -207,7 +216,7 @@ EOF
       jq -e '.outcome == "pass" and .verdict == "pass" and .exit_status == 0 and .took_s == 7 and .terminal.job_uid == "writer-uid" and .terminal.pod_uid == "pod-uid"' "$got/recall.json" >/dev/null || fail "prepared $scenario lost actual terminal identity or protocol"
     elif [ "$scenario" = limit ]; then
       jq -e '.outcome == "incomplete_at_limit" and .verdict == null and .exit_status == 5
-        and .limit == {seconds: 14400, elapsed: 14412, stop_seconds: 600, stop_elapsed: 12, stopped: true, units: 2}' "$got/recall.json" >/dev/null ||
+        and .limit == {seconds: 14400, elapsed: 14412, stop_seconds: 60, stop_elapsed: 12, stopped: true, units: 2}' "$got/recall.json" >/dev/null ||
         fail "prepared recall did not record the check cancelled at its limit from the collected limit record: $(jq -c '{outcome, reason, limit}' "$got/recall.json")"
     else
       jq -e '.outcome == "no_result"' "$got/recall.json" >/dev/null || fail "prepared $scenario fabricated a qualifying result"
@@ -236,6 +245,17 @@ EOF
   run_cluster "${args[@]}" --check-limit 4h
   ((RC != 0)) && grep -q -- '--check-stop' "$tmp/out" && [ "$(grep -c '^create ' "$RECALL_FAKE_ROOT/events")" = "$before" ] ||
     fail "a --check-limit without --check-stop was taken or made an object: $(cat "$tmp/out")"
+  run_cluster "${args[@]}" --check-limit 4h --check-stop 59s
+  ((RC != 0)) && grep -q -- 'SIGKILL' "$tmp/out" && [ "$(grep -c '^create ' "$RECALL_FAKE_ROOT/events")" = "$before" ] ||
+    fail "a SIGKILL bound of 59 s after the check's SIGTERM was taken or made an object: $(cat "$tmp/out")"
+  local i
+  local -a unbounded=()
+  for ((i = 0; i < ${#args[@]}; i++)); do
+    if [ "${args[i]}" = --check-sessions ]; then i=$((i + 1)); else unbounded+=("${args[i]}"); fi
+  done
+  run_cluster "${unbounded[@]}"
+  ((RC != 0)) && grep -q -- '--check-sessions' "$tmp/out" && [ "$(grep -c '^create ' "$RECALL_FAKE_ROOT/events")" = "$before" ] ||
+    fail "a prepared writer with no session bound was taken or made an object: $(cat "$tmp/out")"
   got=$(
     # shellcheck source=packages/envoy/loadtest/cluster/cluster.sh disable=SC1091
     source "$cluster"

@@ -130,30 +130,6 @@ func TestCampaignRunsChecksOnTheControlHostOfADumpWithOnlySecondRuns(t *testing.
 	}
 }
 
-// A Go test campaign taken up at a raise whose commit leaves the test's own files unchanged keeps the
-// version its dry run proved: no new dry run, no wait, the check built at the raise's commit and run
-// on the next dump.
-func TestCampaignTakesAGoTestRaiseWithItsFilesUnchangedWithNoDryRun(t *testing.T) {
-	tc := newTestGoTestCampaign(t, map[string][]string{"recall/prepared": {"recall-miss"}}, testGoTestServer)
-	var exit exitStatusError
-	if err := tc.run(tc.start...); !errors.As(err, &exit) || exit.status != campaignExitNextDump {
-		t.Fatalf("the campaign ended with %v, want the next dump to owe the rest; it printed:\n%s", err, &tc.out)
-	}
-	const head = "fedcba9876543210fedcba9876543210fedcba98"
-	tc.tools.depths[head] = 4000
-	err := tc.run(testNextDump(tc, head)...)
-	st := tc.stateNow()
-	if err != nil || len(st.RecallVersions) != 1 || len(st.Dumps) != 2 {
-		t.Fatalf("the raise with the test's files unchanged ended with %v and the versions %+v, want the dry run's version kept and the next dump run; it printed:\n%s", err, st.RecallVersions, &tc.out)
-	}
-	for _, cp := range st.Dumps[1].Copies {
-		a := cp.Recall.Attempts[0]
-		if args := tc.cluster.jobs[a.Job].args; a.Version != st.RecallVersions[0].Hash || argAfter(args, "--check-commit") != head || cp.Recall.Passed == nil || !*cp.Recall.Passed {
-			t.Errorf("dump 2's copy %s's check ran %s at %q (%+v), want the dry run's version %s run at the raise's commit and passed", cp.Key, a.Version, argAfter(args, "--check-commit"), cp.Recall, st.RecallVersions[0].Hash)
-		}
-	}
-}
-
 // A check with no result posts its E and ERROR lines for the check's owner at once, whatever its end:
 // a non-zero exit, an M line naming another head, or no V line.
 func TestCampaignPostsANoResultChecksLinesForTheChecksOwnerAtOnce(t *testing.T) {

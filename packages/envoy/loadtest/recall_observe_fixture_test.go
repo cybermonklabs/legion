@@ -80,7 +80,7 @@ func (f *observationFakeCluster) phase(ctx context.Context, phase string, r *rec
 	return recallObserveEvent{}, nil
 }
 
-func (f *observationFakeCluster) activity(_ context.Context, _ recallObserveRequest, _ recallObserveBackend) (*recallObserveBackend, error) {
+func (f *observationFakeCluster) activity(_ context.Context, _ recallBackendTarget, _ recallObserveBackend) (*recallObserveBackend, error) {
 	f.calls = append(f.calls, "activity")
 	if f.activityErr != nil {
 		return nil, f.activityErr
@@ -93,7 +93,7 @@ func (f *observationFakeCluster) activity(_ context.Context, _ recallObserveRequ
 	return next, nil
 }
 
-func (f *observationFakeCluster) signal(_ context.Context, _ recallObserveRequest, b recallObserveBackend, terminate bool) (bool, error) {
+func (f *observationFakeCluster) signal(_ context.Context, _ recallBackendTarget, b recallObserveBackend, terminate bool) (bool, error) {
 	if b.PID != 42 || b.BackendStart.IsZero() || b.Database != "dispatch" || b.User != "scratch" || b.Application != "a56-observe:fixture:holder" {
 		return false, errors.New("unsafe signal")
 	}

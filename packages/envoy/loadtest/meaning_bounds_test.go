@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -350,11 +351,11 @@ func TestMeaningBoundsReadsEachKindsBound(t *testing.T) {
 		t.Errorf("the record is %+v, want commit %s and the comparison meaningSliceExact of %s", r, sha, meaningBoundsResidencyFile)
 	}
 	want := map[string]meaningBoundSource{
-		"issue":          {Key: "issue", Bound: 5100, LargeWhen: ">=", File: meaningBoundsKindsFile, Symbol: "MeaningGraphKinds[issue].ExactBound"},
-		"ask_part":       {Key: "ask", Bound: 6590, LargeWhen: ">=", File: meaningBoundsKindsFile, Symbol: "MeaningGraphKinds[ask].ExactBound"},
-		"message_block":  {Key: "message", Bound: 11669, LargeWhen: ">=", File: meaningBoundsKindsFile, Symbol: "MeaningGraphKinds[message].ExactBound"},
-		"document_block": {Key: "document", Bound: 10000, LargeWhen: ">", File: meaningBoundsKindsFile, Symbol: "MeaningGraphKinds[document].ExactBound"},
-		"comment_block":  {Key: "comment", Bound: 10000, LargeWhen: ">", File: meaningBoundsKindsFile, Symbol: "MeaningGraphKinds[comment].ExactBound"},
+		"issue":          {Key: "issue", Column: "embedding_prefix", Predicate: "kind = 'issue'", Bound: 5100, LargeWhen: ">=", File: meaningBoundsKindsFile, Symbol: "MeaningGraphKinds[issue].ExactBound"},
+		"ask_part":       {Key: "ask", Column: "embedding_prefix", Predicate: "kind = 'ask_part'", Bound: 6590, LargeWhen: ">=", File: meaningBoundsKindsFile, Symbol: "MeaningGraphKinds[ask].ExactBound"},
+		"message_block":  {Key: "message", Column: "embedding_prefix", Predicate: "kind = 'message_block'", Bound: 11669, LargeWhen: ">=", File: meaningBoundsKindsFile, Symbol: "MeaningGraphKinds[message].ExactBound"},
+		"document_block": {Key: "document", Column: "document_bits", Predicate: "", Bound: 10000, LargeWhen: ">", File: meaningBoundsKindsFile, Symbol: "MeaningGraphKinds[document].ExactBound"},
+		"comment_block":  {Key: "comment", Column: "comment_bits", Predicate: "", Bound: 10000, LargeWhen: ">", File: meaningBoundsKindsFile, Symbol: "MeaningGraphKinds[comment].ExactBound"},
 	}
 	for kind, w := range want {
 		if r.Bounds[kind] != w {
@@ -377,6 +378,47 @@ func TestMeaningBoundsReadsEachKindsBound(t *testing.T) {
 	}
 	if len(parsed) != len(r.Bounds) {
 		t.Errorf("the printed flag gives %v, the record %v", parsed, r.Bounds)
+	}
+	var source struct {
+		Bounds map[string]struct {
+			Key, Column, Predicate string
+		} `json:"bounds"`
+	}
+	if err := json.Unmarshal([]byte(record), &source); err != nil {
+		t.Fatal(err)
+	}
+	for kind, column := range map[string]string{"issue": "embedding_prefix", "ask_part": "embedding_prefix", "message_block": "embedding_prefix", "document_block": "document_bits", "comment_block": "comment_bits"} {
+		if source.Bounds[kind].Column != column {
+			t.Errorf("%s's source column = %q, want %s", kind, source.Bounds[kind].Column, column)
+		}
+	}
+	if source.Bounds["ask_part"].Predicate != "kind = 'ask_part'" || source.Bounds["document_block"].Predicate != "" {
+		t.Errorf("the kind predicates were not carried: %+v", source.Bounds)
+	}
+}
+
+func TestMeaningBoundsWritesTheGraphKindsRecord(t *testing.T) {
+	dir, commit := meaningStoreRepo(t)
+	sha := commit(meaningGraphKindsSource, meaningResidencySource)
+	path := filepath.Join(t.TempDir(), "graph-kinds.json")
+	out, err := meaningBoundsOutput(t, "-repo", dir, "-commit", sha, "-out", path)
+	if err != nil {
+		t.Fatalf("meaning-bounds -out: %v", err)
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, printed, _ := strings.Cut(out, "\n")
+	var saved, stdout any
+	if err := json.Unmarshal(raw, &saved); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal([]byte(printed), &stdout); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(saved, stdout) {
+		t.Fatalf("the carried graph-kind record differs from stdout: %s", raw)
 	}
 }
 
@@ -435,6 +477,8 @@ func TestMeaningBoundsRefusesAKindItCannotRead(t *testing.T) {
 		{"a kind listed twice", []string{"Key: \"ask\"", "Key: \"issue\""}, []string{"issue", "entries 1 and 2"}},
 		{"a VectorKind listed twice", []string{"VectorKind: \"ask_part\"", "VectorKind: \"issue\""}, []string{"MeaningGraphKinds[issue]", "MeaningGraphKinds[ask]", "VectorKind issue"}},
 		{"a Predicate of no string literal", []string{"Predicate: \"kind = 'message_block'\"", "Predicate: messagePredicate"}, []string{"MeaningGraphKinds[message]", "messagePredicate"}},
+		{"an entry with no Column", []string{"Column: \"document_bits\", ", ""}, []string{"MeaningGraphKinds[document]", "Column"}},
+		{"a Column of no string literal", []string{"Column: \"comment_bits\"", "Column: commentCol"}, []string{"MeaningGraphKinds[comment]", "commentCol"}},
 	} {
 		sha := commit(meaningEdited(t, meaningGraphKindsSource, tc.edits...), meaningResidencySource)
 		out, err := meaningBoundsOutput(t, "-repo", dir, "-commit", sha)

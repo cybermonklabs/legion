@@ -189,7 +189,7 @@ type pgStatsDB interface {
 	statIO(ctx context.Context, bytesSource string) ([]pgIOReading, error)
 	ioTiming(ctx context.Context) (bool, error)
 	relationSizes(ctx context.Context, names []string) ([]pgRelationSizeReading, error)
-	meaningGraphs(ctx context.Context, bounds map[string]meaningBound) (meaningGraphsReading, error)
+	meaningGraphs(ctx context.Context, kinds meaningGraphKinds) (meaningGraphsReading, error)
 	extensions(ctx context.Context) ([]pgExtension, error)
 	sharedBuffers(ctx context.Context) (int64, error)
 	activity(ctx context.Context) (pgActivitySample, error)
@@ -361,8 +361,8 @@ order by u.i`, names)
 	return out, rows.Err()
 }
 
-func (d *pgxStatsDB) meaningGraphs(ctx context.Context, bounds map[string]meaningBound) (meaningGraphsReading, error) {
-	return readMeaningGraphs(ctx, d.conn, bounds)
+func (d *pgxStatsDB) meaningGraphs(ctx context.Context, kinds meaningGraphKinds) (meaningGraphsReading, error) {
+	return readMeaningGraphs(ctx, d.conn, kinds)
 }
 
 func (d *pgxStatsDB) extensions(ctx context.Context) ([]pgExtension, error) {
@@ -586,7 +586,7 @@ type pgStatementsOptions struct {
 	windowStart      func() (time.Time, bool)
 	hotSet           []string
 	searchStatements []*regexp.Regexp
-	meaningGraphs    map[string]meaningBound
+	meaningGraphs    meaningGraphKinds
 	pg               string
 	counting         context.Context
 	queued           chan<- pgQueueCount
@@ -804,12 +804,13 @@ func runPGStatements(args []string) error {
 	meaningGraphs := fs.Bool("meaning-graphs", false, "read at the window's start and at its end whether each meaning graph is walkable at the -bound given (loadgen graph-walkable's reading), into meaning_graphs")
 	meaningBounds := meaningBoundsFlag{}
 	fs.Var(meaningBounds, "bound", "with -meaning-graphs, a kind's exact-read bound, KIND>N or KIND>=N, repeated or comma-separated, as loadgen graph-walkable's -bound (required with -meaning-graphs)")
+	graphKindsFile := fs.String("graph-kinds", "", "with -meaning-graphs, loadgen meaning-bounds -out's JSON record of each kind's key, column, predicate and bound (required with -meaning-graphs)")
 	var pg, pgFile string
 	var pgGiven argvFlag
 	pgGiven.register(fs, "pg", &pg, pgValueRefusal, "direct Postgres URL of the step's database, with no password in it (required, or -pg-file)")
 	fs.StringVar(&pgFile, "pg-file", "", "file holding the -pg value, so no password reaches the command line")
 	fs.Usage = func() {
-		_, _ = fmt.Fprintln(fs.Output(), "usage: loadgen pg-statements -step <step dir> (-pg <postgres url> | -pg-file <path>) [-meta <step>/meta.json] [-top <n>] [-interval <duration>] [-activity-interval <duration>] [-window <duration>] [-queue-count-out <file>] [-hot-set-relations <file>] [-search-statements <file>] [-meaning-graphs -bound <KIND>N|KIND>=N>...]")
+		_, _ = fmt.Fprintln(fs.Output(), "usage: loadgen pg-statements -step <step dir> (-pg <postgres url> | -pg-file <path>) [-meta <step>/meta.json] [-top <n>] [-interval <duration>] [-activity-interval <duration>] [-window <duration>] [-queue-count-out <file>] [-hot-set-relations <file>] [-search-statements <file>] [-meaning-graphs -bound <KIND>N|KIND>=N>... -graph-kinds <file>]")
 		_, _ = fmt.Fprintln(fs.Output(), "Reads every row of "+pgStatementsExtension+" and pg_stat_io at the window's start (-meta's window_start), samples the lock waits of")
 		_, _ = fmt.Fprintln(fs.Output(), "pg_locks and the active backends of pg_stat_activity, and on SIGTERM reads every row again and writes the")
 		_, _ = fmt.Fprintln(fs.Output(), "ranked increases, those waits and backends and pg_stat_io's reads over the window as "+pgStatementsFileName+";")
@@ -862,8 +863,8 @@ pg-statements.json fields:
   total_bytes (the relations' total_bytes summed) and missing (each listed name the
   database holds no relation of).
   meaning_graphs is start and end, each loadgen graph-walkable's reading without -wait at
-  the -bound given (see loadgen graph-walkable -h for its fields); a reading that failed,
-  or that found copies of a kind -bound names no bound for, is recorded with no graph and
+  the -bound and -graph-kinds given (see loadgen graph-walkable -h for its fields); a reading
+  that failed, or that found copies of a kind -bound names no bound for, is recorded with no graph and
   unmeasured, its error, and the watcher goes on.`)
 		fs.PrintDefaults()
 	}
@@ -892,6 +893,15 @@ pg-statements.json fields:
 		return errors.New("-meaning-graphs needs -bound: each kind's exact-read bound, as loadgen meaning-bounds prints them from the server's build")
 	case !*meaningGraphs && len(meaningBounds) > 0:
 		return errors.New("-bound is the bound of -meaning-graphs, which is not given")
+	case !*meaningGraphs && *graphKindsFile != "":
+		return errors.New("-graph-kinds is the kind record of -meaning-graphs, which is not given")
+	}
+	var meaningKinds meaningGraphKinds
+	if *meaningGraphs {
+		var err error
+		if meaningKinds, err = readMeaningGraphKindsFile(*graphKindsFile, meaningBounds); err != nil {
+			return err
+		}
 	}
 	var hotSet []string
 	if *hotSetFile != "" {
@@ -957,7 +967,7 @@ pg-statements.json fields:
 	opt := pgStatementsOptions{top: *top, interval: *interval, activityInterval: *activityInterval, window: *window,
 		windowStart: windowStart, hotSet: hotSet, searchStatements: search, pg: pg, counting: counting, queued: queued, lg: lg}
 	if *meaningGraphs {
-		opt.meaningGraphs = meaningBounds
+		opt.meaningGraphs = meaningKinds
 	}
 	f, err := collectPGStatements(ctx, db, opt)
 	if err != nil {

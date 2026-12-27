@@ -181,7 +181,7 @@ func newDispositionFixture(t *testing.T) *dispositionFixture {
 		"/api/v1/issues/EXAMPLE-2":  dispositionIssue("EXAMPLE-2", "EXAMPLE-1", "EXAMPLE"),
 		"/api/v1/issues/EXAMPLE-1":  dispositionIssue("EXAMPLE-1", "OTHER-1", "EXAMPLE", "legion"),
 		"/api/v1/issues/OTHER-1":    dispositionIssue("OTHER-1", "", "OTHER", "legion"),
-		"/api/v1/comments/last-use": map[string]any{"comment": map[string]any{"id": "last-use", "issue_key": "EXAMPLE-1", "deleted_at": nil}},
+		"/api/v1/comments/last-use": dispositionComment("last-use", "EXAMPLE-1", nil),
 	}
 	f.dispatchFails = map[string]bool{}
 	srv := httptest.NewServer(http.HandlerFunc(f.serve))
@@ -215,6 +215,41 @@ func dispositionIssue(key, parent, project string, labels ...string) map[string]
 	return issue
 }
 
+func dispositionComment(id, issue string, deletedAt any) map[string]any {
+	reply := map[string]any{"id": "reply-1", "issue_key": issue, "body": "noted", "reply_to": id, "deleted_at": nil}
+	return map[string]any{"comment": map[string]any{"id": id, "issue_key": issue, "body": "all consumers no longer need campaign-a-rc1", "deleted_at": deletedAt}, "replies": []any{reply}}
+}
+
+func dispositionAsk(id, issue, state string, answered bool, resolution string) map[string]any {
+	ask := map[string]any{"id": id, "issue_key": issue, "question": "Last use of campaign-a-rc1?", "state": state, "options": []map[string]string{{"label": "Done"}}, "answer": nil}
+	answers := []any{}
+	if answered {
+		answer := map[string]any{"id": "answer-1", "user": "a-person", "selected": []string{"Done"}, "text": nil, "at": "2026-12-27T00:00:00Z"}
+		ask["answer"] = answer
+		answers = append(answers, answer)
+	}
+	if resolution != "" {
+		ask["resolution"] = map[string]any{"kind": resolution, "reason": "no longer needed", "actor": map[string]string{"kind": "session", "id": "example"}, "at": "2026-12-27T01:00:00Z"}
+	}
+	return map[string]any{
+		"ask":                 ask,
+		"answers":             answers,
+		"replies":             []any{},
+		"edits":               []any{},
+		"followers":           []any{},
+		"claimant":            "",
+		"route":               nil,
+		"route_holder":        nil,
+		"route_status":        nil,
+		"route_status_reason": nil,
+	}
+}
+
+func (f *dispositionFixture) askLastUse(answer map[string]any) {
+	f.att.RootLastUse.URI = "dispatch://EXAMPLE-1/ask/last-use"
+	f.dispatch["/api/v1/asks/last-use"] = answer
+}
+
 func (f *dispositionFixture) writeOutcome(outcome string) {
 	f.t.Helper()
 	i := f.att.Identity
@@ -235,7 +270,7 @@ func (f *dispositionFixture) writeInventory(collection *campaignRecallReceipt) {
 	for _, name := range []string{
 		"source/meaning-recall-check.md", "source/meaning-recall-check.sh", "source/api__meaning_recall_check_test.go", "source/meaning_recall_contract_test.go.txt",
 		"executable/meaning-recall.test", "executable/recall-head.txt", "executable/recall-main.txt", "executable/recall-version.txt", "executable/recall-binary.sha256",
-		"outcome/stdout", "outcome/stderr", "outcome/exit", "outcome/started", "outcome/ended", "outcome/ready.log", "outcome/signal", "outcome/free_bytes", "output/evidence.jsonl",
+		"outcome/stdout", "outcome/stderr", "outcome/exit", "outcome/started", "outcome/ended", "outcome/ready.log", "outcome/signal", "outcome/free_bytes", "output/evidence.jsonl", "outcome/monitor.json",
 	} {
 		status := "absent"
 		if present[name] {
@@ -757,7 +792,7 @@ func TestRecallDispositionIncludesFailedAndEarlyAbsentAttempts(t *testing.T) {
 				for _, name := range []string{
 					"source/meaning-recall-check.md", "source/meaning-recall-check.sh", "source/api__meaning_recall_check_test.go", "source/meaning_recall_contract_test.go.txt",
 					"executable/meaning-recall.test", "executable/recall-head.txt", "executable/recall-main.txt", "executable/recall-version.txt", "executable/recall-binary.sha256",
-					"outcome/stdout", "outcome/stderr", "outcome/exit", "outcome/started", "outcome/ended", "outcome/ready.log", "outcome/signal", "outcome/free_bytes", "output/evidence.jsonl",
+					"outcome/stdout", "outcome/stderr", "outcome/exit", "outcome/started", "outcome/ended", "outcome/ready.log", "outcome/signal", "outcome/free_bytes", "output/evidence.jsonl", "outcome/monitor.json",
 				} {
 					f.att.ArtifactInventory[name] = "absent"
 				}
@@ -984,13 +1019,14 @@ func TestRecallDispositionRefusesWhereOneRuleAloneFails(t *testing.T) {
 		"public-source-size": func(f *dispositionFixture) { f.sourceRecord().Bytes++ },
 		"root-issue-not-the-campaigns": func(f *dispositionFixture) {
 			f.att.RootIssue = "EXAMPLE-9"
-			f.att.RootLastUse.URI = "dispatch://EXAMPLE-9/comment/producer-acceptance"
+			f.att.RootLastUse.URI = "dispatch://EXAMPLE-9/comment/last-use"
 		},
 		"root-last-use-of-another-issue": func(f *dispositionFixture) {
-			f.att.RootLastUse.URI = "dispatch://EXAMPLE-9/comment/producer-acceptance"
+			f.att.RootLastUse.URI = "dispatch://EXAMPLE-9/comment/last-use"
 		},
 		"root-last-use-not-an-ask-or-comment": func(f *dispositionFixture) {
 			f.att.RootLastUse.URI = "dispatch://EXAMPLE-1/artifact/last-use"
+			f.dispatch["/api/v1/artifacts/last-use"] = map[string]any{"artifact": map[string]any{"id": "last-use", "issue_key": "EXAMPLE-1", "deleted_at": nil}}
 		},
 		"campaign": func(f *dispositionFixture) {
 			f.att.Identity.Campaign = "campaign-z"
@@ -1041,6 +1077,10 @@ func TestRecallDispositionRefusesWhereOneRuleAloneFails(t *testing.T) {
 			f.dispatch["/api/v1/issues/EXAMPLE-1"] = dispositionIssue("EXAMPLE-1", "EXAMPLE-10", "EXAMPLE", "legion")
 			f.dispatch["/api/v1/issues/EXAMPLE-10"] = dispositionIssue("EXAMPLE-10", "", "EXAMPLE", "legion")
 		},
+		"tree-top-above-root-in-another-case": func(f *dispositionFixture) {
+			f.dispatch["/api/v1/issues/EXAMPLE-1"] = dispositionIssue("EXAMPLE-1", "EXAMPLE-10", "EXAMPLE", "legion")
+			f.dispatch["/api/v1/issues/EXAMPLE-10"] = dispositionIssue("EXAMPLE-10", "", "EXAMPLE", "Legion")
+		},
 		"tree-cycle": func(f *dispositionFixture) {
 			f.dispatch["/api/v1/issues/EXAMPLE-1"] = dispositionIssue("EXAMPLE-1", "EXAMPLE-3", "EXAMPLE", "legion")
 		},
@@ -1056,22 +1096,51 @@ func TestRecallDispositionRefusesWhereOneRuleAloneFails(t *testing.T) {
 		"dispatch-wrong-key": func(f *dispositionFixture) {
 			f.dispatch["/api/v1/issues/EXAMPLE-2"] = dispositionIssue("EXAMPLE-9", "EXAMPLE-1", "EXAMPLE")
 		},
+		"dispatch-no-project": func(f *dispositionFixture) {
+			f.dispatch["/api/v1/issues/EXAMPLE-3"] = dispositionIssue("EXAMPLE-3", "EXAMPLE-2", "")
+		},
 		"dispatch-not-json": func(f *dispositionFixture) { f.dispatch["/api/v1/issues/EXAMPLE-2"] = "NOT_FOUND: not found" },
+		"dispatch-field-of-another-type": func(f *dispositionFixture) {
+			issue := dispositionIssue("EXAMPLE-3", "EXAMPLE-2", "EXAMPLE")
+			issue["labels"] = 7
+			f.dispatch["/api/v1/issues/EXAMPLE-3"] = issue
+		},
 		"parent-not-a-key": func(f *dispositionFixture) {
-			f.dispatch["/api/v1/issues/EXAMPLE-2"] = dispositionIssue("EXAMPLE-2", "EXAMPLE-1/comments", "EXAMPLE")
+			f.dispatch["/api/v1/issues/EXAMPLE-1"] = dispositionIssue("EXAMPLE-1", "not-a-key", "EXAMPLE", "legion")
+			f.dispatch["/api/v1/issues/not-a-key"] = dispositionIssue("not-a-key", "", "EXAMPLE")
 		},
 		"last-use-missing": func(f *dispositionFixture) { delete(f.dispatch, "/api/v1/comments/last-use") },
 		"last-use-on-another-issue": func(f *dispositionFixture) {
-			f.dispatch["/api/v1/comments/last-use"] = map[string]any{"comment": map[string]any{"id": "last-use", "issue_key": "EXAMPLE-2", "deleted_at": nil}}
+			f.dispatch["/api/v1/comments/last-use"] = dispositionComment("last-use", "EXAMPLE-2", nil)
 		},
 		"last-use-deleted": func(f *dispositionFixture) {
-			f.dispatch["/api/v1/comments/last-use"] = map[string]any{"comment": map[string]any{"id": "last-use", "issue_key": "EXAMPLE-1", "deleted_at": "2026-12-27T00:00:00Z"}}
+			f.dispatch["/api/v1/comments/last-use"] = dispositionComment("last-use", "EXAMPLE-1", "2026-12-27T00:00:00Z")
+		},
+		"last-use-field-of-another-type": func(f *dispositionFixture) {
+			ask := dispositionAsk("last-use", "EXAMPLE-1", "answered", true, "")
+			ask["ask"].(map[string]any)["answer"] = "Done"
+			f.askLastUse(ask)
 		},
 		"last-use-other-id": func(f *dispositionFixture) {
-			f.dispatch["/api/v1/comments/last-use"] = map[string]any{"comment": map[string]any{"id": "another", "issue_key": "EXAMPLE-1", "deleted_at": nil}}
+			f.dispatch["/api/v1/comments/last-use"] = dispositionComment("another", "EXAMPLE-1", nil)
 		},
 		"last-use-other-kind": func(f *dispositionFixture) {
-			f.dispatch["/api/v1/comments/last-use"] = map[string]any{"ask": map[string]any{"id": "last-use", "issue_key": "EXAMPLE-1"}}
+			f.dispatch["/api/v1/comments/last-use"] = dispositionAsk("last-use", "EXAMPLE-1", "answered", true, "")
+		},
+		"last-use-ask-open": func(f *dispositionFixture) {
+			f.askLastUse(dispositionAsk("last-use", "EXAMPLE-1", "open", false, ""))
+		},
+		"last-use-ask-withdrawn": func(f *dispositionFixture) {
+			f.askLastUse(dispositionAsk("last-use", "EXAMPLE-1", "resolved", false, "withdrawn"))
+		},
+		"last-use-ask-retracted-after-its-answer": func(f *dispositionFixture) {
+			f.askLastUse(dispositionAsk("last-use", "EXAMPLE-1", "resolved", true, "retracted"))
+		},
+		"last-use-ask-of-an-unknown-state": func(f *dispositionFixture) {
+			f.askLastUse(dispositionAsk("last-use", "EXAMPLE-1", "deferred", true, ""))
+		},
+		"last-use-ask-answered-without-an-answer": func(f *dispositionFixture) {
+			f.askLastUse(dispositionAsk("last-use", "EXAMPLE-1", "answered", false, ""))
 		},
 		"label-part-of":        func(f *dispositionFixture) { f.relabel("app.kubernetes.io/part-of", "another-harness") },
 		"label-role":           func(f *dispositionFixture) { f.relabel("dispatch-loadtest/role", "recall") },
@@ -1121,6 +1190,48 @@ func TestRecallDispositionResumeReadsTheRootFromDispatchAgain(t *testing.T) {
 	f.dispatch["/api/v1/issues/EXAMPLE-1"] = dispositionIssue("EXAMPLE-1", "OTHER-1", "EXAMPLE")
 	if code, text := f.run(); code == 0 || !strings.Contains(text, "resuming") || f.deletes != 1 || f.claims[dispositionTarget] == nil {
 		t.Fatalf("a resume deleted the claim after Dispatch stopped naming its root the top of the tree: %d %s deletes=%d", code, text, f.deletes)
+	}
+}
+
+func TestRecallDispositionTakesDispatchsOwnAnswers(t *testing.T) {
+	cases := map[string]func(f *dispositionFixture){
+		"an-answered-ask": func(f *dispositionFixture) {
+			f.askLastUse(dispositionAsk("last-use", "EXAMPLE-1", "answered", true, ""))
+		},
+		"a-label-in-another-case": func(f *dispositionFixture) {
+			f.dispatch["/api/v1/issues/EXAMPLE-1"] = dispositionIssue("EXAMPLE-1", "OTHER-1", "EXAMPLE", "LEGION")
+		},
+	}
+	for _, name := range slices.Sorted(maps.Keys(cases)) {
+		t.Run(name, func(t *testing.T) {
+			f := newDispositionFixture(t)
+			cases[name](f)
+			if code, text := f.run(); code != 5 || f.deletes != 1 || f.claims[dispositionTarget] != nil {
+				t.Fatalf("Dispatch's own answer was refused: %d %s deletes=%d", code, text, f.deletes)
+			}
+		})
+	}
+}
+
+func TestRecallDispositionFinishesAnAcceptedDeletionAfterDispatchChanges(t *testing.T) {
+	f := newDispositionFixture(t)
+	f.pendingDeletion = true
+	if code, text := f.run(); code == 0 || !strings.Contains(text, "not yet confirmed") {
+		t.Fatalf("an accepted deletion still under way was not left to a resume: %d %s", code, text)
+	}
+	f.pendingDeletion = false
+	delete(f.claims, dispositionTarget)
+	f.dispatch["/api/v1/issues/EXAMPLE-1"] = dispositionIssue("EXAMPLE-1", "OTHER-1", "EXAMPLE")
+	f.dispatchFails["/api/v1/comments/last-use"] = true
+	if code, text := f.run(); code != 5 {
+		t.Fatalf("a resume after the accepted delete did not reach its receipt once Dispatch changed: %d %s", code, text)
+	}
+	good, err := f.publishReceipt()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if code, text := f.run("-publication", good); code != 0 || f.deletes != 1 {
+		t.Fatalf("the publication of a confirmed deletion did not finish once Dispatch changed: %d %s deletes=%d", code, text, f.deletes)
 	}
 }
 
@@ -1204,7 +1315,7 @@ func TestRecallDispositionRequiresEachPublicationField(t *testing.T) {
 	}
 }
 
-func TestPreparedRecallRequiresTheRootIssue(t *testing.T) {
+func TestPreparedRecallRequiresItsOwnAndRootIssues(t *testing.T) {
 	dir := t.TempDir()
 	for _, key := range []string{"", "example-1", "EXAMPLE-0"} {
 		if err := checkPreparedRecallConfig(campaignConfig{RecallLauncher: true, RecallRootIssue: key}, dir); err == nil || !strings.Contains(err.Error(), "-recall-root-issue") {
@@ -1213,5 +1324,13 @@ func TestPreparedRecallRequiresTheRootIssue(t *testing.T) {
 	}
 	if err := checkPreparedRecallConfig(campaignConfig{RecallLauncher: true, RecallRootIssue: "EXAMPLE-1"}, dir); err == nil || strings.Contains(err.Error(), "-recall-root-issue") {
 		t.Fatalf("a valid root issue did not pass its rule: %v", err)
+	}
+	for _, key := range []string{"", "example-3", "EXAMPLE-1"} {
+		if err := checkPreparedRecallConfig(campaignConfig{RecallLauncher: true, RecallRootIssue: "EXAMPLE-1", Issue: key}, dir); err == nil || !strings.Contains(err.Error(), "requires -issue") {
+			t.Fatalf("own issue %q was not refused: %v", key, err)
+		}
+	}
+	if err := checkPreparedRecallConfig(campaignConfig{RecallLauncher: true, RecallRootIssue: "EXAMPLE-1", Issue: "EXAMPLE-3"}, dir); err == nil || strings.Contains(err.Error(), "requires -issue") {
+		t.Fatalf("a valid own issue did not pass its rule: %v", err)
 	}
 }

@@ -35,6 +35,8 @@ type meaningSource struct {
 
 type meaningBoundSource struct {
 	Key       string `json:"key"`
+	Column    string `json:"column"`
+	Predicate string `json:"predicate"`
 	Bound     int64  `json:"bound"`
 	LargeWhen string `json:"large_when"`
 	File      string `json:"file"`
@@ -56,9 +58,9 @@ type meaningBoundsRecord struct {
 }
 
 type meaningGraphKind struct {
-	key, vectorKind string
-	bound           int64
-	fields          map[string]ast.Expr
+	key, vectorKind, column, predicate string
+	bound                              int64
+	fields                             map[string]ast.Expr
 }
 
 func meaningGraphKindSymbol(key string) string {
@@ -94,7 +96,7 @@ func readMeaningBounds(repo, commit string) (meaningBoundsRecord, []meaningGraph
 		if err != nil {
 			return meaningBoundsRecord{}, nil, fmt.Errorf("%s at %s: %w", meaningGraphKindsFile, sha, err)
 		}
-		r.Bounds[k.vectorKind] = meaningBoundSource{Key: k.key, Bound: k.bound, LargeWhen: when, File: meaningGraphKindsFile,
+		r.Bounds[k.vectorKind] = meaningBoundSource{Key: k.key, Column: k.column, Predicate: k.predicate, Bound: k.bound, LargeWhen: when, File: meaningGraphKindsFile,
 			Symbol: meaningGraphKindSymbol(k.key) + ".ExactBound"}
 	}
 	return r, kinds, nil
@@ -190,6 +192,14 @@ func readMeaningGraphKind(n int, elt ast.Expr) (meaningGraphKind, error) {
 	}
 	if k.bound, ok = wholeNumberLiteral(k.fields["ExactBound"]); !ok {
 		return meaningGraphKind{}, fmt.Errorf("%s sets %s; a kind's bound is a whole-number literal of 0 or more", meaningGraphKindSymbol(k.key), meaningFieldFound(k.fields, "ExactBound"))
+	}
+	if k.column, ok = meaningStringLiteral(k.fields["Column"]); !ok || k.column == "" {
+		return meaningGraphKind{}, fmt.Errorf("%s sets %s; a graph column is a nonempty string literal", meaningGraphKindSymbol(k.key), meaningFieldFound(k.fields, "Column"))
+	}
+	if predicate, found := k.fields["Predicate"]; found {
+		if k.predicate, ok = meaningStringLiteral(predicate); !ok {
+			return meaningGraphKind{}, fmt.Errorf("%s sets %s; a graph predicate is a string literal", meaningGraphKindSymbol(k.key), meaningFieldFound(k.fields, "Predicate"))
+		}
 	}
 	return k, nil
 }
@@ -688,10 +698,11 @@ func runMeaningBounds(args []string) error {
 	fs := newCommandFlagSet("meaning-bounds", "", "")
 	repo := fs.String("repo", "", "a git repository holding the Dispatch build's commit (required)")
 	commit := fs.String("commit", "", "the commit the Dispatch build was made from, as git names it (required)")
+	out := fs.String("out", "", "also write the JSON record, including each kind's key, column, predicate and bound, to this file for graph-walkable and pg-statements -graph-kinds")
 	var constants repeatedValues
 	fs.Var(&constants, "constant", "a whole number the build's Dispatch source declares, added to the record: `REF`, "+meaningGraphKindsRef+"[KEY].FIELD, a field of the entry whose Key is KEY, as in "+meaningGraphKindsRef+"[issue].L, or PKG.NAME, NAME a constant, or an unexported variable no statement there assigns, of the package in PKG, a directory under "+meaningBoundsDispatchDir+" such as api or store, as in api.meaningVectorWalkDepth (repeated)")
 	fs.Usage = func() {
-		_, _ = fmt.Fprintln(fs.Output(), "usage: loadgen meaning-bounds -repo <git repository> -commit <commit> [-constant REF ...]")
+		_, _ = fmt.Fprintln(fs.Output(), "usage: loadgen meaning-bounds -repo <git repository> -commit <commit> [-out <file>] [-constant REF ...]")
 		_, _ = fmt.Fprintln(fs.Output(), `Prints each kind's exact-read bound in the Dispatch build of -commit, as its store's source
 declares it: a partition of meaning_vectors is large, and a search walks its graph rather than
 reading the kind exactly, where it holds more copies of a kind than the kind's bound. The command
@@ -699,8 +710,9 @@ reads two files of the store at the commit and parses their declarations, never 
 a comment is not read as a value:
   - `+meaningGraphKindsFile+`: each entry of
     `+meaningGraphKindsVar+` is a kind, named by its Key, a string literal; its VectorKind, a kind
-    meaning_vectors holds, names its -bound, and its ExactBound, a whole-number literal, is its
-    bound.
+    meaning_vectors holds, names its -bound; its Column, a string literal, and Predicate, an
+    optional string literal, match catalog HNSW indexes to it; and its ExactBound, a whole-number
+    literal, is its bound.
   - `+meaningResidencyFile+`: `+meaningResidencyRead+`,
     the residency read, calls `+meaningResidencyComparison+`, which answers whether a slice is read
     exactly: copies < ExactBound makes the kind large at its bound (">="), and copies <=
@@ -729,7 +741,8 @@ The first line printed is the flags that loadgen graph-walkable and loadgen pg-s
 each kind the store lists, KIND its VectorKind, unquoted, so a shell that reads them needs each
 value quoted, as it reads > as a redirection. The lines after it are the record, JSON: commit (as
 git resolves it), comparison (the file and symbol of the comparison read), bounds, by VectorKind,
-each with key, bound, large_when (">" or ">="), file and symbol, where the build declares it,
+each with key, column, predicate, bound, large_when (">" or ">="), file and symbol, where the build
+declares it (with -out, the JSON record is also written to that file),
 and with -constant, constants, by REF, each with value, decl ("const", "var" or "field"), file
 and symbol.`)
 		fs.PrintDefaults()
@@ -760,6 +773,11 @@ and symbol.`)
 	record, err := json.MarshalIndent(r, "", "  ")
 	if err != nil {
 		return err
+	}
+	if *out != "" {
+		if err := writeIndentedJSON(*out, r); err != nil {
+			return err
+		}
 	}
 	var flags []string
 	for _, kind := range meaningVectorKinds {

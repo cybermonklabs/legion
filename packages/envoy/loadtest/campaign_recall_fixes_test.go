@@ -185,7 +185,7 @@ func TestCampaignHoldsAFixWithANewInputUntilItsDryRun(t *testing.T) {
 	}
 	v := st.RecallVersions[1]
 	unproven := filepath.Join(t.TempDir(), campaignDryRunCheckFile)
-	b, _ := json.Marshal(campaignCheckProof{Version: v.Files, Inputs: recallVersionInputs(false, st.RecallVersions[0]), RecallTime: v.Time, RecallOnly: true})
+	b, _ := json.Marshal(campaignCheckProof{Version: v.Files, Inputs: recallVersionInputs(st.RecallVersions[0]), RecallTime: v.Time, RecallOnly: true})
 	if err := os.WriteFile(unproven, b, 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -234,55 +234,6 @@ func TestCampaignHoldsAFixWithANewInputUntilItsDryRun(t *testing.T) {
 	}
 }
 
-func TestCampaignBuildsATestOnlyFixIntoTheRunsServerCommit(t *testing.T) {
-	t.Parallel()
-	tc := newTestGoTestCampaign(t, map[string][]string{"recall/prepared": {"recall-invalid"}}, testGoTestServer)
-	_ = tc.run(tc.start...)
-	cp := copyOfState(tc.stateNow(), 1, tableCopyPrepared)
-	key := cp.Instance + "@" + stampUTC(testCampaignSnapshot)
-	const fixAt, serverCode = "f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1", "5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e"
-	tc.tools.depths[fixAt] = 9000
-	tc.tools.testFiles[fixAt] = maps.Clone(testRecallTestFiles)
-	tc.tools.testFiles[fixAt][campaignRecallTestFiles[0]] = "func TestMeaningRecallCheck(t *testing.T) { t.Log(\"fixed\") }\n"
-	tc.tools.testFiles[serverCode] = maps.Clone(testRecallTestFiles)
-	tc.tools.testFiles[serverCode][campaignRecallTestFiles[0]] = "func TestMeaningRecallCheck(t *testing.T) { _ = meaningVectorWalkDepthV2 }\n"
-	tc.tools.unbuildable[serverCode] = true
-	resume := []string{"-state", tc.state, "-resume", "-recall-fix"}
-	if err := tc.run(append(slices.Clone(resume), key+"=dispatch://example/comment/needs-the-server", "-recall-version-commit", serverCode)...); err == nil ||
-		!strings.Contains(err.Error(), "server-code fix") {
-		t.Errorf("a fixed test that does not build at the runs' server commit was taken with %v, want it refused as a server-code fix", err)
-	}
-	if n := len(tc.stateNow().RecallVersions); n != 1 {
-		t.Fatalf("the refused fix left %d versions", n)
-	}
-	const ref = "dispatch://example/comment/test-only-fix"
-	err := tc.run(append(resume, key+"="+ref, "-recall-version-commit", fixAt)...)
-	st := tc.stateNow()
-	v := st.RecallVersions[len(st.RecallVersions)-1]
-	if len(st.RecallVersions) != 2 || v.Commit != fixAt || v.Fix != key+"="+ref {
-		t.Fatalf("the campaign keeps the versions %+v, want the test's files at %s after the first; it ended with %v and printed:\n%s", st.RecallVersions, fixAt, err, &tc.out)
-	}
-	binary := filepath.Join(tc.state, "inputs", "recall-"+testGoTestServer+"-"+v.Hash[:12]+"-arm64.test")
-	if !slices.ContainsFunc(tc.tools.builds, func(b []string) bool { return b[1] == testGoTestServer && b[2] == fixAt && b[7] == binary }) ||
-		slices.ContainsFunc(tc.tools.builds, func(b []string) bool { return b[1] != testGoTestServer }) {
-		t.Errorf("the check's test was built %v, want the fix's files from %s built into the runs' server commit %s as %s, and no build at another commit", tc.tools.builds, fixAt, testGoTestServer, binary)
-	}
-	rc := copyOfState(st, 1, tableCopyPrepared).Recall
-	again := rc.Attempts[len(rc.Attempts)-1]
-	args := tc.cluster.jobs[again.Job].args
-	env := checkArgs(args, "--check-env")
-	if again.Fix != ref || again.Version != v.Hash || argAfter(args, "--check-binary") != binary || argAfter(args, "--check-commit") != testGoTestServer ||
-		!slices.Contains(env, "CB_RECALL_HEAD_SHA="+testGoTestServer) || !slices.Contains(env, "CB_RECALL_ISSUE_L=3000") {
-		t.Errorf("the fix's check is %+v and took %q, want the fix's binary %s run at the runs' commit %s with its HEAD_SHA and depths", again, args, binary, testGoTestServer)
-	}
-	rec := testRecallRecord(t, rc.File)
-	if string(rec["server_commit"]) != `"`+testGoTestServer+`"` || string(rec["check_commit"]) != `"`+fixAt+`"` || string(rec["check_version"]) != `"`+v.Hash+`"` ||
-		rc.Passed == nil || !*rc.Passed {
-		t.Errorf("the fix's check record names server_commit %s, check_commit %s and check_version %s (passed %v), want %s, %s, %s and a pass",
-			rec["server_commit"], rec["check_commit"], rec["check_version"], rc.Passed, testGoTestServer, fixAt, v.Hash)
-	}
-}
-
 func TestCampaignAppliesEachNamedFixResultOnce(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct{ outcome, decision string }{
@@ -308,7 +259,7 @@ func TestCampaignAppliesEachNamedFixResultOnce(t *testing.T) {
 				State: jobSucceeded, Fetched: true, Dir: firstDir}
 			run := &campaignJob{Name: "measured-run", Role: campaignRoleShape, Dump: 1, Shape: "prod-32",
 				Kind: shapeKindFirst, Judged: true, Decided: true}
-			recall := &campaignCopyRecall{ServerCommit: testGoTestServer, File: filepath.Join(dir, "earlier-record.json"),
+			recall := &campaignCopyRecall{ServerCommit: testFullServerCommit, File: filepath.Join(dir, "earlier-record.json"),
 				Attempts: []*campaignRecallAttempt{{Job: attempt.Name, Fix: "example/fix-one", Version: "v1"}}}
 			copy := &campaignCopy{Key: tableCopyPrepared, Role: campaignRolePrepare, Recall: recall}
 			c := &campaign{dir: dir, out: io.Discard, now: func() time.Time { return at }, st: &campaignState{Schema: campaignSchema,

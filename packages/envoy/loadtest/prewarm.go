@@ -105,11 +105,15 @@ type walkableReading struct {
 }
 
 type walkableGraph struct {
-	Graph    string `json:"graph"`
-	Large    bool   `json:"large"`
-	Walkable bool   `json:"walkable"`
-	Why      string `json:"why"`
-	Bytes    int64  `json:"bytes"`
+	Partition string        `json:"partition,omitempty"`
+	Graph     string        `json:"graph"`
+	Kind      string        `json:"kind,omitempty"`
+	KindKey   string        `json:"kind_key,omitempty"`
+	Bound     *meaningBound `json:"bound,omitempty"`
+	Large     bool          `json:"large"`
+	Walkable  bool          `json:"walkable"`
+	Why       string        `json:"why"`
+	Bytes     int64         `json:"bytes"`
 }
 
 type prewarmReadyLog struct {
@@ -201,8 +205,8 @@ JSON fields:
   read_at, large, large_resident and large_resident_bytes, the graphs above their kinds' bounds,
   those of them recorded warm and their bytes, of the minute's newest reading, and carried, true
   where the minute holds none and its previous minute's stands), graphs_still_cold (the last
-  reading's graphs above their kinds' bounds not walkable: graph, large, walkable, why and bytes),
-  both null with -base-build,
+  reading's graphs above their kinds' bounds not walkable: partition, graph, kind, kind_key,
+  bound, large, walkable, why and bytes),
   until_walkable (absent with -base-build: the search from -accepting-at until walkable_at, or the
   step's end where it is null: start, end, end_source (walkable_at or step_end), family and routes,
   each search route the step's lines hold by the judge's classification, each method and route,

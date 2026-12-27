@@ -881,29 +881,63 @@ type judgeMeaningGraphsReading struct {
 	Graphs     []judgeMeaningGraph     `json:"graphs"`
 }
 
+const (
+	meaningGraphKindAll     = "all"
+	meaningGraphKindUnknown = "unknown"
+)
+
 type judgeMeaningGraph struct {
-	Graph    string           `json:"graph"`
-	Copies   map[string]int64 `json:"copies"`
-	Walkable bool             `json:"walkable"`
+	Partition  string           `json:"partition,omitempty"`
+	Graph      string           `json:"graph"`
+	Kind       string           `json:"kind,omitempty"`
+	KindKey    string           `json:"kind_key,omitempty"`
+	Bound      *meaningBound    `json:"bound,omitempty"`
+	Column     string           `json:"column,omitempty"`
+	Predicate  string           `json:"predicate,omitempty"`
+	Copies     map[string]int64 `json:"copies"`
+	Walkable   bool             `json:"walkable"`
+	Unmeasured string           `json:"unmeasured,omitempty"`
 }
 
-func (r *judgeMeaningGraphsReading) coldLarge() (cold, unbounded []string) {
+func (r *judgeMeaningGraphsReading) coldLarge() (cold, unbounded, unknown []string) {
 	for _, g := range r.Graphs {
-		large := false
-		for _, kind := range sortedKeys(g.Copies) {
-			b, ok := r.Bounds[kind]
+		label := shapeColdGraphLabel(g.Partition, g.Graph, g.Kind)
+		switch g.Kind {
+		case meaningGraphKindUnknown:
+			reason := g.Unmeasured
+			if reason == "" {
+				reason = "index kind matches no server kind"
+			}
+			unknown = append(unknown, label+" (unknown kind: "+reason+")")
+		case "", meaningGraphKindAll:
+			large := false
+			for _, kind := range sortedKeys(g.Copies) {
+				b, ok := r.Bounds[kind]
+				switch {
+				case !ok && g.Copies[kind] > 0:
+					unbounded = append(unbounded, kind+" ("+label+")")
+				case ok && b.large(g.Copies[kind]):
+					large = true
+				}
+			}
+			if large && !g.Walkable {
+				cold = append(cold, label)
+			}
+		default:
+			b, ok := r.Bounds[g.Kind]
+			if g.Bound != nil {
+				b, ok = *g.Bound, true
+			}
+			n := g.Copies[g.Kind]
 			switch {
-			case !ok && g.Copies[kind] > 0:
-				unbounded = append(unbounded, kind+" ("+g.Graph+")")
-			case ok && b.large(g.Copies[kind]):
-				large = true
+			case !ok && n > 0:
+				unbounded = append(unbounded, g.Kind+" ("+label+")")
+			case ok && b.large(n) && !g.Walkable:
+				cold = append(cold, label)
 			}
 		}
-		if large && !g.Walkable {
-			cold = append(cold, g.Graph)
-		}
 	}
-	return cold, unbounded
+	return cold, unbounded, unknown
 }
 
 func readStepProbe(step string) ([]measure, error) {

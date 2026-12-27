@@ -135,9 +135,8 @@ body: |-
   set the upkeep's tables it says that the check does not show R20's "at a chosen multiple of
   today's" for the index upkeep, since no copy starts with the work the upkeep owes. None of it
   changes a verdict, a limit or a price.
-  Harness test targets compile shared helpers independently, run neighbour schema/profile cases
-  once, and separate the recall test's real build from campaign simulations without extending
-  their time limits.
+  Harness test targets compile shared helpers independently and run neighbour schema/profile cases
+  once without extending their time limits.
   The cluster sampler stops its descendant role loops, pod lookups and exec streams on heartbeat
   loss or TERM, including calls in another process group. Drive sampling uses the same shutdown.
   A named run's pre-window open-documents drive connects to its own Dispatch Service.
@@ -156,12 +155,21 @@ body: |-
   and resourceVersion, and journals confirmation and pending receipt publication separately.
   It neither runs from ordinary cleanup nor removes the prepared-execution custody refusal.
   `campaign -recall-launcher` requires `-recall-root-issue` and its own `-issue`, which the
-  campaign state keeps. Before any deletion intent and on each resume, `recall-dispose` reads
-  Dispatch and refuses a root that is not the top of `-issue`'s tree or is `-issue` itself, a
-  last-use reference that is not a live ask or comment on the root, and any failed read.
-  A dry run's prepared recall check is cancelled with SIGINT at its `-recall-time` from its
-  start, given a 10-minute stop reserve that its Job, schedule and fit hold, and recorded as
-  `incomplete_at_limit` with its elapsed time and completed units; no rerun starts for it.
+  campaign state keeps. Before any deletion intent, and before a resume sends the delete,
+  `recall-dispose` reads Dispatch and refuses a root that is not the top of `-issue`'s tree or
+  is `-issue` itself, a last-use reference that is neither a comment on the root that is not
+  deleted nor an ask on it that a person answered, and any failed read; a resume after the delete
+  was sent confirms and publishes without it.
+  A dry run's prepared recall check is sent SIGTERM at its `-recall-time` from its start and
+  SIGKILL no sooner than 60 s later, in a writer pod whose termination grace is 90 s; every
+  prepared attempt's Job holds a 5-minute session bound (and a dry run's those 60 s), its fit and
+  schedule also hold the private collection, and the run records each one's elapsed time. A check that ends without a `V` line
+  is recorded as incomplete with each unit's state from its `O|unit` lines and `evidence.jsonl`
+  unit records, never from a `counted` record alone; at its limit it is `incomplete_at_limit`
+  with its elapsed time and units, and no rerun starts for it. Each prepared check connects with
+  an `application_name` tag of its attempt, and its writer then confirms on the server, with the
+  observation writer's exact-backend code and scratch login, that the tagged sessions ended; a
+  session still running or unreadable holds the host and the copy.
   `loadgen recall-observe` adds a separately typed measurement-only path on an existing frozen
   ten-times n4-48 shape-A copy, with finite interval records, same-attempt recovery and O-only
   public protocol. Only the existing writer confirms exact backend identities with its scratch
@@ -188,6 +196,7 @@ body: |-
   The copy, private-copy scrub and background tests whose migrated template and seeded fixture
   fill a 60-second budget run as medium tests with the moderate timeout, each in one target, and
   four fast loadtest tests give up their medium budgets for them and run as small tests.
+  `loadgen graph-walkable` and `pg-statements -meaning-graphs` read every usable HNSW graph per `meaning_vectors` partition by access method and `graph_oid`, match each graph's predicate or key column against `meaning-bounds -out`'s required `-graph-kinds` record (`unknown` when unmatched, `all` for a partition's lone unfiltered graph), and carry one entry per graph with its kind and bound through the judge, prewarm report and shapes report.
 time: 2026-12-22T13:30:00Z
 custom:
   Issue: INFRA-9502

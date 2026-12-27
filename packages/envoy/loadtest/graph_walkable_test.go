@@ -10,6 +10,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -123,10 +124,46 @@ func serverStarted(t *testing.T, conn *pgx.Conn) time.Time {
 	return at
 }
 
+func testGraphKindsFileFor(t *testing.T, args []string) []string {
+	t.Helper()
+	bounds := meaningBoundsFlag{}
+	for i := 0; i < len(args); i++ {
+		if args[i] == "-graph-kinds" {
+			return args
+		}
+		if args[i] == "-bound" && i+1 < len(args) {
+			if err := bounds.Set(args[i+1]); err != nil {
+				return args
+			}
+			i++
+		}
+	}
+	if len(bounds) == 0 {
+		return args
+	}
+	defs := map[string]struct{ key, col, pred string }{
+		"issue":          {"issue", "embedding_prefix", "kind = 'issue'"},
+		"ask_part":       {"ask", "embedding_prefix", "kind = 'ask_part'"},
+		"message_block":  {"message", "embedding_prefix", "kind = 'message_block'"},
+		"document_block": {"document", "document_bits", ""},
+		"comment_block":  {"comment", "comment_bits", ""},
+	}
+	kinds := meaningGraphKinds{}
+	for k, b := range bounds {
+		d := defs[k]
+		kinds[k] = meaningGraphKindRecord{Key: d.key, Column: d.col, Predicate: d.pred, Bound: b.Bound, LargeWhen: b.LargeWhen}
+	}
+	path := filepath.Join(t.TempDir(), "graph-kinds.json")
+	if err := writeIndentedJSON(path, map[string]any{"bounds": kinds}); err != nil {
+		t.Fatal(err)
+	}
+	return append(append([]string{}, args...), "-graph-kinds", path)
+}
+
 func runGraphWalkableAgainst(t *testing.T, pgFile string, extra ...string) (graphWalkableOut, []byte, error) {
 	t.Helper()
 	out := filepath.Join(t.TempDir(), "graph-walkable.json")
-	err := runGraphWalkable(append([]string{"-pg-file", pgFile, "-out", out}, extra...))
+	err := runGraphWalkable(append([]string{"-pg-file", pgFile, "-out", out}, testGraphKindsFileFor(t, extra)...))
 	raw, readErr := os.ReadFile(out)
 	if readErr != nil {
 		return graphWalkableOut{}, nil, err
@@ -428,7 +465,7 @@ func runGraphWalkableCommand(t *testing.T, pgFile string, extra ...string) (int,
 	t.Helper()
 	out := filepath.Join(t.TempDir(), "graph-walkable.json")
 	var stdout, stderr bytes.Buffer
-	code, _ := runLoadgen(append([]string{"graph-walkable", "-pg-file", pgFile, "-out", out}, extra...), &stdout, &stderr)
+	code, _ := runLoadgen(append([]string{"graph-walkable", "-pg-file", pgFile, "-out", out}, testGraphKindsFileFor(t, extra)...), &stdout, &stderr)
 	raw, err := os.ReadFile(out)
 	if err != nil {
 		return code, stderr.String(), graphWalkableOut{}, nil
@@ -680,5 +717,279 @@ func TestGraphWalkableRefusesAKindWithNoBound(t *testing.T) {
 		if code != 4 || raw != nil || !strings.Contains(stderr, "comment_block") {
 			t.Errorf("%v: with no bound for comment_block the command exited %d (%q) and wrote %q, want 4, an error naming comment_block and no file", wait, code, stderr, raw)
 		}
+	}
+}
+
+const graphWalkablePerKindSchema = `alter table public.meaning_vectors add column embedding_prefix halfvec(3);
+alter table public.meaning_vectors add column document_bits bit(8);
+alter table public.meaning_vectors add column comment_bits bit(8);
+alter table public.meaning_vectors_residency drop constraint meaning_vectors_residency_pkey;
+alter table public.meaning_vectors_residency add primary key (graph_oid);`
+
+const graphWalkableKindBounds = `{
+  "issue":{"key":"issue","column":"embedding_prefix","predicate":"kind = 'issue'","bound":5,"large_when":">="},
+  "ask_part":{"key":"ask","column":"embedding_prefix","predicate":"kind = 'ask_part'","bound":9,"large_when":">="},
+  "message_block":{"key":"message","column":"embedding_prefix","predicate":"kind = 'message_block'","bound":4,"large_when":">="},
+  "document_block":{"key":"document","column":"document_bits","predicate":"","bound":3,"large_when":">"},
+  "comment_block":{"key":"comment","column":"comment_bits","predicate":"","bound":9,"large_when":">"}
+}`
+
+func perKindBounds(t *testing.T) meaningGraphKinds {
+	t.Helper()
+	kinds := meaningGraphKinds{}
+	if err := json.Unmarshal([]byte(graphWalkableKindBounds), &kinds); err != nil {
+		t.Fatal(err)
+	}
+	return kinds
+}
+
+func recordGraphResident(t *testing.T, conn *pgx.Conn, graph string) {
+	t.Helper()
+	graphWalkableExec(t, conn, `insert into public.meaning_vectors_residency_epochs (epoch, server_started)
+		values (gen_random_uuid(), pg_postmaster_start_time()) on conflict (singleton) do nothing`)
+	_, err := conn.Exec(context.Background(), `insert into public.meaning_vectors_residency
+		(partition_oid, partition_filenode, graph_oid, graph_filenode, epoch, read_at)
+		select i.indrelid, pg_relation_filenode(i.indrelid), i.indexrelid, pg_relation_filenode(i.indexrelid), e.epoch, clock_timestamp()
+		from pg_index i cross join public.meaning_vectors_residency_epochs e where i.indexrelid = $1::regclass
+		on conflict (graph_oid) do update set graph_filenode = excluded.graph_filenode, read_at = excluded.read_at`, graph)
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+func graphJSON(t *testing.T, r meaningGraphsReading, name string) map[string]json.RawMessage {
+	t.Helper()
+	for _, g := range r.Graphs {
+		if g.Graph == name {
+			raw, err := json.Marshal(g)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var fields map[string]json.RawMessage
+			if err := json.Unmarshal(raw, &fields); err != nil {
+				t.Fatal(err)
+			}
+			return fields
+		}
+	}
+	t.Fatalf("no graph %s in %+v", name, r.Graphs)
+	return nil
+}
+
+func TestGraphWalkableReadsSeveralKindsOnOnePartition(t *testing.T) {
+	_, conn := graphWalkableDB(t, graphWalkableSchema, graphWalkableResidencySchema, graphWalkablePerKindSchema,
+		`insert into public.projects values ('BIG');
+		create table public.meaning_vectors_p_big partition of public.meaning_vectors for values in ('BIG');
+		insert into public.meaning_vectors
+			select 'BIG', k, k || g, '[1,2,3]', '[1,2,3]', B'01010101', B'10101010'
+			from unnest(array['issue','ask_part','message_block','document_block','comment_block']) k, generate_series(1, 6) g;
+		create index meaning_vectors_p_big_ask_hnsw on public.meaning_vectors_p_big using hnsw (embedding_prefix halfvec_cosine_ops) where kind = 'issue';
+		create index arbitrary_ask_graph on public.meaning_vectors_p_big using hnsw (embedding_prefix halfvec_cosine_ops) where kind = 'ask_part';
+		create index arbitrary_message_graph on public.meaning_vectors_p_big using hnsw (embedding_prefix halfvec_cosine_ops) where kind = 'message_block';
+		create index arbitrary_document_graph on public.meaning_vectors_p_big using hnsw (document_bits bit_hamming_ops);
+		create index arbitrary_comment_graph on public.meaning_vectors_p_big using hnsw (comment_bits bit_hamming_ops);
+		create index misleading_hnsw on public.meaning_vectors_p_big (kind);`)
+	recordGraphResident(t, conn, "public.meaning_vectors_p_big_ask_hnsw")
+	recordGraphResident(t, conn, "public.arbitrary_document_graph")
+	read := func() meaningGraphsReading {
+		t.Helper()
+		r, err := readMeaningGraphs(context.Background(), conn, perKindBounds(t))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return r
+	}
+	r := read()
+	if len(r.Graphs) != 6 {
+		t.Fatalf("graphs = %+v, want five independent HNSW graphs and the graph-less default partition", r.Graphs)
+	}
+	for _, want := range []struct {
+		name, kind, key string
+		bound           int64
+		large, resident bool
+	}{
+		{"meaning_vectors_p_big_ask_hnsw", "issue", "issue", 5, true, true},
+		{"arbitrary_ask_graph", "ask_part", "ask", 9, false, false},
+		{"arbitrary_message_graph", "message_block", "message", 4, true, false},
+		{"arbitrary_document_graph", "document_block", "document", 3, true, true},
+		{"arbitrary_comment_graph", "comment_block", "comment", 9, false, false},
+	} {
+		fields := graphJSON(t, r, "public."+want.name)
+		var bound meaningBound
+		if err := json.Unmarshal(fields["bound"], &bound); err != nil {
+			t.Fatal(err)
+		}
+		if string(fields["kind"]) != strconv.Quote(want.kind) || string(fields["kind_key"]) != strconv.Quote(want.key) ||
+			bound.Bound != want.bound || string(fields["large"]) != strconv.FormatBool(want.large) ||
+			string(fields["resident"]) != strconv.FormatBool(want.resident) {
+			t.Errorf("%s = %s, want kind %s (%s), bound %d, large %t, resident %t", want.name, fields, want.kind, want.key, want.bound, want.large, want.resident)
+		}
+	}
+	if r.AllLargeWalkable || r.AllValidResident {
+		t.Fatalf("a cold large message graph was ignored: %+v", r)
+	}
+	recordGraphResident(t, conn, "public.arbitrary_message_graph")
+	if r = read(); !r.AllLargeWalkable || r.AllValidResident {
+		t.Fatalf("small cold ask/comment graphs changed the large-graph wait: %+v", r)
+	}
+	graphWalkableExec(t, conn, `reindex index public.meaning_vectors_p_big_ask_hnsw`)
+	if r = read(); r.AllLargeWalkable {
+		t.Fatal("reindexing one resident graph left all graphs walkable")
+	}
+}
+
+func TestGraphWalkableReportsUnmatchedKindsAsUnknown(t *testing.T) {
+	_, conn := graphWalkableDB(t, graphWalkableSchema, graphWalkableResidencySchema, graphWalkablePerKindSchema,
+		`insert into public.projects values ('BIG');
+		create table public.meaning_vectors_p_big partition of public.meaning_vectors for values in ('BIG');
+		create index meaning_vectors_p_big_issue_hnsw on public.meaning_vectors_p_big using hnsw (embedding_prefix halfvec_cosine_ops) where kind = 'future_kind';
+		create index extra_unfiltered_graph on public.meaning_vectors_p_big using hnsw (embedding_prefix halfvec_cosine_ops);
+		create index wrong_column_graph on public.meaning_vectors_p_big using hnsw (embedding halfvec_cosine_ops) where kind = 'issue';`)
+	r, err := readMeaningGraphs(context.Background(), conn, perKindBounds(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"meaning_vectors_p_big_issue_hnsw", "extra_unfiltered_graph", "wrong_column_graph"} {
+		fields := graphJSON(t, r, "public."+name)
+		if string(fields["kind"]) != `"unknown"` || string(fields["bound"]) != "null" || len(fields["unmeasured"]) == 0 {
+			t.Errorf("%s = %s, want unknown kind, no bound and why", name, fields)
+		}
+	}
+	if r.AllLargeWalkable {
+		t.Fatal("unknown graph kinds ended the graph wait as walkable")
+	}
+}
+
+func TestGraphWalkableKeepsASingleUnfilteredGraphForAllKinds(t *testing.T) {
+	_, conn := graphWalkableDB(t, graphWalkableSchema, graphWalkableResidencySchema, graphWalkableRows)
+	recordResident(t, conn, graphWalkableBig)
+	r, err := readMeaningGraphs(context.Background(), conn, perKindBounds(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	fields := graphJSON(t, r, graphWalkableBig+"_hnsw")
+	if string(fields["kind"]) != `"all"` || string(fields["predicate"]) != `""` || string(fields["bound"]) != "null" ||
+		string(fields["walkable"]) != "true" || string(fields["large"]) != "true" {
+		t.Fatalf("the single unfiltered graph = %s, want all kinds with their separate bounds, large and walkable", fields)
+	}
+}
+
+func TestGraphWalkableIgnoresUnusableReindexTwins(t *testing.T) {
+	pgFile, conn := graphWalkableDB(t, graphWalkableSchema, graphWalkableResidencySchema, graphWalkablePerKindSchema,
+		`insert into public.projects values ('BIG');
+		create table public.meaning_vectors_p_big partition of public.meaning_vectors for values in ('BIG');
+		insert into public.meaning_vectors select 'BIG', 'issue', g::text, '[1,2,3]', '[1,2,3]', null, null from generate_series(1, 6) g;
+		create index live_issue on public.meaning_vectors_p_big using hnsw (embedding_prefix halfvec_cosine_ops) where kind = 'issue';`)
+	recordGraphResident(t, conn, "public.live_issue")
+	dsnBytes, err := os.ReadFile(pgFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	blocker, err := pgx.Connect(context.Background(), strings.TrimSpace(string(dsnBytes)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = blocker.Close(context.Background()) }()
+	tx, err := blocker.Begin(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.Exec(context.Background(), `update public.meaning_vectors_p_big set id = id where id = '1'`); err != nil {
+		t.Fatal(err)
+	}
+	graphWalkableExec(t, conn, `set lock_timeout = '200ms'`)
+	_, buildErr := conn.Exec(context.Background(), `create index concurrently live_issue_ccnew on public.meaning_vectors_p_big using hnsw (embedding_prefix halfvec_cosine_ops) where kind = 'issue'`)
+	graphWalkableExec(t, conn, `reset lock_timeout`)
+	if err := tx.Rollback(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if buildErr == nil {
+		t.Fatal("expected concurrent twin build to fail under lock_timeout")
+	}
+	var twinValid bool
+	if err := conn.QueryRow(context.Background(), `select i.indisvalid from pg_index i join pg_class c on c.oid = i.indexrelid where c.relname = 'live_issue_ccnew'`).Scan(&twinValid); err != nil {
+		t.Fatalf("expected invalid twin live_issue_ccnew in pg_index: %v", err)
+	}
+	if twinValid {
+		t.Fatal("expected live_issue_ccnew to have indisvalid = false")
+	}
+	r, err := readMeaningGraphs(context.Background(), conn, perKindBounds(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(r.Graphs) != 2 || !r.AllLargeWalkable {
+		t.Fatalf("an unusable twin changed the live graph's reading: %+v", r)
+	}
+	graphWalkableExec(t, conn, `drop index public.live_issue`)
+	r, err = readMeaningGraphs(context.Background(), conn, perKindBounds(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r.AllLargeWalkable {
+		t.Fatal("an invalid twin alone was treated as a usable graph")
+	}
+	for _, g := range r.Graphs {
+		if g.Graph == "public.live_issue_ccnew" || g.Present || g.Walkable {
+			t.Fatalf("the invalid twin alone became a graph entry: %+v", g)
+		}
+	}
+}
+
+func TestGraphWalkableRequiresTheServerKindsRecord(t *testing.T) {
+	pgFile, _ := graphWalkableDB(t, graphWalkableSchema, graphWalkableResidencySchema, graphWalkableRows)
+	out := filepath.Join(t.TempDir(), "graphs.json")
+	for _, extra := range [][]string{nil, {"-graph-kinds", filepath.Join(t.TempDir(), "absent.json")}} {
+		err := runGraphWalkable(append([]string{"-pg-file", pgFile, "-out", out, "-bound", graphWalkableBounds}, extra...))
+		if err == nil || !strings.Contains(err.Error(), "-graph-kinds") {
+			t.Fatalf("graph-walkable %v returned %v, want the missing server-kind record refused", extra, err)
+		}
+	}
+}
+
+func TestGraphWalkableFindsAKindWhoseGraphIsMissing(t *testing.T) {
+	_, conn := graphWalkableDB(t, graphWalkableSchema, graphWalkableResidencySchema, graphWalkablePerKindSchema,
+		`insert into public.projects values ('BIG');
+		create table public.meaning_vectors_p_big partition of public.meaning_vectors for values in ('BIG');
+		insert into public.meaning_vectors select 'BIG', k, k || g, '[1,2,3]', '[1,2,3]', null, null
+			from unnest(array['issue','message_block']) k, generate_series(1, 6) g;
+		create index only_issue on public.meaning_vectors_p_big using hnsw (embedding_prefix halfvec_cosine_ops) where kind = 'issue';`)
+	recordGraphResident(t, conn, "public.only_issue")
+	r, err := readMeaningGraphs(context.Background(), conn, perKindBounds(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r.AllLargeWalkable {
+		t.Fatal("the issue graph hid a large message kind with no graph")
+	}
+	missing := false
+	for _, g := range r.Graphs {
+		raw, err := json.Marshal(g)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if g.Partition == graphWalkableBig && strings.Contains(string(raw), `"kind":"message_block"`) {
+			missing = !g.Present && g.Large && !g.Walkable && g.Why != ""
+		}
+	}
+	if !missing {
+		t.Fatalf("no missing large message graph in %+v", r.Graphs)
+	}
+}
+
+func TestGraphWalkableWaitRefusesAnUnknownKind(t *testing.T) {
+	pgFile, _ := graphWalkableDB(t, graphWalkableSchema, graphWalkableResidencySchema, graphWalkablePerKindSchema,
+		`insert into public.projects values ('BIG');
+		 create table public.meaning_vectors_p_big partition of public.meaning_vectors for values in ('BIG');
+		 insert into public.meaning_vectors select 'BIG', 'issue', g::text, '[1,2,3]', '[1,2,3]', null, null from generate_series(1, 6) g;
+		 create index unknown_kind_graph on public.meaning_vectors_p_big using hnsw (embedding_prefix halfvec_cosine_ops) where kind = 'retired_kind';`)
+	kindsFile := filepath.Join(t.TempDir(), "graph-kinds.json")
+	if err := os.WriteFile(kindsFile, []byte(`{"bounds":`+graphWalkableKindBounds+`}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	code, stderr, f, _ := runGraphWalkableCommand(t, pgFile, "-bound", "issue>=5,ask_part>=9,message_block>=4,document_block>3,comment_block>9",
+		"-graph-kinds", kindsFile, "-wait", "-timeout", "20s", "-interval", "20ms")
+	if code != 4 || f.GaveUp != graphWaitUnknownKind || f.WalkableAt != nil || !strings.Contains(stderr, "public.unknown_kind_graph") {
+		t.Fatalf("wait on unknown-kind graph exited %d (%q), output %+v; want exit 4, gave_up %q naming public.unknown_kind_graph",
+			code, stderr, f, graphWaitUnknownKind)
 	}
 }
