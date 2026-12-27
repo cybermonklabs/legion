@@ -29,6 +29,10 @@ import (
 
 const passFormat = 2
 
+// passState is the state of every pass this writes: a candidate, which a later reader promotes or
+// drops. A record of any other state is no pass of this program.
+const passState = "candidate"
+
 type passRecord struct {
 	Format  int       `json:"format"`
 	State   string    `json:"state"`
@@ -581,7 +585,13 @@ func (r *report) pass(ctx context.Context, st store.Store, target, commit, run s
 		c.failures++
 	}
 	var prev passRecord
-	held := ok && json.Unmarshal(b, &prev) == nil && prev.Format == passFormat && prev.Key == t.Key && prev.Test == t.Name
+	// Every field the record names of itself is checked, as each analysis record of internal/keys
+	// checks its own: the store key binds the target and the key, so a record that names another
+	// target, or no candidate state, is a read that went wrong rather than this test's pass. It
+	// covers nothing and this run writes its own over it, since a pass of a run of this kind is
+	// written again no more.
+	held := ok && json.Unmarshal(b, &prev) == nil && prev.Format == passFormat && prev.Key == t.Key &&
+		prev.Test == t.Name && prev.Target == target && prev.State == passState
 	if held {
 		c.covered = true
 		c.wrong = ran && o.fresh && o.result == "failed"
@@ -593,7 +603,7 @@ func (r *report) pass(ctx context.Context, st store.Store, target, commit, run s
 		c.kept = true
 		return c
 	}
-	rec := passRecord{Format: passFormat, State: "candidate", Target: target, Test: t.Name, Key: t.Key, Binary: r.keys.Binary, Commit: commit,
+	rec := passRecord{Format: passFormat, State: passState, Target: target, Test: t.Name, Key: t.Key, Binary: r.keys.Binary, Commit: commit,
 		Run: run, Event: mine.event, Ref: mine.ref, Tree: r.tree, Shard: o.shard, Attempt: o.attempt, At: time.Now().UTC()}
 	value, _ := json.Marshal(rec)
 	if err := st.Put(ctx, key, value); err != nil {

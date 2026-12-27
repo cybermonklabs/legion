@@ -1024,6 +1024,51 @@ func TestAPassIsWrittenAgainOnlyByAnotherKindOfRun(t *testing.T) {
 	}
 }
 
+// The store key binds the target, so a record that names another one is under a key it does not
+// belong to: a read that went wrong, not this test's pass. It covers nothing, and this run writes
+// its own pass over it. Without the check of the record's own target it counted as covered, and
+// since a pass of a run of this kind is no longer written again it stayed there for good.
+func TestAStoredPassOfAnotherTargetCoversNothingAndIsWrittenOver(t *testing.T) {
+	t.Setenv("GITHUB_EVENT_NAME", "pull_request")
+	t.Setenv("GITHUB_REF", "refs/pull/1/merge")
+	tests, out := manyTests(1)
+	st := store.NewMemory()
+	other, _ := json.Marshal(passRecord{Format: passFormat, State: "candidate", Target: "//other:other_test",
+		Test: tests[0].Name, Key: tests[0].Key, Commit: "older", Event: "pull_request", Ref: "refs/pull/1/merge"})
+	if err := st.Put(context.Background(), passKey(target, tests[0].Name, tests[0].Key), other); err != nil {
+		t.Fatal(err)
+	}
+	r := compareOver(tests, out, st, "commit-pr")
+	if len(r.covered) != 0 || r.written != 1 || r.kept != 0 {
+		t.Fatalf("a record of //other:other_test counted %d tests covered, wrote %d passes and kept %d, want none covered, one written and none kept", len(r.covered), r.written, r.kept)
+	}
+	if got := storedPass(t, st, tests[0]); got.Target != target || got.Commit != "commit-pr" {
+		t.Fatalf("the stored pass is %+v, want this target's own, at commit-pr", got)
+	}
+}
+
+// candidate is the only state this writes, so a record that names no state is no pass of this
+// program: a record from before the field, or a read that went wrong. As with another target, it
+// covers nothing and is written over, rather than kept for good.
+func TestAStoredRecordThatNamesNoStateCoversNothingAndIsWrittenOver(t *testing.T) {
+	t.Setenv("GITHUB_EVENT_NAME", "pull_request")
+	t.Setenv("GITHUB_REF", "refs/pull/1/merge")
+	tests, out := manyTests(1)
+	st := store.NewMemory()
+	stateless, _ := json.Marshal(passRecord{Format: passFormat, Target: target,
+		Test: tests[0].Name, Key: tests[0].Key, Commit: "older", Event: "pull_request", Ref: "refs/pull/1/merge"})
+	if err := st.Put(context.Background(), passKey(target, tests[0].Name, tests[0].Key), stateless); err != nil {
+		t.Fatal(err)
+	}
+	r := compareOver(tests, out, st, "commit-pr")
+	if len(r.covered) != 0 || r.written != 1 || r.kept != 0 {
+		t.Fatalf("a record that names no state counted %d tests covered, wrote %d passes and kept %d, want none covered, one written and none kept", len(r.covered), r.written, r.kept)
+	}
+	if got := storedPass(t, st, tests[0]); got.State != "candidate" || got.Commit != "commit-pr" {
+		t.Fatalf("the stored pass is %+v, want this run's candidate, at commit-pr", got)
+	}
+}
+
 // remoteCache is an HTTP cache as bazel-remote serves one. A PUT whose body is cut short stores
 // nothing. With corrupt set, each blob comes back with a space more, which JSON allows, so that only
 // the check of its hash can refuse it.
