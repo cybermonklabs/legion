@@ -1,6 +1,6 @@
 kind: Fixed
 body: |-
-  Daemon tests follow a moved project's unfinished start through the move, leave the hourly goal check out of a drained outbox, and read workers by the claim words the daemon serves.
+  Daemon tests follow a moved project's unfinished start through the move, and read workers by the claim words the daemon serves.
 time: 2026-12-26T22:10:00Z
 custom:
   Issue: INFRA-7301

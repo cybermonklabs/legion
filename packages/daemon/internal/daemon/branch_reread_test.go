@@ -94,9 +94,8 @@ func TestTheCloseOfTheLastRecordedPullRequestReadsTheBranchAgain(t *testing.T) {
 			testwait.WithinPolling(t, stepRecordsWait, 100*time.Millisecond, "the close of "+drafted+" to be told to the architect", func() bool {
 				return len(r.architectNotices(r.key, "pr-closed-others-open")) > 0 || len(r.architectNotices(r.key, "pr-closed-unmerged")) > 0
 			})
-			testwait.Until(t, "the outbox to hold no row of "+r.key+" but its goal check's timer", func() ([]string, bool) {
-				rows, err := r.st.Pool().Query(context.Background(), "select kind from outbox where issue = $1 and kind <> $2 order by id",
-					r.key, string(record.OutboxKindGoalCheckDue))
+			testwait.Until(t, "the outbox to hold no row of "+r.key+" but at most one timer of its goal check", func() ([]string, bool) {
+				rows, err := r.st.Pool().Query(context.Background(), "select kind from outbox where issue = $1 order by id", r.key)
 				if err != nil {
 					t.Fatalf("read the outbox rows of %s: %v", r.key, err)
 				}
@@ -104,7 +103,10 @@ func TestTheCloseOfTheLastRecordedPullRequestReadsTheBranchAgain(t *testing.T) {
 				if err != nil {
 					t.Fatalf("read the outbox rows of %s: %v", r.key, err)
 				}
-				return kinds, len(kinds) == 0
+				return kinds, len(kinds) == 0 || len(kinds) == 1 && kinds[0] == string(record.OutboxKindGoalCheckDue)
+			})
+			testwait.Holds(liveSettle, 100*time.Millisecond, func() bool {
+				return len(r.architectNotices(r.key, "pr-closed-others-open"))+len(r.architectNotices(r.key, "pr-closed-unmerged")) > 1
 			})
 			others, unmerged := r.architectNotices(r.key, "pr-closed-others-open"), r.architectNotices(r.key, "pr-closed-unmerged")
 			if tc.ownOpen {
