@@ -50,6 +50,7 @@ var modelFoci = []modelFocus{
 	{"scan", nil},
 	{"forward", []string{"prefixedForwardStored"}},
 	{"control", nil},
+	{"suspend", []string{"suspendRecordGivesRoleBack", "suspendLostRoleIsWoken", "suspendAbsentMarkRecordEnds"}},
 }
 
 func focusModule(focus string) string { return "role_epoch_lease_" + focus }
@@ -106,6 +107,11 @@ var modelProperties = []struct {
 	{"controlHeadCountsOperations", controlBreaks("controlHeadCountsOperations")},
 	{"controlMoveDecidesEachOpenId", controlBreaks("controlMoveDecidesEachOpenId")},
 	{"controlClosesWhatItDecided", controlBreaks("controlClosesWhatItDecided")},
+	{"suspendRoleHasOneHolder", roleHasTwoHolders},
+	{"suspendRecoveryKeepsHolders", recoveryMovesTheRole},
+	{"suspendUnmatchedIsWoken", suspendedSessionNotWoken},
+	{"suspendMatchedIsNotWoken", matchedSessionWoken},
+	{"suspendGoneMarkWakesEnd", goneMarkStillWakes},
 }
 
 var modelWitnesses = []struct {
@@ -124,6 +130,9 @@ var modelWitnesses = []struct {
 	{"knownDecisionKept", knownDecisionKept},
 	{"ownerReplaced", ownerReplaced},
 	{"prefixedForwardStored", prefixedForwardStored},
+	{"suspendRecordGivesRoleBack", recordGivesRoleBack},
+	{"suspendLostRoleIsWoken", suspendAnswered("pass", "wakes_lost")},
+	{"suspendAbsentMarkRecordEnds", suspendAnswered("pass", "expired")},
 }
 
 var stepRuleActions = []string{"writePresence", "renew", "readRole", "handBack"}
@@ -202,9 +211,23 @@ var wantFaults = map[string]struct{ property, focus string }{
 	"control-decision-survives-its-close":       {"controlClosesWhatItDecided", "control"},
 	"control-close-without-commit":              {"controlClosesWhatItDecided", "control"},
 	"control-quiesce-beside-a-key":              {"controlNoStartUnderActivation", "control"},
+	"take-commits-before-leaving":               {"suspendRecoveryKeepsHolders", "suspend"},
+	"take-removes-role-in-place-of-leaving":     {"suspendUnmatchedIsWoken", "suspend"},
+	"record-complete-without-lease-rewrite":     {"suspendRoleHasOneHolder", "suspend"},
+	"restored-lease-beats-record":               {"suspendRecoveryKeepsHolders", "suspend"},
+	"none-waits-from-first-record":              {"suspendRecoveryKeepsHolders", "suspend"},
+	"missing-lease-empties-record":              {"suspendRecoveryKeepsHolders", "suspend"},
+	"lost-record-completed-before-wake":         {"suspendUnmatchedIsWoken", "suspend"},
+	"leaving-ignores-pair":                      {"suspendRecoveryKeepsHolders", "suspend"},
+	"first-record-without-presence":             {"suspendUnmatchedIsWoken", "suspend"},
+	"unknown-mark-matches-record":               {"suspendUnmatchedIsWoken", "suspend"},
+	"remade-record-read-as-none":                {"suspendMatchedIsNotWoken", "suspend"},
+	"unread-record-as-absent":                   {"suspendRecoveryKeepsHolders", "suspend"},
+	"absent-mark-record-never-ends":             {"suspendGoneMarkWakesEnd", "suspend"},
+	"absent-mark-record-deleted-at-once":        {"suspendUnmatchedIsWoken", "suspend"},
 }
 
-const holdingGroups, faultGroups = 14, 10
+const holdingGroups, faultGroups = 15, 12
 
 func TestTheOneHolderModelHoldsAndEachPlantedFaultBreaksItFoci1(t *testing.T) {
 	t.Parallel()
@@ -277,6 +300,11 @@ func TestTheOneHolderModelHoldsAndEachPlantedFaultBreaksItFoci14(t *testing.T) {
 	holds(t, 13)
 }
 
+func TestTheOneHolderModelHoldsAndEachPlantedFaultBreaksItFoci15(t *testing.T) {
+	t.Parallel()
+	holds(t, 14)
+}
+
 func TestTheOneHolderModelHoldsAndEachPlantedFaultBreaksItFaults1(t *testing.T) {
 	t.Parallel()
 	faultsBreak(t, 0)
@@ -325,6 +353,16 @@ func TestTheOneHolderModelHoldsAndEachPlantedFaultBreaksItFaults9(t *testing.T) 
 func TestTheOneHolderModelHoldsAndEachPlantedFaultBreaksItFaults10(t *testing.T) {
 	t.Parallel()
 	faultsBreak(t, 9)
+}
+
+func TestTheOneHolderModelHoldsAndEachPlantedFaultBreaksItFaults11(t *testing.T) {
+	t.Parallel()
+	faultsBreak(t, 10)
+}
+
+func TestTheOneHolderModelHoldsAndEachPlantedFaultBreaksItFaults12(t *testing.T) {
+	t.Parallel()
+	faultsBreak(t, 11)
 }
 
 func part[T any](items []T, k, n int) []T {
@@ -521,6 +559,7 @@ type modelState struct {
 	Replicas     replicas                        `json:"replicas"`
 	Forward      forwardState                    `json:"forward"`
 	Controls     lcState                         `json:"controls"`
+	Suspends     suspendState                    `json:"suspends"`
 }
 
 type roleRecord struct {
@@ -905,7 +944,7 @@ var claimVariables = []string{
 
 var leaseVariables = slices.Concat(claimVariables, []string{"bucket", "forward", "lease", "ledger", "mailbox", "outcome", "replicas", "world"})
 
-var stateVariables = slices.Sorted(slices.Values(slices.Concat(leaseVariables, []string{"controls", "focus"})))
+var stateVariables = slices.Sorted(slices.Values(slices.Concat(leaseVariables, []string{"controls", "focus", "suspends"})))
 
 func (r roleRecord) servedEpoch() int64 {
 	if r.Kind == "claim" {

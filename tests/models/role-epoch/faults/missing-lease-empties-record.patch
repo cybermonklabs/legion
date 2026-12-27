@@ -1,0 +1,13 @@
+# missing-lease-empties-record: a making takes a missing lease for a vacant one, which violates suspendRecoveryKeepsHolders.
+--- a/tests/models/role-epoch/lease_suspend.qnt
++++ b/tests/models/role-epoch/lease_suspend.qnt
+@@ -210,8 +210,7 @@
+   // The roles that a new form of r names for x: a role leaves only where its lease names another holder or
+   // is vacant, so a missing lease takes none out.
+   pure def rolesSeen(seen: LeaseSeen, r: SuspendRecord, x: str): str -> SuspendEntry =
+-    if (seen.state == "absent") r.form.roles
+-    else if (seen.holder == x) roleForm(r.form.id, seen.pair).roles
++    if (seen.holder == x) roleForm(r.form.id, seen.pair).roles
+     else Map()
+ 
+   // A session with a live presence gets the first record of its standing mark. Every other making keeps the

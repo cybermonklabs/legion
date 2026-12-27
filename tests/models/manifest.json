@@ -4,7 +4,7 @@
     {
       "id": "role-epoch",
       "kind": "quint",
-      "protocol": "This model covers the holder epoch of Envoy's role claims, how Envoy's routes, Dispatch and the daemon fence a former holder's effects with it, and the role lease that replaces the claims: activation, holder generations and their recovery, receipts, expiry, recipient refusal, retention, recovery of retained evidence, native input claims, and the forwards and CONTROL operations of a role with no lease.",
+      "protocol": "This model covers the holder epoch of Envoy's role claims, how Envoy's routes, Dispatch and the daemon fence a former holder's effects with it, and the role lease that replaces the claims: activation, holder generations and their recovery, receipts, expiry, recipient refusal, retention, recovery of retained evidence, native input claims, the forwards and CONTROL operations of a role with no lease, and the suspend records that give suspended sessions their roles back.",
       "owner": "INFRA-7348",
       "dir": "tests/models/role-epoch",
       "code": [
@@ -35,7 +35,12 @@
       "quint": {
         "main": "role_epoch_lease.qnt",
         "module": "role_epoch_lease",
-        "tests": ["role_epoch.qnt", "lease_schedules.qnt", "lease_control_schedules.qnt"]
+        "tests": [
+          "role_epoch.qnt",
+          "lease_schedules.qnt",
+          "lease_control_schedules.qnt",
+          "lease_suspend_schedules.qnt"
+        ]
       },
       "properties": [
         { "name": "noFormerHolderAfterTheNewHoldersFirstCommit", "kind": "hold" },
@@ -86,6 +91,11 @@
         { "name": "controlHeadCountsOperations", "kind": "hold", "stage": "simulate" },
         { "name": "controlMoveDecidesEachOpenId", "kind": "hold", "stage": "simulate" },
         { "name": "controlClosesWhatItDecided", "kind": "hold", "stage": "simulate" },
+        { "name": "suspendRoleHasOneHolder", "kind": "hold", "stage": "simulate" },
+        { "name": "suspendRecoveryKeepsHolders", "kind": "hold", "stage": "simulate" },
+        { "name": "suspendUnmatchedIsWoken", "kind": "hold", "stage": "simulate" },
+        { "name": "suspendMatchedIsNotWoken", "kind": "hold", "stage": "simulate" },
+        { "name": "suspendGoneMarkWakesEnd", "kind": "hold", "stage": "simulate" },
         { "name": "holderChanged", "kind": "witness" },
         { "name": "restoredAndRaised", "kind": "witness" },
         { "name": "refusedByTheEpochItRead", "kind": "witness" },
@@ -98,6 +108,9 @@
         { "name": "knownDecisionKept", "kind": "witness", "stage": "simulate" },
         { "name": "ownerReplaced", "kind": "witness", "stage": "simulate" },
         { "name": "prefixedForwardStored", "kind": "witness", "stage": "simulate" },
+        { "name": "suspendRecordGivesRoleBack", "kind": "witness", "stage": "simulate" },
+        { "name": "suspendLostRoleIsWoken", "kind": "witness", "stage": "simulate" },
+        { "name": "suspendAbsentMarkRecordEnds", "kind": "witness", "stage": "simulate" },
         { "name": "epochCodeAgrees", "kind": "hold", "go_test": "replay" },
         { "name": "modelHoldsAndEachFaultBreaksIt", "kind": "hold", "go_test": "model" }
       ],
@@ -482,6 +495,76 @@
           "name": "control-quiesce-beside-a-key",
           "patch": "tests/models/role-epoch/faults/control-quiesce-beside-a-key.patch",
           "violates": "controlNoStartUnderActivation"
+        },
+        {
+          "name": "take-commits-before-leaving",
+          "patch": "tests/models/role-epoch/faults/take-commits-before-leaving.patch",
+          "violates": "suspendRecoveryKeepsHolders"
+        },
+        {
+          "name": "take-removes-role-in-place-of-leaving",
+          "patch": "tests/models/role-epoch/faults/take-removes-role-in-place-of-leaving.patch",
+          "violates": "suspendUnmatchedIsWoken"
+        },
+        {
+          "name": "record-complete-without-lease-rewrite",
+          "patch": "tests/models/role-epoch/faults/record-complete-without-lease-rewrite.patch",
+          "violates": "suspendRoleHasOneHolder"
+        },
+        {
+          "name": "restored-lease-beats-record",
+          "patch": "tests/models/role-epoch/faults/restored-lease-beats-record.patch",
+          "violates": "suspendRecoveryKeepsHolders"
+        },
+        {
+          "name": "none-waits-from-first-record",
+          "patch": "tests/models/role-epoch/faults/none-waits-from-first-record.patch",
+          "violates": "suspendRecoveryKeepsHolders"
+        },
+        {
+          "name": "missing-lease-empties-record",
+          "patch": "tests/models/role-epoch/faults/missing-lease-empties-record.patch",
+          "violates": "suspendRecoveryKeepsHolders"
+        },
+        {
+          "name": "lost-record-completed-before-wake",
+          "patch": "tests/models/role-epoch/faults/lost-record-completed-before-wake.patch",
+          "violates": "suspendUnmatchedIsWoken"
+        },
+        {
+          "name": "leaving-ignores-pair",
+          "patch": "tests/models/role-epoch/faults/leaving-ignores-pair.patch",
+          "violates": "suspendRecoveryKeepsHolders"
+        },
+        {
+          "name": "first-record-without-presence",
+          "patch": "tests/models/role-epoch/faults/first-record-without-presence.patch",
+          "violates": "suspendUnmatchedIsWoken"
+        },
+        {
+          "name": "unknown-mark-matches-record",
+          "patch": "tests/models/role-epoch/faults/unknown-mark-matches-record.patch",
+          "violates": "suspendUnmatchedIsWoken"
+        },
+        {
+          "name": "remade-record-read-as-none",
+          "patch": "tests/models/role-epoch/faults/remade-record-read-as-none.patch",
+          "violates": "suspendMatchedIsNotWoken"
+        },
+        {
+          "name": "unread-record-as-absent",
+          "patch": "tests/models/role-epoch/faults/unread-record-as-absent.patch",
+          "violates": "suspendRecoveryKeepsHolders"
+        },
+        {
+          "name": "absent-mark-record-never-ends",
+          "patch": "tests/models/role-epoch/faults/absent-mark-record-never-ends.patch",
+          "violates": "suspendGoneMarkWakesEnd"
+        },
+        {
+          "name": "absent-mark-record-deleted-at-once",
+          "patch": "tests/models/role-epoch/faults/absent-mark-record-deleted-at-once.patch",
+          "violates": "suspendUnmatchedIsWoken"
         }
       ],
       "depths": {
@@ -579,6 +662,26 @@
               "properties": ["controlMoveDecidesEachOpenId", "controlClosesWhatItDecided"]
             },
             {
+              "name": "suspend-recovery",
+              "stages": ["simulate"],
+              "properties": [
+                "suspendRoleHasOneHolder",
+                "suspendRecoveryKeepsHolders",
+                "suspendRecordGivesRoleBack"
+              ]
+            },
+            {
+              "name": "suspend-wakes",
+              "stages": ["simulate"],
+              "properties": [
+                "suspendUnmatchedIsWoken",
+                "suspendMatchedIsNotWoken",
+                "suspendGoneMarkWakesEnd",
+                "suspendLostRoleIsWoken",
+                "suspendAbsentMarkRecordEnds"
+              ]
+            },
+            {
               "name": "gap-evidence",
               "stages": ["simulate"],
               "properties": [
@@ -656,7 +759,12 @@
             }
           ],
           "simulate": { "samples": 200000, "steps": 40, "timeout": "60m" },
-          "exhaustive": { "main": "role_epoch_bounded.qnt", "module": "role_epoch_bounded", "workers": 2, "heap": "4G" }
+          "exhaustive": {
+            "main": "role_epoch_bounded.qnt",
+            "module": "role_epoch_bounded",
+            "workers": 2,
+            "heap": "4G"
+          }
         }
       },
       "inputs": []

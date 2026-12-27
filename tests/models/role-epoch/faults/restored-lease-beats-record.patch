@@ -1,0 +1,12 @@
+# restored-lease-beats-record: a lease that came back counts before the record, whatever its pair, which violates suspendRecoveryKeepsHolders.
+--- a/tests/models/role-epoch/lease_suspend.qnt
++++ b/tests/models/role-epoch/lease_suspend.qnt
+@@ -480,7 +480,7 @@
+     val proving = LEASE_SESSIONS.filter(x => names(lastComplete(s.records.get(x))))
+     val keeping = proving.filter(x => keepsRole(s.records.get(x)))
+     val pairOf = proving.mapBy(x => entryOf(lastComplete(s.records.get(x))).pair)
+-    val newer = l.state == "active" and proving.forall(x => pairBelow(pairOf.get(x), l.pair))
++    val newer = l.state == "active"
+     val keeper = keeping.fold("", (best, x) => if (best == "" or pairBelow(pairOf.get(best), pairOf.get(x))) x else best)
+     val unnamed = l.holder != "" and wasComplete(s.records.get(l.holder)) and not(proving.contains(l.holder))
+     if (newer and unnamed) { source: "vacant", holder: "", lost: Set(l.holder), proven: false }

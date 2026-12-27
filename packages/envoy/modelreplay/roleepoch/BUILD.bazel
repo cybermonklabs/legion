@@ -17,6 +17,7 @@ go_test(
         "lease_old_path_test.go",
         "lease_recovery_test.go",
         "lease_steps_test.go",
+        "lease_suspend_test.go",
         "lease_world_test.go",
         "role_epoch_model_test.go",
         "role_epoch_replay_test.go",
@@ -31,7 +32,7 @@ go_test(
         "//tests/models:manifest.json",  # keep
         "//tests/models:role_epoch_model",  # keep
     ],
-    shards = 33,  # keep
+    shards = 36,  # keep
     tags = [
         "cpu:5",
         "resources:memory:6000",

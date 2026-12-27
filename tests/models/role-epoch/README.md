@@ -35,12 +35,14 @@ The role `r1` moves to the lease `lease.<generation>.r1`, with two projects, `a`
 | [`lease_forward.qnt`](lease_forward.qnt) | `forwardStep` | The forwards of a role with no lease and their generation's forward record: each forward settles once, on its own copy or on another writer's under its id, by its execution or by a move after its commit; evidence of another action settles nothing. A legacy-form forward is counted while it is open, and another writer's copy that settles it raises the barrier; the switch to the prefixed id form waits for a count of zero, and a prefixed forward changes neither. |
 | [`lease_control_state.qnt`](lease_control_state.qnt) | | The state of the CONTROL operations and their ten safety properties, each a pure definition over the state and the serving generation that its caller passes. It imports nothing, so another model can take both without this one's steps. |
 | [`lease_control.qnt`](lease_control.qnt) | `controlStep` | The CONTROL operations of a role with no lease, for two ids in at most three generations: the one-shot dispatch and start claims, the opaque act of the executor that won the start, its real result, a lost answer, a clearing reset, an activation that closes the head, deletes the keys of the ended operations, stores its decision of each open id before its commit and applies it after, the retry of an id that it closed, and a generation move that carries the records and the committed decisions, with the lease or after its loss. An operation key counts on the head while it is stored. |
+| [`lease_suspend_state.qnt`](lease_suspend_state.qnt) | | The suspend records of the two sessions, their marks and presence, the takes and the makings under way, and the five suspend-record properties, each a pure definition over that state. |
+| [`lease_suspend.qnt`](lease_suspend.qnt) | `suspendStep` | The record `suspended.<sid>` of each session, in a bucket apart from the leases: its three steps (the incomplete record, each named lease written again unchanged, the complete record), its last complete form while it is made again, each take (a claim, a release or a reap) that marks the role in the holder's record, at the pair of the lease that it read, before it commits the lease, the losses of the leases with a backup and without one, a recovery that writes the records before the lease and can begin again between the two, a second loss, takes and makings of the generation before, a lost record that waits until its session is live and the role has a holder again, the presence that outlasts its agent, and the pass that wakes a session no record matches and ends a record whose mark ended or stayed absent for 72 hours. |
 | [`lease_safety.qnt`](lease_safety.qnt) | | The safety properties of the lease, each a pure definition over the lease state that its caller passes. The composing module checks each one over its own state under the same name, and a model that composes other steps can import them without this one's. |
 | [`role_epoch_bounded.qnt`](role_epoch_bounded.qnt) | `step` | Today's claims for TLC's complete search: the steps of `role_epoch` for one role and one destination, up to clock 2. |
 | [`role_epoch_lease.qnt`](role_epoch_lease.qnt) | `step` | The composing module `role_epoch_lease` and one module per focus (`role_epoch_lease_<focus>`). |
 
-Each trace keeps one focus, chosen at its start, so that its steps reach that concern's schedules within the 30 steps that the checks simulate: `legacy` (today's claims and the destinations), `migrate`, `generation`, `receipts`, `expiry`, `refusal`, `retain`, `recover` (with recipient refusals), `inputs`, `owner` (the input-claim steps with only ageing and expiry beside them), `exposure`, `scan`, `forward` (with a move's preparation, quiescence and commit) and `control`, which starts from no operation or from one that is dispatched, started, uncertain or done.
-A focus other than `legacy`, `migrate`, `forward` and `control` starts from a lease state that activation reaches: an Active lease of holder `s1`, and for `retain`, `recover`, `generation`, `inputs` and `owner` some stored history (for `inputs` and `owner`, an attempt that holds `O`, or one that replaced a running attempt and joined).
+Each trace keeps one focus, chosen at its start, so that its steps reach that concern's schedules within the 30 steps that the checks simulate: `legacy` (today's claims and the destinations), `migrate`, `generation`, `receipts`, `expiry`, `refusal`, `retain`, `recover` (with recipient refusals), `inputs`, `owner` (the input-claim steps with only ageing and expiry beside them), `exposure`, `scan`, `forward` (with a move's preparation, quiescence and commit), `control`, which starts from no operation or from one that is dispatched, started, uncertain or done, and `suspend`, which starts from a marked session that runs, from a suspended one with its complete record, from one whose lost mark its owner replaced or a pass read absent, from one whose role a recovery had to free, whose presence still reads live or not and whose record stands or not, from the empty bucket after a loss of the leases, or from a first record that is not complete.
+A focus other than `legacy`, `migrate`, `forward`, `control` and `suspend` starts from a lease state that activation reaches: an Active lease of holder `s1`, and for `retain`, `recover`, `generation`, `inputs` and `owner` some stored history (for `inputs` and `owner`, an attempt that holds `O`, or one that replaced a running attempt and joined).
 
 The state the Go replay compares after each step is everything that the code persists and the model describes: the lease key whole (the variable `lease`, with each slot's publication, digest, id hash, evidence stream, nonce and frozen read state, and for a refusal the original stream, holder and pair), each admission record whole and no record that the model lacks, the role mailbox with each message's time-to-live, its markers, notices and dead-letter records, the index keys, the kept prefix continuation, the forward record, and the object, the stamps and the keys of each generation.
 It compares whether a step wrote the lease key with whether the model raised its revision, unless a generation move ends the step at another key or the bucket itself is lost or restored.
@@ -118,6 +120,14 @@ Of the lease:
 - `controlMoveDecidesEachOpenId`: a committed move decided each id that it found open.
 - `controlClosesWhatItDecided`: a move closes only the admission of an id that it decided and committed, and no later retry of it.
 
+Of the suspend records:
+
+- `suspendRoleHasOneHolder`: no two sessions hold the role: while a replica serves, the holder that the lease names and each session whose record says that it keeps the role are one session.
+- `suspendRecoveryKeepsHolders`: after a loss of the leases alone, no recovery gives a session whose record was complete a role that a committed take took, and a session that stopped on the answer that none waits loses no role but one that a claim of the generation that served was taking.
+- `suspendUnmatchedIsWoken`: a suspended session that lost a role with no other holder known, or whose mark matched no record since its presence expired, is woken by the next pass over it.
+- `suspendMatchedIsNotWoken`: a session whose complete record matches its mark gets no such wake.
+- `suspendGoneMarkWakesEnd`: the wakes for a mark that is gone for good end 72 hours after a pass first read it absent.
+
 A lossy recovery (a recreated or restored lease bucket, or a rollback to a pre-claim lease) erases the decisions its lease state held; the properties read the decisions it did not erase, and one that a stored marker, dead letter or notice still names is live again once a recovery keeps it.
 
 Witnesses:
@@ -134,9 +144,12 @@ Witnesses:
 - `knownDecisionKept`: a recovery keeps a decision that the lease bucket lost and another store names.
 - `ownerReplaced`: an input claim replaced a different owner and kept the earlier exposure in `K`.
 - `prefixedForwardStored`: a forward in the prefixed id form settled on another writer's copy.
+- `suspendRecordGivesRoleBack`: after a loss of the leases without a backup, the record alone gave a suspended session its role back.
+- `suspendLostRoleIsWoken`: a pass woke a session whose role the recovery had to free.
+- `suspendAbsentMarkRecordEnds`: a pass deleted the record of a mark that had been absent for 72 hours.
 
 The `run` definitions in `role_epoch.qnt` reach the witnesses of today's claims with a fixed sequence of actions, and those in [`lease_schedules.qnt`](lease_schedules.qnt) execute the six retention schedules (nine runs of Schedule 5), ICV1 to ICV8, a send whose completion comes after its deadline, an expiry that commits across another project's marker and notice, the migration from today's claims, a generation restore, the order of a recipient refusal, the receipts that wait behind one, a descriptor over a trailing marker, the end of legacy conservatism, the serving stamps of the move (a nonce per attempt, the stamp that an attempt compares with, a Replace that an outside rollback turns into a conflict, the helper of an ended move that puts no stamp back, a late stamp refused after a recreation), a resume that waits for its source, the move after a recreation with and without a retained copy, an expiry kept after a rollback to a pre-claim lease, a decision that another store names after the lease bucket lost it, an owed decision behind an unread copy, the anchor of each mailbox subject, a pending refusal above the recovered tail, the old-record end of a send whose copy never landed, a send during a move, and the forwards of a role with no lease.
-A schedule is a `run` whose name ends in `Test`: Quint checks its expectations, and the Go replay takes its trace through the code's decisions.
+A schedule is a `run` whose name ends in `Test`: Quint checks its expectations, and the Go replay takes its trace through the code's decisions, except those of the suspend records.
 A schedule that ends in a step the model refuses is written with `refuses`, which names the request, and the replay requires the code to refuse it too.
 
 ## Planted faults
@@ -234,13 +247,31 @@ The twelve CONTROL faults:
 - `control-close-without-commit`: a decision closes its id before its move commits, or after it aborts; `controlClosesWhatItDecided`.
 - `control-quiesce-beside-a-key`: a move quiesces beside an operation key whose executor still runs; `controlNoStartUnderActivation`.
 
+The fourteen suspend-record faults:
+
+- `take-commits-before-leaving`: a take commits the lease before it marks the role as leaving in the holder's record; `suspendRecoveryKeepsHolders`.
+- `take-removes-role-in-place-of-leaving`: a take removes the role from the holder's record in place of marking it as leaving; `suspendUnmatchedIsWoken`.
+- `record-complete-without-lease-rewrite`: a record is complete before the leases that it names are written again; `suspendRoleHasOneHolder`.
+- `restored-lease-beats-record`: a lease that came back counts before the record, whatever its pair; `suspendRecoveryKeepsHolders`.
+- `none-waits-from-first-record`: the answer that none waits comes from a record that is still incomplete; `suspendRecoveryKeepsHolders`.
+- `missing-lease-empties-record`: a making takes a missing lease for a vacant one; `suspendRecoveryKeepsHolders`.
+- `lost-record-completed-before-wake`: a lost record is made again before its session runs and the role that it lost has a holder; `suspendUnmatchedIsWoken`.
+- `leaving-ignores-pair`: a take marks the role as leaving whatever pair the record has; `suspendRecoveryKeepsHolders`.
+- `first-record-without-presence`: a mark gets its first record on no live presence or on one from before the generation; `suspendUnmatchedIsWoken`.
+- `unknown-mark-matches-record`: a mark whose visibility is unknown matches a record; `suspendUnmatchedIsWoken`.
+- `remade-record-read-as-none`: the last complete form of a record that is made again counts for no wake; `suspendMatchedIsNotWoken`.
+- `unread-record-as-absent`: a take whose read of the holder's record fails takes it for an absent one; `suspendRecoveryKeepsHolders`.
+- `absent-mark-record-never-ends`: the record of a mark that reads absent stays for good; `suspendGoneMarkWakesEnd`.
+- `absent-mark-record-deleted-at-once`: the first pass that reads a mark absent deletes its record; `suspendUnmatchedIsWoken`.
+
 ## Checks
 
-`modelHoldsAndEachFaultBreaksIt` is the tests whose names begin with [`TestTheOneHolderModelHoldsAndEachPlantedFaultBreaksIt`](../../../packages/envoy/modelreplay/roleepoch/role_epoch_model_test.go): fourteen holding cases, one per focus, and five groups of faults.
+`modelHoldsAndEachFaultBreaksIt` is the tests whose names begin with [`TestTheOneHolderModelHoldsAndEachPlantedFaultBreaksIt`](../../../packages/envoy/modelreplay/roleepoch/role_epoch_model_test.go): fifteen holding cases, one per focus, and twelve groups of faults.
 Each holding case runs its focus module with `modelreplay.Quint` at seed `0x7348`, with 200 traces and samples of 30 steps, and checks, in Go, each property on every state of every trace, the step rule (a presence write, a renewal, a read and a hand-back mark leave each role's epoch as it was), the read rule (a commit of an effect whose pair is below the pair its request read is refused and commits nothing, whatever the destination stored) and that the traces reach the witnesses and rules that focus names; each witness and rule is named by a focus.
 A group of faults applies each fault to a copy of this directory, has Quint search the fault's focus at that seed for a violation of the fault's property, stopping at the first, and requires that trace to break the property in Go.
 `epochCodeAgrees` is the tests whose names begin with [`TestTheRoleEpochCodeFollowsTheOneHolderModel`](../../../packages/envoy/modelreplay/roleepoch/role_epoch_replay_test.go): the claims' replay, two groups of lease foci, four groups of schedules, and the CONTROL focus and its schedules ([`lease_control_schedules.qnt`](lease_control_schedules.qnt)), which replay the traces against the code and compare the state after each step with the model's.
-All are in the go_test `//packages/envoy/modelreplay/roleepoch:roleepoch_test`, whose 33 public shard targets run the `go-tests` leg of the manifest entry's `ci` depth; the model target `//packages/envoy/modelreplay/roleepoch:formal_model_role-epoch` runs its `quint` leg, the typecheck, the Quint tests, the simulation and the planted faults, with the pinned Quint.
+No replay takes a trace of `suspend`: its cases check the model alone, and Quint checks the expectations of its schedules ([`lease_suspend_schedules.qnt`](lease_suspend_schedules.qnt)).
+All are in the go_test `//packages/envoy/modelreplay/roleepoch:roleepoch_test`, whose 36 public shard targets run the `go-tests` leg of the manifest entry's `ci` depth; the model target `//packages/envoy/modelreplay/roleepoch:formal_model_role-epoch` runs its `quint` leg, the typecheck, the Quint tests, the simulation and the planted faults, with the pinned Quint.
 Install the pinned Quint tools as described in [Tools](../README.md#tools), then run from `packages/envoy`:
 
 ```sh
@@ -252,6 +283,11 @@ An Envoy route's effect is recorded as committed or refused and does not change 
 Of the lease it leaves out:
 
 - Of CONTROL: the drain's transport and its slices, since one step deletes every key, maintenance operations, a clearing reset that replaces another, the disposal of an aborted move's decisions, and a full admission store. The core's own tests cover them.
+- Of the suspend records: a second role of a session and the bound of 256, a restore of the records' bucket to an older copy, and the lane and the id of a wake.
+  Where losses took both the record and the lease of a session, and also its mark, or the session then sends a heartbeat whose claim fails and stops, no evidence of its role is left, so no property asks for its wake.
+  The held command's advance of the generation is one step with the restore of the leases.
+  A backup can name a holder that has no suspend record and whose role another session took since: the recovery keeps that holder, as for a role with no record at all.
+  So `suspendRecoveryKeepsHolders` reads only a session whose record was complete or that stopped on the answer that none waits.
 - The import of a legacy role's mail after activation: a trace of `migrate` ends with the pending import descriptor that the commit writes, and no imported copy, group or coverage record exists. So the replay gives the commit a stage read that holds nothing, and it takes no commit mark, retirement or completion of a move.
 - The old path that a lossy recovery reads. The replay gives the recovery one that holds nothing, and takes the steps that the recovery asks for there inside the model's step that starts it.
 - The wake mark of an admission record. The replay publishes the wake and clears its mark inside the step that completes the send, so no trace holds a slot on a pending wake.

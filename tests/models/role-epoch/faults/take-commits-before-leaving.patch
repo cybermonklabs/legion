@@ -1,0 +1,12 @@
+# take-commits-before-leaving: a take commits the lease before it marks the role as leaving in the holder's record, which violates suspendRecoveryKeepsHolders.
+--- a/tests/models/role-epoch/lease_suspend.qnt
++++ b/tests/models/role-epoch/lease_suspend.qnt
+@@ -154,7 +154,7 @@
+     val s = { ...suspends, takes: suspends.takes.set(who, NO_TAKE) }
+     val taker = if (who == t.seen.holder or who == REAPER) "" else who
+     all {
+-      t.state == "marked",
++      t.state != "none",
+       if (leaseUnchanged(t.seen)) leasePasses(s, taker, suspendEvent("takeCommit", who, "granted"))
+       else commitSuspends(s, suspendEvent("takeCommit", who, "conflict")),
+     }

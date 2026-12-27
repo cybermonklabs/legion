@@ -1,0 +1,12 @@
+# unread-record-as-absent: a take whose read of the holder's record fails takes it for an absent one, which violates suspendRecoveryKeepsHolders.
+--- a/tests/models/role-epoch/lease_suspend.qnt
++++ b/tests/models/role-epoch/lease_suspend.qnt
+@@ -124,7 +124,7 @@
+   // made again while its session's presence is expired, so the take then marks it as it stands.
+   pure def takeAnswer(r: SuspendRecord, live: bool, pair: Pair, readable: bool): str = {
+     val kept = entryOf(r.form).pair
+-    if (not(readable)) "unavailable"
++    if (not(readable)) "absent"
+     else if (r == NO_RECORD) "absent"
+     else if (r.state == "lost" and not(live)) "marked"
+     else if (pairBelow(kept, pair)) "remake"

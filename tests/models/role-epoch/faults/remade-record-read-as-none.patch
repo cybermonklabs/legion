@@ -1,0 +1,12 @@
+# remade-record-read-as-none: the last complete form of a record that is made again counts for no wake, which violates suspendMatchedIsNotWoken.
+--- a/tests/models/role-epoch/lease_suspend.qnt
++++ b/tests/models/role-epoch/lease_suspend.qnt
+@@ -405,7 +405,7 @@
+ 
+   // The service takes a standing mark as one that the record r matches.
+   pure def matchedBy(m: SuspendMark, r: SuspendRecord, scoped: bool, projectsRead: bool): bool = {
+-    val complete = if (r.state == "complete") r.form else if (r.state == "incomplete") r.last else NO_FORM
++    val complete = if (r.state == "complete") r.form else NO_FORM
+     all { m.visible, scoped, projectsRead, complete != NO_FORM, complete.id == m.id }
+   }
+   // The record's time is over: its mark ended for the record's N or a later one, or 72 hours passed since a
