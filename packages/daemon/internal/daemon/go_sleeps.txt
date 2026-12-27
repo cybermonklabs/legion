@@ -5,7 +5,6 @@ approved_version_news_sessions_live_test.go 1 pending
 automatic_upgrade_live_test.go 1 pending
 broker_boot_recovery_infra_live_test.go 1 pending
 broker_boot_recovery_live_test.go 2 pending
-busy_relaunch_live_test.go 4 pending
 claim_compaction_live_test.go 1 timing-as-subject paneStandin.ServeHTTP: the stand-in's summary must take longer than the daemon's 30 s limit for a request, and that slowness is the case.
 completion_rollback_live_test.go 3 pending
 controller_sweep_live_test.go 3 pending
