@@ -1,22 +1,12 @@
 kind: Added
 body: |-
-  `legion store precheck --postgres-dsn-file <file> --project <KEY> [--through-local-proxy]` reads a
-  daemon's store in one read-only transaction and prints one JSON object: exit 0 when an upgrade to
-  this release loses nothing, 2 when it would, 3 when it could not check, and 1 for a malformed
-  invocation. It reads the database address only from the file, needs no `legion.yaml`, and prints
-  no connection detail or server error. It refuses another project's daemon writing the same
-  database, a legacy agent wait that `20261218200127` would refuse, the obsolete holds
-  `20261223231252` would refuse, and each stored stop that a pending migration of this release would
-  lose (an operator's or controller's suspension, a suspended claim's kept phase task, a `claims
-  stop` mark, an outlived start, a person's hold); it lists every other row a pending migration
-  rewrites under `reported`. The daemon's boot runs the same checks before its first pending
-  migration and again inside the transaction of each migration a check guards, and exits non-zero
-  when they refuse or cannot read the store. Each migration commits in its own transaction, so its
-  error line names the migration that refused (0 before the first), how many migrations the boot
-  applied first (`applied`) and the newest version the store records (`last_applied`). Where
-  `applied` is above 0 those migrations stay applied, and the release that ran before must not
-  start on that store; this release has no command that takes them back or ends the stop while no
-  daemon serves it.
+  `legion store precheck --postgres-dsn-file <file> --project <KEY> [--through-local-proxy]` reads a daemon's store in one read-only transaction and prints one JSON object: exit 0 when an upgrade to this release loses nothing, 2 when it would, 3 when it could not check, and 1 for a malformed invocation.
+  It reads the database address only from the file, needs no `legion.yaml`, and prints no connection detail or server error.
+  It refuses another project's daemon writing the same database, a legacy agent wait that `20261218200127` would refuse, the obsolete holds `20261223231252` would refuse, and each stored stop that a pending migration of this release would lose (an operator's or controller's suspension, a suspended claim's kept phase task, a `claims stop` mark, an outlived start, a person's hold); it lists every other row a pending migration rewrites under `reported`.
+  The daemon's boot runs the same checks before its first pending migration and again inside the transaction of each migration a check guards, and exits non-zero when they refuse or cannot read the store.
+  Each migration commits in its own transaction, so its error line names the migration that refused (0 before the first), the migrations the boot applied first in the order it applied them (`applied_versions`), how many (`applied`) and the last of them (`last_applied`, 0 where it applied none).
+  Those migrations stay applied.
+  No release may start on the store that does not hold every version its `schema_version` records, until a rollback takes back the versions that release lacks, as `docs/kubernetes/the-ways-back-a-rollback-runs.md` says: with every daemon stopped, each one's way back, newest first, or the restore a migration's header requires.
 time: 2026-12-27T05:44:56Z
 custom:
   Issue: INFRA-3570

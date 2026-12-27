@@ -1,6 +1,7 @@
 package store
 
 import (
+	"cmp"
 	"context"
 	_ "embed"
 	"errors"
@@ -14,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
+	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 )
 
 // UpgradePrecheckReader is what the four checks read: the CLI's one read-only transaction, or the
@@ -108,12 +110,15 @@ func UpgradeCheckVersions(check string) []int64 {
 // A class of the suspension check reads only while its own migration is pending, and each
 // relation and column it names is either needed or guarded. A needed one is anything whose
 // absence leaves the class unable to say what the store holds, including a column that only
-// narrows which rows it counts: the check is then unknown with the schema code, which stops the
-// upgrade. A guarded one is a column or relation whose absence means a migration of this upgrade
-// has already taken every row the class could count, so the class counts nothing and is not
-// listed. A column that only narrows the class would, under guarded, turn "the store cannot say"
-// into "there is nothing to lose", so a class takes guarded only with a test that its rows are
-// gone once the column is.
+// narrows which rows it counts. Where no migration pending before the class's own version could
+// build it, the check is then unknown with the schema code, which stops the upgrade. Where one
+// could, the class is not read here and marks nothing: the transaction of each guarded version
+// before its own reads a refusing class again, and its own transaction stops the boot if the
+// class still cannot be read. A guarded one is a column or relation whose absence means a
+// migration of this upgrade has already taken every row the class could count, so the class
+// counts nothing and is not listed. A column that only narrows the class would, under guarded,
+// turn "the store cannot say" into "there is nothing to lose", so a class takes guarded only with
+// a test that its rows are gone once the column is.
 func PrecheckUpgrade(ctx context.Context, q UpgradePrecheckReader, project string) UpgradePrecheck {
 	applied, recorded, err := appliedVersions(ctx, q)
 	switch {
@@ -123,6 +128,10 @@ func PrecheckUpgrade(ctx context.Context, q UpgradePrecheckReader, project strin
 		return uninitializedPrecheck()
 	}
 	versions := suspensionVersionReport(applied)
+	firstPending, err := firstPendingVersion(applied)
+	if err != nil {
+		return unreadablePrecheck(PrecheckErrorQuery, versions)
+	}
 	columns, err := readColumns(ctx, q, precheckRelations)
 	if err != nil {
 		return unreadablePrecheck(UpgradePrecheckErrorCode(err, PrecheckErrorQuery), versions)
@@ -132,9 +141,33 @@ func PrecheckUpgrade(ctx context.Context, q UpgradePrecheckReader, project strin
 		checkInSavepoint(ctx, q, func() upgradeCheckOutcome { return legacyWaitsCheck(ctx, q, applied, columns) }),
 		checkInSavepoint(ctx, q, func() upgradeCheckOutcome { return obsoleteHoldsCheck(ctx, q, applied) }),
 		checkInSavepoint(ctx, q, func() upgradeCheckOutcome {
-			return suspensionCheck(ctx, q, applied, columns, suspensionCheckVersions(), 0)
+			return suspensionCheck(ctx, q, applied, columns, pendingClasses(applied, false), true, firstPending)
 		}),
 	}, versions)
+}
+
+func firstPendingVersion(applied map[int64]bool) (int64, error) {
+	all, err := migrations.All()
+	if err != nil {
+		return 0, err
+	}
+	for _, migration := range all {
+		if !applied[int64(migration.Version)] {
+			return int64(migration.Version), nil
+		}
+	}
+	return 0, nil
+}
+
+func pendingClasses(applied map[int64]bool, refusingOnly bool) []upgradeClass {
+	var classes []upgradeClass
+	for _, class := range upgradeClasses {
+		if !applied[class.version] && (class.refuses || !refusingOnly) {
+			classes = append(classes, class)
+		}
+	}
+	slices.SortStableFunc(classes, func(a, b upgradeClass) int { return cmp.Compare(a.version, b.version) })
+	return classes
 }
 
 func inSavepoint(ctx context.Context, q UpgradePrecheckReader, name string, read func()) {
@@ -158,15 +191,20 @@ func checkInSavepoint(ctx context.Context, q UpgradePrecheckReader, read func() 
 // RecheckUpgradeVersion runs inside the migration transaction that is about to apply version (a
 // *pg.MigrationTx, READ COMMITTED). For a version no check guards it reads nothing and answers
 // clean. For a guarded version it reruns the writer census first, which takes no table lock, so a
-// live daemon of another project refuses at once. Then it takes each relation that the refusing
-// classes of every version still pending read, in share mode, in a fixed order and within
-// recheckLockTimeout, and reruns those classes: each class is read again in every transaction
-// before the one that applies its migration, so a write that lands while an earlier version runs is
-// read before a migration erases what the class reads. A class of a later version whose columns a
-// pending migration still builds waits for a later transaction. A lock that does not come within
-// the bound answers unknown with the timeout code. The caller applies the migration only when the
-// answer is clean.
+// live daemon of another project refuses at once. Then it chooses the refusing classes of every
+// version still pending, takes each relation they read, in share mode, in a fixed order and within
+// recheckLockTimeout, and reads those same classes again: each class is read again in every
+// transaction before the one that applies its migration, so a write that lands while an earlier
+// version runs is read before a migration erases what the class reads. A class of a later version
+// whose columns a pending migration still builds waits for a later transaction. A lock that does
+// not come within the bound leaves the census its answer and makes the suspension check unknown
+// with the timeout code. The answer names those two checks alone, and the caller applies the
+// migration only when it is clean.
 func RecheckUpgradeVersion(ctx context.Context, tx UpgradeRecheckTx, project string, version int64) UpgradePrecheck {
+	return recheckUpgradeVersion(ctx, tx, project, version, recheckLockTimeout)
+}
+
+func recheckUpgradeVersion(ctx context.Context, tx UpgradeRecheckTx, project string, version int64, lockBound time.Duration) UpgradePrecheck {
 	if !slices.Contains(UpgradeGuardedVersions(), version) {
 		return UpgradePrecheck{
 			Status:             UpgradeClean,
@@ -192,26 +230,27 @@ func RecheckUpgradeVersion(ctx context.Context, tx UpgradeRecheckTx, project str
 	if stopped := precheckOf([]upgradeCheckOutcome{census}, versions); stopped.Stops() {
 		return stopped
 	}
-	pending := slices.DeleteFunc(suspensionCheckVersions(), func(guarded int64) bool { return applied[guarded] })
-	if err := lockRecheckRelations(ctx, tx, pending, columns); err != nil {
-		return unreadablePrecheck(UpgradePrecheckErrorCode(err, PrecheckErrorQuery), versions)
+	classes := pendingClasses(applied, true)
+	if err := lockRecheckRelations(ctx, tx, classes, columns, lockBound); err != nil {
+		return precheckOf([]upgradeCheckOutcome{
+			census,
+			unknownCheck(CheckSuspensionPreservation, UpgradePrecheckErrorCode(err, PrecheckErrorQuery)),
+		}, versions)
 	}
 	return precheckOf([]upgradeCheckOutcome{
 		census,
 		checkInSavepoint(ctx, tx, func() upgradeCheckOutcome {
-			return suspensionCheck(ctx, tx, applied, columns, pending, version)
+			return suspensionCheck(ctx, tx, applied, columns, classes, false, version)
 		}),
 	}, versions)
 }
 
 const recheckLockTimeout = 30 * time.Second
 
-func lockRecheckRelations(ctx context.Context, tx UpgradeRecheckTx, pending []int64, columns relationColumns) error {
+func lockRecheckRelations(ctx context.Context, tx UpgradeRecheckTx, classes []upgradeClass, columns relationColumns, lockBound time.Duration) error {
 	var locked []string
-	for _, class := range upgradeClasses {
-		if class.refuses && slices.Contains(pending, class.version) {
-			locked = append(locked, class.reads...)
-		}
+	for _, class := range classes {
+		locked = append(locked, class.reads...)
 	}
 	if len(locked) == 0 {
 		return nil
@@ -223,7 +262,7 @@ func lockRecheckRelations(ctx context.Context, tx UpgradeRecheckTx, pending []in
 		return fmt.Errorf("read the transaction's lock bound: %w", err)
 	}
 	if _, err := tx.Exec(ctx, "select set_config('lock_timeout', $1, true)",
-		fmt.Sprintf("%dms", recheckLockTimeout.Milliseconds())); err != nil {
+		fmt.Sprintf("%dms", lockBound.Milliseconds())); err != nil {
 		return fmt.Errorf("bound the recheck's lock waits: %w", err)
 	}
 	for _, relation := range slices.Compact(locked) {
@@ -689,8 +728,7 @@ func obsoleteHoldsShape(read []obsoleteHoldsRow) bool {
 }
 
 func suspensionCheck(ctx context.Context, q UpgradePrecheckReader, applied map[int64]bool, columns relationColumns,
-	versions []int64, reading int64) upgradeCheckOutcome {
-	report := reading == 0
+	classes []upgradeClass, report bool, firstPending int64) upgradeCheckOutcome {
 	workflow := columns.holds("issues.key", "issues.status")
 	if report && !workflow {
 		return uninitializedCheck(CheckSuspensionPreservation)
@@ -698,61 +736,53 @@ func suspensionCheck(ctx context.Context, q UpgradePrecheckReader, applied map[i
 	var findings []UpgradeFinding
 	var notes []UpgradeNote
 	code := ""
-	pending := 0
-	for _, version := range versions {
-		if applied[version] {
+	for _, class := range classes {
+		switch {
+		case !workflow || !columns.holds(class.needs...):
+			if code == "" && class.version <= firstPending {
+				code = PrecheckErrorSchema
+			}
+			continue
+		case !columns.holds(class.guarded...):
 			continue
 		}
-		pending++
-		for _, class := range upgradeClasses {
-			switch {
-			case class.version != version, !report && !class.refuses:
-				continue
-			case !workflow || !columns.holds(class.needs...):
-				if code == "" && (report || class.version <= reading) {
-					code = PrecheckErrorSchema
-				}
-				continue
-			case !columns.holds(class.guarded...):
-				continue
+		var counted upgradeClassRows
+		var err error
+		inSavepoint(ctx, q, "upgrade_precheck_class", func() { counted, err = countUpgradeClass(ctx, q, class) })
+		if err != nil {
+			if code == "" {
+				code = UpgradePrecheckErrorCode(err, PrecheckErrorQuery)
 			}
-			var counted upgradeClassRows
-			var err error
-			inSavepoint(ctx, q, "upgrade_precheck_class", func() { counted, err = countUpgradeClass(ctx, q, class) })
-			if err != nil {
-				if code == "" {
-					code = UpgradePrecheckErrorCode(err, PrecheckErrorQuery)
-				}
-				continue
-			}
-			if class.refuses && counted.inWorkflow > 0 {
-				findings = append(findings, UpgradeFinding{
-					Migration: version,
-					Condition: class.name,
-					Rows:      counted.inWorkflow,
-					Issues:    counted.issues,
-				})
-			}
-			if !report {
-				continue
-			}
-			if !class.refuses {
-				notes = append(notes, UpgradeNote{
-					Migration: version,
-					Condition: class.name,
-					Rows:      counted.inWorkflow,
-					Issues:    counted.issues,
-				})
-			}
-			notes = append(notes, UpgradeNote{
-				Migration:     version,
-				Condition:     class.name,
-				Rows:          counted.outOfWorkflow,
-				Issues:        counted.leftWorkflow,
-				OutOfWorkflow: true,
+			continue
+		}
+		if class.refuses && counted.inWorkflow > 0 {
+			findings = append(findings, UpgradeFinding{
+				Migration: class.version,
+				Condition: class.name,
+				Rows:      counted.inWorkflow,
+				Issues:    counted.issues,
 			})
 		}
+		if !report {
+			continue
+		}
+		if !class.refuses {
+			notes = append(notes, UpgradeNote{
+				Migration: class.version,
+				Condition: class.name,
+				Rows:      counted.inWorkflow,
+				Issues:    counted.issues,
+			})
+		}
+		notes = append(notes, UpgradeNote{
+			Migration:     class.version,
+			Condition:     class.name,
+			Rows:          counted.outOfWorkflow,
+			Issues:        counted.leftWorkflow,
+			OutOfWorkflow: true,
+		})
 	}
+	pending := slices.ContainsFunc(suspensionCheckVersions(), func(version int64) bool { return !applied[version] })
 	outcome := upgradeCheckOutcome{notes: notes}
 	switch {
 	case len(findings) > 0:
@@ -760,7 +790,7 @@ func suspensionCheck(ctx context.Context, q UpgradePrecheckReader, applied map[i
 		outcome.findings = findings
 	case code != "":
 		outcome.check = UpgradeCheck{Name: CheckSuspensionPreservation, Status: UpgradeUnknown, code: code}
-	case pending == 0:
+	case !pending:
 		outcome.check = UpgradeCheck{Name: CheckSuspensionPreservation, Status: CheckAlreadyApplied}
 	default:
 		outcome.check = UpgradeCheck{Name: CheckSuspensionPreservation, Status: UpgradeClean}

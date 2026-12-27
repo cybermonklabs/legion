@@ -88,9 +88,9 @@ func newestEmbeddedMigration(t *testing.T) int {
 }
 
 // A daemon whose store holds a claim an operator stopped refuses before its first migration,
-// with one error line that names the finding, where it stopped and the newest version the store
-// records, and leaves the recorded versions as they were. Its control is the same store without
-// that row, which boots and migrates.
+// with one error line whose message is the refusal's own text and which names the finding, where
+// it stopped and that it applied nothing, and leaves the recorded versions as they were. Its
+// control is the same store without that row, which boots and migrates.
 func TestTheBootStopsWhereTheUpgradePrecheckRefusesAndMigratesWhereItDoesNot(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -143,10 +143,14 @@ func TestTheBootStopsWhereTheUpgradePrecheckRefusesAndMigratesWhereItDoesNot(t *
 				t.Fatalf("the boot logged %d error lines with last_applied, want one; the log reads:\n%s", len(lines), logged.String())
 			}
 			line := lines[0]
-			newest := recorded[len(recorded)-1]
-			if line["status"] != "refused" || line["migration"] != float64(0) || line["applied"] != float64(0) ||
-				strconv.FormatFloat(line["last_applied"].(float64), 'f', -1, 64) != newest {
-				t.Errorf("the boot's refusal line is %v; want status refused, migration 0, applied 0 and last_applied %s", line, newest)
+			if line["status"] != "refused" || line["migration"] != float64(0) || line["applied"] != float64(0) || line["last_applied"] != float64(0) {
+				t.Errorf("the boot's refusal line is %v; want status refused, migration 0, applied 0 and last_applied 0", line)
+			}
+			if versions, listed := line["applied_versions"].([]any); !listed || len(versions) != 0 {
+				t.Errorf("the boot's refusal line names applied_versions %#v; want an empty list", line["applied_versions"])
+			}
+			if message, _ := line["msg"].(string); !strings.HasSuffix(message, refused.Stopped()) {
+				t.Errorf("the boot's refusal line says %q; want it to end with the refusal's own text %q", message, refused.Stopped())
 			}
 			embeddedMigrationNamed(t, suspensionRemovedBootMigration, "_suspension_removed.up.sql")
 			findings, _ := line["findings"].([]any)

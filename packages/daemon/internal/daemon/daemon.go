@@ -238,13 +238,10 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 	if err != nil {
 		var refused *store.UpgradeRefusedError
 		if errors.As(err, &refused) && ctx.Err() == nil {
-			message := "legion daemon: the upgrade precheck stopped the boot, and this boot applied no migration"
-			if refused.Applied > 0 {
-				message = "legion daemon: the upgrade precheck stopped the boot after it applied migrations, which stay applied: do not start the release that ran before on this store"
-			}
-			log.Error(message,
+			log.Error("legion daemon: "+refused.Stopped(),
 				"project", cfg.Project, "status", refused.Result.Status, "code", refused.Code(),
 				"migration", refused.Version, "applied", refused.Applied, "last_applied", refused.LastApplied,
+				"applied_versions", refused.AppliedVersions,
 				"checks", refused.CheckLines(), "findings", refused.FindingLines())
 		}
 		return stopOrFail("legion daemon stopped during database migrations", err)

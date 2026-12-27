@@ -88,22 +88,33 @@ func expectedSuspensionVersions(t *testing.T) []int64 {
 // The precheck of a clean store prints the contract's keys in order, with their types. The
 // suspension versions are the four lossy migrations the published release carries and each
 // migration the cold upgrade path names for a class that stops the upgrade. The reported classes
-// are the cold path's suspension classes, each at the migration its case shows rewriting its rows,
-// in order of migration and then of the cold path's report, a class that stops the upgrade with
-// its out-of-workflow note alone and every other class with both of its notes.
+// are the cold path's suspension classes, each at every migration a case of it shows rewriting its
+// rows, in order of migration and then of the cold path's report, a class that stops the upgrade
+// with its out-of-workflow note alone and every other class with both of its notes.
 func TestAPrecheckOfACleanStoreBeforeTheObsoleteHoldsMigrationPrintsTheContract(t *testing.T) {
 	t.Parallel()
 	st := storeBefore(t, obsoleteHoldsVersion-1)
 	recordBoot(t, st, precheckProject)
 	cases := upgradeClassCases()
-	classes := coldPathSuspensionClasses(t)
-	for _, class := range classes {
-		if _, covered := cases[class.name]; !covered {
+	type reportedClass struct {
+		coldPathClass
+		version int64
+	}
+	var classes []reportedClass
+	for _, class := range coldPathSuspensionClasses(t) {
+		covered := false
+		for label, tc := range cases {
+			if tc.condition(label) == class.name {
+				classes = append(classes, reportedClass{coldPathClass: class, version: tc.version})
+				covered = true
+			}
+		}
+		if !covered {
 			t.Fatalf("the cold path's class %s has no case to show which migration rewrites its rows", class.name)
 		}
 	}
-	slices.SortFunc(classes, func(a, b coldPathClass) int {
-		return cmp.Or(cmp.Compare(cases[a.name].version, cases[b.name].version), cmp.Compare(a.order, b.order))
+	slices.SortFunc(classes, func(a, b reportedClass) int {
+		return cmp.Or(cmp.Compare(a.version, b.version), cmp.Compare(a.order, b.order))
 	})
 	var versions, reported []string
 	for _, version := range expectedSuspensionVersions(t) {
@@ -112,7 +123,7 @@ func TestAPrecheckOfACleanStoreBeforeTheObsoleteHoldsMigrationPrintsTheContract(
 	for _, class := range classes {
 		note := func(out bool) string {
 			return fmt.Sprintf(`{"migration":%d,"condition":"%s","rows":0,"issues":[],"out_of_workflow":%t}`,
-				cases[class.name].version, class.name, out)
+				class.version, class.name, out)
 		}
 		if !class.stops {
 			reported = append(reported, note(false))

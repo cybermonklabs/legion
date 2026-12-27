@@ -62,8 +62,11 @@ A fact passes through one pipeline:
   Where a version of `store.UpgradeGuardedVersions` is pending on a database that already records a version, `store.PrecheckUpgrade` reads the store once in a repeatable-read read-only transaction before the first pending migration, and `store.RecheckUpgradeVersion` checks it again inside the migration transaction of each pending guarded version.
   The recheck runs the writer census first, which takes no table lock, so a live daemon of another project refuses at once.
   It then takes each relation that the refusing classes of every version still pending read, in share mode and within a bound, and reads those classes again, so a write that lands between two reads is read in a transaction before the one whose migration erases what its class reads.
-  Each migration commits in its own transaction, so a refusal inside one version leaves every pending version below it applied: `store.UpgradeRefusedError` counts them (`Applied`) and names the newest version the store records (`LastApplied`), and no release that lacks that version may start on the store.
-  A check the pre-check cannot run because a migration still pending builds what it reads does not stop the boot there; that version's own transaction runs it.
+  Each migration commits in its own transaction, so a refusal inside one version leaves applied each pending version the boot reached before it: `store.UpgradeRefusedError` lists them in the order the boot applied them (`AppliedVersions`), counts them (`Applied`) and names the last (`LastApplied`).
+  No release may start on the store that does not hold every version `schema_version` records until a rollback takes back the versions it lacks, as `docs/kubernetes/the-ways-back-a-rollback-runs.md` says, and the refusal's text says so.
+  A check the pre-check cannot run because a migration still pending builds what it reads does not stop the boot there.
+  For the suspension check, the recheck of each guarded version reads again each refusing class the pre-check could not read, and the class's own version stops the boot if it still cannot read it.
+  At `20261218200127` and `20261223231252` the recheck runs only the writer census and the suspension classes: each of those migrations raises in its own SQL on the rows `legacy_agent_waits` and `obsolete_holds` count, which rolls its transaction back.
   A fresh database and a database with no guarded version pending migrate with no check, and `store.Store.Migrate`, which tools and tests call, keeps its behaviour.
 
 - The rules of `internal/classify` are pure functions.
