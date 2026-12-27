@@ -1,0 +1,14 @@
+# nats-census-substring-server-name: CONNZ is asked of a server by name without exact_match, so a server whose name holds the name answers too.
+# package: ./natscensus/
+# must fail: TestTheCensusListsEveryConnectionOfEveryDeclaredServer
+--- a/packages/envoy/natscensus/census.go
++++ b/packages/envoy/natscensus/census.go
+@@ -285,7 +285,7 @@
+ 	for page, offset := 0, 0; ; page++ {
+ 		r.o.seam.beforePage(server, page, previous)
+ 		a, err := r.one(ctx, server, natsgrant.HoldCensusConnz,
+-			connzRequest{Server: server, ExactMatch: true, Auth: true, Offset: offset, Limit: r.o.PageSize})
++			connzRequest{Server: server, Auth: true, Offset: offset, Limit: r.o.PageSize})
+ 		if err != nil {
+ 			return nil, err
+ 		}

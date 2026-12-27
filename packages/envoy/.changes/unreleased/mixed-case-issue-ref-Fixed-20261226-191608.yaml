@@ -1,0 +1,5 @@
+kind: Fixed
+body: Dispatch finds issues by their GitHub references regardless of the casing of the saved link.
+time: 2026-12-26T19:16:08Z
+custom:
+    Issue: INFRA-3570
