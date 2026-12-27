@@ -5,6 +5,7 @@ import { surfacePreparation } from "../../model";
 import { readWork } from "../../model/work-sums";
 import { type Bindings, experimentScopeSql, iso, type SelectionRead } from "../../selection";
 import type { DeliveredKind, Experiment, ExperimentList } from "./contract";
+import { readGraded } from "./graded";
 import { experimentSurface, hourMs } from "./storage";
 
 /** The sessions of each role that the page lists, most agent work first. */
@@ -14,9 +15,8 @@ const topClasses = 3;
 const dayMs = 86_400_000;
 /** A Linux experiment's repository is named for it: `<owner>/linux-exp-…`. */
 const repositoryExperiment = /^linux-exp-[a-z0-9-]+$/;
-
 export const deliveredRule =
-  'A merged pull request of the experiment\'s repository whose title says "prove" is a delivered proof; one whose title says "link" is a link; any other is another change. This rule reads titles only, and has not yet been tested against the files that each merge changed.';
+  'A merged pull request whose title says "prove" is listed as a proof, one whose title says "link" as a link, and any other as another change. On 30 random merges of one experiment (27 December), this agreed with the files each merge changed on 19 only: some "link" merges add proofs, and some "prove" merges add only helpers or boot-path proofs. So the page counts what the experiment delivered from its CI grades, and lists merges by title only as a guide.';
 
 export function deliveredKind(title: string | null): DeliveredKind {
   if (title !== null && /\bprov(e|es|ed|ing)\b/i.test(title)) return "proof";
@@ -133,9 +133,10 @@ export function readExperiment(db: Database, read: SelectionRead): Experiment {
         )
         .all(hourBindings)
     : [];
-  const costs = new Map<string, number>();
+  const costs = new Map<string, { usd: number; unpriced: number }>();
   let unpriced = 0;
-  if (toolsRead)
+  const uncosted = new Set<string>();
+  if (toolsRead) {
     for (const row of db
       .query<{ host: string; sessionId: string; usd: number; unpriced: number }, Bindings>(
         `${ids} SELECT i.host, i.session_id AS sessionId, sum(c.usd) AS usd, sum(c.unpriced) AS unpriced
@@ -143,22 +144,42 @@ export function readExperiment(db: Database, read: SelectionRead): Experiment {
          WHERE c.hour >= $toolFrom AND c.hour < $toolTo GROUP BY i.host, i.session_id`
       )
       .all(hourBindings)) {
-      costs.set(`${row.host}\u0000${row.sessionId}`, row.usd);
+      costs.set(`${row.host}\u0000${row.sessionId}`, { usd: row.usd, unpriced: row.unpriced });
       unpriced += row.unpriced;
     }
-  const sessionUsd = (host: string, sessionId: string) =>
-    toolsRead ? (costs.get(`${host}\u0000${sessionId}`) ?? 0) : null;
+    // A session that made tool calls in the hours but has no model call there or in the hour
+    // before (a call's model turn can fall just before the window): the store lacks its model
+    // calls, so its cost is unknown, not zero.
+    for (const row of db
+      .query<{ host: string; sessionId: string }, Bindings>(
+        `${ids} SELECT i.host, i.session_id AS sessionId FROM ids i
+         WHERE EXISTS (SELECT 1 FROM experiment_tool_hours t WHERE t.host = i.host
+             AND t.session_id = i.session_id AND t.hour >= $toolFrom AND t.hour < $toolTo)
+           AND NOT EXISTS (SELECT 1 FROM experiment_cost_hours c WHERE c.host = i.host
+             AND c.session_id = i.session_id AND c.hour >= $costFrom AND c.hour < $toolTo)`
+      )
+      .all({ ...hourBindings, costFrom: toolFrom - hourMs }))
+      uncosted.add(`${row.host}\u0000${row.sessionId}`);
+  }
+  const sessionUsd = (host: string, sessionId: string) => {
+    if (!toolsRead) return null;
+    const key = `${host}\u0000${sessionId}`;
+    if (uncosted.has(key)) return null;
+    const cost = costs.get(key);
+    if (cost === undefined) return 0;
+    return cost.unpriced > 0 ? null : cost.usd;
+  };
 
   const roles = new Map<
     string,
-    { rows: typeof work; top: Experiment["roles"][number]["top"]; usd: number }
+    { rows: typeof work; top: Experiment["roles"][number]["top"]; usd: number | null }
   >();
   for (const { row, rows } of bySession.values()) {
     const role = roles.get(row.role) ?? { rows: [], top: [], usd: 0 };
     role.rows.push(...rows);
     const parts = workTimeParts(rows);
     const usd = sessionUsd(row.host, row.sessionId);
-    role.usd += usd ?? 0;
+    role.usd = role.usd === null || usd === null ? null : role.usd + usd;
     role.top.push({
       ...row,
       workMs: Math.round(parts?.work ?? 0),
@@ -243,9 +264,15 @@ export function readExperiment(db: Database, read: SelectionRead): Experiment {
     entry.byRole[row.role] = (entry.byRole[row.role] ?? 0) + row.ms;
     classes.set(row.class, entry);
   }
-  const usd = [...costs.values()].reduce((sum, value) => sum + value, 0);
-  // A cost per proof needs cost read over the same window as the proofs.
+  const usd =
+    uncosted.size > 0 || unpriced > 0
+      ? null
+      : [...costs.values()].reduce((sum, value) => sum + value.usd, 0);
+  // A cost per graded function needs cost read over the same window as the grades.
   const wholeWindow = toolsRead && toolFrom === firstHour;
+  const graded = readGraded(db, repositories, read.from, read.to);
+  // Work and cost per graded function need the change to cover the window they are summed over.
+  const added = graded.coversWindow ? graded.functionsAdded : null;
 
   // Sessions on the same hosts that belong to no experiment, over the same hours.
   let others: Experiment["others"] = null;
@@ -286,28 +313,45 @@ export function readExperiment(db: Database, read: SelectionRead): Experiment {
     };
   }
 
+  const kept = graded.repositories.flatMap((repository) => [
+    ...(repository.before ? [repository.before] : []),
+    ...repository.grades,
+  ]);
   const notes = ["Pull requests count only when Legion credits them to an issue."];
+  if (kept.some((grade) => grade.functions !== null))
+    notes.unshift(
+      "Graded functions are the functions whose proof and link both built, counted by the experiment's CI grade of main."
+    );
+  if (kept.some((grade) => grade.openPoints !== null))
+    notes.unshift(
+      "Boot points are the experiment's fixed targets: its CI grade of main lists those proved and those still open."
+    );
+  if (graded.reason !== null) notes.push(`Graded output is unknown: ${graded.reason}.`);
+  else if (!graded.coversWindow)
+    notes.push(
+      "No grade from before the window is kept, so the graded change runs from the window's first grade and the work and cost per graded function are not shown."
+    );
   if (!toolsRead) notes.push("Tool time and model cost have not been read for this window yet.");
   else {
     if (!wholeWindow)
       notes.push(
-        `Tool time and model cost are read only from ${iso(toolFrom)} so far; the earlier days are still loading, so the cost per proof is not shown.`
+        `Tool time and model cost are read only from ${iso(toolFrom)} so far; the earlier days are still loading, so the cost per graded function is not shown.`
       );
     notes.push(
       "A nested agent run lasts as long as its subagent's session, and that session is counted too, so tool time can be more than agent work."
     );
     if (unpriced > 0)
       notes.push(
-        `${unpriced.toLocaleString("en-US")} model calls had no price, and the cost leaves them out.`
+        `${unpriced.toLocaleString("en-US")} model calls had no price, so the model cost is unknown.`
+      );
+    if (uncosted.size > 0)
+      notes.push(
+        `${uncosted.size.toLocaleString("en-US")} sessions made tool calls but have no model call in the store, so the model cost is unknown.`
       );
   }
-  const withoutRepository = scope.ids.filter((id) => !repositoryExperiment.test(id));
-  if (withoutRepository.length > 0)
-    notes.push(
-      `${withoutRepository.join(", ")} ${withoutRepository.length === 1 ? "has" : "have"} no repository in the read model, so delivered proofs are unknown for ${withoutRepository.length === 1 ? "it" : "them"}.`
-    );
   return {
     receipt: read.receipt,
+    graded,
     delivered: {
       rule: deliveredRule,
       repositories,
@@ -317,8 +361,10 @@ export function readExperiment(db: Database, read: SelectionRead): Experiment {
     },
     roles: roleList,
     total: { sessions: totalSessions, parts: rounded(totalParts) },
-    workPerProofMs:
-      kinds.proof > 0 && totalParts !== null ? Math.round(totalParts.work / kinds.proof) : null,
+    workPerFunctionMs:
+      added !== null && added > 0 && totalParts !== null
+        ? Math.round(totalParts.work / added)
+        : null,
     tools:
       toolsRead && toolThrough !== null
         ? {
@@ -330,7 +376,13 @@ export function readExperiment(db: Database, read: SelectionRead): Experiment {
           }
         : null,
     cost: toolsRead
-      ? { usd, unpriced, perProofUsd: wholeWindow && kinds.proof > 0 ? usd / kinds.proof : null }
+      ? {
+          usd,
+          unpriced,
+          uncosted: uncosted.size,
+          perFunctionUsd:
+            usd !== null && wholeWindow && added !== null && added > 0 ? usd / added : null,
+        }
       : null,
     others,
     notes,

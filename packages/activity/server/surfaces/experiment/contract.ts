@@ -29,10 +29,69 @@ const sessionSchema = z.strictObject({
   tools: z.array(classTime),
 });
 
+const gradeSchema = z.strictObject({
+  commit: z.string().min(1),
+  /** When the grade run started (the push that it grades) and when it ended. */
+  startedAt: timestampSchema,
+  finishedAt: timestampSchema,
+  /** The grader's own times of the push and of the grade, where its result names them. */
+  pushedAt: timestampSchema.nullable(),
+  gradedAt: timestampSchema.nullable(),
+  /**
+   * A function grade's functions whose proof and link both built, and each of the two counts
+   * alone; null for a target grade, which counts no functions.
+   */
+  functions: count.nullable(),
+  proofs: count.nullable(),
+  links: count.nullable(),
+  /** Boot points proved, and for a target grade the fixed points still open. */
+  points: count,
+  openPoints: count.nullable(),
+});
+
 export const experimentSchema = z.strictObject({
   receipt: receiptSchema,
+  /**
+   * The experiment's CI grades of `main`: the grader's counts at each graded commit, read from the
+   * `experiment` workflow's results. `added` is the change from `from`, the last grade before the
+   * window or else the first in it, to `through`, the newest grade in the window; null when the
+   * window holds no readable grade. `coversWindow` is true when `from` is before the window.
+   */
+  graded: z.strictObject({
+    repositories: z.array(
+      z.strictObject({
+        repo: z.string().min(1),
+        before: gradeSchema.nullable(),
+        grades: z.array(gradeSchema),
+        /** Grade runs in the window whose result could not be read, with the reason. */
+        unread: z.array(
+          z.strictObject({
+            commit: z.string().min(1),
+            startedAt: timestampSchema,
+            reason: z.string().min(1),
+          })
+        ),
+        added: z
+          .strictObject({
+            functions: z.int().nullable(),
+            points: z.int(),
+            from: timestampSchema,
+            through: timestampSchema,
+            coversWindow: z.boolean(),
+          })
+          .nullable(),
+      })
+    ),
+    /** Over every repository; null where any repository's count is unknown. */
+    functionsAdded: z.int().nullable(),
+    pointsAdded: z.int().nullable(),
+    /** True when every repository's change starts before the window. */
+    coversWindow: z.boolean(),
+    /** Why the grades are unknown, where they are. */
+    reason: z.string().min(1).nullable(),
+  }),
   delivered: z.strictObject({
-    /** How a merged pull request counts as a proof, a link or another change. */
+    /** How a merged pull request's title sorts it, and how well that agrees with its files. */
     rule: z.string().min(1),
     /** The experiments' repositories; an experiment with no repository has no delivered proofs. */
     repositories: z.array(z.string().min(1)),
@@ -62,8 +121,8 @@ export const experimentSchema = z.strictObject({
     })
   ),
   total: z.strictObject({ sessions: count, parts: timePartsSchema.nullable() }),
-  /** Agent work per delivered proof; null when no proof was delivered or the work is unknown. */
-  workPerProofMs: milliseconds.nullable(),
+  /** Agent work per graded function added; null when none was added or either is unknown. */
+  workPerFunctionMs: milliseconds.nullable(),
   /**
    * Tool time by the pipeline's class of tool call, and model cost, over whole UTC hours from
    * `from` to `through`. Null when they were not read yet.
@@ -79,10 +138,13 @@ export const experimentSchema = z.strictObject({
     .nullable(),
   cost: z
     .strictObject({
-      usd: dollars,
-      /** Model calls with no price, which the cost leaves out. */
+      /** Null when a session that made tool calls has no model call in the store. */
+      usd: dollars.nullable(),
+      /** Model calls with no price; any of them makes the cost unknown. */
       unpriced: count,
-      perProofUsd: dollars.nullable(),
+      /** Sessions with tool calls in the hours but no model call. */
+      uncosted: count,
+      perFunctionUsd: dollars.nullable(),
     })
     .nullable(),
   /**

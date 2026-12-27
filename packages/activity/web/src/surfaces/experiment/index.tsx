@@ -142,7 +142,7 @@ function ToolTable({
 }
 
 function ExperimentPage({ experiment }: { experiment: Experiment }) {
-  const { delivered, total, roles, receipt } = experiment;
+  const { delivered, graded, total, roles, receipt } = experiment;
   const waiting = timeOf(total.parts, "waiting");
   const work = timeOf(total.parts, "work");
   return (
@@ -150,11 +150,27 @@ function ExperimentPage({ experiment }: { experiment: Experiment }) {
       <section className={panel} aria-label="Summary">
         <dl className="grid grid-cols-2 gap-4 @min-[40rem]:grid-cols-4">
           <Stat
-            label="Delivered proofs"
-            value={
-              delivered.repositories.length === 0 ? "Unknown" : count.format(delivered.counts.proof)
+            label={
+              graded.functionsAdded !== null
+                ? "Graded functions added"
+                : graded.pointsAdded !== null
+                  ? "Boot points added"
+                  : "Graded output added"
             }
-            detail={`${count.format(delivered.counts.link)} links and ${count.format(delivered.counts.other)} other merges`}
+            value={
+              graded.functionsAdded !== null
+                ? count.format(graded.functionsAdded)
+                : graded.pointsAdded !== null
+                  ? count.format(graded.pointsAdded)
+                  : "Unknown"
+            }
+            detail={
+              graded.reason !== null
+                ? "See the notes below"
+                : graded.coversWindow
+                  ? "By the CI grades of main, over the window"
+                  : `Since the first grade in the window, ${clock.format(new Date(graded.repositories[0]?.added?.from ?? receipt.window.from))} UTC`
+            }
           />
           <Stat
             label="Agent work"
@@ -162,19 +178,23 @@ function ExperimentPage({ experiment }: { experiment: Experiment }) {
             detail={`${count.format(total.sessions)} sessions; ${waiting === null ? "waiting unknown" : `${hours(waiting)} waiting`}`}
           />
           <Stat
-            label="Work per proof"
-            value={experiment.workPerProofMs === null ? "None" : hours(experiment.workPerProofMs)}
-            detail="Agent work divided by delivered proofs"
+            label="Work per graded function"
+            value={
+              experiment.workPerFunctionMs === null
+                ? "Unknown"
+                : hours(experiment.workPerFunctionMs)
+            }
+            detail="Agent work divided by graded functions added"
           />
           <Stat
             label="Model cost"
-            value={experiment.cost === null ? "Unknown" : dollars.format(experiment.cost.usd)}
+            value={experiment.cost?.usd == null ? "Unknown" : dollars.format(experiment.cost.usd)}
             detail={
               experiment.cost === null
                 ? "Not read yet"
-                : experiment.cost.perProofUsd === null
-                  ? "Cost per proof not shown; see the notes below"
-                  : `${dollars.format(experiment.cost.perProofUsd)} per delivered proof`
+                : experiment.cost.perFunctionUsd === null
+                  ? "Cost per graded function not shown; see the notes below"
+                  : `${dollars.format(experiment.cost.perFunctionUsd)} per graded function`
             }
           />
         </dl>
@@ -210,7 +230,7 @@ function ExperimentPage({ experiment }: { experiment: Experiment }) {
                     {role.parts ? hours(role.parts.waiting) : "Unknown"} waiting
                   </span>
                   <span className="tabular-nums">
-                    {role.usd === null ? "" : dollars.format(role.usd)}
+                    {role.usd === null ? "Cost unknown" : dollars.format(role.usd)}
                   </span>
                   <span className="col-span-2 @min-[40rem]:col-span-1">
                     <TimeBar value={role.parts} />
@@ -249,7 +269,7 @@ function ExperimentPage({ experiment }: { experiment: Experiment }) {
                           className={`col-span-2 text-xs tabular-nums @min-[40rem]:col-span-3 ${textMutedOnSurface}`}
                         >
                           {[
-                            session.usd === null ? null : dollars.format(session.usd),
+                            session.usd === null ? "cost unknown" : dollars.format(session.usd),
                             ...session.tools.map((tool) => `${tool.class} ${hours(tool.ms)}`),
                           ]
                             .filter((part) => part !== null)
@@ -297,10 +317,73 @@ function ExperimentPage({ experiment }: { experiment: Experiment }) {
         </section>
       )}
 
+      {graded.repositories.length > 0 && (
+        <section className={panel} aria-labelledby="experiment-graded">
+          <h3 id="experiment-graded" className={heading}>
+            Graded output of main
+          </h3>
+          <p className={`mb-3 text-xs ${textSecondaryOnSurface}`}>
+            Each CI grade of main: the functions whose proof and link both built, and the boot
+            points. The push time is when the graded commit reached main; the grade time is when its
+            grade ended.
+          </p>
+          {graded.repositories.map((repository) => (
+            <div key={repository.repo} className="mb-4 overflow-x-auto">
+              <p className="mb-1 text-sm font-medium">
+                {repository.repo}
+                {repository.added === null
+                  ? ": no readable grade in the window"
+                  : `: ${repository.added.functions === null ? "" : `+${count.format(repository.added.functions)} functions, `}+${count.format(repository.added.points)} points, ${clock.format(new Date(repository.added.from))} to ${clock.format(new Date(repository.added.through))} UTC`}
+              </p>
+              <table className="w-full min-w-[32rem] text-sm tabular-nums">
+                <thead>
+                  <tr className={`text-xs ${textMutedOnSurface}`}>
+                    <th className="text-start font-medium">Commit</th>
+                    <th className="text-start font-medium">Pushed (UTC)</th>
+                    <th className="text-start font-medium">Graded (UTC)</th>
+                    <th className="text-end font-medium">Functions</th>
+                    <th className="text-end font-medium">Points proved</th>
+                    <th className="text-end font-medium">Points open</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {[
+                    ...(repository.before ? [{ ...repository.before, label: "before" }] : []),
+                    ...repository.grades.map((grade) => ({ ...grade, label: "" })),
+                  ].map((grade) => (
+                    <tr key={grade.commit + grade.startedAt} className="border-t border-line">
+                      <td className="font-mono text-xs">
+                        {grade.commit.slice(0, 8)}
+                        {grade.label ? ` (${grade.label} the window)` : ""}
+                      </td>
+                      <td>{clock.format(new Date(grade.pushedAt ?? grade.startedAt))}</td>
+                      <td>{clock.format(new Date(grade.gradedAt ?? grade.finishedAt))}</td>
+                      <td className="text-end">
+                        {grade.functions === null ? "-" : count.format(grade.functions)}
+                      </td>
+                      <td className="text-end">{count.format(grade.points)}</td>
+                      <td className="text-end">
+                        {grade.openPoints === null ? "-" : count.format(grade.openPoints)}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+              {repository.unread.length > 0 && (
+                <p className={`mt-1 text-xs ${textMutedOnSurface}`}>
+                  {count.format(repository.unread.length)} grade runs in the window have no readable
+                  result, for example {repository.unread[0]?.reason}.
+                </p>
+              )}
+            </div>
+          ))}
+        </section>
+      )}
+
       {delivered.repositories.length > 0 && (
         <section className={panel} aria-labelledby="experiment-delivered">
           <h3 id="experiment-delivered" className={heading}>
-            Delivered by day
+            Merges by day, sorted by title
           </h3>
           {delivered.days.length === 0 ? (
             <p className={textSecondaryOnSurface}>No pull request merged in this window.</p>
@@ -309,8 +392,8 @@ function ExperimentPage({ experiment }: { experiment: Experiment }) {
               <thead>
                 <tr className={`text-xs ${textMutedOnSurface}`}>
                   <th className="text-start font-medium">Day (UTC)</th>
-                  <th className="text-end font-medium">Proofs</th>
-                  <th className="text-end font-medium">Links</th>
+                  <th className="text-end font-medium">"Prove"</th>
+                  <th className="text-end font-medium">"Link"</th>
                   <th className="text-end font-medium">Other</th>
                 </tr>
               </thead>
