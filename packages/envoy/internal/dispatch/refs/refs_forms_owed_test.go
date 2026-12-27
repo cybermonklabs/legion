@@ -471,11 +471,6 @@ func TestABareDeleteFromEachBlockTableLeavesItsOwnerOwed(t *testing.T) {
 			t.Fatalf("delete the %s's edges from %s as an older build's re-index does: %v", owner.kind, owner.table, err)
 		}
 		want := []string{owner.kind + " " + owner.id}
-		if owner.kind == "message" {
-			// A stored message is a comment with the same id, and the mirror carries its queue row
-			// to the comment's twin row, which owes the same.
-			want = []string{"comment " + owner.id, "message " + owner.id}
-		}
 		if owed := formsOwed(t, tx); !slices.Equal(owed, want) {
 			t.Fatalf("after a bare delete from %s the queue holds %v, want %v owed", owner.table, owed, want)
 		}

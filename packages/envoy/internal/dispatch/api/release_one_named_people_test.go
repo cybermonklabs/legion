@@ -29,7 +29,7 @@ func TestALimitedMemberNamesAMovedPostsPersonThroughItsComment(t *testing.T) {
 		namedPersonStatus(t, "list "+person, f.send(t, http.MethodPut, "/api/v2/projects/MVNP/access/persons/"+person, nil, accessOwner), http.StatusOK)
 	}
 	f.makePrivate(t, "MVNP")
-	seedExec(t, database, "the base's message naming a person, which the mirror carries to its comment", `
+	seedExec(t, database, "the base's message naming a person, whose comment the bridge makes", `
 		with post as (
 		  insert into messages (issue_key, author, body)
 		  values ($1, jsonb_build_object('kind', 'user', 'id', $2::text), 'For the moved reader.') returning id

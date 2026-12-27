@@ -12,9 +12,8 @@ import (
 
 // rebuild-refs re-indexes every comment, the comments of moved posts among them, and its orphan
 // sweep reads a message's own references as standing while the comment with its id stands on an
-// issue: every stored message is a comment with the same id, the mirror keeps the message side's
-// references for a build that reads them there, and a delete of one would reach the comment's
-// own through the mirror. The references of a message no comment stands for are swept.
+// issue: every stored message is a comment with the same id, and the build before this one, after a
+// rollback, reads the references of the message. Those of a message no comment stands for are swept.
 func TestARebuildKeepsAMovedPostsMessageSideReferences(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)

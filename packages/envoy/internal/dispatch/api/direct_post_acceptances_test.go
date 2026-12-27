@@ -34,9 +34,9 @@ func acceptanceSets(t *testing.T, database *store.Store) (held, accepted []strin
 // row for each comment that has an accepted attempt, and for no other: the direct posts S took
 // through the take at each version, the message S took on the release before this one, whose
 // accepted attempt the copy carried, and a message the release before stores and S takes there
-// after release 1's migrations, whose accepted attempt the mirror carries. A post S has not taken,
+// after release 1's migrations, whose accepted attempt the bridge carries. A post S has not taken,
 // one whose take was refused, and messages nobody took hold none. Production change that fails it:
-// a take, the copy of message_deliveries or the mirror of an attempt that writes an accepted attempt
+// a take, the copy of message_deliveries or the bridge of an attempt that writes an accepted attempt
 // of a comment and no row of comment_acceptances, or one that writes a row for an attempt nobody
 // accepted.
 func TestCommentAcceptancesHoldExactlyTheCommentsWithAnAcceptedAttempt(t *testing.T) {

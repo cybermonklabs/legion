@@ -289,9 +289,9 @@ func TestTheDanglingCounterReadsBothSetsAroundAMove(t *testing.T) {
 	}
 }
 
-// Every stored message is a comment with the same id, and the mirror gives a moved post's own
-// references and its blocks' links the comment side as well, so the counter reads a moved post's
-// citation once, as the comment's. Of two moved issue messages that cite the returning ask's old
+// Every stored message is a comment with the same id, and the copy gives the comment the message's
+// own references and its blocks' links as well, so the counter reads a moved post's citation once,
+// as the comment's. Of two moved issue messages that cite the returning ask's old
 // address, one cites it from its text and the other from one of its blocks.
 func TestTheDanglingCounterCountsAMovedPostsCitationOnce(t *testing.T) {
 	database := storetest.Open(t)
@@ -326,6 +326,14 @@ func TestTheDanglingCounterCountsAMovedPostsCitationOnce(t *testing.T) {
 		values ($1::uuid, 'b1', 'message/' || $1::uuid || '#b1', 'block', $2)
 	`, fromBlock, returningAddress); err != nil {
 		t.Fatalf("cite %s from the block of message %s: %v", returningAddress, fromBlock, err)
+	}
+	copied := []string{fromText, fromBlock}
+	for _, statement := range []string{
+		`delete from comments where id = any($1::uuid[])`, `select message_comments_make($1::uuid[])`,
+	} {
+		if _, err := database.Pool.Exec(ctx, statement, copied); err != nil {
+			t.Fatalf("make the messages' comments as the copy does (%s): %v", statement, err)
+		}
 	}
 
 	_, returning := danglingOf(t, database, declining())

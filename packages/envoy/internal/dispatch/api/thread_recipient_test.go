@@ -16,13 +16,12 @@ import (
 // keeps it as the target of its message shape, of a person's reply that names nobody and of a
 // Retry through the message route, and one written to nobody has none and nothing to retry there,
 // after an edit by either build gives the post another mention. A reply keeps the session it was
-// written to in the same way, on the message side of a moved thread too, whichever build wrote it.
-// One that release one wrote to nobody has the one mention an edit gave it, while a carried reply
-// and a session's answer have none, as their message does. The comment's read marks the added
-// mention alone with added_at, and the edit's event carries no such member.
+// written to in the same way, whichever build wrote it, and one written to nobody, a session's answer
+// among them, has none. A base post keeps its message's target, and a release-one post has no
+// message. The comment's read marks the added mention alone with added_at, and the edit's event
+// carries no such member.
 //
-// Production change that fails it: a reader, or the mirror, that counts the mentions the post
-// holds now.
+// Production change that fails it: a reader that counts the mentions the post holds now.
 func TestAThreadsRecipientIsTheMentionItsFirstPostWasWrittenWith(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -104,7 +103,7 @@ func TestAThreadsRecipientIsTheMentionItsFirstPostWasWrittenWith(t *testing.T) {
 		target, want *string
 		edit         func(*testing.T, string)
 		reply        bool
-		// alone marks a post with no message side: one that starts a conversation on release one.
+		// alone marks a post with no message: one that release one wrote.
 		alone bool
 	}{
 		{name: "a base message to a session, edited on release one", write: base, target: new(written), want: new(written), edit: releaseOneEdit},
@@ -117,10 +116,10 @@ func TestAThreadsRecipientIsTheMentionItsFirstPostWasWrittenWith(t *testing.T) {
 		{name: "a base reply to a session, edited on the base", write: baseReply, target: new(written), want: new(written), edit: baseEdit, reply: true},
 		{name: "a base reply to nobody, edited on release one", write: baseReply, edit: releaseOneEdit, reply: true},
 		{name: "a base reply to nobody, edited on the base", write: baseReply, edit: baseEdit, reply: true},
-		{name: "a release-one reply to a session, edited on release one", write: releaseOneReply, target: new(written), want: new(written), edit: releaseOneEdit, reply: true},
-		{name: "a release-one reply to a session, edited on the base", write: releaseOneReply, target: new(written), want: new(written), edit: baseEdit, reply: true},
-		{name: "a release-one reply to nobody, edited on release one", write: releaseOneReply, want: new(added), edit: releaseOneEdit, reply: true},
-		{name: "a release-one reply to nobody, edited on the base", write: releaseOneReply, want: new(added), edit: baseEdit, reply: true},
+		{name: "a release-one reply to a session, edited on release one", write: releaseOneReply, target: new(written), want: new(written), edit: releaseOneEdit, reply: true, alone: true},
+		{name: "a release-one reply to a session, edited on the base", write: releaseOneReply, target: new(written), want: new(written), edit: baseEdit, reply: true, alone: true},
+		{name: "a release-one reply to nobody, edited on release one", write: releaseOneReply, edit: releaseOneEdit, reply: true, alone: true},
+		{name: "a release-one reply to nobody, edited on the base", write: releaseOneReply, edit: baseEdit, reply: true, alone: true},
 		{name: "a session's answer, edited on the base", write: answer, edit: baseEdit, reply: true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -131,7 +130,7 @@ func TestAThreadsRecipientIsTheMentionItsFirstPostWasWrittenWith(t *testing.T) {
 			var side *string
 			err := rig.database.Pool.QueryRow(ctx, `select target from messages where id = $1`, post).Scan(&side)
 			if row.alone != errors.Is(err, pgx.ErrNoRows) || err != nil && !row.alone || deref(side) != want && !row.alone {
-				t.Errorf("the message side's target = %q (%v), want %q", deref(side), err, want)
+				t.Errorf("the message's target = %q (%v), want %q", deref(side), err, want)
 			}
 
 			single := dispatchRequest(t, rig.handler, http.MethodGet, "/api/v1/issues/"+rig.issue+"/messages/"+post, nil, "alice")
@@ -169,8 +168,8 @@ func TestAThreadsRecipientIsTheMentionItsFirstPostWasWrittenWith(t *testing.T) {
 				}
 				if want == "" {
 					editMentionedComment(t, rig.handler, reply.ID, edited)
-					if got := targetOf(t, rig, reply.ID); got != added {
-						t.Errorf("a release-one reply that an edit gave a mention has target %q, want its one mention %s", got, added)
+					if got := targetOf(t, rig, reply.ID); got != "" {
+						t.Errorf("a release-one reply written to nobody has target %q after an edit gave it a mention, want none", got)
 					}
 				}
 			}

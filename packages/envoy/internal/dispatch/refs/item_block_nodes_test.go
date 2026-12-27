@@ -29,7 +29,7 @@ func insertIndexedItem(t *testing.T, tx pgx.Tx, kind ItemKind, issueKey, body st
 	}
 	if kind == ItemMessage {
 		indexBaseMessageAsAWriteDid(t, tx, id, body, testOrigins, createdAt)
-		return id
+		kind = ItemComment
 	}
 	indexItemAsAWriteDoes(t, tx, kind, id, body, testOrigins, createdAt)
 	return id

@@ -455,7 +455,7 @@ func seedSizedHistory(t *testing.T, database *store.Store) {
 		t.Fatalf("write the comment: %v", err)
 	}
 	// A message to a role no attempt has brought to a session yet, with the post the copy carried
-	// from it, both written under the mirroring guard as the copy writes them: the comment pass
+	// from it, both written under dispatch.mirroring as the copy writes them: the comment pass
 	// states the post's node between alice and the role, and the owner move's drive gives it an
 	// owner.
 	if _, err := database.Pool.Exec(ctx, `
@@ -826,7 +826,7 @@ func seededDrives(database *store.Store) []StoreDrive {
 		Database: database, Drive: backfill(backfillBlockRefs),
 		Counts: map[StoredKind][]string{{refs.BlockNodeKind, "mentions"}: {"block_ref"}},
 	}, {
-		// The comment pass states the comment, the two the mirror carried from the message and its
+		// The comment pass states the comment, the two the bridge carried from the message and its
 		// session's reply, and the post carried to a role, between alice and the role, each with
 		// its author, the session's node among them.
 		Name: commentBatchDrive, Sites: []string{"refs/comment_nodes.go#Queue"},
@@ -929,7 +929,7 @@ func seededDrives(database *store.Store) []StoreDrive {
 				}
 				return err
 			}); err != nil {
-				t.Fatalf("give the post carried to a role its owner, as the mirror's trigger does: %v", err)
+				t.Fatalf("give the post carried to a role its owner, as the bridge's trigger does: %v", err)
 			}
 		},
 		Drive: func(t *testing.T) {
@@ -1288,7 +1288,7 @@ func TestTheSizingCountsEveryTupleTheWritersAppend(t *testing.T) {
 		}
 	}
 	want := map[string]sizedTerm{
-		// The comment, the message and its session's reply, which the mirror carries to two
+		// The comment, the message and its session's reply, which the bridge carries to two
 		// comments, and the post carried to a role, each of which the comment pass states with its
 		// author; that post's owner moves once.
 		"comment": {tuples: 3, writes: 4}, "authored_by": {tuples: 1, writes: 4}, "anchored_to": {tuples: 1, writes: 1},
@@ -1453,7 +1453,7 @@ func TestTheCensusAndItsSizingPrintTheSameWithTheMessageTablesGone(t *testing.T)
 // the comment side. A post release 1 writes has no message side at all, so the marks a person
 // leaves on it count where the comment side is read: alice's dismissal of her direct post and her
 // read of the session's reply to it. Her dismissal of a moved direct message counts once, on the
-// comment side the mirror carries it to. Every author of an issue post is a session and every
+// comment side the bridge carries it to. Every author of an issue post is a session and every
 // person's post has no issue, so no write here moves a person's read_through on a thread.
 func TestTheSizingCountsAMovedPostOnceAndAReleaseOnePostsMarks(t *testing.T) {
 	database := storetest.Open(t)
@@ -1491,6 +1491,8 @@ func TestTheSizingCountsAMovedPostOnceAndAReleaseOnePostsMarks(t *testing.T) {
 	exec("write the block's link", `
 		insert into message_block_refs (message_id, block_id, from_node, to_kind, to_id)
 		values ($1::uuid, 'b1', 'message/' || $1::uuid || '#b1', 'issue', 'CORE-1')`, indexed)
+	exec("take out the comment the message's write made", `delete from comments where id = $1::uuid`, indexed)
+	exec("make the message's comment as the copy does", `select message_comments_make(array[$1::uuid])`, indexed)
 	moved := id("write the moved direct message", `
 		insert into messages (author, body, target)
 		values ('{"kind":"user","id":"alice"}', 'A direct message.', 'session:ses_sized_moved') returning id::text`)

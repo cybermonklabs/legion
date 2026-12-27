@@ -39,24 +39,25 @@ func TestTheKeptAskCountAnswersAsTheLiveStatementAfterEachChange(t *testing.T) {
 				w.write(`delete from comment_block_refs where comment_id = $1::uuid and to_id = $2 and kind = 'mentions'`, c, w.ids.ask)
 			})
 		}},
-		{"a message's citation of a part added, edited and removed", func(w *keptWorld) {
+		{"a moved post's citation of a part added, edited and removed", func(w *keptWorld) {
 			m, part := w.ids.message, "ask/"+w.ids.ask+"#p1"
 			before := w.liveOfEach(w.ids.ask)
 			w.change(marks, func() {
 				w.write(`insert into message_block_refs (message_id, block_id, from_node, to_kind, to_id, kind)
-					values ($1::uuid, 'b1', 'message/' || $1 || '#b1', 'ask_block', $2, 'mentions')`, m, part)
+					values ($1::uuid, 'b1', 'message/' || $1 || '#b1', 'ask_block', $2, 'mentions');
+					insert into comment_block_refs (comment_id, block_id, from_node, to_kind, to_id, kind)
+					values ($1::uuid, 'b1', 'comment/' || $1 || '#b1', 'ask_block', $2, 'mentions')`, m, part)
 			})
-			// The mirror writes the citation on the message's comment too, and the count reads a
-			// moved post's citation there alone.
+			// The count reads a moved post's citation from its comment alone.
 			for i, count := range w.liveOfEach(w.ids.ask) {
 				if count != before[i]+1 {
 					w.t.Fatalf("after a moved post cites a part of the ask, %+v counts %d, want %d: its citation counted once", w.readers[i], count, before[i]+1)
 				}
 			}
 			w.change(marks, func() {
-				w.write(`update message_block_refs set to_id = 'ask/' || $2 || '#p9' where message_id = $1::uuid and to_id = $3`, m, w.ids.ask, part)
+				w.write(`update comment_block_refs set to_id = 'ask/' || $2 || '#p9' where comment_id = $1::uuid and to_id = $3`, m, w.ids.ask, part)
 			})
-			w.change(marks, func() { w.write(`delete from message_block_refs where message_id = $1::uuid`, m) })
+			w.change(marks, func() { w.write(`delete from comment_block_refs where comment_id = $1::uuid`, m) })
 		}},
 		{"another ask's part citing the ask, added, edited and removed", func(w *keptWorld) {
 			s := w.ids.source

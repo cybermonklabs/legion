@@ -260,7 +260,7 @@ func frozenMessageClause(alias, viewerParam string) string {
 }
 
 // baseShapedPost writes, by SQL as a base process writes them, alice's direct message to S and S's
-// answer to it, which the mirror carries to comments of S's conversation with the same ids, and
+// answer to it, which the bridge makes comments of S's conversation with the same ids, and
 // the root's graph node as a base process's block-index tick writes it, naming no project and no
 // parties. It answers both ids and both texts.
 func (rig *directPostRig) baseShapedPost(t *testing.T) (post, text, reply, replyText string) {
@@ -280,10 +280,10 @@ func (rig *directPostRig) baseShapedPost(t *testing.T) (post, text, reply, reply
 	for _, id := range []string{post, reply} {
 		var owner *string
 		if err := rig.database.Pool.QueryRow(ctx, `select direct_session_id from comments where id = $1`, id).Scan(&owner); err != nil {
-			t.Fatalf("read the comment the mirror carried of message %s: %v", id, err)
+			t.Fatalf("read the comment the bridge made of message %s: %v", id, err)
 		}
 		if owner == nil || *owner != directSession {
-			t.Fatalf("the mirror carried message %s as a post owned by %v, want %s", id, owner, directSession)
+			t.Fatalf("the bridge made message %s as a post owned by %v, want %s", id, owner, directSession)
 		}
 	}
 	node, tuples := graphstore.CommentFacts(nil, post, model.Actor{Kind: "user", ID: "alice"}, time.Now(), graphstore.NoEvent, "", "", "", nil)

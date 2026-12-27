@@ -444,7 +444,7 @@ func TestTwoBuildsWriteTheSameBlockRowsForABodyThatStartsWithAByteOrderMark(t *t
 				continue
 			}
 			if twin := readStoredBlockRows(t, builds.database, commentItems, of.item.id); !slices.Equal(twin, of.rows) {
-				t.Errorf("%s: its comment twin holds the block rows\n%+v\nand the message the rows\n%+v: want the mirror to carry each row, with its position, block id, type, text hash and excerpt",
+				t.Errorf("%s: its comment twin holds the block rows\n%+v\nand the message the rows\n%+v: want the bridge to carry each row, with its position, block id, type, text hash and excerpt",
 					of.item.label(builds), twin, of.rows)
 			}
 		}

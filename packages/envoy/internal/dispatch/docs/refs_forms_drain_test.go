@@ -108,10 +108,10 @@ func TestTheFormsDrainIndexesTextAnOlderBuildStored(t *testing.T) {
 		t.Fatalf("write the ask: %v", err)
 	}
 	notes := createIndexedNotes(t, database, service, "The plan: dispatch://CORE-2/plan.\n")
-	// The message is a comment with the same id, whose queue row the mirror gives a twin: five rows,
-	// of which the drain lists the four sources' own, the message's comment among them.
+	// The message is a comment with the same id, which owes what the message owes: five rows, of which
+	// the drain lists four, the comment's and not the message's.
 	if owed := formsOwedRows(t, database); len(owed) != 5 {
-		t.Fatalf("the forms queue holds %v after writes an older build makes, want the four sources and the message's twin", owed)
+		t.Fatalf("the forms queue holds %v after writes an older build makes, want the four sources and the message's comment", owed)
 	}
 
 	tick := reconcileRefsForms(t, service)
@@ -119,11 +119,12 @@ func TestTheFormsDrainIndexesTextAnOlderBuildStored(t *testing.T) {
 	if tick.Texts != 3 || tick.Documents != 1 || tick.OwedTexts != 0 || tick.LiveAhead != 0 || tick.Unindexed != 0 {
 		t.Fatalf("pass = %#v, want three texts and the document indexed and nothing left owed", tick)
 	}
-	if owed := formsOwedRows(t, database); len(owed) != 0 {
-		t.Fatalf("the forms queue holds %v after the pass, want it empty", owed)
+	owed := formsOwedRows(t, database)
+	if _, left := owed["message "+message]; !left || len(owed) != 1 {
+		t.Fatalf("the forms queue holds %v after the pass, want the message's own row alone, which the older build drains", owed)
 	}
 	assertRef(t, database, "comment", comment, "issue", "CORE-2", refsGrammarWritten)
-	assertRef(t, database, "message", message, "issue", "CORE-2", refsGrammarWritten)
+	assertRef(t, database, "comment", message, "issue", "CORE-2", refsGrammarWritten)
 	assertRef(t, database, "ask", ask, "issue", "CORE-2", refsGrammarWritten)
 	assertRef(t, database, "artifact", notes, "issue", "CORE-2", refsGrammarWritten)
 	holder := holderOf(t, service, notes, "dispatch://CORE-2/plan")

@@ -8,7 +8,7 @@ import (
 // A broadcast is one person's post to many sessions, a conversation of no project with each, so a
 // viewer that is not open reads it only where it sees every session it went to (BroadcastClause).
 // Release 1 writes a broadcast's copies as comments, each the post of its recipient's direct
-// conversation, and a base process writes them as messages, which the mirror carries to comments
+// conversation, and a base process writes them as messages, which the bridge makes comments
 // under the same ids. bob, the restricted member, sees ses_priv, which acted in PRIV, and not
 // ses_pub, which acted in PUB alone: he reads his broadcast to ses_priv in either form, and neither
 // form of his broadcast to ses_priv and ses_pub, whose copy to ses_pub he cannot see.

@@ -29,7 +29,8 @@ const oneSourceMarkdown = "Context for the decision.\n\n" +
 // oneSourceTexts are the ids of the texts the one source rule's convergence tests store: the
 // document of oneSourceMarkdown (notes), the ask its block holds, a comment that writes CORE-3 bare
 // in a code span and the address of CORE-4 in a fenced block, a comment that writes CORE-4 bare in
-// prose and no code at all (plain), and an issue message that writes CORE-3 bare in a code span.
+// prose and no code at all (plain), and an issue message of the release before that writes CORE-3
+// bare in a code span, with its comment.
 type oneSourceTexts struct{ notes, ask, comment, plain, message string }
 
 // citingRows is each row, as "<table> <source>", that cites the issue key: the refs rows of every
@@ -82,7 +83,10 @@ func citingEdges(t *testing.T, database *store.Store) []string {
 	return edges
 }
 
-type oneSourceEdges struct{ head, ask, code, message []string }
+// oneSourceEdges is the edges of the stored texts by the rule that writes them: this release's
+// (head), and the rule before's for the ask, for code, for the message's comment (moved), which this
+// release takes out, and for the message itself, which it leaves to the release before.
+type oneSourceEdges struct{ head, ask, code, moved, message []string }
 
 func edgesByRule(texts oneSourceTexts) oneSourceEdges {
 	return oneSourceEdges{
@@ -97,10 +101,8 @@ func edgesByRule(texts oneSourceTexts) oneSourceEdges {
 			"CORE-3 block_refs " + texts.notes, "CORE-3 refs artifact " + texts.notes,
 			"CORE-3 comment_block_refs " + texts.comment, "CORE-3 refs comment " + texts.comment,
 		},
-		message: []string{
-			"CORE-3 comment_block_refs " + texts.message, "CORE-3 message_block_refs " + texts.message,
-			"CORE-3 refs comment " + texts.message, "CORE-3 refs message " + texts.message,
-		},
+		moved:   []string{"CORE-3 comment_block_refs " + texts.message, "CORE-3 refs comment " + texts.message},
+		message: []string{"CORE-3 message_block_refs " + texts.message, "CORE-3 refs message " + texts.message},
 	}
 }
 
@@ -182,8 +184,8 @@ func storeTextsWithEdgesOfTheRuleBefore(t *testing.T) (*store.Store, *Service, o
 	texts.ask = settleQuestion(t, database, texts.notes, "q1", "Which way for CORE-2?")
 	texts.comment = createRawComment(t, database, "Run `CORE-3` first.\n\n```\ndispatch://CORE-4\n```\n")
 	texts.plain = createRawComment(t, database, "Blocked on CORE-4.")
-	texts.message = createRawMessage(t, database, "Run `CORE-3` now.")
 	rebuildRefs(t, database, service)
+	texts.message = writeMessageByTheRuleBefore(t, database, service)
 	for _, statement := range []string{
 		`delete from refs_forms_owed`,
 		`delete from refs_decisions_forms_seed_owed`,
@@ -200,16 +202,13 @@ func storeTextsWithEdgesOfTheRuleBefore(t *testing.T) (*store.Store, *Service, o
 	commentBlock, commentNode := firstBlock("first block of the comment", `
 		select block_id, node_id from comment_blocks where comment_id = $1::uuid and position is not null order by position limit 1
 	`, texts.comment)
-	messageBlock, messageNode := firstBlock("first block of the message", `
-		select block_id, node_id from message_blocks where message_id = $1::uuid and position is not null order by position limit 1
-	`, texts.message)
 	codeParagraph := holderOf(t, service, texts.notes, "`CORE-3`")
 	exec("write the sources' edges the rule before writes", `
 		insert into refs (from_kind, from_id, to_kind, to_id, created_at) values
-			('ask', $1, 'issue', 'CORE-2', $5), ('artifact', $2, 'issue', 'CORE-3', $5),
-			('comment', $3, 'issue', 'CORE-3', $5), ('message', $4, 'issue', 'CORE-3', $5)
+			('ask', $1, 'issue', 'CORE-2', $4), ('artifact', $2, 'issue', 'CORE-3', $4),
+			('comment', $3, 'issue', 'CORE-3', $4)
 		on conflict do nothing
-	`, texts.ask, texts.notes, texts.comment, texts.message, refsGrammarWritten)
+	`, texts.ask, texts.notes, texts.comment, refsGrammarWritten)
 	exec("write the question part's edge the rule before writes", `
 		insert into ask_block_refs (ask_id, block_id, from_node, to_kind, to_id)
 		select $1::uuid, $2::text, $3::text, 'issue', 'CORE-2'
@@ -225,15 +224,10 @@ func storeTextsWithEdgesOfTheRuleBefore(t *testing.T) (*store.Store, *Service, o
 		select $1::uuid, $2::text, $3::text, 'issue', 'CORE-3'
 		where not exists (select 1 from comment_block_refs where comment_id = $1::uuid and to_kind = 'issue' and to_id = 'CORE-3')
 	`, texts.comment, commentBlock, commentNode)
-	exec("write the message block's edge the rule before writes", `
-		insert into message_block_refs (message_id, block_id, from_node, to_kind, to_id)
-		select $1::uuid, $2::text, $3::text, 'issue', 'CORE-3'
-		where not exists (select 1 from message_block_refs where message_id = $1::uuid and to_kind = 'issue' and to_id = 'CORE-3')
-	`, texts.message, messageBlock, messageNode)
 
 	requireQueuesOfTheReleaseBeforeEmpty(t, database, "after the edges of the rule before were written")
 	byRule := edgesByRule(texts)
-	if got, want := citingEdges(t, database), edgeSet(byRule.head, byRule.ask, byRule.code, byRule.message); !slices.Equal(got, want) {
+	if got, want := citingEdges(t, database), edgeSet(byRule.head, byRule.ask, byRule.code, byRule.moved, byRule.message); !slices.Equal(got, want) {
 		t.Fatalf("the stored texts are cited by%s\nwant the eighteen edges of the rule before%s", edgeLines(got), edgeLines(want))
 	}
 	return database, service, texts
@@ -295,8 +289,9 @@ func TestStoredEdgesOfTheRuleBeforeConvergeToOneSource(t *testing.T) {
 			t.Parallel()
 			database, service, texts := storeTextsWithEdgesOfTheRuleBefore(t)
 			row.converge(t, database, service)
-			if got, want := citingEdges(t, database), edgeSet(edgesByRule(texts).head); !slices.Equal(got, want) {
-				t.Fatalf("after %s the stored texts are cited by%s\nwant the eight edges the one source rule writes for them%s",
+			byRule := edgesByRule(texts)
+			if got, want := citingEdges(t, database), edgeSet(byRule.head, byRule.message); !slices.Equal(got, want) {
+				t.Fatalf("after %s the stored texts are cited by%s\nwant the eight edges the one source rule writes for them and the message's own two%s",
 					row.name, edgeLines(got), edgeLines(want))
 			}
 		})

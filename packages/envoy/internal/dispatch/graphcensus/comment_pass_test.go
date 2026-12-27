@@ -17,7 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// movedPost is one comment the copy or the mirror writes from a message: its row's columns as the
+// movedPost is one comment the bridge makes from a message: its row's columns as the
 // copy writes them, and none of them names a node.
 type movedPost struct {
 	id                         string
@@ -28,7 +28,7 @@ type movedPost struct {
 	replyTo                    *string
 }
 
-// insertMovedPost writes post's comments row in tx as the copy and the mirror write one: under the
+// insertMovedPost writes post's comments row in tx as the bridge writes one: under the
 // mirroring guard, marked moved, naming no node.
 func insertMovedPost(ctx context.Context, tx pgx.Tx, post movedPost) error {
 	author, err := json.Marshal(post.author)
@@ -102,7 +102,7 @@ func writePartylessCommentNode(t *testing.T, database *store.Store, id string, a
 		t.Fatalf("write the partyless node of %s: %v", id, err)
 	}
 	if _, err := tx.Exec(ctx, `select set_config('dispatch.mirroring', 'on', true)`); err != nil {
-		t.Fatalf("set the mirroring guard: %v", err)
+		t.Fatalf("set dispatch.mirroring: %v", err)
 	}
 	if _, err := tx.Exec(ctx, `update comments set node_kind = $2, node_address = $1 where id = $1::uuid`, id, graphstore.KindComment); err != nil {
 		t.Fatalf("name the partyless node on %s: %v", id, err)
@@ -128,7 +128,7 @@ func requireCommentScope(t *testing.T, database *store.Store, id, what, project 
 }
 
 // The comment pass of the block-index tick's object pass (WriteOwedObjectNodes) states the node
-// and the facts of every comment the copy and the mirror wrote from a message, rows that name no
+// and the facts of every comment the bridge made from a message, rows that name no
 // node: a moved issue post, the root of a moved direct conversation and a session's reply in it,
 // and a moved post to a role no attempt has brought to a session yet. Each node stands in its
 // issue's project or between its conversation's parties - the thread head's author and the
@@ -212,7 +212,7 @@ func TestTheCensusPassStatesEachNodelessCommentsGraphFacts(t *testing.T) {
 	}
 }
 
-// The mirror's trigger that sets a carried role post's owner, for a base write that names the
+// The bridge's trigger that sets a carried role post's owner, for a base write that names the
 // session an attempt reached, writes no node and no projected column: it sets the comment's
 // direct_session_id and records the move in comment_owner_moves. Until the comment pass runs the
 // post's node keeps the parties it was stated with, its author and the role. The pass restates
@@ -263,7 +263,7 @@ func TestTheCensusPassRestatesAnOwnerMovedByTheMirror(t *testing.T) {
 		{`insert into comment_owner_moves (comment_id, moved_at) select id, $2 from unnest($1::uuid[]) as moved (id)`, []any{moved, movedAt}},
 	} {
 		if _, err := tx.Exec(ctx, statement.sql, statement.args...); err != nil {
-			t.Fatalf("move the owner as the mirror's trigger moves it (%s): %v", strings.Fields(statement.sql)[0], err)
+			t.Fatalf("move the owner as the bridge's trigger moves it (%s): %v", strings.Fields(statement.sql)[0], err)
 		}
 	}
 	if err := tx.Commit(ctx); err != nil {

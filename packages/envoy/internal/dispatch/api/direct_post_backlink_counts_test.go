@@ -143,19 +143,19 @@ func documentReferencedBy(t *testing.T, reader backlinkCountReader, id string) m
 }
 
 // TestADirectPostCountsTowardNoReferencedByCount: a reference whose source is a post of no issue
-// and no document, or the message side of one, raises no referenced_by_count, for any reader.
+// and no document, or the message of one, raises no referenced_by_count, for any reader.
 // Issue K, its ask A and a direct message to S naming both by their dispatch:// addresses are
 // written as the release before this one stored them, and release 1's copy carries the message to
 // a comment; a release-1 direct post to S names both and a document D; a release-1 reply in the
-// carried conversation names K, and the mirror keeps its message side, from which the test writes
-// a refs row to K by SQL, since no build indexes a reference from a message with no issue. Each
+// carried conversation names K, and the test writes a refs row to K from the carried message by SQL,
+// since no build indexes a reference from a message with no issue. Each
 // post's references are drained. Then K's referenced_by_count at v1 and v2, and A's among K's
 // open_asks at each version, read as S, as T, a session outside the conversation, and as bob, a
 // person outside it, live before and while a private project exists and once the kept count's
 // worker has filled A's row, are each what they were before any post's references were written,
 // where an issue comment naming K, A and D raised K's and A's by one; A's filled row holds that
 // count. While the private project exists, K's reference list holds each post's comment node once
-// and no message-side node for S and none of the posts for T or bob, and D's referenced-by list at
+// and no message node for S and none of the posts for T or bob, and D's referenced-by list at
 // both versions holds the direct post for S and not for T or bob, as the session rule admits each:
 // the lists let a direct post past main's drop of a node of no project (directPostIDs).
 //
@@ -232,10 +232,6 @@ func TestADirectPostCountsTowardNoReferencedByCount(t *testing.T) {
 	}
 	reply := postID(t, replied)
 	awaitIntentsSettled(t, rig.database, reply)
-	var mirrored bool
-	if err := rig.database.Pool.QueryRow(ctx, `select exists (select 1 from messages where id = $1::uuid and issue_key is null)`, reply).Scan(&mirrored); err != nil || !mirrored {
-		t.Fatalf("the mirror keeps the reply's message side: %t (%v), want a message of no issue with its id", mirrored, err)
-	}
 	reconcileBlockIndexPass(t, rig.served.deps)
 	posts := map[string]string{"the carried post": historical, "the direct post": post, "the reply": reply}
 	for what, id := range posts {
@@ -247,8 +243,8 @@ func TestADirectPostCountsTowardNoReferencedByCount(t *testing.T) {
 			t.Errorf("%s's drained references name %v, want %v", what, targets, named)
 		}
 	}
-	seedExec(t, rig.database, "the reply's message side's reference to K",
-		`insert into refs (from_kind, from_id, kind, to_kind, to_id) values ('message', $1, 'mentions', 'issue', $2)`, reply, key)
+	seedExec(t, rig.database, "the carried message's reference to K",
+		`insert into refs (from_kind, from_id, kind, to_kind, to_id) values ('message', $1, 'mentions', 'issue', $2)`, historical, key)
 
 	requireCounts := func(when string) {
 		t.Helper()

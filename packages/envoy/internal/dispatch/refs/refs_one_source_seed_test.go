@@ -48,9 +48,8 @@ func steppingClock(step time.Duration) clock.Clock {
 // comment, ask, issue message and document whose code (a code span, a tilde fence, a tab or four
 // spaces at a line's start past its containers' markers, a block quote's among them, an ask's
 // option read part by part) holds a bare key. Each message the base writes is a moved post with a
-// comment of the same id, which the mirror writes. So the seed owes the comment of the issue
-// message beside the message, and the comment of the direct message holding code, which this
-// build indexes on the comment side alone. It parses and does not owe a comment and an ask that
+// comment of the same id, which the bridge writes. So the seed owes the comment of the issue
+// message and that of the direct message holding code, and no message. It parses and does not owe a comment and an ask that
 // write a code span and a key in prose beside it, the control that the parse, not the pre-filter,
 // decides, nor a block ask whose block left its document and whose question holds no code, which
 // both rules read whole. It passes over a comment, an ask and a document with no marker, the
@@ -120,7 +119,6 @@ func seedCorpus(t *testing.T, tx pgx.Tx) (want, parsedOnly, onlyOld []string) {
 		"ask " + held, "ask " + codeQuestion, "ask " + codeOption,
 		"comment " + fenced, "comment " + tabbed, "comment " + indented,
 		"comment " + spannedMessage, "comment " + direct,
-		"message " + spannedMessage,
 	}
 	slices.Sort(want)
 	parsedOnly = []string{"ask " + left, "ask " + proseAsk, "comment " + proseBeside}

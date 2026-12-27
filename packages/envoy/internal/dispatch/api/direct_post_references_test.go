@@ -92,7 +92,7 @@ func TestTheReferenceReadsTreatADirectPostAsADirectMessage(t *testing.T) {
 // TestEveryReleaseOneCommentWriteStoresExactlyOneOwner: every comment a writer of release 1
 // stores (postWriters, each driven once on the capture's rig) names exactly one of its issue, its
 // document and its session (comments.issue_key, artifact_id and direct_session_id), so only a
-// carried post to a role, which the copy and the mirror write, has none. A writer that stored a
+// carried post to a role, which the bridge writes, has none. A writer that stored a
 // direct post or a reply with no owner, or with two, fails its row.
 func TestEveryReleaseOneCommentWriteStoresExactlyOneOwner(t *testing.T) {
 	t.Parallel()

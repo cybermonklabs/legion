@@ -97,6 +97,7 @@ func newKeptWorld(t *testing.T) *keptWorld {
 			values ($1::uuid, 'b1', 'message/' || $1 || '#b1', 1, 'paragraph', 's', 'e', now(), now());
 		insert into message_block_refs (message_id, block_id, from_node, to_kind, to_id, kind)
 			values ($1::uuid, 'b1', 'message/' || $1 || '#b1', 'ask_block', 'ask/' || $2 || '#p2', 'mentions')`, id.message, id.ask)
+	w.write(`delete from comments where id = $1::uuid; select message_comments_make(array[$1::uuid])`, id.message)
 	w.settle()
 	w.requireAsLive("after the world's first counts")
 	w.requireStored(id.ask, "after the world's first counts")

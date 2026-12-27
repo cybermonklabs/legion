@@ -324,7 +324,7 @@ type releaseOneRow struct {
 // releaseOneRows is main's rows, want, as release 1 answers them to a reader that does not declare
 // targetedComments. Every message the base writes is a comment with the same id, which the read
 // lists once. Where main's read answers that id as a comment too, which its mention arm reads
-// through the attempts the mirror carried to the comment, the base delivered the message to the
+// through the attempts the bridge carried to the comment, the base delivered the message to the
 // session, and that row stands for both: a message, targeted, which replies to the session where
 // its message replies to one the session wrote. Otherwise the message's row turns into its
 // comment's, which no mention delivered and which is in a comment thread where the message replies
@@ -366,7 +366,7 @@ func releaseOneRows(want answerRows, replies map[string]bool) []releaseOneRow {
 
 // messageReplies is which of the messages rows answer reply to another message, as the base's own
 // record holds it (messages.in_reply_to): release 1 reads each as a reply in a comment thread, since
-// the mirror sets its comment's reply_to to its thread's first post.
+// the bridge sets its comment's reply_to to its thread's first post.
 func messageReplies(database *store.Store, rows ...answerRows) (map[string]bool, error) {
 	var ids []string
 	for _, answered := range rows {

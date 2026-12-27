@@ -42,7 +42,7 @@ func newMessageRouteRig(t *testing.T) *messageRouteRig {
 }
 
 // postKind is how a post the message routes are called on was written: as a base process wrote
-// a message, which the mirror carries into a comment under its id, or by release 1 through a
+// a message, which the bridge makes a comment under its id, or by release 1 through a
 // comment route.
 type postKind string
 
@@ -443,7 +443,7 @@ func sessionAnswerOf(session, body string) map[string]any {
 }
 
 // TestEachMessageRouteAnswersInItsShapeFromComments: each of the 25 message route files, called on
-// a moved post (a base write the mirror carried into a comment) and on a post release 1 wrote as a
+// a moved post (a base write the bridge made a comment) and on a post release 1 wrote as a
 // comment, answers 2xx in the shape the committed document declares for it, with the comment's
 // own fields, and every write lands on the comment; the agent list holds a carried
 // issue-targeted message beside the direct posts. A route that still read the message tables
@@ -710,7 +710,7 @@ func TestAKeyedMessageWriteRepeatedOnReleaseOneAnswersTheFirstPost(t *testing.T)
 
 // TestAKeptSendResumesOnTheRouteItWentOutOn: a send a base tab kept and that went out on a message
 // route resumes on that route under its key and is answered with the first post, whether a base
-// process wrote it (the key's recovery point names message_id, the id of the post the mirror
+// process wrote it (the key's recovery point names message_id, the id of the post the bridge
 // carried) or release 1 did (comment_id), and so does a re-pressed Retry the base kept with no
 // request of its own, which the tab rebuilds as that message request; the same key on a comment
 // route is 422 KEY_REUSED, since the key's digest covers the route; and a kept send whose key
@@ -1225,16 +1225,16 @@ func TestAQueuedIssueMessageReachesItsSessionWhenItRegisters(t *testing.T) {
 
 // A base issue message to a session the listener holds no record of, with its attempt still owed,
 // is queued for that session under the message's key once release 1 relays it, whether the copy
-// carried it (written before the arm, on a store migrated through the base) or the mirror did
-// (written after every migration), as the base queued every message. Production change that fails
-// it: the copy leaving the attempt's queue mark false (the copied row), or the mirror leaving it
-// false (the mirrored row).
+// made its comment (written on a store migrated through the base) or a trigger did (written after
+// every migration), as the base queued every message. Production change that fails it: a bridge
+// that leaves the attempt's queue mark false where it makes the comment (the copied row), or where
+// it carries an attempt (the other).
 func TestACarriedBaseMessageToAnUnknownSessionIsQueued(t *testing.T) {
 	t.Parallel()
 	for _, copied := range []bool{true, false} {
-		name := "the mirror alone carries the attempt"
+		name := "a trigger carries the attempt"
 		if copied {
-			name = "the copy carries the attempt written before the arm"
+			name = "the copy carries the attempt"
 		}
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()

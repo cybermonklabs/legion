@@ -9,7 +9,7 @@ import (
 )
 
 // TestTheIssueTreeListsAMovedPostAsItsComment: a message the base writes on the issue, and its
-// reply, are moved posts, each the comment of the same id the mirror writes. The issue's tree
+// reply, are moved posts, each the comment of the same id the bridge writes. The issue's tree
 // lists the post once, as that comment, the reply once, as the post's child comment, and a branch
 // read of the post resolves it as a comment. Production change that fails it: a tree source that
 // reads the messages table beside the comments, which lists each moved post twice.

@@ -7,7 +7,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// Every stored message is a comment with the same id, and the mirror names a going request's moved
+// Every stored message is a comment with the same id, and the bridge names a going request's moved
 // post on a comment_id row beside its message_id row, so a run is read withdrawn through its posts'
 // comments alone. With every message table renamed away, so that a statement naming one fails as
 // it will once the release after this one drops them, the run whose moved post its author deleted

@@ -7,18 +7,19 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 // baseIssueMessage writes body as a message of issueKey by login as a build before release 1
 // writes one, and answers its id. This build writes no message, so a test of what search finds of
-// a moved post writes the base's own write by SQL: the message row, which the mirror carries to
-// the comment with its id and marks moved; its message.created, from which this build's keyword
+// a moved post writes the base's own write by SQL: the message row, whose comment the
+// bridge makes under its id and marks moved; its message.created, from which this build's keyword
 // fill starts the comment's versions; and its block index and windows (storetest.IndexBaseMessage,
-// storetest.WindowBaseMessage), whose message_block rows serve that build's search. The comment
-// owes windows of its own, which the block-index tick writes as it writes any comment's
-// (windowOwedItems).
+// storetest.WindowBaseMessage), whose message_block rows serve that build's search. The comment is
+// indexed from its own text, as the block-index tick indexes it, and owes windows of its own, which
+// that tick writes as it writes any comment's (windowOwedItems).
 func baseIssueMessage(t *testing.T, database *store.Store, issueKey, login, body string) string {
 	t.Helper()
 	ctx := context.Background()
@@ -59,9 +60,12 @@ func baseIssueMessage(t *testing.T, database *store.Store, issueKey, login, body
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatalf("commit the base's block index of message %s: %v", message.ID, err)
 	}
+	if indexed, err := refs.IndexOwedItemBlocks(ctx, database.Pool, refs.OwedItemBlock{Kind: refs.ItemComment, ID: message.ID}, testOrigins); err != nil || !indexed {
+		t.Fatalf("index the comment of base message %s: indexed=%t err=%v", message.ID, indexed, err)
+	}
 	var moved bool
 	if err := database.Pool.QueryRow(ctx, `select moved from comments where id = $1::uuid`, message.ID).Scan(&moved); err != nil || !moved {
-		t.Fatalf("the comment of base message %s: moved=%t err=%v, want the mirror's moved post", message.ID, moved, err)
+		t.Fatalf("the comment of base message %s: moved=%t err=%v, want the bridge's moved post", message.ID, moved, err)
 	}
 	return message.ID
 }

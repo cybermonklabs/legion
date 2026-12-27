@@ -300,7 +300,7 @@ func seedEventPlan(t *testing.T, pool *store.Pool) {
 	`, eventPlanEditedRoles, eventPlanEditedRole); err != nil {
 		t.Fatalf("record the comment.edited event of each edit that adds a role's mention: %v", err)
 	}
-	// The moved posts, as the copy writes the comment of a message: under the mirroring guard,
+	// The moved posts, as the copy writes the comment of a message: under dispatch.mirroring,
 	// marked moved and naming no node, each beside the message.created its message's writer appended.
 	if err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, `select set_config('dispatch.mirroring', 'on', true)`); err != nil {

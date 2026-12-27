@@ -94,7 +94,7 @@ func (rig *directPostRig) post(t *testing.T, version, session, body string) stri
 }
 
 // ownerlessRolePost writes, as a base process writes it, a message of body to directRole with no
-// issue whose attempt the listener kept for the role, and answers its id: the mirror carries it as
+// issue whose attempt the listener kept for the role, and answers its id: the bridge carries it as
 // a comment marked carried_role that no session owns.
 func (rig *directPostRig) ownerlessRolePost(t *testing.T, body string) string {
 	t.Helper()
@@ -111,10 +111,10 @@ func (rig *directPostRig) ownerlessRolePost(t *testing.T, body string) string {
 	}
 	var carried, owner *string
 	if err := rig.database.Pool.QueryRow(ctx, `select carried_role, direct_session_id from comments where id = $1`, id).Scan(&carried, &owner); err != nil {
-		t.Fatalf("read the comment the mirror carried of message %s: %v", id, err)
+		t.Fatalf("read the comment the bridge made of message %s: %v", id, err)
 	}
 	if carried == nil || *carried != "role:"+directRole || owner != nil {
-		t.Fatalf("the mirror carried message %s as carried_role %v owned by %v, want role:%s and no owner", id, carried, owner, directRole)
+		t.Fatalf("the bridge made message %s as carried_role %v owned by %v, want role:%s and no owner", id, carried, owner, directRole)
 	}
 	return id
 }

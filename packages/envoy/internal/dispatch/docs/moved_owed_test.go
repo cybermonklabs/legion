@@ -32,7 +32,7 @@ func (e *countedEmbedder) Embed(_ context.Context, texts []string, _ embed.Input
 }
 
 // auditIndexes installs on database a trigger only this test holds, which records each write that
-// sets body_sha256 on a comment's or a message's block state with the mirroring guard off: an index
+// sets body_sha256 on a comment's or a message's block state with dispatch.mirroring off: an index
 // a build's drain or route makes, since the bridge makes a comment's state under the guard.
 func auditIndexes(t *testing.T, database *store.Store) {
 	t.Helper()
@@ -69,7 +69,7 @@ func indexesOf(t *testing.T, database *store.Store, post string) (comment, messa
 // and forms drain run until nothing is owed, beside a base that indexes one moved post's message
 // itself and edits another after the migration, each by its own writes, and beside a reply this
 // release writes in a moved thread. This build indexes each comment once and no message, counted by
-// a trigger only the test installs of the writes that set body_sha256 with the mirroring guard off,
+// a trigger only the test installs of the writes that set body_sha256 with dispatch.mirroring off,
 // and the embedder is asked for each window's text once.
 //
 // Production change that fails it: a drain that lists the message rows of a queue or a state table,

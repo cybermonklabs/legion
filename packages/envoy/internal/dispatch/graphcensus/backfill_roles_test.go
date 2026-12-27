@@ -140,7 +140,7 @@ func hideTheMessageTables(t *testing.T, database *store.Store) {
 // Every stored message is a comment with the same id, so the backfill's session and role passes
 // read a moved post through its comment alone: with every message table gone, a message to a role
 // whose attempt reached a session still gives that session its node, and the role its node and its
-// page. No event names either, so only the rows the mirror carried to the comment side name them.
+// page. No event names either, so only the rows the bridge carried to the comment side name them.
 func TestTheBackfillGivesAMovedPostsSessionAndRoleTheirNodesWithTheMessageTablesGone(t *testing.T) {
 	const (
 		role    = "backfill-moved-role"

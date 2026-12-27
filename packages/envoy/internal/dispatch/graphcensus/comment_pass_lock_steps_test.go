@@ -44,7 +44,7 @@ func fillDirectPostPartiesRun(ctx context.Context, database *store.Store) (Backf
 }
 
 // requireTheOwnerMoveLockOrder holds restateOwnerMoveBatch to its steps over a carried post to a
-// role whose owner the mirror's trigger moved: the post has no issue and no document, so the lock
+// role whose owner the bridge's trigger moved: the post has no issue and no document, so the lock
 // it stands under is its own comments row (refs.LockCommentOwners), which the batch takes first,
 // and then the node row it restates. The parties it states carry the sentinel, which gives the
 // tuple no repeat key a hold can stand on, so the node row is the one store step held. An issue's
@@ -79,7 +79,7 @@ func requireTheOwnerMoveLockOrder(t *testing.T) {
 		}
 		return nil
 	}); err != nil {
-		t.Fatalf("move the post's owner as the mirror's trigger moves it: %v", err)
+		t.Fatalf("move the post's owner as the bridge's trigger moves it: %v", err)
 	}
 
 	owner := lockstep.HoldOwner(t, database, &lockstep.Hold{Name: "issue CENS-1's owner lock", Step: lockstep.StepOwner},

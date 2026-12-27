@@ -4,6 +4,7 @@ import (
 	"context"
 	"maps"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -122,15 +123,18 @@ func storeTextByTheRuleBefore(t *testing.T) oneSourceStored {
 	return stored
 }
 
-// requireFormsQueuesEmpty fails unless each queue the forms duty drains is empty. The queues are
-// named here rather than read from newFormsDuty, so a queue the duty stops draining stays checked.
+// requireFormsQueuesEmpty fails unless each queue the forms duty drains holds no row but a message's,
+// which the duty leaves to the release before. The queues are named here rather than read from
+// newFormsDuty, so a queue the duty stops draining stays checked.
 func requireFormsQueuesEmpty(t *testing.T, database *store.Store, when string) {
 	t.Helper()
 	for _, queue := range []string{
 		"refs_forms_owed", "refs_decisions_forms_owed", "refs_store_forms_owed", "refs_result_forms_owed",
 		"refs_one_source_owed", "refs_decisions_forms_seed_owed", "refs_one_source_seed_owed",
 	} {
-		if owed := owedRowsOf(t, database, queue); len(owed) != 0 {
+		owed := owedRowsOf(t, database, queue)
+		maps.DeleteFunc(owed, func(row string, _ time.Time) bool { return strings.HasPrefix(row, "message ") })
+		if len(owed) != 0 {
 			t.Fatalf("%s holds %v %s, want it empty", queue, owed, when)
 		}
 	}
@@ -147,9 +151,11 @@ func issueBacklinks(t *testing.T, database *store.Store, keys ...string) map[str
 	return counts
 }
 
-func writeMessageByTheRuleBefore(t *testing.T, stored oneSourceStored) string {
+// writeMessageByTheRuleBefore writes and indexes a message as the release before does, then makes its
+// comment as the copy does, with the message's edges and what it owes, and answers its id.
+func writeMessageByTheRuleBefore(t *testing.T, database *store.Store, service *Service) string {
 	t.Helper()
-	database, ctx := stored.database, context.Background()
+	ctx := context.Background()
 	const body = "Run `CORE-3` now."
 	message := createRawMessage(t, database, body)
 	if _, err := database.Pool.Exec(ctx, `
@@ -162,10 +168,17 @@ func writeMessageByTheRuleBefore(t *testing.T, stored oneSourceStored) string {
 		t.Fatalf("begin the message's block index: %v", err)
 	}
 	defer tx.Rollback(ctx)
-	if err := storetest.IndexBaseMessage(ctx, tx, message, refsGrammarWritten, stored.service.origins,
+	if err := storetest.IndexBaseMessage(ctx, tx, message, refsGrammarWritten, service.origins,
 		storetest.BaseMessageMention{BlockID: "b1", Kind: "mentions", ToKind: "issue", ToID: "CORE-3"},
 	); err != nil {
 		t.Fatalf("index the message's blocks as the rule before does: %v", err)
+	}
+	for _, statement := range []string{
+		`delete from comments where id = $1::uuid`, `select message_comments_make(array[$1::uuid])`,
+	} {
+		if _, err := tx.Exec(ctx, statement, message); err != nil {
+			t.Fatalf("make the message's comment as the copy does (%s): %v", statement, err)
+		}
 	}
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatalf("commit the message's block index: %v", err)
@@ -222,7 +235,7 @@ func TestTheFormsDutyConvergesStoredEdgesToOneSourceWithNoCommandRun(t *testing.
 				}
 			}
 
-			message := writeMessageByTheRuleBefore(t, stored)
+			message := writeMessageByTheRuleBefore(t, database, service)
 			relayed := oneSourceOwedRows(t, database)
 			wantRelayed := []string{}
 			if row.relay {
@@ -243,12 +256,12 @@ func TestTheFormsDutyConvergesStoredEdgesToOneSourceWithNoCommandRun(t *testing.
 			}
 
 			byRule := edgesByRule(stored.texts(message))
-			want := [][]string{byRule.head}
+			want := [][]string{byRule.head, byRule.message}
 			if !row.seed || !row.drain {
 				want = append(want, byRule.ask, byRule.code)
 			}
 			if !row.relay || !row.drain {
-				want = append(want, byRule.message)
+				want = append(want, byRule.moved)
 			}
 			if got, wantEdges := citingEdges(t, database), edgeSet(want...); !slices.Equal(got, wantEdges) {
 				t.Fatalf("after the drain the keys are cited by\n%v\nwant\n%v", got, wantEdges)
@@ -292,7 +305,7 @@ func TestRebuildRefsConvergesStoredEdgesToOneSource(t *testing.T) {
 			stored := storeTextByTheRuleBefore(t)
 			database, service := stored.database, stored.service
 			ctx := context.Background()
-			message := writeMessageByTheRuleBefore(t, stored)
+			message := writeMessageByTheRuleBefore(t, database, service)
 			if row.rebuild {
 				report, err := refs.RebuildAll(ctx, database.Pool, service.origins)
 				if err != nil {
@@ -312,9 +325,9 @@ func TestRebuildRefsConvergesStoredEdgesToOneSource(t *testing.T) {
 				}
 			}
 			byRule := edgesByRule(stored.texts(message))
-			want := edgeSet(byRule.head)
+			want := edgeSet(byRule.head, byRule.message)
 			if !row.rebuild {
-				want = edgeSet(byRule.head, byRule.ask, byRule.code, byRule.message)
+				want = edgeSet(byRule.head, byRule.ask, byRule.code, byRule.moved, byRule.message)
 			}
 			if got := citingEdges(t, database); !slices.Equal(got, want) {
 				t.Fatalf("after the block-index drain the keys are cited by\n%v\nwant\n%v", got, want)

@@ -230,7 +230,7 @@ func TestTwoBuildsReadEachOthersSendsToAStoppedLegionAgent(t *testing.T) {
 		}
 		if !asComment {
 			if twin := oneAttempt("the comment twin of the "+name+"'s message to "+target, commentAttempts, message); twin != got.message {
-				t.Errorf("the comment twin of the %s's message to %s holds the attempt %v, and the message %v: want the mirror to carry the attempt as the message holds it",
+				t.Errorf("the comment twin of the %s's message to %s holds the attempt %v, and the message %v: want the bridge to carry the attempt as the message holds it",
 					name, target, twin, got.message)
 			}
 		}

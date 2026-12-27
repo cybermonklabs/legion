@@ -37,7 +37,7 @@ func TestMain(m *testing.M) {
 // A post the listener stored for a session that is not running (state 'queued') is a person's
 // words the session owes an answer for exactly as a sent one is: it reaches that session when it
 // runs again, so the delivery arm reads the two states alike. An attempt that failed, and one
-// still pending, reach nobody and are left out. The base writes the message, which the mirror
+// still pending, reach nobody and are left out. The base writes the message, which the bridge
 // carries to the comment of the same id, and the list reads that comment once.
 func TestAQueuedDeliveryIsListedAsASentOneIs(t *testing.T) {
 	t.Parallel()
@@ -127,7 +127,7 @@ func TestSessionAnswersAtCutUseProjectOfOwnerMissingFromShadow(t *testing.T) {
 // session that a delivery to this one lists all the same, and one on an issue; each sent to the
 // session or to a role the session holds, with a person's reply in the role's thread. A message
 // that reached the session through its issue's route alone, and a comment, come as comments with
-// no mark. The base writes each of these posts but the comment as a message, which the mirror
+// no mark. The base writes each of these posts but the comment as a message, which the bridge
 // carries to the comment of the same id, and each delivery's receipt as a message.delivery. Each
 // session's list marks its own: the other recipient's copy is marked in that recipient's list and
 // is in none of the reader's. The read at a cut marks each item as the read of the present does.
@@ -224,7 +224,7 @@ func TestTheListMarksEveryMessageTheSessionsOwnDeliveryReached(t *testing.T) {
 // lists a direct message, though the deployment holds a private project and the viewer reads no
 // project. Each post is a person's, and the session's own attempt of it is sent or queued: the
 // direct post and the broadcast copy that release 1 writes, and a post the base wrote to a role,
-// which the mirror carried and whose attempt release 1's relay sent to the session. A second post
+// which the bridge carried and whose attempt release 1's relay sent to the session. A second post
 // to the role, whose attempt the relay sent to another holder, is in that holder's list alone. A
 // person's comment on the private project's issue reached the session too, and only the project's
 // member is shown it. Release 1's relay sent each as a comment, so a reader that does not declare

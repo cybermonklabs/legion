@@ -57,7 +57,7 @@ func (rig *directPostRig) directAnswer(t *testing.T, version, post, session stri
 
 // carriedMessage writes, as a base process writes it, a message of body from author to target
 // with no issue, and its attempt 1 in mode steer to session, settled state and requested by alice
-// now, and answers its id: the mirror carries both into a comment and its attempt.
+// now, and answers its id: the bridge carries both into a comment and its attempt.
 func (rig *directPostRig) carriedMessage(t *testing.T, author model.Actor, target, session, state, body string) string {
 	t.Helper()
 	ctx := context.Background()

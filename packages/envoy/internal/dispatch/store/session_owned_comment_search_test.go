@@ -13,7 +13,7 @@ const searchItemsCommentOwnerVersion = 20261227170015
 
 // A comment with no issue and no document, a post of a direct conversation or a message to a role
 // carried to the comment side, is in no search source of either build. Its insert or edit by SQL,
-// as each build's writer and the mirror write it, stores no vector and queues no search item,
+// as each build's writer and the bridge write it, stores no vector and queues no search item,
 // while an issue's comment stores its vector and queues its item as before. Neither build's drain
 // of a queue row that names it nor its fill writes its row of search_items, and a direct upsert of
 // that row is dropped, so the keyword arm that reads search_items never answers it and its words
