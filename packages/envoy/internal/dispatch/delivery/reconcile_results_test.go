@@ -237,6 +237,70 @@ func TestTheResultsRepairDoesNotReadRefusedFactsAgain(t *testing.T) {
 	}
 }
 
+// A compare 404 can mean a commit GitHub does not have yet, so an on-branch refusal holds only at
+// the tip it was compared at. Once the branch's stored tip moves, the fact is stale, the repair
+// lists it again and reads it at the new tip, and a refusal there replaces the old one.
+func TestAnOnBranchRefusalAtAnOldTipIsReadAgainAtTheNewTip(t *testing.T) {
+	t.Parallel()
+	const (
+		repo   = "acme/widgets"
+		tip1   = "8181818181818181818181818181818181818181"
+		tip2   = "8282828282828282828282828282828282828282"
+		commit = "8484848484848484848484848484848484848484"
+	)
+	pool, ctx := deliveryTestPool(t)
+	ctx = WithReadID(ctx, "repair-8")
+	mustRecordTip(t, ctx, pool, repo, "main", tip1, time.Now())
+	fact := MissingFact{Kind: FactOnBranch, Repo: repo, Branch: "main", Commit: commit, Tip: tip1}
+	mustStoreUnread(t, ctx, pool, fact, UnreadReadBound, "delivery-8", nil)
+	fake := newFakeGitHub(t)
+	var atTip1, atTip2 atomic.Int32
+	fake.handle("GET /repos/acme/widgets/compare/"+tip1+"..."+commit, func(w http.ResponseWriter, _ *http.Request) {
+		atTip1.Add(1)
+		http.Error(w, "not found", http.StatusNotFound)
+	})
+	fake.handle("GET /repos/acme/widgets/compare/"+tip2+"..."+commit, func(w http.ResponseWriter, _ *http.Request) {
+		atTip2.Add(1)
+		http.Error(w, "not found", http.StatusNotFound)
+	})
+	reconcile := NewReconcile(pool, fake.newTestClient(), events.NewBroker(), NewAttributor())
+	if err := reconcile.reconcileResultsReads(ctx); err != nil {
+		t.Fatalf("repair pass at the first tip: %v", err)
+	}
+	if got := atTip1.Load(); got != 1 {
+		t.Fatalf("repair pass made %d reads at the first tip, want 1", got)
+	}
+	if listed := listUnread(t, ctx, pool); len(listed) != 0 {
+		t.Fatalf("unread facts after a refusal at the stored tip = %v, want none", listed)
+	}
+	if got, _, err := StoredOnBranch(ctx, pool, repo, "main", commit); err != nil || got != OnBranchUnread {
+		t.Fatalf("stored answer at the refused tip = %v, %v; want %v", got, err, OnBranchUnread)
+	}
+	mustRecordTip(t, ctx, pool, repo, "main", tip2, time.Now().Add(time.Minute))
+	if got, _, err := StoredOnBranch(ctx, pool, repo, "main", commit); err != nil || got != OnBranchStale {
+		t.Fatalf("stored answer after the tip moved = %v, %v; want %v", got, err, OnBranchStale)
+	}
+	want := MissingFact{Kind: FactOnBranch, Repo: repo, Branch: "main", Commit: commit, Tip: tip1}
+	if listed := listUnread(t, ctx, pool); !slices.Equal(listed, []MissingFact{want}) {
+		t.Fatalf("unread facts after the tip moved = %v, want %v", listed, want)
+	}
+	if err := reconcile.reconcileResultsReads(ctx); err != nil {
+		t.Fatalf("repair pass at the new tip: %v", err)
+	}
+	if got := atTip2.Load(); got != 1 {
+		t.Fatalf("repair pass made %d reads at the new tip, want 1", got)
+	}
+	if listed := listUnread(t, ctx, pool); len(listed) != 0 {
+		t.Fatalf("unread facts after a refusal at the new tip = %v, want none", listed)
+	}
+	if err := reconcile.reconcileResultsReads(ctx); err != nil {
+		t.Fatalf("third repair pass: %v", err)
+	}
+	if a, b := atTip1.Load(), atTip2.Load(); a != 1 || b != 1 {
+		t.Errorf("third repair pass read again: %d reads at the first tip, %d at the new tip; want 1 and 1", a, b)
+	}
+}
+
 // A merged pull request whose merge state a writer could not read waits for the results_repair
 // share like every other unread fact: while the hour is spent the pass reads nothing, and once the
 // hour frees it reads the pull request once and deletes the row. The head carries the read-inputs
