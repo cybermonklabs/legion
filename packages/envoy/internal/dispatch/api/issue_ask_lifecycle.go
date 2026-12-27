@@ -23,6 +23,8 @@ const openIssueAsk = `a.state = 'open'`
 
 const exactIssueAsk = `a.options @> '[{"exact_edit":{}}]'`
 
+const openExactOffers = ` from asks a where a.issue_key = $1 and ` + openIssueAsk + ` and ` + exactIssueAsk + ` order by a.id limit 1`
+
 const withdrawnAsk = `a.state = 'resolved' and a.resolution->>'kind' = '` + model.AskResolutionWithdrawn + `'`
 
 const askOfLiveDocument = `not exists (
@@ -50,14 +52,20 @@ func (s *server) settleIssueBeforeClose(ctx context.Context, issueKey string) {
 }
 
 func (s *server) prepareWithdrawal(ctx context.Context, tx pgx.Tx, issueKey string, actor model.Actor) (withdrawal, error) {
-	open, shown, err := s.readIssueAsksForWithdrawal(ctx, tx, issueKey, openIssueAsk)
+	first, err := readFirstOpenExactOffer(ctx, tx, issueKey)
 	if err != nil {
 		return withdrawal{}, err
 	}
-	for _, read := range open {
-		if exactEditOf(read.ask.Options) != nil {
-			return withdrawal{}, exactOfferBlocksClose(issueKey, read.ask.ID, exactEditOf(read.ask.Options))
+	if first != nil {
+		guard, err := first.guard(issueKey)
+		if err != nil {
+			return withdrawal{}, err
 		}
+		return withdrawal{}, exactOfferCloseErrorFor(guard)
+	}
+	open, shown, err := s.readIssueAsksForWithdrawal(ctx, tx, issueKey, openIssueAsk)
+	if err != nil {
+		return withdrawal{}, err
 	}
 	if _, err := s.deps.Docs.WriteIssueAskStates(ctx, issueKey, shown, actor, false); err != nil {
 		return withdrawal{}, err

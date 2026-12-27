@@ -1,0 +1,40 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "first_guard": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/ExactCloseGuard"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "issue_key": {
+      "type": "string"
+    },
+    "last_seq": {
+      "type": "integer"
+    },
+    "other_exact_activity": {
+      "type": "boolean"
+    },
+    "state": {
+      "enum": [
+        "none",
+        "offer",
+        "unavailable"
+      ],
+      "type": "string"
+    }
+  },
+  "required": [
+    "issue_key",
+    "last_seq",
+    "state",
+    "first_guard",
+    "other_exact_activity"
+  ],
+  "type": "object"
+}

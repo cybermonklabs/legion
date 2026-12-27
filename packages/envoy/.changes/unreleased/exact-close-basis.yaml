@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+  Dispatch accepts the original exact-offer guard on marked issue closes. The issue's project daemon can read the first blocker and check for other exact-offer activity at one locked issue sequence before sending the close.
+time: 2026-12-25T02:07:37Z
+custom:
+  Issue: INFRA-9316

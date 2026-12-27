@@ -1000,6 +1000,7 @@ var (
 	PositionInvalid           = v2Only("POSITION_INVALID", http.StatusBadRequest)
 	ParentApprovalNeedsPerson = v2Only("PARENT_APPROVAL_NEEDS_PERSON", http.StatusConflict)
 	ParentApproverRequired    = v2Only("PARENT_APPROVER_REQUIRED", http.StatusForbidden)
+	ExactCloseBasisForbidden  = v2Only("EXACT_CLOSE_BASIS_FORBIDDEN", http.StatusForbidden)
 	// PreconditionRequired is a write that takes effect only over the state its caller read, and
 	// whose If-Match names no ETag of that state: PUT /api/v2/comments/{id}/body sent with none, or
 	// with `*` (the api package's ifMatchMissingRefusal).

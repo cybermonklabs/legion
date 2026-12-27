@@ -40,6 +40,7 @@ var _ = declareRow(func(s *server) routeRow {
 			childReopenRuleText +
 			childStatusRightsText +
 			exactEditCloseDescription +
+			guardedCloseDescription +
 			"Closing the issue (status done) withdraws its open asks and " +
 			"releases its claim; reopening it opens those asks again. 404 ISSUE_NOT_FOUND. One row serves the " +
 			"route at /api/v1 and /api/v2. The Legion daemon calls the /api/v2 path, where a build without the " +
@@ -59,6 +60,7 @@ var _ = declareRow(func(s *server) routeRow {
 			undeclaredKeyRefusal, issueMissingRefusal, issueClosedRefusal, issueStatusInvalidRefusal,
 			parentStatusConflictRefusal,
 			exactEditCloseRefusal,
+			apicode.Refusal{Condition: apicode.ExactCloseBasisMoved, Code: apicode.ExactCloseStale},
 			apicode.Refusal{Condition: apicode.StatusWriterNotPermitted, Code: apicode.StatusWriteNotPermitted},
 			apicode.Refusal{Condition: apicode.StatusWriteInputInvalid, Code: apicode.StatusWriteInput},
 			apicode.Refusal{Condition: apicode.WriteIDCarried, Code: apicode.WriteIDTaken},
@@ -70,10 +72,11 @@ var _ = declareRow(func(s *server) routeRow {
 })
 
 type issueStatusWriteInput struct {
-	Status      *string      `json:"status" required:"true"`
-	ExpectedSeq *int64       `json:"expected_sequence" required:"true"`
-	WriteID     string       `json:"write_id" required:"true"`
-	Actor       *model.Actor `json:"actor"`
+	Status      *string          `json:"status" required:"true"`
+	ExpectedSeq *int64           `json:"expected_sequence" required:"true"`
+	WriteID     string           `json:"write_id" required:"true"`
+	ExactClose  *exactCloseGuard `json:"exact_close,omitempty"`
+	Actor       *model.Actor     `json:"actor"`
 }
 
 func (input issueStatusWriteInput) refusal() error {
@@ -121,7 +124,7 @@ func (s *server) createIssueStatusWrite(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	s.answerIssueWrite(w, r, issueWriteCall{
-		fields:  updateIssueInput{Status: body.Status, ExpectedSeq: body.ExpectedSeq, Actor: body.Actor},
+		fields:  updateIssueInput{Status: body.Status, ExpectedSeq: body.ExpectedSeq, ExactClose: body.ExactClose, Actor: body.Actor},
 		writeID: body.WriteID,
 	})
 }

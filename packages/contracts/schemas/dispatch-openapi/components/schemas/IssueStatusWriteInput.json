@@ -10,6 +10,9 @@
         }
       ]
     },
+    "exact_close": {
+      "$ref": "#/components/schemas/ExactCloseGuard"
+    },
     "expected_sequence": {
       "type": [
         "null",
