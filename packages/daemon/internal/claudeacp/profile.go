@@ -8,10 +8,11 @@ import (
 
 	acp "github.com/coder/acp-go-sdk"
 	"github.com/sjawhar/envoy/acpclient"
+	"github.com/sjawhar/legion/daemon/internal/acpbridge"
 )
 
 // The _meta keys Claude Code's adapter reads and writes. A client sends its options under
-// KeyOptions on session/new and session/resume, and the adapter marks a turn it started itself
+// KeyClaudeCode on session/new and session/resume, and the adapter marks a turn it started itself
 // under KeyOrigin on that turn's last update.
 const (
 	KeyClaudeCode = "claudeCode"
@@ -95,24 +96,16 @@ func LegionMeta(pluginDirs ...string) SessionMeta {
 // message carries error_status, which RawStatus reads and a caller should prefer.
 var httpStatus = regexp.MustCompile(`\bAPI Error: (\d{3})\b`)
 
-// TurnFailure is why a turn failed, as the daemon records it. codexacp has the same shape.
-type TurnFailure struct {
-	Message    string `json:"message"`
-	HTTPStatus int    `json:"httpStatus,omitempty"`
-	Code       string `json:"code,omitempty"`
-}
-
-// TurnError is how a failed turn is reported to the daemon, or nil where err is nil. rawStatus is
-// the last RawStatus of the turn, or 0. It is preferred to the error's text.
-func TurnError(err error, rawStatus int) *TurnFailure {
-	if err == nil {
-		return nil
-	}
+// TurnError is why the agent says that a turn failed, or nil where err holds no answer of the
+// agent: a lost connection (acpclient.ErrLost) or a call that was stopped is no failed turn, and
+// the message may be in the conversation. rawStatus is the last RawStatus of the turn, or 0. It is
+// preferred to the error's text.
+func TurnError(err error, rawStatus int) *acpbridge.TurnFailure {
 	var answer *acp.RequestError
 	if !errors.As(err, &answer) {
-		return &TurnFailure{Message: err.Error(), HTTPStatus: rawStatus}
+		return nil
 	}
-	failure := &TurnFailure{Message: answer.Message, HTTPStatus: rawStatus, Code: errorKind(answer)}
+	failure := &acpbridge.TurnFailure{Message: answer.Message, HTTPStatus: rawStatus, Code: errorKind(answer)}
 	if failure.HTTPStatus == 0 {
 		if found := httpStatus.FindStringSubmatch(answer.Message); found != nil {
 			failure.HTTPStatus = atoi(found[1])

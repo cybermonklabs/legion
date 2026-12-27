@@ -1,12 +1,15 @@
 package claudeacp
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"testing"
 
 	acp "github.com/coder/acp-go-sdk"
 	"github.com/sjawhar/envoy/acpclient"
+	"github.com/sjawhar/legion/daemon/internal/acpbridge"
 )
 
 // The errors are claude-agent-acp 0.120.1's own answers, copied from the runs of 2026-12-27 with
@@ -18,32 +21,36 @@ func TestTurnErrorReadsTheAdaptersAnswers(t *testing.T) {
 	for name, tc := range map[string]struct {
 		err  error
 		raw  int
-		want TurnFailure
+		want acpbridge.TurnFailure
 	}{
 		"529 in the text": {
 			err:  &acp.RequestError{Code: -32603, Message: overloaded, Data: serverError},
-			want: TurnFailure{Message: overloaded, HTTPStatus: 529, Code: "server_error"},
+			want: acpbridge.TurnFailure{Message: overloaded, HTTPStatus: 529, Code: "server_error"},
 		},
 		"401 with no number": {
 			err:  &acp.RequestError{Code: -32000, Message: "Authentication required"},
-			want: TurnFailure{Message: "Authentication required", HTTPStatus: 401},
+			want: acpbridge.TurnFailure{Message: "Authentication required", HTTPStatus: 401},
 		},
 		"a raw status before the text": {
 			err:  &acp.RequestError{Code: -32603, Message: "API Error: 500", Data: serverError},
 			raw:  529,
-			want: TurnFailure{Message: "API Error: 500", HTTPStatus: 529, Code: "server_error"},
-		},
-		"no answer of the agent": {
-			err:  errors.New("the pipe closed"),
-			want: TurnFailure{Message: "the pipe closed"},
+			want: acpbridge.TurnFailure{Message: "API Error: 500", HTTPStatus: 529, Code: "server_error"},
 		},
 	} {
 		if got := TurnError(tc.err, tc.raw); got == nil || *got != tc.want {
 			t.Errorf("%s: TurnError = %+v, want %+v", name, got, tc.want)
 		}
 	}
-	if got := TurnError(nil, 529); got != nil {
-		t.Errorf("TurnError of no error = %+v", got)
+	// A model error that Claude Code retried can come before each of these, so there is a status.
+	for name, err := range map[string]error{
+		"no error":          nil,
+		"a lost connection": fmt.Errorf("%w: %w", acpclient.ErrLost, errors.New("the pipe closed")),
+		"a stopped call":    context.Canceled,
+		"nothing sent":      errors.Join(acpclient.ErrNotSent, context.Canceled),
+	} {
+		if got := TurnError(err, 529); got != nil {
+			t.Errorf("%s: TurnError = %+v, want no failed turn", name, got)
+		}
 	}
 }
 
