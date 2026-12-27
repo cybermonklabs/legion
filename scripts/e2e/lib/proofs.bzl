@@ -52,7 +52,7 @@ _DAEMON_PROOF_ENVOY = {
 def _runfile(label):
     return "$(rlocationpath %s)" % label
 
-def daemon_proof_test(script, size = "large", deadline = 840, envoy = [], tools = [], data = [], env = {}, cli = False, driver = _DRIVER, part = None, **kwargs):
+def daemon_proof_test(script, size = "large", deadline = 840, envoy = [], tools = [], data = [], env = {}, cli = False, part = None, **kwargs):
     """The entry script scripts/e2e/<script> as the test <its name less .sh, - as _>_test.
 
     Args:
@@ -65,20 +65,19 @@ def daemon_proof_test(script, size = "large", deadline = 840, envoy = [], tools 
       data: files the script reads beyond lib/live-daemon-proof.sh's.
       env: variables beyond those that hand the run its inputs.
       cli: run the checkout's Dispatch CLI with the declared Bun install.
-      driver: the Go test binary that drives the proof.
       part: one part of a script that can run directly from the read-only runfiles.
       **kwargs: passed to tool_harness_test.
     """
     given = {variable: _runfile(_ENVOY_COMMANDS[variable]) for variable in envoy}
     given.update({
-        "LEGION_E2E_DRIVER": _runfile(driver),
+        "LEGION_E2E_DRIVER": _runfile(_DRIVER),
         "LEGION_E2E_LOOPBACKHOST": _runfile(_LOOPBACKHOST),
         "LEGION_E2E_NATS_BIN": _runfile(_NATS_SERVER),
         "LEGION_TEST_BUILD_BAZEL": "1",
     })
     given.update(env)
     declared = [
-        driver,
+        _DRIVER,
         _LOOPBACKHOST,
         _NATS_SERVER,
         "//:go.work",
@@ -246,7 +245,6 @@ def live_proofs():
         size = "medium",
         deadline = _DEADLINES["medium"],
         envoy = ["LEGION_TEST_BUILD_DISPATCH"],
-        driver = "//packages/daemon/internal/daemon:owner_client_binary",
         tools = ["gh", "git", "jq", "tmux"],
         data = [
             owner_archive,
