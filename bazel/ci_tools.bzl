@@ -1,7 +1,8 @@
 """The repository rules that fetch the tools tests run as declared inputs, each held to a digest a
 file of this repository pins.
 
-ci_tools_row: the fields of one row of .github/ci-tools.yaml, which bun_toolchain
+ci_tools_row: the fields of one row of a tool manifest (.github/ci-tools.yaml, or
+  bazel/tools/pins.yaml for a tool only Bazel reads), which bun_toolchain
   (bazel/bun/repositories.bzl) and ci_tools_archive read.
 ci_tools_registry: the package the manifest's `registry:` line names, where every ghcr-mirror copy
   lives.
@@ -22,7 +23,7 @@ Each repository writes ci_tools_row.txt at its root, one line naming what it hol
 """
 
 def ci_tools_row(text, name):
-    """The fields of the row `name` under tools: in .github/ci-tools.yaml, as strings.
+    """The fields of the row `name` under tools: in the manifest `text`, as strings.
 
     A row starts at a `  -` line under `tools:`, alone or with a first key or a comment after it,
     and holds flat `key: value` lines indented four spaces; its `name:` may sit on the dash line or
@@ -56,7 +57,7 @@ def ci_tools_row(text, name):
     return None
 
 def ci_tools_registry(text):
-    """The value of the top-level `registry:` line of .github/ci-tools.yaml, or None.
+    """The value of the top-level `registry:` line of the manifest `text`, or None.
 
     The manifest names the package every ghcr-mirror copy lives in once for all its rows
     (ghcr.io/cybermonklabs/legion/ci).
@@ -103,7 +104,7 @@ def _ghcr_pull_token(rctx, url):
         return None
     return decoded["token"]
 
-def _row_sides(row, name, registry):
+def _row_sides(row, at, registry):
     """The row's sources in its order, each a struct of the word every log line and refusal of
     .github/scripts/ci-tools.sh names it by, the address, the member of what it serves that the
     digest is of ("" for the bytes whole), the digest of what it serves where the row pins one
@@ -116,14 +117,11 @@ def _row_sides(row, name, registry):
     mirror_member = row.get("mirror_member", "")
     if primary:
         if row.get("primary_source") not in _URL_SOURCES:
-            fail("ci_tools_archive: the row %s of .github/ci-tools.yaml reads its primary with %r, and this rule reads %s" % (name, row.get("primary_source"), ", ".join(_URL_SOURCES)))
-        member = row.get("primary_member", "")
-        if member and not row.get("primary_digest"):
-            fail("ci_tools_archive: the row %s of .github/ci-tools.yaml takes %s out of %s and pins no primary_digest for that archive, which would be extracted unverified" % (name, member, primary))
-        sides.append(struct(word = row["primary_source"], url = primary, member = member, served_digest = row.get("primary_digest", ""), file = _base_name(primary), token = ""))
+            fail("ci_tools_archive: %s reads its primary with %r, and this rule reads %s" % (at, row.get("primary_source"), ", ".join(_URL_SOURCES)))
+        sides.append(struct(word = row["primary_source"], url = primary, member = row.get("primary_member", ""), served_digest = row.get("primary_digest", ""), file = _base_name(primary), token = ""))
     if second == "ghcr-mirror":
         if not registry or "/" not in registry:
-            fail("ci_tools_archive: .github/ci-tools.yaml names no registry: package <host>/<path>, where the ghcr-mirror copy of the row %s lives" % name)
+            fail("ci_tools_archive: no registry: line names the package <host>/<path> where the ghcr-mirror copy of %s lives" % at)
         host, _, path = registry.partition("/")
 
         sides.append(struct(
@@ -136,21 +134,18 @@ def _row_sides(row, name, registry):
         ))
     elif second in _URL_SOURCES:
         second_url = row.get("second_url", "")
-        member = row.get("second_member", "")
-        if member and not row.get("second_digest"):
-            fail("ci_tools_archive: the row %s of .github/ci-tools.yaml takes %s out of %s and pins no second_digest for that archive, which would be extracted unverified" % (name, member, second_url))
-        sides.append(struct(word = second, url = second_url, member = member, served_digest = row.get("second_digest", ""), file = _base_name(second_url), token = ""))
+        sides.append(struct(word = second, url = second_url, member = row.get("second_member", ""), served_digest = row.get("second_digest", ""), file = _base_name(second_url), token = ""))
     else:
-        fail("ci_tools_archive: the row %s of .github/ci-tools.yaml reads its second source with %r, and this rule reads ghcr-mirror or %s" % (name, second, ", ".join(_URL_SOURCES)))
+        fail("ci_tools_archive: %s reads its second source with %r, and this rule reads ghcr-mirror or %s" % (at, second, ", ".join(_URL_SOURCES)))
     return sides
 
-def _fetch_row(rctx, row, name, held, executable, registry):
+def _fetch_row(rctx, row, at, held, executable, registry):
     """Writes the bytes the row's digest is of at `held`, from the first of the row's sources that
     serves them. Bytes of another digest are refused by the source that served them, never taken
     from the next, and a download with the digest stores them in the repository cache."""
     digest = row["digest"]
     failures = []
-    for side in _row_sides(row, name, registry):
+    for side in _row_sides(row, at, registry):
         served = "%s/served-%s" % (_DOWNLOADS, side.file or "asset")
         auth = {}
         if side.token:
@@ -165,20 +160,20 @@ def _fetch_row(rctx, row, name, held, executable, registry):
             rctx.delete(served)
             continue
         if side.served_digest and fetched.sha256 != side.served_digest:
-            fail("ci_tools_archive: %s served %s whose sha256 is %s, and the row %s of .github/ci-tools.yaml pins %s for it: refusing these bytes, and trying no other source" % (side.word, side.url, fetched.sha256, name, side.served_digest))
+            fail("ci_tools_archive: %s served %s whose sha256 is %s, and %s pins %s for it: refusing these bytes, and trying no other source" % (side.word, side.url, fetched.sha256, at, side.served_digest))
         source = served
         if side.member:
             unpacked = "%s/unpacked" % _DOWNLOADS
             rctx.extract(archive = served, output = unpacked)
             source = "%s/%s" % (unpacked, _member_path(side.member))
             if not rctx.path(source).exists:
-                fail("ci_tools_archive: %s served %s, which holds no member %s, the file the row %s of .github/ci-tools.yaml pins" % (side.word, side.url, side.member, name))
+                fail("ci_tools_archive: %s served %s, which holds no member %s, the file %s pins" % (side.word, side.url, side.member, at))
         held_bytes = rctx.download(url = "file://%s" % rctx.path(source), output = held, sha256 = digest, executable = executable, allow_fail = True)
         if not held_bytes.success:
             what = "%s's member %s" % (side.url, side.member) if side.member else side.url
-            fail("ci_tools_archive: %s served %s, whose sha256 is not %s, the digest the row %s of .github/ci-tools.yaml pins: refusing these bytes, and trying no other source" % (side.word, what, digest, name))
+            fail("ci_tools_archive: %s served %s, whose sha256 is not %s, the digest %s pins: refusing these bytes, and trying no other source" % (side.word, what, digest, at))
         return
-    fail("ci_tools_archive: no source of the row %s of .github/ci-tools.yaml could be downloaded: %s" % (name, ", ".join(failures)))
+    fail("ci_tools_archive: no source of %s could be downloaded: %s" % (at, ", ".join(failures)))
 
 _ROW_EXPORT = """
 exports_files(["ci_tools_row.txt"], visibility = ["//visibility:public"])
@@ -192,33 +187,38 @@ def _finish(rctx, what, version):
 def _ci_tools_archive_impl(rctx):
     name = rctx.attr.row
     text = rctx.read(rctx.attr.ci_tools)
+    manifest = ("%s/%s" % (rctx.attr.ci_tools.package, rctx.attr.ci_tools.name)).removeprefix("/")
+    at = "the row %s of %s" % (name, manifest)
     row = ci_tools_row(text, name)
     if row == None:
-        fail("ci_tools_archive: .github/ci-tools.yaml has no row %s" % name)
+        fail("ci_tools_archive: %s has no row %s" % (manifest, name))
     digest = row.get("digest")
     if not digest:
-        fail("ci_tools_archive: the row %s of .github/ci-tools.yaml has no digest" % name)
+        fail("ci_tools_archive: %s has no digest" % at)
+    for source in ("primary", "second"):
+        if row.get(source + "_member") and not row.get(source + "_digest"):
+            fail("ci_tools_archive: %s takes %s out of an archive and pins no %s_digest for that archive, which would be extracted unverified" % (at, row[source + "_member"], source))
     version = row.get("version", "")
     if rctx.attr.pin_file:
         pinned = rctx.read(rctx.attr.pin_file).strip()
         if pinned != rctx.attr.pin_prefix + version:
-            fail("ci_tools_archive: %s names %r, and the row %s of .github/ci-tools.yaml is %s%s: move the row, its -aarch64 row and the file together" % (rctx.attr.pin_file, pinned, name, rctx.attr.pin_prefix, version))
+            fail("ci_tools_archive: %s names %r, and %s is %s%s: move the row, its -aarch64 row and the file together" % (rctx.attr.pin_file, pinned, at, rctx.attr.pin_prefix, version))
 
     by_member = row.get("primary_member") or row.get("mirror_member") or row.get("second_member")
     asset = _base_name(row.get("primary") or row.get("mirror_from") or row.get("second_url") or "")
     archive = not by_member and _is_archive(asset)
     if archive:
         if rctx.attr.executable:
-            fail("ci_tools_archive: the row %s of .github/ci-tools.yaml pins the archive %s, which is extracted: give strip_prefix and output, not executable" % (name, asset))
+            fail("ci_tools_archive: %s pins the archive %s, which is extracted: give strip_prefix and output, not executable" % (at, asset))
         held = "%s/%s" % (_DOWNLOADS, asset)
     else:
         if not rctx.attr.executable or rctx.attr.strip_prefix or rctx.attr.output:
-            fail("ci_tools_archive: the row %s of .github/ci-tools.yaml pins one file, %s, so give executable, the path it is written at, and no strip_prefix or output" % (name, by_member or asset))
+            fail("ci_tools_archive: %s pins one file, %s, so give executable, the path it is written at, and no strip_prefix or output" % (at, by_member or asset))
         held = _expand(rctx.attr.executable, version)
 
     cached = rctx.download(url = "file:///nonexistent/%s-%s" % (name, digest), output = held, sha256 = digest, executable = not archive, allow_fail = True)
     if not cached.success:
-        _fetch_row(rctx, row, name, held, not archive, ci_tools_registry(text))
+        _fetch_row(rctx, row, at, held, not archive, ci_tools_registry(text))
     if archive:
         rctx.extract(archive = held, output = _expand(rctx.attr.output, version), strip_prefix = _expand(rctx.attr.strip_prefix, version))
         if rctx.attr.read_only_executable:
@@ -232,7 +232,7 @@ ci_tools_archive = repository_rule(
     implementation = _ci_tools_archive_impl,
     attrs = {
         "build_file_content": attr.string(mandatory = True, doc = "The repository's BUILD.bazel, which names the files laid out; each {version} is the row's version."),
-        "ci_tools": attr.label(allow_single_file = True, mandatory = True, doc = "The tool manifest whose row holds the asset's addresses and digest: //:.github/ci-tools.yaml."),
+        "ci_tools": attr.label(allow_single_file = True, mandatory = True, doc = "The tool manifest whose row holds the asset's addresses and digest: //:.github/ci-tools.yaml, or //bazel/tools:pins.yaml for a tool only Bazel reads."),
         "executable": attr.string(doc = "For a row whose digest is of one file (a single-file asset, or an archive's member): the path of the repository it is written at, executable; each {version} is the row's version."),
         "output": attr.string(doc = "For an archive: the directory of the repository it is extracted into, the root by default; each {version} is the row's version."),
         "pin_file": attr.label(allow_single_file = True, doc = "A file of this repository that also names the row's release, which must hold pin_prefix and the row's version and nothing else."),
@@ -241,7 +241,7 @@ ci_tools_archive = repository_rule(
         "row": attr.string(mandatory = True, doc = "The name of that row."),
         "strip_prefix": attr.string(doc = "For an archive: the directory of it whose contents are extracted, none by default; each {version} is the row's version."),
     },
-    doc = "A row's asset, from each source .github/ci-tools.yaml names for it, held to the row's digest and laid out: an archive extracted, one file written executable.",
+    doc = "A row's asset, from each source its manifest names for it, held to the row's digest and laid out: an archive extracted, one file written executable.",
 )
 
 def _pinned_release_archive_impl(rctx):
