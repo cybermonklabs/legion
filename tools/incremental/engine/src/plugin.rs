@@ -1,9 +1,10 @@
 //! A plug-in, and the program that is one.
 
 use crate::message::{
-    Asked, Complete, Do, Full, Given, Handed, Named, Observer, Output, Part, Question, Ran, Reply, Request, SPEAKS,
+    Answer, Asked, Complete, Do, Full, Given, Handed, Named, Observer, Output, Part, Question, Ran, Reply, Request,
+    SPEAKS,
 };
-use crate::start::{Plain, Start, Started};
+use crate::start::{ACCEPTED, PLUG_IN, Plain, Start, Started};
 use crate::{Error, On, Result};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::ffi::OsString;
@@ -42,8 +43,8 @@ pub enum Event {
     Shared(String, Vec<Asked>),
     /// A unit ended.
     Ran(Ran),
-    /// A unit ended, and the engine itself saw what it used. What it says of itself is with that.
-    Watched(Ran),
+    /// A unit ended, and the engine itself saw what it used, which comes beside it.
+    Watched(Ran, Vec<Asked>),
     /// Nothing more comes for this request.
     Done(u64),
 }
@@ -243,10 +244,12 @@ impl Program {
         let parts: Vec<PathBuf> =
             ran.parts.iter().flat_map(|part| &part.files).map(|path| self.root.join(path)).collect();
         let Some(seen) = self.process.seen(&ran.unit, &made, &parts) else { return Event::Ran(ran) };
+        let asked =
+            |used: Vec<(Question, Answer)>| used.into_iter().map(|(question, answer)| Asked::Got(question, answer));
         for (name, used) in seen.lists {
-            let used = used.into_iter().map(|(question, answer)| Asked::Got(question, answer)).collect();
-            self.events.push_back(Event::Shared(name, used));
+            self.events.push_back(Event::Shared(name, asked(used).collect()));
         }
+        let mut own: Vec<Asked> = asked(seen.own).collect();
         ran.shared.extend(seen.names);
         // The recorder names a file by its path from the root.
         for file in ran.parts.iter_mut().flat_map(|part| &mut part.files) {
@@ -254,13 +257,19 @@ impl Program {
                 *file = below.to_owned();
             }
         }
+        // For a file the questions beside it stand. For all below a directory only the word of the plug-in does, so the
+        // client has to accept that, and the record says it.
+        for path in ran.parts.iter().flat_map(|part| &part.files).filter(|path| self.root.join(path).is_dir()) {
+            let what = Question::Accepted(format!("{PLUG_IN}: it answers for all below {path}"));
+            own.push(Asked::Got(what, Answer::Found(ACCEPTED.to_owned())));
+        }
         ran.complete = match (ran.complete, seen.missing) {
             // The plug-in knows of something that nobody can see.
             (Complete::No(why), _) => Complete::No(why),
             (_, Some(why)) => Complete::No(why),
             (_, None) => Complete::Yes,
         };
-        if ran.observed_by == Some(Observer::Engine) { Event::Ran(ran) } else { Event::Watched(ran) }
+        if ran.observed_by == Some(Observer::Engine) { Event::Ran(ran) } else { Event::Watched(ran, own) }
     }
 
     fn ask(&mut self, request: &Request) -> Result<()> {

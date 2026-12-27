@@ -32,6 +32,8 @@ pub struct World {
     root: PathBuf,
     seen: RefCell<Stamps>,
     accepted: Vec<String>,
+    /// The first answer about each fact of the machine.
+    hosts: RefCell<HashMap<String, Answer>>,
 }
 
 /// While these stay the same, a file counts as unchanged.
@@ -205,7 +207,7 @@ impl Walk {
 impl World {
     /// Paths that are not absolute are below `root`.
     pub fn new(root: impl Into<PathBuf>) -> Self {
-        Self { root: root.into(), seen: RefCell::default(), accepted: Vec::new() }
+        Self { root: root.into(), seen: RefCell::default(), accepted: Vec::new(), hosts: RefCell::default() }
     }
 
     /// Says what the client accepts ([`Question::Accepted`]). A record that rests on something else that was accepted when it
@@ -264,7 +266,11 @@ impl World {
             Question::DirWithout(path, names) => dir(&self.place(path), names),
             Question::Tree(path) => content(&self.place(path), &mut |object| object.digest()),
             Question::Variable(name) => return Some(variable(name)),
-            Question::Host(name) => return Some(host(name)),
+            Question::Host(name) => {
+                let now = host(name);
+                self.hosts.borrow_mut().entry(name.clone()).or_insert_with(|| now.clone());
+                return Some(now);
+            }
             Question::Accepted(what) if accepts(&self.accepted, what) => Ok(ACCEPTED.to_owned()),
             Question::Accepted(_) => return Some(Answer::Absent),
             Question::Program(name) => self.program(name),
@@ -296,7 +302,7 @@ impl World {
     pub fn since(&self, question: &Question, moment: Moment, is_known: bool) -> Since {
         let mut walk = Walk { moment, is_known, links: LINKS, is: Since::Same };
         if moment.is_lost() {
-            return if matches!(question, Question::Variable(_) | Question::Host(_) | Question::Accepted(_)) {
+            return if matches!(question, Question::Variable(_) | Question::Accepted(_)) {
                 Since::Same
             } else {
                 Since::CannotTell
@@ -304,7 +310,10 @@ impl World {
         }
         match question {
             // Each is the same for as long as this process runs.
-            Question::Variable(_) | Question::Host(_) | Question::Accepted(_) => {}
+            Question::Variable(_) | Question::Accepted(_) => {}
+            // An interface or a limit can change, and no time shows it.
+            Question::Host(name) if self.hosts.borrow().get(name) == Some(&host(name)) => {}
+            Question::Host(_) => walk.see(Since::Changed),
             Question::Link(path) => {
                 let at = walk.follow(self.root.clone(), Path::new(path), false);
                 // What is no link now can have been one.

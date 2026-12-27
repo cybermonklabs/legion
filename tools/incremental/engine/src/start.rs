@@ -36,6 +36,8 @@ pub fn accepts(accepted: &[String], what: &str) -> bool {
 /// What a unit used, as the recorder saw it.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Seen {
+    /// What this unit alone used, with the answers that it got.
+    pub own: Vec<(Question, Answer)>,
     /// Lists that are new, each with its name and the answers that the work got. No two ever have the same name.
     pub lists: Vec<(String, Vec<(Question, Answer)>)>,
     /// The names of all lists that count for this unit, those that came with an earlier unit included.
@@ -148,44 +150,34 @@ mod watched {
                 ..Settings::default()
             };
             let process = observer::start(command, root, &env, &settings, true).on(program)?;
-            Ok(Box::new(Watched { process, own: 0 }))
+            Ok(Box::new(Watched(process)))
         }
     }
 
-    struct Watched {
-        process: observer::Watched,
-        /// How many units had a list of their own.
-        own: usize,
-    }
+    struct Watched(observer::Watched);
 
     impl Started for Watched {
         fn pipes(&mut self) -> Option<Pipes> {
-            let (to, from) = self.process.pipes()?;
+            let (to, from) = self.0.pipes()?;
             Some((Box::new(to), Box::new(from)))
         }
 
         fn seen(&mut self, unit: &str, made: &[PathBuf], parts: &[PathBuf]) -> Option<Seen> {
-            let seen = self.process.seen(unit, made, parts);
+            let seen = self.0.seen(unit, made, parts);
             let missing = seen.missing();
-            let mut lists: Vec<_> = seen.shared.into_iter().map(|(name, used)| (name, facts(used))).collect();
-            let mut names = seen.names;
-            // Its own uses are a list that nobody else names, so that a file it used only in part goes out of them too.
             let mut own = facts(seen.asked);
             let accepted = |what| (Question::Accepted(what), Answer::Found(ACCEPTED.to_owned()));
             own.extend(seen.accepted.into_iter().map(accepted));
-            let name = format!("watched process {}, unit {}", self.process.pid(), self.own);
-            self.own += 1;
-            names.push(name.clone());
-            lists.push((name, own));
-            Some(Seen { lists, names, missing })
+            let lists = seen.shared.into_iter().map(|(name, used)| (name, facts(used))).collect();
+            Some(Seen { own, lists, names: seen.names, missing })
         }
 
         fn kill(&mut self) {
-            self.process.kill();
+            self.0.kill();
         }
 
         fn wait(&mut self) -> Result<Option<String>> {
-            let code = self.process.wait().on("its end")?;
+            let code = self.0.wait().on("its end")?;
             Ok((code != 0).then(|| format!("exit status: {code}")))
         }
     }
@@ -213,6 +205,9 @@ mod watched {
         }
     }
 }
+
+/// The kind of what a client accepts where it takes the word of the plug-in in place of what the engine saw.
+pub const PLUG_IN: &str = "plug-in";
 
 /// The answer to [`Question::Accepted`] while the client accepts it.
 pub const ACCEPTED: &str = "accepted";

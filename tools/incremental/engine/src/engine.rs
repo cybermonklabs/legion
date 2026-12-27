@@ -52,7 +52,8 @@ pub struct Engine<'a> {
     next: u64,
     facts: Vec<Told>,
     shared: HashMap<String, Vec<Told>>,
-    ran: HashMap<String, (Ran, BTreeMap<String, Kept>)>,
+    /// The units that ended and have no record yet.
+    ran: HashMap<String, Over>,
     pending: Vec<Record>,
     pending_since: Instant,
     /// When the first of the units that wait to be written was decided.
@@ -106,6 +107,9 @@ enum Told {
 /// A shared list by its name and the files that a unit used only in part: its notes without those files, and the questions
 /// in it that the engine answered itself.
 type SharedLists = HashMap<(String, Vec<String>), (Notes, Vec<NoteNo>)>;
+
+/// A unit that ended: how, its outputs, and what the engine itself saw of it.
+type Over = (Ran, BTreeMap<String, Kept>, Vec<Asked>);
 
 /// What the engine heard of the units that run.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -798,9 +802,9 @@ impl<'a> Engine<'a> {
     /// Writes the records of the units that ended, though their request did not. The plug-in cannot be asked again whether
     /// its own known questions have the same answers, so a record with one of them is not complete.
     pub fn rescue(&mut self) -> Result<()> {
-        for (_, (ran, outputs)) in std::mem::take(&mut self.ran) {
+        for (_, (ran, outputs, used)) in std::mem::take(&mut self.ran) {
             if ran.ended != Ended::NotRun
-                && let Ok(record) = self.record(ran, outputs, &mut SharedLists::new(), None)
+                && let Ok(record) = self.record(ran, outputs, used, &mut SharedLists::new(), None)
             {
                 self.keep_later(record);
             }
@@ -842,8 +846,10 @@ impl<'a> Engine<'a> {
                     ran.unit
                 )));
             }
-            Event::Ran(ran) => return self.hear_end(ran),
-            Event::Watched(ran) => return self.hear_end(Ran { observed_by: Some(Observer::Engine), ..ran }),
+            Event::Ran(ran) => return self.hear_end(ran, Vec::new()),
+            Event::Watched(ran, used) => {
+                return self.hear_end(Ran { observed_by: Some(Observer::Engine), ..ran }, used);
+            }
             Event::Done(id) => {
                 let units = self.open.remove(&id);
                 self.finish(units.ok_or_else(|| Error::new(format!("no request has the number {id}")))?, false)?;
@@ -854,7 +860,7 @@ impl<'a> Engine<'a> {
     }
 
     /// Takes that a unit ended.
-    fn hear_end(&mut self, mut ran: Ran) -> Result<Heard> {
+    fn hear_end(&mut self, mut ran: Ran, used: Vec<Asked>) -> Result<Heard> {
         let unit = ran.unit.clone();
         if !self.held.contains_key(&unit) || self.ran.contains_key(&unit) {
             return Err(Error::new(format!("{unit} ended, and it was not asked to run")));
@@ -880,7 +886,7 @@ impl<'a> Engine<'a> {
             self.settle_with(&unit, outputs.clone());
         }
         let (ended, word) = (ran.ended, ran.word.clone());
-        self.ran.insert(unit.clone(), (ran, outputs));
+        self.ran.insert(unit.clone(), (ran, outputs, used));
         Ok(Heard::Ended { unit, ended, word })
     }
 
@@ -940,18 +946,18 @@ impl<'a> Engine<'a> {
                 ran.push(one);
             }
         }
-        self.ask_again(ran.iter().map(|(ran, _)| ran.unit.as_str()))?;
+        self.ask_again(ran.iter().map(|(ran, ..)| ran.unit.as_str()))?;
         let mut seen = HashMap::new();
-        for (ran, outputs) in ran {
+        for (ran, outputs, used) in ran {
             let changed = self.changed(&ran.unit, &mut seen);
             let mut short = is_cut.then(|| (ran.clone(), outputs.clone()));
-            let record = match (self.record(ran, outputs, &mut lists, Some(&changed)), short.take()) {
+            let record = match (self.record(ran, outputs, used, &mut lists, Some(&changed)), short.take()) {
                 (Err(_), Some((mut ran, outputs))) => {
                     ran.asked.clear();
                     ran.parts.clear();
                     ran.shared.clear();
                     ran.complete = Complete::No("the plug-in was ended before it had said all of it".to_owned());
-                    self.record(ran, outputs, &mut lists, Some(&changed))?
+                    self.record(ran, outputs, Vec::new(), &mut lists, Some(&changed))?
                 }
                 (record, _) => record?,
             };
@@ -1044,6 +1050,7 @@ impl<'a> Engine<'a> {
         &mut self,
         ran: Ran,
         outputs: BTreeMap<String, Kept>,
+        used: Vec<Asked>,
         lists: &mut SharedLists,
         changed: Option<&Set<Key>>,
     ) -> Result<Record> {
@@ -1056,7 +1063,9 @@ impl<'a> Engine<'a> {
         let asked = ran.asked.into_iter().chain(ran.parts.into_iter().flat_map(|part| part.asked));
         let asked = asked.map(|one| self.told(one)).collect::<Result<Vec<Told>>>()?;
         let (own, mut alone) = self.notes(&asked, &[])?;
-        let mut notes: Vec<Notes> = vec![before.iter().copied().chain(own).collect()];
+        let used = used.into_iter().map(|one| self.told(one)).collect::<Result<Vec<Told>>>()?;
+        let (used, _) = self.notes(&used, &parts)?;
+        let mut notes: Vec<Notes> = vec![before.iter().copied().chain(own).chain(used).collect()];
         for name in ran.shared {
             let key = (name, parts.clone());
             if !lists.contains_key(&key) {

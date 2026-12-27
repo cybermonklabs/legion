@@ -258,7 +258,27 @@ fn a_plug_in_that_hands_out_its_units_keeps_each_by_what_its_worker_used() {
     assert_eq!(project.ran(), ["made", "one"]);
     let record = project.records("two")[0].to_string();
     assert!(record.contains(r#"{"accepted":"plug-in: "#), "{record}");
+    assert!(record.contains(r#"{"accepted":"plug-in: it answers for all below memory"}"#), "{record}");
     let of_memory = [r#""memory/"#, r#"{"file":"memory""#, r#"{"dir":"memory""#, r#"{"dir_without":["memory""#];
     assert!(!of_memory.iter().any(|path| record.contains(path)), "the plug-in answers for its memory: {record}");
     assert!(record.contains(r#""b.txt""#) && !record.contains(r#""plan.txt""#), "{record}");
+}
+
+#[test]
+fn a_plug_in_that_says_what_is_missing_is_believed_whatever_the_engine_saw() {
+    let project = Project::new(&["doubts=read:a.txt"], &["--watch"]);
+    project.scratch.write("a.txt", "one");
+    project.run();
+    let again = project.run();
+    assert!(again["doubts"].contains("it asked a person"), "{again:?}");
+}
+
+#[test]
+fn a_directory_that_the_plug_in_answers_for_has_to_be_accepted() {
+    let mut project = Project::new(&["one=read:a.txt"], &["--watch", "--give", "HAND_OUT"]);
+    project.hands_out = true;
+    project.scratch.write("a.txt", "one");
+    project.run();
+    let again = project.run();
+    assert!(again["one"].contains("it answers for all below memory"), "{again:?}");
 }

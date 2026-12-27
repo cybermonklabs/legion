@@ -148,7 +148,9 @@ pub fn build(stop: u32, blind: &[c_long]) -> Filter {
     // clone stops where it makes a process and no thread. clone3 has its flags in memory, so it always stops.
     block(&mut p, SYS_clone, &[i(LD, 0, 0, 16), i(JSET, 0, 1, CLONE_THREAD as u32), go, no]);
     // ptrace stops where it takes hold of a process, which may be a stranger's.
-    block(&mut p, SYS_ptrace, &[i(LD, 0, 0, 16), i(JEQ, 2, 0, PTRACE_ATTACH), i(JEQ, 1, 0, PTRACE_SEIZE), go, no]);
+    #[allow(clippy::unnecessary_cast)] // musl gives these another type than glibc
+    let (attach, seize) = (PTRACE_ATTACH as u32, PTRACE_SEIZE as u32);
+    block(&mut p, SYS_ptrace, &[i(LD, 0, 0, 16), i(JEQ, 2, 0, attach), i(JEQ, 1, 0, seize), go, no]);
     // Runs of neighbouring numbers. Linux 5.11 and later caches the answer for each number that
     // these decide alone, so a harmless call does not run the program at all.
     let mut nrs: Vec<u32> = HARMLESS.iter().map(|n| *n as u32).collect();

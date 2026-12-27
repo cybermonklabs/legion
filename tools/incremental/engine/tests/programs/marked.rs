@@ -104,7 +104,12 @@ fn main() {
             if name != "open" {
                 mark("end", name);
             }
-            say(&json!({"ran": {"unit": name, "ended": "done", "outputs": outputs}}));
+            let mut ran = json!({"unit": name, "ended": "done", "outputs": outputs});
+            // One that knows of something that nobody can see.
+            if name == "doubts" {
+                ran["complete"] = json!("it asked a person");
+            }
+            say(&json!({"ran": ran}));
         }
         say(&json!({"done": request["run"]["id"]}));
     }
