@@ -13,7 +13,7 @@ import {
   nativePositionKeySubject,
   sessionMailboxSubject,
 } from "@legion/contracts/envoy-native";
-import { settled } from "@legion/test-fixtures/wait";
+import { settled, until } from "@legion/test-fixtures/wait";
 import contextRecords from "../../../contracts/fixtures/envoy-native/context-records.json";
 import positionVectors from "../../../contracts/fixtures/envoy-native/position.json";
 import { drivenClock } from "../../test/native/driven-clock";
@@ -29,6 +29,7 @@ import {
   type PositionDraft,
   type PositionEvent,
   PositionKeeper,
+  PositionUnconfirmed,
   positionRecord,
   type StoredPosition,
 } from "../native/positions";
@@ -141,6 +142,24 @@ function memoryStore() {
       writes.push(decodeEnvoyNativePosition(encodeEnvoyNativePosition(position)));
       return writes.length;
     },
+  };
+}
+
+/** A store that keeps each request out until the row answers or refuses it, the last one asked. */
+function heldStore() {
+  const asked: string[] = [];
+  let last = Promise.withResolvers<never>();
+  const ask = (request: string) => {
+    asked.push(request);
+    last = Promise.withResolvers<never>();
+    return last.promise;
+  };
+  return {
+    asked,
+    answer: (value: StoredPosition | undefined) => last.resolve(value as never),
+    refuse: (error: Error) => last.reject(error),
+    read: () => ask("read"),
+    write: () => ask("write"),
   };
 }
 
@@ -555,6 +574,57 @@ describe("the position keeper", () => {
       outcome: "gap",
     });
     keeper.close();
+  });
+
+  // The context's next run writes the same record, so an ended run's request may lead to no other.
+  test("starts no request once closed, whatever the one still out is answered: the start's read, its confirming write, the read before an unanswered write goes again and a write", async () => {
+    const clock = drivenClock(START_MS);
+    const periods = nativePeriods();
+    const refusal = new PositionConflict();
+    const begin = () => {
+      const store = heldStore();
+      const keeper = new PositionKeeper({ store, mailboxSubject: SUBJECT, clock, periods });
+      return { store, keeper, load: keeper.load().catch((error: unknown) => error) };
+    };
+    const stored = { revision: 3, position: recordAfter(identity, registration, own) };
+
+    const read = begin();
+    read.keeper.close();
+    read.store.answer(stored);
+    expect(await settled("the closed start", read.load)).toBeInstanceOf(PositionUnconfirmed);
+    expect(read.store.asked).toEqual(["read"]);
+
+    const confirming = begin();
+    confirming.store.answer(stored);
+    await until("the confirming write", () => confirming.store.asked.length === 2);
+    confirming.keeper.close();
+    confirming.store.refuse(refusal);
+    expect(await settled("the closed start", confirming.load)).toBeInstanceOf(PositionUnconfirmed);
+    expect(confirming.store.asked).toEqual(["read", "write"]);
+
+    const again = begin();
+    again.store.answer(undefined);
+    await again.load;
+    again.keeper.apply(identity);
+    again.keeper.apply(registration);
+    again.store.refuse(new Error("no answer came"));
+    await until("the retry armed", () => clock.pending().length > 0);
+    clock.advance(periods.unavailableRetryMs);
+    expect(again.store.asked).toEqual(["read", "write", "read"]);
+    again.keeper.close();
+    again.store.answer(undefined);
+
+    const refused = begin();
+    refused.store.answer(undefined);
+    await refused.load;
+    refused.keeper.apply(identity);
+    refused.keeper.apply(registration);
+    refused.keeper.close();
+    refused.store.refuse(refusal);
+
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(again.store.asked).toEqual(["read", "write", "read"]);
+    expect(refused.store.asked).toEqual(["read", "write"]);
   });
 
   test("takes no confirming write for a key that holds no position: its first write rests on revision 0", async () => {

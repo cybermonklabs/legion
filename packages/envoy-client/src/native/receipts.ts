@@ -14,7 +14,7 @@ import {
 import { NATIVE_TIMER_MAX_MS, type NativeClock, type NativePeriods } from "./clock";
 import { zeroCounts } from "./counts";
 import type { ContextInbox, InboxOutcome } from "./inbox";
-import { type RoleEpochPair, type RoleHold, samePair } from "./roles";
+import { olderPair, type RoleEpochPair, type RoleHold, samePair } from "./roles";
 import { wireText } from "./wire-text";
 
 /**
@@ -38,7 +38,8 @@ import { wireText } from "./wire-text";
  * the recovery again. A refusal for an old holder or pair, a lease naming another holder or pair,
  * a vacant lease or no lease ends the receipt and every receipt queued behind it at that pair:
  * nothing is marked handled and no position moves, and a receipt of that pair the session hands on
- * later ends as well. A hold at a newer pair inherits no queued receipt. Each step of a receipt
+ * later ends as well. A hold at a newer pair inherits no queued receipt, and one that a later
+ * context of the session takes ends the queue here too (`heldLater`). Each step of a receipt
  * carries a turn, and an outcome of an earlier turn, a late answer for an ended receipt among
  * them, changes nothing.
  *
@@ -209,6 +210,14 @@ export class RoleReceipts {
       cancel: undefined,
       ended: false,
     });
+  }
+
+  /** A later context of the session holds `role` at `pair`: each queue of the role at an older pair
+   *  ends, as this context's own hold at a newer one ends it. */
+  heldLater(role: string, pair: RoleEpochPair): void {
+    for (const queue of this.queues.values()) {
+      if (queue.hold.role === role && olderPair(queue.hold.pair, pair)) this.end(queue);
+    }
   }
 
   /** The context let the role go: its queue ends. */

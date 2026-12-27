@@ -35,7 +35,7 @@ export interface HeldView {
   readonly mailbox: string;
   readonly tokenAnswer: TokenAnswer;
   /** The topics the context's registration accepts. */
-  readonly follows: readonly string[];
+  readonly acceptedTopics: readonly string[];
 }
 
 /** Whether `a` and `b` are one message: one publication digest, whichever mailboxes hold it, or one
@@ -100,7 +100,7 @@ export function viewAdmits({ accepted, context }: HeldItem, view: HeldView): boo
   return (
     owner === view.session &&
     (session_contexts?.includes(view.context) === true ||
-      view.follows.some((topic) =>
+      view.acceptedTopics.some((topic) =>
         topicForms(topic).some((form) => subjectsOverlap(form, origin_subject))
       ))
   );

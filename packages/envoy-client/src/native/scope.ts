@@ -18,6 +18,7 @@ import {
   NATIVE_CONTEXT_HANDOVER,
   NATIVE_RECEIPTS_SETTLED,
   NATIVE_ROLE_HANDOVER,
+  NATIVE_ROLE_HELD,
   NATIVE_SCOPE_CHANGING,
   notRetired,
   type RetirementProgress,
@@ -45,7 +46,8 @@ import {
  *    and reads no other mailbox, and it gains no live permission to them.
  *    A role mailbox N holds, from its start options or `holdRole`, waits for no session mail: N
  *    reads and decides nothing of it until each earlier context that worked it settled the
- *    receipts it owes for it, and that holds up no other mailbox.
+ *    receipts it owes for it, and that holds up no other mailbox. Where N holds the role at a newer
+ *    pair, an earlier context sends no more receipts of the role, and each one it owes ends.
  * 4. Retire O on O's connection, once it settled its role receipts and the host answered the claim
  *    call, then close it. Step 3 does not wait for this step, so a retirement that fails, and is
  *    sent again after each retry refusal's interval, blocks nothing. A retirement refused `retired`
@@ -64,7 +66,8 @@ import {
  * context took no mail yet rejects. A change back to the access of an earlier context is that
  * context again, since the access names it: the earlier run hands over before the later one reads
  * its position, which so has one writer, and is not retired; a retirement of it already sent is sent
- * again by the later run, before it registers.
+ * again by the later run, before it registers. An earlier change to that context that is still
+ * starting it ends there, and rejects.
  *
  * A return to the legacy path stops native delivery: each context hands over as in step 2, with
  * nothing taken over from it, and its connection closes with no retirement. The legacy relay then
@@ -104,7 +107,14 @@ interface Run {
 /** A change whose new context is not registered yet. */
 interface PendingChange {
   readonly place: number;
+  readonly ctx: string;
   readonly registered: ReturnType<typeof Promise.withResolvers<boolean>>;
+  /** A later change starts `ctx` over: this one's start, where it is still under way, ends, since a
+   *  position record has one writer. A context that is one of the line's runs hands over instead. */
+  readonly startOver: () => Promise<void>;
+  /** The change id of a retirement of `ctx` that got no final answer, which this change sends
+   *  again. */
+  retirement?: RandomId128;
 }
 
 /** The contexts of one session, from the first one a change replaced on. */
@@ -231,11 +241,19 @@ export async function changeNativeScope(
     throw new TypeError(`the new scope gives context ${ctx}, the one it would replace`);
   }
   line.places += 1;
+  let starting: HeldContext | undefined;
+  let startedOver = false;
   const change: PendingChange = {
     place: line.places,
+    ctx,
     registered: Promise.withResolvers<boolean>(),
+    startOver: async () => {
+      startedOver = true;
+      await starting?.close();
+    },
   };
   const { place } = change;
+  const earlierStarts = line.pending.filter((each) => each.ctx === ctx);
   line.pending.push(change);
   const limit = armLimit(to.clock, HANDOVER_HEARTBEATS * to.periods.heartbeatMs);
   const settle = (registered: boolean) => {
@@ -247,22 +265,36 @@ export async function changeNativeScope(
 
   const before = [...line.runs];
   for (const each of before) each.context[NATIVE_SCOPE_CHANGING](true);
-  const same = before.filter((run) => run.context.context === ctx);
+  let same: Run[] = [];
   let run: Run | undefined;
   let started: ScopedContext;
   let retirement: RandomId128 | undefined;
   try {
+    for (const earlier of earlierStarts) await earlier.startOver();
+    same = line.runs.filter((each) => each.place < place && each.context.context === ctx);
     for (const earlier of same) {
       earlier.retirement.dropped = true;
       await earlier.context[NATIVE_CONTEXT_HANDOVER](limit.passed);
     }
     retirement =
       same.find((earlier) => earlier.retirement.unanswered !== undefined)?.retirement.unanswered ??
+      earlierStarts.find((earlier) => earlier.retirement !== undefined)?.retirement ??
       line.unanswered.get(ctx);
-    started = await startScopedContext(to, {
+    change.retirement = retirement;
+    if (startedOver) throw replaced();
+    started = startScopedContext(to, {
       roleHandOver: (mailbox) => roleHandOver(line, place, mailbox),
+      roleHeld: (role, pair) => {
+        for (const each of line.runs) {
+          if (each.place < place) each.context[NATIVE_ROLE_HELD](role, pair);
+        }
+      },
       ...(retirement === undefined ? {} : { retirement }),
     });
+    starting = started.context;
+    await started.ready;
+    if (startedOver) throw replaced();
+    starting = undefined;
     run = newRun(started.context, place);
     lines.set(started.context, line);
     line.runs.push(run);
@@ -270,7 +302,8 @@ export async function changeNativeScope(
     await started.registered;
   } catch (error) {
     settle(false);
-    if (retirement !== undefined) line.unanswered.set(ctx, retirement);
+    // The later change took the retirement over (`change.retirement`), and may have settled it.
+    if (retirement !== undefined && !startedOver) line.unanswered.set(ctx, retirement);
     for (const each of before) each.context[NATIVE_SCOPE_CHANGING](false);
     void Promise.allSettled(
       same.map((earlier) =>
@@ -284,6 +317,7 @@ export async function changeNativeScope(
       line.runs = line.runs.filter((each) => each !== run);
       await run.context.close();
     }
+    if (startedOver) throw replaced();
     throw error;
   }
   const current = run;
@@ -291,6 +325,7 @@ export async function changeNativeScope(
     current.registered = true;
     line.last = current;
     line.unanswered.delete(ctx);
+    change.retirement = undefined;
     line.claimed = Promise.race([claimRoles(to.host, current.context), limit.passed]);
   }
   settle(true);

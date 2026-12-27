@@ -657,11 +657,13 @@ export class PositionKeeper {
    * leader confirmed it: a record the read found is written again, the same value, by a
    * compare-and-set on the revision read, and a refusal there reads again. A key that holds no
    * position takes no such write. Throws PositionReadFailed when a read is not answered, and
-   * PositionUnconfirmed when the confirming write fails other than by a refusal.
+   * PositionUnconfirmed when the confirming write fails other than by a refusal or the keeper
+   * closed first.
    */
   async load(): Promise<PositionDraft> {
-    for (;;) {
+    while (!this.closed) {
       const stored = await this.store.read();
+      if (this.closed) break;
       if (stored?.position === undefined) {
         this.take(stored);
         return this.durable;
@@ -677,6 +679,7 @@ export class PositionKeeper {
       this.take({ revision, position });
       return this.durable;
     }
+    throw new PositionUnconfirmed(new Error("the position keeper closed"));
   }
 
   /** The position with every event applied, written or not. */
@@ -733,7 +736,8 @@ export class PositionKeeper {
     return true;
   }
 
-  /** Stops writing; a pending commit resolves. */
+  /** Stops writing: a request still out leads to no other, since the context's next run writes the
+   *  same record. A pending commit resolves. */
   close(): void {
     this.closed = true;
     this.cancelRetry?.();
@@ -811,11 +815,13 @@ export class PositionKeeper {
         // revision its first attempt rested on: where it landed and the replica that answers has
         // applied it, the read holds the record, and the refusal of the write confirms it.
         const held = resend === undefined ? undefined : await this.readHolding(resend);
+        if (this.closed) return;
         const appliedBefore = this.applied;
         let revision: number;
         try {
           revision = await this.store.write(attempt.record, attempt.revision);
         } catch (error) {
+          if (this.closed) return;
           if (error instanceof PositionConflict) {
             if (held !== undefined) {
               this.unsettled = undefined;
@@ -823,6 +829,7 @@ export class PositionKeeper {
               continue;
             }
             if (await this.reread()) continue;
+            if (this.closed) return;
           } else {
             // The write may have landed with only its answer lost: it goes again as itself.
             this.unsettled = attempt;

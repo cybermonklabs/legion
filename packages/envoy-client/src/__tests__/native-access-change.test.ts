@@ -19,7 +19,12 @@ import { settled, until } from "@legion/test-fixtures/wait";
 import { jetstreamManager } from "@nats-io/jetstream";
 import { Kvm } from "@nats-io/kv";
 import type { ConnectionOptions, NatsConnection } from "@nats-io/nats-core";
-import { catchupRigMissing, catchupService } from "../../test/native/catchup-service";
+import { predecessorProgressOf } from "../../test/native/catchup-records";
+import {
+  type ChainRow,
+  catchupRigMissing,
+  catchupService,
+} from "../../test/native/catchup-service";
 import {
   msgHeaders,
   type NativeSessionUser,
@@ -153,6 +158,28 @@ const DEAD = {
 const GITHUB = widened("held-github");
 const UNCHECKED = widened("held-unchecked");
 const STILL_THERE = widened("held-still-there");
+const FOLLOWED_LATER = widened("held-followed-later");
+/** Row `row`'s session in its first access and two others. */
+function moving(row: string) {
+  return {
+    a: scoped(row, ALPHA),
+    b: scoped(row, ALPHA, BRAVO),
+    c: scoped(row, ALPHA, BRAVO, CHARLIE),
+  };
+}
+const LATE_LOSS = moving("late-loss");
+const RETURNS_TWICE = moving("returns-twice");
+const RETURNS_RETIRING = moving("returns-retiring");
+const PREDECESSOR_HELD = widened("held-predecessor");
+const ENDED_SID = "sess-access-held-predecessor-ended";
+const ENDED_X: NativeSessionUser = {
+  sid: ENDED_SID,
+  ctx: tokenAnswerContextId({ ...TOKEN, scope: "named", projects: [ALPHA] }, ENDED_SID),
+};
+const ENDED_Y: NativeSessionUser = {
+  sid: ENDED_SID,
+  ctx: tokenAnswerContextId({ ...TOKEN, scope: "named", projects: [ALPHA, BRAVO] }, ENDED_SID),
+};
 
 (takesServiceRows ? catchupGate.describe : describe.skip)(
   "a change of access, on the catch-up service",
@@ -229,7 +256,8 @@ const STILL_THERE = widened("held-still-there");
     function move(
       on: Started,
       to: Scoped,
-      host: Parameters<typeof sessionOptions>[0]["host"] = on.host
+      host: Parameters<typeof sessionOptions>[0]["host"] = on.host,
+      connect?: (options: ConnectionOptions) => Promise<NatsConnection>
     ) {
       owed = requestsWaiting(on.clock, periods);
       const change = changeNativeScope(
@@ -243,6 +271,7 @@ const STILL_THERE = widened("held-still-there");
           minter: on.host,
           periods,
           controls: on.controls,
+          ...(connect === undefined ? {} : { connect }),
         })
       );
       const state = { ended: false };
@@ -980,6 +1009,205 @@ const STILL_THERE = widened("held-still-there");
       } finally {
         watch.stop();
       }
+    });
+
+    test("(4, returns twice) the session changes back to its first access twice, the second time while the first return still confirms its position: that start ends, and writes nothing once the later run has written", async () => {
+      const { a, b, c } = RETURNS_TWICE;
+      const on = await begin(a);
+      const elsewhere = connectionGate();
+      elsewhere.hold("register");
+      const replaced = [move(on, b, on.host, elsewhere.connect)];
+      await until("B's registration", () => elsewhere.held("register").length === 1);
+      const start = connectionGate();
+      start.hold("position");
+      replaced.push(move(on, a, on.host, start.connect));
+      await until("the first return's confirming write", () => start.held("position").length === 1);
+      replaced.push(move(on, c, on.host, elsewhere.connect));
+      await until("C's registration", () => elsewhere.held("register").length === 2);
+      await settled("the second return", move(on, a).change);
+      const copy = await store(a, "under the later run", ALPHA);
+      await positionWhen(harness, a.user, "its write", (p) => p.mailbox_seq === copy.seq);
+      await requestsAnswered(on.clock, periods, owed);
+      const kept = await readPosition(harness, a.user);
+      start.release();
+      for (const { change } of replaced) {
+        const end = change.catch((error: unknown) => error);
+        expect(await settled("a replaced change", end)).toBeInstanceOf(Error);
+      }
+      await requestsAnswered(on.clock, periods, owed);
+      expect(await readPosition(harness, a.user)).toEqual(kept);
+    });
+
+    test("(4, returns twice, a retirement lost) the first access's retirement gets no answer within its wait, which ends while the first of two returns to it still confirms its position: the second return sends that retirement again under its change id, once, and its mail goes on", async () => {
+      const { a, b, c } = RETURNS_RETIRING;
+      const own = connectionGate();
+      own.holdAnswer("retire");
+      const on = await begin(a, { connect: own.connect });
+      await settled("the change to B", move(on, b).change);
+      await until("the retirement's held answer", () => own.heldAnswers("retire") === 1);
+      const start = connectionGate();
+      start.hold("position");
+      const first = move(on, a, on.host, start.connect);
+      await until("the first return's confirming write", () => start.held("position").length === 1);
+      on.clock.advance(periods.catchupAnswerWaitMs);
+      expect(await settled("the first run's end", on.session.ended)).toEqual({ reason: "closed" });
+      const elsewhere = connectionGate();
+      elsewhere.hold("register");
+      const away = move(on, c, on.host, elsewhere.connect);
+      await until("C's registration", () => elsewhere.held("register").length === 1);
+      await settled("the second return", move(on, a).change);
+      for (const { change } of [first, away]) {
+        const end = change.catch((error: unknown) => error);
+        expect(await settled("a replaced change", end)).toBeInstanceOf(Error);
+      }
+      const changes = service
+        .requestsOf("retire", a.user)
+        .map(({ body }) => (body as { readonly change: string }).change);
+      expect(changes).toEqual([changes[0], changes[0]]);
+      const later = await store(a, "later", ALPHA);
+      await until("the later mail", () => shown(on.host, a.user.sid).includes(later.digest));
+    });
+
+    test("(4, late tail loss) a tail answer that arrives on an earlier context while a middle change is unregistered opens a stream_replaced report that a third context must wait for before reading or handing over session mail", async () => {
+      const { a, b, c } = LATE_LOSS;
+      const { sid } = a.user;
+      const aGate = connectionGate();
+      const on = await begin(a, { connect: aGate.connect });
+      await replaceMailboxesSettled(cluster, on.clock, periods);
+      aGate.holdAnswer("tail");
+      on.clock.advance(periods.heartbeatMs);
+      await until("A's tail answer held", () => aGate.heldAnswers("tail") === 1);
+
+      const holdReport = Promise.withResolvers<void>();
+      let reportOpened = false;
+      const reportGap = on.host.reportGap;
+      on.host.reportGap = async (gap) => {
+        if (gap.mailbox === "stream") {
+          reportOpened = true;
+          await holdReport.promise;
+        }
+        return reportGap(gap);
+      };
+
+      const bGate = connectionGate();
+      bGate.hold("register");
+      const first = move(on, b, on.host, bGate.connect);
+      await until("B's registration held", () => bGate.held("register").length === 1);
+
+      expect(aGate.releaseAnswers("tail")).toBe(1);
+      await until("A's stream_replaced report opened", () => reportOpened);
+
+      const second = move(on, c);
+      await registered(c, on);
+      const later = await store(c, "later", ALPHA);
+      await fence(harness, sid, on.controls);
+      expect(second.state.ended).toBe(false);
+      expect(called(on.host, sid)).not.toContain(later.digest);
+      expect(service.requestsOf("catchup", c.user)).toEqual([]);
+
+      holdReport.resolve();
+      await settled("the change to C", second.change);
+      expect(
+        await settled(
+          "the change to B",
+          first.change.catch((error: unknown) => error)
+        )
+      ).toBeInstanceOf(Error);
+      await until("C's copy shown", () => shown(on.host, sid).includes(later.digest));
+      const events = on.host.events();
+      const gapRecorded = events.findIndex(
+        (event) => event.item === "gap" && event.step === "recorded"
+      );
+      const copyCalled = events.findIndex(
+        (event) => event.item === "copy" && event.key === later.digest && event.step === "called"
+      );
+      expect(gapRecorded).toBeGreaterThanOrEqual(0);
+      expect(copyCalled).toBeGreaterThan(gapRecorded);
+    });
+
+    test("(7, ended session mailboxes) a held direct copy from one mailbox of an ended session precedes a later copy from another mailbox of the same ended session after a change of access, and progress does not pass it first", async () => {
+      const { o, n } = PREDECESSOR_HELD;
+      const { sid } = o.user;
+      const on = await begin(o);
+      const p20 = await storeCopy(cluster, harness, ENDED_X, {
+        label: "ended-x",
+        originSubject: agentSubject(ALPHA, ENDED_SID),
+        originProject: ALPHA,
+        sourceSeq: ++sources,
+      });
+      const chain: ChainRow[] = [
+        {
+          Successor: sid,
+          Predecessor: ENDED_SID,
+          EffectiveEnd: new Date(Date.now() + HOUR_MS).toISOString(),
+          State: "gone",
+        },
+      ];
+      await service.chains.set(sid, chain);
+      on.host.holdCalls(true);
+      on.clock.advance(periods.heartbeatMs);
+      await until("the ended session's first copy called", () =>
+        on.host.heldCalls().includes(p20.digest)
+      );
+      on.host.waitOn(p20.digest);
+      on.host.holdCalls(false);
+      on.host.answerHeld(p20.digest);
+      await until("the ended session's first copy waited", () =>
+        answered(on.host, sid, p20.digest).includes("wait")
+      );
+      await remove(p20);
+      const p30 = await storeCopy(cluster, harness, ENDED_Y, {
+        label: "ended-y",
+        originSubject: agentSubject(ALPHA, ENDED_SID),
+        originProject: ALPHA,
+        sourceSeq: ++sources,
+      });
+      expect(p20.seq).toBeLessThan(p30.seq);
+      const { calls, host } = endsWait(on);
+      let progressAtFirst: number | undefined;
+      const wrapped = {
+        ...host,
+        handle: async (copy: NativeCopy) => {
+          if (copy.publicationDigest === p20.digest) {
+            progressAtFirst = (await predecessorProgressOf(harness, n.user, ENDED_SID))?.progress
+              .progress;
+          }
+          return host.handle(copy);
+        },
+      };
+      await settled("the change", move(on, n, wrapped).change);
+      await until(
+        "both ended-session copies shown",
+        () => shown(on.host, sid).includes(p30.digest) && shown(on.host, sid).includes(p20.digest)
+      );
+      expect(calls).toEqual([p20.digest, p30.digest]);
+      expect(progressAtFirst ?? 0).toBeLessThan(p20.seq);
+      await requestsAnswered(on.clock, periods);
+      on.clock.advance(periods.heartbeatMs);
+      await until("progress advanced past both", async () => {
+        const kept = await predecessorProgressOf(harness, n.user, ENDED_SID);
+        return kept?.progress.progress === p30.seq;
+      });
+    });
+
+    test("(7, later follow) a held non-direct copy whose topic the new registration did not accept is not admitted after a later follow commits for that topic", async () => {
+      const { o, n } = FOLLOWED_LATER;
+      const { sid } = o.user;
+      const on = await begin(o);
+      const waits = await waiting(on, o, ALPHA, { originSubject: TOPIC });
+      const later = await store(o, "later", BRAVO);
+      await took(on, later);
+      await remove(waits);
+      on.host.setFollows([]);
+      const gate = connectionGate();
+      gate.hold("catchup");
+      const { calls, host } = endsWait(on);
+      const { context: next } = await settled("the change", move(on, n, host, gate.connect).change);
+      await until("the new context's merged read held", () => gate.held("catchup").length > 0);
+      await settled("the later follow", next.follow([FOLLOWED]));
+      gate.release("catchup");
+      await until("the later mail", () => shown(on.host, sid).includes(later.digest));
+      expect(calls).toEqual([later.digest]);
     });
   }
 );

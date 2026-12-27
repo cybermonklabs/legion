@@ -114,6 +114,22 @@ export function samePair(a: RoleEpochPair, b: RoleEpochPair): boolean {
   return a.holder_generation === b.holder_generation && a.holder_epoch === b.holder_epoch;
 }
 
+/** Whether pair `a` is older than pair `b`: by generation, then by epoch. */
+export function olderPair(a: RoleEpochPair, b: RoleEpochPair): boolean {
+  return (
+    a.holder_generation < b.holder_generation ||
+    (a.holder_generation === b.holder_generation && a.holder_epoch < b.holder_epoch)
+  );
+}
+
+/** The epoch pair `claim` grants. */
+export function claimPair(claim: RoleClaimGrant): RoleEpochPair {
+  return {
+    holder_generation: BigInt(claim.holder_generation),
+    holder_epoch: BigInt(claim.holder_epoch),
+  };
+}
+
 /** A role gap's report for the host. */
 export type RoleGapReport = Extract<NativeGapReport, { readonly mailbox: "role" }>;
 
@@ -324,10 +340,7 @@ export class RoleMailboxes {
    */
   hold(held: HeldRole): RoleDecision[] {
     const { role, claim } = held;
-    const pair: RoleEpochPair = {
-      holder_generation: BigInt(claim.holder_generation),
-      holder_epoch: BigInt(claim.holder_epoch),
-    };
+    const pair = claimPair(claim);
     checkSequence(pair.holder_generation, "the holder generation");
     checkSequence(pair.holder_epoch, "the holder epoch");
     // A claim of no project still names its role, which must be one subject token.
@@ -342,12 +355,7 @@ export class RoleMailboxes {
         return { project, subject: roleMailboxSubject(project, role), committed, floor };
       });
     const prior = this.pairs.get(role);
-    const older =
-      prior !== undefined &&
-      (pair.holder_generation < prior.holder_generation ||
-        (pair.holder_generation === prior.holder_generation &&
-          pair.holder_epoch < prior.holder_epoch));
-    if (older) return [this.drop("older_claim")];
+    if (prior !== undefined && olderPair(pair, prior)) return [this.drop("older_claim")];
     const same = prior !== undefined && samePair(prior, pair);
     this.pairs.set(role, pair);
     const out: RoleDecision[] = [];

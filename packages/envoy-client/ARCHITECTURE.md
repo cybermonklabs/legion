@@ -99,6 +99,7 @@ It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host pa
 
 - Two contexts never work one role mailbox at once.
   A change of scope's new context holds a mailbox that an earlier context still works, or owes a receipt for, at once, but reads, decides and receipts nothing of it until that context has handed it over: no copy of it with the host, and each receipt it owes for it durable or ended.
+  Once the new context holds the role at a newer pair, an earlier context sends no more receipts of the role, and each one it still owes ends, as at a newer hold of its own.
   Each mailbox is handed over by itself, and none waits for session mail or holds it up.
 
 - A change of scope always ends.
@@ -113,7 +114,7 @@ It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host pa
   A held copy is admitted by the same rule as its stored twin, and one whose access the library cannot tell is not handed over: only catch-up can look up a GitHub copy's repository or a project's visibility.
 
 - The contexts of a session form one line in `scope.ts`, and the last to register takes over from every one before it, whether or not a change between them ended.
-  A change back to an earlier context's access is that context again, since the access gives the context its id, so its earlier run hands over before the later one reads the position: a position record has one writer.
+  A change back to an earlier context's access is that context again, since the access gives the context its id, so its earlier run hands over, or ends where it is still starting, before the later one reads the position: a position record has one writer.
 
 - A session process registers only through its one `registrationLane` (`src/registration-lane.ts`): one registration at a time, in the order asked for, and a session's DELETE after that session's registration in flight.
   So the outcome the lane reads last is always that of the newest registration, and the retry it keeps never has to work out which of several overlapping registrations an outcome belongs to.

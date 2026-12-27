@@ -131,9 +131,11 @@ import {
 import { readRoleCatchup } from "./role-catchup";
 import {
   type ClaimedRole,
+  claimPair,
   type HeldRole,
   type RoleDecision,
   type RoleDropReason,
+  type RoleEpochPair,
   type RoleHold,
   RoleMailboxes,
 } from "./roles";
@@ -145,6 +147,7 @@ import {
   NATIVE_CONTEXT_HANDOVER,
   NATIVE_RECEIPTS_SETTLED,
   NATIVE_ROLE_HANDOVER,
+  NATIVE_ROLE_HELD,
   NATIVE_SCOPE_CHANGING,
   type NativeContextEnding,
 } from "./session-end";
@@ -412,6 +415,9 @@ export interface ScopedStart {
    *  ended and no copy of it is with the host. Until then the new context neither reads the mailbox
    *  nor hands its host a copy of it. */
   readonly roleHandOver: (mailbox: string) => Promise<void> | undefined;
+  /** The new context holds `role` at `pair`: the contexts before it send no more receipts of the
+   *  role at an older one. */
+  readonly roleHeld: (role: string, pair: RoleEpochPair) => void;
   /** The change id of a retirement of this same context that an earlier run of it sent and that got
    *  no final answer, so it can still take effect. */
   readonly retirement?: RandomId128;
@@ -776,6 +782,9 @@ class Session implements HeldContext {
    *  and as each applied follow and unfollow left them since. Every later registration sends
    *  them. */
   private follows: readonly string[] | undefined;
+  /** The topics the registration in force accepted, by which catch-up's merged view reads the
+   *  session's other mailboxes: a later follow or unfollow changes `follows` alone. */
+  private acceptedTopics: readonly string[] = [];
   /** The last follow or unfollow called, which the next one waits out. */
   private changes: Promise<unknown> = Promise.resolve();
   private readonly pendingChanges = new Set<PendingChange>();
@@ -950,11 +959,13 @@ class Session implements HeldContext {
     this.actRoles(decisions);
   }
 
-  /** Holds back each mailbox `held` names that this context does not hold yet and that a context
-   *  before it still works or owes a receipt for, until that context hands it over. */
+  /** Ends the receipts of `held`'s role that the contexts before this one owe at an older pair, and
+   *  holds back each mailbox it names that this context does not hold yet and that a context before
+   *  it still works or owes a receipt for, until that context hands it over. */
   private awaitHandovers(held: HeldRole): void {
-    const handOver = this.scoped?.roleHandOver;
-    if (handOver === undefined) return;
+    if (this.scoped === undefined) return;
+    const { roleHandOver: handOver, roleHeld } = this.scoped;
+    roleHeld(held.role, claimPair(held.claim));
     for (const project of Object.keys(held.claim.projects)) {
       const mailbox = roleMailboxSubject(project, held.role);
       if (this.roles.holds(mailbox)) continue;
@@ -1103,6 +1114,10 @@ class Session implements HeldContext {
     return this.halted.promise.then(() => this.receipts?.settled(mailbox));
   }
 
+  [NATIVE_ROLE_HELD](role: string, pair: RoleEpochPair): void {
+    this.receipts?.heldLater(role, pair);
+  }
+
   [NATIVE_RECEIPTS_SETTLED](): Promise<void> {
     return this.halted.promise.then(() => this.receipts?.settled());
   }
@@ -1141,6 +1156,9 @@ class Session implements HeldContext {
       sleep: (ms) => this.sleep(ms),
       arm: (ms, expire) => this.clock.setTimer(ms, expire),
     };
+    const checkOpen = () => {
+      if (this.stopped) throw new Error("the session stopped before it started");
+    };
     const connection = await connectNats(
       options.connect ?? natsConnect,
       {
@@ -1154,6 +1172,7 @@ class Session implements HeldContext {
     );
     this.connection = connection;
     try {
+      checkOpen();
       // The inbox's subscription goes out before the position read on the same connection, so
       // the server holds it when the read's answer comes.
       const inbox = new ContextInbox({
@@ -1196,6 +1215,7 @@ class Session implements HeldContext {
       });
       for (const hold of this.roles.holdsOf()) this.receipts.hold(hold);
       const position = await this.loadPosition(connection);
+      checkOpen();
       this.acceptance = new FrameAcceptance({
         session: this.session,
         context: this.context,
@@ -1226,6 +1246,7 @@ class Session implements HeldContext {
         })
       );
       await connection.flush();
+      checkOpen();
       const { source } = position;
       this.host.savedSourcePlace(
         this.session,
@@ -1236,6 +1257,8 @@ class Session implements HeldContext {
       );
     } catch (error) {
       await this.stop({ reason: "failed", error });
+      // A stop during the dial had no connection to close.
+      await connection.close().catch(() => {});
       throw error;
     }
     served.set(servedKey(this.session, this.context), this);
@@ -1252,7 +1275,7 @@ class Session implements HeldContext {
         return await keeper.load();
       } catch (error) {
         const outage = error instanceof PositionReadFailed || error instanceof PositionUnconfirmed;
-        if (!outage || connection.isClosed()) throw error;
+        if (!outage || this.stopped || connection.isClosed()) throw error;
         this.positionReadFailures += 1;
         await this.sleep(this.periods.unavailableRetryMs);
         if (this.stopped || connection.isClosed()) throw error;
@@ -1470,6 +1493,7 @@ class Session implements HeldContext {
             break;
           }
           this.follows = topics;
+          this.acceptedTopics = topics;
           this.takeRegistration(reply.result);
           return true;
         }
@@ -1997,7 +2021,7 @@ class Session implements HeldContext {
         context: this.context,
         mailbox: this.ownMailbox,
         tokenAnswer: this.options.tokenAnswer,
-        follows: this.follows ?? [],
+        acceptedTopics: this.acceptedTopics,
       });
       if (!admitted) continue;
       this.queue.push({
@@ -3577,6 +3601,9 @@ export async function startNativeSession(options: NativeSessionOptions): Promise
 /** A change of scope's new context, as `./scope` holds it. */
 export interface ScopedContext {
   readonly context: HeldContext;
+  /** Its start, up to its confirmed subjects, which rejects when a step fails or the context is
+   *  closed first. */
+  readonly ready: Promise<void>;
   /** Its first registration, which rejects when it is refused or the context stops first. */
   readonly registered: Promise<void>;
   /** Hands it what each context before it left. */
@@ -3585,16 +3612,17 @@ export interface ScopedContext {
 
 /**
  * Starts a change of scope's new context as `startNativeSession` does, holding its session mail
- * back until `takeOver`. The package's entry does not export it.
+ * back until `takeOver`. It returns the context before its start ended, so a later change can
+ * close it. The package's entry does not export it.
  */
-export async function startScopedContext(
+export function startScopedContext(
   options: NativeSessionOptions,
   scoped: ScopedStart
-): Promise<ScopedContext> {
+): ScopedContext {
   const session = new Session(options, scoped);
-  await session.start();
   return {
     context: session,
+    ready: session.start(),
     registered: session.registeredOnce(),
     takeOver: (left) => session.takeOver(left),
   };

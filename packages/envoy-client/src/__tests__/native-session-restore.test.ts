@@ -25,6 +25,7 @@ import {
   nativeCluster,
   useNativeClusterDirectory,
 } from "../../test/native/cluster";
+import { type ConnectionGate, connectionGate } from "../../test/native/connection-gate";
 import { type DrivenClock, drivenClock } from "../../test/native/driven-clock";
 import { catchupFrame } from "../../test/native/frame-builders";
 import { answered, type HostCrashPoint, hostStandIn, shown } from "../../test/native/host-stand-in";
@@ -77,6 +78,7 @@ const RETAIN_AHEAD = sessionUser("sess-restore-retain-ahead");
 const RETAIN_BEHIND = sessionUser("sess-restore-retain-behind");
 const LATE_HANDLED = sessionUser("sess-restore-late-handled");
 const REPLAY = sessionUser("sess-restore-replay");
+const REPLAY_EARLY = sessionUser("sess-restore-replay-early");
 const PROFILE = sessionUser("sess-restore-profile");
 const RESTORED = sessionUser("sess-restore-restored");
 /** A second context of RESTORED's session, of OPS alone: the scope predicate keeps the copies of
@@ -111,6 +113,7 @@ const CLOCK_MARGIN_MS = 5 * 60 * 1000;
         RETAIN_BEHIND,
         LATE_HANDLED,
         REPLAY,
+        REPLAY_EARLY,
         PROFILE,
         RESTORED,
         RESTORED_SECOND,
@@ -141,6 +144,7 @@ const CLOCK_MARGIN_MS = 5 * 60 * 1000;
         readonly clock?: DrivenClock;
         readonly periods?: NativePeriods;
         readonly token?: TokenAnswer;
+        readonly connect?: ConnectionGate["connect"];
       } = {}
     ) {
       const clock = options.clock ?? drivenClock(START_MS);
@@ -151,6 +155,7 @@ const CLOCK_MARGIN_MS = 5 * 60 * 1000;
         host,
         periods: options.periods ?? periods,
         ...(options.token === undefined ? {} : { token: options.token }),
+        ...(options.connect === undefined ? {} : { connect: options.connect }),
       });
       sessions.push(session);
       return { clock, session };
@@ -537,6 +542,47 @@ const CLOCK_MARGIN_MS = 5 * 60 * 1000;
       } finally {
         watch.stop();
       }
+    });
+
+    test("a replay frame that comes before the registration's answer, on a start with no saved position, holds nothing up: the host is told that there is no saved source place, then gets the replay and the later copy, whose position is written", async () => {
+      const { sid, ctx } = REPLAY_EARLY;
+      const host = hostStandIn({ directory: hostDirectory() });
+      const gate = connectionGate();
+      // The registration is committed, and its answer does not reach the session yet.
+      gate.holdAnswer("register", {
+        which: (body) => new TextDecoder().decode(body).includes('"acknowledges"'),
+      });
+      const { session } = await begin(REPLAY_EARLY, host, { connect: gate.connect });
+      await until("the registration's held answer", () => gate.heldAnswers("register") === 1);
+      const replayed = await copyHeaders(cluster, REPLAY_EARLY, { label: "replayed" });
+      const frame = catchupFrame(replayed.headers, 1_000n, 0n, {
+        mailbox: sessionMailboxSubject(sid, ctx),
+        identity: await cluster.mailboxStreamId(),
+        requestId: randomId128(),
+      });
+      harness.publish(
+        sessionLiveSubject(sid, ctx),
+        copyEnvelope(agentSubject("INFRA", sid), "replayed"),
+        { headers: msgHeaders([...frame, [CATCHUP_REPLAY_HEADER, "operator-1"]]) }
+      );
+      const taken = session.counters().frames.not_a_frame;
+      harness.publish(sessionLiveSubject(sid, ctx), new Uint8Array());
+      await until(
+        "the session took the replay frame",
+        () => session.counters().frames.not_a_frame > taken
+      );
+      expect(shown(host, sid)).toEqual([]);
+      gate.releaseAnswers("register");
+      await until("the replay handled", () => shown(host, sid).includes(replayed.digest));
+      const later = await storeCopy(cluster, harness, REPLAY_EARLY, { label: "later" });
+      await positionPast(REPLAY_EARLY, later.seq);
+      expect(shown(host, sid)).toEqual([replayed.digest, later.digest]);
+      const [told, ...calls] = host
+        .events()
+        .filter(({ item, step }) => item === "source" || (item === "copy" && step === "called"));
+      expect(told).toMatchObject({ item: "source", key: ctx });
+      expect(told).not.toHaveProperty("source");
+      expect(calls.map(({ key }) => key)).toEqual([replayed.digest, later.digest]);
     });
 
     test("the session exposes the admission profile and version its token answer decodes to, a pair other than the default, as data", async () => {

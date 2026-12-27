@@ -35,7 +35,7 @@ const view: HeldView = {
   context: NOW,
   mailbox: sessionMailboxSubject(SID, NOW),
   tokenAnswer: token,
-  follows: ["notifications.dispatch.>", "notifications.envoy.>", "notifications.github.>"],
+  acceptedTopics: ["notifications.dispatch.>", "notifications.envoy.>", "notifications.github.>"],
 };
 
 /** A copy with `origin` that `context` holds, from the mailbox `owner` had in an earlier context. */
@@ -72,7 +72,7 @@ describe("a held copy another mailbox of the session gave", () => {
 
   test("a merge state of the session's own is admitted to the context that accepted it", () => {
     const own = mergeStateSubject("acme", "widgets", "7", SID);
-    expect(viewAdmits(held(own, NOW), { ...view, follows: [] })).toBe(true);
+    expect(viewAdmits(held(own, NOW), { ...view, acceptedTopics: [] })).toBe(true);
     expect(viewAdmits(held(own, BEFORE), view)).toBe(false);
   });
 
@@ -91,6 +91,6 @@ describe("a held copy another mailbox of the session gave", () => {
   test("a copy of an event is admitted where a topic matches it", () => {
     const event = dispatchIssueSubject(PROJECT, "ALPHA-7", "comment.created");
     expect(viewAdmits(held(event, BEFORE), view)).toBe(true);
-    expect(viewAdmits(held(event, BEFORE), { ...view, follows: [] })).toBe(false);
+    expect(viewAdmits(held(event, BEFORE), { ...view, acceptedTopics: [] })).toBe(false);
   });
 });

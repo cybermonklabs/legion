@@ -7,6 +7,7 @@ import { after, type NativeClock } from "./clock";
 import type { HeldItem } from "./held-mail";
 import type { NativeGapReport } from "./host";
 import type { RandomId128 } from "./ids";
+import type { RoleEpochPair } from "./roles";
 import type { NativeSession } from "./session";
 
 /**
@@ -85,6 +86,10 @@ export const NATIVE_SCOPE_CHANGING: unique symbol = Symbol("native scope changin
  *  new context (`./scope`). The package's entry does not export it. */
 export const NATIVE_ROLE_HANDOVER: unique symbol = Symbol("native role handover");
 
+/** The key of the method by which a change of scope tells a context that its new one holds a role
+ *  (`./scope`). The package's entry does not export it. */
+export const NATIVE_ROLE_HELD: unique symbol = Symbol("native role held");
+
 /** The key of the method by which a context that handed over says that it settled every role
  *  receipt it owes (`./scope`). The package's entry does not export it. */
 export const NATIVE_RECEIPTS_SETTLED: unique symbol = Symbol("native receipts settled");
@@ -145,6 +150,9 @@ export interface HeldContext extends NativeSession {
    *  context neither works it nor owes a receipt for it, else settles once its handler has handed
    *  over and each receipt it owes for the mailbox is durable or ended. */
   [NATIVE_ROLE_HANDOVER](mailbox: string): Promise<void> | undefined;
+  /** A change of scope's new context holds `role` at `pair`: this context sends no more receipts of
+   *  the role at an older pair, and each one it owes there ends. */
+  [NATIVE_ROLE_HELD](role: string, pair: RoleEpochPair): void;
   /** Settles once the context's handler has handed over and each role receipt it owes is durable
    *  or ended. */
   [NATIVE_RECEIPTS_SETTLED](): Promise<void>;
@@ -157,6 +165,7 @@ function isHeldContext(context: NativeSession): context is HeldContext {
     NATIVE_SCOPE_CHANGING in context &&
     NATIVE_CONTEXT_HANDOVER in context &&
     NATIVE_ROLE_HANDOVER in context &&
+    NATIVE_ROLE_HELD in context &&
     NATIVE_RECEIPTS_SETTLED in context
   );
 }
