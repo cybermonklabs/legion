@@ -265,3 +265,25 @@ func TestProcessesEndedDrainIDRoundTrip(t *testing.T) {
 		})
 	}
 }
+
+func TestInterruptedCompactionIsItsOwnReason(t *testing.T) {
+	t.Parallel()
+	if ReasonInterrupted == ReasonStopping || ReasonInterrupted == ReasonNothingToCompact {
+		t.Fatalf("interrupted shares a reason with another outcome: %q", ReasonInterrupted)
+	}
+	body, err := Encode(CompactionFailed{Reason: ReasonInterrupted})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(body, &fields); err != nil {
+		t.Fatal(err)
+	}
+	if _, present := fields["request_seq"]; present {
+		t.Fatalf("an automatic retirement wrote a request: %s", body)
+	}
+	got, err := Decode[CompactionFailed](body)
+	if err != nil || got.Reason != ReasonInterrupted || got.RequestSeq != 0 {
+		t.Fatalf("interrupted retirement = %+v, %v", got, err)
+	}
+}
