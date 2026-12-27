@@ -2624,8 +2624,6 @@ func (a *Admission) startMidPhaseMembers(ctx context.Context, tx pgx.Tx, root re
 		if member.Tree != root.Tree || record.OutOfWorkflow(member.Status) {
 			return nil
 		}
-		// A member a stop holds does not start again when its root does: its own todo is what
-		// ends the stop, and starting it here would run it against the stop under its own root.
 		if member.Key != root.Key && member.StoppedBy != "" {
 			return nil
 		}
@@ -3238,8 +3236,6 @@ func (a *Admission) finishFencedStarts(ctx context.Context, tx pgx.Tx, issues []
 	return finished, nil
 }
 
-// reenterStrandedChildren brings back a child left at todo when its root runs again. A child a stop
-// holds is not among them: the stop decides when it runs again, and its own todo is what ends it.
 func (a *Admission) reenterStrandedChildren(ctx context.Context, tx pgx.Tx, candidate record.Issue, issues []record.Issue) error {
 	for _, child := range issues {
 		if child.Key == candidate.Key || child.Tree != candidate.Tree {

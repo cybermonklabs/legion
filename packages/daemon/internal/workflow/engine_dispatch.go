@@ -166,21 +166,7 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 	return intake.Result{}, nil
 }
 
-// labelRemoved stops an issue whose legion label a person removed. Dispatch sends the issue with
-// handed_over false where it stood handed over, so the removal is a stop of the same shape as a
-// backlog move: it takes the leave of the labelRemovedLeave status, which reaches the members and
-// the trees beneath and releases each agent's process.
-//
-// A root closed done whose tree still lingers is reached as well, though the root itself is out of
-// the workflow: its members can still be running, and ending them is what the stop is for.
-//
-// A tree root the admission still has in its waiting line is left to the admission, which drops an
-// unlabelled root from the line by itself. A root whose tree has run is stopped here: leaving that
-// one to the admission would leave its running agents going, which is what the stop exists to end.
 func (e *Engine) labelRemoved(ctx context.Context, tx pgx.Tx, issue record.Issue, fact intake.DispatchIssue) (bool, error) {
-	// Only a person or the project's controller can remove the label, and Dispatch refuses the
-	// rest, so a write by any other mover that carries no label is its own writer's status write
-	// and not a removal: reading it as one would stop a tree on an agent's own close.
 	if !(stopHolds(fact) || fact.LabelSetter == string(claim.RoleController)) || !issue.HandedOver || fact.HandedOver || !record.InWorkflow(issue) && !issue.Lingers() {
 		return false, nil
 	}
@@ -196,11 +182,6 @@ func (e *Engine) labelRemoved(ctx context.Context, tx pgx.Tx, issue record.Issue
 	return true, e.leaveHolding(ctx, tx, issue, labelRemovedLeave, movedBy(fact), true)
 }
 
-// resumeStopped ends the stop that holds this issue, when this issue's own status moves to todo.
-// A tree root resumes only on a person's move, since the authority that stopped a tree is the
-// person's; an issue below one also resumes on its project's controller's move, which is the
-// authority that moves a child. Clearing the mark is all this does: the status the move carries is
-// written by the caller that owns that write, so no second writer of issue status appears here.
 func (e *Engine) resumeStopped(ctx context.Context, tx pgx.Tx, issue record.Issue, fact intake.DispatchIssue, listedResume bool) (bool, error) {
 	if !authorizedStoppedTodo(issue, fact, listedResume || fact.StatusChanged || statusMoved(&issue, fact)) {
 		return false, nil
@@ -276,9 +257,6 @@ func controllerStatusWrite(fact intake.DispatchIssue) bool {
 	return fact.DaemonActor && fact.Requester == claim.RoleController
 }
 
-// stopHolds says whether the mover of a leave is one whose stop holds what it reaches: a person, or
-// the project's controller. R36 names those two as the writers who can stop an issue, and Dispatch
-// refuses the rest; a leave any other mover writes is a park that keeps the runs beneath it.
 func stopHolds(fact intake.DispatchIssue) bool {
 	return fact.PersonActor != "" || controllerStatusWrite(fact)
 }
