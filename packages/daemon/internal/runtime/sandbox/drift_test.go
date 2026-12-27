@@ -1320,6 +1320,7 @@ func TestReplaceIssuePodRecordsTheRoundsDecisionUnderItsLaunchTurn(t *testing.T)
 	if _, err := g.r.ReplaceIssuePod(g.ctx, testTree, pod, stillDue); err != nil {
 		t.Fatalf("ReplaceIssuePod of a replacement still due: %v", err)
 	}
+	markStored(g, g.r, name, roundDisplacedAnnotation, pod)
 	s := g.sandbox(name)
 	if s.mode() != modeRunning || s.Annotations[displacedAnnotation] != pod || s.Annotations[roundDisplacedAnnotation] != pod {
 		t.Fatalf("the Sandbox after the round's decision is %s naming %q displaced and %q replaced by its round, want it running naming %s for both",

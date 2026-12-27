@@ -120,6 +120,7 @@ func roundOver(t *testing.T, now func(*Options), options ...rigOption) (*rig, *R
 	if _, err := r2.ReplaceIssuePod(g.ctx, testTree, loc.Sandbox.PodUID, stillDue); err != nil {
 		t.Fatalf("ReplaceIssuePod: %v", err)
 	}
+	markStored(g, r2, loc.Sandbox.Name, roundDisplacedAnnotation, loc.Sandbox.PodUID)
 	return g, r2, loc
 }
 

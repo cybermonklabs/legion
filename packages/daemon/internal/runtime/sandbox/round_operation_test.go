@@ -5,6 +5,8 @@ import (
 	"strings"
 	"testing"
 
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
@@ -32,15 +34,15 @@ func markedWith(t *testing.T, g *rig, r *Runtime, pod string, op runtime.RoundOp
 	markStored(g, r, name, roundDisplacedAnnotation, pod)
 }
 
-// markStored waits until r's Sandbox store holds the mark key over pod. A round reads its marks from
-// that store, which hears of a write after the API server holds it, so a call that must find an
-// earlier mark starts only from then on. The mark's whole patch lands in the store at once, so the
-// operation written beside it is there too.
-func markStored(g *rig, r *Runtime, name, key, pod string) {
+// markStored waits until r's Sandbox store holds value under the annotation key. A round reads its
+// marks from that store, which hears of a write after the API server holds it, so a call that must
+// find an earlier mark starts only from then on. A mark's whole patch lands in the store at once, so
+// the operation written beside it is there too.
+func markStored(g *rig, r *Runtime, name, key, value string) {
 	g.t.Helper()
-	g.eventually("the store to hold "+key+" over "+pod, func() bool {
+	g.eventually("the store to hold "+key+" = "+value, func() bool {
 		s, err := r.storedSandbox(name)
-		return err == nil && s != nil && s.Annotations[key] == pod
+		return err == nil && s != nil && s.Annotations[key] == value
 	})
 }
 
@@ -113,8 +115,8 @@ func TestAMarkWithNoOperationIsForeignToEveryOperation(t *testing.T) {
 	loc := g.spawn(workerSpec(t))
 	recorded := loc.Sandbox.PodUID
 	g.connectEveryRole(loc.Sandbox.Name)
-	if _, err := g.r.ReplaceIssuePod(g.ctx, testTree, recorded, stillDue); err != nil {
-		t.Fatalf("the round that records no operation: %v", err)
+	if mark, err := g.r.ReplaceIssuePod(g.ctx, testTree, recorded, stillDue); err != nil || mark != runtime.Marked {
+		t.Fatalf("the round that records no operation = %s, %v; want %s", mark, err, runtime.Marked)
 	}
 	markStored(g, g.r, loc.Sandbox.Name, roundDisplacedAnnotation, recorded)
 	if named := g.sandbox(loc.Sandbox.Name).Annotations[roundOperationAnnotation]; named != "" {
@@ -144,9 +146,23 @@ func TestAStaleOperationIsDeletedByTheMarkThatNamesNone(t *testing.T) {
 		t.Fatalf("the launch left the round's mark %q and its operation %q, want both cleared",
 			s.Annotations[roundDisplacedAnnotation], s.Annotations[roundOperationAnnotation])
 	}
+	// A daemon from before the operation key clears only the round's pod, so the operation of the
+	// first pod's mark can outlive it. The round over the next pod must delete it.
+	stored, err := g.dyn.Tracker().Get(sandboxGVR, testNamespace, name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stale := stored.(*unstructured.Unstructured).DeepCopy()
+	annotations := stale.GetAnnotations()
+	annotations[roundOperationAnnotation] = string(firstOperation)
+	stale.SetAnnotations(annotations)
+	if err := g.dyn.Tracker().Update(sandboxGVR, stale, testNamespace); err != nil {
+		t.Fatal(err)
+	}
+	markStored(g, g.r, name, roundOperationAnnotation, string(firstOperation))
 	g.connectEveryRole(next.Sandbox.Name)
-	if _, err := g.r.ReplaceIssuePod(g.ctx, testTree, next.Sandbox.PodUID, stillDue); err != nil {
-		t.Fatalf("the round over the pod the launch made: %v", err)
+	if mark, err := g.r.ReplaceIssuePod(g.ctx, testTree, next.Sandbox.PodUID, stillDue); err != nil || mark != runtime.Marked {
+		t.Fatalf("the round over the pod the launch made = %s, %v; want %s", mark, err, runtime.Marked)
 	}
 	markStored(g, g.r, name, roundDisplacedAnnotation, next.Sandbox.PodUID)
 	if named := g.sandbox(name).Annotations[roundOperationAnnotation]; named != "" {

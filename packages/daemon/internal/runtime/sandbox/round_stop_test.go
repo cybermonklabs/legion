@@ -43,6 +43,7 @@ func TestARoundWhoseRolesLauncherIsGoneStaysOpenAndItsMarkEvictsNothing(t *testi
 	if mark != runtime.Marked {
 		t.Fatalf("the round answered %s with its error, want %s: the mark landed before the stop", mark, runtime.Marked)
 	}
+	markStored(g, g.r, name, roundDisplacedAnnotation, recorded)
 	if evicted := evictionsOf(g); len(evicted) > 0 {
 		t.Fatalf("the failed round asked to evict %v, want nothing", evicted)
 	}
