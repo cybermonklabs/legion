@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { bunCacheOff } from "@legion/test-fixtures/bun-child-environment";
 import { hostTool } from "@legion/test-fixtures/host-tools";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
+import { until } from "@legion/test-fixtures/wait";
 import type { Reading } from "./probe.ts";
 
 const bun = hostTool("bun") ?? process.execPath;
@@ -667,7 +668,10 @@ test.each([
       stderr: "pipe",
     });
     const stderr = new Response(child.stderr).text();
-    while (child.exitCode === null && !(await Bun.file(started).exists())) await Bun.sleep(10);
+    await until(
+      "the plugin start, or the harness's own exit",
+      async () => child.exitCode !== null || (await Bun.file(started).exists())
+    );
     child.kill("SIGTERM");
     expect({ code: await child.exited, stderr: await stderr }).toMatchObject({ code: 143 });
     const kept = JSON.parse(await readFile(out, "utf8"));
