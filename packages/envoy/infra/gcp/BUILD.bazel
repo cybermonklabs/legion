@@ -301,6 +301,7 @@ go_tagged_test(
         ],
         "command": "envoy-listener",
     })},
+    shared_inner = True,
     tag = "natslive",
     tags = ["no-test-services"],
     tools = ["clustered_hub"],
@@ -315,6 +316,7 @@ go_tagged_test(
             "-test.run",
             anchored([test]),
         ],
+        shared = True,
         tools = ["clustered_hub"],
     )
     for name, test in _NATSLIVE_PARTS.items()
@@ -330,7 +332,7 @@ go_test_part(
         "-test.parallel",
         "8",
     ],
-    shared_inner = True,
+    shared = True,
     tools = ["clustered_hub"],
 )
 
@@ -338,7 +340,7 @@ go_test_part(
 [
     go_test_part(
         name = name,
-        of = "gcp_natslive_routecheck_test",
+        of = "gcp_natslive_test",
         args = [
             "-test.run",
             anchored([part[0]]),
