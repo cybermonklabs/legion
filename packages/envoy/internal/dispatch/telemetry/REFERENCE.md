@@ -228,7 +228,7 @@ The columns from `state` to `submitted_at` are the fields a reader of a pull req
 | `received_at` | `DateTime64(3, 'UTC')` | When Envoy's ingress took the delivery; GitHub's own times are in `payload`. |
 | `payload` | `String` | The listener's payload, JSON. |
 | `subject` | `String` | One subject it arrived on. |
-| `named_repository` | `String` | The repository the row names, which `events.github_deliveries_public` keeps or leaves out a row by: `repository` where it is set, else the payload's own, lower case: the `repository` string of a marker that stands for a CI delivery too large to store whole, or the `repository.full_name` of a CI delivery's copy, GitHub's body whole, neither of which has a `repo`. Empty where the payload names no repository, as an installation's or an App authorization's event does. Read at each insert by the column's `DEFAULT`; a part written before the column was added computes it from `payload` at each read until a merge writes it, or until `ALTER TABLE events.github_deliveries MATERIALIZE COLUMN named_repository` does. |
+| `named_repository` | `String` | The repository the row names, which `events.github_deliveries_public` keeps or leaves out a row by: `repository` where it is set, else the payload's own, lower case: the `repository` string of a marker that stands for a CI delivery too large to store whole, or the `repository.full_name` of a CI delivery's copy, GitHub's body whole, neither of which has a `repo`. Empty where the payload names no repository, as an installation's or an App authorization's event does. Read at each insert by the column's `DEFAULT`; a part written before the column was added computes it from `payload` at each read until a merge writes it, or until the mutation of migration `20261227035900_github_deliveries_repository_columns_stored` does ("GitHub's parsed pull request and review fields"). |
 | `project_key` | `String` | Always empty: the listener's payload names the repository (`repo`) and no project. |
 | `written_at` | `DateTime64(3, 'UTC')` | When the store wrote the row's bus row. |
 | `repository_id` | `UInt64` | GitHub's numeric id of the repository, which stays the same across a rename and differs for a new repository under an old name, read at each insert by the column's `DEFAULT` (migration `20261222101353_github_repository_ids`): the payload's `repository_id` (the listener's payload, the marker of a CI delivery too large to store whole, and a checks settlement Envoy makes, which names the ids of the deliveries that changed its record), else its `repository.id` (a CI delivery's copy, GitHub's body whole). 0 where the payload carries none: a message that is no delivery and names no id, such as a checks settlement whose record no delivery naming the ids changed, and a payload, marker or settlement from a listener older than the field. |
@@ -3988,7 +3988,7 @@ A read of one kind of delivery over a window, such as the pull requests closed s
 The table's `deduplicate_merge_projection_mode` is `rebuild`: a ReplacingMergeTree takes a projection only with that setting, and a merge builds the merged part's projection again from the rows it keeps.
 The projection holds a second copy of each row: in the store's test of 160,000 deliveries with 1,000-byte bodies, the table took 11.2 MB on disk, 4.9 MB of it the projection's.
 
-A part inserted after the migration has the projection, and so does a part a merge writes. A part written before it has none, and a read reads that part in the table's own order; a part whose projection was written before a column was added to the table holds no file of that column, and a read of the column through the projection computes it from `payload`.
+A part inserted after the migration has the projection, and so does a part a merge writes. A part written before it has none, and a read reads that part in the table's own order; a part whose projection was written before a column was added to the table holds no file of that column, and a read of the column through the projection computes it from `payload`, unless the part itself holds the column: ClickHouse then reads the part in the table's own order.
 After Dispatch has applied the migration, and every later migration that adds a column `SELECT *` names to the table (a `MATERIALIZED` column it does not name), an agent builds the projection of those parts once, each a mutation that every replica runs:
 
 ```sql
@@ -4026,6 +4026,22 @@ The order is the point of the step: `MATERIALIZE COLUMN` starts only once `by_ki
 The first statement is that `MATERIALIZE PROJECTION`. ClickHouse applies a table's mutations to each part in order, so it returns only once it, and every mutation before it, an agent's run of the projection's own step among them, has finished on every replica; where that step has run already, it builds nothing.
 Where the projection's step needs its `CLEAR PROJECTION` (a column `SELECT *` names was added after the projection was built), run that step whole first.
 The progress query above, before the second statement, answers no row once every mutation has finished.
+
+Three `DEFAULT` columns of the table are parsed from `payload` too: `named_repository`, `repository_id` and `repository_node_id`. No agent stores them: migration `20261227035900_github_deliveries_repository_columns_stored` runs `MATERIALIZE COLUMN` of the three, one mutation, for the parts written before they were added.
+Preferably deploy a release that holds the migration after `by_kind_time`'s `MATERIALIZE PROJECTION`: if both are pending, ClickHouse may rewrite whole parts once, with the same result. The migration does not check this.
+To see whether that step has finished, run both of these on each server, as a login that can see the table: `ts_health`, or `default` through `kubectl -n <namespace> exec <n>-0 -c clickhouse -- clickhouse-client`:
+
+```sql
+SELECT count() AS active_parts, countIf(NOT has(projections, 'by_kind_time')) AS without_projection, sum(rows), formatReadableSize(max(bytes_on_disk)) FROM system.parts WHERE database = 'events' AND table = 'github_deliveries' AND active;
+SELECT mutation_id, command, create_time, parts_to_do, is_done, latest_fail_reason FROM system.mutations WHERE database = 'events' AND table = 'github_deliveries' ORDER BY create_time DESC LIMIT 20;
+```
+
+It has finished where `active_parts` is above 0, `without_projection` is 0 and every mutation listed has `is_done` 1.
+`active_parts` 0 is not a pass: the login is blind. `system.parts` and `system.mutations` leave out a table the login holds no grant on, so for such a login the progress query above answers no row too.
+
+The migration does not wait for its mutation: it sets no `mutations_sync`, so the runner records it once ClickHouse has queued the mutation, and the progress query shows the mutation until every part is done.
+It can run again, with the same result: ClickHouse leaves a `DEFAULT` column that a Wide part already holds as it is, and writes a Compact part's data file again with the same values. A `MATERIALIZED` column, as the eleven are, it writes again at each run.
+On one Wide part of 1,000,000 generated deliveries of about 1,050 bytes, 1.95 GiB with its projection, on ClickHouse 26.8 with two replicas on one 8-core host, the mutation took 4.5 and 4.8 s, read 1.01 GiB (`payload`), wrote 0.9 MiB and hard-linked every other file, the projection's among them. A Compact part keeps all its columns in one data file, which the mutation rewrites. A read of `named_repository` over the part fell from 1,083 to 19 bytes a row.
 
 ## Dispatch's reads
 
