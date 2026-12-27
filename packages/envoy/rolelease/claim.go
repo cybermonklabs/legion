@@ -53,10 +53,13 @@ func (a *Active) clone() *Active {
 	return &c
 }
 
-func (r RoleRecord) changedHolder(holder *Holder, coordinator bool) Lease {
+func (r RoleRecord) changedHolder(holder *Holder, coordinator bool) (Lease, error) {
 	a := r.Lease.Active.clone()
-	a.Holder = holder
-	a.Pair = Pair{Generation: r.Lease.Generation, Count: a.Pair.Count + 1}
+	next, err := NextPair(a.Pair)
+	if err != nil {
+		return Lease{}, fmt.Errorf("change the holder of %s: %w", r.Key, err)
+	}
+	a.Holder, a.Pair = holder, next
 	for project, state := range a.Projects {
 		state.UncertainThrough = max(state.UncertainThrough, state.ExposedThrough)
 		state.Owner = nil
@@ -65,7 +68,7 @@ func (r RoleRecord) changedHolder(holder *Holder, coordinator bool) Lease {
 	if !coordinator {
 		a.LegacyConservative = true
 	}
-	return r.with(a)
+	return r.with(a), nil
 }
 
 type holderPresence struct {
@@ -308,7 +311,8 @@ func instanceMatches(stored, requested string) bool {
 // compare-and-set that records that context, its ClaimedAt and no hand-back mark, with the pair
 // and every project unchanged. An empty-id connection that is not the live-push context's takes
 // that way only once the session's empty-id presence, or with none the ClaimedAt, is LiveWindow
-// old. Every other grant is a holder change: the count rises by one and each project keeps K at
+// old. Every other grant is a holder change: the count rises by one, or the claim is ErrCountExhausted
+// where the generation has none left, and each project keeps K at
 // least E with O cleared. A soft claim by another process of the holder's session is refused
 // while the holder is fresher than LiveWindow; one by another session is refused while the
 // holder is live, unless it names the holder's session as its predecessor and the processes
@@ -344,10 +348,16 @@ func DecideClaim(ctx context.Context, read LeaseRead, req ClaimRequest, presence
 		return refuse(ClaimConditionFailed)
 	}
 	h := a.Holder
-	newHolder := &Holder{Session: req.Session, ClientInstanceID: req.ClientInstanceID, LivePushContext: req.Context, ClaimedAt: RecordTime(now)}
+	take := func() (ClaimDecision, error) {
+		next, err := r.changedHolder(&Holder{Session: req.Session, ClientInstanceID: req.ClientInstanceID, LivePushContext: req.Context, ClaimedAt: RecordTime(now)}, req.Coordinator)
+		if err != nil {
+			return ClaimDecision{}, err
+		}
+		return r.grant(next, req.Projects)
+	}
 	switch {
 	case h == nil || req.Mode == ClaimHard && (h.Session != req.Session || h.ClientInstanceID != req.ClientInstanceID):
-		return r.grant(r.changedHolder(newHolder, req.Coordinator), req.Projects)
+		return take()
 	case h.Session == req.Session && h.ClientInstanceID == req.ClientInstanceID:
 		if req.Context == h.LivePushContext {
 			answer := AnswerClaim(current, req.Projects)
@@ -386,7 +396,7 @@ func DecideClaim(ctx context.Context, read LeaseRead, req ClaimRequest, presence
 			return refuse(ClaimUnavailable)
 		}
 	}
-	return r.grant(r.changedHolder(newHolder, req.Coordinator), req.Projects)
+	return take()
 }
 
 func (r RoleRecord) grant(next Lease, scope []string) (ClaimDecision, error) {
@@ -447,7 +457,8 @@ type ReleaseDecision struct {
 // DecideRelease decides one release on a read of the role's lease. A release that states another
 // pair than the lease's, or that comes from another session, or that names another process than
 // the holder's, is superseded; a release of a vacant lease at its pair changes nothing. A forced
-// release, or one that names the holder's process, makes the lease vacant: the count rises by one
+// release, or one that names the holder's process, makes the lease vacant: the count rises by one, or the
+// release is ErrCountExhausted where the generation has none left,
 // and each project keeps K at least E with O cleared. A release with an empty client_instance_id
 // that names the role's lane topic without force marks the holder handed back, freezing as
 // HandBackAgeBase the last canonical server-stored presence time of the holder's process, or its
@@ -500,7 +511,10 @@ func decideRelease(read LeaseRead, req ReleaseRequest, handBackBase func(h *Hold
 	case h.Session != req.Session:
 		return unchanged(ReleaseSuperseded)
 	case req.Force || req.ClientInstanceID != "" && req.ClientInstanceID == h.ClientInstanceID:
-		next := r.changedHolder(nil, true)
+		next, err := r.changedHolder(nil, true)
+		if err != nil {
+			return ReleaseDecision{}, err
+		}
 		write, err := r.write(WriteRelease, next)
 		if err != nil {
 			return ReleaseDecision{}, err
@@ -618,7 +632,10 @@ func DecideReap(ctx context.Context, read LeaseRead, presence Presence, mark Mar
 	case !marked.clear():
 		return ReapDecision{Outcome: ReapWithheld, Lease: &current}, nil
 	}
-	next := r.changedHolder(nil, true)
+	next, err := r.changedHolder(nil, true)
+	if err != nil {
+		return ReapDecision{}, err
+	}
 	write, err := r.write(WriteReap, next)
 	if err != nil {
 		return ReapDecision{}, err

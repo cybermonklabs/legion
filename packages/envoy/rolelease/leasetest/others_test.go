@@ -68,8 +68,8 @@ func TestAFakeGenerationObjectReplacesOnlyTheCopyItRead(t *testing.T) {
 		if _, err := o.Replace(t.Context(), moved, rolelease.GenerationBody{Generation: 3, RecoveryID: "r", State: rolelease.GenerationMoving}); !errors.Is(err, rolelease.ErrLowerGeneration) {
 			t.Errorf("a replace that lowers the generation answered %v", err)
 		}
-		if _, err := o.Replace(t.Context(), moved, rolelease.GenerationBody{Generation: rolelease.MaxCounter + 1, RecoveryID: "r", State: rolelease.GenerationMoving}); !errors.Is(err, rolelease.ErrObjectRefused) {
-			t.Errorf("a replace above 2^53-1 answered %v", err)
+		if _, err := o.Replace(t.Context(), moved, rolelease.GenerationBody{Generation: 67108864, RecoveryID: "r", State: rolelease.GenerationMoving}); !errors.Is(err, rolelease.ErrObjectRefused) {
+			t.Errorf("a replace at generation 2^26 answered %v", err)
 		}
 		if _, err := o.Replace(t.Context(), moved, rolelease.GenerationBody{Generation: 5, State: rolelease.GenerationMoving}); !errors.Is(err, rolelease.ErrObjectRefused) {
 			t.Errorf("a replace with no recovery id answered %v", err)
@@ -173,24 +173,34 @@ func TestAFakeGenerationObjectHoldsOnlyTheBodiesThatTheRealObjectHolds(t *testin
 		}
 		longest := rolegeneration.MaxBodyBytes - len(shortest) + 1
 		text := func(s string) *string { return &s }
+		over := int64(67108864)
+		overU := uint64(67108864)
+		atMax := int64(67108863)
+		atMaxU := uint64(67108863)
 		for _, row := range []struct {
-			name     string
-			recovery string
-			stamp    *string
-			held     bool
+			name       string
+			generation int64
+			from       *int64
+			fromU      *uint64
+			recovery   string
+			stamp      *string
+			held       bool
 		}{
-			{"a body at the byte limit", strings.Repeat("r", longest), nil, true},
-			{"a body one byte over the limit", strings.Repeat("r", longest+1), nil, false},
-			{"a recovery id whose escapes pass the limit", strings.Repeat("<", longest/2), nil, false},
-			{"a stamp that passes the limit", "r", text(strings.Repeat("s", longest+2)), false},
-			{"a recovery id that is not UTF-8", "r\xff", nil, false},
-			{"a stamp that is not UTF-8", "r", text("s\xff"), false},
+			{"a body at the byte limit", 3, nil, nil, strings.Repeat("r", longest), nil, true},
+			{"a body one byte over the limit", 3, nil, nil, strings.Repeat("r", longest+1), nil, false},
+			{"a recovery id whose escapes pass the limit", 3, nil, nil, strings.Repeat("<", longest/2), nil, false},
+			{"a stamp that passes the limit", 3, nil, nil, "r", text(strings.Repeat("s", longest+2)), false},
+			{"a recovery id that is not UTF-8", 3, nil, nil, "r\xff", nil, false},
+			{"a stamp that is not UTF-8", 3, nil, nil, "r", text("s\xff"), false},
+			{"generation at 67108863", 67108863, &atMax, &atMaxU, "r", nil, true},
+			{"generation at 67108864", 67108864, nil, nil, "r", nil, false},
+			{"from at 67108864", 3, &over, &overU, "r", nil, false},
 		} {
-			_, refused := rolegeneration.Body{Generation: 3, RecoveryID: row.recovery, State: rolegeneration.Serving, Stamp: row.stamp}.Encode()
+			_, refused := rolegeneration.Body{Generation: row.generation, RecoveryID: row.recovery, State: rolegeneration.Serving, From: row.from, Stamp: row.stamp}.Encode()
 			if (refused == nil) != row.held {
 				t.Fatalf("%s: the real object's body encodes with %v, want held %t", row.name, refused, row.held)
 			}
-			body := rolelease.GenerationBody{Generation: 3, RecoveryID: row.recovery, State: rolelease.GenerationServing, Stamp: row.stamp}
+			body := rolelease.GenerationBody{Generation: uint64(row.generation), RecoveryID: row.recovery, State: rolelease.GenerationServing, From: row.fromU, Stamp: row.stamp}
 			var want error
 			if !row.held {
 				want = rolelease.ErrObjectRefused

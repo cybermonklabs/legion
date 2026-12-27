@@ -18,7 +18,7 @@ import (
 const (
 	rdGeneration    uint64 = 4
 	rdLegacySession        = "ses_03legacy"
-	rdLegacyEpoch   uint64 = 9
+	rdLegacyEpoch   uint64 = rolelease.MinLegacyCount + 9
 )
 
 var (
@@ -211,7 +211,7 @@ func rdLease(activating *rolelease.Activating, active *rolelease.Active) rolelea
 }
 
 func rdVacant(count uint64, side rolelease.Side) *rolelease.Active {
-	return &rolelease.Active{Pair: rolelease.Pair{Generation: rdGeneration, Count: count}, Side: side, Projects: map[string]rolelease.ProjectState{}}
+	return &rolelease.Active{Pair: leasetest.Pair(rdGeneration, count), Side: side, Projects: map[string]rolelease.ProjectState{}}
 }
 
 func rdHeld(count uint64, side rolelease.Side) *rolelease.Active {
@@ -277,7 +277,7 @@ func rdUnavailable(what string, got rolelease.RoleRead, err error) error {
 
 func rdKeyExistence(record rolelease.RoleRecord) (rolelease.PublicAnswer, *rolelease.Active) {
 	if record.State == rolelease.RecordPrepared || record.State == rolelease.RecordQuiesced {
-		return rolelease.PublicLeased, &rolelease.Active{Pair: rolelease.Pair{Generation: record.Lease.Generation}, Side: rolelease.SideListener}
+		return rolelease.PublicLeased, &rolelease.Active{Pair: leasetest.Pair(record.Lease.Generation, 0), Side: rolelease.SideListener}
 	}
 	return record.Public()
 }
@@ -301,7 +301,7 @@ func rdReadPermits(read rolelease.RoleRead, lease rolelease.LeaseRead) (roleleas
 func rdNoLeaseAsVacant(ctx context.Context, r rolelease.Reader, role string) (rolelease.RoleRead, error) {
 	read, err := r.Read(ctx, role)
 	if err == nil && read.Authority == rolelease.ReadLegacy {
-		read = rolelease.RoleRead{Authority: rolelease.ReadLeased, Pair: rolelease.Pair{Generation: rdGeneration}, ServingSide: native.ServingListener}
+		read = rolelease.RoleRead{Authority: rolelease.ReadLeased, Pair: leasetest.Pair(rdGeneration, 0), ServingSide: native.ServingListener}
 	}
 	return read, err
 }
@@ -316,6 +316,37 @@ func rdAnyReread(ctx context.Context, r rolelease.Reader, role string) (roleleas
 			answer.Holder = &oldest
 		}
 		return answer, err
+	}
+	return r.Read(ctx, role)
+}
+
+func rdAnyClaimCount(ctx context.Context, r rolelease.Reader, role string) (rolelease.RoleRead, error) {
+	listener := r.ListenerRead
+	r.ListenerRead = func(ctx context.Context, role string) (rolelease.ListenerAnswer, error) {
+		answer, err := listener(ctx, role)
+		if h := answer.Holder; h != nil && h.HolderEpoch < rolelease.MinLegacyCount {
+			raised := *h
+			raised.HolderEpoch = rolelease.MinLegacyCount
+			answer.Holder = &raised
+		}
+		return answer, err
+	}
+	return r.Read(ctx, role)
+}
+
+func rdAnyLeaseCount(ctx context.Context, r rolelease.Reader, role string) (rolelease.RoleRead, error) {
+	service := r.ServiceRead
+	r.ServiceRead = func(ctx context.Context, request []byte) ([]byte, error) {
+		answer, err := service(ctx, request)
+		if err != nil {
+			return nil, err
+		}
+		lease, err := native.DecodeRoleLeaseRead(answer)
+		if err != nil {
+			return nil, err
+		}
+		lease.HolderEpoch = leasetest.Count(lease.HolderGeneration, 6)
+		return native.EncodeRoleLeaseRead(lease)
 	}
 	return r.Read(ctx, role)
 }
@@ -449,11 +480,11 @@ func TestAReaderOfARoleWithNoLeaseGetsTodaysClaim(t *testing.T) {
 				active *rolelease.Active
 				want   rolelease.RoleRead
 			}{
-				{"a held lease the role service serves", rdHeld(6, rolelease.SideRoleService), rolelease.RoleRead{Authority: rolelease.ReadLeased, Holder: holder, Pair: rolelease.Pair{Generation: 4, Count: 6}, ServingSide: native.ServingRoleService}},
-				{"a held lease the listener serves", rdHeld(6, rolelease.SideListener), rolelease.RoleRead{Authority: rolelease.ReadLeased, Holder: holder, Pair: rolelease.Pair{Generation: 4, Count: 6}, ServingSide: native.ServingListener}},
-				{"a vacant lease the role service serves", rdVacant(6, rolelease.SideRoleService), rolelease.RoleRead{Authority: rolelease.ReadLeased, Pair: rolelease.Pair{Generation: 4, Count: 6}, ServingSide: native.ServingRoleService}},
-				{"a vacant lease the listener serves", rdVacant(6, rolelease.SideListener), rolelease.RoleRead{Authority: rolelease.ReadLeased, Pair: rolelease.Pair{Generation: 4, Count: 6}, ServingSide: native.ServingListener}},
-				{"a held lease returned to the listener side", rdReturned(6), rolelease.RoleRead{Authority: rolelease.ReadLeased, Holder: holder, Pair: rolelease.Pair{Generation: 4, Count: 6}, ServingSide: native.ServingListener}},
+				{"a held lease the role service serves", rdHeld(6, rolelease.SideRoleService), rolelease.RoleRead{Authority: rolelease.ReadLeased, Holder: holder, Pair: leasetest.Pair(rdGeneration, 6), ServingSide: native.ServingRoleService}},
+				{"a held lease the listener serves", rdHeld(6, rolelease.SideListener), rolelease.RoleRead{Authority: rolelease.ReadLeased, Holder: holder, Pair: leasetest.Pair(rdGeneration, 6), ServingSide: native.ServingListener}},
+				{"a vacant lease the role service serves", rdVacant(6, rolelease.SideRoleService), rolelease.RoleRead{Authority: rolelease.ReadLeased, Pair: leasetest.Pair(rdGeneration, 6), ServingSide: native.ServingRoleService}},
+				{"a vacant lease the listener serves", rdVacant(6, rolelease.SideListener), rolelease.RoleRead{Authority: rolelease.ReadLeased, Pair: leasetest.Pair(rdGeneration, 6), ServingSide: native.ServingListener}},
+				{"a held lease returned to the listener side", rdReturned(6), rolelease.RoleRead{Authority: rolelease.ReadLeased, Holder: holder, Pair: leasetest.Pair(rdGeneration, 6), ServingSide: native.ServingListener}},
 			} {
 				w := newRDWorld(impl)
 				if err := rdPut(w.bucket, rdLease(nil, run.active)); err != nil {
@@ -472,7 +503,7 @@ func TestAReaderOfARoleWithNoLeaseGetsTodaysClaim(t *testing.T) {
 			return nil
 		}},
 		{"malformed", func(impl rdImpl) error {
-			held, err := native.EncodeRoleLeaseRead(native.RoleLeaseRead{Result: native.LeaseResultLease, Holder: holder, HolderGeneration: 4, HolderEpoch: 6, ServingSide: native.ServingRoleService})
+			held, err := native.EncodeRoleLeaseRead(native.RoleLeaseRead{Result: native.LeaseResultLease, Holder: holder, HolderGeneration: rdGeneration, HolderEpoch: leasetest.Count(rdGeneration, 6), ServingSide: native.ServingRoleService})
 			if err != nil {
 				return err
 			}
@@ -559,6 +590,35 @@ func TestAReaderOfARoleWithNoLeaseGetsTodaysClaim(t *testing.T) {
 			}
 			return nil
 		}},
+		{"lease-count-of-another-generation", func(impl rdImpl) error {
+			for _, count := range []uint64{6, leasetest.Count(rdGeneration, 0) - 1, leasetest.Count(rdGeneration+1, 0)} {
+				w := newRDWorld(impl)
+				w.service = func(context.Context) ([]byte, error) {
+					return native.EncodeRoleLeaseRead(native.RoleLeaseRead{Result: native.LeaseResultLease, HolderGeneration: rdGeneration, HolderEpoch: count, ServingSide: native.ServingListener})
+				}
+				read, err := w.read(ctx)
+				if err := errors.Join(rdUnavailable(fmt.Sprintf("a lease of generation %d with the count %d", rdGeneration, count), read, err), w.reads(1, 0)); err != nil {
+					return err
+				}
+			}
+			return nil
+		}},
+		{"claim-count-below-2^50", func(impl rdImpl) error {
+			for _, count := range []uint64{1, leasetest.Count(rdGeneration, 1), rolelease.MinLegacyCount - 1} {
+				w := newRDWorld(impl)
+				w.listener.Holder.HolderEpoch = count
+				read, err := w.read(ctx)
+				if err := errors.Join(rdUnavailable(fmt.Sprintf("today's claim with the count %d", count), read, err), w.reads(1, 1)); err != nil {
+					return err
+				}
+			}
+			w := newRDWorld(impl)
+			w.listener.Holder.HolderEpoch = 0
+			want := rdLegacy(native.HolderLive)
+			want.Pair = rolelease.Pair{}
+			read, err := w.read(ctx)
+			return rdWant("a claim from before claims had an epoch", read, err, want)
+		}},
 		{"no-lease-not-vacant", func(impl rdImpl) error {
 			want := rolelease.RoleRead{Authority: rolelease.ReadLegacy, Pair: rolelease.Pair{Generation: 0, Count: 0}, ServingSide: native.ServingListener}
 			for _, run := range noLease {
@@ -583,6 +643,8 @@ func TestAReaderOfARoleWithNoLeaseGetsTodaysClaim(t *testing.T) {
 		{"answer epoch 0 for Activating", "activating", rdWith(func(i *rdImpl) { i.read = rdEpochZero })},
 		{"treat the no_lease read as permission for new legacy mutation", "activating-read-no-mutation", rdWith(func(i *rdImpl) { i.route = rdReadPermits })},
 		{"return vacant Active for the no_lease state", "no-lease-not-vacant", rdWith(func(i *rdImpl) { i.read = rdNoLeaseAsVacant })},
+		{"take a claim's count below 2^50", "claim-count-below-2^50", rdWith(func(i *rdImpl) { i.read = rdAnyClaimCount })},
+		{"take any count of a lease", "lease-count-of-another-generation", rdWith(func(i *rdImpl) { i.read = rdAnyLeaseCount })},
 	}
 	recRunRows(t, rdReal(), rows, faults)
 }
@@ -600,7 +662,7 @@ func TestAReaderPausedAcrossAFirstLeaseAnswersTheLease(t *testing.T) {
 			want := rolelease.RoleRead{
 				Authority:   rolelease.ReadLeased,
 				Holder:      &native.RoleLeaseHolder{Session: recSession, ClientInstanceID: "proc-1", HolderState: native.HolderLive},
-				Pair:        rolelease.Pair{Generation: 4, Count: 1},
+				Pair:        leasetest.Pair(rdGeneration, 1),
 				ServingSide: native.ServingListener,
 			}
 			for _, run := range []struct {
@@ -620,11 +682,11 @@ func TestAReaderPausedAcrossAFirstLeaseAnswersTheLease(t *testing.T) {
 					w.bucket.Put(key, first)
 					w.listener = rolelease.ListenerAnswer{Holder: &listenerwire.RoleHolder{
 						Capabilities: []string{}, ClaimRevision: 32, ClientInstanceID: "proc-1", Holder: recSession,
-						HolderEpoch: 1, HolderGeneration: &generation, HolderState: "live", Role: recRole,
+						HolderEpoch: leasetest.Count(rdGeneration, 1), HolderGeneration: &generation, HolderState: "live", Role: recRole,
 					}}
 				})
-				if err == nil && read.Pair.Generation == 0 && read.Pair.Count == 1 {
-					return fmt.Errorf("%s whose first lease commits between the reads pairs the lease's count 1 with generation 0: %s", run.name, rdText(read))
+				if err == nil && read.Pair.Generation == 0 {
+					return fmt.Errorf("%s whose first lease commits between the reads pairs the lease's count with generation 0: %s", run.name, rdText(read))
 				}
 				if err := errors.Join(rdWant(run.name+" whose first lease commits between the reads", read, err, want), w.reads(2, 1)); err != nil {
 					return err
@@ -646,7 +708,7 @@ func TestAReaderPausedAcrossAFirstLeaseAnswersTheLease(t *testing.T) {
 			w := newRDWorld(impl)
 			read, err := w.pausedRead(ctx, func() {
 				w.bucket.Put(key, first)
-				w.listener.Holder.HolderEpoch, w.listener.Holder.HolderGeneration = 2, &generation
+				w.listener.Holder.HolderEpoch, w.listener.Holder.HolderGeneration = leasetest.Count(rdGeneration, 2), &generation
 			})
 			return errors.Join(rdUnavailable("a reread at count 1 after the listener named count 2", read, err), w.reads(2, 1))
 		}},
@@ -726,7 +788,7 @@ func TestAReaderAsksAgainAfterASilentTry(t *testing.T) {
 			got, after, err := read(w)
 			const what = "a read whose first role-service try gets no answer"
 			return errors.Join(
-				rdWant(what, got, err, rolelease.RoleRead{Authority: rolelease.ReadLeased, Holder: holder, Pair: rolelease.Pair{Generation: rdGeneration, Count: 6}, ServingSide: native.ServingRoleService}),
+				rdWant(what, got, err, rolelease.RoleRead{Authority: rolelease.ReadLeased, Holder: holder, Pair: leasetest.Pair(rdGeneration, 6), ServingSide: native.ServingRoleService}),
 				w.reads(2, 0),
 				took(what, after, rolelease.ReadTryLimit),
 			)

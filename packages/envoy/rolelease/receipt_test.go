@@ -216,7 +216,7 @@ func s2Run(impl s2Impl, held bool, run func(ctx context.Context, w *s2World) err
 
 func s2Lease(held bool) rolelease.Lease {
 	a := &rolelease.Active{
-		Pair: rolelease.Pair{Generation: s3Gen, Count: 1}, Side: rolelease.SideRoleService,
+		Pair: leasetest.Pair(s3Gen, 1), Side: rolelease.SideRoleService,
 		Projects: map[string]rolelease.ProjectState{recProject: {StreamID: s3MailboxStream}, s2Bravo: {StreamID: s3MailboxStream}},
 	}
 	if held {
@@ -1244,7 +1244,7 @@ func TestOldHolderReceiptCannotMoveRoleLeasePosition(t *testing.T) {
 					return err
 				}
 				stale := req
-				stale.Pair.Count = 0
+				stale.Pair.Count--
 				before := w.leases.LastSequence()
 				d, err := w.receipt(ctx, stale, false)
 				if err != nil {

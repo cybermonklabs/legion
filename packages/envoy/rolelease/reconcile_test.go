@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/rolelease"
+	"github.com/sjawhar/envoy/rolelease/leasetest"
 )
 
 const (
@@ -707,7 +708,7 @@ func rcDebtUnderLease(impl rcImpl) error {
 					continue
 				}
 				lease, held := w.lease(), s2Lease(true).Active
-				lease.Active.Holder, lease.Active.Side, lease.Active.Pair.Count = held.Holder, held.Side, held.Pair.Count
+				lease.Active.Holder, lease.Active.Side, lease.Active.Pair = held.Holder, held.Side, leasetest.Pair(w.gen, 1)
 				w.put(lease)
 				if err := w.receive(ctx, s2Msg{key: w.byPub["key-a"], pub: "key-a", project: recProject, seq: copy.Sequence, copy: copy}); err != nil {
 					return err

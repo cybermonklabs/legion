@@ -69,8 +69,10 @@ func noWriterEvidence() rolelease.Quiesced {
 	}
 }
 
-func actClaimHolder() *rolelease.ClaimHolder {
-	return &rolelease.ClaimHolder{Session: recSession, ClientInstanceID: "proc-1"}
+func actClaimHolder(generation uint64) *rolelease.ClaimHolder {
+	return &rolelease.ClaimHolder{
+		Session: recSession, ClientInstanceID: "proc-1", Pair: rolelease.Pair{Generation: generation - 1, Count: rolelease.MinLegacyCount + 7},
+	}
 }
 
 func actHolder() *rolelease.Holder {
@@ -242,7 +244,7 @@ func (w *actWorld) endOperation(id, key string) error {
 }
 
 func (w *actWorld) commitRequest(d actDecisions, id string, mover rolelease.Mover) rolelease.CommitRequest {
-	record, claim := w.record(d), rolelease.ClaimSnapshot{Holder: actClaimHolder()}
+	record, claim := w.record(d), rolelease.ClaimSnapshot{Holder: actClaimHolder(w.gen)}
 	var scan rolelease.MoveScan
 	if a := record.Lease.Activating; a != nil && a.Quiesced != nil {
 		claim.Base, scan = a.Quiesced.LegacyBase, scanOver(*a.Quiesced)
@@ -661,7 +663,7 @@ func TestActivationCommitAndAbortHaveOneWinner(t *testing.T) {
 						return err
 					}
 					request := w.commitRequest(d, recActivation, rolelease.MoverOperator)
-					request.Claim.Holder = actClaimHolder()
+					request.Claim.Holder = actClaimHolder(w.gen)
 					committed, err := d.commit(w.b, request)
 					if err != nil {
 						return err

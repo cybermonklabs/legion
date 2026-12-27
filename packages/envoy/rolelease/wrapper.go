@@ -75,12 +75,13 @@ const WrapperRoleMaxBytes = native.SubjectMaxBytes - len(native.RoleMailboxPrefi
 // of send that holds a topic.
 func StoredRoleWrapperMaxBytes(publicationIDBytes, identityBytes int) int {
 	const (
-		kindMax    = len(CallerDaemon)
-		routeMax   = len(RouteListener)
-		stateMax   = len(HolderUnresponsive)
-		projectMax = 10
-		counterMax = len("9007199254740991")
-		timeMax    = len(recordTimeLayout)
+		kindMax       = len(CallerDaemon)
+		routeMax      = len(RouteListener)
+		stateMax      = len(HolderUnresponsive)
+		projectMax    = 10
+		generationMax = len("67108863")
+		counterMax    = len("9007199254740991")
+		timeMax       = len(recordTimeLayout)
 	)
 	caller := len(`,"caller":{"kind":"`) + kindMax + len(`","identity":"`) + 2*identityBytes +
 		len(`","session":"`) + native.NativeSessionIDMaxBytes + len(`"}`)
@@ -96,7 +97,7 @@ func StoredRoleWrapperMaxBytes(publicationIDBytes, identityBytes int) int {
 		len(`","holder":{"session":"`) + native.NativeSessionIDMaxBytes +
 		len(`","process":"`) + 2*native.PresenceClientInstanceIDMaxBytes +
 		len(`","holder_state":"`) + stateMax +
-		len(`","holder_generation":`) + counterMax + len(`,"holder_epoch":`) + counterMax + len(`}}`) +
+		len(`","holder_generation":`) + generationMax + len(`,"holder_epoch":`) + counterMax + len(`}}`) +
 		len(`}`)
 	return len(storedCopyOpen) + len(storedCopyRecovery) + recovery + len(storedCopyClose)
 }

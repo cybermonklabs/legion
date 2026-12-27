@@ -20,10 +20,10 @@ func stampFixtures() []stampFixture {
 	return []stampFixture{
 		{"a moving stamp", rolelease.StampKey, rolelease.MovingStamp(7, "1735030800123456", testStreams)},
 		{"a serving stamp", rolelease.StampKey, rolelease.ServingStamp(7, "1735030800123456", leaseNonce, testStreams)},
-		{"the largest stamp", rolelease.StampKey, rolelease.ServingStamp(rolelease.MaxCounter, strings.Repeat("t", rolelease.MaxStampTokenBytes), leaseNonce, testStreams)},
+		{"the largest stamp", rolelease.StampKey, rolelease.ServingStamp(rolelease.MaxGeneration, strings.Repeat("t", rolelease.MaxStampTokenBytes), leaseNonce, testStreams)},
 		{"a complete key of a move with no source", "complete.7", rolelease.Complete{Generation: 7, From: 0, StreamID: leaseStream, MailboxStreamID: s3MailboxStream}},
 		{"a complete key of a move from generation 6", "complete.7", rolelease.Complete{Generation: 7, From: 6, StreamID: leaseStream, MailboxStreamID: s3MailboxStream}},
-		{"the largest complete value", "complete.9007199254740991", rolelease.Complete{Generation: rolelease.MaxCounter, From: rolelease.MaxCounter - 1, StreamID: leaseStream, MailboxStreamID: s3MailboxStream}},
+		{"the largest complete value", "complete.67108863", rolelease.Complete{Generation: rolelease.MaxGeneration, From: rolelease.MaxGeneration - 1, StreamID: leaseStream, MailboxStreamID: s3MailboxStream}},
 	}
 }
 
@@ -75,7 +75,7 @@ func generatedStampVectors(t testing.TB) leaseVectorFile {
 		{"a stamp with an empty token", rolelease.StampKey, `"moving:7:` + ids},
 		{"a stamp of generation 0", rolelease.StampKey, `"moving:0:12` + ids},
 		{"a stamp whose generation has a leading zero", rolelease.StampKey, `"moving:07:12` + ids},
-		{"a stamp whose generation is above 2^53-1", rolelease.StampKey, `"moving:9007199254740992:12` + ids},
+		{"a stamp whose generation is above 2^26-1", rolelease.StampKey, `"moving:67108864:12` + ids},
 		{"a moving stamp with a nonce", rolelease.StampKey, `"moving:7:12:` + leaseNonce + ids},
 		{"a serving stamp with no nonce", rolelease.StampKey, `"serving:7:12` + ids},
 		{"a serving stamp with a short nonce", rolelease.StampKey, `"serving:7:12:0f1e` + ids},
@@ -96,7 +96,8 @@ func generatedStampVectors(t testing.TB) leaseVectorFile {
 		{"a complete value of another generation than its key", "complete.7", `{"generation":8,"from":3` + stream},
 		{"a complete value whose from is its generation", "complete.7", `{"generation":7,"from":7` + stream},
 		{"a complete value whose from is above its generation", "complete.7", `{"generation":7,"from":9` + stream},
-		{"a complete value whose from is above 2^53-1", "complete.7", `{"generation":7,"from":9007199254740992` + stream},
+		{"a complete value whose from is above 2^26-1", "complete.7", `{"generation":7,"from":67108864` + stream},
+		{"a complete value whose generation is above 2^26-1", "complete.7", `{"generation":67108864,"from":3` + stream},
 		{"a complete value with a negative from", "complete.7", `{"generation":7,"from":-1` + stream},
 		{"a complete value with an unknown member", "complete.7", `{"generation":7,"from":3,"x_unknown":1` + stream},
 		{"a complete value with a repeated member", "complete.7", `{"generation":7,"from":3,"from":3` + stream},
@@ -113,7 +114,7 @@ func generatedStampVectors(t testing.TB) leaseVectorFile {
 	largestStamp := encodeStampFixture(t, stampFixtures()[2])
 	largestComplete := encodeStampFixture(t, stampFixtures()[5])
 	file.Sizes = []leaseSize{{Name: "the largest stamp", Bytes: len(largestStamp)}, {Name: "the largest complete value", Bytes: len(largestComplete)}}
-	file.LongestKeys = []leaseVector{{Name: "stamp", Key: rolelease.StampKey}, {Name: "longest complete key", Key: "complete.9007199254740991"}}
+	file.LongestKeys = []leaseVector{{Name: "stamp", Key: rolelease.StampKey}, {Name: "longest complete key", Key: "complete.67108863"}}
 	return file
 }
 
@@ -157,7 +158,7 @@ func TestStampAndCompleteValuesRoundTripAndRefuseMalformedValues(t *testing.T) {
 			t.Errorf("a moving stamp's text is %q", got)
 		}
 		longest := "lease-bucket:" + stampFixtures()[2].value.(rolelease.Stamp).String() + ":" + strings.Repeat("t", rolelease.MaxStampTokenBytes)
-		if len(longest) != 266 || len(longest) > rolelease.MaxRecoveryIDBytes {
+		if len(longest) != 258 || len(longest) > rolelease.MaxRecoveryIDBytes {
 			t.Errorf("the longest recovery id of a start's raise is %d bytes, and a lease names at most %d", len(longest), rolelease.MaxRecoveryIDBytes)
 		}
 		if _, err := rolelease.DecodeStamp("complete.7", encodeStampFixture(t, stampFixtures()[0])); !errors.Is(err, rolelease.ErrMalformed) {

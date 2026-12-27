@@ -15,7 +15,7 @@ const maxBodyBytes = 64 << 10
 
 // GenerationObject is the in-memory fake of rolelease.Object with the semantics of
 // rolegeneration's object: Replace is a compare-and-set on the token of the copy read, refuses a
-// lower generation and refuses a body that the object cannot hold, a generation above 2^53-1, a text
+// lower generation and refuses a body that the object cannot hold, a generation above 2^26-1, a text
 // that is not UTF-8 and an encoding over 64 KiB among them. Each write takes a new token, and no
 // token is given twice. It records each call of Read and Replace, and can lose a Replace's answer. It
 // also serves the states that the protocol does not write: a missing object, an unreadable one, a
@@ -167,14 +167,14 @@ type bodyWire struct {
 
 func checkBody(b rolelease.GenerationBody) error {
 	switch {
-	case b.Generation < 1 || b.Generation > rolelease.MaxCounter:
-		return fmt.Errorf("%w: generation %d is not from 1 to 2^53-1", rolelease.ErrObjectRefused, b.Generation)
+	case b.Generation < 1 || b.Generation > rolelease.MaxGeneration:
+		return fmt.Errorf("%w: generation %d is not from 1 to 2^26-1", rolelease.ErrObjectRefused, b.Generation)
 	case b.RecoveryID == "":
 		return fmt.Errorf("%w: the recovery id is empty", rolelease.ErrObjectRefused)
 	case b.State != rolelease.GenerationMoving && b.State != rolelease.GenerationServing:
 		return fmt.Errorf("%w: the state %q is neither moving nor serving", rolelease.ErrObjectRefused, b.State)
-	case b.From != nil && *b.From > rolelease.MaxCounter:
-		return fmt.Errorf("%w: from %d is above 2^53-1", rolelease.ErrObjectRefused, *b.From)
+	case b.From != nil && *b.From > rolelease.MaxGeneration:
+		return fmt.Errorf("%w: from %d is above 2^26-1", rolelease.ErrObjectRefused, *b.From)
 	case !utf8.ValidString(b.RecoveryID) || b.Stamp != nil && !utf8.ValidString(*b.Stamp):
 		return fmt.Errorf("%w: the recovery id or the stamp is not UTF-8", rolelease.ErrObjectRefused)
 	}

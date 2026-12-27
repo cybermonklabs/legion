@@ -13,8 +13,8 @@
     },
     {
       "name": "largest",
-      "key": "markers.9007199254740991",
-      "value": "{\"kind\":\"marker_collection_checkpoint\",\"version\":1,\"bucket\":\"envoy_role_leases\",\"generation\":9007199254740991,\"stream_id\":\"0123456789abcdef0123456789abcdef\",\"stream_created\":\"2026-12-24T17:33:01.762298000Z\",\"frontier\":9007199254740991}"
+      "key": "markers.67108863",
+      "value": "{\"kind\":\"marker_collection_checkpoint\",\"version\":1,\"bucket\":\"envoy_role_leases\",\"generation\":67108863,\"stream_id\":\"0123456789abcdef0123456789abcdef\",\"stream_created\":\"2026-12-24T17:33:01.762298000Z\",\"frontier\":9007199254740991}"
     }
   ],
   "malformed": [
@@ -131,10 +131,10 @@
   ],
   "largest_value": {
     "name": "largest",
-    "bytes": 235
+    "bytes": 227
   },
   "longest_key": {
     "name": "largest",
-    "bytes": 24
+    "bytes": 16
   }
 }

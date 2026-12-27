@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/rolelease"
+	"github.com/sjawhar/envoy/rolelease/leasetest"
 )
 
 const (
@@ -75,7 +76,7 @@ func decidedSends() []sendForm {
 	refused := storedSend()
 	refused.State, refused.WakePending, refused.WakeID = rolelease.SendSettled, false, ""
 	refused.Source = &rolelease.NoticeSource{EventID: "e-2", Source: "dispatch", Naming: contracts.NoticeNaming{Form: contracts.NoticeNamingDispatchEvent}}
-	refused.Decision = &rolelease.SendDecision{Reason: rolelease.NoticeRefused, Nonce: leaseNonce, Refusal: &rolelease.RefusalFacts{Reason: "not_mine", Holder: recSession, Pair: rolelease.Pair{Generation: 3}}}
+	refused.Decision = &rolelease.SendDecision{Reason: rolelease.NoticeRefused, Nonce: leaseNonce, Refusal: &rolelease.RefusalFacts{Reason: "not_mine", Holder: recSession, Pair: leasetest.Pair(3, 1)}}
 	holderless := refused
 	holderless.Copy = &rolelease.StoredCopy{StreamID: recStream, Sequence: 93, StoredAt: recAt(time.Second)}
 	holderless.Decision = &rolelease.SendDecision{Reason: rolelease.NoticeRefused, Nonce: leaseNonce, Refusal: &rolelease.RefusalFacts{}, Owed: true}
@@ -678,7 +679,8 @@ func TestLegacyActionCreationTimeAndDecisionCodecsAreStrict(t *testing.T) {
 		admissions.malformed("holder-with-no-count", formKeys["canonical-accepting-with-answer"], string(recSet(t, forms["canonical-accepting-with-answer"], "send.answer.holder.holder_epoch", recDelete)))
 		admissions.malformed("holder-with-no-generation", formKeys["canonical-accepting-with-answer"], string(recSet(t, forms["canonical-accepting-with-answer"], "send.answer.holder.holder_generation", recDelete)))
 		admissions.malformed("holder-of-generation-0", formKeys["canonical-accepting-with-answer"], string(recSet(t, forms["canonical-accepting-with-answer"], "send.answer.holder.holder_generation", 0)))
-		admissions.malformed("holder-count-above-2^53-1", formKeys["canonical-accepting-with-answer"], string(recSet(t, forms["canonical-accepting-with-answer"], "send.answer.holder.holder_epoch", 9007199254740992)))
+		admissions.malformed("holder-count-below-its-generations-range", formKeys["canonical-accepting-with-answer"], string(recSet(t, forms["canonical-accepting-with-answer"], "send.answer.holder.holder_epoch", leasetest.Count(3, 0)-1)))
+		admissions.malformed("holder-count-above-its-generations-range", formKeys["canonical-accepting-with-answer"], string(recSet(t, forms["canonical-accepting-with-answer"], "send.answer.holder.holder_epoch", leasetest.Count(4, 0))))
 		admissions.malformed("too-large-with-a-holder", formKeys["refusal-too-large"], string(recSet(t, forms["refusal-too-large"], "send.answer.holder", map[string]any{"session": recSession, "process": "", "holder_state": "stopped"})))
 		admissions.malformed("converted-canonical-record", formKeys["canonical-accepting-with-answer"], string(recSet(t, forms["canonical-accepting-with-answer"], "send.converted", true)))
 		admissions.malformed("not-converted-with-no-answer", formKeys["legacy-forward-open"], string(recSet(t, forms["legacy-forward-open"], "send.converted", false)))
@@ -794,8 +796,8 @@ func TestLegacyActionCreationTimeAndDecisionCodecsAreStrict(t *testing.T) {
 		indexValue, err := rolelease.EncodeIndexEntry(indexKey, rolelease.IndexEntry{Admission: key})
 		indexes := recVectors{Kind: rolelease.KindIndex}
 		indexes.valid("project-role", indexKey, indexValue, err)
-		bareKey := rolelease.IndexKey(rolelease.MaxCounter, "legion-infra-reviewer", "_", rolelease.MaxCounter)
-		bareValue, err := rolelease.EncodeIndexEntry(bareKey, rolelease.IndexEntry{Admission: rolelease.AdmissionKey(rolelease.MaxCounter, recIDHash)})
+		bareKey := rolelease.IndexKey(rolelease.MaxGeneration, "legion-infra-reviewer", "_", rolelease.MaxCounter)
+		bareValue, err := rolelease.EncodeIndexEntry(bareKey, rolelease.IndexEntry{Admission: rolelease.AdmissionKey(rolelease.MaxGeneration, recIDHash)})
 		indexes.valid("bare-role-largest", bareKey, bareValue, err)
 		indexes.malformed("admission-of-another-generation", indexKey, string(recSet(t, indexValue, "admission", rolelease.AdmissionKey(4, recIDHash))))
 		indexes.malformed("no-admission-key", indexKey, string(recSet(t, indexValue, "admission", "lease.3.INFRA.reviewer")))

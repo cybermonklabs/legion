@@ -488,7 +488,7 @@ func putStamp(t testing.TB, b *leasetest.Bucket, s rolelease.Stamp) {
 
 func heldActive(generation, count uint64, handled uint64) *rolelease.Active {
 	a := vacantActive(generation)
-	a.Pair.Count = count
+	a.Pair = leasetest.Pair(generation, count)
 	a.Holder = actHolder()
 	a.Holder.ClaimedAt = rolelease.RecordTime(recAt(-time.Hour))
 	a.Projects = map[string]rolelease.ProjectState{recProject: {Handled: handled, Floor: handled, StreamID: recStream}}
@@ -540,7 +540,10 @@ func highestOtherGeneration(t testing.TB, b *leasetest.Bucket, generation uint64
 }
 
 func atGeneration(a *rolelease.Active, generation uint64) *rolelease.Active {
-	a.Pair.Generation = generation
+	a.Pair = leasetest.Pair(generation, 0)
+	if a.Holder != nil {
+		a.Pair = leasetest.Pair(generation, 1)
+	}
 	for _, state := range a.Projects {
 		if state.Owner != nil {
 			state.Owner.Pair = a.Pair
@@ -550,7 +553,7 @@ func atGeneration(a *rolelease.Active, generation uint64) *rolelease.Active {
 }
 
 func fullActive(generation uint64) *rolelease.Active {
-	pair := rolelease.Pair{Generation: generation, Count: 41}
+	pair := leasetest.Pair(generation, 41)
 	return &rolelease.Active{
 		Holder: &rolelease.Holder{
 			Session: recSession, ClientInstanceID: "proc-1", LivePushContext: keyHash64,
@@ -570,7 +573,7 @@ func fullActive(generation uint64) *rolelease.Active {
 				Retention: &rolelease.RetentionDescriptor{From: 400, Through: 480, StreamID: leaseStream, RangeID: leaseRange(recProject, "reviewer", 400, 480)},
 			},
 			"OTHER": {Handled: 3, StreamID: leaseStream, Pending: &rolelease.PendingSlot{Refusal: &rolelease.PendingRefusal{
-				PublicationID: "pub-9", Digest: recDigest, IDHash: recDigest, StreamID: leaseStream, Subject: leaseMailbox("OTHER", "reviewer"), Sequence: 4, Reason: "not for this holder", Nonce: leaseNonce, Holder: "ses-earlier", Pair: rolelease.Pair{Generation: generation - 1, Count: 40},
+				PublicationID: "pub-9", Digest: recDigest, IDHash: recDigest, StreamID: leaseStream, Subject: leaseMailbox("OTHER", "reviewer"), Sequence: 4, Reason: "not for this holder", Nonce: leaseNonce, Holder: "ses-earlier", Pair: leasetest.Pair(generation-1, 40),
 			}}},
 		},
 	}
@@ -649,8 +652,8 @@ func TestGenerationMoveHandlesLeaseVariants(t *testing.T) {
 			for _, role := range []string{recRole, "INFRA.author"} {
 				source, _ := leaseAt(t, w.b, from, role)
 				copied, ok := leaseAt(t, w.b, to, role)
-				if !ok || copied.Active.Pair != (rolelease.Pair{Generation: to, Count: source.Active.Pair.Count}) {
-					return fmt.Errorf("the move carries %s at pair %+v, want generation %d with the count %d kept", role, copied.Active.Pair, to, source.Active.Pair.Count)
+				if !ok || copied.Active.Pair != leasetest.Pair(to, 1) {
+					return fmt.Errorf("the move carries %s at pair %+v, want the first pair of a held lease in generation %d", role, copied.Active.Pair, to)
 				}
 				if want := atGeneration(source.Active, to); !reflect.DeepEqual(copied.Active, want) {
 					return fmt.Errorf("the move carries %s as %+v, want its Active value %+v at generation %d", role, copied.Active, want, to)
@@ -1214,7 +1217,7 @@ func TestRoleLeaseGenerationOrdersRestoreAndEmptyRecreation(t *testing.T) {
 			if highest := highestOtherGeneration(t, b, h.copy.Body.Generation); highest >= h.copy.Body.Generation {
 				return fmt.Errorf("epoch order: the move serves generation %d while a key names %d", h.copy.Body.Generation, highest)
 			}
-			if lease, ok := leaseAt(t, b, 8, recRole); !ok || lease.Active.Pair != (rolelease.Pair{Generation: 8, Count: 3}) {
+			if lease, ok := leaseAt(t, b, 8, recRole); !ok || lease.Active.Pair != leasetest.Pair(8, 1) {
 				return fmt.Errorf("the move to 8 carries %+v", lease.Active)
 			}
 

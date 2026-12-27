@@ -101,6 +101,7 @@ func TestRolesGenerationCommandRequiresObject(t *testing.T) {
 		{"advance", []string{"--recovery-id", aRecoveryID}, "--object"},
 		{"advance", []string{"--object", anObject}, "--recovery-id"},
 		{"show", []string{"--object", notAnObject}, "--object"},
+		{"advance", []string{"--object", anObject, "--recovery-id", aRecoveryID, "--create-at", "67108864"}, "--create-at"},
 	} {
 		line := strings.Join(append([]string{c.sub}, c.args...), " ")
 		stdout, stderr, code := runRoles(t, append([]string{"roles", "generation", c.sub}, c.args...)...)
@@ -115,9 +116,62 @@ func TestRolesGenerationCommandRequiresObject(t *testing.T) {
 				t.Errorf("%s: stderr echoes the value %q given: %q", line, given, stderr)
 			}
 		}
+		if c.flag == "--create-at" {
+			if !strings.Contains(first, "67108863 (2^26-1)") || strings.Contains(stderr, "67108864") || strings.Contains(stderr, "9007199254740991") {
+				t.Errorf("%s: stderr = %q; want 67108863 (2^26-1) without echoing 67108864 or naming 2^53-1", line, stderr)
+			}
+		}
 	}
 	if requests := server.Requests(); len(requests) != 0 {
 		t.Errorf("a command refused for its flags made requests: %+v", requests)
+	}
+}
+func TestRolesGenerationCommandAccepts67108863AndRefusesAdvanceAtBound(t *testing.T) {
+	server := rolegenerationtest.NewServer(t)
+	t.Setenv("STORAGE_EMULATOR_HOST", server.Host())
+
+	stdout, stderr, code := runRoles(t, "roles", "generation", "--help")
+	if code != 0 || stdout != "" || !strings.Contains(stderr, "67108863 (2^26-1)") || strings.Contains(stderr, "9007199254740991") {
+		t.Fatalf("--help: exit %d, stdout %q, stderr %q; want exit 0 with 67108863 (2^26-1)", code, stdout, stderr)
+	}
+
+	stdout, stderr, code = runRoles(t, "roles", "generation", "advance", "--object", generationObject, "--recovery-id", "r-max", "--create-at", "67108863")
+	if code != 0 || stdout != "67108863\n" || stderr != "" {
+		t.Fatalf("create-at 67108863: exit %d, stdout %q, stderr %q; want 0 and 67108863", code, stdout, stderr)
+	}
+
+	from, stamp := int64(67108862), "serving:67108863:t:n"
+	servingRaw, err := rolegeneration.Body{
+		Generation: 67108863, RecoveryID: "r-max", State: rolegeneration.Serving, From: &from, Stamp: &stamp,
+	}.Encode()
+	if err != nil {
+		t.Fatal(err)
+	}
+	beforeVersion := server.Put(generationBucket, generationName, servingRaw)
+	reqsBefore := len(server.Requests())
+
+	stdout, stderr, code = runRoles(t, "roles", "generation", "advance", "--object", generationObject, "--recovery-id", "r-next")
+	if code != 1 || stdout != "" {
+		t.Fatalf("advance past 67108863: exit %d, stdout %q, stderr %q; want exit 1", code, stdout, stderr)
+	}
+	afterRaw, afterVersion, ok := server.Get(generationBucket, generationName)
+	if !ok || !bytes.Equal(afterRaw, servingRaw) || afterVersion != beforeVersion {
+		t.Fatalf("advance past 67108863 changed object from %s (v%d) to %s (v%d)", servingRaw, beforeVersion, afterRaw, afterVersion)
+	}
+	for _, req := range server.Requests()[reqsBefore:] {
+		if req.Method != http.MethodGet {
+			t.Fatalf("advance past 67108863 sent non-GET request %+v", req)
+		}
+	}
+
+	stdout, stderr, code = runRoles(t, "roles", "generation", "advance", "--object", generationObject, "--recovery-id", "r-max")
+	if code != 0 || stdout != "67108863\n" || stderr != "" {
+		t.Fatalf("same-id advance at 67108863: exit %d, stdout %q, stderr %q; want 0 and 67108863", code, stdout, stderr)
+	}
+
+	stdout, stderr, code = runRoles(t, "roles", "generation", "advance", "--object", generationObject, "--recovery-id", "r-again", "--create-at", "1")
+	if code != 0 || stdout != "67108863\n" || stderr != "" {
+		t.Fatalf("create-at on existing 67108863: exit %d, stdout %q, stderr %q; want 0 and 67108863", code, stdout, stderr)
 	}
 }
 

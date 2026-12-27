@@ -82,7 +82,7 @@ const (
 )
 
 // MaxRecoveryIDBytes is the longest recovery id that a lease names. The longest that a start's raise
-// writes is lease-bucket:<serving stamp>:<token>, 266 bytes. The generation object accepts longer ones, so
+// writes is lease-bucket:<serving stamp>:<token>, 258 bytes. The generation object accepts longer ones, so
 // CaptureRecovery refuses such an id before the recovery writes anything.
 const MaxRecoveryIDBytes = 320
 
@@ -160,9 +160,9 @@ const (
 	SideRoleService Side = "role_service"
 )
 
-// Active is the lease state that grants holder authority. Its pair's generation is the key's
-// generation: an activation, a claim and a generation copy each write it so. A vacant lease has no
-// Holder and keeps the count that its release set. SideSeq counts adapter cuts, and AdapterCut is
+// Active is the lease state that grants holder authority. Its pair is one of the key's generation, with
+// a count in that generation's range: an activation, a claim and a generation copy each write it so. A
+// vacant lease has no Holder and keeps the count that its release set. SideSeq counts adapter cuts, and AdapterCut is
 // the typed canonical-mailbox barrier of the latest one: present exactly when SideSeq is above 0.
 // The barrier supplies no receipt and no read floor. Recovered names the last recovery whose import of
 // the role is complete: the write that clears a recovery's pending import sets it, and a helper leaves
@@ -322,7 +322,7 @@ type PendingNotice struct {
 // copy's publication id, digest and id-hash, as a pending notice holds them, and its committed
 // identity, the stream identity, the mailbox subject and the sequence that DeadLetterIdentity
 // names, the recipient's reason, the 128-bit nonce, and the holder session and pair that refused
-// it, which its dead-letter record names after any later holder change or release. Subject is the
+// it, which its dead-letter record names after any later holder change, release or generation. Subject is the
 // role mailbox subject of the lease's role and the project. Holder is empty, with a zero pair,
 // where a recovery found the refusal and no surviving write names its holder; Reason can be empty
 // there too. Evidence, zero when absent, is the current-history lost marker that a recovery stored
@@ -438,11 +438,8 @@ func (c leaseCheck) position(member string, p StreamPosition) error {
 
 func (l *Lease) check(key string) error {
 	c := leaseCheck{key: key, lease: l}
-	if l.Generation == 0 {
-		return c.refuse("the generation is 0")
-	}
-	if err := c.counter("generation", l.Generation); err != nil {
-		return err
+	if l.Generation == 0 || l.Generation > MaxGeneration {
+		return c.refuse("the generation %d is not from 1 to 2^26-1", l.Generation)
 	}
 	switch {
 	case l.Activating != nil && l.Active != nil:
@@ -537,8 +534,8 @@ func (c leaseCheck) active(a *Active) error {
 	if a.Pair.Generation != c.lease.Generation {
 		return c.refuse("the holder generation %d is not the key's generation %d", a.Pair.Generation, c.lease.Generation)
 	}
-	if err := c.counter("active/holder_epoch", a.Pair.Count); err != nil {
-		return err
+	if err := CheckPair(a.Pair); err != nil {
+		return c.refuse("the lease's pair: %w", err)
 	}
 	if a.Holder != nil {
 		if err := c.holder(a.Holder); err != nil {
@@ -788,11 +785,11 @@ func (c leaseCheck) pending(a *Active, project string, p *PendingSlot) error {
 		if !native.ValidNativeSessionID(r.Holder) {
 			return c.refuse("project %s's pending refusal names holder %q, not a session id", project, r.Holder)
 		}
-		if r.Pair.Generation == 0 || r.Pair.Generation > c.lease.Generation {
-			return c.refuse("project %s's pending refusal names holder generation %d, not from 1 to the key's generation %d", project, r.Pair.Generation, c.lease.Generation)
+		if r.Pair.Generation > c.lease.Generation {
+			return c.refuse("project %s's pending refusal names holder generation %d, above the key's generation %d", project, r.Pair.Generation, c.lease.Generation)
 		}
-		if err := c.counter("active/projects/"+project+"/pending/refusal/holder_epoch", r.Pair.Count); err != nil {
-			return err
+		if err := CheckPair(r.Pair); err != nil {
+			return c.refuse("project %s's pending refusal: %w", project, err)
 		}
 		if a.Pair.Less(r.Pair) {
 			return c.refuse("project %s's pending refusal names pair %+v above the lease's pair %+v", project, r.Pair, a.Pair)

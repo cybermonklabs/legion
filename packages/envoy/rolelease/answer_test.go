@@ -23,7 +23,7 @@ func s3Admission(caller rolelease.VerifiedCaller, mode rolelease.SendMode, autho
 }
 
 func s3HolderIn(state rolelease.HolderState) *rolelease.HolderSnapshot {
-	return &rolelease.HolderSnapshot{Session: recSession, Process: "proc-1", State: state, Pair: rolelease.Pair{Generation: s3Gen, Count: 2}}
+	return &rolelease.HolderSnapshot{Session: recSession, Process: "proc-1", State: state, Pair: leasetest.Pair(s3Gen, 2)}
 }
 
 func s3Observed(state rolelease.HolderState) *rolelease.HolderSnapshot {

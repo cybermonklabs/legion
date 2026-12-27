@@ -654,7 +654,7 @@ func s3SendNotHeld(impl s3Impl) error {
 	live := s3HolderIn(rolelease.HolderLive)
 	delivered := rolelease.RoleSendAnswer{Outcome: rolelease.OutcomeDelivered, Holder: live}
 	imported := s3HolderIn(rolelease.HolderLive)
-	imported.Pair.Count = 0
+	imported.Pair = leasetest.Pair(s3Gen, 1)
 	runs := []notHeld{
 		{"ordinary", rolelease.CallerSession, rolelease.ModeOrdinary, nil, s3StoredAnswer()},
 		{"connected-only-live", rolelease.CallerSession, rolelease.ModeConnectedOnly, live, delivered},

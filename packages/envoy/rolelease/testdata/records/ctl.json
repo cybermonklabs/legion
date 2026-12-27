@@ -38,7 +38,7 @@
     },
     {
       "name": "largest",
-      "key": "ctl.9007199254740991.ABCDEFGHIJ.rrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrr",
+      "key": "ctl.67108863.ABCDEFGHIJ.rrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrr",
       "value": "{\"closed\":\"aaaaaaaabbbbbbbbccccccccdddddddd\",\"reopened_at\":\"2026-12-24T17:33:01.762298000Z\",\"open\":9007199254740991,\"clearing\":\"abababababababababababababababab\"}"
     }
   ],
@@ -140,6 +140,6 @@
   },
   "longest_key": {
     "name": "largest",
-    "bytes": 96
+    "bytes": 88
   }
 }

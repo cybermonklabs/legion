@@ -447,15 +447,12 @@ func mkWithheldThenDecided(impl mkSend) error {
 
 func mkOutlivesItsRecord(impl mkSend) error {
 	var errs []error
-	imported := s2Lease(true)
-	imported.Active.Pair.Count = 0
 	for _, r := range []struct {
 		name   string
 		lease  rolelease.Lease
 		marked bool
 	}{
 		{"to a live holder", s2Lease(true), false},
-		{"to a live holder that a first commit imported", imported, false},
 		{"to a marked holder", s2Lease(true), true},
 	} {
 		marked := r.marked

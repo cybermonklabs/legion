@@ -513,7 +513,7 @@ func classActivation(ctx context.Context, rec *classRecorder) error {
 	if _, _, _, err := stageImportNoting(ctx, b, mailbox, lease, actID(2), candidate(), rec.batch); err != nil {
 		return err
 	}
-	if err := lifeCommit(ctx, b, actID(2), rolelease.MoverFirstUse, actClaimHolder(), rec.batch, mailbox.Stored()...); err != nil {
+	if err := lifeCommit(ctx, b, actID(2), rolelease.MoverFirstUse, actClaimHolder(s3Gen), rec.batch, mailbox.Stored()...); err != nil {
 		return err
 	}
 	for range 10 {

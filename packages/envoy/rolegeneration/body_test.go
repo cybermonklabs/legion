@@ -113,7 +113,7 @@ func TestGenerationObjectRejectsUnreadableBody(t *testing.T) {
 
 func TestGenerationBounds(t *testing.T) {
 	t.Parallel()
-	const maxGeneration int64 = 9007199254740991
+	const maxGeneration int64 = 67108863
 	maxText := strconv.FormatInt(maxGeneration, 10)
 	for _, generation := range []string{"1", maxText} {
 		b, err := rolegeneration.Decode([]byte(with("generation", generation)))
@@ -121,10 +121,16 @@ func TestGenerationBounds(t *testing.T) {
 			t.Errorf("Decode of generation %s = %d, %v; want it read", generation, b.Generation, err)
 		}
 	}
-	for _, generation := range []string{"0", "9007199254740992"} {
+	for _, generation := range []string{"0", "67108864"} {
 		if _, err := rolegeneration.Decode([]byte(with("generation", generation))); !errors.Is(err, rolegeneration.ErrUnreadable) {
 			t.Errorf("Decode of generation %s = %v, want ErrUnreadable", generation, err)
 		}
+	}
+	if _, err := rolegeneration.Decode([]byte(with("from", "67108864"))); !errors.Is(err, rolegeneration.ErrUnreadable) {
+		t.Errorf("Decode of from 67108864 = %v, want ErrUnreadable", err)
+	}
+	if b, err := rolegeneration.Decode([]byte(with("from", maxText))); err != nil || b.From == nil || *b.From != maxGeneration {
+		t.Errorf("Decode of from %s = %+v, %v; want %d", maxText, b.From, err, maxGeneration)
 	}
 
 	t.Run("AdvanceToTheMaximum", func(t *testing.T) {
@@ -132,7 +138,7 @@ func TestGenerationBounds(t *testing.T) {
 		r := newRig(t)
 		r.put(t, moving(maxGeneration-1, "A"))
 		if got, err := r.object.Advance(t.Context(), "B"); err != nil || got != maxGeneration {
-			t.Fatalf("Advance(B) from 2^53-2 = %d, %v; want 2^53-1", got, err)
+			t.Fatalf("Advance(B) from 2^26-2 = %d, %v; want 2^26-1", got, err)
 		}
 		raw, _ := r.stored(t)
 		checkMovingBody(t, raw, maxGeneration, "B")
@@ -140,12 +146,36 @@ func TestGenerationBounds(t *testing.T) {
 	t.Run("AdvancePastTheMaximum", func(t *testing.T) {
 		t.Parallel()
 		r := newRig(t)
-		r.put(t, moving(maxGeneration, "A"))
+		from, stamp := maxGeneration-1, "serving:67108863:t:n"
+		beforeVersion := r.put(t, rolegeneration.Body{Generation: maxGeneration, RecoveryID: "A", State: rolegeneration.Serving, From: &from, Stamp: &stamp})
+		beforeRaw, _ := r.stored(t)
 		if got, err := r.object.Advance(t.Context(), "B"); !errors.Is(err, rolegeneration.ErrMaxGeneration) {
-			t.Fatalf("Advance(B) from 2^53-1 = %d, %v; want ErrMaxGeneration", got, err)
+			t.Fatalf("Advance(B) from serving 2^26-1 = %d, %v; want ErrMaxGeneration", got, err)
 		}
 		if n := uploads(r.server.Requests()); n != 0 {
-			t.Fatalf("Advance(B) from 2^53-1 sent %d uploads, want none", n)
+			t.Fatalf("Advance(B) from serving 2^26-1 sent %d uploads, want none", n)
+		}
+		if afterRaw, afterVersion := r.stored(t); !bytes.Equal(afterRaw, beforeRaw) || afterVersion != beforeVersion {
+			t.Fatalf("Advance(B) from serving 2^26-1 changed object from %s (v%d) to %s (v%d)", beforeRaw, beforeVersion, afterRaw, afterVersion)
+		}
+		if got, err := r.object.Advance(t.Context(), "A"); err != nil || got != maxGeneration {
+			t.Fatalf("Advance(A) same id at 2^26-1 = %d, %v; want %d", got, err, maxGeneration)
+		}
+		if n := uploads(r.server.Requests()); n != 0 {
+			t.Fatalf("Advance(A) same id at 2^26-1 sent %d uploads, want none", n)
+		}
+	})
+	t.Run("CreateAtExistingAtMaximum", func(t *testing.T) {
+		t.Parallel()
+		r := newRig(t)
+		from, stamp := maxGeneration-1, "serving:67108863:t:n"
+		beforeVersion := r.put(t, rolegeneration.Body{Generation: maxGeneration, RecoveryID: "A", State: rolegeneration.Serving, From: &from, Stamp: &stamp})
+		beforeRaw, _ := r.stored(t)
+		if got, err := r.object.CreateAt(t.Context(), "B", 1); err != nil || got != maxGeneration {
+			t.Fatalf("CreateAt(B, 1) on existing serving 2^26-1 = %d, %v; want %d", got, err, maxGeneration)
+		}
+		if afterRaw, afterVersion := r.stored(t); !bytes.Equal(afterRaw, beforeRaw) || afterVersion != beforeVersion {
+			t.Fatalf("CreateAt(B, 1) changed object from %s (v%d) to %s (v%d)", beforeRaw, beforeVersion, afterRaw, afterVersion)
 		}
 	})
 	for _, at := range []int64{1, maxGeneration} {
@@ -177,12 +207,14 @@ func TestGenerationBounds(t *testing.T) {
 func TestEncodeWritesWhatDecodeReads(t *testing.T) {
 	t.Parallel()
 	from, stamp := int64(0), "serving:2:t:n"
+	maxFrom, maxStamp := int64(67108863), "serving:67108863:t:n"
 	for _, tc := range []struct {
 		body rolegeneration.Body
 		want string
 	}{
 		{moving(1, "A"), `{"generation":1,"recovery_id":"A","state":"moving","from":null,"stamp":null}`},
 		{rolegeneration.Body{Generation: 2, RecoveryID: "r", State: rolegeneration.Serving, From: &from, Stamp: &stamp}, `{"generation":2,"recovery_id":"r","state":"serving","from":0,"stamp":"serving:2:t:n"}`},
+		{rolegeneration.Body{Generation: 67108863, RecoveryID: "r", State: rolegeneration.Serving, From: &maxFrom, Stamp: &maxStamp}, `{"generation":67108863,"recovery_id":"r","state":"serving","from":67108863,"stamp":"serving:67108863:t:n"}`},
 	} {
 		raw, err := tc.body.Encode()
 		if err != nil || string(raw) != tc.want {
@@ -200,14 +232,14 @@ func TestEncodeWritesWhatDecodeReads(t *testing.T) {
 		}
 	}
 
-	negative, pastMax, notUTF8 := int64(-1), rolegeneration.MaxGeneration+1, "\xff"
+	negative, pastMax, notUTF8 := int64(-1), int64(67108864), "\xff"
 	for name, b := range map[string]rolegeneration.Body{
 		"generation 0":                         moving(0, "A"),
-		"generation past max":                  moving(rolegeneration.MaxGeneration+1, "A"),
+		"generation 67108864":                  moving(67108864, "A"),
 		"empty recovery id":                    moving(1, ""),
 		"another state":                        {Generation: 1, RecoveryID: "A", State: "paused"},
 		"negative from":                        {Generation: 1, RecoveryID: "A", State: rolegeneration.Moving, From: &negative},
-		"from past max":                        {Generation: 1, RecoveryID: "A", State: rolegeneration.Moving, From: &pastMax},
+		"from 67108864":                        {Generation: 1, RecoveryID: "A", State: rolegeneration.Moving, From: &pastMax},
 		"recovery id not UTF-8":                moving(1, "\xff"),
 		"stamp not UTF-8":                      {Generation: 1, RecoveryID: "A", State: rolegeneration.Moving, Stamp: &notUTF8},
 		"over the read limit":                  moving(1, strings.Repeat("x", rolegeneration.MaxBodyBytes)),

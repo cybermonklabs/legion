@@ -8,7 +8,7 @@
     },
     {
       "name": "largest-generation",
-      "key": "dropped.rebuilt.9007199254740991",
+      "key": "dropped.rebuilt.67108863",
       "value": "{\"older_executors_ended\":true,\"checked_at\":\"2026-12-24T17:33:01.762298000Z\"}"
     }
   ],
@@ -85,6 +85,6 @@
   },
   "longest_key": {
     "name": "largest-generation",
-    "bytes": 32
+    "bytes": 24
   }
 }

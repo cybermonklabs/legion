@@ -125,9 +125,8 @@ const (
 
 // HolderSnapshot is the holder that an answer, a binding or a legacy action names, as the send's
 // decision read it: its session, its process (the client_instance_id, empty for an empty-id
-// process), its holder_state, and its epoch pair, zero for a holder that no lease holds. The holder
-// that a role's first lease takes over has count 0 in a generation above 0. A retry answers the
-// pair recorded here, whatever pair the lease holds by then.
+// process), its holder_state, and its epoch pair, zero for a holder that no lease holds. A retry
+// answers the pair recorded here, whatever pair the lease holds by then.
 type HolderSnapshot struct {
 	Session string
 	Process string
@@ -880,7 +879,7 @@ func holderFromWire(c *recordCheck, member string, w *holderWire) *HolderSnapsho
 		holder.Process = *w.Process
 	}
 	if w.Generation != nil || w.Epoch != nil {
-		holder.Pair = Pair{Generation: c.counter(member+".holder_generation", w.Generation, 1), Count: c.counter(member+".holder_epoch", w.Epoch, 0)}
+		holder.Pair = c.pair(member, w.Generation, w.Epoch)
 	}
 	if !native.ValidNativeSessionID(holder.Session) {
 		c.fail("member %q is no session id", member+".session")

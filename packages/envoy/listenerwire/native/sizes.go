@@ -11,6 +11,10 @@ const PositionMaxBytes = 2559
 
 const TransferMaxBytes = TransferActivatedMaxBytes
 
+// MaxHolderGeneration is the largest holder generation, 2^26 - 1. Each generation holds 2^24
+// counts for a role, so every lease count stays below 2^50, beneath a microsecond clock reading.
+const MaxHolderGeneration = 1<<26 - 1
+
 const presenceRoomFactor = 10
 
 func PresenceBucketBytes(liveSessions, connectionsPerSession uint64) (uint64, error) {

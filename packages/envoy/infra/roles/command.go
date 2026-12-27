@@ -19,7 +19,7 @@ const usageText = `usage: envoy-infra roles generation advance --object gs://<bu
     generation. Where the object's recovery_id is already --recovery-id it changes nothing and
     prints the current generation. With no object it exits 1: give --create-at <n> to create it.
   --create-at <n> only creates: where no object exists it writes generation n, from 1 to
-    9007199254740991 (2^53-1), --recovery-id and state moving; where one exists it changes nothing
+    67108863 (2^26-1), --recovery-id and state moving; where one exists it changes nothing
     and prints that object's generation.
   show prints one JSON object on one line: the body's generation, recovery_id, state, from and
     stamp (from and stamp null when unset), and object_generation, the object's Cloud Storage
@@ -116,7 +116,7 @@ func Command(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		if createAtGiven {
 			n, err := strconv.ParseInt(createAtText, 10, 64)
 			if err != nil || n < 1 || n > rolegeneration.MaxGeneration {
-				return usage(fmt.Sprintf("--create-at is a generation from 1 to %d (2^53-1), in decimal", rolegeneration.MaxGeneration))
+				return usage(fmt.Sprintf("--create-at is a generation from 1 to %d (2^26-1), in decimal", rolegeneration.MaxGeneration))
 			}
 			createAt = n
 		}

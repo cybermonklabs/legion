@@ -222,11 +222,13 @@ type ClaimSnapshot struct {
 	Holder *ClaimHolder
 }
 
-// ClaimHolder is the holder that an old claim names: its session, and its process identity, empty
-// where the claim names none. The old claim names no context, so the lease states UnknownContext.
+// ClaimHolder is the holder that an old claim names: its session, its process identity, empty where the
+// claim names none, and the claim's pair. The old claim names no context, so the lease states
+// UnknownContext.
 type ClaimHolder struct {
 	Session          string
 	ClientInstanceID string
+	Pair             Pair
 }
 
 // CommitRequest is a mover's commit: the activation-aware read of the lease key, the activation
@@ -301,16 +303,26 @@ func DecideCommit(r CommitRequest) (Committed, error) {
 	if !isNonce(r.ScanID) {
 		return Committed{}, fmt.Errorf("%w: no complete scan", ErrIncompleteEvidence)
 	}
-	lease := Lease{Generation: r.Lease.Lease.Generation, Role: r.Lease.Lease.Role, Active: &Active{
-		Pair:               Pair{Generation: r.Lease.Lease.Generation},
+	generation, holder := r.Lease.Lease.Generation, r.Claim.Holder
+	if holder != nil {
+		current, err := CheckOldClaimPair(holder.Pair, generation)
+		if err != nil {
+			return Committed{}, fmt.Errorf("the claim snapshot's holder %s: %w", holder.Session, err)
+		}
+		if !current {
+			holder = nil
+		}
+	}
+	lease := Lease{Generation: generation, Role: r.Lease.Lease.Role, Active: &Active{
+		Pair:               FirstPair(generation, holder != nil),
 		Side:               SideListener,
 		LegacyConservative: true,
 		PendingImport:      &ImportDescriptor{ActivationID: activating.ActivationID, Boundary: q.Boundary, LegacyBase: q.LegacyBase, ScanID: r.ScanID},
 		Projects:           map[string]ProjectState{},
 	}}
-	if r.Claim.Holder != nil {
+	if holder != nil {
 		lease.Active.Holder = &Holder{
-			Session: r.Claim.Holder.Session, ClientInstanceID: r.Claim.Holder.ClientInstanceID, LivePushContext: UnknownContext, ClaimedAt: RecordTime(r.At),
+			Session: holder.Session, ClientInstanceID: holder.ClientInstanceID, LivePushContext: UnknownContext, ClaimedAt: RecordTime(r.At),
 		}
 	}
 	snapshot, err := readImportStages(r.Lease, r.Stages)
