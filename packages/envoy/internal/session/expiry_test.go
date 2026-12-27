@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -71,10 +72,7 @@ func watchedPurge(key string, revision uint64) watchedEntry {
 
 func waitUntil(t *testing.T, condition func() bool) {
 	t.Helper()
-	testwait.Until(t, "the registry's expiry", func() (bool, bool) {
-		held := condition()
-		return held, held
-	})
+	waitFor(t, "the registry's expiry", condition)
 }
 
 func waitForCacheSize(t *testing.T, r *SessionRegistry, want int) {
@@ -96,10 +94,29 @@ func fence(r *SessionRegistry, id string) (uint64, bool) {
 	return revision, revision != 0
 }
 
+// TestRegistryReadsRaceWatchedWritesAndExpiry runs Get, List, LastSeen and LiveCount from several
+// goroutines while one applies watcher puts and deletes and a short TTL has the expiry callback
+// remove rows, for the race detector. Every read answers an entry that was written, and once the
+// writes stop every entry, lastSeen record and fence leaves at its deadline.
+//
+// The writer rewrites each of its ids within a few dozen applies, each time at a new deadline, and
+// the expiry callback removes a row only at the deadline the row still holds (expireDue). A
+// scheduler that holds the writer back for a TTL can still let one of its rows lapse, and the
+// writer deletes rows too, so its rows say nothing of whether the callback has removed one. The
+// test puts the other ids, the lapsing ones, once, while the writer and the readers run, and
+// nothing writes them again: only the expiry callback can take one out of the copy, and a lapsing
+// id gone from it is that callback's signal. The concurrent phase ends on facts, never on a span:
+// once the signal is in, each reader has made two passes over the ids and one more that began
+// after the signal, and the writer has made two waves, so reads meet the copy after an expiry
+// removal while the writer runs; or at once when a reader reports a wrong answer. On either path
+// every goroutine is stopped and joined before the test reads on, so a wrong answer ends as this
+// test's failure.
 // If this test fails because it is brittle, delete it.
 func TestRegistryReadsRaceWatchedWritesAndExpiry(t *testing.T) {
 	t.Parallel()
 	const ttl = 20 * time.Millisecond
+	const kept = 32
+	const readers = 3
 	r := newTestRegistry(ttl)
 	ids := make([]string, 40)
 	puts := make([]watchedEntry, len(ids))
@@ -109,27 +126,17 @@ func TestRegistryReadsRaceWatchedWritesAndExpiry(t *testing.T) {
 	}
 	stop := make(chan struct{})
 	var wg sync.WaitGroup
-	wg.Go(func() {
-		revision := uint64(0)
-		for i := 0; ; i++ {
-			select {
-			case <-stop:
-				return
-			default:
-			}
-			revision++
-			j := i % len(ids)
-			if i%7 == 0 {
-				r.applyWatched(watchedDelete(ids[j], revision))
-				continue
-			}
-			put := puts[j]
-			put.revision, put.created = revision, time.Now()
-			r.applyWatched(put)
-		}
+	stopped := sync.OnceFunc(func() {
+		close(stop)
+		wg.Wait()
 	})
-	for range 3 {
+	defer stopped()
+	var began atomic.Int64
+	var passes [readers]atomic.Int64
+	var waves atomic.Int64
+	for reader := range passes {
 		wg.Go(func() {
+			began.Add(1)
 			for {
 				select {
 				case <-stop:
@@ -152,12 +159,87 @@ func TestRegistryReadsRaceWatchedWritesAndExpiry(t *testing.T) {
 					t.Errorf("LiveCount = %d, want at most %d", live, len(ids))
 					return
 				}
+				passes[reader].Add(1)
 			}
 		})
 	}
-	time.Sleep(300 * time.Millisecond)
-	close(stop)
-	wg.Wait()
+	testwait.Until(t, "the readers to start", func() (int64, bool) {
+		n := began.Load()
+		return n, n == readers
+	})
+	wg.Go(func() {
+		revision := uint64(0)
+		for i := 0; ; i++ {
+			select {
+			case <-stop:
+				return
+			default:
+			}
+			revision++
+			j := i % kept
+			if i%7 == 0 {
+				r.applyWatched(watchedDelete(ids[j], revision))
+			} else {
+				put := puts[j]
+				put.revision, put.created = revision, time.Now()
+				r.applyWatched(put)
+			}
+			if j == kept-1 {
+				waves.Add(1)
+			}
+		}
+	})
+
+	type progress struct {
+		Failed        bool
+		Lapsed        bool
+		Passes        [readers]int64
+		PassesAtLapse [readers]int64
+		Waves         int64
+	}
+	current := func() progress {
+		p := progress{Failed: t.Failed()}
+		for k := range passes {
+			p.Passes[k] = passes[k].Load()
+		}
+		p.Waves = waves.Load()
+		return p
+	}
+	started := testwait.Until(t, "each reader's first pass over the ids and the writer's first wave, or a reader's failure", func() (progress, bool) {
+		p := current()
+		return p, p.Failed || (slices.Min(p.Passes[:]) >= 1 && p.Waves >= 1)
+	})
+	if !started.Failed {
+		for _, put := range puts[kept:] {
+			put.revision, put.created = 1, time.Now()
+			r.applyWatched(put)
+		}
+		lapsed := func() bool {
+			r.mu.RLock()
+			defer r.mu.RUnlock()
+			for _, id := range ids[kept:] {
+				if _, held := r.cache.Get(id); !held {
+					return true
+				}
+			}
+			return false
+		}
+		var seen bool
+		var atLapse [readers]int64
+		testwait.Until(t, "the expiry callback to remove a lapsing row, each reader's two passes over the ids and one more begun after that removal, and the writer's two waves, or a reader's failure", func() (progress, bool) {
+			if !seen && lapsed() {
+				seen, atLapse = true, current().Passes
+			}
+			p := current()
+			p.Lapsed, p.PassesAtLapse = seen, atLapse
+			done := seen && p.Waves >= 2
+			for k, n := range p.Passes {
+				done = done && n >= atLapse[k]+2
+			}
+			return p, p.Failed || done
+		})
+	}
+	stopped()
 
 	waitUntil(t, func() bool {
 		r.mu.RLock()
@@ -434,13 +516,26 @@ func rowDeadline(r *SessionRegistry, id string) (time.Time, bool) {
 	return cs.expiresAt, true
 }
 
+// A pass of the listener's reaper that reads another maximum age from the bucket moves every
+// cached row's deadline with it, so the cache expires rows by the age the bucket itself keeps
+// them for: a raise pushes each deadline out by the difference, leaving it one new TTL from the
+// moment the record was written, and a cut that puts a row's deadline in the past takes the row
+// at once through the expiry timer, which keeps its last heartbeat as any other expiry does. The
+// registry reads a clock the test holds (heldClock), so the heartbeat that expiry keeps is within
+// its retention however long the machine takes before the row reads it. Its expiry timer runs on a
+// fake nothing moves, which fires the cut's wait of zero as it is armed: on the wall clock, the
+// retention the expiry then arms would fire against the held clock and arm itself again each
+// retention for the rest of the test binary.
 // If this test fails because it is brittle, delete it.
 func TestSetTTLMovesEveryCachedRowsDeadline(t *testing.T) {
 	t.Parallel()
 	const id = "ses_maxage"
+	clock := &heldClock{now: time.Now()}
+	timers := clocktest.New(clock.Now())
 	r := newTestRegistry(time.Hour)
+	r.now, r.clock = clock.Now, timers
 	r.lastSeenRetention = time.Minute
-	created := time.Now()
+	created := clock.Now()
 	r.applyWatched(watchedPut(t, id, 1, created, SessionEntry{Port: 1, UpdatedAt: created.UnixMilli()}))
 	if got, ok := rowDeadline(r, id); !ok || !got.Equal(created.Add(time.Hour)) {
 		t.Fatalf("the row's deadline = %v (held %v), want one TTL past its record %v", got, ok, created.Add(time.Hour))
@@ -451,9 +546,13 @@ func TestSetTTLMovesEveryCachedRowsDeadline(t *testing.T) {
 		t.Fatalf("the row's deadline after the raise = %v (held %v), want %v", got, ok, created.Add(2*time.Hour))
 	}
 
+	clock.advance(2 * time.Millisecond)
 	r.SetTTL(time.Millisecond)
 	waitForCacheSize(t, r, 0)
 	if got := r.LastSeen(id); got != created.UnixMilli() {
 		t.Fatalf("LastSeen after the cut took the row = %d, want its last heartbeat %d", got, created.UnixMilli())
+	}
+	if armed := timers.Armed(); len(armed) != 1 {
+		t.Fatalf("after the cut the expiry timer is pending at %v on the row's clock, want one deadline there, the kept heartbeat's retention", armed)
 	}
 }

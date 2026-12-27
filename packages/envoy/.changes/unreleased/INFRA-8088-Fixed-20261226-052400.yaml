@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  The app-operations, pod-enrollment and proof-frontier test fixtures arm their
+  stand-in issuer key reads with the test's give-up deadline. The proof-frontier
+  fixture reads the key through its service-token verifier before connecting,
+  without changing the callout's decision or authorization deadlines.
+time: 2026-12-26T05:24:00Z
+custom:
+  Issue: INFRA-8088

@@ -42,7 +42,7 @@ const UPDATE_ASK = [
   "",
   "This message can arrive while you are in a turn. Do these three steps now:",
   "",
-  "1. Push every commit that you want to keep to this issue's branch.",
+  "1. Push every commit that you want to keep to the branch of the working copy that holds it.",
   `2. Call the \`legion\` tool with op: "ready_for_update" and round: "${UPDATE_ROUND}".`,
   "3. End your turn.",
   "",
@@ -60,10 +60,8 @@ const UPDATE_ASK = [
 ].join("\n");
 
 const ROLE_MESSAGE_WAKE =
-  "Your issue's pod had been released while it was idle, and this wake brought it back. " +
-  "Your session, your workspace and any work you had not pushed are as you left them. " +
-  "The wake is a message somebody published to your role topic (legion-stall-stall-2-implementer) " +
-  "while your pod was gone. Envoy keeps a role message for one hour: a message kept for your role " +
+  "The wake is a message somebody published to your role topic (legion-stall-stall-2-implementer). " +
+  "Envoy keeps a role message for one hour: a message kept for your role " +
   "reaches this session as an Envoy card that shows kept_at, possibly before this task, unless its " +
   "hour ended before you came back, and Envoy tells its sender when it drops one. " +
   "A message sent with keep: false is not kept, and its sender sends it again.";

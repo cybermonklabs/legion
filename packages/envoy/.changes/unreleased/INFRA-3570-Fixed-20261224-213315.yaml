@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  Dispatch saves the version where each plan task starts and fills that value for older document versions at startup. Startup reports the first unreadable version of each plan history and continues filling readable versions. This release keeps the existing task identity reader.
+time: 2026-12-24T21:33:15Z
+custom:
+    Issue: INFRA-3570
