@@ -105,7 +105,7 @@ func TestAReapersProjectWildcardReadNamesItsKnownSession(t *testing.T) {
 			if err != nil {
 				t.Fatalf("store the project-form message: %v", err)
 			}
-			stored, err := client.NextStoredMessage(ctx, subject, ack.Sequence)
+			stored, err := bustest.NextStored(ctx, client, subject, ack.Sequence)
 			if err != nil {
 				t.Fatalf("read the stored message's timestamp: %v", err)
 			}

@@ -125,7 +125,7 @@ func TestAFloorMissedTakeoverRecordDoesNotFinishOnAFirstMessageItCannotRead(t *t
 	t.Parallel()
 	r := newUnreadableTakeover(t, "unread-since")
 	stored := r.write(t, bus.TakeoverRecord{FloorMissed: true})
-	r.reads.Fail(bustest.SinceRead, r.agent(), -1)
+	r.reads.Fail(bustest.NextRead, r.agent(), -1)
 	r.requireNotFinishedOnTheMiss(t, stored)
 }
 

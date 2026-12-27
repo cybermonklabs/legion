@@ -17,6 +17,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/metrics"
@@ -418,7 +419,7 @@ func storedWalkKeepsOneAbsoluteBudgetAcrossReads(t *testing.T) {
 					t.Fatalf("publish %s on %s: %v", message.id, message.subject, err)
 				}
 			}
-			first, err := client.NextStoredMessage(testwait.Context(t), projectSubject, 1)
+			first, err := bustest.NextStored(testwait.Context(t), client, projectSubject, 1)
 			if err != nil {
 				t.Fatalf("read the first stored message's timestamp: %v", err)
 			}

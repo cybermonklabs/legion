@@ -12,7 +12,6 @@ import (
 	"strings"
 	"sync"
 	"testing"
-	"time"
 
 	natsgo "github.com/nats-io/nats.go"
 
@@ -300,11 +299,11 @@ func TestUnreadableSubjectsGaugeMirrorsItsCounterWithoutCountingRecoveredReads(t
 			recovered := unreadableSubject()
 			stored := sessions.store(t, recovered, 1)[0]
 			sessions.reads.Fail(row.kind, recovered, 1)
-			if _, err := row.read(ctx, sessions.client, recovered, stored, time.Now().Add(-time.Minute)); err != nil {
+			if _, err := row.read(ctx, sessions.client, recovered, stored); err != nil {
 				t.Fatalf("a recovered %s answered %v", row.name, err)
 			}
 			sessions.reads.Heal()
-			if seq, err := row.read(ctx, sessions.client, unreadableSubject(), 1, time.Now()); row.end {
+			if seq, err := row.read(ctx, sessions.client, unreadableSubject(), 1); row.end {
 				if seq != 0 || err != nil {
 					t.Fatalf("a genuine empty end answered %d, %v", seq, err)
 				}
@@ -319,7 +318,7 @@ func TestUnreadableSubjectsGaugeMirrorsItsCounterWithoutCountingRecoveredReads(t
 				leaveAt = 1
 			}
 			sessions.leaveAt(t, row.kind, aged, leaveAt)
-			if seq, err := row.read(ctx, sessions.client, aged, stored, time.Now().Add(-time.Minute)); row.end {
+			if seq, err := row.read(ctx, sessions.client, aged, stored); row.end {
 				if seq != 0 || err != nil {
 					t.Fatalf("a subject whose messages left answered %d, %v", seq, err)
 				}
