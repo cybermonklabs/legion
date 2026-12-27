@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"strings"
 	"sync"
 	"time"
 
@@ -24,8 +25,8 @@ type target struct {
 }
 
 type attempt struct {
-	sql string
-
+	sql       string
+	onSend    func()
 	mu        sync.Mutex
 	latest    map[*pgx.Conn]activity
 	conn      *pgx.Conn
@@ -52,26 +53,34 @@ type lockRefusal struct {
 	err                   error
 }
 
-func newAttempt(sql string) *attempt {
-	return &attempt{sql: sql, latest: map[*pgx.Conn]activity{},
+func newAttempt(sql string, onSend func()) *attempt {
+	return &attempt{sql: sql, onSend: onSend, latest: map[*pgx.Conn]activity{},
 		sent: make(chan struct{}), replied: make(chan struct{}), over: make(chan struct{}), refused: make(chan struct{})}
 }
 
 func (a *attempt) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
 	a.mu.Lock()
-	defer a.mu.Unlock()
 	latest := a.latest[conn]
 	latest.sent = time.Now()
 	if data.SQL == "begin" {
 		latest.began = latest.sent
 	}
 	a.latest[conn] = latest
+	fireSend := false
 	switch {
 	case a.conn == nil && data.SQL == a.sql:
 		a.conn, a.pid, a.began, a.started = conn, conn.PgConn().PID(), latest.began, latest.sent
 		close(a.sent)
+		fireSend = a.onSend != nil
+	case a.conn == nil && a.onSend != nil && strings.Contains(strings.ToLower(data.SQL), " nowait"):
+		fireSend = true
 	case conn == a.conn && !a.answered.IsZero() && a.ended.IsZero() && (data.SQL == "commit" || data.SQL == "rollback"):
 		a.ending = data.SQL
+	}
+	onSend := a.onSend
+	a.mu.Unlock()
+	if fireSend {
+		onSend()
 	}
 	return ctx
 }
@@ -110,10 +119,11 @@ type application struct {
 type inspection struct {
 	transaction func(context.Context, pgx.Tx) error
 	concurrent  func(context.Context, *pgx.Conn) error
+	onSend      func()
 }
 
 func apply(ctx context.Context, c *cluster, t target, inspect inspection) (*application, error) {
-	a := &application{attempt: newAttempt(t.migration.SQL), done: make(chan struct{})}
+	a := &application{attempt: newAttempt(t.migration.SQL, inspect.onSend), done: make(chan struct{})}
 	db, err := openStore(ctx, c, a.attempt)
 	if err != nil {
 		return nil, err

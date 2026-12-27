@@ -85,6 +85,11 @@ func testPostgres(t *testing.T) *postgres {
 func testChecker(t *testing.T) (*checker, *bytes.Buffer) {
 	t.Helper()
 	var out bytes.Buffer
+	t.Cleanup(func() {
+		for _, line := range linesWith(out.String(), "stage=") {
+			t.Log(line)
+		}
+	})
 	return &checker{postgres: testPostgres(t), out: &out, shares: 1}, &out
 }
 

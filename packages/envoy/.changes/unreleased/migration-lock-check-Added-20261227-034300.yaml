@@ -4,6 +4,8 @@ body: |-
   the ordinary runner, real reader and writer sessions, and PostgreSQL lock evidence.
   It refuses unsupported statement forms, overlong waits and holds, multiple strong-locked
   tables outside one changed foreign-key pair, and writer-blocking locks without a 1 s statement bound.
+  It keeps TOAST and index lock identities while checking their owner-table workloads,
+  accepts compatible materialized-view readers, and runs timed controls in isolated targets.
 time: 2026-12-27T03:43:00Z
 custom:
   Issue: pr7789

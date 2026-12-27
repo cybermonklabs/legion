@@ -342,7 +342,7 @@ func measureFirstEndpointHold(ctx context.Context, t *testing.T, c *controls, mi
 	var hold holdFact
 	var committed bool
 	err := c.checker.onCopy(ctx, c.snapshot, func(copied *cluster) error {
-		held, err := holdTableWith(ctx, copied, second, []string{holderStmt})
+		held, err := holdTable(ctx, copied, second, []string{holderStmt})
 		if err != nil {
 			return err
 		}

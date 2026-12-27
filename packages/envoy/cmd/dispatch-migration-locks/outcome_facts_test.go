@@ -2,6 +2,7 @@ package main
 
 import (
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -57,6 +58,7 @@ func TestOnlyARequestThatRanBesideTheRefusedStatementCounts(t *testing.T) {
 	}{
 		{"answered_before_the_statement_was_sent", []span{{at(100), at(102)}}, nil, 0},
 		{"sent_before_the_attempt", []span{{at(99), at(104)}}, nil, 0},
+		{"sent_after_begin_but_before_the_attempt", []span{{at(101), at(104)}}, nil, 0},
 		{"sent_after_the_refusal", []span{{at(106), at(107)}}, nil, 0},
 		{"the_longest_of_those_beside_it", []span{{at(101), at(102)}, {at(102), at(104)}, {at(104), at(108)}, {at(108), at(120)}}, nil, 4 * time.Millisecond},
 		{"one_that_failed", []span{{at(102), at(104)}}, errors.New("canceled"), 0},
@@ -68,7 +70,7 @@ func TestOnlyARequestThatRanBesideTheRefusedStatementCounts(t *testing.T) {
 			p := &passer{stop: func() {}, done: done, passages: row.passages, err: row.failed}
 			fact, err := p.beside(refused)
 			if (err == nil) != (row.waited > 0) || fact.Beside != (row.waited > 0) || fact.Waited != row.waited {
-				t.Errorf("the session gives %+v and %v, want a request beside the statement that took %s", fact, err, row.waited)
+				t.Errorf("the session gives %+v and %v, want a request issued during the attempt that took %s", fact, err, row.waited)
 			}
 		})
 	}
@@ -90,6 +92,10 @@ func TestARefusedRequestIsJudgedOnItsOwnPhases(t *testing.T) {
 		{"refused_at_once_and_then_granted", refuse, passing},
 		{"beside_a_refusal_that_no_run_recorded", func(f *migrationFacts) { refuse(f); f.Tables[0].Refusal = nil }, "PASS PASS INCOMPLETE INCOMPLETE PASS"},
 		{"with_no_writer_beside_it", func(f *migrationFacts) { refuse(f); f.Tables[0].Writers = f.Tables[0].Writers[1:] }, "PASS PASS PASS INCOMPLETE PASS"},
+		{"with_no_requests_beside_it", func(f *migrationFacts) {
+			refuse(f)
+			f.Tables[0].Readers, f.Tables[0].Writers = nil, nil
+		}, "PASS PASS INCOMPLETE INCOMPLETE PASS"},
 		{"with_no_session_under_the_granted_lock", func(f *migrationFacts) {
 			refuse(f)
 			f.Tables[0].Readers, f.Tables[0].Writers = f.Tables[0].Readers[:1], f.Tables[0].Writers[:1]
@@ -101,8 +107,21 @@ func TestARefusedRequestIsJudgedOnItsOwnPhases(t *testing.T) {
 			t.Parallel()
 			facts := safeFacts()
 			row.change(&facts)
-			if got := judge(facts); got.summary() != row.want {
-				t.Errorf("one-table statement-bound reader-wait writer-bound hold = %s, want %s\n%s", got.summary(), row.want, reportText(got))
+			got := judge(facts)
+			text := reportText(got)
+			if got.summary() != row.want {
+				t.Errorf("one-table statement-bound reader-wait writer-bound hold = %s, want %s\n%s", got.summary(), row.want, text)
+			}
+			const issued = `probes="requests issued during the attempt"`
+			switch row.name {
+			case "refused_at_once_and_then_granted":
+				if !strings.Contains(text, issued) {
+					t.Errorf("complete refusal report omitted %s:\n%s", issued, text)
+				}
+			case "with_no_writer_beside_it", "with_no_requests_beside_it":
+				if strings.Contains(text, issued) {
+					t.Errorf("refusal report with missing witness falsely claimed %s:\n%s", issued, text)
+				}
 			}
 		})
 	}

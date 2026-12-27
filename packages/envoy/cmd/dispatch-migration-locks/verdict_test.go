@@ -321,4 +321,79 @@ func TestMaterializedViewReportMarksWriterNotApplicable(t *testing.T) {
 	if strings.Contains(text, "writer-wait=") {
 		t.Errorf("the report still prints writer-wait for a materialized view:\n%s", text)
 	}
+	t.Run("materialized_view_index", func(t *testing.T) {
+		t.Parallel()
+		idx := savedRelation{
+			relationIdentity: relationIdentity{OID: 109, Schema: "public", Name: "existing_materialized_id", Kind: "i", TableOID: materialized.OID},
+			Table:            materialized.relationIdentity,
+			Workload:         materialized.relationIdentity,
+		}
+		idxFact := strongTable(idx)
+		idxFact.Readers = []probeFact{
+			{Phase: phaseQueued, Blocked: true, Waited: time.Millisecond, Request: lockRequest{Kind: "relation", OID: idx.OID, Mode: accessShare}},
+			{Phase: phaseGranted, Blocked: true, Waited: time.Millisecond, Request: lockRequest{Kind: "relation", OID: idx.OID, Mode: accessShare}},
+		}
+		idxFact.WriterNotApplicable, idxFact.Writers = true, nil
+		mvFact := tableFact{
+			Relation:            materialized,
+			Completed:           true,
+			WriterNotApplicable: true,
+			Readers:             []probeFact{{Phase: phaseGranted, Unblocked: true, Waited: time.Millisecond}},
+			Holds:               []holdFact{{Upper: 40 * time.Millisecond}},
+		}
+		idxFacts := migrationFacts{
+			Migration:   "20261227000003_reindex_mv_idx.up.sql",
+			LockTimeout: 500 * time.Millisecond,
+			Elapsed:     40 * time.Millisecond,
+			Transactions: heldInOneTransaction(
+				existingLock{Relation: materialized, Mode: share},
+				existingLock{Relation: idx, Mode: accessExclusive},
+			),
+			Tables: []tableFact{mvFact, idxFact},
+		}
+		got := judge(idxFacts)
+		text := reportText(got)
+		if !got.passed() {
+			t.Fatalf("materialized-view index report did not pass:\n%s", text)
+		}
+		if lines := linesWith(text, "index=public.existing_materialized_id ", "writer=not applicable (materialized view)"); len(lines) != 1 {
+			t.Errorf("materialized-view index report omitted writer=not applicable:\n%s", text)
+		}
+		if lines := linesWith(text, "index=public.existing_materialized_id ", "writer-wait="); len(lines) != 0 {
+			t.Errorf("materialized-view index report printed writer-wait:\n%s", text)
+		}
+		ordinary := savedTable(110, "ordinary_table")
+		badIdx := idx
+		badIdx.TableOID, badIdx.Table, badIdx.Workload = ordinary.OID, ordinary.relationIdentity, ordinary.relationIdentity
+		badFact := idxFact
+		badFact.Relation = badIdx
+		badFacts := idxFacts
+		badFacts.Transactions = heldInOneTransaction(existingLock{Relation: ordinary, Mode: share}, existingLock{Relation: badIdx, Mode: accessExclusive})
+		badFacts.Tables = []tableFact{strongTable(ordinary), badFact}
+		refused := judge(badFacts)
+		refusedText := reportText(refused)
+		if statusOf(t, refused, ruleWriterBound) != statusIncomplete || refused.passed() {
+			t.Errorf("ordinary-table index with WriterNotApplicable = %s, want writer-bound=INCOMPLETE\n%s", refused.summary(), refusedText)
+		}
+		if lines := linesWith(refusedText, "index=public.existing_materialized_id ", "reports writer=not applicable"); len(lines) != 1 {
+			t.Errorf("ordinary-table index did not emit writer=not applicable rejection diagnostic:\n%s", refusedText)
+		}
+		if lines := linesWith(refusedText, "index=public.existing_materialized_id ", "writer-wait="); len(lines) != 1 {
+			t.Errorf("ordinary-table index did not keep writer-wait formatting:\n%s", refusedText)
+		}
+		if lines := linesWith(refusedText, "index=public.existing_materialized_id ", "writer=not applicable (materialized view)"); len(lines) != 0 {
+			t.Errorf("ordinary-table index wrongly formatted writer as materialized-view not applicable:\n%s", refusedText)
+		}
+		weakFacts := badFacts
+		weakFacts.Transactions = heldInOneTransaction(existingLock{Relation: ordinary, Mode: accessShare}, existingLock{Relation: badIdx, Mode: accessShare})
+		weakFacts.Tables = []tableFact{strongTable(ordinary), badFact}
+		weakRefused := judge(weakFacts)
+		weakText := reportText(weakRefused)
+		if statusOf(t, weakRefused, ruleWriterBound) != statusIncomplete || weakRefused.passed() {
+			t.Errorf("weak-locked ordinary-table index with WriterNotApplicable = %s, want writer-bound=INCOMPLETE\n%s", weakRefused.summary(), weakText)
+		}
+		if lines := linesWith(weakText, "index=public.existing_materialized_id ", "reports writer=not applicable"); len(lines) != 1 {
+			t.Errorf("weak-locked ordinary-table index did not trigger kind check:\n%s", weakText)
+		}
+	})
 }

@@ -124,8 +124,22 @@ func readCatalog(ctx context.Context, q pgmigrate.Querier) (savedCatalog, error)
 	for oid, r := range catalog.relations {
 		if owner, ok := catalog.relations[r.TableOID]; ok {
 			r.Table = owner.relationIdentity
-			catalog.relations[oid] = r
 		}
+		for current := r; ; {
+			if current.holdable() {
+				r.Workload = current.relationIdentity
+				break
+			}
+			if current.TableOID == 0 {
+				break
+			}
+			next, ok := catalog.relations[current.TableOID]
+			if !ok || next.OID == current.OID {
+				break
+			}
+			current = next
+		}
+		catalog.relations[oid] = r
 	}
 	for _, r := range saved {
 		for owner := r.TableOID; owner != 0; owner = catalog.relations[owner].TableOID {

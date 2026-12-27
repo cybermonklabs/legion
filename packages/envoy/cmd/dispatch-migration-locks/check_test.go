@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -13,6 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const allPass = "one-table=PASS statement-bound=PASS reader-wait=PASS writer-bound=PASS hold=PASS"
@@ -90,16 +92,57 @@ func TestEachAdditionIsJudgedOnTheBaseAndTheAdditionsBeforeIt(t *testing.T) {
 }
 
 func TestARoleSettingOfOneAdditionReachesTheNextOnesPrefix(t *testing.T) {
-	k, out := testChecker(t)
-	passed, err := k.check(judgingContext(t), fixtureChange(t, smallBase(t), map[string]string{
-		"20261207110000_role_memory.up.sql": `do $$ begin
-			execute format('alter role %I in database %I set work_mem = %L', current_user, current_database(), '7MB');
-		end $$;`,
-		"20261207120000_needs_role_memory.up.sql": "select 1 / (current_setting('work_mem') = '7MB')::integer;\n",
-	}))
-	if err != nil || !passed {
-		t.Fatalf("a migration that needs the role setting of the one before it passed %t (%v), want true:\n%s", passed, err, out.String())
-	}
+	t.Run("across_assigned_additions", func(t *testing.T) {
+		k, out := testChecker(t)
+		passed, err := k.check(judgingContext(t), fixtureChange(t, smallBase(t), map[string]string{
+			"20261207110000_role_memory.up.sql": `do $$ begin
+				execute format('alter role %I in database %I set work_mem = %L', current_user, current_database(), '7MB');
+			end $$;`,
+			"20261207120000_needs_role_memory.up.sql": "select 1 / (current_setting('work_mem') = '7MB')::integer;\n",
+		}))
+		if err != nil || !passed {
+			t.Fatalf("a migration that needs the role setting of the one before it passed %t (%v), want true:\n%s", passed, err, out.String())
+		}
+	})
+
+	t.Run("inside_a_multi_file_setup_batch", func(t *testing.T) {
+		k, out := testChecker(t)
+		k.share, k.shares = 3, 4
+		passed, err := k.check(judgingContext(t), fixtureChange(t, smallBase(t), map[string]string{
+			"20261207100000_before_role.up.sql": "create table before_role (id bigint);\n",
+			"20261207110000_role_memory.up.sql": `do $$ begin
+				execute format('alter
+					/* the following files need fresh sessions */
+					role %I in database %I set work_mem = %L', current_user, current_database(), '7MB');
+			end $$;`,
+			"20261207120000_needs_role_memory.up.sql": "select 1 / (current_setting('work_mem') = '7MB')::integer;\n",
+			"20261207130000_judged_after.up.sql":      "select 1 / (current_setting('work_mem') = '7MB')::integer;\n",
+		}))
+		if err != nil || !passed {
+			t.Fatalf("ALTER ROLE inside a multi-file setup batch passed %t (%v), want true:\n%s", passed, err, out.String())
+		}
+	})
+
+	t.Run("failed_setup_inside_batch_names_failing_file", func(t *testing.T) {
+		k, out := testChecker(t)
+		k.share, k.shares = 3, 4
+		const bad, afterBad, judged = "20261207110000_bad_in_batch.up.sql", "20261207120000_after_bad.up.sql", "20261207130000_judged_after.up.sql"
+		passed, err := k.check(judgingContext(t), fixtureChange(t, smallBase(t), map[string]string{
+			"20261207100000_ok_first.up.sql": "create table ok_first (id bigint);\n",
+			bad:                              "insert into widgets (no_such_column) values (1);\n",
+			afterBad:                         "create table after_bad (id bigint);\n",
+			judged:                           "create table judged_after (id bigint);\n",
+		}))
+		if err != nil || passed {
+			t.Fatalf("failed setup inside batch passed %t (%v), want false:\n%s", passed, err, out.String())
+		}
+		if got := linesWith(out.String(), "NOT JUDGED "+judged+": "+bad+" did not apply as the setup"); len(got) != 1 {
+			t.Errorf("batch setup failure did not attribute setup failure to %s for unjudged %s:\n%s", bad, judged, out.String())
+		}
+		if got := linesWith(out.String(), "NOT JUDGED "+judged, afterBad+" did not apply"); len(got) != 0 {
+			t.Errorf("batch setup failure misattributed setup failure to later file %s:\n%s", afterBad, out.String())
+		}
+	})
 }
 
 func TestAnAddedBaselineIsRecordedAndNotJudged(t *testing.T) {
@@ -189,6 +232,130 @@ func TestADeadlineNamesEveryMigrationThatItLeftUnjudged(t *testing.T) {
 	if got := linesWith(out.String(), "NOT JUDGED "+quick); len(got) != 0 {
 		t.Errorf("the log calls the judged %s unjudged:\n%s", quick, out.String())
 	}
+	t.Run("during_startup_before_checker_starts", func(t *testing.T) {
+		state, head := startupFixture(t, map[string]string{
+			second: "create table second (id bigint);\n",
+			third:  "create table third (id bigint);\n",
+		})
+		expired, cancel := context.WithCancelCause(t.Context())
+		cancel(errors.New("the target's time ended"))
+		var startupOut bytes.Buffer
+		passed, err := checkChange(expired, inputs{
+			baseState: state, head: head, server: pinnedServer(t), logs: t.TempDir(), share: 0, shares: 2,
+		}, &startupOut)
+		if err != nil || passed {
+			t.Fatalf("startup deadline passed %t (%v), want false and nil error:\n%s", passed, err, startupOut.String())
+		}
+		if got := linesWith(startupOut.String(), "NOT JUDGED "+second, splitRemedy); len(got) != 1 {
+			t.Errorf("startup deadline did not name assigned %s with remedy:\n%s", second, startupOut.String())
+		}
+		if got := linesWith(startupOut.String(), "NOT JUDGED "+third); len(got) != 0 {
+			t.Errorf("startup deadline named other share's %s:\n%s", third, startupOut.String())
+		}
+	})
+	t.Run("during_startup_while_initdb_runs", func(t *testing.T) {
+		state, head := startupFixture(t, map[string]string{
+			second: "create table second (id bigint);\n",
+			third:  "create table third (id bigint);\n",
+		})
+		started := filepath.Join(t.TempDir(), "initdb-started")
+		server := fakePostgresTree(t, fmt.Sprintf("#!/bin/sh\n: > %q\nexec sleep 30\n", started))
+		live, cancel := context.WithCancelCause(t.Context())
+		defer cancel(nil)
+		var startupOut bytes.Buffer
+		type answer struct {
+			passed bool
+			err    error
+		}
+		done := make(chan answer, 1)
+		go func() {
+			passed, err := checkChange(live, inputs{
+				baseState: state, head: head, server: server, logs: t.TempDir(), share: 0, shares: 2,
+			}, &startupOut)
+			done <- answer{passed: passed, err: err}
+		}()
+		testwait.Eventually(t, "fake initdb to start", func() bool {
+			_, err := os.Stat(started)
+			return err == nil
+		})
+		cancel(errors.New("the target's time ended during initdb"))
+		got := testwait.Receive(t, "checkChange to return after mid-startup cancel", done)
+		if got.err != nil || got.passed {
+			t.Fatalf("mid-startup deadline passed %t (%v), want false and nil error:\n%s", got.passed, got.err, startupOut.String())
+		}
+		if lines := linesWith(startupOut.String(), "NOT JUDGED "+second, "during initdb", splitRemedy); len(lines) != 1 {
+			t.Errorf("mid-startup deadline did not name assigned %s with cause and remedy:\n%s", second, startupOut.String())
+		}
+		if lines := linesWith(startupOut.String(), "NOT JUDGED "+third); len(lines) != 0 {
+			t.Errorf("mid-startup deadline named other share's %s:\n%s", third, startupOut.String())
+		}
+	})
+	t.Run("live_context_startup_failure_returns_error", func(t *testing.T) {
+		state, head := startupFixture(t, map[string]string{
+			second: "create table second (id bigint);\n",
+			third:  "create table third (id bigint);\n",
+		})
+		server := fakePostgresTree(t, "#!/bin/sh\necho broken-initdb >&2\nexit 1\n")
+		var startupOut bytes.Buffer
+		passed, err := checkChange(t.Context(), inputs{
+			baseState: state, head: head, server: server, logs: t.TempDir(), share: 0, shares: 2,
+		}, &startupOut)
+		if err == nil || passed {
+			t.Fatalf("live startup failure passed %t (%v), want false and non-nil error:\n%s", passed, err, startupOut.String())
+		}
+		if got := linesWith(startupOut.String(), "NOT JUDGED "); len(got) != 0 {
+			t.Errorf("live startup failure blamed the change as unjudged:\n%s", startupOut.String())
+		}
+		if strings.Contains(startupOut.String(), splitRemedy) {
+			t.Errorf("live startup failure told the author to split the change:\n%s", startupOut.String())
+		}
+	})
+}
+
+func startupFixture(t *testing.T, added map[string]string) (state, head string) {
+	t.Helper()
+	dir := t.TempDir()
+	base := smallBase(t)
+	if err := os.CopyFS(filepath.Join(dir, "files", filepath.FromSlash(storeDir)), base); err != nil {
+		t.Fatal(err)
+	}
+	state = filepath.Join(dir, "state")
+	if err := os.WriteFile(state, []byte("base\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	head = filepath.Join(dir, "head")
+	if err := os.CopyFS(head, base); err != nil {
+		t.Fatal(err)
+	}
+	for name, sql := range added {
+		if err := os.WriteFile(filepath.Join(head, migrationsDir, name), []byte(sql), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return state, head
+}
+
+func fakePostgresTree(t *testing.T, initdbScript string) string {
+	t.Helper()
+	root := t.TempDir()
+	bin := filepath.Join(root, "bin")
+	locale := filepath.Join(root, "share", "locale", "en_US.utf8")
+	for _, dir := range []string{bin, locale} {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	server := filepath.Join(bin, "postgres")
+	if err := os.WriteFile(server, []byte("#!/bin/sh\nexit 1\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(bin, "initdb"), []byte(initdbScript), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(locale, "LC_COLLATE"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return server
 }
 
 func TestTheSharesJudgeEachAdditionOnce(t *testing.T) {

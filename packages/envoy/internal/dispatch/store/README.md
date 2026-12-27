@@ -129,7 +129,7 @@ Concurrent index operations are observed outside the later version-record transa
 No observer changes a production timeout or retry policy when it is absent.
 
 A held scenario ends after its first attempt's evidence, without waiting for the runner's retry budget.
-A `NOWAIT` refusal establishes no queued wait only with the attempt's immediate `55P03`, no observed migration waiting row, and reader and writer probes started beside it that got through.
+A `NOWAIT` refusal establishes no queued wait only with the attempt's immediate `55P03`, no observed migration waiting row, and successful reader and writer requests issued during the attempt, from sending its SQL message to receiving its answer.
 An error code or the absence of a sampled wait alone proves no such outcome; a queued request can time out with the same code, and an attempt lasting its lock bound is not an immediate refusal.
 The file's effective lock bound, successful lock capture and granted hold are still judged.
 
@@ -168,10 +168,11 @@ A superseding migration that moves rows from an older column can use plain `INSE
 Use supported `IF EXISTS` or `IF NOT EXISTS` forms for DDL; Guard 1 refuses conditional DDL in a branch, and the separate supersession comparison does not cover a schema change that runs only on empty input.
 Release-specific conditions and root latency, preserved-data and zero-downtime outcomes remain unchanged; this check neither satisfies nor removes them.
 
-Each of the four judging targets has the same 60-second bound as other new small tests.
+The job uses eight timed targets with the same 60-second bound as other new small tests.
 A report names unfinished migrations and asks the author to split a change that cannot finish.
-The four shares are `//packages/envoy/cmd/dispatch-migration-locks:judge_added_migrations_1_test` through `_4_test`.
-They run without other tests beside them; measured scenarios within one target run serially.
+The four judging shares are `//packages/envoy/cmd/dispatch-migration-locks:judge_added_migrations_1_test` through `_4_test`.
+Timed controls are distributed across all eight targets, including those four shares, and reuse one compiled test binary.
+Each target carries `exclusive-if-local` and `cpu:16` so no other local test runs beside it; measured scenarios within a target run serially.
 For a local invocation, stage the comparison base as [`bazel/change_base.bzl`](../../../../../bazel/change_base.bzl) describes, then run the exact target with `bazel test --config=ci`.
 
 ### One-table split examples

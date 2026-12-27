@@ -14,6 +14,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -305,7 +306,9 @@ func (c *cluster) signal(sig syscall.Signal) error {
 }
 
 func copyTree(ctx context.Context, source, destination string) error {
-	return filepath.WalkDir(source, func(path string, entry fs.DirEntry, err error) error {
+	type pair struct{ src, dst string }
+	var files []pair
+	err := filepath.WalkDir(source, func(path string, entry fs.DirEntry, err error) error {
 		if err := cmp.Or(err, ctx.Err()); err != nil {
 			return err
 		}
@@ -318,10 +321,40 @@ func copyTree(ctx context.Context, source, destination string) error {
 		case entry.IsDir():
 			return os.MkdirAll(target, 0o700)
 		case entry.Type().IsRegular():
-			return copyFile(path, target)
+			files = append(files, pair{src: path, dst: target})
+			return nil
 		}
 		return fmt.Errorf("%s is neither a file nor a directory", relative)
 	})
+	if err != nil || len(files) == 0 {
+		return err
+	}
+	workers := min(max(runtime.GOMAXPROCS(0), 1), 4, len(files))
+	jobs := make(chan pair, len(files))
+	for _, f := range files {
+		jobs <- f
+	}
+	close(jobs)
+	errs := make([]error, workers)
+	var wg sync.WaitGroup
+	for i := range workers {
+		wg.Add(1)
+		go func(slot int) {
+			defer wg.Done()
+			for f := range jobs {
+				if err := ctx.Err(); err != nil {
+					errs[slot] = err
+					return
+				}
+				if err := copyFile(f.src, f.dst); err != nil {
+					errs[slot] = err
+					return
+				}
+			}
+		}(i)
+	}
+	wg.Wait()
+	return errors.Join(errs...)
 }
 
 func copyFile(source, destination string) error {

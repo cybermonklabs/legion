@@ -49,32 +49,45 @@ alias(
 # keep
 TIMED = {
     "controls_operations_test": [
-        "TestADeadlineNamesEveryMigrationThatItLeftUnjudged",
-        "TestARoleSettingOfOneAdditionReachesTheNextOnesPrefix",
-        "TestAnAddedBaselineIsRecordedAndNotJudged",
-        "TestAnAdditionThatFailsLeavesTheOnesAfterItUnjudged",
-        "TestEachAdditionIsJudgedOnTheBaseAndTheAdditionsBeforeIt",
-        "TestForeignKeySecondEndpointHoldControls",
-        "TestOperationsAndIdentityControls",
-        "TestViewProbeDeadlockControls",
+        "TestLockAndWaitControls",
+        "TestReindexTableCoverageControls",
     ],
     "controls_waits_test": [
-        "TestAWaitIsNoPartOfTheHoldAfterIt",
-        "TestHeldNowaitControls",
-        "TestLockAndWaitControls",
+        "TestTheHistoricalWriterBlockingIncidentsFailBounds",
+        "TestViewProbeDeadlockControls",
     ],
     "incident_bounds_test": [
         "TestBoundedRuleNativeControls",
-        "TestTheHistoricalWriterBlockingIncidentsFailBounds",
+        "TestTheQuestionMapIncidentHoldsTenTablesAtOnce",
     ],
     "incident_question_map_test": [
-        "TestTheQuestionMapIncidentHoldsTenTablesAtOnce",
+        "TestAWaitIsNoPartOfTheHoldAfterIt",
+        "TestForeignKeySecondEndpointCheckerControls",
         "TestTheRunnersOwnBoundFailsAMigrationThatSetsNone",
     ],
-    "judge_added_migrations_1_test": ["TestTheAddedMigrationsKeepTheirLocksInBoundsShare1"],
-    "judge_added_migrations_2_test": ["TestTheAddedMigrationsKeepTheirLocksInBoundsShare2"],
-    "judge_added_migrations_3_test": ["TestTheAddedMigrationsKeepTheirLocksInBoundsShare3"],
-    "judge_added_migrations_4_test": ["TestTheAddedMigrationsKeepTheirLocksInBoundsShare4"],
+    "judge_added_migrations_1_test": [
+        "TestForeignKeySecondEndpointHoldControls",
+        "TestTheAddedMigrationsKeepTheirLocksInBoundsShare1",
+    ],
+    "judge_added_migrations_2_test": [
+        "TestADeadlineNamesEveryMigrationThatItLeftUnjudged",
+        "TestAnAddedBaselineIsRecordedAndNotJudged",
+        "TestAnAdditionThatFailsLeavesTheOnesAfterItUnjudged",
+        "TestOperationsAndIdentityControls",
+        "TestPreSQLHoldStartsAtTransactionBegin",
+        "TestTheAddedMigrationsKeepTheirLocksInBoundsShare2",
+    ],
+    "judge_added_migrations_3_test": [
+        "TestARoleSettingOfOneAdditionReachesTheNextOnesPrefix",
+        "TestCompatibleMatviewCoverageControls",
+        "TestEachAdditionIsJudgedOnTheBaseAndTheAdditionsBeforeIt",
+        "TestTheAddedMigrationsKeepTheirLocksInBoundsShare3",
+    ],
+    "judge_added_migrations_4_test": [
+        "TestHeldNowaitControls",
+        "TestSequenceCoverageControls",
+        "TestTheAddedMigrationsKeepTheirLocksInBoundsShare4",
+    ],
 }
 
 go_test(
@@ -125,7 +138,10 @@ go_test(
         ],
         services = [],
         shared = True,
-        tags = ["cpu:16"],
+        tags = [
+            "cpu:16",
+            "exclusive-if-local",
+        ],
     )
     for name, tests in TIMED.items()
 ]

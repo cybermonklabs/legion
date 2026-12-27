@@ -53,6 +53,9 @@ func recordTransaction(ctx context.Context, c *cluster, t target, catalog savedC
 		elapsedFrom = run.attempt.began
 		facts.ElapsedFromBegin = true
 	}
+	facts.AttemptBegan = run.attempt.began
+	facts.AttemptStarted = run.attempt.started
+	facts.AttemptEnded = run.attempt.ended
 	facts.LockTimeout = run.observation.Timeout.LockTimeout
 	facts.StatementTimeout = &run.observation.Timeout.StatementTimeout
 	facts.Elapsed = run.attempt.ended.Sub(elapsedFrom)
@@ -235,6 +238,11 @@ func touched(facts migrationFacts, catalog savedCatalog) []savedRelation {
 	for _, tx := range facts.Transactions {
 		for _, lock := range tx.Locks {
 			named[lock.Relation.OID] = lock.Relation
+			if lock.Relation.Workload.OID != 0 {
+				if owner, saved := catalog.relations[lock.Relation.Workload.OID]; saved {
+					named[owner.OID] = owner
+				}
+			}
 		}
 	}
 	for _, index := range facts.Indexes {
@@ -246,12 +254,28 @@ func touched(facts migrationFacts, catalog savedCatalog) []savedRelation {
 	return slices.SortedFunc(maps.Values(named), func(a, b savedRelation) int { return cmp.Compare(a.OID, b.OID) })
 }
 
-func lockedIndexes(facts migrationFacts, catalog savedCatalog) []savedRelation {
-	var indexes []savedRelation
+type scenario struct {
+	relation savedRelation
+	covers   []existingLock
+}
+
+func scenarios(facts migrationFacts, catalog savedCatalog, transactional bool) []scenario {
+	var planned []scenario
+	for _, table := range touched(facts, catalog) {
+		planned = append(planned, scenario{relation: table})
+	}
+	if !transactional {
+		return planned
+	}
+	byOwner := map[uint32][]existingLock{}
 	for _, lock := range facts.strongLocks() {
 		if lock.Relation.isIndex() && catalog.relations[lock.Relation.TableOID].holdable() {
-			indexes = append(indexes, lock.Relation)
+			byOwner[lock.Relation.TableOID] = append(byOwner[lock.Relation.TableOID], lock)
 		}
 	}
-	return indexes
+	for _, owner := range slices.Sorted(maps.Keys(byOwner)) {
+		locks := byOwner[owner]
+		planned = append(planned, scenario{relation: locks[0].Relation, covers: locks[1:]})
+	}
+	return planned
 }

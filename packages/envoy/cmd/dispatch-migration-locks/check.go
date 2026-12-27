@@ -26,11 +26,19 @@ type interval struct {
 }
 
 type checker struct {
-	postgres *postgres
-	out      io.Writer
-	share    int
-	shares   int
-	runs     []interval
+	postgres       *postgres
+	out            io.Writer
+	share          int
+	shares         int
+	runs           []interval
+	holdStatements func(savedRelation) []string
+}
+
+func (k *checker) holdersFor(r savedRelation) []string {
+	if k.holdStatements != nil {
+		return k.holdStatements(r)
+	}
+	return holdStatements(r)
 }
 
 func (k *checker) logf(format string, args ...any) { fmt.Fprintf(k.out, format+"\n", args...) }
@@ -97,6 +105,21 @@ func (k *checker) check(ctx context.Context, ch change) (bool, error) {
 	return passed, nil
 }
 
+func (k *checker) logUnjudged(ch change, cause error) {
+	positions := assigned(len(ch.added), k.share, k.shares)
+	k.logf("the change adds %d migrations; share %d of %d judges %d of them", len(ch.added), k.share+1, k.shares, len(positions))
+	for _, i := range positions {
+		k.logf("NOT JUDGED %s: this target's time ended (%v); %s", ch.added[i].Name, cause, splitRemedy)
+	}
+}
+
+func changesSessionDefaults(sql string) bool {
+	lower := strings.ToLower(sql)
+	return strings.Contains(lower, "alter") &&
+		(strings.Contains(lower, "role") || strings.Contains(lower, "user") ||
+			strings.Contains(lower, "database") || strings.Contains(lower, "system"))
+}
+
 func (k *checker) buildPrefixes(ctx context.Context, ch change, assigned []int) (prefixes map[int]string, stopped error) {
 	prefixes = map[int]string{}
 	c, err := k.postgres.copyOf(ctx, k.postgres.seed)
@@ -112,7 +135,7 @@ func (k *checker) buildPrefixes(ctx context.Context, ch change, assigned []int) 
 		return prefixes, err
 	}
 	last := assigned[len(assigned)-1]
-	for i := 0; i <= last; i++ {
+	for i := 0; i <= last; {
 		m := ch.added[i]
 		if m.Baseline == nil && slices.Contains(assigned, i) {
 			if err := c.stop(); err != nil {
@@ -126,14 +149,38 @@ func (k *checker) buildPrefixes(ctx context.Context, ch change, assigned []int) 
 				return prefixes, err
 			}
 		}
-		set, migrations, err := ch.prefix(i + 1)
+		end := i
+		for end < last && !changesSessionDefaults(ch.added[end].SQL) {
+			next := end + 1
+			if ch.added[next].Baseline == nil && slices.Contains(assigned, next) {
+				break
+			}
+			end = next
+		}
+		set, migrations, err := ch.prefix(end + 1)
 		if err != nil {
-			return prefixes, fmt.Errorf("load the prefix through %s: %w", m.Name, err)
+			return prefixes, fmt.Errorf("load the prefix through %s: %w", ch.added[end].Name, err)
 		}
 		if err := applySetup(ctx, c, set, migrations); err != nil {
-			return prefixes, fmt.Errorf("%s did not apply as the setup of the migrations after it: %w", m.Name, err)
+			failed := ch.added[end]
+			if recorded, readErr := pgmigrate.ReadRecorded(ctx, c.admin, versionTable); readErr == nil {
+				seen := make(map[int]bool, len(recorded))
+				for _, row := range recorded {
+					seen[row.Version] = true
+				}
+				for j := i; j <= end; j++ {
+					if !seen[ch.added[j].Version] {
+						failed = ch.added[j]
+						break
+					}
+				}
+			}
+			return prefixes, fmt.Errorf("%s did not apply as the setup of the migrations after it: %w", failed.Name, err)
 		}
-		k.logf("setup %s: applied before the migrations after it, which is no verdict of it", m.Name)
+		for j := i; j <= end; j++ {
+			k.logf("setup %s: applied before the migrations after it, which is no verdict of it", ch.added[j].Name)
+		}
+		i = end + 1
 	}
 	return prefixes, nil
 }
@@ -219,14 +266,16 @@ func (k *checker) judge(ctx context.Context, snapshot string, t target) (report,
 			facts.Missing = append(facts.Missing, fmt.Sprintf("the schema that it leaves: %v", err))
 		}
 	}
-	relations := touched(facts, catalog)
-	if !t.migration.NonTransactional {
-		relations = append(relations, lockedIndexes(facts, catalog)...)
+	strongOIDs := map[uint32]bool{}
+	for _, lock := range facts.strongLocks() {
+		strongOIDs[lock.Relation.OID] = true
 	}
 	var allPrior []priorHold
-	for _, table := range relations {
+	for _, scenario := range scenarios(facts, catalog, !t.migration.NonTransactional) {
+		table := scenario.relation
 		after := foreignKeyReleaseAfter(facts, table)
-		fact, outcome, err := k.underSessions(ctx, snapshot, t, table, facts.LockTimeout, after)
+		fact, outcome, err := k.underSessions(ctx, snapshot, t, table, facts.LockTimeout, after, strongOIDs[table.OID])
+		fact.Covers = scenario.covers
 		facts.Tables = append(facts.Tables, fact)
 		allPrior = append(allPrior, outcome.prior...)
 		if outcome.statementTimeout != nil && facts.StatementTimeout != nil && *outcome.statementTimeout != *facts.StatementTimeout {
@@ -267,6 +316,8 @@ func (k *checker) judge(ctx context.Context, snapshot string, t target) (report,
 		}
 		if idx, ok := byOID[rel.OID]; ok {
 			facts.Tables[idx].Holds = append(facts.Tables[idx].Holds, p.hold)
+		} else {
+			facts.PriorHolds = append(facts.PriorHolds, relationHold{Lock: existingLock{Relation: rel, Mode: p.lock.Mode}, Hold: p.hold})
 		}
 	}
 	return judge(facts), nil
@@ -294,30 +345,56 @@ type sessionOutcome struct {
 	foreignKeys      map[uint32]foreignKey
 }
 
-func (k *checker) underSessions(ctx context.Context, snapshot string, t target, table savedRelation, bound, after time.Duration) (fact tableFact, outcome sessionOutcome, err error) {
+func (k *checker) underSessions(ctx context.Context, snapshot string, t target, table savedRelation, bound, after time.Duration, strong bool) (fact tableFact, outcome sessionOutcome, err error) {
+	statements := k.holdersFor(table)
 	name := t.migration.Name + " sessions on " + table.name()
 	err = k.onCopy(ctx, snapshot, func(c *cluster) error {
 		return k.timed(name+" until its first attempt ended", func() (err error) {
 			if t.migration.NonTransactional {
-				fact, outcome.locks, err = concurrentRun(ctx, c, t, table)
+				fact, outcome.locks, err = concurrentRun(ctx, c, t, table, statements)
 			} else {
 				var prior []priorHold
-				fact, prior, err = queuedRun(ctx, c, t, table, bound)
+				fact, prior, err = queuedRun(ctx, c, t, table, bound, statements)
 				outcome.prior = append(outcome.prior, prior...)
 			}
 			return err
 		})
 	})
 	fact.Relation = table
-	fact.WriterNotApplicable = table.Kind == "m"
-	if err != nil || fact.Completed || t.migration.NonTransactional {
+	fact.WriterNotApplicable = sessionTarget(table).Kind == "m"
+	if err != nil || t.migration.NonTransactional {
 		return fact, outcome, err
 	}
-	last, granted := " until they let it through", func(c *cluster) (releasedFacts, error) { return releasedRun(ctx, c, t, table, bound, after) }
+	if fact.Completed {
+		if table.Kind != "m" || !strong {
+			return fact, outcome, nil
+		}
+		err = k.onCopy(ctx, snapshot, func(c *cluster) error {
+			return k.timed(name+" with a compatible new reader", func() error {
+				facts, err := grantedRun(ctx, c, t, table, bound)
+				fact.Readers = append(fact.Readers, facts.readers...)
+				fact.Writers = append(fact.Writers, facts.writers...)
+				if facts.hold != nil {
+					fact.Holds = append(fact.Holds, *facts.hold)
+				} else if err != nil {
+					fact.HoldMissing = err.Error()
+				}
+				outcome.locks = facts.locks
+				outcome.prior = append(outcome.prior, facts.prior...)
+				outcome.statementTimeout = facts.statementTimeout
+				outcome.foreignKeys = facts.foreignKeys
+				return err
+			})
+		})
+		return fact, outcome, err
+	}
+	last, granted := " until they let it through", func(c *cluster) (releasedFacts, error) {
+		return releasedRun(ctx, c, t, table, bound, after, statements)
+	}
 	if fact.Refusal != nil {
 		err = k.onCopy(ctx, snapshot, func(c *cluster) error {
 			return k.timed(name+" beside its refused first attempt", func() (err error) {
-				fact, err = refusedRun(ctx, c, t, table, bound)
+				fact, err = refusedRun(ctx, c, t, table, bound, statements)
 				return err
 			})
 		})
@@ -333,6 +410,8 @@ func (k *checker) underSessions(ctx context.Context, snapshot string, t target, 
 			fact.Writers = append(fact.Writers, facts.writers...)
 			if facts.hold != nil {
 				fact.Holds = append(fact.Holds, *facts.hold)
+			} else if err != nil && len(fact.Holds) == 0 {
+				fact.HoldMissing = err.Error()
 			}
 			outcome.locks = facts.locks
 			outcome.prior = append(outcome.prior, facts.prior...)
@@ -345,11 +424,21 @@ func (k *checker) underSessions(ctx context.Context, snapshot string, t target, 
 }
 
 func (k *checker) onCopy(ctx context.Context, snapshot string, run func(*cluster) error) error {
+	beganCopy := time.Now()
 	c, err := k.postgres.copyOf(ctx, snapshot)
+	copied := time.Since(beganCopy)
 	if err != nil {
 		return err
 	}
-	return errors.Join(run(c), c.discard())
+	beganRun := time.Now()
+	runErr := run(c)
+	ran := time.Since(beganRun)
+	beganDiscard := time.Now()
+	discardErr := c.discard()
+	if k.out != nil {
+		k.logf("stage=onCopy copy=%s run=%s discard=%s", milliseconds(copied), milliseconds(ran), milliseconds(time.Since(beganDiscard)))
+	}
+	return errors.Join(runErr, discardErr)
 }
 
 func parseShare(text string) (share, shares int, err error) {

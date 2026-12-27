@@ -38,7 +38,8 @@ What a test needs beyond `bazel test --config=ci` is an attribute of its target:
 
 Added Dispatch migrations also reach the four judging shares in `//packages/envoy/cmd/dispatch-migration-locks`.
 They read the exact staged comparison-base migrations and run the ordinary runner against PostgreSQL 18, with real reader and writer sessions.
-Each small target has a 60-second deadline and reserves the runner while it measures waits.
+The four judging shares and four control targets each have a 60-second deadline and run alone locally with `exclusive-if-local` and `cpu:16`.
+Timed controls are distributed across all eight targets; measured scenarios within each target run serially.
 The store's README, "Migration lock check", describes its supported forms, verdicts and split-change remedy.
 Read each target's result by its Bazel label in the BEP artifact; an aggregate green job or an unexecuted target is not that result.
 

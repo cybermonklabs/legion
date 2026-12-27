@@ -55,7 +55,7 @@ func (c *controls) judgeUnder(ctx context.Context, t *testing.T, migration targe
 	if err != nil {
 		t.Fatal(err)
 	}
-	fact, _, err := c.checker.underSessions(ctx, c.snapshot, migration, held, facts.LockTimeout, after)
+	fact, _, err := c.checker.underSessions(ctx, c.snapshot, migration, held, facts.LockTimeout, after, true)
 	if err != nil {
 		facts.Missing = append(facts.Missing, err.Error())
 	}
@@ -105,7 +105,7 @@ func TestHeldNowaitControls(t *testing.T) {
 			}
 
 			err = c.checker.onCopy(ctx, c.snapshot, func(copied *cluster) error {
-				fact, _, err := queuedRun(ctx, copied, migration, table.Relation, got.Facts.LockTimeout)
+				fact, _, err := queuedRun(ctx, copied, migration, table.Relation, got.Facts.LockTimeout, holdStatements(table.Relation))
 				if err != nil {
 					return err
 				}

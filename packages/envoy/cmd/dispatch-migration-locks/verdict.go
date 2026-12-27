@@ -56,6 +56,7 @@ const (
 type savedRelation struct {
 	relationIdentity
 	Table    relationIdentity
+	Workload relationIdentity
 	RootOID  uint32
 	RootName string
 }
@@ -66,9 +67,19 @@ func (r savedRelation) isTable() bool { return r.Kind == "r" || r.Kind == "p" }
 
 func (r savedRelation) isIndex() bool { return r.Kind == "i" || r.Kind == "I" }
 
+func (r savedRelation) isToast() bool { return r.Schema == "pg_toast" || r.Kind == "t" }
+
 func (r savedRelation) identity() string {
-	if r.isIndex() {
+	switch {
+	case r.isIndex():
 		return fmt.Sprintf("index=%s oid=%d table-oid=%d", r.name(), r.OID, r.TableOID)
+	case r.Kind == "S":
+		if r.TableOID != 0 {
+			return fmt.Sprintf("sequence=%s oid=%d table-oid=%d", r.name(), r.OID, r.TableOID)
+		}
+		return fmt.Sprintf("sequence=%s oid=%d", r.name(), r.OID)
+	case r.Kind == "t":
+		return fmt.Sprintf("toast=%s oid=%d table-oid=%d", r.name(), r.OID, r.TableOID)
 	}
 	return fmt.Sprintf("table=%s oid=%d", r.name(), r.OID)
 }
@@ -208,16 +219,39 @@ type tableFact struct {
 	Completed           bool
 	Refusal             *refusalFact
 	WriterNotApplicable bool
+	HoldMissing         string
 	Readers             []probeFact
 	Writers             []probeFact
 	Holds               []holdFact
+	Covers              []existingLock
 }
 
 func (t tableFact) phases() []string {
+	if t.Completed {
+		return []string{phaseGranted}
+	}
 	if t.Refusal != nil {
 		return []string{phaseRefused, phaseGranted}
 	}
 	return []string{phaseQueued, phaseGranted}
+}
+
+func (t tableFact) refusalProbes() string {
+	seen := func(probes []probeFact) bool {
+		return slices.ContainsFunc(probes, func(p probeFact) bool { return p.Phase == phaseRefused && p.Beside })
+	}
+	reader := seen(t.Readers)
+	writer := seen(t.Writers)
+	switch {
+	case reader && (writer || t.WriterNotApplicable):
+		return `probes="requests issued during the attempt"`
+	case reader:
+		return `probes="reader issued during the attempt; writer missing"`
+	case writer:
+		return `probes="writer issued during the attempt; reader missing"`
+	default:
+		return `probes="missing"`
+	}
 }
 
 func (t tableFact) String() string {
@@ -231,15 +265,24 @@ type indexChange struct {
 	Created  bool
 }
 
+type relationHold struct {
+	Lock existingLock
+	Hold holdFact
+}
+
 type migrationFacts struct {
 	Migration        string
 	LockTimeout      time.Duration
 	StatementTimeout *time.Duration
 	Elapsed          time.Duration
 	ElapsedFromBegin bool
+	AttemptBegan     time.Time
+	AttemptStarted   time.Time
+	AttemptEnded     time.Time
 	Transactions     []transactionFact
 	Tables           []tableFact
 	Indexes          []indexChange
+	PriorHolds       []relationHold
 	Missing          []string
 }
 
@@ -402,7 +445,22 @@ func judgeStatementBound(f migrationFacts, v *verdict) {
 func judgeReaderWait(f migrationFacts, v *verdict) {
 	f.requireSessions(v)
 	for _, lock := range f.strongLocks() {
+		if lock.Relation.Kind == "S" {
+			continue
+		}
+		if lock.Relation.isToast() {
+			requireToastOwner(f, v, lock, "reader")
+			continue
+		}
+		if owner, shared := f.coveredIndexScenario(lock); shared {
+			requireSharedIndexPhases(v, lock, owner, "reader", owner.Readers)
+			continue
+		}
 		table, _ := f.table(lock.Relation.OID)
+		if len(table.Covers) > 0 {
+			requireSharedIndexPhases(v, lock, table, "reader", table.Readers)
+			continue
+		}
 		requirePhases(v, lock, "reader", table.phases(), table.Readers)
 	}
 	for _, table := range f.Tables {
@@ -429,18 +487,39 @@ func judgeWriterBound(f migrationFacts, v *verdict) {
 			v.fail("%s lock-bound=%s: a request that blocks writers may wait %s at most; remedy: %s",
 				lock, boundText(f.LockTimeout), milliseconds(blockingBound), writeRemedy)
 		}
+		if lock.Relation.Kind == "S" {
+			continue
+		}
+		if lock.Relation.isToast() {
+			requireToastOwner(f, v, lock, "writer")
+			continue
+		}
+		if owner, shared := f.coveredIndexScenario(lock); shared {
+			if sessionTarget(owner.Relation).Kind == "m" {
+				if !owner.WriterNotApplicable || len(owner.Writers) != 0 {
+					v.lacks("%s has no explicit inapplicable ordinary writer record", lock)
+				}
+				continue
+			}
+			requireSharedIndexPhases(v, lock, owner, "writer", owner.Writers)
+			continue
+		}
 		table, _ := f.table(lock.Relation.OID)
-		if lock.Relation.Kind == "m" {
+		if sessionTarget(lock.Relation).Kind == "m" {
 			if !table.WriterNotApplicable || len(table.Writers) != 0 {
 				v.lacks("%s has no explicit inapplicable ordinary writer record", lock)
 			}
 			continue
 		}
+		if len(table.Covers) > 0 {
+			requireSharedIndexPhases(v, lock, table, "writer", table.Writers)
+			continue
+		}
 		requirePhases(v, lock, "writer", table.phases(), table.Writers)
 	}
 	for _, table := range f.Tables {
-		if table.WriterNotApplicable && (table.Relation.Kind != "m" || len(table.Writers) != 0) {
-			v.lacks("%s reports writer=not applicable, which applies only to a saved materialized view with no ordinary writer", table)
+		if table.WriterNotApplicable && (sessionTarget(table.Relation).Kind != "m" || len(table.Writers) != 0) {
+			v.lacks("%s reports writer=not applicable, which applies only to a saved materialized view or its index with no ordinary writer", table)
 		}
 		for _, probe := range table.Writers {
 			if probe.Cycle.deadlocked() {
@@ -462,7 +541,16 @@ func judgeHold(f migrationFacts, v *verdict) {
 	if f.usesForeignKeyPair() {
 		remedy = fmt.Sprintf("a shorter lock_timeout below %s so waiting for the second table and finishing both fit, or less work after the lock", milliseconds(blockingBound))
 	}
+	for _, held := range f.PriorHolds {
+		if held.Hold.Upper > blockingBound {
+			v.fail("%s hold-upper=%s: a granted lock that blocks a release may last %s at most; remedy: %s",
+				held.Lock, milliseconds(held.Hold.Upper), milliseconds(blockingBound), remedy)
+		}
+	}
 	for _, table := range f.Tables {
+		if table.HoldMissing != "" {
+			v.lacks("%s has no observed hold bracket: %s", table, table.HoldMissing)
+		}
 		for _, hold := range table.Holds {
 			if hold.Upper > blockingBound {
 				v.fail("%s hold-upper=%s: a granted lock that blocks a release may last %s at most; remedy: %s",
@@ -483,13 +571,83 @@ func (f migrationFacts) requireSessions(v *verdict) {
 	seen := map[uint32]bool{}
 	for _, tx := range f.Transactions {
 		for _, lock := range tx.Locks {
-			if !lock.Relation.holdable() || seen[lock.Relation.OID] {
+			relation := lock.Relation
+			if !relation.holdable() && relation.Workload.OID != 0 {
+				relation = savedRelation{relationIdentity: relation.Workload}
+			}
+			if !relation.holdable() || seen[relation.OID] {
 				continue
 			}
-			seen[lock.Relation.OID] = true
-			if _, ran := f.table(lock.Relation.OID); !ran {
+			seen[relation.OID] = true
+			if _, ran := f.table(relation.OID); !ran {
 				v.lacks("%s was touched, and no run held it with a release's sessions", lock)
 			}
+		}
+	}
+}
+
+func (f migrationFacts) coveredIndexScenario(lock existingLock) (tableFact, bool) {
+	if !lock.Relation.isIndex() {
+		return tableFact{}, false
+	}
+	if _, direct := f.table(lock.Relation.OID); direct {
+		return tableFact{}, false
+	}
+	for _, table := range f.Tables {
+		if table.Relation.isIndex() && table.Relation.TableOID == lock.Relation.TableOID && slices.Contains(table.Covers, lock) {
+			return table, true
+		}
+	}
+	return tableFact{}, false
+}
+
+func requireSharedIndexPhases(v *verdict, lock existingLock, owner tableFact, session string, probes []probeFact) {
+	for _, phase := range owner.phases() {
+		ok := slices.ContainsFunc(probes, func(p probeFact) bool {
+			if p.Phase != phase || !p.Blocked {
+				return false
+			}
+			if session == "reader" {
+				if p.Request.Kind != "relation" || p.Request.Mode != accessShare {
+					return false
+				}
+				if p.Request.OID == owner.Relation.OID {
+					return true
+				}
+				return slices.ContainsFunc(owner.Covers, func(covered existingLock) bool { return covered.Relation.OID == p.Request.OID })
+			}
+			return true
+		})
+		if !ok {
+			v.lacks("%s has no witnessed %s probe of its %s phase through owner-table SELECT scenario %s", lock, session, phase, owner)
+		}
+	}
+}
+
+func requireToastOwner(f migrationFacts, v *verdict, lock existingLock, session string) {
+	ownerOID := lock.Relation.Workload.OID
+	if ownerOID == 0 {
+		v.lacks("%s has no saved owner table for %s session coverage", lock, session)
+		return
+	}
+	table, ok := f.table(ownerOID)
+	if !ok {
+		v.lacks("%s has no owner-table %s scenario on oid=%d", lock, session, ownerOID)
+		return
+	}
+	probes := table.Readers
+	if session == "writer" {
+		if table.Relation.Kind == "m" {
+			if !table.WriterNotApplicable || len(table.Writers) != 0 {
+				v.lacks("%s owner %s has no explicit inapplicable ordinary writer record", lock, table)
+			}
+			return
+		}
+		probes = table.Writers
+	}
+	for _, phase := range table.phases() {
+		if !slices.ContainsFunc(probes, func(p probeFact) bool { return p.Phase == phase && p.witnessed() }) {
+			v.lacks("%s owner %s has no witnessed %s probe of its %s phase", lock, table, session, phase)
 		}
 	}
 }
@@ -553,13 +711,18 @@ func (r report) write(w io.Writer) {
 	}
 	for _, table := range f.Tables {
 		writer := "writer-wait=" + waitsText(table.Writers)
-		if table.WriterNotApplicable && table.Relation.Kind == "m" && len(table.Writers) == 0 {
+		if table.WriterNotApplicable && sessionTarget(table.Relation).Kind == "m" && len(table.Writers) == 0 {
 			writer = "writer=not applicable (materialized view)"
 		}
 		if table.Completed {
 			switch {
 			case table.Relation.Kind == "m":
-				fmt.Fprintf(w, "migration=%s %s sessions=completed while a SELECT reader held it %s\n", f.Migration, table, writer)
+				if len(table.Readers) > 0 || len(table.Holds) > 0 {
+					fmt.Fprintf(w, "migration=%s %s sessions=completed while a SELECT reader held it lock-bound=%s reader-wait=%s %s hold-upper=%s\n",
+						f.Migration, table, boundText(f.LockTimeout), waitsText(table.Readers), writer, holdsText(table.Holds))
+				} else {
+					fmt.Fprintf(w, "migration=%s %s sessions=completed while a SELECT reader held it %s\n", f.Migration, table, writer)
+				}
 			case table.Relation.isIndex():
 				fmt.Fprintf(w, "migration=%s %s sessions=completed while a SELECT reader held its table\n", f.Migration, table)
 			default:
@@ -567,14 +730,24 @@ func (r report) write(w io.Writer) {
 			}
 			continue
 		}
+		if len(table.Covers) > 0 {
+			var covered []string
+			for _, lock := range table.Covers {
+				covered = append(covered, lock.Relation.identity())
+			}
+			fmt.Fprintf(w, "migration=%s %s covers-owner-select=%s\n", f.Migration, table, strings.Join(covered, ","))
+		}
 		fmt.Fprintf(w, "migration=%s %s lock-bound=%s reader-wait=%s %s hold-upper=%s\n",
 			f.Migration, table, boundText(f.LockTimeout), waitsText(table.Readers), writer, holdsText(table.Holds))
 		if r := table.Refusal; r != nil {
-			fmt.Fprintf(w, "migration=%s %s refused=%s backend=%d after=%s shortest-lock-bound=%s readings-without-a-waiting-row=%d\n",
-				f.Migration, table, lockNotAvailable, r.PID, milliseconds(r.Took), boundText(r.ShortestBound), r.Readings)
+			fmt.Fprintf(w, "migration=%s %s refused=%s backend=%d after=%s shortest-lock-bound=%s readings-without-a-waiting-row=%d %s\n",
+				f.Migration, table, lockNotAvailable, r.PID, milliseconds(r.Took), boundText(r.ShortestBound), r.Readings, table.refusalProbes())
 		}
 		writeCycles(w, f.Migration, table, "reader", table.Readers)
 		writeCycles(w, f.Migration, table, "writer", table.Writers)
+	}
+	for _, held := range f.PriorHolds {
+		fmt.Fprintf(w, "migration=%s %s earlier-held-upper=%s\n", f.Migration, held.Lock, milliseconds(held.Hold.Upper))
 	}
 	statuses := make([]string, len(r.Verdicts))
 	for i, v := range r.Verdicts {

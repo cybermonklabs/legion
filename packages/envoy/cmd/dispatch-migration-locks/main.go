@@ -107,6 +107,10 @@ func checkChange(ctx context.Context, in inputs, out io.Writer) (passed bool, er
 		return k.check(ctx, ch)
 	}
 	if k.postgres, err = newPostgres(ctx, in.server, in.logs); err != nil {
+		if cause := context.Cause(ctx); cause != nil {
+			k.logUnjudged(ch, fmt.Errorf("%w: %w", cause, err))
+			return false, nil
+		}
 		return false, err
 	}
 	defer func() { err = errors.Join(err, k.postgres.close()) }()

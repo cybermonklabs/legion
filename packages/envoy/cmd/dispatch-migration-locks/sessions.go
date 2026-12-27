@@ -83,11 +83,7 @@ type holders struct {
 	conns []*pgx.Conn
 }
 
-func holdTable(ctx context.Context, c *cluster, table savedRelation) (*holders, error) {
-	return holdTableWith(ctx, c, table, holdStatements(table))
-}
-
-func holdTableWith(ctx context.Context, c *cluster, table savedRelation, statements []string) (*holders, error) {
+func holdTable(ctx context.Context, c *cluster, table savedRelation, statements []string) (*holders, error) {
 	h := &holders{}
 	for _, statement := range statements {
 		conn, err := openSession(ctx, c)
@@ -250,21 +246,84 @@ func startPasser(ctx context.Context, c *cluster, statement string) (*passer, er
 	return p, nil
 }
 
+type armedProbe struct {
+	conn      *pgx.Conn
+	statement string
+	trigger   chan struct{}
+	stop      func()
+	done      chan struct{}
+	passages  []span
+	err       error
+}
+
+func startArmedProbe(ctx context.Context, c *cluster, statement string) (*armedProbe, error) {
+	conn, err := openSession(ctx, c)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := conn.Exec(ctx, fmt.Sprintf("set local lock_timeout = '%dms'", blockingBound.Milliseconds())); err != nil {
+		return nil, errors.Join(err, closeAll([]*pgx.Conn{conn}))
+	}
+	stopped := make(chan struct{})
+	p := &armedProbe{
+		conn:      conn,
+		statement: statement,
+		trigger:   make(chan struct{}, 2),
+		stop:      sync.OnceFunc(func() { close(stopped) }),
+		done:      make(chan struct{}),
+	}
+	go func() {
+		defer close(p.done)
+		select {
+		case <-p.trigger:
+		case <-stopped:
+			return
+		}
+		from := time.Now()
+		_, p.err = conn.Exec(ctx, statement)
+		if p.err == nil {
+			p.passages = append(p.passages, span{from, time.Now()})
+		}
+		_, _ = conn.Exec(ctx, "rollback")
+	}()
+	return p, nil
+}
+
+func (p *armedProbe) fire() {
+	select {
+	case p.trigger <- struct{}{}:
+	default:
+	}
+}
+
+func (p *armedProbe) finish() ([]span, error) {
+	p.stop()
+	<-p.done
+	return p.passages, p.err
+}
+
+func (p *armedProbe) close() error {
+	p.stop()
+	<-p.done
+	return closeAll([]*pgx.Conn{p.conn})
+}
+
 func (p *passer) beside(refused *lockRefusal) (probeFact, error) {
 	p.stop()
 	<-p.done
 	if p.err != nil {
-		return probeFact{}, fmt.Errorf("a new session's %q did not get through beside the refused attempt: %w", p.statement, p.err)
+		return probeFact{}, fmt.Errorf("a new session's %q did not get through during the refused attempt: %w", p.statement, p.err)
 	}
 	fact := probeFact{Phase: phaseRefused}
 	for _, passage := range p.passages {
-		if passage.from.Before(refused.began) || passage.from.After(refused.answered) || passage.to.Before(refused.sent) {
+		if passage.from.Before(refused.sent) || passage.from.After(refused.answered) {
 			continue
 		}
 		fact.Beside, fact.Waited = true, max(fact.Waited, passage.to.Sub(passage.from))
 	}
 	if !fact.Beside {
-		return fact, fmt.Errorf("none of a new session's %d requests %q ran beside the refused statement", len(p.passages), p.statement)
+		return fact, fmt.Errorf("none of a new session's %d requests %q was issued during the refused attempt, sent %s and answered %s",
+			len(p.passages), p.statement, refused.sent.UTC().Format(time.RFC3339Nano), refused.answered.UTC().Format(time.RFC3339Nano))
 	}
 	return fact, nil
 }
@@ -354,7 +413,7 @@ func (r *heldRun) probes() []*probe {
 	return opened
 }
 
-func startHeld(ctx context.Context, c *cluster, t target, table savedRelation, readerBound time.Duration) (run *heldRun, err error) {
+func startHeld(ctx context.Context, c *cluster, t target, table savedRelation, readerBound time.Duration, statements []string) (run *heldRun, err error) {
 	run = &heldRun{cluster: c, target: t, table: table}
 	defer func() {
 		if err != nil {
@@ -362,7 +421,7 @@ func startHeld(ctx context.Context, c *cluster, t target, table savedRelation, r
 			run = nil
 		}
 	}()
-	if run.holders, err = holdTable(ctx, c, table); err != nil {
+	if run.holders, err = holdTable(ctx, c, table, statements); err != nil {
 		return run, err
 	}
 	if err := run.openProbes(ctx, readerBound); err != nil {
@@ -546,10 +605,10 @@ func priorHolds(granted []relationLock, tableOID uint32, began, ended time.Time)
 	return holds
 }
 
-func queuedRun(ctx context.Context, c *cluster, t target, table savedRelation, bound time.Duration) (fact tableFact, prior []priorHold, err error) {
+func queuedRun(ctx context.Context, c *cluster, t target, table savedRelation, bound time.Duration, statements []string) (fact tableFact, prior []priorHold, err error) {
 	fact.Relation = table
-	fact.WriterNotApplicable = table.Kind == "m"
-	run, err := startHeld(ctx, c, t, table, readerLimit(bound))
+	fact.WriterNotApplicable = sessionTarget(table).Kind == "m"
+	run, err := startHeld(ctx, c, t, table, readerLimit(bound), statements)
 	if err != nil {
 		return fact, nil, err
 	}
@@ -631,10 +690,10 @@ func readUntilRefused(ctx context.Context, q pgmigrate.Querier, a *application, 
 	}
 }
 
-func refusedRun(ctx context.Context, c *cluster, t target, table savedRelation, bound time.Duration) (fact tableFact, err error) {
+func refusedRun(ctx context.Context, c *cluster, t target, table savedRelation, bound time.Duration, statements []string) (fact tableFact, err error) {
 	fact.Relation = table
-	fact.WriterNotApplicable = table.Kind == "m"
-	held, err := holdTable(ctx, c, table)
+	fact.WriterNotApplicable = sessionTarget(table).Kind == "m"
+	held, err := holdTable(ctx, c, table, statements)
 	if err != nil {
 		return fact, err
 	}
@@ -644,16 +703,31 @@ func refusedRun(ctx context.Context, c *cluster, t target, table savedRelation, 
 		return fact, err
 	}
 	defer func() { err = errors.Join(err, reader.close()) }()
-	own := append(held.pids(), int32(reader.conn.PgConn().PID()))
+	armedReader, err := startArmedProbe(ctx, c, readerStatement(table))
+	if err != nil {
+		return fact, err
+	}
+	defer func() { err = errors.Join(err, armedReader.close()) }()
+	own := append(held.pids(), int32(reader.conn.PgConn().PID()), int32(armedReader.conn.PgConn().PID()))
 	var writer *passer
+	var armedWriter *armedProbe
 	if statement := writerStatement(table); statement != "" {
 		if writer, err = startPasser(ctx, c, statement); err != nil {
 			return fact, err
 		}
 		defer func() { err = errors.Join(err, writer.close()) }()
-		own = append(own, int32(writer.conn.PgConn().PID()))
+		if armedWriter, err = startArmedProbe(ctx, c, statement); err != nil {
+			return fact, err
+		}
+		defer func() { err = errors.Join(err, armedWriter.close()) }()
+		own = append(own, int32(writer.conn.PgConn().PID()), int32(armedWriter.conn.PgConn().PID()))
 	}
-	application, err := apply(ctx, c, t, inspection{})
+	application, err := apply(ctx, c, t, inspection{onSend: func() {
+		armedReader.fire()
+		if armedWriter != nil {
+			armedWriter.fire()
+		}
+	}})
 	if err != nil {
 		return fact, err
 	}
@@ -666,6 +740,11 @@ func refusedRun(ctx context.Context, c *cluster, t target, table savedRelation, 
 	if fact.Refusal, err = atOnce(refused, readings, bound); err != nil {
 		return fact, err
 	}
+	armedPassages, armedErr := armedReader.finish()
+	reader.stop()
+	<-reader.done
+	reader.err = errors.Join(reader.err, armedErr)
+	reader.passages = append(reader.passages, armedPassages...)
 	passed, err := reader.beside(refused)
 	if err != nil {
 		return fact, err
@@ -674,6 +753,11 @@ func refusedRun(ctx context.Context, c *cluster, t target, table savedRelation, 
 	if writer == nil {
 		return fact, nil
 	}
+	armedWriterPassages, armedWriterErr := armedWriter.finish()
+	writer.stop()
+	<-writer.done
+	writer.err = errors.Join(writer.err, armedWriterErr)
+	writer.passages = append(writer.passages, armedWriterPassages...)
 	if passed, err = writer.beside(refused); err != nil {
 		return fact, err
 	}
@@ -700,8 +784,8 @@ func (a *application) completeUnder(t target, bound time.Duration) error {
 	return nil
 }
 
-func releasedRun(ctx context.Context, c *cluster, t target, table savedRelation, bound, after time.Duration) (facts releasedFacts, err error) {
-	run, err := startHeld(ctx, c, t, table, readerLimit(bound))
+func releasedRun(ctx context.Context, c *cluster, t target, table savedRelation, bound, after time.Duration, statements []string) (facts releasedFacts, err error) {
+	run, err := startHeld(ctx, c, t, table, readerLimit(bound), statements)
 	if err != nil {
 		return facts, err
 	}
@@ -793,10 +877,10 @@ func grantedRun(ctx context.Context, c *cluster, t target, table savedRelation, 
 	return facts, err
 }
 
-func concurrentRun(ctx context.Context, c *cluster, t target, table savedRelation) (fact tableFact, waiting []relationLock, err error) {
+func concurrentRun(ctx context.Context, c *cluster, t target, table savedRelation, statements []string) (fact tableFact, waiting []relationLock, err error) {
 	fact.Relation = table
-	fact.WriterNotApplicable = table.Kind == "m"
-	run, err := startHeld(ctx, c, t, table, pgmigrate.LockTimeout+readerSpare)
+	fact.WriterNotApplicable = sessionTarget(table).Kind == "m"
+	run, err := startHeld(ctx, c, t, table, pgmigrate.LockTimeout+readerSpare, statements)
 	if err != nil {
 		return fact, nil, err
 	}

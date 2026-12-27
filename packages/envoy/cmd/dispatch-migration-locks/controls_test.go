@@ -156,7 +156,7 @@ func TestAWaitIsNoPartOfTheHoldAfterIt(t *testing.T) {
 	if len(unheld.Facts.Tables) != 1 {
 		t.Fatalf("the migration touched %d tables, want control_a alone:\n%s", len(unheld.Facts.Tables), reportText(unheld))
 	}
-	fact, _, err := c.checker.underSessions(ctx, c.snapshot, c.target(t, sql), unheld.Facts.Tables[0].Relation, unheld.Facts.LockTimeout, 400*time.Millisecond)
+	fact, _, err := c.checker.underSessions(ctx, c.snapshot, c.target(t, sql), unheld.Facts.Tables[0].Relation, unheld.Facts.LockTimeout, 400*time.Millisecond, true)
 	if err != nil {
 		t.Fatal(err)
 	}
