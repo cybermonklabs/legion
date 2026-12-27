@@ -2,7 +2,9 @@ package codexacp
 
 import (
 	"errors"
+	"io"
 	"io/fs"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"slices"
@@ -185,13 +187,13 @@ func TestOpenReadsWhichEndsTheModelWasGivenFromItsOwnFiles(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	given, err := launch.Uptake()
+	turns, err := launch.Turns(slog.New(slog.NewTextHandler(io.Discard, nil)), os.Getpid())
 	if err != nil {
 		t.Fatal(err)
 	}
 	appendTo(t, f.cfg.ThreadFile+".given-commands", "exec-1\n")
 	appendTo(t, f.openedPath, recorded(t, "rollout-0.171.0-child-given.jsonl"))
-	wantGiven(t, given, "/root/child_a", "/root/child_b", "exec-1")
+	wantGiven(t, turns.uptake, "/root/child_a", "/root/child_b", "exec-1")
 }
 
 //nolint:paralleltest // It starts a process, which while it is being started shares each launch lock that a test beside it has open.

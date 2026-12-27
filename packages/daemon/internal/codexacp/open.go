@@ -97,14 +97,15 @@ func title(env []string) string {
 // its children.
 func (l *Launch) Lock() *os.File { return l.prepared.Lock() }
 
-// Uptake reads what reaches this launch's model from now on.
-func (l *Launch) Uptake() (*Uptake, error) {
-	return OpenUptake(l.prepared.Transcript, l.commands)
-}
-
-// Wakes decides when this launch's agent needs a turn that no message starts.
-func (l *Launch) Wakes(log *slog.Logger) *Wakes {
-	return New(log, filepath.Join(shimwire.EnvValue(l.Env, runtime.CodexHomeVariable), "sessions"))
+// Turns runs the turns of this launch's session. adapter is the process ID of the adapter that resumed it.
+func (l *Launch) Turns(log *slog.Logger, adapter int) (*Turns, error) {
+	uptake, err := OpenUptake(l.prepared.Transcript, l.commands)
+	if err != nil {
+		return nil, err
+	}
+	wakes := New(log, filepath.Join(shimwire.EnvValue(l.Env, runtime.CodexHomeVariable), "sessions"))
+	wakes.Watch(adapter)
+	return &Turns{Wakes: wakes, uptake: uptake}, nil
 }
 
 // Close removes the claim's secret and lets another launch take the claim. Codex itself must have ended, not only
