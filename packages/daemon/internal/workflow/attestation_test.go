@@ -1312,10 +1312,20 @@ func TestTheTaskThatMergesHasItsHeadReadAtTheGateWhileAnotherTaskRuns(t *testing
 func TestATaskWhoseOwnPullRequestMergedStandsAndHoldsNoDependent(t *testing.T) {
 	t.Parallel()
 	f := newAttestationFixture(t,
-		planTask{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"impl-a"}, state: record.TaskDone, place: stepPlace(1)},
-		planTask{id: "c", steps: []string{"implementer"}, agents: []claim.Agent{"impl-c"}, needs: []string{"a"}, state: record.TaskPassed, place: stepPlace(1)},
-		planTask{id: "e", steps: []string{"implementer"}, agents: []claim.Agent{"impl-e"}, needs: []string{"c"}, state: record.TaskPassed, place: stepPlace(1)},
+		testedInputA(),
+		planTask{id: "c", steps: []string{"implementer", "tester"}, agents: []claim.Agent{"impl-c", "test-c"}, needs: []string{"a"}, state: record.TaskPassed, place: stepPlace(2)},
+		planTask{id: "e", steps: []string{"implementer", "tester"}, agents: []claim.Agent{"impl-e", "test-e"}, needs: []string{"c"}, state: record.TaskPassed, place: stepPlace(2)},
 		planTask{id: "z", steps: []string{"implementer"}, agents: []claim.Agent{"impl-z"}, needs: []string{"e"}, state: record.TaskWaiting})
+	seedTestedInputAPass(f)
+	seedRecord(t, f.pool, func(tx pgx.Tx) error {
+		for _, id := range []string{"c", "e"} {
+			if err := f.engine.store.PutAttestation(t.Context(), tx, record.Attestation{Issue: f.issue.Key, Generation: 1, Task: id, Attester: id,
+				Position: 2, Entry: 1, SourceHead: "head-" + id, ReadHead: "head-" + id, Verdict: "pass", Report: "original-" + id + "-tester"}); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
 	pr := f.pulls["c"]
 	pr.State = record.PullRequestMerged
 	seedPR(t, f.pool, pr)
@@ -1330,9 +1340,9 @@ func TestATaskWhoseOwnPullRequestMergedStandsAndHoldsNoDependent(t *testing.T) {
 	if !queued {
 		t.Fatal("no ancestry read of C's merged head was queued")
 	}
-	f.answerRead(read, "head-c", map[string]string{"a": "head-a"}, map[string]string{"head:c": "head-c"})
+	f.answerRead(read, "head-c", map[string]string{"a": "head-a", testedInputARead: "head-a"}, map[string]string{"head:c": "head-c"})
 	c := tasksOf(t, f.pool, f.engine, f.issue.Key)["c"]
-	if c.State != record.TaskPassed || c.Place != stepPlace(1) || c.Counts.Pass != 0 || len(taskStarts(t, f.pool, f.issue.Key, "c")) != 0 {
+	if c.State != record.TaskPassed || c.Place != stepPlace(2) || c.Counts.Pass != 0 || len(taskStarts(t, f.pool, f.issue.Key, "c")) != 0 {
 		t.Fatalf("C, merged at a head that lacks A, = %+v, want it standing passed and not returned", c)
 	}
 	if _, err := f.pool.Exec(t.Context(), `delete from outbox where issue = $1 and kind = $2`, f.issue.Key, string(record.OutboxKindTaskAttestationRead)); err != nil {
@@ -1346,7 +1356,8 @@ func TestATaskWhoseOwnPullRequestMergedStandsAndHoldsNoDependent(t *testing.T) {
 	if !queued {
 		t.Fatal("no ancestry read of E's head was queued: C, which stands as merged, holds E")
 	}
-	f.answerRead(readE, "head-e", map[string]string{"c": "head-c"}, map[string]string{"c": "head-c", "head:e": "head-e"})
+	f.answerRead(readE, "head-e", map[string]string{"c": "head-c", "attestation:c:c:2": "head-c"},
+		map[string]string{"c": "head-c", "attestation:c:c:2": "head-c", "head:e": "head-e"})
 	if e := tasksOf(t, f.pool, f.engine, f.issue.Key)["e"]; e.State != record.TaskDone {
 		t.Fatalf("E after its read found C at head-e = %+v, want done though C is not", e)
 	}

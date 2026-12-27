@@ -3,6 +3,7 @@ package workflow
 import (
 	"context"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"testing"
@@ -343,10 +344,26 @@ func closedPullMergerReported(t *testing.T) (*attestationFixture, record.PullReq
 
 func closedPullMergeTask(t *testing.T) *attestationFixture {
 	t.Helper()
+	f := checkedMergeTask(t)
+	mustTake(t, "X's tester's pass", f.complete("x", claim.RoleTester, "test-x", "pass", "x-report"))
+	if at := issueAt(t, f.pool, f.issue.Key); len(startsOfTask(t, f.pool, f.issue.Key, claim.RoleMerger, "m")) != 1 {
+		t.Fatalf("after X's report the issue stands in %s with %d merger starts of M; want one",
+			at, len(startsOfTask(t, f.pool, f.issue.Key, claim.RoleMerger, "m")))
+	}
+	return f
+}
+
+// checkedMergeTask is X, at its tester's step with its implementation passed at head-x, and M,
+// which needs X, signed off at its acceptance and waiting at its merge's gate with its read of
+// head-m standing. M's merge carries both implementations, so each has a checker that wrote none
+// of it: test-x, whose pass X's report gives, and rev-m, whose pass of head-m the record holds.
+func checkedMergeTask(t *testing.T) *attestationFixture {
+	t.Helper()
 	f := newAttestationFixture(t,
-		planTask{id: "x", steps: []string{"implementer"}, agents: []claim.Agent{"impl-x"}, state: record.TaskRunning, place: stepPlace(1)},
-		planTask{id: "m", steps: []string{"implementer", "acceptance:owner"}, agents: []claim.Agent{"impl-m", "owner"}, needs: []string{"x"},
-			state: record.TaskRunning, place: stepPlace(2)})
+		planTask{id: "x", steps: []string{"implementer", "tester"}, agents: []claim.Agent{"impl-x", "test-x"}, state: record.TaskRunning, place: stepPlace(2)},
+		planTask{id: "m", steps: []string{"implementer", "reviewer", "acceptance:owner"}, agents: []claim.Agent{"impl-m", "rev-m", "owner"}, needs: []string{"x"},
+			state: record.TaskRunning, place: stepPlace(3)})
+	read := map[string]string{"x": "head-x", checkedMergeXRead: "head-x"}
 	seedRecord(t, f.pool, func(tx pgx.Tx) error {
 		ctx, store := t.Context(), f.engine.store
 		if err := store.SetPassedHead(ctx, tx, f.issue.Key, 1, "x", "head-x"); err != nil {
@@ -359,11 +376,21 @@ func closedPullMergeTask(t *testing.T) *attestationFixture {
 		if err := store.SetPassedHead(ctx, tx, f.issue.Key, 1, "m", "head-m"); err != nil {
 			return err
 		}
-		if err := store.SetJoinedHeads(ctx, tx, f.issue.Key, 1, "m", "head-m", map[string]string{"x": "head-x",
-			record.HeadReadKey("m"): "head-m", record.ReadInputsKey("m"): record.ReadInputsDigest(map[string]string{"x": "head-x"})}); err != nil {
+		joined := maps.Clone(read)
+		joined[record.HeadReadKey("m")], joined[record.ReadInputsKey("m")] = "head-m", record.ReadInputsDigest(read)
+		if err := store.SetJoinedHeads(ctx, tx, f.issue.Key, 1, "m", "head-m", joined); err != nil {
 			return err
 		}
-		if err := store.PutPhase(ctx, tx, record.PhaseRow{Issue: f.issue.Key, Role: "acceptance", StepTask: "m", StepPlace: 2,
+		if err := store.PutPhase(ctx, tx, record.PhaseRow{Issue: f.issue.Key, Role: claim.RoleReviewer, Claim: agentClaim(t, f.issue.Key, "rev-m"),
+			StepTask: "m", StepPlace: 2, Entry: 1, HandoffCommit: "head-m", HandoffRecord: "rev-m-m", HandoffVersion: 1, Verdict: "pass",
+			CompletedAt: stepClock, Decision: &record.ReviewDecision{State: "approved", Head: "head-m"}}); err != nil {
+			return err
+		}
+		if err := store.PutAttestation(ctx, tx, record.Attestation{Issue: f.issue.Key, Generation: 1, Task: "m", Attester: "m", Position: 2,
+			Entry: 1, SourceHead: "head-m", ReadHead: "head-m", Verdict: "pass", Report: "rev-m-m"}); err != nil {
+			return err
+		}
+		if err := store.PutPhase(ctx, tx, record.PhaseRow{Issue: f.issue.Key, Role: "acceptance", StepTask: "m", StepPlace: 3,
 			HandoffCommit: "head-m", HandoffRecord: "owner-m", HandoffVersion: 1, Verdict: "pass", CompletedAt: stepClock}); err != nil {
 			return err
 		}
@@ -372,19 +399,19 @@ func closedPullMergeTask(t *testing.T) *attestationFixture {
 			return err
 		}
 		row, _ := stored.TaskOf("m")
-		if err := record.NewStore().MarkSignedOff(ctx, tx, row.ID, stepPlace(2), stepClock); err != nil {
+		if err := record.NewStore().MarkSignedOff(ctx, tx, row.ID, stepPlace(3), stepClock); err != nil {
 			return err
 		}
 		since := stepClock
 		return store.SetStepWait(ctx, tx, f.issue.Key, 1, "m", record.StepWaitAttestation, &since)
 	})
-	mustTake(t, "X's implementation", f.complete("x", claim.RoleImplementer, "impl-x", "", "x-report"))
-	if at := issueAt(t, f.pool, f.issue.Key); len(startsOfTask(t, f.pool, f.issue.Key, claim.RoleMerger, "m")) != 1 {
-		t.Fatalf("after X's report the issue stands in %s with %d merger starts of M; want one",
-			at, len(startsOfTask(t, f.pool, f.issue.Key, claim.RoleMerger, "m")))
-	}
+	seedRunAt(t, f.pool, f.issue.Key, 1, record.StepPlace{Task: "m", Kind: record.PlaceStep, Place: 2}, agentClaim(t, f.issue.Key, "rev-m"),
+		record.RunEntry{Entry: 1, Task: "the completed review of m"}, stepClock, false)
 	return f
 }
+
+// checkedMergeXRead is the source M's read compares for test-x's pass of X.
+const checkedMergeXRead = "attestation:x:x:2"
 
 func closedPullMergerCompleted(t *testing.T, pool *pgxpool.Pool, key string) bool {
 	t.Helper()
