@@ -425,3 +425,42 @@ start_envoy${success ? "\nremove_envoy || exit $?" : ""}`,
     }
   });
 }
+
+// The override holds each identity value in a double-quoted YAML scalar that Compose interpolates.
+// The refused setting comes after an accepted one, so a check made while writing would leave that one.
+for (const [character, value] of [
+  ["a quote", 'x"y'],
+  ["a backslash", "x\\y"],
+  ["a dollar sign", "x$y"],
+  ["a line break", "x\ny"],
+] as const) {
+  test(`start_envoy refuses an identity setting with ${character} before it writes the override`, () => {
+    const dir = scene("exit 0");
+    const compose = path.join(dir, "work/packages/envoy/deploy/compose");
+    mkdirSync(compose, { recursive: true });
+    writeFileSync(path.join(compose, "single-node.compose.yml"), "");
+    const ran = run(
+      dir,
+      singleNodeScript(
+        dir,
+        `${["envoy_compose", "start_envoy"].map(singleNodeFunctions).join("\n")}
+build_envoy_image() { :; }
+dispatch_identity_listener_env=(ENVOY_OIDC_AUDIENCE=fixture ${shellQuote(`ENVOY_OIDC_ISSUER=${value}`)})
+start_envoy`,
+        "1",
+        "1"
+      )
+    );
+    expect({
+      code: ran.code,
+      lines: ran.lines,
+      override: existsSync(path.join(dir, "work/envoy.compose.yml")),
+    }).toEqual({
+      code: 1,
+      lines: [
+        `fail: Dispatch's identity setting ENVOY_OIDC_ISSUER cannot be written into ${path.join(dir, "work")}/envoy.compose.yml`,
+      ],
+      override: false,
+    });
+  });
+}

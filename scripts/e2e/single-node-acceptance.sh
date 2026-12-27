@@ -432,6 +432,15 @@ start_envoy() {
   port_listener=$(free_port)
   [ "$port_nats" != "$monitor" ] && [ "$port_nats" != "$port_listener" ] && [ "$monitor" != "$port_listener" ] ||
     fail "the kernel gave the same free port twice ($port_nats, $monitor, $port_listener); run again"
+  # Dispatch's identity at the listener (dispatch_identity_start) goes into the override below, as
+  # more of the listener's own settings. Compose reads each value as a double-quoted YAML scalar and
+  # interpolates it, so none may hold a quote, a backslash, a dollar sign or a line break. Check them
+  # all before the override is written.
+  local setting setting_grammar=$'^[A-Z_]+=[^"\\$\n]*$'
+  for setting in "${dispatch_identity_listener_env[@]}"; do
+    [[ $setting =~ $setting_grammar ]] ||
+      fail "Dispatch's identity setting ${setting%%=*} cannot be written into $work/envoy.compose.yml"
+  done
   cat >"$work/envoy.compose.yml" <<EOF
 services:
   nats:
@@ -459,13 +468,7 @@ services:
       ENVOY_GITHUB_WEBHOOK_SECRET: \${ENVOY_GITHUB_WEBHOOK_SECRET:-}
       ENVOY_VERDICT_APP_ID: "$review_app_id"
 EOF
-  # Dispatch's identity at the listener (dispatch_identity_start), as more of the listener's own
-  # settings above. Compose reads each value as a double-quoted YAML scalar and interpolates it, so
-  # none may hold a quote, a backslash, a dollar sign or a line break.
-  local setting setting_grammar=$'^[A-Z_]+=[^"\\$\n]*$'
   for setting in "${dispatch_identity_listener_env[@]}"; do
-    [[ $setting =~ $setting_grammar ]] ||
-      fail "Dispatch's identity setting ${setting%%=*} cannot be written into $work/envoy.compose.yml"
     printf '      %s: "%s"\n' "${setting%%=*}" "${setting#*=}"
   done >>"$work/envoy.compose.yml"
   envoy_compose_started=1
