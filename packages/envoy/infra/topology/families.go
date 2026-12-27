@@ -16,7 +16,7 @@ import (
 )
 
 // gatedFamilies are the families production does not capture: no run adds a capture of one before
-// the family's deny has applied and been read back, which the deny read judges.
+// the auth service denies the family to each client that is no writer of it.
 var gatedFamilies = []string{
 	"notifications.envoy.mailbox.>",
 	"notifications.envoy.mailbox.hold.barrier",
@@ -65,24 +65,7 @@ type familyVerdict struct {
 	reasons []string
 }
 
-type judgment struct {
-	families []familyVerdict
-	waiting  bool
-}
-
-func (j judgment) refused() bool {
-	return !j.waiting && slices.ContainsFunc(j.families, func(v familyVerdict) bool { return len(v.reasons) > 0 })
-}
-
-func (j judgment) names() string {
-	names := make([]string, len(j.families))
-	for i, verdict := range j.families {
-		names[i] = verdict.family
-	}
-	return strings.Join(names, ", ")
-}
-
-const waitingReason = "waiting for the auth service: " + deniedEnv + " is wait, so the deny of %s is not read yet"
+const waitingReason = "waiting for the auth service: this release cannot read that it denies %s"
 
 type denyRead struct {
 	table     familyTable
@@ -107,24 +90,14 @@ func gatedBy(captures []string) []string {
 	return families
 }
 
-func (d *denyRead) judge(ctx context.Context, captures []string) judgment {
+func (d *denyRead) judge(ctx context.Context, captures []string) []familyVerdict {
 	families := gatedBy(captures)
-	if len(families) == 0 {
-		return judgment{}
+	verdicts := make([]familyVerdict, len(families))
+	for i, family := range families {
+		verdicts[i].family = family
 	}
-	j := judgment{families: make([]familyVerdict, len(families))}
-	if len(d.table.families) == 0 || len(d.table.builders) == 0 {
-		for i, family := range families {
-			j.families[i] = familyVerdict{family: family, reasons: []string{"the release's family table is empty, so it judges no family's writers"}}
-		}
-		return j
-	}
-	if d.pod.denied.wait {
-		for i, family := range families {
-			j.families[i] = familyVerdict{family: family}
-		}
-		j.waiting = true
-		return j
+	if len(families) == 0 || len(d.table.families) == 0 || len(d.table.builders) == 0 {
+		return verdicts
 	}
 	var shared []string
 	users, err := d.staticUsers(ctx)
@@ -135,9 +108,9 @@ func (d *denyRead) judge(ctx context.Context, captures []string) judgment {
 		shared = append(shared, err.Error())
 	}
 	for i, family := range families {
-		j.families[i] = familyVerdict{family: family, reasons: append(slices.Clone(shared), d.familyReasons(family, users)...)}
+		verdicts[i].reasons = append(slices.Clone(shared), d.familyReasons(family, users)...)
 	}
-	return j
+	return verdicts
 }
 
 func (d *denyRead) familyReasons(family string, users staticcensus.StaticUsers) []string {
@@ -148,12 +121,6 @@ func (d *denyRead) familyReasons(family string, users staticcensus.StaticUsers) 
 			continue
 		}
 		covered = true
-		switch {
-		case !d.pod.denied.passed:
-			reasons = append(reasons, deniedEnv+" is unset, so the auth service's denies are not known")
-		case !slices.Contains(d.pod.denied.families, row.Capture):
-			reasons = append(reasons, fmt.Sprintf("the auth service does not deny %s: %s lacks it", row.Capture, deniedEnv))
-		}
 		for _, name := range slices.Sorted(maps.Keys(d.table.builders)) {
 			grant := d.table.builders[name]
 			if !slices.Contains(row.Writers, name) && staticcensus.Reaches(grant.Publish, grant.PublishDeny, family) {
@@ -236,23 +203,10 @@ func (d *denyRead) readLayout(ctx context.Context) error {
 	return nil
 }
 
-func (v familyVerdict) String() string {
-	return v.family + ": " + strings.Join(v.reasons, "; ")
-}
-
-func (d *denyRead) admit(ctx context.Context, stream string, captures []string) error {
-	j := d.judge(ctx, captures)
-	switch {
-	case j.waiting:
-		return fmt.Errorf(waitingReason+": %w", j.names(), reconcile.ErrAdmissionWaits)
-	case !j.refused():
+func withholdGated(_ context.Context, _ string, captures []string) error {
+	families := gatedBy(captures)
+	if len(families) == 0 {
 		return nil
 	}
-	refused := make([]string, 0, len(j.families))
-	for _, verdict := range j.families {
-		if len(verdict.reasons) > 0 {
-			refused = append(refused, verdict.String())
-		}
-	}
-	return fmt.Errorf("the deny read refuses the captures of %s: %s", stream, strings.Join(refused, " | "))
+	return fmt.Errorf(waitingReason+": %w", strings.Join(families, ", "), reconcile.ErrAdmissionWaits)
 }

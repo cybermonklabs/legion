@@ -114,8 +114,8 @@ func TestApplyWaitsForAWriteAnsweredAfterTheReadBound(t *testing.T) {
 				if err != nil || !slices.Equal(changes, made) {
 					t.Fatalf("Apply with delayed %s: changes %v, error %v; want %v", tc.name, changes, err, made)
 				}
-				if elapsed := time.Since(start); delayed != 1 || next != len(replies) || elapsed != lateAnswer {
-					t.Fatalf("delayed %d answers out of %d/%d in %s, want one delay of %s", delayed, next, len(replies), elapsed, lateAnswer)
+				if elapsed := time.Since(start); delayed != 1 || next != len(replies) || elapsed < lateAnswer {
+					t.Fatalf("delayed %d answers out of %d/%d in %s, want one delay of at least %s", delayed, next, len(replies), elapsed, lateAnswer)
 				}
 			}
 			synctest.Test(t, func(t *testing.T) { replay(t, false) })

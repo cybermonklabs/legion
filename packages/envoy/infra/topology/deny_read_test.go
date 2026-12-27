@@ -78,15 +78,13 @@ type readCase struct {
 	env      map[string]string
 	maps     configMapsInMemory
 	want     map[string][]string
-	waiting  bool
 }
 
 func passingEnv(change map[string]string) map[string]string {
 	env := map[string]string{
-		"ENVOY_TOPOLOGY_DENIED_FAMILIES": "notifications.envoy.control.>,notifications.envoy.hold.barrier,notifications.envoy.mailbox.>",
-		"ENVOY_TOPOLOGY_AUTH_CONF":       "envoy/envoy-nats-config",
-		"ENVOY_TOPOLOGY_ACCOUNTS_BLOCK":  "none",
-		"ENVOY_TOPOLOGY_REPORT":          "envoy/envoy-topology-report",
+		"ENVOY_TOPOLOGY_AUTH_CONF":      "envoy/envoy-nats-config",
+		"ENVOY_TOPOLOGY_ACCOUNTS_BLOCK": "none",
+		"ENVOY_TOPOLOGY_REPORT":         "envoy/envoy-topology-report",
 	}
 	for key, value := range change {
 		if value == "<unset>" {
@@ -102,7 +100,7 @@ func harmlessUsers() configMapsInMemory {
 	return configMapsInMemory{"envoy/envoy-nats-config": {"auth.conf": authConfOf(namedUser("edge-a", userA, `"notifications.agent.>"`))}}
 }
 
-func (c readCase) run(t *testing.T) judgment {
+func (c readCase) run(t *testing.T) []familyVerdict {
 	t.Helper()
 	pod, err := readPodInput(func(key string) (string, bool) {
 		value, ok := c.env[key]
@@ -119,9 +117,9 @@ func (c readCase) run(t *testing.T) judgment {
 	return read.judge(context.Background(), c.captures)
 }
 
-func verdictsOf(j judgment) map[string][]string {
+func verdictsOf(judged []familyVerdict) map[string][]string {
 	verdicts := map[string][]string{}
-	for _, verdict := range j.families {
+	for _, verdict := range judged {
 		verdicts[verdict.family] = verdict.reasons
 	}
 	return verdicts
@@ -131,32 +129,25 @@ func sameVerdicts(got, want map[string][]string) bool {
 	return maps.EqualFunc(got, want, func(a, b []string) bool { return slices.Equal(a, b) })
 }
 
-// The deny read passes a protected family that a run's captures add only where a row of the
-// family table covers it, the auth service's list denies that row's capture, and neither a builder
-// nor a static user that the row does not name a writer can publish on the family, through an
-// import of its account included; a writer may, and a deny that covers the family takes it out of
-// an allow. A capture of no protected family is judged by nothing and passes whatever the input,
-// the empty table included. Each case's break is the rule it names dropped from the read.
-func TestTheDenyReadPassesAFamilyOnlyByEachRule(t *testing.T) {
+// The deny read finds a fault in a protected family that a run's captures add unless a row of the
+// family table covers it and neither a builder nor a static user that the row does not name a
+// writer can publish on the family, through an import of its account included; a writer may, and a
+// deny that covers the family takes it out of an allow. A table with no row or no builder judges no
+// family, and a capture of no protected family is judged by nothing. Each case's break is the rule
+// it names dropped from the read.
+func TestTheDenyReadFindsAFaultByEachRule(t *testing.T) {
 	t.Parallel()
 	empty := releasedFamilies()
 	noBuilders := fixtureTable()
 	noBuilders.builders = nil
 	barrier := []string{"notifications.envoy.hold.barrier"}
 	for _, c := range []readCase{
-		{name: "a passing family", captures: barrier, env: passingEnv(nil), maps: harmlessUsers(),
+		{name: "a family with no fault", captures: barrier, env: passingEnv(nil), maps: harmlessUsers(),
 			want: map[string][]string{"notifications.envoy.hold.barrier": nil}},
 		{name: "a capture of no protected family, under the empty table and no input", captures: []string{"$KV.envoy_ci_state.>", "notifications.agent.>"},
 			table: &empty, env: map[string]string{}, want: map[string][]string{}},
 		{name: "a writer that can publish on its family", captures: []string{"notifications.envoy.mailbox.>"}, env: passingEnv(nil), maps: harmlessUsers(),
 			want: map[string][]string{"notifications.envoy.mailbox.>": nil, "notifications.envoy.mailbox.hold.barrier": nil}},
-		{name: "a list that lacks the family", captures: barrier, maps: harmlessUsers(),
-			env:  passingEnv(map[string]string{"ENVOY_TOPOLOGY_DENIED_FAMILIES": "notifications.envoy.control.>,notifications.envoy.mailbox.>"}),
-			want: map[string][]string{"notifications.envoy.hold.barrier": {"the auth service does not deny notifications.envoy.hold.barrier: ENVOY_TOPOLOGY_DENIED_FAMILIES lacks it"}}},
-		{name: "an unset list", captures: barrier, maps: harmlessUsers(), env: passingEnv(map[string]string{"ENVOY_TOPOLOGY_DENIED_FAMILIES": "<unset>"}),
-			want: map[string][]string{"notifications.envoy.hold.barrier": {"ENVOY_TOPOLOGY_DENIED_FAMILIES is unset, so the auth service's denies are not known"}}},
-		{name: "an empty list", captures: barrier, maps: harmlessUsers(), env: passingEnv(map[string]string{"ENVOY_TOPOLOGY_DENIED_FAMILIES": ""}),
-			want: map[string][]string{"notifications.envoy.hold.barrier": {"the auth service does not deny notifications.envoy.hold.barrier: ENVOY_TOPOLOGY_DENIED_FAMILIES lacks it"}}},
 		{name: "a builder whose deny covers the family", captures: []string{"notifications.envoy.control.>"}, env: passingEnv(nil), maps: harmlessUsers(),
 			want: map[string][]string{"notifications.envoy.control.>": nil}},
 		{name: "a static user no writer of the family that can publish on it", captures: barrier, env: passingEnv(nil),
@@ -178,23 +169,18 @@ func TestTheDenyReadPassesAFamilyOnlyByEachRule(t *testing.T) {
 		{name: "a family no row covers", captures: []string{"notifications.envoy.agentinput.cut"}, env: passingEnv(nil), maps: harmlessUsers(),
 			want: map[string][]string{"notifications.envoy.agentinput.cut": {"no row of the release's family table covers it"}}},
 		{name: "the empty table", captures: barrier, table: &empty, env: passingEnv(nil), maps: harmlessUsers(),
-			want: map[string][]string{"notifications.envoy.hold.barrier": {"the release's family table is empty, so it judges no family's writers"}}},
-		{name: "the empty table under wait", captures: barrier, table: &empty, env: passingEnv(map[string]string{"ENVOY_TOPOLOGY_DENIED_FAMILIES": "wait"}), maps: harmlessUsers(),
-			want: map[string][]string{"notifications.envoy.hold.barrier": {"the release's family table is empty, so it judges no family's writers"}}},
+			want: map[string][]string{"notifications.envoy.hold.barrier": nil}},
 		{name: "a table with no builder", captures: barrier, table: &noBuilders, env: passingEnv(nil), maps: harmlessUsers(),
-			want: map[string][]string{"notifications.envoy.hold.barrier": {"the release's family table is empty, so it judges no family's writers"}}},
+			want: map[string][]string{"notifications.envoy.hold.barrier": nil}},
 		{name: "an unset auth.conf input", captures: barrier, env: passingEnv(map[string]string{"ENVOY_TOPOLOGY_AUTH_CONF": "<unset>"}), maps: harmlessUsers(),
 			want: map[string][]string{"notifications.envoy.hold.barrier": {"ENVOY_TOPOLOGY_AUTH_CONF is unset, so the hub's static users are not read"}}},
 		{name: "a failed auth.conf read", captures: barrier, env: passingEnv(map[string]string{"ENVOY_TOPOLOGY_AUTH_CONF": "envoy/missing"}), maps: harmlessUsers(),
 			want: map[string][]string{"notifications.envoy.hold.barrier": {"read the hub's static users: read the ConfigMap envoy/missing: status 404"}}},
-		{name: "wait", captures: barrier, env: passingEnv(map[string]string{"ENVOY_TOPOLOGY_DENIED_FAMILIES": "wait"}), maps: harmlessUsers(),
-			want: map[string][]string{"notifications.envoy.hold.barrier": nil}, waiting: true},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
-			got := c.run(t)
-			if verdicts := verdictsOf(got); !sameVerdicts(verdicts, c.want) || got.waiting != c.waiting {
-				t.Fatalf("the deny read judged %v (waiting %t), want %v (waiting %t)", verdicts, got.waiting, c.want, c.waiting)
+			if verdicts := verdictsOf(c.run(t)); !sameVerdicts(verdicts, c.want) {
+				t.Fatalf("the deny read judged %v, want %v", verdicts, c.want)
 			}
 		})
 	}
@@ -242,18 +228,6 @@ func TestTheLayoutGateEnablesACaptureOnlyByItsRecord(t *testing.T) {
 				t.Fatalf("the deny read judged %v, want %v", verdicts, c.want)
 			}
 		})
-	}
-}
-
-// The release's own family table, until natsgrant exports its rows, is empty, and the deny read
-// refuses every protected family under it, with every input passing. The break it catches is a
-// seam that falls back to passing a family it holds no row of.
-func TestTheReleasedFamilyTableFailsClosed(t *testing.T) {
-	t.Parallel()
-	released := releasedFamilies()
-	got := readCase{captures: []string{"notifications.envoy.control.>", "notifications.envoy.mailbox.>"}, table: &released, env: passingEnv(nil), maps: harmlessUsers()}.run(t)
-	if !got.refused() || len(got.families) != 3 {
-		t.Fatalf("under the release's table the deny read judged %v, want each of the three families refused", verdictsOf(got))
 	}
 }
 

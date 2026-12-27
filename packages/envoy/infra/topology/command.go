@@ -43,10 +43,10 @@ const usageText = `usage: envoy-infra topology apply --servers <urls> (--token-f
     key of each configuration; each difference is printed on its own line, named by its JSON
     key.
   deny-check reads the declared stores without changing anything, as apply under the same pod
-    input finds them, and judges by the deny read each protected family a capture the run would
-    add covers, on a stream it would make or one whose subjects it would set: one line for each
-    family, passed or not judged on stdout and refused on stderr. A run that adds no such capture,
-    one whose pod input makes apply exit without acting included, passes.
+    input finds them, and looks by the deny read for a fault in each protected family a capture
+    the run would add covers, on a stream it would make or one whose subjects it would set: one
+    line for each family, not judged on stdout or refused on stderr. A run that adds no such
+    capture, one whose pod input makes apply exit without acting included, exits 0.
   None of them reads, reports or changes a stream the table does not declare. Each store apply
     makes or updates carries the table's version and the digest of its inputs in its metadata.
     The one input is the session bucket's age, which each reads from ENVOY_SESSION_MAX_AGE, a
@@ -63,28 +63,26 @@ const usageText = `usage: envoy-infra topology apply --servers <urls> (--token-f
       ENVOY_MAILBOXES'. For a reserved stream the hub holds, apply prints a held line, sends no
       create or update of the stream or its consumers, makes each declared consumer it lacks, and
       refuses every other difference. A reserved stream the hub lacks it makes only on a stack that
-      has not cut, which the pre-cut grant the run expects shows, and only once the deny read
-      passes it: its first creation, one create of the complete row but its keyed lanes, which
-      the hub refuses where the stream exists, a read back compared with the row, then its
-      declared consumers. After the cut it refuses the missing stream. Under the hold a refusal,
-      an update the hub has no file-store room for included, exits 0. off holds nothing, makes no
-      missing reserved stream and refuses it, and a refusal exits 1.
-    The deny read judges each protected family, a capture production does not hold such as
-      notifications.envoy.mailbox.> or notifications.envoy.control.>, before apply makes a stream
-      whose create captures it. A family passes only where a row of the release's family table
-      covers it, the auth service denies that row's capture, and no builder of the release and no
-      static user of the hub that the row does not name a writer can publish on the family; and
-      the layout gate passes. It reads:
-      ENVOY_TOPOLOGY_DENIED_FAMILIES, the families the auth service denies, sorted and
-        comma-separated, empty for none, or wait while the render cannot read them yet;
+      has not cut, which the pre-cut grant the run expects shows, and only where its create
+      captures no protected family: its first creation, one create of the complete row but its
+      keyed lanes, which the hub refuses where the stream exists, a read back compared with the
+      row, then its declared consumers. After the cut it refuses the missing stream. Under the
+      hold a refusal, an update the hub has no file-store room for included, exits 0. off holds
+      nothing, makes no missing reserved stream and refuses it, and a refusal exits 1.
+    A protected family is a capture production does not hold, such as
+      notifications.envoy.mailbox.> or notifications.envoy.control.>. This release cannot read
+      that the auth service denies one, so apply makes nothing of a stream whose create captures
+      one, prints it owed, waiting for the auth service, and exits 0 for it. deny-check looks for a
+      fault in each such family and exits 1 where it finds one: no row of the release's family
+      table covers the family, a builder of the release or a static user of the hub that the row
+      does not name a writer can publish on it, an input is unset or a read failed, or the layout
+      gate refuses. It prints a family with no fault as not judged and exits 0, as it does each
+      family while the release's family table is empty. It reads:
       ENVOY_TOPOLOGY_AUTH_CONF, <namespace>/<name> of the ConfigMap whose key auth.conf holds the
         hub's static users, read through the pod's Kubernetes API access;
       ENVOY_TOPOLOGY_ACCOUNTS_BLOCK, none where the render holds no accounts block, or the 64
         lowercase hex digits of the applied block, which the key layout of the ConfigMap
         envoy-deny-proofs in ENVOY_TOPOLOGY_REPORT's namespace must name.
-      Under wait apply makes nothing of that stream, prints it owed and exits 0, and deny-check
-      prints the family not judged and exits 0. Any other refusal, an empty family table, an unset
-      input and a failed read among them, makes nothing of the stream, prints it owed, and exits 1.
     ENVOY_COPIED_BUCKET_REPAIR, create or restore, names the repair of a missing copied bucket:
       plain envoy-infra buckets create, or the held buckets restore. Unset names the runbook's.
     ENVOY_TOPOLOGY_AUTH_SWITCH (on, off, mixed or empty), ENVOY_TOPOLOGY_STAND_UP (1 or unset)
@@ -268,7 +266,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, around su
 	switch word {
 	case "apply":
 		applying := applyRun{program: program, stdout: stdout, stderr: stderr, clock: c, placementWait: *placementWait,
-			stores: stores, pod: pod, configMap: around.configMap, families: around.families}
+			stores: stores, pod: pod, configMap: around.configMap}
 		return applying.run(work, conn, probed)
 	case "deny-check":
 		return denyCheckRun{program: program, stdout: stdout, stderr: stderr, stores: stores, pod: pod,

@@ -83,8 +83,8 @@ func StaticUserCensus(authConf string, families []Family, captured []string) ([]
 var released []Family
 
 // ReleasedFamilies returns the rows of the release's own family table, the table the deny read of
-// `envoy-infra topology apply` and `deny-check` judges with: no rows until natsgrant exports the
-// declared ones, those rows after. StaticUserCensus takes them as its families, and refuses them
+// `envoy-infra topology deny-check` judges with: no rows until natsgrant exports the declared
+// ones, those rows after. StaticUserCensus takes them as its families, and refuses them
 // while they are empty.
 func ReleasedFamilies() []Family { return slices.Clone(released) }
 

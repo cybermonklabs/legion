@@ -166,25 +166,29 @@ update of the stream or its consumers, makes each declared consumer the stream l
 (`clickhouse-notifications` among them), and refuses every other difference, a raise it would make
 without the hold included; it reports a missing keyed lane as owed.
 A reserved stream the hub lacks it makes only before the stack's cut, where the run expects the
-pre-cut grant, and only once the deny read admits the protected families its create captures:
+pre-cut grant, and only where its create captures no protected family:
 its first creation, one create of the complete row but its keyed lanes, which the hub refuses where
 the stream exists, so `apply` holds a stream another client made and never updates it; then a read
 back compared with the row, then its declared consumers.
-Where the deny read does not admit it, `apply` makes nothing of the stream, prints the stream and
-each declared consumer owed, and refuses the absent stream.
+Where its create captures one, `apply` makes nothing of the stream, prints the stream and each
+declared consumer owed, and refuses the absent stream.
 After the cut it refuses the missing stream and its declared consumers, naming held provisioning.
 `off` holds nothing, makes no missing reserved stream and refuses it. Any other value is a usage
 error.
 
-The deny read judges each protected family a capture adds, the captures production does not
-hold (`notifications.envoy.mailbox.>`, the private wake capture, each `notifications.envoy.`
-family the table adds to `ENVOY_NOTIFICATIONS`, the old catch-up pair, `notifications.envoy.control.>`
-and both hold barriers), before `apply` makes a stream whose create captures one; a create that
-captures none, such as `ENVOY_CI_EVENTS` or a bucket, goes ahead whatever the inputs.
-A family passes only where a row of the release's family table covers it, the auth service denies
-that row's capture, and no builder of the release and no static user of the hub that the row does
-not name a writer can publish on the family, compared as NATS subject wildcards; and the layout
-gate passes.
+A protected family is a capture production does not hold: `notifications.envoy.mailbox.>`, the
+private wake capture, each `notifications.envoy.` family the table adds to `ENVOY_NOTIFICATIONS`,
+the old catch-up pair, `notifications.envoy.control.>` and both hold barriers.
+This release cannot read that the auth service denies one, so `apply` makes nothing of a stream
+whose create captures one, whatever the inputs: it owes the stream as `waiting for the auth service`
+and exits 0 for it.
+A create that captures none, such as `ENVOY_CI_EVENTS` or a bucket, goes ahead.
+
+The deny read, which `deny-check` runs, looks for a fault in each protected family a capture adds.
+It finds one where no row of the release's family table covers the family; where a builder of the
+release or a static user of the hub that the row does not name a writer can publish on the family,
+compared as NATS subject wildcards; where an input is unset or a read of it failed; and where the
+layout gate refuses.
 A static user can publish on a subject where its publish allow minus deny reaches it, or reaches
 the local subject of an import that carries the publish onto it: a service import of the user's
 account, onto its subject in the exporting account and onto each subject that account's mappings
@@ -194,18 +198,17 @@ A mapping of the user's own account adds nothing, since nats-server checks the a
 subject the mapping gives, and a token holding a placeholder (`$1`, `{{...}}`) widens its subject to
 every subject from that token on.
 A static user whose name `auth.conf` does not give is a writer of no row.
-The release's family table is empty until `natsgrant` exports its rows, so every protected family
-is refused until then.
-Under `ENVOY_TOPOLOGY_DENIED_FAMILIES=wait`, `apply` owes the stream to the auth service and exits 0;
-every other refusal owes it as a deny read and exits 1.
+The release's family table is empty until `natsgrant` exports its rows, and the deny read finds no
+fault in any family until then.
 
 `deny-check`, run before `apply` with the same pod input and credentials, reads the declared
-stores without a write, as `apply` would find them, and judges each protected family a capture the
-run would add covers, on a stream it would make or one whose subjects its update would set.
-It prints `family <family> of stream <stream>: passed` or, under `wait`, `...: not judged: ...` on
-stdout, and `family <family> of stream <stream> refused: <reasons>` on stderr, and exits 1 where it
-refused any family. A run that adds no such capture, or whose pod input makes `apply` exit without
-acting, passes.
+stores without a write, as `apply` would find them, and runs the deny read over each protected
+family a capture the run would add covers, on a stream it would make or one whose subjects its
+update would set.
+It prints `family <family> of stream <stream> refused: <reasons>` on stderr for a family with a
+fault, and `family <family> of stream <stream>: not judged: waiting for the auth service: ...` on
+stdout for any other, and exits 1 where it refused any family.
+A run that adds no such capture, or whose pod input makes `apply` exit without acting, exits 0.
 
 `StaticUserCensus` of `github.com/sjawhar/envoy/staticcensus`, a package of the Envoy module that
 imports nothing of this one, so a caller needs no Pulumi, judges the static users of one
@@ -231,9 +234,8 @@ usage error:
 | `ENVOY_TOPOLOGY_CUT_STATE` | `set` or `unset`; unset means the render predates the pod input |
 | `ENVOY_TOPOLOGY_REPORT` | `<namespace>/<name>` of the record's ConfigMap, or unset; `envoy-deny-proofs` is read in its namespace |
 | `ENVOY_TOPOLOGY_AUTH_GENERATIONS` | `<namespace>/<deployment>=<generation>`, comma-separated; read only with `ENVOY_TOPOLOGY_REPORT` |
-| `ENVOY_TOPOLOGY_DENIED_FAMILIES` | the families every ready auth-service pod denies, sorted, comma-separated, each once; empty for none; `wait` while the render cannot read them; unset where the render predates it |
-| `ENVOY_TOPOLOGY_AUTH_CONF` | `<namespace>/<name>` of the ConfigMap whose key `auth.conf` holds the hub's static users, read by name; unset refuses every protected family |
-| `ENVOY_TOPOLOGY_ACCOUNTS_BLOCK` | `none` where the render holds no accounts block, or the 64 lowercase hex digits of the applied block, which the key `layout` of `envoy-deny-proofs` must name; unset refuses every protected family |
+| `ENVOY_TOPOLOGY_AUTH_CONF` | `<namespace>/<name>` of the ConfigMap whose key `auth.conf` holds the hub's static users, read by name; `deny-check` alone reads it, and unset is a fault of every protected family |
+| `ENVOY_TOPOLOGY_ACCOUNTS_BLOCK` | `none` where the render holds no accounts block, or the 64 lowercase hex digits of the applied block, which the key `layout` of `envoy-deny-proofs` must name; `deny-check` alone judges it, and unset is a fault of every protected family |
 
 The first rule that matches names the grant the run expects: the stand-up value, the grant of the
 cut state it passes (post-cut where `set`, pre-cut where `unset`); the cut state `unset` with no
@@ -258,14 +260,15 @@ from `ENVOY_TOPOLOGY_AUTH_GENERATIONS`.
 Under the stand-up input and on a stack with no callout the run writes no `job-hold`; elsewhere,
 empty or missing generations write no `job-hold`, record `failed` naming the input and exit 1.
 Its end write sets `result`: `passed`; `refused`, where it refused a difference, found a copied
-bucket missing, or left a reserved stream absent, a deny read's refusal and a wait included; or
+bucket missing, or left a reserved stream absent, one that waits for the auth service included; or
 `failed`, where another error ended it.
 `refused` lists `{"store","consumer","field","hub","row"}` for each refused difference, the field
 `room` for an update or a create the hub had no room for, whose `row` is `declared` for a create, and `{"missingBucket":"<bucket>"}` for each missing
 copied bucket.
 `owed` lists `{"store","consumer","field","reason"}` with the reason `unresolved` (a store whose
-byte limit or `max_msg_size` waits), `lane key`, `held update`, `waiting for the auth service` or `deny read` (a
-stream the deny read did not admit), or `topology job` (a declared consumer of such a stream).
+byte limit or `max_msg_size` waits), `lane key`, `held update`, `waiting for the auth service` (a
+stream whose create captures a protected family), or `topology job` (a declared consumer of such a stream).
+A reader also accepts `deny read`, a stream whose captures were refused, which no run of this release writes.
 `failure` holds the error, with `failed` alone.
 The end write is an update on the version the run read with its own run id; where another run's
 id stands, the run writes nothing, and where the record changed under its own id, it writes nothing
@@ -297,6 +300,6 @@ With no bound, a member that stays down, or a hub that stays without a leader, h
 `check` refuses the flag.
 
 If stdout cannot write an output line, the command reports the failure on stderr and keeps the exit status below.
-Exit `0` means apply succeeded, leaving unmade only the stores whose byte limit or `max_msg_size` is owed or a stream whose deny read waits, or, under the hold, refusing differences; or check found no difference but owed ones; or deny-check refused no family.
-Exit `1` means drift, a refused change outside the hold, a missing copied bucket, a deny read's refusal, a failed request, record write or admission, or a run that exits without acting.
+Exit `0` means apply succeeded, leaving unmade only the stores whose byte limit or `max_msg_size` is owed or a stream that waits for the auth service, or, under the hold, refusing differences; or check found no difference but owed ones; or deny-check refused no family.
+Exit `1` means drift, a refused change outside the hold, a missing copied bucket, a family deny-check refuses, a failed request, record write or admission, or a run that exits without acting.
 Exit `2` means a usage error, including both credential flags or neither credential flag, and a malformed pod input.

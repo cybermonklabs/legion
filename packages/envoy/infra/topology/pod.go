@@ -6,7 +6,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"unicode"
 )
 
 const (
@@ -17,7 +16,6 @@ const (
 	switchEnv        = "ENVOY_TOPOLOGY_AUTH_SWITCH"
 	standUpEnv       = "ENVOY_TOPOLOGY_STAND_UP"
 	cutStateEnv      = "ENVOY_TOPOLOGY_CUT_STATE"
-	deniedEnv        = "ENVOY_TOPOLOGY_DENIED_FAMILIES"
 	accountsBlockEnv = "ENVOY_TOPOLOGY_ACCOUNTS_BLOCK"
 	authConfEnv      = "ENVOY_TOPOLOGY_AUTH_CONF"
 )
@@ -56,21 +54,11 @@ type podInput struct {
 	generationsDue bool
 	report         *configMapName
 	generations    []generation
-	denied         deniedFamilies
 	accountsBlock  string
 	authConf       *configMapName
 }
 
-type deniedFamilies struct {
-	passed   bool
-	wait     bool
-	families []string
-}
-
-const (
-	deniedWait        = "wait"
-	accountsBlockNone = "none"
-)
+const accountsBlockNone = "none"
 
 var (
 	labelName     = regexp.MustCompile(`^[a-z0-9]([-a-z0-9]*[a-z0-9])?$`)
@@ -114,10 +102,6 @@ func readPodInput(lookup func(string) (string, bool)) (podInput, error) {
 	}
 	input.expect, input.refusal = expectedGrant(switchValue, standUp == "1", cutState)
 	input.generationsDue = standUp != "1" && !(cutState == "unset" && switchValue == "")
-	var err error
-	if input.denied, err = readDeniedFamilies(lookup); err != nil {
-		return podInput{}, err
-	}
 	block, _ := lookup(accountsBlockEnv)
 	if block != "" && block != accountsBlockNone && !blockDigest.MatchString(block) {
 		return podInput{}, fmt.Errorf("%s is %q: want none or the 64 lowercase hex digits of the applied accounts block", accountsBlockEnv, block)
@@ -146,25 +130,6 @@ func readPodInput(lookup func(string) (string, bool)) (podInput, error) {
 	}
 	input.generations = generations
 	return input, nil
-}
-
-func readDeniedFamilies(lookup func(string) (string, bool)) (deniedFamilies, error) {
-	raw, passed := lookup(deniedEnv)
-	switch {
-	case !passed:
-		return deniedFamilies{}, nil
-	case raw == deniedWait:
-		return deniedFamilies{passed: true, wait: true}, nil
-	case raw == "":
-		return deniedFamilies{passed: true}, nil
-	}
-	families := strings.Split(raw, ",")
-	for i, family := range families {
-		if family == "" || strings.ContainsFunc(family, unicode.IsSpace) || i > 0 && families[i-1] >= family {
-			return deniedFamilies{}, fmt.Errorf("%s is %q: want wait, or the families sorted and comma-separated, each once, with no space", deniedEnv, raw)
-		}
-	}
-	return deniedFamilies{passed: true, families: families}, nil
 }
 
 func parseGenerations(raw string) ([]generation, error) {
