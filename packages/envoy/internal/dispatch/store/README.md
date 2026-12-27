@@ -129,46 +129,95 @@ The [pgmigrate package documentation](../../pgmigrate/doc.go), "Superseding a mi
 A baseline-covered file, an already superseded file, a file that supersedes another and an index whose build `DeferredIndexVersion` defers need an ordinary new migration instead.
 A file between L and N that needs L's objects needs its own superseding new file.
 
-Every pull request that adds N to Dispatch's set supplies an entry in `internal/dispatch/store/supersedecases.Entries`, keyed by N's file name:
+Every pull request that adds N to Dispatch's set brings an entry in `supersedecases.Entries`, which lists the differences that N leaves, and a test in `supersedeTests` (`supersede_every_database_assertions_test.go`), which states its rows and writes.
+Both are keyed by N's file name, and `TestASupersedingMigrationAgreesOnEveryDatabase` refuses an N that lacks either.
 
-- `OldRows` writes rows in the form L's release writes, immediately before N on a history that applied L.
-  `NewRows` writes the same rows in N's form immediately after N on a history that skipped L.
-  If there are no such rows, `NoRowsReason` explains why.
+That comparison runs in `ci` for each pull request that adds a migration while the newest baseline does not cover a superseding pair.
+It seeds every table of the schema that stands before the lowest L that the baseline does not cover, then applies the whole set to one database for each mix of applied and skipped Ls.
+It runs every reachable mix of up to three pairs; above three, it runs none skipped, all skipped, each one skipped alone and each all-but-one skipped.
+It logs which Ls each database applied and which it skipped, as the version rows record them.
 
-- `Objects` lists each object that can remain on only some histories, with its name, why it changes no head read or write, and `RemoveSQL`, which also succeeds where the object is absent.
-  A constraint or index entry explains why it refuses no write that the other histories accept.
+The entry names each object as the comparison reads it from the catalog, such as `column public.t.old`, `relation public.a`, `constraint public.t.t_check`, `index public.t_body`, `trigger public.t.stamp` or `function public.f(text)`:
+
+- `Objects` lists each leftover: an object that L made or dropped and that stands on only some of the databases after the whole set.
+  `Reason` says why it changes no read or write of the head.
+  For a constraint or an index, it says why the object refuses no write that the other databases accept.
   A trigger must be harmless, not merely unused.
-  If L deliberately drops the object and N leaves it, mark `PurposefulDrop` and give `LockReason`: why the lock test's rule prevents N from dropping it.
-  A missing lock reason fails the comparison.
+  `RemoveSQL` removes the object without `CASCADE` and succeeds where the object is absent.
+  It changes nothing else, except that a relation takes its own columns, constraints, indexes and triggers with it.
+  For an object that L dropped, set exactly one of `DroppedByMistake` and `PurposefulDrop`.
+  A purposeful drop also needs `LockReason`: why the lock test's rule prevents N from dropping the object.
   Keep the object until a later migration can remove it within that lock rule.
+  That migration's pull request takes the object off the list, because a listed object that stands on every database or on none fails.
 
-- `Losses` identifies the table, rows (`Where`), columns or whole rows that L destroyed by mistake and no SQL can reconstruct, and gives the reason.
-  This is not permission to preserve data that L deletes or overwrites on purpose: N must do that deliberate work where L was skipped too.
+- `Changes` lists, with its reason, each object of the schema right before N that N removes or redefines where L ran.
+  N keeps every other object as it stood: relations, column order, types and typmods, nullability, defaults, identity and generated definitions, keys, constraints, indexes, views, triggers and functions.
+  A constraint, an index or a trigger that N adds is a change too where it is on a table that L made or changed, or is a foreign key on another table that references one.
+  The reason alone is not enough: N's test gives the older release's statements for each listed change.
+  An `Objects` entry does not take the place of a `Changes` entry.
 
-- `Sequences` names each sequence and the table and column holding its allocated values, with the reason that histories can use different numbers.
-  The comparison checks that those values exist and that the sequence stands at or above their maximum.
+- `Needs` holds a `Need{Landed, Requires}` for each superseded migration L2 (`Landed`) that cannot run without a lower superseded migration L1 (`Requires`).
+  The later of their two Ns declares it, whichever of L1 and L2 that N supersedes.
+  The comparison runs L2 on a database that skipped L1 and leaves that mix out only where L2's own SQL fails there.
+  It refuses the declaration where L2 runs, and a failure of any other file fails the comparison.
 
-- `Requires` names the landed migrations a superseded migration needs, so the comparison leaves out histories no release can create.
+N's test is a `supersedeTest`: ordinary Go functions that run SQL through pgx and return an error where a result is not the stated one.
 
-N keeps every reader-facing effect that L added or changed on an applied-L history: relations, column order, types and typmods, nullability, defaults, identity and generated definitions, keys, constraints, indexes, views, triggers and their referenced functions.
-A new constraint, index or trigger that affects L's tables or columns counts as a change too, including a foreign key on another table that references them.
-The comparison checks this retention before it removes any listed object.
-An object on the `Objects` list is not a retention exception.
+- `oldRows` writes rows in the form that a release holding L and not N writes.
+  Where L ran, the comparison calls it twice on one database: right after L, so that every later migration meets those rows, and right before N, because that release writes them until N ships.
+  The second call writes rows distinct from those of the first.
+  Where there are no such rows, `noOldRows` says why.
 
-A necessary retention exception belongs in `Exceptions` and names the exact object, every supported release holding L but not N, and a compatibility-evidence review reference.
-For those releases, give the source file and symbol of every relevant read or write statement, its SQL, and exactly one expected result: `WantRows` (a JSON array of row arrays), `WantTag`, or `WantSQLState`.
-The reviewer checks that the statements are complete and their expected outcomes are correct, not just that their sources exist.
-On every applied-L history the comparison runs the same assertions on equivalent disposable copies immediately before and after N.
-It discards those copies before normalization; a transaction rollback alone would leave sequence increments behind.
-An exception is not proof that arbitrary future releases can drop the object.
+- `rows` runs after the whole set, on a copy of its own in each mix.
+  Its `ran` argument tells it whether the L of a given file name ran there.
+  It states the rows that stand.
+  It then inserts, updates and deletes a row in each table that N creates, alters or writes and in each table that holds a leftover, and states each write that the database refuses.
+  It states the rows that stand after those writes.
+  It writes the columns that the head's code writes, and takes generated numbers from the database, as with `returning id`.
 
-`TestASupersedingMigrationAgreesOnEveryDatabase` runs in `ci` for each pull request that adds a migration while the newest baseline does not cover a superseding pair.
-It compares every reachable applied/skipped mix for up to three pairs; above three, it compares none skipped, all skipped, each one skipped alone and each all-but-one skipped.
-It seeds every table, applies the entry's rows at N's place, exercises inserts, updates and deletes with listed objects still present, then compares schema including column order, rows and sequences apart from the listed differences.
-Generated test inputs are coherent across histories; a repeated history does not make arbitrary values in a varying column equivalent.
-The comparison preserves stable payloads and relationships between generated values, and refuses unresolved variation rather than treating it as equality.
-Where N has a down script, it tries it at N's place on both histories, requires the schema before N, and applies N again.
-The upgrade half of `baseline prove` uses the same listed object removals and sequence allowances; it does not mask accidental losses.
+- `oldReader` runs the statements by which a release holding L and not N reads and writes what L made or changed, and states the results that this release requires.
+  Only where that release uses nothing that L made or changed, `noOldReader` says so instead.
+
+- `changes` holds one function for each object on the `Changes` list, with the older release's statements for it.
+  `noOldReader` does not take the place of one.
+
+`rows` expects the same rows and refusals in each mix, and states each of these four exceptions.
+A row that `oldRows` wrote stands only where its L ran.
+A row or value that L destroyed by mistake, and that no SQL can rebuild, is missing where L ran.
+Where L drew from a sequence, the later numbers and the value at which the sequence stands can differ.
+For a time that a migration reads from the clock, the test states a rule in place of a value.
+What L deletes or overwrites on purpose is no exception: N does the same where L was skipped.
+
+Where L ran, the comparison calls `oldReader` and each function of `changes` on a copy from right before N and on another from right after it, and expects the same results on both.
+So a test cannot state an error that N brings as the expected result: the run before N refuses it.
+Each call gets a disposable copy of its own, because a transaction rollback alone would leave sequence increments behind.
+
+After N's tests, the comparison runs the listed removals on a copy of each database and requires equal schemas, column order included.
+It compares no rows between databases, so a wrong row that N's test does not state passes.
+The reviewer judges whether the test and the older release's statements state enough.
+
+Where N has a down script, the comparison runs it right after N on a disposable copy, both where L ran and where L was skipped.
+The schema from before N must be back, and every version row but N's must be unchanged, its `applied_at` included.
+The comparison then deletes N's version row if the script left it, and applies N again with Dispatch's runner.
+
+The upgrade half of `baseline prove` removes the same listed objects from the databases that it compares.
+Where the release that it migrates first holds L and the baseline's source commit does not hold N, the entry's `Baseline` states each remaining difference:
+
+- `Rows` holds a `RowDifference` for each row or value that L destroyed or overwrote by mistake, with its `Reason`.
+  It names the schema, the table and the `Key`: the values of the primary key as text, in the key's column order.
+  `Applied` and `Skipped` state the row where L ran and where L was skipped.
+  Each `RowState` has `Present` to say whether the row stands, and `Values` gives each stated column as PostgreSQL's `::text` prints it, with `nil` for SQL null.
+  Where the row is absent on one side, the other side states every column outside the key, except one whose value differs between the proof's two fresh databases.
+
+- `Sequences` holds a `SequenceDifference` for each sequence that L drew from, with its name and `Reason`.
+  Its `Applied` and `Skipped` states give the exact `LastValue` and `IsCalled` where L ran and where L was skipped.
+  `Columns` names the schema, table and column of every column that holds the sequence's numbers.
+  The proof matches the rows of those tables on their other columns, and refuses a number above the stated position.
+
+The entry states values, never a condition that selects rows.
+A difference that it does not state, a wrong value and a stated difference that is not there each fail.
+A value that differs between the two fresh databases stays out of the match, and the assertion of its kind holds it in each compared database.
+Where that release does not hold L, both compared databases skipped L, and `Baseline` changes nothing.
 A broker migration that supersedes another brings its own test of these requirements.
 
 The pull request also gives evidence that N obeys the lock test on both histories and leaves the release this database ran before N able to read and write.
@@ -226,8 +275,10 @@ The cut builds each table's indexes in the order the files built them, since the
 The cut puts the baseline's `UPDATE` statements after the indexes and the constraints that build one, and before the triggers and foreign keys, so no trigger fires on them and no index is built over a row they updated; in this baseline they also come before the `NOT VALID` check constraints.
 An index whose build meets a row a HOT update left dead, in the build's own transaction or while a running transaction may still see it, gets `indcheckxmin`, and the planner then leaves it out of a statement's plans while a transaction that holds a transaction ID older than the index's `pg_index` row runs, in any database of the server; the proof fails on an index that has `indcheckxmin` in a database a baseline built and not in one the files migrated.
 The upgrade proof first migrates database C with the newest baseline's pinned pre-baseline release, then moves C forward with this build and compares it with a fresh database of this build.
-Before comparing the upgraded database with the fresh one, it removes the listed superseding objects from both and checks the listed sequence allowances.
-It permits no unlisted difference and does not normalize accidental-loss entries.
+For each superseding file that the commit of `--from` holds, `baseline cut` refuses a `--release` that holds the superseded file and not the superseding one.
+That limits the proof, not the databases that can upgrade: one that ran the superseded file still upgrades and keeps its leftovers.
+Before comparing the upgraded database with the fresh one, the proof removes the listed superseding objects from both.
+It then accepts exactly the row and sequence differences that `Baseline` states in the entry of a later superseding migration (above, "A new migration can supersede a landed one"), and refuses every other.
 It compares only which indexes each table has, since a database a release migrated builds a late lower-version file's index after the indexes of higher files.
 The next cut covers every file through its own cut, the earlier baseline's among them; an empty database runs only the newest baseline at most its target and records the older ones.
 The next cut is due by 2026-12-31: at `f1717f69` the cold migration took 3.21 s for the baseline and 212 files ([run 50584978437](https://github.com/cybermonklabs/legion/actions/runs/50584978437)), main adds 16.21 files a day (the migration directory's 454 up files at 2026-12-06T05:15:40Z to its 681 at 2026-12-20T05:15:40Z, counted at main's heads at those times in GitHub's activity log for refs/heads/main, 14 days before that run and at it), and each added file costs 46.3 ms (the larger of 22 ms, the spec's highest measured growth, and the slope of 8 readings of `coldmigration_test` on main from 2026-12-19 to 2026-12-20, spanning 679 to 681 files), so the time reaches the 12 s target after (12 − 3.21) × 1000 / (16.21 × 46.3) days.

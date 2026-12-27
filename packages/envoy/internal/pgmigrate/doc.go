@@ -68,10 +68,14 @@
 // N runs both where L ran and where L was skipped. It creates the new schema on both and moves
 // rows that L's release wrote in L's form. The resulting schemas, ordered columns, rows and
 // accepted writes must agree, apart from the reviewed differences that the Dispatch store README's
-// "Migration guardrails" permits. N keeps the objects that a release holding L reads or writes.
-// In Dispatch, TestASupersedingMigrationAgreesOnEveryDatabase checks reachable histories while
-// the newest baseline does not cover the pair. A broker migration that supersedes another brings
-// its own test of the same schema, row, write, sequence and rollback requirements.
+// "Migration guardrails" permits. N keeps the objects that a release holding L reads or writes, so
+// that release gets the same results right after N as right before it.
+// In Dispatch, while the newest baseline does not cover the pair,
+// TestASupersedingMigrationAgreesOnEveryDatabase compares the schemas of reachable histories, runs
+// the test of rows, writes and older-release statements that N's pull request brings, and tries
+// N's down script. It compares no rows between histories: N's test states them. A broker migration
+// that supersedes another brings its own test of the same schema, row, write, older-release and
+// rollback requirements.
 //
 // N moves rows once. An older release can write more rows in L's form during a roll or after an
 // image rollback. Supply the idempotent repair pass described in the store README, at boot and

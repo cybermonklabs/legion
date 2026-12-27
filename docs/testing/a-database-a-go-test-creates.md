@@ -87,7 +87,7 @@ The fresh store of `TestThePullRequestReadMigrationsApplyOverAStoreAtTheMigratio
 The superseding-migration comparison shares one admin pool across its histories and creates independent history copies concurrently.
 Its embedded-set child takes a parallel slot before the `crafted cases` group registers its children: Go does not reserve admission order for paused parallel subtests.
 With one parallel slot, the embedded child runs synchronously; a filter that omits it leaves the crafted group free to run.
-It closes each disposable probe's pool before it checks the original state or removes listed objects.
+It closes each disposable probe's pool before running the next probe or removing listed objects.
 Each history publishes its identity, completion state and primary failure before closing disposable pools so a bounded close wait that ends the worker cannot hide the primary failure or leave an interrupted history looking complete.
 Each comparison case keeps its copies until all histories, snapshots, comparisons, probes, rollback trials and clone uses finish, then closes their pools before dropping them.
 Case cleanups share the admin pool's four-connection limit and join their drops before returning; their checkpoints can overlap other cases.

@@ -5179,7 +5179,9 @@ refused or has no file in that release, or when the table records nothing, which
 `NOTHING CHECKED`: a check of the wrong database must not read as a clean one.
 The report also names each migration the next boot skips and each already skipped migration.
 Run down scripts newest first, N before L, and L's only on a database that actually ran L.
-The author of a broker superseding migration supplies its own test that applied-L and skipped-L databases agree on schema, rows and writes, apart from reviewed object, accidental-loss and sequence differences, and that N's rollback works on both.
+The author of a broker superseding migration supplies its own test.
+It shows that applied-L and skipped-L databases agree on schema, rows and writes, apart from reviewed object, accidental-loss and sequence differences, and that N's rollback works on both.
+It also shows that, where L ran, a release that holds L but not N gets the same results from its reads and writes right after N as right before it.
 
 ## The audit record
 

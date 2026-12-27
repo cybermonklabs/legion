@@ -6,8 +6,9 @@ body: |-
   that holds only the skipped file refuses to start. The loader rejects overlapping accepted
   texts and directive spellings their readers do not accept. Baseline inventory distinguishes
   record-only repairs from files to execute. Migration edit checks protect supersedes lines,
-  and the author and operations guides describe the required comparison evidence, rollback
-  scripts and the releases this database actually ran that are safe for rollback.
+  and the author and operations guides describe the schema lists and the test that a superseding
+  migration brings, rollback scripts and the releases this database actually ran that are safe
+  for rollback.
 time: 2026-12-25T18:41:43Z
 custom:
   Issue: superseding-migrations
