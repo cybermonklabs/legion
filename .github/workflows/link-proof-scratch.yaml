@@ -1,0 +1,825 @@
+# Scratch for INFRA-9354, never merged. It links Go targets on the machine that ci runs on, with no
+# link from a cache, and measures the memory of each link and of the machine. The set-up is ci.yaml's.
+name: Link memory proof (scratch)
+
+on:
+  push:
+    branches: [legion/INFRA-9354.scratch-link-proof]
+
+permissions:
+  contents: read
+
+jobs:
+  link-proof:
+    runs-on: ubuntu-24.04
+    cache-mode: read
+    timeout-minutes: 100
+    steps:
+      - name: Free disk space
+        id: free-disk
+        background: true
+        run: |
+          df -h /
+          sudo rm -rf -- \
+            /usr/share/dotnet \
+            /usr/local/lib/android \
+            /opt/ghc \
+            /usr/local/.ghcup \
+            /opt/hostedtoolcache/CodeQL
+          df -h /
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+          filter: blob:none
+          persist-credentials: false
+
+      # setup-bazel gives Bazel ci's heap only when TESTED_SHA names a commit.
+      - name: Name the tested commit
+        run: |
+          set -euo pipefail
+          printf 'TESTED_SHA=%s\n' "$(git rev-parse HEAD)" >> "$GITHUB_ENV"
+
+      - uses: ./.github/actions/setup-bazel
+        with:
+          bazel-diff: 'true'
+          host-go: 'true'
+          export-go-env: 'true'
+          restore-repository-cache: 'false'
+          require-remote-cache: 'true'
+          cache-r2-endpoint: ${{ secrets.LEGION_CACHE_R2_ENDPOINT }}
+          cache-r2-bucket: ${{ secrets.LEGION_CACHE_R2_BUCKET }}
+          cache-r2-access-key-id: ${{ secrets.LEGION_CACHE_R2_ACCESS_KEY_ID }}
+          cache-r2-secret-access-key: ${{ secrets.LEGION_CACHE_R2_SECRET_ACCESS_KEY }}
+
+      - name: Write the plan and the programs
+        run: |
+          set -euo pipefail
+          proof="$RUNNER_TEMP/link-proof"
+          mkdir -p "$proof" scratch-link-proof
+          : > scratch-link-proof/BUILD.bazel
+          cat > scratch-link-proof/defs.bzl <<'STARLARK'
+          """Asks for a Go target's executable alone: neither its runfiles nor nogo."""
+
+          def _link_only_impl(target, _ctx):
+              executable = target[DefaultInfo].files_to_run.executable
+              return [OutputGroupInfo(link_only = depset([executable] if executable else []))]
+
+          link_only = aspect(implementation = _link_only_impl)
+          STARLARK
+          # The group, the packages that a link counts, and the target. The counts come from the
+          # execution log of ci's own run at this head; the sampler counts them again from each link.
+          cat > "$proof/plan.txt" <<'PLAN'
+          1-pulumi 808 //packages/envoy/infra/cmd/pulumi-resource-envoy-infra:pulumi-resource-envoy-infra
+          1-pulumi 877 //packages/envoy/infra/aws:aws_natslive_test_inner
+          1-pulumi 877 //packages/envoy/infra/aws:aws_test_inner
+          1-pulumi 927 //packages/envoy/infra/provider:provider_test_inner
+          1-pulumi 1274 //packages/envoy/infra/gcp:gcp_natslive_test_inner
+          1-pulumi 473 //packages/daemon/internal/api:api_merge_order_test_inner
+          1-pulumi 461 //packages/envoy/internal/cipher/secrets:secrets_test_inner
+          1-pulumi 456 //packages/envoy/internal/dispatch/telemetry:telemetry_containers_github_rate_contract_test_inner
+          1-pulumi 456 //packages/envoy/internal/dispatch/telemetry:telemetry_containers_private_credit_refresh_test_inner
+          1-pulumi 456 //packages/envoy/internal/dispatch/telemetry:telemetry_containers_timeline_refresh_batch_test_inner
+          1-pulumi 450 //packages/daemon/internal/record:record_fence_reads_test_inner
+          1-pulumi 443 //packages/envoy/cmd/event-jobs:event-jobs_test_inner
+          1-pulumi 440 //packages/envoy/internal/dispatch/telemetry/telemetrytest/cmd/storestate:storestate_test_inner
+          1-pulumi 433 //packages/daemon/internal/dispatch:dispatch_test_inner
+          1-pulumi 420 //packages/envoy/internal/cipher/approval:approval_test_inner
+          1-pulumi 409 //packages/daemon/internal/ghtool:ghtool_test_inner
+          1-pulumi 379 //packages/daemon/internal/shim:shim_test_inner
+          1-pulumi 360 //packages/envoy/agentloop/protocols:protocols_test_inner
+          1-pulumi 289 //packages/envoy/loadtest:loadtest_replay_archive_test_inner
+          1-pulumi 225 //packages/envoy/internal/dispatch/asof:asof_test_inner
+          1-pulumi 183 //packages/envoy/internal/dispatch/store/storetest/hubtest:hubtest_test_inner
+          1-pulumi 156 //packages/daemon/internal/capabilities:capabilities_test_inner
+          1-pulumi 116 //packages/daemon/cmd/legion-toolwrap:legion-toolwrap
+          1-pulumi 61 //packages/envoy/internal/cipher/groups:groups_test_inner
+          1-pulumi 41 //packages/envoy/internal/lint/threadwrites:threadwrites_test_inner
+          2-477-to-599 478 //packages/daemon/internal/agentsession/reqctx:reqctx_test_inner
+          2-477-to-599 480 //packages/envoy/cmd/cipher:cipher_modules_linux_386
+          2-477-to-599 481 //packages/daemon/internal/agentsession/gateway:gateway_test_inner
+          2-477-to-599 481 //packages/envoy/cmd/cipher:cipher
+          2-477-to-599 481 //packages/envoy/cmd/cipher:cipher_modules_linux_amd64
+          2-477-to-599 481 //packages/envoy/cmd/cipher:cipher_modules_without_aws
+          2-477-to-599 481 //packages/envoy/cmd/cipher:cipher_modules_without_gcp
+          2-477-to-599 481 //packages/envoy/cmd/cipher:cipher_modules_without_memory
+          2-477-to-599 481 //packages/envoy/cmd/cipher:cipher_modules_without_onepassword
+          2-477-to-599 481 //packages/envoy/cmd/cipher:cipher_test_backoff
+          2-477-to-599 481 //packages/envoy/cmd/cipher:cipher_test_stamped
+          2-477-to-599 481 //packages/envoy/cmd/cipher:cipher_test_time_unit
+          2-477-to-599 482 //packages/envoy/cmd/cipher:cipher_modules_windows_amd64
+          2-477-to-599 486 //packages/envoy/internal/dispatch/delivery:delivery_test_inner
+          2-477-to-599 487 //packages/envoy/cmd/cipher:cipher_modules_test_inner
+          2-477-to-599 491 //packages/daemon/internal/agentsession/driver:driver_test_inner
+          2-477-to-599 498 //packages/daemon/internal/agentsession/sim:sim_test_inner
+          2-477-to-599 519 //packages/daemon/cmd/legion-harness:legion-harness
+          2-477-to-599 533 //packages/envoy/internal/dispatch/reviewer:reviewer_test_inner
+          2-477-to-599 546 //packages/envoy/infra/seed:seed_natslive_test_inner
+          2-477-to-599 546 //packages/envoy/infra/seed:seed_test_inner
+          2-477-to-599 557 //packages/envoy/internal/cipher/requests:requests_test_inner
+          2-477-to-599 576 //packages/envoy/internal/cipher/secretstore/backends:backends_test_inner
+          2-477-to-599 579 //packages/daemon/cmd/legion-harness:legion-harness_test_inner
+          2-477-to-599 586 //packages/envoy/internal/cipher/judge:judge_test_inner
+          2-477-to-599 596 //packages/daemon/internal/admit:admit_operation_race_test_inner
+          3-600-to-941 617 //packages/daemon/internal/workflow:rig_binary
+          3-600-to-941 623 //packages/envoy/internal/testnats/cmd/calloutd:calloutd
+          3-600-to-941 627 //packages/envoy/internal/cipher/api:api_backend_count_test_inner
+          3-600-to-941 627 //packages/envoy/internal/cipher/config:config_test_inner
+          3-600-to-941 629 //packages/envoy/infra/cmd/envoy-infra:envoy-infra
+          3-600-to-941 629 //packages/envoy/infra/cmd/envoy-infra:envoy-infra_test_stamped
+          3-600-to-941 630 //packages/daemon/internal/launcher/reviewclonereplay:reviewclonereplay
+          3-600-to-941 632 //packages/envoy/internal/cipher/identity/boot:boot_test_inner
+          3-600-to-941 643 //packages/envoy/infra/cmd/envoy-infra:envoy-infra_test_inner
+          3-600-to-941 644 //packages/envoy/internal/cipher/policy:policy_test_inner
+          3-600-to-941 644 //packages/envoy/internal/dispatch/rerank:rerank_test_inner
+          3-600-to-941 646 //packages/envoy/internal/dispatch/embed:embed_test_inner
+          3-600-to-941 655 //packages/daemon/internal/launcher:launcher_test_inner
+          3-600-to-941 660 //packages/envoy/internal/cipher/api:api_test_inner
+          3-600-to-941 675 //packages/envoy/cmd/cipher:cipher_alone_test_inner
+          3-600-to-941 675 //packages/envoy/cmd/cipher:cipher_backend_count_test_inner
+          3-600-to-941 675 //packages/envoy/cmd/cipher:cipher_github_session_test_inner
+          3-600-to-941 675 //packages/envoy/cmd/cipher:cipher_test_inner
+          3-600-to-941 700 //packages/envoy/internal/dispatch/files:files_test_inner
+          3-600-to-941 733 //packages/envoy/cmd/cipherd:cipherd
+          3-600-to-941 733 //packages/envoy/cmd/cipherd:cipherd_test_time_unit
+          3-600-to-941 733 //packages/envoy/cmd/cipherd:cipherd_test_time_unit_in_cluster
+          3-600-to-941 733 //packages/envoy/cmd/cipherd:cipherd_test_uppercase_off
+          3-600-to-941 734 //packages/envoy/natscred:natscred_test_inner
+          3-600-to-941 745 //packages/envoy/internal/cipher/natscallout:natscallout_cluster_test_inner
+          3-600-to-941 745 //packages/envoy/internal/cipher/natscallout:natscallout_natslive_test_inner
+          3-600-to-941 745 //packages/envoy/internal/cipher/natscallout:natscallout_postgres_test_inner
+          3-600-to-941 745 //packages/envoy/internal/cipher/natscallout:natscallout_test_inner
+          3-600-to-941 748 //packages/envoy/internal/bus:bus_test_inner
+          3-600-to-941 750 //packages/envoy/internal/topology/realhub:realhub_test_inner
+          3-600-to-941 760 //packages/envoy/internal/dispatch/embedqueue:embedqueue_alone_test_inner
+          3-600-to-941 760 //packages/envoy/internal/dispatch/embedqueue:embedqueue_measurements_test_inner
+          3-600-to-941 760 //packages/envoy/internal/dispatch/embedqueue:embedqueue_test_inner
+          3-600-to-941 812 //packages/daemon/internal/repocache:repocache_test_inner
+          3-600-to-941 912 //packages/envoy/cmd/dispatch-seed:dispatch-seed
+          3-600-to-941 915 //packages/envoy/cmd/dispatch-write-counts-test:dispatch-write-counts-test
+          3-600-to-941 920 //packages/envoy/cmd/dispatch-write-counts-test:dispatch-write-counts-test_test_inner
+          3-600-to-941 920 //packages/envoy/internal/dispatch/deliveryrank:deliveryrank_test_inner
+          3-600-to-941 920 //packages/envoy/internal/dispatch/inbox:inbox_test_inner
+          3-600-to-941 921 //packages/envoy/cmd/dispatch-freeze-test:dispatch-freeze-test
+          3-600-to-941 924 //packages/envoy/internal/dispatch/githubapi:githubapi_test_inner
+          3-600-to-941 924 //packages/envoy/internal/dispatch/startup:startup_test_inner
+          3-600-to-941 925 //packages/envoy/internal/dispatch/delivery/githubfacts:githubfacts_test_inner
+          3-600-to-941 929 //packages/envoy/internal/dispatch/deliveryaudit:deliveryaudit_test_inner
+          3-600-to-941 932 //packages/envoy/cmd/dispatch-seed:dispatch-seed_test_inner
+          3-600-to-941 934 //packages/envoy/internal/dispatch/routes:routes_test_inner
+          3-600-to-941 941 //packages/envoy/internal/dispatch/graphcensus:graphcensus_test_inner
+          3-600-to-941 473 //packages/daemon/internal/api:api_test_inner
+          3-600-to-941 457 //packages/daemon/internal/modeltoken:modeltoken_test_inner
+          3-600-to-941 456 //packages/envoy/internal/dispatch/telemetry:telemetry_containers_issue_lives_starting_state_test_inner
+          3-600-to-941 456 //packages/envoy/internal/dispatch/telemetry:telemetry_containers_project_deploys_test_inner
+          3-600-to-941 453 //packages/daemon/internal/store:store_test_inner
+          3-600-to-941 450 //packages/daemon/internal/record:record_test_inner
+          3-600-to-941 443 //packages/envoy/cmd/event-jobs:event_jobs_code_survival_containers_test_inner
+          3-600-to-941 435 //packages/envoy/internal/dispatch/telemetry/telemetrytest/cmd/storestate:storestate
+          3-600-to-941 423 //packages/daemon/internal/answerloop:answerloop_test_inner
+          3-600-to-941 419 //packages/envoy/cmd/cipher-devrelay:cipher-devrelay_test_inner
+          3-600-to-941 399 //packages/daemon/internal/agentsession/modelcall:modelcall_test_inner
+          3-600-to-941 367 //packages/daemon/internal/cipher:cipher_test_inner
+          3-600-to-941 329 //packages/envoy/internal/cipher/secretstore/gcp:gcp_test_inner
+          3-600-to-941 262 //packages/envoy/internal/ciphertoken:ciphertoken_test_inner
+          3-600-to-941 218 //packages/envoy/internal/dispatch/pmdoc/schemanodes:schemanodes_test_inner
+          3-600-to-941 174 //packages/daemon/internal/pods:pods_test_inner
+          3-600-to-941 144 //packages/daemon/internal/runtime/fake:fake_test_inner
+          3-600-to-941 100 //packages/envoy/cmd/intake-receiver:intake-receiver
+          3-600-to-941 48 //packages/envoy/internal/lint/decisionblock:decisionblock_test_inner
+          3-600-to-941 31 //packages/envoy/internal/oidc:oidc_test_inner
+          4-942-to-1652 943 //packages/envoy/internal/dispatch/store:store_test_inner
+          4-942-to-1652 1016 //packages/envoy/cmd/dispatch:dispatch
+          4-942-to-1652 1016 //packages/envoy/cmd/dispatch:dispatch_test_c1
+          4-942-to-1652 1016 //packages/envoy/cmd/dispatch:dispatch_test_c2
+          4-942-to-1652 1016 //packages/envoy/cmd/dispatch:dispatch_test_decisions_b
+          4-942-to-1652 1016 //packages/envoy/cmd/dispatch:dispatch_test_facts_c1
+          4-942-to-1652 1016 //packages/envoy/cmd/dispatch:dispatch_test_facts_c2
+          4-942-to-1652 1016 //packages/envoy/cmd/dispatch:dispatch_test_merge_group_cancel
+          4-942-to-1652 1016 //packages/envoy/cmd/dispatch:dispatch_test_nats_down
+          4-942-to-1652 1016 //packages/envoy/cmd/dispatch:dispatch_test_plain
+          4-942-to-1652 1059 //packages/daemon/internal/intake:intake_check_states_test_inner
+          4-942-to-1652 1059 //packages/daemon/internal/intake:intake_test_inner
+          4-942-to-1652 1133 //packages/daemon/internal/leakguard:leakguard_prepush_bound_test_inner
+          4-942-to-1652 1133 //packages/daemon/internal/leakguard:leakguard_prepush_session_test_inner
+          4-942-to-1652 1133 //packages/daemon/internal/leakguard:leakguard_prepush_step_test_inner
+          4-942-to-1652 1133 //packages/daemon/internal/leakguard:leakguard_test_inner
+          4-942-to-1652 1173 //packages/envoy/cmd/listener:listener_test_inner
+          4-942-to-1652 1207 //packages/daemon/cmd/legiond:legiond
+          4-942-to-1652 1246 //packages/envoy/internal/dispatch/api:api_test_inner
+          4-942-to-1652 1274 //packages/daemon/cmd/legion:legion
+          4-942-to-1652 1281 //packages/envoy/cmd/dispatch:dispatch_bm25_indexes_test_inner
+          4-942-to-1652 1281 //packages/envoy/cmd/dispatch:dispatch_builtin_boot_test_inner
+          4-942-to-1652 1281 //packages/envoy/cmd/dispatch:dispatch_full_margin_memory_other_test_inner
+          4-942-to-1652 1281 //packages/envoy/cmd/dispatch:dispatch_full_margin_memory_test_inner
+          4-942-to-1652 1281 //packages/envoy/cmd/dispatch:dispatch_memory_decode_cap_test_inner
+          4-942-to-1652 1281 //packages/envoy/cmd/dispatch:dispatch_memory_history_test_inner
+          4-942-to-1652 1281 //packages/envoy/cmd/dispatch:dispatch_memory_test_inner
+          4-942-to-1652 1281 //packages/envoy/cmd/dispatch:dispatch_memory_write_limits_test_inner
+          4-942-to-1652 1281 //packages/envoy/cmd/dispatch:dispatch_ranker_move_test_inner
+          4-942-to-1652 1281 //packages/envoy/cmd/dispatch:dispatch_ranker_states_test_inner
+          4-942-to-1652 1281 //packages/envoy/cmd/dispatch:dispatch_test_inner
+          4-942-to-1652 1281 //packages/envoy/cmd/dispatch:issue_create_inner
+          4-942-to-1652 1652 //packages/daemon/internal/daemon:daemon_test_inner
+          4-942-to-1652 1652 //packages/daemon/internal/daemon:owner_client_binary
+          4-942-to-1652 1652 //packages/daemon/internal/daemon:rig_binary
+          4-942-to-1652 463 //packages/envoy/rolegeneration:rolegeneration_test_inner
+          4-942-to-1652 456 //packages/envoy/internal/dispatch/telemetry:telemetry_containers_document_versions_test_inner
+          4-942-to-1652 456 //packages/envoy/internal/dispatch/telemetry:telemetry_containers_linear_views_claims_test_inner
+          4-942-to-1652 456 //packages/envoy/internal/dispatch/telemetry:telemetry_containers_review_rounds_test_inner
+          4-942-to-1652 450 //packages/daemon/internal/record:record_check_states_test_inner
+          4-942-to-1652 447 //packages/daemon/internal/sessionproxy:sessionproxy_test_inner
+          4-942-to-1652 443 //packages/envoy/cmd/event-jobs:event_jobs_git_facts_containers_test_inner
+          4-942-to-1652 434 //packages/envoy/internal/cipher/proxy:proxy_test_inner
+          4-942-to-1652 423 //packages/envoy/internal/cipher/e2e:e2e_test_inner
+          4-942-to-1652 418 //packages/daemon/internal/answer:answer_test_inner
+          4-942-to-1652 398 //packages/daemon/internal/config:config_test_inner
+          4-942-to-1652 364 //packages/envoy/agentloop:agentloop_test_inner
+          4-942-to-1652 298 //packages/envoy/cmd/merge-bot-check:merge-bot-check
+          4-942-to-1652 239 //packages/envoy/internal/cipher/approvalload:approvalload_test_inner
+          4-942-to-1652 191 //packages/envoy/internal/dispatch/boardrank:boardrank_test_inner
+          4-942-to-1652 168 //packages/envoy/cmd/listener:listener_test_held_windows
+          4-942-to-1652 137 //packages/daemon/internal/agentsession/executor:executor_test_inner
+          4-942-to-1652 74 //packages/envoy/internal/cipher/identity/kubernetes:kubernetes_test_inner
+          4-942-to-1652 43 //packages/envoy/internal/lint/headsreads:headsreads_test_inner
+          4-942-to-1652 23 //packages/envoy/internal/lastseqfault/asks:asks_test_inner
+          PLAN
+          cat > "$proof/monitor.py" <<'PYTHON'
+          """Writes one JSON line a sample: the machine's memory, Bazel's server, and each link's process tree."""
+          import json, os, signal, sys, time
+
+          OUT, INTERVAL = sys.argv[1], float(sys.argv[2])
+          PROC = os.environ.get("LINK_PROOF_PROC", "/proc")
+          MEM = ("MemTotal", "MemFree", "MemAvailable", "Cached", "AnonPages", "Mapped", "Shmem", "Dirty",
+                 "Active(file)", "Inactive(file)", "SUnreclaim", "PageTables", "KernelStack", "SwapTotal", "SwapFree")
+          VM = ("oom_kill", "pgmajfault", "pgscan_direct", "workingset_refault_file")
+          running = True
+
+
+          def stop(*_):
+              global running
+              running = False
+
+
+          def read(path, limit=-1):
+              with open(path, "rb") as f:
+                  return f.read(limit)
+
+
+          def table(path, names):
+              rows = {}
+              for line in read(path).decode().splitlines():
+                  key, _, rest = line.replace(":", " ", 1).partition(" ")
+                  if key in names:
+                      rows[key] = int(rest.split()[0])
+              return rows
+
+
+          def processes():
+              """pid -> (start time, parent, name) of every process."""
+              found = {}
+              for name in os.listdir(PROC):
+                  if name.isdigit():
+                      try:
+                          stat = read(f"{PROC}/{name}/stat").decode("utf8", "replace")
+                      except OSError:
+                          continue
+                      comm = stat[stat.index("(") + 1:stat.rindex(")")]
+                      rest = stat[stat.rindex(")") + 2:].split()
+                      found[int(name)] = (rest[19], int(rest[1]), comm)
+              return found
+
+
+          def describe(pid):
+              """What a process is: server, cache, a link with its output and package count, another builder step, or None."""
+              argv = [a.decode("utf8", "replace") for a in read(f"{PROC}/{pid}/cmdline").split(b"\0") if a]
+              if not argv:
+                  return None
+              if any(a.endswith("A-server.jar") for a in argv):
+                  return {"kind": "server"}
+              if os.path.basename(argv[0]) == "bazel-remote":
+                  return {"kind": "cache"}
+              if os.path.basename(argv[0]) != "builder":
+                  return None
+              words, output = list(argv[1:]), None
+              for arg in argv[1:]:
+                  if arg.startswith("-param="):
+                      output = output or arg[7:].removesuffix("-0.params")
+                      words = read(f"{PROC}/{pid}/cwd/{arg[7:]}").decode("utf8", "replace").splitlines() + words
+              if not words or words[0].strip("'") != "link":
+                  return {"kind": "step", "verb": words[0].strip("'") if words else "?"}
+              arcs = [words[i + 1].strip("'") for i, w in enumerate(words[:-1]) if w == "-arc"]
+              imports = [a.split("=")[1] for a in arcs if a.count("=") >= 2]
+              if output is None:
+                  output = words[words.index("-o") + 1].strip("'")
+              return {"kind": "link", "out": output, "packages": len(arcs),
+                      "pulumi": any(i.startswith("github.com/pulumi/pulumi-") and "/sdk/" in i for i in imports)}
+
+
+          def memory(pids):
+              """The resident memory in kB of processes together, and the high-water mark of the largest."""
+              total = {"rss": 0, "anon": 0, "file": 0, "shmem": 0, "hwm": 0}
+              for pid in pids:
+                  try:
+                      rows = table(f"{PROC}/{pid}/status", ("VmHWM", "VmRSS", "RssAnon", "RssFile", "RssShmem"))
+                  except (OSError, ValueError, IndexError):
+                      continue
+                  for key, name in (("rss", "VmRSS"), ("anon", "RssAnon"), ("file", "RssFile"), ("shmem", "RssShmem")):
+                      total[key] += rows.get(name, 0)
+                  total["hwm"] = max(total["hwm"], rows.get("VmHWM", 0))
+              return total
+
+
+          def sample(known, failures):
+              began = time.time()
+              procs = processes()
+              children = {}
+              for pid, (_, parent, _) in procs.items():
+                  children.setdefault(parent, []).append(pid)
+
+              def tree(root):
+                  pids, stack = [], [root]
+                  while stack:
+                      pid = stack.pop()
+                      pids.append(pid)
+                      stack += children.get(pid, ())
+                  return pids
+
+              server, cache, links, steps = None, None, [], []
+              live = set()
+              for pid, (start, _, comm) in procs.items():
+                  key = (pid, start, comm)
+                  live.add(key)
+                  if key not in known:
+                      try:
+                          known[key] = describe(pid)
+                      except (OSError, ValueError, IndexError) as error:
+                          failures[type(error).__name__] = failures.get(type(error).__name__, 0) + 1
+                          continue
+                  what = known[key]
+                  if what is None:
+                      continue
+                  if what["kind"] == "server":
+                      server = pid
+                  elif what["kind"] == "cache":
+                      cache = pid
+                  else:
+                      root = pid
+                      while procs.get(procs[root][1], ("", 0, ""))[2] == "linux-sandbox":
+                          root = procs[root][1]
+                      (links if what["kind"] == "link" else steps).append((root, what))
+              for key in set(known) - live:
+                  del known[key]
+              row = {"t": round(began, 3), "mem": table(f"{PROC}/meminfo", MEM), "vm": table(f"{PROC}/vmstat", VM)}
+              try:
+                  full = read(f"{PROC}/pressure/memory").decode().splitlines()
+                  row["stall_us"] = [int(line.rsplit("total=", 1)[1]) for line in full]
+              except (OSError, IndexError, ValueError):
+                  pass
+              if server:
+                  row["server"] = memory([server])
+                  roots = {root for root, _ in links + steps}
+                  others = [pid for pid in children.get(server, ()) if pid not in roots]
+                  if others:
+                      row["others"] = dict(memory([p for root in others for p in tree(root)]), count=len(others))
+              if cache:
+                  row["cache"] = memory([cache])
+              row["links"] = [dict(memory(tree(root)), **{k: v for k, v in what.items() if k != "kind"}) for root, what in links]
+              if steps:
+                  row["steps"] = [dict(memory(tree(root)), verb=what["verb"]) for root, what in steps]
+              row["cost"] = round(time.time() - began, 4)
+              return row
+
+
+          def main():
+              signal.signal(signal.SIGTERM, stop)
+              signal.signal(signal.SIGINT, stop)
+              try:
+                  with open("/proc/self/oom_score_adj", "w") as f:
+                      f.write("-1000")
+              except OSError:
+                  pass
+              known, failures = {}, {}
+              due = spoken = time.time()
+              lowest, highest, most = 1 << 60, 0, 0
+              with open(OUT, "w", buffering=1) as f:
+                  while running:
+                      row = sample(known, failures)
+                      f.write(json.dumps(row, separators=(",", ":")) + "\n")
+                      lowest = min(lowest, row["mem"]["MemAvailable"])
+                      highest = max(highest, sum(link["rss"] for link in row["links"]))
+                      most = max(most, len(row["links"]))
+                      if row["t"] - spoken >= 20:
+                          print(f"memory, last 20 s: lowest MemAvailable {lowest // 1024} MiB, at most {most} links holding {highest // 1024} MiB", flush=True)
+                          spoken, lowest, highest, most = row["t"], 1 << 60, 0, 0
+                      due = max(due + INTERVAL, time.time())
+                      time.sleep(max(0, due - time.time()))
+                  f.write(json.dumps({"end": round(time.time(), 3), "unread": failures}) + "\n")
+
+
+          main()
+          PYTHON
+          cat > "$proof/report.py" <<'PYTHON'
+          """Joins the samples with Bazel's execution logs: links.tsv, report.txt, and exit 1 when it is no pass."""
+          import collections, glob, json, os, subprocess, sys
+
+          DIR = sys.argv[1]
+          MIB = 1024
+          FULL_SERVER = 4096 + 512  # ci's -Xmx4g and an allowance for the rest of the JVM, in MiB
+          lines, faults = [], []
+
+
+          def say(text=""):
+              lines.append(text)
+
+
+          def varint(b, i):
+              value = shift = 0
+              while True:
+                  c = b[i]
+                  i += 1
+                  value |= (c & 127) << shift
+                  shift += 7
+                  if c < 128:
+                      return value, i
+
+
+          def fields(b):
+              i = 0
+              while i < len(b):
+                  tag, i = varint(b, i)
+                  if tag & 7 == 0:
+                      value, i = varint(b, i)
+                  elif tag & 7 == 2:
+                      size, i = varint(b, i)
+                      value = b[i:i + size]
+                      i += size
+                  else:
+                      size = 8 if tag & 7 == 1 else 4
+                      value = b[i:i + size]
+                      i += size
+                  yield tag >> 3, value
+
+
+          def entries(path):
+              """The entries of a --execution_log_compact_file; one that a deadline cut short gives those it holds."""
+              process = subprocess.Popen(["zstd", "-dc", path], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+              stream = process.stdout
+              while True:
+                  size = shift = 0
+                  while True:
+                      c = stream.read(1)
+                      if not c:
+                          return
+                      size |= (c[0] & 127) << shift
+                      shift += 7
+                      if c[0] < 128:
+                          break
+                  entry = stream.read(size)
+                  if len(entry) < size:
+                      return
+                  yield entry
+
+
+          def seconds(b):
+              d = dict(fields(b))
+              return d.get(1, 0) + d.get(2, 0) / 1e9
+
+
+          def spawns(path):
+              """The spawns of tools.protos.ExecLogEntry (Bazel 8.9.0, src/main/protobuf/spawn.proto)."""
+              for entry in entries(path):
+                  for number, body in fields(entry):
+                      if number != 7 or not isinstance(body, bytes):
+                          continue
+                      row, args = {}, []
+                      for f, v in fields(body):
+                          if f == 1:
+                              args.append(v.decode("utf8", "replace"))
+                          else:
+                              row[f] = v
+                      text = {k: row.get(k, b"").decode() for k in (7, 8, 10, 11)}
+                      output = next((a[7:].removesuffix("-0.params") for a in args if a.startswith("-param=")), None)
+                      if output is None and "-o" in args:
+                          output = args[args.index("-o") + 1]
+                      wall = dict(fields(row.get(18, b""))).get(8)
+                      yield {"label": text[7], "mnemonic": text[8], "status": text[10], "runner": text[11], "out": output,
+                             "hit": bool(row.get(12, 0)), "cacheable": bool(row.get(14, 0)), "exit": row.get(9, 0),
+                             "seconds": seconds(wall) if wall else None}
+
+
+          def reserved(packages, pulumi):
+              return 5000 if pulumi else 3500 if packages >= 600 else 1000
+
+
+          def group(packages, pulumi):
+              if pulumi:
+                  return "Pulumi SDK"
+              return "to 476" if packages < 477 else "477-599" if packages < 600 else "600-941" if packages < 942 else "942 on"
+
+
+          GROUPS = ("to 476", "477-599", "600-941", "942 on", "Pulumi SDK")
+          samples = []
+          with open(f"{DIR}/samples.jsonl") as f:
+              for line in f:
+                  try:
+                      row = json.loads(line)
+                  except ValueError:
+                      continue
+                  if "end" in row:
+                      say(f"sampler stopped cleanly; process reads that failed: {row['unread'] or 'none'}")
+                  else:
+                      samples.append(row)
+
+          log = [s for path in sorted(glob.glob(f"{DIR}/exec-*.binpb.zst")) for s in spawns(path)]
+          links = [s for s in log if s["mnemonic"] == "GoLink"]
+          peaks = {}
+          for row in samples:
+              for one in row["links"]:
+                  p = peaks.setdefault(one["out"], {"packages": one["packages"], "pulumi": one["pulumi"], "rss": 0, "anon": 0,
+                                                    "file": 0, "hwm": 0, "first": row["t"], "beside": 0})
+                  for key in ("rss", "anon", "file", "hwm"):
+                      p[key] = max(p[key], one[key])
+                  p["last"] = row["t"]
+                  p["beside"] = max(p["beside"], len(row["links"]) - 1)
+
+          labels = {s["out"]: s for s in links}
+          rows = []
+          for out, p in peaks.items():
+              s = labels.get(out, {})
+              keep = reserved(p["packages"], p["pulumi"])
+              rows.append(dict(p, out=out, label=s.get("label") or out, seconds=s.get("seconds") or p["last"] - p["first"],
+                               group=group(p["packages"], p["pulumi"]), reserved=keep, ratio=p["rss"] / MIB / keep))
+          rows.sort(key=lambda r: (GROUPS.index(r["group"]), -r["rss"]))
+          with open(f"{DIR}/links.tsv", "w") as f:
+              f.write("label\tgroup\tpackages\treserved_MiB\tpeak_resident_MiB\tpeak_anonymous_MiB\tpeak_file_MiB\t"
+                      "largest_process_high_water_MiB\tseconds\tmost_links_beside_it\n")
+              for r in rows:
+                  f.write("\t".join(map(str, (r["label"], r["group"], r["packages"], r["reserved"], round(r["rss"] / MIB),
+                                              round(r["anon"] / MIB), round(r["file"] / MIB), round(r["hwm"] / MIB),
+                                              round(r["seconds"], 1), r["beside"]))) + "\n")
+
+          say("LINK PROOF. Every figure is in MiB; Bazel's memory unit is MiB too.")
+          say()
+          say("Where the links ran, from Bazel's execution log")
+          local = [s for s in links if not s["hit"]]
+          say(f"  GoLink: {len(links)} in all, {len(local)} ran on this machine, {len(links) - len(local)} came from a cache")
+          say(f"  GoLink by runner: {dict(collections.Counter(s['runner'] for s in links))}")
+          say(f"  GoLink that Bazel was allowed to cache: {sum(s['cacheable'] for s in links)}")
+          say(f"  GoLink that failed: {sum(bool(s['exit'] or s['status']) for s in links)}")
+          rest = [s for s in log if s["mnemonic"] != "GoLink"]
+          say(f"  other steps: {sum(s['hit'] for s in rest)} from the cache, {sum(not s['hit'] for s in rest)} here: "
+              f"{dict(collections.Counter(s['mnemonic'] for s in rest if not s['hit']).most_common(6))}")
+          say(f"  links that the sampler saw: {len(rows)}")
+          if not local:
+              faults.append("no link ran here")
+          if len(links) != len(local) or any(s["cacheable"] for s in links):
+              faults.append("a link came from a cache, or could have")
+
+          for title, name in (("Writes to the shared cache, from the cache server's log", "cache-counts.txt"),
+                              ("Each group of targets", "phases.txt")):
+              say()
+              say(title)
+              with open(f"{DIR}/{name}") as f:
+                  for line in f:
+                      say("  " + line.rstrip())
+                      if line.startswith("written ") and line.split()[-1] != "0":
+                          faults.append("something was written to the shared cache")
+                      if line.startswith("phase ") and " exit " in line and line.split(" exit ")[1].split()[0] not in ("0", "124"):
+                          faults.append(line.split(" exit ")[0] + " failed")
+
+          done = {s["label"].replace("@@//", "//") for s in local}
+          with open(f"{DIR}/targets.txt") as f:
+              asked = [line.split()[1] for line in f if line.strip()]
+          missing = [label for label in asked if label not in done]
+          with open(f"{DIR}/plan.txt") as f:
+              planned = {label: int(count) for _, count, label in map(str.split, f)}
+          moved = [(r["label"], planned[r["label"]], r["packages"]) for r in rows if planned.get(r["label"], r["packages"]) != r["packages"]]
+          say(f"  package counts that differ from the plan: {len(moved)} {moved[:5] if moved else ''}")
+          say(f"  targets linked: {len(asked) - len(missing)} of {len(asked)}" + (f"; not reached: {len(missing)}" if missing else ""))
+
+          say()
+          say("Each class of link: resident memory of the link with its children")
+          say(f"  {'packages':<11}{'links':>6}{'reserves':>10}{'median':>8}{'highest':>9}{'anonymous':>11}{'over':>6}  highest one")
+          for name in GROUPS:
+              mine = [r for r in rows if r["group"] == name]
+              if mine:
+                  ranked = sorted(r["rss"] for r in mine)
+                  say(f"  {name:<11}{len(mine):>6}{mine[0]['reserved']:>10}{ranked[len(ranked) // 2] // MIB:>8}{ranked[-1] // MIB:>9}"
+                      f"{max(r['anon'] for r in mine) // MIB:>11}{sum(r['ratio'] > 1 for r in mine):>6}  "
+                      f"{mine[0]['label']} ({mine[0]['packages']})")
+
+          say()
+          say("The three highest of each class, and every link over its reservation (all links: links.tsv)")
+          say(f"  {'packages':>8}{'reserves':>10}{'resident':>10}{'anonymous':>11}{'seconds':>9}  target")
+          for name in GROUPS:
+              mine = [r for r in rows if r["group"] == name]
+              for i, r in enumerate(mine):
+                  if i < 3 or r["ratio"] > 1 and i < 12:
+                      say(f"  {r['packages']:>8}{r['reserved']:>10}{r['rss'] // MIB:>10}{r['anon'] // MIB:>11}{r['seconds']:>9.1f}  {r['label']}")
+
+          mixes, total_gap = {}, 0
+          order = [s for s in samples if s["links"]]
+          for row, after in zip(samples, samples[1:]):
+              total_gap = max(total_gap, after["t"] - row["t"])
+              if not row["links"]:
+                  continue
+              kinds = collections.Counter(group(k["packages"], k["pulumi"]) for k in row["links"])
+              small = kinds["to 476"] + kinds["477-599"]
+              large = kinds["600-941"] + kinds["942 on"]
+              key = (kinds["Pulumi SDK"], large, small)
+              m = mixes.setdefault(key, {"seconds": 0, "rss": 0, "anon": 0, "free": 1 << 60, "all_anon": 0})
+              m["seconds"] += min(after["t"] - row["t"], 2)
+              m["rss"] = max(m["rss"], sum(k["rss"] for k in row["links"]))
+              m["anon"] = max(m["anon"], sum(k["anon"] for k in row["links"]))
+              m["free"] = min(m["free"], row["mem"]["MemAvailable"])
+              m["all_anon"] = max(m["all_anon"], row["mem"]["AnonPages"])
+          say()
+          say("What ran at once (5,000 / 3,500 / 1,000 is what a link of each kind reserves; the budget is half of the machine)")
+          say(f"  {'Pulumi':>6}{'large':>7}{'small':>7}{'reserved':>10}{'seconds':>9}{'resident':>10}{'anonymous':>11}{'MemAvailable':>14}{'AnonPages':>11}")
+          for (p, l, s), m in sorted(mixes.items(), key=lambda kv: -(5000 * kv[0][0] + 3500 * kv[0][1] + 1000 * kv[0][2])):
+              say(f"  {p:>6}{l:>7}{s:>7}{5000 * p + 3500 * l + 1000 * s:>10}{m['seconds']:>9.0f}{m['rss'] // MIB:>10}{m['anon'] // MIB:>11}"
+                  f"{m['free'] // MIB:>14}{m['all_anon'] // MIB:>11}")
+
+          say()
+          say("The machine")
+          if order:
+              top = max(order, key=lambda r: sum(k["rss"] for k in r["links"]))
+              low = min(samples, key=lambda r: r["mem"]["MemAvailable"])
+              full = lambda r: r["mem"]["MemAvailable"] - max(0, FULL_SERVER * MIB - r.get("server", {}).get("rss", 0))
+              worst = min(order, key=full)
+              total = low["mem"]["MemTotal"]
+              names = lambda r: ", ".join(f"{k['packages']}{'P' if k['pulumi'] else ''}" for k in r["links"]) or "no link"
+              say(f"  memory {total // MIB}, half of it {total // MIB // 2}; {os.cpu_count()} CPUs; {len(samples)} samples, widest gap {total_gap:.2f} s, "
+                  f"dearest sample {max(s['cost'] for s in samples):.2f} s")
+              say(f"  most links at once: {max(len(r['links']) for r in order)}")
+              say(f"  highest sum of links, resident: {sum(k['rss'] for k in top['links']) // MIB} (packages: {names(top)})")
+              say(f"  highest sum of links, anonymous: {max(sum(k['anon'] for k in r['links']) for r in order) // MIB}")
+              say(f"  highest AnonPages of the machine: {max(r['mem']['AnonPages'] for r in samples) // MIB}")
+              say(f"  lowest MemAvailable: {low['mem']['MemAvailable'] // MIB}, so at most {(total - low['mem']['MemAvailable']) // MIB} in use (packages: {names(low)})")
+              say(f"  Bazel's server, resident: at most {max(r.get('server', {}).get('rss', 0) for r in samples) // MIB}; "
+                  f"{low.get('server', {}).get('rss', 0) // MIB} at that moment")
+              say(f"  the cache server, resident: at most {max(r.get('cache', {}).get('rss', 0) for r in samples) // MIB}")
+              say(f"  ARITHMETIC, not measured: with a server of {FULL_SERVER} the lowest MemAvailable is {full(worst) // MIB} (packages: {names(worst)})")
+              say(f"  swap in use, at most: {max(r['mem'].get('SwapTotal', 0) - r['mem'].get('SwapFree', 0) for r in samples) // MIB}")
+              first, last = samples[0], samples[-1]
+              if "stall_us" in last and "stall_us" in first:
+                  some, every = ((b - a) / 1e6 for a, b in zip(first["stall_us"], last["stall_us"]))
+                  say(f"  time that a process waited for memory: {some:.1f} s; that every process did: {every:.1f} s; of {last['t'] - first['t']:.0f} s")
+              kills = last["vm"].get("oom_kill", 0) - first["vm"].get("oom_kill", 0)
+              say(f"  kills for lack of memory, /proc/vmstat oom_kill: {kills}")
+              if kills:
+                  faults.append("the kernel killed a process for lack of memory")
+          with open(f"{DIR}/oom.txt") as f:
+              for line in f:
+                  say("  " + line.rstrip())
+
+          say()
+          say("NOT A PASS: " + "; ".join(faults) if faults else "PASS: every link ran here, nothing went to the shared cache, and the kernel killed nothing.")
+          with open(f"{DIR}/report.txt", "w") as f:
+              f.write("\n".join(lines) + "\n")
+          sys.exit(1 if faults else 0)
+          PYTHON
+          cat > "$proof/counts.py" <<'PYTHON'
+          """Prints the packages that each link counts, from bazel aquery, and what patches/rules_go-action-memory.patch reserves for it."""
+          import json, sys
+
+          data = json.load(open(sys.argv[1]))
+          targets = {t["id"]: t["label"].replace("@@//", "//") for t in data["targets"]}
+          rows = []
+          for action in data["actions"]:
+              args = action["arguments"]
+              imports = [args[i + 1].split("=")[1] for i, a in enumerate(args) if a == "-arc"]
+              pulumi = any(i.startswith("github.com/pulumi/pulumi-") and "/sdk/" in i for i in imports)
+              rows.append((5000 if pulumi else 3500 if len(imports) >= 600 else 1000, len(imports), targets[action["targetId"]],
+                           any(e["key"] == "no-cache" for e in action.get("executionInfo", ()))))
+          print("reserves (MiB)  packages  target")
+          for memory, count, label, _ in sorted(rows):
+              print(f"{memory:>14}{count:>10}  {label}")
+          print(f"{len(rows)} links; {sum(r[3] for r in rows)} of them marked no-cache")
+          PYTHON
+          cat > "$proof/flags.sh" <<'SHELL'
+          set -euo pipefail
+          proof="$RUNNER_TEMP/link-proof"
+          # ci.yaml's own flags (Build and test), without the comparison base, which no link reads.
+          bazel_flags=(--config=ci --remote_download_minimal
+            --nobuild_runfile_links
+            --skip_incompatible_explicit_targets
+            "--build_metadata=COMMIT_SHA=$TESTED_SHA"
+            --build_metadata=REPO_URL=https://github.com/cybermonklabs/legion
+            --jobs=64)
+          # What differs from ci: no link is read from or written to a cache, nothing at all is uploaded,
+          # and of each target only the executable is asked for, not its runfiles and not nogo.
+          bazel_flags+=(--modify_execution_info=GoLink=+no-cache
+            --noremote_upload_local_results
+            --norun_validations
+            --aspects=//scratch-link-proof:defs.bzl%link_only
+            --output_groups=link_only)
+          SHELL
+          echo "machine: $(nproc) CPUs, $(awk '/^MemTotal/ {print int($2 / 1024)}' /proc/meminfo) MiB, image ${ImageOS:-?} ${ImageVersion:-?}, kernel $(uname -r)"
+
+      - wait: free-disk
+
+      - name: Fetch and analyse, with no build
+        timeout-minutes: 30
+        run: |
+          source "$RUNNER_TEMP/link-proof/flags.sh"
+          awk '{print $3}' "$proof/plan.txt" > "$proof/all.txt"
+          bazel build "${bazel_flags[@]}" --nobuild --target_pattern_file="$proof/all.txt"
+          echo "The reservations in the link rule that this build loaded:"
+          grep -n '_LARGE_LINK_PACKAGES\|"memory":' "$(bazel info --config=ci output_base)/external/rules_go+/go/private/actions/link.bzl" || true
+          { printf 'mnemonic("GoLink", set('; tr '\n' ' ' < "$proof/all.txt"; echo '))'; } > "$proof/links.query"
+          bazel aquery --config=ci --remote_download_minimal --nobuild_runfile_links --skip_incompatible_explicit_targets \
+            --jobs=64 --modify_execution_info=GoLink=+no-cache --noremote_upload_local_results --norun_validations \
+            --output=jsonproto --query_file="$proof/links.query" > "$RUNNER_TEMP/links.json" &&
+            python3 "$proof/counts.py" "$RUNNER_TEMP/links.json" || echo "::warning::aquery gave no table; the sampler still counts each link's packages."
+
+      - name: Link, and measure
+        timeout-minutes: 60
+        run: |
+          source "$RUNNER_TEMP/link-proof/flags.sh"
+          .github/scripts/ci-oom-kills.sh > "$RUNNER_TEMP/oom-kills-before"
+          sudo -n nice -n -5 python3 "$proof/monitor.py" "$proof/samples.jsonl" 0.25 &
+          sampler=$!
+          stop_sampler() {
+            sudo -n pkill -TERM -f "$proof/monitor.py" || true
+            wait "$sampler" || true
+          }
+          trap stop_sampler EXIT
+          sleep 2
+          end=$((SECONDS + 2400))
+          : > "$proof/targets.txt"
+          while read -r group cap; do
+            awk -v group="$group" '$1 == group {print $2, $3}' "$proof/plan.txt" > "$proof/$group.txt"
+            cat "$proof/$group.txt" >> "$proof/targets.txt"
+            awk '{print $2}' "$proof/$group.txt" > "$proof/$group.targets"
+            left=$((end - SECONDS))
+            if ((left < 30)); then
+              echo "phase $group exit 124 after 0 s: no time left" >> "$proof/phases.txt"
+              continue
+            fi
+            began=$SECONDS status=0
+            timeout --signal=INT --kill-after=90s "$((cap < left ? cap : left))s" \
+              bazel build "${bazel_flags[@]}" --target_pattern_file="$proof/$group.targets" \
+              --build_event_json_file="$RUNNER_TEMP/$group-bep.json" \
+              --execution_log_compact_file="$proof/exec-$group.binpb.zst" < /dev/null || status=$?
+            echo "phase $group exit $status after $((SECONDS - began)) s, $(wc -l < "$proof/$group.targets") targets (124: its time was up)" >> "$proof/phases.txt"
+          done <<'PHASES'
+          1-pulumi 480
+          2-477-to-599 360
+          3-600-to-941 840
+          4-942-to-1652 2400
+          PHASES
+          df -h / | tail -1
+
+      - name: Read the measurements
+        if: always()
+        timeout-minutes: 6
+        run: |
+          set +e -uo pipefail
+          proof="$RUNNER_TEMP/link-proof"
+          sudo -n chown -R "$(id -u)" "$proof"
+          {
+            echo "heap of Bazel's server: $(bazel info --config=ci max-heap-size 2> /dev/null) at most, $(bazel info --config=ci committed-heap-size 2> /dev/null) held at the end"
+            if [[ -s "$RUNNER_TEMP/oom-kills-before" ]]; then
+              echo "ci-oom-kills.sh: $(.github/scripts/ci-oom-kills.sh "$RUNNER_TEMP/oom-kills-before")"
+            fi
+            if kernel=$(sudo -n dmesg); then
+              echo "kernel log lines about memory kills: $(grep -ciE 'out of memory|oom-kill|oom_reaper|killed process' <<< "$kernel")"
+              grep -iE 'out of memory|oom-kill|oom_reaper|killed process' <<< "$kernel" | tail -20 || true
+            else
+              echo "the kernel log could not be read"
+            fi
+          } > "$proof/oom.txt"
+          # The cache server's log names the bucket, so only counts leave it.
+          log="$RUNNER_TEMP/bazel-remote.log"
+          {
+            if [[ -s "$log" ]]; then
+              echo "read from the shared cache: $(grep -cE 'S3 DOWNLOAD .* OK$' "$log") objects"
+              echo "written to the shared cache: $(grep -c 'S3 UPLOAD ' "$log")"
+              echo "written by Bazel to the cache server: $(grep -cE 'GRPC (BYTESTREAM WRITE COMPLETED|CAS PUT|AC PUT)' "$log")"
+            else
+              echo "written to the shared cache: unknown, the cache server left no log"
+            fi
+          } > "$proof/cache-counts.txt"
+          touch "$proof/phases.txt" "$proof/targets.txt"
+          status=0
+          python3 "$proof/report.py" "$proof" || status=$?
+          echo "$status" > "$proof/status"
+          zstd -q --rm "$proof/samples.jsonl"
+          rm -f "$proof"/*.targets "$proof/all.txt"
+          ls -l "$proof"
+
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        if: always()
+        with:
+          name: link-proof
+          path: ${{ runner.temp }}/link-proof/
+          retention-days: 14
+          if-no-files-found: warn
+
+      - name: The result
+        if: always()
+        run: |
+          cat "$RUNNER_TEMP/link-proof/report.txt"
+          exit "$(cat "$RUNNER_TEMP/link-proof/status")"
