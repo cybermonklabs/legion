@@ -37,6 +37,9 @@ func Serve(w http.ResponseWriter, r *http.Request, o Options, read Source) {
 	// A proxy that buffers the response holds the words back until the run ends.
 	w.Header().Set("X-Accel-Buffering", "no")
 	w.WriteHeader(http.StatusOK)
+	if flusher != nil {
+		flusher.Flush()
+	}
 	send := func(event string, data []byte) bool {
 		if _, err := fmt.Fprintf(w, "event: %s\ndata: %s\n\n", event, data); err != nil {
 			return false

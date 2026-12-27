@@ -17,15 +17,11 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// read is one reading of a run: its draft and whether it is done.
 type read struct {
 	draft string
 	done  bool
 }
 
-// served is a stream Serve answers on a test server of its own: Source answers reads in turn, and
-// the last of them from then on; every poll of the fake ends as it is armed. served answers the
-// frames the stream sent, each `<event> <data>`, and whether Serve returned.
 func served(t *testing.T, bound time.Duration, reads ...read) ([]string, <-chan struct{}) {
 	t.Helper()
 	fake := clocktest.New(time.Date(2026, 12, 17, 9, 0, 0, 0, time.UTC))
@@ -58,7 +54,6 @@ func served(t *testing.T, bound time.Duration, reads ...read) ([]string, <-chan 
 	return frames(t, response), returned
 }
 
-// frames are the event stream's frames to its end, each `<event> <data>`.
 func frames(t *testing.T, response *http.Response) []string {
 	t.Helper()
 	var (
@@ -152,4 +147,39 @@ func TestServeEndsWhenTheReaderGoes(t *testing.T) {
 	cancel()
 	response.Body.Close()
 	testwait.Receive(t, "Serve's return once the reader went", returned)
+}
+
+// TestTheStreamAnswersBeforeItsFirstWords holds every read back, so the run has written nothing,
+// and reads that the response's head has arrived all the same.
+func TestTheStreamAnswersBeforeItsFirstWords(t *testing.T) {
+	t.Parallel()
+	fake := clocktest.New(time.Date(2026, 12, 17, 9, 0, 0, 0, time.UTC))
+	held := make(chan struct{})
+	reading := make(chan struct{})
+	var once sync.Once
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		draftstream.Serve(w, r, draftstream.Options{Poll: time.Second, Bound: time.Minute, Clock: fake},
+			func(ctx context.Context) (json.RawMessage, bool, error) {
+				once.Do(func() { close(reading) })
+				select {
+				case <-held:
+				case <-ctx.Done():
+				}
+				return nil, true, ctx.Err()
+			})
+	}))
+	t.Cleanup(server.Close)
+	t.Cleanup(func() { close(held) })
+	response, err := server.Client().Get(server.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = response.Body.Close() })
+	<-reading
+	if response.StatusCode != http.StatusOK {
+		t.Errorf("status %d, want %d", response.StatusCode, http.StatusOK)
+	}
+	if got := response.Header.Get("Content-Type"); got != "text/event-stream" {
+		t.Errorf("Content-Type %q, want text/event-stream", got)
+	}
 }

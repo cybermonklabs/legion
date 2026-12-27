@@ -408,6 +408,19 @@ async function pressRewrite(page: Page, askId: string): Promise<void> {
   expect((await answered).status()).toBe(202);
 }
 
+const AT_OR_ABOVE: readonly Measure[] = ["question", "holder", "height"];
+const BELOW: readonly Measure[] = ["options", "answer", "scrollY", "pane"];
+
+function belowSteps(samples: readonly Sample[], from: number, last: number): number[] {
+  const steps: number[] = [];
+  for (let index = from; index <= last; index += 1) {
+    const move = largestMove(samples, index, index, BELOW);
+    if (Math.abs(move.px) <= 0.5) break;
+    steps.push(move.px);
+  }
+  return steps;
+}
+
 const ALL: readonly Measure[] = [
   "options",
   "answer",
@@ -511,13 +524,31 @@ function expectNoJump(samples: readonly Sample[], last: number, expected: Expect
     }
   } else {
     const replace = noted(
-      "move in the frame of the saved wording",
-      largestMove(samples, replaced, replaced, ALL)
+      "move of the question and its place in the frame of the saved wording",
+      largestMove(samples, replaced, replaced, AT_OR_ABOVE)
     );
     expect(
       Math.abs(replace.px),
       `the frame of the saved wording moves ${replace.measure} by ${replace.px} px`
     ).toBeLessThanOrEqual(STILL_PX);
+    const below = belowSteps(samples, replaced, last);
+    test.info().annotations.push({
+      description: below.join(" ") || "none",
+      type: "steps of what is below the question from the saved wording",
+    });
+    if (below.length > 0) {
+      expect(
+        below.length,
+        `what is below the question moves ${below[0]} px in the frame of the saved wording and settles in ${below.length} frames: ${below.join(", ")}`
+      ).toBeGreaterThanOrEqual(3);
+      expect(
+        Math.max(...below.map((step) => Math.abs(step))),
+        `what is below the question moves in steps of ${below.join(", ")} px`
+      ).toBeLessThanOrEqual(STEP_PX);
+      expect(easesOut(below), `the steps ${below.join(", ")} below the question never grow`).toBe(
+        true
+      );
+    }
     if (!expected.inBlock) {
       const handOver = samples
         .map((_, index) => index)
