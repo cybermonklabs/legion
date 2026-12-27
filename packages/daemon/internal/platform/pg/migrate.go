@@ -5,10 +5,12 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 )
 
@@ -109,26 +111,13 @@ func (p *Pool) applyMigration(ctx context.Context, migration migrations.Migratio
 		if err != nil || recorded {
 			return err
 		}
-		if migration.Version == migrations.RetainedTaskHistory {
-			if _, err := tx.Exec(ctx, `select set_config('legion.migrating_project', $1, true)`, p.GateProject()); err != nil {
-				return err
-			}
-		}
 		if guard != nil {
 			if err := guard(ctx, tx, migration.Version); err != nil {
 				return err
 			}
 		}
-		if _, err := tx.Exec(ctx, migration.SQL); err != nil {
+		if err := tx.Apply(ctx, migration); err != nil {
 			return err
-		}
-		if migration.Version > math.MaxInt32 {
-			if err := widenSchemaVersion(ctx, tx); err != nil {
-				return err
-			}
-		}
-		if _, err := tx.Exec(ctx, "insert into schema_version (version) values ($1::bigint)", migration.Version); err != nil {
-			return fmt.Errorf("record version %d: %w", migration.Version, err)
 		}
 		ran = true
 		return nil
@@ -139,7 +128,10 @@ func (p *Pool) applyMigration(ctx context.Context, migration migrations.Migratio
 	return ran, nil
 }
 
-type MigrationTx struct{ tx pgx.Tx }
+type MigrationTx struct {
+	tx      pgx.Tx
+	project string
+}
 
 func (t *MigrationTx) Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error) {
 	return t.tx.Exec(ctx, sql, storableArgs(args)...)
@@ -153,14 +145,136 @@ func (t *MigrationTx) QueryRow(ctx context.Context, sql string, args ...any) pgx
 	return t.tx.QueryRow(ctx, sql, storableArgs(args)...)
 }
 
+// Apply runs migration's SQL on the transaction and records its version, with the pool's project
+// as the setting the retained task history migration reads.
+func (t *MigrationTx) Apply(ctx context.Context, migration migrations.Migration) error {
+	if migration.Version == migrations.RetainedTaskHistory {
+		if _, err := t.Exec(ctx, `select set_config('legion.migrating_project', $1, true)`, t.project); err != nil {
+			return err
+		}
+	}
+	if _, err := t.Exec(ctx, migration.SQL); err != nil {
+		return err
+	}
+	if migration.Version > math.MaxInt32 {
+		if err := widenSchemaVersion(ctx, t); err != nil {
+			return err
+		}
+	}
+	if _, err := t.Exec(ctx, "insert into schema_version (version) values ($1::bigint)", migration.Version); err != nil {
+		return fmt.Errorf("record version %d: %w", migration.Version, err)
+	}
+	return nil
+}
+
 func (s *Session) Migrate(ctx context.Context, fn func(ctx context.Context, tx *MigrationTx) error) error {
 	s.reset = true
 	return pgx.BeginTxFunc(ctx, s.conn, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error {
 		if err := TakeLock(ctx, tx, KeyMigrate); err != nil {
 			return fmt.Errorf("lock the schema: %w", err)
 		}
-		return fn(ctx, &MigrationTx{tx: tx})
+		return fn(ctx, &MigrationTx{tx: tx, project: s.pool.GateProject()})
 	})
+}
+
+// CommitUnknownError is a migration transaction whose COMMIT was sent and whose reply never came:
+// the connection was lost, or the context ended, while the server may have committed. The caller
+// reads what the transaction wrote to learn whether it landed.
+type CommitUnknownError struct{ Err error }
+
+func (e *CommitUnknownError) Error() string {
+	return "platform/pg: the migration transaction sent COMMIT and no reply came: " + e.Err.Error()
+}
+
+func (e *CommitUnknownError) Unwrap() error { return e.Err }
+
+// ErrMigrationLockBudget is a migration transaction that ran again after each lock it could not
+// take, until its context ended.
+var ErrMigrationLockBudget = errors.New("platform/pg: the migration transaction could not take its locks before its context ended")
+
+// MigrateInOneTransaction runs fn in one READ COMMITTED transaction on one session, whose first
+// statement takes the migration lock, and commits it. A lock timeout (55P03), a deadlock (40P01)
+// or an error fn marks with *TryAgainError rolls the attempt back and runs it again from the
+// migration lock until ctx ends; it then answers ErrMigrationLockBudget with the last attempt's
+// error, which names the lock it waited for. A COMMIT that may have landed with no reply answers
+// *CommitUnknownError.
+func (p *Pool) MigrateInOneTransaction(ctx context.Context, fn func(ctx context.Context, tx *MigrationTx) error) error {
+	ctx = InClass(ctx, ClassBoot)
+	var blocked error
+	for {
+		err := p.migrateOnce(ctx, fn)
+		var unknown *CommitUnknownError
+		switch {
+		case err == nil, errors.As(err, &unknown):
+			return err
+		case migrationRunsAgain(err):
+			blocked = err
+			if waitRetry(ctx, migrationRetryPause) {
+				continue
+			}
+		case blocked == nil || ctx.Err() == nil:
+			return err
+		}
+		return fmt.Errorf("%w: the last attempt it finished was held back by %s: %w", ErrMigrationLockBudget, migrationBlock(blocked), blocked)
+	}
+}
+
+const migrationRetryPause = 250 * time.Millisecond
+
+func (p *Pool) migrateOnce(ctx context.Context, fn func(ctx context.Context, tx *MigrationTx) error) error {
+	session, err := p.Session(ctx)
+	if err != nil {
+		return err
+	}
+	defer session.release(ctx, "the one migration transaction")
+	session.reset = true
+	tx, err := session.conn.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
+	if err != nil {
+		return err
+	}
+	committing, stop := commitContext(ctx)
+	defer stop()
+	defer func() { _ = tx.Rollback(committing) }()
+	if err := TakeLock(ctx, tx, KeyMigrate); err != nil {
+		return fmt.Errorf("lock the schema: %w", err)
+	}
+	if err := fn(ctx, &MigrationTx{tx: tx, project: p.GateProject()}); err != nil {
+		return err
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if err := tx.Commit(committing); err != nil {
+		if fault.TransactCommitReply(err) == fault.CommitAmbiguous {
+			return &CommitUnknownError{Err: err}
+		}
+		return fmt.Errorf("commit the migration transaction: %w", err)
+	}
+	return nil
+}
+
+const (
+	sqlstateLockTimeout = "55P03"
+	sqlstateDeadlock    = "40P01"
+)
+
+func migrationRunsAgain(err error) bool {
+	var again *TryAgainError
+	var answer *pgconn.PgError
+	return errors.As(err, &again) ||
+		errors.As(err, &answer) && (answer.Code == sqlstateLockTimeout || answer.Code == sqlstateDeadlock)
+}
+
+func migrationBlock(err error) string {
+	var answer *pgconn.PgError
+	switch {
+	case errors.As(err, &answer) && answer.Code == sqlstateLockTimeout:
+		return "a lock another session held past the lock timeout"
+	case errors.As(err, &answer) && answer.Code == sqlstateDeadlock:
+		return "a deadlock with another session"
+	default:
+		return "a lock another session held"
+	}
 }
 
 func widenSchemaVersion(ctx context.Context, tx *MigrationTx) error {
