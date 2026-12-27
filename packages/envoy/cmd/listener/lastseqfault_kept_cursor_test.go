@@ -109,7 +109,12 @@ var errLastSeqLaneNotHeld = errors.New("the role's claim no longer names the wal
 // Where neither has anything to act on, the control outcome is none: the case expects it where it
 // happens, in the after-landing shape's transient trial, and Effects says why (keptCursorNoControl).
 func TestLastSeqFaultTheKeptRoleCursor(t *testing.T) {
-	lastseqfault.Run(t, keptCursorCase(lastseqfault.AfterLanding))
+	c := keptCursorCase(lastseqfault.AfterLanding)
+	noGate := lastseqfault.Trial{Fault: lastseqfault.Transient, Variant: lastseqfault.PlantedNoGate}
+	if !c.Expect[noGate].EveryBuild {
+		t.Fatalf("row A3 does not mark %s to show no harm on every build (Expectation.EveryBuild)", noGate)
+	}
+	lastseqfault.Run(t, c)
 }
 
 func TestLastSeqFaultTheKeptRoleCursorBeforeLanding(t *testing.T) {
