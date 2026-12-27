@@ -68,6 +68,8 @@ The one Bun package that does not is the fixture package itself, whose tests imp
 - Hand a child whose `HOME` the test replaces, and a stand-in that runs the real program, the program itself, never its name for the child to find on `PATH`:
   `hostTool(name)` (`@legion/test-fixtures/host-tools`), read once at module scope, before any directory of the test's own goes first on `PATH`;
   for Bun, `process.execPath`, or for a child that starts `bun` by name, a `PATH` from `runningBunFirst` (`@legion/test-fixtures/bun-child-environment`).
+  A module running under Playwright's Node cannot use that process's `process.execPath` to start Bun: it names Node.
+  Ask `bun` for its own `process.execPath` once in the caller's environment, before starting commands under a row's private `HOME` (`packages/dispatch/e2e/dispatch-cli.ts`).
   On a machine where `name` on `PATH` is a mise shim, the shim reads its configuration from the child's `HOME` and from the directories above the child's working directory.
   Under a `HOME` of the test's own it refuses the real home's config as untrusted, or finds no version, and exits 1 before the program runs;
   behind a stand-in of the same name first on `PATH` it falls back to the stand-in, which runs the shim again, and mise stops with "shim fallback recursion detected".
@@ -75,6 +77,8 @@ The one Bun package that does not is the fixture package itself, whose tests imp
   So every gate and every PATH a test builds from it holds real programs (`hostToolsBin` links them into a directory of the test's own), and on a host without mise it runs no mise at all.
   `hostTool` sees through a link to mise alone: a `python3` first on `PATH` that is a wrapper script, not a link to mise, it returns unchanged (`programAt`), and a wrapper that finds its program through the caller's `HOME` fails under the child's.
   A test that runs a rig's children under a `HOME` of its own, where they start tools by name, gives them `callerMiseEnvironment(stateDir)` (`@legion/test-fixtures/mise-environment`), which makes their mise state directory and fills it with the caller's trust records, so a shim they reach finds the caller's installs, configuration and trust records, and applies none of that configuration's `[env]` over the variables the test gives them (`MISE_NO_ENV=1`).
+  Forwarding `XDG_CONFIG_HOME` only when it is set misses the caller's default `~/.config/mise` when it is unset; resolve the caller's mise configuration before changing the child's `HOME`.
+  The mise state directory is private so mise's writes stay out of the caller's state; copying trust and ignore records preserves the caller's decisions without sharing the writable directory.
 
 - `mock.module` at module scope outlives the file that wrote it:
   a filtered run that selects no row of the file still applies it, Bun 1.4.4 has no API that takes a module mock off again, and every later file of the process reads the mocked module (`packages/pi-shared/test/host-registry.ts` says what that costs the suites that mock the host package).

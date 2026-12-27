@@ -664,6 +664,12 @@ describe("every shape that hides a source from a line reader is read or refused"
     ]);
     expect(found.refused).toEqual([]);
     expect(found.read).toContain("scripts/e2e/lib/demo.sh");
+    const afterDashes = scan([
+      entry(bindRoot, `trap -- '. "$root/scripts/e2e/lib/demo.sh"' EXIT`),
+      library("scripts/e2e/lib/demo.sh"),
+    ]);
+    expect(afterDashes.refused).toEqual([]);
+    expect(afterDashes.read).toContain("scripts/e2e/lib/demo.sh");
     const rebound = scan([
       entry(
         bindRoot,
@@ -1054,11 +1060,12 @@ describe("the parser", () => {
   });
 
   test.each([
-    ["none", "", 0],
-    ["two, the last with no newline", '{"tree":{"Type":"File"}}\\n{"tree":{"Type":"File"}}', 2],
+    ["none", "", "0 of 1 texts:"],
+    ["two", '{"tree":{"Type":"File"}}\\n{"tree":{"Type":"File"}}\\n', "2 of 1 texts:"],
+    ["one cut short", '{"tree":{"Type":"Fi', "0 of 1 texts, and its output ends inside another"],
   ])(
     "a parser that answers one text with %s fails the scan, naming both counts",
-    (_name, answers, count) => {
+    (_name, answers, counts) => {
       const { run } = scanWith((dir) => {
         const standIn = join(dir, "bin", "shelltree");
         writeFileSync(standIn, `#!/bin/sh\n/bin/cat >/dev/null\nprintf '${answers}'\n`, {
@@ -1068,7 +1075,7 @@ describe("the parser", () => {
       }, 'parseShellText("counted", "echo hi"); console.log("parsed");');
       expect(run.status).not.toBe(0);
       expect(run.stdout).toBe("");
-      expect(run.stderr).toContain(`shelltree answered ${count} of 1 texts`);
+      expect(run.stderr).toContain(`shelltree answered ${counts}`);
     }
   );
 

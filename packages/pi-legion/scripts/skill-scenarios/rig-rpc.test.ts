@@ -70,8 +70,6 @@ report() {
       body: {at: $at, backgroundWork: {running: $r.running, kinds: ($r.kinds // [])}, phase: {nextReminderAt: ($r.next // null)}}}' >>"$evidence/daemon.log"
   if jq -e '.malformedActivity' "$plan" >/dev/null; then printf '{bad}\n{' >>"$evidence/daemon.log"; fi
 }
-# The rig stamps a start when it reads it, and counts only the reports stamped after that. So a turn
-# goes on once the rig has this start on record.
 begin_turn() {
   local start="\"type\":\"agent_start\",\"turn\":\"$BASHPID-$EPOCHREALTIME\""
   : >"$run/fake-omp.streaming"

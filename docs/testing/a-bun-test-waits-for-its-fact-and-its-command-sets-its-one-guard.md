@@ -9,6 +9,11 @@
   A shell process a row starts can take that same deadline as `Date.now() + Math.floor(timeLeft())`.
   Its fact loops compare epoch milliseconds with `LEGION_PROOF_DEADLINE_MS`, so the shared wait's margin leaves time for their diagnostic before the case guard ends the process (`controller-p0-run.test.ts`).
 
+- A row that reads which deadline the code arms with `AbortSignal.timeout` holds it through `@legion/test-fixtures/held-deadlines`: `holdDeadlines(ms)` holds every deadline of that length the code arms until the row calls `end`, and `restore` puts the real `AbortSignal.timeout` back.
+  A hold proves which deadline ends the wait: one the code armed at another length is never held, and a row that waits for the held one to be armed fails at its deadline, naming the wait.
+  It does not prove that the code did not end before that deadline, because holding one deadline stops no other real timer.
+  A row that must show "not before" runs the code on the fake clock, moves it to `ms - 1` and reads the code there, then moves the last 1 ms (`atDeadline` in `packages/envoy-client/src/__tests__/nats-credential-deadlines.test.ts`).
+
 - Outside `packages/dispatch/e2e` and `packages/dispatch/web/src`, the sleep rule's Bazel tests (the test `sleep_rule` of each package that holds such a file, which `packages/test-fixtures/sleep-rule/sleep_rule.bzl` declares, and `//packages/test-fixtures/sleep-rule:policy`) report each real-clock sleep in a `*.test.ts`, `*.test.tsx` or `*.e2e.ts` file, with its file and line:
   `Bun.sleep`, `Bun.sleepSync`, `realTime` of `@legion/test-fixtures/fake-clock`, `waitForTimeout`, and a promise that only waits for `setTimeout`.
   The rule reads the test file alone, so a sleep inside a helper of another module, such as `span` and `quiet` of `@legion/test-fixtures/wait`, is not reported where a test calls it.
