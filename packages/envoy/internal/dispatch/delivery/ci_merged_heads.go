@@ -1,4 +1,3 @@
-//envoyboundary:allow import github.com/sjawhar/envoy/internal/bus dispatch://INFRA-3663
 //envoyboundary:allow import github.com/sjawhar/envoy/internal/cistore dispatch://INFRA-3663
 package delivery
 
@@ -12,7 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/clock"
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -31,11 +30,11 @@ const (
 
 var errMergedHeadCINotKept = errors.New("the CI runs of a merged pull request's final head were not kept")
 
-func newMergedHeadRecords(natsClient *bus.Client, c clock.Clock) CIRecords {
+func newMergedHeadRecords(natsClient *envoybus.Publisher, c clock.Clock) CIRecords {
 	if natsClient == nil {
 		return nil
 	}
-	return cistore.NewClientReader(natsClient, cistore.WithSettlerLookup(), cistore.WithReaderClock(c))
+	return NewHubCIRecords(natsClient, true, c)
 }
 
 func (w pullRequestWriter) keepMergedHeadCI(ctx context.Context, repo string, number int, sha, source string) error {
@@ -59,8 +58,8 @@ func (w pullRequestWriter) keepMergedHeadCI(ctx context.Context, repo string, nu
 	case errors.As(err, &overflow):
 		w.log.Warn(mergedHeadOverflowLine, "repo", repo, "number", number, "sha", sha)
 		return nil
-	case bus.BucketMissing(err):
-		w.log.Warn(mergedHeadNoBucketLine, "bucket", bus.CIStateBucket, "repo", repo, "number", number, "sha", sha,
+	case envoybus.BucketMissing(err):
+		w.log.Warn(mergedHeadNoBucketLine, "bucket", envoybus.CIStateBucket, "repo", repo, "number", number, "sha", sha,
 			"source", source, "error", err)
 		return nil
 	case err != nil:

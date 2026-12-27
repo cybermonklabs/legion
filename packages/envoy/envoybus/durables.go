@@ -229,6 +229,37 @@ func (c *PushConsumer) MarkUnconfirmed() func() { return c.consumer.MarkUnconfir
 // ConfirmMarked flushes admitted hand-backs within wait.
 func (c *PushConsumer) ConfirmMarked(wait time.Duration) bool { return c.consumer.ConfirmMarked(wait) }
 
+// ConfirmMarkedWithin flushes admitted hand-backs without waiting past ctx, including when a
+// shown-clock deadline ends while the connection lock is held.
+func (c *PushConsumer) ConfirmMarkedWithin(ctx context.Context, wait time.Duration) bool {
+	return c.consumer.ConfirmMarkedWithin(ctx, wait)
+}
+
+// StreamBoundsWhileHeld reads the notification stream's first and last stored sequences without
+// waiting for connection admission while the caller holds a fence.
+func (c *PushConsumer) StreamBoundsWhileHeld(ctx context.Context) (uint64, uint64, error) {
+	return c.consumer.StreamBoundsWhileHeld(ctx)
+}
+
+// AcknowledgedThrough applies the shared resume-position rule to this consumer's counters.
+func (i *ConsumerInfo) AcknowledgedThrough() uint64 {
+	return bus.AckFloor(bus.ConsumerPosition{AckFloorStream: i.AckFloor.Stream, AckFloorConsumer: i.AckFloor.Consumer,
+		OptStartSeq: i.Config.OptStartSeq, DeliveredStream: i.Delivered.Stream, NumAckPending: i.NumAckPending})
+}
+
+// Reconnected waits until the connection named by a lost request is usable again.
+func Reconnected(ctx context.Context, lost error) bool { return bus.Reconnected(ctx, lost) }
+
+// MetadataGeneration reads a stream or consumer generation, with zero for an unset or invalid value.
+func MetadataGeneration(metadata map[string]string, key string) int {
+	return bus.MetadataGeneration(metadata, key)
+}
+
+// OwnMetadata copies writable metadata without the broker's reserved keys.
+func OwnMetadata(metadata map[string]string, extra int) map[string]string {
+	return bus.OwnMetadata(metadata, extra)
+}
+
 // Sever discards this consumer connection's outstanding writes after its caller loses its fence.
 func (c *PushConsumer) Sever() { c.consumer.Sever() }
 

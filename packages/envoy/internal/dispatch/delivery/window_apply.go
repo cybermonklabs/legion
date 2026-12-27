@@ -13,8 +13,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
-	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/githubbody"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
@@ -595,7 +595,7 @@ func recordWindowGap(ctx context.Context, db windowDB, repo, reason string) erro
 
 const windowParkWait = 5 * time.Second
 
-func (in *Intake) windowNotRecorded(ctx context.Context, msg *natsgo.Msg, err error) bool {
+func (in *Intake) windowNotRecorded(ctx context.Context, msg *envoybus.DurableMessage, err error) bool {
 	delivered, spent := headWriteDeliveriesSpent(in.tuning.log, msg, in.tuning.headWriteMaxDeliveries)
 	if !spent {
 		in.tuning.log.Warn("dispatch delivery: the merge window's write of an event did not commit; handing the envelope back",

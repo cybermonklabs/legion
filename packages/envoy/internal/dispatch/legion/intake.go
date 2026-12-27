@@ -1,4 +1,3 @@
-//envoyboundary:allow import github.com/sjawhar/envoy/internal/bus dispatch://INFRA-7349
 package legion
 
 import (
@@ -11,10 +10,8 @@ import (
 	"sync"
 	"time"
 
-	natsgo "github.com/nats-io/nats.go"
-
 	"github.com/sjawhar/envoy/clock"
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
@@ -77,12 +74,12 @@ const (
 // unacknowledged, the held one among them. A take-over that creates the durable again at that floor
 // delivers the message again and replays every message of every project after it, for as long as
 // stateMaxHolds bounds the hold.
-func consumerConfig() natsgo.ConsumerConfig {
-	return natsgo.ConsumerConfig{
-		Durable:       bus.DispatchLegionStateDurable,
+func consumerConfig() envoybus.ConsumerConfig {
+	return envoybus.ConsumerConfig{
+		Durable:       envoybus.DispatchLegionStateDurable,
 		FilterSubject: stateSubject,
-		DeliverPolicy: natsgo.DeliverNewPolicy,
-		AckPolicy:     natsgo.AckExplicitPolicy,
+		DeliverPolicy: envoybus.DeliverNewPolicy,
+		AckPolicy:     envoybus.AckExplicitPolicy,
 		AckWait:       stateAckWait,
 		MaxAckPending: stateMaxAckPending,
 	}
@@ -275,15 +272,15 @@ type reportKey struct {
 	line, project string
 }
 
-// NewIntake builds the intake on natsClient, a client opened for it alone (a bus.Client holds one
-// JetStream subscription), holding its durable under a hold and a consumer lease it takes on leases
+// NewIntake builds the intake on a publisher opened for it alone, holding its durable under a
+// hold and a consumer lease it takes on leases
 // (ReserveLeases), reading the settings again on each signal of settingsWake: in the server, the
 // shared listener's wake on SettingsChannel, and presenting to each project's daemon the read-only
 // bearer readers holds for it, only at the URL bound to it (StateReaders). options set the parts of
 // its durable's tuning a caller may set (delivery.IntakeOption).
-func NewIntake(natsClient *bus.Client, pool *store.Pool, leases delivery.DurableLeases, settingsWake <-chan struct{}, readers StateReaders, options ...delivery.IntakeOption) *Intake {
+func NewIntake(natsClient *envoybus.Publisher, pool *store.Pool, leases delivery.DurableLeases, settingsWake <-chan struct{}, readers StateReaders, options ...delivery.IntakeOption) *Intake {
 	in := newIntake(pool, settingsWake, readers)
-	in.durable = delivery.NewHeldDurable(natsClient, leases, consumerConfig, in.messageKey, in.deliver, in.subscribing, in.takenOver, options...)
+	in.durable = delivery.NewHeldDurable(natsClient, natsClient.LegionStateConsumer(), leases, consumerConfig, in.messageKey, in.deliver, in.subscribing, in.takenOver, options...)
 	return in
 }
 
@@ -308,11 +305,11 @@ type timeSource interface {
 
 // ReserveLeases reserves the intake's callers of the lease pool: three, as every held durable's
 // (delivery.ReserveDurableLeases) - the consumer lease its take-over runs under, its hold's
-// statements and its hold's renewal, each of bus.DispatchLegionStateDurable. The server reserves
+// statements and its hold's renewal, each of envoybus.DispatchLegionStateDurable. The server reserves
 // them while it wires itself, before the lease pool's callers are complete, whether or not it then
 // starts the intake, so every configuration reserves the same callers.
 func ReserveLeases(callers *store.LeaseCallers) (delivery.DurableLeases, error) {
-	return delivery.ReserveDurableLeases(callers, bus.DispatchLegionStateDurable)
+	return delivery.ReserveDurableLeases(callers, envoybus.DispatchLegionStateDurable)
 }
 
 // StartIntake runs an Intake until ctx is cancelled, on a bus client of its own that connect opens
@@ -327,7 +324,7 @@ func ReserveLeases(callers *store.LeaseCallers) (delivery.DurableLeases, error) 
 // waits for each hand-back finalizer Run left behind to release the hold
 // (delivery.HeldDurable.Stop). A caller that closes the database pool after stop returns
 // closes it under none of the intake's writes. A second call returns once the first has.
-func StartIntake(ctx context.Context, connect func(name string) (*bus.Client, error), pool *store.Pool, leases delivery.DurableLeases, settingsWake <-chan struct{}, readers StateReaders, options ...delivery.IntakeOption) (stop func(), err error) {
+func StartIntake(ctx context.Context, connect func(name string) (*envoybus.Publisher, error), pool *store.Pool, leases delivery.DurableLeases, settingsWake <-chan struct{}, readers StateReaders, options ...delivery.IntakeOption) (stop func(), err error) {
 	client, err := connect(intakeConnectionName)
 	if err != nil {
 		return nil, fmt.Errorf("connect the Legion state intake: %w", err)
@@ -510,7 +507,7 @@ func (in *Intake) startBlocked(ctx context.Context, reason string) (bool, error)
 // by the project's crowded key instead (crowdedKey), and is not counted: it waits on no read of the
 // project (judgeCrowded). A message whose envelope or payload does not decode, or that names no
 // project, is keyed by its subject, and deliver reports it.
-func (in *Intake) messageKey(msg *natsgo.Msg) (string, *contracts.Envelope, bool) {
+func (in *Intake) messageKey(msg *envoybus.DurableMessage) (string, *contracts.Envelope, bool) {
 	var envelope contracts.Envelope
 	if err := json.Unmarshal(msg.Data, &envelope); err != nil {
 		return msg.Subject, nil, true
@@ -664,7 +661,7 @@ func (in *Intake) deliver(m delivery.HeldMessage) {
 // in.lastRetry (applyBackoff). While it waits it tells NATS the message is still in hand
 // (InProgress), so the ack wait does not redeliver it. It reports false when ctx, the handling,
 // ended first.
-func (in *Intake) untilDone(ctx context.Context, msg *natsgo.Msg, project string, step func(context.Context) (outcome, error)) (outcome, bool) {
+func (in *Intake) untilDone(ctx context.Context, msg *envoybus.DurableMessage, project string, step func(context.Context) (outcome, error)) (outcome, bool) {
 	backoff := in.applyBackoff()
 	wait := backoff.Next(0)
 	for ctx.Err() == nil {
@@ -696,7 +693,7 @@ func (in *Intake) applyBackoff() retry.Backoff {
 
 // inProgress tells NATS a message is still in hand, which restarts its ack wait. nil is work that
 // holds no message.
-func (in *Intake) inProgress(msg *natsgo.Msg) {
+func (in *Intake) inProgress(msg *envoybus.DurableMessage) {
 	if msg == nil {
 		return
 	}

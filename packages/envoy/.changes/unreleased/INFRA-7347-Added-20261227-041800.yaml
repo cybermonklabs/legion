@@ -7,6 +7,8 @@ body: |-
   CI record readers, and webhook redelivery production paths use envoybus.
   Dispatch's delivery, job and Legion-state intakes bind and manage their durables through one
   Envoy implementation, which drops a delivery that carries another consumer's reply subject.
+  The CI intake and merge-bot runner also use public consumer lifecycle and delivery values;
+  runner restarts and takeovers retain the durable, stream position and transaction-first settlement.
 time: 2026-12-27T04:18:00Z
 custom:
     Issue: INFRA-7347

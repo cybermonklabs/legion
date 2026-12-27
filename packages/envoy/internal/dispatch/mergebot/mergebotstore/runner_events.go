@@ -1,4 +1,3 @@
-//envoyboundary:allow import github.com/sjawhar/envoy/internal/bus dispatch://INFRA-7180
 package mergebotstore
 
 import (
@@ -10,7 +9,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/envoybus"
 )
 
 func (s *Store) ApplyRunnerEvent(ctx context.Context, streamID string, sequence uint64, runID, event string, apply func(context.Context, pgx.Tx) error) (bool, error) {
@@ -62,7 +61,7 @@ func (s *Store) CountRunnerEventFailure(ctx context.Context, streamID string, se
 			failures = case when t.stream_id = excluded.stream_id and t.stream_sequence = excluded.stream_sequence then t.failures + 1 else 1 end,
 			stream_id = excluded.stream_id,
 			stream_sequence = excluded.stream_sequence
-		returning failures`, bus.DispatchMergeBotRunnerDurable, streamID, int64(sequence)).Scan(&failures)
+		returning failures`, envoybus.DispatchMergeBotRunnerDurable, streamID, int64(sequence)).Scan(&failures)
 	return failures, err
 }
 
@@ -147,20 +146,20 @@ type runnerPosition struct {
 
 func lockRunnerPosition(ctx context.Context, tx pgx.Tx, streamID string) (runnerPosition, error) {
 	if _, err := tx.Exec(ctx, `insert into merge_bot_runner_event_positions (durable, stream_sequence, stream_id)
-		values ($1, 0, $2) on conflict (durable) do nothing`, bus.DispatchMergeBotRunnerDurable, streamID); err != nil {
+		values ($1, 0, $2) on conflict (durable) do nothing`, envoybus.DispatchMergeBotRunnerDurable, streamID); err != nil {
 		return runnerPosition{}, err
 	}
 	var p runnerPosition
 	var stream string
 	if err := tx.QueryRow(ctx, `select stream_sequence, stream_id from merge_bot_runner_event_positions where durable = $1 for update`,
-		bus.DispatchMergeBotRunnerDurable).Scan(&p.sequence, &stream); err != nil {
+		envoybus.DispatchMergeBotRunnerDurable).Scan(&p.sequence, &stream); err != nil {
 		return runnerPosition{}, err
 	}
 	if stream == streamID {
 		return p, nil
 	}
 	if _, err := tx.Exec(ctx, `update merge_bot_runner_event_positions set stream_sequence = 0, stream_id = $2 where durable = $1`,
-		bus.DispatchMergeBotRunnerDurable, streamID); err != nil {
+		envoybus.DispatchMergeBotRunnerDurable, streamID); err != nil {
 		return runnerPosition{}, err
 	}
 	return runnerPosition{setBack: true, oldSequence: p.sequence, oldStream: stream}, nil
@@ -168,7 +167,7 @@ func lockRunnerPosition(ctx context.Context, tx pgx.Tx, streamID string) (runner
 
 func (p runnerPosition) move(ctx context.Context, tx pgx.Tx, sequence uint64) error {
 	_, err := tx.Exec(ctx, `update merge_bot_runner_event_positions set stream_sequence = $2 where durable = $1`,
-		bus.DispatchMergeBotRunnerDurable, int64(sequence))
+		envoybus.DispatchMergeBotRunnerDurable, int64(sequence))
 	return err
 }
 
@@ -178,7 +177,7 @@ func (p runnerPosition) commit(ctx context.Context, tx pgx.Tx, streamID string) 
 	}
 	if p.setBack {
 		slog.Error("merge bot runner events: the stored position counts in a stream created again since; it is set back to this stream's start",
-			"durable", bus.DispatchMergeBotRunnerDurable, "position", p.oldSequence, "position_stream_id", p.oldStream, "stream_id", streamID)
+			"durable", envoybus.DispatchMergeBotRunnerDurable, "position", p.oldSequence, "position_stream_id", p.oldStream, "stream_id", streamID)
 	}
 	return nil
 }
