@@ -5,9 +5,10 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"net/url"
+	"os"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -23,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/holdrecord"
 	"github.com/sjawhar/envoy/internal/ratelimit"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/testpool"
 )
 
@@ -47,18 +49,55 @@ type Broker struct {
 	recordWrites atomic.Int64
 }
 
+// Tables are the tables that the hold's routes read and write. Each Broker has an empty copy of
+// each, in a schema of its own in the one database that the binary's tests share.
+var Tables = []string{"nats_cutover", "nats_hold", "nats_hold_log", "nats_hold_record_deletes", "nats_hold_records"}
+
+var (
+	shared  storetest.Shared
+	schemas atomic.Int64
+)
+
+// Main runs a binary's tests and then drops the database that they shared.
+func Main(m *testing.M) int {
+	code := testwait.Run(m)
+	if err := shared.Drop(); err != nil {
+		fmt.Fprintf(os.Stderr, "holdrecordtest: %v\n", err)
+		return max(code, 1)
+	}
+	return code
+}
+
+// Template answers a pool on the tables that every Broker's are copies of.
+func Template(t testing.TB) *pgxpool.Pool {
+	t.Helper()
+	pool, err := testpool.NewPool(context.Background(), shared.URL(t, storetest.Schema))
+	if err != nil {
+		t.Fatalf("holdrecordtest: open the template's schema: %v", err)
+	}
+	t.Cleanup(pool.Close)
+	return pool
+}
+
+func schemaStatement(schema string) string {
+	statement := "create schema " + schema
+	for _, table := range Tables {
+		statement += "; create table " + schema + "." + table + " (like " + storetest.Schema + "." + table + " including all)"
+	}
+	return statement
+}
+
 func Start(t testing.TB) *Broker {
 	t.Helper()
-	dsn := storetest.URL(t)
-	parsed, err := url.Parse(dsn)
-	if err != nil {
-		t.Fatal("holdrecordtest: the test schema's DSN does not parse")
-	}
-	pool, err := testpool.NewPool(context.Background(), dsn)
+	schema := fmt.Sprintf("hold_%d", schemas.Add(1))
+	pool, err := testpool.NewPool(context.Background(), shared.URL(t, schema))
 	if err != nil {
 		t.Fatalf("holdrecordtest: open the test schema: %v", err)
 	}
 	t.Cleanup(pool.Close)
+	if _, err := pool.Exec(context.Background(), schemaStatement(schema)); err != nil {
+		t.Fatalf("holdrecordtest: make the test schema: %v", err)
+	}
 	pub, key, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
 		t.Fatalf("holdrecordtest: generate the hold signing key: %v", err)
@@ -67,7 +106,7 @@ func Start(t testing.TB) *Broker {
 		AccountLimit: &ratelimit.Limit{Every: time.Microsecond, Burst: 1 << 20},
 		NATSHold: api.NATSHold{
 			Pool:            pool,
-			Schema:          parsed.Query().Get("search_path"),
+			Schema:          schema,
 			Keys:            []ed25519.PublicKey{pub},
 			OperatorToken:   verifyOperatorToken,
 			OperatorAccount: operatorAccount(),

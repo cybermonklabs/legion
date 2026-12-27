@@ -257,6 +257,67 @@ func URL(t testing.TB, params ...string) string {
 	return adminPool(t).DatabaseOn(t, name, "broker_test", set...)
 }
 
+// Schema is the schema that the template's tables are in.
+const Schema = testSchema
+
+// Shared is one copy of the template for every test of a binary. The first URL makes it, and the
+// binary's TestMain drops it after the tests with Drop.
+type Shared struct {
+	once sync.Once
+	name string
+	err  error
+}
+
+// URL answers the copy's URL with the schema that search_path names.
+func (s *Shared) URL(t testing.TB, schema string) string {
+	t.Helper()
+	raw := serverURL(t)
+	from := template(t, raw)
+	server, err := url.Parse(raw)
+	if err != nil {
+		t.Fatalf("%s does not parse", DatabaseURLEnv)
+	}
+	s.once.Do(func() { s.name, s.err = copyTemplate(raw, from) })
+	if s.err != nil {
+		t.Fatalf("the test database that this binary's tests share: %v", s.err)
+	}
+	return testdb.DatabaseURL(*server, s.name, "search_path="+schema)
+}
+
+// Drop drops the copy, if a test made it.
+func (s *Shared) Drop() error {
+	if s.name == "" {
+		return nil
+	}
+	ctx, cancel := context.WithDeadline(context.Background(), testdb.TeardownDeadline(time.Now()))
+	defer cancel()
+	conn, err := pgx.Connect(ctx, os.Getenv(DatabaseURLEnv))
+	if err != nil {
+		return fmt.Errorf("connect to drop %s: %w", s.name, err)
+	}
+	defer conn.Close(ctx)
+	return testdb.Drop(ctx, conn, s.name)
+}
+
+func copyTemplate(raw, from string) (string, error) {
+	name, err := testdb.NewDatabaseName("broker_test")
+	if err != nil {
+		return "", err
+	}
+	ctx := context.Background()
+	conn, err := pgx.Connect(ctx, raw)
+	if err != nil {
+		return "", err
+	}
+	defer conn.Close(ctx)
+	for _, statement := range []string{"create database " + name + " template " + from + " strategy file_copy", testdb.WithoutJIT(name)} {
+		if _, err := conn.Exec(ctx, statement); err != nil {
+			return "", fmt.Errorf("%s: %w", statement, err)
+		}
+	}
+	return name, nil
+}
+
 func Open(t testing.TB, params ...string) *store.Store {
 	t.Helper()
 	st, err := store.Open(testwait.Context(t), URL(t, params...))
