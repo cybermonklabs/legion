@@ -34,6 +34,22 @@ BUN_REPORT = """<?xml version="1.0"?>
 """
 
 
+# The four states rules_go's converter gives a case (`toXML` in its bzltestutil/xml.go): a skip,
+# a failure, `Interrupted` for a test the binary was still running at its timeout, and
+# `No pass/skip/fail event found for test` for every other state, which a test that started and
+# never ended has. Both error messages are in reports of real runs saved on this machine.
+UNENDED_REPORT = """<?xml version="1.0"?>
+<testsuites>
+  <testsuite name="pkg">
+    <testcase classname="pkg" name="TestA"><error message="No pass/skip/fail event found for test">panic: broken</error></testcase>
+    <testcase classname="pkg" name="TestB"><error message="Interrupted">TestB (2s)</error></testcase>
+    <testcase classname="pkg" name="TestC"><failure message="Failed">a_test.go:7: no</failure></testcase>
+    <testcase classname="pkg" name="TestD"/>
+  </testsuite>
+</testsuites>
+"""
+
+
 class ListTests(unittest.TestCase):
     def test_reads_each_name(self):
         with TemporaryDirectory() as temp:
@@ -112,6 +128,54 @@ class GoReportTests(unittest.TestCase):
             path.write_text('<?xml version="1.0"?><testsuites></testsuites>')
             with self.assertRaises(evidence.Incomplete):
                 evidence.read_go_report(path)
+
+
+class UnendedCaseTests(unittest.TestCase):
+    """A case the converter could not see end. rules_go writes `<error>` for it, and a
+    `<failure>` only where the events of the run hold the test's own failure. The one shape
+    says that the test started and that nothing says how it ended; the other ends the name."""
+
+    def read(self):
+        with TemporaryDirectory() as temp:
+            path = Path(temp) / "report.xml"
+            path.write_text(UNENDED_REPORT)
+            return dict(evidence.read_go_report(path))
+
+    def test_an_error_case_is_no_pass_and_no_failure(self):
+        self.assertEqual(self.read(), {"TestA": "unfinished", "TestB": "unfinished",
+                                       "TestC": "fail", "TestD": "pass"})
+
+
+class EndsTests(unittest.TestCase):
+    """The one place that decides whether a result ends a name. Every reader of a run calls it,
+    so no second reading of a result can disagree with this one."""
+
+    def test_a_pass_or_a_failure_the_test_reported_ends_a_name(self):
+        for result in ("pass", "fail"):
+            self.assertTrue(evidence.ends(result, writers=["test"]))
+
+    def test_a_skip_and_a_case_with_no_end_end_nothing(self):
+        for result in ("skip", "unfinished", None, "PASSED"):
+            self.assertFalse(evidence.ends(result, writers=["test"]))
+
+    def test_a_report_bazel_wrote_ends_only_the_case_the_graph_names(self):
+        """Bazel writes a report only where the test wrote none: one case, named after the file
+        it ran. Its failure is the same whether a test of one case failed or a test of many was
+        killed, so it ends nothing; its pass ends the one case the rule graph gives such a
+        target, and no name of a target that reports its own cases."""
+        self.assertTrue(evidence.ends("pass", writers=["bazel"], graph_named=True))
+        self.assertFalse(evidence.ends("fail", writers=["bazel"], graph_named=True))
+        self.assertFalse(evidence.ends("pass", writers=["bazel"]))
+
+    def test_reports_of_both_writers_end_nothing(self):
+        for writers in (["bazel", "test"], []):
+            self.assertFalse(evidence.ends("pass", writers=writers, graph_named=True))
+
+    def test_a_run_that_says_nothing_of_its_writer_is_read_by_the_result_alone(self):
+        """A document a hand wrote carries no writer. `compare` names that hole where the
+        inventory expects a writer, and the result is read here as the test's own."""
+        self.assertTrue(evidence.ends("pass", writers=None))
+
 
 
 class BunReportTests(unittest.TestCase):
@@ -209,10 +273,10 @@ def metadata(commit):
     return {"id": {"buildMetadata": {}}, "buildMetadata": {"metadata": {"COMMIT_SHA": commit}}}
 
 
-def result(label, *, locally=False, remotely=False, status="PASSED", shard=1, attempt=1,
+def result(label, *, locally=False, remotely=False, status="PASSED", run=1, shard=1, attempt=1,
            uri="file:///dev/null"):
     return {
-        "id": {"testResult": {"label": label, "run": "1", "shard": str(shard),
+        "id": {"testResult": {"label": label, "run": str(run), "shard": str(shard),
                               "attempt": str(attempt)}},
         "testResult": {"status": status, "cachedLocally": locally,
                        "executionInfo": {"cachedRemotely": remotely},
@@ -629,6 +693,22 @@ class ObserveTests(unittest.TestCase):
         self.assertEqual(document["unknown"], [])
         self.assertEqual([row["attempt"]["attempt"] for row in document["targets"][0]["tests"]],
                          [2, 1])
+
+    def test_the_run_numbers_a_target_had_are_named(self):
+        """`--runs_per_test` gives a target more than one run number, and the comparison holds
+        each of them to every expected name. A count of them would say that a target had two
+        runs and leave a reader to guess which; the observation names them."""
+        with TemporaryDirectory() as temp:
+            path, testlogs = self.scene(temp)
+            first = staged(testlogs, "//p:t", ONE_CASE, where="run_1_of_2/test.xml")
+            second = staged(testlogs, "//p:t", ONE_CASE, where="run_2_of_2/test.xml")
+            path = self.rewrite(path, result("//p:t", run=1, uri=first),
+                                result("//p:t", run=2, uri=second), summary("//p:t"))
+            document = self.observe(path, testlogs)
+        self.assertEqual(document["unknown"], [])
+        self.assertEqual(document["targets"][0]["runs"], [1, 2])
+        self.assertEqual([row["attempt"]["run"] for row in document["targets"][0]["tests"]],
+                         [1, 2])
 
     def test_a_test_action_whose_report_this_tree_does_not_hold_is_unknown(self):
         """A run's events name an attempt whose report was never gathered: what that attempt ran

@@ -40,8 +40,8 @@ def attempt(run=1, shard=1, number=1):
     return {"run": run, "shard": shard, "attempt": number}
 
 
-def target(label, tests, cached=False):
-    return {"label": label, "status": "PASSED", "cached": cached, "runs": 1,
+def target(label, tests, cached=False, runs=(1,)):
+    return {"label": label, "status": "PASSED", "cached": cached, "runs": list(runs),
             "tests": [{"name": name, "result": result, "attempt": attempt()}
                       for name, result in tests]}
 
@@ -559,10 +559,12 @@ class DoubleResultTests(unittest.TestCase):
         self.assertEqual(document["verdict"], "pass")
         self.assertEqual(document["summary"]["failed"], 0)
 
-    def test_two_shards_of_one_run_reporting_one_test_fail(self):
+    def test_two_shards_of_one_run_reporting_one_leaf_fail(self):
+        """A leaf: a name the report shows no subtest of. No shard mapping gives one leaf to two
+        shards, and `SharedParentTests` holds the one name that may come from several."""
         observed = full()
-        tests = observed["targets"][0]["tests"]
-        tests.append({"name": "TestC", "result": "pass", "attempt": attempt(shard=2)})
+        tests = observed["targets"][1]["tests"]
+        tests.append({"name": "TestD", "result": "pass", "attempt": attempt(shard=2)})
         document = compare.compare(inventory(), [observed], references=[reference()])
         self.assertEqual(document["verdict"], "fail")
         finding, = named(document, "double-result")
@@ -628,14 +630,207 @@ class UndeclaredSkipTests(unittest.TestCase):
         self.assertEqual(document["verdict"], "fail")
         self.assertIn("undeclared-skip", kinds(document))
 
-    def test_a_skip_with_a_conditional_passes_and_is_reported(self):
-        observed = full()
-        observed["targets"][0]["tests"][0] = {"name": "TestC", "result": "skip",
+
+class SkippedNameTests(unittest.TestCase):
+    """A skip ends no name, whatever the inventory says about it. It is no finding only where
+    the same test ended in another target of the same run, which the declaration of the skip
+    names: a test that skips itself in one configuration and must run in another has both
+    attempts in the list, and the skip stays visible. A test that skips everywhere ran nowhere,
+    and the run is not complete, by name.
+
+    The pair of this repository is `//packages/dispatch:e2e_full_shard_1083`, whose two cases
+    need `DISPATCH_E2E_EMBEDDER=fake`, and `//packages/dispatch:e2e_embedder`, the target that
+    sets it."""
+
+    OTHER = "//p:api_other_test"
+
+    def expecting(self, *, declared=True, runs_in=()):
+        """The inventory of both targets of the pair: the one that skips TestD in this
+        configuration, and the one whose configuration runs it."""
+        document = inventory()
+        if declared:
+            document["targets"][1]["tests"][0]["conditional"] = {
+                "runs_when": "needs DISPATCH_X", "configuration": ["DISPATCH_X"],
+                "runs_in": list(runs_in), "evidence": ["declared:s.sh:7"]}
+        document["targets"].append(
+            {"label": self.OTHER, "runner": "go", "status": "complete", "tests": [
+                {"name": "TestD", "kind": "top", "evidence": ["list", "run"]}]})
+        return document
+
+    def pair(self, document, *, here="skip", there="pass"):
+        """One run of both targets: TestD as `here` says in the target that declares the skip,
+        and as `there` says in the target the declaration names."""
+        document["targets"][1]["tests"][0] = {"name": "TestD", "result": here,
                                               "attempt": attempt()}
-        document = compare.compare(inventory(conditional=True), [observed],
-                                   references=[reference()])
-        self.assertEqual(document["verdict"], "pass")
+        document["targets"].append(target(self.OTHER, [("TestD", there)]))
+        return document
+
+    def judged(self, *, declared=True, runs_in=(), there="pass", reference_here="skip"):
+        return compare.compare(self.expecting(declared=declared, runs_in=runs_in),
+                               [self.pair(full(), there=there)],
+                               references=[self.pair(reference(), here=reference_here,
+                                                     there=there)])
+
+    def test_a_skip_the_named_target_ended_stays_visible_and_is_no_finding(self):
+        document = self.judged(runs_in=[self.OTHER])
+        self.assertEqual(document["verdict"], "pass", document["findings"])
         self.assertEqual(document["summary"]["skipped"], 1)
+        skip, = document["skips"]
+        self.assertEqual((skip["label"], skip["name"], skip["ended_in"]),
+                         ("//p:api_part_test", "TestD", self.OTHER))
+        self.assertTrue([line for line in compare.report(document)
+                         if line.startswith("skipped:") and self.OTHER in line])
+
+    def test_a_skip_the_named_target_also_skipped_is_a_finding(self):
+        """Nothing ran it: both attempts of the pair are in the list and neither ended it."""
+        document = self.judged(runs_in=[self.OTHER], there="skip")
+        self.assertEqual(document["verdict"], "incomplete")
+        self.assertEqual(compare.code(document["verdict"]), 2)
+        self.assertTrue([row for row in named(document, "test-skipped")
+                         if row["label"] == "//p:api_part_test" and "TestD" in row["detail"]])
+        self.assertEqual(document["summary"]["skipped"], 0)
+
+    def test_a_skip_whose_declaration_names_no_other_target_is_a_finding(self):
+        document = self.judged()
+        self.assertEqual(document["verdict"], "incomplete")
+        finding, = [row for row in named(document, "test-skipped")
+                    if row["label"] == "//p:api_part_test"]
+        self.assertIn("TestD", finding["detail"])
+
+    def test_a_skip_nothing_declares_fails_and_is_a_finding(self):
+        """The two refusals are independent: a skip nothing declares is a fail, and a skip no
+        other target ended is incomplete, whether or not the inventory declares it."""
+        document = self.judged(declared=False)
+        self.assertEqual(document["verdict"], "fail")
+        self.assertEqual({"undeclared-skip", "test-skipped"} & kinds(document),
+                         {"undeclared-skip", "test-skipped"})
+
+    def test_a_skip_of_a_name_the_reference_ended_in_this_target_is_a_finding(self):
+        """The reference ran the same target in the same configuration and ended the name, so
+        this run left it out. The other target of the pair does not excuse that."""
+        document = self.judged(runs_in=[self.OTHER], reference_here="pass")
+        self.assertEqual(document["verdict"], "incomplete")
+        self.assertTrue([row for row in named(document, "test-skipped")
+                         if row["label"] == "//p:api_part_test"])
+
+    def test_the_same_pair_with_nothing_skipped_passes(self):
+        document = compare.compare(self.expecting(runs_in=[self.OTHER]),
+                                   [self.pair(full(), here="pass")],
+                                   references=[self.pair(reference(), here="pass")])
+        self.assertEqual(document["verdict"], "pass", document["findings"])
+        self.assertEqual(document["summary"]["skipped"], 0)
+        self.assertEqual(document["skips"], [])
+
+
+class UnfinishedResultTests(unittest.TestCase):
+    """A report that holds no pass and no failure of a test ends nothing. rules_go writes
+    `<error message="No pass/skip/fail event found for test">` for a test its binary was killed
+    inside, which says that the test started and that nothing says how it ended."""
+
+    def unfinished(self, document):
+        document["targets"][1]["tests"][0]["result"] = "unfinished"
+        return document
+
+    def test_a_test_the_run_left_unfinished_does_not_pass(self):
+        document = compare.compare(inventory(), [self.unfinished(full())],
+                                   references=[reference()])
+        self.assertEqual(document["verdict"], "incomplete")
+        self.assertEqual(compare.code(document["verdict"]), 2)
+        finding, = named(document, "test-not-ended")
+        self.assertEqual(finding["label"], "//p:api_part_test")
+        self.assertIn("TestD", finding["detail"])
+        self.assertEqual(document["summary"]["ran"], 3)
+        self.assertEqual(document["summary"]["failed"], 0)
+
+    def test_a_reference_that_left_it_unfinished_ends_no_test_of_that_target(self):
+        document = compare.compare(inventory(), [full()],
+                                   references=[self.unfinished(reference())])
+        self.assertEqual(document["verdict"], "incomplete")
+        finding, = named(document, "reference-uncovered")
+        self.assertEqual(finding["label"], "//p:api_part_test")
+
+    def test_the_same_run_with_its_pass_restored_passes(self):
+        self.assertEqual(compare.compare(inventory(), [full()],
+                                         references=[reference()])["verdict"], "pass")
+
+
+class RunNumberTests(unittest.TestCase):
+    """`--runs_per_test` gives a target more than one run number, and each of them must end
+    every expected name: merged into one set, the run that left a test out is invisible."""
+
+    def two_runs(self, *, in_the_second):
+        row = target("//p:api_part_test", [], runs=(1, 2))
+        row["tests"] = [{"name": "TestD", "result": "pass", "attempt": attempt(run=1)}]
+        if in_the_second:
+            row["tests"].append({"name": "TestD", "result": "pass", "attempt": attempt(run=2)})
+        observed = full()
+        observed["targets"][1] = row
+        return compare.compare(inventory(), [observed], references=[reference()])
+
+    def test_a_name_the_second_run_left_out_is_a_finding(self):
+        document = self.two_runs(in_the_second=False)
+        self.assertEqual(document["verdict"], "incomplete")
+        finding, = named(document, "test-not-observed")
+        self.assertIn("TestD", finding["detail"])
+        self.assertIn("run 2", finding["detail"])
+
+    def test_every_run_number_that_ended_it_passes(self):
+        self.assertEqual(self.two_runs(in_the_second=True)["verdict"], "pass")
+
+    def test_a_run_that_does_not_say_which_run_numbers_it_had_is_named(self):
+        """A document that says nothing of its run numbers would hold the run to none of them."""
+        for held in (None, [], 1, ["1"]):
+            with self.subTest(runs=held):
+                observed = full()
+                observed["targets"][1]["runs"] = held
+                document = compare.compare(inventory(), [observed], references=[reference()])
+                self.assertEqual(document["verdict"], "incomplete")
+                self.assertTrue([row for row in named(document, "observation-unknown")
+                                 if "run numbers" in row["detail"]])
+
+
+class SharedParentTests(unittest.TestCase):
+    """A target whose shards each run one part of one test reports that test in every shard it
+    gave work to (`//packages/envoy/scripts:forced_order_intake_test`, whose 12 shards each run
+    one cell of a matrix inside one Go test). A name the report shows to have subtests may come
+    from several shards of one run number; a leaf may not."""
+
+    def held(self):
+        document = inventory()
+        document["targets"][0]["tests"].append(
+            {"name": "TestC/sub2", "kind": "sub", "evidence": ["run"]})
+        return document
+
+    def reported(self, *, leaf_in_both):
+        row = target("//p:api_test_shard_7", [])
+        row["tests"] = [
+            {"name": "TestC", "result": "pass", "attempt": attempt(shard=1)},
+            {"name": "TestC/sub1", "result": "pass", "attempt": attempt(shard=1)},
+            {"name": "TestC", "result": "pass", "attempt": attempt(shard=2)},
+            {"name": "TestC/sub2", "result": "pass", "attempt": attempt(shard=2)},
+        ]
+        if leaf_in_both:
+            row["tests"].append({"name": "TestC/sub2", "result": "pass",
+                                 "attempt": attempt(shard=1)})
+        return row
+
+    def judged(self, *, leaf_in_both):
+        observed = full()
+        observed["targets"][0] = self.reported(leaf_in_both=leaf_in_both)
+        held = reference()
+        held["targets"][0] = self.reported(leaf_in_both=False)
+        return compare.compare(self.held(), [observed], references=[held])
+
+    def test_a_parent_of_subtests_reported_by_several_shards_passes(self):
+        document = self.judged(leaf_in_both=False)
+        self.assertEqual(document["verdict"], "pass", document["findings"])
+
+    def test_a_leaf_reported_by_two_shards_of_one_run_fails(self):
+        document = self.judged(leaf_in_both=True)
+        self.assertEqual(document["verdict"], "fail")
+        finding, = named(document, "double-result")
+        self.assertIn("TestC/sub2", finding["detail"])
+        self.assertIn("shards", finding["detail"])
 
 
 class CachedResultTests(unittest.TestCase):
