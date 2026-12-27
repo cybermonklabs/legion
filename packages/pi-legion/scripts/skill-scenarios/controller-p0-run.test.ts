@@ -193,6 +193,13 @@ function runShell(
   const errors = path.join(workRoot, "docker-errors.txt");
   mkdirSync(bin, { recursive: true });
   writeFileSync(errors, "");
+  const traceDir = process.env.TEST_UNDECLARED_OUTPUTS_DIR ?? workRoot;
+  const traceEnv = path.join(workRoot, "trace.env");
+  writeFileSync(
+    traceEnv,
+    `exec {tracefd}>>"${traceDir}/xtrace.$$"; BASH_XTRACEFD=$tracefd; PS4='+ $EPOCHREALTIME $BASHPID \${FUNCNAME[0]:-main}:$LINENO '; set -x\n`
+  );
+  env = { ...env, BASH_ENV: traceEnv };
   writeFileSync(
     path.join(bin, "docker"),
     `#!/usr/bin/env bash
