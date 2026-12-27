@@ -116,7 +116,7 @@ Omit `roles` to keep the single app Deployment and the server's default roles an
 Set `roles` to run one `envoy-dispatch` Deployment per entry, all using ServiceAccount `<hostname>`.
 The Deployment of the entry that runs `api` waits for each other entry's Deployment, so an apply makes the other entries' pods ready before it rolls the `api` entry's pods; under `replaceUnderHold` each entry's Deployment keeps the writer hold's `Recreate` strategy and `pulumi.com/skipAwait: "true"`, so the apply still updates the other entries' Deployments first but waits for no pod to become ready, and the operator's check of the running pods shows the replacement ([The consumer-name mode and the writer hold's update rule](writer-hold.md#the-consumer-name-mode-and-the-writer-holds-update-rule)).
 Each entry's pod is the app's pod with the entry's `cpu`, `memory`, `DISPATCH_ROLES` and pool sizes, and each entry's Deployment takes the app Deployment's Create and Update timeouts ([The pods](gcp-dispatch-operations.md#the-pods)).
-With `migrateStep`, the one migrate Job runs the pod of the entry that runs `api`, its `cpu`, `memory`, `DISPATCH_ROLES`, pool sizes and connection budget included, with `envoy-dispatch migrate` as its command; every entry's Deployment depends on the Job, and every entry's `envoy-dispatch` container takes the migrate step's probes and apply wait ([The pods](gcp-dispatch-operations.md#the-pods)).
+With `migrateStep`, the one migrate Job runs the pod of the entry that runs `api`, its `cpu`, `memory`, `DISPATCH_ROLES`, pool sizes and connection budget included, with `envoy-dispatch migrate` as its command; every Deployment of the component depends on the Job, and every entry's `envoy-dispatch` container takes the migrate step's probes and apply wait ([The pods](gcp-dispatch-operations.md#the-pods)).
 With `eventStore`, each entry receives the [ClickHouse settings for its roles](gcp-dispatch-inputs.md#migration-jobs-and-the-event-store).
 The migrate Job keeps the API entry's environment, validates it and sends ClickHouse no request.
 Before applying split-role entries with the read login, pin `envoyImage` to a server image that accepts `DISPATCH_CLICKHOUSE_URL` and read credentials without schema credentials on a process without `worker`.
@@ -136,6 +136,8 @@ Each entry takes:
   A fixed count must be from one through 2147483647, the most Kubernetes takes.
   An autoscaler takes `minReplicas` of at least one, `maxReplicas` from that minimum through 2147483647, and `targetCpuUtilization` from 1 to 100 percent of the pod's CPU request.
   An autoscaled Deployment omits `spec.replicas`.
+  So a release that moves an entry from `replicas` to `autoscaler` drops its Deployment to one pod, until the autoscaler raises the count again.
+  Do not move an app that runs to an autoscaler.
   The fixed count or the minimum determines the update strategy, unless `replaceUnderHold` applies.
 - Optional `cpu` and `memory`, which inherit `appCpu` and `appMemory` when omitted.
   Autopilot's pod resource checks include the shared `proxyCpu` and `proxyMemory` settings.

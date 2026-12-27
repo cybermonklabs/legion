@@ -536,6 +536,29 @@ func TestWithRolesAFailedMigrateJobRegistersNoDeployment(t *testing.T) {
 	require.Empty(t, registrationNames(registrationsOf(m, dispatchAutoscalerType)))
 }
 
+func TestOnlyAnEntryWithoutAnAutoscalerGivesACount(t *testing.T) {
+	t.Parallel()
+	m := renderDispatchRoles(t, rolloutArgs())
+	require.EqualValues(t, 2, deploymentSpec(t, m, roleDispatchWorker)["replicas"])
+	require.NotContains(t, deploymentSpec(t, m, roleDispatchName), "replicas")
+	for _, name := range []string{roleDispatchName, roleDispatchWorker} {
+		require.Empty(t, m.Named(t, deploymentType, name).RPC.GetIgnoreChanges(), name)
+	}
+	require.Contains(t, m.One(t, dispatchAutoscalerType).RPC.GetDependencies(), "urn:pulumi:s::p::"+dispatchType+"$"+deploymentType+"::"+roleDispatchName)
+}
+
+func TestEveryKubernetesChildWaitsForTheNamespaceTheComponentCreates(t *testing.T) {
+	t.Parallel()
+	const namespaceType = "kubernetes:core/v1:Namespace"
+	m := renderDispatchRoles(t, rolloutArgs())
+	namespaceURN := "urn:pulumi:s::p::" + dispatchType + "$" + namespaceType + "::" + m.One(t, namespaceType).Name
+	for _, r := range m.Registrations() {
+		if strings.HasPrefix(r.Type, "kubernetes:") && r.Type != namespaceType {
+			assert.Contains(t, r.RPC.GetDependencies(), namespaceURN, "%s %s", r.Type, r.Name)
+		}
+	}
+}
+
 func TestDispatchRendersAnEntrysPoolSizes(t *testing.T) {
 	t.Parallel()
 	mask := roles.Of(roles.Worker)

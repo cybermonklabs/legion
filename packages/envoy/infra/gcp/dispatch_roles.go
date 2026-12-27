@@ -24,7 +24,11 @@ type DispatchRoleArgs struct {
 	PoolSizes       *DispatchPoolSizesArgs  `pulumi:"poolSizes,optional"`
 }
 
-func (*DispatchRoleArgs) Annotate(a infer.Annotator) { a.SetToken("gcp", "DispatchRole") }
+func (r *DispatchRoleArgs) Annotate(a infer.Annotator) {
+	a.SetToken("gcp", "DispatchRole")
+	a.Describe(&r.Autoscaler, "A HorizontalPodAutoscaler in place of replicas. "+
+		"An update that takes a running entry from replicas to an autoscaler drops it to 1 replica.")
+}
 
 type DispatchAutoscalerArgs struct {
 	MinReplicas          int `pulumi:"minReplicas"`
