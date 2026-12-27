@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"io"
 	"strings"
 	"testing"
 	"time"
@@ -20,9 +21,10 @@ func TestInboxReaderSeedsAHeavyReadersInbox(t *testing.T) {
 	const reader = "inbox-reader@example.com"
 	ctx := t.Context()
 	database := storetest.Open(t)
+	output := seedOutputFile(t, 1)
 	var stdout, stderr bytes.Buffer
 	if code := run(ctx, []string{"--database-url", databaseURLOf(t, database), "--profile", "expert-press",
-		"--scale", "0.001", "--no-migrate", "--inbox-reader", reader}, &stdout, &stderr,
+		"--scale", "0.001", "--no-migrate", "--inbox-reader", reader}, io.MultiWriter(&stdout, output), &stderr,
 		"search table", "term statistics", "vacuum", olderBlockIndexes); code != 0 {
 		t.Fatalf("seed exited %d: %s\n%s", code, stderr.String(), stdout.String())
 	}
