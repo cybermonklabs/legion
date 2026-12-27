@@ -2936,7 +2936,7 @@ mapped to its local one in `public.loadtest_replay_ids` as it goes, so a killed 
   Largest in the 2026-10-26 bundle: a padding edit of 623,266 bytes (a 623,138-byte
   version change), a restore of 637,584 bytes, a replay upload of 665,020 bytes.
 - **Comments.** Every open thread in creation order, those on asks last and none on a resolved ask,
-  and every resolved thread on no ask that a window event refers to (created, then resolved). A comment
+  and every resolved thread that is on no ask and that a window event refers to (created, then resolved). A comment
   its author deleted since is served by every event without its body, so it is written with a
   placeholder body (`deletedPostBody`) and keeps its place; one deleted before 22:55 stays live
   in the seed, since 35efd326 has no delete route (`comments_deleted` in `bundle.meta.json`).

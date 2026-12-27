@@ -468,7 +468,7 @@ export const REFERENCE_TARGETS_MAX = 256;
  * asks again after. A 5xx, 401, 408 or 429 is not stored, so the next attempt runs the request
  * again - unless the first attempt's write committed before its answer was lost, which a repeat
  * is answered `409 IDEMPOTENCY_KEY_COMMITTED` for. A `POST /api/v1/definitions` keeps a 5xx
- * given once it has begun to record the definition, so a repeat receives that answer or the
+ * given once it has begun to record the definition, so a repeat can receive that answer or the
  * definition it committed. `503 CHECK_STATES_UNSETTLED` is also stored: a `test` handoff's
  * verdict that its wait ran out, from a release whose `test` handoff waits for its issue's check
  * states. A repeat under that key receives the refusal again and never writes the handoff after a

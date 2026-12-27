@@ -504,8 +504,8 @@ var (
 	PersonPodToken     = both("PERSON_POD_TOKEN", http.StatusForbidden)
 	AsOfTokenNotServed = both(contracts.DispatchAsOfTokenNotServed, http.StatusForbidden)
 
-	// AsOfNotServed refuses an as_of sent to a row that holds no history (asOfGate), or with a
-	// filter that has none. A row whose query the decoder reads refuses as_of, unless it declares it,
+	// AsOfNotServed refuses an as_of sent to a row that holds no history (asOfGate), or a
+	// parameter that a read at a cut cannot answer (refuseParameterAtCut). A row whose query the decoder reads refuses as_of, unless it declares it,
 	// as it refuses any key it does not declare (QueryKeyUnknown).
 	AsOfNotServed = both(contracts.DispatchAsOfNotServed, http.StatusBadRequest)
 	// CheckStatesUnsettled is a verdict that a release whose test handoff waits for check states

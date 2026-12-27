@@ -534,7 +534,7 @@ is not `live`, the reason is `holder_lapsed`, and the answer also names the hold
 its role. The next session to hold the role live before `kept_until` is handed each kept message
 once, in the order the messages were kept, and that can be the same holder when it answers
 again. If no session takes a message by then, the listener drops it and sends the sender's
-session a dead letter, when the publish named that session and it has not taken the role itself. The dead letter is an Envoy message on the session's agent subject that names the
+session a dead letter, when the publish named that session, it has not taken the role itself and Dispatch does not answer for the copy. The dead letter is an Envoy message on the session's agent subject that names the
 role, the message's event id, its first line, why Envoy dropped it, and when Envoy kept it and
 dropped it. A dead letter quotes nothing of a message from Dispatch. A comment or a message is
 named by its id and its `dispatch://` reference, where its event carries them, because its author

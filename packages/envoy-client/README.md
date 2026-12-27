@@ -2420,7 +2420,7 @@ for a call that writes nothing. It exits 2 on a usage error or on a session or c
 cannot use (above). A usage error
 includes every refusal of the flags or arguments before any request but that of a text Dispatch
 cannot store or of an unreadable `--path` file (exit 1), and a corrupted `state.json`.
-Under Claude Code and Codex the output, but a dry run's arguments and a body that `dispatch api` prints as it came, stays under 25,000 characters: the result text is cut to fit,
+Under Claude Code and Codex a call's result, but a dry run's arguments and a body that `dispatch api` prints as it came, stays under 25,000 characters: the result text is cut to fit,
 and the full text written to a file the output names.
 Another exception is a call whose whole output is one JSON object (a call with `--json`,
 `printsJson`): a cut object is no JSON object, so it is printed whole on every host, and the CLI
