@@ -41,8 +41,11 @@ func readReaders(path string) ([]string, error) {
 }
 
 func (r route) reader(readers []string, rng *rand.Rand) who {
-	if !r.Person {
+	switch {
+	case r.Identity != identityPerson:
 		return who{}
+	case r.person != "":
+		return who{person: r.person}
 	}
 	if len(readers) == 0 {
 		readers = defaultReaders[:]

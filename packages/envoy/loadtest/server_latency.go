@@ -35,6 +35,7 @@ type requestLine struct {
 	status    int
 	elapsedMs int64
 	dbMs      int64
+	aborted   bool
 	dbWaitMs  int64
 	hasDBWait bool
 	agent     string
@@ -92,14 +93,21 @@ func clipField(s string) string {
 	return s
 }
 
-var requestLineFields = [...]string{"time", "method", "route", "status", "elapsed_ms", "db_ms"}
+type requestLineField struct {
+	key      string
+	optional bool
+}
+
+var requestLineFields = [...]requestLineField{{key: "time"}, {key: "method"}, {key: "route"}, {key: "status"},
+	{key: "elapsed_ms"}, {key: "db_ms"}, {key: "aborted", optional: true},
+	{key: "db_wait_ms", optional: true}, {key: "user_agent", optional: true}}
 
 func parseRequestLine(line string) (requestLine, error) {
 	var r requestLine
-	var have uint8
+	var have uint16
 	err := eachField(line, func(key, value string, quoted bool) error {
-		field := slices.Index(requestLineFields[:], key)
-		if field < 0 && key != "user_agent" && key != "db_wait_ms" {
+		field := slices.IndexFunc(requestLineFields[:], func(f requestLineField) bool { return f.key == key })
+		if field < 0 {
 			return nil
 		}
 		if quoted {
@@ -123,6 +131,8 @@ func parseRequestLine(line string) (requestLine, error) {
 			r.elapsedMs, err = strconv.ParseInt(value, 10, 64)
 		case "db_ms":
 			r.dbMs, err = strconv.ParseInt(value, 10, 64)
+		case "aborted":
+			r.aborted, err = parseAborted(value)
 		case "db_wait_ms":
 			r.dbWaitMs, err = strconv.ParseInt(value, 10, 64)
 			r.hasDBWait = err == nil
@@ -135,18 +145,16 @@ func parseRequestLine(line string) (requestLine, error) {
 			}
 			return fmt.Errorf("%s=%q does not parse", key, clipField(value))
 		}
-		if field >= 0 {
-			have |= 1 << field
-		}
+		have |= 1 << field
 		return nil
 	})
 	if err != nil {
 		return r, err
 	}
 	var missing []string
-	for field, key := range requestLineFields {
-		if have&(1<<field) == 0 {
-			missing = append(missing, key)
+	for field, f := range requestLineFields {
+		if !f.optional && have&(1<<field) == 0 {
+			missing = append(missing, f.key)
 		}
 	}
 	if len(missing) > 0 {
@@ -174,7 +182,7 @@ func (rl *routeLatency) add(r requestLine) {
 		rl.status = map[int]int{}
 	}
 	rl.status[r.status]++
-	if r.status/100 == 5 {
+	if r.status/100 == 5 || r.aborted {
 		rl.fiveXX++
 	}
 	if r.status == 503 {

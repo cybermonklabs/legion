@@ -16,6 +16,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -101,7 +102,7 @@ func (s *server) finishRouteRoster(ctx context.Context, roster routeRoster, fres
 	case <-fetch.done:
 		return fetch.roster
 	case <-ctx.Done():
-		return routeRoster{reason: model.RouteReasonUnreachable, err: fmt.Errorf("%w: %v", envoy.ErrUnavailable, ctx.Err())}
+		return routeRoster{reason: model.RouteReasonUnreachable, err: fmt.Errorf("%w: %w", envoy.ErrUnavailable, ctx.Err())}
 	}
 }
 
@@ -393,6 +394,14 @@ func (r routeRoster) claimLiveness(claim *model.IssueClaim, now time.Time) model
 		liveness.TakeableAt = &judged.takeableAt
 	}
 	return liveness
+}
+
+func (r routeRoster) judge(issue *displaymodel.IssueSummary, now time.Time) {
+	issue.IssueRouteReach = r.reach(issue.Route)
+	if claim := issue.Claim; claim != nil && claim.Actor.Kind == "session" {
+		liveness := r.claimLiveness(claim, now)
+		issue.ClaimLiveness = &liveness
+	}
 }
 
 func parseRouteStatusFilter(raw string) (string, error) {

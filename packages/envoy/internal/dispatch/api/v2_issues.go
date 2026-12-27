@@ -16,12 +16,15 @@ import (
 
 	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/issuelist"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
@@ -144,9 +147,27 @@ const (
 	reasonNoRepository  = "no_repository"
 )
 
-var issueListText = fmt.Sprintf("status=, repeatable, keeps the issues standing in any of those statuses (a "+
+var issueListText = fmt.Sprintf("Only issues of projects the reader may see are listed or counted, and no row names or "+
+	"counts an issue the reader may not see. ancestor=<key> keeps every issue below the named issue on its parent "+
+	"chain that the reader reaches through issues it may see, up to %d links across projects, excluding the named "+
+	"issue itself: the walk stops at the first issue the reader may not see and keeps neither it nor anything below "+
+	"it there (a leaf, an unknown key or a key of an issue the reader may not see answers an empty page). key=<key>, repeatable, "+
+	"keeps those issues alone, at most %d occurrences counted before deduplication (more is 400 INVALID_QUERY "+
+	"naming %d); an unknown or unreadable key adds no item, and no key matching answers an empty page. "+
+	"changed_after=<event id>, an integer of 0 or more, keeps the issues whose last_event_id is above it and not "+
+	"above the commit-safe horizon, in the order of last_event_id, then key, in place of the lifecycle order; each "+
+	"such read examines at most %d issues after the cursor in that order, each of a project the reader may see (a "+
+	"project= the reader may not see is left out, and one naming only such projects answers no item, complete at the "+
+	"horizon), whatever filters it combines, and answers "+
+	"beside items changed_through, the caller's next cursor (the last item's last_event_id where the page filled, "+
+	"else the largest last_event_id it examined, or the horizon where it examined every issue up to the horizon), "+
+	"and changed_complete, true where it examined every issue up to the horizon; total is null, changed_after=0 "+
+	"reads every issue that has an event, an offset other than 0 beside it is 400 INVALID_QUERY, and the largest "+
+	"last_event_id of a page changed_after did not order is no cursor. "+
+	"status=, repeatable, keeps the issues standing in any of those statuses (a "+
 	"blank value names none, and a value is matched as written, so a status the lifecycle does not hold matches no "+
-	"issue); parent=<key> an issue's children; label=, repeatable, the issues carrying every label named; priority=, "+
+	"issue); parent=<key> an issue's children, where the reader may see that issue (a key of an issue it may not see "+
+	"answers what a key of no issue answers); label=, repeatable, the issues carrying every label named; priority=, "+
 	"repeatable, 0 to 3 or none, a value matching the priority each issue resolves to, its resolved_priority, so a "+
 	"child with no priority of its own under a P0 issue is listed under 0, and none listing the issues that resolve "+
 	"none; advances=, repeatable, a priority id, none for the work that advances no "+
@@ -161,7 +182,8 @@ var issueListText = fmt.Sprintf("status=, repeatable, keeps the issues standing 
 	"holder_unresponsive, no_holder or unknown keeps the open issues whose route stands so (503 ENVOY_UNAVAILABLE or "+
 	"ENVOY_REFILLING where the listener cannot judge a route); pinned=true the issues the caller pinned, which needs "+
 	"the person scope; q is a case-insensitive literal substring of the issue key or title (up to 200 characters); "+
-	"roots=true keeps issues with no parent; open_asks=true keeps open issues with an open ask; unread=true compares "+
+	"roots=true keeps the rows that read as roots to their reader: no parent, or one the reader may not see; "+
+	"open_asks=true keeps open issues with an open ask; unread=true compares "+
 	"the issue's last sequence with the caller's read mark and needs the person scope; claim=takeable keeps "+
 	"issues whose claims are empty or can be taken from their current session, with the same listener refusals; "+
 	"claim=unclaimed keeps only issues with no claim and needs no listener. "+
@@ -169,10 +191,23 @@ var issueListText = fmt.Sprintf("status=, repeatable, keeps the issues standing 
 	"moved there and by whom. sort=status (the default) lists issues in lifecycle order of their status, then by rank, "+
 	"creation time and key; sort=rank lists them in the one board order across every project: rank in byte order, "+
 	"then creation time, then key in byte order. sort=-status and sort=-rank reverse every term of their order. "+
-	"Each is one row: its own fields (%s), its route's reach (route_status, route_holder, "+
+	"Each is one row: its own fields (%s), last_event_id (the id of the issue's newest event, null with none), "+
+	"its route's reach (route_status, route_holder, "+
 	"route_status_reason), closed_at, null while it is open, open_asks, how many open asks it has, and progress "+
-	"{tasks, children}, tasks and children each null when it has none. limit 1 to %d (default %d) and "+
-	"offset; total counting every issue the filters match.",
+	"{tasks, children}, tasks and children each null when it has none. To its reader a row's parent is null where "+
+	"the reader may not see it, so the row reads as a root; blocked_by and needs list only the blockers the reader may "+
+	"see; progress counts only the children it may see; resolved_priority is the priority the row resolves to "+
+	"whatever project the issue it comes from, or any issue between, is in, which priority= reads alike, and "+
+	"priority_from is null where the reader may not see the project of the issue it names; and advances lists no "+
+	"entry inherited from, or through, an issue the reader may not see, which advances= and own= read alike (none "+
+	"answers a row whose every entry is dropped so, and own=true counts a priority as carried from above only where "+
+	"the reader may see the issue that states it and each issue between), while what a row takes from the issues "+
+	"the reader may see below the first one it may not stays. limit 1 to %d "+
+	"(default %d) and "+
+	"offset; total counting every readable issue the filters match (null under changed_after). This route does "+
+	"not read at a past cut: it refuses an undeclared query key, as_of among them, with 400 QUERY_KEY_UNKNOWN, and "+
+	"a read-only token that carries a cut with 403 "+contracts.DispatchAsOfTokenNotServed+".",
+	refs.IssueDepthCap, contracts.MaxIssuePageLimit, contracts.MaxIssuePageLimit, changedAfterExamined,
 	issuePriorityFields, contracts.MaxIssuePageLimit, contracts.DefaultIssuePageLimit)
 
 const issueClaimText = "The status does not move. Answers the issue with legion_managed_status beside it: true when " +
@@ -191,21 +226,24 @@ var (
 type issueFiltersV2 struct {
 	pageQuery
 	issuelist.BoardFilters
-	Sort        querySort  `query:"sort" enum:"status,rank" default:"status"`
-	Status      []string   `query:"status"`
-	Parent      string     `query:"parent"`
-	Label       []string   `query:"label"`
-	Priority    []string   `query:"priority"`
-	Advances    []string   `query:"advances"`
-	Own         bool       `query:"own"`
-	RouteStatus string     `query:"route_status" enum:"live,holder_unresponsive,no_holder,unknown"`
-	Open        bool       `query:"open"`
-	Moved       bool       `query:"moved"`
-	Pinned      bool       `query:"pinned"`
-	UpdatedFrom *time.Time `query:"updated_from"`
-	UpdatedTo   *time.Time `query:"updated_to"`
-	ClosedFrom  *time.Time `query:"closed_from"`
-	ClosedTo    *time.Time `query:"closed_to"`
+	Sort         querySort  `query:"sort" enum:"status,rank" default:"status"`
+	Status       []string   `query:"status"`
+	Parent       string     `query:"parent"`
+	Label        []string   `query:"label"`
+	Priority     []string   `query:"priority"`
+	Advances     []string   `query:"advances"`
+	Own          bool       `query:"own"`
+	RouteStatus  string     `query:"route_status" enum:"live,holder_unresponsive,no_holder,unknown"`
+	Open         bool       `query:"open"`
+	Moved        bool       `query:"moved"`
+	Pinned       bool       `query:"pinned"`
+	UpdatedFrom  *time.Time `query:"updated_from"`
+	UpdatedTo    *time.Time `query:"updated_to"`
+	ClosedFrom   *time.Time `query:"closed_from"`
+	ClosedTo     *time.Time `query:"closed_to"`
+	Ancestor     *string    `query:"ancestor"`
+	Key          []string   `query:"key"`
+	ChangedAfter *int64     `query:"changed_after" min:"0"`
 }
 
 type issueListV2Query struct {
@@ -456,7 +494,9 @@ type retractResultStateInput struct {
 }
 
 func (s *server) listIssuesV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
+	caller, _, err := s.optionalActor(r)
+	if err != nil {
+		s.writeAuthenticationError(w, r, err)
 		return
 	}
 	query := v2Query[issueListV2Query](r)
@@ -464,31 +504,43 @@ func (s *server) listIssuesV2(w http.ResponseWriter, r *http.Request) {
 	for _, project := range query.Project {
 		projects = append(projects, strings.TrimSpace(project))
 	}
-	var keys []string
+	var refKeys []string
 	if query.Ref != nil {
 		named, err := s.issueRefKeys(r.Context(), *query.Ref)
 		if err != nil {
 			s.writeHandlerError(w, r, err)
 			return
 		}
-		keys = named
+		refKeys = named
 	}
-	s.answerIssueListV2(w, r, projects, keys, query.issueFiltersV2)
-}
-
-func (s *server) listProjectIssuesV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
-	key := r.PathValue("key")
-	if _, err := s.loadProject(r.Context(), s.deps.Store.Pool, key); err != nil {
+	viewer, err := s.viewerAt(r.Context(), caller)
+	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	s.answerIssueListV2(w, r, []string{key}, nil, v2Query[projectIssuesV2Query](r).issueFiltersV2)
+	s.answerIssueListV2(w, r, viewer, projects, refKeys, query.issueFiltersV2)
 }
 
-func (s *server) answerIssueListV2(w http.ResponseWriter, r *http.Request, projects, keys []string, filters issueFiltersV2) {
+func (s *server) listProjectIssuesV2(w http.ResponseWriter, r *http.Request) {
+	caller, _, err := s.optionalActor(r)
+	if err != nil {
+		s.writeAuthenticationError(w, r, err)
+		return
+	}
+	viewer, err := s.viewerAt(r.Context(), caller)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	key := r.PathValue("key")
+	if !viewer.All && !slices.Contains(viewer.Sees, key) {
+		s.writeHandlerError(w, r, errProjectNotFound())
+		return
+	}
+	s.answerIssueListV2(w, r, viewer, []string{key}, nil, v2Query[projectIssuesV2Query](r).issueFiltersV2)
+}
+
+func (s *server) answerIssueListV2(w http.ResponseWriter, r *http.Request, viewer model.Viewer, projects, refKeys []string, filters issueFiltersV2) {
 	q, fits := filters.Text()
 	if !fits {
 		writeError(w, r, apicode.InvalidQuery, "q must be at most 200 characters")
@@ -502,9 +554,18 @@ func (s *server) answerIssueListV2(w http.ResponseWriter, r *http.Request, proje
 		}
 		login = actor.ID
 	}
-	var unreadLogin *string
-	if filters.Unread {
-		unreadLogin = &login
+	if err := checkV2KeyBound(filters.Key); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	if filters.ChangedAfter != nil && filters.Offset != 0 {
+		writeError(w, r, apicode.InvalidQuery, "changed_after reads a cursor page, which takes no offset: read the next page from the page's changed_through")
+		return
+	}
+	order := v2OrderOf(filters.Sort)
+	if filters.ChangedAfter != nil && order != v2OrderStatus {
+		writeError(w, r, apicode.InvalidQuery, "changed_after reads its page in the order of last_event_id, which takes no other sort")
+		return
 	}
 	warnOfALoneCR(r, "label", filters.Label...)
 	labels, err := normalizeLabels(filters.Label, labelFilterLimit)
@@ -534,10 +595,10 @@ func (s *server) answerIssueListV2(w http.ResponseWriter, r *http.Request, proje
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	accesslog.NoteAdvancesForm(r.Context(), len(advances), noAdvances || anyAdvances)
 	routeStatus := filters.RouteStatus
 	takeable := filters.Claim == "takeable"
 	unclaimed := filters.Claim == "unclaimed"
-	open := filters.Open || routeStatus != ""
 	var claimRoster *routeRoster
 	var blockingClaimHolders []string
 	if takeable {
@@ -548,70 +609,121 @@ func (s *server) answerIssueListV2(w http.ResponseWriter, r *http.Request, proje
 		claimRoster = &roster
 		blockingClaimHolders = roster.blockingClaimHolders(time.Now())
 	}
-	arguments := []any{projects, parseStatusFilter(filters.Status), strings.TrimSpace(filters.Parent),
-		store.MicrosecondCeiling(filters.UpdatedFrom), labels, open, priorities, unsetPriority,
-		store.MicrosecondCeiling(filters.ClosedFrom), store.MicrosecondCeiling(filters.ClosedTo), advances, noAdvances, anyAdvances,
-		filters.Moved, filters.Own, labelsFrom, labelsTo, store.MicrosecondCeiling(filters.UpdatedTo), keys,
-		q, filters.OpenAsks, unreadLogin, filters.Roots, blockingClaimHolders, unclaimed}
-	if filters.Pinned {
-		arguments = append(arguments, login)
+	var unreadLogin *string
+	if filters.Unread {
+		unreadLogin = &login
 	}
-	inSQL := routeStatus == ""
-	boardFilters := q != "" || filters.OpenAsks || filters.Unread || filters.Roots || takeable || unclaimed
-	if inSQL && !boardFilters && len(projects) == 0 && keys == nil && len(advances) == 1 && !noAdvances && !anyAdvances {
-		decoded, _ := decodedV2(r)
-		if priority, onePriority := priorityPageRequest(decoded.values, advances, noAdvances, anyAdvances); onePriority {
-			if source, served := s.priorityPageSource(r.Context()); served {
-				issues, total, _, ok := s.readPriorityPage(w, r, source, priority, open, &issuePage{limit: filters.Limit, offset: filters.Offset})
-				if !ok {
-					return
-				}
-				WriteJSON(w, http.StatusOK, newPage(issues, total, filters.pageQuery))
+	board := q != "" || filters.OpenAsks || filters.Unread || filters.Roots || takeable || unclaimed
+	open := filters.Open || routeStatus != ""
+	statuses := parseStatusFilter(filters.Status)
+	parent := strings.TrimSpace(filters.Parent)
+	viewerArg := access.VisibilityArgument(viewer)
+
+	var filterSet v2IssueFilterSet
+	anchor := ""
+	if filters.Ancestor != nil {
+		filterSet.Ancestor = true
+		anchor = strings.TrimSpace(*filters.Ancestor)
+	}
+	var keySet []string
+	switch {
+	case filters.Key != nil && refKeys != nil:
+		filterSet.Key = true
+		keySet = intersectKeySlices(dedupeTrimmedKeys(filters.Key), refKeys)
+	case filters.Key != nil:
+		filterSet.Key = true
+		keySet = dedupeTrimmedKeys(filters.Key)
+	case refKeys != nil:
+		filterSet.Key = true
+		keySet = refKeys
+	}
+	filterSet.ChangedAfter = filters.ChangedAfter != nil
+	if filterSet.Key && len(keySet) == 0 && !filterSet.ChangedAfter {
+		WriteJSON(w, http.StatusOK, newIssueListPageV2(nil, 0, filters.pageQuery))
+		return
+	}
+	noProjectSeen := false
+	if filterSet.ChangedAfter && len(projects) > 0 && !viewer.All {
+		projects = slices.DeleteFunc(projects, func(project string) bool { return !slices.Contains(viewer.Sees, project) })
+		noProjectSeen = len(projects) == 0
+	}
+	common := []any{
+		projects, statuses, parent,
+		store.MicrosecondCeiling(filters.UpdatedFrom), labels, open,
+		priorities, unsetPriority,
+		store.MicrosecondCeiling(filters.ClosedFrom), store.MicrosecondCeiling(filters.ClosedTo),
+		advances, noAdvances, anyAdvances,
+		filters.Moved, filters.Own, labelsFrom, labelsTo,
+		store.MicrosecondCeiling(filters.UpdatedTo),
+		viewerArg,
+		q, filters.OpenAsks, unreadLogin, filters.Roots, blockingClaimHolders, unclaimed,
+	}
+	if filterSet.hasFilter() {
+		read := v2IssueListRead{
+			filters: filterSet, order: order, common: common,
+			anchor: anchor, keys: keySet, projects: projects, viewer: viewerArg,
+			moved: filters.Moved, pinned: filters.Pinned, login: login,
+			routeStatus: routeStatus, page: filters.pageQuery, noProjectSeen: noProjectSeen,
+			known: claimRoster,
+		}
+		if filterSet.ChangedAfter {
+			s.answerChangedAfterIssueListV2(w, r, read, *filters.ChangedAfter)
+			return
+		}
+		s.answerFilteredIssueListV2(w, r, read)
+		return
+	}
+
+	if len(projects) == 0 && !viewer.All && len(viewer.Sees) == 1 {
+		projects = slices.Clone(viewer.Sees)
+		common[0] = projects
+	}
+
+	namesAdvances := len(advances) > 0 || noAdvances || anyAdvances
+	namesPriority := len(priorities) > 0 || unsetPriority
+	boardIndex := board && !filters.OpenAsks && !order.rank()
+	index := (!board || boardIndex) && !filters.Pinned && !open && parent == "" && len(labels) == 0 && !namesPriority && !namesAdvances &&
+		filters.UpdatedFrom == nil && filters.UpdatedTo == nil && filters.ClosedFrom == nil && filters.ClosedTo == nil
+	plainPage := !filters.Pinned && routeStatus == ""
+	stored := plainPage && (namesAdvances || namesPriority) &&
+		(!namesAdvances || s.priorityMembersFilled(r.Context())) && (!namesPriority || s.issueResolvedFilled(r.Context()))
+	drops := stored && namesPriority && s.prioritySideDrops(r.Context(), priorities, unsetPriority)
+	walkCounted := index && (q != "" || filters.Roots)
+	counted := plainPage && parent == "" && (walkCounted || !index && q == "") && (stored || !namesPriority && !namesAdvances) && order == v2OrderStatus
+	read := v2PlainRead{
+		texts: v2IssueListTextKey{
+			filters: v2IssueFilterSet{ProjectScan: len(projects) == 1}, order: order, pinned: filters.Pinned, index: index, board: index && board,
+			stored: stored, drops: drops, counted: counted, everyProject: order.rank() && !filters.Pinned && len(projects) == 0,
+		},
+		common: common, projects: projects, statuses: statuses, viewer: viewerArg,
+		login: login, moved: filters.Moved, routeStatus: routeStatus, page: filters.pageQuery,
+		listed: claimRoster,
+	}
+	if read.texts.board {
+		read.board = []any{filters.Roots, blockingClaimHolders, unclaimed, unreadLogin, q}
+	}
+	if !filters.Pinned && routeStatus != "" {
+		var roster routeRoster
+		var rosterErr error
+		if claimRoster != nil {
+			roster = *claimRoster
+		} else {
+			roster, rosterErr = s.readListingRoster(r.Context(), routeStatus)
+		}
+		read.fetched, read.fetchErr = &roster, rosterErr
+		if listingRosterJudges(roster, rosterErr, routeStatus) {
+			argument, err := routeStatusArgumentOf(roster, routeStatus)
+			if err != nil {
+				s.writeHandlerError(w, r, err)
 				return
+			}
+			read.texts.routed, read.listed, read.roster = true, &roster, argument
+			if order.rank() {
+				read.routeStatus = ""
 			}
 		}
 	}
-	source := s.listingSource(r.Context(), len(advances) > 0 || noAdvances || anyAdvances)
-	listQuery := listingTextsV2.selectText(filters.Pinned, inSQL, source)
-	var listed *routeRoster
-	var argument []byte
-	switch {
-	case filters.Sort.Field == issuelist.SortRank:
-		scope := rankScopeOf(len(projects))
-		if scope == rankScopeOneProject {
-			arguments[0] = projects[0]
-		}
-		var ok bool
-		if listQuery, listed, argument, ok = s.rankListing(w, r, rankListingsV2[filters.Sort.Descending][scope], filters.Pinned, true, source, routeStatus, claimRoster); !ok {
-			return
-		}
-		if listed != nil {
-			inSQL, routeStatus = true, ""
-		}
-	case filters.Sort.Descending:
-		listQuery = reverseStatusListingsV2.query(filters.Pinned, inSQL, source)
-	}
-	if inSQL {
-		arguments = append(arguments, filters.Limit, filters.Offset)
-	}
-	if argument != nil {
-		arguments = append(arguments, argument)
-	}
-	if listed == nil {
-		listed = claimRoster
-	}
-	issues, total, ok := s.readIssueListing(w, r, listQuery, arguments, inSQL, routeStatus, listed)
-	if !ok {
-		return
-	}
-	if inSQL {
-		s.shapeComponentsReasons(r, issues)
-		WriteJSON(w, http.StatusOK, newPage(issues, total, filters.pageQuery))
-		return
-	}
-	answer := pageOf(issues, filters.pageQuery)
-	s.shapeComponentsReasons(r, answer.Items)
-	WriteJSON(w, http.StatusOK, answer)
+	s.answerPlainIssueListV2(w, r, read)
 }
 
 func (s *server) createIssueV2(w http.ResponseWriter, r *http.Request) {
