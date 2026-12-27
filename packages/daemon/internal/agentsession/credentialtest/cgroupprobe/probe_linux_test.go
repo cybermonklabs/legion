@@ -57,6 +57,7 @@ func TestCgroupProbe(t *testing.T) {
 			t.Run("leaf", observeRealCgroupLeaf)
 			t.Run("swap", swapRealCgroupLeaf)
 			t.Run("stop", stopRealSession)
+			t.Run("survivor", survivingProcessKeepsItsLeaf)
 		})
 	}
 }

@@ -18,8 +18,8 @@ import (
 // outside the group: a process written to cgroup.procs after it exists has already had one, and a
 // descendant made in that window survives a kill of the group.
 //
-// Emptiness is still read at the session instance, because `populated` is hierarchical: it is 1
-// while any leaf below holds a process. So one reading covers every call.
+// The drain reads each call leaf, never the session instance: the instance holds the reaper, so
+// its `populated` can never reach 0 while the reaper is alive to report it.
 const callLeafPrefix = "call-"
 
 // callLeaf makes and pins this attempt's own leaf under the session instance.
@@ -41,18 +41,30 @@ func (s *Supervisor) callLeaf(id uuid.UUID) (*Instance, error) {
 	return leaf, nil
 }
 
-// removeCallLeaf takes away an attempt's leaf once its child has gone. An empty leaf left behind
-// would accumulate; one that still holds a process is left alone and says so.
-func removeCallLeaf(leaf *Instance) error {
+// retireCallLeaf takes away an attempt's leaf once nothing is left in it. A call that returns
+// while leaving a process behind keeps its leaf, pinned under the attempt, so the kill still
+// ends it and the drain still reads it. Removing it on the child's exit alone would drop the
+// group a survivor is in, and the drain would then report ended while that process ran — a
+// silent pass, which is worse than a wrong answer because nothing looks wrong.
+//
+// It answers whether the leaf was retired. A leaf that is not retired stays the attempt's.
+func retireCallLeaf(leaf *Instance) (bool, error) {
 	if leaf == nil {
-		return nil
+		return true, nil
+	}
+	empty, err := leaf.Empty()
+	if err != nil {
+		return false, err
+	}
+	if !empty {
+		return false, nil
 	}
 	path := leaf.Path()
-	err := leaf.Close()
-	if rmErr := os.Remove(path); rmErr != nil && !errors.Is(rmErr, os.ErrNotExist) {
-		return errors.Join(err, fmt.Errorf("reaper: remove the call's cgroup %s: %w", path, rmErr))
+	closeErr := leaf.Close()
+	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return false, errors.Join(closeErr, fmt.Errorf("reaper: remove the call's cgroup %s: %w", path, err))
 	}
-	return err
+	return true, closeErr
 }
 
 // KillCalls ends every process in this generation's call leaves, one leaf at a time. It never

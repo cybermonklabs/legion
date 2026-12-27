@@ -110,13 +110,18 @@ type Supervisor struct {
 	reportsPath    string
 	generationPath string
 	exitsPath      string
+	// bookkeeping counts the per-child goroutines that write an exit record and retire a leaf,
+	// so Close can wait for them rather than leaving writes behind it.
+	bookkeeping sync.WaitGroup
 
-	mu               sync.Mutex
-	attempts         map[uuid.UUID]*attempt
-	clients          int
-	since            time.Time
-	reports          map[string]Observation
-	exits            map[uuid.UUID]Exit
+	mu       sync.Mutex
+	attempts map[uuid.UUID]*attempt
+	clients  int
+	since    time.Time
+	reports  map[string]Observation
+	exits    map[uuid.UUID]Exit
+	// generationRecord is the durable record of this generation and the cgroup instance its
+	// children belong to, written before any fork.
 	generationRecord *generationRecord
 	// instance is this generation's pinned cgroup, held by the reaper itself so every reading
 	// and kill is made by the process that owns it.
@@ -207,7 +212,16 @@ func (s *Supervisor) resume() {
 
 // Close stops answering. It kills nothing: the children outlive the socket, and the next
 // executor of this generation reattaches to them.
-func (s *Supervisor) Close() error { return s.listener.Close() }
+//
+// It waits for the bookkeeping of children that have already exited — their durable exit record
+// and the retirement of their leaf — so a closed supervisor writes nothing more. Without that a
+// caller that closes and then removes the directory races those writes, and the files reappear
+// under it.
+func (s *Supervisor) Close() error {
+	err := s.listener.Close()
+	s.bookkeeping.Wait()
+	return err
+}
 
 // Clients is how many clients are connected now.
 func (s *Supervisor) Clients() int {
@@ -518,7 +532,10 @@ func (s *Supervisor) startWith(id uuid.UUID, argv []string, dir string, stdio [s
 	if namespaced {
 		cmd.SysProcAttr = toolwrap.NamespaceAttrs()
 	} else {
-		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+		// A session of its own, not merely a process group. The helper identifies its call's
+		// surviving group members by their session id, so a tool started with Setpgid alone
+		// leaves a group that cannot be verified from the exited record.
+		cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 	}
 	// The tool is cloned straight into a leaf of its own under the session's instance, never
 	// moved into one afterwards: a process written to cgroup.procs after it exists has already
@@ -539,20 +556,32 @@ func (s *Supervisor) startWith(id uuid.UUID, argv []string, dir string, stdio [s
 	child := consumeIdentity(cmd.Process.Pid)
 	// The reaper is the parent, so the reaper waits. What became of the child is kept durably
 	// under its attempt, for an executor that asks later or after its own restart. The call's
-	// leaf goes once its child has, and not before: a leaf removed early would lose the group a
-	// late descendant is in.
+	// leaf goes only once nothing is left in it: a call that returns while leaving a process
+	// behind keeps its leaf, so KillCalls still ends it and callsEnded still reads it. Dropping
+	// it on the child's exit alone would make the drain report ended while that process ran.
+	s.bookkeeping.Add(1)
 	go func() {
+		defer s.bookkeeping.Done()
 		s.recordExit(id, cmd)
 		s.mu.Lock()
 		at, held := s.attempts[id]
-		var done *Instance
+		var candidate *Instance
 		if held {
-			done, at.leaf = at.leaf, nil
+			candidate = at.leaf
 		}
 		s.mu.Unlock()
-		if err := removeCallLeaf(done); err != nil {
+		retired, err := retireCallLeaf(candidate)
+		if err != nil {
 			s.logf("reaper: %v", err)
 		}
+		if !retired {
+			return
+		}
+		s.mu.Lock()
+		if at, held := s.attempts[id]; held && at.leaf == candidate {
+			at.leaf = nil
+		}
+		s.mu.Unlock()
 	}()
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -735,10 +764,12 @@ func named(text string) error {
 	case ErrNoInstance.Error():
 		return ErrNoInstance
 	}
-	// A rights refusal carries what was wrong with the descriptors, so it is matched by prefix
-	// rather than by the whole text and still answers errors.Is(err, ErrRights).
-	if after, found := strings.CutPrefix(text, ErrRights.Error()); found {
-		return fmt.Errorf("%w%s", ErrRights, after)
+	// A rights or seal refusal carries what was wrong with it, so each is matched by prefix
+	// rather than by the whole text and still answers errors.Is against its sentinel.
+	for _, sentinel := range []error{ErrRights, ErrNotSealed} {
+		if after, found := strings.CutPrefix(text, sentinel.Error()); found {
+			return fmt.Errorf("%w%s", sentinel, after)
+		}
 	}
 	return errors.New(text)
 }

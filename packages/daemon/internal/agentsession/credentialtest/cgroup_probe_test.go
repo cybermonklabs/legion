@@ -43,7 +43,7 @@ func TestCgroupProbe(t *testing.T) {
 				Env:       "LEGION_TEST_TOOLREAP",
 				Mode:      0o755,
 			}}
-			Run(t, os.Getenv("LEGION_TEST_CREDENTIAL_GUEST"), []string{"kernel", "leaf", "swap", "stop"}, files, env, opts...)
+			Run(t, os.Getenv("LEGION_TEST_CREDENTIAL_GUEST"), []string{"kernel", "leaf", "swap", "stop", "survivor"}, files, env, opts...)
 		})
 	}
 }

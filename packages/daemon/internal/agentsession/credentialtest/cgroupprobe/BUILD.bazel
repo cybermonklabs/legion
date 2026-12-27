@@ -4,6 +4,7 @@ load("//bazel/go:defs.bzl", "go_test")
 # gazelle:exclude observe_linux_test.go
 # gazelle:exclude swap_linux_test.go
 # gazelle:exclude stop_linux_test.go
+# gazelle:exclude survivor_linux_test.go
 
 # Raw test executable owned and run by ../:cgroup_probe_test inside its containers.
 # keep
@@ -14,7 +15,7 @@ go_test(
         "observe_linux_test.go",
         "probe_linux_test.go",
         "stop_linux_test.go",
-        "swap_linux_test.go",
+        "survivor_linux_test.go",
     ],
     fixture_binary = True,
     tags = [

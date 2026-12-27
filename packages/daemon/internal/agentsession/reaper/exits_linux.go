@@ -37,15 +37,7 @@ func exitsPath(socket string) string { return filepath.Join(filepath.Dir(socket)
 // recordExit waits for the child and keeps what became of it, durably, before anything can ask.
 // A child whose status the kernel cannot give is recorded as unknown rather than as a clean exit:
 func (s *Supervisor) recordExit(id uuid.UUID, cmd *exec.Cmd) {
-	pid := cmd.Process.Pid
 	waitErr := cmd.Wait()
-	// The tool was started in a process group of its own, so anything it left behind is in that
-	// group. Ending it here is what stops a backgrounded child outliving the call that made it:
-	// the reaper knows the group is finished with, and is never a member of it, so this can
-	// never reach the reaper itself.
-	if pid > 0 {
-		_ = syscall.Kill(-pid, syscall.SIGKILL)
-	}
 	exit := Exit{}
 	switch state := cmd.ProcessState; {
 	case state == nil:
