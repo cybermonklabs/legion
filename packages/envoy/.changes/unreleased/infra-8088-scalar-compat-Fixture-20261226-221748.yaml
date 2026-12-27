@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  The released-scalar verifier fixture retains a test-armed, VCS-identified candidate across serving restarts and completes issuer readiness before its unchanged six-second hold window. Released verifier and producer identity requirements remain unchanged.
+time: 2026-12-26T22:17:48.399395Z
+custom:
+  Issue: INFRA-8088
