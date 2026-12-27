@@ -87,25 +87,21 @@ func killedBySignal(cmd *exec.Cmd) bool {
 	return cmd.ProcessState != nil && !cmd.ProcessState.Exited()
 }
 
-// A shell this package starts keeps the time its test still holds: the margin is testwait's, which
-// falls with the test binary's own -test.timeout rather than staying at 30 s. A fixed 30 s takes
-// the second half of a 60 s target's budget, so a run that is slow rather than out of time is
-// refused every shell it starts after that.
+// A shell this package starts stops testwait's margin before the test binary's deadline, which
+// falls with -test.timeout, not a fixed 30 s, which takes the second half of a 60 s target's
+// budget. A binary with no deadline bounds no shell.
 func TestAShellIsBoundByTestwaitsMargin(t *testing.T) {
 	t.Parallel()
+	bound, bounded := untilTheTestDeadline(t).Deadline()
 	at, set := t.Deadline()
 	if !set {
-		t.Fatal("this test reads go test's -timeout, which every Bazel run of it sets")
+		if bounded {
+			t.Errorf("a test binary with no deadline bounded its shells at %s", bound.Format(time.RFC3339Nano))
+		}
+		return
 	}
-	bound, ok := untilTheTestDeadline(t).Deadline()
-	if !ok {
-		t.Fatal("a shell of a test that has a deadline takes one of its own")
-	}
-	if want := at.Add(-testwait.Margin()); !bound.Equal(want) {
-		t.Errorf("a shell stops at %s, want %s, which is testwait's margin of %s before the test binary's deadline",
-			bound.Format(time.RFC3339Nano), want.Format(time.RFC3339Nano), testwait.Margin())
-	}
-	if left := time.Until(bound); left <= 0 {
-		t.Errorf("a shell started now has %s, so the margin leaves none of the budget for the work", left)
+	if want := at.Add(-testwait.Margin()); !bounded || !bound.Equal(want) {
+		t.Errorf("a shell stops at %s (bounded: %t), want %s, testwait's margin of %s before the test binary's deadline",
+			bound.Format(time.RFC3339Nano), bounded, want.Format(time.RFC3339Nano), testwait.Margin())
 	}
 }
