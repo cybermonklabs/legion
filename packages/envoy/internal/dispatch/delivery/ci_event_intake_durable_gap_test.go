@@ -40,9 +40,7 @@ func newDurableGapRig(t *testing.T, ackWait time.Duration) *durableGapRig {
 		Storage: natsgo.FileStorage, Replicas: 3, MaxAge: time.Hour, Duplicates: time.Minute}); err != nil {
 		t.Fatalf("make the three-replica copy stream: %v", err)
 	}
-	if _, err := r.js.AddConsumer(cievidence.CopiesStream, &natsgo.ConsumerConfig{Durable: bus.DispatchCIDurable,
-		FilterSubject: cievidence.CopiesSubjects, AckPolicy: natsgo.AckExplicitPolicy, AckWait: ackWait, MaxDeliver: -1,
-		Replicas: 3}); err != nil {
+	if _, err := r.js.AddConsumer(cievidence.CopiesStream, durableGapConsumer(ackWait)); err != nil {
 		t.Fatalf("make the copy durable: %v", err)
 	}
 	client, err := bus.Connect(cluster.URLs(), bus.WithName(ciIntakeConnectionName))
@@ -52,6 +50,11 @@ func newDurableGapRig(t *testing.T, ackWait time.Duration) *durableGapRig {
 	t.Cleanup(client.Close)
 	r.client, r.leases, r.meters = client, storetest.RawLeases(t, r.pool), metrics.New()
 	return r
+}
+
+func durableGapConsumer(ackWait time.Duration) *natsgo.ConsumerConfig {
+	return &natsgo.ConsumerConfig{Durable: bus.DispatchCIDurable, FilterSubject: cievidence.CopiesSubjects,
+		AckPolicy: natsgo.AckExplicitPolicy, AckWait: ackWait, MaxDeliver: -1, Replicas: 3}
 }
 
 func (r *durableGapRig) run() (stop func()) {
@@ -597,5 +600,96 @@ func TestDeliveriesAFailedWatchCouldNotJudgeAreJudgedAgain(t *testing.T) {
 	uncovered.keepUnjudged(ciStreamReading{}, []bus.CIMessage{{StreamSeq: 6, ConsumerSeq: 41, Published: at, NumDelivered: 1}})
 	if got := uncovered.withUnjudged(again); len(got.deliveries) != 1 {
 		t.Error("a pull of a lane whose last watch saw a narrower consumer was kept, want it dropped")
+	}
+}
+
+func (r *durableGapRig) replaceDurable() {
+	r.t.Helper()
+	old, err := r.js.ConsumerInfo(cievidence.CopiesStream, bus.DispatchCIDurable)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	if err := r.js.DeleteConsumer(cievidence.CopiesStream, bus.DispatchCIDurable); err != nil {
+		r.t.Fatalf("delete the copy durable: %v", err)
+	}
+	replacement, err := r.js.AddConsumer(cievidence.CopiesStream, durableGapConsumer(old.Config.AckWait))
+	if err != nil || !replacement.Created.After(old.Created) {
+		r.t.Fatalf("replace the copy durable created at %v: %+v, %v", old.Created, replacement, err)
+	}
+}
+
+func (r *durableGapRig) publishedAt(seq uint64) time.Time {
+	r.t.Helper()
+	msg, err := r.js.GetMsg(cievidence.CopiesStream, seq)
+	if err != nil {
+		r.t.Fatalf("read copy %d: %v", seq, err)
+	}
+	return msg.Time
+}
+
+type durableGapRow struct {
+	first, last int64
+	from, to    time.Time
+	proved      bool
+}
+
+// TestAReplacedConsumersGapHoldsEveryCopyItCannotProve pins the stated limit of a consumer
+// replacement: a replacement counts from its own start, so it cannot prove a copy that left the
+// stream before its first delivery. The lane records the replacement as one row that is not
+// durable-proved, whose sequence pair is a one-sequence marker and whose bounds gap_from..gap_to
+// run from the last applied copy's publish time to the watch that saw the new consumer. That row
+// is wider than the copies truly lost, and must hold the publish time of each one; a copy the new
+// consumer does prove lost still gets its own exact row. Mutants: the row ends at the new
+// consumer's creation time (misses the copy lost after it; fails); the row starts at that
+// creation time (misses the copy lost before it; fails).
+func TestAReplacedConsumersGapHoldsEveryCopyItCannotProve(t *testing.T) {
+	t.Parallel()
+	r := newDurableGapRig(t, time.Minute)
+	stop := r.run()
+	r.awaitFloor(r.copy(91071))
+	stop()
+	lost := map[uint64]time.Time{}
+	before := r.copy(91072)
+	lost[before] = r.publishedAt(before)
+	r.expire(before)
+	r.replaceDurable()
+	after := r.copy(91073)
+	lost[after] = r.publishedAt(after)
+	r.copy(91074)
+	proved := r.copy(91075)
+	lost[proved] = r.publishedAt(proved)
+	last := r.copy(91076)
+	for _, seq := range []uint64{after, proved} {
+		if err := r.js.DeleteMsg(cievidence.CopiesStream, seq); err != nil {
+			t.Fatalf("remove copy %d from the stream: %v", seq, err)
+		}
+	}
+	r.run()
+	r.awaitFloor(last)
+	r.requireRecorded(91074, 91076)
+	var rows []durableGapRow
+	testwait.Until(t, "the replacement's row and the proved row", func() (string, bool) {
+		found, err := r.pool.Query(t.Context(), `select first_seq, last_seq, gap_from, gap_to, durable_proved from ci_event_gaps order by id`)
+		if err != nil {
+			return err.Error(), false
+		}
+		rows, err = pgx.CollectRows(found, func(row pgx.CollectableRow) (durableGapRow, error) {
+			var g durableGapRow
+			return g, row.Scan(&g.first, &g.last, &g.from, &g.to, &g.proved)
+		})
+		exact := func(g durableGapRow) bool { return g.proved && g.first == int64(proved) && g.last == int64(proved) }
+		return fmt.Sprintf("%+v (%v)", rows, err), err == nil && len(rows) == 2 && slices.ContainsFunc(rows, exact) &&
+			slices.ContainsFunc(rows, func(g durableGapRow) bool { return !g.proved })
+	})
+	for seq, at := range lost {
+		held := slices.ContainsFunc(rows, func(g durableGapRow) bool {
+			if g.proved {
+				return g.first <= int64(seq) && int64(seq) <= g.last
+			}
+			return !at.Before(g.from) && !at.After(g.to)
+		})
+		if !held {
+			t.Errorf("lost copy %d, published at %v, is outside every gap row %+v", seq, at, rows)
+		}
 	}
 }
