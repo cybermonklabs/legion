@@ -5,7 +5,6 @@ import (
 	"testing"
 )
 
-// steps feeds events to Step in order and answers the final state and each step's effects.
 func steps(s State, events ...Event) (State, [][]Effect) {
 	out := make([][]Effect, len(events))
 	for i, e := range events {
@@ -35,7 +34,6 @@ var (
 	idle = State{Seq: 10, Turn: 1, Phase: Idle, Shown: 10}
 )
 
-// A child whose first turn ended takes its next wake input as a root does: it starts turn 2.
 func TestInputAfterAChildsTurnStartsATurn(t *testing.T) {
 	s, effects := steps(State{Parent: "parent"},
 		Input{Seq: 1, Wake: true},
@@ -51,7 +49,6 @@ func TestInputAfterAChildsTurnStartsATurn(t *testing.T) {
 	}
 }
 
-// A stop cancels the running turn as a cancel does.
 func TestStopCancelsTheTurn(t *testing.T) {
 	_, effects := steps(State{},
 		Input{Seq: 1, Wake: true},
@@ -64,7 +61,6 @@ func TestStopCancelsTheTurn(t *testing.T) {
 	})
 }
 
-// A turn still starting when a stop comes ends at its start: no model call.
 func TestStartingTurnEndsAtItsStart(t *testing.T) {
 	_, effects := steps(State{},
 		Input{Seq: 1, Wake: true},
@@ -75,8 +71,6 @@ func TestStartingTurnEndsAtItsStart(t *testing.T) {
 	wantEffects(t, "the turn's start", effects[2], []Effect{EndTurn{Code: CodeCancelled, Inputs: []int64{1}}})
 }
 
-// An idle session's stop completes only after the record of its children is in and each of them
-// stopped; with no children, once the record is in.
 func TestIdleRootWaitsForItsChildrenRecord(t *testing.T) {
 	_, effects := steps(idle,
 		StopRequested{Seq: 11},
@@ -90,8 +84,6 @@ func TestIdleRootWaitsForItsChildrenRecord(t *testing.T) {
 	wantEffects(t, "an empty record", effects[1], []Effect{CompleteStop{Request: 11}})
 }
 
-// No compaction starts while a stop is pending; one already running finishes before the stop
-// completes. Recovery waits for the durable stopping terminal before dropping one.
 func TestNoCompactionDuringStop(t *testing.T) {
 	_, effects := steps(idle, StopRequested{Seq: 11}, ContextFull{Method: "soft"})
 	wantEffects(t, "a full window during a stop", effects[1], []Effect{CompactSkipped{Reason: ReasonStopping}})
@@ -265,8 +257,6 @@ func TestAutomaticTerminalRebuildsRecoveredSettlement(t *testing.T) {
 	}
 }
 
-// executorTurn runs one turn whose executor-placed call started on incarnation I and ended; it
-// leaves the session idle at seq 8.
 func executorTurn(t *testing.T, result ResultStatus) State {
 	t.Helper()
 	s, _ := steps(State{},
@@ -285,9 +275,6 @@ func executorTurn(t *testing.T, result ResultStatus) State {
 	return s
 }
 
-// A stop completes only on evidence that the processes an executor started ended: a report whose
-// cutoff covers the last start, or a fence. The core asks once per newest request; a tool_result,
-// of any status, is no evidence; a driver-placed call needs none.
 func TestStopNeedsEvidence(t *testing.T) {
 	for _, status := range []ResultStatus{ResultOK, ResultError, ResultCancelled, ResultTimeout, ResultMayHaveRun, ResultNotStarted} {
 		s := executorTurn(t, status)
@@ -324,7 +311,6 @@ func TestStopNeedsEvidence(t *testing.T) {
 	}
 }
 
-// A report whose cutoff is before the incarnation's last start leaves it waiting.
 func TestStaleReportLeavesItAwaiting(t *testing.T) {
 	s, effects := steps(State{Seq: 29},
 		ToolStarted{Seq: 30, Call: "c1", Incarnation: incI},
@@ -340,8 +326,6 @@ func TestStaleReportLeavesItAwaiting(t *testing.T) {
 	}
 }
 
-// A lost reaper generation waits for a fence, or for a report of the session's whole control
-// group; a report of the next generation alone does not end it.
 func TestCoreLostGenerationWaitsForAFence(t *testing.T) {
 	s, effects := steps(State{Seq: 38},
 		ProcessesLost{Seq: 39, Incarnation: incI},
@@ -427,7 +411,6 @@ func TestProcessReportChangesOnlyItsEligibleWait(t *testing.T) {
 	}
 }
 
-// completing is a held session with input 12 waiting whose stop 13 emitted CompleteStop.
 func completing(t *testing.T) State {
 	t.Helper()
 	s, effects := steps(idle,
@@ -440,9 +423,6 @@ func completing(t *testing.T) State {
 	return s
 }
 
-// A refused completion makes its stop pending again with its inputs waiting, and emits nothing;
-// the stop completes again with the same inputs once nothing blocks it: at RetryStops when nothing
-// does, or when the new child it waited for stopped.
 func TestCompleteRefusedClearsCompleting(t *testing.T) {
 	s, effects := steps(completing(t), CompleteRefused{Request: 13})
 	wantEffects(t, "the refusal", effects[0], nil)
@@ -463,7 +443,6 @@ func TestCompleteRefusedClearsCompleting(t *testing.T) {
 	wantEffects(t, "C's stop", effects[3], []Effect{CompleteStop{Request: 13, Settled: []int64{12}}})
 }
 
-// A running turn's stop waits for the turn to end and for each child.
 func TestStopWaitsForChildren(t *testing.T) {
 	_, effects := steps(State{},
 		Input{Seq: 1, Wake: true},
@@ -484,7 +463,6 @@ func TestStopWaitsForChildren(t *testing.T) {
 	wantEffects(t, "B's stop", effects[8], []Effect{CompleteStop{Request: 5}})
 }
 
-// A session held from two origins starts no turn until both release it.
 func TestTwoOriginsHold(t *testing.T) {
 	_, effects := steps(idle,
 		HoldSet{Seq: 11, Origins: []string{"o1", "o2"}},
@@ -497,8 +475,6 @@ func TestTwoOriginsHold(t *testing.T) {
 	wantEffects(t, "the second release", effects[3], []Effect{StartTurn{Turn: 2, Inputs: []int64{12}}})
 }
 
-// A wake input that waited when the stop committed is settled by its completion and never runs;
-// one after the request starts a turn once the stop completed.
 func TestSettlement(t *testing.T) {
 	_, effects := steps(State{},
 		Input{Seq: 1, Wake: true},
@@ -515,7 +491,6 @@ func TestSettlement(t *testing.T) {
 	wantEffects(t, "the completion", effects[7], []Effect{StartTurn{Turn: 2, Inputs: []int64{5}}})
 }
 
-// Two stops each settle the inputs that waited before them, once.
 func TestTwoStopsEachSettledOnce(t *testing.T) {
 	_, effects := steps(idle,
 		HoldSet{Seq: 11, Origins: []string{"root"}},
@@ -845,8 +820,6 @@ func TestWorkEffectsRespectStopInvariant(t *testing.T) {
 	t.Logf("checked %d state/event cases; positive work effects: %v", checked, observed)
 }
 
-// Recovered emits the stop work still owed: a completion not yet written, and a request for
-// evidence that a later holder must make again.
 func TestRecoveredReEmitsStopWork(t *testing.T) {
 	_, effects := steps(completing(t), Recovered{})
 	wantEffects(t, "Recovered while completing", effects[0], []Effect{CompleteStop{Request: 13, Settled: []int64{12}}})
@@ -856,7 +829,6 @@ func TestRecoveredReEmitsStopWork(t *testing.T) {
 	wantEffects(t, "Recovered while evidence is missing", effects[0], []Effect{EndProcesses{Request: 9, Incarnations: []Incarnation{incI}}})
 }
 
-// Every stop event of the log moves the state's seq, and one at or below it is ignored.
 func TestEveryStopEventAdvancesSeq(t *testing.T) {
 	for _, e := range []func(seq int64) Event{
 		func(q int64) Event { return StopRequested{Seq: q} },
