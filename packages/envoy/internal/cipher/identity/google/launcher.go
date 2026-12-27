@@ -1,6 +1,7 @@
 package google
 
 import (
+	"slices"
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/cipher/exchange"
@@ -19,7 +20,7 @@ func (p *Provider) LauncherSubject(trade identity.Trade, claims exchange.Claims,
 }
 
 // machineHost is the host a launcher credential of this provider records: a VM's
-// <project>/<zone>/<instance>, which MachineHostProject reads back, and the Google account of a
+// <project>/<zone>/<instance>, which CloudProject reads back, and the Google account of a
 // credential that proves no VM.
 func machineHost(identity Identity) string {
 	if identity.Compute.Whole() {
@@ -28,15 +29,19 @@ func machineHost(identity Identity) string {
 	return identity.Account
 }
 
-// MachineHostProject is the Cloud project of a host machineHost wrote for a VM, and false for
-// every other host: an account, a host of another shape, and one whose project, zone or instance
-// is empty. The broker names a VM's Google account slug after that project
-// (secrets.GoogleSessionVMAccountPrefix), so a host this cannot read is a session the Google
-// session policy serves nothing.
-func MachineHostProject(host string) (project string, ok bool) {
+// CloudProject is the project of the VM that LauncherSubject wrote subject and host for. It is empty
+// for a host that names no VM, and for a machine whose subject names another project or zone than
+// its host. A sign-in's subject names no VM, so there the host alone says which.
+func (p *Provider) CloudProject(subject, host string) string {
 	parts := strings.Split(host, "/")
-	if len(parts) != 3 || parts[0] == "" || parts[1] == "" || parts[2] == "" {
-		return "", false
+	if len(parts) != 3 || slices.Contains(parts, "") {
+		return ""
 	}
-	return parts[0], true
+	if !strings.HasPrefix(subject, signInSubjectPrefix) {
+		machine, _, _ := strings.Cut(subject, "#")
+		if !strings.HasPrefix(machine[strings.LastIndex(machine, "@")+1:], parts[0]+"/"+parts[1]+"/") {
+			return ""
+		}
+	}
+	return parts[0]
 }

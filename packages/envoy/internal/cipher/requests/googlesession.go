@@ -7,8 +7,6 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/sjawhar/envoy/internal/cipher/identity"
-	"github.com/sjawhar/envoy/internal/cipher/identity/google"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/secrets"
@@ -16,9 +14,10 @@ import (
 )
 
 // googleSessionRuntime gives the registered service and the account slug proved
-// by its runtime. A VM's host comes from the verified Compute Engine credential
-// (google.MachineHostProject), and its slug is that project under the one prefix the stored
-// policy's grammar admits (secrets.GoogleSessionVMAccountPrefix).
+// by its runtime. A VM's project is the one its launcher credential proves
+// (identity.Subjects.CloudProject), which is none in a broker with no Google provider, and its slug
+// is that project under the one prefix the stored policy's grammar admits
+// (secrets.GoogleSessionVMAccountPrefix).
 // The caller-supplied enrollment runtime ID proves nothing about a VM's project.
 func (m *Machine) googleSessionRuntime(e enrollmentRow) (service, account string) {
 	switch e.Kind {
@@ -33,15 +32,12 @@ func (m *Machine) googleSessionRuntime(e enrollmentRow) (service, account string
 		if e.Service == nil || m.Subjects == nil {
 			break
 		}
-		project, onAVM := google.MachineHostProject(deref(e.Host))
-		if !onAVM {
+		subject := cmp.Or(deref(e.Subject), deref(e.LauncherSubject))
+		project := m.Subjects.CloudProject(subject, deref(e.Host))
+		if project == "" {
 			break
 		}
-		proof := m.Subjects.ReadSubject(cmp.Or(deref(e.Subject), deref(e.LauncherSubject)))
-		if proof.Account.Kind != google.Kind || (proof.Kind != identity.SubjectMachine && proof.Kind != identity.SubjectSignIn) {
-			break
-		}
-		if listing, listed := m.Exchange.Listed(proof.Principal); listed && listing.Service == *e.Service {
+		if listing, listed := m.Exchange.Listed(m.Subjects.ReadSubject(subject).Principal); listed && listing.Service == *e.Service {
 			return listing.Service, secrets.GoogleSessionVMAccountPrefix + project
 		}
 	}

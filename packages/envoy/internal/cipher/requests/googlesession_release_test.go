@@ -10,6 +10,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/cipher/exchange"
+	"github.com/sjawhar/envoy/internal/cipher/identity"
 	"github.com/sjawhar/envoy/internal/cipher/identity/google"
 	"github.com/sjawhar/envoy/internal/cipher/kmssign/kmssigntest"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
@@ -158,29 +160,69 @@ func TestGoogleSessionCreateAndRelease(t *testing.T) {
 	}
 }
 
-// The session row above proves a grant is denied; this names what denied it, and the positive row
-// proves the same call answers the service and account of its own valid listing. Controls: drop
-// `listing.Service == *e.Service`, and the negative row answers the listing's service; drop it and
-// answer `*e.Service` instead, and the row answers the enrollment's. Either way it stops being the
-// empty pair that leaves the policy serving this session nothing.
-func TestGoogleSessionRuntimeAnswersOnlyForTheServiceItsPrincipalIsListedFor(t *testing.T) {
+// otherCloud claims every subject for the account that Google's provider lists, and proves no
+// Google Cloud project.
+type otherCloud struct {
+	identity.LauncherProvider
+	account string
+}
+
+func (otherCloud) Kind() identity.Kind              { return "other-cloud" }
+func (otherCloud) TokenTypes() []identity.TokenType { return nil }
+func (otherCloud) Listings() []exchange.Listing     { return nil }
+func (o otherCloud) ReadSubject(string) (identity.Subject, bool) {
+	return identity.Subject{Kind: identity.SubjectMachine, Account: identity.Account{Kind: "other-cloud", Address: o.account}, Principal: google.Principal(o.account)}, true
+}
+
+// The session row of TestGoogleSessionCreateAndRelease proves a grant is denied; this names what
+// denied it. Every row's account is listed for the fixture service, so an empty answer rests on
+// the row's own difference. Controls: drop `listing.Service == *e.Service`, and the unlisted
+// service is answered; take the project from RuntimeID, and the caller chooses it; read the host
+// without the subject, and a VM's session is answered for another VM's project; drop the nil
+// check, and a broker with no registry panics.
+func TestGoogleSessionRuntimeIsTheVMThatItsCredentialProves(t *testing.T) {
 	t.Parallel()
-	const account = "fleet@acme-dev.iam.gserviceaccount.com"
-	registry := registryOf(t, nil, []google.GoogleEntry{{Account: account, Service: fixtureService, CloudProject: "acme-dev", Instance: "example-box"}})
-	m := &Machine{Subjects: registry, Exchange: registry.Policy()}
-	subject := google.PersonSubject("ada@example.com", account, "key")
-	host := "acme-dev/us-central1-a/example-box"
-	for _, row := range []struct{ name, service, wantService, wantAccount string }{
-		{"the service its account is listed for", fixtureService, fixtureService, "dev-box-acme-dev"},
-		{"a service its account is not listed for", "other-service", "", ""},
+	const (
+		account   = "fleet@acme-dev.iam.gserviceaccount.com"
+		acmeHost  = "acme-dev/us-central1-a/example-box"
+		otherHost = "other-dev/us-central1-a/example-box"
+	)
+	registry := registryOf(t, nil, []google.GoogleEntry{{Account: account, Service: fixtureService}})
+	withoutGoogle, err := identity.NewRegistry(nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	withOther, err := identity.NewRegistry([]identity.Provider{otherCloud{account: account}}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	signIn := google.PersonSubject("ada@example.com", account, "key")
+	machineIn := func(project string) string {
+		return google.MachineSubject(google.Identity{Account: account, Compute: google.ComputeEngine{Project: project, Zone: "us-central1-a", Instance: "example-box", InstanceID: "1"}}, "key")
+	}
+	for _, row := range []struct {
+		name                            string
+		subjects                        identity.Subjects
+		subject, host, runtime, service string
+		wantService, wantAccount        string
+	}{
+		{"a person signed in on the VM", registry, signIn, acmeHost, "", fixtureService, fixtureService, "dev-box-acme-dev"},
+		{"the VM's own session", registry, machineIn("acme-dev"), acmeHost, "", fixtureService, fixtureService, "dev-box-acme-dev"},
+		{"a caller that names another VM as its runtime", registry, signIn, acmeHost, otherHost, fixtureService, fixtureService, "dev-box-acme-dev"},
+		{"a VM of another project", registry, signIn, otherHost, acmeHost, fixtureService, fixtureService, "dev-box-other-dev"},
+		{"another VM's host beside a VM's subject", registry, machineIn("other-dev"), acmeHost, "", fixtureService, "", ""},
+		{"a service its account is not listed for", registry, signIn, acmeHost, "", "other-service", "", ""},
+		{"a credential that proved no VM", registry, signIn, account, "", fixtureService, "", ""},
+		{"a subject of another provider", withOther, signIn, acmeHost, "", fixtureService, "", ""},
+		{"a broker with no Google provider", withoutGoogle, signIn, acmeHost, "", fixtureService, "", ""},
+		{"a broker with no registry", nil, signIn, acmeHost, "", fixtureService, "", ""},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			service := row.service
-			e := enrollmentRow{Kind: "session", Subject: &subject, Service: &service, Host: &host}
-			gotService, gotAccount := m.googleSessionRuntime(e)
-			if gotService != row.wantService || gotAccount != row.wantAccount {
-				t.Fatalf("googleSessionRuntime under %s = %q, %q; want %q, %q", row.service, gotService, gotAccount, row.wantService, row.wantAccount)
+			m := &Machine{Subjects: row.subjects, Exchange: registry.Policy()}
+			e := enrollmentRow{Kind: "session", Subject: &row.subject, Service: &row.service, Host: &row.host, RuntimeID: row.runtime}
+			if service, account := m.googleSessionRuntime(e); service != row.wantService || account != row.wantAccount {
+				t.Fatalf("googleSessionRuntime = %q, %q; want %q, %q", service, account, row.wantService, row.wantAccount)
 			}
 		})
 	}

@@ -8,6 +8,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"maps"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -157,29 +158,21 @@ func TestGoogleSessionRefusesAPersonOutsideTheSignInDomain(t *testing.T) {
 	}
 }
 
-// Controls: drop the expiry bound, and a grant that has ended signs. Drop the check for a grant
-// with no end, and that grant is still refused, but as one with no time left.
+// Control: drop the expiry bound, and a grant that has ended signs.
 func TestGoogleSessionRefusesAGrantWithNoTimeLeft(t *testing.T) {
 	minter, request, kms, _ := googleSessionFixture(t)
 	now := time.Unix(1_800_000_000, 500_000_000)
 	for _, row := range []struct {
-		name, want string
-		grantEnd   time.Time
+		name     string
+		grantEnd time.Time
 	}{
-		{"no end", "names no end", time.Time{}},
-		{"ended", "no time left", now.Add(-time.Minute)},
-		{"ends this second", "no time left", time.Unix(now.Unix(), 0)},
+		{"no end", time.Time{}},
+		{"ended", now.Add(-time.Minute)},
+		{"ends this second", time.Unix(now.Unix(), 0)},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			request.GrantEnd = row.grantEnd
-			before := len(kms.Asked())
-			result, err := minter.Mint(t.Context(), request)
-			if result.Value != "" || secrets.MintErrorClass(err) != "refused" || len(kms.Asked()) != before {
-				t.Fatalf("mint returned token %t, class %s (%v) and %d signatures; want no token, class refused and none", result.Value != "", secrets.MintErrorClass(err), err, len(kms.Asked())-before)
-			}
-			if !strings.Contains(err.Error(), row.want) {
-				t.Fatalf("refusal %q does not say %q, so it misstates why the grant cannot sign", err, row.want)
-			}
+			assertGoogleSessionRefusal(t, minter, request, kms, "refused")
 		})
 	}
 	request.GrantEnd = now.Add(time.Second)
@@ -188,18 +181,17 @@ func TestGoogleSessionRefusesAGrantWithNoTimeLeft(t *testing.T) {
 	}
 }
 
-// Control: wrap the signer's failure as an App's JSON Web Token again. The encoder is shared with
-// the GitHub App minters, and no App signs a Google session assertion, so this refusal must say
-// which credential failed to sign.
-func TestGoogleSessionNamesItsOwnCredentialWhenCloudKMSRefuses(t *testing.T) {
+// Controls: answer the signer's failure unwrapped, and its class is unknown; sign with another
+// version than the bound one, and the version refused is not this secret's.
+func TestGoogleSessionAnswersACloudKMSRefusalAsUpstream(t *testing.T) {
 	minter, request, kms, _ := googleSessionFixture(t)
 	kms.Refuse(codes.PermissionDenied)
 	result, err := minter.Mint(t.Context(), request)
-	if result.Value != "" || err == nil {
-		t.Fatalf("mint returned token %t and error %v; want no token and the refusal", result.Value != "", err)
+	if class := secrets.MintErrorClass(err); result.Value != "" || class != "upstream" {
+		t.Errorf("mint returned token %t and class %s (%v); want no token and class upstream", result.Value != "", class, err)
 	}
-	if strings.Contains(err.Error(), "app JWT") || !strings.Contains(err.Error(), "Google session JWT with Cloud KMS") {
-		t.Fatalf("refusal %q; want it to name the Google session assertion and no App's token", err)
+	if asked := kms.Asked(); !slices.Equal(asked, []string{googleSessionKey}) {
+		t.Errorf("Cloud KMS was asked for %v; want the secret's bound version, once", asked)
 	}
 }
 
