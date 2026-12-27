@@ -117,15 +117,17 @@ assert.equal(
 const draftPlan = defaultRoot ? undefined : await readVersion(fixture.rootPlan, 8);
 const draftTasks = draftPlan?.blocks.filter(({ type }) => type === "plan_task").map(({ id }) => id);
 if (!defaultRoot) {
-  const suspended = rootIssue.tasks?.find(({ id }) => id === "selected-000");
+  const stopped = rootIssue.tasks?.find(({ id }) => id === "selected-000");
   const working = rootIssue.tasks?.find(({ id }) => id === "selected-001");
-  assert.equal(suspended?.kind, "step", "setup: suspended reviewer is not on a step");
-  assert.equal(suspended?.phaseEntry, 1, "setup: suspended reviewer's step has no open run");
+  assert.equal(stopped?.kind, "step", "setup: stopped reviewer is not on a step");
+  assert.equal(stopped?.phaseEntry, 1, "setup: stopped reviewer's step has no open run");
   assert.equal(working?.phaseEntry, 1, "setup: working reviewer's step has no open run");
-  assert.equal(suspended?.workerState, "suspended", "setup: suspended reviewer not projected");
-  assert.equal(working?.workerState, "working", "setup: working reviewer not projected");
+  assert.equal(stopped?.workerState, "queued", "setup: stopped reviewer not projected");
+  assert.equal(stopped?.workerInTurn, false, "setup: stopped reviewer shown in a turn");
+  assert.equal(working?.workerState, "running", "setup: working reviewer not projected");
+  assert.equal(working?.workerInTurn, true, "setup: working reviewer not shown in a turn");
   assert.ok(
-    suspended?.claim && working?.claim && suspended.claim !== working.claim,
+    stopped?.claim && working?.claim && stopped.claim !== working.claim,
     "setup: reviewer tasks must name distinct claims"
   );
   assert.deepEqual(draftTasks, ["draft-eight"], "setup: plan v8 must have a distinct task");
@@ -186,9 +188,7 @@ if (control === "newest-spec" || control === "default-unlinks") {
   const changed = {
     ...rootIssue,
     tasks: rootIssue.tasks?.map((task) =>
-      task.kind === "step" && task.state === "running"
-        ? { ...task, workerState: "working" as const }
-        : task
+      task.kind === "step" && task.state === "running" ? { ...task, workerInTurn: true } : task
     ),
   };
   stateToRead = { ...state, issues: { ...state.issues, [root]: changed } };
@@ -247,7 +247,7 @@ if (!defaultRoot && fixture.approved === 3) {
   );
   assert.ok(
     taskLines.includes(`- ${root}/selected-000: running; worker not working; moved 3 days ago`),
-    "suspended reviewer on an open step is not working"
+    "stopped reviewer on an open step is not working"
   );
   assert.ok(
     taskLines.includes(`- ${root}/selected-001: running; worker working; moved 10 hours ago`),

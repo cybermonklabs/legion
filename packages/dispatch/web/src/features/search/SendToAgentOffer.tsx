@@ -1,7 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 
-import { issueQuery } from "../../api/queries";
+import { agentMessageThreadQuery, issueQuery } from "../../api/queries";
 import type { IssueDetails } from "../../api/types";
 import { claimHoldingFromRead } from "../../components/list/holder";
 import { queuedParts } from "../conversation/delivery";
@@ -16,7 +16,12 @@ import {
   unconfirmedPress,
   useWordsState,
 } from "./offer";
-import { type SendToAgent, type SendToAgentOutcome, sendToAgent } from "./send-to-agent";
+import {
+  type SendToAgent,
+  type SendToAgentOutcome,
+  sendToAgent,
+  sendToAgentOutcome,
+} from "./send-to-agent";
 
 export const SEND_TO_AGENT_GROUP_ID = "search-group-send-to-agent";
 export const SEND_TO_AGENT_OPTION_ID = "search-option-send-to-agent";
@@ -25,7 +30,14 @@ type OfferState =
   | { readonly kind: "sending"; readonly words: string }
   | {
       readonly agent: string;
-      readonly kind: Exclude<SendToAgentOutcome["kind"], "refused">;
+      readonly kind: Exclude<SendToAgentOutcome["kind"], "pending" | "refused">;
+      readonly words: string;
+    }
+  | {
+      readonly agent: string;
+      readonly kind: "pending";
+      readonly messageId: string;
+      readonly sessionId: string;
       readonly words: string;
     }
   | UnconfirmedPress;
@@ -63,6 +75,17 @@ export function useSendToAgentOffer({
   });
   const text = useCachedAgentText();
   const [here, setState] = useWordsState<OfferState>(words);
+  const pending = here?.kind === "pending" ? here : undefined;
+  const thread = useQuery(agentMessageThreadQuery(pending?.sessionId ?? "", pending?.messageId));
+  const observed =
+    pending !== undefined && thread.data !== undefined
+      ? offerOutcome(
+          sendToAgentOutcome(thread.data.message),
+          pending.agent,
+          pending.sessionId,
+          words
+        )
+      : here;
   const holder = liveHolderOf(detail.data, registry);
   if (issue === undefined || words === "" || (holder === undefined && here === undefined)) {
     return undefined;
@@ -71,11 +94,7 @@ export function useSendToAgentOffer({
     setState({ kind: "sending", words });
     send(writes, { block, issue, session, words }).then(
       (outcome) => {
-        setState(
-          outcome.kind === "refused"
-            ? { kind: "refused", refusal: outcome.refusal, words }
-            : { agent: text.sessionText(session, undefined), kind: outcome.kind, words }
-        );
+        setState(offerOutcome(outcome, text.sessionText(session, undefined), session, words));
       },
       (error: unknown) => {
         setState(unconfirmedPress(error, words, "the message did not reach Dispatch."));
@@ -83,8 +102,7 @@ export function useSendToAgentOffer({
     );
   };
   const sendable =
-    holder !== undefined &&
-    (here === undefined || here.kind === "refused" || here.kind === "stopped")
+    observed === undefined || observed.kind === "refused" || observed.kind === "stopped"
       ? holder
       : undefined;
   return {
@@ -97,8 +115,24 @@ export function useSendToAgentOffer({
             label: `Send this to the agent on ${issue}`,
             select: () => approve(sendable),
           },
-    said: <SendToAgentSaid issue={issue} state={here} />,
+    said: <SendToAgentSaid issue={issue} state={observed} />,
   };
+}
+
+function offerOutcome(
+  outcome: SendToAgentOutcome,
+  agent: string,
+  sessionId: string,
+  words: string
+): OfferState {
+  switch (outcome.kind) {
+    case "pending":
+      return { ...outcome, agent, sessionId, words };
+    case "refused":
+      return { ...outcome, words };
+    default:
+      return { ...outcome, agent, words };
+  }
 }
 
 function SendToAgentSaid({
@@ -115,6 +149,13 @@ function SendToAgentSaid({
     return (
       <p className={barNoteClassName} role="status">
         Sending to the agent on {issue}…
+      </p>
+    );
+  }
+  if (state.kind === "pending") {
+    return (
+      <p className={barNoteClassName} data-testid="search-send-to-agent-said" role="status">
+        On its way to {state.agent}, the agent on {issue}.
       </p>
     );
   }

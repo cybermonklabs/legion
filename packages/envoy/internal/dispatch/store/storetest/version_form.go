@@ -12,7 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-var VersionFormMigrations = []int{20261222010748, 20261222010749, 20261222010750}
+var VersionFormMigrations = []int{20261222010748, 20261222010749, 20261222010750, 20261224144057}
 
 const beforeVersionFormKey = "this tree's runner without the version form's migrations (storetest.OpenBeforeVersionForm)"
 

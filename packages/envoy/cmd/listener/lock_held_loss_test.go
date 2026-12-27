@@ -290,7 +290,7 @@ func TestTheSweepLetsARoleKeepGuardGoWhileTheMainConnectionIsDown(t *testing.T) 
 		other()
 		rig.hold.Restore()
 		testwait.Receive(t, "the sweep's handover to return once the connection was back", ended)
-		rig.requireHanded(t, kept.DedupeKey, takenFrameDedupeKey(taken.DedupeKey, ack.Sequence))
+		rig.requireHanded(t, kept.DedupeKey, takenFrameDedupeKey(taken.DedupeKey, taken.Source, ack.Sequence))
 	})
 	t.Run("sweepKeptRoleLanes", func(t *testing.T) {
 		t.Parallel()

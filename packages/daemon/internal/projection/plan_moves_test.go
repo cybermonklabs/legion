@@ -7,6 +7,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
@@ -177,7 +178,7 @@ func TestSameRoleTasksUseTheirOwnWorkersState(t *testing.T) {
 	root := lineIssue("LEGION-703", "LEGION-703", "in_progress", phase.Reviewing, "A")
 	const role = claim.RoleReviewer
 	working := realToken(root.Key, role)
-	suspended, err := claim.AgentToken("legion", root.Key, "reviewer-2")
+	idle, err := claim.AgentToken("legion", root.Key, "reviewer-2")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -194,10 +195,10 @@ func TestSameRoleTasksUseTheirOwnWorkersState(t *testing.T) {
 	}
 	runs := storedRuns(t,
 		startedRun{key: root.Key, generation: root.Generation, task: "a", token: working, line: []claim.Role{role}, place: 1, entry: 1},
-		startedRun{key: root.Key, generation: root.Generation, task: "b", token: suspended, line: []claim.Role{role}, place: 1, entry: 2})
+		startedRun{key: root.Key, generation: root.Generation, task: "b", token: idle, line: []claim.Role{role}, place: 1, entry: 2})
 	claims := []supervise.Claim{
 		{Token: working, Issue: root.Key, Tree: root.Key, Project: "legion", Role: role, State: supervise.StateWorking},
-		{Token: suspended, Issue: root.Key, Tree: root.Key, Project: "legion", Role: role, State: supervise.StateSuspended},
+		{Token: idle, Issue: root.Key, Tree: root.Key, Project: "legion", Role: role, State: supervise.StateIdle},
 	}
 	state, err := Project(t.Context(), Inputs{Project: root.Project, Now: projectedAt, Claims: claims, Store: projectionStore{
 		issues: []record.Issue{root}, planTasks: tasks, taskActs: map[string]map[string]record.RunningStep{root.Key: acts}, runs: runs,
@@ -209,9 +210,18 @@ func TestSameRoleTasksUseTheirOwnWorkersState(t *testing.T) {
 	if len(shown) != 3 {
 		t.Fatalf("task projection has %d rows, want 3", len(shown))
 	}
-	for i, want := range []string{"working", "suspended", ""} {
-		if got := shown[i]; got.ID != tasks[i].Task || got.WorkerState != want {
-			t.Errorf("task %s worker state = %q, want %q", got.ID, got.WorkerState, want)
+	// The claim word folds working and idle into running (api.ClaimWordOf); whether the worker is in a
+	// turn now is its own field (api.InTurn).
+	for i, want := range []struct {
+		state  string
+		inTurn *bool
+	}{{string(api.ClaimRunning), new(true)}, {string(api.ClaimRunning), new(false)}, {"", nil}} {
+		got := shown[i]
+		if got.ID != tasks[i].Task || got.WorkerState != want.state {
+			t.Errorf("task %s worker state = %q, want %q", got.ID, got.WorkerState, want.state)
+		}
+		if (got.WorkerInTurn == nil) != (want.inTurn == nil) || (got.WorkerInTurn != nil && *got.WorkerInTurn != *want.inTurn) {
+			t.Errorf("task %s worker in turn = %v, want %v", got.ID, got.WorkerInTurn, want.inTurn)
 		}
 	}
 }

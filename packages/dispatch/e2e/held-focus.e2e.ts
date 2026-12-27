@@ -816,6 +816,83 @@ for (const scope of [
   });
 }
 
+const mints = /\/api\/v1\/me\/agent-tokens$/;
+
+async function openNewToken(page: Page): Promise<Locator> {
+  await page.goto("/settings");
+  await button(page, "New token").click();
+  const dialog = page.getByRole("dialog", { name: "New token" });
+  await dialog.getByLabel("Label", { exact: true }).fill("Replay reader");
+  return dialog;
+}
+
+test("New token expiry choice keeps keyboard focus while minting", async ({ page }) => {
+  const dialog = await openNewToken(page);
+  const choice = dialog.getByRole("radio", { exact: true, name: "90 days" });
+  await expect(choice, "Expiry choice: 90 days is the checked choice").toBeChecked();
+  await checkPress(choice, "Expiry choice", /Creating token/, "POST", mints, {
+    busyIn: button(dialog, "Creating token…"),
+    inspect: async () => {
+      await page.keyboard.press("ArrowRight");
+      await afterPress(page);
+      await expect(
+        dialog.getByRole("radio", { checked: true }),
+        "Expiry choice: ArrowRight while minting changes no choice"
+      ).toHaveAccessibleName("90 days");
+      await dialog.getByRole("radio", { exact: true, name: "366 days" }).focus();
+      await page.keyboard.press("Space");
+      await afterPress(page);
+      await expect(
+        dialog.getByRole("radio", { checked: true }),
+        "Expiry choice: Space on another choice while minting changes no choice"
+      ).toHaveAccessibleName("90 days");
+    },
+  });
+});
+
+test("New token Expiry date box keeps keyboard focus while minting", async ({ page }) => {
+  const dialog = await openNewToken(page);
+  await dialog.getByText("A date…", { exact: true }).click();
+  const date = dialog.getByLabel("Expiry date", { exact: true });
+  const at = new Date(Date.now() + 10 * 24 * 3_600_000);
+  const picked = [
+    at.getFullYear(),
+    String(at.getMonth() + 1).padStart(2, "0"),
+    String(at.getDate()).padStart(2, "0"),
+  ].join("-");
+  await date.fill(picked);
+  await checkPress(date, "Expiry date", /Creating token/, "POST", mints, {
+    busyIn: button(dialog, "Creating token…"),
+    inspect: async () => {
+      await page.keyboard.type("01012030");
+      await afterPress(page);
+      await expect(date, "Expiry date: typing while minting leaves the date").toHaveValue(picked);
+      await expect(date, "Expiry date: read-only while minting").toHaveJSProperty("readOnly", true);
+    },
+  });
+});
+
+test("Edit token Save keeps keyboard focus and says it is busy while saving", async ({ page }) => {
+  const label = "Held reader";
+  await mintAgentToken(label, "alice");
+  await page.goto("/settings");
+  await button(page, `Edit ${label}`).click();
+  const edit = page.getByRole("dialog", { name: `Edit ${label}` });
+  const approve = edit.getByRole("checkbox", {
+    exact: true,
+    name: `Approve and control credentials (${label})`,
+  });
+  await expect(approve, "Edit token Save: the minted token holds Approve").toBeChecked();
+  await approve.uncheck();
+  await checkPress(
+    button(edit, "Save"),
+    "Edit token Save",
+    /Saving/,
+    "PATCH",
+    /\/api\/v1\/me\/agent-tokens\/[^/]+$/
+  );
+});
+
 for (const label of ["Keep", "Send change", "Kept Send change"] as const) {
   // SLOW(>=2s): Write the decision into the spec, wait for its read, and draw the review card.
   test(`Decision ${label} keeps keyboard focus during its write`, async ({ page }) => {
@@ -1239,4 +1316,105 @@ test("Referenced by Retry keeps keyboard focus while reading references again", 
   await page.unroute(url, refuse);
   const panel = page.getByRole("region", { name: "Referenced by" });
   await checkPress(button(panel, "Retry"), "Referenced by Retry", /Retrying/, "GET", url);
+});
+
+// SLOW(>=2s): The issue's refresh must fail three times, 500 ms apart, before Retry shows.
+test("Margin issue Retry keeps keyboard focus and says it is busy while retrying", async ({
+  page,
+}) => {
+  const title = "Margin with no document";
+  const issue = await seedIssue(title);
+  await sql(
+    `UPDATE artifacts SET is_primary = false WHERE issue_key = ${sqlLiteral(issue.key)} AND is_primary`
+  );
+  const read = new RegExp(`/api/v1/issues/${issue.key}(?:\\?.*)?$`);
+  const issueRead = page.waitForResponse(
+    (response) => response.request().method() === "GET" && read.test(response.url())
+  );
+  const live = Promise.withResolvers<void>();
+  page.on("websocket", (socket) => {
+    if (new URL(socket.url()).pathname !== "/ws/live") return;
+    socket.on("framereceived", ({ payload }) => {
+      const frame = JSON.parse(String(payload)) as { readonly type?: string };
+      if (frame.type === "events_start") live.resolve();
+    });
+  });
+  await page.goto(`/issues/${issue.key}`);
+  const response = await issueRead;
+  expect(response.status(), "Margin issue Retry: the initial issue read succeeds").toBe(200);
+  const loaded = await response.json();
+  expect(
+    loaded.primary_artifact_id ?? "",
+    "Margin issue Retry: the server returns no primary artifact id"
+  ).toBe("");
+  expect(
+    loaded.artifacts ?? [],
+    "Margin issue Retry: the issue has no visible primary artifact"
+  ).not.toContainEqual(expect.objectContaining({ id: loaded.primary_artifact_id }));
+  const readTitle = `${issue.key} · ${title} · Dispatch`;
+  await expect(page, "Margin issue Retry: the issue page draws the issue it read").toHaveTitle(
+    readTitle
+  );
+  const sheet = page.getByTestId("margin-sheet");
+  await expect(sheet, "Margin issue Retry: the issue page draws its margin").toBeVisible();
+  const refuse = async (route: Route) => {
+    if (route.request().method() !== "GET") return route.fallback();
+    await route.fulfill({ json: { code: "UNAVAILABLE", error: "Dispatch is down." }, status: 503 });
+  };
+  await page.route(read, refuse);
+  await untilRoutesSeeRequests(page);
+  await live.promise;
+  await patchIssue(issue.key, { title: `${title}, renamed` });
+  await expect(
+    sheet.getByText("Could not load this issue's margin."),
+    "Margin issue Retry: the refresh of the issue failed"
+  ).toBeVisible();
+  await expect(page, "Margin issue Retry: the page keeps the issue it read").toHaveTitle(readTitle);
+  await page.unroute(read, refuse);
+  await checkPress(button(sheet, "Retry"), "Margin issue Retry", /Retrying/, "GET", read);
+});
+
+test("Board Load more keeps keyboard focus and says it is busy while it reads the next page", async ({
+  page,
+}) => {
+  await createProject({ key: "PAGE", name: "Board pages" });
+  await sql(`
+    insert into issues (key, project_key, number, title, status, created_by, rank)
+    select 'PAGE-' || n, 'PAGE', n, 'Card ' || n, 'todo', '{"kind":"user","id":"alice"}',
+           lpad(n::text, 7, '0')
+      from generate_series(1, 52) n
+  `);
+  await page.addInitScript(() =>
+    localStorage.setItem("dispatch.project.issue-view:alice", "board")
+  );
+  await page.goto("/projects/PAGE/issues");
+  const todo = page
+    .getByRole("region", { name: "Project board", exact: true })
+    .getByRole("region", { name: "Todo", exact: true });
+  await expect(todo.getByRole("article"), "Board Load more: the first page is drawn").toHaveCount(
+    50
+  );
+  const label = "Board Load more";
+  const held = await holdRequests(
+    page,
+    "GET",
+    /\/api\/v2\/projects\/PAGE\/issues\?/,
+    (request) => new URL(request.url()).searchParams.get("offset") === "50"
+  );
+  try {
+    const control = await captureControl(button(todo, "Load more Todo cards"), label);
+    await control.focus();
+    await expect
+      .poll(held.count, { message: `${label}: the button in view reads the next page once` })
+      .toBe(1);
+    await afterPress(page);
+    await expectRetainedFocus(control, `${label} while its read runs`);
+    await expectHeld(control, label, /Loading more Todo cards/);
+    await page.keyboard.press("Enter");
+    await afterPress(page);
+    expect.soft(held.count(), `${label}: a press must not send another read`).toBe(1);
+    await expectRetainedFocus(control, `${label} after its press`);
+  } finally {
+    await held.release();
+  }
 });

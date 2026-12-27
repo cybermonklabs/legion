@@ -9,7 +9,6 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -57,20 +56,10 @@ type statesLandGitHub struct {
 	branches           map[string]string
 	merged             map[string]statesLandMerge
 	nextCheck, nextRun int64
-	jobs               []string
 }
 
 func newStatesLandGitHub(r *statesProof, broker *ciphertest.AccountSessionRig) *statesLandGitHub {
-	path := filepath.Join(proofCheckoutRoot(r.t), "packages/envoy/cmd/dispatch/testdata/merge-bot-runtime/jobs.json")
-	data, err := os.ReadFile(path)
-	if err != nil {
-		r.t.Fatalf("read staging job names: %v", err)
-	}
-	g := &statesLandGitHub{proof: r, broker: broker, checks: map[string][]statesLandCheck{}, runs: map[int64]statesLandRun{}, branches: map[string]string{}, merged: map[string]statesLandMerge{}, nextCheck: 50000, nextRun: 80000}
-	if err := json.Unmarshal(data, &g.jobs); err != nil || len(g.jobs) == 0 {
-		r.t.Fatalf("decode staging job names: %v", err)
-	}
-	return g
+	return &statesLandGitHub{proof: r, broker: broker, checks: map[string][]statesLandCheck{}, runs: map[int64]statesLandRun{}, branches: map[string]string{}, merged: map[string]statesLandMerge{}, nextCheck: 50000, nextRun: 80000}
 }
 
 func statesLandKey(repo string, number int) string { return repo + "#" + strconv.Itoa(number) }
@@ -117,7 +106,7 @@ func (g *statesLandGitHub) answer(req *http.Request, body []byte) (int, any, boo
 	case method == http.MethodGet && path == "/rules/branches/main":
 		g.rulesReads.Add(1)
 		return http.StatusOK, []any{map[string]any{"type": "required_status_checks", "parameters": map[string]any{"required_status_checks": []any{
-			map[string]any{"context": "ci-ok", "integration_id": 15368}, map[string]any{"context": "merge-bot", "integration_id": statesWriterApp},
+			map[string]any{"context": statesWindowCIJob, "integration_id": 15368}, map[string]any{"context": "merge-bot", "integration_id": statesWriterApp},
 		}}}}, true
 	case method == http.MethodGet && strings.HasPrefix(path, "/git/ref/heads/"):
 		branch := strings.TrimPrefix(path, "/git/ref/heads/")
@@ -322,12 +311,14 @@ func (g *statesLandGitHub) runRead(repo, path string) (int, any, bool) {
 		return http.StatusNotFound, map[string]any{}, true
 	}
 	if parts[len(parts)-1] == "jobs" {
-		jobs := make([]any, 0, len(g.jobs))
-		for i, name := range g.jobs {
-			jobID := run.id*100 + int64(i)
-			jobs = append(jobs, map[string]any{"id": jobID, "name": name, "head_sha": run.head, "check_run_url": fmt.Sprintf("%s/repos/%s/check-runs/%d", g.proof.github.url, repo, jobID), "status": "completed", "conclusion": "success", "completed_at": run.at, "steps": []any{map[string]any{"name": "Run the job's own work", "status": "completed", "conclusion": "success"}}})
+		jobID := run.id * 100
+		job := map[string]any{
+			"id": jobID, "name": statesWindowCIJob, "head_sha": run.head,
+			"check_run_url": fmt.Sprintf("%s/repos/%s/check-runs/%d", g.proof.github.url, repo, jobID),
+			"status":        "completed", "conclusion": "success", "completed_at": run.at,
+			"steps": []any{map[string]any{"name": "Build and test", "status": "completed", "conclusion": "success"}},
 		}
-		return http.StatusOK, map[string]any{"total_count": len(jobs), "jobs": jobs}, true
+		return http.StatusOK, map[string]any{"total_count": 1, "jobs": []any{job}}, true
 	}
 	if parts[len(parts)-1] == "artifacts" {
 		return http.StatusOK, map[string]any{"total_count": 0, "artifacts": []any{}}, true

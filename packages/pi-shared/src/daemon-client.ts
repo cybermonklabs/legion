@@ -1,6 +1,5 @@
 import { mayHaveReachedServer, outage, retryAfterMs } from "@legion/contracts/http-status";
 import {
-  LEGION_POD_RELEASE_WARNING_HEADER,
   type LegionActivityRequest,
   LegionAgentActionResponse,
   LegionChildRequest,
@@ -23,6 +22,8 @@ import {
   LegionEscalateRequest,
   LegionFreshSessionResponse,
   LegionGateRegisterRequest,
+  type LegionGoalState,
+  LegionGoalStateResponse,
   LegionGrantRequest,
   LegionGrantResponse,
   LegionHandoffCompleteRequest,
@@ -57,8 +58,6 @@ import {
   type LegionReadyRequest,
   LegionRegisterResponse,
   type LegionRegistration,
-  LegionReleaseRecordsRequest,
-  LegionReleaseRecordsResponse,
   LegionReviewAssignRequest,
   LegionReviewSubmitRequest,
   LegionReviewSubmitResponse,
@@ -112,13 +111,9 @@ export interface StateReader {
   readonly secret: string;
 }
 
-export interface PodReleaseConfirmationResult {
-  readonly records: z.output<typeof LegionPodReleaseRecordsResponse>;
-  readonly warning: string | undefined;
-}
-
 export interface LegionDaemonClient {
   readonly state: (reader: StateReader) => Promise<LegionState>;
+  readonly goalState: (reader: StateReader) => Promise<LegionGoalState>;
   readonly record: (
     issue: string,
     options: {
@@ -144,7 +139,8 @@ export interface LegionDaemonClient {
   ) => Promise<z.output<typeof LegionWaitNewsResponse>>;
   readonly exit: (input: ExitInput) => Promise<void>;
   readonly turnOutcome: (
-    input: z.input<typeof LegionTurnOutcomeRequest>
+    input: z.input<typeof LegionTurnOutcomeRequest>,
+    options?: { readonly signal?: AbortSignal }
   ) => Promise<z.output<typeof LegionTurnOutcomeResponse> | undefined>;
   readonly activity: (
     input: ActivityInput,
@@ -158,9 +154,6 @@ export interface LegionDaemonClient {
     input: TaskInput,
     options?: { readonly signal?: AbortSignal }
   ) => Promise<LegionClaimTask>;
-  readonly releaseRecords: (
-    input: z.input<typeof LegionReleaseRecordsRequest>
-  ) => Promise<z.output<typeof LegionReleaseRecordsResponse>>;
   readonly grant: (
     input: z.input<typeof LegionGrantRequest>
   ) => Promise<z.output<typeof LegionGrantResponse>>;
@@ -191,12 +184,6 @@ export interface LegionDaemonClient {
   readonly retryAgent: (
     input: z.input<typeof LegionClaimRequest>
   ) => Promise<z.output<typeof LegionAgentActionResponse>>;
-  readonly suspendAgent: (
-    input: z.input<typeof LegionClaimRequest>
-  ) => Promise<z.output<typeof LegionAgentActionResponse>>;
-  readonly resumeAgent: (
-    input: z.input<typeof LegionClaimRequest>
-  ) => Promise<z.output<typeof LegionAgentActionResponse>>;
   readonly issuePodUpdate: (
     input: z.input<typeof LegionPodUpdateRequest>
   ) => Promise<z.output<typeof LegionPodUpdateResponse>>;
@@ -205,7 +192,7 @@ export interface LegionDaemonClient {
   ) => Promise<z.output<typeof LegionControllerNoticeResponse>>;
   readonly podReleaseConfirmation: (
     input: z.input<typeof LegionPodReleaseConfirmationRequest>
-  ) => Promise<PodReleaseConfirmationResult>;
+  ) => Promise<z.output<typeof LegionPodReleaseRecordsResponse>>;
   readonly projectPause: (
     input: z.input<typeof LegionProjectPauseRequest>
   ) => Promise<z.output<typeof LegionProjectPauseResponse>>;
@@ -599,7 +586,6 @@ export function createLegionDaemonClient(
   ): Promise<{
     readonly status: number;
     readonly text: string;
-    readonly headers: Headers;
     readonly daemonContract: number | undefined;
   }> => {
     const credential: Record<string, string> =
@@ -634,8 +620,7 @@ export function createLegionDaemonClient(
     }
     const text = await response.text();
     const daemonContract = statedContract(response.headers);
-    if (response.ok)
-      return { status: response.status, text, headers: response.headers, daemonContract };
+    if (response.ok) return { status: response.status, text, daemonContract };
     const asked = retryAfterMs(response.headers);
     const refusal = parseBody(LegionErrorResponse, text);
     if ("value" in refusal) {
@@ -660,7 +645,7 @@ export function createLegionDaemonClient(
     );
   };
 
-  const readWithHeaders = async <T>(
+  const read = async <T>(
     method: "GET" | "POST",
     path: string,
     schema: z.ZodType<T>,
@@ -668,15 +653,8 @@ export function createLegionDaemonClient(
     signal?: AbortSignal,
     reader?: StateReader,
     query = ""
-  ): Promise<{ readonly value: T; readonly headers: Headers }> => {
-    const { status, text, headers, daemonContract } = await call(
-      method,
-      path,
-      body,
-      signal,
-      reader,
-      query
-    );
+  ): Promise<T> => {
+    const { status, text, daemonContract } = await call(method, path, body, signal, reader, query);
     const parsed = parseBody(schema, text);
     if ("problem" in parsed) {
       throw new LegionDaemonContractError(
@@ -688,18 +666,8 @@ export function createLegionDaemonClient(
         parsed.problem
       );
     }
-    return { value: parsed.value, headers };
+    return parsed.value;
   };
-
-  const read = async <T>(
-    method: "GET" | "POST",
-    path: string,
-    schema: z.ZodType<T>,
-    body?: object,
-    signal?: AbortSignal,
-    reader?: StateReader,
-    query = ""
-  ): Promise<T> => (await readWithHeaders(method, path, schema, body, signal, reader, query)).value;
 
   const post = <Input, Output>(
     path: string,
@@ -726,6 +694,8 @@ export function createLegionDaemonClient(
   return {
     state: (reader) =>
       read("GET", "/legion/v1/state", LegionStateResponse, undefined, undefined, reader),
+    goalState: (reader) =>
+      read("GET", "/legion/v1/state", LegionGoalStateResponse, undefined, undefined, reader),
     record: async (issue, reading) => {
       const query =
         reading?.claim === undefined ? "" : `?claim=${encodeURIComponent(reading.claim)}`;
@@ -760,13 +730,14 @@ export function createLegionDaemonClient(
     ready: (input, options) => acknowledge("/legion/v1/claims/ready", input, options?.signal),
     readyForUpdate: (input) => acknowledge("/legion/v1/claims/ready-for-update", input),
     exit: (input) => acknowledge("/legion/v1/claims/exit", input),
-    turnOutcome: async (input) => {
+    turnOutcome: async (input, options) => {
       try {
         return await post(
           "/legion/v1/claims/turn-outcome",
           LegionTurnOutcomeRequest,
           LegionTurnOutcomeResponse,
-          input
+          input,
+          options?.signal
         );
       } catch (error) {
         if (retiredClaimRefusal(error)) return undefined;
@@ -801,13 +772,6 @@ export function createLegionDaemonClient(
         input,
         options?.signal
       ),
-    releaseRecords: (input) =>
-      post(
-        "/legion/v1/claims/release-records",
-        LegionReleaseRecordsRequest,
-        LegionReleaseRecordsResponse,
-        input
-      ),
     grant: (input) => post("/legion/v1/grants", LegionGrantRequest, LegionGrantResponse, input),
     controllerGrant: (input) =>
       post("/legion/v1/grants", LegionControllerGrantRequest, LegionGrantResponse, input),
@@ -840,10 +804,6 @@ export function createLegionDaemonClient(
       post("/legion/v1/agents/stop", LegionClaimRequest, LegionAgentActionResponse, input),
     retryAgent: (input) =>
       post("/legion/v1/agents/retry", LegionClaimRequest, LegionAgentActionResponse, input),
-    suspendAgent: (input) =>
-      post("/legion/v1/agents/suspend", LegionClaimRequest, LegionAgentActionResponse, input),
-    resumeAgent: (input) =>
-      post("/legion/v1/agents/resume", LegionClaimRequest, LegionAgentActionResponse, input),
     issuePodUpdate: (input) =>
       post("/legion/v1/issues/pod-update", LegionPodUpdateRequest, LegionPodUpdateResponse, input),
     controllerNotice: (input) =>
@@ -853,18 +813,13 @@ export function createLegionDaemonClient(
         LegionControllerNoticeResponse,
         input
       ),
-    podReleaseConfirmation: async (input) => {
-      const { value: records, headers } = await readWithHeaders(
-        "POST",
+    podReleaseConfirmation: (input) =>
+      post(
         "/legion/v1/issues/pod-release-confirmation",
+        LegionPodReleaseConfirmationRequest,
         LegionPodReleaseRecordsResponse,
-        LegionPodReleaseConfirmationRequest.parse(input)
-      );
-      return {
-        records,
-        warning: headers.get(LEGION_POD_RELEASE_WARNING_HEADER) ?? undefined,
-      };
-    },
+        input
+      ),
     projectPause: (input) =>
       post(
         "/legion/v1/project/pause",

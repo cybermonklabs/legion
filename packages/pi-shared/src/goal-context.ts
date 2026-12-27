@@ -1,5 +1,6 @@
 import { parseBlockFragment } from "@legion/contracts/dispatch-block-ref";
-import type { LegionState } from "@legion/contracts/legion-api";
+import { lazySchema } from "@legion/contracts/lazy-schema";
+import type { LegionGoalState } from "@legion/contracts/legion-api";
 import { DispatchServiceError, type RouteAnswer } from "@legion/envoy-client/dispatch-http";
 import { messageFor } from "@legion/envoy-client/errors";
 import { z } from "zod";
@@ -10,7 +11,7 @@ export const GOAL_CONTEXT_CAPS = { head: 600, summary: 1500, outcome: 800, unlin
 
 export type GoalContextInput = {
   readonly root: string;
-  readonly state: LegionState;
+  readonly state: LegionGoalState;
   readonly dispatch: { readRoute(path: string): Promise<RouteAnswer> };
   readonly now: () => number;
 };
@@ -37,35 +38,50 @@ type GoalBoard = {
   readonly lines: Lines;
 };
 
-const versionNumber = z.number().int().positive();
-const reviewList = z.array(
+const versionNumber = /* @__PURE__ */ lazySchema("goalContextVersionNumber", () =>
+  z.number().int().positive()
+);
+const reviewList = /* @__PURE__ */ lazySchema("goalContextReviewList", () =>
+  z.array(
+    z.object({
+      version: versionNumber,
+      state: z.enum(["approved", "changes_requested"]),
+      kind: z.string().optional(),
+      actor: z.object({ kind: z.string(), id: z.string() }),
+    })
+  )
+);
+const issueSpec = /* @__PURE__ */ lazySchema("goalContextIssueSpec", () =>
+  z.object({ primary_artifact_id: z.string().min(1) })
+);
+const documentSlug = /* @__PURE__ */ lazySchema("goalContextDocumentSlug", () =>
+  z.object({ slug: z.string().min(1) })
+);
+const versionDocument = /* @__PURE__ */ lazySchema("goalContextVersionDocument", () =>
   z.object({
-    version: versionNumber,
-    state: z.enum(["approved", "changes_requested"]),
-    kind: z.string().optional(),
-    actor: z.object({ kind: z.string(), id: z.string() }),
+    number: versionNumber,
+    markdown: z.string(),
+    blocks: z.array(
+      z.object({
+        id: z.string().min(1),
+        type: z.string(),
+        from: z.number().int().nonnegative(),
+        to: z.number().int().nonnegative(),
+        attributes: z.array(z.object({ name: z.string(), value: z.unknown() })).optional(),
+      })
+    ),
   })
 );
-const issueSpec = z.object({ primary_artifact_id: z.string().min(1) });
-const documentSlug = z.object({ slug: z.string().min(1) });
-const block = z.object({
-  id: z.string().min(1),
-  type: z.string(),
-  from: z.number().int().nonnegative(),
-  to: z.number().int().nonnegative(),
-  attributes: z.array(z.object({ name: z.string(), value: z.unknown() })).optional(),
-});
-const versionDocument = z.object({
-  number: versionNumber,
-  markdown: z.string(),
-  blocks: z.array(block),
-});
-const liveDocument = z.object({
-  version: versionNumber.nullable(),
-  markdown: z.string(),
-  unsettled: z.boolean().optional(),
-});
-const outcomeVersion = z.object({ number: versionNumber, markdown: z.string() });
+const liveDocument = /* @__PURE__ */ lazySchema("goalContextLiveDocument", () =>
+  z.object({
+    version: z.nullable(versionNumber),
+    markdown: z.string(),
+    unsettled: z.boolean().optional(),
+  })
+);
+const outcomeVersion = /* @__PURE__ */ lazySchema("goalContextOutcomeVersion", () =>
+  z.object({ number: versionNumber, markdown: z.string() })
+);
 
 const epochStart = "0001-01-01T00:00:00Z";
 const decoder = new TextDecoder();
@@ -230,7 +246,7 @@ async function collect(input: GoalContextInput, now: number): Promise<GoalBoard>
         id,
         millis,
         fractional,
-        text: `- ${id}: ${task.state}; worker ${task.workerState === "working" ? "working" : "not working"}; ${movement}`,
+        text: `- ${id}: ${task.state}; worker ${task.workerInTurn === true ? "working" : "not working"}; ${movement}`,
       });
     }
   }

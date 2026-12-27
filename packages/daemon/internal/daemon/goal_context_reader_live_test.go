@@ -340,7 +340,7 @@ func readerHistory(r *ownerStepsRig, planned, defaults readerTree, now time.Time
 						Role: role, Generation: 1, ServingGeneration: 1, State: supervise.StateWorking,
 						Session: session, SessionFile: sessionFile(session), PluginContract: api.DaemonAPIVersion()}
 					if n == 0 {
-						worker.State, worker.SuspendedBy = supervise.StateSuspended, supervise.SuspendedByOperator
+						worker.State = supervise.StateQueued
 					}
 					workers = append(workers, worker)
 				}
