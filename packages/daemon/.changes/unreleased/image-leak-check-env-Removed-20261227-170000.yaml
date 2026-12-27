@@ -1,0 +1,9 @@
+kind: Removed
+body: |-
+  The worker image no longer sets `LEGION_LEAK_CHECK_TAG` or `PUBLIC_LEAK_CHECK_GITLEAKS`, which
+  nothing has read since Legion stopped running the shared public leak check, and the image's build
+  takes no `LEAK_CHECK_TAG` argument. `runtime.kubernetes.pod.env` may now set either name.
+  gitleaks stays at `/usr/local/bin/gitleaks`.
+time: 2026-12-27T17:00:00Z
+custom:
+  Issue: image-leak-check-env
