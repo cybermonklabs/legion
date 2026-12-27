@@ -13,12 +13,12 @@ export function formatSendOrder({ launch, thread, call }: SendOrder): string {
 }
 
 export function parseSendOrder(value: string): SendOrder | undefined {
-  const match = /^(\d+):([0-9a-f-]{36}):(\d+)$/.exec(value);
-  if (match === null) return undefined;
-  const launch = Number(match[1]);
-  const call = Number(match[3]);
+  const [, launchText, thread, callText] = /^(\d+):([0-9a-f-]{36}):(\d+)$/.exec(value) ?? [];
+  if (thread === undefined) return undefined;
+  const launch = Number(launchText);
+  const call = Number(callText);
   if (!Number.isSafeInteger(launch) || !Number.isSafeInteger(call) || call < 1) return undefined;
-  return { launch, thread: match[2], call };
+  return { launch, thread, call };
 }
 
 export function inSendOrder<
