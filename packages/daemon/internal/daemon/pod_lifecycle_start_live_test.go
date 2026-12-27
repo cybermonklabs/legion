@@ -415,9 +415,10 @@ func (p *podLife) startOverStaleTarget(s *upgradeStep) {
 	p.awaitIdle(s)
 	w := p.window()
 	rule := p.gate.arm(podLifeSuspensionOf(r.pod1.Sandbox, r.pod1.UID), false)
-	sandbox := p.unrenderDisk(s)
+	sandbox := p.plantStartTrigger(s)
 	answered := p.spawnSibling(s)
 	caught := rule.await(s, 5*time.Minute, "the start's suspension of pod "+r.pod1.UID)
+	p.requireStartJudgedPod(s)
 	s.note("the driver holds the start's suspension of Sandbox %s (%s), which names pod %s: %s; recorded acts %s", r.pod1.Sandbox, sandbox,
 		caught.Displaced, caught.Body, podLifeActLine(p.issueActs(s)))
 	newer := p.recreatePod(s, r.pod1)
@@ -444,12 +445,13 @@ func (p *podLife) startLosesAnswer(s *upgradeStep) {
 	r := p.upgradeRun
 	p.awaitIdle(s)
 	rule := p.gate.arm(podLifeSuspensionOf(r.pod1.Sandbox, r.pod1.UID), true)
-	p.unrenderDisk(s)
+	p.plantStartTrigger(s)
 	p.spawnSibling(s)
 	caught := rule.await(s, 5*time.Minute, "the start's suspension of pod "+r.pod1.UID)
 	if caught.Err != "" || caught.Status < 200 || caught.Status >= 300 {
 		s.fail("the API server did not accept the start's suspension the driver forwarded: %+v", caught)
 	}
+	p.requireStartJudgedPod(s)
 	p.lostActs = p.issueActs(s)
 	s.note("the API server answered the start's suspension of Sandbox %s with %d at %s; the daemon got no answer; recorded acts %s",
 		r.pod1.Sandbox, caught.Status, caught.At.Format(time.RFC3339Nano), podLifeActLine(p.lostActs))
@@ -483,8 +485,12 @@ func (p *podLife) bootSettlesStart(s *upgradeStep) {
 	creates := slices.DeleteFunc(tally.actsOn("sandboxes", r.pod1.Sandbox, "create"), func(act podLifeAuditAct) bool {
 		return act.User != podLifeDaemonUsername
 	})
-	if len(creates) != 1 {
-		s.fail("after the restart the daemon created Sandbox %s %d times, want once: %+v", r.pod1.Sandbox, len(creates), creates)
+	want := 1
+	if strings.HasSuffix(p.arm, "-unbound") {
+		want = 0
+	}
+	if len(creates) != want {
+		s.fail("after the restart the daemon created Sandbox %s %d times, want %d: %+v", r.pod1.Sandbox, len(creates), want, creates)
 	}
 	var named []string
 	for _, line := range p.logged(s, boot, "") {
@@ -685,4 +691,37 @@ func (p *podLife) failSuspendedOverTurn(s *upgradeStep, w podLifeWindow, caught 
 	}
 	s.fail("the start of the %s suspended pod %s while the implementer's turn ran: the driver's gate held the suspension at %s, the API server audited %+v; the turn started %s and ended %s; the implementer before the suspension: %s; the gate's suspensions %+v",
 		podLifeSibling, r.pod1.UID, caught.At.Format(time.RFC3339Nano), patches, start, ended.Format(time.RFC3339Nano), read, p.gate.suspensionsSince(caught.At.Add(-time.Second)))
+}
+
+// plantStartTrigger gives a start a reason to replace the live pod: a disk shape this launch does not render, or, in the
+// "-unbound" arms, a launcher Secret deleted from outside, after which the pod must keep running for 20 seconds.
+func (p *podLife) plantStartTrigger(s *upgradeStep) string {
+	if !strings.HasSuffix(p.arm, "-unbound") {
+		return p.unrenderDisk(s)
+	}
+	r := p.upgradeRun
+	sandbox := p.sandboxUID(r.pod1.Sandbox)
+	secret, planted := p.unbindLauncher(s)
+	quiet := planted.Add(20 * time.Second)
+	s.await(time.Minute, "pod "+r.pod1.UID+" to keep running without the launcher Secret "+secret, func() (bool, string) {
+		if r.podGone(s, r.pod1) || p.sandboxUID(r.pod1.Sandbox) != sandbox || len(p.gate.suspensionsSince(planted)) != 0 {
+			s.fail("UNKNOWN: pod %s was replaced or suspended after the launcher Secret %s went and before any start: suspensions %+v",
+				r.pod1.UID, secret, p.gate.suspensionsSince(planted))
+		}
+		return !time.Now().Before(quiet), "observing"
+	})
+	s.note("pod %s of Sandbox %s (%s) kept running for 20s without the launcher Secret %s", r.pod1.UID, r.pod1.Sandbox, sandbox, secret)
+	return sandbox
+}
+
+// requireStartJudgedPod makes an "-unbound" arm UNKNOWN unless the start recorded the unbound launchers for the pre-fault pod.
+func (p *podLife) requireStartJudgedPod(s *upgradeStep) {
+	if !strings.HasSuffix(p.arm, "-unbound") {
+		return
+	}
+	judged, ok := p.unboundJudgment(s)
+	if !ok {
+		s.fail("UNKNOWN: no recorded act of the start gives %q for pod %s: %s", podLifeUnboundReason, p.pod1.UID, podLifeActLine(p.issueActs(s)))
+	}
+	s.note("the start's act %s names the pre-fault pod %s with %q", judged.Operation, judged.PodUID, podLifeUnboundReason)
 }

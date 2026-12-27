@@ -70,7 +70,8 @@ declare -A control_patch=(
 )
 arms=(lifecycle background writer-ends recovery unknown-outcome act-completion act-boot act-forced act-stopped)
 starts=(start-turn start-writer start-stale start-lost-answer start-lost-answer-no-sweep start-moved-address start-unbound-launcher
-  start-unbound-launcher-idle)
+  start-unbound-launcher-idle start-stale-unbound start-stale-unbound-idle start-lost-answer-unbound start-lost-answer-unbound-idle
+  start-lost-answer-no-sweep-unbound start-lost-answer-no-sweep-unbound-idle)
 controls=(restore-restamps-turn restore-read restore-helper-read treat-nonbreaking-drift-as-due close-guard close-read close-helper-read
   release-without-operator dry-run-stops dry-run-read dry-run-helper-read release-read release-helper-read release-ignores-active-turn
   release-ignores-its-bound release-skips-delete release-ignores-background-writer release-stale-uid release-not-resumed
@@ -295,8 +296,12 @@ build_driver() {
   patch=
   if [[ -n ${control_failure[$name]:-} ]]; then
     patch=$root/scripts/e2e/${control_patch[$name]:-pod-lifecycle-kind/controls/$name.patch}
-  elif [[ -f $root/scripts/e2e/pod-lifecycle-kind/cases/$name.patch ]]; then
-    patch=$root/scripts/e2e/pod-lifecycle-kind/cases/$name.patch
+  else
+    local case=${name%-idle}
+    case=${case%-unbound}
+    if [[ -f $root/scripts/e2e/pod-lifecycle-kind/cases/$case.patch ]]; then
+      patch=$root/scripts/e2e/pod-lifecycle-kind/cases/$case.patch
+    fi
   fi
   if [[ -n $patch ]] && { ! git -C "$source" apply --check "$patch" || ! git -C "$source" apply "$patch"; }; then
     fail "the production patch $patch did not apply"
