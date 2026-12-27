@@ -1,10 +1,13 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { agentSubject } from "@legion/contracts";
 import {
+  decodeCatchup,
   ENVOY_POSITIONS_BUCKET,
+  type EnvoyNativePosition,
   encodeEnvoyNativePosition,
   envoyNativePositionKey,
   formatNatsTimeStamp,
+  gapLossRecordKey,
   sessionMailboxSubject,
   storedReadPageBudgetBytes,
   type TokenAnswer,
@@ -15,19 +18,26 @@ import { temporaryDirectories } from "@legion/test-fixtures/temporary-directorie
 import { settled, until } from "@legion/test-fixtures/wait";
 import { Kvm } from "@nats-io/kv";
 import type { NatsConnection } from "@nats-io/nats-core";
-import { catchupRigMissing, catchupService } from "../../test/native/catchup-service";
+import { predecessorProgressOf } from "../../test/native/catchup-records";
+import {
+  type ChainRow,
+  catchupRigMissing,
+  catchupService,
+} from "../../test/native/catchup-service";
 import {
   type NativeSessionUser,
   nativeCluster,
   storeFanoutMarker,
   useNativeClusterDirectory,
 } from "../../test/native/cluster";
-import { retireHead } from "../../test/native/context-heads";
+import { type ConnectionGate, connectionGate } from "../../test/native/connection-gate";
+import { loseHead, retireHead } from "../../test/native/context-heads";
 import { type DrivenClock, drivenClock } from "../../test/native/driven-clock";
 import { mintingStart, writeGenerationKey } from "../../test/native/generation-key";
 import {
   answered,
   called,
+  contextRecordKey,
   type HostStandIn,
   hostStandIn,
   sessionRecordKey,
@@ -102,6 +112,27 @@ const ORDINARY = (["marker", "refused", "withheld", "sent again"] as const).map(
   user: contextOf(NAMED, `sess-finished-ordinary-${last.replace(" ", "-")}`),
 }));
 
+/** A context of an earlier access of `sid`, and the one its session has now, whose view holds the
+ *  mail and the gap markers of the earlier one's mailbox. */
+function changed(sid: string) {
+  return { earlier: contextOf(TOKEN, sid), now: contextOf(NAMED, sid) };
+}
+const KINDS = changed("sess-markers-kinds");
+const PAGE = changed("sess-markers-page");
+const WAITED = changed("sess-markers-waited");
+const ITSELF = (["registered", "challenged"] as const).map((answer) => ({
+  answer,
+  ...changed(`sess-markers-itself-${answer}`),
+}));
+/** A session and the ended one whose mail it inherits. */
+const SUCCEEDED = (["a copy follows", "no copy follows", "the host waits"] as const).map(
+  (run, index) => ({
+    run,
+    user: contextOf(NAMED, `sess-markers-successor-${index}`),
+    ended: contextOf(NAMED, `sess-markers-ended-${index}`),
+  })
+);
+
 (takesServiceRows ? catchupGate.describe : describe.skip)(
   "finished mail of a context's own mailbox, on the catch-up service",
   () => {
@@ -117,6 +148,8 @@ const ORDINARY = (["marker", "refused", "withheld", "sent again"] as const).map(
         REPLACED,
         ...RESTORED.map(({ user }) => user),
         ...ORDINARY.map(({ user }) => user),
+        ...[KINDS, PAGE, WAITED, ...ITSELF].flatMap(({ earlier, now }) => [earlier, now]),
+        ...SUCCEEDED.map(({ user }) => user),
       ],
     });
     const sessions: NativeSession[] = [];
@@ -145,6 +178,8 @@ const ORDINARY = (["marker", "refused", "withheld", "sent again"] as const).map(
         readonly follows?: readonly string[];
         readonly handed?: (host: HostStandIn) => NativeHost;
         readonly prepare?: (host: HostStandIn) => void;
+        readonly token?: TokenAnswer;
+        readonly gate?: ConnectionGate;
       } = {}
     ) {
       const clock = drivenClock(origin);
@@ -158,11 +193,12 @@ const ORDINARY = (["marker", "refused", "withheld", "sent again"] as const).map(
       const session = await startSession({
         cluster,
         user,
-        token: NAMED,
+        token: options.token ?? NAMED,
         clock,
         host: options.handed?.(host) ?? host,
         minter: host,
         periods,
+        ...(options.gate === undefined ? {} : { connect: options.gate.connect }),
       });
       sessions.push(session);
       return { clock, host, session };
@@ -457,6 +493,271 @@ const ORDINARY = (["marker", "refused", "withheld", "sent again"] as const).map(
           recorded: true,
         });
         expect(shown(again.host, user.sid)).toEqual([handled.digest]);
+      });
+    }
+
+    const LOSS = "1".repeat(64);
+
+    /** How many registrations of `user`'s context catch-up committed, each once however often it
+     *  was answered; a new context's first request is answered with a challenge. */
+    function commits(user: NativeSessionUser): number {
+      const changes = new Set<string>();
+      for (const { answer } of service.requestsOf("register", user)) {
+        if (answer === undefined) continue;
+        try {
+          changes.add(decodeCatchup("CatchupRegisterResult", answer).commit.change);
+        } catch {
+          // Any other answer commits nothing.
+        }
+      }
+      return changes.size;
+    }
+
+    /** Stores in `user`'s mailbox one gap marker of each kind, as fan-out writes them, the
+     *  `context_unknown` one of context `lost`, and returns their sequences. */
+    async function storeEachKind(user: NativeSessionUser, lost: string): Promise<number[]> {
+      const mailboxSubject = sessionMailboxSubject(user.sid, user.ctx);
+      const stored: number[] = [];
+      for (const kind of ["retention", "repository_withheld", "stream_replaced"] as const) {
+        stored.push(
+          await storeFanoutMarker(harness, {
+            kind,
+            mailboxSubject,
+            gapStreamId: SOURCE_STREAM,
+            gapFirstSeq: 1n,
+          })
+        );
+      }
+      stored.push(await storeLoss(user, lost));
+      return stored;
+    }
+
+    /** Stores in `user`'s mailbox the marker of the lost registration of context `lost`. */
+    function storeLoss(user: NativeSessionUser, lost: string): Promise<number> {
+      return storeFanoutMarker(harness, {
+        kind: "context_unknown",
+        mailboxSubject: sessionMailboxSubject(user.sid, user.ctx),
+        gapContext: lost,
+        gapLoss: LOSS,
+      });
+    }
+
+    /** The reports of `storeEachKind`'s markers, at `stored` of `user`'s mailbox, that session
+     *  `sid`'s host is given. */
+    async function kindReports(
+      sid: string,
+      user: NativeSessionUser,
+      lost: string,
+      stored: readonly number[]
+    ) {
+      const mailboxStreamId = await cluster.mailboxStreamId();
+      return stored.map((seq, index) =>
+        expect.objectContaining(
+          index === 3
+            ? {
+                session: sid,
+                mailbox: "context",
+                kind: "context_unknown",
+                ctx: lost,
+                recordKey: contextRecordKey(lost, gapLossRecordKey(LOSS)),
+              }
+            : {
+                session: sid,
+                mailbox: "session",
+                kind: ["retention", "repository_withheld", "stream_replaced"][index],
+                subject: sessionMailboxSubject(user.sid, user.ctx),
+                mailboxStreamId,
+                firstSeq: BigInt(seq),
+              }
+        )
+      );
+    }
+
+    /** The earlier context of a change, activated and stopped, on `directory`. */
+    async function leftBehind(earlier: NativeSessionUser, directory: string): Promise<void> {
+      const first = await begin(earlier, directory, { token: TOKEN });
+      await activated(earlier, first.clock);
+      await stopAll();
+    }
+
+    const { ctx: STRANGER } = contextOf({ ...TOKEN, projects: ["GONE"] }, KINDS.now.sid);
+
+    test("after a change of access the host is told once of an unread gap marker of each kind in the earlier context's mailbox, read_seq passes each with outcome gap, and nothing else of the position moves: not the stream identity, the registration, mailbox_seq or the source; the copy behind them comes after them", async () => {
+      const { earlier, now } = KINDS;
+      const directory = hostDirectory();
+      await leftBehind(earlier, directory);
+      const stored = await storeEachKind(earlier, STRANGER);
+      const copy = await store(earlier, "behind the markers", 5);
+      const watch = await watchPosition(harness, now);
+      try {
+        const { host, clock } = await begin(now, directory);
+        const activation = await activated(now, clock);
+        expect(host.reports()).toEqual(await kindReports(now.sid, earlier, STRANGER, stored));
+        expect(shown(host, now.sid)).toEqual([copy.digest]);
+        const events = host.events().filter((event) => event.step === "called");
+        expect(events.at(-1)?.key).toBe(copy.digest);
+        const passed = watch.writes.filter((write) => write.outcome === "gap");
+        expect(passed.map((write) => write.read_seq)).toEqual(stored);
+        for (const write of passed) {
+          expect(write).toMatchObject({
+            mailbox_stream_id: activation.mailbox_stream_id,
+            registration_seq: activation.registration_seq,
+            registration_stream: activation.registration_stream,
+            mailbox_seq: 0,
+            source_stream_id: "",
+            source_seq: 0,
+          } satisfies Partial<EnvoyNativePosition>);
+        }
+        expect(commits(now)).toBe(1);
+      } finally {
+        watch.stop();
+      }
+    });
+
+    test("after a change of access, more gap markers in the earlier context's mailbox than a merged page holds are each told once and passed, the earlier context's position record does not change, and the copy on the next page comes", async () => {
+      const { earlier, now } = PAGE;
+      const directory = hostDirectory();
+      await leftBehind(earlier, directory);
+      const markers: number[] = [];
+      while (markers.length * 400 <= 2 * PAGE_BYTES) {
+        markers.push(await storeGap(earlier, markers.length + 1));
+      }
+      const copy = await store(earlier, "on the next page", 1);
+      const before = await readPosition(harness, earlier);
+      const { host, clock } = await begin(now, directory);
+      await until("the copy on the next page", () => shown(host, now.sid).includes(copy.digest));
+      await activated(now, clock);
+      expect(gapsOf(host).map((report) => Number("firstSeq" in report && report.firstSeq))).toEqual(
+        markers
+      );
+      const read = cursors(now);
+      expect(read.length).toBeGreaterThan(2);
+      expect(new Set(read).size).toBe(read.length);
+      expect(await readPosition(harness, earlier)).toEqual(before as NonNullable<typeof before>);
+    });
+
+    test("after a change of access the host first answers wait to a marker of the earlier context's mailbox: read_seq does not pass it, the host is asked again, and after applied the copy behind it comes", async () => {
+      const { earlier, now } = WAITED;
+      const directory = hostDirectory();
+      await leftBehind(earlier, directory);
+      const marker = await storeGap(earlier, 1);
+      const copy = await store(earlier, "behind the marker", 1);
+      const { host, clock } = await begin(now, directory, {
+        prepare: (stand) => stand.answerReports(["wait"]),
+      });
+      const retry = await until("the host's retry armed", () =>
+        clock.pending().find((timer) => timer.ms === periods.hostRetryMs)
+      );
+      await requestsAnswered(clock, periods);
+      expect((await readPosition(harness, now))?.position.read_seq).toBeLessThan(marker);
+      expect(shown(host, now.sid)).toEqual([]);
+      clock.advance(retry.dueAt - clock.now());
+      await until("the copy behind the marker", () => shown(host, now.sid).includes(copy.digest));
+      await activated(now, clock);
+      expect(host.reports()).toHaveLength(2);
+    });
+
+    for (const { answer, earlier, now } of ITSELF) {
+      test(`a context_unknown marker in the earlier context's mailbox that names the reading context itself holds the copy behind it until a tail check is answered (${answer}): ${answer === "registered" ? "the context goes on with no new registration" : "the host is told of the challenge, the context registers again, and the copy comes once"}`, async () => {
+        const directory = hostDirectory();
+        await leftBehind(earlier, directory);
+        const marker = await storeLoss(earlier, now.ctx);
+        const copy = await store(earlier, "behind the marker", 1);
+        const gate = connectionGate();
+        let armed = true;
+        const { host, clock } = await begin(now, directory, {
+          gate,
+          handed: (stand) => ({
+            ...stand,
+            async reportGap(gap) {
+              if (armed) {
+                armed = false;
+                if (answer === "challenged") await loseHead(harness, now, "kept");
+                gate.hold("tail");
+              }
+              return stand.reportGap(gap);
+            },
+          }),
+        });
+        await until("the tail check behind the marker", () => gate.held("tail").length === 1);
+        expect(called(host, now.sid)).toEqual([]);
+        expect(host.reports()).toHaveLength(1);
+        gate.release("tail");
+        await until("the copy", () => shown(host, now.sid).includes(copy.digest));
+        await activated(now, clock);
+        expect(called(host, now.sid)).toEqual([copy.digest]);
+        expect((await readPosition(harness, now))?.position.read_seq).toBeGreaterThan(marker);
+        if (answer === "registered") {
+          expect(commits(now)).toBe(1);
+          expect(host.reports()).toHaveLength(1);
+        } else {
+          expect(commits(now)).toBe(2);
+          const key = `context ${now.ctx} ${gapLossRecordKey(LOSS)}`;
+          expect(answered(host, now.sid, key)).toEqual(["applied", "already-applied"]);
+          expect(
+            host
+              .reports()
+              .filter((report) => report.kind === "context_unknown" && report.recordKey !== key)
+          ).toHaveLength(1);
+        }
+      });
+    }
+
+    for (const { run, user, ended } of SUCCEEDED) {
+      test(`a successor is told of each unread gap marker of the session it follows, of every kind, and its progress passes a marker only after the host's answer, while its own mail goes on (${run})`, async () => {
+        const { host, clock } = await begin(user, hostDirectory());
+        await activated(user, clock);
+        const stored = await storeEachKind(ended, user.ctx);
+        const copy =
+          run === "no copy follows" ? undefined : await store(ended, "behind the markers", 5);
+        const row: ChainRow = {
+          Successor: user.sid,
+          Predecessor: ended.sid,
+          EffectiveEnd: new Date(Date.now() + HOUR_MS).toISOString(),
+          State: "gone",
+        };
+        await service.chains.set(user.sid, [row]);
+        if (run === "the host waits") host.answerReports(["wait"]);
+        const beat = () => {
+          const due = clock.pending().find((timer) => timer.ms === periods.heartbeatMs);
+          if (due === undefined) throw new Error("no heartbeat is armed");
+          clock.advance(due.dueAt - clock.now());
+        };
+        // A quiet heartbeat's tail check may move the watermark's time alone.
+        const place = async () => {
+          const read = await readPosition(harness, user);
+          const { accounted_at: _at, outcome: _outcome, ...kept } = read?.position ?? {};
+          return kept;
+        };
+        const before = await place();
+        beat();
+        if (run === "the host waits") {
+          const retry = await until("the host's retry armed", () =>
+            clock.pending().find((timer) => timer.ms === periods.hostRetryMs)
+          );
+          await requestsAnswered(clock, periods);
+          const kept = await predecessorProgressOf(harness, user, ended.sid);
+          expect(kept?.progress.progress ?? 0).toBeLessThan(stored[0] ?? 0);
+          clock.advance(retry.dueAt - clock.now());
+        }
+        const reports = await kindReports(user.sid, ended, user.ctx, stored);
+        const waited = run === "the host waits" ? [reports[0]] : [];
+        await until("each marker told", () => host.reports().length === waited.length + 4);
+        expect(host.reports()).toEqual([...waited, ...reports]);
+        await until("the copy behind them", () =>
+          copy === undefined ? true : shown(host, user.sid).includes(copy.digest)
+        );
+        await requestsAnswered(clock, periods);
+        const tails = service.requestsOf("tail", user).length;
+        expect(await place()).toEqual(before);
+        const own = await store(user, "the successor's own mail", 9);
+        await until("the successor's own mail", () => shown(host, user.sid).includes(own.digest));
+        expect(service.requestsOf("tail", user)).toHaveLength(tails);
+        beat();
+        await until("the progress past them", async () => {
+          const kept = await predecessorProgressOf(harness, user, ended.sid);
+          return kept?.progress.progress === (copy?.seq ?? stored[3]);
+        });
       });
     }
   }
