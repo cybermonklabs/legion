@@ -103,9 +103,9 @@ const releaseOneSweep = 2 * time.Second
 
 // releaseOneSend is one send that reached the listener stand-in and was answered: which build's
 // front it came through, its idempotency key, the session it named (or the role it was published
-// to), whether the stand-in answered it as a repeat of a key it had answered for that recipient,
-// whether it kept it for a role's later holder, the frame it carried, and the message id it was
-// published to the stream under.
+// to), whether the stand-in answered it as a repeat of a message id it had answered for that
+// recipient, whether it kept it for a role's later holder, the frame it carried, and the message id
+// it was published to the stream under.
 type releaseOneSend struct {
 	sender    string
 	key       string
@@ -135,21 +135,22 @@ type releaseOneArrival struct {
 
 // releaseOneListener is the Envoy listener both builds deliver through (ENVOY_URL), one front per
 // build (env), on one record. It knows every session it is asked about as live, but those a row
-// marks gone (setGone), holds each role a row names for the holder it names (setRole; a role with
-// no holder is unclaimed), answers the registry read, the live list, the role lookup, the successor
-// lookup (nobody replaced anybody), the send and the role publish, and records every send it
-// answers. A send whose key and recipient it has answered before is answered and recorded as a
-// duplicate, as the real listener answers a repeat inside contracts.DeliveryDuplicateWindow. A send
-// for a role with no live holder, and a role publish with none, is kept for the role's next holder
-// (202). Every answered send is also published onto the session's subject of the NATS stream where
-// the stand-in was given a connection, under the listener's keyed-send message id, so a row reads
-// the frames there as a session's host does; a row counts publishes from the record, since the
-// stream's duplicate window hides a repeat from the host. Every role publish it answers is also
-// published on the topic it names over that connection's core NATS, as the envelope the listener's
-// publish route mints, so a row's core subscriber to a role's topic counts each publish, a repeat
-// under one key included. While a hold stands (hold) no matching send is answered, and a held send
-// whose caller goes away is never answered and never recorded: a send a killed process made is one
-// no session took.
+// marks gone (setGone) or stopped (setStopped), holds each role a row names for the holder it names
+// (setRole; a role with no holder is unclaimed), answers the registry read, the live list, the role
+// lookup, the successor lookup (nobody replaced anybody), the send and the role publish, and records
+// every send it answers. A send whose message id and recipient it has answered before is answered
+// and recorded as a duplicate, as the real listener answers a repeat inside
+// contracts.DeliveryDuplicateWindow: the id is one for each key, or for each identity that a
+// comment's send takes from its marks (releaseOneSendIdentity). A send for a role with no live
+// holder, and a role publish with none, is kept for the role's next holder (202). Every answered
+// send is also published onto the session's subject of the NATS stream where the stand-in was given
+// a connection, under the listener's keyed-send message id, so a row reads the frames there as a
+// session's host does; a row counts publishes from the record, since the stream's duplicate window
+// hides a repeat from the host. Every role publish it answers is also published on the topic it
+// names over that connection's core NATS, as the envelope the listener's publish route mints, so a
+// row's core subscriber to a role's topic counts each publish, a repeat under one key included.
+// While a hold stands (hold) no matching send is answered, and a held send whose caller goes away is
+// never answered and never recorded: a send a killed process made is one no session took.
 type releaseOneListener struct {
 	js     natsgo.JetStreamContext
 	core   *natsgo.Conn
@@ -157,10 +158,12 @@ type releaseOneListener struct {
 
 	mu       sync.Mutex
 	gone     map[string]bool
+	stopped  map[string]bool
 	roles    map[string]string
 	answered []releaseOneSend
 	holds    []*releaseOneHold
 	failing  []*releaseOneHold
+	refusing []*releaseOneHold
 	// arrivals is every send that reached the stand-in, in order, and arrival is closed and
 	// replaced at each one, so a wait for one send never takes another off the record.
 	arrivals []releaseOneArrival
@@ -181,7 +184,7 @@ func startReleaseOneListener(t *testing.T, conn *natsgo.Conn, senders ...string)
 	t.Helper()
 	l := &releaseOneListener{
 		core: conn, fronts: map[string]string{}, arrival: make(chan struct{}),
-		gone: map[string]bool{}, roles: map[string]string{},
+		gone: map[string]bool{}, stopped: map[string]bool{}, roles: map[string]string{},
 	}
 	if conn != nil {
 		js, err := conn.JetStream()
@@ -228,6 +231,14 @@ func (l *releaseOneListener) setGone(session string, gone bool) {
 	l.gone[session] = gone
 }
 
+// setStopped has the stand-in know session as stopped (true), whose sends the stream keeps until its
+// host comes back, or as live (false) from now on.
+func (l *releaseOneListener) setStopped(session string, stopped bool) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.stopped[session] = stopped
+}
+
 // failSends has every send matches takes answered 503 "service starting" from now on, as a
 // listener behind its starting gate answers, which the sender takes as a try to make again later,
 // until the returned function is called.
@@ -237,6 +248,17 @@ func (l *releaseOneListener) failSends(matches func(sender, key string) bool) (s
 	l.failing = append(l.failing, failing)
 	l.mu.Unlock()
 	return failing.Release
+}
+
+// refuseSends has every send matches takes answered 400 from now on, before it is stored or
+// recorded, which the sender takes as final and settles failed, until the returned function is
+// called.
+func (l *releaseOneListener) refuseSends(matches func(sender, key string) bool) (stop func()) {
+	refusing := &releaseOneHold{matches: matches, release: make(chan struct{})}
+	l.mu.Lock()
+	l.refusing = append(l.refusing, refusing)
+	l.mu.Unlock()
+	return refusing.Release
 }
 
 // hold keeps every send matches takes unanswered from now on until the hold is released.
@@ -374,9 +396,14 @@ func (l *releaseOneListener) serve(sender string, w http.ResponseWriter, r *http
 		if !l.await(sender, send.IdempotencyKey, r) {
 			return
 		}
-		if l.isFailing(sender, send.IdempotencyKey) {
+		if l.stands(&l.failing, sender, send.IdempotencyKey) {
 			w.WriteHeader(http.StatusServiceUnavailable)
 			_ = json.NewEncoder(w).Encode(map[string]string{"error": "service starting"})
+			return
+		}
+		if l.stands(&l.refusing, sender, send.IdempotencyKey) {
+			w.WriteHeader(http.StatusBadRequest)
+			_ = json.NewEncoder(w).Encode(map[string]string{"error": releaseOneRefusal})
 			return
 		}
 		if l.isGone(send.TargetSession) {
@@ -414,7 +441,7 @@ func (l *releaseOneListener) serve(sender string, w http.ResponseWriter, r *http
 	}
 }
 
-// record is the registry's record of a live session that takes every mode.
+// record is the registry's record of a session, live unless a row stopped it, that takes every mode.
 func (l *releaseOneListener) record(session string) map[string]any {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -425,8 +452,12 @@ func (l *releaseOneListener) record(session string) map[string]any {
 		}
 	}
 	slices.Sort(roles)
+	state := "live"
+	if l.stopped[session] {
+		state = "stopped"
+	}
 	return map[string]any{
-		"session_id": session, "title": session, "state": "live", "machine_id": "m1", "host": "m1",
+		"session_id": session, "title": session, "state": state, "machine_id": "m1", "host": "m1",
 		"roles": append([]string{}, roles...), "capabilities": []string{"btw", "aside", "steer"},
 	}
 }
@@ -437,18 +468,37 @@ func (l *releaseOneListener) isGone(session string) bool {
 	return l.gone[session]
 }
 
-// isFailing reports whether a failSends that still stands takes sender's send under key.
-func (l *releaseOneListener) isFailing(sender, key string) bool {
+// releaseOneRefusal is the error a refused send is answered with (refuseSends).
+const releaseOneRefusal = "the listener stand-in refused the send"
+
+// stands reports whether one of holds that still stands takes sender's send under key.
+func (l *releaseOneListener) stands(holds *[]*releaseOneHold, sender, key string) bool {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	return slices.ContainsFunc(l.failing, func(failing *releaseOneHold) bool {
+	return slices.ContainsFunc(*holds, func(hold *releaseOneHold) bool {
 		select {
-		case <-failing.release:
+		case <-hold.release:
 			return false
 		default:
-			return failing.matches(sender, key)
+			return hold.matches(sender, key)
 		}
 	})
+}
+
+// releaseOneSendIdentity is what the stream tells a send under dedupeKey carrying payload apart by:
+// the key, or for a comment's send that carries the marks of its event, the identity they give it
+// (bus.CommentSendMsgID), which refuses marks that do not agree.
+func releaseOneSendIdentity(dedupeKey string, payload *string) (string, error) {
+	if payload == nil {
+		return dedupeKey, nil
+	}
+	var frame struct {
+		Delivery contracts.DispatchCommentDelivery `json:"delivery"`
+	}
+	if err := json.Unmarshal([]byte(*payload), &frame); err != nil {
+		return "", fmt.Errorf("decode the delivery part of the send under %s: %w", dedupeKey, err)
+	}
+	return bus.CommentSendMsgID(dedupeKey, frame.Delivery)
 }
 
 func (l *releaseOneListener) holder(role string) string {
@@ -494,10 +544,16 @@ func (l *releaseOneListener) answerSend(w http.ResponseWriter, sender string, bo
 	item := contracts.AgentSendEnvelope(session, body.IdempotencyKey, contracts.Message{
 		Source: body.Source, SourceSession: body.SourceSession, Text: body.Message, Payload: body.Payload,
 	})
-	msgID := bus.ForwardMsgID(item.DedupeKey, item.Topic)
+	identity, err := releaseOneSendIdentity(item.DedupeKey, body.Payload)
+	if err != nil {
+		w.WriteHeader(http.StatusBadRequest)
+		_ = json.NewEncoder(w).Encode(map[string]string{"error": err.Error()})
+		return
+	}
+	msgID := bus.ForwardMsgID(identity, item.Topic)
 	l.mu.Lock()
 	duplicate := slices.ContainsFunc(l.answered, func(prior releaseOneSend) bool {
-		return prior.key == body.IdempotencyKey && prior.target == session && !prior.kept
+		return prior.msgID == msgID && prior.target == session && !prior.kept
 	})
 	send := releaseOneSend{sender: sender, key: body.IdempotencyKey, target: session, role: role, duplicate: duplicate, msgID: msgID, at: time.Now()}
 	if body.Payload != nil {
@@ -505,6 +561,10 @@ func (l *releaseOneListener) answerSend(w http.ResponseWriter, sender string, bo
 	}
 	l.answered = append(l.answered, send)
 	envelope := fmt.Sprintf("release-one-envelope-%d", len(l.answered))
+	state := "connected"
+	if l.stopped[session] {
+		state = "stopped"
+	}
 	l.mu.Unlock()
 	if l.js != nil {
 		if data, err := json.Marshal(item); err == nil {
@@ -514,7 +574,7 @@ func (l *releaseOneListener) answerSend(w http.ResponseWriter, sender string, bo
 		}
 	}
 	_ = json.NewEncoder(w).Encode(map[string]any{
-		"event_id": envelope, "recipient": session, "state": "connected", "duplicate": duplicate,
+		"event_id": envelope, "recipient": session, "state": state, "duplicate": duplicate,
 	})
 }
 

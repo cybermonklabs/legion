@@ -1349,6 +1349,16 @@ RELEASE_ONE_TWOBUILD = [
     "TestTheTextsArmBesideTheBasesIndexOfAMovedPostOnItsTwinsPass",
     "TestTheTextsArmBesideTheBasesIndexOfAMovedPostOnItsMessagesReindex",
     "TestTheTextsArmBesideTheBasesIndexOfAMovedPostOnItsTwinsReindex",
+    "TestTheKeyFormsReadTheSameOnBothBuilds",
+    "TestTheKeyFormsReadTheSameOnBothBuildsWhereARetryTakesAnAttemptOver",
+    "TestTheBaseRetriesUnderAPostsKeyForm",
+    "TestTheBaseRetriesUnderAPostsKeyFormWhileItHoldsTheRelay",
+    "TestTheBaseTakesUpAttemptNumbersAtTheArmWithoutARestart",
+    "TestBothBuildsReserveAttemptNumbersOfOnePostApart",
+    "TestTheBasesAttemptsKeepTheirNumbersWhileTheCopyIsPaused",
+    "TestANewMentionsFirstAttemptIsItsEventsToSend",
+    "TestAnImportedPostReadsTheSameAtEachCutOnBothBuilds",
+    "TestABaseRetryOfAMirroredReplyReadsTheSameAtEachCut",
 ]
 
 _RELEASE_ONE_TWOBUILD_PARTS = {
