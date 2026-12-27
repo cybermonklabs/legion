@@ -176,16 +176,14 @@ export function refreshOwnerArtifacts(
     ]).then(() => undefined);
   }
   if ("project" in owner) {
-    return Promise.all([
-      refreshProjectDocuments(queryClient, owner.project, write),
-      queryClient.invalidateQueries({
-        predicate: ({ queryKey }) =>
-          queryKey[0] === "project" &&
-          queryKey[1] === owner.project &&
-          queryKey[2] === "artifacts" &&
-          queryKey[3] !== "own",
-      }),
-    ]).then(() => undefined);
+    refreshProjectDocuments(queryClient, owner.project, write);
+    return queryClient.invalidateQueries({
+      predicate: ({ queryKey }) =>
+        queryKey[0] === "project" &&
+        queryKey[1] === owner.project &&
+        queryKey[2] === "artifacts" &&
+        queryKey[3] !== "own",
+    });
   }
   return queryClient.invalidateQueries({ queryKey: ["agent-artifacts", owner.session] });
 }

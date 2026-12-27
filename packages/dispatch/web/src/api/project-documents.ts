@@ -1,7 +1,8 @@
 import type { ArtifactPage } from "@legion/contracts/dispatch-api-v2";
-import { infiniteQueryOptions, type QueryClient } from "@tanstack/react-query";
+import { infiniteQueryOptions, type Query, type QueryClient } from "@tanstack/react-query";
 
 import { api } from "./client";
+import { type RefreshTarget, refreshQueries } from "./query-refresh";
 
 export const PROJECT_DOCUMENT_PAGE_ROWS = 50;
 
@@ -44,7 +45,8 @@ export function projectDocumentsQuery(project: string) {
 // and by that answer. Neither a clock nor the page the reader holds can tell one write told
 // twice from two real writes: this list is OLDEST FIRST, so a new document is on the last page,
 // never page one. The skip is decided by the write's own identity, which both tellers carry --
-// the artifact and the version number -- and only a read that COMPLETED SUCCESSFULLY records it.
+// the artifact and the version number -- and only a read of the list that LANDED after the
+// write's trim carries it.
 export interface DocumentWrite {
   readonly artifact: string;
   readonly version?: number;
@@ -60,86 +62,114 @@ function writeMark(write: DocumentWrite | undefined): string | undefined {
 
 const REMEMBERED_WRITES = 32;
 
-interface RefreshRecord {
-  /** Writes a read has already carried to the reader, newest last. */
-  readonly done: string[];
-  /** A read asked for and not yet settled, by the write that asked for it. */
-  readonly running: Map<string, Promise<void>>;
+interface ListReads {
+  /** Full reads of the list begun so far; each read's number is its place in this count. */
+  begun: number;
+  /** The number of the last full read that landed. */
+  landed: number;
+  /** The full read out now, and the data count it started from. */
+  out: { readonly read: number; readonly from: number } | undefined;
+  /** For each write the reader was told of, how many full reads had begun at its trim. */
+  readonly trims: Map<string, number>;
 }
 
-// The record belongs to the cache that holds the rows, so it dies with that cache: a different
-// account, or a cache thrown away and rebuilt, remembers nothing of this one's reads.
-const refreshRecords = new WeakMap<QueryClient, Map<string, RefreshRecord>>();
+// Counted from the cache's own actions, per cache, so another account or a rebuilt cache knows
+// none of this one's reads. A next page's read is not a read of the list the reader holds, and a
+// cache write (a manual success, such as the trim below) is no read at all.
+const listReads = new WeakMap<QueryClient, Map<string, ListReads>>();
 
-function recordOf(queryClient: QueryClient, project: string): RefreshRecord {
-  let perProject = refreshRecords.get(queryClient);
-  if (perProject === undefined) {
-    perProject = new Map();
-    refreshRecords.set(queryClient, perProject);
+function readsOf(queryClient: QueryClient, hash: string): ListReads {
+  let lists = listReads.get(queryClient);
+  if (lists === undefined) {
+    const kept = new Map<string, ListReads>();
+    lists = kept;
+    listReads.set(queryClient, kept);
+    queryClient.getQueryCache().subscribe((event) => {
+      if (event.type !== "updated") return;
+      const reads = kept.get(event.query.queryHash);
+      if (reads === undefined) return;
+      const { action } = event;
+      if (action.type === "fetch") {
+        reads.out =
+          action.meta?.fetchMore === undefined
+            ? { from: event.query.state.dataUpdateCount, read: ++reads.begun }
+            : undefined;
+      } else if (action.type === "success" && action.manual !== true) {
+        if (reads.out !== undefined) reads.landed = reads.out.read;
+        reads.out = undefined;
+      } else if (action.type === "error" || action.type === "setState") {
+        // A read that failed, or one cancelled with its state put back, landed nothing.
+        reads.out = undefined;
+      }
+    });
   }
-  let record = perProject.get(project);
-  if (record === undefined) {
-    record = { done: [], running: new Map() };
-    perProject.set(project, record);
+  let reads = lists.get(hash);
+  if (reads === undefined) {
+    reads = { begun: 0, landed: 0, out: undefined, trims: new Map() };
+    lists.set(hash, reads);
   }
-  return record;
+  return reads;
+}
+
+// The last full read that landed. The scheduler can judge a check inside the notification of the
+// success that settles a read, before the count above has seen it: that read landed when the
+// query now holds a success from a later data count than the read started from. A read cancelled
+// with its state reverted holds the count it started from, so it never passes.
+function lastLanded(reads: ListReads, query: Query): number {
+  const { out } = reads;
+  const { dataUpdateCount, fetchStatus, status } = query.state;
+  return out !== undefined && fetchStatus === "idle" && status === "success" && dataUpdateCount > out.from
+    ? out.read
+    : reads.landed;
+}
+
+function trimToFirstPage(queryClient: QueryClient, project: string): void {
+  queryClient.setQueryData(
+    projectDocumentsKey(project),
+    (kept: { pages: readonly unknown[]; pageParams: readonly unknown[] } | undefined) =>
+      kept === undefined
+        ? kept
+        : { pageParams: kept.pageParams.slice(0, 1), pages: kept.pages.slice(0, 1) }
+  );
+}
+
+// The document list's refresh, for both tellers. The scheduler judges it at once when no read of
+// the list is out, else when the read out settles, so the trim never races a page that is still
+// arriving. Its read then comes under the scheduler's rules: none while the page is hidden, none
+// sooner than a second after the last, none that cancels a read, and none for a list that nothing
+// renders, which reads on its own when it is shown again.
+export function projectDocumentsTarget(project: string, write?: DocumentWrite): RefreshTarget {
+  const mark = writeMark(write);
+  return {
+    exact: true,
+    queryKey: projectDocumentsKey(project),
+    when: (_data, query, client) => {
+      if (client === undefined) return false;
+      const reads = readsOf(client, query.queryHash);
+      if (mark !== undefined) {
+        const trimmed = reads.trims.get(mark);
+        if (trimmed !== undefined && lastLanded(reads, query) > trimmed) return false;
+      }
+      trimToFirstPage(client, project);
+      if (mark !== undefined) {
+        reads.trims.delete(mark);
+        reads.trims.set(mark, reads.begun);
+        if (reads.trims.size > REMEMBERED_WRITES) {
+          const oldest = reads.trims.keys().next().value;
+          if (oldest !== undefined) reads.trims.delete(oldest);
+        }
+      }
+      return true;
+    },
+  };
 }
 
 export function refreshProjectDocuments(
   queryClient: QueryClient,
   project: string,
   write?: DocumentWrite
-): Promise<void> {
-  const mark = writeMark(write);
-  const record = recordOf(queryClient, project);
-  if (mark !== undefined) {
-    // A read that already carried this write to the reader answers this teller too.
-    if (record.done.includes(mark)) return Promise.resolve();
-    // The same write asked for twice before its read settles waits for that read, rather than
-    // asking again. A DIFFERENT write never waits here: its own read is queued below.
-    const running = record.running.get(mark);
-    if (running !== undefined) return running;
-  }
-  const key = projectDocumentsKey(project);
-  // The proof that this write was carried is the IDENTITY of a fetch that ran for this exact
-  // query and resolved well. A timestamp cannot prove it: setQueryData advances the same clock
-  // and two operations can share a millisecond. A manual success -- which is what the trim
-  // below and any other cache write produce -- is not a fetch and never counts.
-  const cache = queryClient.getQueryCache();
-  let fetched = false;
-  let fetchRan = false;
-  const watching = cache.subscribe((event) => {
-    if (event.query.queryHash !== JSON.stringify(key)) return;
-    const action = (event as { action?: { type?: string; manual?: boolean } }).action;
-    if (action?.type === "fetch") {
-      fetchRan = true;
-      return;
-    }
-    if (action?.type === "success" && action.manual !== true && fetchRan) fetched = true;
-    if (action?.type === "error") fetchRan = false;
-  });
-  queryClient.setQueryData(
-    key,
-    (kept: { pages: readonly unknown[]; pageParams: readonly unknown[] } | undefined) =>
-      kept === undefined
-        ? kept
-        : { pageParams: kept.pageParams.slice(0, 1), pages: kept.pages.slice(0, 1) }
-  );
-  const done = queryClient
-    .invalidateQueries({ queryKey: key })
-    .then(() => {
-      watching();
-      if (mark !== undefined && fetched && !record.done.includes(mark)) {
-        record.done.push(mark);
-        if (record.done.length > REMEMBERED_WRITES) record.done.shift();
-      }
-    })
-    .finally(() => {
-      watching();
-      if (mark !== undefined) record.running.delete(mark);
-    });
-  if (mark !== undefined) record.running.set(mark, done);
-  return done;
+): void {
+  refreshQueries(queryClient, [projectDocumentsTarget(project, write)]);
 }
 
 export async function projectArtifactHolding(

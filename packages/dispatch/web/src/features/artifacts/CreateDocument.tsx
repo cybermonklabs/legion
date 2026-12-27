@@ -84,7 +84,11 @@ function useDocumentCreate({
     onSettled: () => submitGuard.release(),
     onSuccess: (made) => {
       setCreating(false);
-      void refreshOwnerArtifacts(queryClient, owner);
+      void refreshOwnerArtifacts(
+        queryClient,
+        owner,
+        made === null ? undefined : { artifact: made.artifact.id, version: made.version.number }
+      );
       if (made === null) return;
       navigate(documentPath(owner, made.artifact.slug));
     },
