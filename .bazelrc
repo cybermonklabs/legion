@@ -26,11 +26,11 @@ build:ci-test-env --test_env=GOPATH
 build:ci-test-env --test_env=GOPROXY
 build:ci-test-env --test_env=GOROOT
 build:ci-test-env --test_env=LEGION_BASE_REQUIRED=1
-build:ci --incompatible_strict_action_env
 test --config=test-env
 test --run_under=//bazel/sh:test_path
 test --test_output=errors
 
+build:ci --incompatible_strict_action_env
 build:ci --verbose_failures
 build:ci --lockfile_mode=error
 build:ci --rewind_lost_inputs
