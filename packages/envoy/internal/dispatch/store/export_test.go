@@ -6,6 +6,7 @@ package store
 
 // The helpers this package's own tests migrate a database with.
 var (
+	OpenTestStore      = openTestStore
 	OpenEmptyTestStore = openEmptyTestStore
 	MigrateThrough     = migrateThrough
 )
