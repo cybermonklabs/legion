@@ -76,8 +76,8 @@ Before clients, builds or directory creation, the proof clears `PGHOSTADDR`, `PG
 A `service` key is refused even when empty, and these psql-backed paths also refuse any `sslpassword` key.
 Refusals identify the input and reason without printing connection-string values.
 
-`psql_env` moves the password forms that `pg-url.sh`'s splitter recognizes into `PGPASSWORD`.
-A libpq-accepted spelling such as the raw query key `password ` is not recognized by that splitter and remains in psql's URL argument.
+`psql_env` moves the URL's password into `PGPASSWORD` with `pg-url.sh`'s splitter.
+The splitter reads a query key as libpq does, with percent escapes decoded and the spaces around it dropped, so `password ` is the password too.
 Python receives the DSN in its environment for the database URL rewrite.
 The manual proof serializes libpq's validated settings back into a PostgreSQL URI, replacing only the database and application-name marker, and checks the result with libpq.
 The proof writes Dispatch's URL into a private Compose env file, protecting literal dollars from Compose interpolation.

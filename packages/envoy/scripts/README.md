@@ -489,7 +489,7 @@ Its database input is the last `--database-url VALUE` or `--database-url=VALUE` 
 Prefer an environment variable when the URL holds a password; a caller's CLI arguments are visible in the process list.
 Before creating a work directory or starting a client or build, the script clears `PGHOSTADDR`, `PGSERVICE` and `PGSERVICEFILE` and checks the effective URL with the shared libpq loopback guard.
 It refuses any `service` or `sslpassword` key, including an empty or percent-encoded key, without printing connection-string values.
-`pg_url_run` (`lib/pg-url.sh`) moves only the password forms its URL splitter recognizes into `PGPASSWORD`; a libpq-accepted spelling such as the raw query key `password ` remains in psql's URL argument.
+`pg_url_run` (`lib/pg-url.sh`) moves the URL's password into `PGPASSWORD`, and reads a query key as libpq does, with percent escapes decoded and the spaces around it dropped, so `password ` is the password too.
 The SSL-key passphrase is refused because the splitter would leave it in psql's arguments.
 
 Dispatch's migrations need `vector` and `btree_gin`.

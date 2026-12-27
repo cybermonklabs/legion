@@ -574,84 +574,6 @@ describe("safe_url", () => {
     });
   });
 
-  test("safe_url removes passwords without changing accepted nonsecret fields", () => {
-    const password = `${fixtureSecret("postgres")}+canary`;
-    const encodedPassword = encodeURIComponent(password);
-    for (const [url, preserved] of [
-      [`postgres://u:${password}@h:1/d`, "postgres://u@h:1/d"],
-      ["postgres://u@h:1/d", "postgres://u@h:1/d"],
-      [
-        `postgres://u:${password}?@127.0.0.1:5433/legion_test`,
-        "postgres://u@127.0.0.1:5433/legion_test",
-      ],
-      [
-        `postgres://u@127.0.0.1:5433/d?sslmode=disable&password=${encodedPassword}&application_name=x`,
-        "postgres://u@127.0.0.1:5433/d?sslmode=disable&application_name=x",
-      ],
-      [
-        `postgres://u:${password}@127.0.0.1:5433/d?password=${encodedPassword}&sslmode=disable`,
-        "postgres://u@127.0.0.1:5433/d?sslmode=disable",
-      ],
-      [
-        `postgres://u@127.0.0.1:5433/d?%70assword=${encodedPassword}&sslmode=disable`,
-        "postgres://u@127.0.0.1:5433/d?sslmode=disable",
-      ],
-      [
-        `postgresql://u%40name:${encodedPassword}@[::1]:5433/d%2Fname?sslmode=require&password=${encodedPassword}&application_name=rig%20test&connect_timeout=5`,
-        "postgresql://u%40name@[::1]:5433/d%2Fname?sslmode=require&application_name=rig%20test&connect_timeout=5",
-      ],
-      [
-        `postgres://127.0.0.1:5433/d?password=${encodedPassword}/a&application_name=x@other.example`,
-        "postgres://127.0.0.1:5433/d?application_name=x@other.example",
-      ],
-      [
-        `postgres://u?name:${encodedPassword}@127.0.0.1:5433/d`,
-        "postgres://u?name@127.0.0.1:5433/d",
-      ],
-    ]) {
-      const { code, stdout, stderr } = bash(
-        `. ${JSON.stringify(pgUrl)}\n${fn("safe_url")}\nsafe_url "$1"`,
-        [url]
-      );
-      expect(code).toBe(0);
-      expect(stdout).toBe(`${preserved}\n`);
-      expect(stderr).toBe("");
-      for (const output of [stdout, stderr]) {
-        expect(output).not.toContain(password);
-        expect(output).not.toContain(encodedPassword);
-      }
-    }
-  });
-
-  test("safe_url prints neither a usable URL nor secrets when the splitter refuses", () => {
-    for (const urlWith of [
-      (secret: string) => `postgres://u:${secret}@localhost:5432@10.1.2.3/db`,
-      (secret: string) => `postgresql://u@127.0.0.1:5433/d?sslpassword=${secret}`,
-      (secret: string) => `postgresql://u@127.0.0.1:5433/d?%73slpassword=${secret}`,
-      (secret: string) => `postgres://127.0.0.1?user=u&password=${secret}@evil.example/d`,
-      (secret: string) =>
-        `postgres://127.0.0.1?password=${secret}/a&application_name=x@other.example`,
-      (secret: string) =>
-        `postgres://127.0.0.1? password =${secret}/a&application_name=x@other.example`,
-      (secret: string) => `postgres://u:${secret}@127.0.0.1/d?service=fixture`,
-      (secret: string) => `postgres://127.0.0.1/d?%73ervice=&password=${secret}`,
-    ]) {
-      const password = `${fixtureSecret("refused")}+canary`;
-      const encodedPassword = encodeURIComponent(password);
-      const { code, stdout, stderr } = bash(
-        `. ${JSON.stringify(pgUrl)}\n${fn("safe_url")}\nsafe_url "$1"`,
-        [urlWith(encodedPassword)]
-      );
-      expect(code).toBe(0);
-      expect(stdout).toBe("<a Postgres URL pg-url.sh refuses>\n");
-      for (const output of [stdout, stderr]) {
-        expect(output).not.toContain(password);
-        expect(output).not.toContain(encodedPassword);
-        expect(output).not.toMatch(/\b[a-z][a-z0-9+.-]*:\/\/[^\s<>"']+/i);
-      }
-    }
-  });
-
   test("safe_url prints no part of a URL that is not a Postgres one", () => {
     const token = fixtureSecret("tok");
     const withToken = new URL("nats://127.0.0.1:4222");
@@ -671,6 +593,35 @@ describe("safe_url", () => {
 
 describe("pg_url_run", () => {
   const pgUrl = path.join(root, "packages/envoy/scripts/lib/pg-url.sh");
+
+  test("splits or refuses each URL as the fixtures of the other splitters say", () => {
+    const { accepted, refused } = JSON.parse(
+      readFileSync(path.join(root, "packages/envoy/scripts/fixtures/pg-url.json"), "utf8")
+    ) as {
+      accepted: { url: string; bare: string; password: string | null }[];
+      refused: { url: string; fault: string }[];
+    };
+    const split = (urls: string[]) =>
+      bash(
+        `. "$1"\nshift\nclient() { printf '%s\\n' "$1" "\${PGPASSWORD-<none>}"; }\n` +
+          `for url; do pg_url_run "$url" client || echo "<refused>"; done`,
+        [pgUrl, ...urls]
+      );
+    const taken = split(accepted.map(({ url }) => url));
+    expect({ stdout: taken.stdout, stderr: taken.stderr }).toEqual({
+      stdout: accepted.map(({ bare, password }) => `${bare}\n${password ?? "<none>"}\n`).join(""),
+      stderr: "",
+    });
+    const takenByTheShell = "postgres://tester?name:not-a-secret@127.0.0.1/postgres";
+    const refusedByAll = refused.filter(({ url }) => url !== takenByTheShell);
+    expect(refusedByAll).toHaveLength(refused.length - 1);
+    const left = split(refusedByAll.map(({ url }) => url));
+    expect(left.stdout).toBe("<refused>\n".repeat(refusedByAll.length));
+    const faults = left.stderr.trimEnd().split("\n");
+    expect(faults.map((line) => line.replace(/^.*?: refused a Postgres URL: /, ""))).toEqual(
+      refusedByAll.map(({ fault }) => `${fault} (the URL is not printed)`)
+    );
+  });
 
   function launch(url: string, env: Record<string, string>, receivingShell = false) {
     const dir = freshDir("pg-url-run");
@@ -1626,6 +1577,10 @@ describe.skipIf(withoutPython || withoutLibpq)("services_up", () => {
       ],
       [`postgres://u@127.0.0.1:5432/post@${password}`, "is a URL pg-url.sh refuses"],
       [
+        `postgres://u:${password}@127.0.0.1:5432/postgres?service=fixture`,
+        "must carry no service parameter",
+      ],
+      [
         `postgres://u:${password}@localhost:5432/postgres?application_name=x%0A`,
         "gives application_name a character that does not print",
       ],
@@ -1638,6 +1593,19 @@ describe.skipIf(withoutPython || withoutLibpq)("services_up", () => {
       expect(result.stderr).not.toContain(password);
       expect(result.stderr).not.toContain(passphrase);
     }
+  });
+
+  test("prints no part of a refused URL whose password holds a raw @", () => {
+    const [head, tail] = [fixtureSecret("head"), fixtureSecret("tail")];
+    const result = up(`postgres://user:${head}@${tail}@db.example/d`);
+    expect({ code: result.code, psqlRan: result.psqlRan, written: result.written }).toEqual({
+      code: 1,
+      psqlRan: false,
+      written: [],
+    });
+    expect(result.stderr).toContain("SKILL_SCENARIOS_POSTGRES_URL");
+    for (const part of [head, tail, "user", "db.example"])
+      expect(result.stderr).not.toContain(part);
   });
 
   test("refuses a NATS off this machine's loopback before psql runs or the URL is written", () => {
