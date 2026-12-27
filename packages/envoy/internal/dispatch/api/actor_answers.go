@@ -47,7 +47,7 @@ func (w *actorAnswer) decide(status int) {
 		return
 	}
 	lazy, carried := w.request.Context().Value(requestViewerKey{}).(*lazyViewer)
-	if !carried || lazy.read.Load() && lazy.err == nil && viewerSeesEveryRow(lazy.viewer) {
+	if !carried || lazy.hidesNothing() {
 		return
 	}
 	w.status = status
@@ -87,13 +87,19 @@ func (w *actorAnswer) ReadFrom(body io.Reader) (int64, error) {
 	return io.Copy(writeOnly{w.ResponseWriter}, body)
 }
 
-func (w *actorAnswer) Flush() {
+// FlushError sends nothing while the body is held, since finish sends it whole.
+func (w *actorAnswer) FlushError() error {
 	if !w.decided {
 		w.WriteHeader(http.StatusOK)
 	}
-	if w.held == nil {
-		_ = http.NewResponseController(w.ResponseWriter).Flush()
+	if w.held != nil {
+		return nil
 	}
+	return http.NewResponseController(w.ResponseWriter).Flush()
+}
+
+func (w *actorAnswer) Flush() {
+	_ = w.FlushError()
 }
 
 func (w *actorAnswer) Hijack() (net.Conn, *bufio.ReadWriter, error) {
@@ -112,7 +118,7 @@ func (w *actorAnswer) finish() {
 	if w.held == nil {
 		return
 	}
-	ctx := w.request.Context()
+	ctx := withAnswerViewer(w.request.Context())
 	if lazy, carried := ctx.Value(requestViewerKey{}).(*lazyViewer); carried && !lazy.read.Load() &&
 		w.server.deps.System != nil && contracts.MayNameDispatchSession(w.held.Bytes()) {
 		_, _ = w.server.requestViewer(ctx)

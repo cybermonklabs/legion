@@ -11,7 +11,7 @@ removed after it, a block between two runs joined them into one run that nothing
 The document and issue triggers, the related-item check and the duplicate check each call it, so the text each compares with a stored vector is built as every vector written since that migration was.
 A query is not normalised and is limited to 1,000 characters.
 A query Postgres's query parser cannot hold, more than about 30 dashes before one word, is refused `400 INVALID_QUERY` (`searchQueryTooComplex`), since that parser holds at most 32 pending operators.
-A search of the present ranks its keyword half by BM25 over `search_items` (Keyword search of the present, below; `internal/dispatch/api/search_bm25.go`).
+A search of the present ranks its keyword half over `search_items`: by BM25 where the database holds the extension `pg_textsearch` (Keyword search of the present, below; `internal/dispatch/api/search_bm25.go`), and by PostgreSQL's built-in text search where it does not, or is still moving to BM25 ([Ranking without pg_textsearch](#ranking-without-pg_textsearch); `internal/dispatch/api/search_builtin.go`).
 The keyword half of a search at a past time (`as_of`) matches what the question's `websearch_to_tsquery` matches, which ANDs adjacent words within each side of an `OR` and takes either side, and ranks each kind by `ts_rank_cd` (A search at a past time reads the keyword table, below; `internal/dispatch/api/search_as_of.go`); its meaning half is not held to the question's words.
 The operator forms a person writes — a `"phrase"`, an `OR`, a `-word` — use PostgreSQL's `websearch_to_tsquery` at either time, and the answer names the ones it read (`query.operators`).
 Only `OR` in capitals is an operator.
@@ -48,11 +48,11 @@ Each test is written as a null test of its value (`searchPlanNeutral`), which th
 The issue arm also tests, over the issues it reads by key above its limit, each issue's own project, so no answer rests on a vector's label alone.
 A search naming several projects binds only those of them the caller may read (`projectArgument`), so it reads none of the rows of the others; one naming none the caller may read binds them as named, and every arm answers nothing.
 A search at a past time reads the caller's access as it stands today, never the access tables at the cut.
+Each answering transaction resolves the caller's grants again and reads number-derived issue keys through that same transaction before assigning named-key ranks.
+A keyword fallback or hedge resolves those keys in its own transaction, so it uses no row-derived key order from the earlier gate read or another attempt.
 The `bm25` indexes a search of the present scores its keyword candidates on (Keyword search of the present, below) hold the items of projects the caller may not read too, so such a project, though none of its items is answered or counted, can move the order of the items the caller reads and which of them the lists keep.
-A row of no project, a comment or an ask on an agent conversation's file, passes by its owner's rule (`access.OwnedRowClause`, the rule `access.ItemOwnerClause` states, over the owner the arm has joined: `searchOwnedReadable`): to the conversation's own session whatever project is private, and to the readers the session and content rules admit (`access.PartyClause`).
-A search at a past time reads that rule over the document as the cut gives it, and the rule's own reads, of the session's ties and projects, as they stand today.
-The present's meaning ask arm tests that rule above its candidate limit, over its candidates alone (`searchMeaningAskOwnerRule`), and inside its walk lets an ask of no project through: the rule's reads are no walk of an index, and inside the walk they kept it off `embeddings_cosine_ask_part`.
-So an ask of no project the caller may not read can take a place among the arm's candidates, though it is never answered.
+Each arm also tests the keys stored on its row by the rule of the row policies (`searchStoredReadable`), so a comment that quotes an item of a project the caller may not read is not answered either.
+A search at a past time tests those keys as they stand today.
 A personal token reads what its own list lets it read, and that list names no project at this release, so it reads no private project, its own person's among them.
 
 Search covers issue titles, the latest settled document text, comments, asks (questions, option labels and descriptions, free-text answers and the options an answer chose), and messages.
@@ -112,7 +112,7 @@ A search of the present whose `kind` names only comments, documents or both wait
 The [issue heap migration header](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/migrations/20261205093459_issues_fillfactor.up.sql) owns the fillfactor rationale, HOT/GIN behavior and measurements.
 
 **A search at a past time reads the keyword table.**
-The [store's keyword-table contract](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/README.md) describes the versioned text, the fill's reach, `store.TextVersionsAt` and its `search` and `match_search` columns.
+The [store's keyword-table contract](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/README.md) describes the versioned text, the fill's reach, `store.TextVersionsAt` and its `search` column.
 The [spec-vector migration header](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/migrations/20261202072449_search_text_versions_spec.up.sql) owns the narrowing and rollback procedure.
 `GET /api/v1/search` and `GET /api/v1/search/results` [search at a past time](/legion/dispatch/server/reads-at-a-past-time/#search-at-a-cut) through the relation.
 
@@ -122,11 +122,11 @@ A search of the present reads the table for its BM25 keyword half, for its count
 The [store's contract](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/README.md) describes the rows and their writers.
 
 **A search of the present waits for the table's fill, and reads around a search index that is not built yet.**
-The [store's contract](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/README.md) names the eleven indexes of `search_items` that a search of the present reads, and says when a boot builds them before it serves, when a background task builds them instead, and how `store.BuildSearchIndexes` builds them.
+The [store's contract](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/README.md) names the indexes of `search_items` that a search of the present reads with each ranking, and says when a boot builds them before it serves, when a background task builds them instead, and how `store.BuildSearchIndexes` builds them.
 Until the fill of `search_items` is recorded done (`searchItemsReady`), and while the fill's row in `search_items_fill` is missing, which it logs at ERROR, a search of the present answers `503 SEARCH_ITEMS_NOT_FILLED`, with `keywords_only` too, and the refusal's message says which of the two it is; missing indexes alone do not refuse it (`prepareSearchOfThePresent`).
 Inserting the fill's row again with `done` false makes the next boot's fill write every item's row.
-While any of the indexes is missing or not valid, a search of the present answers from the ones that are built (`MissingSearchIndexes`, `searchIndexesMissing`, `searchBM25ReadSQL`), with `keywords_only` too:
-each kind's body list waits for the index its scan reads, the index over every kind on the wide path, which a search takes only once that index is built, and the kind's own `bm25` index otherwise (`searchBM25BodyScan`), the title list for all three name indexes (`searchBM25ReadsTitles`), the count for the GIN index, counting only the hits the search found until then (`searchBM25Totals`), the condition-first read for that index too, each kind's ordered scan reading a condition's matches until then (below), and a question of conditions alone reads the newest items only once their btree index is built.
+While any of the indexes is missing or not valid, a search of the present answers from the ones that are built (`Store.SearchRead`, `searchBM25ReadSQL`), with `keywords_only` too, but in a process that is [moving to BM25](#moving-a-database-to-bm25), which answers from the built-in read until every index is built:
+each kind's body list waits for the index its scan reads, the index over every kind on the wide path, which a search takes only once that index is built, and the kind's own `bm25` index otherwise (`searchBM25BodyScanFor`), the title list for all three name indexes (`searchBM25ReadsTitles`), the count for the GIN index, counting only the hits the search found until then (`searchBM25Totals`), the condition-first read for that index too, each kind's ordered scan reading a condition's matches until then (below), and a question of conditions alone reads the newest items only once their btree index is built.
 While the all-kind text index is missing, an ordered body scan supplies each body candidate's score from its kind's index without rereading the text, and a title-only candidate, and a kind's condition-first row, is scored from its text on its kind's text index where that index is built (`searchBM25KindScore`).
 Such an index score is a float4, which for a row still in the index's memtable is computed from the exact document length, where a text score and a spilled row use a fieldnorm-rounded length, exact only through 40 tokens:
 with an average length of 300 the two differ by about 1.3% at 95 tokens and 6% at 2,500 tokens, so a spill can move a row's rank without an edit.
@@ -136,7 +136,7 @@ Under load the background build can take over an hour, 3.6 to 5 times its idle-h
 Missing indexes do not disable the meaning half, and a search at a past time reads none of these indexes and is never refused `503 SEARCH_ITEMS_NOT_FILLED`.
 Each process reads the fill's record and the catalog on each search of the present until it reads them ready, and then no more, since nothing undoes the fill or drops an index at run time.
 
-**Keyword search of the present.**
+**Keyword search of the present, with BM25.**
 A question of plain words matches an item that holds any of them, and BM25 scores an item higher for each word of the question it holds, most for a rare one, with nothing refused for missing a word.
 The keyword candidates come from the `bm25` indexes over `search_items` (above), each with the configuration `english`, k1 1.2 and b 0.75, pg_textsearch's defaults: one partial index a kind (`search_items_bm25_issue` to `search_items_bm25_message`), one over every kind's text and one over every name (`search_items_bm25`, `search_items_name_bm25`, on the expressions `text || ''` and `name || ''`), and the issues' and documents' name indexes (`search_items_name_bm25_issue`, `search_items_name_bm25_document`).
 The read takes the best `contracts.SearchKindDepth` matches of each asked kind's `text`, and the best of each issue's and document's `name`.
@@ -156,7 +156,7 @@ Every other search scans each kind's own index, which walks that kind's postings
 
 - every search while the index over every kind is missing.
 
-A search's record names the path its read took on its `bm25_read` step (`path`, `wide` or `narrow`; [Search records](#search-records)).
+A search's record names the path its read took on its `bm25_read` step (`path`: `wide`, `narrow`, or `builtin` for the read of the built-in ranking; [Search records](#search-records)).
 One index a kind keeps each kind's own best matches when another kind holds many better ones, where one index over every kind filtered a rare kind out row by row;
 where the search's narrowing keeps most of what the scan hands back, the one index is the faster read, and where it keeps few, as a filter, a condition or a small project does, the scan of the one index walks deep before enough rows pass.
 On production on 2026-12-17 ([the measurement](dispatch://INFRA-8556/artifact/bm25-read-paths-equality-production-txt), second runs) a search of INFRA, 46.5% of 1.02 million items, read in 0.59 to 0.68 s over the index over every kind against 1.47 to 2.82 s over the kinds' own, and a search of a project of 4.4% read in 5.6 to 17.6 s against 1.0 to 2.3 s;
@@ -184,19 +184,18 @@ after it the same six reads run again, and their answer keeps the rescore or rem
 The index over every kind also picks each kind's candidates by its own score on every kind's statistics, where the kinds' own indexes pick by each kind's own statistics and the read then rescores them, so in the measurement the two reads shared only 270 to 336 of their 500 keyword candidates in four searches and 292 of 388 in the fifth, though they answered the same top 10 for 4 of the 5 and shared 17 to 20 of the top 20;
 the rescore of the first 20 changes the order of a kind's candidates and not which they are.
 pg_textsearch 1.5.1 tests every narrowing of a scan (the projects, the owner and access tests, the dates, the row's vector) on the rows the scan hands back, after the scan, and drives the scan deeper until enough rows pass, so a search of a small project walks the postings of its words in every other project too, and each row it passes over costs what the tests cost.
-So each scan tests the row's own project label, `search_items.project_key`, before its owner probes, and a one-project label before its vector too (`searchBM25Label` in `api/search_bm25.go`, which says why it is written `(…) is true`), so a row of another project costs one comparison of a column of its row;
-a scan of the index over every kind tests the row's kind first, written the same way, so a row of another kind costs that kind's scan one comparison (`searchBM25BodyScan`).
+So each scan tests the row's own project label, `search_items.project_key`, before its owner probes, and a one-project label before its vector too (the database function `dispatch_search_items_statement`, which writes every scan of `search_items` by a request), so a row of another project costs one comparison of a column of its row;
+a scan of the index over every kind tests the row's kind before its owner probes and its vector too, so a row of another kind costs that kind's scan one comparison more.
 Nothing moves an item or its owner to another project (the code-rule analyzer `searchlabel` holds the Go code to that, and `TestNoMigrationOrScriptMovesASearchItemToAnotherProject` the migrations and scripts), so the label drops no row the owner tests keep.
 On production on 2026-12-17, in second runs of [the measurement](dispatch://INFRA-8556/artifact/bm25-read-label-is-true-production-txt) against [the small projects' read](dispatch://INFRA-8556/artifact/bm25-read-tiny-projects-v40-3-0-production-txt), [the medium projects' read](dispatch://INFRA-8556/artifact/bm25-read-medium-projects-v40-3-0-production-txt) and [the first read](dispatch://INFRA-8556/artifact/bm25-read-explain-v40-3-0-production-txt) without the label, the read of a search of a project of 594 of 1.02 million items took 0.46 to 1.13 s with the label against 9.8 to 15.2 s without it, of a phrase in a project of 20,811 items 2.0 s against 8.6 s, of a project of 44,546 items 0.67 to 1.16 s against 2.0 to 5.3 s, and of INFRA (467,337) 3.0 to 3.8 s against 2.8 to 3.7 s, each with the same rows in the same order and with the same scores.
-A question that writes a condition reads each kind's rows that meet it first (`searchBM25ConditionFirst` in `api/search_bm25.go`), since pg_textsearch tests the condition, as it tests every narrowing, on the rows a kind's ordered scan hands back:
+A question that writes a condition reads each kind's rows that meet it first (`searchBM25ConditionFirstFor` in `api/search_bm25.go`), since pg_textsearch tests the condition, as it tests every narrowing, on the rows a kind's ordered scan hands back:
 on production on 2026-12-17 a condition few rows met made the comments' ordered scan walk 324,000 to 502,000 rows and the documents' 52,000 to 85,000 ([the plans](dispatch://INFRA-8556/artifact/infra8556-operator-explain-production-txt)).
 The read takes, through the GIN index `search_items_search`, the rows of every kind and project that hold the condition's words, a phrase's words joined by AND, to one past `searchBM25ConditionCandidateLimit` (100,000;
-`searchBM25ConditionCandidates`), and counts them; that count is the read's cost gate.
+`searchBM25ConditionCandidatesFor`), and counts them; that count is the read's cost gate.
 Where they are at most 100,000 and the condition negates nothing, each kind reads its rows from them by ctid with every test of that kind's ordered scan, the reader's access and the project label among them, to one past `searchBM25ConditionCutoff` (100, `contracts.SearchKindDepth`);
 where it has at most 100 such rows they are its body candidates, each scored from its text, and its ordered scan does not run.
 Where a kind has more, or the candidates are more than 100,000, the ordered scans answer, as before.
-So a row the reader may not read is neither answered nor counted toward the 100 (`TestAnUnreadableMatchNeitherAppearsNorCountsTowardTheCutoff`);
-it counts toward the 100,000, which bounds the read's cost and never its answer, as INFRA-6722 spec v17's R5 lets the keyword statistics count it (`TestAnUnreadableMatchCountsTowardTheGateAndIsNeverAnswered`).
+So a row the reader may not read is neither answered nor counted toward the 100 (`TestAnUnreadableMatchNeitherAppearsNorCountsTowardTheCutoff`), nor toward the 100,000 (`TestAnUnreadableMatchNeitherCountsTowardTheGateNorIsAnswered`).
 On production on 2026-12-18, after the repack, over the 94 operator queries real callers wrote from 14:00 to 15:00Z on 2026-12-17 ([the measurement](dispatch://INFRA-8556/artifact/infra8556-condreal2-part1-production-txt), in eight parts, second runs, the read before and this read in one transaction a query), this read took a median of 0.26 s and a 90th percentile of 1.40 s against 1.27 s and 6.09 s, 5 of the 94 took over 3 s against 27, none took more than 0.24 s longer, and the gate alone took 4.9 ms at the median and 37.8 ms at the 90th percentile.
 It answered the same keyword top 10, in its order, for 93 of the 94;
 the 94th holds the same ten with two neighbours swapped, read by the ordered scans on both sides.
@@ -238,7 +237,7 @@ The wide read rescores the first 20 per kind and keeps the scan's score for the 
 The narrow read rescores every candidate.
 The title list holds every candidate whose name holds every word the question ranks by, by its name's score and then the score the body list ranks it by, so an item whose name holds them, which its text holds too, can hold a place in both lists, and among names that score alike (every spec document is named spec) the best text leads.
 It reads the question's words as `store.SearchNameWords` writes a name's ([the store's contract](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/README.md) says how), bound beside the question (`searchBM25ReadArguments`), so `SRCH-1042 controller` finds the name `srch 1042 controller`.
-Where at most `contracts.SearchKindDepth` names hold every word and the question's name holds at most 64 lexemes, as many as a Boolean scan of pg_textsearch 1.5.1 answers (`searchBM25BooleanOperands`), the read takes them from a Boolean scan of `search_items_name_bm25` (pg_textsearch's `@@`) rather than from the name scans, which read the names that hold any word in score order and hold back each that lacks one (`searchBM25FewTitlesScan`):
+Where at most `contracts.SearchKindDepth` names hold every word and the question's name holds at most 64 lexemes, as many as a Boolean scan of pg_textsearch 1.5.1 answers (`searchBM25BooleanOperands`), the read takes them from a Boolean scan of `search_items_name_bm25` (pg_textsearch's `@@`) rather than from the name scans, which read the names that hold any word in score order and hold back each that lacks one (`searchBM25FewTitlesScanFor`):
 on a copy of production's shape, 701,617 items, the document name scan read 25,907 names for `write the spec for legion` to answer 3, 11.8 s from a cold cache, and the read then ran past the search's 15 s bound.
 Where more names hold every word, the name scans run, and stop at their depth.
 When the index over every kind is available, the read uses a candidate's stored word counts (`search_items_bm25_terms`) if they give the same score as scoring its text.
@@ -254,11 +253,13 @@ The list's other keys (`written_at`, kind, id) order equal scores.
 A name is short, and the title list scores names from their text too.
 The read of those indexes is a statement of its own at the top level of its query, run before the capped count and the statement that ranks the page in the same REPEATABLE READ, READ ONLY transaction, so the three read one snapshot (`searchBM25ReadSQL`, `readBM25`, `countBM25`, `beginSearchScan`):
 pg_textsearch 1.5.1, the version Cloud SQL offers, takes its ranked top-k path only there or in a subquery of its FROM, and the same ordered scan took 5.4 ms as a statement and 512 ms inside a CTE on a corpus of 74,500 items.
+That statement alone runs as the tables' owner, under the rule `store.OwnerReadsSearchCandidates` that each route that searches declares, since pg_textsearch scores a text only for a role that may read the column its index covers, and no request may read `search_items`; the capped count and the page's statement run as the request.
+It names no table but `pg_class`, and takes each candidate and each status comment's body from an owner-run function that applies the caller's policy (`TestTheKeywordCandidateStatementReadsNoTableItself`).
 The read runs with the question as a literal and with sequential scans, bitmap scans and sorts off, set in the transaction's opening settings and set back to their defaults with the bound the read leaves (`searchParameters.readScan`, `readBM25`), since on another plan pg_textsearch answers non-matching rows at score 0 or sorts by a value one for every row;
 each list of a question that ranks by a word holds only items whose vector holds one of its words.
 The same settings set `default_text_search_config` to `english`, the configuration pg_textsearch requires of a Boolean scan of its indexes, which parses the left side of `@@` with that setting.
-Every server Dispatch runs on must set `pg_textsearch.compress_segments` off until Dispatch requires `pg_textsearch` 1.6.0 ([Local Postgres](/legion/dispatch/server/local-postgres/) says how the local database script sets it;
-the Cloud SQL instance the `gcp:Dispatch` component creates sets no such flag, `newDispatchOwnInstance` in `packages/envoy/infra/gcp/dispatch_cloud.go`):
+Every server that loads `pg_textsearch` below 1.6.0 must set `pg_textsearch.compress_segments` off ([Local Postgres](/legion/dispatch/server/local-postgres/) says how the local database script sets it;
+the Cloud SQL instance the `gcp:Dispatch` component creates sets that flag, `newDispatchOwnInstance` in `packages/envoy/infra/gcp/dispatch_cloud.go`):
 1.5.1's compressed posting reader reads a fixed 898 bytes from where a posting block starts, past the end of a segment whose last block starts near it, and every search and vacuum that reads such an index then fails with `XX000 Invalid logical page` until a `REINDEX` ([timescale/pg_textsearch#584](https://github.com/timescale/pg_textsearch/issues/584), fixed in 1.6.0;
 `TestASearchReadsTheSegmentAPostingBlockNearItsEndIsSpilledTo`).
 The read takes its candidates after every narrowing and the reader's visibility, so a narrowed search reads the best matches it keeps.
@@ -267,10 +268,10 @@ So a word Postgres reads as a phrase of its parts (`search_items`, `well-known`,
 One that writes a `"phrase"`, a `-word` or an `OR` matches what its `websearch_to_tsquery` matches, which `search @@` tests on the candidates of every list, the meaning list's too, and it ranks by its own words whose lexeme that tsquery's positive part (`querytree`) holds, since the English stemmer read twice changes a lexeme (`univers` becomes `univ`).
 By that reading of adjacent words and of an `OR` (above), `alpha "beta gamma"` requires alpha as well as the phrase, either side of `alpha OR beta gamma` can match, and `alpha or beta gamma` is three plain words.
 A question of conditions alone (`the -ferry`) lists the newest items of each kind that meet them, newest first and then by id.
-Each asked kind's are read in that order through the btree index `search_items_kind_written_at` (kind, written time newest first, id) and the read stops at the kind's `contracts.SearchKindDepth`, so it tests the conditions and the reader's visibility only on the items it reads until then (`searchBM25NewestSQL`):
+Each asked kind's are read in that order through the btree index `search_items_kind_written_at` (kind, written time newest first, id) and the read stops at the kind's `contracts.SearchKindDepth`, so it tests the conditions and the reader's visibility only on the items it reads until then (`searchBM25NewestSQLFor`):
 on a copy of production's shape, 701,617 items, `the -spec` read 1,420 items and tested 500 of them for visibility in 12 ms to 14 ms warm and 1.1 s from a cold cache, where one numbering of every match of every kind tested all 399,689 matches in 5.4 s to 6.1 s warm.
 A search of the present answers and counts no comment or message a delete has marked:
-its read and its count test each post's own `deleted_at` by its primary key for each row they take (`searchBM25OwnerFilter`), and its keyword arms join only a post whose own row has no `deleted_at`, as a [search at a cut](/legion/dispatch/server/reads-at-a-past-time/#search-at-a-cut) leaves deleted posts out, since the worker rewrites a deleted post's row from the cleared body only a tick after the delete commits and the cleared row's empty vector still meets a question of conditions alone (`the -ferry`).
+its read and its count test each post's own `deleted_at` by its primary key for each row they take (`dispatch_search_items_statement`), and its keyword arms join only a post whose own row has no `deleted_at`, as a [search at a cut](/legion/dispatch/server/reads-at-a-past-time/#search-at-a-cut) leaves deleted posts out, since the worker rewrites a deleted post's row from the cleared body only a tick after the delete commits and the cleared row's empty vector still meets a question of conditions alone (`the -ferry`).
 
 Meaning search embeds with Cohere Embed v4 at the place `DISPATCH_EMBEDDER` names:
 AWS Bedrock (`bedrock`, the default, on the AWS SDK's own region and credentials) or Azure AI Foundry (`azure`, the `DISPATCH_AZURE_*` settings, with the deployment's API key or a keyless sign-in that exchanges a federated token with Microsoft Entra).
@@ -303,9 +304,11 @@ Repair continues to check for identity changes while the process runs.
 The [embedding queue package](https://github.com/cybermonklabs/legion/tree/main/packages/envoy/internal/dispatch/embedqueue) defines the retry schedule and how repairs coordinate with live writes and other processes.
 The search coverage report describes embedding freshness, failures and the oldest wait for work.
 It distinguishes kinds that search does not index from covered kinds with nothing left to embed.
-The report counts the items of every project, so it answers only a caller that may read every project, and `404 NOT_FOUND` to any other, before reading any count.
+The report answers only a caller that may read every project, and `404 NOT_FOUND` to any other, before reading any count.
 This includes a restricted member or a login with no `people` row that cannot see every public project, even while no project is private.
-The coverage report includes a session count from `route_roster`.
+While no project is private and the caller is not a restricted member, the report reads the counts that the writes keep.
+In every other case it counts the rows that the caller may read, so a row hidden from the caller changes no count, no status and no age.
+The coverage report includes a count of the sessions in `route_roster` that the caller may see.
 The [HTTP API reference](/legion/dispatch/reference/api/) defines the report and its retryable refusals.
 The [embedding queue package](https://github.com/cybermonklabs/legion/tree/main/packages/envoy/internal/dispatch/embedqueue) defines coverage storage, readiness and read bounds.
 
@@ -408,6 +411,51 @@ Measure a ranking or latency change on a copy of the production corpus, in a `bu
 The nightly evaluation-export path is not enabled until the evaluation account, the current-schema restore and the embedder-rate record land (INFRA-5535); until then the copy's `search_items` is empty, so the keyword arm measures nothing.
 In the Job, `search-smoke.sh --no-snippets` prints totals and result identifiers without snippets or delete marks, and `search-latency-compare.sh`, named in the `head` build's scripts with `{main_tree}` as its argument, alternates measurements between `main` and `head` on the same restored copy (`packages/envoy/scripts/README.md`, "Measuring search on a copy of the corpus").
 The API test's synthetic corpus does not measure production scale.
+
+### Ranking without pg_textsearch
+
+A PostgreSQL that does not offer the extension `pg_textsearch`, as Aurora PostgreSQL does not, ranks the keyword half with PostgreSQL's built-in text search.
+Each boot reads the database's state and says which ranking it took, and there is no setting for it:
+
+|The database holds the extension|The server loads its library|What Dispatch does|
+|---|---|---|
+|yes|yes|Ranks with BM25, logged as `dispatch: keyword search ranks with BM25`.|
+|yes|no|Refuses to start, since every read and write of `search_items` would fail. The refusal says how to load the library, or how to drop the extension.|
+|no|yes|Creates the extension and ranks with BM25. Where the server refuses the creation, it ranks with the built-in text search and logs the reason, with the statement an administrator runs when Dispatch's login may not create it.|
+|no|no|Ranks with the built-in text search, logged as `dispatch: keyword search ranks with PostgreSQL's built-in text search` with the reason.|
+
+The two rankings differ only in the read that finds and orders the keyword candidates.
+That read matches an item that holds any word of the question and meets the phrases and exclusions the question writes, as the count does.
+It orders the matches by how many of the question's words the item holds, then by `ts_rank`, then the newest first, then by id.
+An issue or a document whose name holds every word of the question also takes a place in the title list, in the same order.
+A document's stored vector holds its body alone, so the read joins its name to it at a title's weight; a document whose vector has no room for its name under PostgreSQL's limit of 1 MiB ranks by its body alone.
+The access rule stands inside the read, before its limit, for every kind, and a status comment ranks on the text its reader may see, so a row the reader may not read moves nothing in the answer.
+The read has no cap on the rows it ranks: one that passes the statement's bound answers `503 SEARCH_TIMEOUT`, as any search does.
+The meaning half, the counts, the pages, the snippets and the marks are the same with both rankings.
+
+### Moving a database to BM25
+
+A database that ranks with the built-in text search moves to BM25 by itself once its server loads `pg_textsearch`:
+
+1. Install `pg_textsearch` on the server, add it to `shared_preload_libraries`, and below version 1.6.0 also set `pg_textsearch.compress_segments` to off.
+   On Cloud SQL, set the database flag `cloudsql.enable_pg_textsearch` to `on`.
+
+2. Restart the server, then restart Dispatch.
+   The boot creates the extension.
+   Where its login may not, the boot logs `CREATE EXTENSION pg_textsearch`, which an administrator runs in Dispatch's database before one more restart of Dispatch.
+
+3. Wait for `dispatch: keyword search ranks with BM25`.
+   Until every search index is built, a search answers from the built-in read and carries `degraded: indexes_building`.
+   For a query with a positive lexeme, missing BM25 indexes leave no eligible keyword candidate out.
+   A query with conditions but no positive lexeme, such as `the -ferry`, uses the newest-item list; that list is unavailable while `search_items_kind_written_at` is missing or invalid.
+
+The move rests on a record that a boot with the built-in ranking writes in the table `search_builtin_ranking`.
+A database that has only ranked with BM25 holds no such record, so there a search reads around a missing index, as above, and the ranking stays BM25.
+
+With `pg_textsearch` below 1.7.0, a database that moved with items in it needs one repack of `search_items` once its indexes are built, and Dispatch logs that at ERROR with each index it built.
+The store's README, [Repacking search_items after a bm25 index build](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/README.md#repacking-search_items-after-a-bm25-index-build), says why and gives the repair on Cloud SQL and on any other server.
+
+To stop using BM25, stop Dispatch, run `DROP EXTENSION pg_textsearch CASCADE` while the server still loads the library, take the library out of `shared_preload_libraries`, restart the server, then start Dispatch.
 
 ### Search records
 

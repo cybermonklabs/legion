@@ -40,6 +40,22 @@ const ChangeRetention = 24 * time.Hour
 
 const ChangesChannel = "delivery_changes"
 
+<<<<<<< 05a4f6ee
+||||||| d853902591c6066fe414bd7f2036c97f2a665487
+const lockChangesStatement = `select pg_advisory_xact_lock(6900, 0)`
+
+func queueLockChanges(batch *pgx.Batch) {
+	store.QueueExec(batch, "take the delivery change log's lock", lockChangesStatement)
+}
+
+=======
+const lockChangesStatement = `select pg_advisory_xact_lock(6900, 0)`
+
+func queueLockChanges(batch *pgx.Batch) {
+	store.QueueLockWait(batch, "take the delivery change log's lock", lockChangesStatement)
+}
+
+>>>>>>> origin/legion/i19-e812
 const drainBatch = 250
 
 func DrainPending(ctx context.Context, pool *store.Pool) (int64, error) {

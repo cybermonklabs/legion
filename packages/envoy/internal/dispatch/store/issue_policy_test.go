@@ -357,11 +357,20 @@ func TestAnOpenViewerSeesEveryProjectOnlyWhileNoneIsPrivate(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = own.Rollback(ctx) }()
+<<<<<<< 05a4f6ee
 	creates := WithOwnerRules(open, "POST /projects", []OwnerRule{OwnerCreatesProject})
 	if err := AsOwnerIn(creates, own, OwnerCreatesProject, func(q Queryer) error {
 		var made string
 		return q.QueryRow(creates, `insert into projects (key, name, default_assignee) values ('OWN', 'Own', 'alice@example.com') returning key`).Scan(&made)
 	}); err != nil {
+||||||| d853902591c6066fe414bd7f2036c97f2a665487
+	if _, err := own.Exec(open, `insert into projects (key, name, default_assignee) values ('OWN', 'Own', 'alice@example.com')`); err != nil {
+=======
+	if err := AsOwner(open, own, OwnerCreatesProject, func(tx pgx.Tx) error {
+		_, err := tx.Exec(open, `insert into projects (key, name, default_assignee) values ('OWN', 'Own', 'alice@example.com')`)
+		return err
+	}); err != nil {
+>>>>>>> origin/legion/i19-e812
 		t.Fatal(err)
 	}
 	if _, err := own.Exec(open, `insert into issues (key, project_key, number, title, created_by, rank) values ('OWN-1', 'OWN', 1, 'An issue', '{"kind":"user","id":"alice"}', 'V')`); err != nil {

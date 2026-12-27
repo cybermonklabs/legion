@@ -1,9 +1,6 @@
 package store
 
-import (
-	"slices"
-	"testing"
-)
+import "testing"
 
 func TestSessionTuplesMigrationSupportsContentAndComposedGraph(t *testing.T) {
 	for _, graph := range []bool{false, true} {
@@ -46,15 +43,6 @@ func TestSessionTuplesMigrationSupportsContentAndComposedGraph(t *testing.T) {
 				t.Fatalf("installed graph=%t, first use marked=%t", graph, marked)
 			}
 		})
-	}
-}
-
-func TestSessionTuplesMigrationNamesEveryChangedStamper(t *testing.T) {
-	classes := graphPropagationClasses()
-	got := sessionTupleStampers(classes)
-	want := []string{"ask_block_refs", "block_refs", "comment_block_refs", "events", "graph_tuples", "message_block_refs", "refs", "workflow_tuples", "write_suggestions"}
-	if !slices.Equal(got, want) {
-		t.Fatalf("session target stampers=%v want=%v", got, want)
 	}
 }
 

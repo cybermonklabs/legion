@@ -88,6 +88,13 @@ var Unmodelled = map[string]map[string]string{
 		"ApproveApprovalAsks":   "that an approve-only token may answer an approval request",
 		"WritesContent":         "that it writes a document's content, which the delete-count check and its tests read",
 		"Sight":                 "what a caller that does not see a row the route names reaches, which the sight gate holds and register checks (sightClassRefusals)",
+<<<<<<< 05a4f6ee
+||||||| d853902591c6066fe414bd7f2036c97f2a665487
+		"ResolvesQueryIDPrefix": "that its handler answers a short id its query names, which two items or more carry, 409 ID_AMBIGUOUS",
+=======
+		"ResolvesQueryIDPrefix": "that its handler answers a short id its query names, which two items or more carry, 409 ID_AMBIGUOUS",
+		"OwnerRules":            "the owner-authorized database operations its request may run, which withRouteOwnerRules installs for the store's owner-rule checks",
+>>>>>>> origin/legion/i19-e812
 		"Delegation":            "the one text answer operation a delegated token may call on it, and on its successor",
 		"DelegationState":       "the one state of a successor with several that a delegated token may send",
 		"DelegationRead":        "that a delegated token may call this computation, which stores nothing",
@@ -135,6 +142,7 @@ var Unmodelled = map[string]map[string]string{
 		"DocumentOwner":           "whose documents its path looks a slug up among",
 		"WritesContent":           "that it writes a document's content, which the delete-count check and its tests read",
 		"Sight":                   "what a caller that does not see a row the route names reaches, which the sight gate holds and register checks (sightClassRefusals)",
+		"OwnerRules":              "the owner-authorized database operations its request may run, which withRouteOwnerRules installs for the store's owner-rule checks",
 		"AdminsReach":             "that an administrator reaches whatever project its path names, which the sight gate holds and register checks (sightClassRefusals)",
 		"AccessAccountsReach":     "that an access account reaches whatever project its path names, which the sight gate holds and register checks (sightClassRefusals)",
 		"PrivacyStoresReach":      "that a listed store reaches the project its path names, which the sight gate holds and register checks (sightClassRefusals)",

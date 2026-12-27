@@ -524,6 +524,8 @@ func TestRestoredLegionMetadataRunsUnderActualRequestRowSecurity(t *testing.T) {
 		seedLegionObservation(t, rig.database, project, "", legion.FieldSettings, `{"marker":"project-level observation"}`, at)
 		seedLegionObservation(t, rig.database, project, issue, legion.FieldPhase, `"implementing"`, at)
 		seedLegionRead(t, rig.database, project, at, "")
+		seedExec(t, rig.database, "keep the cursor that an event part belongs to", `
+			insert into legion_event_cursors (project, state_url) values ($1, 'http://legion.invalid')`, project)
 		seedExec(t, rig.database, "record an event part", `
 			insert into legion_event_parts (project, first_seq, last_seq, run, state_id, at, bytes, events)
 			values ($1, 1, 1, 'restored-run', 'restored-state', $2, 2, '[]')`, project, at)

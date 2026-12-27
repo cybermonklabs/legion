@@ -97,9 +97,10 @@ func TestAProjectMadeAfterTheGrantsKeepsWhatItsIssuesPassDown(t *testing.T) {
 					issue := decodeBody[model.Issue](t, response)
 					parent, from, priority = issue.Parent, issue.PriorityFrom, issue.ResolvedPriority
 				}
-				if state == "preparing" {
+				// The v1 list takes its caller's grants anew in the snapshot that it streams, where NEWER is public.
+				if state == "preparing" && call.name != "v1 list" || call.name == "v2 list" {
 					if parent != nil || from != nil || priority == nil || *priority != 0 || strings.Contains(response.Body.String(), "NEWER") {
-						t.Errorf("the answer to a caller who cannot see NEWER holds parent %v, priority source %v and priority %v, want the priority 0 alone: %s", parent, from, priority, response.Body)
+						t.Errorf("an answer that names no issue of NEWER holds parent %v, priority source %v and priority %v, want the priority 0 alone: %s", parent, from, priority, response.Body)
 					}
 				} else {
 					requireNewerParent(t, "the answer", parent, from, priority)

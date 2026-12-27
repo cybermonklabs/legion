@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -541,4 +542,55 @@ func TestMyAnswersFiltersIncludeReplies(t *testing.T) {
 	if page.Total != 1 || len(page.Rows) != 1 || page.Rows[0].Kind != "reply" || page.Rows[0].Reply == nil || page.Rows[0].Reply.ID != reply.ID {
 		t.Fatalf("reply filters: %+v", page)
 	}
+}
+
+type myAnswersPageRead struct {
+	rows  []myAnswerRowRead
+	total int
+	body  string
+}
+
+func myAnswersOn(t *testing.T, handler http.Handler, version, login string) myAnswersPageRead {
+	t.Helper()
+	response := dispatchRequest(t, handler, http.MethodGet, "/api/"+version+"/me/answers", nil, login)
+	requireTaken(t, version+" answers of "+login, response, http.StatusOK)
+	if version == "v1" {
+		read := decodeBody[myAnswersRead](t, response)
+		return myAnswersPageRead{rows: read.Rows, total: read.Total, body: response.Body.String()}
+	}
+	read := decodeBody[page[myAnswerRowRead]](t, response)
+	return myAnswersPageRead{rows: read.Items, total: read.Total, body: response.Body.String()}
+}
+
+func TestMyAnswersLeaveOutAnAskWhoseProjectTurnedPrivate(t *testing.T) {
+	t.Parallel()
+	const reader = "bob"
+	rig := newPrivateProjectRig(t, testServerOptions{})
+	seedMember(t, rig.database, rig.deps, reader, "full", "")
+	shown := rig.openAsk(t, rig.issue(t, brokerTestProject, "Stays public", nil))
+	hiddenIssue := rig.issue(t, privateTestProject, "Turns private", nil)
+	hidden := rig.openAsk(t, hiddenIssue)
+	for _, ask := range []string{shown, hidden} {
+		requireTaken(t, "answer "+ask, dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/asks/"+ask+"/answer",
+			map[string]any{"text": "Ship it today."}, reader), http.StatusOK)
+	}
+	requireAsks := func(when string, want ...string) {
+		t.Helper()
+		for _, version := range []string{"v1", "v2"} {
+			read := myAnswersOn(t, rig.handler, version, reader)
+			got := make([]string, len(read.rows))
+			for index, row := range read.rows {
+				got[index] = row.AskID
+			}
+			if !slices.Equal(got, want) || read.total != len(want) {
+				t.Errorf("%s, %s lists the answers to %v and counts %d, want %v and %d", when, version, got, read.total, want, len(want))
+			}
+			if len(want) == 1 && (strings.Contains(read.body, hidden) || strings.Contains(read.body, hiddenIssue)) {
+				t.Errorf("%s, %s names the private issue or its ask: %s", when, version, read.body)
+			}
+		}
+	}
+	requireAsks("while both projects are public", hidden, shown)
+	rig.makePrivate(t)
+	requireAsks("once one project is private", shown)
 }

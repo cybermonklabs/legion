@@ -51,7 +51,19 @@ func (c *comparisonReader) attributedHeads(ctx context.Context, issueKey string)
 	if heads, held := c.issueHeads[issueKey]; held {
 		return heads, nil
 	}
+<<<<<<< 05a4f6ee
 	heads, err := c.readAttributedHeads(ctx, issueKey)
+||||||| d853902591c6066fe414bd7f2036c97f2a665487
+	heads, err := c.server.deps.Attributor.HeadsAttributedTo(ctx, c.server.deps.Store.Pool, issueKey, c.answers, nil)
+	if err == nil && c.gateHeads != nil {
+		heads, err = c.gateHeads.heads(ctx, c.server, issueKey, heads)
+	}
+=======
+	heads, err := c.server.deps.Attributor.HeadsAttributedTo(ctx, c.server.deps.Store.Pool, issueKey, c.answers, nil, nil)
+	if err == nil && c.gateHeads != nil {
+		heads, err = c.gateHeads.heads(ctx, c.server, issueKey, heads)
+	}
+>>>>>>> origin/legion/i19-e812
 	if err == nil {
 		c.issueHeads[issueKey] = heads
 	}

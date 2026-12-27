@@ -18,5 +18,3 @@ revoke all on function public.check_states_owe_pull_request(text, integer) from 
 alter function public.meaning_vectors_embedding_delete_stmt() security definer;
 alter function public.meaning_vectors_embedding_delete_stmt() set search_path = pg_catalog, public, pg_temp;
 revoke all on function public.meaning_vectors_embedding_delete_stmt() from public;
-
-revoke select, insert, update, delete on public.comment_list_mark_sources, public.comment_list_mark_scopes from dispatch_app;

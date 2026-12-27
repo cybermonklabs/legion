@@ -467,6 +467,23 @@ update public.messages m
  where c.id = m.id and pg_input_is_valid(c.payload->>'in_reply_to', 'uuid')
    and exists (select from public.messages p where p.id = (c.payload->>'in_reply_to')::uuid);
 
+-- The keys that row security stores on a row, from its issue or its document, which the tables' triggers write where they
+-- are on: those of the rows that a window of public.embeddings copies its own keys from. No message here copies words
+-- of another project.
+update public.artifacts set subject_project = project_key where project_key is not null;
+update public.asks k
+   set project_key = coalesce((select i.project_key from public.issues i where i.key = k.issue_key),
+                              (select a.subject_project from public.artifacts a where a.id = k.artifact_id));
+update public.comments c
+   set project_key = coalesce((select i.project_key from public.issues i where i.key = c.issue_key),
+                              (select a.subject_project from public.artifacts a where a.id = c.artifact_id));
+update public.messages m
+   set project_key = i.project_key,
+       target_project_keys = '{}', target_owner_required = false, target_parties = '{}',
+       copied_project_keys = '{}', copied_owner_required = false, copied_parties = '{}'
+  from public.issues i
+ where i.key = m.issue_key;
+
 alter table public.projects enable trigger user;
 alter table public.issues enable trigger user;
 alter table public.artifacts enable trigger user;

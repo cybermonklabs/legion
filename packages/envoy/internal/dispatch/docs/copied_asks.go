@@ -202,17 +202,29 @@ func copiedAskSourcesQuery(owner artifactOwner) (string, string) {
 	return `
 		select ` + AskColumns + `, place.issue_key, coalesce(place.project_key, ''), coalesce(place.slug, ''),
 		       coalesce(place.kind, ''), coalesce(place.is_primary, false)
-		from artifacts d
-		join asks a on a.block_artifact_id = d.id
-			and block_id_key(a.block_id) = any(array(select block_id_key(id) from unnest($1::text[]) id))
-			and a.block_id = any($1)
-		left join artifacts place on place.id = case when a.node_kind is null then d.id else (
+		from asks a
+		cross join lateral (select case when a.node_kind is null then a.block_artifact_id else (
 			select part_of.id from artifacts part_of
 			where part_of.ref_key = (
+<<<<<<< 05a4f6ee
 				select part.to_id from (` + graphstore.CurrentTupleRead(`t.to_kind, t.to_id`, `t.to_kind, t.to_id, t.asserted, t.seq`,
 		`t.from_kind = '`+graphstore.KindAsk+`' and t.from_id = (select a.id::text offset 0) and t.kind = '`+graphstore.TuplePartOf+`'`) + ` offset 0) part
 				where part.asserted and part.to_kind = '` + graphstore.KindArtifact + `' order by part.seq desc limit 1)) end
 		where ` + documents + ` and d.id <> $2
+||||||| d853902591c6066fe414bd7f2036c97f2a665487
+				select part.to_id from (` + graphstore.CurrentTupleRead(`t.to_kind, t.to_id`, `t.to_kind, t.to_id, t.asserted, t.seq`,
+		`t.from_kind = '`+graphstore.KindAsk+`' and t.from_id = a.id::text and t.kind = '`+graphstore.TuplePartOf+`'`) + ` offset 0) part
+				where part.asserted and part.to_kind = '` + graphstore.KindArtifact + `' order by part.seq desc limit 1)) end
+		where ` + documents + ` and d.id <> $2
+=======
+				select part.to_id from (select a.id::text as id offset 0) address
+				cross join lateral (` + graphstore.CurrentTupleRead(`t.to_kind, t.to_id`, `t.to_kind, t.to_id, t.asserted, t.seq`,
+		`t.from_kind = '`+graphstore.KindAsk+`' and t.from_id = address.id and t.kind = '`+graphstore.TuplePartOf+`'`) + ` offset 0) part
+				where part.asserted and part.to_kind = '` + graphstore.KindArtifact + `' order by part.seq desc limit 1)) end as id offset 0) place_key
+		left join artifacts place on place.id = place_key.id
+		where a.id = any(array(select found.id from public.dispatch_ask_block_keys(
+			array(select d.id from artifacts d where ` + documents + ` and d.id <> $2), $1::text[]) found))
+>>>>>>> origin/legion/i19-e812
 		order by a.created_at, a.id
 	`, ownerKey
 }
@@ -231,10 +243,7 @@ func owedCopiesQuery(owner artifactOwner) (string, string) {
 			and exists (
 				select 1 from unnest($1::text[], $4::text[]) as copied(block_id, pattern)
 				where latest.text like copied.pattern and (
-					select 1 from asks a
-					where a.block_artifact_id = d.id and block_id_key(a.block_id) = block_id_key(copied.block_id)
-						and a.block_id = copied.block_id
-					limit 1
+					select 1 from public.dispatch_ask_block_keys(array[d.id], array[copied.block_id]) limit 1
 				) is null
 			)
 		order by d.id
@@ -444,7 +453,8 @@ const copiedAskHistoryTypes = `('ask.opened', 'ask.edited', 'ask.answered', 'ask
 const copiedAskHistoryQuery = `
 	select id, payload->>'id', type, payload
 	from events
-	where type in ` + copiedAskHistoryTypes + ` and payload->>'id' = any($1)
+	where type in ` + copiedAskHistoryTypes + `
+	  and id = any(array(select found.id from public.dispatch_ask_event_keys($1::text[]) found))
 `
 
 func copiedAskHistoryStatement(ctx context.Context) string {

@@ -3,6 +3,7 @@ package api
 import (
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"testing"
@@ -266,41 +267,246 @@ func TestHiddenNeedsRemovalsMatchMissingTargets(t *testing.T) {
 	}
 }
 
+func publicIssueKeys(first, last int) []string {
+	keys := make([]string, 0, last-first+1)
+	for number := first; number <= last; number++ {
+		keys = append(keys, fmt.Sprintf("PUB-%d", number))
+	}
+	return keys
+}
+
+func newBlockerWriteServer(t *testing.T, public int, private, unseen bool) (*store.Store, *rlsServer) {
+	t.Helper()
+	database := storetest.Open(t)
+	seedIssueWriteProjects(t, database)
+	seedIssueWriteRow(t, database, "PUB-1", "", "triage", "A", nil)
+	seedIssueWriteRow(t, database, "PRIV-10", "", "triage", "B", nil)
+	for _, key := range publicIssueKeys(2, public+3) {
+		seedIssueWriteRow(t, database, key, "", "triage", "C", nil)
+	}
+	held := publicIssueKeys(2, public+1)
+	if private {
+		held = append(held, "PRIV-10")
+	}
+	seedExec(t, database, "hold the blockers", `insert into issue_links (issue_key, kind, target_key) select 'PUB-1', 'blocked_by', unnest($1::text[])`, held)
+	seedExec(t, database, "start every case at one rank revision", `update delivery_rank_issue_revisions set revision = 1 where issue_key = 'PUB-1'`)
+	mounted := newRLSServer(t, database, true, testServerOptions{})
+	if unseen {
+		takeProjectFromTheReader(t, database, mounted.served.deps.Events, "PRIV")
+	}
+	return database, mounted
+}
+
+func requireStoredBlockers(t *testing.T, what string, database *store.Store, want ...string) {
+	t.Helper()
+	var stored []string
+	if err := database.Pool.QueryRow(t.Context(), `select coalesce(array_agg(target_key), '{}') from issue_links where issue_key = 'PUB-1' and kind = 'blocked_by'`).Scan(&stored); err != nil {
+		t.Fatal(err)
+	}
+	if !sameBlockerKeys(stored, want) {
+		t.Fatalf("%s: PUB-1 holds the blockers %v, want %v", what, stored, want)
+	}
+}
+
+func requireBlockerLimitRefusal(t *testing.T, what string, response *httptest.ResponseRecorder, want string) {
+	t.Helper()
+	if code, reason := refusalOf(t, response); response.Code != http.StatusBadRequest || code != "BLOCKED_BY_INPUT" || reason != want {
+		t.Fatalf("%s answered %d %s, want 400 BLOCKED_BY_INPUT %q", what, response.Code, response.Body, want)
+	}
+}
+
 func TestHiddenNeedsRemovalsCannotMakeRoomPastTwenty(t *testing.T) {
 	for _, version := range []string{"v1", "v2"} {
 		t.Run(version, func(t *testing.T) {
-			database := storetest.Open(t)
-			seedIssueWriteProjects(t, database)
-			seedIssueWriteRow(t, database, "PUB-1", "", "triage", "A", nil)
-			seedIssueWriteRow(t, database, "PRIV-10", "", "triage", "B", nil)
-			for number := 2; number <= 21; number++ {
-				seedIssueWriteRow(t, database, fmt.Sprintf("PUB-%d", number), "", "triage", "C", nil)
+			database, mounted := newBlockerWriteServer(t, 19, true, true)
+			patch := func(body map[string]any) *httptest.ResponseRecorder {
+				return issueWriteRequest(t, mounted, "bob", http.MethodPatch, "/api/"+version+"/issues/PUB-1", body)
 			}
-			seedExec(t, database, "hold twenty blockers including an unseen one", `insert into issue_links (issue_key, kind, target_key) select 'PUB-1', 'blocked_by', key from issues where key = 'PRIV-10' or project_key = 'PUB' and number between 2 and 20`)
-			mounted := newRLSServer(t, database, true, testServerOptions{})
-			takeProjectFromTheReader(t, database, mounted.served.deps.Events, "PRIV")
+			filled := patch(map[string]any{"needs_add": []string{"PUB-21"}})
+			requireTaken(t, "add the twentieth blocker that the writer sees", filled, http.StatusOK)
+			requireBlockerChange(t, "the twentieth visible blocker", decodeBody[blockerChangeAnswer](t, filled), publicIssueKeys(2, 21), []string{"PUB-21"}, nil)
+			requireStoredBlockers(t, "after the twentieth visible blocker", database, append(publicIssueKeys(2, 21), "PRIV-10")...)
 			before := issueBoundaryRevisionOf(t, database, "PUB-1")
+			const over = "blocked_by is 1 over the 20-item limit (21/20)"
 			for _, target := range []string{"PRIV-10", "PRIV-999999"} {
-				response := issueWriteRequest(t, mounted, "bob", http.MethodPatch, "/api/"+version+"/issues/PUB-1", map[string]any{"needs_add": []string{"PUB-21"}, "needs_remove": []string{target}})
-				code, reason := refusalOf(t, response)
-				if response.Code != http.StatusBadRequest || code != "BLOCKED_BY_INPUT" || reason != "blocked_by is 1 over the 20-item limit (21/20)" {
-					t.Fatalf("hidden removal bypassed the limit: %d %s", response.Code, response.Body)
-				}
-				if after := issueBoundaryRevisionOf(t, database, "PUB-1"); after != before {
-					t.Fatal("refused twenty-first link changed the issue or its events")
-				}
+				requireBlockerLimitRefusal(t, "a removal of "+target+" beside a twenty-first blocker",
+					patch(map[string]any{"needs_add": []string{"PUB-22"}, "needs_remove": []string{target}}), over)
 			}
-			valid := issueWriteRequest(t, mounted, "bob", http.MethodPatch, "/api/"+version+"/issues/PUB-1", map[string]any{"needs_add": []string{"PUB-21"}, "needs_remove": []string{"PUB-2", "PRIV-10"}})
-			requireTaken(t, "replace a visible blocker at the limit", valid, http.StatusOK)
-			if countRows(t, database, `select count(*) from issue_links where issue_key = 'PUB-1'`) != 20 || countRows(t, database, `select count(*) from issue_links where issue_key = 'PUB-1' and target_key = 'PRIV-10'`) != 1 {
-				t.Fatal("visible replacement did not retain exactly twenty blockers and the hidden link")
+			requireBlockerLimitRefusal(t, "a list with a twenty-first blocker", patch(map[string]any{"blocked_by": publicIssueKeys(2, 22)}), over)
+			if after := issueBoundaryRevisionOf(t, database, "PUB-1"); after != before {
+				t.Fatal("a refused twenty-first blocker changed the issue or its events")
 			}
-			full := issueWriteRequest(t, mounted, "bob", http.MethodPatch, "/api/"+version+"/issues/PUB-1", map[string]any{"blocked_by": []string{}})
-			requireTaken(t, "full replacement retains its existing semantics", full, http.StatusOK)
-			if countRows(t, database, `select count(*) from issue_links where issue_key = 'PUB-1'`) != 0 {
-				t.Fatal("full-list replacement failed to clear stored links")
+			replaced := patch(map[string]any{"needs_add": []string{"PUB-22"}, "needs_remove": []string{"PUB-2", "PRIV-10"}})
+			requireTaken(t, "replace a visible blocker at the limit", replaced, http.StatusOK)
+			requireStoredBlockers(t, "after a visible replacement", database, append(publicIssueKeys(3, 22), "PRIV-10")...)
+			cleared := patch(map[string]any{"blocked_by": []string{}})
+			requireTaken(t, "clear the blockers that the writer sees", cleared, http.StatusOK)
+			requireStoredBlockers(t, "after the writer cleared the list", database, "PRIV-10")
+		})
+	}
+}
+
+func TestAFullBlockerListKeepsAHiddenBlockerWithoutASign(t *testing.T) {
+	steps := []struct {
+		name             string
+		body             map[string]any
+		visible, changed []string
+	}{
+		{"resend the visible list", map[string]any{"blocked_by": []string{"PUB-2", "PUB-3"}}, []string{"PUB-2", "PUB-3"}, nil},
+		{"resend it beside a new title", map[string]any{"blocked_by": []string{"PUB-2", "PUB-3"}, "title": "A visible edit"}, []string{"PUB-2", "PUB-3"}, []string{"title"}},
+		{"replace a visible blocker", map[string]any{"blocked_by": []string{"PUB-3", "PUB-4", "PUB-3"}}, []string{"PUB-3", "PUB-4"}, []string{"blocked_by"}},
+		{"clear the list", map[string]any{"needs": []string{}}, nil, []string{"blocked_by"}},
+		{"clear it again", map[string]any{"blocked_by": []string{}}, nil, nil},
+	}
+	for _, version := range []string{"v1", "v2"} {
+		t.Run(version, func(t *testing.T) {
+			var twin []string
+			for _, private := range []bool{true, false} {
+				database, mounted := newBlockerWriteServer(t, 2, private, true)
+				var hidden, transcript []string
+				if private {
+					hidden = []string{"PRIV-10"}
+				}
+				keep := func(method, pattern string, response *httptest.ResponseRecorder) {
+					t.Helper()
+					requireTaken(t, method+" "+pattern, response, http.StatusOK)
+					if strings.Contains(response.Body.String(), "PRIV-10") {
+						t.Fatalf("%s %s names the hidden blocker: %s", method, pattern, response.Body)
+					}
+					transcript = append(transcript, compatibilityAnswer(t, apiRoute{Method: method, Pattern: "/api/" + version + pattern}, response))
+				}
+				for _, step := range steps {
+					before := issueBoundaryRevisionOf(t, database, "PUB-1")
+					response := issueWriteRequest(t, mounted, "bob", http.MethodPatch, "/api/"+version+"/issues/PUB-1", step.body)
+					keep(http.MethodPatch, "/issues/{key}", response)
+					answer := decodeBody[blockerChangeAnswer](t, response)
+					transcript = append(transcript, fmt.Sprintf("%s: last_seq %d", step.name, answer.LastSeq))
+					if !sameBlockerKeys(answer.BlockedBy, step.visible) || answer.Needs == nil || !sameBlockerKeys(*answer.Needs, step.visible) || len(answer.NeedsChange) != 0 {
+						t.Fatalf("%s answered %+v, want the blockers %v and no needs_change", step.name, answer, step.visible)
+					}
+					requireStoredBlockers(t, step.name, database, slices.Concat(step.visible, hidden)...)
+					after := issueBoundaryRevisionOf(t, database, "PUB-1")
+					var payload model.IssueEventPayload
+					if err := database.Pool.QueryRow(t.Context(), `select payload from events where issue_key = 'PUB-1' order by seq desc limit 1`).Scan(&payload); err != nil {
+						t.Fatal(err)
+					}
+					if after.events != before.events+1 || !slices.Equal(payload.Changed, step.changed) || !sameBlockerKeys(payload.BlockedBy, slices.Concat(step.visible, hidden)) {
+						t.Fatalf("%s stored %d events, the last with changed %v and blocked_by %v, want one with %v and %v",
+							step.name, after.events-before.events, payload.Changed, payload.BlockedBy, step.changed, slices.Concat(step.visible, hidden))
+					}
+				}
+				keep(http.MethodGet, "/issues/{key}", issueWriteRequest(t, mounted, "bob", http.MethodGet, "/api/"+version+"/issues/PUB-1", nil))
+				keep(http.MethodGet, "/issues/{key}/events", issueWriteRequest(t, mounted, "bob", http.MethodGet, "/api/"+version+"/issues/PUB-1/events", nil))
+				if !private {
+					for index, got := range transcript {
+						if got != twin[index] {
+							t.Fatalf("the writer can tell the hidden blocker: with it\n%s\nwithout it\n%s", twin[index], got)
+						}
+					}
+					continue
+				}
+				twin = transcript
+				inside := issueWriteRequest(t, mounted, "alice", http.MethodGet, "/api/"+version+"/issues/PUB-1/events", nil)
+				requireTaken(t, "read the events as a person who sees the blocker", inside, http.StatusOK)
+				if !strings.Contains(inside.Body.String(), "PRIV-10") {
+					t.Fatalf("the events lost the kept blocker for a person who sees it: %s", inside.Body)
+				}
+				removed := issueWriteRequest(t, mounted, "alice", http.MethodPatch, "/api/"+version+"/issues/PUB-1", map[string]any{"blocked_by": []string{}})
+				requireTaken(t, "clear the list as a person who sees the blocker", removed, http.StatusOK)
+				requireStoredBlockers(t, "after a person who sees the blocker cleared the list", database)
 			}
 		})
+	}
+}
+
+func TestAHeldHiddenBlockerInAListAnswersAsAMissingOne(t *testing.T) {
+	for _, version := range []string{"v1", "v2"} {
+		t.Run(version, func(t *testing.T) {
+			database, mounted := newBlockerWriteServer(t, 20, true, true)
+			seen := publicIssueKeys(2, 21)
+			before := issueBoundaryRevisionOf(t, database, "PUB-1")
+			for _, list := range []struct {
+				field string
+				named []string
+			}{
+				{"blocked_by", nil}, {"blocked_by", seen[:1]}, {"blocked_by", seen}, {"needs_add", nil}, {"needs_add", seen}, {"needs_remove", seen},
+			} {
+				write := func(target string) *httptest.ResponseRecorder {
+					return issueWriteRequest(t, mounted, "bob", http.MethodPatch, "/api/"+version+"/issues/PUB-1", map[string]any{list.field: slices.Concat(list.named, []string{target})})
+				}
+				hidden := write("PRIV-10")
+				requireEquivalentIssueWrite(t, hidden, write("PRIV-999999"), "PRIV-10")
+				if code, _ := refusalOf(t, hidden); hidden.Code != http.StatusBadRequest || code != "BLOCKED_BY_INPUT" {
+					t.Fatalf("%s with %d visible blockers and a hidden one answered %d %s", list.field, len(list.named), hidden.Code, hidden.Body)
+				}
+			}
+			if after := issueBoundaryRevisionOf(t, database, "PUB-1"); after != before {
+				t.Fatal("a refused list changed the issue or its events")
+			}
+			requireStoredBlockers(t, "after the refused lists", database, append(seen, "PRIV-10")...)
+		})
+	}
+}
+
+func TestABlockerWriteThatAddsNoneIsNeverRefusedForTheLimit(t *testing.T) {
+	const over = "blocked_by is 1 over the 20-item limit (21/20)"
+	for _, version := range []string{"v1", "v2"} {
+		for person, unseen := range map[string]bool{"alice": true, "bob": false} {
+			t.Run(fmt.Sprintf("%s/private=%t", version, unseen), func(t *testing.T) {
+				database, mounted := newBlockerWriteServer(t, 22, true, unseen)
+				held := append(publicIssueKeys(2, 23), "PRIV-10")
+				patch := func(body map[string]any) *httptest.ResponseRecorder {
+					return issueWriteRequest(t, mounted, person, http.MethodPatch, "/api/"+version+"/issues/PUB-1", body)
+				}
+				requireTaken(t, "remove one of twenty-three blockers", patch(map[string]any{"needs_remove": held[:1]}), http.StatusOK)
+				requireStoredBlockers(t, "after the removal of one", database, held[1:]...)
+				kept := held[2:]
+				dropped := patch(map[string]any{"blocked_by": kept})
+				requireTaken(t, "drop one of twenty-two blockers with a full list", dropped, http.StatusOK)
+				if answer := decodeBody[blockerChangeAnswer](t, dropped); !sameBlockerKeys(answer.BlockedBy, kept) {
+					t.Fatalf("the shorter list answered %v, want %v", answer.BlockedBy, kept)
+				}
+				requireStoredBlockers(t, "after the shorter list", database, kept...)
+				before := issueBoundaryRevisionOf(t, database, "PUB-1")
+				requireTaken(t, "add a held blocker over the limit", patch(map[string]any{"needs_add": kept[:1]}), http.StatusOK)
+				requireBlockerLimitRefusal(t, "a list that swaps a blocker over the limit",
+					patch(map[string]any{"blocked_by": append(slices.Clone(kept[1:]), "PUB-24")}), over)
+				requireBlockerLimitRefusal(t, "a merge that swaps a blocker over the limit",
+					patch(map[string]any{"needs_add": []string{"PUB-24"}, "needs_remove": kept[:1]}), over)
+				if after := issueBoundaryRevisionOf(t, database, "PUB-1"); after != before {
+					t.Fatal("a merge that moves no blocker or a refused write changed the issue or its events")
+				}
+				requireTaken(t, "resend a list over the limit with a key twice", patch(map[string]any{"blocked_by": append(slices.Clone(kept), kept[0])}), http.StatusOK)
+				requireStoredBlockers(t, "after the resent list", database, kept...)
+				removed := patch(map[string]any{"needs_remove": kept})
+				requireTaken(t, "remove twenty-one held blockers at once", removed, http.StatusOK)
+				requireBlockerChange(t, "the removal of every blocker", decodeBody[blockerChangeAnswer](t, removed), nil, nil, kept)
+				requireStoredBlockers(t, "after the removal of every blocker", database)
+			})
+		}
+	}
+}
+
+func TestALongBlockerListIsRefusedFirstWhereNoIssueHoldsMore(t *testing.T) {
+	const over = "is 1 over the 20-item limit (21/20)"
+	database, mounted := newBlockerWriteServer(t, 20, false, false)
+	held := publicIssueKeys(2, 21)
+	before := issueBoundaryRevisionOf(t, database, "PUB-1")
+	for name, keys := range map[string][]string{
+		"one more":                      append(slices.Clone(held), "PUB-22"),
+		"every held blocker, one twice": append(slices.Clone(held), held[0]),
+	} {
+		for _, version := range []string{"v1", "v2"} {
+			for _, field := range []string{"blocked_by", "needs_add", "needs_remove"} {
+				t.Run(name+"/"+version+"/"+field, func(t *testing.T) {
+					requireBlockerLimitRefusal(t, "a list of twenty-one beside a missing parent",
+						issueWriteRequest(t, mounted, "alice", http.MethodPatch, "/api/"+version+"/issues/PUB-1", map[string]any{field: keys, "parent": "PUB-999"}), field+" "+over)
+				})
+			}
+		}
+	}
+	if after := issueBoundaryRevisionOf(t, database, "PUB-1"); after != before {
+		t.Fatal("a refused list changed the issue or its events")
 	}
 }
 
@@ -365,23 +571,31 @@ func TestListedIssuePrechecksUseOnlyTheAdmittedWriteViewer(t *testing.T) {
 
 func TestListedNeedsRemovalUsesItsAdmittedProject(t *testing.T) {
 	for _, version := range []string{"v1", "v2"} {
-		t.Run(version, func(t *testing.T) {
-			rig := newPrivateProjectRig(t, testServerOptions{})
-			seedMember(t, rig.database, rig.deps, unlistedPerson, "full", "")
-			target := rig.issue(t, privateTestProject, "A listed blocker", nil)
-			key := rig.issue(t, privateTestProject, "Its listed blocked issue", map[string]any{"blocked_by": []string{target}})
-			rig.makePrivate(t)
-			token := rig.namingTokenOf(unlistedPerson)
-			response := rig.send(t, token, http.MethodPatch, "/api/"+version+"/issues/"+key, map[string]any{
-				"needs_remove": []string{target}, "actor": model.Actor{Kind: "session", ID: brokerTestSession},
+		for _, field := range []string{"needs_remove", "blocked_by"} {
+			t.Run(version+"/"+field, func(t *testing.T) {
+				rig := newPrivateProjectRig(t, testServerOptions{})
+				seedMember(t, rig.database, rig.deps, unlistedPerson, "full", "")
+				target := rig.issue(t, privateTestProject, "A listed blocker", nil)
+				key := rig.issue(t, privateTestProject, "Its listed blocked issue", map[string]any{"blocked_by": []string{target}})
+				rig.makePrivate(t)
+				token := rig.namingTokenOf(unlistedPerson)
+				list := []string{}
+				if field == "needs_remove" {
+					list = []string{target}
+				}
+				response := rig.send(t, token, http.MethodPatch, "/api/"+version+"/issues/"+key, map[string]any{
+					field: list, "actor": model.Actor{Kind: "session", ID: brokerTestSession},
+				})
+				requireTaken(t, "remove the blocker through the admitted write", response, http.StatusOK)
+				if field == "needs_remove" {
+					requireBlockerChange(t, "listed-project removal", decodeBody[blockerChangeAnswer](t, response), nil, nil, []string{target})
+				}
+				if countRows(t, rig.database, `select count(*) from issue_links where issue_key = $1`, key) != 0 {
+					t.Fatal("admitted removal retained its authorized blocker")
+				}
+				requireTaken(t, "removal admission does not widen ordinary reads", rig.send(t, token, http.MethodGet, "/api/v1/issues/"+target, nil), http.StatusNotFound)
 			})
-			requireTaken(t, "remove the blocker through the admitted write", response, http.StatusOK)
-			requireBlockerChange(t, "listed-project removal", decodeBody[blockerChangeAnswer](t, response), nil, nil, []string{target})
-			if countRows(t, rig.database, `select count(*) from issue_links where issue_key = $1`, key) != 0 {
-				t.Fatal("admitted removal retained its authorized blocker")
-			}
-			requireTaken(t, "removal admission does not widen ordinary reads", rig.send(t, token, http.MethodGet, "/api/v1/issues/"+target, nil), http.StatusNotFound)
-		})
+		}
 	}
 }
 

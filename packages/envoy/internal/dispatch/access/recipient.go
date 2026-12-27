@@ -10,6 +10,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
+<<<<<<< 05a4f6ee
 // RecipientActor builds the authenticated actor for a receiving registration credential.
 func RecipientActor(sessionID, person string, projects []string, broker bool, heldTo string) model.Actor {
 	credential := &model.Credential{Projects: slices.Clone(projects)}
@@ -77,11 +78,18 @@ func RecipientMayRead(ctx context.Context, q store.Queryer, credential model.Act
 
 // RecipientAccessRequired reports whether the deployment currently has any private project or
 // restricted member, without caching.
+||||||| d853902591c6066fe414bd7f2036c97f2a665487
+// RecipientAccessRequired reports whether the deployment currently has any private project or
+// restricted member, without caching.
+=======
+// RecipientAccessRequired reports whether the deployment currently has a project that is private or
+// being made private, or a restricted member, without caching.
+>>>>>>> origin/legion/i19-e812
 func RecipientAccessRequired(ctx context.Context, q store.Queryer) (bool, error) {
 	var required bool
 	err := store.AsOwnerIn(ctx, q, store.OwnerReadsAccess, func(q store.Queryer) error {
 		return q.QueryRow(ctx, `
-			select exists (select 1 from public.projects where visibility = 'private')
+			select public.dispatch_privacy_active()
 				or exists (select 1 from public.people where member_kind = 'restricted')
 		`).Scan(&required)
 	})

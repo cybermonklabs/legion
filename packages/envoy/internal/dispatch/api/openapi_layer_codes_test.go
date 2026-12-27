@@ -158,6 +158,16 @@ func TestEachLayersRefusalIsAmongItsOperationsCodes(t *testing.T) {
 			},
 		},
 		{
+			layer: "the conversation check, a limited member's upload to a session they may not see", method: http.MethodPost,
+			pattern: "/agents/{session_id}/artifacts", code: "NOT_FOUND",
+			request: func(t *testing.T) *http.Request {
+				seedMember(t, tour.database, tour.served.deps, "layer-limited", "restricted", "")
+				request := jsonRequest(http.MethodPost, "/api/v2/agents/session-someone-else/artifacts", []byte(`{"name":"notes.txt","content":"Notes."}`))
+				request.Header.Set("X-Dispatch-User", "layer-limited")
+				return request
+			},
+		},
+		{
 			layer: "the JSON body layer", method: http.MethodPatch, pattern: "/issues/{key}", code: "REQUEST_BODY_UNREADABLE",
 			request: func(t *testing.T) *http.Request {
 				return asPerson(unreadable(http.MethodPatch, "/api/v2/issues/"+tour.issue(t).Key))

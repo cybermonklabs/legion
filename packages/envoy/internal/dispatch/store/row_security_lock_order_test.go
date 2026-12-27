@@ -14,6 +14,27 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
+var propagationTrigger = regexp.MustCompile(`create or replace trigger zz_row_security_propagate after ([a-z ]+) on public\.`)
+
+// propagationEvents are the writes of name after which its keys pass on, empty where they never do.
+func propagationEvents(t *testing.T, classes RowSecurityList, name string, installed []string) string {
+	t.Helper()
+	propagation, err := classes.propagateSQL(name, installed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if propagation == "" {
+		return ""
+	}
+	fired := propagationTrigger.FindStringSubmatch(propagation)
+	if fired == nil {
+		t.Fatalf("the propagation of %s names no trigger:\n%s", name, propagation)
+	}
+	return fired[1]
+}
+
+// TestEveryFixedKeyTableHasNoMutableProtectionSource: fixed keys can pass on once, at the row's own insert, to the rows
+// that named it before it stood. The control takes the reason away, and an update then passes them on too.
 func TestEveryFixedKeyTableHasNoMutableProtectionSource(t *testing.T) {
 	t.Parallel()
 	classes := graphPropagationClasses()
@@ -51,12 +72,15 @@ func TestEveryFixedKeyTableHasNoMutableProtectionSource(t *testing.T) {
 			if len(mutable) != 0 {
 				t.Errorf("%s declares FixedKeys (%q) alongside mutable sources %v", name, table.FixedKeys, mutable)
 			}
-			propagation, err := classes.propagateSQL(name, active)
-			if err != nil {
-				t.Fatal(err)
+			if events := propagationEvents(t, classes, name, active); events != "" && events != "insert" {
+				t.Errorf("%s passes its keys on after %s, want after its own insert alone", name, events)
 			}
-			if propagation != "" {
-				t.Errorf("%s still passes its keys on", name)
+			moving := maps.Clone(classes)
+			table := moving[name]
+			table.FixedKeys = ""
+			moving[name] = table
+			if events := propagationEvents(t, moving, name, active); events != "insert or update" {
+				t.Errorf("control: %s without its reason passes its keys on after %q, want after an update too", name, events)
 			}
 		})
 	}
@@ -177,7 +201,7 @@ func installedSourceLocks(t *testing.T, database *Store, classes RowSecurityList
 	locks := map[string][]string{}
 	var name, body string
 	if _, err := pgx.ForEachRow(rows, []any{&name, &body}, func() error {
-		if !classes[name].installed() || classes[name].RetainedComment || name == "search_term_queue" {
+		if !classes[name].installed() {
 			return nil
 		}
 		for _, found := range stampedSourceLock.FindAllStringSubmatch(body, -1) {
@@ -199,8 +223,7 @@ func openLockOrderStore(t *testing.T) (*Store, RowSecurityList) {
 	installPropagation(t, database, classes, graphRowSecurityTables...)
 	for _, name := range contentSQLTables() {
 		table := classes[name]
-		if !table.installed() || table.RetainedComment || name == "search_term_queue" ||
-			len(table.Parents) == 0 && table.Owner == "" && !table.Writer && !table.Reader && !table.HasTargets() {
+		if !table.installed() || len(table.Parents) == 0 && table.Owner == "" && !table.Writer && !table.HasTargets() {
 			continue
 		}
 		stamp, err := classes.stampSQL(name)

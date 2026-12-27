@@ -341,20 +341,8 @@ func TestAgentMarkEventsKeepHiddenAndMissingEqualForTheirMaker(t *testing.T) {
 		}
 	}
 	noCredentialCtx := store.WithViewerSource(withHeldViewer(t.Context(), model.Viewer{Person: "bob", Open: true, Sees: []string{brokerTestProject}, AnyPrivate: true}), rig.served.storeViewer)
-	noCredentialEvents, err := rig.served.readEventsAfterID(noCredentialCtx, model.Actor{Kind: "user", ID: "bob"}, after, eventHead(t, rig.database), maxEventReplay)
-	if err != nil {
-		t.Fatalf("read events with a person and no credential: %v", err)
-	}
-	var noCredentialRaw []json.RawMessage
-	for _, event := range noCredentialEvents {
-		encoded, err := json.Marshal(event)
-		if err != nil {
-			t.Fatal(err)
-		}
-		noCredentialRaw = append(noCredentialRaw, encoded)
-	}
-	if got := agentMarkSessions(t, noCredentialRaw, "bob"); !slices.Equal(got, seen) {
-		t.Errorf("reader with a person and no credential gets %v, want %v", got, seen)
+	if events, err := rig.served.readEventsAfterID(noCredentialCtx, model.Actor{Kind: "user", ID: "bob"}, after, eventHead(t, rig.database), maxEventReplay); !errors.Is(err, access.ErrUnresolvedActor) {
+		t.Errorf("a person with no credential reads %d events (%v), want the read refused", len(events), err)
 	}
 	requireAgentMarkEventsReadBy(t, rig.served, store.Viewer{Person: "bob", Open: true, Sees: []string{brokerTestProject}}, hidden, 1)
 	requireAgentMarkEventsReadBy(t, rig.served, store.Viewer{Person: "dave", Open: true, Sees: []string{brokerTestProject}}, hidden, 0)
@@ -390,7 +378,13 @@ func TestAnAgentsEventListsServeTheOwnMarksItsRosterShows(t *testing.T) {
 		{"a full member's agent outside the private project", "bob", []string{}, []string{missing, unplaced, visible}},
 		{"the private project owner's agent of the public project", "alice", []string{brokerTestProject}, []string{missing, unplaced, visible}},
 		{"the private project owner's agent of the private project", "alice", []string{privateTestProject}, sessions},
+<<<<<<< 05a4f6ee
 		{"a limited member's agent", "carol@example.com", []string{brokerTestProject}, []string{unplaced, visible}},
+||||||| d853902591c6066fe414bd7f2036c97f2a665487
+		{"a limited member's agent", "carol", []string{brokerTestProject}, []string{unplaced, visible}},
+=======
+		{"a limited member's agent, whose own session has an incomplete history", "carol", []string{brokerTestProject}, []string{visible}},
+>>>>>>> origin/legion/i19-e812
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			minted := dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/me/agent-tokens", map[string]any{
@@ -458,16 +452,20 @@ func TestAnAgentsEventListsServeTheOwnMarksItsRosterShows(t *testing.T) {
 
 func TestALimitedMemberMarksTheirOwnUnplacedSession(t *testing.T) {
 	t.Parallel()
+<<<<<<< 05a4f6ee
 	rig := newPrivateProjectRig(t, testServerOptions{lifetime: t.Context()})
 	const member, session = "carol@example.com", "limited-member-unplaced-session"
 	seedExec(t, rig.database, "no completed session history", `delete from session_history_complete`)
+||||||| d853902591c6066fe414bd7f2036c97f2a665487
+	rig := newPrivateProjectRig(t, testServerOptions{lifetime: t.Context()})
+	const member, session = "carol", "limited-member-unplaced-session"
+=======
+	rig := newPrivateProjectRig(t, testServerOptions{})
+	const member, session = "carol", "limited-member-unplaced-session"
+>>>>>>> origin/legion/i19-e812
 	seedExec(t, rig.database, "the member's unplaced session", `insert into agent_sessions (id, person) values ($1, $2)`, session, member)
 	seedMember(t, rig.database, rig.deps, member, "restricted", brokerTestProject)
 	rig.makePrivate(t)
-	server := httptest.NewServer(rig.handler)
-	testcleanup.Add(t, server.Close)
-	client := openLiveSocketAt(t, gws.DefaultDialer, "ws"+strings.TrimPrefix(server.URL, "http")+"/ws/live?web_build=limited-agent-mark-test", asUser(member)).servedBy(rig.database).read()
-	subscribeEvents(t, client, "events", nil)
 	const state = "/api/v1/me/agents/" + session + "/state"
 	marks := []struct {
 		name, method, path string
@@ -516,9 +514,27 @@ func TestALimitedMemberMarksTheirOwnUnplacedSession(t *testing.T) {
 			t.Fatalf("after %q the log holds %d protected mark events, want %d", mark.name, got, index+1)
 		}
 	}
-	marker := rig.issue(t, brokerTestProject, "End of limited member marks", nil)
-	if got := agentMarkSessions(t, readAgentMarkFrames(t, client, marker), member); len(got) != len(marks) {
-		t.Errorf("the limited maker got %d live marks, want %d", len(got), len(marks))
+	const last = "End of limited member marks"
+	rig.issue(t, brokerTestProject, last, nil)
+	for _, path := range []string{"/api/v1/events/log", "/api/v2/events"} {
+		body := awaitHorizonRead(t, rig.database, path, func() string {
+			response := dispatchRequest(t, rig.handler, http.MethodGet, path, nil, member)
+			requireTaken(t, path, response, http.StatusOK)
+			return response.Body.String()
+		}, func(body string) bool { return strings.Contains(body, last) }, func(body string) string { return body })
+		var events []json.RawMessage
+		if path == "/api/v2/events" {
+			var page logPage[json.RawMessage]
+			if err := json.Unmarshal([]byte(body), &page); err != nil {
+				t.Fatal(err)
+			}
+			events = page.Items
+		} else if err := json.Unmarshal([]byte(body), &events); err != nil {
+			t.Fatal(err)
+		}
+		if got := agentMarkSessions(t, events, member); len(got) != len(marks) {
+			t.Errorf("%s gives the limited maker %d of their marks, want %d", path, len(got), len(marks))
+		}
 	}
 	requireAgentMarkEventsReadBy(t, rig.served, store.Viewer{Person: member, Sees: []string{brokerTestProject}}, session, len(marks))
 	requireAgentMarkEventsReadBy(t, rig.served, store.Viewer{Person: "dave", Sees: []string{brokerTestProject}}, session, 0)

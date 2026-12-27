@@ -186,6 +186,7 @@ func (s *server) repairIssueAsksOf(ctx context.Context, issueKey string, opened 
 	if err := tx.QueryRow(ctx, `
 		select
 			count(*) filter (where a.state = 'open'),
+<<<<<<< 05a4f6ee
 			count(*) filter (where `+restorableAsk+`)
 		from asks a where a.issue_key = $1
 	`, issueKey).Scan(&open, &withdrawn); err != nil {
@@ -196,9 +197,25 @@ func (s *server) repairIssueAsksOf(ctx context.Context, issueKey string, opened 
 		if err := tx.QueryRow(ctx, `
 			select array(
 				select d.id::text from artifacts d
+||||||| d853902591c6066fe414bd7f2036c97f2a665487
+			count(*) filter (where `+restorableAsk+`),
+			exists (
+				select 1 from artifacts d join doc_settlements_pending p on p.artifact_id = d.id
+=======
+			count(*) filter (where `+restorableAsk+`)
+		from asks a where a.issue_key = $1
+	`, issueKey).Scan(&open, &withdrawn); err != nil {
+		return repair, fmt.Errorf("read the issue's asks: %w", err)
+	}
+	if err := store.AsOwnerIn(ctx, tx, store.OwnerMaintainsDocumentWork, func(q store.Queryer) error {
+		return q.QueryRow(ctx, `
+			select exists (
+				select 1 from artifacts d join doc_settlements_pending p on p.artifact_id = d.id
+>>>>>>> origin/legion/i19-e812
 				where d.issue_key = $1 and d.kind = 'doc'
 					and not exists (select 1 from artifact_deletions deletion where deletion.artifact_id = d.id and deletion.deleted_at is not null)
 			)
+<<<<<<< 05a4f6ee
 		`, issueKey).Scan(&documents); err != nil {
 			return repair, fmt.Errorf("read the issue's documents: %w", err)
 		}
@@ -211,6 +228,15 @@ func (s *server) repairIssueAsksOf(ctx context.Context, issueKey string, opened 
 				return repair, fmt.Errorf("read the issue's pending document settlements: %w", err)
 			}
 		}
+||||||| d853902591c6066fe414bd7f2036c97f2a665487
+		from asks a where a.issue_key = $1
+	`, issueKey).Scan(&open, &withdrawn, &owesSettlement); err != nil {
+		return repair, fmt.Errorf("read the issue's asks: %w", err)
+=======
+		`, issueKey).Scan(&owesSettlement)
+	}); err != nil {
+		return repair, fmt.Errorf("read whether the issue's documents owe a settlement: %w", err)
+>>>>>>> origin/legion/i19-e812
 	}
 	var events []*model.Event
 	var restored []string

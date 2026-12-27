@@ -659,10 +659,21 @@
 //     lock the BM25 counts fill's batch takes on the rows it writes (lockBM25CountsFillRows); the
 //     lock that the priority_members and issue_resolved boot fills' batches take
 //     (lockPriorityMembers); the snippet cache's publication (lockSnippetCachePublication); a
+<<<<<<< 05a4f6ee
 //     pending GitHub link's row, which a completion holds to its commit (lockPendingLink); copied
 //     rows and their message and source rows (lockCopiedRows, lockCopiedMessages,
 //     lockCopiedRowSources); and a GitHub GraphQL lane's slot, a session-level lock on the lane's
 //     own connection (Pool.TakeGraphQLSlot).
+||||||| d853902591c6066fe414bd7f2036c97f2a665487
+//     pending GitHub link's row, which a completion holds to its commit (lockPendingLink); and a
+//     GitHub GraphQL lane's slot, a session-level lock on the lane's own connection
+//     (Pool.TakeGraphQLSlot).
+=======
+//     pending GitHub link's row, which a completion holds to its commit (lockPendingLink); a
+//     session's first use, which waits for each open row that names the session (lockFirstUse); and
+//     a GitHub GraphQL lane's slot, a session-level lock on the lane's own connection
+//     (Pool.TakeGraphQLSlot).
+>>>>>>> origin/legion/i19-e812
 //   - In refs: an item's block state row (ItemIndexing.queueStateLock) and a document's mention rows
 //     that an owe of its excerpts takes (ClearExcerpts). In graphstore: the nodes a scope fill fills
 //     (lockScopeNodes), a run's interaction node (LockInteraction), the node whose pointer a
@@ -699,6 +710,7 @@
 // pgmigrate.LockTimeout. The write phase's owner lock (store.QueueLockOwner) waits past the
 // default like every lock-only statement, and returns at once where the read phase holds it.
 //
+<<<<<<< 05a4f6ee
 // Generated parent-key-share probes in row stamping, retained document revisions and issue-session
 // maintenance keep the enclosing statement's bound, including the migration's bound when installed.
 // Generated source-lock functions return void and take only fixed typed endpoint data.
@@ -706,6 +718,14 @@
 // Requests call them through lock-wait helpers without changing the role or viewer of later content
 // statements; lockwaits.LockFunctions names each installed wrapper.
 //
+||||||| d853902591c6066fe414bd7f2036c97f2a665487
+=======
+// Go writes the text of some triggers and functions for a migration to install
+// (internal/dispatch/store, row_security_*.go) and never sends it, so the analyzer lockwaits (below)
+// does not read those files. A lock in one waits inside the statement that calls it, and that
+// statement's own bounds end the wait.
+//
+>>>>>>> origin/legion/i19-e812
 // Tests hold each rule. TestTheGraphAppendRunsUnderItsOwnBoundAndGivesTheEarlierOneBack and its kind
 // read each bound inside its statement's transaction. TestTheOwnerLocksWaitPastTheRolesDefault and
 // its kind hold each lock wait past a role default of 200 ms. TestALockWaitKeepsATransactionsOwnBound

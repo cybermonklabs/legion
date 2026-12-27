@@ -108,17 +108,20 @@ func TestIssueActivityRespectsTheChildsProject(t *testing.T) {
 }
 
 const (
-	privateTestProject = "PRIV"
-	scopedToken        = "a-token-naming-its-own-project"
-	namingToken        = "a-token-naming-the-private-project"
-	missingIssue       = "NONE-1"
-	missingProject     = "NONE"
-	missingResult      = "5d4a3b2c-1e0f-4a9b-8c7d-6e5f4a3b2c1d"
+	privateTestProject   = "PRIV"
+	secondPrivateProject = "PRIVTWO"
+	scopedToken          = "a-token-naming-its-own-project"
+	namingToken          = "a-token-naming-the-private-project"
+	missingIssue         = "NONE-1"
+	missingProject       = "NONE"
+	missingResult        = "5d4a3b2c-1e0f-4a9b-8c7d-6e5f4a3b2c1d"
 )
 
 type privateProjectRig struct {
 	*brokerTokenRig
 	caller *brokerCaller
+	// alsoPrivate are the projects that makePrivate makes private beside privateTestProject.
+	alsoPrivate []string
 }
 
 func newPrivateProjectRig(t *testing.T, serving testServerOptions, options ...func(*ciphertoken.Options)) *privateProjectRig {
@@ -155,14 +158,68 @@ func (rig *privateProjectRig) makePrivate(t *testing.T) {
 	}
 	defer tx.Rollback(ctx)
 	by := model.Actor{Kind: "user", ID: brokerTestPerson}
+<<<<<<< 05a4f6ee
 	if _, _, err := access.SetOwner(ctx, tx, rig.deps.Events, privateTestProject, brokerTestPerson, by); err != nil {
 		t.Fatalf("give %s to %s: %v", privateTestProject, brokerTestPerson, err)
 	}
 	if _, _, err := access.SetVisibility(ctx, tx, rig.deps.Events, privateTestProject, model.ProjectPrivate, by, noWaitRestriction); err != nil {
 		t.Fatalf("make %s private: %v", privateTestProject, err)
+||||||| d853902591c6066fe414bd7f2036c97f2a665487
+	if _, _, err := access.SetOwner(ctx, tx, rig.deps.Events, privateTestProject, brokerTestPerson, by); err != nil {
+		t.Fatalf("give %s to %s: %v", privateTestProject, brokerTestPerson, err)
+	}
+	if _, _, err := access.SetVisibility(ctx, tx, rig.deps.Events, privateTestProject, model.ProjectPrivate, by); err != nil {
+		t.Fatalf("make %s private: %v", privateTestProject, err)
+=======
+	for _, project := range append([]string{privateTestProject}, rig.alsoPrivate...) {
+		if _, _, err := access.SetOwner(ctx, tx, rig.deps.Events, project, brokerTestPerson, by); err != nil {
+			t.Fatalf("give %s to %s: %v", project, brokerTestPerson, err)
+		}
+		if _, _, err := access.SetVisibility(ctx, tx, rig.deps.Events, project, model.ProjectPrivate, by); err != nil {
+			t.Fatalf("make %s private: %v", project, err)
+		}
+>>>>>>> origin/legion/i19-e812
 	}
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatalf("commit the visibility write: %v", err)
+	}
+}
+
+// A project's owner sees it whatever their member kind, so both projects change owner first.
+func (rig *privateProjectRig) limitCreator(t *testing.T, listed string) {
+	t.Helper()
+	const keeper = "project-keeper@example.com"
+	seedMember(t, rig.database, rig.deps, keeper, "full", "")
+	for _, project := range []string{brokerTestProject, privateTestProject} {
+		accessWrite(t, rig.database, "give "+project+" to another owner", func(tx pgx.Tx) error {
+			_, _, err := access.SetOwner(t.Context(), tx, rig.deps.Events, project, keeper, model.Actor{Kind: "user", ID: brokerTestPerson})
+			return err
+		})
+	}
+	seedMember(t, rig.database, rig.deps, brokerTestPerson, "restricted", listed)
+}
+
+func TestALimitedCreatorSeesItsProjectsUntilAnotherPersonOwnsThem(t *testing.T) {
+	t.Parallel()
+	rig := newPrivateProjectRig(t, testServerOptions{})
+	for _, owned := range []struct {
+		name  string
+		limit func()
+		want  []string
+	}{
+		{"still_the_owner", func() { seedMember(t, rig.database, rig.deps, brokerTestPerson, "restricted", "") }, []string{brokerTestProject, privateTestProject}},
+		{"no_longer_the_owner", func() { rig.limitCreator(t, "") }, []string{}},
+	} {
+		t.Run(owned.name, func(t *testing.T) {
+			owned.limit()
+			viewer, err := access.Resolve(t.Context(), rig.database.Pool, model.BrowserActor(brokerTestPerson))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !viewer.Restricted || !slices.Equal(viewer.Sees, owned.want) {
+				t.Fatalf("the limited creator is restricted=%t and sees %v, want true and %v", viewer.Restricted, viewer.Sees, owned.want)
+			}
+		})
 	}
 }
 
@@ -488,10 +545,12 @@ func TestCommittedIssueReplyOmitsUnverifiedRelationships(t *testing.T) {
 			if lost.failed.Load() == before {
 				t.Fatal("the relationship visibility query did not encounter the injected failure")
 			}
-			stored := rig.asPerson(t, http.MethodGet, "/api/v1/issues/"+tc.issue, nil)
-			requireTaken(t, "read the committed change", stored, http.StatusOK)
-			if got := decodeBody[model.Issue](t, stored); got.Title != tc.wantTitle || got.Status != tc.wantStatus {
-				t.Fatalf("the write did not commit before the query failure: %s", stored.Body)
+			var title, status string
+			if err := rig.database.Pool.QueryRow(t.Context(), `select title, status from issues where key = $1`, tc.issue).Scan(&title, &status); err != nil {
+				t.Fatalf("read the committed change: %v", err)
+			}
+			if title != tc.wantTitle || status != tc.wantStatus {
+				t.Fatalf("the write did not commit before the query failure: title %q, status %q", title, status)
 			}
 			requireTaken(t, "answer the committed write", answer, http.StatusOK)
 			if strings.Contains(answer.Body.String(), parent) {

@@ -110,7 +110,7 @@ func (s *server) requireSeenIssue(w http.ResponseWriter, r *http.Request, key st
 }
 
 func (s *server) subscriberIssueProject(w http.ResponseWriter, r *http.Request, key string) (string, bool) {
-	project, _, err := issueProject(r.Context(), s.deps.Store.Pool, key)
+	project, _, _, err := issueProject(r.Context(), s.deps.Store.Pool, key)
 	if err != nil {
 		s.writeHandlerError(w, r, fmt.Errorf("read the issue's project: %w", err))
 		return "", false

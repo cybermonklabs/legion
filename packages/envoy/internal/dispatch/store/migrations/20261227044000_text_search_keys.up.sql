@@ -6,8 +6,8 @@ as $$
   select t.id, case when most is not null then ts_rank_cd(t.search, condition, 32) end as rank
     from public.asks t
    where t.search @@ condition
-     and (project is null or t.project_key = project or (t.project_key is null and t.owner is null))
-     and ((("t"."project_key" = any(((select public.dispatch_viewer_projects()))::text[]) or ("t"."project_key" is null and (((select public.dispatch_viewer_open())) or ("t"."owner" is not null and "t"."parties" && ((select public.dispatch_viewer_parties()))::text[])))) and ("t"."reader_person" is null or ('person:' || "t"."reader_person") = any(((select public.dispatch_viewer_parties()))::text[]))))
+     and (project is null or t.project_key = project or (t.project_key is null))
+     and (("t"."project_key" = any(((select public.dispatch_viewer_projects()))::text[]) or ("t"."project_key" is null and ((select public.dispatch_viewer_open())))))
    order by rank desc
    limit most
 $$;
@@ -21,8 +21,8 @@ as $$
   select t.id, case when most is not null then ts_rank_cd(t.search, condition, 32) end as rank
     from public.comments t
    where t.search @@ condition
-     and (project is null or t.project_key = project or ((t.project_key is null and t.owner is null) or t.target_project_keys is null))
-     and ((("t"."project_key" = any(((select public.dispatch_viewer_projects()))::text[]) or ("t"."project_key" is null and (((select public.dispatch_viewer_open())) or ("t"."owner" is not null and "t"."parties" && ((select public.dispatch_viewer_parties()))::text[])))) and ("t"."reader_person" is null or ('person:' || "t"."reader_person") = any(((select public.dispatch_viewer_parties()))::text[]))) and (("t"."target_project_keys" <@ ((select public.dispatch_viewer_projects()))::text[]) or ("t"."target_project_keys" is null and ((select public.dispatch_viewer_open())))) and ((not "t"."target_owner_required" or ((select public.dispatch_viewer_open())) or "t"."target_parties" && ((select public.dispatch_viewer_parties()))::text[]) or ("t"."target_owner_required" is null and ((select public.dispatch_viewer_open())))))
+     and (project is null or t.project_key = project or (t.project_key is null))
+     and (("t"."project_key" = any(((select public.dispatch_viewer_projects()))::text[]) or ("t"."project_key" is null and ((select public.dispatch_viewer_open())))))
      and not (((t.author->>'kind' = 'system' and t.author->>'id' = 'parent-status-rule') is true)
        and not (select public.dispatch_search_sees_every_project()))
    order by rank desc
@@ -45,21 +45,6 @@ as $$
 $$;
 revoke all on function public.dispatch_document_search_keys(tsquery, text, integer) from public;
 grant execute on function public.dispatch_document_search_keys(tsquery, text, integer) to dispatch_app;
-create function public.dispatch_issue_search_keys(condition tsquery, project text, most integer) returns table (key text, rank real)
-language sql stable parallel safe security definer
-set search_path = pg_catalog, public, pg_temp
-set enable_seqscan = off
-as $$
-  select t.key, case when most is not null then ts_rank_cd(t.search, condition, 32) end as rank
-    from public.issues t
-   where t.search @@ condition
-     and (project is null or t.project_key = project or (t.project_key is null))
-     and (("t"."project_key" = any(((select public.dispatch_viewer_projects()))::text[]) or ("t"."project_key" is null and ((select public.dispatch_viewer_open())))))
-   order by rank desc
-   limit most
-$$;
-revoke all on function public.dispatch_issue_search_keys(tsquery, text, integer) from public;
-grant execute on function public.dispatch_issue_search_keys(tsquery, text, integer) to dispatch_app;
 create function public.dispatch_message_search_keys(condition tsquery, project text, most integer) returns table (id uuid, rank real)
 language sql stable parallel safe security definer
 set search_path = pg_catalog, public, pg_temp
@@ -96,27 +81,11 @@ set search_path = pg_catalog, public, pg_temp
 set enable_seqscan = off
 as $$
   with hidden as materialized (
-    select 'ask' as kind, t.id::text as id, t.search, true as whole
-      from public.asks t
-     where (t.reader_person is not null)
-       and ((("t"."project_key" = any(((select public.dispatch_viewer_projects()))::text[]) or ("t"."project_key" is null and (((select public.dispatch_viewer_open())) or ("t"."owner" is not null and "t"."parties" && ((select public.dispatch_viewer_parties()))::text[])))) and ("t"."reader_person" is null or ('person:' || "t"."reader_person") = any(((select public.dispatch_viewer_parties()))::text[])))) is not true
-       and t.project_key = project
-       and coalesce((select i.project_key from public.issues i where i.key = t.issue_key),
-         (select a.project_key from public.artifacts a where a.id = coalesce(t.artifact_id, t.block_artifact_id))) = project
-    union all
-    select 'comment' as kind, t.id::text as id, t.search, true as whole
-      from public.comments t
-     where (t.reader_person is not null or t.target_owner_required or not (t.target_project_keys <@ array[t.project_key]))
-       and ((("t"."project_key" = any(((select public.dispatch_viewer_projects()))::text[]) or ("t"."project_key" is null and (((select public.dispatch_viewer_open())) or ("t"."owner" is not null and "t"."parties" && ((select public.dispatch_viewer_parties()))::text[])))) and ("t"."reader_person" is null or ('person:' || "t"."reader_person") = any(((select public.dispatch_viewer_parties()))::text[]))) and (("t"."target_project_keys" <@ ((select public.dispatch_viewer_projects()))::text[]) or ("t"."target_project_keys" is null and ((select public.dispatch_viewer_open())))) and ((not "t"."target_owner_required" or ((select public.dispatch_viewer_open())) or "t"."target_parties" && ((select public.dispatch_viewer_parties()))::text[]) or ("t"."target_owner_required" is null and ((select public.dispatch_viewer_open()))))) is not true
-       and t.project_key = project
-       and coalesce((select i.project_key from public.issues i where i.key = t.issue_key),
-         (select a.project_key from public.artifacts a where a.id = t.artifact_id)) = project
-    union all
     select 'comment' as kind, t.id::text as id, t.search, false as whole
       from public.comments t
      where ((t.author->>'kind' = 'system' and t.author->>'id' = 'parent-status-rule') is true)
        and not (select public.dispatch_search_sees_every_project())
-       and ((("t"."project_key" = any(((select public.dispatch_viewer_projects()))::text[]) or ("t"."project_key" is null and (((select public.dispatch_viewer_open())) or ("t"."owner" is not null and "t"."parties" && ((select public.dispatch_viewer_parties()))::text[])))) and ("t"."reader_person" is null or ('person:' || "t"."reader_person") = any(((select public.dispatch_viewer_parties()))::text[]))) and (("t"."target_project_keys" <@ ((select public.dispatch_viewer_projects()))::text[]) or ("t"."target_project_keys" is null and ((select public.dispatch_viewer_open())))) and ((not "t"."target_owner_required" or ((select public.dispatch_viewer_open())) or "t"."target_parties" && ((select public.dispatch_viewer_parties()))::text[]) or ("t"."target_owner_required" is null and ((select public.dispatch_viewer_open())))))
+       and (("t"."project_key" = any(((select public.dispatch_viewer_projects()))::text[]) or ("t"."project_key" is null and ((select public.dispatch_viewer_open())))))
        and t.project_key = project
        and coalesce((select i.project_key from public.issues i where i.key = t.issue_key),
          (select a.project_key from public.artifacts a where a.id = t.artifact_id)) = project
@@ -130,7 +99,7 @@ as $$
   ), queued as materialized (
     select distinct on (q.kind, coalesce(q.item_id::text, q.issue_key, q.artifact_id::text))
            q.kind, coalesce(q.item_id::text, q.issue_key, q.artifact_id::text) as id, q.id as entry,
-           (((("q"."project_key" = any(((select public.dispatch_viewer_projects()))::text[]) or ("q"."project_key" is null and (((select public.dispatch_viewer_open())) or ("q"."owner" is not null and "q"."parties" && ((select public.dispatch_viewer_parties()))::text[])))) and ("q"."reader_person" is null or ('person:' || "q"."reader_person") = any(((select public.dispatch_viewer_parties()))::text[]))) and ("q"."project_key" is not null or "q"."owner" is not null) and "q"."target_project_keys" is not null and "q"."target_owner_required" is not null and "q"."target_parties" is not null) and (("q"."target_project_keys" <@ ((select public.dispatch_viewer_projects()))::text[]) or ("q"."target_project_keys" is null and ((select public.dispatch_viewer_open())))) and ((not "q"."target_owner_required" or ((select public.dispatch_viewer_open())) or "q"."target_parties" && ((select public.dispatch_viewer_parties()))::text[]) or ("q"."target_owner_required" is null and ((select public.dispatch_viewer_open()))))) as readable
+           (("q"."project_key" = any(((select public.dispatch_viewer_projects()))::text[]) or ("q"."project_key" is null and (((select public.dispatch_viewer_open())) or ("q"."owner" is not null and "q"."parties" && ((select public.dispatch_viewer_parties()))::text[]))))) as readable
       from public.search_term_queue q
      where coalesce((select i.project_key from public.issues i where i.key = q.issue_key),
              (select a.project_key from public.artifacts a where a.id = q.artifact_id and (q.kind <> 'document' or a.kind = 'doc'))) = project
@@ -165,11 +134,17 @@ create function public.dispatch_every_search_item_readable() returns boolean
 language sql stable parallel safe security definer
 set search_path = pg_catalog, public, pg_temp
 as $$
-  select not (select public.dispatch_any_project_private())
+  select not (select public.dispatch_privacy_active())
      and not exists (select from public.people p where p.member_kind = 'restricted')
+<<<<<<< 05a4f6ee
      and not exists (select from public.asks t where t.reader_person is not null)
      and not exists (select from public.comments t where t.reader_person is not null)
      and not exists (select from public.messages t where t.reader_person is not null)
+||||||| d853902591c6066fe414bd7f2036c97f2a665487
+     and not exists (select from public.asks t where t.reader_person is not null)
+     and not exists (select from public.comments t where t.reader_person is not null)
+=======
+>>>>>>> origin/legion/i19-e812
 $$;
 revoke all on function public.dispatch_every_search_item_readable() from public;
 grant execute on function public.dispatch_every_search_item_readable() to dispatch_app;

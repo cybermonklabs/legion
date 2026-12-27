@@ -61,6 +61,7 @@ func newKeptWorld(t *testing.T) *keptWorld {
 	}
 	w.workers = [2]*KeptCounts{{Pool: w.pools[0]}, {Pool: w.pools[1]}}
 	id := w.ids
+<<<<<<< 05a4f6ee
 	if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
 		createReferenceProject(t, tx, "KEPT")
 		createReferenceIssue(t, tx, "KEPT-1", "KEPT")
@@ -69,6 +70,13 @@ func newKeptWorld(t *testing.T) *keptWorld {
 		t.Fatalf("create the world's project and issue: %v", err)
 	}
 	w.write(`
+||||||| d853902591c6066fe414bd7f2036c97f2a665487
+	w.replica(`
+=======
+	w.replica(`
+		insert into projects (key, name, default_assignee) values ('KEPT', 'Kept', 'alice');
+		insert into issues (key, project_key, number, title, created_by, rank) values ('KEPT-1', 'KEPT', 1, 'Kept', '{"kind":"user","id":"alice"}', 'U');
+>>>>>>> origin/legion/i19-e812
 		insert into asks (id, issue_key, author, question) values
 			($1::uuid, 'KEPT-1', '{"kind":"user","id":"alice"}', 'Which way?'), ($2::uuid, 'KEPT-1', '{"kind":"user","id":"alice"}', 'Which other way?'),
 			($3::uuid, 'KEPT-1', '{"kind":"user","id":"alice"}', 'Which bare way?'), ($4::uuid, 'KEPT-1', '{"kind":"user","id":"alice"}', 'Which source?');

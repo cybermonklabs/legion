@@ -280,11 +280,16 @@ func TestBM25PlanSettingsRestoreConnectionDefaults(t *testing.T) {
 
 func bm25TextReadLoops(t testing.TB, plan json.RawMessage) float64 {
 	t.Helper()
+	found := false
 	var rows float64
 	for _, node := range explaintest.Nodes(t, plan) {
 		if node.SubplanName == "CTE candidate_text" {
+			found = true
 			rows += node.Rows * node.Loops
 		}
+	}
+	if !found {
+		t.Fatal("the plan has no candidate_text node")
 	}
 	return rows
 }
@@ -463,7 +468,13 @@ func TestEmptyBM25ReadRestoresPlanSettings(t *testing.T) {
 	for _, index := range store.SearchIndexes() {
 		dropSearchIndex(t, w.database, index.Name)
 	}
+<<<<<<< 05a4f6ee
 	ctx := withRequestViewer(w.served.requestContext(t.Context()), model.BrowserActor("alice"))
+||||||| d853902591c6066fe414bd7f2036c97f2a665487
+	ctx := context.Background()
+=======
+	ctx := w.served.requestContext(withRequestViewer(context.Background(), model.BrowserActor("alice")))
+>>>>>>> origin/legion/i19-e812
 	missing, err := w.database.MissingSearchIndexes(ctx)
 	if err != nil {
 		t.Fatal(err)

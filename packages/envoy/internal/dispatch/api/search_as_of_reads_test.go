@@ -47,7 +47,8 @@ var cutReadsCounts = asOfSyntheticCounts{
 
 var cutReadsPerWindow = map[string]float64{"issue": 14.4, "ask": 4.2, "message": 5.2}
 
-var cutReadsWalk = map[string]float64{"issue": 3482, "ask": 3799, "message": 3977}
+// The second term of each bound is the pages that the row keys add to embeddings, whose rows the walk reads.
+var cutReadsWalk = map[string]float64{"issue": 3482 + 12, "ask": 3799 + 14, "message": 3977 + 14}
 
 var cutReadsChecked = map[string]int{"issue": 100, "ask": 1000, "message": 1000}
 
@@ -110,11 +111,12 @@ func cutReadsWalkControl(t *testing.T, database *store.Store, statement explaint
 	t.Helper()
 	planted := statement
 	for _, kind := range cutReadsWalkPlants {
-		visible := searchAsOfVisibleItem(kind, windowItemUUIDOf("x")+"::text", searchMeaningSeenParam)
-		if count := strings.Count(planted.SQL, visible); count != 1 {
-			t.Fatalf("the meaning statement holds %d of the %s arm's walk test of a window's post %q, want 1: the control has nothing to plant on", count, kind, visible)
+		shown := searchAsOfWindowShown(searchMeaningArmKinds[kind])
+		if count := strings.Count(planted.SQL, shown); count != 1 {
+			t.Fatalf("the meaning statement holds %d of the %s arm's walk test of a window's post %q, want 1: the control has nothing to plant on", count, kind, shown)
 		}
-		planted.SQL = strings.Replace(planted.SQL, visible, visible+" and "+visible, 1)
+		again := searchAsOfVisibleItem(kind, windowItemUUIDOf("x")+"::text", searchMeaningSeenParam)
+		planted.SQL = strings.Replace(planted.SQL, shown, shown+" and "+again, 1)
 	}
 	arms := cutReadsArmBlocks(t, database, planted)
 	for _, kind := range cutReadsWalkPlants {
@@ -468,14 +470,14 @@ type cutReadsCorpus struct {
 
 func newCutReadsCorpus(t *testing.T, counts asOfSyntheticCounts, ties bool) cutReadsCorpus {
 	t.Helper()
-	return readCutReadsCorpus(t, storetest.OpenFilled(t, cutReadsCorpusFilled(t, counts, ties)))
+	return readCutReadsCorpus(t, storetest.OpenFilled(t, cutReadsCorpusFilled(t, counts, ties, true)))
 }
 
-func cutReadsCorpusFilled(t *testing.T, counts asOfSyntheticCounts, ties bool) storetest.Filled {
+func cutReadsCorpusFilled(t *testing.T, counts asOfSyntheticCounts, ties, indexed bool) storetest.Filled {
 	return storetest.Filled{
-		Key: fmt.Sprintf("the search-at-a-cut corpus of %+v, ties %t (buildCutReadsCorpus)", counts, ties),
+		Key: fmt.Sprintf("the search-at-a-cut corpus of %+v, ties %t, indexed %t (buildCutReadsCorpus)", counts, ties, indexed),
 		Fill: func(_ context.Context, database *store.Store) error {
-			buildCutReadsCorpus(t, database, counts, ties)
+			buildCutReadsCorpus(t, database, counts, ties, indexed)
 			return nil
 		},
 	}
@@ -484,7 +486,7 @@ func cutReadsCorpusFilled(t *testing.T, counts asOfSyntheticCounts, ties bool) s
 func newUnsharedCutReadsCorpus(t *testing.T, counts asOfSyntheticCounts) cutReadsCorpus {
 	t.Helper()
 	database := storetest.Open(t)
-	buildCutReadsCorpus(t, database, counts, false)
+	buildCutReadsCorpus(t, database, counts, false, true)
 	return readCutReadsCorpus(t, database)
 }
 
@@ -501,7 +503,7 @@ func readCutReadsCorpus(t *testing.T, database *store.Store) cutReadsCorpus {
 	return cutReadsCorpus{database: database, cut: asof.CutAt(newest.Add(time.Hour)), project: project, issues: issues}
 }
 
-func buildCutReadsCorpus(t *testing.T, database *store.Store, counts asOfSyntheticCounts, ties bool) {
+func buildCutReadsCorpus(t *testing.T, database *store.Store, counts asOfSyntheticCounts, ties, indexed bool) {
 	t.Helper()
 	ctx := t.Context()
 	database.TextVersionsReachMargin = asOfReachMargin
@@ -531,7 +533,9 @@ func buildCutReadsCorpus(t *testing.T, database *store.Store, counts asOfSynthet
 	setEmbeddingsTriggers(t, ctx, database, "enable", cutReadsMirrorTriggers...)
 	// Nothing serves the template while it fills, so the production rest would protect no readers.
 	fillOfflineTextVersionsPast(t, database, cut)
-	asOfSyntheticFinish(t, database, "128MB", 0)
+	if indexed {
+		asOfSyntheticFinish(t, database, "128MB", 0)
+	}
 	var retiredGraphPresent bool
 	if err := database.Pool.QueryRow(ctx, `select exists (select from pg_index
 		where indexrelid = to_regclass('public.embeddings_cosine') and indrelid = 'public.embeddings'::regclass)`).Scan(&retiredGraphPresent); err != nil {
@@ -554,7 +558,11 @@ func buildCutReadsCorpus(t *testing.T, database *store.Store, counts asOfSynthet
 		end $$`); err != nil {
 		t.Fatalf("turn autovacuum off for the corpus database's tables: %v", err)
 	}
-	if err := testdb.ExecSetupMaintenance(ctx, database.Pool, "vacuum analyze"); err != nil {
+	maintenance := "vacuum analyze"
+	if !indexed {
+		maintenance += " public.embeddings, public.search_text_versions"
+	}
+	if err := testdb.ExecSetupMaintenance(ctx, database.Pool, maintenance); err != nil {
 		t.Fatalf("vacuum the corpus database: %v", err)
 	}
 }
@@ -734,6 +742,7 @@ func explainSearchSamplesWithPlannerFence(t *testing.T, database *store.Store, s
 			t.Errorf("deallocate the %s: %v", what, err)
 		}
 	}()
+	searchTestViewerFromArguments(t, ctx, tx, statement.Args)
 	fenced := explainCountsBuffers(options)
 	settings := append(searchScanSettings(scan, time.Minute), "set local jit = off", "set local plan_cache_mode = force_custom_plan")
 	if fenced {

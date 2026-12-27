@@ -57,6 +57,7 @@ import { callSharedCodexTool, serveSharedCodexTools } from "../src/codex/codex-t
 import { waitFor } from "./channel-session-harness"
 import { runStops, type Stop, stopEach, throwFirst } from "./cleanup-sequence"
 import { FakeNatsServer } from "./fake-nats-server"
+import { pastTheDeadline } from "./mcp-connect"
 import { isolatePaneEnvironment } from "./pane-environment"
 import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
 
@@ -330,10 +331,13 @@ describe("the standby a shared app server's owner or hook starts", () => {
       const error = await new Response(launcher.stderr).text()
       expect({ code, error }).toEqual({ code: 0, error: "" })
       pid = Number(readFileSync(pidFile, "utf8"))
-      const socket = await connected.promise
+      const socket = await wait.settled(
+        "the detached standby's control connection",
+        connected.promise,
+      )
       const observed = once(socket, "data")
       socket.write("go")
-      await observed
+      await wait.settled("the standby child's observed message", observed)
       const seen = z
         .object({
           largest: z.number(),
@@ -818,18 +822,20 @@ describe("a shared owner's standby startup failures", () => {
       }
       throwFirst(failures)
     })
-    const snapshot = async (count: number) => {
-      while (snapshots.length < count) {
-        if (owner.exitCode !== null || owner.signalCode !== null)
+    const report = <T>(what: string, read: () => T | undefined) =>
+      wait.until(what, async () => {
+        const seen = read()
+        if (seen !== undefined) return seen
+        if (owner.exitCode !== null || owner.signalCode !== null) {
           throw new Error(
             `the owner exited ${owner.exitCode ?? owner.signalCode}; stderr: ${stderr}`,
           )
+        }
         await polled.promise
-      }
-      const seen = snapshots[count - 1]
-      if (seen === undefined) throw new Error("the owner's poll has no snapshot")
-      return seen
-    }
+        return read()
+      })
+    const snapshot = (count: number) =>
+      report(`the owner's poll snapshot #${count}`, () => snapshots[count - 1])
     const first = await snapshot(1)
     await waitFor(
       async () => registrations.includes(thread),
@@ -854,23 +860,21 @@ describe("a shared owner's standby startup failures", () => {
         await markSharedCodexThreadEnded(threadFile, generation)
       },
       shutdown: async (inFlight: boolean, mode: Mode = "recover") => {
-        let count = snapshots.length + 1
+        const before = snapshots.length
         shutdownRequested = true
         owner.send({ time: 250, mode, shutdown: true, inFlight })
-        for (;;) {
-          const seen = await snapshot(count++)
-          if (seen.stopped === true) {
-            await owner.exited
-            await readStderr
-            return seen
-          }
-        }
+        const seen = await report("the owner's stopped snapshot after the shutdown", () =>
+          snapshots.slice(before).find((each) => each.stopped === true),
+        )
+        await wait.settled("the owner's exit after its stopped snapshot", owner.exited)
+        await wait.settled("the end of the owner's stderr", readStderr)
+        return seen
       },
       whoami: () =>
         callSharedCodexTool(
           join(stateDirectory, "codex-servers", String(process.pid)),
           { args: {}, name: "envoy_whoami", thread },
-          AbortSignal.timeout(10_000),
+          AbortSignal.timeout(pastTheDeadline()),
         ),
       tick: async (time: number, options: { mode?: Mode; exit?: boolean; kill?: boolean } = {}) => {
         const count = snapshots.length + 1
@@ -992,7 +996,12 @@ describe("a shared owner's standby startup failures", () => {
         "the loaded thread's runtime on the shutdown successor",
         () => JSON.stringify(stopped),
       )
-      expect(await run.whoami()).toMatchObject({ session_id: run.thread })
+      expect(
+        await wait.settled(
+          "the loaded thread's runtime's answer to envoy_whoami on the shutdown successor",
+          run.whoami(),
+        ),
+      ).toMatchObject({ session_id: run.thread })
       const successorInstance = run.registeredInstance()
       if (successorInstance === undefined) throw new Error("the successor has no registration")
       expect(successorInstance).toMatch(/^[0-9a-f]{32}$/)
@@ -1009,7 +1018,12 @@ describe("a shared owner's standby startup failures", () => {
           registeredInstance: successorInstance,
         })
       }
-      expect(await run.whoami()).toMatchObject({ session_id: run.thread })
+      expect(
+        await wait.settled(
+          "the loaded thread's runtime's second answer to envoy_whoami on the shutdown successor",
+          run.whoami(),
+        ),
+      ).toMatchObject({ session_id: run.thread })
       expect(run.registeredInstance()).toBe(successorInstance)
     }, 30_000)
   }
@@ -1064,15 +1078,14 @@ describe("a shared owner's standby startup failures", () => {
     if (firstInstance === undefined) throw new Error("the original thread has no registration")
     await run.endWithLoadedSibling()
     let settled = false
-    const stopping = run.shutdown(false, "hold").then((result) => {
+    const stopping = run.shutdown(false, "hold").finally(() => {
       settled = true
-      return result
     })
     try {
       const shuttingDown = performance.now()
       await waitFor(
-        async () => run.deregistrations.some(({ deleted }) => deleted),
-        "the ended thread to leave while its sibling's successor is still starting",
+        async () => settled || run.deregistrations.some(({ deleted }) => deleted),
+        "the ended thread to leave, or the shutdown held on its sibling's successor to settle",
         () => JSON.stringify(run.registryHistory),
       )
       expect(performance.now() - shuttingDown).toBeLessThan(2_000)

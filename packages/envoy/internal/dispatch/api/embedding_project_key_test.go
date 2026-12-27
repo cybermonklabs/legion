@@ -9,9 +9,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -76,6 +79,47 @@ func TestEveryWrittenEmbeddingRowCarriesItsProject(t *testing.T) {
 	}
 }
 
+func withoutEmbeddingsStamp(t *testing.T, database *store.Store, what string, write func(tx pgx.Tx) error) {
+	t.Helper()
+	ctx := context.Background()
+	if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
+		for _, statement := range []string{
+			`alter table public.embeddings disable trigger zz_row_security_stamp`,
+			`alter table public.embeddings disable trigger zz_row_security_stamp_unfilled`,
+		} {
+			if _, err := tx.Exec(ctx, statement); err != nil {
+				return err
+			}
+		}
+		if err := write(tx); err != nil {
+			return err
+		}
+		for _, statement := range []string{
+			`alter table public.embeddings enable trigger zz_row_security_stamp`,
+			`alter table public.embeddings enable trigger zz_row_security_stamp_unfilled`,
+		} {
+			if _, err := tx.Exec(ctx, statement); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("%s: %v", what, err)
+	}
+}
+
+func unlabelEmbeddings(t *testing.T, database *store.Store, where string, args ...any) {
+	t.Helper()
+	statement := "update embeddings set project_key = null"
+	if where != "" {
+		statement += " where " + where
+	}
+	withoutEmbeddingsStamp(t, database, "unlabel the stored rows", func(tx pgx.Tx) error {
+		_, err := tx.Exec(context.Background(), statement, args...)
+		return err
+	})
+}
+
 func TestTheFillLabelsEveryEmbeddingRowStoredBeforeTheColumn(t *testing.T) {
 	t.Parallel()
 	const project = "FILL"
@@ -93,9 +137,7 @@ func TestTheFillLabelsEveryEmbeddingRowStoredBeforeTheColumn(t *testing.T) {
 	if stored == 0 {
 		t.Fatal("the fixture stored no embeddings row of a searched kind, so this test proves nothing")
 	}
-	if _, err := database.Pool.Exec(ctx, "update embeddings set project_key = null"); err != nil {
-		t.Fatalf("unlabel the stored rows: %v", err)
-	}
+	unlabelEmbeddings(t, database, "")
 
 	labelled, err := database.FillEmbeddingProjectKeys(ctx)
 	if err != nil {
@@ -153,9 +195,7 @@ func TestTheEmbeddingProjectKeyFillIsFinishedByTheProcessThatSkippedWhenTheHolde
 	if stored == 0 {
 		t.Fatal("the fixture stored no embeddings row of a searched kind, so this test proves nothing")
 	}
-	if _, err := database.Pool.Exec(ctx, "update embeddings set project_key = null"); err != nil {
-		t.Fatalf("unlabel the stored rows: %v", err)
-	}
+	unlabelEmbeddings(t, database, "")
 	fake := clocktest.New(fillClockStart)
 
 	dying := storetest.SecondProcess(t, database)

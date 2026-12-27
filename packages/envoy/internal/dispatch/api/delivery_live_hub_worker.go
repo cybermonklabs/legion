@@ -27,8 +27,14 @@ func (h *deliveryHub) work(g *hubGeneration) {
 		}
 	}()
 	for {
+<<<<<<< 05a4f6ee
 		accessEpoch := h.server.socketAccess.Epoch()
 		h.refreshSocketReaders(g)
+||||||| d853902591c6066fe414bd7f2036c97f2a665487
+=======
+		accessEpoch := h.server.socketAccess.Epoch()
+		renewed := h.refreshSocketReaders(g, accessEpoch)
+>>>>>>> origin/legion/i19-e812
 		for h.runDue(g) {
 		}
 		now := h.clock.Now()
@@ -36,6 +42,9 @@ func (h *deliveryHub) work(g *hubGeneration) {
 		h.judgeLocked(g, now)
 		next, ok := h.nextWakeLocked(g, now)
 		h.mu.Unlock()
+		if retry := now.Add(deliveryLiveRetry); !renewed && (!ok || retry.Before(next)) {
+			next, ok = retry, true
+		}
 		if timer != nil {
 			timer.Stop()
 			timer = nil
@@ -261,6 +270,9 @@ func (h *deliveryHub) read(g *hubGeneration, view *deliveryView, spec deliveryLi
 	}
 	now := h.clock.Now()
 	started = time.Now()
+	if ctx, err = h.readerContext(ctx, spec); err != nil {
+		return read, err
+	}
 	body, err := classes.read(h, ctx, spec, now, &read)
 	read.times.read += time.Since(started) - read.times.compute
 	if err != nil {
@@ -526,6 +538,11 @@ func (h *deliveryHub) sendCheckedLocked(g *hubGeneration, view *deliveryView, ch
 }
 
 func (h *deliveryHub) answerLocked(g *hubGeneration, sub *deliverySub) bool {
+	// A view can be shared by readers whom the access change that ended this epoch tells apart.
+	if epochEnded(sub.readerEpoch) {
+		signal(g.wakeWork)
+		return false
+	}
 	sent := h.answerBodyLocked(sub)
 	if sub.needsVerdict {
 		sub.needsVerdict = false

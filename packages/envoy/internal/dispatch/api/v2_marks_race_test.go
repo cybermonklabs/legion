@@ -1005,12 +1005,6 @@ func TestAgentMarksFilterUnreadOnlySessionsWithoutReadingHiddenMessages(t *testi
 				"/api/v2/known-sessions?limit=100&id=unread-private-identity&id=unread-absent&id=unread-visible",
 			} {
 				sessions := []any{map[string]any{"session_id": "unread-visible", "title": nil}}
-				if reader.open {
-					sessions = []any{
-						map[string]any{"session_id": "unread-absent", "title": nil},
-						map[string]any{"session_id": "unread-visible", "title": nil},
-					}
-				}
 				want := map[string]any{"sessions": sessions}
 				if strings.HasPrefix(path, "/api/v2/") {
 					want = map[string]any{

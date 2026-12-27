@@ -1652,6 +1652,7 @@ func TestTheFirstLockHonorsAlterTableOnly(t *testing.T) {
 		only + ` alter table parent add column note text;`,
 		`alter table only parent enable row level security; alter table rls_first_lock.parent add column note text;`,
 		`alter table only (rls_first_lock.parent) detach partition rls_first_lock.child;`,
+		`do $$ begin if to_regclass('rls_first_lock.child') is not null then execute $q$alter table only rls_first_lock.child enable row level security;$q$; end if; end $$;`,
 	} {
 		err := run(control)
 		var refusal *LockTimeoutError
@@ -1661,6 +1662,9 @@ func TestTheFirstLockHonorsAlterTableOnly(t *testing.T) {
 	}
 	if err := run(only); err != nil {
 		t.Errorf("ONLY policy change on parent waited for the held child: %v", err)
+	}
+	if err := run(`do $$ begin if to_regclass('rls_first_lock.absent') is not null then execute $q$alter table only rls_first_lock.absent enable row level security;$q$; end if; end $$;`); err != nil {
+		t.Errorf("guarded EXECUTE on an absent table failed: %v", err)
 	}
 }
 

@@ -70,6 +70,7 @@ type keyedRoute struct {
 func (s *server) keyedReplays() map[string]keyedRoute {
 	upload := replayKeptOrRecovered(s, s.replayUpload(s.replayedUploadV1))
 	return map[string]keyedRoute{
+		http.MethodPost + " /api/v1/issues":                        {authorizeStoredAnswer: s.authorizeStoredIssueCreate},
 		http.MethodPost + " /api/v1/agents/{session_id}/messages":  {replay: replayRecovered(s, s.replayAgentMessage)},
 		http.MethodPost + " /api/v1/broadcasts":                    {replay: replayRecovered(s, s.replayBroadcast)},
 		http.MethodPost + " /api/v1/issues/{key}/messages":         {replay: replayRecovered(s, s.replayIssueMessage)},
@@ -937,6 +938,7 @@ func (s *server) readHeldRequestKey(ctx context.Context, login, key string) (hel
 	held.linkValues = takeSuccessorValues(held.headers)
 	held.filePickerUpload = takeFilePickerUpload(held.headers)
 	filterKeyedHeaders(held.headers)
+	delete(held.headers, tokenExpiresHeader)
 	return held, true, nil
 }
 
@@ -1125,7 +1127,13 @@ func (s *server) writeKeyCommitted(w http.ResponseWriter, r *http.Request, route
 }
 
 func (s *server) replayAnswer(w http.ResponseWriter, r *http.Request, route keyedRoute, held heldRequestKey) {
-	if held.status != nil && *held.status >= 200 && *held.status <= 299 {
+	r, viewer, resolved, err := s.requestViewerOf(r)
+	if err != nil {
+		s.writeAuthenticationError(w, r, err)
+		return
+	}
+	hidesRows := resolved && !viewerSeesEveryRow(viewer)
+	if hidesRows && held.status != nil && *held.status >= 200 && *held.status <= 299 {
 		w.Header().Set(contracts.IdempotencyReplayedHeader, "?1")
 		if s.replayGoingRunState(w, r, held) {
 			return
@@ -1137,7 +1145,7 @@ func (s *server) replayAnswer(w http.ResponseWriter, r *http.Request, route keye
 			w.Header().Set(contracts.IdempotencyReplayedHeader, "?1")
 			fresh := &keyedAnswer{w: w, request: r}
 			route.reread(s, fresh, r, id, *held.status, held.response)
-			if fresh.finalStatus() < http.StatusBadRequest && !fresh.passed {
+			if !fresh.passed && (!hidesRows || fresh.finalStatus() < http.StatusBadRequest) {
 				recordStoredSuccessorValues(r, held.linkValues)
 				headers := held.headers.Clone()
 				headers.Del("Content-Length")
@@ -1361,10 +1369,9 @@ func (s *server) settleRequestKey(
 	}
 	bookkeeping, cancel := s.clock().WithTimeout(context.WithoutCancel(ctx), keyedBookkeeping)
 	defer cancel()
-	// A copy: the answer's own headers are the live answer deliver writes next, its connection's
-	// among them.
 	headers := maps.Clone(answer.Header())
 	filterKeyedHeaders(headers)
+	delete(headers, tokenExpiresHeader)
 	headers = withSuccessorValues(r, headers)
 	if response != nil {
 		if answer.recipients != nil {
@@ -1460,7 +1467,13 @@ func outlivingTheClient(r *http.Request) context.Context {
 }
 
 type recoveryPoint interface {
+<<<<<<< 05a4f6ee
 	messageRecovery | broadcastRecovery | commentRecovery | statusChangeRecovery | uploadRecovery | definitionRecovery | outageRecovery | agentMarkRecovery
+||||||| d853902591c6066fe414bd7f2036c97f2a665487
+	messageRecovery | broadcastRecovery | commentRecovery | statusChangeRecovery | uploadRecovery | definitionRecovery | outageRecovery
+=======
+	messageRecovery | broadcastRecovery | commentRecovery | statusChangeRecovery | uploadRecovery | definitionRecovery | outageRecovery | runReportRecovery
+>>>>>>> origin/legion/i19-e812
 }
 
 const recoveryPointRead = `recovery || coalesce((

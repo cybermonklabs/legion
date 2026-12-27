@@ -84,12 +84,22 @@ func (s *server) seenDocumentSocket(socket documentSocket) http.HandlerFunc {
 			writeError(w, r, apicode.DocSocketCredentialRefused, docSocketCredentialRefusal)
 			return
 		}
+<<<<<<< 05a4f6ee
 		if !canonicalUUID(r.PathValue("room")) {
 			socket.ServeHTTP(w, r)
 			return
 		}
 		if !s.roomReadBy(r, reader.actor) {
 			socket.RefuseHiddenDocument(w)
+||||||| d853902591c6066fe414bd7f2036c97f2a665487
+		if canonicalUUID(r.PathValue("room")) && !s.roomReadBy(r, reader.actor) {
+			socket.RefuseHiddenDocument(w)
+=======
+		if canonicalUUID(r.PathValue("room")) && !s.roomReadBy(r, reader.actor) {
+			if !s.refusedBySocketCheck(w, r) {
+				socket.RefuseHiddenDocument(w)
+			}
+>>>>>>> origin/legion/i19-e812
 			return
 		}
 		ctx := r.Context()
@@ -99,6 +109,9 @@ func (s *server) seenDocumentSocket(socket documentSocket) http.HandlerFunc {
 			if read.epoch != s.socketAccess.Epoch() {
 				viewer, err := s.resolveSocketViewer(ctx, actor)
 				if err != nil {
+					if s.refusedBySocketCheck(w, r) {
+						return
+					}
 					s.log().Error("dispatch: renew the document socket's reader before admission", "error", err)
 					socket.RefuseHiddenDocument(w)
 					return
@@ -109,6 +122,7 @@ func (s *server) seenDocumentSocket(socket documentSocket) http.HandlerFunc {
 		} else {
 			ctx = withSocketRequestReader(ctx, actor)
 		}
+<<<<<<< 05a4f6ee
 		allowed, err := s.documentRoomReads(ctx, reader, r.PathValue("room"))
 		if err != nil || !allowed {
 			if err != nil {
@@ -120,18 +134,43 @@ func (s *server) seenDocumentSocket(socket documentSocket) http.HandlerFunc {
 		if record, held := ctx.Value(socketAdmissionKey{}).(*socketAdmissionRecord); held {
 			record.admitted = admissionOf(pageCaller{caller: reader.actor})
 			close(record.recorded)
+||||||| d853902591c6066fe414bd7f2036c97f2a665487
+		if record, held := ctx.Value(socketAdmissionKey{}).(*socketAdmissionRecord); held {
+			record.admitted = admissionOf(pageCaller{caller: reader.actor})
+			close(record.recorded)
+=======
+		if s.refusedBySocketCheck(w, r) {
+			return
+>>>>>>> origin/legion/i19-e812
 		}
+<<<<<<< 05a4f6ee
 		socket.ServeHTTP(&documentPrivacyWriter{
 			ResponseWriter: w, server: s, reader: reader, room: r.PathValue("room"), ctx: ctx,
 		}, r.WithContext(ctx))
+||||||| d853902591c6066fe414bd7f2036c97f2a665487
+		socket.ServeHTTP(w, r.WithContext(ctx))
+=======
+		reader.handOff.at = s.clock().Now()
+		close(reader.handOff.done)
+		socket.ServeHTTP(w, r.WithContext(ctx))
+>>>>>>> origin/legion/i19-e812
 	}
+}
+
+func (s *server) refusedBySocketCheck(w http.ResponseWriter, r *http.Request) bool {
+	ended := socketCheckEndOf(r)
+	if ended == nil {
+		return false
+	}
+	s.writeAuthenticationError(w, r, socketCheckRefusal(ended))
+	return true
 }
 
 func (s *server) roomReadBy(r *http.Request, reader model.Actor) bool {
 	room := r.PathValue("room")
-	project, _, err := artifactProject(r.Context(), s.deps.Store.Pool, room)
-	if err == nil && project == "" {
-		return true
+	project, _, found, err := artifactProject(r.Context(), s.deps.Store.Pool, room)
+	if err == nil && (!found || project == "") {
+		return found
 	}
 	if err == nil {
 		var reads bool
@@ -157,9 +196,9 @@ func (s *server) callerReads(ctx context.Context, caller model.Actor, project st
 }
 
 func (s *server) callerReadsIssue(ctx context.Context, caller model.Actor, key string) (bool, error) {
-	project, _, err := issueProject(asof.WithoutCut(ctx), s.deps.Store.Pool, key)
-	if err != nil || project == "" {
-		return err == nil, err
+	project, _, found, err := issueProject(asof.WithoutCut(ctx), s.deps.Store.Pool, key)
+	if err != nil || !found {
+		return false, err
 	}
 	return s.callerReads(ctx, caller, project)
 }
@@ -214,6 +253,10 @@ func (s *server) hiddenDocumentRefs(ctx context.Context, references []text.Ref) 
 func (s *server) hiddenFromCaller(ctx context.Context, statement string, keys []string) (map[string]bool, error) {
 	if len(keys) == 0 {
 		return nil, nil
+	}
+	viewer, err := s.requestViewer(ctx)
+	if err != nil || viewerSeesEveryRow(viewer) {
+		return nil, err
 	}
 	ctx = asof.WithoutCut(ctx)
 	rows, err := s.deps.Store.Pool.Query(ctx, statement, keys)

@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:defs.bzl", "go_library")
 
 go_library(
     name = "refstest",
@@ -89,9 +89,19 @@ go_library(
         "@com_github_wasilibs_go_pgquery//:go-pgquery",
     ],
 )
+<<<<<<< 05a4f6ee
 
 go_test(
     name = "refstest_test",
     srcs = ["graph_view_test.go"],
     embed = [":refstest"],
 )
+||||||| d853902591c6066fe414bd7f2036c97f2a665487
+
+go_test(
+    name = "refstest_test",
+    srcs = ["frozen_backlink_count_test.go"],
+    embed = [":refstest"],
+)
+=======
+>>>>>>> origin/legion/i19-e812

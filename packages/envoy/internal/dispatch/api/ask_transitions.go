@@ -611,7 +611,7 @@ func readTransitionAsk(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, id s
 		return err
 	})
 	events.QueueOpenedEventIDs(ctx, b, []string{canonical}, opened)
-	if err := ledger.QueueAskReads(b, canonical); err != nil {
+	if err := ledger.QueueAskReads(ctx, tx, b, canonical); err != nil {
 		return model.Ask{}, nil, "", false, err
 	}
 	if err := tx.SendBatch(ctx, b).Close(); err != nil {

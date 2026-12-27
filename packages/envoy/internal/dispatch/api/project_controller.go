@@ -141,8 +141,30 @@ func (s *server) getProjectController(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	if err := tx.Commit(ctx); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	record := state.projectControllerRecord
+	sessions := [...]**string{&record.Session, &record.StatusSession}
+	var ids []string
+	for _, session := range sessions {
+		if *session != nil {
+			ids = append(ids, **session)
+		}
+	}
+	shown, err := s.shownSessions(ctx, ids)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	for _, session := range sessions {
+		if *session != nil && !shown(**session) {
+			*session = nil
+		}
+	}
 	w.Header().Set("Cache-Control", "private, no-store")
-	WriteJSON(w, http.StatusOK, state.projectControllerRecord)
+	WriteJSON(w, http.StatusOK, record)
 }
 
 func controllerSessionInput(r *http.Request, field string, raw json.RawMessage) (*string, bool) {

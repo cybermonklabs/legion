@@ -151,9 +151,15 @@ func OpenApprovalAsksFor(ids string) string {
 // membership still decide the answer.
 func OpenApprovalAsksAtCutFor(ids string) string {
 	return openApprovalAsksSelect + `
-		from (select distinct candidate_id from (` + asof.ApprovalAsksNamingDocuments(ids) + `) matching) candidate
+		from (select distinct ` + store.CanonicalUUID("candidate_id") + ` as candidate_id from (` + asof.ApprovalAsksNamingDocuments(ids) + `) matching offset 0) candidate
 		cross join lateral (
+<<<<<<< 05a4f6ee
 			select a.* from asks a where a.id = (select ` + store.CanonicalUUID("candidate.candidate_id") + ` offset 0) and a.kind = 'approval' offset 0
+||||||| d853902591c6066fe414bd7f2036c97f2a665487
+			select a.* from asks a where a.id = ` + store.CanonicalUUID("candidate.candidate_id") + ` and a.kind = 'approval' offset 0
+=======
+			select a.* from asks a where a.id = candidate.candidate_id and a.kind = 'approval' offset 0
+>>>>>>> origin/legion/i19-e812
 		) a` + LastReplyJoin + `
 		cross join lateral jsonb_array_elements(coalesce(a.approval -> 'documents',
 			jsonb_build_array(jsonb_build_object('artifact_id', a.approval -> 'artifact_id')))) document

@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -61,6 +62,13 @@ func (s *server) attachAskStates(ctx context.Context, q queryer, who model.Actor
 			State:      ask.State,
 			Answer:     newAskAnswerWithTree(ask.Answer, reader),
 			Resolution: newAskResolutionWithTree(ask.Resolution, reader),
+		}
+		if ask.Kind == "approval" {
+			source := result.Owner.Project
+			if ask.IssueKey != nil {
+				source, _ = contracts.IssueProject(*ask.IssueKey)
+			}
+			ask.Author = visibleArtifactActor(ctx, source, ask.Author)
 		}
 		result.Author = &ask.Author
 		result.NamedDocument = model.NamedDocumentOf(model.ScopeNamed(scope))

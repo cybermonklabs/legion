@@ -59,9 +59,19 @@ func decodeNodeAddress(id string) (kind, address string, ok bool) {
 }
 
 func nodeOf(ctx context.Context, q store.Queryer, who model.Actor, key, kind, address string) (model.GraphNode, bool, error) {
+<<<<<<< 05a4f6ee
 	var node model.GraphNode
 	var found bool
 	var err error
+||||||| d853902591c6066fe414bd7f2036c97f2a665487
+=======
+	if kind == graphstore.KindInteraction {
+		target := refs.Target{Kind: kind, ID: address}
+		nodes, err := refs.Nodes(ctx, q, who, []refs.Target{target})
+		node, found := nodes[target]
+		return node, found, err
+	}
+>>>>>>> origin/legion/i19-e812
 	if kind == refs.BlockNodeKind {
 		node, found, _, err = documentBlockNode(ctx, q, who, key, address)
 	} else {

@@ -59,6 +59,10 @@ func conditionWordsPlan(tb testing.TB, ctx context.Context, database *store.Stor
 	if err := tx.QueryRow(ctx, `explain (format json) execute condition_scan('', `+store.QuoteLiteral(conditionWordsQuery)+`::tsquery, '{}', '{}', '', '', null, null, null, null, null, `+fmt.Sprint(most)+`)`).Scan(&raw); err != nil {
 		tb.Fatalf("explain the words function's statement: %v", err)
 	}
+	// A prepared statement outlives its transaction, and the pool hands this connection to the next plan.
+	if _, err := tx.Exec(ctx, `deallocate condition_scan`); err != nil {
+		tb.Fatalf("deallocate the words function's statement: %v", err)
+	}
 	return explaintest.OnePlan(tb, raw)
 }
 
@@ -66,14 +70,20 @@ func requireWordsThroughGIN(tb testing.TB, name string, plan json.RawMessage) {
 	tb.Helper()
 	var heap int
 	var other []string
-	for _, node := range explaintest.Nodes(tb, plan) {
-		switch {
-		case node.Type == "Bitmap Index Scan" && node.Index != searchItemsSearchIndex:
+	nodes := explaintest.Nodes(tb, plan)
+	for at, node := range nodes {
+		if node.Relation != "search_items" {
+			continue
+		}
+		if node.Type != "Bitmap Heap Scan" {
 			other = append(other, node.String())
-		case node.Type == "Bitmap Heap Scan" && node.Relation == "search_items":
-			heap++
-		case node.Relation == "search_items":
-			other = append(other, node.String())
+			continue
+		}
+		heap++
+		for _, below := range explaintest.Subtree(nodes, at) {
+			if read := nodes[below]; read.Type == "Bitmap Index Scan" && read.Subplan == node.Subplan && read.Index != searchItemsSearchIndex {
+				other = append(other, read.String())
+			}
 		}
 	}
 	if heap != 1 || len(other) > 0 {

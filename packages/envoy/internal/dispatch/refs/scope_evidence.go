@@ -50,7 +50,7 @@ func sourceEvidence(kind string) string {
 // through its keys alone: each node one probe of graph_nodes' primary key and one of
 // graph_tuples_values.
 func ScopeEvidence(kind, id string) string {
-	return `(select ` + sourceEvidence(kind) + ` from (select ` + id + ` as id) scope_source)`
+	return `(select ` + sourceEvidence(kind) + ` from (select ` + id + ` as id offset 0) scope_source)`
 }
 
 // ScopeEvidenceByKind is ScopeEvidence for a read whose rows are sources of more than one kind:
@@ -90,7 +90,15 @@ func sourceReaderBound(kind string) string {
 // node of a kind a scope reads (anyScopeNodeReserved), which the statement reads once.
 func CommentScopesReaderBound(id, quotes string) string {
 	kind, item := replyBlockHolder(quotes)
+<<<<<<< 05a4f6ee
 	return `(case when (select public.dispatch_request_role()) then true when ` + anyScopeNodeReserved() +
 		` then (select ` + sourceReaderBound("comment") + ` from (select ` + id +
 		` as id) scope_source) or coalesce(` + sourceByKind(kind, item, ``, sourceReaderBound) + `, false) else false end)`
+||||||| d853902591c6066fe414bd7f2036c97f2a665487
+	return `(case when ` + anyScopeNodeReserved() + ` then (select ` + sourceReaderBound("comment") + ` from (select ` + id +
+		` as id) scope_source) or coalesce(` + sourceByKind(kind, item, ``, sourceReaderBound) + `, false) else false end)`
+=======
+	return `(case when ` + anyScopeNodeReserved() + ` then (select ` + sourceReaderBound("comment") + ` from (select ` + id +
+		` as id offset 0) scope_source) or coalesce(` + sourceByKind(kind, item, ``, sourceReaderBound) + `, false) else false end)`
+>>>>>>> origin/legion/i19-e812
 }

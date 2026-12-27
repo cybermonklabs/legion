@@ -9,6 +9,7 @@ package api
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -36,6 +37,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/dpopreplay"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/ratelimit"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testport"
@@ -1017,6 +1019,77 @@ func TestAProofStoreThatHangsRefusesWithinItsBound(t *testing.T) {
 		}
 		requireProofStoreRefusal(t, response)
 	})
+}
+
+// A broker token's proof is spent by one statement on the primary pool: the store's own
+// connections (storetest.SentStore), which dpopreplay.DPoPProofs spends on, carry exactly one
+// statement bound to each request's own proof's jti, for a whoami, for an issue create that
+// resolves its caller twice, and for the whoami's proof presented again.
+//
+// Control: CheckAndSetDPoPProofUsed reading its row before it inserts sends a second statement
+// bound to the jti, and each request fails at its count.
+func TestASpendIsOneStatementOnThePrimaryPool(t *testing.T) {
+	t.Parallel()
+	sent := &storetest.SentStatements{}
+	rig := newBrokerTokenRigOn(t, testServerOptions{store: storetest.SentStore(t, storetest.Open(t), sent)})
+	caller := newBrokerCaller(t)
+	const access = "a-token-whose-spends-are-counted"
+	rig.broker.Says(access, liveNamedToken(caller.jkt))
+	if created := rig.asPerson(t, http.MethodPost, "/api/v1/projects", map[string]any{"key": brokerTestProject, "name": "Broker"}); created.Code != http.StatusCreated {
+		t.Fatalf("create the project as a person: status=%d body=%s", created.Code, created.Body.String())
+	}
+	whoami := caller.presenting(t, http.MethodGet, "/api/v1/whoami", access, nil)
+	replay := brokerRequest(t, http.MethodGet, "/api/v1/whoami", nil, whoami.Header.Get("Authorization"), whoami.Header.Get("DPoP"))
+	create := caller.presenting(t, http.MethodPost, "/api/v1/issues", access, map[string]any{
+		"project": brokerTestProject, "title": "Written under one spend", "spec": "# Spec",
+		"actor": map[string]any{"kind": "session", "id": brokerTestSession},
+	})
+	for _, request := range []struct {
+		name    string
+		request *http.Request
+		status  int
+	}{
+		{name: "whoami", request: whoami, status: http.StatusOK},
+		{name: "an issue create", request: create, status: http.StatusCreated},
+		{name: "the whoami's proof again", request: replay, status: http.StatusUnauthorized},
+	} {
+		jti := proofJTI(t, request.request.Header.Get("DPoP"))
+		from := len(sent.Statements())
+		if response := rig.serve(request.request); response.Code != request.status {
+			t.Fatalf("%s: status=%d body=%s, want %d", request.name, response.Code, response.Body.String(), request.status)
+		}
+		if blind := sent.Blind(); len(blind) > 0 {
+			t.Fatalf("the statement recorder could not read what the server sent: %v", blind)
+		}
+		spends := 0
+		for _, statement := range sent.Statements()[from:] {
+			if bound, _ := statement.Text(0); bound == jti {
+				spends++
+			}
+		}
+		if spends != 1 {
+			t.Fatalf("%s sent %d statements bound to its proof's jti on the primary pool, want the one spend", request.name, spends)
+		}
+	}
+}
+
+func proofJTI(t *testing.T, proof string) string {
+	t.Helper()
+	parts := strings.Split(proof, ".")
+	if len(parts) != 3 {
+		t.Fatalf("the proof has %d parts, want a compact JWS's 3", len(parts))
+	}
+	payload, err := base64.RawURLEncoding.DecodeString(parts[1])
+	if err != nil {
+		t.Fatalf("decode the proof's payload: %v", err)
+	}
+	var claims struct {
+		JTI string `json:"jti"`
+	}
+	if err := json.Unmarshal(payload, &claims); err != nil || claims.JTI == "" {
+		t.Fatalf("read the proof's jti: %v", err)
+	}
+	return claims.JTI
 }
 
 // TestABrokerTokenTheBrokerCouldNotCheckIsAnswered503WithItsRetryAfter: the broker answers an
@@ -2151,9 +2224,6 @@ func TestABrokerTokenTiesItsSessionToItsPerson(t *testing.T) {
 	}
 }
 
-// TestABrokerTokenIsHeldToItsAnswersDeadlineAcrossTheSessionsTie holds canonical session
-// recording until the broker's first answer expires. Recheck must refuse a revoked credential
-// before whoami or a socket upgrade proceeds.
 func TestABrokerTokenIsHeldToItsAnswersDeadlineAcrossTheSessionsTie(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -2177,6 +2247,11 @@ func TestABrokerTokenIsHeldToItsAnswersDeadlineAcrossTheSessionsTie(t *testing.T
 			answer := liveNamedTokenAt(caller.jkt, fake.Now())
 			sent := fake.Now()
 			rig.broker.Says(token, answer)
+			if _, err := store.RecordSessionUse(t.Context(), rig.database.Pool, store.SessionUse{
+				Session: answer.Session, Person: answer.Person, Project: brokerTestProject, Projects: answer.Projects, Broker: true,
+			}); err != nil {
+				t.Fatalf("record the session's use before holding its tie: %v", err)
+			}
 
 			hold, err := rig.database.Pool.Begin(t.Context())
 			if err != nil {
@@ -2187,8 +2262,8 @@ func TestABrokerTokenIsHeldToItsAnswersDeadlineAcrossTheSessionsTie(t *testing.T
 			if err := hold.QueryRow(t.Context(), `select pg_backend_pid()`).Scan(&holder); err != nil {
 				t.Fatalf("read the holding backend: %v", err)
 			}
-			if _, err := hold.Exec(t.Context(), `lock table public.agent_sessions in access exclusive mode`); err != nil {
-				t.Fatalf("hold canonical session recording: %v", err)
+			if _, err := hold.Exec(t.Context(), `lock table public.session_owners in share mode`); err != nil {
+				t.Fatalf("hold inserts of a session's tie to its person: %v", err)
 			}
 
 			path, handler := "/api/v1/whoami", rig.handler
@@ -2207,12 +2282,13 @@ func TestABrokerTokenIsHeldToItsAnswersDeadlineAcrossTheSessionsTie(t *testing.T
 				handler.ServeHTTP(response, request)
 				answered <- response
 			}()
-			testwait.UntilBeforeAnswer(t, "the request's session recording waits on the held table", "the request", answered, func() (bool, bool) {
+			testwait.UntilBeforeAnswer(t, "the request's tie waits on the held session_owners table", "the request", answered, func() (bool, bool) {
 				var waits bool
 				err := hold.QueryRow(t.Context(), `
 					select exists (
 						select 1 from pg_locks
-						where not granted and $1 = any(pg_blocking_pids(pid))
+						where locktype = 'relation' and relation = 'public.session_owners'::regclass
+							and mode = 'RowExclusiveLock' and not granted and $1 = any(pg_blocking_pids(pid))
 					)`, holder).Scan(&waits)
 				return waits, err == nil && waits
 			})
@@ -2225,7 +2301,7 @@ func TestABrokerTokenIsHeldToItsAnswersDeadlineAcrossTheSessionsTie(t *testing.T
 				rig.broker.Says(token, liveNamedTokenAt(caller.jkt, released))
 			}
 			if err := hold.Rollback(t.Context()); err != nil {
-				t.Fatalf("release the person's session-owner lock: %v", err)
+				t.Fatalf("release the hold on session ties: %v", err)
 			}
 			response := <-answered
 

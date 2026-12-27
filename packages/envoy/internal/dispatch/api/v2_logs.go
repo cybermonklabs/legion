@@ -177,7 +177,7 @@ func (s *server) listEventLogV2(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	through, err := s.sinceHorizon(r.Context())
+	through, err := s.sinceHorizon(r.Context(), referencesSinceWait)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -193,15 +193,38 @@ func (s *server) listEventLogV2(w http.ResponseWriter, r *http.Request) {
 		arguments = append(arguments, *positions.before)
 		statement += ` and e.id < $3`
 	}
+<<<<<<< 05a4f6ee
 	who := s.requestReader(r)
 	marks, arguments, err := s.ownMarksInSight(r.Context(), who, arguments)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
+||||||| d853902591c6066fe414bd7f2036c97f2a665487
+=======
+	who := s.requestReader(r)
+	marks, arguments, err := s.ownMarksInSight(r.Context(), who, arguments)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	prefix, visible, arguments, err := eventLogRecordVisibility(r.Context(), who, arguments)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+>>>>>>> origin/legion/i19-e812
 	arguments = append(arguments, query.Limit, query.Offset)
+<<<<<<< 05a4f6ee
 	statement += marks + fmt.Sprintf(` order by e.id %s limit $%d offset $%d`, sqlDirection(order), len(arguments)-1, len(arguments))
 	events, err := s.readEventRows(r.Context(), who, statement, arguments...)
+||||||| d853902591c6066fe414bd7f2036c97f2a665487
+	statement += fmt.Sprintf(` order by e.id %s limit $%d offset $%d`, sqlDirection(order), len(arguments)-1, len(arguments))
+	events, err := s.readEventRows(r.Context(), s.requestReader(r), statement, arguments...)
+=======
+	statement += marks + visible + fmt.Sprintf(` order by e.id %s limit $%d offset $%d`, sqlDirection(order), len(arguments)-1, len(arguments))
+	events, err := answerEvents(s.readEventRows(r.Context(), who, prefix+statement, arguments...))
+>>>>>>> origin/legion/i19-e812
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -283,7 +306,7 @@ func (s *server) readOwnerEventsV2(ctx context.Context, who model.Actor, owner o
 		return page[model.Event]{}, fmt.Errorf("count the owner's events: %w", err)
 	}
 	arguments = append(arguments, refs.VisibilityArg(who))
-	events, err := s.readEventPage(ctx, who, true, eventScopedSelect.at(len(arguments))+selection, arguments...)
+	events, err := answerEvents(s.readEventPage(ctx, who, true, eventScopedSelect.at(len(arguments))+selection, arguments...))
 	if err != nil {
 		return page[model.Event]{}, err
 	}
@@ -302,7 +325,9 @@ func (s *server) eventFeedV2ETag(who model.Actor, basis eventFeedBasis, read own
 	hash := sha256.New()
 	_, _ = fmt.Fprintf(hash, "version=v2\ncreated=%d\nlast_seq=%d\nafter=%s\nbefore=%s\ndescending=%t\nlimit=%d\noffset=%d\n",
 		basis.createdAt.UnixMicro(), basis.lastSeq, position(read.after), position(read.before), read.sort.Descending, read.page.Limit, read.page.Offset)
-	_, _ = fmt.Fprintf(hash, "sight=%s\n", sight)
+	if sight != "" {
+		_, _ = fmt.Fprintf(hash, "sight=%s\n", sight)
+	}
 	for _, id := range read.ids {
 		_, _ = fmt.Fprintf(hash, "id=%d\n", id)
 	}
@@ -340,15 +365,18 @@ func (s *server) listIssueEventsV2(w http.ResponseWriter, r *http.Request) {
 	}
 	trees := wantsDisplayTrees(r)
 	_, limited := restrictedPersonViewer(r.Context())
+	projected := viewerHidesRows(r.Context())
 	var kept listAnswerKey
 	if !limited {
 		kept = listAnswerKeyFor(r, eventFeedV2Route, key, "")
 		kept.etag = s.eventFeedV2ETag(who, basis, read, kept.sight, trees)
-		if answerNotModified(w, r, kept.etag) {
-			return
-		}
-		if s.listAnswers.answer(w, kept) {
-			return
+		if !projected {
+			if answerNotModified(w, r, kept.etag) {
+				return
+			}
+			if s.listAnswers.answer(w, kept) {
+				return
+			}
 		}
 	}
 	events, err := s.readOwnerEventsV2(r.Context(), s.requestReader(r), issueOwner(key), read)
@@ -367,6 +395,10 @@ func (s *server) listIssueEventsV2(w http.ResponseWriter, r *http.Request) {
 	encoded, err := encodeListAnswer(r.Context(), scopedEventPage(events))
 	if err != nil {
 		s.writeHandlerError(w, r, err)
+		return
+	}
+	if projected {
+		s.writeProjectedEventAnswer(w, r, kept, encoded, trees)
 		return
 	}
 	s.writeListAnswer(w, kept, encoded, true)

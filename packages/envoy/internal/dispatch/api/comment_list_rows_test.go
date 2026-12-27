@@ -86,13 +86,18 @@ func commentListCacheHolds(cache *commentListCache) (held int64, lists, evicted 
 	return cache.held, len(cache.items), cache.evicted
 }
 
-func commentListSight(t *testing.T, served *server, login string) string {
+func commentListKeyFor(t *testing.T, served *server, issue, login string) commentListKey {
 	t.Helper()
 	ctx := served.requestContext(withRequestViewer(t.Context(), model.BrowserActor(login)))
 	if _, err := served.requestViewer(ctx); err != nil {
 		t.Fatalf("resolve the comment list reader %s: %v", login, err)
 	}
-	return listAnswerSight(ctx)
+	return commentListKey{owner: issue, trees: true, sight: listAnswerSight(ctx), reader: commentListReader(ctx)}
+}
+
+func commentListSight(t *testing.T, served *server, login string) string {
+	t.Helper()
+	return commentListKeyFor(t, served, "", login).sight
 }
 
 func requireKeptListAsBuilt(t *testing.T, served *server, handler http.Handler, issue, write string, fromKept bool) {
@@ -100,7 +105,7 @@ func requireKeptListAsBuilt(t *testing.T, served *server, handler http.Handler, 
 	target := commentListOf(issue)
 	for _, variant := range commentListVariants {
 		what := fmt.Sprintf("GET %s (trees %t, gzip %t) after %s", target, variant.trees, variant.gzip, write)
-		key := commentListKey{owner: issue, trees: variant.trees, sight: commentListSight(t, served, "alice")}
+		key := commentListKey{owner: issue, trees: variant.trees}
 		before := served.commentLists.get(key)
 		kept := commentListBody(t, listRead(t, handler, target, variant), what)
 		if variant.gzip {
@@ -121,7 +126,7 @@ func requireKeptListAsBuilt(t *testing.T, served *server, handler http.Handler, 
 func requireBrowserListBuilt(t *testing.T, world *asOfThreadWorld, what string, fromKept bool) {
 	t.Helper()
 	target := commentListOf(world.issue)
-	key := commentListKey{owner: world.issue, trees: true, sight: commentListSight(t, world.served, "alice")}
+	key := commentListKey{owner: world.issue, trees: true}
 	before := world.served.commentLists.get(key)
 	read := commentListBody(t, listRead(t, world.handler, target, browserListRead), "GET "+target+" "+what)
 	switch shared := sharesRows(before, world.served.commentLists.get(key)); {
@@ -303,6 +308,7 @@ func TestAKeptCommentListAnswersEachReaderTheDocumentsTheReaderResolvesAgainst(t
 	world.settle(t)
 
 	target := commentListOf(world.issue)
+	key := commentListKey{owner: world.issue, trees: true}
 	readers := map[string]model.Actor{"alice": privateNodeAuthor(), "bob": privateNodeReader()}
 	onIssueNames := ""
 	read := func(login, want, when string) *commentList {
@@ -324,38 +330,220 @@ func TestAKeptCommentListAnswersEachReaderTheDocumentsTheReaderResolvesAgainst(t
 		if got != onIssueNames || got == "absent" {
 			t.Fatalf("%s names %s for the comment on the issue, want %s, as the first read named it", what, got, onIssueNames)
 		}
-		key := commentListKey{owner: world.issue, trees: true, sight: commentListSight(t, served, login)}
 		kept := served.commentLists.get(key)
 		if kept == nil {
 			t.Fatalf("%s kept no list", what)
 		}
 		return kept
 	}
-	requireBuiltFrom := func(before, after *commentList, rebuildPrivate bool, what string) {
+	requireBuiltFrom := func(before, after *commentList, what string) {
 		t.Helper()
 		if keptRowOf(after, onIssue) != keptRowOf(before, onIssue) {
 			t.Fatalf("%s was not built from the list kept before it: the row of the comment on the issue was made again", what)
 		}
-		if rebuildPrivate && keptRowOf(after, onPrivate) == keptRowOf(before, onPrivate) {
+		if keptRowOf(after, onPrivate) == keptRowOf(before, onPrivate) {
 			t.Fatalf("%s answered the row of the comment on the reserved document that the read before it kept", what)
-		}
-		if !rebuildPrivate && keptRowOf(after, onPrivate) != keptRowOf(before, onPrivate) {
-			t.Fatalf("%s rebuilt the unchanged reserved document row for the same reader", what)
 		}
 	}
 	first := read("alice", private.Artifact.ID, "first")
 	second := read("bob", "null", "after alice's")
-	if sharesRows(first, second) {
-		t.Fatal("bob's read reused rows kept for alice's distinct sight")
-	}
+	requireBuiltFrom(first, second, "bob's read after alice's")
 	third := read("alice", private.Artifact.ID, "after bob's")
-	requireBuiltFrom(first, third, false, "alice's read after bob's")
+	requireBuiltFrom(second, third, "alice's read after bob's")
 	fourth := read("bob", "null", "after alice's second")
-	requireBuiltFrom(second, fourth, false, "bob's read after alice's second")
+	requireBuiltFrom(third, fourth, "bob's read after alice's second")
 
 	setScopedDocumentVisibility(t, served.deps.System, private.Artifact.RefKey, graphstore.VisibilityProject)
 	opened := read("bob", private.Artifact.ID, "once the document opened to him")
-	requireBuiltFrom(fourth, opened, true, "bob's read once the document opened to him")
+	requireBuiltFrom(fourth, opened, "bob's read once the document opened to him")
+}
+
+// Two people who see everything share one kept list: the second one's read asks for no comment, and
+// answers the very rows that the first one's read made.
+func TestTwoPeopleWhoSeeEverythingShareOneKeptCommentList(t *testing.T) {
+	t.Parallel()
+	list := newLongCommentList(t, "TWOPL")
+	list.grow(t, 60)
+	key := commentListKey{owner: list.world.issue, trees: true}
+	read := func(login string) (kept *commentList, wholeReads int) {
+		t.Helper()
+		what := fmt.Sprintf("%s's read of %s", login, list.target)
+		list.served.listAnswers = newListAnswerCache(listAnswerCacheBytes)
+		list.recorder.take()
+		answer := commentListBody(t, listRead(t, list.handler, list.target, listReadOptions{login: login, trees: true, gzip: true, counted: true}), what)
+		for _, statement := range list.recorder.take() {
+			if strings.Contains(statement.sql, `anchor->>'artifact_id' = $2`) && !strings.Contains(statement.sql, `$3`) {
+				wholeReads++
+			}
+		}
+		if whole := wholeCommentList(t, list.served, privateNodeAuthor(), issueOwner(list.world.issue), "", true); !bytes.Equal(answer, whole) {
+			t.Fatalf("%s answers other bytes than the list read whole:\n\tread:  %s\n\twhole: %s", what, abbreviate(answer), abbreviate(whole))
+		}
+		if kept = list.served.commentLists.get(key); kept == nil {
+			t.Fatalf("%s kept no list that everybody shares", what)
+		}
+		return kept, wholeReads
+	}
+	first, wholeReads := read("alice")
+	if wholeReads != 1 {
+		t.Fatalf("the first read asked for every comment %d times, want once: the counts below would prove nothing", wholeReads)
+	}
+	for _, login := range []string{"bob", "alice"} {
+		next, again := read(login)
+		if again != 0 || !slices.Equal(next.rows, first.rows) {
+			t.Fatalf("%s's read after the other's asked for every comment %d times and answers the same rows: %t, want none and true",
+				login, again, slices.Equal(next.rows, first.rows))
+		}
+	}
+}
+
+// While a project is private, full members share a kept list with whoever sees the same projects,
+// and a limited member shares none. Each answer is the one the same reader gets where nothing is
+// kept, so a hidden writer and a hidden issue are named to nobody outside: on a first read, on a
+// read after more was written, and once a member has lost the project. A reader's entity tag gets
+// 304 for that reader alone.
+func TestACommentListIsSharedOnlyByReadersWhoSeeTheSameProjects(t *testing.T) {
+	t.Parallel()
+	rig := newPrivateProjectRig(t, testServerOptions{})
+	hidden := rig.issue(t, privateTestProject, "An issue of the private project", nil)
+	issue := rig.issue(t, brokerTestProject, "A public issue", nil)
+	rig.makePrivate(t)
+	const insider, member, outsider, neighbour, limited, limitedToo = brokerTestPerson, "dora", "bob", "erin", "carol", "frank"
+	seedMember(t, rig.database, rig.deps, member, "full", privateTestProject)
+	seedMember(t, rig.database, rig.deps, outsider, "full", "")
+	seedMember(t, rig.database, rig.deps, neighbour, "full", "")
+	seedMember(t, rig.database, rig.deps, limited, "restricted", brokerTestProject)
+	seedMember(t, rig.database, rig.deps, limitedToo, "restricted", brokerTestProject)
+
+	write := hiddenWriterWrites(t, rig)
+	comments := "/api/v1/issues/" + issue + "/comments"
+	write(http.MethodPost, comments, map[string]any{"body": "The hidden writer's words."}, http.StatusCreated)
+	seedStatusComment(t, rig.database, issue, "- "+hidden+" moved from `todo` to `done` (`include_children`)")
+	awaitBackgroundWrites(t, rig.served)
+
+	alone := func(login string) []byte {
+		t.Helper()
+		lists, answers := rig.served.commentLists, rig.served.listAnswers
+		rig.served.commentLists, rig.served.listAnswers = newCommentListCache(commentListCacheBytes), newListAnswerCache(listAnswerCacheBytes)
+		defer func() { rig.served.commentLists, rig.served.listAnswers = lists, answers }()
+		return commentListBody(t, listRead(t, rig.handler, comments, listReadOptions{login: login, trees: true, gzip: true}), login+"'s read with nothing kept")
+	}
+	etags := map[string]string{}
+	read := func(login string, inside bool, when string) (before, after *commentList) {
+		t.Helper()
+		what := login + "'s read " + when
+		key := commentListKeyFor(t, rig.served, issue, login)
+		before = rig.served.commentLists.get(key)
+		response := listRead(t, rig.handler, comments, listReadOptions{login: login, trees: true, gzip: true, etag: etags[login]})
+		answer := commentListBody(t, response, what)
+		if own := alone(login); !bytes.Equal(answer, own) {
+			t.Fatalf("%s answers other bytes than a read with nothing kept:\n\tread:  %s\n\talone: %s", what, answer, own)
+		}
+		namesWriter, namesIssue := namesHiddenWriter(string(answer)) != "", strings.Contains(string(answer), hidden)
+		if namesWriter != inside || namesIssue != inside {
+			t.Fatalf("%s names the hidden writer: %t, and the hidden issue: %t, want %t for both: %s", what, namesWriter, namesIssue, inside, answer)
+		}
+		etags[login] = response.Header().Get("ETag")
+		return before, rig.served.commentLists.get(key)
+	}
+
+	readers := []struct {
+		login  string
+		inside bool
+		shares string
+	}{
+		{insider, true, ""}, {member, true, insider}, {outsider, false, ""}, {neighbour, false, outsider}, {limited, false, ""}, {limitedToo, false, ""},
+	}
+	for _, reader := range readers {
+		before, after := read(reader.login, reader.inside, "first")
+		switch {
+		case reader.shares == "" && before != nil:
+			t.Fatalf("%s's first read found a list that another reader's read kept", reader.login)
+		case reader.shares != "" && (before == nil || !slices.Equal(before.rows, after.rows)):
+			t.Fatalf("%s's first read did not answer the rows that %s's read kept", reader.login, reader.shares)
+		}
+	}
+	write(http.MethodPost, comments, map[string]any{"body": "One more of the hidden writer's."}, http.StatusCreated)
+	awaitBackgroundWrites(t, rig.served)
+	for _, reader := range readers {
+		if before, after := read(reader.login, reader.inside, "after one more comment"); !sharesRows(before, after) {
+			t.Fatalf("%s's read after one more comment was not built from the list the server kept", reader.login)
+		}
+	}
+	for _, reader := range readers {
+		for _, given := range readers {
+			response := listRead(t, rig.handler, comments, listReadOptions{login: reader.login, trees: true, gzip: true, etag: etags[given.login]})
+			if (response.Code == http.StatusNotModified) != (reader.login == given.login) {
+				t.Errorf("%s's read with %s's entity tag: status=%d", reader.login, given.login, response.Code)
+			}
+		}
+	}
+
+	seedExec(t, rig.database, "take the private project from the member", `delete from project_access where project_key = $1 and principal = $2`, privateTestProject, member)
+	if before, after := read(member, false, "once she lost the private project"); before == nil || !slices.Equal(before.rows, after.rows) {
+		t.Fatal("the read of the member who lost the private project did not answer the rows that the outsiders share")
+	}
+	delete(etags, insider)
+	read(insider, true, "once the member lost the private project")
+}
+
+// hiddenWriterWrites sends each write as a session of the private project, whose token names that
+// project alone.
+func hiddenWriterWrites(t *testing.T, rig *privateProjectRig) func(method, path string, body map[string]any, status int) *httptest.ResponseRecorder {
+	t.Helper()
+	const token = "a-token-of-the-hidden-writer"
+	credential := liveNamedToken(rig.caller.jkt)
+	credential.Session, credential.Projects = hiddenWriterSession, []string{privateTestProject}
+	rig.broker.Says(token, credential)
+	return func(method, path string, body map[string]any, status int) *httptest.ResponseRecorder {
+		t.Helper()
+		body["actor"] = model.Actor{Kind: "session", ID: hiddenWriterSession}
+		response := rig.send(t, token, method, path, body)
+		requireTaken(t, method+" "+path+" as the hidden writer", response, status)
+		return response
+	}
+}
+
+// An update of a kept list reads the block that each reply quotes again, and the block says who
+// deleted the quoted comment. So an outsider who reads the list a second time must still not learn
+// which session of the private project that was.
+func TestAnOutsidersSecondReadHidesWhichSessionDeletedAQuotedComment(t *testing.T) {
+	t.Parallel()
+	rig := newPrivateProjectRig(t, testServerOptions{})
+	issue := rig.issue(t, brokerTestProject, "A public issue", nil)
+	rig.makePrivate(t)
+	const outsider = "bob"
+	seedMember(t, rig.database, rig.deps, outsider, "full", "")
+	write := hiddenWriterWrites(t, rig)
+	comments := "/api/v1/issues/" + issue + "/comments"
+	quoted := createdID(t, write(http.MethodPost, comments, map[string]any{"body": "The first words.\n\nThe second words."}, http.StatusCreated))
+	answered := rig.asPerson(t, http.MethodPost, comments, map[string]any{"body": "On the second words.", "reply_to": quoted, "reply_to_block": "b2"})
+	requireTaken(t, "quote the hidden writer", answered, http.StatusCreated)
+	reply := createdID(t, answered)
+	write(http.MethodDelete, "/api/v1/comments/"+quoted, map[string]any{}, http.StatusOK)
+	awaitBackgroundWrites(t, rig.served)
+
+	for _, reader := range []struct {
+		login string
+		names bool
+	}{{brokerTestPerson, true}, {outsider, false}} {
+		key := commentListKeyFor(t, rig.served, issue, reader.login)
+		var first *commentList
+		for _, when := range []string{"first", "second"} {
+			rig.served.listAnswers = newListAnswerCache(listAnswerCacheBytes)
+			what := reader.login + "'s " + when + " read"
+			answer := commentListBody(t, listRead(t, rig.handler, comments, listReadOptions{login: reader.login, trees: true, gzip: true}), what)
+			if names := namesHiddenWriter(string(answer)) != ""; names != reader.names {
+				t.Fatalf("%s names the session that deleted the quoted comment: %t, want %t: %s", what, names, reader.names, answer)
+			}
+			kept := rig.served.commentLists.get(key)
+			if when == "first" {
+				first = kept
+			} else if first == nil || keptRowOf(first, reply) == nil || keptRowOf(kept, reply) != keptRowOf(first, reply) {
+				t.Fatalf("%s was not built from the list that the first one kept", what)
+			}
+		}
+	}
 }
 
 func freezeCommentListRows(t *testing.T, served *server) {
@@ -797,7 +985,6 @@ func TestACommentListWithATriggerMissingOrNotAlwaysOnBuildsEveryReadWhole(t *tes
 	t.Parallel()
 	for _, state := range []struct{ name, statement string }{
 		{"a trigger missing", `drop trigger comment_list_marks_guard on comment_list_marks`},
-		{"a retained source trigger missing", `drop trigger comment_list_mark_source_before on comments`},
 		{"a trigger firing in ordinary sessions only", `alter table comments enable trigger comments_watermark`},
 	} {
 		t.Run(state.name, func(t *testing.T) {
@@ -824,7 +1011,7 @@ func TestACommentListWithATriggerMissingOrNotAlwaysOnBuildsEveryReadWhole(t *tes
 			}
 			requireListAsReadWhole(t, world, list, "in that state")
 			commentListBody(t, listRead(t, world.handler, list.target, listReadOptions{trees: true}), "GET "+list.target+" plain")
-			if world.served.commentLists.get(commentListKey{owner: list.value, trees: true, sight: commentListSight(t, world.served, "alice")}) != nil {
+			if world.served.commentLists.get(commentListKey{owner: list.value, trees: true}) != nil {
 				t.Fatalf("the server kept the list of %s, read in that state", list.target)
 			}
 			if held := world.served.listAnswers.Held(); held != 0 {
@@ -1040,17 +1227,17 @@ func TestReadOwnerCommentsAmongEmptyIDsReadsNoCommentList(t *testing.T) {
 func TestACommentListCacheKeyOwnsItsStrings(t *testing.T) {
 	t.Parallel()
 	request := strings.Repeat("x", 1<<20)
-	key := commentListKey{owner: request[10:20], filter: request[30:40]}
+	key := commentListKey{owner: request[10:20], filter: request[30:40], reader: request[50:60]}
 	kept := newCommentList(commentListStamp{}, time.Time{}, nil, nil)
 	cache := newCommentListCache(1 << 20)
 	cache.put(key, kept)
 	entry := cache.order.Front().Value.(*commentListEntry)
-	for name, stored := range map[string]string{"owner": entry.key.owner, "filter": entry.key.filter} {
-		original := key.owner
-		if name == "filter" {
-			original = key.filter
-		}
-		if unsafe.StringData(stored) == unsafe.StringData(original) {
+	for name, held := range map[string]struct{ stored, original string }{
+		"owner":  {entry.key.owner, key.owner},
+		"filter": {entry.key.filter, key.filter},
+		"reader": {entry.key.reader, key.reader},
+	} {
+		if unsafe.StringData(held.stored) == unsafe.StringData(held.original) {
 			t.Errorf("the kept key's %s pins the request's 1 MiB string", name)
 		}
 	}
@@ -1140,12 +1327,12 @@ func TestAKeptCommentListIsChargedItsEntryItsKeyAndTheArraysItHolds(t *testing.T
 	encoded := append(make([]byte, 0, 64<<10), `{"id":"00000000-0000-0000-0000-000000000001"}`...)
 	row := &commentListRow{id: "00000000-0000-0000-0000-000000000001", encoded: encoded}
 	kept := newCommentList(commentListStamp{watermark: 1}, time.Time{}, []*commentListRow{row}, nil)
-	key := commentListKey{owner: "KEPT-1", filter: strings.Repeat("f", 8<<10)}
+	key := commentListKey{owner: "KEPT-1", filter: strings.Repeat("f", 8<<10), reader: strings.Repeat("r", 8<<10)}
 	cache.put(key, kept)
-	least := int64(cap(row.encoded) + cap(kept.pieces[0].deflated) + len(key.owner) + len(key.filter))
+	least := int64(cap(row.encoded) + cap(kept.pieces[0].deflated) + len(key.owner) + len(key.filter) + len(key.reader))
 	if held, _, _ := commentListCacheHolds(cache); held < least {
 		t.Fatalf("a list of one row, its %d bytes of JSON in an array of %d, under a key of %d bytes is charged %d bytes, less than the %d its arrays and its key hold",
-			len(row.encoded), cap(row.encoded), len(key.owner)+len(key.filter), held, least)
+			len(row.encoded), cap(row.encoded), len(key.owner)+len(key.filter)+len(key.reader), held, least)
 	}
 
 	const most = limit / 256

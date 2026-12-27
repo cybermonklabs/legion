@@ -57,7 +57,8 @@ type stepRecordInput struct {
 
 type stepWriteInput struct {
 	stepRecordInput
-	EndCommit *string `json:"end_commit"`
+	EndCommit    *string `json:"end_commit"`
+	StartOrdinal *int64  `json:"start_ordinal" minimum:"1"`
 }
 
 type stepAnswerInput struct {
@@ -121,6 +122,7 @@ func (s *server) putIssueStepFrom(w http.ResponseWriter, r *http.Request, input 
 		return
 	}
 	write := input.write()
+	write.StartOrdinal = input.StartOrdinal
 	if assignee {
 		write.EndCommit = input.EndCommit
 	}
@@ -411,7 +413,12 @@ func (s *server) listIssueSteps(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	WriteJSON(w, http.StatusOK, issueStepTasks(key, plans[key].Versions, steps))
+	read := issueStepTasks(key, plans[key].Versions, steps)
+	if err := s.hideStepSessions(r.Context(), read.Tasks); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	WriteJSON(w, http.StatusOK, read)
 }
 
 func issueStepTasks(issue string, plans []workflowstore.MadePlan, steps []workflowstore.StepRead) model.IssueSteps {

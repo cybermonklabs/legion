@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
+// A comment's native order is its id, so the later comment comes first.
 const (
 	lockBodyOlder    = "97000000-0000-4000-8000-000000000002"
 	lockBodyLater    = "97000000-0000-4000-8000-000000000001"
@@ -102,7 +103,7 @@ func TestRowSecurityLockBodyMergesHiddenSourcesBeforeTakingTheirNativeOrder(t *t
 			}
 			installLockBodyInputs(t, database, inputs)
 			holder, holderPID := beginRowSecurityTransaction(t, ctx, database, pgx.TxOptions{})
-			if _, err := holder.Exec(ctx, `select from public.comments where id = $1 for update`, lockBodyLater); err != nil {
+			if _, err := holder.Exec(ctx, `select from public.comments where id = $1 for update`, lockBodyOlder); err != nil {
 				t.Fatal(err)
 			}
 			request, requestPID := beginLockBodyRequest(t, ctx, database)
@@ -115,21 +116,21 @@ func TestRowSecurityLockBodyMergesHiddenSourcesBeforeTakingTheirNativeOrder(t *t
 			}
 			before := lockBodyViewer(t, ctx, request)
 			answered := startRowSecurityStatement(t, ctx, request, lockBodyCall,
-				[]string{lockBodyLater, lockBodyLater}, []string{lockBodyOlder, lockBodyOlder}, []string{lockBodyAsk}, []string{})
+				[]string{lockBodyOlder, lockBodyOlder}, []string{lockBodyLater, lockBodyLater}, []string{lockBodyAsk}, []string{})
 			if err, early := awaitBlockedBy(t, database, holderPID, requestPID, answered); early {
-				t.Fatalf("lock body did not reach the held later comment: %v", err)
+				t.Fatalf("lock body did not reach the held older comment: %v", err)
 			}
 			requireLockBodyRowLock(t, ctx, database, `select from public.asks where id = $1 for update nowait`, true, lockBodyAsk)
-			requireLockBodyRowLock(t, ctx, database, `select from public.comments where id = $1 for update nowait`, true, lockBodyOlder)
+			requireLockBodyRowLock(t, ctx, database, `select from public.comments where id = $1 for update nowait`, true, lockBodyLater)
 			requireLockBodyRowLock(t, ctx, database, `select from public.comments where id = $1 for update nowait`, false, lockBodyUnused)
 			if err := holder.Rollback(ctx); err != nil {
 				t.Fatal(err)
 			}
-			if err := testwait.Receive(t, "the lock body after the later comment is released", answered); err != nil {
+			if err := testwait.Receive(t, "the lock body after the older comment is released", answered); err != nil {
 				t.Fatal(err)
 			}
-			requireLockBodyRowLock(t, ctx, database, `select from public.comments where id = $1 for update nowait`, true, lockBodyLater)
-			requireLockBodyRowLock(t, ctx, database, `select from public.comments where id = $1 for no key update nowait`, false, lockBodyOlder)
+			requireLockBodyRowLock(t, ctx, database, `select from public.comments where id = $1 for update nowait`, true, lockBodyOlder)
+			requireLockBodyRowLock(t, ctx, database, `select from public.comments where id = $1 for no key update nowait`, false, lockBodyLater)
 			if after := lockBodyViewer(t, ctx, request); after != before {
 				t.Fatalf("lock body changed request role/viewer from %q to %q", before, after)
 			}
@@ -143,7 +144,7 @@ func TestRowSecurityLockBodyMergesHiddenSourcesBeforeTakingTheirNativeOrder(t *t
 			if err := request.Rollback(ctx); err != nil {
 				t.Fatal(err)
 			}
-			requireLockBodyRowLock(t, ctx, database, `select from public.comments where id = $1 for update nowait`, false, lockBodyOlder)
+			requireLockBodyRowLock(t, ctx, database, `select from public.comments where id = $1 for update nowait`, false, lockBodyLater)
 		})
 	}
 }
@@ -342,8 +343,7 @@ func lockBodyStore(t *testing.T) *Store {
 	for index, id := range []string{lockBodyOlder, lockBodyLater, lockBodyUnused} {
 		plant(t, database, "comments", map[string]any{
 			"id": id, "issue_key": "LOCKPRIVATE-1", "body": "hidden source", "author": map[string]any{"kind": "user", "id": "source-writer"},
-			"project_key": "LOCKPRIVATE", "target_project_keys": []string{}, "target_owner_required": false,
-			"target_parties": []string{}, "created_at": fmt.Sprintf("2026-01-0%dT00:00:00Z", index+1),
+			"project_key": "LOCKPRIVATE", "created_at": fmt.Sprintf("2026-01-0%dT00:00:00Z", index+1),
 		})
 	}
 	plant(t, database, "asks", map[string]any{

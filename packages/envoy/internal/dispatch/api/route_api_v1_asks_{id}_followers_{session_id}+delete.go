@@ -11,7 +11,7 @@ var _ = declareRoute(routeDecl{
 	OwnerRules: []store.OwnerRule{store.OwnerStatesDerivedGraph},
 	Method:     http.MethodDelete, Pattern: "/api/v1/asks/{id}/followers/{session_id}", Auth: authAny,
 	Sight:       sightPath,
-	Description: "Unfollow an ask (a credential holding the person scope for any session; every other for its own session alone).",
+	Description: "Unfollow an ask (a credential holding the person scope for any session; every other for its own session alone). " + followerRemoveScope,
 	Handler:     (*server).unfollowAsk,
 	Successor:   successorIs(http.MethodDelete, "/asks/{id}/followers/{session_id}"),
 	WriteClass:  scopeProject,

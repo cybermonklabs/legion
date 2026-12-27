@@ -160,9 +160,7 @@ func (l RowSecurityList) stampGuardsParent(name string) bool {
 	switch name {
 	case "question_document_revisions", "question_version_revisions", "question_owner_revisions":
 		return l[name].Owner != ""
-	case "search_coverage_issues":
-		return l["search_term_queue"].Class == RowSecurityLink
-	case "issue_sessions":
+	case "issue_sessions", "search_coverage_issues":
 		return l[name].ParentGuard
 	default:
 		return requiresParent(name)
@@ -212,14 +210,11 @@ type stampFact struct {
 
 type cachedStampSource struct {
 	stampSource
-	facts     []stampFact
-	present   string
-	auxiliary bool
+	facts   []stampFact
+	present string
 }
 
-type stampScalar struct {
-	expression, kind, empty, variable string
-}
+type stampScalar struct{ expression, variable string }
 
 type stampSourceCache struct {
 	classes  RowSecurityList
@@ -230,6 +225,21 @@ type stampSourceCache struct {
 	err      error
 }
 
+// namedValue is a join of one column to a value that the child's row alone gives.
+var namedValue = regexp.MustCompile(`^\(p\.\w+(?:::\w+)? = (t\.\w+(?:::\w+)?|\(?t\.\w+(?: -> '\w+')* ->> '\w+'\)?|(?:coalesce|nullif)\([^()]*\))\)$`)
+
+// namesSource adds to when that the row names a source at all, since a value that is null matches none. Without it,
+// PostgreSQL plans the read of a null value again for each row: a plan that knows the null costs less than the plan that
+// it would keep.
+func namesSource(when, join string) string {
+	for _, term := range conjuncts(join) {
+		if named := namedValue.FindStringSubmatch(term); named != nil {
+			when += " and (" + named[1] + ") is not null"
+		}
+	}
+	return strings.TrimPrefix(when, "true and ")
+}
+
 func newStampSourceCache(classes RowSecurityList, name string) (*stampSourceCache, error) {
 	plan, err := classes.stampSourcePlan(name)
 	if err != nil {
@@ -237,29 +247,21 @@ func newStampSourceCache(classes RowSecurityList, name string) (*stampSourceCach
 	}
 	cache := &stampSourceCache{classes: classes, name: name}
 	for _, source := range plan {
+		source.When = namesSource(source.When, source.Join)
 		cache.sources = append(cache.sources, cachedStampSource{stampSource: source, present: fmt.Sprintf("source_%d_present", len(cache.sources))})
 	}
 	return cache, nil
 }
 
-func (c *stampSourceCache) source(edge RowSecurityParent, auxiliary bool) *cachedStampSource {
+func (c *stampSourceCache) source(edge RowSecurityParent) *cachedStampSource {
 	for index := range c.sources {
 		source := &c.sources[index]
 		if source.Table == edge.Table && source.On == edge.On {
 			return source
 		}
 	}
-	if !auxiliary {
-		c.err = fmt.Errorf("row security: %s has an unplanned source %s on %q", c.name, edge.Table, edge.On)
-		return nil
-	}
-	when, join, err := splitStampSource(edge.On)
-	if err != nil {
-		c.err = err
-		return nil
-	}
-	c.sources = append(c.sources, cachedStampSource{stampSource: stampSource{RowSecurityParent: edge, When: when, Join: join}, present: fmt.Sprintf("source_%d_present", len(c.sources)), auxiliary: true})
-	return &c.sources[len(c.sources)-1]
+	c.err = fmt.Errorf("row security: %s has an unplanned source %s on %q", c.name, edge.Table, edge.On)
+	return nil
 }
 
 func (c *stampSourceCache) fact(source *cachedStampSource, wanted stampFact) stampFact {
@@ -282,7 +284,7 @@ func stampFactName(fact stampFact, field string) string {
 }
 
 func (c *stampSourceCache) home(edge RowSecurityParent, project, owner, parties, predicate string) (string, string, string, string) {
-	fact := c.fact(c.source(edge, false), stampFact{kind: stampHome, expression: project, owner: owner, parties: parties})
+	fact := c.fact(c.source(edge), stampFact{kind: stampHome, expression: project, owner: owner, parties: parties})
 	rows := "where " + stampFactName(fact, "present")
 	if predicate != "" {
 		rows += " and (" + predicate + ")"
@@ -291,15 +293,7 @@ func (c *stampSourceCache) home(edge RowSecurityParent, project, owner, parties,
 }
 
 func (c *stampSourceCache) rows(edge RowSecurityParent, expression, column, predicate string, kind stampFactKind) string {
-	return c.rowsOf(edge, expression, column, predicate, kind, false)
-}
-
-func (c *stampSourceCache) auxiliaryRows(edge RowSecurityParent, expression, column, predicate string, kind stampFactKind) string {
-	return c.rowsOf(edge, expression, column, predicate, kind, true)
-}
-
-func (c *stampSourceCache) rowsOf(edge RowSecurityParent, expression, column, predicate string, kind stampFactKind, auxiliary bool) string {
-	fact := c.fact(c.source(edge, auxiliary), stampFact{kind: kind, expression: expression, predicate: predicate})
+	fact := c.fact(c.source(edge), stampFact{kind: kind, expression: expression, predicate: predicate})
 	if kind == stampParties {
 		return "select " + stampFactName(fact, "parties") + " as " + column + " where " + stampFactName(fact, "required")
 	}
@@ -307,26 +301,23 @@ func (c *stampSourceCache) rowsOf(edge RowSecurityParent, expression, column, pr
 }
 
 func (c *stampSourceCache) exists(edge RowSecurityParent, predicate string) string {
-	fact := c.fact(c.source(edge, false), stampFact{kind: stampExists, predicate: predicate})
+	fact := c.fact(c.source(edge), stampFact{kind: stampExists, predicate: predicate})
 	return stampFactName(fact, "exists")
-}
-
-func (c *stampSourceCache) scalar(expression, kind, empty string) string {
-	for _, scalar := range c.scalars {
-		if scalar.expression == expression && scalar.kind == kind {
-			return scalar.variable
-		}
-	}
-	variable := fmt.Sprintf("source_scalar_%d", len(c.scalars))
-	c.scalars = append(c.scalars, stampScalar{expression: expression, kind: kind, empty: empty, variable: variable})
-	return variable
 }
 
 func (c *stampSourceCache) ownerValue(owner string) string {
 	if !strings.Contains(strings.ToLower(owner), "select ") {
 		return owner
 	}
-	return c.scalar("("+owner+")::text", "text", "null")
+	expression := "(" + owner + ")::text"
+	for _, scalar := range c.scalars {
+		if scalar.expression == expression {
+			return scalar.variable
+		}
+	}
+	variable := fmt.Sprintf("source_scalar_%d", len(c.scalars))
+	c.scalars = append(c.scalars, stampScalar{expression: expression, variable: variable})
+	return variable
 }
 
 func (c *stampSourceCache) declarations() string {
@@ -348,7 +339,7 @@ func (c *stampSourceCache) declarations() string {
 		}
 	}
 	for _, scalar := range c.scalars {
-		fmt.Fprintf(&sql, "%s %s := %s;\n", scalar.variable, scalar.kind, scalar.empty)
+		fmt.Fprintf(&sql, "%s text;\n", scalar.variable)
 	}
 	return sql.String()
 }
@@ -435,16 +426,13 @@ func (l RowSecurityList) stampSourceReadSQL(name string, source stampSource, loc
 }
 
 func (c *stampSourceCache) sourceNeed(source cachedStampSource) string {
-	if source.live || source.reversed || source.auxiliary {
+	if source.live || source.reversed {
 		return "true"
 	}
 	needed := "tg_op = 'INSERT' or replacing or copy_replacing or was_unfilled"
 	table := c.classes[c.name]
 	if table.HasTargets() {
 		needed += " or new.copied_project_keys is null or new.copied_owner_required is null or array_position(new.copied_project_keys, null) is not null"
-	}
-	if table.Reader {
-		needed += " or new.copied_reader_people is null"
 	}
 	if pending := c.classes.everyProjectCopyPending(c.name, "new"); pending != "" {
 		needed += " or (" + pending + ")"
@@ -462,15 +450,9 @@ func (c *stampSourceCache) readSQL(guardParent bool) (string, error) {
 		live := c.classes[c.name].Surface == "live" || c.name == "events" && source.Table == "events"
 		requires := guardParent || live
 		lock := c.classes.sourceLock(source.stampSource, requires)
-		when := ""
-		var err error
-		if source.auxiliary {
-			lock = sourceLock{}
-		} else {
-			when, err = c.classes.lockCondition(c.name, source.stampSource, lock)
-			if err != nil {
-				return "", err
-			}
+		when, err := c.classes.lockCondition(c.name, source.stampSource, lock)
+		if err != nil {
+			return "", err
 		}
 		if when != "" {
 			order, err = c.classes.rowOrder(source.Table)
@@ -498,7 +480,7 @@ func (c *stampSourceCache) readSQL(guardParent bool) (string, error) {
 			sql.WriteString(read)
 		}
 		sql.WriteString("end if;\n")
-		if source.Required != "" && requires && !source.auxiliary {
+		if source.Required != "" && requires {
 			written := "tg_op = 'INSERT' or replacing"
 			if live {
 				written += " or copy_replacing"

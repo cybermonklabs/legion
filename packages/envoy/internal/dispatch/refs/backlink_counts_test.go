@@ -399,10 +399,106 @@ func armTexts(arms []graphViewArm) []string {
 
 func parseGraphViewArms(t *testing.T, definition string) []graphViewArm {
 	t.Helper()
+<<<<<<< 05a4f6ee
 	shared := refstest.ParseGraphViewArms(t, definition)
 	arms := make([]graphViewArm, len(shared))
 	for index, arm := range shared {
 		arms[index] = graphViewArm{table: arm.Table, fromKind: arm.FromKind, kind: arm.Kind, toKind: arm.ToKind}
+||||||| d853902591c6066fe414bd7f2036c97f2a665487
+	body := strings.TrimSuffix(strings.TrimRight(definition, "\n"), ";")
+	var arms []graphViewArm
+	for index, text := range strings.Split(body, "\nUNION ALL\n") {
+		where := fmt.Sprintf("arm %d of graph_edges", index+1)
+		lines := strings.Split(text, "\n")
+		if !strings.HasPrefix(lines[0], " SELECT ") {
+			t.Fatalf("%s does not open with a SELECT: %q", where, lines[0])
+		}
+		items := []string{strings.TrimPrefix(lines[0], " SELECT ")}
+		table := ""
+		for _, line := range lines[1:] {
+			if rest, found := strings.CutPrefix(line, "   FROM "); found {
+				fields := strings.Fields(rest)
+				if len(fields) == 0 {
+					t.Fatalf("%s names no relation after its FROM: %q", where, line)
+				}
+				table = fields[0]
+				if table == "(" {
+					table = subSelectRelation(t, where, lines)
+				}
+				break
+			}
+			if !strings.HasPrefix(line, "    ") {
+				t.Fatalf("%s holds a line that is neither a select item nor its FROM: %q", where, line)
+			}
+			items = append(items, strings.TrimPrefix(line, "    "))
+		}
+		if table == "" {
+			t.Fatalf("%s has no FROM line:\n%s", where, text)
+		}
+		if len(items) != 7 {
+			t.Fatalf("%s selects %d items; want the view's 7, one per column:\n%s", where, len(items), text)
+		}
+		for position, item := range items {
+			last := position == len(items)-1
+			if strings.HasSuffix(item, ",") == last {
+				t.Fatalf("%s: select item %q is not one item on one line", where, item)
+			}
+			items[position] = strings.TrimSuffix(item, ",")
+		}
+		arms = append(arms, graphViewArm{
+			table:    table,
+			fromKind: armLiteral(t, where, items[0], "from_kind"),
+			kind:     armLiteral(t, where, items[2], "kind"),
+			toKind:   armLiteral(t, where, items[3], "to_kind"),
+		})
+=======
+	body := strings.TrimSuffix(strings.TrimRight(definition, "\n"), ";")
+	var arms []graphViewArm
+	for index, text := range strings.Split(body, "\nUNION ALL\n") {
+		where := fmt.Sprintf("arm %d of graph_edges", index+1)
+		lines := strings.Split(text, "\n")
+		if !strings.HasPrefix(lines[0], " SELECT ") {
+			t.Fatalf("%s does not open with a SELECT: %q", where, lines[0])
+		}
+		items := []string{strings.TrimPrefix(lines[0], " SELECT ")}
+		table := ""
+		for _, line := range lines[1:] {
+			if rest, found := strings.CutPrefix(line, "   FROM "); found {
+				fields := strings.Fields(rest)
+				if len(fields) == 0 {
+					t.Fatalf("%s names no relation after its FROM: %q", where, line)
+				}
+				table = fields[0]
+				if table == "(" {
+					table = subSelectRelation(t, where, lines)
+				}
+				break
+			}
+			if !strings.HasPrefix(line, "    ") {
+				t.Fatalf("%s holds a line that is neither a select item nor its FROM: %q", where, line)
+			}
+			items = append(items, strings.TrimPrefix(line, "    "))
+		}
+		if table == "" {
+			t.Fatalf("%s has no FROM line:\n%s", where, text)
+		}
+		if len(items) != 8 {
+			t.Fatalf("%s selects %d items; want the view's 8, one per column:\n%s", where, len(items), text)
+		}
+		for position, item := range items {
+			last := position == len(items)-1
+			if strings.HasSuffix(item, ",") == last {
+				t.Fatalf("%s: select item %q is not one item on one line", where, item)
+			}
+			items[position] = strings.TrimSuffix(item, ",")
+		}
+		arms = append(arms, graphViewArm{
+			table:    table,
+			fromKind: armLiteral(t, where, items[0], "from_kind"),
+			kind:     armLiteral(t, where, items[2], "kind"),
+			toKind:   armLiteral(t, where, items[3], "to_kind"),
+		})
+>>>>>>> origin/legion/i19-e812
 	}
 	return arms
 }

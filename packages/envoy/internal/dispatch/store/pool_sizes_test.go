@@ -60,7 +60,13 @@ func TestScaledPoolSizesUseTheBudgetAndKeepEveryMinimum(t *testing.T) {
 		GitHubGraphQLBulk: 1, GitHubGraphQLTargeted: 1,
 	}
 	if sizes, err := ScaledPoolSizes(MinBudget() + 1); err != nil || sizes != minPlusOne {
+<<<<<<< 05a4f6ee
 		t.Errorf("budget %d, one above MinBudget: %+v, %v; want every pool at its minimum and the one more connection in the lease pool", MinBudget()+1, sizes, err)
+||||||| d853902591c6066fe414bd7f2036c97f2a665487
+		t.Errorf("budget %d, one above MinBudget: %+v, %v; want every pool at its minimum, the lease pool at 4, and the request pool at 3", MinBudget()+1, sizes, err)
+=======
+		t.Errorf("budget %d, one above MinBudget: %+v, %v; want every pool at its minimum, the request pool at 2, and the lease pool at 5", MinBudget()+1, sizes, err)
+>>>>>>> origin/legion/i19-e812
 	}
 	if _, err := ScaledPoolSizes(MinBudget() - 1); err == nil || !strings.Contains(err.Error(), "store.MinBudget") {
 		t.Errorf("budget %d, one below MinBudget: err = %v, want the refusal naming store.MinBudget", MinBudget()-1, err)
@@ -192,12 +198,6 @@ func TestOpenWithPoolBudgetSizesEveryPoolToItsBudget(t *testing.T) {
 	}
 }
 
-// WithMaxConnIdleTime refuses non-positive durations, keeps the URL's nondefault idle time and
-// health-check period when omitted, propagates MaxConnIdleTime and HealthCheckPeriod=max(idle/5,1s)
-// to the system pool, the request pool and every copied separate pool independently of or
-// alongside WithPoolBudget, leaves the request pool's idle floor for hedged reads, and observably
-// retires idle connections and opens fresh ones for subsequent queries. The database is a migrated
-// one of the test's own, since the request pool runs as the role the migrations make.
 func TestOpenWithMaxConnIdleTimeRetiresIdleConnectionsAcrossCopiedPools(t *testing.T) {
 	t.Parallel()
 	for _, invalid := range []time.Duration{0, -time.Second} {

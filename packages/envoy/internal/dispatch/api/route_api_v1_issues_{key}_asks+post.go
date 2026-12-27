@@ -8,7 +8,7 @@ import (
 )
 
 var _ = declareRoute(routeDecl{
-	OwnerRules: []store.OwnerRule{store.OwnerFiltersIssueKeys, store.OwnerJudgesSpecForm, store.OwnerMaintainsDocumentWork, store.OwnerStatesDerivedGraph, store.OwnerWalksIssueTree, store.OwnerWritesTextReferences},
+	OwnerRules: []store.OwnerRule{store.OwnerFiltersIssueKeys, store.OwnerJudgesSpecForm, store.OwnerMaintainsDocumentAnchors, store.OwnerMaintainsDocumentWork, store.OwnerStatesDerivedGraph, store.OwnerWalksIssueTree, store.OwnerWritesTextReferences},
 	Method:     http.MethodPost, Pattern: "/api/v1/issues/{key}/asks", Auth: authAny,
 	Sight: sightPath,
 	Description: "Open a question ask on an issue (options optional). asked_of names a signed-in person's email; otherwise the issue assignee or project default receives the ask. After the write commits, a related-item check searches the project for the question and waits at most 5 seconds; the response's advice.suggestions says whether it found related items (outcome, with the reason in missing when not made), how it searched, and the three items most like it with each ask item's answer state. An ask anchored in a retired document, which takes no new text, is 409 DOCUMENT_RETIRED and writes nothing; in an issue's decisions document once it is retired it is 409 DECISIONS_ARE_NODES instead: a decision is a `decision` block in the spec." +
@@ -18,7 +18,7 @@ var _ = declareRoute(routeDecl{
 		"mark. The marks are part of the live document, not its rendered Markdown. A quote mark that " +
 		"increases the total size of comment, suggestion and ask mark IDs and authors past " + docs.MaxAnchorSizeText() + " returns 413 " +
 		"CAP_EXCEEDED with the limit and both sizes. A caller without the person scope may also name asked_of. " +
-		"An unknown asked_of email is 400 ASSIGNEE_NOT_ALLOWED and creates nothing. An explicitly named " +
+		"An unknown asked_of email, or a person who cannot read the project, is 400 ASSIGNEE_NOT_ALLOWED and creates nothing. An explicitly named " +
 		"recipient remains selected even if they were the issue's assignee at creation and the issue is " +
 		"later reassigned. The create response names the recipient in waiting_on_person, and the " +
 		"ask.opened event records asked_of.",

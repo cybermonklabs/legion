@@ -508,8 +508,9 @@ func (s *server) loadCommentCreatedEvent(ctx context.Context, q queryer, comment
 	ownerColumn, ownerID := commentEventOwner(comment)
 	var event model.Event
 	var actor, payload []byte
-	if err := q.QueryRow(ctx, eventSelect+`
-		where e.`+ownerColumn+` = $1 and e.type = 'comment.created' and e.payload ->> 'id' = $2
+	if err := q.QueryRow(ctx, eventColumns+eventFrom+`
+		where e.`+ownerColumn+` = $1
+		  and e.id = any(array(select found.id from public.dispatch_comment_created_event_keys(array[$2::text]) found))
 		order by e.seq desc
 		limit 1
 	`, ownerID, comment.ID).Scan(
@@ -590,7 +591,7 @@ func (s *server) retryCommentMention(w http.ResponseWriter, r *http.Request, act
 		return
 	}
 	comment, err := s.loadComment(r.Context(), s.deps.Store.Pool, r.PathValue("id"))
-	if errors.Is(err, pgx.ErrNoRows) {
+	if unaddressed(err) {
 		writeError(w, r, apicode.CommentNotFound, "comment not found")
 		return
 	}
@@ -769,7 +770,7 @@ func (s *server) planCommentReply(
 	if err != nil {
 		return plan, err
 	}
-	replyProject, replyParties, err := newItemScope(ctx, tx, "comments", comment.IssueKey, comment.ArtifactID, plan.author, plan.thread.ReplyTo, plan.thread.AskID)
+	replyProject, replyParties, err := graphstore.ScopeOf(ctx, tx, comment.IssueKey, comment.ArtifactID)
 	if err != nil {
 		return plan, err
 	}

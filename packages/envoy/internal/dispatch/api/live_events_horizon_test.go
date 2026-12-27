@@ -495,21 +495,37 @@ func unspared(holders, spared map[string]bool) []string {
 	return others
 }
 
+// fillEventLog writes count events of no project, and the owner columns that the row-security trigger would
+// write: it costs each inserted row most of a millisecond, which is minutes for a log of this size.
+func fillEventLog(t *testing.T, database *store.Store, count int) {
+	t.Helper()
+	if err := storetest.WithoutStatementTimeout(t.Context(), database.Pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(t.Context(), `set local session_replication_role = replica`); err != nil {
+			return err
+		}
+		_, err := tx.Exec(t.Context(), `
+			insert into events (seq, type, actor, payload, notify, published_at,
+				owner, parties, target_project_keys, target_owner_required, target_parties,
+				copied_project_keys, copied_owner_required, copied_parties)
+			select 0, 'test.filler', '{"kind":"system","id":"test"}', '{}', false, now(),
+				'deployment', '{}', '{}', false, '{}', '{}', false, '{}'
+			from generate_series(1, $1)
+		`, count)
+		return err
+	}); err != nil {
+		t.Fatalf("fill the event log: %v", err)
+	}
+	if err := testdb.ExecSetupMaintenance(t.Context(), database.Pool, `analyze events`); err != nil {
+		t.Fatalf("analyze events: %v", err)
+	}
+}
+
 func TestTheRelaysFirstStartDoesNotReadTheWholeEventLog(t *testing.T) {
 	t.Parallel()
 	const logSize = 200_000
 	rig := newLiveSocketRig(t, testServerOptions{store: countedStore(t), liveSocketClock: clocktest.Held()}, nil)
 	issue := createPlainIssue(t, rig.handler, "TEST")
-	if _, err := rig.database.Pool.Exec(t.Context(), `
-		insert into events (seq, type, actor, payload, notify, published_at)
-		select 0, 'test.filler', '{"kind":"system","id":"test"}', '{}', false, now()
-		from generate_series(1, $1)
-	`, logSize); err != nil {
-		t.Fatalf("fill the event log: %v", err)
-	}
-	if err := testdb.ExecSetupMaintenance(t.Context(), rig.database.Pool, `analyze events`); err != nil {
-		t.Fatalf("analyze events: %v", err)
-	}
+	fillEventLog(t, rig.database, logSize)
 	testwait.Receive(t, "the server's boot mark", rig.served.bootMark)
 	readSince := countEventsRead(t, rig.database, "TEST")
 	client := rig.dial(t, withBearer("agent-token"))
@@ -532,19 +548,7 @@ func TestTheRelaysFirstStartDoesNotReadTheWholeEventLogWhileAWriterFromBeforeBoo
 	}}, nil)
 	testwait.Receive(t, "the server's boot mark", rig.served.bootMark)
 	issue := createPlainIssue(t, rig.handler, "TEST")
-	if err := storetest.WithoutStatementTimeout(t.Context(), rig.database.Pool, func(tx pgx.Tx) error {
-		_, err := tx.Exec(t.Context(), `
-		insert into events (seq, type, actor, payload, notify, published_at)
-		select 0, 'test.filler', '{"kind":"system","id":"test"}', '{}', false, now()
-		from generate_series(1, $1)
-	`, logSize)
-		return err
-	}); err != nil {
-		t.Fatalf("fill the event log: %v", err)
-	}
-	if err := testdb.ExecSetupMaintenance(t.Context(), rig.database.Pool, `analyze events`); err != nil {
-		t.Fatalf("analyze events: %v", err)
-	}
+	fillEventLog(t, rig.database, logSize)
 	readSince := countEventsRead(t, rig.database, "TEST")
 	client := rig.dial(t, withBearer("agent-token"))
 	subscribeEvents(t, client, "events", nil)
@@ -658,19 +662,7 @@ func TestTheRelaysFirstStartReadsAboveThePersistedHorizonWhileAnEventInsertFromB
 	const logSize = 200_000
 	first, database, _ := newTestServer(t, testServerOptions{store: countedStore(t)})
 	issue := createPlainIssue(t, first, "TEST")
-	if err := storetest.WithoutStatementTimeout(t.Context(), database.Pool, func(tx pgx.Tx) error {
-		_, err := tx.Exec(t.Context(), `
-		insert into events (seq, type, actor, payload, notify, published_at)
-		select 0, 'test.filler', '{"kind":"system","id":"test"}', '{}', false, now()
-		from generate_series(1, $1)
-	`, logSize)
-		return err
-	}); err != nil {
-		t.Fatalf("fill the event log: %v", err)
-	}
-	if err := testdb.ExecSetupMaintenance(t.Context(), database.Pool, `analyze events`); err != nil {
-		t.Fatalf("analyze events: %v", err)
-	}
+	fillEventLog(t, database, logSize)
 	before := events.NewHorizon(database.Pool)
 	before.PersistProven()
 	horizontest.AwaitPersisted(t, before, eventHead(t, database), database)

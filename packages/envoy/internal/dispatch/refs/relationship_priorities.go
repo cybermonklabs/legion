@@ -1,7 +1,17 @@
 package refs
 
+<<<<<<< 05a4f6ee
 import (
 	"context"
+||||||| d853902591c6066fe414bd7f2036c97f2a665487
+import "github.com/sjawhar/envoy/internal/dispatch/asof"
+=======
+import (
+	"strings"
+
+	"github.com/sjawhar/envoy/internal/dispatch/asof"
+)
+>>>>>>> origin/legion/i19-e812
 
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 )
@@ -13,10 +23,34 @@ func IssuePriorityReadTerms(ctx context.Context, subjects, resolved string) stri
 	return IssuePriorityTermsOver(subjects, walk) + ", " + retainedPriorityTerms(ctx, walk, resolved)
 }
 
+<<<<<<< 05a4f6ee
 // IssuePriorityReadTermsOn resolves numeric priorities over an existing issue chain while
 // retaining values whose inheritance passes through an ancestor the caller cannot read.
 func IssuePriorityReadTermsOn(ctx context.Context, chain string) string {
 	const walk = "priority_resolved_read"
+||||||| d853902591c6066fe414bd7f2036c97f2a665487
+// IssueReaderPriorityTerms is IssuePriorityTerms for a reader who may not see every issue.
+var IssueReaderPriorityTerms = IssuePriorityReadTerms("subjects", "priority_resolved")
+
+// IssuePriorityReadTermsOn is IssuePriorityReadTerms over an issue chain the statement already
+// walks.
+func IssuePriorityReadTermsOn(chain, resolved string) string {
+	walk := resolved + "_read"
+=======
+// ReadPastHiddenParents gives a statement that resolves priorities with IssuePriorityTerms the form
+// for a reader who may not see every issue. A reader who sees every issue is sent the statement as
+// it is, so its plan does not depend on the other form.
+func ReadPastHiddenParents(statement string) string {
+	return strings.ReplaceAll(statement, IssuePriorityTerms, issueReaderPriorityTerms)
+}
+
+var issueReaderPriorityTerms = IssuePriorityReadTerms("subjects", "priority_resolved")
+
+// IssuePriorityReadTermsOn is IssuePriorityReadTerms over an issue chain the statement already
+// walks.
+func IssuePriorityReadTermsOn(chain, resolved string) string {
+	walk := resolved + "_read"
+>>>>>>> origin/legion/i19-e812
 	return walk + `_chain as (
 		select c.start, c.key, c.parent_key, c.priority, c.depth
 		from ` + chain + ` c where c.priority_open

@@ -131,14 +131,14 @@ func TestIssueControlRequestsKeepEveryAffectedCheckObligation(t *testing.T) {
 	for _, test := range []struct{ name, projects, write, want string }{
 		{"repository", "SEEDA", `update issues set repo = 'example/two' where key = 'KEYCASE-1'`, "KEYCASE-1,KEYCASE-3"},
 		{"parent", "SEEDA", `update issues set parent_key = 'KEYCASE-6' where key = 'KEYCASE-1'`, "KEYCASE-1,KEYCASE-3"},
-		{"project", "SEEDA,SEEDB", `update issues set project_key = 'SEEDB' where key = 'KEYCASE-1'`, "KEYCASE-1,KEYCASE-3,KEYCASE-4"},
+		{"parent in another project", "SEEDA,SEEDB", `update issues set parent_key = 'KEYCASE-2' where key = 'KEYCASE-1'`, "KEYCASE-1,KEYCASE-3"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			database := openTestStore(t)
 			seedContentCheckMaintenance(t, database)
 			contentExec(t, database, `insert into issues (key, project_key, number, title, rank, created_by, parent_key, repo) values
-				('KEYCASE-3', 'SEEDA', 3, 'old project child', '00000000000000000003', '{"kind":"user","id":"carol"}', 'KEYCASE-1', null),
-				('KEYCASE-4', 'SEEDB', 4, 'new project child', '00000000000000000004', '{"kind":"user","id":"carol"}', 'KEYCASE-1', null),
+				('KEYCASE-3', 'SEEDA', 3, 'child', '00000000000000000003', '{"kind":"user","id":"carol"}', 'KEYCASE-1', null),
+				('KEYCASE-4', 'SEEDB', 4, 'child in another project', '00000000000000000004', '{"kind":"user","id":"carol"}', 'KEYCASE-1', null),
 				('KEYCASE-5', 'SEEDA', 5, 'own repository child', '00000000000000000005', '{"kind":"user","id":"carol"}', 'KEYCASE-1', 'example/own'),
 				('KEYCASE-6', 'SEEDA', 6, 'new parent', '00000000000000000006', '{"kind":"user","id":"carol"}', null, null)`)
 			contentExec(t, database, `insert into issue_external_links (issue_key, url, kind)
@@ -150,7 +150,7 @@ func TestIssueControlRequestsKeepEveryAffectedCheckObligation(t *testing.T) {
 				t.Fatal(err)
 			}
 			contentWant(t, database, `select coalesce(string_agg(issue_key, ',' order by issue_key), '') from check_states_owed`, test.want)
-			if test.name == "parent" {
+			if test.name != "repository" {
 				contentWant(t, database, `select (parent_verification_owed is not null)::text from check_state_serials where issue_key = 'KEYCASE-1'`, "true")
 			}
 		})

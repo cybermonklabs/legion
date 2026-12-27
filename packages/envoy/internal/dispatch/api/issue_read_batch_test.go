@@ -396,8 +396,26 @@ func (r *roundTrips) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.
 
 func (r *roundTrips) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
 
+// TraceBatchStart names a request's lone statement by its own text: the pool sends it in one round trip with the
+// statement that gives the connection the request's role and viewer.
 func (r *roundTrips) TraceBatchStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
-	r.record(ctx, "batch of "+strconv.Itoa(data.Batch.Len())+" statements")
+	queued, viewed := store.CallersStatements(data.Batch)
+	switch {
+	case viewed && len(queued) == 0:
+		r.record(ctx, data.Batch.QueuedQueries[0].SQL)
+		return ctx
+	case viewed && len(queued) == 1:
+		r.record(ctx, queued[0].SQL)
+		return ctx
+	}
+	r.record(ctx, "batch of "+strconv.Itoa(len(queued))+" statements")
+	if ctx.Value(countedRead{}) != nil {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		for _, statement := range queued {
+			r.batched = append(r.batched, statement.SQL)
+		}
+	}
 	return ctx
 }
 
@@ -407,7 +425,6 @@ func (r *roundTrips) TraceBatchQuery(ctx context.Context, _ *pgx.Conn, data pgx.
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.batched = append(r.batched, data.SQL)
 	switch {
 	case data.Err != nil:
 	case data.SQL == localSettingSQL:
@@ -575,11 +592,11 @@ func TestTheIssueRowReadAnswersTheRowAndRunsNoOtherStatement(t *testing.T) {
 		"set_config('dispatch.viewer_sees', $1, true), set_config('dispatch.viewer_person', $2, true), " +
 		"set_config('dispatch.viewer_session', $3, true), set_config('dispatch.viewer_project', $4, true), " +
 		"set_config('dispatch.viewer_open', $5, true)"
-	if want := []string{access.VisibleProjectsSQL, "batch of 3 statements"}; !slices.Equal(trips, want) {
-		t.Errorf("row read round trips = %v; want its grant read and one three-statement batch", issueReadStatementNames(trips))
+	if want := []string{access.VisibleProjectsSQL, "batch of 2 statements"}; !slices.Equal(trips, want) {
+		t.Errorf("row read round trips = %v; want its grant read and one batch of its two statements", issueReadStatementNames(trips))
 	}
-	if want := []string{settings, issueRowStatement, issueExternalLinksStatement}; !slices.Equal(batched, want) {
-		t.Errorf("row read batch = %v; want viewer/role installation, issue row and external links only", issueReadStatementNames(batched))
+	if want := []string{issueRowStatement, issueExternalLinksStatement}; !slices.Equal(batched, want) {
+		t.Errorf("row read batch = %v; want issue row and external links only", issueReadStatementNames(batched))
 	}
 	wire := sent.Statements()[beforeStatements:]
 	wireSQL := make([]string, len(wire))

@@ -205,7 +205,9 @@ func TestAnAgentsArtifactLookupsReadTheSessionIndex(t *testing.T) {
 	}
 
 	for _, lookup := range []struct{ statement, query, second string }{
-		{"agent_artifact_by_name_or_slug", agentArtifactByNameOrSlugSQL, "shot.png"},
+		{"agent_artifact_by_name_or_slug", agentArtifactByNameOrSlugSQL(""), "shot.png"},
+		{"agent_artifact_by_name_or_slug_seen", agentArtifactByNameOrSlugSQL(" and " + fileOfListSQL("artifacts.id", true)), "shot.png"},
+		{"agent_artifact_by_name_or_slug_unseen", agentArtifactByNameOrSlugSQL(" and " + fileOfListSQL("artifacts.id", false)), "shot.png"},
 		{"agent_artifact_slug_taken", agentArtifactSlugTakenSQL, "shot-png"},
 	} {
 		if custom := explain(lookup.query, agentSession, lookup.second); !planReadsIndex(t, custom, "artifacts_session_id") {
@@ -300,14 +302,17 @@ func TestAnAgentsFileTakesAndListsNoCommentOrAsk(t *testing.T) {
 		t.Fatalf("upload: status=%d body=%s", uploaded.Code, uploaded.Body.String())
 	}
 	file := "/artifacts/" + decodeBody[artifactUploadResponse](t, uploaded).Artifact.ID
+	want := refusalAnswer{Code: "ARTIFACT_AGENT_OWNED", Error: "artifact belongs to agent " + agentSession +
+		"'s conversation, which holds files and images only: it has no comments, asks, events or subscribers, " +
+		"which belong to an issue's or a project's documents"}
 	for _, login := range []string{"alice", "bob"} {
 		for _, version := range []string{"/api/v1", "/api/v2"} {
 			for _, post := range []struct{ path, field string }{{"/comments", "body"}, {"/asks", "question"}} {
 				for method, body := range map[string]any{http.MethodGet: nil, http.MethodPost: map[string]any{post.field: "Nice?"}} {
 					response := dispatchRequest(t, handler, method, version+file+post.path, body, login)
-					if response.Code != http.StatusBadRequest || responseCode(t, response) != "ARTIFACT_AGENT_OWNED" {
-						t.Errorf("%s %s%s of alice's file as %s: status=%d body=%s, want 400 ARTIFACT_AGENT_OWNED",
-							method, version, post.path, login, response.Code, response.Body.String())
+					if response.Code != http.StatusBadRequest || decodeBody[refusalAnswer](t, response) != want {
+						t.Errorf("%s %s%s of alice's file as %s: status=%d body=%s, want 400 %+v",
+							method, version, post.path, login, response.Code, response.Body.String(), want)
 					}
 				}
 			}

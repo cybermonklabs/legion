@@ -331,20 +331,20 @@ func (s *server) delegationTargets(r *http.Request, route apiRoute, data []byte)
 	return nil
 }
 
-func (s *server) delegationTarget(r *http.Request, lookup func(context.Context, store.Queryer, string) (string, bool, error), id string) error {
-	project, _, err := lookup(r.Context(), s.deps.Store.Pool, id)
+func (s *server) delegationTarget(r *http.Request, lookup func(ctx context.Context, q store.Queryer, id string) (project string, private, found bool, err error), id string) error {
+	project, _, found, err := lookup(r.Context(), s.deps.Store.Pool, id)
 	if err != nil {
 		return err
 	}
 	covers, scoped := s.callerProject(r)
-	if !scoped || project == "" || project != covers {
+	if !scoped || !found || project == "" || project != covers {
 		return delegationRefusal("a referenced target does not resolve within the delegated project")
 	}
 	return nil
 }
 
 func (s *server) delegationMessageDelivery(r *http.Request, attempt int) error {
-	message, err := s.loadMessage(r.Context(), s.deps.Store.Pool, "", r.PathValue("id"))
+	message, err := loadReceivedMessage(r.Context(), s.deps.Store.Pool, r.PathValue("id"))
 	if unaddressed(err) {
 		return delegationRefusal("the message does not resolve to a project or an authorized conversation delivery")
 	}
@@ -359,9 +359,11 @@ func (s *server) delegationMessageDelivery(r *http.Request, attempt int) error {
 	}
 	var session *string
 	var state string
-	err = s.deps.Store.Pool.QueryRow(r.Context(), `
+	err = readReceived(r.Context(), s.deps.Store.Pool, func(q store.Queryer) error {
+		return q.QueryRow(r.Context(), `
 		select session_id, state from message_deliveries where message_id = $1 and attempt = $2
 	`, message.ID, attempt).Scan(&session, &state)
+	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return delegationRefusal("the conversation reply names no delivery for this subject")
 	}

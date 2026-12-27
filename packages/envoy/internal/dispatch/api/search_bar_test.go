@@ -537,8 +537,8 @@ func TestSearchMeaningHitOfADeletedPostCarriesItsDeleteMark(t *testing.T) {
 			t.Fatalf("%s holds no window after its windows were written back, so the tick below drops nothing", ownerKey)
 		}
 	}
-	ctx := withRequestViewer(served.requestContext(t.Context()), model.BrowserActor("alice"))
-	if err := served.stampSearchPostMarks(ctx, commentPage.Results); err != nil {
+	searching := served.requestContext(withRequestViewer(context.Background(), model.BrowserActor("alice")))
+	if err := served.stampSearchPostMarks(searching, commentPage.Results); err != nil {
 		t.Fatalf("stamp the page answered before the delete: %v", err)
 	}
 

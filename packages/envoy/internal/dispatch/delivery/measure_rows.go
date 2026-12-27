@@ -227,9 +227,17 @@ func earlierPullRequests(repo, runIDs, before string) string {
 			from unnest(` + runIDs + `::bigint[]) as window_run(run_id)
 			join deploys deploy on deploy.source = 'delivery_run' and deploy.run_id = window_run.run_id
 		) ship
+<<<<<<< 05a4f6ee
 		join delivery_pull_requests on deploy_id = ship.ship_deploy
 		where lower(repo) = lower(` + repo + `) and merged_at < ` + before + `
 			and (` + pullRequestItemAdmissionPredicate("delivery_pull_requests.repo", "delivery_pull_requests.number") + `)`
+||||||| d853902591c6066fe414bd7f2036c97f2a665487
+		join delivery_pull_requests on repo = ` + repo + ` and number = ship.shipped
+		where merged_at < ` + before
+=======
+		join delivery_pull_requests on lower(repo) = lower(` + repo + `) and number = ship.shipped
+		where merged_at < ` + before
+>>>>>>> origin/legion/i19-e812
 }
 
 func collectBoundedPullRequests(rows pgx.Rows, windows int, refusal func(window int) *RefusedWindow) ([][]DeliveryPullRequest, []*RefusedWindow, error) {

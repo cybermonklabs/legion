@@ -93,14 +93,46 @@ func (s *server) writeClaimError(w http.ResponseWriter, r *http.Request, err err
 		shown := *conflict
 		shown.claim.Actor = namedActor(r.Context(), conflict.claim.Actor)
 		code, status := refusalPair(r, apicode.IssueClaimed)
+		named, failed := s.namedClaimConflict(r.Context(), *conflict)
+		if failed != nil {
+			s.writeHandlerError(w, r, failed)
+			return
+		}
 		WriteJSON(w, status, issueClaimedError{
 			Claim: &shown.claim,
 			Code:  code,
+<<<<<<< 05a4f6ee
 			Error: shown.Error(),
+||||||| d853902591c6066fe414bd7f2036c97f2a665487
+			Error: conflict.Error(),
+=======
+			Error: named.Error(),
+>>>>>>> origin/legion/i19-e812
 		})
 		return
 	}
 	s.writeHandlerError(w, r, err)
+}
+
+// namedClaimConflict is conflict with its holder, and the title of that session, as the refusal's text
+// may name them to its reader.
+func (s *server) namedClaimConflict(ctx context.Context, conflict claimConflict) (claimConflict, error) {
+	conflict.claim.Actor = namedActor(ctx, conflict.claim.Actor)
+	session := issueClaimSession(&conflict.claim)
+	if session == "" || conflict.liveTitle == "" {
+		return conflict, nil
+	}
+	titles, err := s.visibleSessionTitles(ctx, []string{session})
+	if err != nil {
+		return claimConflict{}, err
+	}
+	if title, decided := titles[session]; decided {
+		conflict.liveTitle = title
+	}
+	if conflict.liveTitle != "" {
+		noteRefusalItem(ctx, refusalItem{Table: "session_titles", ID: session})
+	}
+	return conflict, nil
 }
 
 type holderLiveness struct {
@@ -121,11 +153,22 @@ func (s *server) fetchHolderLiveness(ctx context.Context, holder model.IssueClai
 	}
 	if err != nil {
 		if errors.Is(err, envoy.ErrUnavailable) {
+<<<<<<< 05a4f6ee
 			text := err.Error()
 			if namedActor(ctx, holder.Actor).Kind == "system" {
 				text = envoy.ErrUnavailable.Error()
 			}
 			return holderLiveness{}, errorf(apicode.EnvoyUnavailable, "%s", text)
+||||||| d853902591c6066fe414bd7f2036c97f2a665487
+			return holderLiveness{}, errorf(apicode.EnvoyUnavailable, "%s", err.Error())
+=======
+			// The client's text holds the route it read, and so the session's id.
+			if named := namedActor(ctx, holder.Actor); !named.SameAs(holder.Actor) {
+				return holderLiveness{}, errorf(apicode.EnvoyUnavailable,
+					"Envoy did not answer, so Dispatch cannot tell whether %s is still working", claimHolder(named, ""))
+			}
+			return holderLiveness{}, errorf(apicode.EnvoyUnavailable, "%s", err.Error())
+>>>>>>> origin/legion/i19-e812
 		}
 		return holderLiveness{}, err
 	}

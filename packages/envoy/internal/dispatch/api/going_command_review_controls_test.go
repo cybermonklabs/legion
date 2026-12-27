@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/google/uuid"
+
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -220,9 +222,10 @@ func TestKeyedCommandReplayChecksProjectVisibility(t *testing.T) {
 				}
 				if route == "reversal" {
 					live := reverseCommand(w.alice, path)
-					requireCommandStatus(t, "the unkeyed reversal hides the saved receipt", live, http.StatusOK)
-					if undo := decodeBody[goingplan.Undo](t, live); undo.Run != plan.Run || len(undo.Lines) != 0 {
-						t.Fatalf("unkeyed reversal did not hide the private receipt: %s", live.Body)
+					requireCommandStatus(t, "the unkeyed reversal has no change to show", live, http.StatusConflict)
+					checkNoPrivateData(t, live)
+					if code, _ := refusalOf(t, live); code != apicode.GoingPlanChanged.Name() {
+						t.Fatalf("unkeyed reversal of a hidden change gave the wrong refusal: %s", live.Body)
 					}
 				}
 
@@ -237,18 +240,19 @@ func TestKeyedCommandReplayChecksProjectVisibility(t *testing.T) {
 						t.Fatalf("reversal did not give the opaque run refusal: %s", again.Body)
 					}
 					req := httptest.NewRequest(http.MethodPut, path+"/reversal", nil)
-					req.Header.Set(contracts.IdempotencyKeyHeader, key+"-empty")
-					empty := httptest.NewRecorder()
-					w.alice.ServeHTTP(empty, req)
-					requireCommandStatus(t, "fresh key keeps only an empty receipt", empty, http.StatusOK)
-					if undo := decodeBody[goingplan.Undo](t, empty); undo.Run != plan.Run || len(undo.Lines) != 0 {
-						t.Fatalf("fresh key returned the hidden receipt: %s", empty.Body)
+					req.Header.Set(contracts.IdempotencyKeyHeader, key+"-fresh")
+					fresh := httptest.NewRecorder()
+					w.alice.ServeHTTP(fresh, req)
+					requireCommandStatus(t, "a fresh key has no change to show either", fresh, http.StatusConflict)
+					checkNoPrivateData(t, fresh)
+					if code, _ := refusalOf(t, fresh); code != apicode.GoingPlanChanged.Name() {
+						t.Fatalf("keyed reversal of a hidden change gave the wrong refusal: %s", fresh.Body)
 					}
 					repeat := httptest.NewRecorder()
 					w.alice.ServeHTTP(repeat, req.Clone(t.Context()))
-					requireCommandStatus(t, "replay an empty receipt without disclosing the hidden effect", repeat, http.StatusOK)
-					if !replayed(repeat) || !bytes.Equal(repeat.Body.Bytes(), empty.Body.Bytes()) {
-						t.Fatalf("empty receipt did not replay unchanged: %s", repeat.Body)
+					requireCommandStatus(t, "replay the refusal without disclosing the hidden effect", repeat, http.StatusConflict)
+					if !replayed(repeat) || !bytes.Equal(repeat.Body.Bytes(), fresh.Body.Bytes()) {
+						t.Fatalf("the refusal did not replay unchanged: %s", repeat.Body)
 					}
 					return
 				}
@@ -327,12 +331,15 @@ func TestKeyedReversalChecksTheRelationshipsOfItsHeldRows(t *testing.T) {
 			first := send()
 			requireCommandStatus(t, "first reversal", first, http.StatusOK)
 			undone := decodeBody[goingplan.Undo](t, first)
-			wantRows := 1
+			wantRows, wantUnavailable := 1, 0
 			if tc.field == "title" && !tc.hideFirst {
 				wantRows = 2
 			}
-			if undone.Run != plan.Run || len(undone.Lines) != wantRows {
-				t.Fatalf("first reversal did not return %d rows: %s", wantRows, first.Body)
+			if tc.hideFirst {
+				wantUnavailable = 1
+			}
+			if undone.Run != plan.Run || len(undone.Lines) != wantRows || undone.Unavailable != wantUnavailable {
+				t.Fatalf("first reversal did not return %d rows and count %d others: %s", wantRows, wantUnavailable, first.Body)
 			}
 			for i, line := range undone.Lines {
 				if line.Row != wantRows-1-i || len(line.Fields) != 1 || line.Fields[0].Field != tc.field || !line.Fields[0].OK {
@@ -361,6 +368,78 @@ func TestKeyedReversalChecksTheRelationshipsOfItsHeldRows(t *testing.T) {
 					t.Fatalf("the already-reversed public row did not replay unchanged: %s", repeat.Body)
 				}
 			}
+		})
+	}
+}
+
+// TestAnUndoNamesTheChangesItsAuthorCannotSee: an undo reverses the changes that its author can see and counts the others,
+// and refuses where it can show none. A repeat under the same key gives the same answer.
+func TestAnUndoNamesTheChangesItsAuthorCannotSee(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name    string
+		visible bool
+	}{
+		{name: "one_visible_and_one_hidden_row", visible: true},
+		{name: "only_a_hidden_row"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			const project = "VAULT"
+			w := newCommandWitness(t)
+			private := createTestIssue(t, w.bob, project, "Private target")
+			public := createTestIssue(t, w.alice, commandWitnessProject, "Public target")
+			seedExec(t, w.db, "make the target private", `update projects set owner=$1, visibility='private' where key=$2`,
+				commandWitnessBob, project)
+			seedMember(t, w.db, w.server.deps, commandWitnessAlice, "full", project)
+
+			changes := []agentwire.PlanChange{e4Rename(t, private, "New private title")}
+			rows, ticks := []int{0}, []commandTick{{Row: 0, Tick: true}}
+			if tc.visible {
+				changes = append(changes, e4Rename(t, public, "New public title"))
+				rows, ticks = append(rows, 1), append(ticks, commandTick{Row: 1, Tick: true})
+			}
+			path, client := w.propose(t, "Rename the targets", changes...)
+			plan := w.readPlan(t, path)
+			requireCommandStatus(t, "approve the edits", w.review(t, path, plan, ticks...), http.StatusOK)
+			applyCommandRows(t, client, plan.Run, rows)
+			tag, err := w.db.Pool.Exec(t.Context(), `delete from project_access
+				where project_key=$1 and principal_kind='person' and principal=$2`, project, commandWitnessAlice)
+			if err != nil || tag.RowsAffected() != 1 {
+				t.Fatalf("revoke the run owner's private project access: %s (%v)", tag, err)
+			}
+
+			send := func() *httptest.ResponseRecorder {
+				req := httptest.NewRequest(http.MethodPut, path+"/reversal", nil)
+				req.Header.Set(contracts.IdempotencyKeyHeader, "reverse-what-is-visible")
+				res := httptest.NewRecorder()
+				w.alice.ServeHTTP(res, req)
+				return res
+			}
+			first, repeat := send(), send()
+			if replayed(first) || !replayed(repeat) || repeat.Code != first.Code || !bytes.Equal(repeat.Body.Bytes(), first.Body.Bytes()) {
+				t.Fatalf("first and same-key Undo did not agree: first HTTP %d %s; repeat HTTP %d %s",
+					first.Code, first.Body, repeat.Code, repeat.Body)
+			}
+			for _, marker := range []string{project, "Private target", "New private title"} {
+				if bytes.Contains(first.Body.Bytes(), []byte(marker)) {
+					t.Errorf("Undo disclosed %q of the hidden change: %s", marker, first.Body)
+				}
+			}
+			e4IssueTitle(t, w.bob, private, "", "New private title")
+			if !tc.visible {
+				requireCommandStatus(t, "Undo with no change to show", first, http.StatusConflict)
+				if code, _ := refusalOf(t, first); code != apicode.GoingPlanChanged.Name() {
+					t.Fatalf("Undo of a hidden change gave the wrong refusal: %s", first.Body)
+				}
+				return
+			}
+			requireCommandStatus(t, "Undo with one visible change", first, http.StatusOK)
+			undo := decodeBody[goingplan.Undo](t, first)
+			if undo.Run != plan.Run || undo.Unavailable != 1 || len(undo.Lines) != 1 || undo.Lines[0].Row != 1 ||
+				len(undo.Lines[0].Fields) != 1 || undo.Lines[0].Fields[0].Field != "title" || !undo.Lines[0].Fields[0].OK {
+				t.Fatalf("Undo did not reverse the visible change and count the hidden one: %s", first.Body)
+			}
+			e4IssueTitle(t, w.alice, public, "", "Public target")
 		})
 	}
 }
@@ -445,18 +524,29 @@ func TestKeyedReversalAgreesWithFirstReceiptVisibility(t *testing.T) {
 			first := send()
 			afterFirst := w.issues(t)
 			repeat := send()
-			if first.Code != http.StatusOK || repeat.Code != http.StatusOK ||
+			wantStatus := http.StatusOK
+			if tc.revoke && !tc.mixed {
+				wantStatus = http.StatusConflict
+			}
+			if first.Code != wantStatus || repeat.Code != wantStatus ||
 				!bytes.Equal(first.Body.Bytes(), repeat.Body.Bytes()) || replayed(first) || !replayed(repeat) ||
 				first.Header().Get(contracts.IdempotencyKeyHeader) != key || repeat.Header().Get(contracts.IdempotencyKeyHeader) != key {
 				t.Fatalf("first and same-key Undo did not agree: first HTTP %d %s; repeat HTTP %d %s",
 					first.Code, first.Body, repeat.Code, repeat.Body)
+			}
+			if wantStatus == http.StatusConflict {
+				if code, _ := refusalOf(t, first); code != apicode.GoingPlanChanged.Name() || bytes.Contains(first.Body.Bytes(), []byte(parent)) {
+					t.Fatalf("Undo of a row whose source-only parent is hidden gave the wrong refusal: %s", first.Body)
+				}
+				w.unchanged(t, before)
+				return
 			}
 			undo := decodeBody[goingplan.Undo](t, first)
 			if undo.Run != plan.Run {
 				t.Fatalf("Undo returned a receipt for the wrong run: %s", first.Body)
 			}
 			if tc.mixed {
-				if len(undo.Lines) != 1 || undo.Lines[0].Plan != plan.Number || undo.Lines[0].Row != 1 ||
+				if len(undo.Lines) != 1 || undo.Unavailable != 1 || undo.Lines[0].Plan != plan.Number || undo.Lines[0].Row != 1 ||
 					len(undo.Lines[0].Fields) != 1 || undo.Lines[0].Fields[0].Field != "title" || !undo.Lines[0].Fields[0].OK {
 					t.Fatalf("Undo did not keep only the visible title reversal: %s", first.Body)
 				}
@@ -464,11 +554,6 @@ func TestKeyedReversalAgreesWithFirstReceiptVisibility(t *testing.T) {
 					t.Fatalf("Undo did not restore the title without the hidden parent: %+v", afterFirst)
 				}
 				e4IssueTitle(t, w.alice, sibling, "", "Public sibling")
-			} else if tc.revoke {
-				if len(undo.Lines) != 0 {
-					t.Fatalf("Undo returned a row whose source-only parent is hidden: %s", first.Body)
-				}
-				w.unchanged(t, before)
 			} else {
 				if len(undo.Lines) != 1 || undo.Lines[0].Plan != plan.Number || undo.Lines[0].Row != 0 ||
 					len(undo.Lines[0].Fields) != 1 || undo.Lines[0].Fields[0].Field != "parent" || !undo.Lines[0].Fields[0].OK {
@@ -488,7 +573,7 @@ func TestCommandReversalKeepsCreatedIssueAfterAHiddenLaterWriter(t *testing.T) {
 	for _, hidden := range []bool{false, true} {
 		name := "visible_later_writer"
 		if hidden {
-			name = "hidden_author_only_later_writer"
+			name = "hidden_later_writer"
 		}
 		t.Run(name, func(t *testing.T) {
 			w := newCommandWitness(t)
@@ -507,25 +592,38 @@ func TestCommandReversalKeepsCreatedIssueAfterAHiddenLaterWriter(t *testing.T) {
 			}
 			issue := landings[0].Effect.Item
 			const words = "The later author's private dock note"
-			var comment string
+			const privateProject = "VAULT"
+			var post string
 			if hidden {
-				comment = seedAuthorOnlyComment(t, w.db, issue, model.Actor{Kind: "user", ID: commandWitnessBob}, words)
-				seedExec(t, w.db, "the author-only comment's later issue event", `with bumped as (
+				quoted, by := uuid.NewString(), commandJSON(t, model.Actor{Kind: "user", ID: commandWitnessBob})
+				post = uuid.NewString()
+				privateIssue := createTestIssue(t, w.bob, privateProject, "Private dock work")
+				seedExec(t, w.db, "make the quoted message's project private", `update projects set owner=$1, visibility='private' where key=$2`,
+					commandWitnessBob, privateProject)
+				seedExec(t, w.db, "the private message", `insert into messages (id, issue_key, author, body) values ($1::uuid, $2, $3::jsonb, $4)`,
+					quoted, privateIssue, by, words)
+				seedExec(t, w.db, "the later message that quotes it", `insert into messages (id, issue_key, author, body, in_reply_to, replies_to_quote, replies_to_occurrence)
+					values ($1::uuid, $2, $3::jsonb, $4, $5::uuid, $4, 0)`, post, issue, by, words, quoted)
+				seedExec(t, w.db, "the later message's issue event", `with bumped as (
 					update issues set last_seq=last_seq+1 where key=$1 returning last_seq
 				) insert into events (issue_key, seq, type, actor, payload, notify)
-				select $1, last_seq, 'comment.created', $2::jsonb,
+				select $1, last_seq, 'message.created', $2::jsonb,
 					jsonb_build_object('id', $3::text, 'body', $4::text), false from bumped`,
-					issue, commandJSON(t, model.Actor{Kind: "user", ID: commandWitnessBob}), comment, words)
+					issue, by, post, words)
 			} else {
-				comment = createThreadComment(t, w.bob, issue, map[string]any{"body": words}, "").ID
+				post = createdID(t, dispatchRequest(t, w.bob, http.MethodPost, "/api/v1/issues/"+issue+"/comments", map[string]any{"body": words}, ""))
 			}
 			requests := storetest.Request(t, w.db)
 			for _, person := range []string{commandWitnessAlice, commandWitnessBob} {
-				ctx := store.WithViewer(t.Context(), store.Viewer{Person: person, Sees: []string{commandWitnessProject}, Open: true})
+				sees := []string{commandWitnessProject}
+				if hidden && person == commandWitnessBob {
+					sees = append(sees, privateProject)
+				}
+				ctx := store.WithViewer(t.Context(), store.Viewer{Person: person, Sees: sees, Open: true})
 				var role string
 				var events int
 				if err := requests.Pool.QueryRow(ctx, `select current_user::text,
-					(select count(*) from events where issue_key=$1 and payload->>'id'=$2)`, issue, comment).Scan(&role, &events); err != nil {
+					(select count(*) from events where issue_key=$1 and payload->>'id'=$2)`, issue, post).Scan(&role, &events); err != nil {
 					t.Fatal(err)
 				}
 				want := 1
@@ -558,7 +656,7 @@ func TestCommandReversalKeepsCreatedIssueAfterAHiddenLaterWriter(t *testing.T) {
 				if field.By != nil {
 					t.Fatalf("hidden later writer disclosed in receipt: %+v", field.By)
 				}
-				for _, marker := range []string{commandWitnessBob, comment, words} {
+				for _, marker := range []string{commandWitnessBob, post, words} {
 					if bytes.Contains(first.Body.Bytes(), []byte(marker)) {
 						t.Errorf("reversal disclosed hidden event data %q", marker)
 					}
@@ -577,6 +675,76 @@ func TestCommandReversalKeepsCreatedIssueAfterAHiddenLaterWriter(t *testing.T) {
 				t.Fatalf("saved reversal receipt changed: first %s; unkeyed %s", first.Body, unkeyed.Body)
 			}
 			w.unchanged(t, before)
+		})
+	}
+}
+
+// TestCommandReversalNamesNoLaterAgentOfAHiddenProject: a receipt names who changed the item after the run. It leaves
+// out an agent of a project that the person does not see, also where the receipt was kept while they still saw it.
+func TestCommandReversalNamesNoLaterAgentOfAHiddenProject(t *testing.T) {
+	t.Parallel()
+	const project, writer = "VAULT", "a-later-agent-of-the-vault"
+	for name, hiddenFirst := range map[string]bool{"hidden_before_the_reversal": true, "hidden_after_the_reversal": false} {
+		t.Run(name, func(t *testing.T) {
+			w := newCommandWitness(t)
+			parent := createTestIssue(t, w.alice, commandWitnessProject, "Existing ferry work")
+			createTestIssue(t, w.bob, project, "Private dock work")
+			path, client := w.propose(t, "Create the dock schedule", agentwire.PlanChange{
+				Tool: "dispatch_issue", Arguments: commandJSON(t, map[string]string{
+					"project": commandWitnessProject, "parent": parent, "title": "New dock schedule",
+				}),
+			})
+			plan := w.readPlan(t, path)
+			requireCommandStatus(t, "approve the issue creation", w.review(t, path, plan, commandTick{Row: 0, Tick: true}), http.StatusOK)
+			applyCommandRows(t, client, plan.Run, []int{0})
+			landings, err := goingplan.Landings(t.Context(), w.db.Pool, plan.Run)
+			if err != nil || len(landings) != 1 || landings[0].Effect == nil {
+				t.Fatalf("created issue effect = %+v, %v", landings, err)
+			}
+			issue := landings[0].Effect.Item
+			post := createdID(t, dispatchRequest(t, w.bob, http.MethodPost, "/api/v1/issues/"+issue+"/comments", map[string]any{"body": "A later dock note"}, ""))
+			seedExec(t, w.db, "the later agent", `insert into agent_sessions (id, project_key, placed_by_broker) values ($1, $2, true)`, writer, project)
+			seedExec(t, w.db, "the later agent as the author of the note's event", `update events set
+				actor = jsonb_build_object('kind', 'session', 'id', $3::text, 'project', $4::text)
+				where issue_key = $1 and type = 'comment.created' and payload->>'id' = $2`, issue, post, writer, project)
+			hide := func() {
+				t.Helper()
+				seedExec(t, w.db, "make the later agent's project private", `update projects set owner=$1, visibility='private' where key=$2`,
+					commandWitnessBob, project)
+			}
+			send := func() *httptest.ResponseRecorder {
+				t.Helper()
+				request := httptest.NewRequest(http.MethodPut, path+"/reversal", nil)
+				request.Header.Set(contracts.IdempotencyKeyHeader, "a-later-agent")
+				response := httptest.NewRecorder()
+				w.alice.ServeHTTP(response, request)
+				return response
+			}
+			require := func(what string, response *httptest.ResponseRecorder, want *goingplan.UndoWriter) {
+				t.Helper()
+				requireCommandStatus(t, what, response, http.StatusOK)
+				body := response.Body.String()
+				undo := decodeBody[goingplan.Undo](t, response)
+				if len(undo.Lines) != 1 || len(undo.Lines[0].Fields) != 1 || undo.Lines[0].Fields[0].OK {
+					t.Fatalf("%s: %s, want one field that a later write kept", what, body)
+				}
+				if by := undo.Lines[0].Fields[0].By; (by == nil) != (want == nil) || by != nil && *by != *want ||
+					strings.Contains(body, writer) != (want != nil) {
+					t.Errorf("%s: %s, want the later writer %+v", what, body, want)
+				}
+			}
+			if hiddenFirst {
+				hide()
+				require("reverse the run", send(), nil)
+				require("repeat the reversal under its key", send(), nil)
+			} else {
+				require("reverse the run", send(), &goingplan.UndoWriter{Kind: "session", ID: writer})
+				hide()
+				if repeat := send(); repeat.Code != http.StatusNotFound || strings.Contains(repeat.Body.String(), writer) {
+					t.Errorf("the repeat of a receipt whose writer is hidden by now: %d %s, want 404 without the writer", repeat.Code, repeat.Body)
+				}
+			}
+			require("read the saved reversal without a key", reverseCommand(w.alice, path), nil)
 		})
 	}
 }
@@ -970,7 +1138,7 @@ func TestSignedCookieCommandUndoRechecksAfterTheIssueLock(t *testing.T) {
 			name:       "issue_hidden",
 			change:     `update projects set visibility = 'private', owner = $1 where key = $2`,
 			args:       []any{commandWitnessBob, commandWitnessProject},
-			wantStatus: http.StatusOK,
+			wantStatus: http.StatusConflict,
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1022,12 +1190,7 @@ func TestSignedCookieCommandUndoRechecksAfterTheIssueLock(t *testing.T) {
 			}
 
 			w.unchanged(t, before)
-			if tc.wantStatus == http.StatusOK {
-				undo := decodeBody[goingplan.Undo](t, res)
-				if undo.Run != plan.Run || len(undo.Lines) != 0 {
-					t.Fatalf("Undo exposed a now-hidden issue's row: %s", res.Body)
-				}
-			} else if refusal := decodeBody[struct{ Code string }](t, res); refusal.Code != apicode.GoingPlanChanged.Name() {
+			if refusal := decodeBody[struct{ Code string }](t, res); refusal.Code != apicode.GoingPlanChanged.Name() {
 				t.Fatalf("Undo after revocation returned the wrong refusal: %s", res.Body)
 			}
 		})

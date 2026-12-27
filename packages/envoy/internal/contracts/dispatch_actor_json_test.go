@@ -60,3 +60,41 @@ func TestRedactDispatchActorsHidesEveryNestedSessionActorAndNothingElse(t *testi
 		}
 	}
 }
+
+// TestRedactDispatchActorsEmptiesTheSessionThatRepeatsAHiddenActor: a check result holds its recorder as an actor and,
+// beside it, that session's id as text.
+func TestRedactDispatchActorsEmptiesTheSessionThatRepeatsAHiddenActor(t *testing.T) {
+	t.Parallel()
+	const (
+		hidden = `{"kind":"session","id":"private-writer","project":"PRIV"}`
+		shown  = `{"kind":"session","id":"public-writer","project":"PUB"}`
+		system = `{"kind":"system","id":"dispatch"}`
+	)
+	sees := func(project string) bool { return project == "PUB" }
+	for _, row := range []struct{ name, stored, want string }{
+		{"before the actor", `{"results":[{"session":"private-writer","actor":` + hidden + `,"verdict":"pass"}]}`,
+			`{"results":[{"session":"","actor":` + system + `,"verdict":"pass"}]}`},
+		{"after the actor", `{"actor":` + hidden + `, "session" : "private-writer"}`, `{"actor":` + system + `, "session" : ""}`},
+		{"an escaped id", `{"session":"private\u002dwriter","actor":` + hidden + `}`, `{"session":"","actor":` + system + `}`},
+		{"an actor that gives no id", `{"session":"private-writer","actor":{"kind":"session","id":7}}`, `{"session":"","actor":` + system + `}`},
+		{"the text of a visible actor beside a hidden one", `{"session":"public-writer","actor":` + shown + `,"requested_by":` + hidden + `}`,
+			`{"session":"public-writer","actor":` + shown + `,"requested_by":` + system + `}`},
+		{"a session in an object around the actor's own", `{"session":"private-writer","result":{"actor":` + hidden + `}}`,
+			`{"session":"private-writer","result":{"actor":` + system + `}}`},
+		{"no session", `{"session":null,"actor":` + hidden + `}`, `{"session":null,"actor":` + system + `}`},
+	} {
+		got, changed, err := RedactDispatchActors([]byte(row.stored), "", sees)
+		if err != nil || !changed || string(got) != row.want {
+			t.Errorf("%s: changed=%t (%v)\n got %s\nwant %s", row.name, changed, err, got, row.want)
+		}
+	}
+	for name, stored := range map[string]string{
+		"a visible recorder": `{"session":"public-writer","actor":` + shown + `}`,
+		"a person's result":  `{"session":"","actor":{"kind":"user","id":"alice"}}`,
+	} {
+		payload := []byte(stored)
+		if got, changed, err := RedactDispatchActors(payload, "", sees); err != nil || changed || &got[0] != &payload[0] {
+			t.Errorf("%s: changed=%t (%v) %s, want the bytes themselves", name, changed, err, got)
+		}
+	}
+}

@@ -7,13 +7,15 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var _ = declareRoute(routeDecl{
-	Method:  http.MethodGet,
-	Pattern: "/api/v1/search",
-	Auth:    authAny,
-	Sight:   sightFiltered,
+	Method:     http.MethodGet,
+	Pattern:    "/api/v1/search",
+	Auth:       authAny,
+	Sight:      sightFiltered,
+	OwnerRules: []store.OwnerRule{store.OwnerReadsSearchCandidates},
 	Description: searchDescription(searchDeclaresFour) +
 		" All kinds share a ranking score. At the present time, hits include snippets with <mark> highlights " +
 		"and href links into the dashboard. A page contains results, total, reachable, limit, offset, " +

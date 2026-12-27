@@ -442,6 +442,32 @@ func TestAnswersHideSessionActorsHoweverTheyAreWritten(t *testing.T) {
 	}
 }
 
+// TestARefusalStandsWhereItsReaderCannotBeResolved holds that finishing an answer turns no refusal into
+// a server error, as where a stalled body has ended the request's context. A session that the
+// refusal names is hidden, since nothing shows that the reader may see it.
+func TestARefusalStandsWhereItsReaderCannotBeResolved(t *testing.T) {
+	t.Parallel()
+	rig := newPrivateProjectRig(t, testServerOptions{})
+	ended, end := context.WithCancel(t.Context())
+	end()
+	for name, body := range map[string]any{
+		"a refusal that names nobody": issueClaimedError{Code: "ISSUE_CLAIMED"},
+		"a refusal that names a session": issueClaimedError{Claim: &model.IssueClaim{
+			Actor: model.Actor{Kind: "session", ID: hiddenWriterSession, Project: new(privateTestProject)}, At: time.Unix(0, 0).UTC(),
+		}, Code: "ISSUE_CLAIMED"},
+	} {
+		request := requestWithViewer(httptest.NewRequestWithContext(ended, http.MethodPost, "/api/v1/issues/TEST-1/claim", nil), model.BrowserActor(brokerTestPerson))
+		response := httptest.NewRecorder()
+		rig.served.hideSessionActors(func(w http.ResponseWriter, _ *http.Request) { WriteJSON(w, http.StatusConflict, body) })(response, request)
+		if secret := namesHiddenWriter(response.Body.String()); response.Code != http.StatusConflict || responseCode(t, response) != "ISSUE_CLAIMED" || secret != "" {
+			t.Errorf("%s: %d %s, which names %q; want its own 409 with the session hidden", name, response.Code, response.Body, secret)
+		}
+		if _, err := rig.served.requestViewer(request.Context()); err == nil {
+			t.Fatalf("%s: the reader was resolved after the request ended, so the test shows nothing", name)
+		}
+	}
+}
+
 func TestEventListsLeaveOutOtherPeoplesMarksForALimitedMember(t *testing.T) {
 	t.Parallel()
 	f, project := newProjectEventFixture(t, nil)

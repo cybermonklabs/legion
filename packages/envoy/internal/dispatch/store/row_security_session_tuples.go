@@ -29,7 +29,7 @@ func sessionTupleStampers(classes RowSecurityList) []string {
 	var names []string
 	for name, table := range classes {
 		if table.installed() && slices.ContainsFunc(table.Targets, func(edge RowSecurityParent) bool {
-			return edge.Table == "agent_sessions" && !edge.Second && !edge.Copy && edge.Column == ""
+			return edge.Table == "agent_sessions" && !edge.Second && !edge.Copy
 		}) {
 			names = append(names, name)
 		}

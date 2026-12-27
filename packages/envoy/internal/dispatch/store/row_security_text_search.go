@@ -16,7 +16,6 @@ var textSearches = []textSearch{
 	{"asks", "dispatch_ask_search_keys", []RowSecurityColumn{{"id", "uuid"}}},
 	{"comments", "dispatch_comment_search_keys", []RowSecurityColumn{{"id", "uuid"}}},
 	{"document_search", "dispatch_document_search_keys", []RowSecurityColumn{{"artifact_id", "uuid"}}},
-	{"issues", "dispatch_issue_search_keys", []RowSecurityColumn{{"key", "text"}}},
 	{"messages", "dispatch_message_search_keys", []RowSecurityColumn{{"id", "uuid"}}},
 	{"search_text_versions", "dispatch_text_version_search_keys", []RowSecurityColumn{{"kind", "text"}, {"id", "text"}, {"event_seq", "integer"}}},
 }
@@ -87,14 +86,10 @@ func textSearchSQL(classes RowSecurityList, search textSearch) (string, error) {
 }
 
 func beyondOwnProject(table RowSecurityTable, row string) string {
-	var limits []string
-	if table.Reader {
-		limits = append(limits, row+"reader_person is not null")
+	if !table.HasTargets() {
+		return ""
 	}
-	if table.HasTargets() {
-		limits = append(limits, row+"target_owner_required", "not ("+row+"target_project_keys <@ array["+row+table.KeyColumn()+"])")
-	}
-	return strings.Join(limits, " or ")
+	return row + "target_owner_required or not (" + row + "target_project_keys <@ array[" + row + table.KeyColumn() + "])"
 }
 
 func searchTermCountsSQL(classes RowSecurityList) (string, error) {
@@ -102,10 +97,6 @@ func searchTermCountsSQL(classes RowSecurityList) (string, error) {
 	for _, items := range countedSearchTables {
 		filled = append(filled, QuoteLiteral(items.table))
 		table := classes[items.table]
-		beyond := beyondOwnProject(table, "t.")
-		if beyond == "" {
-			continue
-		}
 		predicate, err := RowSecurityPredicate(classes, items.table, "t", requestRowViewer)
 		if err != nil {
 			return "", err
@@ -117,7 +108,9 @@ func searchTermCountsSQL(classes RowSecurityList) (string, error) {
        and t.%s = project
        and %s = project`, QuoteLiteral(items.kind), items.id, whole, items.table, held, table.KeyColumn(), items.project)
 		}
-		hidden = append(hidden, read(true, "("+beyond+")\n       and ("+predicate+") is not true"))
+		if beyond := beyondOwnProject(table, "t."); beyond != "" {
+			hidden = append(hidden, read(true, "("+beyond+")\n       and ("+predicate+") is not true"))
+		}
 		if items.table == "comments" {
 			hidden = append(hidden, read(false, partlyHiddenStatusComment+"\n       and ("+predicate+")"))
 		}
@@ -168,15 +161,9 @@ func searchTermCountsSQL(classes RowSecurityList) (string, error) {
 			strings.Join(hidden, "\n    union all\n"), queued, totals, strings.Join(filled, ", "), len(filled))), nil
 }
 
-func everySearchItemReadableSQL(classes RowSecurityList) string {
-	body := `  select not (select public.dispatch_any_project_private())
-     and not exists (select from public.people p where p.member_kind = 'restricted')`
-	for _, items := range countedSearchTables {
-		if classes[items.table].Reader {
-			body += "\n     and not exists (select from public." + items.table + " t where t.reader_person is not null)"
-		}
-	}
-	return requestReadSQL("dispatch_every_search_item_readable", "", "", "boolean", "", body)
+func everySearchItemReadableSQL() string {
+	return requestReadSQL("dispatch_every_search_item_readable", "", "", "boolean", "", `  select not (select public.dispatch_privacy_active())
+     and not exists (select from public.people p where p.member_kind = 'restricted')`)
 }
 
 // RowSecurityTextSearchSQL renders the owner-run functions that search a text index for a request, and those that count
@@ -196,7 +183,7 @@ func RowSecurityTextSearchSQL(classes RowSecurityList) (string, error) {
 		return "", err
 	}
 	sql.WriteString(counts)
-	sql.WriteString(everySearchItemReadableSQL(classes))
+	sql.WriteString(everySearchItemReadableSQL())
 	return sql.String(), nil
 }
 

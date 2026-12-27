@@ -486,13 +486,21 @@ func (p *legionBoardPopulation) describe(ctx context.Context, pool *store.Pool) 
 	if len(p.issues) == 0 {
 		return nil
 	}
+<<<<<<< 05a4f6ee
 	rows, err := pool.Query(ctx, `
 		with recursive subjects as (select unnest($2::text[]) as key), `+refs.IssuePriorityReadTerms(ctx, "subjects", "priority_resolved")+`
+||||||| d853902591c6066fe414bd7f2036c97f2a665487
+	rows, err := pool.Query(ctx, `
+		with recursive subjects as (select unnest($2::text[]) as key), `+refs.IssuePriorityTerms+`
+=======
+	rows, err := pool.Query(ctx, priorityStatement(ctx, `
+		with recursive subjects as (select unnest($2::text[]) as key), `+refs.IssuePriorityTerms+`
+>>>>>>> origin/legion/i19-e812
 		select i.key, i.title, i.priority, `+refs.IssuePriorityColumns+`
 		from issues i
 		`+refs.IssuePriorityJoin+`
 		where i.project_key = $1 and i.key = any($2)
-	`, p.project, slices.Collect(maps.Keys(p.issues)))
+	`), p.project, slices.Collect(maps.Keys(p.issues)))
 	if err != nil {
 		return err
 	}

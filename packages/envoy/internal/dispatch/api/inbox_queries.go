@@ -187,7 +187,7 @@ func (s *server) askRouteReachReader(ctx context.Context) func(*askReach) {
 			return
 		}
 		if !loaded {
-			roster = s.routeRosterOrUnknown(ctx)
+			roster = s.shownRosterOrUnknown(ctx)
 			loaded = true
 		}
 		reach.IssueRouteReach = roster.reach(reach.Route)
@@ -202,7 +202,7 @@ func scanAskReaches(ctx context.Context, q queryer, askIDs []string) (map[string
 	}
 	defer rows.Close()
 	for rows.Next() {
-		askID, reach, err := scanAskReach(rows)
+		askID, reach, err := scanAskReach(ctx, rows)
 		if err != nil {
 			return nil, err
 		}
@@ -214,11 +214,15 @@ func scanAskReaches(ctx context.Context, q queryer, askIDs []string) (map[string
 	return reaches, nil
 }
 
-func scanAskReach(row pgx.Row) (string, askReach, error) {
+func scanAskReach(ctx context.Context, row pgx.Row) (string, askReach, error) {
 	var askID string
+	var claimed *model.Actor
 	var reach askReach
-	if err := row.Scan(&askID, &reach.Claimant, &reach.Route); err != nil {
+	if err := row.Scan(&askID, &claimed, &reach.Route); err != nil {
 		return "", askReach{}, fmt.Errorf("scan ask reach: %w", err)
+	}
+	if claimed != nil && claimed.ID != "" && visibleArtifactActor(ctx, "", *claimed).Kind == "session" {
+		reach.Claimant = &claimed.ID
 	}
 	return askID, reach, nil
 }

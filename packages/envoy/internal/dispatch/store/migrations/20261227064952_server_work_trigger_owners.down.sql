@@ -13,5 +13,3 @@ grant execute on function public.check_states_owe_pull_request(text, integer) to
 alter function public.meaning_vectors_embedding_delete_stmt() security invoker;
 alter function public.meaning_vectors_embedding_delete_stmt() reset search_path;
 grant execute on function public.meaning_vectors_embedding_delete_stmt() to public;
-
-grant select, insert, update, delete on public.comment_list_mark_sources, public.comment_list_mark_scopes to dispatch_app;

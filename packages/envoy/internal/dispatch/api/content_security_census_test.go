@@ -90,7 +90,7 @@ func contentRouteOwners(route apiRoute) []string {
 		switch parts[2] {
 		case "claim", "status-writes", "parent-approvals":
 			return []string{"sibling-issue-access"}
-		case "attestations", "pull-request-attestations", "constraints", "coverage", "lenses", "nodes", "plans", "proposed", "pull-requests", "references", "risks", "step-tasks", "steps":
+		case "attestations", "pull-request-attestations", "constraints", "coverage", "lenses", "nodes", "plans", "proposed", "pull-requests", "references", "risks", "runs", "step-tasks", "steps":
 			return []string{"sibling-repositories-graph-workflow"}
 		case "subscribers":
 			return []string{"live-transport"}
@@ -133,13 +133,49 @@ func contentCensusSend(f *sightFixture, route apiRoute, call sightCall, login, b
 	return response
 }
 
+// The two lists repeat the project that the caller asked for, whether or not it exists (sightKnownLeaks).
 func contentHeldMarkers(markers []string, route apiRoute, call sightCall, body string) []string {
+<<<<<<< 05a4f6ee
 	return heldMarkers(markers, call, withoutEchoedProjects(route, call, body))
 }
 
 func withoutEchoedProjects(route apiRoute, call sightCall, body string) string {
 	if route.Method != http.MethodGet || !strings.HasSuffix(route.Pattern, "/related-check-stats") {
 		return body
+||||||| d853902591c6066fe414bd7f2036c97f2a665487
+	if route.Method == http.MethodGet && strings.HasSuffix(route.Pattern, "/related-check-stats") {
+		target, err := url.Parse(call.target)
+		if err == nil {
+			var answer map[string]json.RawMessage
+			var projects []string
+			if json.Unmarshal([]byte(body), &answer) == nil && json.Unmarshal(answer["project"], &projects) == nil &&
+				slices.Equal(projects, target.Query()["project"]) {
+				delete(answer, "project")
+				if encoded, err := json.Marshal(answer); err == nil {
+					body = string(encoded)
+				}
+			}
+		}
+=======
+	if route.Method == http.MethodGet && (strings.HasSuffix(route.Pattern, "/related-check-stats") || route.Pattern == "/api/v1/near-copy-checks") {
+		target, err := url.Parse(call.target)
+		if err == nil {
+			var answer map[string]json.RawMessage
+			var projects []string
+			if json.Unmarshal([]byte(body), &answer) == nil {
+				if json.Unmarshal(answer["project"], &projects) != nil {
+					projects = make([]string, 1)
+					err = json.Unmarshal(answer["project"], &projects[0])
+				}
+				if err == nil && slices.Equal(projects, target.Query()["project"]) {
+					delete(answer, "project")
+					if encoded, err := json.Marshal(answer); err == nil {
+						body = string(encoded)
+					}
+				}
+			}
+		}
+>>>>>>> origin/legion/i19-e812
 	}
 	target, err := url.Parse(call.target)
 	if err != nil {
@@ -271,16 +307,7 @@ func contentAuthorizedControl(t *testing.T, tour *routeTour, f *sightFixture, ro
 func TestEveryContentRouteHasAnOwnerAndBehavioralCase(t *testing.T) {
 	tour := newRouteTour(t)
 	f := sightFixtureOn(t, sightTourRig(tour), func(f *sightFixture) { seedHiddenReads(t, tour, f) })
-	var nearCopy string
-	if err := tour.database.Pool.QueryRow(t.Context(), `
-		select id::text from near_copy_checks where project_key = $1 order by created_at, id limit 1`,
-		sightHidden).Scan(&nearCopy); err != nil {
-		t.Fatalf("read the hidden issue's near-copy check: %v", err)
-	}
-	f.walkMarkers = append(f.walkMarkers, nearCopy)
-	for _, version := range []string{"/api/v1", "/api/v2"} {
-		f.walkValues["GET "+version+"/near-copy-checks/{id} {id}"] = nearCopy
-	}
+	nameHiddenNearCopy(t, f)
 	f.empty = seedEmptyProject(t, f.rig)
 	f.emptyValues = relationshipDeliveryEmptyValues(f)
 	relationshipSightGraphValues(t, f, f.empty, f.emptyValues)

@@ -1,0 +1,15 @@
+kind: Fixed
+body: |-
+  Dispatch refuses to add another session as a follower of a question or a comment thread when it has never seen that session id, or when the caller cannot see the session.
+  Both get `400 FOLLOWER_INPUT` with one text, also while every project is public, and nothing changes.
+  A caller can add a session that the agents list shows them, or a session that has used Dispatch and that they can see.
+  After an upgrade, until the key fill has made a record of each session that ended before Dispatch kept one, a full member can add an id that has no record, while every project is public.
+  The session that a credential proves always follows and unfollows itself.
+  A session that only the request's `actor` names can follow itself, also when Dispatch has never seen it, unless Dispatch holds that session and the caller cannot see it.
+  While the Envoy listener does not answer, adding another session whose id only the listener's session list could show gets `503 ENVOY_UNAVAILABLE` or `503 ENVOY_REFILLING`.
+  Removing a session that the caller cannot see answers `404 FOLLOWER_NOT_FOUND`, and the session stays following.
+  The followers of a question or a comment thread leave out each session that the reader cannot see, also one that the reader added.
+  This holds in both Inboxes, references, event lists, live events and replays.
+time: 2026-12-27T09:20:00Z
+custom:
+  Issue: INFRA-10019

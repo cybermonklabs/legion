@@ -554,7 +554,13 @@ func (s *server) deliveryIssueFactsOn(ctx context.Context, q store.Queryer, keys
 	if len(keys) == 0 {
 		return issues, nil
 	}
+<<<<<<< 05a4f6ee
 	rows, err := q.Query(ctx, deliveryIssueFactsQuery, keys)
+||||||| d853902591c6066fe414bd7f2036c97f2a665487
+	rows, err := s.deps.Store.Pool.Query(ctx, deliveryIssueFactsQuery, keys)
+=======
+	rows, err := s.deps.Store.Pool.Query(ctx, priorityStatement(ctx, deliveryIssueFactsQuery), keys)
+>>>>>>> origin/legion/i19-e812
 	if err != nil {
 		return nil, err
 	}

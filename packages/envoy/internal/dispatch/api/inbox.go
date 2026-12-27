@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
@@ -65,7 +66,7 @@ func (s *server) inboxAssigneeFilter(ctx context.Context, raw string, caller mod
 	case "me":
 		return "login", model.CanonicalLogin(caller.ID), nil
 	default:
-		login, err := s.allowedLogin(ctx, value)
+		login, err := s.waitingOnLogin(ctx, value)
 		if err != nil {
 			return "", "", err
 		}
@@ -88,14 +89,30 @@ func (s *server) listInbox(w http.ResponseWriter, r *http.Request) {
 	}
 	trees := wantsDisplayTrees(r)
 	reader := s.readDisplayTrees(r.Context(), trees)
+<<<<<<< 05a4f6ee
+	read, err := s.readInboxAsks(r.Context(), caller, project, assigneeMode, assigneeLogin, reader)
+||||||| d853902591c6066fe414bd7f2036c97f2a665487
+	reads, viewer, err := s.readInboxAsks(r.Context(), caller, project, assigneeMode, assigneeLogin, reader)
+=======
 	read, err := s.readInboxAsks(r.Context(), caller, project, assigneeMode, assigneeLogin, reader)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	asks, err := s.shapeInboxAsks(r.Context(), read.viewer, read.asks, s.askRouteReachReader(r.Context()), reader)
+>>>>>>> origin/legion/i19-e812
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+<<<<<<< 05a4f6ee
 	asks := shapeInboxAsks(withHeldViewer(r.Context(), read.viewer), read.asks, s.askRouteReachReader(r.Context()), reader)
+||||||| d853902591c6066fe414bd7f2036c97f2a665487
+	asks := shapeInboxAsks(withHeldViewer(r.Context(), viewer), reads, s.askRouteReachReader(r.Context()), reader)
+=======
+>>>>>>> origin/legion/i19-e812
 	reader.resolve()
-	if err := s.inboxAtTheCut(r.Context(), asks, trees); err != nil {
+	if err := s.inboxAtTheCut(r.Context(), asks, trees, read.known); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
@@ -115,26 +132,45 @@ type inboxAskRead struct {
 	thread askThreadParts
 }
 
-func shapeInboxAsks(ctx context.Context, reads []inboxAskRead, resolveRoute func(*askReach), reader *displayTreeReader) []inboxAsk {
+// inboxRead is one snapshot's answer: the asks, the viewer they were read for, and of a read at a
+// cut the waiting people that viewer may know.
+type inboxRead struct {
+	asks   []inboxAskRead
+	viewer model.Viewer
+	known  knownPastWaits
+}
+
+func (s *server) shapeInboxAsks(ctx context.Context, viewer model.Viewer, reads []inboxAskRead, resolveRoute func(*askReach), reader *displayTreeReader) ([]inboxAsk, error) {
 	asks := make([]inboxAsk, len(reads))
+	threaded, threads := make([]model.Ask, len(reads)), make([]*askThread, len(reads))
 	for index := range reads {
 		asks[index] = reads[index].ask
 		asks[index].Thread = shapeAskThread(reads[index].thread, reader)
-		projectApprovalThread(ctx, reads[index].ask.Ask, &asks[index].Thread)
 		resolveRoute(&asks[index].Thread.askReach)
+		threaded[index], threads[index] = reads[index].ask.Ask, &asks[index].Thread
 	}
+	if err := s.projectAskThreads(ctx, viewer, threaded, threads); err != nil {
+		return nil, err
+	}
+	projection := withHeldViewer(ctx, viewer)
 	for index := range asks {
-		asks[index].shape(ctx, reader)
+		asks[index].shape(projection, reader)
 	}
-	return asks
+	return asks, nil
 }
 
+<<<<<<< 05a4f6ee
 type inboxRead struct {
 	asks   []inboxAskRead
 	viewer model.Viewer
 }
 
 func (s *server) readInboxAsks(ctx context.Context, caller model.Actor, project, assigneeMode, assigneeLogin string, reader *displayTreeReader) (inboxRead, error) {
+||||||| d853902591c6066fe414bd7f2036c97f2a665487
+func (s *server) readInboxAsks(ctx context.Context, caller model.Actor, project, assigneeMode, assigneeLogin string, reader *displayTreeReader) ([]inboxAskRead, model.Viewer, error) {
+=======
+func (s *server) readInboxAsks(ctx context.Context, caller model.Actor, project, assigneeMode, assigneeLogin string, reader *displayTreeReader) (inboxRead, error) {
+>>>>>>> origin/legion/i19-e812
 	_, atCut := asof.CutFrom(ctx)
 	args := []any{project, assigneeMode, assigneeLogin, nil}
 	snoozeColumn, snoozeJoin := `null::timestamptz`, ``
@@ -156,7 +192,7 @@ func (s *server) readInboxAsks(ctx context.Context, caller model.Actor, project,
 		return inboxRead{}, err
 	}
 	args[3] = access.VisibilityArgument(viewer)
-	rows, err := tx.Query(ctx, `
+	rows, err := tx.Query(ctx, priorityStatement(ctx, `
 		with recursive ask_visibility as materialized (select $4::jsonb as arg), subjects as (
 			select distinct i.key
 			from asks a
@@ -175,7 +211,7 @@ func (s *server) readInboxAsks(ctx context.Context, caller model.Actor, project,
 		       or ($2 = 'login' and `+inboxsql.AskedOfPersonExpression+` = $3))
 		order by `+refs.IssuePriorityResolved+` asc nulls last, waiting_on desc,
 		         coalesce(lr.created_at, a.created_at) desc, a.id desc
-	`, args...)
+	`), args...)
 	if err != nil {
 		return inboxRead{}, err
 	}
@@ -194,7 +230,27 @@ func (s *server) readInboxAsks(ctx context.Context, caller model.Actor, project,
 		asks = append(asks, ask)
 	}
 	if err := rows.Err(); err != nil {
+<<<<<<< 05a4f6ee
 		return inboxRead{}, err
+||||||| d853902591c6066fe414bd7f2036c97f2a665487
+		return nil, model.Viewer{}, err
+=======
+		return inboxRead{}, err
+	}
+	var known knownPastWaits
+	if atCut {
+		waits := make([]pastWait, len(asks))
+		for index := range asks {
+			waits[index] = pastWait{asks[index].ID, asks[index].WaitingOnPerson}
+		}
+		if known, err = readKnownPastWaits(ctx, tx, viewer, waits); err != nil {
+			return inboxRead{}, err
+		}
+		// An ask listed with its person left out would confirm the person the filter names.
+		if assigneeMode == "login" && assigneeLogin != viewer.Person {
+			asks = slices.DeleteFunc(asks, func(ask inboxAsk) bool { return !known.has(ask.ID) })
+		}
+>>>>>>> origin/legion/i19-e812
 	}
 	askPointers := make([]*model.Ask, len(asks))
 	askIDs := make([]string, len(asks))
@@ -234,7 +290,13 @@ func (s *server) readInboxAsks(ctx context.Context, caller model.Actor, project,
 		}
 		reads[index] = inboxAskRead{ask: asks[index], thread: parts[asks[index].ID]}
 	}
+<<<<<<< 05a4f6ee
 	return inboxRead{asks: reads, viewer: viewer}, nil
+||||||| d853902591c6066fe414bd7f2036c97f2a665487
+	return reads, viewer, nil
+=======
+	return inboxRead{asks: reads, viewer: viewer, known: known}, nil
+>>>>>>> origin/legion/i19-e812
 }
 
 func scanInboxAsk(scanned pgx.Row, extra ...any) (inboxAsk, error) {

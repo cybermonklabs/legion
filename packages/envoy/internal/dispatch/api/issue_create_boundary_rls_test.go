@@ -351,6 +351,8 @@ type createCollisionRollback struct {
 	pending       atomic.Pointer[pgx.Conn]
 	added         atomic.Bool
 	removed       atomic.Bool
+	reads         atomic.Int32
+	addAfter      int32
 	add, remove   func() error
 	addErr, rmErr error
 }
@@ -361,8 +363,9 @@ func (*createCollisionRollback) TraceQueryStart(ctx context.Context, _ *pgx.Conn
 
 func (hook *createCollisionRollback) TraceQueryEnd(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryEndData) {
 	sql, _ := ctx.Value(createCollisionRollbackKey{}).(string)
-	if strings.Contains(sql, "i.project_key from issue_external_links l join issues") && hook.added.CompareAndSwap(false, true) {
+	if strings.Contains(sql, "i.project_key from issue_external_links l join issues") && hook.reads.Add(1) == hook.addAfter {
 		hook.addErr = hook.add()
+		hook.added.Store(true)
 	}
 	if strings.Contains(sql, "insert into issue_external_links") {
 		if failure := store.ReadSQLState(data.Err).PgError(); failure != nil && failure.ConstraintName == "issue_external_links_url" {
@@ -378,7 +381,8 @@ func (hook *createCollisionRollback) TraceQueryEnd(ctx context.Context, conn *pg
 func TestExternalImportCollisionKeepsItsRedactedDecision(t *testing.T) {
 	for _, version := range []string{"v1", "v2"} {
 		for _, collision := range []string{
-			"hidden holder", "hidden pull request holder", "hidden holder linked during the create",
+			"hidden holder", "hidden pull request holder", "hidden holder in other capitals",
+			"hidden holder linked before the lock", "hidden holder linked past the lock",
 			"unrelated unique violation", "holder deleted after collision",
 		} {
 			t.Run(version+"/"+collision, func(t *testing.T) {
@@ -387,21 +391,28 @@ func TestExternalImportCollisionKeepsItsRedactedDecision(t *testing.T) {
 				seedIssueWriteRow(t, database, "PRIV-1", "", "triage", "A", nil)
 				link := func(path string) error {
 					_, err := database.Pool.Exec(t.Context(), `insert into issue_external_links(issue_key, url, kind)
-						values ('PRIV-1', 'https://github.com/example/collision/' || $1::text, 'url')`, path)
+						values ('PRIV-1', 'https://github.com/' || $1::text, 'url')`, path)
 					return err
 				}
-				hook := &createCollisionRollback{add: func() error { return link("issues/1") }}
+				hook := &createCollisionRollback{addAfter: 2, add: func() error { return link("example/collision/issues/1") }}
 				options := testServerOptions{}
 				switch collision {
 				case "hidden holder":
-					if err := link("issues/1"); err != nil {
+					if err := link("example/collision/issues/1"); err != nil {
 						t.Fatal(err)
 					}
 				case "hidden pull request holder":
-					if err := link("pull/1"); err != nil {
+					if err := link("example/collision/pull/1"); err != nil {
 						t.Fatal(err)
 					}
-				case "hidden holder linked during the create":
+				case "hidden holder in other capitals":
+					if err := link("Example/Collision/pull/1"); err != nil {
+						t.Fatal(err)
+					}
+				case "hidden holder linked before the lock":
+					hook.addAfter = 1
+					options.tracer = hook
+				case "hidden holder linked past the lock":
 					options.tracer = hook
 				case "holder deleted after collision":
 					hook.remove = func() error {
@@ -432,7 +443,8 @@ func TestExternalImportCollisionKeepsItsRedactedDecision(t *testing.T) {
 					t.Fatalf("the holder did not appear during the create: added=%t error=%v", hook.added.Load(), hook.addErr)
 				}
 				switch collision {
-				case "hidden holder", "hidden pull request holder", "hidden holder linked during the create":
+				case "hidden holder", "hidden pull request holder", "hidden holder in other capitals",
+					"hidden holder linked before the lock", "hidden holder linked past the lock":
 					want := "example/collision#1 is already linked to an issue of another project, so it cannot be imported into project PUB"
 					if response.Code != http.StatusBadRequest || code != "EXTERNAL_PROJECT_MISMATCH" || text != want || strings.Contains(response.Body.String(), "PRIV") {
 						t.Fatalf("hidden holder collision: %d %s; want redacted 400 EXTERNAL_PROJECT_MISMATCH", response.Code, response.Body)
@@ -472,11 +484,11 @@ func TestExternalImportCollisionKeepsItsRedactedDecision(t *testing.T) {
 	}
 }
 
-func TestExternalImportNamesAVisibleHolderAndAnswersOneThatWinsTheRace(t *testing.T) {
+func TestExternalImportNamesAVisibleHolderAndOneThatWinsTheRace(t *testing.T) {
 	for _, version := range []string{"v1", "v2"} {
 		for _, limited := range []bool{false, true} {
-			for _, raced := range []bool{false, true} {
-				t.Run(fmt.Sprintf("%s/limited=%t/raced=%t", version, limited, raced), func(t *testing.T) {
+			for linked, addAfter := range map[string]int32{"before the import": 0, "before the lock": 1, "past the lock": 2} {
+				t.Run(fmt.Sprintf("%s/limited=%t/linked %s", version, limited, linked), func(t *testing.T) {
 					database := storetest.Open(t)
 					seedIssueWriteProjects(t, database)
 					seedExec(t, database, "seed a second visible project", `insert into projects (key, name, default_assignee) values ('OPEN', 'OPEN', 'alice')`)
@@ -486,8 +498,8 @@ func TestExternalImportNamesAVisibleHolderAndAnswersOneThatWinsTheRace(t *testin
 							values ('OPEN-1', 'https://github.com/example/collision/issues/1', 'url')`)
 						return err
 					}
-					options, hook := testServerOptions{}, &createCollisionRollback{add: link}
-					if raced {
+					options, hook := testServerOptions{}, &createCollisionRollback{addAfter: addAfter, add: link}
+					if addAfter > 0 {
 						options.tracer = hook
 					} else if err := link(); err != nil {
 						t.Fatal(err)
@@ -500,14 +512,10 @@ func TestExternalImportNamesAVisibleHolderAndAnswersOneThatWinsTheRace(t *testin
 					before := readCreateBoundaryCounts(t, database)
 					response := issueWriteRequest(t, mounted, "bob", http.MethodPost, "/api/"+version+"/issues",
 						map[string]any{"project": "PUB", "external": "example/collision#1"})
-					if raced {
-						if !hook.added.Load() || hook.addErr != nil {
-							t.Fatalf("the holder did not appear during the create: added=%t error=%v", hook.added.Load(), hook.addErr)
-						}
-						if response.Code != http.StatusOK || decodeBody[model.Issue](t, response).Key != "OPEN-1" {
-							t.Errorf("an import that lost the race to a visible holder: %d %s; want 200 with OPEN-1", response.Code, response.Body)
-						}
-					} else if code, text := refusalOf(t, response); response.Code != http.StatusBadRequest || code != "EXTERNAL_PROJECT_MISMATCH" ||
+					if addAfter > 0 && (!hook.added.Load() || hook.addErr != nil) {
+						t.Fatalf("the holder did not appear during the create: added=%t error=%v", hook.added.Load(), hook.addErr)
+					}
+					if code, text := refusalOf(t, response); response.Code != http.StatusBadRequest || code != "EXTERNAL_PROJECT_MISMATCH" ||
 						text != "example/collision#1 is already linked to OPEN-1 of project OPEN, so it cannot be imported into project PUB" {
 						t.Errorf("an import a visible issue holds: %d %s; want 400 naming OPEN-1", response.Code, response.Body)
 					}
@@ -582,7 +590,7 @@ func TestExternalLinkHeldByAHiddenIssueIsRefusedWithoutNamingIt(t *testing.T) {
 	}
 }
 
-func TestALinkInOtherCapitalsIsJudgedAlikeForAHiddenAndAVisibleHolder(t *testing.T) {
+func TestALinkInOtherCapitalsIsTakenFromAHiddenAndAVisibleHolder(t *testing.T) {
 	for _, version := range []string{"v1", "v2"} {
 		t.Run(version, func(t *testing.T) {
 			database := storetest.Open(t)
@@ -595,20 +603,16 @@ func TestALinkInOtherCapitalsIsJudgedAlikeForAHiddenAndAVisibleHolder(t *testing
 				('PRIV-1', 'https://github.com/example/hidden/pull/600', 'url'), ('PUB-1', 'https://github.com/example/visible/pull/600', 'url')`)
 			mounted := newRLSServer(t, database, true, testServerOptions{})
 			takeProjectFromTheReader(t, database, mounted.served.deps.Events, "PRIV")
-			link := func(key, repository string) (int, string) {
-				t.Helper()
-				response := issueWriteRequest(t, mounted, "bob", http.MethodPatch, "/api/"+version+"/issues/"+key,
-					map[string]any{"external_links": []map[string]string{{"url": "https://github.com/" + repository + "/pull/600"}}})
-				if strings.Contains(response.Body.String(), "PRIV") {
-					t.Errorf("the link of %s disclosed the hidden holder: %s", key, response.Body)
+			for _, row := range []struct{ key, repository, holder string }{
+				{"PUB-2", "Example/Hidden", "an issue of another project"}, {"PUB-3", "Example/Visible", "PUB-1"},
+			} {
+				link := "https://github.com/" + row.repository + "/issues/600"
+				response := issueWriteRequest(t, mounted, "bob", http.MethodPatch, "/api/"+version+"/issues/"+row.key,
+					map[string]any{"external_links": []map[string]string{{"url": link}}})
+				want := link + " is already linked from " + row.holder
+				if code, text := refusalOf(t, response); response.Code != http.StatusConflict || code != "EXTERNAL_LINK_TAKEN" || text != want {
+					t.Errorf("%s takes a link held in other capitals: %d %s; want 409 EXTERNAL_LINK_TAKEN %q", row.key, response.Code, response.Body, want)
 				}
-				code, _ := refusalOf(t, response)
-				return response.Code, code
-			}
-			hidden, hiddenCode := link("PUB-2", "Example/Hidden")
-			visible, visibleCode := link("PUB-3", "Example/Visible")
-			if hidden != visible || hiddenCode != visibleCode {
-				t.Errorf("a link in other capitals answers %d %s for a hidden holder and %d %s for a visible one", hidden, hiddenCode, visible, visibleCode)
 			}
 		})
 	}

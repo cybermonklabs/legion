@@ -179,7 +179,7 @@ func (s *server) writeHandlerError(w http.ResponseWriter, r *http.Request, err e
 	if errors.As(err, &deleted) {
 		code, status := refusalPair(r, apicode.ArtifactDeleted)
 		w.Header().Set("Cache-Control", "no-store")
-		WriteJSON(w, status, deleted.body(r.Context(), code))
+		WriteJSON(w, status, deleted.body(refusalContext(r), code))
 		return
 	}
 	// (refuseOpenForeignChildren in issue_parent.go).
@@ -394,7 +394,7 @@ func (s *server) writeHandlerError(w http.ResponseWriter, r *http.Request, err e
 	refused, policy := privilegeRefusal(err)
 	if policy {
 		code, noun := apicode.NotFound, "row"
-		if route, mounted := mountedRoute(r.Context()); mounted {
+		if route, mounted := mountedRoute(refusalContext(r)); mounted {
 			code, noun = sightNotFound(*route)
 		}
 		writeError(w, r, code, noun+" not found")
@@ -410,6 +410,15 @@ func (s *server) writeHandlerError(w http.ResponseWriter, r *http.Request, err e
 	}
 }
 
+// refusalContext is the context of the request a refusal answers. A refusal that is only worded, for work that outlives
+// its request, has none.
+func refusalContext(r *http.Request) context.Context {
+	if r == nil {
+		return context.Background()
+	}
+	return r.Context()
+}
+
 func privilegeRefusal(err error) (refused *pgconn.PgError, policy bool) {
 	if !errors.As(err, &refused) || refused.Code != pgerrcode.InsufficientPrivilege {
 		return nil, false
@@ -420,6 +429,11 @@ func privilegeRefusal(err error) (refused *pgconn.PgError, policy bool) {
 func refusedTable(refused *pgconn.PgError) string {
 	if refused.TableName != "" {
 		return refused.TableName
+	}
+	if rest, ok := strings.CutPrefix(refused.Message, "permission denied for column "); ok {
+		if _, table, found := strings.Cut(rest, " of relation "); found {
+			return strings.Trim(table, `"`)
+		}
 	}
 	for _, prefix := range []string{
 		"permission denied for table ",

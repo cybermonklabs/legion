@@ -293,7 +293,8 @@
 // standalone ALTER TABLE ONLY … ENABLE ROW LEVEL SECURITY gets a parent-only first lock.
 // The runner takes each lock under [FirstLockTimeout], then restores [LockTimeout].
 // [FirstLockTables] covers DDL targets (including REFERENCES), the tables of dropped or altered
-// indexes, and the tables referenced by foreign keys of a dropped table.
+// indexes, and the tables referenced by foreign keys of a dropped table. Inside a DO block, it
+// reads a dollar-quoted literal directly after EXECUTE, but not names built at run time.
 // It skips new tables, tables for which the login lacks all of UPDATE, DELETE and TRUNCATE,
 // and tables that a CASCADE reaches only through an inbound foreign key. DML alone takes no
 // first lock. ALTER INDEX can wait on a vacuum of its table, so all its forms get the first lock.
@@ -308,14 +309,16 @@
 // changes the bound for its statements, not the first lock.
 //
 // [RetryLockTimeouts] tries again only on a lock timeout. [Locking.ForRun] shares one
-// [LockTimeoutRetryBudget] across the run's steps. Each timed-out attempt, including its
-// diagnosis, and each pause spends its elapsed time; a successful attempt spends none.
-// Dispatch rolls back or closes the attempt's connection and releases the advisory key
-// before diagnosis and the pause, so queued work can run. The pause doubles from
-// [LockTimeoutRetryPause] up to [LockTimeoutRetryPauseMax]. The next attempt runs only
-// while the spent budget plus the pause fits; a pause that wakes past the budget ends
-// the step with its last error. Each timed-out attempt is logged at WARN with its number,
-// spent time and budget.
+// [LockTimeoutRetryBudget] across the run's steps. Dispatch's creation of the extension
+// pg_textsearch, before those steps, has a budget of its own: a boot goes on without the
+// extension, so a creation that waits spends none of the retries that a migration needs. Each
+// timed-out attempt, including its diagnosis, and each pause spends its elapsed time; a
+// successful attempt spends none. Dispatch rolls back or closes the attempt's connection and
+// releases the advisory key before diagnosis and the pause, so queued work can run. The pause
+// doubles from [LockTimeoutRetryPause] up to [LockTimeoutRetryPauseMax]. The next attempt runs
+// only while the spent budget plus the pause fits; a pause that wakes past the budget ends the
+// step with its last error. Each timed-out attempt is logged at WARN with its number, spent time
+// and budget.
 //
 // Each attempt's cut is its start plus the run's remaining budget. From that cut on,
 // while the lock watch can read, it cancels only the runner's backend waiting for

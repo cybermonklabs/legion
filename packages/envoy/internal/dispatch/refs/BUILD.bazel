@@ -65,6 +65,7 @@ go_library(
         "scope.go",
         "scope_column.go",
         "scope_evidence.go",
+        "short_card_sources.go",
         "stale_lenses.go",
         "target_prefixes.go",
         "target_texts.go",
@@ -123,6 +124,7 @@ go_test(
         "closure_link_kinds_test.go",
         "closure_moved_lens_test.go",
         "closure_test.go",
+        "counted_kinds_author_only_test.go",
         "decision_nodes_test.go",
         "decisions_document_test.go",
         "derived_test.go",
@@ -187,7 +189,13 @@ go_test(
         "scope_evidence_test.go",
         "scope_sources_seed_test.go",
         "scope_test.go",
+<<<<<<< 05a4f6ee
         "source_locks_test.go",
+||||||| d853902591c6066fe414bd7f2036c97f2a665487
+=======
+        "short_card_credentials_test.go",
+        "short_card_sources_test.go",
+>>>>>>> origin/legion/i19-e812
         "statement_bounds_test.go",
         "statement_reads_test.go",
         "statement_timing_test.go",

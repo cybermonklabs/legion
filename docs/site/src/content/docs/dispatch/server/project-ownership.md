@@ -36,15 +36,38 @@ or give each one an owner with the command above.
 
 ### The person a session acts for
 
+<<<<<<< 05a4f6ee
 The session content rule (`access.SessionContentClause`) reads the person a session acts for (`session_owners`).
 Each request under a broker-issued token attempts to tie its session to the token's person before the request does anything else (`api`'s `recordSessionToken`, `access.TieSession`), a read and a refused request as much as a write.
+||||||| d853902591c6066fe414bd7f2036c97f2a665487
+The session content rule (`access.SessionContentClause`) reads the person a session acts for (`session_owners`).
+Each request under a broker-issued token ties its session to the token's person before the request does anything else (`api`'s `recordSessionToken`, `access.TieSession`), a read and a refused request as much as a write.
+=======
+Dispatch records the person a session acts for in `session_owners`, to address deliveries.
+That record lets nobody see the session.
+Each request under a broker-issued token ties its session to the token's person before the request does anything else (`api`'s `recordSessionToken`, `access.TieSession`), a read and a refused request as much as a write.
+>>>>>>> origin/legion/i19-e812
 A token that names a service and no person ties its session to nobody.
 Neither does a results token: its entry takes the runs of every ref its `RefPattern` matches, so the person the entry names is not the one whose code the run executes.
 A token of another entry that fixes one session for every token it mints, a Kubernetes account's, a GitHub workflow's or a Google machine's, acts for the person it names and ties its session to that person.
 Each process remembers, for the 4096 sessions it saw last, the person it tied each to, so a session's later requests with the same person send no write; another person, or a session the memory dropped, costs the next request the write again.
+<<<<<<< 05a4f6ee
 A lock wait that reaches 200 milliseconds permits the request to continue without its tie only while authoritative status shows public projects and full members; the process remembers no tie, so a later request tries again.
 While access is restricted or unreadable, the tie retries under a five-second transaction bound and returns a retryable 503 if that bound ends it.
 Other tie failures answer the request 500.
+||||||| d853902591c6066fe414bd7f2036c97f2a665487
+A write that fails answers the request 500.
+=======
+While every project is public and no member is restricted, a request that waits 200 ms for a lock on that record goes on without it.
+Otherwise the request waits longer, and past the bound of one server transaction it answers `503 TRANSACTION_TIMEOUT` and can be sent again.
+Any other failure of the write answers the request 500.
+
+Who may see a session is read from its row in `agent_sessions`, which Dispatch writes when a credential first uses the session.
+The session takes the project of the first credential held to one project that uses it, and keeps that project.
+Whoever sees the project sees the session (`access.SessionClause`).
+A session with no project is seen by every full member, by the session itself, and by the one person that its complete history names.
+Its transcript is read only by a person who sees that project and every other project that a credential used with the session could read (`access.SessionContentClause`).
+>>>>>>> origin/legion/i19-e812
 
 ### The records of a project's issues, for a reader outside Dispatch
 

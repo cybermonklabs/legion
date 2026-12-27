@@ -56,8 +56,19 @@ func AskScopeJoin(ask, spec string) string {
 	return issueSpecJoin("left join", spec, ask)
 }
 
+// issueSpecJoin joins the id and ref_key of the spec of holder's issue as spec. The limit keeps one search by issue for
+// each row of holder: a plain join may instead read every spec there is.
 func issueSpecJoin(join, spec, holder string) string {
+<<<<<<< 05a4f6ee
 	return join + ` artifacts ` + spec + ` on ` + spec + `.issue_key = ` + holder + `.issue_key and ` + spec + `.is_primary`
+||||||| d853902591c6066fe414bd7f2036c97f2a665487
+	return join + ` artifacts ` + spec + ` on ` + spec + `.id = ` + issueSpecID(holder+`.issue_key`)
+=======
+	return join + ` lateral (
+		select issue_spec.id, issue_spec.ref_key from artifacts issue_spec
+		where issue_spec.issue_key = ` + holder + `.issue_key and issue_spec.is_primary limit 1
+	) ` + spec + ` on true`
+>>>>>>> origin/legion/i19-e812
 }
 
 func issueSpecID(issueKey string) string {
@@ -382,4 +393,8 @@ func canonicalUUID(id string) (string, bool) {
 		return "", false
 	}
 	return parsed.String(), true
+}
+
+func canonicalUUIDArray(param string) string {
+	return `array(select ` + store.CanonicalUUID(`spelled.id`) + ` from unnest(` + param + `::text[]) spelled (id))`
 }

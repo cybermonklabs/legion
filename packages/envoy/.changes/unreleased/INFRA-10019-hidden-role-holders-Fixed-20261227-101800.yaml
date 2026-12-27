@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  An issue's collaborators, its role holders, the answers of role-holder writes and the `issue.role_holders_changed` event leave out each session the reader cannot see, in lists, live events and replays. A collaborator's `replaced_by` no longer names such a session, and its title follows the title's own protection. Role-holder writes still store and compare the whole set, and a reader who sees every row gets the same answers as before.
+time: 2026-12-27T10:18:00Z
+custom:
+  Issue: INFRA-10019

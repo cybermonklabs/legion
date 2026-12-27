@@ -216,7 +216,20 @@ func (r *Reader) Items(prefixes []mentions.Prefix) (map[int]string, error) {
 }
 
 func (r *Reader) resolveItem(key prefixKey) (string, error) {
-	found, err := readPrefixCandidates(r.ctx, r.q, r.writer, key.kind, key.scope, key.prefix, Viewer{Projects: *model.ServerViewer})
+	var found []Candidate
+	read := func(q store.Queryer) error {
+		var err error
+		found, err = readPrefixCandidates(r.ctx, q, r.writer, key.kind, key.scope, key.prefix, Viewer{Projects: *model.ServerViewer})
+		return err
+	}
+	another, err := r.readsAnothersText()
+	switch {
+	case err != nil:
+	case another:
+		err = store.AsOwnerIn(r.ctx, r.q, store.OwnerWritesTextReferences, read)
+	default:
+		err = read(r.q)
+	}
 	if err != nil {
 		return "", err
 	}
@@ -224,6 +237,24 @@ func (r *Reader) resolveItem(key prefixKey) (string, error) {
 		return candidate.ID, nil
 	}
 	return "", nil
+}
+
+// readsAnothersText reports whether the request indexes again what somebody else wrote. A short id means what its own
+// writer may see, and the request's policies would hide some of that and could change which item it names. The
+// request's own text stays under those policies: resolved past them, a short id would show that a hidden item exists.
+func (r *Reader) readsAnothersText() (bool, error) {
+	person, carried, err := store.ViewerPerson(r.ctx)
+	if err != nil || !carried {
+		return false, err
+	}
+	writer := ""
+	switch {
+	case r.writer.Kind == "user":
+		writer = model.CanonicalLogin(r.writer.ID)
+	case r.writer.Owner != nil:
+		writer = model.CanonicalLogin(*r.writer.Owner)
+	}
+	return writer != person, nil
 }
 
 func PrefixScope(prefix mentions.Prefix) (kind string, scope Scope, id string, ok bool) {

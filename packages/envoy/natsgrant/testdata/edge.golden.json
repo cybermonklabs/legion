@@ -94,5 +94,11 @@
     "notifications.envoy.relayreply.m.>",
     "_INBOX_envoy._session_access.>"
   ],
-  "publish_deny": ["notifications.dispatch.>", "notifications.github.>", "notifications.ci.>"]
+  "publish_deny": [
+    "notifications.dispatch.>",
+    "notifications.github.>",
+    "notifications.ci.>",
+    "notifications.envoy.hold.barrier",
+    "notifications.envoy.mailbox.hold.barrier"
+  ]
 }

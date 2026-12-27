@@ -141,6 +141,24 @@ func TestRequestRoleTop20ReadLatency(t *testing.T) {
 		t.Fatalf("bind a comment of the seeded issue: %v", err)
 	}
 	subjects["comment"] = comment
+	var referenceIssue string
+	if err := database.Pool.QueryRow(t.Context(), `
+		select i.key from issues i
+		where i.project_key = $1 and exists (select 1 `+
+		fmt.Sprintf(requestRoleCitationFrom, "i.key", "$2")+`)
+		order by (select count(*) from issues c where c.parent_key = i.key)
+		       + (select count(*) from issue_links l where l.issue_key = i.key) desc,
+		         i.key collate "C" limit 1`, seeded.Project, requestRolePerson).Scan(&referenceIssue); err != nil {
+		t.Fatalf("bind a separate seeded reference issue with an existing unpublished citing comment: %v", err)
+	}
+	referenceSource := requestRoleReadReferenceSource(t, database, referenceIssue, requestRolePerson)
+	for name, value := range requestRoleReferenceSubjects(referenceSource, 0) {
+		subjects[name] = value
+	}
+	requestRoleJSON(t, output, "reference-subjects.json", map[string]string{
+		"issue": subjects["issue"], "reference_issue": referenceIssue,
+		"reference_comment": referenceSource.ID, "reference_body_sha256": referenceSource.SHA256,
+	})
 	rows, err = bindRequestRoleRows(rows, subjects)
 	if err != nil {
 		t.Fatal(err)
@@ -205,6 +223,21 @@ func TestRequestRoleTop20ReadLatency(t *testing.T) {
 		arm.server.awaitWork(t)
 	}
 
+	referenceReaders := []requestRoleReferenceReader{
+		{name: arms[0].name, server: arms[0].server, cookie: cookie},
+		{name: arms[1].name, server: arms[1].server, cookie: cookie},
+	}
+	referenceEvent := requestRolePublishReference(t, database, referenceSource, referenceReaders, output)
+	subjects["reference_event"] = strconv.FormatInt(referenceEvent, 10)
+	requestRoleJSON(t, output, "reference-subjects.json", map[string]string{
+		"issue": subjects["issue"], "reference_issue": referenceIssue,
+		"reference_comment": referenceSource.ID, "reference_event": subjects["reference_event"],
+		"reference_body_sha256": referenceSource.SHA256,
+	})
+	for _, arm := range arms {
+		arm.server.awaitWork(t)
+	}
+
 	var targets bytes.Buffer
 	targetWriter := csv.NewWriter(&targets)
 	targetWriter.Comma = '\t'
@@ -235,13 +268,14 @@ func TestRequestRoleTop20ReadLatency(t *testing.T) {
 		"caller": requestRolePerson, "credential": "real signed cookie with database-backed session generation; no credential bytes retained",
 		"seed":               "cmd/dispatch-seed --scale 1, default profile; run by the caller before this test",
 		"api_clock_at_start": measurementNow, "api_clock": "API time shifted to the seed answer window, advancing at wall-clock rate; real elapsed-time deadlines",
-		"supplemental_handoff": map[string]string{"id": requestRoleHandoffID, "issue": subjects["issue"], "phase": "implement", "body": requestRoleHandoffBody, "created_at": "2025-01-01T00:00:00Z"},
-		"other_setup_writes":   "one real user_sessions row; normal route-roster cache and handler read-side bookkeeping",
-		"paired_state":         "both roles use separate request pools on one database, not cloned worlds; read-side bookkeeping is shared and awaited between serial requests",
-		"surface":              "ServeMux.ServeHTTP wall-clock duration, including auth, handler, SQL, JSON encoding and server logging; excludes client transport and assertions",
-		"limits":               []string{"production access logs omit query strings; targets.tsv gives chosen queries", "one deterministic seeded target per production pattern, not a replay of its production parameter distribution", "external listener roster is a deterministic local HTTP stand-in, not production listener latency", "normal warm handler, document and list caches remain enabled", "one serial run on one database; p99 from 100 samples is descriptive, not a confidence bound", "DSN and signed cookie are deliberately not retained", "content mode uses an in-process query embedder returning one real seeded vector; external model latency and semantic quality are excluded", "content mode installs the same dormant SQL capture tracer on both arms; only unmeasured plan requests enable capture", "EXPLAIN ANALYZE reruns the captured search SQL after the timed cells with the same viewer and production scan settings; protected keyword candidate functions are expanded only for visible inner index evidence"},
-		"percentiles":          "median averages the central pair; p99 uses nearest rank ceil(0.99*n)",
-		"subject_selection":    "largest project; most-linked issue in it with non-ask comments and asks, lexical tie break; most-anchored document, UUID tie break; first unanchored issue comment, chronological and UUID tie break; populated benchmark answer session",
+		"supplemental_handoff":  map[string]string{"id": requestRoleHandoffID, "issue": subjects["issue"], "phase": "implement", "body": requestRoleHandoffBody, "created_at": "2025-01-01T00:00:00Z"},
+		"reference_publication": map[string]any{"common_issue": subjects["issue"], "reference_issue": referenceIssue, "source_comment": referenceSource.ID, "event_id": referenceEvent, "evidence": "reference-publication.json", "body": "reference-source-body.txt", "body_sha256": referenceSource.SHA256, "timed": false},
+		"other_setup_writes":    "one real user_sessions row; one disclosed same-body PATCH of an existing seeded comment through dispatch_app, its genuine comment.edited event, identical replaced body in post_body_history and reference publication stamps; normal route-roster cache and handler read-side bookkeeping",
+		"paired_state":          "both roles use separate request pools on one database, not cloned worlds; read-side bookkeeping is shared and awaited between serial requests",
+		"surface":               "ServeMux.ServeHTTP wall-clock duration, including auth, handler, SQL, JSON encoding and server logging; excludes client transport and assertions",
+		"limits":                []string{"production access logs omit query strings; targets.tsv gives chosen queries", "one deterministic seeded target per production pattern, not a replay of its production parameter distribution", "external listener roster is a deterministic local HTTP stand-in, not production listener latency", "normal warm handler, document and list caches remain enabled", "one serial run on one database; p99 from 100 samples is descriptive, not a confidence bound", "DSN and signed cookie are deliberately not retained", "content mode uses an in-process query embedder returning one real seeded vector; external model latency and semantic quality are excluded", "content mode installs the same dormant SQL capture tracer on both arms; only unmeasured plan requests enable capture", "EXPLAIN ANALYZE reruns the captured search SQL after the timed cells with the same viewer and production scan settings; protected keyword candidate functions are expanded only for visible inner index evidence"},
+		"percentiles":           "median averages the central pair; p99 uses nearest rank ceil(0.99*n)",
+		"subject_selection":     "largest project; most-linked issue in it with non-ask comments and asks, lexical tie break; separate most-linked reference issue in the same project with an existing unpublished citation from the seeded person's unanchored non-ask issue comment, C lexical issue tie break, then comment creation time, UUID, block position and block ID; most-anchored document, UUID tie break; first unanchored issue comment, chronological and UUID tie break; populated benchmark answer session",
 	})
 	settingsRows, err := database.Pool.Query(t.Context(), `select name, setting, coalesce(unit, '') from pg_settings
 		where name = any($1) order by name`, []string{"server_version", "shared_buffers", "work_mem", "maintenance_work_mem",

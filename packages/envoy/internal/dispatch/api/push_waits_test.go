@@ -5,6 +5,7 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -371,6 +372,7 @@ func TestTheSenderChecksAccessToAConversationFile(t *testing.T) {
 	check(askID, partyAsk)
 	seedExec(t, database, "make bob a restricted member",
 		`update people set member_kind = 'restricted' where email = 'bob'`)
+<<<<<<< 05a4f6ee
 	check(partyAsk)
 	seedExec(t, database, "remove Bob's projectless party",
 		`update asks set author = '{"kind":"user","id":"alice"}' where id = $1`, partyAsk)
@@ -412,6 +414,27 @@ func TestPushWaitsInheritTheAskProtectionUnderTheRequestRole(t *testing.T) {
 		`).Scan(&mismatched); err != nil || mismatched != 0 {
 			t.Fatalf("waits whose protection differs from their ask = %d, %v; want 0", mismatched, err)
 		}
+||||||| d853902591c6066fe414bd7f2036c97f2a665487
+	for _, path := range []string{"/api/v1/inbox", "/api/v1/me/asks/waiting-count", "/api/v2/me/inbox", "/api/v2/me/inbox?shape=counts"} {
+		requirePushAnswer(t, dispatchRequest(t, handler, http.MethodGet, path, nil, "bob"), http.StatusForbidden, "RESTRICTED_MEMBER")
+=======
+	listed := func(path string) *httptest.ResponseRecorder {
+		t.Helper()
+		response := dispatchRequest(t, handler, http.MethodGet, path, nil, "bob")
+		requirePushAnswer(t, response, http.StatusOK, "")
+		if strings.Contains(response.Body.String(), askID) {
+			t.Errorf("GET %s gives a restricted member the ask of a file in no project: %s", path, response.Body)
+		}
+		return response
+	}
+	listed("/api/v1/inbox")
+	listed("/api/v2/me/inbox")
+	if got := decodeBody[asksWaitingCount](t, listed("/api/v1/me/asks/waiting-count")).Count; got != 0 {
+		t.Errorf("a restricted member's Inbox counts %d waiting asks, want none", got)
+	}
+	if got := decodeBody[meInbox](t, listed("/api/v2/me/inbox?shape=counts")).Counts.AsksWaiting; got != 0 {
+		t.Errorf("a restricted member's unified Inbox counts %d waiting asks, want none", got)
+>>>>>>> origin/legion/i19-e812
 	}
 	visible := func(person string, open bool, projects []string, ask string, want bool) {
 		t.Helper()

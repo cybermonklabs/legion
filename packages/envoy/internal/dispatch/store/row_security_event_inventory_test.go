@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -369,6 +370,7 @@ var dispatchEventInventory = []eventRepoInventoryRule{
 	{kind: "user_agent_state.updated", sample: model.UserAgentStateEventPayload{}},
 	{kind: "user_state.updated", explicitFields: []string{"login", "state", "changed"}},
 	{kind: "user_thread_state.updated", sample: model.UserThreadStateEventPayload{}},
+	{kind: "workflow.report.accepted", sample: report.Wake{}},
 }
 
 func validateEventRepoInventory(eventTypes []string, entries []eventRepoInventoryRule) []string {

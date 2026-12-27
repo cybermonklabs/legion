@@ -1019,11 +1019,85 @@ func TestAgentSocketReplaysRosterAcrossHeartbeatsButNotLostRows(t *testing.T) {
 		_, err := rig.draw(run, 1)
 		requireAgentCode(t, err, agentwire.CodeCallRefused)
 	})
+<<<<<<< 05a4f6ee
 	rig.list(t, first, newSecond)
 	t.Run("released-claim", func(t *testing.T) {
 		seedExec(t, rig.db, "a released claim", `update issues set claimed_by = null, claimed_at = null where key = 'RSTR-1'`)
 		rig.read(t, run, "total=2", newSecondRow, publicRow)
 		_, err := rig.draw(run, 1)
+||||||| d853902591c6066fe414bd7f2036c97f2a665487
+	roster.Store("[" + first + "," + newSecond + "]")
+	expireStoredRoster(t, served)
+	t.Run("removed-private-claim", func(t *testing.T) {
+		if _, err := db.Pool.Exec(ctx, `update projects set visibility = 'private', owner = 'bob' where key = 'RSTR'`); err != nil {
+			t.Fatal(err)
+		}
+		if current := read(t); strings.Contains(current, issue) || !strings.Contains(current, "First fixture") || !strings.Contains(current, "Second fixture") {
+			t.Fatalf("current roster must omit the private claim but keep both sessions: %s", current)
+		}
+		_, err := block()
+		requireAgentCode(t, err, agentwire.CodeCallRefused)
+	})
+	if _, err := db.Pool.Exec(ctx, `update projects set visibility = 'public' where key = 'RSTR'`); err != nil {
+		t.Fatal(err)
+	}
+	t.Run("removed-private-session", func(t *testing.T) {
+		if _, err := db.Pool.Exec(ctx, `update projects set visibility = 'private', owner = 'bob' where key = 'RSALT'`); err != nil {
+			t.Fatal(err)
+		}
+		if current := read(t); strings.Contains(current, "Second fixture") || !strings.Contains(current, issue) {
+			t.Fatalf("current roster must omit the private session but keep the public claim: %s", current)
+		}
+		_, err := block()
+=======
+	roster.Store("[" + first + "," + newSecond + "]")
+	expireStoredRoster(t, served)
+	// The run keeps the project of each row it read, so it leaves its reader's sight with the first of them.
+	readRefused := func(t *testing.T) {
+		t.Helper()
+		_, err := client.Call(ctx, agentwire.CallRequest{Run: run, LeaseToken: token, Kind: agentwire.KindRoute, Tool: agentwire.ReadRoster})
+		requireAgentCode(t, err, agentwire.CodeCallRefused)
+	}
+	readByNewRun := func(t *testing.T) string {
+		t.Helper()
+		fresh := startCommandBarRun(t, mux, "carol")
+		claim, err := client.Claim(ctx, agentwire.ClaimRequest{Instance: "a-new-run"})
+		if err != nil || claim.Run == nil || claim.Run.ID != fresh {
+			t.Fatalf("claim of the new run = %+v %v, want %s", claim, err, fresh)
+		}
+		got, err := client.Call(ctx, agentwire.CallRequest{Run: fresh, LeaseToken: claim.Run.LeaseToken, Kind: agentwire.KindRoute, Tool: agentwire.ReadRoster})
+		if err != nil || got.Status != http.StatusOK || got.Cut {
+			t.Fatalf("read roster = %+v, %v", got, err)
+		}
+		if err := client.End(ctx, agentwire.EndRequest{Run: fresh, LeaseToken: claim.Run.LeaseToken, State: agentwire.StateDone}); err != nil {
+			t.Fatal(err)
+		}
+		return string(got.Body)
+	}
+	t.Run("removed-private-claim", func(t *testing.T) {
+		if _, err := db.Pool.Exec(ctx, `update projects set visibility = 'private', owner = 'bob' where key = 'RSTR'`); err != nil {
+			t.Fatal(err)
+		}
+		if current := readByNewRun(t); strings.Contains(current, issue) || !strings.Contains(current, "First fixture") || !strings.Contains(current, "Second fixture") {
+			t.Fatalf("current roster must omit the private claim but keep both sessions: %s", current)
+		}
+		readRefused(t)
+		_, err := block()
+		requireAgentCode(t, err, agentwire.CodeCallRefused)
+	})
+	if _, err := db.Pool.Exec(ctx, `update projects set visibility = 'public' where key = 'RSTR'`); err != nil {
+		t.Fatal(err)
+	}
+	t.Run("removed-private-session", func(t *testing.T) {
+		if _, err := db.Pool.Exec(ctx, `update projects set visibility = 'private', owner = 'bob' where key = 'RSALT'`); err != nil {
+			t.Fatal(err)
+		}
+		if current := readByNewRun(t); strings.Contains(current, "Second fixture") || !strings.Contains(current, issue) {
+			t.Fatalf("current roster must omit the private session but keep the public claim: %s", current)
+		}
+		readRefused(t)
+		_, err := block()
+>>>>>>> origin/legion/i19-e812
 		requireAgentCode(t, err, agentwire.CodeCallRefused)
 	})
 	rig.claim(t, "RSTR-1", rosterClaimAt)
@@ -1058,10 +1132,47 @@ func TestAgentSocketReplaysRosterAcrossHeartbeatsButNotLostRows(t *testing.T) {
 		if live.Code != http.StatusOK || len(public) != 51 || public[49].SessionID != "ses-second" || public[50].SessionID != "ses-first" {
 			t.Fatalf("heartbeat did not cross the public roster's command-bar cap: status=%d rows=%d", live.Code, len(public))
 		}
+<<<<<<< 05a4f6ee
 		rig.requireCount(t, run, 2, 50)
+||||||| d853902591c6066fe414bd7f2036c97f2a665487
+		draw := func() (agentwire.CallAnswer, error) {
+			return client.Call(ctx, agentwire.CallRequest{Run: run, LeaseToken: token, Kind: agentwire.KindBlock,
+				Block: json.RawMessage(`{"kind":"metric","title":"Sessions","steps":[{"step":2,"call":1,"rows":"sessions"}],"chain":[{"op":"count"}],"field":"count"}`)})
+		}
+		answer, err := draw()
+		if err != nil || !strings.Contains(string(answer.Body), `"count":50`) {
+			t.Errorf("block after heartbeat crossed cap = %+v %v; want the same 50 sessions", answer, err)
+		}
+		if _, err := db.Pool.Exec(ctx, `update projects set visibility = 'private', owner = 'bob' where key = 'RSTR'`); err != nil {
+			t.Fatal(err)
+		}
+		if current := read(t); strings.Contains(current, issue) {
+			t.Fatal("live roster still exposes the newly private claim")
+		}
+		_, err = draw()
+		requireAgentCode(t, err, agentwire.CodeCallRefused)
+=======
+		draw := func() (agentwire.CallAnswer, error) {
+			return client.Call(ctx, agentwire.CallRequest{Run: run, LeaseToken: token, Kind: agentwire.KindBlock,
+				Block: json.RawMessage(`{"kind":"metric","title":"Sessions","steps":[{"step":2,"call":1,"rows":"sessions"}],"chain":[{"op":"count"}],"field":"count"}`)})
+		}
+		answer, err := draw()
+		if err != nil || !strings.Contains(string(answer.Body), `"count":50`) {
+			t.Errorf("block after heartbeat crossed cap = %+v %v; want the same 50 sessions", answer, err)
+		}
+		if _, err := db.Pool.Exec(ctx, `update projects set visibility = 'private', owner = 'bob' where key = 'RSTR'`); err != nil {
+			t.Fatal(err)
+		}
+		readRefused(t)
+		_, err = draw()
+		requireAgentCode(t, err, agentwire.CodeCallRefused)
+>>>>>>> origin/legion/i19-e812
 	})
 
 	t.Run("projected-old-roster-is-note-only", func(t *testing.T) {
+		if _, err := db.Pool.Exec(ctx, `update projects set visibility = 'public' where key = 'RSTR'`); err != nil {
+			t.Fatal(err)
+		}
 		for number := 3; number < 3+agentwire.WholeTurns; number++ {
 			if _, err := rig.client.Step(rig.ctx, agentwire.StepRequest{Run: run.id, LeaseToken: run.token, Step: number,
 				Kind: agentwire.StepModel, Body: json.RawMessage(`{}`)}); err != nil {
@@ -1077,6 +1188,7 @@ func TestAgentSocketReplaysRosterAcrossHeartbeatsButNotLostRows(t *testing.T) {
 				t.Fatalf("old roster must return only a fixed note: %+v", old)
 			}
 		}
+<<<<<<< 05a4f6ee
 		run.token = claim.LeaseToken
 	})
 
@@ -1090,6 +1202,15 @@ func TestAgentSocketReplaysRosterAcrossHeartbeatsButNotLostRows(t *testing.T) {
 		requireAgentCode(t, err, agentwire.CodeCallRefused)
 		if claim != nil {
 			t.Fatalf("a takeover without access to a retained source returned the run and %d steps", len(claim.History))
+||||||| d853902591c6066fe414bd7f2036c97f2a665487
+		old := claim.Run.History[0]
+		if strings.Contains(old.Note, issue) || old.Note != "Read the roster" || len(old.Body) != 0 {
+			t.Fatalf("old roster must return only a fixed note, without the now-private claim %q: %+v", issue, old)
+=======
+		old := claim.Run.History[0]
+		if strings.Contains(old.Note, issue) || old.Note != "Read the roster" || len(old.Body) != 0 {
+			t.Fatalf("old roster must return only a fixed note, without the claim %q: %+v", issue, old)
+>>>>>>> origin/legion/i19-e812
 		}
 		assertAgentClaimEnded(t, rig.listener, run.id, instance, agentwire.StateFailed)
 	})

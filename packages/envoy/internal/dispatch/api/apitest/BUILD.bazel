@@ -3,6 +3,7 @@ load("//bazel/go:defs.bzl", "go_library")
 go_library(
     name = "apitest",
     srcs = [
+        "check_order.go",
         "multipart.go",
         "role_file.go",
     ],

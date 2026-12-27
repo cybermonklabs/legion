@@ -186,13 +186,13 @@ func (move priorityMove) makesP0() bool {
 // a transaction of its own (readIssueWritePreflight).
 func readPriorityMove(ctx context.Context, q queryer, key string, write p0Write) (priorityMove, error) {
 	if viewerHidesRows(ctx) {
-		project, private, err := issueProject(ctx, q, key)
-		if err != nil || project == "" || !seesAnswerProject(ctx, "", project, private) {
+		project, private, held, err := issueProject(ctx, q, key)
+		if err != nil || !held || !seesAnswerProject(ctx, "", project, private) {
 			return priorityMove{}, err
 		}
 		if write.namesParent && write.parent != nil {
-			project, private, err = issueProject(ctx, q, *write.parent)
-			if err != nil || project == "" || !seesAnswerProject(ctx, "", project, private) {
+			project, private, held, err = issueProject(ctx, q, *write.parent)
+			if err != nil || !held || !seesAnswerProject(ctx, "", project, private) {
 				return priorityMove{}, err
 			}
 		}
@@ -413,8 +413,8 @@ func refuseNewChildP0WithoutScope(ctx context.Context, q queryer, writer issueWr
 		return "", nil
 	}
 	if viewerHidesRows(ctx) {
-		parentProject, private, err := issueProject(ctx, q, parent)
-		if err != nil || parentProject == "" || !seesAnswerProject(ctx, "", parentProject, private) {
+		parentProject, private, held, err := issueProject(ctx, q, parent)
+		if err != nil || !held || !seesAnswerProject(ctx, "", parentProject, private) {
 			return "", err
 		}
 	}

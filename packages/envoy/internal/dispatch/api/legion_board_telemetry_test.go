@@ -139,10 +139,11 @@ func TestALimitedMemberIsRefusedAHiddenProjectsBoardAtBothDoors(t *testing.T) {
 // TestALegionBoardsSubscriberWhoLosesItsProjectIsSentNothingMoreOfIt: a restricted member named on
 // INFRA and on VAULT, a private project, holds a live view of VAULT's board. Their name is taken
 // off VAULT's access list, which sends the page no frame of its own; the next record of VAULT's
-// daemon moves the board, and its recompute reads the member's projects again before it answers
-// them (recheckLegionSubs), so they are refused PROJECT_NOT_FOUND, as a fresh subscribe is, and
-// sent no frame of the board's new state. Control: drop holdLegionSubsLocked's call from recompute
-// and the member is sent the board's delta in place of the refusal.
+// daemon moves the board, and its recompute reads it as that member, whose projects no longer hold
+// VAULT, so they are refused PROJECT_NOT_FOUND, as a fresh subscribe is, and sent no frame of the
+// board's new state. The read's own check (readRecorded) and the one after the read
+// (holdLegionSubsLocked) each refuse them. Control: drop both and the member is sent the board's
+// delta in place of the refusal.
 func TestALegionBoardsSubscriberWhoLosesItsProjectIsSentNothingMoreOfIt(t *testing.T) {
 	t.Parallel()
 	rig := newStillHubRig(t, nil)

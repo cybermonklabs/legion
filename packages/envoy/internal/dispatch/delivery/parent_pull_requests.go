@@ -314,8 +314,20 @@ func (r *Reconcile) moveParentRow(ctx context.Context, row parentRowCandidate) (
 	failed := func(err error) error {
 		return fmt.Errorf("move %s#%d to %s: %w", row.repo, row.number, row.urlRepo, err)
 	}
+<<<<<<< 05a4f6ee
 	if err := lockStoredPullRequestHeads(ctx, tx, []string{row.repo, row.urlRepo}, []int{row.number, row.number}); err != nil {
 		return false, failed(err)
+||||||| d853902591c6066fe414bd7f2036c97f2a665487
+	for _, key := range []string{row.repo, row.urlRepo} {
+		if _, err := tx.Exec(ctx, refs.PullRequestHeadLock, key, row.number); err != nil {
+			return false, failed(err)
+		}
+=======
+	for _, key := range []string{row.repo, row.urlRepo} {
+		if err := lockHeadLinkReadOf(ctx, tx, key, row.number); err != nil {
+			return false, failed(err)
+		}
+>>>>>>> origin/legion/i19-e812
 	}
 	var urlRepo *string
 	err = tx.QueryRow(ctx, `select pull_request_heads_moves_to(repo, number, url, read_via) from pull_request_heads where repo = $1 and number = $2`,

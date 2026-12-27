@@ -179,7 +179,7 @@ func decisionEntriesSQL(scope string) string {
 		        from (` + graphstore.CurrentTupleRead(`t.kind, t.from_kind, t.from_id`, `t.from_kind, t.from_id, t.asserted`,
 		`t.to_kind = m.kind and t.to_id = m.id and t.kind = '`+graphstore.TuplePartOf+`' and t.to_kind <> '`+graphstore.KindValue+`'`) + `) part
 		        cross join lateral (
-		        	select r.kind, r.id, r.state from graph_nodes r
+		        	select r.kind, r.id, r.state, split_part(r.id, '#', 1) as document_key from graph_nodes r
 		        	where r.kind = part.from_kind and r.id = part.from_id
 		        	  and r.supertag = '` + refs.ReadingSupertag + `' and r.state <> '` + graphstore.StateGone + `'
 		        	  and ` + refs.VisibleRow("r", "$2") + `
@@ -195,16 +195,18 @@ func decisionEntriesSQL(scope string) string {
 		        where part.asserted
 		          and not exists (select 1 from artifacts reading_document
 		                          join artifact_deletions reading_deletion on reading_deletion.artifact_id = reading_document.id
-		                          where reading_document.ref_key = split_part(r.id, '#', 1) and reading_deletion.deleted_at is not null)),
+		                          where reading_document.ref_key = r.document_key and reading_deletion.deleted_at is not null)),
 		       ` + refs.ScopeColumn("ask", "q.id", "$2") + `
 		from members m
-		left join asks q on m.kind = '` + graphstore.KindAsk + `' and q.id = case when m.kind = '` + graphstore.KindAsk + `' then m.id::uuid end
+		cross join lateral (select case when m.kind = '` + graphstore.KindAsk + `' then m.id::uuid end as ask_id,
+			split_part(m.id, '#', 1) as document_key offset 0) member_key
+		left join asks q on m.kind = '` + graphstore.KindAsk + `' and q.id = member_key.ask_id
 		left join lateral (
 			select a.* from artifacts a
 			where m.kind = '` + graphstore.KindAsk + `' and a.id = q.block_artifact_id
 			union all
 			select a.* from artifacts a
-			where m.kind = '` + refs.BlockNodeKind + `' and a.ref_key = split_part(m.id, '#', 1)
+			where m.kind = '` + refs.BlockNodeKind + `' and a.ref_key = member_key.document_key
 		) doc on true
 		` + scope + `
 		order by m.kind, m.id`

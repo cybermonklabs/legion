@@ -3,8 +3,11 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"iter"
+	"maps"
 	"net/http"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -386,13 +389,14 @@ func (a *artifactReviewRead) shape(reader *displayTreeReader) {
 	reader.textOf(&a.ReasonTree, a.Reason)
 }
 
-func artifactReviewReads(reviews []model.ArtifactReview, reader *displayTreeReader) []artifactReviewRead {
+func artifactReviewReads(ctx context.Context, source string, reviews []model.ArtifactReview, reader *displayTreeReader) []artifactReviewRead {
 	if reviews == nil {
 		return nil
 	}
 	reads := make([]artifactReviewRead, len(reviews))
 	for index := range reviews {
 		reads[index] = artifactReviewRead{ArtifactReview: reviews[index]}
+		reads[index].Actor = visibleArtifactActor(ctx, source, reads[index].Actor)
 		reads[index].shape(reader)
 	}
 	return reads
@@ -404,26 +408,27 @@ type artifactRead struct {
 	VersionCount *int                                   `json:"version_count,omitempty"`
 }
 
-func (a *artifactRead) shape(reader *displayTreeReader) {
+func (a *artifactRead) shape(ctx context.Context, reader *displayTreeReader) {
+	a.Artifact = visibleArtifactAttribution(ctx, a.Artifact)
 	a.Approval = artifactApprovalWithTree(a.Artifact.Approval)
 	if a.Approval != nil {
 		reader.textOf(&a.Approval.ReasonTree, a.Approval.Reason)
 	}
 }
 
-func newArtifactApprovalRead(approval model.ArtifactApproval, trees bool) displaymodel.ArtifactApprovalWithTree {
-	read := displaymodel.ArtifactApprovalWithTree{ArtifactApproval: approval}
+func newArtifactApprovalRead(ctx context.Context, source string, approval model.ArtifactApproval, trees bool) displaymodel.ArtifactApprovalWithTree {
+	read := displaymodel.ArtifactApprovalWithTree{ArtifactApproval: *visibleArtifactApproval(ctx, source, &approval)}
 	shapeBuilt(trees, func(reader *displayTreeReader) {
 		reader.textOf(&read.ReasonTree, approval.Reason)
 	})
 	return read
 }
 
-func artifactReads(artifacts []model.Artifact, reader *displayTreeReader) []artifactRead {
-	return artifactReadsWithVersionCounts(artifacts, nil, reader)
+func artifactReads(ctx context.Context, artifacts []model.Artifact, reader *displayTreeReader) []artifactRead {
+	return artifactReadsWithVersionCounts(ctx, artifacts, nil, reader)
 }
 
-func artifactReadsWithVersionCounts(artifacts []model.Artifact, counts map[string]int, reader *displayTreeReader) []artifactRead {
+func artifactReadsWithVersionCounts(ctx context.Context, artifacts []model.Artifact, counts map[string]int, reader *displayTreeReader) []artifactRead {
 	if artifacts == nil {
 		return nil
 	}
@@ -434,7 +439,7 @@ func artifactReadsWithVersionCounts(artifacts []model.Artifact, counts map[strin
 			count := counts[artifacts[index].ID]
 			reads[index].VersionCount = &count
 		}
-		reads[index].shape(reader)
+		reads[index].shape(ctx, reader)
 	}
 	return reads
 }
@@ -469,33 +474,41 @@ func shapeHandoffBody(reader *displayTreeReader, body string, trees *map[string]
 	if reader == nil {
 		return
 	}
-	var fields map[string]json.RawMessage
-	if err := json.Unmarshal([]byte(body), &fields); err != nil || fields == nil {
-		registerHandoffText(reader, trees, "", body)
-		return
-	}
-	for name, value := range fields {
-		pointer := "/" + handoffPointerToken.Replace(name)
-		if name == handoffProofField && len(value) > 0 && value[0] == '[' {
-			var entries []json.RawMessage
-			if json.Unmarshal(value, &entries) == nil {
-				for index, entry := range entries {
-					registerHandoffString(reader, trees, pointer+"/"+strconv.Itoa(index), entry)
-				}
-			}
-			continue
-		}
-		registerHandoffString(reader, trees, pointer, value)
+	for pointer, text := range handoffTexts(body) {
+		registerHandoffText(reader, trees, pointer, text)
 	}
 }
 
-func registerHandoffString(reader *displayTreeReader, trees *map[string]displaymodel.DisplayTree, pointer string, value json.RawMessage) {
-	if len(value) == 0 || value[0] != '"' {
-		return
-	}
-	var text string
-	if json.Unmarshal(value, &text) == nil {
-		registerHandoffText(reader, trees, pointer, text)
+func handoffTexts(body string) iter.Seq2[string, string] {
+	return func(yield func(string, string) bool) {
+		var fields map[string]json.RawMessage
+		if err := json.Unmarshal([]byte(body), &fields); err != nil || fields == nil {
+			yield("", body)
+			return
+		}
+		yieldString := func(pointer string, value json.RawMessage) bool {
+			if len(value) == 0 || value[0] != '"' {
+				return true
+			}
+			var text string
+			return json.Unmarshal(value, &text) != nil || yield(pointer, text)
+		}
+		for _, name := range slices.Sorted(maps.Keys(fields)) {
+			value := fields[name]
+			pointer := "/" + handoffPointerToken.Replace(name)
+			if name == handoffProofField && len(value) > 0 && value[0] == '[' {
+				var entries []json.RawMessage
+				if json.Unmarshal(value, &entries) == nil {
+					for index, entry := range entries {
+						if !yieldString(pointer+"/"+strconv.Itoa(index), entry) {
+							return
+						}
+					}
+				}
+			} else if !yieldString(pointer, value) {
+				return
+			}
+		}
 	}
 }
 

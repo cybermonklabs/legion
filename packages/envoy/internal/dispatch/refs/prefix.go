@@ -120,6 +120,7 @@ func itemPrefixCandidates(ctx context.Context, q store.Queryer, who *model.Actor
 	if !ok || scope.Version != 0 || scope.IssueKey != "" && scope.Document != "" {
 		return nil, nil
 	}
+	kind = registeredKind(kind)
 	table, column := "asks", "question"
 	if kind == "comment" {
 		table, column = "comments", "body"
@@ -139,7 +140,7 @@ func itemPrefixCandidates(ctx context.Context, q store.Queryer, who *model.Actor
 		scoped = ` and item.artifact_id = (select id from artifacts where ref_key = ` + args.param(scope.Document) + `)`
 	}
 	visible := args.andVisible(who, kind, `item.id::text`) + args.andReads(viewer.Projects, func(bound string) string {
-		return access.OwnedRowClause(`item.project_key`, `item.parties`, bound)
+		return access.StoredProjectClause(`item.project_key`, bound)
 	})
 	rows, err := q.Query(ctx, `select item.id::text, item.issue_key, coalesce(issue.project_key, doc.project_key, ''), coalesce(doc.slug, ''), item.`+column+`,
 		       `+ItemKind(kind).postMarkColumns("item")+documents+`

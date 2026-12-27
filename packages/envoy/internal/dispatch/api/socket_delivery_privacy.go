@@ -38,10 +38,30 @@ func (h *deliveryHub) refreshSocketReaders(g *hubGeneration) {
 		if err != nil || epochEnded(epoch) {
 			return
 		}
+<<<<<<< 05a4f6ee
 		h.mu.Lock()
 		if g.conns[sub.conn][sub.id] != sub {
 			h.mu.Unlock()
 			continue
+||||||| d853902591c6066fe414bd7f2036c97f2a665487
+	}
+	spec.forReader(reader, epoch)
+	sub.caller, sub.readerEpoch = reader, epoch
+	if spec.key == view.spec.key {
+		view.spec.reader, view.spec.readerEpoch = &reader, epoch
+		if view.body != nil && !view.dirty {
+			h.answerLocked(g, sub)
+=======
+	}
+	spec.forReader(reader, epoch)
+	sub.caller, sub.readerEpoch = reader, epoch
+	if spec.key == view.spec.key {
+		view.spec.reader, view.spec.readerEpoch = &reader, epoch
+		// Who sees every row may have the last read as it is. For another reader, what marked the view since can have
+		// hidden a part of it.
+		if view.body != nil && (!view.dirty || viewerSeesEveryRow(viewer)) {
+			h.answerLocked(g, sub)
+>>>>>>> origin/legion/i19-e812
 		}
 		reader := sub.caller
 		reader.Viewer = &viewer

@@ -68,7 +68,7 @@ if tg_op = 'UPDATE' then replacing := (new.issue_key is distinct from old.issue_
 t := new;
 t := new;
 if (true) or (tg_op = 'INSERT' or replacing) then
-if true then
+if (t.issue_key) is not null then
   if tg_op = 'INSERT' or replacing then
     perform 1 from public.issues p where (p.key = t.issue_key) order by p.key for key share;
   end if;
@@ -78,15 +78,9 @@ end if;
 if (tg_op = 'INSERT' or replacing) and (t.issue_key is not null) and not source_0_present then
   raise exception 'the named parent of issue_sessions is missing' using errcode = 'foreign_key_violation';
 end if;
-if tg_op = 'INSERT' or was_unfilled or replacing then
 select * into k from (select home.project as key_project_key from (values (0)) one left join lateral (
 		select * from (select 0 as place, (source_fact_0_project)::text as project, (source_fact_0_owner)::text as owner, (source_fact_0_parties)::text[] as parties where source_fact_0_present) homes
 		order by homes.place, homes.project limit 1) home on true) expected;
-else
-select * into k from (select home.project as key_project_key from (values (0)) one left join lateral (
-		select * from (select 0 as place, (source_fact_0_project)::text as project, (source_fact_0_owner)::text as owner, (source_fact_0_parties)::text[] as parties where source_fact_0_present) homes
-		order by homes.place, homes.project limit 1) home on true) expected;
-end if;
 new.project_key := k.key_project_key;
 return new;
 end

@@ -66,23 +66,49 @@ func NodeAnswerColumn(ask string) string {
 func NodeAnswerColumnIn(table, ask string) string {
 	return `case when ` + ask + `.node_kind is not null then (
 		select coalesce(json_agg(json_build_object('kind', f.kind, 'to_kind', f.to_kind, 'to_id', f.to_id)), '[]'::json)
-		from (` + NodeAnswerTuplesIn(table, ask+`.id::text`) + `) f
+		from ` + nodeAddress(ask) + ` cross join lateral (` + NodeAnswerTuplesIn(table, `address.id`) + `) f
 		where f.asserted) end`
 }
 
+<<<<<<< 05a4f6ee
 func probeKey(id string) string {
 	return `(select ` + id + ` offset 0)`
 }
 
+||||||| d853902591c6066fe414bd7f2036c97f2a665487
+=======
+// nodeAddress is the id of the ask's node, as address.id. The offset makes the text before the
+// tuples are searched by it: row security keeps a condition that casts out of an index search.
+func nodeAddress(ask string) string {
+	return `(select ` + ask + `.id::text as id offset 0) address`
+}
+
+>>>>>>> origin/legion/i19-e812
 func NodeValueOf(ask, kind string) string {
+<<<<<<< 05a4f6ee
 	return `(select f.to_id from (` + graphstore.CurrentTupleRead(`t.kind`, `t.to_id, t.asserted`,
 		`t.from_kind = '`+graphstore.KindAsk+`' and t.from_id = `+probeKey(ask+`.id::text`)+` and t.kind = '`+kind+
+||||||| d853902591c6066fe414bd7f2036c97f2a665487
+	return `(select f.to_id from (` + graphstore.CurrentTupleRead(`t.kind`, `t.to_id, t.asserted`,
+		`t.from_kind = '`+graphstore.KindAsk+`' and t.from_id = `+ask+`.id::text and t.kind = '`+kind+
+=======
+	return `(select f.to_id from ` + nodeAddress(ask) + ` cross join lateral (` + graphstore.CurrentTupleRead(`t.kind`, `t.to_id, t.asserted`,
+		`t.from_kind = '`+graphstore.KindAsk+`' and t.from_id = address.id and t.kind = '`+kind+
+>>>>>>> origin/legion/i19-e812
 			`' and t.to_kind = '`+graphstore.KindValue+`'`) + `) f where f.asserted offset 0)`
 }
 
 func NodeRelationOf(ask, kind string) string {
+<<<<<<< 05a4f6ee
 	return `(select f.to_id from (` + graphstore.CurrentTupleRead(`t.to_kind, t.to_id`, `t.to_id, t.asserted`,
 		`t.from_kind = '`+graphstore.KindAsk+`' and t.from_id = `+probeKey(ask+`.id::text`)+` and t.kind = '`+kind+
+||||||| d853902591c6066fe414bd7f2036c97f2a665487
+	return `(select f.to_id from (` + graphstore.CurrentTupleRead(`t.to_kind, t.to_id`, `t.to_id, t.asserted`,
+		`t.from_kind = '`+graphstore.KindAsk+`' and t.from_id = `+ask+`.id::text and t.kind = '`+kind+
+=======
+	return `(select f.to_id from ` + nodeAddress(ask) + ` cross join lateral (` + graphstore.CurrentTupleRead(`t.to_kind, t.to_id`, `t.to_id, t.asserted`,
+		`t.from_kind = '`+graphstore.KindAsk+`' and t.from_id = address.id and t.kind = '`+kind+
+>>>>>>> origin/legion/i19-e812
 			`' and t.to_kind <> '`+graphstore.KindValue+`'`) + `) f where f.asserted limit 1 offset 0)`
 }
 

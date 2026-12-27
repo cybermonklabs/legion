@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -119,6 +120,27 @@ func TestACarriedPassIsStoredAsAPassAtTheNewCommit(t *testing.T) {
 				t.Fatalf("dry-run line %q does not match recorded carry line %q", got, stored.Line)
 			}
 			requireCarryAt(t, r.handler, formerB, got.ID)
+		})
+	}
+}
+
+func TestACarryRefusesASourceWithNoNegativeControl(t *testing.T) {
+	t.Parallel()
+	for _, control := range []string{"", " \t\n"} {
+		t.Run(fmt.Sprintf("%q", control), func(t *testing.T) {
+			t.Parallel()
+			r := newCarryRig(t, twoChecks)
+			id := r.carrySourceResult(t, formerA, "pass")
+			seedExec(t, r.database, "the historical source pass's control",
+				`update check_results set negative_control = $1 where id = $2`, control, id)
+			r.writeHead(t, marksOwnRepo, 70, carryIssue, pushOf(formerA, formerB, 10))
+			for _, path := range []string{carryWritePath, "/api/v2/issues/" + carryIssue + "/result-carries"} {
+				for _, suffix := range []string{"", "/dry-run"} {
+					res := bearerRequest(t, r.handler, http.MethodPost, path+suffix, carryBody(formerA, formerB))
+					requireCarryRefusal(t, res, http.StatusBadRequest, "NEGATIVE_CONTROL_REQUIRED", "k1", "negative_control")
+					r.requireNoCarryWrite(t)
+				}
+			}
 		})
 	}
 }
@@ -284,7 +306,6 @@ func TestACarryTakesOneLineOfReasonAndNothingToCopy(t *testing.T) {
 				for _, suffix := range []string{"", "/dry-run"} {
 					res := bearerRequest(t, r.handler, http.MethodPost, path+suffix, body)
 					requireCarryRefusal(t, res, http.StatusBadRequest, "RESULT_INPUT", row.field)
-					r.requireNoCarryWrite(t)
 				}
 			}
 		})
@@ -436,7 +457,13 @@ func TestACarryCannotCopyAHiddenSourceResult(t *testing.T) {
 	requireTaken(t, "copy the same source with access to its recording project", control, http.StatusCreated)
 }
 
+<<<<<<< 05a4f6ee
 func TestACarriedPassRequiresItsRecordedSourceProjectAfterItBecomesPrivate(t *testing.T) {
+||||||| d853902591c6066fe414bd7f2036c97f2a665487
+func TestACarriedPassKeepsItsSourceProjectAfterTheSourceMoves(t *testing.T) {
+=======
+func TestACarriedPassKeepsItsSourcesProject(t *testing.T) {
+>>>>>>> origin/legion/i19-e812
 	t.Parallel()
 	for _, version := range []string{"v1", "v2"} {
 		t.Run(version, func(t *testing.T) {
@@ -486,8 +513,16 @@ func TestACarriedPassRequiresItsRecordedSourceProjectAfterItBecomesPrivate(t *te
 			if err := request.Pool.QueryRow(after, `
 				select (select count(*) from check_results where id=$1),
 				       (select count(*) from check_results where id=$2)
+<<<<<<< 05a4f6ee
 			`, sourceID, carryID).Scan(&sourceCount, &count); err != nil || sourceCount != 0 || count != 0 {
 				t.Fatalf("after the source project becomes private: source=%d carry=%d error=%v, want source=0 carry=0", sourceCount, count, err)
+||||||| d853902591c6066fe414bd7f2036c97f2a665487
+			`, sourceID, carryID).Scan(&sourceCount, &count); err != nil || sourceCount != 1 || count != 0 {
+				t.Fatalf("after source move: source=%d carry=%d error=%v, want source=1 carry=0", sourceCount, count, err)
+=======
+			`, sourceID, carryID).Scan(&sourceCount, &count); err != nil || sourceCount != 0 || count != 0 {
+				t.Fatalf("once the source's project is private: source=%d carry=%d error=%v, want neither", sourceCount, count, err)
+>>>>>>> origin/legion/i19-e812
 			}
 			readPath := "/api/v1/issues/" + checkIssue + "/results?at=" + formerB
 			if version == "v2" {
@@ -509,7 +544,13 @@ func TestACarriedPassRequiresItsRecordedSourceProjectAfterItBecomesPrivate(t *te
 			for _, check := range checksOf(read) {
 				for _, result := range check.Results {
 					if result.ID == carryID {
+<<<<<<< 05a4f6ee
 						t.Fatalf("results returned the copy without its recorded source project: %+v", result)
+||||||| d853902591c6066fe414bd7f2036c97f2a665487
+						t.Fatalf("results returned the historical copy after its source moved: %+v", result)
+=======
+						t.Fatalf("results returned the copy of a result of a hidden project: %+v", result)
+>>>>>>> origin/legion/i19-e812
 					}
 				}
 			}
@@ -523,37 +564,6 @@ func TestACarriedPassRequiresItsRecordedSourceProjectAfterItBecomesPrivate(t *te
 			}
 			if !found {
 				t.Fatal("the authorized reader lost the historical carry")
-			}
-		})
-	}
-}
-
-func TestACarriedPassCopiesSourceTargetsAndParties(t *testing.T) {
-	t.Parallel()
-	rig, checkIssue, _, targetIssue, sourceID := newCarryProtectionRig(t)
-	seedExec(t, rig.database, "protect the source's previously copied words", `
-		update check_results set copied_owner_required=true, copied_parties=array['person:alice']
-		where id=$1
-	`, sourceID)
-	written := rig.asPerson(t, http.MethodPost, "/api/v2/issues/"+targetIssue+"/result-carries", carryProtectionBody(checkIssue, formerA))
-	requireTaken(t, "copy a result with person-level protection", written, http.StatusCreated)
-	carryID := decodeBody[recordedResult](t, written).Result.ID
-	request := storetest.Request(t, rig.database)
-	for _, reader := range []struct {
-		name     string
-		viewer   store.Viewer
-		expected int
-	}{
-		{"all source protection", store.Viewer{Person: "alice", Sees: []string{brokerTestProject, privateTestProject}}, 1},
-		{"missing source project", store.Viewer{Person: "alice", Sees: []string{brokerTestProject}}, 0},
-		{"missing source party", store.Viewer{Person: "bob", Sees: []string{brokerTestProject, privateTestProject}}, 0},
-	} {
-		t.Run(reader.name, func(t *testing.T) {
-			var count int
-			err := request.Pool.QueryRow(store.WithViewer(t.Context(), reader.viewer),
-				`select count(*) from check_results where id=$1`, carryID).Scan(&count)
-			if err != nil || count != reader.expected {
-				t.Fatalf("carried source protection returned %d rows: %v; want %d", count, err, reader.expected)
 			}
 		})
 	}

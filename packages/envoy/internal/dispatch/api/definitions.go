@@ -250,6 +250,10 @@ func (s *server) createDefinition(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) requireDefinitionSource(ctx context.Context, input defineInput) error {
+	viewer, err := s.requestViewer(ctx)
+	if err != nil || viewerSeesEveryRow(viewer) {
+		return err
+	}
 	askID, document := strings.TrimSpace(input.AskID), strings.TrimSpace(input.Document)
 	if (askID == "") == (document == "") {
 		return nil
@@ -268,7 +272,7 @@ func (s *server) requireDefinitionSource(ctx context.Context, input defineInput)
 	if _, err := uuid.Parse(document); err != nil {
 		return nil
 	}
-	err := s.deps.Store.Pool.QueryRow(ctx, `select true from artifacts where id = $1::uuid`, document).Scan(&held)
+	err = s.deps.Store.Pool.QueryRow(ctx, `select true from artifacts where id = $1::uuid`, document).Scan(&held)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return errorf(apicode.ArtifactNotFound, "artifact not found")
 	}

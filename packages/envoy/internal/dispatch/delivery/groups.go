@@ -101,6 +101,7 @@ func ListSessionGroups(ctx context.Context, q store.Queryer) ([]SessionGroup, er
 		if err != nil {
 			return err
 		}
+<<<<<<< 05a4f6ee
 		defer rows.Close()
 		for rows.Next() {
 			group, err := scanSessionGroup(rows)
@@ -110,6 +111,71 @@ func ListSessionGroups(ctx context.Context, q store.Queryer) ([]SessionGroup, er
 			groups = append(groups, group)
 		}
 		return rows.Err()
+||||||| d853902591c6066fe414bd7f2036c97f2a665487
+		groups = append(groups, group)
+	}
+	return groups, rows.Err()
+}
+
+const sessionGroupByID = `select ` + sessionGroupColumns + ` ` + sessionGroupFrom + ` where g.id = $1::uuid group by g.id`
+
+func getSessionGroup(ctx context.Context, q store.Queryer, id string) (SessionGroup, error) {
+	group, err := scanSessionGroup(q.QueryRow(ctx, sessionGroupByID, id))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return SessionGroup{}, ErrSessionGroupNotFound
+	}
+	return group, err
+}
+
+func lockSessionGroups(ctx context.Context, tx pgx.Tx) error {
+	if _, err := tx.Exec(ctx, `select pg_advisory_xact_lock(hashtext('delivery-session-groups'))`); err != nil {
+		return fmt.Errorf("lock session groups: %w", err)
+	}
+	return nil
+}
+
+func writeSessionGroup(ctx context.Context, tx pgx.Tx, id string, queue func(*pgx.Batch)) (SessionGroup, error) {
+	batch := &pgx.Batch{}
+	queueLockChanges(batch)
+	queue(batch)
+	var group SessionGroup
+	batch.Queue(sessionGroupByID, id).QueryRow(func(row pgx.Row) error {
+		var err error
+		group, err = scanSessionGroup(row)
+		return err
+=======
+		groups = append(groups, group)
+	}
+	return groups, rows.Err()
+}
+
+const sessionGroupByID = `select ` + sessionGroupColumns + ` ` + sessionGroupFrom + ` where g.id = $1::uuid group by g.id`
+
+func getSessionGroup(ctx context.Context, q store.Queryer, id string) (SessionGroup, error) {
+	group, err := scanSessionGroup(q.QueryRow(ctx, sessionGroupByID, id))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return SessionGroup{}, ErrSessionGroupNotFound
+	}
+	return group, err
+}
+
+func lockSessionGroups(ctx context.Context, tx pgx.Tx) error {
+	if err := store.ExecLockWait(ctx, tx, `select pg_advisory_xact_lock(hashtext('delivery-session-groups'))`); err != nil {
+		return fmt.Errorf("lock session groups: %w", err)
+	}
+	return nil
+}
+
+func writeSessionGroup(ctx context.Context, tx pgx.Tx, id string, queue func(*pgx.Batch)) (SessionGroup, error) {
+	batch := &pgx.Batch{}
+	queueLockChanges(batch)
+	queue(batch)
+	var group SessionGroup
+	batch.Queue(sessionGroupByID, id).QueryRow(func(row pgx.Row) error {
+		var err error
+		group, err = scanSessionGroup(row)
+		return err
+>>>>>>> origin/legion/i19-e812
 	})
 	return groups, err
 }

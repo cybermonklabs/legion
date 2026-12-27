@@ -105,7 +105,13 @@ func TestShortCardWithdrawsMidAnswerAnItemItsModelWasGivenAndItsReaderLost(t *te
 			t.Fatal(err)
 		}
 		c := card{item: item, title: "title-of-" + kind + "-" + id, run: asked.ID}
+<<<<<<< 05a4f6ee
 		if _, err := f.served.goingBodies(c.run, caller)(store.WithSystemWork(ctx), []going.Hit{{Kind: kind, ID: id, Title: c.title}}); err != nil {
+||||||| d853902591c6066fe414bd7f2036c97f2a665487
+		if _, err := f.served.goingBodies(c.run)(store.WithSystemWork(ctx), []going.Hit{{Kind: kind, ID: id, Title: c.title}}); err != nil {
+=======
+		if _, err := f.served.goingBodies(c.run, model.Actor{Kind: "user", ID: "bob"})(store.WithSystemWork(ctx), []going.Hit{{Kind: kind, ID: id, Title: c.title}}); err != nil {
+>>>>>>> origin/legion/i19-e812
 			t.Fatalf("give %s to the model of run %s: %v", item, c.run, err)
 		}
 		if _, err := appendGoingEvent(ctx, f.database.Pool, c.run, going.Text(opening)); err != nil {

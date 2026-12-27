@@ -1528,6 +1528,14 @@ func TestRetirementReachesEachWholeTextRowThroughItsPrimaryKey(t *testing.T) {
 		ownerPrefix  string
 		retires      bool
 	}
+	// In a table of few pages a bitmap of one kind reads every page whichever index makes it, so the plan of the walk
+	// says nothing there.
+	if _, err := database.Pool.Exec(ctx, `
+		insert into embeddings (kind, id, text_snapshot, content_hash)
+		select 'issue', 'OTHER-' || n, 'the whole text', md5('other' || n::text) from generate_series(1, 2000) n
+	`); err != nil {
+		t.Fatalf("seed the rows of another kind: %v", err)
+	}
 	for _, owner := range wholeTextOwners {
 		t.Run(owner.kind, func(t *testing.T) {
 			exec := func(statement string, args ...any) {

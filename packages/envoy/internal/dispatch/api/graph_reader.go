@@ -168,12 +168,13 @@ func snapshotViewerOf(ctx context.Context, q store.Queryer) (context.Context, mo
 	if err != nil {
 		return ctx, model.Viewer{}, err
 	}
-	fresh := &lazyViewer{caller: lazy.caller, viewer: read}
+	fresh := &lazyViewer{caller: lazy.caller, viewer: read, latest: lazy.latest}
 	if transaction && boundary == nil {
 		if err := store.SetViewer(ctx, tx, storeViewerOf(fresh.viewer)); err != nil {
 			return ctx, model.Viewer{}, err
 		}
 	}
+	fresh.recordLatest()
 	return withReadViewer(ctx, fresh), read, nil
 }
 
@@ -189,6 +190,9 @@ type lazyViewer struct {
 	err      error
 	hold     atomic.Pointer[model.Viewer]
 	listed   atomic.Pointer[string]
+	// latest is the viewer of the last snapshot that the request opened. Each viewer that the request resolves for its
+	// own caller shares it. A held viewer, and one of another caller, has none.
+	latest *atomic.Pointer[model.Viewer]
 
 	prepared, preparedHold atomic.Pointer[store.PreparedViewer]
 }
@@ -198,6 +202,42 @@ func storeViewerOf(viewer model.Viewer) store.Viewer {
 		Sees: viewer.Sees, EveryProject: viewer.EveryProject, Person: viewer.Person, Session: viewer.Session,
 		HeldTo: viewer.HeldTo, Open: viewer.Open,
 	}
+}
+
+func (v *lazyViewer) recordLatest() {
+	if v.latest != nil {
+		v.latest.Store(&v.viewer)
+	}
+}
+
+// hidesNothing reports whether the finished answer can hold nothing that its reader may not see.
+func (v *lazyViewer) hidesNothing() bool {
+	if v.latest != nil {
+		if latest := v.latest.Load(); latest != nil {
+			return viewerSeesEveryRow(*latest)
+		}
+	}
+	return v.read.Load() && v.err == nil && viewerSeesEveryRow(v.viewer)
+}
+
+// withAnswerViewer gives ctx the viewer that judges the finished answer. Where the request opened a snapshot, that is the
+// viewer of the last one and not the gate's, since the rows came from there: a session of a project that the caller lost
+// since the gate stays hidden, and one of a project that they gained may appear. The project that the gate listed for a
+// write stays.
+func withAnswerViewer(ctx context.Context) context.Context {
+	gate, carried := ctx.Value(requestViewerKey{}).(*lazyViewer)
+	if !carried || gate.latest == nil {
+		return ctx
+	}
+	latest := gate.latest.Load()
+	if latest == nil {
+		return ctx
+	}
+	judge := &lazyViewer{caller: gate.caller, viewer: *latest}
+	if listed := gate.listed.Load(); listed != nil {
+		holdListed(judge, judge.viewer, *listed)
+	}
+	return withReadViewer(ctx, judge)
 }
 
 func (v *lazyViewer) forStore() (*store.PreparedViewer, error) {
@@ -240,11 +280,22 @@ func withRequestViewer(ctx context.Context, caller model.Actor) context.Context 
 		}
 		return withReadViewer(ctx, &lazyViewer{caller: caller, err: errViewerCallerMismatch})
 	}
-	return context.WithValue(ctx, requestViewerKey{}, &lazyViewer{caller: caller})
+	return context.WithValue(ctx, requestViewerKey{}, &lazyViewer{caller: caller, latest: new(atomic.Pointer[model.Viewer])})
 }
 
 func withHeldViewer(ctx context.Context, viewer model.Viewer) context.Context {
 	return withReadViewer(ctx, &lazyViewer{viewer: viewer, held: true})
+}
+
+// withWriteViewer gives ctx the viewer that a write's own transaction runs under (prepareForStore),
+// for what the write reads before that transaction and compares inside it.
+func withWriteViewer(ctx context.Context) context.Context {
+	if lazy, carried := ctx.Value(requestViewerKey{}).(*lazyViewer); carried {
+		if hold := lazy.hold.Load(); hold != nil {
+			return withReadViewer(ctx, &lazyViewer{caller: lazy.caller, viewer: *hold, held: true})
+		}
+	}
+	return ctx
 }
 
 func withReadViewer(ctx context.Context, held *lazyViewer) context.Context {
@@ -325,7 +376,8 @@ func (s *server) transactionViewer(ctx context.Context, tx pgx.Tx, options pgx.T
 			}
 		}
 	}
-	fresh := &lazyViewer{caller: lazy.caller, viewer: read, held: lazy.held, snapshot: true}
+	fresh := &lazyViewer{caller: lazy.caller, viewer: read, held: lazy.held, snapshot: true, latest: lazy.latest}
+	fresh.recordLatest()
 	prepared, err := fresh.forStore()
 	return withReadViewer(ctx, fresh), prepared, err
 }

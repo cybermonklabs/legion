@@ -12,8 +12,13 @@ import (
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodPost, Pattern: "/deploys", Auth: authAny, Versions: onlyV2,
+<<<<<<< 05a4f6ee
 		Sight:      sightOpenOnly,
 		OwnerRules: []store.OwnerRule{store.OwnerReadsRepositoryReferences},
+||||||| d853902591c6066fe414bd7f2036c97f2a665487
+=======
+		Sight: sightOpenOnly,
+>>>>>>> origin/legion/i19-e812
 		Description: "Record a program's deployed build: repo is the " +
 			"owner/repo the program is built from, program 1 to 64 lowercase letters, digits or hyphens, commit the " +
 			"build's commit, " + commitid.Words + ", and deployed_at no more than five minutes ahead (the " +
@@ -37,9 +42,16 @@ var _ = declareRow(func(s *server) routeRow {
 			Status: http.StatusCreated, Response: displaymodel.Deploy{},
 			Also: []routeAnswer{{Status: http.StatusOK, Body: displaymodel.Deploy{}}},
 		},
+<<<<<<< 05a4f6ee
 		Scope:                 scopeDeployment,
 		DeploysScope:          true,
 		AuthorizeStoredAnswer: s.authorizeStoredDeployV2,
+||||||| d853902591c6066fe414bd7f2036c97f2a665487
+		Scope: scopeDeployment,
+=======
+		Scope:        scopeDeployment,
+		DeploysScope: true,
+>>>>>>> origin/legion/i19-e812
 		Refusals: []apicode.Refusal{
 			undeclaredKeyRefusal,
 			{Condition: apicode.DeployInputInvalid, Code: apicode.DeployInput},
