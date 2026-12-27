@@ -1,5 +1,6 @@
 load("//bazel/go:coverage_binary.bzl", "go_coverage_test_binary")  # keep
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
+load("//bazel/go:module_seed.bzl", "go_module_seed")  # keep
 load("//bazel/go:srcs.bzl", "go_srcs")  # keep
 load("//bazel/go:workspace_sources.bzl", "workspace_sources")  # keep
 
@@ -760,6 +761,19 @@ go_srcs(
     ],
 )
 
+go_module_seed(
+    name = "counted_walk_seed",
+    testonly = True,
+    flags = [
+        "-trimpath",
+        "-vet=off",
+        "-covermode=atomic",
+        "-coverpkg=" + ",".join([package for package in COUNTED_WALK_PACKAGES if "." not in package]),
+    ],
+    module = "packages/envoy",
+    deps = [":api"],
+)
+
 go_coverage_test_binary(
     name = "api_counted_walk_binary",
     testonly = True,
@@ -770,6 +784,7 @@ go_coverage_test_binary(
     ],
     coverpkg = COUNTED_WALK_PACKAGES,
     memory = 8500,
+    seed = ":counted_walk_seed",
 )
 
 # keep
