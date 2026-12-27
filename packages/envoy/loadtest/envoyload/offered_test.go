@@ -5,9 +5,14 @@ import (
 	"encoding/json"
 	"math"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
+
+	natsserver "github.com/nats-io/nats-server/v2/server"
+	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -282,6 +287,177 @@ func TestOfferedSchemaKeepsGitHubArrivalMinuteOptional(t *testing.T) {
 			delete(value, row.omit)
 			if err := schema.Validate(value); (err == nil) != row.valid {
 				t.Errorf("offered schema validation = %v, want valid %t", err, row.valid)
+			}
+		})
+	}
+}
+
+func TestObservedUndecodableRoleFrameIsTrackedAsRoleNotSession(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	srv, err := natsserver.NewServer(&natsserver.Options{
+		Host: "127.0.0.1", Port: -1, JetStream: true, StoreDir: t.TempDir(), NoSigs: true, NoLog: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	go srv.Start()
+	defer srv.Shutdown()
+	if !srv.ReadyForConnections(10 * time.Second) {
+		t.Fatal("nats server not ready")
+	}
+	conn, err := nats.Connect(srv.ClientURL())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	js, err := jetstream.New(conn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := js.CreateStream(ctx, jetstream.StreamConfig{Name: bus.Stream, Subjects: []string{"notifications.>"}, FirstSeq: 19043}); err != nil {
+		t.Fatal(err)
+	}
+	tracker := NewOfferedTracker()
+	if err := tracker.ObserveStream(ctx, js, bus.Stream); err != nil {
+		t.Fatal(err)
+	}
+	const (
+		role      = "load-role-0"
+		holder    = "load-session-00000000"
+		other     = "load-session-00000001"
+		mark      = "envoyload-drive-1798361356324571529"
+		copyKey   = "agent.takeover.e9d8e7a718b55aa6c0a7fce51178dfb8"
+		copyMsgID = "envoyload-drive-1798361356324571529:notifications.envoy.kept.role.load-role-0:frame:19043"
+	)
+	ledger := NewRecipientLedger()
+	ledger.PutSession(SessionRecord{SessionID: other, State: SessionLive, ValidRow: true})
+	ledger.PutSession(SessionRecord{SessionID: holder, State: SessionLive, ValidRow: true})
+	ledger.PutRole(RoleRecord{Role: "other-role", HolderSessionID: other})
+	ledger.PutRole(RoleRecord{Role: role, HolderSessionID: holder, KeptCopy: true})
+	frame, err := undecodableRoleFrame(role, 1798361356324571529)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := js.Publish(ctx, contracts.LegacyAgentSubject(other), frame); err != nil {
+		t.Fatal(err)
+	}
+	if err := tracker.DrainTo(ctx, 19043); err != nil {
+		t.Fatal(err)
+	}
+	original := tracker.Stored()
+	if len(original) != 1 {
+		t.Fatalf("original stores = %+v, want only sequence 19043", original)
+	}
+	if got := ledger.EligibleRecipients(original[0]); !slices.Equal(got.Recipients, []Recipient{{Kind: RecipientRole, ID: holder}}) || got.ByKind[RecipientSession] != 0 {
+		t.Errorf("original on another role holder's subject eligible = %+v, want only role/%s", got, holder)
+	}
+	var missing []LostDelivery
+	gotMissing := (DeliveryAccounting{OnLost: func(d LostDelivery) { missing = append(missing, d) }}).
+		CountStorageToReceipt(original, ledger, nil, nil)
+	wantMissing := []LostDelivery{{SessionID: holder, StreamSeq: 19043, Subject: contracts.LegacyAgentSubject(other), StoredAt: original[0].StoredAt}}
+	if gotMissing.Stored != 1 || gotMissing.Eligible != 1 || gotMissing.Lost != 1 || !slices.Equal(missing, wantMissing) {
+		t.Errorf("original without any copy = %+v, lost = %+v; want its obligation at 19043 lost to %s", gotMissing, missing, holder)
+	}
+	kept := contracts.Envelope{Topic: contracts.RoleTopicPrefix + role, Source: "envoyload", SourceEventID: mark, DedupeKey: copyKey}
+	publish := func(subject string, item contracts.Envelope, header nats.Header, sequence uint64) {
+		t.Helper()
+		data, err := json.Marshal(item)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ack, err := js.PublishMsg(ctx, &nats.Msg{Subject: subject, Header: header, Data: data})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if ack.Sequence != sequence {
+			t.Fatalf("stored sequence = %d, want %d", ack.Sequence, sequence)
+		}
+		if err := tracker.DrainTo(ctx, sequence); err != nil {
+			t.Fatal(err)
+		}
+	}
+	keptAt := original[0].StoredAt.UnixMilli()
+	since := strconv.FormatInt(keptAt, 10)
+	publish(bus.KeptRoleSubject(role), kept, nats.Header{nats.MsgIdHdr: {copyMsgID}, bus.KeptSinceHeader: {since}}, 19044)
+	if got := (DeliveryAccounting{}).CountStorageToReceipt(tracker.Stored(), ledger, nil, nil); got.Stored != 2 || got.Eligible != 1 || got.Delivered != 0 || got.Lost != 1 {
+		t.Errorf("kept storage without a holder receipt = %+v, want Stored=2 Eligible=1 Delivered=0 Lost=1", got)
+	}
+	unrelated := kept
+	unrelated.DedupeKey = "envoy.role.forward.agent.takeover.unrelated"
+	publish(contracts.LegacyAgentSubject(holder), unrelated, nil, 19045)
+	forward := kept
+	forward.DedupeKey = "envoy.role.forward.agent.takeover.e9d8e7a718b55aa6c0a7fce51178dfb8"
+	forward.KeptAt = &keptAt
+	publish(contracts.LegacyAgentSubject(holder), forward, nats.Header{nats.MsgIdHdr: {"envoy.caller.envoy.role.forward.agent.takeover.e9d8e7a718b55aa6c0a7fce51178dfb8:" + contracts.LegacyAgentSubject(holder)}, bus.KeptSinceHeader: {since}}, 19046)
+	stored := tracker.Stored()
+	if len(stored) != 4 || stored[0].RecipientKind != RecipientRole || stored[3].EventID != "" {
+		t.Fatalf("observed original/kept/unrelated/forward = %+v, want four stores with a role original and empty forward event_id", stored)
+	}
+	at := stored[3].StoredAt.Add(5 * time.Millisecond)
+	for _, row := range []struct {
+		name       string
+		stored     []StoredMessage
+		frames     []FrameTranscript
+		absent     map[string]bool
+		want       StorageToReceiptSummary
+		wantLost   []uint64
+		latencyMin time.Duration
+	}{
+		{
+			name: "all stores without receipts remain losses", stored: stored,
+			want: StorageToReceiptSummary{Stored: 4, Eligible: 3, Lost: 3}, wantLost: []uint64{19043, 19045, 19046},
+		},
+		{
+			name: "an unrelated holder receipt with the same empty event ID does not pay the original", stored: stored,
+			frames: []FrameTranscript{{SessionID: holder, StreamSeq: 19045, ReceivedAt: at}},
+			want:   StorageToReceiptSummary{Stored: 4, Eligible: 3, Delivered: 1, Lost: 2}, wantLost: []uint64{19043, 19046},
+		},
+		{
+			name: "another role holder's receipts do not pay the original", stored: stored,
+			frames: []FrameTranscript{{SessionID: other, StreamSeq: 19043, ReceivedAt: at}, {SessionID: other, StreamSeq: 19046, ReceivedAt: at}},
+			want:   StorageToReceiptSummary{Stored: 4, Eligible: 3, Lost: 3}, wantLost: []uint64{19043, 19045, 19046},
+		},
+		{
+			name: "the holder's actual forward receipt pays the original and forward", stored: stored,
+			frames: []FrameTranscript{{SessionID: holder, StreamSeq: 19046, ReceivedAt: at}},
+			want:   StorageToReceiptSummary{Stored: 4, Eligible: 3, Delivered: 2, Lost: 1}, wantLost: []uint64{19045},
+		},
+		{
+			name: "a duplicate forward receipt preserves both stored obligations", stored: stored,
+			frames: []FrameTranscript{{SessionID: holder, StreamSeq: 19046, ReceivedAt: at}, {SessionID: holder, StreamSeq: 19046, ReceivedAt: at.Add(time.Millisecond)}},
+			want:   StorageToReceiptSummary{Stored: 4, Eligible: 3, Delivered: 2, DeliveredTwice: 2, Lost: 1}, wantLost: []uint64{19045},
+		},
+		{
+			name: "a forward outside the original's measurement window still proves receipt", stored: stored[:1],
+			frames: []FrameTranscript{{SessionID: holder, StreamSeq: 19046, ReceivedAt: at}},
+			want:   StorageToReceiptSummary{Stored: 1, Eligible: 1, Delivered: 1}, latencyMin: at.Sub(stored[0].StoredAt),
+		},
+		{
+			name: "an intentionally absent holder keeps the original obligation", stored: stored[:1],
+			absent: map[string]bool{holder: true},
+			want:   StorageToReceiptSummary{Stored: 1, Eligible: 1, Absent: 1},
+		},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			var lost []uint64
+			got := (DeliveryAccounting{OnLost: func(d LostDelivery) {
+				if d.SessionID != holder {
+					t.Errorf("lost recipient = %s, want %s", d.SessionID, holder)
+				}
+				lost = append(lost, d.StreamSeq)
+			}}).CountStorageToReceipt(row.stored, ledger, row.frames, row.absent)
+			latency := got.StorageToReceipt
+			got.StorageToReceipt = LatencySummary{}
+			if got != row.want || !slices.Equal(lost, row.wantLost) {
+				t.Errorf("accounting = %+v, lost = %v; want %+v, lost = %v", got, lost, row.want, row.wantLost)
+			}
+			if got.Delivered+got.Lost+got.Absent != got.Eligible {
+				t.Errorf("recipient conservation failed: %+v", got)
+			}
+			if row.latencyMin > 0 && (latency.Count != 1 || latency.MaxMS == nil || *latency.MaxMS != float64(row.latencyMin)/float64(time.Millisecond)) {
+				t.Errorf("original storage to forwarded receipt = %s, want one sample of %s", latencyText(latency), row.latencyMin)
 			}
 		})
 	}

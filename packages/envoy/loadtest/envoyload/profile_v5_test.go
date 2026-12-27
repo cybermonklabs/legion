@@ -138,6 +138,54 @@ func TestPeakConstructionExecutesCausesInsteadOfPublishingTheirEffectsTwice(t *t
 	}
 }
 
+func TestPeakKeepWindowKeepsHolderFreeThroughCompletionLimit(t *testing.T) {
+	t.Parallel()
+	profiles := committedTestProfiles(t)
+	for _, scale := range []string{"1", "10"} {
+		t.Run("scale_"+scale, func(t *testing.T) {
+			t.Parallel()
+			ramp, steady := time.Minute, 5*time.Minute
+			schedule, err := buildRampedSchedule(resolveTestProfile(t, profiles, scale, nil), 20261201, ramp, steady)
+			if err != nil {
+				t.Fatal(err)
+			}
+			keeps := schedule.resolved.profile.keeps
+			if len(keeps) == 0 {
+				t.Fatal("expected at least one scheduled keep")
+			}
+			byHolder := map[int][]peakKeep{}
+			for _, keep := range keeps {
+				if got := keep.completedBy - keep.at; got != 3500*time.Millisecond {
+					t.Fatalf("keep for role %d completedBy-at = %v, want 3.5s", keep.role, got)
+				}
+				if (keep.at-ramp)/time.Minute != (keep.completedBy-ramp)/time.Minute || keep.completedBy >= schedule.Duration {
+					t.Fatalf("keep for role %d leaves its measured minute: at=%v completedBy=%v duration=%v", keep.role, keep.at, keep.completedBy, schedule.Duration)
+				}
+				for _, prior := range byHolder[keep.holder] {
+					if prior.exchangeAt <= keep.completedBy && keep.exchangeAt <= prior.completedBy {
+						t.Fatalf("holder %d has overlapping keeps %+v and %+v", keep.holder, prior, keep)
+					}
+				}
+				byHolder[keep.holder] = append(byHolder[keep.holder], keep)
+			}
+			for _, reg := range schedule.Registrations {
+				for _, keep := range byHolder[reg.Session] {
+					if reg.At >= keep.exchangeAt && reg.At <= keep.completedBy {
+						t.Fatalf("holder %d has registration at %v inside keep window [%v, %v]", reg.Session, reg.At, keep.exchangeAt, keep.completedBy)
+					}
+				}
+			}
+			for _, churn := range schedule.Churn {
+				for _, keep := range byHolder[churn.Session] {
+					if churn.At >= keep.exchangeAt && churn.At <= keep.completedBy {
+						t.Fatalf("holder %d has churn at %v inside keep window [%v, %v]", churn.Session, churn.At, keep.exchangeAt, keep.completedBy)
+					}
+				}
+			}
+		})
+	}
+}
+
 func TestEveryCommittedRunHasAFeasibleSchedule(t *testing.T) {
 	profiles := committedTestProfiles(t)
 	type window struct {

@@ -118,6 +118,10 @@ GROUPS = [
         "TestGCSAttemptStoreBoundsTransientRetries",
         "TestGCSAttemptStoreStopsPermanentErrorsAndCancellation",
     ],
+    [
+        "TestKeptClaimAllowsLateCompletionInsideTheScheduleLimitAndRefusesPastIt",
+        "TestPauseConsumerWaitsUntilTheConsumerLeaderAppliesThePause",
+    ],
 ]
 
 POSTGRES_GROUPS = [

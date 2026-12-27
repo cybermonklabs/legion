@@ -106,6 +106,15 @@ func TestDropFaultReconcilesLogsWithoutChangingIndependentLoss(t *testing.T) {
 			c.Counts.Lost++
 			c.Counts.Delivered--
 		}, false, 1},
+		{"a holder receipt through a linked role forward is delivered", func(c *faultCut, _ *[]StoredDiscard) {
+			c.Stored[2].Role = "reviewer"
+			c.Stored[2].RoleForwards = &RoleFrameForward{SessionID: "s0", StreamSeq: 101}
+			for i := range c.Frames {
+				if c.Frames[i].StreamSeq == 3 {
+					c.Frames[i].StreamSeq = 101
+				}
+			}
+		}, false, 1},
 		{"late receipt invalidates selected loss", func(c *faultCut, _ *[]StoredDiscard) {
 			c.Frames = append(c.Frames, FrameTranscript{SessionID: "s0", StreamID: "stream-a", StreamSeq: 2, Subject: c.Lost[0].Subject, StoredAt: c.Lost[0].StoredAt, ReceivedAt: c.WorkloadStoppedAt.Add(time.Second)})
 		}, true, 0},

@@ -68,17 +68,25 @@ type DriveRole struct {
 
 // InterestDriveHooks are the steps of interest_registration on one session of its own. Claim gives
 // that session a role of its own, and ClaimRevision reads the claim's revision. Record reads the
-// session's interest record and Keys the interest store's keys that the drive caused. SecondCopy
-// reads the session's topics from another listener than the one that registered them.
+// registration's size and layout; RowAfterDeregister reads the stored row after removal and collection.
+// Keys reads the interest-store keys that the drive caused, and SecondCopy reads its topics from another listener.
 type InterestDriveHooks struct {
-	Register       func(ctx context.Context, topics, totalBytes int) (DriveAnswer, error)
-	Claim          func(ctx context.Context) error
-	ClaimRevision  func(ctx context.Context) (uint64, error)
-	Heartbeat      func(ctx context.Context) (DriveAnswer, error)
-	RemoveInterest func(ctx context.Context) (DriveAnswer, error)
-	Record         func(ctx context.Context) (InterestRecordRead, error)
-	Keys           func(ctx context.Context) ([]string, error)
-	SecondCopy     func(ctx context.Context) (InterestCopyRead, error)
+	Register           func(ctx context.Context, topics, totalBytes int) (DriveAnswer, error)
+	Claim              func(ctx context.Context) error
+	ClaimRevision      func(ctx context.Context) (uint64, error)
+	Heartbeat          func(ctx context.Context) (DriveAnswer, error)
+	RemoveInterest     func(ctx context.Context) (DriveAnswer, error)
+	Record             func(ctx context.Context) (InterestRecordRead, error)
+	RowAfterDeregister func(ctx context.Context) (InterestRowRead, error)
+	Keys               func(ctx context.Context) ([]string, error)
+	SecondCopy         func(ctx context.Context) (InterestCopyRead, error)
+}
+
+// InterestRowRead is the read interest_record_after_deregister: whether the session's own key
+// stood in the interest store after removal and collection, and how many topics its stored row held.
+type InterestRowRead struct {
+	Found  bool `json:"found"`
+	Topics int  `json:"topics"`
 }
 
 // InterestRecordRead is the read interest_record: how many topics the drive registered and the
@@ -451,8 +459,8 @@ func (d *driveRun) interestRegistration(ctx context.Context) error {
 		return err
 	}
 	h := d.hooks.Interest
-	if h.Register == nil || h.Claim == nil || h.ClaimRevision == nil || h.Heartbeat == nil || h.RemoveInterest == nil || h.Record == nil || h.Keys == nil || h.SecondCopy == nil {
-		return errors.New("interest_registration: the run supplies no registration, role claim, heartbeat, interest removal, record, interest-key or second listener's read")
+	if h.Register == nil || h.Claim == nil || h.ClaimRevision == nil || h.Heartbeat == nil || h.RemoveInterest == nil || h.Record == nil || h.RowAfterDeregister == nil || h.Keys == nil || h.SecondCopy == nil {
+		return errors.New("interest_registration: the run supplies no registration, role claim, heartbeat, interest removal, record, post-removal row, interest-key or second listener's read")
 	}
 	d.own = func(l DriveLogLine) bool { _, ok := l.Attrs[reaperChunksAttr]; return ok }
 	answers := []DriveAnswer{}
@@ -530,6 +538,11 @@ func (d *driveRun) interestCollected(ctx context.Context) error {
 		if !slices.ContainsFunc(keys, kvchunk.IsChunkKey) || !d.e.now().Before(deadline) {
 			d.read("log", match)
 			d.read("interest_keys_after_deregister", nonNilSlice(keys))
+			row, err := d.hooks.Interest.RowAfterDeregister(ctx)
+			if err != nil {
+				return fmt.Errorf("interest_registration: read the interest row after deregistration: %w", err)
+			}
+			d.read("interest_record_after_deregister", row)
 			return nil
 		}
 	}

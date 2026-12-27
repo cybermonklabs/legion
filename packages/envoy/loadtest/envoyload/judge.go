@@ -3578,8 +3578,28 @@ func registrationIssues(at string, d jvDrive) []string {
 	if second.Topics == 0 || second.Topics != record.Topics || second.Missing != 0 {
 		issues.addf("%s's second listener %q answered %d of the session's %d topics", at, second.Listener, second.Topics, record.Topics)
 	}
-	if len(left) > 0 {
-		issues.addf("%s's deregistration left interest keys behind: %v", at, left)
+	var unexpected []string
+	sessionLeft := false
+	for _, key := range left {
+		if key == driveInterestSession {
+			sessionLeft = true
+			continue
+		}
+		unexpected = append(unexpected, key)
+	}
+	if len(unexpected) > 0 {
+		issues.addf("%s's deregistration left interest keys behind: %v", at, unexpected)
+	}
+	if sessionLeft {
+		if _, ok := driveRead(d, "interest_record_after_deregister"); !ok {
+			issues.addf("%s's deregistration left %s behind with no read of its record", at, driveInterestSession)
+		} else if after, err := driveReadAs[InterestRowRead](d, "interest_record_after_deregister"); err != nil {
+			issues.addf("%s holds a read of another form: %v", at, err)
+		} else if !after.Found {
+			issues.addf("%s's deregistration left %s behind, but its record read did not find it", at, driveInterestSession)
+		} else if after.Topics != 0 {
+			issues.addf("%s's deregistration left %s with %d topics, want 0", at, driveInterestSession, after.Topics)
+		}
 	}
 	return issues
 }

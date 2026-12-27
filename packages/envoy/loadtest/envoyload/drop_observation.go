@@ -177,6 +177,13 @@ func reconcileStoredDiscards(cut faultCut, records []StoredDiscard) (DropReconci
 			received[storedDeliveryKey{f.SessionID, f.StreamSeq}] = true
 		}
 	}
+	for _, m := range cut.Stored {
+		for forward := m.RoleForwards; forward != nil; forward = forward.Previous {
+			if received[storedDeliveryKey{forward.SessionID, forward.StreamSeq}] {
+				received[storedDeliveryKey{forward.SessionID, m.StreamSeq}] = true
+			}
+		}
+	}
 	delivered := 0
 	for key := range eligible {
 		_, countedLost := lost[key]

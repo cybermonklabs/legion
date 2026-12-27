@@ -482,7 +482,7 @@ func (b *peakBuilder) prepareKeeps(count int, ramp, steady time.Duration) error 
 			}
 			at = latest + 3*time.Second
 		}
-		keep.at, keep.exchangeAt, keep.claimAt, keep.completedBy = ramp+at, ramp+at+990*time.Millisecond, ramp+at+time.Second, ramp+at+1500*time.Millisecond
+		keep.at, keep.exchangeAt, keep.claimAt, keep.completedBy = ramp+at, ramp+at+990*time.Millisecond, ramp+at+time.Second, ramp+at+3500*time.Millisecond
 		if keep.completedBy >= ramp+steady || at/time.Minute != (keep.completedBy-ramp)/time.Minute {
 			return errors.New("physical schedule: keep completion leaves its measured minute")
 		}
@@ -1001,6 +1001,18 @@ func (b *peakBuilder) prepareRegistrations(steady time.Duration) error {
 	for _, session := range b.s.Sessions {
 		minimum = min(minimum, session.Topics)
 	}
+	busyByHolder := map[int][]peakKeep{}
+	for _, keep := range b.p.keeps {
+		busyByHolder[keep.holder] = append(busyByHolder[keep.holder], keep)
+	}
+	holderBusy := func(id int, at time.Duration) bool {
+		for _, keep := range busyByHolder[id] {
+			if at >= keep.exchangeAt && at <= keep.completedBy {
+				return true
+			}
+		}
+		return false
+	}
 	for i, count := range counts {
 		topics := peakNear(b.axes.TopicsPerSession.Value[i].Topics)
 		count *= b.unit
@@ -1022,7 +1034,17 @@ func (b *peakBuilder) prepareRegistrations(steady time.Duration) error {
 		ids = peakSpread(ids)
 		for j := range count {
 			at := b.p.ramp + time.Duration(float64(steady)*float64(2*j+1)/float64(2*count))
-			id := ids[j%len(ids)]
+			id, found := -1, false
+			for shift := range len(ids) {
+				candidate := ids[(j+shift)%len(ids)]
+				if !holderBusy(candidate, at) {
+					id, found = candidate, true
+					break
+				}
+			}
+			if !found {
+				return fmt.Errorf("physical schedule: no free session in %d-topic bucket at %v outside kept-role completion windows", topics, at)
+			}
 			b.s.Registrations = append(b.s.Registrations, ProfileRegistration{At: at, Session: id, Topics: topics})
 			b.s.resolved.registrationTopics = append(b.s.resolved.registrationTopics, b.topicsAt(id, at))
 		}

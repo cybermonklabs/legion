@@ -1282,6 +1282,15 @@ func TestTheJudgeReadsEachCheckFromItsRecord(t *testing.T) {
 				t.Fatalf("the reading proxy control forgives another missing drive\n%s", verdictText(r))
 			}
 		})
+		t.Run("an empty session row left behind after deregistration passes", func(t *testing.T) {
+			m := base()
+			interest(m, "interest_keys_after_deregister")["value"] = jlist("load-drive-interest")
+			record(m, "interest_registration")["reads"] = append(record(m, "interest_registration")["reads"].([]any),
+				jobj{"name": "interest_record_after_deregister", "at": jt(time.Minute), "value": jobj{"found": true, "topics": 0}, "object": nil})
+			if r := judgeOK(t, sideAJudges(), "h-v-drive-events", m, JudgeOptions{}); !r.Passed || statusOf(r, "drives.registration") != ClausePass {
+				t.Fatalf("an empty session row left behind reads %s (%s)\n%s", r.Status, r.Error, verdictText(r))
+			}
+		})
 		checkJudgeRows(t, sideAJudges(), "h-v-drive-events", base, JudgeOptions{}, []judgeRow{
 			{"no interest key", fails("drives.registration"), func(m jobj) { interest(m, "interest_keys_after_register")["value"] = []any{} }},
 			{"a chunk the registration did not store", fails("drives.registration"), func(m jobj) {
@@ -1303,6 +1312,19 @@ func TestTheJudgeReadsEachCheckFromItsRecord(t *testing.T) {
 			}},
 			{"a chunk key left behind", fails("drives.registration"), func(m jobj) {
 				interest(m, "interest_keys_after_deregister")["value"] = jlist("=chunk.G.1")
+			}},
+			{"a row left behind with one topic", fails("drives.registration"), func(m jobj) {
+				interest(m, "interest_keys_after_deregister")["value"] = jlist("load-drive-interest")
+				record(m, "interest_registration")["reads"] = append(record(m, "interest_registration")["reads"].([]any),
+					jobj{"name": "interest_record_after_deregister", "at": jt(time.Minute), "value": jobj{"found": true, "topics": 1}, "object": nil})
+			}},
+			{"a chunk key left behind alongside an empty row", fails("drives.registration"), func(m jobj) {
+				interest(m, "interest_keys_after_deregister")["value"] = jlist("=chunk.G.1", "load-drive-interest")
+				record(m, "interest_registration")["reads"] = append(record(m, "interest_registration")["reads"].([]any),
+					jobj{"name": "interest_record_after_deregister", "at": jt(time.Minute), "value": jobj{"found": true, "topics": 0}, "object": nil})
+			}},
+			{"a left session key with no record read", fails("drives.registration"), func(m jobj) {
+				interest(m, "interest_keys_after_deregister")["value"] = jlist("load-drive-interest")
 			}},
 			{"no stored mention", fails("drives.first-delivery"), func(m jobj) { read(m, "held_first_delivery_mention", "stored_mention")["value"] = []any{} }},
 			{"two copies of the mention", fails("drives.first-delivery"), func(m jobj) {

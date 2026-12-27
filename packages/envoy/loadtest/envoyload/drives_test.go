@@ -23,6 +23,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nats-io/nats.go"
+
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -792,6 +794,12 @@ func newDriveTestHooks(t *testing.T) (*driveTestPrograms, *DriveHooks) {
 			Record: func(context.Context) (InterestRecordRead, error) {
 				return InterestRecordRead{Topics: 302, TopicsBytes: 1182682, RecordBytes: 1183000, Generation: "A", Chunks: 2}, nil
 			},
+			RowAfterDeregister: func(context.Context) (InterestRowRead, error) {
+				if slices.Contains(p.keys, driveInterestSession) || slices.Contains(p.keys, "ses-interest") {
+					return InterestRowRead{Found: true, Topics: 0}, nil
+				}
+				return InterestRowRead{Found: false, Topics: 0}, nil
+			},
 			Keys: func(context.Context) ([]string, error) {
 				if len(p.keys) == 0 {
 					return nil, nil
@@ -966,25 +974,24 @@ func TestAllTenDriveMakersRunAndRecordTheirFields(t *testing.T) {
 	})
 }
 
-// A chunk whose own delete failed is the listener's collection's to take, which no pass does before
-// its grace has run out: the drive reads the keys after each reaper pass until one leaves none, and
-// reads the chunk as left only where its declared wait ran out first.
 func TestTheInterestDriveWaitsForTheCollectionOfAChunkLeftBehind(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
 		name      string
 		takenAt   int
+		left      []string
 		want      []string
 		least     time.Duration
 		wantLines int
 	}{
-		{"the third pass takes it", 3, []string{}, 15 * time.Minute, 3},
-		{"no pass takes it", 0, []string{"=chunk.A.1"}, 15 * time.Minute, 3},
+		{"the third pass takes it", 3, []string{"=chunk.A.1"}, []string{}, 15 * time.Minute, 3},
+		{"no pass takes it", 0, []string{"=chunk.A.1"}, []string{"=chunk.A.1"}, 15 * time.Minute, 3},
+		{"only the empty session row remains", 0, []string{driveInterestSession}, []string{driveInterestSession}, 5 * time.Minute, 1},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			p, hooks := newDriveTestHooks(t)
-			p.left = []string{"=chunk.A.1"}
+			p.left = row.left
 			p.onPass = func(pass int) int {
 				if pass != row.takenAt {
 					return 0
@@ -1000,12 +1007,49 @@ func TestTheInterestDriveWaitsForTheCollectionOfAChunkLeftBehind(t *testing.T) {
 			if left := record.Fields["interest_keys_after_deregister"].([]string); !slices.Equal(left, row.want) {
 				t.Errorf("the drive read the keys %q after the deregistration, want %q", left, row.want)
 			}
+			if after, ok := record.Fields["interest_record_after_deregister"].(InterestRowRead); !ok || after.Found != slices.Contains(row.want, driveInterestSession) || after.Topics != 0 {
+				t.Errorf("the post-removal row is %#v, want presence %t and no topics", record.Fields["interest_record_after_deregister"], slices.Contains(row.want, driveInterestSession))
+			}
 			took, declared := record.EndedAt.Sub(record.StartedAt), eventWaitTime(event, EventRun{Settle: time.Minute})
 			if took < row.least || took > declared {
 				t.Errorf("the drive took %s, want at least %s and at most the %s it declares", took, row.least, declared)
 			}
 			if lines := record.Fields["log"].(DriveLogMatch).Lines[reaperChunksAttr]; len(lines) != row.wantLines {
 				t.Errorf("the record holds %d reaper passes, want %d", len(lines), row.wantLines)
+			}
+		})
+	}
+}
+
+func TestTheInterestDriveReadsTheStoredTopicsAfterRemoval(t *testing.T) {
+	t.Parallel()
+	rig := newProfileServicesRig(t)
+	kv, err := rig.work.legacy.CreateKeyValue(&nats.KeyValueConfig{Bucket: bus.InterestBucket})
+	if err != nil {
+		t.Fatal(err)
+	}
+	read := rig.work.interestHooks(&EventContext{}).RowAfterDeregister
+	for _, row := range []struct {
+		name string
+		data []byte
+		want InterestRowRead
+	}{
+		{"one remaining topic", []byte(`{"topics":["notifications.team.remaining"]}`), InterestRowRead{Found: true, Topics: 1}},
+		{"no remaining topic", []byte(`{"topics":[]}`), InterestRowRead{Found: true}},
+		{"the older build deletes the row", nil, InterestRowRead{}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			if row.data == nil {
+				err = kv.Delete(driveInterestSession)
+			} else {
+				_, err = kv.Put(driveInterestSession, row.data)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, err := read(rig.ctx)
+			if err != nil || got != row.want {
+				t.Fatalf("post-removal row = %+v, %v; want %+v", got, err, row.want)
 			}
 		})
 	}
@@ -1027,6 +1071,9 @@ func checkDriveRecord(t *testing.T, drive string, p *driveTestPrograms, record E
 		}
 		if after := record.Fields["interest_keys_after_deregister"].([]string); after == nil || len(after) != 0 {
 			t.Errorf("the keys after the deregistration are %q, want none", after)
+		}
+		if row, ok := record.Fields["interest_record_after_deregister"].(InterestRowRead); !ok || row.Found || row.Topics != 0 {
+			t.Errorf("the row after deregistration is %#v, want absent with 0 topics", record.Fields["interest_record_after_deregister"])
 		}
 		if lines := logged("chunks_collected"); len(lines) != 1 || lines[0].Attrs["chunks_collected"] != "0" {
 			t.Errorf("the drive read reaper lines %+v, want only the pass after its deregistration", lines)

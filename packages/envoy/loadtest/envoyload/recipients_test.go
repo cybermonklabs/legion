@@ -129,6 +129,22 @@ func TestTheHarnessCountsEachStoredMessagesEligibleRecipients(t *testing.T) {
 			wantExcluded: map[string]string{"role/ses_plain": exclusionNotRoleHolder},
 		},
 		{
+			name:           "a readable role frame on another role holder's subject is owed to its own holder",
+			sessions:       []SessionRecord{live("ses_other"), live("ses_holder")},
+			roles:          []RoleRecord{{Role: "other", HolderSessionID: "ses_other"}, {Role: "reviewer", HolderSessionID: "ses_holder"}},
+			msg:            StoredMessage{Subject: contracts.LegacyAgentSubject("ses_other"), RecipientKind: RecipientRole, Role: "reviewer"},
+			want:           map[string]int{RecipientRole: 1},
+			wantRecipients: []string{"role/ses_holder"},
+		},
+		{
+			name:           "a decoded forward keeps its subject recipient after its role moves",
+			sessions:       []SessionRecord{live("ses_other"), live("ses_holder")},
+			roles:          []RoleRecord{{Role: "other", HolderSessionID: "ses_other"}, {Role: "reviewer", HolderSessionID: "ses_holder"}},
+			msg:            StoredMessage{Subject: contracts.LegacyAgentSubject("ses_other"), RecipientKind: RecipientRole},
+			want:           map[string]int{RecipientRole: 1},
+			wantRecipients: []string{"role/ses_other"},
+		},
+		{
 			name:           "a kept copy counts the role's next holder",
 			sessions:       []SessionRecord{live("ses_all", "notifications.>")},
 			roles:          []RoleRecord{{Role: "planner", KeptCopy: true}},

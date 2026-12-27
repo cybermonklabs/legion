@@ -1,8 +1,11 @@
 package envoyload
 
 import (
+	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"net"
 	"net/http"
 	"slices"
@@ -173,5 +176,111 @@ func TestProfileRoleRequestsKeepTheirActualCoreAndStoredEffects(t *testing.T) {
 	var row listenerwire.InterestRow
 	if err := json.Unmarshal(raw, &row); err != nil || slices.Contains(row.Topics, contracts.RoleTopicPrefix+keptRole) {
 		t.Fatalf("registration restored a released role topic: %s (%v)", raw, err)
+	}
+}
+
+func TestKeptClaimAllowsLateCompletionInsideTheScheduleLimitAndRefusesPastIt(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 45*time.Second)
+	defer cancel()
+	sched, err := buildRampedSchedule(resolveTestProfile(t, committedTestProfiles(t), "1", nil), 20261201, time.Minute, 5*time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	scheduled := sched.resolved.profile.keeps[0]
+	window := scheduled.completedBy - scheduled.exchangeAt
+	claimOffset := scheduled.claimAt - scheduled.exchangeAt
+
+	run := newWorkloadTestRun(ctx, t, nil)
+	program := run.effective.Run.Programs[0]
+	host, ports, err := testport.LoopbackPorts(1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	program.Generations[0].Address = net.JoinHostPort(host, strconv.Itoa(ports[0]))
+	run.effective.Run.Programs = []RunProgram{program}
+	run.effective.Run.Sessions = []SessionShare{{MachineID: program.MachineID, Share: 1}}
+	w, _ := startWorkloadTestListeners(ctx, t, run, "profile-kept-window", program)
+	t.Cleanup(w.abandonSessions)
+	instance := program.Generations[0].InstanceID
+	driver, err := NewListenerSessions(ListenerSessionsConfig{
+		Connect: w.connectSession, Listeners: map[string]*listenerclient.Client{instance: w.clients[instance]}, Seed: 731,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sessions := &workloadSessions{ListenerSessions: driver, work: w, specs: map[string]SessionSpec{}, roles: map[string]string{}}
+	w.sessions = sessions
+	for _, id := range []int{0, 1, 2} {
+		name := scheduleSessionID(id)
+		if err := sessions.StartSession(ctx, SessionSpec{ID: name, Listener: instance, Policy: AnswerPolicy{Settles: true},
+			RegistrationInterval: time.Hour, Topics: []string{contracts.LegacyAgentSubject(name), "notifications.load.unused"}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	p := &profileRuntime{work: w, identity: "kept-window", kept: map[string]profileKeptCopy{}}
+
+	inTimeRole := scheduleRoleID(910)
+	if err := p.roleRequest(ctx, sessions, scheduleSessionID(0), inTimeRole, "kept", true, false); err != nil {
+		t.Fatal(err)
+	}
+	inTimeKeep := peakKeep{
+		role: 910, holder: 1, sender: 0, exchangeAt: 0, claimAt: claimOffset, completedBy: window,
+		beforeTopics: []string{contracts.LegacyAgentSubject(scheduleSessionID(1)), "notifications.load.unused"},
+		afterTopics:  []string{contracts.LegacyAgentSubject(scheduleSessionID(1)), contracts.RoleTopicPrefix + inTimeRole},
+	}
+	exchangeAt := time.Now().UTC().Add(-2100 * time.Millisecond)
+	if err := p.claimKept(context.WithValue(ctx, scheduledAtKey{}, exchangeAt), sessions, inTimeKeep); err != nil {
+		t.Fatalf("completion 2.1s after exchange failed (window=%v): %v", window, err)
+	}
+	var foundExchange bool
+	for _, part := range w.oc.Recorder.eventParts {
+		raw, err := run.store.ReadObject(ctx, part.Object, part.ObjectGeneration)
+		if err != nil {
+			t.Fatal(err)
+		}
+		scanner := bufio.NewScanner(bytes.NewReader(raw))
+		for scanner.Scan() {
+			var line struct {
+				Kind  string `json:"kind"`
+				Value struct {
+					Role       string    `json:"role"`
+					ExchangeAt time.Time `json:"exchange_at"`
+					ObservedAt time.Time `json:"observed_at"`
+					Deadline   time.Time `json:"deadline"`
+				} `json:"value"`
+			}
+			if err := json.Unmarshal(scanner.Bytes(), &line); err != nil {
+				t.Fatal(err)
+			}
+			if line.Kind == "profile_kept_completion" && line.Value.Role == inTimeRole {
+				if !line.Value.ExchangeAt.Equal(exchangeAt) {
+					t.Fatalf("profile_kept_completion exchange_at = %v, want %v", line.Value.ExchangeAt, exchangeAt)
+				}
+				if !line.Value.ObservedAt.After(line.Value.ExchangeAt.Add(2*time.Second)) || line.Value.ObservedAt.After(line.Value.Deadline) {
+					t.Fatalf("profile_kept_completion timings out of order: exchange=%v observed=%v deadline=%v", line.Value.ExchangeAt, line.Value.ObservedAt, line.Value.Deadline)
+				}
+				foundExchange = true
+			}
+		}
+		if err := scanner.Err(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if !foundExchange {
+		t.Fatal("profile_kept_completion event with exchange_at was not recorded")
+	}
+
+	lateRole := scheduleRoleID(911)
+	if err := p.roleRequest(ctx, sessions, scheduleSessionID(0), lateRole, "kept", true, false); err != nil {
+		t.Fatal(err)
+	}
+	lateKeep := peakKeep{
+		role: 911, holder: 2, sender: 0, exchangeAt: 0, claimAt: claimOffset, completedBy: window,
+		beforeTopics: []string{contracts.LegacyAgentSubject(scheduleSessionID(2)), "notifications.load.unused"},
+		afterTopics:  []string{contracts.LegacyAgentSubject(scheduleSessionID(2)), contracts.RoleTopicPrefix + lateRole},
+	}
+	pastLimit := time.Now().UTC().Add(-(window + 50*time.Millisecond))
+	if err := p.claimKept(context.WithValue(ctx, scheduledAtKey{}, pastLimit), sessions, lateKeep); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("completion past limit = %v, want context.DeadlineExceeded", err)
 	}
 }

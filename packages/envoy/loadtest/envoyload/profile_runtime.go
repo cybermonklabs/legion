@@ -310,7 +310,7 @@ func (p *profileRuntime) claimKept(ctx context.Context, sessions *workloadSessio
 						return p.work.emit(ctx, "profile_kept_completion", map[string]any{
 							"role": role, "holder": holder, "event_id": kept.eventID, "kept_seq": kept.sequence,
 							"forward": forward, "cursor_seq": cursor.Sequence, "cursor": passed, "receipt": frame,
-							"observed_at": time.Now().UTC(), "deadline": deadline,
+							"exchange_at": due, "observed_at": time.Now().UTC(), "deadline": deadline,
 						})
 					}
 				}

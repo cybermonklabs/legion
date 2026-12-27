@@ -1,20 +1,24 @@
 package envoyload
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
@@ -28,6 +32,23 @@ type StoredMessage struct {
 	SenderSession string
 	EventID       string
 	RecipientKind string
+
+	// Role names the recoverable role of a frame that could not decode as an envelope.
+	Role string
+
+	RoleForwards *RoleFrameForward `json:",omitempty"`
+}
+
+// RoleFrameForward links a recoverable raw role frame to one observed session forward.
+// Previous links earlier forwards of the same original frame.
+type RoleFrameForward struct {
+	SessionID string
+	StreamSeq uint64
+	Previous  *RoleFrameForward `json:",omitempty"`
+}
+
+type roleCopyIdentity struct {
+	role, key string
 }
 
 // OfferedTracker is the harness's independent record of the load a run offered. Its methods are
@@ -36,6 +57,8 @@ type StoredMessage struct {
 type OfferedTracker struct {
 	mu            sync.Mutex
 	stored        []StoredMessage
+	roleFrames    map[uint64]int
+	roleCopies    map[roleCopyIdentity]int
 	lastSeq       uint64
 	advanced      chan struct{}
 	unreadable    int
@@ -67,7 +90,12 @@ type offeredWebhook struct {
 
 // NewOfferedTracker returns an empty tracker.
 func NewOfferedTracker() *OfferedTracker {
-	return &OfferedTracker{advanced: make(chan struct{}), eligible: make(map[uint64]map[string]int)}
+	return &OfferedTracker{
+		advanced:   make(chan struct{}),
+		eligible:   make(map[uint64]map[string]int),
+		roleFrames: make(map[uint64]int),
+		roleCopies: make(map[roleCopyIdentity]int),
+	}
 }
 
 // ObserveStream reads every message streamName holds, from its first, through an ordered consumer
@@ -111,22 +139,89 @@ func (t *OfferedTracker) recordStreamMsg(m jetstream.Msg) {
 		if t.onEnvelope != nil {
 			t.onEnvelope(stored.Subject, m.Data(), env)
 		}
+	} else if role := roleFromRawFrame(m.Data()); role != "" {
+		stored.Role = role
+		stored.RecipientKind = RecipientRole
 	}
 	if _, _, kept := bus.ParseKeptRoleSubject(stored.Subject); kept {
 		stored.RecipientKind = RecipientRole
 	}
-	t.RecordStored(stored)
+	t.recordStored(stored, &env, m.Headers().Get(nats.MsgIdHdr))
+}
+
+func roleFromTopicOrMark(topic, mark string) string {
+	if rest, ok := strings.CutPrefix(topic, contracts.RoleTopicPrefix); ok {
+		if role := store.RoleClaimKeyOf(rest); role != "" {
+			return role
+		}
+	}
+	if mark != "" {
+		return store.RoleClaimKeyOf(mark)
+	}
+	return ""
+}
+
+func roleFromRawFrame(data []byte) string {
+	var fields map[string]json.RawMessage
+	if json.Unmarshal(bytes.TrimPrefix(data, []byte("\xef\xbb\xbf")), &fields) != nil {
+		return ""
+	}
+	var topic, mark string
+	if raw, ok := fields["topic"]; ok {
+		_ = json.Unmarshal(raw, &topic)
+	}
+	if raw, ok := fields["role"]; ok {
+		_ = json.Unmarshal(raw, &mark)
+	}
+	return roleFromTopicOrMark(topic, mark)
+}
+
+func takenRoleFrameSequence(msgID, role string) uint64 {
+	suffix := ":" + bus.KeptRoleSubject(role) + ":frame:"
+	at := strings.LastIndex(msgID, suffix)
+	if at <= 0 {
+		return 0
+	}
+	seq, err := strconv.ParseUint(msgID[at+len(suffix):], 10, 64)
+	if err != nil {
+		return 0
+	}
+	return seq
 }
 
 // RecordStored records m, giving it its family by eventline.SubjectFamily, and reports whether it
 // was new: a message at or below the last sequence recorded is one the ordered ledger already
 // holds, and is recorded no second time.
 func (t *OfferedTracker) RecordStored(m StoredMessage) bool {
+	return t.recordStored(m, nil, "")
+}
+
+func (t *OfferedTracker) recordStored(m StoredMessage, env *listenerwire.Envelope, msgID string) bool {
 	m.Family = eventline.SubjectFamily(m.Subject)
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	if m.StreamSeq <= t.lastSeq {
 		return false
+	}
+	if role, _, kept := bus.ParseKeptRoleSubject(m.Subject); kept {
+		original, known := t.roleFrames[takenRoleFrameSequence(msgID, role)]
+		if known && env != nil && t.stored[original].Role == role && env.DedupeKey != "" {
+			t.roleCopies[roleCopyIdentity{role, env.DedupeKey}] = original
+		}
+	} else if session, direct := agentSubjectSession(m.Subject); direct && m.RecipientKind == RecipientRole {
+		if m.Role != "" {
+			t.roleFrames[m.StreamSeq] = len(t.stored)
+		} else if env != nil {
+			key, forward := strings.CutPrefix(env.DedupeKey, contracts.RoleForwardDedupePrefix)
+			role := roleFromTopicOrMark(env.Topic, env.Role)
+			original, known := t.roleCopies[roleCopyIdentity{role, key}]
+			if forward && known {
+				t.stored[original].RoleForwards = &RoleFrameForward{
+					SessionID: session, StreamSeq: m.StreamSeq, Previous: t.stored[original].RoleForwards,
+				}
+				t.roleFrames[m.StreamSeq] = original
+			}
+		}
 	}
 	t.stored = append(t.stored, m)
 	t.lastSeq = m.StreamSeq

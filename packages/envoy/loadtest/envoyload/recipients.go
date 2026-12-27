@@ -189,10 +189,10 @@ func (l *RecipientLedger) ExcludeSubjects(pattern, reason string) {
 // EligibleRecipients returns msg's session and role recipients from the ledger's current state.
 // Service recipients require consumer observations and a phase window; use EligibleRecipientsInWindow.
 //
-// A role message (RecipientKind RecipientRole) is a role recipient alone: on its holder's agent
-// subject it reaches that holder when a role record names the holder, and on a role's kept lane it
-// reaches the role's next holder when the role keeps copies; it reaches no session as a session.
-// A role forward to its sender is excluded.
+// A role message (RecipientKind RecipientRole) is a role recipient alone: a recoverable raw frame
+// with Role set is owed to that role's holder, even on another session's agent subject. A decoded
+// forward keeps its subject's holder judgment, since it can precede a role move. A role's kept lane
+// reaches its next holder when the role keeps copies. A role forward to its sender is excluded.
 // Every other message reaches each session whose topics match its subject by NATS wildcards, or
 // whose own agent subject it is in either form, except on the listener's own lanes (kept, resume,
 // takeover), which no session follows, and on a declared excluded subject. A reached session
@@ -269,12 +269,19 @@ func (l *RecipientLedger) roleRecipient(msg StoredMessage, result *EligibleResul
 		return
 	}
 	holder, direct := agentSubjectSession(msg.Subject)
+	if direct && msg.Role != "" {
+		holder = l.roles[msg.Role].HolderSessionID
+		if holder == "" {
+			result.exclude(RecipientRole, msg.Role, exclusionNotRoleHolder)
+			return
+		}
+	}
 	switch {
 	case !direct:
 		result.exclude(RecipientRole, msg.Subject, exclusionPrivateLane)
 	case holder == msg.SenderSession:
 		result.exclude(RecipientRole, holder, exclusionSender)
-	case l.holds[holder] == 0:
+	case msg.Role == "" && l.holds[holder] == 0:
 		result.exclude(RecipientRole, holder, exclusionNotRoleHolder)
 	default:
 		r, ok := l.sessions[holder]

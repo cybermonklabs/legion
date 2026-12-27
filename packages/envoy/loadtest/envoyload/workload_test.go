@@ -42,6 +42,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/listenertest"
 	"github.com/sjawhar/envoy/internal/store"
+	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -4727,6 +4728,93 @@ func TestAnEventPartsWriteOnceBegunOutlivesItsCaller(t *testing.T) {
 	}
 	if !slices.Equal(parts, []string{"events-0.jsonl", "events-1.jsonl"}) || !slices.Equal(kinds, []string{"profile_kept_completion", "consumers"}) {
 		t.Errorf("the record cites the parts %v holding %v, want the stored part and then the next", parts, kinds)
+	}
+}
+
+func TestPauseConsumerWaitsUntilTheConsumerLeaderAppliesThePause(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	cluster := testnats.StartCluster(t, 3)
+	leader := cluster.MetaLeader()
+	conn := testnats.Connect(t, cluster.Servers[leader].URL())
+	t.Cleanup(conn.Close)
+	js, err := jetstream.New(conn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	legacy, err := conn.JetStream()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := js.CreateStream(ctx, jetstream.StreamConfig{Name: bus.Stream, Subjects: []string{"notifications.>"}, Replicas: 3}); err != nil {
+		t.Fatalf("create the three-copy stream: %v", err)
+	}
+	const durable, deliver = "listener-machine-0", "deliver.pause.test"
+	consumer, err := js.CreatePushConsumer(ctx, bus.Stream, jetstream.ConsumerConfig{
+		Durable: durable, DeliverSubject: deliver, AckPolicy: jetstream.AckExplicitPolicy, Replicas: 3,
+	})
+	if err != nil {
+		t.Fatalf("create the three-copy push consumer: %v", err)
+	}
+	w := &loadWorkload{conn: conn, js: js, legacy: legacy}
+	if err := w.moveLeader(ctx, driveMinBound, "consumer "+durable, "$JS.API.CONSUMER.LEADER.STEPDOWN."+bus.Stream+"."+durable,
+		workloadRaw(map[string]any{"placement": map[string]string{"preferred": cluster.Name(leader)}}), cluster.Name(leader),
+		func(ctx context.Context) (*nats.ClusterInfo, error) {
+			info, err := legacy.ConsumerInfo(bus.Stream, durable, nats.Context(ctx))
+			if err != nil {
+				return nil, err
+			}
+			return info.Cluster, nil
+		}); err != nil {
+		t.Fatal(err)
+	}
+	delivered := make(chan *nats.Msg, 1)
+	if _, err := conn.ChanSubscribe(deliver, delivered); err != nil {
+		t.Fatal(err)
+	}
+	pause := func(d time.Duration) {
+		t.Helper()
+		asked := make(chan *nats.Msg, 64)
+		asks, err := conn.ChanSubscribe("$JS.API.CONSUMER.INFO."+bus.Stream+"."+durable, asked)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = asks.Unsubscribe() }()
+		thaw := cluster.FreezeRoutes(t)
+		defer thaw()
+		returned := make(chan error, 1)
+		go func() { returned <- w.pauseConsumer(ctx, durable, d) }()
+		for range 2 {
+			select {
+			case err := <-returned:
+				t.Fatalf("pauseConsumer for %s returned %v while frozen routes kept the consumer's leader from applying the pause", d, err)
+			case <-asked:
+			}
+		}
+		thaw()
+		if err := testwait.Receive(t, "pauseConsumer to return once its consumer's leader could apply the pause", returned); err != nil {
+			t.Fatalf("pauseConsumer for %s, once the consumer's leader could apply the pause: %v", d, err)
+		}
+	}
+
+	pause(time.Minute)
+	ack, err := js.Publish(ctx, "notifications.team.pause-check", []byte("held"))
+	if err != nil {
+		t.Fatalf("publish while the consumer is paused: %v", err)
+	}
+	held := testwait.Until(t, "the consumer's leader to count the message published while it is paused", func() (*jetstream.ConsumerInfo, bool) {
+		info, err := consumer.Info(ctx)
+		return info, err == nil && info.NumPending+info.Delivered.Consumer == 1
+	})
+	if !held.Paused || held.Delivered.Consumer != 0 || len(delivered) != 0 {
+		t.Fatalf("the consumer's leader reports paused %t with %d messages delivered, and %d reached the subscriber; want it paused with none delivered",
+			held.Paused, held.Delivered.Consumer, len(delivered))
+	}
+
+	pause(time.Millisecond)
+	msg := testwait.Receive(t, "the held message to be delivered once the short pause ended", delivered)
+	if meta, err := msg.Metadata(); err != nil || meta.Sequence.Stream != ack.Sequence {
+		t.Fatalf("the message delivered after the short pause has metadata %+v (%v), want stream sequence %d", meta, err, ack.Sequence)
 	}
 }
 

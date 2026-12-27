@@ -5977,6 +5977,30 @@ func (w *loadWorkload) interestHooks(e *EventContext) InterestDriveHooks {
 			}
 			return read, nil
 		},
+		RowAfterDeregister: func(ctx context.Context) (InterestRowRead, error) {
+			kv, err := bus.OpenKeyValue(ctx, w.conn, w.legacy, bus.InterestBucket)
+			if err != nil {
+				return InterestRowRead{}, err
+			}
+			entry, err := kv.GetFromLeader(ctx, driveInterestSession)
+			if errors.Is(err, nats.ErrKeyNotFound) {
+				return InterestRowRead{Found: false}, nil
+			}
+			if err != nil {
+				return InterestRowRead{}, err
+			}
+			raw, _, _, err := kvchunk.Read(ctx, kv, driveInterestSession, entry.Value(), entry.Revision())
+			if err != nil {
+				return InterestRowRead{}, err
+			}
+			var row struct {
+				Topics []string `json:"topics"`
+			}
+			if err := json.Unmarshal(raw, &row); err != nil {
+				return InterestRowRead{}, err
+			}
+			return InterestRowRead{Found: true, Topics: len(row.Topics)}, nil
+		},
 		Keys:       storeKeys,
 		SecondCopy: func(ctx context.Context) (InterestCopyRead, error) { return w.interestCopy(ctx, e, topics) },
 	}
@@ -7156,8 +7180,8 @@ func (w *loadWorkload) resendInProcess(ctx context.Context, e *EventContext) (an
 func (w *loadWorkload) pauseConsumer(ctx context.Context, consumer string, d time.Duration) error {
 	ctx, cancel := context.WithTimeout(ctx, driveRequestWait)
 	defer cancel()
-	until := time.Now().Add(d).UTC().Format(time.RFC3339Nano)
-	reply, err := w.conn.RequestWithContext(ctx, "$JS.API.CONSUMER.PAUSE."+bus.Stream+"."+consumer, workloadRaw(map[string]string{"pause_until": until}))
+	until := time.Now().Add(d).UTC()
+	reply, err := w.conn.RequestWithContext(ctx, "$JS.API.CONSUMER.PAUSE."+bus.Stream+"."+consumer, workloadRaw(map[string]string{"pause_until": until.Format(time.RFC3339Nano)}))
 	if err != nil {
 		return fmt.Errorf("pause %s: %w", consumer, err)
 	}
@@ -7172,7 +7196,26 @@ func (w *loadWorkload) pauseConsumer(ctx context.Context, consumer string, d tim
 	if paused.Error != nil {
 		return fmt.Errorf("pause %s: %s", consumer, paused.Error.Description)
 	}
-	return nil
+	for {
+		reply, err := w.conn.RequestWithContext(ctx, "$JS.API.CONSUMER.INFO."+bus.Stream+"."+consumer, nil)
+		if err != nil {
+			return fmt.Errorf("pause %s: read consumer info: %w", consumer, err)
+		}
+		var info consumerInfoReply
+		if err := json.Unmarshal(reply.Data, &info); err != nil {
+			return fmt.Errorf("pause %s: read consumer info answer: %w", consumer, err)
+		}
+		if info.Error != nil {
+			return fmt.Errorf("pause %s: %w", consumer, info.Error)
+		}
+		if info.ConsumerInfo != nil && info.Config.PauseUntil != nil && info.Config.PauseUntil.Equal(until) &&
+			(info.Paused || !time.Now().Before(until)) {
+			return nil
+		}
+		if err := workloadSleep(ctx, drivePoll); err != nil {
+			return fmt.Errorf("pause %s: %w", consumer, err)
+		}
+	}
 }
 
 func (w *loadWorkload) webhookReplayInProcess(ctx context.Context, e *EventContext) (reads InProcessReads, err error) {

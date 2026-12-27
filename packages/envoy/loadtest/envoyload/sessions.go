@@ -256,9 +256,9 @@ type LatencySummary struct {
 
 // StorageToReceiptSummary is a phase's deliveries from storage to receipt (README.md, the counts).
 // A delivery is one pair of a stored message and one of its eligible recipients that a session's
-// transcript can show receiving it: a session, or the holder a role-marked forward names. A kept
-// copy reaches its holder as a forward, a stored message of its own, and a service durable reads
-// through its own consumer, so neither is counted here.
+// transcript can show receiving it: a session, or a role's holder. A recoverable raw role frame can
+// be received through an observed kept-lane forward, which remains a stored obligation of its own.
+// A kept copy itself and a service durable's reads are not counted here.
 type StorageToReceiptSummary struct {
 	Stored           int            `json:"stored"`
 	Eligible         int            `json:"eligible"`
@@ -327,6 +327,20 @@ func (a DeliveryAccounting) CountStorageToReceipt(stored []StoredMessage, ledger
 				continue
 			}
 			r, received := receipts[delivery{session, m.StreamSeq}]
+			for forward := m.RoleForwards; forward != nil; forward = forward.Previous {
+				if forward.SessionID != session {
+					continue
+				}
+				next, ok := receipts[delivery{session, forward.StreamSeq}]
+				if !ok {
+					continue
+				}
+				if !received || next.first.Before(r.first) {
+					r.first = next.first
+				}
+				r.frames += next.frames
+				received = true
+			}
 			if !received {
 				s.Lost++
 				if a.OnLost != nil {
