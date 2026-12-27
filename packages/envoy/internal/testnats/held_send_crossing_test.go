@@ -162,6 +162,29 @@ func (r heldRig) strand(t *testing.T, from, leader int, msg *natsgo.Msg) (releas
 	return release
 }
 
+// leadBy moves the stream's leader to member. It does not wait for every copy to be current, since
+// one of them cannot answer its leader while the route between them is held.
+func (r heldRig) leadBy(t *testing.T, ctx context.Context, member int) {
+	t.Helper()
+	want := r.cluster.Name(member)
+	request := []byte(fmt.Sprintf(`{"placement":{"preferred":%q}}`, want))
+	for {
+		one, cancel := context.WithTimeout(ctx, 2*time.Second)
+		info, err := r.stream.Info(one)
+		cancel()
+		if err == nil && info.Cluster != nil && info.Cluster.Leader == want {
+			return
+		}
+		if ctx.Err() != nil {
+			t.Fatalf("%s did not lead the restored stream: %+v, %v", want, info, err)
+		}
+		if err == nil && info.Cluster != nil && info.Cluster.Leader != "" {
+			_, _ = r.conn.Request("$JS.API.STREAM.LEADER.STEPDOWN."+heldStream, request, 2*time.Second)
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+}
+
 // A process publishes an item and is gone, and its publish waits between two servers. The database
 // goes back to before that try, where the item was never tried. The next process works the restore's
 // record off through a third server, and then the publish is let go.
@@ -266,8 +289,8 @@ func TestAPublishThatCrossesARestoreOfTheStream(t *testing.T) {
 					t.Fatalf("the second try was answered %+v, %v; want it stored", ack, err)
 				}
 				next.loseAndRestore(t, ctx, snap)
-				r.cluster.MoveStreamLeader(t, heldStream, leader)
 				next = r.through(t, other)
+				next.leadBy(t, ctx, leader)
 				if stored, err := next.find(ctx, key, false); err != nil || stored {
 					t.Fatalf("the restored stream holds the item: %t, %v", stored, err)
 				}
