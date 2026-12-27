@@ -599,13 +599,10 @@ func TestTheDaemonAppliesAStoredExpiryNoticeOnce(t *testing.T) {
 			conn.Close()
 			close(closed)
 		}()
-		var once sync.Once
-		done, _ := r.run(conn, r.handler(), loseTheAcknowledgement{afterCommit: func() {
-			once.Do(func() {
-				close(committed)
-				<-closed
-			})
-		}})
+		done, _ := r.run(conn, r.handler(), loseTheAcknowledgement{afterCommit: sync.OnceFunc(func() {
+			close(committed)
+			<-closed
+		})})
 		if err := testwait.Receive(t, "the daemon's consumers ending as its connection closes after "+name+"'s commit", done); err == nil {
 			t.Fatalf("the consumers whose connection closed ended with no error")
 		}

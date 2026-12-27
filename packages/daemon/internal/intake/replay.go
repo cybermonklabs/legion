@@ -10,6 +10,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
@@ -169,7 +170,14 @@ func (g *GiveUps) replayOne(ctx context.Context, given record.IntakeFailure, cal
 }
 
 func (g *GiveUps) decode(given record.IntakeFailure) (decodedMessage, error) {
-	return decodeDelivery(given.Subject, given.Headers, given.Payload, g.spec.Project, g.repositories(), g.links, g.spec.RankWatch)
+	var headers nats.Header
+	if given.Headers != nil {
+		var err error
+		if headers, err = nats.DecodeHeadersMsg(given.Headers); err != nil {
+			return decodedMessage{}, fmt.Errorf("read the headers stored with the message on %s: %w", given.Subject, err)
+		}
+	}
+	return decodeDelivery(given.Subject, headers, given.Payload, g.spec.Project, g.repositories(), g.links, g.spec.RankWatch)
 }
 
 func (g *GiveUps) replayHandoff(ctx context.Context, replayed ReplayedGiveUp, given record.IntakeFailure, caller string) ReplayedGiveUp {

@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/cicase"
@@ -282,9 +283,9 @@ func keptNoticeFilter(project string) string {
 // event id the notice's complete id.
 const KeptNoticeSource = "envoy-kept-notice"
 
-func decodeDelivery(subject string, headers, data []byte, project string, repositories []ghrepo.Repository, links *linkIndex, rankWatch func(string, []string) bool) (decodedMessage, error) {
+func decodeDelivery(subject string, headers nats.Header, data []byte, project string, repositories []ghrepo.Repository, links *linkIndex, rankWatch func(string, []string) bool) (decodedMessage, error) {
 	if strings.HasPrefix(subject, keptNoticePrefix) {
-		return decodeKeptNotice(subject, project, record.IntakeHeader(headers, jetstream.MsgIDHeader), data)
+		return decodeKeptNotice(subject, project, headers.Get(jetstream.MsgIDHeader), data)
 	}
 	return decodeMessage(subject, project, repositories, links, data, rankWatch)
 }

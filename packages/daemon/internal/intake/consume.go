@@ -371,26 +371,19 @@ func readEachTry[T any](ctx context.Context, clk Clock, call func(context.Contex
 	}
 }
 
-type storedConsumer struct {
-	consumer jetstream.Consumer
-	info     *jetstream.ConsumerInfo
-}
-
-type readConsumer func(context.Context) (storedConsumer, error)
-
-func writeEachTry(ctx context.Context, clk Clock, read readConsumer, config jetstream.ConsumerConfig, write func(context.Context) (jetstream.Consumer, error)) (jetstream.Consumer, error) {
+func writeEachTry(ctx context.Context, clk Clock, stream jetstream.Stream, config jetstream.ConsumerConfig, write func(context.Context) (jetstream.Consumer, error)) (jetstream.Consumer, error) {
 	for {
 		consumer, unanswered, err := tryOnce(ctx, clk, write)
 		if !unanswered {
 			return consumer, err
 		}
-		stored, err := readEachTry(ctx, clk, read)
+		stored, err := readEachTry(ctx, clk, func(ctx context.Context) (jetstream.Consumer, error) { return stream.Consumer(ctx, config.Durable) })
 		switch {
 		case fault.NATS(fault.NATSConsumerGet, err).Class == fault.Gone:
 		case err != nil:
 			return nil, err
-		case consumerHolds(stored.info.Config, config):
-			return stored.consumer, nil
+		case consumerHolds(stored.CachedInfo().Config, config):
+			return stored, nil
 		}
 	}
 }
@@ -416,28 +409,21 @@ func sameTime(a, b *time.Time) bool {
 }
 
 func openConsumer(ctx context.Context, js jetstream.JetStream, stream jetstream.Stream, pool store.TxPool, spec ConsumerSpec, remade *remadeFailures, config jetstream.ConsumerConfig, checkExistingGap bool) (jetstream.Consumer, error) {
-	read := func(ctx context.Context) (storedConsumer, error) {
-		consumer, err := stream.Consumer(ctx, config.Durable)
-		if err != nil {
-			return storedConsumer{}, err
-		}
-		return storedConsumer{consumer: consumer, info: consumer.CachedInfo()}, nil
-	}
-	existing, err := readEachTry(ctx, spec.Clock, read)
+	existing, err := readEachTry(ctx, spec.Clock, func(ctx context.Context) (jetstream.Consumer, error) { return stream.Consumer(ctx, config.Durable) })
 	if fault.NATS(fault.NATSConsumerGet, err).Class == fault.Gone {
-		return createConsumer(ctx, js, stream, pool, spec, remade, read, config)
+		return createConsumer(ctx, js, stream, pool, spec, remade, config)
 	}
 	if err != nil {
 		return nil, err
 	}
 	if checkExistingGap && spec.GitHubGap != nil && config.Durable == githubConsumerName(spec.Project) {
-		if err := recoverExistingGitHubGap(ctx, spec.Clock, js, pool, config.Durable, existing.info, spec.GitHubGap); err != nil {
+		if err := recoverExistingGitHubGap(ctx, spec.Clock, js, pool, config.Durable, existing.CachedInfo(), spec.GitHubGap); err != nil {
 			return nil, err
 		}
 	}
-	created := existing.info.Config
+	created := existing.CachedInfo().Config
 	config.DeliverPolicy, config.OptStartSeq, config.OptStartTime = created.DeliverPolicy, created.OptStartSeq, created.OptStartTime
-	return writeEachTry(ctx, spec.Clock, read, config, func(ctx context.Context) (jetstream.Consumer, error) { return stream.UpdateConsumer(ctx, config) })
+	return writeEachTry(ctx, spec.Clock, stream, config, func(ctx context.Context) (jetstream.Consumer, error) { return stream.UpdateConsumer(ctx, config) })
 }
 
 func recoverExistingGitHubGap(ctx context.Context, clk Clock, js jetstream.JetStream, pool store.TxPool, durable string, info *jetstream.ConsumerInfo, recoverReads func(context.Context) error) error {
@@ -465,7 +451,7 @@ func recoverExistingGitHubGap(ctx context.Context, clk Clock, js jetstream.JetSt
 	return nil
 }
 
-func createConsumer(ctx context.Context, js jetstream.JetStream, stream jetstream.Stream, pool store.TxPool, spec ConsumerSpec, remade *remadeFailures, read readConsumer, config jetstream.ConsumerConfig) (jetstream.Consumer, error) {
+func createConsumer(ctx context.Context, js jetstream.JetStream, stream jetstream.Stream, pool store.TxPool, spec ConsumerSpec, remade *remadeFailures, config jetstream.ConsumerConfig) (jetstream.Consumer, error) {
 	logger := spec.Logger
 	start, stored, err := storedStreamTime(ctx, pool, config.Durable)
 	if err != nil {
@@ -476,7 +462,7 @@ func createConsumer(ctx context.Context, js jetstream.JetStream, stream jetstrea
 			return nil, err
 		}
 		config.DeliverPolicy = jetstream.DeliverNewPolicy
-		consumer, err := writeEachTry(ctx, spec.Clock, read, config, func(ctx context.Context) (jetstream.Consumer, error) { return stream.CreateConsumer(ctx, config) })
+		consumer, err := writeEachTry(ctx, spec.Clock, stream, config, func(ctx context.Context) (jetstream.Consumer, error) { return stream.CreateConsumer(ctx, config) })
 		if err == nil {
 			spec.toldOfGap(config.Durable)
 		}
@@ -498,7 +484,7 @@ func createConsumer(ctx context.Context, js jetstream.JetStream, stream jetstrea
 		}
 	}
 	config.DeliverPolicy, config.OptStartTime = jetstream.DeliverByStartTimePolicy, &start
-	consumer, err := writeEachTry(ctx, spec.Clock, read, config, func(ctx context.Context) (jetstream.Consumer, error) { return stream.CreateConsumer(ctx, config) })
+	consumer, err := writeEachTry(ctx, spec.Clock, stream, config, func(ctx context.Context) (jetstream.Consumer, error) { return stream.CreateConsumer(ctx, config) })
 	if err != nil {
 		return nil, err
 	}
@@ -911,12 +897,7 @@ func (l *lagWatch) observe(message jetstream.Msg, metadata *jetstream.MsgMetadat
 
 func consumeMessage(ctx context.Context, message jetstream.Msg, metadata *jetstream.MsgMetadata, run consumerRun, handlers []Handler) bool {
 	spec := run.spec
-	subject := message.Subject()
-	var headers []byte
-	if strings.HasPrefix(subject, keptNoticePrefix) {
-		headers = run.intakeMessage(message, metadata, "", "").Headers
-	}
-	decoded, err := decodeDelivery(subject, headers, message.Data(), spec.Project, run.repositories, run.links, spec.RankWatch)
+	decoded, err := decodeDelivery(message.Subject(), message.Headers(), message.Data(), spec.Project, run.repositories, run.links, spec.RankWatch)
 	if err != nil {
 		return run.undecodable(ctx, message, metadata, err)
 	}
