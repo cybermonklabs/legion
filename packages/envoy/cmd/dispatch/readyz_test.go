@@ -667,7 +667,48 @@ func TestAStepOffServerAnswersReadyzOnceItListens(t *testing.T) {
 
 //nolint:paralleltest // it orders its scan-counter reads behind ten-second sleeps for Postgres's idle statistics flush (waitForPostgresStats), waits out three readiness poll periods in six seconds, and holds /readyz to 1200 ms around the server's one-second health ping (checkReadyzDatabaseLoss); load could delay a flush past its read or break that bound.
 func TestAReadyServerReadsNoReleasePrerequisiteAgain(t *testing.T) {
+	for _, wait := range []time.Duration{9500 * time.Millisecond, 10500 * time.Millisecond} {
+		t.Run(wait.String(), func(t *testing.T) {
+			for range 5 {
+				t.Run("round", func(t *testing.T) {
+					t.Parallel()
+					zzReadyRound(t, wait)
+				})
+			}
+		})
+	}
+}
+
+func zzReadyRound(t *testing.T, wait time.Duration) {
 	db := storetest.Open(t)
+	mark := func(what string) {
+		tx, err := db.Pool.Begin(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, statement := range []string{"set local log_statement = 'all'", "select 'ZZMARK " + what + " " + wait.String() + "', current_database()"} {
+			if _, err := tx.Exec(t.Context(), statement); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := tx.Commit(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, statement := range []string{
+		"do $$ begin execute format('alter database %I set log_statement = %L', current_database(), 'all'); end $$",
+		"alter system set log_line_prefix = '%m [%p] db=%d '",
+		"select pg_reload_conf()",
+	} {
+		if _, err := db.Pool.Exec(t.Context(), statement); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var name string
+	if err := db.Pool.QueryRow(t.Context(), "select current_database()").Scan(&name); err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("ZZDB %s waits %s", name, wait)
 	env := stepEnvironment(t, db)
 	listRepairProject(t, db, env)
 	releaseResult(t, env, 0, "", "migrate")
@@ -675,13 +716,15 @@ func TestAReadyServerReadsNoReleasePrerequisiteAgain(t *testing.T) {
 	stepPostgresProxy(t, env, &blocked)
 	p := stepProcess(t, db, env)
 	waitReadyz(t, p)
+	mark("ready")
 
 	tables := []string{"release_pass_receipts", "document_search_backfill", "session_titles_backfill", "issue_sessions_fill", "dashboard_build_assets"}
 	readScans := func() map[string]int64 {
 		return postgresTableStats(t, db, `seq_scan + coalesce(idx_scan, 0)`, tables)
 	}
-	waitForPostgresStats(t)
+	testwait.Receive(t, "idle Postgres statistics to flush", time.After(wait))
 	before := readScans()
+	mark("before")
 	for _, table := range tables {
 		if before[table] == 0 {
 			t.Fatalf("%s: no scans recorded for prerequisite read", table)
@@ -692,8 +735,9 @@ func TestAReadyServerReadsNoReleasePrerequisiteAgain(t *testing.T) {
 	}
 	testwait.Receive(t, "three readiness poll periods to elapse", time.After(6*time.Second))
 	checkReadyzDatabaseLoss(t, p, &blocked)
-	waitForPostgresStats(t)
+	testwait.Receive(t, "idle Postgres statistics to flush", time.After(wait))
 	after := readScans()
+	mark("after")
 	t.Logf("Postgres release prerequisite scans: before %v; after %v", before, after)
 	assertTableStatsUnchanged(t, before, after)
 }
