@@ -192,6 +192,7 @@ func (g *graph) account(v *bazelView, list *listing) {
 			v.modules = v.modules || f.made
 		case from == goPin:
 			v.modules = true
+			v.goCommand = v.goCommand || strings.HasSuffix(f.owner, ":bin/go")
 		case !f.made && f.directory:
 			whys = append(whys, fmt.Sprintf("the test gets the directory %s, and testkeys does not know what it holds", f.path))
 		case !f.made && f.path != file:

@@ -45,3 +45,38 @@ func TestAGoFileThatTheTestCanReadAsTextIsInEveryKey(t *testing.T) {
 		}
 	}
 }
+
+// A test that gets the go command can run it over its own package, as with go list -deps, with no word of a
+// source file.
+func TestTheGoCommandReadsEveryCompiledFileThatTheTestGets(t *testing.T) {
+	dir := t.TempDir()
+	put(t, dir, "bus_test.go", "package bus\n\nimport \"os/exec\"\n\nvar _ = exec.Command(\"go\", \"list\", \"-deps\", \".\")\n")
+	bin := &golist.Binary{Tests: []*golist.Package{{GoFiles: []string{filepath.Join(dir, "bus_test.go")}}}}
+	for tool, want := range map[string][]string{"": nil, "@@rules_go++go_sdk+main//:bin/go": {"envoy/bus/bus.go"}, "@@rules_go++go_sdk+main//:bin/gofmt": nil} {
+		c := capture(t, clockTest)
+		if tool != "" {
+			c.gives("source", tool)
+		}
+		view := c.view()
+		view.compiled = []string{"envoy/bus/bus.go"}
+		if got := view.readAsText(bin); !slices.Equal(got, want) {
+			t.Errorf("with %q among its files, the keys hold the text of %q, want %q", tool, got, want)
+		}
+	}
+}
+
+func TestTheBuildConstraintsOfOurFilesAreInEveryKey(t *testing.T) {
+	root := t.TempDir()
+	put(t, root, "a/a.go", "// Copyright\n\n//go:build linux && cgo\n\n// Package a is one.\npackage a\n\n//go:build other\n")
+	put(t, root, "a/b.go", "package a\n")
+	own := &golist.Package{Own: true, GoFiles: []string{filepath.Join(root, "a", "a.go"), filepath.Join(root, "a", "b.go")}}
+	third := &golist.Package{GoFiles: []string{filepath.Join(root, "missing.go")}}
+	got, why := constraints(root, &golist.Binary{Packages: []*golist.Package{own, third, own}})
+	if want := []string{"constraint a/a.go //go:build linux && cgo"}; why != "" || !slices.Equal(got, want) {
+		t.Errorf("the constraints are %q (%s), want %q", got, why, want)
+	}
+	third.Own = true
+	if got, why := constraints(root, &golist.Binary{Packages: []*golist.Package{own, third}}); got != nil || why == "" {
+		t.Errorf("a source that cannot be read gives the constraints %q and no reason", got)
+	}
+}

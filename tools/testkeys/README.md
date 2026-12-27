@@ -112,8 +112,11 @@ An edit to a file of the second kind changes every key of the target, a comment 
 **A compiled Go file that the test can read as text is in both the first place and the second.**
 Bazel puts a package's Go files before its test (`test_files`), so a test can parse them, and then a declaration that no test uses can change its result.
 `source.go` reads the test's own package for that.
-Where the package imports a reader of Go source, such as `go/parser`, or holds a pattern such as `"*.go"`, every compiled file that the test gets is in every key by its text.
+Where the test gets the go command, which it can run over its own package, or where the package imports a reader of Go source, such as `go/parser`, or holds a pattern such as `"*.go"`, every compiled file that the test gets is in every key by its text.
 Where a string only names a file, such as `"rooms.go"`, or is a format that can make its name, such as `"room%s.go"`, that file is.
+
+**The build constraint of each of our Go files in the binary is in every key.**
+`tools/tagged-tests` reads those lines to pick the tests of a tag, so an edit to a `//go:build` line that still holds, which compiles the same code, can change which tests run.
 
 ## When a test has no key
 
