@@ -218,7 +218,44 @@ test("a deliberate act gives up a pending address's placing", async () => {
   await act(async () => view.rerender(draw("ready")));
   await act(nextFrame);
   expect(
+    asked.map((each) => each.who),
+    "the address never asked for the placing, so the refusal below is read from nothing"
+  ).toContain("address");
+  expect(
     asked.filter((each) => each.got),
     "the address took the placing after the reader had acted"
   ).toEqual([]);
+});
+
+test("one missing address among several hands the page's placing over once, when the last one says so", async () => {
+  // Two addressed destinations, one drawn inside the other's container, as the decisions body is
+  // drawn inside the issue's body: the fallback waits for every address, not the first to answer.
+  const asked: Asked = [];
+  const held: { loading?: Promise<void> } = {};
+  const page = { current: null as HTMLElement | null };
+  const draw = (inner: AddressState): ReactNode => (
+    <Page held={held} page={page}>
+      <section>
+        <Address asked={asked} state="missing" />
+        <div>
+          <Address asked={asked} state={inner} />
+        </div>
+      </section>
+      <Stage asked={asked} />
+    </Page>
+  );
+  const view = render(draw("pending"));
+  await hideAndDraw(view, () => draw("pending"), held);
+  expect(
+    asked.filter((each) => each.got),
+    "a destination took the drawing while one address was still loading"
+  ).toEqual([]);
+
+  await act(async () => view.rerender(draw("missing")));
+  await act(nextFrame);
+  await act(nextFrame);
+  expect(
+    asked.filter((each) => each.got).map((each) => each.who),
+    "the stage was not handed the drawing exactly once after every address said it was missing"
+  ).toEqual(["stage"]);
 });
