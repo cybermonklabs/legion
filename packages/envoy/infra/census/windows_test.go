@@ -98,7 +98,7 @@ func TestStartRefusesADroppedClientALameDuckServerMovedToAServerAlreadyRead(t *t
 		t.Run(row.name, func(t *testing.T) {
 			w := newStartWorld(t)
 			w.req.DropKinds = []string{"session"}
-			w.hook = twoDeclaredServers
+			w.hook = declaredServers(2)
 			body := startBody(t, "start-lame-duck-move.txt")
 			if !row.sessionMoved {
 				body = replaced(t, body, moved, "")

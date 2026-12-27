@@ -189,6 +189,37 @@ func TestStartClaimsOneJobAndDeletesOnlyItsUID(t *testing.T) {
 		require.EqualValues(t, "job-1", *deleted.Preconditions.UID)
 		require.Equal(t, metav1.DeletePropagationForeground, *deleted.PropagationPolicy)
 	})
+	for _, row := range []struct {
+		name, hold string
+		want       map[string]string
+	}{
+		{"no caller hold drops the template's", "", map[string]string{"example.test/note": "kept"}},
+		{"a caller hold replaces the template's", "own", map[string]string{"example.test/note": "kept", "envoy-infra.sjawhar.dev/census-hold-id": "own"}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			w := newStartWorld(t)
+			w.req.HoldID = row.hold
+			var created batchv1.Job
+			w.hook = func(out http.ResponseWriter, r *http.Request) bool {
+				if r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/jobs") {
+					w.decode(r, &created)
+				}
+				if strings.HasSuffix(r.URL.Path, "/cronjobs/nats-census") {
+					response(out, 200, batchv1.CronJob{
+						TypeMeta: metav1.TypeMeta{APIVersion: "batch/v1", Kind: "CronJob"}, ObjectMeta: metav1.ObjectMeta{Name: "nats-census", Namespace: "census"},
+						Spec: batchv1.CronJobSpec{JobTemplate: batchv1.JobTemplateSpec{
+							ObjectMeta: metav1.ObjectMeta{Annotations: map[string]string{"example.test/note": "kept", "envoy-infra.sjawhar.dev/census-hold-id": "template"}},
+							Spec:       batchv1.JobSpec{Template: corev1.PodTemplateSpec{Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: "census", Image: "fixture-census"}}}}},
+						}},
+					})
+					return true
+				}
+				return false
+			}
+			require.NotNil(t, w.run(t).Reading)
+			require.Equal(t, row.want, created.Annotations)
+		})
+	}
 	for _, condition := range []batchv1.JobConditionType{batchv1.JobComplete, batchv1.JobFailed} {
 		for _, age := range []time.Duration{30 * time.Second, 3 * time.Minute} {
 			t.Run(fmt.Sprintf("abandoned %s age %s", condition, age), func(t *testing.T) {
@@ -867,12 +898,14 @@ const (
 	varzAfterText  = `"varzAfter":{"version":"2.15.4","gitCommit":"abc1234","now":"2026-12-23T12:00:00Z","start":"2026-12-23T10:00:00Z","configLoadTime":"2026-12-23T10:00:00Z","configDigest":"sha256:fixture"}`
 )
 
-func twoDeclaredServers(out http.ResponseWriter, r *http.Request) bool {
-	if r.Method == http.MethodGet && r.URL.Path == "/apis/apps/v1/namespaces/hub/statefulsets/hub" {
-		response(out, 200, json.RawMessage(`{"apiVersion":"apps/v1","kind":"StatefulSet","metadata":{"name":"hub","namespace":"hub","uid":"hub-uid"},"spec":{"replicas":2,"ordinals":{"start":2},"selector":{"matchLabels":{"app":"hub"}},"template":{"metadata":{"labels":{"app":"hub"}},"spec":{"containers":[{"name":"nats","image":"fixture-nats"}]}}}}`))
-		return true
+func declaredServers(replicas int) func(http.ResponseWriter, *http.Request) bool {
+	return func(out http.ResponseWriter, r *http.Request) bool {
+		if r.Method == http.MethodGet && r.URL.Path == "/apis/apps/v1/namespaces/hub/statefulsets/hub" {
+			response(out, 200, json.RawMessage(fmt.Sprintf(`{"apiVersion":"apps/v1","kind":"StatefulSet","metadata":{"name":"hub","namespace":"hub","uid":"hub-uid"},"spec":{"replicas":%d,"ordinals":{"start":2},"selector":{"matchLabels":{"app":"hub"}},"template":{"metadata":{"labels":{"app":"hub"}},"spec":{"containers":[{"name":"nats","image":"fixture-nats"}]}}}}`, replicas)))
+			return true
+		}
+		return false
 	}
-	return false
 }
 
 func TestStartJudgesEveryDeclaredServerAndGatedPod(t *testing.T) {
@@ -994,7 +1027,7 @@ func TestStartJudgesEveryDeclaredServerAndGatedPod(t *testing.T) {
 						response(out, 200, corev1.PodList{Items: []corev1.Pod{gatedPod(), running}})
 						return true
 					}
-					return twoDeclaredServers(out, r)
+					return declaredServers(2)(out, r)
 				}
 				body := fixtureBody(t)
 				if row.file != "" {
@@ -1016,6 +1049,48 @@ func TestStartJudgesEveryDeclaredServerAndGatedPod(t *testing.T) {
 			})
 		}
 	})
+	for _, row := range []struct {
+		name, commit string
+		want         ReasonCode
+	}{
+		{"two gated servers beside a marked build", "abc1234", ""},
+		{"two gated servers beside a stock build", "", ReasonServerBuild},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			w := newStartWorld(t)
+			w.req.HoldID = "own"
+			lists := 0
+			w.hook = func(out http.ResponseWriter, r *http.Request) bool {
+				if strings.HasSuffix(r.URL.Path, "/configmaps/envoy-layout-step") {
+					response(out, 200, layout("1", map[string]string{"hold": "own", "gated": "hub-2,hub-3"}))
+					return true
+				}
+				if r.URL.Path == "/api/v1/namespaces/hub/pods" {
+					lists++
+					second := gatedPod()
+					second.Name, second.UID = "hub-3", "second-gate-pod"
+					response(out, 200, corev1.PodList{Items: []corev1.Pod{gatedPod(), second}})
+					return true
+				}
+				return declaredServers(3)(out, r)
+			}
+			silent := `"varzBefore":null,"varzAfter":null,"healthz":{"ok":false,"message":"connection refused"},"closedWindow":{"complete":false,"since":""},"connections":[]},`
+			w.fixture.SetLog(framed(replaced(t, startBody(t, "start-gated-first-stock-second.txt"),
+				`{"name":"hub-3","id":"SERVER3",`, `{"name":"hub-3","id":"",`+silent+`{"name":"hub-4","id":"SERVER4",`,
+				`"gitCommit":""`, `"gitCommit":"`+row.commit+`"`,
+				"servers=2", "servers=3")))
+			result := w.run(t)
+			require.Equal(t, 2, lists)
+			if row.want != "" {
+				noReading(t, result, row.want)
+				require.Contains(t, result.NoReading.Message, "server hub-4 build 2.15.4")
+				return
+			}
+			require.NotNil(t, result.Reading, "%+v", result.NoReading)
+			require.Len(t, result.Reading.Servers, 1)
+			require.Equal(t, "hub-4", result.Reading.Servers[0].Name)
+		})
+	}
 	for _, row := range []struct {
 		name, loaded string
 		want         ReasonCode
