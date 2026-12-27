@@ -49,6 +49,13 @@ const PROJECT_COMMENT = [
   "--body",
   "Over to you.",
 ] as const;
+const PROJECT_REF_COMMENT = [
+  "comment",
+  "--ref",
+  "dispatch://DSP/artifact/spec",
+  "--body",
+  "Over to you.",
+] as const;
 const noFiles = {
   readText(): string {
     throw new Error("no file is read");
@@ -301,27 +308,34 @@ describe("dispatch comment --idempotency-key <key>", () => {
     expect(dispatch.posts()).toEqual([]);
   });
 
-  test("a key on a comment of a project's document is a usage error before any request", async () => {
-    const stateDir = makeDirectory();
-    const dispatch = fakeDispatchFetch({
-      handler: (call) =>
-        call.method === "GET" && call.url.pathname === "/api/v1/projects/DSP/artifacts/spec"
-          ? Response.json(PROJECT_SPEC)
-          : notFound(call),
-    });
-    const ran = await run(
-      [...PROJECT_COMMENT, "--idempotency-key", KEY],
-      stateDir,
-      keyedLayer(dispatch.fetchImpl) as typeof fetch
-    );
-    expect(ran.code, ran.stdout).toBe(USAGE);
-    expect(ran.stdout).toContain(PROJECT_REFUSAL);
-    expect(dispatch.calls).toEqual([]);
-  });
+  test.each([
+    ["--project and --artifact", PROJECT_COMMENT],
+    ["--ref", PROJECT_REF_COMMENT],
+  ] as const)(
+    "a key on a comment of a project's document named by %s is a usage error before any request",
+    async (_label, argv) => {
+      const stateDir = makeDirectory();
+      const dispatch = fakeDispatchFetch({
+        handler: (call) =>
+          call.method === "GET" && call.url.pathname === "/api/v1/projects/DSP/artifacts/spec"
+            ? Response.json(PROJECT_SPEC)
+            : notFound(call),
+      });
+      const ran = await run(
+        [...argv, "--idempotency-key", KEY],
+        stateDir,
+        keyedLayer(dispatch.fetchImpl) as typeof fetch
+      );
+      expect(ran.code, ran.stdout).toBe(USAGE);
+      expect(ran.stdout).toContain(PROJECT_REFUSAL);
+      expect(dispatch.calls).toEqual([]);
+    }
+  );
 
   test.each([
     ["--image", [...COMMENT, "--image", "picture.png"], IMAGE_REFUSAL],
     ["a project's document", [...PROJECT_COMMENT], PROJECT_REFUSAL],
+    ["a project's document named by --ref", [...PROJECT_REF_COMMENT], PROJECT_REFUSAL],
   ] as const)(
     "a dry run with a key and %s refuses what the call refuses, and sends nothing",
     async (_label, argv, refusal) => {

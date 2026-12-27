@@ -1938,11 +1938,15 @@ for such a list), and `--<field>-json` for any other object.
 `--clear-<field>` sends null for a nullable field, and `[]` for a list whose schema admits an empty one (no `minItems` above 0).
 A non-nullable list that requires an item has no clear flag: `--blocked-by` of the blocker commands is one.
 Only one flag of a call may read stdin.
-The command parses and checks its whole command line before it reads any file or stdin a flag
-names (`parseCommand` reads nothing; its pending call's `read` reads them), so a usage error that
-the command line alone shows, a `--deadline-at` already past and the refusal of `--deadline-at` on
-a result for a project read nothing; a problem only a file's text shows, such as an empty
-`--issue-file`, is refused after the read.
+The command parses its whole command line before it reads any file or stdin a flag names
+(`parseCommand` reads nothing; its pending call's `read` reads them, once, and reports every file
+it could not read or parse). So a refusal of the parse, a `--deadline-at` already past on a
+command line that parses, and the refusal of `--deadline-at` on a result for a project read
+nothing. A field that a file flag and another flag both set, and two flags that read stdin, are
+refused by the parse, before any file is read. Every other check runs after the reads: one that
+only a file's text shows, such as an empty `--issue-file`, and one that needs the call's own
+argument check, such as `--quote` without `--artifact`, or `--idempotency-key` on a project's
+document or with `--image`.
 The command reads each file and stdin as bytes and decodes them as UTF-8, keeping a byte
 order mark as U+FEFF (`readFileText`, `dispatch-file-text.ts`, which `bin/dispatch.ts` hands
 `runDispatchCli`). Bytes that are not UTF-8, which it once stored as U+FFFD, refuse the command,

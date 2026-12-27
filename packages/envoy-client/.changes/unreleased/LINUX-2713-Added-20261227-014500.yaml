@@ -8,13 +8,16 @@ body: |-
   that may or may not have taken effect. The subscription read is cut to the time left. It does
   not bound reading the configuration, a `!` token command, the lookup of the command's origin,
   the read of the Envoy settings or the writes of the session's state. `parseCommand` now reads no
-  file and no stdin: it returns a pending call whose `read` reads what the file flags name, so a
-  usage error the command line shows, a deadline already past, or less than 1 ms away, and the
-  refusal of the flag on `dispatch result` for a project (`--project` or `--project-file`) all
-  come before anything is read. The spelling still selects the route without `--deadline-at`:
-  `--project` uses the job's own bound, and `--project-file` uses the session's route.
-  A passed deadline exits 4 (`DEADLINE_PASSED`), its dry run too; one more than 2147483647 ms away
-  is a usage error.
+  file and no stdin: it returns a pending call whose `read` reads what the file flags name, once,
+  reporting every file it could not read or parse. A refusal of the parse, a deadline already
+  past, or less than 1 ms away, on a command line that parses, and the refusal of the flag on
+  `dispatch result` for a project (`--project` or `--project-file`) come before anything is read.
+  A field that a file flag and another flag both set, and two flags that read stdin, are now
+  refused by the parse, before any file is read. Checks that need the call's own argument
+  check, such as `--quote` without `--artifact` and the refusals of `--idempotency-key`, still
+  run after the reads. The spelling still selects the route without `--deadline-at`: `--project`
+  uses the job's own bound, and `--project-file` uses the session's route. A passed deadline exits
+  4 (`DEADLINE_PASSED`), its dry run too; one more than 2147483647 ms away is a usage error.
   `dispatch comment` takes `--idempotency-key <key>`, sent as the write's `Idempotency-Key` on
   every attempt: while Dispatch keeps the key (24 h), the same request sent again under it, with a
   new `--deadline-at` where the first one passed, gets the first call's outcome and posts nothing

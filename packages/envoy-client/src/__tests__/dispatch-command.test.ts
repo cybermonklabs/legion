@@ -1421,6 +1421,109 @@ describe("a file flag whose bytes are not UTF-8", () => {
   });
 });
 
+describe("the files a pending call reads", () => {
+  const missing = {
+    readText: (path: string): string => {
+      throw new Error(`no file ${path}`);
+    },
+  };
+  const upload = (...rest: string[]): string[] => [
+    "artifact",
+    "--issue",
+    "DSP-1",
+    "--name",
+    "a.txt",
+    ...rest,
+  ];
+
+  test("two files that cannot be read are both reported, in command-line order", () => {
+    expect(
+      parseAndRead(result("--run-file", "missing-a", "--observed-file", "missing-b"), missing)
+    ).toStrictEqual({
+      kind: "refused",
+      tool: "dispatch_result",
+      problems: [
+        "--run-file could not read missing-a: no file missing-a",
+        "--observed-file could not read missing-b: no file missing-b",
+      ],
+    });
+  });
+
+  test("a file that holds no JSON does not hide a later file that cannot be read", () => {
+    const files = {
+      readText: (path: string): string => {
+        if (path === "ops.json") return "not json";
+        throw new Error(`no file ${path}`);
+      },
+    };
+    const argv = ["doc-edit", "--issue", "DSP-42", "--ops-json-file", "ops.json"];
+    expect(parseAndRead([...argv, "--artifact-file", "missing"], files)).toStrictEqual({
+      kind: "refused",
+      tool: "dispatch_doc_edit",
+      problems: [
+        expect.stringMatching(/^--ops-json-file is not JSON: /),
+        "--artifact-file could not read missing: no file missing",
+      ],
+    });
+  });
+
+  test("a second read reads nothing and answers as the first", () => {
+    const reads: string[] = [];
+    const pathInFile = {
+      readText: (path: string): string => {
+        reads.push(path);
+        if (path === "p") return "/dev/stdin";
+        throw new Error(`unexpected read ${path}`);
+      },
+    };
+    const pending = parseCommand(upload("--path-file", "p"));
+    if (pending.kind !== "pending") throw new Error(`the parse answered ${pending.kind}`);
+    const first = pending.read(pathInFile);
+    expect(first).toEqual({
+      kind: "call",
+      tool: "dispatch_artifact",
+      args: { issue: "DSP-1", name: "a.txt", path: "/dev/stdin" },
+      dryRun: false,
+    });
+    expect(pending.read(pathInFile)).toBe(first);
+    expect(reads).toEqual(["p"]);
+  });
+
+  test("a --path-file whose text names stdin keeps a later file flag from reading stdin", () => {
+    const reads: string[] = [];
+    const pathInFile = {
+      readText: (path: string): string => {
+        reads.push(path);
+        if (path === "p") return "/dev/stdin";
+        if (path === "-") return "x";
+        throw new Error(`unexpected read ${path}`);
+      },
+    };
+    expect(
+      parseAndRead(upload("--path-file", "p", "--summary-file", "-"), pathInFile)
+    ).toStrictEqual({
+      kind: "refused",
+      tool: "dispatch_artifact",
+      problems: [
+        "--path-file p (which holds /dev/stdin) and --summary-file - both read stdin; only one flag can",
+      ],
+    });
+    expect(reads).toEqual(["p"]);
+  });
+
+  test("a field a file flag sets keeps its flag's place among the arguments", () => {
+    const body = {
+      readText: (path: string): string => {
+        if (path === "f") return "Over to you.";
+        throw new Error(`unexpected read ${path}`);
+      },
+    };
+    const parsed = parseAndRead(["comment", "--body-file", "f", "--issue", "DSP-1"], body);
+    if (parsed.kind !== "call") throw new Error(`the parse answered ${parsed.kind}`);
+    expect(JSON.stringify(parsed.args)).toBe('{"body":"Over to you.","issue":"DSP-1"}');
+  });
+});
+
 const config = {
   enabled: true,
   url: "http://dispatch.test",

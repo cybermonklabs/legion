@@ -364,9 +364,9 @@ const DEADLINE_AT_HELP =
   "to Dispatch, each pause between its attempts and each wait for a token from the secrets " +
   "broker stops; a write it stops may or may not have taken effect. It does not bound reading " +
   "the configuration, a ! token command, the lookup of the command's origin, the read of the " +
-  "Envoy settings or the writes of the session's state. A time already past, or less than 1 ms " +
-  "away, is refused before any argument file or stdin is read and before anything is sent, its " +
-  `dry run too, and the command exits ${DEADLINE_PASSED}.`;
+  "Envoy settings or the writes of the session's state. Once the command line parses, a time " +
+  "already past, or less than 1 ms away, is refused before any argument file or stdin is read " +
+  `and before anything is sent, its dry run too, and the command exits ${DEADLINE_PASSED}.`;
 
 const PROJECT_RESULT_DEADLINE =
   "A result for a project, set by --project or --project-file, refuses it before any argument " +
@@ -565,8 +565,11 @@ interface PendingRead {
 
 /**
  * Parses and checks an argv without reading any file or stdin its flags name. A pending call
- * names the fields it sets, file flags' fields among them, and reads those files with `read`, so
- * its caller can refuse the call before anything is read.
+ * names the fields it sets, file flags' fields among them, so its caller can refuse the call
+ * before anything is read. Its `read` reads those files on its first call, reporting each file it
+ * could not read and each one that holds no JSON its flag needs, and returns that first result to
+ * every later call without reading again. A field a file flag sets keeps that flag's place in the
+ * order of the arguments.
  */
 export function parseCommand(argv: readonly string[]): ParsedArguments {
   const [command] = argv;
@@ -614,8 +617,10 @@ export function parseCommand(argv: readonly string[]): ParsedArguments {
     stdinReader = { name: reader, at };
     return true;
   };
-  const uploadReadsStdin = (reader: string, path: string, at: number): void => {
-    if (path !== STDIN && STDIN_PATHS.has(path)) takesStdin(reader, at);
+  const uploadReadsStdin = (reader: string, path: string, at: number): boolean => {
+    if (path === STDIN || !STDIN_PATHS.has(path)) return false;
+    takesStdin(reader, at);
+    return true;
   };
   const claim = (field: string, flag: string, repeatable: boolean): boolean => {
     const earlier = setBy.get(field);
@@ -631,7 +636,9 @@ export function parseCommand(argv: readonly string[]): ParsedArguments {
   };
   const readLater = (read: PendingRead): void => {
     if (STDIN_PATHS.has(read.path) && !takesStdin(`${read.flag} ${read.path}`, read.at)) return;
-    if (claim(read.field, read.flag, false)) reads.push(read);
+    if (!claim(read.field, read.flag, false)) return;
+    args[read.field] = undefined;
+    reads.push(read);
   };
   const number = (flag: string, value: string): number | undefined => {
     const parsed = Number(value);
@@ -852,46 +859,55 @@ export function parseCommand(argv: readonly string[]): ParsedArguments {
       ? { kind: "refused", tool, problems, aboutAFlag: false }
       : { kind: "refused", tool, problems };
   }
+  const readFiles = (io: TextFiles): Exclude<ParsedCommand, { readonly kind: "help" }> => {
+    let unstorable: { readonly field: string; readonly bytes: Uint8Array } | undefined;
+    let stdinNamed = false;
+    for (const read of reads) {
+      if (stdinNamed && STDIN_PATHS.has(read.path)) continue;
+      let text: string;
+      try {
+        text = io.readText(read.path);
+      } catch (error) {
+        if (error instanceof NotUtf8Error) {
+          unstorable ??= { field: read.field, bytes: error.bytes };
+        } else {
+          problems.push(
+            `${read.flag} could not read ${read.path === STDIN ? "stdin" : read.path}: ${messageFor(error)}`
+          );
+        }
+        continue;
+      }
+      const parsed = read.json ? json(read.flag, text) : { value: text };
+      if (parsed === undefined) continue;
+      args[read.field] = parsed.value;
+      if (
+        read.localFile &&
+        uploadReadsStdin(`${read.flag} ${read.path} (which holds ${text})`, text, read.at)
+      ) {
+        stdinNamed = true;
+      }
+    }
+    identifierProblems();
+    if (problems.length > 0) return { kind: "refused", tool, problems };
+    if (unstorable !== undefined) return { kind: "unstorable", tool, ...unstorable };
+    return {
+      kind: "call",
+      tool,
+      args,
+      dryRun,
+      ...(deadlineAt === undefined ? {} : { deadlineAt }),
+      ...(idempotencyKey === undefined ? {} : { idempotencyKey }),
+    };
+  };
+  let readOnce: Exclude<ParsedCommand, { readonly kind: "help" }> | undefined;
   return {
     kind: "pending",
     tool,
     ...(deadlineAt === undefined ? {} : { deadlineAt }),
     fields: new Set(setBy.keys()),
     read: (io) => {
-      let unstorable: { readonly field: string; readonly bytes: Uint8Array } | undefined;
-      for (const read of reads) {
-        let text: string;
-        try {
-          text = io.readText(read.path);
-        } catch (error) {
-          if (error instanceof NotUtf8Error) {
-            unstorable ??= { field: read.field, bytes: error.bytes };
-            continue;
-          }
-          problems.push(
-            `${read.flag} could not read ${read.path === STDIN ? "stdin" : read.path}: ${messageFor(error)}`
-          );
-          break;
-        }
-        const parsed = read.json ? json(read.flag, text) : { value: text };
-        if (parsed === undefined) break;
-        args[read.field] = parsed.value;
-        if (read.localFile) {
-          uploadReadsStdin(`${read.flag} ${read.path} (which holds ${text})`, text, read.at);
-          if (problems.length > 0) break;
-        }
-      }
-      identifierProblems();
-      if (problems.length > 0) return { kind: "refused", tool, problems };
-      if (unstorable !== undefined) return { kind: "unstorable", tool, ...unstorable };
-      return {
-        kind: "call",
-        tool,
-        args,
-        dryRun,
-        ...(deadlineAt === undefined ? {} : { deadlineAt }),
-        ...(idempotencyKey === undefined ? {} : { idempotencyKey }),
-      };
+      readOnce ??= readFiles(io);
+      return readOnce;
     },
   };
 }
