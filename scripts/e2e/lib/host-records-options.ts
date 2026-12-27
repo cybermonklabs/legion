@@ -49,7 +49,8 @@ export const schedules: readonly Schedule[] = [
   { case: "expiry", name: "reconnect-losses", placement: ["local"] },
   { case: "receipt-time", name: "requested-save", placement: ["local", "pod"] },
   { case: "receipt-time", name: "terminal-save", placement: ["local"] },
-  { case: "receipt-time", name: "periodic-save-control", placement: ["pod"] },
+  { case: "receipt-time", name: "database-save", placement: ["local"] },
+  { case: "receipt-time", name: "periodic-save-control", placement: ["local", "pod"] },
   { case: "event-restore", name: "database-restore", placement: ["local"] },
   { case: "rollback", name: "new-old-new", placement: ["pod"] },
 ];

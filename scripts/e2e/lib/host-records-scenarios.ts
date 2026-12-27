@@ -315,7 +315,7 @@ export class Scenarios {
     const workload = schedule.case === "receipt-time" ? readReceiptWorkload() : undefined;
     const terminal = ["terminal-retained-handle", "legacy-takeover", "side-question", "terminal-save"].includes(schedule.name);
     const host = this.host(dir, terminal);
-    host.localKeeper = schedule.case === "startup";
+    host.localKeeper = host.placement === "local" && ["keeper-message", "database-save", "periodic-save-control"].includes(schedule.name);
     await host.start(false, schedule.name === "legacy-takeover" ? this.rig.basePlugin : this.rig.plugin);
     // The other hosts that run these schedules have person schedules of their own.
     const inputs = schedule.case === "handled" && this.selection.host === "claude" ? ["session", "steer"] as const : ["session"] as const;
@@ -368,7 +368,7 @@ export class Scenarios {
           assert.equal(matching(await host.stored("transcript"), host.id, pWords).length, 1, "Retry within 72h handed directly to host was not suppressed");
           break;
         }
-        case "requested-save": case "terminal-save": case "periodic-save-control": await this.receipt(host, schedule.name, workload!); break;
+        case "requested-save": case "terminal-save": case "database-save": case "periodic-save-control": await this.receipt(host, schedule.name, workload!); break;
         case "two-losses-quiet-control":
           await expiryLosses(this, host);
           if (this.selection.host === "claude") await lossesTold(host, 2);

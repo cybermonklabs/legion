@@ -5,7 +5,7 @@
 `Rig` supplies isolated service URLs, executable/plugin paths, private DSN files and optional broker and NATS monitor URLs.
 
 Local starts use a private root and run-marked agent process.
-The local startup schedule sets `localKeeper` before `start`.
+`startup/keeper-message`, `receipt-time/database-save` and the local `receipt-time/periodic-save-control` set `localKeeper` before `start`.
 It starts the production launcher on loopback with a private token and directory.
 Local and pod launcher starts share the real hello acknowledgement and `Rpc` protocol.
 The local launcher receives only the isolated rig's SQL DSN and opens its production keeper before starting the agent.

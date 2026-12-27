@@ -14,7 +14,7 @@ A pod resume must use a different pod UID and disposable disk.
 Outage schedules require progress without settlement and then one durable effect after recovery.
 The queue-operation control retains text and SQL byte positions without retaining a completed user row.
 
-`startup/keeper-message` sets `localKeeper` and starts the real loopback launcher and SQL keeper.
+`startup/keeper-message`, `receipt-time/database-save` and the local `receipt-time/periodic-save-control` set `localKeeper` and start the real loopback launcher and SQL keeper.
 It sends one relay message and holds after the production row confirmation, then after the completion append.
 At each hold, `shown` and `committed` read SQL and the relay must remain unsettled.
 The completion's receipt must name the actual keeper generation and owner.
