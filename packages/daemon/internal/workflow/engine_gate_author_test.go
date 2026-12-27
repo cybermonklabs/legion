@@ -25,9 +25,10 @@ func TestTheEngineGateReadsWhoAttested(t *testing.T) {
 	for _, tc := range []struct {
 		name             string
 		tester, reviewer claim.Agent
+		wantRelease      bool
 	}{
 		{name: "the checkers are the agent that implemented the input", tester: "implementer", reviewer: "implementer"},
-		{name: "the checkers are agents of their own", tester: "tester", reviewer: "reviewer"},
+		{name: "the checkers are agents of their own", tester: "tester", reviewer: "reviewer", wantRelease: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -138,7 +139,9 @@ func TestTheEngineGateReadsWhoAttested(t *testing.T) {
 				if err != nil {
 					return err
 				}
-				t.Logf("GATE %s: the engine's own mergeAttested answers %t", tc.name, ready)
+				if ready != tc.wantRelease {
+					t.Errorf("merge gate = %t, want %t", ready, tc.wantRelease)
+				}
 				return nil
 			})
 			t.Logf("OUTCOME %s: released %t; a completed %t", tc.name, merger > 0, tasks["a"].State == record.TaskDone)

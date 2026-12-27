@@ -20,11 +20,12 @@ import (
 func TestTheReleaseTermRefusesAMergeOfItsOwnAuthorsWork(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name    string
-		checker claim.Agent
+		name        string
+		checker     claim.Agent
+		wantRelease bool
 	}{
 		{name: "m's checker is the agent that implemented m", checker: "impl-m"},
-		{name: "m's checker is an agent of its own", checker: "test-m"},
+		{name: "m's checker is an agent of its own", checker: "test-m", wantRelease: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -111,8 +112,10 @@ func TestTheReleaseTermRefusesAMergeOfItsOwnAuthorsWork(t *testing.T) {
 				if err != nil {
 					return err
 				}
-				t.Logf("ARM GATE %s: mergeAttested %t; independent over a %t, over m %t", tc.name, ready,
-					independentPassStands(stored, "a", evidence), independentPassStands(stored, "m", evidence))
+				if ready != tc.wantRelease {
+					t.Errorf("merge gate = %t, want %t (independent over a %t, over m %t)", ready, tc.wantRelease,
+						independentPassStands(stored, "a", evidence), independentPassStands(stored, "m", evidence))
+				}
 				return nil
 			})
 		})
