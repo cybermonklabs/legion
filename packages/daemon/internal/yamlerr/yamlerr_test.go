@@ -7,11 +7,6 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-// Each of yaml.v3's error kinds that quotes the document, with a made-up credential where a
-// person can paste one, becomes fixed words naming the line yaml.v3 names: a scalar where a
-// mapping goes (a TypeError quotes the scalar's head), an unknown anchor (its error names the
-// anchor, and no line), and a syntax error. The control is yaml.v3's own text, which holds the
-// credential's head for the first two.
 func TestReasonQuotesNothingOfTheDocument(t *testing.T) {
 	const credential = "madeUpYamlCredential0123"
 	for _, tc := range []struct {

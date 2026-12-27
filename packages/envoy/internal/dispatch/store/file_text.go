@@ -13,7 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/filetext"
 )
 
-// file_text (migrations 20261221053011 and 20261221053013) holds the file text of the latest
+// file_text (migrations 20261224024523 and 20261224024627) holds the file text of the latest
 // version of each file an issue or a project owns: owed (pending) from the version's insert, by
 // the trigger on artifact_versions, until an upload of this build or the extractor writes it, in
 // state text or not_text. Every write of a result goes through WriteFileText, so a result is
@@ -57,7 +57,7 @@ const FileTextBatch = 16
 // backlog adds one item at a time to the search items queue, and api's RunFileTextExtractor waits
 // for the worker to write that item and then pauses by the size of its text before the next. A
 // file's item costs the search items worker in proportion to its text, under the lock every search
-// write waits for, and the backlog of the files stored before migration 20261221053013 is
+// write waits for, and the backlog of the files stored before migration 20261224024627 is
 // thousands of files at once.
 const FileTextBacklogBatch = 1
 
@@ -67,7 +67,7 @@ const FileTextBacklogBatch = 1
 // RunFileTextExtractor runs both lanes at once, Since the moment its extractor started on the
 // database's clock (FileTextLaneStart). So a version owed while it runs - one the release before
 // this one inserted during a roll - is claimed and read by the fresh lane, and never waits behind
-// the backlog lane's batches over the files stored before migration 20261221053013, each a read of
+// the backlog lane's batches over the files stored before migration 20261224024627, each a read of
 // the file store. The zero lane claims every owed row.
 type FileTextLane struct {
 	Since   time.Time
@@ -150,7 +150,7 @@ type FileTextBatchResult struct {
 	// while a batch comes back full.
 	Claimed int
 	// Wrote is the files whose row the batch wrote, text or not_text: each write queues the
-	// file's search item (migration 20261221053546).
+	// file's search item (migration 20261227205657).
 	Wrote []string
 	// Texts is the files of Wrote whose row it wrote in state text. Only their items hold the
 	// search items lock for long, in proportion to their text, so the backlog lane waits for these
@@ -223,7 +223,7 @@ func (s *Store) ExtractFileTexts(ctx context.Context, objects FileObjectOpener, 
 	return result, nil
 }
 
-// queueOwedFileSearchItemQuery takes one file of file_text_search_owed (migration 20261221053546)
+// queueOwedFileSearchItemQuery takes one file of file_text_search_owed (migration 20261227205657)
 // that no other batch holds, and queues its document item in the same statement, so a stopped
 // process loses no file: the row goes only with the queue row's commit. It answers the file and
 // the bytes of its text, 0 where the file has no text any more.
@@ -238,7 +238,7 @@ const queueOwedFileSearchItemQuery = `
 	  from taken t left join file_text f on f.artifact_id = t.artifact_id`
 
 // QueueOwedFileSearchItem queues the search item of one file whose text a release without
-// migration 20261221053546's trigger wrote, as one batch of the backlog lane does for a file it
+// migration 20261227205657's trigger wrote, as one batch of the backlog lane does for a file it
 // reads (api's extractFileTexts): what it answers is that batch's FileTextBatchResult, with the
 // file in Wrote, in Texts where it still has text, and the bytes of its text in TextBytes, and
 // Claimed 0. With no file owed it answers an empty result.
@@ -271,7 +271,7 @@ const oweFileSearchItemsMissingQuery = `
 // search table lacks, and answers how many it owed. api's RunFileTextExtractor runs it once no
 // process of another build serves: a release before this one reads no file in its search items
 // worker, so during a roll it deletes the item of a file whose queue row it takes, which the
-// trigger of migration 20261221053546 does not queue again. A file whose queue row is still to be
+// trigger of migration 20261227205657 does not queue again. A file whose queue row is still to be
 // written is owed too, which costs one more write of its item and nothing wrong.
 func (s *Store) OweFileSearchItemsMissing(ctx context.Context) (int64, error) {
 	tag, err := s.Pool.Exec(ctx, oweFileSearchItemsMissingQuery)
@@ -304,7 +304,7 @@ const takeFileTextBacklogTurnQuery = `
 	returning next_at`
 
 // TakeFileTextBacklogTurn takes the turn the backlog lanes of every process share
-// (file_text_backlog_turn, migration 20261221053546) where its time has come and the backlog lane
+// (file_text_backlog_turn, migration 20261227205657) where its time has come and the backlog lane
 // with since has work, setting it FileTextBacklogTurnHold ahead, and answers the turn and whether
 // it took it. A lane that took it runs one batch and then ends it (EndFileTextBacklogTurn). So two
 // app pods' backlog lanes run their batches one after another, paced together, as one process's

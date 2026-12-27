@@ -122,7 +122,7 @@
     },
     "options": {
       "items": {
-        "$ref": "#/components/schemas/AskOption"
+        "$ref": "#/components/schemas/AskOptionWithTrees"
       },
       "type": [
         "array",
@@ -133,6 +133,12 @@
       "type": [
         "null",
         "string"
+      ]
+    },
+    "question_document": {
+      "type": [
+        "string",
+        "null"
       ]
     },
     "readings": {
@@ -153,7 +159,7 @@
     "resolution": {
       "anyOf": [
         {
-          "$ref": "#/components/schemas/AskResolution"
+          "$ref": "#/components/schemas/AskResolutionWithTrees"
         },
         {
           "type": "null"

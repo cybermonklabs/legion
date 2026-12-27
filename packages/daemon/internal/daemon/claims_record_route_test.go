@@ -20,10 +20,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testlog"
 )
 
-// TestTheRecordRouteAnswersAtTheObservedProjectSize uses the observed issue count, one synthetic
-// pull request per added issue, and the three-second readOwnerAccepting deadline.
+//nolint:paralleltest // the record read has a three-second deadline that load from other tests could use up.
 func TestTheRecordRouteAnswersAtTheObservedProjectSize(t *testing.T) {
-	// Not parallel: the record read has a three-second deadline that load from other tests could use up.
 	r := newObservedRig(t)
 	ctx := t.Context()
 	const issueCount = 5978
@@ -97,31 +95,17 @@ func TestTheRecordRouteAnswersAtTheObservedProjectSize(t *testing.T) {
 	}
 }
 
-// The record route's production reader (source.Record) builds each issue's entry from the live
-// claims, its issue's claims and its live tree's members' claims, and no read of every claim of
-// the project: over the observed rig's issues in every phase, done children with retired claims
-// and a role with two claims among them, beside the fixture's history of 10,000 retired claims of
-// other issues and trees, each issue's record equals its entry in the whole state the same source
-// answers (source.State), its slot state and stall arms included; the trace sees no call to a
-// known project-wide or paged claims read, and no claims statement names an issue of the history.
-// One issue holds an observation of a pod that no
-// path could read and a person's confirmation of it, which its record carries as its entry does.
-// It also checks scoped pull-request and hold reads, unrecorded and missing issues, and a control
-// that removes a related root.
 func TestTheRecordRouteReadsOnlyItsTreesAndTheLiveClaims(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	r := newObservedRig(t)
 	seedHistory(t, r.pool, false)
-	// The records of a pod of LEGION-174 that no path could read, keyed on the claim token's
-	// spelling of the project, as the idle rule writes them.
 	const withRecords = "LEGION-174"
 	if err := r.claims.RecordPodHold(ctx, store.PodHold{
 		Project: "legion", Issue: withRecords, Reason: "background_work", Detail: "record fixture", At: observedAt,
 	}); err != nil {
 		t.Fatal(err)
 	}
-	// Older migrations could leave multiple standing reasons at the same timestamp.
 	if _, err := r.pool.Exec(ctx, `insert into pod_holds (project, issue, reason, detail, first_at, at, passes)
 		values ('legion', $1, 'unpushed_work', 'newest id', $2, $2, 1)`, withRecords, observedAt); err != nil {
 		t.Fatal(err)
@@ -172,7 +156,7 @@ func TestTheRecordRouteReadsOnlyItsTreesAndTheLiveClaims(t *testing.T) {
 	if hold := whole.Issues[withRecords].PodHold; hold == nil || hold.Reason != "unpushed_work" {
 		t.Fatalf("the whole state's standing hold = %+v, want the newest id at the tied time", hold)
 	}
-	unrecorded := []string{"LEGION-7", "LEGION-8"} // The rig's claims on issues with no record.
+	unrecorded := []string{"LEGION-7", "LEGION-8"}
 	for _, key := range append(slices.Clone(r.keys), unrecorded...) {
 		inState, recorded := whole.Issues[key]
 		if !recorded {
@@ -242,8 +226,13 @@ func TestTheRecordRouteReadsOnlyItsTreesAndTheLiveClaims(t *testing.T) {
 			t.Errorf("record of %s sent %d standing hold reads, want one", key, holdReads)
 		}
 		reads := claimsReads(t, sent)
-		if every := projectReads(reads); len(every) != 0 {
-			t.Errorf("the record of %s read every claim of the project: %v", key, every)
+		for _, read := range reads {
+			for _, method := range read.methods {
+				if !slices.Contains(recordRouteKinds, method.kind) {
+					t.Errorf("the record of %s sent a claims read of kind %s (%s), which reads beyond its issue, its live tree and the live claims: %v",
+						key, method.kind, method.key, read)
+				}
+			}
 		}
 		for _, read := range reads {
 			if slices.ContainsFunc(read.stringArgs(), historyKey) {
@@ -281,14 +270,15 @@ func TestTheRecordRouteReadsOnlyItsTreesAndTheLiveClaims(t *testing.T) {
 		root, withRecords, whole.Issues[withRecords].RootRank, control.Issues[withRecords].RootRank)
 }
 
-// omitRecordIssue removes a related issue from the projection's input as a negative control.
+var recordRouteKinds = []string{"token", "issue", "issue-probe", "issues", "issue-architects", "session", "tree", "tree-live", "live"}
+
 type omitRecordIssue struct {
 	record.Store
 	key string
 }
 
-func (s omitRecordIssue) Issues(ctx context.Context, tx pgx.Tx) ([]record.Issue, error) {
-	issues, err := s.Store.Issues(ctx, tx)
+func (s omitRecordIssue) ProjectIssues(ctx context.Context, tx pgx.Tx, project string) ([]record.Issue, error) {
+	issues, err := s.Store.ProjectIssues(ctx, tx, project)
 	if err != nil {
 		return nil, err
 	}
@@ -317,10 +307,14 @@ func TestRecordMatchesStateForCarriedAndEndedClaims(t *testing.T) {
 		(token, project, tree, issue, role, generation, session, session_file, state, failure, failure_cause,
 		 launch_failures, prompt_failures, prompt_retires, uncertain_streak)
 		values
-		('carried-retired','legion','LEGION-99012','LEGION-99011','tester',1,'','','retired','carried failure','died',0,0,0,0),
-		('ended-retired','legion','LEGION-99013','LEGION-99013','tester',1,'','','retired','ended failure','died',0,0,0,0),
-		('operator-retired','legion','LEGION-99015','LEGION-99014','tester',1,'','','retired','operator failure','died',0,0,0,0)`); err != nil {
+		('carried-over','legion','LEGION-99012','LEGION-99011','tester',1,'','','queued','carried failure','died',0,0,0,0),
+		('ended-over','legion','LEGION-99013','LEGION-99013','tester',1,'','','queued','ended failure','died',0,0,0,0),
+		('operator-over','legion','LEGION-99015','LEGION-99014','tester',1,'','','queued','operator failure','died',0,0,0,0)`); err != nil {
 		t.Fatal(err)
+	}
+	var over int
+	if err := r.pool.QueryRow(ctx, `select count(*) from claims where token like '%-over' and over`).Scan(&over); err != nil || over != 3 {
+		t.Fatalf("%d of the three claims are over (%v), want each: the fixture stands for over claims", over, err)
 	}
 	err := store.TransactWith(ctx, r.pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 		whole, _, err := r.src.State(ctx, tx)
@@ -351,7 +345,7 @@ func TestRecordMatchesStateForCarriedAndEndedClaims(t *testing.T) {
 			t.Errorf("open operator tree's failure = %+v", operator)
 		}
 		if _, ok := whole.Issues["LEGION-99013"].Workers["tester"]; ok {
-			t.Error("ended tree still shows its retired tester")
+			t.Error("ended tree still shows its over tester")
 		}
 		return nil
 	})
@@ -360,8 +354,6 @@ func TestRecordMatchesStateForCarriedAndEndedClaims(t *testing.T) {
 	}
 }
 
-// historyKey is whether arg is an issue key of the history pgplan.HistoryFixture writes, LEGION-1000
-// to LEGION-2999, or a token of one.
 func historyKey(arg string) bool {
 	for _, prefix := range []string{"LEGION-", "legion-legion-legion-"} {
 		rest, ok := strings.CutPrefix(arg, prefix)

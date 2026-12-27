@@ -14,7 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/logging"
 )
 
-// listenProxyHTTP binds the optional PROXY port to the primary socket's address and IP scope.
 func listenProxyHTTP(primary *net.TCPListener, port string, logger *logging.Logger) (net.Listener, error) {
 	value, err := strconv.ParseUint(port, 10, 16)
 	if err != nil {
@@ -41,7 +40,6 @@ func listenProxyHTTP(primary *net.TCPListener, port string, logger *logging.Logg
 	return &proxyHTTPListener{TCPListener: ln, logger: logger}, nil
 }
 
-// Both an IPv6-only wildcard and a dual-stack wildcard report [::]. Read the socket option.
 func proxyPrimaryIPv6Only(primary *net.TCPListener) (bool, error) {
 	raw, err := primary.SyscallConn()
 	if err != nil {
@@ -59,7 +57,6 @@ func proxyPrimaryIPv6Only(primary *net.TCPListener) (bool, error) {
 	return v6Only != 0, nil
 }
 
-// Only the trusted proxy may reach this listener. Accept wraps the socket without reading it.
 type proxyHTTPListener struct {
 	*net.TCPListener
 	logger *logging.Logger
@@ -91,10 +88,6 @@ type proxyHTTPConn struct {
 	reject sync.Once
 }
 
-// net/http calls RemoteAddr in the connection goroutine, not in the Accept loop. Parse there so
-// a slow header cannot delay another connection. Read and Write return the parser's cached
-// rejection instead of passing data between the socket and HTTP. Closing the socket ends the
-// connection immediately.
 func (c *proxyHTTPConn) RemoteAddr() net.Addr {
 	if header := c.ProxyHeader(); header != nil {
 		return header.SourceAddr
@@ -112,5 +105,4 @@ func (c *proxyHTTPConn) RemoteAddr() net.Addr {
 
 func (c *proxyHTTPConn) LocalAddr() net.Addr { return c.Raw().LocalAddr() }
 
-// CloseWrite lets net/http send a FIN before closing a connection with unread request bytes.
 func (c *proxyHTTPConn) CloseWrite() error { return c.Raw().(*net.TCPConn).CloseWrite() }

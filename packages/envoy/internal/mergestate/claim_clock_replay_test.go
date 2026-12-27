@@ -10,8 +10,6 @@ import (
 	"github.com/sjawhar/envoy/modelreplay"
 )
 
-// Three production chunks match the model's two earlier queries and final read.
-// Each earlier query consumes twenty seconds, within the query's 25-second budget.
 func TestMergeStateClaimClockAgreesWithTheModel(t *testing.T) {
 	traces := modelreplay.Quint(t).Run(t, modelreplay.RunOptions{
 		Main:   "tests/models/stall-notice-envoy/stall_notice_envoy_checks.qnt",

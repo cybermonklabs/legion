@@ -22,14 +22,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// The change's actual marked todo remains in HTTP history while its change resolves and the
-// checks close commits. A real controller read, not a pre-classified tick, must keep that close
-// and the parent's work. Later passes make no new reading, including after the marked delivery.
+//nolint:paralleltest // this proof owns the NATS stream and daemon log supplied by its runner.
 func TestARealMirrorReadingOfAnEndedChangesMarkedTodoKeepsTheParentLive(t *testing.T) {
-	// Not parallel: this proof owns the NATS stream and daemon log supplied by its runner.
 	r, before, mark, marked := closedAfterRealNextChange(t)
-	// Writing todo when Dispatch already shows todo changes no status. The actual newest status
-	// source remains the marked write, not this later person's event at observation sequence V.
 	r.board.retainIssueUpdate(r.child, marked.seq+2, "todo", r.key, false)
 	v := marked.seq + 2
 	r.readControllerTurn()
@@ -43,8 +38,6 @@ func TestARealMirrorReadingOfAnEndedChangesMarkedTodoKeepsTheParentLive(t *testi
 	r.parentKeeps(before, mark, "the marked todo's native delivery interrupted its parent's work")
 	r.assertClosedTodoReading(v)
 
-	// The actual status-repair ticks above retire the identity, whose row finished when its
-	// request landed. A comment raises V, but it cannot make the consumed status source S fresh.
 	var identities int
 	if err := r.st.Pool().QueryRow(t.Context(), "select count(*) from status_write_ids where issue = $1", r.child).Scan(&identities); err != nil {
 		t.Fatal(err)
@@ -59,8 +52,6 @@ func TestARealMirrorReadingOfAnEndedChangesMarkedTodoKeepsTheParentLive(t *testi
 	r.parentKeeps(before, mark, "a comment after the native identity sweep interrupted its parent's work")
 	r.assertClosedTodoReading(comment.seq)
 
-	// A person then moves away and back. The newest source is now fresh, even though the todo
-	// endpoint equals the record's DispatchStatus. No same-status shortcut may hide that reopen.
 	r.board.retainStatusChange(r.child, comment.seq+1, "in_progress", r.key, false)
 	away := r.retainedStatus("in_progress", false)
 	r.board.retainStatusChange(r.child, comment.seq+2, "todo", r.key, false)
@@ -72,10 +63,8 @@ func TestARealMirrorReadingOfAnEndedChangesMarkedTodoKeepsTheParentLive(t *testi
 	r.assertAppliedTodoHolds(back.seq)
 }
 
-// With no marked source at all, a newer todo holds before its own event and afterward. The close
-// is the real checks close, not a seeded done state or a fact carrying a fabricated source flag.
+//nolint:paralleltest // this proof owns the NATS stream and daemon log supplied by its runner.
 func TestANewerUnmarkedTodoReadingHoldsTheParentBeforeItsEventLive(t *testing.T) {
-	// Not parallel: this proof owns the NATS stream and daemon log supplied by its runner.
 	r := newParentWaitsCloseLive(t)
 	r.mergedChildReturnsTheParent()
 	r.holdDone.Store(true)
@@ -94,11 +83,8 @@ func TestANewerUnmarkedTodoReadingHoldsTheParentBeforeItsEventLive(t *testing.T)
 	r.assertAppliedTodoHolds(reopen.seq)
 }
 
-// The architect's rerun is an actual route write, held after Dispatch records its unmarked todo
-// and before the route can apply its answer. The issue still has its earlier change's identity,
-// but neither that unrelated identity nor the route's daemon actor proves this new todo stale.
+//nolint:paralleltest // this proof owns the NATS stream and daemon log supplied by its runner.
 func TestARerunChildsUnmarkedTodoReadingHoldsBeforeTheRouteAppliesLive(t *testing.T) {
-	// Not parallel: this proof owns the NATS stream and daemon log supplied by its runner.
 	r, _, _, marked := closedAfterRealNextChange(t)
 	r.releaseClose()
 	r.holdChangeWrites.Store(false)
@@ -146,9 +132,6 @@ func TestARerunChildsUnmarkedTodoReadingHoldsBeforeTheRouteAppliesLive(t *testin
 
 const staleMarkedTodoLine = "workflow: a controller turn's todo of a closed member is its own next change's stale todo write; the record keeps its close"
 
-// closedAfterRealNextChange drives the child's merge, failed after-merge read, actual marked
-// request, resolving read, endChange and checks close. Only external phase/close status writes
-// wait. No identity, change-end flag, generation or close is seeded for the proof.
 func closedAfterRealNextChange(t *testing.T) (*parentWaitsCloseLive, parentWaitsWork, int64, liveDispatchEvent) {
 	t.Helper()
 	r := newParentWaitsCloseLive(t)
@@ -223,13 +206,10 @@ func (r *parentWaitsCloseLive) showAfterMergeCheck(pass bool) {
 		check.PassStands = dispatch.PassStands{Answer: dispatch.PassStandsNo, Reason: dispatch.PassStandsReasonFail,
 			Results: []string{"fail-after-merge"}, Commit: parentWaitsChildMerge}
 	}
-	// The close read reads the approval of the Verification document its results name.
 	r.board.approve(check.ArtifactID, 1, 1)
 	r.board.showResults(dispatch.IssueResults{Issue: r.child, VerificationArtifactID: check.ArtifactID, Checks: []dispatch.CheckBlock{check}})
 }
 
-// readControllerTurn uses the named real controller channel: applyControllerTick does the actual
-// listing and event-log HTTP reads before applying the mirror, workflow and admission handlers.
 func (r *parentWaitsCloseLive) readControllerTurn() {
 	r.t.Helper()
 	at := time.Now()
@@ -271,9 +251,6 @@ func (r *parentWaitsCloseLive) retainedStatus(status string, marked bool) liveDi
 	return liveDispatchEvent{}
 }
 
-// publishRetained publishes event, one the board retained of the child, as Dispatch's publisher
-// does: stored under the board's next event id first (publishDispatch), so the intake's read-back
-// of it by that id finds the event it delivers.
 func (r *parentWaitsCloseLive) publishRetained(event liveDispatchEvent) {
 	r.t.Helper()
 	var stored map[string]any

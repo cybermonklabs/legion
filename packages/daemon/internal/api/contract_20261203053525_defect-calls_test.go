@@ -14,9 +14,6 @@ func init() {
 		},
 		answers: func(*testing.T) map[AnswerID]answerFixture {
 			return map[AnswerID]answerFixture{
-				// Each answer a report can give, the three states over the one shape, and the
-				// withdrawal's one (the goldens `defect-report.json` and `defect-withdraw.json` pin a
-				// real answer of each route).
 				AnswerDefectReport: {roots: typesOf(DefectReportResponse{}), bodies: []any{
 					DefectReportResponse{Defect: "3", State: "recorded", NextChange: 2},
 					DefectReportResponse{Defect: "3", State: "same", NextChange: 2},

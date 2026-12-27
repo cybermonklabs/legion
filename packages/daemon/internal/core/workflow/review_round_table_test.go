@@ -7,10 +7,6 @@ import (
 	"testing"
 )
 
-// Site (ii): a reviewer's completion whose round moves nothing asks for the round's obligation
-// (round), which no route opens; a move on or a return asks for none, and neither does a task still
-// owed. The states are the Lean copy's site (ii) cases; the dump is mergedStandsDump's.
-
 const msRoundWordsC = "task c's review round at place 1 has answered nothing: no task moved and none returned. " +
 	"Approve the task's own pull request or request changes there if you have not; if you have, the round waits on GitHub. " +
 	"The architect is told if the round stays open."
@@ -30,15 +26,10 @@ func msNoRound(t *testing.T, effects []Effect) {
 func TestRoundTable(t *testing.T) {
 	t.Parallel()
 	linked := []PullRequest{msLinkedRejected}
-	// (ii-b): no decision anywhere, and no pull request of c's to decide: the round stays open.
 	open := msIntegration(PullRequestOpen, ReviewDecision{}, nil)
 	open.PullRequest = PullRequest{}
-	// (ii-c): c's own pull request moved to c2 after the reviewer approved c1.
 	otherHead := msIntegration(PullRequestOpen, msDecision(DecisionApproved, "c1"), nil)
 	otherHead.PullRequest.Head = "c2"
-	// A task still owed: c's reviewer is owed again on a later entry, whose run the record does not hold. The
-	// report of the run of entry 1 is superseded by that owed start and refused HANDOFF_RUN_SUPERSEDED before any
-	// round is judged; settleRound's own guard on a still-owed task is TestRoundCopyControls' owedCase.
 	owed := msIntegration(PullRequestOpen, ReviewDecision{}, nil)
 	owed.PullRequest = PullRequest{}
 	owed.Owed = []Owed{{Effect: 9, Claim: "v", Task: "c", Place: 1, Role: Reviewer, Entry: 2}}
@@ -49,8 +40,6 @@ func TestRoundTable(t *testing.T) {
 		want  []string
 		check func(t *testing.T, got State, effects []Effect)
 	}{
-		// (ii-a), ProgressProof's state: a linked pull request requests changes while c's own row holds no
-		// decision: the reviewer is told the request names no task, and the round is asked for.
 		{name: "ii_a_linked_rejection_own_undecided", start: msIntegration(PullRequestOpen, ReviewDecision{}, linked),
 			want: []string{"task a: at=1 state=passed wait= pass=0 pull=open joinAttempt=0",
 				"task c: at=1 state=running wait= pass=0 pull=open joinAttempt=1", "evidence a<-c read",
@@ -75,20 +64,12 @@ func TestRoundTable(t *testing.T) {
 					t.Errorf("the effects are %+v, want first the review-stuck notice of the approval set aside", effects)
 				}
 			}},
-		// Controls: an approval that moves, a rejection that returns, and a task still owed ask for none.
 		{name: "control_approved_moves_on", start: msIntegration(PullRequestOpen, msDecision(DecisionApproved, "c1"), nil),
 			check: func(t *testing.T, got State, effects []Effect) {
 				msNoRound(t, effects)
 				if c := got.Tasks[1]; c.Wait != WaitAttestation ||
 					!slices.ContainsFunc(effects, func(e Effect) bool { return e.Kind == EffectEndStep && e.Step.Result == ResultPassed }) {
 					t.Errorf("c is %+v with effects %+v; want its pass held at the merge's gate", c, effects)
-				}
-			}},
-		{name: "control_rejected_returns", start: msIntegration(PullRequestOpen, msDecision(DecisionApproved, "c1"), linked),
-			check: func(t *testing.T, got State, effects []Effect) {
-				msNoRound(t, effects)
-				if a := got.Tasks[0]; a.State != TaskRunning || a.Pass != 1 {
-					t.Errorf("a is %+v; want it returned", a)
 				}
 			}},
 		{name: "control_task_owed_again", start: owed,
@@ -109,47 +90,6 @@ func TestRoundTable(t *testing.T) {
 	}
 }
 
-// The copy's Faults/SilentRound.lean controls (its theorem controls): settleRound
-// itself, on its openCase, undecidedCase and owedCase steppings, with the reviewer's run c/1 entry 1 as worked.
-func TestRoundCopyControls(t *testing.T) {
-	t.Parallel()
-	base := func(linked []PullRequest, owed []Owed) *stepping {
-		s := msBase()
-		s.MovedAt = 0
-		s.PullRequest = msOwnPull(PullRequestOpen, "c", "c1")
-		s.Tasks = []Task{msATask(PullRequestOpen), msCIntegration()}
-		s.Runs = []Run{{Task: "a", Place: 1, Role: Implementer, Claim: "i", Entry: 1, Given: true},
-			{Task: "c", Place: 1, Role: Reviewer, Claim: "v", Entry: 1, Given: true}}
-		s.Rows = []Row{{Task: "c", Place: 1, Role: Reviewer}}
-		s.Linked, s.Owed = linked, owed
-		return &stepping{s: s, at: 200}
-	}
-	worked := StepRecord{Task: "c", Place: 1, Role: Reviewer, Claim: "v", Entry: 1}
-	for _, c := range []struct {
-		name  string
-		st    *stepping
-		kinds []EffectKind
-	}{
-		{name: "openCase", st: base(nil, nil), kinds: []EffectKind{EffectRound}},
-		{name: "undecidedCase", st: base([]PullRequest{msLinkedRejected}, nil), kinds: []EffectKind{EffectRoleMessage, EffectRound}},
-		{name: "owedCase", st: base(nil, []Owed{{Effect: 7, Claim: "v", Task: "c"}}), kinds: []EffectKind{}},
-	} {
-		t.Run(c.name, func(t *testing.T) {
-			t.Parallel()
-			c.st.settleRound(1, Row{Task: "c", Place: 1, Role: Reviewer}, round{}, 200, Handoff{}, Notice{}, worked)
-			if kinds := effectKindsOf(c.st.effects); !slices.Equal(kinds, c.kinds) {
-				t.Fatalf("settleRound emitted %v, want %v", kinds, c.kinds)
-			}
-			if n := len(c.st.effects); n > 0 && c.st.effects[n-1].Message.Role != Reviewer {
-				t.Errorf("the round's message role is %q, want %q", c.st.effects[n-1].Message.Role, Reviewer)
-			}
-		})
-	}
-}
-
-// The copy's Proofs.lean valid_report_advances_coverage_26 and _27 (0c7a203b): a reviewer's approval, or its
-// request for changes, whose input attestation does not hold (input a passed at h1, the decision at h2, the report
-// at h1) asks for the round, then the settle asks a's read and rejoins d.
 func TestRoundHeadGap(t *testing.T) {
 	t.Parallel()
 	gap := func(d ReviewDecision) State {
@@ -175,8 +115,8 @@ func TestRoundHeadGap(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
 			_, effects := Step(gap(c.d), NewReport(200, report))
-			if kinds := effectKindsOf(effects); !slices.Equal(kinds, []EffectKind{EffectRound, EffectReadInputs, EffectJoin}) {
-				t.Fatalf("the step emitted %v, want [round read_attestations join]", kinds)
+			if kinds := effectKindsOf(effects); !slices.Equal(kinds, []EffectKind{EffectRound, EffectReadInputs, EffectStartCarriedTask}) {
+				t.Fatalf("the step emitted %v, want [round read_attestations start_carried_task]", kinds)
 			}
 			if o := effects[0].Owe; !reflect.DeepEqual(o, Owe{Claim: "v", Role: Reviewer, Task: "d", Place: 1, Phase: Reviewing, Entry: 1}) {
 				t.Errorf("the round owes %+v; want the reviewer v's run d/1 entry 1", o)

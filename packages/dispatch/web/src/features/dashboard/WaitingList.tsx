@@ -20,6 +20,7 @@ import {
 import { useTextBelowHeading } from "../decision-card/useTextBelowHeading";
 import { WritableDecisionCard } from "../decision-card/WritableDecisionCard";
 import { ApprovalChip } from "../doc/ApprovalChip";
+import { decisionTextSource } from "../issue/decision-entries";
 import { useDecisionHeadingWords } from "../issue/decision-heading";
 import { isBlurringKeptSlot, useSetFocusedNode } from "../issue-page/focused-node";
 import { DETAILS_ATTRIBUTE } from "../issue-page/margin-slot";
@@ -39,22 +40,12 @@ import { ThreadItem } from "./ThreadItem";
 import type { DashboardNames } from "./useDashboardNames";
 import type { WaitingItem } from "./useWaitingItems";
 
-/** The page Dashboard is drawn on: today's issue page, as its first tab, or the new page, as its
- *  opening view. */
 export type DashboardPage = "today" | "new";
 
-/** The palette the ask body and the decision card draw in on each page: the new page's own
- *  colours on the new page (dispatch://INFRA-3940 R13), and on today's page the classes they
- *  always drew there. */
 const PALETTES: Readonly<Record<DashboardPage, CardPalette>> = { new: "page", today: "main" };
 
-/** How many items the list draws at a time (R4). */
 export const WAITING_STEP = 5;
 
-/** A question or an approval request, by the ask body, answered in place (`DashboardAskBody`),
- *  in the page's palette on the new page. On the new page, the focus going inside the item sets
- *  the page's focused node to the ask, so Details draws that ask's facts where it draws a focused
- *  node's (dispatch://INFRA-5702/spec#b-r-reads); today's page draws no Details panel. */
 function AskItem({
   ask,
   issueKey,
@@ -67,24 +58,18 @@ function AskItem({
   const setFocusedNode = useSetFocusedNode();
   const body = <DashboardAskBody ask={ask} palette={PALETTES[page]} />;
   if (page === "today") return body;
-  // The ask as the page's focused node reads it: the ask by its own id, its address, its words,
-  // who asked it and how it stands, which is open for every ask the list holds.
   const focus = () =>
     setFocusedNode({
       author: ask.author,
       id: ask.id,
       item: { id: ask.id, kind: "ask" },
       reference: buildDispatchReference({ id: ask.id, key: issueKey, kind: "ask" }),
-      source: textSourceOf("ask", ask.id, issueKey),
+      source: textSourceOf("ask", ask.id, issueKey, ask.question_document),
       state: NODE_STATE_WORDS.ask.open,
       text: ask.question,
       ...(ask.question_tree === undefined ? {} : { tree: ask.question_tree }),
       type: "ask",
     });
-  // The focus leaving the item hands the page back to the issue itself, as the outline does
-  // (`IssueTree.tsx`'s `useReleaseFocus`), unless it went to Details, where the reader reads the
-  // ask's facts, or stays inside the item. A switch that keeps Dashboard hidden blurs the item
-  // (`stage.tsx`'s `KeptSlot`), which keeps the ask, as the outline keeps its node.
   const release = (event: FocusEvent<HTMLDivElement>) => {
     if (isBlurringKeptSlot()) return;
     const to = event.relatedTarget;
@@ -100,9 +85,6 @@ function AskItem({
   );
 }
 
-/** An approval a newer version made stale, by the one approval control, in the page's words:
- *  the document by the page's word for it, the version approved and the newer one, and Approve
- *  and Request changes (R5). */
 function StaleItem({
   document,
   issue,
@@ -115,9 +97,7 @@ function StaleItem({
       <span className={`text-sm font-medium ${pageInkText}`} {...pageChrome}>
         {document.id === issue.primary_artifact_id ? PRESET_NAMES.spec : PRESET_NAMES.verification}
       </span>
-      {/* The one approval control draws its own words, not the page's: a hosted control, marked
-          as the margin's own cards are (`IssueMargin.tsx`), and `contents` keeps the chip this
-          line's item. */}
+      {}
       <div className="contents" {...authorText}>
         <ApprovalChip artifact={document} variant="header" />
       </div>
@@ -125,15 +105,6 @@ function StaleItem({
   );
 }
 
-/** The Waiting list's renderer of a decision's text: the text below the heading the card draws,
- *  by `RowText`, so neither a heading of the text nor the plain block that names it is drawn
- *  again (`textBelowHeading`, as the margin's renderer reads it). An answer with no reading is
- *  split with the text's own extent (`DecisionText.wholeText`), so a whole text's one leading
- *  byte order mark is dropped first. The card hands its renderer a new text object on each of
- *  its renders, and the list draws each item again whenever Dashboard draws it, so the body is
- *  made again only when the words, their reading, their extent or the name change: a body made
- *  from a reading holds a new copy of it (`tree`), which paints the text again and replaces the
- *  nodes a reader has scrolled, selected or focused in. */
 function WaitingDecisionText({
   name,
   source,
@@ -147,10 +118,6 @@ function WaitingDecisionText({
   return <RowText markdown={body.markdown} source={source} tabStops tree={body.tree} />;
 }
 
-/** A decision to review, by the decision card with its author line and level word on (R5), its
- *  text and heading drawn by `RowText`, in the palette of the page it is drawn on. A statement
- *  it shaped is drawn by the words the batched name read gives it, so the card reads no
- *  statement of its own (R8). */
 function DecisionItem({
   decision,
   issue,
@@ -163,19 +130,13 @@ function DecisionItem({
   palette: CardPalette;
 }): ReactNode {
   const documentId = decisionDocumentId(issue, decision);
-  const source = textSourceOf("artifact", documentId, issue.key);
+  const source = decisionTextSource(decision, documentId, issue.key);
   const { reads, tree: headingTree, words: name } = useDecisionHeadingWords(decision, source);
-  // The card is made from the entry alone, and the statements' names are put in after, so a new
-  // names object leaves the text's reading the same object and the body is not painted again
-  // (`WaitingDecisionText`). `useDashboardNames` returns a new object whenever its read answers
-  // or what Dashboard cites changes.
   const card = useMemo(() => fromEntry(decision), [decision]);
   const shown = useMemo(
     () => withStatementTexts(card, (reference) => ({ text: names.excerptOf(reference) })),
     [card, names]
   );
-  // The heading's reading as the card's heading draws it, made again only for a new reading:
-  // a new copy paints the heading again and replaces its nodes.
   const headingReading = useMemo(() => headingWords(headingTree), [headingTree]);
   const props: DecisionCardProps = {
     authorLine: true,
@@ -212,9 +173,6 @@ function DecisionItem({
   );
 }
 
-/** The reading of a decision's heading as the card's own heading element draws it: the card's
- *  heading is the one heading the reader's tools name, so a heading block of the reading is drawn
- *  as a paragraph of its words, as the heading parsed from its words is (`decisionHeading`). */
 function headingWords(tree: DisplayTree | undefined): DisplayTree | undefined {
   const content = tree?.content;
   if (tree === undefined || !Array.isArray(content)) return tree;
@@ -269,13 +227,6 @@ function ItemBody({
   }
 }
 
-/**
- * Dashboard's second part, first and largest (dispatch://INFRA-5702/spec#b-r-waiting): what waits
- * on the reader under its count, which is the number of items. It draws five items at a time,
- * newest first, each whole and acted on in place, with a control that says how many are left and
- * draws the next five; where nothing waits, one line of the page's words says so. Until the reads
- * the items come from have answered, it draws neither a count nor a line.
- */
 export function WaitingList({
   drawn,
   issue,
@@ -286,13 +237,10 @@ export function WaitingList({
   viewer,
 }: {
   drawn: number;
-  /** The issue, once its read has answered. */
   issue: IssueDetails | undefined;
-  /** R4's items, newest first, once the reads they come from have answered. */
   items: readonly WaitingItem[] | undefined;
   names: DashboardNames;
   onMore: () => void;
-  /** The page the list is drawn on. */
   page: DashboardPage;
   viewer: string | undefined;
 }): ReactNode {

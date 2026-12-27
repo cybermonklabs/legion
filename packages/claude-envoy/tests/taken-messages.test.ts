@@ -25,14 +25,11 @@ import {
 } from "../src/user-turn-state"
 import { recordedTakes } from "./recorded-takes"
 
-// The cleanup reads each session's Dispatch state directory where the process's environment
-// names it, so the rows that run it name one of their own.
 restoreEnvironment(["DISPATCH_STATE_DIR"])
 
 const scratch = temporaryDirectories("taken-messages")
 const SESSION = "session-1"
 
-/** The environment that names `directory`'s Dispatch state, set for this process too. */
 function dispatchStateIn(directory: string): { readonly DISPATCH_STATE_DIR: string } {
   const env = { DISPATCH_STATE_DIR: join(directory, "dispatch") }
   process.env["DISPATCH_STATE_DIR"] = env.DISPATCH_STATE_DIR
@@ -65,7 +62,6 @@ test("takes use private, immutable files and encode both ids without path traver
   expect(await readTakenMessages(directory, "missing", new Set(["absent"]))).toEqual(new Set())
   const take = { sessionId: "../a", messageId: "../m" }
   const recorded = recordTakenMessage(directory, take)
-  // Published before the call returns, so a delivery settled right after it has its marker.
   expect(existsSync(join(takenMessagesDirectory(directory, take.sessionId), "..%2Fm.taken"))).toBe(
     true,
   )
@@ -78,7 +74,6 @@ test("takes use private, immutable files and encode both ids without path traver
   expect((await stat(join(markers, "..%2Fm.taken"))).mode & 0o777).toBe(0o600)
   expect(await recordedTakes(directory, take.sessionId)).toEqual(new Set([take.messageId]))
   await writeFile(join(markers, "broken.taken"), "not an empty marker")
-  // A lookup by candidates reads only the listed markers: the broken one belongs to nobody listed.
   expect(
     await readTakenMessages(directory, take.sessionId, new Set([take.messageId, "absent"])),
   ).toEqual(new Set([take.messageId]))
@@ -120,6 +115,7 @@ test("two processes writing different ids overlap an old turns JSON rewrite with
   }
 })
 
+// If this test fails because it is brittle, delete it.
 test("old takes remain valid for fresh and cached cut lists until the entire session is untouched for 30 days", async () => {
   const directory = scratch()
   const env = dispatchStateIn(directory)
@@ -170,7 +166,6 @@ test("old takes remain valid for fresh and cached cut lists until the entire ses
   await pruneStaleSessionTurns(directory)
   expect(await recordedTakes(directory, SESSION)).toEqual(new Set())
   expect((await readdir(dispatchState)).sort()).toEqual(["answers-refresh.json", "answers.json"])
-  // A fresh response at an old cut is still possible after cleanup. Only the targeted item goes.
   expect(sessionAnswersAfterTakes(fresh, new Set()).snapshot.items).toEqual([unrelated])
   const pastWindow = read(items, cut + 74 * 3_600_000)
   expect(sessionAnswersAfterTakes(pastWindow, new Set()).text).toBeUndefined()

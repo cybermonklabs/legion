@@ -6,14 +6,8 @@ import (
 	"github.com/sjawhar/envoy/internal/metrics"
 )
 
-// method is the census info series' statement of how sessions are counted and what the count
-// trusts: no program but the census writes a census key, yet every user that may write the
-// known-session bucket can. A forged or deleted census key can lower the count or fake
-// completeness, which no bound covers.
 const method = "admitted_registration;only_the_census_writes_census_keys;census_keys_writable_by=listener_users,host_users,dispatch_user,rendered_edge_listener_user,held_operator"
 
-// current is the report to export: one whose clock write landed within the last tick, so a
-// stalled former owner stops exporting even though nothing refuses it.
 func (p *Producer) current() (report, bool) {
 	r := p.published.Load()
 	if r == nil || !time.Now().Before(r.until) {
@@ -27,8 +21,6 @@ func (p *Producer) registerMetrics(met *metrics.Registry) {
 	p.refused.Declare()
 	p.boundRefused = met.NewCounter("envoy_absence_census_records_refused_total", "Census state records this process refused before writing them, past the census's bound of kept records")
 	p.boundRefused.Declare()
-	// One call reads the report for every gauge of a scrape, so no scrape pairs one capture's
-	// count with another's times, or an owner of 1 with no aggregate.
 	met.NewGaugeGroupFunc([]metrics.GaugeFamily{
 		{Name: "envoy_absence_census_owner", Help: "1 while this listener exports a settled census capture whose clock write landed within one tick"},
 		{Name: "envoy_absence_census_absent_sessions", Help: "Decoded logical known sessions absent less than 72 observed hours; an upper bound"},

@@ -7,12 +7,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// A document the writer stored before the reader read a blank line inside a typed block in a list
-// item as that item's: a tight item holding an ask, whose question and options that writer put a
-// blank line between. The reader reads that item spread now, and the version a person's answer
-// writes carries the writer's own shape, which it reads tight, so the two stored versions differ
-// in the item's spread as well as in the ask's server state. The answer is still no edit of
-// theirs, and the sweep sends no notice (serverStateOnly, stripListSpread).
 func TestEditNoticeAnAnswerInAnItemStoredSpacedSendsNone(t *testing.T) {
 	t.Parallel()
 	const spaced = "- Listed.\n  :::ask{#decision urgency=\"high\" multiple=\"false\" state=\"open\"}\n" +

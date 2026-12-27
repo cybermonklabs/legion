@@ -1,0 +1,5 @@
+kind: Changed
+body: '`dispatch doc-read --blocks` lists each non-empty typed-block attribute, including a plan task''s recorded `pull_request`, and `dispatch read` of a block prints its attributes the same way: each non-empty attribute prints on one line; a string list prints as one-line JSON, and any other string holding a quote, a backslash, "##[", or a control, format or line-separator character prints as one JSON string.'
+time: 2026-12-21T10:12:38Z
+custom:
+    Issue: INFRA-3570

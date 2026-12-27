@@ -23,8 +23,6 @@ const (
 	defaultMetricsListen = ":9090"
 )
 
-// Settings is the complete list ReadSettings reads. No dependency receives the process's
-// unrestricted environment lookup: the NATS dial gets only the credential rows (Values.Lookup).
 func Settings() []serviceboot.Setting {
 	return []serviceboot.Setting{
 		{Name: "ENVOY_GITHUB_WEBHOOK_SECRET", Type: "secret", Default: "none", RuleText: "nonblank; the _FILE form wins", Required: "unless its _FILE form is set", Description: "GitHub's webhook secret", File: true},
@@ -42,7 +40,6 @@ func Settings() []serviceboot.Setting {
 	}
 }
 
-// Values is the validated configuration. environment contains only names in Settings.
 type Values struct {
 	GitHubSecret  string
 	SlackSecret   string
@@ -53,11 +50,8 @@ type Values struct {
 	environment   map[string]string
 }
 
-// natsCredential is the settings table's NATS credential rows, the only rows Lookup gives the dial.
 var natsCredential = []string{"NATS_NKEY_SEED", "NATS_NKEY_SEED_FILE", "NATS_SERVICE_TOKEN_FILE", "NATS_SERVICE_GOOGLE_AUDIENCE"}
 
-// Lookup is the NATS dial's environment: the credential rows that are set, and no other setting,
-// so neither webhook secret reaches the NATS client.
 func (v Values) Lookup(name string) (string, bool) {
 	if !slices.Contains(natsCredential, name) {
 		return "", false
@@ -66,8 +60,6 @@ func (v Values) Lookup(name string) (string, bool) {
 	return value, ok
 }
 
-// RefusesSetting refuses every non-platform setting outside the closed list. This
-// includes future programs' settings, without maintaining another prefix inventory.
 func RefusesSetting(name string) bool {
 	for _, row := range Settings() {
 		if name == row.Name {
@@ -75,6 +67,8 @@ func RefusesSetting(name string) bool {
 		}
 	}
 	switch name {
+	case "PORT", "K_SERVICE", "K_CONFIGURATION", "K_REVISION":
+		return false
 	case "HOME", "PATH", "TMPDIR", "USER", "LOGNAME", "SHELL", "PWD", "OLDPWD", "HOSTNAME", "LANG", "LANGUAGE", "TZ", "TERM", "SHLVL", "_",
 		"APPDATA", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_RUNTIME_DIR", "NO_PROXY", "no_proxy", "HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy", "ALL_PROXY", "all_proxy",
 		"SSL_CERT_DIR", "SSL_CERT_FILE", "GCE_METADATA_HOST", "GOMAXPROCS", "GOGC", "GOMEMLIMIT", "GODEBUG", "GOEXPERIMENT", "GOTRACEBACK":
@@ -83,16 +77,12 @@ func RefusesSetting(name string) bool {
 	if strings.HasPrefix(name, "LC_") || strings.HasPrefix(name, "KUBERNETES_") {
 		return false
 	}
-	// Container runtimes also inject service-discovery variables for unrelated
-	// Services. They are platform input, not settings a program reads.
 	if strings.HasSuffix(name, "_SERVICE_HOST") || strings.HasSuffix(name, "_SERVICE_PORT") || strings.Contains(name, "_PORT_") {
 		return false
 	}
 	return true
 }
 
-// ReadSettings reads names only through Settings, refuses unowned settings before
-// any file access or network dial, and reports errors without a secret's value.
 func ReadSettings(environ []string) (Values, error) {
 	supplied := make(map[string]string, len(environ))
 	for _, entry := range environ {
@@ -171,6 +161,14 @@ func ReadSettings(environ []string) (Values, error) {
 			}
 		}
 	}
+	var platformPort uint16
+	if value, set := supplied["PORT"]; set {
+		platformPort, err = serviceboot.ParsePort("PORT", value)
+		if err != nil {
+			return Values{}, fmt.Errorf("invalid PORT: want a decimal port from 1 to 65535")
+		}
+		v.Listen = ":" + strconv.Itoa(int(platformPort))
+	}
 	if value, set := values["ENVOY_INTAKE_LISTEN"]; set {
 		v.Listen = value
 	}
@@ -178,8 +176,12 @@ func ReadSettings(environ []string) (Values, error) {
 	if err != nil {
 		return Values{}, fmt.Errorf("invalid ENVOY_INTAKE_LISTEN: want host:port")
 	}
-	if _, err := serviceboot.ParsePort("ENVOY_INTAKE_LISTEN", publicPort); err != nil {
+	port, err := serviceboot.ParsePort("ENVOY_INTAKE_LISTEN", publicPort)
+	if err != nil {
 		return Values{}, err
+	}
+	if platformPort != 0 && port != platformPort {
+		return Values{}, fmt.Errorf("ENVOY_INTAKE_LISTEN port must match PORT")
 	}
 	if value, set := values["ENVOY_INTAKE_METRICS_LISTEN"]; set {
 		v.MetricsListen = value

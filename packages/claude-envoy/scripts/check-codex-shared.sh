@@ -1,5 +1,4 @@
 #!/usr/bin/env bash
-# Run one real-Codex case on the pinned builds. A missing prerequisite is UNKNOWN (2).
 set -euo pipefail
 
 usage() {
@@ -35,7 +34,6 @@ if (( no_trust )) && [[ $case_name == terminals || $case_name == own-process ]];
 fi
 
 [[ -n ${LEGION_TEST_PG_DSN:-} ]] || die 'set LEGION_TEST_PG_DSN to a test Postgres server'
-# The shared fixture creates and drops its own database on this test server.
 export DISPATCH_TEST_DATABASE_URL=$LEGION_TEST_PG_DSN
 for tool in bun npm go git tar; do
   command -v "$tool" >/dev/null || die "$tool is missing from PATH"
@@ -128,7 +126,6 @@ elif [[ $case_name == single-mcp || $case_name == concurrent-start ]]; then
   versions=(0.172.0 0.173.0 0.174.0)
 fi
 
-# Run the case's test $2 on $binary, writing its output to the log file $1.
 run_case() {
   (
     cd "$package_root"
@@ -143,18 +140,12 @@ run_case() {
   ) >"$1" 2>&1
 }
 
-# Run the case's test $2 into the log file $1, set $result to its exit status, and print the log.
 run_shown() {
   result=0
   run_case "$1" "$2" || result=$?
   sed "s/^/Codex $version | /" "$1"
 }
 
-# Judge the log $1 of a run that exited $2, setting $outcome to UNKNOWN, completed or FAIL. A run
-# that printed CODEX_SHARED_VERSION_UNKNOWN counts for no version. A run prints it, failed or not,
-# when a Codex version other than the one under test served it or the version that served it could
-# not be read; a shared case prints it when it passed with no plugin server, and one that failed
-# with no plugin server prints none and stays FAIL.
 judge() {
   if grep -qE 'CODEX_SHARED_SETUP_FAILED|CODEX_SHARED_STOP_HANG|CODEX_SHARED_ORDER_UNKNOWN|CODEX_SHARED_HELD_UNKNOWN|CODEX_SHARED_VERSION_UNKNOWN|^[[:space:]]*[1-9][0-9]* skip' "$1"; then
     outcome=UNKNOWN
@@ -166,8 +157,6 @@ judge() {
   fi
 }
 
-# Print ` (served by <versions>)`: the sorted distinct Codex versions that the CODEX_SHARED_SERVED_BY
-# lines of the logs $@ name, or `unknown` when they name none.
 served_by() {
   local served=''
   if (( $# )); then
@@ -177,20 +166,6 @@ served_by() {
   printf ' (served by %s)' "${served:-unknown}"
 }
 
-# Run test $1 of the `stopped` case on Codex $version and judge it, setting $outcome and adding the
-# log of its judged attempt to $judged_logs. Its order is after-owner (B starts once A's first turn
-# has ended and its owner entry is published) or together (B starts before A's first prompt and
-# both first prompts go at once), and a `-held` test runs that order Held: each separate standby
-# waits until the app server has exited.
-# A run makes at most four attempts, and only its last attempt is judged. An attempt that did not
-# confirm the Together order (CODEX_SHARED_ORDER_UNKNOWN), or a Held attempt whose rows had all
-# left before the exit (CODEX_SHARED_HELD_UNKNOWN), is attempted again; the test prints these
-# only when every check of the attempt passed, so a failure is never attempted again. Codex's own
-# daemon stop hang (CODEX_SHARED_STOP_HANG) is attempted again once: a second hang in the run
-# ends it, as UNKNOWN. An attempt that counts for no version (CODEX_SHARED_VERSION_UNKNOWN: passed
-# or failed, another Codex version served it or the version that served it could not be read; or it
-# passed with no plugin server) is judged at once, as UNKNOWN, even when it also printed one of the
-# reasons above. An attempt that failed with no plugin server prints no such marker.
 run_stopped() {
   local test_name=$1 label=after-owner attempt=1 hangs=0 log why
   if [[ $test_name == stopped-together* ]]; then label=together; fi
@@ -230,8 +205,6 @@ for version in "${versions[@]}"; do
     continue
   fi
   if [[ $case_name == stopped ]]; then
-    # Four runs on every version, each order as it is and Held: the version fails if any run
-    # fails, else it is UNKNOWN if any run is UNKNOWN.
     version_outcome=completed
     judged_logs=()
     for test_name in stopped stopped-together stopped-held stopped-together-held; do

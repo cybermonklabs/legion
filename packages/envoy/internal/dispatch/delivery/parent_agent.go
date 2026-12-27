@@ -2,12 +2,6 @@ package delivery
 
 import "strings"
 
-// ParentAgents resolves a pull request's first session to its Parent agent facet value
-// (LEGION-682): the session group holding it, else the session shown by its latest title, else by
-// its bare id. A session outside every group whose title is a group's name, ignoring case, carries
-// its id beside the title, so the group and that session never share a label: the group-name rule
-// (groups.go refuseTitleClash) keeps that from happening when a group is named, and this covers a
-// session that takes a group's name as its title afterwards.
 type ParentAgents struct {
 	groupOf map[string]SessionGroup
 	titles  map[string]string

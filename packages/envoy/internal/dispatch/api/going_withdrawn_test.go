@@ -1,13 +1,5 @@
 package api
 
-// going_withdrawn_test.go holds R3 of dispatch://INFRA-1523 on the stored frames of an answer run
-// (going_events): once a comment or an issue message whose text a run gave its model is deleted,
-// every read of that run's stream from before the run's ending gives none of its frames, no text
-// and no item among them, and ends on the withdrawal in the place of the run's ending, and a read
-// resumed at or past that ending is written nothing (goingWithdrawal). A run given only posts that
-// stand streams as it did before. The read of the run's own address, dispatch://interaction/<uuid>,
-// answers the frames the stream answers, before the delete and after it (refs' interactionFrames).
-
 import (
 	"context"
 	"encoding/json"
@@ -33,16 +25,11 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// withdrawnGoingStream is everything the stream writes for a withdrawn run whose ending holds
-// sequence: the withdrawal alone, under that id.
 func withdrawnGoingStream(sequence int) string {
 	return fmt.Sprintf("id: %d\nevent: %s\ndata: {\"code\":%q}\n\n",
 		sequence, contracts.GoingEventError, contracts.GoingErrorAnswerWithdrawn)
 }
 
-// quotingFrames are the frames of an answer that quotes phrase and cites the post it was read
-// from, kind and id: a text frame carrying the post's words, an item frame naming the post, and
-// the end.
 func quotingFrames(kind, id, phrase string) []going.Event {
 	return []going.Event{
 		going.Text("The note says " + phrase + "."),
@@ -51,26 +38,17 @@ func quotingFrames(kind, id, phrase string) []going.Event {
 	}
 }
 
-// quotingStream is what the stream of a run that stored quotingFrames writes, byte for byte: each
-// payload in the key order jsonb stores it in, as TestGoingStreamReplaysStoredFramesAndResumes
-// reads it.
 func quotingStream(kind, id, phrase string) string {
 	return fmt.Sprintf("id: 1\nevent: text\ndata: {\"text\":\"The note says %s.\"}\n\n", phrase) +
 		fmt.Sprintf("id: 2\nevent: item\ndata: {\"id\":%q,\"href\":\"/items/%s\",\"kind\":%q,\"title\":\"Posts an answer reads\"}\n\n", id, id, kind) +
 		"id: 3\nevent: end\ndata: {\"items\":1,\"words\":4}\n\n"
 }
 
-// askQuotingPost asks a question on project whose run searches for phrase, is given the post kind
-// id among the hits with its text, and answers quotingFrames; it waits for the run's ending and
-// answers the run. It fails the test unless the run was given that post's text: what the rows
-// below withdraw is an answer that read the post.
 func askQuotingPost(t *testing.T, rig goingRoutesRig, answerer *fakeAnswerer, project, kind, id, phrase string) askedRun {
 	t.Helper()
 	return askQuotingPostFound(t, rig, answerer, project, phrase, kind, id, phrase)
 }
 
-// askQuotingPostFound is askQuotingPost for a run that searches for searches rather than for
-// phrase: the post kind id must still be among its hits, with phrase in its text.
 func askQuotingPostFound(t *testing.T, rig goingRoutesRig, answerer *fakeAnswerer, project, searches, kind, id, phrase string) askedRun {
 	t.Helper()
 	answerer.searches = searches
@@ -84,14 +62,12 @@ func askQuotingPostFound(t *testing.T, rig goingRoutesRig, answerer *fakeAnswere
 		t.Fatalf("the run stored %v, want the three frames it answered", stored)
 	}
 	_, _, bodies := answerer.read()
-	if body := bodies[going.Hit{Kind: kind, ID: id}.Key()]; !strings.Contains(body, phrase) {
-		t.Fatalf("the run was given %q for %s %s, want that post's text: bodies %v", body, kind, id, bodies)
+	if body := bodies[going.Hit{Kind: kind, ID: id}.Key()]; !strings.Contains(body.Passage, phrase) {
+		t.Fatalf("the run was given %+v for %s %s, want that post's text: bodies %v", body, kind, id, bodies)
 	}
 	return run
 }
 
-// readStream reads the whole of one run's stream as alice, resuming after lastEventID when it is
-// not empty, and fails the test on anything but 200.
 func (rig goingRoutesRig) readStream(t *testing.T, id, lastEventID string) string {
 	t.Helper()
 	response := rig.stream(t, id, "alice", lastEventID)
@@ -101,9 +77,6 @@ func (rig goingRoutesRig) readStream(t *testing.T, id, lastEventID string) strin
 	return response.Body.String()
 }
 
-// Row 1: a run given a comment, then the comment deleted, then the stream read from the start. The
-// read gives the withdrawal alone, under the id of the run's ending, and no frame of the run: no
-// text carrying the comment's words and no item naming it.
 func TestGoingStreamAfterACommentItReadIsDeletedGivesOnlyTheWithdrawal(t *testing.T) {
 	t.Parallel()
 	answerer := &fakeAnswerer{}
@@ -127,7 +100,6 @@ func TestGoingStreamAfterACommentItReadIsDeletedGivesOnlyTheWithdrawal(t *testin
 	}
 }
 
-// Row 2: the same for an issue message.
 func TestGoingStreamAfterAnIssueMessageItReadIsDeletedGivesOnlyTheWithdrawal(t *testing.T) {
 	t.Parallel()
 	answerer := &fakeAnswerer{}
@@ -151,10 +123,6 @@ func TestGoingStreamAfterAnIssueMessageItReadIsDeletedGivesOnlyTheWithdrawal(t *
 	}
 }
 
-// Row 3: a reader that dropped holding a frame of the answer and reconnects with Last-Event-ID
-// after the delete is given the withdrawal alone, under the id of the run's ending, and none of
-// the frames past the one it holds. A reader that already holds the ending was written the run's
-// one ending and is written nothing more, so no reader is written two endings.
 func TestGoingStreamResumedAfterTheDeleteGivesOnlyTheWithdrawal(t *testing.T) {
 	t.Parallel()
 	answerer := &fakeAnswerer{}
@@ -175,9 +143,6 @@ func TestGoingStreamResumedAfterTheDeleteGivesOnlyTheWithdrawal(t *testing.T) {
 	}
 }
 
-// Row 4, the control: a run given a comment that stands streams its frames exactly as before,
-// byte for byte, when another comment on the same issue, one the run was never given, is
-// deleted. What withdraws an answer is the delete of a post it read, and nothing else.
 func TestGoingStreamOfARunGivenOnlyStandingPostsIsUnchanged(t *testing.T) {
 	t.Parallel()
 	answerer := &fakeAnswerer{}
@@ -187,7 +152,7 @@ func TestGoingStreamOfARunGivenOnlyStandingPostsIsUnchanged(t *testing.T) {
 	standing := createThreadComment(t, rig.handler, issue.Key, map[string]any{"body": "The " + phrase + " drifted."}, "alice")
 	deleted := createThreadComment(t, rig.handler, issue.Key, map[string]any{"body": "The " + other + " drifted."}, "alice")
 	run := askQuotingPost(t, rig, answerer, "GWS", "comment", standing.ID, phrase)
-	if _, _, bodies := answerer.read(); bodies[going.Hit{Kind: "comment", ID: deleted.ID}.Key()] != "" {
+	if _, _, bodies := answerer.read(); bodies[going.Hit{Kind: "comment", ID: deleted.ID}.Key()] != (going.Body{}) {
 		t.Fatalf("the run was given the comment this row deletes, %v: the control decides nothing", bodies)
 	}
 
@@ -204,9 +169,6 @@ func TestGoingStreamOfARunGivenOnlyStandingPostsIsUnchanged(t *testing.T) {
 	}
 }
 
-// heldAnswerer is a model that is still writing when the delete commits: it makes the search and
-// the body read a real answer makes, emits first, then waits for release before it emits rest,
-// and says what storing rest answered on stored.
 type heldAnswerer struct {
 	searches string
 	first    going.Event
@@ -241,12 +203,6 @@ func (h *heldAnswerer) Run(ctx context.Context, request going.Request, emit func
 	return nil
 }
 
-// Row 5: a run still answering when the delete commits slips no frame past it. A reader has the
-// stream open and was written the answer's first frame before the delete, which is a delivery
-// already sent; the model then writes the comment's words. Whether the run stored them before
-// this reader's next poll or the poll ended the run first, the reader is written the withdrawal
-// alone after the delete, under the id of the run's one ending, and a reader that comes later is
-// written that withdrawal and nothing else.
 func TestGoingRunStillAnsweringAtTheDeleteSlipsNoFramePastIt(t *testing.T) {
 	t.Parallel()
 	const phrase = "zarquonheldcomment"
@@ -270,7 +226,7 @@ func TestGoingRunStillAnsweringAtTheDeleteSlipsNoFramePastIt(t *testing.T) {
 	testcleanup.Add(t, release)
 
 	sink := &goingStreamSink{header: http.Header{}, flushed: make(chan struct{}, 4)}
-	request := httptest.NewRequest(http.MethodGet, "/api/v1/going/requests/"+run.ID+"/stream", nil)
+	request := httptest.NewRequest(http.MethodGet, "/api/v2/going-requests/"+run.ID+"/stream", nil)
 	request.Header.Set("X-Dispatch-User", "alice")
 	served := make(chan struct{})
 	go func() {
@@ -301,9 +257,6 @@ func TestGoingRunStillAnsweringAtTheDeleteSlipsNoFramePastIt(t *testing.T) {
 	}
 }
 
-// graphFrameOf is one frame as a graph read of its run answers it (model.GraphFrame): its
-// sequence, its name, and data, its payload's JSON, decoded as that read's JSON decodes a frame's,
-// so two views of one frame compare as decoded values.
 func graphFrameOf(t *testing.T, sequence int, name string, data []byte) model.GraphFrame {
 	t.Helper()
 	frame := model.GraphFrame{Sequence: sequence, Name: name}
@@ -313,8 +266,6 @@ func graphFrameOf(t *testing.T, sequence int, name string, data []byte) model.Gr
 	return frame
 }
 
-// streamedFrames is every frame a run's stream wrote, in the order written, each its id as the
-// sequence, its event as the name and its data decoded as graphFrameOf decodes it.
 func streamedFrames(t *testing.T, stream string) []model.GraphFrame {
 	t.Helper()
 	var frames []model.GraphFrame
@@ -346,9 +297,6 @@ func streamedFrames(t *testing.T, stream string) []model.GraphFrame {
 	return frames
 }
 
-// storedFrames is every frame the run stored, as its going_events rows hold them: the base's
-// goingRig.frames reads them as a reader of the stream does, and each `<sequence> <name> <data>`
-// line it answers is decoded as graphFrameOf decodes a frame.
 func (rig goingRoutesRig) storedFrames(t *testing.T, id string) []model.GraphFrame {
 	t.Helper()
 	lines := goingRig{server: rig.server, database: rig.database}.frames(t, id)
@@ -365,8 +313,6 @@ func (rig goingRoutesRig) storedFrames(t *testing.T, id string) []model.GraphFra
 	return frames
 }
 
-// graphFrames is the frames alice reads at the run's own address, dispatch://interaction/<uuid>,
-// through GET /api/v1/references?from=, which answers them as the node's frames (refs.Node).
 func (rig goingRoutesRig) graphFrames(t *testing.T, id string) []model.GraphFrame {
 	t.Helper()
 	address := "dispatch://" + graphstore.KindInteraction + "/" + id
@@ -377,11 +323,6 @@ func (rig goingRoutesRig) graphFrames(t *testing.T, id string) []model.GraphFram
 	return read.Node.Frames
 }
 
-// requireTheGraphReadAnswersTheStream reads the run's stream from the start as alice, and then the
-// run's own address, and fails unless the address answers exactly the frames the stream wrote: the
-// same sequences, names and data, compared as decoded values. A failure names the first frame the
-// graph read answers past what the stream answers, or the first the stream wrote that the graph
-// read leaves out. It answers the frames the two answer.
 func (rig goingRoutesRig) requireTheGraphReadAnswersTheStream(t *testing.T, id, when string) []model.GraphFrame {
 	t.Helper()
 	streamed := streamedFrames(t, rig.readStream(t, id, ""))
@@ -400,11 +341,6 @@ func (rig goingRoutesRig) requireTheGraphReadAnswersTheStream(t *testing.T, id, 
 	return streamed
 }
 
-// Row 6: the read of the run's own address is a second view of the frames its stream answers,
-// and answers what the stream answers. Before the delete of the comment the run read, both answer
-// every frame the run stored, alike; after it, both answer the withdrawal alone, under the sequence
-// of the run's ending, and none of the frames the run stored, no text carrying the comment's words
-// and no item naming it.
 func TestTheGraphReadOfAWithdrawnRunAnswersWhatItsStreamAnswers(t *testing.T) {
 	t.Parallel()
 	answerer := &fakeAnswerer{}
@@ -429,11 +365,6 @@ func TestTheGraphReadOfAWithdrawnRunAnswersWhatItsStreamAnswers(t *testing.T) {
 	}
 }
 
-// Row 7: a run withdrawn before it stored its ending. The read of its own address answers the
-// withdrawal under the sequence the stream's ending of the run then takes, the one past its last
-// frame, and writes nothing: the run still holds the one frame it stored, and no ending. The stream
-// read after it stores that ending and writes the same one frame, and the address answers it as
-// before.
 func TestTheGraphReadOfARunWithdrawnBeforeItsEndingAnswersWhatItsStreamWillAnswer(t *testing.T) {
 	t.Parallel()
 	rig := newGoingRoutesRig(t, nil)
@@ -446,10 +377,8 @@ func TestTheGraphReadOfARunWithdrawnBeforeItsEndingAnswersWhatItsStreamWillAnswe
 	if err != nil {
 		t.Fatalf("record the run: %v", err)
 	}
-	// What a run does before it stores a frame of the text it read: it records the post it is given
-	// (goingBodies), and then stores the frame.
 	given := going.Hit{Kind: "comment", ID: comment.ID}
-	if err := rig.server.recordGoingPosts(ctx, run.ID, []going.Hit{given}, map[string]string{given.Key(): body}); err != nil {
+	if err := rig.server.recordGoingSources(ctx, run.ID, []going.Hit{given}, map[string]going.Body{given.Key(): {Passage: body}}); err != nil {
 		t.Fatalf("record the comment as given to run %s: %v", run.ID, err)
 	}
 	if _, err := appendGoingEvent(ctx, rig.database.Pool, run.ID, going.Text("The note says "+phrase+".")); err != nil {
@@ -470,16 +399,6 @@ func TestTheGraphReadOfARunWithdrawnBeforeItsEndingAnswersWhatItsStreamWillAnswe
 	}
 }
 
-// Row 8: a withdrawn run whose rows a process of the release before deleted. During a roll and
-// after a rollback such a process deletes the going_requests row of every run an hour old, which
-// takes its going_request_posts and going_events rows with it, and marks no node gone (this
-// change's spec, its interaction and one-truth requirements). The run's node stays live until a
-// maintenance pass of this build reads it as rowless (goingRowlessRuns). The builds share one
-// maintenance lease, and a pass takes at most goingGoneBatch such nodes, so that can come later
-// than the next pass. In that time the stream answers 404, and the read of the run's own address
-// must still give no part of a deleted post's body, as no read that quotes the post may: with the
-// posts rows gone, the withdrawal test (graphstore.RunWithdrawnSQL) no longer finds the deleted
-// post, so a read that trusts it answers the frames the run stored, which quote it.
 func TestTheGraphReadOfAWithdrawnRunWhoseRowsAnOlderBuildDeletedQuotesNoDeletedPost(t *testing.T) {
 	t.Parallel()
 	answerer := &fakeAnswerer{}

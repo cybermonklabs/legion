@@ -1,16 +1,11 @@
 //go:build unix
 
-// natscallout_issuers_test.go drives the REAL compiled broker running the NATS auth service in
-// front of a hub with an auth callout, trusting two named Kubernetes issuers
-// (BROKER_K8S_OIDC_ISSUER=a=<URL>,b=<URL>), each a local OpenID issuer standing in for one
-// cluster: a service's connection is admitted only with a token of an issuer its
-// BROKER_NATS_SERVICES entry names, and an entry that names none takes the first issuer alone.
-// Every connection and its answer is logged, with no token, as the live run's transcript.
 package main
 
 import (
 	"errors"
 	"fmt"
+	"net/http"
 	"testing"
 	"time"
 
@@ -23,14 +18,8 @@ import (
 	"github.com/sjawhar/envoy/natscred"
 )
 
-// namedNATSAudience is BROKER_NATS_K8S_AUDIENCE where the named issuers' services connect to the
-// hub, the audience a service's projected token for the hub carries, another than the one the pods
-// enroll with (enrolmentAudience).
 const namedNATSAudience = "envoy-nats"
 
-// natsToken is account's projected token whose iss is cluster's, signed with key, for
-// namedNATSAudience, issued a few seconds ago, living an hour and bound to no pod: the token a
-// service presents to the hub.
 func natsToken(t *testing.T, cluster *oidctest.Issuer, key *oidctest.Key, account string) string {
 	t.Helper()
 	claims := cluster.Claims(account, namedNATSAudience)
@@ -38,9 +27,6 @@ func natsToken(t *testing.T, cluster *oidctest.Issuer, key *oidctest.Key, accoun
 	return cluster.Mint(t, key, claims)
 }
 
-// connectService connects to the hub at url as user presenting token, as natscred's service and
-// step-down credentials do, logs the answer, and answers the connect's error, nil where the hub
-// admitted it.
 func connectService(t *testing.T, url, user, token string) error {
 	t.Helper()
 	nc, err := nats.Connect(url, nats.UserInfo(user, token), nats.NoReconnect(), nats.Timeout(5*time.Second))
@@ -53,16 +39,6 @@ func connectService(t *testing.T, url, user, token string) error {
 	return nil
 }
 
-// TestANatsServiceIsAdmittedFromTheIssuersItsEntryNames: with two named issuers, A and B, a
-// BROKER_NATS_SERVICES entry that names no issuer admits its subject's token of A, the first
-// issuer, and refuses its subject's token of B; an entry that names A and B admits both; and a
-// subject no entry lists is refused with a token of either. One account holds a stepdown entry that
-// names B beside a jsread entry that names none, so A: the user stepdown is admitted with its token
-// of B and refused its token of A, and the user service is admitted with its token of A and refused
-// its token of B, since the auth service picks the entry by the user before it judges the issuer.
-// Each refusal is the auth service's service_not_listed, the refusal of a subject no entry lists,
-// and none is a token it could not verify: each refused token verifies, against its issuer's keys,
-// for BROKER_NATS_K8S_AUDIENCE, which the broker reads through the issuer set its pod routes read.
 func TestANatsServiceIsAdmittedFromTheIssuersItsEntryNames(t *testing.T) {
 	t.Parallel()
 	const (
@@ -75,7 +51,8 @@ func TestANatsServiceIsAdmittedFromTheIssuersItsEntryNames(t *testing.T) {
 	hub := testnats.StartWithCallout(t, keys)
 	a, b := oidctest.New(t), oidctest.New(t)
 	aKey, bKey := a.PublishKey(t, "a-key"), b.PublishKey(t, "b-key")
-	broker := startBroker(t, brokerOptions{Env: namedIssuersEnv(t, storetest.URL(t), bothIssuers(a, b), append(calloutSeedEnv(t, keys),
+	binary, giveUp := brokerGivingUp(t)
+	broker := startBroker(t, brokerOptions{Binary: binary, Env: namedIssuersEnv(t, storetest.URL(t), bothIssuers(a, b), append(calloutSeedEnv(t, keys), giveUp,
 		"BROKER_NATS_URLS="+hub,
 		"BROKER_NATS_SERVICES=daemon/-/*="+namingNone+" daemon/-/*="+namingBoth+"=a,b"+
 			" stepdown/-/*="+steppingB+"=b jsread/-/*="+steppingB,
@@ -85,6 +62,18 @@ func TestANatsServiceIsAdmittedFromTheIssuersItsEntryNames(t *testing.T) {
 	tokenOf := map[string]func(t *testing.T, account string) string{
 		"A": func(t *testing.T, account string) string { return natsToken(t, a, aKey, account) },
 		"B": func(t *testing.T, account string) string { return natsToken(t, b, bKey, account) },
+	}
+
+	// A callout decision reads a key set within natscallout's 1.5 s decideBudget, so a token login
+	// of each issuer reads its keys first, on the test's give-up.
+	client := namedClient{t: t, base: "http://" + broker.Addr}
+	for _, issuer := range []struct{ name, token string }{
+		{"A", clusterToken(t, a, aKey, stranger, "")},
+		{"B", clusterToken(t, b, bKey, stranger, "")},
+	} {
+		if got, _ := client.tokenLogin(issuer.token, proofKey(t)); got.status != http.StatusForbidden || got.code != "ACCOUNT_NOT_LISTED" {
+			t.Fatalf("a token login of %s's token = %s, want 403 ACCOUNT_NOT_LISTED once %s's keys verify it", issuer.name, got, issuer.name)
+		}
 	}
 
 	refused := 0
@@ -119,8 +108,6 @@ func TestANatsServiceIsAdmittedFromTheIssuersItsEntryNames(t *testing.T) {
 		})
 	}
 
-	// Each refusal is counted as the service counts a subject no entry lists, and none as a token
-	// it could not verify.
 	const (
 		notListed   = `kind="service",outcome="refused",reason="service_not_listed"`
 		notVerified = `kind="service",outcome="refused",reason="service_token_not_verified"`

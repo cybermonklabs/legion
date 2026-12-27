@@ -13,8 +13,6 @@ import (
 
 func TestMergeStateOldBucketGrantKeepsExistingWebhooksServing(t *testing.T) {
 	t.Parallel()
-	// Everything the previous listener used remains granted, but none of the new
-	// bucket's calls are available. A later release grants these without restarting.
 	denied := []string{
 		"$JS.API.STREAM.INFO.KV_envoy_merge_state", "$JS.API.STREAM.CREATE.KV_envoy_merge_state",
 		"$JS.API.STREAM.UPDATE.KV_envoy_merge_state", "$JS.API.DIRECT.GET.KV_envoy_merge_state.>",

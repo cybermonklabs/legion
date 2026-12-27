@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -14,8 +15,6 @@ import (
 	"github.com/sjawhar/legion/tools/models/internal/verdict"
 )
 
-// A faultCheck is one row of a planted fault with what the check that gave it used. One fault can
-// give two rows, the simulator's and TLC's, and each check is metered on its own, from its start.
 type faultCheck struct {
 	row  report.Row
 	used report.Usage
@@ -24,7 +23,6 @@ type faultCheck struct {
 type faultTask func(context.Context) []faultCheck
 type faultTasks map[string]faultTask
 
-// oneCheck runs a fault task that is a single check under a meter of its own, from its start.
 func oneCheck(ctx context.Context, check func(context.Context) []report.Row) []faultCheck {
 	rows, used := measure(ctx, check)
 	checks := make([]faultCheck, 0, len(rows))
@@ -34,7 +32,6 @@ func oneCheck(ctx context.Context, check func(context.Context) []report.Row) []f
 	return checks
 }
 
-// unmetered gives rows that no check produced, so they carry no usage.
 func unmetered(rows ...report.Row) []faultCheck {
 	checks := make([]faultCheck, 0, len(rows))
 	for _, row := range rows {
@@ -51,8 +48,6 @@ func faultConcurrency(jobs, workers, tasks int) int {
 	return min(tasks, max(1, jobs/workers))
 }
 
-// runFaultsWhenReady checks the planted faults that have a task, each once ready closes for it,
-// and records them in manifest order.
 func (s *session) runFaultsWhenReady(ctx context.Context, m manifest.Model, tasks faultTasks, ready map[string]<-chan struct{}, workers int) {
 	var ordered []faultTask
 	var when []<-chan struct{}
@@ -66,8 +61,6 @@ func (s *session) runFaultsWhenReady(ctx context.Context, m manifest.Model, task
 	}, unfinishedChecks, s.recordFaultChecks(m))
 }
 
-// recordFaultChecks records a fault's rows, each with its own usage; the pool's spans the whole
-// task, its waits and tree included.
 func (s *session) recordFaultChecks(m manifest.Model) func(int, []faultCheck, report.Usage) {
 	return func(_ int, checks []faultCheck, _ report.Usage) {
 		for _, c := range checks {
@@ -78,9 +71,6 @@ func (s *session) recordFaultChecks(m manifest.Model) func(int, []faultCheck, re
 	}
 }
 
-// runFaults checks the planted faults that have a task, and records them in manifest order. It
-// starts the faults waits names after every other, so a fault that waits for a baseline holds no
-// pool worker another fault could have run in.
 func (s *session) runFaults(ctx context.Context, m manifest.Model, tasks faultTasks, workers int, waits map[string]bool) {
 	ordered := make([]faultTask, 0, len(tasks))
 	var ready, later []int
@@ -111,6 +101,22 @@ func (s *session) faultTree(ctx context.Context, m manifest.Model, f manifest.Fa
 		opts.patched, err = manifest.PatchPaths(filepath.Join(s.Root, f.Patch))
 		if err != nil {
 			return "", err
+		}
+	}
+	if m.Kind == "lean" {
+		inputs := s.inputs(m, "lean-source")
+		active := append(inputs, m.LinkTargets(inputs)...)
+		for _, input := range m.Inputs {
+			if input.Use != "lean-source" || manifest.InputAt(input.Depth, s.options.Depth) {
+				continue
+			}
+			name := filepath.Clean(input.Path)
+			paths := []string{name}
+			for _, path := range append(paths, m.LinkTargets(paths)...) {
+				if _, patched := opts.patched[path]; patched && !slices.Contains(active, path) {
+					return "", fmt.Errorf("fault changes inactive Lean source %s at depth %s", path, s.options.Depth)
+				}
+			}
 		}
 	}
 	if refusal := manifest.AbsoluteLinkRefusal(s.Root, opts.patched); refusal != "" {
@@ -146,6 +152,9 @@ type faultSearch struct {
 func (s *session) quintFault(ctx context.Context, m manifest.Model, p manifest.Property, f manifest.Fault, searches []faultSearch, backed bool) []faultCheck {
 	if len(searches) == 0 {
 		v := verdict.Verdict{Status: verdict.NotRun, Detail: "fault requires exhaustive"}
+		if p.Stage == "inductive" {
+			v.Detail = "fault requires simulate or exhaustive"
+		}
 		if detail := limitDetail(ctx, ""); detail != "" {
 			v = noResult(detail)
 		}
@@ -159,7 +168,7 @@ func (s *session) quintFault(ctx context.Context, m manifest.Model, p manifest.P
 			tree, err = s.faultTree(ctx, m, f, treeOptions{})
 			if err != nil {
 				if limitDetail(ctx, "") != "" {
-					break // Emit every unfinished stage below.
+					break
 				}
 				row := q.row(p.Name, "fault", f.Timeout, verdict.Verdict{})
 				row.Fault = f.Name
@@ -187,6 +196,9 @@ func (s *session) quintFault(ctx context.Context, m manifest.Model, p manifest.P
 			})
 		case !q.tlc() && follows && q.base.Status == verdict.Deferred:
 			continue
+		case q.base.Status == verdict.NotRun && !q.base.Searched:
+			row = q.row(p.Name, "fault", f.Timeout, q.base)
+			row.Fault = f.Name
 		default:
 			row = q.row(p.Name, "fault", f.Timeout, noResult(unpatched))
 			row.Fault = f.Name
@@ -213,7 +225,7 @@ func (s *session) leanFault(ctx context.Context, m manifest.Model, p manifest.Pr
 	}
 	defer os.RemoveAll(tree)
 	dir := filepath.Join(tree, m.Dir)
-	out, build, _, env, err := s.leanBuild(ctx, m, dir)
+	out, build, _, env, err := s.leanBuild(ctx, m, dir, manifest.WarmLeanBuildBound)
 	if interruptErr(ctx) != nil {
 		return nil
 	}
@@ -243,27 +255,21 @@ func (s *session) goFault(ctx context.Context, m manifest.Model, f manifest.Faul
 	if err != nil {
 		return faultError(row, err.Error())
 	}
-	rebuild := false
-	if exe != "" {
-		for p := range patched {
-			if manifest.Within(m.Dir, p) {
-				rebuild = true
-				break
-			}
-		}
-	}
-	if !rebuild {
-		warm = ""
-	}
-	tree, err := s.faultTree(ctx, m, f, treeOptions{test: &test, warm: warm, patched: patched})
+	rebuild := exe != "" && m.RebuildsLean(s.options.Depth, patched)
+	tree, err := s.faultTree(ctx, m, f, treeOptions{test: &test, patched: patched})
 	if err != nil {
 		return faultTreeError(ctx, row, err)
 	}
 	defer os.RemoveAll(tree)
 	var buildOut checker.Output
 	if rebuild {
+		leanTree, err := s.faultTree(ctx, m, f, treeOptions{lean: true, warm: warm, patched: patched})
+		if err != nil {
+			return faultTreeError(ctx, row, err)
+		}
+		defer os.RemoveAll(leanTree)
 		var build verdict.BuildResult
-		buildOut, build, exe, _, err = s.leanBuild(ctx, m, filepath.Join(tree, m.Dir))
+		buildOut, build, exe, _, err = s.leanBuild(ctx, m, filepath.Join(leanTree, m.Dir), manifest.WarmLeanBuildBound)
 		if interruptErr(ctx) != nil {
 			return nil
 		}

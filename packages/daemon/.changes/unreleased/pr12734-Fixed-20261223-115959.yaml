@@ -1,0 +1,5 @@
+kind: Fixed
+body: The close check accepts an after-merge result at the default-branch landing when the landing contains the recorded merge.
+time: 2026-12-23T11:59:59.935408422Z
+custom:
+    Issue: pr12734

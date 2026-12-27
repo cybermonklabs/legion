@@ -7,11 +7,12 @@ import (
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodGet, Pattern: "/covered-repositories", Auth: authAny,
-		// Reads pull_request_heads and projects in one statement, for two service credentials alone.
-		Read: readNoHistory,
+		Sight: sightOpenOnly,
+		Read:  readNoHistory,
 		Description: "The repositories whose CI evidence Envoy's intake keeps: every repository of a stored pull " +
 			"request head, open, merged or closed, and every project's default repository, each owner/name in lower " +
-			"case, once each, sorted by name. limit 1 to 200 (default 50) " +
+			"case, once each, sorted by name. A pull request of a fork's parent that Dispatch read through the fork " +
+			"is named by the parent, the repository it is stored under. limit 1 to 200 (default 50) " +
 			"and offset page them, and total counts them all. Two callers read them, since they hold the " +
 			"repositories of private projects: a verified service-account token, and the broker token of an account " +
 			"entry that names no person and no project, with project scope named and no project. Every other caller " +

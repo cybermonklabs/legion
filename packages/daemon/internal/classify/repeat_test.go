@@ -8,13 +8,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// redAtH0 is where every test of a move made again starts: a red settlement at h0.
 func redAtH0() record.PullRequest {
 	return record.PullRequest{HeadSHA: "h0", CheckedHead: "h0", Failing: []string{"ci"},
 		CheckRuns: []record.AttemptRun{{Name: "ci", ID: 1}}, Generation: 1}
 }
 
-// delivered is pr once facts are delivered in turn, each through the store's round trip.
 func delivered(t *testing.T, pr record.PullRequest, facts ...runFact) record.PullRequest {
 	t.Helper()
 	for _, f := range facts {
@@ -23,9 +21,6 @@ func delivered(t *testing.T, pr record.PullRequest, facts ...runFact) record.Pul
 	return pr
 }
 
-// judged is the judgement a test of a move made again compares: the head, the settlement standing
-// for it (with a fresh commit's name read as the head made again, so a control compares with it),
-// and whether a head run is open.
 func judged(pr record.PullRequest, fresh, again string) string {
 	head, checked := pr.HeadSHA, pr.CheckedHead
 	if fresh != "" {
@@ -39,9 +34,6 @@ func judged(pr record.PullRequest, fresh, again string) string {
 	return fmt.Sprintf("head=%q checked=%q failing=%v run=%v", head, checked, pr.Failing, pr.Run != nil)
 }
 
-// moveAgain is the facts of h0..h1, a forced return h1..h0 and h0..again, a red settling at each
-// head, each push delivered before its head or after it (late), each synchronize naming its move.
-// by says whose each push was: the review App's or the implementer's.
 func moveAgain(by [3]bool, late bool, again string) []runFact {
 	var facts []runFact
 	for i, s := range []struct {
@@ -62,10 +54,6 @@ func moveAgain(by [3]bool, late bool, again string) []runFact {
 	return facts
 }
 
-// A move made again is judged by the push that made it again, as a move to a fresh commit is:
-// h0..h1, a forced return h1..h0, then h0..h1 pushed again, for every combination of the review
-// App's and the implementer's pushes, delivered before their heads and after them, against a
-// control whose third push reaches a fresh commit h1b.
 func TestAMoveMadeAgainIsJudgedByThePushThatMadeItAgain(t *testing.T) {
 	for mask := range 8 {
 		by := [3]bool{mask&1 != 0, mask&2 != 0, mask&4 != 0}
@@ -79,13 +67,6 @@ func TestAMoveMadeAgainIsJudgedByThePushThatMadeItAgain(t *testing.T) {
 	}
 }
 
-// A repeat stands for the push of the move its arrival's synchronize names, and for nothing else.
-// The implementer's h0..h1 is recorded as the move's repeat - delivered twice, or pushed again with
-// the synchronizes of its return and of h1 again older than the newest applied, which move nothing
-// - and the branch returns to h0; the review App then pushes h0..hx and hx..h1, hx never
-// synchronized. h1's synchronize names hx, and no chain reaches hx, so the arrival takes no repeat
-// and opens a head run, which the review App's pushes replay whenever they arrive, leaving h1's
-// own red settlement standing in every order, as on main.
 func TestARepeatStandsOnlyForTheMoveItsSynchronizeNames(t *testing.T) {
 	code, back := record.ClassifiedPush{SHA: "h1", Before: "h0"}, record.ClassifiedPush{SHA: "h0", Before: "h1"}
 	tests, onto := record.ClassifiedPush{SHA: "hx", Before: "h0", ByReviewApp: true}, record.ClassifiedPush{SHA: "h1", Before: "hx", ByReviewApp: true}
@@ -113,10 +94,6 @@ func TestARepeatStandsOnlyForTheMoveItsSynchronizeNames(t *testing.T) {
 	}
 }
 
-// An arrival whose synchronize names no move - a reopen, a close at another head, READY, the
-// daemon's own read of the head, a listener that predates the field - takes no repeat: h1's second
-// arrival naming none waits for a push, as if its push were lost, where the same arrival naming
-// its move h0..h1 takes the repeat and closes.
 func TestAnArrivalThatNamesNoMoveTakesNoRepeat(t *testing.T) {
 	first, back, again := record.ClassifiedPush{SHA: "h1", Before: "h0"}, record.ClassifiedPush{SHA: "h0", Before: "h1"}, record.ClassifiedPush{SHA: "h1", Before: "h0"}
 	start := []runFact{pushed(first), arrivesFrom("h0", "h1"), settles("h1", 2, "ci"), pushed(back), arrivesFrom("h1", "h0"), settles("h0", 3, "ci"), pushed(again)}
@@ -131,12 +108,6 @@ func TestAnArrivalThatNamesNoMoveTakesNoRepeat(t *testing.T) {
 	}
 }
 
-// An arrival whose synchronize names a head the record did not hold - the synchronizes between were
-// missed - takes the repeat on the chain through that head: after h0..h1, a forced return to h0
-// and h0..h1 pushed again, the implementer's h1..h2 arrives from h1 with h1's second synchronize
-// missed. The chain from the recorded h0 to h1 takes the repeat, and on from h1 to h2 the
-// implementer's push, so the run closes, judged as for a fresh commit h1b, with the pushes
-// delivered before the head or after it.
 func TestARepeatCompletesTheMovesASynchronizeSkipped(t *testing.T) {
 	first, back := record.ClassifiedPush{SHA: "h1", Before: "h0", ByReviewApp: true}, record.ClassifiedPush{SHA: "h0", Before: "h1"}
 	history := func(again string, late bool) []runFact {
@@ -155,10 +126,6 @@ func TestARepeatCompletesTheMovesASynchronizeSkipped(t *testing.T) {
 	}
 }
 
-// A move made again while a head run is open takes its repeat in the run's replay too: the review
-// App's c0..h0 opens a run when it is delivered after h0, or holds it open for good when it is lost,
-// and the redo h0..h1, forced h1..h0, h0..h1 follows. Every push first, and c0..h0 last, close the
-// run judged as for a fresh commit h1b; c0..h0 lost leaves it open, as for h1b.
 func TestAMoveMadeAgainInsideAHeadRun(t *testing.T) {
 	start := record.PullRequest{HeadSHA: "c0", CheckedHead: "c0", Failing: []string{"ci"},
 		CheckRuns: []record.AttemptRun{{Name: "ci", ID: 1}}, Generation: 1}
@@ -185,9 +152,6 @@ func TestAMoveMadeAgainInsideAHeadRun(t *testing.T) {
 	}
 }
 
-// The same move made three times while a head run is open queues each later push of its two heads
-// in turn, and each arrival takes the oldest: judged as moves to fresh commits h1, h1b and h1c,
-// with c0..h0 delivered last, which closes the run, or lost, which keeps it open.
 func TestTheSameMoveMadeThreeTimesInAHeadRun(t *testing.T) {
 	start := record.PullRequest{HeadSHA: "c0", CheckedHead: "c0", Failing: []string{"ci"},
 		CheckRuns: []record.AttemptRun{{Name: "ci", ID: 1}}, Generation: 1}
@@ -221,14 +185,8 @@ func TestTheSameMoveMadeThreeTimesInAHeadRun(t *testing.T) {
 	}
 }
 
-// Every interleaving of the redo's three pushes with its heads and red settlements, for every
-// combination of the review App's and the implementer's pushes, is judged as the same history made
-// on a fresh commit h1b, pushes first, and closes its head run - outside R1. R1 is the floor: when
-// the two pushes of h0..h1 differ, nothing a push or a synchronize carries says which was made
-// first, so a move takes the one delivered first; each order is then judged as the history whose
-// two pushes of h0..h1 were made in the order they were delivered, which is the history itself or
-// that history with the two swapped.
 func TestEveryOrderOfAMoveMadeAgainIsJudgedAsOnAFreshCommit(t *testing.T) {
+	t.Parallel()
 	truth := func(by [3]bool) string {
 		return judged(delivered(t, redAtH0(), moveAgain(by, false, "h1b")...), "h1b", "h1")
 	}
@@ -261,11 +219,6 @@ func TestEveryOrderOfAMoveMadeAgainIsJudgedAsOnAFreshCommit(t *testing.T) {
 	}
 }
 
-// A push the record's own bound lets go is let go by an open head run too, so the run never
-// decides a head with a push the record no longer holds: h1 arrives with its push lost, h1..x (the
-// review App's) and h1..h2 follow, sixteen waiting pushes of a line the branch never takes push the
-// oldest of them out of the record, and the branch returns to h1 and moves to x. Delivered first,
-// last or never, h0..h1 changes nothing of it.
 func TestAPushTheRecordLetsGoIsLetGoByItsHeadRun(t *testing.T) {
 	lost := record.ClassifiedPush{SHA: "h1", Before: "h0"}
 	facts := []runFact{arrivesFrom("h0", "h1"), settles("h1", 2, "ci"), pushed(record.ClassifiedPush{SHA: "x", Before: "h1", ByReviewApp: true}),
@@ -293,9 +246,6 @@ func TestAPushTheRecordLetsGoIsLetGoByItsHeadRun(t *testing.T) {
 	}
 }
 
-// A head run holds no more pushes than the record's bound leaves it: 300 pushes of a line from an
-// earlier head of an open run, and 100 pushes of one move made before, each leave the run at most
-// the bound's waiting pushes, the push on its way and the bound's repeats.
 func TestAHeadRunHoldsNoMorePushesThanTheRecordsBound(t *testing.T) {
 	opened := func() record.PullRequest {
 		return delivered(t, redAtH0(), arrivesFrom("h0", "h1"), pushed(record.ClassifiedPush{SHA: "h2", Before: "h1"}), arrivesFrom("h1", "h2"))
@@ -325,10 +275,6 @@ func TestAHeadRunHoldsNoMorePushesThanTheRecordsBound(t *testing.T) {
 	}
 }
 
-// Two histories a mutation of a single repeat slot passed: a move first made by a chain of two
-// pushes, h0..hx..h1, then made again by one push h0..h1; and the same move made a third time by
-// the review App, its push before its head or after it. Each is judged as the same history on a
-// fresh commit h1b.
 func TestAMoveMadeByAChainAndMadeAgainByAPush(t *testing.T) {
 	tests, onto := record.ClassifiedPush{SHA: "hx", Before: "h0", ByReviewApp: true}, record.ClassifiedPush{SHA: "h1", Before: "hx", ByReviewApp: true}
 	backByApp := record.ClassifiedPush{SHA: "h0", Before: "h1", ByReviewApp: true}

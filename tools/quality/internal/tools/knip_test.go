@@ -15,14 +15,6 @@ import (
 	"github.com/sjawhar/legion/tools/quality/internal/testgit"
 )
 
-// knipCaptured reads one captured output of testdata/knip, made with Knip 6.49.0 of
-// tools/quality/npm by
-//
-//	bun <npm>/node_modules/knip/bin/knip.js --config <config> --reporter json --no-progress
-//
-// in a temporary Git repository whose package.json names src/index.ts as main, which imports
-// `used` from src/util.ts; util.ts also exports `unused` and the type `UnusedType`, src/orphan.ts
-// is imported by nothing, and package.json lists the dependency left-pad, which nothing imports.
 func knipCaptured(t *testing.T, name string) []byte {
 	t.Helper()
 	data, err := os.ReadFile(filepath.Join("testdata", "knip", name))
@@ -33,8 +25,6 @@ func knipCaptured(t *testing.T, name string) []byte {
 }
 
 func TestKnipParsesCategories(t *testing.T) {
-	// unused.json: standard output (exit 1) with a config holding only `ignore`, then formatted by
-	// Biome (`biome format --write`), which holds every JSON file of the tree.
 	got, err := knipParse(output{Stdout: knipCaptured(t, "unused.json"), Exit: 1})
 	if err != nil {
 		t.Fatal(err)
@@ -67,8 +57,6 @@ func TestKnipNamesAMemberWithItsParentAndADuplicateWithEachName(t *testing.T) {
 }
 
 func TestKnipExit2IsUnreadable(t *testing.T) {
-	// broken-config.err: standard error (exit 2, no standard output) with a config whose `entry`
-	// is the number 5.
 	_, err := knipParse(output{Stderr: knipCaptured(t, "broken-config.err"), Exit: 2})
 	var u *run.Unreadable
 	if !errors.As(err, &u) || !strings.Contains(u.Reason, "Invalid input") {

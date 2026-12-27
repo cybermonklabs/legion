@@ -1,0 +1,5 @@
+kind: Changed
+body: For limited Dispatch members, event thread_logins and write_recipients omit people not visible on readable items in the item's project. Full members' responses are unchanged.
+time: 2026-12-23T08:10:41Z
+custom:
+    Issue: INFRA-7414

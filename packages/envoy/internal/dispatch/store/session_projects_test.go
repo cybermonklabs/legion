@@ -5,9 +5,6 @@ import (
 	"testing"
 )
 
-// TestADeletedProjectTakesItsSessionRowsWithIt: session_projects names its project by key with no
-// foreign key (so a session's write takes no lock on projects), and a project's delete sweeps the
-// rows that name it instead, leaving every other project's rows as they were.
 func TestADeletedProjectTakesItsSessionRowsWithIt(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

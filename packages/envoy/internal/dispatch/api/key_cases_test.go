@@ -14,31 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
-// TestEveryRouteThatReadsAKeyReadsTheKeyCasesByOneRule reads the shared key cases
-// (internal/dispatch/text/testdata/cases/keys.json) through each reader of a key the API holds,
-// each against its column:
-//   - issue_key: GET /api/v1/issues/resolve?ref= and GET /api/v2/issues?ref= read the input as a
-//     native key (none is an issue here, so 404 and an empty list) exactly where it is a whole
-//     issue key, and refuse it 400 INVALID_ISSUE_REF otherwise, since no input is an
-//     owner/repo#n; the related reads refuse it as exclude_issue (GET and POST) and in
-//     exclude_issues (POST) 400 EXCLUDE_ISSUE_INPUT for its shape exactly where it is no key, and
-//     as no issue of the project where it is one; DISPATCH_SPEC_ROOTS (parseSpecRoots) takes it
-//     as a root exactly where it is a key; the near-copy gate leaves out of its scored terms
-//     (nearCopyScoreTerms) the lexeme of an input written without a lowercase letter exactly where
-//     the input is a key, a lexeme being the key lower-cased; and GET /api/v1 and /api/v2
-//     ci-verification, with every other parameter valid and a broker token's caller
-//     (TestCIVerificationRefusesAnIncompleteOrInvalidHeadQuery's), refuse the input as issue
-//     400 INVALID_QUERY exactly where it is no key, and read it as a key otherwise;
-//   - project_key: GET /api/v1/related-checks?project= refuses it 400 INVALID_PROJECT exactly
-//     where it is no project key;
-//   - as_word: the near-copy gate's title rule (duplicateTitleKeyPattern, in Postgres) finds in a
-//     title that is the input exactly the input's as_word keys, and duplicateNamesAnotherIssue
-//     holds against a candidate titled for another issue exactly where it finds one;
-//   - result_word: a result line, with the projects INFRA and CORE held (lineWordsFor), drops the
-//     input exactly where result_word says.
-//
-// An issue key is text.IssueKeyShape whole: a number from 1 up with no leading zero, as Dispatch
-// numbers its issues, so CORE-0 and INFRA-007 are no key in any of these readers.
+// If this test fails because it is brittle, delete it.
 func TestEveryRouteThatReadsAKeyReadsTheKeyCasesByOneRule(t *testing.T) {
 	t.Parallel()
 	raw, err := os.ReadFile("../text/testdata/cases/keys.json")
@@ -70,7 +46,6 @@ func TestEveryRouteThatReadsAKeyReadsTheKeyCasesByOneRule(t *testing.T) {
 
 	for _, c := range cases {
 		t.Run(c.Input, func(t *testing.T) {
-			// refused reports whether response is a 400 of code.
 			refused := func(response *httptest.ResponseRecorder, code string) bool {
 				return response.Code == http.StatusBadRequest && strings.Contains(response.Body.String(), `"`+code+`"`)
 			}

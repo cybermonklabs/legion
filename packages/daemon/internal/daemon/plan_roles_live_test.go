@@ -1,33 +1,5 @@
 //go:build e2e
 
-// The live proof's driver of a role an owner's plan defines: the owner of an issue writes plan.md
-// with a role block, prober of the type testing on the model prober-model, through the real
-// `dispatch` CLI and gives it to Legion with register_plan, and the whole daemon runs the
-// implementer, then the prober with the plan's prompt on the plan's model, then the retro and the
-// merge. scripts/e2e/plan-roles.sh builds this driver with `-tags e2e` and owns the nats-server and
-// the PostgreSQL it runs against.
-//
-// Nothing of a role's path is stood in for. Dispatch is the real server this checkout builds
-// (startHandoffDispatch), on a database of its own on LEGION_TEST_PG_DSN's server, so the role block
-// of each version is read by Dispatch's own parser. The daemon is the whole daemon (run, through
-// startDaemonLogging) with dispatch_url at that server, no role of the deployment and the listed
-// models [prober-model], so register_plan reads the plan's version and its blocks from Dispatch with
-// the daemon's own client and judges the role's model against that list, and each step record goes
-// through the daemon's outbox to the real route. The issues walk as the package's whole-daemon test
-// of a role a plan defines walks them (walkImplementerProber, plan_roles_test.go). The owner writes
-// with the real CLI under bun in its own session, and the reader of the steps is the same CLI as a
-// person of the project, with the personal token Dispatch minted for that person
-// (stepRecordsLive.cli).
-//
-// What is stood in for lies outside the role: GitHub's REST API (stepRecordsGitHub), the Apps'
-// tokens, Envoy's listener, and the panes, which the package's fake runtime launches and the driver
-// plays, each answering with the model its launch's spec named.
-//
-// Dispatch's block-schema manifest reads plan_role from version 13, its since, and this build
-// creates it (pmdoc/schema/blocks.json): the owner writes the role block through the real CLI, and
-// the driver proves the daemon reads the stored plan's role and runs it. The first check holds the
-// schema Dispatch serves to one that creates plan_role (requirePlanRoleCreatable,
-// plan_roles_test.go), so a build or a store that stages the type fails there and not on a write.
 package daemon
 
 import (
@@ -45,28 +17,22 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 )
 
-// planRolesLive is one run of the proof: the rig over the run's issues and the person's CLI over the
-// same rig.
 type planRolesLive struct {
 	*planRolesRig
 	reads *stepRecordsLive
 }
 
-// TestPlanRolesLive drives the proof's checks against one booted daemon and one Dispatch, over three
-// issues of one project: the first walks its owner's plan, which defines prober and names
-// `implementer prober`; the second, the control, is given the same task with no role block; the
-// third is given prober on the model other-model, which the deployment does not list.
+//nolint:paralleltest // it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live).
 func TestPlanRolesLive(t *testing.T) {
-	// Not parallel: it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live).
 	fixtureenv.Live(t)
 	proof := newLiveProof(t, "scripts/e2e/plan-roles.sh")
 	proof.cfg.Models = []string{planProberModel}
 	root := liveCLICheckout(t)
-	rig := newPlanRolesRig(t, proof, startHandoffDispatch(t, root).scratchDispatch, nil, 3)
+	rig := newPlanRolesRig(t, proof, startHandoffDispatch(t, root).scratchDispatch, 3)
 	l := &planRolesLive{planRolesRig: rig, reads: &stepRecordsLive{stepRecordsRig: rig.stepRecordsRig, root: root, cliHome: t.TempDir()}}
 	l.reads.mintReader("plan-roles-reader")
 	runs, noBlock, otherModel := l.issues[0].key, l.issues[1].key, l.issues[2].key
-	l.note("Dispatch %s (database of its own), project %s mapped to %s, issues %s, %s and %s; daemon at dispatch_url %s with no role of the deployment and the listed models %v",
+	l.note("Dispatch %s (database of its own), project %s mapped to %s, issues %s, %s and %s; daemon at dispatch_url %s with the listed models %v",
 		l.dispatch.base, l.cfg.Project, liveRepo, runs, noBlock, otherModel, l.cfg.DispatchURL, l.cfg.ListedModels())
 
 	l.on(runs)
@@ -79,7 +45,7 @@ func TestPlanRolesLive(t *testing.T) {
 	l.check("plan-role-runs", func() { l.planRoleRuns(plan) })
 	l.check("control-no-role-block", func() {
 		l.on(noBlock)
-		l.refused(planWithProber("", false), "step 2 of task a names the role prober, which neither the deployment nor the plan defines.")
+		l.refused(planWithProber("", false), "step 2 of task a names the role prober, which neither Legion, the plan nor the repository's .legion/roles defines.")
 	})
 	l.check("model-not-listed", func() {
 		l.on(otherModel)
@@ -87,14 +53,6 @@ func TestPlanRolesLive(t *testing.T) {
 	})
 }
 
-// roleBlockStored is the owner's session, the architect's claim of the walk's issue, writing plan.md
-// on the issue (planWithProber: the role block prober of the type testing on prober-model, then task
-// a `implementer prober`) through the real `dispatch artifact` command, which prints the document's
-// reference `dispatch://<KEY>/artifact/plan-md`, and the daemon's own client reading it back at
-// version 1 with its blocks (GET /api/v1/artifacts/{id}/versions/1?blocks=true): the block
-// plan_role prober with type=testing, model=prober-model and the prompt as its body, and the block
-// plan_task a. The document's id, which register_plan takes, is the one the issue's own read of its
-// documents names for that slug (GET /api/v1/issues/{key}/summary). It answers that id.
 func (l *planRolesLive) roleBlockStored() string {
 	t := l.t
 	t.Helper()
@@ -126,7 +84,7 @@ func (l *planRolesLive) roleBlockStored() string {
 	if id == "" {
 		t.Fatalf("the documents of %s are %+v, want one of the slug plan-md", l.key, summary.Documents)
 	}
-	read, err := dispatch.New(l.dispatch.base, dispatch.BearerTransport(l.dispatch.token, nil)).PlanDocument(context.Background(), id, 1)
+	read, err := dispatch.New(l.dispatch.base, api.DaemonAPIVersion(), dispatch.BearerTransport(l.dispatch.token, nil)).PlanDocument(context.Background(), id, 1)
 	if err != nil {
 		t.Fatalf("read %s at version 1 with its blocks as the daemon: %v", id, err)
 	}
@@ -150,12 +108,6 @@ func (l *planRolesLive) roleBlockStored() string {
 	return id
 }
 
-// planRoleRuns is the owner giving version 1 of plan, before the gate opens, with POST
-// /legion/v1/plans/register under the architect's grant: 200, the plan at version 1 with one task a
-// naming implementer and prober. The issue then walks `implementer prober` (walkImplementerProber),
-// and `dispatch steps --issue <KEY>`, run as the person, prints step 1 implementer of the type
-// implementation, then step 2 prober of the type testing with the model prober-model, then the
-// retro and the merge, each ended passed, and no other run.
 func (l *planRolesLive) planRoleRuns(plan string) {
 	t := l.t
 	t.Helper()
@@ -175,7 +127,6 @@ func (l *planRolesLive) planRoleRuns(plan string) {
 	l.note("%s walked implementing, step (prober, its spawn spec naming %s and its prompt holding the plan's), and merging with the retro beside the merge, to done", l.key, planProberModel)
 	var out string
 	var err error
-	// The records ride the outbox, so `dispatch steps` holds them a moment after the walk ends.
 	for deadline := time.Now().Add(stepRecordsWait); ; time.Sleep(time.Second) {
 		var code int
 		out, code = l.reads.steps()
@@ -195,11 +146,6 @@ func (l *planRolesLive) planRoleRuns(plan string) {
 	}
 }
 
-// planRoleLinesHold says whether out, what `dispatch steps --issue <issue>` printed, is exactly the
-// four runs of task a under a header of one task (taskLinesHold): step 1 implementer of the type
-// implementation, step 2 prober of the type testing, the retro and the merge, each attempt 1, with
-// an agent, ended passed; and whether step 1 names the model stand-in/model and step 2 the model
-// prober-model. The error names the first run that is missing or wrong.
 func planRoleLinesHold(issue, out string) error {
 	want := []stepWant{
 		{kind: "step", step: 1, attempt: 1, role: "implementer", typ: "implementation", result: "passed"},
@@ -222,8 +168,6 @@ func planRoleLinesHold(issue, out string) error {
 	return nil
 }
 
-// refused is the owner giving version 1 of a plan.md whose text is text with register_plan: 409
-// PLAN_REFUSED with the reason reason for task a, and no plan rows on the walk's issue.
 func (l *planRolesLive) refused(text, reason string) {
 	t := l.t
 	t.Helper()

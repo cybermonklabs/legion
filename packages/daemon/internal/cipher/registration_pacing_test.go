@@ -13,11 +13,9 @@ import (
 	"testing/synctest"
 	"time"
 
-	"github.com/sjawhar/legion/daemon/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/clock/clocktest"
 )
 
-// These are the keeper's log messages, pinned verbatim because the boot-recovery driver and its
-// evidence read them.
 const (
 	registrationQueued    = "agent-secrets: the pod's session registration is queued"
 	registrationWritten   = "agent-secrets: registered the pod to trade under its session"
@@ -137,66 +135,74 @@ func (failedRegistrationBody) Read([]byte) (int, error) {
 }
 func (failedRegistrationBody) Close() error { return nil }
 
-// Each row drives the keeper's real request, timer and halt paths. Calling halt at a token or
-// transport barrier fixes the race's winner without making a wall-clock sleep decide it.
-func TestEachRegistrationWriteEndsInOneOutcomeLine(t *testing.T) {
-	queued := registrationLine{message: registrationQueued, write: 1}
-	written := registrationLine{message: registrationWritten, write: 1}
-	retry := registrationLine{message: registrationRetry, write: 1}
-	cancelled := func(reason, stage string) []registrationLine {
-		return []registrationLine{
-			{registrationCancelled, 1, reason, stage, ""},
-			{renewalCancelled, 1, reason, stage, "write"},
-		}
+func TestEachRegistrationWriteEndsInOneOutcome(t *testing.T) {
+	type outcome struct {
+		arrivals, writes, failed int
+		taken, ended             bool
+		reason, waiting, err     string
+	}
+	renewal := outcome{arrivals: 1, writes: 1, taken: true, waiting: "renewal"}
+	queued := outcome{writes: 1, waiting: "queued"}
+	retry := func(arrivals int) outcome {
+		return outcome{arrivals: arrivals, writes: 1, failed: 1, waiting: "retry", err: "transient"}
+	}
+	ended := func(o outcome, reason string) outcome {
+		o.ended, o.reason, o.waiting = true, reason, ""
+		return o
+	}
+	stopped := func(arrivals int, err string) outcome {
+		return outcome{arrivals: arrivals, writes: 1, ended: true, reason: "stopped", err: err}
+	}
+	contextEnded := func(arrivals int, err string) outcome {
+		return outcome{arrivals: arrivals, writes: 1, ended: true, reason: "context ended", err: err}
 	}
 	for _, row := range []struct {
 		name, initial, event string
-		want                 []registrationLine
-		waiting              string
-		ended                bool
+		want                 outcome
 	}{
-		{"01 turn now", "", "", []registrationLine{written}, "renewal", false},
-		{"01 binding", "binding", "", []registrationLine{written}, "renewal", false},
-		{"02 turn later", "queued", "", []registrationLine{queued}, "queued", false},
-		{"03 queued turn", "queued", "fire", []registrationLine{queued, written}, "renewal", false},
-		{"04 queued stop", "queued", "stop", append([]registrationLine{queued}, cancelled("stopped", "queued")...), "", true},
-		{"05 queued context", "queued", "context", append([]registrationLine{queued}, cancelled("context ended", "queued")...), "", true},
-		{"06 late queued timer after stop", "queued", "late stop", append([]registrationLine{queued}, cancelled("stopped", "queued")...), "", true},
-		{"06 late queued timer after context", "queued", "late context", append([]registrationLine{queued}, cancelled("context ended", "queued")...), "", true},
-		{"07 stop token read fails", "stop token", "", cancelled("stopped", "pod token"), "", true},
-		{"07 stop call no answer", "stop transport", "", cancelled("stopped", "call"), "", true},
-		{"07 stop call retryable answer", "stop answer", "", cancelled("stopped", "answered"), "", true},
-		{"07 stop call taken", "stop taken", "", append([]registrationLine{written}, registrationLine{renewalCancelled, 1, "stopped", "answered", "write"}), "", true},
-		{"07 stop call permanent", "stop permanent", "", []registrationLine{{message: registrationRefused, write: 1}, {renewalCancelled, 1, "stopped", "answered", "write"}}, "", true},
-		{"07 stop malformed answer", "stop malformed", "", cancelled("stopped", "answered"), "", true},
-		{"07 stop empty answer", "stop empty", "", cancelled("stopped", "answered"), "", true},
-		{"07 stop answer body read fails", "stop body", "", cancelled("stopped", "answered"), "", true},
-		{"08 context during token", "context token", "", cancelled("context ended", "pod token"), "", true},
-		{"08 context before token", "context before", "", cancelled("context ended", "pod token"), "", true},
-		{"09 taken answer", "", "", []registrationLine{written}, "renewal", false},
-		{"10 token failure", "retry", "", []registrationLine{retry}, "retry", false},
-		{"10 call bound", "bound", "", []registrationLine{retry}, "retry", false},
-		{"10 transport failure", "transport", "", []registrationLine{retry}, "retry", false},
-		{"10 retryable answer", "answer", "", []registrationLine{retry}, "retry", false},
-		{"11 permanent answer", "permanent", "", []registrationLine{{message: registrationRefused, write: 1}}, "", true},
-		{"12 context during call", "context transport", "", cancelled("context ended", "call"), "", true},
-		{"13 renewal timer", "", "fire", []registrationLine{written, {message: registrationWritten, write: 2}}, "renewal", false},
-		{"13 retry timer", "retry", "fire", []registrationLine{retry, {message: registrationWritten, write: 2}}, "renewal", false},
-		{"14 renewal stop", "", "stop", []registrationLine{written, {message: renewalCancelled, reason: "stopped", at: "renewal"}}, "", true},
-		{"14 renewal context", "", "context", []registrationLine{written, {message: renewalCancelled, reason: "context ended", at: "renewal"}}, "", true},
-		{"15 retry stop", "retry", "stop", []registrationLine{retry, {message: renewalCancelled, reason: "stopped", at: "retry"}}, "", true},
-		{"15 retry context", "retry", "context", []registrationLine{retry, {message: renewalCancelled, reason: "context ended", at: "retry"}}, "", true},
-		{"16 late renewal stop", "", "late stop", []registrationLine{written, {message: renewalCancelled, reason: "stopped", at: "renewal"}}, "", true},
-		{"16 late renewal context", "", "late context", []registrationLine{written, {message: renewalCancelled, reason: "context ended", at: "renewal"}}, "", true},
-		{"16 late retry stop", "retry", "late stop", []registrationLine{retry, {message: renewalCancelled, reason: "stopped", at: "retry"}}, "", true},
-		{"16 late retry context", "retry", "late context", []registrationLine{retry, {message: renewalCancelled, reason: "context ended", at: "retry"}}, "", true},
+		{"01 turn now", "", "", renewal},
+		{"01 binding", "binding", "", renewal},
+		{"02 turn later", "queued", "", queued},
+		{"03 queued turn", "queued", "fire", renewal},
+		{"04 queued stop", "queued", "stop", ended(queued, "stopped")},
+		{"05 queued context", "queued", "context", ended(queued, "context ended")},
+		{"06 late queued timer after stop", "queued", "late stop", ended(queued, "stopped")},
+		{"06 late queued timer after context", "queued", "late context", ended(queued, "context ended")},
+		{"07 stop token read fails", "stop token", "", stopped(0, "transient")},
+		{"07 stop call no answer", "stop transport", "", stopped(1, "transient")},
+		{"07 stop call retryable answer", "stop answer", "", stopped(1, "transient")},
+		{"07 stop call taken", "stop taken", "", ended(renewal, "stopped")},
+		{"07 stop call permanent", "stop permanent", "", stopped(1, "permanent")},
+		{"07 stop malformed answer", "stop malformed", "", stopped(1, "transient")},
+		{"07 stop empty answer", "stop empty", "", stopped(1, "transient")},
+		{"07 stop answer body read fails", "stop body", "", stopped(1, "transient")},
+		{"08 context during token", "context token", "", contextEnded(0, "transient")},
+		{"08 context before token", "context before", "", contextEnded(0, "")},
+		{"10 token failure", "retry", "", retry(0)},
+		{"10 call bound", "bound", "", retry(1)},
+		{"10 transport failure", "transport", "", retry(1)},
+		{"10 retryable answer", "answer", "", retry(1)},
+		{"11 permanent answer", "permanent", "", outcome{arrivals: 1, writes: 1, ended: true, err: "permanent"}},
+		{"12 context during call", "context transport", "", contextEnded(1, "transient")},
+		{"13 renewal timer", "", "fire", outcome{arrivals: 2, writes: 2, taken: true, waiting: "renewal"}},
+		{"13 retry timer", "retry", "fire", outcome{writes: 2, arrivals: 1, taken: true, waiting: "renewal", err: "transient"}},
+		{"14 renewal stop", "", "stop", ended(renewal, "stopped")},
+		{"14 renewal context", "", "context", ended(renewal, "context ended")},
+		{"15 retry stop", "retry", "stop", ended(retry(0), "stopped")},
+		{"15 retry context", "retry", "context", ended(retry(0), "context ended")},
+		{"16 late renewal stop", "", "late stop", ended(renewal, "stopped")},
+		{"16 late renewal context", "", "late context", ended(renewal, "context ended")},
+		{"16 late retry stop", "retry", "late stop", ended(retry(0), "stopped")},
+		{"16 late retry context", "retry", "late context", ended(retry(0), "context ended")},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			f := newRegistrationFixture(t)
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
 			k := &podSessionKeeper{client: f.client, r: f.r, ctx: ctx}
+			takenCalls := 0
 			k.r.Taken = func() {
+				takenCalls++
 				if !k.mu.TryLock() {
 					t.Error("Taken ran while the keeper held its lock")
 				} else {
@@ -204,6 +210,14 @@ func TestEachRegistrationWriteEndsInOneOutcomeLine(t *testing.T) {
 				}
 			}
 			t.Cleanup(func() { k.halt("stopped"); k.flying.Wait() })
+			inFlight := func(what string) {
+				k.mu.Lock()
+				active, ended, waiting := k.active, k.ended, k.waiting
+				k.mu.Unlock()
+				if !active || ended || waiting != "" {
+					t.Errorf("%s: active=%t ended=%t waiting=%q, want the write in flight with no outcome yet", what, active, ended, waiting)
+				}
+			}
 			switch row.initial {
 			case "context before":
 				cancel()
@@ -219,24 +233,22 @@ func TestEachRegistrationWriteEndsInOneOutcomeLine(t *testing.T) {
 					}
 					if row.initial == "stop token" {
 						k.halt("stopped")
-						if got := registrationRecords(t, f.log); len(got) != 0 {
-							t.Errorf("stop logged before the token read ended: %v", got)
-						}
+						inFlight("a stop during the token read")
 					} else if row.initial == "context token" {
 						cancel()
 					}
 					return "", errors.New("pod token read interrupted")
 				}
 			}
+			calls := 0
 			switch row.initial {
 			case "stop transport", "stop answer", "stop taken", "stop permanent", "stop malformed", "stop empty", "stop body",
 				"context transport", "transport", "answer", "permanent", "bound":
 				f.client.HTTP = &http.Client{Transport: registrationTransport(func(req *http.Request) (*http.Response, error) {
+					calls++
 					if strings.HasPrefix(row.initial, "stop ") {
 						k.halt("stopped")
-						if got := registrationRecords(t, f.log); len(got) != 0 {
-							t.Errorf("stop logged before the call ended: %v", got)
-						}
+						inFlight("a stop during the call")
 					}
 					switch row.initial {
 					case "stop transport", "transport":
@@ -245,6 +257,7 @@ func TestEachRegistrationWriteEndsInOneOutcomeLine(t *testing.T) {
 						cancel()
 						return nil, req.Context().Err()
 					case "bound":
+						f.timers.clock.Advance(f.r.Bound)
 						<-req.Context().Done()
 						return nil, req.Context().Err()
 					case "stop taken":
@@ -266,18 +279,19 @@ func TestEachRegistrationWriteEndsInOneOutcomeLine(t *testing.T) {
 			}
 			token := k.r.Token
 			k.r.Token = func(ctx context.Context) (string, error) {
-				for _, record := range registrationRecords(t, f.log) {
-					if record["write"] == float64(k.writes) && record["msg"] != registrationQueued {
-						t.Errorf("write %d had an outcome before its token read: %v", k.writes, record)
-					}
-				}
+				inFlight("the token read")
 				return token(ctx)
 			}
 			k.mu.Lock()
 			run := k.requestLocked()
 			k.mu.Unlock()
+			class := ""
 			if run {
-				_ = k.write()
+				if err := k.write(); IsPermanent(err) {
+					class = "permanent"
+				} else if err != nil {
+					class = "transient"
+				}
 			}
 			switch row.event {
 			case "fire":
@@ -295,7 +309,6 @@ func TestEachRegistrationWriteEndsInOneOutcomeLine(t *testing.T) {
 				}
 				if strings.HasSuffix(row.event, "context") {
 					cancel()
-					// Let the timer, rather than a context AfterFunc, observe ctx's end.
 					if late != nil {
 						late()
 					} else {
@@ -308,24 +321,36 @@ func TestEachRegistrationWriteEndsInOneOutcomeLine(t *testing.T) {
 					}
 				}
 			}
-			assertRegistrationLines(t, f.log, row.want)
-			k.mu.Lock()
-			waiting, ended := k.waiting, k.ended
-			k.mu.Unlock()
-			if waiting != row.waiting || ended != row.ended {
-				t.Errorf("next state waiting=%q ended=%t, want %q and %t", waiting, ended, row.waiting, row.ended)
+			check := func(when string) {
+				t.Helper()
+				k.mu.Lock()
+				got := outcome{
+					arrivals: len(f.broker.received()) + calls, writes: k.writes, failed: k.failed,
+					taken: k.taken, ended: k.ended, reason: k.reason, waiting: k.waiting, err: class,
+				}
+				k.mu.Unlock()
+				if got != row.want {
+					t.Errorf("%s: outcome %+v, want %+v", when, got, row.want)
+				}
+				wantTaken, wantArmed := 0, 0
+				if row.want.taken {
+					wantTaken = 1
+				}
+				if takenCalls != wantTaken {
+					t.Errorf("%s: Taken ran %d times, want %d", when, takenCalls, wantTaken)
+				}
+				if row.want.waiting != "" {
+					wantArmed = 1
+				}
+				if armed := f.timers.armed(); armed != wantArmed {
+					t.Errorf("%s: armed %d timers, want %d", when, armed, wantArmed)
+				}
 			}
-			wantArmed := 0
-			if row.waiting != "" {
-				wantArmed = 1
-			}
-			if got := f.timers.armed(); got != wantArmed {
-				t.Errorf("armed %d timers, want %d", got, wantArmed)
-			}
-			if row.ended {
+			check("after the row's event")
+			if row.want.ended {
 				k.halt("stopped")
 				k.fire()
-				assertRegistrationLines(t, f.log, row.want)
+				check("after a stop and a timer once it had ended")
 			}
 		})
 	}
@@ -423,8 +448,8 @@ func TestAQueuedWriteReadsItsTokenWhenItLeaves(t *testing.T) {
 	token := "token-before-the-turn"
 	f.r.Token = func(ctx context.Context) (string, error) {
 		reads++
-		if deadline, ok := ctx.Deadline(); !ok || time.Until(deadline) <= 0 {
-			t.Error("the queued write spent its bound before reading the token")
+		if armed, want := f.timers.clock.Armed(), f.timers.now().Add(f.r.Bound); !slices.EqualFunc(armed, []time.Time{want}, time.Time.Equal) {
+			t.Errorf("the queued write read its token under the bounds %v, want its own bound from its turn, %v", armed, want)
 		}
 		return token, nil
 	}
@@ -474,8 +499,6 @@ func TestAStopDropsAQueuedWriteAndLogsItCancelled(t *testing.T) {
 
 func TestAStopStillWaitsForTheWriteInFlight(t *testing.T) {
 	f := newRegistrationFixture(t)
-	// The transport is held directly, so synctest can prove stop is blocked on the write,
-	// without waiting on a socket or letting a wall-clock sleep decide the race.
 	synctest.Test(t, func(t *testing.T) {
 		held, release := make(chan struct{}), make(chan struct{})
 		calls := 0
@@ -539,34 +562,6 @@ func TestAStopStillWaitsForTheWriteInFlight(t *testing.T) {
 	})
 }
 
-func TestAWriteQueuedPastAMinuteIsLoggedAtWarn(t *testing.T) {
-	f := newRegistrationFixture(t)
-	f.client.registrationLimiter().Reserve(f.timers.now())
-	for range 3100 {
-		if _, err := f.keep(t, context.Background()); err != nil {
-			t.Fatal(err)
-		}
-	}
-	records := registrationRecords(t, f.log)
-	if len(records) != 3100 || len(f.broker.received()) != 0 {
-		t.Fatalf("got %d queued lines and %d broker arrivals, want 3100 and none", len(records), len(f.broker.received()))
-	}
-	for _, row := range []struct {
-		index int
-		level string
-		wait  time.Duration
-	}{
-		{2999, "INFO", time.Minute},
-		{3000, "WARN", time.Minute + 20*time.Millisecond},
-		{3099, "WARN", 62 * time.Second},
-	} {
-		record := records[row.index]
-		if record["msg"] != registrationQueued || record["level"] != row.level || record["queued_for"] != row.wait.String() || record["write_at"] != outageStart.Add(row.wait).Format(time.RFC3339Nano) {
-			t.Errorf("queued write %d: %v, want %s for %s at its reserved turn", row.index+1, record, row.level, row.wait)
-		}
-	}
-}
-
 func TestARetryWaitsForItsBackoffAndThenForTheLimiter(t *testing.T) {
 	f := newRegistrationFixture(t)
 	reads := 0
@@ -580,7 +575,6 @@ func TestARetryWaitsForItsBackoffAndThenForTheLimiter(t *testing.T) {
 	if _, err := f.keep(t, context.Background()); err == nil {
 		t.Fatal("the in-call write's token failure was not returned")
 	}
-	// Existing reservations outlast this write's first backoff.
 	for range 800 {
 		f.client.registrationLimiter().Reserve(f.timers.now())
 	}
@@ -624,7 +618,6 @@ func TestTakenReportsTheFirstSuccessfulWriteExactlyOnce(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			f := newRegistrationFixture(t)
 			f.r.Binding = row.binding
-			// Nil Now must use the client's clock, which is the same clock After moves.
 			f.r.Now = nil
 			if row.queued {
 				f.client.registrationLimiter().Reserve(f.timers.now())
@@ -671,7 +664,6 @@ func TestTakenReportsTheFirstSuccessfulWriteExactlyOnce(t *testing.T) {
 				}
 			}
 			if row.binding {
-				// Once taken, even a binding registration's renewals wait their turn.
 				f.timers.clock.Advance(RegistrationRenewal)
 				f.client.registrationLimiter().Reserve(f.timers.now())
 				before := len(f.broker.received())

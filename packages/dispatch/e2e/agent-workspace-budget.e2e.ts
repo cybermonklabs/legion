@@ -68,7 +68,6 @@ test("c3 the workspace never draws or subscribes to more than two conversations"
   await seedAgentStreamConversations(agents.map(({ id }) => id));
   for (const { id } of agents) await putAgentState(id, { pinned: true });
 
-  // This only changes the product's sleep rule. The same actions and peak assertions run either way.
   if (process.env.DISPATCH_E2E_NO_VIEW_SLEEP === "1") await keepEveryViewAwake(page);
   await page.addInitScript(() => {
     window.__workspacePeakDrawn = 0;
@@ -110,7 +109,6 @@ test("c3 the workspace never draws or subscribes to more than two conversations"
   await expect(right).toHaveAttribute("data-active-pane", "true");
   await openAgentFromRail(page, ninth.id);
   await expect(right).toHaveAttribute("data-session-id", ninth.id);
-  // Read the old pane's state before waiting for the new pane's replay.
   const afterReplace = await readLiveViews(page);
   const replacedWord = await openRow(column, first).getByText(VIEW_WORD).textContent();
   await expectPane(left, eighth);

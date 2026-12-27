@@ -56,7 +56,7 @@ def rig_binaries_guard_test(name):
     rig_binaries(
         name = name + "_takes_binary",
         testonly = True,
-        binaries = {":" + binary: "binary.test"},
+        binaries = {":" + binary + "_inner": "binary.test"},
         tags = ["manual"],
     )
     _taken_test(

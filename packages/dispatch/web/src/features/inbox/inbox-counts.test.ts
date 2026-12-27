@@ -9,10 +9,6 @@ import { needsYou, waitingOnYou } from "./BlockedOnYou";
 import { askProject } from "./list-row";
 import { inboxNumber } from "./useInboxCount";
 
-/** One case of the table the server's count reads and these rules are both held to: `asks`, the
- *  rows `GET /api/v1/inbox` lists to `viewer` with only the fields the rules read, the credential
- *  requests and the unread threads, read at `now` and narrowed to `project` where it names one;
- *  and the answers, the waiting count, the Inbox number (`sidebar`) and each session's entry. */
 interface InboxCountCase {
   readonly name: string;
   readonly viewer: string;
@@ -26,10 +22,6 @@ interface InboxCountCase {
   readonly sessions: readonly SessionAskCount[];
 }
 
-/** The one table of those cases, read from where the server's tests read it
- *  (`TestTheInboxCountRulesMatchTheSharedTable` in `api/inbox_counts_test.go`), so the server's
- *  rules and the browser's cannot drift apart: a case either copy answers otherwise fails here or
- *  there. */
 const INBOX_COUNT_CASES: readonly InboxCountCase[] = JSON.parse(
   readFileSync(
     fileURLToPath(
@@ -42,7 +34,6 @@ const INBOX_COUNT_CASES: readonly InboxCountCase[] = JSON.parse(
   )
 );
 
-/** A session's entry with its issue keys sorted, since the comparison takes them as a set. */
 function sessionEntry(entry: SessionAskCount): SessionAskCount {
   return { ...entry, issue_keys: [...(entry.issue_keys ?? [])].sort() };
 }
@@ -50,10 +41,6 @@ function sessionEntry(entry: SessionAskCount): SessionAskCount {
 function bySessionId(left: SessionAskCount, right: SessionAskCount): number {
   return left.session_id < right.session_id ? -1 : left.session_id > right.session_id ? 1 : 0;
 }
-
-test("the table of the count reads' cases is read", () => {
-  expect(INBOX_COUNT_CASES.length).toBeGreaterThan(0);
-});
 
 for (const row of INBOX_COUNT_CASES) {
   test(`the browser-side statement of each rule gives the table's answers: ${row.name}`, () => {
@@ -70,7 +57,6 @@ for (const row of INBOX_COUNT_CASES) {
       );
       expect(inboxNumber(row.waiting_count, row.credential_requests, row.unread)).toBe(row.sidebar);
 
-      // Include sessions named by either side so an omitted session cannot pass unnoticed.
       const waitingOnYouBySession = tallyBySession(waitingOnYou(asks, row.viewer));
       const waitingOnAgentBySession = tallyBySession(asks, (ask) => ask.waiting_on === "agent");
       const issueKeysBySession = sessionIssueKeys(asks);

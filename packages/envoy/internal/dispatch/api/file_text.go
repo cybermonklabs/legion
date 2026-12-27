@@ -22,7 +22,7 @@ import (
 const fileTextExtractorInterval = 250 * time.Millisecond
 
 // RunFileTextExtractor writes the file text that uploads did not (store.ExtractFileTexts): the
-// version of each file stored before migration 20261221053013, and each version the release
+// version of each file stored before migration 20261224024627, and each version the release
 // before this one inserts during a roll. It runs two lanes at once until ctx ends
 // (store.FileTextLane), split at the moment it starts on the database's clock: the fresh lane
 // claims the rows owed since then, the backlog lane the rows owed before. So a version the release
@@ -195,7 +195,7 @@ func runFileTextLane(ctx context.Context, database *store.Store, open store.File
 // backlog back; and only on the turn the backlog lanes of every process share
 // (store.TakeFileTextBacklogTurn), which it ends the batch's pause ahead
 // (fileTextBacklogPausePerMiB, store.EndFileTextBacklogTurn). A backlog batch first queues the
-// item of one file whose text was written before migration 20261221053546
+// item of one file whose text was written before migration 20261227205657
 // (store.QueueOwedFileSearchItem), and claims an owed row only when no such file is left, under
 // the same wait and turn. After a batch that wrote text, or queued the item of a file with text,
 // it answers the pause it set and those files, whose items its next batch waits for; a batch that

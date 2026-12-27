@@ -1,0 +1,15 @@
+kind: Fixed
+body: |-
+  The merge window's complete pass reads a pull request directly, in the same pass, when an event
+  fenced off its list write while its reviews were marked unread: neither the refresh nor the fenced
+  read's own ask reads such a pull request, so before, its approval waited for a complete pass whose
+  list write no event fenced off. This narrows that wait, and does not close it: the direct read can
+  be fenced off too. Reviews unread for an opinion no writers-only read has returned now name that
+  opinion and its reviewer as the cause the check run shows. A pass at its longest now takes 4
+  minutes 45 seconds (`windowPassMost`), which leaves 15 seconds before the next is due: its file
+  reads' least time is 35 seconds and each pull request's file read takes at most 30. The pass's log
+  line gives the longest a file read that recorded its list took (`files_longest`). A choosing of
+  the file reads that the process's shutdown cuts logs no WARN that it ran out of its time.
+time: 2026-12-20T17:44:51Z
+custom:
+  Issue: INFRA-7964

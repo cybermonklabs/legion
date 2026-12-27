@@ -1,0 +1,5 @@
+kind: Fixed
+body: The resume tool says that held starts wait for pacing only when the operator sets a positive wake rate.
+time: 2026-12-23T06:03:14Z
+custom:
+  Issue: INFRA-3570

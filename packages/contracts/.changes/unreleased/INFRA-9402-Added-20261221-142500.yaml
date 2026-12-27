@@ -1,0 +1,5 @@
+kind: Added
+body: '`dispatch api` sends POST /api/v2/session-moves, the reservation a box session makes to keep its own id across a move into a pod.'
+time: 2026-12-21T14:25:00Z
+custom:
+  Issue: INFRA-9402

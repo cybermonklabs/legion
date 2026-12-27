@@ -1,7 +1,7 @@
 # lib/subreaper.sh and lib/subreaper.py
 
 A stage proof's shell, made a child subreaper, so every process its run starts stays below it for its whole life and the run's walk can tell another session's process from one of its own when it cannot read its environment (`run_descendant`, [`lib/process-tree.sh`](./process-tree.md#libprocess-treesh)).
-Each stage proof that walks its run's processes (`claude-backend-tmux.sh`, `clean-session-stop-tmux.sh`, `envoy-session-states.sh`, `live-rig-smoke.sh` and the Legion section's cast recorder) sources `lib/subreaper.sh` as its first command after its `set` line, with no arguments:
+Each stage proof that walks its run's processes (`claude-backend-tmux.sh`, `clean-session-stop-tmux.sh`, `envoy-session-states.sh`, `live-rig-smoke.sh`, `single-node-acceptance.sh` and the Legion section's cast recorder) sources `lib/subreaper.sh` as its first command after its `set` line, with no arguments:
 
 ```sh
 set -Eeuo pipefail
