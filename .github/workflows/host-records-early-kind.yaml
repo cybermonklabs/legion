@@ -1,15 +1,14 @@
 name: Early Claude pod conformance
-run-name: 'Early Claude pod conformance · 5b0b8749987d62445cf58e03ebbb6d6eacca04ac'
+run-name: 'Early Claude pod conformance · f0dc7abd922a2d846503874f4d2d97481732160c'
 
 on:
   push:
     branches:
-      - 'scratch/INFRA-8612-claude-5b0b8749'
+      - 'scratch/INFRA-8612-claude-f0dc7abd'
 
 permissions:
   contents: read
 
-cache-mode: read
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.sha }}
@@ -20,12 +19,13 @@ defaults:
     shell: bash
 
 env:
-  TESTED_SHA: '5b0b8749987d62445cf58e03ebbb6d6eacca04ac'
-  EXPECTED_REF: 'refs/heads/scratch/INFRA-8612-claude-5b0b8749'
+  TESTED_SHA: 'f0dc7abd922a2d846503874f4d2d97481732160c'
+  EXPECTED_REF: 'refs/heads/scratch/INFRA-8612-claude-f0dc7abd'
 
 jobs:
   claude-pod-conformance:
     runs-on: ubuntu-24.04
+    cache-mode: read
     timeout-minutes: 90
     steps:
       - name: Record source and workflow binding
@@ -42,7 +42,7 @@ jobs:
       - name: Check out the source candidate
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: '5b0b8749987d62445cf58e03ebbb6d6eacca04ac'
+          ref: 'f0dc7abd922a2d846503874f4d2d97481732160c'
           fetch-depth: 0
           filter: blob:none
           persist-credentials: false
@@ -95,6 +95,33 @@ jobs:
         run: |
           bun packages/contracts/scripts/gen-api.ts \
             > "$RUNNER_TEMP/host-records-early/logs/generate-api.log" 2>&1
+
+      - name: Check local keeper and Claude before the image build
+        run: |
+          set -euo pipefail
+          pg="host-records-startup-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          cleanup() {
+            status=$?
+            trap - EXIT
+            docker logs "$pg" > "$RUNNER_TEMP/host-records-early/logs/startup-postgres.log" 2>&1 || true
+            docker rm -f "$pg" >/dev/null 2>&1 || true
+            exit "$status"
+          }
+          trap cleanup EXIT
+          docker run -d --name "$pg" --cpus 2 --memory 2g --shm-size 1g -p 127.0.0.1::5432 \
+            -e POSTGRES_PASSWORD=host-records-private \
+            ghcr.io/cybermonklabs/legion/ci@sha256:9521c4ab0b2ae31cd2bcd7463955935f0d0ed836af89895f74ecc708a3314442 \
+            postgres -c max_connections=400 > "$RUNNER_TEMP/host-records-early/startup-postgres-container.txt"
+          end=$((SECONDS + 90))
+          until docker exec "$pg" pg_isready -U postgres >/dev/null 2>&1; do
+            (( SECONDS < end )) || { printf '%s\n' 'Startup PostgreSQL did not become ready' >&2; exit 1; }
+            sleep 0.5
+          done
+          port=$(docker port "$pg" 5432/tcp)
+          export LEGION_TEST_PG_DSN="postgres://postgres:host-records-private@127.0.0.1:${port##*:}/postgres?sslmode=disable"
+          bash scripts/e2e/host-records-startup.sh \
+            --evidence-dir "$RUNNER_TEMP/startup-evidence" \
+            2>&1 | tee "$RUNNER_TEMP/host-records-early/logs/startup.log"
 
       - name: Read candidate build stamps
         id: stamps
@@ -160,9 +187,10 @@ jobs:
         id: conformance
         env:
           LEGION_E2E_LOCAL_IMAGE: host-records-worker:${{ env.TESTED_SHA }}
+          HOST_RECORDS_PREBUILT_DIR: ${{ runner.temp }}/startup-evidence/stack/bin
         run: |
           set +e
-          bash scripts/e2e/host-records-pod-kind.sh --host claude --case conformance --evidence-dir "$RUNNER_TEMP/evidence" \
+          bash scripts/e2e/host-records-pod-kind.sh --host claude --case conformance --schedule store-unavailable --evidence-dir "$RUNNER_TEMP/evidence" \
             2>&1 | tee "$RUNNER_TEMP/host-records-early/logs/conformance.log"
           statuses=("${PIPESTATUS[@]}")
           set -e
@@ -178,11 +206,9 @@ jobs:
         if: always() && (steps.worker.outcome == 'success' || steps.worker.outcome == 'failure')
         env:
           BUILDER: ${{ steps.buildx.outputs.name }}
-          BUILD_METADATA: ${{ steps.worker.outputs.metadata }}
           BUILD_IMAGE_ID: ${{ steps.worker.outputs.imageid }}
           BUILD_DIGEST: ${{ steps.worker.outputs.digest }}
         run: |
-          printf '%s\n' "$BUILD_METADATA" > "$RUNNER_TEMP/host-records-early/worker-build-metadata.json"
           printf 'image_id=%s\ndigest=%s\n' "$BUILD_IMAGE_ID" "$BUILD_DIGEST" \
             > "$RUNNER_TEMP/host-records-early/worker-build-output.txt"
           docker info > "$RUNNER_TEMP/host-records-early/logs/docker-info.txt" 2>&1 || \
@@ -193,10 +219,12 @@ jobs:
       - name: Archive evidence without following checkout symlinks
         if: always()
         run: |
+          if [ -d "$RUNNER_TEMP/startup-evidence" ]; then
+            tar --zstd --exclude='startup-evidence/stack/bin' -cf "$RUNNER_TEMP/host-records-early/startup-evidence.tar.zst" -C "$RUNNER_TEMP" startup-evidence
+          fi
           if [ -d "$RUNNER_TEMP/evidence" ]; then
             tar --zstd -cf "$RUNNER_TEMP/host-records-early/evidence.tar.zst" -C "$RUNNER_TEMP" evidence
           fi
-
       - name: Record job step outcomes
         if: always()
         env:
