@@ -1124,10 +1124,11 @@ cmd_seed() {
     note "seed extended by $added events; $(jq -c . "$SEED_META")"
     return 0
   fi
+  local reseed="run stack.sh setup with LOADTEST_SRC at a checkout that has it, then seed. An older Dispatch needs a seed of its own: name it in LOADTEST_DISPATCH_SRC or LOADTEST_DISPATCH_COMMIT for that setup"
   loadgen seed-refs -h >/dev/null 2>&1 ||
-    die "the loadgen at $BIN was built from a checkout that has no seed-refs; seed with a loadgen that has it, then run the older build on that seed"
+    die "the loadgen at $BIN was built from a checkout that has no seed-refs; $reseed"
   [[ $(loadgen seed-finish -h 2>&1) == *-boot-fills* ]] ||
-    die "the loadgen at $BIN was built from a checkout whose seed-finish takes no -boot-fills; seed with a loadgen that has it, then run the older build on that seed"
+    die "the loadgen at $BIN was built from a checkout whose seed-finish takes no -boot-fills; $reseed"
   local command
   case $corpus in
     dispatch-seed)

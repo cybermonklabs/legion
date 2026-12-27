@@ -52,8 +52,9 @@ type keySetRead struct {
 // The reads are those whose key sets are the largest, on Production's corpus, on both routes:
 // priority=none, every level and none at once, which keeps every issue, the four levels without
 // none, which keep most issues but not all, and advances=none, each as keySetWalkReader, as
-// person-0 and as keySetCutReader, when /api/v2 sends the
-// stored texts; /api/v1's listing of the largest project and of every project,
+// person-0 and as keySetCutReader. Each is made with pinned=true over issues every reader pinned,
+// when /api/v2 sends the walking terms, and without it, when it sends the stored texts;
+// /api/v1's listing of the largest project and of every project,
 // which reads the walking terms always, is read beside them.
 //
 // Each statement is run under the plan made for its arguments and under the generic plan, and again
@@ -97,6 +98,11 @@ func priorityAndAdvancesReadEachKeySetOnce(t *testing.T, profile issuelistseed.P
 		from projects p
 		where p.key <> (select key from projects order by next_number, key limit 1)`,
 		keySetCutReader, issuelistseed.Login(0))
+	seedExec(t, database, "every issue pinned by each reader", `
+		insert into user_issue_state (login, issue_key, pinned)
+		select reader.login, i.key, true from issues i cross join unnest($1::text[]) as reader(login)
+		on conflict (login, issue_key) do update set pinned = true`,
+		[]string{keySetWalkReader, issuelistseed.Login(0), keySetCutReader})
 	vacuumV2PageCorpus(t, database)
 	for _, reader := range []struct {
 		login, clause string
@@ -119,20 +125,18 @@ func priorityAndAdvancesReadEachKeySetOnce(t *testing.T, profile issuelistseed.P
 	fourLevels := "priority=0&priority=1&priority=2&priority=3"
 	var reads []keySetRead
 	for _, route := range []string{"/api/v2/issues", "/api/v2/projects/" + corpus.LargestProject + "/issues"} {
-		if noneAlone {
-			reads = append(reads, keySetRead{keySetWalkReader, route + "?priority=none&limit=250", priorityKeySets})
+		for _, page := range []string{"&limit=250", "&limit=250&pinned=true"} {
+			if noneAlone {
+				reads = append(reads, keySetRead{keySetWalkReader, route + "?priority=none" + page, priorityKeySets})
+			}
+			for _, reader := range []string{keySetWalkReader, issuelistseed.Login(0), keySetCutReader} {
+				reads = append(reads,
+					keySetRead{reader, route + "?" + everyLevel + page, priorityKeySets},
+					keySetRead{reader, route + "?" + fourLevels + page, priorityKeySets},
+					keySetRead{reader, route + "?advances=none" + page, advancesKeySets},
+				)
+			}
 		}
-		reads = append(reads,
-			keySetRead{keySetWalkReader, route + "?" + everyLevel + "&limit=250", priorityKeySets},
-			keySetRead{issuelistseed.Login(0), route + "?" + everyLevel + "&limit=250", priorityKeySets},
-			keySetRead{keySetCutReader, route + "?" + everyLevel + "&limit=250", priorityKeySets},
-			keySetRead{keySetWalkReader, route + "?" + fourLevels + "&limit=250", priorityKeySets},
-			keySetRead{issuelistseed.Login(0), route + "?" + fourLevels + "&limit=250", priorityKeySets},
-			keySetRead{keySetCutReader, route + "?" + fourLevels + "&limit=250", priorityKeySets},
-			keySetRead{keySetWalkReader, route + "?advances=none&limit=250", advancesKeySets},
-			keySetRead{issuelistseed.Login(0), route + "?advances=none&limit=250", advancesKeySets},
-			keySetRead{keySetCutReader, route + "?advances=none&limit=250", advancesKeySets},
-		)
 	}
 	if noneAlone {
 		reads = append(reads,
@@ -152,6 +156,7 @@ func priorityAndAdvancesReadEachKeySetOnce(t *testing.T, profile issuelistseed.P
 	}
 	for _, read := range reads {
 		v2 := strings.HasPrefix(read.target, "/api/v2/")
+		storedText := v2 && !strings.Contains(read.target, "pinned=true")
 		workMem := databaseWorkMem
 		if v2 {
 			workMem = plainWorkMem
@@ -159,12 +164,12 @@ func priorityAndAdvancesReadEachKeySetOnce(t *testing.T, profile issuelistseed.P
 		stressed := fmt.Sprintf("set local work_mem = '%dkB'", max(64, workMem*int64(corpus.Issues)/keySetTenfoldIssues/1024))
 		for _, statement := range keySetStatements(t, handler, trace, names, read) {
 			name := cmp.Or(names[statement.sql], "the /api/v1 listing")
-			if stored := strings.Contains(name, "_stored"); stored != v2 {
-				t.Errorf("%s as %s sent %s, a stored text %t, want %t", read.target, read.reader, name, stored, v2)
+			if stored := strings.Contains(name, "_stored"); stored != storedText {
+				t.Errorf("%s as %s sent %s, a stored text %t, want %t", read.target, read.reader, name, stored, storedText)
 			}
 			for _, plan := range keySetPlans(t, database, statement, stressed) {
 				what := fmt.Sprintf("%s as %s, %s under the %s plan", read.target, read.reader, name, plan.kind)
-				if v2 && strings.Contains(read.target, "advances=none") {
+				if storedText && strings.Contains(read.target, "advances=none") {
 					if faults := storedNoneProbeFaults(plan.nodes, read.reader != issuelistseed.Login(0)); len(faults) > 0 {
 						t.Errorf("%s does not probe the stored membership for each issue:\n%s\n%s", what, strings.Join(faults, "\n"), plan.outline)
 					}

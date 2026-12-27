@@ -1538,7 +1538,7 @@ packages/envoy/loadtest/run-step.sh step-1x-after --events 4 --sessions 400 --re
 Seed with a checkout that has `loadgen seed-refs`. The references are part of the seed, and a
 loadgen older than them cannot write them: `stack.sh seed` asks that loadgen for `seed-refs -h` and refuses
 to drop the template, naming the cause. The references add no Dispatch migration, so a seed with
-them sits at the migration level a seed without them sat at, and an older build's steps run on it.
+them sits at the migration level a seed without them sat at, and an older build's steps run on it, unless that build still runs a retired fill (below).
 
 `stack.sh seed` builds nothing. It uses the binaries of the last `setup`, so run `setup` with the
 checkout that seeds first. `setup` builds `loadgen` from `LOADTEST_SRC` too, so that checkout must
@@ -1564,7 +1564,9 @@ The shared guard refuses a seed missing any retired fill's creating migration th
 `stack.sh reset`, cluster resets and redeploys, and VM resets and seed adoption apply the same guard before stopping services or dropping a database.
 `stack.sh start-dispatch` and `restart-dispatch` apply it to the database they start the stack's own Dispatch build on, which an older build may have left there.
 A matching old build and old seed still work: creators absent from both do not count.
-Fresh seeds made by this release are valid even where compatibility fill markers remain unfinished; this guard reads no fill marker.
+A fresh seed of this release leaves the marks of the retired fills unfinished, so it is valid only for a build that runs none of those fills.
+An older build that still runs one needs a seed of its own: on this release's seed it would run its fills, and send its older SQL until they end, while a step measures it.
+No guard refuses that pair, since the guard reads no fill marker.
 
 `prepare_stack` also compares `seed.meta.json` with `bin/envoy-dispatch.json`'s `migrations`, or the Dispatch checkout's migration files when there is no build record.
 It refuses a build that lacks a version the seed metadata holds.
