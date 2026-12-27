@@ -43,13 +43,13 @@ type Settings struct {
 
 func (s Settings) replicas() int { return max(s.Replicas, 1) }
 
-// MeasureStream is ENVOY_MEASURE (natsgrant.MeasureStream), a stream on subjects of its own,
+// MeasureStream is ENVOY_MEASURE (topology.MeasureStream), a stream on subjects of its own,
 // envoy-measure.>, which no grant publishes on, declared by the topology table. The operator makes
 // and updates it inside a hold (envoy-infra streams update, Update), and no other client makes,
 // changes or removes it: its configuration would be the caller's choosing. It is the one stream
 // that is not protected (Protected: the writer hold does not hold it), and its copies are held to
 // the deployment's count like every other stream's (Drift).
-const MeasureStream = natsgrant.MeasureStream
+const MeasureStream = topology.MeasureStream
 
 // Stream is one declared stream.
 type Stream struct {

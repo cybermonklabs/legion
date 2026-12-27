@@ -328,7 +328,7 @@ func TestProofFrontierGuardRefusesInvalidProgrammaticScopes(t *testing.T) {
 			grant, err := scopeGrant(entry, serviceGrant(entry))
 			require.NoError(t, err)
 			require.Equal(t, natsgrant.Permissions{}, grant)
-			refusal := guard(grant)
+			refusal := guard(config.GlobalNATSAccount, Decision{Grant: grant})
 			require.NotNil(t, refusal)
 			require.Equal(t, labelOpenDirection, refusal.Label)
 		})
@@ -424,8 +424,9 @@ func TestAServiceAnswerIsItsScopedGrantLessStreamCalls(t *testing.T) {
 // so a program that makes its own streams keeps the calls its start sends once it presents a token
 // to a hub beside the auth service; with it on, no such answer holds a stream create, update,
 // delete or restore. The services are decided as a broker whose BROKER_NATS_HOLD_READ is false
-// decides them (Hold nil). The operator's answer under a held row, natsgrant.Operator(held), which
-// holds ENVOY_MEASURE's create and update, is the same with the setting off and on.
+// decides them (Hold nil). The operator's answer under a held row from a server with no step tag
+// (noTagOperatorGrant), which holds ENVOY_MEASURE's create and update, is the same with the setting
+// off and on.
 //
 // It fails when the narrowing runs with the setting off, when it does not run with the setting on,
 // and when the setting reaches the operator's answer.
@@ -477,7 +478,7 @@ func TestATokenClientKeepsItsStreamCallsUntilTheSettingIsOn(t *testing.T) {
 			operator, err := Decide(t.Context(), Deps{ServiceToken: operatorTokens, Hold: NewHoldView(held.read, signer.HoldKeys, nil, nil),
 				StreamsOperatorMade: setting.on}, holdServices, serviceRequest("operator-token"))
 			require.NoError(t, err)
-			require.Equal(t, natsgrant.Operator(natsgrant.OperatorPhaseHeld), operator.Grant, "the held operator's answer changed with the setting")
+			require.Equal(t, noTagOperatorGrant(t, natsgrant.OperatorPhaseHeld), operator.Grant, "the held operator's answer changed with the setting")
 			require.NotEmpty(t, streamWriters(operator.Grant), "the held operator's grant holds no stream call, so the setting could change nothing of it")
 		})
 	}
@@ -501,7 +502,7 @@ func listedEntry(t *testing.T, services []config.NATSService, token platformToke
 
 // The operator is the one service whose answer keeps its stream calls on a broker whose
 // BROKER_NATS_STREAMS_OPERATOR_MADE is on: under a held row its entry is answered with
-// natsgrant.Operator(held) whole, ENVOY_MEASURE's create and update among them, while a listener
+// noTagOperatorGrant whole, ENVOY_MEASURE's create and update among them, while a listener
 // listed beside it is refused (the writer hold's held refusal, outsideTheHold) and, under prepare,
 // answered without any stream call (TestNoAnswerCreatesOrChangesAStream). Outside a hold the
 // operator's grant holds no stream create or update at all.
@@ -519,7 +520,7 @@ func TestOnlyTheOperatorsAnswerKeepsItsStreamCalls(t *testing.T) {
 	operator, err := Decide(t.Context(), deps, services, serviceRequest("operator-token"))
 	require.NoError(t, err)
 	require.Equal(t, "operator/"+operatorAccount, operator.Name)
-	require.Equal(t, natsgrant.Operator(natsgrant.OperatorPhaseHeld), operator.Grant, "the operator's answer was narrowed")
+	require.Equal(t, noTagOperatorGrant(t, natsgrant.OperatorPhaseHeld), operator.Grant, "the operator's answer was narrowed")
 	require.Contains(t, operator.Grant.Publish, "$JS.API.STREAM.CREATE.ENVOY_MEASURE")
 	require.Contains(t, operator.Grant.Publish, "$JS.API.STREAM.UPDATE.ENVOY_MEASURE")
 	_, err = Decide(t.Context(), deps, services, serviceRequest("listener-token"))
@@ -803,6 +804,28 @@ func TestTheStepDownUserAndTheServiceUserPickTheirOwnEntryOfOneAccount(t *testin
 	}
 }
 
+func TestAServiceKindsGrantDeniesTheLanesItDoesNotPublish(t *testing.T) {
+	t.Parallel()
+	now := time.Now()
+	deps := Deps{ServiceToken: serviceTokens(map[string]platformToken{
+		"dispatch-token":         {account: "system:serviceaccount:dispatch:dispatch", issued: now, expiry: now.Add(time.Hour)},
+		"listener-token":         {account: listenerAccount, issued: now, expiry: now.Add(time.Hour)},
+		"webhook-listener-token": {account: webhookListenerAccount, issued: now, expiry: now.Add(time.Hour)},
+	})}
+	for raw, deny := range map[string][]string{
+		"listener-token":         {"notifications.dispatch.>", "notifications.github.>", "notifications.ci.>", "notifications.envoy.hold.barrier", "notifications.envoy.mailbox.hold.barrier"},
+		"webhook-listener-token": {"notifications.dispatch.>", "notifications.envoy.hold.barrier", "notifications.envoy.mailbox.hold.barrier"},
+		"dispatch-token":         {"notifications.envoy.hold.barrier", "notifications.envoy.mailbox.hold.barrier", "notifications.envoy.resume.>"},
+	} {
+		t.Run(raw, func(t *testing.T) {
+			decision, err := Decide(t.Context(), deps, exampleServices, serviceRequest(raw))
+			require.NoError(t, err)
+			require.Equal(t, deny, decision.Grant.PublishDeny)
+			require.Contains(t, decision.Grant.Publish, "notifications.>")
+		})
+	}
+}
+
 func TestADottedMachineIDStartsAndDelivers(t *testing.T) {
 	t.Parallel()
 	const machineID = "host.example.internal"
@@ -852,8 +875,8 @@ func TestTheAuthServiceAnswersTheEdgeItsGrant(t *testing.T) {
 			}
 			require.NotContains(t, decision.Grant.Publish, "notifications.role.INFRA.>")
 			require.NotEqual(t, natsgrant.Listener("edge-a"), decision.Grant)
-			require.Equal(t, []string{"notifications.dispatch.>", "notifications.github.>", "notifications.ci.>"}, decision.Grant.PublishDeny)
-			require.Nil(t, guard(decision.Grant))
+			require.Equal(t, []string{"notifications.dispatch.>", "notifications.github.>", "notifications.ci.>", "notifications.envoy.hold.barrier", "notifications.envoy.mailbox.hold.barrier"}, decision.Grant.PublishDeny)
+			require.Nil(t, guard(config.GlobalNATSAccount, decision))
 		})
 	}
 }
@@ -876,15 +899,15 @@ func TestADottedEdgeMachineIDIsGrantedItsSpelledPrefix(t *testing.T) {
 	require.Equal(t, "listener-host%2Eexample%2Einternal", durable)
 	require.Contains(t, grant.Publish, "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS."+durable)
 	require.Contains(t, grant.Publish, "$JS.ACK.ENVOY_NOTIFICATIONS."+durable+".>")
-	require.Equal(t, []string{"notifications.dispatch.>", "notifications.github.>", "notifications.ci.>"}, grant.PublishDeny)
-	require.Nil(t, guard(grant))
+	require.Equal(t, []string{"notifications.dispatch.>", "notifications.github.>", "notifications.ci.>", "notifications.envoy.hold.barrier", "notifications.envoy.mailbox.hold.barrier"}, grant.PublishDeny)
+	require.Nil(t, guard(config.GlobalNATSAccount, Decision{Grant: grant}))
 }
 
 func TestAnEdgeEntryWhoseProjectsEdgeRefusesGetsNoGrant(t *testing.T) {
 	t.Parallel()
 	grant := serviceGrant(config.NATSService{Kind: config.NATSEdgeListener, MachineID: "edge-a", Account: inCluster(edgeAccount), Projects: []string{"*"}})
 	require.Equal(t, natsgrant.Permissions{}, grant)
-	refused := guard(grant)
+	refused := guard(config.GlobalNATSAccount, Decision{Grant: grant})
 	require.NotNil(t, refused)
 	require.Equal(t, labelOpenDirection, refused.Label)
 }
@@ -1286,7 +1309,7 @@ func TestTheOperatorUnderAnUnknownHold(t *testing.T) {
 			stub.set(held)
 			decision, err := decide()
 			require.NoError(t, err)
-			require.Equal(t, natsgrant.Operator(natsgrant.OperatorPhaseHeld), decision.Grant, "the operator's grant before the unknown reading")
+			require.Equal(t, noTagOperatorGrant(t, natsgrant.OperatorPhaseHeld), decision.Grant, "the operator's grant before the unknown reading")
 
 			before := stub.called()
 			stub.set(row.answers...)
@@ -1306,7 +1329,7 @@ func TestTheOperatorUnderAnUnknownHold(t *testing.T) {
 				return
 			}
 			require.NoError(t, err)
-			require.Equal(t, natsgrant.Operator(row.phase), decision.Grant)
+			require.Equal(t, noTagOperatorGrant(t, row.phase), decision.Grant)
 			require.ErrorIs(t, decision.HoldUnknown, row.cause)
 		})
 	}
@@ -1347,7 +1370,7 @@ func TestTheOperatorsGrantIsTheHoldsPhase(t *testing.T) {
 				decision, err := Decide(t.Context(), deps, holdServices, serviceRequest(raw))
 				require.NoError(t, err, "the operator was refused under %s", row.name)
 				require.Equal(t, operatorName, decision.Name)
-				require.Equal(t, natsgrant.Operator(row.phase), decision.Grant, "%s's grant under %s", raw, row.name)
+				require.Equal(t, noTagOperatorGrant(t, row.phase), decision.Grant, "%s's grant under %s", raw, row.name)
 				require.Equal(t, 1, stub.called()-before, "the operator's decision did not read the row once")
 				want := now.Add(10 * time.Minute)
 				if raw == "short-operator-token" {

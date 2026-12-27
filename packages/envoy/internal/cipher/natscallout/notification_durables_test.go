@@ -26,7 +26,7 @@ func TestEveryNotificationDurableAGrantNamesIsListed(t *testing.T) {
 	phases := operatorPhases
 	grants := map[string][]natsgrant.Permissions{}
 	for _, kind := range kinds {
-		admitted := admittedServiceGrants(kind, phases)
+		admitted := admittedServiceGrants(t, kind, phases)
 		require.NotEmpty(t, admitted, "the sample entry of the kind %s was admitted no grant, so none of its grants is read here", kind)
 		grants[string(kind)] = admitted
 	}
