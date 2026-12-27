@@ -2,6 +2,7 @@ kind: Fixed
 body: |-
   API regression tests wake pending block-index reconciliation, so repeated ask-block lifecycle
   checks do not wait for the production timer.
+  The stream-timing test waits for the refused run's error frame before it times the stream.
   Delivery test cleanup reports an intake or readiness-census join that gives up as that test's
   failure, without a secondary nil panic, and closes the intake client when that join fails.
 time: 2026-12-26T08:10:00Z

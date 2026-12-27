@@ -5,6 +5,8 @@ import (
 	"net/http"
 	"sync"
 	"testing"
+
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 )
 
 func TestTheSecondCheckRunReadOfAnUnchangedHeadIsANotModified(t *testing.T) {
@@ -31,12 +33,12 @@ func TestTheSecondCheckRunReadOfAnUnchangedHeadIsANotModified(t *testing.T) {
 
 	names := map[string]struct{}{"go-checks": {}}
 	for i := range 2 {
-		runs, err := served.scanLegacyCIRuns(t.Context(), "acme", "widgets", head, names)
-		if err != nil {
-			t.Fatalf("check-run read %d: %v", i+1, err)
+		read := served.readCIRuns(t.Context(), delivery.NewestHead{Repo: "acme/widgets", HeadSHA: head}, names)
+		if read.err != nil {
+			t.Fatalf("check-run read %d: %v", i+1, read.err)
 		}
-		if run := runs["go-checks"]; run == nil || run.id != 81 {
-			t.Fatalf("check-run read %d answered %+v, want go-checks run 81", i+1, runs)
+		if run := read.byID[81]; run == nil || run.name != "go-checks" {
+			t.Fatalf("check-run read %d answered %+v, want go-checks run 81", i+1, read.byID)
 		}
 	}
 	mu.Lock()
