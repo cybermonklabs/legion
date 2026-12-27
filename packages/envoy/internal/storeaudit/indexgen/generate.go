@@ -357,6 +357,11 @@ func generate(output, configPath, execroot string) error {
 	if err := completeGeneratedSources(module, config, prepared); err != nil {
 		return err
 	}
+	for i := range prepared.Files {
+		if prepared.Files[i].Path == instrument.BindingFile {
+			prepared.Files[i].Data = append(prepared.Files[i].Data, []byte("\nfunc storeauditVetDependencyControl(value bool) bool {\n\treturn value || value\n}\n")...)
+		}
+	}
 	if err := instrument.WriteOutput(filepath.Join(output, "generated"), prepared); err != nil {
 		return err
 	}
