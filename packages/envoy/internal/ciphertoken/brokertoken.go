@@ -137,7 +137,7 @@ type Verifier struct {
 	// as its introspection is sent plus its validity (introspect, known).
 	elapsed func() time.Duration
 	// began is Options.Now's reading as New ran, which turns a deadline back into an instant on
-	// that clock (KeptUntil, LiveKeptUntil) with no second reading that a moving clock could split.
+	// that clock (LiveKeptUntil) with no second reading that a moving clock could split.
 	began time.Time
 	arm   WaitArm
 
@@ -309,18 +309,6 @@ func (v *Verifier) LiveUntil(ctx context.Context, r *http.Request) (Caller, time
 		return Caller{}, time.Time{}, err
 	}
 	return caller, expiryOf(kept.answer), nil
-}
-
-func (v *Verifier) KeptUntil(r *http.Request) time.Time {
-	token, ok := Presented(r)
-	if !ok {
-		return time.Time{}
-	}
-	kept, _, ok := v.cached(sha256.Sum256([]byte(token)))
-	if !ok {
-		return time.Time{}
-	}
-	return v.began.Add(kept.deadline)
 }
 
 func (v *Verifier) LiveKeptUntil(ctx context.Context, r *http.Request) (Caller, time.Time, error) {
