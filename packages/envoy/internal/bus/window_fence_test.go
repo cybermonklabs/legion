@@ -322,7 +322,7 @@ var (
 func TestAStoppedBatchAnswersEachItemByWhetherItWasSent(t *testing.T) {
 	t.Parallel()
 	fenced := func(t *testing.T, fence func() bool) (*window, func()) {
-		return fenceClient(t).fencedWindowUntil(nil, fence).(*window), func() {}
+		return fenceClient(t).fencedWindowUntil(nil, fence), func() {}
 	}
 	for _, row := range []struct {
 		name     string
@@ -506,7 +506,7 @@ func TestARefusalTheStopOvertakesAnswersTheStop(t *testing.T) {
 		open func() *window
 	}{
 		{"its fence", ErrReplyPathShut, func() *window {
-			return client.fencedWindowUntil(nil, func() bool { return false }).(*window)
+			return client.fencedWindowUntil(nil, func() bool { return false })
 		}},
 		{"its deadline", ErrWindowDeadline, func() *window {
 			deadline := time.Now()
