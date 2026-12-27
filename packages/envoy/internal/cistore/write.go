@@ -171,22 +171,22 @@ type recordEvidence struct {
 func (s *Store) evidenceOf(st State) recordEvidence {
 	view := projectRuns(st)
 	snapshot := st.snapshotOf(view.runs)
-	evidence := recordEvidence{hash: hex.EncodeToString(snapshot[:]), proven: len(membershipGaps(st, s.verdictApp)) == 0, held: map[checkRunID]bool{}, window: mergeWindowResult(view.runs)}
+	evidence := recordEvidence{hash: hex.EncodeToString(snapshot[:]), proven: len(membershipGaps(st, s.verdictApp)) == 0, held: map[checkRunID]bool{}, window: mergeWindowResult(st, view.runs)}
 	for run := range st.eachRun() {
 		evidence.held[run.CheckRunID] = true
 	}
 	if st.holdsEveryRun() {
 		evidence.replaced = unmerged(st, view.superseded)
 	} else {
-		evidence.observed = digestOf(observed(st, view).runs)
+		evidence.observed = digestOf(st, observed(st, view).runs)
 	}
 	return evidence
 }
 
-func digestOf(runs []projectedRun) string {
+func digestOf(st State, runs []projectedRun) string {
 	h := sha256.New()
 	for _, run := range runs {
-		if !run.MergeWindow && !run.MergeBot {
+		if !mergeRun(st, run.Check) {
 			fmt.Fprintf(h, "run %q %d %q %q\n", run.Name, run.CheckRunID, run.Status, run.Conclusion)
 		}
 	}

@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/sjawhar/envoy/checknames"
 	"github.com/sjawhar/envoy/internal/contracts"
 )
 
@@ -29,13 +30,9 @@ func observed(st State, view runView) runView {
 	if st.holdsEveryRun() {
 		return view
 	}
-	var listed []projectedRun
-	for _, run := range distinctRuns(st) {
-		listed = append(listed, projectedRun{Check: run})
-	}
-	runs := observedRuns(st, listed)
-	for i := range runs {
-		runs[i].unresolved = true
+	var runs []projectedRun
+	for _, run := range storedRuns(st) {
+		runs = append(runs, projectedRun{Check: run, unresolved: true})
 	}
 	sortRuns(runs)
 	return runView{runs: runs}
@@ -66,7 +63,14 @@ func currentRuns(st State) []projectedRun {
 }
 
 func projectRuns(st State) runView {
-	all := distinctRuns(st)
+	return projectedOf(st, distinctRuns(st))
+}
+
+func observedRuns(st State) []projectedRun {
+	return projectedOf(st, storedRuns(st)).runs
+}
+
+func projectedOf(st State, all []Check) runView {
 	suites := reportingSuites(st, all)
 	selected := make([]projectedRun, 0, len(all))
 	newest := map[[2]string]int{}
@@ -110,17 +114,16 @@ func projectRuns(st State) runView {
 	return runView{runs: kept, superseded: superseded}
 }
 
-func observedRuns(st State, runs []projectedRun) []projectedRun {
+func storedRuns(st State) []Check {
 	loose := looseRuns(st)
 	if len(loose) == 0 {
-		return runs
+		return distinctRuns(st)
 	}
-	runs = slices.DeleteFunc(slices.Clone(runs), func(run projectedRun) bool {
+	runs := slices.DeleteFunc(distinctRuns(st), func(run Check) bool {
 		return slices.ContainsFunc(loose, func(newer Check) bool { return newer.CheckRunID == run.CheckRunID })
 	})
-	for _, run := range loose {
-		runs = append(runs, projectedRun{Check: run})
-	}
+	runs = append(runs, loose...)
+	slices.SortFunc(runs, checkOrderByID)
 	return runs
 }
 
@@ -350,7 +353,7 @@ func hasCheckRunID(runs []projectedRun) bool {
 
 func hashCurrentRuns(h hash.Hash, st State, runs []projectedRun) {
 	for _, run := range runs {
-		if run.MergeWindow || run.MergeBot || (!run.unresolved && hashedByName(st, run.Check)) {
+		if mergeRun(st, run.Check) || (!run.unresolved && hashedByName(st, run.Check)) {
 			continue
 		}
 		disposition := dispositionCurrent
@@ -359,6 +362,17 @@ func hashCurrentRuns(h hash.Hash, st State, runs []projectedRun) {
 		}
 		h.Write([]byte("current run\x00" + run.Name + "\x00" + strconv.FormatUint(uint64(run.CheckRunID), 10) + "\x00" + run.Status + "\x00" + run.Conclusion + "\x00" + disposition + "\x01"))
 	}
+}
+
+func mergeRun(st State, run Check) bool {
+	if run.MergeWindow || run.MergeBot {
+		return true
+	}
+	if run.Name != checknames.MergeWindowCheck && run.Name != checknames.MergeBotCheck || run.AppID == "" || run.AppID == contracts.GithubActionsAppID {
+		return false
+	}
+	_, held := st.ChecksByApp[run.Name][run.AppID]
+	return !held && run.CheckRunID != st.Checks[run.Name].CheckRunID
 }
 
 func hashedByName(st State, run Check) bool {

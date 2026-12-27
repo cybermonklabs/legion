@@ -343,7 +343,8 @@ func Key(owner, repo, number, sha string) string {
 // did before checks kept one.
 //
 // It leaves out every run of the merge window's own (Check.MergeWindow) and of the
-// merge bot's (Check.MergeBot): the snapshot is the CI runs a verify answer verified,
+// merge bot's (Check.MergeBot), and one of theirs in State.Runs that has no such mark yet
+// (mergeRun), so that gaining the mark moves nothing: the snapshot is the CI runs a verify answer verified,
 // apart from the runs the window and the bot post about them, so such a run moves
 // neither the snapshot nor, through sealRecord, the Generation, and a record with no
 // such run hashes as it did before the record marked them.
@@ -1854,8 +1855,11 @@ func (s *Store) applyCheckRun(st *State, observation contracts.CIObservation) (c
 		switch {
 		case checkRunIDIsOlder(observation.CheckRunID, uint64(current.CheckRunID)):
 			run := next
-			own := slices.DeleteFunc(slices.Clone(rows), func(row Check) bool { return row.CheckRunID != run.CheckRunID })
-			kept = st.keepRows(key, own)
+			for i, row := range rows {
+				if row.CheckRunID == run.CheckRunID {
+					kept = st.keepRows(key, rows[i:i+1]) || kept
+				}
+			}
 			kept = st.keepRun(key, run) || kept
 			if !concludes(run) || concludes(current) || !concludedMayReplace(run, current.Concluded) {
 				folded := current
@@ -1956,11 +1960,15 @@ func (st *State) keepRun(key string, run Check) bool {
 
 func (st *State) keepLost(name string, rows []Check) {
 	left := rowRuns(*st, name)
-	st.keepRows(name, slices.DeleteFunc(rows, func(run Check) bool {
-		return slices.ContainsFunc(left, func(row Check) bool {
+	var lost []Check
+	for _, run := range rows {
+		if !slices.ContainsFunc(left, func(row Check) bool {
 			return row.CheckRunID == run.CheckRunID && !newerResult(run, row) && (row.AppID != "" || run.AppID == "") && (row.URL != "" || run.URL == "")
-		})
-	}))
+		}) {
+			lost = append(lost, run)
+		}
+	}
+	st.keepRows(name, lost)
 }
 
 func (st *State) keepRows(name string, rows []Check) bool {
@@ -2931,7 +2939,7 @@ func (s *Store) MarkSettled(key string, published State) (bool, error) {
 			} else {
 				state.unverify()
 			}
-			if mergeWindowResult(currentRuns(*state)) != mergeWindowResult(currentRuns(published)) {
+			if mergeWindowResult(*state, currentRuns(*state)) != mergeWindowResult(published, currentRuns(published)) {
 				rearm(state)
 			}
 		}
@@ -2941,10 +2949,10 @@ func (s *Store) MarkSettled(key string, published State) (bool, error) {
 	return marked, err
 }
 
-func mergeWindowResult(current []projectedRun) windowResult {
+func mergeWindowResult(st State, current []projectedRun) windowResult {
 	var newest windowResult
 	for _, run := range current {
-		if run.MergeWindow && run.CheckRunID >= newest.id {
+		if run.Name == checknames.MergeWindowCheck && mergeRun(st, run.Check) && run.CheckRunID >= newest.id {
 			newest = windowResult{id: run.CheckRunID, status: run.Status, conclusion: run.Conclusion}
 		}
 	}

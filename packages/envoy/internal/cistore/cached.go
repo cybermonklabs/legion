@@ -34,7 +34,7 @@ type cachedRecord struct {
 func cachedOf(st State, revision uint64, verdictApp string) cachedRecord {
 	runs := currentRuns(st)
 	snapshot := st.snapshotOf(runs)
-	runs = observedRuns(st, runs)
+	runs = observedRuns(st)
 	gaps := membershipGaps(st, verdictApp)
 	return cachedRecord{
 		CIHead:           st.head(),
@@ -76,7 +76,7 @@ func decodeRecord(entry kvwatch.Entry, verdictApp string) (cachedRecord, bool, e
 }
 
 func waitsOnAnEnd(st State) bool {
-	return waitsWithRuns(st, observedRuns(st, currentRuns(st)))
+	return waitsWithRuns(st, observedRuns(st))
 }
 
 func waitsWithRuns(st State, runs []projectedRun) bool {

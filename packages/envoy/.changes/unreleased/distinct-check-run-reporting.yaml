@@ -21,5 +21,5 @@ body: |-
   count unknown". A webhook-owned head asks for it through the held-head backoff
   where the suite has a recorded attempt, and the reconciler's listing now records
   that count. A record keeps the name-level hash of its verified
-  settlement, so the listener and Dispatch deploy in either order.
+  settlement beside its new run-level one, which adds no deployment order of its own.
   Workflow-event folding preserves the workflow name for every listed pull request.

@@ -337,11 +337,6 @@ func (o *reportOrder) take(step orderStep) bool {
 		run.ObservedAt = run.CompletedAt
 		o.delivered(run)
 	case stepSameTime:
-		if slices.ContainsFunc(o.steps, func(step orderStep) bool {
-			return step == stepOlderListing || strings.HasSuffix(string(step), string(stepEarlierBuild))
-		}) {
-			return false
-		}
 		run := o.github[0]
 		run.Status, run.CompletedAt = "completed", run.ObservedAt
 		run.Conclusion = map[bool]string{true: "success", false: "skipped"}[run.Conclusion == "skipped"]
@@ -386,6 +381,20 @@ func (o *reportOrder) replaced() bool {
 		by = replacingActionsRun
 	}
 	return slices.ContainsFunc(o.github, func(run contracts.CIObservation) bool { return run.CheckRunID == by })
+}
+
+func hasNoNewestResult(steps []orderStep) bool {
+	return slices.Contains(steps, stepSameTime) && slices.ContainsFunc(steps, func(step orderStep) bool {
+		return step == stepOlderListing || strings.HasSuffix(string(step), string(stepEarlierBuild))
+	})
+}
+
+func (start orderStart) covers(steps []orderStep) bool {
+	return !hasNoNewestResult(steps) && !slices.ContainsFunc(steps, func(step orderStep) bool {
+		overlaps := strings.HasPrefix(string(step), publishedDuring)
+		short := overlaps || step == stepOlderListing || step == stepQueuedListing || step == stepSameTime
+		return start.plain && overlaps || short && len(steps) == longestReportOrder
+	})
 }
 
 func saysIncomplete(sum Summary) bool { return sum.RunCounts == nil || sum.RunCounts.Unresolved > 0 }
@@ -499,10 +508,7 @@ func TestEveryOrderOfStepsReportsEachStoredRunAndSettles(t *testing.T) {
 				for _, prefix := range orders {
 					for _, step := range orderSteps {
 						steps := append(slices.Clone(prefix), step)
-						if slices.ContainsFunc(steps, func(step orderStep) bool {
-							overlaps := strings.HasPrefix(string(step), publishedDuring)
-							return tc.plain && overlaps || length == longestReportOrder && (overlaps || step == stepOlderListing || step == stepQueuedListing || step == stepSameTime)
-						}) {
+						if !tc.covers(steps) {
 							continue
 						}
 						number++

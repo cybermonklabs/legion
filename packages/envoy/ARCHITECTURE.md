@@ -19,7 +19,7 @@ The three share one module, which pins their dependency versions, and one image;
   Known members of an incomplete newest Actions attempt are current and other recorded runs of its suite are unresolved; publication waits for completion and complete membership, including copied jobs.
   A run of no recorded attempt counts as replaced only where its recorded time, a queued run's included, is before the newest attempt's start, since a later one can be of a rerun whose facts have not arrived.
   Across workflow runs, replacement requires whole groups of one check name, workflow file, and trigger event, strictly later starts for every replacing member, a queued run having none, and no skipped or neutral replacing member.
-  Workflow run ids never order execution, and missing workflow or attempt metadata creates no GitHub read.
+  Workflow run ids never order execution, and the listener asks for no GitHub read because workflow or attempt metadata is missing.
   A settlement names the ids of the runs that these rules replaced (`superseded_run_ids`), since the projection alone holds the membership and starts that prove a replacement and no consumer can repeat it.
   Publication also needs the membership of a first attempt: GitHub's own run count of its completed suite, where an absent count is not known and holds the head, and a supplied zero is complete, at any attempt, where the record holds no run of that attempt.
   A webhook-owned head held for an absent count whose suite has a recorded attempt asks for a read through the held-head backoff below; missing attempt or workflow facts alone ask for none, and nothing answers it once `ci-lane serve` stops the polling.
@@ -46,7 +46,7 @@ The three share one module, which pins their dependency versions, and one image;
   Complete heads and unmarked records owe no completeness read; verification stops and retry deadlines still apply.
   Recovery advances the publication generation and restarts the quiet period even when run evidence is unchanged, while canonical hashes and matching verified-settlement evidence remain compatible.
   A settlement verified under the earlier name-level snapshot keeps its standing until its record changes, so an upgrade withdraws no verified result.
-  A verified settlement keeps the name-level hash as well, the one form an earlier reader of the record checks, so the listener and Dispatch deploy in either order.
+  A verified settlement keeps the name-level hash as well, the one form an earlier reader of the record checks, so that hash adds no deployment order of its own.
 
 - The webhook intake receiver (`cmd/intake-receiver`, `internal/intake/`) verifies raw GitHub and Slack webhook requests and stores each delivery in NATS JetStream before it answers, in the receipt form `internal/intake/delivery` writes and reads back; it delivers nothing to a session.
   `cmd/intake-receiver/README.md` holds its closed settings table, metrics, logs and lifecycle.

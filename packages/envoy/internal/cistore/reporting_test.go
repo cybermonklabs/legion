@@ -1824,7 +1824,7 @@ func TestAKeptRunKeepsItsLinkAndApp(t *testing.T) {
 
 func TestALateResultOfTheMergeWindowsOwnRunSettlesOnceMore(t *testing.T) {
 	for _, higher := range []bool{false, true} {
-		t.Run(fmt.Sprintf("beside a higher run of another App %t", higher), func(t *testing.T) {
+		t.Run(fmt.Sprintf("beside higher runs of two other Apps %t", higher), func(t *testing.T) {
 			r, h := newMissedRig(t, WithMergeWindowApp("5341305")), missedHead(93)
 			window := func(id uint64, conclusion, ended string) contracts.CIObservation {
 				run := appRun(h, "merge-window", id, conclusion)
@@ -1833,7 +1833,9 @@ func TestALateResultOfTheMergeWindowsOwnRunSettlesOnceMore(t *testing.T) {
 			}
 			r.record(passedAppRun(h), window(300, "success", "2026-11-19T15:35:00Z"))
 			if higher {
-				r.record(appRun(h, "merge-window", 400, "success"))
+				between := appRun(h, "merge-window", 390, "success")
+				between.AppID = "57789"
+				r.record(between, appRun(h, "merge-window", 400, "success"))
 			}
 			if got := r.settle(h); got != 1 {
 				t.Fatalf("the head published %d settlements, want 1", got)
@@ -1938,8 +1940,8 @@ func TestNoWriteDropsARunThatOnlyARowHolds(t *testing.T) {
 				})
 				r.record(tc.run)
 				st := getState(t, r.store, h.owner, h.repo, h.number, h.sha)
-				if run := listedRuns(SummaryOf(st))[300]; run.Conclusion != "failure" || run.AppID == 0 {
-					t.Fatalf("run 300 is listed as %+v, want its failure and its App", run)
+				if run := listedRuns(SummaryOf(st))[300]; run.Conclusion != "failure" || strconv.FormatInt(int64(run.AppID), 10) != app {
+					t.Fatalf("run 300 is listed as %+v, want its failure and App %s", run, app)
 				}
 				if run, listed := st.listed("merge-window", 300); listed && run.Conclusion != "failure" {
 					t.Fatalf("the run list, which Dispatch reads alone, holds run 300 as %+v, want its newer failure", run)
@@ -1949,29 +1951,127 @@ func TestNoWriteDropsARunThatOnlyARowHolds(t *testing.T) {
 	}
 }
 
-func TestAMarkOnAReplacedMergeWindowRunIsNoNews(t *testing.T) {
-	r, h := newMissedRig(t, WithMergeWindowApp("5341305")), missedHead(96)
-	window := func(id uint64, ended string) contracts.CIObservation {
-		run := appRun(h, "merge-window", id, "success")
-		run.AppID, run.CompletedAt, run.ObservedAt = "5341305", ended, ended
-		return run
+func TestAMarkOnAStoredRunIsNoNews(t *testing.T) {
+	const own = "5341305"
+	for _, name := range []string{"merge-window", "merge-bot"} {
+		for _, whole := range []bool{true, false} {
+			for _, higher := range []bool{false, true} {
+				t.Run(fmt.Sprintf("%s, a whole run list %t, beside a higher run of another App %t", name, whole, higher), func(t *testing.T) {
+					r, h := newMissedRig(t, WithMergeWindowApp(own), WithMergeBotApp(own)), missedHead(96)
+					of := func(id uint64, app, conclusion, ended string) contracts.CIObservation {
+						run := appRun(h, name, id, conclusion)
+						run.AppID, run.CompletedAt, run.ObservedAt = app, ended, ended
+						return run
+					}
+					replaced, newest := of(300, own, "success", "2026-11-19T15:35:00Z"), of(301, own, "success", "2026-11-19T15:40:00Z")
+					r.record(passedAppRun(h), replaced, newest)
+					if higher {
+						r.record(of(400, "271000", "success", "2026-11-19T15:45:00Z"))
+					}
+					r.put(h, func(st *State) {
+						check := st.Checks[name]
+						check.MergeWindow, check.MergeBot = false, false
+						st.Checks[name], st.RunsWhole = check, whole
+						for i := range st.Runs[name] {
+							st.Runs[name][i].MergeWindow, st.Runs[name][i].MergeBot = false, false
+						}
+					})
+					if got := r.settle(h); got != 1 {
+						t.Fatalf("the head published %d settlements, want 1", got)
+					}
+					for _, run := range []contracts.CIObservation{replaced, newest, replaced, newest} {
+						r.record(run)
+						if got := r.settle(h); got != 1 {
+							t.Fatalf("after run %d came again with its mark the head published %d settlements in all, want no second", run.CheckRunID, got)
+						}
+					}
+					for _, run := range getState(t, r.store, h.owner, h.repo, h.number, h.sha).Runs[name] {
+						if run.AppID == own && !run.MergeWindow && !run.MergeBot {
+							t.Fatalf("run %d is stored as %+v, want its mark, or this case tests nothing", run.CheckRunID, run)
+						}
+					}
+					if name == "merge-bot" {
+						return
+					}
+					r.record(of(302, own, "failure", "2026-11-19T15:50:00Z"))
+					if got := r.settle(h); got != 2 || listedRuns(r.settled())[302].Conclusion != "failure" {
+						t.Fatalf("after the window's run 302 failed the head published %d settlements in all, the last with runs %+v, want a second that lists it", got, r.settled().CheckRunDetails)
+					}
+				})
+			}
+		}
 	}
-	replaced, newest := window(300, "2026-11-19T15:35:00Z"), window(301, "2026-11-19T15:40:00Z")
-	r.record(passedAppRun(h), replaced, newest)
-	r.put(h, func(st *State) {
-		own := st.Checks["merge-window"]
-		own.MergeWindow = false
-		st.Checks["merge-window"], st.Runs["merge-window"][0].MergeWindow = own, false
-	})
-	if got := r.settle(h); got != 1 {
-		t.Fatalf("the head published %d settlements, want 1", got)
+}
+
+func TestALateFailureOfAnOrdinaryJobNamedAsTheWindowsOrTheBotsRunIsNews(t *testing.T) {
+	for _, name := range []string{"merge-window", "merge-bot"} {
+		for _, whole := range []bool{true, false} {
+			for _, higher := range []bool{false, true} {
+				t.Run(fmt.Sprintf("%s, a whole run list %t, below a run of another App %t", name, whole, higher), func(t *testing.T) {
+					r, h := newMissedRig(t, WithMergeWindowApp("5341305"), WithMergeBotApp("5341240")), missedHead(98)
+					of := func(id uint64, suite, conclusion, ended string) contracts.CIObservation {
+						run := actionsRun(h, name, id, suite, "2026-11-19T15:30:00Z", ended)
+						run.Conclusion = conclusion
+						return run
+					}
+					for i, suite := range []string{"501", "601", "701"} {
+						r.attempt(h, suite, 1, "2026-11-19T15:29:00Z")
+						r.record(of(uint64(201+100*i), suite, "success", "2026-11-19T15:35:00Z"), completedSuite(h, suite, 1, "2026-11-19T15:37:00Z"))
+					}
+					if higher {
+						r.record(appRun(h, name, 900, "success"))
+					}
+					awaitRowAtStored(t, r.store, h)
+					r.put(h, func(st *State) { st.RunsWhole = whole })
+					if got := r.settle(h); got != 1 {
+						t.Fatalf("the head published %d settlements, want 1", got)
+					}
+					for i, conclusion := range []string{"failure", "cancelled"} {
+						r.record(of(201, "501", conclusion, fmt.Sprintf("2026-11-19T15:5%d:00Z", i)))
+						if got := r.settle(h); got != 2+i || listedRuns(r.settled())[201].Conclusion != conclusion {
+							t.Fatalf("after job run 201 ended as %s the head published %d settlements in all, the last with runs %+v, want one more that lists it", conclusion, got, r.settled().CheckRunDetails)
+						}
+					}
+				})
+			}
+		}
 	}
-	r.record(replaced)
-	if st := getState(t, r.store, h.owner, h.repo, h.number, h.sha); !st.Runs["merge-window"][0].MergeWindow {
-		t.Fatalf("run 300 is stored as %+v, want the window's mark, or this case tests nothing", st.Runs["merge-window"][0])
-	}
-	if got := r.settle(h); got != 1 {
-		t.Fatalf("after replaced run 300 came again the head published %d settlements in all, want no second", got)
+}
+
+func TestALateRunHoldsOnlyWhereNothingReplacedIt(t *testing.T) {
+	const appA, appB = "57789", "271000"
+	h := head{recordRunsOwner, recordRunsRepo, recordRunsNumber, recordRunsSHA}
+	inRow, own := appRun(h, "test", 102, "failure"), appRun(h, "test", 103, "success")
+	inRow.AppID, own.AppID = appA, appB
+	for _, tc := range []struct {
+		name, app string
+		id        uint64
+		holds     bool
+	}{
+		{"an older run of the row's App", appA, 101, false},
+		{"a newer run of the row's App", appA, 104, true},
+		{"an older run of the check's own App", appB, 101, false},
+		{"an older run of a third App", "99999", 101, true},
+		{"an Actions run with no recorded facts", contracts.GithubActionsAppID, 101, true},
+	} {
+		for _, erased := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s, after an earlier build's write %t", tc.name, erased), func(t *testing.T) {
+				r := newMissedRig(t)
+				r.record(inRow, own)
+				if erased {
+					rewriteAsEarlierBuild(t, r.store, func(*State) {})
+				}
+				late := appRun(h, "test", tc.id, "")
+				late.AppID, late.Status, late.CompletedAt, late.ObservedAt = tc.app, "queued", "", "2026-11-19T15:15:00Z"
+				r.record(late)
+				if got := r.settle(h); got == 0 != tc.holds {
+					t.Fatalf("beside queued run %d of App %s the head published %d settlements, want it held %t", tc.id, tc.app, got, tc.holds)
+				}
+				if !tc.holds && (listedRuns(r.settled())[102].Conclusion != "failure" || saysIncomplete(r.settled()) != erased) {
+					t.Fatalf("the head settled as %+v with runs %+v, want run 102's failure, and incomplete %t", r.settled().RunCounts, r.settled().CheckRunDetails, erased)
+				}
+			})
+		}
 	}
 }
 
