@@ -155,8 +155,8 @@ func lockBatch(ctx context.Context, tx pgx.Tx, registry *Registry, batch []decod
 }
 
 // ErrPoison is a handler's answer for a message no retry can apply: the intake parks it as poison
-// with the error text, unless, in a live apply, the error it wraps holds a lock conflict
-// (ApplyAlone), which is handed back instead.
+// with the error text, unless, in a live apply, the handler's error also holds an error the intake
+// reads as a lock conflict (ApplyAlone): then the intake hands the message back instead.
 var ErrPoison = errors.New("cievents: a CI-lane message no retry can apply")
 
 // ErrNoHandler names a message whose kind this build has no handler for: the intake parks it as
