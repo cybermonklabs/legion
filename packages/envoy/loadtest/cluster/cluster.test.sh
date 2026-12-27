@@ -9117,7 +9117,7 @@ in_order "fixture=$(kline "-- replay fixture preparation $sha")" "move=$(kline '
 started=$(grep -oE '^(stub-embed-seed|prepare-seed-vectors|prepare-m1-seed-finish|copy-multiply) ' "$fake/runner-starts" | tr -d '\n')
 [[ $started == "stub-embed-seed prepare-seed-vectors "* ]] && grep -A8 -- '^prepare-seed-vectors ' "$fake/runner-starts" | grep -qF 'loadgen seed-finish -pg-file "$f" -only vectors -unindexed-documents 4 ' ||
   fail "prepare on a seed, which holds no vector, did not start the stand-in embedder and wait for each window's vector before the graphs are dropped and built: $started"
-awk '/^---$/ { fill = 0 } /name: dispatch-fill$/ { fill = 1 } fill && /stub-embed\.[a-z0-9-]+\.svc:8443/ { found = 1 } END { exit !found }' "$fake/applied.yaml" ||
+awk '/^---$/ { fill = 0 } /name: dispatch-fill$/ { fill = 1 } fill && /value: https:\/\/stub-embed\.[a-z0-9-]+\.svc$/ { found = 1 } END { exit !found }' "$fake/applied.yaml" ||
   fail "dispatch-fill, which fills the seed's vectors, was applied without the stand-in embedder"
 in_order "quota=$(kline 'set env deployment/dispatch-fill DISPATCH_AZURE_EMBED_TOKENS_PER_MINUTE=1000000000')" "start=$(kline 'scale deployment dispatch-fill --replicas 1')"
 pass "prepare --seed-manifest moves a seed's older id map under the names loadgen reads, after the fixture preparation and before the head's migrate Job"

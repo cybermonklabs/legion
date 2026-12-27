@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -64,7 +65,10 @@ database of the profile, `+neighbourDatabasePrefix+`<database>, and in it:
     made from its column's type and constraints (keys unique, each foreign key naming a row that
     exists, a check's list of values or floor kept, a check the fill cannot read met by leaving
     its columns null or at their default), the distinct values of a column that is no key the
-    profile's distinct_ratio of its rows; triggers off while it fills;
+    profile's distinct_ratio of its rows; no more rows than production's live ones, where the
+    profile has their count, and the rest of the size as the dead space that production's updates
+    leave between them, which a scan passes; triggers off while it fills; a table left under 95%
+    of its measured size, which the schema file does not accept by name, ends the seed;
   - each index the sizes hold that came out under 90% of its measured pg_relation_size rebuilt at
     a lower fillfactor; then analyzed.
 A database whose schema neighbour-schema could not read is not made, and is named; one whose schema
@@ -253,10 +257,17 @@ func seedNeighbourDatabase(ctx context.Context, opt neighbourSeedOptions, admin 
 	if err != nil {
 		return out, err
 	}
+	var short []string
 	for _, t := range out.Tables {
 		if t.Unfilled != "" {
 			out.Gaps = append(out.Gaps, fmt.Sprintf("%s left empty: %s", t.Table, t.Unfilled))
 		}
+		if t.Short && !slices.Contains(opt.schema.AcceptedShort, t.Table) {
+			short = append(short, fmt.Sprintf("%s holds %d of its %d bytes (%s)", t.Table, t.Bytes, *t.TargetBytes, cmp.Or(t.Unfilled, "its fill stopped there")))
+		}
+	}
+	if len(short) > 0 {
+		return out, fmt.Errorf("the seed leaves tables short of their measured size, so its load would be lighter than production's: %s; neighbour-schema's -accept-short takes one as it is", strings.Join(short, "; "))
 	}
 	if err := conn.QueryRow(ctx, "select pg_database_size(current_database())").Scan(&out.Bytes); err != nil {
 		return out, err

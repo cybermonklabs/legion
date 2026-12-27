@@ -168,14 +168,8 @@ func neighbourTestSchemaOf(t *testing.T, profile neighbourProfile, args ...strin
 	return readNeighbourSchemaFile(out)
 }
 
-func seedNeighbourTestDatabases(t *testing.T, profile neighbourProfile, name func(string) string) (neighbourSeedRecord, string, neighbourSeedOptions) {
+func dropNeighbourTestDatabases(t *testing.T, admin string, profile neighbourProfile) {
 	t.Helper()
-	admin := shapeTestAdmin(t)
-	repo, first, _ := neighbourTestRepository(t)
-	schema, err := neighbourTestSchemaFile(t, profile, name, "-repo", repo, "-schema-at", first)
-	if err != nil {
-		t.Fatalf("neighbour-schema: %v", err)
-	}
 	t.Cleanup(func() {
 		ctx, cancel := testdb.DropContext(t)
 		defer cancel()
@@ -191,6 +185,17 @@ func seedNeighbourTestDatabases(t *testing.T, profile neighbourProfile, name fun
 			}
 		}
 	})
+}
+
+func seedNeighbourTestDatabases(t *testing.T, profile neighbourProfile, name func(string) string) (neighbourSeedRecord, string, neighbourSeedOptions) {
+	t.Helper()
+	admin := shapeTestAdmin(t)
+	repo, first, _ := neighbourTestRepository(t)
+	schema, err := neighbourTestSchemaFile(t, profile, name, "-repo", repo, "-schema-at", first)
+	if err != nil {
+		t.Fatalf("neighbour-schema: %v", err)
+	}
+	dropNeighbourTestDatabases(t, admin, profile)
 	opt := neighbourSeedOptions{dsn: admin, profile: profile, schema: schema, batchRows: 2000,
 		guard: func(context.Context, *pgx.Conn) error { return nil }, logger: log.New(io.Discard, "", 0)}
 	record, err := seedNeighbours(context.Background(), opt)

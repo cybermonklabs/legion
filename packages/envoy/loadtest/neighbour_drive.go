@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -453,7 +454,7 @@ func runNeighbourSchedule(ctx context.Context, opt neighbourDriveOptions, driven
 				sent.Go(func() {
 					defer d.busy.Add(-1)
 					started := time.Now()
-					tag, err := d.pool.Exec(callCtx, s.s.Text, args...)
+					tag, err := discardRows(callCtx, d.pool, s.s.Text, args)
 					took := float64(time.Since(started).Microseconds()) / 1e3
 					s.count(measured, m, func(run *neighbourStatementRun) {
 						s.latency[m] += took
@@ -535,6 +536,16 @@ func runNeighbourSchedule(ctx context.Context, opt neighbourDriveOptions, driven
 		cancelCalls()
 		<-drained
 	}
+}
+
+// discardRows runs a statement and drops each row as it arrives: Exec keeps the whole result.
+func discardRows(ctx context.Context, pool *pgxpool.Pool, text string, args []any) (pgconn.CommandTag, error) {
+	rows, err := pool.Query(ctx, text, args...)
+	if err != nil {
+		return pgconn.CommandTag{}, err
+	}
+	rows.Close()
+	return rows.CommandTag(), rows.Err()
 }
 
 func (s *neighbourDrivenStatement) count(measured bool, m int, record func(run *neighbourStatementRun)) {

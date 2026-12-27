@@ -613,7 +613,11 @@ func (p *catalogSnapshotPair) relations(db string) []neighbourRelation {
 	d, _ := p.newer.snapshot.database(db)
 	out := make([]neighbourRelation, 0, len(d.Relations)+len(d.Indexes))
 	for _, r := range d.Relations {
-		out = append(out, neighbourRelation{Name: catalogRelationName(r.Schema, r.Name), Kind: "table", Bytes: *r.Size})
+		table := neighbourRelation{Name: catalogRelationName(r.Schema, r.Name), Kind: "table", Bytes: *r.Size}
+		if r.Inserts != nil && r.Deletes != nil {
+			table.Rows = max(0, *r.Inserts-*r.Deletes)
+		}
+		out = append(out, table)
 	}
 	for _, i := range d.Indexes {
 		out = append(out, neighbourRelation{Name: catalogRelationName(i.Schema, i.Name), Kind: "index", Bytes: *i.Size})

@@ -230,6 +230,88 @@ func TestTheNeighbourSeedMakesEachDatabaseOfItsSchemaAtItsMeasuredSize(t *testin
 	}
 }
 
+func TestTheNeighbourSeedGivesEachTableProductionsRowsAndItsSize(t *testing.T) {
+	const tables = `create table issues (key text primary key, body text not null);
+create table claims (token text primary key, project text not null, issue text not null references issues (key), session text);
+create index claims_project on claims (project);
+create table phases (issue text not null references issues (key), role text not null check (role in ('planner', 'tester')), claim text not null,
+  primary key (issue, role));
+create table pull_requests (issue text primary key references issues (key), number integer not null check (number > 0), failing jsonb);
+create table stats (id bigint primary key, n integer not null);
+create table bars (id integer primary key check (id = any (array[1, 2])), p text not null check (p = md5(id::text)));`
+	admin := shapeTestAdmin(t)
+	ctx := context.Background()
+	seed := func(accepted []string, relations ...neighbourRelation) (neighbourSeedDatabase, error) {
+		t.Helper()
+		name := neighbourTestNames(t)("legion")
+		profile := neighbourProfile{Multiple: 1, Databases: []neighbourDatabase{{Name: name, Schema: "keys", Distribution: neighbourDefaultDistribution,
+			SizeSource: neighbourSizeMeasured, Relations: relations}}}
+		dropNeighbourTestDatabases(t, admin, profile)
+		record, err := seedNeighbours(ctx, neighbourSeedOptions{dsn: admin, profile: profile, batchRows: 2000,
+			schema: neighbourSchemaFile{Databases: map[string]string{name: "keys"}, AcceptedShort: accepted,
+				Sets: []neighbourSchemaSet{{Name: "keys", Migrations: []neighbourMigration{{Version: 1, Name: "0001_init", SQL: tables}}}}},
+			guard: func(context.Context, *pgx.Conn) error { return nil }, logger: log.New(io.Discard, "", 0)})
+		if err != nil {
+			return neighbourSeedDatabase{}, err
+		}
+		return record.Databases[0], nil
+	}
+	table := func(name string, bytes, rows int64) neighbourRelation {
+		return neighbourRelation{Name: name, Kind: "table", Bytes: bytes, Rows: rows}
+	}
+	db, err := seed(nil, table("issues", 256<<10, 300), table("claims", 8<<20, 500), table("phases", 2<<20, 590), table("pull_requests", 3<<20, 250),
+		table("stats", 1<<20, 0), neighbourRelation{Name: "claims_pkey", Kind: "index", Bytes: 40 << 10})
+	if err != nil {
+		t.Fatal(err)
+	}
+	dsn, err := neighbourDSN(admin, db.TestDatabase)
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn, err := pgx.Connect(ctx, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close(ctx)
+	for name, rows := range map[string]int64{"issues": 300, "claims": 500, "phases": 590, "pull_requests": 250} {
+		r := seededTable(t, db, name)
+		var held, bytes int64
+		if err := conn.QueryRow(ctx, "select (select count(*) from "+name+"), pg_table_size($1::regclass)", name).Scan(&held, &bytes); err != nil {
+			t.Fatal(err)
+		}
+		if held > rows || held < rows*95/100 || r.Rows != held || r.Short || r.Unfilled != "" || bytes < *r.TargetBytes || bytes > *r.TargetBytes*5/4 {
+			t.Errorf("%s holds %d rows in %d bytes, recorded as %+v; want production's %d rows, none more and at most 5%% fewer, in its %d bytes", name, held, bytes, r, rows, *r.TargetBytes)
+		}
+	}
+	var last, pages int64
+	if err := conn.QueryRow(ctx, `select max((ctid::text::point)[0])::bigint, pg_relation_size('claims') / 8192 from claims where ((ctid::text::point)[0]) < (select pg_relation_size('claims') / 8192 / 2)`).
+		Scan(&last, &pages); err != nil {
+		t.Fatal(err)
+	}
+	if last < pages/4 {
+		t.Errorf("the first half of claims' %d pages holds no row past page %d, want its rows spread over it", pages, last)
+	}
+	var off int
+	if err := conn.QueryRow(ctx, "select count(*) from pg_class where relkind = 'r' and reloptions::text like '%autovacuum%'").Scan(&off); err != nil || off != 0 {
+		t.Errorf("%d seeded tables keep an autovacuum setting (%v), want none, as production's have", off, err)
+	}
+	if s := seededTable(t, db, "stats"); s.Rows < 1000 || s.Rewritten {
+		t.Errorf("stats, whose rows production does not count, is %+v, want it filled to its size by rows", s)
+	}
+	for _, i := range db.Indexes {
+		if i.Index == "claims_pkey" && i.Bytes > 2*i.TargetBytes {
+			t.Errorf("claims' key holds %d bytes against its %d, want none of the dead rows in it", i.Bytes, i.TargetBytes)
+		}
+	}
+	short := []neighbourRelation{table("issues", 64<<10, 300), table("bars", 1<<20, 2)}
+	if _, err := seed(nil, short...); err == nil || !strings.Contains(err.Error(), "public.bars holds") || strings.Contains(err.Error(), "public.issues") {
+		t.Errorf("a seed that cannot fill bars ended with %v, want it to end naming bars alone", err)
+	}
+	if db, err := seed([]string{"public.bars"}, short...); err != nil || !seededTable(t, db, "bars").Short {
+		t.Errorf("with bars accepted by name the seed ended with %v, want it made and bars recorded short", err)
+	}
+}
+
 func readCatalogTestDatabase(t *testing.T, dsn, name string) catalogSnapshotDatabase {
 	t.Helper()
 	ctx := context.Background()

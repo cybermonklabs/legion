@@ -483,8 +483,9 @@
 #       production's record holds no line of, after --stub-embed-documents-latency D (required, the
 #       same shape; stub_embed_documents); behind the Service stub-embed, its certificate
 #       in ConfigMap stub-embed-cert; and rolls each Dispatch Deployment to the embedder
-#       (DISPATCH_EMBEDDER=azure at https://stub-embed.<namespace>.svc:8443, SSL_CERT_FILE its
-#       certificate), so the window embeds in production's form. The stub embedder stops at the
+#       (DISPATCH_EMBEDDER=azure at the host that made the copy's vectors, or
+#       https://stub-embed.<namespace>.svc where it holds none, SSL_CERT_FILE its certificate), so
+#       the window embeds in production's form. The stub embedder stops at the
 #       run's end. A run of a copy with --github-fake holds, from before the pre-window phase to the
 #       run's end, the copy's sessions subscribed to pull request topics, whose pull requests the
 #       listener owes merge-state reads of: loadgen pr-subscribers in the runner pod, on the

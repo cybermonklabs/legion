@@ -22,6 +22,14 @@ const neighbourMaxBatchRows = 200000
 
 const neighbourIndexFloor = 0.9
 
+const neighbourTableFloor = 0.95
+
+const (
+	neighbourSpreads      = 40
+	neighbourRewrites     = 5000
+	neighbourDeadRowsFrom = 1_000_000_000
+)
+
 type fillTable struct {
 	oid         uint32
 	schema      string
@@ -38,6 +46,9 @@ type fillTable struct {
 	bytes       int64
 	unfilled    string
 	k           int64
+	keys        [][]string
+	live        int64
+	rewritten   bool
 }
 
 type fillColumn struct {
@@ -54,6 +65,7 @@ type fillColumn struct {
 	null      bool
 	useDef    bool
 	prime     int64
+	turn      int64
 }
 
 type fillFK struct {
@@ -84,6 +96,9 @@ type neighbourFillReport struct {
 	Bytes       int64    `json:"bytes"`
 	LeastSize   string   `json:"least_size,omitempty"`
 	Unfilled    string   `json:"unfilled,omitempty"`
+	Short       bool     `json:"short,omitempty"`
+	LiveRows    int64    `json:"production_rows,omitempty"`
+	Rewritten   bool     `json:"rewritten,omitempty"`
 	Nulled      []string `json:"nulled,omitempty"`
 	Defaulted   []string `json:"defaulted,omitempty"`
 }
@@ -115,8 +130,8 @@ func (f *neighbourFill) run(ctx context.Context) ([]neighbourFillReport, []neigh
 	sized, catalogOnly := neighbourMatchSizes(f.db.Relations, tables)
 	for _, t := range tables {
 		t.target = -1
-		if b, ok := sized[t.oid]; ok {
-			t.target = b
+		if r, ok := sized[t.oid]; ok {
+			t.target, t.live = r.Bytes, r.Rows
 		}
 	}
 	f.leastRows(tables)
@@ -141,6 +156,8 @@ func (f *neighbourFill) run(ctx context.Context) ([]neighbourFillReport, []neigh
 		r := neighbourFillReport{Table: t.schema + "." + t.name, Rows: t.rows, Bytes: t.bytes, LeastSize: t.leastReason, Unfilled: t.unfilled}
 		if t.target >= 0 {
 			r.TargetBytes = new(t.target)
+			r.Short = float64(t.bytes) < neighbourTableFloor*float64(t.target)
+			r.LiveRows, r.Rewritten = t.live, t.rewritten
 		}
 		for _, c := range t.cols {
 			if c.null {
@@ -162,7 +179,7 @@ func (f *neighbourFill) run(ctx context.Context) ([]neighbourFillReport, []neigh
 	return reports, indexes, catalogOnly, nil
 }
 
-func neighbourMatchSizes(rels []neighbourRelation, tables []*fillTable) (map[uint32]int64, []string) {
+func neighbourMatchSizes(rels []neighbourRelation, tables []*fillTable) (map[uint32]neighbourRelation, []string) {
 	byName := map[string]*fillTable{}
 	for _, t := range tables {
 		byName[t.schema+"."+t.name] = t
@@ -170,14 +187,14 @@ func neighbourMatchSizes(rels []neighbourRelation, tables []*fillTable) (map[uin
 			byName[t.name] = t
 		}
 	}
-	sized := map[uint32]int64{}
+	sized := map[uint32]neighbourRelation{}
 	var missing []string
 	for _, r := range rels {
 		if r.Kind != "table" {
 			continue
 		}
 		if t, ok := byName[r.Name]; ok {
-			sized[t.oid] = r.Bytes
+			sized[t.oid] = r
 		} else {
 			missing = append(missing, r.Name)
 		}
@@ -330,6 +347,7 @@ func (f *neighbourFill) readTables(ctx context.Context) ([]*fillTable, error) {
 		}
 		switch c.kind {
 		case "p", "u":
+			t.keys = append(t.keys, cols)
 			for _, n := range cols {
 				if col := t.col(n); col != nil {
 					col.unique = true
@@ -403,6 +421,8 @@ func (f *neighbourFill) readUniqueIndexes(ctx context.Context, oids []uint32, by
 		_, keys, _ := strings.Cut(def, " USING ")
 		if i := strings.Index(keys, " WHERE "); i >= 0 {
 			keys = keys[:i]
+		} else if _, list, ok := strings.Cut(strings.TrimSuffix(keys, ")"), "("); ok {
+			t.keys = append(t.keys, strings.Split(list, ", "))
 		}
 		for _, c := range t.cols {
 			if regexp.MustCompile(`\b` + regexp.QuoteMeta(c.name) + `\b`).MatchString(keys) {
@@ -415,6 +435,45 @@ func (f *neighbourFill) readUniqueIndexes(ctx context.Context, oids []uint32, by
 		return fmt.Errorf("list the unique indexes: %w", err)
 	}
 	return nil
+}
+
+// keyRows is how many rows t can hold before one of its keys repeats, 0 for no bound. A key of
+// references alone takes one row for each row referred to, and a column of a few values beside them
+// takes its next value once each of those rows is used.
+func (f *neighbourFill) keyRows(t *fillTable) int64 {
+	var most int64
+	for _, key := range t.keys {
+		var refers int64
+		var few *fillColumn
+		bounded := true
+		for _, name := range key {
+			c := t.col(strings.Trim(name, `"`))
+			if c == nil {
+				bounded = false
+				break
+			}
+			i := slices.IndexFunc(t.fks, func(fk fillFK) bool { return fk.parent != t && fk.parent.rows > 0 && slices.Contains(fk.cols, c.name) })
+			switch {
+			case i >= 0:
+				refers = max(refers, t.fks[i].parent.rows)
+			case len(c.values) > 0 && few == nil:
+				few = c
+			default:
+				bounded = false
+			}
+		}
+		if !bounded || refers == 0 {
+			continue
+		}
+		takes := refers
+		if few != nil {
+			few.turn, takes = refers, refers*int64(len(few.values))
+		}
+		if most == 0 || takes < most {
+			most = takes
+		}
+	}
+	return most
 }
 
 func (f *neighbourFill) readType(ctx context.Context, oid uint32) error {
@@ -624,7 +683,9 @@ func (f *neighbourFill) rowsSQL(t *fillTable, join func(i int, fk fillFK, alias 
 				}
 			} else {
 				x := rowExpr
-				if !c.unique {
+				if c.turn > 0 {
+					x = fmt.Sprintf("((g - 1) / %d)", c.turn)
+				} else if !c.unique {
 					x = fmt.Sprintf("((g * %d) %% %d)", c.prime, t.k)
 				}
 				expr, ok = f.valueExpr(t, c, x)
@@ -684,70 +745,102 @@ func (f *neighbourFill) unmetChecks(ctx context.Context, t *fillTable, from stri
 
 const neighbourFillTries = 8
 
+// fillTable gives t production's live rows, and its size where those rows alone do not reach it by
+// dead space, as production's updates leave it: a scan passes that space, and a statement that
+// returns every row returns no more of them than production's does.
 func (f *neighbourFill) fillTable(ctx context.Context, t *fillTable) error {
 	if t.target <= 0 && t.least == 0 {
 		return nil
 	}
 	ratio := f.db.Distribution.DistinctRatio
 	t.k = distinctValues(max(t.least, neighbourLeastRows), ratio)
-	kept := 1.0
-	empty := 0
-	insert := func(n int64) error {
+	keyed := f.keyRows(t)
+	most := keyed
+	if t.live > 0 && (most == 0 || t.live < most) {
+		most = t.live
+	}
+	kept, empty := 1.0, 0
+	insert := func(n, at int64) (int64, int64, error) {
 		candidates := min(f.batchRows, max(1, int64(math.Ceil(float64(n)/kept))))
 		for range neighbourFillTries {
 			sql, from, why := f.insertSQL(t)
 			if why != "" {
 				t.unfilled = why
-				return nil
+				return 0, 0, nil
 			}
 			if _, err := f.conn.Exec(ctx, "savepoint fill"); err != nil {
-				return err
+				return 0, 0, err
 			}
-			tag, err := f.conn.Exec(ctx, sql, t.next+1, t.next+candidates)
+			tag, err := f.conn.Exec(ctx, sql, at+1, at+candidates)
 			if err == nil {
-				if _, err := f.conn.Exec(ctx, "release savepoint fill"); err != nil {
-					return err
-				}
-				t.next += candidates
-				t.rows += tag.RowsAffected()
-				kept = max(0.01, float64(tag.RowsAffected())/float64(candidates))
 				if tag.RowsAffected() == 0 {
 					if empty++; empty >= neighbourFillTries {
 						unmet, err := f.unmetChecks(ctx, t, from)
 						if err != nil {
-							return err
+							return 0, 0, err
 						}
-						t.unfilled = fmt.Sprintf("no row of the %d candidates the fill made meets its checks; none meets %s", t.next, strings.Join(unmet, ", "))
+						t.unfilled = fmt.Sprintf("no row of the %d candidates the fill made meets its checks; none meets %s", at+candidates, strings.Join(unmet, ", "))
 						if len(unmet) == 0 {
-							t.unfilled = fmt.Sprintf("no row of the %d candidates the fill made meets every one of its checks together, though each meets some", t.next)
+							t.unfilled = fmt.Sprintf("no row of the %d candidates the fill made meets every one of its checks together, though each meets some", at+candidates)
 						}
 					}
 				}
-				return nil
+				kept = max(0.01, float64(tag.RowsAffected())/float64(candidates))
+				return tag.RowsAffected(), candidates, nil
 			}
 			if _, rbErr := f.conn.Exec(ctx, "rollback to savepoint fill"); rbErr != nil {
-				return rbErr
+				return 0, 0, rbErr
 			}
 			if !t.repair(err) {
 				t.unfilled = truncText(err.Error(), 300)
-				return nil
+				return 0, 0, nil
 			}
 		}
 		t.unfilled = "the fill's repairs of its constraints did not make a row it could write"
+		return 0, 0, nil
+	}
+	live := func(n int64) error {
+		if most > 0 {
+			n = min(n, most-t.rows)
+		}
+		rows, candidates, err := insert(n, t.next)
+		if err != nil || t.unfilled != "" {
+			return err
+		}
+		if _, err := f.conn.Exec(ctx, "release savepoint fill"); err != nil {
+			return err
+		}
+		t.next, t.rows = t.next+candidates, t.rows+rows
 		return nil
 	}
 	if _, err := f.conn.Exec(ctx, "begin"); err != nil {
 		return err
 	}
-	defer f.conn.Exec(context.WithoutCancel(ctx), "commit")
+	open := true
+	defer func() {
+		if open {
+			_, _ = f.conn.Exec(context.WithoutCancel(ctx), "commit")
+		}
+	}()
+	commit := func() error {
+		if _, err := f.conn.Exec(ctx, "commit"); err != nil {
+			return err
+		}
+		_, err := f.conn.Exec(ctx, "begin")
+		return err
+	}
 	size := func() (int64, error) {
 		var b int64
 		err := f.conn.QueryRow(ctx, "select pg_table_size($1::oid)", t.oid).Scan(&b)
 		return b, err
 	}
+	want := t.least
+	if most > 0 {
+		want = min(want, most)
+	}
 	if t.target < 0 {
-		for t.rows < t.least && t.unfilled == "" {
-			if err := insert(t.least - t.rows); err != nil {
+		for t.rows < want && t.unfilled == "" {
+			if err := live(want - t.rows); err != nil {
 				return fmt.Errorf("fill %s: %w", t.ident, err)
 			}
 		}
@@ -755,9 +848,13 @@ func (f *neighbourFill) fillTable(ctx context.Context, t *fillTable) error {
 		t.bytes, err = size()
 		return err
 	}
+	first := min(neighbourLeastRows, f.batchRows)
+	if most > 0 {
+		first = min(first, max(100, most/neighbourSpreads))
+	}
 	for t.rows == 0 && t.unfilled == "" {
-		if err := insert(min(neighbourLeastRows, f.batchRows)); err != nil {
-			return err
+		if err := live(first); err != nil {
+			return fmt.Errorf("fill %s: %w", t.ident, err)
 		}
 	}
 	if t.unfilled != "" {
@@ -768,24 +865,116 @@ func (f *neighbourFill) fillTable(ctx context.Context, t *fillTable) error {
 		return err
 	}
 	perRow := max(1, have/t.rows)
-	t.k = distinctValues(t.target/perRow, ratio)
-	for have < t.target && t.unfilled == "" {
-		if err := insert((t.target-have)/perRow + 1); err != nil {
+	rows := t.target/perRow + 1
+	if most > 0 {
+		rows = min(rows, most)
+	}
+	t.k = distinctValues(rows, ratio)
+	full := func() bool { return have >= t.target || t.unfilled != "" }
+	step := func(what func() error) error {
+		if err := what(); err != nil {
 			return fmt.Errorf("fill %s: %w", t.ident, err)
 		}
-		if _, err := f.conn.Exec(ctx, "commit"); err != nil {
-			return err
-		}
-		if _, err := f.conn.Exec(ctx, "begin"); err != nil {
+		if err := commit(); err != nil {
 			return err
 		}
 		if have, err = size(); err != nil {
 			return err
 		}
-		perRow = max(1, have/max(1, t.rows))
 		f.logger.Printf("%s: %s: %d rows, %d of %d bytes", f.db.Name, t.ident, t.rows, have, t.target)
+		return nil
 	}
-	t.bytes = have
+	spare := max(0, t.target-have-(rows-t.rows)*perRow)
+	if spare > t.target/20 {
+		t.rewritten = true
+		if _, err := f.conn.Exec(ctx, "alter table "+t.ident+" set (autovacuum_enabled = false)"); err != nil {
+			return err
+		}
+	}
+	if t.rewritten && keyed == 0 {
+		dead := int64(neighbourDeadRowsFrom)
+		share := max(1, (rows-t.rows+neighbourSpreads-1)/neighbourSpreads)
+		for part := int64(1); part <= neighbourSpreads && !full(); part++ {
+			if t.rows < rows {
+				if err := step(func() error { return live(min(share, rows-t.rows)) }); err != nil {
+					return err
+				}
+			}
+			until := t.target - spare*(neighbourSpreads-part)/neighbourSpreads - (rows-t.rows)*perRow
+			for have < until && !full() {
+				if err := step(func() error {
+					_, candidates, err := insert((until-have)/perRow+1, dead)
+					if err != nil || t.unfilled != "" {
+						return err
+					}
+					dead += candidates
+					_, err = f.conn.Exec(ctx, "rollback to savepoint fill")
+					return err
+				}); err != nil {
+					return err
+				}
+			}
+		}
+	}
+	for !full() && (most == 0 || t.rows < most) {
+		if err := step(func() error { return live((t.target-have)/perRow + 1) }); err != nil {
+			return err
+		}
+		perRow = max(1, have/max(1, t.rows))
+	}
+	if !full() {
+		t.rewritten = true
+		if err := f.rewrite(ctx, t, size); err != nil {
+			return fmt.Errorf("rewrite %s: %w", t.ident, err)
+		}
+	}
+	if _, err := f.conn.Exec(ctx, "commit"); err != nil {
+		return err
+	}
+	open = false
+	if t.rewritten {
+		for _, sql := range []string{"vacuum (truncate off) %s", "reindex table %s", "alter table %s reset (autovacuum_enabled)"} {
+			if _, err := f.conn.Exec(ctx, fmt.Sprintf(sql, t.ident)); err != nil {
+				return fmt.Errorf(sql+": %w", t.ident, err)
+			}
+		}
+	}
+	t.bytes, err = size()
+	return err
+}
+
+// rewrite brings a table whose keys take no more rows to its size by updating every row to itself,
+// again and again in one transaction: the versions that its own transaction leaves stay until it
+// ends, where another's would be pruned and their space used again.
+func (f *neighbourFill) rewrite(ctx context.Context, t *fillTable, size func() (int64, error)) error {
+	i := slices.IndexFunc(t.cols, func(c *fillColumn) bool { return !c.generated && !c.identity })
+	if i < 0 {
+		t.unfilled = "its key takes no more rows, and it has no column to rewrite"
+		return nil
+	}
+	set := pgx.Identifier{t.cols[i].name}.Sanitize()
+	have, err := size()
+	if err != nil {
+		return err
+	}
+	rows := t.rows
+	for range neighbourRewrites {
+		if have >= t.target {
+			return nil
+		}
+		if _, err := f.conn.Exec(ctx, fmt.Sprintf("update %[1]s set %[2]s = %[2]s where ctid = any(array(select ctid from %[1]s limit $1))", t.ident, set), rows); err != nil {
+			return err
+		}
+		now, err := size()
+		if err != nil {
+			return err
+		}
+		if grown := now - have; grown > 0 {
+			rows = min(t.rows, max(1, (t.target-now)*rows/grown+1))
+		}
+		have = now
+	}
+	t.unfilled = fmt.Sprintf("its key takes no more than its %d rows, and %d rewrites of them did not reach its size", t.rows, neighbourRewrites)
 	return nil
 }
 

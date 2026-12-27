@@ -63,6 +63,8 @@ With `-seed-sizes` alone, a dry run's, the profile records no pair and carries t
 A constraint whose table already holds one of its name, as a partition holds its parent's or a column its not-null, is not added again, and a column type the database does not know fails the apply, naming the type.
 A database the snapshot names as not readable takes a set of no migration, which `neighbour-seed` makes as an empty database, records as `empty` and fills with nothing.
 The exception is a repository-backed database sized from a dry run's seed sizes (`size_source: seed`): it takes its repository's migrations and `neighbour-seed` fills it to those sizes, without clearing its hold.
+`neighbour-seed` gives each table production's live rows, the newer snapshot's inserts less its deletes, and its measured size: where those rows alone do not reach it, the rest is dead space spread among them, as production's updates leave it, and a table whose key takes no more rows reaches it the same way.
+A table left under 95% of its size ends the seed naming it, unless `neighbour-schema -accept-short SCHEMA.TABLE` put it in the schema file.
 Stored and live metric intervals go to the minute containing their midpoint, with slot 0 at the replayed hour's start.
 Cumulative counters contribute differences between adjacent sample ends; a reset contributes its new count over its new interval.
 A 60-second Query Insights increment ending 38 seconds past the minute is assigned to the minute holding 38 of those seconds, so its value includes 22 seconds of the preceding minute.

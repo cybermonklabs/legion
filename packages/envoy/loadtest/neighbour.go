@@ -363,6 +363,7 @@ type neighbourRelation struct {
 	Name  string `json:"name"`
 	Kind  string `json:"kind"`
 	Bytes int64  `json:"bytes"`
+	Rows  int64  `json:"rows,omitempty"`
 }
 
 type neighbourDistribution struct {

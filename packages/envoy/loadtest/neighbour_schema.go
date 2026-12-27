@@ -32,6 +32,8 @@ type neighbourSchemaFile struct {
 	Sets      []neighbourSchemaSet `json:"sets"`
 	Databases map[string]string    `json:"databases"`
 	Gaps      map[string]string    `json:"gaps,omitempty"`
+
+	AcceptedShort []string `json:"accepted_short,omitempty"`
 }
 
 type neighbourSchemaSet struct {
@@ -113,6 +115,8 @@ snapshot does not hold, is named, and the seed makes no database for it.`)
 	releases := repeatedPairs{}
 	fs.Var(releases, "release", "SET=COMMIT: the commit one set (broker, daemon, dispatch) is read at, or DATABASE=COMMIT: the commit one database of the profile reads its set at, repeated")
 	snapshotsDir := fs.String("catalog-snapshots", "", "the directory of catalog snapshots, one .json file a CronJob run, whose pair's newer snapshot gives the DDL of each database whose schema no repository holds")
+	var accepted repeatedValues
+	fs.Var(&accepted, "accept-short", "SCHEMA.TABLE: a table that neighbour-seed may leave short of its measured size in any database, repeated; it ends at any other")
 	out := fs.String("out", "", "where the schemas are written, gzipped JSON (required)")
 	if err := parseCommandFlags(fs, args); err != nil {
 		return err
@@ -137,6 +141,7 @@ snapshot does not hold, is named, and the seed makes no database for it.`)
 	if err != nil {
 		return err
 	}
+	f.AcceptedShort = accepted
 	if err := writeNeighbourSchemaFile(*out, f); err != nil {
 		return err
 	}
