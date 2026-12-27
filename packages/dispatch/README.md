@@ -360,7 +360,10 @@ The Inbox and its send-order tests have separate targets (`bun_test_web_inbox` a
 (`web/tsconfig.app.json`), its unit tests (`web/tsconfig.test.json`), the scripts and build
 checks (`web/tsconfig.scripts.json`) and the browser tests (`e2e/tsconfig.json`). Each writes
 declarations only, under the ignored `.tsbuild/`, and an import of another program's source file
-that no reference allows fails. The clean comes first so that every run checks every file.
+that no reference allows fails. The clean comes first so that every run checks every file:
+`tsgo -b` leaves behind the declarations it wrote for a source file that was later deleted or
+renamed, and an import of that file keeps resolving through them, so a build over an earlier
+run's outputs passes a removal unchecked.
 
 CI checks the same four programs as four Bazel targets that run at once
 (`//packages/dispatch:typecheck_app`, `:typecheck_scripts`, `:typecheck_test` and
