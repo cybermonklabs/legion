@@ -1,0 +1,13 @@
+kind: Fixed
+body: |-
+  The session reaper keeps the clock of a pass's 5 s stored-message read budget in a field of
+  `SessionReaper`, the real clock unless a test sets it, and a pass reads as before. The session
+  package's tests, and the listener's stale-copy list test, no longer fail when a healthy NATS
+  server gives a slow answer: their bus clients, session registries and known-session stores wait
+  for it until the test's give-up, instead of the bus's 36 s start guard and 10 s waits. A test
+  that checks one of the product's own limits keeps that limit. The package's registry fixture
+  opens with the product's 2 h maximum age, on a clock that moves at each read, so its tests see a
+  record that starts out expired and a rule that depends on the time between two writes.
+time: 2026-12-26T22:35:00Z
+custom:
+  Issue: INFRA-8445
