@@ -747,6 +747,7 @@ func TestTheListenerAppliesALaneMessageOnlyUnderItsWritersID(t *testing.T) {
 
 				streamID := rig.owner.streamID(t)
 				header := bus.RelayFrameHeader(agent, answer.stored.Sequence, streamID, 1, answer.stored.Time, gap, bus.RelayGapRetention)
+				bus.MarkRelayScope(header, answer.lane)
 				headerBytes := int64(bus.MessageBytes(&natsgo.Msg{Header: header}))
 				notice, _, err := relayTooLargeNotice(bus.SessionMessage{StreamSeq: answer.stored.Sequence, Subject: agent, Data: answer.stored.Data}, streamID,
 					int64(len(answer.stored.Data))+headerBytes, laneEdgeLimit, laneEdgeLimit-headerBytes, relayNoticeTestIssuedAt)

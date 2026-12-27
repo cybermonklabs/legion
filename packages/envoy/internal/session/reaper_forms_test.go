@@ -87,9 +87,11 @@ func TestAReapersProjectWildcardReadNamesItsKnownSession(t *testing.T) {
 		name, writer string
 		misses       int
 		unreadEnd    bool
+		form         bool
 	}{
 		{name: "persistent message miss", writer: "listener", misses: -1},
 		{name: "persistent end miss", writer: "listener", misses: -1, unreadEnd: true},
+		{name: "persistent message miss on Dispatch's form", writer: "listener", misses: -1, form: true},
 		{name: "recovered message miss", writer: "listener", misses: 1},
 		{name: "readable message", writer: "listener"},
 		{name: "other writer", writer: "session_reaper_test", misses: -1},
@@ -105,8 +107,10 @@ func TestAReapersProjectWildcardReadNamesItsKnownSession(t *testing.T) {
 			registry := reapingRegistry(t, client, time.Now, WithSessionClock(now.Now), WithSessionLogger(logger))
 			const sessionID = "ses_reaper_project"
 			const legacy = "notifications.agent.ses_reaper_project"
-			const subject = "notifications.agent.PRIV.ses_reaper_project"
-			const query = "notifications.agent.*.ses_reaper_project"
+			subject, query := "notifications.agent.PRIV.ses_reaper_project", "notifications.agent.*.ses_reaper_project"
+			if row.form {
+				subject, query = "notifications.dispatch.agent.PRIV.ses_reaper_project", "notifications.dispatch.agent.*.ses_reaper_project"
+			}
 			lastSeen := now.Now().UnixMilli()
 			if err := registry.Put(sessionID, SessionEntry{Port: 1, MachineID: "m1", SelfSubscribed: true}); err != nil {
 				t.Fatalf("register %s: %v", sessionID, err)

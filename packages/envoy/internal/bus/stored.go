@@ -277,6 +277,9 @@ func storedSubjectOwner(subject string) []slog.Attr {
 	if strings.ContainsAny(subject, "*>") {
 		return []slog.Attr{slog.String("kind", "subject")}
 	}
+	if form, ok := contracts.PerSessionFormOf(subject); ok {
+		return []slog.Attr{slog.String("kind", "agent"), slog.String("session_id", form.Session)}
+	}
 	if rest, legion := strings.CutPrefix(subject, contracts.LegionNoticeTopicPrefix); legion {
 		project, session, handoff := strings.Cut(rest, ".agents.")
 		if handoff && project != "" && session != "" && !strings.Contains(project, ".") && !strings.Contains(session, ".") {

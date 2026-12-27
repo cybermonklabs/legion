@@ -131,8 +131,8 @@ The receiver's settings, health policy, metrics and shutdown order are in `cmd/i
 
 - A notice at the edge: an edge listener's relay socket (`cmd/listener/relay_socket_notice.go`) judges a frame that claims to be a notice (its exact `source` is `envoy` and its `dedupe_key` begins `envoy.too_large.` or is named in a way readers disagree on: `relayNoticeClaimed`) by the message the stream holds, not by the notice's own fields, which a bare notice does not keep and which anyone the edge's grant lets publish on the relay subject can write (`relaySocket.noticeVerdict`).
   A frame whose `Envoy-Subject` is under a per-session form's prefix, a claimed notice among them, is no frame the relay sends, since the relay shows every copy on a form and its notice under the session's agent subject: the socket withholds it first, answered `done` and counted under `reason="shown_form_subject"`, and a gap the frame marked is owed to the session's next frame.
-  Under one bound of 2 s, inside the relay's 3 s receipt wait, it reads the message at the frame's `Envoy-Stream-Seq`, which must be one the relay shows under the frame's `Envoy-Subject`, and the stream's identity, which must be the frame's `Envoy-Stream-Id`, each of the three headers named once and in no other case.
-  A notice under the session's agent subject is read at that sequence on any subject and taken where the message is stored on that subject or on one of the session's own per-session forms; one under any other subject is read on that subject, so a copy stored on the session's agent subject of a project, which the relay shows under that subject, is not taken under the agent subject in its old form.
+  Under one bound of 2 s, inside the relay's 3 s receipt wait, it reads the message at the frame's `Envoy-Stream-Seq` on the one subject the frame's headers say it is stored on, and the stream's identity, which must be the frame's `Envoy-Stream-Id`, each of the three headers named once and in no other case.
+  That subject is the per-session form in `Envoy-Scope-Subject` where the header names one, which the relay writes on every copy stored on a form and its notice, and the frame's `Envoy-Subject` otherwise (`bus.RelayFrameCopy`), so a copy stored on the session's agent subject of a project is not taken under the agent subject in its old form.
   A frame byte for byte that message is the message relayed as itself, and is judged as every frame is, by the subject the message is stored on.
   Otherwise the stored message is judged under the socket's own token by the edge's frame rule (`edgeFrameVerdict`) on the subject it is stored on: a message the socket withholds is withheld, answered and counted as that message would be, so neither it nor its notice reaches the session.
   The notice of a message that passes reaches the session only when the message's frame, under the frame's own headers, is past the max payload of the socket's connection, and the notice is byte for byte the one the relay builds of that message, built again on the socket's side from the frame's own header bytes, its `Envoy-Subject`, that max payload and the notice's `issued_at` (`relaySocket.canonicalNotice`).
@@ -2081,7 +2081,7 @@ for a message after it. The role forward fence ensures forwards that resolved th
 holder before the claim have already stored if they are eligible for copying.
 A scheduled sweep that has an unfinished record first lists the subjects that hold a message under each of the four forms' lanes, with one `STREAM.INFO` for each lane (`listFormMail`, `bus.Client.StoredSubjects`), and its passes read a former holder's form only where the list names one.
 nats-server reads the stream's last sequence before it lists the subjects, so a form that the list leaves out held nothing at or below that sequence, and a scan that finds a message past it reads every form again before it returns the message.
-A list that fails, or that holds fewer subjects than the server counts, is no list: the sweep logs it at WARN and its passes read each form.
+A list that fails, that the stream's leader did not answer, or that holds fewer subjects than the server counts, is no list: the sweep logs it at WARN and its passes read each form.
 A record's last pass, and a pass that a claim starts, use no list.
 The list decides about the forms alone: every pass reads the agent subject by one stored-message read past the record's saved sequence.
 Before each stored-message read of a form, the scan reads that form's current tail.
@@ -2090,6 +2090,7 @@ Valid cached heads keep their stream order; before returning a head beyond its o
 The new horizon is committed only after those reads succeed, so a failed refresh can be retried without skipping earlier mail.
 A tail lookup first reads filtered stream metadata and, for a nonempty filter, reads the last stored message with `no_hdr`, which can still include its payload.
 This guard makes no constant-time or production-cost guarantee, and a failed tail read never means empty.
+Every read of a form names the former holder's session to the bus (`bus.WithStoredReadOwner`), so a message the leader lists and cannot read holds the pass and is logged at ERROR under that session.
 A pass with no saved sequence and no floor starts at the lowest message it finds, and never past the end that the stream had before the first of those reads (`takenStart`).
 No pass runs a finished record again or writes over it. Each listener reads it again only when
 the age limit removes an older message from its subject. The record ages out with the stream.

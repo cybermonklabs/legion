@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"slices"
 	"strings"
@@ -154,7 +155,7 @@ func TestATakeoverStartsNoLaterThanTheEndBeforeItsReads(t *testing.T) {
 		t.Fatal(err)
 	}
 	var earlier uint64
-	start, err := takenStart(ctx, client, session, nil, func(subject string) (bus.StoredMessage, error) {
+	start, err := takenStart(ctx, client, session, nil, func(ctx context.Context, subject string) (bus.StoredMessage, error) {
 		stored, err := client.NextStoredMessage(ctx, subject, 1)
 		if subject == native.DispatchAgentPrefix+"*."+session {
 			earlier = store(formSubject(t, "INFRA", session))

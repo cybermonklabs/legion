@@ -647,7 +647,7 @@ func takeoverStart(ctx context.Context, cfg listenerDeliveryHandlerConfig, recor
 	if handover {
 		from = "its first message"
 	}
-	start, err := takenStart(ctx, cfg.client, record.Previous, cfg.formMail, func(subject string) (bus.StoredMessage, error) {
+	start, err := takenStart(ctx, cfg.client, record.Previous, cfg.formMail, func(ctx context.Context, subject string) (bus.StoredMessage, error) {
 		if handover {
 			return cfg.client.NextStoredMessage(ctx, subject, next)
 		}

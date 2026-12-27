@@ -36,7 +36,7 @@ func (socket *relaySocket) frameVerdict(shown string, msg *nats.Msg) (frameVerdi
 		return frameEnds(withheldScopeSubject), nil
 	}
 	if relayNoticeClaimed(msg.Data) {
-		return socket.noticeVerdict(msg)
+		return socket.noticeVerdict(msg, subject)
 	}
 	return edgeFrameVerdict(socket.repositories, socket.admitted.Projects, copyScopeOf(socket.session, subject, origin, msg.Data)), nil
 }
@@ -66,23 +66,14 @@ func relayHeaderVariant(header nats.Header, names ...string) (string, string, bo
 	return "", "", false
 }
 
-func (socket *relaySocket) noticeVerdict(msg *nats.Msg) (frameVerdict, error) {
+func (socket *relaySocket) noticeVerdict(msg *nats.Msg, stored string) (frameVerdict, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), relaySocketNoticeCheckWait)
 	defer cancel()
 	subject, seq, streamID, err := relayNoticeIdentity(msg.Header)
 	if err != nil {
 		return noticeHold(withheldNoticeUnread), err
 	}
-	read := subject
-	if subject == contracts.LegacyAgentSubject(socket.session) {
-		read = ">"
-	}
-	original, err := readStoredAt(ctx, socket.sockets.client, read, seq)
-	if err == nil {
-		if shown, _ := bus.RelayFrameSubjects(original.Subject, original.Keep.Origin); shown != subject {
-			err = fmt.Errorf("the stream holds sequence %d on %s, which the relay shows as %s, not %s", seq, original.Subject, shown, subject)
-		}
-	}
+	original, err := storedMessageOn(ctx, socket.sockets.client, stored, seq)
 	if err == nil {
 		var current string
 		if current, err = socket.sockets.client.StreamID(ctx); err == nil && current != streamID {

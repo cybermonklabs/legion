@@ -194,7 +194,7 @@ func TestTheSocketRefusesAScopeSubjectItCannotTrustAndOwesItsGap(t *testing.T) {
 					next(gap)
 				}
 			}
-			original, seq := stored(agent)
+			original, seq := stored(form)
 			header := bus.RelayFrameHeader(agent, seq, streamID, 1, time.Now(), false, bus.RelayGapRetention)
 			header[scopeSubjectHeader] = []string{form}
 			if err := publisher.PublishMsg(&natsgo.Msg{Subject: bus.DeliverSubject(session), Reply: reply, Header: header, Data: frameData(agent, original, seq, header)}); err != nil {

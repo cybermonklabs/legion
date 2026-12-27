@@ -51,7 +51,7 @@ func (m *formMail) leavesOut(session, subject string) bool {
 		!slices.ContainsFunc(m.forms[session], func(form string) bool { return bus.SubjectContains(subject, form) })
 }
 
-func takenStart(ctx context.Context, client *bus.Client, session string, mail *formMail, read func(subject string) (bus.StoredMessage, error)) (uint64, error) {
+func takenStart(ctx context.Context, client *bus.Client, session string, mail *formMail, read func(ctx context.Context, subject string) (bus.StoredMessage, error)) (uint64, error) {
 	subjects := takenSubjects(session)
 	var last uint64
 	if mail != nil {
@@ -63,7 +63,8 @@ func takenStart(ctx context.Context, client *bus.Client, session string, mail *f
 			return 0, fmt.Errorf("read the end of %s: %w", bus.Stream, err)
 		}
 	}
-	first, err := bus.FirstStoredOf(subjects, math.MaxUint64, read)
+	owned := bus.WithStoredReadOwner(ctx, bus.AgentReadOwner, session)
+	first, err := bus.FirstStoredOf(subjects, math.MaxUint64, func(subject string) (bus.StoredMessage, error) { return read(owned, subject) })
 	if err != nil || first == math.MaxUint64 {
 		return 0, err
 	}
@@ -71,6 +72,7 @@ func takenStart(ctx context.Context, client *bus.Client, session string, mail *f
 }
 
 func lastTakenSequence(ctx context.Context, client *bus.Client, session string) (uint64, error) {
+	ctx = bus.WithStoredReadOwner(ctx, bus.AgentReadOwner, session)
 	var last uint64
 	for _, subject := range takenSubjects(session) {
 		seq, err := client.LastStoredSequence(ctx, subject)
@@ -84,6 +86,7 @@ func lastTakenSequence(ctx context.Context, client *bus.Client, session string) 
 
 type takenSubjectScan struct {
 	client   *bus.Client
+	session  string
 	subjects []string
 	last     uint64
 	horizon  uint64
@@ -97,7 +100,7 @@ type takenSubjectHead struct {
 
 func newTakenSubjectScan(client *bus.Client, session string, last uint64, mail *formMail) *takenSubjectScan {
 	subjects := takenSubjects(session)
-	scan := &takenSubjectScan{client: client, subjects: subjects, last: last, horizon: last, heads: make([]takenSubjectHead, len(subjects))}
+	scan := &takenSubjectScan{client: client, session: session, subjects: subjects, last: last, horizon: last, heads: make([]takenSubjectHead, len(subjects))}
 	if mail != nil {
 		scan.horizon = mail.last
 		for i, subject := range subjects {
@@ -109,6 +112,7 @@ func newTakenSubjectScan(client *bus.Client, session string, last uint64, mail *
 }
 
 func (s *takenSubjectScan) next(ctx context.Context, from uint64) (bus.StoredMessage, error) {
+	ctx = bus.WithStoredReadOwner(ctx, bus.AgentReadOwner, s.session)
 	for i := range s.heads {
 		if err := s.read(ctx, i, from, false); err != nil {
 			return bus.StoredMessage{}, err

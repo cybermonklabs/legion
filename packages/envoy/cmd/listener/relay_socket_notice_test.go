@@ -50,6 +50,11 @@ func TestARelaySocketJudgesAClaimedNoticeByTheMessageTheStreamHolds(t *testing.T
 	headerOf := func(seq uint64) natsgo.Header {
 		return bus.RelayFrameHeader(agent, seq, streamID, 1, time.Unix(1, 0), false, bus.RelayGapRetention)
 	}
+	formHeader := func(seq uint64, form string) natsgo.Header {
+		header := headerOf(seq)
+		bus.MarkRelayScope(header, form)
+		return header
+	}
 	noticeOf := func(seq uint64, data []byte, header natsgo.Header) []byte {
 		t.Helper()
 		headerBytes := int64(bus.MessageBytes(&natsgo.Msg{Header: header}))
@@ -155,13 +160,15 @@ func TestARelaySocketJudgesAClaimedNoticeByTheMessageTheStreamHolds(t *testing.T
 		{"the relay's notice of a message whose frame the max payload takes", headerOf(fittingSeq), noticeOf(fittingSeq, fittingData, headerOf(fittingSeq)), uncanonical},
 		{"a message stored to look like a notice, relayed as itself", headerOf(resemblingSeq), resemblingData, framePasses()},
 		{"a frame whose source readers disagree on", honest, doubled, frameDrops(withheldAmbiguousKey)},
-		{"the relay's notice of the session's own form copy, under the session's agent subject", headerOf(formSeq), noticeOf(formSeq, formData, headerOf(formSeq)), framePasses()},
+		{"the relay's notice of the session's own form copy, under the session's agent subject", formHeader(formSeq, ownForm), noticeOf(formSeq, formData, formHeader(formSeq, ownForm)), framePasses()},
+		{"a notice of the session's own form copy that names no form", headerOf(formSeq), noticeOf(formSeq, formData, headerOf(formSeq)), unread},
+		{"a notice naming the session's own form at the sequence of a message on its agent subject", formHeader(seq, ownForm), noticeOf(seq, data, formHeader(seq, ownForm)), unread},
 		{"a notice under the session's agent subject at the sequence of another session's form copy", headerOf(otherFormSeq), noticeOf(otherFormSeq, otherFormData, headerOf(otherFormSeq)), unread},
 		{"a notice under the session's agent subject at the sequence of a copy on its agent subject of a project", headerOf(projectSeq), noticeOf(projectSeq, projectData, headerOf(projectSeq)), unread},
 		{"a notice of the session's own form copy framed under that form", shownForm, noticeOf(formSeq, formData, shownForm), frameEnds(withheldShownFormSubject)},
-		{"a notice under the session's agent subject at the sequence of a direct get's answer aimed at its notice lane", headerOf(answer.Sequence), noticeOf(answer.Sequence, answer.Data, headerOf(answer.Sequence)),
+		{"a notice under the session's agent subject at the sequence of a direct get's answer aimed at its notice lane", formHeader(answer.Sequence, lane), noticeOf(answer.Sequence, answer.Data, formHeader(answer.Sequence, lane)),
 			frameVerdict{action: frameEnd, reason: bus.LaneRefusedDirectGet, storedSubject: lane}},
-		{"a notice under the session's agent subject at the sequence of the listener's notice on its notice lane", headerOf(kept.Sequence), noticeOf(kept.Sequence, keptMsg.Data, headerOf(kept.Sequence)), framePasses()},
+		{"a notice under the session's agent subject at the sequence of the listener's notice on its notice lane", formHeader(kept.Sequence, lane), noticeOf(kept.Sequence, keptMsg.Data, formHeader(kept.Sequence, lane)), framePasses()},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			msg := &natsgo.Msg{Subject: bus.DeliverSubject(session), Reply: relayFrameReceipt(session), Header: row.header, Data: row.data}
