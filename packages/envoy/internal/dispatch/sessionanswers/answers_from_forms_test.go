@@ -36,10 +36,10 @@ func recordedForms(t *testing.T, session string) []recordedForm {
 	}
 }
 
-// The catch-up pass is the one reader of a recorded name behind the answers read, and its cursor
-// never comes back to an event it passed. So a person's event recorded on any per-session form is
-// in the named session's list after the pass, whether the event was published or an outbox
-// recorded its destination and backed it off.
+// Two writers read a recorded name for the answers read: the outbox's record of an unmarked event
+// and the catch-up pass, whose cursor never comes back to an event it passed. This test is the
+// pass's: a person's event recorded on any per-session form is in the named session's list after
+// it, whether the event was published or an outbox recorded its destination and backed it off.
 func TestTheAnswersReadListsAnEventRecordedOnEachPerSessionForm(t *testing.T) {
 	t.Parallel()
 	f := newCommandAnswersFixture(t)

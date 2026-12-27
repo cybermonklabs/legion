@@ -3137,11 +3137,10 @@ func DeliveryTaken(state string) bool {
 // the SQL list an `in` test over an event's type takes: an answer (ask.answered), a comment
 // (comment.created), a new message (message.created), a reply to a message (message.answered),
 // and an ask's resolution (ask.resolved). Each query that asks it reads this one definition: the
-// agents' answers read (sessionanswers.query, its reached_by_destination), which lists only the
-// declines among the resolutions (declinedResolution), and the rule for the window it is measured
-// over and its sessions (answerswindow.DeliveredPersonEvent and answerswindow.SessionsQuery),
-// whose predicates test the type alone and so hold for every ask.resolved, and the predicate of
-// the indexes below with its actor test (PersonWordsSQL). PersonWordsEvent is its Go reading. The
+// rule for the window that the agents' answers read is measured over and its sessions
+// (answerswindow.DeliveredPersonEvent and answerswindow.SessionsQuery), whose predicates test the
+// type alone and so hold for every ask.resolved, and the predicate of the indexes below with its
+// actor test (PersonWordsSQL). PersonWordsEvent is its Go reading. The
 // predicates of the partial indexes on events that hold these events hold the same list in the
 // same order, written out in their migrations, which Go cannot reach
 // (events_person_words_with_declines, 20261111002444, events_person_words_destinations,
