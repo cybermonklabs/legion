@@ -2,12 +2,12 @@ import { type ReactNode, useLayoutEffect, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 
 import type { Artifact, IssueChild, IssueDetails } from "../../api/types";
+import { HeaderLabelChip } from "../../components/list/labels";
+import { PriorityEditor } from "../../components/list/priority";
+import { StatusOutline } from "../../components/list/status";
 import { approvalPillClassName } from "../../components/Pill";
-import { StatusGlyph } from "../../components/StatusGlyph";
-import { statusGlyph, statusTone } from "../../components/status-glyph";
 import {
   bgTransparent,
-  pageLabelChip,
   pageSegmentBg,
   pageSegmentProgressBg,
   pageWaitingBg,
@@ -27,10 +27,10 @@ import { waitingOnHuman } from "../inbox/BlockedOnYou";
 import { ApprovalSteps } from "../issue/ApprovalSteps";
 import { AssigneeControl } from "../issue/AssigneeControl";
 import { gatedStepEntries } from "../issue/gated-steps";
-import { PriorityEditor } from "../issue/PriorityControl";
 import { UnreachableRouteMarker } from "../issue/RouteReach";
 import type { IssuePriorityWrite } from "../issue/useIssuePriority";
 import { issueStatuses, openIssueStatuses, statusLabel } from "../project/board-model";
+import { PAGE_WORDS } from "./NoTooltips";
 import { PullRequestLink } from "./PullRequestLink";
 import { authorText, pageChrome } from "./page-structure";
 import { CONTROL_LABELS } from "./page-words";
@@ -56,7 +56,7 @@ export function IssuePropertiesRow({
   const selectableStatuses = isClosed ? issueStatuses : openIssueStatuses;
   const status = writes.pendingStatus ?? issue.status;
   const openAsks = (issue.open_asks ?? []).filter((ask) => ask.state === "open");
-  const waiting = useWaitingItems(issue.key).items;
+  const waiting = useWaitingItems(issue.key, true).items;
   const requested = waiting.flatMap((item) =>
     item.kind === "approval" ? [requestedDocument(item.ask, issue)] : []
   );
@@ -76,12 +76,7 @@ export function IssuePropertiesRow({
       {}
       <WaitingPressHold />
       {}
-      <label
-        className={`inline-flex min-h-6 shrink-0 items-stretch gap-1 rounded-full px-2 text-xs leading-[18px] font-semibold shadow-[inset_0_0_0_1px_currentColor] ${statusTone(status)}`}
-      >
-        <span className="self-center">
-          <StatusGlyph glyph={statusGlyph(status)} />
-        </span>
+      <StatusOutline status={status}>
         {}
         <select
           aria-label={PROPERTY_LABELS.status}
@@ -96,7 +91,7 @@ export function IssuePropertiesRow({
             </option>
           ))}
         </select>
-      </label>
+      </StatusOutline>
       {}
       <PriorityEditor
         disabled={isClosed}
@@ -387,14 +382,7 @@ export function HeaderLabels({
       >
         <span aria-hidden="true" className="-mr-1.5 h-[20px] w-0 shrink-0" />
         {labels.slice(0, drawn?.shown ?? labels.length).map((label) => (
-          <span
-            className={`inline-flex shrink-0 items-center rounded-md border px-[7px] text-xs leading-[18px] font-medium whitespace-nowrap ${pageLabelChip}`}
-            data-header-label=""
-            key={label}
-            {...authorText}
-          >
-            {label}
-          </span>
+          <HeaderLabelChip key={label} label={label} words={PAGE_WORDS} />
         ))}
       </div>
       {left === 0 ? null : (

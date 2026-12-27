@@ -1,4 +1,4 @@
-import type { ComponentPropsWithRef, ReactNode } from "react";
+import type { ComponentPropsWithRef, ReactElement, ReactNode } from "react";
 import { Kind } from "../forms/Kind";
 import { Link } from "../forms/Link";
 import { Person, PersonAvatar } from "../forms/Person";
@@ -57,7 +57,7 @@ export interface RowApproval {
   readonly dataAttributes?: Readonly<Record<`data-${string}`, string>>;
 }
 
-export interface CompactRowProps extends RowFrameProps {
+interface CompactRowFrameProps extends RowFrameProps {
   readonly layout: "compact";
   readonly writer: PersonValue;
   readonly kind?: RowKind;
@@ -68,10 +68,10 @@ export interface CompactRowProps extends RowFrameProps {
   readonly titleHref?: string;
   readonly titleContent?: ReactNode;
   readonly priority?: PriorityValue;
+  readonly priorityContent?: ReactElement;
   readonly priorityDataAttributes?: Readonly<Record<`data-${string}`, string>>;
+  readonly urgencyContent?: ReactElement;
   readonly approval?: RowApproval;
-  readonly time: TimeValue;
-  readonly timeTabIndex?: number;
   readonly selection?: RowSelection;
   readonly contextContent?: ReactNode;
   readonly actions?: ReactNode;
@@ -80,6 +80,12 @@ export interface CompactRowProps extends RowFrameProps {
   readonly previewText: string;
   readonly prefixWriter?: boolean;
 }
+
+export type CompactRowProps = CompactRowFrameProps &
+  (
+    | { readonly time: TimeValue; readonly timeTabIndex?: number; readonly timeContent?: never }
+    | { readonly time?: never; readonly timeTabIndex?: never; readonly timeContent: ReactElement }
+  );
 
 const APPROVAL_TONE: Readonly<Record<RowApproval["tone"], string>> = {
   attention: "text-text",
@@ -104,9 +110,12 @@ export function CompactRow({
   titleHref,
   titleContent,
   priority,
+  priorityContent,
   priorityDataAttributes,
+  urgencyContent,
   approval,
   time,
+  timeContent,
   timeTabIndex,
   selection,
   contextContent,
@@ -230,17 +239,19 @@ export function CompactRow({
           className="flex w-9 shrink-0 items-center self-stretch text-xs"
           data-row-part="priority"
         >
-          {priority !== undefined && priority.level !== null && (
-            <Priority compact value={priority} />
-          )}
+          {priorityContent ??
+            (priority !== undefined && priority.level !== null && (
+              <Priority compact value={priority} />
+            ))}
         </span>
         <span
           className="flex min-w-14 shrink-0 items-center self-stretch text-xs"
           data-row-part="urgency"
         >
-          {priority?.urgency !== undefined && (
-            <Urgency dataAttributes={priority.urgencyDataAttributes} value={priority.urgency} />
-          )}
+          {urgencyContent ??
+            (priority?.urgency !== undefined && (
+              <Urgency dataAttributes={priority.urgencyDataAttributes} value={priority.urgency} />
+            ))}
         </span>
       </div>
       <div
@@ -270,7 +281,7 @@ export function CompactRow({
           </span>
         </span>
         <span className="shrink-0 whitespace-nowrap" data-row-part="age">
-          <Time compact tabIndex={timeTabIndex} value={time} />
+          {time === undefined ? timeContent : <Time compact tabIndex={timeTabIndex} value={time} />}
         </span>
         {actions}
       </div>

@@ -46,7 +46,7 @@ project_access_broker_setup() {
 
 front_url_in() { jq -r '.url // empty' "$1"; }
 
-airlock_addr_in() { jq -Rnr '[inputs | fromjson? | select(.message == "airlock proxy listening") | .addr][0] // empty' "$1"; }
+airlock_addr_in() { jq -Rnr '[inputs | fromjson? | objects | select(.message == "airlock proxy listening") | .addr][0] // empty' "$1"; }
 
 # shellcheck disable=SC2154 # awaited is dev-stack.sh's, set by its await
 project_access_proxy_check() {

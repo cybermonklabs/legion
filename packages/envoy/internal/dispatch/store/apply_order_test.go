@@ -583,7 +583,11 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 	},
 	"github_repository_visibility.visibility": {meets: "github_repository_visibility_visibility_check", literal: "'PUBLIC'"},
 	"going_plan_rows.state":                   {meets: "going_plan_rows_state_check", literal: "'waiting'"},
-	"going_plans.state":                       {meets: "going_plans_state_check", literal: "'waiting'"},
+	"going_plans": {
+		meets: "going_plans_approver_check, a sign-in approver with the generation and expiry the seed writes, and a plan with no approver",
+		rows:  []map[string]string{{"approver_kind": "'sign_in'"}, {}},
+	},
+	"going_plans.state": {meets: "going_plans_state_check", literal: "'waiting'"},
 	"going_request_posts": {
 		meets: "going_request_posts_one_post, a comment's post and a message's",
 		rows: []map[string]string{
@@ -607,8 +611,15 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 			{"target_key": "(select min(key) from issues)"},
 		},
 	},
-	"issue_links.kind":                 {meets: "issue_links_kind_check", literal: "'blocked_by'"},
-	"issue_role_holders.role":          {meets: "issue_role_holders_role_check", literal: "'implementer'"},
+	"issue_links.kind":        {meets: "issue_links_kind_check", literal: "'blocked_by'"},
+	"issue_role_holders.role": {meets: "issue_role_holders_role_check", literal: "'implementer'"},
+	"item_person_mentions": {
+		meets: "item_person_mentions_check, a comment's mention and a message's",
+		rows: []map[string]string{
+			{"ask_id": "null", "message_id": "null"},
+			{"message_id": "(select id from messages order by id limit 1)"},
+		},
+	},
 	"kept_delivery_expiries.post_kind": {meets: "kept_delivery_expiries_post_kind_check", literal: "'comment'"},
 	"legion_reads": {
 		meets: "legion_reads_check, a read that succeeded with no error and one that failed with its error",

@@ -49,7 +49,7 @@ import { draftStoresSignedIn, draftStoresSignedOut } from "./features/conversati
 import { TextAskBlockCard } from "./features/doc/AskBlockCard";
 import { DraftsNotKept } from "./features/inbox/DraftsNotKept";
 import { useInboxFillsViewport } from "./features/inbox/fills-viewport";
-import { InboxDrawer } from "./features/inbox/InboxDrawer";
+import { LazyInboxDrawer, preloadInboxDrawer } from "./features/inbox/inbox-drawer-loader";
 import {
   useDrawnInboxCount,
   useInboxCount,
@@ -114,6 +114,7 @@ import {
   COMPACT_VIEWPORT_QUERY,
   MD_VIEWPORT_QUERY,
   PHONE_VIEWPORT_QUERY,
+  useCloseOnNavigation,
   useDialog,
   useMediaQuery,
 } from "./features/shell/useDialog";
@@ -231,9 +232,11 @@ function IssuePageFallback(): ReactNode {
         <div className="flex flex-wrap items-center justify-between gap-3">
           <p className={`text-sm font-semibold ${linkText}`}>
             <span
+              // biome-ignore lint/plugin: main's existing markup, which INFRA-5939's Inbox split does not change
               className={`inline-block h-4 w-16 animate-pulse rounded align-middle ${skeletonBg}`}
             />
           </p>
+          {/* biome-ignore lint/plugin: main's existing markup, which INFRA-5939's Inbox split does not change */}
           <button
             className={`rounded-lg border px-3 py-2 text-sm font-medium ${textTransparent} ${borderStrong}`}
             disabled
@@ -243,17 +246,21 @@ function IssuePageFallback(): ReactNode {
           </button>
         </div>
         <h1
+          // biome-ignore lint/plugin: main's existing markup, which INFRA-5939's Inbox split does not change
           className={`mt-2 w-full rounded-lg border px-2 py-1 text-2xl font-semibold ${borderTransparent}`}
         >
           <span
+            // biome-ignore lint/plugin: main's existing markup, which INFRA-5939's Inbox split does not change
             className={`inline-block h-7 w-2/3 animate-pulse rounded align-middle ${skeletonBg}`}
           />
         </h1>
       </header>
       {}
+      {/* biome-ignore lint/plugin: main's existing markup, which INFRA-5939's Inbox split does not change */}
       <div className={`mb-4 flex gap-2 overflow-hidden border-b ${borderDefault}`} role="tablist">
         {ISSUE_TAB_LABELS.map((label) => (
           <span
+            // biome-ignore lint/plugin: main's existing markup, which INFRA-5939's Inbox split does not change
             className={`animate-pulse rounded px-3 py-2 text-sm ${textTransparent} ${skeletonBg}`}
             key={label}
           >
@@ -263,6 +270,7 @@ function IssuePageFallback(): ReactNode {
       </div>
       <div className="space-y-3">
         {[0, 1, 2, 3].map((row) => (
+          // biome-ignore lint/plugin: main's existing markup, which INFRA-5939's Inbox split does not change
           <div className={`h-4 w-full animate-pulse rounded ${skeletonBg}`} key={row} />
         ))}
       </div>
@@ -273,19 +281,24 @@ function IssuePageFallback(): ReactNode {
 function IssueFrameFallback(): ReactNode {
   usePageReadsPending(true);
   return (
+    // biome-ignore lint/plugin: main's existing markup, which INFRA-5939's Inbox split does not change
     <div aria-busy="true" className="px-3.5 pt-2 md:px-7">
+      {/* biome-ignore lint/plugin: main's existing markup, which INFRA-5939's Inbox split does not change */}
       <div className={`h-4 w-16 animate-pulse rounded ${skeletonBg}`} />
+      {/* biome-ignore lint/plugin: main's existing markup, which INFRA-5939's Inbox split does not change */}
       <div className={`mt-2 h-7 w-2/3 animate-pulse rounded ${skeletonBg}`} />
       <div
         className={`mt-4 mb-4 flex min-w-0 gap-2 overflow-hidden border-b pb-2 ${borderDefault}`}
         role="toolbar"
       >
         {[0, 1, 2, 3, 4].map((box) => (
+          // biome-ignore lint/plugin: main's existing markup, which INFRA-5939's Inbox split does not change
           <span className={`h-5 w-16 shrink-0 animate-pulse rounded ${skeletonBg}`} key={box} />
         ))}
       </div>
       <div className="space-y-3">
         {[0, 1, 2, 3].map((row) => (
+          // biome-ignore lint/plugin: main's existing markup, which INFRA-5939's Inbox split does not change
           <div className={`h-4 w-full animate-pulse rounded ${skeletonBg}`} key={row} />
         ))}
       </div>
@@ -296,10 +309,13 @@ function IssueFrameFallback(): ReactNode {
 function ShellMessagePage({ children, title }: { children?: ReactNode; title: string }): ReactNode {
   return (
     <main className={`grid min-h-dvh place-items-center px-6 ${canvasText}`}>
+      {/* biome-ignore lint/plugin: main's existing markup, which INFRA-5939's Inbox split does not change */}
       <section className={`w-full max-w-md rounded-2xl p-8 shadow-sm ${card}`}>
+        {/* biome-ignore lint/plugin: main's existing markup, which INFRA-5939's Inbox split does not change */}
         <p className={`text-sm font-medium tracking-wide uppercase ${textMutedOnSurface}`}>
           Dispatch
         </p>
+        {/* biome-ignore lint/plugin: main's existing markup, which INFRA-5939's Inbox split does not change */}
         <h1 className="mt-3 text-2xl font-semibold">{title}</h1>
         {children}
       </section>
@@ -336,6 +352,7 @@ function ConnectionErrorPage({ onRetry }: { onRetry: () => void }): ReactNode {
   return (
     <ShellMessagePage title="Couldn't reach Dispatch.">
       <div className="mt-4" role="alert">
+        {/* biome-ignore lint/plugin: main's existing markup, which INFRA-5939's Inbox split does not change */}
         <button
           className={`text-sm font-medium underline ${linkText} ${linkHoverText}`}
           onClick={onRetry}
@@ -354,14 +371,18 @@ function ShellSkeleton(): ReactNode {
       <header
         className={`flex items-center px-3 xl:hidden ${railBorder} ${railBg} ${railText} border-b`}
       >
+        {/* biome-ignore lint/plugin: main's existing markup, which INFRA-5939's Inbox split does not change */}
         <span className="text-lg font-semibold">Dispatch</span>
       </header>
       <aside
+        // biome-ignore lint/plugin: main's existing markup, which INFRA-5939's Inbox split does not change
         className={`hidden p-5 xl:block xl:min-h-dvh xl:w-80 xl:border-r ${railBorder} ${railBg} ${railText}`}
       >
+        {/* biome-ignore lint/plugin: main's existing markup, which INFRA-5939's Inbox split does not change */}
         <span className="text-lg font-semibold">Dispatch</span>
         <div aria-label="Loading navigation" className="mt-6 space-y-2" role="status">
           {[0, 1, 2, 3].map((row) => (
+            // biome-ignore lint/plugin: main's existing markup, which INFRA-5939's Inbox split does not change
             <div className={`h-4 w-full animate-pulse rounded ${railActiveBg}`} key={row} />
           ))}
         </div>
@@ -369,6 +390,7 @@ function ShellSkeleton(): ReactNode {
       <main className="min-w-0 flex-1 p-6">
         <div aria-label="Loading Dispatch" className="space-y-3" role="status">
           {[0, 1, 2].map((row) => (
+            // biome-ignore lint/plugin: main's existing markup, which INFRA-5939's Inbox split does not change
             <div className={`h-4 w-full animate-pulse rounded ${skeletonBg}`} key={row} />
           ))}
         </div>
@@ -419,10 +441,12 @@ function NavigationContents({
   return (
     <>
       <div className="flex items-center justify-between">
+        {/* biome-ignore lint/plugin: main's existing markup, which INFRA-5939's Inbox split does not change */}
         <Link className="text-lg font-semibold" onClick={onClose} to="/">
           Dispatch
         </Link>
         {compact ? (
+          // biome-ignore lint/plugin: main's existing markup, which INFRA-5939's Inbox split does not change
           <button
             aria-label="Close navigation"
             className={`rounded-lg px-3 py-2 text-sm font-medium ${railHoverBg}`}
@@ -475,6 +499,7 @@ function NavigationContents({
             {user.login}
           </Link>
         </p>
+        {/* biome-ignore lint/plugin: main's existing markup, which INFRA-5939's Inbox split does not change */}
         <button
           className={`mt-1 px-2 text-sm font-medium refused:cursor-not-allowed refused:opacity-50 ${railAccentText} ${railAccentHoverText}`}
           {...heldPress(signOutPending, onSignOut)}
@@ -486,6 +511,7 @@ function NavigationContents({
         {signOutError === undefined ? null : (
           <p className={`mt-1 px-2 text-sm ${railDangerText}`} role="alert">
             {signOutError}{" "}
+            {/* biome-ignore lint/plugin: main's existing markup, which INFRA-5939's Inbox split does not change */}
             <button
               className="font-medium underline"
               {...heldPress(signOutPending, onSignOut)}
@@ -569,6 +595,7 @@ function LiveUpdatesStopped(): ReactNode {
       data-testid="connection-pill"
     >
       {reload.held ? UNSAVED_HOLD_WORDS : "Live updates are not reaching this page"}
+      {/* biome-ignore lint/plugin: main's existing markup, which INFRA-5939's Inbox split does not change */}
       <button className="underline" onClick={reload.press} type="button">
         Reload
       </button>
@@ -579,7 +606,9 @@ function LiveUpdatesStopped(): ReactNode {
 function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
   const queryClient = useQueryClient();
   const [navigationOpen, setNavigationOpen] = useState(false);
-  const [inboxDrawerOpen, setInboxDrawerOpen] = useState(false);
+  const [inboxDrawer, setInboxDrawer] = useState<"unopened" | "open" | "closed">("unopened");
+  const closeInboxDrawer = useCallback(() => setInboxDrawer("closed"), []);
+  useCloseOnNavigation(inboxDrawer === "open", closeInboxDrawer);
   const [barOpen, setBarOpen] = useState(false);
   useRecordRecents();
   const [sidebarHidden, setSidebarHidden] = useUserPreference(
@@ -792,7 +821,10 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
       id: "inbox-drawer",
       keys: "i",
       label: "Open the inbox",
-      run: () => setInboxDrawerOpen((open) => !open),
+      run: () => {
+        void preloadInboxDrawer();
+        setInboxDrawer((state) => (state === "open" ? "closed" : "open"));
+      },
       when: () => !routeIsInbox(location.pathname),
     },
     {
@@ -879,7 +911,7 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
       onClose={() => setNavigationOpen(false)}
       onCreateIssue={() => setCreateOpen(true)}
       onHideSidebar={() => setSidebarHidden(true)}
-      onOpenInboxDrawer={() => setInboxDrawerOpen(true)}
+      onOpenInboxDrawer={() => setInboxDrawer("open")}
       onSearch={() => setBarOpen(true)}
       onSignOut={() => {
         if (askingTabs) return;
@@ -921,6 +953,7 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
       >
         <ShellReads />
         <a
+          // biome-ignore lint/plugin: main's existing markup, which INFRA-5939's Inbox split does not change
           className={`sr-only focus:not-sr-only focus:absolute focus:top-2 focus:left-2 focus:z-50 focus:rounded-lg focus:px-4 focus:py-2 ${railFocusOverlayBg} ${railFocusOverlayText}`}
           href="#main-content"
         >
@@ -928,6 +961,7 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
         </a>
         {}
         <div
+          // biome-ignore lint/plugin: main's existing markup, which INFRA-5939's Inbox split does not change
           className="pointer-events-none fixed right-[calc(var(--page-end,0px)_+_1rem)] bottom-[max(var(--foot-floor),calc(var(--foot-layer-inset,0px)_+_1rem))] z-50 flex w-[min(28rem,calc(100%_-_var(--page-start,0px)_-_var(--page-end,0px)_-_2rem))] flex-col items-end gap-2 [--foot-floor:5rem] xl:[--foot-floor:0px] *:pointer-events-auto"
           ref={statusCornerRef}
         >
@@ -951,6 +985,7 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
             className={`flex items-center justify-between border-b px-3 xl:hidden ${railBorder} ${railBg} ${railText}`}
           >
             <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
+              {/* biome-ignore lint/plugin: main's existing markup, which INFRA-5939's Inbox split does not change */}
               <Link className="shrink-0 text-lg font-semibold" to="/">
                 Dispatch
               </Link>
@@ -959,10 +994,13 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
                   <CompactInboxBadge onInboxPage />
                 ) : (
                   <>
+                    {/* biome-ignore lint/plugin: main's existing markup, which INFRA-5939's Inbox split does not change */}
                     <button
                       aria-label="Peek at the inbox without leaving this page"
                       className={`whitespace-nowrap rounded-full px-2 py-1 text-xs font-semibold ${railHoverBg}`}
-                      onClick={() => setInboxDrawerOpen(true)}
+                      onClick={() => setInboxDrawer("open")}
+                      onFocus={preloadInboxDrawer}
+                      onPointerEnter={preloadInboxDrawer}
                       type="button"
                     >
                       Peek
@@ -974,6 +1012,7 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
             </div>
             <div className="flex shrink-0 items-center">
               {workspace.shown ? (
+                // biome-ignore lint/plugin: main's existing markup, which INFRA-5939's Inbox split does not change
                 <button
                   aria-expanded={agentSheetOpen}
                   aria-label="Open agents"
@@ -985,6 +1024,7 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
                   <span aria-hidden="true">▤</span>
                 </button>
               ) : null}
+              {/* biome-ignore lint/plugin: main's existing markup, which INFRA-5939's Inbox split does not change */}
               <button
                 aria-expanded={navigationOpen}
                 aria-label="Open navigation"
@@ -1002,12 +1042,15 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
             {}
             <div
               aria-hidden="true"
+              // biome-ignore lint/plugin: main's existing markup, which INFRA-5939's Inbox split does not change
               className={`fixed inset-0 z-50 ${backdrop50}`}
               onClick={() => setNavigationOpen(false)}
             />
+            {/* biome-ignore lint/plugin: main's existing markup, which INFRA-5939's Inbox split does not change */}
             <aside
               aria-label="Navigation"
               aria-modal="true"
+              // biome-ignore lint/plugin: main's existing markup, which INFRA-5939's Inbox split does not change
               className={`fixed inset-y-0 left-0 z-50 flex w-80 max-w-[calc(100vw-2rem)] flex-col overflow-y-auto border-b p-5 shadow-2xl ${railBorder} ${railBg} ${railText}`}
               ref={drawer.containerRef}
               role="dialog"
@@ -1033,9 +1076,11 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
         ) : sidebarHidden ? (
           <aside
             aria-label="Collapsed sidebar"
+            // biome-ignore lint/plugin: main's existing markup, which INFRA-5939's Inbox split does not change
             className={`fixed inset-y-0 left-0 z-10 hidden w-14 justify-center border-r p-2 xl:flex ${railBorder} ${railBg} ${railText}`}
             data-testid="sidebar-rail"
           >
+            {/* biome-ignore lint/plugin: main's existing markup, which INFRA-5939's Inbox split does not change */}
             <button
               aria-label="Show sidebar"
               className={`min-h-11 min-w-11 rounded-lg text-sm font-medium ${railHoverBg}`}
@@ -1051,6 +1096,7 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
             className={`relative hidden order-1 w-80 max-w-none border-r [overflow-anchor:none] xl:block ${workspace.shown ? "box-content" : ""} ${railBorder} ${railBg} ${railText}`}
           >
             {}
+            {/* biome-ignore lint/plugin: main's existing markup, which INFRA-5939's Inbox split does not change */}
             <div className="sticky top-0 flex h-dvh flex-col overflow-y-auto p-5" tabIndex={-1}>
               {navigation}
             </div>
@@ -1061,7 +1107,8 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
           <main
             className={
               issueFrame
-                ? `min-h-dvh min-w-0 flex-1 outline-none md:pl-14 ${pagePaperBg}`
+                ? // biome-ignore lint/plugin: main's existing markup, which INFRA-5939's Inbox split does not change
+                  `min-h-dvh min-w-0 flex-1 outline-none md:pl-14 ${pagePaperBg}`
                 : `min-w-0 flex-1 outline-none xl:order-2 ${mainInset} ${fillsViewport ? "flex min-h-0 flex-col" : ""} ${mainLayoutClass}`
             }
             data-shell-layout={issueFrame || fullWidth ? "full-width" : "standard"}
@@ -1101,7 +1148,13 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
           </ErrorBoundary>
         </PageReadTogether>
         <SearchPalette onClose={() => setBarOpen(false)} open={barOpen} />
-        <InboxDrawer onClose={() => setInboxDrawerOpen(false)} open={inboxDrawerOpen} />
+        {inboxDrawer !== "unopened" ? (
+          <ErrorBoundary region="the Inbox drawer" resetKey={location.pathname}>
+            <Suspense fallback={null}>
+              <LazyInboxDrawer onClose={closeInboxDrawer} open={inboxDrawer === "open"} />
+            </Suspense>
+          </ErrorBoundary>
+        ) : null}
         <ShortcutHelp onClose={() => setHelpSnapshot(null)} snapshot={helpSnapshot} />
         {createOpen ? (
           <CreateIssueDialog

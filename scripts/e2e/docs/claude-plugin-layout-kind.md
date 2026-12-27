@@ -6,12 +6,11 @@ The driver captures all three launches before judging any of them, then prints a
 The same script and reader run on the head and on a control that reverts only the launch selector.
 
 ```sh
-gh workflow run e2e.yaml -R cybermonklabs/legion --ref <head-branch> -f script=claude-plugin-layout-kind
 bash scripts/e2e/claude-plugin-layout-kind.sh
 ```
 
-The hosted row is `dispatch_only: true` and `head_worker_image: true`.
-The existing workflow builds or reuses the checkout commit's worker image before starting this script.
+Before running the script, make the checkout commit's worker image available.
+If it is absent, run `gh workflow run release.yaml --repo cybermonklabs/legion --ref <branch>` on a non-main branch at that commit and wait for its test image publisher.
 The script resolves that image by digest through `kind_sandbox_worker_image`; it accepts no head-image override.
 It also loads exactly `ghcr.io/cybermonklabs/legion-worker@sha256:fda4e706d26a5b15a9a5b5dd8bf4f644e3c09fd6605c28ee2607d3fc8d632632`.
 No tag or registry search chooses the older image.
@@ -52,15 +51,14 @@ The launches are:
 1. `A-new-older`: issue A's implementer starts on Claude Code in a new pod of the pinned older image.
 
 2. `A-resumed-older`: the daemon stops and boots on the same store and held API and stream sockets, now configured with the head image.
-   After the restarted daemon adopts A's running process, the operator API suspends and resumes A.
-   The resumed launch must have a newer generation, the same session, pod UID and actual imageID, and still run the older image.
+   After the restarted daemon adopts A's running process, the operator API stops and retries A.
+   The retried launch must have a newer generation, the same session, pod UID and actual imageID, and still run the older image.
 
 3. `C-new-head`: issue C's implementer starts in a different pod of the head-built image during the second daemon boot.
 
-A and C each start from a suspended-implementer seed.
+A and C each start from a seed of a queued implementer that holds no session.
 The driver seeds while no daemon runs, because a daemon builds its claim machines at boot; no controller or architect takes a turn.
-A boot may start a seeded claim itself, so the driver sends the operator's resume only while that claim is suspended, and records every response status.
-The idle-release period is 120 minutes, above the driver's 90-minute deadline.
+A boot may start a seeded claim itself, so the driver sends the operator's retry only while that claim is stopped, and records every response status.
 Both boots and all launches use `LEGION_STALL_RESUME_MS=7200000` and `LEGION_STALL_REMINDER_MS=7200000`.
 The daemon records those settings before each boot, forwards them through its normal launch path, and the wrapper records their effective values at execution.
 A different effective value fails capture.
@@ -99,14 +97,13 @@ The saved capture-directory listing records those extra files.
 Both actual image captures must demonstrate that their pinned Claude Code accepts `--debug-file`, including the older image's 2.1.310 CLI.
 Current upstream documentation does not prove support in either image.
 A launch that refuses the flag and runs no marker turn fails capture; it is not a negative control.
-The driver also saves a full pod log after A is suspended and before it resumes, with its byte length and SHA-256 in the resumed capture record.
+The driver also saves a full pod log after A is stopped and before it is retried, with its byte length and SHA-256 in the resumed capture record.
 The resumed capture's full pod log is cumulative; its recorded prefix boundary and turn timestamps distinguish the two generations without parsing log text during capture.
 
 ## Evidence files
 
 `CLAUDE_PLUGIN_LAYOUT_KIND_EVIDENCE_DIR` names the artifact directory, or defaults to a fresh directory under `TMPDIR`.
 The script prints that directory and retains it on success and failure.
-The existing workflow uploads it as `e2e-claude-plugin-layout-kind-<run id>-<attempt>` even when capture or validation fails.
 
 | Path | Contents |
 | --- | --- |
@@ -124,7 +121,7 @@ The existing workflow uploads it as `e2e-claude-plugin-layout-kind-<run id>-<att
 | `launches/<name>/pod-capture-dir.txt` | `ls -la` of the generation's wrapper directory in the pod |
 | `*.command.json` beside pod files | Equivalent kubectl command, including this run's kubeconfig, context, pod, container and file path |
 | `*.stderr.txt` beside pod files | Diagnostics from a pod read that otherwise succeeded |
-| `A-resumed-older-before-pod.log` | Full pod log after suspension and before the resumed generation starts |
+| `A-resumed-older-before-pod.log` | Full pod log after the stop and before the retried generation starts |
 | `launches/<name>/verdict.json`, `verdicts.json` | Per-launch pass/fail and named violated observations, all saved before a failed verdict fails the driver |
 | `report.json` | Proof mode, failure flag, project, image references, all reached launch records, operator actions and verdicts |
 
@@ -189,11 +186,11 @@ It validates the driver's captured associations, not a signature over an externa
 Make a control branch from the final proof head and revert only `launch.claudeArgv` to call `claudelaunch.Argv` as main did.
 Keep this driver, wrapper, reader, image pin, timers, deadline and assertions identical.
 The helper functions remain available so the control's e2e binary still builds.
-Record the full diff between that control and the head, then dispatch the same script on each branch.
+Record the full diff between that control and the head, then run the same script from each checkout.
 
 ```sh
-gh workflow run e2e.yaml -R cybermonklabs/legion --ref <head-branch> -f script=claude-plugin-layout-kind
-gh workflow run e2e.yaml -R cybermonklabs/legion --ref <control-branch> -f script=claude-plugin-layout-kind
+# Run from a checkout at the candidate, then from one with the control applied.
+bash scripts/e2e/claude-plugin-layout-kind.sh
 ```
 
 The head must pass all three launch verdicts.
@@ -212,8 +209,6 @@ The driver deadline is 90 minutes.
 The outer guard sends TERM at 135 minutes and allows five more minutes for termination, so the whole script, including teardown, has a 140-minute bound.
 If the driver spends its full 90-minute budget, 45 minutes remain for other work and five for termination.
 A driver that starts late can be cut short by the outer guard.
-The hosted row allows 150 minutes: 140 for that guarded script and 10 for workflow setup and artifact upload.
 These are hang guards, not measured latency claims.
 The script removes its own containers, cluster and work directory on exit and leaves the capture directory intact.
-A killed cleanup may leave resources until the hosted runner is discarded.
-The proof is dispatch-only, so this row adds zero scheduled runs per day and zero scheduled runner cost.
+A killed cleanup can leave resources on the host.

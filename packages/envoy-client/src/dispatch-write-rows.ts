@@ -199,6 +199,19 @@ const updatedIssue = writeObject({
 
 export type IssueNeedsAnswer = Pick<z.infer<typeof updatedIssue>, "needs" | "needs_change">;
 
+const checkResultRecorded = writeObject({
+  line: z.string(),
+  result: z.looseObject({
+    id: z.string(),
+    verdict: z.string(),
+    role: z.string(),
+    check_block_id: z.string(),
+    check_issue_key: z.string(),
+    commit_sha: z.string(),
+  }),
+});
+const checkResultDryRun = storesNothing(z.looseObject({ line: z.string() }));
+
 export const WRITE_ROWS = {
   issue: writeObject({
     key: issueFields.key,
@@ -298,18 +311,10 @@ export const WRITE_ROWS = {
     reason: z.string().nullable(),
     actor,
   }),
-  recordResult: writeObject({
-    line: z.string(),
-    result: z.looseObject({
-      id: z.string(),
-      verdict: z.string(),
-      role: z.string(),
-      check_block_id: z.string(),
-      check_issue_key: z.string(),
-      commit_sha: z.string(),
-    }),
-  }),
-  dryRunResult: storesNothing(z.looseObject({ line: z.string(), result: z.unknown() })),
+  recordResult: checkResultRecorded,
+  dryRunResult: checkResultDryRun,
+  carryResult: checkResultRecorded,
+  dryRunCarryResult: checkResultDryRun,
   retractResult: writeObject({
     result_id: z.string(),
     reason: z.string(),

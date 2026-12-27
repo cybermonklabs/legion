@@ -7,6 +7,10 @@ import {
 import type { PersonValue } from "@legion/design/forms";
 import { type ReactNode, useRef } from "react";
 import type { DisplayTree, InboxThreadType, MyReplyRow } from "../../api/types";
+import { CompactAge, Timestamp } from "../../components/list/age";
+import { InboxRowShell } from "../../components/list/InboxRowFrame";
+import { PriorityTag } from "../../components/list/priority";
+import { UrgencyWord } from "../../components/list/urgency";
 import { textMutedOnCanvas } from "../../theme/classes";
 import { gateStepLabel } from "../issue/gated-steps";
 import { AgentName, useAgentText } from "../refs/AgentName";
@@ -14,16 +18,13 @@ import { CopyRefButton } from "../refs/CopyRefButton";
 import { MarkdownPreview } from "../refs/MarkdownPreview";
 import { isPlainClick } from "../refs/picture-lightbox";
 import { deletedLineText, postDeletion } from "../refs/post-marks";
-import { relativeTimeLabel } from "../refs/relative-time";
 import { inboxFilterType } from "../refs/routes";
-import { timeTitle, useRelativeTimeTick } from "../refs/Timestamp";
 import { EMPTY_CUT } from "../refs/task-comments";
 import { textSourceOf } from "../refs/text-references";
 import { AskOwnerLink, InboxOwnerLink, ThreadOwnerLine } from "./AskOwnerLink";
 import { DismissControl } from "./DismissControl";
 import { DoneActLine, DoneActWords } from "./DoneControls";
 import { TYPE_LABELS } from "./grouping";
-import { InboxRowShell } from "./InboxRowShell";
 import {
   answeredReferenceRoute,
   type InboxListRow,
@@ -95,7 +96,7 @@ function replyPreview(thread: MyReplyRow, deletedReply: string | undefined): Rea
       fullTitle
       lines={1}
       markdown={reply.first_line}
-      source={textSourceOf(kind, reply.id, thread.issue?.key)}
+      source={textSourceOf(kind, reply.id, thread.issue?.key, thread.question_document)}
       surface="inbox-reply-row"
       taskComments={EMPTY_CUT}
       tree={reply.first_line_tree}
@@ -117,6 +118,7 @@ interface CompactInboxRowProps extends RowPlacement {
 
 const LINE_ONE = { "data-inbox-row-head": "" } as const;
 const LINE_TWO = { "data-inbox-row-context": "" } as const;
+const AGE_OPTIONS = { dataAttributes: { "data-inbox-row-age": "" }, tabIndex: -1 };
 
 export function CompactInboxRow(props: CompactInboxRowProps): ReactNode {
   const { row } = props;
@@ -168,10 +170,12 @@ function CompactInboxRowBody({
           ? { kind: "person", name: "You" }
           : { kind: "unknown", name: "Unknown writer" };
   const at = rowLastActivityAt(row);
-  useRelativeTimeTick(age === undefined);
-  const date = new Date(at);
-  const relative = age ?? relativeTimeLabel(date, Date.now(), "short") ?? at;
-  const timing = { "data-inbox-row-age": "", elementtiming: "inbox-content" };
+  const time =
+    row.kind === "ask" ? (
+      <CompactAge at={at} compactRow={AGE_OPTIONS} elementTiming="inbox-content" words={age} />
+    ) : (
+      <Timestamp at={at} compactRow={AGE_OPTIONS} elementTiming="inbox-content" />
+    );
   const priority = rowPriority(row);
   const urgency = rowUrgency(row);
   const unread = thread?.unread === true;
@@ -298,7 +302,7 @@ function CompactInboxRowBody({
       group={group}
       onRelease={onRelease}
       onSelect={onSelect}
-      row={row}
+      id={rowId(row)}
       section={section}
       selected={selected}
     >
@@ -347,12 +351,7 @@ function CompactInboxRowBody({
         }}
         prefixWriter={thread !== undefined}
         previewText={previewText}
-        priority={{
-          inheritedFrom: priority.from ?? undefined,
-          level: priority.level,
-          urgency: urgency === "med" ? "medium" : (urgency ?? undefined),
-          urgencyDataAttributes: urgency === null ? undefined : { "data-inbox-urgency": urgency },
-        }}
+        priorityContent={<PriorityTag compactRow priority={priority} />}
         priorityDataAttributes={
           priority.level === null ? undefined : { "data-inbox-priority": `P${priority.level}` }
         }
@@ -368,17 +367,11 @@ function CompactInboxRowBody({
                   onMark(id, event instanceof MouseEvent && event.shiftKey),
               }
         }
-        time={{
-          compact: relative,
-          dateTime: at,
-          full: timeTitle(date),
-          relative,
-          dataAttributes: timing,
-        }}
-        timeTabIndex={-1}
+        timeContent={time}
         title={title}
         titleContent={titleContent}
         unread={unread}
+        urgencyContent={urgency === null ? undefined : <UrgencyWord compactRow urgency={urgency} />}
         writer={writer}
       >
         {preview === false ? false : <span data-inbox-row-text="">{preview}</span>}

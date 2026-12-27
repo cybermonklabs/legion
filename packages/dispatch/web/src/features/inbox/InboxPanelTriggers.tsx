@@ -1,5 +1,5 @@
 import { lazy, type ReactNode } from "react";
-import { ControlPopover } from "../../components/ControlRow";
+import { ControlPopover } from "../../components/list/ControlRow";
 import { CONTROL } from "../../components/control-names";
 import type { DisplayMenuProps } from "../../components/DisplayMenu";
 import type { ViewPanelProps } from "../../components/ViewPanel";

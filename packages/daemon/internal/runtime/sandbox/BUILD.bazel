@@ -104,7 +104,7 @@ go_library(
 
 go_test(
     name = "sandbox_test",
-    size = "medium",  # keep
+    size = "small",  # keep
     srcs = [
         "account_drift_test.go",
         "act_read_test.go",
@@ -146,9 +146,9 @@ go_test(
         "kept_overlays_paths_test.go",
         "kept_overlays_test.go",
         "kept_pod_record_test.go",
-        "kept_release_end_test.go",
         "kept_reset_interrupted_test.go",
         "kept_round_volume_test.go",
+        "launch_adapter_fixtures_test.go",
         "launch_baseline_test.go",
         "launch_bound_test.go",
         "launch_credential_test.go",
@@ -200,8 +200,6 @@ go_test(
         "origin_held_test.go",
         "out_of_memory_test.go",
         "overlay_holding_test.go",
-        "pause_stopped_launch_test.go",
-        "pause_stopped_merged_heads_test.go",
         "plain_cause_test.go",
         "plan_inventory_test.go",
         "plan_read_test.go",
@@ -223,6 +221,7 @@ go_test(
         "relaunch_deleted_pod_test.go",
         "relaunch_test.go",
         "release_settle_test.go",
+        "released_kept_fixture_test.go",
         "repocache_test.go",
         "restage_test.go",
         "resume_by_id_test.go",
@@ -252,19 +251,20 @@ go_test(
         "workspace_read_claim_test.go",
         "workspace_work_test.go",
     ],
-    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/runtime/sandbox/sandbox_test.tsv",
     check = ":memory_guard_kill_retry_check",  # keep
     data = glob(["testdata/**"]) + [
         "//:deploy/kubernetes/operator-route/pod.yml",  # keep
         "//packages/contracts:fixtures/dispatch-public-url.json",  # keep
         "//packages/daemon:files_docker_claude_code_all",  # keep
         "//packages/daemon/cmd/legion",  # keep
+        "//packages/daemon/internal/daemon:launch_adapter_frames",  # keep
     ],
     embed = [":sandbox"],
     env = {
         "LEGION_TEST_SANDBOX_LEGION": "$(rlocationpath //packages/daemon/cmd/legion)",
     },  # keep
     services = ["postgres"],  # keep
+    shards = 4,  # keep
     tags = [
         "resources:memory:2100",
         "x86_64",
@@ -316,6 +316,7 @@ go_test(
         "//packages/daemon/internal/supervise/supervisetest",
         "//packages/daemon/internal/testbin",
         "//packages/daemon/internal/testbuild",
+        "//packages/daemon/internal/testlaunch",
         "//packages/daemon/internal/testlog",
         "//packages/daemon/internal/testpg",
         "//packages/daemon/internal/testpg/testdb",
@@ -365,4 +366,10 @@ go_test(
 required_cases_check(
     name = "memory_guard_kill_retry_check",
     cases = "memory-guard-kill-retry.json",
+)
+
+# keep
+exports_files(
+    ["testdata/golden/pod-with-dispatch-broker.json"],
+    visibility = ["//scripts:__pkg__"],
 )
