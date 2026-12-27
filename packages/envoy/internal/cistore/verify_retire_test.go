@@ -93,7 +93,7 @@ func (h *retiring) giveUpClaim(t *testing.T) (State, time.Time) {
 }
 func (h *retiring) deleteRequest(t *testing.T) {
 	t.Helper()
-	if err := h.writer.DoneVerifying(t.Context(), h.request.Head, h.request.Revision); err != nil {
+	if err := h.writer.DoneVerifying(t.Context(), h.request); err != nil {
 		t.Fatalf("delete the retired request: %v", err)
 	}
 }
