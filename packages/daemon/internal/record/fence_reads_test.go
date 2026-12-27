@@ -317,6 +317,7 @@ var silentEmpty = []string{
 	"record Postgres.ClearWaitShown",
 	"record Postgres.ClearWaitWithdrawals",
 	"record Postgres.ControllerNoticesPending",
+	"record Postgres.DeclaredWaitReleases",
 	"record Postgres.DesignChangesOf",
 	"record Postgres.DesignHistoryUnreadOf",
 	"record Postgres.DispatchChildren",

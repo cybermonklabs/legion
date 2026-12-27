@@ -374,6 +374,8 @@ type Store interface {
 	Run(ctx context.Context, tx pgx.Tx, ref StepRef) (Run, bool, error)
 	PutRunWait(ctx context.Context, tx pgx.Tx, ref StepRef, token claim.Token, wait RunWait) error
 	EndRunWait(ctx context.Context, tx pgx.Tx, ref StepRef, id, cause, by string, at time.Time) (bool, error)
+	MarkDeclaredWaitRelease(ctx context.Context, tx pgx.Tx, issue string, at time.Time) error
+	DeclaredWaitReleases(ctx context.Context, tx pgx.Tx, issues []string) (map[string]struct{}, error)
 	RunOfWait(ctx context.Context, tx pgx.Tx, issue, id string) (Run, bool, error)
 
 	RunOfClaimWait(ctx context.Context, tx pgx.Tx, issue string, token claim.Token, id string) (Run, bool, error)
@@ -384,6 +386,8 @@ type Store interface {
 	LatestRun(ctx context.Context, tx pgx.Tx, issue string, place StepPlace) (Run, bool, error)
 
 	EntryRuns(ctx context.Context, tx pgx.Tx, issues []string) ([]Run, error)
+
+	EntryRaisedAt(ctx context.Context, tx pgx.Tx, run Run) (time.Time, error)
 
 	MarkSignedOff(ctx context.Context, tx pgx.Tx, task TaskID, place TaskPlace, at time.Time) error
 
