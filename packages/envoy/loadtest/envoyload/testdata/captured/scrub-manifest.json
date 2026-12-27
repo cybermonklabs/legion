@@ -168,6 +168,48 @@
       "sha256": "9dbacd119fe02e9654bdd37b2bab74382857dfeae6d0ccd9faf969eb7efa4079"
     },
     {
+      "path": "drive-logs/held_first_delivery_mention.txt",
+      "mode": "text",
+      "bytes": 2373,
+      "sha256": "57a9ac33852afa74facce111425ca3340cd6832427e006feda2677464fc99bbf"
+    },
+    {
+      "path": "drive-logs/interest_registration.txt",
+      "mode": "json",
+      "bytes": 187,
+      "sha256": "524723b6f6d8ec51b5f6b740f9a849fb5b8ee20bf25f67ed025a9f5f2eb044f0"
+    },
+    {
+      "path": "drive-logs/role_holder_kill.txt",
+      "mode": "json",
+      "bytes": 355,
+      "sha256": "49f917b8ae7960521bbd346731c966bf5d2ee442572b73d0cae8a2f9d0f1a695"
+    },
+    {
+      "path": "drive-logs/role_lane_refused_revoked.txt",
+      "mode": "jsonl",
+      "bytes": 1204,
+      "sha256": "743e4a90a6e6e884fcafd3e7abba154c1d562ef294823a040b28931a070fa53d"
+    },
+    {
+      "path": "drive-logs/undecodable_role_envelope.txt",
+      "mode": "json",
+      "bytes": 392,
+      "sha256": "f14d83cfde1271ea6a8fbd8fa224eb5f439df807c906891a9bfb865bb0888e4a"
+    },
+    {
+      "path": "drive-logs/unreadable_role_frame_kept.txt",
+      "mode": "json",
+      "bytes": 322,
+      "sha256": "4751198ce0142a1e3fb6f7cfd5e4ddbf7451483ffad4dadd50db94bb27ee6295"
+    },
+    {
+      "path": "drive-logs/webhook_replay_in_process.txt",
+      "mode": "text",
+      "bytes": 254,
+      "sha256": "ce410f8f4a93c2eabfb08f5afaf4fd48107bb5d269d0a967fae2a100e4c1d195"
+    },
+    {
       "path": "evaluator-baseline-9c715778.metrics",
       "mode": "text",
       "bytes": 6001,
@@ -412,6 +454,24 @@
       "mode": "json",
       "bytes": 330042,
       "sha256": "45ae0e1266204498fabf0d72a49f0b35ff5ed2422f30fd03f8ab5bc0a9e2eb06"
+    },
+    {
+      "path": "run-9c715778-20261227/events-0.jsonl.gz",
+      "mode": "exact",
+      "bytes": 300,
+      "sha256": "abba632ad0c5e653bc04c44f8d5a66b6e32f8737ab5d49adaaca3261e5d63105"
+    },
+    {
+      "path": "run-9c715778-20261227/results.json.gz",
+      "mode": "exact",
+      "bytes": 808725,
+      "sha256": "814970a8706747423b54c1dd937ff3097b8939b3f7b8c55719ca1f0236b3ce62"
+    },
+    {
+      "path": "run-9c715778-20261227/started.json",
+      "mode": "json",
+      "bytes": 2907,
+      "sha256": "690f6b5cee800864648ef9e444fd1ad3ef89efcc0fb8c4dce22b8ff256b34c41"
     },
     {
       "path": "storage/get.json",

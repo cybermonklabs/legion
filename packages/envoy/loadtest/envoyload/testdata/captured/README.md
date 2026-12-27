@@ -1,7 +1,7 @@
 # Captured real-system fixtures (Side A)
 
 These fixtures were captured by `loadtest/envoyload/spike.sh` in external Kubernetes Jobs on the build farm (`computeClass: build-nosandbox-c4d`, native Linux container runtime with cgroup v2) and scrubbed with `go run ./loadtest envoy-capture scrub` against a private rules file held outside the repository.
-The `manager/` records come from the submitter, outside the pod, the `evaluator-*` files from a later run ("Later evaluator captures"), and `reads/` from a harness run ("A harness consumer page").
+The `manager/` records come from the submitter, outside the pod, the `evaluator-*` files from a later run ("Later evaluator captures"), and `reads/`, `run-9c715778-20261227/` and `drive-logs/` from harness runs ("A harness consumer page", "A whole record of the baseline build", "The drives' log lines").
 Private deployment names (bucket, cluster, node prefix, label domain, private registry host, issue key, and operator login) are replaced with numbered placeholders (`bucket-1`, `domain-1`, `host-1.example`, `identity-*`) recorded in `scrub-manifest.json`.
 Wire captures (`*.wire`, `*.wire.gz`) and compressed profiles (`*.pb.gz`) are kept byte-exact (`audit/audit-advisories.wire.gz` is a lossless gzip of the 5,784,634-byte `audit-advisories.wire` capture, raw SHA-256 `1996ccf932877e8f7d2ab8091fc9ceea771965ac35521750dc0ea66092fd5315`, so every committed file stays under jj's 1 MiB snapshot limit).
 
@@ -104,6 +104,29 @@ It is the object `reads/013611-cluster-consumer-list-offset-0.json` under the re
 It names no private value, so it was not scrubbed.
 It holds 254 consumer infos of a total of 2,140, and two names in `missing` that the server's four-second gather left unanswered.
 `TestConsumerPagingAtScaleOne2169` replays it.
+
+## A whole record of the baseline build
+
+`run-9c715778-20261227/` holds the record that `runs/h-v-job-9c715778.yaml` stored against the listener and Dispatch of the baseline image (commit `9c715778818bddbafebc9b15e6ab5b11b8e246d4`), with the harness at commit `613c06fa47abdfef14c1c16120b646b7d1d80273`.
+It is run `r4-job-9c715778-1227-134559`, attempt `578769f5-1c17-4d88-8e02-70ffacc37e21`, which `envoy-judge -check h-v-job` passed.
+`envoy-capture scrub` replaced one private value in it, the issue key: `identity-1` in these files alone, which is another value than the `identity-1` of the captures above, with 2 replacements in `started.json` and 2 in `results.json`.
+`results.json.gz` and `events-0.jsonl.gz` are lossless gzips of the scrubbed files.
+
+| File | As stored | Scrubbed | Committed |
+| --- | --- | --- | --- |
+| `started.json` | 2,907 bytes, SHA-256 `610c6af122982c5adb5497fcedcb2a9cf52c05d55575d2a616d4b7023a075ba1` | 2,907 bytes | the scrubbed file |
+| `events-0.jsonl.gz` | 464 bytes, SHA-256 `93499cfcb9533644515aac01f64dde7b52993f9a8e670a25a7ad240b2270fe25` | the same bytes | 300 bytes |
+| `results.json.gz` | 10,371,573 bytes, SHA-256 `a0ff7315024981b3a5deb1e3ab42e4744faa45acb4dbd04126a918fbec3708aa` | 10,371,573 bytes, SHA-256 `88c7b9e6a87f3d4f6f4bd6b667b0114970612146dfe44617905e2418a0f08db3` | 808,725 bytes |
+
+`TestTheRunRecordHoldsEveryCountAndTimeOfR3` reads the record against `results-v1.schema.json`.
+
+## The drives' log lines
+
+`drive-logs/<drive>.txt` holds, for each drive whose reads are log lines, the lines that the drive's record names, whole and in time order, from the output that the harness stored of the listener or Dispatch.
+They are from run `r4-drive-events-1227-134559` of `runs/h-v-drive-events.yaml`, attempt `b05bca85-46f4-4cb2-ad35-4bea3b178730`, with the harness and both programs at commit `613c06fa47abdfef14c1c16120b646b7d1d80273`, which `envoy-judge -check h-v-drive-events` passed.
+The scrub found no private value in them, so they are as the programs wrote them.
+The directory is not named `logs`, because the repository's `.gitignore` ignores each directory of that name.
+`TestEachDriveParsesItsCapturedLogLines` finds each drive's pass read in them.
 
 ## A substitution after the scrub
 

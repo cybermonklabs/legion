@@ -214,6 +214,15 @@ func setWorkloadIdentity(h http.Header, path, token string) {
 	}
 }
 
+const clientIdleLimit = 30 * time.Second
+
+func pooledTransport() *http.Transport {
+	pooled := http.DefaultTransport.(*http.Transport).Clone()
+	pooled.MaxIdleConns, pooled.MaxIdleConnsPerHost = 0, maxOutstandingActions
+	pooled.IdleConnTimeout = clientIdleLimit
+	return pooled
+}
+
 type workloadTransport struct {
 	base http.RoundTripper
 	work *loadWorkload
@@ -322,9 +331,7 @@ func buildLoadWorkload(ctx context.Context, oc *ObserverContext) (LoadWorkload, 
 	}
 	transport := client.Transport
 	if transport == nil {
-		pooled := http.DefaultTransport.(*http.Transport).Clone()
-		pooled.MaxIdleConns, pooled.MaxIdleConnsPerHost = 0, maxOutstandingActions
-		transport = pooled
+		transport = pooledTransport()
 	}
 	client.Transport = workloadTransport{base: transport, work: w}
 	w.opts.HTTP = client

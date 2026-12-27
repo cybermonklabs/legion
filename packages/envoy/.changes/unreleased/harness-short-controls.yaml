@@ -10,6 +10,10 @@ body: |-
   timeouts whose deadline they crossed, and baseline builds use the shared slot
   admission witness, stand-in synthetic CI service readers only when those durables
   are absent on before_counters builds, and nullable unserved holder_epoch records.
+  The harness's HTTP client closes a connection idle for 30 seconds, so a request is
+  not lost to a listener that closes one after 60.
+  The hand-back drive finishes behind the reading proxy, so its control ends complete
+  with the failed clause it declares.
 time: 2026-12-27T13:05:00Z
 custom:
     Issue: harness-short-controls

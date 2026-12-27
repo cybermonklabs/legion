@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io/fs"
 	"log"
 	"log/slog"
 	"net"
@@ -325,10 +324,10 @@ func TestTheHeldHandBackStaysInTheClientsSendQueue(t *testing.T) {
 			}
 			queue, _ := record.Fields["client_send_queue"].(uint64)
 			held, _ := record.Fields["bytes_held_in_client_send_queue"].(bool)
+			if err != nil || record.Outcome != "made" {
+				t.Fatalf("behind the %s proxy the drive was not made: %s %v", row.proxy, record.Outcome, err)
+			}
 			if row.held {
-				if err != nil || record.Outcome != "made" {
-					t.Fatalf("behind the stalling proxy the drive was not made: %s %v", record.Outcome, err)
-				}
 				if !held || queue == 0 {
 					t.Fatalf("behind the stalling proxy the record holds %d bytes in the client's send queue (held %t), want the hand-back's", queue, held)
 				}
@@ -336,9 +335,6 @@ func TestTheHeldHandBackStaysInTheClientsSendQueue(t *testing.T) {
 					t.Fatalf("the stalling proxy read or holds %d bytes of the %d-byte hand-back, want only a start of it", len(taken), len(client.handBack))
 				}
 			} else {
-				if err == nil || record.Outcome != "failed" {
-					t.Fatalf("behind the reading proxy the drive was %s (%v), want failed", record.Outcome, err)
-				}
 				if held || queue != 0 {
 					t.Fatalf("behind the reading proxy the record holds %d bytes in the client's send queue (held %t), want the bytes gone from it", queue, held)
 				}
@@ -449,9 +445,9 @@ func refusedPublishLines(times ...string) []byte {
 	return b.Bytes()
 }
 
-// Each drive's parser finds its pass read in lines written in the programs' own formats,
-// and does not find it in its control's lines. Real-run fixtures under
-// testdata/captured/logs/<drive>.txt are checked separately where present.
+// Each drive's parser finds its pass read in lines written in the programs' own formats and in the
+// lines of a real run (testdata/captured/drive-logs/<drive>.txt), and does not find it in its control's
+// lines.
 func TestEachDriveParsesItsCapturedLogLines(t *testing.T) {
 	t.Parallel()
 	inactive := slog.String("error", roleLaneInactive)
@@ -600,13 +596,10 @@ func TestEachDriveParsesItsCapturedLogLines(t *testing.T) {
 		if !parsed[drive] {
 			t.Errorf("no row shows the pass read of %s", drive)
 		}
-		data, err := os.ReadFile(filepath.Join("testdata", "captured", "logs", drive+".txt"))
-		if errors.Is(err, fs.ErrNotExist) {
-			t.Logf("%s: its lines are not captured yet", drive)
-			continue
-		}
+		data, err := os.ReadFile(filepath.Join("testdata", "captured", "drive-logs", drive+".txt"))
 		if err != nil {
-			t.Fatal(err)
+			t.Errorf("%s: no captured lines of a real run: %v", drive, err)
+			continue
 		}
 		m, err := ParseDriveLog(drive, data)
 		if err != nil || !m.Shown {
@@ -972,6 +965,25 @@ func TestAllTenDriveMakersRunAndRecordTheirFields(t *testing.T) {
 			t.Fatalf("a proxy of neither kind was %s (%v)", record.Outcome, err)
 		}
 	})
+	for _, row := range []struct {
+		proxy  string
+		queued uint64
+	}{{"stalling", 0}, {"reading", 4096}} {
+		t.Run(fmt.Sprintf("a %s proxy with %d bytes queued", row.proxy, row.queued), func(t *testing.T) {
+			t.Parallel()
+			p, hooks := newDriveTestHooks(t)
+			hooks.Knobs = map[string]any{"handback_proxy": row.proxy}
+			reports := hooks.ProcNetTCP
+			hooks.ProcNetTCP = func(ctx context.Context) ([]byte, error) {
+				table, err := reports(ctx)
+				return bytes.ReplaceAll(table, []byte(" 00001000:"), fmt.Appendf(nil, " %08X:", row.queued)), err
+			}
+			record, err := RunEvent(WithDriveHooks(context.Background(), hooks), p.eventContext(), ScheduledEvent{Name: "takeover_stalled_handback"})
+			if err == nil || !strings.Contains(err.Error(), "send queue") || record.Outcome != "failed" {
+				t.Fatalf("the drive was %s (%v), want it failed: its proxy did not do what it is for", record.Outcome, err)
+			}
+		})
+	}
 }
 
 func TestTheInterestDriveWaitsForTheCollectionOfAChunkLeftBehind(t *testing.T) {

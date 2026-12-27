@@ -1272,7 +1272,7 @@ func TestTheJudgeReadsEachCheckFromItsRecord(t *testing.T) {
 		t.Run("the reading proxy still matches only its expected failure", func(t *testing.T) {
 			m := fromRunFile("runs/controls/h-v-drive-events-reading-proxy.yaml")
 			d := record(m, "takeover_stalled_handback")
-			d["outcome"], d["error"], d["handback_proxy"], d["bytes_held_in_client_send_queue"] = "failed", "the hand-back's bytes left the client's send queue", "reading", false
+			d["handback_proxy"], d["bytes_held_in_client_send_queue"] = "reading", false
 			r := judgeOK(t, sideAJudges(), "h-v-drive-events", m, JudgeOptions{})
 			if !r.Passed || !slices.Equal(r.ExpectFail, []string{"drives.handback"}) || statusOf(r, "drives.handback") != ClauseFail {
 				t.Fatalf("the reading proxy control reads %s (%s)\n%s", r.Status, r.Error, verdictText(r))
@@ -1350,7 +1350,7 @@ func TestTheJudgeReadsEachCheckFromItsRecord(t *testing.T) {
 			}},
 			{"the hand-back held by a reading proxy", fails("drives.handback"), func(m jobj) {
 				d := record(m, "takeover_stalled_handback")
-				d["outcome"], d["error"], d["handback_proxy"], d["bytes_held_in_client_send_queue"] = "failed", "the hand-back's bytes left the client's send queue", "reading", false
+				d["handback_proxy"], d["bytes_held_in_client_send_queue"] = "reading", false
 			}},
 			{"one failed probe", fails("drives.refused-role"), func(m jobj) { read(m, "role_lane_refused_revoked", "self_health_probe")["value"] = jlist("p1") }},
 			{"no rebind", fails("drives.revoked-role"), func(m jobj) { read(m, "role_lane_refused_revoked", "rebind")["value"] = []any{} }},

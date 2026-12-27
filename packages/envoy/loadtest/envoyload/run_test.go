@@ -1,10 +1,13 @@
 package envoyload
 
 import (
+	"bytes"
+	"compress/gzip"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"math"
 	"os"
@@ -19,6 +22,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/santhosh-tekuri/jsonschema/v6"
 	"gopkg.in/yaml.v3"
 
 	"github.com/sjawhar/envoy/cmd/envoy-probe/probe"
@@ -1193,6 +1197,72 @@ func TestR3SummaryNamesMissingAndNullValues(t *testing.T) {
 	}
 	if _, err := SummarizeR3(EndRecord{Schema: ResultsSchema}); err == nil {
 		t.Error("a record with no load sections was summarized")
+	}
+}
+
+// The record of a real run against the baseline build holds every count and time that R3 asks of a
+// run with no event. Its four event times are the only ones missing, since no phase names an event.
+func TestTheRunRecordHoldsEveryCountAndTimeOfR3(t *testing.T) {
+	t.Parallel()
+	records, err := filepath.Glob("testdata/captured/run-9c715778-*/results.json.gz")
+	if err != nil || len(records) != 1 {
+		t.Fatalf("the captured records of a run against 9c715778 are %q (%v), want one", records, err)
+	}
+	packed, err := os.ReadFile(records[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	reader, err := gzip.NewReader(bytes.NewReader(packed))
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := io.ReadAll(reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	value, err := jsonschema.UnmarshalJSON(bytes.NewReader(data))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := resultsSchema(t, "").Validate(value); err != nil {
+		t.Fatalf("the record violates its schema: %v", err)
+	}
+	var record EndRecord
+	if err := json.Unmarshal(data, &record); err != nil {
+		t.Fatal(err)
+	}
+	if record.Status != StatusComplete || !record.LoadOffered {
+		t.Fatalf("the record's status is %s with load offered %t, want a complete load run", record.Status, record.LoadOffered)
+	}
+	summary, err := SummarizeR3(record)
+	if err != nil {
+		t.Fatal(err)
+	}
+	events := []string{"reconnect_all", "kill_delivering_replica", "kill_nats_server", "revoke_credential"}
+	want := make([]string, len(events))
+	for i, event := range events {
+		want[i] = "events." + event
+	}
+	if missing := summary.Missing(); !slices.Equal(missing, want) {
+		t.Errorf("the record lacks %q, want only the times of the events it did not make, %q", missing, want)
+	}
+	var phases []struct {
+		Name   string    `json:"name"`
+		Events *[]string `json:"events"`
+	}
+	var made map[string]json.RawMessage
+	if err := errors.Join(json.Unmarshal(record.Phases, &phases), json.Unmarshal(record.Events, &made)); err != nil {
+		t.Fatal(err)
+	}
+	for _, phase := range phases {
+		if phase.Events == nil || len(*phase.Events) != 0 {
+			t.Errorf("phase %s names the events %v, want an empty list", phase.Name, phase.Events)
+		}
+	}
+	for _, event := range events {
+		if raw, ok := made[event]; ok {
+			t.Errorf("the record of a run with no event holds events.%s: %.200s", event, raw)
+		}
 	}
 }
 

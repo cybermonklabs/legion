@@ -700,8 +700,11 @@ func (d *driveRun) takeoverStalledHandback(ctx context.Context) (err error) {
 	}
 	d.read("deliveries", nonNilSlice(reads.Deliveries))
 	d.read("naks", nonNilSlice(reads.NAKs))
-	if !held {
+	switch {
+	case kind == "stalling" && !held:
 		return fmt.Errorf("takeover_stalled_handback: the hand-back's bytes left the client's send queue behind the %s proxy (its least tx_queue was 0): the take-over was not made behind a stalled hand-back", kind)
+	case kind == "reading" && held:
+		return fmt.Errorf("takeover_stalled_handback: the hand-back's bytes stayed in the client's send queue behind the %s proxy (its least tx_queue was %d): the control planted nothing", kind, least)
 	}
 	return nil
 }

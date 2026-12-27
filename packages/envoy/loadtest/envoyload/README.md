@@ -398,7 +398,7 @@ The run file names each knob and the record keeps it.
 | `audit_pending_limit` | messages | Sets each audit subscription's pending message limit. The control also sets `audit.pending_limits.bytes` to `256`, above its three drain markers' combined size and below an API advisory's size, so drops do not depend on handler speed. | `runs/controls/audit-pending-limit.yaml` |
 | `audit_skip_readiness` | `true` | Makes the first `/varz` read before `/subsz` lists every audit connection. | `runs/controls/audit-skip-readiness.yaml` |
 | `foreign_secret` | count | Signs that many replayed deliveries with a secret other than the run's. | `runs/h-v-replay.yaml` (`1`) |
-| `handback_proxy` | `stalling` or `reading` | The proxy of `takeover_stalled_handback`. `stalling`, the default, stops reading the client's socket; `reading` reads the bytes and holds them. | `runs/controls/h-v-drive-events-reading-proxy.yaml` |
+| `handback_proxy` | `stalling` or `reading` | The proxy of `takeover_stalled_handback`. `stalling`, the default, stops reading the client's socket; `reading` reads the bytes and holds them. A drive whose proxy does not do so ends the run; one behind `reading` finishes, and its record of the bytes gone from the client's send queue fails `drives.handback`. | `runs/controls/h-v-drive-events-reading-proxy.yaml` |
 | `drop_concurrency` | an integer from 1 to 64 | Sets how many of the sessions a step drops stop at once ("The session driver"). The default is 4, the run's session concurrency. | none: the stop measure on the one-times cluster runs it at `4` and at `32` |
 | `session_plugins` | a non-empty ordered list of distinct `{plugin, plugin_version}` string pairs | Schedule session `n` registers with entry `n mod len`; carried and churned sessions retain that assignment. Without the knob, both fields are empty. | none: the traffic run offers three versions |
 
@@ -665,6 +665,8 @@ So a maker relies on nothing standing still (`load_events.go`):
   One that overlaps that window and fails for a reason the event explains counts against the event, and never ends the step.
   Its `load_error` line keeps its status and the event's name, and the event's record counts such actions in `load_errors`, by kind and status.
   A publish that failed this way may still have been stored, so a loss is judged from what the stream stored alone.
+  The harness's own HTTP client closes a connection that is idle for 30 seconds (`clientIdleLimit`), because a listener at `22a9041a` or `9c715778` closes one after 60.
+  Go's client does not send again a POST that it lost to that close, so a longer limit would record a `connection_reset` that the system did not cause.
 
 | Events that open a window | Load errors they explain |
 | --- | --- |
@@ -730,8 +732,7 @@ The first runs its listener at `22a9041a` beside a Dispatch built from the head,
 Each selected drive still needs its complete made record and every required evidence read.
 The declaration does not excuse an unknown scheduled event, a missing scheduled drive record or incomplete evidence of another recorded drive; those fail `drives.event-exists`.
 
-A drive's parse is checked against a real run's lines only through `testdata/captured/logs/<drive>.txt`, the lines of the drive's first run at its fix's build, which that run's native proof Job captures.
-No such file is committed, so no drive's parse of a real run's lines has been checked; `TestEachDriveParsesItsCapturedLogLines` checks each parse against lines written in each program's own format.
+`TestEachDriveParsesItsCapturedLogLines` checks each drive's parse against lines written in each program's own format and against a real run's lines, `testdata/captured/drive-logs/<drive>.txt`: the lines that the drive's record named in a passing run of `runs/h-v-drive-events.yaml` (`testdata/captured/README.md`, "The drives' log lines").
 A store fault's record compares three observations of it, each with its own source and its own read time: `sender_status`, the sender's own call outcomes (`accepted` for a 2xx answer, `refused` for another answer, `unknown` for none, and `mixed` where its sends differ), at its last send's return; `recipient_transcript`, one effect, the stored message's event id, for each distinct session and stream sequence receipt of the fault's messages in the transcripts at the comparison cut, so a second session's copy is a second effect; and `committed_effect`, each of the fault's messages read again from the stream by its sequence after the settle, with the kept-lane copies of a role fault's messages.
 Each fault marks its messages with a text of its own, and its act takes them by that text among those stored after the stream's last sequence before its first send.
 A message gone from the stream is an empty observation; an observation that is absent, failed or unreadable is no evidence and fails the fault.

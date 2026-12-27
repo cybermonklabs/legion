@@ -1405,6 +1405,66 @@ func noteIndex(notes []string, from int, entry string) int {
 	return -1
 }
 
+type pipeListener struct{ conns chan net.Conn }
+
+func (l pipeListener) Accept() (net.Conn, error) {
+	conn, ok := <-l.conns
+	if !ok {
+		return nil, net.ErrClosed
+	}
+	return conn, nil
+}
+
+func (l pipeListener) Close() error   { return nil }
+func (l pipeListener) Addr() net.Addr { return &net.TCPAddr{} }
+
+// A listener built before the counters closes a connection that is idle for 60 seconds, and Go's
+// client never sends again a POST it lost to that close. So the workload's client drops an idle
+// connection well before then, and uses a busy one again.
+func TestTheWorkloadSendsNoRequestOnAConnectionAListenerMayBeClosing(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		listener := pipeListener{make(chan net.Conn)}
+		server := &http.Server{IdleTimeout: 60 * time.Second, Handler: http.NotFoundHandler()}
+		served := make(chan error, 1)
+		go func() { served <- server.Serve(listener) }()
+		transport := pooledTransport()
+		transport.DialContext = func(context.Context, string, string) (net.Conn, error) {
+			client, conn := net.Pipe()
+			listener.conns <- conn
+			return client, nil
+		}
+		for _, send := range []struct {
+			idle   time.Duration
+			reused bool
+		}{{0, false}, {10 * time.Second, true}, {59 * time.Second, false}} {
+			time.Sleep(send.idle)
+			var got httptrace.GotConnInfo
+			ctx := httptrace.WithClientTrace(t.Context(), &httptrace.ClientTrace{GotConn: func(info httptrace.GotConnInfo) { got = info }})
+			request, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://127.0.0.1/webhook/github", strings.NewReader("{}"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			answer, err := (&http.Client{Transport: transport}).Do(request)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := io.Copy(io.Discard, answer.Body); err != nil {
+				t.Fatal(err)
+			}
+			_ = answer.Body.Close()
+			if got.Reused != send.reused {
+				t.Errorf("after %s idle the connection was used again: %t, want %t", send.idle, got.Reused, send.reused)
+			}
+		}
+		transport.CloseIdleConnections()
+		close(listener.conns)
+		if err := <-served; !errors.Is(err, net.ErrClosed) {
+			t.Errorf("the server ended with %v", err)
+		}
+	})
+}
+
 // A run with audit reads readiness and each server's quiet point before any program starts, reads
 // /varz again at the end of each step, and only after every program has ended drains, asks
 // the system account's VARZ and takes the marker; the record holds the audit and marks each step
