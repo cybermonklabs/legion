@@ -366,7 +366,7 @@ func TestACopyLeftToItsSessionsConsumerIsHeldUntilTheConsumerTakesIt(t *testing.
 		})
 	})
 
-	t.Run("the stream's last delivery is decided, never held", func(t *testing.T) {
+	t.Run("the handler's last try is decided, never held", func(t *testing.T) {
 		t.Parallel()
 		last := func(t *testing.T, target string, taken bool) *holdRig {
 			ready := make(chan struct{})
@@ -511,7 +511,7 @@ func TestACopyLeftToItsSessionsConsumerIsHeldUntilTheConsumerTakesIt(t *testing.
 		}
 		rig.requireWake(t)
 		if lines := deliveryRecords(t, harness.logs.String(), "listener agent wake not stored"); len(lines) != 0 {
-			t.Errorf("%d lines say a report was not stored, want none below the stream's last delivery", len(lines))
+			t.Errorf("%d lines say a report was not stored, want none below the handler's last try", len(lines))
 		}
 	})
 

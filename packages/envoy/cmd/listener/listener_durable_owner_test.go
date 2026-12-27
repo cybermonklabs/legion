@@ -365,8 +365,8 @@ func TestTheHoldersFreshCorrectionKeepsAPauseOnTheCurrent(t *testing.T) {
 		t.Fatal(err)
 	}
 	after := read.Config
-	if after.MaxDeliver != consumerMaxDeliver {
-		t.Fatalf("control: %s's max deliver after the correction = %d, want %d: the correction sent no update", current, after.MaxDeliver, consumerMaxDeliver)
+	if after.MaxDeliver != durableMaxDeliver {
+		t.Fatalf("control: %s's max deliver after the correction = %d, want %d: the correction sent no update", current, after.MaxDeliver, durableMaxDeliver)
 	}
 	if after.PauseUntil == nil || !after.PauseUntil.Equal(pauseUntil) {
 		t.Fatalf("%s's pause after the correction = %v, want %v: the correction unpaused it", current, after.PauseUntil, pauseUntil)

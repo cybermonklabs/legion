@@ -96,8 +96,7 @@ func (u *undecidedMessages) sendBack(cfg listenerDeliveryHandlerConfig, message 
 	if unread == nil || message.metadata == nil {
 		return false
 	}
-	delivered := message.metadata.NumDelivered
-	if delivered >= consumerMaxDeliver {
+	if cfg.lastTry(message) {
 		cfg.logger.Warn(undecidedLastLine, slog.String("topic", message.msg.Subject), slog.Uint64("stream_seq", message.storedSeq()),
 			slog.String("error", unread.Error()))
 		return false
@@ -107,8 +106,14 @@ func (u *undecidedMessages) sendBack(cfg listenerDeliveryHandlerConfig, message 
 		return false
 	}
 	cfg.messagesNAKed.Inc()
-	message.retryAfter(undecidedDelay(delivered))
+	message.retryAfter(undecidedDelay(message.metadata.NumDelivered))
 	return true
+}
+
+func (u *undecidedMessages) youngTerm(now time.Time) bool {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	return now.Sub(u.began) < undecidedDelayMax
 }
 
 func undecidedDelay(delivered uint64) time.Duration {

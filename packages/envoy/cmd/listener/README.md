@@ -98,7 +98,7 @@ A stopped session can miss that wake, as it does without this wait, but still re
 When a term starts, every message outstanding on the durable, of any kind, takes a place that a new followed message cannot have.
 Such a message gives up that place the first time it comes back, and a followed one then waits in a place of its own if one is free.
 Five minutes into the term, when the longest delay has passed, the places of the messages that did not come back are free.
-At the last of 20 deliveries, the listener logs that it could not decide the message and follows the current decision path.
+At the handler's last try (below), the listener logs that it could not decide the message and follows the current decision path.
 Agent messages and the listener's own wake reports do not wait for these copies.
 
 Renewing is not the whole of holding.
@@ -156,8 +156,17 @@ on the callback goroutine, a cut during a slow hook waited behind it and the fla
 The durable's ack wait is 6 s (`consumerAckWait`).
 The holder sends `InProgress` every 2 s for every message it has received and not settled, queued or in hand, so a message waits out the ack wait only once the pod holding it has died or lost the lease.
 
+The server and the handler each have a limit on the deliveries of one message.
+The server's is `MaxDeliver` (`durableMaxDeliver`, 200): it drops a message at that count, and it also counts the deliveries it sends to a connection that died without closing, one per ack wait.
+At 200 that takes 20 minutes, longer than a hub with nats-server's default pings keeps such a connection.
+The handler's is 20 (`consumerMaxDeliver`), and it holds only in a receive term at least five minutes old (`lastTry`, `delivery.go`), since a new term can first see a message with its deliveries already spent on a dead connection.
+In a younger term a message with 20 deliveries or more goes back for 30 s, whatever its wait.
+A try that is the last by either limit ends the message: if it fails, the listener acknowledges the message and logs a WARN, `listener ended a message whose last try failed` where no line of the failure itself says so.
+A stop's hand-back is no try: it gives such a message to the next holder too.
+A listener without a lease keeps its term across a reconnect in place, so a message whose deliveries a cut link spent gets one try there.
+
 The listener needs nats-server v2.15.0 or later, and the production hubs run v2.15.4 (the deployment's `nats:2.15.4-alpine`, and the clustered hub's chart).
-The durable carries `MaxDeliver` (`consumerMaxDeliver`, 20), and with it set every nats-server from v2.10.29 through v2.14.x loses a message it is pushing to the durable's deliver subject as that subject's only subscriber goes:
+The durable carries `MaxDeliver`, and with it set every nats-server from v2.10.29 through v2.14.x loses a message it is pushing to the durable's deliver subject as that subject's only subscriber goes:
 the server counts the write undelivered (`server/stream.go` `internalLoop`, `consumer.didNotDeliver`) and takes one off the message's delivery count, which underflows a first delivery's count, having none, to 2^64-1 (`decDeliveryCount`, v2.10.29 `server/consumer.go:3533-3538`);
 `hasMaxDeliveries` (`:1738-1765`) then drops the message at the ack wait, with no redelivery and no advisory, so no settle hold, hand-back or retry brings it back.
 v2.15.0 fixed that subtraction (v2.15.1 `server/consumer.go:4866-4883`), where such a message comes back one ack wait (6 s) later like every other outstanding message.
@@ -172,7 +181,7 @@ it fails with messages missing on v2.10.29.
   A message in hand whose grace runs out has its handling cancelled.
   A retry uses the same hand-back delay (`handBackCancel`).
   A message for a session with no record still reaches its decision: it either returns to the next pod or stores its wake report before acknowledgement.
-  The durable's last delivery stores the report because the server will not deliver it again after a NAK.
+  The server's last delivery stores the report because the server will not deliver it again after a NAK.
   So no message is due again while the subscription goes:
   the server pushes a message due at once at the deliver subject, and one that lands after the drain's unsubscribe and before the standby subscribes reaches no subscriber, so the server leaves it to its ack wait.
   Right after its own release it drains its subscription, for 2 s at most (`handBackDrainWait`).
@@ -582,6 +591,7 @@ A relay restart that is cut between its delete and its create leaves the session
 An unreleased record stays in the bucket for 20 minutes.
 Its `subscribed` and `stale_binding` fields, rather than its expiration, identify a binding that a leased holder may have left.
 Rolling back to a build without the lease works: that build corrects the durable's filter and binds once this build's pods have stopped.
+That build sets the durable's `MaxDeliver` to 20 again, and the server then drops each waiting message that already has 20 deliveries or more.
 A completed two-step clean release removes this pod's subscription evidence, so a later roll forward waits out that old build.
 A bound durable's policy is checked before any correction, even when the lease record carries `subscribed` or `stale_binding`.
 The next holder waits out another build's binding instead of receiving beside it.

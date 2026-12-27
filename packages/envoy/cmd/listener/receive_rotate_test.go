@@ -80,7 +80,7 @@ func releasedPolicy(config natsgo.ConsumerConfig) natsgo.ConsumerConfig {
 	config.AckPolicy = natsgo.AckExplicitPolicy
 	config.AckWait = time.Minute
 	config.MaxAckPending = consumerMaxAckPending
-	config.MaxDeliver = consumerMaxDeliver
+	config.MaxDeliver = 20
 	config.InactiveThreshold = consumerInactiveThreshold
 	return config
 }

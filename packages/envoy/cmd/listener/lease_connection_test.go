@@ -4,6 +4,7 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -71,6 +72,65 @@ func TestALeaseWhoseOwnLinkGoesSilentRenewsItsRecordAgainWithinSeconds(t *testin
 		return record.Holder == "pod-silent" && !record.Released && entry.Revision() >= before.Revision()+2
 	})
 	awaitLeaseLogged(t, "pod-silent to hold the lease again", 5*time.Second, &logs, l.Holding)
+}
+
+// A connection that goes silent keeps the durable's deliver subject subscribed until the server's
+// pings end it, minutes later on a hub with default pings, and the server spends one delivery of
+// each message on it per ack wait. The row shortens the ack wait while the link is silent, so the
+// message spends more deliveries there than the handler's own limit in a moment. The relay still
+// passes on the first bytes a client sends after the stall, so the lost pod sends some at once:
+// the unsubscribe it sends when its lease lapses must not reach the server.
+func TestAMessageOutlivesADeadConnectionThatSpentMoreThanTwentyDeliveries(t *testing.T) {
+	t.Parallel()
+	const machineID = "box-dead-connection"
+	uri := testnats.URL(t)
+	relay := testnats.StartStallRelay(t, uri)
+	lost := startReceiverRig(t, relay.URL(), machineID, "pod-lost", func(_ context.Context, msg *natsgo.Msg) {
+		t.Errorf("the lost pod handled %q behind its silent link", msg.Data)
+	}, testReceiveTiming(), testLeaseTiming())
+	lost.awaitState(t, receiveActive, 10*time.Second)
+	t.Cleanup(relay.Move)
+	owner := connectStreamOwner(t, uri)
+	durable, err := owner.JS().ConsumerInfo(bus.Stream, lost.consumer)
+	if err != nil {
+		t.Fatalf("read the durable: %v", err)
+	}
+	update := func(config natsgo.ConsumerConfig) {
+		t.Helper()
+		if _, err := owner.JS().UpdateConsumer(bus.Stream, &config); err != nil {
+			t.Fatalf("update the durable: %v", err)
+		}
+	}
+
+	relay.Stall()
+	if err := lost.client.Connection().Publish("example.last-bytes", nil); err != nil {
+		t.Fatalf("send the lost pod's last bytes: %v", err)
+	}
+	relay.AwaitParked(t)
+	quick := durable.Config
+	quick.AckWait = 20 * time.Millisecond
+	update(quick)
+	sequence := publishDurable(t, owner, "sent to the dead connection")
+	testwait.Until(t, "the server to spend more than 20 deliveries on the dead connection", func() (string, bool) {
+		info, err := owner.JS().ConsumerInfo(bus.Stream, lost.consumer)
+		if err != nil {
+			return fmt.Sprintf("read the durable: %v", err), false
+		}
+		return fmt.Sprintf("push-bound %v, %d deliveries, %d pending ack", info.PushBound, info.Delivered.Consumer, info.NumAckPending),
+			info.PushBound && info.Delivered.Consumer > consumerMaxDeliver
+	})
+	update(durable.Config)
+
+	handle, received := recordingHandler()
+	startReceiverRigTakingAnExpiredRecord(t, uri, machineID, "pod-next", handle, testReceiveTiming(), testLeaseTiming())
+	message := awaitReceived(t, received, 2*consumerAckWait, "the next pod")
+	if message.data != "sent to the dead connection" || message.delivered <= consumerMaxDeliver {
+		t.Fatalf("the next pod received %q at delivery %d, want the message past its 20th delivery", message.data, message.delivered)
+	}
+	awaitDurableState(t, owner, lost.consumer, 0, sequence)
+	if again := len(received); again != 0 {
+		t.Fatalf("the next pod received the message %d more times", again)
+	}
 }
 
 // A connection that closes for good - an nkey refused twice in a row, which nats.go answers by

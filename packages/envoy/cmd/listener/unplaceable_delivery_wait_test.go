@@ -24,6 +24,7 @@ func TestAMessageToASessionWithNoRecordKeepsItsWaitAcrossATakeover(t *testing.T)
 		window    time.Duration
 		wait      time.Duration
 		unread    bool
+		young     bool
 	}{
 		{name: "a first delivery older than the wait waits the whole of it", delivered: 1, age: 10 * time.Minute, window: time.Minute, wait: time.Minute},
 		{name: "a young first delivery waits the whole of it", delivered: 1, age: 20 * time.Second, window: time.Minute, wait: time.Minute},
@@ -32,7 +33,9 @@ func TestAMessageToASessionWithNoRecordKeepsItsWaitAcrossATakeover(t *testing.T)
 		{name: "a redelivery as old as the wait is decided", delivered: 2, age: time.Minute, window: time.Minute},
 		{name: "a redelivery older than the wait is decided", delivered: 2, age: 10 * time.Minute, window: time.Minute},
 		{name: "a redelivery stored ahead of this pod's clock waits no longer than the wait", delivered: 2, age: -time.Second, window: time.Minute, wait: time.Minute},
-		{name: "the stream's last delivery is decided however young", delivered: 20, age: time.Second, window: time.Minute},
+		{name: "the handler's last try is decided however young", delivered: 20, age: time.Second, window: time.Minute},
+		{name: "a delivery past 20 in a young term waits 30 s", delivered: 25, age: 5 * time.Second, window: time.Minute, wait: 30 * time.Second, young: true},
+		{name: "the server's last delivery in a young term is decided", delivered: 200, age: 5 * time.Second, window: time.Minute, young: true},
 		{name: "a first delivery with no wait set is decided", delivered: 1, age: time.Second},
 		{name: "a redelivery under a negative wait is decided", delivered: 2, age: time.Second, window: -time.Second},
 		{name: "a delivery with no metadata is decided", delivered: 1, age: time.Second, window: time.Minute, unread: true},
@@ -46,6 +49,9 @@ func TestAMessageToASessionWithNoRecordKeepsItsWaitAcrossATakeover(t *testing.T)
 			now := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
 			cfg := harness.config
 			cfg.now = func() time.Time { return now }
+			if row.young {
+				cfg.undecided.begin(0, 0, now)
+			}
 			cfg.unplaceableRetryWindow = row.window
 			cfg.deferredUnplaceable = newUnplaceableDeferrals(row.window)
 			message := deliveryMessage{
@@ -135,7 +141,7 @@ func TestAStopThatCancelsAMessageToASessionWithNoRecordStillStoresItsOneWake(t *
 	}{
 		{name: "the first delivery, which still owes its wait", delivered: 1},
 		{name: "an early delivery past its wait", delivered: 2},
-		{name: "the durable's last delivery", delivered: consumerMaxDeliver},
+		{name: "the handler's last try", delivered: consumerMaxDeliver},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()

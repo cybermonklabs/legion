@@ -242,6 +242,49 @@ func TestAFollowedMessageWaitsForTheCopiesThatDecideIt(t *testing.T) {
 		}
 	})
 
+	t.Run("a message past 20 deliveries waits for the copies of a new term and is decided once", func(t *testing.T) {
+		t.Parallel()
+		uri := testnats.URL(t)
+		acks, sub := watchAcks(t, uri), ackBoundSubscription(t, uri)
+		pod := newUndecidedPod(t, uri, "pod-a")
+		pod.read(t, "session")
+		pod.start(t)
+		wakes := subscribeWakes(t, pod.client.Conn)
+		for _, delivered := range []uint64{20, 25, 199} {
+			if answer := pod.hand(t, acks, sub, followedTeamTopic, 7, delivered); !answer.waited(30 * time.Second) {
+				t.Fatalf("delivery %d in a new term whose interest copy is unread was answered %s, want it sent back for 30s", delivered, answer)
+			}
+		}
+		requireFollowedWakes(t, heardFollowedWakes(t, pod.client.Conn, wakes), followedTeamTopic)
+		if lines := linesIn(pod.deliveryLogs.String(), undecidedLastWarn, nil); len(lines) != 0 {
+			t.Fatalf("the new term logged %v, want no last try", lines)
+		}
+		pod.read(t, "interest")
+		if answer := pod.hand(t, acks, sub, followedTeamTopic, 7, 26); !answer.acknowledged() {
+			t.Fatalf("delivery 26 was answered %s once both copies were read, want it decided", answer)
+		}
+		requireFollowedWakes(t, heardFollowedWakes(t, pod.client.Conn, wakes), followedTeamTopic, undecidedFollower)
+	})
+
+	t.Run("a term five minutes old ends an undecided message at its 20th delivery", func(t *testing.T) {
+		t.Parallel()
+		uri := testnats.URL(t)
+		acks, sub := watchAcks(t, uri), ackBoundSubscription(t, uri)
+		pod := newUndecidedPod(t, uri, "pod-a")
+		pod.read(t, "session")
+		pod.start(t)
+		pod.ahead.Store(int64(undecidedDelayMax))
+		if answer := pod.hand(t, acks, sub, followedTeamTopic, 7, 19); !answer.waited(5 * time.Minute) {
+			t.Fatalf("delivery 19 was answered %s, want it sent back for 5m", answer)
+		}
+		if answer := pod.hand(t, acks, sub, followedTeamTopic, 7, 20); !answer.acknowledged() {
+			t.Fatalf("delivery 20 was answered %s, want an acknowledgement", answer)
+		}
+		if lines := linesIn(pod.deliveryLogs.String(), undecidedLastWarn, map[string]any{"level": "WARN", "stream_seq": float64(7)}); len(lines) != 1 {
+			t.Fatalf("the last try logged %v, want one WARN", lines)
+		}
+	})
+
 	t.Run("a message above the limit is acknowledged and counted each minute", func(t *testing.T) {
 		t.Parallel()
 		uri := testnats.URL(t)
@@ -467,7 +510,7 @@ func TestAFollowedMessageWaitsForTheCopiesThatDecideIt(t *testing.T) {
 		pod.hand(t, acks, sub, agent, held[0], 1)
 		pod.requireDecidedAtOnce(t, acks, "a followed message after a first delivery", followedTeamTopic, "after-a-first-delivery")
 
-		if answer := pod.hand(t, acks, sub, followedTeamTopic, held[0], 20); !answer.acknowledged() {
+		if answer := pod.hand(t, acks, sub, followedTeamTopic, held[0], durableMaxDeliver); !answer.acknowledged() {
 			t.Fatalf("the last delivery of a message the term started with was answered %s, want an acknowledgement", answer)
 		}
 		waiting := pod.publish(t, followedTeamTopic, "in-the-place-that-came-free")
@@ -499,7 +542,7 @@ func TestAFollowedMessageWaitsForTheCopiesThatDecideIt(t *testing.T) {
 			term := pod.term()
 			return pod.receiver.report().State, term != nil && term != first
 		})
-		if answer := pod.hand(t, acks, sub, followedTeamTopic, held[0], 20); !answer.acknowledged() {
+		if answer := pod.hand(t, acks, sub, followedTeamTopic, held[0], durableMaxDeliver); !answer.acknowledged() {
 			t.Fatalf("the last delivery of a message that waited over the terms was answered %s, want an acknowledgement", answer)
 		}
 		sequence := pod.publish(t, followedTeamTopic, "in-the-new-term")
