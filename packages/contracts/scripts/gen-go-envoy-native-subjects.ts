@@ -39,6 +39,7 @@ import {
   ENVOY_ROLE_CHAIN_VERB,
   ENVOY_ROLE_DEAD_LETTER_PREFIX,
   ENVOY_ROLE_MAILBOX_PREFIX,
+  ENVOY_ROLE_MAX_BYTES,
   ENVOY_ROLE_SERVICE_PREFIX,
   ENVOY_SESSION_ID_MAX_BYTES,
   ENVOY_SESSION_ID_PATTERN,
@@ -126,6 +127,10 @@ const (
 	NativeReplySuffixMaxBytes = ${ENVOY_NATIVE_REPLY_SUFFIX_MAX_BYTES}
 	LegacySessionIDMaxBytes = ${ENVOY_SESSION_ID_MAX_BYTES}
 )
+
+// RoleMaxBytes is the most bytes a role holds: the longest role whose mailbox subject fits
+// SubjectMaxBytes, under the shortest project token. Generated from ENVOY_ROLE_MAX_BYTES.
+const RoleMaxBytes = ${ENVOY_ROLE_MAX_BYTES}
 
 // sessionIDPattern is the characters of a session id of either path, which a NATS KV key token
 // holds. Generated from ENVOY_SESSION_ID_PATTERN, whose comment gives its derivation.

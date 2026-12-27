@@ -28,6 +28,7 @@ go_library(
         "records_generated.go",
         "role_chain.go",
         "role_chain_generated.go",
+        "role_push.go",
         "sizes.go",
         "subjects.go",
         "subjects_generated.go",
@@ -57,6 +58,7 @@ go_test(
         "presence_vectors_test.go",
         "receipts_vectors_test.go",
         "role_chain_vectors_test.go",
+        "role_push_vectors_test.go",
         "sizes_test.go",
         "sourced_head_test.go",
         "subjects_vectors_test.go",
@@ -78,8 +80,8 @@ go_test(
         "//packages/contracts:fixtures/envoy-native/position.json",  # keep
         "//packages/contracts:fixtures/envoy-native/presence.json",  # keep
         "//packages/contracts:fixtures/envoy-native/receipts.json",  # keep
-        "//packages/contracts:fixtures/envoy-native/role-catchup.json",  # keep
         "//packages/contracts:fixtures/envoy-native/role-chain.json",  # keep
+        "//packages/contracts:fixtures/envoy-native/role-push.json",  # keep
         "//packages/contracts:fixtures/envoy-native/subjects.json",  # keep
         "//packages/contracts:fixtures/envoy-native/transfer.json",  # keep
     ],
