@@ -1195,7 +1195,7 @@ candidate's group but the candidate's, so the candidate answers its info with no
 deletes the candidate only once its votes are released and it is led: no member answers a
 delete of a consumer whose group has no leader.
 The v2.10.29 target runs `./consumernames/` alone. The session consumers and the listener refuse that server version.
-Every target runs race-test binaries built in a build action (`forced_order_binaries`, its `server` naming 2.10.29 for that suite) through `forced-order-run.sh`, which runs each test in a process of its own and fails a test that did not pass; it takes a skip only of a test that the target's `FORCED_ORDER_MAY_SKIP` names.
+Every forced-order target runs race-test binaries built in a build action (`forced_order_binaries`, its `server` naming 2.10.29 for that suite) through `forced-order-run.sh`, which runs each test in a process of its own and fails a test that did not pass; it takes a skip only of a test that the target's `FORCED_ORDER_MAY_SKIP` names.
 `forced_order_intake_test` prebuilds the four daemon intake cases against the linked server. The three-replica shard for each collision order runs the fixed-name control. A separate `forced_order_intake_r3_treatment_*` target runs the fresh-name case for that order. The other topologies still run both cases in their existing shards.
 When `go.mod` moves to a nats-server with no hooks, the unversioned runs, envoy's and the daemon's, fail until the hooks are ported.
 The log shows Go's verbose output. Only `go test -json` stdout goes into the events file.
@@ -2201,7 +2201,7 @@ where no model can be called, and production's embedder does not answer a develo
   with the question's words takes production's answer, held for that read's `took_ms`, and the
   server logs which read it served the run; the n-th such search of a question takes read
   ((n - 1) mod the question's reads) + 1. Every other search of a run, a later one with the same words included, is
-  the local keyword search. The server's environment is `PATH`, `TMPDIR` where it is set, the
+  the local keyword search on a server that the harness started. The server's environment is `PATH`, `TMPDIR` where it is set, the
   harness's own settings and the caller's chat-model settings (`DISPATCH_ANSWERER*`,
   `DISPATCH_CHAT_*`, `DISPATCH_COMMAND_BAR_MODEL_*`), and nothing else of the caller's.
   It asks each question `--tries` times, one run after another, and writes one line per run to

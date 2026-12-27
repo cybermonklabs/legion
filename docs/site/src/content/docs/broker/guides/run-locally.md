@@ -572,7 +572,7 @@ and its token keeps the person, the session and the project `EXAMPLE`, carries t
 `read-named` and holds `read`. It may add a cut, `as_of=<an RFC 3339 time>`, no later than the
 trade. Such a token writes nothing.
 
-The [HTTP API reference](/legion/dispatch/reference/api/#the-scopes-a-route-or-field-value-needs) says which routes serve a read-only token, how one that carries a cut reads, and how the other routes refuse it.
+The [HTTP API reference](/legion/dispatch/reference/api/#the-scopes-a-route-or-field-value-needs) says by what rule a route serves a read-only token, how one that carries a cut reads, and how the other routes refuse it.
 `packages/dispatch/e2e/read-token-live.ts` shows some of these against this stack.
 Leave the stack running.
 `bun run dispatch:local` runs until Ctrl-C, so it takes a shell of its own: open a new one and

@@ -6,7 +6,7 @@ title: Search
 Remove ask blocks before `search_text` breaks underscore runs: removing them afterward can join runs that PostgreSQL rescans from each letter.
 Outside quoted phrases, PostgreSQL reads `or` between two terms as an operator in any letter case; Dispatch reserves that reading for uppercase `OR` so prose questions do not become disjunctions.
 A bare word with a colon inside it is quoted before `websearch_to_tsquery` reads it so that the colon does not split it, and a word that starts with `--` so that its dashes do not become an operator.
-PostgreSQL's query parser holds at most 32 pending operators, so a query with more than about 30 dashes before one word is refused.
+PostgreSQL's query parser holds at most 32 pending operators, so a query with more than about 30 dashes that stand apart from the next word is refused.
 A condition that no text meets can leave an operator query with no match, although pasted bullets and flags often write one by accident, so a search of the present that finds nothing visible retries its ranking words, where it has any, without the conditions.
 Do not rely on broadening to search a single-dash flag: the retry ranks by the excluded word only where the query also writes its stem without the dash.
 The separate `/api/v1/search/results` path makes a build older than that route refuse a search narrowed by more than `project` rather than silently return unnarrowed results during a rolling release; a build that serves the route but predates the `kind` filter still drops `kind`.
@@ -101,7 +101,7 @@ Block windows give a passage late in a long document its own vector rather than 
 Before the active identity's repair drops another identity's vectors of text that is not blank, or retries its dead rows of such text that has not changed, the configured embedder must answer successfully, through the queue or a canary.
 Otherwise a bad deployment name or credential could remove the only available vectors.
 Embedding repair keeps checking for other identities because a process with the earlier configuration can keep embedding during a roll, and the scan does not select its completed vectors.
-It also keeps recording issues' inputs, because until a run records an issue's new ones, each later change of its embeddings row builds and hashes its text.
+It also keeps recording issues' inputs, because until a run records an issue's new ones, later changes of its embeddings row can build and hash its text.
 The source that the repair records for an issue can falsely match after an in-place spec edit only if its row version wraps back to the recorded `xmin` while the title and content hash stay unchanged.
 Checking the recorded inputs of 335 issues with nothing to repair took about 5 ms on a test database, against 150 ms to hash every issue's text.
 An issue written with its embedding triggers disabled keeps its old embedding text until a title or spec write, or until a whole repair pass: one runs when a process with an embedder starts, and again after a failed one.
@@ -151,7 +151,7 @@ Without a filter, and with words to rank by, it leaves out deleted posts by an a
 
 The scoped count and the condition-word function use a higher `work_mem` budget because a lossy bitmap must recheck query words on heap rows: 0.72 s at 4 MB against 86 ms at 16 MB to count 50,001 rows, and 1.56 to 2.36 s against 0.17 to 0.31 s for eight scoped counts.
 The measured scoped counts do not improve at 32 or 64 MB over 16 MB; 8 MB is unmeasured.
-Measurements of 16 searches that name a project, at 4 and 16 MB, return the same pages, in the same order and time, so they do not justify raising the meaning statements' budget.
+Measurements of the meaning statements of 16 searches that name a project, at 4 and 16 MB, return the same pages, in the same order and time, so they do not justify raising the meaning statements' budget.
 Measure an all-project count that is filtered, or whose reader sees few projects, before extending that higher budget to it.
 An unfiltered count for a reader of most projects reaches its cap early when its words are common and no condition narrows it, so it needs no higher budget.
 The count runs after the BM25 read ends, so that one read transaction holds one of the two large bitmaps at a time.
@@ -206,7 +206,7 @@ Use search records for query text and fallback diagnosis because the access log 
 In a record that a build from before the BM25 ranking stored, `broadened` marks a second search over the question's rarest words, whose steps are `rarest_words` and `broadened_statement`.
 The `fallback_reason` `embed_timeout` also marks a search that ended its embedding to keep `searchEmbedWaitReserve` for the page statement.
 `embed_cancelled` is the search's own end, as when a person types on or an answer run's deadline passes.
-A search that found every meaning slot held has no `fallback_reason`; its `shape` is `keyword-busy`.
+A search whose wait for a meaning slot ran out has no `fallback_reason`; its `shape` is `keyword-busy`.
 Replace invalid UTF-8 and NUL in recorded text because PostgreSQL text cannot store them.
 Keep result text out of the record and bound its query text so a record stays within its storage budget.
 When paging search records to a window's end, keep that end at least the search's duration plus `searchRecordStoreTimeout` before the read, because records are inserted after answers.
@@ -217,7 +217,7 @@ Retry an opened-hit report that arrived before its search record under a new key
 
 `ts_headline` leaves out a token longer than 2,047 bytes on PostgreSQL 18.7 and one of 2,047 bytes or more on 18.6, so a tag of exactly 2,047 bytes is a space on 18.7 and left out on 18.6, and Dispatch reads both.
 PostgreSQL can treat dotted names and paths as whole tokens and leave their parts unmarked.
-The second-headline gate checks a stem's final `i` as `y` too because English stemming writes a final `y` as `i`.
+The second-headline gate checks a stem's final `i` as `y` too because English stemming can write a final `y` as `i`.
 Compute the parts headline after pagination because an earlier lateral relation adds join-planning work to every search.
 A database locale that reads tag characters differently can prevent source placement, so a snippet can retain `ts_headline`'s representation of those tags.
 

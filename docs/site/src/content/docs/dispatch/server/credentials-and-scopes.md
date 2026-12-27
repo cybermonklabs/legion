@@ -12,7 +12,7 @@ The broker's proxy signs the public origin also where it sends the request to `B
 A socket's repeated credential check cannot replay the upgrade's single-use proof.
 That check spends none of the source address's introspection bucket, so a stranger who empties a shared proxy's bucket cannot close open sockets.
 A session named only in a request body is not proof of its author, so take the session of a broker-token write from the credential.
-Every actor that such a write records carries `proven: true`, while a session that a body names under any other credential carries no `proven`.
+The session that the credential proves carries `proven: true`, while a session that a body names under any other credential carries no `proven`.
 
 Do not copy a sign-in's file unless you intend to give its holder that sign-in's authority.
 On a broker that serves no approve capability, Dispatch refuses a process holding the file each route that creates or approves a credential, since such a credential would outlive the sign-in's revoke.
@@ -53,7 +53,7 @@ The person whose token, sign-in or login it is has to send each of the first thr
   For one narrowed from a GitHub workflow's, take the workflow's entry out of `BROKER_EXCHANGE_WORKFLOWS`.
   For one narrowed from a Google machine's, or from a pane session of that machine, take the machine's account out of `BROKER_VM_SERVICES`, since the broker mints a token for every account that setting lists, whether or not `BROKER_VM_EXCHANGE_ACCOUNTS` names it.
   Take that account out of `BROKER_VM_EXCHANGE_ACCOUNTS`, `BROKER_VM_EXCHANGE_JOB_ACCOUNTS`, `BROKER_VM_PROJECTS` and `BROKER_VM_INSTANCES` too, wherever they name it, and out of `BROKER_EXCHANGE_INTROSPECTORS` where that setting binds its tokens: the broker does not start when one of them still does so for an account `BROKER_VM_SERVICES` or the exchange entries do not list.
-  Taking the account out also refuses, from their next call until the account is listed again, the launcher credential of every machine of that account and of every person's sign-in that the machine's identity made; a device-grant login and a `dispatch login` sign-in there keep trading until they expire or someone revokes them, and already-issued access tokens stay valid until they expire (at most `BROKER_ACCESS_TOKEN_SECONDS`).
+  Taking the account out also refuses, from their next call until the account is listed again, the launcher credential of every machine of that account and of every person's sign-in that the machine's identity made; it ends no device-grant login and no `dispatch login` sign-in there, and already-issued access tokens stay valid until they expire (at most `BROKER_ACCESS_TOKEN_SECONDS`).
   Where it is the last account of its service, and `BROKER_SERVICES` names no other, the broker no longer knows that service: it serves no secret that the service owns, it refuses to everybody each secret whose `requesters` tag names the service, and it does not start while a profile in `BROKER_PROFILES_FILE` lists the service as a requester or `BROKER_RESTRICTED_POD_SERVICES` names it.
   Where it is the last account `BROKER_VM_SERVICES` lists, take out `BROKER_SIGNIN_DEVICE_AUDIENCE` too, and `BROKER_GOOGLE_OIDC_AUDIENCE` unless a `google:` entry of `BROKER_API_ACCOUNTS` or a `google:` edge listener of `BROKER_NATS_SERVICES` still needs it, or the broker does not start (`config.Load`).
   Wait for the issued tokens to expire: removing an identity's exchange entry prevents new trades but does not revoke tokens already issued.
@@ -83,7 +83,7 @@ An agent token is not a substitute, whatever scopes it holds; see the current-si
 
 ## Project scope
 
-A write whose target resolves to no project, or to nothing, is refused.
+A write by a credential that names one project, whose target resolves to no project, or to nothing, is refused.
 The project check gives a missing target and an out-of-list private target one refusal, so the refusal itself does not disclose that private object.
 Check the body's project, parent and dependency targets before resolving an imported issue or running a near-copy check, so a rejected private target neither exposes an existing issue nor leaves a check record.
 The check also comes before a `PATCH` settles the documents of an issue that it closes, so a key that does not exist and a private key get one answer whatever else the body holds.

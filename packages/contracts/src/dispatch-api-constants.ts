@@ -9,8 +9,8 @@
  * read at a past time and the bounds of a spec check's observed text) and
  * `BROKER_REQUEST_REASON_MAX` in `dispatch-api-core.ts`.
  *
- * Why they are a module of their own rather than beside the schemas of their area. The area
- * modules `dispatch-api.ts` re-exports build zod schemas, and a bundler can keep them with the
+ * Why they are a module of their own rather than beside the schemas of their area. Most area
+ * modules that `dispatch-api.ts` re-exports build zod schemas, and a bundler can keep them with the
  * module of a value that is used. A reader who only needs a header's name would therefore be given
  * zod as well,
  * on a page that validates nothing. A constant a reader needs must not drag a schema builder into
@@ -226,7 +226,8 @@ export const MARKDOWN_DOCUMENT_TOO_LARGE = `a markdown document is at most ${MAR
  * `contracts.TextRefusalHeader`. `dispatch artifact` asks for a new document's refusals only where
  * the call makes a new document, so it reads an answer carrying the header as the call's own
  * refusal, and any other failure of the round trip as no answer at all, so a check of the text
- * Dispatch adds to that upload, at any status, reaches the call and its dry run with no change to
+ * Dispatch adds to that upload, at any status but `404` and `405`, reaches the call and its dry run
+ * with no change to
  * the client.
  */
 export const TEXT_REFUSAL_HEADER = "Dispatch-Text-Refusal";
@@ -390,9 +391,10 @@ export const INBOX_DISMISS_ROW_PREFIXES = { reply: "reply:", agent: "agent:" } a
  * The closed list of targeted-delivery modes a session can advertise as
  * capabilities on the Envoy listener (`/v1/interests/subscribe`) and that
  * Dispatch can request for a message. `MessageDeliveryMode`, the delivery event payload schema and
- * the envoy-client targeted-frame schema derive from this constant. The listener (`isDeliveryMode`),
+ * the targeted-frame schema derive from this constant. The listener (`isDeliveryMode`),
  * the Dispatch server (`validDelivery`), the tool schema (`dispatch-tools.ts`), the
- * dashboard's API client (`client.ts`) and three CHECK constraints of Dispatch's database spell the set by hand, so a new mode changes them too.
+ * dashboard's API client (`client.ts`) and three CHECK constraints of Dispatch's database spell the
+ * set by hand, so a new mode changes them too.
  */
 export const DELIVERY_CAPABILITIES = ["aside", "btw", "steer"] as const;
 
@@ -524,10 +526,11 @@ export const IDEMPOTENCY_KEY_COMMITTED = "KEY_COMMITTED";
 export const IDEMPOTENCY_ANSWER_NOT_KEPT = "ANSWER_NOT_KEPT";
 
 /**
- * The request header a page puts on every write it makes (`POST`, `PATCH`, `PUT`, `DELETE`): the
+ * The request header a page puts on every `/api` write it makes (`POST`, `PATCH`, `PUT`, `DELETE`): the
  * login of the person who pressed it. Dispatch answers `409 DISPATCH_LOGIN_CHANGED` before
  * anything runs, its key untouched, when the request's caller is another person or no person at
- * all, so a write one person pressed never runs under another's session - another tab signs in
+ * all, so such a write that one person pressed never runs under another's session - another tab signs
+ * in
  * in place, and this tab's retry goes out on the new cookie before it learns of it. A caller that
  * resolves to nobody (a lapsed cookie) is answered by the `401` written further in: the keyed
  * layer's for a keyed write, the handler's for any other. A write without the header (the
@@ -620,7 +623,7 @@ export const IDEMPOTENCY_KEY_TTL_MS = 24 * 60 * 60 * 1000;
  *
  * - The notification stream stores such a frame under a MsgId of its dedupe key and topic, so it
  *   keeps one copy and answers the repeat as a duplicate, which the attempt records as
- *   `duplicate`. Every session is reached from that stored copy — by the relay of its own consumer
+ *   `duplicate`. Every live session is reached from that stored copy — by the relay of its own consumer
  *   — so the stream's check sits between
  *   the bus and each of them.
  * - Each host hands its agent at most one frame per such key inside this window, through
@@ -652,7 +655,8 @@ export const IDEMPOTENCY_KEY_TTL_MS = 24 * 60 * 60 * 1000;
  *
  * Past the window neither remembers the key, and a same-mode retry is a second delivery. A repeat
  * under a key of the caller's own form is recognised by the stream alone, so after this window it
- * is stored and delivered again. The dashboard makes the promise only inside the window, and names
+ * is stored and delivered again. The dashboard makes the promise only inside the window, counted
+ * from the latest attempt, and names
  * the restart (`packages/dispatch/web/src/features/conversation/delivery.ts`).
  * `scripts/gen-go.ts` emits this as `contracts.DeliveryDuplicateWindow`, which `bus/stream.go`
  * uses for both the stream's duplicate window and its retention.
@@ -781,7 +785,7 @@ export const SEARCH_BROADENED_NOTICE =
   "No item met the phrase, -word or OR as written, so those conditions were dropped.";
 
 /** The members `GET /api/v1/search` carried before `GET /api/v1/search/results` was added.
- *  `session` is among them because every build's search takes it, so a request carrying it is one
+ *  `session` is among them because every build's search accepts it, so a request carrying it is one
  *  an older build
  *  serves correctly and must not be sent to a path that build refuses. */
 export const SEARCH_MEMBERS_EVERY_BUILD_READS = [
@@ -840,7 +844,8 @@ export const DISPATCH_READ_ONLY_TOKEN = "READ_ONLY_TOKEN";
  * mints for a person's approve grant and spends through Cipher's proxy, of the OAuth scope
  * `approve` alone - to a route outside both the approve list (the routes whose declaration
  * states `ApproveOnly` and their `/api/v2` successors) and the caller-introspection routes,
- * and for its answer of an ask that is not an approval request. The route ran nothing, and the
+ * and for a body that the listed route does not take from it, such as an answer of an ask that is not
+ * an approval request. The route ran nothing, and the
  * request wrote only the record of the token's use: its spent DPoP proof and, where the Dispatch
  * process holds no memory of the tie, its session's tie to the token's person (on the first
  * request of its session in the process, when the token names another person than the one the
@@ -867,7 +872,7 @@ export const DISPATCH_DELEGATION_ONLY_TOKEN = "DELEGATION_ONLY_TOKEN";
  * whatever `as_of` the request sends. `GET /api/v1/whoami` and `GET /api/v2/me` name the cut;
  * caller-introspection routes, currently `GET /api/v2/openapi`, answer with no cut. Of the
  * `/api/v2` routes, `GET /api/v2/me/inbox` alone answers `as_of`. Dispatch refuses the request
- * before the handler runs and names the cut
+ * and names the cut
  * rather than answering with the present. Outside the read class and the caller-introspection
  * routes, it refuses the same token with `DISPATCH_READ_ONLY_TOKEN`, except on `GET /ws/live` and
  * `GET /ws/doc/{room}` as above.
@@ -913,7 +918,8 @@ export const DOCUMENT_NEWER_CONTENT_CLOSE_REASON = "DOC_NEWER_CONTENT";
  * The close waits at most a second for the frame in flight, so a slow peer can read an abnormal
  * close (1006) instead.
  * Hocuspocus reconnects on this code to have the page's admission judged again.
- * Use it for an earlier page after document deletion because that page destroys its editor on
+ * Use it on an earlier page's open socket after document deletion because that page destroys its
+ * editor on
  * DOCUMENT_DELETED_CLOSE_CODE and may still hold unsaved typing.
  */
 export const DOCUMENT_ADMISSION_REVOKED_CLOSE_CODE = 4412;
@@ -933,8 +939,8 @@ export const ID_AMBIGUOUS = "ID_AMBIGUOUS";
 
 /** The close code Dispatch ends a live socket with once the socket reaches its age, a random point
  *  in [LIVE_SOCKET_MIN_AGE_MS, LIVE_SOCKET_MAX_AGE_MS), once the Identity-Aware Proxy assertion
- *  its upgrade carried expires (`DISPATCH_IDENTITY=iap`), or once a broker-issued token's check
- *  has no answer from the broker one check past the verifier's kept answer. It is in the private
+ *  its upgrade carried expires (`DISPATCH_IDENTITY=iap`), or once the check of its credential runs
+ *  past its bound or has only a stale answer. It is in the private
  *  4000-4999 range, apart from the 4000 a page closes a silent socket with: the page reopens at
  *  once and resumes every subscription, showing no pill and refreshing nothing. */
 export const LIVE_SOCKET_MAX_AGE_CLOSE = 4001;

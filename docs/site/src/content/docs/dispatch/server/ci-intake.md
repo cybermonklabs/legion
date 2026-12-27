@@ -12,7 +12,7 @@ Undecodable or poison messages are parked with their payload and error and are n
 Each batch the intake applies, and each batch of parked rows a later build replays, marks owed the check states of every issue that holds an open pull request at a head whose served facts the batch changed, in the batch's own transaction (`check_states_owe_commit`, through `cievents.MarkOwed`).
 So the check states settler reads that head's record again once the batch commits, and reads it committed;
 a batch that changes nothing a reader serves marks nothing.
-Four writes of Dispatch's own change what every open head reads with no fact of a head, and each marks every issue that holds an open pull request owed in its own transaction (`cievents.MarkOpenHeadsOwed`):
+Four writes of Dispatch's own need every open head read again with no fact of a head, and each marks every issue that holds an open pull request owed in its own transaction (`cievents.MarkOpenHeadsOwed`):
 a lane control that applies, since an activation or a suspension decides whether any head reads whole;
 `ci-lane serve` and `ci-lane legacy`, since they decide which record the readers use;
 a gap row the intake's watch inserts or extends, or one `envoy-dispatch ci-purge` writes, since a status from before the latest gap's end reads `status_before_lane_gap`;
@@ -59,7 +59,7 @@ A changed creation time of `dispatch-ci` records a gap because copies could have
 The intake checks for gaps at each bind and after each fetch.
 It compares the stored age of the oldest uncommitted CI message against the stream's maximum age, then advances that stored time to the oldest message still pending, or the server's time when the consumer is quiet.
 A gap is a row of `ci_event_gaps`.
-The intake closes a row it wrote for a lost prefix only at a quiet check that finds that the applied position has passed that prefix.
+The intake closes a row it wrote for a lost prefix only at a quiet check that finds that the applied position has passed that prefix, or that the stream was re-created.
 `envoy_dispatch_ci_intake_gap_messages_total` adds 1 for each row, at the first check after the row is written, whoever wrote it:
 the intake, `envoy-dispatch ci-purge`, or an operator.
 A changed consumer creation time or a re-created stream that extends an open row adds 1 again; an oldest-uncommitted finding that extends one adds nothing.

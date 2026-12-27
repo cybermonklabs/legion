@@ -151,7 +151,7 @@ Postgres can go on refusing a write that repeats a key through that INVALID inde
 
 **A migration must leave the release before it able to read and write the schema.**
 The app Deployment in `envoy-infra:gcp:Dispatch` rolls above one replica (`minDispatchReplicas` in `infra/gcp/dispatch.go`) unless `replaceUnderHold` selects `Recreate` in `infra/gcp/dispatch_kube.go`.
-During a roll the new build's migrations run, in `envoy-dispatch migrate` before the rollout or at the new build's boot with `DISPATCH_MIGRATE_STEP` off, while the previous build is still serving, and the previous build's queries also run against the new schema if that build is restarted for a compatible rollback.
+During a roll the new build's required migrations run, in `envoy-dispatch migrate` before the rollout or at the new build's boot with `DISPATCH_MIGRATE_STEP` off, while the previous build is still serving, and the previous build's queries also run against the new schema if that build is restarted for a compatible rollback.
 Make a schema change in two releases: the expanding migration adds with a default or a backfill, and its release writes both shapes.
 In the same release as the code that depends on a migration, only add: a table, index, trigger, nullable or defaulted column, or a constraint declared `NOT VALID`.
 Do not then drop or rename a table or column, change a column type in place, or tighten a constraint that a running build can violate.
@@ -271,7 +271,7 @@ Keep `client_connection_check_interval = 0` and `client_min_messages = error` on
 A concurrent build's SHARE UPDATE EXCLUSIVE lock permits ordinary reads and writes but delays vacuum, `ANALYZE`, other builds and conflicting DDL.
 
 A bm25 index keeps the `text_config` literal it was built with, so a change to `search_items_bm25_config()` reaches an index only when the builder builds it again.
-After changing the parser, configuration or dictionaries, drop each BM25 index, and the builder builds it again.
+After changing the parser, configuration or dictionaries, drop each BM25 index, then restart a server: the builder builds it again at a server's start.
 
 **BM25 word counts.**
 The counts in `search_items_bm25_terms` live in a table of their own because pg_textsearch keeps an old row version in its bm25 indexes' document count, total length and term frequencies: writing them into `search_items` would rewrite every long row, and move the scores and the ranks of the read.
@@ -326,7 +326,7 @@ The release that drops it deploys in this order:
 
 A rollback to a build that needs the retired graph requires rebuilding it first.
 First replace all retiring processes with a build that neither reads nor retires it, because a starting or retrying retirement worker can drop a rebuilt graph.
-Then drop whatever stands under the graph's name, valid or not, and build it again concurrently: an HNSW walk over a graph that had no index cleanup fails, and the catalog does not show it.
+Then drop whatever stands under the graph's name, valid or not, and build it again concurrently: an HNSW walk over a graph that went long without index cleanup can fail, and the catalog does not show it.
 Start the earlier reader only after `pg_index` reports the graph valid, ready and live.
 Drop the old graph before rebuilding it because `CREATE INDEX … IF NOT EXISTS` does not repair an INVALID leftover.
 
@@ -445,7 +445,7 @@ Write vectors at READ COMMITTED, because a fixed snapshot can miss a copy that t
 
 Queue an owner repair for every owner that an attach moves, because a delete planned before the attach can miss the moved copy.
 Queue one for every owner that changes project too, because the delete and clear triggers read only the owner's project and the project that the row names.
-Keep `force_custom_plan` on the sync and the statement-level triggers of `meaning_vectors`, because a generic plan locks every partition before it prunes them.
+Keep `force_custom_plan` on the sync and the delete and clear triggers of `embeddings`, because a generic plan locks every partition before it prunes them.
 PostgreSQL allows no column list on a trigger with transition tables, so the clear trigger runs after every update of `embeddings` and must return at once when no vector was cleared.
 
 The owner repair relies on the convention that the Dispatch login writes vectors; an operator's manual vector insert under another login is not waited for.

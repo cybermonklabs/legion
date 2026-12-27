@@ -20,7 +20,7 @@ Before enabling a repository in `DISPATCH_MERGE_WINDOW_REPOS`:
 
 Before a ruleset requires `merge-window`, read what a complete read costs in the `dispatch: merge window reconcile pass` line of a repository's first pass.
 Its queries, points and time are totals over every repository of the pass; the `dispatch: merge window repository read` line gives the `wall` time of that repository alone.
-In their `requests` field, an empty `installation` means that the client did not know it, and `answer` 0 that no HTTP response came.
+In the pass line's `requests` field, an empty `installation` means that the client did not know it, and `answer` 0 that no HTTP response came.
 The Envoy App's manifest (`scripts/github-apps/envoy.json`) subscribes to no `repository_ruleset` event, so each repair pass must read the default branch's rules, or the window judges a newly required check by the old ones.
 
 GitHub's push time has whole seconds, so a force push, or a push that creates or deletes the branch, still invalidates the branch's saved file lists when it has the same time as the last recorded push: it can be a replay, or a return to an earlier tip.
@@ -35,7 +35,7 @@ So before you return to one, switch the window off:
 
 1. Lift each rule that requires `merge-window` or `merge-bot`: with both off no new head gets either check, and a rule that still requires one blocks it.
 2. Take each merge bot from `land` to `drain`, and wait until nothing of it is in flight ([Merge bot](/legion/dispatch/merge-bot/#configuration)).
-3. Empty `DISPATCH_MERGE_WINDOW_CI_GATE` alone, and wait until the window has removed its `merge-window:held` labels, since CI tests nothing on a pull request that holds one.
+3. Empty `DISPATCH_MERGE_WINDOW_CI_GATE` alone, and wait until the window has removed its `merge-window:held` labels.
 4. Empty `DISPATCH_MERGE_WINDOW_REPOS` and unset the approval-check, queue-cap and merge-bot settings, which Dispatch refuses at startup while the window serves no repository.
 
 Set them again only with a build that heeds invalidations.
@@ -61,7 +61,7 @@ One measurement found 87 of 100 open pull requests `UNKNOWN` 12 seconds after a 
 A first delivery lowers the delivery durable's `NumPending` by one, and a newly stored message raises it.
 A larger fall between two first deliveries therefore usually means that messages left the stream undelivered, by a purge, an expiry or a loss.
 A purge while no intake runs, or one that as many new messages mask, shows no such fall.
-A lost event that leaves no other evidence can therefore keep a pull request's state wrong until the next complete read that succeeds and reads it, which is due at the latest `windowColdReadAge` after the last one.
+A lost event that leaves no other evidence can therefore keep a pull request's state wrong until a complete read succeeds and reads it; the next complete read is due at the latest `windowColdReadAge` after the last one.
 A webhook delivery that GitHub records as failed may still have reached the stream, since a publish can be stored and lose its acknowledgement.
 Dispatch's [webhook redelivery sweep](/legion/dispatch/server/webhook-redelivery/) has GitHub send it again while GitHub still keeps it.
 

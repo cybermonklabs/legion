@@ -21,7 +21,7 @@ See [CI intake](/legion/dispatch/server/ci-intake/) for records built from event
 
 - A limit on the App's shared GitHub budget (`github_rate_limits`) that is in force when the pass starts ends it before its first request.
   A limit in force before a page of a listing or a read of a run, or one GitHub answers with, ends the pass at that listing or that run, and the runs it did not reach are the next pass's.
-  The pass waits `delivery.CIResultsRequestPace` (500ms) before each page of a listing and each read of a run; the requests of one read follow each other with no wait.
+  The pass waits `delivery.CIResultsRequestPace` (500ms) before each page of a listing and each read of a run; the requests of one read follow each other with no such wait.
 
 - Its calls to GitHub count under the caller kind `ci_results_repair` in the [GitHub rate reading](/legion/dispatch/running-dispatch/#github-rate-reading).
   A listing or a read that fails, the hourly App check's findings (below) and a limit that ended the pass are noted on the delivery reconcile's attempt at reading GitHub, which `/healthz` reports as `delivery_reconcile` ([GitHub reads](/legion/dispatch/running-dispatch/#github-reads)).
@@ -70,7 +70,7 @@ See [CI intake](/legion/dispatch/server/ci-intake/) for records built from event
 - At most once an hour (`delivery.AppCheckInterval`) a pass compares the repositories projects default to with the repositories the App's installations cover, reading the installation list and each installation's repositories from the client's cache where it is fresh.
   It names those the App is on nowhere in one WARN, `dispatch: CI-results repair skipped a repository it holds no token for`, with `repositories_without_app` and `count`.
 
-- GitHub sends Dispatch no event of such a repository and mints no token for it, so no pull request of it becomes a row, no CI-results run of it is read, and nothing else says so; a person mends it by installing the App or changing the default.
+- GitHub sends Dispatch no event of such a repository and mints no token for it, so no CI-results run of it is read; a person mends it by installing the App or changing the default.
 
 - A repository only an issue names is left out: it is any `owner/name` a person or an agent wrote, and one the App is not on refuses that issue no work.
 

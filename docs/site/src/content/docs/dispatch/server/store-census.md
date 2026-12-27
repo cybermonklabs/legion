@@ -13,10 +13,10 @@ For `copied_from`, `moved_to` and `removed_by`, the relation census reads source
 Projected node kinds are compared by their current facts, not raw tuple totals: sentinel writes can repeat one fact without changing a read, and a missing relation can hide a link even while its node still exists.
 
 The dangling-citation count excludes citations unrelated to the restore or a recorded move: prose `#b-` links are unvalidated and deleted blocks can remain unresolved on a healthy store.
-Neither `dangling_citations` nor `collisions` refuses the census, and `returning=` is above 0 before the restore by design.
+Neither `dangling_citations` nor `collisions` refuses the census, and `returning=` can be above 0 before the restore by design.
 Do not widen that count and continue to require the moved set to be zero.
 For a project finding, run the cure printed on its line rather than assuming the backfill repairs every class.
-An `orphaned` line prints none: the block-index tick clears it where its issue still stands.
+An `orphaned` line prints none: the block-index tick clears a document's where its issue still stands, and nothing clears another kind's.
 A `differs` finding needs a person to compare the row and node: a node's project cannot move.
 A row with an empty or whitespace-containing party has no command cure because the store refuses that party.
 

@@ -138,9 +138,10 @@ with the message id, and takes the frame: a throw out of the renderer would fail
 of it. A payload that is text already is never held to the bound; its frame bounds it.
 
 Malformed input is safe: a non-JSON frame becomes a TOON block naming its topic and an
-`unrecognised` parse failure.  Dispatch envelopes
+`unrecognised` parse failure. Dispatch envelopes
 (`source: "dispatch"`) render through the same TOON path as every other source, nesting the
-parsed event under `dispatch` as a block. Its `owner` is the issue key, else `PROJECT / slug` from a
+parsed event under `dispatch` as a block, but for a `subscription.removed` or follower event, which is
+one plain sentence or, where it names another session, nothing. The block's `owner` is the issue key, else `PROJECT / slug` from a
 document topic, else the artifact id; an event with none of those, as a direct message, has no
 `owner`. The block has `type`, `actor`, and `relation` where the card says why it reached the
 session, and in place of `payload` a compact record where the card has one (an ask's `question`,
@@ -158,13 +159,12 @@ set form, which names no check, keeps it. A field whose value is the fact even w
 written: each field an update's `changed` names, a present `suggestion`, and a present `forced`.
 A session actor's `origin` keeps only its `session_title`, and an event on no issue and no
 document, as a direct message is, prints no `owner`. A payload whose shape disagrees with its
-event type's schema keeps its raw parsed fields under `dispatch.payload`, under the same rules,
-never dropped or reduced to prose. A frame from which `readDispatchPayload` reads no event shows no `dispatch` block, and marks `unrecognised: payload`. A dispatch envelope with no payload at
+event type's schema keeps its raw parsed fields under `dispatch.payload`, under the same rules. A frame from which `readDispatchPayload` reads no event shows no `dispatch` block, and marks `unrecognised: payload`. A dispatch envelope with no payload at
 all falls back to the same `summary` field every other source gets and marks `unrecognised:
 payload`. On a `notifications.dispatch.*` topic, which carries every event of its owner, the
-renderer skips the events Dispatch marks `quiet` before a host can steer or record them in its inbox, as well as, on any topic, events authored by the reader's own session. A Legion controller's renderer skips none of
+renderer skips the events Dispatch marks `quiet` before a host can steer or record them in its inbox, as well as, on any topic, events whose actor is the reader's own session. A Legion controller's renderer skips none of
 them. It does not skip on `notify`,
-which answers whether to wake the owner's route and is false for every event an agent wrote but a `child.*` one: a
+which answers whether to wake the owner's route and is false for every event whose actor is an agent but a `child.*` one: a
 session that subscribed to an issue's topic subscribed for exactly that activity. A frame with no
 `quiet` was published before Dispatch stated it and is judged by `notify`, so a frame from the 72
 hours the stream still holds shows no receipts.
@@ -518,7 +518,7 @@ the server's record and the client's sentence together. They share `test/dispatc
 `docEditOps` (one edit of the operations a row names) and `read`, `runAs` (one run of the CLI as
 the session a row names, with its exit status and both streams), `holdRoles` (an issue's role holders, published through `PUT /api/v1/issues/{key}/role-holders`), the person's and the machine's writes,
 and the issue and document a row writes about; each file keeps the constants and the sentences
-that are its own. The CLI `dispatch-cli-live.ts` runs is this checkout's entry `bin/dispatch.ts`, or the executable whose absolute path `DISPATCH_CLI_ENTRY` names, such as a wrapper that runs another tree's build for a negative control. A test that uses this stack runs only with `LEGION_E2E_DISPATCH_STACK=1`, and it needs `DISPATCH_TEST_DATABASE_URL` and, without `LEGION_ENVOY_STACK_BIN`, `go` on `PATH`; with the variable set it fails rather than
+that are its own. The CLI `dispatch-cli-live.ts` runs is this checkout's entry `bin/dispatch.ts`, or the executable whose absolute path `DISPATCH_CLI_ENTRY` names, such as a wrapper that runs another tree's build for a negative control. A test that uses this stack, but the shared Codex one, runs only with `LEGION_E2E_DISPATCH_STACK=1`, and it needs `DISPATCH_TEST_DATABASE_URL` and, without `LEGION_ENVOY_STACK_BIN`, `go` on `PATH`; with the variable set it fails rather than
 skips. So, to run them here:
 
 ```sh
@@ -1290,8 +1290,8 @@ still pending (each told only once the credential has waited out its share of th
 credential refused for good end the write at once.
 A write presents as one identity.
 Dispatch keys
-a write per login: the person, the service, the CI run of a results token, or the two sessions of a
-delegated token (`requestKeyLogin`), so a repeat
+a write per login: the person, the service, the CI run of a results token, the two sessions of a
+delegated token, or the shared agent token (`requestKeyLogin`), so a repeat
 as another person or as the machine is a new key there and could run the write twice.
 The client's
 pin is stricter than that key on purpose: an identity is the session and the broker variables the
@@ -2401,13 +2401,13 @@ arguments, its dry run's question to Dispatch, and Dispatch's refusals.
 
 `runDispatchCli` (`dispatch-cli.ts`) runs one call per process, or for `dispatch proxy` one proxy
 for the life of its command. The rest of this paragraph is not about `dispatch login` (above),
-which reads no host, no session and no envoy.json, or `dispatch envoy-credential` (Command specs, below). The host plugin sets `DISPATCH_HOST` (`omp`, `claude` or `codex`) and the session's id (`CLAUDE_CODE_SESSION_ID` under Claude Code, where claude-envoy's
+which reads no host, no session and no envoy.json, or `dispatch envoy-credential` (Command specs, below). The host plugin sets `DISPATCH_HOST` (`omp`, `claude` or `codex`), and the command reads the session's id (`CLAUDE_CODE_SESSION_ID` under Claude Code, where claude-envoy's
 QA override `ENVOY_SESSION_ID` wins as it does on the
 session's claim; `CODEX_THREAD_ID` under Codex; `DISPATCH_SESSION_ID` under Oh My Pi); with either missing the command exits 2
-naming it, unless it also runs with no host (above), and an empty variable counts as unset.
+naming it, unless both are missing and it also runs with no host (above), and an empty variable counts as unset.
 `DISPATCH_SESSION_TITLE`, or the session
 directory's `title` file, names the session on what it writes. It resolves Dispatch from the
-envoy.json its session's plugin chose (above): with Dispatch off it prints `dispatch: <notice>` for
+envoy.json its session's plugin chose (above): with Dispatch off, a call that is no local dry run prints `dispatch: <notice>` for
 nothing configuring it or a file turning it off, and `dispatch: dispatch config: <error>` for what
 could not be read or used, each exiting 2. `DISPATCH_HOST` unset with `CLAUDE_CODE_CHILD_SESSION=1` is host `claude`, unless the shell is Codex's (`commandHost`);
 with `CODEX_THREAD_ID` alone it is host `codex`. stdout carries what
@@ -2420,8 +2420,8 @@ for a call that writes nothing. It exits 2 on a usage error or on a session or c
 cannot use (above). A usage error
 includes every refusal of the flags or arguments before any request but that of a text Dispatch
 cannot store or of an unreadable `--path` file (exit 1), and a corrupted `state.json`.
-Under Claude Code and Codex the whole output stays under 25,000 characters: the result text is cut to fit,
-the full text written to a file the output names, and the picture lines and follow notice kept.
+Under Claude Code and Codex the output stays under 25,000 characters: the result text is cut to fit,
+and the full text written to a file the output names.
 One exception is a call whose whole output is one JSON object (a call with `--json`,
 `printsJson`): a cut object is no JSON object, so it is printed whole on every host, and the CLI
 prints its own lines on stderr. A `409 PARENT_STATUS_CONFLICT`, whichever command Dispatch refused,
@@ -2450,8 +2450,8 @@ it, in a call of its own.
 When Dispatch took the call but the session's state (a picture, the ledger, the memory) could not
 be written, the result still prints, with one line saying so. `dispatch proxy` is the exception to
 this paragraph's output and exit statuses. It leaves standard output to its command, and it writes each line of its own on standard error, but the answer of `--help` or `--dry-run`. It exits with its command's status: 127 for a command that
-does not exist, 126 for a command that cannot run, 128 plus the signal's number for a command that
-a signal ended, and 2 when it refuses its own arguments or cannot start.
+does not exist, 126 for a command that cannot run, 128 plus the signal's number for a command that a
+signal ended or kept from starting, and 2 when it refuses its own arguments or cannot start.
 
 A CI job records its result of a check of the spec files with `dispatch result --project`, the
 one call that is no session's, run under `agent-secrets result-grant`, which gives it the airlock's
@@ -2763,12 +2763,10 @@ import json
 import os
 import socket
 
-
 class ProxyConnection(http.client.HTTPConnection):
     def connect(self):
         self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         self.sock.connect(os.environ["DISPATCH_PROXY_SOCKET"])
-
 
 connection = ProxyConnection("dispatch")
 connection.request("GET", "/api/v1/issues?project=DSP")
@@ -3011,7 +3009,7 @@ command's refusal says the reason landed.
 The status-change endpoint accepts `include_parent` from older HTTP clients but ignores it.
 Reopening an issue moves its closed ancestors in listed projects to `in_progress` without that field.
 `--include-children` with `--status done` closes the open issues under the issue together with
-it, where the credential may close each of them. A Dispatch from before that refuses it to a
+it, where the credential may close each of them and their checks allow it. A Dispatch from before that refuses it to a
 token (`403 BROWSER_SIGN_IN_REQUIRED`) and refuses its dry run the same way, so the command exits
 1 and posts no reason. The answer names each issue
 the call changed with its status after the call, so the command reads before it writes: the
@@ -3055,7 +3053,7 @@ live document's `ask` blocks (`GET /api/v1/artifacts/{id}/blocks`), then that ve
 and the owner's asks (the issue's for an issue document, since the artifact route refuses those),
 and judges each block by the state of its ask: an answer or a resolution closes the ask at
 once but reaches a version only when the document settles or the next edit is written. A block the
-version does not hold yet, or one with no ask yet and no settled source, counts as open.  The refusal names each block and its ask and
+version does not hold yet, or one with no ask yet and no settled source, counts as open. The refusal names each block and its ask and
 tells the agent to ask the human to answer or waive it. A document already approved at its latest
 version skips the reads and gets the server's answer. `dispatch doc-edit` refuses, before it sends
 anything, a `delete` or `retype` by block id that would take an `ask` block out of the document

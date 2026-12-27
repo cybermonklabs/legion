@@ -3,7 +3,7 @@ title: A large test database
 ---
 ## A large test database
 
-Use an empty, disposable database for the seed: it writes fixed keys, so a second run would fail halfway.
+Use an empty, disposable database for the seed: it writes fixed keys, so it refuses a database that already holds a project or an issue.
 Do not start a server to migrate the measurement database: its text tree fill would end on the empty database and pass over the seeded rows.
 For comparisons across commits, migrate with the build being measured and pass `--no-migrate` to the seed, which writes columns that migration `20261128041128` adds.
 Keep the profile and scale the same for before-and-after measurements: the fixed random seed and base time make the generated corpus comparable.

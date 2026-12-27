@@ -56,7 +56,7 @@ The read holds `ACCESS SHARE` on its table until its transaction ends, so a `TRU
 The keyword spec vector pass leaves an issue version whose spec is a document version without a vector to the next first sweep.
 It cannot compare such a row, and a round over the same issues would otherwise take it again without end.
 A build from before that pass empties the keyword table without deleting the pass's marks, so each first sweep deletes the marks of another cursor token before it takes a row.
-The ERROR line `a keyword version names a spec vector that changed` names the marked rows whose spec vector is gone or changed size since the pass compared them.
+The ERROR line `a keyword version names a spec vector that changed` names the first ten of the marked rows whose spec vector is gone or changed size since the pass compared them, and counts them all.
 
 ## Documents
 

@@ -1237,7 +1237,7 @@ const IdempotencyRunLimit = ${IDEMPOTENCY_RUN_LIMIT_MS} * time.Millisecond
 
 // DispatchAsOfNotServed is the code of the 400 for an as_of that a route cannot answer. A route
 // that holds no history answers only the present, and it refuses every as_of with this code, or
-// with QUERY_KEY_UNKNOWN on /api/v2 where it decodes its query. A route that answers as_of refuses
+// with QUERY_KEY_UNKNOWN where it decodes its query. A route that answers as_of refuses
 // with this code a filter parameter that it cannot evaluate at that time. The message names that
 // parameter. Generated from DISPATCH_AS_OF_NOT_SERVED in packages/contracts so the server's
 // refusal and every client's reading of it cannot drift apart.
@@ -1398,9 +1398,8 @@ const DispatchApproveOnlyToken = ${JSON.stringify(DISPATCH_APPROVE_ONLY_TOKEN)}
 const DispatchDelegationOnlyToken = ${JSON.stringify(DISPATCH_DELEGATION_ONLY_TOKEN)}
 
 // DispatchAsOfTokenNotServed is the code of the 403 for a request by a read-only token that
-// carries a cut (as_of) to a route that does not serve one, which the constant's comment in
-// packages/contracts names. The refused route ran nothing rather than answer with the present.
-
+// carries a cut (as_of) to a read or a socket that does not serve one, which the constant's comment
+// in packages/contracts names. The refused route ran nothing rather than answer with the present.
 // Generated from DISPATCH_AS_OF_TOKEN_NOT_SERVED in packages/contracts so the server's refusal and
 // every client's reading of it cannot drift apart.
 const DispatchAsOfTokenNotServed = ${JSON.stringify(DISPATCH_AS_OF_TOKEN_NOT_SERVED)}

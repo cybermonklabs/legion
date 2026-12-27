@@ -1503,7 +1503,7 @@ takeover pass's or the session relay's copy of that frame takes, and the stream'
 window (72 hours, longer than any takeover record's life) decides which landed first; a mark the
 stream answers as a duplicate is read back at the sequence it names, and counts as the
 first to land where that read fails, so the holder can get the message twice. When the mark landed first,
-no copy of the frame can store, and the send resolves the role again and goes on from that answer. When a copy landed first, the mark comes back a duplicate, the copy is
+no copy of the frame can store, and the send resolves the role again, once, and goes on from that answer. When a copy landed first, the mark comes back a duplicate, the copy is
 already on the kept lane, and the send is answered `200`. When the forward cannot be read back,
 the claim cannot be read, or no mark can be published at all, the send is answered `503` with
 `code: "maybe_stored"` and `Retry-After: 1`. That branch can give the role's holder a second copy
@@ -1764,7 +1764,7 @@ Dispatch's verified principal (`ENVOY_DISPATCH_PRINCIPAL`) and a Legion daemon's
 of minutes from 1 minute to 3 hours for Dispatch and to 1 hour, Envoy's keep, for a daemon
 (`bus.ParseKeepFor`, `bus.KeptRoleWindowMax`, `roleKeepWindow`), on a role publish and on a send
 marked with a role (`listenerwire.PublishRequest.KeepFor`, `listenerwire.SendRequest.KeepFor`,
-`parseKeepFor`).  A keep time makes no publish Dispatch's own: only
+`parseKeepFor`). A keep time makes no publish Dispatch's own: only
 a request whose identity token proves Dispatch's principal carries source `dispatch` with it
 (`publisherSourceRefusal`).
 The route answers `403` naming `keep_for` to every other caller that carries it, with the reason

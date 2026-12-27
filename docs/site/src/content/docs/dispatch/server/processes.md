@@ -27,7 +27,7 @@ A model or thinking switch is the live view's one-line `/model <value>` or `/eff
 It must be a person's own Send or Aside, not one an agent wrote for them, on no issue and no broadcast's copy.
 Dispatch sends that shape with `connected_only` (`isSessionSwitch` in `api/messages.go`, enforced in `api/relay_message_intent.go`), because queuing it would change a stopped session's model at an unknown later time.
 
-- One process publishes the events outbox at a time, and another takes over once its hold lapses.
+- One process publishes the events outbox at a time, and another takes over once its hold lapses or is released.
   An outbox publish can repeat if its holder dies after NATS acknowledges it but before Postgres records it.
   JetStream's message-id deduplication lasts only `DeliveryDuplicateWindow`; it is not an exactly-once guarantee across crashes or ledger loss.
   A role claim's drain can run before an outbox keep reaches the lane; an edge claim starts no drain, so the copy can wait for a later handover while the holder receives newer events.
@@ -174,7 +174,6 @@ The [deployment inputs](https://github.com/cybermonklabs/legion/blob/main/packag
 - The document socket's creation bound keeps a newer page read-only after a rollback where the page can create an element with a higher `since` than any that a live process creates.
   In production, a revoked socket attempts a `4412` (`DOC_ADMISSION_REVOKED`) close, waiting at most one second for the frame in flight; if the close frame cannot be written in that time, the peer receives none and reports `1006`.
   The provider reconnects on either code and syncs again, so that second bounds the close-frame attempt, not how long a slow peer takes to receive queued bytes or finish syncing.
-  The socket then waits for ygo's five-second closing handshake, unless EOF, a transport error or a server shutdown ends the read first.
 
 - **Stored documents: the test of a revoked slow page.**
   Measure the revoke on the server, not by the time a stalled peer finishes draining its TCP receive window: the latter depends on the host's TCP pacing, a few kilobytes for each zero-window probe and about 200 ms between probes on a loaded runner.
@@ -227,9 +226,9 @@ The [deployment inputs](https://github.com/cybermonklabs/legion/blob/main/packag
 
 - **Retiring the owner lock gate.**
   Registration refusal cannot stop a protocol-0 process already serving with a failed heartbeat, so the rollback floor remains required.
-  Stop the processes that migration `20261221082654_owner_lock_gate_retired` names, and boot again after the time its refusal gives; with the migrate step on, run `envoy-dispatch migrate` again instead.
+  Stop the processes that migration `20261221082654_owner_lock_gate_retired` names, and boot again after the time its refusal gives, or an hour after the last of them stopped if that is later; with the migrate step on, run `envoy-dispatch migrate` again instead.
   The guard includes a window after a publish with no recorded departure because an older build can begin owner writes before registering.
-  A protocol-0 image does not: its dashboard publish comes before such writes and stops it.
+  Once the migration has applied, a protocol-0 image cannot: its dashboard publish comes before such writes and is refused.
   Its registry window is the time before a silent process can be pruned plus the hour in which a departed build still counts.
   A passing guard is not proof that an old process ended: it can miss a process cut off for more than about 70 minutes, a slow boot after its publish window, or a process with no retained dashboard row.
   Keep `owner_lock_fleet`, `owner_lock_fleet_read` and `owner_lock_legacy_mark` until a release after the gate-retirement release, because an earlier `owner_lock` call already in flight can resume after the migration and still need them.

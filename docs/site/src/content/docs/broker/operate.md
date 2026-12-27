@@ -1670,7 +1670,7 @@ included, and never a session a request names. No other token the exchange mints
 `BROKER_EXCHANGE_READ_ACCOUNTS=system:serviceaccount:example-ns:example-reader=example-reader=example-reader-session`.
 The token of such an entry, traded with no scope, holds the OAuth scope `read` alone and the project
 scope `none`, names that service and that session, and names no person and no project.
-The [HTTP API reference](/legion/dispatch/reference/api/#the-scopes-a-route-or-field-value-needs) says which routes of Dispatch serve a read-only token and how the others refuse it.
+The [HTTP API reference](/legion/dispatch/reference/api/#the-scopes-a-route-or-field-value-needs) says by what rule a route of Dispatch serves a read-only token and how the others refuse it.
 That token reads every read of Dispatch that needs no OAuth scope, for every project: each
 issue, closed and iceboxed ones included, with its documents, comments and asks, and each project's
 architecture at `GET /api/v2/projects/{key}/architecture` or its deprecated `/api/v1` path. No setting

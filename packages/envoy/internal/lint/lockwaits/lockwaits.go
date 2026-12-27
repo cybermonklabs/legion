@@ -30,7 +30,8 @@ import (
 // on a local, strings.Builder or strings.Join gives, as in api's goingTokenCaller, unless the
 // clause's words are string literals inside an operand of `+` or an argument of a fmt.Sprintf that it
 // folds; an advisory or row lock in a text with no select or perform; an owner_lock call whose mode
-// is no literal; a lock that a SQL comment splits; and a table lock with no mode, where `lock issues`
+// is no literal; some locks that a SQL comment splits; and a table lock with no mode, where `lock
+// issues`
 // reads as English such as `lock owners` does or the name is filled at run time. No pass reports an
 // entry whose whole package is gone, or a helper site's package with no test file of its own. Review
 // holds these.

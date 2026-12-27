@@ -30,7 +30,7 @@ generates a shared bearer, keeps it in the Secret `<hostname>-listener`, and giv
 listener as `ENVOY_API_TOKEN` and to `envoy-dispatch` as `ENVOY_TOKEN`, which Dispatch presents
 only on a read or an unsubscribe after two tries, on each of which the listener answered `401` or
 Dispatch could not present the account token, because its file could not be read, was empty or held
-a token about to expire. The `401` can come in a roll: a
+a token expired or about to expire. The `401` can come in a roll: a
 listener of the release before this one verifies no account token, and the app does not wait for
 the listener's rollout (in the SOCKS5 mode the listener waits for the front door, which the app
 must come back without), so while both roll a new app pod can reach an old listener pod, and such

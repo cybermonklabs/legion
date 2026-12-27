@@ -172,7 +172,7 @@ Dispatch serves a list of addresses.
 `DISPATCH_SERVER_URL` is the first one, the canonical address.
 `DISPATCH_SERVED_ORIGINS` lists the others, comma-separated, such as `https://a.example.test,https://b.example.test`.
 Each entry is an `http` or `https` address with no path, written as a browser writes it: a lowercase scheme and host, and no default port.
-Dispatch compares the `Origin` that a browser sends with an entry as written, so it refuses to start on any other spelling.
+Dispatch compares the `Origin` that a browser sends with an entry as written, so it refuses to start on any other spelling in `DISPATCH_SERVED_ORIGINS`.
 
 Dispatch picks the address a request came to by the request's `Host` alone.
 It compares the host name without regard to case or a trailing dot, and the port as a number, where the scheme's default port (443 for `https`, 80 for `http`) is equal to no port.
@@ -320,7 +320,8 @@ you first change the key in, and while the setting holds two keys, never roll ba
 older than that: such a release reads both keys as one, and signs everyone out. Removing a key
 revokes no refresh token at the issuer: whoever holds a database backup and the old key can still
 use the tokens sealed under it until they expire, so after a key leaks, have the issuer
-revoke people's refresh tokens too (at Google, remove Dispatch's access), and do step 3 as soon as step 2 has rolled: until then the key's holder can sign a
+revoke people's refresh tokens too (at Google, remove Dispatch's access), have people revoke
+Dispatch's access to their linked GitHub accounts, and do step 3 as soon as step 2 has rolled: until then the key's holder can sign a
 cookie for any person.
 
 Separate the keys with one space or one line feed. Every whitespace character separates two keys,
@@ -451,7 +452,7 @@ A group set in part, a setting its kind does not read, and an http endpoint outs
 
 [Configuration](/legion/dispatch/reference/configuration/) holds the quota, per-call charge and boot-refusal rules for Rewrite, Define and the command bar's card.
 
-The full list of settings is in [Configuration](/legion/dispatch/reference/configuration/), and [Rewrite and Define](/legion/dispatch/server/rewrite-and-define/) gives their limits.
+The full list of settings is in [Configuration](/legion/dispatch/reference/configuration/).
 
 ## Command-bar runs
 
@@ -604,7 +605,7 @@ and the auto-deployer, and for the five-second default of an Application Load Ba
   nowhere, which no event reaches. It neither searches for nor lists missed merge and deploy-run deliveries, which only the webhook redelivery sweep can recover. Each pass also runs the
   [CI-results repair](/legion/dispatch/server/ci-results-repair/), which reads the CI-results runs
   no event brought.
-- `ci_reconcile`: the [legacy CI reconcile](/legion/dispatch/server/ci-reconcile/) reads the checks of open heads from GitHub, every 5 minutes. It stops when [CI lane controls](/legion/dispatch/server/ci-lane/) switch serving to the event-fed record and resumes on `ci-lane legacy` or `ci-lane suspend`.
+- `ci_reconcile`: the [legacy CI reconcile](/legion/dispatch/server/ci-reconcile/) reads from GitHub, every 5 minutes, the checks of the open heads whose CI record may be behind. It stops when [CI lane controls](/legion/dispatch/server/ci-lane/) switch serving to the event-fed record and resumes on `ci-lane legacy` or `ci-lane suspend`.
 
 Each entry is `{"state": …, "at": …, "cause": …}`:
 
@@ -681,7 +682,7 @@ The second kind is a part of its read that a loop gives up:
   without its commit messages, a partial pull request it cannot complete, or a stored pull request
   whose attribution inputs it cannot read.
 
-At those points a database error that ends the read counts too. The architecture import's refusal of a
+In the delivery reconcile, a database error that ends a step counts too. The architecture import's refusal of a
 source's files for their size does not: a note too large, or more notes or bytes than a source may hold
 (`notes.CheckSize`, `notes.CheckSet`), which the source's own error records instead. The cause is
 the first error that the attempt recorded.
@@ -750,8 +751,7 @@ take first has been published, so the recipient takes them in order. The recipie
 mentioned session, or, for a mention Dispatch publishes for a role no live session holds, that
 role: such a copy waits behind an earlier event the outbox still owes the issue's topics, any
 session, or the role itself, and, where the listener keeps the copy, the first session that holds
-the role live takes the role's kept copies in the order they were kept. The wait has no limit, so
-it shows. When NATS is configured, `envoy_dispatch_outbox_fallback_copies_held` counts the copies
+the role live takes the role's kept copies in the order they were kept. When NATS is configured, `envoy_dispatch_outbox_fallback_copies_held` counts the copies
 the outbox holds for a mention whose send did not settle, and
 `envoy_dispatch_outbox_fallback_copy_held_oldest_seconds` is how long the oldest has waited.
 These gauges carry no label: an issue key is private,
@@ -769,8 +769,7 @@ a restart counts its first replacement; the file counter has no series before it
 named a role, labelled `held`: `yes` where that role is the one Dispatch recorded, `no` where it is
 not. `envoy_dispatch_search_record_failures_total` counts the search records that could not be
 stored; the loss changes no search's answer. The first two log the artifact and the document or
-file, not the caller: match the line's time with the access log, which names the caller but not the
-document, so it cannot tell two uploads to one issue at the same time apart.
+file, not the caller: match the line's time with the access log, which names the caller.
 
 The other three series count this server's calls to GitHub, from every part of Dispatch but the
 account link (`githuboauth`) and the start's probe of the broker's profiles, the calls signed with the App's own credential included.
@@ -984,7 +983,7 @@ Each server connected to NATS publishes its GitHub API use on Envoy's notificati
 whole minute: one `github_rate` message for each scope of its set, also in a minute with no call.
 The set is each live installation the rate reading last listed (none until its first list; a list
 GitHub refuses keeps the installations listed before it), any that a repository-scoped mint or a
-broker grant used within 7 days, the App (its numeric id, `DISPATCH_APP_ID`;
+broker write grant used within 7 days, the App (its numeric id, `DISPATCH_APP_ID`;
 a server without it publishes no App message), the merge-group cancel's App
 where the cancel runs, and the server's none scope, which holds the calls under no installation and
 no App. The last message of an installation that leaves the set carries `leaving` true. The
@@ -1074,7 +1073,7 @@ is longer than about 20 seconds therefore closes neither while these messages co
 `DISPATCH_TRUSTED_PROXY_RANGES` lists the proxies whose `X-Forwarded-For` Dispatch trusts: comma-separated CIDR ranges, each written as its network, such as `10.129.0.0/23`.
 It is empty by default, so Dispatch trusts no proxy, and a range of length 0, such as `0.0.0.0/0`, refuses the start.
 So does an IPv4-mapped IPv6 range, such as `::ffff:10.129.0.0/119`, which no peer is ever inside, since Dispatch reads each peer's address as the IPv4 address it holds: write it as an IPv4 range.
-Do not list a range longer than `/0` that covers every peer: a caller could then choose the address that Dispatch logs and limits.
+Do not list a range that covers a peer that is no proxy: that peer could then choose the address that Dispatch logs and limits.
 The setting decides the caller address of each request, which the access log names in `address` and the broker token check's per-address limit counts.
 From a listed proxy, the caller address is the entry second from the right of the one `X-Forwarded-For` line: the client address that a proxy such as Google's internal Application Load Balancer appends before the address of its forwarding rule.
 From a listed proxy, an IPv6 client's caller address is the /64 that holds its address, since one host or one site holds a whole /64.
@@ -1135,7 +1134,7 @@ The lease pool also reserves the legacy CI verify loop's own lease, even when th
 Each lease caller reserves a connection by name at boot, and Dispatch refuses to serve unless the reservations match the lease pool's size.
 The [lease pool](/legion/dispatch/reference/limits/) also reserves connections for the six callers of the three take-over intakes' holds, the two callers of the CI intake's hold and the two callers of the keyword fill's hold.
 
-A second server also costs connections: each server opens its own, and Postgres counts the connections of every server and every other client against its one limit.
+A second server also costs connections: each server opens its own, under Postgres's one limit.
 Each server opens connections up to the [pool limits](/legion/dispatch/reference/limits/) for requests,
 for the work it runs once across the servers (the one-shot boot repairs share one connection), the intakes' holds and the keyword fill's hold,
 for saving what people type in documents, for loading documents, for compacting documents,
@@ -1198,7 +1197,7 @@ What a reader sees while two servers are serving:
   not receive the other servers' edits and cursors. They catch up when the connection is back. In
   that time a read through the API still returns the stored text. Nothing anyone writes is lost,
   because each edit is checked against the stored document and its issue under the document's lock,
-  except an edit to a document whose issue closed more than 2 seconds before (above) or whose
+  except an edit to a document that was deleted, whose issue closed more than 2 seconds before (above) or whose
     project the writer can no longer reach.
 
 - A page of either version keeps loading.
@@ -1317,7 +1316,7 @@ Each pass rediscovers every distinct heap with an HNSW index from `pg_index`, th
 A partitioned parent holds no rows and has no frozen transaction ID of its own, and VACUUM skips another session's temporary table.
 It freezes only heaps with a transaction-ID age strictly greater than `autovacuum_freeze_max_age - 50000000`.
 It runs `VACUUM (FREEZE, INDEX_CLEANUP OFF, VERBOSE)` outside an explicit transaction.
-The login must own the table or the database, be a superuser, or, from PostgreSQL 17 on, have `MAINTAIN` on the table.
+The login must own the table or the database, be a superuser, or, from PostgreSQL 17 on, have `MAINTAIN` on the table or be a member of `pg_maintain`.
 
 The direct per-pass connection comes from a copy of the store's connection configuration, names itself `dispatch-hnsw-freeze` and holds no shared request connection.
 Only the VACUUM has `lock_timeout=30s`, `statement_timeout=0` and `transaction_timeout=0`, so a role or database default cannot end a long freeze.
@@ -1405,7 +1404,7 @@ files and configuration that its servers will use:
 
 1. Run `envoy-dispatch config check` to check the configuration without contacting the database
    or other services. It names each unknown or removed `DISPATCH_` setting, an unknown `_FILE`
-   form among them, and the configuration errors it can find, by the setting's name and never its value. It passes a retired setting, which only the server's start warns of, and a merge bot in stage, land or drain mode that has no broker settings, with which the server exits at its start. As
+   form among them, and the configuration errors it can find, by the setting's name and never its value. It passes a retired setting, which the server's start warns of, and a merge bot in stage, land or drain mode that has no broker settings, with which the server exits at its start. As
    the server does at startup, it reads a removed setting set to an empty value as unset.
 2. Run `envoy-dispatch migrate` before rolling out the new servers. It checks the configuration
    again and applies pending migrations. It refuses a `text_trees` that a rollback left a plain
@@ -1461,7 +1460,7 @@ A failed build in a step-off server leaves its migration pending and does not pr
 Do not start a release that defers these indexes while an earlier release is still building them during startup.
 Before rolling back to a release that builds them at startup, wait until all their migration versions are recorded.
 
-What the release passes leave, and how each one fails:
+What most of the release passes leave, and how each of these fails:
 
 - The `document_search` fill takes about 35 seconds on a production-shaped database, and a later
   run reads its one progress row and stops. `migrate` also fails when it cannot count the asks
@@ -1627,7 +1626,8 @@ moment may land twice. Rolling back to a build whose keyed layer passes a caller
 resolve on to the handler, rather than answering that caller itself, brings the double write back
 too, for as long as that build serves: a `dispatch` command that sends a failed write again
 without reading `/healthz` can have that build run it once with no key and again under its key.
-Do not roll Dispatch back past `91be99d7ce57`, the rollback floor and the first build with
+Do not roll Dispatch back past `91be99d7ce57`, the rollback floor
+(`legion-envoy-v40.3.0` while stored tasks have sizes) and the first build with
 `/api/v2`; it carries `b1c42d1d7d`, the first build whose keyed layer answers that caller itself
 (cybermonklabs/legion#4350). The database refuses the dashboard publish and the registration of a
 build before `dca0357eb`, which has no owner lock protocol. A build from `dca0357eb` up to the floor
@@ -1757,7 +1757,7 @@ the same list.
 
 `/api/v1` is deprecated. `GET /api/v1` and the
 [HTTP API v1 reference](/legion/dispatch/reference/api-v1/) list its routes, which keep the
-answers they had but for a few fixes of this release (the `unsettled` member a document's text
+answers they had but for a few fixes (the `unsettled` member a document's text
 read adds among them), and from that release on an answer
 carries a `Deprecation` header and a `Link` header (`rel="successor-version"`)
 naming the `/api/v2` route that answers for it, or `GET /api/v2`. The web app sets no `User-Agent` of its own: its requests carry its

@@ -66,7 +66,7 @@ Past the webhook redelivery window, GitHub never sends a missed webhook again: w
   A webhook can make the record again later, and the new record then holds only the runs written since.
   The pass cannot tell such a record from one that later writes kept alive, so a record in the bucket does not spare a head whose deadline has passed the whole read.
   A probe of the bucket that fails moves that deadline one interval on, and a later writer can then extend it without that read.
-  Where it leaves a head whose record is gone unstamped, it does not clear the passed deadline until it gives the head up: a cleared deadline would take the expiry of a record that a webhook makes again, and the pass would stamp the head without a read.
+  Where the pass leaves a head whose record is gone unstamped, it does not clear the passed deadline until it gives the head up: a cleared deadline would take the expiry of a record that a webhook makes again, and the pass would stamp the head without a read.
 
 - A whole read that `pull_request_heads.ci_read_whole_sha` asked for marks the issues that hold the pull request even where its writes change nothing, because an earlier pass can have written the record and stopped before its mark.
   Where GitHub refused the list of workflow runs, it marks nothing and keeps the request.

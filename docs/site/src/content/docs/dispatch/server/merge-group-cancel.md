@@ -8,7 +8,7 @@ It also needs the `workflow_run` event: GitHub names no pull request for a run o
 The worker lists runs from GitHub only where no recorded run of the new group reads back from GitHub or, for a removed group, no run of the removed head is recorded, so another run whose deliveries were lost can be left running.
 
 In the log lines, "CI's own act" means that no cancel follows, once the event's outcome line says `handed_off`.
-Dispatch stops acting on that event, and no workflow of the Legion repository cancels a merge-group run.
+Dispatch stops acting on that event unless NATS delivers it again, and no workflow of the Legion repository cancels a merge-group run.
 A run that was not cancelled yet goes on to its end unless another event's pass, the repository's own workflow or a person cancels it.
 
 GitHub answers a force-cancel of a run that has ended with 409, which counts as accepted.
@@ -38,7 +38,7 @@ To turn the cancel on:
 2. Set the three `DISPATCH_CANCEL_APP_*` settings and `DISPATCH_MERGE_GROUP_CANCELS`.
 
 3. Read `dispatch: merge group cancel on` at each process's boot, then a `recorded` intake line and an outcome line for each event.
-   While a release rolls, an event that a process of the earlier build takes is not recorded, and its group's runs are left to CI.
+   While a release rolls, an event that a process without the setting takes is not recorded, and its group's runs are left to CI.
 
 A force-cancel ends the tests a run is running and skips the steps that would keep their results, so those results are lost.
 

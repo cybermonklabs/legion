@@ -7,7 +7,7 @@ sidebar:
 
 Dispatch records how work reaches production: every merge, deploy and failed run, kept from what
 GitHub reports. **Settings → Delivery timeline** names the deploy repository, its
-workflows, the jobs whose success counts as a production deploy (with the step of theirs that must succeed, where one is named), and whose merged pull requests count.
+workflows, its production jobs, and whose merged pull requests count.
 Dispatch has no page that shows this record. An old `/delivery` address opens the Inbox, and an old
 `/projects/<KEY>/delivery` or `/projects/<KEY>/pipeline` address opens the project's **Issues** tab.
 
@@ -230,8 +230,7 @@ The merge window posts a `merge-window` check at the head of each open pull requ
 A merge that would add a conflict to a ready pull request of higher delivery rank must wait.
 For priority outside the queue, a pull request must not belong to an issue in Backlog.
 A standing review must approve its current head, or an earlier commit from which only verified merges of the default branch lead to the head.
-Where the base's rules require the check that `DISPATCH_MERGE_WINDOW_APPROVAL_CHECK` names, that check's success takes the place of the review.
-See [the merge-window check](/legion/dispatch/server/merge-window/#the-merge-window-check-run) for how an approval counts and for the wait behind a queued entry.
+See [the merge-window check](/legion/dispatch/server/merge-window/#the-merge-window-check-run) for approved reviews, trusted approval checks, and queue protection.
 The window reads the same delivery-rank order as `POST /api/v2/delivery-rank` in the [HTTP API reference](/legion/dispatch/reference/api/).
 
 An issue's own rank is its board rank compared as bytes, the smaller higher, then its creation
@@ -276,7 +275,7 @@ once and stores its lending, whatever the repository's input.
 
 A configured queue cap orders pull requests only while the base branch requires `merge-window`.
 The pull requests ready for priority take places first: highest delivery rank, then highest own issue rank.
-At equal rank, the earlier recorded readiness time goes first, with an unknown time last.
+At equal rank, the earlier recorded readiness time goes first, except within a stack, with an unknown time last.
 The lower pull request number breaks a tie.
 Other pull requests take places only after every pull request ready for priority has one.
 Verdicts post in `CompareRank`'s order: each head at the highest effective rank of its

@@ -240,7 +240,7 @@ generated password. A second Dispatch on an instance that another program owns g
 and a login of its own from that program, and names them with the three inputs.
 
 That instance should also load the extension `pg_textsearch` in `shared_preload_libraries`, so that
-Dispatch ranks keyword search with BM25. Dispatch creates the extension at its boot. On a server
+Dispatch ranks keyword search with BM25. Dispatch creates the extension at its boot, where its login may. On a server
 that does not load it, Dispatch ranks with PostgreSQL's built-in text search and logs why. A
 database that already holds the extension needs the library: without it, Dispatch refuses to start.
 On Cloud SQL that is the database flag `cloudsql.enable_pg_textsearch` set to `on`, which Cloud SQL offers

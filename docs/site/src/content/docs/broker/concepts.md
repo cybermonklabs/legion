@@ -86,7 +86,7 @@ grant: at this release Dispatch does not read a `public` token's list, so such a
 wherever a token that names no project may. A read entry, of `BROKER_EXCHANGE_READ_ACCOUNTS`, gives
 the pod's token a service and a fixed session instead, and no person and no project: the token holds
 the OAuth scope `read` alone.
-The [HTTP API reference](/legion/dispatch/reference/api/#the-scopes-a-route-or-field-value-needs) says which routes of Dispatch serve a read-only token and how the others refuse it.
+The [HTTP API reference](/legion/dispatch/reference/api/#the-scopes-a-route-or-field-value-needs) says by what rule a route of Dispatch serves a read-only token and how the others refuse it.
 The Envoy listener refuses it with `401`, and the NATS auth service refuses a connection that presents it as `not_a_session`
 ([Operate](/legion/broker/operate/#what-to-run)). That token reads every read of Dispatch that
 needs no OAuth scope, for every project: each issue, closed and iceboxed ones included, with its
@@ -180,7 +180,7 @@ No live-pod lookup, guessed account or issuer, or session-name claim fills that 
 ### Read-only trades
 
 A platform-identity trade may also ask for the OAuth scope `read` (`scope=read`), but for the trade
-of a job, a result or a deploy entry and of the actor-pilot account, each of which gets one fixed token.
+of a job, a result or a deploy entry and of the actor-pilot account.
 A trade of a Dispatch sign-in's token may not, since that token keeps the scopes its person approved.
 Registered-session delegation accepts no `scope` field.
 Read-only trades include a pod's token under any other entry, an account entry that names no person

@@ -195,7 +195,7 @@ A pull request with no Dispatch issue has no issue acceptance requirement.
 A missing required pass produces `issue_acceptance_not_passed`, separately from
 `issue_results_not_passed` for `before_merge`. A failed plan, step, carry or check read leaves the
 facts unread and the head out. These fixed reasons contain no private step, test or issue detail.
-The bot and the window use the issue whose external link is the pull request's own URL, else the one that a standalone `Dispatch: KEY` line in its body names.
+In every mode but `off`, the bot and the window use the issue whose external link is the pull request's own URL, else the one that a standalone `Dispatch: KEY` line in its body names.
 An issue mentioned elsewhere does not count.
 If that line names no issue of the pull request's repository, because no issue has that key or the issue belongs to another repository, the bot leaves only that pull request out.
 The verdict is `dispatch_claim_unknown_issue` for both keys.
@@ -217,7 +217,7 @@ In stage, drain and land mode the bot reads the design gate only for a Legion pu
 The bot reads the gate even when the ruleset requires `Legion verification` or `Dispatch verification`.
 The bot reads the published verdict when it builds a group, when a staging run ends and before
 a step's first merge. A head whose required gate does not read open stays out of the group, as
-`design_gate_not_open` where nothing else keeps it out. An absent or unknown publication holds the head too. If the
+`design_gate_not_open` where nothing judged before the gate keeps it out. An absent or unknown publication holds the head too. If the
 bot cannot read the gate, it leaves the issue's facts unread and holds the head.
 Dispatch stores a publication's `open` only from the issue's Legion daemon's own broker token (it
 holds `legion-status` and proves the daemon's session). Any other publication, a shared token that
@@ -292,7 +292,7 @@ Where the answer names such a head, or a check whose `ci_repo` Dispatch cannot r
 `asked_head`, or `unreadable_ci_repo` as the check's id and its value, since the group's record
 keeps reason codes alone.
 The gate uses the bot's issue assignment in the judged repository, even when no check names branches: its read at the head and its read of the pull request's stored head both take that repository's open heads from the issue's explicit claims.
-An unread claim does not remove a possible open pull request from those heads, whether its earlier claim or the broader attribution proposed it.  The ordinary results routes do not use the bot's issue assignment.
+An unread claim does not remove a possible open pull request from those heads, whether its earlier claim or the broader attribution proposed it. The ordinary results routes do not use the bot's issue assignment.
 A fork's claim decides the fork's own issue, rank and readiness, and an unlinked fork is no pull request of another pull request's checks.
 For branch applicability, the results route, the check-state settler and the gate use the claim's record first, then the merge window's record if there is no claim record.
 If neither supplies a fact, the stored branch stays eligible.
@@ -319,7 +319,7 @@ own cutoff. Reconcile holders repair against the greater of their own cutoff and
 enabled-bot cutoff, including when that holder's repositories are off.
 
 Each refresh, before its other reads, and each reconcile pass, in the time its repository reads
-leave, reads at most 20 stale current-head candidates: first those never read or tried, then the
+leave, reads at most 20 stale current-head candidates: first those with no read or try on record, then the
 stalest by the later of their last dedicated read and their last repair attempt, so omitted aliases
 and a slow repository cannot keep other heads from their turn. C stable stale candidates receive a fresh read within
 `ceil(C / 20)` successful lease passes on the five-minute cadence. A pass has a four-minute deadline.
@@ -575,7 +575,7 @@ layer leaves, the layers above it wait for it in the next group, and the layers 
 more.
 
 A layer cannot stay in a staging without the layer below it. When a staging ends with
-departures, each layer above a departed member leaves too, as `layer_below_left` with the number
+departures, each layer above a departed member that has no departure of its own leaves too, as `layer_below_left` with the number
 of the layer directly below it as its test (`#<number>`), and its issue is told. A member that
 leaves a landing in flight, with a `not_ready` departure, takes no layer above it with it: the
 landing stops and the staging is discarded. A `layer_below_left` departure keeps no head out of a later group:
@@ -747,8 +747,8 @@ group and posts failure on each tested head where it posted success and did not 
 that never reached GitHub also clears those checks if the unit did not merge. The bot does not
 track the request after discard.
 
-Each landing step in drain and land mode sets `merge-bot` back to failure on every head whose success no running stack merge
-holds and whose pull request did not merge. Each staging step in drain and land mode also sets
+Each landing step in drain and land mode sets `merge-bot` back to failure on every head of its own staging whose success no running stack merge
+holds and whose pull request did not merge. Each staging step in drain mode, and in land mode once landing is allowed, also sets
 `merge-bot` back to failure on each head that did not merge of every journal row of another
 staging that is neither confirmed nor `failure_posted` and has no stack merge pending: a process that stopped between a post and
 its merge, or a landing that ended, leaves such a success behind. Where every layer of such a row
@@ -798,8 +798,8 @@ derive infrastructure retry deadlines; the current staging API does not return t
 Roll back the reader before running the down migration that removes `base_runs`.
 `merge_bot_merges` is the merge journal, with a row for each unit the bot lands, a pull request or a
 GitHub stack's unit, written before the bot posts `merge-bot` success on its heads or when it finds
-the unit merged. A row holds its staging, its action (`merge`, `success_posted`, `failure_posted`,
-`found_done` or `drained`), the commit that the merge must build on (`main_before`), its layers bottom first with each
+the unit merged. A `drained` row holds neither staging nor layers. A unit's row holds its
+staging, its action (`merge`, `success_posted`, `failure_posted` or `found_done`), the commit that the merge must build on (`main_before`), its layers bottom first with each
 tested head, squash commit and the time it landed, its refusal's kind and words, the stack merge
 request, and when the row was written, its success posted, its merge confirmed, its refusal
 recorded and its failure posted. Migrations document their own tables and columns in SQL headers.

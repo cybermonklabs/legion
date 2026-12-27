@@ -14,15 +14,15 @@ The command migrates the database before it runs, so by then each index's versio
 A block's parent comes from the document's rendered nesting, which its stored markdown cannot identify for an untyped paragraph.
 The backfill therefore leaves placement to block-index reconciliation.
 A block can differ in `census --store` until reconciliation drains its document's mark; this alone does not mean the backfill failed.
-A kind reads `complete=true` once every row that the store can hold names its node; a retired document's rows stay unnamed, outside `remaining=` and `skipped=`.
+A kind reads `complete=true` once every row that the store can hold names its node; a retired document's block and block-reference rows stay unnamed, outside `remaining=` and `skipped=`.
 Store debt uses `store_owed_at` rather than a null `version`, so a build that knows only `version` cannot consume that debt without writing the store.
 The run also marks a document whose `store_version` is below its `version`, because an earlier build deletes the rows of dropped blocks, states nothing and leaves no row to read.
 
-Do not use the backfill to repair disagreements between marked projection rows and the store: it leaves marked rows alone, except a node that names no project, so the census must expose that drift.
+Do not use the backfill to repair disagreements between marked projection rows and the store: it leaves marked rows alone, except a node that names neither a project nor a party, so the census must expose that drift.
 Its reads of a document node's state cause and newest statement time distinguish reused addresses and preserve append order in past-time reads; neither supplies replacement projection content.
 A block-reference row must stay unmarked while its source node is missing or gone, because marking it would hide its link from both `graph_edges` arms.
 The command can be rerun after an interruption or rollback because its markers commit with its writes.
-Run it after a roll that crossed its release, and after a rollback and back, then `envoy-dispatch census --store`: no tick does this work.
+Run it after a roll that crossed its release, and after a rollback and back, then `envoy-dispatch census --store`: no tick does all of this work.
 The outbox writes a role's node only when it settles an event that names the role or that it routes to the role, so a role that only an earlier build's events name, and that no later event reaches, gets its node from this backfill alone.
 Run it before you judge a census difference of `kind=role` or `kind=page`.
 It exits 1 when it skipped a row or left one naming no node.
@@ -43,7 +43,7 @@ The catch-up rereads later events under the owner's and ask's locks so an older 
 
 The answered-ask restore excludes the answerer's credit from the version that straddles the answer time, because that credit can come from copying the answer into the document rather than removing the ask.
 
-Run `envoy-dispatch restore-answered-asks --project <KEY> [--dry-run]` for the step's first two phases, which cover every project, and the restore alone, or `envoy-dispatch convert-decisions --project <KEY> [--dry-run]` for restoration and conversion.
+Run `envoy-dispatch restore-answered-asks --project <KEY> [--dry-run]` for the decisions step's first two phases, which cover every project, and the restore alone, or `envoy-dispatch convert-decisions --project <KEY> [--dry-run]` for restoration and conversion.
 Give either the server's `DISPATCH_SERVER_URL`, `DISPATCH_SERVED_ORIGINS` and `DISPATCH_FORMER_ORIGINS`, or the versions that it writes lose each reference written as a dashboard URL.
 On each issue's line, `declined` counts the asks not written back because a person removed them, and `removed` the sections deleted because they cite such an ask.
 Exit 1 can mean an issue is waiting for its block index, not that its committed work was lost.

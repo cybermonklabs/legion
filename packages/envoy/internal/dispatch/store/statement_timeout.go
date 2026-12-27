@@ -86,7 +86,7 @@ func recordDefaultStatementTimeout(ctx context.Context, conn *pgconn.PgConn) err
 // recorded its default reads no pg_settings.
 //
 // Queue it by itself, with no restore after it, only on a connection that holds no transaction: in a
-// transaction the lift lasts until the transaction ends.
+// transaction the lift can last until the transaction ends.
 const LiftDefaultStatementTimeout = `select set_config('statement_timeout', ` +
 	`case when coalesce(current_setting('` + defaultStatementTimeout + `', true), '') <> '' ` +
 	`then case when current_setting('statement_timeout') = current_setting('` + defaultStatementTimeout + `', true) ` +

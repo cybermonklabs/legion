@@ -303,7 +303,8 @@ var (
 	OIDCIssuerUnavailable = both("OIDC_ISSUER_UNAVAILABLE", http.StatusServiceUnavailable)
 	OIDCTokenInvalid      = both("OIDC_TOKEN_INVALID", http.StatusUnauthorized)
 	OwnerInvalid          = both("OWNER_INVALID", http.StatusBadRequest)
-	// ParentContended refuses a write to an issue whose parent, or an issue above it, changed at
+	// ParentContended refuses a write to an issue whose parent, or an issue above or below it,
+	// changed at
 	// every lock attempt. The Legion daemon retries a status write it refuses rather than dropping it
 	// (packages/daemon/internal/dispatch/types.go, ParentContended, which PermanentRefusal
 	// reads), so the two spellings change together: each Go module holds its own.
@@ -491,8 +492,8 @@ var (
 	LoginChanged   = both(contracts.DispatchLoginChanged, http.StatusConflict)
 
 	ReadOnlyToken = both(contracts.DispatchReadOnlyToken, http.StatusForbidden)
-	// ApproveOnlyToken is checked before keyed replay so a limited token cannot receive an
-	// answer another credential of its person stored under the same key.
+	// ApproveOnlyToken is checked before keyed replay so a limited token cannot receive the
+	// stored answer of a request that it may not make itself.
 	ApproveOnlyToken = both(contracts.DispatchApproveOnlyToken, http.StatusForbidden)
 
 	DelegationOnlyToken = both(contracts.DispatchDelegationOnlyToken, http.StatusForbidden)
@@ -504,9 +505,9 @@ var (
 	PersonPodToken     = both("PERSON_POD_TOKEN", http.StatusForbidden)
 	AsOfTokenNotServed = both(contracts.DispatchAsOfTokenNotServed, http.StatusForbidden)
 
-	// AsOfNotServed refuses an as_of sent to a row that holds no history (asOfGate). A /api/v2 row
-	// whose query the decoder reads refuses as_of as it refuses any key it does not declare
-	// (QueryKeyUnknown).
+	// AsOfNotServed refuses an as_of sent to a row that holds no history (asOfGate). A row whose
+	// query the decoder reads refuses as_of, unless it declares it, as it refuses any key it does
+	// not declare (QueryKeyUnknown).
 	AsOfNotServed = both(contracts.DispatchAsOfNotServed, http.StatusBadRequest)
 	// CheckStatesUnsettled is a verdict that a release whose test handoff waits for check states
 	// stores; no handler of this build makes it, but a replay of a stored one answers it. It is no
@@ -544,8 +545,8 @@ var (
 	RewriteInstructionsTooLong = both("REWRITE_INSTRUCTIONS_TOO_LONG", http.StatusBadRequest)
 
 	DefinitionInput = both("DEFINITION_INPUT", http.StatusBadRequest)
-	// DefinitionNotFound is a definition's {id} that names no definition of the caller's that they
-	// can still see: another person's answers it too, so an id tells nobody whose it is.
+	// DefinitionNotFound means that the definition asked for is none of the caller's that they can
+	// still see: another person's answers it too, so an id tells nobody whose it is.
 	DefinitionNotFound = both("DEFINITION_NOT_FOUND", http.StatusNotFound)
 
 	DefinitionAnswerLate = both("DEFINITION_ANSWER_LATE", http.StatusConflict)
@@ -563,8 +564,9 @@ var (
 
 	AccessListFull = both("ACCESS_LIST_FULL", http.StatusConflict)
 
-	// MachineLoginApprovalInFlight refuses a removal from an access list while an approval of one of
-	// the person's machine logins is being relayed to the secrets broker: try the removal again.
+	// MachineLoginApprovalInFlight refuses a removal from an access list that owes the person's
+	// machine logins a revocation while an approval of one of them is being relayed to the secrets
+	// broker: try the removal again.
 	MachineLoginApprovalInFlight = both("MACHINE_LOGIN_APPROVAL_IN_FLIGHT", http.StatusConflict)
 
 	AdminRequired = both("ADMIN_REQUIRED", http.StatusForbidden)
@@ -573,7 +575,7 @@ var (
 
 	MemberNotFound = both("MEMBER_NOT_FOUND", http.StatusNotFound)
 	// MemberOwns refuses making a person restricted while they own a project or an access group,
-	// since only a full member owns one. RestrictedMemberUnavailable refuses every such request first.
+	// since only a full member owns one.
 	MemberOwns = both("MEMBER_OWNS", http.StatusConflict)
 
 	AccessAccountRequired = both("ACCESS_ACCOUNT_REQUIRED", http.StatusForbidden)
@@ -598,11 +600,11 @@ var (
 
 	FileStoreUnconfigured = renamed("FILE_STORE_UNAVAILABLE", http.StatusServiceUnavailable, "FILE_STORE_UNCONFIGURED")
 
-	// DocSchema can be repaired by uploading Markdown under the same document name, but this
+	// DocSchema can often be repaired by uploading Markdown under the same document name, but this
 	// discards everything the Markdown omits; a person decides whether to replace it.
 	DocSchema = both("DOC_SCHEMA", http.StatusConflict)
 
-	// DocSchemaInternal is a server fault, so do not replace the document for it.
+	// DocSchemaInternal is no reason to replace the document.
 	DocSchemaInternal = renamed("DOC_SCHEMA", http.StatusInternalServerError, "INTERNAL")
 
 	ParentInput = both("PARENT_INPUT", http.StatusBadRequest)
@@ -795,7 +797,7 @@ var (
 	CheckNotThisJobs = v1Only("CHECK_NOT_THIS_JOBS", http.StatusConflict)
 	WorkflowNotShown = v1Only("WORKFLOW_NOT_SHOWN", http.StatusConflict)
 	// CheckRunUnreadable, FilesUnreadable and WorkflowUnreadable leave the result unjudged;
-	// the job writes it again.
+	// the job can write it again.
 	CheckRunUnreadable = v1Only("CHECK_RUN_UNREADABLE", http.StatusServiceUnavailable)
 	FilesUnreadable    = v1Only("FILES_UNREADABLE", http.StatusServiceUnavailable)
 	WorkflowUnreadable = v1Only("WORKFLOW_UNREADABLE", http.StatusServiceUnavailable)

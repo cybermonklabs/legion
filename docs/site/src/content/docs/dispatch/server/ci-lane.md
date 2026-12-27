@@ -93,7 +93,7 @@ Each does these steps, in order:
    Generation `<N>` recorded with another digest exits 3.
    A wait that ends with none of these exits 3: the control may still apply, so run `ci-lane status`, and then the same command again.
 
-Where the command applied or published the control, or refused it after it read its arguments and evidence, it prints one line, on standard output where it exits 0 and on standard error otherwise:
+Where the command found the control applied, published it or refused it, it prints one line, on standard output where it exits 0 and on standard error otherwise:
 
 ```
 ci-lane: <op> generation <N> id "<id>" digest <sha256>: <outcome>
@@ -137,7 +137,7 @@ It cannot check that it is true, or that it names every receiver path.
   `endpoints` are the ids of the replicas the path routes requests to, and `replicas` each replica that serves the path:
   its id, whether it publishes the copies (`ENVOY_GITHUB_CI_COPIES` on), and whether it is terminating.
 
-The command accepts a record with at least one receiver, each with a name, a platform, at least one endpoint and at least one replica, each endpoint the id of one of its replicas, and each replica's id given once, copying and not terminating.
+The command accepts a record with its `observed_at` time and at least one receiver, each with a name, a platform, at least one endpoint and at least one replica, each endpoint the id of one of its replicas, and each replica's id given once, copying and not terminating.
 It refuses a field the record does not name.
 
 Gather the record this way:
@@ -217,7 +217,7 @@ So before the first serve in a deployment, and before any release that deletes t
    Count Dispatch's GitHub requests by object, for the caller `ci_repair` alone, so the legacy loops' reads stay out of the count.
    It passes when the CI intake records the gap, each missed object's state in the record matches GitHub's, each missed object is read exactly once, an object whose every copy Dispatch had read before the outage is read not at all, and the count holds after a restart of Dispatch and its next repair pass.
    The gap also leaves each commit status stored before it reading `status_before_lane_gap`, where its head is an open pull request's or has a `merge_group` run first stored in the last 30 days.
-   Such a head reads whole again only once each of those statuses is delivered or read again: `ci-backfill --statuses-only` reads those of open pull requests, under `ci_backfill`, not `ci_repair`, and no backfill reads a merge group's.
+   Such a head can read whole again once each of those statuses is delivered or read again: `ci-backfill --statuses-only` reads those of open pull requests, under `ci_backfill`, not `ci_repair`, and no backfill reads a merge group's.
 
 ## An outage nobody planned
 

@@ -182,7 +182,8 @@ func envelopeHeadState(payload map[string]string) (state string, stated bool) {
 //
 // It marks every database failure on the way to that write and not the write alone, because
 // they all end the same way and a connection-level outage reaches the earlier ones first.
-// recordPullRequestHead's path to the write is a few reads and the write: where the
+// recordPullRequestHead's path to the write is the read of the claim, a few more reads and the write:
+// where the
 // commits can decide the issue, the read of the commit keys a write stored at the envelope's head
 // and base (storedCommitKeys) and the read of whether the row's read stands for the envelope
 // (keptHeadRead); and the attribution's own read of the issues its candidates name

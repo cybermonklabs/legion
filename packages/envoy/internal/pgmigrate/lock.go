@@ -44,7 +44,8 @@ const FirstLockTimeout = 2 * time.Second
 // more than LockTimeoutRetryBudget in that one wait, so that attempt is the start's last, and the
 // next start tries again (RetryLockTimeouts); a build or drop that succeeds spends none of the
 // budget, however long it ran. The cut of a run's budget (ForRun, budgetCut) cancels only a wait
-// that holds readers, so a concurrent build's wait for older snapshots is not
+// for ACCESS EXCLUSIVE or of a backend that holds it, so a concurrent build's wait for older
+// snapshots is not
 // cancelled once its attempt would take the run past the budget: the build still makes each of its
 // remaining waits (for writers, for older snapshots, and the drop of a leftover), each up to
 // IndexBuildLockTimeout. Nothing stops a build or drop at the Deployment's 600 s progress
@@ -486,9 +487,9 @@ func Exec(ctx context.Context, tx pgx.Tx, migration Migration, signIn func(conte
 // first statement.
 //
 // Before running the migration's own statements, Exec takes a first lock (takeFirstLocks): SHARE
-// UPDATE EXCLUSIVE on each table of FirstLockTables, under l's firstLockTimeout. Exec then sets
-// lock_timeout back to l's Timeout
-// and runs the migration's statements while a watch reads what tx's backend waits for, at the
+// UPDATE EXCLUSIVE on each table of FirstLockTables, under l's firstLockTimeout. Where that
+// changed lock_timeout, Exec then sets it back to l's Timeout.
+// It runs the migration's statements while a watch reads what tx's backend waits for, at the
 // ticks of l's Clock (watch). Once they have run without an error, Exec pins tx again. Stored code
 // that the migration ran can change a setting for the rest of tx, as set_config(name, value, true)
 // does, and the runner's next statements in tx, its insert of the migration's version among them,
