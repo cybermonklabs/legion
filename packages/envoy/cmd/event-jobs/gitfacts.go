@@ -60,7 +60,7 @@ type gitStore interface {
 	approvals(ctx context.Context, repository string) ([]storedApproval, error)
 	repositoryID(ctx context.Context, repository string) (uint64, error)
 	mergedCloses(ctx context.Context, repository string) ([]mergedClose, error)
-	mergeProofPulls(ctx context.Context, repository string) ([]storedMergeProof, error)
+	storedJoins(ctx context.Context, repository string) ([]mergedClose, error)
 	insert(ctx context.Context, table string, body []byte) error
 }
 

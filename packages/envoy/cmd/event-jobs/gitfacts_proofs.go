@@ -52,13 +52,8 @@ type mergedClose struct {
 }
 
 type mergedPull struct {
-	Number       uint64 `json:"number"`
-	MergedMillis int64  `json:"merged_ms"`
-}
-
-type storedMergeProof struct {
-	SHA string `json:"sha"`
-	mergedPull
+	number       uint64
+	mergedMillis int64
 }
 
 func (j *gitFactsJob) mergeProofs(ctx context.Context, r *gitRun, read *repoRead, commits []gitBaseCommitRow) ([]gitMergeProofRow, error) {
@@ -73,18 +68,21 @@ func (j *gitFactsJob) mergeProofs(ctx context.Context, r *gitRun, read *repoRead
 	if err != nil {
 		return nil, fmt.Errorf("read the merged pull requests: %w", err)
 	}
-	stored, err := j.store.mergeProofPulls(ctx, read.repo.name)
+	stored, err := j.store.storedJoins(ctx, read.repo.name)
 	if err != nil {
 		return nil, fmt.Errorf("read the stored merge proofs: %w", err)
 	}
-	pulls := mergedPulls(repositoryID, closes)
+	pulls := mergedPulls(repositoryID, slices.Concat(closes, stored))
 	shas := make(map[string]bool, len(commits))
 	for _, commit := range commits {
 		shas[commit.SHA] = true
 	}
-	for _, proof := range stored {
-		if pull, claimed := pulls[proof.SHA]; claimed && pull != proof.mergedPull {
-			shas[proof.SHA] = true
+	if repositoryID != 0 {
+		for _, was := range stored {
+			otherRepository := was.Number != 0 && was.RepositoryID != repositoryID
+			if otherRepository || pulls[was.SHA] != (mergedPull{was.Number, was.MergedMillis}) {
+				shas[was.SHA] = true
+			}
 		}
 	}
 	rows := make([]gitMergeProofRow, 0, len(shas))
@@ -99,10 +97,10 @@ func (j *gitFactsJob) mergeProofs(ctx context.Context, r *gitRun, read *repoRead
 		if repositoryID != 0 {
 			row.RepositoryID = &repositoryID
 		}
-		if pull := pulls[commit.SHA]; pull.Number != 0 {
-			row.PR = &pull.Number
-			if pull.MergedMillis != 0 {
-				mergedAt := time.UnixMilli(pull.MergedMillis).UTC().Format(millisLayout)
+		if pull := pulls[commit.SHA]; pull.number != 0 {
+			row.PR = &pull.number
+			if pull.mergedMillis != 0 {
+				mergedAt := time.UnixMilli(pull.mergedMillis).UTC().Format(millisLayout)
 				row.MergedAt = &mergedAt
 			}
 		}
@@ -115,23 +113,37 @@ func (j *gitFactsJob) mergeProofs(ctx context.Context, r *gitRun, read *repoRead
 }
 
 func mergedPulls(repositoryID uint64, closes []mergedClose) map[string]mergedPull {
-	byNumber := map[uint64][]mergedClose{}
+	type claim struct {
+		shas  map[string]bool
+		times map[int64]bool
+	}
+	claims := map[uint64]claim{}
 	for _, c := range closes {
-		if c.RepositoryID != 0 && c.RepositoryID == repositoryID && c.SHA != "" && !slices.Contains(byNumber[c.Number], c) {
-			byNumber[c.Number] = append(byNumber[c.Number], c)
+		if c.RepositoryID == 0 || c.RepositoryID != repositoryID || c.Number == 0 || c.SHA == "" {
+			continue
+		}
+		if _, ok := claims[c.Number]; !ok {
+			claims[c.Number] = claim{shas: map[string]bool{}, times: map[int64]bool{}}
+		}
+		claims[c.Number].shas[c.SHA] = true
+		if c.MergedMillis != 0 {
+			claims[c.Number].times[c.MergedMillis] = true
 		}
 	}
 	pulls := map[string]mergedPull{}
-	for number, seen := range byNumber {
-		if slices.ContainsFunc(seen, func(c mergedClose) bool { return c.MergedMillis != 0 }) {
-			seen = slices.DeleteFunc(seen, func(c mergedClose) bool { return c.MergedMillis == 0 })
+	for number, claimed := range claims {
+		var pull mergedPull
+		if len(claimed.shas) == 1 && len(claimed.times) <= 1 {
+			pull.number = number
+			for at := range claimed.times {
+				pull.mergedMillis = at
+			}
 		}
-		for _, c := range seen {
-			pull := mergedPull{Number: number, MergedMillis: c.MergedMillis}
-			if _, claimed := pulls[c.SHA]; claimed || len(seen) > 1 {
+		for sha := range claimed.shas {
+			if _, shared := pulls[sha]; shared {
 				pull = mergedPull{}
 			}
-			pulls[c.SHA] = pull
+			pulls[sha] = pull
 		}
 	}
 	return pulls

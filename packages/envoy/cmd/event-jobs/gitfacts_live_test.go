@@ -241,6 +241,19 @@ VALUES (2, 'EXAMPLE', '`+proofRepo+`', [], '2026-01-01 00:00:00.000')`)
 		if got, want := read(second), first+"\t"+id+"\t6\t2026-11-12 00:00:09.000\tcomplete\t"+deleted; got != want {
 			t.Errorf("the merge proof of %s after its close came with the repository's ID = %q, want %q", second, got, want)
 		}
+		event("closed", 5, factsAt(4.1), map[string]string{"state": "closed", "merged": "true", "merge_commit_sha": third, "repository_id": id})
+		run(5)
+		for sha, want := range map[string]string{
+			first: p.base + "\t" + id + "\tunknown\tunknown\tcomplete\t[('" + a + "','" + a + "','modified',1,0,1)]",
+			third: second + "\t" + id + "\tunknown\tunknown\tno_proof_path\t[]",
+		} {
+			if got := read(sha); got != want {
+				t.Errorf("the merge proof of %s after #5 closed on a second commit = %q, want %q", sha, got, want)
+			}
+		}
+		if got := count(t, "SELECT toString(run_at) FROM events.git_merge_proofs FINAL WHERE sha = "+quote(second)); got != factsStamp(4) {
+			t.Errorf("the merge proof of %s, whose close did not change, is of the run at %s, want the run at %s that last changed it", second, got, factsStamp(4))
+		}
 		if got := count(t, "SELECT count() FROM events.git_merge_proofs FINAL"); got != "3" {
 			t.Errorf("events.git_merge_proofs holds %s commits, want the experiment's 3", got)
 		}
