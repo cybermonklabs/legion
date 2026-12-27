@@ -22,6 +22,11 @@
 -- position, and before it locks the table, the order a fill batch takes the two in. Where the fill
 -- has begun, the rows stay and the rewrite copies them.
 --
+-- Each partition gets vacuum_index_cleanup = on: by default a vacuum skips a table's indexes where
+-- dead rows stand on fewer than 2% of its pages, and would then leave their dead entries in the
+-- partition's graphs. The partition pass gives a later partition the same option. A partitioned
+-- table takes no storage option of its own.
+--
 -- text_repeat comes before the rewrite, with a constant default, which writes the catalog alone.
 -- The release before reads neither new column and reads the prefix of the three kinds alone.
 set local lock_timeout = '500ms';
@@ -57,3 +62,15 @@ alter table public.meaning_vectors
   add column comment_bits bit(1024) storage main generated always as (
     case when kind = 'comment_block' and not text_repeat
          then public.binary_quantize(public.subvector(embedding, 1, 1024))::bit(1024) end) stored;
+
+do $$
+declare
+  v_partition regclass;
+begin
+  for v_partition in
+    select i.inhrelid::regclass from pg_catalog.pg_inherits i where i.inhparent = 'public.meaning_vectors'::regclass
+  loop
+    execute format('alter table %s set (vacuum_index_cleanup = on)', v_partition);
+  end loop;
+end;
+$$;

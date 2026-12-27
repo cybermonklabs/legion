@@ -84,8 +84,6 @@ func duplicateKeyLexemes(ctx context.Context, q queryer, project string) (map[st
 	return set, nil
 }
 
-const duplicateFilledSQL = `coalesce((select f.done from search_items_fill f), false)`
-
 func duplicateQueuedSQL(kind, idExpr string) string {
 	return `exists (select 1 from search_items_queue q where q.kind = '` + kind + `' and q.item_id = ` + idExpr + `)`
 }
@@ -93,11 +91,7 @@ func duplicateQueuedSQL(kind, idExpr string) string {
 func duplicateUntakenIssuesSQL(candidate string) string {
 	return `untaken_issues as materialized (
   select i.key, issue_search_vector(i.key, i.title, issue_embedding_spec(i.key)) as search
-    from (select q.item_id as key from search_items_queue q
-           where q.kind = 'issue' and (select done from filled)
-          union
-          select i.key from issues i
-           where not (select done from filled) and i.project_key = $1) u
+    from (select distinct q.item_id as key from search_items_queue q where q.kind = 'issue') u
     join issues i on i.key = u.key
    where ` + candidate + `
 )`
@@ -130,15 +124,10 @@ with term_weights as (
     from unnest($2::text[], $3::numeric[]) w(lexeme, idf)
 ),
 picked as (select coalesce(sum(idf), 0) as weight from term_weights),
-filled as (select ` + duplicateFilledSQL + ` as done),
 ` + duplicateUntakenIssuesSQL(duplicateScoreCandidate) + `,
 untaken_documents as materialized (
   select i.key, ` + duplicateLatestDocumentVectorSQL("a.id") + ` as search
-    from (select q.item_id as id from search_items_queue q
-           where q.kind = 'document' and (select done from filled)
-          union
-          select a.id::text from artifacts a join issues i on i.key = a.issue_key
-           where not (select done from filled) and i.project_key = $1 and a.kind = 'doc' and a.is_primary) u
+    from (select distinct q.item_id as id from search_items_queue q where q.kind = 'document') u
     join artifacts a on a.id = ` + store.CastableUUID("u.id") + ` and a.kind = 'doc' and a.is_primary
     join issues i on i.key = a.issue_key
    where ` + duplicateScoreCandidate + ` and ` + duplicateScoreDocument + `
@@ -147,7 +136,7 @@ probed as materialized (
   select s.kind, s.id, w.lexeme, w.idf
     from term_weights w
     join search_items s on s.search @@ w.tq
-   where (s.kind = 'issue' or s.kind = 'document') and s.project_key = $1 and (select done from filled)
+   where (s.kind = 'issue' or s.kind = 'document') and s.project_key = $1
 ),
 hits as (
   select i.key, p.lexeme, p.idf
@@ -199,14 +188,13 @@ title_query as (
     from new_text n
    where cardinality(n.title_lex) > 0
 ),
-filled as (select ` + duplicateFilledSQL + ` as done),
 ` + duplicateUntakenIssuesSQL(duplicateEqualCandidate) + `,
 held as (
   select i.key, i.title, i.status, i.updated_at
     from title_query t
     join search_items s on s.search @@ t.q
     join issues i on i.key = s.id
-   where s.kind = 'issue' and s.project_key = $1 and (select done from filled) and not ` + duplicateQueuedSQL("issue", "s.id") + `
+   where s.kind = 'issue' and s.project_key = $1 and not ` + duplicateQueuedSQL("issue", "s.id") + `
      and ` + duplicateEqualCandidate + `
   union all
   select i.key, i.title, i.status, i.updated_at
@@ -223,10 +211,10 @@ held as (
     left join lateral (
       select s.search from search_items s
        where s.kind = 'document' and s.id = a.id::text
-         and (select done from filled) and not `+duplicateQueuedSQL("document", "s.id")+`
+         and not `+duplicateQueuedSQL("document", "s.id")+`
       union all
       select `+duplicateLatestDocumentVectorSQL("a.id")+`
-       where not (select done from filled) or `+duplicateQueuedSQL("document", "a.id::text")+`
+       where `+duplicateQueuedSQL("document", "a.id::text")+`
     ) spec on true
    where coalesce(tsvector_to_array(spec.search), '{}') = n.spec_lex
    order by h.updated_at desc`) + `

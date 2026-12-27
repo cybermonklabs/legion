@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func TestMeaningVectorProjectRecreateAfterReset(t *testing.T) {
@@ -95,10 +96,39 @@ func TestMeaningVectorPartitionMovesDefaultRowsAndIsIdempotent(t *testing.T) {
 	if err := db.Pool.QueryRow(ctx, `select text_repeat, document_bits is not null from meaning_vectors_p_mvmove where kind = 'document_block'`).Scan(&repeat, &bits); err != nil || !repeat || bits {
 		t.Fatalf("the moved repeat holds text_repeat %t and bits %t (%v), want the mark and no bits", repeat, bits, err)
 	}
-	var cleanupDisabled bool
-	if err := db.Pool.QueryRow(ctx, `select coalesce(reloptions @> array['vacuum_index_cleanup=off'], false)
-		from pg_class where oid='meaning_vectors_p_mvmove'::regclass`).Scan(&cleanupDisabled); err != nil || cleanupDisabled {
-		t.Fatalf("new partition disables index cleanup=%t, error=%v; maintenance owns the setting", cleanupDisabled, err)
+}
+
+// TestEveryMeaningVectorPartitionCleansItsGraphsInEachVacuum: a partition that stood before the
+// migration and one the partition pass makes after it both have vacuum_index_cleanup on, without
+// which a vacuum may leave dead entries in the partition's graphs.
+func TestEveryMeaningVectorPartitionCleansItsGraphsInEachVacuum(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	db := openMigratedTestStore(t, meaningVectorsBitsVersion-1)
+	execFixture(t, ctx, db, "make a partition of the release before", `create table public.meaning_vectors_p_before
+		partition of public.meaning_vectors for values in ('BEFORE')`)
+	cleaned := func() string {
+		t.Helper()
+		var names string
+		if err := db.Pool.QueryRow(ctx, `select coalesce(string_agg(c.relname, ' ' order by c.relname), '') from pg_inherits i
+			join pg_class c on c.oid = i.inhrelid
+			where i.inhparent = 'public.meaning_vectors'::regclass and c.reloptions @> array['vacuum_index_cleanup=on']`).Scan(&names); err != nil {
+			t.Fatalf("read the partitions' options: %v", err)
+		}
+		return names
+	}
+	if got := cleaned(); got != "" {
+		t.Fatalf("control: before the migration %q clean their graphs, want none", got)
+	}
+	if err := db.migrate(ctx, migrationsThrough(t, meaningVectorsBitsVersion)); err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
+	execFixture(t, ctx, db, "make a later project", `insert into projects (key, name, default_assignee) values ('AFTER', 'After', 'alice')`)
+	if err := db.EnsureMeaningVectorPartitions(ctx); err != nil {
+		t.Fatalf("run the partition pass: %v", err)
+	}
+	if got, want := cleaned(), "meaning_vectors_default meaning_vectors_p_after meaning_vectors_p_before"; got != want {
+		t.Errorf("%q clean their graphs in each vacuum, want %q", got, want)
 	}
 }
 

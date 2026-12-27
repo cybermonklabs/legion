@@ -442,7 +442,7 @@ func relatedTermPickedOf(lexemes string) string {
 
 var relatedTermSetSQL = `
 with kept as materialized (
-  select coalesce((select f.done from search_items_fill f), false) and not coalesce(p.listed, false) as answers,
+  select not coalesce(p.listed, false) as answers,
          coalesce(p.items, 0) as items
     from (select $2::text as key) k left join search_word_projects p on p.project_key = k.key
 ),

@@ -93,7 +93,7 @@ func attachMeaningVectorPartitionInTx(ctx context.Context, tx pgx.Tx, key, table
 	}
 	child := pgx.Identifier{"public", table}.Sanitize()
 	constraint := pgx.Identifier{table + "_project_check"}.Sanitize()
-	if _, err := tx.Exec(ctx, `create table `+child+` (like public.meaning_vectors including all)`); err != nil {
+	if _, err := tx.Exec(ctx, `create table `+child+` (like public.meaning_vectors including all) with (vacuum_index_cleanup = on)`); err != nil {
 		return err
 	}
 	if _, err := tx.Exec(ctx, `alter table `+child+` add constraint `+constraint+` check (project_key = `+literal+`)`); err != nil {
