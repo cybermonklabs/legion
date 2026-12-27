@@ -194,5 +194,15 @@ A new option of CI's `bazel test`, in `.bazelrc`, `setup-bazel` or the two workf
 ## Records
 
 The store holds the summaries, the keys of each binary and the candidate passes, each under a key that starts with its kind and format.
-A candidate pass names its target, test, key, binary, commit, run, shard and attempt; it is written only when the whole shard attempt passed.
+A candidate pass names its target, test, key, binary, commit, run, shard, attempt, the run's own `GITHUB_EVENT_NAME` and `GITHUB_REF` as the runner gives them, and the tree of the commit the job tested (`git rev-parse HEAD^{tree}`); it is written only when the whole shard attempt passed.
+The tree is there because the merge bot squashes a staging group again when it lands it, so no commit on `main` is a commit a job tested, while the tree can be the same tree.
+A record that is not written again keeps the commit, the run and the tree of the run that first wrote it, so its tree is not that of the latest run that passed.
+A pass the store already holds under the same key is written again unless the run that wrote it is of this run's kind: the same event, on the same kind of ref, where every `refs/pull/<number>/merge` is one kind and every `refs/heads/automation/merge-bot/<group>` is one.
+So a second run of a pull request, and another pull request whose test has the same key, write nothing, while a merge bot's staging push writes over a pull request's record and a pull request's job writes over the staging push's.
+A record stored before the event and the ref were written names no run; it counts as unknown, no rule may trust it, and the next run of any kind writes over it, once.
+A record under a pass's key is read as a pass only where it names this format, this target, this test, this key and the `candidate` state; one that names another target, or no state, is a read that went wrong rather than a pass, so it covers nothing and the next run writes its own over it.
+The table counts both, as "Candidate passes written" and "Already stored, not written again"; their sum is every pass the run stored or found already stored, and a write that failed is in neither, since it counts under "Store calls that failed".
+`ci` reads and writes the passes twelve at a time, since each call can wait on the network.
+The event, the ref and the tree are what the writing job said: the store checks none of them.
+The tree is read from the checkout that the run keyed, whatever repository `GIT_DIR` or `GIT_WORK_TREE` names. Where it cannot be read, the passes are stored with no tree, and the table's row "Tree of the checkout the job tested" says `unknown` and why.
 Any job that writes the store can write a pass, so none counts as a skip until a pull request cannot have written it.
