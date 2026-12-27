@@ -21,10 +21,11 @@ DEFAULT_MS = 5_000
 MAX_MS = 60_000
 # What a `bun test` the Bazel runner starts gets when its command names no --timeout: the runner
 # names one for every capped run (bazel/bun/case-timeout.sh), the 60 s cap held down to what is
-# left of the target's deadline where deadline.sh gives one. That trim is a wall-clock reading no
-# source holds, and it can only lower the guard, so the cap is the figure this comparison holds
-# both sides of a runner command to. A command the runner does not start, a manifest script a
-# person runs by hand among them, still gets Bun's own DEFAULT_MS.
+# left of the target's budget. That trim is a wall-clock reading no source holds, and it can only
+# lower the guard, so the cap is the figure this comparison holds both sides of a runner command
+# to, whether it is read from the graph (graph_commands) or from the package script the runner
+# starts (manifest_commands with runner_scripts). A command the runner does not start, a manifest
+# script a person runs by hand among them, still gets Bun's own DEFAULT_MS.
 RUNNER_DEFAULT_MS = MAX_MS
 ONE_TEST = re.compile(r"bun[ \t]+test(?:[ \t]+[^\s;&|<>()`$'\"\\]+)*")
 BLACKHOLE = "bash e2e/__tests__/with-blackhole-network.sh "
@@ -361,7 +362,29 @@ def graph_commands(graph, files, problems):
             problems.append(f"{rule}: {error}")
 
 
-def manifest_commands(files):
+def runner_scripts(graph):
+    """The package scripts the Bazel runner starts, keyed as manifest_commands keys a script:
+    (<directory>/package.json, <script name>) of each capped runner whose command is
+    `bun run <script>`. A rule graph_commands cannot read is passed over; it names that rule."""
+    scripts = set()
+    for rule in graph.tests():
+        args = graph.values(rule, "args")
+        if "--junit" not in args:
+            continue
+        try:
+            command = list(args[args.index("--") + 1:])
+            directory = args[args.index("$(rlocationpath @bun//:bun)") + 2]
+        except (ValueError, IndexError):
+            continue
+        if command[:2] == ["bun", "run"] and len(command) > 2:
+            scripts.add((str(PurePosixPath(directory) / "package.json"), command[2]))
+    return scripts
+
+
+def manifest_commands(files, started=frozenset()):
+    """Each `bun test` of each package script, keyed (<manifest>, <script>, <occurrence>), with its
+    --timeout, or the default it gets where it names none: RUNNER_DEFAULT_MS for a script in
+    started (runner_scripts), Bun's own DEFAULT_MS for any other."""
     for path, text in files.items():
         if PurePosixPath(path).name != "package.json":
             continue
@@ -375,11 +398,21 @@ def manifest_commands(files):
             lexer.whitespace_split = True
             words = list(lexer)
             occurrence = 0
+            default = RUNNER_DEFAULT_MS if (path, name) in started else DEFAULT_MS
             for i, word in enumerate(words[:-1]):
                 if word == "bun" and words[i + 1] == "test":
                     end = next((j for j in range(i + 2, len(words)) if words[j] in ("&&", "||", ";", "&", "|")), len(words))
-                    yield (path, name, occurrence), command_timeout(words[i + 2:end], enforce=False)
+                    yield (path, name, occurrence), command_timeout(words[i + 2:end], enforce=False, default=default)
                     occurrence += 1
+
+
+def default_rises(current, previous, problems):
+    """Each key of two readings of manifest_commands or config_values whose Bun default rose from
+    previous to current, or is past MAX_MS."""
+    for key in current.keys() | previous.keys():
+        after, before = current.get(key, DEFAULT_MS), previous.get(key, DEFAULT_MS)
+        if after > MAX_MS or (key in previous and after > before):
+            problems.append(f"{key}: Bun default rose from {before} to {after} ms or exceeds {MAX_MS} ms")
 
 
 def config_values(files):
@@ -761,12 +794,9 @@ def check(graph, base, previous_graph, problems, preloaded=None, rejected=frozen
         old.update(shaped_manifests(
             git_files(base, (changed | (old_files - head_files)) & additional & old_files, problems),
             problems, f"{base}:"))
-        for read in (manifest_commands, config_values):
-            current, previous = dict(read(head)), dict(read(old))
-            for key in current.keys() | previous.keys():
-                after, before = current.get(key, DEFAULT_MS), previous.get(key, DEFAULT_MS)
-                if after > MAX_MS or (key in previous and after > before):
-                    problems.append(f"{key}: Bun default rose from {before} to {after} ms or exceeds {MAX_MS} ms")
+        started = runner_scripts(graph) | (runner_scripts(previous_graph) if previous_graph is not None else set())
+        default_rises(dict(manifest_commands(head, started)), dict(manifest_commands(old, started)), problems)
+        default_rises(dict(config_values(head)), dict(config_values(old)), problems)
         inputs, before_ids, after_ids = syntax_inputs(old_files, old, head)
         if not inputs and scope is None:
             raise ValueError("no Bun registration source files found")

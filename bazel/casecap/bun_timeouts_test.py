@@ -11,11 +11,14 @@ from casecap.bun_timeouts import (
     command_timeout,
     compare_sources,
     config_values,
+    default_rises,
     graph_commands,
     inherited_default,
+    manifest_commands,
     parse_sources,
     preload_paths,
     registration_scope,
+    runner_scripts,
     stale_source_rows,
 )
 
@@ -66,6 +69,24 @@ class BunTimeoutTest(TestCase):
                 else:
                     with self.assertRaisesRegex(ValueError, "exceeds 60000"):
                         command_timeout(words)
+
+    def test_a_script_the_runner_starts_takes_the_runner_default(self):
+        args = ["$(rlocationpath @bun//:bun)", "-", "pkg", "--junit", "--", "bun", "run", "test"]
+        graph = RuleGraph([json.dumps({"type": "RULE", "rule": {
+            "name": "//pkg:rows", "ruleClass": "sh_test",
+            "attribute": [{"name": "args", "stringListValue": args}],
+        }})])
+        started = runner_scripts(graph)
+        self.assertEqual(started, {("pkg/package.json", "test")})
+        old, new = (
+            {"pkg/package.json": json.dumps({"scripts": {"test": f"bun test{flag}", "by-hand": f"bun test{flag}"}})}
+            for flag in ("", " --timeout 45000")
+        )
+        problems = []
+        default_rises(dict(manifest_commands(new, started)), dict(manifest_commands(old, started)), problems)
+        self.assertEqual(problems, [
+            "('pkg/package.json', 'by-hand', 0): Bun default rose from 5000 to 45000 ms or exceeds 60000 ms",
+        ])
 
     def test_row_alias_and_restored_default(self):
         imports = 'import {test as row} from "bun:test";'
