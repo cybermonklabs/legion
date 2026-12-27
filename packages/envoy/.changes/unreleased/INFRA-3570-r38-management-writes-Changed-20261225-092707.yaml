@@ -8,8 +8,9 @@ body: |-
   token among them, gets 403 `STATUS_WRITE_NOT_PERMITTED`. Three exceptions remain: only the
   listed-project rule judges the daemon's status writes (its lifecycle writes and the controller's
   or operator's `set_status`), so outside a listed project the daemon still makes them all; in a
-  project that rule does not list, the managing architect moves its child in `todo` or in flight
-  to `backlog`; and the managing architect moves work under another issue of its own tree.
+  listed project and in one with proven sessions on, the managing architect moves its child in
+  flight (`in_progress`, `testing`, `needs_review` or `retro`) to `backlog`, but not a child still
+  waiting in `todo`; and the managing architect moves work under another issue of its own tree.
 time: 2026-12-25T09:27:07Z
 custom:
   Issue: INFRA-3570

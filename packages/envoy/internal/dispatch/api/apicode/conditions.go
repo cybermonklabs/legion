@@ -564,7 +564,9 @@ var (
 	// Legion child; and where the project's proven sessions are on, a move of Legion work to triage,
 	// icebox, backlog or done, or a change of its parent, by a writer that is no person or controller,
 	// apart from the daemon's status writes, which only the listed-project rule judges, a proven
-	// managing architect's backlog of its child in Todo or in flight outside a listed project, and its
+	// managing architect's backlog of a child of its own in flight (in_progress, testing,
+	// needs_review or retro, model.IssueStatusesInFlight), which a listed project and a project with
+	// proven sessions on both allow and which a child still waiting in todo is outside, and its
 	// move of an issue it manages under another issue of its own tree.
 	StatusWriterNotPermitted = Condition{"status or parent write by a writer the management rule does not allow"}
 	// LegionLabelRemovalNotPermitted is a removal of the legion label by a writer that is neither a
