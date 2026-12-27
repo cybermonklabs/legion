@@ -1,8 +1,11 @@
 package api
 
 import (
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
+	"slices"
 	"testing"
 
 	"github.com/google/uuid"
@@ -63,4 +66,85 @@ func TestTaskPlanCancellationReplaysTheFirstAnswer(t *testing.T) {
 			assertReplay()
 		})
 	}
+}
+
+// An image that keeps answers in workflow_nodes.plan_cancellation_answers keeps every event its
+// cancellation write committed, the plan event and each notice. A retry through this build answers
+// with the original answer and observes each of those events, also after a later plan version is
+// selected. Control: this build's own write, which commits the plan event alone, replays that
+// event alone, so the comparison tells one event from several.
+func TestTaskPlanCancellationReplaysEveryEventItsWriteCommitted(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	rig := newTaskWorkflowRig(t)
+	keep := map[string]any{"id": "keep", "role": "implementer"}
+	drop := map[string]any{"id": "drop", "role": "implementer"}
+	rig.setPlan(t, keep, drop)
+	plan := uuid.NewString()
+	removal := map[string]any{"source": "default", "generation": 2, "tasks": []any{keep},
+		"cancellations": []map[string]string{{"task": "drop", "reason": "The work is outside this issue's scope."}}}
+	put := func(body map[string]any) *httptest.ResponseRecorder {
+		route := apiRoute{routeRow: routeRow{Method: http.MethodPut, Pattern: "/api/v2/issues/" + rig.issue.Key + "/plans/" + plan}}
+		return rig.serve(rig.request(t, route, tourRequest{As: rig.daemon, Body: body}, ""))
+	}
+	answerOf := func(response string) map[string]any {
+		t.Helper()
+		var fields map[string]any
+		if err := json.Unmarshal([]byte(response), &fields); err != nil {
+			t.Fatalf("decode the plan answer %s: %v", response, err)
+		}
+		delete(fields, "write_recipients")
+		return fields
+	}
+	replay := func(what string, wantBody string, wantEvents []int64) {
+		t.Helper()
+		again := wantStatus(t, what, put(removal), http.StatusOK)
+		if got, want := answerOf(again.Body.String()), answerOf(wantBody); !reflect.DeepEqual(got, want) {
+			t.Errorf("%s answered %v, want the original %v", what, got, want)
+		}
+		var observed []int64
+		if recipients := decodeBody[writeRecipientFields](t, again).Recipients; recipients != nil {
+			observed = recipients.EventIDs
+		}
+		if !slices.Equal(observed, wantEvents) {
+			t.Errorf("%s observed events %v, want %v", what, observed, wantEvents)
+		}
+	}
+	first := wantStatus(t, "remove the task with its reason", put(removal), http.StatusOK).Body.String()
+	var version, planEvent int64
+	var body, record []byte
+	if err := rig.database.Pool.QueryRow(ctx, `select plan_version, request_body, answer, event_id
+		from workflow_plan_cancellation_answers where plan_id = $1`, plan).Scan(&version, &body, &record, &planEvent); err != nil {
+		t.Fatalf("read the accepted cancellation: %v", err)
+	}
+	replay("replay this build's own cancellation", first, []int64{planEvent})
+
+	var notice int64
+	if err := rig.database.Pool.QueryRow(ctx, `select max(id) from events where issue_key = $1 and id < $2`, rig.issue.Key, planEvent).Scan(&notice); err != nil {
+		t.Fatalf("read an earlier event of the issue: %v", err)
+	}
+	tx, err := rig.database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+	if _, err := tx.Exec(ctx, `delete from workflow_plan_cancellation_answers where plan_id = $1`, plan); err != nil {
+		t.Fatalf("clear this build's row: %v", err)
+	}
+	if _, err := tx.Exec(ctx, `update workflow_nodes
+		set plan_cancellation_answers = plan_cancellation_answers ||
+		    jsonb_build_object($2::bigint::text, jsonb_build_object('body', $3::jsonb, 'record', $4::jsonb,
+		        'event_id', $5::bigint, 'event_ids', to_jsonb($6::bigint[])))
+		where kind = 'plan' and id = $1`, plan, version, body, record, planEvent, []int64{planEvent, notice}); err != nil {
+		t.Fatalf("keep the cancellation as a column writer keeps one with a notice: %v", err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	replay("replay the cancellation the column writer kept", first, []int64{planEvent, notice})
+	document := uploadVersionsTo(t, rig.handler, rig.issue.Key, "plan.md", ":::plan_task{#keep}\nKeep the work.\n:::\n")
+	wantStatus(t, "select a new document version under the same plan id", put(map[string]any{
+		"source": "owner", "generation": 2, "artifact_id": document, "version": 1, "tasks": []any{keep},
+	}), http.StatusOK)
+	replay("replay the cancellation after a later plan version", first, []int64{planEvent, notice})
 }
