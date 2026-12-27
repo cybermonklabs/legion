@@ -1052,6 +1052,87 @@ func TestTheReportOfTheOnlyRequestTakesTheSessionOutOfTheList(t *testing.T) {
 	}
 }
 
+func TestAnUnsubscribeAndItsReportAreTakenOnAnIssueThatIsDone(t *testing.T) {
+	t.Parallel()
+	rig := newUnsubscribeRig(t, testServerOptions{})
+	closeIssue(t, rig.handler, *rig.places[0].own.IssueKey)
+	for index, place := range rig.places {
+		if place.own.IssueKey == nil {
+			continue
+		}
+		t.Run(place.name, func(t *testing.T) {
+			session := fmt.Sprintf("ses_done_%d", index)
+			rig.register(session, "planner", 200)
+			rig.follow(session, place.topic)
+			rig.requireUnsubscribeTaken(t, "unsubscribe from a done issue", place, session, rig.press(t, place, session))
+			request := rig.requireRequests(t, place, session, []string{place.topic})[0]
+
+			reported := agentRequest(t, rig.handler, http.MethodPut,
+				fmt.Sprintf("/api/v2/agents/%s/unsubscribe-requests/dispatch-%d/report", session, request.ID),
+				map[string]any{"actor": map[string]any{"kind": "session", "id": session}}, "agent-token")
+			if reported.Code != http.StatusNoContent {
+				t.Fatalf("report the request on a done issue: status=%d body=%s, want 204", reported.Code, reported.Body.String())
+			}
+			stored := rig.stored(t, place, session)
+			if len(stored) != 2 || stored[1].Type != "subscription.removed" || stored[1].Payload["reported"] != true ||
+				stored[1].Payload["request_event_id"] != float64(request.ID) {
+				t.Fatalf("subscription events of %s = %+v, want request %d and one report that names it", session, stored, request.ID)
+			}
+			if rows := rig.rowsOf(t, place, session); len(rows) != 0 {
+				t.Fatalf("rows of %s after the report = %+v, want none", session, rows)
+			}
+		})
+	}
+}
+
+func TestAnUnsubscribeThatWaitsBehindAReportFindsTheRequestEnded(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	rig := newUnsubscribeRig(t, testServerOptions{})
+	oneConnection, pressPID := oneConnectionHandler(t, rig.deps)
+	for index, place := range rig.places {
+		t.Run(place.name, func(t *testing.T) {
+			session := fmt.Sprintf("ses_behind_a_report_%d", index)
+			rig.follow(session, place.topic)
+			rig.requireUnsubscribeTaken(t, "the first press", place, session, rig.press(t, place, session))
+			request := rig.requireRequests(t, place, session, []string{place.topic})[0]
+
+			report, err := rig.database.Pool.Begin(ctx)
+			if err != nil {
+				t.Fatalf("begin the report: %v", err)
+			}
+			defer func() { _ = report.Rollback(ctx) }()
+			program := model.Actor{Kind: "session", ID: session}
+			if _, err := rig.deps.Events.Append(ctx, report, place.own.event("subscription.removed", program, subscriptionRemovedPayload{
+				SessionID: session, By: program, Topics: []string{place.topic}, RequestEventID: request.ID, Reported: true,
+			})); err != nil {
+				t.Fatalf("append the report: %v", err)
+			}
+			press := newDispatchRequest(t, http.MethodDelete, place.path+"/"+session, nil, "alice")
+			pressed := make(chan *httptest.ResponseRecorder, 1)
+			go func() {
+				response := httptest.NewRecorder()
+				oneConnection.ServeHTTP(response, press)
+				pressed <- response
+			}()
+			if response, early := storetest.WaitForQueuedBehind(t, report, pressPID, pressed); early {
+				t.Fatalf("the press answered before it waited behind the report: status=%d body=%s", response.Code, response.Body.String())
+			}
+			if err := report.Commit(ctx); err != nil {
+				t.Fatalf("commit the report: %v", err)
+			}
+
+			refused := awaitResponse(t, pressed)
+			if code, _ := refusalOf(t, refused); refused.Code != http.StatusNotFound || code != apicode.SubscriberNotFound.Name() {
+				t.Fatalf("a press that waited behind the report: status=%d body=%s, want 404 SUBSCRIBER_NOT_FOUND", refused.Code, refused.Body.String())
+			}
+			if stored := rig.stored(t, place, session); len(stored) != 2 {
+				t.Fatalf("subscription events of %s = %+v, want the first request and its report alone", session, stored)
+			}
+		})
+	}
+}
+
 func TestAnUnsubscribeFromAPageThatPredatesRequestsIsRefused(t *testing.T) {
 	t.Parallel()
 	rig := newUnsubscribeRig(t, testServerOptions{})
