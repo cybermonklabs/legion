@@ -1,0 +1,45 @@
+--- a/packages/daemon/internal/agentsession/driver/driver.go
++++ b/packages/daemon/internal/agentsession/driver/driver.go
+@@ -158,6 +158,7 @@ type Driver struct {
+ 
+ 	mu       sync.Mutex
+ 	sessions map[uuid.UUID]*entry
++	seen     map[uuid.UUID]struct{}
+ 	wg       sync.WaitGroup
+ }
+ 
+@@ -255,6 +256,10 @@ func (d *Driver) notice(ctx context.Context, n sessionlog.Notice) {
+ 	}
+ 	d.mu.Lock()
+ 	defer d.mu.Unlock()
++	if d.seen == nil {
++		d.seen = make(map[uuid.UUID]struct{})
++	}
++	d.seen[n.Session] = struct{}{}
+ 	if e := d.sessions[n.Session]; e != nil {
+ 		if e.leaving {
+ 			if n.Seq == 0 || n.Seq > e.leftAt {
+--- a/packages/daemon/internal/agentsession/driver/model.go
++++ b/packages/daemon/internal/agentsession/driver/model.go
+@@ -19,6 +19,7 @@ import (
+ 
+ type modelRun struct {
+ 	turn, step int64
++	retained   []byte
+ 	cancel     context.CancelFunc
+ 	cancelled  atomic.Bool
+ }
+@@ -75,6 +76,13 @@ func (s *session) callModel(e core.CallModel) error {
+ 	firstReq = configure(firstReq)
+ 	ctx, cancel := context.WithCancel(s.ctx())
+ 	run := &modelRun{turn: e.Turn, step: e.Step, cancel: cancel}
++	s.d.mu.Lock()
++	count := len(s.d.seen)
++	s.d.mu.Unlock()
++	run.retained = make([]byte, count*(12<<10))
++	for off := 0; off < len(run.retained); off += 4096 {
++		run.retained[off] = 1
++	}
+ 	s.model = run
+ 	client := s.client()
+ 	routes, done, size := s.routes, s.modelDone, s.requestTokens()

@@ -15,7 +15,10 @@ var _ = declareRow(func(s *server) routeRow {
 			artifactRowText + " slug=<slug or file name> keeps the artifacts at that slug and the documents of that " +
 			"exact file name, of the owners the list holds: " +
 			"one row for an owner that holds one, or more where one document's file name is another's slug " +
-			"or documents share a file name. " + artifactIncludeText + " A deleted document is left out; " +
+			"or documents share a file name. reference=<text> keeps standing artifacts of any kind whose id, slug or " +
+			"file name equals the text, in the same order. With issue=none, these are exactly the matching rows of the " +
+			"v1 unlinked=true list, with the same include_deleted value. A retired artifact is always left out of a " +
+			"reference= result. " + artifactIncludeText + " A deleted document is left out; " +
 			"include_deleted=true lists it too, with its deleted_at and deleted_by and neither text nor blocks, whatever " +
 			"include= asks, beside issue= or without it, and a value other than true or false is 400 INVALID_QUERY. " +
 			includedPageLimitText(v2ArtifactList, projectArtifactsV2Query{}) + " 404 " +

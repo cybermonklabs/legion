@@ -9,7 +9,6 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -189,11 +188,11 @@ func (r *mergeWaitReadableLive) seed() {
 		if key == r.closed {
 			continue
 		}
-		r.admitReleased(r.token(key, claim.RoleReviewer), key, claim.RoleReviewer, "ses-reviewer-"+strings.ToLower(key))
+		r.admitSuspended(r.token(key, claim.RoleReviewer), key, claim.RoleReviewer, "ses-reviewer-"+strings.ToLower(key))
 	}
-	r.note("seeded: %s in reviewing on open pull request #%d at %s, %s in reviewing on open #%d at %s, and %s in reviewing with #%d recorded closed at %s, its reviewer's approval standing there; each reviewer run holds entry 1 and its task; the reviewer's claim of %s and of %s released with distinct sessions kept; base %s, GitHub's clock %s",
+	r.note("seeded: %s in reviewing on open pull request #%d at %s, %s in reviewing on open #%d at %s, and %s in reviewing with #%d recorded closed at %s, its reviewer's approval standing there; each reviewer run holds entry 1 and its task; two reviewer claims are queued with distinct sessions kept; base %s, GitHub's clock %s",
 		r.stuck, r.stuckNumber, mergeWaitShort(mergeWaitFirstHead), r.moving, r.movingNumber, mergeWaitShort(mergeWaitMovingHead),
-		r.closed, r.closedNumber, mergeWaitShort(mergeWaitClosedHead), r.stuck, r.moving,
+		r.closed, r.closedNumber, mergeWaitShort(mergeWaitClosedHead),
 		mergeWaitBase, r.openedAt.Format(time.RFC3339))
 }
 
@@ -521,24 +520,14 @@ func (r *mergeWaitReadableLive) reviewerGrant(key string) string {
 	t := r.t
 	t.Helper()
 	token := r.token(key, claim.RoleReviewer)
-	resumed := false
-	testwait.Eventually(t, "the launch of "+string(token), func() bool {
-		if r.launchedClaim(token) {
-			return true
+	if !r.launchedClaim(token) {
+		status, body := r.d.request(http.MethodPost, "/legion/v1/operator/claims/"+string(token)+"/deliver",
+			api.DeliverRequest{Task: "Review the pull request at its recorded head."}, true)
+		if status != http.StatusOK && status != http.StatusAccepted {
+			t.Fatalf("start the queued reviewer %s = %d %s", token, status, body)
 		}
-		if !resumed && slices.ContainsFunc(r.d.claims(), func(c api.OperatorClaim) bool { return c.Token == token && c.State == "suspended" }) {
-			status, body := r.d.request(http.MethodPost, "/legion/v1/operator/claims/"+string(token)+"/resume", nil, true)
-			switch {
-			case status/100 == 2:
-				resumed = true
-			case status == http.StatusConflict && strings.Contains(string(body), "not suspended"):
-				resumed = true
-			default:
-				t.Fatalf("the operator's resume of %s = %d %s", token, status, body)
-			}
-		}
-		return false
-	})
+	}
+	testwait.Eventually(t, "the launch of "+string(token), func() bool { return r.launchedClaim(token) })
 	launch := lastLaunch(t, r.rt, token)
 	held := r.reviewers[key]
 	if held == nil || held.generation != launch.Generation {

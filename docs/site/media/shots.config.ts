@@ -50,18 +50,6 @@ async function settingsReady(page: Page): Promise<void> {
   await expect(page.getByRole("heading", { name: "Delivery timeline" })).toBeVisible();
 }
 
-async function deliveryReady(page: Page): Promise<void> {
-  await expect(page.getByRole("heading", { name: "Delivery timeline" })).toBeVisible();
-  await expect(page.locator("tbody tr[data-pr-row]").first()).toBeVisible();
-}
-
-async function deliverySetupReady(page: Page): Promise<void> {
-  await expect(page.getByRole("heading", { name: "Set up the delivery timeline" })).toBeVisible();
-}
-
-const DELIVERY_ROUTE =
-  "/delivery?mode=list&from=2026-08-30T00%3A00%3A00Z&to=2026-09-27T20%3A00%3A00Z";
-
 const narrowerShots: readonly Shot<DispatchWorkspace>[] = NARROWER.flatMap((at) =>
   [
     { alt: "Settings", id: "settings", ready: settingsReady, route: "/settings" },
@@ -71,7 +59,6 @@ const narrowerShots: readonly Shot<DispatchWorkspace>[] = NARROWER.flatMap((at) 
       ready: machineLoginReady,
       route: "/credentials/machine",
     },
-    { alt: "The Delivery page", id: "delivery", ready: deliveryReady, route: DELIVERY_ROUTE },
   ].map((shot) => ({
     ...shot,
     alt: `${shot.alt}, ${at.viewport === "phone" ? "on a phone" : "in a 1024 px window"}.`,
@@ -81,27 +68,6 @@ const narrowerShots: readonly Shot<DispatchWorkspace>[] = NARROWER.flatMap((at) 
     ...("size" in at ? { size: at.size } : {}),
   }))
 );
-
-const deliverySetupShots: readonly Shot<DispatchWorkspace>[] = [
-  { suffix: "1440", viewport: "desktop" } as const,
-  ...NARROWER,
-].map((at, index) => ({
-  alt: `The Delivery page's setup form, before delivery is set up, ${at.viewport === "phone" ? "on a phone" : `in a ${at.suffix} px window`}.`,
-  id: `delivery-setup-${at.suffix}`,
-  ...(index === 0
-    ? {
-        prepare: async () => {
-          const { sql } = await import("@legion/dispatch-e2e/psql");
-          await sql("delete from delivery_settings");
-        },
-      }
-    : {}),
-  ready: deliverySetupReady,
-  route: "/delivery",
-  theme: "light" as const,
-  viewport: at.viewport,
-  ...("size" in at ? { size: at.size } : {}),
-}));
 
 async function inboxPaneReady(page: Page): Promise<void> {
   await expect(page.getByRole("heading", { name: "Inbox" })).toBeVisible();
@@ -348,7 +314,6 @@ const dispatch: ShotSet<DispatchWorkspace> = {
       },
     },
     ...narrowerShots,
-    ...deliverySetupShots,
   ],
 };
 
