@@ -158,7 +158,7 @@ func walkKeptCopies(ctx context.Context, client *bus.Client, from, through uint6
 	if through == 0 || through < from {
 		return walk, nil
 	}
-	const filter = bus.KeptTopicPrefix + ">"
+	filter := bus.KeptTopicPrefix + ">"
 	last, err := client.LastStoredSequence(ctx, filter)
 	if err != nil {
 		return walk, fmt.Errorf("read the end of the kept messages on %s: %w", filter, err)
