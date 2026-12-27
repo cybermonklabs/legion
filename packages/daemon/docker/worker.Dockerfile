@@ -484,6 +484,15 @@ RUN mkdir -p /opt/chromium-launcher/bin \
     && ln -s /opt/chromium-launcher/bin/chromium /out/bin/chromium
 COPY --chmod=0755 packages/daemon/docker/chromium/chromium packages/daemon/docker/chromium/chromium-install /opt/chromium-launcher/bin/
 
+FROM toolchain AS codex-acp
+COPY packages/daemon/docker/codex-acp/package.json packages/daemon/docker/codex-acp/package-lock.json /opt/legion/codex-acp/
+RUN --mount=type=bind,source=packages/daemon/docker/retry-fetch.sh,target=/tmp/retry-fetch.sh \
+    set -eu; \
+    cd /opt/legion/codex-acp; \
+    PATH="/opt/node/bin:$PATH" sh /tmp/retry-fetch.sh npm ci --ignore-scripts --omit=dev --omit=optional --no-audit --no-fund; \
+    rm -r node_modules/@openai node_modules/.bin; \
+    chmod -R a+rX,go-w .
+
 FROM docker.io/library/debian:trixie-slim@sha256:f6b08b09a05725f9431502d3b5714f5c4576e82c1a84fa1debe0c24a7e0c3ec4 AS textsearch-build
 ARG PGDG_KEY_SHA256
 ARG PG_TEXTSEARCH_COMMIT=fa142d049d08eac45a263f5abc250c8877ae076e
@@ -815,7 +824,7 @@ RUN set -eu; mkdir -p /out; . /in/tags.env; \
       "$TAR_VERSION" "$TAR_VERSION" "${TAR_VERSION%-*}" "$TAR_ORIG_SHA256" "$TAR_VERSION" "$TAR_DEBIAN_SHA256" "$TAR_VERSION" > /in/tar-source; \
     cat "/in/tar-licenses/tar-${TAR_VERSION}-COPYING" >> /in/tar-source; \
     assemble-third-party-notices.sh /out/THIRD_PARTY_NOTICES \
-      "Third-party software in the Legion worker image, with the license of each piece. Legion's own code is under the Apache License 2.0. The Debian packages the image installs, listed in the first section below, carry their terms in /usr/share/doc/<package>/copyright. /usr/bin/tar is not the binary of the Debian package tar, which that list still names: it is GNU tar, which this image builds from Ubuntu's tar source package and links statically with musl and libacl. Its section and theirs, next after that list, give their licenses and where that source is. The image ships only a chromium launcher and a download pin, not Chrome: a running pod fetches Chrome for Testing on first browser use. The downloaded browser's ABOUT and chrome://credits page stay with that runtime installation, not in these image notices. The CodeGraph plugin is patched (the patch is in /opt/omp-plugins/patches) and keeps its MIT license at /opt/omp-plugins/node_modules/@bopstack/pi-codegraph/LICENSE. npm packages installed unmodified carry their own license files beside them: the plugin's dependencies under /opt/omp-plugins/node_modules, the CodeGraph CLI's dependencies under /opt/codegraph/lib/node_modules, and the language servers under /opt/language-servers/node_modules (their sections below). azure-cli's Python distributions carry their own license files in their *.dist-info directories under /opt/azure-cli/env, where a wheel ships one (azure-cli's sections below)." \
+      "Third-party software in the Legion worker image, with the license of each piece. Legion's own code is under the Apache License 2.0. The Debian packages the image installs, listed in the first section below, carry their terms in /usr/share/doc/<package>/copyright. /usr/bin/tar is not the binary of the Debian package tar, which that list still names: it is GNU tar, which this image builds from Ubuntu's tar source package and links statically with musl and libacl. Its section and theirs, next after that list, give their licenses and where that source is. The image ships only a chromium launcher and a download pin, not Chrome: a running pod fetches Chrome for Testing on first browser use. The downloaded browser's ABOUT and chrome://credits page stay with that runtime installation, not in these image notices. The CodeGraph plugin is patched (the patch is in /opt/omp-plugins/patches) and keeps its MIT license at /opt/omp-plugins/node_modules/@bopstack/pi-codegraph/LICENSE. npm packages installed unmodified carry their own license files beside them: the plugin's dependencies under /opt/omp-plugins/node_modules, the CodeGraph CLI's dependencies under /opt/codegraph/lib/node_modules, the Codex ACP adapter and its dependencies under /opt/legion/codex-acp/node_modules, and the language servers under /opt/language-servers/node_modules (their sections below). azure-cli's Python distributions carry their own license files in their *.dist-info directories under /opt/azure-cli/env, where a wheel ships one (azure-cli's sections below)." \
       "Debian packages installed in the image, one per line, each with its terms in /usr/share/doc/<package>/copyright" /in/debian-packages \
       "GNU tar ${TAR_VERSION}, /usr/bin/tar, in place of the binary of the Debian package tar: where its source is, then the COPYING of that source" /in/tar-source \
       "libacl ${acl_version%-r*}, linked statically into /usr/bin/tar: the COPYING.LGPL of Alpine's acl-doc ${acl_version}" "$acl_license" \
@@ -1089,6 +1098,7 @@ COPY --from=plugin /out/pi-legion /opt/legion/pi-legion
 COPY --from=plugin /out/claude-envoy /opt/legion/claude-envoy
 COPY --from=plugin /out/codex-envoy /opt/legion/codex-envoy
 COPY --from=codex /out/codex /opt/legion/codex
+COPY --from=codex-acp /opt/legion/codex-acp /opt/legion/codex-acp
 COPY --from=go /out/legion /opt/legion/bin/legion
 COPY --from=go /out/legiond /opt/legion/bin/legiond
 COPY --from=go /out/legion-harness /opt/legion/bin/legion-harness
@@ -1239,10 +1249,13 @@ RUN --mount=type=bind,source=packages/pi-envoy/package.json,target=/tmp/source/p
     rm -rf /home/legion/.omp/profiles/legion/logs /home/legion/.config/go; \
     test -s /home/legion/.omp/profiles/legion/agent/agent.db
 RUN --network=none set -eu; \
-    test -z "$(find /opt/legion/codex-envoy /opt/legion/codex \( ! -user 0 -o ! -group 0 -o -perm /022 \) -print)"; \
+    test -z "$(find /opt/legion/codex-envoy /opt/legion/codex /opt/legion/codex-acp \( ! -user 0 -o ! -group 0 -o -perm /022 \) -print)"; \
     codex_version="$(/opt/legion/codex/bin/codex --version)"; echo "$codex_version"; \
     test "$codex_version" = "codex-cli $(cat /opt/legion/codex/version)"; \
     test -x /opt/legion/codex/bin/codex-code-mode-host; \
+    adapter=node_modules/@agentclientprotocol/codex-acp; \
+    adapter_version="$(cd /opt/legion/codex-acp && HOME=/tmp CODEX_PATH=/opt/legion/codex/bin/codex node "$adapter/dist/index.js" --version)"; echo "$adapter_version"; \
+    test "$adapter_version" = "@agentclientprotocol/codex-acp $(jq -r '.dependencies["@agentclientprotocol/codex-acp"]' /opt/legion/codex-acp/package.json)"; \
     test -s /opt/legion/claude-envoy/legion/codex-role-server.js; \
     DISPATCH_HOST=codex DISPATCH_SESSION_ID=image-check HOME=/tmp \
       /opt/legion/codex-envoy/bin/dispatch --help >/dev/null

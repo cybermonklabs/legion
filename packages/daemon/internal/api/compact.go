@@ -24,12 +24,6 @@ const (
 	compactionFailed = "COMPACTION_FAILED"
 )
 
-const compactInstructions = "Write the summary as text. " +
-	"Keep what the rest of this task needs: the task itself, the decisions you made, the files you changed, " +
-	"the commands you ran and what they answered, and what is still open. " +
-	"Keep every issue key, file path, branch name, commit id and pull request number you still need. " +
-	"Drop the full text of a file you read and the full output of a command that passed."
-
 var compactOp = agentAction{
 	name:               "a compaction",
 	invalidRole:        "the controller does not compact its own session",
@@ -90,7 +84,7 @@ func (s *server) compact(w http.ResponseWriter, r *http.Request, m *supervise.Ma
 		return CompactResponse{}, false
 	}
 	var backendRefusal *supervise.CompactBackendError
-	switch err := m.Compact(ctx, compactInstructions); {
+	switch err := m.Compact(ctx, runtime.CompactInstructions); {
 	case err == nil:
 		return CompactResponse{Compacted: true}, true
 	case errors.As(err, &backendRefusal):

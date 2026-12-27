@@ -5,6 +5,7 @@ go_library(
     srcs = [
         "backend.go",
         "codex.go",
+        "compact.go",
         "conn.go",
         "drift.go",
         "gateway_class.go",
