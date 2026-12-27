@@ -28,6 +28,18 @@ func directGetAnswerOnto(t *testing.T, conn *nats.Conn, bucket, key, reply strin
 	}
 }
 
+func awaitKeyStored(t *testing.T, client *Client, bucket, key string) {
+	t.Helper()
+	subject := "$KV." + bucket + "." + key
+	testwait.Until(t, "the stream of the bucket "+bucket+" to hold "+subject, func() (uint64, bool) {
+		info, err := client.JS().StreamInfo("KV_"+bucket, &nats.StreamInfoRequest{SubjectsFilter: subject})
+		if err != nil {
+			t.Fatalf("read the stream of the bucket %s: %v", bucket, err)
+		}
+		return info.State.Subjects[subject], info.State.Subjects[subject] > 0
+	})
+}
+
 func storedAnswerOn(t *testing.T, client *Client, subject string) StoredMessage {
 	t.Helper()
 	return storedOnFrom(t, client, subject, 1)
@@ -112,6 +124,7 @@ func TestALaneMessageWhoseHeaderBlockRunsPastItsEndIsRefused(t *testing.T) {
 			}
 			block := []byte("NATS/1.0\r\nNats-Msg-Id: " + planted + row.end + "X-Planted: after the empty line\r\n\r\n")
 			rawHeaderPublish(t, uri, "$KV."+bucket+"."+row.key, block, []byte(`{"topic":"notifications.agent.ses_forged"}`))
+			awaitKeyStored(t, client, bucket, row.key)
 			lane, err := native.BrokerWakeSubject(row.lane)
 			if err != nil {
 				t.Fatal(err)

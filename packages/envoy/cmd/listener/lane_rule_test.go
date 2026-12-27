@@ -330,9 +330,17 @@ func (s *laneStorer) plantedAnswer(t *testing.T, lane, topic string, form func(s
 	item, data := s.envelope(t, topic)
 	key := "planted-" + id.New()
 	block := []byte("NATS/1.0\r\n" + natsgo.MsgIdHdr + ": " + writersID(t, form) + "\r\n\r\nX-Planted: after the empty line\r\n\r\n")
-	rawHeaderPublish(t, s.srv.admin, "$KV."+s.forger+"."+key, block, data)
+	subject := "$KV." + s.forger + "." + key
+	rawHeaderPublish(t, s.srv.admin, subject, block, data)
+	testwait.Until(t, "the stream of the bucket "+s.forger+" to hold "+subject, func() (uint64, bool) {
+		info, err := s.client.JS().StreamInfo("KV_"+s.forger, &natsgo.StreamInfoRequest{SubjectsFilter: subject})
+		if err != nil {
+			t.Fatalf("read the stream of the bucket %s: %v", s.forger, err)
+		}
+		return info.State.Subjects[subject], info.State.Subjects[subject] > 0
+	})
 	return s.store(t, "the answer of a direct get of a planted header block aimed at the lane", lane, bus.LaneRefusedHeaderBlock, item.EventID, func() {
-		s.request(t, s.client.Conn, "$JS.API.DIRECT.GET.KV_"+s.forger+".$KV."+s.forger+"."+key, lane, nil)
+		s.request(t, s.client.Conn, "$JS.API.DIRECT.GET.KV_"+s.forger+"."+subject, lane, nil)
 	})
 }
 
