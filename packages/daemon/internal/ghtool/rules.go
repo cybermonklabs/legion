@@ -798,3 +798,33 @@ func apiPath(endpoint string) string {
 	}
 	return strings.Trim(path.Clean("/"+served), "/")
 }
+
+const stoppedApprovalSupported = "stopped answers submit reviews only with gh pr review <number> -R <owner>/<repo> --approve"
+
+// stoppedApprovalArgs classifies the one review write the stopped-answer host can perform.
+// Mutations of the REST review resource must not fall through to the generic GitHub CLI.
+func stoppedApprovalArgs(argv, words []string) (parsedArgs, bool, error) {
+	key := writeOf(words)
+	if key != "pr review" && key != "api" {
+		return parsedArgs{}, false, nil
+	}
+	parsed, err := parseArgs(argv, writes[key], key)
+	if err != nil || parsed.set("help") {
+		return parsedArgs{}, false, err
+	}
+	if key == "pr review" {
+		if !parsed.set("approve") || parsed.set("request-changes") || parsed.set("comment") {
+			return parsedArgs{}, false, errors.New(stoppedApprovalSupported)
+		}
+		return parsed, true, nil
+	}
+	if len(parsed.positionals) >= 2 {
+		method := apiMethod(parsed)
+		if method != "GET" && method != "HEAD" && apiReviewResource.MatchString(apiPath(parsed.positionals[1])) {
+			return parsedArgs{}, false, errors.New(stoppedApprovalSupported)
+		}
+	}
+	return parsedArgs{}, false, nil
+}
+
+var apiReviewResource = regexp.MustCompile(`(?i)^repos/[^/]+/[^/]+/pulls/[^/]+/reviews(?:/|$)`)

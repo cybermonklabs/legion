@@ -52,11 +52,15 @@ type Recorder interface {
 }
 
 type Host struct {
-	GH                      string
-	Git                     string
-	Legion                  string
-	StateDir                string
-	Credential              appauth.RoleCredential
+	GH         string
+	Git        string
+	Legion     string
+	StateDir   string
+	Credential appauth.RoleCredential
+	// WriteCredential is the lease a write uses, narrowed to the repository it names. It is unset
+	// where the deployment serves no repository-scoped credential, and a stopped answer's write is
+	// then refused rather than served an owner-wide one.
+	WriteCredential         func(context.Context, appauth.AppRole, ghrepo.Repository) (appauth.Lease, error)
 	Calls                   Recorder
 	Log                     *slog.Logger
 	Now                     func() time.Time
@@ -64,6 +68,13 @@ type Host struct {
 	LeakCheckManifestSHA256 string
 	PrivateNameRules        string
 	Environ                 []string
+
+	// SubmitApproval is the daemon's recorded submission route for a stopped answer's
+	// pr review --approve. Where it is set, such a call goes through the daemon's record rather
+	// than straight to GitHub, so one approval is committed and a replay submits none.
+	SubmitApproval func(context.Context, Agent, string, int, string) (int64, error)
+	// LookupApproval reads committed provenance only. It must never submit or apply a review.
+	LookupApproval func(context.Context, Agent, string, int, string, time.Time) (int64, error)
 }
 
 type Answer struct {
