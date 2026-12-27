@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"maps"
 	"mime"
 	"net/http"
@@ -17,7 +18,6 @@ import (
 	"strconv"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/google/uuid"
 	"github.com/santhosh-tekuri/jsonschema/v6"
@@ -35,11 +35,21 @@ type tourStep struct {
 	Pattern           string
 	Name              string
 	Setup             func(t *testing.T, tour *routeTour) tourRequest
+	SetupIsolated     func(t *testing.T) (*routeTour, tourRequest)
 	Status            int
 	Missing           []tourMissing
 	NoCredential      apicode.Code
 	ReplayMoves       []string
 	RefusesUndeclared bool
+	UndeclaredCode    apicode.Code
+}
+
+func (step tourStep) setup(t *testing.T, tour *routeTour) (*routeTour, tourRequest) {
+	t.Helper()
+	if step.SetupIsolated != nil {
+		return step.SetupIsolated(t)
+	}
+	return tour, step.Setup(t, tour)
 }
 
 type tourRequest struct {
@@ -68,6 +78,7 @@ type tourCaller struct {
 	Login  string
 	Token  string
 	Broker *brokerCaller
+	Cookie *http.Cookie
 }
 
 func tourPerson(login string) tourCaller { return tourCaller{Login: login} }
@@ -142,7 +153,7 @@ func TestV2RouteTour(t *testing.T) {
 		for _, step := range steps {
 			t.Run(step.name(), func(t *testing.T) {
 				route := tour.stepRoute(t, step)
-				request := step.Setup(t, tour)
+				tour, request := step.setup(t, tour)
 				response := tour.send(t, route, request, "")
 				if response.Code != step.Status {
 					t.Fatalf("answered %d %s, want %d", response.Code, response.Body.String(), step.Status)
@@ -155,12 +166,11 @@ func TestV2RouteTour(t *testing.T) {
 	t.Run("unknown-keys", func(t *testing.T) {
 		t.Parallel()
 		tour := newRouteTour(t)
-		ensureRelayBeside(t, tour.database)
 		steps := tourSteps()
 		for _, step := range steps {
 			t.Run(step.name(), func(t *testing.T) {
 				route := tour.stepRoute(t, step)
-				request := step.Setup(t, tour)
+				tour, request := step.setup(t, tour)
 				write := route.Method != http.MethodGet
 				request.Query = withQueryValue(request.Query, "zz_undeclared", "1")
 				sending := tour.request(t, route, request, "")
@@ -205,20 +215,21 @@ func TestV2RouteTour(t *testing.T) {
 			}
 			t.Run(step.name(), func(t *testing.T) {
 				route := tour.stepRoute(t, step)
-				request := step.Setup(t, tour)
+				tour, request := step.setup(t, tour)
 				body := request.Body
 				if body == nil {
 					body = map[string]any{}
 				}
 				request.Body = withUndeclaredMember(t, body)
 				if step.RefusesUndeclared {
+					want := cmp.Or(step.UndeclaredCode, apicode.InvalidJSON)
 					awaitBackgroundWrites(t, tour.served)
 					before := databaseFingerprint(t, tour.database)
 					response := tour.send(t, route, request, "")
-					if code, text := refusalOf(t, response); response.Code != http.StatusBadRequest || code != "INVALID_JSON" ||
+					if code, text := refusalOf(t, response); response.Code != want.Status() || code != want.Name() ||
 						!strings.Contains(text, "zz_undeclared") {
-						t.Fatalf("with a member the route does not declare: answered %d %s, want 400 INVALID_JSON naming zz_undeclared",
-							response.Code, response.Body.String())
+						t.Fatalf("with a member the route does not declare: answered %d %s, want %d %s naming zz_undeclared",
+							response.Code, response.Body.String(), want.Status(), want.Name())
 					}
 					awaitBackgroundWrites(t, tour.served)
 					assertUnchanged(t, step.name()+" with an undeclared member", before, databaseFingerprint(t, tour.database))
@@ -243,7 +254,7 @@ func TestV2RouteTour(t *testing.T) {
 					if !slices.Contains(patternWildcards(route.Pattern), missing.Param) {
 						t.Fatalf("names {%s}, which is no wildcard of %s", missing.Param, route.Pattern)
 					}
-					request := step.Setup(t, tour)
+					tour, request := step.setup(t, tour)
 					if keepsItsAnswer(route, request, missing.Param) {
 						t.Fatalf("names {%s} of %s, which names no object Dispatch stores: it keeps today's answer (ruling A)",
 							missing.Param, route.Pattern)
@@ -283,7 +294,7 @@ func TestV2RouteTour(t *testing.T) {
 			}
 			t.Run(step.name(), func(t *testing.T) {
 				route := tour.stepRoute(t, step)
-				request := step.Setup(t, tour)
+				tour, request := step.setup(t, tour)
 				request.As = tourCaller{}
 				response := tour.send(t, route, request, "")
 				want := cmp.Or(step.NoCredential, apicode.NoIdentity)
@@ -304,7 +315,7 @@ func TestV2RouteTour(t *testing.T) {
 				continue
 			}
 			t.Run(step.name(), func(t *testing.T) {
-				request := step.Setup(t, tour)
+				tour, request := step.setup(t, tour)
 				key := uuid.NewString()
 				first := tour.send(t, route, request, key)
 				if first.Code != step.Status {
@@ -333,6 +344,10 @@ func TestV2RouteTour(t *testing.T) {
 		}
 	})
 
+	t.Run("command-sign-in-replays", func(t *testing.T) {
+		t.Parallel()
+		testCommandSignInReplays(t)
+	})
 	t.Run("conditional-reads", func(t *testing.T) {
 		t.Parallel()
 		tour := newRouteTour(t)
@@ -344,7 +359,7 @@ func TestV2RouteTour(t *testing.T) {
 			}
 			t.Run(step.name(), func(t *testing.T) {
 				route := tour.stepRoute(t, step)
-				request := step.Setup(t, tour)
+				tour, request := step.setup(t, tour)
 				awaitBackgroundWrites(t, tour.served)
 				read := func(gzip bool, ifNoneMatch string) *httptest.ResponseRecorder {
 					sending := tour.request(t, route, request, "")
@@ -363,54 +378,6 @@ func TestV2RouteTour(t *testing.T) {
 		}
 		if held == 0 {
 			t.Fatal("UNKNOWN: the subtest held no /api/v2 GET route's JSON answer, so it proves nothing")
-		}
-	})
-}
-
-func TestATourDrainKeepsItsRelayAcrossLeafTestsAndAnUnownedHold(t *testing.T) {
-	t.Parallel()
-	handler, database, _ := newTestServer(t, testServerOptions{settle: pastTheRun})
-	createInteractionIssue(t, handler, "HELD", "A tour drain behind an unowned publisher hold", "A spec")
-	holder := uuid.New()
-	var expires time.Time
-	if err := database.Pool.QueryRow(t.Context(), `
-		insert into duty_holds (name, holder, expires_at)
-		values ('dispatch-outbox', $1, clock_timestamp() + interval '6 seconds')
-		returning expires_at
-	`, holder).Scan(&expires); err != nil {
-		t.Fatalf("write an unowned publisher hold: %v", err)
-	}
-	var unpublished int
-	if err := database.Pool.QueryRow(t.Context(), `select count(*) from events where published_at is null`).Scan(&unpublished); err != nil {
-		t.Fatalf("read the events the drain must publish: %v", err)
-	}
-	if unpublished == 0 {
-		t.Fatal("the drain has no unpublished event, so the unowned hold would prove nothing")
-	}
-	ensureRelayBeside(t, database)
-	var publisher uuid.UUID
-	t.Run("takes over after the unowned hold lapses", func(t *testing.T) {
-		awaitRelayAndOutboxIdle(t, database)
-		var afterExpiry, replaced bool
-		if err := database.Pool.QueryRow(t.Context(), `
-			select clock_timestamp() >= $1, holder <> $2, holder
-			from duty_holds where name = 'dispatch-outbox'
-		`, expires, holder).Scan(&afterExpiry, &replaced, &publisher); err != nil {
-			t.Fatalf("read the publisher's takeover: %v", err)
-		}
-		if !afterExpiry || !replaced {
-			t.Fatalf("the drain ended after the hold lapsed=%t, with another publisher holding=%t, want both", afterExpiry, replaced)
-		}
-	})
-	t.Run("publishes the next leaf's events on the same relay", func(t *testing.T) {
-		createInteractionIssue(t, handler, "NEXT", "The next tour leaf still has a publisher", "A spec")
-		awaitRelayAndOutboxIdle(t, database)
-		var current uuid.UUID
-		if err := database.Pool.QueryRow(t.Context(), `select holder from duty_holds where name = 'dispatch-outbox'`).Scan(&current); err != nil {
-			t.Fatalf("read the next leaf's publisher: %v", err)
-		}
-		if current != publisher {
-			t.Fatalf("the next leaf's publisher is %s, want the same publisher %s", current, publisher)
 		}
 	})
 }
@@ -452,11 +419,10 @@ func (tour *routeTour) request(t *testing.T, route apiRoute, request tourRequest
 	if len(request.Query) > 0 {
 		target += "?" + request.Query.Encode()
 	}
-	var body *bytes.Buffer
+	var body io.Reader
 	contentType := "application/json"
 	switch sent := request.Body.(type) {
 	case nil:
-		body = &bytes.Buffer{}
 	case tourUpload:
 		upload, uploadType, err := apitest.MultipartUpload(sent.Fields, sent.Filename, sent.ContentType, sent.Content)
 		if err != nil {
@@ -479,6 +445,9 @@ func (tour *routeTour) request(t *testing.T, route apiRoute, request tourRequest
 	}
 	if request.As.Login != "" {
 		sending.Header.Set("X-Dispatch-User", request.As.Login)
+	}
+	if request.As.Cookie != nil {
+		sending.AddCookie(request.As.Cookie)
 	}
 	switch {
 	case request.As.Token != "" && request.As.Broker != nil:
@@ -785,21 +754,18 @@ func (contract *tourContract) schemaAt(t *testing.T, path ...string) *jsonschema
 
 func awaitRelayAndOutboxIdle(t *testing.T, database *store.Store) {
 	t.Helper()
-	ensureRelayBeside(t, database)
+	relayBesideOnce(t, database)
 	testwait.Until(t, "every delivery intent of the tour settled and every event the outbox can publish now published (the pending intents, the unpublished events)", func() (string, bool) {
 		var intents, events int
-		var hold string
 		if err := database.Pool.QueryRow(context.Background(), `
 			select (select count(*) from delivery_intents where state = 'pending'),
 			       (select count(*) from events
 			        where published_at is null
 			          and (payload ->> 'pending') is distinct from 'true'
-			          and (next_attempt_at is null or next_attempt_at <= now())),
-			       coalesce((select format('%s until %s (database now %s)', holder, expires_at, now())
-			                 from duty_holds where name = 'dispatch-outbox'), 'none')
-		`).Scan(&intents, &events, &hold); err != nil {
+			          and (next_attempt_at is null or next_attempt_at <= now()))
+		`).Scan(&intents, &events); err != nil {
 			t.Fatalf("count the pending delivery intents and the unpublished events: %v", err)
 		}
-		return fmt.Sprintf("%d intents, %d events, publisher hold %s", intents, events, hold), intents == 0 && events == 0
+		return fmt.Sprintf("%d intents, %d events", intents, events), intents == 0 && events == 0
 	})
 }

@@ -2,11 +2,14 @@ package api
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -592,4 +595,67 @@ func TestACheckNamingItsRepositoryWithAGitSuffixReadsItsRows(t *testing.T) {
 	ciReadWants(t, "c1's own read", read.CI, map[string]any{"state": "pass", "repo": "acme/widgets", "commit": ciEachHeadH1, "result": "ci-run:97"})
 	requireCheckMember(t, servedCheckMembers(t, rig.handler, rig.issue), "c1", "ci_repo", `"acme/widgets.git"`)
 	rig.github.requireNoCIRead(t, "the reads of c1, which names acme/widgets.git")
+}
+
+func TestACIDerivedResultUsesAProvenMergedForkBesideAnUnprovenOpenParent(t *testing.T) {
+	t.Parallel()
+	appKey := fixtureAppPEM(t)
+	for _, parentLast := range []bool{false, true} {
+		t.Run(fmt.Sprintf("parent-learned-last=%t", parentLast), func(t *testing.T) {
+			forEachCaller(t, func(t *testing.T, caller discoveryCaller) {
+				rig := newDiagnosticsRig(t, appKey, "MERGEDCI", nil)
+				rig.upload(t, ciCheckBlock("c1", ciCheckKept))
+				database := rig.stack.rig.database
+				early, late := rig.clock.now().Add(-2*time.Hour), rig.clock.now().Add(-time.Hour)
+				forkAt, parentAt := late, early
+				if parentLast {
+					forkAt, parentAt = early, late
+				}
+				proven := func() {
+					storeParityHead(t, database, 7, unheadedCommit, rig.issue, forkAt)
+					if _, err := database.Pool.Exec(t.Context(), `update pull_request_heads
+						set state = 'merged', merge_commit_sha = $2, merged_at = $3
+						where repo = $1 and number = 7`, parityRepo, mergeCommit, forkAt); err != nil {
+						t.Fatal(err)
+					}
+				}
+				parent := func() {
+					storeUnprovenParentHead(t, database, 7, unheadedCommit, rig.issue)
+					if _, err := database.Pool.Exec(t.Context(), `update pull_request_heads
+						set event_at = $2, checked_at = $2 where repo = $1 and number = 7`, parityParentRepo, parentAt); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if parentLast {
+					proven()
+					parent()
+				} else {
+					parent()
+					proven()
+				}
+				rig.github.answer(parityPull+" of "+parityParentRepo, discoveryServerError)
+				rig.stack.record.webhook(parityRepo, unheadedCommit, ciCheckRun, 11, "completed", "success", ciRunCompletedAt)
+				read, _ := rig.read(t, caller, "the shared CI read whose only open subject is unproven")
+				check := checkOf(t, read, "c1")
+				if check.CI == nil || check.CI.State != model.CIStatePass {
+					t.Fatalf("CI is %+v, want the shared commit's pass", check.CI)
+				}
+				if check.PassStands.Answer != model.PassStandsUnknown || len(check.PassStands.Subjects) != 1 {
+					t.Fatalf("c1 stands %+v, want one unproven open subject and unknown", check.PassStands)
+				}
+				subject := check.PassStands.Subjects[0]
+				if subject.Basis.Repo != parityParentRepo || subject.Answer != model.PassStandsUnknown ||
+					subject.Reason != model.PassSubjectReasonReadFailed {
+					t.Errorf("the open subject is %+v, want the unproven parent's read_failed", subject)
+				}
+				result := resultRead(t, read, "c1", check.CI.Result)
+				standing := result.CommitStands
+				if standing == nil || standing.Answer != model.CommitAtBasis || standing.Basis == nil ||
+					!standing.Basis.Merged || standing.Basis.PullRequest == nil || *standing.Basis.PullRequest != 7 ||
+					standing.Basis.Repo == parityParentRepo {
+					t.Errorf("derived result stands %+v, want the proven merged fork's pull request 7", standing)
+				}
+			})
+		})
+	}
 }

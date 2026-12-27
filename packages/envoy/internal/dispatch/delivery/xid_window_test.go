@@ -56,16 +56,19 @@ func TestXidWindowAttributionMoveRecorded(t *testing.T) {
 		t.Fatalf("store the head attributed to %s: %v", left, err)
 	}
 
+	moved := xidHeadWithCommitKeys(attributedHeadRow(176, &reached, sourceBranch))
+
 	report := tracer.Measure(t, traced, func() {
-		if err := UpsertPullRequestHead(xidwindowtest.MarkXid(ctx), traced, broker, attributedHeadRow(176, &reached, sourceBranch)); err != nil {
+		if err := UpsertPullRequestHead(xidwindowtest.MarkXid(ctx), traced, broker, moved); err != nil {
 			t.Errorf("move the head to %s: %v", reached, err)
 		}
 	})
 	if moved := attributionEvents(t, ctx, traced, reached); len(moved) != 1 || moved[0].Payload.From == nil || *moved[0].Payload.From != left {
 		t.Fatalf("XID RIG PROBLEM (not a finding about the code): %s carries %+v, want the one move the measured write recorded", reached, moved)
 	}
-	xidwindowtest.AssertXidWindows(t, report, xidwindowtest.XidWindowOf(6,
-		"the row's locked read of the issue it held, the row's upsert, the lock of both issues' owners, "+
+	xidwindowtest.AssertXidWindows(t, report, xidwindowtest.XidWindowOf(7,
+		"the row's locked read of the issue it held, the row's upsert, the write of the row's commit keys, "+
+			"the lock of both issues' owners, "+
 			"one batch appending both issue.pull_request_attribution_changed events and unparking the owed link read, "+
 			"the write of the delivery row's issue, and the COMMIT"))
 }
@@ -83,7 +86,7 @@ func TestXidWindowDeliveredAttributionMove(t *testing.T) {
 	if err := UpsertPullRequestHead(ctx, traced, broker, attributedHeadRow(178, &left, sourceTitleBody)); err != nil {
 		t.Fatalf("store the head attributed to %s: %v", left, err)
 	}
-	moved := attributedHeadRow(178, &reached, sourceBranch)
+	moved := xidHeadWithCommitKeys(attributedHeadRow(178, &reached, sourceBranch))
 	const delivery = "xid-window-delivery"
 	report := tracer.Measure(t, traced, func() {
 		if err := UpsertPullRequestHead(withDeliveryID(xidwindowtest.MarkXid(ctx), delivery), traced, broker, moved); err != nil {
@@ -96,10 +99,18 @@ func TestXidWindowDeliveredAttributionMove(t *testing.T) {
 	if applied, err := effectClaimed(withDeliveryID(ctx, delivery), traced, effectPullRequestHead); err != nil || !applied {
 		t.Fatalf("XID RIG PROBLEM (not a finding about the code): the delivery's head effect claimed = %v, %v; want true", applied, err)
 	}
-	xidwindowtest.AssertXidWindows(t, report, xidwindowtest.XidWindowOf(10,
+	xidwindowtest.AssertXidWindows(t, report, xidwindowtest.XidWindowOf(11,
 		"the delivery's claim, the row's advisory lock, "+
 			"the read of the row's stored spelling, the row's locked read of the issue it held, the row's upsert, "+
-			"the attribution's claim, the lock of both issues' owners, one batch appending both "+
-			"issue.pull_request_attribution_changed events and unparking the owed link read, "+
+			"the write of the row's commit keys, the attribution's claim, the lock of both issues' owners, "+
+			"one batch appending both issue.pull_request_attribution_changed events and unparking the owed link read, "+
 			"the write of the delivery row's issue, and the COMMIT"))
+}
+
+func xidHeadWithCommitKeys(head PullRequestHead) PullRequestHead {
+	head.commitKeys = &headCommitKeys{
+		head: head.HeadSHA, base: head.BaseRef,
+		commitKeys: commitKeys{mentions: []string{}, trailers: []string{}},
+	}
+	return withReadInputs(head)
 }

@@ -95,7 +95,7 @@ func TestMain(m *testing.M) {
 		fmt.Fprintf(os.Stderr, "dispatch api tests: %v\n", err)
 		os.Exit(1)
 	}
-	code := storetest.RunEager(func() int { return mergewindowtest.Run(func() int { return testnats.Main(m) }) }, eagerCorpusTemplates()...)
+	code := storetest.Run(func() int { return mergewindowtest.Run(func() int { return testnats.Main(m) }) })
 	removeCountedWalkBuild()
 	if undeclared := undeclaredContentWrites(); len(undeclared) > 0 {
 		fmt.Fprintf(os.Stderr, "FAIL: routes not declared WritesContent wrote caller content in this run (TestOnlyDeclaredRoutesWriteContent):\n\t%s\n",
@@ -232,6 +232,7 @@ type testServerOptions struct {
 	lifetime                 context.Context
 	clock                    clock.Clock
 	credentialCheck          time.Duration
+	noCompactionQueue        bool
 	pageWaits                interface {
 		Sleep(ctx context.Context, d time.Duration) error
 	}
@@ -258,6 +259,7 @@ type testServerOptions struct {
 	issueMapWalkLimit            int
 	inboxStatementBound          time.Duration
 	searchHedgeAfter             time.Duration
+	searchAddedIssues            bool
 	slotWait                     time.Duration
 	cutStatementBound            time.Duration
 	claimWalkStatement           string
@@ -270,6 +272,7 @@ type testServerOptions struct {
 	shares                       *accesslog.Shares
 	issueCreateScope             bool
 	outageIssueProjects          []string
+	deployRecorderRows           DeployRecorderRows
 	projectRepositoryReaders     []ServiceSubject
 	sessionMoveConsumers         []ServiceSubject
 	exclusionRosterReaders       map[string]string
@@ -427,7 +430,8 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 	documentService := docs.New(docs.Deps{
 		Store: database, Persistence: documentPersistence, Events: broker, Settle: settle, Clock: options.documentClock, Identity: socketIdentity,
 		Origins: origins, Logger: cmp.Or(options.documentLogger, logs), DeferBlockIndexBlocks: options.deferBlockIndexBlocks,
-		SafeDeleteHooks: safeDeleteHooks, TestHooks: options.documentTestHooks,
+		NoCompactionQueue: options.noCompactionQueue,
+		SafeDeleteHooks:   safeDeleteHooks, TestHooks: options.documentTestHooks,
 	})
 	atEnd(func() {
 		if err := docstest.Shutdown(t, testwait.Context(t), documentService); err != nil {
@@ -515,10 +519,12 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 		Shares:                   options.shares,
 		IssueCreateScope:         options.issueCreateScope,
 		OutageIssueProjects:      options.outageIssueProjects,
+		DeployRecorderRows:       options.deployRecorderRows,
 		ProjectRepositoryReaders: options.projectRepositoryReaders,
 		SessionMoveConsumers:     options.sessionMoveConsumers,
 		ExclusionRosterReaders:   options.exclusionRosterReaders,
 		SearchHedgeAfter:         options.searchHedgeAfter,
+		SearchAddedIssues:        options.searchAddedIssues,
 		ParentStatusRule:         ParentStatusRule{projects: slices.Sorted(slices.Values(options.parentStatusRuleProjects))},
 		ListenerRosterUncached:   options.listenerRosterUncached,
 		MergeWindowQueueCaps:     options.mergeWindowQueueCaps,
@@ -684,12 +690,17 @@ func (h testServerHandler) WithGroup(name string) slog.Handler {
 
 func waitBackgroundOf(t testing.TB, served *server) {
 	releaseHeld(t)
+	test, ok := t.(*testing.T)
+	if !ok {
+		served.waitBackground()
+		return
+	}
 	waited := make(chan struct{})
 	go func() {
 		served.waitBackground()
 		close(waited)
 	}()
-	testwait.Receive(t, "the server's background work to end", waited)
+	testwait.Receive(test, "the server's background work to end", waited)
 }
 
 func directServer(deps Deps) *server {
@@ -872,7 +883,7 @@ func assertUnchanged(t *testing.T, request string, before, after map[string]stri
 	}
 }
 
-func awaitBackgroundWrites(t testing.TB, srv *server) {
+func awaitBackgroundWrites(t *testing.T, srv *server) {
 	t.Helper()
 	rows, err := srv.deps.Store.Pool.Query(context.Background(), `select key from projects`)
 	if err != nil {
@@ -2762,12 +2773,6 @@ func relayBesideOnce(t *testing.T, database *store.Store) {
 	if held {
 		return
 	}
-	ensureRelayBeside(t, database)
-}
-
-func ensureRelayBeside(t *testing.T, database *store.Store) {
-	t.Helper()
-	name := database.Pool.Config().ConnConfig.Database
 	quietServers.Lock()
 	servers := quietServers.byDatabase[name]
 	if len(servers) == 0 {

@@ -230,7 +230,7 @@ func attributeEachWay(t *testing.T, ctx context.Context, pool *store.Pool, numbe
 
 func headSetHolds(t *testing.T, ctx context.Context, pool *store.Pool, issue string, number int) bool {
 	t.Helper()
-	heads, err := NewAttributor().HeadsAttributedTo(ctx, pool, issue, HeadAnswers{}, nil)
+	heads, err := NewAttributor().HeadsAttributedTo(ctx, pool, issue, HeadAnswers{}, nil, nil)
 	if err != nil {
 		t.Fatalf("HeadsAttributedTo(%s): %v", issue, err)
 	}
@@ -474,7 +474,7 @@ func TestAttributionStopsAtTheFirstSourceThatNamesAnIssue(t *testing.T) {
 	}
 }
 
-func TestATruncatedEnvelopeBodyLeavesTheAttributionToTheReconcile(t *testing.T) {
+func TestACutEnvelopeBodyIsAttributedFromTheInputsTheListenerCarries(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
 	issues := seedFirstSourceIssues(t, ctx, pool)
@@ -506,57 +506,74 @@ func TestATruncatedEnvelopeBodyLeavesTheAttributionToTheReconcile(t *testing.T) 
 			417, declares(issues.bystander), declares(issues.own), []string{"edited", "closed"},
 		},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			// Not parallel: the rows share the test's one database, every unread row of which each
-			pull := firstSourcePull{title: "feat: the work", body: tc.earlier, branch: "topic", commits: []string{"Do the work"}}
-			fake := newFakeGitHub(t)
-			serveFirstSourcePull(t, fake, tc.number, &pull)
-			client := fake.newTestClient()
-			credited := ""
-			if tc.earlier != "" {
-				if err := NewAttributor().RefreshPullRequestHead(ctx, pool, client, nil, nil, "acme/gadgets", tc.number, time.Now()); err != nil {
-					t.Fatalf("read #%d before its edit: %v", tc.number, err)
-				}
-				credited = issues.bystander
-				if read := readHead(t, ctx, pool, "acme/gadgets", tc.number); creditedTo(read.IssueKey) != credited || read.CheckedAt == nil {
-					t.Fatalf("the read before the edit left #%d credited to %q and read at %v, want %s and read", tc.number, creditedTo(read.IssueKey), read.CheckedAt, credited)
-				}
+		for _, carried := range []bool{true, false} {
+			name, number := tc.name+", with the whole body's inputs", tc.number
+			if !carried {
+				name, number = tc.name+", from a listener that sends no body inputs", tc.number+100
 			}
+			t.Run(name, func(t *testing.T) {
+				// Not parallel: the rows share the test's one database, every unread row of which each
+				pull := firstSourcePull{title: "feat: the work", body: tc.earlier, branch: "topic", commits: []string{"Do the work"}}
+				fake := newFakeGitHub(t)
+				serveFirstSourcePull(t, fake, number, &pull)
+				client := fake.newTestClient()
+				credited := ""
+				if tc.earlier != "" {
+					if err := NewAttributor().RefreshPullRequestHead(ctx, pool, client, nil, nil, "acme/gadgets", number, time.Now()); err != nil {
+						t.Fatalf("read #%d before its edit: %v", number, err)
+					}
+					credited = issues.bystander
+					if read := readHead(t, ctx, pool, "acme/gadgets", number); creditedTo(read.IssueKey) != credited || read.CheckedAt == nil {
+						t.Fatalf("the read before the edit left #%d credited to %q and read at %v, want %s and read", number, creditedTo(read.IssueKey), read.CheckedAt, credited)
+					}
+				}
 
-			pull.body = tc.body
-			intake := newIntake(tuningFor(t), nil, pool, deliveryTestLeases(t, pool), client, events.NewBroker(), nil, NewAttributor())
-			settings := DeliverySettings{DeployRepo: "acme/widgets", PopulationAuthors: []string{"octocat"}}
-			for minute, action := range tc.actions {
-				pull.merged, pull.updated = action == "closed", fmt.Sprintf("2026-11-28T12:%02d:00Z", 58+minute)
-				payload := firstSourceEnvelope(t, tc.number, action, pull)
-				if kept := utf8.RuneCountInString(payload["body"]); kept >= utf8.RuneCountInString(pull.body) {
-					t.Fatalf("the %s envelope of #%d kept %d runes of a %d-rune body, want it cut: lengthen the body past the envelope's cap",
-						action, tc.number, kept, utf8.RuneCountInString(pull.body))
+				pull.body = tc.body
+				intake := newIntake(tuningFor(t), nil, pool, deliveryTestLeases(t, pool), client, events.NewBroker(), nil, NewAttributor())
+				settings := DeliverySettings{DeployRepo: "acme/widgets", PopulationAuthors: []string{"octocat"}}
+				for minute, action := range tc.actions {
+					pull.merged, pull.updated = action == "closed", fmt.Sprintf("2026-11-28T12:%02d:00Z", 58+minute)
+					payload := firstSourceEnvelope(t, number, action, pull)
+					if kept := utf8.RuneCountInString(payload["body"]); kept >= utf8.RuneCountInString(pull.body) {
+						t.Fatalf("the %s envelope of #%d kept %d runes of a %d-rune body, want it cut: lengthen the body past the envelope's cap",
+							action, number, kept, utf8.RuneCountInString(pull.body))
+					}
+					if _, ok := payload["body_inputs"]; !ok {
+						t.Fatalf("the %s envelope of #%d carries no body_inputs, want the listener's inputs of the whole body", action, number)
+					}
+					if !carried {
+						delete(payload, "body_inputs")
+					}
+					wrote, err := intake.handlePullRequestEnvelope(ctx, &settings, payload)
+					if err != nil || wrote != pull.merged {
+						t.Fatalf("handle the %s envelope of #%d = stored a delivery row %v, %v; want %v, nil", action, number, wrote, err, pull.merged)
+					}
 				}
-				wrote, err := intake.handlePullRequestEnvelope(ctx, &settings, payload)
-				if err != nil || wrote != pull.merged {
-					t.Fatalf("handle the %s envelope of #%d = stored a delivery row %v, %v; want %v, nil", action, tc.number, wrote, err, pull.merged)
+				fromEnvelopes := readHead(t, ctx, pool, "acme/gadgets", number)
+				switch {
+				case carried && (creditedTo(fromEnvelopes.IssueKey) != issues.own || fromEnvelopes.AttributionSource != string(sourceTitleBody) || fromEnvelopes.CheckedAt == nil):
+					t.Errorf("the envelopes left #%d credited to %q from %q and read at %v, want %s from the whole body's trailer and read: they carry the whole body's inputs",
+						number, creditedTo(fromEnvelopes.IssueKey), fromEnvelopes.AttributionSource, fromEnvelopes.CheckedAt, issues.own)
+				case !carried && (creditedTo(fromEnvelopes.IssueKey) != credited || fromEnvelopes.CheckedAt != nil):
+					t.Errorf("the envelopes left #%d credited to %q and read at %v, want %q and unread: a cut body without its inputs is no read of the pull request",
+						number, creditedTo(fromEnvelopes.IssueKey), fromEnvelopes.CheckedAt, credited)
 				}
-			}
-			if fromEnvelopes := readHead(t, ctx, pool, "acme/gadgets", tc.number); creditedTo(fromEnvelopes.IssueKey) != credited || fromEnvelopes.CheckedAt != nil {
-				t.Errorf("the envelopes left #%d credited to %q and read at %v, want %q and unread: a cut body is no read of the pull request",
-					tc.number, creditedTo(fromEnvelopes.IssueKey), fromEnvelopes.CheckedAt, credited)
-			}
 
-			NewReconcile(pool, client, events.NewBroker(), NewAttributor()).runOnce(ctx)
-			after := readHead(t, ctx, pool, "acme/gadgets", tc.number)
-			if creditedTo(after.IssueKey) != issues.own || after.AttributionSource != string(sourceTitleBody) {
-				t.Fatalf("after a reconcile pass #%d is credited to %q from %q, want %s from the whole body's trailer",
-					tc.number, creditedTo(after.IssueKey), after.AttributionSource, issues.own)
-			}
-			if !pull.merged {
-				return
-			}
-			if delivery := storedIssueKey(t, ctx, pool, "acme/gadgets", tc.number); delivery != issues.own {
-				t.Errorf("#%d's delivery row, which its merge stored, is credited to %q and its head row to %s: both are read from the whole body",
-					tc.number, delivery, issues.own)
-			}
-		})
+				NewReconcile(pool, client, events.NewBroker(), NewAttributor()).runOnce(ctx)
+				after := readHead(t, ctx, pool, "acme/gadgets", number)
+				if creditedTo(after.IssueKey) != issues.own || after.AttributionSource != string(sourceTitleBody) {
+					t.Fatalf("after a reconcile pass #%d is credited to %q from %q, want %s from the whole body's trailer",
+						number, creditedTo(after.IssueKey), after.AttributionSource, issues.own)
+				}
+				if !pull.merged {
+					return
+				}
+				if delivery := storedIssueKey(t, ctx, pool, "acme/gadgets", number); delivery != issues.own {
+					t.Errorf("#%d's delivery row, which its merge stored, is credited to %q and its head row to %s: both are read from the whole body",
+						number, delivery, issues.own)
+				}
+			})
+		}
 	}
 }
 
@@ -647,8 +664,8 @@ func TestAReadThroughTakesCommitTrailersAboveBodyMentions(t *testing.T) {
 			if got := readHead(t, ctx, pool, "acme/gadgets", number); creditedTo(got.IssueKey) != want {
 				t.Errorf("live head credits %q, want %q", creditedTo(got.IssueKey), want)
 			}
-			if got := reads.Load(); got != 2 {
-				t.Errorf("commit reads = %d, want one for each path", got)
+			if got := reads.Load(); got != 1 {
+				t.Errorf("commit reads = %d, want 1: the live head at the read-through's head and base takes the commit keys it stored", got)
 			}
 		})
 	}
@@ -733,15 +750,14 @@ func TestARefreshWhoseCommitReadIsRefusedIsNotReadAgainAtEveryPass(t *testing.T)
 				t.Errorf("commit reads = %d, want %d", got, tc.wantReads)
 			}
 			if tc.wantChecked && !tc.merged {
-				var dueInFuture bool
+				var owed bool
 				if err := pool.QueryRow(ctx, `
-					select due_at > clock_timestamp() from pull_request_link_reads
-					where repo = 'acme/gadgets' and number = $1
-				`, tc.number).Scan(&dueInFuture); err != nil {
-					t.Fatalf("read the link read's due time for #%d: %v", tc.number, err)
+					select exists (select from pull_request_link_reads where repo = 'acme/gadgets' and number = $1)
+				`, tc.number).Scan(&owed); err != nil {
+					t.Fatalf("read whether #%d owes the merge window a link read: %v", tc.number, err)
 				}
-				if !dueInFuture {
-					t.Error("the merge window's link read is due immediately, want a future retry")
+				if owed {
+					t.Error("the stamped row owes the merge window a link read, want none: no later read gets a commit list GitHub refuses for good")
 				}
 			}
 		})

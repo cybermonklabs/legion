@@ -18,15 +18,19 @@ var (
 )
 
 var (
-	commentOwnScope     = `coalesce(` + store.CastableUUID(`c.anchor->>'artifact_id'`) + `, c.artifact_id, ` + askScope + `)`
+	commentOwnScope     = commentOwnScopeOf(askScope)
 	commentOwnScopeJoin = `left join asks k on k.id = c.ask_id ` + askScopeJoin
 )
 
+func commentOwnScopeOf(askDocument string) string {
+	return `coalesce(` + store.CastableUUID(`c.anchor->>'artifact_id'`) + `, c.artifact_id, ` + askDocument + `)`
+}
+
 var commentScopeSelect = `select ` + commentOwnScope + `::text, c.reply_to::text, cs.id::text`
 
-const commentSpecJoin = `left join artifacts cs on cs.issue_key = c.issue_key and cs.is_primary`
+var commentSpecJoin = issueSpecJoin("left join", "cs", "c")
 
-const messageScopeJoin = `join artifacts s on s.issue_key = m.issue_key and s.is_primary`
+var messageScopeJoin = issueSpecJoin("join", "s", "m")
 
 func ScopeOf(ctx context.Context, q store.Queryer, who model.Actor, kind, id string) (ScopeMeta, error) {
 	return scopeOf(ctx, q, &who, kind, id)
@@ -49,11 +53,19 @@ func AskScopeColumn(ask, spec string) string {
 }
 
 func AskScopeJoin(ask, spec string) string {
-	return `left join artifacts ` + spec + ` on ` + spec + `.issue_key = ` + ask + `.issue_key and ` + spec + `.is_primary`
+	return issueSpecJoin("left join", spec, ask)
+}
+
+func issueSpecJoin(join, spec, holder string) string {
+	return join + ` artifacts ` + spec + ` on ` + spec + `.id = ` + issueSpecID(holder+`.issue_key`)
+}
+
+func issueSpecID(issueKey string) string {
+	return `(select issue_spec.id from artifacts issue_spec where issue_spec.issue_key = ` + issueKey + ` and issue_spec.is_primary)`
 }
 
 func IssueSpec(issueKey string) string {
-	return `(select s.id::text from artifacts s where s.issue_key = ` + issueKey + ` and s.is_primary)`
+	return issueSpecID(issueKey) + `::text`
 }
 
 func AskScopeOf(ask model.Ask, spec string) string {
@@ -83,28 +95,23 @@ func scopeOf(ctx context.Context, q store.Queryer, who *model.Actor, kind, id st
 	case "artifact":
 		return ScopeMeta{Document: id}, nil
 	case "ask":
-		askVisible := args.andVisible(who, "ask", `k.id::text`)
-		docVisible := args.andVisible(who, "artifact", `s.ref_key`)
+		askFrom := askScopeFrom(key, scopeVisibleTo(&args, who))
 		row = q.QueryRow(ctx, `
 			select (`+askScope+`)::text,
 			       k.issue_key,
 			       k.artifact_id::text,
 			       `+ownerRevisionSQL(`k.issue_key`, `k.artifact_id`)+`
-			from asks k `+askScopeJoin+`
-			left join artifacts s on s.id = `+askScope+`
-			where k.id = `+key+askVisible+docVisible, args.values...)
+			`+askFrom, args.values...)
 	case "comment":
 		return commentScope(ctx, q, who, id)
 	case "message":
-		messageVisible := args.andVisible(who, "message", `m.id::text`)
-		docVisible := args.andVisible(who, "artifact", `s.ref_key`)
+		messageFrom := messageScopeFrom(key, scopeVisibleTo(&args, who))
 		row = q.QueryRow(ctx, `
 			select s.id::text,
 			       m.issue_key,
 			       null::text,
 			       `+ownerRevisionSQL(`m.issue_key`, `null::uuid`)+`
-			from messages m `+messageScopeJoin+`
-			where m.id = `+key+messageVisible+docVisible, args.values...)
+			`+messageFrom, args.values...)
 	default:
 		return ScopeMeta{}, nil
 	}
@@ -139,9 +146,7 @@ func scopeMetaOf(doc, ownerIssue, ownerArtifact *string, ownerRev int64) ScopeMe
 func commentScope(ctx context.Context, q store.Queryer, who *model.Actor, id string) (ScopeMeta, error) {
 	var args queryArgs
 	key := args.param(id)
-	ownVisible := args.visible(who, "artifact", `own.ref_key`)
-	specVisible := args.visible(who, "artifact", `cs.ref_key`)
-	commentVisible := args.andVisible(who, "comment", `c.id::text`)
+	ownVisible, specVisible, commentVisible := commentStepTests(scopeVisibleTo(&args, who))
 	var (
 		doc, ownerIssue, ownerArtifact *string
 		ownerRev                       int64
@@ -154,15 +159,13 @@ func commentScope(ctx context.Context, q store.Queryer, who *model.Actor, id str
 		) as (
 			select 1, c.id, `+commentOwnScope+`, `+ownVisible+`, c.reply_to, cs.id, `+specVisible+`,
 			       c.issue_key, c.artifact_id, k.id is not null, k.issue_key, k.artifact_id, array[c.id]
-			from comments c `+commentOwnScopeJoin+` `+commentSpecJoin+`
-			left join artifacts own on own.id = `+commentOwnScope+`
+			from comments c `+commentStepJoins+`
 			where c.id = `+key+commentVisible+`
 			union all
 			select w.depth + 1, c.id, `+commentOwnScope+`, `+ownVisible+`, c.reply_to, cs.id, `+specVisible+`,
 			       c.issue_key, c.artifact_id, k.id is not null, k.issue_key, k.artifact_id, w.path || c.id
 			from walk w
-			join comments c on c.id = w.reply_to `+commentOwnScopeJoin+` `+commentSpecJoin+`
-			left join artifacts own on own.id = `+commentOwnScope+`
+			join comments c on c.id = w.reply_to `+commentStepJoins+`
 			where w.own_doc is null
 			  and w.reply_to is not null
 			  and not (w.reply_to = any(w.path))`+commentVisible+`
@@ -253,7 +256,7 @@ var pendingCommentScopeQuery = `
 	)
 	` + commentScopeSelect + ` from c ` + commentOwnScopeJoin + ` ` + commentSpecJoin
 
-const pendingMessageScopeQuery = `
+var pendingMessageScopeQuery = `
 	with m (issue_key) as (select $1::text)
 	select s.id::text from m ` + messageScopeJoin
 

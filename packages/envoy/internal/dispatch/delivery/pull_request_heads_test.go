@@ -235,11 +235,11 @@ func TestALinkChangeLeavesThePullRequestsRowUnreadForOneRead(t *testing.T) {
 	read := now.Add(-time.Hour)
 	eventAt := time.Date(2026, 2, 1, 0, 0, 0, 0, time.UTC)
 	for number, state := range map[int]string{77: "open", 78: "merged", 79: "closed", 80: "open"} {
-		if err := UpsertPullRequestHead(ctx, pool, nil, PullRequestHead{
+		if err := UpsertPullRequestHead(ctx, pool, nil, withReadInputs(PullRequestHead{
 			Repo: "acme/widgets", Number: number, HeadSHA: head, HeadRef: "topic", BaseRef: "main", State: state,
 			AttributionSource: string(sourceNone), AttributionComplete: true, Title: "the work",
 			URL: url(number), EventAt: &eventAt, CheckedAt: &read,
-		}); err != nil {
+		})); err != nil {
 			t.Fatalf("store the %s row #%d: %v", state, number, err)
 		}
 	}
@@ -895,7 +895,7 @@ func TestLinkedHeadReadAcceptsSchemeAndHostCaseOnly(t *testing.T) {
 			} else if len(pulls) != 0 {
 				t.Errorf("LinkedPullRequests(%q) = %+v, want none", tc.url, pulls)
 			}
-			heads, err := a.HeadsAttributedTo(ctx, pool, issue, HeadAnswers{}, nil)
+			heads, err := a.HeadsAttributedTo(ctx, pool, issue, HeadAnswers{}, nil, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -938,7 +938,7 @@ func TestHeadsAttributedToKeepsSameNumberAndCommitInDifferentRepositories(t *tes
 	}
 	assertHeads := func() {
 		t.Helper()
-		heads, err := NewAttributor().HeadsAttributedTo(ctx, pool, issue, HeadAnswers{}, nil)
+		heads, err := NewAttributor().HeadsAttributedTo(ctx, pool, issue, HeadAnswers{}, nil, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -981,7 +981,7 @@ func TestHeadsAttributedToKeepsSameNumberAndCommitInDifferentRepositories(t *tes
 			t.Fatal(err)
 		}
 	}
-	heads, err := NewAttributor().HeadsAttributedTo(ctx, pool, issue, HeadAnswers{}, nil)
+	heads, err := NewAttributor().HeadsAttributedTo(ctx, pool, issue, HeadAnswers{}, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1891,11 +1891,12 @@ func TestFreshPullRequestHeadKeepsIncompleteWindowAttributionPending(t *testing.
 		pullStatus   int
 		commitStatus int
 		answered     bool
+		complete     bool
 		pending      bool
 	}{
-		{"complete attribution", http.StatusOK, http.StatusOK, true, false},
-		{"unread commit messages", http.StatusOK, http.StatusForbidden, true, true},
-		{"refused head read", http.StatusNotFound, http.StatusOK, false, true},
+		{"complete attribution", http.StatusOK, http.StatusOK, true, true, false},
+		{"a commit list GitHub refuses for good", http.StatusOK, http.StatusForbidden, true, false, false},
+		{"refused head read", http.StatusNotFound, http.StatusOK, false, false, true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -1923,8 +1924,8 @@ func TestFreshPullRequestHeadKeepsIncompleteWindowAttributionPending(t *testing.
 			if err != nil || answered != row.answered {
 				t.Fatalf("fresh head: answered = %v, error = %v; want %v and no error", answered, err, row.answered)
 			}
-			if answered && head.AttributionComplete != !row.pending {
-				t.Fatalf("fresh head: attribution complete = %v, want %v", head.AttributionComplete, !row.pending)
+			if answered && head.AttributionComplete != row.complete {
+				t.Fatalf("fresh head: attribution complete = %v, want %v", head.AttributionComplete, row.complete)
 			}
 			var pending bool
 			var checkedAt *time.Time
@@ -2059,31 +2060,38 @@ func TestFreshPullRequestHeadSaysWhetherGitHubAnswered(t *testing.T) {
 	}
 
 	t.Run("not found only stamps the row", func(t *testing.T) {
-		if err := UpsertPullRequestHead(ctx, pool, nil, PullRequestHead{
+		if err := UpsertPullRequestHead(ctx, pool, nil, withReadInputs(PullRequestHead{
 			Repo: gadgetsRepo, Number: notFound, HeadSHA: sha, HeadRef: "topic", BaseRef: "main",
 			State: "open", IssueKey: &issue, AttributionSource: string(sourceTitleBody),
 			AttributionComplete: true, Title: issue + ": the work", EventAt: &eventAt,
-		}); err != nil {
+		})); err != nil {
 			t.Fatalf("seed unread head: %v", err)
 		}
-		readRow := func() (row string, checkedAt *time.Time) {
+		readRow := func() (row string, checkedAt *time.Time, inputs string) {
 			t.Helper()
 			if err := pool.QueryRow(ctx, `
-				select (to_jsonb(h) - 'checked_at')::text, checked_at from pull_request_heads h where repo = $1 and number = $2
-			`, gadgetsRepo, notFound).Scan(&row, &checkedAt); err != nil {
+				select (to_jsonb(h) - 'checked_at' - 'read_inputs_digest')::text, checked_at, coalesce(read_inputs_digest, 'none')
+				from pull_request_heads h where repo = $1 and number = $2
+			`, gadgetsRepo, notFound).Scan(&row, &checkedAt, &inputs); err != nil {
 				t.Fatalf("read stored head: %v", err)
 			}
-			return row, checkedAt
+			return row, checkedAt, inputs
 		}
-		before, _ := readRow()
+		before, _, seeded := readRow()
+		if seeded == "" || seeded == "none" {
+			t.Fatalf("the seeded row stores the read inputs %q, want the digest a complete read stores", seeded)
+		}
 
 		_, ok, err := attributor.FreshPullRequestHead(ctx, pool, client, nil, gadgetsRepo, notFound, now)
 		if err != nil || ok {
 			t.Fatalf("missing head: answered = %v, error = %v; want false and no error", ok, err)
 		}
-		after, checkedAt := readRow()
+		after, checkedAt, inputs := readRow()
 		if checkedAt == nil || !checkedAt.Equal(now) || after != before {
 			t.Fatalf("missing head: checked_at = %v, row = %s; want %v and unchanged row %s", checkedAt, after, now, before)
+		}
+		if inputs != "" {
+			t.Fatalf("missing head: the stamp left the read inputs %q, want none: the row's issue stands for no inputs a later event can match", inputs)
 		}
 		if repos := headRepos(t, ctx, pool, notFound); len(repos) != 1 || repos[0] != gadgetsRepo {
 			t.Fatalf("missing head stored in %v, want only %s", repos, gadgetsRepo)
@@ -2296,6 +2304,85 @@ func TestARekeyPrunesAnUndatedFormerHeadOnlyUnderACutoff(t *testing.T) {
 	}
 }
 
+func TestARekeyKeepsFormerHeadsOfTheMergedLifetime(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	const number = 542
+	t0, reopened, pushed, merged, refreshed := formerHeadsAt(0), formerHeadsAt(10), formerHeadsAt(20), formerHeadsAt(30), formerHeadsAt(40)
+	surviving, dropped := collidingSpellings(t, ctx, pool, number, t0)
+
+	write := func(head PullRequestHead) {
+		t.Helper()
+		if err := UpsertPullRequestHead(ctx, pool, nil, head); err != nil {
+			t.Fatalf("write %s#%d: %v", head.Repo, number, err)
+		}
+	}
+
+	reopen := foldHead(surviving, number, formerH1)
+	reopen.EventAt, reopen.FromEvent, reopen.Reopened = &reopened, true, true
+	write(reopen)
+	push := foldHead(surviving, number, formerH2)
+	push.EventAt, push.FromEvent, push.Before = &pushed, true, formerH1
+	write(push)
+
+	if _, err := pool.Exec(ctx, `
+		insert into pull_request_former_heads (repo, number, head_sha, event_at)
+		values ($1, $2, $3, $4), ($1, $2, $5, $6)
+	`, dropped, number, formerH0, pushed, formerH3, t0); err != nil {
+		t.Fatalf("store former heads under %s#%d: %v", dropped, number, err)
+	}
+
+	merge := foldHead(surviving, number, formerH2)
+	merge.State, merge.EventAt, merge.FromEvent = "merged", &merged, true
+	write(merge)
+	if got, want := formerHeadsOf(t, ctx, pool, surviving, number), []string{
+		formerAt(formerH0, pushed), formerAt(formerH1, pushed), formerAt(formerH3, t0),
+	}; !slices.Equal(got, want) {
+		t.Fatalf("former heads after the merge, before the rekey = %v, want %v", got, want)
+	}
+
+	read := foldHead(dropped, number, formerH2)
+	read.State, read.EventAt = "merged", &refreshed
+	write(read)
+	if row := lifetimeOf(t, ctx, pool, surviving, number); row.repo != surviving || row.state != "merged" || row.head != formerH2 {
+		t.Fatalf("#%d after the rekey = %+v, want one merged row at %.7s under %s", number, row, formerH2, surviving)
+	}
+	if got, want := formerHeadsOf(t, ctx, pool, surviving, number), []string{
+		formerAt(formerH0, pushed), formerAt(formerH1, pushed),
+	}; !slices.Equal(got, want) {
+		t.Fatalf("former heads after the rekey = %v, want %v", got, want)
+	}
+}
+
+func TestARekeyCopiesFormerHeadsFromTheDroppedMergedRow(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	const number = 543
+	t0, pushed, merged := formerHeadsAt(0), formerHeadsAt(10), formerHeadsAt(20)
+	surviving, dropped := collidingSpellings(t, ctx, pool, number, t0)
+
+	if _, err := pool.Exec(ctx, `insert into pull_request_former_heads (repo, number, head_sha, event_at) values ($1, $2, $3, $4)`,
+		dropped, number, formerH0, pushed); err != nil {
+		t.Fatalf("store former head under %s#%d: %v", dropped, number, err)
+	}
+	if _, err := pool.Exec(ctx, `update pull_request_heads set state = 'merged', event_at = $3 where repo = $1 and number = $2`,
+		dropped, number, merged); err != nil {
+		t.Fatalf("merge %s#%d: %v", dropped, number, err)
+	}
+
+	read := foldHead(dropped, number, formerH1)
+	read.State, read.EventAt = "merged", &merged
+	if err := UpsertPullRequestHead(ctx, pool, nil, read); err != nil {
+		t.Fatalf("write %s#%d: %v", dropped, number, err)
+	}
+	if row := lifetimeOf(t, ctx, pool, surviving, number); row.repo != surviving || row.state != "merged" {
+		t.Fatalf("#%d after the rekey = %+v, want one merged row under %s", number, row, surviving)
+	}
+	if got, want := formerHeadsKeyedUnder(t, ctx, pool, number), []string{surviving + "@" + formerH0}; !slices.Equal(got, want) {
+		t.Fatalf("former heads after the rekey = %v, want %v", got, want)
+	}
+}
+
 func formerHeadsKeyedUnder(t *testing.T, ctx context.Context, pool *store.Pool, number int) []string {
 	t.Helper()
 	rows, err := pool.Query(ctx, `
@@ -2374,25 +2461,143 @@ func TestAStaleCompareCannotOverwriteStoredBranchMembership(t *testing.T) {
 		tip        = "5151515151515151515151515151515151515151"
 		laterTip   = "5252525252525252525252525252525252525252"
 	)
-	if err := UpsertPullRequestHead(ctx, pool, nil, PullRequestHead{
+	head := PullRequestHead{
 		Repo: repo, Number: 96, HeadSHA: landedCommit, HeadRef: "legion/INFRA-1691",
 		BaseRef: base, State: "merged", AttributionSource: "none", Title: "A change",
 		URL: "https://github.com/acme/widgets/pull/96", MergeCommitSHA: mergeCommit,
-	}); err != nil {
-		t.Fatalf("store the head of a merged pull request: %v", err)
 	}
-	requireOnBranch(t, ctx, pool, repo, base, mergeCommit, OnBranchYes)
+	fake := newFakeGitHub(t)
+	var compares atomic.Int32
+	fake.handle("GET /repos/acme/widgets/compare/"+tip+"..."+mergeCommit, func(w http.ResponseWriter, r *http.Request) {
+		compares.Add(1)
+		if err := UpsertPullRequestHead(r.Context(), pool, nil, head); err != nil {
+			t.Errorf("store the merged head while the compare is in flight: %v", err)
+			http.Error(w, "failed to store the merge", http.StatusInternalServerError)
+			return
+		}
+		mustEncode(t, w, map[string]any{"status": "diverged"})
+	})
 
 	asked := time.Now().UTC().Truncate(time.Microsecond)
-	if err := RecordCommitOnBranch(ctx, pool, repo, base, mergeCommit, false, tip, asked.Add(-time.Minute)); err != nil {
-		t.Fatalf("record the no of the comparison that was in flight: %v", err)
+	if onBranch, err := ReadCommitOnBranchAt(ctx, pool, fake.newTestClient(), repo, base, tip, mergeCommit, asked); err != nil || onBranch {
+		t.Fatalf("the in-flight compare returned %t, %v; want its stale no", onBranch, err)
 	}
 	requireOnBranch(t, ctx, pool, repo, base, mergeCommit, OnBranchYes)
+	if called := compares.Load(); called != 1 {
+		t.Fatalf("GitHub answered %d comparisons, want one", called)
+	}
 
 	if err := RecordCommitOnBranch(ctx, pool, repo, base, mergeCommit, false, laterTip, asked.Add(time.Hour)); err != nil {
 		t.Fatalf("record a no compared at a newer tip: %v", err)
 	}
 	requireOnBranch(t, ctx, pool, repo, base, mergeCommit, OnBranchYes)
+}
+
+func TestStoredBranchFactsSurviveRepositoryReadFailures(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	const repo, branch = "acme/widgets", "main"
+	now := time.Now()
+	if err := RecordDefaultBranch(ctx, pool, repo, branch, now, "repository_read"); err != nil {
+		t.Fatal(err)
+	}
+	if err := RecordCommitOnBranch(ctx, pool, repo, branch, landedCommit, true, "", now); err != nil {
+		t.Fatal(err)
+	}
+	fake := newFakeGitHub(t)
+	var status atomic.Int32
+	fake.handle("GET /repos/acme/widgets", func(w http.ResponseWriter, _ *http.Request) {
+		if code := status.Load(); code != http.StatusOK {
+			http.Error(w, http.StatusText(int(code)), int(code))
+			return
+		}
+		mustEncode(t, w, map[string]any{"full_name": repo, "default_branch": "trunk"})
+	})
+	facts := &FactReads{Pool: pool, GitHub: fake.newTestClient(), Attributor: NewAttributor()}
+	fact := MissingFact{Kind: FactDefaultBranch, Repo: repo}
+	for _, code := range []int32{http.StatusInternalServerError, http.StatusNotFound} {
+		status.Store(code)
+		err := facts.Resolve(ctx, fact)
+		if err == nil || errors.Is(err, ErrFactRefused) != (code == http.StatusNotFound) {
+			t.Fatalf("read the repository at HTTP %d: %v; want a refusal only for 404", code, err)
+		}
+		got, found, err := StoredDefaultBranch(ctx, pool, repo)
+		if err != nil || !found || got.Branch != branch || got.RefusedCause != "" {
+			t.Fatalf("stored default branch after HTTP %d = %+v, %t, %v; want the stored %q", code, got, found, err, branch)
+		}
+		requireOnBranch(t, ctx, pool, repo, branch, landedCommit, OnBranchYes)
+		requireOnBranch(t, ctx, pool, repo, branch, unaskedCommit, OnBranchNone)
+	}
+	status.Store(http.StatusOK)
+	if err := facts.Resolve(ctx, fact); err != nil {
+		t.Fatalf("read the default branch after GitHub recovers: %v", err)
+	}
+	if got, found, err := StoredDefaultBranch(ctx, pool, repo); err != nil || !found || got.Branch != "trunk" {
+		t.Fatalf("stored default branch after recovery = %+v, %t, %v; want trunk", got, found, err)
+	}
+}
+
+func TestAnUnansweredBranchComparisonStoresNoMembership(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name      string
+		status    int
+		cancelled bool
+	}{
+		{"server failure", http.StatusInternalServerError, false},
+		{"refused pair", http.StatusNotFound, false},
+		{"cancelled", http.StatusOK, true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			pool, ctx := deliveryTestPool(t)
+			const repo, branch, tip = "acme/widgets", "main", landedCommit
+			now := time.Now()
+			if _, _, err := RecordBranchTip(ctx, pool, repo, branch, tip, now); err != nil {
+				t.Fatal(err)
+			}
+			fake := newFakeGitHub(t)
+			var compares atomic.Int32
+			for _, commit := range []string{mergeCommit, unaskedCommit} {
+				fake.handle("GET /repos/acme/widgets/compare/"+tip+"..."+commit, func(w http.ResponseWriter, _ *http.Request) {
+					if compares.Add(1) == 1 && row.status != http.StatusOK {
+						http.Error(w, http.StatusText(row.status), row.status)
+						return
+					}
+					mustEncode(t, w, map[string]any{"status": "diverged"})
+				})
+			}
+			client := fake.newTestClient()
+			read := ctx
+			if row.cancelled {
+				if _, _, _, err := repositoryRead(ctx, client, repo); err != nil {
+					t.Fatalf("warm the repository token before the cancelled comparison: %v", err)
+				}
+				cancelled, cancel := context.WithCancel(ctx)
+				cancel()
+				read = cancelled
+			}
+			_, err := ReadCommitOnBranchAt(read, pool, client, repo, branch, tip, mergeCommit, now)
+			if err == nil || (row.cancelled && !errors.Is(err, context.Canceled)) ||
+				(row.status == http.StatusNotFound && !errors.Is(err, githubapp.ErrCompareNotFound)) {
+				t.Fatalf("the unanswered comparison returned %v; want %s", err, row.name)
+			}
+			requireOnBranch(t, ctx, pool, repo, branch, mergeCommit, OnBranchNone)
+			for _, commit := range []string{unaskedCommit, mergeCommit} {
+				if onBranch, err := ReadCommitOnBranchAt(ctx, pool, client, repo, branch, tip, commit, now.Add(time.Second)); err != nil || onBranch {
+					t.Fatalf("compare %s to %s after %s = %t, %v; want no, nil", commit, tip, row.name, onBranch, err)
+				}
+				requireOnBranch(t, ctx, pool, repo, branch, commit, OnBranchNo)
+			}
+			want := int32(3)
+			if row.cancelled {
+				want = 2
+			}
+			if called := compares.Load(); called != want {
+				t.Fatalf("GitHub answered %d comparisons, want %d", called, want)
+			}
+		})
+	}
 }
 
 const (
@@ -2410,8 +2615,8 @@ func withoutBranchCommitReads(t *testing.T, ctx context.Context, pool *store.Poo
 		if _, err := pool.Exec(ctx, "delete from schema_migrations where version = $1::bigint", branchCommitReadsMigration); err != nil {
 			t.Fatalf("forget the migration of branch_commit_reads: %v", err)
 		}
-		if err := (&store.Store{Pool: pool}).Migrate(ctx); err != nil {
-			t.Fatalf("put branch_commit_reads back: %v", err)
+		if err := storetest.WithTestDeadline(t, &store.Store{Pool: pool}).Migrate(ctx); err != nil {
+			t.Fatalf("put branch_commit_reads and branch_tips back: %v", err)
 		}
 	}
 }
@@ -2548,7 +2753,7 @@ func TestAHeadsReadKeepsTwoRepositoriesThatShareANumberAndAHead(t *testing.T) {
 	storeAttributedHead(t, ctx, pool, deliveryRepo, 70, shared, issue, at)
 	storeAttributedHead(t, ctx, pool, gadgetsRepo, 70, shared, issue, at)
 	repos := func() []string {
-		heads, err := NewAttributor().HeadsAttributedTo(ctx, pool, issue, HeadAnswers{}, nil)
+		heads, err := NewAttributor().HeadsAttributedTo(ctx, pool, issue, HeadAnswers{}, nil, nil)
 		if err != nil {
 			t.Fatalf("read the heads of %s: %v", issue, err)
 		}
@@ -2607,5 +2812,75 @@ func TestAHeadAnswersCloneKeepsItsAnswersAsEitherTakesMore(t *testing.T) {
 	clone.Add(head(43, at(5)))
 	if got := fmt.Sprint(answers.args()...); got != original {
 		t.Errorf("the original's answers changed as the clone took more:\nwas %s\nnow %s", original, got)
+	}
+}
+
+func TestOnePullRequestThatHeldBothCommitsIsReadFromStoredRowsAlone(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	issue := seedHeadIssue(t, ctx, pool, 802)
+	at := formerHeadsAt(0)
+	storeAttributedHead(t, ctx, pool, gadgetsRepo, 70, formerH1, issue, at)
+	storeAttributedHead(t, ctx, pool, deliveryRepo, 71, formerH2, issue, at.Add(time.Second))
+	if _, err := pool.Exec(ctx, `insert into pull_request_former_heads (repo, number, head_sha) values ($1, 70, $2), ($3, 71, $2), ($3, 71, $4)`,
+		gadgetsRepo, formerH0, deliveryRepo, formerH1); err != nil {
+		t.Fatal(err)
+	}
+	a := NewAttributor()
+	heads, err := a.HeadsAttributedTo(ctx, pool, issue, HeadAnswers{}, nil, nil)
+	if err != nil || len(heads) != 2 || heads[0].Repo != deliveryRepo {
+		t.Fatalf("ordinary heads = %+v, %v, want the newest learned head first", heads, err)
+	}
+	counter := &storetest.StatementCounter{}
+	traced := storetest.Traced(t, pool, counter, nil)
+	for _, row := range []struct {
+		commits [2]string
+		repo    string
+		number  int
+	}{
+		{commits: [2]string{formerH0, formerH1}, repo: gadgetsRepo, number: 70},
+		{commits: [2]string{formerH1, formerH2}, repo: deliveryRepo, number: 71},
+	} {
+		before := counter.Count()
+		heads, err = a.HeadsAttributedTo(ctx, traced, issue, HeadAnswers{}, nil, &row.commits)
+		if err != nil || len(heads) != 1 || heads[0].Repo != row.repo || heads[0].Number != row.number {
+			t.Fatalf("heads holding %v = %+v, %v, want %s#%d", row.commits, heads, err, row.repo, row.number)
+		}
+		if got := counter.Count() - before; got != 1 {
+			t.Fatalf("stored pair read used %d statements, want one snapshot", got)
+		}
+	}
+	before := counter.Count()
+	heads, err = a.HeadsAttributedTo(ctx, traced, issue, HeadAnswers{}, nil, &[2]string{formerH0, formerH3})
+	if err != nil || len(heads) != 0 {
+		t.Fatalf("heads holding an absent pair = %+v, %v, want none", heads, err)
+	}
+	if got := counter.Count() - before; got != 1 {
+		t.Fatalf("absent pair read used %d statements, want one snapshot", got)
+	}
+	var answers HeadAnswers
+	answer := foldHead(gadgetsRepo, 70, formerH3)
+	answer.IssueKey = &issue
+	answers.Add(CommitPulls{Heads: []PullRequestHead{answer}})
+	for _, row := range []struct {
+		name     string
+		answers  HeadAnswers
+		proposed *ProposedHeadBasis
+	}{
+		{name: "a request's answers", answers: answers},
+		{name: "a proposed basis", proposed: &ProposedHeadBasis{}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			counter := &storetest.StatementCounter{}
+			traced := storetest.Traced(t, pool, counter, nil)
+			heads, err := a.HeadsAttributedTo(ctx, traced, issue, row.answers, row.proposed, &[2]string{formerH0, formerH1})
+			if err == nil || heads != nil {
+				t.Fatalf("stored pair with %s = %+v, %v, want refusal", row.name, heads, err)
+			}
+			if got := counter.Count(); got != 0 {
+				t.Fatalf("refused pair with %s used %d statements, want none", row.name, got)
+			}
+		})
 	}
 }

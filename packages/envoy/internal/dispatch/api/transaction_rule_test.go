@@ -18,7 +18,6 @@ import (
 
 	"github.com/jackc/pgx/v5/pgconn"
 
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -247,7 +246,7 @@ func TestAKeyedDeleteStoppedInItsCommitStepAnswersTransactionTimeout(t *testing.
 	// Not parallel: it holds the answer to a wall-clock bound, serverTransactionBound plus half a
 	limit := serverTransactionBound + 500*time.Millisecond
 	const key = "keyed-delete"
-	handler, database, deps := newTestServer(t, testServerOptions{settle: pastTheRun, tracer: expertPressTracer{}})
+	handler, database, deps := newTestServer(t, testServerOptions{settle: pastTheRun})
 	issue := createInteractionIssue(t, handler, "BOUND", "A keyed delete whose commit step the bound ends", "# Spec\n")
 	document := emptyDocument(t, handler, issue.Key, "Draft notes")
 	before := readTransactionRuleRows(t, database, issue.Key, document.ID)
@@ -256,26 +255,9 @@ func TestAKeyedDeleteStoppedInItsCommitStepAnswersTransactionTimeout(t *testing.
 	callHandler, callPID := proxiedConnectionHandler(t, deps, proxy)
 	proxy.dropAnswersFromStatementOf(callPID, "update request_keys set committed_at")
 	started := time.Now()
-	trace := &expertPressRequestTrace{}
-	finished := make(chan struct{})
-	defer func() {
-		testwait.Receive(t, "the keyed delete to finish before reading its statement timings", finished)
-		trace.mu.Lock()
-		defer trace.mu.Unlock()
-		for _, event := range trace.events {
-			t.Logf("keyed_delete kind=%s offset=%s elapsed=%s failed=%t backend_pid=%d sql=%q",
-				event.kind, event.start.Sub(started), event.elapsed, event.failed, event.pid, event.sql)
-		}
-	}()
 	answered := make(chan *httptest.ResponseRecorder, 1)
 	go func() {
-		defer close(finished)
-		request := newDispatchRequest(t, http.MethodDelete, "/api/v2/artifacts/"+document.ID, nil, "alice")
-		request.Header.Set(contracts.IdempotencyKeyHeader, key)
-		request = request.WithContext(context.WithValue(request.Context(), expertPressTraceKey{}, trace))
-		response := httptest.NewRecorder()
-		callHandler.ServeHTTP(response, request)
-		answered <- response
+		answered <- keyedRequest(t, callHandler, http.MethodDelete, "/api/v2/artifacts/"+document.ID, nil, "alice", key)
 	}()
 	response := answerWithin(t, "a keyed delete whose commit step's answer the proxy drops", started, limit, answered)
 	select {

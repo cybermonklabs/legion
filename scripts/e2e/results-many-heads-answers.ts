@@ -1704,3 +1704,13 @@ export function middleMergeAnswerProblems(answer: JsonValue): string[] {
   }
   return problems;
 }
+
+export function middleMergePrintedProblems(stdout: string): string[] {
+  try {
+    return middleMergeAnswerProblems(parsedJson(stdout)).map(
+      (problem) => `the packaged client's JSON: ${problem}`
+    );
+  } catch {
+    return ["the packaged client printed no valid JSON answer"];
+  }
+}

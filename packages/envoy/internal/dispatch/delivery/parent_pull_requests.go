@@ -129,7 +129,7 @@ func (r *Reconcile) ReadParentPullRequests(ctx context.Context, now time.Time) e
 const openParentAtHead = ` and read_via is not null and state = 'open' and head_sha = $7`
 
 func stampOpenParentChecked(ctx context.Context, logger *slog.Logger, pool *store.Pool, row PullRequestHead, now time.Time, cause error) error {
-	return markHeadChecked(ctx, logger, pool, stampPullRequestHeadChecked+openParentAtHead, row.Repo, row.Number, now, cause, row.HeadSHA)
+	return markHeadChecked(ctx, logger, pool, stampPullRequestHeadFailed+openParentAtHead, row.Repo, row.Number, now, cause, row.HeadSHA)
 }
 
 type parentReadCounts struct {

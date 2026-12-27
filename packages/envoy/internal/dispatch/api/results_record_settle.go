@@ -31,9 +31,9 @@ const resultFactRetryAfter = 5
 // result. A failed shared default-branch read still stores its cause. Each round leaves the
 // commit's own pull requests to readThroughPullRequests, which reads that key once after the
 // record; settleRecordedResult stores the facts that answer exposes within the remaining reads.
-// A deployment with no GitHub App settles nothing and returns no reads.
+// A carried result and a deployment with no GitHub App settle nothing and return no reads.
 func (s *server) settleResultWrite(ctx context.Context, request *resultRequest) (*delivery.ReadCap, error) {
-	if s.deps.resultsGitHub() == nil {
+	if request.input.CarriedFrom != nil || s.deps.resultsGitHub() == nil {
 		return nil, nil
 	}
 	issue := request.check.IssueKey
@@ -43,7 +43,7 @@ func (s *server) settleResultWrite(ctx context.Context, request *resultRequest) 
 	pending := displaymodel.CheckResult{
 		IssueKey: request.issueKey, CheckIssueKey: issue, CheckArtifactID: request.check.ArtifactID,
 		CheckBlockID: request.check.BlockID, CommitSHA: request.input.Commit, Verdict: request.input.Verdict,
-		CommitRepo: request.linkedCommitRepo, CreatedAt: s.clock().Now(),
+		CommitRepo: request.check.commitRepo, CreatedAt: s.clock().Now(),
 	}
 	reads := delivery.NewReadCap(delivery.WriterFactReads)
 	_, err := (&ResultsFacts{s: s}).settleWith(ctx, issue, &pending, skipOwnCommitPulls(request),
@@ -119,8 +119,8 @@ func (s *server) readResultDefaultBranch(ctx context.Context, reader *delivery.F
 func skipOwnCommitPulls(request *resultRequest) func(delivery.MissingFact) bool {
 	repo := ""
 	switch {
-	case request.linkedCommitRepo != nil:
-		repo = *request.linkedCommitRepo
+	case request.check.commitRepo != nil:
+		repo = *request.check.commitRepo
 	case request.repo != nil:
 		repo = *request.repo
 	}

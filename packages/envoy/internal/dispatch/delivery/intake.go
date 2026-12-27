@@ -53,8 +53,6 @@ import (
 
 var ompSessionTrailer = regexp.MustCompile(`(?m)^Omp-Session:\s*(\S+)\s*$`)
 
-var issueKeyCandidate = regexp.MustCompile(`\b[A-Z][A-Z0-9]{1,9}-[1-9][0-9]*\b`)
-
 // IntakeCaller is the caller kind of every call to GitHub the two intakes make for a webhook
 // event (githubrate.WithCaller), which the rate reading counts the process's own calls by: the
 // GitHub intake's handler (Intake.deliver) and the job intake's reads (JobIntake.Run).
@@ -105,7 +103,6 @@ type Intake struct {
 	pushes            PushImports
 	settings          *SettingsCache
 	attributor        *Attributor
-	headCommits       headCommitMessages
 	ciResults         *CIResults
 	records           heldRecordWatch
 	mergedHeadRecords CIRecords
@@ -119,7 +116,7 @@ func newIntake(tuning *intakeTuning, natsClient *bus.Client, pool *store.Pool, l
 		return intakeKey(msg, in.windowRepos, in.cancels)
 	}, in.deliver)
 	in.records.watch = &recordWatch{nats: natsClient, pool: pool, tuning: tuning}
-	in.mergedHeadRecords = newMergedHeadRecords(natsClient)
+	in.mergedHeadRecords = newMergedHeadRecords(natsClient, tuning.mergedHeadClock)
 	in.heldDurable.beforeTakeOver = func(ctx context.Context) error { return markOpenHeadsOwed(ctx, pool) }
 	in.heldDurable.fallback = deliveryFallbackConfig
 	in.heldDurable.bound = func() { in.records.start(in.hold) }
@@ -512,7 +509,7 @@ func (in *Intake) deliver(d *intakeDelivery, message intakeMessage) {
 		return
 	case errors.Is(err, ErrHeadNotStored):
 		notStored = in.notStoredHandBack(msg, err,
-			"dispatch delivery: a pull request's head row could not be stored in the deliveries allowed; acknowledging the envelope, whose pull request now has no head row until a later `pull_request` event for it, or the read-through a recorded result makes, writes one",
+			"dispatch delivery: a pull request's head row could not be stored in the deliveries allowed; acknowledging the envelope, whose pull request now has no head row until a later `pull_request` event for it, the read-through a recorded result makes, or the merge window reconcile, where it reads the pull request while it is open, writes one",
 			"dispatch delivery: a pull request's head row was not stored; handing the envelope back")
 		return
 	case errors.Is(err, errMergeGroupNotRecorded):
@@ -640,18 +637,25 @@ type pullRequestWriter struct {
 	events            *events.Broker
 	attributor        *Attributor
 	clock             pageClock
+	deadlines         deadlineClock
 	log               *slog.Logger
-	headCommits       *headCommitMessages
 	mergedHeadRecords CIRecords
 	historyBound      func(context.Context) (context.Context, context.CancelFunc)
 	settler           ResultsSettler
 	bound             *metrics.Counter
 }
 
+// deadlineClock is the clock a writer's contexts end by, which bounds its commit read
+// (pullRequestWriter.boundCommitRead).
+type deadlineClock interface {
+	Now() time.Time
+	WithTimeout(ctx context.Context, d time.Duration) (context.Context, context.CancelFunc)
+}
+
 func (in *Intake) pullRequestWriter() pullRequestWriter {
 	return pullRequestWriter{
 		pool: in.pool, github: in.github, events: in.events, attributor: in.attributor,
-		clock: in.clock, log: in.tuning.log, headCommits: &in.headCommits, mergedHeadRecords: in.mergedHeadRecords,
+		clock: in.clock, deadlines: in.clock, log: in.tuning.log, mergedHeadRecords: in.mergedHeadRecords,
 		settler: in.tuning.resultsSettler, bound: in.tuning.resultsBound,
 		historyBound: func(ctx context.Context) (context.Context, context.CancelFunc) {
 			return in.clock.WithTimeout(ctx, in.tuning.historyTimeout())
@@ -852,6 +856,24 @@ const comparePageSize = 250
 const maxHistoryCommits = 10_000
 
 const commitPageLimit = 16 << 20
+
+// commitHead is the head a commit read is filed under: its commit, its base branch, whether the
+// pull request is merged, and where the base came from. A commit list names no base, so a head
+// whose base came from neither GitHub's answer of the same read (baseRead) nor the event that
+// carries it (baseEvent) files no keys at all.
+type commitHead struct {
+	sha, base string
+	merged    bool
+	baseRead  bool
+	baseEvent bool
+}
+
+var errCommitsOfNoHead = errors.New("the commit list names no head to file it under")
+
+func (at commitHead) proves(list githubapp.CommitList) bool {
+	return at.merged || at.sha != "" && (at.baseRead || at.baseEvent) &&
+		list.Pages == 1 && list.Last == at.sha
+}
 
 func sessionTrailers(messages []string) []string {
 	sessions := distinct.New()

@@ -33,6 +33,8 @@ The three share one module, which pins their dependency versions, and one image;
   The memo of whole pull request histories (`delivery.CommitHistories`) is a cache filled from GitHub, not Postgres, which every request and pass of its process shares, held to a share of its memory limit, dropping the history it kept longest ago first and keeping none past its bound on one history.
   It keeps a history only once a comparison validated it whole, never a read under way, failed or cut, under the repository and the base and head commits that fix it; every history read uses a repository token of Dispatch's own, whatever the caller's credential: the App's installation token, or, where Dispatch reads results through the secrets broker, the broker's repository-scoped token; and since it holds no read under way, no request waits on another's read through it.
   Its floor and its bound on one history are sized from a measured 451 bytes a commit of a decoded history: the floor holds 14 histories of the longest a read takes whole, and the bound on one history keeps any such history whose messages average under about 1.6 KB a commit.
+  Within one attribution request, `delivery.CommitMessageReads` shares history answers and work under way only at the same repository, pull request, captured head and base, attribution proof and repository-token route.
+  Its matching pull-request payload can resolve an omitted base commit to join that same history, but a different explicit base, proof or token route stays separate.
   A kept comment list is built on only while the history of marked writes since it was read is unbroken: a restore, a truncation, a rewrite or a restarted database server gets every list built again, and no list is kept while a marking or guard trigger is not enabled for every session.
   The one exception is `receivingBodies` (`internal/dispatch/api/request_key_received.go`), state a later request reads from one process's memory alone: the count of each keyed request body that process is reading, which `GET /api/v2/request-keys/{key}/received` answers to the caller the key belongs to.
   It is safe there because only the process reading a body can answer how much of it has arrived, no request needs that answer, and every other process answers 404, which tells a client nothing, so the client keeps the silence bound it had.
@@ -51,23 +53,29 @@ The three share one module, which pins their dependency versions, and one image;
   `facts_at` follows `checked_at`'s rule branch for branch, so a write whose read time the row does not take proves no new facts to the GitHub read proxy, which trusts a row only where both are equal.
 
 - A head row is unproven where it is incomplete, or where its source is one a history can change (any but a branch, an external link or a GitHub issue link) and no whole-read marker proves it.
-  A results read that names no commit reads those rows again, including incomplete rows of sources a history cannot change, and answers not known only where their uncertain credit can change the required heads or a result's standing.
+  A results read that names no commit reads those rows again unless a recent refusal still applies, including incomplete rows of sources a history cannot change, and answers not known only where their uncertain credit can change the required heads or a result's standing.
   It leaves unread the CI of a commit where only unproven heads of the issue stand, and a proven head of the issue at the same repository and commit keeps that commit's CI answer.
-  A shared CI repository and commit identifies one fetch, not one pull-request basis: a derived result uses a proven matching basis where one is available.
-  The close transaction confirms the head proofs the passing comparison used, including proof learned during discovery, before it can close from that answer.
-  The delivery reconcile retries unproven merged parent pull requests through the fork's installation after transient history or pull-request failures.
+  A shared CI repository and commit identifies one fetch, not one pull-request basis: recorded and derived results use the same repository-qualified, proven matching basis where one is available, without changing the required subjects.
+  The close transaction confirms the head proofs the passing comparison used, including proof learned during discovery, through each proof's original query, issue/repository scope and request-local answers before it can close from that answer.
+  The delivery reconcile retries unproven merged parent pull requests after transient history or pull-request failures.
+  A parent row read through a fork uses the fork's installation; a fork-keyed row whose URL names an installed parent reads the parent with the parent's installation, without confusing a same-number fork pull request.
   A refusal of the history, pull request or repository can end that retry without proving the credit.
   A read whose history went unanswered leaves the row unread for a pass to read again, but an open parent row stays stamped, since the parent pull requests step reads every open parent row again once its last read is old enough, whatever that read left.
+  Its failure time records that this stamped read was not a refusal, so a results read can try the row again before the parent step's next read; a later answer or refusal clears it.
   For a source a history can change, the whole-read trigger caps an unmarked complete write's attribution rule at the previous release's version, below this build's: a row that previous release writes at its own rule is offered for recovery by this build, not again by that release's rule arm.
   The commit keys a head row holds of the whole history read at its head stand in for that history at that head and base branch under this build's rule only where the row is complete and marked, not where its source alone makes it proven: a read of a commit's pull requests takes them before it reads any history, and a head write whose own history read failed is judged from them.
   The base branch is matched by name, not by commit, so keys read before the branch took in some of the head's commits, or was reset or rebased, still stand in.
   A read that names a commit (`?at=`, the merge bot gate's read at a head) takes each stored credit as it stands, proven or not.
 
-- A commit list or comparison is a pull request's whole history only where it ends at the head, and a comparison only where it also holds every commit the list named; a list whose next-page links pass the history read's page bound is not the list GitHub documents, so the read never takes one whole by its count.
+- A commit list or comparison is a pull request's whole history only where it ends at the head.
+  A comparison also holds every commit a list at that same head named; a short list at another head supplies no evidence for the caller's pinned head, whose comparison must independently prove the whole history.
+  A list whose next-page links pass the history read's page bound is not the list GitHub documents, so the read never takes one whole by its count.
   The history read asks for more commits a comparison page than the 100 GitHub documents, because GitHub answers more, and sizes its pages from what page 1 holds, so a GitHub that serves 100 costs more pages, never a cut history.
-  A history that does not add up is refused for good only for a pull request that is not open, since a merged one's base and head never move again and a closed one's do not while it stays closed; a short list that ends at another head than the caller's is no final answer, since a later read names the new head.
+  A history that does not add up is refused for good only for a pull request that is not open, since a merged one's base and head never move again and a closed one's do not while it stays closed.
+  An open head's failed pinned comparison stays eligible for a later read unless GitHub permanently refuses it or its history reaches the hard cap.
   GitHub's list of a commit's pull requests carries no count of a pull request's commits, so a history read of a pull request learned from that list reads the pull request itself where it needs the count.
-  The intake's own history read runs for at most two thirds of the handler's message timeout, counted from the read's start, so the head write that follows keeps the rest of the message's timeout, less what the handler spent before the read.
+  The intake's own history read ends at the earlier of two thirds of the handler's message timeout from the read's start and 20 seconds before the handler's deadline, preserving time for the head write even when handling began before the history read.
+  Each installation-token mint uses that same bounded history context.
   A merge completion whose history read fails or is incomplete writes nothing, since a delivery row completed from what was read would record its sessions and commit-message keys short for good.
 
 - Per process, the results computations and the legacy CI reads share a pool of 64 GitHub calls in flight (`internal/dispatch/api/server_results_state.go`).
@@ -128,15 +136,23 @@ The three share one module, which pins their dependency versions, and one image;
   Each such loop's wake is registered on that hub in `cmd/dispatch`'s `configureWakes`, before the hub runs, and passed to the loop, so the wiring of every loop is in one place and a test hands a loop wakes of its own.
   A timer stays only to check liveness at constant cost, never to rescan or rebuild what a change source can name.
 
-- Dispatch reads the result of a check carrying `ci_check` from CI, and refuses an agent's (`CHECK_PROVED_BY_CI`); it refuses a `ci_check` naming `merge-bot` or `merge-window`, which prove no check (`INVALID_CI_CHECK`).
+- A check's `ci_check` names an individual CI job, not a merge gate such as `merge-bot` or `merge-window` (`INVALID_CI_CHECK`).
+  Dispatch accepts an agent result only at the repository and commit where it verified that the job had no runs or only skipped runs.
+  The whole-suite job named `ci` provides repository CI evidence, not evidence for an individual check; a map entry cannot give it authority over that check.
+  A counted run takes precedence at that repository and commit, even if it arrives after the agent's result.
+  Expiry of the listener record does not restore a superseded result.
   A ci-ok run that started at or after 2026-12-19T02:00:00Z proves no check, since ci-ok is a roll-up of every job and a check names the job or target that proves it, and the ci-ok runs from before then still decide a check whatever later ci-ok runs its head holds (`CIOKEvidenceEnd`, `internal/contracts/ci_ok.go`): the one selection of a check's runs holds the rule for the results read, the check states settler and the merge gate alike (`internal/dispatch/cichecks`).
   A document write that introduces a `ci_check` naming ci-ok is refused, and settlement deletes one a browser introduces; a check the document held with it in its newest version from before 2026-12-19T02:00:00Z keeps it.
   Dispatch records GitHub's commit statuses; the listener records the statuses its App's webhook delivers, the terminal ones, onto the records it holds of their commit, since a status names no pull request, and with `ENVOY_GITHUB_CI_COPIES=on` it publishes those statuses' copies.
   A commit status and a check run of the same name stay separate entries, so one cannot retire the other.
 
-- Dispatch's CI intake writes a Postgres CI record from copies on the GitHub lane, using the `dispatch-ci` durable on the notification stream.
-  The intake binds an existing durable without deleting or changing it, because an interest-retention stream can remove unread copies when a consumer is deleted.
+- Dispatch's CI intake writes a Postgres CI record from the listener's copies of GitHub's CI deliveries on `ENVOY_CI_COPIES`, its receipt of each copy on `ENVOY_CI_RECEIPTS` and the repair's answers on the GitHub lane, through the durables `dispatch-ci`, `dispatch-ci-receipts` and `dispatch-ci-notifications`.
+  The intake binds the `dispatch-ci` and `dispatch-ci-receipts` the topology declares and creates `dispatch-ci-notifications` itself; it deletes and changes none of them, because deleting a consumer of an interest-retention stream can remove its unread messages.
   Only the intake writes the CI record: the repair (`internal/dispatch/cievents/repair.go`, run by the delivery reconcile's pass) reads from GitHub the one object a later event proves owed and publishes GitHub's answer on the lane for the intake to apply, so a repair and a delivery of one object are ordered by the record's one rule, never by which arrives first.
+  A completed job failure can reach the daemon before the suite settles, including a whole-suite job a check's map names.
+  `check.state_changed` carries that failure as evidence without making it the check's verdict.
+  A plan, step or role-holder change can change whether an absent-job result counts.
+  Its write marks the issue that owns the check for publication and the merge window in the same transaction.
 
 - Which `before_merge` checks of an issue apply to a pull request is one function, `internal/dispatch/checkapply`'s `ChecksForPR`, which the results read, the check states settler and the merge bot's gate call.
   A check that names branches applies to the pull requests on them, and one that names none to the pull requests on branches no check names.
@@ -235,14 +251,27 @@ The three share one module, which pins their dependency versions, and one image;
 
 - A NATS subject Envoy sends has one exported name in its owning package, and `natsgrant` builds every grant from those names, so a client and its grant agree.
 
+- The listener derives key-based storage ids and delivery-record keys through `bus.MsgIDKey`.
+  For a publisher-owned key and for the daemon's `legion-` family, the base is the dedupe key itself, followed by a content digest for a daemon outbox key; for every other key it is `envoy.caller.` followed by the key, a prefix no publisher writes.
+  `ENVOY_LEGION_KEY_POLICY` stages who may publish under that family: one decision allows only the daemon's own broker token, `observe` (the default) records it on the request record line and changes no outcome, and `enforce` refuses every other caller with a retryable `403`.
+  That refusal is a plain `APIError` naming `dedupe_key`, neither a capability refusal nor a publish-denied text, because the daemon's outbox finishes a row on those two and retries it under the same key on any other refusal.
+  Enforcement follows evidence from real traffic that every deployed daemon's credential is allowed, because a refused notice waits in the daemon's outbox until the listener accepts it.
+  A takeover copy and its withdrawal mark instead share an id containing the original frame's stream sequence, which remains readable across listener releases.
+  Caller-supplied envelope keys do not change; the listener's takeover copy of a Dispatch `publish.` message uses `publish.takeover.<hex>` so a caller's earlier minted key cannot suppress it at the host.
+
 - A topic is compared only through `contracts.TopicForms`: issue, agent and role subjects have an old and a project form.
 
 - The envelope, the shared constants, the Dispatch tool specs and the block schema are generated from `packages/contracts`.
 
 - The daemon, another Go module, cannot import `internal/`, so a package it needs sits at this module's root, as `listenerwire` does, which every Go client of the listener's `/v1` API uses.
 
-- `listenerwire/native` holds the wire contracts of native delivery (subjects, the context id, records, digests, frames, receipt answers and the role service's chain request and answer) and imports the standard library alone.
+- `listenerwire/native` holds the wire contracts of native delivery (subjects, the context id, records, digests, frames, receipt answers, the role service's chain request and answer, and the records of a session's mark) and imports the standard library alone.
   `presence` writes and reads presence records, and `positions` writes session positions, by a publish to the key's subject on a NATS connection and a read of its acknowledgement (`internal/kvpublish`), so a native session's account, which has no JetStream, writes through the same call.
+
+- `attributiontext` owns the public pull-request attribution inputs that Dispatch reads.
+  The webhook normalizer and that package use one parser, `internal/prtext`, which imports the standard library alone so intake links no Dispatch implementation.
+  The public package defines its own input type and converts it by value at the parser boundary.
+  The parser version binds a body's carried inputs to the rules that read them; a reader accepts no inputs from another version.
 
 - Bazel's Go analysis checks Dispatch’s imports of Envoy internals and selections of raw bus handles in each production package.
   An existing exception names the exact import or member and its issue in a `//envoyboundary:allow` directive above that file’s `package` declaration.

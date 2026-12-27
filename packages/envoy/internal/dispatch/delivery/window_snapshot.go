@@ -3,6 +3,7 @@ package delivery
 import (
 	"context"
 	"fmt"
+	"iter"
 	"maps"
 	"slices"
 	"strings"
@@ -10,6 +11,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/attributiontext"
 	"github.com/sjawhar/envoy/internal/dispatch/deliveryrank"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -31,8 +33,10 @@ const windowClaimedHeads = `select c.repo, c.number, c.head_sha, h.head_ref, c.c
 	order by c.number`
 
 // MergeBotClaimedHeads returns the open heads of issue in repo for the gate of pull request
-// requested (windowClaimedHeads). Acceptance reads the stored branch; a fork's branch stays hidden
-// from check placement by ApplicabilityBranch.
+// requested: each head explicitly claimed by issue, and each possible one whose claim is unread,
+// since unread is not proof that its check is not due. A body claim does not win where a link
+// names a different issue. An unlinked fork is a head of its own gate alone. Acceptance reads
+// the stored branch; a fork's branch stays hidden from check placement by ApplicabilityBranch.
 func MergeBotClaimedHeads(ctx context.Context, q store.Queryer, repo, issue string, requested int, broadOpen []int) ([]AttributedHead, error) {
 	if broadOpen == nil {
 		broadOpen = []int{}
@@ -226,9 +230,13 @@ func windowIssueKey(p WindowPullRequest) string {
 }
 
 func dispatchClaimKey(body string) string {
-	for line := range strings.SplitSeq(body, "\n") {
+	return dispatchClaimKeyOf(strings.SplitSeq(body, "\n"))
+}
+
+func dispatchClaimKeyOf(lines iter.Seq[string]) string {
+	for line := range lines {
 		key, ok := strings.CutPrefix(strings.TrimSuffix(line, "\r"), "Dispatch: ")
-		if ok && key != "" && len(key) <= 21 && issueKeyCandidate.FindString(key) == key {
+		if ok && len(key) <= 21 && attributiontext.IsKey(key) {
 			return key
 		}
 	}
@@ -238,6 +246,7 @@ func dispatchClaimKey(body string) string {
 func windowPullRequest(p WindowPullRequest) mergewindow.PullRequest {
 	pr := mergewindow.PullRequest{
 		Number: p.Head.Number, Head: p.Head.HeadSHA, StoredHeadRef: p.Head.HeadRef, BaseRef: p.Head.BaseRef,
+		CrossRepository: p.cross != nil && *p.cross,
 	}
 	if p.SelectedLayer {
 		pr.HeadRef = p.Head.HeadRef

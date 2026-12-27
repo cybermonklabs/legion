@@ -1,0 +1,14 @@
+kind: Changed
+body: |-
+  Each `github_rate` message the daemon publishes takes at most 65,536 bytes in the notification
+  stream's file store, its subject, headers and checksum included. A minute whose one message would
+  take more goes as parts, each a message of its own under the scope's next `seq` and its own message
+  id: the first part carries the windows, then whole callers, then whole holds, and every part
+  carries the minute's `read_at` and `leaving`, its place as `part` and the count of parts as
+  `parts`. The event store takes a process's `leaving` from a minute's last part alone, so a stop
+  that loses its leaving minute's last part reads `incomplete`. A string of a call or a hold longer
+  than 1,024 bytes is cut to 1,024 bytes. A minute that fits, a quiet minute among them, is one
+  message as before.
+time: 2026-12-24T07:55:00Z
+custom:
+  Issue: INFRA-979

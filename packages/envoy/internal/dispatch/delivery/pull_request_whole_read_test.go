@@ -19,6 +19,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -240,6 +241,7 @@ func historyWrite(number int, issue *string, source attributionSource, head, bas
 	write.HeadSHA, write.BaseRef = head, base
 	write.EventAt, write.CheckedAt = &at, &at
 	write.historyKeys, write.historyDecided = keys, decided
+	write.readInputs = &standsForNoInputs
 	return write
 }
 
@@ -524,6 +526,32 @@ func TestAWriteOfTheReleaseBeforeLeavesAnAtRiskRowUntrusted(t *testing.T) {
 		if !slices.Equal(after.Attribution.CommitKeys, []string{other}) || unread(t, ctx, pool, 924) {
 			t.Errorf("#924 after this build's gone answer holds commit keys %v and is listed %v, want the row's own keys kept and the row backed off",
 				after.Attribution.CommitKeys, unread(t, ctx, pool, 924))
+		}
+	})
+	t.Run("a legacy commit read is not stored coverage", func(t *testing.T) {
+		const repo = "acme/widgets"
+		commit := sha("c")
+		exec("the release before records an answered commit read", `
+			insert into commit_pull_reads (repo, sha, not_before, answered)
+			values ($1, $2, now() + interval '1 hour', true)`, repo, commit)
+		if coverage, err := StoredCommitPullCoverage(ctx, pool, repo, []string{commit}); err != nil || len(coverage) != 0 {
+			t.Fatalf("coverage after the release before's answer = %v, %v; want no coverage", coverage, err)
+		}
+		fake := newFakeGitHub(t)
+		var reads atomic.Int32
+		fake.handle("GET /repos/acme/widgets/commits/"+commit+"/pulls", func(w http.ResponseWriter, _ *http.Request) {
+			reads.Add(1)
+			fmt.Fprint(w, `[]`)
+		})
+		writer := &FactReads{Pool: pool, GitHub: fake.newTestClient(), Attributor: NewAttributor()}
+		if err := writer.Resolve(ctx, MissingFact{Kind: FactCommitPulls, Repo: repo, Commit: commit}); err != nil {
+			t.Fatalf("resolve the commit's pull requests: %v", err)
+		}
+		if coverage, err := StoredCommitPullCoverage(ctx, pool, repo, []string{commit}); err != nil || !coverage[commit].Read {
+			t.Fatalf("coverage after GitHub answered = %v, %v; want read coverage", coverage, err)
+		}
+		if got := reads.Load(); got != 1 {
+			t.Fatalf("the writer made %d reads of the commit's pull requests, want one", got)
 		}
 	})
 }
@@ -870,6 +898,40 @@ func TestAFailedHistoryReadIsJudgedFromTheStoredKeys(t *testing.T) {
 	})
 }
 
+// The writer keeps the stored whole history's credit when GitHub fails to compare it again.
+// A later results read finds the refreshed proof in the store without a GitHub answer of its own.
+func TestAWriterRefreshStoresTheProofFromTheStoredKeys(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	issue := seedHeadIssue(t, ctx, pool, 945)
+	h := historyWhoseComparisonFails(988, "The work", answerServerError)
+	fake := newFakeGitHub(t)
+	serveHistory(t, fake, h)
+	start := time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)
+	keys := &commitKeys{trailers: []string{issue}, mentions: []string{issue}}
+	if err := UpsertPullRequestHead(ctx, pool, nil, historyWrite(988, &issue, sourceCommitMessage, h.headSHA(), "main", start, keys, true)); err != nil {
+		t.Fatalf("store the whole history read of #988: %v", err)
+	}
+	client := fake.newTestClient()
+	attributor := NewAttributor().WithMergeWindow([]string{deliveryRepo})
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	if err := attributor.RefreshPullRequestHead(ctx, pool, client, nil, nil, deliveryRepo, 988, now); err != nil {
+		t.Fatalf("refresh #988: %v", err)
+	}
+	if got := readWholeReadRow(t, ctx, pool, 988); !got.complete || !got.marked || !got.checked || got.issue != issue ||
+		got.source != string(sourceCommitMessage) {
+		t.Errorf("the writer's refresh stores #988 as %+v, want it complete, with a marker, read and credited to %s from its stored keys' trailer", got, issue)
+	}
+	if linkReadOwed(t, ctx, pool, deliveryRepo, 988) {
+		t.Error("the writer's refresh of #988, which its stored keys judged, owes the merge window a read")
+	}
+	stored, err := attributor.HeadsAttributedTo(ctx, pool, issue, HeadAnswers{}, nil, nil)
+	if err != nil || len(stored) != 1 || stored[0].Number != 988 || !stored[0].Proven || stored[0].Refused ||
+		stored[0].CheckedAt == nil || !stored[0].CheckedAt.Equal(now) {
+		t.Fatalf("read the stored heads of %s: %+v, %v; want #988 proven and checked at %s", issue, stored, err, now)
+	}
+}
+
 // TestACutBodyOverAHistoryDecidedRowLeavesItIncomplete: an `edited` envelope of a head in the pull
 // request's own repository, at the head and base a whole history read decided a row's credit at,
 // whose body the listener cut, leaves the row incomplete, with no marker, not history decided,
@@ -1000,7 +1062,7 @@ func TestAnEnvelopesFirstCompleteWriteIsNotOfferedAgain(t *testing.T) {
 	}
 }
 
-// TestTheReconcileReachesEveryUnprovenRow: every open or merged row 20261224055602 leaves unproven,
+// TestTheReconcileReachesEveryUnprovenRow: every open or merged row 20261226211205 leaves unproven,
 // an at-risk source and no marker, complete before it or not, a merged parent row read and stamped
 // before it among them, is listed by ListStalePullRequestHeads, by its unread arm or its rule arm,
 // over as many passes as RejudgedHeadsPerPass takes, and each pass's head refresh reads each listed
@@ -1087,6 +1149,9 @@ func TestTheReconcileReachesEveryUnprovenRow(t *testing.T) {
 	}
 	if err := database.Migrate(ctx); err != nil {
 		t.Fatalf("migrate: %v", err)
+	}
+	if _, err := pool.Exec(ctx, `update pull_request_heads set read_inputs_digest = '' where attribution_source = 'branch' and attribution_rule = $1`, AttributionRuleVersion); err != nil {
+		t.Fatalf("retain the safe branch rows without a read-input backfill: %v", err)
 	}
 
 	fake := newFakeGitHub(t)
@@ -1418,6 +1483,112 @@ func TestAReadThatLeavesAMergedParentRowUnprovenLeavesItOffered(t *testing.T) {
 	}
 }
 
+func TestAnOpenParentsTransientHistoryMarkerSurvivesFailureNotesAndClearsOnAnswers(t *testing.T) {
+	t.Parallel()
+	for _, outcome := range []string{"whole history", "history refused", "pull request refused"} {
+		t.Run(outcome, func(t *testing.T) {
+			t.Parallel()
+			pool, ctx := deliveryTestPool(t)
+			issue := seedHeadIssue(t, ctx, pool, 69)
+			const number = 69
+			const headSHA = "6969696969696969696969696969696969696901"
+			now := time.Now().UTC().Truncate(time.Microsecond)
+			checked := now.Add(-2 * ParentPullRequestReadEvery)
+			if _, err := pool.Exec(ctx, `
+				insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, issue_key, attribution_source,
+					title, url, read_via, event_at, checked_at, attribution_rule, attribution_complete)
+				values ($1, $2, $3, 'fix', 'main', 'open', $4, 'commit_message', 'Tidy the popup', $5, $6,
+					'2026-12-10T05:13:17Z', $7, $8, false)`,
+				parentRepo, number, headSHA, issue, parentURL(number), forkRepo, checked, AttributionRuleVersion); err != nil {
+				t.Fatalf("store the incomplete parent: %v", err)
+			}
+			fake := newFakeGitHub(t)
+			var stage atomic.Int32
+			fake.handle(fmt.Sprintf("GET /repos/%s/pulls/%d", parentRepo, number), func(w http.ResponseWriter, _ *http.Request) {
+				if stage.Load() > 0 && outcome == "pull request refused" {
+					w.WriteHeader(http.StatusNotFound)
+					fmt.Fprint(w, `{"message":"Not Found"}`)
+					return
+				}
+				mustEncode(t, w, parentPullJSON(number, "Tidy the popup", "fix", headSHA, "open"))
+			})
+			fake.handle(fmt.Sprintf("GET /repos/%s/pulls/%d/commits", parentRepo, number), func(w http.ResponseWriter, _ *http.Request) {
+				switch {
+				case stage.Load() == 0:
+					w.WriteHeader(http.StatusBadGateway)
+					fmt.Fprint(w, `{"message":"Bad Gateway"}`)
+				case outcome == "history refused":
+					w.WriteHeader(http.StatusNotFound)
+					fmt.Fprint(w, `{"message":"Not Found"}`)
+				default:
+					mustEncode(t, w, commitsJSON([]githubapp.Commit{{SHA: headSHA, Message: "fix: the popup\n\nDispatch: " + issue}}))
+				}
+			})
+			client := fake.newTestClient()
+			attributor := NewAttributor()
+			check := func(why string, refused, proven bool) {
+				t.Helper()
+				heads, err := attributor.HeadsAttributedTo(ctx, pool, issue, HeadAnswers{}, nil, nil)
+				if err != nil || len(heads) != 1 || heads[0].Refused != refused || heads[0].Proven != proven {
+					t.Fatalf("%s: heads %+v, %v; want one head refused %t, proven %t", why, heads, err, refused, proven)
+				}
+			}
+			readCtx := WithReadID(ctx, "the transient history read")
+			if err := attributor.RefreshPullRequestHead(readCtx, pool, client, nil, nil, parentRepo, number, now); err != nil {
+				t.Fatalf("write the parent's transient history: %v", err)
+			}
+			check("the stored transient answer", false, false)
+			failedAt, checkedAt := readFailedAt(t, ctx, pool, parentRepo, number)
+			if failedAt == nil || checkedAt == nil || !failedAt.Equal(now) || !checkedAt.Equal(now) {
+				t.Fatalf("failure/read times %v/%v; want both %s", failedAt, checkedAt, now)
+			}
+			due, err := listDueParentPullRequests(ctx, pool, now.Add(-ParentPullRequestReadEvery), ParentPullRequestBatch)
+			if err != nil || len(due) != 0 {
+				t.Fatalf("parent rows due before the cadence: %+v, %v; want none", due, err)
+			}
+			row, _ := readParentRow(t, ctx, pool, parentRepo, number)
+			if err := noteReadFailed(ctx, pool, PullRequestHead{Repo: parentRepo, Number: number, HeadSHA: headSHA,
+				ReadVia: forkRepo, CheckedAt: row.checkedAt}, now.Add(time.Minute)); err != nil {
+				t.Fatalf("record a later failed reconcile read: %v", err)
+			}
+			check("after a later failure note", false, false)
+			due, err = listDueParentPullRequests(ctx, pool, now, ParentPullRequestBatch)
+			if err != nil || len(due) != 1 {
+				t.Fatalf("parent rows due at the cadence: %+v, %v; want this parent", due, err)
+			}
+			requireOldestFailureFirst(t, ctx, pool, "the parent failure order", due)
+			stage.Store(1)
+			next := now.Add(2 * time.Minute)
+			readCtx = WithReadID(ctx, "the later answer")
+			err = attributor.RefreshPullRequestHead(readCtx, pool, client, nil, nil, parentRepo, number, next)
+			if outcome == "pull request refused" {
+				if !errors.Is(err, ErrPullRequestNotFound) {
+					t.Fatalf("the writer's refusal: %v", err)
+				}
+			} else if err != nil {
+				t.Fatalf("the writer's later answer: %v", err)
+			}
+			check("the stored later answer", outcome != "whole history", outcome == "whole history")
+			if failedAt, _ := readFailedAt(t, ctx, pool, parentRepo, number); failedAt != nil {
+				t.Fatalf("the later answer retains failed read %v; want none", failedAt)
+			}
+			if outcome == "whole history" {
+				return
+			}
+			transientAt := next.Add(time.Minute)
+			if err := stampOpenParentChecked(WithReadID(ctx, "the parent's later unanswered pull read"), silentLog, pool,
+				PullRequestHead{Repo: parentRepo, Number: number, HeadSHA: headSHA}, transientAt, context.DeadlineExceeded); err != nil {
+				t.Fatalf("stamp a transient pull-read failure after the refusal: %v", err)
+			}
+			check("the transient pull read after refusal", false, false)
+			failedAt, checkedAt = readFailedAt(t, ctx, pool, parentRepo, number)
+			if failedAt == nil || checkedAt == nil || !failedAt.Equal(transientAt) || !checkedAt.Equal(transientAt) {
+				t.Fatalf("the transient pull-read stamp retains failure/read times %v/%v; want both %s", failedAt, checkedAt, transientAt)
+			}
+		})
+	}
+}
+
 func offersOfTheReleaseBefore(t *testing.T, ctx context.Context, pool *store.Pool) (heads, parents map[string]bool) {
 	t.Helper()
 	offers := func(what, query string, args ...any) map[string]bool {
@@ -1447,14 +1618,7 @@ func offersOfTheReleaseBefore(t *testing.T, ctx context.Context, pool *store.Poo
 	return heads, parents
 }
 
-// TestALastingRollbackLeavesEachUnprovenRowToTheReleaseBefore: after the down files of a lasting
-// rollback, the release before's selectors, their SQL frozen here (releaseBeforeUnreadArm and
-// releaseBeforeRuleArm of its ListStalePullRequestHeads, releaseBeforeDueParents of its parent
-// pull requests step), take each open or merged row this build left unproven and a read stamped. A
-// row with no read_via is at rule 13, below that release's rule; an incomplete merged row with a
-// read_via, which neither of that release's head selects takes and its parent pull requests step
-// does not while it holds a read time, is left unread.
-func TestALastingRollbackLeavesEachUnprovenRowToTheReleaseBefore(t *testing.T) {
+func TestALastingRollbackOffersTheIncompleteRowsOfHistoryDependentSources(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	database := openBeforeTheWholeCommitList(t, ctx)
@@ -1518,11 +1682,6 @@ func TestALastingRollbackLeavesEachUnprovenRowToTheReleaseBefore(t *testing.T) {
 	}
 }
 
-// TestApplyingTheMigrationsAgainOffersTheRowsThisBuildProved: a row this build proved at rule 20,
-// an open one with no read_via and a merged parent row with one, stays complete through the down
-// files of a lasting rollback; when a later boot applies the migrations again, the one-time update
-// of 20261224055602 makes each incomplete at rule 18, which this build's ListStalePullRequestHeads
-// offers.
 func TestApplyingTheMigrationsAgainOffersTheRowsThisBuildProved(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -1603,9 +1762,9 @@ func migrationBeforeWholeCommitList(t *testing.T) int {
 	return before
 }
 
-var wholeCommitListMigrations = []int{20261224055601, 20261224055602, 20261224055603}
+var wholeCommitListMigrations = []int{20261226211204, 20261226211205, 20261226211206}
 
-var wholeReadMigrations = []int{20261224055601, 20261224055602, 20261224055603, 20261224055604, 20261224055605}
+var wholeReadMigrations = []int{20261226211204, 20261226211205, 20261226211206, 20261226211207, 20261226211208, 20261226211209}
 
 func openBeforeTheWholeCommitList(t *testing.T, ctx context.Context) *store.Store {
 	t.Helper()
@@ -1619,6 +1778,31 @@ func openBeforeTheWholeCommitList(t *testing.T, ctx context.Context) *store.Stor
 			defer earlier.Pool.Close()
 			return earlier.MigrateThrough(ctx, before)
 		})
+}
+
+func openSingleDatabaseBeforeTheWholeCommitList(t *testing.T, ctx context.Context) *store.Store {
+	t.Helper()
+	ctx, cancel := context.WithCancel(ctx)
+	t.Cleanup(cancel)
+	database, err := store.Open(ctx, storetest.Empty(t))
+	if err != nil {
+		t.Fatalf("open the database: %v", err)
+	}
+	t.Cleanup(func() {
+		cancel()
+		closed := make(chan struct{})
+		go func() {
+			defer close(closed)
+			database.Pool.Close()
+		}()
+		storetest.AwaitStopped(t, "the test's database pool to close", closed)
+	})
+	before := migrationBeforeWholeCommitList(t)
+	if err := database.MigrateThrough(ctx, before); err != nil {
+		t.Fatalf("migrate through %d: %v", before, err)
+	}
+	database.SetLockingDeadlineForTest(clock.DeadlineAt(testwait.GiveUpAt(t)))
+	return database
 }
 
 const (
@@ -1870,9 +2054,9 @@ func requireWholeCommitListApplied(t *testing.T, ctx context.Context, pool *stor
 // window's park (parkLinkReads, run here, its code the same in both releases) hold ACCESS SHARE
 // on pull_request_heads, read in their first statements, and wait for that advisory lock. The
 // schema change waits for commit_pull_reads behind a read the test holds until the writers stand
-// so. 20261224055601, and its down file, change commit_pull_reads alone in a transaction of their
+// so. 20261226211204, and its down file, change commit_pull_reads alone in a transaction of their
 // own, so once the test's read ends the change commits before it waits for pull_request_heads,
-// and the head write reads on. Its read of pull_request_heads can queue behind 20261224055602's
+// and the head write reads on. Its read of pull_request_heads can queue behind 20261226211205's
 // wait for the walk's and the park's ACCESS SHARE: it conflicts with no granted lock, so
 // Postgres's deadlock check moves it ahead, and the head write commits, then the walk and the
 // park, then the change.
@@ -1886,7 +2070,7 @@ func requireWholeCommitListApplied(t *testing.T, ctx context.Context, pool *stor
 func TestTheWholeCommitListMigrationsRunBesideAHeadWriteTheWalkAndThePark(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	database := openBeforeTheWholeCommitList(t, ctx)
+	database := openSingleDatabaseBeforeTheWholeCommitList(t, ctx)
 	last := wholeCommitListMigrations[len(wholeCommitListMigrations)-1]
 	requireBesideAHeadWriteTheWalkAndThePark(t, ctx, database.Pool, "the runner", func() error {
 		return database.MigrateThrough(ctx, last)
@@ -1897,7 +2081,7 @@ func TestTheWholeCommitListMigrationsRunBesideAHeadWriteTheWalkAndThePark(t *tes
 func TestTheWholeCommitListDownFilesRunBesideAHeadWriteTheWalkAndThePark(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	database := openBeforeTheWholeCommitList(t, ctx)
+	database := openSingleDatabaseBeforeTheWholeCommitList(t, ctx)
 	last := wholeCommitListMigrations[len(wholeCommitListMigrations)-1]
 	if err := database.MigrateThrough(ctx, last); err != nil {
 		t.Fatalf("migrate through %d: %v", last, err)
@@ -1995,12 +2179,12 @@ func requireBesideAHeadWriteTheWalkAndThePark(t *testing.T, ctx context.Context,
 // TestTheWholeCommitListMigrationsRunBesideTheWalk: the three migrations, and their down files,
 // finish beside the release before's walk of the stored pull requests, whose judgement reads
 // delivery_pull_requests and then pull_request_heads in one statement, and so does the walk. The
-// change holds pull_request_heads when the judgement starts. The runner's 20261224055602 then
+// change holds pull_request_heads when the judgement starts. The runner's 20261226211205 then
 // waits in its one-time update, whose flip of #2 owes ACME-1's check states, for check_states_owed,
 // which the test holds in SHARE mode until the judgement waits; the down files stop before their
 // first statement that locks delivery_pull_requests until the walk waits or ends, as an operator's
 // psql can stop between two statements. Neither change holds pull_request_heads while it waits for
-// delivery_pull_requests: 20261224055602 commits before 20261224055603 waits for the judgement's
+// delivery_pull_requests: 20261226211205 commits before 20261226211206 waits for the judgement's
 // ACCESS SHARE, and the down files reach delivery_pull_requests first, holding nothing.
 //
 // Negative control: the three as one, in both directions, which changes delivery_pull_requests
@@ -2010,7 +2194,7 @@ func requireBesideAHeadWriteTheWalkAndThePark(t *testing.T, ctx context.Context,
 func TestTheWholeCommitListMigrationsRunBesideTheWalk(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	database := openBeforeTheWholeCommitList(t, ctx)
+	database := openSingleDatabaseBeforeTheWholeCommitList(t, ctx)
 	pool := database.Pool
 	last := wholeCommitListMigrations[len(wholeCommitListMigrations)-1]
 	seedWholeCommitListRun(t, ctx, pool)
@@ -2045,7 +2229,7 @@ func TestTheWholeCommitListMigrationsRunBesideTheWalk(t *testing.T) {
 func TestTheWholeCommitListDownFilesRunBesideTheWalk(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	database := openBeforeTheWholeCommitList(t, ctx)
+	database := openSingleDatabaseBeforeTheWholeCommitList(t, ctx)
 	pool := database.Pool
 	last := wholeCommitListMigrations[len(wholeCommitListMigrations)-1]
 	if err := database.MigrateThrough(ctx, last); err != nil {

@@ -47,6 +47,10 @@ type writtenHead struct {
 	windowPending, historyDecided, keyed, stamped                  bool
 	eventAt, mergedAt, incompleteAt                                moment
 	stamp                                                          stampedProof
+	commitKeys, commitHead, commitBase, readInputs                 string
+	hasCommitKeys, hasReadInputs                                   bool
+	keep                                                           keptRead
+	kept                                                           bool
 }
 
 type moment struct {
@@ -85,6 +89,19 @@ func writtenHeadOf(head PullRequestHead) writtenHead {
 	}
 	if !head.incomplete.At.IsZero() {
 		facts.incompleteAt = momentOf(&head.incomplete.At)
+	}
+	if head.commitKeys != nil {
+		var keys strings.Builder
+		writeKeyList(&keys, head.commitKeys.trailers)
+		writeKeyList(&keys, head.commitKeys.mentions)
+		facts.commitKeys, facts.hasCommitKeys = keys.String(), true
+		facts.commitHead, facts.commitBase = head.commitKeys.head, head.commitKeys.base
+	}
+	if head.readInputs != nil {
+		facts.readInputs, facts.hasReadInputs = *head.readInputs, true
+	}
+	if head.keep != nil {
+		facts.keep, facts.kept = *head.keep, true
 	}
 	return facts
 }

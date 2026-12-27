@@ -116,3 +116,125 @@ func TestALinkedPassCannotHideAFailureAtAnIndependentlyValidMiddleMerge(t *testi
 	}
 	closeCheckStatus(t, database, issue, "triage", false)
 }
+
+func TestAnUnlandedSideMergeCauseOnlyTiesToDefaultBranchChecks(t *testing.T) {
+	t.Parallel()
+	appKey := fixtureAppPEM(t)
+	forEachCaller(t, func(t *testing.T, caller discoveryCaller) {
+		rig := newDiagnosticsRig(t, appKey, "SIDECH", nil)
+		rig.upload(t, scopedBranchChecks)
+		database := rig.stack.rig.database
+		for _, check := range []string{"k5", "k6", "k7", "k8"} {
+			recordDiagnosticKeyless(t, rig, check+"'s pass at the middle merge", check, afterMergeM)
+		}
+		seedAfterMergeMain(t, database, parityRepo, afterMergeM)
+		for _, merged := range []issueMerge{
+			{69, unprovenOlderHead, "work/69", "side-a", afterMergeC0, true, false, 9 * time.Hour},
+			{70, afterMergeH1, "work/70", "main", afterMergeM, true, true, 10 * time.Hour},
+			{71, unprovenSideHead, "work/71", "side-b", unprovenSideMerge, true, true, 11 * time.Hour},
+		} {
+			storeIssueMerge(t, database, parityRepo, rig.issue, merged)
+		}
+		at := rig.clock.now().Truncate(time.Microsecond)
+		const writer, failure = "the history writer", "GitHub answered 502"
+		for _, number := range []int{70, 71} {
+			stampStoredHead(t, database, parityRepo, number, writer, failure, at)
+		}
+		read, id, lines := readLoggedWithoutGitHub(t, rig, caller, "the read of an unlanded unproven side merge beside a main merge")
+		for _, check := range []string{"k5", "k6", "k7", "k8"} {
+			wantNotKnown(t, read, check)
+		}
+		middle := causeWant{dependencyHistory, map[string]any{"repo": parityRepo, "number": float64(70)}, errStillUnproven.Error()}
+		side := causeWant{dependencyHistory, map[string]any{"repo": parityRepo, "number": float64(71)}, errStillUnproven.Error()}
+		wantEarlier(t, lines, id, middle, earlierAt(writer, at, failure))
+		wantEarlier(t, lines, id, side, earlierAt(writer, at, failure))
+		wantCauseOnceFor(t, lines, id, middle, "k5", "k6", "k7", "k8")
+		wantCauseOnceFor(t, lines, id, side, "k6", "k8")
+	})
+}
+
+func TestMergeDisagreementRecordsUnprovenCausesThroughTheFirstProvenBoundary(t *testing.T) {
+	t.Parallel()
+	appKey := fixtureAppPEM(t)
+	const (
+		commitN       = "f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1"
+		commitO       = "f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2"
+		headN         = "f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3"
+		headO         = "f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4"
+		refusedBy     = "the writer whose refusal stamped #70"
+		refusedReason = "pull request 70 was refused"
+		failedBy      = "the writer whose history read failed"
+		failure       = "GitHub answered 502"
+	)
+	forEachCaller(t, func(t *testing.T, caller discoveryCaller) {
+		rig := newDiagnosticsRig(t, appKey, "BOUNDARY", nil)
+		rig.upload(t, parityDefaultBranchCheck)
+		database := rig.stack.rig.database
+		recordDiagnosticKeyless(t, rig, "pass at the stamped middle merge", "d1", afterMergeM)
+		seedAfterMergeMain(t, database, parityRepo, afterMergeM, commitN, commitO)
+		for _, merged := range []issueMerge{
+			{68, unprovenLandingHead, "work/68", "main", unprovenOlderMerge, true, true, 8 * time.Hour},
+			{69, unprovenOlderHead, "work/69", "side-a", afterMergeC0, true, false, 9 * time.Hour},
+			{70, afterMergeH1, "work/70", "main", afterMergeM, true, true, 10 * time.Hour},
+			{71, headN, "work/71", "main", commitN, true, true, 11 * time.Hour},
+			{72, headO, "work/72", "main", commitO, true, true, 12 * time.Hour},
+		} {
+			storeIssueMerge(t, database, parityRepo, rig.issue, merged)
+		}
+		stampedAt := rig.clock.now().Add(-10 * time.Minute).Truncate(time.Microsecond)
+		failedAt := stampedAt.Add(time.Minute)
+		stampStoredHead(t, database, parityRepo, 70, refusedBy, refusedReason, stampedAt)
+		for _, number := range []int{71, 72} {
+			stampStoredHead(t, database, parityRepo, number, failedBy, failure, failedAt)
+		}
+		read, id, lines := readLoggedWithoutGitHub(t, rig, caller, "the read of three unproven merges before the proven boundary")
+		wantNotKnown(t, read, "d1")
+		wantStamped := causeWant{dependencyHistory, map[string]any{"repo": parityRepo, "number": float64(70)}, errStillUnproven.Error()}
+		wantEarlier(t, lines, id, wantStamped, earlierAt(refusedBy, stampedAt, refusedReason))
+		wantCauseOnceFor(t, lines, id, wantStamped, "d1")
+		for _, number := range []int{71, 72} {
+			wantFailed := causeWant{dependencyHistory, map[string]any{"repo": parityRepo, "number": float64(number)}, errStillUnproven.Error()}
+			wantEarlier(t, lines, id, wantFailed, earlierAt(failedBy, failedAt, failure))
+			wantCauseOnceFor(t, lines, id, wantFailed, "d1")
+		}
+		if causes := causeLines(lines, id, causeWant{dependencyHistory, map[string]any{"repo": parityRepo, "number": float64(68)}, ""}); len(causes) != 0 {
+			t.Errorf("the merge older than the first proven boundary caused uncertainty: %v", causes)
+		}
+	})
+}
+
+func TestAnOlderUnprovenMergeBelowAProvenLandingDoesNotCauseAfterMergeUncertainty(t *testing.T) {
+	t.Parallel()
+	appKey := fixtureAppPEM(t)
+	forEachCaller(t, func(t *testing.T, caller discoveryCaller) {
+		rig := newDiagnosticsRig(t, appKey, "OLDERCAUSE", nil)
+		rig.upload(t, scopedBranchChecks)
+		database := rig.stack.rig.database
+		for _, check := range []string{"k5", "k6", "k7", "k8"} {
+			recordDiagnosticKeyless(t, rig, check+"'s pass at the middle merge", check, afterMergeM)
+		}
+		seedAfterMergeMain(t, database, parityRepo, afterMergeM)
+		for _, merged := range []issueMerge{
+			{69, unprovenOlderHead, "work/69", "main", afterMergeC0, true, false, 9*time.Hour + 30*time.Minute},
+			{70, unprovenLandingHead, "work/70", "main", unprovenOlderMerge, true, true, 9 * time.Hour},
+			{71, afterMergeH1, "work/71", "main", afterMergeM, true, true, 10 * time.Hour},
+		} {
+			storeIssueMerge(t, database, parityRepo, rig.issue, merged)
+		}
+		at := rig.clock.now().Truncate(time.Microsecond)
+		const writer, failure = "the history writer", "GitHub answered 502"
+		for _, number := range []int{70, 71} {
+			stampStoredHead(t, database, parityRepo, number, writer, failure, at)
+		}
+		read, id, lines := readLoggedWithoutGitHub(t, rig, caller, "the read of an uncertain main merge older than a proven one")
+		for _, check := range []string{"k5", "k6", "k7", "k8"} {
+			wantNotKnown(t, read, check)
+		}
+		if causes := causeLines(lines, id, causeWant{dependencyHistory, map[string]any{"repo": parityRepo, "number": float64(70)}, ""}); len(causes) != 0 {
+			t.Errorf("the dominated merge #70 caused uncertainty: %v", causes)
+		}
+		newest := causeWant{dependencyHistory, map[string]any{"repo": parityRepo, "number": float64(71)}, errStillUnproven.Error()}
+		wantEarlier(t, lines, id, newest, earlierAt(writer, at, failure))
+		wantCauseOnceFor(t, lines, id, newest, "k5", "k6", "k7", "k8")
+	})
+}

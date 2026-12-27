@@ -282,17 +282,17 @@ func CountGitHubCalls(ctx context.Context) (context.Context, *atomic.Int64) {
 
 // GitHubTransport is base, http.DefaultTransport where base is nil, adding each request it hands
 // to base to the github_calls of the request whose line the request's context carries (TimingOf),
-// whatever GitHub answers, each of them whose context carries HistoryCaller to its
-// github_history_calls too, and each of them whose context WithComparisonCalls made to its
-// github_comparison_calls too. Each of Dispatch's clients of GitHub sends through it
-// (githubapp.New, githuboauth.New), so an answer a client serves from its cache, and a request a
-// rate limit holds before it is sent, add nothing, and a revalidation GitHub answers 304 adds one.
-// A shared fetch keeps the values of the context of the request that started it (githubapp's
-// ttlCache.get, githubapi's responseCache.read), so its requests count on that request's line
-// alone, and on none of those that wait on it, while that request still waits on it: the fetch
-// runs on after that request stops waiting, and a request it sends once that request's line is
-// written counts on no line. A request githubrate.WithoutCounting marks is no request to GitHub
-// (githubapp's download of an artifact from the storage GitHub redirects to), and adds nothing.
+// whatever GitHub answers. Requests tagged with HistoryCaller also add to github_history_calls;
+// requests marked by WithComparisonCalls also add to github_comparison_calls. The App's client
+// (githubapp.New) sends its REST and GraphQL calls, installation lookups, token mints and the
+// web app's GitHub reads (/api/github/rest/) through it. The account link's client (githuboauth.New)
+// sends its code exchange, refresh, /user read and revocation through it. A cached answer and a
+// request stopped by a rate limit before sending add nothing. A revalidation that GitHub answers
+// with 304 adds one. A redirect the client follows adds two requests unless a request is marked
+// by githubrate.WithoutCounting, as when githubapp downloads an artifact from the storage GitHub
+// redirects to. A shared fetch keeps the context values of the request that started it (githubapp's
+// ttlCache.get, githubapi's responseCache.read). Its calls count only on that request's line, not
+// on its waiters' lines. Calls the fetch sends after that line is written count on no line.
 func GitHubTransport(base http.RoundTripper) http.RoundTripper {
 	return gitHubTransport{base: cmp.Or(base, http.DefaultTransport)}
 }

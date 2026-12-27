@@ -13,6 +13,7 @@ import {
   psql,
   publishPullRequestEnvelope,
   publishRoleHolders,
+  reportCase,
   runDispatchCommand,
 } from "./lib/dispatch-results-rig";
 import { holdForStatementCost, productionStatementMs } from "./lib/pg-delay-proxy";
@@ -77,6 +78,7 @@ import {
   mergedOnlyFaultProblems,
   mergedOnlyHealthyProblems,
   middleMergeAnswerProblems,
+  middleMergePrintedProblems,
   namesPullHead,
   normalizeAnswer,
   normalizeText,
@@ -1907,14 +1909,6 @@ function hangOf(kind: HangKind, manifest: Manifest): Hang {
 }
 
 function faultsOfCell(cell: Cell, manifest: Manifest): Record<string, unknown>[] {
-  if (cell.middleMergeCaller !== undefined) {
-    return [70, 71].map((number) => ({
-      count: 1_000_000,
-      key: `${middleMerge.own}#${number}`,
-      route: "pull",
-      status: 502,
-    }));
-  }
   if (cell.hang !== undefined) return [hangOf(cell.hang, manifest).fault];
   return cell.history === undefined
     ? faultsOf(cell.fault, manifest)
@@ -3052,6 +3046,58 @@ function serverLinesOf(dir: string): LogFields[] {
   return existsSync(log) ? logLinesOf(readFileSync(log, "utf8")) : [];
 }
 
+const middleMergeFailures = [
+  { number: 70, checks: ["k5", "k6", "k7", "k8"] },
+  { number: 71, checks: ["k6", "k8"] },
+] as const;
+const middleMergeFailure = "GitHub answered status 502";
+const middleMergeWriter = (number: number) => `middle-merge-writer-${number}`;
+
+function middleMergeTarget(number: number): DiagnosedTarget {
+  return {
+    names: { dependency: dependencies.history, number: String(number) },
+    repo: middleMerge.own,
+    status: 502,
+  };
+}
+
+function middleMergeCauseProblems(
+  lines: readonly LogFields[],
+  logId: string,
+  failedAt: string
+): string[] {
+  const problems: string[] = [];
+  const causes = causeLinesOf(lines, logId);
+  for (const { number, checks } of middleMergeFailures) {
+    const matching = causes.filter(
+      (line) =>
+        line.dependency === dependencies.history &&
+        line.repo === middleMerge.own &&
+        textOf(line.number) === String(number)
+    );
+    const [cause] = matching;
+    if (matching.length !== 1 || cause === undefined) {
+      problems.push(`#${number}: ${matching.length} matching cause lines, want one`);
+      continue;
+    }
+    const names = Array.isArray(cause.checks)
+      ? cause.checks.map(textOf)
+      : textOf(cause.checks).replace(/^\[|\]$/g, "").split(" ").filter(Boolean);
+    const named = names.sort().join(",");
+    if (named !== checks.join(",")) {
+      problems.push(`#${number}: cause names checks ${named}, want ${checks.join(",")}`);
+    }
+    if (
+      cause.earlier_log_id !== middleMergeWriter(number) ||
+      cause.earlier_error !== middleMergeFailure ||
+      Date.parse(textOf(cause.earlier_at)) !== Date.parse(failedAt)
+    ) {
+      problems.push(`#${number}: cause does not name its stored writer, error and time`);
+    }
+  }
+  return problems;
+}
+
 interface AppCallEvidence {
   readonly planted: AppCallFault;
   readonly requests: JsonObject;
@@ -3895,15 +3941,25 @@ async function judge(
       problems.push("the cell kept no middle-merge read");
     } else {
       problems.push(...boundProblems(first, routesOf(dir, first.record), true, fed));
+      const sends = first.record.request?.github_calls;
+      const requests = first.record.github.requests;
+      if (sends !== 0 || requests !== 0) {
+        problems.push(
+          `the middle-merge GET sent ${sends ?? "an unknown number of"} GitHub requests (fake saw ${requests}), want zero`
+        );
+      }
       const answer = answerOf(first);
       if (answer !== undefined) problems.push(...middleMergeAnswerProblems(answer));
       const lines = serverLinesOf(dir);
-      for (const number of [70, 71]) {
-        const read = diagnosedOf(first, `${cell.middleMergeCaller} middle merge #${number}`, {
-          names: { dependency: dependencies.pull, number: String(number) },
-          repo: middleMerge.own,
-          status: 502,
-        });
+      problems.push(...middleMergePrintedProblems(first.stdout));
+      const { failedAt } = readOwn<{ failedAt: string }>(join(dir, "middle-merge.json"));
+      problems.push(...middleMergeCauseProblems(lines, first.record.request?.log_id ?? "", failedAt));
+      for (const { number } of middleMergeFailures) {
+        const read = diagnosedOf(
+          first,
+          `${cell.middleMergeCaller} middle merge #${number}`,
+          middleMergeTarget(number)
+        );
         diagnosed.push(read);
         problems.push(...diagnosticsProblems(lines, [read]));
       }
@@ -4418,26 +4474,48 @@ async function prepareMiddleMerge(
       issue: null,
     },
   ];
+  // Store the known branch facts so only the uncertain attribution can affect the answer.
+  await psql(databaseUrl, `
+    insert into repository_default_branches (repo, branch, observed_at, source)
+    values ('${middleMerge.own}', 'main', now(), 'pull_request'),
+      ('${middleMerge.linked}', 'main', now(), 'pull_request')
+    on conflict (repo) do update set branch = excluded.branch, observed_at = excluded.observed_at,
+      source = excluded.source, refused_cause = null, unread_reason = null, failure = null,
+      failed_by = null;
+    insert into branch_commit_reads (repo, branch, sha, on_branch, read_at)
+    values ('${middleMerge.own}', 'main', '${middleMerge.main}', true, now()),
+      ('${middleMerge.linked}', 'main', '${middleMerge.linkedMain}', true, now())
+    on conflict (repo, branch, sha) do update set on_branch = true, read_at = excluded.read_at,
+      unread_reason = null, failure = null, failed_by = null;
+  `);
+  const failedAt = new Date().toISOString();
   for (const row of rows) {
     const head = row.number.toString(16).padStart(40, "0");
+    const stamp = row.proven
+      ? "null, null, null"
+      : `'${middleMergeWriter(row.number)}', '${middleMergeFailure}', '${failedAt}'`;
     await psql(
       databaseUrl,
       `
       insert into pull_request_heads
         (repo, number, head_sha, head_ref, base_ref, state, issue_key, attribution_source,
          attribution_complete, title, url, event_at, checked_at, attribution_rule,
-         merge_commit_sha, merged_at, attribution_whole_read_at)
+         merge_commit_sha, merged_at, attribution_whole_read_at,
+         attribution_incomplete_by, attribution_incomplete_cause, attribution_incomplete_at)
       values ('${row.repo}', ${row.number}, '${head}', 'work/${row.number}', '${row.base}',
         'merged', ${row.issue === null ? "null" : `'${row.issue}'`}, 'commit_message',
         ${row.proven}, 'Tidy the work', 'https://github.com/${row.repo}/pull/${row.number}',
         now(), now(), 20, '${row.merge}', '2026-12-01T${row.time}Z',
-        ${row.proven ? "clock_timestamp()" : "null"})
+        ${row.proven ? "clock_timestamp()" : "null"}, ${stamp})
       on conflict (repo, number) do update set issue_key = excluded.issue_key,
         attribution_source = excluded.attribution_source,
         attribution_complete = excluded.attribution_complete,
         attribution_whole_read_at = excluded.attribution_whole_read_at,
         head_sha = excluded.head_sha, head_ref = excluded.head_ref, base_ref = excluded.base_ref,
         attribution_rule = excluded.attribution_rule, read_via = null,
+        attribution_incomplete_by = excluded.attribution_incomplete_by,
+        attribution_incomplete_cause = excluded.attribution_incomplete_cause,
+        attribution_incomplete_at = excluded.attribution_incomplete_at,
         merge_commit_sha = excluded.merge_commit_sha, merged_at = excluded.merged_at`
     );
   }
@@ -4445,18 +4523,20 @@ async function prepareMiddleMerge(
     databaseUrl,
     `select number || '|' || coalesce(issue_key, '') || '|' || base_ref || '|' ||
        attribution_complete || '|' || (attribution_whole_read_at is not null) || '|' ||
-       (read_via is null)
+       (read_via is null) || '|' || coalesce(attribution_incomplete_by, '') || '|' ||
+       coalesce(attribution_incomplete_cause, '') || '|' ||
+       coalesce((attribution_incomplete_at = '${failedAt}')::text, '')
      from pull_request_heads where repo = '${middleMerge.own}' order by merged_at`
   );
   const expected = [
-    `69|${issue}|side-a|true|true|true`,
-    `70|${issue}|main|false|false|true`,
-    `71|${issue}|side-b|false|false|true`,
+    `69|${issue}|side-a|true|true|true|||`,
+    `70|${issue}|main|false|false|true|${middleMergeWriter(70)}|${middleMergeFailure}|true`,
+    `71|${issue}|side-b|false|false|true|${middleMergeWriter(71)}|${middleMergeFailure}|true`,
   ].join("\n");
   if (planted !== expected) {
     throw new Error(`middle merge rows are ${planted}, want ${expected}`);
   }
-  const facts = { issue, rows, stored: planted };
+  const facts = { issue, rows, stored: planted, failedAt };
   writeJson(join(workDir, "middle-merge.json"), facts);
   writeJson(join(stack.cell_dir, "middle-merge.json"), facts);
   if (caller === "writer") return agentToken;
@@ -5467,12 +5547,10 @@ function negativeControls(
     }
     const read = firstReadOf(id);
     const lines = read === undefined ? undefined : serverLinesOf(cellDirOf(id));
-    for (const number of [70, 71]) {
-      const target: DiagnosedTarget = {
-        names: { dependency: dependencies.pull, number: String(number) },
-        repo: middleMerge.own,
-        status: 502,
-      };
+    const factsFile = join(cellDirOf(id), "middle-merge.json");
+    const failedAt = existsSync(factsFile) ? readOwn<{ failedAt: string }>(factsFile).failedAt : "";
+    for (const { number } of middleMergeFailures) {
+      const target = middleMergeTarget(number);
       plant(
         `${caller} middle merge with no diagnostic of #${number}`,
         [id],
@@ -5486,6 +5564,50 @@ function negativeControls(
         (problem) => problem.includes("no diagnostic line") && problem.includes(`number=${number}`)
       );
     }
+    for (const [number, checks] of [
+      [70, ["k6", "k7", "k8"]],
+      [71, ["k5", "k6", "k7", "k8"]],
+    ] as const) {
+      const logId = read?.record.request?.log_id ?? "";
+      plantFromEvidence(
+        `${caller} middle merge with #${number}'s checks mis-associated`,
+        id,
+        lines,
+        (value) =>
+          objectsOf(value).map((line) =>
+            line.msg === diagnosticFields.causeMessage &&
+            line.log_id === logId &&
+            line.dependency === dependencies.history &&
+            line.repo === middleMerge.own &&
+            textOf(line.number) === String(number)
+              ? { ...line, checks: [...checks] }
+              : line
+          ),
+        (value) => middleMergeCauseProblems(objectsOf(value), logId, failedAt),
+        (problem) => problem.startsWith(`#${number}: cause names checks`)
+      );
+    }
+    const printedProblems = (value: JsonValue) => middleMergePrintedProblems(textOf(value));
+    plantFromEvidence(
+      `${caller} middle merge with a definite no printed for k8`,
+      id,
+      read?.stdout,
+      (value) => {
+        const wrong = parsedJson(textOf(value));
+        checkOf(wrong, "k8").pass_stands = { answer: "no" };
+        return JSON.stringify(wrong);
+      },
+      printedProblems,
+      (problem) => problem.includes("the packaged client's JSON: k8: a pass stands no")
+    );
+    plantFromEvidence(
+      `${caller} middle merge with malformed packaged-client JSON`,
+      id,
+      read?.stdout,
+      () => "{",
+      printedProblems,
+      (problem) => problem === "the packaged client printed no valid JSON answer"
+    );
   }
   return { controls: out, skipped };
 }
@@ -5500,6 +5622,17 @@ function withBareTally(text: string, check: string): string | undefined {
   return planted === block ? undefined : text.replace(block, () => planted);
 }
 
+function caseOf(cell: Cell): string {
+  switch (cell.plan) {
+    case "unrecorded-pull":
+      return "c9508-unrecorded-pull";
+    case "cold-long-history-miss":
+      return "c7179-cold-long-history-miss";
+    default:
+      return `c${cell.plan}`;
+  }
+}
+
 function report(): number {
   const storedManifest = join(workDir, "stored-manifest.json");
   const manifest = readOwn<Manifest>(existsSync(storedManifest) ? storedManifest : join(workDir, "manifest.json"));
@@ -5511,11 +5644,19 @@ function report(): number {
     "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |",
   ];
   const chosen = chosenCells();
+  const chosenIds = new Set(chosen.map((cell) => cell.id));
+  const cases = new Set(chosen.map(caseOf));
+  const unrun = new Set(
+    cellsOf()
+      .filter((cell) => !chosenIds.has(cell.id))
+      .map(caseOf)
+  );
   for (const cell of chosen) {
     const stored = loadCell(cell.id);
     const kind = cell.judge.kind;
     if (stored === undefined) {
       failures.push(`${cell.id}: not run`);
+      unrun.add(caseOf(cell));
       rows.push({ id: cell.id, plan: cell.plan, verdict: "not run" });
       table.push(`| ${cell.id} | ${cell.plan} | ${cell.server} | | | | | | | not run |`);
       continue;
@@ -5550,18 +5691,8 @@ function report(): number {
       `| ${cell.id} | ${cell.plan} | ${stored.server.label} ${stored.server.commit.slice(0, 12)} | ${[...new Set(stored.reads.map((read) => `${read.client.label} ${read.client.version}`))].join(", ")} | ${stored.delay_ms} | ${stored.fault ?? ""} | ${stored.reads.map((read) => read.code).join(", ")} | ${stored.reads.map((read) => read.wall_ms).join(", ")} | ${github.join(", ")} | ${verdict} |`
     );
   }
-  const receipts = process.env.LEGION_E2E_CASE_RECEIPTS;
-  if (receipts) {
-    const matrix = cellsOf();
-    const ran = new Set(rows.filter((row) => row.verdict !== "not run").map((row) => row.id));
-    for (const plan of new Set(matrix.map((cell) => cell.plan))) {
-      if (!matrix.every((cell) => cell.plan !== plan || ran.has(cell.id))) continue;
-      const name = plan === "unrecorded-pull" ? "c9508-unrecorded-pull"
-        : plan === "cold-long-history-miss" ? "c7179-cold-long-history-miss" : `c${plan}`;
-      appendFileSync(receipts, `${name}\n`);
-    }
-  }
-  const { controls, skipped } = negativeControls(manifest, new Set(chosen.map((cell) => cell.id)));
+  for (const name of cases) if (!unrun.has(name)) reportCase(name);
+  const { controls, skipped } = negativeControls(manifest, chosenIds);
   for (const control of controls) {
     if (control.unknown) failures.push(`cell 8: UNKNOWN ${control.name}: ${control.problems[0]}`);
     else if (!control.rejected) failures.push(`cell 8: the checker did not reject ${control.name}`);

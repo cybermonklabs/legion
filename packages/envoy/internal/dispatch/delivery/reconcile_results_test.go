@@ -78,7 +78,8 @@ func spendRepairHour(t *testing.T, ctx context.Context, pool *store.Pool) {
 
 // The delivery reconcile's pass reads again every fact a writer stored unread, one of each of the
 // five homes, under the results_repair caller and the share of 240 sends an hour. Each answer
-// leaves the store with the fact and the unread rows empty.
+// leaves the store with the fact and the unread rows empty. The head carries the read-inputs digest
+// a complete read stores, so the pull request head pass leaves it to the repair.
 func TestTheDeliveryReconcileReadsAnUnreadRowAgain(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -94,10 +95,10 @@ func TestTheDeliveryReconcileReadsAnUnreadRowAgain(t *testing.T) {
 	issue := seedHeadIssue(t, ctx, pool, number)
 	head := "7676767676767676767676767676767676767676"
 	read := time.Now().Add(-time.Hour).Truncate(time.Microsecond)
-	if err := UpsertPullRequestHead(ctx, pool, nil, PullRequestHead{
+	if err := UpsertPullRequestHead(ctx, pool, nil, withReadInputs(PullRequestHead{
 		Repo: repo, Number: number, HeadSHA: head, HeadRef: "legion/" + issue, BaseRef: "main", State: "open",
 		AttributionSource: "branch", AttributionComplete: true, CheckedAt: &read,
-	}); err != nil {
+	})); err != nil {
 		t.Fatalf("store the head whose merge the store missed: %v", err)
 	}
 	mustRecordTip(t, ctx, pool, repo, "main", tip, time.Now())
@@ -175,7 +176,8 @@ func TestTheDeliveryReconcileReadsAnUnreadRowAgain(t *testing.T) {
 
 // A merged pull request whose merge state a writer could not read waits for the results_repair
 // share like every other unread fact: while the hour is spent the pass reads nothing, and once the
-// hour frees it reads the pull request once and deletes the row.
+// hour frees it reads the pull request once and deletes the row. The head carries the read-inputs
+// digest a complete read stores, so the stale heads leave it to the repair.
 func TestAnUnreadMergeStateIsReadInsideTheTwoForty(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -187,10 +189,10 @@ func TestAnUnreadMergeStateIsReadInsideTheTwoForty(t *testing.T) {
 	)
 	issue := seedHeadIssue(t, ctx, pool, number)
 	read := time.Now().Add(-time.Hour).Truncate(time.Microsecond)
-	if err := UpsertPullRequestHead(ctx, pool, nil, PullRequestHead{
+	if err := UpsertPullRequestHead(ctx, pool, nil, withReadInputs(PullRequestHead{
 		Repo: repo, Number: number, HeadSHA: head, HeadRef: "legion/" + issue, BaseRef: "main", State: "open",
 		AttributionSource: "branch", AttributionComplete: true, CheckedAt: &read,
-	}); err != nil {
+	})); err != nil {
 		t.Fatalf("store the head whose merge the store missed: %v", err)
 	}
 	fact := MissingFact{Kind: FactPullRequest, Repo: repo, Number: number}
