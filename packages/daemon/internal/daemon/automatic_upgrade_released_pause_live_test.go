@@ -3,9 +3,11 @@
 package daemon
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httputil"
@@ -190,11 +192,11 @@ func (r *upgradeRun) bootReleasedPause(s *upgradeStep, binary, image string, wri
 	if writer {
 		file["runtime"].(map[string]any)["kubernetes"].(map[string]any)["idle_release"] = map[string]int{"idle_minutes": 10, "backstop_minutes": 60}
 	}
-	app := func(role string) map[string]any {
+	app := func(role string, id int) map[string]any {
 		payload := fmt.Sprintf(`{"installations":{"legion-e2e":{"installation_id":77,"token":"ghs_%s_fixture","expires_at":%q}}}`, role, time.Now().Add(time.Hour).UTC().Format(time.RFC3339))
-		return map[string]any{"app_id": 1, "token_command": "printf '%s\\n' " + shellQuote(payload)}
+		return map[string]any{"app_id": id, "token_command": "printf '%s\\n' " + shellQuote(payload)}
 	}
-	file["github_apps"] = map[string]any{"implement": app("implement"), "review": app("review")}
+	file["github_apps"] = map[string]any{"implement": app("implement", 1), "review": app("review", 2)}
 	body, err = yaml.Marshal(file)
 	if err != nil {
 		s.fail("encode the adjusted Kind config: %v", err)
@@ -209,6 +211,24 @@ func (r *upgradeRun) bootReleasedPause(s *upgradeStep, binary, image string, wri
 	}
 	forward := httputil.NewSingleHostReverseProxy(upstream)
 	proxy, ca := loopbackGitHub(t, r.work, r.origin.head(r.origin.branch), func(w http.ResponseWriter, req *http.Request) bool {
+		switch req.URL.Path {
+		case "/apps/legion-implement", "/apps/legion-review", "/users/legion-implement[bot]", "/users/legion-review[bot]", "/rate_limit":
+			return false
+		case "/installation/repositories":
+			_, _ = fmt.Fprintf(w, `{"total_count":1,"repositories":[{"full_name":%q}]}`, upgradeRepository.String())
+			return true
+		case "/graphql":
+			body, err := io.ReadAll(req.Body)
+			req.Body.Close()
+			if err != nil {
+				http.Error(w, "could not read the fixture's GraphQL request", http.StatusBadRequest)
+				return true
+			}
+			req.Body = io.NopCloser(bytes.NewReader(body))
+			if bytes.Contains(body, []byte("viewer")) {
+				return false
+			}
+		}
 		forward.ServeHTTP(w, req)
 		return true
 	})
