@@ -1694,7 +1694,16 @@ func main() {
 
 	monitorCtx, monitorCancel := context.WithCancel(context.Background())
 	probeDurable := func() error {
-		err := durableProbe(monitorCtx, client, consumer)
+		err := durableProbe(monitorCtx, client, consumer, func(info *nats.ConsumerInfo, at time.Time) {
+			if relays.owned.Load() {
+				return
+			}
+			subject := client.SubSubject()
+			acquisition := bindings.acquire()
+			acquisition.read(info, at, subject)
+			acquisition.bound(subject)
+			relays.setOwned(true)
+		})
 		if errors.Is(err, nats.ErrConsumerNotFound) || errors.Is(err, errDurableUnbound) {
 			relays.setOwned(false)
 		}
