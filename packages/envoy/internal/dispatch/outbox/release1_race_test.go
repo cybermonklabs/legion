@@ -10,6 +10,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -391,6 +392,40 @@ func TestTheCommentRelayLeavesACopiedMessageWithNoCreatedEvent(t *testing.T) {
 	}
 	if after := storetest.LaterReleaseRows(t, rig.database, []string{post}, reads...); !maps.Equal(after, before) {
 		t.Errorf("the relay of the copy's comment intent changed the post's rows:\n%s", storetest.LaterReleaseDiff(before, after))
+	}
+}
+
+// TestARetryOfACopiedMessagesMentionHoldsUpNoMessage: the later release copied a message, which this
+// build still has to send, into comments, and a person retries the mention on that copy. The Retry
+// opens an attempt of its own, which waits for the later release, as every comment intent of such a
+// copy does. The message's own attempt goes out at once, under the message's key.
+func TestARetryOfACopiedMessagesMentionHoldsUpNoMessage(t *testing.T) {
+	t.Parallel()
+	const target = "session:" + laterMoved
+	rig := newRelayRig(t, newStandInListener(t, map[string]string{laterMoved: answersStored}, nil))
+	post := seedLaterCarriedMessageOwed(t, rig.database)
+	retried := dispatchAs(t, rig.handler, http.MethodPost, "/api/v1/comments/"+post+"/deliveries",
+		map[string]any{"delivery": "steer", "target": target})
+	if attempt := createdAttempt(t, "the Retry of the copy's mention", retried); attempt != 2 {
+		t.Fatalf("the Retry opened attempt %d, want 2 beside the message's attempt 1", attempt)
+	}
+
+	_, atRest := rig.runRelay(t, clocktest.New(time.Time{}))
+	waitFor(t, "the message's attempt 1 to be sent", func() bool {
+		return messageAttempt(t, rig.database, post, 1).state == model.DeliveryStateSent
+	})
+	atRest("the holder resting once the message went out")
+
+	if sends := rig.listener.allSends(); len(sends) != 1 || sends[0].key != model.MessageIdempotencyKey(post, "steer") {
+		t.Errorf("the stand-in took %v, want the message's attempt alone, under the message's key", sends)
+	}
+	if attempt := commentAttempt(t, rig.database, post, target, 2); attempt.state != model.DeliveryStatePending {
+		t.Errorf("the Retry's attempt reads %+v, want it pending for the later release", attempt)
+	}
+	for _, intent := range intentsOfPost(t, rig.database, post) {
+		if intent.PostKind == model.IntentPostComment && (intent.Attempt != 2 || intent.State != model.IntentPending) {
+			t.Errorf("the comment intent of the copy reads %+v, want attempt 2's alone, pending", intent)
+		}
 	}
 }
 
