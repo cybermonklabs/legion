@@ -342,12 +342,14 @@ appendFileSync(${JSON.stringify(marker)}, JSON.stringify(process.argv.slice(1)) 
 
     const inbox = codexInboxDirectory(pluginData, codexSession)
     const delivery = await putInbox(inbox, { content: "Message from the packed PostToolUse fixture." })
+    let dispatchFirstRuns = 0
     for (const [event, groups] of Object.entries(hooksJson.hooks)) {
       if (event === "Stop") continue
       for (const { command } of groups.flatMap((group) => group.hooks)) {
         const hook = await runPackedHook(command, event, checkout, env, codexSession)
         expect({ event, command, exitCode: hook.exitCode }).toEqual({ event, command, exitCode: 0 })
         if (command.endsWith(" dispatch-first --host codex")) {
+          dispatchFirstRuns += 1
           expect(hook.stderr).toBe("")
           const output = JSON.parse(hook.stdout).hookSpecificOutput
           expect(output.hookEventName).toBe("SessionStart")
@@ -361,6 +363,7 @@ appendFileSync(${JSON.stringify(marker)}, JSON.stringify(process.argv.slice(1)) 
         }
       }
     }
+    expect({ dispatchFirstRuns }).toEqual({ dispatchFirstRuns: 1 })
     expect(await takenBy(inbox, delivery)).toBe("hook")
     expect(await readFile(marker, "utf8")).toBe("")
 

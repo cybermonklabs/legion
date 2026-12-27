@@ -170,6 +170,7 @@ _CODEX_PARTITIONS = {
     "bun_test_codex_native_relay_wait_recovery": "tests/codex-native-relay-wait-recovery.test.ts",
     "bun_test_codex_native_relay_refusal_recovery": "tests/codex-native-relay-refusal-recovery.test.ts",
     "bun_test_codex_native_relay_admission": "tests/codex-native-relay-admission.test.ts",
+    "bun_test_codex_native_relay_admission_restart": "tests/codex-native-relay-admission-restart.test.ts",
     "bun_test_codex_role_server": "tests/codex-role-server.test.ts",
     "bun_test_codex_role_waits": "tests/codex-role-waits.test.ts",
 }

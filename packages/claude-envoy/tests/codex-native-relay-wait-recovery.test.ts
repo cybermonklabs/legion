@@ -1,3 +1,3 @@
 import { nativeRelayFixture } from "./codex-native-relay-fixture"
 
-nativeRelayFixture().registerManagedTests("waitRecovery")
+export const registeredGroup = nativeRelayFixture().registerManagedTests("waitRecovery")

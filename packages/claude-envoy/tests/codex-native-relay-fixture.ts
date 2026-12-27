@@ -52,7 +52,7 @@ export function nativeRelayFixture() {
   return {
     nativeBinary,
     scratch,
-    registerManagedTests(group: keyof typeof managedCases) {
+    registerManagedTests<Group extends ManagedRelayGroup>(group: Group): Group {
       for (const variant of managedCases[group]) {
         test.skipIf(nativeBinary === undefined)(
           `managed Codex worker lifecycle boundary: ${variant}`,
@@ -68,6 +68,7 @@ export function nativeRelayFixture() {
           60_000,
         )
       }
+      return group
     },
   }
 }
@@ -246,6 +247,8 @@ const managedCases = {
     "lost add reply does not resubmit the same ordinary handoff",
     "committed Dispatch accept recovers its retained body before handoff journaling",
     "definitely unsent receipt failure retries the same native ID",
+  ],
+  admissionRestart: [
     "pinned native pre-admission refusal retries the same native ID",
     "pinned native queue capacity refusal retries the same managed ID",
     "restart lifecycle before Envoy",
@@ -253,7 +256,8 @@ const managedCases = {
   ],
 } as const
 
-type ManagedCase = (typeof managedCases)[keyof typeof managedCases][number]
+export type ManagedRelayGroup = keyof typeof managedCases
+type ManagedCase = (typeof managedCases)[ManagedRelayGroup][number]
 
 async function checkManagedLifecycle(
   binary: string,
