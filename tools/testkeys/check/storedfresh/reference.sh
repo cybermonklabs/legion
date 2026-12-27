@@ -180,20 +180,50 @@ leg() {
 	[ -f "$refused" ] || : >"$refused"
 	local try=0 status object log bad_label
 	local -a labels args extra
+	# SF_LEG=script runs the chunk through bazelleg.sh in a --script pod, which stages the
+	# change-base snapshots and exports LEGION_BASE_SNAPSHOTS before Bazel starts. The runner's
+	# own --bazel mode cannot: a repository rule reads the Bazel client's environment, the
+	# runner exports LEGION_BASE_SHA there, stages nothing, and takes no variable of ours, so
+	# the chunk that holds //packages/envoy/internal/dispatch/store ends in
+	# "change_base: @dispatch_migrations_base requires LEGION_BASE_SNAPSHOTS" and the runner
+	# stores no leg at all. Every other chunk of this window was read through --bazel, which is
+	# the default.
+	local mode=${SF_LEG:-bazel}
+	local key=storedfresh-ref-${commit:0:12}-$kind
+	local base=""
 	while :; do
 		mapfile -t labels <"$list"
 		((${#labels[@]})) || { say "$commit $kind: no label is left to run"; return 1; }
 		args=()
-		for label in "${labels[@]}"; do args+=(--bazel "$label"); done
+		ref_of_job=$commit
+		if [ "$mode" = script ]; then
+			# The base the runner itself would take: the merge base with main, or the first
+			# parent where the commit is on main (legion-remote-test.sh, bazel_base_sha).
+			base=$(git -C "${SF_CLONE:-/work/legion}" merge-base "$commit" origin/main 2>/dev/null)
+			[ "$base" = "$commit" ] && base=$(git -C "${SF_CLONE:-/work/legion}" rev-parse --verify "$commit^1" 2>/dev/null)
+			[[ $base =~ ^[0-9a-f]{40}$ ]] || { say "$commit $kind: no change base of this commit"; return 1; }
+			# The runner takes a script that is a tracked file at the Job's own --ref, and no
+			# window commit holds this harness. make_leg_refs.sh writes a ref a commit: that
+			# commit's tree with the harness laid over it, and the commit as its parent, so the
+			# pod holds the whole history that bazel/stage-change-base.py reads. The labels are
+			# of packages/envoy, which the overlay does not touch.
+			ref_of_job=$(cat "$W/bazel/$commit/legref" 2>/dev/null)
+			[[ $ref_of_job =~ ^[0-9a-f]{40}$ ]] ||
+				{ say "$commit $kind: no leg ref in $W/bazel/$commit/legref; run make_leg_refs.sh"; return 1; }
+			args=(--class "${SF_LEG_CLASS:-build-nosandbox}" --store-key "$key"
+				--script tools/testkeys/check/storedfresh/bazelleg.sh "$base" "${labels[@]}")
+		else
+			for label in "${labels[@]}"; do args+=(--bazel "$label"); done
+		fi
 		# No --test-arg of ours: the ci configuration already runs each Go test binary verbosely.
 		extra=()
 		log=$W/logs/bazel-$kind-$commit.$try.log
-		say "$commit $kind: Job $try over ${#labels[@]} label(s)"
+		say "$commit $kind: Job $try over ${#labels[@]} label(s) in $mode mode${base:+, change base ${base:0:12}, leg ref ${ref_of_job:0:12}}"
 		# The runner's own words go to a file of this try's own. It writes --out only once its
 		# Job exists, so a refusal before that — "jq: Argument list too long" for a command
 		# line that does not fit — would otherwise reach the caller's log alone, and the two
 		# readings below would read a file that is not there.
-		"$runner" --owner "${SF_OWNER:-sami}" --project "${SF_PROJECT:-infra}" --ref "$commit" \
+		"$runner" --owner "${SF_OWNER:-sami}" --project "${SF_PROJECT:-infra}" --ref "$ref_of_job" \
 			--deadline "${SF_BAZEL_DEADLINE:-43200}" --expect-secs "${SF_BAZEL_EXPECT:-21600}" \
 			--mem "${SF_BAZEL_MEM:-32Gi}" --work-disk "${SF_BAZEL_DISK:-64Gi}" \
 			--out "$log" --tail 40 "${extra[@]}" "${args[@]}" >"$log.runner" 2>&1
@@ -222,8 +252,15 @@ leg() {
 			try=$((try + 1))
 			continue
 		fi
-		object=$(cat "$log" "$log.runner" 2>/dev/null |
-			sed -nE 's#.*--bazel: stored (gs://[^,]+/artifacts\.tar\.gz),.*#\1#p' | tail -n 1)
+		# Where the leg left its archive: --bazel names the object in its own words, and the
+		# script leg stored it under the Job's store key, which this call chose.
+		if [ "$mode" = script ]; then
+			object=gs://theorem-build-io/out/legion/scored/$key/artifacts.tar.gz
+			gcloud storage ls "$object" >/dev/null 2>&1 || object=""
+		else
+			object=$(cat "$log" "$log.runner" 2>/dev/null |
+				sed -nE 's#.*--bazel: stored (gs://[^,]+/artifacts\.tar\.gz),.*#\1#p' | tail -n 1)
+		fi
 		if [ -z "$object" ]; then
 			say "$commit $kind: the log names no stored artifacts, so this leg has no test log"
 			return 1
@@ -268,6 +305,13 @@ invocation() { # BEP OUT
 
 failed=0
 for kind in "${kinds[@]}"; do
+	# A chunk whose observations are written is read: its Job ran, observe answered, and
+	# refmap wrote the rows. Re-running it would start the Job again where the local archive
+	# has been freed, and the bucket keeps that archive anyway (object.<chunk>).
+	if [ -s "$W/bazel/$commit/observations.$kind.json" ]; then
+		say "$commit $kind: already read ($(python3 -c 'import json,sys; print(len(json.load(open(sys.argv[1]))["targets"]), "target(s)")' "$W/bazel/$commit/observations.$kind.json" 2>/dev/null || echo "its own answer"))"
+		continue
+	fi
 	tree=$W/bazel/$commit/tree.$kind
 	if ! leg "$kind"; then
 		say "$commit: the $kind leg made no archive; every program it would answer is incomplete"
