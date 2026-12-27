@@ -89,6 +89,9 @@ func (j *judge) family(pattern string) (reviewed.Family, bool) {
 func (j *judge) writerAccounts(f reviewed.Family) []string { return f.WriterAccounts[string(j.l.Step)] }
 
 func (j *judge) capturedFamilies(account string) []reviewed.Family {
+	if families, known := j.captured[account]; known {
+		return families
+	}
 	captures := j.captures(account)
 	var out []reviewed.Family
 	for _, f := range j.rows.families {
@@ -96,6 +99,7 @@ func (j *judge) capturedFamilies(account string) []reviewed.Family {
 			out = append(out, f)
 		}
 	}
+	j.captured[account] = out
 	return out
 }
 
