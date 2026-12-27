@@ -60,6 +60,11 @@ type plan struct {
 	// off, and nothing of the call is ever cloned. A missing Toolwrap path is not this case: the
 	// reaper clones a child whose exec then fails (strace, 2026-12-27).
 	holdConsume bool
+	// holdNth is which call consume holdConsume holds (1, the first, when zero).
+	holdNth int
+	// resumeInputs are delivered after the first stop completes, as fresh authorized work on the
+	// same session; the schedule then waits for a second stop to complete.
+	resumeInputs []string
 	// spawn makes each tool leave a held child and an escaped descendant behind it (tools.resolve),
 	// and starts an unrelated process outside the session that the stop must leave running.
 	spawn bool
@@ -78,6 +83,7 @@ func (p plan) faults() []string {
 		"killOnStart": p.killOnStart, "pauseOnStart": p.pauseOnStart,
 		"restartAt": p.restartAt, "loseAt": p.loseAt, "cancelAt": p.cancelAt, "modelFault": p.modelFault,
 		"stop": boolInt(p.stop), "replayReport": boolInt(p.replayReport),
+		"resume": boolInt(len(p.resumeInputs) > 0), "stop2": boolInt(len(p.resumeInputs) > 0),
 	} {
 		if n > 0 {
 			out = append(out, name)
@@ -142,6 +148,15 @@ var stopPlans = []plan{
 	{name: "stop-after-lost-generation", inputs: []string{"u1"}, toolTime: 3 * time.Second, calls: 1, maxCalls: 1,
 		loseAt: 1, killReaper: true, stop: true, acquires: 2,
 		reach: []string{"tool_result:may_have_run", "processes_lost", "processes_ended", "stop_complete"}},
+	// Main's cutoff counterexample on real code, in one session and one executor incarnation. The
+	// first generation's call starts after the turn's own rows, its tool ends, and a stop drains,
+	// discharges and completes. The session then takes fresh work: generation 2 reserves its reaper,
+	// and the second call's consume is held until a second stop is pending, so generation 2 starts
+	// nothing. Its reaper report must carry cutoff 0, not generation 1's start sequence and not a
+	// count, and the aggregate settlement must reach past generation 2's reservation.
+	{name: "stop-second-generation-no-start", inputs: []string{"u1"}, resumeInputs: []string{"u2"},
+		toolTime: 300 * time.Millisecond, calls: 1, maxCalls: 2, holdConsume: true, holdNth: 2, stop: true, settlements: 2,
+		reach: []string{"tool_result:ok", "tool_result:not_started", "processes_ended", "evidence_settled", "stop_complete"}},
 }
 
 func boolInt(b bool) int {
@@ -761,7 +776,10 @@ func runPlan(t *testing.T, db *database, p plan) planRun {
 			}
 		}
 	}
-	noStart := &heldConsume{}
+	noStart := &heldConsume{nth: max(p.holdNth, 1), stop: "stop"}
+	if len(p.resumeInputs) > 0 {
+		noStart.stop = "stop2"
+	}
 	if p.holdConsume {
 		xl.consume = func(ctx context.Context, sid uuid.UUID, f sessionlog.Forker) {
 			// The reaper's own right is consumed with this process's tuple, the executor's; the call's
@@ -787,6 +805,7 @@ func runPlan(t *testing.T, db *database, p plan) planRun {
 	alive := []*simDriver{w.startDriver(), w.startDriver()}
 	acks := w.submitAll(gl)
 	t.Cleanup(func() { <-acks.done })
+	var resumed *ackSet
 
 	var spawned []spawnedProc
 	var outside *outsideProc
@@ -802,6 +821,7 @@ func runPlan(t *testing.T, db *database, p plan) planRun {
 		defer w.mu.Unlock()
 		return w.fired[f]
 	}
+loop:
 	for ctx.Err() == nil {
 		tokens, err := w.tools.starts()
 		if err != nil {
@@ -867,11 +887,12 @@ func runPlan(t *testing.T, db *database, p plan) planRun {
 				}
 			}
 		}
-		if w.settled(acks) {
+		if w.settled(acks) && (resumed == nil || w.settled(resumed)) {
 			if !p.stop {
 				break
 			}
-			if !fired("stop") {
+			switch {
+			case !fired("stop"):
 				if p.spawn {
 					spawned = observeSpawned(t, ctx, w.tools)
 				}
@@ -879,8 +900,19 @@ func runPlan(t *testing.T, db *database, p plan) planRun {
 				if _, err := w.front.stop(w.sid, "stop-"+p.name); err != nil {
 					t.Fatalf("request the stop: %v", err)
 				}
-			} else if w.stopped() {
-				break
+			case len(p.resumeInputs) == 0:
+				if w.stopped(1) {
+					break loop
+				}
+			case resumed == nil:
+				// Fresh work on the same session, only once the first stop has completed.
+				if w.stopped(1) {
+					w.fire("resume")
+					resumed = w.send(p.resumeInputs)
+					t.Cleanup(func() { <-resumed.done })
+				}
+			case w.stopped(2):
+				break loop
 			}
 		}
 		select {
@@ -907,6 +939,9 @@ func runPlan(t *testing.T, db *database, p plan) planRun {
 	w.mu.Lock()
 	w.obs.starts = starts
 	maps.Copy(w.obs.acks, acks.got())
+	if resumed != nil {
+		maps.Copy(w.obs.acks, resumed.got())
+	}
 	w.obs.requests = w.model.seen()
 	obs := w.obs
 	out := planRun{runs: slices.Clone(w.runs)}
@@ -930,7 +965,11 @@ func runPlan(t *testing.T, db *database, p plan) planRun {
 	if len(unfired) > 0 {
 		t.Errorf("the schedule set faults that never fired: %v", unfired)
 	}
-	for _, u := range acks.failed() {
+	failedAcks := acks.failed()
+	if resumed != nil {
+		failedAcks = append(failedAcks, resumed.failed()...)
+	}
+	for _, u := range failedAcks {
 		t.Errorf("delivery %s was never answered", u)
 	}
 	if p.dupInTurn != "" && !dupInTurn {
@@ -1016,7 +1055,6 @@ func (a *ackSet) failed() []string {
 }
 
 func (w *simWorld) submitAll(gl *gatewayLog) *ackSet {
-	acks := &ackSet{seqs: map[string]int64{}, done: make(chan struct{})}
 	dropped := map[string]bool{}
 	var dropMu sync.Mutex
 	gl.after = func(u string) error {
@@ -1029,10 +1067,16 @@ func (w *simWorld) submitAll(gl *gatewayLog) *ackSet {
 		}
 		return nil
 	}
+	return w.send(w.plan.inputs)
+}
+
+// send delivers inputs in order through the client, recording each answer in its own ackSet.
+func (w *simWorld) send(inputs []string) *ackSet {
+	acks := &ackSet{seqs: map[string]int64{}, done: make(chan struct{})}
 	go func() {
 		defer close(acks.done)
 		sent := map[string]bool{}
-		for _, u := range w.plan.inputs {
+		for _, u := range inputs {
 			if w.ctx.Err() != nil {
 				return
 			}

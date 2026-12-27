@@ -8,7 +8,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -21,10 +20,16 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/agentsession/sessionlog"
 )
 
-// heldConsume is what stop-reaper-no-tool observed while it held the call's consume: the reaper
+// heldConsume is what a no-start schedule observed while it held a call's consume: the reaper
 // live and matching its handoff ticket, and which processes, if any, had the reaper as parent.
+// nth is which call consume to hold (1 for the first), and stop the fire name of the stop it
+// requests ("stop" for a schedule's first stop, "stop2" for a resumed session's second).
 type heldConsume struct {
+	nth  int
+	stop string
+
 	mu       sync.Mutex
+	seen     int
 	done     bool
 	reaper   handoffChild
 	live     identity
@@ -32,14 +37,16 @@ type heldConsume struct {
 	err      error
 }
 
-// hold runs once, inside the call's ConsumeLaunchTicket and before it reaches the log. It reads
-// the reaper's live identity against its handoff tuple and the reaper's children, then requests
-// the stop and waits until the log holds it, so the consume that follows is refused before any
-// clone. The reaper's own answer about forks is never consulted.
+// hold runs inside each call's ConsumeLaunchTicket, before it reaches the log, and acts on the
+// nth only. It reads the live identity of the reaper of the newest generation against its handoff
+// tuple, and the reaper's children, then requests the stop and waits until the log holds as many
+// stop requests as this stop's ordinal, so the consume that follows is refused before any clone.
+// The reaper's own answer about forks is never consulted.
 func (h *heldConsume) hold(ctx context.Context, w *simWorld, sid uuid.UUID) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	if h.done {
+	h.seen++
+	if h.done || h.seen != h.nth {
 		return
 	}
 	h.done = true
@@ -48,14 +55,21 @@ func (h *heldConsume) hold(ctx context.Context, w *simWorld, sid uuid.UUID) {
 		if err != nil {
 			return err
 		}
-		if len(defects) > 0 || len(tickets) != 1 {
-			return fmt.Errorf("want one handed-off reaper, got %v (defects %v)", tickets, defects)
+		if len(defects) > 0 || len(tickets) == 0 {
+			return fmt.Errorf("want handed-off reapers, got %v (defects %v)", tickets, defects)
 		}
-		for _, c := range tickets {
-			h.reaper = c
+		newest := int64(-1)
+		for key, c := range tickets {
+			var gen int64
+			if _, err := fmt.Sscanf(key[strings.LastIndex(key, "/")+1:], "%d", &gen); err != nil {
+				return fmt.Errorf("read the generation of handoff %q: %w", key, err)
+			}
+			if gen > newest {
+				newest, h.reaper = gen, c
+			}
 		}
 		if h.live, err = identify(int(h.reaper.PID)); err != nil {
-			return fmt.Errorf("the handed-off reaper %v is not live: %w", h.reaper, err)
+			return fmt.Errorf("the handed-off reaper %v of generation %d is not live: %w", h.reaper, newest, err)
 		}
 		if int64(h.live.StartTime) != h.reaper.StartTicks || h.live.BootID != h.reaper.BootID {
 			return fmt.Errorf("pid %d is %+v, not the handed-off reaper %v", h.reaper.PID, h.live, h.reaper)
@@ -63,15 +77,31 @@ func (h *heldConsume) hold(ctx context.Context, w *simWorld, sid uuid.UUID) {
 		if h.children, err = childrenOf(int(h.reaper.PID)); err != nil {
 			return err
 		}
-		w.fire("stop")
-		if _, err := w.front.stop(sid, "stop-"+w.plan.name); err != nil {
+		evs, err := w.db.events(ctx, sid)
+		if err != nil {
+			return err
+		}
+		want := countKind(evs, event.KindStopRequested) + 1
+		w.fire(h.stop)
+		if _, err := w.front.stop(sid, "stop-"+w.plan.name+"-"+h.stop); err != nil {
 			return fmt.Errorf("request the stop: %w", err)
 		}
 		return within(ctx, "the stop request to commit before the held consume goes on", func() bool {
 			evs, err := w.db.events(ctx, sid)
-			return err == nil && slices.ContainsFunc(evs, func(ev event.Event) bool { return ev.Kind == event.KindStopRequested })
+			return err == nil && countKind(evs, event.KindStopRequested) >= want
 		})
 	}()
+}
+
+// countKind is how many rows of one kind a log holds.
+func countKind(evs []event.Event, kind event.Kind) int {
+	n := 0
+	for _, ev := range evs {
+		if ev.Kind == kind {
+			n++
+		}
+	}
+	return n
 }
 
 // childrenOf is every live process whose parent is pid, read from /proc.
@@ -262,19 +292,10 @@ func callLeafPopulated(ctx context.Context, db *database, sid uuid.UUID) (string
 	return found, err
 }
 
-// stopped says whether the session's stop has completed and no driver holds its lease.
-func (w *simWorld) stopped() bool {
+// stopped says whether the session has completed at least n stops and no driver holds its lease.
+func (w *simWorld) stopped(n int) bool {
 	evs, err := w.db.events(w.ctx, w.sid)
-	if err != nil {
-		return false
-	}
-	complete := false
-	for _, ev := range evs {
-		if ev.Kind == event.KindStopComplete {
-			complete = true
-		}
-	}
-	if !complete {
+	if err != nil || countKind(evs, event.KindStopComplete) < n {
 		return false
 	}
 	_, live, err := w.db.lease(w.ctx, w.sid)
@@ -338,8 +359,12 @@ func checkStop(t *testing.T, ctx context.Context, db *database, sid uuid.UUID, p
 			completes++
 		}
 	}
-	if completes != 1 {
-		t.Errorf("the log holds %d stop_complete rows, want 1", completes)
+	wantStops := 1
+	if len(p.resumeInputs) > 0 {
+		wantStops = 2
+	}
+	if completes != wantStops {
+		t.Errorf("the log holds %d stop_complete rows, want %d", completes, wantStops)
 	}
 	if p.settlements > 0 && settled != p.settlements {
 		t.Errorf("the log holds %d evidence_settled rows, want %d", settled, p.settlements)
@@ -368,13 +393,17 @@ func checkStop(t *testing.T, ctx context.Context, db *database, sid uuid.UUID, p
 			t.Logf("held consume: reaper %v live as %+v with no children", noStart.reaper, noStart.live)
 		}
 		noStart.mu.Unlock()
-		for _, ev := range evs {
-			if ev.Kind == event.KindToolStarted {
-				t.Errorf("a tool_started at seq %d, though the call's consume was refused", ev.Seq)
+		if len(p.resumeInputs) > 0 {
+			checkSecondGeneration(t, evs)
+		} else {
+			for _, ev := range evs {
+				if ev.Kind == event.KindToolStarted {
+					t.Errorf("a tool_started at seq %d, though the call's consume was refused", ev.Seq)
+				}
 			}
-		}
-		if cut, ok := drainedCutoff(evs); !ok || cut != 0 {
-			t.Errorf("the drained processes_ended has cutoff %d (found %v), want 0: the reaper forked nothing", cut, ok)
+			if cut, ok := drainedCutoff(evs); !ok || cut != 0 {
+				t.Errorf("the drained processes_ended has cutoff %d (found %v), want 0: the reaper forked nothing", cut, ok)
+			}
 		}
 		if leaf, err := callLeafPopulated(ctx, db, sid); err != nil {
 			t.Error(err)
@@ -444,6 +473,101 @@ func checkStop(t *testing.T, ctx context.Context, db *database, sid uuid.UUID, p
 	if !errors.Is(replay.changeErr, sessionlog.ErrStaleReport) {
 		t.Errorf("a changed report under drain %s answered %v, want ErrStaleReport", replay.drainID, replay.changeErr)
 	}
+}
+
+// checkSecondGeneration reads stop-second-generation-no-start's log by number: one executor
+// incarnation; generation 1's call started at a real sequence after the turn's own rows, and its
+// reaper report carries that sequence; generation 2 reserved its reaper after the first stop
+// completed, started nothing, and its reaper report carries 0, not generation 1's sequence and not
+// a count; and the aggregate settled after generation 2's report reaches past every reservation of
+// the incarnation, generation 2's included.
+func checkSecondGeneration(t *testing.T, evs []event.Event) {
+	t.Helper()
+	type report struct{ seq, cutoff int64 }
+	incarnations := map[string]bool{}
+	var starts []event.Event
+	reaperReserved := map[int64]int64{} // generation -> seq of its reaper launch_reserved
+	reports := map[int64]report{}       // generation -> its reaper report
+	var lastReserved, firstComplete int64
+	var settlements []event.EvidenceSettled
+	var settledAt []int64
+	for _, ev := range evs {
+		switch ev.Kind {
+		case event.KindToolStarted:
+			var b event.ToolStarted
+			if json.Unmarshal(ev.Body, &b) == nil {
+				starts = append(starts, ev)
+				incarnations[b.ExecutorIncarnation] = true
+			}
+		case event.KindLaunchReserved:
+			var b event.LaunchReserved
+			if json.Unmarshal(ev.Body, &b) == nil {
+				incarnations[b.Incarnation.Incarnation.String()] = true
+				lastReserved = ev.Seq
+				if b.LaunchKind == "reaper" {
+					reaperReserved[b.Generation] = ev.Seq
+				}
+			}
+		case event.KindProcessesEnded:
+			var b event.ProcessesEnded
+			if json.Unmarshal(ev.Body, &b) == nil && b.Scope != "session_cgroup" {
+				incarnations[b.Incarnation.Incarnation.String()] = true
+				reports[b.Generation] = report{seq: ev.Seq, cutoff: b.Cutoff}
+			}
+		case event.KindEvidenceSettled:
+			var b event.EvidenceSettled
+			if json.Unmarshal(ev.Body, &b) == nil {
+				settlements = append(settlements, b)
+				settledAt = append(settledAt, ev.Seq)
+			}
+		case event.KindStopComplete:
+			if firstComplete == 0 {
+				firstComplete = ev.Seq
+			}
+		}
+	}
+	if len(incarnations) != 1 {
+		t.Errorf("the run used executor incarnations %v, want exactly one", incarnations)
+	}
+	if len(starts) != 1 {
+		t.Fatalf("the log holds %d tool_started rows, want exactly generation 1's", len(starts))
+	}
+	var first event.ToolStarted
+	if err := json.Unmarshal(starts[0].Body, &first); err != nil {
+		t.Fatal(err)
+	}
+	startSeq := starts[0].Seq
+	if first.Generation != 1 || startSeq <= 1 {
+		t.Errorf("the one tool_started is generation %d at seq %d; want generation 1 after the turn's own rows", first.Generation, startSeq)
+	}
+	r1, ok1 := reports[1]
+	r2, ok2 := reports[2]
+	switch {
+	case !ok1 || !ok2:
+		t.Fatalf("reaper reports by generation %v; want one for generation 1 and one for generation 2", reports)
+	case r1.cutoff != startSeq:
+		t.Errorf("generation 1's reaper report has cutoff %d; its tool_started committed at seq %d", r1.cutoff, startSeq)
+	case r2.cutoff != 0:
+		t.Errorf("generation 2's reaper report has cutoff %d, want 0: it started nothing (generation 1 started at %d, one start in all)",
+			r2.cutoff, startSeq)
+	}
+	g2, ok := reaperReserved[2]
+	if !ok || g2 <= firstComplete {
+		t.Errorf("generation 2's reaper was reserved at seq %d (found %v), want after the first stop_complete at %d", g2, ok, firstComplete)
+	}
+	// The aggregate written after generation 2's report.
+	covered := int64(-1)
+	for i, s := range settlements {
+		if settledAt[i] > r2.seq {
+			covered = s.CoveredThrough
+		}
+	}
+	if covered < lastReserved {
+		t.Errorf("the aggregate after generation 2's report covers through %d (-1: none), not past the latest reservation at seq %d",
+			covered, lastReserved)
+	}
+	t.Logf("generation 1 started at seq %d and reported cutoff %d; generation 2 reserved at %d and reported cutoff %d; "+
+		"aggregate through %d covers the latest reservation at %d", startSeq, r1.cutoff, g2, r2.cutoff, covered, lastReserved)
 }
 
 // drainedCutoff is the cutoff of the first processes_ended that answers a drain challenge.
