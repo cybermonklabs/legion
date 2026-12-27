@@ -5,6 +5,7 @@ import { record, until, type Json } from "./host-records-runtime";
 import type { Host, Rig } from "./host-records-host";
 
 const HELD_TURN_MS = 1_000;
+const WALKED_LIFE_MS = 20_000;
 const codec = StringCodec();
 export type ReceiptObserver = { delivery(frame: Json): void; reply(answer: Json): void; turn(row: Json): void };
 export class Relay {
@@ -156,20 +157,44 @@ export class Relay {
     await kv.purge(session);
     record(this.evidence, { kind: "interest-purged", at: Date.now(), session });
   }
+  /**
+   * Ends the life of the mail through `throughSeq` as production does: the listener's walk has read each message before it
+   * expires. Mail that leaves the stream unread is told to every session placed before it, also to one that lost nothing.
+   */
   async expireStreamThrough(streamName: string, throughSeq: number): Promise<void> {
-    const jsm = await this.connection.jetstreamManager();
-    const before = await jsm.streams.info(streamName);
-    const originalMaxAge = before.config.max_age;
-    const originalDup = before.config.duplicate_window;
+    const { streams } = await this.connection.jetstreamManager();
+    const { config: original } = await streams.info(streamName);
+    const live = async (ms: number): Promise<void> => {
+      const { config } = await streams.info(streamName);
+      const maxAge = Math.round(ms * 1_000_000);
+      await streams.update(streamName, { ...config, max_age: maxAge, duplicate_window: Math.min(original.duplicate_window || maxAge, maxAge) });
+    };
+    const walked = async (): Promise<number> => {
+      const place = await streams.getMessage("KV_envoy_known_sessions", { last_by_subj: "$KV.envoy_known_sessions.expiry.walk" }).catch((error: unknown) => {
+        if (String(error).includes("no message found")) return undefined;
+        throw error;
+      });
+      return place === undefined ? 0 : JSON.parse(codec.decode(place.data)).through;
+    };
     try {
-      await jsm.streams.update(streamName, { ...before.config, max_age: 1_000_000_000, duplicate_window: Math.min(originalDup || 1_000_000_000, 1_000_000_000) });
+      await until(`the listener's walk to read ${streamName} through ${throughSeq}`, async () => {
+        const place = await walked();
+        if (place >= throughSeq) return true;
+        const { state } = await streams.info(streamName);
+        const next = await streams.getMessage(streamName, { seq: Math.max(place + 1, state.first_seq) });
+        // The walk reads a message at two thirds of its life.
+        await live(Math.max(WALKED_LIFE_MS, (Date.now() - next.time.getTime()) * 1.3));
+        await Bun.sleep(1_000);
+        return undefined;
+      }, 300_000);
+      await live(1_000);
       await until(`JetStream ${streamName} first_seq > ${throughSeq}`, async () => {
-        const info = await jsm.streams.info(streamName);
-        return info.state.first_seq > throughSeq || info.state.messages === 0 ? info : undefined;
+        const { state } = await streams.info(streamName);
+        return state.first_seq > throughSeq || state.messages === 0 ? true : undefined;
       }, 30_000);
     } finally {
-      const current = await jsm.streams.info(streamName);
-      await jsm.streams.update(streamName, { ...current.config, max_age: originalMaxAge, duplicate_window: originalDup });
+      const { config } = await streams.info(streamName);
+      await streams.update(streamName, { ...config, max_age: original.max_age, duplicate_window: original.duplicate_window });
     }
   }
   delivery(session: string, marker: string, since = 0): Promise<Json> {

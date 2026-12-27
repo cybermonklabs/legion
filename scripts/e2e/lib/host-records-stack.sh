@@ -47,7 +47,7 @@ build() {
 }
 build natsd packages/envoy ./internal/testnats/cmd/natsd
 build fixturebuckets packages/envoy ./internal/testnats/cmd/fixturebuckets
-build envoy-listener packages/envoy ./cmd/listener
+build envoy-listener packages/envoy ./cmd/listener -ldflags '-X main.presenceIntervalBuild=2s'
 build envoy-dispatch packages/envoy ./cmd/dispatch -tags testhooks
 build dev-oidc-issuer packages/envoy ./cmd/dev-oidc-issuer
 build legion packages/daemon ./cmd/legion

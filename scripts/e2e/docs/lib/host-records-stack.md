@@ -14,6 +14,7 @@ The [local startup command](../host-records-relay.md#local-keeper-startup-check)
 It selects Claude alone and uses the source-matched `legion` binary for its real loopback launcher and keeper.
 
 NATS, two listeners, a development identity issuer and scratch Dispatch run under the shared rig's process tracking.
+The listener is built with a two-second cycle in place of one minute (`presenceIntervalBuild`), so that its expiry walk keeps ahead of the mail that a schedule lets expire.
 Pi or Codex selection also starts the loopback fixture broker and configures broker verification.
 Codex selection adds NATS auth-callout keys and `calloutd`; no-auth proof peers remain separate from token-authenticated sessions.
 Bind and advertised host settings expose only the required forwarding endpoints for pod runs.
