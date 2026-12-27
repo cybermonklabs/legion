@@ -527,12 +527,24 @@ func TestEveryLeaseAnswerKeepsTheTermRules(t *testing.T) {
 		})
 	}
 
-	for _, finish := range []string{"stop while lagging", "adopt the actual take"} {
+	for _, finish := range []string{"stop while lagging", "adopt the actual take", "adopt after an older own acquisition"} {
 		t.Run("review L3, an older released record cannot replace an unresolved take/"+finish, func(t *testing.T) {
 			t.Parallel()
 			r := newLeaseAnswerRig(t)
-			r.store.put(leaseFields{Holder: "older", Boot: "older", AcquisitionID: "older", Released: true, Subscribed: true})
-			older := r.store.latest()
+			var older leaseAnswerEntry
+			if finish == "adopt after an older own acquisition" {
+				r.step(r.a)
+				older = r.store.latest()
+				r.a.GiveUp(r.a.Status().Term)
+				r.step(r.a)
+				if !r.store.record().Released {
+					t.Fatal("control: the older own acquisition was not released")
+				}
+				r.handedOver = true
+			} else {
+				r.store.put(leaseFields{Holder: "older", Boot: "older", AcquisitionID: "older", Released: true, Subscribed: true})
+				older = r.store.latest()
+			}
 			r.begin("released")
 			previous := r.store.latest()
 			lost := r.answerOnce(isLeaseWrite, "applied and lost", 0)
@@ -567,7 +579,7 @@ func TestEveryLeaseAnswerKeepsTheTermRules(t *testing.T) {
 					t.Fatalf("release after the copy caught up: %v", err)
 				}
 				r.requireReleased(r.a)
-			case "adopt the actual take":
+			case "adopt the actual take", "adopt after an older own acquisition":
 				r.a.link.fault = nil
 				r.step(r.a)
 				if status := r.a.Status(); !status.Holding || status.StaleBinding || r.store.record().id() != original {

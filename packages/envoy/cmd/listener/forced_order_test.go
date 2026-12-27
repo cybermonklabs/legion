@@ -324,8 +324,9 @@ func TestForcedOrderARebuildAfterTheDurablesRemovalUnderAHeldWriteDeliversEveryM
 		var physical string
 		named := make(chan struct{})
 		receiver := newDurableReceiver(durableReceiverOptions{
-			client:   r.client,
-			consumer: r.durable,
+			client:    r.client,
+			consumer:  r.durable,
+			undecided: newUndecidedMessages(&firstReadiness{}),
 			handle: func(ctx context.Context, msg *natsgo.Msg) {
 				meta, err := msg.Metadata()
 				if err != nil {

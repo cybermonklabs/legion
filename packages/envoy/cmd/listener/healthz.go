@@ -258,7 +258,13 @@ func receiveHealth(ctx context.Context, response listenerwire.Health, d *listene
 		return standbyHealth(ctx, response, report, d, held)
 	}
 	if !report.SubscriptionValid {
-		return unhealthy(listenerwire.Health{Role: listenerwire.RoleActive, Error: "subscription inactive"})
+		inactive := listenerwire.Health{Role: listenerwire.RoleActive, Error: "subscription inactive"}
+		if report.FailingReason != "" {
+			carryReport(&inactive, "durable consumer", errors.New(report.FailingReason))
+			failing := report.Failing.Milliseconds()
+			inactive.ReceiveFailingMS = &failing
+		}
+		return unhealthy(inactive)
 	}
 	consumerInfo, err := durableInfo(ctx, d.client, d.receiver.consumer)
 	if err == nil && !boundHere(report, consumerInfo) {

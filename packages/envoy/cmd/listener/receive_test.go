@@ -34,6 +34,7 @@ func testReceiveTiming() receiveConfig {
 		settlePoll:      50 * time.Millisecond,
 		settleCap:       production.settleCap,
 		durablePoll:     50 * time.Millisecond,
+		moveRetry:       300 * time.Millisecond,
 		alarmAfter:      time.Hour,
 		alarmEvery:      time.Hour,
 		inProgressEvery: inProgressEvery,
@@ -123,13 +124,14 @@ func newReceiverRigAs(t *testing.T, busURI, stateURI, seed, machineID, instance 
 		return nil
 	})
 	rig.receiver = newDurableReceiver(durableReceiverOptions{
-		client:   client,
-		consumer: rig.consumer,
-		lease:    rig.lease,
-		handle:   handle,
-		refused:  func(err error) { t.Errorf("%s refused the durable: %v", instance, err) },
-		logger:   logger,
-		timing:   timing,
+		client:    client,
+		consumer:  rig.consumer,
+		lease:     rig.lease,
+		undecided: newUndecidedMessages(&firstReadiness{}),
+		handle:    handle,
+		refused:   func(err error) { t.Errorf("%s refused the durable: %v", instance, err) },
+		logger:    logger,
+		timing:    timing,
 	})
 	t.Cleanup(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)

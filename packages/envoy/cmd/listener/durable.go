@@ -41,6 +41,7 @@ func applyListenerConsumerPolicy(config *nats.ConsumerConfig) {
 	config.FilterSubjects = nil
 	config.AckPolicy = nats.AckExplicitPolicy
 	config.AckWait = listenerConsumerAckWait()
+	config.BackOff = nil
 	config.MaxAckPending = consumerMaxAckPending
 	config.MaxDeliver = consumerMaxDeliver
 	config.InactiveThreshold = consumerInactiveThreshold
@@ -106,11 +107,15 @@ type durableReach int
 
 const (
 	durableRead durableReach = iota
-	durableMovable
 	durableReceivable
 )
 
 func attemptListenerDurable(ctx context.Context, client *bus.Client, consumer string, reach durableReach, acquisition *bindAcquisition, own string) (*nats.ConsumerInfo, string, error) {
+	if reach != durableRead {
+		if err := openDurableMarker(ctx, client); err != nil {
+			return nil, "subscribe to", err
+		}
+	}
 	info, err := readListenerDurable(ctx, client, consumer, acquisition, own)
 	if err != nil {
 		return nil, "read", err
@@ -121,18 +126,18 @@ func attemptListenerDurable(ctx context.Context, client *bus.Client, consumer st
 			return nil, "create", err
 		}
 	}
-	if reach == durableReceivable || reach == durableMovable && info.PushBound {
+	if reach == durableReceivable && !info.PushBound {
 		info, err = correctListenerDurable(ctx, client, consumer, info)
 		if err != nil {
 			return nil, "correct the policy of", err
 		}
 	}
-	if reach != durableRead {
-		if err := client.MarkerUnread(); err != nil {
-			return nil, "subscribe to", err
-		}
-	}
 	return info, "", nil
+}
+func openDurableMarker(ctx context.Context, client *bus.Client) error {
+	ctx, cancel := boundedContext(ctx)
+	defer cancel()
+	return client.OpenMarker(ctx)
 }
 
 func createListenerDurable(ctx context.Context, client *bus.Client, consumer string, acquisition *bindAcquisition, own string) (*nats.ConsumerInfo, error) {
@@ -154,7 +159,7 @@ func createListenerDurable(ctx context.Context, client *bus.Client, consumer str
 	}
 	config := listenerDurableConfig(client, consumer)
 	config.DeliverPolicy = nats.DeliverNewPolicy
-	if err := client.MarkerUnread(); err != nil {
+	if err := openDurableMarker(ctx, client); err != nil {
 		return nil, err
 	}
 	return client.JS().AddConsumer(bus.Stream, &config, nats.Context(ctx))
@@ -204,7 +209,7 @@ func durableNeedsDelivery(cfg listenerDeliveryHandlerConfig, subject string, sto
 	if strings.HasPrefix(subject, contracts.AgentTopicPrefix) {
 		return agentSubjectNeedsDelivery(cfg, agentSubjectSession(subject), storedSeq, heldForConsumer)
 	}
-	if cfg.undecided.unread(cfg) != nil {
+	if cfg.undecided.unread(cfg) != nil && !bus.IsLegionWakeSubject(subject) {
 		return durableUndecided, 0
 	}
 	return followedTopicNeedsDelivery(cfg, subject, storedSeq)

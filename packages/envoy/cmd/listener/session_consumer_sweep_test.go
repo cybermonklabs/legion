@@ -903,6 +903,7 @@ func TestTheHolderRetriesAStandbysFailedDeleteAfterItsEmptyTermListBeforeItsLoop
 	receiver := newDurableReceiver(durableReceiverOptions{
 		client:                     holder.harness.client,
 		consumer:                   bus.ListenerDurable("test-machine"),
+		undecided:                  newUndecidedMessages(&firstReadiness{}),
 		handle:                     func(_ context.Context, msg *natsgo.Msg) { _ = msg.Ack() },
 		relays:                     relays,
 		observeSessionConsumerEnds: loops.observeSessionConsumerEnds,
@@ -1061,6 +1062,7 @@ func TestAFailedReceiveBeginRemovesItsSessionEndHooks(t *testing.T) {
 	receiver := newDurableReceiver(durableReceiverOptions{
 		client:                     holder.harness.client,
 		observeSessionConsumerEnds: loops.observeSessionConsumerEnds,
+		undecided:                  newUndecidedMessages(&firstReadiness{}),
 		logger:                     holder.harness.config.logger,
 		timing:                     testReceiveTiming(),
 	})

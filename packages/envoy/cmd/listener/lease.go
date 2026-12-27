@@ -157,6 +157,7 @@ type lease struct {
 	bindingKnown   bool
 	knownRev       uint64
 	bucketCreated  time.Time
+	lastRead       time.Time
 	claim          *leaseClaim
 	forsaken       string
 	released       leaseRecord
@@ -190,6 +191,7 @@ func newLease(kv bus.KeyValue, machineID, instance string, cfg leaseConfig, now 
 		logger:   logger,
 		changes:  make(chan struct{}, 1),
 		wakes:    make(chan struct{}, 1),
+		lastRead: now(),
 		reopen:   reopen,
 	}
 }
@@ -702,7 +704,15 @@ const (
 	leaseReadBackSpacing = 50 * time.Millisecond
 )
 
-func (l *lease) read(ctx context.Context, floor uint64) (nats.KeyValueEntry, bool, error) {
+func (l *lease) read(ctx context.Context, floor uint64) (entry nats.KeyValueEntry, behind bool, err error) {
+	defer func() {
+		if behind || err != nil && !errors.Is(err, nats.ErrKeyNotFound) {
+			return
+		}
+		l.mu.Lock()
+		l.lastRead = l.now()
+		l.mu.Unlock()
+	}()
 	var state bus.StreamState
 	checked := false
 	for try := 1; ; try++ {
@@ -878,6 +888,15 @@ func (l *lease) poll(down bool, lasted time.Duration) time.Duration {
 		l.noteFailure("read", err)
 		return l.cfg.standbyPoll
 	}
+	if behind {
+		l.mu.Lock()
+		lastRead := l.lastRead
+		l.mu.Unlock()
+		if at.Sub(lastRead) >= l.cfg.ttl {
+			l.noteFailure("read", errLeaseUnproven)
+		}
+		return l.cfg.standbyPoll
+	}
 	l.absentLost = true
 	rev := entry.Revision()
 	record, err := decodeLeaseRecord(entry.Value())
@@ -890,19 +909,13 @@ func (l *lease) poll(down bool, lasted time.Duration) time.Duration {
 		record = leaseRecord{}
 	}
 	if l.owns(record) {
-		l.mu.Lock()
-		olderOwn := behind && l.claim != nil && l.claim.landed && !l.claim.lost && rev < l.claim.rev
-		l.mu.Unlock()
-		if olderOwn {
-			return l.cfg.standbyPoll
-		}
 		return l.pollOwn(entry, record, down, lasted)
 	}
 	l.mu.Lock()
 	claim, lost := l.claim, false
-	olderKnown := behind || rev < l.knownRev
+	olderKnown := rev < l.knownRev
 	outdated := claim != nil && claim.rev == 0 && claim.predates(record, rev)
-	if claim != nil && (claim.lost || !behind && !outdated && (claim.landed || rev > claim.rev)) {
+	if claim != nil && (claim.lost || !outdated && (claim.landed || rev > claim.rev)) {
 		lost = claim.term != 0 && claim.record.AcquisitionID != l.forsaken
 		l.dropClaimLocked()
 	}
@@ -910,7 +923,6 @@ func (l *lease) poll(down bool, lasted time.Duration) time.Duration {
 		l.givenUpRev, l.givenUpAt = rev, at
 	}
 	moved, older := l.sightLocked(record, rev, at)
-	older = older || behind && claim != nil && claim.predates(record, rev)
 	l.mu.Unlock()
 	if lost {
 		return l.stepDown()
@@ -940,7 +952,7 @@ func (l *lease) poll(down bool, lasted time.Duration) time.Duration {
 		return l.cfg.standbyPoll
 	case record.Released && rev == l.givenUpRev && at.Sub(l.givenUpAt) < 2*l.cfg.standbyPoll:
 		return l.cfg.standbyPoll
-	case record.Released && !olderKnown:
+	case record.Released:
 		return l.acquire(entry, record, leaseTakenReleased)
 	case l.watched.id != record.id() || l.watched.rev != rev:
 		l.watched = leaseSighting{id: record.id(), rev: rev, at: at}

@@ -276,13 +276,14 @@ func TestEachFreshBindWritesOneRecordOfItsJudgmentFromTheCurrentsRead(t *testing
 	startReceiver := func(t *testing.T, r *durableRig, bindings *bindEvidenceHolder) (*durableReceiver, <-chan struct{}) {
 		t.Helper()
 		receiver := newDurableReceiver(durableReceiverOptions{
-			client:   r.client,
-			consumer: r.durable,
-			handle:   func(_ context.Context, msg *natsgo.Msg) { ack(msg) },
-			refused:  func(err error) { t.Errorf("the receive loop refused the durable: %v", err) },
-			logger:   listenerRigLogger(t, "fresh bind receiver"),
-			timing:   testReceiveTiming(),
-			bindings: bindings,
+			client:    r.client,
+			consumer:  r.durable,
+			undecided: newUndecidedMessages(&firstReadiness{}),
+			handle:    func(_ context.Context, msg *natsgo.Msg) { ack(msg) },
+			refused:   func(err error) { t.Errorf("the receive loop refused the durable: %v", err) },
+			logger:    listenerRigLogger(t, "fresh bind receiver"),
+			timing:    testReceiveTiming(),
+			bindings:  bindings,
 		})
 		receiving := make(chan struct{})
 		receiver.Start(func(context.Context) []<-chan struct{} {

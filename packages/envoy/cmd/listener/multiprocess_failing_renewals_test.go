@@ -108,6 +108,7 @@ type mpConnectionRelay struct {
 
 	mu     sync.Mutex
 	relays []*listenerRelay
+	cuts   map[string]chan struct{}
 }
 
 func mpStartConnectionRelay(t *testing.T, natsURL string) *mpConnectionRelay {
@@ -136,8 +137,12 @@ func mpStartConnectionRelay(t *testing.T, natsURL string) *mpConnectionRelay {
 			if err != nil {
 				return
 			}
-			relay := &listenerRelay{listener: listener, target: server.Host, ctx: ctx, done: make(chan struct{}), swallowed: make(chan struct{}, 1)}
 			connections.mu.Lock()
+			cuts := make(map[string]chan struct{}, len(connections.cuts))
+			for name, gate := range connections.cuts {
+				cuts[name] = gate
+			}
+			relay := &listenerRelay{listener: listener, target: server.Host, ctx: ctx, done: make(chan struct{}), swallowed: make(chan struct{}, 1), cuts: cuts}
 			connections.relays = append(connections.relays, relay)
 			connections.mu.Unlock()
 			go relay.relay(client)
@@ -160,4 +165,74 @@ func (c *mpConnectionRelay) delay(connection string, d time.Duration) bool {
 		}
 	}
 	return found
+}
+
+func (c *mpConnectionRelay) cutConnections(t *testing.T, names ...string) func() {
+	t.Helper()
+	c.mu.Lock()
+	if c.cuts == nil {
+		c.cuts = map[string]chan struct{}{}
+	}
+	for _, name := range names {
+		c.cuts[name] = make(chan struct{})
+	}
+	found := map[string]bool{}
+	for _, relay := range c.relays {
+		relay.mu.Lock()
+		if relay.cuts == nil {
+			relay.cuts = map[string]chan struct{}{}
+		}
+		for _, name := range names {
+			relay.cuts[name] = c.cuts[name]
+		}
+		for _, link := range relay.links {
+			name := link.connection()
+			if slices.Contains(names, name) {
+				found[name] = true
+				_ = link.client.Close()
+				if link.server != nil {
+					_ = link.server.Close()
+				}
+			}
+		}
+		relay.mu.Unlock()
+	}
+	c.mu.Unlock()
+	heal := sync.OnceFunc(func() {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		for _, name := range names {
+			gate := c.cuts[name]
+			delete(c.cuts, name)
+			for _, relay := range c.relays {
+				relay.mu.Lock()
+				delete(relay.cuts, name)
+				relay.mu.Unlock()
+			}
+			close(gate)
+		}
+	})
+	t.Cleanup(heal)
+	for _, name := range names {
+		if !found[name] {
+			t.Fatalf("the old pod opened no connection named %q to cut", name)
+		}
+	}
+	return heal
+}
+
+func (c *mpConnectionRelay) connectionNames() []string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	var names []string
+	for _, relay := range c.relays {
+		relay.mu.Lock()
+		for _, link := range relay.links {
+			if name := link.connection(); name != "" && !slices.Contains(names, name) {
+				names = append(names, name)
+			}
+		}
+		relay.mu.Unlock()
+	}
+	return names
 }

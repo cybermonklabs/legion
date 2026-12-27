@@ -220,26 +220,76 @@ func TestARegistrationThroughTheStandbyRestartsTheActivePodsRelay(t *testing.T) 
 		requireFrames(t, []relayedFrame{frame}, item)
 	})
 
-	t.Run("the same epoch wakes a paused relay", func(t *testing.T) {
-		t.Parallel()
-		rig, fake := newRelayRigOnFakeClock(t)
-		standby := standbyRegistrationRig(t, rig)
-		const sessionID = "ses_replicated_paused"
-		standIn, first, second, deadline := pauseSessionRelay(t, rig, fake, sessionID)
-		requireRelayStillPaused(t, fake, deadline, standIn)
-		standby.subscribe(t, consumerRegistration(sessionID, "epoch-1"))
-		probe := standIn.receive(t, 1)[0]
-		requireFrames(t, []relayedFrame{probe}, first)
-		standIn.silent.Store(false)
-		standIn.reply(probe, bus.RelayReplyReceived)
-		standIn.reply(probe, bus.RelayReplyDone)
-		frame := standIn.receive(t, 1)[0]
-		if frame.item.EventID == first.EventID {
-			frame = standIn.receive(t, 1)[0]
-		}
-		requireFrames(t, []relayedFrame{frame}, second)
-		requireOnePause(t, rig, sessionID)
-	})
+	for _, row := range []struct {
+		name string
+		gap  bool
+	}{
+		{name: "the same epoch wakes a paused relay"},
+		{name: "a new admission token wakes a paused relay despite a coalesced repository gap mark", gap: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			var gate *loopGate
+			rig, fake := newRelayRigOnFakeClock(t, func(relays *sessionRelays) {
+				gate = newLoopGate(t, relays)
+			})
+			standby := standbyRegistrationRig(t, rig)
+			const sessionID = "ses_replicated_paused"
+			standIn, first, second, deadline := pauseSessionRelay(t, rig, fake, sessionID)
+			requireRelayStillPaused(t, fake, deadline, standIn)
+			run := (&outcomeRig{relayRig: rig}).ownerOf(t, sessionID)
+			before := rig.sessionConsumer(t, sessionID)
+			entry, revision, err := rig.deps.sessions.GetRevision(sessionID)
+			if err != nil || entry.AdmissionToken == "" || entry.RepositoryGap != "" {
+				t.Fatalf("the paused registration is %+v at revision %d (%v), want an admission token and no repository gap", entry, revision, err)
+			}
+			if row.gap {
+				gate.holdLoop(t, rig.relays)
+				if err := standby.deps.sessions.SetRepositoryGap(testwait.Context(t), sessionID, "a-gap-mark", nil); err != nil {
+					t.Fatalf("mark the session's repository gap before the standby registration: %v", err)
+				}
+			}
+			standby.subscribe(t, consumerRegistration(sessionID, "epoch-1"))
+			after, rewritten, err := standby.deps.sessions.GetRevision(sessionID)
+			if err != nil || rewritten <= revision || after.AdmissionToken == "" || after.AdmissionToken == entry.AdmissionToken ||
+				after.Epoch != entry.Epoch || after.MachineID != entry.MachineID || after.Delivery != entry.Delivery || !after.SelfSubscribed {
+				t.Fatalf("the standby registration left %+v at revision %d (%v), want a new admission token after revision %d with the same epoch, machine and consumer delivery", after, rewritten, err, revision)
+			}
+			if row.gap && after.RepositoryGap != "a-gap-mark" {
+				t.Fatalf("the standby registration kept repository gap %q, want a-gap-mark", after.RepositoryGap)
+			}
+			testwait.Until(t, "the active pod to cache the standby registration", func() (uint64, bool) {
+				cached, got, err := rig.deps.sessions.GetRevision(sessionID)
+				return got, err == nil && got == rewritten && cached.AdmissionToken == after.AdmissionToken && cached.RepositoryGap == after.RepositoryGap
+			})
+			gate.release()
+			probe := standIn.receive(t, 1)[0]
+			requireFrames(t, []relayedFrame{probe}, first)
+			if relayRunHolding(t, rig, probe) != run {
+				t.Fatal("the same-epoch registration replaced the paused run instead of waking it")
+			}
+			requireSameConsumer(t, "the same-epoch registration's pause probe", before, rig.sessionConsumer(t, sessionID))
+			standIn.silent.Store(false)
+			standIn.reply(probe, bus.RelayReplyReceived)
+			standIn.reply(probe, bus.RelayReplyDone)
+			frame := standIn.receive(t, 1)[0]
+			if frame.item.EventID == first.EventID {
+				frame = standIn.receive(t, 1)[0]
+			}
+			requireFrames(t, []relayedFrame{frame}, second)
+			awaitAcked(t, rig.consumers, sessionID, frame.seq)
+			entry = rig.entry(t, sessionID)
+			rig.relays.onChange(session.Change{SessionID: sessionID, Previous: &entry, Entry: &entry})
+			relayRegistrationBarrier(t, rig, run)
+			before = rig.sessionConsumer(t, sessionID)
+			rig.noneThroughMarker(t, standIn, sessionID)
+			requireSameConsumer(t, "a repeated cache notification of the same admission", before, rig.sessionConsumer(t, sessionID))
+			if _, state := rig.deps.sessions.Lookup(sessionID); state != session.Live {
+				t.Fatalf("the registered session reads %s after resume, want live", state)
+			}
+			requireOnePause(t, rig, sessionID)
+		})
+	}
 
 	t.Run("a same epoch heartbeat leaves a running relay alone", func(t *testing.T) {
 		t.Parallel()

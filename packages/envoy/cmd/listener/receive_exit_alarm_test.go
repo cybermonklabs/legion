@@ -38,13 +38,15 @@ func TestTheMonitorAlarmsAtExitOnlyWhenNoPodCanDeliver(t *testing.T) {
 		{name: "standby behind a live holder"},
 		{name: "without a lease and unavailable", alarm: true, reason: "read the durable consumer"},
 		{name: "without a lease and receiving"},
+		{name: "without a lease and disconnected", alarm: true, reason: "the receive connection is unavailable"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			const machineID = "monitor-exit-box"
 			const instance = "monitor-exit-pod"
 			uri := testnats.URL(t)
 			handle, received := recordingHandler()
-			rig := newReceiverRig(t, uri, machineID, instance, handle, productionReceiveConfig(), productionLeaseConfig())
+			relay := startListenerRelay(t, uri)
+			rig := newReceiverRigVia(t, relay.relayed, uri, machineID, instance, handle, productionReceiveConfig(), productionLeaseConfig())
 			logger := logging.NewWithWriter(machineID, rig.logs, logging.WithInstance(instance))
 			rig.receiver.logger, rig.lease.logger = logger, logger
 			start := time.Now()
@@ -97,8 +99,8 @@ func TestTheMonitorAlarmsAtExitOnlyWhenNoPodCanDeliver(t *testing.T) {
 				if got := testwait.Receive(t, "the live holder to deliver", received); got.data != "delivered by the other pod" {
 					t.Fatalf("the live holder delivered %q", got.data)
 				}
-			case "active delivering", "active with a lost binding", "active with unread copies", "without a lease and receiving":
-				if row.name == "without a lease and receiving" {
+			case "active delivering", "active with a lost binding", "active with unread copies", "without a lease and receiving", "without a lease and disconnected":
+				if strings.HasPrefix(row.name, "without a lease") {
 					rig.receiver.lease = nil
 				} else {
 					rig.lease.Start(context.Background(), rig.receiver.receiveUp)
@@ -117,6 +119,13 @@ func TestTheMonitorAlarmsAtExitOnlyWhenNoPodCanDeliver(t *testing.T) {
 				}
 				if row.name == "active with unread copies" {
 					rig.receiver.failed(time.Now().Add(-time.Second), errors.New("the interest copy has never been read"))
+				}
+				if row.name == "without a lease and disconnected" {
+					relay.sever()
+					testwait.Eventually(t, "the receive connection to go down", func() bool { return !rig.receiver.receiveUp() })
+					if report := rig.receiver.report(); report.State != receiveActive || !report.SubscriptionValid || report.FailingReason != "" {
+						t.Fatalf("control: losing the connection also ended the term or its subscription, or recorded a failure: %+v", report)
+					}
 				}
 			case "without a lease and unavailable":
 				rig.receiver.lease = nil
@@ -140,7 +149,7 @@ func TestTheMonitorAlarmsAtExitOnlyWhenNoPodCanDeliver(t *testing.T) {
 				runSelfHealthMonitor(ctx, monitorClock, logger,
 					func() error {
 						probes.Add(1)
-						if rig.receiver.report().State == receiveActive {
+						if rig.receiver.report().State == receiveActive && rig.receiver.receiveUp() {
 							durableErr = rig.receiver.probe(ctx)
 							if durableErr != nil {
 								return durableErr

@@ -25,6 +25,11 @@ func (r *durableReceiver) end(ctx context.Context) {
 	}
 	var status leaseStatus
 	if r.lease != nil {
+		select {
+		case <-t.leave:
+			r.lease.Unsubscribed(t.leaseTerm)
+		default:
+		}
 		status = r.lease.Status()
 	}
 	switch {
@@ -52,8 +57,20 @@ func (r *durableReceiver) endLost(ctx context.Context, t *receiveTerm) {
 	}
 	t.close()
 	if ctx.Err() == nil {
-		dropped := len(t.takeQueued())
-		r.logger.Info("listener receive term ended; stopped receiving the durable", slog.String("consumer", r.consumer), slog.Int("dropped", dropped))
+		queued := t.takeQueued()
+		naked := 0
+		select {
+		case <-t.leave:
+			sortByStreamSequence(queued)
+			for _, msg := range queued {
+				if msg.Nak() == nil {
+					naked++
+				}
+			}
+		default:
+		}
+		r.logger.Info("listener receive term ended; stopped receiving the durable",
+			slog.String("consumer", r.consumer), slog.Int("dropped", len(queued)-naked), slog.Int("naked", naked))
 		select {
 		case <-t.handled:
 			return

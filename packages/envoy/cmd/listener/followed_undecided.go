@@ -43,20 +43,44 @@ func (f *firstReadiness) unreadCopies(interests *store.Registry, sessions *sessi
 type undecidedMessages struct {
 	copies *firstReadiness
 
-	mu      sync.Mutex
-	waiting int
-	unheld  int
-	warned  time.Time
+	mu       sync.Mutex
+	sent     map[uint64]struct{}
+	before   int
+	through  uint64
+	returned map[uint64]struct{}
+	began    time.Time
+	unheld   int
+	warned   time.Time
 }
 
 func newUndecidedMessages(copies *firstReadiness) *undecidedMessages {
-	return &undecidedMessages{copies: copies}
+	return &undecidedMessages{copies: copies, sent: map[uint64]struct{}{}, returned: map[uint64]struct{}{}}
 }
 
-func (u *undecidedMessages) begin(outstanding int) {
+func (u *undecidedMessages) begin(outstanding int, through uint64, now time.Time) {
 	u.mu.Lock()
-	u.waiting = outstanding
-	u.mu.Unlock()
+	defer u.mu.Unlock()
+	clear(u.sent)
+	clear(u.returned)
+	u.before, u.through, u.began = outstanding, through, now
+}
+
+func (u *undecidedMessages) arrive(sequence, delivered uint64, now func() time.Time) {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	delete(u.sent, sequence)
+	if (u.before > 0 || len(u.returned) > 0) && now().Sub(u.began) >= undecidedDelayMax {
+		u.before = 0
+		clear(u.returned)
+	}
+	if u.before == 0 || delivered < 2 || sequence > u.through {
+		return
+	}
+	if _, counted := u.returned[sequence]; counted {
+		return
+	}
+	u.returned[sequence] = struct{}{}
+	u.before--
 }
 
 func (u *undecidedMessages) unread(cfg listenerDeliveryHandlerConfig) error {
@@ -74,12 +98,11 @@ func (u *undecidedMessages) sendBack(cfg listenerDeliveryHandlerConfig, message 
 	}
 	delivered := message.metadata.NumDelivered
 	if delivered >= consumerMaxDeliver {
-		u.leave()
 		cfg.logger.Warn(undecidedLastLine, slog.String("topic", message.msg.Subject), slog.Uint64("stream_seq", message.storedSeq()),
 			slog.String("error", unread.Error()))
 		return false
 	}
-	if delivered == 1 && !u.enter() {
+	if !u.hold(message.storedSeq()) {
 		u.warn(cfg, 1, undecidedWarnEvery)
 		return false
 	}
@@ -96,20 +119,18 @@ func undecidedDelay(delivered uint64) time.Duration {
 	return min(delay, undecidedDelayMax)
 }
 
-func (u *undecidedMessages) enter() bool {
+func (u *undecidedMessages) hold(sequence uint64) bool {
 	u.mu.Lock()
 	defer u.mu.Unlock()
-	if u.waiting >= undecidedWaitingMax {
+	waiting := len(u.sent)
+	if sequence > u.through {
+		waiting += u.before
+	}
+	if waiting >= undecidedWaitingMax {
 		return false
 	}
-	u.waiting++
+	u.sent[sequence] = struct{}{}
 	return true
-}
-
-func (u *undecidedMessages) leave() {
-	u.mu.Lock()
-	u.waiting = max(u.waiting-1, 0)
-	u.mu.Unlock()
 }
 
 func (u *undecidedMessages) warn(cfg listenerDeliveryHandlerConfig, unheld int, every time.Duration) {

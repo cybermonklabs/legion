@@ -90,12 +90,13 @@ func listenerLostWhileCut(t *testing.T, hold *testnats.ReplyHold, client *bus.Cl
 func receivingWithoutALease(t *testing.T, client *bus.Client, consumer string, logs *logtest.Buffer) *durableReceiver {
 	t.Helper()
 	receiver := newDurableReceiver(durableReceiverOptions{
-		client:   client,
-		consumer: consumer,
-		handle:   func(_ context.Context, msg *nats.Msg) { _ = msg.Ack() },
-		refused:  func(err error) { t.Errorf("the receive loop refused the durable %s: %v", consumer, err) },
-		logger:   logging.NewWithWriter("test", logs),
-		timing:   testReceiveTiming(),
+		client:    client,
+		consumer:  consumer,
+		undecided: newUndecidedMessages(&firstReadiness{}),
+		handle:    func(_ context.Context, msg *nats.Msg) { _ = msg.Ack() },
+		refused:   func(err error) { t.Errorf("the receive loop refused the durable %s: %v", consumer, err) },
+		logger:    logging.NewWithWriter("test", logs),
+		timing:    testReceiveTiming(),
 	})
 	receiver.Start(nil)
 	t.Cleanup(func() {

@@ -19,6 +19,7 @@ type leaseFailureBucket struct {
 	failRead  atomic.Bool
 	failTake  atomic.Bool
 	failRenew atomic.Bool
+	older     jetstream.KeyValueEntry
 }
 
 var errLeaseCallBlocked = errors.New("test: the lease call is refused")
@@ -26,6 +27,9 @@ var errLeaseCallBlocked = errors.New("test: the lease call is refused")
 func (k *leaseFailureBucket) Get(ctx context.Context, key string) (jetstream.KeyValueEntry, error) {
 	if k.failRead.Load() {
 		return nil, errLeaseCallBlocked
+	}
+	if k.older != nil {
+		return k.older, nil
 	}
 	return k.KeyValue.Get(ctx, key)
 }
@@ -45,7 +49,7 @@ func (k *leaseFailureBucket) Update(ctx context.Context, key string, value []byt
 }
 
 func TestALeaseNoPodCanUseIsReportedAndAlarmed(t *testing.T) {
-	for _, start := range []string{"absent", "released", "dead holder"} {
+	for _, start := range []string{"absent", "released", "dead holder", "released with an older holder copy"} {
 		t.Run("receive down with "+start, func(t *testing.T) {
 			rig := newReceiverRig(t, testnats.URL(t), "receive-down-box", "disconnected-pod", nil, testReceiveTiming(), productionLeaseConfig())
 			fake := newFakeLeaseClock()
@@ -63,6 +67,7 @@ func TestALeaseNoPodCanUseIsReportedAndAlarmed(t *testing.T) {
 			if code, _ := get(); code != http.StatusOK {
 				t.Fatalf("control: the advancing other holder did not make the pod ready: %d", code)
 			}
+			var stale *leaseFailureBucket
 			switch start {
 			case "absent":
 				if err := rig.lease.bucket().Delete(bus.ListenerLeaseKey("receive-down-box")); err != nil {
@@ -71,10 +76,23 @@ func TestALeaseNoPodCanUseIsReportedAndAlarmed(t *testing.T) {
 			case "released":
 				putLeaseRecord(t, rig.client.Connection().ConnectedUrl(), "receive-down-box",
 					`{"holder":"other","boot":"other","acquisition_id":"other","released":true}`)
+			case "released with an older holder copy":
+				kv := rig.lease.bucket()
+				older, err := kv.WatchHandle().Get(t.Context(), bus.ListenerLeaseKey("receive-down-box"))
+				if err != nil {
+					t.Fatalf("read the older holder's record: %v", err)
+				}
+				stale = &leaseFailureBucket{KeyValue: kv.WatchHandle(), older: older}
+				putLeaseRecord(t, rig.client.Connection().ConnectedUrl(), "receive-down-box",
+					`{"holder":"newer","boot":"newer","acquisition_id":"newer","released":true}`)
 			}
 			up := false
 			setReceiveSignal(rig.lease, func() bool { return up })
 			rig.lease.step()
+			if stale != nil {
+				kv := rig.lease.bucket()
+				rig.lease.kv = bus.NewKeyValue(kv.Legacy(), stale, kv.Streams())
+			}
 			if start == "dead holder" {
 				fake.advance(leaseTTL - time.Nanosecond)
 				rig.lease.step()
@@ -91,7 +109,11 @@ func TestALeaseNoPodCanUseIsReportedAndAlarmed(t *testing.T) {
 			}
 			fake.advance(time.Second)
 			rig.lease.step()
-			if status := rig.lease.Status(); status.Holding || status.Failing != durableTakeoverAlarmAfter || !strings.Contains(status.FailingReason, "receive connection") {
+			wantReason := "receive connection"
+			if stale != nil {
+				wantReason = errLeaseUnproven.Error()
+			}
+			if status := rig.lease.Status(); status.Holding || status.Failing != durableTakeoverAlarmAfter || !strings.Contains(status.FailingReason, wantReason) {
 				t.Fatalf("the unusable receive connection was not reported without a holder: %+v", status)
 			}
 			if got := durableAlarms(rig.logs); got != 1 {
@@ -99,13 +121,16 @@ func TestALeaseNoPodCanUseIsReportedAndAlarmed(t *testing.T) {
 			}
 			if code, body := get(); code != http.StatusOK || body["status"] != "degraded" ||
 				body["receive_failing_ms"] != float64(durableTakeoverAlarmAfter.Milliseconds()) ||
-				!strings.Contains(bodyString(body, "error"), "receive connection") {
+				!strings.Contains(bodyString(body, "error"), wantReason) {
 				t.Fatalf("a ready pod hid the unavailable receive connection: %d %v", code, body)
 			}
 			fake.advance(durableTakeoverAlarmEvery)
 			rig.lease.step()
 			if got := durableAlarms(rig.logs); got != 2 {
 				t.Fatalf("receive-down failure did not repeat its alarm after five minutes: %d", got)
+			}
+			if stale != nil {
+				stale.older = nil
 			}
 			for range 2 {
 				putLeaseRecord(t, rig.client.Connection().ConnectedUrl(), "receive-down-box",

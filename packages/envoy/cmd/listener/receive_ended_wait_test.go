@@ -21,8 +21,18 @@ import (
 
 func TestAnEndedTermsHandlerWaitIsReportedAndAlarmed(t *testing.T) {
 	uri := testnats.URL(t)
-	for _, ending := range []string{"handler finishes", "receiver stops"} {
-		t.Run(ending, func(t *testing.T) {
+	for _, row := range []struct {
+		ending     string
+		alarmAfter time.Duration
+		alarms     int
+		code       int
+		status     string
+	}{
+		{ending: "handler finishes", alarmAfter: 300 * time.Millisecond, alarms: 2, code: http.StatusServiceUnavailable, status: "unhealthy"},
+		{ending: "receiver stops", alarmAfter: 300 * time.Millisecond, alarms: 2, code: http.StatusServiceUnavailable, status: "unhealthy"},
+		{ending: "handler finishes before the alarm", alarmAfter: productionReceiveConfig().alarmAfter, code: http.StatusOK, status: "degraded"},
+	} {
+		t.Run(row.ending, func(t *testing.T) {
 			entered := make(chan struct{})
 			released := make(chan struct{})
 			handlerDone := make(chan struct{})
@@ -32,10 +42,10 @@ func TestAnEndedTermsHandlerWaitIsReportedAndAlarmed(t *testing.T) {
 			var calls atomic.Int32
 			received := make(chan receivedMessage, 64)
 			timing := testReceiveTiming()
-			timing.alarmAfter, timing.alarmEvery = 300*time.Millisecond, 200*time.Millisecond
+			timing.alarmAfter, timing.alarmEvery = row.alarmAfter, 200*time.Millisecond
 			timing.settleCap = 500 * time.Millisecond
 			leaseTiming := testLeaseTiming()
-			rig := newReceiverRig(t, uri, "box-ended-wait-"+strings.ReplaceAll(ending, " ", "-"), "pod-a", func(_ context.Context, msg *natsgo.Msg) {
+			rig := newReceiverRig(t, uri, "box-ended-wait-"+strings.ReplaceAll(row.ending, " ", "-"), "pod-a", func(_ context.Context, msg *natsgo.Msg) {
 				if calls.Add(1) == 1 {
 					defer close(handlerDone)
 					close(entered)
@@ -117,9 +127,9 @@ func TestAnEndedTermsHandlerWaitIsReportedAndAlarmed(t *testing.T) {
 				return strings.Contains(reason, "ended term") && strings.Contains(reason, "handler") && waited > 0
 			})
 			before, _ := body["receive_failing_ms"].(float64)
-			testwait.WithinPolling(t, 5*time.Second, 10*time.Millisecond, "the ended handler wait's ERROR alarm and repeat", func() bool {
+			testwait.WithinPolling(t, 5*time.Second, 10*time.Millisecond, "the ended handler wait to last longer and log each ERROR alarm due", func() bool {
 				assertWaiting()
-				return durableAlarms(rig.logs) >= 2
+				return durableAlarms(rig.logs) >= row.alarms && rig.receiver.report().Failing > time.Duration(before+1)*time.Millisecond
 			})
 			alarms := durableAlarmRecords(rig.logs)
 			for i, alarm := range alarms {
@@ -137,14 +147,14 @@ func TestAnEndedTermsHandlerWaitIsReportedAndAlarmed(t *testing.T) {
 			}
 			code, body = health()
 			after, _ := body["receive_failing_ms"].(float64)
-			if code != http.StatusServiceUnavailable || body["status"] != "unhealthy" || body["role"] != "standby" || after <= before {
-				t.Fatalf("/healthz after the alarm = %d %v, want unhealthy standby and a wait longer than %v ms", code, body, before)
+			if code != row.code || body["status"] != row.status || body["role"] != "standby" || after <= before {
+				t.Fatalf("/healthz during the wait, after %d alarms = %d %v, want %d %s, role standby and a wait longer than %v ms", len(alarms), code, body, row.code, row.status, before)
 			}
 			if status := rig.lease.Status(); !status.Holding || status.Term <= first {
 				t.Fatalf("the alarm gave up the newer lease instead of waiting: %+v", status)
 			}
 
-			if ending == "receiver stops" {
+			if row.ending == "receiver stops" {
 				ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 				defer cancel()
 				rig.receiver.Stop(ctx)

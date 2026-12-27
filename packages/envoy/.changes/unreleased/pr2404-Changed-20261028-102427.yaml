@@ -33,6 +33,8 @@ body: |-
     the other stream to release its subjects. Retry steps use the client's current connection.
     Replaced connections reopen the spent-proof store without clearing the token verifier's
     cache or limits. Store hooks reconcile a connection replaced before their registration.
+    With fixed consumer names, the receiver reads the cutover marker on a replaced connection
+    itself, so a slow or failed reconnect hook does not hold its delivery up.
 
     Registrations through a standby restart or resume the active relay by epoch, and a late
     consumer create republishes its registration. A pod that accepted GitHub deliveries before

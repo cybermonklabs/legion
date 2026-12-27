@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -28,6 +29,22 @@ func (k *firstReleaseFails) Update(ctx context.Context, key string, value []byte
 		return 0, natsgo.ErrTimeout
 	}
 	return k.KeyValue.Update(ctx, key, value, last)
+}
+
+type heldLeaveRelease struct {
+	jetstream.KeyValue
+	first    atomic.Bool
+	released chan leaseRecord
+	proceed  <-chan struct{}
+}
+
+func (k *heldLeaveRelease) Update(ctx context.Context, key string, value []byte, last uint64) (uint64, error) {
+	revision, err := k.KeyValue.Update(ctx, key, value, last)
+	if record, decodeErr := decodeLeaseRecord(value); err == nil && decodeErr == nil && record.Released && k.first.CompareAndSwap(false, true) {
+		k.released <- record
+		<-k.proceed
+	}
+	return revision, err
 }
 
 func TestACompletedDrainClearsSubscriptionEvidenceDespiteAnUnansweredReadOrLateRelease(t *testing.T) {
@@ -153,5 +170,162 @@ func TestAnUnboundReceivableReadMakesARetryWaitForANewOldBuildBinding(t *testing
 	publishDurable(t, rig.client, "after the old build")
 	if got := awaitReceived(t, received, 10*time.Second, "delivery after the old build ends"); got.data != "after the old build" {
 		t.Fatalf("the new build received %q, want the post-binding message", got.data)
+	}
+}
+
+func TestAnEndedTermsAcceptedResubscriptionCannotKeepTheDurableBound(t *testing.T) {
+	for _, ended := range []bool{false, true} {
+		t.Run(fmt.Sprintf("end=%t", ended), func(t *testing.T) {
+			uri := testnats.URL(t)
+			relay := startListenerRelay(t, uri)
+			handle, received := recordingHandler()
+			rig := newReceiverRigVia(t, relay.relayed, uri, "ended-accepted-sub", "pod-a", handle, testReceiveTiming(), patientLeaseTiming())
+			rig.lease.now = clocktest.New(time.Now()).Now
+			rig.lease.Start(t.Context(), nil)
+			waitFor(t, "the pod to hold its lease", rig.lease.Holding)
+			info, err := rig.receiver.prepare(t.Context(), durableRead, nil)
+			if err != nil {
+				t.Fatalf("prepare the first receive term: %v", err)
+			}
+			if err := rig.receiver.begin(t.Context(), info.Config.DeliverSubject, 0, rig.lease.Status().Term, nil); err != nil {
+				t.Fatalf("begin the first receive term: %v", err)
+			}
+			term := rig.term()
+			t.Cleanup(func() {
+				if rig.term() != nil {
+					rig.receiver.end(context.Background())
+				}
+			})
+			rig.receiver.mu.Lock()
+			old := term.sub
+			term.sub = nil
+			rig.receiver.mu.Unlock()
+			if err := old.Unsubscribe(); err != nil {
+				t.Fatalf("remove the first subscription: %v", err)
+			}
+			if err := rig.client.Connection().Flush(); err != nil {
+				t.Fatalf("flush the first unsubscribe: %v", err)
+			}
+			judged := make(chan struct{})
+			relay.pause("PUB $JS.API.CONSUMER.INFO."+bus.Stream+"."+rig.consumer, 2, func() {
+				rig.receiver.leaveDurable(term)
+				if ended {
+					rig.receiver.end(context.Background())
+				}
+				close(judged)
+			})
+			rebound := make(chan error, 1)
+			go func() { rebound <- rig.receiver.resubscribe(t.Context()) }()
+			testwait.Receive(t, "the accepted replacement to meet the term's leave", judged)
+			_ = testwait.Receive(t, "the late resubscription to return", rebound)
+			observer := connectStreamOwner(t, uri)
+			if !testwait.Holds(3*time.Second, 10*time.Millisecond, func() bool {
+				info, err := listenerDurable(t.Context(), observer, rig.consumer)
+				return err == nil && info != nil && !info.PushBound
+			}) {
+				t.Fatal("the ended term left an accepted subscription on the durable")
+			}
+			if !ended {
+				rig.receiver.end(context.Background())
+			}
+			rig.receiver.Start(nil)
+			rig.awaitState(t, receiveActive, 5*time.Second)
+			publishDurable(t, observer, "for the next term")
+			if got := awaitReceived(t, received, 5*time.Second, "the next term to receive without waiting out its own binding"); got.data != "for the next term" {
+				t.Fatalf("the next term received %q", got.data)
+			}
+		})
+	}
+}
+
+func TestAStopThatWinsALeaveKeepsNoEvidenceOfTheOldBuildsBinding(t *testing.T) {
+	uri := testnats.URL(t)
+	handle, _ := recordingHandler()
+	rig := newReceiverRig(t, uri, "stop-and-leave", "pod-a", handle, testReceiveTiming(), patientLeaseTiming())
+	rig.lease.now = clocktest.New(time.Now()).Now
+	rig.lease.Start(t.Context(), nil)
+	waitFor(t, "the pod to hold its lease", rig.lease.Holding)
+	info, err := rig.receiver.prepare(t.Context(), durableRead, nil)
+	if err != nil {
+		t.Fatalf("prepare the receive term: %v", err)
+	}
+	if err := rig.receiver.begin(t.Context(), info.Config.DeliverSubject, 0, rig.lease.Status().Term, nil); err != nil {
+		t.Fatalf("begin the receive term: %v", err)
+	}
+	old := connectReleasedBuild(t, uri, rig.consumer, "")
+	if err := old.finishBind(info.Config.DeliverSubject); err != nil {
+		t.Fatalf("restore the old build's previously looked-up subscription: %v", err)
+	}
+	proceed := make(chan struct{})
+	release := sync.OnceFunc(func() { close(proceed) })
+	defer release()
+	kv := rig.lease.bucket()
+	held := &heldLeaveRelease{KeyValue: kv.WatchHandle(), released: make(chan leaseRecord, 1), proceed: proceed}
+	rig.lease.mu.Lock()
+	rig.lease.kv = bus.NewKeyValue(kv.Legacy(), held, kv.Streams())
+	rig.lease.mu.Unlock()
+	rig.receiver.leaveDurable(rig.term())
+	stopping, cancel := context.WithCancel(context.Background())
+	cancel()
+	ended := make(chan struct{})
+	go func() {
+		rig.receiver.end(stopping)
+		close(ended)
+	}()
+	record := testwait.Receive(t, "the stop to publish its release before draining", held.released)
+	handleNext, received := recordingHandler()
+	next := startReceiverRigOnHeldLeaseClock(t, uri, "stop-and-leave", "pod-next", handleNext, testReceiveTiming(), patientLeaseTiming())
+	waitFor(t, "the next holder to judge the old build's binding", func() bool {
+		state := next.receiver.report().State
+		return state == receiveActive || state == receiveAwaitingBinding
+	})
+	requireEachHandledOnceBy(t, "old", old.handled, received, publishNumbered(t, old.client, "after the stop and leave"))
+	if record.Subscribed || record.StaleBinding || !record.Unsettled {
+		t.Errorf("the release let the next holder receive beside the old build: %+v", record.leaseFields)
+	}
+	release()
+	testwait.Receive(t, "the stopped term to finish draining", ended)
+}
+
+func TestAnOrdinaryClaimFailureUsesTheWholeTakeoverAlarmClock(t *testing.T) {
+	uri := testnats.URL(t)
+	const machineID = "claim-after-binding"
+	old := startReleasedBuild(t, uri, bus.ListenerDurable(machineID), "")
+	relay := startListenerRelay(t, uri)
+	timing := testReceiveTiming()
+	timing.alarmAfter = 4 * time.Second
+	handle, received := recordingHandler()
+	rig := newReceiverRigVia(t, relay.relayed, uri, machineID, "pod-next", handle, timing, patientLeaseTiming())
+	rig.lease.now = clocktest.New(time.Now()).Now
+	failed := newPausedLine(t, rig.logs, `"msg":"durable subscribe failed; retrying"`)
+	rig.receiver.logger = logging.NewWithWriter(machineID, failed)
+	rig.lease.Start(t.Context(), nil)
+	rig.receiver.Start(nil)
+	rig.awaitState(t, receiveAwaitingBinding, 5*time.Second)
+	noneReceived(t, received, 2500*time.Millisecond, "the pod waiting out the old build")
+	if alarms := durableAlarms(rig.logs); alarms != 0 {
+		t.Fatalf("the binding wait already alarmed %d times before the claim", alarms)
+	}
+	relay.arm("PUB $JS.API.CONSUMER.CREATE."+bus.Stream+"."+rig.consumer, 1)
+	if err := old.binding.Unsubscribe(); err != nil {
+		t.Fatalf("end the old build's binding: %v", err)
+	}
+	if err := old.client.Connection().Flush(); err != nil {
+		t.Fatalf("flush the old build's unsubscribe: %v", err)
+	}
+	testwait.Receive(t, "the claim update to go unanswered", relay.swallowed)
+	testwait.Receive(t, "the ordinary claim failure to be logged", failed.reached)
+	firstError := time.Now()
+	failed.letGo()
+	testwait.WithinPolling(t, time.Second, 10*time.Millisecond, "the ordinary error to alarm from the takeover's original start", func() bool {
+		return durableAlarms(rig.logs) == 1
+	})
+	if time.Since(firstError) >= timing.alarmAfter {
+		t.Fatal("the claim failure started another complete alarm interval")
+	}
+	records := durableAlarmRecords(rig.logs)
+	last := records[len(records)-1]
+	if reason, _ := last["reason"].(string); !strings.Contains(reason, "subscribe") {
+		t.Fatalf("the overdue takeover alarm lost the ordinary claim error: %v", last)
 	}
 }

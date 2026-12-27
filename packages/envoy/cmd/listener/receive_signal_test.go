@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -14,6 +15,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -174,19 +176,37 @@ func awaitHeldLock(t *testing.T, complaint string, read func()) {
 
 func TestAReplacedConnectionBehindAFailingHookStillDelivers(t *testing.T) {
 	for _, row := range []struct {
-		name, machineID string
-		state           receiveState
+		name, machineID  string
+		state            receiveState
+		hooksSucceed     bool
+		markerUnreadable bool
 	}{
 		{name: "during a term that receives", machineID: "box-replaced-receiving", state: receiveActive},
 		{name: "with no term", machineID: "box-replaced-no-term", state: receiveStandby},
 		{name: "during a term that waits out an old build's binding", machineID: "box-replaced-waiting", state: receiveAwaitingBinding},
+		{name: "during a term, ahead of hooks that succeed", machineID: "box-replaced-ahead", state: receiveActive, hooksSucceed: true},
+		{name: "during a term, over a marker that cannot be read at first", machineID: "box-replaced-unreadable", state: receiveActive, markerUnreadable: true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			uri := testnats.URL(t)
+			admin := testnats.Connect(t, uri)
+			t.Cleanup(admin.Close)
+			if _, err := consumernames.CreateSessionBucket(testwait.Context(t), admin, bus.ConnRequester{Conn: admin}, 1, consumernames.StoreState{Boundary: 1}); err != nil {
+				t.Fatalf("create the selection bucket: %v", err)
+			}
 			handle, received := recordingHandler()
 			leaseTiming := patientLeaseTiming()
 			leaseTiming.receiveLost = leaseReceiveLost
 			rig := newReceiverRig(t, uri, row.machineID, "pod-a", handle, testReceiveTiming(), leaseTiming)
+			gated := []gatedConnection{{name: "durable", connection: rig.client}}
+			if err := guardFixedNaming(testwait.Context(t), false, gated, rig.receiver.logger, fixedNamingRetry, func(err error) {
+				t.Errorf("the reconnect stopped the listener: %v", err)
+			}); err != nil {
+				t.Fatalf("gate the durable's connection on the marker, as the start does: %v", err)
+			}
+			if err := rig.client.MarkerUnread(); err != nil {
+				t.Fatalf("the marker gate before the replacement = %v, want it open", err)
+			}
 			endOldBinding := func() {}
 			if row.state == receiveAwaitingBinding {
 				old, _ := durableHeldElsewhere(t, uri, rig.consumer)
@@ -198,15 +218,28 @@ func TestAReplacedConnectionBehindAFailingHookStillDelivers(t *testing.T) {
 			rig.receiver.Start(nil)
 			rig.awaitState(t, row.state, 10*time.Second)
 			before := rig.lease.Status()
+			var markerReads *atomic.Int32
+			restoreMarker := func() {}
+			if row.markerUnreadable {
+				markerReads, restoreMarker = makeMarkerUnreadable(t, admin)
+			}
 
 			errHook := errors.New("rewatch interest cache: nats: no responders available for request")
 			closed := rig.client.ConnectedConn()
-			var failures atomic.Int32
+			var runs atomic.Int32
+			held := make(chan struct{})
+			releaseHooks := sync.OnceFunc(func() { close(held) })
+			defer releaseHooks()
 			rig.hookBeforeTheReceivers(func(conn *natsgo.Conn) error {
-				if conn != closed {
-					failures.Add(1)
+				if conn == closed {
+					return errHook
 				}
-				return errHook
+				runs.Add(1)
+				if !row.hooksSucceed {
+					return errHook
+				}
+				<-held
+				return nil
 			})
 			resumeRepair := func() {}
 			if row.state == receiveActive {
@@ -215,7 +248,7 @@ func TestAReplacedConnectionBehindAFailingHookStillDelivers(t *testing.T) {
 				defer resumeRepair()
 			}
 			closed.Close()
-			waitFor(t, "the earlier hook to fail on the replacement connection", func() bool { return failures.Load() > 0 })
+			waitFor(t, "the earlier hook to run on the replacement connection", func() bool { return runs.Load() > 0 })
 			replacement := rig.client.ConnectedConn()
 			if replacement == nil || replacement == closed {
 				t.Fatalf("the client reads connected on %p after its connection %p closed, want a replacement", replacement, closed)
@@ -228,6 +261,13 @@ func TestAReplacedConnectionBehindAFailingHookStillDelivers(t *testing.T) {
 					t.Fatal("the receive signal reads up while the term's subscription is on the connection the client replaced")
 				}
 				resumeRepair()
+				if row.markerUnreadable {
+					waitFor(t, "the receive loop to go on reading a marker that it cannot use", func() bool { return markerReads.Load() >= 3 })
+					if rig.receiver.report().SubscriptionValid {
+						t.Fatal("the receive loop subscribed on the replacement connection over a marker that it could not read")
+					}
+					restoreMarker()
+				}
 			case receiveStandby:
 				rig.lease.Start(context.Background(), rig.receiver.receiveUp)
 			case receiveAwaitingBinding:
@@ -248,16 +288,56 @@ func TestAReplacedConnectionBehindAFailingHookStillDelivers(t *testing.T) {
 			if got := awaitReceived(t, received, 10*time.Second, "the pod on its replacement connection"); got.data != "after the replacement" {
 				t.Fatalf("the pod received %q, want the message published after the replacement", got.data)
 			}
+			if row.hooksSucceed {
+				releaseHooks()
+				waitFor(t, "every reconnect hook to succeed after the delivery", func() bool {
+					stall, err := rig.client.HookStall()
+					return stall == 0 && err == nil
+				})
+			}
 			if status := rig.lease.Status(); !status.Holding || before.Holding && status.Term != before.Term {
 				t.Fatalf("the lease after the delivery = %+v, want it held, in the term from before the replacement if there was one (%+v)", status, before)
 			}
 
-			failed := failures.Load()
-			waitFor(t, "the earlier hook to fail again after the delivery", func() bool { return failures.Load() > failed })
+			if row.hooksSucceed {
+				return
+			}
+			failed := runs.Load()
+			waitFor(t, "the earlier hook to fail again after the delivery", func() bool { return runs.Load() > failed })
 			if _, err := rig.client.HookStall(); !errors.Is(err, errHook) {
 				t.Fatalf("the client's last hook failure = %v, want the earlier hook's", err)
 			}
 		})
+	}
+}
+
+func makeMarkerUnreadable(t *testing.T, conn *natsgo.Conn) (reads *atomic.Int32, restore func()) {
+	t.Helper()
+	js, err := conn.JetStream(testnats.MaxWait(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	kv, err := js.KeyValue(consumernames.SessionBucket)
+	if err != nil {
+		t.Fatalf("open the selection bucket: %v", err)
+	}
+	marker, err := kv.Get(consumernames.SentinelKey)
+	if err != nil {
+		t.Fatalf("read the marker before it becomes unreadable: %v", err)
+	}
+	storeStreamInfoOverTheSentinel(t, conn)
+	reads = &atomic.Int32{}
+	if _, err := conn.Subscribe("$JS.API.STREAM.MSG.GET.KV_"+consumernames.SessionBucket, func(*natsgo.Msg) { reads.Add(1) }); err != nil {
+		t.Fatalf("observe the reads of the marker: %v", err)
+	}
+	if err := conn.FlushWithContext(testnats.Context(t)); err != nil {
+		t.Fatalf("flush the observer of the marker's reads: %v", err)
+	}
+	return reads, func() {
+		t.Helper()
+		if _, err := kv.Put(consumernames.SentinelKey, marker.Value()); err != nil {
+			t.Fatalf("make the marker readable again: %v", err)
+		}
 	}
 }
 
@@ -272,7 +352,9 @@ func TestARefusedResubscriptionKeepsTheLeaseUntilTheGrantReturns(t *testing.T) {
 	handle, received := recordingHandler()
 	leaseTiming := patientLeaseTiming()
 	leaseTiming.receiveLost = leaseReceiveLost
-	rig := newReceiverRigAs(t, server.URL(), server.URL(), seed, "box-refused-rebind", "pod-a", handle, testReceiveTiming(), leaseTiming)
+	timing := testReceiveTiming()
+	timing.alarmAfter = 300 * time.Millisecond
+	rig := newReceiverRigAs(t, server.URL(), server.URL(), seed, "box-refused-rebind", "pod-a", handle, timing, leaseTiming)
 	config := natsgo.ConsumerConfig{Durable: rig.consumer, DeliverSubject: subject}
 	applyListenerConsumerPolicy(&config)
 	if _, err := rig.client.JS().AddConsumer(bus.Stream, &config); err != nil {
@@ -300,11 +382,26 @@ func TestARefusedResubscriptionKeepsTheLeaseUntilTheGrantReturns(t *testing.T) {
 	})
 	var code int
 	var body map[string]any
-	if !testwait.Holds(10*time.Second, testwait.Poll, func() bool {
+	failing := func() float64 {
+		ms, _ := body["receive_failing_ms"].(float64)
+		return ms
+	}
+	refusalReported := func() bool {
 		code, body = get()
-		return code == http.StatusServiceUnavailable && strings.Contains(fmt.Sprint(body["error"]), "subscri")
-	}) {
-		t.Fatalf("/healthz while the resubscription is refused = %d %v, want 503 for the subscription", code, body)
+		return code == http.StatusServiceUnavailable && body["status"] == listenerwire.HealthUnhealthy && body["role"] == listenerwire.RoleActive &&
+			strings.Contains(fmt.Sprint(body["error"]), bus.ErrSubscriptionRefused.Error()) && failing() > 0
+	}
+	if !testwait.Holds(10*time.Second, testwait.Poll, refusalReported) {
+		t.Fatalf("/healthz while the resubscription is refused = %d %v, want 503 unhealthy, role active, with the refusal and how long it has lasted", code, body)
+	}
+	testwait.WithinPolling(t, 10*time.Second, testwait.Poll, "the refused resubscription to reach the delivery alarm", func() bool { return durableAlarms(rig.logs) > 0 })
+	alarm := durableAlarmRecords(rig.logs)[0]
+	waited, _ := alarm["waited_ms"].(float64)
+	if waited < float64(timing.alarmAfter.Milliseconds()) || alarm["consumer"] != rig.consumer || !strings.Contains(fmt.Sprint(alarm["reason"]), bus.ErrSubscriptionRefused.Error()) {
+		t.Fatalf("the refused resubscription's alarm = %v, want the refusal of %s at or after %s", alarm, rig.consumer, timing.alarmAfter)
+	}
+	if !testwait.Holds(10*time.Second, testwait.Poll, func() bool { return refusalReported() && failing() >= waited }) {
+		t.Fatalf("/healthz after the alarm = %d %v, want the refusal still reported, for at least the alarm's %v ms", code, body, waited)
 	}
 	var status leaseStatus
 	if testwait.Holds(leaseTiming.receiveLost+2*leaseTiming.renewEvery, testwait.Poll, func() bool {
@@ -314,12 +411,83 @@ func TestARefusedResubscriptionKeepsTheLeaseUntilTheGrantReturns(t *testing.T) {
 		t.Fatalf("the refused resubscription cost the pod its lease: %+v, want term %d held", status, before.Term)
 	}
 
+	monitorClock := clocktest.New(time.Now())
+	monitorStart := monitorClock.Now()
+	monitorCtx, stopMonitor := context.WithCancel(context.Background())
+	monitorDone := make(chan struct{})
+	monitorResults := make(chan error, 1)
+	terminated := make(chan struct{}, 1)
+	go func() {
+		defer close(monitorDone)
+		runSelfHealthMonitor(monitorCtx, monitorClock, rig.receiver.logger,
+			func() error {
+				err := rig.receiver.probe(monitorCtx)
+				monitorResults <- err
+				return err
+			},
+			func(error) bool { return true },
+			func() bool { return true },
+			func() error { return rig.receiver.resubscribe(monitorCtx) },
+			func() { terminated <- struct{}{} },
+			30*time.Second, 3)
+	}()
+	defer func() {
+		stopMonitor()
+		testwait.Receive(t, "the refusal monitor to stop", monitorDone)
+	}()
+	for tick := 1; tick <= 4; tick++ {
+		due := monitorStart.Add(time.Duration(tick) * 30 * time.Second)
+		testwait.Until(t, "the refusal monitor to await its next check without restarting", func() (string, bool) {
+			select {
+			case <-terminated:
+				t.Fatal("the self-health monitor restarted the pod while its subscription grant was refused")
+			default:
+			}
+			return fmt.Sprint(monitorClock.Armed()), slices.Contains(monitorClock.Armed(), due)
+		})
+		monitorClock.Set(due)
+		testwait.Receive(t, "the monitor to probe the refused subscription", monitorResults)
+	}
+	select {
+	case <-terminated:
+		t.Fatal("the self-health monitor restarted the pod after its refused-subscription checks")
+	default:
+	}
+	stopMonitor()
+	testwait.Receive(t, "the refusal monitor to return before the grant is restored", monitorDone)
+
+	rig.receiver.mu.Lock()
+	failingSince := rig.receiver.failingSince
+	rig.receiver.mu.Unlock()
+	readSubject := "$JS.API.CONSUMER.INFO." + bus.Stream + "." + rig.consumer
+	different := allowed
+	different.Grant.Publish.Deny = []string{readSubject}
+	server.Regrant(t, different)
+	testwait.WithinPolling(t, 5*time.Second, testwait.Poll, "the retry to report a different failure after the subscription refusal", func() bool {
+		return len(linesIn(rig.logs.String(), "durable resubscribe failed; retrying", nil)) > 0 ||
+			len(linesIn(rig.logs.String(), "durable resubscribe failed; the self-health monitor retries it", nil)) > 0
+	})
+	rig.receiver.mu.Lock()
+	since, reason, stillRefused := rig.receiver.failingSince, rig.receiver.failingReason, rig.receiver.failingRefused
+	rig.receiver.mu.Unlock()
+	if !since.Equal(failingSince) || !stillRefused || !strings.Contains(reason, "read the durable consumer") || !strings.Contains(reason, bus.ErrPublishDenied.Error()) {
+		t.Fatalf("the denied read lost its timing or refusal classification: since=%s want=%s refused=%t reason=%q",
+			since, failingSince, stillRefused, reason)
+	}
+
 	server.Regrant(t, allowed)
 	publishDurable(t, rig.client, "after the grant returned")
-	if got := awaitReceived(t, received, listenerWaitBound(t), "the pod whose grant returned"); got.data != "after the grant returned" {
+	if got := awaitReceived(t, received, 5*time.Second, "the retry to deliver without a self-health monitor tick"); got.data != "after the grant returned" {
 		t.Fatalf("the pod received %q, want the message published after the grant returned", got.data)
 	}
 	if status := rig.lease.Status(); !status.Holding || status.Term != before.Term {
 		t.Fatalf("the lease after the grant returned = %+v, want term %d held", status, before.Term)
+	}
+	if !testwait.Holds(10*time.Second, testwait.Poll, func() bool {
+		code, body = get()
+		return code == http.StatusOK && body["status"] == listenerwire.HealthHealthy && body["role"] == listenerwire.RoleActive &&
+			body["error"] == nil && body["receive_failing_ms"] == nil
+	}) {
+		t.Fatalf("/healthz after the grant returned = %d %v, want 200 healthy, role active and no refusal", code, body)
 	}
 }

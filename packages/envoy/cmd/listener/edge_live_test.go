@@ -346,6 +346,71 @@ func TestTheEdgeStartsAndServesUnderItsRenderedGrant(t *testing.T) {
 		}
 		requireLiveAndStarting(t, edge, "its grant refused the inbox prefix")
 	})
+	t.Run("moves the durable an old build left", func(t *testing.T) {
+		rig := newEdgeLiveRig(t, edgeLiveGrant(t))
+		js, err := rig.connect(t, "shared").JetStream(testnats.MaxWait(t))
+		if err != nil {
+			t.Fatalf("open JetStream as the shared listener's user: %v", err)
+		}
+		consumer := bus.ListenerDurable(edgeLiveMachine)
+		old := releasedPolicy(natsgo.ConsumerConfig{
+			Durable: consumer, DeliverSubject: natsgrant.EdgeInboxPrefix(edgeLiveMachine) + ".old-build", DeliverPolicy: natsgo.DeliverNewPolicy,
+		})
+		left, err := js.AddConsumer(bus.Stream, &old)
+		if err != nil {
+			t.Fatalf("leave %s unbound under the old build's policy: %v", consumer, err)
+		}
+		stored, err := js.Publish("notifications.team.example", []byte(`{}`))
+		if err != nil {
+			t.Fatalf("store a message while nothing receives %s: %v", consumer, err)
+		}
+
+		edge := rig.startEdge(t)
+		await := func(what string, held func(*natsgo.ConsumerInfo) bool) *natsgo.ConsumerInfo {
+			t.Helper()
+			var info *natsgo.ConsumerInfo
+			testwait.Until(t, what, func() (string, bool) {
+				var err error
+				if info, err = js.ConsumerInfo(bus.Stream, consumer); err != nil {
+					return err.Error(), false
+				}
+				return fmt.Sprintf("%s delivers to %s, push-bound %t, %d delivered, acknowledged through %d, %d pending; the edge's last line was %q",
+					consumer, info.Config.DeliverSubject, info.PushBound, info.Delivered.Consumer, info.AckFloor.Stream, info.NumPending, lastOutputLine(edge.Output.String())), held(info)
+			})
+			return info
+		}
+		moved := await("the edge to move its durable and acknowledge the message stored before it started", func(info *natsgo.ConsumerInfo) bool {
+			return info.PushBound && info.Config.DeliverSubject != old.DeliverSubject && info.AckFloor.Stream == stored.Sequence
+		})
+		if moved.Config.FilterSubject != consumerFilterAll || moved.Config.AckWait != consumerAckWait {
+			t.Fatalf("the moved durable filters %q %v with an ack wait of %s, want this build's policy",
+				moved.Config.FilterSubject, moved.Config.FilterSubjects, moved.Config.AckWait)
+		}
+
+		edge.waitHealthy(t)
+		frames, err := rig.connect(t, "observer").SubscribeSync(bus.DeliverSubject(edgeLiveSession))
+		if err != nil {
+			t.Fatalf("the observer reads the relay subject: %v", err)
+		}
+		rig.register(t, edge)
+		const message = "example message after the move"
+		rig.mustCall(t, edge, http.MethodPost, "/v1/messages/send", `{"target_session":"`+edgeLiveSession+`","source_session":"`+edgeLiveSession+`","message":"`+message+`"}`)
+		if envelope, ok := nextRelayFrame(t, frames, 15*time.Second); !ok || envelope.PayloadSummary != message {
+			t.Fatalf("the edge session was relayed %q (%t) within 15s, want %q:\n%s", envelope.PayloadSummary, ok, message, edge.Output.String())
+		}
+		if envelope, ok := nextRelayFrame(t, frames, time.Second); ok {
+			t.Fatalf("the edge session was relayed a second frame, %q, after its one message", envelope.PayloadSummary)
+		}
+		settled := await("the edge to acknowledge every stored message", func(info *natsgo.ConsumerInfo) bool {
+			return info.AckFloor.Stream > stored.Sequence && info.NumAckPending == 0 && info.NumPending == 0
+		})
+		if delivered, want := settled.Delivered.Consumer, settled.Delivered.Stream-left.Delivered.Stream; delivered != want {
+			t.Fatalf("the durable made %d deliveries of %d stored messages, want each delivered once", delivered, want)
+		}
+		if settled.Config.DeliverSubject != moved.Config.DeliverSubject {
+			t.Fatalf("the durable moved again, from %s to %s", moved.Config.DeliverSubject, settled.Config.DeliverSubject)
+		}
+	})
 }
 
 func edgeRoleEnvelope(topic, summary string) contracts.Envelope {

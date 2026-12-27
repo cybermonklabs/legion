@@ -2,7 +2,9 @@ package main
 
 import (
 	"context"
+	"strings"
 	"testing"
+	"time"
 
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
@@ -57,7 +59,7 @@ func TestAMissingCopyCannotReleaseAnUnansweredRenewalWhosePredecessorAgedOutOfHi
 
 func TestAStandbyReadingAnOlderCopyAfterAReleaseKeepsPollingWithoutAClaim(t *testing.T) {
 	r := newLeaseAnswerRig(t)
-	r.store.put(leaseFields{Holder: "other", Boot: "other", AcquisitionID: "other"})
+	r.store.put(leaseFields{Holder: "other", Boot: "other", AcquisitionID: "other", Subscribed: true})
 	older := r.store.latest()
 	r.step(r.a)
 	r.store.put(leaseFields{Holder: "newer", Boot: "newer", AcquisitionID: "newer"})
@@ -65,14 +67,42 @@ func TestAStandbyReadingAnOlderCopyAfterAReleaseKeepsPollingWithoutAClaim(t *tes
 	if r.a.claim != nil {
 		t.Fatal("control: the standby unexpectedly has a claim")
 	}
+	writes := 0
 	r.a.link.fault = func(call leaseAnswerCall, through func() leaseAnswer) leaseAnswer {
 		if !call.write {
 			return leaseAnswer{entry: older}
 		}
+		writes++
 		return through()
 	}
 	r.step(r.a)
-	if r.a.Holding() {
-		t.Fatal("a standby acquired a lagging older record")
+	if status := r.a.Status(); status.ActiveInstance != "newer" {
+		t.Fatalf("an older copy replaced the current holder's sighting: %+v", status)
+	}
+	r.advance(leaseTTL - time.Nanosecond)
+	r.step(r.a)
+	if status := r.a.Status(); status.FailingReason != "" {
+		t.Fatalf("the older copy was reported unavailable before a TTL without a current read: %+v", status)
+	}
+	r.advance(time.Nanosecond)
+	r.step(r.a)
+	if status := r.a.Status(); !strings.Contains(status.FailingReason, "read lease") || !strings.Contains(status.FailingReason, errLeaseUnproven.Error()) {
+		t.Fatalf("a copy that stayed behind for a TTL did not report a lease read failure: %+v", status)
+	}
+	r.advance(leaseTTL)
+	r.step(r.a)
+	if status := r.a.Status(); status.Holding || status.Failing != leaseTTL || !strings.Contains(status.FailingReason, errLeaseUnproven.Error()) {
+		t.Fatalf("a copy that stayed behind for two TTLs did not retain its read failure without acquiring: %+v", status)
+	}
+	if writes != 0 {
+		t.Fatalf("a standby wrote %d times while every read was behind its last known revision", writes)
+	}
+	r.a.link.fault = nil
+	r.store.entries = nil
+	r.step(r.a)
+	r.advance(leaseTTL)
+	r.step(r.a)
+	if status := r.a.Status(); !status.Holding || status.StaleBinding || !status.Settle {
+		t.Fatalf("taking the later absent record imported the older copy's binding evidence: %+v", status)
 	}
 }

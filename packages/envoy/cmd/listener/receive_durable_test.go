@@ -62,12 +62,13 @@ func TestAPodThatCannotPrepareItsDurableAloneTriesAgain(t *testing.T) {
 		logs := &cmdtest.LockedBuffer{}
 		handle, _ := recordingHandler()
 		receiver := newDurableReceiver(durableReceiverOptions{
-			client:   client,
-			consumer: bus.ListenerDurable("box-stuck-unleased"),
-			handle:   handle,
-			refused:  func(err error) { t.Errorf("refused the durable: %v", err) },
-			logger:   logging.NewWithWriter("box-stuck-unleased", logs),
-			timing:   timing,
+			client:    client,
+			consumer:  bus.ListenerDurable("box-stuck-unleased"),
+			undecided: newUndecidedMessages(&firstReadiness{}),
+			handle:    handle,
+			refused:   func(err error) { t.Errorf("refused the durable: %v", err) },
+			logger:    logging.NewWithWriter("box-stuck-unleased", logs),
+			timing:    timing,
 		})
 		receiver.Start(nil)
 		t.Cleanup(func() {
@@ -346,8 +347,11 @@ func TestALapsedHolderDoesNotAnswerHealthy(t *testing.T) {
 	const machineID = "box-lapsed-health"
 	handle, _ := recordingHandler()
 	leaseLink := startListenerRelay(t, uri)
-	active := newReceiverRigVia(t, uri, leaseLink.relayed, machineID, "pod-a", handle, testReceiveTiming(), testLeaseTiming())
-	active.lease.Start(context.Background(), nil)
+	leaseTiming := patientLeaseTiming()
+	active := newReceiverRigVia(t, uri, leaseLink.relayed, machineID, "pod-a", handle, testReceiveTiming(), leaseTiming)
+	leaseClock := clocktest.New(time.Now())
+	active.lease.now = leaseClock.Now
+	active.lease.step()
 	active.receiver.Start(nil)
 	active.awaitState(t, receiveActive, 10*time.Second)
 	get := healthzFor(t, active.client, active.receiver)
@@ -355,12 +359,26 @@ func TestALapsedHolderDoesNotAnswerHealthy(t *testing.T) {
 		t.Fatalf("the holder's /healthz = %d %v, want 200 healthy, role active", code, body)
 	}
 
+	active.receiver.mu.Lock()
+	lapsed := active.receiver.term
+	active.receiver.mu.Unlock()
+	leaseClock.Advance(leaseTiming.ttl - leaseTiming.margin)
+	testwait.Receive(t, "the lapsed holder's term to end", lapsed.stopped)
+	if status := active.lease.Status(); status.Holding || status.ActiveInstance != "pod-a" || status.FailingReason != "" {
+		t.Fatalf("control: the lapsed holder's lease = %+v, want it not held, its own record current and no failure reported", status)
+	}
+	if code, body := get(); code != http.StatusOK || body["status"] != "degraded" || body["role"] != "standby" || body["active_instance"] != "pod-a" {
+		t.Fatalf("/healthz while the current record names the pod whose lease lapsed = %d %v, want 200 degraded, role standby, active_instance pod-a", code, body)
+	}
+
 	thaw := leaseLink.freeze()
 	t.Cleanup(thaw)
+	active.lease.Start(context.Background(), nil)
 	testwait.WithinPolling(t, 30*time.Second, 50*time.Millisecond, "pod-a's lease to lapse, ending its term", func() bool {
 		return strings.Contains(active.logs.String(), "listener lease lapsed")
 	})
 	active.awaitState(t, receiveStandby, 10*time.Second)
+	leaseClock.Advance(leaseTiming.margin)
 	testwait.Eventually(t, "the lapsed holder's record to stop counting as current", func() bool {
 		return active.lease.Status().ActiveInstance == ""
 	})

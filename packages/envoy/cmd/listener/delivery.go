@@ -208,14 +208,15 @@ func jetStreamDeliveryHandler(cfg listenerDeliveryHandlerConfig) durableHandler 
 	}
 	handler := listenerDeliveryHandler(cfg)
 	return func(ctx context.Context, msg *nats.Msg) {
-		if isLegionHandoffSubject(msg.Subject) {
-			_ = msg.Ack()
-			return
-		}
 		message := deliveryMessage{data: msg.Data, mode: durableDelivery, msg: msg, ctx: ctx}
 		if metadata, err := msg.Metadata(); err == nil {
 			message.metadata = metadata
+			cfg.undecided.arrive(metadata.Sequence.Stream, metadata.NumDelivered, cfg.now)
 			message.heldForConsumer = cfg.deferredUnplaceable.release(metadata.Sequence.Stream)
+		}
+		if isLegionHandoffSubject(msg.Subject) {
+			_ = msg.Ack()
+			return
 		}
 		verdict, skipped := durableNeedsDelivery(cfg, msg.Subject, message.storedSeq(), message.heldForConsumer)
 		if verdict == durableUndecided {

@@ -403,7 +403,7 @@ func (s *mpNATSSession) receive(msg *natsgo.Msg) {
 		s.reply(msg, bus.RelayReplyDone)
 		taken := time.Now()
 		s.took(sessionID, event, taken)
-		s.journal.receipt(mpReceipt{session: sessionID, event: event, at: taken, answer: mpFrameTaken})
+		s.journal.receipt(mpReceipt{session: sessionID, event: event, at: taken, answer: mpFrameTaken, relay: relay})
 	}
 	if nth == 1 {
 		close(split.first)
@@ -917,6 +917,7 @@ type mpReceipt struct {
 	event   string
 	at      time.Time
 	answer  string
+	relay   string
 }
 
 type mpJournal struct {

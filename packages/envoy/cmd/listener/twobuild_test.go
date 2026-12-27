@@ -4,15 +4,20 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"io"
 	"maps"
 	"net/http"
 	"os"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
+
+	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cmdtest"
@@ -300,50 +305,55 @@ func TestTwoBuildsTheFirstRollFromTheReleasedBuildSkipsOrDoublesNoMessage(t *tes
 		t.Skip("ENVOY_LISTENER_OLD_BINARY names no listener built from the commit production's dispatch-listener image was built from")
 	}
 	plain := cmdtest.Build(t, "envoy-listener")
-	uri := mpNATS(t)
-	serving := mpStartNATSSessions(t, uri)
-	targets := tbTargets()
-	oldA := mpStartPod(t, old, uri, "pod-old")
-	mpWaitActive(t, oldA, 30*time.Second)
-	tbRegister(t, oldA, serving, targets)
-	publisher := mpConnectPublisher(t, uri)
-	stop := publisher.everyOn(tbEvery, targets...)
-	tbObserveTraffic(t, publisher, serving, targets, 3*time.Second, "pod-old active", oldA.active, nil)
+	t.Run("first roll", func(t *testing.T) {
+		uri := mpNATS(t)
+		serving := mpStartNATSSessions(t, uri)
+		targets := tbTargets()
+		oldA := mpStartPod(t, old, uri, "pod-old")
+		mpWaitActive(t, oldA, 30*time.Second)
+		tbRegister(t, oldA, serving, targets)
+		publisher := mpConnectPublisher(t, uri)
+		stop := publisher.everyOn(tbEvery, targets...)
+		tbObserveTraffic(t, publisher, serving, targets, 3*time.Second, "pod-old active", oldA.active, nil)
 
-	newB := mpStartPod(t, plain, uri, "pod-new")
-	var code int
-	var health listenerwire.Health
-	waiting := false
-	awaitingBinding := func() bool {
-		code, health = newB.health()
-		return code == http.StatusOK && health.Role == listenerwire.RoleStandby && health.Receive == receiveAwaitingBinding.String()
-	}
-	mpEventually(t, 30*time.Second, newB.instance+" to wait on "+oldA.instance+"'s binding of the durable, or to be active", func() bool {
-		waiting = awaitingBinding()
-		return waiting || (code == http.StatusOK && health.Role == listenerwire.RoleActive)
+		newB := mpStartPod(t, plain, uri, "pod-new")
+		var code int
+		var health listenerwire.Health
+		waiting := false
+		awaitingBinding := func() bool {
+			code, health = newB.health()
+			return code == http.StatusOK && health.Role == listenerwire.RoleStandby && health.Receive == receiveAwaitingBinding.String()
+		}
+		mpEventually(t, 30*time.Second, newB.instance+" to wait on "+oldA.instance+"'s binding of the durable, or to be active", func() bool {
+			waiting = awaitingBinding()
+			return waiting || (code == http.StatusOK && health.Role == listenerwire.RoleActive)
+		})
+		t.Logf("%s with %s running: /healthz %d, status %v, role %v, receive %v",
+			newB.instance, oldA.instance, code, health.Status, health.Role, health.Receive)
+		if !waiting {
+			t.Fatalf("%s answered /healthz %d, status %v, role %v, receive %v with %s running; want 200, role standby, receive %q: it did not wait on the old build's binding of the durable",
+				newB.instance, code, health.Status, health.Role, health.Receive, oldA.instance, receiveAwaitingBinding.String())
+		}
+		tbObserveTraffic(t, publisher, serving, targets, 5*time.Second, "pod-old active and pod-new waiting on its durable binding", func() bool {
+			return oldA.active() && awaitingBinding()
+		}, nil)
+
+		stopped := tbTerminate(t, publisher, serving, oldA)
+		left := 60*time.Second - time.Since(stopped.signalled)
+		if left <= 0 {
+			t.Fatalf("%s did not take over within 60 s of %s's SIGTERM: the wait for its hand-back lines or its exit took them all", newB.instance, oldA.instance)
+		}
+		mpWaitActive(t, newB, left)
+		t.Logf("%s took over %s after %s's SIGTERM", newB.instance, time.Since(stopped.signalled).Round(time.Millisecond), oldA.instance)
+		stopped.waitExit(t)
+		tbObserveTraffic(t, publisher, serving, targets, 3*time.Second, "pod-new active", newB.active, nil)
+		stop()
+
+		tbRequireEachOnce(t, publisher, serving)
 	})
-	t.Logf("%s with %s running: /healthz %d, status %v, role %v, receive %v",
-		newB.instance, oldA.instance, code, health.Status, health.Role, health.Receive)
-	if !waiting {
-		t.Fatalf("%s answered /healthz %d, status %v, role %v, receive %v with %s running; want 200, role standby, receive %q: it did not wait on the old build's binding of the durable",
-			newB.instance, code, health.Status, health.Role, health.Receive, oldA.instance, receiveAwaitingBinding.String())
-	}
-	tbObserveTraffic(t, publisher, serving, targets, 5*time.Second, "pod-old active and pod-new waiting on its durable binding", func() bool {
-		return oldA.active() && awaitingBinding()
-	}, nil)
-
-	stopped := tbTerminate(t, publisher, serving, oldA)
-	left := 60*time.Second - time.Since(stopped.signalled)
-	if left <= 0 {
-		t.Fatalf("%s did not take over within 60 s of %s's SIGTERM: the wait for its hand-back lines or its exit took them all", newB.instance, oldA.instance)
-	}
-	mpWaitActive(t, newB, left)
-	t.Logf("%s took over %s after %s's SIGTERM", newB.instance, time.Since(stopped.signalled).Round(time.Millisecond), oldA.instance)
-	stopped.waitExit(t)
-	tbObserveTraffic(t, publisher, serving, targets, 3*time.Second, "pod-new active", newB.active, nil)
-	stop()
-
-	tbRequireEachOnce(t, publisher, serving)
+	t.Run("released link drop", func(t *testing.T) {
+		tbReleasedLinkDrop(t, old, plain)
+	})
 }
 
 // While two builds serve the machine during a roll, the older build delivers a message on a topic
@@ -772,4 +782,335 @@ func tbRequireRoles(t *testing.T, active, standby *mpPod, when string) {
 	if !standby.standby() {
 		t.Fatalf("%s %s is not the machine's standby", when, standby.instance)
 	}
+}
+
+type tbReleasedRead struct {
+	mu     sync.Mutex
+	stored map[string]uint64
+	writes []tbReleasedWrite
+	asks   []tbReleasedAsk
+}
+
+type tbReleasedWrite struct {
+	at     time.Time
+	from   string
+	config natsgo.ConsumerConfig
+}
+
+type tbReleasedAsk struct {
+	at   time.Time
+	from string
+}
+
+func tbReleasedLinkDrop(t *testing.T, old, plain string) {
+	t.Helper()
+	file, err := os.Open(old)
+	if err != nil {
+		t.Fatalf("open ENVOY_LISTENER_OLD_BINARY %q: %v", old, err)
+	}
+	digest := sha256.New()
+	_, hashErr := io.Copy(digest, file)
+	closeErr := file.Close()
+	if hashErr != nil || closeErr != nil {
+		t.Fatalf("hash ENVOY_LISTENER_OLD_BINARY %q: read %v, close %v", old, hashErr, closeErr)
+	}
+	oldInfo, err := os.Stat(old)
+	if err != nil {
+		t.Fatal(err)
+	}
+	uri := mpNATS(t)
+	serving := mpStartNATSSessions(t, uri)
+	connections := mpStartConnectionRelay(t, mpServerURL(t, uri))
+	oldA := mpStartPodAt(t, old, uri, connections.url, "pod-old")
+	running, err := os.Stat(fmt.Sprintf("/proc/%d/exe", oldA.Cmd.Process.Pid))
+	if err != nil || !os.SameFile(oldInfo, running) {
+		t.Fatalf("pid %d does not execute ENVOY_LISTENER_OLD_BINARY %q: %v", oldA.Cmd.Process.Pid, old, err)
+	}
+	t.Logf("released listener: executable %s, sha256 %x, pid %d, argv %q; the test passes no build or linker flags to it",
+		old, digest.Sum(nil), oldA.Cmd.Process.Pid, oldA.Cmd.Args)
+	mpWaitActive(t, oldA, 30*time.Second)
+	targets := tbTargets()
+	tbRegister(t, oldA, serving, targets)
+	publisher := mpConnectPublisher(t, uri)
+	before, err := durableInfo(t.Context(), publisher.client, publisher.consumer)
+	if err != nil || before == nil || !before.PushBound {
+		t.Fatalf("read the released build's bound durable: %v, %v", before, err)
+	}
+	oldFilter := slices.Clone(before.Config.FilterSubjects)
+	if before.Config.FilterSubject != "" {
+		oldFilter = append(oldFilter, before.Config.FilterSubject)
+	}
+	current := bus.StreamSubjects()
+	slices.Sort(oldFilter)
+	slices.Sort(current)
+	t.Logf("released listener's durable filters %v; this build's stream subjects %v; deployed stream subjects %v",
+		oldFilter, current, tbStreamSubjects(t, publisher.client))
+	if !slices.Equal(oldFilter, current) || before.Config.AckWait != time.Minute {
+		t.Fatalf("released listener has filters %v and ack wait %s; want every current subject %v and its unmodified 60s ack wait",
+			oldFilter, before.Config.AckWait, current)
+	}
+	read := tbWatchReleased(t, publisher)
+	acks := watchAcks(t, uri)
+	stop := publisher.everyOn(tbEvery, targets...)
+	tbObserveTraffic(t, publisher, serving, targets, 3*time.Second, "released pod active before the drop", oldA.active, nil)
+	newB := mpStartPod(t, plain, uri, "pod-new")
+	awaiting := func() bool {
+		code, health := newB.health()
+		return code == http.StatusOK && health.Role == listenerwire.RoleStandby && health.Receive == receiveAwaitingBinding.String()
+	}
+	mpEventually(t, 30*time.Second, "the new pod to wait on the released build's binding", awaiting)
+	tbObserveTraffic(t, publisher, serving, targets, 3*time.Second, "new pod waiting on the released build's binding", awaiting, nil)
+	oldNames := connections.connectionNames()
+	mainName, sessionName := "", ""
+	for _, name := range oldNames {
+		if name == "envoy" || strings.HasPrefix(name, "envoy legion@") || name == mpReceiveConnection(oldA.instance) ||
+			strings.HasPrefix(name, mpReceiveConnection(oldA.instance)+" legion@") {
+			mainName = name
+		}
+		if name == mpSessionConsumerConnection || strings.HasPrefix(name, mpSessionConsumerConnection+" legion@") {
+			sessionName = name
+		}
+	}
+	if mainName == "" || sessionName == "" {
+		t.Fatalf("cannot identify the released pod's receive and session links in %v", oldNames)
+	}
+	var heal func()
+	cut := publisher.quiesce(t, serving, func() {
+		heal = connections.cutConnections(t, mainName, sessionName)
+	})
+	mpWaitActive(t, newB, 30*time.Second)
+	info, err := durableInfo(t.Context(), publisher.client, publisher.consumer)
+	if err != nil || info == nil || info.Config.DeliverSubject == before.Config.DeliverSubject || !info.PushBound {
+		t.Fatalf("after the released links dropped, the durable did not move off %q onto the new pod: %v, %v",
+			before.Config.DeliverSubject, info, err)
+	}
+	subject := info.Config.DeliverSubject
+	serving.awaitAll(t, publisher.since(cut), 30*time.Second)
+	logged := oldA.Output.Len()
+	restored := time.Now()
+	heal()
+	t.Logf("restored released receive %q and session %q links %s after the cut; new durable subject %q",
+		mainName, sessionName, restored.Sub(cut).Round(time.Millisecond), subject)
+	tbObserveTraffic(t, publisher, serving, targets, 65*time.Second, "new build keeping the durable through the released monitor's retries", func() bool {
+		info, err := durableInfo(t.Context(), publisher.client, publisher.consumer)
+		return err == nil && info != nil && info.PushBound && info.Config.DeliverSubject == subject && newB.active()
+	}, nil)
+	publisher.awaitPublishedThrough(t, restored.Add(65*time.Second))
+	monitor := oldA.Output.String()[logged:]
+	probes := linesWith(monitor, "self-health probe failed", "not bound to this listener's subscription")
+	rebuilds := linesWith(monitor, "self-health rebuild failed")
+	if probes < 2 || rebuilds < 2 {
+		t.Fatalf("the released listener logged %d unbound monitor probes and %d failed rebuilds in %s after restoration; want at least two actual monitor rounds:\n%s",
+			probes, rebuilds, time.Since(restored).Round(time.Millisecond), monitor)
+	}
+	read.mu.Lock()
+	writes := slices.Clone(read.writes)
+	read.mu.Unlock()
+	oldWrites := 0
+	for _, write := range writes {
+		filter := slices.Clone(write.config.FilterSubjects)
+		slices.Sort(filter)
+		if !write.at.Before(restored) && write.config.FilterSubject == before.Config.FilterSubject &&
+			slices.Equal(filter, oldFilter) && write.config.AckWait == time.Minute {
+			oldWrites++
+			t.Logf("released monitor wrote its policy %s after restoration: subject %q, filters %v, ack wait %s",
+				write.at.Sub(restored).Round(time.Millisecond), write.config.DeliverSubject, filter, write.config.AckWait)
+		}
+	}
+	if oldWrites == 0 {
+		t.Fatal("the released monitor made no observed write of its own filters after restoration; the row did not exercise its policy retry")
+	}
+	t.Logf("released monitor: %d unbound probes, %d failed rebuilds, %d writes of its 60s policy in the first 65s", probes, rebuilds, oldWrites)
+	mpEventually(t, 60*time.Second, "the released monitor to end its old pod", func() bool {
+		select {
+		case <-oldA.Exited:
+			return true
+		default:
+			return false
+		}
+	})
+	if linesWith(oldA.Output.String()[logged:], "self-health terminal failure threshold exceeded; terminating for restart") == 0 {
+		t.Fatal("the released listener exited without its monitor's terminal failure threshold")
+	}
+	retryStarted := time.Now()
+	retry := mpStartPodAt(t, old, uri, connections.url, "pod-old-retry")
+	running, err = os.Stat(fmt.Sprintf("/proc/%d/exe", retry.Cmd.Process.Pid))
+	if err != nil || !os.SameFile(oldInfo, running) {
+		t.Fatalf("restarted pid %d does not execute the same released binary: %v", retry.Cmd.Process.Pid, err)
+	}
+	mpEventually(t, 30*time.Second, "the restarted released binary to retry its binding every 2s", func() bool {
+		return len(linesIn(retry.Output.String(), "subscribe failed, retrying", map[string]any{"retry_in": "2s"})) != 0
+	})
+	tbObserveTraffic(t, publisher, serving, targets, 6*time.Second, "new build keeping the durable while the released binary retries its startup bind", func() bool {
+		info, err := durableInfo(t.Context(), publisher.client, publisher.consumer)
+		return err == nil && info != nil && info.PushBound && info.Config.DeliverSubject == subject && newB.active()
+	}, nil)
+	read.mu.Lock()
+	writes = slices.Clone(read.writes)
+	asks := slices.Clone(read.asks)
+	read.mu.Unlock()
+	retryConnection := ""
+	for _, write := range writes {
+		if !write.at.Before(retryStarted) && write.config.AckWait == time.Minute {
+			retryConnection = write.from
+			break
+		}
+	}
+	var tries []time.Time
+	for _, ask := range asks {
+		if retryConnection == "" || ask.from != retryConnection || ask.at.Before(retryStarted) {
+			continue
+		}
+		if len(tries) == 0 || ask.at.Sub(tries[len(tries)-1]) >= time.Second {
+			tries = append(tries, ask.at)
+		}
+	}
+	if len(tries) < 3 {
+		t.Fatalf("restarted released listener made %d observed bind tries; want at least three real tries after its 2s retry line", len(tries))
+	}
+	t.Logf("restarted released listener made %d bind tries, first gaps %s and %s, on request inbox %q",
+		len(tries), tries[1].Sub(tries[0]).Round(time.Millisecond), tries[2].Sub(tries[1]).Round(time.Millisecond), retryConnection)
+	stop()
+	messages := publisher.all()
+	serving.awaitAll(t, messages, 30*time.Second)
+	publisher.quiesce(t, serving, func() {})
+	tbRequireReleasedAcks(t, publisher, read, acks, messages)
+	tbRequireReleasedSessions(t, serving, messages, oldA, newB, restored)
+	t.Logf("released link-drop proof: %d messages, durable %q stayed on %q for %s after restoration",
+		len(messages), publisher.consumer, subject, time.Since(restored).Round(time.Millisecond))
+}
+
+func tbWatchReleased(t *testing.T, publisher *mpPublisher) *tbReleasedRead {
+	t.Helper()
+	read := &tbReleasedRead{stored: map[string]uint64{}}
+	stream, err := publisher.client.JS().Subscribe(">", func(msg *natsgo.Msg) {
+		meta, err := msg.Metadata()
+		var item contracts.Envelope
+		if err != nil || json.Unmarshal(msg.Data, &item) != nil {
+			return
+		}
+		read.mu.Lock()
+		read.stored[item.EventID] = meta.Sequence.Stream
+		read.mu.Unlock()
+	}, natsgo.BindStream(bus.Stream), natsgo.OrderedConsumer(), natsgo.DeliverAll())
+	if err != nil {
+		t.Fatalf("read the row's stored messages: %v", err)
+	}
+	t.Cleanup(func() { _ = stream.Unsubscribe() })
+	writes, err := publisher.client.Conn.Subscribe("$JS.API.CONSUMER.>", func(msg *natsgo.Msg) {
+		consumer := bus.Stream + "." + publisher.consumer
+		prefix := "$JS.API.CONSUMER.CREATE." + consumer
+		write := msg.Subject == prefix || strings.HasPrefix(msg.Subject, prefix+".") ||
+			msg.Subject == "$JS.API.CONSUMER.DURABLE.CREATE."+consumer
+		if !write && msg.Subject != "$JS.API.CONSUMER.INFO."+consumer {
+			return
+		}
+		ask := tbReleasedAsk{at: time.Now(), from: msg.Reply[:max(0, strings.LastIndex(msg.Reply, "."))]}
+		read.mu.Lock()
+		defer read.mu.Unlock()
+		read.asks = append(read.asks, ask)
+		if write {
+			var request struct {
+				Config natsgo.ConsumerConfig `json:"config"`
+			}
+			if json.Unmarshal(msg.Data, &request) == nil {
+				read.writes = append(read.writes, tbReleasedWrite{at: ask.at, from: ask.from, config: request.Config})
+			}
+		}
+	})
+	if err != nil {
+		t.Fatalf("watch the released listener's policy writes: %v", err)
+	}
+	t.Cleanup(func() { _ = writes.Unsubscribe() })
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	if err := publisher.client.Conn.FlushWithContext(ctx); err != nil {
+		t.Fatalf("flush the row's passive readers: %v", err)
+	}
+	return read
+}
+
+func tbRequireReleasedAcks(t *testing.T, publisher *mpPublisher, read *tbReleasedRead, acks *ackWatch, messages []mpMessage) {
+	t.Helper()
+	mpEventually(t, 30*time.Second, "every published message to be observed stored and acknowledged on the machine durable", func() bool {
+		read.mu.Lock()
+		defer read.mu.Unlock()
+		for _, message := range messages {
+			sequence := read.stored[message.event]
+			if sequence == 0 || !slices.ContainsFunc(acks.of(publisher.consumer, sequence), func(ack ackRecord) bool { return ack.acknowledged() }) {
+				return false
+			}
+		}
+		return true
+	})
+	if testwait.Holds(mpQuiet, 100*time.Millisecond, func() bool {
+		read.mu.Lock()
+		defer read.mu.Unlock()
+		for _, message := range messages {
+			final := 0
+			for _, ack := range acks.of(publisher.consumer, read.stored[message.event]) {
+				if ack.acknowledged() {
+					final++
+				}
+			}
+			if final != 1 {
+				t.Errorf("%s has %d final acknowledgements on the machine durable; want exactly one", message.event, final)
+				return true
+			}
+		}
+		return false
+	}) {
+		t.Fatal("a durable message did not have exactly one final acknowledgement")
+	}
+}
+
+func tbRequireReleasedSessions(t *testing.T, serving *mpNATSSession, messages []mpMessage, old, next *mpPod, restored time.Time) {
+	t.Helper()
+	serving.requireKnown(t, messages)
+	serving.requireOrder(t, messages)
+	journal := mpJournalOf(t)
+	journal.mu.Lock()
+	receipts := slices.Clone(journal.receipts)
+	journal.mu.Unlock()
+	seen := map[string]int{}
+	repeats := 0
+	for _, receipt := range receipts {
+		if receipt.answer != mpFrameTaken {
+			continue
+		}
+		seen[receipt.event]++
+		if seen[receipt.event] == 1 {
+			continue
+		}
+		repeats++
+		overlap := !receipt.at.Before(restored) && !receipt.at.After(restored.Add(30*time.Second)) &&
+			tbRelayedAt(old.Output.String(), receipt.at) && tbRelayedAt(next.Output.String(), receipt.at)
+		t.Logf("session repeat: %s to %s, copy %d, relay %q, %s after restoration, permitted overlap %t",
+			receipt.event, receipt.session, seen[receipt.event], receipt.relay, receipt.at.Sub(restored).Round(time.Millisecond), overlap)
+		if seen[receipt.event] > 2 || !overlap {
+			t.Errorf("%s reached %s %d times, permitted overlap %t; only one same-id repeat during both relays' first 30s is allowed",
+				receipt.event, receipt.session, seen[receipt.event], overlap)
+		}
+	}
+	for _, message := range messages {
+		if seen[message.event] == 0 {
+			t.Errorf("%s never reached %s", message.event, message.session)
+		}
+	}
+	t.Logf("%d session messages, %d same-id overlap repeats; first arrivals keep the publish order", len(messages), repeats)
+}
+
+func tbRelayedAt(output string, at time.Time) bool {
+	active := false
+	for line := range strings.SplitSeq(output, "\n") {
+		var record struct {
+			Msg      string    `json:"msg"`
+			At       time.Time `json:"ts"`
+			Relaying bool      `json:"relaying"`
+		}
+		if json.Unmarshal([]byte(line), &record) == nil && !record.At.After(at) && strings.HasPrefix(record.Msg, "session relays follow") {
+			active = record.Relaying
+		}
+	}
+	return active
 }

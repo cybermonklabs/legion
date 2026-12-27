@@ -20,15 +20,28 @@ const durableUnmovedLine = "the durable cannot move to a new deliver subject; re
 
 var errDurableHeld = errors.New("the durable does not deliver to this pod's subscription under this build's policy")
 
+type durableClaimHeld struct {
+	subject string
+	unbound bool
+}
+
+func (e *durableClaimHeld) Error() string {
+	return fmt.Sprintf("%s: it delivers to %s", errDurableHeld, e.subject)
+}
+
+func (e *durableClaimHeld) Unwrap() error {
+	return errDurableHeld
+}
+
 type durableTake struct {
 	start       time.Time
 	alarm       alarmThrottle
 	outstanding time.Time
-	refused     bool
+	refused     time.Time
 }
 
 func (w *durableTake) bound() {
-	w.outstanding, w.refused = time.Time{}, false
+	w.outstanding, w.refused = time.Time{}, time.Time{}
 }
 
 func (r *durableReceiver) overdue(take *durableTake, reason string) {
@@ -49,10 +62,14 @@ func (r *durableReceiver) takeSubject(ctx context.Context, take *durableTake, in
 	if !foreign {
 		return info.Config.DeliverSubject, nil
 	}
-	if take.refused {
+	if !take.refused.IsZero() && time.Since(take.refused) >= r.timing.moveRetry {
 		corrected, err := r.prepare(ctx, durableReceivable, nil)
-		if err != nil || corrected.PushBound {
+		if err != nil {
 			return "", err
+		}
+		if corrected.PushBound {
+			take.bound()
+			return "", nil
 		}
 		r.logger.Warn(durableUnmovedLine, slog.String("consumer", r.consumer), slog.String("deliver_subject", corrected.Config.DeliverSubject))
 		return corrected.Config.DeliverSubject, nil
@@ -73,7 +90,7 @@ func (r *durableReceiver) takeSubject(ctx context.Context, take *durableTake, in
 }
 
 func (r *durableReceiver) claimDurable(ctx context.Context, subject string) error {
-	ctx, cancel := boundedContext(ctx)
+	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
 	info, err := r.durableNow(ctx)
 	if err != nil {
@@ -89,7 +106,7 @@ func (r *durableReceiver) claimDurable(ctx context.Context, subject string) erro
 		return err
 	}
 	if foreign || info.Config.DeliverSubject != subject {
-		return fmt.Errorf("%w: it delivers to %s", errDurableHeld, info.Config.DeliverSubject)
+		return &durableClaimHeld{subject: info.Config.DeliverSubject, unbound: !info.PushBound}
 	}
 	return nil
 }

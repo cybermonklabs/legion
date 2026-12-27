@@ -537,13 +537,14 @@ func startReceiverForBindLog(t *testing.T, client *bus.Client, consumer string, 
 	handle, received := recordingHandler()
 	logs := &cmdtest.LockedBuffer{}
 	receiver := newDurableReceiver(durableReceiverOptions{
-		client:   client,
-		consumer: consumer,
-		bindings: holder,
-		handle:   handle,
-		refused:  func(err error) { t.Errorf("the receiver refused %s: %v", consumer, err) },
-		logger:   logging.NewWithWriter("test", logs),
-		timing:   testReceiveTiming(),
+		client:    client,
+		consumer:  consumer,
+		bindings:  holder,
+		undecided: newUndecidedMessages(&firstReadiness{}),
+		handle:    handle,
+		refused:   func(err error) { t.Errorf("the receiver refused %s: %v", consumer, err) },
+		logger:    logging.NewWithWriter("test", logs),
+		timing:    testReceiveTiming(),
 	})
 	receiver.Start(nil)
 	t.Cleanup(func() {
