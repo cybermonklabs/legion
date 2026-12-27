@@ -395,7 +395,7 @@ func (r *rig) openWith(outputDir string, poll time.Duration) *Executor {
 	e, err := New(Config{
 		ID: "executor-test", Dir: r.dir, OutputDir: outputDir, Toolwrap: cmp.Or(r.toolwrap, toolwrapBin),
 		User: r.user, Resolve: shell, Log: r.log, Start: procgroup.NoReaper, Token: "test",
-		Reaper: os.Getenv("LEGION_TEST_TOOLREAP"),
+		Reaper: reaperBin,
 		Grace:  500 * time.Millisecond, Poll: poll, Logf: logf, FollowGiveUp: r.followGiveUp,
 		EnableToolNamespaces: r.namespaces,
 	})

@@ -107,6 +107,10 @@ func (i *Instance) Close() error { return i.dir.Close() }
 
 func (i *Instance) FD() int { return int(i.dir.Fd()) }
 
+// Path is where this instance was pinned. The identity is the kernel handle, not the path, but
+// the path is what another process must be given to pin the same cgroup itself.
+func (i *Instance) Path() string { return i.path }
+
 // Check opens what the path names now and compares the kernel's whole handle for that fresh
 // descriptor with the pinned one. Rereading the pinned descriptor would answer the pinned
 // identity whatever the path names, so it would detect nothing.

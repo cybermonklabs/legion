@@ -30,7 +30,13 @@ go_library(
 TOOLWRAP = "//packages/daemon/cmd/legion-toolwrap"
 
 # keep
-TOOLWRAP_ENV = {"LEGION_TEST_TOOLWRAP": "$(rlocationpath %s)" % TOOLWRAP}
+TOOLREAP = "//packages/daemon/cmd/legion-toolreap"
+
+# keep
+TOOLWRAP_ENV = {
+    "LEGION_TEST_TOOLREAP": "$(rlocationpath %s)" % TOOLREAP,
+    "LEGION_TEST_TOOLWRAP": "$(rlocationpath %s)" % TOOLWRAP,
+}
 
 # keep
 BURST_TEST = "TestA64MiBBurstKeepsTheCappedOutputInBoundedMemory"
@@ -67,6 +73,7 @@ go_test(
     ],
     data = [
         ":executor_credential_guest",
+        TOOLREAP,
         TOOLWRAP,
     ],
     deadline = 60,
@@ -107,7 +114,10 @@ go_test(
             BURST_TEST,
         ] + RECOVERY_TESTS),
     ],
-    data = [TOOLWRAP],  # keep
+    data = [  # keep
+        TOOLREAP,
+        TOOLWRAP,
+    ],
     deadline = 60,
     embed = [":executor"],
     env = TOOLWRAP_ENV,  # keep

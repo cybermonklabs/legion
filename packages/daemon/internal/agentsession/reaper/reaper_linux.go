@@ -115,7 +115,10 @@ type Supervisor struct {
 	reports          map[string]Observation
 	exits            map[uuid.UUID]Exit
 	generationRecord *generationRecord
-	paused           bool
+	// instance is this generation's pinned cgroup, held by the reaper itself so every reading
+	// and kill is made by the process that owns it.
+	instance *Instance
+	paused   bool
 }
 
 // logf writes the reaper's own failures where its operator can see them. A reaper that cannot
@@ -138,9 +141,24 @@ func Listen(socket string, generation int64) (*Supervisor, error) {
 		return nil, err
 	}
 	var bound *generationRecord
+	var pinned *Instance
 	switch record, err := readGeneration(generationPath(socket)); {
 	case err == nil:
 		bound = &record
+		// A restarted reaper pins the same cgroup again, so it keeps answering for the instance
+		// its children are in rather than losing it. A path that no longer names that instance
+		// is left unpinned: the generation is then known but unobservable, which is reported
+		// rather than guessed at.
+		if record.Path != "" {
+			again, err := Pin(record.Path)
+			switch {
+			case err != nil:
+			case again.KernelID == record.InstanceID:
+				pinned = again
+			default:
+				_ = again.Close()
+			}
+		}
 	case !errors.Is(err, ErrNoInstance):
 		return nil, err
 	}
@@ -163,6 +181,7 @@ func Listen(socket string, generation int64) (*Supervisor, error) {
 		reports:          kept,
 		exits:            ended,
 		generationRecord: bound,
+		instance:         pinned,
 	}, nil
 }
 
@@ -236,16 +255,23 @@ type request struct {
 	// helper is started with. The caller names the mode it wants, never the attributes
 	// themselves, so a client cannot ask this reaper to fork with attributes of its choosing.
 	Namespace bool `json:"namespace,omitempty"`
+	// Path is the cgroup a bind pins, so the reaper holds the descriptor rather than the caller.
+	Path string `json:"path,omitempty"`
+	// Challenge is the drain challenge a report must answer under, and RequestSeq the pending
+	// stop it was issued for.
+	Challenge  *Challenge `json:"challenge,omitempty"`
+	RequestSeq int64      `json:"request_seq,omitempty"`
 }
 
 type response struct {
-	Error    string    `json:"error,omitempty"`
-	Child    Child     `json:"child,omitzero"`
-	Live     bool      `json:"live,omitempty"`
-	Attempts []Attempt `json:"attempts,omitempty"`
-	Instance uint64    `json:"instance,omitempty"`
-	NoFork   bool      `json:"no_fork,omitempty"`
-	Exit     *Exit     `json:"exit,omitempty"`
+	Error    string       `json:"error,omitempty"`
+	Child    Child        `json:"child,omitzero"`
+	Live     bool         `json:"live,omitempty"`
+	Attempts []Attempt    `json:"attempts,omitempty"`
+	Instance uint64       `json:"instance,omitempty"`
+	NoFork   bool         `json:"no_fork,omitempty"`
+	Exit     *Exit        `json:"exit,omitempty"`
+	Report   *Observation `json:"report,omitempty"`
 }
 
 // answer serves one client. Every read takes the request and any descriptors that came with it
@@ -369,7 +395,18 @@ func (s *Supervisor) do(req request) response {
 	case "attempts":
 		return response{Attempts: s.Attempts()}
 	case "bind":
-		return fail(s.Bind(req.Instance))
+		return fail(s.Bind(req.Instance, req.Path))
+	case "report":
+		if req.Challenge == nil {
+			return fail(ErrNoChallenge)
+		}
+		seen, err := s.ReportOwn(*req.Challenge, req.Generation, req.RequestSeq)
+		if err != nil {
+			return fail(err)
+		}
+		return response{Report: &seen}
+	case "kill":
+		return fail(s.KillOwn())
 	case "instance":
 		instance, err := s.Instance()
 		if err != nil {
@@ -678,13 +715,6 @@ func (c *Client) Live() (bool, error) {
 func (c *Client) Attempts() ([]Attempt, error) {
 	res, err := c.ask(request{Op: "attempts"})
 	return res.Attempts, err
-}
-
-// Bind records the cgroup instance this generation's children belong to. It must be called
-// before the first start: the reaper refuses to fork until it is.
-func (c *Client) Bind(instance uint64) error {
-	_, err := c.ask(request{Op: "bind", Instance: instance})
-	return err
 }
 
 // Instance is the cgroup instance the reaper's generation is bound to. A reaper that recorded
