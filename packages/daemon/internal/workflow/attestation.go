@@ -130,7 +130,7 @@ func (e *Engine) finishAttested(ctx context.Context, tx pgx.Tx, issue record.Iss
 				!taskAttested(stored, task.Task, evidence, onMain) ||
 				!attesterCovered(stored, task.Task, task.Task, evidence, onMain) ||
 				!containsAttestationHeads(stored, task, evidence) ||
-				!independentPassStands(stored, task.Task, evidence) {
+				!everyMergedImplementationIndependent(stored, task.Task, evidence) {
 				continue
 			}
 			done, err := e.inputsDone(ctx, tx, issue, stored, task)
