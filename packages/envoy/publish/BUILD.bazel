@@ -23,10 +23,7 @@ go_library(
     ],
 )
 
-_LEADERLESS = {
-    "publish_leaderless_agent_input_test": "TestAnAgentInputRowToAStreamWithNoLeaderIsAnOutageThatTheSameRowOutlives",
-    "publish_leaderless_state_test": "TestAStateRowToAStreamWithNoLeaderIsAnOutageThatTheSameRowOutlives",
-}
+_LEADERLESS = ["TestARowToAStreamWithNoLeaderIsAnOutage"]
 
 _SHARDS = 8
 
@@ -47,7 +44,7 @@ go_test(
     ],
     args = [
         "-test.skip",
-        anchored(_LEADERLESS.values()),
+        anchored(_LEADERLESS),
     ],
     deadline = 60,
     embed = [":publish"],
@@ -72,19 +69,16 @@ go_test(
 )
 
 # keep
-[
-    go_test_part(
-        name = name,
-        of = "publish_sharded_test",
-        args = [
-            "-test.run",
-            anchored([test]),
-        ],
-        deadline = 60,
-        shared = True,
-    )
-    for name, test in _LEADERLESS.items()
-]
+go_test_part(
+    name = "publish_leaderless_test",
+    args = [
+        "-test.run",
+        anchored(_LEADERLESS),
+    ],
+    deadline = 60,
+    of = "publish_sharded_test",
+    shared = True,
+)
 
 # keep
 test_suite(
@@ -92,5 +86,5 @@ test_suite(
     tests = [":publish_sharded_test"] + [":publish_sharded_test_shard_%d" % n for n in range(
         2,
         _SHARDS + 1,
-    )] + [":" + name for name in _LEADERLESS],
+    )] + [":publish_leaderless_test"],
 )

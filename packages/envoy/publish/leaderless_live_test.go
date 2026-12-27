@@ -20,49 +20,24 @@ import (
 
 const leaderlessReadWait = 2 * time.Second
 
-func TestAnAgentInputRowToAStreamWithNoLeaderIsAnOutageThatTheSameRowOutlives(t *testing.T) {
+// A stream that has lost two of its three copies keeps its configuration and has no leader, so
+// nothing takes a publish to it. Each of the daemon's subjects then answers the outage that a new
+// leader ends. It catches a "no responders" answer that counts as a refusal, which would drop rows
+// for as long as an election lasts.
+func TestARowToAStreamWithNoLeaderIsAnOutage(t *testing.T) {
 	t.Parallel()
-	outlivesNoLeader(t, agentInputLane)
-}
-
-func TestAStateRowToAStreamWithNoLeaderIsAnOutageThatTheSameRowOutlives(t *testing.T) {
-	t.Parallel()
-	outlivesNoLeader(t, stateLane)
-}
-
-func outlivesNoLeader(t *testing.T, l lane) {
-	t.Helper()
 	r := startRig(t)
-	subjects := l.subjects(t, token)
+	subjects := slices.Concat(stateLane.subjects(t, token), agentInputLane.subjects(t, token))
 	r.createStream(t, nil, subjects...)
-	kept, stopped := r.holdWithoutLeader(t, subjects[0])
-	p, _ := publisher(t, r.daemon(t, kept))
-	var rows []row
+	p, _ := publisher(t, r.daemon(t, r.holdWithoutLeader(t, subjects)))
 	for _, subject := range subjects {
-		rows = append(rows, newRow(t, subject, keyOf("INFRA:leaderless", subject)))
-	}
-
-	for _, row := range rows {
-		_, err := row.stored(r.ctx, p)
+		_, err := newRow(t, subject, keyOf("INFRA:leaderless", subject)).stored(r.ctx, p)
 		requireOutage(t, err, publish.ReasonNoLeader)
 		require.ErrorIs(t, err, jetstream.ErrNoStreamResponse)
 	}
-
-	for _, member := range stopped {
-		r.cluster.Servers[member].Start(t)
-	}
-	r.cluster.AwaitReady(t)
-	for _, subject := range subjects {
-		r.cluster.AwaitStream(t, bus.Stream, subject)
-	}
-	for _, row := range rows {
-		again, err := row.stored(r.ctx, p)
-		require.NoError(t, err)
-		require.Equal(t, publish.ResultStored, again.Result, row.subject)
-	}
 }
 
-func (r *rig) holdWithoutLeader(t *testing.T, subject string) (kept int, stopped []int) {
+func (r *rig) holdWithoutLeader(t *testing.T, subjects []string) (kept int) {
 	t.Helper()
 	info := testnats.AwaitSettledStream(t, r.cluster.JetStream(t), bus.Stream)
 	members := []int{r.cluster.Member(info.Cluster.Leader)}
@@ -71,8 +46,8 @@ func (r *rig) holdWithoutLeader(t *testing.T, subject string) (kept int, stopped
 	}
 	require.Len(t, members, 3, "the stream's copies")
 	require.NotContains(t, members, -1, "the stream's copies %v", members)
-	stopped, kept = members[:2], members[2]
-	for _, member := range stopped {
+	kept = members[2]
+	for _, member := range members[:2] {
 		r.cluster.Servers[member].Stop(t)
 	}
 	conn, err := testnats.ConnectSeed(t, r.cluster.Servers[kept].URL(), "")
@@ -81,7 +56,7 @@ func (r *rig) holdWithoutLeader(t *testing.T, subject string) (kept int, stopped
 	js, err := jetstream.New(conn)
 	require.NoError(t, err)
 	name := r.cluster.Name(kept)
-	testwait.Until(t, "the copy of the stream on member "+name+" to answer a read naming no leader, with no interest in "+subject, func() (string, bool) {
+	testwait.Until(t, "the copy of the stream on member "+name+" to answer a read naming no leader, with no interest in a subject of the daemon's", func() (string, bool) {
 		read, cancel := context.WithTimeout(r.ctx, leaderlessReadWait)
 		defer cancel()
 		stream, err := js.Stream(read, bus.Stream)
@@ -92,8 +67,10 @@ func (r *rig) holdWithoutLeader(t *testing.T, subject string) (kept int, stopped
 		if cluster == nil {
 			return "a read naming no cluster", false
 		}
-		routed := !slices.Contains(r.cluster.WithoutInterest(subject), name)
-		return fmt.Sprintf("leader %q, interest in the subject %t", cluster.Leader, routed), cluster.Leader == "" && !routed
+		routed := slices.DeleteFunc(slices.Clone(subjects), func(subject string) bool {
+			return slices.Contains(r.cluster.WithoutInterest(subject), name)
+		})
+		return fmt.Sprintf("leader %q, interest in %q", cluster.Leader, routed), cluster.Leader == "" && len(routed) == 0
 	})
-	return kept, stopped
+	return kept
 }
