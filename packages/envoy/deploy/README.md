@@ -641,7 +641,7 @@ The listener refuses to bind a durable that has an idle heartbeat, or an ack pol
 setting.
 
 What a delete costs: a listener that finds no durable creates one at deliver policy `new`
-(`correctListenerDurable` in `cmd/listener/durable.go`). That durable reads only the messages
+(`createListenerDurable` in `cmd/listener/durable.go`). That durable reads only the messages
 the stream stores after the create. It never reads a message stored before the create, and that
 includes each message the old durable had not acknowledged. Each session's own consumer still
 delivers such a message to its session. But this listener's own decision on the message goes with

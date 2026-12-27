@@ -389,7 +389,7 @@ The deployment constraints and address-limit caveat below remain outside those c
 
 - `/metrics` and `/healthz` answer on the edge's port with no credential, so the edge's public route forwards `/v1/` alone.
   The edge's load balancer health check reads `/readyz`, and the deployment's health-check policy for the edge names that path.
-  The pod readiness probe uses `/healthz` instead, which also checks the active pod's durable consumer and the interest cache's first full read.
+  The pod readiness probe uses `/healthz` instead, which also checks the active pod's durable consumer, and which first waits for the first full reads of the interest and session copies and, with `ENVOY_CONSUMER_NAMES=fresh`, for an admitted selection.
   See [listener readiness](cmd/listener/README.md#readiness-healthz).
 
 - Only Google's Application Load Balancer may front the edge port.

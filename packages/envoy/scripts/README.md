@@ -1403,11 +1403,13 @@ its copy of the session or interest bucket: before its first complete read of
 the bucket (its closed `/v1` start gate gives this route the same answer, and a
 cache warm-up that timed out opens `/v1` on a copy still being read), or once a
 re-read has not completed for longer than its bound (2 minutes, or half the
-bucket's `MaxAge` when that is shorter). Before the interest copy's first
-complete read its `/healthz` answers 503 `starting`, so the probe judges none
-of those ticks and a refilling answer then fails nothing. From that read on its
-`/healthz` answers 200, a later re-read included, so a refilling answer fails
-the target: a client that reached it then was refused the list.
+bucket's `MaxAge` when that is shorter). Until the interest and session copies
+have each completed a first read, and the listener has proved the other facts of
+its first readiness (`cmd/listener/README.md`, "Readiness"), its `/healthz`
+answers 503 `starting`, so the probe judges none of those ticks and a refilling
+answer then fails nothing. From then on its `/healthz` answers 200, a later
+re-read included, so a refilling answer fails the target: a client that reached
+it then was refused the list.
 
 ## daemon-release-gate.sh
 

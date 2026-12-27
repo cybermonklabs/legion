@@ -379,6 +379,7 @@ The listener state bucket's grant refusal ends nothing either: the pod delivers 
   While the start waits for a required copied bucket that a read found missing (`envoy_interests`, `envoy_roles`, `envoy_sessions`, and `envoy_ci_state` beside the GitHub webhook route; never `envoy_known_sessions`, which no start waits for).
   No listener creates a bucket it copies, so the pod stays here, up, until the operator creates the bucket (`envoy-infra buckets create`, named in `error`); the same process then continues its start.
   Every `/v1` route answers `503` meanwhile, and so does every webhook route, except while the start waits again because the interest or session registry's open found its bucket deleted after the first wait: the webhook routes are open by then (`openExisting`).
+  With `ENVOY_GITHUB_CI_COPIES=on` they open only after the interest copy's warm-up, so a wait again at the interest registry's open keeps them shut.
   A wait again at the CI store's open, which comes before the webhook routes open, keeps them shut.
   On ECS the container health check reads `/healthz` and replaces the task meanwhile; its replacement waits the same way.
 
@@ -406,7 +407,8 @@ The listener state bucket's grant refusal ends nothing either: the pod delivers 
   A NATS flush failed (`nats unavailable`), the role lane's subscription is not valid (`role lane subscription inactive`), a cache watcher stopped;
   on the active pod also its subscription is not valid, the durable is gone, the durable is not push-bound or it delivers to another subject.
   Before reporting an unbound durable, health reads it again after 250 ms, as the self-health probe does.
-  An active pod with a lost receive connection answers `subscription inactive` until the lease releases its record after `leaseReceiveLost` (3 s), and then answers as a standby ("Take-over" above).
+  An active pod whose receive connection is down answers `nats unavailable`, before and after the lease releases its record at `leaseReceiveLost` (3 s), since the flush is asked first ("Take-over" above).
+  `subscription inactive` is the answer of an active pod whose connection is up and whose subscription is not valid.
   A refused resubscription is different: the pod keeps the lease while it retries, and the unhealthy answer carries the refusal's reason and duration until the server accepts the subscription.
   Also the failing durable above once it has failed for 135 s:
   a lease holder gives the lease up then and answers as a standby, so only a listener without a lease, which keeps retrying, stays unready.

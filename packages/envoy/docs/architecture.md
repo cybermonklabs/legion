@@ -1217,7 +1217,7 @@ Before receiving, the pod waits out a push binding unless the lease record carri
 After a reconnect or connection replacement, another policy or another deliver subject ends the pod's subscription and relay ownership; it waits again under the same lease.
 Without a reconnect, the active holder can correct another build's policy without ending its subscription.
 For an unbound durable under another build's policy, the holder proves a subscription on a new deliver subject before moving the durable to it while correcting the policy.
-The [two-build rules](../cmd/listener/README.md#two-builds-of-the-listener) describe the wait for outstanding messages and the fallback when the grant refuses that move.
+The [two-build rules](../cmd/listener/README.md#two-builds-of-the-listener) describe the wait for outstanding messages and the fallback when NATS still refuses that move after 10 s and the durable stays unbound.
 
 A change from owned to not owned also sets a loss latch beside the changed flag: a repeated `false` sets no second loss, and a later `true` does not clear it.
 The relay loop, once it has checked that the listener is not stopping, takes and clears the latch with its batch of notices.

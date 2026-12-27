@@ -4255,9 +4255,11 @@ cluster's own token issuer is out of their reach. The copy has an issuer of its 
   principal. A build from before role marks answers 400 naming the missing target: it admitted the
   token, and the replay's role-routed sends reach their targets unmarked. The send goes through the
   listener's Service, which sends nothing to a pod whose readiness fails, and a listener with the
-  delivery lease fails it while it starts (its `/healthz` answers `503 starting` until NATS is
-  connected, its webhook and `/v1` routes are open, its receive loop has started and its interest
-  copy has read its bucket, which may come after `/v1` opens). So a 503 is a listener that cannot
+  delivery lease fails it while it starts: its `/healthz` answers `503 starting` until NATS is
+  connected, its webhook and `/v1` routes are open, its receive loop has started, its interest and
+  session copies have each read their bucket, which may come after `/v1` opens, and it has held the
+  lease once or seen another holder's record advance. With fresh consumer names it also waits for an
+  admitted selection. So a 503 is a listener that cannot
   read its issuer, or a listener build without the delivery lease still starting: its `/healthz`
   answers 200 `starting` before its `/v1` opens, so it is Ready while `/v1` answers `503 service
   starting`. `up` sends again every 3 s for 120 s, and a 503 that lasts the 120 s stops it.

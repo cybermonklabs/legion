@@ -2152,11 +2152,12 @@ The hub's own NetworkPolicy `<n>` admits this pod to NATS's 4222 beside the host
 How it is updated. With the listener's `replaceUnderHold` unset or false, a change of the
 listener's image, size or environment rolls the one pod with `maxUnavailable: 0` and
 `maxSurge: 1`, so the new pod starts before the old one stops. The new pod is Ready only once its
-`/v1` serves and its interest copy has completed its first read of the bucket, since its
-readiness probe passes only then (below), and `/v1` opens without waiting for the delivery lease
-or the durable, which the old pod holds until it stops, so the new pod's `/v1` cannot wait on the
-old pod: the new pod is ready as a standby while it waits for the lease, and the rolling update
-never waits for the lease. The old pod is sent
+readiness probe passes: its `/v1` serves, its interest and session copies have each completed a
+first read, and it has held the delivery lease once or seen the record of the old pod's lease
+advance (below). `/v1` opens without waiting for the delivery lease or the durable, which the old
+pod holds until it stops, so the new pod's `/v1` cannot wait on the old pod: the new pod is ready
+as a standby while the old pod holds the lease, and the rolling update never waits for the old pod
+to give the lease up. The old pod is sent
 SIGTERM only once the new pod is Ready, and its stop then takes 33 seconds in all: it keeps
 answering for 5 seconds, the time its removal from the Service's endpoints takes to reach every
 node's proxy, and then stops in 28 seconds, inside its grace period of 40. That is a margin of 7
@@ -2194,15 +2195,18 @@ and no probe restarts it, so no restart backoff delays it once its NATS lets it 
 Only the readiness probe reads `/healthz`, whose HTTP status is what tells a starting pod from a serving one.
 While the start waits for a required copied bucket, it answers 503 `waiting`, naming the bucket
 in `missing_buckets` (`waitingForBuckets` in `cmd/listener`).
-Otherwise it answers 503 `starting` until its `/v1` gate is open, its receive loop has started
-and its interest copy has completed its first read of the bucket, which `/v1` does not wait for
-once the start's 30-second wait for it has run out, or, with `ENVOY_CONSUMER_NAMES=fresh`, 503
-`not_ready` in its place while the selection bucket refuses every consumer call (`startingHealth`
-in `cmd/listener`).
+Otherwise it answers 503 `starting` until its routes are open, its receive loop has started, its
+interest and session copies have each completed a first read, and it has held the delivery lease
+once or seen another holder's record advance (`firstReadiness` in `cmd/listener`).
+`/v1` does not wait for those reads once the start's 30-second wait for each has run out.
+With `ENVOY_CONSUMER_NAMES=fresh` the pod also waits for an admitted selection, and answers 503
+`not_ready` in place of `starting` while the selection bucket refuses every consumer call.
 It answers 200 to the active pod and to a standby; and 503 while its NATS is down, which takes the
-pod out of the Service without restarting it.
-Only the first read gates: a later read of the copy, after a reconnect, keeps a pod that has been
-ready in the Service while `GET /v1/interests/` answers its own 503 `refilling`.
+pod out of the Service. No probe restarts it then, but its own self-health monitor ends the process
+once NATS has been down for 20 checks, about 10 minutes.
+Only the first reads gate: a later read of a copy, after a reconnect, keeps a pod that has been
+ready in the Service while `GET /v1/sessions` and `GET /v1/interests/` answer their own 503
+`refilling`.
 A listener build without the delivery lease answers `/healthz` 200 `starting`, with no `role`, from
 its first answer, before its `/v1` opens, so its pod is Ready before it serves.
 The PodDisruptionBudget `<n>-listener` allows one unavailable pod, so a node drain or an

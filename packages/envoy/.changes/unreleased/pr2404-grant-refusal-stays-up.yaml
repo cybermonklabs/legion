@@ -1,7 +1,8 @@
 kind: Changed
 body: |-
     `envoy-listener` no longer exits when NATS refuses or does not answer a step of its start: it
-    exits only on an error of its own settings, with a line that names it. Otherwise the pod is live
+    exits only on an error of its own settings, or on an answer that is none of the kinds below,
+    with a line that names it. Otherwise the pod is live
     (`/livez` 204) and not ready (`/healthz` 503), `/v1` stays closed, and the start tries the step
     again. Before, each refusal below ended the process, and with two pods an exit sent each pod
     into a crash loop whose backoff delayed recovery by minutes after the cause was fixed. A refusal

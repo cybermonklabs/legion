@@ -1554,7 +1554,9 @@ Any number of listeners may run with one `ENVOY_MACHINE_ID`, in Kubernetes as th
 Deployment. Every one of them serves `/v1`, the webhooks and, but an edge listener, role messages;
 only the one holding the machine's delivery lease, the active pod, delivers what the durable
 consumer carries, and the others are standbys. When the active pod stops, a standby takes over
-within a few seconds, and about 12 seconds after the active pod is killed or its node is lost; each
+within a few seconds. When the active pod is killed or its node is lost, a standby takes the lease
+after 5 to 6 seconds, and holds what it receives until the messages the lost pod left are back,
+about 13 seconds after the loss at most. Each
 session still gets its events in order. The listener's NATS user needs the `envoy_listener` bucket
 in its grant for that; without it the listener logs an error naming the bucket and runs as the
 machine's only deliverer, so run one listener per machine id until the grant is in place. A listener
@@ -1594,7 +1596,8 @@ the claimant's own session id is refused with a `409` naming that session rather
 `envoy_role_claim_repair_took_out`, with no sample before the first read completes, so an alert can
 watch the timestamp's age. No setting changes the minute or the 2-minute bound.
 
-The webhooks open once NATS is connected and every required copied key-value bucket exists.
+The webhooks open once NATS is connected, every required copied key-value bucket exists, and the start has opened the spent-proof bucket, the delivery lease's bucket (which an edge listener does not use) and the CI store.
+With `ENVOY_GITHUB_CI_COPIES=on` they also wait for the interest copy's warm-up.
 `/v1` opens after cache warm-up, even if a 30-second cache wait ends before its read completes.
 Until their gates open, these routes answer `503` `service starting`.
 `/healthz` answers `503` `starting` until the routes are open and each of the interest and session copies has completed one usable read, or `503` `waiting` while startup waits for a missing required bucket.
@@ -1626,8 +1629,9 @@ then is refused, the listener exits `1`, its last line naming its credential (an
 public key) and the last refusal. A connect made after the 180 seconds tries ten times, a second
 apart, before it counts as refused.
 
-Every other failure of those connects keeps the listener up and not ready, as the rest of its
-start does: a NATS that does not answer is tried again every 2 seconds, and a grant that refuses
+The other failures of those connects that this section names keep the listener up and not ready, as
+in the rest of its start; an answer that fits none of them ends the start. A NATS that does not
+answer is tried again every 2 seconds, and a grant that refuses
 the `ENVOY_NOTIFICATIONS` stream's reconcile after the connect got in, an answer from the NATS
 cluster's state (such as `ENVOY_NATS_REPLICAS` above `1` on a single server), a nats-server release
 below the listener's floor, a refused role lane subscription and a server that refuses a later
