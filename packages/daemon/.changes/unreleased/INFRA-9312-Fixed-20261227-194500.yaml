@@ -1,15 +1,16 @@
 kind: Fixed
 body: |-
-    At the first reading at or above the mark, the memory guard ends a growing process before a small
-    new command also where its readings come more than 300 ms apart. It reads the band's growers
-    again there, but it measured that read only over the 300 ms window, so where the band's last
-    reading was older than the window no process showed growth and a new command of any size went
-    first: in INFRA-7052's issue pod the guard ended a new 37 MB `legion` while a Go `compile` that
-    had grown from 1.02 GB to 2.64 GB in the band ran on, and the kernel's out-of-memory kill came
-    2 seconds later. Where the window holds no earlier read of a process read again at the mark, its
-    growth is now measured from the band's last reading, and its ended line names `rule=grew`. At or
+    At the first reading at or above the mark, the memory guard ends the process that grew the most
+    also where that reading comes more than 300 ms after the band's last one, as it can under gVisor.
+    It measured growth over a 300 ms window alone, so after a gap wider than that no process showed
+    growth and a new command of any size went first: in INFRA-7052's issue pod the guard ended a new
+    37 MB `legion` while a Go `compile` that had grown from 1.02 GB to 2.64 GB in the band ran on,
+    and the kernel's out-of-memory kill came 2 seconds later. At such a late reading the window now
+    begins at the band's last reading, for every process the guard ranks there: one that started
+    since, or that has run a program of its own since, counts all it holds. The guard searches for
+    those before it ends anything, unless a process it knows has grown by the floor or more. At or
     above the urgent share every process so grown ends at that reading. At an `interval_milliseconds`
-    above 300 the first kill now goes to such a grower too, where it went to the largest process.
+    above 300 every such first reading is late. The order at timely readings does not change.
 time: 2026-12-27T19:45:00Z
 custom:
     Issue: INFRA-9312

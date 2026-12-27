@@ -1,6 +1,7 @@
 package memoryguard
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -2958,39 +2959,128 @@ func TestMemoryGuardEndsAGrowerAtTheFirstKillBeforeASmallNewCommandHoweverFarApa
 
 func TestMemoryGuardTakesNoGrowthAtTheMarkFromAReadOfAnEarlierStay(t *testing.T) {
 	t.Parallel()
+	const gap = 900 * time.Millisecond
+	pod := newFakePod(t)
+	flat := fakeProcess{pid: 300, ppid: 100, args: []string{"python3", "build.py"}, anon: 400 * mib}
+	pod.add(agent(2*gib), flat)
+	pod.setAnon(3100 * mib)
+	h := newHarness(t, pod, protect("tester", 100)).run()
+	pod.resize(&flat, 450*mib)
+	h.tickAfter(gap)
+	pod.resize(&flat, 500*mib)
+	pod.setAnon(3000 * mib)
+	h.tickAfter(gap)
+	pod.add(fakeProcess{pid: 900, ppid: 100, args: []string{"legion"}, anon: 37 * mib})
+	pod.setAnon(3300 * mib)
+	h.tickAfter(gap)
+	h.requireKilled()
+	pod.setAnon(3500 * mib)
+	h.tickAfter(gap)
+	h.requireKilled(300)
+	requireChosenBy(h, 300, ruleNew, sizesReread)
+}
+
+func TestMemoryGuardMeasuresEveryProcessFromTheBandsLastReadingWhereTheReadingAtTheMarkComesLate(t *testing.T) {
+	t.Parallel()
+	const late = 900 * time.Millisecond
+	build := func(anon uint64) fakeProcess {
+		return fakeProcess{pid: 300, ppid: 100, args: []string{"python3", "build.py"}, anon: anon * mib}
+	}
+	pool := func(pid, ppid int, anon uint64) fakeProcess {
+		return fakeProcess{pid: pid, ppid: ppid, args: []string{"python3", "pool.py"}, anon: anon * mib}
+	}
+	command := func(pid int, anon uint64) fakeProcess {
+		return fakeProcess{pid: pid, ppid: 100, args: []string{"command", strconv.Itoa(pid)}, anon: anon * mib}
+	}
+	builds := [][]fakeProcess{{build(600)}, {build(602)}, {build(604)}}
 	for _, tc := range []struct {
-		name     string
-		readings []uint64
-		want     int
+		name        string
+		bandGap     time.Duration
+		band        [][]fakeProcess
+		mark        []fakeProcess
+		reading     uint64
+		want        []int
+		rule, sizes string
+		lessParent  uint64
 	}{
-		{"read twice or more in this stay and not read again", []uint64{3100, 3200, 3300}, 900},
-		{"read once in this stay and read again", []uint64{3300}, 300},
+		{name: "a command started since beside a build that grew 2 MiB", bandGap: late, band: builds,
+			mark: []fakeProcess{build(606), command(900, 500)}, want: []int{900}, rule: ruleGrew, sizes: sizesSearch},
+		{name: "a command started since beside a build that grew 2 MiB in the band's last window", bandGap: 100 * time.Millisecond, band: builds,
+			mark: []fakeProcess{build(604), command(900, 500)}, want: []int{900}, rule: ruleGrew, sizes: sizesSearch},
+		{name: "a fork that grew over its parent beside a build that grew 2 MiB", bandGap: late,
+			band: [][]fakeProcess{{build(600), pool(700, 100, 900)}, {build(602)}, {build(604), pool(701, 700, 900)}},
+			mark: []fakeProcess{build(606), pool(701, 700, 1500)}, want: []int{701}, rule: ruleGrew, sizes: sizesReread, lessParent: 900 * mib},
+		{name: "a fork that has run a program of its own since beside a build that grew 2 MiB", bandGap: late,
+			band: [][]fakeProcess{{build(600), pool(700, 100, 900)}, {build(602)}, {build(604), pool(701, 700, 900)}},
+			mark: []fakeProcess{build(606), {pid: 701, ppid: 700, args: []string{"python3", "own.py"}, anon: 500 * mib}}, want: []int{701}, rule: ruleGrew, sizes: sizesReread},
+		{name: "a process flat in the band that grew since beside a build that grew 2 MiB", bandGap: late,
+			band: [][]fakeProcess{{build(600), command(303, 100)}, {build(602)}, {build(604)}},
+			mark: []fakeProcess{build(606), command(303, 700)}, want: []int{303}, rule: ruleGrew, sizes: sizesReread},
+		{name: "a process that grew since where the band's sizes are under the floor", bandGap: late,
+			band: [][]fakeProcess{{build(100)}, nil, nil},
+			mark: []fakeProcess{build(700), command(900, 37)}, want: []int{300}, rule: ruleGrew, sizes: sizesReading},
+		{name: "at the urgent share every process so grown and no flat one", bandGap: late,
+			band: [][]fakeProcess{{build(600), command(303, 37)}},
+			mark: []fakeProcess{build(606), command(900, 500)}, reading: 3800, want: []int{300, 900}, rule: ruleGrew, sizes: sizesSearch},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			const gap = 900 * time.Millisecond
 			pod := newFakePod(t)
-			flat := fakeProcess{pid: 300, ppid: 100, args: []string{"python3", "build.py"}, anon: 400 * mib}
-			pod.add(agent(2*gib), flat)
-			pod.setAnon(3100 * mib)
-			h := newHarness(t, pod, protect("tester", 100)).run()
-			pod.resize(&flat, 450*mib)
-			h.tickAfter(gap)
-			pod.resize(&flat, 500*mib)
-			pod.setAnon(3000 * mib)
-			h.tickAfter(gap)
-			for i, reading := range tc.readings {
-				if i == len(tc.readings)-1 {
-					pod.add(fakeProcess{pid: 900, ppid: 100, args: []string{"legion"}, anon: 37 * mib})
+			pod.add(agent(2 * gib))
+			h := newHarness(t, pod, protect("tester", 100))
+			h.signal.onKill = exitFreeing(pod, 0)
+			for i, changed := range tc.band {
+				pod.add(changed...)
+				pod.setAnon(3100 * mib)
+				if i == 0 {
+					h.run()
+					continue
 				}
-				pod.setAnon(reading * mib)
-				h.tickAfter(gap)
+				h.tickAfter(tc.bandGap - Defaults().Interval)
 			}
 			h.requireKilled()
+			pod.add(tc.mark...)
+			pod.setAnon(cmp.Or(tc.reading, 3500) * mib)
+			h.tickAfter(late - Defaults().Interval)
+			h.requireKilled(tc.want...)
+			requireRankedBy(h, tc.want[0], tc.rule, tc.sizes, tc.lessParent)
+		})
+	}
+}
+
+func TestMemoryGuardWaitsForNoSearchAtALateMarkWhereAProcessItHoldsGrewByTheFloor(t *testing.T) {
+	t.Parallel()
+	const search = 2 * time.Second
+	floor := share(podLimit, harnessStart.FloorPercent)/kib*kib + kib
+	for _, tc := range []struct {
+		name  string
+		grown uint64
+		waits time.Duration
+	}{
+		{"grown by the floor", floor, 0},
+		{"grown by less", floor - mib, search},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			pod := newFakePod(t)
+			grower := fakeProcess{pid: 300, ppid: 100, args: []string{"python3", "build.py"}, anon: 600 * mib}
+			pod.add(agent(2*gib), grower)
+			pod.setAnon(3100 * mib)
+			h := newHarness(t, pod, protect("tester", 100)).run()
+			for range 2 {
+				pod.resize(&grower, grower.anon+2*mib)
+				h.tickAfter(900*time.Millisecond - Defaults().Interval)
+			}
+			identities := slowIdentities(h, search)
+			pod.resize(&grower, grower.anon+tc.grown)
+			pod.add(fakeProcess{pid: 900, ppid: 100, args: []string{"legion"}, anon: 37 * mib})
 			pod.setAnon(3500 * mib)
-			h.tickAfter(gap)
-			h.requireKilled(tc.want)
-			requireChosenBy(h, tc.want, ruleNew, sizesReread)
+			markAt := h.clock.Now().Add(900 * time.Millisecond)
+			h.tickAfter(900*time.Millisecond - Defaults().Interval)
+			h.requireKilled(300)
+			if waited := h.killed()[0].At.Sub(markAt); waited != tc.waits || len(identities()) != int(tc.waits/search) {
+				t.Fatalf("the kill came %v after the reading at the mark and the search read %v, want %v", waited, identities(), tc.waits)
+			}
 		})
 	}
 }

@@ -284,6 +284,7 @@ type Guard struct {
 	sizes                               map[procKey]procReads
 	held                                []candidate
 	heldTable                           *Table
+	heldAt, late                        time.Time
 	stays                               map[procKey]bandStay
 	stayTable                           *Table
 	atKill                              map[procKey]forkRead
@@ -525,6 +526,10 @@ func (g *Guard) decideReading(now time.Time, s Settings, on bool, reading, limit
 
 func (g *Guard) decide(now time.Time, s Settings, on bool, reading, limit uint64) {
 	mark := share(limit, s.ActPercent)
+	g.late = time.Time{}
+	if reading >= mark && g.held != nil && now.Sub(g.heldAt) > growthWindow {
+		g.late = g.heldAt
+	}
 	if !on {
 		g.endWait()
 		g.forgetSizes()
@@ -575,7 +580,7 @@ func (g *Guard) decide(now time.Time, s Settings, on bool, reading, limit uint64
 	switch {
 	case reading < mark:
 		g.sinceStayKill(a.endable, a.table)
-		g.held, g.heldTable = a.endable, a.table
+		g.held, g.heldTable, g.heldAt = a.endable, a.table, now
 		g.keepStays(a.endable, a.table)
 	default:
 		if g.sinceStayKill(a.endable, a.table) {
@@ -600,7 +605,10 @@ func (g *Guard) endHeld(now time.Time, s Settings, reading, limit uint64) bool {
 	urgent := reading >= urgentShare(limit, s.ActPercent)
 	half, whole := now.Add(s.Interval/2), now.Add(s.Interval)
 	sent := false
-	if !grew || urgent {
+	late := func() bool {
+		return !g.late.IsZero() && !slices.ContainsFunc(g.held, func(c candidate) bool { return c.growth >= floor })
+	}
+	if !grew || urgent || late() {
 		g.rereadHeld(now, half, &cache)
 		grewSince := slices.ContainsFunc(g.held, func(c candidate) bool { return c.growth > 0 })
 		g.discountForks(now, g.held, g.heldTable, &cache)
@@ -627,14 +635,17 @@ func (g *Guard) endHeld(now time.Time, s Settings, reading, limit uint64) bool {
 				return false
 			}
 		}
-		if !grewSince || urgent {
+		if !grewSince || urgent || late() {
 			inBudget := func() bool { return g.clock.Now().Before(half) || g.readOnNew(read, whole) }
 			batch := sent && g.sent[0].rule == ruleWarmUp
 			take := func(c *candidate) bool { return inBudget() && (!batch || !g.triedHere(c)) }
 			pastHalf := func() bool { return !g.clock.Now().Before(half) }
-			g.readHeldNew(now, false, take, &read, &cache, nil)
+			g.readHeldNew(now, newWithOwn, take, &read, &cache, nil)
 			g.startedSince(&search, now, pastHalf, inBudget, &read, &cache, nil)
-			g.readHeldNew(now, true, take, &read, &cache, nil)
+			g.readHeldNew(now, newFork, take, &read, &cache, nil)
+			if late() {
+				g.readHeldNew(now, readTwice, func(*candidate) bool { return !pastHalf() }, &read, &cache, nil)
+			}
 		}
 		reread := g.settleNew(now)
 		if !sent && (len(g.held) == 0 || sizeSum(g.held) < floor) {
@@ -717,11 +728,17 @@ func (r *procReads) newToStayAt(at time.Time) bool {
 	return readings < 2
 }
 
-func (g *Guard) readHeldNew(now time.Time, forks bool, take func(c *candidate) bool, read *newRead, cache *argsCache, end func(c *candidate)) {
+func newWithOwn(c *candidate) bool { return c.newToStay && !c.nothingAtBand }
+
+func newFork(c *candidate) bool { return c.newToStay && c.nothingAtBand }
+
+func readTwice(c *candidate) bool { return !c.newToStay }
+
+func (g *Guard) readHeldNew(now time.Time, of, take func(c *candidate) bool, read *newRead, cache *argsCache, end func(c *candidate)) {
 	defer g.releaseSmaps()
 	kept := g.held[:0]
 	for _, c := range g.held {
-		if c.newToStay && c.nothingAtBand == forks && !g.readAt(&c, now) && take(&c) {
+		if of(&c) && !g.readAt(&c, now) && take(&c) {
 			size, err := g.size(c.PID, nil)
 			if err != nil || !g.reidentify(c.Process, cache) {
 				continue
@@ -729,7 +746,9 @@ func (g *Guard) readHeldNew(now time.Time, forks bool, take func(c *candidate) b
 			c.size, c.unreached = size+c.descriptorBytes, false
 			g.keepSize(now, &c)
 			g.discountFork(now, &c, g.heldTable, cache)
-			read.add(&c)
+			if c.newToStay {
+				read.add(&c)
+			}
 			if end != nil {
 				end(&c)
 			}
@@ -756,8 +775,8 @@ func (g *Guard) orderHeld(now time.Time) (grew bool, heldBytes uint64) {
 		if len(reads) == 0 {
 			continue
 		}
-		atMark = atMark || len(reads)-windowStart(reads, now) >= 2
-		atBand = atBand || len(reads)-windowStart(reads, reads[len(reads)-1].at) >= 2
+		atMark = atMark || len(reads)-g.windowStart(reads, now) >= 2
+		atBand = atBand || len(reads)-g.windowStart(reads, reads[len(reads)-1].at) >= 2
 	}
 	bandWindow := !atMark && atBand
 	for i := range g.held {
@@ -767,7 +786,7 @@ func (g *Guard) orderHeld(now time.Time) (grew bool, heldBytes uint64) {
 		if bandWindow && len(r.window) > 0 {
 			end = r.window[len(r.window)-1].at
 		}
-		c.growth = growthOver(r.window[windowStart(r.window, end):], c.size)
+		c.growth = growthOver(r.window[g.windowStart(r.window, end):], c.size)
 		c.newToStay = r.newToStayAt(now)
 		c.nothingAtBand = c.newToStay && c.rankSize() == 0
 		grew = grew || c.growth > 0
@@ -976,12 +995,9 @@ func (g *Guard) rereadHeld(now, deadline time.Time, cache *argsCache) {
 				if err != nil || !g.reidentify(c.Process, cache) {
 					continue
 				}
-				held, band := c.growth, c.size
 				c.size = size + c.descriptorBytes
+				held := c.growth
 				g.keepSize(now, &c)
-				if r := g.sizes[procKey{pid: c.PID, start: c.StartTime}]; len(r.window) == 1 {
-					c.growth = growthFrom(band, c.size)
-				}
 				c.growth = max(c.growth, held)
 			}
 		}
@@ -1520,10 +1536,10 @@ func (g *Guard) readOn(now, whole time.Time, sr *startedSearch, read *newRead, c
 			g.sendBeside(*c, ruleUrgent)
 		}
 	}
-	g.readHeldNew(now, false, take, read, cache, end)
+	g.readHeldNew(now, newWithOwn, take, read, cache, end)
 	oneAtATime := func() bool { return true }
 	g.startedSince(sr, now, oneAtATime, before, read, cache, end)
-	g.readHeldNew(now, true, take, read, cache, end)
+	g.readHeldNew(now, newFork, take, read, cache, end)
 }
 
 func (g *Guard) triedHere(c *candidate) bool {
@@ -1679,6 +1695,9 @@ func (g *Guard) discountFork(now time.Time, c *candidate, t *Table, cache *argsC
 	if r.readAt(now) {
 		i := len(r.atReading) - 1
 		r.atReading[i].fork, r.parents[i].key = c.fork, parent
+		if !g.late.IsZero() && (!r.readBefore || anotherProgram(r.before.fork, c.fork)) {
+			c.growth = growthFrom(0, c.rankSize())
+		}
 	}
 }
 
@@ -1851,7 +1870,7 @@ func (g *Guard) keepSize(now time.Time, c *candidate) {
 	}
 	r.atReading, r.programs, r.parents = append(r.atReading, forkRead{size: c.size}), append(r.programs, programOf(c.Process)), append(r.parents, readParent{})
 	c.newToStay = r.newToStayAt(now)
-	reads := r.window[:copy(r.window, r.window[windowStart(r.window, now):])]
+	reads := r.window[:copy(r.window, r.window[g.windowStart(r.window, now):])]
 	if again {
 		reads = reads[:len(reads)-1]
 		r.readings--
@@ -1886,9 +1905,9 @@ func (g *Guard) keepStayTable(t *Table) {
 	}
 }
 
-func windowStart(reads []sizeRead, now time.Time) int {
+func (g *Guard) windowStart(reads []sizeRead, now time.Time) int {
 	i := 0
-	for i < len(reads) && now.Sub(reads[i].at) > growthWindow {
+	for i < len(reads) && now.Sub(reads[i].at) > growthWindow && !reads[i].at.Equal(g.late) {
 		i++
 	}
 	return i
