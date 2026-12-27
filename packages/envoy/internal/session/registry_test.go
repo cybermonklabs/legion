@@ -191,9 +191,9 @@ func TestSessionRegistry_TTLExpiry(t *testing.T) {
 // from the two writes, past the first one's deadline and before the second one's. The expiry timer
 // runs on that clock too, so it fires for the first deadline before the read, and a refresh that
 // left that deadline in force loses the entry. The timer removes nothing until the registry follows
-// its bucket (expireDue), so the test waits for that first. The registry applies its own write a
-// second time when the watcher delivers it, which would put a removed entry back, so the test waits
-// for both deliveries before it moves the clock to the read.
+// its bucket (expireDue), so the test waits for that first. The watcher delivers each write as well,
+// before or after Put has applied it itself. A delivery after the removal would put the entry back,
+// so the test waits for both deliveries before it moves the clock to the read.
 // If this test fails because it is brittle, delete it.
 func TestSessionRegistry_PutRefreshesTTL(t *testing.T) {
 	t.Parallel()
@@ -226,14 +226,7 @@ func TestSessionRegistry_PutRefreshesTTL(t *testing.T) {
 	if !refreshed.After(first) {
 		t.Fatalf("the refresh was written at %v and stored at %v, not both after the first record's %v, so no moment lies between their deadlines", written, second, first)
 	}
-	ctx := testwait.Context(t)
-	testwait.Until(t, "the watcher to apply both writes of "+id, func() (kvwatch.Progress, bool) {
-		progress, err := reg.watcher.WaitCaughtUp(ctx, 0)
-		if err != nil {
-			t.Fatalf("read the session bucket's stream: %v", err)
-		}
-		return progress, progress.CaughtUp
-	})
+	waitCaughtUp(t, "the watcher to apply both writes of "+id, reg)
 	clock.Set(first.Add(ttl).Add(refreshed.Sub(first) / 2))
 	if _, err := reg.Get(id); err != nil {
 		t.Fatalf("expected entry to still exist after TTL refresh, got: %v", err)
