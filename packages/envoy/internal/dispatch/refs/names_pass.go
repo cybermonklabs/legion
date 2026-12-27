@@ -114,9 +114,9 @@ func withholdNames(ctx context.Context, q store.Queryer, who model.Actor, argume
 		return fmt.Errorf("read which names of the nodes it resolves %s may not read: %w", who.ID, err)
 	}
 	for at, node := range nodes {
-		parentNames, tieNames := parents, ties
+		parentNames := parents
 		if node.placement {
-			parentNames, tieNames = placementParents, placementTies
+			parentNames = placementParents
 		}
 		if node.Parent != nil && parentNames[parentName(node.Parent)] {
 			node.Parent, node.ParentVersion = nil, nil
@@ -124,7 +124,7 @@ func withholdNames(ctx context.Context, q store.Queryer, who model.Actor, argume
 				node.Parent = fallback
 			}
 		}
-		if key := node.IssueKey; key != nil && (keys[*key] || slices.ContainsFunc(node.keyTies, func(tie nodeName) bool { return tieNames[tie] })) {
+		if key := node.IssueKey; key != nil && keys[*key] {
 			node.IssueKey = nil
 		}
 		nodes[at] = node
