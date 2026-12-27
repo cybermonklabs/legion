@@ -155,6 +155,7 @@ type AppContextOptions struct {
 	DeployRecorderRows           api.DeployRecorderRows
 	ProjectRepositoryReaders     []api.ServiceSubject
 	SessionMoveConsumers         []api.ServiceSubject
+	SessionMoveLegacy            api.SessionMoveLegacy
 	ExclusionRosterReaders       map[string]string
 	SearchHedgeAfter             time.Duration
 	IssueStreamBound             time.Duration
@@ -292,6 +293,7 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 		DeployRecorderRows:           opts.DeployRecorderRows,
 		ProjectRepositoryReaders:     opts.ProjectRepositoryReaders,
 		SessionMoveConsumers:         opts.SessionMoveConsumers,
+		SessionMoveLegacy:            opts.SessionMoveLegacy,
 		ExclusionRosterReaders:       opts.ExclusionRosterReaders,
 		SearchHedgeAfter:             opts.SearchHedgeAfter,
 		IssueStreamBound:             opts.IssueStreamBound,

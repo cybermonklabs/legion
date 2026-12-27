@@ -15,7 +15,7 @@ var storedClaims = []string{
 	"session", "person", "service", "machine", "project_scope", "projects", "project",
 	"account_issuer", "account_subject", "credential_created_at", "as_of", "held_for", "ci",
 	"credential_id", "operator", "record_id", "host", "dispatch_scopes", "act",
-	"introspectors", "person_pod", "sandbox_uid",
+	"introspectors", "person_pod", "sandbox_uid", "prior_registration",
 	"actor_uid", "owner", "binding_generation",
 }
 
@@ -140,6 +140,13 @@ func claimRows() []claimRow {
 		typed:  oauthwire.Claims{Person: "ada@example.com", PersonPod: true, SandboxUID: "sandbox-uid-1"},
 		stored: `{"person":"ada@example.com","person_pod":true,"sandbox_uid":"sandbox-uid-1"}`,
 	}, {
+		name:   "an attested pod's write token names the legacy registration it may replace",
+		claims: []string{"prior_registration"},
+		typed: oauthwire.Claims{Person: "ada@example.com", PersonPod: true, SandboxUID: "sandbox-uid-1",
+			PriorRegistration: &oauthwire.PriorRegistration{Principal: "service:system:serviceaccount:example:legacy", KeyThumbprint: "old-key"}},
+		stored: `{"person":"ada@example.com","person_pod":true,"sandbox_uid":"sandbox-uid-1",` +
+			`"prior_registration":{"principal":"service:system:serviceaccount:example:legacy","key_thumbprint":"old-key"}}`,
+	}, {
 		name:   "a session holding no claim",
 		typed:  oauthwire.Claims{},
 		stored: `{}`,
@@ -261,6 +268,10 @@ func malformedClaims() []malformedClaim {
 		{"actor_uid", "a number", 1.0},
 		{"owner", "a list", []any{"example-session"}},
 		{"binding_generation", "a fraction", 1.5},
+		{"prior_registration", "a string rather than an object", `{"principal":"service:x","key_thumbprint":"k"}`},
+		{"prior_registration", "an object with no key", map[string]any{"principal": "service:x"}},
+		{"prior_registration", "an object with an empty principal", map[string]any{"principal": "", "key_thumbprint": "k"}},
+		{"prior_registration", "an object with a member no prior registration holds", map[string]any{"principal": "service:x", "key_thumbprint": "k", "sandbox_uid": "forged"}},
 	}
 }
 

@@ -276,6 +276,7 @@ type testServerOptions struct {
 	deployRecorderRows           DeployRecorderRows
 	projectRepositoryReaders     []ServiceSubject
 	sessionMoveConsumers         []ServiceSubject
+	sessionMoveLegacy            SessionMoveLegacy
 	exclusionRosterReaders       map[string]string
 	parentStatusRuleProjects     []string
 	listenerRosterUncached       bool
@@ -520,6 +521,7 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 		DeployRecorderRows:       options.deployRecorderRows,
 		ProjectRepositoryReaders: options.projectRepositoryReaders,
 		SessionMoveConsumers:     options.sessionMoveConsumers,
+		SessionMoveLegacy:        options.sessionMoveLegacy,
 		ExclusionRosterReaders:   options.exclusionRosterReaders,
 		SearchHedgeAfter:         options.searchHedgeAfter,
 		SearchAddedIssues:        options.searchAddedIssues,

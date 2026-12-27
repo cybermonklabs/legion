@@ -281,6 +281,17 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		}
 		refusedWith(t, map[string]string{"DISPATCH_SESSION_MOVE_CONSUMERS": watch + "=cipher"}, "DISPATCH_OIDC_ISSUER is unset or one bare issuer URL")
 	},
+	legacyWatchSetting: func(t *testing.T) {
+		refusedWith(t, map[string]string{
+			legacyWatchSetting:                testLegacyWatch + "=central",
+			"DISPATCH_SESSION_MOVE_CONSUMERS": testLegacyWatch + "=central",
+			"DISPATCH_OIDC_ISSUER":            "central=https://watch.example",
+			"DISPATCH_OIDC_AUDIENCE":          "dispatch",
+		}, legacyAccountSetting)
+	},
+	legacyAccountSetting: func(t *testing.T) {
+		refusedWith(t, map[string]string{legacyAccountSetting: testLegacyAccount}, legacyWatchSetting)
+	},
 })
 
 func brokerReceived(t *testing.T, token string) string {
