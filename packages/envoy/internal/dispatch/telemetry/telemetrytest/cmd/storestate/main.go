@@ -17,7 +17,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry/telemetrytest"
-	"github.com/sjawhar/envoy/internal/eventstoreimage/helper"
 )
 
 const mergesHeld = `<clickhouse>
@@ -110,7 +109,7 @@ func run() error {
 		}
 		defer closeProxy()
 		buildAdmin := telemetry.NewClient(migrationURL, telemetrytest.Admin)
-		if err := telemetrytest.ResetStore(ctx, buildAdmin, []helper.Server{{Name: "clickhouse", URL: migrationURL}}); err != nil {
+		if err := telemetrytest.ResetStore(ctx, buildAdmin, []telemetrytest.Server{{Name: "clickhouse", URL: migrationURL}}); err != nil {
 			return err
 		}
 		schema := telemetry.NewClient(migrationURL, telemetrytest.Schema)
