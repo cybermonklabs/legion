@@ -27,13 +27,18 @@ for setting in false true; do
   bazel build --config=ci -k --nobuild --//bazel/go:record=$setting --target_pattern_file="$RUNNER_TEMP/both" > "$RUNNER_TEMP/analyse-$setting.log" 2>&1
   echo "PROBE record=$setting analysis exit $?"
   grep -v -E "$noise" "$RUNNER_TEMP/analyse-$setting.log" | grep -E '^ERROR|Build DID NOT|analysis of target' | cut -c1-400 | sort -u | head -20
-  bazel build --config=ci -k --//bazel/go:record=$setting --target_pattern_file="$RUNNER_TEMP/gosrcs" //packages/envoy/cmd/dispatch:checkout_builds > "$RUNNER_TEMP/build-$setting.log" 2>&1
-  echo "PROBE record=$setting exit $?"
+  bazel build --config=ci -k --//bazel/go:record=$setting --target_pattern_file="$RUNNER_TEMP/gosrcs" > "$RUNNER_TEMP/build-$setting.log" 2>&1
+  echo "PROBE record=$setting build of the go_srcs targets exit $?"
+  bazel build --config=ci -k --//bazel/go:record=$setting //packages/envoy/cmd/dispatch:checkout_builds >> "$RUNNER_TEMP/build-$setting.log" 2>&1
+  echo "PROBE record=$setting build of checkout_builds exit $?"
   grep -v -E "$noise" "$RUNNER_TEMP/build-$setting.log" | grep -E '^ERROR|^compilepkg:|^nogo:|Build DID NOT|Build completed' | cut -c1-400 | sort -u | head -20
   # The files each go_srcs reports, so that the two readings can be compared by name.
-  bazel cquery --config=ci --//bazel/go:record=$setting --output=files --target_pattern_file="$RUNNER_TEMP/gosrcs" 2>/dev/null |
+  # cquery takes no --target_pattern_file: with one it printed nothing, and a comparison of two
+  # empty readings passed. The control below is what caught that.
+  bazel cquery --config=ci --//bazel/go:record=$setting --output=files "set($(tr '\n' ' ' < "$RUNNER_TEMP/gosrcs"))" 2>"$RUNNER_TEMP/cquery-$setting.err" |
     sed -E 's|^bazel-out/[^/]+/bin/||' | sort > "$RUNNER_TEMP/files-$setting"
   echo "PROBE record=$setting files reported by the go_srcs targets: $(wc -l < "$RUNNER_TEMP/files-$setting")"
+  test -s "$RUNNER_TEMP/files-$setting" || { echo "PROBE UNKNOWN: the reading is empty, so nothing was compared"; head -3 "$RUNNER_TEMP/cquery-$setting.err"; exit 1; }
 done
 if diff "$RUNNER_TEMP/files-false" "$RUNNER_TEMP/files-true" > "$RUNNER_TEMP/files.diff"; then
   echo "PROBE the go_srcs targets report the same files either way"
@@ -43,7 +48,7 @@ else
 fi
 echo "PROBE control: a rewritten package's own sources do move under the setting"
 for setting in false true; do
-  bazel cquery --config=ci --//bazel/go:record=$setting --output=files //packages/envoy/clock:clock 2>/dev/null |
+  bazel cquery --config=ci --//bazel/go:record=$setting --output=files //packages/envoy/clock:clock 2>"$RUNNER_TEMP/clock-$setting.err" |
     sed -E 's|^bazel-out/[^/]+/bin/||' | sort > "$RUNNER_TEMP/clock-$setting"
 done
 diff "$RUNNER_TEMP/clock-false" "$RUNNER_TEMP/clock-true" > /dev/null &&
