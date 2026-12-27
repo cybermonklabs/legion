@@ -3,12 +3,11 @@ import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import { StringCodec } from "nats";
 import { FOLLOW_CLOCK_ALLOWANCE_MS } from "../../../packages/envoy-client/src/consumer-delivery";
-import { Refusal } from "./host-records-options";
 import { PiListenerGate } from "./host-records-pi-doors";
 import type { PiHost, PiStart } from "./host-records-pi-host";
 import { piTag, teamTopic } from "./host-records-pi-rows";
 import type { PiScenarios } from "./host-records-pi-scenarios";
-import { until, type Json } from "./host-records-runtime";
+import { type Json, Refusal, until } from "./host-records-runtime";
 
 export interface PiAccessPhase {
   /** Where this start registers. */

@@ -1,11 +1,10 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
-import { Refusal } from "./host-records-options";
 import type { PiHost } from "./host-records-pi-host";
 import { piEntries, piTag, teamTopic } from "./host-records-pi-rows";
 import type { PiScenarios } from "./host-records-pi-scenarios";
-import { until, type Json } from "./host-records-runtime";
+import { type Json, Refusal, until } from "./host-records-runtime";
 
 const receiptEntry = "envoy-dispatch-command-receipt";
 const attemptEntry = "envoy-dispatch-handled-attempt";

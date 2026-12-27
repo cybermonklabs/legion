@@ -4,11 +4,11 @@ import { scopedAccess } from "./lib/host-records-access";
 import { openCodexScenarios, type CodexScenarios } from "./lib/host-records-codex-scenarios";
 import { StartupFailure, type Rig } from "./lib/host-records-host";
 import { Model } from "./lib/host-records-model";
-import { Refusal, select, selectedSchedules, type Host } from "./lib/host-records-options";
+import { select, selectedSchedules, type Host } from "./lib/host-records-options";
 import { openPiScenarios } from "./lib/host-records-pi-scenarios";
 import { Relay } from "./lib/host-records-relay-wire";
 import { Scenarios } from "./lib/host-records-scenarios";
-import { cleanEnvironment, command, present, Process, record, until, type Json } from "./lib/host-records-runtime";
+import { cleanEnvironment, command, type Json, present, Process, record, Refusal, until } from "./lib/host-records-runtime";
 
 async function main(): Promise<void> {
   const placement = process.env.HOST_RECORDS_PLACEMENT === "pod" ? "pod" : "local";

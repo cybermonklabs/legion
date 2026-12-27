@@ -4,9 +4,8 @@ import { readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Host } from "./host-records-host";
 import type { Model } from "./host-records-model";
-import { Refusal } from "./host-records-options";
 import type { ReceiptObserver, Relay } from "./host-records-relay-wire";
-import { eligible, jsonlFile, rowText, until, writeJsonlFile, type Json } from "./host-records-runtime";
+import { eligible, type Json, jsonlFile, Refusal, rowText, until, writeJsonlFile } from "./host-records-runtime";
 
 export const RECEIPT_LIMIT_MS = 2_000;
 const COUNTED_MIN = 100;

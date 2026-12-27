@@ -1,10 +1,9 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { Refusal } from "./host-records-options";
 import { piTag } from "./host-records-pi-rows";
 import type { PiScenarios } from "./host-records-pi-scenarios";
 import { measureReceipts, readReceiptWorkload, RECEIPT_LIMIT_MS } from "./host-records-receipt-workload";
-import { until } from "./host-records-runtime";
+import { Refusal, until } from "./host-records-runtime";
 
 export async function receiptTime(scenarios: PiScenarios, dir: string): Promise<void> {
   const workload = readReceiptWorkload();

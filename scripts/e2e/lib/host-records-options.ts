@@ -1,4 +1,5 @@
 import { resolve } from "node:path";
+import { Refusal } from "./host-records-runtime";
 
 export type Placement = "local" | "pod";
 export type Host = "pi" | "claude" | "codex";
@@ -57,8 +58,6 @@ export const schedules: readonly Schedule[] = [
 ];
 const relayCases = ["startup", "conformance", "handled", "outage", "upgrade", "lost-record", "follows", "origin", "stop", "expiry", "receipt-time", "event-restore", "all"];
 const podCases = ["conformance", "handled", "upgrade", "lost-record", "follows", "rollback", "receipt-time", "all"];
-
-export class Refusal extends Error {}
 
 export async function select(args: string[], placement: Placement): Promise<Selection> {
   const fields = new Map<string, string>();

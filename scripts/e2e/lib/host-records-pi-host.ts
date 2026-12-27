@@ -5,9 +5,9 @@ import { copyFile } from "node:fs/promises";
 import { join } from "node:path";
 import { Host, type Rig } from "./host-records-host";
 import type { Model } from "./host-records-model";
-import { Refusal, type Placement } from "./host-records-options";
+import type { Placement } from "./host-records-options";
 import { asJsonl, piEntries, piEntryRecords, piRecords, piRow, piRows } from "./host-records-pi-rows";
-import { cleanEnvironment, jsonlFile, present, Process, until, writeJsonlFile, type Json } from "./host-records-runtime";
+import { cleanEnvironment, type Json, jsonlFile, present, Process, Refusal, until, writeJsonlFile } from "./host-records-runtime";
 
 /** `confirms` is false for a release from before the confirmed calls. Such a release also reports its version without the build's suffix. */
 export type PiRig = Rig & { omp: string; natives: string; ompPin: string; confirms: boolean };

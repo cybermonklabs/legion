@@ -4,8 +4,7 @@ import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node
 import { join } from "node:path";
 import { follow, handled } from "./host-records-claude-handled";
 import { NatsGate } from "./host-records-codex-nats";
-import { Refusal } from "./host-records-options";
-import { eligible, jsonl, matching, record, rowText, until, type Json } from "./host-records-runtime";
+import { eligible, type Json, jsonl, matching, record, Refusal, rowText, until } from "./host-records-runtime";
 import { Host, type Rig } from "./host-records-host";
 import type { Relay } from "./host-records-relay-wire";
 import type { Scenarios } from "./host-records-scenarios";

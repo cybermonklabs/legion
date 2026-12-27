@@ -9,9 +9,9 @@ import { backUpStream, restoreStream } from "./host-records-codex-nats";
 import type { ShownRow } from "./host-records-codex-rollout";
 import { databaseRestore, expiryLosses, follows, forkedCards, legacyTakeover, newSession, originCollision, quotedNative, reconnectLosses, unreadMail, recordDeleted } from "./host-records-codex-transitions";
 import type { Rig } from "./host-records-host";
-import { Refusal, type Schedule, type Selection } from "./host-records-options";
+import type { Schedule, Selection } from "./host-records-options";
 import type { Relay } from "./host-records-relay-wire";
-import { record, until, type Json } from "./host-records-runtime";
+import { type Json, record, Refusal, until } from "./host-records-runtime";
 
 export type CodexContext = { rig: Rig; relay: Relay; selection: Selection; evidence: string; stackCommand: (operation: string) => Promise<void> };
 export type Sort = "card" | "person";

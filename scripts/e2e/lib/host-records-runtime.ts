@@ -6,6 +6,9 @@ import { join } from "node:path";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 
+/** A selection or a prerequisite that does not hold, which is no failed proof. */
+export class Refusal extends Error {}
+
 export type Json = Record<string, any>;
 export function jsonl(raw: string): Json[] {
   const end = raw.lastIndexOf("\n");
