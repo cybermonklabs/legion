@@ -95,7 +95,8 @@ legion store retire-writer --postgres-dsn-file <file> --project <OTHER_PROJECT>
 ```
 
 Run it only after that project's daemon is stopped for good.
-It writes, so the DSN must name a login that may write this database, and it needs the `writer_retirements` table this release's repair migration adds; without that table it answers `unknown` with `schema`.
+It writes, so the DSN must name a login that may write this database.
+On a store this release has not converted yet, it first creates the `writer_retirements` table with the repair migration's own statement and nothing else of that migration, so the daemon that wrote the store keeps working.
 It takes the same flags as `precheck`, `--through-local-proxy` included.
 
 In one transaction the command takes that project's hold key and its writer gate, each without waiting:
@@ -106,6 +107,7 @@ In one transaction the command takes that project's hold key and its writer gate
   A project with no `leader` row is retired at its first epoch.
 
 After it commits, a pool of that project that outlived its daemon fails its next write, and the census reads that project as gone.
+The upgrade's conversion and the downgrade each move that project's epoch on, and each records the retirement again at the new epoch, so the project stays gone through an upgrade, a downgrade and an upgrade again without a second `retire-writer`.
 A daemon of that project started afterwards takes a newer epoch, and the census reads it as unknown again.
 
 Standard output is one JSON object and a line feed, and standard error is empty:

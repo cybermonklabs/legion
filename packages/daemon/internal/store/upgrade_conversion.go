@@ -52,6 +52,13 @@ const conversionKnownSequences = `with home as (
 	where c.relnamespace = (select relnamespace from home) and c.relkind = 'S'
 	order by c.relname collate "C"`
 
+const fenceLeaderEpochs = `with fenced as (
+		update leader set epoch = epoch + 1, boot = null where $1::text = '' or project <> $1::text returning project, epoch)
+	insert into writer_retirements (project, fenced_epoch, retired_at)
+	select f.project, f.epoch, r.retired_at from fenced f
+	join writer_retirements r on r.project = f.project and r.fenced_epoch = f.epoch - 1
+	on conflict (project, fenced_epoch) do nothing`
+
 var errConversionOvertaken = errors.New("store: the store's versions changed between the boot's read and the conversion's locks, so the boot stops and reads them again")
 
 func (s *Store) convertForBoot(ctx context.Context, project string, all []migrations.Migration, steps conversionSteps) (int, error) {
@@ -144,7 +151,7 @@ func convertOnce(ctx context.Context, tx *pg.MigrationTx, c *upgradeConversion, 
 	if err != nil {
 		return 0, err
 	}
-	if _, err := tx.Exec(ctx, "update leader set epoch = epoch + 1, boot = null where project <> $1", c.project); err != nil {
+	if _, err := tx.Exec(ctx, fenceLeaderEpochs, c.project); err != nil {
 		return 0, fmt.Errorf("fence every other project's leader epoch: %w", err)
 	}
 	c.reach(ctx, "fenced")

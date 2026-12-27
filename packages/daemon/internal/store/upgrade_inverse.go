@@ -609,7 +609,7 @@ func reverseOnce(ctx context.Context, tx *pg.MigrationTx, project string) (inver
 		return check, err
 	}
 	run.reach(ctx, "inverse:retired")
-	if _, err := tx.Exec(ctx, `update leader set epoch = epoch + 1, boot = null`); err != nil {
+	if _, err := tx.Exec(ctx, fenceLeaderEpochs, ""); err != nil {
 		return check, fmt.Errorf("fence every project's leader epoch: %w", err)
 	}
 	run.reach(ctx, "inverse:commit")

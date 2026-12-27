@@ -883,3 +883,44 @@ func TestACommittedConversionLeavesEverySequenceAtItsNextValue(t *testing.T) {
 		}
 	}
 }
+
+// A fence carries a retirement only for a project retired at the epoch it moves that project past:
+// a foreign leader row with no retirement, and one whose retirement fenced an earlier epoch, gain
+// none at the conversion's fence or at the downgrade's, so the census still reads them unknown,
+// while the row retired at its epoch is retired again at the new one.
+func TestAFenceRecordsNoRetirementForAWriterNotRetiredAtItsEpoch(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct{ name, except string }{
+		{name: "the conversion's fence", except: precheckProject},
+		{name: "the downgrade's fence"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := testwait.Context(t)
+			st := migratedStore(t)
+			recordBoot(t, st, precheckProject)
+
+			err := st.PG().MigrateInOneTransaction(ctx, func(ctx context.Context, tx *pg.MigrationTx) error {
+				for _, statement := range []string{
+					"select set_config('legion.leader_admission', '" + pg.LeaderAdmissionContract + "', true)",
+					`insert into leader (project, epoch) values ('FENCERETIRED', 2), ('FENCEUNRETIRED', 2), ('FENCELAPSED', 3)`,
+					`insert into writer_retirements (project, fenced_epoch, retired_at) values ('FENCERETIRED', 2, now()), ('FENCELAPSED', 2, now())`,
+				} {
+					if _, err := tx.Exec(ctx, statement); err != nil {
+						return err
+					}
+				}
+				_, err := tx.Exec(ctx, fenceLeaderEpochs, row.except)
+				return err
+			})
+
+			if err != nil {
+				t.Fatalf("%s: %v", row.name, err)
+			}
+			if got, want := retirementRows(t, st), []string{"FENCELAPSED 2", "FENCERETIRED 2", "FENCERETIRED 3"}; !slices.Equal(got, want) {
+				t.Errorf("after %s the retirements read %v, want %v", row.name, got, want)
+			}
+			assertCensus(t, precheckRead(t, st, precheckProject), "after "+row.name, UpgradeUnknown, PrecheckErrorWriterUnknown, nil)
+		})
+	}
+}

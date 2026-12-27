@@ -1006,3 +1006,34 @@ func TestTheDowngradeTo6ca8f1c4PutsBackWhatAnOpenPausesStopOwed(t *testing.T) {
 		})
 	}
 }
+
+// A writer retired before the conversion stays retired through the conversion's fence and the
+// downgrade's: the census reads the store clean after each, and an upgrade again converts with no
+// second retirement.
+func TestARetirementOutlivesTheConversionsAndTheDowngradesFences(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	seed, dsn := sOldStore(t)
+	recordBoot(t, seed, precheckProject)
+	execAll(t, seed, `insert into daemon_boot (project, started_at, stopped_at) values ('`+censusOther+`', now(), now())`)
+	if err := oldBootEpoch(t, seed, censusOther); err != nil {
+		t.Fatalf("the 6ca8f1c4 daemon of %s took no epoch: %v", censusOther, err)
+	}
+	if retired := retirementOf(t, seed, censusOther); retired.Status != WriterRetired {
+		t.Fatalf("the retirement of %s = %+v, want retired", censusOther, retired)
+	}
+	assertCensus(t, precheckRead(t, seed, precheckProject), "once the writer is retired", UpgradeClean, "", nil)
+
+	if _, err := bootingStore(t, dsn, precheckProject).MigrateForBoot(ctx, precheckProject); err != nil {
+		t.Fatalf("the conversion at a boot of %s: %v", precheckProject, err)
+	}
+	assertCensus(t, precheckRead(t, seed, precheckProject), "after the conversion's fence", UpgradeClean, "", nil)
+	if result := downgradeOf(t, seed, precheckProject); result.Status != Downgraded {
+		t.Fatalf("the downgrade = %+v, want %s", result, Downgraded)
+	}
+	assertCensus(t, precheckRead(t, seed, precheckProject), "after the downgrade's fence", UpgradeClean, "", nil)
+	if _, err := bootingStore(t, dsn, precheckProject).MigrateForBoot(ctx, precheckProject); err != nil {
+		t.Fatalf("the second conversion with no second retirement: %v", err)
+	}
+	assertCensus(t, precheckRead(t, seed, precheckProject), "after the second conversion's fence", UpgradeClean, "", nil)
+}
