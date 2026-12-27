@@ -21,12 +21,12 @@ import yaml
 SCRIPTS = Path(__file__).resolve().parent
 WORKFLOWS = SCRIPTS.parent / "workflows"
 FAMILIES = {
-    "legion": ("legion-v", "11.2.3", "10.1.2", "LEGION_VERSION_ARGS", False),
-    "legion_envoy": ("legion-envoy-v", "22.3.4", "21.2.3", "LEGION_ENVOY_VERSION_ARGS", False),
-    "pi_envoy": ("pi-envoy-v", "33.4.5", "32.3.4", "PI_ENVOY_VERSION_ARGS", True),
-    "pi_legion": ("pi-legion-v", "44.5.6", "43.4.5", "PI_LEGION_VERSION_ARGS", True),
-    "claude_envoy": ("claude-envoy-v", "55.6.7", "54.5.6", "CLAUDE_ENVOY_VERSION_ARGS", True),
-    "envoy_infra": ("envoy-infra-v", "66.7.8", "65.6.7", None, False),
+    "legion": ("legion-v", "11.2.3", "10.1.2", True, False),
+    "legion_envoy": ("legion-envoy-v", "22.3.4", "21.2.3", True, False),
+    "pi_envoy": ("pi-envoy-v", "33.4.5", "32.3.4", True, True),
+    "pi_legion": ("pi-legion-v", "44.5.6", "43.4.5", True, True),
+    "claude_envoy": ("claude-envoy-v", "55.6.7", "54.5.6", True, True),
+    "envoy_infra": ("envoy-infra-v", "66.7.8", "65.6.7", False, False),
 }
 IMAGE_DIGEST = "sha256:" + "9" * 64
 PROVIDER_VERSION = "7.36.0-infra8591.1"
@@ -43,6 +43,21 @@ ENVOY_GROUPS = ("listener", "listener_version")
 @lru_cache(maxsize=None)
 def load_workflow(name):
     return yaml.safe_load((WORKFLOWS / name).read_text())
+
+
+@lru_cache(maxsize=None)
+def load_version_args():
+    return json.loads((WORKFLOWS.parent / "release-version-args.json").read_text())
+
+
+def version_args(family):
+    entry = load_version_args()[family]
+    return [
+        *(item for name in entry.get("npm", ()) for item in ("--npm", name)),
+        *(item for path in entry.get("patch_paths", ()) for item in ("--patch-path", path)),
+        "--",
+        *entry["paths"],
+    ]
 
 
 def workflow_on(document):
@@ -473,6 +488,7 @@ class ReleaseFixtures:
         for name in ("release-current-source.sh", "release-plan-envoy-infra.sh"):
             shutil.copy(SCRIPTS / name, scripts)
         shutil.copy(SCRIPTS.parent / "envoy-infra-targets.json", scripts.parent)
+        shutil.copy(SCRIPTS.parent / "release-version-args.json", scripts.parent)
         (provider / "pins.json").write_text(json.dumps({"version": PROVIDER_VERSION}))
         (provider.parent / "go.mod").touch()
         (self.seed / "repo/go.work").touch()
@@ -1315,6 +1331,7 @@ tar -cf "${{prefix}}bin/bazel/images/worker-notice-sources.tar" notice
     (root / ".github/scripts").mkdir()
     (selected / ".github/scripts").mkdir(parents=True)
     shutil.copyfile(workflows.parent / "scripts/ci-tools.sh", root / ".github/scripts/ci-tools.sh")
+    shutil.copyfile(workflows.parent / "release-version-args.json", root / ".github/release-version-args.json")
     for helper in ("home-rc.sh", "downloader.cfg"):
         shutil.copyfile(setup_dir / helper, trusted_setup / helper)
     manifest(root, "8.9.0", digests["8.9.0"], "github.com/example/tools")
@@ -1342,7 +1359,7 @@ printf 'CI_TOOLS_MANIFEST=%s/.github/ci-tools.yaml\\n' "$PWD" >> "$GITHUB_ENV"
             break
         if step.get("id") == "version":
             subprocess.run(["bash", "-eo", "pipefail", "-c", step["run"]], cwd=selected, check=True,
-                           env=dict(env, GITHUB_OUTPUT=str(root / "plan-output"), LEGION_VERSION_ARGS=""))
+                           env=dict(env, GITHUB_OUTPUT=str(root / "plan-output")))
     if job_env.exists():
         env.update(line.split("=", 1) for line in job_env.read_text().splitlines())
     install_env = {k: v.replace("${{ github.workspace }}", str(root)) for k, v in setup.get("env", {}).items()}
@@ -1464,9 +1481,13 @@ class ReleaseWorkflowsTest(unittest.TestCase):
         calls = [shlex.split(line) for line in run.planned.read_text().splitlines()]
         self.assertEqual(Counter(call[0] for call in calls), Counter(row[0] for row in FAMILIES.values()))
         inputs = {call[0]: call[3:] for call in calls}
-        for prefix, _, _, arguments, _ in FAMILIES.values():
-            if arguments:
-                self.assertEqual(inputs[prefix], load_workflow("release-plan-reserve.yaml")["env"][arguments].split())
+        for workflow_name in ("release.yaml", "release-plan-reserve.yaml"):
+            self.assertEqual([key for key in (load_workflow(workflow_name).get("env") or {}) if key.endswith("_VERSION_ARGS")], [])
+        for family, (prefix, _, _, uses_args, _) in FAMILIES.items():
+            if uses_args:
+                entry = load_version_args()[family]
+                self.assertTrue(set(entry.get("patch_paths", ())) <= set(entry["paths"]), family)
+                self.assertEqual(inputs[prefix], version_args(family))
         self.assertTrue({f"fixture-dependency/{target}/" for target in ("linux-amd64", "linux-arm64", "darwin-amd64", "darwin-arm64")} <= set(inputs["envoy-infra-v"]))
         self.assertEqual(Counter(row[1:] for row in run.ledger("consume")), Counter([
             ("legion", "11.2.3", "33.4.5", "44.5.6"), ("legion-smoke", "11.2.3", "33.4.5", "44.5.6"),
@@ -1640,7 +1661,7 @@ class ReleaseWorkflowsTest(unittest.TestCase):
             return {job: result["result"] for job, result in run.results.items() if result["result"] != "skipped"}
         for name, missing in (("present", ()), ("absent", tuple(optional))):
             with self.subTest(name=name):
-                world.missing = {selected: missing} if missing else {}
+                world.missing = {selected: (*missing, ".github/release-version-args.json")} if missing else {}
                 run = WorkflowRun(name, world, event="workflow_dispatch", source_commit=selected)
                 run.assert_published()
                 self.assertEqual(reached(run), dict.fromkeys(jobs, "success"))
@@ -1652,6 +1673,8 @@ class ReleaseWorkflowsTest(unittest.TestCase):
                 self.assertTrue({f"LEGION_REVISION={selected}", f"org.opencontainers.image.revision={selected}",
                                  "PI_ENVOY_VERSION=33.4.5", "PI_LEGION_VERSION=44.5.6"} <= set(worker))
                 self.assertEqual(run.ledger("notices"), [("notices", workflow, selected)])
+                planned = {call[0]: call[3:] for call in (shlex.split(line) for line in run.planned.read_text().splitlines())}
+                self.assertEqual(planned, {FAMILIES[family][0]: version_args(family) for family in ("legion", "pi_envoy", "pi_legion")})
                 rows, images = run.ledger(), run.ledger("image-input")
                 for row in images:
                     self.assertEqual(row[2:4], (selected, selected))
@@ -1662,6 +1685,11 @@ class ReleaseWorkflowsTest(unittest.TestCase):
                 order = [smoke, *map(rows.index, judges), export]
                 self.assertEqual(order, sorted(order))
                 self.assertIn(("toolchain", "intake_receiver_docker", workflow), rows)
+        world.missing = {workflow: (".github/release-version-args.json",)}
+        missing_args = WorkflowRun("missing-workflow-version-args", world, event="workflow_dispatch", source_commit=selected)
+        missing_args.assert_published()
+        self.assertEqual(reached(missing_args), dict.fromkeys(jobs, "success") | {"worker_image_test": "failure"})
+        self.assertNotIn("worker-oci", missing_args.artifacts)
         world.missing = {}
         for judge, job, artifact in (("intake", "intake_receiver_docker", "intake-receiver-image-oci-amd64"),
                                      ("loadtest", "loadtest_image_build", "loadtest-oci-amd64")):

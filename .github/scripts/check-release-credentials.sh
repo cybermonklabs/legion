@@ -188,7 +188,6 @@ NOT_DEPENDENCY_SCRIPTS = (
     ".github/scripts/release-publish-index.sh",
     ".github/scripts/release-registry-image.sh",
     ".github/scripts/repo-paths.sh",
-    "packages/envoy/scripts/newest-public-release.sh",
     "scripts/daemon-contract-order.sh",
 )
 WORKSPACE_ANCHORS = ("$GITHUB_WORKSPACE/", "${GITHUB_WORKSPACE}/")
@@ -1099,7 +1098,7 @@ def check_signer(path: Path) -> None:
     checked = {words[1] for words in calls if len(words) > 1}
     checked.update(words[2] for words in commands if len(words) == 4 and words[0] == "check")
     if (not calls or any(not from_checkout(words[0]) or "--tag" not in words for words in calls)
-            or any(prefix not in checked for prefix in prefixes) or "--worker" in guard_run
+            or any(prefix not in checked for prefix in prefixes)
             or "continue-on-error" in guard or "uses" in guard or public_write(guard)
             or dependency_code(guard, job, loaded[path][0], set())
             or any(OTHER_SECRET.search(text) for _, _, text in texts_of(guard))):

@@ -1,4 +1,28 @@
 #!/usr/bin/env bash
+# The smoke test of the linux/amd64 `legion` and `legiond` the release build wrote: `legion version`
+# names this release's version, the commit the run builds and the plugin pair the binary links, on
+# exactly two lines, `legiond version` prints the same two lines under its own name, and each
+# binary's `version --contracts` reports the contract order the build stamped: the highest released
+# contract's number plus the stamp's entry count, `order stamped`, and each entry's slug with the
+# number the stamp gives it. An archive built without the stamp reports `order id`, and fails.
+#
+# Who runs it, and what it takes:
+#
+#   .github/scripts/release-smoke-legion.sh
+#
+# No arguments. It reads five variables of the step's environment: $VERSION, the version this run
+# releases, $PI_LEGION_VERSION and $PI_ENVOY_VERSION, the plugin pair the binary links (carried
+# from plan_and_reserve's plan output), $LEGION_CONTRACT_ORDER, the stamp of this commit's
+# contract entries in main's merge order (scripts/daemon-contract-order.sh --stamp, carried from
+# the contract_order step), and $GITHUB_SHA, which the runner sets. It runs
+# out/legion-linux-amd64/legion and out/legion-linux-amd64/legiond, which release-build-legion.sh
+# wrote, and reads packages/contracts/fixtures/daemon-api/released-contracts.json, each named by its
+# path from the repository root, so that is the working directory.
+#
+# Run from the repository root:
+#   VERSION=<version> PI_LEGION_VERSION=<version> PI_ENVOY_VERSION=<version> \
+#     LEGION_CONTRACT_ORDER=<stamp> GITHUB_SHA=<commit> .github/scripts/release-smoke-legion.sh
+# CI runs it in release.yaml's legion_build job, at the step "Smoke test".
 set -euo pipefail
 
 version=$(out/legion-linux-amd64/legion version)

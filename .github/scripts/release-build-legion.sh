@@ -1,9 +1,39 @@
 #!/usr/bin/env bash
+# Builds the static `legion`, `legiond`, `legion-harness` and `legion-toolwrap` release archives
+# for every target in `release-push.sh legion-targets`, and exposes inspection modes so callers
+# query the exact Go build environment rather than keeping a copy:
+#
+#   .github/scripts/release-build-legion.sh
+#   .github/scripts/release-build-legion.sh list <os>/<arch> <go list flag>...
+#   .github/scripts/release-build-legion.sh listd <os>/<arch> <go list flag>...
+#   .github/scripts/release-build-legion.sh env <os>/<arch> <go env argument>...
+#   .github/scripts/release-build-legion.sh modules <os>/<arch>
+#   .github/scripts/release-build-legion.sh link <os>/<arch>
+#   .github/scripts/release-build-legion.sh linkd <os>/<arch>
+#
+# No argument: the build. It reads six variables of the step's environment: $VERSION, the
+# version this run releases, $PI_LEGION_VERSION and $PI_ENVOY_VERSION, the plugin pair this
+# binary links (carried from plan_and_reserve's plan output), $LEGION_CONTRACT_ORDER, the stamp
+# of this commit's contract entries in main's merge order (scripts/daemon-contract-order.sh
+# --stamp, carried from the contract_order step), and $GITHUB_SHA and $GITHUB_WORKSPACE, which
+# the runner sets. It reads the targets and writes out/ and assets/ of the checkout.
+#
 # The stamp is linked in as api.contractOrder, from which the daemon numbers each entry by its
 # rank, so a released daemon gives each entry the number every older build of main gave it. The
 # build refuses to start without one, before it reads the targets: an unstamped binary numbers its
 # entries by id instead, and the stamp of a commit of no entry is `v1:`, never an empty value.
 #
+# list / listd: `go list <flag>...` in packages/daemon for the CLI commands or `./cmd/legiond`.
+# env: `go env <go env argument>...` in packages/daemon with that environment, such as GOWORK, the
+# go.work that target's build reads.
+# modules: `go list -m -f '{{.GoMod}}'` in packages/daemon with that environment, the go.mod of
+# each main module: in workspace mode each module the go.work uses, whose require lines all feed
+# the one version selection the binary is built with, whether or not a package of it is linked.
+# link / linkd: test-link `./cmd/legion` or `./cmd/legiond` to `/dev/null` with placeholder flags.
+# The inspection modes read none of the build's six variables, $LEGION_CONTRACT_ORDER among them.
+#
+# Run from the repository root.
+# CI runs the build in release.yaml's legion_build job, at the step "Build legion".
 set -euo pipefail
 
 usage='usage: release-build-legion.sh [list <os>/<arch> <go list flag>... | listd <os>/<arch> <go list flag>... | env <os>/<arch> <go env argument>... | modules <os>/<arch> | linkd <os>/<arch> | link <os>/<arch>]'
