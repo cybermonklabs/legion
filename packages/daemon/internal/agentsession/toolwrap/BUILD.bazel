@@ -15,13 +15,16 @@ go_library(
         "namespace_other.go",
         "probe_linux.go",
         "record.go",
+        "toolusers.go",
         "toolwrap.go",
     ],
     importpath = "github.com/sjawhar/legion/daemon/internal/agentsession/toolwrap",
     visibility = ["//packages/daemon:__subpackages__"],
     deps = [
+        "//packages/daemon/internal/agentsession/hosttrust",
         "//packages/daemon/internal/fault",
         "@com_github_google_uuid//:uuid",
+        "@in_gopkg_yaml_v3//:yaml_v3",
         "@org_golang_x_sys//unix",
     ],
 )
@@ -36,6 +39,7 @@ go_test(
         "mask_fuzz_main_test.go",
         "mask_test.go",
         "record_test.go",
+        "toolusers_test.go",
     ],
     embed = [":toolwrap"],
     deps = [

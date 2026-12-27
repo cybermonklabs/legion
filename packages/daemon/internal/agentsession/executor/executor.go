@@ -827,10 +827,16 @@ func (e *Executor) startToolwrap(ctx context.Context, spec *toolwrap.Spec, gen *
 	child, err := e.launchToolwrap(gen, attempt, argv, "", [3]*os.File{inR, outW, stderr}, e.namespaced)
 	_ = outW.Close()
 	if err != nil {
-		// The reaper refused or could not clone. Nothing exists to release, and that is a fact
-		// about this launch rather than a guess from the error's text, so it carries ErrNoFork.
+		// The reaper refused before anything could be cloned, or it did not: only its own named
+		// refusals prove the first, and ImplA9 measured why the difference is not cosmetic. A
+		// program missing at the moment of the exec is a child that was cloned, failed to exec
+		// and was reaped — no process survives it, but "nothing was cloned" is still false, and
+		// a not_started written on it would be a true outcome resting on a false proof.
 		_ = inW.Close()
-		return nil, fmt.Errorf("%w: launch toolwrap through the reaper: %w", ErrNoFork, err)
+		if reaper.RefusedBeforeFork(err) {
+			return nil, fmt.Errorf("%w: launch toolwrap through the reaper: %w", ErrNoFork, err)
+		}
+		return nil, fmt.Errorf("launch toolwrap through the reaper: %w", err)
 	}
 	// Past this line a process exists. No failure below may claim nothing was cloned.
 	sup := &supervisor{in: inW, pid: child.PID, attempt: attempt,

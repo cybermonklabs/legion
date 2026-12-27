@@ -16,8 +16,14 @@ go_binary(
 
 go_test(
     name = "legion-toolreap_test",
-    srcs = ["main_test.go"],
+    srcs = [
+        "controls_test.go",
+        "main_test.go",
+        "parent_test.go",
+        "recovery_test.go",
+    ],
     data = [":legion-toolreap"],
+    embed = [":legion-toolreap_lib"],
     env = {"LEGION_TEST_TOOLREAP": "$(rlocationpath :legion-toolreap)"},
     deps = [
         "//packages/daemon/internal/agentsession/reaper",

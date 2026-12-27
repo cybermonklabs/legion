@@ -1,0 +1,95 @@
+package reaper
+
+import (
+	"errors"
+	"os"
+	"path/filepath"
+	"testing"
+
+	"github.com/google/uuid"
+)
+
+// A launch whose program cannot be opened is refused before anything is cloned, and the right it
+// was granted still proves that nothing ran.
+//
+// The pair below is the point. Both cases fail to start a tool and neither leaves a process, but
+// only the first can honestly say nothing was cloned: Go's Start clones and then execs inside the
+// child, so a program that disappears before the exec produces a real process that is reaped
+// immediately. ImplA9 measured exactly that under strace — the clone, the ENOENT, and this
+// reaper's own wait4 — against a build where NoFork answered from the attempt's state, which both
+// of these leave short of StateStarted. A durable not_started written on the second would be a
+// true outcome resting on a false proof, so the second must not be reported as one.
+func TestAMissingProgramIsRefusedBeforeAnythingIsCloned(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	s := listenTest(t, dir, 7)
+	id := uuid.New()
+	if err := s.Claim(id); err != nil {
+		t.Fatal(err)
+	}
+	stdio := nullStdio(t)
+	_, err := s.startWith(id, []string{filepath.Join(dir, "no-such-helper")}, dir, stdio, false)
+	if !errors.Is(err, ErrNoProgram) {
+		t.Fatalf("a missing program was refused with %v; want ErrNoProgram", err)
+	}
+	if !RefusedBeforeFork(err) {
+		t.Fatalf("%v is not classified as a refusal that precedes the fork", err)
+	}
+	proof, err := s.NoFork(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !proof {
+		t.Fatal("the right was granted and never used, and NoFork did not prove it")
+	}
+}
+
+// The control: a program that exists and opens, but that the kernel refuses to execute. The clone
+// happens, the exec fails inside the child, and the child is reaped by Start. No process survives
+// and the call still did not run — but nothing proves nothing was cloned, so NoFork must say so.
+func TestAProgramThatFailsToExecIsNotProofNothingWasCloned(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	notExecutable := filepath.Join(dir, "not-executable")
+	if err := os.WriteFile(notExecutable, []byte("#!/no/such/interpreter\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	s := listenTest(t, dir, 7)
+	id := uuid.New()
+	if err := s.Claim(id); err != nil {
+		t.Fatal(err)
+	}
+	stdio := nullStdio(t)
+	_, err := s.startWith(id, []string{notExecutable}, dir, stdio, false)
+	if err == nil {
+		t.Fatal("a file with no execute permission started a process")
+	}
+	if errors.Is(err, ErrNoProgram) {
+		t.Fatalf("the exec failure was reported as a program that could not be opened: %v", err)
+	}
+	if RefusedBeforeFork(err) {
+		t.Fatalf("%v is classified as preceding the fork, but Start had already cloned", err)
+	}
+	proof, err := s.NoFork(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if proof {
+		t.Fatal("NoFork proved nothing was cloned for an attempt whose child was cloned and reaped")
+	}
+}
+
+// nullStdio is three descriptors a launch can take without a tool on the other end.
+func nullStdio(t *testing.T) [stdioRights]*os.File {
+	t.Helper()
+	var files [stdioRights]*os.File
+	for i := range files {
+		f, err := os.OpenFile(os.DevNull, os.O_RDWR, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = f.Close() })
+		files[i] = f
+	}
+	return files
+}

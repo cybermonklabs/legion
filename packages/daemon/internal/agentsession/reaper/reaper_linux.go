@@ -40,7 +40,25 @@ var (
 	// ErrNoAnswer is a reaper that did not answer within the client's deadline, as a stopped or
 	// wedged one does not. It is a refusal, never a reason to wait.
 	ErrNoAnswer = errors.New("reaper: the reaper did not answer")
+	// ErrNoProgram is a launch whose program could not be opened. It is raised before anything
+	// is recorded or cloned, so it is one of the refusals that prove a call never started.
+	ErrNoProgram = errors.New("reaper: the program cannot be opened, so nothing was cloned")
 )
+
+// RefusedBeforeFork says whether an error from a launch is one of this reaper's refusals, every
+// one of which is raised before a clone is attempted. It is the proof an executor needs to end a
+// call as never started; anything else — a transport failure, a start that failed inside the
+// child — leaves a process that may have existed, and must be reconciled rather than settled.
+func RefusedBeforeFork(err error) bool {
+	for _, refusal := range []error{
+		ErrNoProgram, ErrNoClaim, ErrAborted, ErrNotSealed, ErrNoInstance, ErrRights, ErrGeneration,
+	} {
+		if errors.Is(err, refusal) {
+			return true
+		}
+	}
+	return false
+}
 
 // State is where one attempt's fork right stands. The transitions are claimed → aborted and
 // claimed → started, and both ends are final.
@@ -98,6 +116,10 @@ type Attempt struct {
 type attempt struct {
 	state State
 	child Child
+	// cloned says a clone was attempted for this attempt, set before the call that makes it.
+	// A start that fails inside the child — an exec refused, a cgroup that would not take it —
+	// leaves state short of StateStarted, so state alone cannot prove that nothing was cloned.
+	cloned bool
 	// leaf is this call's own cgroup, which the tool was cloned into. The reaper is never in it,
 	// so ending it cannot end the reaper.
 	leaf *Instance
@@ -494,6 +516,19 @@ func (s *Supervisor) Start(id uuid.UUID, argv []string, dir string) (Child, erro
 // socket supplies. A zero stdio leaves the child with none, which is what a caller in this
 // process asks for.
 func (s *Supervisor) startWith(id uuid.UUID, argv []string, dir string, stdio [stdioRights]*os.File, namespaced bool) (Child, error) {
+	if len(argv) == 0 {
+		return Child{}, errors.New("reaper: the attempt names no program")
+	}
+	// The program is opened before anything is recorded or cloned, and the fork execs that open
+	// file. A program that cannot be opened is refused here, with nothing cloned and no record
+	// of a fork: Go's Start clones first and execs inside the child, so a failure there is a
+	// process that existed and was reaped, which cannot honestly be called a call that never
+	// started. Execing the descriptor also closes the window between this check and the exec.
+	program, err := unix.Open(argv[0], unix.O_PATH|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return Child{}, fmt.Errorf("%w: %s: %w", ErrNoProgram, argv[0], err)
+	}
+	defer unix.Close(program)
 	s.mu.Lock()
 	at, held := s.attempts[id]
 	switch {
@@ -520,10 +555,11 @@ func (s *Supervisor) startWith(id uuid.UUID, argv []string, dir string, stdio [s
 		return Child{}, err
 	}
 	s.mu.Unlock()
-	if len(argv) == 0 {
-		return Child{}, errors.New("reaper: the attempt names no program")
-	}
-	cmd := exec.Command(argv[0], argv[1:]...)
+	// The child execs the descriptor opened above, not the path, so what runs is the file this
+	// reaper opened and nothing swapped in since. argv[0] stays the name the caller gave, which
+	// is what the tool reads and what the records name.
+	cmd := exec.Command("/proc/self/fd/"+strconv.Itoa(program), argv[1:]...)
+	cmd.Args[0] = argv[0]
 	cmd.Dir = dir
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = stdio[0], stdio[1], stdio[2]
 	// The only attributes this reaper applies are its own: a process group of its own always,
@@ -550,6 +586,13 @@ func (s *Supervisor) startWith(id uuid.UUID, argv []string, dir string, stdio [s
 		cmd.SysProcAttr.UseCgroupFD = true
 		cmd.SysProcAttr.CgroupFD = leaf.FD()
 	}
+	// From here a clone is attempted, so this attempt can no longer prove that none happened.
+	// Start clones and execs inside the child: when it fails, a process may have existed and
+	// been reaped here, and only this flag — set before the call, not after it — keeps a later
+	// reader from reading the failure as a call that never started.
+	s.mu.Lock()
+	at.cloned = true
+	s.mu.Unlock()
 	if err := cmd.Start(); err != nil {
 		return Child{}, fmt.Errorf("reaper: start: %w", err)
 	}
@@ -600,7 +643,11 @@ func (s *Supervisor) NoFork(id uuid.UUID) (bool, error) {
 	if !held {
 		return false, ErrNoClaim
 	}
-	return at.state != StateStarted, nil
+	// The proof is that no clone was ever attempted under this right, not that the attempt
+	// failed to reach StateStarted: a clone whose exec fails leaves exactly that state behind,
+	// and a process did exist. ImplA9 measured one against a build where this answered from the
+	// state alone — strace showed the clone, the ENOENT, and this reaper's own wait4.
+	return !at.cloned, nil
 }
 
 // Report answers the drain's observation of the instance. The first answer for a DrainID is kept

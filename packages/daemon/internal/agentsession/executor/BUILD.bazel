@@ -5,11 +5,21 @@ load("//packages/daemon/internal/agentsession/credentialtest:defs.bzl", "CREDENT
 go_library(
     name = "executor",
     srcs = [
+        "admit.go",
+        "adopt.go",
+        "cgrouplookup.go",
         "directory.go",
+        "endprocesses.go",
         "executor.go",
         "file_state.go",
+        "followexit.go",
+        "forker.go",
         "http.go",
+        "notstarted.go",
+        "prepared.go",
         "prepared_dirs.go",
+        "reaperrecord.go",
+        "reaperstart.go",
         "record.go",
         "scopes.go",
         "watch.go",
@@ -18,9 +28,11 @@ go_library(
     visibility = ["//packages/daemon:__subpackages__"],
     deps = [
         "//packages/daemon/internal/agentsession/event",
+        "//packages/daemon/internal/agentsession/reaper",
         "//packages/daemon/internal/agentsession/sessionlog",
         "//packages/daemon/internal/agentsession/toolwrap",
         "//packages/daemon/internal/procgroup",
+        "//packages/daemon/internal/procreap",
         "@com_github_google_uuid//:uuid",
         "@org_golang_x_sys//unix",
     ],
@@ -114,7 +126,8 @@ go_test(
             BURST_TEST,
         ] + RECOVERY_TESTS),
     ],
-    data = [  # keep
+    data = [
+        # keep
         TOOLREAP,
         TOOLWRAP,
     ],

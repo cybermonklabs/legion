@@ -4,8 +4,6 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
-	"github.com/sjawhar/legion/daemon/internal/agentsession/sessionlog"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -59,21 +57,4 @@ func TestEndProcessesNeverAnswersAnEmptyListForOwedEvidence(t *testing.T) {
 	if err == nil && len(outcomes) == 0 {
 		t.Fatal("EndProcesses answered an empty list while an incarnation owes evidence")
 	}
-}
-
-// requestStop asks the log for a stop of this rig's session and answers its sequence, which is
-// what EndProcesses must name.
-func (r *rig) requestStop(t *testing.T) int64 {
-	t.Helper()
-	ev, err := event.New(event.KindStopRequested, event.AuthorGateway, event.StopRequested{
-		DeliveryID: "stop:" + r.sid.String(), Reason: "test",
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	seq, _, err := r.log.AppendInput(testwait.Context(t), r.sid, event.Person("test-owner@example.com"), ev, sessionlog.AppendOpts{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	return seq
 }
