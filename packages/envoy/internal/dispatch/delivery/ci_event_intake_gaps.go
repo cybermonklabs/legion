@@ -274,7 +274,7 @@ func storeCIGaps(ctx context.Context, tx pgx.Tx, finding ciGapFinding) (map[int6
 
 func uncoveredCIGaps(ctx context.Context, tx pgx.Tx, gap ciGap) ([]ciGap, error) {
 	rows, err := tx.Query(ctx, `select first_seq, last_seq from ci_event_gaps
-		where stream_epoch = $1 and first_seq <= $3 and last_seq >= $2 and (closed_at is null or operator_purge)
+		where stream_epoch = $1 and first_seq <= $3 and last_seq >= $2 and closed_at is null
 		order by first_seq`, gap.epoch, int64(gap.firstSeq), int64(gap.lastSeq))
 	if err != nil {
 		return nil, err
