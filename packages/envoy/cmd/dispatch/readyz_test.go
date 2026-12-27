@@ -169,6 +169,32 @@ func TestReadyzNamesAnIncompletePassOrAbsentAssets(t *testing.T) {
 	}
 }
 
+// TestAStepOnServerAnswersChangedAfterAnIssueTheReleasePassFilled holds the release pass
+// issue-last-event-fill: an issue whose events were written before issue_last_event's triggers
+// has no row of that table, and its build's receipt of the pass is missing, so a step-on server
+// is not ready; after `migrate` runs the pass, the server is ready and a changed_after read
+// answers the issue. With the pass out of releasePasses, `migrate` writes neither the row nor the
+// receipt, the server never reads ready, and the test fails.
+func TestAStepOnServerAnswersChangedAfterAnIssueTheReleasePassFilled(t *testing.T) {
+	t.Parallel()
+	db := storetest.Open(t)
+	env := stepEnvironment(t, db)
+	releaseResult(t, env, 0, "", "migrate")
+	migrateSQL(t, db, migrateProject+`
+		insert into events (issue_key, seq, type, actor, payload, notify)
+		values ('REL-1', 1, 'issue.created', '{"kind":"session","id":"old"}', '{"key":"REL-1","status":"todo"}', false);
+		delete from issue_last_event where key = 'REL-1';
+		delete from release_pass_receipts where pass = 'issue-last-event-fill';`)
+	p := stepProcess(t, db, env)
+	waitReadyz(t, p, "pass issue-last-event-fill")
+	releaseResult(t, env, 0, "", "migrate")
+	waitReadyz(t, p)
+	page := builtPage(t, "changed_after=0", p.send(t, http.MethodGet, "/api/v2/issues?changed_after=0", "", asUser("operator@example.com")))
+	if !slices.Contains(page.keys(), "REL-1") {
+		t.Fatalf("changed_after=0 after migrate answered %v, want REL-1, whose event predates the triggers", page.keys())
+	}
+}
+
 func TestReadyzNamesEveryMissingPrerequisiteAtOnce(t *testing.T) {
 	t.Parallel()
 	db := storetest.Open(t)
@@ -639,12 +665,13 @@ func TestAStepOffServerAnswersReadyzOnceItListens(t *testing.T) {
 	p.call(t, http.MethodGet, "/livez", "", http.StatusNoContent)
 }
 
-//nolint:paralleltest // it orders its scan-counter reads behind ten-second sleeps for Postgres's idle statistics flush (waitForPostgresStats), waits out three readiness poll periods in six seconds, and holds /readyz to 1200 ms around the server's one-second health ping (checkReadyzDatabaseLoss); load could delay a flush past its read or break that bound.
+//nolint:paralleltest // it waits out three readiness poll periods in six seconds and ten more seconds after the database is back, and holds /readyz to 1200 ms around the server's one-second health ping (checkReadyzDatabaseLoss); load could slow the polls so fewer of them fall inside those windows, or break that bound.
 func TestAReadyServerReadsNoReleasePrerequisiteAgain(t *testing.T) {
 	db := storetest.Open(t)
 	env := stepEnvironment(t, db)
 	listRepairProject(t, db, env)
 	releaseResult(t, env, 0, "", "migrate")
+	nameServerConnections(t, env)
 	var blocked atomic.Bool
 	stepPostgresProxy(t, env, &blocked)
 	p := stepProcess(t, db, env)
@@ -654,19 +681,21 @@ func TestAReadyServerReadsNoReleasePrerequisiteAgain(t *testing.T) {
 	readScans := func() map[string]int64 {
 		return postgresTableStats(t, db, `seq_scan + coalesce(idx_scan, 0)`, tables)
 	}
-	waitForPostgresStats(t)
+	endServerConnectionsToReportStats(t, db)
 	before := readScans()
 	for _, table := range tables {
 		if before[table] == 0 {
 			t.Fatalf("%s: no scans recorded for prerequisite read", table)
 		}
 	}
+	waitReadyz(t, p)
 	for range 20 {
 		requireReadyz(t, p.url(""), time.Second)
 	}
 	testwait.Receive(t, "three readiness poll periods to elapse", time.After(6*time.Second))
 	checkReadyzDatabaseLoss(t, p, &blocked)
-	waitForPostgresStats(t)
+	testwait.Receive(t, "ten seconds after the database is back", time.After(10*time.Second))
+	endServerConnectionsToReportStats(t, db)
 	after := readScans()
 	t.Logf("Postgres release prerequisite scans: before %v; after %v", before, after)
 	assertTableStatsUnchanged(t, before, after)

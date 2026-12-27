@@ -47,10 +47,12 @@ import {
   mkdtempSync,
   readFileSync,
   rmSync,
+  type Stats,
   statSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
+import { Names } from "./shell-names";
 
 const declaredShelltree = "LEGION_TEST_SHELLTREE";
 const toolsDirectory = join(import.meta.dir, "..", "..", "..", "tools");
@@ -142,7 +144,7 @@ interface Func {
 /** What the shell holds at a point of the walk. */
 interface Shell {
   /** Each variable the walk has bound; one it has not is unknown, inherited from outside. */
-  vars: Map<string, Binding>;
+  vars: Names<Binding>;
   /** Whether the working directory may differ from the one the run started in. */
   cwdChanged: boolean;
   /** `$0`. */
@@ -153,7 +155,7 @@ interface Shell {
   positional: readonly Word[] | undefined;
   /** The functions each name may run, as the branches before here defined them; `null` where a
    *  branch defined none, so the name runs a program there. */
-  functions: Map<string, readonly (Func | null)[]>;
+  functions: Names<readonly (Func | null)[]>;
   /** Why every variable the walk has not bound since is unknown, when something forgot them. */
   forgotten?: string;
   /** The environment's variables the scan was told to read as unset (`scanSources`' `unset`). */
@@ -163,7 +165,7 @@ interface Shell {
 }
 
 function copy(shell: Shell): Shell {
-  return { ...shell, vars: new Map(shell.vars), functions: new Map(shell.functions) };
+  return { ...shell, vars: shell.vars.copy(), functions: shell.functions.copy() };
 }
 
 /** The text of a value, kept with an object once made: the walk compares bindings by their text
@@ -183,14 +185,15 @@ const json = (value: unknown): string => {
 const same = (a: Binding | undefined, b: Binding | undefined): boolean =>
   a === b || json(a ?? null) === json(b ?? null);
 
-/** What `read` answers for a syntax node, kept with the node, whose tree never changes. */
-function once<T>(read: (node: Node) => T): (node: Node) => T {
-  const known = new WeakMap<Node, { answer: T }>();
-  return (node) => {
-    let kept = known.get(node);
+/** What `read` answers for a syntax node, or for a unit that holds a tree, kept with it: no reader
+ *  changes a tree, and each asks for the same readings many times. */
+export function once<T, K extends object = Node>(read: (of: K) => T): (of: K) => T {
+  const known = new WeakMap<K, { answer: T }>();
+  return (of) => {
+    let kept = known.get(of);
     if (kept === undefined) {
-      kept = { answer: read(node) };
-      known.set(node, kept);
+      kept = { answer: read(of) };
+      known.set(of, kept);
     }
     return kept.answer;
   };
@@ -224,36 +227,35 @@ function mapValue(value: Value, each: (scalar: Scalar) => Value): Value {
 /** The shell after one of `branches` ran, from `shell`: a variable is any of the values the
  *  branches left it, and unknown where one left it unknown or unbound. */
 function merge(shell: Shell, branches: readonly Shell[]): void {
-  branches.forEach((branch, at) => {
-    for (const [name, binding] of branch.vars) {
-      if (branches.some((earlier, before) => before < at && earlier.vars.has(name))) continue;
-      const merged = branches.every((each) => each.vars.get(name) === binding)
-        ? binding
-        : mergeBindings(
-            name,
-            branches.map((each) => each.vars.get(name))
-          );
-      if (shell.vars.get(name) !== merged) shell.vars.set(name, merged);
-    }
-  });
+  for (const name of Names.changed([shell.vars, ...branches.map((branch) => branch.vars)])) {
+    const bindings = branches.map((branch) => branch.vars.get(name));
+    const first = bindings.find(isBinding);
+    if (first === undefined) continue;
+    const merged = bindings.every((binding) => binding === first)
+      ? first
+      : mergeBindings(name, bindings);
+    if (shell.vars.get(name) !== merged) shell.vars.set(name, merged);
+  }
   shell.cwdChanged = branches.some((branch) => branch.cwdChanged);
   shell.forgotten = branches.find((branch) => branch.forgotten !== undefined)?.forgotten;
   const positional = branches[0]?.positional;
   shell.positional = branches.every((branch) => json(branch.positional) === json(positional))
     ? positional
     : undefined;
-  const functionNames = new Set<string>();
-  for (const branch of branches)
-    for (const name of branch.functions.keys()) functionNames.add(name);
-  for (const name of functionNames) {
-    const first = branches[0]?.functions.get(name);
-    if (first !== undefined && branches.every((branch) => branch.functions.get(name) === first)) {
+  for (const name of Names.changed([
+    shell.functions,
+    ...branches.map((branch) => branch.functions),
+  ])) {
+    const defined = branches.map((branch) => branch.functions.get(name));
+    const first = defined.find((each) => each !== undefined);
+    if (first === undefined) continue;
+    if (defined.every((each) => each === first)) {
       if (shell.functions.get(name) !== first) shell.functions.set(name, first);
       continue;
     }
     const runs: (Func | null)[] = [];
-    for (const branch of branches)
-      for (const func of branch.functions.get(name) ?? [null])
+    for (const each of defined)
+      for (const func of each ?? [null])
         if (!runs.some((run) => (run?.id ?? null) === (func?.id ?? null))) runs.push(func);
     shell.functions.set(name, runs);
   }
@@ -389,11 +391,16 @@ function parseTexts(texts: readonly string[]): void {
     encoding: "utf8",
     maxBuffer: 1 << 30,
   });
-  const answers = run.stdout?.trimEnd().split("\n") ?? [];
-  if (run.status !== 0 || answers.length !== unread.length)
+  const answers = run.stdout?.split("\n") ?? [];
+  const unfinished = answers.pop();
+  if (run.status !== 0 || unfinished || answers.length !== unread.length) {
+    const cut = unfinished ? ", and its output ends inside another answer" : "";
+    const failed = run.signal ?? (run.status ? `exit ${run.status}` : "");
+    const said = (run.stderr || (run.error ? String(run.error) : "")).trim();
     throw new Error(
-      `the source scan cannot parse shell: shelltree answered ${answers.length} of ${unread.length} texts: ${(run.stderr || String(run.error)).trim()}`
+      `the source scan cannot parse shell: shelltree answered ${answers.length} of ${unread.length} texts${cut}${failed && `, and ended with ${failed}`}${said && `: ${said}`}`
     );
+  }
   unread.forEach((text, at) => {
     const answer = JSON.parse(answers[at] as string) as { tree: Node } | { error: string };
     parsedTexts.set(
@@ -427,21 +434,16 @@ export {
   parseTexts as parseShellTexts,
 };
 
-/** Whether `path` names a regular file, or a link to one. */
-function regularFile(path: string): boolean {
-  try {
-    return statSync(path).isFile();
-  } catch {
-    return false;
+/** What is at `path`, through any link, or undefined where nothing is. Each scan looks once. */
+function fileAt(walk: Walk, path: string): Stats | undefined {
+  if (!walk.files.has(path)) {
+    let found: Stats | undefined;
+    try {
+      found = statSync(path);
+    } catch {}
+    walk.files.set(path, found);
   }
-}
-
-function isDirectory(path: string): boolean {
-  try {
-    return statSync(path).isDirectory();
-  } catch {
-    return false;
-  }
+  return walk.files.get(path);
 }
 
 /** The directory a value names, as `dirname` gives it. */
@@ -529,8 +531,8 @@ interface Frame {
 interface MemoEntry {
   reads: readonly [string, string][];
   funcs: readonly [string, string][];
-  vars: readonly [string, Binding | null][];
-  functions: readonly [string, readonly (Func | null)[] | null][];
+  vars: readonly [string, Binding | undefined][];
+  functions: readonly [string, readonly (Func | null)[] | undefined][];
   cwdChanged: boolean;
   forgotten: string | undefined;
 }
@@ -559,6 +561,8 @@ interface Walk {
   frames: Frame[];
   /** The traps the running script has set. */
   traps: Map<string, Trap>;
+  /** What the scan found at each path it looked at (`fileAt`). */
+  files: Map<string, Stats | undefined>;
 }
 
 /** Notes, for every call in progress, that what it did depended on `name`. */
@@ -579,7 +583,7 @@ function noteOpen(walk: Walk): void {
 /** Forgets every binding: after a source the scan refused, or an `eval`, anything may be bound. */
 function forget(walk: Walk, shell: Shell, why: string): void {
   noteOpen(walk);
-  for (const name of shell.vars.keys())
+  for (const name of shell.vars.names())
     shell.vars.set(name, unknown(`$${name} is not known here: ${why}`));
   shell.cwdChanged = true;
   shell.positional = undefined;
@@ -636,7 +640,7 @@ function bindTarget(walk: Walk, shell: Shell, target: Word, why: string, unsets 
   const pattern = shape === "" ? /^.*$/ : new RegExp(`^(?:${shape})$`);
   const cause = target.kind === "unknown" || target.kind === "spread" ? `: ${target.why}` : "";
   noteOpen(walk);
-  for (const name of shell.vars.keys()) {
+  for (const name of shell.vars.names()) {
     if (!pattern.test(name)) continue;
     shell.vars.set(
       name,
@@ -650,7 +654,7 @@ function bindTarget(walk: Walk, shell: Shell, target: Word, why: string, unsets 
     shell.forgotten = `a command bound a name not known here (${why})${cause}`;
   else
     for (const name of shell.unset)
-      if (pattern.test(name) && !shell.vars.has(name))
+      if (pattern.test(name) && shell.vars.get(name) === undefined)
         shell.vars.set(
           name,
           unknown(`$${name} may be bound by a name not known here (${why})${cause}`)
@@ -785,18 +789,20 @@ function runCmd(walk: Walk, file: string, text: string, stmt: Node, cmd: Node, s
     case "ArithmCmd":
     case "LetClause":
       // Arithmetic can assign any variable it names.
-      for (const found of JSON.stringify(cmd).matchAll(/"Value":"([A-Za-z_][A-Za-z0-9_]*)"/g))
-        assign(
-          walk,
-          shell,
-          found[1] ?? "",
-          unknown(`$${found[1] ?? ""} is assigned by arithmetic before here`)
-        );
+      for (const name of namesIn(cmd))
+        assign(walk, shell, name, unknown(`$${name} is assigned by arithmetic before here`));
       return;
     default:
       return;
   }
 }
+
+/** Every plain name written anywhere in a command. */
+const namesIn = once((cmd): readonly string[] =>
+  [...JSON.stringify(cmd).matchAll(/"Value":"([A-Za-z_][A-Za-z0-9_]*)"/g)].map(
+    ([, name]) => name as string
+  )
+);
 
 /** The value `for NAME in ITEMS` gives NAME in each turn: any of the items, where each is known. */
 function loopItems(
@@ -842,9 +848,11 @@ function runLoop(
     const next = copy(head);
     merge(next, [head, inside]);
     if (turn > 0)
-      for (const [name, binding] of next.vars)
-        if (!same(binding, head.vars.get(name)))
+      for (const name of Names.changed([next.vars, head.vars])) {
+        const binding = next.vars.get(name);
+        if (binding !== undefined && !same(binding, head.vars.get(name)))
           next.vars.set(name, unknown(`$${name} changes on each turn of a loop before here`));
+      }
     if (sameShell(next, head)) break;
     head = next;
     if (turn === 8) {
@@ -865,10 +873,12 @@ function sameShell(a: Shell, b: Shell): boolean {
     a.cwdChanged === b.cwdChanged &&
     a.forgotten === b.forgotten &&
     json(a.positional ?? null) === json(b.positional ?? null) &&
-    a.vars.size === b.vars.size &&
-    [...a.vars].every(([name, binding]) => b.vars.has(name) && same(binding, b.vars.get(name))) &&
-    a.functions.size === b.functions.size &&
-    [...a.functions].every(([name, runs]) => sameRuns(runs, b.functions.get(name)))
+    [...Names.changed([a.vars, b.vars])].every((name) =>
+      same(a.vars.get(name), b.vars.get(name))
+    ) &&
+    [...Names.changed([a.functions, b.functions])].every((name) =>
+      sameRuns(a.functions.get(name), b.functions.get(name))
+    )
   );
 }
 
@@ -1551,7 +1561,7 @@ function runTrap(
   words: readonly Word[],
   shell: Shell
 ): void {
-  const rest = isText(words[0]) && words[0].text === "--" ? words.slice(1) : words;
+  const rest = words.slice(trapActionAt(isText(words[0]) ? words[0].text : undefined));
   const action = rest[0];
   if (action === undefined || (isText(action) && (action.text === "-p" || action.text === "-l")))
     return;
@@ -1591,6 +1601,25 @@ function runTrap(
   }
 }
 
+function trapActionAt(first: string | undefined): number {
+  return first === "--" ? 1 : 0;
+}
+
+/** Adds to `texts` those that the traps under `node` spell out, to be parsed in one run. */
+function trapTexts(node: Node, texts: string[]): void {
+  if (node.Type === "CallExpr") {
+    const words = list(node, "Args");
+    if (literal(words[0]) === "trap") {
+      const text = literal(words[1 + trapActionAt(literal(words[1]))]);
+      if (text !== undefined) texts.push(text);
+    }
+  }
+  for (const key in node) {
+    const value = node[key];
+    if (typeof value === "object" && value !== null) trapTexts(value as Node, texts);
+  }
+}
+
 /** Calls `func` with `args`, the words after its name. */
 function callFunction(walk: Walk, func: Func, shell: Shell, args: readonly Word[]): void {
   if (walk.running.includes(func.id)) {
@@ -1608,22 +1637,16 @@ function callFunction(walk: Walk, func: Func, shell: Shell, args: readonly Word[
       entry.reads.every(([name, held]) => json(shell.vars.get(name) ?? null) === held) &&
       entry.funcs.every(([name, held]) => json(idsOf(shell.functions.get(name))) === held);
     if (!holds) continue;
-    for (const [name, binding] of entry.vars) {
-      if (binding === null) shell.vars.delete(name);
-      else shell.vars.set(name, binding);
-    }
-    for (const [name, runs] of entry.functions) {
-      if (runs === null) shell.functions.delete(name);
-      else shell.functions.set(name, runs);
-    }
+    for (const [name, binding] of entry.vars) shell.vars.set(name, binding);
+    for (const [name, runs] of entry.functions) shell.functions.set(name, runs);
     shell.cwdChanged = entry.cwdChanged;
     shell.forgotten = entry.forgotten;
     for (const [name] of entry.reads) noteRead(walk, name);
     for (const [name] of entry.funcs) noteFunc(walk, name);
     return;
   }
-  const entryVars = new Map(shell.vars);
-  const entryFunctions = new Map(shell.functions);
+  const entryVars = shell.vars.copy();
+  const entryFunctions = shell.functions.copy();
   const frame: Frame = { reads: new Set(), funcs: new Set(), open: false };
   walk.frames.push(frame);
   const locals = localNames(func.body);
@@ -1637,10 +1660,7 @@ function callFunction(walk: Walk, func: Func, shell: Shell, args: readonly Word[
   walk.running.pop();
   shell.self = outerSelf;
   shell.positional = outerPositional;
-  for (const [local, value] of saved) {
-    if (value === undefined) shell.vars.delete(local);
-    else shell.vars.set(local, value);
-  }
+  for (const [local, value] of saved) shell.vars.set(local, value);
   walk.frames.pop();
   for (const outer of walk.frames) {
     for (const name of frame.reads) outer.reads.add(name);
@@ -1648,17 +1668,15 @@ function callFunction(walk: Walk, func: Func, shell: Shell, args: readonly Word[
     if (frame.open) outer.open = true;
   }
   if (frame.open) return;
-  const changed = new Set([...entryVars.keys(), ...shell.vars.keys()]);
-  const changedFunctions = new Set([...entryFunctions.keys(), ...shell.functions.keys()]);
   entries.push({
     reads: [...frame.reads].map((name) => [name, json(entryVars.get(name) ?? null)]),
     funcs: [...frame.funcs].map((name) => [name, json(idsOf(entryFunctions.get(name)))]),
-    vars: [...changed]
+    vars: [...Names.changed([entryVars, shell.vars])]
       .filter((name) => !same(entryVars.get(name), shell.vars.get(name)))
-      .map((name) => [name, shell.vars.get(name) ?? null]),
-    functions: [...changedFunctions]
+      .map((name) => [name, shell.vars.get(name)]),
+    functions: [...Names.changed([entryFunctions, shell.functions])]
       .filter((name) => !sameRuns(entryFunctions.get(name), shell.functions.get(name)))
-      .map((name) => [name, shell.functions.get(name) ?? null]),
+      .map((name) => [name, shell.functions.get(name)]),
     cwdChanged: shell.cwdChanged,
     forgotten: shell.forgotten,
   });
@@ -1779,7 +1797,7 @@ function runSource(
   else why = "a relative path reads the working directory";
   // A known path that names no regular file is a `.` that fails and binds nothing, so the scan
   // refuses it and keeps what it knows. A path it does not know may be any file, binding anything.
-  if (path !== undefined && !regularFile(path)) {
+  if (path !== undefined && fileAt(walk, path)?.isFile() !== true) {
     refuse(walk, file, text, stmt, "names no regular file");
     return;
   }
@@ -2094,7 +2112,7 @@ function evaluateSubstitution(
         } else if (isAbsolute(scalar.text)) target = resolve(scalar.text);
         else return unknown("a relative path reads the working directory");
         // Where the directory does not exist, cd fails and the substitution is empty.
-        return isDirectory(target)
+        return fileAt(walk, target)?.isDirectory() === true
           ? { kind: "text", text: resolve(target) }
           : { kind: "text", text: "" };
       });
@@ -2103,10 +2121,11 @@ function evaluateSubstitution(
   return unknown("a command substitution this scan does not run");
 }
 
-/** Walks each script of `scripts`, read in the checkout `tree`. A script that is executable
+/** Walks each script of `scripts`, read in the checkout `tree`. A script whose text begins with `#!`
  *  runs: its `$0` and `${BASH_SOURCE[0]}` are itself, and nothing outside it is known but what
- *  `assumptions` says. A script that is not executable and that no source of the walk reaches is
- *  a library with a caller the scan cannot see, so nothing is known in it, its `$0` and working
+ *  `assumptions` says. Its mode is not read, since a remote build gives every file the executable
+ *  bit. A script without `#!` that no source of the walk reaches is a library with a caller the
+ *  scan cannot see, so nothing is known in it, its `$0` and working
  *  directory included. At the end of each script, each trap it set runs (`Trap`). A function is
  *  walked only where something calls it: by name, through a value the scan knows, or from a
  *  trap's text. */
@@ -2117,6 +2136,12 @@ export function scanSources(
 ): SourceScan {
   shelltree();
   parseTexts(scripts.filter((path) => !parsed.has(path)).map((path) => readFileSync(path, "utf8")));
+  const traps: string[] = [];
+  for (const path of scripts) {
+    const script = parse(path);
+    if ("tree" in script) trapTexts(script.tree, traps);
+  }
+  parseTexts(traps);
   const unset = new Set(assumptions.unset ?? []);
   const programs = new Set(assumptions.programs ?? []);
   const walk: Walk = {
@@ -2128,6 +2153,7 @@ export function scanSources(
     memo: new Map(),
     frames: [],
     traps: new Map(),
+    files: new Map(),
   };
   const start = (path: string, runs: boolean): void => {
     walk.read.add(path);
@@ -2139,14 +2165,14 @@ export function scanSources(
     }
     const self: Value = { kind: "path", path, cwd: true };
     const shell: Shell = {
-      vars: new Map(),
+      vars: new Names(),
       cwdChanged: !runs,
       zero: runs
         ? self
         : unknown("$0 is the script that sourced this library, which no script here does"),
       self,
       positional: undefined,
-      functions: new Map(),
+      functions: new Names(),
       unset,
       programs,
     };
@@ -2162,15 +2188,12 @@ export function scanSources(
       run(walk, trap.key, trap.text, list(trap.tree, "Stmts"), when);
     }
   };
-  const executable = (path: string): boolean => {
-    try {
-      return (statSync(path).mode & 0o111) !== 0;
-    } catch {
-      return false;
-    }
+  const runs = (path: string): boolean => {
+    const script = parse(path);
+    return "tree" in script && script.text.startsWith("#!");
   };
-  for (const path of scripts) if (executable(path)) start(path, true);
-  for (const path of scripts) if (!executable(path) && !walk.read.has(path)) start(path, false);
+  for (const path of scripts) if (runs(path)) start(path, true);
+  for (const path of scripts) if (!walk.read.has(path)) start(path, false);
   return {
     read: [...walk.read],
     refused: [...walk.refused].map(([at, why]) => `${at}: ${why}`),
