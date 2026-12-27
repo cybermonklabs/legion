@@ -77,6 +77,7 @@ func receivedTail(t *testing.T, what string, answer <-chan asked[listenerwire.Ca
 // replica's next pinned connection, so the next reader's request reaches its own scan.
 func inRow[A any](t *testing.T, r *rig, a *replica, c *contextClient, row, label string, start func() func() A) A {
 	t.Helper()
+	a.requireProxies(t)
 	scanOf := `"next_by_subj":"` + c.contextSubject() + `"`
 	switch row {
 	case "24h partial head-subject read":

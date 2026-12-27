@@ -286,6 +286,7 @@ func TestAReaderIsDeliveredNoCopyOfItsTailsOtherMailbox(t *testing.T) {
 // test saw the delete sent.
 func heldFirstReaderDelete(t *testing.T, r *rig, a *replica) (string, *testnats.Withheld, <-chan time.Time) {
 	t.Helper()
+	a.requireProxies(t)
 	readers := r.readers()
 	if len(readers) != 1 {
 		t.Fatalf("ENVOY_MAILBOXES holds the consumers %v during the first attempt, want its one reader", readers)

@@ -116,6 +116,7 @@ func awaitHubRefusal(t *testing.T, a *replica) {
 // reconnect of its answering connection, and returns once it does.
 func refuseHub(t *testing.T, a *replica, refuse *atomic.Bool) {
 	t.Helper()
+	a.requireProxies(t)
 	refuse.Store(true)
 	a.answer.Cut()
 	a.answer.Restore()
@@ -128,6 +129,7 @@ func refuseHub(t *testing.T, a *replica, refuse *atomic.Bool) {
 // passHub has the hub check of a, which refuses (refuseHub), pass at another reconnect.
 func passHub(t *testing.T, a *replica, refuse *atomic.Bool) {
 	t.Helper()
+	a.requireProxies(t)
 	refuse.Store(false)
 	a.answer.Cut()
 	a.answer.Restore()

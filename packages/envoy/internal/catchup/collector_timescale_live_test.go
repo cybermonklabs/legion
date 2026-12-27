@@ -80,6 +80,7 @@ func heldStagedPart(t *testing.T, s *scaledCollection, a *replica, c *contextCli
 	if err != nil {
 		t.Fatal(err)
 	}
+	a.requireProxies(t)
 	hold := a.pinned.Withhold("$KV."+native.ContextRecordsBucket+"."+key, "")
 	t.Cleanup(hold.Release)
 	held := s.holds(a, bus.TimedStore, "$KV."+native.ContextRecordsBucket+"."+key)

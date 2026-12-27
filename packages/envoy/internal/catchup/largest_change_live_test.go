@@ -29,7 +29,9 @@ const halfRequestTime = catchup.DefaultRequestTime / 2
 // more than the servers' own time: the proxies of its storage and pinned connections hold what
 // crosses them half of it each way, and its answering connection reaches the cluster through the
 // storage connection's proxy.
-func delayBucket(p *replica) {
+func delayBucket(t *testing.T, p *replica) {
+	t.Helper()
+	p.requireProxies(t)
 	p.proxy.SetLatency(bucketLatency)
 	p.pinned.SetLatency(bucketLatency)
 }
@@ -188,7 +190,7 @@ func TestTheLargestChangeInPartsAnswersEachRequestWithinHalfItsRequestTime(t *te
 	if whole := encode(t, c.registerRequest(topics...)); len(whole) <= 2*native.ContextPartRequestMaxBytes {
 		t.Fatalf("the registration as one request holds %d bytes, want past twice the body's %d", len(whole), native.ContextPartRequestMaxBytes)
 	}
-	delayBucket(a)
+	delayBucket(t, a)
 
 	change := newChangeID()
 	stageLargest(t, c, change, topics, parts)
@@ -212,7 +214,7 @@ func TestTheLargestChangeInOneRequestAnswersEachRequestWithinHalfItsRequestTime(
 	r := newRig(t, rigConfig{bound: []testnats.SessionContext{boundContext(t, rigSession, "person", contextProjects(0)...)}})
 	a := r.start("a", 0, replicaConfig{hooks: catchup.Hooks{ClockSkew: new(time.Duration)}})
 	c := r.contextOf(1, rigSession, 0)
-	delayBucket(a)
+	delayBucket(t, a)
 
 	first := largestBody(t, c.registerRequest())
 	challenge := challenged(t, "the largest registration without acknowledges", registrationAnswer(t,

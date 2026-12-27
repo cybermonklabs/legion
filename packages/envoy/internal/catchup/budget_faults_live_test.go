@@ -269,6 +269,7 @@ type heldText struct {
 // sets the replica's request_time to two seconds and reports on ends that request_time, the
 // head-write deadline of the text's first send.
 func (f *budgetFaultRig) holdText(text string, atRequestTime bool) *heldText {
+	f.a.requireProxies(f.t)
 	h := &heldText{sent: make(chan time.Time, 1), ends: make(chan time.Time, 1)}
 	withheld := f.a.pinned.Withhold(text, "")
 	h.release = withheld.Release

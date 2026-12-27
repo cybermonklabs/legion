@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "go_library", "go_tagged_test", "go_test")
+load("//bazel/go:defs.bzl", "anchored", "go_library", "go_tagged_test", "go_test", "go_test_part")
 load("//bazel/images:tags.bzl", "IMAGE_TAGS")
 
 # gazelle:build_tags hubruletest
@@ -404,10 +404,16 @@ go_test(
     ],
 )
 
+_COLLECTION_CYCLES = "TestCollectionReclaimsAThousandFollowCyclesAndStagedRegistrations"
+
 # keep
 go_tagged_test(
     name = "catchup_natslive_sharded_test",
     of = "catchup_test",
+    args = [
+        "-test.skip",
+        anchored([_COLLECTION_CYCLES]),
+    ],
     data = [
         "//packages/contracts:fixtures/envoy-native/scope-permits.json",
         "//packages/contracts:fixtures/envoy-native/transfer.json",
@@ -446,9 +452,25 @@ go_tagged_test(
 )
 
 # keep
+go_test_part(
+    name = "catchup_natslive_collection_cycles_test",
+    size = "small",
+    of = "catchup_natslive_sharded_test",
+    args = [
+        "-test.run",
+        anchored([_COLLECTION_CYCLES]),
+    ],
+    deadline = 60,
+    shared = True,
+)
+
+# keep
 test_suite(
     name = "catchup_natslive_test",
-    tests = [":catchup_natslive_sharded_test"] + [":catchup_natslive_sharded_test_shard_%d" % n for n in range(2, 680)],
+    tests = [
+        ":catchup_natslive_collection_cycles_test",
+        ":catchup_natslive_sharded_test",
+    ] + [":catchup_natslive_sharded_test_shard_%d" % n for n in range(2, 680)],
 )
 
 # keep

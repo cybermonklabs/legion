@@ -53,6 +53,7 @@ func prepareRacingCollectorPass(t *testing.T, s *scaledCollection, a *replica, c
 
 func (p *racingCollectorPass) startFifth(t *testing.T, a *replica, held *heldRequest, subject, body string) {
 	t.Helper()
+	a.requireProxies(t)
 	p.hold = a.pinned.Withhold(subject, body)
 	t.Cleanup(p.hold.Release)
 	held.at(p.hold)

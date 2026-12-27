@@ -92,6 +92,7 @@ func (v *visibilityWaitCase) only(index int) {
 		v.t.Cleanup(v.restoreAll)
 	}
 	for i, p := range v.replicas {
+		p.requireProxies(v.t)
 		if i == index {
 			p.proxy.Restore()
 			p.pinned.Restore()

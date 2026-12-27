@@ -531,6 +531,7 @@ var keyRows = []keyRow{
 		}}
 	}},
 	{name: "collector read-back of its delete", unlisted: "collected", instance: func(t *testing.T, k *keyRig) keyInstance {
+		k.a.requireProxies(t)
 		_, attempt, authority := retiredInstance(t, k)
 		// The collection record takes the bucket's next sequence and the authority part's marker,
 		// the context's one delete, the one after it.

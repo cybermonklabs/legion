@@ -514,6 +514,7 @@ func (s *retirementRig) passTogether() {
 	s.t.Helper()
 	held, done := make([]*testnats.Withheld, len(s.replicas)), make([]chan error, len(s.replicas))
 	for n, a := range s.replicas {
+		a.requireProxies(s.t)
 		s.watch(a)
 		held[n], done[n] = a.pinned.Withhold(native.ContextSyncKeySubject, ""), make(chan error, 1)
 	}

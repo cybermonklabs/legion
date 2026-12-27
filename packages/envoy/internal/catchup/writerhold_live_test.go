@@ -234,6 +234,7 @@ func newHoldRun(t *testing.T) *holdRun {
 // arm holds the replica's next append on held, and marks the attempt's start.
 func (h *holdRun) arm(held string) {
 	h.t.Helper()
+	h.a.requireProxies(h.t)
 	h.held = held
 	h.hold.arm(held)
 	h.relayed = h.a.pinned.Relayed()

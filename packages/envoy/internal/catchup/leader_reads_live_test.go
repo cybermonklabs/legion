@@ -39,7 +39,11 @@ const (
 // loseFirst loses the first request on subject whose body holds contains, "" for any, that p's
 // client sends from now on, as a leader that is gone does: nothing answers it. lost takes the time it
 // was sent.
-func loseFirst(p *testnats.Proxy, subject, contains string) (lost <-chan time.Time) {
+func loseFirst(t *testing.T, p *testnats.Proxy, subject, contains string) (lost <-chan time.Time) {
+	t.Helper()
+	if p == nil {
+		t.Fatal("the replica is direct: no proxy can lose its request")
+	}
 	held, at := p.Withhold(subject, contains), make(chan time.Time, 1)
 	go func() {
 		<-held.Held()
@@ -142,19 +146,19 @@ func answersThroughALostRead(t *testing.T, path closingPath, lose func(c *closin
 
 func TestAnOwnMailboxReadAsksForItsPositionAgainWhereNoLeaderAnswers(t *testing.T) {
 	answersThroughALostRead(t, closingPaths[0], func(c *closingSendCase) <-chan time.Time {
-		return loseFirst(c.a.proxy, "$JS.API.STREAM.MSG.GET.KV_"+native.PositionsBucket, must(native.NativePositionKey(rigSession, c.n.ctx)))
+		return loseFirst(c.t, c.a.proxy, "$JS.API.STREAM.MSG.GET.KV_"+native.PositionsBucket, must(native.NativePositionKey(rigSession, c.n.ctx)))
 	})
 }
 
 func TestAMergedReadAsksForItsContextsHeadAgainWhereNoLeaderAnswers(t *testing.T) {
 	answersThroughALostRead(t, closingPaths[1], func(c *closingSendCase) <-chan time.Time {
-		return loseFirst(c.a.pinned, "$JS.API.STREAM.MSG.GET.KV_"+native.ContextRecordsBucket, must(native.ContextHeadKeySubject(rigSession, c.n.ctx)))
+		return loseFirst(c.t, c.a.pinned, "$JS.API.STREAM.MSG.GET.KV_"+native.ContextRecordsBucket, must(native.ContextHeadKeySubject(rigSession, c.n.ctx)))
 	})
 }
 
 func TestAnInheritedReadAsksForAPredecessorsCopyAgainWhereNoLeaderAnswers(t *testing.T) {
 	answersThroughALostRead(t, closingPaths[2], func(c *closingSendCase) <-chan time.Time {
-		return loseFirst(c.a.proxy, "$JS.API.STREAM.MSG.GET."+native.MailboxStream, `"next_by_subj":"`+native.SessionMailboxPrefix+confirmationSender+".")
+		return loseFirst(c.t, c.a.proxy, "$JS.API.STREAM.MSG.GET."+native.MailboxStream, `"next_by_subj":"`+native.SessionMailboxPrefix+confirmationSender+".")
 	})
 }
 
@@ -170,7 +174,7 @@ func TestAReplayAsksForItsReaderAgainWhereNoServerAnswers(t *testing.T) {
 	a := r.start("a", 0, replicaConfig{env: []string{unansweredReadBound}})
 	c := r.client(1, cid)
 	operator := r.cluster.Connect(t, 2, r.cluster.Operator, natsgo.CustomInboxPrefix(natsgrant.OperatorInbox))
-	lost := loseFirst(a.proxy, "", `"name":"envoy-catchup-read-`)
+	lost := loseFirst(t, a.proxy, "", `"name":"envoy-catchup-read-`)
 	id := newRequestID()
 	msg, err := operator.RequestWithContext(testnats.Context(t), must(listenerwire.CatchupReplaySubject(replayOperator)),
 		encode(t, listenerwire.CatchupReplayRequest{RequestID: id, SessionID: rigSession, ContextID: cid}))

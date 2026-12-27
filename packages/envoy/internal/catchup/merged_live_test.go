@@ -317,6 +317,7 @@ func TestAFloorWhosePositionKeyIsNotFoundIsZero(t *testing.T) {
 // is in the request's body, so a Withhold reads it, and lets each request it matches cross at once.
 func sessionEnumerations(t *testing.T, a *replica, sid string) func() bool {
 	t.Helper()
+	a.requireProxies(t)
 	filter := `"$KV.` + native.ContextRecordsBucket + "." + native.ContextHeadKeyToken + "." + sid + `.*"`
 	var seen atomic.Bool
 	done := make(chan struct{})
