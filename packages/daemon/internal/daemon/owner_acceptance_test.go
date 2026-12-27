@@ -274,114 +274,6 @@ func (r *acceptanceRig) told() (told, wakes int) {
 	return told, wakes
 }
 
-func TestTheSweepMintsAnOwnersSilenceOverItsOpenAcceptance(t *testing.T) {
-	t.Parallel()
-	start := time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC)
-	idle := func(issue string, role claim.Role) supervise.Claim {
-		return supervise.Claim{Token: mustClaimToken(t, issue, role), Issue: issue, Role: role, Generation: 4, State: supervise.StateIdle,
-			Step: supervise.StepRecord{At: start.Add(-time.Hour)}}
-	}
-	background := idle("LEGION-4", claim.RoleArchitect)
-	background.ActivityBackground = true
-	claims := []supervise.Claim{idle("LEGION-1", claim.RoleArchitect), idle("LEGION-2", claim.RoleArchitect), background, idle("LEGION-5", claim.RoleTester)}
-	acceptance := record.StepPlace{Task: "default", Kind: "step", Place: 5}
-	pool := isolatedOutboxPool(t)
-	records := record.NewStore()
-	begin := func(key string) record.Run {
-		t.Helper()
-		var run record.Run
-		if err := store.Transact(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error {
-			steps := slices.Clone(record.TodaysSteps)
-			for i := range steps {
-				steps[i].Issue, steps[i].Generation = key, 1
-			}
-			stored, err := records.Plan(ctx, tx, key, 1)
-			if err != nil {
-				return err
-			}
-			if stored == nil {
-				if err := records.PutPlan(ctx, tx, record.PlanVersion{Issue: key, Generation: 1, Source: record.PlanSourceDefault, GivenAt: start},
-					[]record.PlanTask{{Issue: key, Generation: 1, Task: "default", BlockText: "The project's default steps.", StepsByDefault: true, State: record.TaskWaiting}},
-					record.NameAgents(nil, nil, nil, steps)); err != nil {
-					return err
-				}
-				stored, err = records.Plan(ctx, tx, key, 1)
-				if err != nil {
-					return err
-				}
-			}
-			task, found := stored.TaskOf(planwords.DefaultTask)
-			if !found {
-				t.Fatalf("read task %s of %s at generation 1: the plan holds no such task", planwords.DefaultTask, key)
-			}
-			run, err = records.StartRun(ctx, tx, task.ID, record.TaskPlace{Kind: acceptance.Kind, Position: acceptance.Place}, record.RunStart{Claim: mustClaimToken(t, key, claim.RoleArchitect),
-				StartedAt: start, Record: func(record.StepRef) record.StepRecord {
-					return record.StepRecord{Task: "default", Step: 5, Kind: "step", Generation: 1}
-				}})
-			return err
-		}); err != nil {
-			t.Fatalf("start the run of %s's acceptance: %v", key, err)
-		}
-		return run
-	}
-	runs := map[string]record.Run{"LEGION-1": begin("LEGION-1"), "LEGION-4": begin("LEGION-4")}
-	clock := &heldClock{at: start.Add(ownerBound / 2)}
-	var minted []sweptFact
-	s := &supervision{cfg: config.Config{WorkerSilence: ownerBound, WorkerBackground: 4 * time.Hour}, log: quietLogger(),
-		plan: plan{clock: clock}, supervisor: &supervisor{store: outboxTreeStore(t, pool)},
-		applySweepFacts: func(_ context.Context, facts []sweptFact) error {
-			minted = append(minted, facts...)
-			return nil
-		},
-		openRuns: (&workflowRuntime{pool: pool, records: records}).openRuns,
-	}
-	ownerFacts := func() []sweptFact {
-		var owners []sweptFact
-		for _, fact := range minted {
-			if silent, ok := fact.Fact.(intake.WorkerSilent); ok && silent.Role == claim.RoleArchitect {
-				owners = append(owners, fact)
-			}
-		}
-		return owners
-	}
-
-	s.tellSilentPhaseWorkers(context.Background(), claims)
-	if owners := ownerFacts(); len(owners) != 0 {
-		t.Fatalf("the sweep within the bound of the acceptance's start minted %+v, want no owner's silence", owners)
-	}
-
-	clock.advance(ownerBound)
-	minted = nil
-	s.tellSilentPhaseWorkers(context.Background(), claims)
-	owner := claims[0]
-	want := sweptFact{ID: ownerSilentEventID(owner.Token, owner.Generation, workflow.OwnerSilentSince(owner.Step.At, runs["LEGION-1"]), runs["LEGION-1"]),
-		Fact: intake.WorkerSilent{Issue: "LEGION-1", Role: claim.RoleArchitect, Generation: owner.ServingRun(), LastStep: owner.Step.At, Bound: ownerBound}}
-	if owners := ownerFacts(); len(owners) != 1 || owners[0] != want {
-		t.Fatalf("the sweep past the bound minted the owners' silences %+v, want LEGION-1's alone, %+v", owners, want)
-	}
-	if !slices.ContainsFunc(minted, func(fact sweptFact) bool {
-		silent, ok := fact.Fact.(intake.WorkerSilent)
-		return ok && silent.Role == claim.RoleTester
-	}) {
-		t.Fatalf("the sweep minted %+v, want the tester's silence beside the owner's", minted)
-	}
-
-	if err := store.Transact(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error {
-		_, _, err := records.EndRun(ctx, tx, runs["LEGION-1"].Ref, "")
-		return err
-	}); err != nil {
-		t.Fatalf("end LEGION-1's first run of its acceptance: %v", err)
-	}
-	if later := begin("LEGION-1"); later.Ref.Starts() != 2 {
-		t.Fatalf("the later run of LEGION-1's acceptance = %+v, want its second", later.Ref)
-	}
-	minted = nil
-	s.tellSilentPhaseWorkers(context.Background(), claims)
-	if owners := ownerFacts(); len(owners) != 1 || owners[0].ID == want.ID {
-		t.Fatalf("the sweep over a later run of LEGION-1's acceptance minted %+v, want one owner's silence under another id than %s", owners, want.ID)
-	}
-}
-
 func TestAReleasedOwnersAcceptanceIsWokenAndToldAgain(t *testing.T) {
 	t.Parallel()
 	base := time.Now().UTC().Truncate(time.Second)
@@ -541,6 +433,77 @@ func TestALaunchTellsTheOwnersAcceptanceAgainOnlyToASessionNotToldIt(t *testing.
 	})
 }
 
+// The confirmation of the task the boot's owner-step start leaves on the architect's claim records
+// whom the owner step reached in its own transaction (ownerToldStore), as an owner-step notice's
+// publish does: the ready that follows the confirming write at once, with nothing between them, of
+// a launch that resumed the same session tells the acceptance no second time, and a ready in a
+// fresh session is told it once. A write of a delivery no turn has confirmed records nothing.
+//
+// Its red is the head before the mark moved into the confirmation (88f2999d), where the write
+// recorded nothing and a goroutine wrote the mark later, so the same session's next ready told the
+// acceptance again. Its control (prs2-plant-owner-told.patch): the store's mark taken out.
+func TestATakenOwnerStepTaskRecordsWhomTheStepReached(t *testing.T) {
+	t.Parallel()
+	base := time.Now().UTC().Truncate(time.Second)
+	idle := ownerAt{state: supervise.StateIdle, stepped: base.Add(-time.Minute), started: base.Add(-time.Hour)}
+	ready := func(r *acceptanceRig, id string, launch uint64) {
+		t.Helper()
+		if _, err := intake.ApplyFact(r.ctx, r.pool, "supervise", id, intake.ClaimReady{Issue: r.issue.Key, Role: claim.RoleArchitect, Launch: launch},
+			ownerEngine(t, r.st, r.records, base)); err != nil {
+			t.Fatalf("apply the owner's ready %s: %v", id, err)
+		}
+	}
+	write := func(t *testing.T, r *acceptanceRig, confirmed bool) {
+		t.Helper()
+		c, found, err := r.st.ReadClaim(r.ctx, r.token)
+		if err != nil || !found {
+			t.Fatalf("read the owner's claim: found %t, %v", found, err)
+		}
+		run := supervise.OwnerStepRun{Task: r.task, Kind: "step", Place: 5, Starts: 1}
+		d := supervise.Delivery{ID: "outbox:9", Task: "Accept the widget.", Phase: phase.Accepting, Generation: 1, OwnerStep: &run,
+			MinPluginContract: 1, QueuedAt: base.Add(-time.Second)}
+		if confirmed {
+			d.ConfirmedAt = base
+		}
+		c.Pending = &d
+		if err := recordingOwnerTold(r.st, r.records).PutClaimAndDelivery(r.ctx, supervise.StoredClaim(c), d); err != nil {
+			t.Fatalf("write the owner's claim with its owner-step task: %v", err)
+		}
+	}
+	t.Run("a relaunch that resumed the session", func(t *testing.T) {
+		t.Parallel()
+		r := newOwnerRig(t, idle)
+		write(t, r, true)
+		ready(r, "ready-2", 2)
+		if told, _ := r.told(); told != 0 {
+			t.Fatalf("the ready of the session that took the owner-step task queued %d owner-steps, want none", told)
+		}
+	})
+	t.Run("a fresh session", func(t *testing.T) {
+		t.Parallel()
+		r := newOwnerRig(t, idle)
+		write(t, r, true)
+		r.exec(`update claims set session = 'ses-fresh' where token = $1`, string(r.token))
+		ready(r, "ready-2", 2)
+		if told, _ := r.told(); told != 1 {
+			t.Fatalf("the ready of a fresh session queued %d owner-steps, want one", told)
+		}
+	})
+	t.Run("a task no turn confirmed records nothing", func(t *testing.T) {
+		t.Parallel()
+		r := newOwnerRig(t, idle)
+		write(t, r, false)
+		var session string
+		if err := r.pool.QueryRow(r.ctx, `select owner_told_session from step_starts where issue = $1 and kind = 'step' and place = 5 and starts = 1`,
+			r.issue.Key).Scan(&session); err != nil {
+			t.Fatalf("read whom the owner step reached: %v", err)
+		}
+		if session != "" {
+			t.Fatalf("the write of an unconfirmed owner-step task recorded the step reached session %q, want nobody", session)
+		}
+	})
+}
+
 func markOwnerStepTold(ctx context.Context, tx pgx.Tx, records record.Store, issue string, notice record.NoticeStep, told record.OwnerTold) error {
 	run, found, err := records.RunOfNotice(ctx, tx, issue, notice)
 	if err != nil {
@@ -630,10 +593,10 @@ func TestTheOwnersAcceptanceUpgradeGoesOn(t *testing.T) {
 		return result
 	}
 
-	apply("owner-silent", intake.WorkerSilent{Issue: "LEGION-208", Role: claim.RoleArchitect, Generation: 1, LastStep: before, Bound: ownerBound})
+	apply("owner-ready", intake.ClaimReady{Issue: "LEGION-208", Role: claim.RoleArchitect, Launch: 1})
 	var told int
 	if err := pool.QueryRow(ctx, `select count(*) from outbox where issue = 'LEGION-208' and kind = 'notice' and payload->>'kind' = 'owner-step'`).Scan(&told); err != nil || told != 1 {
-		t.Fatalf("the pass after the boot queued %d owner-steps (%v), want one", told, err)
+		t.Fatalf("the owner's ready after the boot queued %d owner-steps (%v), want one", told, err)
 	}
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 		return markOwnerStepTold(ctx, tx, records, "LEGION-208",

@@ -2,6 +2,7 @@ package main
 
 import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
@@ -29,7 +30,7 @@ func (state *startupState) configureWakes() {
 	appCfg, mergeWindow := state.appCfg, state.mergeWindow
 	listenerHub := state.listenerHub
 	var embeddingsWake, settingsWake, legionSettingsWake, gitHubReadsWake <-chan struct{}
-	var gitHubAuthorityWake, privateProjectsWake <-chan struct{}
+	var gitHubAuthorityWake, privateProjectsWake, eventStoreWake <-chan struct{}
 	if embedder != nil {
 		embeddingsWake = listenerHub.Wake(embedqueue.WakeChannel)
 	}
@@ -57,6 +58,9 @@ func (state *startupState) configureWakes() {
 		gitHubReadsWake = listenerHub.Wake(githubreads.Channel)
 		gitHubAuthorityWake = listenerHub.Wake(store.GitHubAuthorityChannel)
 	}
+	if state.boot.ClickHouse.Enabled() {
+		eventStoreWake = listenerHub.Wake(api.EventsChannel)
+	}
 	if goingRunEvents := appCtx.APIDeps().GoingRunEvents; goingRunEvents != nil {
 		listenerHub.Handle(goingrun.EventsChannel, goingRunEvents.Notify)
 		listenerHub.Handle(goingrun.RunsChannel, goingRunEvents.NotifyRunChanged)
@@ -82,6 +86,7 @@ func (state *startupState) configureWakes() {
 	announcerAnnouncedWake := listenerHub.Wake(startup.AnnouncedChannel)
 	keptCountsWake := listenerHub.Wake(refs.KeptCountsChannel)
 	state.wakes = startupWakes{
+		ciServing:              listenerHub.Wake(cievents.ServingChannel),
 		embeddings:             embeddingsWake,
 		settings:               settingsWake,
 		legionSettings:         legionSettingsWake,
@@ -109,6 +114,7 @@ func (state *startupState) configureWakes() {
 		announcerMembership:    announcerMembershipWake,
 		announcerAnnounced:     announcerAnnouncedWake,
 		privateProjects:        privateProjectsWake,
+		eventStore:             eventStoreWake,
 		keptCounts:             keptCountsWake,
 	}
 }

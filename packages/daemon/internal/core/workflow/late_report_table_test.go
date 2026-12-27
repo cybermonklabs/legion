@@ -34,7 +34,7 @@ func lateReportState(completed, aMerged bool) State {
 	}
 }
 
-func TestRowSevenRefusesACurrentReportOfMergedWorkAndTakesALateOne(t *testing.T) {
+func TestRowSevenTakesACurrentReportOfMergedWorkWithItsDefectAndALateOneWithout(t *testing.T) {
 	t.Parallel()
 	report := Report{Key: "rev-late", Claim: "v", Role: Reviewer, Task: "c", Generation: 3, Serving: 3, Entry: 1,
 		Commit: "c1", Summary: "review", Body: `{"review":1}`, Record: "rec-rev", Version: 1,
@@ -42,27 +42,23 @@ func TestRowSevenRefusesACurrentReportOfMergedWorkAndTakesALateOne(t *testing.T)
 	for _, tc := range []struct {
 		name               string
 		completed, aMerged bool
-		code               string
+		step               EffectKind
+		defect             bool
 	}{
-		{name: "late, a merged after its return", aMerged: true},
-		{name: "control: current, a merged", completed: true, aMerged: true, code: "FAILED_INPUTS_ON_MAIN"},
-		{name: "control: late, a still open"},
+		{name: "late, a merged after its return", aMerged: true, step: EffectReportStep},
+		{name: "control: current, a merged", completed: true, aMerged: true, step: EffectEndStep, defect: true},
+		{name: "control: late, a still open", step: EffectReportStep},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			_, effects := Step(lateReportState(tc.completed, tc.aMerged), NewReport(200, report))
-			var kinds []EffectKind
-			code := ""
-			for _, e := range effects {
-				kinds = append(kinds, e.Kind)
-				if e.Kind == EffectRefuse {
-					code = e.Refuse.Code
-				}
+			kinds := effectKinds(effects)
+			defects := recordedDefects(effects)
+			if slices.Contains(kinds, EffectRefuse) || !slices.Contains(kinds, tc.step) {
+				t.Fatalf("the report's effects = %v, want it taken, its step recorded by %s", kinds, tc.step)
 			}
-			taken := code == "" && slices.Contains(kinds, EffectReportStep)
-			refusedAlone := code != "" && len(kinds) == 1
-			if code != tc.code || tc.code == "" && !taken || tc.code != "" && !refusedAlone {
-				t.Fatalf("the report's effects = %v (refusal %q), want refusal %q, and the report's step where it is taken", kinds, code, tc.code)
+			if recorded := len(defects) == 1 && defects[0].Task == "a"; recorded != tc.defect || !recorded && len(defects) != 0 {
+				t.Fatalf("the report recorded the defects %+v, want a's defect %t", defects, tc.defect)
 			}
 		})
 	}

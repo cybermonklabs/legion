@@ -195,6 +195,10 @@ func (s *memoryClaims) AdmitClaim(ctx context.Context, c supervise.Claim) (super
 
 func (s *memoryClaims) CheckLaunch(context.Context, supervise.Claim) error { return nil }
 
+func (s *memoryClaims) StampStop(context.Context, legionclaim.Token, int64) (bool, error) {
+	return false, nil
+}
+
 func (s *memoryClaims) NextRetirementMark(context.Context) (int64, error) {
 	s.rowsMu.Lock()
 	defer s.rowsMu.Unlock()

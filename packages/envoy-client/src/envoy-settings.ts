@@ -48,6 +48,14 @@ export function heartbeatRetryDelayMs(draw: () => number = Math.random): number 
   );
 }
 
+export const UNREACHED_RETRY_FIRST_MS = 1_000;
+export const UNREACHED_RETRY_MAX_MS = 15_000;
+
+export function unreachedRetryDelayMs(retries: number, draw: () => number = Math.random): number {
+  const highestMs = Math.min(UNREACHED_RETRY_MAX_MS, UNREACHED_RETRY_FIRST_MS * 2 ** retries);
+  return Math.round(highestMs / 2 + (draw() * highestMs) / 2);
+}
+
 function namedInterval(raw: string | undefined): number | undefined {
   const parsed = Number(raw);
   return Number.isFinite(parsed) && parsed > 0 ? parsed : undefined;

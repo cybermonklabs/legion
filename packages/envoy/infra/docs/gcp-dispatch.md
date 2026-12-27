@@ -11,6 +11,7 @@ With `mergeWindowImage`, a separate Deployment runs the conflict worker.
 `mergeWindowRepos` names the repositories whose merge window Dispatch runs.
 It defaults to an empty list, which leaves the window off even if the worker runs.
 `mergeWindowQueueCaps` gives each of those repositories its merge queue cap, and no repository has one by default.
+`mergeWindowCIGateRepos` selects the repositories where Dispatch writes the `merge-window:held` label. It defaults to empty.
 `mergeBotModes` gives each of those repositories its merge bot mode, and every repository's bot is off by default.
 `mergeBotGroupSizes` gives each print, stage, drain or land repository its fixed maximum group size N.
 `mergeBotStacks` names the repositories whose stack route is proven; until a repository is in it, land mode leaves every layer of a GitHub stack out of its groups.

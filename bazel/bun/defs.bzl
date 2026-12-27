@@ -22,7 +22,7 @@ bun_output: the same build action for a command that writes a directory outside 
 The two test macros run bazel/bun/runner.sh, which copies declared files into $TEST_TMPDIR.
 Every target holds the pinned Bun, .bun-version and //:bazel_pins; targets with the install
 also hold //:bun_install_key (bazel/bun/install-key.ts: every manifest field but those no
-install reads), the install's workspace list, beside which the runner finds node_modules, and
+install reads), the install's declared store (or its archive for `store_in_copy`), and
 their package's own package.json, not every workspace's manifest: an edit to a field no install
 reads (a script, a version, a note) reruns only the targets that hold that manifest themselves,
 those of its package and those that read it by path, which name it. A deadline bounds
@@ -32,9 +32,8 @@ their build copy.
 
 A test with `tools` (bazel/tools/defs.bzl's TOOLS) runs the runner under
 //bazel/tools:with-tools.sh, which puts each declared tool first on PATH and sets its variables to
-absolute paths before the runner copies anything: with_tools_test's public test, or, with services,
-the inner. A test whose copy leaves a path out (a BUN_RUNNER_RUNFILE_ONLY_ file, git_index, an
-overlay) holds the tar tool too, since the runner makes that copy with tar.
+absolute paths before the runner copies anything. A test that needs tar for the copy or to
+extract the install archive declares it too.
 A test with `services` (bazel/go/services.bzl) is built by
 bazel/sh/defs.bzl's service_runner_test, as harness_test's are: the public rules_itest
 service_test (or a timed_service_test around `<name>_service`, with a deadline) of `<name>_inner`,
@@ -63,10 +62,9 @@ _PINS = [
     "//:bazel_pins",
 ]
 
-_INSTALL = [
-    "@bun_deps//:workspaces.txt",
-    "//:bun_install_key",
-]
+_INSTALL_STORE = "@bun_checkout//:store"
+_INSTALL_MEMBERS = "@bun_checkout//:members.txt"
+_INSTALL_ARCHIVE = "@bun_checkout//:install.tar"
 
 _MANIFESTS = {
     ".": "//:package.json",
@@ -188,9 +186,7 @@ def _runner_test(name, command, data, install, directory, junit, before, tmpdir_
         options += ["--output-file", shell.quote(path.replace("$", "$$"))]
     env = dict(env or {})
 
-    # A copy that leaves a path out (a runfile-only file, the git index, an overlay) is tar's, not
-    # cp's (runner.sh): the target holds the declared tar, so the runner runs a tar its key holds.
-    if not checkout and "tar" not in tools and (overlay or git_index or [key for key in env if key.startswith(_RUNFILE_ONLY)]):
+    if not checkout and "tar" not in tools and (store_in_copy or overlay or git_index or [key for key in env if key.startswith(_RUNFILE_ONLY)]):
         tools = tools + ["tar"]
     if before:
         env["BUN_RUNNER_BEFORE"] = before if services else before.replace("$", "$$")
@@ -201,9 +197,15 @@ def _runner_test(name, command, data, install, directory, junit, before, tmpdir_
         tags.append("bun-no-install")
     run_directory = (directory if directory != None else native.package_name()) or "."
     manifest = [_MANIFESTS[run_directory]] if install and run_directory in _MANIFESTS else []
+    install_file = _INSTALL_ARCHIVE if store_in_copy else _INSTALL_MEMBERS
+    install_data = []
+    if install:
+        install_data = [install_file, "//:bun_install_key"] + manifest
+        if not store_in_copy:
+            install_data.append(_INSTALL_STORE)
 
     named = {}
-    for label in data + _PINS + (_INSTALL + manifest if install else []) + ([check] if check else []) + ([overlay] if overlay else []):
+    for label in data + _PINS + install_data + ([check] if check else []) + ([overlay] if overlay else []):
         named.setdefault(_canonical(label), label)
     data = list(named.values())
     for service in services:
@@ -252,7 +254,7 @@ def _runner_test(name, command, data, install, directory, junit, before, tmpdir_
         env[_RUNFILE_ONLY + "RUNFILE_KINDS"] = "$(rlocationpath :%s)" % kinds
     args = [
         "$(rlocationpath @bun//:bun)",
-        "$(rlocationpath @bun_deps//:workspaces.txt)" if install else "-",
+        "$(rlocationpath %s)" % install_file if install else "-",
         (directory if directory != None else native.package_name()) or ".",
     ] + options + ["--"] + command
     if services:
@@ -340,8 +342,8 @@ def bun_test(
         holds (`<name>_tracked`), for tests that ask git which files the checkout tracks: "objects"
         writes each file's object (git add), so a `before` can commit the copy; "ids" indexes
         object ids alone, writing no object, for a target that only lists or greps a large tree.
-      store_in_copy: put the install's store inside the copy (hard links where the filesystem
-        allows them) for tests that hold what a build reads to paths inside the repository.
+      store_in_copy: extract the install's archive inside the copy for tests that only
+        permit builds to read paths under the repository root.
       env: the environment the tests read beyond the runner's.
       tags: Bazel's tags.
       deadline: the hard outer deadline of the run, in whole seconds.
@@ -376,7 +378,6 @@ def bun_script_test(
         bun_args = [],
         command = None,
         install = True,
-        store_in_copy = False,
         directory = None,
         before = None,
         env = None,
@@ -397,7 +398,6 @@ def bun_script_test(
         that is no script of a manifest, `bash <script>` for one of several commands. A first
         word `bun` runs the pinned Bun.
       install: False for a step that runs with no node_modules.
-      store_in_copy: materialize the dependency store inside the copy, as bun_test does.
       directory: the directory, from the root, the step runs in; this package's when None.
       before: a bash script that runs from the copy's root before the step.
       env: the environment the step reads beyond the runner's.
@@ -415,7 +415,7 @@ def bun_script_test(
         command = ["bun", "run", script or name] + bun_args
     elif script or bun_args:
         fail("bun_script_test %s: command replaces script and bun_args" % name)
-    _runner_test(name, command, data, install, directory, False, before, False, env, tags, deadline = deadline, overlay = overlay, tools = tools, images = images, store_in_copy = store_in_copy, **kwargs)
+    _runner_test(name, command, data, install, directory, False, before, False, env, tags, deadline = deadline, overlay = overlay, tools = tools, images = images, **kwargs)
 
 def _bun_build_memory_2300(_os, _inputs_size):
     return {"cpu": 1, "memory": 2300}

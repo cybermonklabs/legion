@@ -19,7 +19,7 @@ const pullRequestColumns = `issue, ` + pullRequestPlan + `, ` + pullRequestLinke
 	head_updated_at, draft, draft_at, draft_changed_at, failing, cancelled, check_runs,
 	generation, snapshot, statuses, pushes, head_moves, head_run, review_seen, review_seen_at, state,
 	checked_head, mergeability, merge_state, reviews_requested, head_checks, null_mergeable_reads, null_mergeable_since,
-	evidence_read_at, state_read_at,
+	evidence_read_at, state_read_at, merge_read_fence,
 	conflicting_head, merge_sha, conflict_read, merge_forward, forward_read, conflict_notice, merged_at, merged_as_own,
 	review_decision, dismissed_review_ids, review_applied, review_applied_at, review_applied_head, direct_review, review_fences`
 
@@ -843,7 +843,7 @@ func scanPullRequest(row scanner) (*pullRequestRow, error) {
 		&pushes, &moves, &run, &pr.ReviewSeen.ID, &pr.ReviewSeen.SubmittedAt, &pr.State,
 		&pr.CheckedHead, &pr.Mergeability, &pr.MergeState, &pr.ReviewsRequested, &pr.HeadChecks, &pr.NullMergeableReads,
 		&pr.NullMergeableSince, &pr.EvidenceReadAt,
-		&pr.StateReadAt, &pr.ConflictingHead, &pr.MergeSHA,
+		&pr.StateReadAt, &pr.MergeReadFence, &pr.ConflictingHead, &pr.MergeSHA,
 		&conflictRead, &mergeForward, &forwardRead, &conflictNotice, &mergedAt, &pr.MergedAsOwn, &reviewDecision,
 		&pr.DismissedReviewIDs, &pr.ReviewApplied.ID, &pr.ReviewApplied.SubmittedAt, &pr.ReviewAppliedHead, &directReview, &reviewFences); err != nil {
 		return nil, err

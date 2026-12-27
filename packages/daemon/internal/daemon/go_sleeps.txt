@@ -11,10 +11,9 @@ bootgate_test.go 1 convertible INFRA-7828: TestTheLoadProbeStopsWithTheDaemon (u
 broker_boot_recovery_infra_live_test.go 1 pending
 broker_boot_recovery_live_test.go 2 pending
 busy_relaunch_live_test.go 4 pending
-check_states_live_ci_results_test.go 7 pending
+check_states_live_ci_results_test.go 4 pending
 check_states_live_github_test.go 1 pending
 check_states_live_listener_test.go 1 pending
-check_states_live_merged_head_test.go 12 convertible INFRA-7828: CI records, rows and settlements: five sleeps of statesHold (10 s) after awaitIntakeIdle watch for a row change or a settlement that must not come, and seven hand loops poll a CI record, the ci_merged_head_runs rows, a claim, Dispatch's durable or a settlement every 200 ms to 2 s; check each quiet window with testwait.Holds over statesHold, and poll each loop's read with testwait.Until within statesWait.
 child_adoption_live_test.go 4 pending
 claim_compaction_live_test.go 4 pending
 clean_session_stop_test.go 2 convertible INFRA-7828: 2 waits: TestSessionStopsInFlightTakesAStopStartedFromZeroBesideTheFinalWait (synctest): sessionStopsInFlight is pure in-memory Go with no external I/O; synctest.Test preserves the unsynchronized start/wait ordering for -race while eliminating both real-clock sleeps.; TestSessionStopsInFlightTakesAStopStartedFromZeroBesideTheFinalWait (synctest): Runs in the same pure-memory synctest.Test bubble as :588, keeping zero synchronization edges between stops.start() and stops.wait() while eliminating real wall-clock wait.

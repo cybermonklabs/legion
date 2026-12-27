@@ -62,6 +62,7 @@ type durableNames struct {
 	remade    *remadeFailures
 	own       jetstream.JetStream
 	toldOfGap func(durable string)
+	githubGap func(context.Context) error
 
 	mu          sync.Mutex
 	generations map[string]jetstream.JetStream
@@ -91,7 +92,7 @@ func newDurableNames(own jetstream.JetStream, pool Pool, spec ConsumerSpec, rema
 		return nil, err
 	}
 	d := &durableNames{naming: naming, store: store, pool: pool, project: spec.Project, logger: spec.Logger, connect: spec.Connect, remade: remade,
-		own: own, toldOfGap: spec.toldOfGap, generations: map[string]jetstream.JetStream{}, opening: map[string]int{}}
+		own: own, toldOfGap: spec.toldOfGap, githubGap: spec.GitHubGap, generations: map[string]jetstream.JetStream{}, opening: map[string]int{}}
 	d.names = consumernames.New(consumernames.Config{
 		Store:             store,
 		Server:            durableServer{d},
@@ -238,7 +239,7 @@ func (d *durableNames) close() {
 	}
 }
 
-func (d *durableNames) open(ctx context.Context, config jetstream.ConsumerConfig) (jetstream.Consumer, error) {
+func (d *durableNames) open(ctx context.Context, config jetstream.ConsumerConfig, checkExistingGap bool) (jetstream.Consumer, error) {
 	logical := config.Durable
 	defer d.opened(logical)()
 	sel, created, err := d.names.Ensure(ctx, logical, consumernames.CreateRequest{Create: d.create(config), First: d.first})
@@ -256,6 +257,11 @@ func (d *durableNames) open(ctx context.Context, config jetstream.ConsumerConfig
 	}
 	if created && info.Config.DeliverPolicy == jetstream.DeliverNewPolicy {
 		d.toldOfGap(logical)
+	}
+	if checkExistingGap && !created && d.githubGap != nil && logical == githubConsumerName(d.project) {
+		if err := recoverExistingGitHubGap(ctx, d.own, d.pool, logical, info, d.githubGap); err != nil {
+			return nil, d.failed(logical, sel, operationUpdate, err)
+		}
 	}
 	js, err := d.on(ctx, current)
 	if err != nil {
@@ -380,6 +386,21 @@ func (d *durableNames) create(config jetstream.ConsumerConfig) consumernames.Cre
 				return nil, err
 			}
 		}
+		if d.githubGap != nil && config.Durable == githubConsumerName(d.project) {
+			gap := start.Native == consumernames.NativeNew
+			if start.Seq > 0 && start.Native == "" {
+				stream, err := d.own.Stream(ctx, notificationStream)
+				if err != nil {
+					return nil, fmt.Errorf("read %s info before recreating the GitHub consumer: %w", notificationStream, err)
+				}
+				gap = start.Seq < stream.CachedInfo().State.FirstSeq
+			}
+			if gap {
+				if err := d.githubGap(ctx); err != nil {
+					return nil, err
+				}
+			}
+		}
 		consumer, err := js.CreateConsumer(ctx, notificationStream, physical)
 		if err != nil {
 			if fault.NATS(fault.NATSConsumerCreate, err).Class == fault.Permanent {
@@ -422,6 +443,8 @@ func (s durableServer) Info(ctx context.Context, name string) (*jetstream.Consum
 	return consumer.CachedInfo(), nil
 }
 
-func (s durableServer) Delete(_ context.Context, name string) error {
-	return fmt.Errorf("delete consumer %s: the daemon's NATS grant has no consumer delete; `envoy-infra consumer-names cleanup` deletes a retired daemon name with the operator's credential", name)
+// Delete refuses: the daemon's grant has no consumer delete (natsgrant.Daemon), so the request
+// would draw no answer. A retired daemon name is the operator's cleanup's to delete.
+func (s durableServer) Delete(_ context.Context, name string) (bool, error) {
+	return false, fmt.Errorf("delete consumer %s: the daemon's NATS grant has no consumer delete; `envoy-infra consumer-names cleanup` deletes a retired daemon name with the operator's credential", name)
 }

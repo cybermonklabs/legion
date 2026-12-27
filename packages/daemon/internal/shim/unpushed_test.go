@@ -21,23 +21,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
-// A project release deletes every issue pod with its disk, and asks a pod's roles to push first
-// only when the pod's workspace holds the issue's unpushed work. Each case is a real workspace with
-// a remote, read by the real shim as the release reads it, and the answer is held to the read's two
-// facts: the line the shim wrote is the frame's own members and nothing else, so no commit, file or
-// description of the workspace rides along. The read runs no git and sends no commit: every git
-// the shim starts is recorded (recordingGit), and the read's record stays empty.
-// Both fixture groups keep every head visible (git.abandon-unreachable-commits = false), and
-// check the relevant heads with requireVisibleHead before asking the shim.
-//
-// The first cases are in the layout a pod's provisioning makes (unpushedWorkspace). The first is what
-// every pod reads when its roles have pushed everything: the pod's shared clone holds a workspace
-// of its own whose working copy is an empty commit no remote holds, and a read that did not
-// subtract each commit with no change and no description would count it.
-//
-// The cases after them are made as TestWorkspaceWorkReadsTheIssuePodLayout makes its own
-// (workFixture). They distinguish clone-made heads from heads left by a fetch, and cover both
-// issue trailers as additional evidence before the issue's pull request merges.
 func TestTheShimReadsUnpushedWork(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -235,17 +218,6 @@ func TestTheShimReadsUnpushedWork(t *testing.T) {
 	})
 }
 
-// The project release's read counts a file a task's agent edited in its task's working copy and
-// no jj command has recorded yet, as the workspace read does
-// (TestWorkspaceWorkSnapshotsEveryTasksUnsnapshottedEdit): a task's working copy is another jj
-// workspace of the issue's clone, beside the issue's own (workspace.TaskDir), and the count reads
-// every working copy of the clone (working_copies()) only as its last snapshot left it, so the read
-// records each task's first. The clean read before the edit is the row's own check that the task's
-// working copy holds no work until the edit.
-//
-// The fault it catches is a release that deletes a pod with its disk while a task's working copy
-// holds an edit no remote has (its control: the read without the record of each task's working
-// copy, which counts the edit as nothing unpushed).
 func TestTheUnpushedReadCountsAnEditNoJJRecordedInATasksWorkingCopy(t *testing.T) {
 	t.Parallel()
 	f := newUnpushedWorkFixture(t)

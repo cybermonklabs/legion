@@ -28,6 +28,7 @@ import { drawGitHubSnippets } from "./github-snippets";
 import { releaseHeldImages, useHeldMarkdown } from "./held-markdown";
 import { TextAskCard } from "./markdown-cards";
 import {
+  type AnswerSlot,
   type MarkdownEngine,
   type MarkdownRendering,
   type RawHtml,
@@ -116,6 +117,7 @@ export interface RenderedMarkdown {
   drawnReferences: ReferenceLinking | undefined;
   isFallback: boolean;
   isPending: boolean;
+  isSource: boolean;
   portals: ReactNode;
 }
 
@@ -196,8 +198,10 @@ function paintAcrossTasks(
 export type RenderedMarkdownOptions = {
   pictures?: "block" | "inline";
   decorate?: DecorateMarkdown;
+  keepsPlace?: boolean;
   transformReferences?: TransformReferenceAnchors;
   onRendered?: (current: boolean) => void;
+  onPaintFailed?: () => void;
   tracksDrawnReferences?: boolean;
   softBreaks?: SoftBreaks;
   rawHtml?: RawHtml;
@@ -379,7 +383,7 @@ interface PreservingPaintJob {
   readonly slices: Generator<SliceYield>;
   readonly inSlices: boolean;
   readonly afterPageBatch: () => void;
-  readonly abandon: (failed: boolean) => void;
+  readonly abandon: (failed: boolean, queued: boolean) => void;
 }
 
 class PreservingPaintRunner {
@@ -417,7 +421,7 @@ class PreservingPaintRunner {
     try {
       job.slices.return(undefined);
     } finally {
-      job.abandon(failed);
+      job.abandon(failed, this.latest !== undefined);
     }
   }
 
@@ -469,7 +473,9 @@ export function useRenderedMarkdown(
   {
     pictures = "block",
     decorate,
+    keepsPlace = true,
     onRendered,
+    onPaintFailed,
     paintInSlices,
     buildInSlices,
     rawHtml = "refuse",
@@ -483,9 +489,13 @@ export function useRenderedMarkdown(
 ): RenderedMarkdown {
   const preserving = buildInSlices !== undefined;
   const onRenderedRef = useRef(onRendered);
+  const onPaintFailedRef = useRef(onPaintFailed);
   useLayoutEffect(() => {
     onRenderedRef.current = onRendered;
-  }, [onRendered]);
+    onPaintFailedRef.current = onPaintFailed;
+  }, [onPaintFailed, onRendered]);
+  const keepsTheirPlace = useRef(keepsPlace);
+  keepsTheirPlace.current = keepsPlace;
   const tracksDrawn = useRef(tracksDrawnReferences);
   tracksDrawn.current = tracksDrawnReferences;
   const Card = useContext(TextAskCard);
@@ -503,6 +513,8 @@ export function useRenderedMarkdown(
   const [askHosts, setAskHosts] = useState<readonly AskBlockHost[]>(NO_ASK_HOSTS);
   const [isFallback, setIsFallback] = useState(false);
   const [isPending, setIsPending] = useState(false);
+  const [isSource, setIsSource] = useState(false);
+  const showsSource = useRef(false);
   const painted = useRef<string | undefined>(undefined);
   const paintedTree = useRef<DisplayTree | undefined>(undefined);
   const blockPaint = useRef<
@@ -519,6 +531,7 @@ export function useRenderedMarkdown(
   const renders = useRef(0);
   const readyRender = useRef(0);
   const replacingPaint = useRef<(() => void) | undefined>(undefined);
+  const answerSlot = useRef<AnswerSlot>({});
   const preservingPaint = useRef<PreservingPaintRunner | undefined>(undefined);
   const drawing = useRef<(() => void) | undefined>(undefined);
   const cellLines = useRef<CellLineWatch | undefined>(undefined);
@@ -575,8 +588,14 @@ export function useRenderedMarkdown(
       if (tracksDrawn.current) setDrawnReferences(references);
     }
 
+    function markSource(shows: boolean): void {
+      showsSource.current = shows;
+      setIsSource(shows);
+    }
+
     function showSource(): void {
       element.replaceChildren(document.createTextNode(markdown));
+      markSource(true);
       setAskHosts(NO_ASK_HOSTS);
       setAnchors(
         portalAnchors(element, decorate, transformReferences, references, host, { wholeText })
@@ -633,6 +652,7 @@ export function useRenderedMarkdown(
       const paintHeld = heldForPaint.current;
       const paintEngine = paintHeld ? { ...engine, serializer: engine.heldSerializer } : engine;
       const finish = (prepared?: PreparedPaint, openFence = openMermaidFence): void => {
+        markSource(false);
         settlePending();
         setAskHosts(
           prepared?.asks ??
@@ -679,7 +699,7 @@ export function useRenderedMarkdown(
           first && paintInSlices !== undefined && paintsAcrossTasks(parsed)
             ? paintInSlices
             : undefined;
-        if (replacesPending || replaceInSlices !== undefined) {
+        if ((replacesPending || replaceInSlices !== undefined) && keepsTheirPlace.current) {
           releaseTheirPlace = keepTheReadersPlace(element);
         }
         if (replaceInSlices === undefined) {
@@ -690,10 +710,14 @@ export function useRenderedMarkdown(
           return;
         }
         setIsPending(true);
+        const restoresSource = showsSource.current;
         let running = true;
         const stop = paintAcrossTasks(
           replaceInSlices(element, parsed, paintEngine, taskComments, beforeAttach),
-          layoutBatch,
+          () => {
+            markSource(false);
+            layoutBatch();
+          },
           () => {
             running = false;
             replacingPaint.current = undefined;
@@ -706,6 +730,7 @@ export function useRenderedMarkdown(
           replacingPaint.current = () => {
             stop();
             releasePlace();
+            markSource(restoresSource);
           };
         }
         return;
@@ -717,7 +742,7 @@ export function useRenderedMarkdown(
       let reconciling = false;
       const fromMarkdown = tree === undefined;
       const slices = (function* (): Generator<SliceYield> {
-        if (replacesPending || inSlices) {
+        if ((replacesPending || inSlices) && keepsTheirPlace.current) {
           releaseTheirPlace = keepTheReadersPlace(element);
         }
         const openFence =
@@ -737,6 +762,7 @@ export function useRenderedMarkdown(
         const outlets = paintOutlets(prepared);
         yield;
         reconciling = true;
+        markSource(false);
         const kept = yield* reconcileMarkdown(
           element,
           draft,
@@ -753,18 +779,22 @@ export function useRenderedMarkdown(
         reconciling = false;
         finish(bound, openFence);
       })();
-      const abandon = (failed: boolean): void => {
+      const abandon = (failed: boolean, queued: boolean): void => {
         try {
           releasePlace();
         } finally {
           if (failed && preservingPaint.current === runner) {
-            const pending = settlePending();
-            if (reconciling) {
-              blockPaint.current = undefined;
-              painted.current = undefined;
-              paintedTree.current = undefined;
-              setIsFallback(!pending);
-              showSource();
+            try {
+              const pending = settlePending();
+              if (reconciling) {
+                blockPaint.current = undefined;
+                painted.current = undefined;
+                paintedTree.current = undefined;
+                setIsFallback(!pending);
+                showSource();
+              }
+            } finally {
+              if (!queued) onPaintFailedRef.current?.();
             }
           }
         }
@@ -804,7 +834,7 @@ export function useRenderedMarkdown(
         if (runner === undefined) applyPaint(answer);
         else runner.accept(() => applyPaint(answer));
       },
-      { keepAPostedParse: true }
+      { keepAPostedParse: true, slot: answerSlot.current }
     );
     return cancelRender;
   }, [
@@ -847,6 +877,7 @@ export function useRenderedMarkdown(
     drawnReferences,
     isFallback,
     isPending,
+    isSource,
     portals: [
       ...portals.references.map(
         ({ address, anchor, host, key, marked, reads, route, text, wordsKept }) =>

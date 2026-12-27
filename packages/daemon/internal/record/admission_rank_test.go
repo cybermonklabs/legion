@@ -84,8 +84,6 @@ func TestRankLineKeepsReturnedAgeOrder(t *testing.T) {
 	}
 }
 
-// An entry the decision does not rank, in the part it ranks it in, follows the ranked ones in the
-// line's own order with no band or place; a key the line no longer holds takes no place.
 func TestRankLineLeavesWhatTheDecisionDoesNotRankLast(t *testing.T) {
 	t.Parallel()
 	line := []LineEntry{

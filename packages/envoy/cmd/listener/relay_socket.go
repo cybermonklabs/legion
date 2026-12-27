@@ -157,7 +157,7 @@ func (s *relaySockets) serve(w http.ResponseWriter, r *http.Request) {
 	}
 	_, expires, err := s.brokers.verifier.Load().LiveUntil(r.Context(), r)
 	if err != nil {
-		refuseBrokerToken(w, s.logger, r, s.brokers, err)
+		refuseBrokerToken(w, s.logger, r, s.brokers, nil, err)
 		return
 	}
 	socket := &relaySocket{
@@ -413,7 +413,9 @@ func (socket *relaySocket) unsubscribe(frame relayClientFrame) {
 }
 
 func (socket *relaySocket) publish(frame relayClientFrame) {
-	if !socket.forwarded(frame.Subject) || !relayReceiptBody(frame.Data) {
+	_, first := relayFirstHandling(frame.Data)
+	if (first && !relayProofOf(frame.Subject, socket.session)) ||
+		(!first && (!socket.forwarded(frame.Subject) || !relayReceiptBody(frame.Data))) {
 		socket.refuse(nil, relayErrPublishNotGranted)
 		return
 	}
@@ -429,7 +431,7 @@ func (socket *relaySocket) publish(frame relayClientFrame) {
 
 func relayReceiptBody(data []byte) bool {
 	switch string(bytes.TrimSpace(data)) {
-	case relayReplyReceived, relayReplyProgress, relayReplyDone, relayReplyNak:
+	case bus.RelayReplyReceived, bus.RelayReplyProgress, bus.RelayReplyDone, bus.RelayReplyNak:
 		return true
 	}
 	if _, summary := parseRelayRefusalSummary(data); summary {
@@ -454,14 +456,19 @@ func (socket *relaySocket) forward(sid int64, msg *nats.Msg) {
 		socket.withhold(msg, subject, verdict, cause)
 		return
 	}
+	if verdict.projected != nil {
+		projected := *msg
+		projected.Data = verdict.data(msg.Data)
+		msg = &projected
+	}
 	socket.enqueue(sid, msg)
 }
 
 func (socket *relaySocket) withhold(msg *nats.Msg, subject string, verdict frameVerdict, cause error) {
-	answer := relayReplyDone
+	answer := bus.RelayReplyDone
 	switch {
 	case verdict.action == frameAnswerUnknown, verdict.action == frameHold, msg.Header.Get(bus.RelayHeaderGap) == "true":
-		answer = relayReplyNak
+		answer = bus.RelayReplyNak
 	default:
 		if socket.repositories != nil {
 			socket.repositories.withheld.Inc([2]string{"reason", verdict.reason})
@@ -477,12 +484,13 @@ func (socket *relaySocket) withhold(msg *nats.Msg, subject string, verdict frame
 		socket.sockets.logger.Info("listener: the relay socket withheld a frame from its session for want of a fresh repository answer; it answers each such frame nak, unlogged, until a fresh answer decides a GitHub frame of its session, which is logged",
 			slog.String("session_id", socket.session), slog.String("subject", subject), slog.String("reason", verdict.reason), slog.String("answer", answer))
 	}
-	reply := nats.NewMsg(msg.Reply)
-	reply.Data = []byte(answer)
-	if answer == relayReplyDone {
-		reply.Header.Set(relayHeaderWithheld, "true")
+	marked := &nats.Msg{Subject: msg.Reply, Header: nats.Header{}, Data: []byte(answer)}
+	marked.Header.Set(relayHeaderAnswer, relayAnswerWithheld)
+	marked.Header.Set(relayHeaderAnswerReason, verdict.reason)
+	if answer == bus.RelayReplyDone {
+		marked.Header.Set(relayHeaderWithheld, "true")
 	}
-	if err := socket.sockets.client.Connection().PublishMsg(reply); err != nil {
+	if err := socket.sockets.client.Connection().PublishMsg(marked); err != nil {
 		socket.sockets.logger.Warn("listener: the relay socket could not answer a frame it withheld; the relay sends it again",
 			slog.String("session_id", socket.session), slog.String("error", bus.Reconnecting(err).Error()))
 	}
@@ -504,7 +512,21 @@ func relayReceiptOf(reply, session string) bool {
 		return false
 	}
 	tokens := strings.Split(rest, ".")
-	return len(tokens) == 4 && !slices.Contains(tokens, "") && tokens[2] == session
+	if len(tokens) == 4 {
+		return !slices.Contains(tokens, "") && tokens[2] == session
+	}
+	return len(tokens) == 5 && !slices.Contains(tokens, "") && tokens[2] == session &&
+		bus.FirstHandlingToken(tokens[3]) && bus.FirstHandlingToken(tokens[4])
+}
+
+func relayProofOf(subject, session string) bool {
+	rest, ok := strings.CutPrefix(subject, bus.RelayReplyPrefix)
+	if !ok {
+		return false
+	}
+	tokens := strings.Split(rest, ".")
+	return len(tokens) == 5 && natsgrant.SessionToken(tokens[0]) && natsgrant.SessionToken(tokens[1]) && tokens[2] == session &&
+		tokens[3] == "first" && bus.FirstHandlingToken(tokens[4])
 }
 
 func (socket *relaySocket) endSlowConsumer(why string) {
@@ -696,19 +718,17 @@ func (socket *relaySocket) verdict() (int, string) {
 		if !until.IsZero() && !socket.sockets.now().Before(until) {
 			return relaySocketCloseExpired, relaySocketReasonExpired
 		}
-		switch {
-		case caller.Held:
+		if caller.Held {
 			socket.sockets.logger.Warn("listener: the broker answers the relay socket's person held; it is closed",
 				slog.String("session_id", socket.session), slog.String("reason", relaySocketReasonMembershipHeld))
 			return relaySocketCloseRefused, relaySocketReasonMembershipHeld
-		case verifier.Lapsed(caller):
-			socket.sockets.logger.Warn("listener: whether the relay socket's person may still act could not be read; it is closed",
-				slog.String("session_id", socket.session), slog.String("reason", relaySocketReasonDeadlinePassed))
-			return websocket.CloseTryAgainLater, relaySocketReasonDeadlinePassed
-		case sameRelayCaller(caller, socket.admitted):
+		}
+		if sameRelayCaller(caller, socket.admitted) {
 			return 0, ""
 		}
 		why = "the broker's answer names another caller than the socket was opened as"
+	case errors.Is(err, ciphertoken.ErrExpiring):
+		return relaySocketCloseExpired, relaySocketReasonExpired
 	case errors.Is(err, ciphertoken.ErrNotActive):
 		if !socket.expires.IsZero() && !socket.sockets.now().Before(socket.expires) {
 			return relaySocketCloseExpired, relaySocketReasonExpired
@@ -716,6 +736,10 @@ func (socket *relaySocket) verdict() (int, string) {
 		why = err.Error()
 	case errors.Is(err, ciphertoken.ErrNotASession), errors.Is(err, ciphertoken.ErrKeyMismatch):
 		why = err.Error()
+	case errors.Is(err, ciphertoken.ErrStandingLapsed):
+		socket.sockets.logger.Warn("listener: whether the relay socket's person may still act could not be read; it is closed",
+			slog.String("session_id", socket.session), slog.String("reason", relaySocketReasonDeadlinePassed))
+		return websocket.CloseTryAgainLater, relaySocketReasonDeadlinePassed
 	default:
 		socket.sockets.logger.Warn("listener: the relay socket could not ask the broker about its token; it is closed",
 			slog.String("session_id", socket.session), slog.String("reason", brokerTokenReason(err)))

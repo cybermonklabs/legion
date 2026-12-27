@@ -158,7 +158,11 @@ go_sdk_command(
     command = "cmd/test2json",
     visibility = [
         "//.github/scripts:__pkg__",
+        "//packages/envoy/internal/mergestate:__pkg__",
+        "//packages/envoy/modelreplay/deliverypromise:__pkg__",
+        "//packages/envoy/modelreplay/roleepoch:__pkg__",
         "//packages/envoy/scripts:__pkg__",
+        "//tools/bazelci/cmd/ci-test-results:__pkg__",
     ],
 )
 

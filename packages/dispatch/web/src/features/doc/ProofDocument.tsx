@@ -28,7 +28,7 @@ import {
   isDocumentSchemaError,
   isDocumentUnloadable,
 } from "../../api/client";
-import { artifactBlocksQuery, issueAsksQuery } from "../../api/queries";
+import { artifactBlocksQuery, issueAsksQuery, issueDocumentAsksQuery } from "../../api/queries";
 import { invalidateWaitingForPaused, replaceQueryData } from "../../api/query-client";
 import { useReadBound } from "../../api/read-bound";
 import type {
@@ -134,14 +134,20 @@ export const liveTextQueryOptions = (artifactId: string) =>
 
 type OwnerAsk = Ask & Pick<AskWithTrees, "question_tree">;
 
-export const ownerAsksQueryOptions = (artifactId: string, issueKey: string | null) => {
+export const ownerAsksQueryOptions = (
+  artifactId: string,
+  issueKey: string | null,
+  isSpec = false
+) => {
   const { queryKey, queryFn } =
     issueKey === null
       ? {
           queryKey: ["artifact", artifactId, "asks"],
           queryFn: () => api.listArtifactAsks(artifactId),
         }
-      : issueAsksQuery(issueKey);
+      : isSpec
+        ? issueDocumentAsksQuery(issueKey, artifactId)
+        : issueAsksQuery(issueKey);
   return queryOptions<OwnerAsk[], Error, OwnerAsk[], string[]>({ queryKey, queryFn });
 };
 
@@ -198,6 +204,8 @@ export interface DocumentToolbar {
   requestNamedVersion(): void;
   copyBlockLink(): Promise<boolean>;
   versions: Version[];
+  versionCount?: number | undefined;
+  approvedVersion?: number | undefined;
 }
 
 export interface ProofDocumentProps {
@@ -383,7 +391,12 @@ export function ProofDocument({
   const failedText = tooltips ? dangerText : pageFailedText;
   const countChip = tooltips ? `${badgeMed.bg} ${badgeMed.text}` : pageLabelChip;
   const controlOnPage = `${pageLineBorder} ${pagePaperBg} ${pageMutedText}`;
+  const versionCount =
+    "version_count" in artifact && typeof artifact.version_count === "number"
+      ? artifact.version_count
+      : undefined;
   const artifactQuery = useQuery({
+    enabled: versionCount === undefined,
     queryKey: ["artifact", artifact.id],
     queryFn: () => api.getArtifact(artifact.id),
   });
@@ -472,7 +485,7 @@ export function ProofDocument({
     queryFn: () => api.getArtifactVersion(artifact.id, version ?? 0),
   });
   const asksQuery = useQuery(
-    ownerAsksQueryOptions(artifact.id, owner.kind === "issue" ? owner.key : null)
+    ownerAsksQueryOptions(artifact.id, owner.kind === "issue" ? owner.key : null, artifact.primary)
   );
   const blockAsks = useMemo(
     () =>
@@ -559,10 +572,20 @@ export function ProofDocument({
     versionQuery.data !== undefined && "markdown" in versionQuery.data
       ? versionQuery.data.markdown
       : undefined;
-  const versions = useMemo(
-    () => versionsNewestFirst(artifactQuery.data?.versions ?? artifact.versions),
-    [artifactQuery.data?.versions, artifact.versions]
-  );
+  const versions = useMemo(() => {
+    if (versionCount === undefined) {
+      return versionsNewestFirst(artifactQuery.data?.versions ?? artifact.versions);
+    }
+    const kept = artifact.versions ?? [];
+    const selected = versionQuery.data;
+    return versionsNewestFirst(
+      selected !== undefined &&
+        "markdown" in selected &&
+        !kept.some((item) => item.number === selected.number)
+        ? [...kept, selected]
+        : kept
+    );
+  }, [artifactQuery.data?.versions, artifact.versions, versionCount, versionQuery.data]);
   const specMarks = useSpecMarks({
     artifact,
     enabled: page && version === undefined && artifact.primary && owner.kind === "issue",
@@ -723,6 +746,11 @@ export function ProofDocument({
     }
   }, [artifact.id, artifact.name, artifact.slug, owner, page]);
 
+  const approval = artifact.approval;
+  const approvedVersion =
+    approval?.state === "approved" || approval?.state === "stale"
+      ? (approval.version ?? undefined)
+      : undefined;
   useEffect(() => {
     if (!page) {
       return;
@@ -735,6 +763,8 @@ export function ProofDocument({
       isNamingVersion,
       requestNamedVersion,
       versions,
+      versionCount,
+      approvedVersion,
     });
   }, [
     artifact.id,
@@ -746,6 +776,8 @@ export function ProofDocument({
     page,
     requestNamedVersion,
     versions,
+    versionCount,
+    approvedVersion,
   ]);
 
   useEffect(() => {

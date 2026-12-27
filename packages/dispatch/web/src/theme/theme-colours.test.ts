@@ -633,6 +633,19 @@ const BASE_COLOUR_ENTRIES: Readonly<Record<string, readonly string[]>> = {
     "text=page-ink/slate-100",
   ],
   "classes.ts › pageFocusedRow": ["bg=page-pane/slate-900"],
+  "classes.ts › pageGanttActual": [
+    "bg=page-step/amber-400",
+    "forced-colors:bg=CanvasText/CanvasText",
+  ],
+  "classes.ts › pageGanttLinkWarning": [
+    "forced-colors:stroke=Highlight/Highlight",
+    "stroke=page-waiting/orange-400",
+  ],
+  "classes.ts › pageGanttNow": ["bg=page-ink/slate-100", "forced-colors:bg=CanvasText/CanvasText"],
+  "classes.ts › pageGanttOverrun": [
+    "bg=page-waiting/orange-400",
+    "forced-colors:bg=Highlight/Highlight",
+  ],
   "classes.ts › pageGuideBg": ["bg=page-guide/slate-800"],
   "classes.ts › pageGuideLineBg": ["bg=page-line/slate-800"],
   "classes.ts › pageHairBg": ["bg=page-hair/slate-700"],

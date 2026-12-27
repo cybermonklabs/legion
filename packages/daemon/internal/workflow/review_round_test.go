@@ -123,20 +123,6 @@ func TestEachTaskOfTheReviewerInReviewingEndsNamingItsRowsCommit(t *testing.T) {
 			},
 		},
 		{
-			name: "the silence repair", rows: both,
-			walk: func(t *testing.T, noCommit bool) (*pgxpool.Pool, string) {
-				pool, engine, _ := reviewRoundTwoNaming(t, noCommit)
-				entry, issue := reviewerEntry(t, pool), issueRecord(t, pool, "LEGION-208")
-				outboxRan(t, pool)
-				applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
-					return engine.repairSilenceOn(ctx, tx, *issue, record.RoleRun{Claim: &record.RoleClaim{GivenEntry: entry.Entry.Entry}}, entry,
-						intake.WorkerSilent{Issue: "LEGION-208", Role: claim.RoleReviewer, Generation: 1, LastStep: reviewTestedAt, Bound: time.Hour},
-						reviewTestedAt.Add(2*time.Hour))
-				})
-				return pool, ""
-			},
-		},
-		{
 			name: "the boot's resume", rows: both,
 			walk: func(t *testing.T, noCommit bool) (*pgxpool.Pool, string) {
 				pool, engine, _ := reviewRoundTwoNaming(t, noCommit)

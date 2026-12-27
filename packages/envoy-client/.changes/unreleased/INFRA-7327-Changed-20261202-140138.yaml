@@ -9,7 +9,8 @@ body: |-
   pre-handler refusal (`tokenNotChecked`) beside `429 BROKER_TOKEN_RATE_LIMITED` and
   `503 BROKER_UNAVAILABLE`, so unkeyed writes are not marked unsettled on it and `dispatch result`
   retries it after `Retry-After` (or 1 s). `dispatch result --project` raises its call-bound
-  reserve from 7 s to 9 s to cover both the 5 s broker token check and the 2 s proof spend plus a
+  reserve from 7 s to 14 s to cover the 5 s broker token check, the 2 s proof spend, the one more
+  5 s broker token check Dispatch makes when the broker's answer runs out during that spend, and a
   2 s margin.
 time: 2026-12-02T14:01:38Z
 custom:

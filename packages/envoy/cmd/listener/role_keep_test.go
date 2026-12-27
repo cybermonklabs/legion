@@ -382,8 +382,8 @@ func TestABandMessageToAnUnheldRoleIsKeptAndReachesItsNextHolderAsTheNotice(t *t
 	}
 	answer := func(standIn *sessionStandIn, frame relayedFrame, holder string) {
 		t.Helper()
-		standIn.reply(frame, relayReplyReceived)
-		standIn.reply(frame, relayReplyDone)
+		standIn.reply(frame, bus.RelayReplyReceived)
+		standIn.reply(frame, bus.RelayReplyDone)
 		awaitAcked(t, rig.consumers, holder, frame.seq)
 	}
 
@@ -434,8 +434,8 @@ func TestABandMessageToAnUnheldRoleIsKeptAndReachesItsNextHolderAsTheNotice(t *t
 	if floor := ackFloorOf(t, rig.consumers, bandHolder); floor >= notice.seq {
 		t.Errorf("before the holder answered the notice its consumer has everything through %d acknowledged, want the forward at %d unacknowledged", floor, notice.seq)
 	}
-	band.reply(notice, relayReplyReceived)
-	band.reply(notice, relayReplyDone)
+	band.reply(notice, bus.RelayReplyReceived)
+	band.reply(notice, bus.RelayReplyDone)
 	rig.requireSettledBeforeFence(t, band, bandHolder, notice.seq)
 	rig.noneThroughMarker(t, band, bandHolder)
 }
@@ -824,7 +824,7 @@ func TestTheRoleLaneKeepsAMessageNoLiveHolderTakesWithNoException(t *testing.T) 
 					delivered <- item
 				}
 				_ = message.Ack()
-			})
+			}, nil)
 			if err != nil {
 				t.Fatalf("start the durable subscription: %v", err)
 			}

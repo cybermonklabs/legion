@@ -523,7 +523,8 @@ hold_roles closed "$child" "tester=$session"
 close_issue closed "$child"
 record closed "record a pass for the after-merge check on the closed $child" "$child" \
   --check cafter --verdict pass --commit "$commit_two" --surface api \
-  --run "curl the production route" --observed "the production route answered"
+  --run "curl the production route" --observed "the production route answered" \
+  --negative-control "Stopped the production route and the check failed."
 refused_result closed "a result for a before-merge check on a closed issue" "$child" \
   "$(jq -cn --arg s "$session" --arg c "$commit_two" \
     '{actor: {kind: "session", id: $s}, check: "cbefore", role: "tester", verdict: "pass", commit: $c}')" \

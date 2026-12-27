@@ -34,6 +34,9 @@ func (m *Machine) displaced(ctx context.Context, observation runtime.Observation
 	if err := m.interrupted(ctx, displacedMidTurn, observation.OutOfMemory); err != nil {
 		return err
 	}
+	if retired, err := m.retireWhileChildrenWait(ctx); retired {
+		return err
+	}
 	written := m.persist(ctx)
 	_, err := m.replaceProcess(ctx, displacedMidTurn, observation.OutOfMemory, endDisplaced)
 	return errors.Join(written, err)
@@ -44,7 +47,7 @@ func (m *Machine) recordDisplaced(ctx context.Context, observation runtime.Obser
 	if loc := m.claim.Locator; loc != nil {
 		incarnation, process = loc.Incarnation, loc.Label()
 	}
-	m.log.Warn("supervise: the process was displaced through no fault of its own, its pod replaced by the daemon, its pod ended by something outside it, or it another runtime's process this daemon takes over; relaunching it uncharged",
+	m.log.Warn("supervise: the process was displaced through no fault of its own, its pod replaced by the daemon, its pod ended by something outside it, or it another runtime's process this daemon takes over",
 		"incarnation", incarnation, "process", process, "observed", string(observation.Kind),
 		"podEndReading", string(observation.EndReading), "detail", observation.Detail, "cause", cause)
 	m.recordGoneEnd(ctx, cause, "", fromOutside, !fromOutside, false)
@@ -110,12 +113,15 @@ func roundHoldReleased(m *Machine, ctx context.Context, ev Event) error {
 }
 
 func (m *Machine) endedFromOutside(ctx context.Context, observation runtime.Observation) error {
-	decided := m.claim.decidedFromOutside()
-	m.log.Info(continuedFromOutsideLine, "starting", slices.Contains(unready, m.claim.State), "detail", observation.Detail)
+	decided, starting := m.claim.decidedFromOutside(), slices.Contains(unready, m.claim.State)
 	m.recordDisplaced(ctx, observation, endFromOutside, true)
 	if err := m.interrupted(ctx, displacedMidTurn, observation.OutOfMemory); err != nil {
 		return err
 	}
+	if retired, err := m.retireWhileChildrenWait(ctx); retired {
+		return err
+	}
+	m.log.Info(continuedFromOutsideLine, "starting", starting, "detail", observation.Detail)
 	var written error
 	if !decided {
 		m.claim.DeathCharged = true

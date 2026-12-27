@@ -26,6 +26,7 @@ import { useFloatEdges } from "../../hooks/useColumnEdges";
 import { useFocusHandOff } from "../../hooks/useFocusHandOff";
 import { FOOT_COMPOSER_FRAME_BOUND, useFootInset } from "../../hooks/useFootInset";
 import { useSending } from "../../hooks/useSending";
+import { useNearCards } from "../../lib/near-cards";
 import { compareTimestamps } from "../../lib/timestamps";
 import {
   textMutedOnCanvas,
@@ -84,7 +85,6 @@ import {
 import { DraftOffer } from "./KeptDraftOffers";
 import { GoneReply, KeptReply } from "./KeptReply";
 import { MentionComposer } from "./MentionComposer";
-import { useNearCards } from "./near-cards";
 import { TabAgents, TabValuesContext, useTabValuesStore } from "./tab-values";
 import { useFollowLatest } from "./use-follow-latest";
 import { threadRepliesSendKey, threadReplySendKey, usePhoneThread } from "./usePhoneThread";
@@ -340,7 +340,7 @@ export const ConversationTab = memo(function ConversationTab({
     }),
     [turnList]
   );
-  const nearCards = useNearCards(turnList);
+  const nearCards = useNearCards(turnList, { attribute: "data-turn", root: null });
   const follow = useFollowLatest({
     enabled: visible,
     latestItemSeq,

@@ -76,19 +76,18 @@ func oldHeadWords(head, task, source string) string {
 	return fmt.Sprintf("read head %s has no proof that it contains task %s at %s; nothing was recorded", head, task, source)
 }
 
-func onMainWords(task string, failed []string) string {
-	return fmt.Sprintf("task %s fails only implementation inputs %v, and the own pull request of each is merged, so its work is already on main: "+
-		"the failure is main's, and no return can take that work back. Pass this step, and tell the architect what fails on main. Nothing was recorded.", task, failed)
-}
-
-func ownOnMainWords(task string) string {
-	return fmt.Sprintf("task %s's own pull request is merged to main, so its work is already on main: the failure is main's, and no return can take that work back. "+
-		"Pass this step (a reviewer approves the pull request first, since a review that requests changes fails the step), and tell the architect what fails on main. Nothing was recorded.", task)
+func mergedDefectWords(issue, task string, place int64, role, failed, summary, record string, noRun bool) string {
+	source := "record " + record
+	if noRun {
+		source += ", no run of the step was open"
+	}
+	return fmt.Sprintf("Step %d (%s) of task %s of %s failed task %s, whose work is already on main, so no return can take it back. Its report (%s): %s",
+		place, role, task, issue, failed, source, summary)
 }
 
 func failureOnMainWords(pull, head, task string, failed []string) string {
 	return fmt.Sprintf("A review of %s at head %s requested changes in task %s's step, and every task that step fails, %v, counts as merged, so no return can take that work back. Nothing was sent back. "+
-		"Approve the pull request, then pass this step, and tell the architect what failed.", pull, head, task, failed)
+		"Complete this step with its failure, naming those tasks: Legion records a defect of the issue for each, which the issue's next change carries, and the step goes on as after a pass.", pull, head, task, failed)
 }
 
 func linkedUndecidedWords(pull, head, task string) string {
