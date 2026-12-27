@@ -1684,15 +1684,19 @@ work's settlement, which resolves once every step the work started has ended, an
 waits for the settlements its operations were handed; it never waits for work another call still
 holds. A step that takes no signal, or cannot stop once it has begun, stays inside that settlement
 with no bound of its own: the import and making of keys and the signing of proofs (WebCrypto), a
-file read already under way, and a device login's reads of its login file and key, which take no
-signal (a device login keeps its other limits, below). The setup of a token-file identity
-(`AGENT_SECRETS_MACHINE_IDENTITY=token-file`) is not shared work, and no settlement covers it. A call
-that waits for a token and comes while a loop stops waits for that loop to settle before it starts
-another; a call that does not wait still gets `TradeRetryingError` at once. A loop another call
-still holds goes on until that call's own operation ends, and a call with no operation holds the
-making and the loop as before, for as long as they run. The trade errors say which holds: a trade
-a call with no operation holds is retried in the background, one only operations hold is retried
-only while one of them lasts, and one whose last operation has let it go has stopped.
+file read already under way, the setup reads that take no signal before they start (the sign-in
+directory read `readdir`, the unfinished-enrollment reads
+`unfinishedEnrollment`/`readEnrollmentFile`, and `signInFlow`'s settings and secret reads), and a
+device login's reads of its login file and key (a device login keeps its other limits, below). The
+setup of a token-file identity (`AGENT_SECRETS_MACHINE_IDENTITY=token-file`) is not shared work,
+and no settlement covers it. While its signal is live, a call that does not wait gets
+`TradeRetryingError` at once only when the stopping loop has already recorded a non-pending failure
+(`#last`); otherwise it waits for that loop to settle before starting another, as a waiting call
+does. A loop another call still holds goes on until that call's own operation ends, and a call
+with no operation holds the making and the loop as before, for as long as they run. The trade
+errors say which holds: a trade a call with no operation holds is retried in the background, one
+only operations hold is retried only while one of them lasts, and one whose last operation has let
+it go has stopped.
 
 The identity the client trades depends on the sign-ins on the machine (`brokerTokenClient`). With
 no sign-in, the client trades the machine. The machine's identity is the subject, and the session

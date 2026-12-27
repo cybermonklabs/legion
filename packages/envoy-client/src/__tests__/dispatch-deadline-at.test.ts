@@ -715,21 +715,34 @@ describe("dispatch --deadline-at <unix-ms>", () => {
       );
       return await promise;
     }) as typeof fetch);
-    let ended: Ran | undefined;
+    let ended: number | undefined;
+    let stdout = "";
     jest.useFakeTimers();
     try {
-      const call = run(
+      resetAdviceMemory();
+      const call = runDispatchCli(
         [...READ, "--deadline-at", String(Date.now() + 1_000)],
-        stateDir,
         hostlessBrokerEnvironment(stateDir),
-        dispatch.fetchImpl
-      ).then((result) => {
+        {
+          stdout: (text) => {
+            stdout += text;
+          },
+          stderr: () => {},
+          readText: (path) => readFileSync(path, "utf-8"),
+          cwd: stateDir,
+          fetchImpl: dispatch.fetchImpl,
+        }
+      ).then((code) => {
         order.push("the command ended");
-        ended = result;
+        ended = code;
       });
       await turnsUntil("the trade to reach the broker", () => trades === 1);
       jest.advanceTimersByTime(1_000);
       await turnsUntil("the deadline to stop the trade", () => stopped);
+      await turnsUntil("the command to print its refusal", () => stdout !== "");
+      await turn();
+      expect(ended).toBeUndefined();
+      expect(order).not.toContain("the command ended");
       windDown.resolve();
       await call;
     } finally {
@@ -740,7 +753,7 @@ describe("dispatch --deadline-at <unix-ms>", () => {
     }
     expect(order).toEqual(["the trade ended", "the command ended"]);
     expect(trades).toBe(1);
-    expect(ended?.code, ended?.stdout).toBe(REFUSED);
+    expect(ended, stdout).toBe(REFUSED);
     expect(dispatch.calls).toEqual([]);
   });
 });

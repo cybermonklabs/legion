@@ -156,10 +156,6 @@ function startMaking(
   return started;
 }
 
-/**
- * A refused client's read of the sign-ins. Under an operation it is held as shared setup is, so
- * the command that ends the operation is handed the read and waits for it to settle.
- */
 async function chooseSignInFor(
   env: BrokerEnvironment,
   operation: BrokerOperation | undefined
@@ -265,6 +261,7 @@ async function tokenForSession(
 ): Promise<TradedToken> {
   if (usesTokenFile(env)) {
     signal?.throwIfAborted();
+    operation?.signal.throwIfAborted();
     const client = await untilAborted(tokenFileClient(env, own, read), signal);
     return {
       token: await client.token(signal),
@@ -382,6 +379,7 @@ export function brokerCredential(
       const { scope } = await tokenFor(client, entry, signIn, signal, false, operation);
       if (scope.split(" ").includes(SCOPE_APPROVE)) return undefined;
 
+      operation?.signal.throwIfAborted();
       const held = await client.proxyPlaceholder(signal).catch((error: unknown) => {
         if (!(error instanceof BrokerRefusedError)) throw error;
         throw new LoggableError(

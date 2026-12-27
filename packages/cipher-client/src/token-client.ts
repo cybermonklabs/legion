@@ -365,8 +365,6 @@ export class BrokerTokenClient {
       if (this.#refused !== null && now < this.#nextAt) throw this.#refused;
       this.#refused = null;
       this.#start(options.operation);
-      // A loop stopped in its pause left a failure: the new loop takes up the rest of that pause,
-      // and a caller that does not wait is told at once, as it was while that loop paused.
       if (failing !== null) throw new TradeRetryingError(failing.said, this.#work?.continuation);
     }
     this.#work?.hold(options.operation);
