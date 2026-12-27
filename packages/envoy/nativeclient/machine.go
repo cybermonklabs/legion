@@ -227,6 +227,7 @@ type contextState struct {
 	written native.NativePosition
 
 	registered bool
+	accepted   []string
 	// unmatched says pos is a start's or found record whose pair still needs confirmation by a
 	// registered tail answer.
 	unmatched bool
@@ -408,6 +409,7 @@ type registration struct {
 	failed       error
 	moved        bool
 	acknowledges *native.ContextBinding
+	topics       []string
 }
 
 // attempt is one catch-up attempt: its request id, its chain head (its start cursor, then its
@@ -516,8 +518,9 @@ const (
 
 // notice is work the machine itself makes, which goes before any frame.
 type notice struct {
-	kind noticeKind
-	reg  *listenerwire.CatchupRegisterResult
+	kind   noticeKind
+	reg    *listenerwire.CatchupRegisterResult
+	topics []string
 }
 
 // item is the copy or gap with the host, or the permanent refusal whose dead letter is in

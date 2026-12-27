@@ -125,8 +125,9 @@ func (s *Session) drawID() (string, error) {
 // takes none. It answers the stream's acknowledgement and whether the send was counted (Sent), or
 // why nothing was stored: a *publish.Refused or *publish.Outage as package publish names each
 // answer of the stream; a *publish.Refused before the charge for an id that is not one
-// NewPublicationID draws (ReasonPublicationID), a subject outside notifications. or with an
-// empty, wildcard or invalid token (ReasonSubject), an envelope that does not validate, a blank
+// NewPublicationID draws (ReasonPublicationID), a subject outside notifications., longer than
+// native.SubjectMaxBytes or with an empty, wildcard or invalid token (ReasonSubject), an envelope
+// that does not validate, a blank
 // payload_summary among its failures, or names another topic (ReasonEnvelope), or a message past
 // the source admission limit (ReasonTooLarge); an *Unavailable or *ChargeRefused for its charge; and
 // ErrClosed or ErrEnding for a session that sends no more. A counted send whose publish fails still
@@ -166,7 +167,7 @@ func (s *Session) Send(ctx context.Context, subject string, id native.Publicatio
 }
 
 func notificationSubject(subject string) bool {
-	if !strings.HasPrefix(subject, "notifications.") {
+	if len(subject) > native.SubjectMaxBytes || !strings.HasPrefix(subject, "notifications.") {
 		return false
 	}
 	for token := range strings.SplitSeq(subject, ".") {

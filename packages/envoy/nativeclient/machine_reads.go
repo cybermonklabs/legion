@@ -350,6 +350,7 @@ func (m *Machine) register(c *contextState, now time.Time) {
 		Projects:  slices.Clone(c.projects),
 		Topics:    slices.Clone(c.topics),
 	}
+	g.topics = req.Topics
 	if g.acknowledges != nil {
 		b := *g.acknowledges
 		req.Acknowledges = &b
@@ -427,12 +428,16 @@ func (m *Machine) registrationAnswer(c *contextState, now time.Time, ans Registr
 // takeRegistration takes r, the registration in force, as the answer of the context's
 // registration, which the context admits once it is idle (admit).
 func (m *Machine) takeRegistration(c *contextState, r *listenerwire.CatchupRegisterResult) {
+	n := notice{kind: noticeRegistered, reg: r}
+	if !c.reg.moved {
+		n.topics = c.reg.topics
+	}
 	c.reg = nil
 	c.registrations++
 	// The commit answer's watermark is the pair the service captured just before the
 	// registration's record: its time is a service time.
 	m.seeServiceTime(c, r.Commit.Watermark.At)
-	c.notices = append(c.notices, notice{kind: noticeRegistered, reg: r})
+	c.notices = append(c.notices, n)
 }
 
 // inForce is the registration in force that a tail check names, as catch-up answers a
@@ -457,8 +462,9 @@ func inForce(reg listenerwire.CatchupTailRegistration) *listenerwire.CatchupRegi
 // set can admit copies below the earlier cursor. A retry of the same registration keeps read_seq
 // and writes nothing new while its resolved pair is unchanged, and so does a registration equal to
 // the one in force. A registration in force ends the challenge the context was in.
-func (m *Machine) admit(c *contextState, now time.Time, r *listenerwire.CatchupRegisterResult) {
+func (m *Machine) admit(c *contextState, now time.Time, r *listenerwire.CatchupRegisterResult, topics []string) {
 	c.registered = true
+	c.accepted = topics
 	c.unmatched = false
 	c.challenge = nil
 	wasChecking := c.markerCheck

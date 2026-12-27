@@ -62,14 +62,20 @@ func (m *Machine) refusal(id string) error {
 	return nil
 }
 
+func topicChangeError(in ChangeTopics) error {
+	switch {
+	case in.Verb != listenerwire.CatchupVerbFollow && in.Verb != listenerwire.CatchupVerbUnfollow:
+		return fmt.Errorf("nativeclient: %q is no topic change", in.Verb)
+	case len(in.Topics) == 0:
+		return errors.New("nativeclient: a topic change names no topic")
+	}
+	return nil
+}
+
 func (m *Machine) takeTopics(now time.Time, in ChangeTopics) {
 	err := m.refusal(in.Context)
-	switch {
-	case err != nil:
-	case in.Verb != listenerwire.CatchupVerbFollow && in.Verb != listenerwire.CatchupVerbUnfollow:
-		err = fmt.Errorf("nativeclient: %q is no topic change", in.Verb)
-	case len(in.Topics) == 0:
-		err = errors.New("nativeclient: a topic change names no topic")
+	if err == nil {
+		err = topicChangeError(in)
 	}
 	if err != nil {
 		m.emit(TopicsChanged{Context: in.Context, Ticket: in.Ticket, Err: err})

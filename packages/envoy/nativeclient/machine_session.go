@@ -87,13 +87,13 @@ func (m *Machine) changeScope(in ChangeScope) {
 	if pending != nil {
 		prev, o.returning = pending.predecessor, nil
 		n.kept = pending.kept
+		m.endChanges(pending, ErrContextLeaving)
 	}
 	prev.successor, n.predecessor = n, prev
 	if pending == nil {
 		m.leave(o, in.Now)
-	} else if m.stopRoles(o) {
-		o.storageExpired = !o.subscribed
-		m.arm(o, TimerHandover, in.Now.Add(2*m.periods.Heartbeat))
+	} else {
+		m.stopRoles(o, in.Now)
 	}
 	if to == nil {
 		m.contexts[n.id] = n
@@ -132,7 +132,7 @@ func (m *Machine) leave(o *contextState, now time.Time) {
 	m.endInherited(o)
 	o.frameBuffer = frameBuffer{}
 	o.gapQueued, o.markerCheck = false, false
-	m.stopRoles(o)
+	m.stopRoles(o, now)
 	if !o.subscribed {
 		m.expireStorage(o)
 	}
@@ -176,19 +176,6 @@ func (m *Machine) abandonStorage(o *contextState) {
 		o.item = nil
 		m.disarm(o, TimerDeadLetter)
 	}
-	for _, r := range o.roles {
-		if !r.left {
-			continue
-		}
-		for _, mb := range r.mailboxes {
-			mb.receipt, mb.queue, mb.lease = nil, nil, 0
-			m.disarmTimer(mb.timer(o, TimerReceipt))
-			m.disarmTimer(mb.timer(o, TimerLease))
-			if it := mb.item; it != nil && it.refused() {
-				mb.item = nil
-			}
-		}
-	}
 }
 
 func (m *Machine) admits(c *contextState, e *entry) bool {
@@ -209,7 +196,7 @@ func (m *Machine) admits(c *contextState, e *entry) bool {
 	if slices.Contains(e.frame.Item.Copy.SessionContexts, c.id) {
 		return true
 	}
-	return slices.ContainsFunc(c.topics, func(topic string) bool {
+	return slices.ContainsFunc(c.accepted, func(topic string) bool {
 		return slices.ContainsFunc(contracts.TopicForms(topic), func(form string) bool { return routing.Match(form, origin.Subject) })
 	})
 }
@@ -294,8 +281,19 @@ func (m *Machine) resumed(c *contextState, p *native.NativePosition) {
 }
 
 func (m *Machine) changeReturningTopics(n *contextState, in ChangeTopics) {
-	n.topics = appliedTopics(n.topics, &topicChange{verb: in.Verb, topics: in.Topics})
-	m.emit(TopicsChanged{Context: in.Context, Ticket: in.Ticket})
+	if err := topicChangeError(in); err != nil || in.HandleTicket != 0 && len(n.changes) == 0 {
+		if err == nil {
+			n.topics = appliedTopics(n.topics, &topicChange{verb: in.Verb, topics: in.Topics})
+		}
+		m.emit(TopicsChanged{Context: in.Context, Ticket: in.Ticket, Err: err})
+		return
+	}
+	ch := &topicChange{ticket: in.Ticket, verb: in.Verb, topics: slices.Clone(in.Topics)}
+	if in.HandleTicket != 0 {
+		m.emit(TopicsChanged{Context: in.Context, Ticket: in.Ticket})
+		ch.ticket = 0
+	}
+	n.changes = append(n.changes, ch)
 }
 
 // retire sends the next attempt of the context's retirement, on its own connection once it is up.
@@ -417,6 +415,9 @@ func (m *Machine) halt(c *contextState) {
 	m.endAttempt(c)
 	m.endRegistration(c)
 	m.endChanges(c, ErrEnding)
+	if c.returning != nil {
+		m.endChanges(c.returning, ErrEnding)
+	}
 	c.recheckOwed = false
 }
 

@@ -882,8 +882,9 @@ const (
 	// TimerInherited is the deadline of an inherited read's answer (Periods.CatchupAnswer), the retry
 	// of a refused or failed one, or Periods.Retry before a page that moved no progress goes again.
 	TimerInherited TimerKind = "inherited"
-	// TimerHandover ends the wait of a scope change for a leaving context's owed position writes,
-	// dead letters and role receipts, two Periods.Heartbeat after the change began.
+	// TimerHandover ends the wait of a scope change for a leaving context's owed position writes
+	// and dead letters, or for the receipts one of its role mailboxes owes, two Periods.Heartbeat
+	// after the change began. A role mailbox keeps it when its context starts again.
 	TimerHandover TimerKind = "handover"
 )
 
@@ -892,7 +893,7 @@ type Timer struct {
 	Kind    TimerKind
 	Context string
 	// Mailbox is the role mailbox subject of a role mailbox's timer (TimerHost, TimerRoleRead,
-	// TimerReceipt and TimerLease), "" for the context's own.
+	// TimerReceipt, TimerLease and TimerHandover), "" for the context's own.
 	Mailbox string
 }
 

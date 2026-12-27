@@ -165,6 +165,7 @@ type roleMailbox struct {
 	receipt *receipt
 	queue   []receipt
 	lease   uint64
+	expired bool
 }
 
 // span is a recorded retention descriptor's interval (from, through].
@@ -234,6 +235,7 @@ type receipt struct {
 	refusal  *native.RoleReceiptRefusal
 	attempt  uint64
 	state    receiptState
+	handover bool
 }
 
 // newRoleState is the state of held role h of session sid, or an error naming what h gets wrong.
@@ -686,6 +688,7 @@ func (m *Machine) pumpRoles(c *contextState, now time.Time) {
 			}
 			for _, mb := range r.mailboxes {
 				m.endRoleRead(c, mb)
+				m.disarmTimer(mb.timer(c, TimerHandover))
 			}
 			return true
 		})
@@ -695,6 +698,9 @@ func (m *Machine) pumpRoles(c *contextState, now time.Time) {
 func (m *Machine) finishRole(c *contextState, mb *roleMailbox, now time.Time) {
 	if mb.replacing != "" && !mb.role.ended && !mb.hostHeld() && !c.earlierWorks(mb.subject) {
 		m.nextRole(c, mb)
+	}
+	if mb.expired {
+		m.abandonRole(c, mb)
 	}
 	m.sendNextReceipt(c, mb, now)
 }
@@ -849,7 +855,7 @@ func (m *Machine) giveRole(c *contextState, mb *roleMailbox, e *entry) {
 	if d := e.refusal; d != nil {
 		m.count(c, d.reason, d.detail)
 		mb.item = &roleItem{run: mb.run, entry: e}
-		mb.queue = append(mb.queue, receipt{seq: e.frame.Sequence, storedAt: e.frame.StoredAt(), refusal: &native.RoleReceiptRefusal{Reason: d.reason, Detail: d.detail}})
+		mb.owe(receipt{seq: e.frame.Sequence, storedAt: e.frame.StoredAt(), refusal: &native.RoleReceiptRefusal{Reason: d.reason, Detail: d.detail}})
 		return
 	}
 	m.hostCall(func(t uint64) Effect {
@@ -905,7 +911,7 @@ func (m *Machine) roleHostAnswer(c *contextState, mb *roleMailbox, now time.Time
 			return
 		}
 		it.ticket, e.refusal = 0, &deadLetter{reason: native.UnopenedReason}
-		mb.queue = append(mb.queue, receipt{seq: e.frame.Sequence, storedAt: e.frame.StoredAt(), refusal: &native.RoleReceiptRefusal{Reason: native.UnopenedReason}})
+		mb.owe(receipt{seq: e.frame.Sequence, storedAt: e.frame.StoredAt(), refusal: &native.RoleReceiptRefusal{Reason: native.UnopenedReason}})
 		return
 	}
 	if outcome != HostApplied && outcome != HostAlreadyApplied {
@@ -922,7 +928,7 @@ func (m *Machine) roleHostAnswer(c *contextState, mb *roleMailbox, now time.Time
 	switch {
 	case e.copy != nil:
 		mb.head = max(reach, e.frame.Sequence)
-		mb.queue = append(mb.queue, receipt{seq: e.frame.Sequence, storedAt: e.frame.StoredAt()})
+		mb.owe(receipt{seq: e.frame.Sequence, storedAt: e.frame.StoredAt()})
 	case e.gap.Kind == native.GapKindStreamReplaced:
 		m.replaceRole(mb, e.gap.MailboxStreamID)
 	case e.gap.RoleGap.Form == native.GapFormRange:
@@ -1225,25 +1231,23 @@ func (mb *roleMailbox) refusedCopyOf(r *receipt) bool {
 	return r.refusal != nil && it != nil && it.refused() && it.entry.frame.Sequence == r.seq
 }
 
-// stopRoles takes the scope change that stops context c, and says whether it stopped a role: each
-// role takes nothing more, an item that waits to go to the host again is released, and a pending
+// stopRoles takes the scope change that stops context c: each role takes nothing more, an item that waits to go to the host again is released, and a pending
 // receipt that waits to go again after an input_claimed answer counts as refused, with its
 // traversal dropped (dropRun), so c sends it no more and can hand the mailbox over.
-func (m *Machine) stopRoles(c *contextState) bool {
-	stopped := false
+func (m *Machine) stopRoles(c *contextState, now time.Time) {
 	for _, r := range c.roles {
 		if r.left {
 			continue
 		}
-		r.left, stopped = true, true
+		r.left = true
 		for _, mb := range r.mailboxes {
 			m.releaseWaitingRole(c, mb)
 			if rc := mb.receipt; rc != nil && rc.state == receiptClaimed {
 				m.dropRun(c, mb)
 			}
+			m.handOverRole(c, mb, now)
 		}
 	}
-	return stopped
 }
 
 // readLease reads the role's lease for the mailbox's receipt of unknown result, once connected
@@ -1321,16 +1325,12 @@ func (m *Machine) dropRoleWork(c *contextState, mb *roleMailbox, detail string) 
 // dropRun ends the mailbox's traversal: its receipts and lease read, the host's answer for the
 // item with it, and a refused copy, which the next traversal meets again.
 func (m *Machine) dropRun(c *contextState, mb *roleMailbox) {
-	mb.receipt, mb.queue, mb.lease = nil, nil, 0
-	m.disarmTimer(mb.timer(c, TimerReceipt))
-	m.disarmTimer(mb.timer(c, TimerLease))
+	m.abandonRole(c, mb)
+	m.disarmTimer(mb.timer(c, TimerHandover))
 	mb.run++
 	if mb.hostWaiting {
 		mb.item, mb.hostWaiting = nil, false
 		m.disarmTimer(mb.timer(c, TimerHost))
-	}
-	if it := mb.item; it != nil && it.refused() {
-		mb.item = nil
 	}
 }
 
@@ -1368,6 +1368,16 @@ func (m *Machine) roleHeld(c *contextState, h HeldRole) {
 		m.count(c, CountInvalidRole, err.Error())
 		return
 	}
+	for _, o := range m.contexts {
+		if o == c {
+			continue
+		}
+		for _, n := range next.mailboxes {
+			if mb := o.roleMailbox(n.subject); mb != nil && mb.role.olderThan(next) {
+				m.dropRun(o, mb)
+			}
+		}
+	}
 	r := c.role(h.Role)
 	if r == nil {
 		c.addRole(next)
@@ -1398,12 +1408,15 @@ func (m *Machine) roleHeld(c *contextState, h HeldRole) {
 			if left {
 				mb.reading, mb.owed = true, true
 			}
+			if mb.expired {
+				m.restartRole(c, mb, "handover")
+			}
 		default:
 			m.dropRoleWork(c, mb, "epoch")
 			mb.committed, mb.head, mb.floor = n.committed, n.committed, n.floor
 			mb.reading, mb.owed = true, true
 		}
-		mb.role = r
+		mb.role, mb.expired = r, false
 		r.mailboxes = append(r.mailboxes, mb)
 	}
 	for _, mb := range old {
@@ -1443,6 +1456,9 @@ func (m *Machine) rolesDisconnected(c *contextState) {
 			}
 			mb.lease = 0
 			m.disarmTimer(mb.timer(c, TimerLease))
+			if r.left && !m.ending {
+				m.expireRole(c, mb)
+			}
 		}
 	}
 }
@@ -1503,5 +1519,63 @@ func (m *Machine) roleTimerFired(c *contextState, now time.Time, t Timer) {
 			mb.lease = 0
 			m.readLease(c, mb, now)
 		}
+	case TimerHandover:
+		m.expireRole(c, mb)
 	}
+}
+
+func (r *roleState) olderThan(next *roleState) bool {
+	return r.generation < next.generation || r.generation == next.generation && r.epoch < next.epoch
+}
+
+func (mb *roleMailbox) owe(r receipt) {
+	r.handover = mb.role.left
+	mb.queue = append(mb.queue, r)
+}
+
+func (mb *roleMailbox) owesHandover() bool {
+	return mb.receipt != nil && mb.receipt.handover || slices.ContainsFunc(mb.queue, func(r receipt) bool { return r.handover })
+}
+
+func (m *Machine) handOverRole(c *contextState, mb *roleMailbox, now time.Time) {
+	deadline := mb.timer(c, TimerHandover)
+	_, armed := m.armed[deadline]
+	armed = armed && mb.owesHandover()
+	if mb.receipt != nil {
+		mb.receipt.handover = true
+	}
+	for i := range mb.queue {
+		mb.queue[i].handover = true
+	}
+	switch {
+	case !c.subscribed:
+		m.expireRole(c, mb)
+	case !armed && !mb.quiet():
+		m.armTimer(deadline, now.Add(2*m.periods.Heartbeat))
+	}
+}
+
+func (m *Machine) expireRole(c *contextState, mb *roleMailbox) {
+	m.disarmTimer(mb.timer(c, TimerHandover))
+	if mb.role.left {
+		mb.expired = true
+		m.abandonRole(c, mb)
+	} else if mb.owesHandover() {
+		m.restartRole(c, mb, "handover")
+	}
+}
+
+func (m *Machine) abandonRole(c *contextState, mb *roleMailbox) {
+	mb.receipt, mb.queue, mb.lease = nil, nil, 0
+	m.disarmTimer(mb.timer(c, TimerReceipt))
+	m.disarmTimer(mb.timer(c, TimerLease))
+	if it := mb.item; it != nil && it.refused() {
+		mb.item = nil
+	}
+}
+
+func (m *Machine) restartRole(c *contextState, mb *roleMailbox, detail string) {
+	m.dropRoleWork(c, mb, detail)
+	mb.head = mb.committed
+	mb.reading, mb.owed = true, true
 }

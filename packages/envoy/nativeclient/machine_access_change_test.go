@@ -437,6 +437,37 @@ func TestAccessChangeTheViewsOwnFrameReplacesAHeldCopy(t *testing.T) {
 	accessWant(t, accessDrain(r, append(effects, accessDone(r, n, id, streamA, 12, 11)...)), n, 10, 11)
 }
 
+func TestAHeldPredecessorCopyGoesInTheEndedSessionsStoredOrder(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, held string
+		want       []uint64
+	}{
+		{"another mailbox of the same ended session", "predecessor", []uint64{21, 30}},
+		{"an ended session the read does not cover", "other", []uint64{30, 21}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r := newRig(t, activatedAt(10))
+			id, mailbox := inheritedOffer(r).Request.Request, inheritedMailbox(t, r, tc.held)
+			r.live(r.catchCopy(id, mailbox, 20, 0))
+			r.live(r.catchCopy(id, mailbox, 21, 20))
+			d := one[nativeclient.Deliver](t, inheritedResult(r, id, []native.PredecessorSeq{{Session: tc.held, LastSeq: 21}}, ""))
+			r.host(d.Ticket, nativeclient.HostWait)
+			r.step(nativeclient.Disconnected{Now: r.now, Context: r.ctx})
+			inheritedTail(r, r.subscribe())
+			again := one[nativeclient.Deliver](t, r.fire(nativeclient.TimerHost, r.now.Add(nativeclient.DefaultRetry)))
+			id = one[nativeclient.SendInherited](t, r.host(again.Ticket, nativeclient.HostApplied)).Request.Request
+			later, err := native.SessionMailboxSubject("predecessor", r.sibling)
+			if err != nil {
+				t.Fatal(err)
+			}
+			r.live(r.catchCopy(id, later, 30, 0))
+			accessWant(t, accessDrain(r, inheritedResult(r, id, []native.PredecessorSeq{{Session: "predecessor", LastSeq: 30}}, "")), r.ctx, tc.want...)
+		})
+	}
+}
+
 func TestAccessChangeHandsOverNoReplayAndNoUndecidedFrame(t *testing.T) {
 	t.Parallel()
 	t.Run("an operator's replay", func(t *testing.T) {
@@ -887,8 +918,8 @@ func TestAccessChangeHandsOverEachRoleMailboxByItself(t *testing.T) {
 		t.Parallel()
 		r, receipt, effects := owed(t)
 		at := r.armedAt(effects, nativeclient.TimerHandover)
-		none[nativeclient.SendRoleCatchup](t, r.fire(nativeclient.TimerHandover, at.Add(-time.Nanosecond)))
-		handed(t, r, r.fire(nativeclient.TimerHandover, at))
+		none[nativeclient.SendRoleCatchup](t, r.fireRole(nativeclient.TimerHandover, at.Add(-time.Nanosecond)))
+		handed(t, r, r.fireRole(nativeclient.TimerHandover, at))
 		wantCounts(t, r.answer(receipt, success(15, 15)), nativeclient.CountStaleAnswer)
 	})
 	t.Run("a second role that owes nothing", func(t *testing.T) {
@@ -1049,6 +1080,96 @@ func TestAccessReturnRepeatsASentRetirementUntilItsFinalAnswer(t *testing.T) {
 	}
 }
 
+func TestAccessChangeAdmitsByTheRegistrationsTopicsNotLaterFollows(t *testing.T) {
+	t.Parallel()
+	for _, registered := range []bool{true, false} {
+		t.Run(map[bool]string{true: "the registration names the topic", false: "a later follow added it"}[registered], func(t *testing.T) {
+			t.Parallel()
+			r := newRig(t, activatedAt(9))
+			r.settle()
+			c := contextID(t, "scope-third")
+			frame := func(seq uint64) message {
+				return republished(t, copyHeaderOf(t, r.mailbox, streamA, seq, accessTopic, "INFRA"), r.mailbox, seq, seq-1, envelopeBody(t, seq))
+			}
+			d := one[nativeclient.Deliver](t, r.live(frame(10)))
+			topics := []string{originTopic}
+			if registered {
+				topics = append(topics, accessTopic)
+			}
+			accessMove(r, r.ctx, accessContext(c, []string{"INFRA"}, topics), 20)
+			if !registered {
+				r.followAnswer(one[nativeclient.SendFollow](t, r.follow(c, 1, accessTopic)), nil)
+			}
+			read := accessRead(r, r.host(d.Ticket, nativeclient.HostWait), c)
+			want := []uint64{12}
+			if registered {
+				want = []uint64{10, 12}
+			}
+			accessWant(t, accessDrain(r, accessLater(r, c, read, 12)), c, want...)
+		})
+	}
+}
+
+func TestAFollowOfAPendingReturnEndsOnlyWithItsCommit(t *testing.T) {
+	t.Parallel()
+	pending := func(t *testing.T) (*rig, nativeclient.Deliver) {
+		t.Helper()
+		r := newRig(t, activatedAt(9))
+		r.settle()
+		d := one[nativeclient.Deliver](t, r.live(r.liveCopy(10, 9)))
+		accessChange(r, r.ctx, accessPerson(r.sibling))
+		accessChange(r, r.sibling, accessPerson(r.ctx))
+		none[nativeclient.TopicsChanged](t, r.follow(r.ctx, 1, accessTopic))
+		return r, d
+	}
+	ended := func(t *testing.T, effects []nativeclient.Effect, want error) {
+		t.Helper()
+		if got := one[nativeclient.TopicsChanged](t, effects); got.Ticket != 1 || got.Err != want {
+			t.Fatalf("the follow ended %+v, want %v", got, want)
+		}
+	}
+	t.Run("the context starts again", func(t *testing.T) {
+		t.Parallel()
+		r, d := pending(t)
+		one[nativeclient.ResumeContext](t, r.host(d.Ticket, nativeclient.HostWait))
+		effects := accessResume(r, activatedPosition(r.ctx, 9), 30)
+		if reg := one[nativeclient.SendRegistration](t, effects); slices.Contains(reg.Request.Topics, accessTopic) {
+			t.Fatalf("the registration names %v, with a follow nothing committed", reg.Request.Topics)
+		}
+		none[nativeclient.TopicsChanged](t, effects)
+		ended(t, r.followAnswer(one[nativeclient.SendFollow](t, effects), nil), nil)
+	})
+	t.Run("the session moves on first", func(t *testing.T) {
+		t.Parallel()
+		r, _ := pending(t)
+		ended(t, accessChange(r, r.ctx, accessPerson(contextID(t, "scope-third"))), nativeclient.ErrContextLeaving)
+	})
+	t.Run("the session ends first", func(t *testing.T) {
+		t.Parallel()
+		r, _ := pending(t)
+		ended(t, r.step(nativeclient.EndSession{Now: r.now}), nativeclient.ErrEnding)
+	})
+	t.Run("the session is suspended first", func(t *testing.T) {
+		t.Parallel()
+		r, _ := pending(t)
+		ended(t, r.step(nativeclient.Suspend{Now: r.now}), nativeclient.ErrEnding)
+	})
+	t.Run("the open Handle then drops the topic", func(t *testing.T) {
+		t.Parallel()
+		r, d := pending(t)
+		effects := r.step(nativeclient.ChangeTopics{Now: r.now, Context: r.ctx, Ticket: 2, Verb: listenerwire.CatchupVerbUnfollow, Topics: []string{accessTopic}, HandleTicket: d.Ticket})
+		if got := one[nativeclient.TopicsChanged](t, effects); got.Ticket != 2 || got.Err != nil {
+			t.Fatalf("the Handle's own unfollow ended %+v, want it taken while its Handle is open", got)
+		}
+		one[nativeclient.ResumeContext](t, r.host(d.Ticket, nativeclient.HostWait))
+		effects = r.followAnswer(one[nativeclient.SendFollow](t, accessResume(r, activatedPosition(r.ctx, 9), 30)), nil)
+		ended(t, effects, nil)
+		if drop := one[nativeclient.SendUnfollow](t, effects); !slices.Equal(drop.Request.Topics, []string{accessTopic}) {
+			t.Fatalf("the unfollow names %v, want the topic the follow before it added", drop.Request.Topics)
+		}
+	})
+}
+
 func TestAccessReturnTakesTopicChangesBeforeItStarts(t *testing.T) {
 	t.Parallel()
 	r := newRig(t, activatedAt(9))
@@ -1085,6 +1206,79 @@ func TestAccessReturnThatMovesOnAgainStillRetiresTheEarlierRun(t *testing.T) {
 		t.Fatalf("retired %s, want A", retire.Context)
 	}
 	accessWant(t, accessDrain(r, accessLater(r, c, accessRead(r, effects, c), 12)), c, 10, 11, 12)
+}
+
+func TestAccessChangeANewerClaimEndsTheOldContextsRoleWork(t *testing.T) {
+	t.Parallel()
+	for _, outcome := range []nativeclient.HostOutcome{nativeclient.HostUnopened, nativeclient.HostApplied} {
+		t.Run(string(outcome), func(t *testing.T) {
+			t.Parallel()
+			r := newRoleRig(t, 10)
+			r.connect()
+			r.holdReads = true
+			d := one[nativeclient.Deliver](t, r.live(r.liveRole(roleCopy(11, 10))))
+			accessChange(r.rig, r.ctx, accessPerson(r.sibling))
+			effects := r.step(nativeclient.RoleHeld{Now: r.now, Context: r.sibling, Role: heldRole(2, 1, map[string]listenerwire.RoleClaimProject{
+				roleProject: {HandledPosition: 10, ExpiryFloor: 10},
+			})})
+			none[nativeclient.SendRoleCatchup](t, append(effects, accessRegister(r.rig, r.sibling, 20, streamA, 11)...))
+			effects = r.host(d.Ticket, outcome)
+			none[nativeclient.SendReceipt](t, effects)
+			if read := one[nativeclient.SendRoleCatchup](t, effects); read.Context != r.sibling || read.Request.Position != 10 {
+				t.Fatalf("role read %+v, want the newer claim's from the handled position 10", read)
+			}
+		})
+	}
+}
+
+func TestAccessReturnKeepsTheDeadlineOfAnEarlierRunsReceipt(t *testing.T) {
+	t.Parallel()
+	held := heldRole(1, 7, map[string]listenerwire.RoleClaimProject{roleProject: {HandledPosition: 10, ExpiryFloor: 10}})
+	for _, outcome := range []nativeclient.HostOutcome{nativeclient.HostApplied, nativeclient.HostUnopened} {
+		for _, again := range []string{"before the deadline", "after the deadline", "after a third change"} {
+			t.Run(string(outcome)+", held again "+again, func(t *testing.T) {
+				t.Parallel()
+				r := newRoleRig(t, 10)
+				r.connect()
+				r.holdReads = true
+				a, b := r.ctx, r.sibling
+				d := one[nativeclient.Deliver](t, r.live(r.liveRole(roleCopy(11, 10))))
+				receipt := one[nativeclient.SendReceipt](t, r.host(d.Ticket, outcome))
+				start := r.now
+				accessChange(r.rig, a, accessPerson(b))
+				effects := accessChange(r.rig, b, accessPerson(a))
+				one[nativeclient.ResumeContext](t, effects)
+				accessResume(r.rig, activatedPosition(a, 3), 30)
+				hold := func() []nativeclient.Effect {
+					return r.step(nativeclient.RoleHeld{Now: r.now, Context: a, Role: held})
+				}
+				if again == "before the deadline" {
+					none[nativeclient.Deliver](t, hold())
+				}
+				last := a
+				if again == "after a third change" {
+					r.now = r.now.Add(nativeclient.DefaultHeartbeat)
+					last = contextID(t, "scope-third")
+					accessChange(r.rig, a, accessPerson(last))
+				}
+				deadline := start.Add(2 * nativeclient.DefaultHeartbeat)
+				timer := nativeclient.Timer{Kind: nativeclient.TimerHandover, Context: a, Mailbox: d.Copy.MailboxSubject}
+				none[nativeclient.SendRoleCatchup](t, r.step(nativeclient.TimerFired{Now: deadline.Add(-time.Nanosecond), Timer: timer}))
+				r.now = deadline
+				effects = r.step(nativeclient.TimerFired{Now: deadline, Timer: timer})
+				if again != "before the deadline" {
+					effects = append(effects, r.step(nativeclient.RoleHeld{Now: r.now, Context: last, Role: held})...)
+				}
+				if last != a {
+					effects = append(effects, accessRegister(r.rig, last, 31, streamA, 12)...)
+				}
+				if read := one[nativeclient.SendRoleCatchup](t, effects); read.Context != last || read.Request.Position != 10 {
+					t.Fatalf("role read %+v, want %s's from the handled position 10", read, last)
+				}
+				wantCounts(t, r.answer(receipt, success(11, 11)), nativeclient.CountStaleAnswer)
+			})
+		}
+	}
 }
 
 func TestAccessReturnKeepsARoleMailboxExclusive(t *testing.T) {

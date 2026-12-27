@@ -294,6 +294,24 @@ func TestASendThatCannotCarryABodyIsRefusedBeforeAnythingGoesOut(t *testing.T) {
 	}
 }
 
+func TestASendTakesASubjectOfTheNativeBound(t *testing.T) {
+	t.Parallel()
+	r := startPreparedSessionRig(t, nil, nil, func(r *sessionRig) { r.maxPayload = 4 * native.SubjectMaxBytes })
+	for _, past := range []int{0, 1} {
+		env := sendEnvelope([]string{"human", "agent"}[past], 1)
+		env.Topic = "notifications." + strings.Repeat("a", native.SubjectMaxBytes-len("notifications.")+past)
+		got := r.sent("a subject at or past the bound", sendTo(t, r.s, env.Topic, newSendID(t, r.s), env), 0)
+		if past == 1 {
+			refusedAs(t, got.err, publish.ReasonSubject)
+		} else if got.err != nil {
+			t.Fatalf("a send to a subject of %d bytes: %v", len(env.Topic), got.err)
+		}
+	}
+	if stores := r.stores.all(); len(stores) != 1 || len(stores[0].subject) != native.SubjectMaxBytes {
+		t.Fatalf("the rig stored %d sends, want the one of the longest subject", len(stores))
+	}
+}
+
 // The limit of a send bounds what NATS counts, its publish's header block and body: SourceLimit
 // where it is set, and never more than the connection's max payload. The largest send that fits
 // takes one charge and is stored; one a byte larger is refused too_large with no charge and no

@@ -204,8 +204,7 @@ func (m *Machine) placePassed(c *contextState, f *native.Frame, next int) bool {
 	in := &c.inherited
 	if a := in.attempt; a != nil && a.validated {
 		if i := c.first(entryInherited); i >= 0 {
-			g := &c.buf[i].frame
-			return g.Subject == f.Subject && f.Sequence < g.Sequence
+			return slices.Contains(a.pending.Covered, f.MailboxSession) && f.Sequence < c.buf[i].frame.Sequence
 		}
 		return false
 	}
@@ -252,7 +251,7 @@ func (m *Machine) takeNotice(c *contextState, now time.Time) {
 			m.reportGap(c, Gap{Kind: native.GapKindStreamReplaced, MailboxStreamID: c.replacing}, nil)
 		}
 	case noticeRegistered:
-		m.admit(c, now, n.reg)
+		m.admit(c, now, n.reg, n.topics)
 	}
 }
 

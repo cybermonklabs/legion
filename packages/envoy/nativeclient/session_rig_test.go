@@ -1,6 +1,7 @@
 package nativeclient_test
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -352,7 +353,7 @@ func (l *fakeLink) Store(_ context.Context, subject, msgID string, body []byte) 
 }
 
 func (l *fakeLink) MaxPayload() int64 {
-	return rigMaxPayload
+	return cmp.Or(l.rig.maxPayload, rigMaxPayload)
 }
 
 func (l *fakeLink) positionBucket() *fakeBucket {
@@ -696,12 +697,14 @@ const rigMaxPayload = 4096
 
 // sessionRig is one session on fake connections.
 type sessionRig struct {
-	t         *testing.T
-	clock     *clocktest.Fake
-	bucket    *fakeBucket
-	host      *fakeHost
-	counts    *recorded[nativeclient.Count]
-	published *recorded[published]
+	t *testing.T
+	// maxPayload is the server's largest message, rigMaxPayload when it is zero.
+	maxPayload int64
+	clock      *clocktest.Fake
+	bucket     *fakeBucket
+	host       *fakeHost
+	counts     *recorded[nativeclient.Count]
+	published  *recorded[published]
 	// afterClose holds each message the session asked a closed link to publish, which the link
 	// refused.
 	afterClose *recorded[published]
