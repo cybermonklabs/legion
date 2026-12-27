@@ -496,8 +496,8 @@ func assertLockWaitLiftsDefault(t *testing.T, holderPool *Pool, waiterConn lockW
 }
 
 // assertLockWaitKeepsOwnBound runs wait behind a held lock, in a transaction that set a
-// statement_timeout of its own (ownBound). The holder keeps the lock until wait answers, so only a
-// statement_timeout ends the wait, and a wait that lifted the bound never answers.
+// statement_timeout of its own (ownBound). The holder keeps the lock, so only a statement_timeout
+// ends the wait, and a wait that lifted the bound lasts until the test gives up (testwait.Context).
 //
 // The time the wait took tells which bound ended it, since Postgres cuts no statement before its
 // bound is up. A wait that took the session's default (wantDefault) in place of ownBound ends before
@@ -513,10 +513,8 @@ func assertLockWaitKeepsOwnBound(t *testing.T, holderPool *Pool, waiterConn lock
 	if _, err := waiter.Exec(ctx, StatementTimeoutSetting(ownBound)); err != nil {
 		t.Fatalf("set the waiter transaction's own bound: %v", err)
 	}
-	waited := make(chan error, 1)
 	began := time.Now()
-	go func() { waited <- wait(ctx, waiter) }()
-	errWait := testwait.Receive(t, "the wait on the held lock to end at its transaction's own bound of "+ownBound.String(), waited)
+	errWait := wait(testwait.Context(t), waiter)
 	elapsed := time.Since(began)
 	var pgErr *pgconn.PgError
 	if !errors.As(errWait, &pgErr) || pgErr.Code != "57014" || !strings.Contains(pgErr.Message, "statement timeout") {
