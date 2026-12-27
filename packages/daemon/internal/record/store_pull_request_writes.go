@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"slices"
-	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -140,57 +139,6 @@ func (s *Postgres) PutPullRequest(ctx context.Context, tx pgx.Tx, pr PullRequest
 		return fmt.Errorf("%s: %w", describe, err)
 	}
 	return nameRunsPullRequest(ctx, tx, issue, pr.Branch, describe)
-}
-
-func (s *Postgres) CompletePullRequestMerge(ctx context.Context, tx pgx.Tx, issue string, generation uint64, merge Merge) error {
-	describe := fmt.Sprintf("complete the merge of %s#%d for %s", merge.Repo, merge.Number, issue)
-	confirmed := merge.HeadConfirmed && merge.Head != ""
-	if merge.Number < 1 || merge.Repo == "" || (merge.SHA == "" && !confirmed) {
-		return fmt.Errorf("%s: expected a pull request and its merge commit or confirmed head", describe)
-	}
-	var current int64
-	err := tx.QueryRow(ctx, `select generation from issues where key = $1 for no key update`, issue).Scan(&current)
-	if errors.Is(err, pgx.ErrNoRows) || (err == nil && uint64(current) != generation) {
-		return fmt.Errorf("%s: the issue is no longer at generation %d", describe, generation)
-	}
-	if err != nil {
-		return fmt.Errorf("%s: read the issue generation: %w", describe, err)
-	}
-	const mergedPull = `issue = $1 and lower(repo) = lower($2) and number = $3 and state = 'merged'`
-	var head, sha string
-	var headConfirmed bool
-	err = tx.QueryRow(ctx, `select head_sha, head_confirmed, merge_sha from pull_requests where `+mergedPull+` for update`,
-		issue, merge.Repo, merge.Number).Scan(&head, &headConfirmed, &sha)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return fmt.Errorf("%s: the merged pull request no longer matches GitHub's answer", describe)
-	}
-	if err != nil {
-		return fmt.Errorf("%s: %w", describe, err)
-	}
-	if sha != "" && merge.SHA != "" && !strings.EqualFold(sha, merge.SHA) {
-		return fmt.Errorf("%s: GitHub's merge commit conflicts with the recorded merge commit", describe)
-	}
-	if headConfirmed && confirmed && !strings.EqualFold(head, merge.Head) {
-		return fmt.Errorf("%s: GitHub's final head conflicts with the recorded final head", describe)
-	}
-	fillCommit := sha == "" && merge.SHA != ""
-	fillHead := confirmed && !headConfirmed
-	if !fillCommit && !fillHead {
-		return nil
-	}
-	if fillCommit {
-		sha = merge.SHA
-	}
-	if fillHead {
-		head, headConfirmed = merge.Head, true
-	}
-	if _, err := tx.Exec(ctx, `update pull_requests set merge_sha = $4, head_sha = $5, head_confirmed = $6,
-		head_run = case when lower(head_sha) = lower($5) then head_run end where `+mergedPull,
-		issue, merge.Repo, merge.Number, sha, head, headConfirmed); err != nil {
-		return fmt.Errorf("%s: %w", describe, err)
-	}
-	noteIssueWrite(ctx, issue)
-	return nil
 }
 
 func nameRunsPullRequest(ctx context.Context, tx pgx.Tx, issue, branch, describe string) error {

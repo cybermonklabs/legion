@@ -274,9 +274,7 @@ func TestMergeSnapshotCompletionConfirmsOnlyTheSuppliedHead(t *testing.T) {
 				}
 				answer := Merge{Number: 41, Repo: issue.Repo, Head: tc.head, HeadConfirmed: tc.explicit, SHA: sha}
 				complete := records.CompleteMergeSnapshot
-				if tc.github {
-					complete = records.CompleteMergeSnapshotFromGitHub
-				} else {
+				if !tc.github {
 					must(t, records.PutPullRequest(ctx, tx, PullRequest{Issue: issue.Key, Repo: issue.Repo, Number: 41,
 						Branch: "legion/" + issue.Key, HeadSHA: tc.head, HeadConfirmed: true, MergeSHA: sha, State: PullRequestMerged}))
 					pr, err := records.PullRequestByNumber(ctx, tx, issue.Repo, 41)
@@ -303,7 +301,7 @@ func TestMergeSnapshotCompletionConfirmsOnlyTheSuppliedHead(t *testing.T) {
 	}
 }
 
-func TestMergedPullRequestCompletionKeepsTheConfirmedHead(t *testing.T) {
+func TestAMergedPullRequestKeepsItsConfirmedHeadAgainstLateWrites(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	records := NewStore()
@@ -313,9 +311,11 @@ func TestMergedPullRequestCompletionKeepsTheConfirmedHead(t *testing.T) {
 	legacy, final, sha := strings.Repeat("a", 40), strings.Repeat("b", 40), strings.Repeat("c", 40)
 	pr := PullRequest{Issue: issue.Key, Repo: issue.Repo, Number: 41, Branch: "legion/" + issue.Key,
 		State: PullRequestMerged, HeadSHA: legacy}
+	confirmed := pr
+	confirmed.HeadSHA, confirmed.HeadConfirmed, confirmed.MergeSHA = final, true, sha
 	inTx(t, st, func(tx pgx.Tx) {
 		must(t, recordtest.WriteIssue(ctx, tx, records, issue))
-		must(t, records.PutPullRequest(ctx, tx, pr))
+		must(t, records.PutPullRequest(ctx, tx, confirmed))
 		open := pr
 		open.Number++
 		open.State = PullRequestOpen
@@ -331,29 +331,7 @@ func TestMergedPullRequestCompletionKeepsTheConfirmedHead(t *testing.T) {
 		}
 	}
 	inTx(t, st, func(tx pgx.Tx) {
-		commitOnly := Merge{Number: pr.Number, Repo: pr.Repo, SHA: sha}
-		must(t, records.CompletePullRequestMerge(ctx, tx, issue.Key, issue.Generation, commitOnly))
-		assertMerge(tx, legacy, false)
-		confirmed := Merge{Number: pr.Number, Repo: pr.Repo, SHA: sha, Head: final, HeadConfirmed: true}
-		must(t, records.CompletePullRequestMerge(ctx, tx, issue.Key, issue.Generation, confirmed))
-		must(t, records.CompletePullRequestMerge(ctx, tx, issue.Key, issue.Generation, confirmed))
-		must(t, records.CompletePullRequestMerge(ctx, tx, issue.Key, issue.Generation, commitOnly))
 		assertMerge(tx, final, true)
-
-		for _, conflict := range []Merge{
-			{Number: pr.Number, Repo: pr.Repo, SHA: strings.Repeat("d", 40)},
-			{Number: pr.Number, Repo: pr.Repo, SHA: sha, Head: legacy, HeadConfirmed: true},
-			{Number: pr.Number, Repo: "acme/another", SHA: sha, Head: final, HeadConfirmed: true},
-			{Number: pr.Number + 1, Repo: pr.Repo, SHA: sha, Head: final, HeadConfirmed: true},
-			{Number: pr.Number + 2, Repo: pr.Repo, SHA: sha, Head: final, HeadConfirmed: true},
-		} {
-			if err := records.CompletePullRequestMerge(ctx, tx, issue.Key, issue.Generation, conflict); err == nil {
-				t.Fatalf("complete the pull request with %+v succeeded, want a conflict", conflict)
-			}
-			assertMerge(tx, final, true)
-		}
-	})
-	inTx(t, st, func(tx pgx.Tx) {
 		for _, late := range []PullRequest{
 			pr,
 			{Issue: issue.Key, Repo: pr.Repo, Number: pr.Number, Branch: pr.Branch, State: PullRequestMerged, HeadSHA: final},
@@ -376,39 +354,5 @@ func TestMergedPullRequestCompletionKeepsTheConfirmedHead(t *testing.T) {
 		if got == nil || got.State != PullRequestOpen || got.HeadConfirmed || got.MergeSHA != "" {
 			t.Fatalf("the reopened pull request = %+v, want open and no merge evidence", got)
 		}
-	})
-}
-
-func TestMergedPullRequestCompletionRejectsAnOvertakenRead(t *testing.T) {
-	t.Parallel()
-	ctx := t.Context()
-	records := NewStore()
-	st := migratedStore(t)
-	issue := issueFixture(planIssue)
-	issue.Parent = nil
-	pr := PullRequest{Issue: issue.Key, Repo: issue.Repo, Number: 41, Branch: "legion/" + issue.Key,
-		State: PullRequestMerged, HeadSHA: strings.Repeat("a", 40)}
-	inTx(t, st, func(tx pgx.Tx) {
-		must(t, recordtest.WriteIssue(ctx, tx, records, issue))
-		must(t, records.PutPullRequest(ctx, tx, pr))
-	})
-
-	answer := Merge{Number: pr.Number, Repo: pr.Repo, SHA: strings.Repeat("c", 40), Head: strings.Repeat("b", 40), HeadConfirmed: true}
-	prior := readIssue(t, st, records, issue.Key)
-	next := *prior
-	next.Generation++
-	inTx(t, st, func(tx pgx.Tx) {
-		must(t, recordtest.WriteIssue(ctx, tx, records, next))
-	})
-	inTx(t, st, func(tx pgx.Tx) {
-		if err := records.CompletePullRequestMerge(ctx, tx, issue.Key, prior.Generation, answer); err == nil {
-			t.Fatal("the old generation completed the merge of a row still present in the new generation")
-		}
-		got, err := records.PullRequestByNumber(ctx, tx, pr.Repo, pr.Number)
-		must(t, err)
-		if got == nil || got.HeadSHA != pr.HeadSHA || got.HeadConfirmed || got.MergeSHA != "" {
-			t.Fatalf("the pull request after the overtaken read = %+v, want its original unconfirmed head %q and no merge commit", got, pr.HeadSHA)
-		}
-		must(t, records.CompletePullRequestMerge(ctx, tx, issue.Key, next.Generation, answer))
 	})
 }

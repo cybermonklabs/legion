@@ -103,10 +103,6 @@ func (s *Postgres) CompleteMergeSnapshot(ctx context.Context, tx pgx.Tx, issue s
 	return s.completeMergeSnapshot(ctx, tx, issue, merge)
 }
 
-func (s *Postgres) CompleteMergeSnapshotFromGitHub(ctx context.Context, tx pgx.Tx, issue string, merge Merge) (Merge, bool, error) {
-	return s.completeMergeSnapshot(ctx, tx, issue, merge)
-}
-
 func (s *Postgres) completeMergeSnapshot(ctx context.Context, tx pgx.Tx, issue string, merge Merge) (Merge, bool, error) {
 	if merge.Number < 1 {
 		return Merge{}, false, fmt.Errorf("complete the merge snapshot of %s: a merge names the pull request that merged", issue)

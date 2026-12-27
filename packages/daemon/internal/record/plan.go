@@ -348,36 +348,99 @@ func (p *StoredPlan) TaskMerges(id string) bool {
 	if i < 0 {
 		return false
 	}
-	return p.taskMerges(&p.Tasks[i])
+	return p.mergeWalk().merges(p.Tasks[i])
 }
 
-func (p *StoredPlan) taskMerges(task *PlanTask) bool {
-	if holdsItsMerge(*task) {
-		return true
-	}
-	if !p.ownsMerge(*task) {
-		return false
-	}
-	return task.Merges || !p.carriedByADependent(*task)
+// mergeWalk answers the merge rule for one reading of a plan. It keeps each answer it works out, so a
+// task that many dependency paths lead to is visited once.
+type mergeWalk struct {
+	plan       *StoredPlan
+	anyWork    bool
+	dependents map[string][]PlanTask
+	below      map[string]bool
+	arrived    map[string]bool
 }
 
-// ownsMerge reports whether a task merges unless a dependent carries its work on: by the one merge
-// rule for its own work, or because a task it needs passed its steps and handed its merge on to the
-// tasks that need it (carriedByADependent), so that the merge of work a passed task produced is never
-// left with no task to take it.
-func (p *StoredPlan) ownsMerge(task PlanTask) bool {
-	block := task.Block()
-	works := p.ProducesWork(task.Task) || !slices.ContainsFunc(p.Tasks, func(other PlanTask) bool { return p.ProducesWork(other.Task) })
-	if plan.TaskMerges(block, works, p.neededByProducer(task.Task)) {
-		return true
+func (p *StoredPlan) mergeWalk() *mergeWalk {
+	w := &mergeWalk{
+		plan:       p,
+		anyWork:    slices.ContainsFunc(p.Tasks, func(task PlanTask) bool { return p.ProducesWork(task.Task) }),
+		dependents: map[string][]PlanTask{},
+		below:      map[string]bool{},
+		arrived:    map[string]bool{},
 	}
-	if block.DoesNotMerge || block.PartOf != "" {
-		return false
+	for _, task := range p.Tasks {
+		for _, need := range task.Needs {
+			w.dependents[need] = append(w.dependents[need], task)
+		}
 	}
-	return slices.ContainsFunc(task.Needs, func(id string) bool {
-		need, ok := p.TaskOf(id)
-		return ok && !need.Merges && p.ownsMerge(need) && p.carriedByADependent(need)
+	return w
+}
+
+// merges reports whether a task takes a merge: its own, by the one merge rule while it can still take
+// it, or the merge of work a passed task produced that came to it (handedTo). A task whose steps passed
+// with its own merge and no task that needs it keeps that merge, as it always did.
+func (w *mergeWalk) merges(task PlanTask) bool {
+	return w.takesOwn(task) || w.handedTo(task) || w.passesOn(task) && len(w.dependents[task.Task]) == 0
+}
+
+func (w *mergeWalk) owes(task PlanTask) bool {
+	works := !w.anyWork || w.plan.ProducesWork(task.Task)
+	return holdsItsMerge(task) || plan.TaskMerges(task.Block(), works, w.plan.neededByProducer(task.Task))
+}
+
+func (w *mergeWalk) takesOwn(task PlanTask) bool {
+	return w.owes(task) && (holdsItsMerge(task) || task.Merges || !task.State.StepsPassed())
+}
+
+// passesOn reports whether a task owes its own merge but can no longer take it: its steps passed before
+// it reached its merge.
+func (w *mergeWalk) passesOn(task PlanTask) bool {
+	return w.owes(task) && !w.takesOwn(task)
+}
+
+// canTake reports whether a merge that came to a task can stay with it: the task may merge and has not
+// passed its steps.
+func canTake(task PlanTask) bool {
+	return !task.DoesNotMerge && (holdsItsMerge(task) || !task.State.StepsPassed())
+}
+
+// takenBelow reports whether a task after this one, by its needs, takes its own merge, which carries
+// the work of every task it needs.
+func (w *mergeWalk) takenBelow(task PlanTask) bool {
+	if taken, seen := w.below[task.Task]; seen {
+		return taken
+	}
+	w.below[task.Task] = false // a need cycle reads as no merge rather than a walk without end
+	taken := slices.ContainsFunc(w.dependents[task.Task], func(dependent PlanTask) bool {
+		return w.takesOwn(dependent) || w.takenBelow(dependent)
 	})
+	w.below[task.Task] = taken
+	return taken
+}
+
+// handsOn reports whether the merge of work goes on from a task to the tasks that need it: the task
+// owes a merge it can no longer take and no task after it takes a merge, or a merge came to it that it
+// cannot keep.
+func (w *mergeWalk) handsOn(task PlanTask) bool {
+	return w.passesOn(task) && !w.takenBelow(task) || !canTake(task) && w.arrives(task)
+}
+
+func (w *mergeWalk) arrives(task PlanTask) bool {
+	if arrived, seen := w.arrived[task.Task]; seen {
+		return arrived
+	}
+	w.arrived[task.Task] = false
+	arrived := slices.ContainsFunc(task.Needs, func(id string) bool {
+		need, ok := w.plan.TaskOf(id)
+		return ok && w.handsOn(need)
+	})
+	w.arrived[task.Task] = arrived
+	return arrived
+}
+
+func (w *mergeWalk) handedTo(task PlanTask) bool {
+	return canTake(task) && w.arrives(task)
 }
 
 // ProducesWork reports whether a task has work of its own to merge: a step of an
@@ -397,19 +460,15 @@ func holdsItsMerge(task PlanTask) bool {
 	return task.Place.Kind == PlaceRetro || task.Place.Kind == PlaceMerge
 }
 
-func (p *StoredPlan) carriedByADependent(task PlanTask) bool {
-	return task.State.StepsPassed() && !holdsItsMerge(task) &&
-		slices.ContainsFunc(p.Tasks, func(other PlanTask) bool { return slices.Contains(other.Needs, task.Task) })
-}
-
 func (p *StoredPlan) MergingTasks() []string {
 	if p == nil {
 		return nil
 	}
+	walk := p.mergeWalk()
 	var merges []string
-	for i := range p.Tasks {
-		if p.taskMerges(&p.Tasks[i]) {
-			merges = append(merges, p.Tasks[i].Task)
+	for _, task := range p.Tasks {
+		if walk.merges(task) {
+			merges = append(merges, task.Task)
 		}
 	}
 	slices.Sort(merges)
