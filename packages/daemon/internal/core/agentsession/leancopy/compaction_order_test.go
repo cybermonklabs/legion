@@ -86,8 +86,26 @@ func TestManualCompactionOverlappingAutomaticStop(t *testing.T) {
 			}
 			if takeover {
 				g.restart()
-				if !g.s.Compacting {
-					t.Fatal("takeover discarded the outstanding automatic terminal")
+				if _, ok := g.events[len(g.events)-1].(agentsession.Recovered); !ok {
+					t.Fatalf("the takeover did not end in its recovery: %T", g.events[len(g.events)-1])
+				}
+				terminal, ok := g.events[len(g.events)-2].(agentsession.CompactFailed)
+				if !ok || !terminal.Stopping || terminal.Interrupted {
+					t.Fatalf("the blocked takeover did not retire the automatic compaction before recovering: %+v",
+						g.events[len(g.events)-2])
+				}
+				if g.s.Compacting || g.s.Method != "" || g.s.CoversTo != 0 {
+					t.Fatalf("the takeover left automatic compaction state behind: %+v", g.s)
+				}
+				if g.manualSeq != request || len(g.manual) != 1 {
+					t.Fatalf("the takeover lost the manual request still pending its own terminal: seq=%d records=%+v",
+						g.manualSeq, g.manual)
+				}
+				if g.s.Stops[0].Completing || slices.ContainsFunc(g.owed, func(e agentsession.Effect) bool {
+					_, ok := e.(agentsession.CompleteStop)
+					return ok
+				}) {
+					t.Fatalf("the takeover completed the stop before its children: stops=%+v owed=%v", g.s.Stops, g.owed)
 				}
 			}
 			g.valid = false
@@ -115,6 +133,32 @@ func TestManualCompactionOverlappingAutomaticStop(t *testing.T) {
 				t.Fatalf("completion preceded the manual outcome: terminal=%d state=%+v", g.manual[1].seq, g.s)
 			}
 		})
+	}
+}
+
+func TestUnblockedTakeoverRetiresAutomaticCompaction(t *testing.T) {
+	g := &gen{src: maximumSource{}, valid: true, seq: 4,
+		s: agentsession.State{Seq: 4, Shown: 4}}
+	g.add(agentsession.ContextFull{Method: "shake"})
+	if !g.s.Compacting {
+		t.Fatal("UNKNOWN: automatic compaction did not start")
+	}
+	pending := g.s
+	g.restart()
+	terminal, ok := g.events[len(g.events)-2].(agentsession.CompactFailed)
+	if !ok || !terminal.Interrupted || terminal.Stopping {
+		t.Fatalf("the unblocked takeover did not retire the compaction as interrupted: %+v",
+			g.events[len(g.events)-2])
+	}
+	if g.s.Compacting || g.s.Method != "" || g.s.CoversTo != 0 {
+		t.Fatalf("the interrupted terminal left automatic compaction state behind: %+v", g.s)
+	}
+	if len(g.s.Stops) != 0 || len(g.manual) != 0 {
+		t.Fatalf("the takeover invented a stop or a manual record: %+v %+v", g.s.Stops, g.manual)
+	}
+	skipped, effects := agentsession.Step(pending, agentsession.Recovered{})
+	if !skipped.Compacting {
+		t.Fatalf("the skipped-terminal control cleared the compaction by itself: %+v %v", skipped, effects)
 	}
 }
 

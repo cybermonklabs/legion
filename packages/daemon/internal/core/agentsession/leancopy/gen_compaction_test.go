@@ -64,7 +64,7 @@ func (g *gen) finishAutomatic() {
 		e := g.owed[i]
 		g.owed = slices.Delete(slices.Clone(g.owed), i, i+1)
 		g.answer(e)
-	} else {
+	} else if g.s.Compacting {
 		g.nextSeq()
 		g.add(agentsession.CompactFailed{Stopping: true})
 	}
