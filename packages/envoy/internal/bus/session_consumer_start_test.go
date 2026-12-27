@@ -228,7 +228,6 @@ func TestEveryStartReportsTheStreamsLastSequenceAndTheConsumersPriorDelivery(t *
 		if msg := next(t, pull); msg.StreamSeq != held {
 			t.Fatalf("first message = %d, want %d", msg.StreamSeq, held)
 		}
-		pull.Stop()
 		waitForAckPending(t, consumers, session, 1)
 		capture.take(t, replyAfterDelivery, consumerAPI("INFO", name))
 		waitForStoredState(t, owner, session)
@@ -240,7 +239,7 @@ func TestEveryStartReportsTheStreamsLastSequenceAndTheConsumersPriorDelivery(t *
 			t.Fatalf("restart at floor: %v", err)
 		}
 		if !start.Created || !start.Redeliver || start.StartSeq != held {
-			t.Fatalf("RestartAtFloor with a delivery awaiting an ack = %+v, want the consumer created again at %d to deliver it again", start, held)
+			t.Fatalf("RestartAtFloor with a delivery awaiting an ack while a pull request waits = %+v, want the consumer created again at %d to deliver it again", start, held)
 		}
 		if last := lastSeqRead(t, owner); start.LastSeq != last {
 			t.Errorf("the recreated consumer's start reports the stream's last sequence as %d, want %d, the stream's own", start.LastSeq, last)
@@ -369,7 +368,6 @@ func TestEveryStartReportsTheStreamsLastSequenceAndTheConsumersPriorDelivery(t *
 		if msg := next(t, pull); msg.StreamSeq != held {
 			t.Fatalf("first message = %d, want %d", msg.StreamSeq, held)
 		}
-		pull.Stop()
 		waitForAckPending(t, consumers, session, 1)
 		waitForStoredState(t, owner, session)
 		consumers.SetCreateFault(func(string) error { return errors.New("the create faulted") })
