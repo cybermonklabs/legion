@@ -58,6 +58,14 @@ Part | Content
 - **Outcomes in the spec, steps in the plan.**
   A spec states the outcomes the person cares about and their limits, not the steps to reach them.
 
+- **Label what an agent added.**
+  In `From:`, link the person's words that ask for the outcome. A child's spec links the parent's approved requirement, an exception to the link rule below.
+  Where no source asks for an outcome, or a guarantee is stronger than its source supports, give it a requirement block of its own with `From: agent-added proposal (not approved)`. It keeps that label in a child's spec.
+  Only the person's approval through the root route makes it a requirement. Then link that approval in place of the label.
+  A parent architect's approval does not make it one, and neither does the same text in another child's spec.
+  Without the person's approval, remove the proposal alone. Keep each requirement that the person approved.
+  An engineering choice that keeps the approved outcomes and adds no outcome or stronger guarantee needs no label. Put it in `Design` or the plan.
+
 - **Give each delivery a finish line.**
   Do not add recurring duties to a delivery in progress.
   After approval, treat a person's request to change the deliverable as a proposed requirement change to this spec.
