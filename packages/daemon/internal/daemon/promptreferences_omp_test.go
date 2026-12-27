@@ -115,8 +115,8 @@ func installPlugins(t *testing.T, omp string, environ []string, roots ...string)
 	}
 }
 
+//nolint:paralleltest // its omp models call is bounded by testwait's cut, which the parallel load can push it past.
 func TestTheRealPluginsOnTheRealOhMyPi(t *testing.T) {
-	t.Parallel()
 	omp := testbin.OMP(t)
 	envoy, legion := packedPlugin(t, "pi-envoy"), packedPlugin(t, "pi-legion")
 	for _, testCase := range []struct {
@@ -125,12 +125,11 @@ func TestTheRealPluginsOnTheRealOhMyPi(t *testing.T) {
 		answer    []string
 		refusal   string
 	}{
-		{"pi-envoy alone", []string{envoy}, []string{"LEGION_PLUGIN_LOADED=no\n", "LEGION_ENVOY_INTERFACE=11\n"},
+		{"pi-envoy alone", []string{envoy}, []string{"LEGION_PLUGIN_LOADED=no\n", "LEGION_ENVOY_INTERFACE=12\n"},
 			"pi-legion manifest at @MANIFEST could not be read"},
-		{"both", []string{envoy, legion}, []string{"LEGION_PLUGIN_LOADED=yes\n", "LEGION_PLUGIN_ENVOY_INTERFACE=11\n", "LEGION_ENVOY_INTERFACE=11\n"}, ""},
+		{"both", []string{envoy, legion}, []string{"LEGION_PLUGIN_LOADED=yes\n", "LEGION_PLUGIN_ENVOY_INTERFACE=12\n", "LEGION_ENVOY_INTERFACE=12\n"}, ""},
 	} {
 		t.Run(testCase.name, func(t *testing.T) {
-			t.Parallel()
 			dir := testbin.OMPDirForChild(t)
 			home := filepath.Join(dir, "home")
 			testbin.OMPHome(t, omp, home)
