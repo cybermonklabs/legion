@@ -191,8 +191,15 @@ func detailedCIListed(pr record.PullRequest, report *record.CheckRunReport, stat
 		budget -= len(text) + 2
 		return true
 	}
+	priorityEnd, kept := 0, 0
+	for priorityEnd < len(runs) && reportPriority(runs[priorityEnd]) <= 2 {
+		kept += len(reportEntry(runs[priorityEnd])) + 2
+		priorityEnd++
+	}
 	if len(report.NamedOnly) > 0 {
 		budget -= len(reportNamedOnly) + len(fmt.Sprintf(reportNamedMore, len(report.NamedOnly)))
+		kept = min(kept, budget/2)
+		budget -= kept
 		var names []string
 		more := ""
 		for i, check := range report.NamedOnly {
@@ -204,6 +211,7 @@ func detailedCIListed(pr record.PullRequest, report *record.CheckRunReport, stat
 			names = append(names, entry)
 		}
 		incomplete += reportNamedOnly + strings.Join(names, ", ") + more
+		budget += kept
 	}
 	appendRun := func(run record.CheckRunDetail) {
 		entry := reportEntry(run)
@@ -213,10 +221,8 @@ func detailedCIListed(pr record.PullRequest, report *record.CheckRunReport, stat
 			omitted[reportOutcomeOf(run)]++
 		}
 	}
-	priorityEnd := 0
-	for priorityEnd < len(runs) && reportPriority(runs[priorityEnd]) <= 2 {
-		appendRun(runs[priorityEnd])
-		priorityEnd++
+	for _, run := range runs[:priorityEnd] {
+		appendRun(run)
 	}
 	for _, status := range statuses {
 		entry := strconv.Quote(status.Context) + " " + string(status.State)

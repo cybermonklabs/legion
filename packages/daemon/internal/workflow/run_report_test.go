@@ -525,6 +525,25 @@ func TestAFailureThatOnlyTheRunsByAppNamedIsStillReported(t *testing.T) {
 			t.Fatalf("notice = %q, want the failure that only check_runs_by_app named kept beside run 102, and no run without a result", message.Body)
 		}
 	}
+	t.Run("in a settlement whose details leave it out", func(t *testing.T) {
+		rig := reportNoticeRig(t)
+		settlement := reportPayload(1, reportPair("success", "current")[1:], nil)
+		settlement["check_runs_by_app"] = legacy["check_runs_by_app"]
+		replayReportPayload(t, rig, settlement)
+		for _, message := range generatedReportNotices(t, rig, 1) {
+			if !strings.Contains(message.Body, `"test" unresolved (run 101, observed failure, App 57789)`) || !strings.Contains(message.Body, "1 passed, 0 failed") ||
+				!strings.Contains(message.Body, "incomplete") || strings.Contains(message.Body, "run 103") {
+				t.Fatalf("notice = %q, want failed run 101 listed as unresolved beside run 102", message.Body)
+			}
+		}
+		settlement["generation"], settlement["snapshot"], settlement["superseded_run_ids"] = 2, "head1-2", []int64{101}
+		replayReportPayload(t, rig, settlement)
+		for _, message := range latestGeneratedReportNotices(t, rig, 2) {
+			if strings.Contains(message.Body, "run 101") || strings.Contains(message.Body, "incomplete") {
+				t.Fatalf("notice = %q, want run 101 gone once the settlement names it as replaced", message.Body)
+			}
+		}
+	})
 }
 
 func TestRunReportSkippedAndNeutralNeverClaimExecutionSuccess(t *testing.T) {
@@ -713,6 +732,9 @@ func TestAnIncompleteNoticeKeepsItsBoundAtEverySize(t *testing.T) {
 		if size > wakeChecksBytes {
 			t.Fatalf("with %d bytes of padding and %d checks known by name alone the notice lists %d bytes of checks, over its bound of %d", pad, named, size, wakeChecksBytes)
 		}
+		if !strings.Contains(checks, `" failure (run `) {
+			t.Fatalf("the notice of %d checks known by name alone lists no failed run: %s", named, checks[:200])
+		}
 		if named > 0 && !strings.Contains(checks, `"named-1" cancelled`) {
 			t.Fatalf("the notice of %d checks known by name alone names no cancelled one: %s", named, checks[:200])
 		}
@@ -721,6 +743,52 @@ func TestAnIncompleteNoticeKeepsItsBoundAtEverySize(t *testing.T) {
 	for named, size := range fullest {
 		if size < wakeChecksBytes-32 {
 			t.Fatalf("the fullest notice beside %d checks known by name alone has %d bytes, so no size here reaches the bound of %d", named, size, wakeChecksBytes)
+		}
+	}
+}
+
+func TestAFailedRunIsListedBesideAnyNumberOfNamesWithNoRunID(t *testing.T) {
+	t.Parallel()
+	report := &record.CheckRunReport{Head: "head1", Details: []record.CheckRunDetail{
+		{Name: "test", ID: 101, Status: "completed", Conclusion: "failure", Group: record.GroupFailed, Disposition: record.DispositionCurrent},
+		{Name: "test", ID: 102, Status: "completed", Conclusion: "success", Group: record.GroupPassed, Disposition: record.DispositionCurrent}}}
+	for i := range 600 {
+		report.NamedOnly = append(report.NamedOnly, record.NamedOutcome{Name: fmt.Sprintf("named-%d", i), Conclusion: record.RunFailed})
+		checks, _ := detailedCIListed(record.PullRequest{HeadSHA: "head1", CheckedHead: "head1"}, report, false)
+		if !strings.Contains(checks, `"test" failure (run 101,`) || !strings.Contains(checks, `"named-0" failed`) || len(checks) > wakeChecksBytes {
+			t.Fatalf("beside %d failures with no run id the notice of %d bytes lists no run 101: %s", i+1, len(checks), checks[len(checks)-200:])
+		}
+	}
+}
+
+func TestANoticeOfAnUnknownResultStaysInsideItsBound(t *testing.T) {
+	t.Parallel()
+	for _, skipped := range []bool{false, true} {
+		fullest := 0
+		for pad := range 90 {
+			pr := record.PullRequest{HeadSHA: "head1", CheckedHead: "head1", Report: &record.CheckRunReport{Head: "head1", Unknown: true}}
+			for i := range 300 {
+				run := record.AttemptRun{Name: fmt.Sprintf("check-%03d", i), ID: int64(1000 + i), Head: "head1", Conclusion: record.RunSucceeded, AppID: 15368}
+				if i == 0 {
+					run.Name += strings.Repeat("x", pad)
+				}
+				if i == 1 && skipped {
+					run.Conclusion = record.RunSkipped
+				}
+				pr.CheckRuns = append(pr.CheckRuns, run)
+			}
+			for i := range 100 {
+				pr.Statuses = append(pr.Statuses, record.CommitStatus{Context: fmt.Sprintf("status-%03d", i), State: record.CommitStatusFailure, Head: "head1"})
+			}
+			checks, statuses := ciListed(pr, true)
+			size := len(checks) + len(skippedClause(settledViewOf(pr).shown)) + len(statuses)
+			if size > wakeChecksBytes || !strings.Contains(checks, "unknown") {
+				t.Fatalf("the notice of an unknown result has %d bytes, over its bound of %d, or does not call it unknown: %s", size, wakeChecksBytes, checks[:200])
+			}
+			fullest = max(fullest, size)
+		}
+		if fullest < wakeChecksBytes-32 {
+			t.Fatalf("the fullest notice has %d bytes, so no size here reaches the bound of %d", fullest, wakeChecksBytes)
 		}
 	}
 }

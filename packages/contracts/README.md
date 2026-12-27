@@ -320,15 +320,17 @@ Skipped, neutral, and unresolved runs do not prove successful execution.
 For Actions, recorded members of the newest attempt are current.
 While that attempt's membership or completion is incomplete, other recorded runs of its suite are unresolved and settlement waits.
 Once the attempt is complete and whole, its members include copied jobs from a partial rerun and exclude earlier attempts, except where GitHub counts no run in it: a rerun without a job says nothing of the earlier runs, which stay unresolved.
-A run of no recorded attempt is excluded only where it started before the newest attempt did; any other is unresolved, and holds the settlement while it is queued or running.
+A run of no recorded attempt is excluded only where its recorded start, a queued run's included, or its end where it has none, is before the newest attempt's start; any other is unresolved, and holds the settlement while it is queued or running.
+So a copied run of a rerun whose facts have not arrived, which keeps its first start, is named as replaced until they do; its result stays listed under the earlier run.
 A first attempt settles only once GitHub's own run count for its completed suite says that the record holds every member; a completed suite with no recorded count holds the settlement, and a supplied count of zero is complete where the record holds no run of it.
 Where the recorded facts of a suite show only attempt 1, neither of two runs of one name in it replaces the other.
-Across workflow runs of one file and trigger event, a whole group of one check name replaces another only when every replacing start is strictly later than every replaced start and the replacing group has no skipped member.
-Missing, equal, or overlapping starts do not establish replacement, and a queued run has no start, whatever time it carries; workflow run ids never establish execution order.
+Across workflow runs of one file and trigger event, a whole group of one check name replaces another only when every replacing start is strictly later than every replaced start and the replacing group has no skipped or neutral member.
+Missing, equal, or overlapping starts do not establish that replacement, and a queued run has no start for it, whatever time it carries; workflow run ids never establish execution order.
 Missing attempt or workflow-source facts leave ambiguous runs unresolved until later observations supply them.
 For other Apps, the newest run per check name and App is current.
 Missing workflow or attempt metadata creates no GitHub read.
 A record that an earlier listener wrote can lack part of its run census.
+One that such a listener marked complete, while it held a run or a newer result outside its run list, counts as one of these.
 Such a settlement lists each surviving run of every App as `unresolved`, one that the rules above would replace among them, with its observed status and conclusion, so `run_counts` counts no current run and `failing_checks` is empty.
 A queued or running run there holds the settlement unless those rules replace it, as in a complete record.
 This case is apart from the missing Actions attempt or workflow facts above, and an erased run is not invented.

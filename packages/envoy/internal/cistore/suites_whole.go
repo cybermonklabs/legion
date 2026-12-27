@@ -33,7 +33,7 @@ type suiteGap struct {
 // a finished suite whose run count GitHub never gave, and where its verdict App is GitHub Actions
 // (WithVerdictApp) it settles some records this calls not ready.
 func SettlementReady(st State) bool {
-	return namesReady(st) && suitesWhole(st, "")
+	return namesReady(st) && suitesWhole(st)
 }
 
 // HeldOnlyForSuites reports whether st is ready to settle by every rule but the whole-suite one,
@@ -44,7 +44,7 @@ func SettlementReady(st State) bool {
 // the listener's settlement waits for it, as it waits through the listener's quiet period. It is
 // exported for Dispatch's record watch, which marks no issue for such a write.
 func HeldOnlyForSuites(st State) bool {
-	return namesReady(st) && !suitesWhole(st, "")
+	return namesReady(st) && !suitesWhole(st)
 }
 
 func namesReady(st State) bool {
@@ -67,8 +67,8 @@ func readyWithRuns(st State, runs []projectedRun) bool {
 	return true
 }
 
-func suitesWhole(st State, verdictApp string) bool {
-	return len(suiteGaps(st, verdictApp)) == 0
+func suitesWhole(st State) bool {
+	return len(suiteGaps(st)) == 0
 }
 
 func membershipGaps(st State, verdictApp string) []suiteGap {
@@ -102,8 +102,8 @@ func publishable(st State, verdictApp string) bool {
 	return readyWithRuns(st, observedRuns(st, currentRuns(st))) && len(membershipGaps(st, verdictApp)) == 0
 }
 
-func suiteGaps(st State, verdictApp string) []suiteGap {
-	return gapsOf(st, suiteRuns(st, verdictApp))
+func suiteGaps(st State) []suiteGap {
+	return gapsOf(st, suiteRuns(st, ""))
 }
 
 func gapsOf(st State, runs map[string][]Check) []suiteGap {

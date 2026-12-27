@@ -44,13 +44,13 @@ func rawCheckReport(value, superseded, byApp json.RawMessage, head string, gener
 	slices.SortFunc(details, func(a, b record.CheckRunDetail) int {
 		return cmp.Or(cmp.Compare(a.Name, b.Name), cmp.Compare(a.ID, b.ID))
 	})
-	report.Unknown, report.Details, report.Hidden = false, details, nil
+	report.Unknown, report.Details = false, details
 	ids, defect := rawSuperseded(superseded, seen)
 	if defect != "" {
-		return report, []string{"superseded_run_ids " + defect + ": no run of " + head + " is taken as replaced"}
+		return report, append(unread, "superseded_run_ids "+defect+": no run of "+head+" is taken as replaced")
 	}
 	report.Superseded = ids
-	return report, nil
+	return report, unread
 }
 
 func rawAppRuns(value json.RawMessage) (runs []record.CheckRunDetail, unread []string) {

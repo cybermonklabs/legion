@@ -186,15 +186,17 @@ func TestARecordOfTheReleaseBeforeReadsByItsChecksAlone(t *testing.T) {
 // Under another App's newer run of the window's or the bot's name, the record keeps the App's own
 // displaced run 300 and another App's older run 350 among the name's other runs (State.Runs), and
 // neither run 300's completion nor run 350 changes the snapshot: run 300 keeps its mark, and run 350
-// is replaced by its App's run 400, which one more settlement says.
-func TestTheWindowsAndTheBotsArchivedRunsDoNotChangeSettlement(t *testing.T) {
+// is replaced by its App's run 400. One more settlement tells the window's result, which the bot's
+// never needs, and that run 350 is replaced.
+func TestTheWindowsAndTheBotsArchivedRunsKeepTheSnapshot(t *testing.T) {
 	const at = "2026-12-20T00:0"
 	for _, row := range []struct {
 		name, app string
 		option    Option
+		told      bool
 	}{
-		{checknames.MergeWindowCheck, windowApp, WithMergeWindowApp(windowApp)},
-		{checknames.MergeBotCheck, appsOther, WithMergeBotApp(appsOther)},
+		{checknames.MergeWindowCheck, windowApp, WithMergeWindowApp(windowApp), true},
+		{checknames.MergeBotCheck, appsOther, WithMergeBotApp(appsOther), false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			conn, cleanup := connectNATS(t)
@@ -216,9 +218,9 @@ func TestTheWindowsAndTheBotsArchivedRunsDoNotChangeSettlement(t *testing.T) {
 			fake.Advance(time.Second)
 			recordAll(t, s, own("completed", "success", at+"6:00Z"))
 			st, again := recordRunsStored(t, s)
-			if again <= revision || !st.SettledEmitted || st.Hash() != settled.Hash() ||
-				st.Generation != settled.Generation || st.LastEventAt != settled.LastEventAt || len(st.ChecksByApp[row.name]) != 0 {
-				t.Fatalf("the %s App's older completion should change only the archive: before %+v, after %+v", row.name, settled, st)
+			if again <= revision || st.Hash() != settled.Hash() || len(st.ChecksByApp[row.name]) != 0 ||
+				st.SettledEmitted == row.told || (st.Generation != settled.Generation) != row.told || (st.LastEventAt != settled.LastEventAt) != row.told {
+				t.Fatalf("the %s App's older completion asks for another settlement %t, want %t, and the same snapshot: before %+v, after %+v", row.name, !st.SettledEmitted, row.told, settled, st)
 			}
 			if got := st.Runs[row.name]; len(got) != 1 || got[0].CheckRunID != 300 || got[0].Status != "completed" {
 				t.Fatalf("archived %s runs = %+v, want run 300 completed", row.name, got)

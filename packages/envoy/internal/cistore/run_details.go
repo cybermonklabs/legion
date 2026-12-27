@@ -44,7 +44,7 @@ func runDetails(st State, runs []projectedRun) []CheckRunDetail {
 	details := make([]CheckRunDetail, 0, len(runs))
 	for _, run := range runs {
 		if run.CheckRunID == 0 {
-			if st.RunsWhole {
+			if st.holdsEveryRun() {
 				return nil
 			}
 			continue

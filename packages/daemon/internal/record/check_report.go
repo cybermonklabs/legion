@@ -16,9 +16,10 @@ type CheckRunReport struct {
 	// that run, unresolved.
 	Unknown bool             `json:"unknown,omitempty"`
 	Details []CheckRunDetail `json:"details,omitempty"`
-	// Hidden are the runs of the head that an unknown report keeps, unresolved, for the next readable one, those that only
-	// the settlement's check_runs_by_app names among them. They are no result: CurrentReport is nil beside them, and
-	// nothing shows or counts them.
+	// Hidden are, in a settlement's own report, the runs that its check_runs_by_app names. In an accepted report they are
+	// the runs of the head that an unknown one keeps, unresolved, for the next readable one; a readable one keeps in
+	// Details each that it does not account for. They are no result: CurrentReport is nil beside them, and nothing shows
+	// or counts them.
 	Hidden []CheckRunDetail `json:"hidden,omitempty"`
 	// Superseded are the ids the listener says its rules replaced. A run the daemon holds ends by one of them, or by a
 	// settlement that lists it, and by nothing else.

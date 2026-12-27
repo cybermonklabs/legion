@@ -225,12 +225,12 @@ func TestAnUnplacedRunCountsForNoLaterAttempt(t *testing.T) {
 		SuiteFacts:  map[string]SuiteFacts{"80001": {Attempts: []Attempt{{Number: 1, StartedAt: "2026-11-19T15:30:00Z"}, {Number: 2, StartedAt: "2026-11-19T16:00:00Z"}}}},
 		JobAttempts: map[checkRunID]int{200: 2},
 	}
-	gaps := suiteGaps(st, "")
+	gaps := suiteGaps(st)
 	if len(gaps) != 1 || gaps[0].suite != "80001" || gaps[0].reason != heldSuiteShort {
 		t.Fatalf("a suite of 2 runs with one placed in attempt 2 gave gaps %+v, want suite 80001 short of its runs", gaps)
 	}
 	st.JobAttempts[201] = 2
-	if gaps := suiteGaps(st, ""); len(gaps) != 0 {
+	if gaps := suiteGaps(st); len(gaps) != 0 {
 		t.Fatalf("with both runs placed in attempt 2 the suite gave gaps %+v, want none", gaps)
 	}
 }

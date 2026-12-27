@@ -21,13 +21,21 @@ type runView struct {
 	superseded []checkRunID
 }
 
+func (s State) holdsEveryRun() bool {
+	return s.RunsWhole && len(looseRuns(s)) == 0
+}
+
 func observed(st State, view runView) runView {
-	if st.RunsWhole {
+	if st.holdsEveryRun() {
 		return view
 	}
-	var runs []projectedRun
-	for _, run := range slices.Concat(distinctRuns(st), looseRuns(st)) {
-		runs = append(runs, projectedRun{Check: run, unresolved: true})
+	var listed []projectedRun
+	for _, run := range distinctRuns(st) {
+		listed = append(listed, projectedRun{Check: run})
+	}
+	runs := observedRuns(st, listed)
+	for i := range runs {
+		runs[i].unresolved = true
 	}
 	sortRuns(runs)
 	return runView{runs: runs}
@@ -103,31 +111,45 @@ func projectRuns(st State) runView {
 }
 
 func observedRuns(st State, runs []projectedRun) []projectedRun {
-	if st.RunsWhole {
+	loose := looseRuns(st)
+	if len(loose) == 0 {
 		return runs
 	}
-	runs = slices.Clip(runs)
-	for _, run := range looseRuns(st) {
+	runs = slices.DeleteFunc(slices.Clone(runs), func(run projectedRun) bool {
+		return slices.ContainsFunc(loose, func(newer Check) bool { return newer.CheckRunID == run.CheckRunID })
+	})
+	for _, run := range loose {
 		runs = append(runs, projectedRun{Check: run})
 	}
 	return runs
 }
 
 func looseRuns(st State) []Check {
-	held := map[checkRunID]bool{0: true}
-	for run := range st.eachRun() {
-		held[run.CheckRunID] = true
-	}
 	var loose []Check
 	for name := range st.names() {
 		for _, run := range rowRuns(st, name) {
-			if !held[run.CheckRunID] {
-				held[run.CheckRunID] = true
-				loose = append(loose, run)
+			held, listed := st.listed(name, run.CheckRunID)
+			if listed && !newerResult(run, held) || slices.ContainsFunc(loose, func(kept Check) bool { return kept.CheckRunID == run.CheckRunID }) {
+				continue
 			}
+			run.MergeWindow, run.MergeBot = held.MergeWindow, held.MergeBot
+			loose = append(loose, run.placedBy(held))
 		}
 	}
 	return loose
+}
+
+func (s State) listed(name string, id checkRunID) (held Check, found bool) {
+	for _, run := range slices.Concat([]Check{s.Checks[name]}, s.Runs[name]) {
+		if run.CheckRunID == id && (!found || newerResult(run, held)) {
+			held, found = run, true
+		}
+	}
+	return held, found
+}
+
+func newerResult(run, held Check) bool {
+	return (run.Status != held.Status || run.Conclusion != held.Conclusion) && observationMayReplace(run.ObservedAt, held.ObservedAt, run.Status, held.Status)
 }
 
 func (s State) names() iter.Seq[string] {
@@ -155,6 +177,11 @@ func rowRuns(st State, name string) []Check {
 	}
 	check := st.Checks[name]
 	for _, run := range [2]ConcludedRun{check.Concluded, check.BeforeCIOKEnd.ConcludedRun} {
+		for i := range runs {
+			if runs[i].CheckRunID == run.CheckRunID {
+				runs[i].URL = cmp.Or(runs[i].URL, run.URL)
+			}
+		}
 		if run.CheckRunID != 0 {
 			runs = append(runs, Check{Name: name, CheckRunID: run.CheckRunID, URL: run.URL, Status: "completed", Conclusion: run.Conclusion, ObservedAt: run.ObservedAt})
 		}

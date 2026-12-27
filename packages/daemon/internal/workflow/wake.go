@@ -206,7 +206,15 @@ func ciListed(pr record.PullRequest, statusesUnread bool) (checks, statuses stri
 		}
 		return 0
 	})
-	budget := wakeChecksBytes
+	kept := keptStatuses(pr, pr.CheckedHead)
+	budget := wakeChecksBytes - len(reportUnknown) - len(listedChecksLead) - len(fmt.Sprintf(listedLeftOut, len(names))) -
+		len(skippedClause(view.shown)) - len(listedStatusesEnd)
+	if len(kept) > 0 {
+		budget -= len(listedStatusesLead) + len(fmt.Sprintf(listedLeftOut, len(kept)))
+	}
+	if statusesUnread {
+		budget -= len(listedStatusesUnread)
+	}
 	fits := func(entry string) bool {
 		if len(entry)+len(", ") > budget {
 			budget = 0
@@ -244,7 +252,6 @@ func ciListed(pr record.PullRequest, statusesUnread bool) (checks, statuses stri
 		}
 		listedChecks = append(listedChecks, listed)
 	}
-	kept := keptStatuses(pr, pr.CheckedHead)
 	for _, status := range kept {
 		if budget == 0 {
 			break

@@ -53,7 +53,7 @@ func cachedOf(st State, revision uint64, verdictApp string) cachedRecord {
 		ready:            readyWithRuns(st, runs) && len(gaps) == 0,
 		waiting:          waitsWithRuns(st, runs) && st.Webhook,
 		stopped:          st.VerifyStopped != "" && st.VerifyStopped == hex.EncodeToString(snapshot[:]),
-		owesCensus:       st.Webhook && !st.RunsWhole && !st.Overflowed,
+		owesCensus:       st.Webhook && !st.holdsEveryRun() && !st.Overflowed,
 		owesCount:        st.Webhook && !st.SettledEmitted && !st.Overflowed && owesCount(st, verdictApp, gaps),
 		snapshot:         snapshot,
 	}

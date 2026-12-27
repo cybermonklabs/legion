@@ -770,7 +770,8 @@ func OpenWriter(conn *nats.Conn, js nats.JetStreamContext, logger *logging.Logge
 // (recordRuns), and reports whether that changed it: runs the record already holds, or ones its own
 // rules refuse as older, change nothing and are no news for a caller counting what a pass did.
 // Restoring only a dropped AppID writes the record and reports a change without re-arming the
-// head or changing its quiet period.
+// head or changing its quiet period, unless it changes which runs are current, unresolved or
+// replaced.
 // The runs land together or none of them does, so a write that fails never leaves the record
 // holding some of a head's finished runs without the rest.
 func (w *Writer) RecordRuns(ctx context.Context, observations []contracts.CIObservation) (bool, error) {
@@ -984,7 +985,7 @@ type Carriage struct {
 }
 
 // CarriesHead answers what the bucket's records of one head say (Carriage). A record carries the
-// head on by itself when its run census is whole (State.RunsWhole), a webhook has written it
+// head on by itself when its run census is whole (holdsEveryRun), a webhook has written it
 // (State.Webhook), and it holds a check run, whose head settles once its runs are terminal and,
 // while one is not, has the listener ask for a read of the head (read requests), or a suite that
 // holds it (suiteHolds), which has the listener ask for reads too. An overflowed record carries
@@ -1283,7 +1284,7 @@ func carries(st State) bool {
 	if st.Overflowed {
 		return true
 	}
-	if !st.RunsWhole || !st.Webhook {
+	if !st.holdsEveryRun() || !st.Webhook {
 		return false
 	}
 	if len(st.Checks) > 0 {
@@ -1950,8 +1951,7 @@ func (st *State) keepRun(key string, run Check) bool {
 func (st *State) keepLoose(name string) bool {
 	changed := false
 	for _, run := range rowRuns(*st, name) {
-		if run.CheckRunID != st.Checks[name].CheckRunID &&
-			!slices.ContainsFunc(st.Runs[name], func(held Check) bool { return held.CheckRunID == run.CheckRunID }) {
+		if held, listed := st.listed(name, run.CheckRunID); !listed || newerResult(run, held) {
 			changed = st.keepRun(name, run) || changed
 		}
 	}
@@ -2731,7 +2731,7 @@ func (s *Store) ClaimSettlement(key, expectedHash string, expectedGeneration uin
 // than on the cache. It answers whether this exact snapshot still holds the settlement right: the
 // claim of generation is on the record with the snapshot hash, as its holder last wrote it, the
 // record still hashes to it, no settlement of it has been marked, and the record is still ready to
-// settle (SettlementReady); and it answers the record it read, which is the record the settlement
+// settle (publishable); and it answers the record it read, which is the record the settlement
 // is built from, so what is published is what the check authorized, and a record that lost its run
 // census after the claim (State.RunsWhole) is reported as incomplete. Every publication needs that
 // readiness, one with no verify request too: an overflow writes the record as it stood, marked
@@ -2894,7 +2894,8 @@ func (s *Store) ReleaseClaim(key string, generation uint64, claimID string, clai
 // record without replacing its holder keeps its newer snapshot unsettled, but does not erase the
 // fact that the obsolete snapshot emitted. published is the record the settlement was built from,
 // whose Generation is the claim's. A verified claim establishes SettledHash.
-// A no-request publication preserves only an existing SettledHash equal to its claim's Hash.
+// A no-request publication preserves only an existing verified result of its claim's snapshot
+// (State.resettles).
 // Every other publication clears it. A merge-window run that arrived after the authorization
 // read moved no generation, so the mark re-arms the record to include that run in another
 // settlement. Only an already-verified snapshot can settle again without a verify request.
@@ -2915,7 +2916,7 @@ func (s *Store) MarkSettled(key string, published State) (bool, error) {
 			} else {
 				state.unverify()
 			}
-			if !sameMergeWindowRuns(*state, published) {
+			if state.mergeWindowResult() != published.mergeWindowResult() {
 				rearm(state)
 			}
 		}
@@ -2925,23 +2926,24 @@ func (s *Store) MarkSettled(key string, published State) (bool, error) {
 	return marked, err
 }
 
-func sameMergeWindowRuns(a, b State) bool {
-	for name, check := range a.Checks {
-		if check.MergeWindow && b.Checks[name] != check {
-			return false
+func (s State) mergeWindowResult() windowResult {
+	var newest windowResult
+	for run := range s.eachRun() {
+		if run.MergeWindow && run.CheckRunID >= newest.id {
+			newest = windowResult{id: run.CheckRunID, status: run.Status, conclusion: run.Conclusion}
 		}
 	}
-	for name, check := range b.Checks {
-		if check.MergeWindow && a.Checks[name] != check {
-			return false
-		}
-	}
-	return true
+	return newest
 }
 
-func (s *Store) markOverflowed(key string) error {
+type windowResult struct {
+	id                 checkRunID
+	status, conclusion string
+}
+
+func (s *Store) markOverflowed(key string, generation uint64) error {
 	_, _, err := s.casState(key, func(state *State) (bool, error) {
-		if state.Overflowed {
+		if state.Overflowed || state.Generation != generation {
 			return false, nil
 		}
 		state.Overflowed = true

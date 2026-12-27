@@ -420,6 +420,9 @@ func (o *reportOrder) run() (ran bool) {
 			continue
 		}
 		o.wantNothingLost("the record's report", SummaryOf(st), o.stored, o.doubt)
+		if loose := looseRuns(st); !o.doubt && len(loose) > 0 {
+			o.t.Errorf("%q: the record holds %+v outside its run list, want none that only this build wrote since its last listing", o.steps, loose)
+		}
 		if st.SettledEmitted && !o.doubt {
 			o.wantNothingLost("the settled record's last settlement", o.told[len(o.told)-1].sum, o.stored, false)
 		}

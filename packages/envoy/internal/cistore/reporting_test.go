@@ -1,7 +1,6 @@
 package cistore
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -12,7 +11,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -1709,19 +1707,179 @@ func TestASuiteCountedAtZeroSurvivesAnEarlierBuildsVerifyAnswer(t *testing.T) {
 	}
 }
 
-type hookedLeaderKV struct {
-	nats.KeyValue
-	kv     bus.KeyValue
-	before func(key string)
+func listedRuns(sum Summary) map[uint64]CheckRunDetail {
+	listed := map[uint64]CheckRunDetail{}
+	for _, run := range sum.CheckRunDetails {
+		listed[run.ID] = run
+	}
+	return listed
 }
 
-func (k hookedLeaderKV) NewestFromLeader(ctx context.Context, key string) (nats.KeyValueEntry, error) {
-	k.before(key)
-	return k.kv.NewestFromLeader(ctx, key)
+func TestAListAnEarlierBuildCalledWholeStillShowsTheResultItLacks(t *testing.T) {
+	h := head{recordRunsOwner, recordRunsRepo, recordRunsNumber, recordRunsSHA}
+	failed := appRun(h, "test", 101, "failure")
+	failed.AppID, failed.SuiteID = "57789", "501"
+	older := func(status, conclusion string) []contracts.CIObservation {
+		run := failed
+		run.Status, run.Conclusion, run.ObservedAt = status, conclusion, "2026-11-19T15:21:00Z"
+		return []contracts.CIObservation{run}
+	}
+	for _, tc := range []struct {
+		name   string
+		listed []contracts.CIObservation
+	}{
+		{"the list leaves the run out", nil},
+		{"the list holds an older pass of it", older("completed", "success")},
+		{"the list holds it still running", older("in_progress", "")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newMissedRig(t)
+			r.record(failed, passedAppRun(h))
+			rewriteAsEarlierBuild(t, r.store, func(*State) {})
+			awaitRowAtStored(t, r.store, h)
+			r.put(h, func(st *State) {
+				st.RunsWhole = true
+				for _, run := range tc.listed {
+					st.Runs = map[string][]Check{"test": {{Name: "test", CheckRunID: 101, AppID: run.AppID, SuiteID: run.SuiteID,
+						Status: run.Status, Conclusion: run.Conclusion, ObservedAt: run.ObservedAt}}}
+				}
+			})
+			r.record(appRun(h, "lint", 103, "success"))
+			if got := r.settle(h); got != 1 {
+				t.Fatalf("the head published %d settlements, want 1", got)
+			}
+			if sum := r.settled(); !reflect.DeepEqual(sum.RunCounts, &RunCounts{Unresolved: 3}) || listedRuns(sum)[101].Conclusion != "failure" {
+				t.Fatalf("the head settled as %+v with runs %+v, want it incomplete and failed run 101 listed", sum.RunCounts, sum.CheckRunDetails)
+			}
+			bound := getState(t, r.store, h.owner, h.repo, h.number, h.sha).LastEventAt + heldBound.Milliseconds()
+			awaitRowAtStored(t, r.store, h)
+			r.pass(bound)
+			if _, asked := readRequestOf(t, r.store, h); !asked {
+				t.Fatal("the head asked for no listing of its runs")
+			}
+			writer := &Writer{store: r.store}
+			carried := func() bool {
+				t.Helper()
+				carriage, err := writer.CarriesHead(h.owner, h.repo, h.number, h.sha)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return carriage.Carried
+			}
+			if carried() {
+				t.Fatal("the record carries its head by itself, so Dispatch would skip the listing that it asked for")
+			}
+			if !getState(t, r.store, h.owner, h.repo, h.number, h.sha).RunsWhole {
+				t.Fatal("the stored mark changed, which Dispatch reads to decide required checks")
+			}
+			if _, err := writer.RecordHeadRuns(t.Context(), contracts.CIHead{Owner: h.owner, Repo: h.repo, Number: h.number, SHA: h.sha},
+				HeadListing{Runs: append(tc.listed, passedAppRun(h), appRun(h, "lint", 103, "success"))}); err != nil {
+				t.Fatal(err)
+			}
+			awaitRowAtStored(t, r.store, h)
+			if got := r.settle(h); got != 2 {
+				t.Fatalf("after the listing the head published %d settlements in all, want 2", got)
+			}
+			if sum := r.settled(); !reflect.DeepEqual(sum.RunCounts, &RunCounts{Passed: 2, Failed: 1}) || listedRuns(sum)[101].Conclusion != "failure" || !carried() {
+				t.Fatalf("after the listing the head settled as %+v with runs %+v, want it complete with failed run 101", sum.RunCounts, sum.CheckRunDetails)
+			}
+		})
+	}
 }
 
-type unansweredLeaderKV struct{ nats.KeyValue }
+func TestAKeptRunKeepsItsLink(t *testing.T) {
+	r := newMissedRig(t)
+	h := head{recordRunsOwner, recordRunsRepo, recordRunsNumber, recordRunsSHA}
+	failed, skipped := appRun(h, "test", 101, "failure"), appRun(h, "test", 102, "skipped")
+	failed.AppID = "57789"
+	r.record(failed, skipped)
+	rewriteAsEarlierBuild(t, r.store, func(*State) {})
+	wantLink := func(when string) {
+		t.Helper()
+		awaitRowAtStored(t, r.store, h)
+		if run := listedRuns(SummaryOf(getState(t, r.store, h.owner, h.repo, h.number, h.sha)))[101]; run.URL != failed.URL || run.AppID != 57789 {
+			t.Fatalf("%s failed run 101 is listed as %+v, want its link %s and its App", when, run, failed.URL)
+		}
+	}
+	wantLink("after an earlier build's write")
+	if _, err := (&Writer{store: r.store}).RecordHeadRuns(t.Context(), contracts.CIHead{Owner: h.owner, Repo: h.repo, Number: h.number, SHA: h.sha},
+		HeadListing{Runs: []contracts.CIObservation{skipped}}); err != nil {
+		t.Fatal(err)
+	}
+	wantLink("after a listing without it")
+}
 
-func (unansweredLeaderKV) NewestFromLeader(context.Context, string) (nats.KeyValueEntry, error) {
-	return nil, errors.New("the leader did not answer")
+func TestALateResultOfTheMergeWindowsOwnRunSettlesOnceMore(t *testing.T) {
+	for _, higher := range []bool{false, true} {
+		t.Run(fmt.Sprintf("beside a higher run of another App %t", higher), func(t *testing.T) {
+			r, h := newMissedRig(t, WithMergeWindowApp("5341305")), missedHead(93)
+			window := func(id uint64, conclusion, ended string) contracts.CIObservation {
+				run := appRun(h, "merge-window", id, conclusion)
+				run.AppID, run.CompletedAt, run.ObservedAt = "5341305", ended, ended
+				return run
+			}
+			r.record(passedAppRun(h), window(300, "success", "2026-11-19T15:35:00Z"))
+			if higher {
+				r.record(appRun(h, "merge-window", 400, "success"))
+			}
+			if got := r.settle(h); got != 1 {
+				t.Fatalf("the head published %d settlements, want 1", got)
+			}
+			before := getState(t, r.store, h.owner, h.repo, h.number, h.sha).Hash()
+			failed := window(301, "failure", "2026-11-19T15:50:00Z")
+			r.record(failed)
+			if got := r.settle(h); got != 2 || listedRuns(r.settled())[301].Conclusion != "failure" {
+				t.Fatalf("after the window's run 301 failed the head published %d settlements in all, the last with runs %+v, want a second that lists it", got, r.settled().CheckRunDetails)
+			}
+			if after := getState(t, r.store, h.owner, h.repo, h.number, h.sha).Hash(); after != before {
+				t.Fatalf("the window's own run moved the snapshot from %s to %s", before, after)
+			}
+			r.record(failed)
+			if got := r.settle(h); got != 2 {
+				t.Fatalf("after the same run came again the head published %d settlements in all, want no third", got)
+			}
+		})
+	}
+}
+
+type refusingPublisher struct {
+	Publisher
+	refusing func()
+}
+
+func (p *refusingPublisher) Publish(env contracts.Envelope) error {
+	if p.refusing == nil {
+		return p.Publisher.Publish(env)
+	}
+	meanwhile := p.refusing
+	p.refusing = nil
+	meanwhile()
+	return fmt.Errorf("the settlement of %s: %w", env.Topic, bus.ErrRefused)
+}
+
+func TestARefusedSettlementStopsOnlyTheRecordItReported(t *testing.T) {
+	for _, changes := range []bool{false, true} {
+		t.Run(fmt.Sprintf("the record changes meanwhile %t", changes), func(t *testing.T) {
+			r, h := newMissedRig(t), missedHead(94)
+			r.record(passedAppRun(h))
+			awaitRowAtStored(t, r.store, h)
+			pub := &refusingPublisher{Publisher: r.pub, refusing: func() {
+				if changes {
+					r.record(appRun(h, "test", 103, "failure"))
+				}
+			}}
+			for range 4 {
+				r.fake.Advance(heldBound)
+				runSummaryTick(r.store, pub, heldDebounce, r.logger)
+				awaitRowAtStored(t, r.store, h)
+			}
+			st := getState(t, r.store, h.owner, h.repo, h.number, h.sha)
+			if st.Overflowed == changes || (r.pub.count() > 0) != changes {
+				t.Fatalf("after a refusal the record is stopped %t with %d settlements, want it stopped only where nothing changed", st.Overflowed, r.pub.count())
+			}
+			if changes && listedRuns(r.settled())[103].Conclusion != "failure" {
+				t.Fatalf("the changed record settled with runs %+v, want failed run 103", r.settled().CheckRunDetails)
+			}
+		})
+	}
 }

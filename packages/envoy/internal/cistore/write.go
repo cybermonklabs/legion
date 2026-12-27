@@ -165,33 +165,30 @@ type recordEvidence struct {
 	held     map[checkRunID]bool
 	replaced []checkRunID
 	observed string
+	window   windowResult
 }
 
 func (s *Store) evidenceOf(st State) recordEvidence {
 	view := projectRuns(st)
 	snapshot := st.snapshotOf(view.runs)
-	evidence := recordEvidence{hash: hex.EncodeToString(snapshot[:]), proven: len(membershipGaps(st, s.verdictApp)) == 0, held: map[checkRunID]bool{}}
+	evidence := recordEvidence{hash: hex.EncodeToString(snapshot[:]), proven: len(membershipGaps(st, s.verdictApp)) == 0, held: map[checkRunID]bool{}, window: st.mergeWindowResult()}
 	for run := range st.eachRun() {
 		evidence.held[run.CheckRunID] = true
 	}
-	if st.RunsWhole {
+	if st.holdsEveryRun() {
 		evidence.replaced = unmerged(st, view.superseded)
 	} else {
-		evidence.observed = digestOf(st, observed(st, view))
+		evidence.observed = digestOf(observed(st, view).runs)
 	}
 	return evidence
 }
 
-func digestOf(st State, view runView) string {
+func digestOf(runs []projectedRun) string {
 	h := sha256.New()
-	fmt.Fprintf(h, "whole %t\n", st.RunsWhole)
-	for _, run := range view.runs {
+	for _, run := range runs {
 		if !run.MergeWindow && !run.MergeBot {
-			fmt.Fprintf(h, "run %q %d %q %q %t\n", run.Name, run.CheckRunID, run.Status, run.Conclusion, run.unresolved)
+			fmt.Fprintf(h, "run %q %d %q %q\n", run.Name, run.CheckRunID, run.Status, run.Conclusion)
 		}
-	}
-	for _, id := range unmerged(st, view.superseded) {
-		fmt.Fprintf(h, "superseded %d\n", id)
 	}
 	return hex.EncodeToString(h.Sum(nil))
 }
@@ -212,6 +209,12 @@ func unmerged(st State, ids []checkRunID) []checkRunID {
 func (s *Store) rearmChangedReport(st *State, before recordEvidence) {
 	after := s.evidenceOf(*st)
 	changed := after.hash != before.hash
+	if after.window != before.window {
+		st.LastEventAt = s.clock.Now().UnixMilli()
+		if st.SettledEmitted {
+			rearm(st)
+		}
+	}
 	if !changed && after.proven == before.proven && after.observed == before.observed &&
 		!slices.ContainsFunc(after.replaced, func(id checkRunID) bool { return !before.held[id] }) {
 		return

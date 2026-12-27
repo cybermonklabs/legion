@@ -6,7 +6,9 @@ body: |-
   later recorded starts; copied partial-rerun jobs remain visible. Legacy
   name-level fields and required-check decisions keep their existing policy.
   A record whose run list an earlier writer left incomplete settles with each
-  surviving run unresolved and says the result is incomplete before any count.
+  surviving run unresolved and says the result is incomplete before any count, also
+  where that writer marked the list complete while it left out a run or a newer
+  result.
   Webhook-owned heads request a full listing through the held-head backoff,
   including after publication, and settle again once it restores the list, which
   keeps a run that the listing leaves out. Recovery keeps canonical hashes and
