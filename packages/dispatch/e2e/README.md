@@ -391,7 +391,10 @@ stack starts from a copy of one template cluster. When the run names its server
 in `DISPATCH_E2E_SERVER_BIN` and serves one build, the template first takes that
 server's `migrate` (`e2e/migrate-database.sh`), so a stack's server boots on a
 migrated database instead of migrating its own; a run with Dispatch B of another
-build, or an IAP pair, migrates at each server's boot as before. Either way the server runs with
+build, or an IAP pair, migrates at each server's boot as before. Where `DISPATCH_E2E_PG_TEMPLATE`
+names the archive of a prebuilt, migrated cluster (`:layout_postgres_template`), the template is that
+archive, so a run neither creates a cluster nor migrates one: the layout shards, `e2e_embedder` and
+`e2e_firefox_alone` start so. Either way the server runs with
 crash safety off (`fsync`, `full_page_writes`, `synchronous_commit`), so no
 commit waits for the disk: a database you name in `DATABASE_URL` keeps its
 own settings, and where its commits wait for a disk that stalls, a write a
@@ -1167,8 +1170,8 @@ runs before its own Playwright command. The stubbed layer is left out of a deplo
 it replays a recording
 against a build this checkout made, which says nothing about a deployed image, and because that
 command builds no `web/dist` for its server to serve. `webkit` and `firefox` select by tag as
-well, `@webkit` and `@firefox`: each tagged row exercises one engine behaviour the comment above
-the project in `e2e/playwright.config.ts` names, and a comment beside the tag names which.
+well, `@webkit` and `@firefox`, for one of the two reasons that the paragraph of `phoneTagged`
+gives.
 `webkit` covers where a caret lands beside a collaborator's cursor, and `firefox` covers text
 typed over what follows a block's last line break, which that engine's own editing mishandles.
 Both run `e2e/download-names.e2e.ts`, which reads how the engine names a download from the
@@ -1379,7 +1382,7 @@ fails on loopback by design.
 The `iphone`, `webkit` and `firefox` projects run only the rows tagged `@phone` (or the
 `@phone-only` in the paragraph of `phoneOnlyTagged`), `@webkit` and `@firefox`, written at the end of the test's title.
 Which tests take `@phone` is in `e2e/README.md`, "Projects"; an engine
-tag names a row for one of two reasons, and a comment above the row says which. Either the
+tag names a row for one of two reasons, and this paragraph names each row tagged for the second. Either the
 row exercises one engine behaviour the paragraphs of `webkit` and `firefox` list - the usual reason - or every measured failure of that row was in that engine, so the row is kept where its
 cause lives: a row green only on an engine its defect was never seen on proves nothing about
 that defect. Two rows carry a tag for the second reason today: `keyed-writes.e2e.ts`'s ask
@@ -1562,8 +1565,8 @@ delivery the outbox makes over a bus is in a file of its own that this project's
 
 `webkit`:
 WebKit runs the rows a WebKit decision can change, and nothing else: it selects by the
-`@webkit` tag, so each row it runs carries that tag and a comment naming the clause below it
-exercises. Every clause here names one engine behaviour and the rows that exercise it.
+`@webkit` tag, so each row it runs carries that tag.
+Every clause here names one engine behaviour and the rows that exercise it.
 Caret placement after a click in a cell: `markdown-table-width`'s edits row.
 Native textarea editing and undo: the tagged rows of `textarea-undo`, in which each box's own undo history (`web/src/features/conversation/textarea-history.ts`) answers this engine's keys and editing events, and the rows assert text and, where checked, caret or selection after edits and undo.
 They cover a typed run and what ends one, a pick, a list Tab over a selection, a quote, an attachment's reference, two boxes of one draft, a write of the whole draft, and a page that changes between two keys: a list, a refusal line, a reference, a read mark, a turn, or a read that folds, hides or moves a node.
@@ -1871,8 +1874,8 @@ in `webkit-iphone`'s `grep` (`e2e/playwright.config.ts`) would widen the project
 
 `firefox`:
 Firefox runs the rows a Firefox decision can change, and nothing else: it selects by the
-`@firefox` tag, so each row it runs carries that tag and a comment naming the clause below it
-exercises. Every clause here names one engine behaviour and the rows that exercise it.
+`@firefox` tag, so each row it runs carries that tag.
+Every clause here names one engine behaviour and the rows that exercise it.
 Caret placement after a click in a cell: `markdown-table-width`'s edits row.
 Native textarea editing and undo: the tagged rows of `textarea-undo`, in which each box's own undo history (`web/src/features/conversation/textarea-history.ts`) answers this engine's keys and editing events, and the rows assert text and, where checked, caret or selection after edits and undo.
 They cover a typed run and what ends one, a pick, a list Tab over a selection, a quote, an attachment's reference, two boxes of one draft, a write of the whole draft, and a page that changes between two keys: a list, a refusal line, a reference, a read mark, a turn, or a read that folds, hides or moves a node.
