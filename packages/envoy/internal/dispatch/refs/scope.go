@@ -49,7 +49,7 @@ func askDocuments(ask string) string {
 }
 
 func askSelectsOnlyItsSpec(ask, spec string) string {
-	return `(` + spec + `.id is not null and coalesce(` + askDocuments(ask) + `) is null)`
+	return `(coalesce(` + askDocuments(ask) + `) is null)`
 }
 
 func AskScopeColumn(ask, spec string) string {
