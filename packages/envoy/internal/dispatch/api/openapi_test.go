@@ -211,11 +211,18 @@ func TestARefusalStatusAlsoAnswersThePlainErrorBody(t *testing.T) {
 	for _, route := range (&server{deps: Deps{TestHooksEnabled: true}}).routes() {
 		paths := documents[route.Version]
 		name, method, pattern, shape := route.Method+" "+route.Pattern, route.Method, route.Pattern, route.Shape
-		for _, refusal := range shape.Refusals {
+		for _, refusal := range route.richRefusals(shape) {
 			status := fmt.Sprint(refusal.Status)
 			operation, _ := paths[pattern].(map[string]any)[strings.ToLower(method)].(map[string]any)
 			response, _ := operation["responses"].(map[string]any)[status].(map[string]any)
 			schema, _ := response["content"].(map[string]any)["application/json"].(map[string]any)["schema"].(map[string]any)
+			if _, plainOnly := refusal.Body.(errorBody); plainOnly {
+				if schema["$ref"] != plain && !slices.Contains(openAPIAnyOfRefs(schema), plain) {
+					t.Errorf("%s answers %s with %v, want %s", name, status, schema, plain)
+				}
+				checked++
+				continue
+			}
 			if _, isAnyOf := schema["anyOf"].([]any); !isAnyOf {
 				t.Errorf("%s answers %s with %v, want an anyOf that holds %s beside its rich refusal", name, status, schema, plain)
 				continue
@@ -687,4 +694,32 @@ func TestALaterRootRefersToWhatAnEarlierRootDeclared(t *testing.T) {
 			t.Errorf("the two roots reflected by one emitter declare %v, want what each declares alone: %v", both, apart)
 		}
 	})
+}
+
+func TestSignedRetroRatingOpenAPI(t *testing.T) {
+	t.Parallel()
+	_, legacy := readOpenAPI(t, apiV1)
+	for _, name := range []string{"Submission", "Receipt"} {
+		if _, exists := legacy.Components.Schemas[name]; exists {
+			t.Errorf("v1 unexpectedly advertises a signed report %s", name)
+		}
+	}
+	_, signed := readOpenAPI(t, apiV2)
+	for _, name := range []string{"Submission", "Receipt"} {
+		var schema struct {
+			Properties map[string]struct {
+				Type any `json:"type"`
+			} `json:"properties"`
+			Required []string `json:"required"`
+		}
+		if err := json.Unmarshal(signed.Components.Schemas[name], &schema); err != nil {
+			t.Fatalf("v2 %s: %v", name, err)
+		}
+		for field, kind := range map[string]string{"rating": "integer", "rating_reason": "string"} {
+			value := schema.Properties[field].Type
+			if !openAPITypeHolds(value, kind) || !openAPITypeHolds(value, "null") || slices.Contains(schema.Required, field) {
+				t.Errorf("v2 %s.%s type = %v, required = %v, want optional %s or null", name, field, value, schema.Required, kind)
+			}
+		}
+	}
 }

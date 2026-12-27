@@ -14,7 +14,7 @@ import {
   reviewArtifact,
   withOpenedAsk,
 } from "./api";
-import { controlRow } from "./filters";
+import { controlRow, openFilterPanel } from "./filters";
 import { typeFilterCount } from "./inbox-filter";
 import { decisionBlock } from "./inbox-reading-pane";
 import {
@@ -157,6 +157,15 @@ test("the Type filter groups comment, message and agent rows as Threads without 
     await page.goto("/?group=type");
     await expect(page.locator("[data-inbox-row]")).toHaveCount(6);
     await expectEachType(page, seeded, "the Inbox", true);
+
+    await openFilterPanel(page);
+    await page.getByRole("button", { name: "Filter by type" }).click();
+    await page
+      .getByRole("listbox", { name: "Type options" })
+      .getByRole("option", { name: /^Decision, / })
+      .click();
+    await expect(page.locator("[data-inbox-row]")).toHaveCount(1);
+    await expect(page.locator(`[data-inbox-row="${seeded.decision}"]`)).toBeVisible();
 
     for (const path of [
       "/replies",

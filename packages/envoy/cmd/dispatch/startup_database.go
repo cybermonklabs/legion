@@ -138,6 +138,7 @@ func (startup *startupState) openDatabase() {
 			{documentSearchReleasePass, "dispatch: fill document_search for the documents stored before this release"},
 			{sessionTitlesReleasePass, "dispatch: fill session_titles for the events stored before this release"},
 			{versionCountsReleasePass, "dispatch: fill artifact_version_counts for the artifacts stored before this release"},
+			{taskRunStartsReleasePass, "dispatch: fill task run starts for stored document versions"},
 			{issueSessionsReleasePass, "dispatch: fill issue_sessions for the events stored before this release"},
 		} {
 			if err := releasePasses[pass.index].run(ctx, releaseEnv); err != nil {

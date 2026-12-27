@@ -345,6 +345,18 @@ func TestAHeadingOfADecisionsDocumentIsNoDecisionAKeepActsOn(t *testing.T) {
 		}
 	}
 	refused("while the document stands")
+	readPath := "/api/v1/me/documents/" + decisions + "/read"
+	marked := dispatchRequest(t, handler, http.MethodPut, readPath, map[string]any{"version": 1}, "alice")
+	if marked.Code != http.StatusOK {
+		t.Fatalf("mark the same document read: status=%d body=%s", marked.Code, marked.Body.String())
+	}
+	read := dispatchRequest(t, handler, http.MethodGet, readPath, nil, "alice")
+	if read.Code != http.StatusOK {
+		t.Fatalf("read the same document's mark: status=%d body=%s", read.Code, read.Body.String())
+	}
+	if mark := decodeBody[model.DocumentRead](t, read); mark.ArtifactID != decisions || mark.Version == nil || *mark.Version != 1 {
+		t.Fatalf("the same document's saved read mark = %#v, want document %s version 1", mark, decisions)
+	}
 	bearer := sessionRequest(t, handler, http.MethodPost, keepPath(transport), map[string]any{"text_sha256": sum, "actor": sessionActor()})
 	if bearer.Code != http.StatusForbidden || !strings.Contains(bearer.Body.String(), apicode.OAuthScopeRequired.V1Name()) {
 		t.Fatalf("a bearer's Keep: status=%d body=%s, want 403 %s", bearer.Code, bearer.Body.String(), apicode.OAuthScopeRequired.V1Name())

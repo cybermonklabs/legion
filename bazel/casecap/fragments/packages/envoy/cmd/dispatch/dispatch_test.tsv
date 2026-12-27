@@ -92,6 +92,7 @@
 ["TestATestModelNamedWithAnEffortAsksForIt"]	120
 ["TestATypeMigrationAfterTheBackfillIsAdmittedAndLeavesTheFilesSchema"]	120
 ["TestAVerifiedSignInAfterAnOldBuildSignInResurrectsNoOldPrincipal"]	120
+["TestAVersionCountReceiptForAnotherBuildReleasesNoWait"]	120
 ["TestAWholeModelGroupParses"]	120
 ["TestAWritingMergeBotModeRefusesToStartWithoutTheAppKey"]	120
 ["TestAnAnthropicGroupCallsPlainHTTPOnlyInsideTheCluster"]	120

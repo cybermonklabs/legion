@@ -221,7 +221,7 @@ func TestARelayInTheFreshModeWritesItsLastFloorAgainOnceALostWritesConnectionIsB
 		}
 		orderedSubs = append(orderedSubs, sub)
 	}
-	if err := admin.FlushWithContext(ctx); err != nil {
+	if err := admin.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatal(err)
 	}
 	hold.Restore()
