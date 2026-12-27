@@ -40,9 +40,10 @@
 //   - a full stream under its discard-new rule (JetStream 10077 naming a limit) is ReasonStreamFull,
 //     a publish under an id the stream still has in process (JetStream 10158) ReasonInProcess, and
 //     any other answer of the stream ReasonStreamError;
-//   - a connection that is closed or draining before the publish goes out, or whose buffer for a
-//     reconnect is full, is ReasonUnavailable. While a connection reconnects, nats.go keeps the
-//     publish in that buffer and sends it later;
+//   - a connection that is closed, draining or lost before the publish goes out, or whose buffer for
+//     a reconnect is full, is ReasonUnavailable. A call made while the connection reconnects waits
+//     at its flush, and publishes once the connection is back within its wait. A publish that nats.go
+//     took as the connection dropped stays in that buffer, and can go out after the call has ended;
 //   - a connection lost while the publish waits for its acknowledgement, an acknowledgement that did
 //     not arrive within the wait, an answer that is not the stream's or names no sequence, and any
 //     other failure of the send are ReasonNoAcknowledgement, since the stream may hold the message.
@@ -184,8 +185,8 @@ const (
 
 // The reasons of an *Outage: the same publish may be stored once the outage ends.
 const (
-	// ReasonUnavailable is a connection that is closed or draining before the publish goes out, or
-	// whose buffer for a reconnect is full: the stream holds nothing of it.
+	// ReasonUnavailable is a connection that is closed, draining or lost before the publish goes
+	// out, or whose buffer for a reconnect is full: the stream holds nothing of it.
 	ReasonUnavailable Reason = "unavailable"
 	// ReasonStreamFull is a stream that holds one of its limits and discards new messages.
 	ReasonStreamFull Reason = "stream_full"
