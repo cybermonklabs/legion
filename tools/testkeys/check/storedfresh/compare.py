@@ -472,7 +472,10 @@ for index, commit in enumerate(COMMITS):
             # The scanner refuses a registration it cannot decide, and then every name under that
             # test is one neither side can settle from the source: such a key is unresolved. A key
             # under a test the scanner did decide is a name that no run reports.
-            unexpected = sorted(n for n in set(kept) | set(fresh) if n not in expected)
+            # A line without a key is none: the tool also prints a reason for each place of the
+            # source whose name in a run is not known (`?<package>/<file>:<line>/<name>`).
+            keyed = {n for got in (kept, fresh) for n, value in got.items() if HEX64.match(value)}
+            unexpected = sorted(keyed - expected)
             unresolved = [n for n in unexpected if any("/".join(n.split("/")[:i]) in refused_parents for i in range(1, n.count("/") + 1))]
             extra = [n for n in unexpected if n not in unresolved]
             for kind, names, examples in (("unresolved", unresolved, unresolved_examples), ("extra", extra, extra_examples)):
@@ -488,7 +491,7 @@ for index, commit in enumerate(COMMITS):
             if differ:
                 bad.append("%d key(s) differ: %s" % (len(differ), [(n, kept.get(n), fresh.get(n)) for n in differ[:3]]))
             else:
-                notes.append("%d keys equal" % len(kept))
+                notes.append("%d keys equal" % sum(bool(HEX64.match(value)) for value in kept.values()))
 
         # ------------------------------------------------ what each arm analysed, from the trace
         deps_of = lambda c: packages_of("%s/meta/%s.%s.%s.deps" % (W, c, slug(program), variant))

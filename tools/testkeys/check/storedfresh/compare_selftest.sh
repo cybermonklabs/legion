@@ -253,6 +253,11 @@ build "$W"
 for arm in kept fresh; do printf 'TestOne/ghost\t%s\n' "$(sum ghost)" >>"$W/results/$C2/$SLUG.plain.$arm.keys"; done
 expect "a name keyed that the scanner decides and no run reports is a finding" PASS "decides and no run reports: 1," "$W"
 
+# The tool names a place of the source whose name in a run is not known, with a reason and no key.
+build "$W"
+for arm in kept fresh; do printf '?fixture/a_test.go:9/x\tnot reusable: planted\n' >>"$W/results/$C2/$SLUG.plain.$arm.keys"; done
+expect "a place without a key is no keyed name" PASS "decides and no run reports: 0," "$W"
+
 # The expected tests of a variant are what its targets declare they run. These two worlds differ
 # in one thing, the target's own -test.run: a test the target runs and the reference did not must
 # fail the row, and a listed test the target's filter leaves out must not.
