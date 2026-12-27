@@ -473,7 +473,7 @@ func copyToGeneration(r *claimRig, generation uint64) error {
 		return err
 	}
 	from := r.lease().Generation
-	plan, err := rolelease.MoveCopy(rolelease.GenerationCopy{Body: rolelease.GenerationBody{Generation: generation, RecoveryID: rolelease.BootstrapRecoveryID, State: rolelease.GenerationMoving, From: &from}}, listing.LastSequence, listing, time.Now())
+	plan, err := rcMoveCopy(rolelease.GenerationCopy{Body: rolelease.GenerationBody{Generation: generation, RecoveryID: rolelease.BootstrapRecoveryID, State: rolelease.GenerationMoving, From: &from}}, listing.LastSequence, listing, time.Now())
 	if err != nil {
 		return err
 	}

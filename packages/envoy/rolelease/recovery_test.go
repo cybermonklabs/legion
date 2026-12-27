@@ -231,7 +231,7 @@ func (w *rcWorld) recover(ctx context.Context, lossy bool) error {
 	synctest.Sleep(time.Minute)
 	steps := realMove.with(func(s *moveSteps) {
 		s.copy = func(copy rolelease.GenerationCopy, movingAck uint64, listing rolelease.Listing, at time.Time) (rolelease.CopyPlan, error) {
-			plan, err := rolelease.MoveCopy(copy, movingAck, listing, at)
+			plan, err := rcMoveCopy(copy, movingAck, listing, at)
 			if err != nil {
 				return plan, err
 			}

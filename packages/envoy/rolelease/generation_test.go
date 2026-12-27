@@ -28,9 +28,13 @@ type moveSteps struct {
 	object     func(obj *leasetest.GenerationObject) rolelease.Object
 }
 
+func rcMoveCopy(copy rolelease.GenerationCopy, movingAck uint64, listing rolelease.Listing, at time.Time) (rolelease.CopyPlan, error) {
+	return rolelease.MoveCopy(copy, movingAck, listing, rolelease.RecoveryBasis{Generation: copy.Body.Generation, Lossy: true, Start: at})
+}
+
 var realMove = moveSteps{
 	raise:      rolelease.MoveRaise,
-	copy:       rolelease.MoveCopy,
+	copy:       rcMoveCopy,
 	serving:    rolelease.MoveServingStamp,
 	answer:     rolelease.DecideRightToAnswer,
 	keep:       rolelease.KeepServing,
@@ -467,7 +471,7 @@ func TestGenerationMoveHandlesLeaseVariants(t *testing.T) {
 	const from, to = 3, 4
 	abortsActive := realMove.with(func(s *moveSteps) {
 		s.copy = func(copy rolelease.GenerationCopy, movingAck uint64, listing rolelease.Listing, at time.Time) (rolelease.CopyPlan, error) {
-			plan, err := rolelease.MoveCopy(copy, movingAck, listing, at)
+			plan, err := rcMoveCopy(copy, movingAck, listing, at)
 			var kept []rolelease.Batch
 			for _, batch := range plan.Batches {
 				if lease, err := rolelease.DecodeLease(batch.Ops[0].Key, batch.Ops[0].Value); err == nil && lease.Active.PendingImport != nil {
@@ -1037,7 +1041,7 @@ func TestRoleLeaseGenerationOrdersRestoreAndEmptyRecreation(t *testing.T) {
 	})
 	copiesEarly := realMove.with(func(s *moveSteps) {
 		s.copy = func(copy rolelease.GenerationCopy, _ uint64, listing rolelease.Listing, at time.Time) (rolelease.CopyPlan, error) {
-			return rolelease.MoveCopy(copy, 0, listing, at)
+			return rcMoveCopy(copy, 0, listing, at)
 		}
 	})
 	sharedNonce := realMove.with(func(s *moveSteps) {
@@ -1411,7 +1415,7 @@ func TestRoleLeaseGenerationOrdersRestoreAndEmptyRecreation(t *testing.T) {
 			putValue(t, b, rolelease.ControlHeadKey(from, recRole), headValue, err)
 			opValue, err := rolelease.EncodeControlOperation(rolelease.ControlOperationKey(from, recRole, recIDHash), rolelease.ControlOperation{ID: recIDHash, Kind: rolelease.ControlOperationCaller, Executor: "conn-17"})
 			putValue(t, b, rolelease.ControlOperationKey(from, recRole, recIDHash), opValue, err)
-			forwardValue, err := rolelease.EncodeForwardRecord(rolelease.ForwardKey(from), rolelease.ForwardRecord{Generation: from, Barrier: recAt(-100 * time.Hour), Evidence: "deploy-record-7", Outstanding: 9})
+			forwardValue, err := rolelease.EncodeForwardRecord(rolelease.ForwardKey(from), rolelease.ForwardRecord{Generation: from, Barrier: time.Now().Add(-100 * time.Hour), Evidence: "deploy-record-7", Outstanding: 9})
 			putValue(t, b, rolelease.ForwardKey(from), forwardValue, err)
 			rebuiltValue, err := rolelease.EncodeRebuiltRecord(rolelease.RebuiltKey(from), rolelease.RebuiltRecord{CheckedAt: recAt(-time.Hour)})
 			putValue(t, b, rolelease.RebuiltKey(from), rebuiltValue, err)
@@ -1651,7 +1655,7 @@ func startFaults(onlyObjectGeneration moveSteps) []startFault {
 		})},
 		{"copy-or-delete-the-probe-key", realMove.with(func(s *moveSteps) {
 			s.copy = func(copy rolelease.GenerationCopy, movingAck uint64, listing rolelease.Listing, at time.Time) (rolelease.CopyPlan, error) {
-				plan, err := rolelease.MoveCopy(copy, movingAck, listing, at)
+				plan, err := rcMoveCopy(copy, movingAck, listing, at)
 				for _, entry := range listing.Entries {
 					if entry.Key == rolelease.ProbeKey {
 						plan.Batches = append(plan.Batches, rolelease.NewBatch(rolelease.LeaseBucket, []rolelease.WriteKind{rolelease.WriteGenerationCopy}, rolelease.DeleteOp(rolelease.ProbeKey, entry.Revision)))

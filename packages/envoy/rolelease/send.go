@@ -109,8 +109,9 @@ type SendAdmission struct {
 
 // DecideSendAdmission selects the path of a new send from its verified identity only: a delegation
 // by any caller but an outer listener, or a caller of no send kind, is rejected before admission;
-// a sending caller whose projects lack the message's project is refused forbidden_caller; a role
-// that a move holds is unavailable; confirmed no-lease authority takes the listener action; a
+// a role that a move holds is unavailable, whatever else would refuse the send; a sending caller
+// whose projects lack the message's project is refused forbidden_caller, and a delivery mode that is
+// neither ordinary nor connected_only forbidden_mode; confirmed no-lease authority takes the listener action; a
 // leased role on either adapter stores canonically with the answer that SelectCanonical gives, apart
 // from a daemon's or a connected_only send with no live holder, which is refused unclaimed,
 // holder_lapsed or session_stopped, and a send whose copy is too large, which is refused too_large.
@@ -123,13 +124,20 @@ func DecideSendAdmission(in SendAdmissionInput) (SendAdmission, error) {
 		return rejected(), nil
 	}
 	admission := SendAdmission{Caller: caller.sending(), Route: route}
-	if !slices.Contains(caller.Projects, in.Project) {
-		admission.Choice, admission.Answer = ChooseRefusal, &SelectedAnswer{Outcome: OutcomeRefused, Reason: ReasonForbiddenCaller}
+	refused := func(reason RefusalReason) (SendAdmission, error) {
+		admission.Choice, admission.Answer = ChooseRefusal, &SelectedAnswer{Outcome: OutcomeRefused, Reason: reason}
 		return admission, nil
 	}
-	switch in.Authority {
-	case AuthorityMoving:
+	switch {
+	case in.Authority == AuthorityMoving:
 		admission.Choice = ChooseUnavailable
+		return admission, nil
+	case !slices.Contains(caller.Projects, in.Project):
+		return refused(ReasonForbiddenCaller)
+	case in.Mode != ModeOrdinary && in.Mode != ModeConnectedOnly:
+		return refused(ReasonForbiddenMode)
+	}
+	switch in.Authority {
 	case AuthorityNoLease:
 		admission.Choice = ChooseAction
 	case AuthorityLease:

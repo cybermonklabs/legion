@@ -695,7 +695,7 @@ func realSweepCodec() sweepCodec {
 			return rolelease.DecideRelease(context.Background(), read, req, presence)
 		},
 		cut:     rolelease.DecideAdapterCut,
-		copy:    rolelease.MoveCopy,
+		copy:    rcMoveCopy,
 		receipt: rolelease.DecideReceipt,
 	}
 }

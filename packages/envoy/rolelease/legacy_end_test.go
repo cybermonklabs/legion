@@ -478,7 +478,7 @@ func nlWakesOnce(impl s3Impl) error {
 				}
 			} else {
 				record, read, _ := w.record(key)
-				batch, err := w.impl.settleBinding(key, read, *s3Bound(rolelease.BindingRepeat, 50), w.settlement(record, nil))
+				batch, err := w.impl.settleBinding(key, read, *s3OwnBinding(record, s3Bound(rolelease.BindingRepeat, 50)), w.settlement(record, nil))
 				if err != nil {
 					return err
 				}
@@ -570,6 +570,78 @@ func nlKeepsItsOutcome(impl s3Impl) error {
 	return s3Check(errs...)
 }
 
+func s3SettlesOnlyOnItsOwnEvidence(impl s3Impl) error {
+	return s3Bubble(impl, func(ctx context.Context, w *s3World) error {
+		key, other := s3Key(1), s3Key(2)
+		w.exec.always = rolelease.ExecutionNoResponders
+		for _, open := range []struct{ key, pub string }{{key, "pub-1"}, {other, "pub-2"}} {
+			if err := w.openAction(ctx, open.key, open.pub, rolelease.ActionForward, rolelease.CallerSession); err != nil {
+				return err
+			}
+		}
+		foreign, _, _ := w.record(other)
+		record, read, _ := w.record(key)
+		settlement := w.settlement(record, nil)
+		landed := s3Evidence(4, s3OwnDigest(foreign))
+		unread := s3Evidence(4, s3OwnDigest(record))
+		unread.SubjectOK = false
+		bound := *s3OwnBinding(foreign, s3Bound(rolelease.BindingForeignDuplicate, 4))
+		result := func(change func(c *rolelease.MailboxCopy)) error {
+			digest, err := rolelease.RecordDigest(record)
+			if err != nil {
+				return err
+			}
+			c := rolelease.MailboxCopy{StreamID: s3LaneStream, Sequence: 4, StoredAt: time.Now().UTC(), Subject: record.Action.Target, MsgID: record.Action.MessageID, Digest: digest}
+			change(&c)
+			_, err = w.impl.applyResult(key, read, rolelease.ExecutionResult{Outcome: rolelease.ExecutionStored, Copy: &c}, settlement)
+			return err
+		}
+		_, byCopy := w.impl.settleEvidence(key, read, landed, settlement)
+		_, bySubject := w.impl.settleEvidence(key, read, unread, settlement)
+		_, byBinding := w.impl.settleBinding(key, read, bound, settlement)
+		_, act := w.impl.decideAct(record, rolelease.ExecutionEvidence{Binding: &bound})
+		otherDigest, err := rolelease.RecordDigest(foreign)
+		return s3Check(err,
+			s3Expect(errors.Is(byCopy, rolelease.ErrCopyUnverified), "a settlement on another action's copy answers %v", byCopy),
+			s3Expect(errors.Is(bySubject, rolelease.ErrCopyUnverified), "a settlement on a copy of another subject answers %v", bySubject),
+			s3Expect(errors.Is(byBinding, rolelease.ErrRecordState), "a settlement from another action's binding answers %v", byBinding),
+			s3Expect(errors.Is(act, rolelease.ErrRecordState), "an act on another action's binding answers %v", act),
+			s3Expect(errors.Is(result(func(c *rolelease.MailboxCopy) { c.Digest = otherDigest }), rolelease.ErrCopyUnverified), "a stored result with another digest settles the action"),
+			s3Expect(errors.Is(result(func(c *rolelease.MailboxCopy) { c.MsgID = foreign.Action.MessageID }), rolelease.ErrCopyUnverified), "a stored result with another message id settles the action"),
+			s3Expect(errors.Is(result(func(c *rolelease.MailboxCopy) { c.Subject = "notifications.session.ses_other" }), rolelease.ErrCopyUnverified), "a stored result on another subject settles the action"),
+			result(func(*rolelease.MailboxCopy) {}))
+	})
+}
+
+func s3RecordsABoundRefusal(impl s3Impl) error {
+	return s3Bubble(impl, func(ctx context.Context, w *s3World) error {
+		key := s3Key(1)
+		w.exec.always = rolelease.ExecutionNoResponders
+		if err := w.openAction(ctx, key, "pub-1", rolelease.ActionForward, rolelease.CallerSession); err != nil {
+			return err
+		}
+		record, read, _ := w.record(key)
+		before := w.forwardRead(s3Gen).Record.Outstanding
+		act, err := w.impl.decideAct(record, rolelease.ExecutionEvidence{Holder: s3Observed(rolelease.HolderLive), TooLarge: true})
+		if err != nil {
+			return err
+		}
+		batch, err := w.impl.applyResult(key, read, rolelease.ExecutionResult{Outcome: rolelease.ExecutionBound, Binding: act.Binding}, w.settlement(record, nil))
+		if err != nil {
+			return err
+		}
+		if err := w.applyOptional(ctx, batch); err != nil {
+			return err
+		}
+		refused, _, _ := w.record(key)
+		answer, err := w.retry(ctx, key, s3Retry())
+		return s3Check(err,
+			s3Expect(refused.State == rolelease.SendRefused && refused.Copy == nil && refused.Answer.Reason == rolelease.ReasonTooLarge, "the bound refusal left the action %s with copy %+v and answer %+v", refused.State, refused.Copy, refused.Answer),
+			s3Expect(w.forwardRead(s3Gen).Record.Outstanding == before-1, "the refusal left %d open forwards of %d", w.forwardRead(s3Gen).Record.Outstanding, before),
+			s3Answer(answer, rolelease.RoleSendAnswer{Outcome: rolelease.OutcomeRefused, Reason: string(rolelease.ReasonTooLarge)}))
+	})
+}
+
 func nlRefusesTooLarge(impl s3Impl) error {
 	return s3Bubble(impl, func(ctx context.Context, w *s3World) error {
 		key := s3Key(1)
@@ -581,23 +653,23 @@ func nlRefusesTooLarge(impl s3Impl) error {
 		large := rolelease.ExecutionEvidence{Holder: s3Observed(rolelease.HolderLive), TooLarge: true}
 		stopped := rolelease.ExecutionEvidence{TooLarge: true}
 		landed := large
-		landed.Copies = []rolelease.EvidenceCopy{s3Evidence(4, recDigest)}
-		own, err := w.impl.decideAct(record, recDigest, landed)
+		landed.Copies = []rolelease.EvidenceCopy{s3Evidence(4, s3OwnDigest(record))}
+		own, err := w.impl.decideAct(record, landed)
 		if err != nil {
 			return err
 		}
-		unheld, err := w.impl.decideAct(record, recDigest, stopped)
+		unheld, err := w.impl.decideAct(record, stopped)
 		if err != nil {
 			return err
 		}
-		act, err := w.impl.decideAct(record, recDigest, large)
+		act, err := w.impl.decideAct(record, large)
 		if err != nil {
 			return err
 		}
 		if act.Step != rolelease.ActBind || act.Binding == nil || act.Binding.Answer == nil || act.Binding.Answer.Reason != rolelease.ReasonTooLarge {
 			return fmt.Errorf("an act too large to publish decides %+v, want a binding refused too_large", act)
 		}
-		bound, err := w.impl.decideAct(record, recDigest, rolelease.ExecutionEvidence{Holder: large.Holder, Binding: act.Binding})
+		bound, err := w.impl.decideAct(record, rolelease.ExecutionEvidence{Holder: large.Holder, Binding: act.Binding})
 		if err != nil {
 			return err
 		}
@@ -650,7 +722,7 @@ func TestALegacyActionFinishesWithNoLease(t *testing.T) {
 		return s3With(real, func(i *s3Impl) {
 			i.settleOwnCopy = func(key string, read rolelease.Entry, copy rolelease.StoredCopy, s rolelease.ActionSettlement) (*rolelease.Batch, error) {
 				change(key, copy, &s)
-				return rolelease.SettleOwnCopy(key, read, copy, s)
+				return s3SettleOwn(key, read, copy, s)
 			}
 		})
 	}
@@ -670,6 +742,8 @@ func TestALegacyActionFinishesWithNoLease(t *testing.T) {
 		{"wake", nlWakesOnce},
 		{"outcome", nlKeepsItsOutcome},
 		{"too-large", nlRefusesTooLarge},
+		{"another-actions-evidence", s3SettlesOnlyOnItsOwnEvidence},
+		{"bound-result", s3RecordsABoundRefusal},
 	}, []recFault[s3Impl]{
 		{"end-on-an-incomplete-read", "end", end(func(found *rolelease.ActionRead, _ *time.Time) { found.Complete = true })},
 		{"end-on-a-read-from-before-the-deadline", "end", end(func(found *rolelease.ActionRead, _ *time.Time) { found.CapturedAt = found.CapturedAt.Add(time.Hour) })},
@@ -691,6 +765,34 @@ func TestALegacyActionFinishesWithNoLease(t *testing.T) {
 					batch.Ops[0].Revision++
 				}
 				return batch, err
+			}
+		})},
+		{"settle-on-any-named-copy", "another-actions-evidence", s3With(real, func(i *s3Impl) {
+			i.settleEvidence = func(key string, read rolelease.Entry, c rolelease.EvidenceCopy, s rolelease.ActionSettlement) (*rolelease.Batch, error) {
+				return s3SettleOwn(key, read, c.Copy, s)
+			}
+		})},
+		{"settle-on-any-binding", "another-actions-evidence", s3With(real, func(i *s3Impl) {
+			i.settleBinding = func(key string, read rolelease.Entry, b rolelease.FenceBinding, s rolelease.ActionSettlement) (*rolelease.Batch, error) {
+				record, err := rolelease.DecodeAdmissionRecord(key, read.Value)
+				if err != nil {
+					return nil, err
+				}
+				b.Digest = s3OwnDigest(*record.Send)
+				return rolelease.SettleBinding(key, read, b, s)
+			}
+		})},
+		{"settle-on-any-stored-result", "another-actions-evidence", s3With(real, func(i *s3Impl) {
+			i.applyResult = func(key string, read rolelease.Entry, result rolelease.ExecutionResult, s rolelease.ActionSettlement) (*rolelease.Batch, error) {
+				return s3SettleOwn(key, read, rolelease.StoredCopy{StreamID: result.Copy.StreamID, Sequence: result.Copy.Sequence, StoredAt: result.Copy.StoredAt}, s)
+			}
+		})},
+		{"ignore-a-refused-result", "bound-result", s3With(real, func(i *s3Impl) {
+			i.applyResult = func(key string, read rolelease.Entry, result rolelease.ExecutionResult, s rolelease.ActionSettlement) (*rolelease.Batch, error) {
+				if result.Outcome != rolelease.ExecutionStored {
+					return nil, nil
+				}
+				return rolelease.ApplyExecutionResult(key, read, result, s)
 			}
 		})},
 		{"end-without-owing-the-notice", "end", s3With(real, func(i *s3Impl) {
@@ -759,14 +861,14 @@ func TestALegacyActionFinishesWithNoLease(t *testing.T) {
 		{"drop-the-selected-outcome", "outcome", settle(func(_ string, _ rolelease.StoredCopy, s *rolelease.ActionSettlement) { s.Selected = nil })},
 		{"read-a-selected-outcome-as-a-conversion", "outcome", s3With(real, func(i *s3Impl) {
 			i.settleOwnCopy = func(key string, read rolelease.Entry, copy rolelease.StoredCopy, s rolelease.ActionSettlement) (*rolelease.Batch, error) {
-				batch, err := rolelease.SettleOwnCopy(key, read, copy, s)
+				batch, err := s3SettleOwn(key, read, copy, s)
 				return converted(key, batch, err)
 			}
 		})},
 		{"publish-past-the-limit", "too-large", s3With(real, func(i *s3Impl) {
-			i.decideAct = func(record rolelease.SendRecord, digest string, ev rolelease.ExecutionEvidence) (rolelease.ActDecision, error) {
+			i.decideAct = func(record rolelease.SendRecord, ev rolelease.ExecutionEvidence) (rolelease.ActDecision, error) {
 				ev.TooLarge = false
-				return rolelease.DecideAct(record, digest, ev)
+				return rolelease.DecideAct(record, ev)
 			}
 		})},
 	})

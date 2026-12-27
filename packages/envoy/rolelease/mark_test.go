@@ -592,7 +592,7 @@ func mkHolderlessForms(mkSend) error {
 			return read.Answer, err
 		},
 		"a move's decision": func(a rolelease.SelectedAnswer) (*rolelease.SelectedAnswer, error) {
-			value, err := rolelease.EncodeMoveDecision(rolelease.MoveDecision{ActivationID: recActivation, Refused: &a})
+			value, err := rolelease.EncodeMoveDecision(rolelease.MoveDecision{ActivationID: recActivation, Digest: recDigest, Refused: &a})
 			if err != nil {
 				return nil, err
 			}

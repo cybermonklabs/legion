@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"time"
 )
 
 // The refusals of the move's steps. Each writes nothing; the move reads again or starts again.
@@ -298,12 +297,14 @@ type CopyPlan struct {
 // in the record's batch; and the import groups and the coverage record of each role whose lease it
 // carries. It carries no Activating value, no ctl key, no index key of the source and no other
 // settled or terminal SEND record. It writes fwd.<generation> with the count of the copied open
-// legacy-form forwards, never the source's stored count: an unswitched record takes at as its
-// barrier, and a switched one keeps its switch. A malformed source key or value refuses the whole
-// copy.
-func MoveCopy(copy GenerationCopy, movingAck uint64, listing Listing, at time.Time) (CopyPlan, error) {
+// legacy-form forwards, by RebuildForward's rule for basis, the recovery that the move serves. A
+// malformed source key or value refuses the whole copy.
+func MoveCopy(copy GenerationCopy, movingAck uint64, listing Listing, basis RecoveryBasis) (CopyPlan, error) {
 	if err := checkMoveCopy(copy); err != nil {
 		return CopyPlan{}, err
+	}
+	if basis.Generation != copy.Body.Generation {
+		return CopyPlan{}, fmt.Errorf("%w: the basis is of generation %d and the move goes to %d", ErrInvalidRequest, basis.Generation, copy.Body.Generation)
 	}
 	if listing.LastSequence < movingAck {
 		return CopyPlan{}, ErrReadBehind
@@ -424,22 +425,11 @@ func MoveCopy(copy GenerationCopy, movingAck uint64, listing Listing, at time.Ti
 		}
 	}
 	if forward != nil || outstanding > 0 {
-		key, err := FormatKey(KeyInfo{Kind: KindForward, Generation: to})
+		_, batch, err := RebuildForward(ForwardRebuild{Generation: to, Source: forward, Outstanding: outstanding, Lossy: basis.Lossy, RecoveryStart: basis.Start})
 		if err != nil {
 			return CopyPlan{}, err
 		}
-		next := ForwardRecord{Generation: to, Barrier: at, Outstanding: outstanding}
-		if forward != nil {
-			next.Evidence = forward.Evidence
-			if forward.Switched() {
-				next.Barrier, next.SwitchedAt = forward.Barrier, forward.SwitchedAt
-			}
-		}
-		value, err := EncodeForwardRecord(key, next)
-		if err != nil {
-			return CopyPlan{}, err
-		}
-		plan.create(CreateOp(key, value))
+		plan.create(batch.Ops...)
 	}
 	return plan.CopyPlan, nil
 }

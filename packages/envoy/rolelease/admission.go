@@ -1189,9 +1189,13 @@ func actionFromWire(c *recordCheck, w actionWire) *LegacyAction {
 // MoveDecision is the decision that a move records, with its import and bound to its activation
 // id, for one open legacy action: exactly one of a stored settlement on its named copy, a refusal,
 // case 4's canonical send decision with the delivery mode that the action recorded, whose first
-// application selects the answer on the new lease, the old-record end, or a CONTROL close.
+// application selects the answer on the new lease, the old-record end, or a CONTROL close. A SEND's
+// decision names its action by Digest, the action's publication digest. DuplicateAt is when the
+// move's scan verified another writer's copy of a forward's id, on a stored settlement alone.
 type MoveDecision struct {
 	ActivationID string
+	Digest       string
+	DuplicateAt  time.Time
 	Stored       *StoredCopy
 	Refused      *SelectedAnswer
 	Canonical    SendMode
@@ -1201,6 +1205,8 @@ type MoveDecision struct {
 
 type moveDecisionWire struct {
 	ActivationID *string     `json:"activation_id,omitzero"`
+	Digest       *string     `json:"digest,omitzero"`
+	DuplicateAt  *string     `json:"duplicate_at,omitzero"`
 	Stored       *copyWire   `json:"stored,omitzero"`
 	Refused      *answerWire `json:"refused,omitzero"`
 	Canonical    *string     `json:"canonical,omitzero"`
@@ -1211,7 +1217,10 @@ type moveDecisionWire struct {
 // EncodeMoveDecision encodes a move's decision. It refuses a decision that its strict decoder
 // would refuse for the decision's own activation id.
 func EncodeMoveDecision(decision MoveDecision) ([]byte, error) {
-	wire := moveDecisionWire{ActivationID: new(decision.ActivationID), Stored: copyToWire(decision.Stored), Refused: answerToWire(decision.Refused)}
+	wire := moveDecisionWire{ActivationID: new(decision.ActivationID), Digest: setText(decision.Digest), Stored: copyToWire(decision.Stored), Refused: answerToWire(decision.Refused)}
+	if !decision.DuplicateAt.IsZero() {
+		wire.DuplicateAt = new(formatFixedTime(decision.DuplicateAt))
+	}
 	if decision.Canonical != "" {
 		wire.Canonical = new(string(decision.Canonical))
 	}
@@ -1275,6 +1284,17 @@ func DecodeMoveDecision(activationID string, data []byte) (MoveDecision, error) 
 	}
 	if outcomes != 1 {
 		c.fail("the decision holds %d outcomes, not exactly one", outcomes)
+	}
+	if wire.Close == nil {
+		decision.Digest = c.hex("digest", wire.Digest, 64)
+	} else if wire.Digest != nil {
+		c.fail("member \"digest\" is set on a CONTROL close")
+	}
+	if wire.DuplicateAt != nil {
+		decision.DuplicateAt = c.time("duplicate_at", wire.DuplicateAt)
+		if decision.Stored == nil {
+			c.fail("member \"duplicate_at\" is set on a decision that settles on no copy")
+		}
 	}
 	if c.err != nil {
 		return MoveDecision{}, c.err

@@ -116,8 +116,12 @@ func DecideExecution(record SendRecord, c ExecutionContext) (*ExecutorAction, er
 	case c.Cause == CausePass && c.Now.Sub(record.CreatedAt) < c.StoreTimeout:
 		return nil, nil
 	}
+	digest, err := RecordDigest(record)
+	if err != nil {
+		return nil, err
+	}
 	a := record.Action
-	return &ExecutorAction{Target: a.Target, Envelope: []byte(a.Envelope), MsgID: actionMsgID(*a), Holder: a.Holder, Mode: a.Mode, Deadline: deadline}, nil
+	return &ExecutorAction{Target: a.Target, Envelope: []byte(a.Envelope), MsgID: actionMsgID(*a), Digest: digest, Holder: a.Holder, Mode: a.Mode, Deadline: deadline}, nil
 }
 
 func actionMsgID(a LegacyAction) string {
@@ -213,14 +217,12 @@ type ActDecision struct {
 // the observed holder, with no mode input: a connected_only or daemon send with no live holder
 // makes a refused binding, session_stopped, unclaimed or holder_lapsed, and so does a message too
 // large to publish, too_large; otherwise the act publishes.
-func DecideAct(record SendRecord, digest string, ev ExecutionEvidence) (ActDecision, error) {
-	if !openAction(record) {
-		return ActDecision{}, fmt.Errorf("%w: the record is no open legacy action", ErrRecordState)
+func DecideAct(record SendRecord, ev ExecutionEvidence) (ActDecision, error) {
+	digest, err := actionDigest(record, ev.Binding)
+	if err != nil {
+		return ActDecision{}, err
 	}
 	if b := ev.Binding; b != nil {
-		if b.Digest != digest {
-			return ActDecision{}, fmt.Errorf("%w: the binding names digest %s", ErrRecordState, b.Digest)
-		}
 		return ActDecision{Step: ActSettle, Binding: b}, nil
 	}
 	forward := record.Action.Kind == ActionForward
@@ -250,6 +252,22 @@ func DecideAct(record SendRecord, digest string, ev ExecutionEvidence) (ActDecis
 		return ActDecision{Step: ActBind, Binding: &binding}, nil
 	}
 	return ActDecision{Step: ActPublish}, nil
+}
+
+// actionDigest returns the publication digest of record, an open legacy action, and refuses a
+// binding that names another action.
+func actionDigest(record SendRecord, binding *FenceBinding) (string, error) {
+	if !openAction(record) {
+		return "", fmt.Errorf("%w: the record is no open legacy action", ErrRecordState)
+	}
+	digest, err := RecordDigest(record)
+	if err != nil {
+		return "", err
+	}
+	if binding != nil && binding.Digest != digest.String() {
+		return "", fmt.Errorf("%w: the binding names digest %s, and the action's is %s", ErrRecordState, binding.Digest, digest)
+	}
+	return digest.String(), nil
 }
 
 // actionCopies returns, of the copies met, the action's own, whose stamp is the action's publication
@@ -296,22 +314,37 @@ func (s ActionSettlement) stored(r *SendRecord, copy StoredCopy) error {
 }
 
 // SettleOwnCopy settles an open legacy action stored on its own copy, with its selected answer and,
-// for a keep, the wake-pending mark that RoleWake and ClearWake finish, in one write. A counted
+// for a keep, the wake-pending mark that RoleWake and ClearWake finish, in one write. The copy is
+// the action's own only where its stamp is the action's publication digest and, for a forward, its
+// subject and forward digest verify; any other refuses with ErrCopyUnverified. A counted
 // legacy-form forward settles in one batch with its forward decrement and the barrier advanced to a
 // verified duplicate observation. A record that is no longer open changes nothing (nil).
-func SettleOwnCopy(key string, read Entry, copy StoredCopy, s ActionSettlement) (*Batch, error) {
-	return settleAction(key, read, s, func(r *SendRecord) error { return s.stored(r, copy) })
+func SettleOwnCopy(key string, read Entry, copy EvidenceCopy, s ActionSettlement) (*Batch, error) {
+	return settleAction(key, read, s, func(r *SendRecord) error {
+		digest, err := actionDigest(*r, nil)
+		if err != nil {
+			return err
+		}
+		own, _ := actionCopies(*r.Action, digest, []EvidenceCopy{copy})
+		if own == nil {
+			return fmt.Errorf("%w: the copy at %d is not the action's own", ErrCopyUnverified, copy.Copy.Sequence)
+		}
+		return s.stored(r, *own)
+	})
 }
 
-// SettleBinding settles an open legacy action from its binding: a repeat or foreign_duplicate
-// binding stored on the named copy with its keep deadline, a refused binding refused with its
-// answer, by the same batch rules as SettleOwnCopy. A refusal takes no wake and no selected answer
-// of its own.
+// SettleBinding settles an open legacy action from its binding, which names the action's
+// publication digest: a repeat or foreign_duplicate binding stored on the named copy with its keep
+// deadline, a refused binding refused with its answer, by the same batch rules as SettleOwnCopy. A
+// refusal takes no wake and no selected answer of its own. A binding of another action refuses.
 func SettleBinding(key string, read Entry, binding FenceBinding, s ActionSettlement) (*Batch, error) {
 	if _, err := EncodeFenceBinding(binding); err != nil {
 		return nil, err
 	}
 	return settleAction(key, read, s, func(r *SendRecord) error {
+		if _, err := actionDigest(*r, &binding); err != nil {
+			return err
+		}
 		if binding.Kind == BindingRefused {
 			r.State, r.Answer = SendRefused, binding.Answer
 			return nil
@@ -320,14 +353,30 @@ func SettleBinding(key string, read Entry, binding FenceBinding, s ActionSettlem
 	})
 }
 
-// ApplyExecutionResult is what one execution's result does to its action: a stored result settles it
-// on its own copy; not sent, a refusal at the server, an uncaptured subject, no responders and a
-// write refused for its turn condition change nothing (nil).
+// ApplyExecutionResult is what one execution's result does to its action. A stored result settles
+// it on its own copy, which carries the action's target, message id and publication digest. A bound
+// result settles it from the binding that the execution met or wrote, so a refusal that the
+// execution selected, too_large among them, is recorded with its answer and no copy. Not sent, a
+// refusal at the server, an uncaptured subject, no responders and a write refused for its turn
+// condition change nothing (nil).
 func ApplyExecutionResult(key string, read Entry, result ExecutionResult, s ActionSettlement) (*Batch, error) {
-	if result.Outcome != ExecutionStored || result.Copy == nil {
-		return nil, nil
+	switch {
+	case result.Outcome == ExecutionBound && result.Binding != nil:
+		return SettleBinding(key, read, *result.Binding, s)
+	case result.Outcome == ExecutionStored && result.Copy != nil:
+		c := *result.Copy
+		return settleAction(key, read, s, func(r *SendRecord) error {
+			digest, err := actionDigest(*r, nil)
+			if err != nil {
+				return err
+			}
+			if c.Subject != r.Action.Target || c.MsgID != actionMsgID(*r.Action) || c.Digest.String() != digest {
+				return fmt.Errorf("%w: the copy at %d has another target, id or digest than the action", ErrCopyUnverified, c.Sequence)
+			}
+			return s.stored(r, StoredCopy{StreamID: c.StreamID, Sequence: c.Sequence, StoredAt: c.StoredAt})
+		})
 	}
-	return SettleOwnCopy(key, read, StoredCopy{StreamID: result.Copy.StreamID, Sequence: result.Copy.Sequence, StoredAt: result.Copy.StoredAt}, s)
+	return nil, nil
 }
 
 func settleAction(key string, read Entry, s ActionSettlement, settle func(*SendRecord) error) (*Batch, error) {
@@ -411,29 +460,18 @@ type MoveInput struct {
 }
 
 func checkMove(in MoveInput) error {
-	q := in.Activating.Quiesced
-	var missing string
 	switch {
 	case in.ActivationID != in.Activating.ActivationID:
-		missing = "the move's own activation id"
-	case in.Activating.Phase != PhaseQuiesced || q == nil:
-		missing = "a quiesced move"
-	case q.FenceAck.Sequence == 0:
-		missing = "the fence's acknowledgement"
+		return fmt.Errorf("%w: it lacks the move's own activation id", ErrMoveRefused)
+	case in.Activating.Phase != PhaseQuiesced:
+		return fmt.Errorf("%w: it lacks a quiesced move", ErrMoveRefused)
 	case !in.Scan.Complete:
-		missing = "the scan's complete coverage"
-	case q.ListenerDrain != nil:
-		return nil
-	case q.NoWriter == nil:
-		missing = "either kind of quiesced evidence"
-	case q.NoWriter.LegacyRoleRoute:
-		missing = "legacyRoleRoute false"
-	case !q.NoWriter.RoundsCertified:
-		missing = "a claim snapshot after both CONTROL-cutoff termination rounds"
-	default:
-		return nil
+		return fmt.Errorf("%w: it lacks the scan's complete coverage", ErrMoveRefused)
 	}
-	return fmt.Errorf("%w: it lacks %s", ErrMoveRefused, missing)
+	if err := checkQuiesced(in.Activating.Quiesced); err != nil {
+		return fmt.Errorf("%w: %w", ErrMoveRefused, err)
+	}
+	return nil
 }
 
 // MoveSendEvidence is the scan's evidence for one open SEND: its binding, and the copies the scan
@@ -450,30 +488,39 @@ type MoveSendEvidence struct {
 // recorded id with a verified subject and forward digest and another stamp or none, stored on that
 // copy with its keep deadline; (4) with the scan's capture before the action's deadline, the
 // canonical send decision for the delivery mode that the action recorded, whose first application
-// selects the answer; (5) the old-record end. It refuses without the move's evidence.
-func DecideMoveSend(in MoveInput, record SendRecord, digest string, ev MoveSendEvidence) (MoveDecision, error) {
+// selects the answer; (5) the old-record end. It refuses without the move's evidence, and refuses a
+// binding of another action. A forward that settles on another writer's copy records the scan's
+// capture time as its verified duplicate observation.
+func DecideMoveSend(in MoveInput, record SendRecord, ev MoveSendEvidence) (MoveDecision, error) {
 	if err := checkMove(in); err != nil {
 		return MoveDecision{}, err
 	}
-	if !openAction(record) {
-		return MoveDecision{}, fmt.Errorf("%w: the record is no open legacy action", ErrRecordState)
+	digest, err := actionDigest(record, ev.Binding)
+	if err != nil {
+		return MoveDecision{}, err
 	}
 	decided := func(d MoveDecision) (MoveDecision, error) {
-		d.ActivationID = in.ActivationID
+		d.ActivationID, d.Digest = in.ActivationID, digest
 		return d, nil
+	}
+	onOther := func(copy StoredCopy) (MoveDecision, error) {
+		d := MoveDecision{Stored: &copy}
+		if record.Action.Kind == ActionForward {
+			d.DuplicateAt = in.Scan.CapturedAt
+		}
+		return decided(d)
 	}
 	if b := ev.Binding; b != nil {
 		if b.Kind == BindingRefused {
 			return decided(MoveDecision{Refused: b.Answer})
 		}
-		bound := *b.Copy
-		return decided(MoveDecision{Stored: &bound})
+		return onOther(*b.Copy)
 	}
 	switch own, other := actionCopies(*record.Action, digest, ev.Copies); {
 	case own != nil:
 		return decided(MoveDecision{Stored: &StoredCopy{StreamID: own.StreamID, Sequence: own.Sequence, StoredAt: own.StoredAt}})
 	case other != nil:
-		return decided(MoveDecision{Stored: other})
+		return onOther(*other)
 	}
 	if in.Scan.CapturedAt.Before(LegacyActionDeadline(record.CreatedAt)) {
 		return decided(MoveDecision{Canonical: record.Action.Mode})
@@ -522,8 +569,9 @@ type MoveApply struct {
 // minute pass or a same-id retry. An open action takes the decision once, case 4's first application
 // selecting the answer for the delivery mode that the decision carries from the action and
 // converting a positive selection to a canonical accepting record with its selected answer and
-// holder; a counted legacy-form forward goes through its forward batch. A record that is no longer
-// open, converted or settled, changes nothing (nil).
+// holder; a counted legacy-form forward goes through its forward batch, which raises the barrier to
+// the decision's duplicate observation. A record that is no longer open, converted or settled,
+// changes nothing (nil), and a decision of another action refuses with ErrInvalidRequest.
 func ApplyMoveSend(key string, read Entry, apply MoveApply) (*Batch, error) {
 	record, err := readSend(key, read)
 	if err != nil {
@@ -531,6 +579,13 @@ func ApplyMoveSend(key string, read Entry, apply MoveApply) (*Batch, error) {
 	}
 	if !openAction(record) {
 		return nil, nil
+	}
+	digest, err := RecordDigest(record)
+	if err != nil {
+		return nil, err
+	}
+	if apply.Decision.Digest != digest.String() {
+		return nil, fmt.Errorf("%w: the decision is of the action %s, not of %s", ErrInvalidRequest, apply.Decision.Digest, digest)
 	}
 	next := record
 	switch d := apply.Decision; {
@@ -552,7 +607,11 @@ func ApplyMoveSend(key string, read Entry, apply MoveApply) (*Batch, error) {
 	default:
 		return nil, fmt.Errorf("%w: the decision holds no SEND outcome", ErrRecordState)
 	}
-	return terminalBatch(key, read.Revision, record, next, apply.Forward, nil)
+	var duplicateAt *time.Time
+	if at := apply.Decision.DuplicateAt; !at.IsZero() {
+		duplicateAt = &at
+	}
+	return terminalBatch(key, read.Revision, record, next, apply.Forward, duplicateAt)
 }
 
 // ApplyMoveControl applies a move's CONTROL close after the commit: the compare-and-set at the
