@@ -490,6 +490,8 @@ jobs:
           VERSION: ${{ steps.version.outputs.version }}
         run: |
           image=$(.github/scripts/repo-paths.sh worker_image)
+          omp_pin=$(<.omp-pin)
+          printf 'omp_version=%s\n' "${omp_pin##*@}" >> "$GITHUB_OUTPUT"
           printf 'name=%s\nlabel=%s\n' "$image" "${VERSION:-sha-${GITHUB_SHA::12}}" >> "$GITHUB_OUTPUT"
       - name: Read the contract rank
         id: contract_order
@@ -515,6 +517,7 @@ jobs:
           labels: |
             org.opencontainers.image.revision=${{ github.sha }}
             org.opencontainers.image.version=${{ steps.image.outputs.label }}
+            dev.legion.omp-version=${{ steps.image.outputs.omp_version }}
           build-args: |
             LEGION_REVISION=${{ github.sha }}
             LEGION_CONTRACT_ORDER=${{ steps.contract_order.outputs.stamp }}

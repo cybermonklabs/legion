@@ -607,6 +607,8 @@ func (s SpawnSpec) RoleProfile() string {
 	return LegacyRoleProfile
 }
 
+const RoleTypeVariable = "LEGION_ROLE_TYPE"
+
 type Variant struct {
 	Experiment       string
 	Name             string
