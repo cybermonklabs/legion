@@ -1189,8 +1189,8 @@ func TestTheAccessCaseMarksIgnoreOnlySessionAnswerCursorTimestamps(t *testing.T)
 		return seen[0].body
 	}
 	const (
-		first  = "42.1735689600000000"
-		second = "42.1735689600000001"
+		first  = "r1:42.1735689600000000"
+		second = "r1:42.1735689600000001"
 	)
 	response := func(cursor string) string { return `{"items":[],"total":0,"cursor": ` + strconv.Quote(cursor) + `}` }
 	for _, pair := range []struct {
@@ -1199,16 +1199,17 @@ func TestTheAccessCaseMarksIgnoreOnlySessionAnswerCursorTimestamps(t *testing.T)
 	}{
 		{"same_event_at_different_times", response(first), response(second), true},
 		{"same_event_with_different_unsettled_times", response(first + ".1735689599000000"), response(second + ".1735689599000001"), true},
-		{"different_event_IDs", response(first), response("43.1735689600000000"), false},
-		{"zero_created_at", response(first), response("42.0"), false},
-		{"missing_created_at", response("42.0"), response("42"), false},
+		{"different_event_IDs", response(first), response("r1:43.1735689600000000"), false},
+		{"zero_created_at", response(first), response("r1:42.0"), false},
+		{"missing_created_at", response("r1:42.0"), response("r1:42"), false},
 		{"missing_unsettled", response(first), response(first + ".1735689599000000"), false},
 		{"malformed_zero_unsettled", response(first), response(first + ".0"), false},
-		{"malformed_timestamp", response(first), response("42.01735689600000000"), false},
-		{"malformed_overflow", response(first), response("42.9223372036854775808"), false},
+		{"malformed_timestamp", response(first), response("r1:42.01735689600000000"), false},
+		{"malformed_overflow", response(first), response("r1:42.9223372036854775808"), false},
+		{"legacy_cursor", response("42.1735689600000000"), response("42.1735689600000001"), false},
 		{"missing_cursor", response(first), `{"items":[],"total":0}`, false},
 		{"empty_cursor", response(""), `{"items":[],"total":0}`, false},
-		{"duplicate_cursor", `{"cursor":"` + first + `","cursor":"42.0"}`, `{"cursor":"` + second + `","cursor":"42.0"}`, false},
+		{"duplicate_cursor", `{"cursor":"` + first + `","cursor":"r1:42.0"}`, `{"cursor":"` + second + `","cursor":"r1:42.0"}`, false},
 		{"nested_cursor", `{"cursor":"` + first + `","items":[{"cursor":"` + first + `"}]}`, `{"cursor":"` + first + `","items":[{"cursor":"` + second + `"}]}`, false},
 		{"cursor_shaped_text", `{"cursor":"` + first + `","items":[{"text":"cursor ` + first + `"}]}`, `{"cursor":"` + first + `","items":[{"text":"cursor ` + second + `"}]}`, false},
 	} {

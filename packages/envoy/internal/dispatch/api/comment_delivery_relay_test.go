@@ -544,8 +544,10 @@ func anOlderBuildsAttempts(t *testing.T, database *store.Store, commentID string
 
 // A person's Retry of a mention whose first attempt the relay has not sent opens the attempt that
 // is sent: of the pending intents of one mention that share a dedupe id the relay sends the
-// newest, the one the Retry added (D2's newest rule). The attempt the Retry overtook is settled
-// failed as superseded with its claim given back, and the recipient is handed one copy.
+// newest, the one the Retry added (D2's newest rule). The attempt the Retry overtook is the
+// comment's own, written with it; the relay settles it failed as superseded with its claim given
+// back, committing its comment.delivery receipt with that settle, and the recipient is handed one
+// copy.
 //
 // The relay's send of the comment before it is stalled at the listener, so the retried comment's
 // intents wait behind it on the recipient's key. The listener client's window is pastTheRun, so
@@ -589,6 +591,24 @@ func TestARetryWhileTheFirstAttemptIsQueuedLeavesTheRecipientOneCopy(t *testing.
 	}
 	if !unclaimedSettled(t, database, retried, "session:s1", 1) {
 		t.Fatal("the superseded attempt kept the claim its queued send held")
+	}
+	if receipts, row := commentDeliveryReceipts(t, database, retried, "session:s1", 1),
+		commentAttemptRow(t, database, retried, "session:s1", 1); receipts != row {
+		t.Fatalf("the comment.delivery receipts of the attempt the Retry overtook = %q, want the one receipt %q its settle appended",
+			receipts, row)
+	}
+	var oneCommit bool
+	if err := database.Pool.QueryRow(context.Background(), `
+		select r.created_at = i.settled_at
+		from events r
+		join delivery_intents i on i.post_kind = 'comment' and i.post_id::text = $1 and i.target = 'session:s1' and i.attempt = 1
+		where r.type = 'comment.delivery' and r.payload ->> 'comment_id' = $1
+		  and r.payload ->> 'target' = 'session:s1' and (r.payload ->> 'attempt')::int = 1
+	`, retried).Scan(&oneCommit); err != nil {
+		t.Fatalf("read the overtaken attempt's receipt beside its intent: %v", err)
+	}
+	if !oneCommit {
+		t.Fatal("the overtaken attempt's receipt was not committed with the settle that moved it out of pending")
 	}
 	if sent := state.sent(); len(sent) != 2 || sent[0].body != "first" || sent[1].body != "retried" {
 		t.Fatalf("sends = %#v, want the first comment's copy, stalled at the listener, and the Retry's one copy of the retried comment", sent)
