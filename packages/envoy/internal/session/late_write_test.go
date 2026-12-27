@@ -51,7 +51,7 @@ func (kv *lateSessionWrite) wrote(key string, write func() (uint64, error)) (uin
 // If this test fails because it is brittle, delete it.
 func TestALateSessionWriteIsRefusedOverADeleteMadeAfterItsRead(t *testing.T) {
 	t.Parallel()
-	client := givenUpClient(t)
+	client := setupNATS(t)
 	reg, err := OpenSessionRegistry(t.Context(), client.Conn, WithSessionReplicas(1), WithSessionTTL(0), WithSessionRequestWait(untilGiveUp(t)))
 	if err != nil {
 		t.Fatalf("open the session registry: %v", err)
@@ -101,13 +101,13 @@ func TestALateSessionWriteIsRefusedOverADeleteMadeAfterItsRead(t *testing.T) {
 	testwait.Until(t, "each goroutine that wrote "+sessionID+" to return", func() ([]uint64, bool) {
 		recorded()
 		live := slices.DeleteFunc(slices.Clone(workers), func(id uint64) bool { return !goroutinetest.Live(id) })
+		select {
+		case err := <-late.answers:
+			t.Fatalf("the abandoned write of %s, refused, wrote again (answered %v): it landed over the delete made after its read", sessionID, err)
+		default:
+		}
 		return live, len(live) == 0
 	})
-	select {
-	case err := <-late.answers:
-		t.Fatalf("the abandoned write of %s, refused, wrote again (answered %v): it landed over the delete made after its read", sessionID, err)
-	default:
-	}
 	if writes := late.writes.Load(); writes != 1 {
 		t.Fatalf("%d writes of %s reached the bucket by the time each goroutine that wrote it had returned, want the abandoned write alone", writes, sessionID)
 	}
@@ -141,12 +141,7 @@ func TestALateSessionWriteIsRefusedOverADeleteMadeAfterItsRead(t *testing.T) {
 // revision even though GetRevision finds no entry.
 func TestPutWithinReturnsItsOwnRevisionWhenALaterWriteOvertakesItsReturn(t *testing.T) {
 	t.Parallel()
-	client := setupNATS(t)
-	reg, err := OpenSessionRegistry(t.Context(), client.Conn, WithSessionReplicas(1), WithSessionTTL(0))
-	if err != nil {
-		t.Fatalf("open the session registry: %v", err)
-	}
-	t.Cleanup(reg.StopWatch)
+	reg := givenUpRegistry(t, setupNATS(t), WithSessionTTL(0))
 	if err := reg.WaitForCacheReady(testwait.Context(t)); err != nil {
 		t.Fatalf("wait for the session cache: %v", err)
 	}
