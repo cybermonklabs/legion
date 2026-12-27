@@ -66,7 +66,8 @@ yq -o=json '.' "$work/job" | jq -e --argjson selector "$BS_NODE_SELECTOR" '
   .spec.template.metadata.labels.project == "example" and
   .spec.template.metadata.labels["example.invalid/kind"] == "legion-browser-cover" and
   (.spec.template.spec | .nodeSelector == $selector and .runtimeClassName == "isolated" and
-    (.volumes[] | select(.name=="work").ephemeral.volumeClaimTemplate.spec.storageClassName == "null"))' >/dev/null
+    ([.volumes[] | select(.name == "work") | .ephemeral.volumeClaimTemplate.spec.storageClassName] == ["null"]))' \
+  >/dev/null || fail 'wrong placement or missing or duplicate work volume'
 mkdir -p "$work/plants" "$work/res/gocover/c/server"
 yq -r '.spec.template.spec.containers[0].env[] | select(.name == "BS_PLANTS") | .value' "$work/job" | base64 -d | tar xz -C "$work/plants"
 echo handler.go >"$work/res/gocover/c/server/both~row1.files"
