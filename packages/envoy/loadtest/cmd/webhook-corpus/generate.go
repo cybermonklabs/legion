@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
 	"crypto/sha256"
 	"encoding/binary"
@@ -8,17 +9,15 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"hash"
 	"io"
 	"io/fs"
 	"math/rand/v2"
 	"os"
 	"path/filepath"
-	"runtime"
 	"slices"
 	"strconv"
 	"strings"
-	"sync"
-	"sync/atomic"
 
 	"github.com/sjawhar/envoy/webhooksig"
 )
@@ -151,7 +150,6 @@ type deliveryLine struct {
 type generateConfig struct {
 	mixPath, out, payloads, slack, schemas string
 	seed                                   uint64
-	withoutLargeBodies                     bool
 }
 
 type refusal struct{ problems []string }
@@ -371,75 +369,47 @@ func writeCorpus(cfg generateConfig) (string, error) {
 		}
 	}
 
-	phasePayload := loaded[pairKey{"github", "check_run", "completed"}]
-	var sizes []int64
-	var phase manifestPhase
-	if !cfg.withoutLargeBodies {
-		sizes = slices.Clone(largeBodies)
-		for remaining := ciLaneBytes; remaining > 0; remaining -= ciLaneBody {
-			sizes = append(sizes, min(remaining, ciLaneBody))
-		}
-		phase = manifestPhase{
-			Minutes: ciLaneMinutes, BodyBytes: ciLaneBytes, ChunkBytes: ciLaneChunk,
-			Source: phasePayload.file, SourceSHA256: phasePayload.sha256,
-			PaddingField: padFields[phasePayload.key.Event],
-		}
-	}
-
-	written := make([]writtenDelivery, len(order)+len(sizes))
-	scratch := make(chan []byte, runtime.GOMAXPROCS(0))
-	for range cap(scratch) {
-		scratch <- nil
-	}
-	var writers sync.WaitGroup
-	var failed atomic.Bool
-	write := func(n int, p *payload, target int64, large *largeBody) {
-		padding := <-scratch
-		if failed.Load() {
-			scratch <- padding
-			return
-		}
-		body := p.body(target, rng, &padding)
-		var id string
-		if p.key.Route == "github" {
-			id = deliveryID(rng)
-		}
-		writers.Go(func() {
-			d := writeDelivery(cfg.out, n, p, body, id, large)
-			if d.err != nil {
-				failed.Store(true)
-			}
-			written[n-1] = d
-			scratch <- padding
-		})
-	}
-	for j, p := range order {
-		write(j+1, p, targets[j], nil)
-	}
-	var large []largeBody
-	for i, size := range sizes {
-		entry := largeBody{
-			Delivery: len(order) + i + 1, Event: phasePayload.key.Event, Bytes: size,
-			Phase: ciLanePhaseName, Template: i < len(largeBodies),
-		}
-		write(entry.Delivery, phasePayload, size, &entry)
-		large = append(large, entry)
-	}
-	writers.Wait()
-
 	w := &corpusWriter{dir: cfg.out}
-	var index bytes.Buffer
-	encoder := json.NewEncoder(&index)
-	for _, d := range written {
-		if d.err != nil {
-			return "", d.err
-		}
-		w.add(d.file)
-		if err := encoder.Encode(d.line); err != nil {
+	if err := w.openIndex(); err != nil {
+		return "", err
+	}
+	var padding []byte
+	for j, p := range order {
+		if err := w.delivery(j+1, p, p.body(targets[j], rng, &padding), nil, rng); err != nil {
 			return "", err
 		}
 	}
-	if err := w.file(deliveriesName, index.Bytes()); err != nil {
+	var large []largeBody
+	phasePayload := loaded[pairKey{"github", "check_run", "completed"}]
+	writeLarge := func(size int64, template bool) error {
+		n := len(order) + len(large) + 1
+		body := phasePayload.body(size, rng, &padding)
+		if int64(len(body)) != size {
+			return fmt.Errorf("%s: its payload is larger than %d bytes", phasePayload.key, size)
+		}
+		entry := largeBody{
+			Delivery: n, Event: phasePayload.key.Event, Bytes: size,
+			Phase: ciLanePhaseName, Template: template,
+		}
+		if err := w.delivery(n, phasePayload, body, &entry, rng); err != nil {
+			return err
+		}
+		large = append(large, entry)
+		return nil
+	}
+	for _, size := range largeBodies {
+		if err := writeLarge(size, true); err != nil {
+			return "", err
+		}
+	}
+	for remaining := ciLaneBytes; remaining > 0; {
+		size := min(remaining, ciLaneBody)
+		if err := writeLarge(size, false); err != nil {
+			return "", err
+		}
+		remaining -= size
+	}
+	if err := w.closeIndex(); err != nil {
 		return "", err
 	}
 
@@ -475,9 +445,13 @@ func writeCorpus(cfg generateConfig) (string, error) {
 		TestSecret:  testSecret,
 		Deliveries:  len(order),
 		LargeBodies: large,
-		CILanePhase: phase,
-		Payloads:    payloads,
-		Files:       w.files,
+		CILanePhase: manifestPhase{
+			Minutes: ciLaneMinutes, BodyBytes: ciLaneBytes, ChunkBytes: ciLaneChunk,
+			Source: phasePayload.file, SourceSHA256: phasePayload.sha256,
+			PaddingField: padFields[phasePayload.key.Event],
+		},
+		Payloads: payloads,
+		Files:    w.files,
 	}
 	b, err := json.MarshalIndent(m, "", "  ")
 	if err != nil {
@@ -492,45 +466,53 @@ func writeCorpus(cfg generateConfig) (string, error) {
 }
 
 type corpusWriter struct {
-	dir   string
-	files []manifestFile
-	bytes int64
+	dir       string
+	files     []manifestFile
+	bytes     int64
+	index     *os.File
+	indexBuf  *bufio.Writer
+	indexHash hash.Hash
+	indexSize int64
+	encoder   *json.Encoder
 }
 
 func (w *corpusWriter) file(rel string, b []byte) error {
-	f, err := writeFile(w.dir, rel, b)
-	if err != nil {
+	path := filepath.Join(w.dir, filepath.FromSlash(rel))
+	if err := os.WriteFile(path, b, 0o644); err != nil {
 		return err
 	}
-	w.add(f)
+	w.files = append(w.files, manifestFile{Path: rel, Bytes: int64(len(b)), SHA256: sha256Hex(b)})
+	w.bytes += int64(len(b))
 	return nil
 }
 
-func (w *corpusWriter) add(f manifestFile) {
-	w.files = append(w.files, f)
-	w.bytes += f.Bytes
-}
-
-func writeFile(dir, rel string, b []byte) (manifestFile, error) {
-	if err := os.WriteFile(filepath.Join(dir, filepath.FromSlash(rel)), b, 0o644); err != nil {
-		return manifestFile{}, err
-	}
-	return manifestFile{Path: rel, Bytes: int64(len(b)), SHA256: sha256Hex(b)}, nil
-}
-
-type writtenDelivery struct {
-	file manifestFile
-	line deliveryLine
-	err  error
-}
-
-func writeDelivery(dir string, n int, p *payload, body []byte, id string, large *largeBody) writtenDelivery {
-	if large != nil && int64(len(body)) != large.Bytes {
-		return writtenDelivery{err: fmt.Errorf("%s: its payload is larger than %d bytes", p.key, large.Bytes)}
-	}
-	file, err := writeFile(dir, fmt.Sprintf("bodies/%05d.json", n), body)
+func (w *corpusWriter) openIndex() error {
+	f, err := os.Create(filepath.Join(w.dir, deliveriesName))
 	if err != nil {
-		return writtenDelivery{err: err}
+		return err
+	}
+	w.index, w.indexHash = f, sha256.New()
+	w.indexBuf = bufio.NewWriter(io.MultiWriter(f, w.indexHash, (*counter)(&w.indexSize)))
+	w.encoder = json.NewEncoder(w.indexBuf)
+	return nil
+}
+
+func (w *corpusWriter) closeIndex() error {
+	if err := w.indexBuf.Flush(); err != nil {
+		return err
+	}
+	if err := w.index.Close(); err != nil {
+		return err
+	}
+	w.files = append(w.files, manifestFile{Path: deliveriesName, Bytes: w.indexSize, SHA256: hex.EncodeToString(w.indexHash.Sum(nil))})
+	w.bytes += w.indexSize
+	return nil
+}
+
+func (w *corpusWriter) delivery(n int, p *payload, body []byte, large *largeBody, rng *rand.Rand) error {
+	rel := fmt.Sprintf("bodies/%05d.json", n)
+	if err := w.file(rel, body); err != nil {
+		return err
 	}
 	var headers map[string]string
 	switch p.key.Route {
@@ -538,7 +520,7 @@ func writeDelivery(dir string, n int, p *payload, body []byte, id string, large 
 		headers = map[string]string{
 			"Content-Type":                           "application/json",
 			"User-Agent":                             userAgent,
-			"X-GitHub-Delivery":                      id,
+			"X-GitHub-Delivery":                      deliveryID(rng),
 			"X-GitHub-Event":                         p.key.Event,
 			"X-GitHub-Hook-ID":                       hookID,
 			"X-GitHub-Hook-Installation-Target-ID":   hookTargetID,
@@ -555,12 +537,12 @@ func writeDelivery(dir string, n int, p *payload, body []byte, id string, large 
 	}
 	line := deliveryLine{
 		Delivery: n, Route: p.key.Route, Event: p.key.Event, Action: p.key.Action, Large: large != nil,
-		Body: file.Path, Bytes: file.Bytes, Headers: headers,
+		Body: rel, Bytes: int64(len(body)), Headers: headers,
 	}
 	if large != nil {
 		line.Phase, line.Template = large.Phase, large.Template
 	}
-	return writtenDelivery{file: file, line: line}
+	return w.encoder.Encode(line)
 }
 
 func deliveryID(rng *rand.Rand) string {
@@ -570,4 +552,11 @@ func deliveryID(rng *rand.Rand) string {
 	b[6] = b[6]&0x0f | 0x40
 	b[8] = b[8]&0x3f | 0x80
 	return fmt.Sprintf("%x-%x-%x-%x-%x", b[0:4], b[4:6], b[6:8], b[8:10], b[10:16])
+}
+
+type counter int64
+
+func (c *counter) Write(b []byte) (int, error) {
+	*c += counter(len(b))
+	return len(b), nil
 }

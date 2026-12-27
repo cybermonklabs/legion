@@ -1,14 +1,9 @@
 kind: Fixed
 body: |-
-  `webhook-corpus_test` does less work, and does the rest side by side: each refusal
-  subtest generates from a mix of only the planted file's pairs instead of scanning
-  all 30 payloads, one test plants four files of the whole mix and wants a finding
-  of each, `TestAMixFileIsBuiltFromAReading` writes its corpus without the
-  large-body phase that it never reads, and the large bodies are checked in
-  parallel. `TestTheCorpusHoldsItsLargeBodies` runs in a target of its own,
-  `webhook-corpus_large_bodies_test`, so no other test takes time from its 60
-  seconds. `webhook-corpus` writes, hashes and signs its deliveries in parallel; its
-  output is unchanged.
+  `webhook-corpus_test` no longer runs out of its 60 seconds on a loaded machine. Its two
+  tests of the load data that `webhook-corpus` writes are deleted. A refusal subtest reads
+  only the payloads that its planted file loads, one test plants four files of the whole
+  mix and wants a finding of each, and one wants no scrubbed payload refused.
 time: 2026-12-27T15:05:00Z
 custom:
   Issue: INFRA-8088

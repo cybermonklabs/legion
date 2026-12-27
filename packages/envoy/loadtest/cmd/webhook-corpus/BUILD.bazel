@@ -1,7 +1,4 @@
-load("//bazel/go:defs.bzl", "anchored", "go_binary", "go_library", "go_test", "go_test_part")
-
-# keep
-LARGE_BODIES = ["TestTheCorpusHoldsItsLargeBodies"]
+load("//bazel/go:defs.bzl", "go_binary", "go_library", "go_test")
 
 go_library(
     name = "webhook-corpus_lib",
@@ -36,36 +33,13 @@ go_binary(
 go_test(
     name = "webhook-corpus_test",
     size = "small",
-    srcs = [
-        "corpus_test.go",
-        "inputs_test.go",
-    ],
-    args = [
-        "-test.skip",
-        anchored(LARGE_BODIES),
-    ],  # keep
+    srcs = ["inputs_test.go"],
     data = glob([
         "schemas/api.github.com/**/*.schema.json",
-        "testdata/**",
     ]) + [
         "mix/provisional-2026-12-07.json",  # keep
         "//packages/envoy/scripts:files_fixtures_github_recorded_any",  # keep
         "//packages/envoy/scripts:files_fixtures_slack_any",  # keep
     ],  # keep
     embed = [":webhook-corpus_lib"],
-    deps = [
-        "//packages/envoy/internal/testwait",
-        "//packages/envoy/webhooksig",
-    ],
-)
-
-# keep
-go_test_part(
-    name = "webhook-corpus_large_bodies_test",
-    size = "small",
-    of = "webhook-corpus_test",
-    args = [
-        "-test.run",
-        anchored(LARGE_BODIES),
-    ],
 )

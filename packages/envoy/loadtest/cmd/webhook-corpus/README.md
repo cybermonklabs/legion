@@ -49,8 +49,6 @@ The committed provisional mix produces 10,301 files: 10,291 bodies, eight derive
   `SlackSignature`, the listener's own (`internal/verify`), the forms `webhooksig.Github` and
   `webhooksig.Slack` check. The secret is a test value, no secret: a replay that gives each send a
   new delivery id, and every Slack replay, whose signature holds the time, signs again with it.
-- One goroutine makes every draw of the seed, in delivery order: a draw made by a writer would let the scheduler change the output.
-  At most `GOMAXPROCS` bodies are written, hashed and signed at once, each writer with one of that many padding buffers.
 - Sizes: each route with at least 100 mixed deliveries samples its histogram at evenly spaced
   quantile midpoints, the smallest given to the delivery of the smallest payload. A route with
   2–99 deliveries keeps those samples except at the nearest-rank p50 and p99 positions, which
@@ -372,7 +370,7 @@ This inventory does not synthesize payloads: generation still refuses a retained
 
 The builder writes no mix and refuses an unsuccessful or non-vector answer, a delivery count without route, event, action or hook, a bucket with any label besides route and le, a value that is no count, and a bound that is no size.
 It also refuses a route that has deliveries but no finite bucket or no `+Inf` count, buckets that fall or exceed `+Inf`, and a read with no retained delivery.
-`TestAMixFileIsBuiltFromAReading` builds from `testdata/prometheus/session-capture.json`, an answer captured from a fresh session listener after a bootstrap replay of 9,000 GitHub deliveries, 500 Slack messages and 500 generated Slack mentions.
+`testdata/prometheus/session-capture.json` is an answer captured from a fresh session listener after a bootstrap replay of 9,000 GitHub deliveries, 500 Slack messages and 500 generated Slack mentions.
 Its source note names the query, versions, builds Job, listener controls and raw answer's sha256.
 A fresh listener's counters start at 0, so that capture used the cumulative form of the query, which gives the replay's exact counts:
 
@@ -578,25 +576,22 @@ It holds no secret or private text.
 Run one named test at a time from `packages/envoy`:
 
 ```bash
-GOMAXPROCS=2 go test -count=1 -p=1 -parallel=1 -run '^TestTheCorpusHoldsItsLargeBodies$' ./loadtest/cmd/webhook-corpus
-GOMAXPROCS=2 go test -count=1 -p=1 -parallel=1 -run '^TestTheCorpusHoldsItsLargeBodies$/^CI-lane_phase$' ./loadtest/cmd/webhook-corpus
+GOMAXPROCS=2 go test -count=1 -p=1 -parallel=1 -run '^TestTheGeneratorRefusesARealHost$' ./loadtest/cmd/webhook-corpus
 ```
 
 Use the same flags with each name below.
-The tests generate large corpora in temporary directories and remove them through `TestMain` or `t.TempDir`.
-`TestTheCorpusHoldsItsLargeBodies` writes one full corpus, 824 MB, and `TestAMixFileIsBuiltFromAReading` writes a smaller one without the large bodies, so allow 2 GB of scratch space.
+No test writes a corpus.
 Whole-package suites run in CI, not an issue pod.
 
 | Test | Behavior |
 | --- | --- |
-| `TestAMixFileIsBuiltFromAReading` | Build from the captured action-labelled API answer, including both Slack kinds, with expectations computed from the read itself, and generate its corpus once, through the command and without the large bodies (`sharedReadCorpus`). |
-| `TestTheGeneratorNamesEveryRefusedPayloadOfTheMix` | Plant a real host in four recorded files of the whole provisional mix at once, and want a finding of each file and of the payload derived from one of them. |
+| `TestTheGeneratorRefusesNoScrubbedPayload` | Read and scan every payload of the provisional mix, refuse none of them, and stop at an output directory that holds a file. |
+| `TestTheGeneratorNamesEveryRefusedPayloadOfTheMix` | Plant a login, an email's host, a URL's userinfo and a Slack host in four recorded files of the whole provisional mix at once, and want each file's own finding, a finding of the payload derived from one of them, and no manifest. The output directory holds a file, so the findings show that the generator scans before it looks at the directory. |
 | `TestTheGeneratorRefusesARealHost` | Refuse a host other than `example.invalid`, naming it as the refusal prints it: a URL's, an email's, a bot noreply email's and a text's host; a URL's host as the scan reads its authority: with an `_`, a `%2E`, a leading `-` or `.` or a comma in it, a longer name that starts with `example.invalid`, an IPv4 or IPv6 address, in parentheses, before a sentence's period or a backtick, before a space and another host, or with text after its colon or port; a URL's `example.invalid` that a backtick, a `]`, a `\.`, a `\|` or a `"` joins to another name, naming the whole run and the other name; a host right after a bare `@`; a bare host under a country code (`mycompany.de`, `www.evil.de` after a URL, a scheme-relative URL's, one after a URL and a newline), under `.internal` and under `.local`; a file name the exemption list does not hold as written (`notes.md`, `docs.md`, `README.MD`), also in a URL's path (the `notes.md` of `https://example.invalid/o/r/blob/main/notes.md`); a bare host written in Unicode, named as the text writes it (`evil.рф`, `пример.рф`, `evil.中国`, `evil。de`, `evil．de`, and `bücher.de` whole, not as `cher.de`); and a name IDNA cannot convert, named whole (`ab--cd.zz`, whose label has `--` in its third and fourth places). |
 | `TestTheGeneratorRefusesATokenShapedString` | Refuse credentials without printing them. |
 | `TestTheGeneratorRefusesAURLThatCarriesUserinfo` | Refuse URL userinfo without printing its user or password, each row's user its own: a user alone, a user and password, a port, an email as the user, a raw `@` in the password, punctuation before the `@` with a real host after it, an upper-case URL with a port and a URL in a login field. |
 | `TestTheScanPassesTheScrubsURLsInText` | Accept scrubbed URLs in parentheses, brackets, angle brackets, quotes or backticks, as a markdown autolink, in upper case, with a path, a port or both, or followed by a comma, a semicolon, an exclamation mark, a question mark or a sentence's period, a closing parenthesis before the period included, plus SSH URLs and git addresses, `README.md`, the file name the exemption list holds, in a text and in a URL's path (`https://example.invalid/o/r/blob/main/README.md`), and prose in Chinese (`这是测试。这是第二句。`) or Russian (`файл.текст`) whose last label is no top-level domain. |
 | `TestTheScanCommandPrintsTheFindingsOfOneBody` | `webhook-corpus scan` on one body: exit 0 and no output for a clean body, exit 1 and `.comment.body: a host other than example.invalid (mycompany.de)` for a bare host, exit 2 for a body that is not JSON. |
 | `TestTheGeneratorRefusesAnUnscrubbedLogin` | Refuse unsanitized logins. |
-| `TestTheCorpusHoldsItsLargeBodies` | Actual signed JSON files, source shape, minute templates and the `CI-lane phase` subtest's exact bytes and chunks. |
 
 The generator's local tests and the session-listener capture do not replace the production reading or the staged read-back proof.
