@@ -1160,6 +1160,7 @@ To capture report lines for a varying-trial declaration, run the trial with `--n
 Outside Bazel, run them as a user that is not root, with the report's file and the commit named:
 `LASTSEQFAULT_REPORT=<file> LASTSEQFAULT_HEAD=<commit> packages/envoy/scripts/forced-order.sh -norace -timeout 60m -tests TestLastSeqFault ./internal/lastseqfault/ ./cmd/listener/`.
 Every row of `internal/bus` and `consumernames` runs on one copy, an R1 cluster and R3.
+Every forced-order cluster, these and the daemon intake rows' R1 and R3, keeps each member's store in `/dev/shm` (`testnats.StartClusterOnMemoryFilesystem`, `StartClusterConfigOnMemoryFilesystem`), not under `TEST_TMPDIR`: a Raft member syncs its term and vote to its store before each vote it asks for or grants, so on a disk every election waits on the node's disk, while a store in memory is still nats-server's file store.
 The `consumernames` row whose held candidate reads absent holds `vote.request` on each copy of the
 candidate's group but the candidate's, so the candidate answers its info with no leader, and it
 deletes the candidate only once its votes are released and it is led: no member answers a
