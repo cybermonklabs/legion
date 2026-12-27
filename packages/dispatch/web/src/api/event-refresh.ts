@@ -460,6 +460,7 @@ function appendCommentReads(targets: RefreshTarget[], event: DispatchEvent): voi
 function appendCommentConversations(targets: RefreshTarget[], event: DispatchEvent): void {
   const direct = payloadString(event, "direct_session_id");
   if (direct !== undefined) appendAgentConversation(targets, `session:${direct}`);
+  targets.push(conversationsHolding(payloadString(event, "id"), payloadString(event, "reply_to")));
   if (event.type === "comment.withdrawn") {
     appendWithdrawalConversations(targets, event.payload.session_id, event.payload.comment_id);
   }
@@ -659,6 +660,18 @@ function appendAgentConversation(targets: RefreshTarget[], target: string | unde
   }
 }
 
+function conversationsHolding(...posts: readonly (string | undefined)[]): RefreshTarget {
+  return {
+    queryKey: ["agents"],
+    when: (data, { queryKey }) =>
+      queryKey.length === 3 &&
+      queryKey[2] === "comments" &&
+      rowsOf<AgentCommentRow>(data).some((row) =>
+        [row, ...(row.replies ?? [])].some((post) => posts.includes(post.id))
+      ),
+  };
+}
+
 function appendWithdrawalConversations(
   targets: RefreshTarget[],
   sessionId: string,
@@ -666,34 +679,7 @@ function appendWithdrawalConversations(
 ): void {
   targets.push(
     { exact: true, queryKey: agentCommentsQuery(sessionId).queryKey },
-    {
-      queryKey: ["agents"],
-      when: (data, { queryKey }) => {
-        const session = queryKey[1];
-        if (
-          queryKey.length !== 3 ||
-          queryKey[2] !== "comments" ||
-          typeof session !== "string" ||
-          session === sessionId ||
-          !Array.isArray(data)
-        ) {
-          return false;
-        }
-        const rows = data as readonly AgentCommentRow[];
-        for (let index = 0; index < rows.length; index += 1) {
-          const row = rows[index];
-          if (row === undefined) continue;
-          if (row.id === postId) return true;
-          const { replies } = row;
-          if (replies == null) continue;
-          for (let replyIndex = 0; replyIndex < replies.length; replyIndex += 1) {
-            const reply = replies[replyIndex];
-            if (reply !== undefined && reply.id === postId) return true;
-          }
-        }
-        return false;
-      },
-    }
+    conversationsHolding(postId)
   );
 }
 
