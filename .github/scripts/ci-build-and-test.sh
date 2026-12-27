@@ -16,8 +16,8 @@ ci_bazel_prepare() {
 ci_bazel_run() {
   local command=$1 status=0 deadline=false remaining=$((ci_bazel_deadline - SECONDS))
   local signals=$state/deadline-signals
+  printf '%s\n' "$command" > "$state/command" || return
   if (( remaining > 0 )); then
-    printf '%s\n' "$command" > "$state/command" || return
     # shellcheck disable=SC2016 # the child shell expands its own arguments
     timeout --verbose --kill-after=5s "${remaining}s" \
       bash -c 'exec "$0" "$@" 2>&3 3>&-' "$ci_bazel_binary" "$@" 3>&2 2> "$signals" || status=$?
