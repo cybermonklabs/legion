@@ -28,9 +28,14 @@ go_library(
         "records_generated.go",
         "role_chain.go",
         "role_chain_generated.go",
+        "role_rules.go",
+        "role_service.go",
+        "role_service_generated.go",
         "sizes.go",
         "subjects.go",
         "subjects_generated.go",
+        "token_generated.go",
+        "tokenanswer.go",
         "transfer.go",
     ],
     importpath = "github.com/sjawhar/envoy/listenerwire/native",
@@ -57,9 +62,13 @@ go_test(
         "presence_vectors_test.go",
         "receipts_vectors_test.go",
         "role_chain_vectors_test.go",
+        "role_pass_test.go",
+        "role_rules_test.go",
+        "role_service_vectors_test.go",
         "sizes_test.go",
         "sourced_head_test.go",
         "subjects_vectors_test.go",
+        "token_answer_vectors_test.go",
         "transfer_roundtrip_test.go",
         "transfer_vectors_test.go",
     ],
@@ -80,8 +89,12 @@ go_test(
         "//packages/contracts:fixtures/envoy-native/receipts.json",  # keep
         "//packages/contracts:fixtures/envoy-native/role-catchup.json",  # keep
         "//packages/contracts:fixtures/envoy-native/role-chain.json",  # keep
+        "//packages/contracts:fixtures/envoy-native/role-service.json",  # keep
         "//packages/contracts:fixtures/envoy-native/subjects.json",  # keep
+        "//packages/contracts:fixtures/envoy-native/token-answer.json",  # keep
         "//packages/contracts:fixtures/envoy-native/transfer.json",  # keep
+        "//packages/envoy:docker/Dockerfile",  # keep
+        "//packages/envoy:image_targets.bzl",  # keep
     ],
     deps = [
         ":native",
@@ -112,7 +125,9 @@ filegroup(
         "marks_generated.go",
         "records_generated.go",
         "role_chain_generated.go",
+        "role_service_generated.go",
         "subjects_generated.go",
+        "token_generated.go",
     ],
     visibility = ["//packages/contracts:__pkg__"],
 )
