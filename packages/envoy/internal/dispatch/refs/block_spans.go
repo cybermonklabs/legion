@@ -1,6 +1,7 @@
 package refs
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"fmt"
@@ -36,13 +37,17 @@ type BlockSpan struct {
 // in the version say, is held too: any occurrence gives the same text. ids are the version's block
 // ids, each once.
 //
-// A holder longer than holderPrefixBytes is searched past that prefix through a suffix array of
-// its text, and its rune offsets are counted from marks along it (holder), so a list of 2,000
-// items, each held in the list's text, costs about as much as the list is long rather than its
-// length for each item. Past the first scanHolders holders, a row is looked up in a suffix array
-// of every text of the version (versionTexts), so a version of many holders, a document of 2,000
-// paragraphs of its own, costs about as much as its texts are long rather than their number for
-// each row. The answer is the rule's as above, strings.Index's and utf8.RuneCountInString's.
+// A save runs it while it holds the document's lock, and a valid document can repeat most of its
+// text a hundred times over, one nested quote inside the next. So it indexes the text of the
+// holders alone, which are separate pieces of the document and together never longer than it, and
+// a text equal to an earlier row's takes that row's answer.
+//
+// The first scanHolders holders are searched one by one. strings.Index reads a holder byte by byte
+// for a text longer than about quicklyScannedBytes, so the first such text that a holder lacks
+// builds the holder's suffix array, and each later one asks that array first. The holders after
+// them are joined into segments, with a byte between two that no UTF-8 text holds. A segment takes
+// holders until it has segmentBytes, and only then gets its suffix array, so each holder is
+// indexed once, and the last segment is short enough to read for each text.
 func HoldTexts(ids []string, texts []*string) []BlockSpan {
 	order := make([]int, 0, len(texts))
 	for row, text := range texts {
@@ -53,30 +58,25 @@ func HoldTexts(ids []string, texts []*string) []BlockSpan {
 	slices.SortFunc(order, func(a, b int) int { return HoldOrder(ids[a], *texts[a], ids[b], *texts[b]) })
 	spans := make([]BlockSpan, len(texts))
 	holders := make([]holder, 0, len(order))
-	holderAt := make([]int, len(order))
-	var version *versionTexts
-	for rank, row := range order {
+	var later []holderSegment
+	places := make(map[string]textPlace, len(order))
+	for _, row := range order {
 		text := *texts[row]
-		in, at := -1, -1
-		for index := range holders[:min(len(holders), scanHolders)] {
-			if at = holders[index].index(text); at >= 0 {
-				in = index
-				break
-			}
+		place, known := places[text]
+		if !known {
+			place = firstPlace(holders, later, &searchedText{text: text})
 		}
-		if in < 0 && len(holders) > scanHolders {
-			if version == nil {
-				version = newVersionTexts(texts, order)
+		if place.holder < 0 {
+			places[text] = textPlace{holder: len(holders)}
+			if len(holders) >= scanHolders {
+				later = addToSegments(later, len(holders), text)
 			}
-			in, at = version.first(text, rank, holderAt)
-		}
-		if in < 0 {
-			holderAt[rank] = len(holders)
 			holders = append(holders, holder{row: row, text: text})
 			continue
 		}
-		holderAt[rank] = -1
-		spans[row] = BlockSpan{HeldIn: ids[holders[in].row], Start: holders[in].runesBefore(at), Length: utf8.RuneCountInString(text)}
+		places[text] = place
+		in := &holders[place.holder]
+		spans[row] = BlockSpan{HeldIn: ids[in.row], Start: in.runesBefore(place.at), Length: utf8.RuneCountInString(text)}
 	}
 	return spans
 }
@@ -93,43 +93,76 @@ func HoldOrder(aID, aText, bID, bText string) int {
 }
 
 const (
-	holderPrefixBytes = 4096
-	runeMarkBytes     = 1024
-	scanHolders       = 8
+	holderPrefixBytes   = 4096
+	quicklyScannedBytes = 64
+	runeMarkBytes       = 1024
+	scanHolders         = 8
+	segmentBytes        = 64 << 10
+	betweenHolders      = 0xff
 )
 
-type versionTexts struct {
-	array  *suffixarray.Index
-	starts []int
+type textPlace struct {
+	holder, at int
 }
 
-func newVersionTexts(texts []*string, order []int) *versionTexts {
-	total := 0
-	for _, row := range order {
-		total += len(*texts[row])
-	}
-	all := make([]byte, 0, total)
-	starts := make([]int, len(order)+1)
-	for rank, row := range order {
-		starts[rank] = len(all)
-		all = append(all, *texts[row]...)
-	}
-	starts[len(order)] = len(all)
-	return &versionTexts{array: suffixarray.New(all), starts: starts}
+type searchedText struct {
+	text   string
+	copied []byte
 }
 
-func (v *versionTexts) first(text string, rank int, holderAt []int) (int, int) {
-	in, at := -1, -1
-	for _, offset := range v.array.Lookup([]byte(text), -1) {
-		owner := sort.Search(len(v.starts)-1, func(index int) bool { return v.starts[index+1] > offset })
-		if owner >= rank || holderAt[owner] < 0 || offset+len(text) > v.starts[owner+1] {
-			continue
-		}
-		if index, inside := holderAt[owner], offset-v.starts[owner]; in < 0 || index < in || index == in && inside < at {
-			in, at = index, inside
+func (s *searchedText) bytes() []byte {
+	if s.copied == nil {
+		s.copied = []byte(s.text)
+	}
+	return s.copied
+}
+
+func firstPlace(holders []holder, later []holderSegment, wanted *searchedText) textPlace {
+	for index := range holders[:min(len(holders), scanHolders)] {
+		if at := holders[index].index(wanted); at >= 0 {
+			return textPlace{holder: index, at: at}
 		}
 	}
-	return in, at
+	for index := range later {
+		if place, found := later[index].first(wanted); found {
+			return place
+		}
+	}
+	return textPlace{holder: -1}
+}
+
+type holderSegment struct {
+	firstHolder int
+	starts      []int
+	joined      []byte
+	array       *suffixarray.Index
+}
+
+func addToSegments(segments []holderSegment, index int, text string) []holderSegment {
+	if len(segments) == 0 || segments[len(segments)-1].array != nil {
+		segments = append(segments, holderSegment{firstHolder: index})
+	}
+	open := &segments[len(segments)-1]
+	open.starts = append(open.starts, len(open.joined))
+	open.joined = append(append(open.joined, text...), betweenHolders)
+	if len(open.joined) >= segmentBytes {
+		open.array = suffixarray.New(open.joined)
+	}
+	return segments
+}
+
+func (s *holderSegment) first(wanted *searchedText) (textPlace, bool) {
+	at := -1
+	if s.array == nil {
+		at = bytes.Index(s.joined, wanted.bytes())
+	} else if places := s.array.Lookup(wanted.bytes(), -1); len(places) > 0 {
+		at = slices.Min(places)
+	}
+	if at < 0 {
+		return textPlace{}, false
+	}
+	in := sort.SearchInts(s.starts, at+1) - 1
+	return textPlace{holder: s.firstHolder + in, at: at - s.starts[in]}, true
 }
 
 type holder struct {
@@ -143,21 +176,23 @@ type runeMark struct {
 	bytes, runes int
 }
 
-func (h *holder) index(text string) int {
+func (h *holder) index(wanted *searchedText) int {
+	text := wanted.text
+	long := len(text) > quicklyScannedBytes
+	if long && h.array != nil && len(h.array.Lookup(wanted.bytes(), 1)) == 0 {
+		return -1
+	}
 	prefix := min(len(h.text), holderPrefixBytes+len(text)-1)
-	if at := strings.Index(h.text[:prefix], text); at >= 0 || prefix == len(h.text) {
+	if at := strings.Index(h.text[:prefix], text); at >= 0 || !long && prefix == len(h.text) {
 		return at
 	}
 	if h.array == nil {
 		h.array = suffixarray.New([]byte(h.text))
 	}
-	first := -1
-	for _, at := range h.array.Lookup([]byte(text), -1) {
-		if first < 0 || at < first {
-			first = at
-		}
+	if places := h.array.Lookup(wanted.bytes(), -1); len(places) > 0 {
+		return slices.Min(places)
 	}
-	return first
+	return -1
 }
 
 func (h *holder) runesBefore(at int) int {
@@ -230,9 +265,6 @@ func readVersionRows(ctx context.Context, q store.Queryer, artifactID string, ve
 	return v.rows(), nil
 }
 
-// A pass keeps the rows of every version it reads until Queue writes, and nested blocks each hold
-// the innermost one's text, so a text its version's spans already hold is a piece of the text
-// stored there, not a copy.
 func (v storedVersion) rows() []versionRow {
 	stored := make(map[string]int, len(v.storedIDs))
 	for index, id := range v.storedIDs {
@@ -297,8 +329,6 @@ func recordedVersions(textVersions []int32) []int32 {
 	return slices.Compact(versions)
 }
 
-// A version no pass indexed can hold texts too: a pass that writes only the blocks citing a
-// question (PlanQuestionCitations) records theirs and leaves the version unindexed.
 func (b *BlockIndexing) readStoredTexts(ctx context.Context, q store.Queryer, index BlockIndex) error {
 	b.asMain = writesBlockTextsAsMain(ctx)
 	if b.asMain {
@@ -403,7 +433,8 @@ func (r versionRow) storedAs(span BlockSpan) bool {
 	return r.heldIn == "" && r.storedText != nil && *r.storedText == r.text
 }
 
-// RuneIndex reads pieces of a text by their place in characters, as Postgres's substr takes them.
+// RuneIndex reads pieces of one text by their place in characters, as Postgres's substr takes them,
+// without counting from its start for each piece.
 type RuneIndex struct {
 	text  string
 	marks []int

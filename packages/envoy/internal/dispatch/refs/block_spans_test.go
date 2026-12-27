@@ -2,6 +2,8 @@ package refs
 
 import (
 	"fmt"
+	"index/suffixarray"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -75,6 +77,61 @@ func manyHolderRows() []holdRow {
 	pairStart += strings.Repeat("!", len(pairEnd)-len(pairStart))
 	return append(rows, holdRow{"sa", &pairEnd}, holdRow{"sb", &pairStart}, holdRow{"straddle", new("onehead")},
 		holdRow{"only-p03", new("Paragraph 3 of its own")})
+}
+
+func lettersRows(size int) []holdRow {
+	var rows []holdRow
+	for letter := 'a'; letter < 'a'+scanHolders; letter++ {
+		rows = append(rows, holdRow{string(letter), new(strings.Repeat(string(letter), size))})
+	}
+	return rows
+}
+
+func nestRows(name, innermost string) []holdRow {
+	outermost := strings.Repeat("> ", 100) + innermost
+	rows := make([]holdRow, 100)
+	for depth := range rows {
+		rows[depth] = holdRow{fmt.Sprintf("%s-%03d", name, depth), new(outermost[2*depth:])}
+	}
+	return rows
+}
+
+func paragraphRows(count int, text func(n int) string) []holdRow {
+	rows := make([]holdRow, count)
+	for n := range rows {
+		rows[n] = holdRow{fmt.Sprintf("p%04d", n), new(text(n))}
+	}
+	return rows
+}
+
+func laterHolderRows() []holdRow {
+	inside := map[int]string{
+		10: "in ten and twelve ",
+		12: "in ten and twelve in twelve and twenty-five ",
+		25: "in twelve and twenty-five ",
+		29: "in the last alone ",
+	}
+	var rows []holdRow
+	for n := range 30 {
+		var text strings.Builder
+		for word := 0; text.Len() < 5_000; word++ {
+			if word == 300 {
+				text.WriteString(inside[n])
+			}
+			fmt.Fprintf(&text, "w%d-%d ", n, word)
+		}
+		rows = append(rows, holdRow{fmt.Sprintf("p%02d", n), new(text.String()[:5_000])})
+	}
+	return append(rows, holdRow{"in-one-segment", new("in ten and twelve")}, holdRow{"in-two-segments", new("in twelve and twenty-five")},
+		holdRow{"in-the-open-one", new("in the last alone")})
+}
+
+func fifteenNestsRows() []holdRow {
+	var rows []holdRow
+	for nest := range 15 {
+		rows = append(rows, nestRows(fmt.Sprintf("q%02d", nest), strings.Repeat(fmt.Sprintf("nest %02d holds words of its own ", nest), 2_100))...)
+	}
+	return rows
 }
 
 // A version's stored form holds each text in the longest text that contains it, so a byte of the
@@ -178,6 +235,14 @@ func TestHoldTextsStoresEachByteOfAVersionOnce(t *testing.T) {
 		name: "many holders, a row held past the first of them and none across two texts",
 		rows: manyHolderRows(),
 		held: 1,
+	}, {
+		name: "rows held past the first holders, in a full segment, in two and in the open one",
+		rows: laterHolderRows(),
+		held: 3,
+	}, {
+		name: "nests of texts longer than the prefix a search reads first",
+		rows: fifteenNestsRows(),
+		held: 15 * 99,
 	}} {
 		t.Run(c.name, func(t *testing.T) {
 			// Not parallel: the case cap counts this test's time while its subtests run, so a parallel subtest would add its wait for a slot behind the package's other tests.
@@ -259,5 +324,82 @@ func TestTheTextsOfAStoredVersionShareTheirHolders(t *testing.T) {
 		if shares, want := at >= from && at < from+uintptr(len(list)), index < 3; shares != want {
 			t.Errorf("the text of row %s lies inside the list's stored text: %t, want %t", row.id, shares, want)
 		}
+	}
+}
+
+//nolint:paralleltest // It reads the bytes the process allocates, which a test beside it adds to.
+func TestHoldTextsAllocatesInProportionToTheDocument(t *testing.T) {
+	letterZ := func(int) string { return "z" }
+	for _, c := range []struct {
+		name string
+		rows []holdRow
+		most uint64
+	}{{
+		name: "many equal rows",
+		rows: slices.Concat(lettersRows(32_000), paragraphRows(22+1_560, func(n int) string {
+			if n < 22 {
+				return strings.Repeat("z", 31_999)
+			}
+			return "z"
+		})),
+		most: 256 << 20,
+	}, {
+		name: "quotes nested to the limit around most of the document",
+		rows: slices.Concat(nestRows("q", strings.Repeat("one word after another ", 45_000)),
+			paragraphRows(12, func(n int) string { return fmt.Sprintf("Short paragraph %d.", n) })),
+		most: 256 << 20,
+	}, {
+		name: "different texts in nested copies of one",
+		rows: slices.Concat(lettersRows(80_201), nestRows("q", strings.Repeat("z", 80_000)),
+			paragraphRows(760, func(n int) string { return strings.Repeat("z", n+1) })),
+		most: 1 << 30,
+	}, {
+		name: "equal rows late in the first holder",
+		rows: slices.Concat([]holdRow{{"list", new(strings.Repeat("a", 5_000) + strings.Repeat("z", 480_000))}}, paragraphRows(1_560, letterZ)),
+		most: 256 << 20,
+	}} {
+		ids, texts := make([]string, len(c.rows)), make([]*string, len(c.rows))
+		for index, r := range c.rows {
+			ids[index], texts[index] = r.id, r.text
+		}
+		var before, after runtime.MemStats
+		runtime.ReadMemStats(&before)
+		HoldTexts(ids, texts)
+		runtime.ReadMemStats(&after)
+		if allocated := after.TotalAlloc - before.TotalAlloc; allocated > c.most {
+			t.Errorf("%s: HoldTexts allocated %d MiB, want at most %d", c.name, allocated>>20, c.most>>20)
+		}
+	}
+}
+
+func TestHoldTextsClosesASegmentOnceItIsFull(t *testing.T) {
+	t.Parallel()
+	var segments []holderSegment
+	for index, row := range laterHolderRows()[scanHolders:30] {
+		segments = addToSegments(segments, scanHolders+index, *row.text)
+	}
+	if len(segments) != 2 {
+		t.Fatalf("22 holders of 5,000 bytes fill %d segments, want 2", len(segments))
+	}
+	if segments[0].array == nil || segments[1].array != nil {
+		t.Errorf("the first segment has its suffix array: %t, and the second: %t; want the first alone", segments[0].array != nil, segments[1].array != nil)
+	}
+}
+
+func TestHoldTextsReadsAHolderOnce(t *testing.T) {
+	t.Parallel()
+	held := &holder{text: strings.Repeat("a", 5_000) + strings.Repeat("z", 3_000)}
+	if at := held.index(&searchedText{text: strings.Repeat("b", 4_000)}); at != -1 {
+		t.Errorf("the holder answers place %d for a text it lacks, want -1", at)
+	}
+	if held.array == nil {
+		t.Error("a long text that the holder lacks left it with no suffix array, so the next one reads all of it again")
+	}
+	if at := held.index(&searchedText{text: strings.Repeat("z", 2_000)}); at != 5_000 {
+		t.Errorf("the holder answers place %d for its first 2,000 z, want 5000", at)
+	}
+	asked := &holder{text: strings.Repeat("z", 100), array: suffixarray.New([]byte("a"))}
+	if at := asked.index(&searchedText{text: strings.Repeat("z", 65)}); at != -1 {
+		t.Errorf("the holder answers place %d, want -1: it read its text before it asked its suffix array", at)
 	}
 }
