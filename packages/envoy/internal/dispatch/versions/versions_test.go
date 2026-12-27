@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"math"
 	"math/rand/v2"
 	"os"
@@ -884,6 +885,7 @@ func TestInsertWritesASpliceOfAnEarlierRowsText(t *testing.T) {
 			Args:          []any{artifactID, number, previous},
 			Splice:        &versions.Splice{Previous: "previous", At: at, Cut: cut, With: with},
 			SchemaVersion: 4,
+			TaskRunStarts: map[string]int{"review": 1},
 		})
 	}
 	for _, row := range []struct {
@@ -909,6 +911,10 @@ func TestInsertWritesASpliceOfAnEarlierRowsText(t *testing.T) {
 		forms := formRowsOf(t, db, artifactID, row.number)
 		if len(forms) != 1 || forms[0].schemaVersion == nil || *forms[0].schemaVersion != 4 || forms[0].textForm != nil || forms[0].delta != nil {
 			t.Errorf("version %d's form rows are %+v, want one with schema version 4 and no delta", row.number, forms)
+		}
+		starts, legacy, err := versions.ReadTaskRunStarts(ctx, db.Pool, artifactID, row.number)
+		if err != nil || legacy || !maps.Equal(starts, map[string]int{"review": 1}) {
+			t.Errorf("version %d's spliced task run starts = %v, legacy %t, error %v; want review starting at 1", row.number, starts, legacy, err)
 		}
 		var size int
 		var hash string

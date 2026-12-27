@@ -945,3 +945,28 @@ func TestAPassTheFenceRefusesCommitsNothing(t *testing.T) {
 		t.Errorf("the document stands at %v after the refused pass, want the newer revision %d", *stands, newer)
 	}
 }
+
+func TestBlockUpsertsTakeOnlyTheirOwnSelectivePlacements(t *testing.T) {
+	t.Parallel()
+	parent := "holder"
+	plan := BlockIndexing{
+		ids:             []string{"unchanged-place", "moved", "no-placement"},
+		placedIDs:       []string{"placed-only", "moved", "later"},
+		placedParents:   []*string{nil, &parent, nil},
+		placedPositions: []int32{1, 3, 5},
+	}
+	parents, positions := plan.takeUpsertPlacements()
+	if len(parents) != 3 || len(positions) != 3 {
+		t.Fatalf("upsert placements have %d parents and %d positions, want three of each", len(parents), len(positions))
+	}
+	if parents[0] != nil || positions[0] != nil || parents[2] != nil || positions[2] != nil {
+		t.Fatal("an upsert without a selective placement acquired one")
+	}
+	if parents[1] == nil || *parents[1] != parent || positions[1] == nil || *positions[1] != 3 {
+		t.Fatalf("the moved upsert holds parent %v and position %v, want holder at 3", parents[1], positions[1])
+	}
+	if !slices.Equal(plan.placedIDs, []string{"placed-only", "later"}) ||
+		!slices.Equal(plan.placedPositions, []int32{1, 5}) || len(plan.placedParents) != 2 {
+		t.Fatalf("remaining placements = %v, %v, %v; want placed-only and later at 1 and 5", plan.placedIDs, plan.placedParents, plan.placedPositions)
+	}
+}

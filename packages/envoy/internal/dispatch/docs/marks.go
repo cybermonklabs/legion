@@ -310,8 +310,6 @@ func (s *Service) applySuggestion(ctx context.Context, artifactID, id, replaceWi
 			if err := documentSchemaError(pmdoc.Unmark(txn, fragment, string(MarkSuggestion), id)); err != nil {
 				return pmdoc.ValidDocument{}, err
 			}
-			// Unmarking changes the fragment's text marks, so the operation reads the tree it
-			// leaves back inside the same speculation (liveMutation).
 			return pmdoc.ValidDocument{}, nil
 		}
 

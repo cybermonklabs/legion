@@ -1,6 +1,5 @@
 ["TestABackfillAfterARetirementLeavesTheRetiredDocumentsRowsAsTheyStood"]	300
 ["TestABackfillWhoseMarkThePreviousReleaseDrainedStillReachesEveryParent"]	300
-["TestABatchAnswersForTheBlocksItsUpdateRewroteInPassing"]	300
 ["TestABatchChangesNoBlockItsOperationsDoNotName"]	300
 ["TestABatchLeavesThePendingAuthorRowsOneAtATimeAppendsLeave"]	300
 ["TestABatchNamesOnlyTheOperationsWhoseTextWentMissing"]	300
@@ -60,7 +59,6 @@
 ["TestACatchUpSkipsTheRowsItsInstanceHolds"]	300
 ["TestACatchUpWhoseApplyFailsOnTheFinalPassIsAppliedOnTheNextTick"]	300
 ["TestAChangeOfACheckMarkAloneDoesNotJudgeTheChecksCICheckAgain"]	300
-["TestAClonedForkAndItsRoomAreIndependent"]	300
 ["TestACloseForADeleteClosesTheRoomOfADocumentStillDeleted"]	300
 ["TestACloseForARefusedAppendLeavesThePendingSettlementRowTheRoomThatLoadedInBetweenWrote"]	300
 ["TestACloseForARefusedAppendLeavesTheRecordOfTheRoomThatLoadedInBetweenAlone"]	300
@@ -1007,7 +1005,6 @@
 ["TestEveryDocsStoreWriterTakesTheStoreLockOrder"]	300
 ["TestEveryDocumentWriteRefusesAnUnjoinedContext"]	300
 ["TestEveryFindARefusalNamesIsTakenWithNoCharacterReferenceAndKeepsUnnamedLinks"]	300
-["TestEveryForkLeavesTheWriteAuthoringUnderItsForksClientID"]	300
 ["TestEveryFrameOfTheAnswerToABrowsersSyncStep1FitsTheFrameCap"]	300
 ["TestEveryInterleavingOfARoomsAwarenessSettlesOnBothProcesses"]	300
 ["TestEveryMarkingStatementKeepsOrRaisesTheRuleAsR13States"]	300
@@ -1074,7 +1071,6 @@
 ["TestNoActDecidesTheCarryOfTheVersionAnAnswerWrites"]	300
 ["TestNoDocumentKeepsItsWindowMarkerForEver"]	300
 ["TestNoPassReadsEveryIssueWhileNothingIsOwed"]	300
-["TestOffsetBlocksCarriesTheAttributesTheRenderFound"]	300
 ["TestOlderItemTextCitingABlockIsReindexed"]	300
 ["TestOnOneBuildAVersionTakenBeforeSettlementKeepsOnlyTheAsksStateAndCarriesTheApproval"]	300
 ["TestOneTickOfTheFormsDutyDrainsBothQueues"]	300
@@ -1168,7 +1164,6 @@
 ["TestReplaceTextUpdatesLiveDocumentAndSettlesVersion"]	300
 ["TestReplaceTextWithTransactionRollsBackUpdate"]	300
 ["TestReplacementBrokePassesAPanicOnAsAnError"]	300
-["TestReplacesInOneBlockReadItBackOnceEachAndRenderTheDocumentOnce"]	300
 ["TestRepositoryApplicabilityForOrdinaryChecks"]	300
 ["TestRestoreDecidedWordingsCommitsEachAskOnItsOwn"]	300
 ["TestRestoringADecidedWordingDropsAnOptionTheDecisionNeverHeld"]	300
@@ -1367,7 +1362,6 @@
 ["TestTheCensusHoldsTheShapedTieOfAnAskWhoseBlockIsPastTheBound"]	300
 ["TestTheCensusReadsAReadingInACopyUnderTheCopyOnceTheRestoreRenamedItsSource"]	300
 ["TestTheCheckJudgesOnlyWhatTheUpdateInserts"]	300
-["TestTheClonedForkMatchesTheReadPointsForkAcrossTheCorpus"]	300
 ["TestTheCloseOfARefusedAppendLeavesTheRoomLoadedAfterTheRestoreOpen"]	300
 ["TestTheCloseOfARefusedAppendTakesItsRoomWhenTheRestoreCommitsFirst"]	300
 ["TestTheCompactionQueueComesBackToADocumentWhenItsRowsComeOfAge"]	300

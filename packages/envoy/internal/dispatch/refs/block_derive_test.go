@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
@@ -345,7 +346,7 @@ func TestADerivedIndexComparesParentsItsProjectionCannotProve(t *testing.T) {
 func TestAHeldThroughTheTypedTiesKeepsWhatTheBlockPassDropped(t *testing.T) {
 	t.Parallel()
 	alice := model.Actor{Kind: "user", ID: "alice"}
-	for _, ties := range []string{"decision", "opened ask"} {
+	for _, ties := range []string{"decision", "opened ask", "question citation"} {
 		t.Run(ties, func(t *testing.T) {
 			t.Parallel()
 			ctx := context.Background()
@@ -393,6 +394,27 @@ func TestAHeldThroughTheTypedTiesKeepsWhatTheBlockPassDropped(t *testing.T) {
 					t.Fatal("the opened ask planned no ties, so nothing here is tested")
 				}
 				held = plan.Held()
+			case "question citation":
+				record, err := ReadIndexedVersion(ctx, tx, d.artifact, 2)
+				if err != nil {
+					t.Fatal(err)
+				}
+				located := []text.Located{{
+					Ref:    text.Ref{Kind: graphstore.KindAsk, ID: ask},
+					Offset: without.blocks[0].From,
+				}}
+				plan, err := PlanQuestionCitations(ctx, tx, drop.Held(), d.artifact, record, 2, second.at, second.at,
+					without.markdown, text.Origins{}, without.blocks, located, facts, []string{ask})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if plan.blocks.scope == nil {
+					t.Fatal("the question citation pass planned no links")
+				}
+				held = plan.Held()
+				if !held.overlay || !held.partial || held.refKey != d.refKey || held.HasNode("r9") {
+					t.Fatalf("the question citation lost its partial overlay or restored a dropped block: %+v", held)
+				}
 			}
 			restore := deriveComparedPlan(t, d, tx, 3, blockDoc{markdown: first.markdown, blocks: first.blocks}, third, held)
 			if !slices.Contains(restore.ids, "r9") {
