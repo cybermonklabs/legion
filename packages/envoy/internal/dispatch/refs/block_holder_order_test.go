@@ -17,6 +17,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
+const wholeReadListsHiddenRows = false
+
 type blockHolders struct{ alice, bob []string }
 
 func (h blockHolders) of(reader referencedByReader) []string {
@@ -59,7 +61,9 @@ type heldBlockWorld struct {
 // main 2847aebb states no order. Each case reads its answer in the reader's world without the rows
 // hidden from him, holds the document it names to be one of the holders, in that same lookup, and
 // then requires the answer to be main's with the first holder in that document's place: its ref,
-// issue key, excerpt and grouping. Where no holder qualifies, neither answer has the row.
+// issue key, excerpt and grouping. Where no holder qualifies, neither answer has the row. Where
+// wholeReadListsHiddenRows, the whole read and the backlinks read still list a row their reader may
+// not read: it keeps main's answer, and decides no other row's.
 func TestABlockSeveralReadableDocumentsHeldNamesOneDocumentInEveryRead(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -230,10 +234,13 @@ func TestABlockSeveralReadableDocumentsHeldNamesOneDocumentInEveryRead(t *testin
 				for _, surface := range []ReferencedBySurface{ReferencedByHeader, ReferencedByDetails} {
 					query := referencedByQueryFor(one.issue, surface, reader)
 					whole := referencedByOracle(t, database.Pool, reader.actor(), query)
+					want := referencedByR3(t, database.Pool, reader, query, 16, world.items...)
 					for _, size := range one.sizes {
-						requirePagesJoinTo(t, context.Background(), database.Pool, reader.actor(), query, size, whole)
+						if !wholeReadListsHiddenRows || !reservedForAlice(reader) {
+							requirePagesJoinTo(t, context.Background(), database.Pool, reader.actor(), query, size, whole)
+						}
+						requireR3(t, context.Background(), database.Pool, reader, query, size, 16, want)
 					}
-					requireR3(t, context.Background(), database.Pool, reader, query, 20, 16, referencedByR3(t, database.Pool, reader, query, 16, world.items...))
 				}
 			})
 		}
@@ -257,6 +264,96 @@ func TestABlockSeveralReadableDocumentsHeldNamesOneDocumentInEveryRead(t *testin
 						t.Errorf("the block %s is of %s; want %s\n%#v\n%#v", one.address, got.Ref, want.Ref, got, want)
 					}
 				})
+			}
+		})
+	}
+}
+
+// An address bob may not read, since its document is of a private project, decides nothing about the
+// address beside it: he gets the document that moved away, as in a list of that one address, where
+// alice, who looks up both, gets the one at the address. The addresses are the sources of two links
+// into an issue, on the whole read, the page and, for rows of refs, the backlinks read, and the two
+// targets of a lens, one that it stands on and one that its text links. A private document that
+// moved away from an address is no holder of it for bob, and one that its text alone links counts
+// for him, as the address of a block no document holds does.
+func TestAnAddressOfAPrivateProjectDecidesNoOtherAddressesHolder(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	database := storetest.Open(t)
+	s := beginReferencedBySeed(t, database)
+	createReferenceProject(t, s.tx, "ACME")
+	createPrivateReferenceProject(t, s.tx, "PRIV")
+	const at, to, list, backlinks, owner, linkedFrom, left = "ACME-1", "ACME-2", "ACME-3", "ACME-4", "ACME-5", "ACME-6", "ACME-7"
+	for _, key := range []string{at, to, list, backlinks, owner, linkedFrom, left, "PRIV-1"} {
+		s.issue(key, nil, s.at(0))
+	}
+	cites := "on dispatch://" + list + ".\n"
+	moved, _ := s.indexedDocument(at, "two-md", s.at(1), "A note that moved, "+cites)
+	s.moveDocument(moved, to)
+	s.indexedDocument(at, "two-md", s.at(2), "A note at the reused address, "+cites)
+	private, _ := s.documentIn("PRIV", "PRIV-1", "private-md", s.at(3))
+	s.indexedBlockLinks(private, 1, s.at(3), "A private note, "+cites)
+	const address, hidden = at + "/two-md#b1", "PRIV-1/private-md#b1"
+	s.mention(BlockNodeKind, address, backlinks, s.at(4))
+	s.mention(BlockNodeKind, hidden, backlinks, s.at(4))
+	lens := s.placedReasoning(graphstore.KindLens, 1, hidden, owner)
+	textLink := func(kind, id, target string) {
+		execFixture(t, s.tx, "link "+target+" from "+id, `
+			insert into refs (from_kind, from_id, to_kind, to_id, kind, created_at) values ($1, $2, 'block', $3, 'mentions', $4)`, kind, id, target, s.at(5))
+	}
+	textLink(graphstore.KindLens, lens, address)
+	linking := s.comment(linkedFrom, nil, s.at(5))
+	textLink("comment", linking, address)
+	textLink("comment", linking, hidden)
+
+	gone, _ := s.indexedDocument(at, "left-md", s.at(6), "A private note that moved, on dispatch://"+left+".\n")
+	execFixture(t, s.tx, "move left-md to PRIV-1", `update artifacts set issue_key = 'PRIV-1', project_key = 'PRIV' where id = $1::uuid`, gone)
+	s.indexedDocument(at, "left-md", s.at(7), "A note at the address it left, on dispatch://"+left+".\n")
+	s.commit()
+
+	const movedRef, standingRef = "dispatch://" + to + "/artifact/two-md#b-b1", "dispatch://" + at + "/artifact/two-md#b-b1"
+	const goneRef, leftRef = "dispatch://PRIV-1/artifact/left-md#b-b1", "dispatch://" + at + "/artifact/left-md#b-b1"
+	for _, read := range []struct {
+		reader                               referencedByReader
+		source, target, textTarget, reserved string
+	}{
+		{referencedByAlice, standingRef, standingRef, standingRef, goneRef},
+		{referencedByBob, movedRef, movedRef, standingRef, leftRef},
+	} {
+		t.Run(read.reader.name, func(t *testing.T) {
+			who := read.reader.actor()
+			edges := func(direction, kind, id string) []Edge {
+				t.Helper()
+				edges, err := Edges(ctx, database.Pool, who, Query{Origins: closureOrigins, Direction: direction, Kind: kind, ID: id})
+				if err != nil {
+					t.Fatalf("read the edges %s %s %s: %v", direction, kind, id, err)
+				}
+				return edges
+			}
+			require := func(what, id, want string, edges []Edge) {
+				t.Helper()
+				at := slices.IndexFunc(edges, func(edge Edge) bool { return edge.Node.ID == id })
+				if at < 0 {
+					t.Fatalf("%s holds no row of %s: %s", what, id, edgeNames(edges))
+				}
+				if got := edges[at].Node.Ref; got != want {
+					t.Errorf("%s gives the block %s of %s; want %s", what, id, got, want)
+				}
+			}
+			require("the whole read into an issue", address, read.source, edges("in", graphstore.KindIssue, list))
+			require("the whole read into an issue", at+"/left-md#b1", read.reserved, edges("in", graphstore.KindIssue, left))
+			require("the whole read out of a lens", address, read.target, edges("out", graphstore.KindLens, lens))
+			require("the whole read out of a comment", address, read.textTarget, edges("out", "comment", linking))
+			for _, surface := range []ReferencedBySurface{ReferencedByHeader, ReferencedByDetails} {
+				page, _ := joinPages(t, ctx, database.Pool, who, referencedByQueryFor(list, surface, read.reader), 1)
+				require("the "+string(surface)+" page", address, read.source, page)
+			}
+			references, err := Closure(ctx, database.Pool, who, backlinks, closureOrigins)
+			if err != nil {
+				t.Fatalf("read the references of %s: %v", backlinks, err)
+			}
+			if got := linkedFromNode(t, references, address).Ref; got != read.source {
+				t.Errorf("the backlinks read gives the block %s of %s; want %s", address, got, read.source)
 			}
 		})
 	}
@@ -321,6 +418,13 @@ func (w heldBlockWorld) first(t *testing.T, tx pgx.Tx, reader referencedByReader
 	return &winner
 }
 
+func (w heldBlockWorld) listing(without pgx.Tx) BatchQueryer {
+	if wholeReadListsHiddenRows {
+		return w.database.Pool
+	}
+	return without
+}
+
 func (w heldBlockWorld) requireBacklinks(t *testing.T, reader referencedByReader, one heldBlockCase) {
 	t.Helper()
 	ctx := context.Background()
@@ -329,22 +433,32 @@ func (w heldBlockWorld) requireBacklinks(t *testing.T, reader referencedByReader
 		t.Fatalf("read the references of %s: %v", one.backlinks, err)
 	}
 	w.without(t, reader, func(tx pgx.Tx) {
-		want, err := main2847aebbClosure(t, ctx, tx, reader.actor(), one.backlinks, closureOrigins)
-		if err != nil {
-			t.Fatalf("read the references of %s as main 2847aebb: %v", one.backlinks, err)
-		}
-		links := want.LinkedFrom
-		var main *model.GraphNode
-		at := slices.IndexFunc(links, func(link model.ReferenceLink) bool { return link.Node.ID == one.address })
-		if at >= 0 {
-			main = &links[at].Node
+		answer := func(q store.Queryer) (References, int) {
+			t.Helper()
+			references, err := main2847aebbClosure(t, ctx, q, reader.actor(), one.backlinks, closureOrigins)
+			if err != nil {
+				t.Fatalf("read the references of %s as main 2847aebb: %v", one.backlinks, err)
+			}
+			return references, slices.IndexFunc(references.LinkedFrom, func(link model.ReferenceLink) bool { return link.Node.ID == one.address })
 		}
 		holders := one.holders.of(reader)
-		if one.hiddenHolder && reservedForAlice(reader) {
+		unwritten := one.hiddenHolder && reservedForAlice(reader)
+		if unwritten {
 			holders = nil
 		}
-		if winner := w.first(t, tx, reader, "the backlinks read", one.address, holders, main); winner != nil {
-			links[at].Node, links[at].Name = winner.GraphNode, winner.name(closureOrigins)
+		main, at := answer(tx)
+		var named *model.GraphNode
+		if at >= 0 {
+			named = &main.LinkedFrom[at].Node
+		}
+		winner := w.first(t, tx, reader, "the backlinks read", one.address, holders, named)
+		if unwritten && wholeReadListsHiddenRows && len(one.holders.of(reader)) > 0 {
+			readable := w.holder(t, tx, reader, one.address, one.holders.of(reader)[0])
+			winner = &readable
+		}
+		want, at := answer(w.listing(tx))
+		if winner != nil {
+			want.LinkedFrom[at].Node, want.LinkedFrom[at].Name = winner.GraphNode, winner.name(closureOrigins)
 		}
 		if got, want := marshalReferences(t, got), marshalReferences(t, want); got != want {
 			t.Errorf("the backlinks read of %s is\n%s\nwant\n%s", one.backlinks, got, want)
@@ -360,26 +474,33 @@ func (w heldBlockWorld) requireEdges(t *testing.T, reader referencedByReader, on
 		t.Fatalf("read the edges %s %s: %v", query.Direction, query.ID, err)
 	}
 	w.without(t, reader, func(tx pgx.Tx) {
-		rows, err := readEdgeRows(ctx, tx, reader.actor(), query)
-		if err != nil {
-			t.Fatalf("read the edge rows %s %s: %v", query.Direction, query.ID, err)
-		}
-		lookups := slices.Clone(rows)
-		for _, row := range rows {
-			if row.atBlock != nil {
-				lookups = append(lookups, edgeRow{otherKind: BlockNodeKind, otherID: *row.atBlock})
+		answer := func(q BatchQueryer) ([]edgeRow, map[[2]string]resolvedNode) {
+			t.Helper()
+			rows, err := readEdgeRows(ctx, q, reader.actor(), query)
+			if err != nil {
+				t.Fatalf("read the edge rows %s %s: %v", query.Direction, query.ID, err)
 			}
-		}
-		nodes, err := main2847aebbResolve(ctx, tx, reader.actor(), query.Direction == "out", lookups, w.registry)
-		if err != nil {
-			t.Fatalf("resolve the edges %s %s as main 2847aebb: %v", query.Direction, query.ID, err)
+			lookups := slices.Clone(rows)
+			for _, row := range rows {
+				if row.atBlock != nil {
+					lookups = append(lookups, edgeRow{otherKind: BlockNodeKind, otherID: *row.atBlock})
+				}
+			}
+			nodes, err := main2847aebbResolve(ctx, q, reader.actor(), query.Direction == "out", lookups, w.registry)
+			if err != nil {
+				t.Fatalf("resolve the edges %s %s as main 2847aebb: %v", query.Direction, query.ID, err)
+			}
+			return rows, nodes
 		}
 		key := [2]string{BlockNodeKind, one.address}
-		var main *model.GraphNode
-		if node, found := nodes[key]; found {
-			main = &node.GraphNode
+		_, main := answer(tx)
+		var named *model.GraphNode
+		if node, found := main[key]; found {
+			named = &node.GraphNode
 		}
-		if winner := w.first(t, tx, reader, "the whole read", one.address, holders, main); winner != nil {
+		winner := w.first(t, tx, reader, "the whole read", one.address, holders, named)
+		rows, nodes := answer(w.listing(tx))
+		if winner != nil {
 			nodes[key] = *winner
 		}
 		want := []Edge{}
