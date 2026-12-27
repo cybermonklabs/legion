@@ -11,37 +11,87 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
-	"sync/atomic"
 	"syscall"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/cipher/helper"
 	"github.com/sjawhar/envoy/internal/redact"
 )
 
 const (
 	lockSuffix          = ".lock"
 	socketCheckInterval = 2 * time.Second
+	socketRefusedBound  = 30 * time.Second
 	socketKeptAgain     = "the socket this helper listens on was taken out of its directory while the helper ran; it listens at that path again, keeping its machine login and every session registered with it"
 )
 
 type unixServer interface {
-	Serve(ctx context.Context, ln *net.UnixListener) error
+	Serve(ctx context.Context, ln helper.UnixListener) error
 }
 
 type fileID struct {
 	device, inode uint64
 }
 
-type servedListener struct {
-	ln      *net.UnixListener
-	retired atomic.Bool
+type liveHelperAt string
+
+func (e liveHelperAt) Error() string {
+	return "another agent-secrets-helper already answers at " + string(e) + "; stop it first"
+}
+
+type switchingListener struct {
+	mu     sync.Mutex
+	ln     *net.UnixListener
+	closed bool
+}
+
+func (s *switchingListener) AcceptUnix() (*net.UnixConn, error) {
+	for {
+		s.mu.Lock()
+		ln, closed := s.ln, s.closed
+		s.mu.Unlock()
+		if closed {
+			return nil, net.ErrClosed
+		}
+		conn, err := ln.AcceptUnix()
+		if err == nil {
+			return conn, nil
+		}
+		s.mu.Lock()
+		switched := !s.closed && s.ln != ln
+		s.mu.Unlock()
+		if !switched {
+			return nil, err
+		}
+	}
+}
+
+func (s *switchingListener) Close() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		return nil
+	}
+	s.closed = true
+	return s.ln.Close()
+}
+
+func (s *switchingListener) switchTo(next *net.UnixListener) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		return false
+	}
+	retired := s.ln
+	s.ln = next
+	_ = retired.Close()
+	return true
 }
 
 type socketKeeper struct {
 	sock     string
 	log      *slog.Logger
 	interval time.Duration
-	serving  atomic.Pointer[servedListener]
 
 	mu      sync.Mutex
 	lock    *os.File
@@ -62,86 +112,86 @@ func (k *socketKeeper) close() {
 	}
 }
 
-func (k *socketKeeper) serve(ctx context.Context, srv unixServer, ln *net.UnixListener) error {
-	ours, err := statID(k.sock)
+func (k *socketKeeper) listen() (*net.UnixListener, error) {
+	ln, made, err := k.bind()
 	if err != nil {
-		return redact.File(err)
+		return nil, err
 	}
-	k.setOurs(ours)
-	ln.SetUnlinkOnClose(false)
+	k.setOurs(made)
+	return ln, nil
+}
 
-	serving, stopServing := context.WithCancel(ctx)
-	failed := make(chan error, 1)
-	start := func(l *net.UnixListener) {
-		held := &servedListener{ln: l}
-		k.serving.Store(held)
-		go func() {
-			err := srv.Serve(serving, l)
-			if err == nil || held.retired.Load() || serving.Err() != nil {
-				return
-			}
-			select {
-			case failed <- err:
-			default:
-			}
-		}()
-	}
-	start(ln)
+func (k *socketKeeper) serve(ctx context.Context, srv unixServer, ln *net.UnixListener) error {
+	listening := &switchingListener{ln: ln}
+	keeping, stopKeeping := context.WithCancel(ctx)
+	defer stopKeeping()
 	kept := make(chan struct{})
-	go func() { defer close(kept); k.keep(serving, start) }()
-
-	var served error
-	select {
-	case <-ctx.Done():
-	case served = <-failed:
-	}
-	stopServing()
+	go func() { defer close(kept); k.keep(keeping, listening) }()
+	returned := make(chan struct{})
+	defer close(returned)
+	go func() {
+		select {
+		case <-ctx.Done():
+			_ = listening.Close()
+		case <-returned:
+		}
+	}()
+	served := srv.Serve(ctx, listening)
+	stopKeeping()
 	<-kept
-	k.removeOurs()
+	_ = listening.Close()
+	k.removeID(k.readOurs())
 	return served
 }
 
-func (k *socketKeeper) keep(ctx context.Context, start func(*net.UnixListener)) {
-	ticker := time.NewTicker(k.interval)
-	defer ticker.Stop()
+func (k *socketKeeper) keep(ctx context.Context, listening *switchingListener) {
+	wait := k.interval
+	timer := time.NewTimer(wait)
+	defer timer.Stop()
 	for {
 		select {
 		case <-ctx.Done():
 			return
-		case <-ticker.C:
+		case <-timer.C:
 		}
-		if err := k.keepLock(); err != nil {
-			k.refused(err)
-			continue
+		var answered liveHelperAt
+		if errors.As(k.look(listening), &answered) {
+			wait = min(2*wait, max(k.interval, socketRefusedBound))
+		} else {
+			wait = k.interval
 		}
-		at, err := statID(k.sock)
-		switch {
-		case err == nil && at == k.readOurs():
-			k.refused(nil)
-			continue
-		case err != nil && !errors.Is(err, os.ErrNotExist):
-			k.refused(redact.File(err))
-			continue
-		}
-		next, made, err := k.retake()
-		if err != nil {
-			k.refused(err)
-			continue
-		}
-		k.refused(nil)
-		next.SetUnlinkOnClose(false)
-		k.retire()
-		k.setOurs(made)
-		start(next)
-		k.log.Warn(socketKeptAgain, "socket", k.sock)
+		timer.Reset(wait)
 	}
 }
 
-func (k *socketKeeper) retire() {
-	if held := k.serving.Load(); held != nil {
-		held.retired.Store(true)
-		_ = held.ln.Close()
+func (k *socketKeeper) look(listening *switchingListener) error {
+	if err := k.keepLock(); err != nil {
+		k.refused(err)
+		return err
 	}
+	at, err := statID(k.sock)
+	switch {
+	case err == nil && at == k.readOurs():
+		k.refused(nil)
+		return nil
+	case err != nil && !errors.Is(err, os.ErrNotExist):
+		err = redact.File(err)
+		k.refused(err)
+		return err
+	}
+	next, made, err := k.retake()
+	if err != nil {
+		k.refused(err)
+		return err
+	}
+	k.refused(nil)
+	k.setOurs(made)
+	if !listening.switchTo(next) {
+		_ = next.Close()
+		return nil
+	}
+	k.log.Warn(socketKeptAgain, "socket", k.sock)
+	return nil
 }
 
 func (k *socketKeeper) setOurs(at fileID) {
@@ -156,8 +206,11 @@ func (k *socketKeeper) readOurs() fileID {
 	return k.ours
 }
 
-func (k *socketKeeper) removeOurs() {
-	if at, err := statID(k.sock); err == nil && at == k.readOurs() {
+func (k *socketKeeper) removeID(at fileID) {
+	if at == (fileID{}) {
+		return
+	}
+	if now, err := statID(k.sock); err == nil && now == at {
 		_ = os.Remove(k.sock)
 	}
 }
@@ -185,19 +238,22 @@ func (k *socketKeeper) retake() (*net.UnixListener, fileID, error) {
 	if err := clearStaleSocket(k.sock); err != nil {
 		return nil, fileID{}, err
 	}
+	return k.bind()
+}
+
+func (k *socketKeeper) bind() (*net.UnixListener, fileID, error) {
 	ln, err := net.ListenUnix("unix", &net.UnixAddr{Name: k.sock, Net: "unix"})
 	if err != nil {
 		return nil, fileID{}, redact.File(err)
 	}
-	if err := os.Chmod(k.sock, 0o600); err != nil {
-		ln.SetUnlinkOnClose(false)
-		ln.Close()
-		return nil, fileID{}, redact.File(err)
-	}
+	ln.SetUnlinkOnClose(false)
 	made, err := statID(k.sock)
+	if err == nil {
+		err = os.Chmod(k.sock, 0o600)
+	}
 	if err != nil {
-		ln.SetUnlinkOnClose(false)
 		ln.Close()
+		k.removeID(made)
 		return nil, fileID{}, redact.File(err)
 	}
 	return ln, made, nil

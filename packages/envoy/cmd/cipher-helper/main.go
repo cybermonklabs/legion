@@ -228,11 +228,8 @@ func serve(cfg config) error {
 	if err := srv.Broker.Start(ctx); err != nil {
 		return err
 	}
-	ln, err := net.ListenUnix("unix", &net.UnixAddr{Name: cfg.Socket, Net: "unix"})
+	ln, err := keeper.listen()
 	if err != nil {
-		return err
-	}
-	if err := os.Chmod(cfg.Socket, 0o600); err != nil {
 		return err
 	}
 	signals := make(chan os.Signal, 1)
@@ -345,7 +342,7 @@ func clearStaleSocket(sock string) error {
 	switch {
 	case err == nil:
 		_ = conn.Close()
-		return fmt.Errorf("another agent-secrets-helper already answers at %s; stop it first", sock)
+		return liveHelperAt(sock)
 	case !errors.Is(err, syscall.ECONNREFUSED):
 		return fmt.Errorf("cannot tell whether a helper still listens at %s: %w", sock, err)
 	}
