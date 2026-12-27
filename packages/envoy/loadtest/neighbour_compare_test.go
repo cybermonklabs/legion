@@ -50,11 +50,11 @@ func TestTheServerMinutesAreEachStatementsIncreaseByShape(t *testing.T) {
 	readings := []neighbourReadings{
 		{At: at},
 		{At: at.Add(time.Minute), Rows: []neighbourStatReading{
-			{Database: "loadtest_neighbour_legion_infra", QueryID: 1, Calls: 40, ExecMs: 80, Query: neighbourStoredText},
+			{Database: "loadtest_neighbour_legion_infra", QueryID: 1, Calls: 40, ExecMs: 80, BlocksHit: 90, BlocksRead: 10, Query: neighbourStoredText},
 			{Database: "loadtest_neighbour_legion_bet", QueryID: 1, Calls: 99, ExecMs: 99, Query: neighbourStoredText},
 		}},
 		{At: at.Add(2 * time.Minute), Rows: []neighbourStatReading{
-			{Database: "loadtest_neighbour_legion_infra", QueryID: 1, Calls: 100, ExecMs: 260, Query: neighbourStoredText},
+			{Database: "loadtest_neighbour_legion_infra", QueryID: 1, Calls: 100, ExecMs: 260, BlocksHit: 480, BlocksRead: 20, Query: neighbourStoredText},
 		}},
 	}
 	dbs := []neighbourDatabaseRun{{TestDatabase: "loadtest_neighbour_legion_infra", Statements: []neighbourStatementRun{
@@ -63,6 +63,9 @@ func TestTheServerMinutesAreEachStatementsIncreaseByShape(t *testing.T) {
 	s := dbs[0].Statements[0]
 	if s.ServerCalls == nil || s.ServerCalls[0] != 40 || s.ServerMeanMs[0] != 2 || s.ServerCalls[1] != 60 || s.ServerMeanMs[1] != 3 || s.ServerCalls[2] != 0 {
 		t.Errorf("the server minutes are %v calls at %v ms, want 40 at 2 ms, then 60 at 3 ms, then none", s.ServerCalls, s.ServerMeanMs)
+	}
+	if s.ServerMeanBlocks != 5 {
+		t.Errorf("a call touches %g blocks over the window, want the 500 of its 100 calls: 5", s.ServerMeanBlocks)
 	}
 	serverMinutes(dbs, readings, 40)
 	s = dbs[0].Statements[0]

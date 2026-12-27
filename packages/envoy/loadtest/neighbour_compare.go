@@ -263,6 +263,7 @@ type neighbourStatementRun struct {
 	RunMeanMs           neighbourMinutes  `json:"run_mean_ms"`
 	ServerCalls         *neighbourMinutes `json:"server_calls,omitempty"`
 	ServerMeanMs        *neighbourMinutes `json:"server_mean_ms,omitempty"`
+	ServerMeanBlocks    float64           `json:"server_mean_blocks,omitempty"`
 	ProductionTuples    *neighbourMinutes `json:"production_tuples,omitempty"`
 	Tuples              *[60]int64        `json:"tuples,omitempty"`
 	TuplesWritten       *[60]int64        `json:"tuples_written,omitempty"`
@@ -325,15 +326,17 @@ func serverMinutes(dbs []neighbourDatabaseRun, readings []neighbourReadings, fir
 		for j := range d.Statements {
 			s := &d.Statements[j]
 			var calls, mean neighbourMinutes
+			var blocks int64
 			for i := 0; i+1 < len(readings) && first+i < 60; i++ {
 				m := first + i
 				got, ok := neighbourStatementDelta(neighbourWindowDelta(readings[i], readings[i+1]), d.TestDatabase, s.Text)
 				if ok && got.Calls > 0 {
 					calls[m] = float64(got.Calls)
 					mean[m] = got.ExecMs / float64(got.Calls)
+					blocks += got.BlocksHit + got.BlocksRead
 				}
 			}
-			s.ServerCalls, s.ServerMeanMs = &calls, &mean
+			s.ServerCalls, s.ServerMeanMs, s.ServerMeanBlocks = &calls, &mean, ratio(float64(blocks), calls.sum())
 		}
 	}
 }
