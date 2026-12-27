@@ -148,10 +148,6 @@ func findCIGaps(stored ciPosition, reading ciStreamReading, frontier ciDeliveryF
 	}
 	if reading.proveLoss {
 		judged := stored
-		if createdChanged {
-			judged.deliveredKnown, judged.deliveredSeq, judged.deliveredConsumerSeq = true, stored.fetchedSeq, 0
-			judged.deliveredAt, judged.deliveredEpoch, judged.deliveredCreated = replacedFrom, reading.epoch, reading.consumerCreated
-		}
 		finding.frontier, lost, finding.unattributed = findDeliveredLoss(judged, reading, frontier)
 		finding.gaps = append(finding.gaps, lost...)
 		finding.unattributedReason = ciGapUnattributedJump
