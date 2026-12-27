@@ -1,0 +1,14 @@
+# nats-render-check-context-source-info-unchecked: the render's check lets the epoch consumer's CONSUMER.INFO row cross into any account.
+# package: ./infra/core/
+# must fail: TestTheRenderCheckRefusesEachDeliveryFault/context-source/info/into-clients
+--- a/packages/envoy/infra/core/accounts.go
++++ b/packages/envoy/infra/core/accounts.go
+@@ -617,7 +617,7 @@
+ 		c.fault(clauseContextSource, verify.RuleContextSourceCrossing, from, subject, "a row of the context-source crossing is imported into %s, not %s", a.name, c.notifications)
+ 	}
+ 	for _, i := range a.services {
+-		if slices.Contains(c.in.Crossing, i.Subject) {
++		if slices.Contains(c.in.Crossing, i.Subject) && !strings.Contains(i.Subject, ".CONSUMER.INFO.") {
+ 			refuse(i.From, i.Subject)
+ 		}
+ 	}
