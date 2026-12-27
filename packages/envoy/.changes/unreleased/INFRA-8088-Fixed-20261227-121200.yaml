@@ -12,7 +12,8 @@ body: |-
   again. The restore refused by the server ends on that refusal, which the test now names, on the
   server too, in place of two 5-second timeouts. The package's clusters keep their stores in
   memory, so a leader election no longer waits seconds for a busy disk. The command itself is
-  unchanged.
+  unchanged. `TestTheBarrierIsAnAcknowledgedPut` (`internal/holdrecord`) runs beside the
+  package's database tests, which waited for it before.
 time: 2026-12-27T12:12:00Z
 custom:
     Issue: INFRA-8088
