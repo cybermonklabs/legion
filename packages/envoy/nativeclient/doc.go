@@ -111,6 +111,17 @@
 // written with outcome gap and the source pair kept, and a predecessor's progress passes it. One
 // that has left the stream has no dead letter, and copy_not_found passes it as above. A role copy
 // ended so sends a refusal receipt of that reason under the pair the copy came under.
+//
+// A message that the host holds back does not hold up a change of scope. The old context ends its
+// open host calls and unsaved reports, and for at most two Periods.Heartbeat its owed position
+// writes, dead letters and role receipts; a message whose last answer is wait or an error stays
+// unhandled and goes to the new context. An accepted, unfinished copy is kept over a lost
+// connection, a new start of the view and a change of scope until the view brings it again or
+// passes its place. It then goes to the host in stored order, where the new context's access and
+// topics admit it; one of an earlier stream identity goes first and moves no position. A return to
+// a scope that the session still leaves is a new run of its context, with a start's own
+// SavedSourcePlace call, once the earlier run writes no more and its sent retirement is answered.
+//
 // An envelope with no format field is format 1. Supported envelopes are decoded strictly; a
 // malformed one is a permanent refusal. A higher format blocks later work for that context with
 // no receipt, position advance or dead letter. CountNewerFormat counts it and Host.WaitsForNewerReader
@@ -170,8 +181,8 @@
 // under the same id included, and no answer of the stream gives it back. A send whose charge goes
 // unanswered, or is answered unavailable as a sender's empty budget is, publishes nothing and may go
 // again under the same id after the wait it names. An envelope that does not validate, one with a
-// blank payload_summary and so no text to read among them, and a message past the source admission
-// limit are refused with no charge; a one-line envelope, whose payload_summary is its whole text and
+// blank payload_summary and so no text to read among them, a subject that is not a concrete one
+// under notifications., and a message past the source admission limit are refused with no charge; a one-line envelope, whose payload_summary is its whole text and
 // which carries no payload, goes.
 //
 // The package reads and writes every wire type through listenerwire and listenerwire/native and

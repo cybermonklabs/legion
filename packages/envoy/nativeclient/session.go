@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/nats-io/nats.go"
@@ -259,8 +260,9 @@ type Session struct {
 	// sid is the session id, and cid the context Start connected.
 	sid, cid string
 	// mu guards current, the context the session moved to last, which writes the presence and takes
-	// the agent-stream controls, and token, its token answer: Context and Token read them on any
-	// goroutine, and only the loop writes them once Start has returned.
+	// the agent-stream controls, token, its token answer, and each change of contexts: Context, Token
+	// and ChangeScope read them on any goroutine, and only the loop writes them once Start has
+	// returned.
 	mu       sync.Mutex
 	current  string
 	token    native.TokenAnswer
@@ -337,6 +339,9 @@ type contextLink struct {
 	unconfirmed bool
 	sourceReady chan struct{}
 	sourceTold  bool
+	run         uint64
+	resuming    bool
+	stopWrites  *atomic.Bool
 	// pending is each request in flight by its reply token, and slots the token of each slot's.
 	pending map[string]*pendingRequest
 	slots   map[slot]string
@@ -498,7 +503,7 @@ func newContextLink(sid, cid string) (*contextLink, error) {
 	if err != nil {
 		return nil, fmt.Errorf("nativeclient: %w", err)
 	}
-	return &contextLink{id: cid, live: live, replyStem: prefix + ".", sourceReady: make(chan struct{}), pending: map[string]*pendingRequest{}, slots: map[slot]string{}}, nil
+	return &contextLink{id: cid, live: live, replyStem: prefix + ".", stopWrites: &atomic.Bool{}, sourceReady: make(chan struct{}), pending: map[string]*pendingRequest{}, slots: map[slot]string{}}, nil
 }
 
 // abandon ends a session whose start failed, before its loop ran.
@@ -608,13 +613,38 @@ func onLoop[T any](s *Session, ctx context.Context, f func() T) (T, error) {
 // ChangeScope moves the session from the context it moved to last to the context token names, in
 // the scope change's order (the ChangeScope input): the new context connects on a connection of its
 // own, registers with the follows topics and reads its merged view up to its registration marker;
-// the old one finishes the copy it holds, retires once the new registration is in force, and its
-// connection closes after the retirement's final answer. It returns the new context's id once the
-// machine holds it and its connection is subscribed, or ctx's error first, when the move goes on.
+// the old one ends its open calls, its unsaved reports and, for at most two Periods.Heartbeat, its
+// owed writes and receipts, retires once the new registration is in force, and its connection
+// closes after the retirement's final answer. A message the host answered wait or an error for goes
+// to the new context where its access and topics admit it. It returns the new context's id once the
+// machine holds it and its connection is subscribed, or ctx's error first, when the move goes on. A
+// context the session still holds from an earlier change keeps its connection and starts again on
+// it once its earlier run and that run's sent retirement have ended, which ChangeScope does not
+// wait for.
 func (s *Session) ChangeScope(ctx context.Context, token native.TokenAnswer, topics []string) (string, error) {
 	cid, err := token.ContextID(s.sid)
 	if err != nil {
 		return "", fmt.Errorf("nativeclient: the token answer names no context: %w", err)
+	}
+	if s.holds(cid) {
+		type move struct {
+			held bool
+			err  error
+		}
+		back, err := onLoop(s, ctx, func() move {
+			if c := s.contexts[cid]; c != nil {
+				return move{held: true, err: s.changeScope(c, nil, token, topics, nil)}
+			}
+			return move{}
+		})
+		switch {
+		case err != nil:
+			return "", err
+		case back.err != nil:
+			return "", back.err
+		case back.held:
+			return cid, nil
+		}
 	}
 	c, err := newContextLink(s.sid, cid)
 	if err != nil {
@@ -656,17 +686,28 @@ func (s *Session) ChangeScope(ctx context.Context, token native.TokenAnswer, top
 	}
 }
 
+func (s *Session) holds(cid string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.contexts[cid] != nil
+}
+
 // changeScope hands the machine the scope change to context c, whose connection l is subscribed,
-// and takes c's connection once the machine holds c.
+// and takes c's connection once the machine holds c. l is nil for a context the session holds.
 func (s *Session) changeScope(c *contextLink, l link, token native.TokenAnswer, topics []string, position *native.NativePosition) error {
 	var why string
 	switch {
 	case s.ending:
 		why = "the session is ending"
-	case s.contexts[c.id] != nil:
+	case l != nil && s.contexts[c.id] != nil:
 		why = "the session holds context " + c.id + " already"
 	}
 	if why == "" {
+		var pending *contextState
+		held := s.m.contexts[c.id]
+		if held != nil {
+			pending = held.returning
+		}
 		s.step(ChangeScope{Now: s.now(), From: s.current, To: ContextConfig{
 			ID:       c.id,
 			Scope:    token.Scope,
@@ -675,23 +716,29 @@ func (s *Session) changeScope(c *contextLink, l link, token native.TokenAnswer, 
 			Topics:   topics,
 			Position: position,
 		}})
-		if s.m.contexts[c.id] == nil {
+		if n := s.m.contexts[c.id]; n == nil || n == held && n.returning == pending {
 			why = "the machine took no scope change to it (an invalid_scope_change count says why)"
 		}
 	}
 	if why != "" {
-		s.endControls(c)
-		l.Close()
+		if l != nil {
+			s.endControls(c)
+			l.Close()
+		}
 		return fmt.Errorf("nativeclient: no scope change to context %s: %s", c.id, why)
 	}
-	s.contexts[c.id] = c
-	if !c.unconfirmed {
-		s.savedSourcePlace(c, position)
-	}
 	s.mu.Lock()
+	s.contexts[c.id] = c
 	s.current, s.token = c.id, token
 	s.mu.Unlock()
-	s.linkUp(c, c.gen, l)
+	if l != nil {
+		if !c.unconfirmed {
+			s.savedSourcePlace(c, position)
+		}
+		s.linkUp(c, c.gen, l)
+	} else {
+		s.writePresence()
+	}
 	return nil
 }
 
@@ -899,6 +946,13 @@ func (s *Session) apply(e Effect) {
 		})
 	case WritePosition:
 		s.writePosition(e)
+	case StopPositionWrites:
+		if c := s.contexts[e.Context]; c != nil {
+			c.stopWrites.Store(true)
+			c.stopWrites = &atomic.Bool{}
+		}
+	case ResumeContext:
+		s.resumeContext(e.Context)
 	case Arm:
 		s.arm(e.Timer, e.At)
 	case Disarm:
@@ -942,7 +996,9 @@ func (s *Session) closeContext(cid string) {
 		c.link.Close()
 	}
 	s.endControls(c)
+	s.mu.Lock()
 	delete(s.contexts, cid)
+	s.mu.Unlock()
 }
 
 type handleCallKey struct{}
@@ -992,7 +1048,7 @@ func (s *Session) savedSourcePlace(c *contextLink, p *native.NativePosition) {
 
 func (s *Session) settleSavedSources() {
 	for cid, c := range s.contexts {
-		if c.sourceTold || !c.unconfirmed {
+		if c.sourceTold || !c.unconfirmed && !(c.resuming && s.m.ending) {
 			continue
 		}
 		mc := s.m.contexts[cid]
@@ -1052,6 +1108,8 @@ func (s *Session) hostAnswered(cid string, ticket uint64, outcome HostOutcome, e
 }
 
 // writePosition writes the position of e by a compare-and-set on the revision the session holds.
+// Once a scope change stops waiting for the write (StopPositionWrites), or the context starts again
+// (ResumeContext), it makes no further attempt and gives the machine no answer.
 // A write whose answer is lost (a positions.Outage: no answer within StoreAnswer, or the
 // connection gone) may have landed or not. The session then reads the key by its direct get and
 // sends the write again conditional on the first attempt's revision, never on the revision it
@@ -1071,20 +1129,23 @@ func (s *Session) writePosition(e WritePosition) {
 		s.step(PositionWriteFailed{Now: s.now(), Context: e.Context, Write: e.Write})
 		return
 	}
-	l, revision, unconfirmed := c.link, c.revision, c.unconfirmed
+	l, revision, unconfirmed, run, stopped := c.link, c.revision, c.unconfirmed, c.run, c.stopWrites
 	s.tasks.Go(func() {
 		stored, err := s.storePosition(l, e.Position, revision)
 		var read positionRead
 		var readErr error
 		// held says the read after a lost answer found e's position.
 		held := false
-		if lost := (*positions.Outage)(nil); errors.As(err, &lost) {
+		if lost := (*positions.Outage)(nil); errors.As(err, &lost) && !stopped.Load() {
 			read, readErr = s.loadPosition(l)
 			held = readErr == nil && read.holds(e.Position)
-			stored, err = s.storePosition(l, e.Position, revision)
+			if !stopped.Load() {
+				stored, err = s.storePosition(l, e.Position, revision)
+			}
 		}
 		conflict := errors.Is(err, jetstream.ErrKeyRevisionMismatch)
 		switch {
+		case stopped.Load():
 		case conflict && unconfirmed:
 			// The record the first write met is the start's, whatever bytes a replica gives for
 			// it: a position carries no attempt, so a replica catching up can give a record equal
@@ -1094,15 +1155,18 @@ func (s *Session) writePosition(e WritePosition) {
 			read, readErr = s.loadPosition(l)
 		}
 		s.post(func() {
-			c := s.contexts[e.Context]
-			if c == nil {
+			if s.contexts[e.Context] != c || c.run != run {
+				return
+			}
+			if err == nil {
+				c.revision, c.unconfirmed = stored, false
+				s.savedSourcePlace(c, nil)
+			}
+			if stopped.Load() {
 				return
 			}
 			switch {
 			case err == nil:
-				c.revision = stored
-				c.unconfirmed = false
-				s.savedSourcePlace(c, nil)
 				s.step(PositionWritten{Now: s.now(), Context: e.Context, Write: e.Write})
 				return
 			case conflict:
@@ -1209,7 +1273,11 @@ func (s *Session) linkUp(c *contextLink, gen uint64, l link) {
 		return
 	}
 	c.link = l
-	s.step(Subscribed{Now: s.now(), Context: c.id})
+	if c.resuming {
+		s.resumePosition(c)
+	} else {
+		s.step(Subscribed{Now: s.now(), Context: c.id})
+	}
 	s.tasks.Go(func() {
 		l.Forward(func(msg *nats.Msg) bool {
 			return s.post(func() { s.message(c, gen, msg) })
@@ -1234,6 +1302,54 @@ func (s *Session) linkLost(c *contextLink, gen uint64) {
 	c.endRequests()
 	s.step(Disconnected{Now: s.now(), Context: c.id})
 	s.scheduleReconnect(c)
+}
+
+func (s *Session) resumeContext(cid string) {
+	c := s.contexts[cid]
+	if c == nil {
+		return
+	}
+	c.run++
+	c.resuming, c.unconfirmed = true, false
+	c.sourceReady, c.sourceTold = make(chan struct{}), false
+	for token, p := range c.pending {
+		if !p.slot.kind.role() {
+			c.endRequest(token, p)
+		}
+	}
+	s.resumePosition(c)
+}
+
+func (s *Session) resumePosition(c *contextLink) {
+	if c.link == nil {
+		return
+	}
+	if s.ending {
+		c.resuming = false
+		s.step(Subscribed{Now: s.now(), Context: c.id})
+		return
+	}
+	l, run := c.link, c.run
+	s.tasks.Go(func() {
+		read, err := s.confirmPosition(s.ctx, c, l, true)
+		s.post(func() {
+			if s.contexts[c.id] != c || c.run != run || c.link != l {
+				return
+			}
+			if err != nil {
+				s.count(c.id, CountReconnectFailed, err.Error())
+				s.linkLost(c, c.gen)
+				return
+			}
+			c.resuming = false
+			c.revision, c.unconfirmed = read.Revision, read.Position == nil
+			if !c.unconfirmed {
+				s.savedSourcePlace(c, read.Position)
+			}
+			s.step(ContextResumed{Now: s.now(), Context: c.id, Position: read.Position})
+			s.step(Subscribed{Now: s.now(), Context: c.id})
+		})
+	})
 }
 
 // scheduleReconnect arms context c's next dial pass for ReconnectPeriod from now.

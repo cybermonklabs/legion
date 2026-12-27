@@ -187,6 +187,11 @@ func TestAmendedMarkersPredecessorAllKindsWaitForTheHost(t *testing.T) {
 			effects := r.host(g.Ticket, nativeclient.HostWait)
 			none[nativeclient.SendInherited](t, effects)
 			g = one[nativeclient.ReportGap](t, r.fire(nativeclient.TimerHost, r.armedAt(effects, nativeclient.TimerHost)))
+			tail := one[nativeclient.SendTail](t, r.fire(nativeclient.TimerHeartbeat, r.now.Add(nativeclient.DefaultHeartbeat)))
+			if p := inheritedTailProgress(tail.Request); len(p) != 0 {
+				t.Fatalf("with the report of marker 20 unanswered the tail check reported progress %+v", p)
+			}
+			r.tailOK(tail.Request.RequestID, streamA, 10)
 			effects = r.host(g.Ticket, nativeclient.HostAlreadyApplied)
 			none[nativeclient.WritePosition](t, effects)
 			none[nativeclient.SendTail](t, effects)

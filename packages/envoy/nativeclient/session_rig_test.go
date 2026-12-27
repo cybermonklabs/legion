@@ -115,6 +115,7 @@ type fakeBucket struct {
 	writes     []native.NativePosition
 	// found says the last read found a record.
 	found bool
+	gate  chan struct{}
 }
 
 // put stores p as another writer would, whatever revision the key holds, and returns the new one.
@@ -185,6 +186,13 @@ func (b *fakeBucket) write(p native.NativePosition, revision uint64) (uint64, er
 	value, err := native.EncodeNativePosition(p)
 	if err != nil {
 		return 0, err
+	}
+	b.mu.Lock()
+	gate := b.gate
+	b.gate = nil
+	b.mu.Unlock()
+	if gate != nil {
+		<-gate
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()

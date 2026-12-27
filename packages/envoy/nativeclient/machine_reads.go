@@ -159,15 +159,15 @@ func (m *Machine) startRead(c *contextState) {
 // before the activation point, from mailbox_seq after it. It waits until the context holds its
 // identity and is registered, no tail request is in progress, and nothing is with the host or
 // being written, so its cursor is the position every handled frame reached; and, for a scope
-// change's new context, until the old context's last position write is durable, so the merged view
-// reads the old mailbox only above every copy the old context handled.
+// change's new context, until every context before it has handed over its session mail, so the
+// merged view reads their mailboxes only above every copy they handled.
 //
 // The retention gap is the attempt's to report, not the read's. The catch-up service carries it
 // on the frame of that attempt's first copy above accounted_seq, or in the answer when there is
 // no such copy. A new attempt after a lost frame or answer reports its gap again; one attempt
 // reports it once.
 func (m *Machine) sendRead(c *contextState, now time.Time) {
-	if !c.reading || c.attempt != nil || c.inherited.wanted && !c.inherited.hold || c.inherited.attempt != nil || c.readHold || !c.subscribed || !c.registered || !c.ready() || c.tail != nil || c.predecessor != nil {
+	if !c.reading || c.attempt != nil || c.inherited.wanted && !c.inherited.hold || c.inherited.attempt != nil || c.readHold || !c.subscribed || !c.registered || !c.ready() || c.tail != nil || c.earlierOwes() {
 		return
 	}
 	if !c.idle() || len(c.notices) > 0 {
@@ -575,11 +575,16 @@ func sameState(a, b native.ContextBinding) bool {
 
 // endRead ends the read in progress of a context that is registered no more: its accepted frames,
 // its retention gap and its attempt go, and the read starts again once a registration is in force.
+// Its accepted copies are kept until that read brings them again or passes their place.
 func (m *Machine) endRead(c *contextState) {
 	c.view++
 	for i := 0; i < len(c.buf); {
 		if e := c.buf[i]; e.state == entryChained && e.gap == nil {
-			m.count(c, CountStaleFrame, e.frame.CatchupRequestID)
+			if m.accepted(c, e) {
+				m.keep(c, e)
+			} else {
+				m.count(c, CountStaleFrame, e.frame.CatchupRequestID)
+			}
 			c.remove(i)
 			continue
 		}

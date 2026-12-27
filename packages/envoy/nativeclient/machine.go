@@ -192,9 +192,12 @@ type Machine struct {
 	armed map[Timer]time.Time
 	out   []Effect
 	// tickets is the session's one ticket counter (ticket), of every host call of every context
-	// and role mailbox, so a host's answer names one call however many contexts of one id the
-	// session held.
-	tickets uint64
+	// and role mailbox, writes its one counter of position writes, and attempts its one counter of
+	// role receipts and lease reads, so an answer names one call, write or attempt however many
+	// runs of one context id the session held.
+	tickets  uint64
+	writes   uint64
+	attempts uint64
 
 	// moves are the old contexts of the scope changes in progress, in the order they began.
 	moves []*contextState
@@ -274,6 +277,7 @@ type contextState struct {
 	// item is the copy or gap with the host, hostWaiting one the host answered wait or error for.
 	item        *item
 	hostWaiting bool
+	kept        frameBuffer
 
 	unexpectedDeadLetters map[storedCopyKey]struct{}
 
@@ -286,21 +290,20 @@ type contextState struct {
 	writing     *write
 	writeHold   bool
 	writeQueued bool
-	writes      uint64
 
-	// roles are the role leases the context holds, by role name in order, and attempts numbers
-	// each role receipt and lease read the context sends. released are the role mailboxes a claim
-	// no longer names whose host call is still out: its answer moves nothing, and no context works
-	// the mailbox until it comes (handingOver).
+	// roles are the role leases the context holds, by role name in order. released are the role
+	// mailboxes a claim no longer names whose host call is still out: its answer moves nothing,
+	// and no context works the mailbox until it comes (handingOver).
 	roles    []*roleState
 	released []*roleMailbox
-	attempts uint64
 
-	// successor is, for a context a scope change stops, that change's new context (leaving).
-	// predecessor is, for a new context, the old one whose last position write must be durable
-	// before it reads.
-	successor   *contextState
-	predecessor *contextState
+	// successor is, for a context a scope change stops, the next context the session moved to
+	// (leaving), and predecessor, for a new context, the one before it that the machine still holds.
+	successor      *contextState
+	predecessor    *contextState
+	returning      *contextState
+	sessionOver    bool
+	storageExpired bool
 	// retiring is the context's retirement, at a scope change or the session's end.
 	retiring *retirement
 	// changes are the context's follows and unfollows in the order they came, the first in
@@ -441,6 +444,7 @@ type entry struct {
 	refusal *deadLetter
 	newer   *NewerFormatCopy
 	replay  bool
+	handed  bool
 	gap     *Gap
 	size    int
 	// arrived numbers the frame among every frame the context took.
@@ -516,7 +520,7 @@ type notice struct {
 
 // item is the copy or gap with the host, or the permanent refusal whose dead letter is in
 // progress: frame is the frame it passes, nil for a gap the machine learned from an answer and for
-// a replay.
+// a replay, and size what the buffer counted for a copy's frame.
 type item struct {
 	ticket  uint64
 	frame   *native.Frame
@@ -524,6 +528,7 @@ type item struct {
 	gap     *Gap
 	refusal *deadLetter
 	view    uint64
+	size    int
 }
 
 type write struct {
@@ -643,25 +648,19 @@ func newContextState(sid string, cc ContextConfig) (*contextState, error) {
 		return nil, fmt.Errorf("nativeclient: context %q: %w", cc.ID, err)
 	}
 	c := &contextState{
-		id:         cc.ID,
-		mailbox:    mailbox,
-		scope:      cc.Scope,
-		readOnly:   cc.ReadOnly,
-		projects:   slices.Compact(slices.Sorted(slices.Values(cc.Projects))),
-		topics:     slices.Clone(cc.Topics),
-		registered: cc.Position != nil,
-		unmatched:  cc.Position != nil,
+		id:       cc.ID,
+		mailbox:  mailbox,
+		scope:    cc.Scope,
+		readOnly: cc.ReadOnly,
+		projects: slices.Compact(slices.Sorted(slices.Values(cc.Projects))),
+		topics:   slices.Clone(cc.Topics),
 	}
 	c.pos.MailboxSubject = mailbox
-	if p := cc.Position; p != nil {
-		if p.MailboxSubject != mailbox {
-			return nil, fmt.Errorf("nativeclient: context %s: its position names mailbox %q, not %q", cc.ID, p.MailboxSubject, mailbox)
+	if cc.Position != nil {
+		if err := c.startAt(*cc.Position); err != nil {
+			return nil, err
 		}
-		if !native.ValidStreamID(p.MailboxStreamID) {
-			return nil, fmt.Errorf("nativeclient: context %s: its position names no mailbox stream", cc.ID)
-		}
-		c.pos = *p
-		c.written = *p
+		c.registered = true
 	}
 	for _, h := range cc.Roles {
 		if c.role(h.Role) != nil {
@@ -674,6 +673,19 @@ func newContextState(sid string, cc ContextConfig) (*contextState, error) {
 		c.addRole(r)
 	}
 	return c, nil
+}
+
+// startAt takes p, the record the context's key holds, as its position, whose pair the first
+// registered tail answer confirms.
+func (c *contextState) startAt(p native.NativePosition) error {
+	if p.MailboxSubject != c.mailbox {
+		return fmt.Errorf("nativeclient: context %s: its position names mailbox %q, not %q", c.id, p.MailboxSubject, c.mailbox)
+	}
+	if !native.ValidStreamID(p.MailboxStreamID) {
+		return fmt.Errorf("nativeclient: context %s: its position names no mailbox stream", c.id)
+	}
+	c.pos, c.written, c.unmatched = p, p, true
+	return nil
 }
 
 // Step takes one input and returns the effects it calls for, in order. An input of a context the
@@ -696,7 +708,11 @@ func (m *Machine) Step(in Input) []Effect {
 		m.moveScopes(now)
 		return m.flush()
 	case ChangeTopics:
-		m.takeTopics(now, in)
+		if o := m.contexts[in.Context]; o != nil && o.returning != nil && !m.ending {
+			m.changeReturningTopics(o.returning, in)
+		} else {
+			m.takeTopics(now, in)
+		}
 		return m.flush()
 	}
 	c, ok := m.contexts[in.contextID()]
@@ -710,6 +726,9 @@ func (m *Machine) Step(in Input) []Effect {
 	case Disconnected:
 		c.pairMarker = nil
 		m.disconnect(c)
+		if c.leaving() && !m.ending {
+			m.expireStorage(c)
+		}
 	case LiveMessage:
 		m.take(c, in.Header, in.Data)
 	case TailAnswer:
@@ -743,6 +762,8 @@ func (m *Machine) Step(in Input) []Effect {
 		m.positionWriteFailed(c, now, in.Write)
 	case PositionFound:
 		m.reconcilePosition(c, in)
+	case ContextResumed:
+		m.resumed(c, in.Position)
 	case RoleHeld:
 		m.roleHeld(c, in.Role)
 	case RoleCatchupAnswer:
@@ -996,6 +1017,8 @@ func (m *Machine) timerFired(c *contextState, now time.Time, t Timer) {
 			c.writeHold = false
 			m.emit(WritePosition{Context: c.id, Write: c.writing.id, Position: c.writing.rec})
 		}
+	case TimerHandover:
+		m.expireStorage(c)
 	case TimerRepeats:
 		m.flushWrite(c)
 	case TimerDeadLetter:

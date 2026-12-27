@@ -78,6 +78,8 @@ type roleService struct {
 	// page's frames and before its answer.
 	during func(n int, req native.RoleCatchupRequest)
 	served int
+	role   string
+	beside *roleService
 
 	reads    *recorded[roleCall[native.RoleCatchupRequest]]
 	pages    *recorded[servedPage]
@@ -284,13 +286,24 @@ func serviceFrameBytes(msg *nats.Msg) (int, error) {
 // unless reads are held.
 func (svc *roleService) serve(c roleCall[native.RoleCatchupRequest]) {
 	svc.mu.Lock()
+	beside := svc.beside
+	svc.mu.Unlock()
+	if beside != nil && c.req.Role == beside.role {
+		beside.serve(c)
+		return
+	}
+	role := roleName
+	if svc.role != "" {
+		role = svc.role
+	}
+	svc.mu.Lock()
 	svc.served++
 	n, during, lose, floor := svc.served, svc.during, svc.lose, svc.floor
 	stream, items, gaps := svc.stream, slices.Clone(svc.items), slices.Clone(svc.gaps)
 	svc.mu.Unlock()
 	req := c.req
-	if req.Project != roleProject || req.Role != roleName {
-		svc.t.Errorf("role read %+v, want a read of %s %s", req, roleProject, roleName)
+	if req.Project != roleProject || req.Role != role {
+		svc.t.Errorf("role read %+v, want a read of %s %s", req, roleProject, role)
 		return
 	}
 	page := servedPage{req: req, lastSeq: req.Position}

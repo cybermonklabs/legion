@@ -140,6 +140,16 @@ type PositionFound struct {
 	Position native.NativePosition
 }
 
+// ContextResumed answers the ResumeContext effect: Position is the record that the context's key
+// holds, as the driver confirmed it at the stream's leader after the earlier run of the same
+// context id stopped writing, or nil for a key that holds none. The driver then confirms the
+// context's live subscription with Subscribed.
+type ContextResumed struct {
+	Now      time.Time
+	Context  string
+	Position *native.NativePosition
+}
+
 // RoleCatchupAnswer is the answer to a SendRoleCatchup request, which comes after the read's last
 // frame, as native.DecodeRoleCatchupAnswer took it against the request it names.
 type RoleCatchupAnswer struct {
@@ -244,14 +254,24 @@ type ContextPartStored struct {
 }
 
 // ChangeScope moves the session from its context From to the new context To, in the order of a
-// scope change: To registers; From's handler stops, and From's last position write becomes
-// durable; To reads its merged view until read_seq reaches its activation point; From retires on
-// its own connection, and a Close of that connection follows the retirement's final answer. To
-// reads without waiting for From's retirement, so a failed one blocks nothing, and From retires
-// only once To's registration is in force, so no mail reaches neither. The driver supplies To's
-// confirmed surviving Position when its key exists, including a return to an earlier scope.
-// A context with no key starts at zero. To names no role; its driver confirms its live
-// subscription with Subscribed.
+// scope change: To registers; From's handler stops, and From's owed work ends; To reads its merged
+// view until read_seq reaches its activation point; From retires on its own connection, and a Close
+// of that connection follows the retirement's final answer. To reads without waiting for From's
+// retirement, so a failed one blocks nothing, and From retires only once the last context the
+// session moved to is registered, so no mail reaches neither.
+//
+// The change waits for each open host call of From and of every context before it, whose answer
+// counts there alone, and for each loss their host has not saved, except one that To reports again.
+// It waits for their owed position writes, dead letters and role receipts for two
+// Periods.Heartbeat at most, and for none of them once the connection they went on has ended. A
+// message whose last answer is wait or error, or that ends so during the change, stays unhandled
+// and goes to To where To's access and topics admit it. Each role mailbox is handed over by itself.
+//
+// The driver supplies To's confirmed surviving Position when its key exists, including a return to
+// an earlier scope. A context with no key starts at zero. To names no role; its driver confirms its
+// live subscription with Subscribed. To may name a context that the machine still holds as leaving:
+// the machine then takes no Position, ends the earlier run first and asks the driver to start the
+// new one with ResumeContext.
 type ChangeScope struct {
 	Now  time.Time
 	From string
@@ -298,6 +318,7 @@ func (in HostAnswer) contextID() string          { return in.Context }
 func (in PositionWritten) contextID() string     { return in.Context }
 func (in PositionWriteFailed) contextID() string { return in.Context }
 func (in PositionFound) contextID() string       { return in.Context }
+func (in ContextResumed) contextID() string      { return in.Context }
 func (in RoleHeld) contextID() string            { return in.Context }
 func (in RoleCatchupAnswer) contextID() string   { return in.Context }
 func (in ReceiptAnswer) contextID() string       { return in.Context }
@@ -326,6 +347,7 @@ func (in HostAnswer) when() time.Time          { return in.Now }
 func (in PositionWritten) when() time.Time     { return in.Now }
 func (in PositionWriteFailed) when() time.Time { return in.Now }
 func (in PositionFound) when() time.Time       { return in.Now }
+func (in ContextResumed) when() time.Time      { return in.Now }
 func (in RoleHeld) when() time.Time            { return in.Now }
 func (in RoleCatchupAnswer) when() time.Time   { return in.Now }
 func (in ReceiptAnswer) when() time.Time       { return in.Now }
@@ -468,7 +490,8 @@ type SendUnfollow struct {
 // TopicsChanged ends the ChangeTopics of Ticket: Commit is catch-up's commit answer, which the
 // follows the host holds have taken, or Err says why it ended without one: a final refusal
 // (*TopicsRefused), the session's end (ErrEnding), a scope change that stops the context
-// (ErrContextLeaving), or a change the machine cannot take.
+// (ErrContextLeaving), or a change the machine cannot take. Both are nil for a context whose fresh
+// run waits for its earlier one (ResumeContext): the registration that starts it carries the change.
 type TopicsChanged struct {
 	Context string
 	Ticket  uint64
@@ -565,6 +588,25 @@ type WritePosition struct {
 	Position native.NativePosition
 }
 
+// StopPositionWrites ends the wait for the context's position write in flight, which a scope change
+// no longer waits for. The driver makes no further attempt of it and answers it no more. An attempt
+// that already went can still be stored.
+type StopPositionWrites struct {
+	Context string
+}
+
+// ResumeContext starts the fresh run of a context the session returned to, after the earlier run of
+// the same context id ended its session work and its sent retirement. The driver keeps the context's
+// connection and its role requests in flight, ends every other request in flight on it, takes no
+// late answer of the earlier run's position writes, reads the position again and answers with
+// ContextResumed.
+type ResumeContext struct {
+	Context string
+}
+
+func (StopPositionWrites) effect() {}
+func (ResumeContext) effect()      {}
+
 // Arm sets Timer to fire at At, replacing any earlier time it was set for.
 type Arm struct {
 	Timer Timer
@@ -647,7 +689,8 @@ const (
 	// "reserve" is a live frame that found the reserve full while the mailbox read in order, and
 	// "page" a frame that took a page past the bounds its request sent.
 	CountBufferOverflow = "buffer_overflow"
-	// CountDisconnected: a buffered frame discarded with the connection.
+	// CountDisconnected: a buffered frame discarded with the connection. A copy the context had
+	// accepted is kept until its view brings it again or passes its place, and counts nothing.
 	CountDisconnected = "disconnected"
 	// CountDuplicate: a frame at or behind the context's position; it raises repeats. A role copy
 	// at or behind where its mailbox's stored order is passed counts too, and raises nothing.
@@ -839,6 +882,9 @@ const (
 	// TimerInherited is the deadline of an inherited read's answer (Periods.CatchupAnswer), the retry
 	// of a refused or failed one, or Periods.Retry before a page that moved no progress goes again.
 	TimerInherited TimerKind = "inherited"
+	// TimerHandover ends the wait of a scope change for a leaving context's owed position writes,
+	// dead letters and role receipts, two Periods.Heartbeat after the change began.
+	TimerHandover TimerKind = "handover"
 )
 
 // Timer is one timer of one context, and of one of its role mailboxes when Mailbox names it.

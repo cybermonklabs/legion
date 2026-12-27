@@ -239,6 +239,22 @@ func TestGoVFinalAnswerMachineACopyMetAgainInOneRunAddsNoError(t *testing.T) {
 	}
 }
 
+func TestGoVFinalAnswerMachineAReturnToAContextLogsItsHeldCopyAgain(t *testing.T) {
+	t.Parallel()
+	r := newRig(t, activatedAt(9), finalAnswerPeriods)
+	r.settle()
+	a, b := r.ctx, r.sibling
+	header, body := copyHeader(t, r.mailbox, streamA, 10), []byte("not json")
+	dl := one[nativeclient.SendDeadLetter](t, r.live(republished(t, header, r.mailbox, 10, 9, body)))
+	finalAnswerHold(t, r, dl, listenerwire.CatchupRefusalNotNative, true)
+	left := accessChange(r, a, accessPerson(b))
+	none[nativeclient.ResumeContext](t, accessChange(r, b, accessPerson(a)))
+	one[nativeclient.ResumeContext](t, r.fire(nativeclient.TimerHandover, r.armedAt(left, nativeclient.TimerHandover)))
+	read := accessRead(r, accessResume(r, activatedPosition(a, 9), 30), a)
+	dl = one[nativeclient.SendDeadLetter](t, r.live(serviceFrame(t, header, r.mailbox, 10, streamA, read, 0, body)))
+	finalAnswerHold(t, r, dl, listenerwire.CatchupRefusalNotNative, true)
+}
+
 func TestGoVFinalAnswerMachineRoleIndependent(t *testing.T) {
 	t.Parallel()
 	r := newRoleRig(t, 10, finalAnswerPeriods)

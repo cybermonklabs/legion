@@ -44,14 +44,19 @@ func (m *Machine) subscribe(c *contextState, now time.Time) {
 
 // disconnect drops what went with the connection: the buffered frames, the requests in progress
 // and the read. A copy with the host, a dead letter's refused copy and a position write go on, and
-// a dead letter, retirement or follow or unfollow in flight is sent again on the next connection.
+// a dead letter, retirement or follow or unfollow in flight is sent again on the next connection. A
+// buffered copy the context accepted is kept until the view brings it again or passes its place.
 func (m *Machine) disconnect(c *contextState) {
 	m.endAttempt(c)
 	c.subscribed = false
 	c.held = ""
 	c.tail = nil
 	for _, e := range c.buf {
-		if e.gap == nil {
+		switch {
+		case e.gap != nil:
+		case m.accepted(c, e):
+			m.keep(c, e)
+		default:
 			m.count(c, CountDisconnected, "")
 		}
 	}
@@ -358,6 +363,11 @@ func (m *Machine) decide(c *contextState, id string, sentAt uint64, restored *ui
 			i++
 			continue
 		}
+		if m.accepted(c, e) {
+			m.keep(c, e)
+			c.remove(i)
+			continue
+		}
 		if e.arrived <= sentAt {
 			m.count(c, CountWrongIdentity, e.frame.MailboxStreamID)
 			c.remove(i)
@@ -380,9 +390,9 @@ func (m *Machine) decide(c *contextState, id string, sentAt uint64, restored *ui
 	default:
 		c.pairMarker = nil
 		c.formatWaiting = false
-		// The read in progress counts in the replaced stream's sequences, so it ends here; its
-		// accepted frames were of that stream, and the loop above settled them. So does a dead
-		// letter's refused copy: the restarted view meets it again under the new identity.
+		// The read in progress counts in the replaced stream's sequences, so it ends here; the loop
+		// above kept the copies it accepted of that stream. So does a dead letter's refused copy: the
+		// restarted view meets it again under the new identity.
 		m.endInherited(c)
 		c.inherited.progress = nil
 		c.inherited.from = ""

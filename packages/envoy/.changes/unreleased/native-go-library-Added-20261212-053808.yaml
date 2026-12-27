@@ -39,10 +39,32 @@ body: |-
   format without a receipt, position advance or dead letter, counting it and
   telling `Host.WaitsForNewerReader` once per stored copy in a session.
   Reconnects do not repeat that notice; a new session reports it again.
-  A dead letter that catch-up refuses as `copy_not_found` or `bad_request` is
-  asked for no more: the context goes on past the refused copy with no record,
-  counts the answer by its code (`CountDeadLetterRefused`) and logs the copy
-  once as an error on `SessionConfig.Logger`, by default `slog.Default()`.
+  Only `copy_not_found` and `bad_request` as catch-up's answer to a dead letter
+  let the context go on past the refused copy with no record: an own copy's
+  position passes it at once with outcome `accounted`, and the library counts
+  the answer by its code (`CountDeadLetterRefused`) and logs the copy as an
+  error on `SessionConfig.Logger`, by default `slog.Default()`. Under
+  `not_native`, `restricted_lane`, `subject_not_visible` and `other_project` the
+  copy stays held and its dead letter is asked for again after
+  `Periods.Heartbeat`; each answer is counted, and each copy is logged once in a
+  context's run.
+  A host ends the wait for a message that the agent never opened by answering
+  `HostUnopened` from `Handle`: the library stores a dead letter of the reason
+  `unopened`, or sends a role message's refusal receipt of that reason, and then
+  passes the copy with outcome `gap`, neither handled nor refused. The library
+  never ends that wait itself. `Copy.StoredAt` gives the host the copy's stored
+  time to count from.
+  Before the first `Handle` of a start, `Host.SavedSourcePlace` gives the host
+  the source place that the context's saved position holds, or nil where it
+  holds none, and `Copy.Source` names each session copy's own source place, so a
+  host can tell that an older conversation was put back.
+  Each stored gap marker of the session's other mailboxes, and of an ended
+  session it succeeds, is reported with its mailbox, stream identity and
+  sequence, and passed once the host has answered; it changes no registration,
+  view or stream identity. A `context_unknown` marker that names the reading
+  context holds all its deliveries, role mail included, until a tail check
+  answers. A view that starts again passes the context's own copies and markers
+  up to its saved `mailbox_seq` with no second call to the host.
   It delivers a held role's copies in stored order with ordered role receipts,
   and retires every context of a session that ends.
   A refused role receipt acts by its reason: only `other_holder` and
@@ -176,11 +198,20 @@ body: |-
   so a page of gap evidence alone does not end the read. A page that lost a
   frame, by the `frames` that its answer counts, gives the host nothing and is
   asked for again.
-  A scope change's new context takes a hold of a
-  mailbox that the old context still holds at once: the old context still
-  sends the receipts it owes, hands the mailbox over once no copy of it is with
-  the host and no receipt is pending, and retires only then, and only then
-  does the new one read the mailbox and send its receipts. The session's end
+  A scope change ends even while the agent's host holds a message back. The old
+  context stops trying a message once the host's last answer for it is `wait` or
+  an error, and the new context gets the message again where its access admits
+  it. An unfinished copy that the stream no longer holds goes to the new context
+  from the old one, in stored order and before later mail; a lost connection or
+  a view that starts again drops no such copy. The new context's session mail
+  waits for every earlier context that still owes session work, also where one
+  between them never registered: an open host call, a report the host has not
+  saved, and for at most two heartbeats a position write or a dead letter. A
+  role mailbox is handed over apart from session mail, once no copy of it is
+  with the host and its pending receipt is answered or two heartbeats have
+  passed. A return to an earlier scope starts a new run of its context after the
+  earlier run's writes have ended, and after the final answer of a retirement
+  that was already sent. The session's end
   still retires both at once. The end and a suspension start no other work,
   end every pending change and registration, and close the connection only
   once every host call already made has returned and every position write
@@ -198,7 +229,8 @@ body: |-
   again, and returns any other refusal as the service answered it
   (`nativeclient.ChargeRefused`). It refuses with no charge an envelope that
   does not validate (reason `envelope`), one with a blank `payload_summary` and
-  so no text to read among them, a subject that holds white space (`subject`),
+  so no text to read among them, a subject that is not a concrete one under
+  `notifications.` (`subject`),
   and a message that is past the source admission limit with its headers
   (`too_large`). A connection lost after the publish went out answers no
   acknowledgement, since the stream may hold the message. A one-line message, whose

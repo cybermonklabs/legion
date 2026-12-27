@@ -4,27 +4,17 @@ import (
 	"cmp"
 	"maps"
 	"slices"
+	"strings"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/routing"
 	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 // The session's operations on its contexts as a whole: a change of scope, the session's end and a
 // suspension.
-//
-// A scope change from context O to a new context N takes four steps. (1) N registers, and the
-// marker of its registration in force is its activation point. (2) O's handler stops: O takes no
-// new item, and finishes the one it holds until its last position write is durable; of each role
-// mailbox it gives the host nothing new and reads nothing, but sends the receipts it owes, and it
-// hands a mailbox that N holds over once no copy of it is with the host and each receipt it owes is
-// durable or refused; N works such a mailbox only after that. (3) N reads its merged view until
-// read_seq reaches its activation point, a live copy only waking a merged read; it reads only after
-// step 2, so the merged view reads O's mailbox above every copy O handled. (4) O retires on its own
-// connection, and that connection closes once the retirement has its final answer. Step 4 waits for
-// steps 1 and 2 and for O's handover of each role mailbox N holds, so no mail reaches neither
-// context and no receipt O owes is lost, and step 3 waits for nothing of step 4, so a failed
-// retirement leaves O registered and blocks nothing. The session's end retires O with every other
-// context, handed over or not.
 //
 // The session's end stops every context's registration, its registration after a challenge's
 // report, its reconnect recovery and every other request and host delivery, so its connections
@@ -60,81 +50,254 @@ func (rt *retirement) wake() {
 	rt.id, rt.hold = "", false
 }
 
-// changeScope begins a scope change from context in.From to the new context in.To, which the
-// machine holds from now on and which registers once its live subscription is confirmed.
 func (m *Machine) changeScope(in ChangeScope) {
 	o, ok := m.contexts[in.From]
+	to := m.contexts[in.To.ID]
+	var pending *contextState
+	if ok {
+		pending = o.returning
+	}
 	var why string
 	switch {
 	case !ok:
 		why = "no context " + in.From
-	case o.leaving():
+	case o.leaving() && pending == nil:
 		why = "context " + in.From + " is already leaving"
 	case m.ending:
 		why = "the session is ending"
 	case len(in.To.Roles) > 0:
 		why = "a scope change names no role"
-	case m.contexts[in.To.ID] != nil:
+	case to != nil && (!to.leaving() || to.returning != nil):
 		why = "context " + in.To.ID + " is held already"
 	}
-	if why == "" {
-		n, err := newContextState(m.session, in.To)
-		if err != nil {
-			why = err.Error()
-		} else {
-			m.endAttempt(o)
-			n.registered = false
-			m.contexts[n.id] = n
-			o.successor, n.predecessor = n, o
-			m.leaveClaimed(o)
-			m.moves = append(m.moves, o)
-			m.endChanges(o, ErrContextLeaving)
-			return
+	if why != "" {
+		m.emit(Count{Context: in.From, Reason: CountInvalidScopeChange, Detail: why})
+		return
+	}
+	if to != nil {
+		in.To.Position = nil
+	}
+	n, err := newContextState(m.session, in.To)
+	if err != nil {
+		m.emit(Count{Context: in.From, Reason: CountInvalidScopeChange, Detail: err.Error()})
+		return
+	}
+	n.registered = false
+	prev := o
+	if pending != nil {
+		prev, o.returning = pending.predecessor, nil
+		n.kept = pending.kept
+	}
+	prev.successor, n.predecessor = n, prev
+	if pending == nil {
+		m.leave(o, in.Now)
+	} else if m.stopRoles(o) {
+		o.storageExpired = !o.subscribed
+		m.arm(o, TimerHandover, in.Now.Add(2*m.periods.Heartbeat))
+	}
+	if to == nil {
+		m.contexts[n.id] = n
+	} else {
+		to.returning = n
+		if rt := to.retiring; rt != nil {
+			switch {
+			case rt.sentAt.IsZero():
+				to.retiring = nil
+				m.disarm(to, TimerRetirement)
+			case rt.recovering:
+				rt.recovering, rt.done = false, true
+			}
 		}
 	}
-	m.emit(Count{Context: in.From, Reason: CountInvalidScopeChange, Detail: why})
+	m.pump(o, in.Now)
 }
 
-// moveScopes takes the next steps of each scope change in progress: once the old context holds
-// nothing and has no position write in flight, the new one may read (step 3), and once the new
-// one's registration is in force and the old one has handed over each role mailbox the new one
-// holds, the old one retires (step 4). The new context's role mailboxes go on at each step, so one
-// moves as soon as the old context hands it over. The old context closes once its retirement has
-// its final answer, it is idle again, its host calls returned and a write its recovery made
-// durable, and its role work has ended in every mailbox it holds, held by another context yet or
-// not.
+func (m *Machine) leave(o *contextState, now time.Time) {
+	m.endAttempt(o)
+	m.endChanges(o, ErrContextLeaving)
+	o.pairMarker = nil
+	m.moves = append(m.moves, o)
+	m.arm(o, TimerHandover, now.Add(2*m.periods.Heartbeat))
+	n := m.latest(o)
+	m.releaseWaiting(o)
+	for _, e := range o.kept.buf {
+		m.handOver(n, e)
+	}
+	o.kept = frameBuffer{}
+	for _, e := range o.buf {
+		if m.accepted(o, e) {
+			m.handOver(n, e)
+		}
+	}
+	m.endInherited(o)
+	o.frameBuffer = frameBuffer{}
+	o.gapQueued, o.markerCheck = false, false
+	m.stopRoles(o)
+	if !o.subscribed {
+		m.expireStorage(o)
+	}
+}
+
+func (m *Machine) handOver(n *contextState, e *entry) {
+	e.handed = true
+	m.keep(n, e)
+}
+
+func (m *Machine) releaseWaiting(o *contextState) {
+	it := o.item
+	if it == nil || !o.hostWaiting || !repeatable(it) {
+		return
+	}
+	if it.copy != nil && it.copy.Replay == "" {
+		m.handOver(m.latest(o), &entry{frame: *it.frame, copy: it.copy, size: it.size})
+	}
+	o.item, o.hostWaiting = nil, false
+	m.disarm(o, TimerHost)
+}
+
+func repeatable(it *item) bool {
+	return it.gap == nil || it.frame != nil || it.gap.Kind != native.GapKindStreamReplaced && it.gap.RecordKey == ""
+}
+
+func (m *Machine) expireStorage(o *contextState) {
+	o.storageExpired = true
+	m.disarm(o, TimerHandover)
+	m.abandonStorage(o)
+}
+
+func (m *Machine) abandonStorage(o *contextState) {
+	if o.writing != nil {
+		m.emit(StopPositionWrites{Context: o.id})
+	}
+	o.writing, o.writeQueued, o.writeHold = nil, false, false
+	m.disarm(o, TimerWrite)
+	m.disarm(o, TimerRepeats)
+	if it := o.item; it != nil && it.refusal != nil {
+		o.item = nil
+		m.disarm(o, TimerDeadLetter)
+	}
+	for _, r := range o.roles {
+		if !r.left {
+			continue
+		}
+		for _, mb := range r.mailboxes {
+			mb.receipt, mb.queue, mb.lease = nil, nil, 0
+			m.disarmTimer(mb.timer(o, TimerReceipt))
+			m.disarmTimer(mb.timer(o, TimerLease))
+			if it := mb.item; it != nil && it.refused() {
+				mb.item = nil
+			}
+		}
+	}
+}
+
+func (m *Machine) admits(c *contextState, e *entry) bool {
+	origin := &e.copy.Origin
+	if strings.HasPrefix(origin.Subject, contracts.GithubTopicPrefix) ||
+		!native.ScopePermits(c.scope, c.readOnly, false, c.projects, origin.Project, origin.Subject, "") {
+		return false
+	}
+	if origin.AgentInput != nil || slices.Contains(contracts.TopicForms(origin.Subject), contracts.LegacyAgentSubject(e.frame.MailboxSession)) {
+		return true
+	}
+	if _, sid, ok := native.ParseNoticeSubject(origin.Subject); ok {
+		return sid == e.frame.MailboxSession
+	}
+	if sid, ok := native.ParseBrokerWakeSubject(origin.Subject); ok {
+		return sid == e.frame.MailboxSession
+	}
+	if slices.Contains(e.frame.Item.Copy.SessionContexts, c.id) {
+		return true
+	}
+	return slices.ContainsFunc(c.topics, func(topic string) bool {
+		return slices.ContainsFunc(contracts.TopicForms(topic), func(form string) bool { return routing.Match(form, origin.Subject) })
+	})
+}
+
+func (m *Machine) latest(c *contextState) *contextState {
+	for c.successor != nil {
+		c = c.successor
+	}
+	return c
+}
+
+func (c *contextState) owesSessionWork() bool {
+	return !c.idle() || c.replaceQueued
+}
+
+func (c *contextState) earlierOwes() bool {
+	for o := c.predecessor; o != nil; o = o.predecessor {
+		if !o.sessionOver {
+			return true
+		}
+	}
+	return false
+}
+
 func (m *Machine) moveScopes(now time.Time) {
 	if m.ending {
 		return
 	}
 	for i := 0; i < len(m.moves); {
 		o := m.moves[i]
-		i++
-		if o.retiring != nil && o.retiring.done && o.idle() && m.handedOver(o, true) {
+		if o.storageExpired {
+			m.abandonStorage(o)
+		}
+		m.pumpRoles(o, now)
+		n, owes := m.latest(o), o.owesSessionWork()
+		retired := o.retiring != nil && o.retiring.done
+		switch {
+		case owes:
+		case o.returning != nil && (o.retiring == nil || retired):
+			m.resume(o)
+			m.pumpLatest(n, now)
+			continue
+		case o.returning == nil && retired && m.handedOver(o, true):
 			m.emit(Close{Context: o.id})
 			m.drop(o)
-			if n := o.successor; !n.leaving() {
-				m.pumpRoles(n, now)
-			}
-			i--
+			m.pumpLatest(n, now)
 			continue
+		default:
+			o.sessionOver = true
 		}
-		n := o.successor
-		if !n.leaving() {
-			m.pumpRoles(n, now)
-		}
-		if !o.idle() {
-			continue
-		}
-		if n.predecessor == o {
-			n.predecessor = nil
-			m.pump(n, now)
-		}
-		if o.retiring == nil && n.registered && m.handedOver(o, false) {
+		i++
+		m.pumpLatest(n, now)
+		if !owes && o.returning == nil && o.retiring == nil && n.registered && m.handedOver(o, false) {
 			o.retiring = &retirement{}
 			m.retire(o, now)
 		}
 	}
+}
+
+func (m *Machine) pumpLatest(n *contextState, now time.Time) {
+	if c := m.contexts[n.id]; c == n {
+		m.pump(n, now)
+	} else {
+		m.pumpRoles(c, now)
+	}
+}
+
+func (m *Machine) resume(o *contextState) {
+	n := o.returning
+	m.disarmContext(o, false)
+	m.forget(o)
+	n.roles, n.released, n.arrivals = o.roles, o.released, o.arrivals
+	m.contexts[n.id] = n
+	m.emit(ResumeContext{Context: n.id})
+}
+
+func (m *Machine) resumed(c *contextState, p *native.NativePosition) {
+	if p == nil || c.subscribed || c.hasRecord() {
+		return
+	}
+	if err := c.startAt(*p); err != nil {
+		m.count(c, CountInvalidScopeChange, err.Error())
+	}
+}
+
+func (m *Machine) changeReturningTopics(n *contextState, in ChangeTopics) {
+	n.topics = appliedTopics(n.topics, &topicChange{verb: in.Verb, topics: in.Topics})
+	m.emit(TopicsChanged{Context: in.Context, Ticket: in.Ticket})
 }
 
 // retire sends the next attempt of the context's retirement, on its own connection once it is up.
@@ -179,7 +342,7 @@ func (m *Machine) retirementAnswer(c *contextState, now time.Time, ans Retiremen
 		rt.hold = true
 		m.arm(c, TimerRetirement, now.Add(m.retryAfter(ref)))
 		return
-	case ref != nil && gone(ref.Code) && !m.ending:
+	case ref != nil && gone(ref.Code) && !m.ending && c.returning == nil:
 		rt.recovering = true
 		m.recheck(c, now)
 		return
@@ -191,9 +354,15 @@ func (m *Machine) retirementAnswer(c *contextState, now time.Time, ans Retiremen
 
 // drop takes a context out of the machine, with its timers.
 func (m *Machine) drop(c *contextState) {
+	m.disarmContext(c, true)
+	m.forget(c)
+	delete(m.contexts, c.id)
+}
+
+func (m *Machine) disarmContext(c *contextState, roles bool) {
 	var timers []Timer
 	for t := range m.armed {
-		if t.Context == c.id {
+		if t.Context == c.id && (roles || t.Mailbox == "") {
 			timers = append(timers, t)
 		}
 	}
@@ -203,8 +372,16 @@ func (m *Machine) drop(c *contextState) {
 	for _, t := range timers {
 		m.disarmTimer(t)
 	}
-	m.moves = slices.DeleteFunc(m.moves, func(o *contextState) bool { return o == c })
-	delete(m.contexts, c.id)
+}
+
+func (m *Machine) forget(o *contextState) {
+	m.moves = slices.DeleteFunc(m.moves, func(c *contextState) bool { return c == o })
+	if p := o.predecessor; p != nil {
+		p.successor = o.successor
+	}
+	if n := o.successor; n != nil {
+		n.predecessor = o.predecessor
+	}
 }
 
 // endSession ends the session: it sends the retirement of every context in this one step, each

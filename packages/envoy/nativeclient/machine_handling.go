@@ -10,17 +10,19 @@ import (
 
 // Handling: a context gives the host one copy or gap at a time, in order, and the next waits until
 // the position write of the last is confirmed. A notice of the machine's own goes first, then an
-// operator replay's copies; then, while a read is in progress, the frames its attempts accepted;
-// otherwise the buffered live frames, by the activation rule. A frame at or behind read_seq is a
-// duplicate, dropped without moving the position; it raises repeats, which a write makes durable
-// within a second. A refused copy takes its turn the same way, with its dead letter in place of the
-// host.
+// operator replay's copies; then the held copies of an earlier stream identity; then, while a read
+// is in progress, the frames its attempts accepted; otherwise the buffered live frames, by the
+// activation rule. A held copy whose place the view passed goes before the next of them. A frame at
+// or behind read_seq is a duplicate, dropped without moving the position; it raises repeats, which a
+// write makes durable within a second. A refused copy takes its turn the same way, with its dead
+// letter in place of the host.
 
 // pump moves the context, and each role mailbox it holds, as far as their state allows, then sends
 // the reads they wait for, the change in progress and the dead letter in progress. A context a scope
-// change stops only finishes its item and sends the receipts its role mailboxes owe, and while it
-// retires it takes its notices, so a retirement refused retired or unknown shows its gap and takes
-// its registration again. At the session's end no context takes or sends anything new.
+// change stops only finishes its item, reports a stream_replaced gap it owes and sends the receipts
+// its role mailboxes owe, and while it retires it takes its notices, so a retirement refused retired
+// or unknown shows its gap and takes its registration again. At the session's end no context takes
+// or sends anything new.
 func (m *Machine) pump(c *contextState, now time.Time) {
 	if m.ending {
 		return
@@ -40,11 +42,9 @@ func (m *Machine) pump(c *contextState, now time.Time) {
 		}
 		m.sendChange(c, now)
 	} else {
-		m.leaveRoles(c, now)
-		if c.retiring != nil {
-			for c.idle() && len(c.notices) > 0 {
-				m.takeNotice(c, now)
-			}
+		m.pumpRoles(c, now)
+		for c.idle() && (c.replaceQueued || c.retiring != nil && len(c.notices) > 0) {
+			m.takeNotice(c, now)
 		}
 	}
 	m.sendDeadLetter(c, now)
@@ -89,6 +89,13 @@ func (m *Machine) next(c *contextState, now time.Time) bool {
 		m.replay(c, j)
 		return true
 	}
+	if c.earlierOwes() {
+		return false
+	}
+	if k := m.nextKept(c, i); k >= 0 {
+		m.takeKept(c, k)
+		return true
+	}
 	if m.nextInherited(c, now) {
 		return true
 	}
@@ -111,6 +118,100 @@ func (m *Machine) next(c *contextState, now time.Time) bool {
 		return true
 	}
 	return false
+}
+
+func (m *Machine) keep(c *contextState, e *entry) {
+	k := &c.kept
+	at := len(k.buf)
+	for i, h := range k.buf {
+		if h.frame.MailboxStreamID != e.frame.MailboxStreamID {
+			continue
+		}
+		if h.frame.Subject == e.frame.Subject && h.frame.Sequence == e.frame.Sequence {
+			return
+		}
+		if h.frame.Sequence > e.frame.Sequence {
+			at = i
+			break
+		}
+		at = i + 1
+	}
+	k.buf = slices.Insert(k.buf, at, e)
+	k.frames++
+	k.bytes += e.size
+	for len(k.buf) > 1 && (k.frames > m.bufferFrames || k.bytes > m.bufferBytes) {
+		k.remove(len(k.buf) - 1)
+		m.count(c, CountBufferOverflow, "")
+	}
+}
+
+func (m *Machine) accepted(c *contextState, e *entry) bool {
+	if e.state == entryWaiting || e.copy == nil || e.replay {
+		return false
+	}
+	f := &e.frame
+	switch {
+	case m.ofPredecessor(f):
+		return c.inherited.attempt != nil && c.inherited.attempt.validated
+	case f.MailboxStreamID != c.pos.MailboxStreamID:
+		return true
+	case f.Subject != c.mailbox:
+		return !c.pos.Activated && f.Sequence > c.pos.ReadSeq
+	}
+	return f.Sequence > max(c.pos.ReadSeq, c.pos.MailboxSeq)
+}
+
+func (m *Machine) nextKept(c *contextState, next int) int {
+	if !c.registered || !c.ready() {
+		return -1
+	}
+	earlier := slices.IndexFunc(c.kept.buf, func(e *entry) bool { return e.frame.MailboxStreamID != c.pos.MailboxStreamID })
+	if earlier >= 0 {
+		return earlier
+	}
+	return slices.IndexFunc(c.kept.buf, func(e *entry) bool { return m.placePassed(c, &e.frame, next) })
+}
+
+func (m *Machine) placePassed(c *contextState, f *native.Frame, next int) bool {
+	in := &c.inherited
+	if a := in.attempt; a != nil && a.validated {
+		if i := c.first(entryInherited); i >= 0 {
+			g := &c.buf[i].frame
+			return g.Subject == f.Subject && f.Sequence < g.Sequence
+		}
+		return false
+	}
+	if m.ofPredecessor(f) {
+		return !in.wanted && in.attempt == nil
+	}
+	switch {
+	case in.wanted && !in.hold || in.attempt != nil:
+		return false
+	case !c.reading || f.Sequence <= c.pos.ReadSeq:
+		return true
+	case next >= 0:
+		n := c.buf[next]
+		return n.framed() && f.Sequence < n.frame.Sequence
+	}
+	return c.attempt != nil && c.attempt.closed && c.attempt.result != nil
+}
+
+func (m *Machine) takeKept(c *contextState, k int) {
+	e := c.kept.buf[k]
+	c.kept.remove(k)
+	if !e.handed || m.admits(c, e) {
+		m.handle(c, e)
+	}
+}
+
+func (c *contextState) brought(f *native.Frame) {
+	k := slices.IndexFunc(c.kept.buf, func(e *entry) bool {
+		k := &e.frame
+		return k.MailboxStreamID == f.MailboxStreamID && k.Subject == f.Subject && k.Sequence == f.Sequence
+	})
+	if k >= 0 {
+		c.kept.remove(k)
+	}
 }
 
 func (m *Machine) takeNotice(c *contextState, now time.Time) {
@@ -146,6 +247,7 @@ func (m *Machine) takeChained(c *contextState, i int) {
 		m.reportGap(c, Gap{Kind: g.Kind, MailboxStreamID: f.MailboxStreamID, FirstSeq: *g.FirstSeq}, nil)
 		return
 	}
+	c.brought(f)
 	if f.Subject != c.mailbox && c.pos.Activated {
 		c.remove(i)
 		m.count(c, CountNotInView, f.Subject)
@@ -172,6 +274,7 @@ func (m *Machine) takeLive(c *contextState, i int) {
 		m.startRead(c)
 	default:
 		c.remove(i)
+		c.brought(f)
 		m.handle(c, e)
 	}
 }
@@ -180,7 +283,7 @@ func (m *Machine) takeLive(c *contextState, i int) {
 // receipts a withheld item, and passes any other marker. Such a marker carries nothing for the
 // host, so passing it handles nothing: its write has outcome accounted.
 func (m *Machine) handle(c *contextState, e *entry) {
-	if e.frame.Subject == c.mailbox && e.frame.Sequence <= c.pos.MailboxSeq && (e.isCopy() || e.frame.Item.Type == native.ItemTypeGap) {
+	if e.frame.Subject == c.mailbox && e.frame.MailboxStreamID == c.pos.MailboxStreamID && e.frame.Sequence <= c.pos.MailboxSeq && (e.isCopy() || e.frame.Item.Type == native.ItemTypeGap) {
 		m.pass(c, &e.frame)
 		m.queueWrite(c, native.OutcomeAccounted)
 		return
@@ -197,7 +300,7 @@ func (m *Machine) handle(c *contextState, e *entry) {
 			return
 		}
 		m.hostCall(func(t uint64) Effect { return Deliver{Context: c.id, Ticket: t, Copy: *e.copy} }, func(t uint64) {
-			c.item = &item{ticket: t, frame: &e.frame, copy: e.copy}
+			c.item = &item{ticket: t, frame: &e.frame, copy: e.copy, size: e.size}
 		})
 	case native.ItemTypeGap:
 		switch g := e.frame.Item.Gap; g.Kind {
@@ -234,6 +337,10 @@ func (m *Machine) replay(c *contextState, i int) {
 
 func gapAt(f *native.Frame, kind string) Gap {
 	return Gap{Kind: kind, MailboxStreamID: f.MailboxStreamID, MailboxSubject: f.Subject, MailboxSeq: f.Sequence}
+}
+
+func (g *Gap) stored() storedCopyKey {
+	return storedCopyKey{stream: g.MailboxStreamID, subject: g.MailboxSubject, seq: g.MailboxSeq}
 }
 
 func (m *Machine) reportGap(c *contextState, g Gap, f *native.Frame) {
@@ -380,8 +487,9 @@ func markedPair(f *native.Frame) (native.ContextRetirementPair, bool) {
 
 // hostAnswer takes the host's answer for the item with it, the context's or a role mailbox's.
 // applied passes a copy as handled; already_applied passes it as a repeat and raises repeats; a
-// gap passes with outcome gap; a replay's copy passes nothing. wait and error move nothing, and the
-// same item goes to the host again after Periods.Retry.
+// gap passes with outcome gap; a replay's copy and a held copy of an earlier stream identity pass
+// nothing. wait and error move nothing, and the same item goes to the host again after
+// Periods.Retry, except in a context a scope change stops, which hands the item on (releaseWaiting).
 func (m *Machine) hostAnswer(c *contextState, now time.Time, ticket uint64, outcome HostOutcome) {
 	if o := c.overlap; o != nil && o.ticket == ticket {
 		c.overlap = nil
@@ -419,6 +527,10 @@ func (m *Machine) hostAnswer(c *contextState, now time.Time, ticket uint64, outc
 	}
 	if outcome != HostApplied && outcome != HostAlreadyApplied {
 		c.hostWaiting = true
+		if c.leaving() && repeatable(it) {
+			m.releaseWaiting(c)
+			return
+		}
 		m.arm(c, TimerHost, now.Add(m.periods.Retry))
 		return
 	}
@@ -429,11 +541,10 @@ func (m *Machine) hostAnswer(c *contextState, now time.Time, ticket uint64, outc
 		if m.toldGaps == nil {
 			m.toldGaps = map[storedCopyKey]struct{}{}
 		}
-		m.toldGaps[storedCopyKey{stream: g.MailboxStreamID, subject: g.MailboxSubject, seq: g.MailboxSeq}] = struct{}{}
+		m.toldGaps[g.stored()] = struct{}{}
 	}
 	switch {
-	case it.copy != nil && it.copy.Replay != "":
-		// A replay's copy moves no position and writes nothing.
+	case it.copy != nil && (it.copy.Replay != "" || it.frame.MailboxStreamID != c.pos.MailboxStreamID):
 	case it.copy != nil:
 		if m.passInherited(c, it.frame) {
 			return
@@ -459,7 +570,7 @@ func (m *Machine) hostAnswer(c *contextState, now time.Time, ticket uint64, outc
 			return
 		}
 		m.passWork(c, it.frame)
-		if it.gap.Kind == GapContextUnknown && it.gap.Context == c.id {
+		if it.gap.Kind == GapContextUnknown && it.gap.Context == c.id && !c.leaving() {
 			c.markerCheck = true
 			purpose := tailRecheck
 			if c.held == "" {
@@ -525,10 +636,10 @@ func (m *Machine) flushWrite(c *contextState) {
 	default:
 		return
 	}
-	c.writes++
-	c.writing = &write{id: c.writes, rec: rec}
+	m.writes++
+	c.writing = &write{id: m.writes, rec: rec}
 	c.written = rec
-	m.emit(WritePosition{Context: c.id, Write: c.writes, Position: rec})
+	m.emit(WritePosition{Context: c.id, Write: m.writes, Position: rec})
 	m.disarm(c, TimerRepeats)
 }
 
