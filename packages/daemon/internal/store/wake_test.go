@@ -105,4 +105,3 @@ func TestAMarkedStartWithoutAClaimNamesOnlyTheRolesOwnClaim(t *testing.T) {
 		return nil
 	})
 }
-
