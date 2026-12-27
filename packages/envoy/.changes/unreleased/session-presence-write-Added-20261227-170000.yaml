@@ -1,0 +1,14 @@
+kind: Added
+body: |-
+  The listener writes one presence record of a session's process to the bucket `envoy_presence`
+  before it answers `POST /v1/interests/subscribe` with 200, and deletes the process's record at
+  `DELETE /v1/sessions/<session_id>`. The role service reads these records to decide whether a
+  role's holder is alive. A write that fails refuses no registration: the listener logs a warning
+  at most once a minute while writes fail, and `envoy_listener_presence_writes_total` counts them by
+  `outcome` (`written`, `failed`, `unkeyable`). On a server without the bucket nothing else changes.
+  Where the listener's NATS user may not write the bucket, each registration takes up to 400 ms
+  longer until the broker grants the right, and the bus client logs the refusal once for each
+  connection.
+time: 2026-12-27T17:00:00Z
+custom:
+  Issue: INFRA-9354
