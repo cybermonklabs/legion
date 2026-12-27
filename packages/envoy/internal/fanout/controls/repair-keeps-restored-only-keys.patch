@@ -1,0 +1,31 @@
+Control repair-keeps-restored-only-keys purges no context or wake key that an in-place restore put back while the owner's state no longer holds it.
+It must fail TestAnInPlaceRepairPurgesAPlaceholderTheRestorePutBack:
+  go -C packages/envoy test -race -tags natslive -count=1 -timeout 300s -run '^TestAnInPlaceRepairPurgesAPlaceholderTheRestorePutBack$' ./internal/fanout/store/
+It must fail TestAnInPlaceRepairCommitsStateOnlyBatchesFirstAndDropsStaleProgress:
+  go -C packages/envoy test -race -tags natslive -count=1 -timeout 300s -run '^TestAnInPlaceRepairCommitsStateOnlyBatchesFirstAndDropsStaleProgress$' ./internal/fanout/store/
+--- a/packages/envoy/internal/fanout/scan/state.go
++++ b/packages/envoy/internal/fanout/scan/state.go
+@@ -271,23 +271,6 @@
+ 		}
+ 		changed[key] = encoded
+ 	}
+-	contexts, wakes := store.ContextPrefix(p.partition), store.WakePrefix(p.partition)
+-	for key := range p.restoredDisk {
+-		if _, ok := want[key]; ok {
+-			continue
+-		}
+-		if _, ok := changed[key]; ok {
+-			continue
+-		}
+-		if name, ok := strings.CutPrefix(key, contexts); ok {
+-			if sid, _, ok := strings.Cut(name, "."); !ok || native.FanoutPartition(sid, p.cfg.Partitions) != p.partition {
+-				continue
+-			}
+-		} else if !strings.HasPrefix(key, wakes) {
+-			continue
+-		}
+-		changed[key] = nil
+-	}
+ 	return nil
+ }
+ 

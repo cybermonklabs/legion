@@ -1,0 +1,15 @@
+Control repair-skips-context-keys writes back no context key that an in-place restore of envoy_fanout removed or changed under the owner's state.
+It must fail the envoy_fanout row of TestAKeyAnInPlaceRestoreOfTheStateTookAwayIsStoredAgainBeforeACleanTakeover, and pass its ENVOY_MAILBOXES row:
+  go -C packages/envoy test -race -tags natslive -count=1 -timeout 300s -run '^TestAKeyAnInPlaceRestoreOfTheStateTookAwayIsStoredAgainBeforeACleanTakeover$' ./internal/fanout/store/
+--- a/packages/envoy/internal/fanout/scan/state.go
++++ b/packages/envoy/internal/fanout/scan/state.go
+@@ -263,6 +263,9 @@
+ 		want[store.WakeKey(p.partition, sid)] = encoded
+ 	}
+ 	for key, encoded := range want {
++		if strings.HasPrefix(key, store.ContextPrefix(p.partition)) {
++			continue
++		}
+ 		if _, ok := changed[key]; ok {
+ 			continue
+ 		}

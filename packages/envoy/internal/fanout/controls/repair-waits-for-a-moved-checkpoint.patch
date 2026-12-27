@@ -1,0 +1,14 @@
+Control repair-waits-for-a-moved-checkpoint lets commitProgress take its no-op return while a repair is owed, so a commit that moves neither the checkpoint nor the state writes no repair.
+It must fail TestAnInPlaceRepairAboveTheRestoredCheckpointRetriesItsRefusedClosingBatch, whose commit after the rebuild moves neither:
+  go -C packages/envoy test -race -tags natslive -count=1 -timeout 300s -run '^TestAnInPlaceRepairAboveTheRestoredCheckpointRetriesItsRefusedClosingBatch$' ./internal/fanout/store/
+--- a/packages/envoy/internal/fanout/scan/partition.go
++++ b/packages/envoy/internal/fanout/scan/partition.go
+@@ -1466,7 +1466,7 @@
+ 		identity != p.checkpoint.SourceStreamID || p.restore.RecoveryID != p.checkpoint.RecoveryID ||
+ 		!reflect.DeepEqual(open, p.checkpoint.OpenRebuild) ||
+ 		held.StreamID != p.checkpoint.LowestHeldStreamID || !reflect.DeepEqual(heldSeq, p.checkpoint.LowestHeldSeq)
+-	if p.restoredDisk == nil && !checkpointChanged && len(changed) == 0 {
++	if !checkpointChanged && len(changed) == 0 {
+ 		p.storedOpen = p.checkpoint.OpenRebuild
+ 		return nil
+ 	}

@@ -8,6 +8,7 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/fanout/protocol"
+	"github.com/sjawhar/envoy/internal/fanout/store"
 )
 
 // A routed owner is a partition's owner as the read-once router arm (internal/fanout/router) runs
@@ -215,8 +216,13 @@ func (p *Partition) CommitIfFull(ctx context.Context) error {
 // partition, none between the last it handed and through is the partition's: Seen and Settled
 // move to through, where through is above them, so a partition no source concerned keeps its
 // checkpoint beside the router's. Otherwise the checkpoint goes where CommitStep puts it, and
-// stays where it is while a rebuild in place runs.
+// stays where it is while a rebuild in place runs. While a recovery in place has not started its
+// rebuild, it moves neither and answers ErrUndecided, as CommitStep does, so the router answers no
+// commit of it.
 func (p *Partition) CommitThrough(ctx context.Context, through uint64) error {
+	if p.pendingInPlace != nil {
+		return fmt.Errorf("%w: the recovery in place has not started its rebuild", store.ErrUndecided)
+	}
 	if p.rebuild == nil && p.held == nil && len(p.incoming) == 0 && len(p.queue) == 0 {
 		p.seen = max(p.seen, through)
 		p.settled = max(p.settled, p.seen)

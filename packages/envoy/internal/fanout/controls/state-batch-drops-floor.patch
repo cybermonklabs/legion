@@ -6,19 +6,15 @@ It must fail TestAStateBatchCarriesTheFloorTheWriterLastStored:
 
 --- a/packages/envoy/internal/fanout/store/owner.go
 +++ b/packages/envoy/internal/fanout/store/owner.go
-@@ -568,13 +568,8 @@
- 			entries = append(entries, batchEntry{key: key, purgeTTL: ttl})
- 			continue
+@@ -581,6 +581,11 @@
+ 		if err != nil {
+ 			return nil, nil, time.Time{}, err
  		}
--		if f, ok := o.floors[key]; ok {
--			carried, err := f.carriedBy(value)
--			if err != nil {
--				return nil, nil, time.Time{}, fmt.Errorf("store: partition %d's state batch: %s: %w", o.cfg.Partition, key, err)
--			}
--			value = carried
--		}
 +		// Control state-batch-drops-floor: the state batch writes the core's authority state as it
 +		// is, with no floor the writer stored.
- 		entries = append(entries, batchEntry{key: key, value: value})
++		if value := batch.state[key]; value != nil {
++			entry.value = value
++		}
+ 		entries = append(entries, entry)
  	}
  	var pointAt time.Time

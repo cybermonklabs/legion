@@ -1,0 +1,16 @@
+Control repair-only-where-restore-owed reads and repairs the state keys only after a recovery in place that owes a restore (store.Recovery.Restores).
+It must fail TestAnInPlaceRepairAboveTheRestoredCheckpointRetriesItsRefusedClosingBatch:
+  go -C packages/envoy test -race -tags natslive -count=1 -timeout 300s -run '^TestAnInPlaceRepairAboveTheRestoredCheckpointRetriesItsRefusedClosingBatch$' ./internal/fanout/store/
+It must fail TestAnInPlaceRepairPurgesAPlaceholderTheRestorePutBack:
+  go -C packages/envoy test -race -tags natslive -count=1 -timeout 300s -run '^TestAnInPlaceRepairPurgesAPlaceholderTheRestorePutBack$' ./internal/fanout/store/
+--- a/packages/envoy/internal/fanout/scan/partition.go
++++ b/packages/envoy/internal/fanout/scan/partition.go
+@@ -963,7 +963,7 @@
+ // and starts the core again only where it has not.
+ func (p *Partition) resumeInPlace(ctx context.Context) error {
+ 	pending := p.pendingInPlace
+-	if !pending.reset && p.restoredDisk == nil {
++	if !pending.reset && p.restoredDisk == nil && len(pending.rec.Restores) > 0 {
+ 		disk, err := p.readRestoredDisk(ctx)
+ 		if err != nil {
+ 			return p.repairReadFailed(ctx, err)

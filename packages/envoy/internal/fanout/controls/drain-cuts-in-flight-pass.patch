@@ -7,9 +7,9 @@ It must fail the drain row of each arm, TestADrainStartsNoNewPassAndLetsTheInFli
 
 --- a/packages/envoy/internal/fanout/scan/partition.go
 +++ b/packages/envoy/internal/fanout/scan/partition.go
-@@ -1060,13 +1060,9 @@
- // liveness key out where it still names this owner, so another replica acquires the partition at
- // once.
+@@ -1845,13 +1845,9 @@
+ // once. While a recovery in place has not started its rebuild, its commit step answers ErrUndecided
+ // (CommitStep): it then hands back every delivery, keeps the liveness key and answers that error.
  func (p *Partition) Drain(ctx context.Context) error {
 -	if p.passing != nil {
 -		select {

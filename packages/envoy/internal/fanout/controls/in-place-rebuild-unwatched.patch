@@ -6,10 +6,10 @@ It must fail TestAPartitionCloseStopsTheBoundaryReadOfARebuildInPlace:
 
 --- a/packages/envoy/internal/fanout/scan/partition.go
 +++ b/packages/envoy/internal/fanout/scan/partition.go
-@@ -943,7 +943,6 @@
- 	if p.rebuild, err = p.cw.StartRebuild(ctx, rec, p); err != nil {
+@@ -992,7 +992,6 @@
  		return err
  	}
+ 	p.rebuild, p.pendingInPlace = rebuild, nil
 -	p.watchBoundary(p.rebuild)
  	return nil
  }

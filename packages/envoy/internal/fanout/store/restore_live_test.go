@@ -26,6 +26,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -1205,6 +1206,133 @@ func testAutomaticRebuildInPlaceClose(t *testing.T, refuseClose bool) {
 		copyAt(notifications, later), native.MarkerRegistration, native.MarkerRebuildComplete)
 	r.requireLog(t, mailboxOf(t, n.SID, n.Ctx),
 		native.MarkerRegistration, copyAt(notifications, later), native.MarkerRegistration, native.MarkerRebuildComplete)
+}
+
+// A live owner's unchanged context must survive a clean takeover even when an in-place restore
+// removed its stored key. The clock stays fixed so a later presence or absence clock cannot hide
+// a missing write. Restoring only ENVOY_MAILBOXES leaves the state key intact as a comparison.
+// It keeps its stores on disk: its claim rests on a snapshot and restore.
+func TestAKeyAnInPlaceRestoreOfTheStateTookAwayIsStoredAgainBeforeACleanTakeover(t *testing.T) {
+	for _, row := range []struct {
+		name   string
+		stream string
+	}{
+		{name: "envoy_fanout", stream: stateStream},
+		{name: "ENVOY_MAILBOXES", stream: native.MailboxStream},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			r := startRestoreRig(t)
+			at := &pointClock{at: time.Now().UTC()}
+			configure := func(cfg scan.Config) scan.Config {
+				cfg.Clock, cfg.CheckpointEvery, cfg.Batch = at.clock(), time.Hour, 10000
+				return cfg
+			}
+			o := confirmingOwnerOf(t, r.world, configure, reconnecting()...)
+			ctx := testnats.Context(t)
+			o.decideThrough(t, o.c.Register(restoreTopic))
+			first := r.publish(t, restoreTopic, bus.Stream)
+			o.decide(t, first)
+			if err := o.owner.CommitStep(ctx); err != nil {
+				t.Fatalf("setup: commit the source before N's registration: %v", err)
+			}
+			ownKey := store.ContextPrefix(1) + o.c.SID + "." + o.c.Ctx
+			ownValue, _, ok := r.stateAt(t, ownKey)
+			if !ok {
+				t.Fatal("setup: A's first context has no stored key before the snapshot")
+			}
+			snap := r.snapshot(t, row.stream)
+			n := o.heads.Context(o.c.SID, testScope.Scope, testScope.ReadOnly, project, "OTHER")
+			key := protocol.ContextKey{Session: n.SID, Context: n.Ctx}
+			stateKey := store.ContextPrefix(1) + n.SID + "." + n.Ctx
+			if _, _, ok := r.stateAt(t, stateKey); ok {
+				t.Fatal("setup: N's context key was already present at the snapshot")
+			}
+			registration := n.Register(restoreTopic)
+			subject, err := native.ContextSubject(n.SID, n.Ctx)
+			if err != nil {
+				t.Fatalf("setup: N's head subject: %v", err)
+			}
+			o.decideOnThrough(t, subject, r.lastSeq(t, bus.Stream))
+			later := r.publish(t, restoreTopic, bus.Stream)
+			o.decide(t, later)
+			if err := o.owner.CommitStep(ctx); err != nil {
+				t.Fatalf("setup: commit N's context key: %v", err)
+			}
+			before := o.owner.State()
+			value, ok := store.ContextStateValue(before.Contexts[key], before.Presence[n.SID])
+			if !ok || value.Status != listenerwire.FanoutContextStatusRegistered || value.Cut == nil || *value.Cut != registration {
+				t.Fatalf("setup: A holds N as %+v; want its registration at %d", value, registration)
+			}
+			data, _, ok := r.stateAt(t, stateKey)
+			if !ok {
+				t.Fatal("setup: N's context key was not committed before the restore")
+			}
+			stored, err := listenerwire.DecodeFanout[listenerwire.FanoutContextState](data)
+			if err != nil || !reflect.DeepEqual(stored, value) {
+				t.Fatalf("setup: N's committed value is %+v, %v; want A's unchanged value %+v", stored, err, value)
+			}
+			checkpoint, ok := r.checkpoint(t, 1)
+			if !ok || checkpoint.SourceSeq != later || checkpoint.OpenRebuild != nil {
+				t.Fatalf("setup: before the restore, checkpoint %+v (present %t); want %d with no open rebuild", checkpoint, ok, later)
+			}
+			notifications := checkpoint.SourceStreamID
+			term := o.owner.Term()
+			const restored, recovery = "restore-unchanged-key", "restore-unchanged-key-1"
+			r.restore(t, row.stream, snap, restored, recovery)
+			r.holdRenewedWriter(t, o.conn, o.proxy, 1, holderA, term)
+			_, _, present := r.stateAt(t, stateKey)
+			if want := row.stream != stateStream; present != want {
+				t.Fatalf("setup: after the restore, N's context key is present %t; want %t", present, want)
+			}
+			if data, _, ok := r.stateAt(t, ownKey); !ok || string(data) != string(ownValue) {
+				t.Fatal("setup: the restore changed A's first context key")
+			}
+			if row.stream == stateStream {
+				if checkpoint, ok := r.checkpoint(t, 1); !ok || checkpoint.SourceSeq != first {
+					t.Fatalf("setup: the restored checkpoint is %+v (present %t); want the source before N at %d", checkpoint, ok, first)
+				}
+			}
+			if began, err := o.owner.RecoverAfterHold(ctx); err != nil || !began {
+				t.Fatalf("setup: A's recovery in place began %t, %v; want a rebuild", began, err)
+			}
+			checkpoint, ok = r.checkpoint(t, 1)
+			if !ok || checkpoint.OpenRebuild == nil || checkpoint.SourceSeq != later {
+				t.Fatalf("setup: the in-place recovery stored checkpoint %+v (present %t); want %d with an open rebuild", checkpoint, ok, later)
+			}
+			if err := o.owner.Turn(ctx); err != nil {
+				t.Fatalf("setup: finish A's rebuild and its closing commit: %v", err)
+			}
+			checkpoint, ok = r.checkpoint(t, 1)
+			if !ok || checkpoint.SourceStreamID != notifications || checkpoint.SourceSeq < later || checkpoint.RecoveryID != recovery ||
+				checkpoint.OpenRebuild != nil || checkpoint.OpenCopyFloorSeq != nil {
+				t.Fatalf("setup: A's stored closing checkpoint is %+v (present %t); want the recovery %s closed at or past %d", checkpoint, ok, recovery, later)
+			}
+			if o.owner.Err() != nil || o.owner.Term() != term || o.owner.Committed() != checkpoint.SourceSeq || o.owner.Settled() != checkpoint.SourceSeq {
+				t.Fatalf("setup: A after the rebuild has error %v, term %d, committed %d and settled %d; want term %d at checkpoint %d",
+					o.owner.Err(), o.owner.Term(), o.owner.Committed(), o.owner.Settled(), term, checkpoint.SourceSeq)
+			}
+			after := o.owner.State()
+			unchanged, ok := store.ContextStateValue(after.Contexts[key], after.Presence[n.SID])
+			if !ok || !reflect.DeepEqual(unchanged, value) {
+				t.Fatalf("setup: N's value moved during the rebuild from %+v to %+v", value, unchanged)
+			}
+			if err := o.owner.Drain(ctx); err != nil {
+				t.Fatalf("setup: stop A cleanly: %v", err)
+			}
+			conn, proxy := r.rig.ConnectFanout(t, 1)
+			b, err := scan.ActivateRouted(ctx, conn, configure(routedConfig(holderB, r.rig.KeepPinned(t, proxy.URL()))), 1)
+			if err != nil {
+				t.Fatalf("setup: B's clean takeover: %v", err)
+			}
+			t.Cleanup(b.Close)
+			if state, ok := b.State().Contexts[key]; !ok || state.Status != listenerwire.FanoutContextStatusRegistered || state.Cut != registration {
+				t.Errorf("B's recovered state does not hold N's registered context at its original cut")
+			}
+			if _, _, ok := r.stateAt(t, stateKey); !ok {
+				t.Errorf("envoy_fanout does not hold N's context key after the clean takeover")
+			}
+		})
+	}
 }
 
 // A restarted owner rebuilds through ENVOY_NOTIFICATIONS' tail, past its checkpoint, and loses no

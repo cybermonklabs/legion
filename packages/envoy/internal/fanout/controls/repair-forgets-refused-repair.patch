@@ -1,0 +1,13 @@
+Control repair-forgets-refused-repair drops the read of the restored state keys when the repair's commit is refused, so the next commit owes no repair.
+It must fail TestAnInPlaceRepairAboveTheRestoredCheckpointRetriesItsRefusedClosingBatch at N's key after the retry:
+  go -C packages/envoy test -race -tags natslive -count=1 -timeout 300s -run '^TestAnInPlaceRepairAboveTheRestoredCheckpointRetriesItsRefusedClosingBatch$' ./internal/fanout/store/
+--- a/packages/envoy/internal/fanout/scan/partition.go
++++ b/packages/envoy/internal/fanout/scan/partition.go
+@@ -1512,6 +1512,7 @@
+ 		}
+ 		committed, err := p.owner.CommitRepair(ctx, checkpoint, changed, p.restoredDisk, checkpointChanged)
+ 		if err != nil {
++			p.restoredDisk = nil
+ 			return err
+ 		}
+ 		if !committed {

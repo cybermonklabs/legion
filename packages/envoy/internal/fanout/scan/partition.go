@@ -150,6 +150,16 @@ type Partition struct {
 	// an owner that recovers the partition before the rebuild ends still owes the restore's rebuild,
 	// which covers that source.
 	kept *keptCheckpoint
+	// pendingInPlace is a recovery in place whose restore the copy writer has accepted and whose
+	// rebuild has not started, nil outside one (resumeInPlace): until it starts, the owner decides
+	// and commits nothing, and every call that recovers takes it up again, never accepting the
+	// restore a second time.
+	pendingInPlace *inPlace
+	// restoredDisk is the partition's context, authority and wake keys of envoy_fanout as a read
+	// witnessed after the owner's last recovery in place found them (readRestoredDisk), which the
+	// owner's next commit makes what its state holds (reconcile), nil outside one: a restore can
+	// take a key away, or put an older one back, under a checkpoint whose state still names it.
+	restoredDisk map[string][]byte
 	// routed is whether the router hands the owner its sources (ActivateRouted), and started whether
 	// Start has opened what the owner's steps read and committed its first checkpoint.
 	routed, started bool
@@ -199,6 +209,20 @@ type keptCheckpoint struct {
 	state             snapshot
 	source, mailboxes string
 	covered           *uint64
+}
+
+// inPlace is a recovery in place as its copy writer accepted it (store.Recovery), with what the
+// owner had then: the checkpoint its commits name until the rebuild ends (keptCheckpoint), which
+// holds the source it had reached and its coverage then; the sources it had taken and not decided,
+// the held one first; and offered, how many of them the router had handed it, so a source handed
+// later waits behind them. reset is whether the owner has started its core again from the
+// recovery, after which a later call takes up only the rebuild's start.
+type inPlace struct {
+	rec     *store.Recovery
+	kept    *keptCheckpoint
+	waiting []protocol.Source
+	offered int
+	reset   bool
 }
 
 // snapshot is a state of the core and the presence reader's position the state holds, which a
@@ -796,9 +820,10 @@ func (p *Partition) AwaitRebuildBoundary(ctx context.Context) error {
 // its own term, as a live owner after a writer hold does: its
 // copy writer checks that both fences still name its term, which stops it otherwise, and reads the
 // recovery whose rebuild ends at ENVOY_NOTIFICATIONS' last sequence once the bucket's values have
-// landed (store.CopyWriter.RecoverInPlace); the owner keeps the checkpoint its commits name until
-// the rebuild ends (kept), and commits it at once with the rebuild the recovery decided, before the
-// rebuild's first marker; the owner's core starts again after the rebuild's start, as at an
+// landed (store.CopyWriter.RecoverInPlace); the owner reads the partition's context, authority and
+// wake keys of envoy_fanout at a fresh witness (resumeInPlace), keeps the checkpoint its commits
+// name until the rebuild ends (kept), and commits it with the rebuild the recovery decided, before
+// the rebuild's first marker; the owner's core starts again after the rebuild's start, as at an
 // activation, its unsettled sources are decided again by the rebuild, and the sources it took past
 // the boundary that the restored stream still holds wait for their turn after it, as those it keeps
 // behind a gap wait behind it (survivors); where ENVOY_NOTIFICATIONS has a new identity, partition
@@ -811,10 +836,18 @@ func (p *Partition) AwaitRebuildBoundary(ctx context.Context) error {
 // reads every head key of its partition (store.Owner.ReadStartHeads) and copies nothing until each
 // value it read has landed, envoy_fanout_landing_wait_seconds{wait="start"} counting from the
 // wait's start, before it takes its next source; it keeps its own state, whose later head records
-// each take effect at their own position.
+// each take effect at their own position. A recovery accepted before a failed repair read is
+// resumed before any new check for a restore. Until the full read ends, its read failures answer
+// as repairReadFailed says, and no source is decided or checkpoint committed.
 func (p *Partition) RecoverAfterHold(ctx context.Context) (bool, error) {
 	if !p.started {
 		return false, errNotStarted
+	}
+	if p.pendingInPlace != nil {
+		if err := p.resumeInPlace(ctx); err != nil {
+			return false, err
+		}
+		return true, nil
 	}
 	if p.rebuild != nil {
 		return false, nil
@@ -882,7 +915,8 @@ func (p *Partition) readBucketAfterHold(ctx context.Context) error {
 }
 
 // recoverInPlace is RecoverAfterHold's recovery in place from the restore its reads found
-// (readAfterHold), from the copy writer's RecoverInPlace to the rebuild's start.
+// (readAfterHold): the copy writer's RecoverInPlace, then what the owner has as of it, kept for the
+// rebuild's start (inPlace), which resumeInPlace takes from there.
 func (p *Partition) recoverInPlace(ctx context.Context) error {
 	reached := p.settled
 	switch {
@@ -900,37 +934,49 @@ func (p *Partition) recoverInPlace(ctx context.Context) error {
 	if p.held != nil && p.held.before != nil {
 		state = *p.held.before
 	}
-	kept := &keptCheckpoint{through: reached, state: state, source: p.identity, mailboxes: p.checkpoint.MailboxStreamID, covered: covered}
 	var waiting []protocol.Source
 	if p.held != nil {
 		waiting = append(waiting, p.held.src)
 	}
 	waiting = append(waiting, p.incoming...)
-	p.held, p.queue, p.window, p.lowSettledAt = nil, nil, nil, time.Time{}
-	p.stopDrains()
-	p.aboveCheckpoint.Set(len(p.window))
-	p.incoming, p.behind = survivors(rec, waiting), survivors(rec, p.behind)
-	next := p.core.State()
-	next.Applied = rec.After
-	if p.core, err = protocol.New(protocol.Config{
-		Partition: p.partition, Partitions: p.cfg.Partitions, AgentInputAfter: p.cfg.AgentInputAfter,
-		Recovery: rec.Chain, ScopePermits: p.cfg.ScopePermits,
-		FreshnessWindow: p.cfg.FreshnessWindow, SourceCheck: p.cfg.SourceCheck, PublisherSourceAllowed: p.cfg.PublisherSourceAllowed,
-		AbsenceLimit: p.cfg.AbsenceLimit, WakeAfter: p.cfg.WakeAfter,
-	}, next); err != nil {
-		return err
+	p.pendingInPlace = &inPlace{
+		rec:     rec,
+		kept:    &keptCheckpoint{through: reached, state: state, source: p.identity, mailboxes: p.checkpoint.MailboxStreamID, covered: covered},
+		waiting: waiting,
+		offered: len(p.incoming),
 	}
-	if p.identity != rec.Chain.Identity {
-		// The deliveries since the last CommitStep are the replaced stream's, which the owner
-		// drops unacknowledged (store.Owner.ObserveNotifications).
-		p.deliveries = nil
-		if p.authority != nil {
-			p.authority.Forget()
+	p.restoredDisk = nil
+	return p.resumeInPlace(ctx)
+}
+
+// resumeInPlace takes the pending recovery in place (pendingInPlace) to its rebuild's start. It
+// reads the partition's context, authority and wake keys at a new witness first
+// (readRestoredDisk), whatever restore the recovery found, since an ordinary commit can land a
+// checkpoint above a restore of envoy_fanout before the owner reads the restore, and the recovery
+// then owes no rebuild of its own: the owner's next commit makes them what its state holds
+// (commitProgress). Then the owner keeps the checkpoint its commits name until the rebuild ends
+// (kept), and its core starts again after the rebuild's start, as at an activation (resetInPlace);
+// it commits the kept checkpoint at once where the recovery decided a rebuild, before the
+// rebuild's first marker; and the rebuild starts, storing the gap markers the recovery owes
+// (store.CopyWriter.StartRebuild). A read that fails, or a later step that fails, leaves the
+// recovery pending for the next call, which reads again at a new witness where no read has ended
+// and starts the core again only where it has not.
+func (p *Partition) resumeInPlace(ctx context.Context) error {
+	pending := p.pendingInPlace
+	if !pending.reset && p.restoredDisk == nil {
+		disk, err := p.readRestoredDisk(ctx)
+		if err != nil {
+			return p.repairReadFailed(ctx, err)
 		}
+		p.restoredDisk = disk
 	}
-	p.identity = rec.Chain.Identity
-	p.seen, p.settled = rec.After.Seq, rec.After.Seq
-	p.rec, p.rebuilding, p.kept = rec, true, kept
+	rec := pending.rec
+	if !pending.reset {
+		if err := p.resetInPlace(pending); err != nil {
+			return err
+		}
+		pending.reset = true
+	}
 	if err := p.seedCoverage(ctx, nil); err != nil {
 		return err
 	}
@@ -941,11 +987,78 @@ func (p *Partition) recoverInPlace(ctx context.Context) error {
 			return err
 		}
 	}
-	if p.rebuild, err = p.cw.StartRebuild(ctx, rec, p); err != nil {
+	rebuild, err := p.cw.StartRebuild(ctx, rec, p)
+	if err != nil {
 		return err
 	}
+	p.rebuild, p.pendingInPlace = rebuild, nil
 	p.watchBoundary(p.rebuild)
 	return nil
+}
+
+// resetInPlace starts the owner again from pending's recovery: its unsettled sources are decided
+// again by the rebuild, the sources it took past the boundary that the restored stream still holds
+// wait for their turn after it, as those it keeps behind a gap wait behind it (survivors), and
+// where ENVOY_NOTIFICATIONS has a new identity, partition 0's authority writer begins a new term of
+// its chains (store.AuthorityWriter.Forget).
+func (p *Partition) resetInPlace(pending *inPlace) error {
+	rec := pending.rec
+	waiting := append(slices.Clone(pending.waiting), p.incoming[pending.offered:]...)
+	p.held, p.queue, p.window, p.lowSettledAt = nil, nil, nil, time.Time{}
+	p.stopDrains()
+	p.aboveCheckpoint.Set(len(p.window))
+	p.incoming, p.behind = survivors(rec, waiting), survivors(rec, p.behind)
+	next := p.core.State()
+	next.Applied = rec.After
+	core, err := protocol.New(protocol.Config{
+		Partition: p.partition, Partitions: p.cfg.Partitions, AgentInputAfter: p.cfg.AgentInputAfter,
+		Recovery: rec.Chain, ScopePermits: p.cfg.ScopePermits,
+		FreshnessWindow: p.cfg.FreshnessWindow, SourceCheck: p.cfg.SourceCheck, PublisherSourceAllowed: p.cfg.PublisherSourceAllowed,
+		AbsenceLimit: p.cfg.AbsenceLimit, WakeAfter: p.cfg.WakeAfter,
+	}, next)
+	if err != nil {
+		return err
+	}
+	p.core = core
+	if p.identity != rec.Chain.Identity {
+		// The deliveries since the last CommitStep are the replaced stream's, which the owner
+		// drops unacknowledged (store.Owner.ObserveNotifications).
+		p.deliveries = nil
+		if p.authority != nil {
+			p.authority.Forget()
+		}
+	}
+	p.identity = rec.Chain.Identity
+	p.seen, p.settled = rec.After.Seq, rec.After.Seq
+	p.rec, p.rebuilding, p.kept = rec, true, pending.kept
+	return nil
+}
+
+// readRestoredDisk reads the partition's context, authority and wake keys of envoy_fanout at a
+// new witness of its checkpoint (store.Owner.WitnessRepair, store.ReadState), from the first chunk.
+func (p *Partition) readRestoredDisk(ctx context.Context) (map[string][]byte, error) {
+	witness, err := p.owner.WitnessRepair(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return store.ReadState(ctx, p.client, p.log, witness, store.ContextPrefix(p.partition), store.AuthorityKey(p.partition, ""), store.WakePrefix(p.partition))
+}
+
+// repairReadFailed answers err, a failure of readRestoredDisk: the owner's stop, ctx's error once
+// ctx ended, err itself where the owner key moved (store.ErrSuperseded), and otherwise err as a read
+// that decides nothing (store.ErrUndecided), which the recovery's next call makes again at a new
+// witness, as recoverAfterHold makes its reads again: an unwitnessed or undecided read among them,
+// a refused or unanswered witness rewrite, a failed read of the checkpoint or of the stream's
+// identity, a hold of the replica's clock skew (store.ErrClockSkewHold) and a refused or
+// unanswered state read.
+func (p *Partition) repairReadFailed(ctx context.Context, err error) error {
+	if stop := p.stopped(ctx); stop != nil {
+		return stop
+	}
+	if errors.Is(err, store.ErrSuperseded) || errors.Is(err, store.ErrUndecided) {
+		return err
+	}
+	return fmt.Errorf("%w: the read of the state keys a recovery in place found: %w", store.ErrUndecided, err)
 }
 
 // readHeads makes the owner's head-record adapter of the epoch of the bucket's source now, and
@@ -1002,12 +1115,20 @@ func survivors(rec *store.Recovery, sources []protocol.Source) []protocol.Source
 // chains of recovery records and ENVOY_MAILBOXES' identity again before its next write. Any other
 // failure of those reads, one with no answer within its wait or one a copy that names no leader
 // answered, decides nothing either: they are made again from the first a retry interval later.
-// Once the rebuild has ended, it commits the settled checkpoint, which closes the open rebuild,
-// since a routed owner commits at no interval of its own. A closing commit that fails without
-// stopping the owner is made again at each later call until it lands, and the owner keeps its
-// partition.
+// A recovery already accepted is resumed first (resumeInPlace), so a failed repair read loses
+// neither the recovery nor what the owner had when it accepted it. Once the rebuild has ended, it
+// commits the settled checkpoint, which closes the open rebuild and any remaining repair
+// (restoredDisk), since a routed owner commits at no interval of its own. A closing commit that
+// fails without stopping the owner is made again at each later call until it lands, and the owner
+// keeps its partition.
 func (p *Partition) recoverAfterHold(ctx context.Context) error {
 	for p.rebuild == nil {
+		if p.pendingInPlace != nil {
+			if err := p.resumeInPlace(ctx); err != nil {
+				return err
+			}
+			continue
+		}
 		reconnects := p.client.Conn.Stats().Reconnects
 		restored, err := p.readAfterHold(ctx)
 		if err != nil && (errors.Is(err, bus.ErrReconnecting) || p.client.Conn.Stats().Reconnects != reconnects) {
@@ -1246,13 +1367,18 @@ func (p *Partition) CopyStep(ctx context.Context) error {
 // CommitStep is the second of a source's two steps. It commits one state batch (commitProgress);
 // then the owner holds each delivery since the last CommitStep, acknowledging each the committed
 // checkpoint covers (store.Owner.Hold), and the rest at the commit that covers them. A step with
-// nothing new commits nothing, and still holds the deliveries.
+// nothing new commits nothing, and still holds the deliveries. While a recovery in place has not
+// started its rebuild (resumeInPlace), it commits and holds nothing and answers ErrUndecided: no
+// checkpoint passes state keys the recovery has not read yet.
 func (p *Partition) CommitStep(ctx context.Context) error {
 	if !p.started {
 		return errNotStarted
 	}
 	if err := p.stopped(ctx); err != nil {
 		return err
+	}
+	if p.pendingInPlace != nil {
+		return fmt.Errorf("%w: the recovery in place has not started its rebuild", store.ErrUndecided)
 	}
 	if err := p.commitProgress(ctx); err != nil {
 		return err
@@ -1297,6 +1423,12 @@ func (p *Partition) CommitStep(ctx context.Context) error {
 // recovered checkpoint's coverage under that identity and the term's mailbox-fence version, and,
 // while a rebuild is open, names as its open-copy floor the coverage under that identity when the
 // rebuild began, or the recovered checkpoint's floor of the rebuild it resumes where that is lower.
+// After a recovery in place, the commit first makes the partition's context, authority and wake
+// keys what its state holds over the keys the recovery read (restoredDisk, reconcile), even where
+// neither the checkpoint nor the state moved, in batches whose last carries the checkpoint
+// (store.Owner.CommitRepair). A repair that owes nothing and moves no checkpoint commits nothing and
+// ends the repair; a repair that fails leaves the commit's progress, saved state and repair as they
+// were, for the next commit to make again.
 func (p *Partition) commitProgress(ctx context.Context) error {
 	through, state := p.checkpointState()
 	identity, mailboxes := p.identity, ""
@@ -1330,10 +1462,11 @@ func (p *Partition) commitProgress(ctx context.Context) error {
 			return nil
 		}
 	}
-	if p.committed && through == p.accepted && len(changed) == 0 && weighed == p.weighed &&
-		identity == p.checkpoint.SourceStreamID && p.restore.RecoveryID == p.checkpoint.RecoveryID &&
-		reflect.DeepEqual(open, p.checkpoint.OpenRebuild) &&
-		held.StreamID == p.checkpoint.LowestHeldStreamID && reflect.DeepEqual(heldSeq, p.checkpoint.LowestHeldSeq) {
+	checkpointChanged := !p.committed || through != p.accepted || weighed != p.weighed ||
+		identity != p.checkpoint.SourceStreamID || p.restore.RecoveryID != p.checkpoint.RecoveryID ||
+		!reflect.DeepEqual(open, p.checkpoint.OpenRebuild) ||
+		held.StreamID != p.checkpoint.LowestHeldStreamID || !reflect.DeepEqual(heldSeq, p.checkpoint.LowestHeldSeq)
+	if p.restoredDisk == nil && !checkpointChanged && len(changed) == 0 {
 		p.storedOpen = p.checkpoint.OpenRebuild
 		return nil
 	}
@@ -1373,7 +1506,21 @@ func (p *Partition) commitProgress(ctx context.Context) error {
 		floor := p.rebuildFloor
 		checkpoint.OpenCopyFloorSeq = &floor
 	}
-	if err := p.commit(ctx, checkpoint, changed); err != nil {
+	if p.restoredDisk != nil {
+		if err := p.reconcile(changed, next); err != nil {
+			return err
+		}
+		committed, err := p.owner.CommitRepair(ctx, checkpoint, changed, p.restoredDisk, checkpointChanged)
+		if err != nil {
+			return err
+		}
+		if !committed {
+			p.restoredDisk = nil
+			p.storedOpen = p.checkpoint.OpenRebuild
+			return nil
+		}
+		p.checkpoint = checkpoint
+	} else if err := p.commit(ctx, checkpoint, changed); err != nil {
 		return err
 	}
 	p.storedOpen = open
@@ -1389,6 +1536,7 @@ func (p *Partition) commitProgress(ctx context.Context) error {
 	}
 	p.window, p.lowSettledAt = p.window[passed:], time.Time{}
 	p.aboveCheckpoint.Set(len(p.window))
+	p.restoredDisk = nil
 	return nil
 }
 
@@ -1694,7 +1842,8 @@ func (p *Partition) untilPass() time.Duration {
 // acknowledges what it covers, hands back every delivery it does not cover (release,
 // store.Owner.Release), so the next owner receives each at once, and takes the partition's
 // liveness key out where it still names this owner, so another replica acquires the partition at
-// once.
+// once. While a recovery in place has not started its rebuild, its commit step answers ErrUndecided
+// (CommitStep): it then hands back every delivery, keeps the liveness key and answers that error.
 func (p *Partition) Drain(ctx context.Context) error {
 	if p.passing != nil {
 		select {

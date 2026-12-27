@@ -1,0 +1,15 @@
+Control repair-rewrites-equal-keys writes every context, authority and wake key the owner's state holds after a recovery in place, even one the read found holding the same value.
+It must fail TestARepairAfterANotificationsRestoreWritesNoEqualStateKey:
+  go -C packages/envoy test -race -tags natslive -count=1 -timeout 300s -run '^TestARepairAfterANotificationsRestoreWritesNoEqualStateKey$' ./internal/fanout/store/
+--- a/packages/envoy/internal/fanout/scan/state.go
++++ b/packages/envoy/internal/fanout/scan/state.go
+@@ -266,9 +266,6 @@
+ 		if _, ok := changed[key]; ok {
+ 			continue
+ 		}
+-		if stored, ok := p.restoredDisk[key]; ok && bytes.Equal(stored, encoded) {
+-			continue
+-		}
+ 		changed[key] = encoded
+ 	}
+ 	contexts, wakes := store.ContextPrefix(p.partition), store.WakePrefix(p.partition)

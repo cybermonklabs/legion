@@ -1,0 +1,16 @@
+Control repair-takes-restored-metadata takes a repaired context's fields this release does not know from the restored disk, not from the owner's saved state.
+It must fail TestAnInPlaceRepairKeepsTheSavedMetadataOfARemovedContext:
+  go -C packages/envoy test -race -tags natslive -count=1 -timeout 300s -run '^TestAnInPlaceRepairKeepsTheSavedMetadataOfARemovedContext$' ./internal/fanout/store/
+--- a/packages/envoy/internal/fanout/scan/state.go
++++ b/packages/envoy/internal/fanout/scan/state.go
+@@ -250,6 +250,10 @@
+ func (p *Partition) reconcile(changed map[string][]byte, next saved) error {
+ 	want := make(map[string][]byte, len(next.contexts)+len(next.authority)+len(next.wakes))
+ 	for key, value := range next.contexts {
++		value.Unknown = nil
++		if stored, err := listenerwire.DecodeFanout[listenerwire.FanoutContextState](p.restoredDisk[contextKey(p.partition, key)]); err == nil {
++			value.Unknown = stored.Unknown
++		}
+ 		encoded, err := listenerwire.EncodeFanout(value)
+ 		if err != nil {
+ 			return fmt.Errorf("scan: partition %d's state of %s/%s: %w", p.partition, key.Session, key.Context, err)

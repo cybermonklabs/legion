@@ -7,10 +7,10 @@ nonce keys after the source settles and before the covering checkpoint commits:
 
 --- a/packages/envoy/internal/fanout/store/owner.go
 +++ b/packages/envoy/internal/fanout/store/owner.go
-@@ -299,9 +299,34 @@
- // release does not know of the one it replaces (unknown), whatever checkpoint's Unknown holds.
+@@ -300,9 +300,34 @@
  // Its head (Recovery points in the package comment) becomes the partition's recovery point only
- // once that checkpoint commits.
+ // once that checkpoint commits. A repair after a recovery in place (CommitRepair) advances its last
+ // batch through the same checks.
 -func (o *Owner) Advance(_ context.Context, checkpoint listenerwire.FanoutCheckpoint, state map[string][]byte) error {
 +func (o *Owner) Advance(ctx context.Context, checkpoint listenerwire.FanoutCheckpoint, state map[string][]byte) (advanceErr error) {
  	o.mu.Lock()
@@ -41,6 +41,6 @@ nonce keys after the source settles and before the covering checkpoint commits:
 +			o.mu.Unlock()
 +		}
 +	}()
- 	if stop := o.stopped.Load(); stop != nil {
- 		return stop
- 	}
+ 	_, err := o.advanceLocked(checkpoint, state)
+ 	return err
+ }

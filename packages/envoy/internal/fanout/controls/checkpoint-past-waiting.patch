@@ -6,9 +6,9 @@ It must fail TestOnceCapacityReturnsEveryWriteStoresInSourceOrder:
 
 --- a/packages/envoy/internal/fanout/scan/partition.go
 +++ b/packages/envoy/internal/fanout/scan/partition.go
-@@ -1246,7 +1246,8 @@
- // while a rebuild is open, names as its open-copy floor the coverage under that identity when the
- // rebuild began, or the recovered checkpoint's floor of the rebuild it resumes where that is lower.
+@@ -1430,7 +1430,8 @@
+ // ends the repair; a repair that fails leaves the commit's progress, saved state and repair as they
+ // were, for the next commit to make again.
  func (p *Partition) commitProgress(ctx context.Context) error {
 -	through, state := p.checkpointState()
 +	// Control checkpoint-past-waiting: the checkpoint goes to the last source decided.

@@ -1,0 +1,15 @@
+Control repair-keeps-stale-pending keeps the progress queued before the repair's witness, so the repair's last commit flushes it first.
+It must fail TestAnInPlaceRepairCommitsStateOnlyBatchesFirstAndDropsStaleProgress at the witnessed checkpoint:
+  go -C packages/envoy test -race -tags natslive -count=1 -timeout 300s -run '^TestAnInPlaceRepairCommitsStateOnlyBatchesFirstAndDropsStaleProgress$' ./internal/fanout/store/
+--- a/packages/envoy/internal/fanout/store/repair.go
++++ b/packages/envoy/internal/fanout/store/repair.go
+@@ -34,9 +34,6 @@
+ 	if err := o.cfg.ClockSkew.Held(); err != nil {
+ 		return 0, err
+ 	}
+-	o.mu.Lock()
+-	o.pending = nil
+-	o.mu.Unlock()
+ 	_, witness, err := witnessCheckpoint(ctx, o.h, o.log, o.cfg.Partition, o.revision, nil, "")
+ 	return witness, err
+ }

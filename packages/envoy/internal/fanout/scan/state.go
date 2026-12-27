@@ -239,6 +239,58 @@ func (p *Partition) changes(state protocol.State, through uint64) (map[string][]
 	return changed, next, nil
 }
 
+// reconcile adds to changed what makes the partition's context, authority and wake keys in
+// envoy_fanout, as the last recovery in place read them (restoredDisk), what next holds: each key
+// of next whose encoded value the read lacks or holds otherwise, with next's metadata, the fields
+// a later release wrote among them, and a purge of each context key of the partition's sessions,
+// by the rule the activation reads them by (readState), and each wake key the read holds and next
+// lacks. A project's authority the read holds and next lacks stays: no batch purges an authority
+// key, so the read's is no key the owner took away, and the store writes the owner's live
+// visibility floors (store.Owner.CommitRepair).
+func (p *Partition) reconcile(changed map[string][]byte, next saved) error {
+	want := make(map[string][]byte, len(next.contexts)+len(next.authority)+len(next.wakes))
+	for key, value := range next.contexts {
+		encoded, err := listenerwire.EncodeFanout(value)
+		if err != nil {
+			return fmt.Errorf("scan: partition %d's state of %s/%s: %w", p.partition, key.Session, key.Context, err)
+		}
+		want[contextKey(p.partition, key)] = encoded
+	}
+	for project, encoded := range next.authority {
+		want[store.AuthorityKey(p.partition, project)] = encoded
+	}
+	for sid, encoded := range next.wakes {
+		want[store.WakeKey(p.partition, sid)] = encoded
+	}
+	for key, encoded := range want {
+		if _, ok := changed[key]; ok {
+			continue
+		}
+		if stored, ok := p.restoredDisk[key]; ok && bytes.Equal(stored, encoded) {
+			continue
+		}
+		changed[key] = encoded
+	}
+	contexts, wakes := store.ContextPrefix(p.partition), store.WakePrefix(p.partition)
+	for key := range p.restoredDisk {
+		if _, ok := want[key]; ok {
+			continue
+		}
+		if _, ok := changed[key]; ok {
+			continue
+		}
+		if name, ok := strings.CutPrefix(key, contexts); ok {
+			if sid, _, ok := strings.Cut(name, "."); !ok || native.FanoutPartition(sid, p.cfg.Partitions) != p.partition {
+				continue
+			}
+		} else if !strings.HasPrefix(key, wakes) {
+			continue
+		}
+		changed[key] = nil
+	}
+	return nil
+}
+
 // moved reports whether a context's state now differs from before, as written, enough to write
 // it again: any field of its head in force or of the newest head read, or its presence or absence
 // clock by stateQuantum.

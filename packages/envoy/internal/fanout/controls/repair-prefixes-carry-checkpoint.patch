@@ -1,0 +1,13 @@
+Control repair-prefixes-carry-checkpoint has each state batch before a repair's last carry the checkpoint the owner last committed, as the arm's split commits do outside a repair.
+It must fail TestAnInPlaceRepairCommitsStateOnlyBatchesFirstAndDropsStaleProgress at the witnessed checkpoint:
+  go -C packages/envoy test -race -tags natslive -count=1 -timeout 300s -run '^TestAnInPlaceRepairCommitsStateOnlyBatchesFirstAndDropsStaleProgress$' ./internal/fanout/store/
+--- a/packages/envoy/internal/fanout/store/repair.go
++++ b/packages/envoy/internal/fanout/store/repair.go
+@@ -79,6 +79,7 @@
+ 		for _, key := range keys[:maxRepairKeys] {
+ 			prefix = append(prefix, entries[key])
+ 		}
++		prefix = append(prefix, batchEntry{key: listenerwire.CheckpointKey(o.cfg.Partition), value: o.committedCheckpoint})
+ 		if stop := o.stopped.Load(); stop != nil {
+ 			return false, stop
+ 		}

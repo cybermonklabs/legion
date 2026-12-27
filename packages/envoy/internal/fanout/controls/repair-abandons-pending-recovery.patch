@@ -1,0 +1,15 @@
+Control repair-abandons-pending-recovery drops the accepted recovery in place when the read of the restored state keys fails, so no later call resumes it.
+It must fail TestAnInPlaceRepairWitnessesAgainAfterAChunkWithoutItsWitness:
+  go -C packages/envoy test -race -tags natslive -count=1 -timeout 300s -run '^TestAnInPlaceRepairWitnessesAgainAfterAChunkWithoutItsWitness$' ./internal/fanout/store/
+It must fail TestARefusedRepairWitnessKeepsTheRoutedOwnerAndItsRecovery:
+  go -C packages/envoy test -race -tags natslive -count=1 -timeout 300s -run '^TestARefusedRepairWitnessKeepsTheRoutedOwnerAndItsRecovery$' ./internal/fanout/store/
+--- a/packages/envoy/internal/fanout/scan/partition.go
++++ b/packages/envoy/internal/fanout/scan/partition.go
+@@ -966,6 +966,7 @@
+ 	if !pending.reset && p.restoredDisk == nil {
+ 		disk, err := p.readRestoredDisk(ctx)
+ 		if err != nil {
++			p.pendingInPlace = nil
+ 			return p.repairReadFailed(ctx, err)
+ 		}
+ 		p.restoredDisk = disk

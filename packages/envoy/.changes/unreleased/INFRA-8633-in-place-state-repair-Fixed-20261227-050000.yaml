@@ -1,0 +1,12 @@
+kind: Fixed
+body: |-
+  A fan-out owner that recovers in place now reads its partition's context, authority and wake
+  keys back from envoy_fanout after every recovery, and its next commit writes back each key a
+  restore of envoy_fanout took away or put back older, and purges each context and wake key the
+  restore put back that its state no longer holds. Before, a key the restore removed stayed absent
+  while the owner's state still held it, so a successor that took the partition over cleanly lost
+  that context. The owner commits nothing while that read is owed, and a read or commit that fails
+  is made again without losing the recovery.
+time: 2026-12-27T05:00:00Z
+custom:
+  Issue: INFRA-8633
