@@ -93,11 +93,10 @@ func TestRegisteredOpenGateRecordsChildAndStartsPlanningAtItsSlot(t *testing.T) 
 	seedSlot(t, pool, record.Slot{Issue: "LEGION-208", Index: 0, AdmittedAt: time.Date(2026, 9, 23, 0, 0, 0, 0, time.UTC)})
 
 	engine := testEngine(config.DesignGateRootIssues, nil)
-	if _, err := intake.ApplyFact(ctx, testpg.ForProject(pool), "dispatch", "child-todo", intake.DispatchIssue{
+	applyMirrored(t, pool, engine, "child-todo", intake.DispatchIssue{
 		Key: "LEGION-209", ResolvedRepo: "sjawhar/legion", Seq: 1, Type: "issue.updated", Status: "todo", Title: "child", Parent: "LEGION-208", Rank: "V",
-	}, engine, admissionStub{}); err != nil {
-		t.Fatalf("ApplyFact: %v", err)
-	}
+		Eligible: new(true),
+	})
 	startUnblockedChildren(t, pool, engine)
 
 	var tree, gotPhase string

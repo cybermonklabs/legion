@@ -47,7 +47,8 @@ func openTree(t *testing.T, pool *pgxpool.Pool) {
 }
 
 func childTodo(seq int64, resolved string) intake.DispatchIssue {
-	return intake.DispatchIssue{Key: "LEGION-209", Seq: seq, Type: "issue.updated", Status: "todo", Title: "child", Parent: "LEGION-208", Rank: "V", ResolvedRepo: resolved}
+	return intake.DispatchIssue{Key: "LEGION-209", Seq: seq, Type: "issue.updated", Status: "todo", Title: "child", Parent: "LEGION-208", Rank: "V",
+		ResolvedRepo: resolved, Eligible: new(true)}
 }
 
 func readAt(fact intake.DispatchIssue, name, branch string) intake.DispatchIssue {
