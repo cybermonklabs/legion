@@ -1601,6 +1601,11 @@ const (
 	ReasonNoPullRequestOnBranches = "no_pull_request_on_branches"
 	ReasonNotRecorded             = "not_recorded"
 	ReasonComparisonBudgetSpent   = "comparison_budget_spent"
+	// ReasonPullRequestOrBranchNotFound and ReasonCommitNotFound are GitHub's refusal of a fact's
+	// read for a pull request or branch it does not have, and for a compare naming a commit the
+	// repository does not have; ReasonRepositoryUnreadable is the refusal of the repository itself.
+	ReasonPullRequestOrBranchNotFound = "pull_request_or_branch_not_found"
+	ReasonCommitNotFound              = "commit_not_found"
 )
 
 // CommitAtBasis, CommitOtherCommit and CommitUnknown are where one result's commit stands: at
