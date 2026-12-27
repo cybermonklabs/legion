@@ -182,7 +182,7 @@ func (w *walk) state() (state walkState, marks, revisions []uint64) {
 	looks := &w.p.relays.looks
 	state = walkState{run: w.run, current: w.current, recorded: w.recorded, open: w.open, pending: w.pending, adrift: w.adrift, undead: w.undead,
 		entry: w.entry, unheard: w.unheard, bound: w.bound, revision: w.revision, listed: w.listed, listedAt: w.listedAt, slow: w.slow,
-		passing: w.passing, oracle: *w.o, seen: looks.seen[walkSessionID], memory: looks.memories[walkSessionID], called: looks.called != nil, creating: w.p.slow}
+		passing: w.passing, oracle: *w.o, seen: looks.seen[walkSessionID], memory: looks.memories[walkSessionID], called: w.listed != nil && !w.p.listIsTrue(), creating: w.p.slow}
 	if w.p.run != nil {
 		state.record = w.p.run.relay
 	}

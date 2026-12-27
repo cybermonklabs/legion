@@ -18,9 +18,10 @@ import (
 // while the session had no consumer and no open replacement. The walk knows that from the store and
 // the server, and does not ask the names.
 //
-// Both are right in one case. The call reads that a consumer is gone, and then that the record names
-// a new one. The record looks the same where another process replaced the old one, and where it made
-// one after the old was gone.
+// Both are right where the call cannot know. It reads that a consumer is gone, and then that the
+// record names another: the record looks the same where another process replaced the old one, and
+// where it made one after the old was gone. Or the record then holds another process's create: there
+// was none before that create, and it can have landed by the time of the first read.
 
 const foundNoneChanges = 2
 
@@ -71,6 +72,7 @@ type foundNoneWalk struct {
 	said      bool
 	knows     []string
 	missed    string
+	truly     bool
 	must, may bool
 }
 
@@ -218,11 +220,16 @@ func (c caller) request(name string, writes bool) (made, answered bool) {
 	return end != "fails", end == ""
 }
 
-// learns keeps the names whose absence tells the call that the session has no consumer.
+// learns keeps the names whose absence tells the call that the session has no consumer. While a
+// replacement is open, none does.
 func (c caller) learns(record Record) {
 	c.knows = []string{record.Current}
-	if record.Op != nil && record.Op.Kind == OpCreate {
-		c.knows = append(c.knows, record.Op.Candidate)
+	switch op := record.Op; {
+	case op == nil:
+	case op.Kind == OpReplace:
+		c.knows = nil
+	case op.Kind == OpCreate:
+		c.knows = append(c.knows, op.Candidate)
 	}
 }
 
@@ -236,11 +243,9 @@ func (c caller) Read(ctx context.Context, logical string) (Record, uint64, error
 	record, revision, err := c.store.Read(ctx, logical)
 	if err == nil || errors.Is(err, ErrNoRecord) {
 		if c.missed != "" {
-			if record.Current != "" && record.Current != c.missed && record.Op == nil {
-				c.may = true
-			} else {
-				c.must = true
-			}
+			creates := record.Op != nil && record.Op.Kind == OpCreate
+			shows := creates || record.Current == "" || record.Current == c.missed
+			c.must, c.may = c.must || c.truly && shows, c.may || c.truly || creates
 			c.missed = ""
 		}
 		c.must = c.must || record.Current == "" && record.Op == nil
@@ -259,6 +264,8 @@ func (c caller) Write(ctx context.Context, logical string, record Record, revisi
 		return 0, errWalkFault
 	}
 	if err == nil {
+		c.must = c.must || c.missed != "" && c.truly
+		c.missed = ""
 		c.learns(record)
 	}
 	return written, err
@@ -270,8 +277,8 @@ func (c caller) Info(ctx context.Context, name string) (*jetstream.ConsumerInfo,
 	}
 	info, err := c.server.Info(ctx, name)
 	if errors.Is(err, ErrNotFound) {
-		if !c.must && c.none() && slices.Contains(c.knows, name) {
-			c.missed = name
+		if slices.Contains(c.knows, name) {
+			c.missed, c.truly = name, c.none()
 		}
 	}
 	return info, err

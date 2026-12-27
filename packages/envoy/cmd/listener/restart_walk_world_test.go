@@ -202,11 +202,28 @@ const (
 	endAbsentRefused   walkEnd = "not landed, and the next refused"
 	endRecordedOutside walkEnd = "answered, a read outside the lock recorded it first"
 	endReadOutside     walkEnd = "unanswered, a read outside the lock recorded it first"
+	endAbsentTwice     walkEnd = "not landed, and neither is the next"
+	endAbsentLanded    walkEnd = "not landed, and the next landed and unanswered"
+	endUnrecorded      walkEnd = "answered, and the write that records it failed"
+	endRecordLost      walkEnd = "answered, and the write that records it got no answer"
+	endAdopts          walkEnd = "never sent, since another process's create landed first"
+	endFinds           walkEnd = "never sent, since another process finished its own create first"
 	endOutraced        walkEnd = "never sent, since another process reserved the name first"
 	endAtLimit         walkEnd = "refused at the consumer limit, the old consumer deleted"
 )
 
 func (w *walkWorld) ends(by walkCaller) []walkEnd {
+	ends := w.createEnds(by)
+	if w.mode == walkFresh {
+		ends = append(ends, endAbsentTwice, endAbsentLanded, endUnrecorded, endRecordLost)
+	}
+	if w.open != nil && w.open.creates {
+		ends = append(ends, endAdopts, endFinds)
+	}
+	return ends
+}
+
+func (w *walkWorld) createEnds(by walkCaller) []walkEnd {
 	switch {
 	case w.mode == walkFresh && by == walkRelay && w.current != nil:
 		return []walkEnd{endAnswered, endUnconfirmed, endReadBack, endLanded, endAbsent, endRefused, endAtLimit, endAbsentAnswered, endAbsentRefused, endRecordedOutside, endReadOutside}
@@ -242,6 +259,22 @@ func (w *walkWorld) creates(a *walkAnswer, call walkCall, end walkEnd) {
 	case endAbsentRefused:
 		w.send(a, call)
 		end = endRefused
+	case endAbsentTwice:
+		w.send(a, call)
+		end = endAbsent
+	case endAbsentLanded:
+		w.send(a, call)
+		end = endLanded
+	case endAdopts:
+		w.publish(w.consumer(w.name(), nil))
+		a.ends, a.created, a.given = w.current, true, call.by != walkRelay
+		return
+	case endFinds:
+		w.publish(w.consumer(w.name(), nil))
+		w.seq++
+		a.found(w.current)
+		a.ends, a.given, a.reading = w.current, true, w.seq
+		return
 	}
 	create := w.send(a, call)
 	creates := w.open != nil && w.open.creates || w.open == nil && w.current == nil
@@ -293,6 +326,14 @@ func (w *walkWorld) creates(a *walkAnswer, call walkCall, end walkEnd) {
 		w.seq++
 		a.found(c)
 		a.ends, a.given, a.reading = c, true, w.seq
+	case endUnrecorded:
+		c := lands()
+		made(c)
+		stays(c)
+	case endRecordLost:
+		c := lands()
+		made(c)
+		w.publish(c)
 	case endLanded:
 		c := lands()
 		if w.mode == walkFixed {
@@ -322,6 +363,14 @@ func (w *walkWorld) creates(a *walkAnswer, call walkCall, end walkEnd) {
 	}
 }
 
+// missesCurrent is the fresh names' read of a consumer that the record names and the server does not
+// hold.
+func (w *walkWorld) missesCurrent(a *walkAnswer) {
+	if w.mode == walkFresh && w.recorded != "" {
+		a.none(false)
+	}
+}
+
 // restarts plays RestartAtFloor. It keeps a consumer with nothing awaiting, and replaces another.
 func (w *walkWorld) restarts(pass *walkPass, replaces, awaiting bool, deletes walkDelete, end walkEnd) (a walkAnswer) {
 	a.reading = w.seq
@@ -343,6 +392,7 @@ func (w *walkWorld) restarts(pass *walkPass, replaces, awaiting bool, deletes wa
 		return a
 	case w.current == nil:
 		a.notFound = true
+		w.missesCurrent(&a)
 		return a
 	}
 	a.found(w.current)
@@ -438,10 +488,12 @@ func (w *walkWorld) deletes(lands bool) (a walkAnswer) {
 	w.open = nil
 	if w.current != nil {
 		a.found(w.current)
+	} else {
+		w.missesCurrent(&a)
 	}
 	w.pending = false
 	if a.given = lands; lands {
-		w.current, w.adrift, w.undead = nil, nil, nil
+		w.current, w.recorded, w.adrift, w.undead = nil, "", nil, nil
 	}
 	return a
 }

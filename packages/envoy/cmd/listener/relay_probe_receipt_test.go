@@ -313,7 +313,7 @@ func TestAReceiptWhosePublishFailsDuringARestartIsSentByTheNextCopysDone(t *test
 	m.forget(r.run, relayForgetOther)
 	r.created = r.created.Add(time.Minute)
 	r.run.consumerCreated = r.created
-	m.relayStarted(r.run, r.start(true, true))
+	makes(m, r.run, r.start(true))
 	r.framed(1, 1)
 	r.flight.attempt.result <- nil
 	if err := <-r.flight.done; err != nil {

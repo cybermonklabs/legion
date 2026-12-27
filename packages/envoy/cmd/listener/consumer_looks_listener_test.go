@@ -392,23 +392,43 @@ func TestARestartLooksBeforeItLetsTheSessionsLockGo(t *testing.T) {
 	r.requireRestarts(t, "after the restart and the registration", map[string]float64{consumerRestartRedeliver: 1}, 1)
 }
 
-func TestAStartOnAnOldListIsNoLook(t *testing.T) {
+// lists is the binding's gain listing the session's consumer for the relay's first start.
+func (r *landedCreateRig) lists(listed *jetstream.ConsumerInfo) {
+	r.run.listed, r.run.listedAt, r.run.releaseCalls = listed, r.deps.consumers.mark(), r.relays.looks.holdCalls()
+}
+
+// The relay's first start keeps the consumer that the gain listed without a call. A call of this
+// listener on that consumer since the list makes the list untrue, and the start then reads it again.
+func TestAStartOnTheGainsListReadsAgainAfterACall(t *testing.T) {
 	t.Parallel()
-	r, first := newLandedCreateRig(t, consumernames.ModeFixed)
-	listed := *first
-	listed.NumAckPending = 0
-	r.run.listedAt = r.deps.consumers.mark()
-	r.remake(t, first.Name)
-	r.run.listed = &listed
-	if kept := r.restart(t); kept.pull == nil || !kept.start.CreatedAt.Equal(first.Created) {
-		t.Fatalf("the plant did not take: the start on the old list = %+v, want the listed consumer kept", kept)
-	}
-	if next := r.restart(t); next.pull == nil {
-		t.Fatalf("the next restart = %+v, want a pull", next)
-	}
-	series := seriesOf(t, string(r.met.Text(consumerRestartsMetric)), consumerRestartsMetric)
-	if lost, other := series[`reason="`+consumerRestartLost+`"`], series[`reason="`+metrics.Other+`"`]; lost != 1 || other != 0 {
-		t.Errorf("%s counts %g lost and %g other, want 1 and 0", consumerRestartsMetric, lost, other)
+	for _, called := range []bool{false, true} {
+		t.Run(fmt.Sprintf("a registration made the consumer again: %t", called), func(t *testing.T) {
+			t.Parallel()
+			r, first := newLandedCreateRig(t, consumernames.ModeFixed)
+			listed := *first
+			listed.NumAckPending = 0
+			r.lists(&listed)
+			want := first.Created
+			if called {
+				r.remake(t, first.Name)
+				want = r.info(t).Created
+			}
+			if start := r.restart(t); start.pull == nil || !start.start.CreatedAt.Equal(want) {
+				t.Fatalf("the start = %+v, want a pull on the consumer created at %s", start, want)
+			}
+			if held := r.relays.looks.called; held != nil {
+				t.Errorf("the start left the hold on this listener's calls: %v", held)
+			}
+			lost := map[string]float64{}
+			if called {
+				lost[`reason="`+consumerRestartLost+`"`] = 1
+			}
+			for reason, count := range seriesOf(t, string(r.met.Text(consumerRestartsMetric)), consumerRestartsMetric) {
+				if count != lost[reason] {
+					t.Errorf("%s{%s} counts %g, want %g", consumerRestartsMetric, reason, count, lost[reason])
+				}
+			}
+		})
 	}
 }
 

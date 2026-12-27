@@ -489,7 +489,7 @@ func TestARecreationARestartLeftUnfinishedIsReportedOnce(t *testing.T) {
 					if err != nil || all[landedCreateSession] == nil || all[landedCreateSession].Created.Equal(replaced.Created) {
 						t.Fatalf("the plant did not take: the listed consumer is %+v: %v", all[landedCreateSession], err)
 					}
-					r.run.listed, r.run.listedAt = all[landedCreateSession], r.deps.consumers.mark()
+					r.lists(all[landedCreateSession])
 				case registered, registerCreates:
 					r.subscribe(t, consumerRegistration(landedCreateSession, "epoch-1"))
 				case repairCreates:
@@ -579,17 +579,15 @@ func TestARecreationThatVanishedCountsOnce(t *testing.T) {
 			if err := r.harness.client.JS().DeleteConsumer(bus.Stream, r.info(t).Name); err != nil {
 				t.Fatalf("delete the created consumer: %v", err)
 			}
-			reason := consumerRestartRedeliver
 			if !registers {
 				if ended := r.restart(t); ended.outcome != relayEnded {
 					t.Fatalf("the restart that found no consumer = %+v, want the relay paused", ended)
 				}
 				r.requireRestarts(t, "after the restart that found no consumer", nil, 0)
 				requireCounts(t, r.met, outcomeCounts{sessionsWithoutConsumerMetric: 1, consumerMissingMetric: 1})
-				reason = consumerRestartLost
 			}
 			r.subscribe(t, consumerRegistration(landedCreateSession, "epoch-1"))
-			want := map[string]float64{reason: 1}
+			want := map[string]float64{consumerRestartLost: 1}
 			r.requireRestarts(t, "after the registration", want, 0)
 			requireCounts(t, r.met, outcomeCounts{sessionsWithoutConsumerMetric: 0})
 			if next := r.restart(t); next.pull == nil {

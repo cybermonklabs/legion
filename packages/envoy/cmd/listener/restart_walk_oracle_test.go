@@ -73,6 +73,7 @@ type walkOracle struct {
 	sent     []walkSentAt
 	owed     [][]walkReason
 	ended    bool
+	gone     bool
 	recordAt uint64
 	ran      walkWriter
 	earlier  walkWriter
@@ -86,7 +87,7 @@ func (o *walkOracle) forget() {
 	o.looked, o.last, o.none, o.missing, o.began, o.sent = false, nil, false, false, nil, nil
 	if o.ended {
 		o.outlives(o.ran)
-		o.ended = false
+		o.ended, o.gone = false, true
 	}
 }
 
@@ -289,6 +290,9 @@ func (o *walkOracle) relayEnds() (writer walkWriter) {
 	r := o.relay
 	if r.started {
 		o.ran = r.last
+	}
+	if r.started && o.gone {
+		o.outlives(r.last)
 	}
 	o.orphan = o.orphan || r.untold || r.must || r.may || len(r.open) > 0
 	o.relay = nil

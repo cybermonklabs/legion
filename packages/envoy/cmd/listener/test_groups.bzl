@@ -91,6 +91,13 @@ ORDER_TESTS = [
     "TestTheRelayCountsEveryOrderOfTwoCopiesUnderTwoFramesAsTheOracleDoes",
 ]
 
+# The walks of every short order that reaches the restart count, one for each naming mode. Each plays
+# its orders on every CPU, and one goroutine plays one order, so they have no race route.
+RESTART_WALKS = [
+    "TestTheRestartCountInEveryShortOrderWithFixedNames",
+    "TestTheRestartCountInEveryShortOrderWithFreshNames",
+]
+
 ORDER_NORACE_TESTS = [
     "TestTheRelayCountsEveryOrderOfAClientThatChangesAfterANoticeAsTheOracleDoes",
     "TestTheRelayCountsEveryOrderOfAClientThatChangesAfterAProbeAsTheOracleDoes",
@@ -117,7 +124,7 @@ ORDER_NORACE_TESTS = [
     "TestTheRelayCountsEveryOrderOfThreeCopiesWithNaksWithheldAnswersAndFailedPublishesPartThreeAsTheOracleDoes",
     "TestTheRelayCountsEveryOrderOfThreeCopiesWithNaksWithheldAnswersAndFailedPublishesPartFourAsTheOracleDoes",
     "TestTheRelayCountsEveryOrderOfThreeCopiesWithNaksWithheldAnswersAndFailedPublishesPartFiveAsTheOracleDoes",
-]
+] + RESTART_WALKS
 
 GROUPS = [
     [

@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -49,8 +50,21 @@ func lookTrace(look consumerLook) string {
 }
 
 var walkTraces = map[consumernames.Mode]func() map[string]struct{}{
-	consumernames.ModeFixed: sync.OnceValue(func() map[string]struct{} { return searchWalk(walkFixed, 2).traces }),
-	consumernames.ModeFresh: sync.OnceValue(func() map[string]struct{} { return searchWalk(walkFresh, 2).traces }),
+	consumernames.ModeFixed: sync.OnceValue(func() map[string]struct{} { return tracesOf(walkFixed) }),
+	consumernames.ModeFresh: sync.OnceValue(func() map[string]struct{} { return tracesOf(walkFresh) }),
+}
+
+// tracesOf is every call of the orders of two choices and of the named orders.
+func tracesOf(mode walkMode) map[string]struct{} {
+	traces := searchWalk(mode, 2).traces
+	for _, row := range walkRows {
+		if slices.Contains(row.modes, mode) {
+			w := newWalk(mode)
+			w.p.relays.looks.onLook = func(look consumerLook) { traces[lookTrace(look)] = struct{}{} }
+			w.playsRow(row)
+		}
+	}
+	return traces
 }
 
 // playsWhatTheWalkPlays fails a row on a real server whose calls read or do what the walk never

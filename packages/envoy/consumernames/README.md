@@ -219,6 +219,11 @@ revision:
   refused candidate is not retired: the server answered its create, so it names no consumer, now
   or later. The cap is never updated (`Config.NoDelete` answers at once for a family that cannot
   delete).
+- **What shows that there is none:** the server's answer that it does not hold the record's
+  current, or the candidate of an open create, shows it only while the record still names that
+  consumer. So the call reads the record again (`Names.gone`). Where another call changed it, the
+  call starts over, and so does not take an ordinary replacement between its two reads for a loss.
+  `Config.FoundNone` is told each time a call finds none, before the call does anything about it.
 - **A missing current:** a record whose current the server no longer holds is created again at its
   `last_floor` plus one when that floor was read from that consumer on this stream, else at its
   saved start. With neither, the call is refused (`ErrNoSafeStart`). It never searches the

@@ -9,7 +9,7 @@ import (
 
 const (
 	walkTick    = 10
-	walkChoices = 3
+	walkChoices = 4
 
 	walkOpenCreates = 2
 	walkOwed        = 2
@@ -120,6 +120,7 @@ func (w *walk) hears(change walkChange) []string {
 	case change.entry == walkEnded && w.bound:
 		if w.o.last == nil && !w.o.none {
 			w.o.outlives(w.o.writer())
+			w.o.gone = true
 			return nil
 		}
 		w.o.ended = true
@@ -147,7 +148,7 @@ func (w *walk) looks(a walkAnswer, at uint64, look bool) (right [][]walkReason) 
 	}
 	look = look && at >= w.o.lookedAt
 	if look {
-		w.o.looked, w.o.lookedAt = true, at
+		w.o.looked, w.o.gone, w.o.lookedAt = true, false, at
 	}
 	for _, step := range a.steps {
 		switch {
@@ -182,6 +183,19 @@ func (w *walk) calls(call func() walkAnswer) []string {
 func (w *walk) dropsList() {
 	w.listed = nil
 	w.p.dropsList()
+}
+
+// startsFirst is a run's first start after the binding's gain listed the consumers. Where the list
+// is no longer true, it is a pass that reads the consumer again.
+func (w *walk) startsFirst() []string {
+	if w.p.listIsTrue() {
+		return w.callsList()
+	}
+	w.dropsList()
+	if w.open != nil || w.current == nil && w.pending {
+		return nil
+	}
+	return w.calls(func() walkAnswer { return w.restarts(w.run, false, false, deleteLands, "") })
 }
 
 func (w *walk) callsList() []string {
@@ -364,7 +378,9 @@ func (w *walk) deleteLooks(lands bool) []string {
 	var right [][]walkReason
 	if (w.o.ended || w.bound) && w.o.looked {
 		for _, step := range a.steps {
-			if reasons := w.o.finds(step.consumer, w.tick); reasons != nil {
+			if step.kind != walkFound {
+				w.o.learns(step, w.tick)
+			} else if reasons := w.o.finds(step.consumer, w.tick); reasons != nil {
 				right = append(right, reasons)
 			}
 		}
@@ -432,9 +448,6 @@ func (w *walk) plays(event walkEvent) []string {
 	w.ticks(w.tick)
 	w.p.ticks()
 	wrong := event.do(w)
-	if w.listed != nil && !w.p.listIsTrue() {
-		w.dropsList()
-	}
 	w.o.settles()
 	return wrong
 }
@@ -462,7 +475,7 @@ func (w *walk) events() (events []walkEvent) {
 	if w.run != nil && w.relays() && !flight && w.passing == nil {
 		w.passEvents(add, creates)
 		if w.listed != nil {
-			follows("a pass starts on the list", (*walk).callsList)
+			follows("the relay starts first after the gain", (*walk).startsFirst)
 		}
 	}
 	if w.run != nil && w.relays() && (w.passing == nil || w.passing.run == w.p.run) {
@@ -474,7 +487,7 @@ func (w *walk) events() (events []walkEvent) {
 			w.repairEvents(add, creates)
 		}
 		if w.entry == walkEnded {
-			add("the delete lands", func(w *walk) []string { return w.deletesAfterEnd(true) })
+			follows("the delete lands", func(w *walk) []string { return w.deletesAfterEnd(true) })
 			add("the delete fails", func(w *walk) []string { return w.deletesAfterEnd(false) })
 			if w.o.ended {
 				add("the timed drop comes", (*walk).prunes)

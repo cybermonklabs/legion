@@ -1,5 +1,5 @@
 load("//bazel/go:defs.bzl", "anchored", "go_binary", "go_library", "go_tagged_test", "go_test", "go_test_part")
-load(":test_groups.bzl", "ARCHITECTURE_DOC_READERS", "GROUPS", "ORDER_NORACE_TESTS", "ORDER_TESTS", "listener_order_norace_test_parts", "listener_order_test_parts", "listener_test_parts")  # keep
+load(":test_groups.bzl", "ARCHITECTURE_DOC_READERS", "GROUPS", "ORDER_NORACE_TESTS", "ORDER_TESTS", "RESTART_WALKS", "listener_order_norace_test_parts", "listener_order_test_parts", "listener_test_parts")  # keep
 
 # gazelle:build_tags envoy_observation_test
 # gazelle:build_tags natslive
@@ -904,6 +904,13 @@ go_test(
         "replicated_conflict_test.go",
         "report_subject_test.go",
         "restart_count_test.go",
+        "restart_walk_oracle_test.go",
+        "restart_walk_product_test.go",
+        "restart_walk_rows_test.go",
+        "restart_walk_search_test.go",
+        "restart_walk_test.go",
+        "restart_walk_trace_test.go",
+        "restart_walk_world_test.go",
         "restart_test.go",
         "retention_binary_test.go",
         "retention_session_test.go",
@@ -1105,7 +1112,7 @@ go_test(
     ],
     args = [
         "-test.skip",
-        anchored(GROUPS[0] + GROUPS[1] + GROUPS[2] + GROUPS[3] + _GROUP4_RECONNECT + EVENT_STORE + _DISPATCH_STORE + _DISPATCH_ROLE_ROUTE + ARCHITECTURE_DOC_READERS + ORDER_TESTS),
+        anchored(GROUPS[0] + GROUPS[1] + GROUPS[2] + GROUPS[3] + _GROUP4_RECONNECT + EVENT_STORE + _DISPATCH_STORE + _DISPATCH_ROLE_ROUTE + ARCHITECTURE_DOC_READERS + ORDER_TESTS + RESTART_WALKS),
     ],  # keep
     case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/listener/listener_test.tsv",
     data = _LISTENER_TEST_DATA,  # keep

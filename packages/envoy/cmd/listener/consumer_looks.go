@@ -22,7 +22,7 @@ const (
 )
 
 // consumerLook is what one call on a session's consumer read and did. findsNothing says that the
-// call is no look: what it did counts, and what it read does not.
+// call is no look: what it did counts, and that it found none, but not a consumer that it read.
 type consumerLook struct {
 	by             consumerLooker
 	steps          []bus.SessionConsumerStep
@@ -49,8 +49,8 @@ type sentCreate struct {
 	finishes       *begunReplacement
 }
 
-// openCreatesKept bounds the creates with no answer that a session keeps while no look finds a
-// consumer. A relay that never gets an answer sends one more at each retry.
+// openCreatesKept bounds the creates that a session keeps while no look finds a consumer. A relay
+// that never gets an answer sends one more at each retry.
 const openCreatesKept = 4
 
 // keepCreate adds a create, and drops those that made nothing and the oldest past openCreatesKept.
@@ -88,26 +88,22 @@ func (s *consumerSeen) step(look consumerLook, step bus.SessionConsumerStep) {
 			s.began.reason = consumerRestartRedeliver
 		}
 	case bus.ConsumerCreateSent:
-		create := sentCreate{SentCreate: step.Create, by: look.by, relayID: look.relayID, runID: look.runID, finishes: s.began}
+		create := sentCreate{SentCreate: step.Create, by: look.by, relayID: look.relayID, runID: look.runID}
+		if s.replacing() {
+			create.finishes = s.began
+		}
 		s.creates = keepCreate(s.creates, create, func(held sentCreate) *bus.SentCreate { return held.SentCreate })
 	}
 }
 
-// maker is the create of this listener that made the consumer: the one that was answered with it,
-// or else the last with no answer that can have made it.
+// maker is the last create of this listener that made the consumer, or that can have made it.
 func (s *consumerSeen) maker(name string, created time.Time) *sentCreate {
-	var open *sentCreate
-	for i := range s.creates {
-		create := &s.creates[i]
-		switch {
-		case !create.Made(name, created):
-		case !create.MadeAt().IsZero():
-			return create
-		default:
-			open = create
+	for i := range slices.Backward(s.creates) {
+		if s.creates[i].Made(name, created) {
+			return &s.creates[i]
 		}
 	}
-	return open
+	return nil
 }
 
 func (s *consumerSeen) recreated(name string, created time.Time) (string, relayRecreation) {
@@ -117,7 +113,7 @@ func (s *consumerSeen) recreated(name string, created time.Time) (string, relayR
 		recreation.streamID, recreation.lastSeq = made.Plan.StreamID, made.Plan.LastSeq
 		recreation.relayID, recreation.runID = made.relayID, made.runID
 	}
-	explained := s.replacing() || s.began != nil && made != nil && made.finishes == s.began && !made.MadeAt().IsZero()
+	explained := s.replacing() || made != nil && made.finishes != nil && made.finishes == s.began && !made.MadeAt().IsZero()
 	if explained {
 		recreation.relayID, recreation.runID = s.began.relayID, s.began.runID
 	}
@@ -269,13 +265,11 @@ func (l *consumerLooks) look(sessionID string, look consumerLook) {
 			return
 		}
 		memory.closes(name, created)
-		if !seen.created.Equal(created) {
-			if seen.none || !seen.created.IsZero() {
-				reason, recreation := seen.recreated(name, created)
-				recreation.sessionID = sessionID
-				l.restarted(reason)
-				memory.owed = append(memory.owed, recreation)
-			}
+		if !seen.created.Equal(created) && (seen.none || !seen.created.IsZero()) {
+			reason, recreation := seen.recreated(name, created)
+			recreation.sessionID = sessionID
+			l.restarted(reason)
+			memory.owed = append(memory.owed, recreation)
 		}
 		*seen = consumerSeen{created: created, revision: seen.revision, ended: seen.ended}
 	}

@@ -1481,8 +1481,8 @@ func (m *sessionRelays) relayReturned(ctx context.Context, run *relayRun) {
 // start pending (bus.SessionConsumers.RestartAtFloor): the retry creates a consumer it finds
 // missing at that start rather than pausing, and so does a registration's create meanwhile, so no
 // restart loses the session's position. A restart whose create landed and that gives the relay no
-// start leaves what the create decided with the relay (createsLanded), for its next start. Only a
-// consumer missing with no start pending (never created, or removed after its inactive threshold)
+// start leaves that create with the relay (relayMemory), for its next start. Only a consumer
+// missing with no start pending (never created, or removed after its inactive threshold)
 // pauses the relay until the next registration.
 //
 // The restart reads the session's stored topics from the bucket under the session's lock, as an
@@ -1512,7 +1512,8 @@ func (m *sessionRelays) relayReturned(ctx context.Context, run *relayRun) {
 // consumer as that burst listed it (relayRun.listed): when the restart would keep it unchanged
 // (bus.SessionConsumers.KeepListed), the relay takes no turn and sends no call before it pulls,
 // and its mark is the one taken before that list (relayRun.listedAt), recorded before the release
-// as well.
+// as well. Where a call of this listener on that consumer ended since the list began, the restart
+// reads the consumer again (consumerLooks.hasCalled).
 //
 // The observation build holds the restart at relay-before-restart, before the start call and
 // before it takes a turn or the session's lock, and at relay-after-restart-before-pull, once the
@@ -1750,8 +1751,8 @@ func (m *sessionRelays) settleFilter(ctx context.Context, sessionID string, wrot
 	return errors.Is(end, errFilterHeld) || errors.Is(end, errFilterMissingUnjudged), cmp.Or(lost, lostConnection(end))
 }
 
-// dropList lets the consumer go that the binding's gain listed, and with it the hold on the calls
-// that would make it untrue.
+// dropList forgets the consumer that the binding's gain listed, and releases the hold that tells
+// whether a call of this listener made it untrue.
 func (r *relayRun) dropList() {
 	r.listed = nil
 	if r.releaseCalls != nil {

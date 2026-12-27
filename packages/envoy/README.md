@@ -143,6 +143,9 @@ Their existing race parts run the reduced scopes; `-short` is a developer cut, n
 Each worker reuses metric registrations only after the preceding order's work drains, reads real counter deltas, and keeps fresh relay state and absolute gauges for every order.
 Four larger full walks are split by disjoint layout or scope groups into additional top-level plain tests, with the original aggregate order floors; their original race and short cuts still run whole.
 
+Two more parts of `listener_order_norace_test` walk every short order of the calls that reach the restart count (`restart_walk_test.go` and the files beside it), and `consumernames_found_none_walk_test` walks one call of the consumer names against another process.
+When an order is found that a walk does not play, add its event to the walk.
+
 `bazel build //packages/envoy:smoke_image //packages/envoy:smoke_image_notices` builds the listener image and checks its notices without Docker.
 `bazel test //packages/envoy/internal/smoke:smoke_test` runs the packaged listener and infrastructure tool against a declared JetStream service on loopback without Docker.
 The intake receiver checks its image archive on both Linux architectures. On amd64 the test also starts the packaged receiver and checks help, readiness and a signed delivery.

@@ -195,8 +195,7 @@ func (n *Names) selectRecord(ctx context.Context, logical string, create CreateF
 	if err := n.checkKey(logical); err != nil {
 		return Selection{}, err
 	}
-	var waitingSince time.Time
-	var waitingFor string
+	var absent settleWait
 	var settled *Deletion
 	for conflicts := 0; ; {
 		sel, err := n.read(ctx, logical)
@@ -205,12 +204,7 @@ func (n *Names) selectRecord(ctx context.Context, logical string, create CreateF
 			return sel, err
 		}
 		if op := sel.Record.Op; op != nil {
-			next, err := n.settleOp(ctx, sel, create, func(candidate string) bool {
-				if candidate != waitingFor {
-					waitingFor, waitingSince = candidate, n.cfg.Now()
-				}
-				return n.cfg.Now().Sub(waitingSince) >= n.cfg.SettleAge
-			})
+			next, err := n.settleOp(ctx, sel, create, &absent)
 			if next.Deleted != nil {
 				settled = next.Deleted
 			}

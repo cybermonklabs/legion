@@ -104,9 +104,12 @@ body: |-
   `envoy_session_consumer_restarts_total` counts one each time the listener that relays a session
   finds another consumer there than it last found, whoever made it and whether or not the create
   was answered, and the relay log holds one `consumer_recreated` record for each. `lost` now
-  counts wherever the relay or a registration had found no consumer, and `other` counts a consumer
-  that something else than this listener replaced. A session's first consumer no longer counts
+  counts wherever a call of this listener had found no consumer while no replacement was open, and
+  `other` counts a consumer that something else than this listener replaced. The cause and the
+  record's ids follow the restart that began the replacement, whoever then made the consumer. A session's first consumer no longer counts
   where a restart creates it. `docs/architecture.md` lists the cases in which the count is wrong.
+  With fresh consumer names, a relay whose consumer another process replaces between two of its
+  reads takes the new consumer, and no longer pauses as if the session had none.
   The first frame after a consumer is created below the stream's first message carries `Envoy-Gap`
   where the relay's pull failed or ended before it.
   A stream read that ends after its relay moved to another stream no longer replaces the floor the

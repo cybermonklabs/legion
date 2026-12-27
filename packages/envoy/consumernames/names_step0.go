@@ -4,11 +4,26 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/nats-io/nats.go/jetstream"
 )
 
-func (n *Names) settleOp(ctx context.Context, sel Selection, create CreateFunc, waited func(string) bool) (Selection, error) {
+// settleWait is the candidate that a call found absent, and when it did so first.
+type settleWait struct {
+	candidate string
+	since     time.Time
+}
+
+func (w *settleWait) begins(candidate string, now time.Time) bool {
+	if w.candidate == candidate {
+		return false
+	}
+	w.candidate, w.since = candidate, now
+	return true
+}
+
+func (n *Names) settleOp(ctx context.Context, sel Selection, create CreateFunc, absent *settleWait) (Selection, error) {
 	op := sel.Record.Op
 	if op.Kind == OpReplace && op.Candidate != "" && op.Candidate == sel.Record.Current && op.Old == n.fixed(sel.Logical) {
 		return n.finishFixedDelete(ctx, sel)
@@ -36,12 +51,12 @@ func (n *Names) settleOp(ctx context.Context, sel Selection, create CreateFunc, 
 	if !errors.Is(err, ErrNotFound) {
 		return sel, stepError(sel.Logical, OperationRecover, op.Candidate, err)
 	}
-	if op.Kind == OpCreate {
+	if absent.begins(op.Candidate, n.cfg.Now()) && op.Kind == OpCreate {
 		if err := n.gone(ctx, sel, op.Candidate); err != nil {
 			return sel, err
 		}
 	}
-	if n.cfg.Now().Sub(op.ReservedAt) < n.cfg.SettleAge && !waited(op.Candidate) {
+	if now := n.cfg.Now(); now.Sub(op.ReservedAt) < n.cfg.SettleAge && now.Sub(absent.since) < n.cfg.SettleAge {
 		return sel, errSettleLater
 	}
 	if create == nil {
@@ -115,6 +130,11 @@ func (n *Names) settleDelete(ctx context.Context, sel Selection) (Selection, err
 	if err != nil {
 		return sel, stepError(sel.Logical, OperationDelete, op.Old, err)
 	}
+	if info == nil {
+		if err := n.gone(ctx, sel, op.Old); err != nil {
+			return sel, err
+		}
+	}
 	next, err := n.clearDeleted(ctx, sel)
 	if deleted {
 		next.Deleted = &Deletion{Floor: max(sel.Record.Start, 1) - 1, Deleted: true, Info: info}
@@ -132,6 +152,9 @@ func (n *Names) recordDeleteFloor(ctx context.Context, sel Selection, info *jets
 		case err == nil:
 			info = read
 		case errors.Is(err, ErrNotFound):
+			if err := n.gone(ctx, sel, op.Old); err != nil {
+				return sel, nil, err
+			}
 		default:
 			return sel, nil, stepError(sel.Logical, OperationDelete, op.Old, err)
 		}

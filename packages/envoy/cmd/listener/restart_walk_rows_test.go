@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -12,6 +13,7 @@ const (
 	thePassKeeps        = "a pass keeps the consumer"
 	thePassReplaces     = "a pass replaces the consumer, and its create is "
 	theChangeIsHeard    = "the listener hears of the oldest change"
+	theFirstStart       = "the relay starts first after the gain"
 	theOtherReplaces    = "another process replaces the consumer"
 	theOtherMakes       = "another process makes the consumer"
 	theOtherFinishes    = "another process finishes the open operation"
@@ -48,13 +50,13 @@ var walkRows = []walkRow{
 		theConsumerVanishes, theSlowCreateBegins, "the slow create ends: answered", theOtherReplaces, thePassKeeps, thePassLooks, thePassStarts, "the slow create lands",
 	}},
 	{name: "a registration finds the listed consumer and fails before the relay starts", modes: []walkMode{walkFixed, walkFresh}, events: []string{
-		theOtherReplaces, theBindingIsLost, theBindingReturns, "a registration finds the consumer, and fails", thePassKeeps, thePassLooks, thePassStarts, theOtherReplaces, thePassKeeps, thePassLooks, thePassStarts,
+		theOtherReplaces, theBindingIsLost, theBindingReturns, "a registration finds the consumer, and fails", theFirstStart, thePassLooks, thePassStarts, theOtherReplaces, thePassKeeps, thePassLooks, thePassStarts,
 	}},
 	{name: "a registration finds none and fails before the relay starts on an older list", modes: []walkMode{walkFixed, walkFresh}, events: []string{
-		theBindingIsLost, theBindingReturns, theConsumerVanishes, "a registration fails before its create", "a pass finds none", thePassLooks, theOtherMakes, thePassKeeps, thePassLooks, thePassStarts,
+		theBindingIsLost, theBindingReturns, theConsumerVanishes, "a registration fails before its create", theFirstStart, thePassLooks, theOtherMakes, thePassKeeps, thePassLooks, thePassStarts,
 	}},
 	{name: "the same after another holder of the binding", modes: []walkMode{walkFixed, walkFresh}, events: []string{
-		theBindingIsLost, "the binding returns after another holder, and the consumers are listed", theConsumerVanishes, "a registration fails before its create", "a pass finds none", thePassLooks, theOtherMakes, thePassKeeps, thePassLooks, thePassStarts,
+		theBindingIsLost, "the binding returns after another holder, and the consumers are listed", theConsumerVanishes, "a registration fails before its create", theFirstStart, thePassLooks, theOtherMakes, thePassKeeps, thePassLooks, thePassStarts,
 	}},
 	{name: "the session moves away and back between the restart's create and its look", modes: []walkMode{walkFixed, walkFresh}, events: []string{
 		thePassReplaces + "answered, its stream unconfirmed", "the session moves away", thePassLooks, theChangeIsHeard, "another process of the machine brings the session back", theChangeIsHeard, thePassKeeps, thePassLooks, thePassStarts,
@@ -83,6 +85,19 @@ var walkRows = []walkRow{
 	{name: "a delete with no answer lands after the next pass kept the consumer", modes: []walkMode{walkFixed}, events: []string{
 		"a pass replaces the consumer, and its delete gets no answer and has not landed", thePassLooks, thePassKeeps, thePassLooks, thePassStarts, "the unanswered delete lands late", "a pass finds none", thePassLooks, "a registration creates, and that is answered",
 	}},
+	{name: "a replacement did not happen, and another process replaces the consumer later", modes: []walkMode{walkFixed}, events: []string{
+		"a pass replaces the consumer, and its delete gets no answer and has not landed", thePassLooks, thePassKeeps, thePassLooks, thePassStarts, theOtherReplaces, thePassKeeps, thePassLooks, thePassStarts,
+	}},
+	{name: "the restart's answered consumer is replaced while the session is away", modes: []walkMode{walkFixed, walkFresh}, events: []string{
+		thePassReplaces + "answered", "the session moves away", thePassLooks, "the pass cannot settle the filter, and starts nothing", theChangeIsHeard, theOtherReplaces, "another process of the machine brings the session back", theChangeIsHeard, thePassKeeps, thePassLooks, thePassStarts,
+	}},
+	{name: "a registration finished our replacement, and another process's is finished by us", modes: []walkMode{walkFresh}, events: []string{
+		thePassReplaces + "refused", thePassLooks, "a registration creates, and that is answered, and its entry is not written", "another process begins an operation and stops", "a registration creates, and that is answered",
+	}},
+	{name: "a session comes back with no consumer, and the relay looks before it has one", modes: []walkMode{walkFixed, walkFresh}, events: []string{
+		"the session ends", theChangeIsHeard, "the relay loop reads the session", "the delete lands", "another process of the machine brings the session back", theChangeIsHeard,
+		"the relay loop reads the session", "a pass finds none", thePassLooks, "a registration creates, and that is answered",
+	}},
 	{name: "the session bucket is made again while the relay runs on", modes: []walkMode{walkFixed, walkFresh}, events: []string{
 		"the session bucket is made again without the session", "a registration finds the consumer", theOtherReplaces, "a registration finds the consumer",
 	}},
@@ -94,6 +109,20 @@ var walkRows = []walkRow{
 	}},
 }
 
+func (w *walk) playsRow(row walkRow) (wrong []string) {
+	for _, name := range row.events {
+		events := w.events()
+		at := slices.IndexFunc(events, func(event walkEvent) bool { return event.name == name })
+		if at < 0 {
+			return []string{fmt.Sprintf("the walk cannot play %q here", name)}
+		}
+		if wrong = w.plays(events[at]); len(wrong) > 0 {
+			return append([]string{name}, wrong...)
+		}
+	}
+	return nil
+}
+
 func TestTheRestartCountInEachNamedOrder(t *testing.T) {
 	t.Parallel()
 	for _, row := range walkRows {
@@ -102,18 +131,10 @@ func TestTheRestartCountInEachNamedOrder(t *testing.T) {
 				t.Parallel()
 				for _, closing := range closings {
 					w := newWalk(mode)
-					var wrong []string
-					for _, name := range row.events {
-						events := w.events()
-						at := slices.IndexFunc(events, func(event walkEvent) bool { return event.name == name })
-						if at < 0 {
-							t.Fatalf("the walk cannot play %q here", name)
-						}
-						if wrong = w.plays(events[at]); len(wrong) > 0 {
-							t.Fatalf("%s: %s", name, strings.Join(wrong, "; "))
-						}
+					if wrong := w.playsRow(row); len(wrong) > 0 {
+						t.Fatal(strings.Join(wrong, "; "))
 					}
-					if wrong = w.closes(closing.end, closing.then); len(wrong) > 0 {
+					if wrong := w.closes(closing.end, closing.then); len(wrong) > 0 {
 						t.Fatalf("%s: %s", closing.name, strings.Join(wrong, "; "))
 					}
 				}
