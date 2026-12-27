@@ -645,6 +645,8 @@ func (*wordCountBatchLimits) TraceQueryEnd(context.Context, *pgx.Conn, pgx.Trace
 // the first document at a limit of four; one that keeps its size when it starts the table again reads
 // the first ask at a limit of two; one that warns only as it begins and ends logs the relist too
 // late; one that forgets what it warned of logs it again.
+//
+//nolint:paralleltest // it swaps the default logger (logtest.SetDefault) to read the walks' warnings.
 func TestAWalkStartsEachKindAtOneRowAndWarnsOnceOfARelistWhileItRuns(t *testing.T) {
 	ctx := testwait.Context(t)
 	store := openTestStore(t)

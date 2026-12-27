@@ -12,11 +12,10 @@ body: |-
   as `store.RecountSearchWordCounts` lists one again. A statement that would take a project's
   counts below zero, counts a write made without the triggers left wrong, does not fail: the
   triggers list that project for the walk to recount, record the relist on the project's row and
-  apply the statement to its other projects. The server logs, at WARN, each project a
-  statement relisted, as a walk begins or while it runs, once for each time its relists grow, and
-  logs `dispatch: no project is on the search word counts'
-  list, so the triggers keep every project's counts`, with the total of relists, when the walk's
-  loop starts and after a walk once no project is listed. The code-rule analyzer
+  apply the statement to its other projects. The server logs one warning for each rise of a
+  project's relist count that a walk sees, as it begins or while it runs, and logs
+  `dispatch: no project is on the search word counts' list, so the triggers keep every project's counts`,
+  with the total of relists, when the walk's loop starts and after a walk once no project is listed. The code-rule analyzer
   `searchitemswriters` holds every writer of `search_items` to the search items lock and keeps them
   out of every route's path.
 time: 2026-12-19T11:38:25Z

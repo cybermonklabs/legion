@@ -81,8 +81,8 @@ func (s *Store) SearchWordCountsOwed(ctx context.Context) (listed bool, relists 
 //
 // warned holds, by project, the relists the caller's walks have warned of, and the walk adds its
 // own: a project is warned of again only once its relists have grown, so a recount by hand, which
-// leaves them as they are, warns of nothing. A caller that starts with an empty map, as a server
-// does, can repeat a warning an earlier one gave.
+// leaves them as they are, warns of nothing. It must not be nil. A caller that starts with an empty
+// map, as a server does, can repeat a warning an earlier one gave.
 func (s *Store) FillSearchWordCounts(ctx context.Context, warned map[string]int) (int64, error) {
 	listed, err := readSearchWordProjects(ctx, s.Pool, searchWordCountsListedProjectsQuery)
 	if err != nil {
