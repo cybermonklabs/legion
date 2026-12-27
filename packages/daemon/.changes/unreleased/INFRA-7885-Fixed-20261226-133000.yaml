@@ -1,8 +1,0 @@
-kind: Fixed
-body: |-
-  Legion releases include changes to the retained pull-request attribution parser that its
-  binaries import. Conventional commit classification stays unchanged, so documentation-only
-  commits on that path do not release the daemon.
-time: 2026-12-26T13:30:00Z
-custom:
-  Issue: INFRA-7885
