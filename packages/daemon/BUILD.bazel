@@ -212,6 +212,13 @@ filegroup(
 
 # keep
 filegroup(
+    name = "files_docker_codex_acp_all",
+    srcs = glob(["docker/codex-acp/**"]),
+    visibility = ["//packages/daemon/internal/codexacp:__pkg__"],
+)
+
+# keep
+filegroup(
     name = "reads_scripts_e2e_lib",
     srcs = [
         "docker/tar/apply-patches.sh",

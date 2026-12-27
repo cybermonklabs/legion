@@ -1,0 +1,47 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "codexacp",
+    srcs = [
+        "codexacp.go",
+        "errors.go",
+        "given.go",
+        "launch.go",
+        "plugin.go",
+        "prepare.go",
+        "thread.go",
+        "wake.go",
+    ],
+    importpath = "github.com/sjawhar/legion/daemon/internal/codexacp",
+    visibility = ["//packages/daemon:__subpackages__"],
+    deps = [
+        "//packages/daemon/internal/shimwire",
+        "@com_github_coder_acp_go_sdk//:acp-go-sdk",
+    ],
+)
+
+go_test(
+    name = "codexacp_test",
+    size = "small",
+    timeout = "short",
+    srcs = [
+        "errors_test.go",
+        "given_test.go",
+        "launch_test.go",
+        "native_test.go",
+        "pin_test.go",
+        "prepare_test.go",
+        "recovery_test.go",
+        "wake_test.go",
+    ],
+    data = glob(["testdata/**"]) + [
+        "//packages/daemon:files_docker_codex_acp_all",
+    ],  # keep
+    embed = [":codexacp"],
+    tools = ["codex"],  # keep
+    deps = [
+        "//packages/daemon/internal/shimwire",
+        "//packages/daemon/internal/testlog",
+        "@com_github_coder_acp_go_sdk//:acp-go-sdk",
+    ],
+)

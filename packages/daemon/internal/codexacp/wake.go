@@ -1,0 +1,348 @@
+package codexacp
+
+import (
+	"encoding/json"
+	"fmt"
+	"log/slog"
+	"strings"
+	"sync"
+)
+
+const (
+	updateAsyncTaskSpawned = "async_task_spawned"
+	updateAsyncTaskState   = "async_task_state_update"
+	updateToolCall         = "tool_call"
+)
+
+const (
+	runningAsyncJob = "async-job"
+	runningSubagent = "subagent"
+)
+
+// Update is one session/update of a Codex session, as the ACP client read it.
+type Update struct {
+	Kind string
+	Raw  json.RawMessage // the notification's params, byte for byte
+}
+
+type asyncTask struct {
+	AsyncTaskID string `json:"asyncTaskId"`
+	Name        string `json:"name"`
+	State       string `json:"state"`
+}
+
+type subagentCall struct {
+	ToolCallID string `json:"toolCallId"`
+	RawInput   struct {
+		AgentThreadID string `json:"agentThreadId"`
+		AgentPath     string `json:"agentPath"`
+		ActivityKind  string `json:"activityKind"`
+	} `json:"rawInput"`
+	Meta struct {
+		JetBrains struct {
+			Air struct {
+				Subagent bool `json:"subagent"`
+			} `json:"air"`
+		} `json:"jetbrains"`
+	} `json:"_meta"`
+}
+
+type liveCommand struct {
+	name  string
+	ended bool
+}
+
+type liveChild struct {
+	path  string
+	ended bool
+}
+
+type endedItem struct {
+	id    string
+	kind  string
+	name  string
+	state string
+}
+
+// Wakes decides, from the updates of one Codex session, when the client must start a turn by itself and
+// what that turn says. ACP version 1 reports no turn an agent starts by itself, and Codex starts none:
+// a background command or a subagent that ends while Codex is idle reaches the model only once
+// something prompts it.
+//
+// A Wakes is used from one goroutine at a time, and Running may be read from another.
+type Wakes struct {
+	mu        sync.Mutex
+	log       *slog.Logger
+	replaying bool
+	inTurn    bool
+	commands  map[string]*liveCommand
+	children  map[string]*liveChild
+	ended     []endedItem
+}
+
+// New makes the wake decider of one Codex session. It logs every update that starts no turn: at debug
+// where the update is one this profile acts on nothing for, and at warn where it is of a kind this
+// profile reads and could not be read.
+func New(log *slog.Logger) *Wakes {
+	return &Wakes{log: log, commands: map[string]*liveCommand{}, children: map[string]*liveChild{}}
+}
+
+// Replaying tells the decider whether the session is replaying its stored history. An update that
+// arrives while it replays starts no turn, then or later: a replayed start arms nothing, a replayed end
+// is not due when the replay ends, and Running names neither.
+func (w *Wakes) Replaying(replaying bool) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.replaying = replaying
+}
+
+// TurnStarted tells the decider that a turn of this session runs. An end that arrives now is kept, and
+// is due when the turn ends unless Given names it.
+func (w *Wakes) TurnStarted() {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.inTurn = true
+}
+
+// TurnEnded tells the decider that the running turn has ended, which makes every kept end due.
+func (w *Wakes) TurnEnded() {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.inTurn = false
+}
+
+// Update reads one session/update. An async_task_spawned arms a background command and an
+// async_task_state_update of completed, failed or stopped ends it; a tool_call of a subagent
+// (_meta.jetbrains.air.subagent) arms a child on the activityKind started and ends it on completed or
+// interrupted. Each item ends at most once, and an end of work this process did not see start, or of a
+// kind or shape this profile does not read, starts no turn.
+func (w *Wakes) Update(u Update) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.replaying {
+		w.log.Debug("codex: an update of the replayed history starts no turn", "sessionUpdate", u.Kind)
+		return
+	}
+	switch u.Kind {
+	case updateAsyncTaskSpawned:
+		w.commandSpawned(u)
+	case updateAsyncTaskState:
+		w.commandState(u)
+	case updateToolCall:
+		w.toolCall(u)
+	default:
+		w.log.Debug("codex: an update of this kind starts no turn", "sessionUpdate", u.Kind)
+	}
+}
+
+// Due answers the text of the turn the client must start and true, where work this session started has
+// ended and no turn runs, and clears the ends that text names: a later call with nothing new answers
+// false. It answers false while a turn runs and while the session replays its history.
+func (w *Wakes) Due() (string, bool) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.inTurn || w.replaying || len(w.ended) == 0 {
+		return "", false
+	}
+	text := wakeText(w.ended)
+	w.ended = nil
+	return text, true
+}
+
+// Given drops the kept ends the model was already given in the running turn, so that no turn is started
+// for them once the turn ends. The caller names a command by its asyncTaskId and a child by its
+// agentPath, and an id that names no kept end changes nothing.
+//
+// A background command's id is the same in all three places it is read: Codex's PostToolUse hook carries
+// it as tool_use_id where the model is given the command's final output, and the adapter sends it as
+// toolCallId and as asyncTaskId. Its form is the tool mode's, "call_bg_6" or, in Code Mode,
+// "exec-06146d10-111c-46e3-84f3-9573d9730c81".
+func (w *Wakes) Given(ids ...string) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	kept := w.ended[:0]
+	for _, item := range w.ended {
+		given := false
+		for _, id := range ids {
+			if id == item.id {
+				given = true
+				break
+			}
+		}
+		if given {
+			w.log.Debug("codex: an end the model was given in this turn starts no turn", "id", item.id, "state", item.state)
+			continue
+		}
+		kept = append(kept, item)
+	}
+	w.ended = kept
+}
+
+// Running answers the kinds of work this session started that runs now, in order and once each:
+// "async-job" for a background command that has not ended and "subagent" for a child that has not
+// ended, the names Legion's own activity report uses
+// (packages/pi-shared/src/session-activity.ts). It is empty where nothing runs.
+func (w *Wakes) Running() []string {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	kinds := make([]string, 0, 2)
+	for _, command := range w.commands {
+		if !command.ended {
+			kinds = append(kinds, runningAsyncJob)
+			break
+		}
+	}
+	for _, child := range w.children {
+		if !child.ended {
+			kinds = append(kinds, runningSubagent)
+			break
+		}
+	}
+	return kinds
+}
+
+func (w *Wakes) commandSpawned(u Update) {
+	var task asyncTask
+	if !w.read(u, &task) {
+		return
+	}
+	switch {
+	case task.AsyncTaskID == "":
+		w.unread(u, "it names no asyncTaskId")
+	case task.Name == "":
+		w.unread(u, "it names no command")
+	default:
+		if _, armed := w.commands[task.AsyncTaskID]; armed {
+			w.log.Debug("codex: a background command was spawned again under an id this process has seen",
+				"asyncTaskId", task.AsyncTaskID, "name", task.Name)
+			return
+		}
+		w.commands[task.AsyncTaskID] = &liveCommand{name: task.Name}
+	}
+}
+
+func (w *Wakes) commandState(u Update) {
+	var task asyncTask
+	if !w.read(u, &task) {
+		return
+	}
+	if task.AsyncTaskID == "" {
+		w.unread(u, "it names no asyncTaskId")
+		return
+	}
+	switch task.State {
+	case "running", "paused":
+		w.log.Debug("codex: a background command is in a state that is no end", "asyncTaskId", task.AsyncTaskID, "state", task.State)
+	case "completed", "failed", "stopped":
+		w.commandEnded(task)
+	default:
+		w.unread(u, "the state "+task.State+" is none codex-acp "+Pinned+" sends")
+	}
+}
+
+func (w *Wakes) commandEnded(task asyncTask) {
+	command, armed := w.commands[task.AsyncTaskID]
+	switch {
+	case !armed:
+		w.log.Debug("codex: a background command this process did not see spawned has ended",
+			"asyncTaskId", task.AsyncTaskID, "state", task.State)
+	case command.ended:
+		w.log.Debug("codex: a background command that has ended has ended again",
+			"asyncTaskId", task.AsyncTaskID, "state", task.State)
+	default:
+		command.ended = true
+		w.ended = append(w.ended, endedItem{id: task.AsyncTaskID, kind: runningAsyncJob, name: command.name, state: task.State})
+	}
+}
+
+func (w *Wakes) toolCall(u Update) {
+	var call subagentCall
+	if !w.read(u, &call) {
+		return
+	}
+	if !call.Meta.JetBrains.Air.Subagent {
+		w.log.Debug("codex: a tool call that is no subagent's starts no turn", "toolCallId", call.ToolCallID)
+		return
+	}
+	input := call.RawInput
+	switch {
+	case input.AgentThreadID == "":
+		w.unread(u, "a subagent's tool call that names no agentThreadId")
+		return
+	case input.AgentPath == "":
+		w.unread(u, "a subagent's tool call that names no agentPath")
+		return
+	}
+	switch input.ActivityKind {
+	case "started":
+		if _, known := w.children[input.AgentThreadID]; known {
+			w.log.Debug("codex: a subagent this process has seen started again", "agentThreadId", input.AgentThreadID, "agentPath", input.AgentPath)
+			return
+		}
+		w.children[input.AgentThreadID] = &liveChild{path: input.AgentPath}
+	case "interacted":
+		w.log.Debug("codex: a subagent's activity that is no start and no end", "agentThreadId", input.AgentThreadID, "activityKind", input.ActivityKind)
+	case "completed", "interrupted":
+		w.childEnded(input.AgentThreadID, input.AgentPath, input.ActivityKind)
+	default:
+		w.unread(u, "the activityKind "+input.ActivityKind+" is none Codex sends")
+	}
+}
+
+func (w *Wakes) childEnded(thread, path, activity string) {
+	child, armed := w.children[thread]
+	switch {
+	case !armed:
+		w.log.Debug("codex: a subagent this process did not see start has ended",
+			"agentThreadId", thread, "agentPath", path, "activityKind", activity)
+	case child.ended:
+		w.log.Debug("codex: a subagent that has ended has ended again",
+			"agentThreadId", thread, "agentPath", path, "activityKind", activity)
+	default:
+		child.ended = true
+		w.ended = append(w.ended, endedItem{id: child.path, kind: runningSubagent, name: child.path, state: activity})
+	}
+}
+
+func (w *Wakes) read(u Update, into any) bool {
+	var params struct {
+		Update json.RawMessage `json:"update"`
+	}
+	if err := json.Unmarshal(u.Raw, &params); err != nil {
+		w.unread(u, err.Error())
+		return false
+	}
+	if err := json.Unmarshal(params.Update, into); err != nil {
+		w.unread(u, err.Error())
+		return false
+	}
+	return true
+}
+
+func (w *Wakes) unread(u Update, reason string) {
+	w.log.Warn("codex: an update this profile reads could not be read, so it starts no turn",
+		"sessionUpdate", u.Kind, "reason", reason)
+}
+
+func wakeText(ended []endedItem) string {
+	var text strings.Builder
+	text.WriteString("Work you started has ended while you were idle:")
+	children, commands := false, false
+	for _, item := range ended {
+		switch item.kind {
+		case runningSubagent:
+			children = true
+			fmt.Fprintf(&text, "\n- the subagent %s ended: %s", item.name, item.state)
+		case runningAsyncJob:
+			commands = true
+			fmt.Fprintf(&text, "\n- the command %q ended: %s", item.name, item.state)
+		}
+	}
+	if children {
+		text.WriteString("\nA subagent's answer reaches you with the result of your first tool call in this turn. If you have no other call to make, call wait_agent.")
+	}
+	if commands {
+		text.WriteString("\nTo read a command's output, call write_stdin with empty chars on the session that ran it.")
+	}
+	return text.String()
+}

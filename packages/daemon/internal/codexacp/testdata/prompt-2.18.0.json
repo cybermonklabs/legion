@@ -1,0 +1,36 @@
+{
+  "stopReason": "end_turn",
+  "usage": {
+    "totalTokens": 214,
+    "inputTokens": 120,
+    "cachedReadTokens": 80,
+    "cachedWriteTokens": 0,
+    "outputTokens": 14,
+    "thoughtTokens": 4
+  },
+  "_meta": {
+    "quota": {
+      "token_count": {
+        "totalTokens": 214,
+        "inputTokens": 120,
+        "cachedInputTokens": 80,
+        "cacheWriteInputTokens": 0,
+        "outputTokens": 14,
+        "reasoningOutputTokens": 4
+      },
+      "model_usage": [
+        {
+          "model": "gpt-5.5",
+          "token_count": {
+            "totalTokens": 214,
+            "inputTokens": 120,
+            "cachedInputTokens": 80,
+            "cacheWriteInputTokens": 0,
+            "outputTokens": 14,
+            "reasoningOutputTokens": 4
+          }
+        }
+      ]
+    }
+  }
+}

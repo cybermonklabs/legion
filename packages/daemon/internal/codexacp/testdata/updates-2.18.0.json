@@ -1,0 +1,22 @@
+{
+  "adapter": "2.18.0",
+  "codex": "0.171.0",
+  "updates": {
+    "command-spawned": {
+      "kind": "async_task_spawned",
+      "params": {"sessionId":"01a2b655-5f24-7c41-ae5b-fc86e8eed3c4","update":{"sessionUpdate":"async_task_spawned","asyncTaskId":"call_bg_6","name":"sleep 6; echo finished-6","taskType":"shell","showInTranscript":false,"canStop":true,"toolCallId":"call_bg_6"}}
+    },
+    "command-completed": {
+      "kind": "async_task_state_update",
+      "params": {"sessionId":"01a2b655-5f24-7c41-ae5b-fc86e8eed3c4","update":{"sessionUpdate":"async_task_state_update","asyncTaskId":"call_bg_6","state":"completed","toolCallId":"call_bg_6"}}
+    },
+    "subagent-started": {
+      "kind": "tool_call",
+      "params": {"sessionId":"01a2b656-1921-7d43-b4df-9e50b20eec8f","update":{"sessionUpdate":"tool_call","toolCallId":"call_spawn_1","kind":"other","title":"Start subagent child_1","status":"in_progress","rawInput":{"agentThreadId":"01a2b656-1c8e-7b50-a7f3-8bb65d3dc8cd","agentPath":"/root/child_1","activityKind":"started"},"_meta":{"jetbrains":{"air":{"version":1,"subagent":true}}}}}
+    },
+    "subagent-completed": {
+      "kind": "tool_call",
+      "params": {"sessionId":"01a2b656-1921-7d43-b4df-9e50b20eec8f","update":{"sessionUpdate":"tool_call","toolCallId":"subagent-completed-01a2b656-1cfc-7dc2-88ac-a36aa44fb038","kind":"other","title":"Complete subagent child_1","status":"in_progress","rawInput":{"agentThreadId":"01a2b656-1c8e-7b50-a7f3-8bb65d3dc8cd","agentPath":"/root/child_1","activityKind":"completed"},"_meta":{"jetbrains":{"air":{"version":1,"subagent":true}}}}}
+    }
+  }
+}
