@@ -130,7 +130,7 @@ var ItemRowWriters = map[string]map[string]string{
 	},
 	"internal/dispatch/asks/settle.go": {
 		"Queue": "the ask's owner lock, which every caller holds before it plans the change " +
-			"(asks.PlanSettle, docs.Ledger.PlanSettle): the answer route (transitionAskTx, " +
+			"(asks.PlanSettle, asks.Unsent.PlanSettle): the answer route (transitionAskTx, " +
 			"requireOpenOwner), an ask's resolution (docs.WriteAskResolution), the reopen's restore " +
 			"(docs.WriteRestoredAsks, under api's lockIssue), the approval carry and " +
 			"settlement's restore of a retracted ask (lockArtifactOwner), and the seed's delivery " +

@@ -166,7 +166,7 @@ func (st *settlement) commitVersion(ctx context.Context) (settleStep, settleOutc
 			return settleDone, st.abandon(err)
 		}
 	}
-	if err := ledger.runQueue(ctx, nil); err != nil {
+	if err := ledger.Send(ctx); err != nil {
 		return settleDone, st.abandon(err)
 	}
 	st.published = ledger.events

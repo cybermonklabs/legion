@@ -100,7 +100,7 @@ func answerTransition(actor model.Actor, selected []string, text *string, option
 			}
 			change := asks.Answered(answer)
 			change.Who, change.At, change.Held = actor, answer.At, held
-			settled, err := ledger.PlanSettle(ctx, ask.ID, change)
+			settled, err := ledger.Asks.PlanSettle(ctx, ask.ID, change)
 			if err != nil {
 				return model.Ask{}, err
 			}
@@ -614,7 +614,7 @@ func readTransitionAsk(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, id s
 		return err
 	})
 	events.QueueOpenedEventIDs(ctx, b, []string{canonical}, opened)
-	if err := ledger.QueueAskReads(b, canonical); err != nil {
+	if err := ledger.Asks.QueueReads(b, canonical); err != nil {
 		return model.Ask{}, nil, "", false, err
 	}
 	if err := tx.SendBatch(ctx, b).Close(); err != nil {

@@ -73,7 +73,7 @@ func TestSettlementBetweenCommitAndPublishWaitsForTheWrite(t *testing.T) {
 		t.Fatalf("snapshot joined edit: %v", err)
 	}
 	editLiveTree(t, service, artifactID, appendBlocks(t, "typed"))
-	if err := ledger.commit(ctx); err != nil {
+	if err := ledger.Writes.Commit(ctx); err != nil {
 		t.Fatalf("commit edit transaction: %v", err)
 	}
 	close(resume)
@@ -106,8 +106,11 @@ func TestFailedLiveWritesReloadTheDurableDocument(t *testing.T) {
 	if _, err := service.ApplyOps(joined, artifactID, []model.EditOp{{Op: "replace", Find: "before", With: "after"}}, model.Actor{Kind: "user", ID: "alice"}, nil); err != nil {
 		t.Fatalf("apply joined edit: %v", err)
 	}
-	if err := ledger.runQueue(ctx, ledger.recordSettlementCredit); err != nil {
+	if err := ledger.Send(ctx); err != nil {
 		t.Fatalf("run the edit's write phase: %v", err)
+	}
+	if err := ledger.recordSettlementCredit(ctx); err != nil {
+		t.Fatalf("record the edit's settlement credit: %v", err)
 	}
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatalf("commit edit transaction: %v", err)
@@ -184,7 +187,7 @@ func TestAJoinedWritesVersionNamesItsWriterNotAConnectedBrowser(t *testing.T) {
 	if err != nil {
 		t.Fatalf("snapshot joined edit: %v", err)
 	}
-	if err := ledger.commit(ctx); err != nil {
+	if err := ledger.Writes.Commit(ctx); err != nil {
 		t.Fatalf("commit edit transaction: %v", err)
 	}
 	ledger.publish()
