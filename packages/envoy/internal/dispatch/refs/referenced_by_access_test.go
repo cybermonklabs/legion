@@ -420,7 +420,7 @@ func TestReferencedByScopeStopsAtAuthorReservedIntermediateAsk(t *testing.T) {
 	direct, _ := seed.document("", "direct-comment-scope-md", seed.at(1))
 	type fieldCase struct {
 		name, kind, id, parentID string
-		direct                   bool
+		direct, unanchored       bool
 	}
 	var cases []fieldCase
 	minute := 100
@@ -444,6 +444,11 @@ func TestReferencedByScopeStopsAtAuthorReservedIntermediateAsk(t *testing.T) {
 		minute--
 		cases = append(cases, fieldCase{name: askIssue + "/direct comment scope", kind: "comment", id: directComment, direct: true})
 	}
+	unanchored := insertScopeAsk(t, seed.tx, "ACME-2", "", nil)
+	reserveForAuthor(t, seed.tx, "ask", unanchored)
+	unanchoredComment := insertScopeComment(t, seed.tx, scopeComment{issueKey: "ACME-2", askID: unanchored})
+	seed.mention("comment", unanchoredComment, "ACME-1", seed.at(minute))
+	cases = append(cases, fieldCase{name: "ACME-2/comment on an unanchored ask", kind: "comment", id: unanchoredComment, unanchored: true})
 	seed.commit()
 	requireScopes := func(t *testing.T, bob string) {
 		for _, who := range []model.Actor{privateAuthor, privateReader} {
@@ -461,6 +466,9 @@ func TestReferencedByScopeStopsAtAuthorReservedIntermediateAsk(t *testing.T) {
 				want := bob
 				if who == privateAuthor {
 					want = document
+					if test.unanchored {
+						want = spec
+					}
 				}
 				if test.direct {
 					want = direct
@@ -495,6 +503,9 @@ func TestReferencedByScopeStopsAtAuthorReservedIntermediateAsk(t *testing.T) {
 						want := bob
 						if reader.who == privateAuthor {
 							want = document
+							if test.unanchored {
+								want = spec
+							}
 						}
 						if test.direct {
 							want = direct
@@ -519,6 +530,18 @@ func TestReferencedByScopeStopsAtAuthorReservedIntermediateAsk(t *testing.T) {
 		}
 	}
 	requireScopes(t, spec)
+	for _, test := range cases {
+		if test.kind != "comment" || test.direct || test.unanchored {
+			continue
+		}
+		var bound bool
+		if err := database.Pool.QueryRow(ctx, `select `+CommentScopesReaderBound(`$1::uuid`, `null::text`), test.id).Scan(&bound); err != nil {
+			t.Fatalf("read whether the scope of %s is reader-bound: %v", test.name, err)
+		}
+		if !bound {
+			t.Errorf("%s resolves to %s for alice and to ACME-2's spec for bob, yet is not reader-bound", test.name, document)
+		}
+	}
 	reserve, err := database.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatalf("begin reserving ACME-2's spec: %v", err)
