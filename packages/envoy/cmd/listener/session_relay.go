@@ -2460,11 +2460,7 @@ func (m *sessionRelays) acknowledgeWithheld(sessionID, streamID string, msg bus.
 		return false
 	}
 	m.endRefusal(sessionID, streamID, msg.StreamSeq, relayRefusalEndEdgeWithheld)
-	level := slog.LevelInfo
-	if reason == withheldAnotherSessionForm {
-		level = slog.LevelDebug
-	}
-	m.logger.LogEvent(level, who+" withheld a frame from a session",
+	m.logger.Info(who+" withheld a frame from a session",
 		slog.String("session_id", sessionID), slog.String("subject", msg.Subject), slog.String("reason", reason))
 	return true
 }

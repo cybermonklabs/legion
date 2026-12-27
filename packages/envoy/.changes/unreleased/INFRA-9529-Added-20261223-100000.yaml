@@ -12,7 +12,7 @@ body: |-
   record's last pass, which read every form. A person's direct message of no project whose form's
   copy is handed over reaches the successor under the private-project and edge rules too, by the
   session that the copy's origin names. The relay withholds another session's form
-  (`another_session_form`), with a DEBUG line, and shows the session its own copy under its agent
+  (`another_session_form`), with an INFO line, and shows the session its own copy under its agent
   subject. A copy the listener makes of a form's message names that form in `Envoy-Origin-Subject`,
   unless only that header takes the copy past the server's max payload. No route takes the header
   from a caller. A message on the broker's lane or the notice lane reaches a session only under its
