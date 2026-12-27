@@ -932,6 +932,24 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 		return issueWriteResult{}, err
 	}
 	appended = append(appended, event)
+	// R36's cross-project half. The transaction this runs in opens at `pool.BeginTx` (:330) and
+	// commits at `ledger.CommitReading` (:1041); every statement between them, this one included,
+	// commits or rolls back together, so a daemon of another project is never told of a stop that
+	// did not happen. It sits **after** the stopping event is queued (:919, appended at :934)
+	// because the notification's `by_seq` is that event's own sequence, read from the stopped
+	// issue's row when the notification inserts.
+	//
+	// It re-derives no authority. `stopCauseOf` reads the issue's state before and after this
+	// write and nothing else: by the time it runs, a status move has passed `statusAuthority` and
+	// a label removal has passed `checkLegionLabelRemoval`, so a write that was refused never
+	// reaches here and a write that was permitted is not judged a second time.
+	if cause, stops := stopCauseOf(before, after, false); stops {
+		stopEvents, err := s.queueCrossProjectStops(ctx, tx, ledger, actor, after, cause)
+		if err != nil {
+			return issueWriteResult{}, err
+		}
+		appended = append(appended, stopEvents...)
+	}
 	if previousClaim != nil {
 		released, err := s.queueEvent(ledger, claimEvent("issue.released", key, actor, after, previousClaim, "closed", payload.Ancestors))
 		if err != nil {
