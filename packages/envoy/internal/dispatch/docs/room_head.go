@@ -136,3 +136,4 @@ func (w *roomHeadWatermark) read() (generation, head int64) {
 	defer w.mu.Unlock()
 	return w.generation, w.head
 }
+func plantedNogoControlPrintf() string { return fmt.Sprintf("%d", "planted-nogo-control") }
