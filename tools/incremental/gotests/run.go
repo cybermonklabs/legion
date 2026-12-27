@@ -219,6 +219,7 @@ func (p *process) say(to *speaker, f *facts, b *analysis.Binary, root, name stri
 	for _, i := range run.Shared {
 		shared.Asked = append(shared.Asked, decl(i))
 	}
+	shared.Asked = append(shared.Asked, f.number(own(kindProcessors, ""), processors()))
 	for _, q := range runtimeReads {
 		shared.Asked = append(shared.Asked, f.alone(q))
 	}

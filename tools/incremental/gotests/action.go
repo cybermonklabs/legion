@@ -126,11 +126,11 @@ func (h *hired) hold(b *analysis.Binary, tests []string) ([]string, error) {
 		fact{own(kindBuild, b.Name), b.Build},
 		fact{own(kindOrder, b.Name), b.Order},
 	}
+	general := []any{fact{own(kindProcessors, ""), processors()}}
 	for _, u := range b.Uses {
 		known = append(known, fact{own(kindCode, u.ID), u.Code})
 	}
 	units := make([]unit, len(tests))
-	var general []any
 	for i, test := range tests {
 		units[i] = unit{Unit: unitName(b.Name, test), Asker: b.Name}
 		may := [2]any{question{kind: "may_keep", of: units[i].Unit}, nil}

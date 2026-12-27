@@ -7,13 +7,14 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 
 	"github.com/sjawhar/legion/tools/testkeys/analysis"
 )
 
-// The plug-in's own questions. Each but the last three names a test binary (analysis.Options.Name), which is
+// The plug-in's own questions. Each but the last four names a test binary (analysis.Options.Name), which is
 // also the asker of all its tests, and rests on the first.
 //
 //	binary   the analysis of the test binary; it rests on every file that the analysis read, and on every
@@ -23,14 +24,20 @@ import (
 //	code     what one declaration is to a test that executed it (keys.Use); it names the declaration
 //	packages the test binaries of the packages that the plug-in was given; it names their patterns
 //	names    the names of the repository's files, which an include of C or assembly code could find
+//	processors how many processors Go code uses here
 const (
-	kindBinary   = "binary"
-	kindBuild    = "build"
-	kindOrder    = "order"
-	kindCode     = "code"
-	kindPackages = "packages"
-	kindNames    = "names"
+	kindBinary     = "binary"
+	kindBuild      = "build"
+	kindOrder      = "order"
+	kindCode       = "code"
+	kindPackages   = "packages"
+	kindNames      = "names"
+	kindProcessors = "processors"
 )
+
+// processors is what the Go runtime makes of the machine, its cgroup and GOMAXPROCS. It reads the cgroup's
+// files with no word to the test logger, and they differ from one container to the next where this does not.
+func processors() string { return fmt.Sprint(runtime.GOMAXPROCS(0), " of ", runtime.NumCPU()) }
 
 // summary is what the plug-in wants back of the analysis of a binary: enough to list its tests, and to
 // say whether one may be kept, with no new analysis.
@@ -98,6 +105,8 @@ func (a *answering) one(q question) (any, error) {
 	case kindPackages:
 		paths, err := a.packages(a.patterns)
 		return full{Value: paths}, err
+	case kindProcessors:
+		return processors(), nil
 	case kindNames:
 		names, err := analysis.RepositoryNames(a.ctx, a.root)
 		if err != nil {
