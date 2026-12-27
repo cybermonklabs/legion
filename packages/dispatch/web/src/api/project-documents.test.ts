@@ -32,7 +32,9 @@ function answerReads(answer: (after: string | undefined) => Promise<unknown> | u
 }
 
 function listQuery(queryClient: QueryClient): Query {
-  const query = queryClient.getQueryCache().find({ exact: true, queryKey: projectDocumentsKey("CORE") });
+  const query = queryClient
+    .getQueryCache()
+    .find({ exact: true, queryKey: projectDocumentsKey("CORE") });
   if (query === undefined) throw new Error("the list is in the cache");
   return query;
 }

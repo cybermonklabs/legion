@@ -118,7 +118,10 @@ function readsOf(queryClient: QueryClient, hash: string): ListReads {
 function lastLanded(reads: ListReads, query: Query): number {
   const { out } = reads;
   const { dataUpdateCount, fetchStatus, status } = query.state;
-  return out !== undefined && fetchStatus === "idle" && status === "success" && dataUpdateCount > out.from
+  return out !== undefined &&
+    fetchStatus === "idle" &&
+    status === "success" &&
+    dataUpdateCount > out.from
     ? out.read
     : reads.landed;
 }

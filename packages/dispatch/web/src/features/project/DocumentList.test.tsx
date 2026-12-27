@@ -1,7 +1,7 @@
 import { beforeAll, expect, jest, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: this file keeps fireEvent for the form's own submit
-import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter, useLocation } from "react-router-dom";
 import { realClock, tick } from "../../__tests__/fake-clock";
@@ -100,8 +100,15 @@ function pageOf(artifacts: readonly Artifact[], query: PageQuery) {
       ? -1
       : matching.findIndex((artifact) => `${artifact.created_at},${artifact.id}` === query.after);
   const from = after + 1;
+  const page = matching.slice(from, from + limit);
+  const last = page.at(-1);
   return {
-    items: matching.slice(from, from + limit).map(asRow),
+    // The server names the next page's place only when a row follows this page.
+    after:
+      last !== undefined && from + limit < matching.length
+        ? `${last.created_at},${last.id}`
+        : undefined,
+    items: page.map(asRow),
     limit,
     offset: from,
     total: matching.length,
@@ -769,16 +776,19 @@ async function tellByUpload(queryClient: QueryClient, write: DocumentWrite): Pro
 
 // The page's visibility, which the scheduler reads through TanStack's focus manager. This file's
 // own `document` builds a fixture, so the page's document is reached through `window`.
-function setTabHidden(hidden: boolean): void {
-  if (hidden) {
-    Object.defineProperty(window.document, "visibilityState", {
-      configurable: true,
-      value: "hidden",
-    });
-  } else {
-    Reflect.deleteProperty(window.document, "visibilityState");
-  }
-  window.document.dispatchEvent(new Event("visibilitychange", { bubbles: true }));
+async function setTabHidden(hidden: boolean): Promise<void> {
+  await act(async () => {
+    if (hidden) {
+      Object.defineProperty(window.document, "visibilityState", {
+        configurable: true,
+        value: "hidden",
+      });
+    } else {
+      Reflect.deleteProperty(window.document, "visibilityState");
+    }
+    window.document.dispatchEvent(new Event("visibilitychange", { bubbles: true }));
+    await afterFrameAndTasks();
+  });
 }
 
 function uploaded(id = "uploaded", name = "Uploaded"): Artifact {
@@ -803,15 +813,24 @@ for (const kind of ["a new document", "a later version"] as const) {
         const event =
           kind === "a new document" ? createdEventOf(id, version) : versionEventOf(id, version);
         const write = { artifact: id, version };
-        await (eventFirst ? tellByEvent(list.queryClient, event) : tellByUpload(list.queryClient, write));
+        await (eventFirst
+          ? tellByEvent(list.queryClient, event)
+          : tellByUpload(list.queryClient, write));
         // The first telling's read must COMPLETE before the second telling arrives.
         await readsReach(list.pageOneReads, 2);
-        await (eventFirst ? tellByUpload(list.queryClient, write) : tellByEvent(list.queryClient, event));
+        await (eventFirst
+          ? tellByUpload(list.queryClient, write)
+          : tellByEvent(list.queryClient, event));
         await pastTheInterval();
-        expect(list.pageOneReads(), `${kind}, ${order}: page one was read again for the same write`).toBe(2);
+        expect(
+          list.pageOneReads(),
+          `${kind}, ${order}: page one was read again for the same write`
+        ).toBe(2);
         if (kind === "a new document") {
           const page = heldFirstPage(list.queryClient);
-          expect(page?.total, "the read did not carry the new document").toBe(OLDER_THAN_A_PAGE + 1);
+          expect(page?.total, "the read did not carry the new document").toBe(
+            OLDER_THAN_A_PAGE + 1
+          );
           expect(
             page?.items?.some((item) => item.id === id),
             "the new document is on the last page of an oldest-first list, so page one holds it not"
@@ -935,19 +954,19 @@ test("the review's case: a hidden page reads nothing, and one read when it is sh
   try {
     await readsReach(list.pageOneReads, 1);
     await pastTheInterval();
-    setTabHidden(true);
+    await setTabHidden(true);
     live.push(uploaded());
     await tellByEvent(list.queryClient, createdEventOf("uploaded", 1));
     await tellByUpload(list.queryClient, { artifact: "uploaded", version: 1 });
     await pastTheInterval();
     expect(list.pageOneReads(), "the hidden page read the list").toBe(1);
-    setTabHidden(false);
+    await setTabHidden(false);
     await readsReach(list.pageOneReads, 2);
     await pastTheInterval();
     expect(list.pageOneReads(), "showing the page read the list more than once").toBe(2);
     expect(heldFirstPage(list.queryClient)?.total).toBe(OLDER_THAN_A_PAGE + 1);
   } finally {
-    setTabHidden(false);
+    await setTabHidden(false);
     list.stop();
   }
 });
@@ -979,7 +998,7 @@ test("the review's case: a read that failed carries nothing, so the other tellin
 
 test("the review's case: two writes that overlap each get a read, the first absent from the cache", async () => {
   const live = olderDocuments();
-  let hold: PromiseWithResolvers<void> | undefined;
+  let hold: ReturnType<typeof Promise.withResolvers<void>> | undefined;
   const list = mountList(live, async ({ query }) => {
     if (query.after === undefined && hold !== undefined) await hold.promise;
   });
@@ -988,7 +1007,10 @@ test("the review's case: two writes that overlap each get a read, the first abse
     const held = Promise.withResolvers<void>();
     hold = held;
     live.push(uploaded("first-write", "First write"));
-    refreshProjectDocuments(list.queryClient, "CORE", { artifact: "first-write", version: 1 });
+    await act(async () => {
+      refreshProjectDocuments(list.queryClient, "CORE", { artifact: "first-write", version: 1 });
+      await afterFrameAndTasks();
+    });
     await readsReach(list.pageOneReads, 2);
     // The second write lands while the first write's read is still out.
     live.push(uploaded("second-write", "Second write"));
@@ -1046,7 +1068,9 @@ test("the review's case: a list not on screen reads nothing, and reads the write
     // The upload's own answer arrives after that read: the read carried its write.
     await tellByUpload(queryClient, { artifact: "uploaded", version: 1 });
     await pastTheInterval();
-    expect(shown.pageOneReads(), "the read on showing the list did not count for the write").toBe(1);
+    expect(shown.pageOneReads(), "the read on showing the list did not count for the write").toBe(
+      1
+    );
   } finally {
     shown.stop();
   }
@@ -1091,9 +1115,10 @@ test("the review's case: an upload while page two is out waits for it, cancels n
       later.resolve();
       await afterFrameAndTasks();
     });
-    expect(heldSignal?.aborted, "the upload's refresh cancelled the page the reader asked for").toBe(
-      false
-    );
+    expect(
+      heldSignal?.aborted,
+      "the upload's refresh cancelled the page the reader asked for"
+    ).toBe(false);
     // Page two landed, then the refresh trimmed the list to page one and read it once.
     await readsReach(list.pageOneReads, 2);
     await waitFor(() => expect(heldPages(list.queryClient)).toBe(1));
