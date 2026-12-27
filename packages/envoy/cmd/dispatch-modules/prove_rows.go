@@ -135,7 +135,6 @@ func (pl *proofPlanner) namedRows() []namedRow {
 		at(2, kindBraced, "the file beside "+bracedName, braced+beside, "./internal/dispatch/zzprove/"+bracedDir+"p", nil, bracedDir, bracedFile),
 		at(2, kindBraced, "the file beside "+bracedName, braced+beside, "./internal/dispatch/zzprove/"+bracedFile+"p", order(bracedDir), bracedDir, bracedFile),
 		at(2, kindFileOnly, "events/"+fileOnlyModule+".go", events+"/"+fileOnlyModule+".go", "./dispatchwire/issues", order(fileOnlyModule), "lib", "issues"),
-		from(2, kindCipher, "asks", "zzcipher", "./internal/cipher/oauthwire", []string{cipherRule}),
 		fromRole(2, kindTestSupport, "asks", "zzsupport", storetest, []string{testSupportRule}),
 		fromRole(2, kindTestSupport, "going", "zzsupport", explaintest, []string{testSupportRule}),
 		atRole(2, kindTestSupport, "test support of asks", pl.fixture("asks", "zzsupporttest"), storetest, nil, "asks"),

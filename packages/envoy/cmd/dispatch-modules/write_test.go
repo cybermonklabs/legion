@@ -360,7 +360,7 @@ func TestNoRuleIsWrittenWithoutAFile(t *testing.T) {
 		t.Parallel()
 		lines := []string{
 			"internal/dispatch/text internal/dispatch/asks dispatch-module-order-lib INFRA-2",
-			"internal/dispatch/asks internal/cipher/oauthwire dispatch-cipher-published-only INFRA-1",
+			"internal/dispatch/asks internal/dispatch/model dispatch-module-order-asks INFRA-1",
 		}
 		root := writeRepo(t, base(map[string]string{fixtureBase: lines[0] + "\n" + lines[1] + "\n"}))
 		mustWrite(t, root)
@@ -478,6 +478,8 @@ func TestWriteKeepsOneMarkerForEachLintPattern(t *testing.T) {
 		got := outputs(t, root)
 		delete(got, fixtureLint)
 		delete(got, fixtureBase)
+		delete(got, fixtureCrossingList)
+		delete(got, fixtureKits)
 		return got
 	}
 	written, err := tables.LintPackages(root)
@@ -530,7 +532,9 @@ func TestTheCommandsRefuseBadUsageAndARunOutsidePackagesEnvoy(t *testing.T) {
 		{"no command", "", nil, 2, "no command"},
 		{"an unknown command", "", []string{"zzunknown"}, 2, `unknown command "zzunknown"`},
 		{"an argument to write", "", []string{"write", "extra"}, 2, "write takes no argument"},
-		{"an argument to check but --exact", "", []string{"check", "--fast"}, 2, "check takes no argument but --exact"},
+		{"an unknown check argument", "", []string{"check", "--fast"}, 2, "unknown check argument"},
+		{"a base without a value", "", []string{"check", "--base"}, 2, "--base requires a comparison input"},
+		{"an empty base value", "", []string{"check", "--base", ""}, 2, "--base requires a comparison input"},
 		{"an argument to patterns", "", []string{"patterns", "extra"}, 2, "patterns takes no argument"},
 		{"an argument to lint but --exact and --golangci-lint", "", []string{"lint", "extra"}, 2, "lint takes no argument but --exact and --golangci-lint <path>"},
 		{"--golangci-lint with no path", "", []string{"lint", "--golangci-lint"}, 2, "lint takes no argument but --exact and --golangci-lint <path>"},

@@ -41,8 +41,13 @@ func (e *extraction) generate(ctx context.Context) ([]gitx.Edit, error) {
 	out := map[string][]byte{}
 	var deleted []string
 
+	if trace := traceOf(ctx); trace != nil {
+		for _, g := range e.tests {
+			trace.files[g.path] = []string{e.x.tests[g.path]}
+		}
+	}
 	if len(e.moving) > 0 {
-		content, err := e.destination()
+		content, err := e.destination(ctx)
 		if err != nil {
 			return nil, err
 		}
@@ -109,7 +114,7 @@ func (e *extraction) generate(ctx context.Context) ([]gitx.Edit, error) {
 	return edits, nil
 }
 
-func (e *extraction) destination() ([]byte, error) {
+func (e *extraction) destination(ctx context.Context) ([]byte, error) {
 	specs := map[string]string{}
 	paths := map[string]string{}
 	for _, md := range e.moving {
@@ -145,6 +150,9 @@ func (e *extraction) destination() ([]byte, error) {
 			if prev, ok := paths[id.Name]; ok && prev != p {
 				e.findings = append(e.findings, g.finding("import-conflict", id.Pos(), fmt.Sprintf("%s uses %s as %s, and another moved declaration uses %s as %s", declName(g, id.Pos()), id.Name, p, id.Name, prev)))
 				return true
+			}
+			if trace := traceOf(ctx); trace != nil {
+				trace.extracted = append(trace.extracted, importOrigin{g.path, p, e.x.destFile})
 			}
 			spec := strconv.Quote(p)
 			if n := e.names[p]; !n.sure || n.name != id.Name {
@@ -533,6 +541,9 @@ func (e *extraction) rewriteImporters(ctx context.Context, out map[string][]byte
 		}
 		if content != nil {
 			out[p] = content
+			if trace := traceOf(ctx); trace != nil {
+				trace.rewritten[p] = [2]string{e.x.SourcePackage, e.x.DestPackage}
+			}
 		}
 	}
 	return nil

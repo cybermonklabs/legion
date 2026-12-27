@@ -313,7 +313,7 @@ def _first(module: Path, goos: str, goarch: str, files: list, every: list, dirs:
 
 
 def _cover(module: Path, goos: str, goarch: str, files: list, **env) -> tuple:
-    """(tag sets that cover `files`, the resolved paths compiled under them) for goos/goarch. Its
+    """(tag sets that cover `files`, the resolved paths each set compiles) for goos/goarch. Its
     listings are cached for this call alone: a later call may read files that changed since."""
     known = platforms(module)
     own = {path: sorted(n for n in constraint_names(path) if is_tag(n, known)) for path in files}
@@ -332,7 +332,7 @@ def _cover(module: Path, goos: str, goarch: str, files: list, **env) -> tuple:
         if chosen is not None:
             sets.append(chosen)
             listed.append(compiled(module, goos, goarch, chosen, dirs, cache=cache, **env))
-    return sets, set().union(*listed)
+    return sets, listed
 
 
 def _module_files(module: Path) -> list:
@@ -351,6 +351,13 @@ def tag_sets(module: Path, goos: str, goarch: str) -> list:
     return sets
 
 
+def tag_set_files(module: Path, goos: str, goarch: str, **env) -> list:
+    """(each tag set of the module for goos/goarch under `env`, the resolved paths go list compiles
+    under it), from the listings that chose the sets, so a caller that reads each set's files
+    starts no go list of its own."""
+    return list(zip(*_cover(module, goos, goarch, _module_files(module), **env)))
+
+
 def tags_flag(tags: list) -> str:
     return f"-tags={','.join(tags)}"
 
@@ -363,8 +370,8 @@ def compiled_files(module: Path, goos: str, goarch: str, dirs: list, **env) -> s
              if not path.name.startswith(("_", "."))]
     if not files:
         return set()
-    _, covered = _cover(module, goos, goarch, files, **env)
-    return covered
+    _, listed = _cover(module, goos, goarch, files, **env)
+    return set().union(*listed)
 
 
 if __name__ == "__main__":

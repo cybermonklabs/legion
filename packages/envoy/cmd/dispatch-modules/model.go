@@ -31,6 +31,8 @@ type model struct {
 	Exclusions []exclusion
 	Baseline   []baselineLine
 	Patterns   []string
+	Crossing   []baselineLine
+	Kits       []string
 }
 
 func buildModel(repo repository) (*model, error) {
@@ -65,7 +67,15 @@ func makeModel(repo repository, set *tables.Set) (*model, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &model{Rules: rules, Exclusions: g.exclusions(baseline), Baseline: baseline, Patterns: patterns}, nil
+	crossing, err := readCrossing(os.DirFS(repo.root))
+	if err != nil {
+		return nil, err
+	}
+	kits, err := readKits(os.DirFS(repo.root))
+	if err != nil {
+		return nil, err
+	}
+	return &model{Rules: rules, Exclusions: g.exclusions(baseline), Baseline: baseline, Patterns: patterns, Crossing: crossing, Kits: kits}, nil
 }
 
 type generator struct {
@@ -148,7 +158,7 @@ func (g *generator) rules() ([]rule, error) {
 			rules = append(rules, usecases...)
 		}
 	}
-	for _, fixed := range []func() (rule, bool){g.wireRule, g.cipherRule, g.testSupportRule} {
+	for _, fixed := range []func() (rule, bool){g.wireRule, g.testSupportRule} {
 		if r, ok := fixed(); ok {
 			rules = append(rules, r)
 		}
@@ -356,16 +366,6 @@ func (g *generator) wireRule() (rule, bool) {
 	root := g.importPath(tables.WireRoot)
 	return rule{Name: wireRule, ListMode: "strict", Files: append(files, "!$test"),
 		Allow: []string{gostd, root + "$", root + "/"}, Deny: []string{"net/http$", "net/http/"}}, true
-}
-
-func (g *generator) cipherRule() (rule, bool) {
-	files := g.allPositiveFiles()
-	if len(files) == 0 {
-		return rule{}, false
-	}
-	cipher, token := g.importPath(tables.EnvoyTree+"/internal/cipher"), g.importPath(tables.EnvoyTree+"/internal/ciphertoken")
-	return rule{Name: cipherRule, ListMode: "lax", Files: append(files, "!$test"),
-		Deny: []string{cipher + "$", cipher + "/", token + "$", token + "/"}}, true
 }
 
 func (g *generator) testSupportRule() (rule, bool) {

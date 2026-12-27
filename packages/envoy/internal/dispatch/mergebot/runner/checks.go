@@ -281,6 +281,7 @@ type WorkflowJob struct {
 type WorkflowStep struct {
 	Label           string
 	ContinueOnError bool
+	unnamed         bool
 	nativeLabel     string
 }
 
@@ -359,7 +360,11 @@ func ParseWorkflow(data []byte) (Workflow, error) {
 				return Workflow{}, fmt.Errorf("job %s has two steps labelled %q; give one a name", key, label)
 			}
 			seen[label] = true
-			step := WorkflowStep{Label: label, ContinueOnError: continuesOnGroupRoute(s.ContinueOnError)}
+			step := WorkflowStep{
+				Label:           label,
+				ContinueOnError: continuesOnGroupRoute(s.ContinueOnError),
+				unnamed:         s.Name == "" && (s.Uses != "" || s.Run != ""),
+			}
 			if s.Wait != "" && s.Name == "" && s.Uses == "" {
 				// GitHub's job API calls an unnamed wait "Wait", without the awaited step's ID.
 				step.nativeLabel = "Wait"

@@ -77,6 +77,17 @@ func renameTree(ctx context.Context, r *gitx.Repo, tree string, m manifest.Manif
 			}
 		}
 	}
+	if trace := traceOf(ctx); trace != nil {
+		trace.pairs = pairs
+		for from, to := range moved {
+			trace.files[from] = []string{to}
+			if strings.HasSuffix(from, ".go") && slices.ContainsFunc(pairs, func(p renamePair) bool {
+				return !p.file && manifest.Under(from, p.source)
+			}) {
+				trace.packages = append(trace.packages, PackageChange{path.Dir(from), path.Dir(to)})
+			}
+		}
+	}
 	var scope *symbolScope
 	if m.SymbolsScope == manifest.ScopeModule {
 		if scope, err = newSymbolScope(ctx, r, m, entries, byPath); err != nil {

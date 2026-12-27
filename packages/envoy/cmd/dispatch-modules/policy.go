@@ -96,9 +96,6 @@ func (p *policy) Refusals(file, imp string) ([]string, error) {
 	if p.inWireRule(file) && !p.wireAllows(imp) {
 		refused = append(refused, wireRule)
 	}
-	if own && cipherPackage(target) {
-		refused = append(refused, cipherRule)
-	}
 	if own && p.importable[target] && tables.IsTestSupport(target) && !tables.IsTestSupport(dir) {
 		refused = append(refused, testSupportRule)
 	}
@@ -146,7 +143,6 @@ func (p *policy) Rules() []string {
 		names = append(names, wireRule)
 	}
 	if code {
-		names = append(names, cipherRule)
 		if support {
 			names = append(names, testSupportRule)
 		}
@@ -297,6 +293,27 @@ func pgx(imp string) bool { return strings.HasPrefix(imp, "github.com/jackc/pgx/
 
 func netHTTP(imp string) bool { return imp == "net/http" || strings.HasPrefix(imp, "net/http/") }
 
+var cipherInternalRoots = []string{
+	"internal/cipher", "internal/cipherclient", "internal/ciphertoken",
+	"internal/holdrecord", "internal/dpopproof", "internal/oauthrefusal", "internal/ratelimit",
+}
+
 func cipherPackage(dir string) bool {
-	return under(dir, tables.EnvoyTree+"/internal/cipher") || under(dir, tables.EnvoyTree+"/internal/ciphertoken")
+	relative, ok := strings.CutPrefix(dir, tables.EnvoyTree+"/")
+	return ok && slices.ContainsFunc(cipherInternalRoots, func(root string) bool {
+		return under(relative, root)
+	})
+}
+
+var envoyInternalRoots = []string{
+	"internal/bus", "internal/kvwatch", "internal/kvchunk", "internal/session", "internal/store",
+	"internal/legionagents", "internal/cistore", "internal/webhook", "internal/mcpbridge", "internal/dedupe",
+	"internal/roles", "internal/ghrename", "internal/routing", "internal/verify", "internal/config",
+}
+
+func envoyPackage(dir string) bool {
+	relative, ok := strings.CutPrefix(dir, tables.EnvoyTree+"/")
+	return ok && slices.ContainsFunc(envoyInternalRoots, func(root string) bool {
+		return under(relative, root)
+	})
 }

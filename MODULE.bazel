@@ -450,6 +450,15 @@ change_base(
 )
 
 change_base(
+    name = "dispatch_crossing_base",
+    names = ["manifest.json"],
+    paths = [
+        "packages/envoy/cmd/dispatch-modules/crossing.txt",
+        "packages/envoy/cmd/dispatch-modules/shared-kits.txt",
+    ],
+)
+
+change_base(
     name = "dispatch_migrations_base",
     paths = ["packages/envoy/internal/dispatch/store/migrations/"],
 )
@@ -522,6 +531,17 @@ testsleep_base(name = "testsleep_base")
 moves_since_base = use_repo_rule("//packages/envoy/internal/lint/testsleep:moves.bzl", "moves_since_base")
 
 moves_since_base(name = "moves_since_base")
+
+crossing_inputs = use_repo_rule("//tools/moves/crossing:inputs.bzl", "crossing_inputs")
+
+crossing_inputs(
+    name = "crossing_inputs",
+    lists = [
+        "packages/envoy/cmd/dispatch-modules/crossing.txt",
+        "packages/envoy/cmd/dispatch-modules/shared-kits.txt",
+    ],
+    scan_root = "packages/envoy",
+)
 
 registry_inputs = use_repo_rule("//tools/moves/registry:inputs.bzl", "registry_inputs")
 

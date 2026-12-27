@@ -24,24 +24,71 @@ var remedy = "run `go run ./cmd/dispatch-modules write` from packages/envoy and 
 const oldListFile = tables.PackageDir + "/lint-packages.txt"
 
 func runCheck(dir string, args []string, stdout io.Writer) error {
-	exact := false
-	switch {
-	case len(args) == 1 && args[0] == "--exact":
-		exact = true
-	case len(args) > 0:
-		return fmt.Errorf("%w: check takes no argument but --exact, and got %q", errUsage, args)
+	options := checkOptions{}
+	for len(args) > 0 {
+		switch args[0] {
+		case "--exact":
+			options.exact = true
+			args = args[1:]
+		case "--crossing":
+			options.mode = checkCrossing
+			args = args[1:]
+		case "--base":
+			if len(args) < 2 || strings.TrimSpace(args[1]) == "" || strings.HasPrefix(args[1], "-") {
+				return fmt.Errorf("%w: %s requires a comparison input", errUsage, args[0])
+			}
+			options.base = args[1]
+			args = args[2:]
+		default:
+			return fmt.Errorf("%w: unknown check argument %q", errUsage, args[0])
+		}
 	}
 	repo, err := findRepository(dir)
 	if err != nil {
 		return err
 	}
-	_, err = checkRepository(repo, exact, stdout)
+	_, err = checkWithOptions(repo, options, stdout)
 	return err
 }
 
+type checkMode uint8
+
+const (
+	checkAll checkMode = iota
+	checkModule
+	checkCrossing
+)
+
+type checkOptions struct {
+	mode    checkMode
+	exact   bool
+	base    string
+	baseObj *crossingBase
+}
+
 func checkRepository(repo repository, exact bool, stdout io.Writer) (*lintInput, error) {
+	return checkWithOptions(repo, checkOptions{mode: checkModule, exact: exact}, stdout)
+}
+
+func checkWithOptions(repo repository, options checkOptions, stdout io.Writer) (*lintInput, error) {
 	c := &checker{repo: repo, fsys: os.DirFS(repo.root)}
-	input := c.run(exact)
+	var input *lintInput
+	if options.mode != checkCrossing {
+		input = c.run(options.exact)
+	}
+	if options.mode != checkModule {
+		base, err := c.loadCrossingBase(options)
+		if err != nil {
+			c.fail("%v", err)
+		} else {
+			c.crossings(options.exact && options.mode == checkCrossing, base)
+			if base == nil {
+				fmt.Fprintln(stdout, "crossing comparison UNKNOWN: no comparison base; only head inputs checked")
+			} else {
+				fmt.Fprintf(stdout, "crossing comparison: %s\n", base.name)
+			}
+		}
+	}
 	for _, warning := range c.warnings {
 		fmt.Fprintln(stdout, "warning: "+warning)
 	}
@@ -273,8 +320,12 @@ func (c *checker) bytes(m *model) {
 		return
 	}
 	for _, out := range outputs {
+		if out.name == baselineFile || out.name == crossingListFile || out.name == kitsFile {
+			c.differs = c.checkSortedBytes(out) || c.differs
+			continue
+		}
 		committed, err := os.ReadFile(filepath.Join(c.repo.envoy, filepath.FromSlash(out.name)))
-		if errors.Is(err, os.ErrNotExist) && out.name != baselineFile {
+		if errors.Is(err, os.ErrNotExist) {
 			c.differs = true
 			c.fail("%s, the marker of %s that write writes, is absent", out.name, bytes.TrimSpace(out.data))
 			continue
@@ -287,11 +338,7 @@ func (c *checker) bytes(m *model) {
 			continue
 		}
 		c.differs = true
-		if out.name == baselineFile {
-			c.fail("%s differs from its lines sorted, as write writes it", baselineFile)
-		} else {
-			c.fail("%s differs from the marker that write writes, which holds %s", out.name, bytes.TrimSpace(out.data))
-		}
+		c.fail("%s differs from the marker that write writes, which holds %s", out.name, bytes.TrimSpace(out.data))
 	}
 	stale, err := staleMarkers(c.repo, outputs)
 	if err != nil {
@@ -302,6 +349,19 @@ func (c *checker) bytes(m *model) {
 		c.differs = true
 		c.fail("%s is a marker that write does not write", name)
 	}
+}
+
+func (c *checker) checkSortedBytes(out output) bool {
+	data, err := fs.ReadFile(c.fsys, tables.EnvoyTree+"/"+out.name)
+	if err != nil {
+		c.fail("%v", err)
+		return false
+	}
+	if !bytes.Equal(data, out.data) {
+		c.fail("%s differs from its lines sorted, as write writes it", out.name)
+		return true
+	}
+	return false
 }
 
 func sourceFiles(set *tables.Set, fsys fs.FS, roots []string) ([]string, error) {

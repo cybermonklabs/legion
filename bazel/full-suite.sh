@@ -52,6 +52,7 @@ full_suite() {
     "${resource_args[@]}" \
     "--repo_env=LEGION_BASE_SHA=$base" --repo_env=LEGION_BASE_KIND=merged-range \
     "--repo_env=LEGION_BASE_SNAPSHOTS=$snapshots" \
+    "--repo_env=REGISTRY_HEAD_SHA=$head" \
     "--build_metadata=COMMIT_SHA=$head" --build_metadata=REPO_URL=https://github.com/cybermonklabs/legion \
     "--build_event_json_file=$out/bep.json" --experimental_remote_cache_eviction_retries=0 \
     "$@" 2>&1 | tee "$out/bazel.log" || status=$?

@@ -16,10 +16,12 @@ import (
 )
 
 const (
-	dispatchDir = tables.EnvoyTree + "/internal/dispatch"
-	fixtureLint = tables.EnvoyTree + "/" + lintTemplateFile
-	fixtureBase = tables.EnvoyTree + "/" + baselineFile
-	fixtureMod  = "example.com/fixture"
+	dispatchDir         = tables.EnvoyTree + "/internal/dispatch"
+	fixtureLint         = tables.EnvoyTree + "/" + lintTemplateFile
+	fixtureBase         = tables.EnvoyTree + "/" + baselineFile
+	fixtureMod          = "example.com/fixture"
+	fixtureCrossingList = tables.EnvoyTree + "/" + crossingListFile
+	fixtureKits         = tables.EnvoyTree + "/" + kitsFile
 )
 
 var fixtureMarkers = tables.EnvoyTree + "/" + lintPackagesDir
@@ -60,6 +62,8 @@ func fixture(files map[string]string) map[string]string {
 		tables.EnvoyTree + "/go.mod":                   "module " + fixtureMod + "\n\ngo 1.26\n",
 		fixtureLint:                                    handLintFile,
 		fixtureBase:                                    "",
+		fixtureCrossingList:                            "",
+		fixtureKits:                                    "",
 	}
 	for name, data := range files {
 		repo[name] = data
@@ -169,7 +173,7 @@ func readConfig(t *testing.T, root string) (map[string]rule, []exclusion) {
 
 func outputs(t *testing.T, root string) map[string]string {
 	t.Helper()
-	names := []string{fixtureLint, fixtureBase}
+	names := []string{fixtureLint, fixtureBase, fixtureCrossingList, fixtureKits}
 	entries, err := os.ReadDir(filepath.Join(root, filepath.FromSlash(fixtureMarkers)))
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		t.Fatal(err)

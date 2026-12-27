@@ -99,6 +99,13 @@ func CommandEnv(ctx context.Context) []string {
 	return settings
 }
 
+type withoutLazyFetchKey struct{}
+
+// WithoutLazyFetch prevents Git commands in this context from fetching missing objects.
+func WithoutLazyFetch(ctx context.Context) context.Context {
+	return context.WithValue(ctx, withoutLazyFetchKey{}, true)
+}
+
 func environment(ctx context.Context, extra []string) []string {
 	inherited := append(os.Environ(), CommandEnv(ctx)...)
 	env := make([]string, 0, len(inherited)+len(extra)+5)
@@ -110,6 +117,9 @@ func environment(ctx context.Context, extra []string) []string {
 		env = append(env, kv)
 	}
 	env = append(env, "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL="+os.DevNull, "GIT_ATTR_NOSYSTEM=1", "GIT_NO_REPLACE_OBJECTS=1", "LC_ALL=C")
+	if disabled, _ := ctx.Value(withoutLazyFetchKey{}).(bool); disabled {
+		env = append(env, "GIT_NO_LAZY_FETCH=1")
+	}
 	return append(env, extra...)
 }
 

@@ -1,0 +1,5 @@
+kind: Fixed
+body: |-
+  Include test and nested-module Go sources in the module-order check's declared
+  checkout. Keep merge-runner evidence aligned with named setup steps and unnamed
+  waits, and compare complete check-run snapshots at staging conclusion.

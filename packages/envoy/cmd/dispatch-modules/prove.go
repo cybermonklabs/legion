@@ -25,7 +25,6 @@ const (
 	kindBraced       = "braced file claim"
 	kindFileOnly     = "module of one claimed file"
 	kindBaseline     = "baseline"
-	kindCipher       = "cipher"
 	kindTestSupport  = "test support"
 	kindUsecase      = "use case"
 	kindContract     = "contract"

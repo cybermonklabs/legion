@@ -5,7 +5,9 @@ go_library(
     srcs = [
         "baseline.go",
         "check.go",
+        "crossing.go",
         "depguard.go",
+        "kits.go",
         "lint.go",
         "lintfile.go",
         "main.go",
@@ -17,11 +19,14 @@ go_library(
         "prove_plan.go",
         "prove_rows.go",
         "prove_tree.go",
+        "provenance.go",
+        "shrink.go",
         "write.go",
     ],
     importpath = "github.com/sjawhar/envoy/cmd/dispatch-modules",
     visibility = ["//visibility:private"],
     deps = [
+        "//packages/envoy/crossingscan",
         "//packages/envoy/internal/dispatch/tables",
         "//packages/envoy/programfile",
         "@in_gopkg_yaml_v3//:yaml_v3",
@@ -40,18 +45,83 @@ go_test(
     srcs = [
         "baseline_test.go",
         "check_test.go",
+        "crossing_base_test.go",
+        "crossing_fixture_test.go",
+        "crossing_maps_test.go",
+        "crossing_sandbox_inputs_test.go",
+        "crossing_sandbox_test.go",
+        "crossing_test.go",
         "fixture_test.go",
         "lint_test.go",
         "patterns_test.go",
         "policy_test.go",
         "prove_golangci_test.go",
+        "provenance_fixture_test.go",
+        "provenance_inputs_test.go",
+        "provenance_test.go",
+        "shrink_test.go",
         "write_test.go",
-    ],
-    data = glob(["testdata/**"]),
+    ],  # keep
+    data = glob(["testdata/**"]) + ["//tools/moves/cmd/crossing-provenance"],  # keep
     embed = [":dispatch-modules_lib"],
-    tools = ["go"],  # keep
+    env = {"DISPATCH_CROSSING_PROVENANCE": "$(rlocationpath //tools/moves/cmd/crossing-provenance)"},  # keep
+    tools = [
+        "git",
+        "go",
+    ],  # keep
     deps = [
         "//packages/envoy/internal/dispatch/tables",
+        "//packages/envoy/internal/testwait",
         "//packages/envoy/testexec",
+    ],
+)
+
+# keep
+go_test(
+    name = "crossing_check",
+    size = "small",
+    srcs = [
+        "crossing_checkout_test.go",
+        "crossing_platforms_test.go",
+        "crossing_sandbox_test.go",
+    ],
+    data = [
+        "crossing.txt",
+        "shared-kits.txt",
+        "//:dispatch_architecture",
+        "//:go_work",
+        "//bazel/go:go_build_tags.py",
+        "//packages/envoy:go_import_tree",
+        "//tools/moves/cmd/crossing-provenance",
+        "//tools/moves/registry:tree",
+        "@crossing_inputs//:bun",
+        "@crossing_inputs//:comparison.json",
+        "@crossing_inputs//:modules",
+        "@crossing_inputs//:trees.pack",
+        "@crossing_inputs//:typescript",
+        "@crossing_inputs//:typescript_key",
+        "@dispatch_crossing_base//:base",
+    ],
+    embed = [":dispatch-modules_lib"],
+    env = {
+        "DISPATCH_CROSSING_BASE_STATE": "$(rlocationpath @dispatch_crossing_base//:base)",
+        "DISPATCH_CROSSING_BUN": "$(rlocationpath @crossing_inputs//:bun)",
+        "DISPATCH_CROSSING_INPUTS": "$(rlocationpath @crossing_inputs//:comparison.json)",
+        "DISPATCH_CROSSING_MODULES": "$(rlocationpath @crossing_inputs//:modules)",
+        "DISPATCH_CROSSING_PROVENANCE": "$(rlocationpath //tools/moves/cmd/crossing-provenance)",
+        "DISPATCH_CROSSING_TYPESCRIPT_KEY": "$(rlocationpath @crossing_inputs//:typescript_key)",
+    },
+    gotags = ["bazel"],
+    package_test_files = False,
+    tags = ["block-network"],
+    tools = [
+        "git",
+        "go",
+        "source_tree",
+    ],
+    visibility = ["//visibility:public"],
+    deps = [
+        "//packages/envoy/internal/dispatch/tables",
+        "//packages/envoy/testcheckout",
     ],
 )

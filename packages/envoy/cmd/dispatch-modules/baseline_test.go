@@ -9,7 +9,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/tables"
 )
 
-// If this test fails because it is brittle, delete it.
 func TestTheBaselineParserRefusesEachMalformedLine(t *testing.T) {
 	t.Parallel()
 	modules := map[string]bool{"lib": true, "asks": true}
@@ -28,6 +27,7 @@ func TestTheBaselineParserRefusesEachMalformedLine(t *testing.T) {
 		{"a key with a leading zero", "internal/dispatch/asks internal/dispatch/api dispatch-module-order-asks INFRA-01\n", `the issue key "INFRA-01" is not`},
 		{"a link for a key", "internal/dispatch/asks internal/dispatch/api dispatch-module-order-asks dispatch://INFRA-1\n", "is not <PROJECT>-<number>"},
 		{"two lines for one pair and rule", "internal/dispatch/asks internal/dispatch/api dispatch-module-order-asks INFRA-1\ninternal/dispatch/asks internal/dispatch/api dispatch-module-order-asks INFRA-2\n", "baseline.txt:2: line 1 names the same import"},
+		{"a crossing rule in the module baseline", "loadtest internal/cipher/oauthwire dispatch-cipher-published-only INFRA-1\n", "belongs in " + crossingListFile},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -47,7 +47,6 @@ func TestTheBaselineParserRefusesEachMalformedLine(t *testing.T) {
 			"internal/dispatch/text internal/clock/clocktest dispatch-test-support-from-tests-only INFRA-7487",
 			"internal/dispatch/text internal/pglisten dispatch-lib-envoy-packages INFRA-7488",
 			"dispatchwire/asks net/http dispatch-wire-families INFRA-7104",
-			"loadtest internal/cipher/oauthwire dispatch-cipher-published-only INFRA-6724",
 		}, "\n") + "\n"
 		lines, err := parseBaseline("baseline.txt", []byte(text), modules)
 		if err != nil {
@@ -86,7 +85,7 @@ func TestABaselineLineMatchesOnlyItsImport(t *testing.T) {
 		importer, importPath, rule string
 	}{
 		{"internal/dispatch/githubapi", fixtureMod + "/internal/dispatch/api", orderPrefix + "github"},
-		{"internal/dispatch/githubapi", fixtureMod + "/internal/cipher/oauthwire", cipherRule},
+		{"internal/dispatch/githubapi", fixtureMod + "/internal/dispatch/model", libEnvoyRule},
 		{"internal/dispatch/text", "github.com/jackc/pgx/v5", orderPrefix + "lib"},
 	}
 	root := writeRepo(t, moduleRepo(map[string]*moduleSpec{
@@ -96,7 +95,7 @@ func TestABaselineLineMatchesOnlyItsImport(t *testing.T) {
 	}, map[string]string{
 		fixtureBase: strings.Join([]string{
 			"internal/dispatch/githubapi internal/dispatch/api dispatch-module-order-github INFRA-7487",
-			"internal/dispatch/githubapi internal/cipher/oauthwire dispatch-cipher-published-only INFRA-6724",
+			"internal/dispatch/githubapi internal/dispatch/model dispatch-lib-envoy-packages INFRA-7488",
 			"internal/dispatch/text github.com/jackc/pgx/v5 dispatch-module-order-lib INFRA-7488",
 		}, "\n") + "\n",
 		dispatchDir + "/api/api.go":                          "package api\n",
@@ -116,9 +115,6 @@ func TestABaselineLineMatchesOnlyItsImport(t *testing.T) {
 
 	for _, line := range lines {
 		otherRule := cipherRule
-		if line.rule == cipherRule {
-			otherRule = testSupportRule
-		}
 		for _, tc := range []struct {
 			file, msg string
 			want      bool
@@ -137,6 +133,26 @@ func TestABaselineLineMatchesOnlyItsImport(t *testing.T) {
 			if got := dropped(tc.file, tc.msg); got != tc.want {
 				t.Errorf("the exclusions %v drop %q in %s: %v, want %v", exclusions, tc.msg, tc.file, got, tc.want)
 			}
+		}
+	}
+}
+
+func TestBaselineRuleFormsExcludeCrossingRules(t *testing.T) {
+	t.Parallel()
+	for _, rule := range []string{cipherRule, reachesRule, stayRule} {
+		if err := ruleForm(rule, nil); err == nil {
+			t.Errorf("module baseline accepted crossing rule %s", rule)
+		}
+	}
+}
+
+func TestABaselineCrossingRuleIsOneError(t *testing.T) {
+	t.Parallel()
+	for _, rule := range []string{cipherRule, reachesRule, stayRule} {
+		text := "loadtest internal/cipher/oauthwire " + rule + " INFRA-1\n"
+		_, err := parseBaseline("baseline.txt", []byte(text), nil)
+		if err == nil || strings.Count(err.Error(), "baseline.txt:1:") != 1 || !strings.Contains(err.Error(), "belongs in "+crossingListFile) {
+			t.Errorf("parseBaseline(%q) = %v; want one error that the crossing rule belongs in %s", text, err, crossingListFile)
 		}
 	}
 }

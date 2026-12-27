@@ -91,7 +91,7 @@ func outputsOf(m *model) ([]output, error) {
 	if err != nil {
 		return nil, err
 	}
-	return append(markers, output{baselineFile, formatBaseline(m.Baseline)}), nil
+	return append(markers, output{baselineFile, formatBaseline(m.Baseline)}, output{crossingListFile, formatBaseline(m.Crossing)}, output{kitsFile, formatKits(m.Kits)}), nil
 }
 
 func lintMarkers(patterns []string) ([]output, error) {

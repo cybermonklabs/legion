@@ -6,7 +6,7 @@ Agent sessions reach the first two through `@legion/envoy-client`; the daemon ca
 
 ## Parts
 
-The three share one module, which pins their dependency versions, and one image; the module is no component boundary, and a lint refuses Dispatch a new import of Envoy's internals (Invariants).
+The three share dependency versions and an image, not a component boundary.
 
 - The listener (`cmd/listener`) takes webhooks in, routes events over NATS JetStream and delivers them to sessions.
   Its durable state lives in NATS JetStream, in key-value buckets and the notification stream; the process keeps copies and short-lived records that a restart may lose.
@@ -284,9 +284,25 @@ The three share one module, which pins their dependency versions, and one image;
   An existing exception names the exact import or member and its issue in a `//envoyboundary:allow` directive above that file’s `package` declaration.
   It does not exempt other imports or members in the file.
   Module notes separately govern imports between Dispatch packages; `cmd/dispatch-modules/baseline.txt` records existing exceptions to that order.
-  Run `go run ./cmd/dispatch-modules write` after a change that can change its outputs: it writes the markers under `internal/dispatch/tables/lint-packages/` and sorts the baseline.
-  Run `check --exact` to compare markers and the baseline with `write`'s output; the plain check allows a build constraint to change which files are active.
-  `internal/dispatch/text` is a leaf: it imports no other package of the server.
+  Run `go run ./cmd/dispatch-modules write` after a change that can change its outputs: it writes the markers under `internal/dispatch/tables/lint-packages/` and sorts the lists.
+  Run `check --exact` to compare markers and lists with `write`'s output; the plain check allows a build constraint to change which module-order files are active.
+
+- Dispatch and the code that stays in Envoy may not add or restore imports of each other's internal packages.
+  The crossing check covers production and test files regardless of build constraints, including separate modules.
+  Dispatch membership includes the files assigned to its future tree before they move.
+  An allowance identifies one importing file, imported package and rule; its remover assigns work but grants no permission.
+  A shared kit has no product owner and has independent importers in at least two products.
+  Explicit product ownership takes precedence over importer counts.
+  Crossing and kit allowances only shrink from the comparison base.
+  A carried map may replace identities only through its pure kind's verified origins and exact list authority.
+  Ordinary commits and each patch step can retire permission but never restore it.
+  Head comparisons replay on the merge base's program; range comparisons use each layer's first-parent program while preserving the original base's authority.
+  Unresolved local origins and eligible tracked Go symlinks fail closed; deleting a symlink or replacing it with a regular file remains possible.
+  The command and the tools' provenance producer share one importer-selection rule in the public stdlib-only `crossingscan` package.
+  CI stages only immutable Git data before selection, and executes provenance transforms only inside the network-blocked Bazel sandbox.
+  The native command and the sandbox use the same classifier and comparator without importing the tools module into the server module.
+
+- `internal/dispatch/text` is a leaf: it imports no other package of the server.
 
 - With no layout step, the hub's render and Cipher's placement are the single-account ones: the render declares no account and carries no step tag, and every client but the hold census's user sits in the account `BROKER_NATS_ACCOUNT` names.
 

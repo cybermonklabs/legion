@@ -114,7 +114,6 @@ func TestTheBaselineHoldsEachRefusedPairAtTheHead(t *testing.T) {
 	})
 }
 
-// If this test fails because it is brittle, delete it.
 func TestRefusalsAgreeWithTheRulesWriteMakes(t *testing.T) {
 	t.Parallel()
 	imports := func(paths ...string) string {
@@ -179,7 +178,7 @@ func TestRefusalsAgreeWithTheRulesWriteMakes(t *testing.T) {
 	if got := pol.Rules(); !slices.Equal(got, names) {
 		t.Errorf("Rules() = %v, want the rules that write makes, %v", got, names)
 	}
-	kinds := []string{orderPrefix + "lib", libEnvoyRule, contractPrefix + "asks", usecasePrefix + "group-op", usecasePrefix + "other", wireRule, cipherRule, testSupportRule}
+	kinds := []string{orderPrefix + "lib", libEnvoyRule, contractPrefix + "asks", usecasePrefix + "group-op", usecasePrefix + "other", wireRule, testSupportRule}
 	for _, kind := range kinds {
 		if !slices.Contains(names, kind) {
 			t.Errorf("write makes no rule %s over the fixture, whose every kind of rule this test compares", kind)

@@ -66,7 +66,9 @@ func parseBaseline(name string, data []byte, modules map[string]bool) ([]baselin
 			continue
 		}
 		line := baselineLine{Importer: fields[0], Imported: fields[1], Rule: fields[2], Key: fields[3]}
-		if err := ruleForm(line.Rule, modules); err != nil {
+		if line.Rule == cipherRule || line.Rule == reachesRule || line.Rule == stayRule {
+			problems = append(problems, fmt.Errorf("%s:%d: the crossing rule %s belongs in %s", name, number, line.Rule, crossingListFile))
+		} else if err := ruleForm(line.Rule, modules); err != nil {
 			problems = append(problems, fmt.Errorf("%s:%d: %w", name, number, err))
 		}
 		if !issueKey.MatchString(line.Key) {
@@ -89,7 +91,7 @@ func parseBaseline(name string, data []byte, modules map[string]bool) ([]baselin
 
 func ruleForm(rule string, modules map[string]bool) error {
 	switch rule {
-	case libEnvoyRule, wireRule, cipherRule, testSupportRule:
+	case libEnvoyRule, wireRule, testSupportRule:
 		return nil
 	}
 	for _, prefix := range []string{orderPrefix, contractPrefix} {
@@ -103,8 +105,8 @@ func ruleForm(rule string, modules map[string]bool) error {
 	if op, ok := strings.CutPrefix(rule, usecasePrefix); ok && op != "" {
 		return nil
 	}
-	return fmt.Errorf("the rule %s is of no form that write makes (%s, %s, %s, %s, %s<module>, %s<op> or %s<module>)",
-		rule, libEnvoyRule, wireRule, cipherRule, testSupportRule, orderPrefix, usecasePrefix, contractPrefix)
+	return fmt.Errorf("the rule %s is of no form that write makes (%s, %s, %s, %s<module>, %s<op> or %s<module>)",
+		rule, libEnvoyRule, wireRule, testSupportRule, orderPrefix, usecasePrefix, contractPrefix)
 }
 
 func sortBaseline(lines []baselineLine) {

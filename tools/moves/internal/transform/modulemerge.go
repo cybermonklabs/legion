@@ -66,6 +66,9 @@ func moduleMergeTree(ctx context.Context, r *gitx.Repo, tree string, m manifest.
 		return "", occupiedDestination(ctx, m, []string{"go.mod"})
 	}
 	slices.SortFunc(pairs, func(a, b renamePair) int { return len(b.oldImport) - len(a.oldImport) })
+	if trace := traceOf(ctx); trace != nil {
+		trace.pairs = pairs
+	}
 
 	var edits []gitx.Edit
 	deleted := map[string]bool{"go.sum": true, "go.work": true, "go.work.sum": true}
