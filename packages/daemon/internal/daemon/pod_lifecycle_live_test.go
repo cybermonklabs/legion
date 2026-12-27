@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"maps"
@@ -689,7 +690,7 @@ func (rel *podLifeRelease) wait(s *upgradeStep, within time.Duration, outcome ap
 	if err := os.WriteFile(filepath.Join(rel.p.evidence, rel.name+".json"), rel.stdout.Bytes(), 0o600); err != nil {
 		s.fail("save the release's answer: %v", err)
 	}
-	if rel.err != nil {
+	if rel.err != nil && !rel.onlyLeft(outcome) {
 		s.fail("legion project release (dry run %t): %v: %.4096s", rel.dryRun, rel.err, rel.stderr.Bytes())
 	}
 	if err := json.Unmarshal(rel.stdout.Bytes(), &rel.result); err != nil || rel.result.DryRun != rel.dryRun {
@@ -701,6 +702,13 @@ func (rel *podLifeRelease) wait(s *upgradeStep, within time.Duration, outcome ap
 		s.fail("the release's answer does not name the pod of %s %s: %.4096s", rel.p.issue, outcome, rel.stdout.Bytes())
 	}
 	return rel.result
+}
+
+func (rel *podLifeRelease) onlyLeft(outcome api.ReleaseOutcome) bool {
+	var exit *exec.ExitError
+	stderr := rel.stderr.String()
+	return outcome == api.ReleaseLeft && errors.As(rel.err, &exit) && exit.ExitCode() == 1 &&
+		strings.Contains(stderr, "move nothing while one stands") && !strings.Contains(stderr, "stopped short") && !strings.Contains(stderr, "was ended by")
 }
 
 func (p *podLife) readRelease(s *upgradeStep) api.ProjectReleaseResponse {
