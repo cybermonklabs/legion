@@ -173,14 +173,9 @@ func (c *Counter) count(match func(Request) bool) int {
 func (c *Counter) record(t *testing.T, r *http.Request) {
 	caller := r.Header.Get(callerHeader)
 	r.Header.Del(callerHeader)
-	kind := restKind(r.URL.EscapedPath())
-	if r.Method == http.MethodPost && r.URL.Path == "/graphql" {
-		body, err := io.ReadAll(r.Body)
-		if err != nil {
-			t.Errorf("githubtest: read the GraphQL request: %v", err)
-		}
-		r.Body = io.NopCloser(bytes.NewReader(body))
-		kind = graphQLKind(body)
+	kind, err := KindOf(r)
+	if err != nil {
+		t.Errorf("githubtest: read the GraphQL request: %v", err)
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -188,6 +183,17 @@ func (c *Counter) record(t *testing.T, r *http.Request) {
 		Method: r.Method, Path: r.URL.Path, Query: r.URL.RawQuery,
 		Kind: kind, Caller: caller, UserAgent: r.UserAgent(),
 	})
+}
+
+// KindOf is the Kind a Counter counts r under. It reads a GraphQL request's body and puts it back,
+// so a handler can still read it.
+func KindOf(r *http.Request) (Kind, error) {
+	if r.Method != http.MethodPost || r.URL.Path != "/graphql" {
+		return restKind(r.URL.EscapedPath()), nil
+	}
+	body, err := io.ReadAll(r.Body)
+	r.Body = io.NopCloser(bytes.NewReader(body))
+	return graphQLKind(body), err
 }
 
 func graphQLKind(body []byte) Kind {
