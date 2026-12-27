@@ -88,6 +88,7 @@ tool_harness_test(
     size = "small",
     src = "e2e/epoch-gate-two-daemons.sh",
     data = [
+        "//bazel/postgres:legion_schema",
         "//packages/daemon/cmd/legion",
         "//packages/daemon/cmd/legiond",
         "//packages/envoy/scripts:lib/pg-url.sh",
@@ -99,6 +100,7 @@ tool_harness_test(
     env = {
         "LEGION_EPOCH_BIN": "$(rlocationpath //packages/daemon/cmd/legion)",
         "LEGION_EPOCH_DAEMON_BIN": "$(rlocationpath //packages/daemon/cmd/legiond)",
+        "LEGION_EPOCH_SCHEMA": "$(rlocationpath //bazel/postgres:legion_schema)",
     },
     services = ["postgres"],
     tools = [
@@ -363,6 +365,17 @@ test_suite(
     tests = [":dispatch_delivery_intents_" + case.replace("-", "_") + "_test" for case in DELIVERY_INTENTS_CASES],
 )
 
+tool_harness_test(
+    name = "daemon_dispatch_skew_test",
+    size = "small",
+    src = "daemon-dispatch-skew.test.sh",
+    data = [
+        "e2e/daemon-dispatch-skew.sh",
+        "//bazel/sh:test-lib.sh",
+    ],
+    tools = ["git"],
+)
+
 harness_test(
     name = "daemon_contract_order_test",
     size = "small",
@@ -410,6 +423,20 @@ bun_test(
     srcs = ["semantic-line-breaks.test.ts"],
     bun_args = ["scripts/semantic-line-breaks.test.ts"],
     data = ["semantic-line-breaks.ts"],
+    directory = "",
+    script = None,
+)
+
+bun_test(
+    name = "bun_test_plugin_start_memory_combine_sets",
+    size = "small",
+    srcs = ["plugin-start-memory/combine-sets.test.ts"],
+    bun_args = ["scripts/plugin-start-memory/combine-sets.test.ts"],
+    data = [
+        "plugin-start-memory/plugin-start-memory.ts",
+        "plugin-start-memory/probe.ts",
+        "//packages/test-fixtures:srcs",
+    ],
     directory = "",
     script = None,
 )

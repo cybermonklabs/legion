@@ -14,9 +14,8 @@ proof_rig
 proof_verdict
 ```
 
-Sourcing it defines functions, sets the rig's variables empty, sources the libraries the rig runs on ([`lib/rig.sh`](./rig.md#librigsh), [`lib/workflow.sh`](./workflow.md#libworkflowsh) and the others its header names) and sets the run's traps: `cleanup` on `EXIT`, and the `ERR`, `HUP`, `INT` and `TERM` traps.
+Sourcing it defines functions, sets the rig's variables empty, sources the libraries the rig runs on ([`lib/rig.sh`](./rig.md#librigsh), [`lib/workflow.sh`](./workflow.md#libworkflowsh) and the others it names at its top) and sets the run's traps: `cleanup` on `EXIT`, and the `ERR`, `HUP`, `INT` and `TERM` traps.
 It checks and starts nothing until the proof calls `proof_prerequisites` and `proof_rig`.
-The file's header lists the settings the proof makes before it sources it.
 Each proof keeps its own instructions (`write_instructions`), which `proof_rig` calls, and its own checks.
 The daemon's `legion.yaml` (`write_legion_config`: the design gate off, an admission cap of 6) and the pane's agent the endpoint watcher reads (`agent_descendant`) are this file's, since every agent of these proofs is an Oh My Pi pane.
 
@@ -52,4 +51,4 @@ Each item below names a function, then what it does.
 
 - `cleanup`
 
-  the `EXIT` trap: it stops every process and container of the run, sweeps the run's marked processes, copies the transcripts, and, once the proof has written `issues.txt`, closes the run's open pull requests and deletes every branch of the run's project on the repository
+  the `EXIT` trap: it stops every process of the run, sweeps the run's marked processes, copies the transcripts, and, once the proof has written `issues.txt`, closes the run's open pull requests and deletes every branch of the run's project on the repository
