@@ -35,6 +35,7 @@ func TestTheEngineGateReadsWhoAttested(t *testing.T) {
 			passed.Commit, passed.Entry, passed.Claim = "head-c", run.Entry.Entry, run.Claim
 			t.Logf("%s: c's tester runs as %q, planned agent %q", tc.name, run.Claim, tc.checker)
 			mustTake(t, "c's pass of a", completeRaw(t, f.pool, f.engine, "passed-c-"+string(tc.checker), passed))
+			proveTaskHead(t, f.pool, f.engine, f.issue.Key, "c")
 
 			tasks := tasksOf(t, f.pool, f.engine, f.issue.Key)
 			var evidence []record.Attestation
