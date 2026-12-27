@@ -466,15 +466,12 @@ func TestDeliveryTranscriptRoleLaneKeep(t *testing.T) {
 		})
 		next := in.copyOf(kind, topic, "the next copy")
 		rig.publishOnLane(t, rig.harness.coreHandler, topic, input, next)
-		kept := func() bool {
-			for _, message := range storedEnvelopes(t, rig.harness.client, bus.KeptRoleSubject(role)) {
-				if message.item.EventID == next.EventID {
-					return true
-				}
-			}
-			return false
+		keptAndCounted := func() bool {
+			stored := storedEnvelopes(t, rig.harness.client, bus.KeptRoleSubject(role))
+			counted, _ := bodySeriesValue(metricsBody(t, rig.harness), `test_messages_delivered{delivery_status="kept"}`)
+			return int(counted) == len(stored) && copiesOf(stored, next.EventID) == 1
 		}
-		if transcriptReached(t, in, bus.KeptRoleSubject(role), kept) {
+		if transcriptReached(t, in, bus.KeptRoleSubject(role), keptAndCounted) {
 			awaitKeptHandoversIdle(t, &rig.harness.config, role)
 		}
 		rig.record(t, in)
