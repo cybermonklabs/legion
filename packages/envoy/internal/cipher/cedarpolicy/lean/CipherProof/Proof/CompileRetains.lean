@@ -1,17 +1,18 @@
 /-
-`compile` itself, from its first line to its return (`snapshot.go:37-123`), for every revision: it returns `nil, nil` and
-an error, or a nil error and a value that meets `CompileRetainsExactly`.
+`compile` itself, from its first line to its return (`snapshot.go:37-123`), for every revision whose policies can name at
+most 2^62 groups: it returns `nil, nil` and an error, or a nil error and a value that meets `CompileRetainsExactly`.
 
-**This rests on premises about eight functions that `compile` calls, and none of them is shown of the Go here:**
-`ParsePolicy`, `annotations`, `addBounds`, `principalIdentityNames`, `groupAddress`, cedar-go's `NewNode` and `Inspect`,
-and `slices.SortFunc` with the comparison that `compile` writes; and on one about the memory of a policy (`GivesConditions`).
+**This rests on premises about seven functions that `compile` calls, and none of them is shown of the Go here:**
+`ParsePolicy`, `annotations`, `addBounds`, `principalIdentityNames`, `groupAddress`, and cedar-go's `NewNode` and
+`Inspect`; and on one about the memory of a policy (`GivesConditions`). The sort is Go's own (`Proof/SortGroups.lean`).
 `Controls/PremisesTogether.lean` meets six of the functions' premises and the one about the memory at once, with
-stand-ins and one memory. That is no evidence about the Go, and `addBounds` and the sort are not in it.
+stand-ins and one memory. That is no evidence about the Go, and `addBounds` is not in it.
 -/
 module
 
 public import CipherProof.Proof.CompileRefuses
 public import CipherProof.Proof.PolicyLoop
+public import CipherProof.Proof.SortGroups
 
 @[expose] public section
 
@@ -34,65 +35,40 @@ variable [types_sem : github_com.cedar_policy.cedar_go.types.Assumptions]
 variable [ast_sem : github_com.cedar_policy.cedar_go.x.exp.ast.Assumptions]
 variable [cedar_sem : github_com.cedar_policy.cedar_go.Assumptions]
 variable [rev_sem : github_com.sjawhar.envoy.«internal».cipher.policyrev.Assumptions]
+variable [cmp_sem : cmp.Assumptions]
+variable [slices_sem : slices.Assumptions]
 
 /-- What is asked of `groupAddress`: some string for every id. -/
 def AddressesGroups (address : val) : Prop :=
   ∀ s : GoString, {{ isPkgInit (PROP := IProp GF) pkg_id.github_com.sjawhar.envoy.«internal».cipher.cedarpolicy }}
     (App (Val address) (Val #s)) {{ (a : GoString), RET #a; True }}
 
-/-- The comparison that `compile` sorts the groups by (`:119-121`), as the translation has it. That it is this one is
-checked where `compile`'s theorem applies the premise about the sort to the sort in `compile`. -/
-def groupOrder : GoFunc :=
-  func.mk BAnon "a"
-  (Lam "b"
-  (Let "$res0" (App (Val (GoInstruction (GoAlloc go.int))) (App (Val (GoInstruction (GoZeroVal go.int))) (Val #())))
-  (Seq (App (Val exceptionDo)
-  (Let "b" (App (Val (GoInstruction (GoAlloc groupID.ty))) (Var "b"))
-  (Let "a" (App (Val (GoInstruction (GoAlloc groupID.ty))) (Var "a"))
-  (Let "$r0" (Let "$a0" (Let "$sl0" (Let "$a0" (App (Val (GoInstruction (GoLoad go.string))) (App (Val (GoInstruction (StructFieldRef groupID.ty go!"address"))) (Var "a")))
-  (Let "$a1" (App (Val (GoInstruction (GoLoad go.string))) (App (Val (GoInstruction (StructFieldRef groupID.ty go!"address"))) (Var "b")))
-  (App (App (App (Val (GoInstruction (FuncResolve _root_.Perennial.cmp.Compare [go.string]))) (Val #())) (Var "$a0")) (Var "$a1"))))
-  (Let "$sl1" (Let "$a0" (App (Val (GoInstruction (GoLoad _root_.Perennial.github_com.cedar_policy.cedar_go.types.String.ty))) (App (Val (GoInstruction (StructFieldRef _root_.Perennial.github_com.cedar_policy.cedar_go.types.EntityUID.ty go!"ID"))) (App (Val (GoInstruction (StructFieldRef groupID.ty go!"uid"))) (Var "a"))))
-  (Let "$a1" (App (Val (GoInstruction (GoLoad _root_.Perennial.github_com.cedar_policy.cedar_go.types.String.ty))) (App (Val (GoInstruction (StructFieldRef _root_.Perennial.github_com.cedar_policy.cedar_go.types.EntityUID.ty go!"ID"))) (App (Val (GoInstruction (StructFieldRef groupID.ty go!"uid"))) (Var "b"))))
-  (App (App (App (Val (GoInstruction (FuncResolve _root_.Perennial.cmp.Compare [_root_.Perennial.github_com.cedar_policy.cedar_go.types.String.ty]))) (Val #())) (Var "$a0")) (Var "$a1"))))
-  (App (Val (GoInstruction (CompositeLiteral (go.GoType.SliceType go.int)))) (LiteralValue [(KeyedElement none (ElementExpression go.int (Var "$sl0"))), (KeyedElement none (ElementExpression go.int (Var "$sl1")))]))))
-  (App (App (Val (GoInstruction (FuncResolve _root_.Perennial.cmp.Or [go.int]))) (Val #())) (Var "$a0")))
-  (App (App (Val exceptionSeq) (Lam BAnon
-  (App (Val doReturn)
-  (Val #()))))
-  (App (Val doExecute)
-  (App (Val (GoInstruction (GoStore go.int))) (Pair (Var "$res0") (Var "$r0")))))))))
-  (App (Val (GoInstruction (GoLoad go.int))) (Var "$res0")))))
-
-/-- What is asked of `slices.SortFunc` with that comparison: it returns, and the slice still holds groups. The order
-is not said. -/
-def SortsGroups : Prop :=
-  ∀ (sl : GoSlice) (gs : List groupID),
-    {{ isPkgInit (PROP := IProp GF) pkg_id.github_com.sjawhar.envoy.«internal».cipher.cedarpolicy ∗ (sl ↦* gs : IProp GF) }}
-      (App (App (Val #(functions slices.SortFunc [go.GoType.SliceType groupID.ty, groupID.ty])) (Val #sl)) (Val #groupOrder))
-    {{ (gs' : List groupID), RET #(); sl ↦* gs' }}
-
-/-- The groups found so far, in the map that `rememberGroup` writes. -/
-def groupsFound (groups_ptr : Loc) (mg : GoMap) : IProp GF :=
+/-- The groups found so far, in the map that `rememberGroup` writes, with room for `n` more: there are never more than
+2^62, which is what Go's sort can take. -/
+def groupsFound (groups_ptr : Loc) (mg : GoMap) (n : Nat) : IProp GF :=
   iprop(isPkgInit (PROP := IProp GF) pkg_id.github_com.sjawhar.envoy.«internal».cipher.cedarpolicy ∗
-    groups_ptr ↦ mg ∗ ∃ g : GMap GoEntityUID GoString, ownMap mg (DFrac.own 1) g)
+    groups_ptr ↦ mg ∗ ∃ g : GMap GoEntityUID GoString, ownMap mg (DFrac.own 1) g ∗ ⌜GMap.size g + n ≤ 2 ^ 62⌝)
 
 attribute [-instance] pure_wp_slice_for_range in
-/-- `compile`, for every revision. When it returns a nil error, the stored policies are the revision's, and each view holds
+/-- `compile`. When it returns a nil error, the stored policies are the revision's, and each view holds
 exactly the ones that its key's two scope tests keep. `inner` is what the memory of the views holds, and the scopes are
 those of the policy stored at each pointer. Of an error it says only that nothing else is returned: not when there is
-one. It says nothing of the limits, the groups or the names. -/
+one. It says nothing of the limits, the groups or the names.
+
+`hshort` and `hfew` are conditions on the revision and not on the Go: each text is one that the parser's premise is about,
+and with at most `most` nodes in a policy's conditions, all the policies together can name at most 2^62 groups. -/
 theorem wp_compile_retains (own : GoTree → IProp GF) (reads : GoString → GoInterface × GoInterface → Prop)
-    (hparse : ParsesAs (@! github_com.sjawhar.envoy.«internal».cipher.cedarpolicy.ParsePolicy) own reads)
+    (short : GoString → Prop)
+    (hparse : ParsesAs (@! github_com.sjawhar.envoy.«internal».cipher.cedarpolicy.ParsePolicy) own reads short)
     (hann : AnnotationsAnswers (@! github_com.sjawhar.envoy.«internal».cipher.cedarpolicy.annotations) own)
     (hbounds : AddBoundsAnswers own)
     (hids : NamesAnswers (@! github_com.sjawhar.envoy.«internal».cipher.cedarpolicy.principalIdentityNames) own)
-    (Nodes : List Condition → IProp GF) (hconds : GivesConditions own Nodes)
+    (Nodes : List Condition → IProp GF) (weight : Condition → Nat) (most : Nat) (hconds : GivesConditions own Nodes weight most)
     (hnode : MakesNode (GF := GF) (@! github_com.cedar_policy.cedar_go.x.exp.ast.NewNode))
-    (hwalk : WalksNodes (@! github_com.cedar_policy.cedar_go.x.exp.ast.Inspect) Nodes)
+    (hwalk : WalksNodes (@! github_com.cedar_policy.cedar_go.x.exp.ast.Inspect) Nodes weight)
     (haddress : AddressesGroups (GF := GF) (@! github_com.sjawhar.envoy.«internal».cipher.cedarpolicy.groupAddress))
-    (hsort : SortsGroups (GF := GF))
-    (rev : w64) (rows : Rows) (creds : List CredentialRow) (profs : List ProfileRow) (pols : List PolicyRow) (dq : DFrac) :
+    (rev : w64) (rows : Rows) (creds : List CredentialRow) (profs : List ProfileRow) (pols : List PolicyRow)
+    (hshort : ∀ r ∈ pols, short r.Text') (hfew : pols.length * (most + 1) ≤ 2 ^ 62) (dq : DFrac) :
     {{ isPkgInit (PROP := IProp GF) pkg_id.github_com.sjawhar.envoy.«internal».cipher.cedarpolicy ∗
         isPkgInit (PROP := IProp GF) pkg_id.fmt ∗
         rows.Credentials' ↦*{dq} creds ∗ rows.Profiles' ↦*{dq} profs ∗ rows.Policies' ↦*{dq} pols }}
@@ -212,27 +188,54 @@ theorem wp_compile_retains (own : GoTree → IProp GF) (reads : GoString → GoI
     isplitl [rememberGroup]
     · iexact rememberGroup
     ipureintro
-    intro e
+    refine ⟨fun a b hab => ?_, fun n e => ?_⟩
+    · unfold groupsFound
+      iintro ⟨#Hinit, Hgptr, ⟨%g, Hg, %hfit⟩⟩
+      isplitr
+      · iexact Hinit
+      isplitl [Hgptr]
+      · iexact Hgptr
+      iexists g
+      isplitl [Hg]
+      · iexact Hg
+      ipureintro
+      omega
     iintro %Ψ Hg HΨ
     unfold groupsFound
-    icases Hg with ⟨#Hinit, Hgptr, ⟨%g, Hg⟩⟩
+    icases Hg with ⟨#Hinit, Hgptr, ⟨%g, Hg, %hfit⟩⟩
     wp_auto
     wp_if_destruct
     · wp_apply (haddress e.ID') as %a -
       wp_apply (wp_mapInsert github_com.cedar_policy.cedar_go.types.EntityUID.ty mg g e a) $$ Hg as Hg
       iapply HΨ
-      iframe
-      iexact Hinit
+      isplitr
+      · iexact Hinit
+      isplitl [Hgptr]
+      · iexact Hgptr
+      iexists _
+      isplitl [Hg]
+      · iexact Hg
+      ipureintro
+      rw [GMap.map_size_insert]
+      split <;> omega
     · iapply HΨ
-      iframe
-      iexact Hinit
+      isplitr
+      · iexact Hinit
+      isplitl [Hgptr]
+      · iexact Hgptr
+      iexists g
+      isplitl [Hg]
+      · iexact Hg
+      ipureintro
+      omega
   icases Hclosure with ⟨%f, rememberGroup, %hf⟩
   -- the loop over the policies (`:77-115`)
   wp_bind (App (App (Val (slice.forRange PolicyRow.ty)) _) _)
   rw [recv_eq_func_mk]
-  have hloop := wp_policy_loop_ends (GF := GF) own reads hparse hann hbounds hids c_ptr «$r0_ptr» row_ptr revision_ptr
+  have hloop := wp_policy_loop_ends (GF := GF) own reads short hparse hann hbounds hids c_ptr «$r0_ptr» row_ptr revision_ptr
     limits_ptr rememberGroup_ptr «$res0_ptr» «$res1_ptr» «$res2_ptr» cv rev null map.nil interface.nil V2 (DFrac.own 1) ml
-    names (DFrac.own 1) pnames (DFrac.own 1) f (groupsFound groups_ptr mg) hf Nodes hconds hnode hwalk rows.Policies' pols dq
+    names (DFrac.own 1) pnames (DFrac.own 1) f (groupsFound groups_ptr mg) hf Nodes weight most hconds hnode hwalk
+    rows.Policies' pols hshort dq
   unfold policyBody policyBodyExpr policyBodyExprOf at hloop
   ihave Hloop := hloop $$ [] Hpols [Hmq Hmi c Hcl revision «$res0» «$res1» «$res2» Hmp Hmc Hmv Hviews Hmg groups rememberGroup
     Hml limits row]
@@ -249,7 +252,10 @@ theorem wp_compile_retains (own : GoTree → IProp GF) (reads : GoString → GoI
     isplitr
     · iapply Iris.BI.BigSepM.bigSepM_empty.2
       itrivial
-    iexact Hpkg
+    isplitr
+    · iexact Hpkg
+    ipureintro
+    simpa [GMap.map_size_empty] using hfew
   iapply wp_wand $$ Hloop
   iintro %v3 ⟨Hpols, Hends⟩
   icases Hends with (⟨%hv3, Hinv⟩ | ⟨%e, %hv3, «$res0», «$res1», «$res2»⟩)
@@ -267,33 +273,39 @@ theorem wp_compile_retains (own : GoTree → IProp GF) (reads : GoString → GoI
   icases Hinv with ⟨%policies, %inner, %scopesOf, %trees, %m, %lims, %old3, %hkept, c, Hcl, Hids, row, revision, «$res0», «$res1»,
     «$res2», Hmq, limits, Hml, Hmc, Hmp, Hmv, Hviews, Hstored, rememberGroup, Hgroups⟩
   unfold groupsFound
-  icases Hgroups with ⟨-, groups, ⟨%g, Hmg⟩⟩
+  icases Hgroups with ⟨-, groups, ⟨%g, Hmg, %hfit⟩⟩
+  have hsize : GMap.size g ≤ 2 ^ 62 := Nat.le_trans (Nat.le_add_right _ _) hfit
   wp_auto
   -- the loop that lists the groups found (`:116-118`), in whatever order Go takes them
   wp_bind (App (App (Val (map.forRange github_com.cedar_policy.cedar_go.types.EntityUID.ty go.string)) _) _)
   rw [recv_eq_func_mk]
-  ihave Hempty : (∃ (sl : GoSlice) (gs : List groupID), ⌜sl = cv.groupIDs'⌝ ∗ (sl ↦* gs : IProp GF) ∗ ownSliceCap groupID sl (DFrac.own 1)) $$ []
+  ihave Hempty : (∃ (sl : GoSlice) (gs : List groupID), ⌜sl = cv.groupIDs' ∧ gs = []⌝ ∗ (sl ↦* gs : IProp GF) ∗ ownSliceCap groupID sl (DFrac.own 1)) $$ []
   · iexists slice.nil, []
     isplitr
     · ipureintro
-      rfl
+      exact ⟨rfl, rfl⟩
     isplitr
     · iapply ownSlice_nil
     iapply ownSliceCap_nil
-  icases Hempty with ⟨%sl₀, %gs₀, %hsl₀, Hgs, Hcap⟩
+  icases Hempty with ⟨%sl₀, %gs₀, %hnil, Hgs, Hcap⟩
+  obtain ⟨hsl₀, hgs₀⟩ := hnil
   iapply (wp_map_for_range (K := GoEntityUID) (V := GoString)
-    (fun _ _ => iprop(∃ (sl : GoSlice) (gs : List groupID) (a : GoString) (u : GoEntityUID),
+    (fun _ i => iprop(∃ (sl : GoSlice) (gs : List groupID) (a : GoString) (u : GoEntityUID),
       c_ptr ↦ «$r0_ptr» ∗ «$r0_ptr» ↦ ({ cv with principalIdentities' := m, groupIDs' := sl } : Compiled) ∗
-      (sl ↦* gs : IProp GF) ∗ ownSliceCap groupID sl (DFrac.own 1) ∗ address_ptr ↦ a ∗ id_ptr ↦ u))
+      (sl ↦* gs : IProp GF) ∗ ownSliceCap groupID sl (DFrac.own 1) ∗ address_ptr ↦ a ∗ id_ptr ↦ u ∗
+      ⌜(gs.length : Int) = i⌝))
     _ github_com.cedar_policy.cedar_go.types.EntityUID.ty go.string mg g (DFrac.own 1)) $$ Hmg
   iintro %keys %hkeys
   isplitl [c Hcl Hgs Hcap address id]
   · iexists sl₀, gs₀, _, _
     rw [hsl₀]
     iframe
+    ipureintro
+    rw [hgs₀]
+    rfl
   isplitr
   · imodintro
-    iintro %i %key %a %hik ⟨%sl, %gs, %a', %u, c, Hcl, Hgs, Hcap, address, id⟩
+    iintro %i %key %a %hik ⟨%sl, %gs, %a', %u, c, Hcl, Hgs, Hcap, address, id, %hlen⟩
     wp_auto
     wp_apply wp_slice_literal (V := groupID) [(⟨key, a⟩ : groupID)]
     isplitr
@@ -313,13 +325,17 @@ theorem wp_compile_retains (own : GoTree → IProp GF) (reads : GoString → GoI
       rfl
     iexists sl', _, _, _
     iframe
-  iintro ⟨%sl, %gs, %a', %u, c, Hcl, Hgs, Hcap, address, id⟩ Hmg
+    ipureintro
+    rw [List.length_append]
+    simp only [List.length_cons, List.length_nil]
+    omega
+  iintro ⟨%sl, %gs, %a', %u, c, Hcl, Hgs, Hcap, address, id, %hlen⟩ Hmg
   wp_auto
   -- the sort (`:119-121`), and the return
   rw [recv_eq_func_mk]
-  have hs := hsort sl gs
+  have hs := wp_sort_groups (GF := GF) sl gs (by omega)
   unfold groupOrder at hs
-  wp_apply hs $$ [Hgs] as %gs' Hgs
+  wp_apply hs $$ [Hgs] as %gs' ⟨Hgs, -⟩
   · iframe
     try iexact Hpkg
   try wp_auto

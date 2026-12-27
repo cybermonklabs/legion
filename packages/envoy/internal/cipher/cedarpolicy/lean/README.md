@@ -220,13 +220,17 @@ that is missing, listed twice or not a theorem answers unknown rather than passi
   premises, and not without them.** `wp_compile_retains` (`CipherProof/Proof/CompileRetains.lean`) is for every
   revision: `compile` returns nil, nil and an error, or a nil error and a value whose stored policies and views
   meet the statement, the views' contents and the policies' scopes being what the memory holds. The premises are
-  about eight functions that `compile` calls: `ParsePolicy`, `annotations`, `addBounds`, `principalIdentityNames`,
-  `groupAddress`, cedar-go's `NewNode` and `Inspect`, and `slices.SortFunc` with the comparison that `compile`
-  writes. One more is about a policy's memory. **None of them is shown of the Go.**
-- That the premises do not contradict one another is shown for seven of the nine, with one concrete memory and one
+  about seven functions that `compile` calls: `ParsePolicy`, `annotations`, `addBounds`, `principalIdentityNames`,
+  `groupAddress`, and cedar-go's `NewNode` and `Inspect`. One more is about a policy's memory. **None of them is
+  shown of the Go.**
+- It is for the revisions that meet two conditions: each policy's text is one that the parser's premise is about
+  (`short`), and the policies together can name at most 2^62 groups. Go's heap sort computes `2*root + 1` in an
+  `int`, so no proof of it can be for every length. The sort itself, `cmp.Compare` and `cmp.Or` are Go's own
+  (`CipherProof/Proof/SortGroups.lean`), and not a premise.
+- That the premises do not contradict one another is shown for seven of the eight, with one concrete memory and one
   policy that has something in each part (`CipherProof/Controls/PremisesTogether.lean`). The functions there are
   stand-ins, so it is no evidence about the Go. That memory is not enough for the Go's `annotations` and
-  `Inspect`, which read inside a condition's nodes. `addBounds` and the sort are not in it.
+  `Inspect`, which read inside a condition's nodes. `addBounds` is not in it.
 - What `wp_compile_retains` leaves out: when `compile` returns an error, which only `wp_compile_refuses_setup`
   says and for the credentials and profiles alone, with no premise; and what the limits, the groups and the
   principal names are.

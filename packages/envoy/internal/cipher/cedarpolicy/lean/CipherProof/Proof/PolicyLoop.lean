@@ -40,7 +40,7 @@ def policyLoopInv (own : GoTree → IProp GF) (reads : GoString → GoInterface 
     (c_ptr cl row_ptr revision_ptr limits_ptr remember_ptr res0 res1 res2 : Loc) (cv : Compiled) (rev : w64)
     (v0 : Loc) (v1 : GoMap) (v2 : GoInterface) (views : GMap GoResourceKey Loc) (dqv : DFrac) (mref : GoMap)
     (creds : GMap GoString CredentialRow) (dqc : DFrac) (profs : GMap GoString ProfileRow) (dqp : DFrac)
-    (remember : GoFunc) (Groups : IProp GF) (rows : List PolicyRow) (k : Nat) : IProp GF :=
+    (remember : GoFunc) (Groups : Nat → IProp GF) (most : Nat) (rows : List PolicyRow) (k : Nat) : IProp GF :=
   iprop(∃ (policies : GMap GoPolicyID Loc) (before : GoResourceKey → GMap GoPolicyID Loc)
       (scopesOf : Loc → GoInterface × GoInterface) (trees : GoPolicyID → GoTree) (m : GoMap)
       (lims : GMap GoEntityUID bounds) (old : PolicyRow),
@@ -49,30 +49,31 @@ def policyLoopInv (own : GoTree → IProp GF) (reads : GoString → GoInterface 
     revision_ptr ↦ rev ∗ res0 ↦ v0 ∗ res1 ↦ v1 ∗ res2 ↦ v2 ∗ ownMap cv.policies' (DFrac.own 1) policies ∗
     limits_ptr ↦ mref ∗ ownMap mref (DFrac.own 1) lims ∗ ownMap cv.credentials' dqc creds ∗
     ownMap cv.profiles' dqp profs ∗ ownMap cv.resourceViews' dqv views ∗ ownViews views before ∗
-    ownStored own policies trees ∗ remember_ptr ↦ remember ∗ Groups)
+    ownStored own policies trees ∗ remember_ptr ↦ remember ∗ Groups ((rows.length - k) * (most + 1)))
 
 theorem wp_policy_loop_ends (own : GoTree → IProp GF) (reads : GoString → GoInterface × GoInterface → Prop)
-    (hparse : ParsesAs (@! github_com.sjawhar.envoy.«internal».cipher.cedarpolicy.ParsePolicy) own reads)
+    (short : GoString → Prop)
+    (hparse : ParsesAs (@! github_com.sjawhar.envoy.«internal».cipher.cedarpolicy.ParsePolicy) own reads short)
     (hann : AnnotationsAnswers (@! github_com.sjawhar.envoy.«internal».cipher.cedarpolicy.annotations) own)
     (hbounds : AddBoundsAnswers own)
     (hnames : NamesAnswers (@! github_com.sjawhar.envoy.«internal».cipher.cedarpolicy.principalIdentityNames) own)
     (c_ptr cl row_ptr revision_ptr limits_ptr remember_ptr res0 res1 res2 : Loc) (cv : Compiled) (rev : w64)
     (v0 : Loc) (v1 : GoMap) (v2 : GoInterface) (views : GMap GoResourceKey Loc) (dqv : DFrac) (mref : GoMap)
     (creds : GMap GoString CredentialRow) (dqc : DFrac) (profs : GMap GoString ProfileRow) (dqp : DFrac)
-    (remember : GoFunc) (Groups : IProp GF) (hrem : RemembersGroups remember Groups)
-    (Nodes : List Condition → IProp GF) (hconds : GivesConditions own Nodes)
+    (remember : GoFunc) (Groups : Nat → IProp GF) (hrem : RemembersGroups remember Groups)
+    (Nodes : List Condition → IProp GF) (weight : Condition → Nat) (most : Nat) (hconds : GivesConditions own Nodes weight most)
     (hnode : MakesNode (GF := GF) (@! github_com.cedar_policy.cedar_go.x.exp.ast.NewNode))
-    (hwalk : WalksNodes (@! github_com.cedar_policy.cedar_go.x.exp.ast.Inspect) Nodes)
-    (sl : GoSlice) (rows : List PolicyRow) (dq : DFrac) :
+    (hwalk : WalksNodes (@! github_com.cedar_policy.cedar_go.x.exp.ast.Inspect) Nodes weight)
+    (sl : GoSlice) (rows : List PolicyRow) (hshort : ∀ r ∈ rows, short r.Text') (dq : DFrac) :
     ⊢ (isPkgInit (PROP := IProp GF) pkg_id.github_com.sjawhar.envoy.«internal».cipher.cedarpolicy ∗
         isPkgInit (PROP := IProp GF) pkg_id.fmt) -∗ (sl ↦*{dq} rows : IProp GF) -∗
       policyLoopInv own reads c_ptr cl row_ptr revision_ptr limits_ptr remember_ptr res0 res1 res2 cv rev v0 v1 v2 views
-        dqv mref creds dqc profs dqp remember Groups rows 0 -∗
+        dqv mref creds dqc profs dqp remember Groups most rows 0 -∗
       WP (App (App (Val (slice.forRange PolicyRow.ty)) (Val #sl))
         (Val #(policyBody c_ptr row_ptr revision_ptr limits_ptr remember_ptr res0 res1 res2)))
         {{ v, (sl ↦*{dq} rows : IProp GF) ∗
           ((⌜v = executeVal⌝ ∗ policyLoopInv own reads c_ptr cl row_ptr revision_ptr limits_ptr remember_ptr res0 res1 res2
-              cv rev v0 v1 v2 views dqv mref creds dqc profs dqp remember Groups rows rows.length) ∨
+              cv rev v0 v1 v2 views dqv mref creds dqc profs dqp remember Groups most rows rows.length) ∨
             (∃ e : GoInterfaceOk, ⌜v = returnVal #()⌝ ∗ res0 ↦ (null : Loc) ∗ res1 ↦ (map.nil : GoMap) ∗
               res2 ↦ (interface.ok e))) }} := by
   iintro ⟨#Hinit, #Hfmt⟩ Hsl Hinv
@@ -80,18 +81,25 @@ theorem wp_policy_loop_ends (own : GoTree → IProp GF) (reads : GoString → Go
     (fun k => iprop(isPkgInit (PROP := IProp GF) pkg_id.github_com.sjawhar.envoy.«internal».cipher.cedarpolicy ∗
       isPkgInit (PROP := IProp GF) pkg_id.fmt ∗
       policyLoopInv own reads c_ptr cl row_ptr revision_ptr limits_ptr remember_ptr res0 res1 res2 cv rev v0 v1 v2 views
-        dqv mref creds dqc profs dqp remember Groups rows k)) _ _ (isPanic_intoVal _)
+        dqv mref creds dqc profs dqp remember Groups most rows k)) _ _ (isPanic_intoVal _)
     (fun j r hj hr => ?step)) $$ Hsl [Hinv]
   case step =>
     iintro ⟨#Hinit, #Hfmt, Hinv⟩
     unfold policyLoopInv
     icases Hinv with ⟨%policies, %before, %scopesOf, %trees, %m, %lims, %old, %hkept, Hc, Hcl, Hids, Hrow, Hrev, H0, H1, H2,
       Hpol, Hlim, Hlims, Hcreds, Hprofs, Hviews, Hinner, Hstored, Hrem, Hgroups⟩
+    have hroom : (rows.length - (sint.Z j).toNat) * (most + 1) =
+        (rows.length - ((sint.Z j).toNat + 1)) * (most + 1) + most + 1 := by
+      have hlt := (List.getElem?_eq_some_iff.mp hr).1
+      have : rows.length - (sint.Z j).toNat = rows.length - ((sint.Z j).toNat + 1) + 1 := by omega
+      rw [this, Nat.succ_mul, ← Nat.add_assoc]
+    rw [hroom]
     by_cases hnew : policies !! r.ID' = none
-    · have hrow := wp_policy_row_ends (GF := GF) own reads hparse hann hbounds hnames c_ptr cl row_ptr revision_ptr limits_ptr
+    · have hrow := wp_policy_row_ends (GF := GF) own reads short hparse hann hbounds hnames c_ptr cl row_ptr revision_ptr limits_ptr
         remember_ptr res0 res1 res2 ({ cv with principalIdentities' := m } : Compiled) rev old r v0 v1 v2 policies
         (rowPairs (rows.take (sint.Z j).toNat)) views dqv before scopesOf trees hkept mref lims creds dqc profs dqp remember
-        Groups hrem Nodes hconds hnode hwalk j
+        Groups hrem Nodes weight most hconds hnode hwalk ((rows.length - ((sint.Z j).toNat + 1)) * (most + 1))
+        (hshort r (List.mem_of_getElem? hr)) j
       dsimp only at hrow
       iapply (hrow _ hnew) $$ [Hc Hcl Hids Hrow Hrev H0 H1 H2 Hpol Hlim Hlims Hcreds Hprofs Hviews Hinner Hstored Hrem Hgroups]
       · iframe

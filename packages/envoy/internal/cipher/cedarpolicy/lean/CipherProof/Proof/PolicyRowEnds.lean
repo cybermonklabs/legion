@@ -74,17 +74,21 @@ def NamesAnswers (names : val) (own : GoTree → IProp GF) : Prop :=
     {{ (b : Bool) (ids' : GMap GoEntityUID Bool), RET #b;
         ownPolicy own pv.cedar' t ∗ ownMap m (DFrac.own 1) ids' }}
 
-/-- What is asked of the closure `rememberGroup` (`:71-75`): it keeps the groups found so far, whatever they are. -/
-def RemembersGroups (remember : GoFunc) (Groups : IProp GF) : Prop :=
-  ∀ e : GoEntityUID, {{ Groups }} (App (Val #remember) (Val #e)) {{ RET #(); Groups }}
+/-- What is asked of the closure `rememberGroup` (`:71-75`): `Groups n` is the groups found so
+far with room for `n` more, and a call takes the room of one. -/
+def RemembersGroups (remember : GoFunc) (Groups : Nat → IProp GF) : Prop :=
+  (∀ n m : Nat, m ≤ n → Groups n ⊢ Groups m) ∧
+    ∀ (n : Nat) (e : GoEntityUID), {{ Groups (n + 1) }} (App (Val #remember) (Val #e)) {{ RET #(); Groups n }}
 
 /-- A condition of a policy, `x/exp/ast.ConditionType`. -/
 abbrev Condition := github_com.cedar_policy.cedar_go.x.exp.ast.ConditionType
 
-/-- What is asked of `own` for the walk over the conditions: it holds their array and their nodes, and takes both back. -/
-def GivesConditions (own : GoTree → IProp GF) (Nodes : List Condition → IProp GF) : Prop :=
+/-- What is asked of `own` for the walk over the conditions: it holds their array and their nodes, and takes both back.
+`weight` is the number of nodes that a condition has, and a policy has at most `most`. -/
+def GivesConditions (own : GoTree → IProp GF) (Nodes : List Condition → IProp GF) (weight : Condition → Nat) (most : Nat) :
+    Prop :=
   ∀ t : GoTree, own t ⊢ ∃ (sl : GoSlice) (dq : DFrac) (cs : List Condition), ⌜t.Conditions' = sl⌝ ∗
-    (sl ↦*{dq} cs : IProp GF) ∗ Nodes cs ∗ ((sl ↦*{dq} cs : IProp GF) -∗ Nodes cs -∗ own t)
+    ⌜(cs.map weight).sum ≤ most⌝ ∗ (sl ↦*{dq} cs : IProp GF) ∗ Nodes cs ∗ ((sl ↦*{dq} cs : IProp GF) -∗ Nodes cs -∗ own t)
 
 /-- A node holds a value of the Go type that it says, as far as `literal` looks: a `NodeValue`, and in it an
 `EntityUID`. -/
@@ -151,20 +155,23 @@ abbrev AstNode := github_com.cedar_policy.cedar_go.x.exp.ast.Node
 def MakesNode (newNode : val) : Prop :=
   ∀ g : GoInterface, {{ (True : IProp GF) }} (App (Val newNode) (Val #g)) {{ (nd : AstNode), RET #nd; ⌜nd.v' = g⌝ }}
 
-/-- What is asked of `xast.Inspect`: over a condition's body it keeps what each call of `fn` keeps, it calls `fn` on
-honest nodes alone, and it gives the nodes back. `fn` is a Go function and not any value that can be called: Go keeps
+/-- What is asked of `xast.Inspect`: over a condition's body it calls `fn` on honest nodes alone, at most as many times as
+the body has nodes, and it gives the nodes back. `I n` is what a caller keeps with room for `n` more calls. `fn` is a Go function and not any value that can be called: Go keeps
 it in a cell of a function type, so the Go's `Inspect` could not meet a premise about every such value. -/
-def WalksNodes (inspect : val) (Nodes : List Condition → IProp GF) : Prop :=
-  ∀ (cs : List Condition) (c : Condition), c ∈ cs → ∀ nd : AstNode, nd.v' = c.Body' → ∀ (fn : GoFunc) (I : IProp GF),
-    (∀ n : GoInterface, NodeTyped n → {{ I }} (App (Val #fn) (Val #n)) {{ (b : Bool), RET #b; I }}) →
-    {{ I ∗ Nodes cs }} (App (App (Val inspect) (Val #nd)) (Val #fn)) {{ RET #(); I ∗ Nodes cs }}
+def WalksNodes (inspect : val) (Nodes : List Condition → IProp GF) (weight : Condition → Nat) : Prop :=
+  ∀ (cs : List Condition) (c : Condition), c ∈ cs → ∀ nd : AstNode, nd.v' = c.Body' → ∀ (fn : GoFunc) (I : Nat → IProp GF),
+    (∀ n m : Nat, m ≤ n → I n ⊢ I m) →
+    (∀ (n : Nat) (node : GoInterface), NodeTyped node →
+      {{ I (n + 1) }} (App (Val #fn) (Val #node)) {{ (b : Bool), RET #b; I n }}) →
+    ∀ n : Nat, {{ I (n + weight c) ∗ Nodes cs }} (App (App (Val inspect) (Val #nd)) (Val #fn)) {{ RET #(); I n ∗ Nodes cs }}
 
 attribute [-instance] pure_wp_slice_for_range in
 /-- One row whose id is new. It returns `nil, nil` and an error when the parser fails, when the row's effect is not the
 policy's, or when `annotations` fails. Otherwise the row's policy is stored, and what held of the rows before it holds
 with it (`rowsKept`): each view has the policies that its key can match, and no other. -/
 theorem wp_policy_row_ends (own : GoTree → IProp GF) (reads : GoString → GoInterface × GoInterface → Prop)
-    (hparse : ParsesAs (@! github_com.sjawhar.envoy.«internal».cipher.cedarpolicy.ParsePolicy) own reads)
+    (short : GoString → Prop)
+    (hparse : ParsesAs (@! github_com.sjawhar.envoy.«internal».cipher.cedarpolicy.ParsePolicy) own reads short)
     (hann : AnnotationsAnswers (@! github_com.sjawhar.envoy.«internal».cipher.cedarpolicy.annotations) own)
     (hbounds : AddBoundsAnswers own)
     (hnames : NamesAnswers (@! github_com.sjawhar.envoy.«internal».cipher.cedarpolicy.principalIdentityNames) own)
@@ -174,10 +181,12 @@ theorem wp_policy_row_ends (own : GoTree → IProp GF) (reads : GoString → GoI
     (before : GoResourceKey → GMap GoPolicyID Loc) (scopesOf : Loc → GoInterface × GoInterface)
     (trees : GoPolicyID → GoTree) (hkept : rowsKept reads rows views policies before scopesOf trees)
     (mref : GoMap) (lims : GMap GoEntityUID bounds) (creds : GMap GoString CredentialRow) (dqc : DFrac)
-    (profs : GMap GoString ProfileRow) (dqp : DFrac) (remember : GoFunc) (Groups : IProp GF)
-    (hrem : RemembersGroups remember Groups) (Nodes : List Condition → IProp GF) (hconds : GivesConditions own Nodes)
+    (profs : GMap GoString ProfileRow) (dqp : DFrac) (remember : GoFunc) (Groups : Nat → IProp GF)
+    (hrem : RemembersGroups remember Groups) (Nodes : List Condition → IProp GF) (weight : Condition → Nat) (most : Nat)
+    (hconds : GivesConditions own Nodes weight most)
     (hnode : MakesNode (GF := GF) (@! github_com.cedar_policy.cedar_go.x.exp.ast.NewNode))
-    (hwalk : WalksNodes (@! github_com.cedar_policy.cedar_go.x.exp.ast.Inspect) Nodes)
+    (hwalk : WalksNodes (@! github_com.cedar_policy.cedar_go.x.exp.ast.Inspect) Nodes weight)
+    (n : Nat) (hshort : short row.Text')
     (j : w64) (Φ : val → IProp GF) (hnew : policies !! row.ID' = none) :
     ⊢ (isPkgInit (PROP := IProp GF) pkg_id.github_com.sjawhar.envoy.«internal».cipher.cedarpolicy ∗
         isPkgInit (PROP := IProp GF) pkg_id.fmt ∗
@@ -185,7 +194,7 @@ theorem wp_policy_row_ends (own : GoTree → IProp GF) (reads : GoString → GoI
         ownMap cv.policies' (DFrac.own 1) policies ∗ limits_ptr ↦ mref ∗ ownMap mref (DFrac.own 1) lims ∗
         ownMap cv.credentials' dqc creds ∗ ownMap cv.profiles' dqp profs ∗ ownNames cv.principalIdentities' ∗
         ownMap cv.resourceViews' dqv views ∗ ownViews views before ∗ ownStored own policies trees ∗
-        remember_ptr ↦ remember ∗ Groups) -∗
+        remember_ptr ↦ remember ∗ Groups (n + most + 1)) -∗
       (∀ e : GoInterfaceOk, ((c_ptr ↦ cl ∗ cl ↦ cv ∗ row_ptr ↦ row ∗ revision_ptr ↦ rev ∗
         res0 ↦ (null : Loc) ∗ res1 ↦ (map.nil : GoMap) ∗ res2 ↦ (interface.ok e) ∗
         ownMap cv.policies' (DFrac.own 1) policies : IProp GF) -∗ Φ (returnVal #()))) -∗
@@ -198,7 +207,7 @@ theorem wp_policy_row_ends (own : GoTree → IProp GF) (reads : GoString → GoI
           ownMap cv.policies' (DFrac.own 1) (<[row.ID' := l]> policies) ∗ limits_ptr ↦ mref ∗
           ownMap mref (DFrac.own 1) lims' ∗ ownMap cv.credentials' dqc creds ∗ ownMap cv.profiles' dqp profs ∗
           ownMap cv.resourceViews' dqv views ∗ ownViews views after ∗
-          ownStored own (<[row.ID' := l]> policies) (treesWith trees row.ID' t) ∗ remember_ptr ↦ remember ∗ Groups
+          ownStored own (<[row.ID' := l]> policies) (treesWith trees row.ID' t) ∗ remember_ptr ↦ remember ∗ Groups n
             : IProp GF)) -∗ Φ executeVal) -∗
       WP (App (App (Val #(policyBody c_ptr row_ptr revision_ptr limits_ptr remember_ptr res0 res1 res2))
         (Val #j)) (Val #row)) {{ Φ }} := by
@@ -213,7 +222,7 @@ theorem wp_policy_row_ends (own : GoTree → IProp GF) (reads : GoString → GoI
   wp_if_destruct
   · exfalso
     simp [hnew] at Hif
-  wp_apply (hparse row.ID' row.Text') as %pv %err Hparsed
+  wp_apply (hparse row.ID' row.Text' hshort) as %pv %err Hparsed
   unfold parsedOwns
   icases Hparsed with (⟨⟨%herr, %hid⟩, ⟨%t, ⟨%hreads, %htyped⟩, Hpolicy⟩⟩ | ⟨%e, %herr, #He⟩)
   rotate_left
@@ -368,37 +377,52 @@ theorem wp_policy_row_ends (own : GoTree → IProp GF) (reads : GoString → GoI
   wp_apply (wp_Policy_tree p_ptr pv tl' _ _ _) $$ [p Hast] as ⟨p, Hast⟩
   · iframe
   wp_apply (wp_scopedEntity t.Principal' ht3) as %e -
-  wp_apply (hrem e) $$ [Hgroups] as Hgroups
+  wp_apply (hrem.2 (n + most) e) $$ [Hgroups] as Hgroups
   · iframe
   -- each condition is walked for the groups it names (`:107-114`)
   wp_apply (wp_Policy_tree p_ptr pv tl' _ _ _) $$ [p Hast] as ⟨p, Hast⟩
   · iframe
-  icases (hconds t) $$ Hown with ⟨%sl, %dq, %cs, %hsl, Hcs, Hnodes, Hownback⟩
+  icases (hconds t) $$ Hown with ⟨%sl, %dq, %cs, %hsl, %hmost, Hcs, Hnodes, Hownback⟩
   rw [hsl]
+  ihave Hgroups := hrem.1 (n + most) (n + ((cs.drop 0).map weight).sum) (by rw [List.drop_zero]; omega) $$ Hgroups
   wp_bind (App (App (Val (slice.forRange github_com.cedar_policy.cedar_go.x.exp.ast.ConditionType.ty)) _) _)
   iapply (wp_slice_for_range sl cs dq
-    (fun _ => iprop(isPkgInit (PROP := IProp GF) pkg_id.github_com.sjawhar.envoy.«internal».cipher.cedarpolicy ∗
-      (∃ c : Condition, condition_ptr ↦ c) ∗ remember_ptr ↦ remember ∗ Groups ∗ Nodes cs)) _ _ rfl
+    (fun k => iprop(isPkgInit (PROP := IProp GF) pkg_id.github_com.sjawhar.envoy.«internal».cipher.cedarpolicy ∗
+      (∃ c : Condition, condition_ptr ↦ c) ∗ remember_ptr ↦ remember ∗ Groups (n + ((cs.drop k).map weight).sum) ∗
+      Nodes cs)) _ _ rfl
     (fun k c hk hc => ?step)) $$ Hcs [condition Hrem Hgroups Hnodes]
   case step =>
     iintro ⟨#Hinit, ⟨%c0, condition⟩, Hrem, Hgroups, Hnodes⟩
+    have hsum : n + ((cs.drop (sint.Z k).toNat).map weight).sum =
+        n + ((cs.drop ((sint.Z k).toNat + 1)).map weight).sum + weight c := by
+      obtain ⟨hlt, hget⟩ := List.getElem?_eq_some_iff.mp hc
+      rw [List.drop_eq_getElem_cons hlt, hget]
+      simp only [List.map_cons, List.sum_cons]
+      omega
+    rw [hsum]
     wp_auto
     wp_apply (hnode c.Body') as %nd %hnd
     have hmem : c ∈ cs := List.mem_of_getElem? hc
     rw [recv_eq_func_mk]
-    wp_apply (hwalk cs c hmem nd hnd _ (iprop(isPkgInit (PROP := IProp GF)
-      pkg_id.github_com.sjawhar.envoy.«internal».cipher.cedarpolicy ∗ remember_ptr ↦ remember ∗ Groups)) ?cb)
-      $$ [Hrem Hgroups Hnodes] as ⟨⟨-, Hrem, Hgroups⟩, Hnodes⟩
+    wp_apply (hwalk cs c hmem nd hnd _ (fun m => iprop(isPkgInit (PROP := IProp GF)
+      pkg_id.github_com.sjawhar.envoy.«internal».cipher.cedarpolicy ∗ remember_ptr ↦ remember ∗ Groups m)) ?less ?cb
+      (n + ((cs.drop ((sint.Z k).toNat + 1)).map weight).sum)) $$ [Hrem Hgroups Hnodes] as ⟨⟨-, Hrem, Hgroups⟩, Hnodes⟩
+    · intro a b hab
+      iintro ⟨#Hinit, Hrem, Hgroups⟩
+      ihave Hgroups := hrem.1 a b hab $$ Hgroups
+      iframe
+      iexact Hinit
     · -- at each node: an entity that it holds is given to `rememberGroup`
-      intro n hn
+      intro m node hn
       iintro %Ψ ⟨#Hinit, Hrem, Hgroups⟩ HΨ
       wp_auto
-      wp_apply (wp_literal_uid n hn) as %e' %ok -
+      wp_apply (wp_literal_uid node hn) as %e' %ok -
       wp_if_destruct
-      · iapply HΨ
+      · ihave Hgroups := hrem.1 (m + 1) m (Nat.le_succ m) $$ Hgroups
+        iapply HΨ
         iframe
         iexact Hinit
-      · wp_apply (hrem e') $$ [Hgroups] as Hgroups
+      · wp_apply (hrem.2 m e') $$ [Hgroups] as Hgroups
         · iframe
         iapply HΨ
         iframe
@@ -414,6 +438,7 @@ theorem wp_policy_row_ends (own : GoTree → IProp GF) (reads : GoString → GoI
       iexact Hinit
   · iframe
     iexact Hinit
+  simp only [List.drop_length, List.map_nil, List.sum_nil, Nat.add_zero]
   iintro ⟨-, ⟨%c', condition⟩, Hrem, Hgroups, Hnodes⟩ Hcs
   ihave Hown := Hownback $$ Hcs Hnodes
   ihave Hstored := Hback $$ [Hast Heff Hann Hprin Hact Hres Hcond Hoff Hown]

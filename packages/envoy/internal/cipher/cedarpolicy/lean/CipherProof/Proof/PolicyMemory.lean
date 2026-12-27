@@ -43,13 +43,15 @@ def SplitsScopes (own : GoTree → IProp GF) : Prop :=
 /-- The nodes of the conditions are honest. That is all that the walk over them asks. -/
 def honestNodes (cs : List Condition) : IProp GF := iprop(⌜∀ c ∈ cs, NodeTyped c.Body'⌝)
 
-/-- What a policy owns beside its fields. -/
-def policyMemory (t : GoTree) : IProp GF :=
+/-- What a policy owns beside its fields. Its conditions have at most `most` nodes. -/
+def policyMemory (weight : Condition → Nat) (most : Nat) (t : GoTree) : IProp GF :=
   iprop(ownScopeEntities t.Action' ∗ ownScopeEntities t.Resource' ∗
     (∃ (dq : DFrac) (anns : List Annotation), (t.Annotations' ↦*{dq} anns : IProp GF)) ∗
-    ∃ (dq : DFrac) (cs : List Condition), (t.Conditions' ↦*{dq} cs : IProp GF) ∗ honestNodes cs)
+    ∃ (dq : DFrac) (cs : List Condition), (t.Conditions' ↦*{dq} cs : IProp GF) ∗ honestNodes cs ∗
+      ⌜(cs.map weight).sum ≤ most⌝)
 
-theorem policyMemory_splits : SplitsScopes (GF := GF) policyMemory := by
+theorem policyMemory_splits (weight : Condition → Nat) (most : Nat) :
+    SplitsScopes (GF := GF) (policyMemory weight most) := by
   intro t
   unfold policyMemory
   iintro ⟨Ha, Hr, Hrest⟩
@@ -57,19 +59,25 @@ theorem policyMemory_splits : SplitsScopes (GF := GF) policyMemory := by
   iintro Ha Hr
   iframe
 
-theorem policyMemory_conditions : GivesConditions (GF := GF) policyMemory honestNodes := by
+theorem policyMemory_conditions (weight : Condition → Nat) (most : Nat) :
+    GivesConditions (GF := GF) (policyMemory weight most) honestNodes weight most := by
   intro t
   unfold policyMemory
-  iintro ⟨Ha, Hr, Has, ⟨%dq, %cs, Hcs, Hnodes⟩⟩
+  iintro ⟨Ha, Hr, Has, ⟨%dq, %cs, Hcs, Hnodes, %hmost⟩⟩
   iexists t.Conditions', dq, cs
   isplitr
   · ipureintro
     rfl
+  isplitr
+  · ipureintro
+    exact hmost
   iframe Hcs Hnodes
   iintro Hcs Hnodes
   iframe Ha Hr Has
   iexists dq, cs
   iframe
+  ipureintro
+  exact hmost
 
 end memory
 

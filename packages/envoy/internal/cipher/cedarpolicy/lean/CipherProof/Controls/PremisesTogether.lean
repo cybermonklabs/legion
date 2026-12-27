@@ -4,9 +4,8 @@ policy (`policyMemory`) and one policy that has something in each part of it: an
 annotation, and a condition whose node is an entity.
 
 **The functions here are stand-ins, and not the Go.** They show that the premises do not contradict one another, and
-nothing about `ParsePolicy`, `annotations`, `principalIdentityNames`, `groupAddress`, `NewNode` or `Inspect`. Two premises
-name the Go's functions themselves, so no stand-in can meet them, and they are not in `premises_together`:
-`AddBoundsAnswers` and `SortsGroups`.
+nothing about `ParsePolicy`, `annotations`, `principalIdentityNames`, `groupAddress`, `NewNode` or `Inspect`. One premise
+names the Go's function itself, so no stand-in can meet it, and it is not in `premises_together`: `AddBoundsAnswers`.
 
 `policyMemory` is enough for these stand-ins and not for the Go: `annotations` and `Inspect` read the memory inside a
 condition's nodes, such as the arguments of a call, and `policyMemory` has none of it. `wp_compile_retains` is for every
@@ -107,12 +106,15 @@ theorem oneNode_typed : NodeTyped oneNode := by
   cases hw
   exact ⟨_, rfl⟩
 
+/-- The memory for the stand-ins: a condition has one node, and a policy one condition at most. -/
+def oneMemory : GoTree → IProp GF := policyMemory (fun _ => 1) 1
+
 /-- The three arrays are the policy's memory. -/
 theorem oneTree_memory (es anns cs : GoSlice) :
     ((es ↦* [oneEntity] : IProp GF) ∗ (anns ↦* [oneAnnotation] : IProp GF) ∗ (cs ↦* [oneCondition] : IProp GF)) ⊢
-      policyMemory (oneTree es anns cs) := by
+      oneMemory (oneTree es anns cs) := by
   iintro ⟨Hes, Hanns, Hcs⟩
-  unfold policyMemory
+  unfold oneMemory policyMemory
   dsimp only [oneTree]
   isplitl [Hes]
   · unfold ownScopeEntities
@@ -143,7 +145,7 @@ theorem oneTree_memory (es anns cs : GoSlice) :
   · iexact Hcs
   unfold honestNodes
   ipureintro
-  intro c hc
+  refine ⟨fun c hc => ?_, by simp⟩
   rw [List.mem_singleton.mp hc]
   exact oneNode_typed
 
@@ -210,7 +212,7 @@ def inspectOnce : val :=
         github_com.cedar_policy.cedar_go.x.exp.ast.Node.underlying go!"v"))) (Var "n")))
       (Val #())))
 
-theorem annotationsNone_answers : AnnotationsAnswers (GF := GF) annotationsNone policyMemory := by
+theorem annotationsNone_answers : AnnotationsAnswers (GF := GF) annotationsNone oneMemory := by
   intro pv t
   iintro %Φ ⟨-, Hp⟩ HΦ
   unfold annotationsNone
@@ -221,7 +223,7 @@ theorem annotationsNone_answers : AnnotationsAnswers (GF := GF) annotationsNone 
   ipureintro
   rfl
 
-theorem namesSame_answers : NamesAnswers (GF := GF) namesSame policyMemory := by
+theorem namesSame_answers : NamesAnswers (GF := GF) namesSame oneMemory := by
   intro pv t m ids
   iintro %Φ ⟨-, Hp, Hm⟩ HΦ
   unfold namesSame
@@ -247,15 +249,15 @@ theorem nodeOf_makes : MakesNode (GF := GF) nodeOf := by
   ipureintro
   rfl
 
-theorem inspectOnce_walks : WalksNodes (GF := GF) inspectOnce honestNodes := by
-  intro cs c hc nd hnd fn I hfn
+theorem inspectOnce_walks : WalksNodes (GF := GF) inspectOnce honestNodes (fun _ => 1) := by
+  intro cs c hc nd hnd fn I _ hfn n
   iintro %Φ ⟨HI, Hnodes⟩ HΦ
   unfold honestNodes
   icases Hnodes with %hn
   unfold inspectOnce
   wp_call
   try wp_pures
-  wp_apply (hfn nd.v' (by rw [hnd]; exact hn c hc)) $$ [HI] as %b HI
+  wp_apply (hfn n nd.v' (by rw [hnd]; exact hn c hc)) $$ [HI] as %b HI
   · iframe
   try wp_pures
   iapply HΦ
@@ -264,8 +266,9 @@ theorem inspectOnce_walks : WalksNodes (GF := GF) inspectOnce honestNodes := by
   exact hn
 
 theorem parseOne_parses :
-    ParsesAs (GF := GF) parseOne policyMemory (fun _ scopes => ∃ es, scopes = (inScope es, allScope)) := by
-  intro id text
+    ParsesAs (GF := GF) parseOne oneMemory (fun _ scopes => ∃ es, scopes = (inScope es, allScope))
+      (fun _ => True) := by
+  intro id text _
   iintro %Φ - HΦ
   unfold parseOne
   wp_call
@@ -316,12 +319,13 @@ theorem parseOne_parses :
 /-- All of them at once, with one memory: the two conditions on `own`, for every policy, and the premises about six
 functions, for the stand-ins above. -/
 theorem premises_together :
-    SplitsScopes (GF := GF) policyMemory ∧ GivesConditions (GF := GF) policyMemory honestNodes ∧
-      ParsesAs (GF := GF) parseOne policyMemory (fun _ scopes => ∃ es, scopes = (inScope es, allScope)) ∧
-      AnnotationsAnswers (GF := GF) annotationsNone policyMemory ∧ NamesAnswers (GF := GF) namesSame policyMemory ∧
+    SplitsScopes (GF := GF) oneMemory ∧ GivesConditions (GF := GF) oneMemory honestNodes (fun _ => 1) 1 ∧
+      ParsesAs (GF := GF) parseOne oneMemory (fun _ scopes => ∃ es, scopes = (inScope es, allScope))
+        (fun _ => True) ∧
+      AnnotationsAnswers (GF := GF) annotationsNone oneMemory ∧ NamesAnswers (GF := GF) namesSame oneMemory ∧
       AddressesGroups (GF := GF) addressSame ∧ MakesNode (GF := GF) nodeOf ∧
-      WalksNodes (GF := GF) inspectOnce honestNodes :=
-  ⟨policyMemory_splits, policyMemory_conditions, parseOne_parses, annotationsNone_answers, namesSame_answers,
+      WalksNodes (GF := GF) inspectOnce honestNodes (fun _ => 1) :=
+  ⟨policyMemory_splits _ _, policyMemory_conditions _ _, parseOne_parses, annotationsNone_answers, namesSame_answers,
     addressSame_answers, nodeOf_makes, inspectOnce_walks⟩
 
 end together

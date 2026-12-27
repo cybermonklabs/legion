@@ -180,9 +180,11 @@ def parsedOwns (own : GoTree → IProp GF) (reads : GoString → GoInterface × 
     ∃ e : GoInterfaceOk, ⌜err = interface.ok e⌝ ∗ PrintableError e)
 
 /-- The premise about a function `parse` in the place of `ParsePolicy`. It is a premise: nothing here says
-that cedar-go's parser meets it. -/
-def ParsesAs (parse : val) (own : GoTree → IProp GF) (reads : GoString → GoInterface × GoInterface → Prop) : Prop :=
-  ∀ id text : GoString,
+that cedar-go's parser meets it. `short` says for
+which texts: a bound on the text is what bounds the groups that its policy can name. -/
+def ParsesAs (parse : val) (own : GoTree → IProp GF) (reads : GoString → GoInterface × GoInterface → Prop)
+    (short : GoString → Prop) : Prop :=
+  ∀ id text : GoString, short text →
     {{ isPkgInit (PROP := IProp GF) pkg_id.github_com.sjawhar.envoy.«internal».cipher.cedarpolicy }}
       (App (App (Val parse) (Val #id)) (Val #text))
     {{ (pv : Policy) (err : GoInterface), RET (PairV #pv #err); parsedOwns own reads id text pv err }}
@@ -246,9 +248,9 @@ theorem allTree_typed : TreeTyped allTree := by
 
 /-- `ParsesAs` is met by a function that makes a policy, so what is proved under it is not empty. `own` can be
 anything that holds of `allTree`, as the ownership of its two empty slices does. -/
-theorem parseAll_parsesAs (own : GoTree → IProp GF) (hown : ⊢ own allTree) :
-    ParsesAs parseAll own (fun _ scopes => scopes = (allScope, allScope)) := by
-  intro id text
+theorem parseAll_parsesAs (own : GoTree → IProp GF) (hown : ⊢ own allTree) (short : GoString → Prop) :
+    ParsesAs parseAll own (fun _ scopes => scopes = (allScope, allScope)) short := by
+  intro id text _
   iintro %Φ - HΦ
   unfold parseAll
   wp_call

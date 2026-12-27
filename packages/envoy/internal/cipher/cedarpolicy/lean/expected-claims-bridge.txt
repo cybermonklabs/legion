@@ -162,11 +162,19 @@ Perennial.CipherBridge.wp_policy_row_ends
 # saying for which row.
 Perennial.CipherBridge.rowPairs_take
 Perennial.CipherBridge.wp_policy_loop_ends
-# compile itself, for every revision: nil, nil and an error, or a value that meets CompileRetainsExactly. It rests on
-# premises about eight functions that compile calls and one about a policy's memory. None is shown of the Go.
+# The sort at the end of compile: Go's own slices.SortFunc, cmp.Compare and cmp.Or, for at most 2^62 groups.
+Perennial.CipherBridge.wp_Compare_string
+Perennial.CipherBridge.wp_Compare_String
+Perennial.CipherBridge.wp_Or_two
+Perennial.CipherBridge.groupLt_order
+Perennial.CipherBridge.groupOrder_implements
+Perennial.CipherBridge.wp_sort_groups
+# compile itself, for a revision whose policies can name at most 2^62 groups: nil, nil and an error, or a value that meets
+# CompileRetainsExactly. It rests on premises about seven functions that compile calls and one about a policy's memory.
+# None is shown of the Go.
 Perennial.CipherBridge.wp_compile_retains
 # One memory of a policy, and with it the premises that a stand-in can meet, all at once. The functions are stand-ins and
-# not the Go. addBounds and the sort are not among them: their premises name the Go's own functions.
+# not the Go. addBounds is not among them: its premise names the Go's own function.
 Perennial.CipherBridge.policyMemory_splits
 Perennial.CipherBridge.policyMemory_conditions
 Perennial.CipherBridge.oneTree_memory
