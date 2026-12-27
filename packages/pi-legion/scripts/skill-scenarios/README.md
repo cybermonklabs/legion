@@ -1055,7 +1055,9 @@ The case is `SKILL_SCENARIOS_TOOL_GUIDANCE_CASE`; runs are named `tool-guidance-
 
 Subjects use `anthropic/claude-opus-5-6` with `xhigh` thinking in the parent session and every nested agent session.
 This requirement applies to baseline, candidate and matched rule-absent labels.
-For key-file or id-token profiles, set `LEGION_E2E_MODEL=anthropic/claude-opus-5-6` and `LEGION_E2E_MODEL_THINKING=xhigh` when running `rig.sh profile`.
+Build a subject's profile on the `provider` route, with `LEGION_E2E_MODEL_PROVIDER_MODEL=claude-opus-5-6` and `LEGION_E2E_MODEL_THINKING=xhigh` when running `rig.sh profile`.
+Its provider block must declare the model, because the pinned Oh My Pi does not list it: a key-file or id-token profile that names it builds, and its session then exits with `Model "@default" not found`.
+A header the endpoint routes by goes in the same block, so the parent session and every nested agent send it.
 The thinking override applies only to subject profiles.
 It sets `defaultThinkingLevel` and adds `:xhigh` to every chat-role selector, including nested-agent roles.
 `enabledModels` keeps the bare model identifier.

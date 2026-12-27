@@ -18,6 +18,12 @@ import {
 import { homedir } from "node:os";
 import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
+import {
+  type Cleanup,
+  call,
+  messageStream,
+  serveStandin,
+} from "@legion/pi-shared/test/omp-harness";
 import { linkOmpNatives } from "@legion/pi-shared/test/omp-natives";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { hostTool, skipWithout } from "@legion/test-fixtures/host-tools";
@@ -3191,12 +3197,12 @@ describe("model-standin.ts", () => {
   });
 });
 
-describe("the id-token route over the pinned Oh My Pi", () => {
+describe("the model routes over the pinned Oh My Pi", () => {
   const omp = process.env.LEGION_TEST_OMP;
   const skipOmp = omp === undefined && process.env.GITHUB_ACTIONS !== "true";
   if (skipOmp)
     console.error(
-      "UNKNOWN: rig.test.ts's id-token refresh row runs the real Oh My Pi and needs LEGION_TEST_OMP (the runner's --omp sets it); it does not run here"
+      "UNKNOWN: rig.test.ts's model-route rows run the real Oh My Pi and need LEGION_TEST_OMP (the runner's --omp sets it); they do not run here"
     );
 
   async function refusedFirst(omp: string, renews: boolean) {
@@ -3277,6 +3283,122 @@ describe("the id-token route over the pinned Oh My Pi", () => {
         answered: [null],
       });
       expect(same.stderr).toContain("Token Expired");
+    }
+  );
+
+  const AgentCall = z.object({
+    model: z.string(),
+    output_config: z.object({ effort: z.string() }),
+    metadata: z.object({ user_id: z.string() }).optional(),
+    tools: z.array(z.unknown()).optional(),
+  });
+
+  async function unlistedModelCalls(omp: string, headers: Record<string, string>) {
+    const dir = freshDir("unlisted-model");
+    const cleanup: Cleanup = [];
+    const calls: { session?: string; tags: string | null; model: string; effort: string }[] = [];
+    const parentTurns = [
+      call("task", {
+        context: "One scratch check.",
+        tasks: [{ name: "Checker", task: "Report.", solutionSpace: "one fixed report" }],
+      }),
+      call("wait", {}),
+    ];
+    const { base } = serveStandin(cleanup, (_, body, request) => {
+      if (request.method !== "POST") return Response.json({ data: [] });
+      const { model, output_config, metadata, tools } = AgentCall.parse(body);
+      const session = tools === undefined ? undefined : metadata?.user_id;
+      const parent = session !== undefined && session === (calls[0]?.session ?? session);
+      calls.push({
+        session,
+        tags: request.headers.get("x-litellm-tags"),
+        model,
+        effort: output_config.effort,
+      });
+      const block = (parent && parentTurns.shift()) || {
+        type: "text" as const,
+        text: MODEL_STANDIN_MESSAGE,
+      };
+      return new Response(messageStream([block], `msg_${calls.length}`), {
+        headers: { "content-type": "text/event-stream" },
+      });
+    });
+    try {
+      const token = path.join(dir, "model-token");
+      writeFileSync(token, "#!/bin/sh\necho rig-test-token\n", { mode: 0o755 });
+      const file = path.join(dir, "models.yml");
+      const anthropic = {
+        baseUrl: `${base}/anthropic`,
+        auth: "apiKey",
+        api: "anthropic-messages",
+        apiKey: `!${token}`,
+        headers,
+        models: [{ id: "claude-unlisted-9", reasoning: true, input: ["text"] }],
+      };
+      writeFileSync(file, JSON.stringify({ providers: { anthropic } }));
+      const built = bash(
+        [
+          "set -euo pipefail",
+          assignment("route_model_id"),
+          bunBinLine(),
+          ...[...profileFunctions, "install_provider_route", "route_config"].map(fn),
+          "checkout_commit() { printf 'fixture parents=base\\n'; }",
+          'work=$1 maps=$1/maps root=$3; cmd_profile probe "$2"',
+        ].join("\n"),
+        [dir, profileCheckout(), root],
+        {
+          LEGION_E2E_MODEL_ROUTE: "provider",
+          LEGION_E2E_MODEL_PROVIDER_FILE: file,
+          LEGION_E2E_MODEL_PROVIDER: "anthropic",
+          LEGION_E2E_MODEL_PROVIDER_MODEL: "claude-unlisted-9",
+          LEGION_E2E_MODEL_THINKING: "xhigh",
+        }
+      );
+      expect({ code: built.code, stderr: built.stderr }).toEqual({ code: 0, stderr: "" });
+      const home = path.join(realpathSync(path.join(dir, "maps/profiles/probe")), "home");
+      await linkOmpNatives(omp, home);
+      const run = Bun.spawn(
+        [omp, "-p", "Check.", "--model", "@default", "--no-extensions", "--no-skills"],
+        {
+          cwd: freshDir("unlisted-model-cwd"),
+          env: {
+            HOME: home,
+            OMP_PROFILE: "skills",
+            PATH: "/usr/local/bin:/usr/bin:/bin",
+            PI_NOTIFICATIONS: "off",
+            PI_NO_TITLE: "1",
+            HTTPS_PROXY: "http://127.0.0.1:9",
+            NO_PROXY: new URL(base).hostname,
+          },
+          stdout: "ignore",
+          stderr: "pipe",
+          timeout: 120_000,
+        }
+      );
+      const [code, stderr] = await Promise.all([run.exited, new Response(run.stderr).text()]);
+      expect({ code, stderr: code === 0 ? "" : stderr }).toEqual({ code: 0, stderr: "" });
+    } finally {
+      for (const step of cleanup.reverse()) await step();
+    }
+    const turns = calls.filter((each) => each.session !== undefined);
+    return {
+      sessions: new Set(turns.map((each) => each.session)).size,
+      efforts: [...new Set(turns.map((each) => each.effort))],
+      models: [...new Set(calls.map((each) => each.model))],
+      tags: [...new Set(calls.map((each) => each.tags))],
+    };
+  }
+
+  test.skipIf(skipOmp)(
+    "a provider block starts a model Oh My Pi does not list, and the parent and its nested agent send the block's headers at the profile's thinking level",
+    async () => {
+      if (omp === undefined) throw new Error("LEGION_TEST_OMP is unset on GitHub Actions");
+      const sent = { sessions: 2, efforts: ["xhigh"], models: ["claude-unlisted-9"] };
+      expect(await unlistedModelCalls(omp, { "x-litellm-tags": "account:example" })).toEqual({
+        ...sent,
+        tags: ["account:example"],
+      });
+      expect(await unlistedModelCalls(omp, {})).toEqual({ ...sent, tags: [null] });
     }
   );
 });
