@@ -169,6 +169,6 @@ func nameReadable(kinds []string, kindExpr, idExpr, seen string, byRefKey bool, 
 
 func riskPlacementNameReadable(kinds []string, kindExpr, idExpr, seen string, byRefKey bool, viewer func() string) string {
 	return `(case when ` + documentBlockAddress(kindExpr, idExpr) + ` then ` +
-		unhiddenKind(BlockNodeKind, idExpr, seen) + ` and ` + placedBlockReadable(idExpr, seen, viewer) + `
+		placedBlockReadable(idExpr, seen, viewer) + `
 		else ` + nameReadable(kinds, kindExpr, idExpr, seen, byRefKey, viewer) + ` end)`
 }
