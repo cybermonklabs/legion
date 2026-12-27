@@ -499,6 +499,13 @@ and does not register.
 - In a process of its own, `/new` moves the registration at the new thread's first prompt.
   The new thread can receive messages and call `dispatch` while its MCP server waits for ownership.
   Its Envoy tools become available when its MCP server takes over.
+- Envoy gives address-bound tools only to a calling thread that matches its live root record.
+  A verified sub-agent has no Envoy address. Its `envoy_whoami` reports its thread and root
+  session IDs, and `envoy_sessions` lists sessions within the configured listener credential's
+  scope without using the root's session credential.
+  The sub-agent can return any message, subscription, or other Envoy request to its parent.
+  Calls without `_meta.threadId` are refused on both routes. A Codex version that sends only
+  `_meta.threadId` can still call as a matching live root, but cannot establish a child relationship.
 - The `dispatch` tool acts only as the thread Codex names in `_meta.threadId`; a call that names none is refused.
   Its child gets that thread as `CODEX_THREAD_ID` and none of the other variables a `dispatch` command reads a session from (`ENVOY_SESSION_ID`, `CLAUDE_CODE_SESSION_ID`, `DISPATCH_SESSION_ID`).
   With a pinned Dispatch server, the child uses the thread's latest turn directory, then its own record's directory, then the current same-process record's directory, then the user's home.
@@ -507,7 +514,6 @@ and does not register.
   If that configuration names no Dispatch, the child runs in the server's directory instead, so no checkout file can turn Dispatch on.
   Bun's `--no-env-file --config=/dev/null` stops a checkout's `.env` and `bunfig.toml` preload from changing the child before the CLI starts.
   The child's `PATH` keeps only the server's absolute `PATH` entries, else `/usr/local/bin:/usr/bin:/bin`, so an empty or relative entry cannot make a checkout's program run as the `tmux`, `jj` or `git` that the CLI starts.
-  On the shared Codex app server, Envoy tools also require `_meta.threadId`; alternate turn metadata no longer supplies a thread.
 - A message reaches an idle session through `codex queue`, which Codex takes as a new turn a few
   seconds later. One that arrives during a turn waits in the plugin's inbox, and the
   `PostToolUse` hook (`hooks/codex-tool-hook.ts`) hands it to the model in the turn's next

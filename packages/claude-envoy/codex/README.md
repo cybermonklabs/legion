@@ -9,7 +9,6 @@ the session.
 It ships the Dispatch skills.
 
 The tool runs only the explicitly allowed Dispatch subcommands, as the thread Codex names in `_meta.threadId`.
-Envoy tools on the shared app server also require `_meta.threadId`, not alternate turn metadata.
 Unknown commands, `proxy`, `login`, `api --method` and `result --project` are refused before a child starts.
 Its target and credential come from the server's own configuration, never a checkout's `.envoy/envoy.json`, `.env` or `bunfig.toml`.
 Relative credential-file and sign-in-directory settings resolve against the server's directory, not the checkout's.
@@ -26,6 +25,15 @@ including plain `codex` and `codex agents` threads on the shared app server. Eac
 gets its own messages, leaves the Agents page when Codex unloads it, and reappears under the same
 id when resumed. Sessions in their own process, such as `codex --no-daemon` or `codex exec`, also
 register.
+
+Envoy gives address-bound tools only to verified root threads. A sub-agent can use `envoy_whoami`
+to read its thread and root session IDs and see that it has no Envoy address of its own.
+It can use `envoy_sessions` when the configured listener credential permits a read without the
+root's session credential. It can return any other Envoy request to its parent.
+Codex must supply both `_meta.threadId` and `_meta.sessionId` to verify a child. Older versions
+that send only `_meta.threadId` can still call as a matching live root. Envoy refuses tool calls
+that omit the calling thread ID.
+
 Codex asks again for each new version of the plugin. When Codex installs a new version, it deletes
 the old version's directory; a session started from the old version keeps its Envoy and `dispatch`
 tools, but Codex runs none of its hooks again, so restart that session.

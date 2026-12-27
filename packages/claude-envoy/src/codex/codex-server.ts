@@ -4,6 +4,7 @@ import { rm } from "node:fs/promises"
 import { homedir } from "node:os"
 import { delimiter, dirname, isAbsolute, join, relative, resolve, sep } from "node:path"
 import { setTimeout as delay } from "node:timers/promises"
+import { SESSION_VAR, usesTokenFile } from "@legion/cipher-client/environment"
 import { DELIVERY_CAPABILITIES } from "@legion/contracts"
 import { commandAt, MULTI_WORD_COMMANDS } from "@legion/envoy-client/dispatch-command"
 import {
@@ -25,6 +26,7 @@ import {
   type SessionConfigFile,
   sessionConfigFile,
   sessionDispatchSettings,
+  sessionEnvoySettings,
   sessionDispatchUrl,
   sessionSettings,
 } from "@legion/envoy-client/session-settings"
@@ -57,6 +59,7 @@ import {
   type ChannelToolRuntime,
   channelToolDefinitions,
   executeEnvoyTool,
+  listEnvoySessions,
   MCP_SERVER_INFO,
   mcpResult,
   startChannelSession,
@@ -170,17 +173,22 @@ const DispatchToolArguments = z.object({
   stdin: z.string().optional(),
 })
 
+const CHILD_TOOL_PREFIX = "codex-subagent:"
+
 export function sharedToolCall(
   thread: string | undefined,
   name: string,
   args: unknown,
-): { readonly thread: string; readonly name: string; readonly args: unknown } {
+  session?: string,
+) {
   if (thread === undefined) throw new Error("Codex did not identify the calling thread")
-  return { args, name, thread }
+  if (session === undefined || session === thread) return { args, name, thread }
+  // An owner running an older build must never interpret this as a root tool call.
+  return { args, name: `${CHILD_TOOL_PREFIX}${name}`, session, thread }
 }
 
 const STANDBY_NOTE =
-  "another of this codex process's plugin servers serves its Envoy session, because Codex starts one server per thread and one of them owns the session; after /new, this thread's Envoy tools start once every server started before this one has exited, which for the previous thread's server is thread_unload_delay (60 s by default) after that thread went idle with no subscriber, and messages to this session arrive meanwhile; the dispatch tool works now"
+  "another plugin server still owns this Codex process's Envoy session. This root thread can use Envoy when its server takes ownership"
 
 const OWNER_RECHECK_MS = 5_000
 
@@ -230,6 +238,69 @@ export function callingThread(meta: unknown): string | undefined {
   if (typeof meta !== "object" || meta === null || !("threadId" in meta)) return undefined
   const thread = meta.threadId
   return typeof thread === "string" && threadIdShape(thread) ? thread : undefined
+}
+
+function envoyCaller(meta: unknown) {
+  const thread = callingThread(meta)
+  if (thread === undefined || typeof meta !== "object" || meta === null) return undefined
+  // Older Codex sends only threadId. It can name an existing root but cannot prove a child.
+  if (!("sessionId" in meta)) return { thread }
+  const session = meta.sessionId
+  if (typeof session === "string" && threadIdShape(session)) return { thread, session }
+  return undefined
+}
+
+function refuseEnvoyCaller(reason = "could not verify the calling Codex thread"): never {
+  throw new Error(
+    `Envoy ${reason}. Envoy operations that need an address are available only to the root thread. Return what you need to your parent.`,
+  )
+}
+
+async function callChildEnvoyTool(
+  thread: string,
+  root: string,
+  name: string,
+  args: unknown,
+  cwd: string,
+  { configFile }: CodexRuntimeOptions,
+  signal: AbortSignal,
+): Promise<unknown> {
+  if (name === "envoy_whoami") {
+    return {
+      thread_id: thread,
+      root_session_id: root,
+      envoy_address: null,
+      message: "This Codex sub-agent has no Envoy address of its own.",
+    }
+  }
+  if (name !== "envoy_sessions") {
+    refuseEnvoyCaller("identified the calling thread as a Codex sub-agent")
+  }
+
+  // A token file contains a credential issued to a named session.
+  if (usesTokenFile(process.env)) {
+    throw new Error("Envoy session lookup needs a listener credential available to the Codex sub-agent.")
+  }
+  const envoy = await sessionEnvoySettings(
+    configFile,
+    { ...process.env, [SESSION_VAR]: undefined },
+    { cwd, nats: false },
+  )
+  if (!envoy.enabled) throw new Error(envoy.error ?? envoy.notice)
+  signal.throwIfAborted()
+  return listEnvoySessions(
+    createEnvoyClient({
+      baseUrl: envoy.url,
+      credential: envoy.credential,
+      noCredential: envoy.noCredential,
+      fetch: (input, init) =>
+        fetch(input, {
+          ...init,
+          signal: init?.signal == null ? signal : AbortSignal.any([signal, init.signal]),
+        }),
+    }),
+    args,
+  )
 }
 
 export function dispatchToolDefinition() {
@@ -747,18 +818,33 @@ async function serveCodex(): Promise<void> {
         ...(answer.isError ? { isError: true } : {}),
       }
     }
+    const caller = envoyCaller(request.params._meta)
+    if (caller === undefined) refuseEnvoyCaller()
+    const { thread: calling, session } = caller
     const { name, arguments: args } = request.params
+    const callSignal = AbortSignal.any([stopping.signal, signal])
     if (await within(sharedness, signal)) {
-      return mcpResult(
-        await callSharedCodexTool(
-          serversDirectory,
-          sharedToolCall(thread, name, args),
-          AbortSignal.any([stopping.signal, signal]),
-        ),
-      )
+      return mcpResult(await callSharedCodexTool(
+        serversDirectory,
+        sharedToolCall(calling, name, args, session),
+        callSignal,
+      ))
     }
+    const record = await readCodexSessionRecord(recordFile).catch(() => undefined)
+    const started = await within(observedCodexStart, signal)
+    if (record === undefined || !recordOfProcess(record, started) || (await endedNow(record.session_id))) {
+      refuseEnvoyCaller()
+    }
+    callSignal.throwIfAborted()
+    if (calling !== record.session_id) {
+      if (session !== record.session_id || (await processStartedLater(codexPid)) !== started) {
+        refuseEnvoyCaller()
+      }
+      return mcpResult(await callChildEnvoyTool(calling, session, name, args, record.cwd, options, callSignal))
+    }
+    if (session !== undefined && session !== calling) refuseEnvoyCaller()
     if (legacy === undefined) throw new Error(`Envoy is not ready: ${notReady}`)
-    return mcpResult(await legacy.call(name, args))
+    return mcpResult(await legacy.call(name, args, calling))
   })
 
   const toolContext: DispatchToolContext = {
@@ -1056,7 +1142,7 @@ interface CodexRuntimeOptions {
 interface CodexThreadRuntime {
   readonly done: Promise<void>
   readonly stop: (retainRegistration?: () => Promise<boolean>) => void
-  readonly call: (tool: string, args: unknown) => Promise<unknown>
+  readonly call: (tool: string, args: unknown, expectedThread: string) => Promise<unknown>
 }
 
 async function runSharedCodexOwner(
@@ -1072,14 +1158,32 @@ async function runSharedCodexOwner(
     warn(`the start of codex process ${codexPid} cannot be read; its threads cannot register`)
     return
   }
-  const threads = new Map<string, { generation: string; runtime: CodexThreadRuntime }>()
+  const threads = new Map<string, { generation: string; cwd: string; runtime: CodexThreadRuntime }>()
   const closeTools = await serveSharedCodexTools(
     serversDirectory,
     owner,
-    async ({ thread, name, args }) => {
+    async ({ thread, session, name, args }) => {
       const slot = threads.get(thread)
-      if (slot !== undefined) return slot.runtime.call(name, args)
-      throw new Error("Envoy is not ready: the calling Codex thread has no active session")
+      if (session !== undefined && session !== thread) {
+        const root = threads.get(session)
+        if (
+          !name.startsWith(CHILD_TOOL_PREFIX) ||
+          slot !== undefined ||
+          root === undefined ||
+          (await processStartedLater(codexPid)) !== started ||
+          !(await sharedCodexRecordActive(
+            sharedCodexRecordFile(stateDirectory, codexPid, session),
+            root.generation,
+          ).catch(() => false))
+        ) {
+          refuseEnvoyCaller()
+        }
+        return callChildEnvoyTool(
+          thread, session, name.slice(CHILD_TOOL_PREFIX.length), args, root.cwd, options, signal,
+        )
+      }
+      if (slot !== undefined) return slot.runtime.call(name, args, thread)
+      refuseEnvoyCaller("could not verify the calling Codex thread because it has no active session")
     },
   )
   const standbyBackoff = new ThreadStartBackoff()
@@ -1216,7 +1320,7 @@ async function runSharedCodexOwner(
           if (!backoff.mayStart(thread)) continue
           const startedAt = performance.now()
           const runtime = startCodexThreadRuntime(record, options)
-          const slot = { generation: record.generation, runtime }
+          const slot = { generation: record.generation, cwd: record.cwd, runtime }
           threads.set(thread, slot)
           void runtime.done
             .then(
@@ -1945,11 +2049,12 @@ function startCodexThreadRuntime(
   return {
     done,
     stop,
-    async call(tool, args) {
+    async call(tool, args, expectedThread) {
       if (stopping.signal.aborted)
         throw new Error("Envoy is not ready: the calling Codex thread has no active session")
       await requireActive()
       if (runtime === undefined) throw new Error(`Envoy is not ready: ${notReady}`)
+      if (runtime.identity.id !== expectedThread) refuseEnvoyCaller()
       return executeEnvoyTool(runtime, tool, args)
     },
   }

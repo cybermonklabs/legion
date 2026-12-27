@@ -9,6 +9,7 @@ import { threadIdShape } from "./codex-thread-id"
 
 const ToolCall = z.object({
   thread: z.string().refine(threadIdShape),
+  session: z.string().refine(threadIdShape).optional(),
   name: z.string(),
   args: z.unknown(),
 })

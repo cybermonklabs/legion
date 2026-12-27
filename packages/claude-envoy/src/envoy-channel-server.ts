@@ -2388,6 +2388,21 @@ export interface ChannelToolRuntime {
   readonly session: ChannelSession
   readonly clientInstanceID: string
 }
+
+export async function listEnvoySessions(client: Pick<EnvoyClient, "listSessions">, input: unknown) {
+  const spec = envoyToolSpecs.find(
+    (candidate) => candidate.operation === EnvoyToolOperation.listSessions,
+  )
+  if (spec === undefined) throw new UnsupportedEnvoyToolError("envoy_sessions")
+  const args = parseArguments(spec, input)
+  const sessions = await client.listSessions({
+    ...(args.dir === undefined ? {} : { directory: args.dir }),
+    ...(args.title === undefined ? {} : { title: args.title }),
+    include: "unresponsive",
+  })
+  return sessionsOnMachine(sessions, args.machine)
+}
+
 export async function executeEnvoyTool(
   runtime: ChannelToolRuntime,
   name: string,
@@ -2468,15 +2483,8 @@ export async function executeEnvoyTool(
     case EnvoyToolOperation.whoami:
       parseArguments(spec, input)
       return { session_id: identity.id, machine_id: machineID(), dir: identity.directory }
-    case EnvoyToolOperation.listSessions: {
-      const args = parseArguments(spec, input)
-      const sessions = await runtime.client.listSessions({
-        ...(args.dir === undefined ? {} : { directory: args.dir }),
-        ...(args.title === undefined ? {} : { title: args.title }),
-        include: "unresponsive",
-      })
-      return sessionsOnMachine(sessions, args.machine)
-    }
+    case EnvoyToolOperation.listSessions:
+      return listEnvoySessions(runtime.client, input)
     case EnvoyToolOperation.setRole: {
       const args = parseArguments(spec, input)
       refuseClaimWhileStopping(runtime.session, args.role)
