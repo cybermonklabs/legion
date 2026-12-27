@@ -423,7 +423,7 @@ func (s *server) readMyReplies(r *http.Request, caller model.Actor, read myRepli
 			response.Total += total
 		}
 		replyArgs := append(withAfter(myRepliesPageArgs(args, reach, from), after), refs.VisibilityArg(caller))
-		replyRows, err := s.readMyReplyRows(ctx, tx, pageQuery, replyArgs)
+		replyRows, err := s.readMyReplyRows(ctx, tx, priorityStatement(ctx, pageQuery), replyArgs)
 		if err != nil {
 			return displaymodel.MyRepliesResponse{}, err
 		}

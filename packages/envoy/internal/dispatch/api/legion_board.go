@@ -393,13 +393,13 @@ func (p *legionBoardPopulation) describe(ctx context.Context, pool *store.Pool) 
 	if len(p.issues) == 0 {
 		return nil
 	}
-	rows, err := pool.Query(ctx, `
-		with recursive subjects as (select unnest($2::text[]) as key), `+refs.IssueReaderPriorityTerms+`
+	rows, err := pool.Query(ctx, priorityStatement(ctx, `
+		with recursive subjects as (select unnest($2::text[]) as key), `+refs.IssuePriorityTerms+`
 		select i.key, i.title, i.priority, `+refs.IssuePriorityColumns+`
 		from issues i
 		`+refs.IssuePriorityJoin+`
 		where i.project_key = $1 and i.key = any($2)
-	`, p.project, slices.Collect(maps.Keys(p.issues)))
+	`), p.project, slices.Collect(maps.Keys(p.issues)))
 	if err != nil {
 		return err
 	}

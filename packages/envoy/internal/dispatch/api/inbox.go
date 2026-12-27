@@ -150,14 +150,14 @@ func (s *server) readInboxAsks(ctx context.Context, caller model.Actor, credenti
 		return nil, err
 	}
 	defer tx.Rollback(ctx)
-	rows, err := tx.Query(ctx, `
+	rows, err := tx.Query(ctx, priorityStatement(ctx, `
 		with recursive ask_visibility as materialized (select `+access.ResolveArgumentSQL("$4")+` as arg), subjects as (
 			select distinct i.key
 			from asks a
 			join issues i on i.key = a.issue_key
 			left join artifacts ar on ar.id = a.artifact_id
 			where `+listed+`
-		), `+refs.IssueReaderPriorityTerms+`
+		), `+refs.IssuePriorityTerms+`
 		select `+inboxsql.AskReadColumns+`,
 		       i.key, i.title, i.assignee, i.priority, `+refs.IssuePriorityColumns+`,
 		       ar.project_key, ar.slug, ar.name, `+snoozeColumn+`, `+scopeColumn+`
@@ -169,7 +169,7 @@ func (s *server) readInboxAsks(ctx context.Context, caller model.Actor, credenti
 		       or ($2 = 'login' and `+inboxsql.AskedOfPersonExpression+` = $3))
 		order by `+refs.IssuePriorityResolved+` asc nulls last, waiting_on desc,
 		         coalesce(lr.created_at, a.created_at) desc, a.id desc
-	`, args...)
+	`), args...)
 	if err != nil {
 		return nil, err
 	}

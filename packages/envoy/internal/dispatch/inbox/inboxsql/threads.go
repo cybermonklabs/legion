@@ -59,7 +59,7 @@ var (
 // MyRepliesPageRestFor is what every state selects over the rows the cut kept. The unread count
 // reads an ask's answer as a write in its thread as the ask's node holds it (asks.NodeAnswererOf,
 // asks.NodeAnsweredAtOf), as every read of an answer reads it (R3). A row carries the priority its
-// issue resolves to and its source beside the issue's own (refs.IssueReaderPriorityTerms), climbed once
+// issue resolves to and its source beside the issue's own (refs.IssuePriorityTerms), climbed once
 // for the page from the issues of its rows (`subjects`), never once per row. The subjects keep the
 // issue of every row, an issue twice where two of its threads are on the page: the terms answer
 // one row per issue whatever they start from, and a distinct here is a sort the planner may put
@@ -70,7 +70,7 @@ func MyRepliesPageRestFor(param string) string {
 	return `
 	subjects as (
 		select p.issue_key as key from page p where p.issue_key is not null
-	), ` + refs.IssueReaderPriorityTerms + `,
+	), ` + refs.IssuePriorityTerms + `,
 	message_replies as (
 		select p.thread_id as root_id, m.id, m.created_at, m.author
 		from page p join messages m on m.in_reply_to = p.thread_id

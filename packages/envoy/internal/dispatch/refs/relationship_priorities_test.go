@@ -37,8 +37,8 @@ func TestPriorityReadKeepsAValueFromAboveAHiddenParent(t *testing.T) {
 	}
 	request := storetest.Request(t, database)
 	cut := asof.CutAt(time.Date(2026, 12, 24, 11, 0, 0, 0, time.UTC))
-	statement := `with recursive subjects as (select $1::text as key), ` + IssueReaderPriorityTerms + `
-		select priority, coalesce(source, '') from priority_resolved where key = $1`
+	statement := ReadPastHiddenParents(`with recursive subjects as (select $1::text as key), ` + IssuePriorityTerms + `
+		select priority, coalesce(source, '') from priority_resolved where key = $1`)
 	for _, read := range []struct {
 		name, issue string
 		sees        []string

@@ -144,7 +144,7 @@ func TestIssueInheritanceKeepsValuesAndProjectBoundaries(t *testing.T) {
 				}
 				// The /api/v2 list withholds the hidden ancestor's advance, so the restatement is the origin its reader sees.
 				want := 0
-				if strings.HasPrefix(path, "/api/v2/") {
+				if !authorized && strings.HasPrefix(path, "/api/v2/") {
 					want = 1
 				}
 				if count != want || total != want {

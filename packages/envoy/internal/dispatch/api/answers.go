@@ -70,6 +70,10 @@ var myAnswerScopeColumns = askReaderScopeColumn(4) + `,
 func (s *server) readMyAnswers(r *http.Request, caller model.Actor, limit, offset int, filters historyFilters) (displaymodel.MyAnswersResponse, error) {
 	args := []any{model.CanonicalLogin(caller.ID), limit, offset, refs.VisibilityArg(caller)}
 	where := filters.where(&args, "coalesce(i.project_key, ar.project_key)", "coalesce(a.issue_key, ar.issue_key)", "m.act", "m.at")
+	hidesRows, seen := viewerHidesRows(r.Context()), "true"
+	if hidesRows {
+		seen = "(a.issue_key is null or i.key is not null)"
+	}
 	rows, err := s.deps.Store.Pool.Query(r.Context(), `
 		with answered as (
 		`+answerEventsQuery(`e.created_at as at, 'answer' as kind, e.payload->>'id' as ask_id,
@@ -88,11 +92,11 @@ func (s *server) readMyAnswers(r *http.Request, caller model.Actor, limit, offse
 		       `+inboxsql.AskItemRefExpression+` as ref,
 		       a.question, a.kind, a.state, a.answer, `+asks.NodeAnswerColumn("a")+`, a.edited_at,
 		       i.key, i.title, ar.project_key, ar.slug, ar.name, `+inboxsql.AskedOfPersonExpression+` as waiting_on_person,
-		       count(*) over () as total, i.project_key, `+historyRoot("coalesce(a.issue_key, ar.issue_key)")+`,
+		       count(*) over () as total, i.project_key, `+historyRoot("coalesce(a.issue_key, ar.issue_key)", hidesRows)+`,
 		       `+myAnswerScopeColumns+`
 		from mine m
 		join asks a on a.id = m.ask_id::uuid`+inboxsql.AskedOfPersonJoins+`
-		where (a.issue_key is null or i.key is not null) `+where+`
+		where `+seen+` `+where+`
 		order by m.at desc, m.event_id desc nulls last, m.reply_id desc nulls last
 		limit $2 offset $3
 	`, args...)

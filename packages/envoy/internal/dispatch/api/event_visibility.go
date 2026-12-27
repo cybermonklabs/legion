@@ -42,7 +42,7 @@ func projectEventRelationships(event *model.Event, viewer model.Viewer, seesUnkn
 		return false, fmt.Errorf("decode event %d: %w", event.ID, err)
 	}
 	sees := func(project string) bool { return slices.Contains(viewer.Sees, project) }
-	projected, err := projection.Apply(fields, sees, seesUnknownReplySource)
+	projected, err := projection.Apply(payload, fields, sees, seesUnknownReplySource)
 	if err != nil {
 		return false, fmt.Errorf("project event %d: %w", event.ID, err)
 	}

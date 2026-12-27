@@ -104,6 +104,14 @@ func viewerHidesRows(ctx context.Context) bool {
 	return held && !viewerSeesEveryRow(viewer)
 }
 
+// priorityStatement is statement as the caller is sent it (refs.ReadPastHiddenParents).
+func priorityStatement(ctx context.Context, statement string) string {
+	if viewerHidesRows(ctx) {
+		return refs.ReadPastHiddenParents(statement)
+	}
+	return statement
+}
+
 func projectSeen(ctx context.Context) func(project string) bool {
 	viewer, held := viewerFrom(ctx)
 	if !held || viewerSeesEveryRow(viewer) {

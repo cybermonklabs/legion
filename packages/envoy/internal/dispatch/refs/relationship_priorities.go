@@ -1,6 +1,10 @@
 package refs
 
-import "github.com/sjawhar/envoy/internal/dispatch/asof"
+import (
+	"strings"
+
+	"github.com/sjawhar/envoy/internal/dispatch/asof"
+)
 
 // IssuePriorityReadTerms is IssuePriorityTermsOver for a reader who may not see every issue. A
 // climb that ends below a parent the reader cannot see keeps the priority it inherits from above
@@ -10,8 +14,14 @@ func IssuePriorityReadTerms(subjects, resolved string) string {
 	return IssuePriorityTermsOver(subjects, walk) + `, ` + retainedPriorityTerms(walk, resolved)
 }
 
-// IssueReaderPriorityTerms is IssuePriorityTerms for a reader who may not see every issue.
-var IssueReaderPriorityTerms = IssuePriorityReadTerms("subjects", "priority_resolved")
+// ReadPastHiddenParents gives a statement that resolves priorities with IssuePriorityTerms the form
+// for a reader who may not see every issue. A reader who sees every issue is sent the statement as
+// it is, so its plan does not depend on the other form.
+func ReadPastHiddenParents(statement string) string {
+	return strings.ReplaceAll(statement, IssuePriorityTerms, issueReaderPriorityTerms)
+}
+
+var issueReaderPriorityTerms = IssuePriorityReadTerms("subjects", "priority_resolved")
 
 // IssuePriorityReadTermsOn is IssuePriorityReadTerms over an issue chain the statement already
 // walks.

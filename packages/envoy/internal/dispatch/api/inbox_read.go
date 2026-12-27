@@ -44,7 +44,7 @@ func inboxReplyMatchQuery(source, mark string) string {
 		select distinct o.issue_key as key
 		from owned o
 		where $5::int[] is not null and o.issue_key is not null
-	), ` + refs.IssueReaderPriorityTerms + `
+	), ` + refs.IssuePriorityTerms + `
 	select o.thread_id::text, o.issue_key, o.artifact_id::text, o.version
 	from owned o
 	` + refs.IssuePriorityJoinOn("o.issue_key") + `
@@ -478,7 +478,7 @@ func readInboxReadThreads(
 ) (inboxReadThreads, error) {
 	read := newInboxReadThreads()
 	if scope.wantsReplyThreads() {
-		if err := readInboxReplyRows(ctx, tx, &read, replyThreads,
+		if err := readInboxReplyRows(ctx, tx, &read, priorityStatement(ctx, replyThreads),
 			login, scope.issue, scope.artifact, mark,
 			scope.priorities, scope.priorityNone, scope.projects, scope.types, scope.replyCredential); err != nil {
 			return read, err

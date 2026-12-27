@@ -127,6 +127,7 @@ type issueWriteCall struct {
 	outageEnd      *outageEndWrite
 	writeID        string
 	rankVisibility []byte
+	seenBlockers   []string
 }
 
 type issueWriteCallStep struct {
@@ -187,12 +188,12 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 	if input.waits.provided && changesBlockers {
 		return issueWriteResult{}, errorf(apicode.BlockedByInput, "%s cannot be set beside needs_add or needs_remove", input.waits.field)
 	}
-	waits, err := resolveIssueWaits(input.waits)
+	waits, err := resolveIssueWaits(input.waits, call.seenBlockers...)
 	if err != nil {
 		return issueWriteResult{}, err
 	}
 	waitsProvided := waits.provided
-	blockerAdds, blockerRemoves, err := normalizeNeedsChange(input.NeedsAdd, input.NeedsRemove)
+	blockerAdds, blockerRemoves, err := normalizeNeedsChange(input.NeedsAdd, input.NeedsRemove, call.seenBlockers)
 	if err != nil {
 		return issueWriteResult{}, err
 	}
@@ -541,17 +542,23 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 			return issueWriteResult{}, err
 		}
 	}
+	var blockersMoved issueNeedsChange
+	if waitsProvided || changesBlockers {
+		seen, err := visibleBlockers(ctx, tx, callerProject, before.BlockedBy)
+		if err != nil {
+			return issueWriteResult{}, err
+		}
+		removes := blockerRemoves
+		if waitsProvided {
+			removes = slices.DeleteFunc(slices.Clone(seen), func(key string) bool { return slices.Contains(waits.targets, key) })
+		}
+		if blockersMoved, err = mergeNeeds(seen, targets, removes); err != nil {
+			return issueWriteResult{}, err
+		}
+	}
 	var needsChange *issueNeedsChange
 	if changesBlockers {
-		blockerRemoves, err = visibleNeedsRemovals(ctx, tx, callerProject, blockerRemoves)
-		if err != nil {
-			return issueWriteResult{}, err
-		}
-		change, err := mergeNeeds(before.BlockedBy, blockerAdds, blockerRemoves)
-		if err != nil {
-			return issueWriteResult{}, err
-		}
-		needsChange = &change
+		needsChange = &blockersMoved
 	}
 	var labelsMerged error
 	if input.LabelsAdd != nil {
@@ -689,8 +696,7 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 	if dueDateProvided {
 		set("due_date", dueDate)
 	}
-	linksMoved := needsChange != nil && needsChange.moved()
-	changed := len(sets) > 0 || componentsProvided || waitsProvided || linksMoved || input.Advances != nil
+	changed := len(sets) > 0 || componentsProvided || waitsProvided || blockersMoved.moved() || input.Advances != nil
 	var closingAsks withdrawal
 	var restore restoration
 	var restoredEvents []*model.Event
@@ -775,6 +781,9 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 	}
 	if waitsProvided {
 		if err := writeBlockedBy(ctx, tx, key, before.Project, callerProject, waits); err != nil {
+			return issueWriteResult{}, err
+		}
+		if err := removeBlockers(ctx, tx, key, blockersMoved.Removed); err != nil {
 			return issueWriteResult{}, err
 		}
 	}

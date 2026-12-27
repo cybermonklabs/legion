@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"slices"
 
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -14,6 +15,14 @@ const (
 	blockedByMember = "blocked_by"
 	needsMember     = "needs"
 )
+
+var blockerListText = fmt.Sprintf("needs or blocked_by replaces the blockers that the request's credential sees with the list it names; [] clears them. "+
+	"A blocker that the credential does not see stays, and the answer leaves it out. "+
+	"A write that adds a blocker and would leave more than %d blockers that the credential sees is 400 BLOCKED_BY_INPUT, or NEEDS_INPUT for needs. "+
+	"A write that adds none is never refused for that limit. "+
+	"A needs, blocked_by, needs_add or needs_remove list of more than %d keys, counted before duplicates are removed, "+
+	"is refused with the same code unless each key is a blocker that the credential sees. ",
+	contracts.MaxIssueBlockers, contracts.MaxIssueBlockers)
 
 type issueWaitsInput struct {
 	targets  []string
@@ -120,8 +129,8 @@ func dependencyFaultFirst(value any, body []byte, decodeErr error) error {
 	return nil
 }
 
-func resolveIssueWaits(input issueWaitsInput) (issueWaitsInput, error) {
-	targets, err := boundedIssueKeys(input.code(), input.field, input.targets)
+func resolveIssueWaits(input issueWaitsInput, seenBlockers ...string) (issueWaitsInput, error) {
+	targets, err := boundedIssueKeys(input.code(), input.field, input.targets, seenBlockers)
 	if err != nil {
 		return input, err
 	}
@@ -129,10 +138,12 @@ func resolveIssueWaits(input issueWaitsInput) (issueWaitsInput, error) {
 	return input, nil
 }
 
-func boundedIssueKeys(code apicode.Code, field string, keys []string) ([]string, error) {
-	if len(keys) > contracts.MaxIssueBlockers {
+func boundedIssueKeys(code apicode.Code, field string, keys, seenBlockers []string) ([]string, error) {
+	unseen := func(key string) bool { return !slices.Contains(seenBlockers, key) }
+	if len(keys) > contracts.MaxIssueBlockers && slices.ContainsFunc(keys, unseen) {
 		return nil, countExceededError(code, field, len(keys), contracts.MaxIssueBlockers)
 	}
+	keys = slices.Clone(keys)
 	slices.Sort(keys)
 	return slices.Compact(keys), nil
 }

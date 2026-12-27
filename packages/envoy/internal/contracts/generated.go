@@ -355,8 +355,10 @@ const GoingRequestTTL = 3600000 * time.Millisecond
 // server's check and every caller that sends the header name it once.
 const GoingRunHeader = "Dispatch-Going-Run"
 
-// MaxIssueBlockers bounds blocked_by input before deduplication. Generated from
-// MAX_ISSUE_BLOCKERS in packages/contracts so the server and tool schemas share the limit.
+// MaxIssueBlockers is the most blockers that the writer of an issue sees once a write has added
+// one. A create names at most this many before deduplication, and a patch names more only where its
+// writer sees each key among the issue's blockers. Generated from MAX_ISSUE_BLOCKERS in
+// packages/contracts so the server and tool schemas share the limit.
 const MaxIssueBlockers = 20
 
 // MaxIssueAdvances bounds the `advances` input of an issue write before deduplication: the most
