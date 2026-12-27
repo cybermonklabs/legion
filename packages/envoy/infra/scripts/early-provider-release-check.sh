@@ -1,15 +1,4 @@
 #!/usr/bin/env bash
-# The released-interfaces check of the early provider: scripts/e2e/docs/early-provider-release-check.md.
-#
-#   EARLY_PROVIDER_RELEASE=envoy-infra-v<X.Y.Z> \
-#   EARLY_PROVIDER_MERGE_COMMIT=<40-hex merge commit> \
-#   EARLY_PROVIDER_ENVOY_IMAGE=ghcr.io/cybermonklabs/legion/envoy@sha256:<64 hex> \
-#     packages/envoy/infra/scripts/early-provider-release-check.sh --out <new directory> [--staged-dir <directory>]
-#
-# Exit 0 passed, 1 failed, 2 refused its input, 3 pending: the release does not publish its
-# archives yet, or GitHub refused a read for its rate limit, and evidence.json says which.
-# --staged-dir checks local archives instead, and its pass never qualifies.
-
 set -euo pipefail
 set -o errtrace
 
