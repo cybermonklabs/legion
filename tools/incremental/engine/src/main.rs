@@ -1,6 +1,6 @@
 //! `incremental`: runs a piece of work again only when something it used changed.
 
-use incremental::drive::{End, Now, drive, status};
+use incremental::drive::{End, Now, drive, rerun, status};
 use incremental::engine::Engine;
 use incremental::message::{Answer, Observer, Why};
 use incremental::plugin::{Plugin, Program};
@@ -17,7 +17,7 @@ use std::time::Duration;
 const USAGE: &str = "\
 usage: incremental-engine run  --store <dir> [--root <dir>] [--jobs <n>] [--by <name>=<text>]... [<unit>...] -- <plug-in>...
        incremental-engine status --store <dir> [--root <dir>] [<unit>...] -- <plug-in>...
-       incremental-engine check --store <dir> [--root <dir>] -- <plug-in>...
+       incremental-engine check --store <dir> [--root <dir>] [--jobs <n>] [--rerun <n>] [<unit>...] -- <plug-in>...
        incremental-engine show --store <dir> <unit>...
        incremental-engine host --store <dir> [--root <dir>] [--by <name>=<text>]... [--maker <name>=<version>] [-- <plug-in>...]
        incremental-engine withdraw --store <dir> (--record <id> | --off | --on) [--why <text>]
@@ -25,7 +25,8 @@ usage: incremental-engine run  --store <dir> [--root <dir>] [--jobs <n>] [--by <
 
 run       settles the units, or all where none is given, and what they need
 status    says of each unit whether it holds now, and why not, and runs nothing
-check     asks the plug-in all that the kept answers spare it, and prints each answer that is another one now
+check     asks the plug-in all that the kept answers spare it, and prints each answer that is another one now;
+          then runs so many units again that hold, and prints each that gives something else
 show      prints the records of these units, the newest first, one line of JSON for each
 host      answers the lines of a host that holds the order itself
 withdraw  forbids one record, or switches all reuse off or on
@@ -43,6 +44,7 @@ struct Options {
     withdrawal: Option<Withdrawal>,
     why: String,
     days: u64,
+    rerun: usize,
     units: Vec<String>,
     plugin: Vec<OsString>,
 }
@@ -65,6 +67,9 @@ fn options(mut given: impl Iterator<Item = OsString>) -> Result<Options> {
             }
             Some("--days") => {
                 options.days = text(value()?)?.parse().map_err(|_| Error::new("--days needs a number"))?;
+            }
+            Some("--rerun") => {
+                options.rerun = text(value()?)?.parse().map_err(|_| Error::new("--rerun needs a number"))?;
             }
             Some("--by") => {
                 let (name, text) = pair(text(value()?)?)?;
@@ -130,21 +135,25 @@ fn check(options: &Options) -> Result<bool> {
     let (world, store) = open(options)?;
     let mut plugin = Program::start(options.plugin.clone(), world.place(""))?;
     let mut engine = Engine::new(world, store, Some(&mut plugin), options.maker.clone())?;
-    let (count, differences) = engine.check()?;
-    engine.close()?;
-    drop(engine);
-    plugin.end()?;
-    if count == 0 {
-        return Err(Error::new("nothing was checked: the store has no kept answer of this plug-in"));
-    }
+    let (answers, differences) = engine.check()?;
     for one in &differences {
         let one = json!({
             "asker": one.asker, "question": one.question, "kept": one.kept, "now": one.now, "rests_on": one.rests_on,
         });
         println!("{one}");
     }
-    eprintln!("{count} kept answers were asked again, and {} differ", differences.len());
-    Ok(differences.is_empty())
+    let (units, reruns) = rerun(&mut engine, &options.units, options.rerun, options.jobs)?;
+    for one in &reruns {
+        println!("{}", json!({"unit": one.unit, "kept": one.kept, "now": one.now, "new": one.new}));
+    }
+    drop(engine);
+    plugin.end()?;
+    if answers + units == 0 {
+        return Err(Error::new("nothing was checked: the store has no kept answer, and no unit that holds ran again"));
+    }
+    eprintln!("{answers} kept answers were asked again, and {} differ", differences.len());
+    eprintln!("{units} units that hold ran again, and {} gave something else", reruns.len());
+    Ok(differences.is_empty() && reruns.is_empty())
 }
 
 fn show(options: &Options) -> Result<()> {

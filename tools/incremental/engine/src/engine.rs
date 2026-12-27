@@ -48,6 +48,7 @@ struct Held {
     at: SystemTime,
     number: u64,
     kept: Option<(Observer, BTreeMap<String, Kept>)>,
+    record: Option<Rc<Record>>,
     again: Option<Record>,
 }
 
@@ -185,6 +186,16 @@ impl<'a> Engine<'a> {
         today.check(&mut from)
     }
 
+    /// The record that [`Engine::hold`] found to hold.
+    pub fn used(&self, unit: &str) -> Option<Rc<Record>> {
+        self.held.get(unit)?.record.clone()
+    }
+
+    /// The outputs of a unit that is settled.
+    pub fn outputs(&self, unit: &str) -> Option<&BTreeMap<String, Kept>> {
+        self.settled.get(unit)
+    }
+
     /// Whether the plug-in can be asked something now.
     pub fn can_ask(&self) -> bool {
         self.plugin.as_ref().is_none_or(|plugin| self.open.len() < plugin.takes())
@@ -251,7 +262,8 @@ impl<'a> Engine<'a> {
             let mut lists = Map::default();
             for candidate in candidates {
                 let (verdict, record) = self.decide(&candidate, &looks, |id| withdrawn.forbids(id));
-                let again = record.and_then(|record| self.again(&candidate, record, &looks, &mut lists));
+                let record = record.cloned();
+                let again = record.as_ref().and_then(|record| self.again(&candidate, record, &looks, &mut lists));
                 let kept = match &verdict {
                     Verdict::Keep { observed_by, outputs } | Verdict::Restore { observed_by, outputs } => {
                         Some((*observed_by, outputs.clone()))
@@ -259,7 +271,7 @@ impl<'a> Engine<'a> {
                     Verdict::Run(_) | Verdict::CannotRun(_) => None,
                 };
                 let Candidate { unit, asks, before, standpoint, .. } = candidate;
-                let held = Held { standpoint, asks, before, at, number: withdrawn.number, kept, again };
+                let held = Held { standpoint, asks, before, at, number: withdrawn.number, kept, record, again };
                 self.held.insert(unit.to_owned(), held);
                 verdicts.push(verdict);
             }
@@ -433,7 +445,7 @@ impl<'a> Engine<'a> {
         candidate: &'c Candidate,
         looks: &Map<*const NoteNo, Look>,
         forbids: impl Fn(&str) -> Option<String>,
-    ) -> (Verdict, Option<&'c Record>) {
+    ) -> (Verdict, Option<&'c Rc<Record>>) {
         let Candidate { asker, records, .. } = candidate;
         let entries = records.iter().map(|record| Entry {
             excluded: self.excluded(record, &forbids),

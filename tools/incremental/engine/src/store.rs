@@ -3,13 +3,13 @@
 
 use crate::facts::{Facts, Map, NoteNo, Notes};
 use crate::file;
-use crate::message::{Answer, Complete, Ended, Kept, Observer};
+use crate::message::{Answer, Complete, Ended, Kept, Observer, Question};
 use crate::today::{Key, Layer};
 use crate::world::{self, Kind, Object, Stamps};
 use crate::{Error, On, Result};
 use serde::{Deserialize, Serialize};
 use std::cell::RefCell;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::io::{self, ErrorKind};
@@ -168,6 +168,14 @@ impl Store {
     pub fn records(&self, unit: &str) -> &[Rc<Record>] {
         let all = self.all(unit);
         &all[..all.len().min(LOOKED_AT)]
+    }
+
+    /// The questions of the one record that the other does not have.
+    pub fn new_questions(&self, old: &Record, new: &Record) -> Vec<Question> {
+        let questions = |record: &Record| -> BTreeSet<Question> {
+            record.notes.iter().flat_map(|list| list.iter()).map(|note| self.facts.question(*note).clone()).collect()
+        };
+        questions(new).difference(&questions(old)).cloned().collect()
     }
 
     /// The records of a unit that are older than those.

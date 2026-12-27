@@ -4,7 +4,7 @@
 mod common;
 
 use common::*;
-use incremental::drive::{End, drive, status};
+use incremental::drive::{End, drive, rerun, status};
 use incremental::engine::Engine;
 use incremental::message::{
     Answer, Asked, Before, Complete, Ended, Full, Given, Observer, Question, Unit, Verdict, Why,
@@ -629,4 +629,32 @@ fn a_run_that_nobody_observed_is_never_kept_even_where_the_known_questions_are_a
     let mut plugin = Closures::new(vec![unit("u")], |_, asked| yes(asked), says);
     let error = drive(&mut scratch.engine(&mut plugin), &[], 1).unwrap_err();
     assert!(error.to_string().contains("only the engine can say"), "{error}");
+}
+
+#[test]
+fn a_rerun_finds_a_record_that_misses_something() {
+    let scratch = Scratch::new();
+    scratch.write("noted", "1");
+    scratch.write("missed", "1");
+    let honest = Cell::new(false);
+    let run = |name: &str| {
+        let mut asked = vec![Asked::Alone(file("noted"))];
+        if honest.get() {
+            asked.push(Asked::Alone(file("missed")));
+        }
+        scratch.write(name, &scratch.read(if name == "bad" { "missed" } else { "noted" }));
+        with_path(done(name, asked), "text", name)
+    };
+    let mut plugin = Closures::new(vec![unit("bad"), unit("good")], |_, asked| yes(asked), run);
+    runs_then_keeps(&scratch, &mut plugin);
+    let again = |plugin: &mut Closures, count| rerun(&mut scratch.engine(plugin), &[], count, 1).unwrap();
+    assert_eq!(again(&mut plugin, 10), (2, Vec::new()));
+    assert_eq!(again(&mut plugin, 1).0, 1);
+    assert_eq!(again(&mut plugin, 0).0, 0);
+    scratch.write("missed", "2");
+    honest.set(true);
+    let (count, differ) = again(&mut plugin, 10);
+    assert_eq!((count, differ.len()), (2, 1));
+    assert_eq!((differ[0].unit.as_str(), &differ[0].new[..]), ("bad", &[file("missed")][..]));
+    assert_ne!(differ[0].kept, differ[0].now);
 }

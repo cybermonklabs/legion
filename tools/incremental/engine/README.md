@@ -137,6 +137,7 @@ A unit in the request has the outputs of its newest result, for work that can go
 
 - `incremental-engine check … -- <plug-in>` asks your program every question that a kept answer spares it, and prints each answer that is another one now.
   Run it after an edit, while you write a plug-in: it finds an answer that rests on too little.
+  With `--rerun 20` it also runs 20 units again that hold, and prints each that gives something else, with what the new run asked and the record does not have.
 
 - `incremental-engine show --store <dir> <unit>` prints the records of a unit with all that it asked.
 

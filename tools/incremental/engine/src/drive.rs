@@ -1,10 +1,12 @@
 //! The engine drives: it asks for the units, decides about each after what it needs, and runs those that it must.
 
 use crate::engine::{Engine, Heard};
-use crate::message::{Ended, Observer, Unit, Verdict, Why};
+use crate::message::{Ended, Kept, Observer, Question, Unit, Verdict, Why};
+use crate::store::Record;
 use crate::{Error, Result};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::time::{Duration, Instant};
+use std::rc::Rc;
+use std::time::{Duration, Instant, SystemTime};
 
 /// How a unit ended.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -105,6 +107,65 @@ pub fn status(engine: &mut Engine, wanted: &[String]) -> Result<BTreeMap<String,
             now.insert(unit.unit.clone(), is);
         }
     }
+}
+
+/// A unit that holds, and that gave something else when it ran again.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Rerun {
+    /// Its name.
+    pub unit: String,
+    /// The outputs that its record has.
+    pub kept: BTreeMap<String, Kept>,
+    /// The outputs of the new run. There are none where it failed.
+    pub now: BTreeMap<String, Kept>,
+    /// What the new run asked and the record does not have. One of these may be what the record misses.
+    pub new: Vec<Question>,
+}
+
+/// Runs up to `count` of these units again that hold now, and gives how many ran and which gave something else. Such a
+/// unit gives another result for the same answers, or its record misses something.
+pub fn rerun(engine: &mut Engine, wanted: &[String], count: usize, jobs: usize) -> Result<(usize, Vec<Rerun>)> {
+    let holds = status(engine, wanted)?.into_iter().filter(|(_, now)| matches!(now, Now::Holds(_)));
+    let holds: Vec<String> = holds.map(|(unit, _)| unit).collect();
+    let step = holds.len().div_ceil(count.max(1)).max(1);
+    let since = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap_or_default();
+    let first = since.subsec_nanos() as usize % step;
+    let sample: Vec<String> = holds.into_iter().skip(first).step_by(step).take(count).collect();
+    let before: Vec<Rc<Record>> = sample.iter().filter_map(|unit| engine.used(unit)).collect();
+    let why = Why::Excluded("a check runs it again".to_owned());
+    let mut queue = sample.iter();
+    let mut open = 0;
+    let mut now = BTreeMap::new();
+    loop {
+        while open < jobs.max(1)
+            && engine.can_ask()
+            && let Some(unit) = queue.next()
+        {
+            engine.start(vec![(unit.clone(), why.clone())])?;
+            open += 1;
+        }
+        if open == 0 {
+            break;
+        }
+        match engine.event(None)? {
+            Some(Heard::Ended { unit, ended, .. }) => {
+                let outputs = engine.outputs(&unit).filter(|_| ended == Ended::Done).cloned();
+                now.insert(unit, outputs.unwrap_or_default());
+            }
+            Some(Heard::Done(_)) => open -= 1,
+            _ => {}
+        }
+    }
+    engine.close()?;
+    let mut differ = Vec::new();
+    for (unit, record) in sample.iter().zip(before) {
+        let now = now.remove(unit).unwrap_or_default();
+        if now != record.outputs {
+            let new = engine.store().records(unit).first().map(|new| engine.store().new_questions(&record, new));
+            differ.push(Rerun { unit: unit.clone(), kept: record.outputs.clone(), now, new: new.unwrap_or_default() });
+        }
+    }
+    Ok((sample.len(), differ))
 }
 
 /// The units as they are known now, with those that each unit made.
