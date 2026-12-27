@@ -213,7 +213,6 @@ func TestAClientsCloseMidStatementReadsAsClosedByItsClient(t *testing.T) {
 	t.Run("search coverage", func(t *testing.T) {
 		t.Parallel()
 		rig := newClientCloseRig(t, testServerOptions{})
-		fillCoverageCounts(t, rig.database)
 		searchCoverageResponse(t, rig.handler)
 		const lock, route = "lock table search_coverage_counts in access exclusive mode", "/api/v1/search/coverage"
 		coverage := func(ctx context.Context) *http.Request {

@@ -21,6 +21,7 @@ import (
 
 const (
 	benchtimeImport       = "github.com/sjawhar/envoy/internal/dispatch/benchtime"
+	genbytealgImport      = "github.com/sjawhar/envoy/internal/dispatch/pmdoc/genbytealg"
 	mergewindowtestImport = "github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
 	processestestImport   = "github.com/sjawhar/envoy/internal/dispatch/processes/processestest"
 	storetestImport       = "github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -30,6 +31,7 @@ const (
 
 var testSupport = map[string]string{
 	benchtimeImport:       "dispatch/benchtime/",
+	genbytealgImport:      "dispatch/pmdoc/genbytealg/",
 	mergewindowtestImport: "dispatch/mergewindow/mergewindowtest/",
 	processestestImport:   "dispatch/processes/processestest/",
 	storetestImport:       "store/storetest/",
