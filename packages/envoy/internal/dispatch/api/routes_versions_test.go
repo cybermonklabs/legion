@@ -9,7 +9,7 @@ import (
 
 func madeUpRow() routeRow {
 	return routeRow{
-		Method: http.MethodGet, Pattern: "/widgets", Auth: authAny, Description: "A made-up row.",
+		Method: http.MethodGet, Pattern: "/widgets", Caller: callerRule{Kind: callerSignedIn}, Description: "A made-up row.",
 		Handler:  func(http.ResponseWriter, *http.Request) {},
 		Resource: "widgets", Kind: kindCollection, List: listBounds{Default: 50, Max: 200},
 		Shape: routeShape{Status: http.StatusOK, Response: []string{}},
