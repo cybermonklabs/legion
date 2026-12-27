@@ -638,8 +638,6 @@ type sqlInspection struct {
 	err    error
 }
 
-// inspectEachSQL inspects each distinct text once, several at a time, and answers for a text what
-// inspectSQLForProjectionWrites answers for it. A text that was not among texts is an error.
 func inspectEachSQL(t *testing.T, texts []string) func(sql string) (sqlProjectionReport, error) {
 	t.Helper()
 	distinct := slices.Compact(slices.Sorted(slices.Values(texts)))
