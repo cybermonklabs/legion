@@ -3,6 +3,7 @@ package rechook
 import (
 	"encoding/json"
 	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"sync"
@@ -27,7 +28,23 @@ var raw = struct {
 	stopped  bool
 	// seenBefore says that what was seen before the first test is written.
 	seenBefore bool
-}{dir: os.Getenv("LEGION_RECORD_RAW")}
+}{dir: marksDir()}
+
+// marksDir is the directory of the marks as an absolute path without "." or "..", whatever the variable
+// says, because a test can change the directory that the process is in before the first line is written.
+// And Saw knows by that path what this package itself looks at: it may not wait for a lock there that the
+// same goroutine holds.
+func marksDir() string {
+	dir := os.Getenv("LEGION_RECORD_RAW")
+	if dir == "" {
+		return ""
+	}
+	whole, err := filepath.Abs(dir)
+	if err != nil {
+		panic("rechook: LEGION_RECORD_RAW names " + dir + ", and the process has no directory to read that against: " + err.Error())
+	}
+	return whole
+}
 
 type pkgLine struct {
 	Kind    string   `json:"kind"`
