@@ -440,11 +440,11 @@ func TestAStoppedOwnersLaneWaitsForTheNextOwner(t *testing.T) {
 	}
 }
 
-// The owner stand-in records when it first accepted each wake from its lane, on its own clock as it
-// reads: a wake stored while the owner was stopped is received when the next owner reads it, however
-// promptly fan-out stored it, and the stopped owner records no receipt of it. Each receipt belongs
-// to its own lane sequence. A forged message whose body is a wake, and a message that is no wake,
-// record none.
+// The owner stand-in records when it first accepted each wake from its lane, on the wall clock as it
+// reads it, whatever its Now option says: a wake stored while the owner was stopped is received when
+// the next owner reads it, however promptly fan-out stored it, and the stopped owner records no
+// receipt of it. Each receipt belongs to its own lane sequence. A forged message whose body is a
+// wake, and a message that is no wake, record none.
 func TestAWakeReceiptIsTheOwnersFirstAcceptedRead(t *testing.T) {
 	t.Parallel()
 	w := startOwnerWorld(t, fanouttest.Options{}, fanouttest.OwnerOptions{})
@@ -479,7 +479,7 @@ func TestAWakeReceiptIsTheOwnersFirstAcceptedRead(t *testing.T) {
 	const pause = 2 * time.Second
 	testwait.Span(t, pause, "the stopped owner's lane holds the wake")
 	restarted := time.Now()
-	next := fanouttest.NewOwner(t, w.rig, 1, fanouttest.OwnerOptions{})
+	next := fanouttest.NewOwner(t, w.rig, 1, fanouttest.OwnerOptions{Now: func() time.Time { return time.Now().Add(-time.Hour) }})
 	next.AwaitRead(t, held)
 	received, ok := next.WakeReceivedAt(held)
 	if !ok || received.Before(restarted) {

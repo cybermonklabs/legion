@@ -125,10 +125,11 @@ func TestMarksVMail6(t *testing.T) {
 	}
 	done := map[string]chan suspended{}
 	for _, w := range sessions {
-		done[w.sid] = make(chan suspended, 1)
+		suspendedBy := make(chan suspended, 1)
+		done[w.sid] = suspendedBy
 		go func() {
 			answer, err := owners[w.owner].Suspend(testnats.Context(t), w.sid, 1, 1)
-			done[w.sid] <- suspended{answer, err}
+			suspendedBy <- suspended{answer, err}
 		}()
 	}
 	for _, w := range sessions {
