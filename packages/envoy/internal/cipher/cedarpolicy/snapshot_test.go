@@ -52,6 +52,27 @@ func TestAProxiedProfileIsNotSentToAProxy(t *testing.T) {
 	}
 }
 
+// TestOnlyAServicesScopeIsOpenedToExplain: a scope that a person writes may say who may ask, so a
+// requester outside it is unlisted, and is not told that the App belongs to a closed project.
+func TestOnlyAServicesScopeIsOpenedToExplain(t *testing.T) {
+	bob := policy.Requester{Person: true, Operator: "bob@example.com", ProjectStates: map[string]policy.ProjectState{"PRIVATE": policy.ProjectPrivate}}
+	for scope, want := range map[string]string{
+		`Person::"ada@example.com"`:  policy.ReasonNoPolicyPermits,
+		`Service::"example-service"`: policy.ReasonProjectNotNamed,
+	} {
+		rows := appRows(permit("scoped", `permit(principal in `+scope+`, action == Action::"use", resource) when { context.decision == "automatic" && resource.projectState == "public" };`))
+		rows.Credentials[0].Attributes.Project = "PRIVATE"
+		s, err := NewSnapshot(12, rows)
+		if err != nil {
+			t.Fatal(err)
+		}
+		d, err := s.Decide(policy.ActionUse, "github.a.read", bob, policy.Lifetime{Seconds: 1}, policy.Target{}, false, nil)
+		if err != nil || d.Reason != want {
+			t.Errorf("a person's own scope was opened, or a service's was not: in %s: %+v, %v; want a denial for %s", scope, d, err, want)
+		}
+	}
+}
+
 func TestSnapshotWithholdsEveryNameOfTheCredential(t *testing.T) {
 	rows := appRows()
 	rows.Profiles = append(rows.Profiles, policyrev.ProfileRow{Name: "CI_WRITE", Credential: "github.a"})
