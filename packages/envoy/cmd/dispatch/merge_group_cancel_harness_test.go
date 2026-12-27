@@ -554,7 +554,7 @@ func groupCancelLines(output, msg string) []map[string]string {
 		if line.Message != msg {
 			continue
 		}
-		fields := map[string]string{}
+		fields := map[string]string{"level": line.Level}
 		for name, value := range line.Attrs {
 			switch value := value.(type) {
 			case map[string]any:
