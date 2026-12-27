@@ -1,0 +1,5 @@
+kind: Fixed
+body: TestAStopAfterTheConnectionWasReplacedDrainsTheRestoredSubscription waits for the stopped intake to release its hold and drives replacement retries only after each attempt ends.
+time: 2026-12-27T05:11:58.23948083Z
+custom:
+    Issue: pr14507
