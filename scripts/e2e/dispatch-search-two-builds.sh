@@ -176,7 +176,7 @@ call POST /api/v1/projects "{\"key\":\"SRCH\",\"name\":\"Search\",$assignee,$act
   fail "this build refused the project SRCH"
 call POST /api/v1/projects "{\"key\":\"ALFA\",\"name\":\"Alfa\",$assignee,$actor}" >/dev/null ||
   fail "this build refused the project ALFA"
-psql "$database_url" -X -q -v ON_ERROR_STOP=1 \
+psql_env database_url -X -q -v ON_ERROR_STOP=1 \
   -c "update projects set next_number = 1042 where key in ('SRCH', 'ALFA')" >/dev/null ||
   fail "could not set both projects' next issue number"
 twin_key=$(new_issue SRCH "Quadrant mount bracket 1042" "The quadrant mount bracket." alpha) ||

@@ -32,9 +32,12 @@ func (p *deliveryRankProof) prerequisiteInOtherProject() {
 	pp, q := board.project("P", 1), board.project("Q", 1)
 	var boots sync.WaitGroup
 	var started [2]bool
-	for i, r := range []*rankProject{pp, q} {
+	for i, row := range []struct {
+		name string
+		r    *rankProject
+	}{{"boot-P", pp}, {"boot-Q", q}} {
 		boots.Go(func() {
-			started[i] = p.t.Run("boot-"+r.cfg.Project, func(t *testing.T) { r.bootFor(t) })
+			started[i] = p.t.Run(row.name, func(t *testing.T) { row.r.bootFor(t) })
 		})
 	}
 	boots.Wait()

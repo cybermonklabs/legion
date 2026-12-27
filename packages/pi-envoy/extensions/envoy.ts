@@ -279,7 +279,6 @@ import {
   subagentSessionCheck,
 } from "@legion/pi-shared/subagent-session";
 import { toolFailure, toolSuccess } from "@legion/pi-shared/tool-result";
-import * as omp from "@oh-my-pi/pi-coding-agent";
 import type { UserInputBuiltinCommand } from "@oh-my-pi/pi-coding-agent/extensibility/extensions/send-user-input-handler";
 import { logger as hostLogger, postmortem, procmgr, VERSION } from "@oh-my-pi/pi-utils";
 import { encode } from "@toon-format/toon";
@@ -401,6 +400,12 @@ import { MESSAGE_TAKEN_ENTRY, messageTaken } from "../src/untaken-messages";
 import { type CardDelivery, UnwrittenFrames } from "../src/unwritten-frames";
 import { registerEnvoyMessageRenderer } from "./envoy-message-renderer";
 import { registerEnvoyWhoamiCommand } from "./envoy-whoami-command";
+
+// Static import would fail plugin loading on hosts without this optional registry module.
+const hostAgentRegistry = await import("@oh-my-pi/pi-coding-agent/registry/agent-registry").then(
+  (module) => module.AgentRegistry,
+  () => undefined
+);
 
 let hostBuiltinCommands: (() => readonly UserInputBuiltinCommand[]) | undefined;
 void import("@oh-my-pi/pi-coding-agent/extensibility/extensions/send-user-input-handler").then(
@@ -805,6 +810,13 @@ const busUnansweredRemoval = (what: string): string =>
   `envoy: the listener's message bus did not answer a request to take ${what} out of the registry. ` +
   "The registry may already be without them. " +
   "The session's next registration sets its consumer's filter to the topics the registry holds.";
+
+const controllerSlackMention = (topic: string): boolean => {
+  const segments = topic.split(".");
+  return (
+    segments.length === 5 && segments[4] === "mention" && slackTopicChannel(topic) !== undefined
+  );
+};
 
 function recordLatest<K>(latest: Map<K, Promise<void>>, key: K, pending: Promise<unknown>): void {
   const settled = pending.then(
@@ -2385,6 +2397,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       let accepted: AcceptedUserTurnDelivery | undefined;
       let input: PendingDispatchInput | undefined;
       let resumedCommand: CommandReceipt | undefined;
+      let acceptance: Promise<void> | undefined;
       if (held !== undefined && claim !== undefined && !repeat && isUserTurnCandidate(rendered)) {
         const address = {
           session_id: session,
@@ -2466,20 +2479,21 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
             }
             const accepting = acceptForHandoff(owner, rendered, address, key, held, relayed);
             acceptingDispatchAttempts.set(scoped, accepting);
-            try {
-              accepted = await accepting;
-            } finally {
-              acceptingDispatchAttempts.delete(scoped);
-            }
-            if (accepted === undefined || commandKind(accepted.turn.body) === "shell") {
-              claim.releaseReservation();
-              input = undefined;
-            } else if (input !== undefined && relayOpen(owner)) {
-              input.state = "accepted";
-            }
-            if (relayOpen(owner) && owner.pendingCommands.has(key)) {
-              await activeSessionContext?.sessionManager.ensureOnDisk();
-            }
+            acceptance = accepting
+              .finally(() => acceptingDispatchAttempts.delete(scoped))
+              .then(async (result) => {
+                accepted = result;
+                if (result === undefined || commandKind(result.turn.body) === "shell") {
+                  claim.releaseReservation();
+                  input = undefined;
+                } else if (input !== undefined && relayOpen(owner)) {
+                  input.state = "accepted";
+                }
+                if (relayOpen(owner) && owner.pendingCommands.has(key)) {
+                  await activeSessionContext?.sessionManager.ensureOnDisk();
+                }
+              });
+            void acceptance.catch(() => undefined);
           } else if (
             resumedCommand.state === "pending" &&
             commandKind(resumedCommand.body) === "shell" &&
@@ -2497,6 +2511,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
         }
       }
       const handoff = owner.handoff.then(async () => {
+        await acceptance;
         if (returnBtw?.() === true) return;
         if (
           rendered.delivery === undefined &&
@@ -5194,8 +5209,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
 
   const recoverRegisteredInterests = async (handle: TaskHandle): Promise<void> => {
     const registry = await handle.readInterest(sessionID);
-    const slackRetired = publishedInterface?.roleClaim.slackRoleOwned === true;
-    const githubRetired = publishedInterface?.roleClaim.controllerProcess === true;
+    const controllerRetires = publishedInterface?.roleClaim.controllerProcess === true;
     const { topics: registered, shortKeys } = registrySubscriptionTopics(
       registry.known ? registry.row?.topics : undefined
     );
@@ -5214,8 +5228,8 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
           ? "follow"
           : roleTopics.names(topic)
             ? "role"
-            : (slackRetired && slackTopicChannel(topic) !== undefined) ||
-                (githubRetired && topic.startsWith(GITHUB_TOPIC_PREFIX))
+            : controllerRetires &&
+                (topic.startsWith(GITHUB_TOPIC_PREFIX) || controllerSlackMention(topic))
               ? "retired"
               : "follow";
     const fates = new Map(
@@ -5904,7 +5918,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     hostAgentRoster().find((agent) => agent.session?.sessionManager.getSessionId() === childID);
 
   const watchDirectSubagents = (parentID: string) => {
-    stopDirectRosterWatch ??= omp.AgentRegistry?.global().onChange?.((event) => {
+    stopDirectRosterWatch ??= hostAgentRegistry?.global().onChange?.((event) => {
       const detached = event.type === "status_changed" && !event.ref.session;
       const parked = detached && event.ref.status === "parked";
       if (event.type !== "removed" && !(detached && event.ref.status === "aborted") && !parked) {
