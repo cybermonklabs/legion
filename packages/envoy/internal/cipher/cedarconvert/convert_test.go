@@ -449,15 +449,15 @@ func TestAProxyBlockMovesWithItsProfile(t *testing.T) {
 	for _, tc := range []struct{ name, proxy, want string }{
 		{
 			"hosts alone", `{"hosts":["api.github.com"]}`,
-			`{"name":"examplexread","hosts":["api.github.com"],"headers":["authorization"],"variables":[],"ways":["swap","mint"],"allow":null}`,
+			`{"name":"eqxamplexread","hosts":["api.github.com"],"headers":["authorization"],"variables":[],"ways":["swap","mint"],"allow":null}`,
 		},
 		{
 			"nothing allowed", `{"hosts":["api.github.com"],"headers":[],"allow":[]}`,
-			`{"name":"examplexread","hosts":["api.github.com"],"headers":[],"variables":[],"ways":["swap","mint"],"allow":[]}`,
+			`{"name":"eqxamplexread","hosts":["api.github.com"],"headers":[],"variables":[],"ways":["swap","mint"],"allow":[]}`,
 		},
 		{
 			"every limit", `{"hosts":["uploads.github.com","api.github.com"],"headers":["Authorization"],"allow":[{"method":"GET","pathPrefix":"/repos/acme"}]}`,
-			`{"name":"examplexread","hosts":["uploads.github.com","api.github.com"],"headers":["Authorization"],"variables":[],"ways":["swap","mint"],"allow":[{"method":"GET","pathPrefix":"/repos/acme"}]}`,
+			`{"name":"eqxamplexread","hosts":["uploads.github.com","api.github.com"],"headers":["Authorization"],"variables":[],"ways":["swap","mint"],"allow":[{"method":"GET","pathPrefix":"/repos/acme"}]}`,
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -466,7 +466,7 @@ func TestAProxyBlockMovesWithItsProfile(t *testing.T) {
 				t.Fatalf("converted profiles %+v; want the App's one", rows.Profiles)
 			}
 			row := rows.Profiles[0]
-			if row.ProxyKind != "examplexread" || string(row.PrivateKind) != tc.want || string(row.Allow) != "null" {
+			if row.ProxyKind != "eqxamplexread" || string(row.PrivateKind) != tc.want || string(row.Allow) != "null" {
 				t.Fatalf("kind %q %s, own allow %s; want %s and no allow of the profile's own", row.ProxyKind, row.PrivateKind, row.Allow, tc.want)
 			}
 		})

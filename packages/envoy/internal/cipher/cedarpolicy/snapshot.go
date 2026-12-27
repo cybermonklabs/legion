@@ -177,10 +177,10 @@ func cloneRows(in policyrev.Rows) policyrev.Rows {
 	return rows
 }
 
-// cloneOptional is a copy of raw, and nil for a JSON null, so that a value read back from the
-// store as null has the digest of one that was never set.
+// cloneOptional is a copy of raw, and nil for a JSON null and for no text at all, so that a value
+// read back from the store as either has the digest of one that was never set.
 func cloneOptional(raw json.RawMessage) json.RawMessage {
-	if bytes.Equal(bytes.TrimSpace(raw), []byte("null")) {
+	if text := bytes.TrimSpace(raw); len(text) == 0 || bytes.Equal(text, []byte("null")) {
 		return nil
 	}
 	return slices.Clone(raw)
