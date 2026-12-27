@@ -259,7 +259,7 @@ func TestAPrincipalClearNeverPromotesASynthesizedManifestWildcard(t *testing.T) 
 				}
 			}
 			var registrationWrites atomic.Int32
-			clearing.known.SetRegistrationWriteFault(func(_ context.Context, target string) error {
+			clearing.known.SetRegistrationWriteFault(func(_ context.Context, target string, _ []byte) error {
 				if target == s.id {
 					registrationWrites.Add(1)
 				}

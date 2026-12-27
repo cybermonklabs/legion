@@ -47,7 +47,7 @@ func (w knownWrite) next(held knownHeld, expired bool, now int64) (KnownSession,
 		return next, true
 	case w.kind == knownUnadmitted:
 		next := held.record
-		next.Principal, next.PrincipalRecorded = "", false
+		next.unrecordPrincipal()
 		return next, true
 	case !held.found:
 		return KnownSession{}, false
@@ -173,12 +173,13 @@ func readStored(ctx context.Context, copied knownHeld, sessionID string, stored 
 	if stored.Kind != bus.LeaderPut {
 		return held, nil
 	}
-	value, _, revision, err := kvchunk.Read(ctx, held.kv, sessionID, stored.Value, stored.Revision)
+	value, head, _, revision, err := kvchunk.ReadHead(ctx, held.kv, sessionID, stored.Value, stored.Revision)
 	switch {
 	case errors.Is(err, kvchunk.ErrDamaged):
 		if json.Unmarshal(stored.Value, &held.record) != nil {
 			return held, fmt.Errorf("%w: %w", errKnownUndecodable, err)
 		}
+		held.record.keepUnknownHolder(stored.Value)
 		manifest, _ := kvchunk.ReadLayout(stored.Value)
 		held.found, held.damaged = true, true
 		held.takeFullCopy(copied, manifest.Generation)
@@ -192,6 +193,7 @@ func readStored(ctx context.Context, copied knownHeld, sessionID string, stored 
 	if err != nil {
 		return held, fmt.Errorf("%w: %w", errKnownUndecodable, err)
 	}
+	record.keepUnknownHolder(head)
 	held.record, held.found, held.full, held.unknown, held.layout, held.revision = record, true, true, unknown, copied.layout, revision
 	return held, nil
 }
@@ -211,7 +213,7 @@ func (s *KnownSessions) write(ctx context.Context, watcher *kvwatch.Watcher, ses
 	}
 	written, err := s.writeRecord(ctx, watcher, held.kv, held.epoch, sessionID, next, buf, held.unknown, held.layout, func(ctx context.Context, kv bus.KeyValue, value []byte) (uint64, error) {
 		if fault := s.registrationWriteFault.Load(); fault != nil && w.kind == knownRegistration {
-			if err := (*fault)(ctx, sessionID); err != nil {
+			if err := (*fault)(ctx, sessionID, value); err != nil {
 				return 0, err
 			}
 		}

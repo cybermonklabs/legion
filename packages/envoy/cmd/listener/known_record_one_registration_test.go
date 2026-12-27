@@ -85,7 +85,7 @@ func (r oneRegistration) registerOver(t *testing.T, rig *privateRig, target stri
 
 func failRegistrationRecordWrite(t *testing.T, rig *privateRig, target string) {
 	t.Helper()
-	rig.deps.known.SetRegistrationWriteFault(func(_ context.Context, id string) error {
+	rig.deps.known.SetRegistrationWriteFault(func(_ context.Context, id string, _ []byte) error {
 		if id != target {
 			return nil
 		}
@@ -100,7 +100,7 @@ func holdRegistrationRecordWrite(t *testing.T, rig *privateRig, target string) (
 	reachedOnce := sync.OnceFunc(func() { close(held) })
 	release = sync.OnceFunc(func() { close(released) })
 	t.Cleanup(release)
-	rig.deps.known.SetRegistrationWriteFault(func(_ context.Context, id string) error {
+	rig.deps.known.SetRegistrationWriteFault(func(_ context.Context, id string, _ []byte) error {
 		if id != target {
 			return nil
 		}

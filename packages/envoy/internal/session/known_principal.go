@@ -123,6 +123,13 @@ func (k *KnownSession) markRegistration() {
 	k.Scope = &KnownScope{projects: slices.Clone(k.scopeProjects()), principal: k.Principal}
 }
 
+func (k *KnownSession) unrecordPrincipal() {
+	if k.KeyThumbprint != "" {
+		k.KeyPrincipal, k.KeyPrincipalThumbprint = k.keyHolder(), k.KeyThumbprint
+	}
+	k.Principal, k.PrincipalRecorded = "", false
+}
+
 type Admission struct {
 	revision      uint64
 	streamCreated time.Time
@@ -141,27 +148,46 @@ func (a Admission) WroteRow() Admission {
 	return a
 }
 
+func (a Admission) KeyPrincipal() string { return a.admitted.record.keyHolder() }
+
+func (a Admission) HeldKey() string { return a.admitted.record.KeyThumbprint }
+
 func (a Admission) Holds(projects []string, keyThumbprint string) bool {
 	return a.holds && a.admitted.record.ScopeRecorded() && slices.Equal(a.admitted.record.scopeProjects(), projects) && a.admitted.record.KeyThumbprint == keyThumbprint
 }
 
-func (a Admission) RegistrationKey(presented, proof string, verifiedPod bool) (key, retainedHash string, issueProof bool) {
+const (
+	RekeyByProof      = "proof"
+	RekeyBySamePerson = "same_person"
+)
+
+func (a Admission) RegistrationKey(presented, proof string, samePerson bool) (key, retainedHash string, issueProof bool, rekey string) {
 	held := a.admitted.record
 	if a.notOpen || presented == "" {
-		return held.KeyThumbprint, held.ProofHash, false
+		return held.KeyThumbprint, held.ProofHash, false, ""
 	}
-	if held.KeyThumbprint == "" || held.KeyThumbprint == presented || (verifiedPod && a.holds) {
-		return presented, "", true
+	switch {
+	case held.KeyThumbprint == "" || held.KeyThumbprint == presented:
+		return presented, "", true, ""
+	case a.provenBy(proof):
+		rekey = RekeyByProof
+	case samePerson:
+		rekey = RekeyBySamePerson
+	default:
+		return held.KeyThumbprint, held.ProofHash, false, ""
 	}
-	if proof != "" && held.ProofHash != "" {
-		hash := sha256.Sum256([]byte(proof))
-		var encoded [sha256.Size * 2]byte
-		hex.Encode(encoded[:], hash[:])
-		if subtle.ConstantTimeCompare(encoded[:], []byte(held.ProofHash)) == 1 {
-			return presented, "", true
-		}
+	return presented, "", true, rekey
+}
+
+func (a Admission) provenBy(proof string) bool {
+	held := a.admitted.record
+	if proof == "" || held.ProofHash == "" {
+		return false
 	}
-	return held.KeyThumbprint, held.ProofHash, false
+	hash := sha256.Sum256([]byte(proof))
+	var encoded [sha256.Size * 2]byte
+	hex.Encode(encoded[:], hash[:])
+	return subtle.ConstantTimeCompare(encoded[:], []byte(held.ProofHash)) == 1
 }
 
 func (s *KnownSessions) RegistrationBucket(ctx context.Context, a Admission) string {
@@ -189,6 +215,14 @@ func (s *KnownSessions) LeaderHoldsAdmission(ctx context.Context, sessionID stri
 	return s.leaderAt(ctx, watcher, sessionID, admission.revision)
 }
 
+func (s *KnownSessions) LeaderHoldsProof(ctx context.Context, sessionID, proofHash string) bool {
+	if s == nil || proofHash == "" {
+		return false
+	}
+	record, found, err := s.Read(ctx, sessionID)
+	return err == nil && found && record.ProofHash == proofHash
+}
+
 func (s *KnownSessions) AdmitRegistration(ctx context.Context, sessionID, principal string, sent kvchunk.Sent, beforeClear func(Admission) error) (Admission, error) {
 	if s == nil || sessionID == "" {
 		return Admission{}, nil
@@ -209,7 +243,10 @@ func (s *KnownSessions) AdmitRegistration(ctx context.Context, sessionID, princi
 		return Admission{}, fmt.Errorf("%w: read the known-session record of %s: %w", ErrPrincipalUnrecorded, sessionID, err)
 	}
 	admission := Admission{revision: held.revision, streamCreated: streamCreated, admitted: held}
-	if !held.record.PrincipalRecorded || held.record.Principal == principal {
+	holder := held.record.keyHolder()
+	keyedUnrecorded := !held.record.PrincipalRecorded && held.record.KeyThumbprint != ""
+	othersKey := held.record.PrincipalRecorded && held.record.KeyThumbprint != "" && holder != held.record.Principal
+	if !keyedUnrecorded && !othersKey && (!held.record.PrincipalRecorded || held.record.Principal == principal) {
 		admission.holds = held.record.PrincipalRecorded
 		return admission, nil
 	}
@@ -217,6 +254,10 @@ func (s *KnownSessions) AdmitRegistration(ctx context.Context, sessionID, princi
 		if err := beforeClear(admission); err != nil {
 			return Admission{}, err
 		}
+	}
+	if keyedUnrecorded || held.record.Principal == principal {
+		admission.holds, admission.clearTried = held.record.PrincipalRecorded, true
+		return admission, nil
 	}
 	cleared, err := s.clearPrincipal(ctx, watcher, sessionID, held, sent)
 	if err != nil {
@@ -242,6 +283,7 @@ func (s *KnownSessions) readAdmitted(ctx context.Context, watcher *kvwatch.Watch
 	if err := json.Unmarshal(stored.Value, &held.record); err != nil {
 		return held, fmt.Errorf("%w: %w", errKnownUndecodable, err)
 	}
+	held.record.keepUnknownHolder(stored.Value)
 	manifest, _ := kvchunk.ReadLayout(stored.Value)
 	held.takeFullCopy(copied, manifest.Generation)
 	if held.full {
@@ -268,7 +310,7 @@ func (s *KnownSessions) clearPrincipal(ctx context.Context, watcher *kvwatch.Wat
 	if !written.Stored {
 		return knownHeld{}, fmt.Errorf("the record was written again after its read at revision %d", held.revision)
 	}
-	held.record.Principal, held.record.PrincipalRecorded = "", false
+	held.record.unrecordPrincipal()
 	held.revision, held.layout, held.damaged = written.Revision, written.Layout, false
 	return held, nil
 }

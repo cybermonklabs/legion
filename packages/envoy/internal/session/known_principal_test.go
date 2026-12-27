@@ -1,6 +1,7 @@
 package session
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -853,7 +854,7 @@ func TestAClearOfAnExpiredRecordsPrincipalKeepsItsRegistrationKeyForTheNextAdmis
 			if err != nil || !admission.ClearTried() {
 				t.Fatalf("admit the registration as %s: %v (clear tried %t); the row needs the earlier principal cleared", later, err, admission.ClearTried())
 			}
-			known.SetRegistrationWriteFault(func(context.Context, string) error { return errWriteRefused })
+			known.SetRegistrationWriteFault(func(context.Context, string, []byte) error { return errWriteRefused })
 			registered := KnownSession{SessionID: sessionID, Title: "the later registration's", Principal: later, KeyThumbprint: key, Scope: NewKnownScope(later, []string{"PUB"})}
 			if err := known.RecordRegistrationWithin(ctx, admission, registered, nil); err == nil {
 				t.Fatal("the later registration's record write landed; the row needs it to fail")
@@ -863,7 +864,7 @@ func TestAClearOfAnExpiredRecordsPrincipalKeepsItsRegistrationKeyForTheNextAdmis
 			if err != nil {
 				t.Fatalf("admit the next registration: %v", err)
 			}
-			if gotKey, gotHash, issued := next.RegistrationKey("another-key", "", false); issued || gotKey != key || gotHash != hash {
+			if gotKey, gotHash, issued, _ := next.RegistrationKey("another-key", "", false); issued || gotKey != key || gotHash != hash {
 				t.Errorf("a registration presenting another key and no proof gets key %q, hash %q and a fresh proof %t; want the stored %q and %q and no proof", gotKey, gotHash, issued, key, hash)
 			}
 			if stored := storedRecord(t, known, sessionID); stored.KeyThumbprint != key || stored.ProofHash != hash || stored.LastSeen != clock.Add(-row.age).UnixMilli() {
@@ -948,6 +949,77 @@ func TestKnownSessionsARegistrationWritesNothingOverARecordWrittenSinceItsAdmiss
 				if stored := storedPrincipal(t, known, sessionID); stored != person {
 					t.Errorf("the bucket's record names %q after the person's registration; want %q", stored, person)
 				}
+			}
+		})
+	}
+}
+
+func TestAdmissionTrustsNoKeyHolderAChunkedHeadDoesNotName(t *testing.T) {
+	t.Parallel()
+	const ada, eve, adaKey = "person:ada@example.com", "person:eve@example.com", "ada-key-thumbprint"
+	for _, row := range []struct {
+		name      string
+		topics    int
+		chunked   bool
+		rewritten bool
+	}{
+		{"a record in one message", 10, false, false},
+		{"a chunked record whose head an earlier build wrote", 600, true, false},
+		{"a record in one message, after a rewrite that is no registration", 10, false, true},
+		{"a chunked record whose head an earlier build wrote, after a rewrite that is no registration", 600, true, true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			const sessionID = "ses_chunked_key_holder"
+			conn := kvchunktest.SmallPayloadNATS(t)
+			known := openKnownOn(t, conn, stillNow())
+			record := KnownSession{
+				SessionID: sessionID, Title: "ada's session", Topics: kvchunktest.Topics("holder", row.topics),
+				Principal: eve, KeyThumbprint: adaKey, KeyPrincipal: ada, KeyPrincipalThumbprint: adaKey,
+				ProofHash: strings.Repeat("0", 64),
+			}
+			if err := register(t, known, record); err != nil {
+				t.Fatalf("fixture: write the record: %v", err)
+			}
+			kv := rawKnown(t, conn)
+			head, err := kv.Get(sessionID)
+			if err != nil {
+				t.Fatalf("fixture: read the head: %v", err)
+			}
+			if got := kvchunk.IsManifest(head.Value()); got != row.chunked {
+				t.Fatalf("fixture: the head is a manifest: %t, want %t", got, row.chunked)
+			}
+			if row.chunked {
+				held := []byte(`"key_principal":"` + ada + `","key_principal_thumbprint":"` + adaKey + `",`)
+				if n := bytes.Count(head.Value(), held); n != 1 {
+					t.Fatalf("fixture: the head holds the key holder %d times, want once: %.400q", n, head.Value())
+				}
+				if _, err := kv.Update(sessionID, bytes.Replace(head.Value(), held, nil, 1), head.Revision()); err != nil {
+					t.Fatalf("fixture: write the earlier build's head: %v", err)
+				}
+			}
+			if row.rewritten {
+				before, err := kv.Get(sessionID)
+				if err != nil {
+					t.Fatalf("fixture: read the head before the rewrite: %v", err)
+				}
+				if err := known.ReconcileTopicsWithin(testwait.Context(t), sessionID, SessionEntry{}, true, func(context.Context) ([]string, bool, error) { return record.Topics, true, nil }, nil); err != nil {
+					t.Fatalf("rewrite the record: %v", err)
+				}
+				if after, err := kv.Get(sessionID); err != nil || after.Revision() == before.Revision() {
+					t.Fatalf("control: the rewrite wrote no record over revision %d: %v", before.Revision(), err)
+				}
+			}
+			admission, err := known.AdmitRegistration(testwait.Context(t), sessionID, eve, nil, nil)
+			if err != nil {
+				t.Fatalf("admit eve's registration: %v", err)
+			}
+			want := ada
+			if row.chunked {
+				want = ""
+			}
+			if got := admission.KeyPrincipal(); got != want {
+				t.Fatalf("the admission names %q as the holder of ada's key; want %q", got, want)
 			}
 		})
 	}

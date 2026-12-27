@@ -125,7 +125,7 @@ func (r *reconcileRig) holdRecordWrite(t *testing.T, target string, afterRelease
 	reached, release = make(chan struct{}), make(chan struct{})
 	life := testwait.Context(t)
 	var once atomic.Bool
-	r.c.a.known.SetRegistrationWriteFault(func(_ context.Context, sessionID string) error {
+	r.c.a.known.SetRegistrationWriteFault(func(_ context.Context, sessionID string, _ []byte) error {
 		if sessionID != target || !once.CompareAndSwap(false, true) {
 			return nil
 		}
@@ -598,7 +598,7 @@ func TestARegistrationsOptionalProofReadSharesItsFinalDeadline(t *testing.T) {
 				return ctx.Err()
 			}
 			var attempts atomic.Int32
-			c.a.known.SetRegistrationWriteFault(func(_ context.Context, target string) error {
+			c.a.known.SetRegistrationWriteFault(func(_ context.Context, target string, _ []byte) error {
 				if target != s.id {
 					return nil
 				}

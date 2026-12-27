@@ -55,10 +55,12 @@ type KnownSession struct {
 	// record such a listener rewrote reads as one whose principal nobody knows - not as one that
 	// names none - until the session's next registration through this build, and the handover
 	// gate refuses it.
-	PrincipalRecorded bool        `json:"principal_recorded,omitempty"`
-	Scope             *KnownScope `json:"scope,omitempty"`
-	KeyThumbprint     string      `json:"key_thumbprint,omitempty"`
-	ProofHash         string      `json:"proof_hash,omitempty"`
+	PrincipalRecorded      bool        `json:"principal_recorded,omitempty"`
+	Scope                  *KnownScope `json:"scope,omitempty"`
+	KeyThumbprint          string      `json:"key_thumbprint,omitempty"`
+	KeyPrincipal           string      `json:"key_principal,omitempty"`
+	KeyPrincipalThumbprint string      `json:"key_principal_thumbprint,omitempty"`
+	ProofHash              string      `json:"proof_hash,omitempty"`
 }
 
 type KnownScope struct {
@@ -138,6 +140,31 @@ func (k KnownSession) covers(registration SessionEntry) bool {
 		return true
 	}
 	return len(k.Scope.projects) > 0 && !slices.ContainsFunc(k.Scope.projects, func(project string) bool { return !slices.Contains(registration.Projects, project) })
+}
+
+func (k KnownSession) keyHolder() string {
+	switch {
+	case k.KeyThumbprint == "":
+		return ""
+	case k.KeyPrincipalThumbprint == k.KeyThumbprint:
+		return k.KeyPrincipal
+	case k.PrincipalRecorded:
+		return k.Principal
+	}
+	return ""
+}
+
+func (k *KnownSession) keepUnknownHolder(head []byte) {
+	if !kvchunk.IsManifest(head) || k.KeyThumbprint == "" {
+		return
+	}
+	var view struct {
+		KeyPrincipal string `json:"key_principal"`
+	}
+	if json.Unmarshal(head, &view) == nil && view.KeyPrincipal != "" {
+		return
+	}
+	k.KeyPrincipal, k.KeyPrincipalThumbprint = "", k.KeyThumbprint
 }
 
 var knownSessionKeys = store.JSONKeys(reflect.TypeFor[KnownSession]())
@@ -265,10 +292,10 @@ type KnownSessions struct {
 	firstRead              chan struct{}
 	stopped                chan struct{}
 	stopOnce               sync.Once
-	registrationWriteFault atomic.Pointer[func(ctx context.Context, sessionID string) error]
+	registrationWriteFault atomic.Pointer[func(ctx context.Context, sessionID string, value []byte) error]
 }
 
-func (s *KnownSessions) SetRegistrationWriteFault(fault func(ctx context.Context, sessionID string) error) {
+func (s *KnownSessions) SetRegistrationWriteFault(fault func(ctx context.Context, sessionID string, value []byte) error) {
 	if fault == nil {
 		s.registrationWriteFault.Store(nil)
 		return

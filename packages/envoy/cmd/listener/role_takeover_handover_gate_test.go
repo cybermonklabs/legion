@@ -921,7 +921,7 @@ func TestARegistrationThroughAListenerWhoseKnownSessionBucketIsNotOpenIsAdmitted
 		if recorder := rig.registerTitled(t, shutToken, shut, "registered with the bucket open"); recorder.Code != http.StatusOK {
 			t.Fatalf("%s's registration with the bucket open answered %d %s; want 200", shut, recorder.Code, recorder.Body.String())
 		}
-		open.SetRegistrationWriteFault(func(_ context.Context, id string) error {
+		open.SetRegistrationWriteFault(func(_ context.Context, id string, _ []byte) error {
 			if id != shut {
 				return nil
 			}

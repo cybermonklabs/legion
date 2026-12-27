@@ -190,7 +190,7 @@ func TestAnUncertainRegistrationNeedsFullTopicEvidenceBefore200(t *testing.T) {
 			b := r.c.second(t, causeRigConfig{})
 			retry := newCausePause(t, s.id)
 			var attempts atomic.Int32
-			r.c.a.known.SetRegistrationWriteFault(func(_ context.Context, target string) error {
+			r.c.a.known.SetRegistrationWriteFault(func(_ context.Context, target string, _ []byte) error {
 				if target == s.id && attempts.Add(1) == 2 {
 					retry.hold(target)
 				}
@@ -403,7 +403,7 @@ func TestAnEarlyAdmittedRegistrationCannotAcknowledgeATopicAnOlderReconcileCanRe
 				knownOptions: []session.KnownSessionsOption{session.WithKnownSessionBucketWrap(known.wrap)},
 			})
 			var attempts atomic.Int32
-			b.known.SetRegistrationWriteFault(func(_ context.Context, target string) error {
+			b.known.SetRegistrationWriteFault(func(_ context.Context, target string, _ []byte) error {
 				if target == s.id && attempts.Add(1) == 2 {
 					beforeBRetry.hold(target)
 				}

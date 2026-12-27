@@ -817,13 +817,13 @@ func TestAnInterestChangeOverADamagedRecordKeepsItsRegistrationKeyAndPrincipalAn
 				if err != nil {
 					t.Fatalf("admit the next registration as %s: %v", principal, err)
 				}
-				if gotKey, gotHash, issued := admission.RegistrationKey("another-key", "", false); issued || gotKey != key || gotHash != hash {
+				if gotKey, gotHash, issued, _ := admission.RegistrationKey("another-key", "", false); issued || gotKey != key || gotHash != hash {
 					t.Errorf("a registration presenting another key and no proof gets key %q, hash %q and a fresh proof %t; want the stored %q and %q and no proof", gotKey, gotHash, issued, key, hash)
 				}
 			})
 			t.Run("another principal presenting another key and no proof is refused before the clear", func(t *testing.T) {
 				_, err := known.AdmitRegistration(ctx, sessionID, another, nil, func(held Admission) error {
-					if stored, _, allowed := held.RegistrationKey("another-key", "", false); stored != "" && !allowed {
+					if stored, _, allowed, _ := held.RegistrationKey("another-key", "", false); stored != "" && !allowed {
 						return errContinuity
 					}
 					return nil
