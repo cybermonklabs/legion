@@ -47,9 +47,10 @@ import (
 //     holds owes none.
 //   - A scope change's new context takes a hold of a mailbox that the old, leaving context still
 //     holds at once. The old context gives the host nothing new from it and reads it no more, but
-//     still sends the receipts it owes; it hands the mailbox over once no copy of it is with the
-//     host and each receipt it owes is durable or refused, and only then does the new context work
-//     the mailbox, so two contexts never work one mailbox at the same time. A receipt answered
+//     still reports a replaced stream and sends the receipts it owes; it hands the mailbox over
+//     once no copy of it is with the host, that report is saved and each receipt it owes is durable
+//     or refused, and only then does the new context read the mailbox or take a new item of it
+//     (pumpRoles says what each piece of work waits for). A receipt answered
 //     input_claimed counts as refused there: the old context sends it no more, nor the receipts
 //     behind it, and the new context's read meets their copies again.
 //   - Gap evidence (a role gap frame, a stored gap marker, a role read answer's gap) is reported
@@ -706,20 +707,20 @@ func (m *Machine) pumpRoles(c *contextState, now time.Time) {
 
 // workRole takes the mailbox's work until the host has an item of it, then sends the read it owes.
 func (m *Machine) workRole(c *contextState, mb *roleMailbox, now time.Time) {
-	for !c.formatWaiting && !c.markerCheck {
+	for !c.formatWaiting && c.lossCheck == lossChecked {
 		m.routeRole(c, mb, now)
 		if !m.nextRole(c, mb) {
 			break
 		}
 	}
-	if !c.formatWaiting && !c.markerCheck {
+	if !c.formatWaiting && c.lossCheck == lossChecked {
 		m.sendRoleRead(c, mb, now)
 	}
 }
 
 // reportReplaced gives the host the stream_replaced gap the mailbox owes.
 func (m *Machine) reportReplaced(c *contextState, mb *roleMailbox) {
-	if mb.replacing == "" || mb.role.ended || mb.hostHeld() || m.roleCallOpen(mb.subject) || c.markerCheck || c.formatWaiting && !mb.role.left {
+	if mb.replacing == "" || mb.role.ended || mb.hostHeld() || m.roleCallOpen(mb.subject) || c.lossCheck != lossChecked || c.formatWaiting && !mb.role.left {
 		return
 	}
 	m.callRole(c, mb, &roleItem{run: mb.run, entry: &entry{gap: &Gap{Kind: native.GapKindStreamReplaced, MailboxStreamID: mb.replacing, MailboxSubject: mb.subject}}})
@@ -903,7 +904,7 @@ func (m *Machine) giveRole(c *contextState, mb *roleMailbox, e *entry) {
 // time has come and no other context's call is open.
 func (m *Machine) redeliverRole(c *contextState, mb *roleMailbox) {
 	it := mb.item
-	if _, armed := m.armed[mb.timer(c, TimerHost)]; c.markerCheck || it == nil || !mb.hostWaiting || armed || c.holdsForSource(it.entry) || m.roleCallOpen(mb.subject) {
+	if _, armed := m.armed[mb.timer(c, TimerHost)]; c.lossCheck != lossChecked || it == nil || !mb.hostWaiting || armed || c.holdsForSource(it.entry) || m.roleCallOpen(mb.subject) {
 		return
 	}
 	m.callRole(c, mb, it)

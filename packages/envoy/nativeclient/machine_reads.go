@@ -74,9 +74,7 @@ func (m *Machine) tailAnswer(c *contextState, now time.Time, ans listenerwire.Ca
 	}
 	r := ans.Result
 	m.seeServiceTime(c, r.TailAt)
-	if c.registered {
-		c.markerCheck = false
-	}
+	c.lossCheck = lossChecked
 	m.decide(c, r.MailboxStreamID, t.sentAt, restored)
 	if c.unmatched && c.registered {
 		c.unmatched = false
@@ -138,6 +136,8 @@ func (m *Machine) tailChallenged(c *contextState, now time.Time, t *tailRequest,
 	}
 	if !m.challenged(c, ch, false) {
 		m.tailRefused(c, now, t, nil)
+	} else if c.lossCheck == lossAsked {
+		c.lossCheck = lossRecovering
 	}
 }
 
@@ -464,8 +464,9 @@ func (m *Machine) admit(c *contextState, now time.Time, r *listenerwire.CatchupR
 	c.requested = topics
 	c.unmatched = false
 	c.challenge = nil
-	wasChecking := c.markerCheck
-	c.markerCheck = false
+	if c.lossCheck == lossRecovering {
+		c.lossCheck = lossChecked
+	}
 	if rt := c.retiring; rt != nil {
 		rt.recovering = false
 	}
@@ -481,9 +482,6 @@ func (m *Machine) admit(c *contextState, now time.Time, r *listenerwire.CatchupR
 			purpose = tailIdentity
 		}
 		m.sendTail(c, now, purpose)
-	}
-	if wasChecking {
-		m.redeliver(c)
 	}
 	m.startRead(c)
 }

@@ -628,9 +628,8 @@ type StopPositionWrites struct {
 
 // ResumeContext starts the fresh run of a context the session returned to, after the earlier run of
 // the same context id ended its session work and its sent retirement. The driver keeps the context's
-// connection and its role requests in flight, ends every other request in flight on it, takes no
-// late answer of the earlier run's position writes, reads the position again and answers with
-// ContextResumed.
+// connection, ends every request in flight on it, takes no late answer of the earlier run's position
+// writes, reads the position again and answers with ContextResumed.
 type ResumeContext struct {
 	Context string
 }

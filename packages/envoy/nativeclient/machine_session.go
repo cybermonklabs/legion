@@ -135,7 +135,7 @@ func (m *Machine) leave(o *contextState, now time.Time) {
 	}
 	m.endInherited(o)
 	o.frameBuffer = frameBuffer{}
-	o.gapQueued, o.markerCheck = false, false
+	o.gapQueued, o.lossCheck = false, lossChecked
 	m.stopRoles(o, now)
 	if !o.subscribed {
 		m.expireStorage(o)
@@ -234,7 +234,7 @@ func (m *Machine) moveScopes(now time.Time) {
 		if o.storageExpired {
 			m.abandonStorage(o)
 		}
-		m.pumpRoles(o, now)
+		m.pump(o, now)
 		n, owes := m.latest(o), o.owesSessionWork()
 		retired := o.retiring != nil && o.retiring.done
 		switch {

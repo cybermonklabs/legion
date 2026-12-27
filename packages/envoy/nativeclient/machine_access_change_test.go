@@ -679,9 +679,15 @@ func TestAccessChangeANewerClaimEndsTheOldContextsRoleWork(t *testing.T) {
 						t.Fatalf("the old receipt's timer is armed for %s after the newer claim, want its wait ended", at)
 					}
 				} else {
+					for _, read := range all[nativeclient.SendRoleCatchup](effects) {
+						if read.Request.Project == roleProject {
+							t.Fatalf("role read %+v while the host has the old context's message of that mailbox", read)
+						}
+					}
 					effects = append(effects, r.host(d.Ticket, nativeclient.HostOutcome(state))...)
 				}
 				none[nativeclient.SendReceipt](t, effects)
+				none[nativeclient.ReadLease](t, effects)
 				for _, read := range all[nativeclient.SendRoleCatchup](effects) {
 					if read.Context != r.sibling || read.Request.Position != 10 {
 						t.Fatalf("role read %+v, want the newer claim's from the handled position 10", read)
@@ -755,5 +761,31 @@ func TestALeavingContextRepeatsARolesLossReport(t *testing.T) {
 	}
 	if read := one[nativeclient.SendRoleCatchup](t, append(effects, accessRegister(r.rig, b, 31, streamB, 4)...)); read.Context != b {
 		t.Fatalf("role read %+v, want the new context's", read)
+	}
+}
+
+// The old context's connection is gone, so its last write is given up in the step that makes it.
+// The report of the replaced stream, which it owes behind that write, waits for nothing more.
+func TestAccessChangeGivesAnOwedReportOnceTheLastWriteIsGivenUp(t *testing.T) {
+	t.Parallel()
+	for _, online := range []bool{false, true} {
+		t.Run(map[bool]string{false: "with no connection", true: "on a new connection"}[online], func(t *testing.T) {
+			t.Parallel()
+			r := newRig(t, activatedAt(3))
+			r.settle()
+			open := one[nativeclient.Deliver](t, r.live(r.liveCopy(4, 3)))
+			r.step(nativeclient.Disconnected{Now: r.now, Context: r.ctx})
+			r.tailOK(r.subscribe(), streamB, 5)
+			accessChange(r, r.ctx, accessPerson(r.sibling))
+			r.step(nativeclient.Disconnected{Now: r.now, Context: r.ctx})
+			if online {
+				r.tailOK(r.subscribe(), streamB, 5)
+			}
+			effects := r.host(open.Ticket, nativeclient.HostApplied)
+			one[nativeclient.StopPositionWrites](t, effects)
+			if g := one[nativeclient.ReportGap](t, effects).Gap; g.Kind != native.GapKindStreamReplaced || g.MailboxStreamID != streamB {
+				t.Fatalf("report %+v, want the replaced stream's", g)
+			}
+		})
 	}
 }

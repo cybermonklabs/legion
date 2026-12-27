@@ -246,3 +246,68 @@ func TestARolesLossReportWaitsForTheContextsOwnLossCheck(t *testing.T) {
 	r.noCall(r.host(open.ticket, nativeclient.HostApplied))
 	r.wantCall(r.tailOK(check.Request.RequestID, streamB, 4), r.ctx, native.GapKindStreamReplaced)
 }
+
+// The registration of a context that started again is not answered when the context meets its own
+// loss marker, and the host puts off the session's report that the check's answer brings.
+func TestASessionReportHoldsUpNoRoleAfterTheOwnLossCheck(t *testing.T) {
+	t.Parallel()
+	r, busy, _ := busyRole(t)
+	r.comeBack()
+	r.holdIn(r.ctx)
+	r.step(nativeclient.ContextResumed{Now: r.now, Context: r.ctx, Position: r.startAgain(busy)})
+	start := r.step(nativeclient.Subscribed{Now: r.now, Context: r.ctx})
+	one[nativeclient.SendRegistration](t, start)
+	r.tailOK(one[nativeclient.SendTail](t, start).Request.RequestID, streamA, 12)
+	marker := one[nativeclient.ReportGap](t, r.live(republished(t, amendedMarker(native.GapKindContextUnknown, r.ctx), r.mailbox, 5, 4, nil)))
+	told := r.host(marker.Ticket, nativeclient.HostApplied)
+	r.written(one[nativeclient.WritePosition](t, told).Write)
+	var session, role []nativeclient.ReportGap
+	for _, g := range all[nativeclient.ReportGap](r.tailOK(one[nativeclient.SendTail](t, told).Request.RequestID, streamB, 13)) {
+		if g.Gap.MailboxSubject == r.subject {
+			role = append(role, g)
+		} else {
+			session = append(session, g)
+		}
+	}
+	if len(session) != 1 || len(role) != 1 {
+		t.Fatalf("%d session and %d role reports of the new stream, want one each", len(session), len(role))
+	}
+	r.host(session[0].Ticket, nativeclient.HostWait)
+	one[nativeclient.SendRoleCatchup](t, r.host(role[0].Ticket, nativeclient.HostApplied))
+}
+
+// Catch-up can have given a registration's answer before the loss that the context then meets, so
+// only the answer to the check's own tail request ends the check.
+func TestAnOlderRegistrationAnswerDoesNotEndTheOwnLossCheck(t *testing.T) {
+	t.Parallel()
+	for _, lost := range []bool{false, true} {
+		t.Run(map[bool]string{false: "with the check's request in flight", true: "after a lost connection"}[lost], func(t *testing.T) {
+			t.Parallel()
+			r, busy, _ := busyRole(t)
+			r.comeBack()
+			r.holdIn(r.ctx)
+			r.step(nativeclient.ContextResumed{Now: r.now, Context: r.ctx, Position: r.startAgain(busy)})
+			start := r.step(nativeclient.Subscribed{Now: r.now, Context: r.ctx})
+			registration := one[nativeclient.SendRegistration](t, start)
+			r.answerRead(one[nativeclient.SendRoleCatchup](t, r.tailOK(one[nativeclient.SendTail](t, start).Request.RequestID, streamA, 12)), 0, 10, nil)
+			open := r.wantCall(r.live(r.liveRole(roleCopy(11, 10))), r.ctx, "copy 11")
+			retry := r.armedAt(r.host(open.ticket, nativeclient.HostWait), nativeclient.TimerHost)
+			marker := one[nativeclient.ReportGap](t, r.live(republished(t, amendedMarker(native.GapKindContextUnknown, r.ctx), r.mailbox, 5, 4, nil)))
+			told := r.host(marker.Ticket, nativeclient.HostApplied)
+			check := one[nativeclient.SendTail](t, told).Request.RequestID
+			r.registered(r.ctx, registration, 30)
+			if lost {
+				r.step(nativeclient.Disconnected{Now: r.now, Context: r.ctx})
+			}
+			r.noCall(r.written(one[nativeclient.WritePosition](t, told).Write))
+			if v := r.view(); !v.Registered {
+				t.Fatalf("view %+v, want the registration taken", v)
+			}
+			r.noCall(r.retryDue(r.ctx, retry))
+			if lost {
+				check = one[nativeclient.SendTail](t, r.step(nativeclient.Subscribed{Now: r.now, Context: r.ctx})).Request.RequestID
+			}
+			r.wantCall(r.tailOK(check, streamA, 12), r.ctx, "copy 11")
+		})
+	}
+}

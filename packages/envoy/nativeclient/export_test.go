@@ -253,7 +253,9 @@ type HostLane struct {
 	// owes or wants an ordered read, Replacing that it owes the report of a new identity, Page that
 	// a page of its read is in flight, FormatWaiting that a newer-format copy stops the context's
 	// reads, Untold that the host has not taken the start's saved source place yet, and Telling that
-	// it was given that place. Message says the item is a message rather than a gap.
+	// it was given that place. Message says the item is a message rather than a gap, Checking that
+	// the context's own-loss check is open, and Admitting that a registration's answer waits to be
+	// taken.
 	Receipt       bool
 	Claimed       bool
 	Leaving       bool
@@ -266,6 +268,8 @@ type HostLane struct {
 	Untold        bool
 	Telling       bool
 	Message       bool
+	Checking      bool
+	Admitting     bool
 }
 
 // HostLanes is every lane of host calls m holds, by context in order.
@@ -273,7 +277,8 @@ func HostLanes(m *Machine) []HostLane {
 	var lanes []HostLane
 	for _, id := range slices.Sorted(maps.Keys(m.contexts)) {
 		c := m.contexts[id]
-		own := HostLane{Context: id, Waiting: c.hostWaiting, Question: c.question, Leaving: c.leaving(), Untold: !c.source.told, Telling: c.source.ticket != 0}
+		own := HostLane{Context: id, Waiting: c.hostWaiting, Question: c.question, Leaving: c.leaving(), Untold: !c.source.told, Telling: c.source.ticket != 0, Checking: c.lossCheck != lossChecked,
+			Admitting: slices.ContainsFunc(c.notices, func(n notice) bool { return n.kind == noticeRegistered })}
 		if it := c.item; it != nil {
 			own.Refused = it.refusal != nil
 			if own.Refused {
@@ -292,7 +297,7 @@ func HostLanes(m *Machine) []HostLane {
 		}
 		for _, mb := range mailboxes {
 			lane := HostLane{Context: id, Mailbox: mb.subject, Waiting: mb.hostWaiting, Receipt: mb.receipt != nil || len(mb.queue) > 0, Ended: mb.role.ended, ReadHold: mb.readHold, Leaving: mb.role.left,
-				ReadOwed: mb.owed || mb.reading, Replacing: mb.replacing != "", Page: mb.read != nil && !mb.read.closed, FormatWaiting: c.formatWaiting, Untold: !c.source.told}
+				ReadOwed: mb.owed || mb.reading, Replacing: mb.replacing != "", Page: mb.read != nil && !mb.read.closed, FormatWaiting: c.formatWaiting, Untold: !c.source.told, Checking: c.lossCheck != lossChecked}
 			lane.Claimed = mb.receipt != nil && mb.receipt.state == receiptClaimed
 			if it := mb.item; it != nil {
 				lane.Refused, lane.Message = it.refused(), it.entry.copy != nil

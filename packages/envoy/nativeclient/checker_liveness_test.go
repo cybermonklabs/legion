@@ -486,6 +486,52 @@ func TestTheInvariantCheckerFindsAFailedWriteWithNoRetry(t *testing.T) {
 	wantFailure(t, failures(), fmt.Sprintf("holds position writes [%d] for their retry with no write timer armed", w.Write))
 }
 
+func TestTheInvariantCheckerFindsAStartWhoseRegistrationNeverComes(t *testing.T) {
+	t.Parallel()
+	r := newRig(t, nil)
+	failures := recordFailures(r)
+	out := r.step(nativeclient.Subscribed{Now: r.now, Context: r.ctx})
+	r.tailOK(one[nativeclient.SendTail](t, out).Request.RequestID, streamA, 10)
+	registration := one[nativeclient.SendRegistration](t, out).Request
+	r.armedAt(r.step(nativeclient.RegistrationAnswer{Now: r.now, Context: r.ctx, RequestID: registration.RequestID, Refusal: &native.ContextRefusal{Change: registration.Change, Refused: native.ContextRefusalUnavailable}}), nativeclient.TimerRegistration)
+	wantNoFailure(t, failures())
+	delete(r.inv.armed, nativeclient.Timer{Kind: nativeclient.TimerRegistration, Context: r.ctx})
+	r.inv.live()
+	wantFailure(t, failures(), "nothing brings the saved source place")
+}
+
+func TestTheInvariantCheckerFindsAnOwnLossCheckThatNothingEnds(t *testing.T) {
+	t.Parallel()
+	r := newRig(t, activatedAt(3))
+	failures := recordFailures(r)
+	r.settle()
+	marker := one[nativeclient.ReportGap](t, r.live(republished(t, amendedMarker(native.GapKindContextUnknown, r.ctx), r.mailbox, 4, 3, nil)))
+	one[nativeclient.SendTail](t, r.host(marker.Ticket, nativeclient.HostApplied))
+	wantNoFailure(t, failures())
+	delete(r.inv.armed, nativeclient.Timer{Kind: nativeclient.TimerTail, Context: r.ctx})
+	r.inv.live()
+	wantFailure(t, failures(), "nothing ends that check")
+}
+
+func TestTheInvariantCheckerFindsAPutOffRoleReportWithNoRetryBeforeTheSavedPlace(t *testing.T) {
+	t.Parallel()
+	r, busy, _ := busyRole(t)
+	failures := recordFailures(r.rig)
+	r.comeBack()
+	r.holdIn(r.ctx)
+	report := r.wantCall(r.replacedIn(r.ctx, 16), r.ctx, native.GapKindStreamReplaced)
+	r.armedAt(r.host(report.ticket, nativeclient.HostWait), nativeclient.TimerHost)
+	loss := one[nativeclient.ReportGap](t, r.host(busy.Ticket, nativeclient.HostApplied))
+	effects := r.host(loss.Ticket, nativeclient.HostApplied)
+	one[nativeclient.ResumeContext](t, effects)
+	position := all[nativeclient.WritePosition](effects)[0].Position
+	r.untold(nativeclient.ContextResumed{Now: r.now, Context: r.ctx, Position: &position})
+	wantNoFailure(t, failures())
+	delete(r.inv.armed, nativeclient.Timer{Kind: nativeclient.TimerHost, Context: r.ctx, Mailbox: r.subject})
+	r.inv.live()
+	wantFailure(t, failures(), "with no retry armed and no host call outstanding on its lane")
+}
+
 func TestTheInvariantCheckerJudgesARetriedWriteAsItFirstWent(t *testing.T) {
 	t.Parallel()
 	for _, changed := range []bool{false, true} {
@@ -654,6 +700,15 @@ func TestTheInvariantCheckerChecksTheActivatedAndTheMailboxSeqOfEachWrite(t *tes
 			wantFailure(t, failures(), tc.want)
 		})
 	}
+	t.Run("an ordinary write names another registration and holds activated", func(t *testing.T) {
+		t.Parallel()
+		r := newRig(t, activatedAt(3))
+		r.settle()
+		d := one[nativeclient.Deliver](t, r.live(r.liveCopy(4, 3)))
+		failures := recordFailures(r)
+		r.stepWriting(nativeclient.HostAnswer{Now: r.now, Context: r.ctx, Ticket: d.Ticket, Outcome: nativeclient.HostApplied}, func(p *native.NativePosition) { p.RegistrationSeq++ })
+		wantFailure(t, failures(), "holds activated true at read_seq 4")
+	})
 	t.Run("the write of a pair change holds activated", func(t *testing.T) {
 		t.Parallel()
 		r := newRig(t, activatedAt(3))
