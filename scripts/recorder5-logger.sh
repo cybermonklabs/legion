@@ -60,9 +60,19 @@ for pair in "cistore //packages/envoy/internal/cistore cistore_test packages/env
   # The same shards with the setting off, so a failure the recorder causes is told from one it does not.
   bazel test --config=ci --nocache_test_results -k --target_pattern_file="$RUNNER_TEMP/$name.shards" > "$out/$name-plain.log" 2>&1
   echo "PROBE $name: bazel test with the setting off exit $?"
-  grep -E "^(//.*(FAILED|TIMEOUT)|Executed)" "$out/$name-plain.log" | cut -c1-200 | head -60
+  grep -E "^Executed" "$out/$name-plain.log" | cut -c1-200 | head -4
+  # Each arm's verdict per shard, whole: a shard is read only where both arms pass it, since a
+  # shard that fails on either side has run a different set of tests from the other.
+  for arm in "" -plain; do
+    grep -E '^//\S+ +(PASSED|FAILED|TIMEOUT|FLAKY)' "$out/$name$arm.log" | awk '{print $1, $2}' | sort > "$out/$name$arm.verdicts"
+  done
+  join "$out/$name.verdicts" "$out/$name-plain.verdicts" > "$out/$name.both"
+  awk '$2 == "PASSED" && $3 == "PASSED" {print $1}' "$out/$name.both" | sed 's|.*:||' > "$out/$name.kept"
+  echo "PROBE $name: $(wc -l < "$out/$name.verdicts") shards recorded, $(wc -l < "$out/$name-plain.verdicts") plain, $(wc -l < "$out/$name.kept") pass both ways"
+  echo "PROBE $name: every shard whose two arms differ, or that fails both ways:"
+  awk '$2 != "PASSED" || $3 != "PASSED" {printf "  %-70s recorded %s, plain %s\n", $1, $2, $3}' "$out/$name.both"
   echo "PROBE $name: bazel test exit $code in $((SECONDS - start)) s"
-  grep -E '^(INFO: Build completed|ERROR|Executed|//.* (FAILED|TIMEOUT|PASSED))' "$out/$name.log" | cut -c1-300 | head -20
+  grep -E '^(INFO: Build completed|ERROR|Executed)' "$out/$name.log" | cut -c1-300 | head -8
   if [ "$code" -ne 0 ]; then
     status=1
     echo "PROBE $name: what the run says it ran into"
@@ -70,7 +80,7 @@ for pair in "cistore //packages/envoy/internal/cistore cistore_test packages/env
   fi
 done
 for name in cistore api; do
-  if [ -d "$out/$name" ]; then python3 scripts/recorder5-join.py "$name" "$out/$name" || status=1; fi
+  if [ -d "$out/$name" ]; then python3 scripts/recorder5-join.py "$name" "$out/$name" "$out/$name.kept" || status=1; fi
 done
 find "$out" -name '*.jsonl' -exec gzip -9 {} +
 echo "PROBE kept $(du -sh "$out" | cut -f1) in $out, verdict $status"

@@ -1,6 +1,9 @@
 """Condition 6's table, from one recorded run's own files.
 
-Usage: recorder5-join.py <name> <directory of kept test.xml and reuse/raw files>
+Usage: recorder5-join.py <name> <directory of kept test.xml and reuse/raw files> [shards to read]
+
+The third argument names the shards to read, one directory name a line: only those whose two arms
+both passed, since a shard that failed has run a different set of tests from the other arm.
 
 Each test's declarations come from the raw marks its own run wrote, and the kinds of operation a
 declaration makes that Go's test logger does not report come from the same files: the rewriter
@@ -73,9 +76,17 @@ def seconds(directory):
     return held
 
 
-def main(name, root):
+def main(name, root, kept=None):
     root = pathlib.Path(root)
     shards = sorted(p for p in root.iterdir() if p.is_dir())
+    if kept:
+        names = {line.strip() for line in open(kept) if line.strip()}
+        left = [p for p in shards if p.name in names]
+        print("JOIN %s: %d of %d shards pass both ways and are read" % (name, len(left), len(shards)))
+        if not left:
+            print("JOIN UNKNOWN: no shard of %s passes both ways, so nothing was joined" % name)
+            return 1
+        shards = left
     if not shards:
         print("JOIN UNKNOWN: %s holds no shard, so nothing was joined" % root)
         return 1
@@ -126,4 +137,4 @@ def main(name, root):
     return 0
 
 
-sys.exit(main(sys.argv[1], sys.argv[2]))
+sys.exit(main(*sys.argv[1:4]))
