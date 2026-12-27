@@ -13,6 +13,7 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/stretchr/testify/require"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -99,6 +100,14 @@ func busNativeRemoval(t *testing.T, uri string, registry *metrics.Registry) Nati
 	return NewBusNativeRemoval(conn, removalBusIdentity, registry)
 }
 
+func plainConnection(t *testing.T, uri string) *nats.Conn {
+	t.Helper()
+	conn, err := testnats.AwaitConnectSeed(t, uri, "")
+	require.NoError(t, err)
+	t.Cleanup(conn.Close)
+	return conn
+}
+
 func TestBusNativeRemovalMapsTransportAndTransferAnswers(t *testing.T) {
 	t.Parallel()
 	_, uri := testnats.Start(t)
@@ -164,31 +173,40 @@ func TestBusNativeRemovalMapsTransportAndTransferAnswers(t *testing.T) {
 		testcleanup.Add(t, conn.Close)
 		registry := metrics.New()
 		remover := NewBusNativeRemoval(conn, removalBusIdentity, registry)
-		_, err = remover.Transfer(testnats.Context(t), "ses_adapter")
+		ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+		defer cancel()
+		_, err = remover.Transfer(ctx, "ses_adapter")
 		require.ErrorIs(t, err, ErrTransferUnreadable)
 		require.ErrorIs(t, err, nats.ErrPermissionViolation)
 		require.Contains(t, string(registry.Text(name)), name+`{stream="KV_envoy_transfers",writer="dispatch"} 0`)
 	})
 	t.Run("unanswered", func(t *testing.T) {
 		_, uri := testnats.StartConfig(t, "", nil, true)
-		admin := testnats.Connect(t, uri)
+		admin := plainConnection(t, uri)
 		heard := make(chan struct{}, 1)
 		_, err := admin.Subscribe("$JS.API.STREAM.INFO.KV_envoy_transfers", func(*nats.Msg) { heard <- struct{}{} })
 		require.NoError(t, err)
 		require.NoError(t, admin.FlushWithContext(testnats.Context(t)))
 		registry := metrics.New()
 		remover := busNativeRemoval(t, uri, registry)
-		ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
+		fake := clocktest.New(time.Now().Add(time.Hour))
+		ctx, cancel := fake.WithTimeout(t.Context(), time.Second)
 		defer cancel()
-		_, err = remover.Transfer(ctx, "ses_adapter")
+		ended := make(chan error, 1)
+		go func() {
+			_, err := remover.Transfer(ctx, "ses_adapter")
+			ended <- err
+		}()
+		testwait.Receive(t, "the unanswered transfer read", heard)
+		fake.Advance(time.Second)
+		err = testwait.Receive(t, "the transfer read ending at its deadline", ended)
 		require.ErrorIs(t, err, ErrTransferUnreadable)
 		require.ErrorIs(t, err, context.DeadlineExceeded)
-		testwait.Receive(t, "the unanswered transfer read", heard)
 		require.Contains(t, string(registry.Text(name)), name+`{stream="KV_envoy_transfers",writer="dispatch"} 0`)
 	})
 	t.Run("listed_but_unreadable", func(t *testing.T) {
 		_, uri := testnats.StartConfig(t, "", nil, true)
-		admin := testnats.Connect(t, uri)
+		admin := plainConnection(t, uri)
 		const stream = "KV_" + native.TransfersBucket
 		subject, err := native.TransferKeySubject("ses_adapter")
 		require.NoError(t, err)

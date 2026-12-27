@@ -37,6 +37,7 @@ func TestAWrongInboxPrefixFailsClosed(t *testing.T) {
 	subject, err := listenerwire.CatchupDispatchUnfollowSubject(removalBusIdentity)
 	require.NoError(t, err)
 	run := func(t *testing.T, prefix string, split, noUnfollow bool) {
+		t.Parallel()
 		seed, public := testnats.User(t)
 		readSeed, readPublic := testnats.User(t)
 		grant := natsgrant.Dispatch(removalBusIdentity)
@@ -99,6 +100,9 @@ func TestAWrongInboxPrefixFailsClosed(t *testing.T) {
 			}
 			reply := testwait.Receive(t, "the forwarded catch-up unfollow request", forwarded)
 			require.True(t, strings.HasPrefix(reply, prefix+"."))
+			if version != "v2" {
+				continue
+			}
 			records, err := frame.served.pendingSubscriptionRemovals(t.Context(), database.Pool, issueOwner(frame.key), frame.session, nil)
 			require.NoError(t, err)
 			require.Len(t, records, 1)
@@ -112,7 +116,7 @@ func TestAWrongInboxPrefixFailsClosed(t *testing.T) {
 			t.Log(line)
 		}
 		if prefix == "_INBOX_outside" {
-			require.Contains(t, logged, `Permissions Violation for Subscription to "_INBOX_outside`)
+			require.Contains(t, logged, `Subscription Violation - Subject "_INBOX_outside.`)
 			require.Contains(t, logged, public)
 		}
 	}

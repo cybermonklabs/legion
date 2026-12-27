@@ -885,7 +885,7 @@ func TestThePendingRemovalStepStopsAtItsFirstTimeoutAndTakesTheOldestAttemptFirs
 	sessions := []string{"s1", "s2", "s3", "s4", "s5"}
 	t.Run("a", func(t *testing.T) {
 		t.Parallel()
-		fake := clocktest.New(time.Now())
+		fake := clocktest.New(time.Now().Add(time.Hour))
 		frame := newRemovalFrame(t, removalFrameOptions{stepOn: true, clock: fake})
 		_, uri := testnats.Start(t)
 		responder := newUnfollowResponder(t, uri)

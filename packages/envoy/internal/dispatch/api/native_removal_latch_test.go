@@ -459,11 +459,13 @@ func TestTheTurnOnRecordDecidesEachRemoval(t *testing.T) {
 			}
 		}
 		_, uri := testnats.Start(t)
-		pending := newLatchFrameWith(t, stepOn, stepOn, NewLatch(stepOn.Pool, false, false, "", clock.Real(), nil), busNativeRemoval(t, uri, nil))
+		recorded := storetest.Open(t)
+		writeTurnOnRecord(t, recorded)
+		pending := newLatchFrameWith(t, recorded, recorded, NewLatch(recorded.Pool, false, false, "", clock.Real(), nil), busNativeRemoval(t, uri, nil))
 		response = dispatchRequest(t, pending.handler, http.MethodDelete, "/api/v1/issues/"+pending.key+"/subscribers/"+pending.session, nil, "alice")
 		requireAnswer(t, "the pending removal", response, http.StatusServiceUnavailable, apicode.EnvoyUnavailable.Name())
 		require.Contains(t, response.Body.String(), "pending")
-		requireRemovalPending(t, pending, stepOn)
+		requireRemovalPending(t, pending, recorded)
 	})
 
 	t.Run("row_13", func(t *testing.T) {

@@ -55,7 +55,7 @@ func TestAClientRetryAndASweepPassCompleteARemovalOnce(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			for index, order := range removalInterleavings() {
 				t.Run(fmt.Sprintf("order_%02d", index), func(t *testing.T) {
-					fake := clocktest.New(time.Now())
+					fake := clocktest.New(time.Now().Add(time.Hour))
 					frame := newRemovalFrame(t, removalFrameOptions{stepOn: true, clock: fake})
 					sweep := newRemovalFrame(t, removalFrameOptions{database: frame.database, key: frame.key, clock: fake})
 					_, uri := testnats.Start(t)
