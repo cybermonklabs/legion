@@ -14,20 +14,20 @@ To repair a project with no owner, use this command or set `DISPATCH_PROJECT_OWN
 
 ### The person a session acts for
 
-A results token ties its session to nobody: its entry takes the runs of every ref its `RefPattern` matches, so the person the entry names is not the one whose code the run executes.
+A results token ties its session to nobody: its entry can take the runs of every ref that its `RefPattern` matches, so the person that it names need not be the one whose code the run executes.
 
 ### The records of a project's issues, for a reader outside Dispatch
 
-A reader outside Dispatch that derives each issue's timeline itself takes every record that timeline is derived from in one bulk read, which an operator runs with the database credential alone:
+A reader outside Dispatch that derives each issue's timeline itself takes the project, event, hand-off and step records in one bulk read, which an operator runs with the database credential alone:
 
 ```sh
 envoy-dispatch issue-records [--project <KEY>]... [--since <RFC 3339 time>] > records.jsonl
 ```
 
-Carry each `project` record's visibility into derived rows so a private project's records remain private outside Dispatch.
+Carry each `project` record's visibility into derived rows so a private project's records remain private outside Dispatch; a project made private after an import shows as private only in a run that names it.
 Key imported events by issue and `seq`, hand-offs and runs by `id`, so a second import does not create duplicates.
 
-Dispatch's own derived facts (`issue_facts`) are not among the records, and the reader's derivation can differ from them.
+Dispatch's own derived facts (`issue_facts`) and what it observed of Legion (`legion_observations`) are not among the records, so the reader's derivation can differ from its own.
 Each event carries its stored payload, marked where its comment or message was edited, and marked and without its text where it was deleted, so an ask event can lack the `revision`, the part ids and the counts that the events route adds.
 An `ask.answered`'s `null` or absent `selected`, which that route answers as `[]`, is printed as stored.
 Name each private project with `--project`: without that flag, the command reads public projects only.

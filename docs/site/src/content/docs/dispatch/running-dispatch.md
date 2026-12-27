@@ -320,8 +320,8 @@ Two rules come with it. The first release of Dispatch that takes several keys is
 you first change the key in, and while the setting holds two keys, never roll back to a release
 older than that: such a release reads both keys as one, and signs everyone out. Removing a key
 revokes no refresh token at the issuer: whoever holds a database backup and the old key can still
-use the tokens sealed under it until they expire, so after a key leaks, sign people out at the
-issuer too, and do step 3 as soon as step 2 has rolled: until then the key's holder can sign a
+use the tokens sealed under it until they expire, so after a key leaks, have the issuer
+revoke people's refresh tokens too (at Google, remove Dispatch's access), and do step 3 as soon as step 2 has rolled: until then the key's holder can sign a
 cookie for any person.
 
 Separate the keys with one space or one line feed. Every whitespace character separates two keys,

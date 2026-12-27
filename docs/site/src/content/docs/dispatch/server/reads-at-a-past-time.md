@@ -4,12 +4,13 @@ title: Reads at a past time
 ## Reads at a past time
 
 A fraction of a second in `as_of` follows a period, though Go's `time.Parse` also reads a comma.
-The time in UTC must be in year 1 or later, because PostgreSQL does not accept an earlier year in a `timestamptz` literal.
+The time in UTC must be in year 1 or later, because the literal that Dispatch writes names no era.
 PostgreSQL's timestamp precision is one microsecond.
 
 `asOfGate` resolves the caller before it puts the cut on the context, because a resolution can write the caller's own bookkeeping.
 
 An answer at a cut leaves a member that the records cannot supply out of its object rather than write it as `null`, because `null` already means "none" on these answers; two exceptions remain: a delivery attempt that no event dates gives `error` as `null` and `duplicate` as `false`, and `resolved_repo` is `null` where no record gives the project's default repository.
+A session's answers give an empty `text` for a body that no record gives.
 
 ## Fields left out at a cut
 
@@ -54,12 +55,12 @@ The approval-event GIN index carries `payload ? 'approval'` in its predicate so 
 Its `fastupdate` setting stays off so lookups do not scan a pending list of unrelated event writes.
 Build it concurrently outside a transaction so ordinary event reads and writes can continue; a failed build can leave an invalid index, which the migration runner removes before retrying.
 
-A member whose payload key an older event lacks, because its column held nothing then, is not left out: the answer gives its default.
+A member whose payload key an older event lacks, because its column held nothing then, is not left out, but for `approval.documents` and `anchor.block_id`: the answer gives its default.
 An invalid omission must discard the handler's answer, because it can otherwise expose a present value as a past one.
 If the status has already gone out, abort the response rather than letting a partial body look complete.
 
 **The error of a cut.**
-Dispatch dates events, and append-only rows other than priority tuples, by transaction start time rather than commit time, so a write that begins before the cut and commits after it reads as made at its start.
+Dispatch dates events and most append-only rows by transaction start time rather than commit time, so a write that begins before the cut and commits after it reads as made at its start.
 A priority tuple takes its handler's clock, so its error is at most the length of its transaction plus any difference between the server's clock and the database's.
 A close stamps `closed_at` with `clock_timestamp()`, so it can be later than the cut when the cut falls inside the close transaction.
 A close recorded by a build from before `as_of` carries its transaction's start, so `closed_at` at a cut can be earlier than the time the row held.

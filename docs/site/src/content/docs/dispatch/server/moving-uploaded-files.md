@@ -3,11 +3,11 @@ title: Moving uploaded files to the bucket
 ---
 ## Moving uploaded files to the bucket
 
-A `backfill-files` run exits 1 when any row fails, and can be rerun after fixing the failure because completed rows stay done and untouched rows still serve from the database.
+A `backfill-files` run exits 1 when any row fails, and can be rerun after fixing the failure because completed rows stay done and the others still serve from where they are: after a failed restore, that is the bucket.
 The bucket checks each write before it stores the object, S3 against the row's SHA-256 ([AWS's upload integrity rule](https://docs.aws.amazon.com/AmazonS3/latest/userguide/checking-object-integrity-upload.html)) and Cloud Storage against a CRC32C and an MD5, so a write that the bucket took holds the row's bytes.
-`--verify-only` changes no file's row, so it can run beside a move or a restore, but it checks only the rows that were already moved when it started; like every `backfill-files` run, it first applies every pending migration but the deferred index builds.
+`--verify-only` changes no file's row, so it can run beside a move or a restore, but it checks only the rows whose bytes were in the bucket when it started; like every `backfill-files` run, it first applies every pending migration but the deferred index builds.
 
-Run `backfill-files` only after every server process has the bucket, because a bucketless process serves bytes from database rows.
+Move files only after every server process has the bucket, because a bucketless process serves bytes from database rows.
 While a live bucketless process is registered, a bucket-enabled process also keeps new uploads in their rows.
 
 To turn the bucket off without an upload gap, stop every server process and run `backfill-files --restore` with the bucket still configured for the command.
@@ -22,8 +22,7 @@ envoy-dispatch backfill-files --restore       # the rollback: write every moved 
 ```
 
 Use the server's `DATABASE_URL`, `DISPATCH_FILE_STORE_BUCKET` and bucket credentials for these commands.
-Clearing a row's bytes leaves dead tuples behind:
-the table shrinks on disk only after `VACUUM FULL` or `pg_repack`, while the nightly dump shrinks at once; measure the dump, or vacuum first.
+Clearing a row's bytes leaves dead tuples behind, and a plain `VACUUM` returns only the free pages at the table's end, so measure a dump and not the table.
 
-To run a local server against a bucket of your own, point the SDK at an S3-compatible server with `AWS_ENDPOINT_URL_S3=http://<host>:<port>`, `AWS_REGION`, static `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`, and `AWS_EC2_METADATA_DISABLED=true`.
+To run a local server against a bucket of your own, set `DISPATCH_FILE_STORE_BUCKET` and point the SDK at an S3-compatible server with `AWS_ENDPOINT_URL_S3=http://<host>:<port>`, `AWS_REGION`, static `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`, and `AWS_EC2_METADATA_DISABLED=true`.
 

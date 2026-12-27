@@ -18,7 +18,7 @@ Changing this input replaces the app's pods.
 To take a 30-second CPU profile of a pod:
 
 ```sh
-kubectl port-forward <pod> <port>:<port>
+kubectl port-forward <pod> <port>:<port> &
 go tool pprof -seconds 30 http://127.0.0.1:<port>/debug/pprof/profile
 ```
 
@@ -37,7 +37,7 @@ For a room loaded from stored history, that estimate already includes updates pa
 ## Tests
 
 Use the tagged memory, multi-process and two-build suites for resident-memory, multi-process and two-build compatibility claims; the ordinary server target does not run them.
-[Testing Dispatch across builds](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/cmd/dispatch/compatibility-testing.md) gives the commands.
+[Testing Dispatch across builds](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/cmd/dispatch/compatibility-testing.md) gives the commands; `dispatch_memory_test` skips the full-margin memory bounds, which have targets of their own.
 Pin the first-rollout build by commit rather than its lightweight tag, which can move.
 A passing two-build run covers the attempts and messages it observes, not every future poll of a process left running.
 For the standalone version-reader proof, use a clean committed checkout with root Bun dependencies, Go, Bun, Python 3, Bash, Git, curl and jq.

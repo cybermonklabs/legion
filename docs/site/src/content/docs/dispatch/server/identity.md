@@ -32,10 +32,10 @@ This overlap lets a process accept cookies from peers still on the preceding ste
 Do not first rotate in the release that introduces key sets, or roll back to a release that reads the set as one key while several keys are configured: that signs people out.
 A sealed `v1:` refresh token names no key, so its format stays byte for byte what earlier releases read and write.
 Removing a signing key revokes no refresh token at the issuer.
-After a key leak, do step (c) as soon as (b) has rolled, because until then the key's holder can sign a session cookie for any person, and sign each person out at the issuer: a holder of a backup, the old key and the app client's secret can still redeem the tokens until they expire or the issuer revokes them.
+After a key leak, do step (c) as soon as (b) has rolled, because until then the key's holder can sign a session cookie for any person, and have the issuer revoke each person's refresh tokens (at Google, remove Dispatch's access, since a sign-out leaves them): a holder of a backup, the old key and the app client's secret can still redeem the tokens until they expire or the issuer revokes them.
 
 With IAP, use its signed assertion rather than its unsigned identity headers: a caller that bypasses IAP can supply the unsigned headers itself.
-An IAP assertion carries no `email_verified`; Google directs apps to take its `email` as the person.
+An IAP assertion carries no `email_verified`; Google's guide says to use its `email` in place of the unsigned header.
 Google's guide names no `nbf` among its claims either, so an assertion without one is complete.
 `IAPClockSkew` is the skew that the guide tells an app to allow for `exp` and `iat`.
 An assertion whose signature, issuer or audience does not verify logs only its reason class, because an unverified assertion's `iss` and `aud` are chosen by its sender.

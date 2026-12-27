@@ -22,7 +22,7 @@ Send the cancellation even when another server runs the answer.
 An answer's prose can name an item the model was given before citing it, or without citing it at all.
 Withdrawing an answer from its stream after its reader loses access therefore covers every item given to the model, not only its citations, and withholds both prose and links ([source-access check](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/api/going_card_sources.go)).
 
-A document settlement carries no run, even when a run's close of the issue triggers it, because it saves what the room's writers left and must not credit their work to that run.
+The settlement of a document's room carries no run, even when a run's close of the issue triggers it, because it saves what the room's writers left and must not credit their work to that run.
 The block-index tick, which indexes a version of more than 2,000 blocks, names no run either.
 The answer worker, readers and maintenance can finish one run concurrently, so its stored terminal frame must be unique.
 Read run-attribution code and API references from the same build, since a deployed page can describe a different build from the checkout.

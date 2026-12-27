@@ -29,7 +29,7 @@ Keep `windowFileReadTimeout` below `windowFileReadsLeast`, so the first listing 
 Keep `windowPushCommitsWhole` at or below GitHub's [push-payload commit limit](https://docs.github.com/en/webhooks/webhook-events-and-payloads#push): a payload at that limit can omit the commit that changed CODEOWNERS.
 
 When you add draft or stack fields of a pull request, roll the listener before Dispatch, or each new head stays unread until a reconcile read.
-Do not roll the listener back alone to a build that omits the push's `forced` flag: a changed branch tip without that flag invalidates its saved file lists even for an ordinary push.
+Do not roll the listener back alone to a build that omits the push's `forced` flag: where the envelope carries no GitHub body, a changed branch tip without that flag invalidates its saved file lists even for an ordinary push.
 A Dispatch build that ignores those invalidations can judge by a stale file list, and no command refreshes the lists.
 So before you return to one, switch the window off:
 
@@ -44,7 +44,7 @@ No push was recorded meanwhile, so require `merge-window` again only once the wi
 When crossing from a Dispatch build that cannot record or check invalidations, deploy the listener first, then stop that build's intake and file reads before the new build migrates, while keeping the listener and delivery queue running.
 The old writer could otherwise acknowledge an unrecorded invalidation or finish a stale file read after migration.
 
-GitHub counts no approval from an account that cannot write to the repository, but a public repository accepts reviews from any account.
+GitHub counts no approval from an account that cannot write to the repository, but a public repository by default accepts reviews from any account.
 A review event does not say whether its author can write, so an approval counts only after a writers-only read, which waits while a pass holds the lease (`windowPassMost`).
 
 A fork's head branch can share a stack layer's name, so branch-name matching excludes pull requests known to come from forks.
@@ -127,7 +127,7 @@ On a public repository, issue-link advice must not distinguish a pull request li
 A changed pass clears the shared completed input before it posts, and only a complete pass writes it again, so neither a partial pass nor another replica skips a stale verdict.
 An evaluator must run and reach its database and GitHub to replace an existing failure with a success.
 While all Dispatch processes are down, the existing check stays.
-No event marks the moment the window gives way, so each pass schedules the next one for it.
+No event marks the moment the window gives way, so a pass that sees it coming sooner than the next pass schedules one for it.
 
 GitHub's check-run API takes no idempotency key, so create recovery matches `external_id` to the head and recorded attempt.
 A success create can still arrive after its sender loses the lease, so `createHeld` prevents a second success from racing it.
@@ -140,10 +140,10 @@ A patch of a title or summary outside a merge group or a queue stay uses at most
 A title or summary on GitHub can therefore be stale while new runs use that half, and name a pull request that no longer holds it.
 Writes held to half of each limit go last, because a refused attempt stops its repository's writes after it, and a new verdict may still use the rest of the limit.
 A change of the title or summary alone patches a confirmed run, because the CI settlement of a new run wakes a Legion merger.
-The line of a pull request that waits for a lower layer names no queue length or count, so a change of the queue's length patches nothing of it.
-While GitHub is unread, a pull request that comes, goes or changes can rewrite the give-way summary at each such head, so a head where every pull request gives way gets no patch when only its computed summary changes.
+The line of a pull request that waits for a lower layer names no queue length or count, so a change of the queue's length alone patches nothing of it.
+While GitHub is unread, a pull request that comes, goes or changes can rewrite the give-way summary at each such head, so a head with no queue stay where every pull request gives way gets no patch when only its computed summary changes.
 
-A failure that revokes a pass is ordered before its repository's first success, to keep GitHub from showing as passing both a pull request just freed and one that the same change holds.
+A failure that revokes a recorded pass is ordered before its repository's first success, to keep GitHub from showing as passing both a pull request just freed and one that the same change holds.
 A failed post of that failure can leave the old success standing until a later pass.
 Among one installation's successes, merge-group acknowledgements post before ordinary pull-request heads: their entries are already in the queue, their check holds the queue, and it has no delivery rank.
 Queue-position ordering selects the first eligible slot among groups; it does not guarantee a post before destruction or timeout when the create and patch limits stay exhausted.
@@ -152,7 +152,7 @@ A replica also remembers a failed check-token mint, so a pass that cannot write 
 
 GitHub holds a merge-group commit to its required checks for the ruleset's `check_response_timeout_minutes` (180), so a group still waiting for `merge-window` fails if Dispatch cannot post it before that timeout.
 Require `merge-window` only after the App and its installations have the grants above.
-Until a ruleset requires it, GitHub shows the check but does not block a merge on its result.
+Until a ruleset or a branch protection rule requires it, GitHub shows the check but does not block a merge on its result.
 
 ### The named check publisher
 

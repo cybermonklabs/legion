@@ -4,7 +4,7 @@ title: Node and tuple store census
 
 Run `envoy-dispatch census --store` to compare the node and tuple store with the tables that project it.
 Exit 1 means the report refuses; it is not a failure to take the census, which exits 2.
-An address past the store's bound is no part of the store on purpose: the census leaves it out of both comparisons and counts it as `addresses_past_bound` on the kind's line.
+An address past the store's bound is no part of the store on purpose: the census leaves it out of both comparisons and counts it as `addresses_past_bound` on the kind's line, or, for a document's own address, on a `census: project past_bound` line.
 
 A document creation that can reuse a physically removed document's address must append `artifact.created` with the new row's id, because the census tells the two rows apart by that id and not by their times.
 Keep `graphcensus.removableDocument` aligned with physical removal, because that predicate decides when an address can belong to a replacement row.
@@ -25,11 +25,11 @@ A row with an empty or whitespace-containing party has no command cure because t
 Run `envoy-dispatch census --store --sizing` for growth and backlog measurements.
 Size and backlog do not refuse the census: the acceptable backlog depends on the write rate, not a fixed count.
 `census: sizing ok` does not mean the store census passed; read its verdict and exit code.
-Use the report's block-index backlog together with its write rate to decide whether reconciliation is keeping pace: a loop that falls behind fails nothing, so no error shows it.
+Use the report's block-index backlog together with its write rate to decide whether reconciliation of documents is keeping pace: a loop that is only slow logs no error.
 The backlog's age is measured against the newest recorded event rather than wall-clock time, so an unchanged event log gives a stable comparison time.
 The moved-parent estimate matches unnamed blocks with equal text in document order, because markdown does not preserve their ids.
 For tables below `measurableRows`, sizing uses the measured 783-byte row baseline because there are too few rows for a useful size measurement.
-Read `driver=` and `rate=assumed` before using a growth projection: kinds with no recorded history use assumptions rather than a measured zero.
-Backlog dating uses the latest markdown version's creation time, or the document's when no version exists, because a null indexed version has no timestamp of its own.
-Sizing parses versions against the store's block schema where it holds one, so a type absent from the binary's embedded schema does not make those versions unreadable.
+Read `driver=` and `rate=assumed` before using a growth projection: some kinds with no recorded history use assumptions, and the others print a zero.
+Backlog dating uses the latest markdown version's creation time, or the document's when no version exists.
+Sizing parses versions against the store's block schema only where every required migration is applied, and counts a version that holds a type newer than the binary as unreadable.
 

@@ -6,7 +6,9 @@ title: Credentials and scopes
 
 Present a DPoP-bound token as `Authorization: DPoP <token>` with its signed `DPoP` proof, as RFC 9449 requires, not as a bearer.
 Include the origin that a client signs in `DISPATCH_SERVER_URL`, `DISPATCH_SERVED_ORIGINS` or `DISPATCH_PROOF_ORIGINS`: a proof that names any other origin is refused.
-A client signs the URL that it calls, but one with token files that calls a Kubernetes Service name signs the origin of `DISPATCH_PUBLIC_URL`, where that is set ([For agents](/legion/dispatch/for-agents/)).
+A client signs the URL that it calls, with two exceptions.
+The `dispatch` command with token files that calls a Kubernetes Service name signs the origin of `DISPATCH_PUBLIC_URL`, where that is set ([For agents](/legion/dispatch/for-agents/)).
+The broker's proxy signs the public origin also where it sends the request to `BROKER_PROXY_PRIVATE_UPSTREAM`.
 A socket's repeated credential check cannot replay the upgrade's single-use proof.
 That check spends none of the source address's introspection bucket, so a stranger who empties a shared proxy's bucket cannot close open sockets.
 A session named only in a request body is not proof of its author, so take the session of a broker-token write from the credential.
@@ -14,6 +16,7 @@ Every actor that such a write records carries `proven: true`, while a session th
 
 Do not copy a sign-in's file unless you intend to give its holder that sign-in's authority.
 On a broker that serves no approve capability, Dispatch refuses a process holding the file each route that creates or approves a credential, since such a credential would outlive the sign-in's revoke.
+Under `DISPATCH_IDENTITY=iap`, that holds only while IAP's programmatic-access list leaves out the client of `agent-secrets login` ([Identity](/legion/dispatch/server/identity/)).
 On a broker that serves the approve capability, its approve-only proxy can instead approve a machine login or a `dispatch login` sign-in without releasing the approve token to the box.
 A machine token that names no person and is of no job, deploy or personless-account grant cannot write, because nobody stands behind the write.
 
@@ -23,7 +26,7 @@ GitHub adds `metadata: read` to a narrowed installation token, so Dispatch accep
 
 ## Read-only tokens
 
-The GitHub reads of a read-only token's results read (`GET /api/v1/issues/{key}/results` or `GET /api/v2/issues/{key}/checks`) spend the GitHub App installation's rate limit, the one the writers' reads, the delivery reconcile and, in legacy serving, the CI reconcile spend; with `DISPATCH_GITHUB_READ_BROKER_PROFILE` set, they spend the budget of the token that the broker releases instead.
+The GitHub reads of a read-only token's results read (`GET /api/v1/issues/{key}/results` or `GET /api/v2/issues/{key}/checks`) spend the GitHub App installation's rate limit, the one the writers' reads, the delivery reconcile and, in legacy serving, the CI reconcile spend; with `DISPATCH_GITHUB_READ_BROKER_PROFILE` set, they spend the budget of the token that the broker releases instead, but in legacy serving the check runs then cannot be read.
 GitHub gives an installation at least 5,000 REST requests an hour and reports the budget in `X-RateLimit-Limit`.
 A poll every N seconds of an issue whose read makes R charged reads costs R × 3600 / N of them an hour; GitHub charges no `304` against that budget.
 Use the measured per-poll request count when caches or issue state change it.
@@ -37,19 +40,20 @@ The person whose token, sign-in or login it is has to send each of the first thr
 
 - One narrowed from a dev box's machine login: that login's revoke (`DELETE /api/v2/machine-logins/{id}`), which ends its launcher credential and with it every read token traded from the login's access token (`oauthstore.NarrowedLive`).
 
-- One narrowed from a person's pod, which the roster admits with no entry: delete the pod, which stops its next trade, but a pod that something makes again is admitted too.
+- One narrowed from a person's pod, which the roster admits with no entry: delete the pod, which stops its trades once it is gone, but a pod that something makes again is admitted too.
   To keep out every pod of a person or of a namespace, change the roster's group or `BROKER_PERSON_ROSTER_GROUPS` ([Operate](/legion/broker/operate/#what-to-run)).
+  With a namespace, take out also each other `BROKER_PERSON_` setting that names it or needs one, or the broker does not start.
   A token already issued lives until it expires or `POST /v1/oauth/revoke` ends it.
 
 - A read entry's token, or one narrowed from the identity token of a pod that an exchange entry lists, of a GitHub workflow or of a Google machine, or from a pane session that such a pod's account or machine registered, which no person's revoke ends: taking its entry out of the broker's settings, which the broker reads when it starts, so a restart refuses its next trade, and waiting for the token to expire.
   For a read entry's token, take its entry out of `BROKER_EXCHANGE_READ_ACCOUNTS`, and out of `BROKER_EXCHANGE_INTROSPECTORS` where that setting binds the account's tokens.
   For one narrowed from the token of a pod that an exchange entry lists, or from a pane session that its account registered, take that entry out of `BROKER_EXCHANGE_ACCOUNTS` or `BROKER_EXCHANGE_READ_ACCOUNTS`, and out of `BROKER_EXCHANGE_INTROSPECTORS` where that setting binds the account's tokens.
-  For either kind, take the account out of `BROKER_RESTRICTED_POD_SERVICES` too where that setting names it: the broker does not start when an account there has no exchange entry with exactly one pod issuer.
+  For either kind, take the account out of `BROKER_RESTRICTED_POD_SERVICES` too where that setting names it as the pod's account, not as the registrar: the broker does not start when a pod's account there has no exchange entry with exactly one pod issuer.
   For an entry taken out of `BROKER_EXCHANGE_ACCOUNTS`, take its account's pair out of `BROKER_EXCHANGE_ISSUE_CREATE_PODS` too where that setting names it: the broker does not start when that setting names an account that no `BROKER_EXCHANGE_ACCOUNTS` entry lists (`markIssueCreatePods` in `internal/cipher/identity/kubernetes/settings.go`).
   For one narrowed from a GitHub workflow's, take the workflow's entry out of `BROKER_EXCHANGE_WORKFLOWS`.
   For one narrowed from a Google machine's, or from a pane session of that machine, take the machine's account out of `BROKER_VM_SERVICES`, since the broker mints a token for every account that setting lists, whether or not `BROKER_VM_EXCHANGE_ACCOUNTS` names it.
   Take that account out of `BROKER_VM_EXCHANGE_ACCOUNTS`, `BROKER_VM_EXCHANGE_JOB_ACCOUNTS`, `BROKER_VM_PROJECTS` and `BROKER_VM_INSTANCES` too, wherever they name it, and out of `BROKER_EXCHANGE_INTROSPECTORS` where that setting binds its tokens: the broker does not start when one of them still does so for an account `BROKER_VM_SERVICES` or the exchange entries do not list.
-  Taking the account out also refuses, from their next call until the account is listed again, the launcher credential of every machine of that account and of every person's sign-in on those boxes; already-issued access tokens stay valid until they expire (at most `BROKER_ACCESS_TOKEN_SECONDS`).
+  Taking the account out also refuses, from their next call until the account is listed again, the launcher credential of every machine of that account and of every person's sign-in that the machine's identity made; a device-grant login and a `dispatch login` sign-in there keep trading until someone revokes them, and already-issued access tokens stay valid until they expire (at most `BROKER_ACCESS_TOKEN_SECONDS`).
   Where it is the last account of its service, and `BROKER_SERVICES` names no other, the broker no longer knows that service: it serves no secret that the service owns, it refuses to everybody each secret whose `requesters` tag names the service, and it does not start while a profile in `BROKER_PROFILES_FILE` lists the service as a requester or `BROKER_RESTRICTED_POD_SERVICES` names it.
   Where it is the last account `BROKER_VM_SERVICES` lists, take out `BROKER_SIGNIN_DEVICE_AUDIENCE` too, and `BROKER_GOOGLE_OIDC_AUDIENCE` unless a `google:` entry of `BROKER_API_ACCOUNTS` or a `google:` edge listener of `BROKER_NATS_SERVICES` still needs it, or the broker does not start (`config.Load`).
   Wait for the issued tokens to expire: removing an identity's exchange entry prevents new trades but does not revoke tokens already issued.

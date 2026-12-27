@@ -132,7 +132,7 @@ A take-over that finds no durable and no recorded start begins at the end of the
 An intake that stops hands its waiting messages back only after its running handlers have ended, so that the next holder cannot start a pull request's next message while this process still works on the one before it.
 It keeps its hold until a flush confirms that NATS has its hand-backs and acknowledgements, until its connection has closed, or until the hold is lost.
 A hand-back that arrived after the next holder had recreated the durable would act on that holder's delivery of the message, and an acknowledgement that arrived late would have the next holder receive the message again.
-The bus keeps no reconnect buffer, so a hand-back on a link that is reconnecting is refused, and the message usually comes back only after the durable's ack wait.
+The bus keeps no reconnect buffer, so a hand-back on a link that is reconnecting is refused, and the message comes back at the latest after the durable's ack wait.
 With its link down, the intake unsubscribes instead of draining, and nats.go drops the messages that the subscription has buffered without calling the handler, so they wait for the next take-over.
 An unsubscribe does not wait for a callback that is still running, so the intake seals hand-backs before deciding whether to release its hold.
 

@@ -6,8 +6,8 @@ title: Webhook redelivery
 GitHub does not redeliver a failed webhook delivery by itself.
 Its endpoints that list an App webhook's deliveries and redeliver one accept only the App's JWT, so Dispatch runs the redelivery sweep where it has NATS and the App's private key.
 The App delivers to the Envoy listener's `/webhook/github`.
-A redelivery carries the original `X-GitHub-Delivery`, and the listener makes the JetStream message id of a GitHub envelope from it.
-So redelivering a delivery adds no second copy of an envelope that already reached `ENVOY_NOTIFICATIONS`.
+A redelivery carries the original `X-GitHub-Delivery`, and the listener makes the JetStream message id of the delivery's envelope from it.
+So redelivering a delivery adds no second copy of an envelope that already reached `ENVOY_NOTIFICATIONS`, but for a CI reference or receipt whose webhook secret has changed since.
 
 A delivery that the listener refused with a 4xx is asked for again too, because what the listener cannot take now it may take later.
 The sweep skips a delivery whose GUID the bucket cannot hold as a key, because an error there would fail every sweep for as long as GitHub lists the delivery.
@@ -16,8 +16,8 @@ While it owes older pages, sweeps take turns between the newest attempts and tho
 A page whose next link has no readable cursor is an error, so that a listing that was cut short does not pass for a whole one.
 Dispatch's redelivery sweep stops asking for a failed delivery 72 hours after the first failed attempt it saw for it, since GitHub keeps a delivery 72 hours, or when GitHub answers the redelivery request 404 (it no longer has the delivery).
 The redelivery bucket drops a record 72 hours after its last write, because GitHub no longer has the delivery by then.
-Redelivery requests go a second apart, as GitHub asks of a large number of POSTs.
-Rate-limited answers start and then double a wait of the sweep's own, under a scope of its own in `github_rate_limits`, so that token mints and installation lookups wait only as long as GitHub asked.
+Each process sends its redelivery requests a second apart, as GitHub asks of a large number of POSTs, so a command beside a server's sweep can be faster.
+Rate-limited answers lengthen a wait of the sweep's own, under a scope of its own in `github_rate_limits`, so that token mints and installation lookups wait only as long as GitHub asked.
 Both waits end by the database's clock, so that processes whose own clocks differ agree on when a wait ends.
 
 Use the operator command to ask for the failed deliveries of a window that you choose.
@@ -35,6 +35,6 @@ Where the command's credentials name no App ID (`DISPATCH_APP_ID` where `DISPATC
 
 Run the command with the server's App credentials, NATS settings, `DATABASE_URL` and, where the server sets them, `DISPATCH_REDELIVERY_HOOK` and `DISPATCH_GITHUB_API_BASE`: without its hook, the command works on another App's records and closes them.
 It migrates nothing, so its release must have migrated that database first.
-Give it the server's `ENVOY_NATS_REPLICAS`, because opening the bucket never lowers its copies: a bucket that the command raises above that value stays there, and one that it creates below that value stays below until a server's sweep opens it.
+Give it the server's `ENVOY_NATS_REPLICAS`, because opening the bucket never lowers its copies: a bucket that the command raises above that value stays there, and one that it creates below that value stays below until a sweep or a run with that value opens it.
 In the Dispatch container, run it with `ENVOY_ALLOW_REMOTE_NATS=1`, because it otherwise refuses a NATS server on another machine.
 It never uses `envoy.natsSeed`, so a run against a NATS that requires a credential needs `NATS_SERVICE_TOKEN_FILE`, `NATS_SERVICE_GOOGLE_AUDIENCE`, `NATS_NKEY_SEED_FILE` or `NATS_NKEY_SEED`, or a credential in its server URL.

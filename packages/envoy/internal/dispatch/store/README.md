@@ -151,7 +151,7 @@ Postgres can go on refusing a write that repeats a key through that INVALID inde
 
 **A migration must leave the release before it able to read and write the schema.**
 The app Deployment in `envoy-infra:gcp:Dispatch` rolls above one replica (`minDispatchReplicas` in `infra/gcp/dispatch.go`) unless `replaceUnderHold` selects `Recreate` in `infra/gcp/dispatch_kube.go`.
-During a roll the new build's migrations run, in `envoy-dispatch migrate` before the rollout or at the new build's boot with `DISPATCH_MIGRATE_STEP` off, while the previous build is still serving, and the previous build's queries also run against the new schema if that build is restarted for a compatible rollback.
+During a roll the new build's migrations run, in `envoy-dispatch migrate` before the rollout or at the new build's boot with `DISPATCH_MIGRATE_STEP` off, while the previous build is still serving, but for the deferred index builds, and the previous build's queries also run against the new schema if that build is restarted for a compatible rollback.
 Make a schema change in two releases: the expanding migration adds with a default or a backfill, and its release writes both shapes.
 In the same release as the code that depends on a migration, only add: a table, index, trigger, nullable or defaulted column, or a constraint declared `NOT VALID`.
 Do not then drop or rename a table or column, change a column type in place, or tighten a constraint that a running build can violate.
@@ -448,7 +448,7 @@ Queue one for every owner that changes project too, because the delete and clear
 Keep `force_custom_plan` on the sync and the statement-level triggers of `meaning_vectors`, because a generic plan locks every partition before it prunes them.
 PostgreSQL allows no column list on a trigger with transition tables, so the clear trigger runs after every update of `embeddings` and must return at once when no vector was cleared.
 
-The owner repair relies on the convention that the Dispatch login writes vectors; an operator's manual vector write under another login is not waited for.
+The owner repair relies on the convention that the Dispatch login writes vectors; an operator's manual vector insert under another login is not waited for.
 
 To run the first fill:
 

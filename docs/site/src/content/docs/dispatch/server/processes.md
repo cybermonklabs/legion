@@ -230,7 +230,7 @@ The [deployment inputs](https://github.com/cybermonklabs/legion/blob/main/packag
   Stop the processes that migration `20261221082654_owner_lock_gate_retired` names and boot again, or with the migrate step on run `envoy-dispatch migrate` again, after its window ends, up to about an hour past the one last reported.
   The guard includes a window after a publish with no recorded departure because an older build can begin owner writes before registering.
   A protocol-0 image does not: its dashboard publish comes before such writes and stops it.
-  Its registry window is the time before a silent process can be pruned plus the hour in which a departed build still counts, so that no gap opens between the two.
+  Its registry window is the time before a silent process can be pruned plus the hour in which a departed build still counts.
   A passing guard is not proof that an old process ended: it can miss a process cut off for more than about 70 minutes, a slow boot after its publish window, or a process with no retained dashboard row.
   Keep `owner_lock_fleet`, `owner_lock_fleet_read` and `owner_lock_legacy_mark` until a release after the gate-retirement release, because an earlier `owner_lock` call already in flight can resume after the migration and still need them.
 
