@@ -136,9 +136,9 @@ var itemKinds = []ItemKind{ItemComment, ItemAsk}
 
 // releaseOneEdge is the condition every read this build makes of an edge relation aliased alias -
 // the graph_edges view, refs and the block link tables - applies to the edge's start. Every
-// stored message is a comment with the same id, and the mirror gives that comment and its blocks
-// the message's own refs rows and block links, so an edge that starts at a message or at one of
-// its blocks is its comment's edge again, which the read answers from the comment. An end at a
+// stored message is a comment with the same id, whose own refs rows and block links say what its
+// text names, so an edge that starts at a message or at one of its blocks is one the read answers
+// from the comment. An end at a
 // message, or at a block of one, is that comment or its block (loadMovedPostNodes,
 // loadMovedPostBlockNodes, movedPostEnds).
 func releaseOneEdge(alias string) string {

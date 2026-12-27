@@ -17,7 +17,6 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5"
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
@@ -25,7 +24,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/embedqueue"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
@@ -613,28 +611,22 @@ func (rig *releaseOneRig) expireKeptCopy(t *testing.T, id string) any {
 	target := "role:" + releaseOneRole
 	envelope := "kept-" + uuid.NewString()
 	post := listenerwire.DispatchPost{Kind: listenerwire.DispatchPostComment, ID: id}
-	insert := `
-		insert into comment_deliveries (comment_id, target, attempt, post_attempt, delivery, envelope_id, state)
-		select $1::uuid, $2::text, comment_attempt, post_attempt, 'steer', $3, 'queued'
-		from public.reserve_post_attempt($1::uuid, $2::text)
-		returning attempt`
+	var attempt int
 	if _, moved := rig.moved.ShapeOf(id); moved {
 		post.Kind = listenerwire.DispatchPostMessage
-		insert = `
-			insert ` + baseWriteMarker + ` into message_deliveries (message_id, attempt, comment_target, comment_attempt, delivery, session_id,
-				envelope_id, state, requested_by)
-			select $1::uuid, post_attempt, $2::text, comment_attempt, 'steer', '', $3, 'queued', '{"kind":"user","id":"alice"}'::jsonb
-			from public.reserve_post_attempt($1::uuid, $2::text)
-			returning comment_attempt`
-	}
-	var attempt int
-	if err := pgx.BeginFunc(ctx, rig.database.Pool, func(tx pgx.Tx) error {
-		if _, err := store.EnterPostAttemptWrite(ctx, tx, []string{id}); err != nil {
-			return err
+		if err := rig.database.Pool.QueryRow(ctx, `
+			insert `+baseWriteMarker+` into message_deliveries (message_id, attempt, delivery, session_id, envelope_id, state, requested_by)
+			select $1::uuid, coalesce(max(attempt), 0) + 1, 'steer', '', $2, 'queued', '{"kind":"user","id":"alice"}'::jsonb
+			from message_deliveries where message_id = $1::uuid
+			returning attempt`, id, envelope).Scan(&attempt); err != nil {
+			t.Fatalf("queue a kept attempt of the moved post %s as a base process does: %v", id, err)
 		}
-		return tx.QueryRow(ctx, insert, id, target, envelope).Scan(&attempt)
-	}); err != nil {
-		t.Fatalf("queue a kept attempt of the %s %s: %v", post.Kind, id, err)
+	} else if err := rig.database.Pool.QueryRow(ctx, `
+		insert into comment_deliveries (comment_id, target, attempt, delivery, envelope_id, state)
+		select $1::uuid, $2, coalesce(max(attempt), 0) + 1, 'steer', $3, 'queued'
+		from comment_deliveries where comment_id = $1::uuid and target = $2
+		returning attempt`, id, target, envelope).Scan(&attempt); err != nil {
+		t.Fatalf("queue a kept attempt of the post %s: %v", id, err)
 	}
 	key := bus.PublishDedupePrefix + uuid.NewString()
 	copied, err := json.Marshal(contracts.Envelope{

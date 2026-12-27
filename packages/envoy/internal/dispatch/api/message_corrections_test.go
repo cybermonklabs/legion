@@ -12,7 +12,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 func createSessionIssueMessage(t *testing.T, handler http.Handler, issueKey, body string) model.Message {
@@ -318,7 +317,7 @@ func TestDeleteMessageFailsEachPendingSend(t *testing.T) {
 	handler, database := newTestHandlerWithStore(t)
 	issue := createInteractionIssue(t, handler, "TEST", "Delete with a pending send", "before")
 	message := createSessionIssueMessage(t, handler, issue.Key, "the message a send is waiting on")
-	if _, err := storetest.ExecAttempts(context.Background(), database.Pool, `
+	if _, err := database.Pool.Exec(context.Background(), `
 		with mention as (
 			insert into comment_mentions (comment_id, target, delivery) values ($1, 'session:s1', 'steer')
 		)

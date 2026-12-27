@@ -22,16 +22,8 @@ import (
 // Its caller marks it for the relay's own pool (keepIntentClaimsRenewed, store.OnRelayPool), where
 // the relay writes, so it takes no connection of the outbox's two and waits behind no request.
 func (o *Outbox) renewPendingIntentClaims(ctx context.Context, holder uuid.UUID) error {
-	tx, err := o.deps.intentStore().Pool.Begin(ctx)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-	if _, err := store.EnterPostAttemptWrite(ctx, tx, nil); err != nil {
-		return err
-	}
 	var mine bool
-	err = tx.QueryRow(ctx, `
+	err := o.deps.intentStore().Pool.QueryRow(ctx, `
 		with hold as (
 			select exists (
 				select 1 from duty_holds where name = $1 and holder = $2 and expires_at > now()
@@ -53,7 +45,7 @@ func (o *Outbox) renewPendingIntentClaims(ctx context.Context, holder uuid.UUID)
 			where `+model.IntentAttemptSQL("due", "d")+`
 			  and d.state = 'pending'
 			  and d.claimed_at = due.claimed_at
-			returning d.comment_id, d.target, d.attempt, d.post_attempt, due.claimed_at as prior_claim
+			returning d.comment_id, d.target, d.attempt, due.claimed_at as prior_claim
 		),
 		upd_intents as (
 			update delivery_intents i
@@ -68,7 +60,7 @@ func (o *Outbox) renewPendingIntentClaims(ctx context.Context, holder uuid.UUID)
 	if err != nil {
 		return fmt.Errorf("renew pending delivery intent claims: %w", err)
 	}
-	return tx.Commit(ctx)
+	return nil
 }
 
 // keepIntentClaimsRenewed renews pending intent claims every intentClaimRenewEvery

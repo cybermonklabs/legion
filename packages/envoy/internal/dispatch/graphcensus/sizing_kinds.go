@@ -128,8 +128,8 @@ const movedParents = "block_parent_moved"
 func storeKinds() []StoreKind {
 	return []StoreKind{{
 		Name: "comment", MovedBy: movedHere, Nodes: 1, Tuples: 3,
-		Driver: "comments.created_at: the comment's node and its visibility, state and project or parties, a comment the copy" +
-			" or the mirror carried from a message among them, whose node the census's comment pass states",
+		Driver: "comments.created_at: the comment's node and its visibility, state and project or parties, a comment the" +
+			" bridge made of a message among them, whose node the census's comment pass states",
 		count: `(select count(*) from sized_comments)`,
 	}, {
 		Name: graphstore.TupleAuthoredBy, MovedBy: movedHere, Tuples: 1,
@@ -150,7 +150,7 @@ func storeKinds() []StoreKind {
 	}, {
 		Name: "owner_move", MovedBy: movedHere, Tuples: 1,
 		Driver: "comments.created_at of a post carried to a role that has taken its owner: the parties the census's comment" +
-			" pass restates once the mirror records the move (comment_owner_moves)",
+			" pass restates once the bridge records the move (comment_owner_moves)",
 		count: `(select count(*) from sized_comments where owner_moved)`,
 	}, {
 		Name: "delivery", MovedBy: movedHere, Tuples: 1,
@@ -596,14 +596,13 @@ func reachesANode(topic string) string {
 // that author is a person, as actorPeople's first arm reads one.
 //
 // A moved post (comments.moved) is a message of the release before this one and the comment of
-// the same id: the copy and the mirror carry every message to such a comment, whose node and facts
-// the comment pass states, so the comment's own terms count it, while the inbox terms count it
-// once as the message it was. Its thread is its reply_to, the root the mirror found up in_reply_to
-// as user_threads_message finds one, and only a moved post on an issue is in a thread a person
-// takes part in. Its message names the target the mirror gives the message side
-// (mirror_comment_target): its session or the role it was carried to where it is on no issue, and
-// on an issue the one mention of a session or a role it was written with, or the one an edit gave a
-// reply that release 1 wrote to nobody.
+// the same id: the bridge makes such a comment of every message, whose node and facts the comment
+// pass states, so the comment's own terms count it, while the inbox terms count it once as the
+// message it was. Its thread is its reply_to, the root the bridge found up in_reply_to as
+// user_threads_message finds one, and only a moved post on an issue is in a thread a person takes
+// part in. Its message names a target where it is on no issue and has a session or the role it was
+// carried to, and on an issue where it was written with a mention: one an edit added is the
+// comment's alone.
 var sizingWritesWith = `
 	with sized_comments as (
 		select c.id, coalesce(c.ask_id, c.reply_to, c.id) as thread,
@@ -612,12 +611,7 @@ var sizingWritesWith = `
 		        or c.replies_to_block is not null) as replies,
 		       c.moved, c.issue_key is not null as threaded, c.broadcast_id,
 		       c.moved and case when c.issue_key is null then c.direct_session_id is not null or c.carried_role is not null
-		                        else (select case when count(*) filter (where n.added_at is null) = 1 then true
-		                                          when count(*) = 1 then c.reply_to is not null and exists (
-		                                              select 1 from events e where e.payload->>'id' = c.id::text and e.type = 'comment.created')
-		                                          else false end
-		                              from comment_mentions n where n.comment_id = c.id
-		                              and (n.target like 'session:%' or n.target like 'role:%')) end as targeted,
+		                        else exists (select 1 from comment_mentions n where n.comment_id = c.id and n.added_at is null) end as targeted,
 		       c.carried_role is not null and c.direct_session_id is not null as owner_moved,
 		       (` + authoredLink("c.author") + `) is not null as authored,
 		       coalesce(octet_length(anchor.ref_key) <= ` + addressBound + `, false) as anchored,

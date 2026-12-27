@@ -49,20 +49,19 @@ func TestAPendingAttemptAnOldBuildLeftIsFinishedOnce(t *testing.T) {
 		t.Fatalf("encode the message's author: %v", err)
 	}
 	message := uuid.NewString()
-	tx := beginPostAttemptFixture(t, rig.database, message)
-	if _, err := tx.Exec(ctx, `
+	if _, err := rig.database.Pool.Exec(ctx, `
 		insert into messages (id, issue_key, author, body, target) values ($1, $2, $3, $4, $5)
 	`, message, relayIssue, author, messageBody, target); err != nil {
 		t.Fatalf("seed the message: %v", err)
 	}
-	k, n := reservePostAttemptFixture(t, tx, message, target, 1, 1)
-	if _, err := tx.Exec(ctx, `
-		insert into message_deliveries (message_id, attempt, comment_target, comment_attempt, delivery, session_id, state, requested_by, created_at, claimed_at)
-		values ($1, $5, $6, $7, 'steer', $2, 'pending', $3, now() - $4::interval, now() - $4::interval)
-	`, message, session, author, model.DeliveryClaimLapse+model.DeliveryClaimLapse/2, k, target, n); err != nil {
+	// Attempt 1 as the old build's create committed it, unclaimed (api/messages.go), and its sender
+	// then claimed it and died before its settle, more than a lapse ago.
+	if _, err := rig.database.Pool.Exec(ctx, `
+		insert into message_deliveries (message_id, attempt, delivery, session_id, state, requested_by, created_at, claimed_at)
+		values ($1, 1, 'steer', $2, 'pending', $3, now() - $4::interval, now() - $4::interval)
+	`, message, session, author, model.DeliveryClaimLapse+model.DeliveryClaimLapse/2); err != nil {
 		t.Fatalf("seed the message's pending attempt: %v", err)
 	}
-	commitPostAttemptFixture(t, tx)
 	messageEvent := appendEvent(t, rig.database, rig.broker, model.Event{
 		IssueKey: new(relayIssue), Type: "message.created", Actor: alice,
 		Payload: model.MessageEventPayload{Message: model.Message{
@@ -171,21 +170,18 @@ func TestAnAttemptAnOldBuildLeftIsAdoptedOnceItsClaimLapses(t *testing.T) {
 		t.Fatalf("encode the message's author: %v", err)
 	}
 	message := uuid.NewString()
-	tx := beginPostAttemptFixture(t, rig.database, message)
-	if _, err := tx.Exec(ctx, `
+	if _, err := rig.database.Pool.Exec(ctx, `
 		insert into messages (id, issue_key, author, body, target) values ($1, $2, $3, $4, $5)
 	`, message, relayIssue, author, messageBody, target); err != nil {
 		t.Fatalf("seed the message: %v", err)
 	}
-	k, n := reservePostAttemptFixture(t, tx, message, target, 1, 1)
-	if _, err := tx.Exec(ctx, `
-		insert into message_deliveries (message_id, attempt, comment_target, comment_attempt, delivery, session_id, state, requested_by, created_at, claimed_at)
-		values ($1, $6, $7, $8, 'steer', $2, 'pending', $3, now() - $4::interval, now() - $5::interval)
+	if _, err := rig.database.Pool.Exec(ctx, `
+		insert into message_deliveries (message_id, attempt, delivery, session_id, state, requested_by, created_at, claimed_at)
+		values ($1, 1, 'steer', $2, 'pending', $3, now() - $4::interval, now() - $5::interval)
 	`, message, session, author, model.DeliveryClaimLapse+model.DeliveryClaimLapse/2,
-		model.DeliveryClaimLapse-claimLeft, k, target, n); err != nil {
+		model.DeliveryClaimLapse-claimLeft); err != nil {
 		t.Fatalf("seed the message's pending attempt under its sender's live claim: %v", err)
 	}
-	commitPostAttemptFixture(t, tx)
 	messageEvent := appendEvent(t, rig.database, rig.broker, model.Event{
 		IssueKey: new(relayIssue), Type: "message.created", Actor: alice,
 		Payload: model.MessageEventPayload{Message: model.Message{
@@ -328,7 +324,7 @@ func TestAnExistingIntentWaitsForAnOldSendersClaimToLapse(t *testing.T) {
 			if sends := listener.sendsUnder(intent.DedupeID); len(sends) != 0 {
 				t.Fatalf("the relay sent while the old claim was live: %v", sends)
 			}
-			due := box.nextIntentPass(ctx, false, intentPassState{})
+			due := box.nextIntentPass(ctx, false, time.Time{})
 			if !due.relaying || due.relay <= 0 || due.relay > model.DeliveryClaimLapse {
 				t.Fatalf("the next intent pass is %+v, want a timer at the old claim's lapse", due)
 			}
@@ -340,7 +336,7 @@ func TestAnExistingIntentWaitsForAnOldSendersClaimToLapse(t *testing.T) {
 				}
 				return free
 			})
-			due = box.nextIntentPass(ctx, false, intentPassState{})
+			due = box.nextIntentPass(ctx, false, time.Time{})
 			if !due.relaying || due.relay <= 0 {
 				t.Fatalf("the next intent pass is %+v after the claim lapsed, want a retry timer", due)
 			}

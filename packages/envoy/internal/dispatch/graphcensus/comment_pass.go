@@ -20,14 +20,14 @@ import (
 // one tick, so a pass that stops with comments left answers More, and the next tick reads on.
 const commentPassBatches = 4
 
-// writeCommentPass is the object pass's comment pass (WriteOwedObjectNodes): the copy and the
-// mirror write a comment of every message with no node and no facts, whichever build wrote the
-// message, and a trigger writes no node, so the pass reads rows, not events, and states them
+// writeCommentPass is the object pass's comment pass (WriteOwedObjectNodes): the bridge makes the
+// comment of every message with no node and no facts, in the copy and in a base build's write
+// alike, since a trigger writes no node, so the pass reads rows, not events, and states them
 // through the comment backfill's own statements. It runs three arms, each of which holds back
 // none of the others: a failure is answered joined with the rest, and the next run reads again
 // what the failed one left.
 //
-//   - The owner moves (restateMovedOwners): each comment whose owner the mirror's trigger set for a
+//   - The owner moves (restateMovedOwners): each comment whose owner the bridge's trigger set for a
 //     base write, which records it in comment_owner_moves rather than write the node's parties.
 //   - The comments naming no node (writeCommentRows): each one's node, facts and author, caused by
 //     the event that stored it.

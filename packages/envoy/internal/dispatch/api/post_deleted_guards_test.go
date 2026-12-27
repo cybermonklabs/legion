@@ -10,7 +10,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 func refusedAsDeleted(t *testing.T, name string, response *httptest.ResponseRecorder) {
@@ -253,7 +252,7 @@ func TestEveryWriteThatMovesNoTextStandsOnADeletedPost(t *testing.T) {
 
 	direct := seedConversationMessage(t, database, model.Actor{Kind: "user", ID: "alice"},
 		"take this as your turn", "session:session-0123456789abcdef")
-	if _, err := storetest.ExecAttempts(context.Background(), database.Pool, `
+	if _, err := database.Pool.Exec(context.Background(), `
 		insert into message_deliveries (message_id, attempt, delivery, session_id, state, requested_by)
 		values ($1, 1, 'aside', 'session-0123456789abcdef', 'sent', '{"kind":"user","id":"alice"}'::jsonb)
 	`, direct); err != nil {
@@ -401,7 +400,7 @@ func TestADeletedNewestReplyStillDecidesTheAsksTurn(t *testing.T) {
 
 func seedAnsweredMessageAttempt(t *testing.T, database *store.Store, messageID string) {
 	t.Helper()
-	if _, err := storetest.ExecAttempts(context.Background(), database.Pool, `
+	if _, err := database.Pool.Exec(context.Background(), `
 		with mention as (
 			insert into comment_mentions (comment_id, target, delivery, resolved_session_id)
 			values ($1, 'session:' || $2, 'steer', $2)

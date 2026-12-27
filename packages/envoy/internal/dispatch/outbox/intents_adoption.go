@@ -6,12 +6,10 @@ import (
 	"log/slog"
 	"time"
 
-	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // owedAttempt is one pending attempt a build before the delivery intents left with no intent of
@@ -83,26 +81,26 @@ func (a owedAttempt) intent() (model.DeliveryIntent, error) {
 //
 // An attempt is adopted when the sweep of the build before this one would have sent it - owed
 // (model.OwedMentionAttemptSQL for a mention, owedCarriedAttemptOf for a carried post, which the
-// copy or the mirror made from a message or a broadcast copy: pending, its claim lapsed, opened
-// more than a lease and less than the duplicate window ago, with no later attempt standing in its
-// place) - and no delivery_intents row of any kind names it. An attempt that sweep would settle
-// rather than send is left to the settle passes that stayed with it (settleOwedDeliveries in
-// internal/dispatch/api): a mention its comment no longer holds, one whose document is gone, and
-// one a later attempt superseded, which is no longer the attempt that stands. A carried post's
-// attempt is left to the message senders of a build before release 1 while a live process of
-// one still writes messages (Deps.EarlierCommentPosts), for earlierBuildHold from its creation.
+// bridge made from a message or a broadcast copy: pending, its claim lapsed, opened more than a
+// lease and less than the duplicate window ago, with no later attempt standing in its place) - and
+// no delivery_intents row of any kind names it. An attempt that sweep would settle rather than send
+// is left to the settle passes that stayed with it (settleOwedDeliveries in internal/dispatch/api):
+// a mention its comment no longer holds, one whose document is gone, and one a later attempt
+// superseded, which is no longer the attempt that stands.
 //
 // Each adoption is one statement, fenced by the publisher hold as every write of this pass is:
 // it claims the attempt row and writes the intent under that same claim, so an older build's
 // sweep, Retry and keyed repeat read the attempt as held from the moment it is adopted
 // (Decision 1), and does neither where the hold is no longer this process's. It reports
 // lost = true then, and the pass gives the hold up.
-func (o *Outbox) adoptOldBuildAttempts(ctx context.Context, hold fence, earlier bool) (done intentPassState, lost bool, err error) {
-	done.earlier = earlier
+//
+// It answers what it did (adoptionPass): the database's clock as it began, which the pass's own
+// timer counts from, and how many attempts it took.
+func (o *Outbox) adoptOldBuildAttempts(ctx context.Context, hold fence) (done adoptionPass, lost bool, err error) {
 	if err := o.deps.intentStore().Pool.QueryRow(ctx, `select now()`).Scan(&done.at); err != nil {
 		return done, false, fmt.Errorf("read the database's clock for the adoption: %w", err)
 	}
-	owed, err := o.readOwedAttempts(ctx, earlier)
+	owed, err := o.readOwedAttempts(ctx)
 	if err != nil || len(owed) == 0 {
 		return done, false, err
 	}
@@ -135,10 +133,13 @@ func (o *Outbox) adoptOldBuildAttempts(ctx context.Context, hold fence, earlier 
 	return done, false, nil
 }
 
-type intentPassState struct {
-	at      time.Time
-	took    int
-	earlier bool
+// adoptionPass is what one pass's adoption did: at, the database's clock as it began, before it
+// read what an older build left, and took, how many attempts it adopted. A pass that did not run
+// the adoption leaves at zero, which nextIntentPass reads as "every attempt waiting for it is
+// still waiting".
+type adoptionPass struct {
+	at   time.Time
+	took int
 }
 
 // readOwedAttempts reads, oldest first, up to batchSize of the pending attempts an older build
@@ -146,11 +147,10 @@ type intentPassState struct {
 // comments of an issue or a document, and the owed attempts of carried posts, which it adopts as
 // the message's or the broadcast copy's, under the message's key (owedAttempt.intent), each with
 // the post's own event where there is one (events_comment_created_id and events_message_state
-// serve those two reads). earlier leaves a carried attempt younger than earlierBuildHold to a live
-// process of a build before release 1. In the common case - every attempt of this build carrying
-// the intent its write committed - it reads nothing, and it is the one statement the adoption
-// costs, which the passes that adopt pay and no other.
-func (o *Outbox) readOwedAttempts(ctx context.Context, earlier bool) ([]owedAttempt, error) {
+// serve those two reads). In the common case - every attempt of this build carrying the intent its
+// write committed - it reads nothing, and it is the one statement the adoption costs, which the
+// passes that adopt pay and no other.
+func (o *Outbox) readOwedAttempts(ctx context.Context) ([]owedAttempt, error) {
 	rows, err := o.deps.intentStore().Pool.Query(ctx, `
 		(
 			select 'comment', d.comment_id::text, d.target, d.attempt, d.delivery, m.delivery,
@@ -178,7 +178,7 @@ func (o *Outbox) readOwedAttempts(ctx context.Context, earlier bool) ([]owedAtte
 		union all
 		(
 			select case when c.broadcast_id is null then 'message' else 'broadcast' end,
-			       c.id::text, d.target, d.post_attempt, d.delivery, '',
+			       c.id::text, d.target, d.attempt, d.delivery, '',
 			       d.connected_only is not null, ev.id, ev.seq, ev.owner, d.created_at
 			from comment_deliveries d
 			join comments c on c.id = d.comment_id
@@ -189,16 +189,15 @@ func (o *Outbox) readOwedAttempts(ctx context.Context, earlier bool) ([]owedAtte
 				order by e.id
 				limit 1
 			) ev on true
-			where c.moved and d.post_attempt is not null
+			where c.moved
 			  and `+owedCarriedAttemptOf("d", "$1")+`
-			  and not ($3::boolean and d.created_at > now() - make_interval(secs => $4))
 			  and not `+attemptHasIntentSQL+`
 			order by d.created_at
 			limit $2
 		)
 		order by 11
 		limit $2
-	`, contracts.DeliveryDuplicateWindow.Seconds(), batchSize, earlier, earlierBuildHold.Seconds())
+	`, contracts.DeliveryDuplicateWindow.Seconds(), batchSize)
 	if err != nil {
 		return nil, fmt.Errorf("read the delivery attempts an older build left: %w", err)
 	}
@@ -249,19 +248,8 @@ func owedCarriedAttemptOf(row, windowSeconds string) string {
 // attempt is no longer owed, when another pass adopted it first, or when the hold is no longer
 // this process's, which mine = false reports; took says whether this call wrote the intent.
 func (o *Outbox) adoptAttempt(ctx context.Context, intent model.DeliveryIntent) (mine, took bool, err error) {
-	tx, err := o.deps.intentStore().Pool.Begin(ctx)
-	if err != nil {
-		return false, false, err
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-	if _, err := store.EnterPostAttemptWrite(ctx, tx, nil); err != nil {
-		return false, false, err
-	}
-	if err := lockAdoptableAttempt(ctx, tx, intent, o.instance); err != nil {
-		return false, false, err
-	}
 	var adopted bool
-	err = tx.QueryRow(ctx, `
+	err = o.deps.intentStore().Pool.QueryRow(ctx, `
 		with hold as (
 			select exists (
 				select 1 from duty_holds where name = $1 and holder = $2 and expires_at > now()
@@ -270,9 +258,7 @@ func (o *Outbox) adoptAttempt(ctx context.Context, intent model.DeliveryIntent) 
 		claim as (
 			update comment_deliveries d
 			set claimed_at = now()
-			where d.comment_id = $4 and d.target = $5
-			  and (($3::text = 'comment' and d.attempt = $6)
-			       or ($3::text in ('message', 'broadcast') and d.post_attempt = $6))
+			where d.comment_id = $4 and d.target = $5 and d.attempt = $6
 			  and d.state = 'pending'
 			  and `+model.DeliveryClaimFreeRowSQL("d")+`
 			  and (select mine from hold)
@@ -297,9 +283,6 @@ func (o *Outbox) adoptAttempt(ctx context.Context, intent model.DeliveryIntent) 
 		return false, false, fmt.Errorf("adopt the delivery attempt %s %s/%d an older build left: %w",
 			intent.PostKind, intent.PostID, intent.Attempt, err)
 	}
-	if err := tx.Commit(ctx); err != nil {
-		return false, false, err
-	}
 	if adopted {
 		slog.Info("dispatch outbox: adopted a delivery attempt an older build left",
 			"instance", o.instance, "post_kind", intent.PostKind, "post", intent.PostID,
@@ -308,21 +291,9 @@ func (o *Outbox) adoptAttempt(ctx context.Context, intent model.DeliveryIntent) 
 	return mine, adopted, nil
 }
 
-func lockAdoptableAttempt(ctx context.Context, tx pgx.Tx, intent model.DeliveryIntent, holder uuid.UUID) error {
-	return store.ExecLockWait(ctx, tx, `
-		select 1 from comment_deliveries d
-		where d.comment_id = $1 and d.target = $2
-		  and (($4::text = 'comment' and d.attempt = $3)
-		       or ($4::text in ('message', 'broadcast') and d.post_attempt = $3))
-		  and exists (select 1 from duty_holds where name = $5 and holder = $6 and expires_at > now())
-		for update`, intent.PostID, intent.Target, intent.Attempt, intent.PostKind, publisherHold, holder)
-}
-
 // adoptableAtSQL is when a pending attempt named d stops being its opener's and becomes one the
 // adoption can take: a lease after the later of its creation and its sender's claim, the moment
-// model.OwedMentionAttemptSQL and owedCarriedAttemptOf first hold of it, and for a carried post
-// while a live process of a build before release 1 writes messages ($2), earlierBuildHold after
-// its creation, when release 1 takes it from that build's senders.
+// model.OwedMentionAttemptSQL and owedCarriedAttemptOf first hold of it.
 var adoptableAtSQL = `greatest(d.created_at, coalesce(d.claimed_at, d.created_at)) + ` +
 	model.DeliveryClaimLapseInterval
 
@@ -343,18 +314,14 @@ var adoptableAtSQL = `greatest(d.created_at, coalesce(d.claimed_at, d.created_at
 // under its full rule, and arming for it would run the adoption again over a row it will never
 // take; one owed after it - an ordinary pass's find, or an attempt whose claim lapsed while the
 // adoption of this very pass was reading - is still waiting to be taken. The comment side holds
-// every attempt, a carried post's by the mirror, and is read through its partial index of the
+// every attempt, a carried post's by the bridge, and is read through its partial index of the
 // pending rows (comment_deliveries_pending), so the read is over the deliveries in flight rather
 // than over the table, and each row is answered by one probe of delivery_intents_attempt.
 var nextAdoptableAttemptSQL = `
 			select min(owed) from (
-				select case when $2::boolean and c.moved
-				            then greatest(` + adoptableAtSQL + `, d.created_at + make_interval(secs => $3))
-				            else ` + adoptableAtSQL + ` end as owed
+				select ` + adoptableAtSQL + ` as owed
 				from comment_deliveries d
-				join comments c on c.id = d.comment_id
 				where d.state = 'pending'
-				  and (not c.moved or d.post_attempt is not null)
 				  and not ` + attemptHasIntentSQL + `
 			) adoptable
 			where $1::timestamptz is null or owed > $1`

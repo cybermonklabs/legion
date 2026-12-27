@@ -3506,8 +3506,6 @@ type CommentDelivery struct {
 	// CommandOutcome is what the attempt's session reported of the command line the post held:
 	// ran, refused or not_sent (SessionAnswerCommandOutcome).
 	CommandOutcome *SessionAnswerCommandOutcome `json:"command_outcome,omitempty"`
-	// PostAttempt retains the legacy address without exposing it on comment-shaped surfaces.
-	PostAttempt *int `json:"-"`
 }
 
 // CommentAcceptedEventPayload is `comment.accepted`: the session an attempt of a direct post went
@@ -3670,11 +3668,6 @@ type Comment struct {
 	Deliveries     []CommentDelivery `json:"deliveries"`
 	ReplyBlock     *ReplyBlock       `json:"reply_block"`
 	RepliesToBlock *string           `json:"-"`
-	// CarriedReply says that the comment is a reply whose message the mirror leaves as it was
-	// written (mirror_comment_mentions_to_message), one a message made or a session's answer, and
-	// that its one mention is one an edit gave it: its message has no target. A read for a message
-	// route sets it. No answer carries it.
-	CarriedReply bool `json:"-"`
 	// BroadcastPosition is a broadcast copy's place in the order its sender listed the sessions
 	// (comments.broadcast_position), which a broadcast's read orders its copies by; nil on every
 	// other comment. No answer carries it.

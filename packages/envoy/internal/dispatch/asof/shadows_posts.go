@@ -48,7 +48,7 @@ var (
 // commentStates is the read of the state events of the comment whose row the alias post names:
 // its comment state events through events_comment_state, and, where it is a moved post
 // (comments.moved), its message's state events through events_message_state, which a build before
-// release 1 appends under the same id for each write of the message that the mirror carries to the
+// release 1 appends under the same id for each write of the message that the bridge carries to the
 // comment. Each family is read by its index's whole list of types, so the planner proves each
 // predicate (TestEachEventIndexNamesTheTypesItsShadowReads), and the second read runs only for a
 // moved post, whose test of the row PostgreSQL makes once before it reads.
@@ -188,8 +188,8 @@ func anchorBlocksNotGiven(table string, events func(id string) string) string {
 // event of the post that began at or after the time post_body_history began and at or before the
 // cut (historyEventsCount). So the history at the cut is the first rows, as many as this number.
 // An edit made before the history began wrote no row, and it does not count. A moved post's edits
-// and deletes are its comment's and its message's (commentStates), and the mirror writes the
-// comment's history row of each. The expression reads public.events, the log as it is now, and
+// and deletes are its comment's and its message's (commentStates), and the bridge writes the
+// comment's history row of each of its message's. The expression reads public.events, the log as it is now, and
 // tests the cut itself, so the binding at the cut reads no events shadow in its place (Bind),
 // whose test of the cut would sit beside the post's id (postEvents).
 func CommentHistoryRowsAtCut(cut string) string {
@@ -206,7 +206,7 @@ func CommentHistoryRowsAtCut(cut string) string {
 // author, reply_to, created_at, ask_id, artifact_id, turn, written_version, replies_to_block, answers,
 // replies_to_quote and replies_to_occurrence, which the reply's insert writes beside
 // replies_to_block and no edit changes, 20261125133328, and broadcast_id, broadcast_position,
-// carried_role, moved, send_key_form, attempt_import_target and attempt_import_through).
+// carried_role, moved and send_key_form).
 //   - node_kind and node_address: the row's, the address of the comment's node in graph_nodes
 //     (20261109022248). It names the comment, not anything it holds, so it is the same at every
 //     time; a writer of an older build left it null, and a later pass fills it.
@@ -263,9 +263,7 @@ func commentsShadow(cut string) string {
 		c.broadcast_id as broadcast_id,
 		c.broadcast_position as broadcast_position,
 		c.carried_role as carried_role,
-		c.moved as moved,
-		c.attempt_import_target as attempt_import_target,
-		c.attempt_import_through as attempt_import_through
+		c.moved as moved
 	from public.comments c
 	cross join lateral (
 		select 1 from (` + postEvents("c.id", commentCreatedList) + `) r
@@ -294,8 +292,8 @@ func commentsShadow(cut string) string {
 // comment of an issue or a document is its owner's event; the receipt of a post of a direct
 // conversation is an event of no owner (commentEvents). An attempt of a moved post that a build
 // before release 1 made is dated by its message.delivery receipt (model.MessageDeliveryEventPayload,
-// which names the post as message_id, holds no reply, and may hold an empty target, which matches
-// the attempt's), and by its reply's creating event, its message's, whose time a moved reply's
+// which names the post as message_id, holds no reply, and may hold an empty target, which is the
+// post's own: the one mention it was written with), and by its reply's creating event, its message's, whose time a moved reply's
 // created_at holds: the reply's created_at. An attempt no event at the cut dates holds a
 // state the records cannot give (reason E): its state is the empty string and every column a send
 // or a Retry writes is its default (delivery the empty string; session_id, envelope_id, error,
@@ -310,8 +308,6 @@ func commentsShadow(cut string) string {
 //   - command_outcome and command_outcome_at: the row's for an attempt so dated, once the
 //     transaction that recorded the outcome is at or before the cut.
 //   - queues_unknown_session: the immutable delivery rule written when the attempt is inserted.
-//   - post_attempt: the row's. An attempt can take its legacy number after its insert, but a number
-//     once assigned never changes, so the present one names the attempt at every cut.
 func commentDeliveriesShadow(cut string) string {
 	return `select d.comment_id as comment_id,
 		d.target as target,
@@ -340,8 +336,7 @@ func commentDeliveriesShadow(cut string) string {
 			then d.command_outcome end as command_outcome,
 		case when (r.id is not null or y.id is not null) and d.command_outcome_at <= ` + cut + `
 			then d.command_outcome_at end as command_outcome_at,
-		d.queues_unknown_session as queues_unknown_session,
-		d.post_attempt as post_attempt
+		d.queues_unknown_session as queues_unknown_session
 	from public.comment_deliveries d
 	join public.comments c on c.id = d.comment_id
 	left join lateral (
@@ -350,7 +345,8 @@ func commentDeliveriesShadow(cut string) string {
 			and e.created_at <= `+cut) + `
 			union all
 			` + commentEvents("c", `c.moved and e.type = 'message.delivery' and e.payload->>'message_id' = d.comment_id::text
-			and coalesce(nullif(e.payload->>'target', ''), d.target) = d.target and e.payload->>'attempt' = d.post_attempt::text
+			and coalesce(nullif(e.payload->>'target', ''), (select min(own.target) from public.comment_mentions own
+				where own.comment_id = d.comment_id and own.added_at is null)) = d.target and e.payload->>'attempt' = d.attempt::text
 			and e.created_at <= `+cut) + `) x
 		order by x.id desc limit 1
 	) r on true

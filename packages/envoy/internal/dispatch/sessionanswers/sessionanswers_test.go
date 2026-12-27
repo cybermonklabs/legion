@@ -53,7 +53,7 @@ func TestAQueuedDeliveryIsListedAsASentOneIs(t *testing.T) {
 			`, "A person wrote this ("+state+").", state).Scan(&messageID); err != nil {
 				t.Fatalf("seed the message: %v", err)
 			}
-			if _, err := storetest.ExecAttempts(ctx, database.Pool, `
+			if _, err := database.Pool.Exec(ctx, `
 				insert into message_deliveries (message_id, attempt, delivery, session_id, state)
 				values ($1::uuid, 1, 'steer', 'reader-' || $2::text, $2)
 			`, messageID, state); err != nil {
@@ -260,23 +260,22 @@ func TestTheAnswersViewListsADirectPostAsADirectMessage(t *testing.T) {
 			values ($1, $2, $3, $4, $5, $6, $7, 'message')`, post.ID, answersReader, broadcast, position, f.encode(alice), body, at)
 		f.event(eventOwner{}, "comment.created", alice, model.CommentEventPayload{Comment: post}, at)
 		target := "session:" + answersReader
-		f.attempt(`insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, state, created_at)
+		f.exec(`insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, state, created_at)
 			values ($1, $2, 1, 'btw', $3, $4, $5)`, post.ID, target, answersReader, state, at)
 		receipt(post.ID, target, answersReader, state, at)
 		return post.ID
 	}
-	// The base writes a post to a role with its first attempt naming no session, and the mirror
+	// The base writes a post to a role with its first attempt naming no session, and the bridge
 	// carries both to the comment side. Release 1's relay then sends that attempt, and the session it
 	// reached becomes the post's owner, as api's moveCarriedOwner makes it.
 	carried := func(body, session string, at time.Time) string {
 		m := f.message(fixtureMessage{author: alice, body: body, target: new(role), at: at})
 		f.messageCreated(m)
-		f.attempt(`insert into message_deliveries (message_id, attempt, delivery, session_id, state, created_at)
+		f.exec(`insert into message_deliveries (message_id, attempt, delivery, session_id, state, created_at)
 			values ($1, 1, 'btw', '', 'pending', $2)`, m.ID, at)
-		f.send()
 		f.exec(`update comment_deliveries set session_id = $3, state = 'sent'
 			where comment_id = $1 and target = $2 and attempt = 1`, m.ID, role, session)
-		f.exec(`select mirror_move_owner($1::uuid, $2)`, m.ID, session)
+		f.exec(`update comments set direct_session_id = $2 where id = $1`, m.ID, session)
 		receipt(m.ID, role, session, "sent", at.Add(time.Second))
 		return m.ID
 	}
@@ -492,7 +491,6 @@ func TestCommandAnswersUseRecordedAttemptOutcomes(t *testing.T) {
 			f.message(fixtureMessage{author: reader, body: tc.afterFollowUp, target: &target, inReplyTo: a.reply, at: at.Add(4 * time.Second)})
 		}
 		if tc.scope == "requester" {
-			f.send()
 			f.exec(`update message_deliveries set requested_by = $2 where message_id = $1`, m.ID, f.encode(bob))
 		}
 		if tc.retry != "" {
@@ -749,15 +747,15 @@ func TestTheReadOfASessionsCommentDeliveriesReadsItsWindowsRange(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	ctx := context.Background()
-	if _, err := storetest.ExecAttempts(ctx, database.Pool, `
+	if _, err := database.Pool.Exec(ctx, `
 		with posts as (
 			insert into comments (author, body, direct_session_id, created_at, send_key_form)
 			select '{"kind":"user","id":"alice"}', 'Broadcast.', 'session-' || n % 20, now() - n * interval '1 hour', 'message'
 			from generate_series(1, 4000) n
 			returning id, direct_session_id, created_at
 		)
-		insert into comment_deliveries (comment_id, target, attempt, post_attempt, delivery, session_id, state, created_at)
-		select id, 'session:' || direct_session_id, 1, 1, 'btw', direct_session_id, 'sent', created_at
+		insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, state, created_at)
+		select id, 'session:' || direct_session_id, 1, 'btw', direct_session_id, 'sent', created_at
 		from posts
 	`); err != nil {
 		t.Fatalf("seed the deliveries: %v", err)

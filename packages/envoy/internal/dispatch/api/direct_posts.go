@@ -178,11 +178,9 @@ func (s *server) awaitOneAttemptSettled(ctx context.Context, comment *model.Comm
 // broadcast's copy to one of its sessions (writeBroadcast), or an Ask Rewrite side question to the
 // session that asked (sendRewriteSideQuestion). It starts a conversation with session, by author,
 // in mode delivery; a copy names its broadcast, its place in the order the sender listed the
-// sessions, and the broadcast's time, which every copy of one broadcast shares. id is the post's,
-// which the transaction named to store.EnterPostAttemptWrite before its first write. attempt is
-// what attempt 1 carries beside its mode.
+// sessions, and the broadcast's time, which every copy of one broadcast shares. attempt is what
+// attempt 1 carries beside its mode.
 type ownDirectPost struct {
-	id                      string
 	session, body, delivery string
 	author                  model.Actor
 	broadcastID             *string
@@ -204,7 +202,7 @@ func (s *server) queueDirectPost(
 ) (model.Comment, *model.Event, error) {
 	mentions := []model.Mention{mentionForTarget("session:"+post.session, post.delivery)}
 	comment := model.Comment{
-		ID: post.id, DirectSessionID: &post.session, BroadcastID: post.broadcastID, BroadcastPosition: post.broadcastPosition,
+		ID: commentRowID(), DirectSessionID: &post.session, BroadcastID: post.broadcastID, BroadcastPosition: post.broadcastPosition,
 		SendKeyForm: new(model.SendKeyFormMessage), Author: post.author, Body: post.body, Mentions: mentions, Deliveries: []model.CommentDelivery{},
 	}
 	reads, err := readNewComment(ctx, tx, comment)

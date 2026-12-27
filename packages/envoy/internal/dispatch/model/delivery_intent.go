@@ -14,9 +14,8 @@ import (
 
 // DeliveryIntent is one row of delivery_intents: one delivery of one post to one addressee, which
 // the write that makes the delivery commits in its own transaction and the outbox's relay sends
-// after the commit. It settles one attempt row (IntentAttemptSQL): a comment intent's Attempt is
-// that row's number within its target, and a message's or a broadcast copy's is the post-wide
-// number of the same row.
+// after the commit. It settles one attempt row, the one its post, target and attempt name
+// (IntentAttemptSQL).
 type DeliveryIntent struct {
 	// ID is the intent's own id, which names it in every reading and notice of it.
 	ID string
@@ -25,7 +24,7 @@ type DeliveryIntent struct {
 	PostKind string
 	PostID   string
 	// Target is the route as the attempt row names it, session:<id> or role:<name>, and Attempt
-	// the number its kind gives that row, which every scheduling rule of the kind reads.
+	// the number of the attempt row the intent settles.
 	Target  string
 	Attempt int
 	// EventID is the post's event the intent is a destination of: the comment.created or the
@@ -74,10 +73,6 @@ type DeliveryIntent struct {
 	// when it selects an intent (IntentBoundSQL), and the relay checks the clock again before
 	// sending (Bound).
 	PastBound bool
-	// CommentAttempt is no column of delivery_intents: the outbox's intent pass reads the number
-	// within Target of the attempt row the intent settles, whatever its kind, and 0 where no row
-	// carries the post-wide number of a message's or a broadcast copy's intent.
-	CommentAttempt int `json:"-"`
 }
 
 // GivesUp reports whether the intent had reached its bound when the outbox read it.
@@ -113,7 +108,7 @@ func (intent DeliveryIntent) Bound(firstTry *time.Time, attemptCreated time.Time
 // IntentBoundSQL is Bound over the delivery_intents row named row, on the database's clock: the
 // moment its relay gives it up, its attempt's creation read from comment_deliveries, which holds
 // every attempt of every post kind (a message's and a broadcast copy's under its target, by the
-// mirror).
+// bridge).
 func IntentBoundSQL(row string) string {
 	day := strconv.FormatInt(int64(IntentMaxRetryAge/time.Second), 10)
 	return `(case when ` + row + `.first_tried_at is not null and ` + row + `.first_tried_at < ` + row + `.created_at + interval '` + day + ` seconds'
@@ -124,13 +119,13 @@ func IntentBoundSQL(row string) string {
 }
 
 // IntentAttemptSQL is whether the comment_deliveries row named attempt is the one the
-// delivery_intents row named intent settles. The two numberings can hold one value for different
-// rows, so a message's or a broadcast copy's intent whose number no row carries matches none.
+// delivery_intents row named intent settles, whatever the intent's post kind: a message's attempt
+// is its comment's at the message's target, under the same number. It names each kind, the first
+// key of delivery_intents_attempt, so a read of an attempt's intents is a probe of that index.
 func IntentAttemptSQL(intent, attempt string) string {
-	return attempt + `.comment_id = ` + intent + `.post_id
-		      and ` + attempt + `.target = ` + intent + `.target
-		      and ((` + intent + `.post_kind = 'comment' and ` + attempt + `.attempt = ` + intent + `.attempt)
-		           or (` + intent + `.post_kind in ('message', 'broadcast') and ` + attempt + `.post_attempt = ` + intent + `.attempt))`
+	return intent + `.post_kind in ('` + IntentPostComment + `', '` + IntentPostMessage + `', '` + IntentPostBroadcast + `') and ` +
+		attempt + `.comment_id = ` + intent + `.post_id and ` + attempt + `.target = ` + intent + `.target and ` +
+		attempt + `.attempt = ` + intent + `.attempt`
 }
 
 // The kinds of post a delivery intent delivers (DeliveryIntent.PostKind).

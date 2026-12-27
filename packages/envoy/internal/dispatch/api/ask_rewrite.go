@@ -471,10 +471,6 @@ func (s *server) postRewriteSideQuestion(ctx context.Context, run askRewriteRun,
 		return "", err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	postID := commentRowID()
-	if err := opensAttempts.enter(ctx, tx, postID); err != nil {
-		return "", err
-	}
 	_, ledger := s.deps.Docs.Join(ctx, tx)
 	defer ledger.Discard()
 	var (
@@ -482,7 +478,7 @@ func (s *server) postRewriteSideQuestion(ctx context.Context, run askRewriteRun,
 		intents []string
 	)
 	post, created, err := s.queueDirectPost(ctx, tx, ledger, ownDirectPost{
-		id: postID, session: writer, body: question, delivery: "btw", author: reviewerActor,
+		session: writer, body: question, delivery: "btw", author: reviewerActor,
 	}, &attempt, &intents)
 	if err != nil {
 		return "", err

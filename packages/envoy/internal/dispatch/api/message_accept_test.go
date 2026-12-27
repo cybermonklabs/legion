@@ -17,7 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -509,7 +508,7 @@ func testAcceptDirectSendReceipt(t *testing.T) {
 							return time.Time{}, "", err
 						}
 					case "superseded":
-						if _, err := storetest.ExecAttempts(ctx, database.Pool, `
+						if _, err := database.Pool.Exec(ctx, `
 							insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, state, requested_by)
 							select d.comment_id, d.target, 2, 'steer', d.session_id, 'pending', d.requested_by
 							from comment_deliveries d where d.comment_id = $1 and d.attempt = 1

@@ -1281,9 +1281,7 @@ type OwedItemBlock struct {
 
 // OwedItemBlocks lists at most limit comments and asks owed a block index, oldest owed_at first,
 // and locks nothing. Each table's read goes through its partial index on owed_at. It lists no
-// message: every stored message is a comment with the same id, and the comment's state row owes
-// what the message's owes, which the mirror carries, so this build's index of the comment settles
-// the message too.
+// message: every stored message is a comment with the same id, which owes an index of its own text.
 func OwedItemBlocks(ctx context.Context, q store.Queryer, limit int) ([]OwedItemBlock, error) {
 	rows, err := q.Query(ctx, `
 		select kind, id from (

@@ -35,9 +35,9 @@ import (
 // message holds: each message-side table, and each shared table's rows of a message. Once every
 // delivery intent has settled, no frame the listener stand-in or the queue's publisher took is a
 // message.* frame, no event the writers appended is a message.* event, and every audited write
-// came from inside a trigger (pg_trigger_depth() of 2 or more, the mirror's) and names a moved
+// came from inside a trigger (pg_trigger_depth() of 2 or more, the bridge's) and names a moved
 // post: release 1 sends no statement that writes a message, and the base, which serves beside it,
-// reads its writes of a moved post through the mirror alone. One write is allowed: the queue's
+// reads its deletes and its attempts of a moved post through the bridge alone. One write is allowed: the queue's
 // claim, embed or settle of a message_block window the base left pending (embedQueueColumns).
 //
 // Under -update it writes the frames fixture of cmd/listener before its assertions, so the
@@ -67,14 +67,14 @@ func TestReleaseOneWritesNoMessage(t *testing.T) {
 	for _, event := range rig.messageEventsAfter(t, since) {
 		faults[fmt.Sprintf("the writers appended a %s of %s: release 1 appends no message.* event", event.kind, event.post)]++
 	}
-	moved := rig.movedPosts(t)
+	moved := rig.movedPosts()
 	for _, write := range rig.audited(t) {
 		if write.depth < 2 {
-			faults[fmt.Sprintf("%s of a %s row of post %s came from a statement the server sent (trigger depth %d): release 1 writes a message table only through the mirror",
+			faults[fmt.Sprintf("%s of a %s row of post %s came from a statement the server sent (trigger depth %d): release 1 writes a message table only through the bridge",
 				write.op, write.table, write.post, write.depth)]++
 		}
 		if !moved[write.post] {
-			faults[fmt.Sprintf("%s of a %s row of post %s names no moved post: the mirror carries only a moved post, and a reply in a moved thread",
+			faults[fmt.Sprintf("%s of a %s row of post %s names no moved post, and the bridge carries no other",
 				write.op, write.table, write.post)]++
 		}
 	}
@@ -197,7 +197,7 @@ func seedDirectThreadsToAnswer(t *testing.T, rig *releaseOneRig, count int) []st
 			returning id::text`, fmt.Sprintf("A moved thread to dismiss, %d", index)).Scan(&roots[index]); err != nil {
 			t.Fatalf("write a moved direct message: %v", err)
 		}
-		if _, err := storetest.ExecAttempts(ctx, rig.database.Pool, `
+		if _, err := rig.database.Pool.Exec(ctx, `
 			insert into message_deliveries (message_id, attempt, delivery, session_id, state, envelope_id, requested_by)
 			values ($1, 1, 'btw', 's-alpha', 'sent', $2, '{"kind":"user","id":"alice"}')`, roots[index], "envelope-"+roots[index]); err != nil {
 			t.Fatalf("write the attempt of the moved direct message %s: %v", roots[index], err)
@@ -420,11 +420,9 @@ const releaseOneUUID = `[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]
 // release 1 has none for a message.
 const embedQueueColumns = `{embedding,model,embedded_hash,embedded_at,attempt_count,confirmed_failures,next_attempt_at,pending_since,dead,dead_model}`
 
-// auditedRows is how the audit watches each message-side table of storetest.MovedPairs, and the two
-// tables that hold a message's own windows, which no pair maps (messageWindowTables): post is
-// SQL over $1, the row as jsonb, that holds the id of the post the row is of, and of, where it is
-// set, is SQL over $1 that holds for every row of a message in a table that holds other rows too,
-// a message the mirror does not carry among them.
+// auditedRows is how the audit watches each table that holds a message's rows: post is SQL over $1,
+// the row as jsonb, that holds the id of the post the row is of, and of, where it is set, is SQL
+// over $1 that holds for every row of a message in a table that holds other rows too.
 var auditedRows = map[string]struct{ post, of string }{
 	"messages":                       {post: `$1->>'id'`},
 	"message_deliveries":             {post: `$1->>'message_id'`},
@@ -458,10 +456,6 @@ var auditedRows = map[string]struct{ post, of string }{
 		of:   `exists (select 1 from jsonb_array_elements_text($1->'dismissed') e where e like 'pinned_items:message:%')`,
 	},
 }
-
-// messageWindowTables are the tables that hold a message's own windows, which each build keeps for
-// its own side, so no pair of storetest.MovedPairs maps them.
-var messageWindowTables = []string{"embeddings", "embedding_window_states"}
 
 // installAudit installs the test's audit: a table of the writes it saw, and a trigger on each
 // audited table that records each insert, update and delete of a message's row (auditedRows) but
@@ -501,22 +495,8 @@ func (rig *releaseOneRig) installAudit(t *testing.T) {
 		$audit$`); err != nil {
 		t.Fatalf("install the audit's table and function: %v", err)
 	}
-	tables := slices.Clone(messageWindowTables)
-	for _, pair := range storetest.MovedPairs {
-		if !slices.Contains(tables, pair.MessageTable) {
-			tables = append(tables, pair.MessageTable)
-		}
-	}
-	for table := range auditedRows {
-		if !slices.Contains(tables, table) {
-			t.Errorf("auditedRows watches %s, which no pair of storetest.MovedPairs names and which holds no window", table)
-		}
-	}
-	for _, table := range tables {
-		rows, watched := auditedRows[table]
-		if !watched {
-			t.Fatalf("storetest.MovedPairs pairs %s, and auditedRows does not say which of its rows are a message's", table)
-		}
+	for _, table := range slices.Sorted(maps.Keys(auditedRows)) {
+		rows := auditedRows[table]
 		of := cmp.Or(rows.of, "true")
 		if _, err := rig.database.Pool.Exec(ctx, fmt.Sprintf(`
 			create trigger release_one_audit after insert or update or delete on %s
@@ -558,22 +538,10 @@ func (rig *releaseOneRig) audited(t *testing.T) []auditedWrite {
 }
 
 // movedPosts is every post the audit may name: each moved post, the seeded threads the dismissal
-// writers take among them, and each comment in the thread of one, which the mirror carries.
-func (rig *releaseOneRig) movedPosts(t *testing.T) map[string]bool {
-	t.Helper()
-	seeded := append(rig.moved.IDs(), rig.dismissable...)
-	rows, err := rig.database.Pool.Query(context.Background(), `
-		select id::text from comments
-		where id = any($1::uuid[]) or reply_to = any($1::uuid[]) or answers = any($1::uuid[])`, seeded)
-	if err != nil {
-		t.Fatalf("read the comments of the moved threads: %v", err)
-	}
-	threaded, err := pgx.CollectRows(rows, pgx.RowTo[string])
-	if err != nil {
-		t.Fatalf("read the comments of the moved threads: %v", err)
-	}
+// writers take among them.
+func (rig *releaseOneRig) movedPosts() map[string]bool {
 	moved := map[string]bool{}
-	for _, id := range append(seeded, threaded...) {
+	for _, id := range append(rig.moved.IDs(), rig.dismissable...) {
 		moved[id] = true
 	}
 	return moved

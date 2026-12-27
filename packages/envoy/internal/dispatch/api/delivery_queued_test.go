@@ -17,7 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
@@ -405,7 +404,7 @@ func TestTheSweepLeavesAQueuedAttemptAlone(t *testing.T) {
 	`).Scan(&messageID); err != nil {
 		t.Fatalf("seed the message: %v", err)
 	}
-	if _, err := storetest.ExecAttempts(ctx, database.Pool, `
+	if _, err := database.Pool.Exec(ctx, `
 		insert into message_deliveries (message_id, attempt, delivery, session_id, state, envelope_id,
 		                                claimed_at, created_at, requested_by)
 		values ($1::uuid, 1, 'steer', 's1', 'queued', 'envelope-s1',
@@ -644,7 +643,7 @@ func TestTheSwitchRuleCaseByCase(t *testing.T) {
 			name: "the line in a message a session sent",
 			judge: func(t *testing.T, rig switchRuleRig) []judgedAttempt {
 				retried := rig.store(t, session, line)
-				if _, err := storetest.ExecAttempts(context.Background(), rig.database.Pool, `
+				if _, err := rig.database.Pool.Exec(context.Background(), `
 					insert into message_deliveries (message_id, attempt, delivery, session_id, state, error)
 					values ($1::uuid, 1, 'steer', 's1', 'failed', 'the session is stopped')
 				`, retried); err != nil {
@@ -786,7 +785,7 @@ func (rig switchRuleRig) store(t *testing.T, author, body string) string {
 func (rig switchRuleRig) strand(t *testing.T, author, body, delivery string, connectedOnly bool) string {
 	t.Helper()
 	messageID := rig.store(t, author, body)
-	if _, err := storetest.ExecAttempts(context.Background(), rig.database.Pool, `
+	if _, err := rig.database.Pool.Exec(context.Background(), `
 		insert into message_deliveries (message_id, attempt, delivery, session_id, state,
 		                                claimed_at, created_at, requested_by, connected_only)
 		values ($1::uuid, 1, $2, 's1', 'pending', now() - interval '10 minutes', now() - interval '10 minutes',

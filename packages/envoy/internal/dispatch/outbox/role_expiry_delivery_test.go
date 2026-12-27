@@ -14,7 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
@@ -99,22 +98,17 @@ func seedRoleAttempts(t *testing.T, database *store.Store, post listenerwire.Dis
 			`, post.ID, target, attempt.delivery); mentionErr != nil {
 				t.Fatalf("seed comment %s's mention of %s: %v", post.ID, target, mentionErr)
 			}
-			_, err = storetest.ExecAttempts(ctx, database.Pool, `
+			_, err = database.Pool.Exec(ctx, `
 				insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, envelope_id, state, error)
 				values ($1, $2, $3, $4, $5, $6, $7, $8)
 			`, post.ID, target, attempt.attempt, attempt.delivery, columnValue(attempt.session), columnValue(attempt.envelope),
 				attempt.state, columnValue(attempt.failure))
 		} else {
-			tx := beginPostAttemptFixture(t, database, post.ID)
-			k, n := reservePostAttemptFixture(t, tx, post.ID, target, attempt.attempt, attempt.attempt)
-			_, err = tx.Exec(ctx, `
-				insert into message_deliveries (message_id, attempt, comment_target, comment_attempt, delivery, session_id, envelope_id, state, error, requested_by)
-				values ($1, $2, $8, $9, $3, $4, $5, $6, $7, '{"kind":"user","id":"alice"}')
-			`, post.ID, k, attempt.delivery, columnValue(attempt.session), columnValue(attempt.envelope),
-				attempt.state, columnValue(attempt.failure), target, n)
-			if err == nil {
-				commitPostAttemptFixture(t, tx)
-			}
+			_, err = database.Pool.Exec(ctx, `
+				insert into message_deliveries (message_id, attempt, delivery, session_id, envelope_id, state, error, requested_by)
+				values ($1, $2, $3, $4, $5, $6, $7, '{"kind":"user","id":"alice"}')
+			`, post.ID, attempt.attempt, attempt.delivery, columnValue(attempt.session), columnValue(attempt.envelope),
+				attempt.state, columnValue(attempt.failure))
 		}
 		if err != nil {
 			t.Fatalf("seed %s %s's attempt %+v: %v", post.Kind, post.ID, attempt, err)
@@ -400,15 +394,12 @@ func TestReleaseOnesExpiryPassSettlesAKeptRoleCopyWithNoIssue(t *testing.T) {
 	`, edited.ID, "role:"+role); err != nil {
 		t.Fatalf("add the edit's mention: %v", err)
 	}
-	attempts := beginPostAttemptFixture(t, rig.database, edited.ID)
-	number, local := reservePostAttemptFixture(t, attempts, edited.ID, "role:"+role, 1, 1)
-	if _, err := attempts.Exec(ctx, `
-		insert into comment_deliveries (comment_id, target, attempt, post_attempt, delivery, envelope_id, state)
-		values ($1, $2, $3, $4, 'aside', $5, 'queued')
-	`, edited.ID, "role:"+role, local, number, envelopeOf(t, kept[edited.ID]).EventID); err != nil {
+	if _, err := rig.database.Pool.Exec(ctx, `
+		insert into comment_deliveries (comment_id, target, attempt, delivery, envelope_id, state)
+		values ($1, $2, 1, 'aside', $3, 'queued')
+	`, edited.ID, "role:"+role, envelopeOf(t, kept[edited.ID]).EventID); err != nil {
 		t.Fatalf("seed the attempt of the edit's mention: %v", err)
 	}
-	commitPostAttemptFixture(t, attempts)
 	if _, err := rig.database.Pool.Exec(ctx, `
 		insert into delivery_intents (`+model.DeliveryIntentInsertColumns+`, state, settled_at)
 		values ('comment', $1, $2, 1, null, 'issue:T-1', 0, $3, 'mention', 'aside', false, $4, now(), 'queued', now())

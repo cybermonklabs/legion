@@ -69,8 +69,7 @@ func destinationPredicate(since, topic string) string {
 // queries read, in one statement for each reader (readerFlags), every item a person wrote that
 // Dispatch delivered to the session $1 since $2, $3 being the session's own topic
 // (contracts.LegacyAgentSubject). It reads posts as comments alone: a message a build before
-// release 1 writes is a comment with the same id, which the mirror keeps equal to it, so each post
-// is one row. Its two sources:
+// release 1 writes is a comment with the same id, so each post is one row. Its two sources:
 //
 //   - S1 (reached_by_destination): events a person wrote of a type that carries a person's words
 //     to a session - ask.answered, comment.created, message.created and message.answered (a post
@@ -95,7 +94,7 @@ func destinationPredicate(since, topic string) string {
 //   - S2 (mentioned): the session's comment deliveries the listener took
 //     (comment_deliveries_session, 0146): a mention's, and each attempt of a post of a direct
 //     conversation or carried to a role, which a build before release 1 writes as a message's
-//     attempt that the mirror carries. `sent` is one it handed to the running session, `queued` one
+//     attempt that the bridge carries. `sent` is one it handed to the running session, `queued` one
 //     it stored for a session that is not running and hands over when it runs again
 //     (api/envoy_resolve.go, deliveryOutcome); both are words a person wrote that reach the
 //     session, so both are read (model.DeliveryTakenStatesSQL).
@@ -347,13 +346,13 @@ var deliveredAsMessage = `coalesce((
 		where sent.id = (
 			select max(i.receipt_event_id)
 			from (
-				select d.comment_id, d.target, d.attempt, d.post_attempt
+				select d.comment_id, d.target, d.attempt
 				from comment_deliveries d
 				where d.comment_id = c.id and d.session_id = $1
 				  and (d.state in ` + model.DeliveryTakenStatesSQL + ` or d.state = 'failed' and d.accepted_at is not null)
-				order by d.created_at desc, d.post_attempt desc nulls last limit 1
+				order by d.created_at desc, d.attempt desc, d.target limit 1
 			) reached
-			join delivery_intents i on i.post_kind in ('comment', 'message', 'broadcast') and ` + model.IntentAttemptSQL("i", "reached") + `
+			join delivery_intents i on ` + model.IntentAttemptSQL("i", "reached") + `
 		)
 	), false)`
 

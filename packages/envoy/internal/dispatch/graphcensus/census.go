@@ -21,10 +21,9 @@ import (
 const reportedDifferences = 20
 
 // movedClass is the class of moved rows, a predicate over a comments row c: a row that names no
-// node and carries the mark of a moved post (comments.moved). The copy of the moved posts and the
-// mirror write such a row with no node, and release 1's comment pass (WriteOwedObjectNodes) states
-// its node, and its author's beside it, so until then the census counts it apart from its
-// differences and from the project census's findings, in every read that counts a comment row:
+// node and carries the mark of a moved post (comments.moved). The bridge makes such a row with no
+// node, and release 1's comment pass (WriteOwedObjectNodes) states its node, and its author's
+// beside it, so until then the census counts it apart from its differences and from the project census's findings, in every read that counts a comment row:
 // the comment kind's (projection.moved), the person and session kinds' (commentWriters) and the
 // project census's (scopedRows). A row that names no node and carries no mark stays a difference.
 const movedClass = `(c.node_kind is null and c.moved)`

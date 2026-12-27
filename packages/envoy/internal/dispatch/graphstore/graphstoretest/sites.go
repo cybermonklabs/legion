@@ -242,7 +242,7 @@ func StoreWriteCallSites() map[string]string {
 		// The comment pass of the block-index tick's object pass, beside the comment batch above: the
 		// restatement of the parties of a comment whose owner moved (refs.RestateOwnerMoves), one Write
 		// that keeps the node's cause after the comments' owner locks (a post on no issue and no
-		// document stands under its own row), which the pass runs for each move the mirror's trigger
+		// document stands under its own row), which the pass runs for each move the bridge's trigger
 		// records for a base write and release 1's own move of an owner runs in the transaction that
 		// moves it (api's moveCarriedOwner, after the comments rows that move holds); and the walk of
 		// the direct posts, which fills the parties of a node that holds none (graphstore.FillScopes, as

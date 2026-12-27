@@ -43,7 +43,7 @@ func (s *server) deleteCommentAs(w http.ResponseWriter, r *http.Request, actor m
 	defer tx.Rollback(r.Context())
 	documentCtx, ledger := s.deps.Docs.Join(r.Context(), tx)
 	defer ledger.Discard()
-	comment, ok := s.lockedCommentForCorrection(w, r, tx, actor, "delete", updatesAttempts)
+	comment, ok := s.lockedCommentForCorrection(w, r, tx, actor, "delete")
 	if !ok {
 		return
 	}

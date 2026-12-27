@@ -26,7 +26,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 type asOfThreadWorld struct {
@@ -641,7 +640,7 @@ func TestADeliveryWhoseStateNoEventDatesIsNamedAbsent(t *testing.T) {
 		"body": "A message its receipt dates.", "target": "session:" + asOfListenerSession, "delivery": "btw",
 	}, "alice").ID
 	for _, post := range []string{comment, message} {
-		if _, err := storetest.ExecAttempts(context.Background(), database.Pool, `
+		if _, err := database.Pool.Exec(context.Background(), `
 			with mention as (
 				insert into comment_mentions (comment_id, target, delivery, resolved_session_id)
 				values ($1, 'session:' || $2, 'steer', $2)

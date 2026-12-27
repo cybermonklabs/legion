@@ -26,7 +26,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -1158,7 +1157,7 @@ func seedScopedConversations(t *testing.T, database *store.Store, f *scopedReadF
 		if replyTo != nil {
 			return
 		}
-		if _, err := storetest.ExecAttempts(ctx, database.Pool, `
+		if _, err := database.Pool.Exec(ctx, `
 			insert into message_deliveries (message_id, attempt, delivery, session_id, state, envelope_id, requested_by)
 			values ($1, 1, 'steer', $2, 'sent', $3, $4::jsonb)
 		`, id, strings.TrimPrefix(target, "session:"), "env-"+name, author); err != nil {

@@ -489,7 +489,7 @@ func seedSizedHistory(t *testing.T, database *store.Store) {
 	`, message); err != nil {
 		t.Fatalf("write the reply: %v", err)
 	}
-	if _, err := storetest.ExecAttempts(ctx, database.Pool, `
+	if _, err := database.Pool.Exec(ctx, `
 		insert into message_deliveries (message_id, attempt, delivery, session_id, state)
 		values ($1::uuid, 1, 'btw', 'ses_sized', 'sent')
 	`, message); err != nil {
@@ -572,7 +572,7 @@ func seedSizedHistory(t *testing.T, database *store.Store) {
 func seedSizedRelations(t *testing.T, database *store.Store, document, comment, message string) {
 	t.Helper()
 	ctx := context.Background()
-	if _, err := storetest.ExecAttempts(ctx, database.Pool, `
+	if _, err := database.Pool.Exec(ctx, `
 		with mention as (
 			insert into comment_mentions (comment_id, target, delivery) values ($1::uuid, 'role:sizer', 'btw')
 		)

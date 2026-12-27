@@ -304,13 +304,6 @@ func (s *server) writeBroadcast(
 		return broadcastRead{}, nil, err
 	}
 	defer tx.Rollback(ctx)
-	posts := make([]string, len(recipients))
-	for position := range posts {
-		posts[position] = commentRowID()
-	}
-	if _, err := store.EnterPostAttemptWrite(ctx, tx, posts); err != nil {
-		return broadcastRead{}, nil, err
-	}
 	sent := broadcastRead{broadcast: broadcast{Author: actor, Body: body, Delivery: delivery}}
 	if err := tx.QueryRow(ctx, `
 		insert into broadcasts (author, body, delivery)
@@ -330,7 +323,7 @@ func (s *server) writeBroadcast(
 	var intentIDs []string
 	for position, recipient := range recipients {
 		copies[position], created[position], err = s.queueDirectPost(ctx, tx, ledger, ownDirectPost{
-			id: posts[position], session: recipient.sessionID, body: body, delivery: delivery, author: actor,
+			session: recipient.sessionID, body: body, delivery: delivery, author: actor,
 			broadcastID: &sent.ID, broadcastPosition: &position, createdAt: sent.CreatedAt,
 			attempt: attemptDelivery{requestedBy: &actor},
 		}, &attempts[position], &intentIDs)
@@ -355,12 +348,8 @@ func (s *server) writeBroadcast(
 	sent.Recipients = make([]broadcastRecipient, len(recipients))
 	for position, recipient := range recipients {
 		copies[position].Deliveries = []model.CommentDelivery{attempts[position]}
-		message, err := messageOfComment(copies[position])
-		if err != nil {
-			return broadcastRead{}, nil, err
-		}
 		sent.Recipients[position] = broadcastRecipient{
-			SessionID: recipient.sessionID, Message: newShapedMessage(message, false), Replies: []shapedMessage{},
+			SessionID: recipient.sessionID, Message: newShapedMessage(messageOfComment(copies[position]), false), Replies: []shapedMessage{},
 		}
 	}
 	s.storeBodyDisplayTrees(ctx, sent.ID, body)
@@ -501,19 +490,13 @@ func (s *server) loadBroadcastRecipients(ctx context.Context, who model.Actor, b
 	for index, copied := range copies {
 		at[copied.ID] = index
 		recipients[index].SessionID = deref(copied.DirectSessionID)
-		if recipients[index].Message.Message, err = messageOfComment(copied); err != nil {
-			return nil, err
-		}
+		recipients[index].Message.Message = messageOfComment(copied)
 		recipients[index].Message.shape(reader)
 		recipients[index].Replies = []shapedMessage{}
 	}
 	for _, reply := range replies {
 		recipient := &recipients[at[*reply.ReplyTo]]
-		message, err := messageOfComment(reply)
-		if err != nil {
-			return nil, err
-		}
-		recipient.Replies = append(recipient.Replies, shapedMessage{Message: message})
+		recipient.Replies = append(recipient.Replies, shapedMessage{Message: messageOfComment(reply)})
 	}
 	for index := range recipients {
 		for reply := range recipients[index].Replies {

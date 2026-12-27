@@ -120,7 +120,7 @@ func LockCommentOwners(ctx context.Context, tx pgx.Tx, ids []string) error {
 // and deletes each move it read. It answers how many nodes it restated. graphstore's node write
 // moves a node's parties where they differ (Node.Restates keeps its state and its visibility), and
 // states them as the move made them: at the time the move was recorded, signed by the node's own
-// maker, at the sentinel, since the mirror's trigger that records a base write's move appends no
+// maker, at the sentinel, since the bridge's trigger that records a base write's move appends no
 // event the comment names, and keeping the node's cause (Node.KeepsCause). A comment no pass has
 // stated the node of yet is left to the census's comment pass, which states its node with the
 // parties its owner gives it now, and so is one whose parties the store refuses

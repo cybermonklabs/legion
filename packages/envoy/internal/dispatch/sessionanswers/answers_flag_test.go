@@ -66,17 +66,16 @@ func TestTheAnswersFlagMarksEachItemTheSessionsAttemptReached(t *testing.T) {
 		}
 		f.event(owner, "comment.delivery", alice, payload, at)
 	}
-	// carried is a post the base wrote to the role, which the mirror carried with its attempt;
+	// carried is a post the base wrote to the role, which the bridge carried with its attempt;
 	// release 1's relay sent that attempt to session, which then owns the post.
 	carried := func(body, session string, at time.Time) string {
 		m := f.message(fixtureMessage{author: alice, body: body, target: new(role), at: at})
 		f.messageCreated(m)
-		f.attempt(`insert into message_deliveries (message_id, attempt, delivery, session_id, state, created_at)
+		f.exec(`insert into message_deliveries (message_id, attempt, delivery, session_id, state, created_at)
 			values ($1, 1, 'steer', '', 'pending', $2)`, m.ID, at)
-		f.send()
 		f.exec(`update comment_deliveries set session_id = $3, state = 'sent'
 			where comment_id = $1 and target = $2 and attempt = 1`, m.ID, role, session)
-		f.exec(`select mirror_move_owner($1::uuid, $2)`, m.ID, session)
+		f.exec(`update comments set direct_session_id = $2 where id = $1`, m.ID, session)
 		commentReceipt(eventOwner{}, m.ID, role, session, "sent", at.Add(time.Second))
 		f.sendReceipt(model.IntentPostMessage, m.ID, role, at)
 		return m.ID
@@ -89,7 +88,7 @@ func TestTheAnswersFlagMarksEachItemTheSessionsAttemptReached(t *testing.T) {
 		ID: direct, DirectSessionID: new(answersReader), Author: alice, Body: "Are you free?", CreatedAt: at,
 		Mentions: []model.Mention{}, Deliveries: []model.CommentDelivery{},
 	}}, at)
-	f.attempt(`insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, state, created_at)
+	f.exec(`insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, state, created_at)
 		values ($1, $2, 1, 'steer', $3, 'sent', $4)`, direct, toReader, answersReader, at)
 	commentReceipt(eventOwner{}, direct, toReader, answersReader, "sent", at)
 	f.sendReceipt(model.IntentPostComment, direct, toReader, at)
@@ -135,7 +134,7 @@ func TestTheAnswersFlagMarksEachItemTheSessionsAttemptReached(t *testing.T) {
 
 	command := f.message(fixtureMessage{author: alice, body: "/compact", target: &toReader, at: at.Add(8 * time.Second)})
 	f.messageCreated(command)
-	f.attempt(`
+	f.exec(`
 		insert into message_deliveries (message_id, attempt, delivery, session_id, state, error, accepted_at, accepted_as,
 		                                requested_by, created_at)
 		values ($1, 1, 'steer', $2, 'failed', $3, $4, 'user_turn', $5, $6)

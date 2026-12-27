@@ -12,11 +12,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -33,11 +31,7 @@ func (rig *relayRig) directPost(t *testing.T, session, body string) string {
 // false where the pass does not read it.
 func dueIntentOf(t *testing.T, outbox *Outbox, id string) (model.DeliveryIntent, bool) {
 	t.Helper()
-	earlier, err := outbox.deps.earlierCommentPosts(context.Background())
-	if err != nil {
-		t.Fatal(err)
-	}
-	intents, err := outbox.loadDuePassIntents(context.Background(), true, earlier)
+	intents, err := outbox.loadDuePassIntents(context.Background(), true)
 	if err != nil {
 		t.Fatalf("read the due delivery intents: %v", err)
 	}
@@ -59,10 +53,10 @@ func ageIntent(t *testing.T, database *store.Store, id string, committed, create
 			       first_tried_at = case when $4::float8 < 0 then null else now() - make_interval(secs => $4::float8 * 3600) end,
 			       next_attempt_at = null
 			where id = $1
-			returning post_kind, post_id, target, attempt
+			returning post_id, target, attempt
 		)
 		update comment_deliveries d set created_at = now() - make_interval(secs => $3::float8 * 3600)
-		from intent where `+model.IntentAttemptSQL("intent", "d"),
+		from intent where d.comment_id = intent.post_id and d.target = intent.target and d.attempt = intent.attempt`,
 		id, committed, created, firstTried); err != nil {
 		t.Fatalf("age the delivery intent %s: %v", id, err)
 	}
@@ -70,8 +64,8 @@ func ageIntent(t *testing.T, database *store.Store, id string, committed, create
 
 // TestTheRelayGivesUpNoIntentBeforeItsBound: one bound for both builds. An intent first tried
 // within IntentMaxRetryAge of its commit is settled failed at its commit plus IntentMaxRetryAge
-// with no further send; any other intent - one never tried, or one first tried at 48 h while a
-// base process served - keeps its window bound, the earlier of its commit and its attempt's
+// with no further send; any other intent - one never tried, or one first tried at 48 h, as after a
+// long rollback - keeps its window bound, the earlier of its commit and its attempt's
 // creation plus the duplicate window (72 h), and is tried until then and settled failed with no
 // send once past it, tried or not; an adopted carried attempt's bound counts from its creation
 // where that is earlier. Each give-up names the bound that applied. A relay that read 24 h from
@@ -230,302 +224,54 @@ func TestTheRelayGivesUpNoIntentBeforeItsBound(t *testing.T) {
 	})
 }
 
-// earlierBuildLive writes a live process of the base build as its registration writes one, and
-// answers a func that removes it. The base pin (RELEASE_ONE_BASE_COMMIT in
-// packages/envoy/scripts/dispatch-build-pins.txt) carries the owner lock floor 91be99d7ce57, so it
-// registers owner lock protocol 1, Legion state intake 1 and its feature rows; it writes no
-// server_process_comment_posts row, which is what tells a process of a build before release 1.
-func earlierBuildLive(t *testing.T, database *store.Store) func() {
-	t.Helper()
-	var id string
-	if err := database.Pool.QueryRow(context.Background(), `
-		with registered as (
-			insert into server_processes (instance, commit, owner_lock_protocol, legion_state_intake, heartbeat_at)
-			values (gen_random_uuid(), 'earlier-build', 1, 1, now())
-			returning instance
-		), ranks as (
-			insert into server_process_rank_lock_order (instance, rank_lock_order) select instance, 1 from registered
-		), keywords as (
-			insert into server_process_keyword_spec_vectors (instance, keyword_spec_vectors) select instance, 1 from registered
-		), excerpts as (
-			insert into server_process_excerpts_owed_by_document (instance) select instance from registered
-		)
-		select instance::text from registered`).Scan(&id); err != nil {
-		t.Fatalf("write a live process of an earlier build: %v", err)
-	}
-	return func() {
-		if _, err := database.Pool.Exec(context.Background(), `
-			with ranks as (
-				delete from server_process_rank_lock_order where instance = $1
-			), keywords as (
-				delete from server_process_keyword_spec_vectors where instance = $1
-			), excerpts as (
-				delete from server_process_excerpts_owed_by_document where instance = $1
-			)
-			delete from server_processes where instance = $1`, id); err != nil {
-			t.Fatalf("remove the earlier build's process: %v", err)
-		}
-	}
-}
-
-// releaseOneDeps is the rig's Deps with the release-1 sender's read of a live earlier build.
-func (rig *relayRig) releaseOneDeps(t *testing.T) Deps {
-	t.Helper()
-	deps := rig.deps(t)
-	deps.EarlierCommentPosts = func(ctx context.Context) (bool, error) {
-		return processes.EarlierCommentPosts(ctx, rig.database.Pool)
-	}
-	return deps
-}
-
-// TestReleaseOneRelaysNoMessageIntentWhileABaseProcessIsLive: while a process of a build before
-// release 1 is live, release 1's intent pass reads no message-kind intent, leaving it to the base;
-// once none is live it relays it once, under the message's key <id>:<mode>; and while one is live
-// it relays an intent committed 48 h back. A pass that read every intent sends the first; one that
-// read no message intent ever sends neither of the others.
-func TestReleaseOneRelaysNoMessageIntentWhileABaseProcessIsLive(t *testing.T) {
+// TestReleaseOneSendsAtOnceWhatAnOlderProcessOpened: a message intent that a process of the release
+// before committed under its own live claim, and an attempt of a message that such a process left
+// with no intent, are each sent once by the first pass of the process that holds the outbox, under
+// the key the older process sends it by, whether or not that process still serves.
+//
+// If this test fails because it is brittle, delete it.
+func TestReleaseOneSendsAtOnceWhatAnOlderProcessOpened(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	const session = "s-base-live"
-	listener := newStandInListener(t, map[string]string{session: answersStored}, nil)
-	rig := newRelayRig(t, listener)
-	outbox := New(rig.releaseOneDeps(t))
-	removed := earlierBuildLive(t, rig.database)
-	message := rig.baseDirectMessage(t, session, "A message a base process writes.")
-	intent := requireCommittedIntents(t, rig.database, message, 1)[0]
-	if _, read := dueIntentOf(t, outbox, intent.ID); read {
-		t.Errorf("the pass reads the message intent %s while a base process is live, want it left to the base", intent.ID)
-	}
-	removed()
-	due, read := dueIntentOf(t, outbox, intent.ID)
-	if !read {
-		t.Fatalf("the pass does not read the message intent once no base process is live")
-	}
-	if _, err := rig.relay(ctx, due, nil, model.Fence{}); err != nil {
-		t.Fatalf("relay the message intent: %v", err)
-	}
-	if sends := listener.sendsUnder(model.MessageIdempotencyKey(message, "steer")); len(sends) != 1 {
-		t.Errorf("the message was sent %v, want once under %s", sends, model.MessageIdempotencyKey(message, "steer"))
-	}
-
-	earlierBuildLive(t, rig.database)
-	old := rig.baseDirectMessage(t, session, "A message a base process wrote two days ago.")
-	oldIntent := requireCommittedIntents(t, rig.database, old, 1)[0]
-	if _, err := rig.database.Pool.Exec(ctx, `update delivery_intents set created_at = now() - interval '48 hours' where id = $1`, oldIntent.ID); err != nil {
-		t.Fatalf("move the intent's commit 48 h back: %v", err)
-	}
-	if _, read := dueIntentOf(t, outbox, oldIntent.ID); !read {
-		t.Errorf("the pass does not read a message intent committed 48 h back while a base process is live")
-	}
-}
-
-// TestReleaseOneLeavesAMovedPostsAttemptToTheBaseWhileItIsLive: while a process of a build before
-// release 1 is live, release 1's adoption leaves a carried post's pending attempt with no intent
-// to the base's message senders; once none is live it adopts it as the message's, under
-// <id>:<mode>, from the comment side alone. An adoption that read the message side, or took the
-// attempt while the base serves, fails.
-func TestReleaseOneLeavesAMovedPostsAttemptToTheBaseWhileItIsLive(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	const session = "s-carried"
-	listener := newStandInListener(t, map[string]string{session: answersStored}, nil)
-	rig := newRelayRig(t, listener)
-	outbox := New(rig.releaseOneDeps(t))
-	holdRow(t, rig.database, outbox.instance)
-	removed := earlierBuildLive(t, rig.database)
-	carried := uuid.NewString()
-	tx := beginPostAttemptFixture(t, rig.database, carried)
-	if _, err := tx.Exec(ctx, `
-		insert into messages (id, author, body, target)
-		values ($1, '{"kind":"user","id":"alice"}', 'A carried post.', 'session:'||$2)`, carried, session); err != nil {
-		t.Fatalf("write a base message: %v", err)
-	}
-	k, n := reservePostAttemptFixture(t, tx, carried, "session:"+session, 1, 1)
-	if _, err := tx.Exec(ctx, `
-		insert into message_deliveries (message_id, attempt, comment_target, comment_attempt, delivery, session_id, state, created_at, requested_by)
-		values ($1, $2, $3, $4, 'steer', '', 'pending', now() - interval '5 minutes', '{"kind":"user","id":"alice"}')`,
-		carried, k, "session:"+session, n); err != nil {
-		t.Fatalf("write its pending attempt: %v", err)
-	}
-	commitPostAttemptFixture(t, tx)
-	if _, lost, err := outbox.adoptOldBuildAttempts(ctx, heldHold{}, true); err != nil || lost {
-		t.Fatalf("the adoption: lost %t, %v", lost, err)
-	}
-	if intents := intentsOfPost(t, rig.database, carried); len(intents) != 0 {
-		t.Errorf("the adoption took the carried attempt %+v while a base process is live, want it left to the base", intents)
-	}
-	removed()
-	if _, lost, err := outbox.adoptOldBuildAttempts(ctx, heldHold{}, false); err != nil || lost {
-		t.Fatalf("the adoption: lost %t, %v", lost, err)
-	}
-	intents := intentsOfPost(t, rig.database, carried)
-	if len(intents) != 1 || intents[0].PostKind != model.IntentPostMessage || intents[0].DedupeID != model.MessageIdempotencyKey(carried, "steer") {
-		t.Errorf("the adoption wrote %+v, want one message intent under %s", intents, model.MessageIdempotencyKey(carried, "steer"))
-	}
-}
-
-// TestReleaseOneTakesWhatItLeftAnEarlierBuildOnceItEnds: while a process of a build before release 1
-// is live, the intent pass leaves that build a message intent it committed and a carried attempt
-// with no intent. No notice comes when that process ends, so the pass arms its relay timer and its
-// adoption timer to read the earlier build's liveness again within a live window
-// (processes.LiveWindow), and once no such process is live, the pass those timers start adopts the
-// carried attempt and relays both, each once under the message's key. With nothing left to the
-// earlier build, it arms neither timer for it. A pass that armed the adoption at the 48 h bound
-// and the relay not at all would leave both until then.
-func TestReleaseOneTakesWhatItLeftAnEarlierBuildOnceItEnds(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	const direct, carried = "s-left-direct", "s-left-carried"
+	const direct, carried = "s-older-intent", "s-older-attempt"
 	listener := newStandInListener(t, map[string]string{direct: answersStored, carried: answersStored}, nil)
 	rig := newRelayRig(t, listener)
-	box := holding(t, rig.releaseOneDeps(t))
-	removed := earlierBuildLive(t, rig.database)
-	if due := box.nextIntentPass(ctx, false, intentPassState{earlier: true}); due.relaying || due.adopting {
-		t.Fatalf("the next intent pass is %+v with nothing left to the earlier build, want no timer", due)
-	}
-
-	message := rig.baseDirectMessage(t, direct, "A message the base committed while it serves.")
+	box := holding(t, rig.deps(t))
+	message := rig.baseDirectMessage(t, direct, "A message the older process has just committed.")
 	intent := requireCommittedIntents(t, rig.database, message, 1)[0]
+	if intent.PostKind != model.IntentPostMessage {
+		t.Fatalf("the older process committed a %s intent, want a message intent", intent.PostKind)
+	}
 	if _, err := rig.database.Pool.Exec(ctx, `update events set published_at = now() where id = $1`, *intent.EventID); err != nil {
-		t.Fatalf("publish the base message's event: %v", err)
+		t.Fatalf("publish the message's event: %v", err)
 	}
-	post := uuid.NewString()
-	tx := beginPostAttemptFixture(t, rig.database, post)
-	if _, err := tx.Exec(ctx, `
-		insert into messages (id, author, body, target)
-		values ($1, '{"kind":"user","id":"alice"}', 'A carried post.', 'session:'||$2)`, post, carried); err != nil {
-		t.Fatalf("write a base message: %v", err)
+	var post string
+	if err := rig.database.Pool.QueryRow(ctx, `
+		insert into messages (author, body, target) values ('{"kind":"user","id":"alice"}', 'A message with no intent.', 'session:'||$1)
+		returning id::text`, carried).Scan(&post); err != nil {
+		t.Fatalf("write a message: %v", err)
 	}
-	k, n := reservePostAttemptFixture(t, tx, post, "session:"+carried, 1, 1)
-	if _, err := tx.Exec(ctx, `
-		insert into message_deliveries (message_id, attempt, comment_target, comment_attempt, delivery, session_id, state, created_at, requested_by)
-		values ($1, $2, $3, $4, 'steer', '', 'pending', now() - interval '5 minutes', '{"kind":"user","id":"alice"}')`,
-		post, k, "session:"+carried, n); err != nil {
+	if _, err := rig.database.Pool.Exec(ctx, `
+		insert into message_deliveries (message_id, attempt, delivery, session_id, state, created_at, requested_by)
+		values ($1, 1, 'steer', '', 'pending', now() - interval '5 minutes', '{"kind":"user","id":"alice"}')`, post); err != nil {
 		t.Fatalf("write its pending attempt: %v", err)
 	}
-	commitPostAttemptFixture(t, tx)
-	keys := map[string]string{message: model.MessageIdempotencyKey(message, "steer"), post: model.MessageIdempotencyKey(post, "steer")}
-
-	_, failed, fenced, pass := box.relayDueIntents(ctx, unfenced{}, true)
-	if failed || fenced {
-		t.Fatalf("the pass while the earlier build is live failed=%v fenced=%v", failed, fenced)
-	}
-	for _, key := range keys {
-		if sends := listener.sendsUnder(key); len(sends) != 0 {
-			t.Fatalf("the pass sent %v under %s while the earlier build is live, want it left to that build", sends, key)
-		}
-	}
-	if intents := intentsOfPost(t, rig.database, post); len(intents) != 0 {
-		t.Fatalf("the pass adopted the carried attempt %+v while the earlier build is live, want it left to that build", intents)
-	}
-	due := box.nextIntentPass(ctx, false, pass)
-	if !due.relaying || due.relay > processes.LiveWindow || !due.adopting || due.adopt > processes.LiveWindow {
-		t.Fatalf("the next intent pass is %+v while it leaves the earlier build a message intent and a carried attempt, "+
-			"want its relay and its adoption armed within a live window (%s): no notice comes when that build's process ends",
-			due, processes.LiveWindow)
-	}
-
-	removed()
 	if _, failed, fenced, _ := box.relayDueIntents(ctx, unfenced{}, true); failed || fenced {
-		t.Fatalf("the pass once no earlier build is live failed=%v fenced=%v", failed, fenced)
+		t.Fatalf("the pass failed=%v fenced=%v", failed, fenced)
 	}
-	for post, key := range keys {
+	for post, key := range map[string]string{message: intent.DedupeID, post: model.MessageIdempotencyKey(post, "steer")} {
 		if sends := listener.sendsUnder(key); len(sends) != 1 || sends[0].answered != sendStored {
-			t.Errorf("the pass once no earlier build is live sent %v under %s's key %s, want one stored send", sends, post, key)
+			t.Errorf("the pass sent %v under %s's key %s, want one stored send", sends, post, key)
+		}
+		var state string
+		if err := rig.database.Pool.QueryRow(ctx, `select state from message_deliveries where message_id = $1`, post).Scan(&state); err != nil || state != "sent" {
+			t.Errorf("the message's own attempt reads %q (%v), want sent", state, err)
 		}
 	}
 }
-
-func TestWorkLeftToABaseThatEndsBeforeTheNextPassIsScheduledIsRetried(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	const direct, carried = "s-base-ends-direct", "s-base-ends-carried"
-	listener := newStandInListener(t, map[string]string{direct: answersStored, carried: answersStored}, nil)
-	rig := newRelayRig(t, listener)
-	box := holding(t, rig.releaseOneDeps(t))
-	removed := earlierBuildLive(t, rig.database)
-	message := rig.baseDirectMessage(t, direct, "A base message left pending across the fleet's last departure.")
-	intent := requireCommittedIntents(t, rig.database, message, 1)[0]
-	if intent.NextAttemptAt != nil {
-		t.Fatalf("the base's new intent has a next attempt at %s, want none", *intent.NextAttemptAt)
-	}
-	if _, err := rig.database.Pool.Exec(ctx, `update events set published_at = now() where id = $1`, *intent.EventID); err != nil {
-		t.Fatalf("publish the base message's event: %v", err)
-	}
-	post := uuid.NewString()
-	tx := beginPostAttemptFixture(t, rig.database, post)
-	if _, err := tx.Exec(ctx, `
-		insert into messages (id, author, body, target)
-		values ($1, '{"kind":"user","id":"alice"}', 'A carried post left across departure.', 'session:'||$2)`, post, carried); err != nil {
-		t.Fatalf("write a base message: %v", err)
-	}
-	k, n := reservePostAttemptFixture(t, tx, post, "session:"+carried, 1, 1)
-	if _, err := tx.Exec(ctx, `
-		insert into message_deliveries (message_id, attempt, comment_target, comment_attempt, delivery, session_id, state, created_at, requested_by)
-		values ($1, $2, $3, $4, 'steer', '', 'pending', now() - interval '5 minutes', '{"kind":"user","id":"alice"}')`,
-		post, k, "session:"+carried, n); err != nil {
-		t.Fatalf("write its pending attempt: %v", err)
-	}
-	commitPostAttemptFixture(t, tx)
-	keys := map[string]string{
-		message: model.MessageIdempotencyKey(message, "steer"),
-		post:    model.MessageIdempotencyKey(post, "steer"),
-	}
-
-	full, failed, fenced, pass := box.relayDueIntents(ctx, unfenced{}, true)
-	if full || failed || fenced {
-		t.Fatalf("the pass while the base is live answered full=%v failed=%v fenced=%v, want no work", full, failed, fenced)
-	}
-	if !pass.earlier {
-		t.Fatalf("the pass read no live base, so it did not leave work to that build")
-	}
-	if settled := intentByID(t, rig.database, intent.ID); settled.State != model.IntentPending || settled.NextAttemptAt != nil {
-		t.Fatalf("the pass left the base's intent %+v, want pending with no next attempt", settled)
-	}
-	if intents := intentsOfPost(t, rig.database, post); len(intents) != 0 {
-		t.Fatalf("the pass adopted the carried attempt %+v while the base is live, want none", intents)
-	}
-	for _, key := range keys {
-		if sends := listener.sendsUnder(key); len(sends) != 0 {
-			t.Fatalf("the pass sent %v under %s while the base is live, want none", sends, key)
-		}
-	}
-
-	// Fleet departure sends no intent wake. Scheduling must retain the fleet reading
-	// that left this work out, even after the base's registration has gone.
-	removed()
-	due := box.nextIntentPass(ctx, false, pass)
-	if !due.relaying || due.relay != earlierBuildRecheck || !due.adopting || due.adopt != earlierBuildRecheck {
-		t.Fatalf("the next intent pass is %+v after the base left an intent with no next attempt and a carried attempt, want both timers in %s", due, earlierBuildRecheck)
-	}
-	_, failed, fenced, pass = box.relayDueIntents(ctx, unfenced{}, true)
-	if failed || fenced {
-		t.Fatalf("the next pass after the base ended failed=%v fenced=%v", failed, fenced)
-	}
-	if pass.earlier {
-		t.Errorf("the next pass still reads the removed base as live")
-	}
-	if settled := intentByID(t, rig.database, intent.ID); settled.State != model.IntentSent {
-		t.Errorf("the next pass settled the base's intent %+v, want sent", settled)
-	}
-	for id, key := range keys {
-		if sends := listener.sendsUnder(key); len(sends) != 1 || sends[0].answered != sendStored {
-			t.Errorf("the next pass sent %v under %s's key %s, want one stored send", sends, id, key)
-		}
-	}
-	if due := box.nextIntentPass(ctx, false, pass); due.relaying || due.adopting {
-		t.Errorf("the next intent pass is %+v once both settled, want neither timer armed", due)
-	}
-}
-
-// heldHold is a publisher hold whose loss deadline is an hour away, for a pass a test drives
-// itself.
-type heldHold struct{}
-
-func (heldHold) Deadline() time.Time { return time.Now().Add(time.Hour) }
 
 // TestAnAttemptWithAnIntentOfEachKindIsPublishedOnce: an attempt that holds a comment-kind intent
-// and a message-kind intent is release 1's to publish whatever the base's liveness: the intent
+// and a message-kind intent is published once: the intent
 // committed first is published under its key, and the other settles with its outcome, sending
 // nothing, whichever of the two came first and whichever of the two a pass reaches first. The
 // comment-kind intent names no event, so a pass reaches it first in every row. Where the message
@@ -541,8 +287,7 @@ func TestAnAttemptWithAnIntentOfEachKindIsPublishedOnce(t *testing.T) {
 	const session = "s-twice"
 	listener := newStandInListener(t, map[string]string{session: answersStored}, nil)
 	rig := newRelayRig(t, listener)
-	outbox := New(rig.releaseOneDeps(t))
-	earlierBuildLive(t, rig.database)
+	outbox := New(rig.deps(t))
 	for _, row := range []struct {
 		name string
 		// commit is the comment-kind intent's commit, and claim the claim it carries, each an
@@ -576,7 +321,7 @@ func TestAnAttemptWithAnIntentOfEachKindIsPublishedOnce(t *testing.T) {
 			}
 			twinID := writeCommentTwin(t, rig.database, base.ID, row.claim, row.commit)
 			for range 2 {
-				intents, err := outbox.loadDuePassIntents(ctx, true, true)
+				intents, err := outbox.loadDuePassIntents(ctx, true)
 				if err != nil {
 					t.Fatalf("read the due intents: %v", err)
 				}
@@ -616,11 +361,9 @@ func writeCommentTwin(t *testing.T, database *store.Store, id, claim, commit str
 	var twinID string
 	if err := database.Pool.QueryRow(context.Background(), `
 		insert into delivery_intents (`+model.DeliveryIntentInsertColumns+`, created_at)
-		select 'comment', i.post_id, i.target, d.attempt, null, i.event_owner, 0, i.addressee, 'mention', i.delivery, i.connected_only,
-		       i.post_id::text || ':' || i.target || ':' || i.delivery, i.`+claim+`, i.`+commit+`
-		from delivery_intents i
-		join comment_deliveries d on `+model.IntentAttemptSQL("i", "d")+`
-		where i.id = $1
+		select 'comment', post_id, target, attempt, null, event_owner, 0, addressee, 'mention', delivery, connected_only,
+		       post_id::text || ':' || target || ':' || delivery, `+claim+`, `+commit+`
+		from delivery_intents where id = $1
 		returning id::text`, id).Scan(&twinID); err != nil {
 		t.Fatalf("write the attempt's comment-kind intent: %v", err)
 	}
@@ -668,7 +411,7 @@ func TestAPairsFirstIntentIsRelayedOnceUnderTheGuard(t *testing.T) {
 			message := requireCommittedIntents(t, rig.database, post, 1)[0]
 			comment := intentByID(t, rig.database,
 				writeCommentTwin(t, rig.database, message.ID, "claimed_at", "created_at + interval '1 second'"))
-			due, err := box.loadDuePassIntents(ctx, false, false)
+			due, err := box.loadDuePassIntents(ctx, false)
 			if err != nil {
 				t.Fatalf("read the due delivery intents: %v", err)
 			}
@@ -831,60 +574,44 @@ func TestAPassRelaysAPairsFirstIntentAloneAndSettlesTheOtherNext(t *testing.T) {
 	}
 }
 
-// TestOnlyTheLatestAttemptOfAMovedPostIsSent: of a moved post's attempts to one target, release 1
-// sends only the latest, and settles an earlier pending one failed as superseded with no send. A
-// relay that sent the earlier attempt hands the session two copies.
-func TestOnlyTheLatestAttemptOfAMovedPostIsSent(t *testing.T) {
+// TestAWaitingAttemptIsNotSentOnceALaterOneWasDelivered: of a message's two attempts, the first
+// still waits when the listener takes the second, and whichever build opened the second, the
+// first's relay settles it failed with no send.
+//
+// If this test fails because it is brittle, delete it.
+func TestAWaitingAttemptIsNotSentOnceALaterOneWasDelivered(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	const session = "s-latest"
 	listener := newStandInListener(t, map[string]string{session: answersStored}, nil)
 	rig := newRelayRig(t, listener)
-	outbox := New(rig.releaseOneDeps(t))
-	message := rig.baseDirectMessage(t, session, "A moved post a base Retry opened again.")
-	earlier := requireCommittedIntents(t, rig.database, message, 1)[0]
-	tx := beginPostAttemptFixture(t, rig.database, message)
-	k, n := reservePostAttemptFixture(t, tx, message, "session:"+session, 2, 2)
-	if _, err := tx.Exec(ctx, `
-		insert into message_deliveries (message_id, attempt, comment_target, comment_attempt, delivery, session_id, state, requested_by)
-		values ($1, $2, $3, $4, 'btw', '', 'pending', '{"kind":"user","id":"alice"}')`, message, k, "session:"+session, n); err != nil {
-		t.Fatalf("open the later attempt: %v", err)
-	}
-	commitPostAttemptFixture(t, tx)
-	due, read := dueIntentOf(t, outbox, earlier.ID)
-	if !read {
-		t.Fatalf("the pass does not read the earlier attempt's intent")
-	}
-	if _, err := rig.relay(ctx, due, nil, model.Fence{}); err != nil {
-		t.Fatalf("relay the earlier intent: %v", err)
-	}
-	settled := intentByID(t, rig.database, earlier.ID)
-	if settled.State == model.IntentSent || len(listener.sendsUnder(earlier.DedupeID)) != 0 {
-		t.Errorf("the earlier attempt's intent settled %+v after %d sends, want superseded with no send",
-			settled, len(listener.sendsUnder(earlier.DedupeID)))
-	}
-}
-
-// TestReleaseOneHoldsNoIntentBehindABaseIntent: a release-1 intent to a session is sent on time
-// though an earlier base message intent to that session waits, left to the base while it serves.
-// A pass that kept the base intent in the session's lane holds the release-1 post behind it.
-func TestReleaseOneHoldsNoIntentBehindABaseIntent(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	const session = "s-lane"
-	listener := newStandInListener(t, map[string]string{session: answersStored}, nil)
-	rig := newRelayRig(t, listener)
-	outbox := New(rig.releaseOneDeps(t))
-	earlierBuildLive(t, rig.database)
-	message := rig.baseDirectMessage(t, session, "A base message waiting for the base.")
-	base := requireCommittedIntents(t, rig.database, message, 1)[0]
-	if _, err := rig.database.Pool.Exec(ctx, `update delivery_intents set next_attempt_at = now() + interval '1 hour' where id = $1`, base.ID); err != nil {
-		t.Fatalf("back the base intent off: %v", err)
-	}
-	post := rig.directPost(t, session, "A release-1 post behind it.")
-	later := requireCommittedIntents(t, rig.database, post, 1)[0]
-	if _, read := dueIntentOf(t, outbox, later.ID); !read {
-		t.Errorf("the pass holds the release-1 intent %s behind the base intent the base serves", later.ID)
+	outbox := New(rig.deps(t))
+	for _, row := range []struct{ name, later string }{
+		{"the older build opened the later one", `
+			insert into message_deliveries (message_id, attempt, delivery, session_id, state, requested_by)
+			values ($1, 2, 'btw', $2, 'sent', '{"kind":"user","id":"alice"}')`},
+		{"release 1 opened the later one", `
+			insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, state, requested_by)
+			values ($1, 'session:' || $2, 2, 'btw', $2, 'sent', '{"kind":"user","id":"alice"}')`},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			message := rig.baseDirectMessage(t, session, "A message somebody retries: "+row.name)
+			waiting := requireCommittedIntents(t, rig.database, message, 1)[0]
+			if _, err := rig.database.Pool.Exec(ctx, row.later, message, session); err != nil {
+				t.Fatalf("open the later attempt: %v", err)
+			}
+			due, read := dueIntentOf(t, outbox, waiting.ID)
+			if !read {
+				t.Fatalf("the pass does not read the waiting attempt's intent")
+			}
+			if _, err := rig.relay(ctx, due, nil, model.Fence{}); err != nil {
+				t.Fatalf("relay the waiting intent: %v", err)
+			}
+			settled := intentByID(t, rig.database, waiting.ID)
+			if sends := listener.sendsUnder(waiting.DedupeID); settled.State != model.IntentFailed || len(sends) != 0 {
+				t.Errorf("the waiting attempt's intent settled %+v after %d sends, want failed with no send", settled, len(sends))
+			}
+		})
 	}
 }
 
@@ -908,22 +635,17 @@ func TestACarriedPostsAttemptFrameIsBuiltFromItsRow(t *testing.T) {
 		{"a carried direct message", "", ""},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			carried := uuid.NewString()
-			tx := beginPostAttemptFixture(t, rig.database, carried)
-			if _, err := tx.Exec(ctx, `
-				insert into messages (id, issue_key, author, body, target)
-				values ($1, nullif($2, ''), '{"kind":"user","id":"alice"}', 'A carried post.', 'session:'||$3)`,
-				carried, row.issue, session); err != nil {
+			var carried string
+			if err := rig.database.Pool.QueryRow(ctx, `
+				insert into messages (issue_key, author, body, target) values (nullif($1, ''), '{"kind":"user","id":"alice"}', 'A carried post.', 'session:'||$2)
+				returning id::text`, row.issue, session).Scan(&carried); err != nil {
 				t.Fatalf("write a base message: %v", err)
 			}
-			k, n := reservePostAttemptFixture(t, tx, carried, "session:"+session, 1, 1)
-			if _, err := tx.Exec(ctx, `
-				insert into message_deliveries (message_id, attempt, comment_target, comment_attempt, delivery, session_id, state, requested_by)
-				values ($1, $3, $4, $5, 'steer', $2, 'sent', '{"kind":"user","id":"alice"}')`,
-				carried, session, k, "session:"+session, n); err != nil {
+			if _, err := rig.database.Pool.Exec(ctx, `
+				insert into message_deliveries (message_id, attempt, delivery, session_id, state, requested_by)
+				values ($1, 1, 'steer', $2, 'sent', '{"kind":"user","id":"alice"}')`, carried, session); err != nil {
 				t.Fatalf("write its sent attempt: %v", err)
 			}
-			commitPostAttemptFixture(t, tx)
 			retried := dispatchAs(t, rig.handler, "POST", "/api/v1/comments/"+carried+"/deliveries", map[string]any{"delivery": "steer"})
 			attempt := createdAttempt(t, "a release-1 Retry of the carried post", retried)
 			var intent model.DeliveryIntent

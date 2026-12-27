@@ -10,7 +10,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 // TestAThreadsRecipientIsTheMentionItsFirstPostWasWrittenWith: a first post written to a session
@@ -40,7 +39,7 @@ func TestAThreadsRecipientIsTheMentionItsFirstPostWasWrittenWith(t *testing.T) {
 		if target == nil {
 			return id
 		}
-		if _, err := storetest.ExecAttempts(ctx, rig.database.Pool, `
+		if _, err := rig.database.Pool.Exec(ctx, `
 			insert into message_deliveries (message_id, attempt, delivery, session_id, state, envelope_id, requested_by)
 			values ($1, 1, 'steer', $2, 'sent', 'envelope-base', '{"kind":"user","id":"alice"}')`, id, directSession); err != nil {
 			t.Fatalf("write the attempt of the base's message: %v", err)
@@ -187,10 +186,10 @@ func TestAThreadsRecipientIsTheMentionItsFirstPostWasWrittenWith(t *testing.T) {
 				t.Fatalf("a Retry through the message route: status=%d body=%s, want 201", retried.Code, retried.Body.String())
 			}
 			attempt := decodeBody[model.MessageDelivery](t, retried)
-			var target string
+			var mode string
 			if err := rig.database.Pool.QueryRow(ctx, `
-				select target from comment_deliveries where comment_id = $1 and post_attempt = $2`, post, attempt.Attempt).Scan(&target); err != nil || target != want {
-				t.Errorf("the Retry's attempt goes to %q (%v), want %s", target, err, want)
+				select delivery from comment_deliveries where comment_id = $1 and target = $2 and attempt = $3`, post, want, attempt.Attempt).Scan(&mode); err != nil || mode != "btw" {
+				t.Errorf("the Retry's attempt at %s has mode %q (%v), want btw", want, mode, err)
 			}
 		})
 	}
@@ -272,7 +271,7 @@ func TestAMessageRoutesRetryOfARolePostGoesToTheRolesHolder(t *testing.T) {
 	awaitIntentsSettled(t, rig.database, post)
 	var target, session string
 	if err := rig.database.Pool.QueryRow(context.Background(), `
-		select target, coalesce(session_id, '') from comment_deliveries where comment_id = $1 and post_attempt = $2`,
+		select target, coalesce(session_id, '') from comment_deliveries where comment_id = $1 and attempt = $2`,
 		post, decodeBody[model.MessageDelivery](t, retried).Attempt).Scan(&target, &session); err != nil {
 		t.Fatalf("read the Retry's attempt: %v", err)
 	}

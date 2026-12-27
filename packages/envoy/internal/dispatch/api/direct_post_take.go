@@ -16,7 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // commentTakeInput is the body of PUT /comments/{id}/deliveries/{attempt}/state: the state
@@ -42,8 +41,11 @@ type acceptReceipt struct {
 }
 
 type commentTake struct {
-	actor     model.Actor
-	comment   model.Comment
+	actor   model.Actor
+	comment model.Comment
+	// target is the mention whose attempt a message route names, nil at the comment route, whose
+	// attempt is the caller's own.
+	target    *string
 	number    int
 	storedAt  time.Time
 	elapsedMs float64
@@ -132,8 +134,19 @@ func (s *server) takeCommentDeliveryOf(w http.ResponseWriter, r *http.Request, i
 			"this post to a role has reached no session yet, so no session takes it as its turn")
 		return
 	}
+	var target *string
+	if onMessageRoute(ctx) {
+		if target, err = s.messageMention(ctx, comment.ID); err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+		if target == nil {
+			missing()
+			return
+		}
+	}
 	s.takeCommentDeliveryLocked(w, r, commentTake{
-		actor: actor, comment: comment, number: number, storedAt: storedAt, elapsedMs: elapsedMs, missing: missing,
+		actor: actor, comment: comment, target: target, number: number, storedAt: storedAt, elapsedMs: elapsedMs, missing: missing,
 	}, acceptReceipt{token: input.FirstHandling})
 }
 
@@ -152,25 +165,7 @@ func (s *server) takeCommentDeliveryLocked(w http.ResponseWriter, r *http.Reques
 	defer tx.Rollback(ctx)
 	// A Stop records its withdrawal under this lock too (recordWithdrawals takes the owner's lock and
 	// the post's row), so the attempt read below holds a withdrawal that committed before the take.
-	if _, err := s.lockOwnerOfComment(ctx, tx, comment.ID, updatesAttempts); err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	_, messageRoute := messageRouteOf(r)
-	var target string
-	if messageRoute {
-		target, number, err = store.CommentAttempt(ctx, tx, comment.ID, take.number)
-	} else {
-		err = tx.QueryRow(ctx, `
-			select min(target) from comment_deliveries
-			where comment_id = $1 and attempt = $2 having count(*) = 1
-		`, comment.ID, number).Scan(&target)
-	}
-	if errors.Is(err, pgx.ErrNoRows) {
-		missing()
-		return
-	}
-	if err != nil {
+	if _, err := s.lockOwnerOfComment(ctx, tx, comment.ID); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
@@ -188,9 +183,11 @@ func (s *server) takeCommentDeliveryLocked(w http.ResponseWriter, r *http.Reques
 		       `+acceptCommentByAuthor+`,
 		       `+acceptFresh+`
 		from comment_deliveries d
-		where comment_id = $1 and attempt = $2 and target = $4
+		where comment_id = $1 and attempt = $2 and ($4::text is null or target = $4)
+		order by target = 'session:' || $3::text desc, target
+		limit 1
 		for update
-	`, comment.ID, number, actor.ID, target),
+	`, comment.ID, number, actor.ID, take.target),
 		&direct, &byPerson, &byAgent, &latest, &taken, &requester, &byAuthor, &fresh)
 	if errors.Is(err, pgx.ErrNoRows) {
 		missing()
@@ -208,6 +205,7 @@ func (s *server) takeCommentDeliveryLocked(w http.ResponseWriter, r *http.Reques
 	}
 	// A repeat of the take is answered the attempt and writes nothing, but at the message accept of
 	// /api/v1, which refuses it 409 ACCEPT_ALREADY_ACCEPTED, as it did.
+	_, messageRoute := messageRouteOf(r)
 	repeatRefused := messageRoute && requestAPIVersion(r) == apiV1
 	if !repeatRefused && attempt.AcceptedAt != nil && deref(attempt.AcceptedAs) == acceptedAsUserTurn && attemptIsFor(session, actor.ID) {
 		if err := tx.Commit(ctx); err != nil {
@@ -235,28 +233,28 @@ func (s *server) takeCommentDeliveryLocked(w http.ResponseWriter, r *http.Reques
 		return
 	case attempt.Delivery != "aside" && attempt.Delivery != "steer":
 		writeError(w, r, apicode.AcceptNotAsideOrSteer,
-			fmt.Sprintf("attempt %d is a %s, and only a Send or an Aside is taken as the session's turn", take.number, attempt.Delivery))
+			fmt.Sprintf("attempt %d is a %s, and only a Send or an Aside is taken as the session's turn", number, attempt.Delivery))
 		return
 	case taken != nil:
-		writeError(w, r, apicode.AcceptAlreadyAccepted, "this post was already accepted")
+		writeError(w, r, apicode.AcceptAlreadyAccepted, fmt.Sprintf("attempt %d of this post was already accepted", *taken))
 		return
 	case !latest:
-		writeError(w, r, apicode.AcceptSuperseded, fmt.Sprintf("attempt %d is not this post's latest attempt", take.number))
+		writeError(w, r, apicode.AcceptSuperseded, fmt.Sprintf("attempt %d is not this post's latest attempt", number))
 		return
 	case requester == nil || *requester != "user":
-		writeError(w, r, apicode.AcceptNotRequestedByPerson, fmt.Sprintf("no person requested attempt %d", take.number))
+		writeError(w, r, apicode.AcceptNotRequestedByPerson, fmt.Sprintf("no person requested attempt %d", number))
 		return
 	case !byAuthor:
 		writeError(w, r, apicode.AcceptNotRequestedByAuthor,
-			fmt.Sprintf("attempt %d was requested by someone other than the person who wrote the post", take.number))
+			fmt.Sprintf("attempt %d was requested by someone other than the person who wrote the post", number))
 		return
 	case attempt.State != model.DeliveryStatePending && !model.DeliveryTaken(attempt.State):
 		writeError(w, r, apicode.AcceptFailed,
-			fmt.Sprintf("attempt %d failed, and only a pending, sent or queued attempt is taken as the session's turn", take.number))
+			fmt.Sprintf("attempt %d failed, and only a pending, sent or queued attempt is taken as the session's turn", number))
 		return
 	}
 	stale := func() {
-		writeError(w, r, apicode.AcceptStale, fmt.Sprintf("attempt %d was requested more than a minute ago", take.number))
+		writeError(w, r, apicode.AcceptStale, fmt.Sprintf("attempt %d was requested more than a minute ago", number))
 	}
 	if !fresh {
 		if attempt.ConnectedOnly || isSessionSwitchComment(comment, attempt.Delivery) {
@@ -275,7 +273,7 @@ func (s *server) takeCommentDeliveryLocked(w http.ResponseWriter, r *http.Reques
 				return
 			}
 			proofCtx, cancel := context.WithTimeout(ctx, 750*time.Millisecond)
-			at, eventID, err := reader.DirectSendReceivedAt(proofCtx, actor.ID, comment.ID, take.number, claim.key, receipt.token)
+			at, eventID, err := reader.DirectSendReceivedAt(proofCtx, actor.ID, comment.ID, number, claim.key, receipt.token)
 			cancel()
 			if err != nil || at.IsZero() || eventID == "" {
 				stale()
@@ -293,11 +291,11 @@ func (s *server) takeCommentDeliveryLocked(w http.ResponseWriter, r *http.Reques
 	// read, and before the first write.
 	if attempt.WithdrawnAt != nil {
 		writeError(w, r, apicode.AcceptWithdrawn,
-			fmt.Sprintf("a Stop of this session withdrew attempt %d, so the session dropped the post and does not take it", take.number))
+			fmt.Sprintf("a Stop of this session withdrew attempt %d, so the session dropped the post and does not take it", number))
 		return
 	}
 	// The release before takes a moved post on its message, under the message's lock and not this
-	// comment's, and the mirror carries that take here, so it can commit after the check above read
+	// comment's, and the bridge carries that take here, so it can commit after the check above read
 	// the attempts: the key of comment_acceptances refuses this take then.
 	acceptance, err := tx.Exec(ctx, `insert into comment_acceptances (comment_id) values ($1) on conflict (comment_id) do nothing`, comment.ID)
 	if err != nil {
@@ -317,7 +315,7 @@ func (s *server) takeCommentDeliveryLocked(w http.ResponseWriter, r *http.Reques
 		where comment_id = $1 and target = $2 and attempt = $3
 		  and ($6::timestamptz is null or $6::timestamptz between clock_timestamp() - interval '1 minute' and clock_timestamp())
 		returning `+inboxsql.CommentDeliveryColumns,
-		comment.ID, attempt.Target, attempt.Attempt, acceptedAsUserTurn, actor.ID, receivedAt,
+		comment.ID, attempt.Target, number, acceptedAsUserTurn, actor.ID, receivedAt,
 	))
 	if !fresh && errors.Is(err, pgx.ErrNoRows) {
 		stale()
@@ -328,7 +326,7 @@ func (s *server) takeCommentDeliveryLocked(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	appended, err := s.appendEvent(ctx, tx, commentOwner(comment).event("comment.accepted", actor, model.CommentAcceptedEventPayload{
-		CommentID: comment.ID, Attempt: attempt.Attempt, SessionID: actor.ID, AcceptedAs: acceptedAsUserTurn,
+		CommentID: comment.ID, Attempt: number, SessionID: actor.ID, AcceptedAs: acceptedAsUserTurn,
 		Target: attempt.Target, DirectSessionID: deref(comment.DirectSessionID),
 	}))
 	if err != nil {

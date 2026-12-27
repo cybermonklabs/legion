@@ -356,10 +356,8 @@ func searchSnippetLaterals(texts string, seen int) string {
 %[4]s  -- The block of r.covers that matched, if the row carries a window. Each covered block's own
   -- text comes from the table its indexer writes it to: a document's per version and an ask's per
   -- revision, the latest being the current text. A comment block's is the text
-  -- comment_block_texts records at the block's own changed_revision, which the comment route
-  -- records with its write: the block of a moved post that a carried write changed has none there
-  -- until the mirror's texts arm records it, a tick later, and its latest recorded text is then
-  -- the one before that write.
+  -- comment_block_texts records at the block's own changed_revision, which each index of the
+  -- comment records with the block.
   left join lateral (
     select covered.block_id
       from unnest(r.covers) with ordinality as covered(block_id, ord)

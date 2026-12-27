@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"maps"
 	"net/http"
 	"slices"
 	"strconv"
@@ -625,11 +624,6 @@ func (s *server) hydrateCommentDeliveriesAndReplies(
 	for index := range hydrated {
 		hydrated[index].Mentions = held[index]
 	}
-	if onMessageRoute(ctx) {
-		if err := markCarriedReplies(ctx, q, hydrated); err != nil {
-			return nil, err
-		}
-	}
 	return hydrated, nil
 }
 
@@ -714,43 +708,7 @@ func hydrateCommentSides(ctx context.Context, q queryer, scopeFor *model.Actor, 
 		}
 		scopes[comment.ID] = side.scopes
 	}
-	if onMessageRoute(ctx) {
-		if err := markCarriedReplies(ctx, q, comments); err != nil {
-			return nil, err
-		}
-	}
 	return scopes, nil
-}
-
-// markCarriedReplies sets CarriedReply on the replies of comments whose one mention an edit gave,
-// and reads nothing where there is none. A post with a comment.created event of its own is no carried
-// one, as mirror_comment_mentions_to_message reads it.
-func markCarriedReplies(ctx context.Context, q queryer, comments []model.Comment) error {
-	edited := map[string]*model.Comment{}
-	for index := range comments {
-		comment := &comments[index]
-		if comment.ReplyTo != nil && len(comment.Mentions) == 1 && comment.Mentions[0].AddedAt != nil {
-			edited[comment.ID] = comment
-		}
-	}
-	if len(edited) == 0 {
-		return nil
-	}
-	rows, err := q.Query(ctx, `
-		select c.id::text from comments c
-		where c.id = any($1::uuid[]) and c.moved and not exists (
-			select 1 from events e where e.payload->>'id' = c.id::text and e.type = 'comment.created')`, slices.Collect(maps.Keys(edited)))
-	if err != nil {
-		return err
-	}
-	carried, err := pgx.CollectRows(rows, pgx.RowTo[string])
-	if err != nil {
-		return err
-	}
-	for _, id := range carried {
-		edited[id].CarriedReply = true
-	}
-	return nil
 }
 
 func (s *server) hydrateWrittenComment(ctx context.Context, tx pgx.Tx, who model.Actor, comment model.Comment) (model.Comment, error) {
@@ -816,7 +774,7 @@ type commentScopes struct {
 
 const commentScopeRowColumns = `ids.id::text, null::text, null::integer, null::text, null::text, null::text, null::boolean, ` +
 	`null::text, null::text, null::text, null::text, null::timestamptz, null::jsonb, null::timestamptz, null::text, ` +
-	`null::timestamptz, null::text, null::boolean, null::text, null::integer`
+	`null::timestamptz, null::text, null::boolean, null::text`
 
 var scopedCommentSideTablesQuery = `
 	select ` + inboxsql.CommentDeliveryColumns + `, false as mention, null::text as body_scope, null::text as block_scope, null::boolean as reader_bound
@@ -924,7 +882,7 @@ func addCommentSideRow(row pgx.Row, kindColumn, fields int, sides map[string]com
 		var commentID string
 		var mention model.Mention
 		if err := row.Scan(&commentID, &mention.Target, nil, &mention.Delivery, &mention.SessionID,
-			nil, nil, nil, nil, nil, nil, &mention.AddedAt, nil, nil, nil, nil, nil, nil, nil, nil, nil); err != nil {
+			nil, nil, nil, nil, nil, nil, &mention.AddedAt, nil, nil, nil, nil, nil, nil, nil, nil); err != nil {
 			return err
 		}
 		side := sides[commentID]

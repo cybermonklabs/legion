@@ -242,8 +242,8 @@ type ObjectPass struct {
 // after one did, on a tick whose events leave the store a row with no node or a node with no row
 // (EventsOweObjectPass), on each process's first tick, and once a process has finished no pass for
 // docs' objectPassInterval. That build creates an issue, a document and an ask with no node, and a
-// conversation's file with no event either, and the copy and the mirror write the comment of each
-// of its messages with no node, so the pass reads rows, not events: it writes, through
+// conversation's file with no event either, and the bridge makes the comment of each of its messages
+// with no node, so the pass reads rows, not events: it writes, through
 // writeObjectBatch alone, the node of every row its marker does not mark, as the backfill does, and
 // the node of every comment naming none, as the comment backfill does.
 //

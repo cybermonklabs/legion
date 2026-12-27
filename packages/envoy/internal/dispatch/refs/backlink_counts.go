@@ -534,7 +534,7 @@ func liveNode(kindExpr, address, visible string) string {
 }
 
 // directPost is true of the comment whose uuid the SQL id names where it is of no issue and no
-// document: a direct post, or a message the copy or the mirror carried to one. No arm counts an
+// document: a direct post, one the bridge made of a message among them. No arm counts an
 // edge whose source is one or one of its blocks, for any reader: the count is the same for every
 // reader, and a reader the post's sight rule refuses (loadCommentNodes) would learn from it that
 // the post names the node. A comment no row holds is none. It is a scalar subquery, as

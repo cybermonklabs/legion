@@ -159,7 +159,7 @@ var carryMessagesStatements = []struct{ what, sql string }{
 		                      broadcast_id, broadcast_position, replies_to_block, edited_at, deleted_at, deleted_by,
 		                      replies_to_quote, replies_to_occurrence, moved, send_key_form)
 		select m.id, m.issue_key, m.author, m.body, m.created_at, m.in_reply_to, nullif(h.head, m.id),
-		       mirror_message_owner(coalesce(h.head, m.id)), mirror_message_carried_role(coalesce(h.head, m.id)),
+		       message_thread_session(coalesce(h.head, m.id)), message_thread_role(coalesce(h.head, m.id)),
 		       m.broadcast_id, m.broadcast_position, regexp_replace(m.replies_to_block, '^message/', 'comment/'),
 		       m.edited_at, m.deleted_at, m.deleted_by, m.replies_to_quote, m.replies_to_occurrence, true, 'message'
 		from messages m left join heads h on h.id = m.id`},
@@ -190,7 +190,7 @@ func carryMessages(t testing.TB, tx pgx.Tx) {
 	t.Helper()
 	ctx := context.Background()
 	if _, err := tx.Exec(ctx, `select set_config('dispatch.mirroring', 'on', true)`); err != nil {
-		t.Fatalf("set the mirror's guard: %v", err)
+		t.Fatalf("set the bridge's guard: %v", err)
 	}
 	for _, statement := range carryMessagesStatements {
 		if _, err := tx.Exec(ctx, statement.sql); err != nil {

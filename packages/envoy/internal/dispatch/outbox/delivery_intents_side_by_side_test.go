@@ -251,7 +251,7 @@ func TestATakeThatLandsWhileARelayWaitsForItsTurnOutlivesTheStop(t *testing.T) {
 				t.Fatalf("the second post's attempt names %s before any relay runs, want no session: "+
 					"the row waits for its relay's prepare to name one", *pinned)
 			}
-			deps := rig.releaseOneDeps(t)
+			deps := rig.deps(t)
 			relay := deps.Intents
 			secondReturned := make(chan error, 1)
 			deps.Intents = func(ctx context.Context, intent model.DeliveryIntent, turn *model.SendTurn, fence model.Fence) (model.IntentOutcome, error) {

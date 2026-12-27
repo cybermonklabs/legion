@@ -314,7 +314,7 @@ func storedOwners(authors string) string {
 // earliest time a row or an event names it. They are every write R14 records a session from: a
 // comment a session wrote (graphstore.AuthorOf), as its row names it (commentWriters); every
 // session an attempt reached - a comment mention's and a direct post's alike, a moved post's among
-// them, whose attempts the mirror carries to its comment's - whether the outbox's record states it
+// them, whose message's attempts are its comment's - whether the outbox's record states it
 // (outbox.deliveredGraph) or the attempt's own settle does (graphstore.QueueReached), and a
 // fallback copy the outbox published to a session's own topic
 // (outbox.fallbackDelivered); an ask a session opened, every session that follows an ask now, and
