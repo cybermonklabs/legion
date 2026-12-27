@@ -1251,7 +1251,12 @@ _MULTIPROCESS_PHASES = [
             _MULTIPROCESS_RELEASE,
         ],
     )
-    for index, phase in enumerate(["page-a", "page-b", "roll-a", "roll-b"])
+    for index, phase in enumerate([
+        "page-a",
+        "page-b",
+        "roll-a",
+        "roll-b",
+    ])
 ]
 
 # If this test fails because it is brittle, delete it.
