@@ -339,8 +339,8 @@ func TestReadJUnitPositionsNeedsEveryPosition(t *testing.T) {
 		{"one position holds a suppressed case", map[string]string{"shard_1_of_2": junitOneCase, "shard_2_of_2": `<testsuite><testcase name="DISABLED_test_not_run" status="notrun" result="suppressed"/></testsuite>`}, "", "SKIPPED"},
 		{"one position repeats status", map[string]string{"shard_1_of_2": junitOneCase, "shard_2_of_2": `<testsuite><testcase name="disabled" status="notrun" status="run"/></testsuite>`}, "//pkg:a_test.shard_2_of_2", ""},
 		{"one position repeats result", map[string]string{"shard_1_of_2": junitOneCase, "shard_2_of_2": `<testsuite><testcase name="disabled" result="suppressed" result="completed"/></testsuite>`}, "//pkg:a_test.shard_2_of_2", ""},
-		{"one position has a qualified status", map[string]string{"shard_1_of_2": junitOneCase, "shard_2_of_2": `<testsuite><testcase name="disabled" status="notrun" xmlns:x="urn:fixture" x:status="run"/></testsuite>`}, "", "SKIPPED"},
-		{"one position has a qualified result", map[string]string{"shard_1_of_2": junitOneCase, "shard_2_of_2": `<testsuite><testcase name="disabled" result="suppressed" xmlns:x="urn:fixture" x:result="completed"/></testsuite>`}, "", "SKIPPED"},
+		{"one position has a same-namespace status alias", map[string]string{"shard_1_of_2": junitOneCase, "shard_2_of_2": `<testsuite xmlns="urn:fixture"><testcase name="disabled" status="notrun" xmlns:x="urn:fixture" x:status="run"/></testsuite>`}, "", "SKIPPED"},
+		{"one position has a same-namespace result alias", map[string]string{"shard_1_of_2": junitOneCase, "shard_2_of_2": `<testsuite xmlns="urn:fixture"><testcase name="disabled" result="suppressed" xmlns:x="urn:fixture" x:result="completed"/></testsuite>`}, "", "SKIPPED"},
 		{"one position puts a case outside a suite", map[string]string{"shard_1_of_2": junitOneCase, "shard_2_of_2": `<testsuites><testcase name="orphan"/></testsuites>`}, "//pkg:a_test.shard_2_of_2", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -784,7 +784,6 @@ func TestReadJUnitSuppressionAttributeSpellings(t *testing.T) {
 		{"qualified completion then unqualified suppression", `x:result="completed" result="suppressed"`, "", "SKIPPED"},
 		{"qualified suppression then unqualified completion", `x:result="suppressed" result="completed"`, "", "SKIPPED"},
 		{"unqualified completion then qualified suppression", `result="completed" x:result="suppressed"`, "", "SKIPPED"},
-		{"different namespaces cannot hide suppression", `x:status="run" y:status="notrun"`, "", "SKIPPED"},
 		{"entity spelling", `x:result="supp&#114;essed"`, "", "SKIPPED"},
 		{"failure takes precedence", `x:status="notrun" result="suppressed"`, "<skipped/><failure/>", "FAILED"},
 		{"error takes precedence", `status="notrun" x:result="suppressed"`, "<error/><skipped/>", "FAILED"},
@@ -797,7 +796,7 @@ func TestReadJUnitSuppressionAttributeSpellings(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			xml := `<testsuite xmlns:x="urn:fixture" xmlns:y="urn:other" xmlns:z="urn:fixture">` +
+			xml := `<testsuite xmlns="urn:fixture" xmlns:x="urn:fixture" xmlns:y="urn:fixture" xmlns:z="urn:fixture">` +
 				`<testcase name="case" classname="suite" ` + tc.attrs + `>` + tc.child + `</testcase></testsuite>`
 			cases, err := readJUnit([]byte(xml))
 			if tc.status == "" {
@@ -828,7 +827,33 @@ func TestReadJUnitPositionsRequiresUnambiguousOutcomes(t *testing.T) {
 		{"cancelled result", `<testsuite><testcase name="case" result="cancelled"/></testsuite>`, `result="cancelled"`},
 		{"interrupted status", `<testsuite><testcase name="case" status="interrupted"/></testsuite>`, `status="interrupted"`},
 		{"empty result", `<testsuite><testcase name="case" result=""/></testsuite>`, `result=""`},
-		{"unknown qualified result beside completion", `<testsuite xmlns:x="urn:runner"><testcase name="case" result="completed" x:result="deferred-by-runner"/></testsuite>`, `result="deferred-by-runner"`},
+		{"foreign result beside completion", `<testsuite xmlns:x="urn:runner"><testcase name="case" result="completed" x:result="deferred-by-runner"/></testsuite>`, ""},
+		{"foreign skipped", `<testsuite xmlns:p="urn:x"><testcase name="case" p:skipped="true"/></testsuite>`, ""},
+		{"foreign status", `<testsuite xmlns:p="urn:x"><testcase name="case" p:status="notrun"/></testsuite>`, ""},
+		{"foreign result", `<testsuite xmlns:p="urn:x"><testcase name="case" p:result="suppressed"/></testsuite>`, ""},
+		{"foreign time alongside canonical time", `<testsuite xmlns:p="urn:metrics"><testcase name="case" time="0.1" p:time="0.2"/></testsuite>`, ""},
+		{"foreign note", `<testsuite xmlns:p="urn:metrics"><testcase name="case" p:note="label"/></testsuite>`, ""},
+		{"foreign extension", `<testsuite xmlns:p="urn:metrics"><testcase name="case" p:elapsed_nanos="20"/></testsuite>`, ""},
+		{"foreign group", `<testsuite xmlns:p="urn:x"><testcase name="case" p:group="smoke"/></testsuite>`, ""},
+		{"foreign name alongside the case name", `<testsuite xmlns:p="urn:x"><testcase name="case" p:name="other"/></testsuite>`, ""},
+		{"foreign name alone", `<testsuite xmlns:p="urn:x"><testcase p:name="other"/></testsuite>`, "without a name"},
+		{"foreign status alongside report alias", `<testsuite xmlns="urn:junit" xmlns:x="urn:junit" xmlns:y="urn:other"><testcase name="case" x:status="run" y:status="notrun"/></testsuite>`, ""},
+		{"XML status outside the report namespace", `<testsuite><testcase name="case" xml:status="notrun"/></testsuite>`, ""},
+		{"report URI cannot make XML status JUnit", `<xml:testsuite><xml:testcase name="case" xml:status="notrun"/></xml:testsuite>`, "reserved namespace"},
+		{"XML namespace cannot supply testcase name", `<xml:testsuite><xml:testcase name="case" xml:name="other"/></xml:testsuite>`, "reserved namespace"},
+		{"XML namespace cannot supply testcase classname", `<xml:testsuite><xml:testcase name="case" classname="suite" xml:classname="other"/></xml:testsuite>`, "reserved namespace"},
+		{"Schema instance namespace cannot be the report namespace", `<i:testsuite xmlns:i="http://www.w3.org/2001/XMLSchema-instance"><i:testcase name="case"/></i:testsuite>`, "reserved namespace"},
+		{"nil testcase", `<testsuite xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"><testcase name="case" xsi:nil="true"/></testsuite>`, `xsi:nil="true"`},
+		{"nil testcase with alias and numeric boolean", `<testsuite xmlns:i="http://www.w3.org/2001/XMLSchema-instance"><testcase name="case" i:nil="&#x9;1"/></testsuite>`, "is nil"},
+		{"malformed nil value", `<testsuite xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"><testcase name="case" xsi:nil="yes"/></testsuite>`, `invalid xsi:nil value "yes"`},
+		{"nil false", `<testsuite xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"><testcase name="case" xsi:nil="false"/></testsuite>`, ""},
+		{"nil zero", `<testsuite xmlns:i="http://www.w3.org/2001/XMLSchema-instance"><testcase name="case" i:nil="0"/></testsuite>`, ""},
+		{"vendor nil with the xsi prefix", `<testsuite xmlns:xsi="urn:vendor"><testcase name="case" xsi:nil="true"/></testsuite>`, ""},
+		{"nil without the Schema instance namespace", `<testsuite><testcase name="case" nil="true"/></testsuite>`, `unrecognised JUnit testcase attribute "nil"`},
+		{"nil suite inside report list", `<testsuites xmlns:i="http://www.w3.org/2001/XMLSchema-instance"><testsuite i:nil="true"/></testsuites>`, `JUnit <testsuite> is nil`},
+		{"nil suite list", `<testsuites xmlns:i="http://www.w3.org/2001/XMLSchema-instance" i:nil="true"/>`, `JUnit <testsuites> is nil`},
+		{"ambiguous testcase name", `<testsuite xmlns="urn:junit" xmlns:p="urn:junit"><testcase name="case" p:name="other"/></testsuite>`, `repeats attribute "name"`},
+		{"ambiguous testcase classname", `<testsuite xmlns="urn:junit" xmlns:p="urn:junit"><testcase name="case" classname="" p:classname="other"/></testsuite>`, `repeats attribute "classname"`},
 		{"defaulted status", `<!DOCTYPE testsuite [<!ATTLIST testcase status CDATA "notrun">]><testsuite><testcase name="case"/></testsuite>`, "DOCTYPE"},
 		{"defaulted qualified result", `<!DOCTYPE testsuite [<!ATTLIST testcase x:result CDATA "suppressed">]><testsuite xmlns:x="urn:runner"><testcase name="case"/></testsuite>`, "DOCTYPE"},
 		{"namespace bound to decoder's declaration marker", `<testsuite xmlns:x="x&#109;lns"><testcase name="case" x:status="notrun"/></testsuite>`, "namespace"},
@@ -908,6 +933,7 @@ func TestReadJUnitRecognisesResolvedCaseOutcomes(t *testing.T) {
 		{"mixed case error", "", "<Error/>", "FAILED", ""},
 		{"uppercase error", "", "<ERROR/>", "FAILED", ""},
 		{"failed rerun cannot default to a pass", "", "<rerunError/>", "FAILED", ""},
+		{"rerunFailure alone cannot default to a pass", "", "<rerunFailure/>", "FAILED", ""},
 		{"qualified failure takes precedence", `disabled="true"`, "<x:Skipped/><x:FAILURE/>", "FAILED", ""},
 		{"qualified mixed case error", "", "<x:Error/>", "FAILED", ""},
 		{"unrecognised testcase child", "", "<x:Deferred/>", "", "Deferred"},
@@ -944,8 +970,8 @@ func TestReadJUnitRequiresBoundQualifiedNames(t *testing.T) {
 		{"malformed qualified result", `<testsuite><testcase name="case" :result="suppressed"/></testsuite>`, "", "qualified name"},
 		{"invalid local name", `<testsuite xmlns:p="urn:runner"><testcase name="case" p:1result="suppressed"/></testsuite>`, "", "qualified name"},
 		{"unbound outcome prefix", `<testsuite><testcase name="case" status="run" result="completed" zephyr27:result="suppressed"/></testsuite>`, "", "unbound XML namespace prefix"},
-		{"same spelling with declared prefix", `<testsuite xmlns:zephyr27="zephyr27"><testcase name="case" status="run" result="completed" zephyr27:result="suppressed"/></testsuite>`, "SKIPPED", ""},
-		{"declaration on the testcase", `<testsuite><testcase name="case" p:disabled="1" xmlns:p="urn:runner"/></testsuite>`, "SKIPPED", ""},
+		{"same spelling with declared prefix", `<testsuite xmlns="zephyr27" xmlns:zephyr27="zephyr27"><testcase name="case" status="run" result="completed" zephyr27:result="suppressed"/></testsuite>`, "SKIPPED", ""},
+		{"declaration on the testcase", `<testsuite xmlns="urn:runner"><testcase name="case" p:disabled="1" xmlns:p="urn:runner"/></testsuite>`, "SKIPPED", ""},
 		{"scope ends with its declaring element", `<testsuite><properties xmlns:p="urn:runner"/><testcase name="case" p:status="notrun"/></testsuite>`, "", "unbound XML namespace prefix"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -969,7 +995,11 @@ func TestReadJUnitSeparatesSuiteMetadataFromCaseOutcomes(t *testing.T) {
 		name, xml, reason string
 	}{
 		{"suite status", `<testsuite status="notrun"><testcase name="case"/></testsuite>`, "status"},
-		{"qualified suite-list result", `<testsuites xmlns:p="urn:fixture" p:result="suppressed"><testsuite><testcase name="case"/></testsuite></testsuites>`, "result"},
+		{"qualified suite-list result", `<testsuites xmlns="urn:fixture" xmlns:p="urn:fixture" p:result="suppressed"><testsuite><testcase name="case"/></testsuite></testsuites>`, `testcase outcome attribute "result"`},
+		{"foreign suite-list result", `<testsuites xmlns:p="urn:fixture" p:result="suppressed"><testsuite><testcase name="case"/></testsuite></testsuites>`, ""},
+		{"foreign suite count", `<testsuite xmlns:p="urn:fixture" p:skipped="extension-value"><testcase name="case"/></testsuite>`, ""},
+		{"XML result outside the report namespace", `<testsuite xml:result="suppressed"><testcase name="case"/></testsuite>`, ""},
+		{"same report URI suite count", `<testsuite xmlns="urn:fixture" xmlns:p="urn:fixture" p:skipped="0"><testcase name="case"/></testsuite>`, ""},
 		{"unknown suite attribute", `<testsuite outcome="notrun"><testcase name="case"/></testsuite>`, "outcome"},
 		{"invalid suite count", `<testsuite disabled="true"><testcase name="case"/></testsuite>`, "disabled"},
 		{"suite counts and an empty testcase", `<testsuites tests="1" skipped="0"><testsuite tests="1" disabled="0" errors="0" failures="0"><testcase name="case"/></testsuite></testsuites>`, ""},
@@ -986,6 +1016,28 @@ func TestReadJUnitSeparatesSuiteMetadataFromCaseOutcomes(t *testing.T) {
 				t.Fatalf("read %+v, %v; want the empty testcase to pass", cases, err)
 			}
 		})
+	}
+}
+
+func TestReadJUnitBindsCaseIdentityInTheReportNamespace(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct{ name, report string }{
+		{"qualified report identity", `<testsuite xmlns="urn:junit" xmlns:p="urn:junit"><testcase p:name="case" p:classname="suite"/></testsuite>`},
+		{"name is case-sensitive", `<testsuite><testcase name="case" Name="label" classname="suite"/></testsuite>`},
+		{"classname is case-sensitive", `<testsuite><testcase name="case" classname="suite" ClassName="label"/></testsuite>`},
+		{"qualified case variant", `<testsuite xmlns="urn:junit" xmlns:p="urn:junit"><testcase p:Name="label" name="case" classname="suite"/></testsuite>`},
+		{"XML namespace attributes leave ordinary identities intact", `<testsuite><testcase name="case" classname="suite" xml:name="label" xml:classname="label"/></testsuite>`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cases, err := readJUnit([]byte(tc.report))
+			want := []junitCase{{Name: "case", Class: "suite", Status: "PASSED"}}
+			if err != nil || !slices.Equal(cases, want) {
+				t.Fatalf("read %+v, %v; want %+v", cases, err, want)
+			}
+		})
+	}
+	if cases, err := readJUnit([]byte(`<testsuite><testcase Name="label"/></testsuite>`)); len(cases) != 0 || err == nil || !strings.Contains(err.Error(), "without a name") {
+		t.Errorf("read %+v, %v; a differently cased name cannot supply identity", cases, err)
 	}
 }
 
@@ -1044,13 +1096,13 @@ func TestReadJUnitUnexpectedReportStructureLeavesPositionUnreadable(t *testing.T
 
 func TestReadJUnitKeepsXMLMetadataOutsideOutcomeDecision(t *testing.T) {
 	t.Parallel()
-	xml := `<testsuite xmlns:xml="http://www.w3.org/XML/1998/namespace"><testcase name="case" xml:space="preserve" xml:lang="en"/></testsuite>`
+	xml := `<testsuite xmlns:xml="http://www.w3.org/XML/1998/namespace" xml:base="https://example.com/"><testcase name="case" xml:space="preserve" xml:lang="en" xml:id="case-1"/></testsuite>`
 	if cases, err := readJUnit([]byte(xml)); err != nil || len(cases) != 1 || cases[0].Status != "PASSED" {
 		t.Errorf("read %+v, %v; XML metadata must keep the case readable", cases, err)
 	}
 	xml = `<testsuite xmlns:p="urn:fixture"><testcase name="case" p:space="preserve"/></testsuite>`
-	if cases, err := readJUnit([]byte(xml)); len(cases) != 0 || err == nil || !strings.Contains(err.Error(), "space") {
-		t.Errorf("read %+v, %v; the same local name outside the XML namespace is unsupported", cases, err)
+	if cases, err := readJUnit([]byte(xml)); err != nil || len(cases) != 1 || cases[0].Status != "PASSED" {
+		t.Errorf("read %+v, %v; foreign space must remain metadata", cases, err)
 	}
 	xml = `<testsuite xmlns:p="http://www.w3.org/XML/1998/namespace"><testcase name="case" p:future-outcome="deferred"/></testsuite>`
 	if cases, err := readJUnit([]byte(xml)); len(cases) != 0 || err == nil || !strings.Contains(err.Error(), "reserved namespace") {
@@ -1064,11 +1116,11 @@ func TestReadJUnitOutcomeNeedsKnownValue(t *testing.T) {
 		for _, prefix := range []string{"", "fresh:"} {
 			name := prefix + field
 			t.Run(name, func(t *testing.T) {
-				xml := `<testsuite xmlns:fresh="urn:another-writer"><testcase name="case" ` + name +
+				xml := `<testsuite xmlns="urn:another-writer" xmlns:fresh="urn:another-writer"><testcase name="case" ` + name +
 					`="future-` + field + `"/></testsuite>`
 				cases, err := readJUnit([]byte(xml))
-				if len(cases) != 0 || err == nil || !strings.Contains(err.Error(), field) {
-					t.Fatalf("read %+v, %v; want an unreadable position naming %s", cases, err, field)
+				if len(cases) != 0 || err == nil || !strings.Contains(err.Error(), field+`="future-`+field+`"`) {
+					t.Fatalf("read %+v, %v; want an unreadable position naming the unsupported %s value", cases, err, field)
 				}
 			})
 		}

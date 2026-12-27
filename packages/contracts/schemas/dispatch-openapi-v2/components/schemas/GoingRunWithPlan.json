@@ -94,6 +94,9 @@
         "string"
       ]
     },
+    "undoable": {
+      "type": "boolean"
+    },
     "used": {
       "$ref": "#/components/schemas/Used"
     },
@@ -119,7 +122,8 @@
     "created_at",
     "first_step_at",
     "first_text_at",
-    "finished_at"
+    "finished_at",
+    "undoable"
   ],
   "type": "object"
 }

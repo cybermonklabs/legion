@@ -8,6 +8,7 @@ go_library(
         "cause_base.go",
         "commands.go",
         "dispatch.go",
+        "executed_inputs.go",
         "failed_target_records.go",
         "failed_targets.go",
         "github.go",
@@ -51,6 +52,7 @@ go_library(
     deps = [
         "//packages/envoy/checknames",
         "//packages/envoy/cievidence",
+        "//packages/envoy/clock",
         "//packages/envoy/cmd/merge-bot-check/internal/evidence",
         "//packages/envoy/internal/dispatch/delivery",
         "//packages/envoy/internal/dispatch/deliveryrank",
@@ -79,6 +81,7 @@ go_test(
         "contract_test.go",
         "dispatch_test.go",
         "evidence_test.go",
+        "executed_inputs_test.go",
         "failed_target_records_test.go",
         "failed_targets_symlink_test.go",
         "failed_targets_test.go",
@@ -119,6 +122,8 @@ go_test(
     embed = [":merge-bot-check_lib"],
     deps = [
         "//packages/envoy/checknames",
+        "//packages/envoy/clock",
+        "//packages/envoy/clock/clocktest",
         "//packages/envoy/cmd/merge-bot-check/internal/evidence",
         "//packages/envoy/internal/dispatch/mergebot",
         "//packages/envoy/internal/dispatch/mergebot/mergebotgithub",

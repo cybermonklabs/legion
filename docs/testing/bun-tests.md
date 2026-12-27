@@ -178,6 +178,12 @@ The one Bun package that does not is the fixture package itself, whose tests imp
   Legion's runtime does that for every role (`/legion/scratch/cache`).
   With `XDG_CACHE_HOME` unset in a pod of such a release, that cache is no longer a tool's cache but the pod's death.
 
+- A label can take Oh My Pi's native modules, and the parse cache Oh My Pi keeps of the sources of `@sjawhar/pi-envoy` and `@sjawhar/pi-legion`, from `//packages/pi-legion:omp_test_cache`, a build action that runs outside the label's deadline:
+  it names the action's runfiles path in `LEGION_TEST_OMP_CACHE`, and again in `BUN_RUNNER_RUNFILE_ONLY_LEGION_TEST_OMP_CACHE`, which keeps the output out of the runner's copy, as `bun_test_plugin` does.
+  `nativesCache` in `packages/pi-shared/test/omp-natives.ts` then extracts nothing: it links the natives, and copies the parse cache beside the link, in `built`, a directory of its own in the cache of the rule above.
+  `seedParseCache` in `packages/pi-shared/test/omp-parse-cache.ts` makes each HOME's copy of the parse cache writable:
+  Bazel leaves an action's output read-only and the copy keeps that mode, and Oh My Pi turns its parse cache off for the whole process when it cannot write the file, so every start would parse both plugins again.
+
 - The real-binary harness's stand-in server (`serveStandin` in `packages/pi-shared/test/omp-harness.ts`, and claude-envoy's copy of it) takes two pieces of `@legion/test-fixtures`.
   It listens at `loopbackHost()` (`loopback-host`):
   on Linux an address of `127.0.0.0/8` chosen at random and never `127.0.0.1`, as the Go tests' listeners have ([`LoopbackIP`](the-fixtures-a-test-takes-rather-than-copies.md#the-fixtures-a-test-takes-rather-than-copies), above), and `127.0.0.1` elsewhere, with its clients' URLs built from the address the server reports (`server.url`).

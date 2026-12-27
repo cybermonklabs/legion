@@ -84,6 +84,9 @@ func Parse(raw []byte) ([]Case, error) {
 				if root || kind != suiteElement && kind != suiteListElement {
 					return nil, errors.New("the report must contain one JUnit suite or suite list")
 				}
+				if reportNamespace == xmlURI || reportNamespace == xsiURI {
+					return nil, fmt.Errorf("JUnit report uses reserved namespace %q", reportNamespace)
+				}
 				root = true
 			}
 			switch kind {
@@ -160,51 +163,92 @@ func nextToken(decoder *xml.Decoder) (xml.Token, error) {
 	return token, nil
 }
 
-// localName is the same decision for outcome attributes and child elements.
-// Prefixes and default namespaces have already been resolved by encoding/xml.
 func localName(name xml.Name) string { return strings.ToLower(name.Local) }
 
-func xmlMetadata(name xml.Name) bool {
-	return namespaceDeclaration(name) || name.Space == xmlURI
+func junitAttribute(element, attr xml.Name) bool {
+	return !namespaceDeclaration(attr) && (attr.Space == "" || attr.Space == element.Space)
+}
+
+func rejectNil(element xml.StartElement) error {
+	for _, attr := range element.Attr {
+		if attr.Name != (xml.Name{Space: xsiURI, Local: "nil"}) {
+			continue
+		}
+		switch strings.Trim(attr.Value, " \t\r\n") {
+		case "false", "0":
+			return nil
+		case "true", "1":
+			return fmt.Errorf("JUnit <%s> is nil (xsi:nil=%q)", element.Name.Local, attr.Value)
+		default:
+			return fmt.Errorf("JUnit <%s> has invalid xsi:nil value %q", element.Name.Local, attr.Value)
+		}
+	}
+	return nil
+}
+
+type outcomeAttributeKind uint8
+
+const (
+	unsupportedOutcomeAttribute outcomeAttributeKind = iota
+	statusAttribute
+	resultAttribute
+	suppressionAttribute
+)
+
+var outcomeAttributes = map[string]outcomeAttributeKind{
+	"status":   statusAttribute,
+	"result":   resultAttribute,
+	"disabled": suppressionAttribute,
+	"skipped":  suppressionAttribute,
+	"outcome":  unsupportedOutcomeAttribute,
+	"state":    unsupportedOutcomeAttribute,
+	"executed": unsupportedOutcomeAttribute,
+	"enabled":  unsupportedOutcomeAttribute,
 }
 
 func validateSuiteOutcomes(element xml.StartElement) error {
+	if err := rejectNil(element); err != nil {
+		return err
+	}
 	for _, attr := range element.Attr {
-		if xmlMetadata(attr.Name) {
+		if !junitAttribute(element.Name, attr.Name) {
 			continue
 		}
-		switch field := localName(attr.Name); field {
-		case "status", "result", "outcome", "state", "executed", "enabled":
+		field := localName(attr.Name)
+		kind, outcome := outcomeAttributes[field]
+		if !outcome {
+			continue
+		}
+		if kind != suppressionAttribute {
 			return fmt.Errorf("JUnit <%s> has a testcase outcome attribute %q", element.Name.Local, field)
-		case "disabled", "skipped":
-			// Suites use these names for counts. Their values do not apply to individual cases.
-			if _, err := strconv.ParseUint(attr.Value, 10, 64); err != nil {
-				return fmt.Errorf("JUnit <%s> has an invalid %s count %q", element.Name.Local, field, attr.Value)
-			}
+		}
+		// Suites use these names for counts. Their values do not apply to individual cases.
+		if _, err := strconv.ParseUint(attr.Value, 10, 64); err != nil {
+			return fmt.Errorf("JUnit <%s> has an invalid %s count %q", element.Name.Local, field, attr.Value)
 		}
 	}
 	return nil
 }
 
 // suppression reports whether a supported testcase attribute says the case did
-// not run. An unknown attribute or outcome value leaves the testcase unreadable.
-func suppression(attr xml.Attr) (bool, error) {
-	field := localName(attr.Name)
-	switch field {
-	case "status", "result", "disabled", "skipped":
-	case "name", "classname", "file", "line", "time", "duration", "timestamp",
-		"assertions", "type_param", "value_param", "note":
-		return false, nil
-	default:
-		return false, fmt.Errorf("unrecognised JUnit testcase attribute %q", attr.Name.Local)
+// not run. An unknown JUnit attribute or outcome value leaves the testcase unreadable.
+func suppression(field, value string) (bool, error) {
+	kind := outcomeAttributes[field]
+	if kind == unsupportedOutcomeAttribute {
+		switch field {
+		case "name", "classname", "file", "line", "time", "duration", "timestamp", "group",
+			"assertions", "type_param", "value_param", "note":
+			return false, nil
+		default:
+			return false, fmt.Errorf("unrecognised JUnit testcase attribute %q", field)
+		}
 	}
-	value := attr.Value
 	switch {
-	case field == "status" && value == "run", field == "result" && value == "completed",
-		(field == "disabled" || field == "skipped") && (value == "false" || value == "0"):
+	case kind == statusAttribute && value == "run", kind == resultAttribute && value == "completed",
+		kind == suppressionAttribute && (value == "false" || value == "0"):
 		return false, nil
-	case field == "status" && value == "notrun", field == "result" && (value == "suppressed" || value == "skipped"),
-		(field == "disabled" || field == "skipped") && (value == "true" || value == "1"):
+	case kind == statusAttribute && value == "notrun", kind == resultAttribute && (value == "suppressed" || value == "skipped"),
+		kind == suppressionAttribute && (value == "true" || value == "1"):
 		return true, nil
 	default:
 		return false, fmt.Errorf("unrecognised JUnit outcome %s=%q", field, value)
@@ -212,19 +256,31 @@ func suppression(attr xml.Attr) (bool, error) {
 }
 
 func readCase(decoder *xml.Decoder, start xml.StartElement) (Case, error) {
+	if err := rejectNil(start); err != nil {
+		return Case{}, err
+	}
 	var c Case
 	var failed, skipped bool
+	seenIdentity := make(map[string]bool, 2)
 	for _, attr := range start.Attr {
-		if xmlMetadata(attr.Name) {
+		if !junitAttribute(start.Name, attr.Name) {
 			continue
 		}
-		switch attr.Name {
-		case xml.Name{Local: "name"}:
-			c.Name = attr.Value
-		case xml.Name{Local: "classname"}:
-			c.Class = attr.Value
+		name := attr.Name.Local
+		field := localName(attr.Name)
+		switch name {
+		case "name", "classname":
+			if seenIdentity[name] {
+				return Case{}, fmt.Errorf("<%s> repeats attribute %q", start.Name.Local, name)
+			}
+			seenIdentity[name] = true
+			if name == "name" {
+				c.Name = attr.Value
+			} else {
+				c.Class = attr.Value
+			}
 		default:
-			suppressed, err := suppression(attr)
+			suppressed, err := suppression(field, attr.Value)
 			if err != nil {
 				return Case{}, err
 			}

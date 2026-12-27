@@ -1,7 +1,6 @@
 package junit
 
 import (
-	"maps"
 	"slices"
 	"strings"
 	"testing"
@@ -17,35 +16,40 @@ func TestElementIdentity(t *testing.T) {
 	wrap := func(name, attrs, content string) string {
 		return "<" + name + attrs + ">" + content + "</" + name + ">"
 	}
-	for _, name := range slices.Sorted(maps.Keys(elementKinds)) {
-		kind := elementKinds[name]
+	const tag = "{{element}}"
+	suiteList := wrap(tag, bindings, wrap("testsuite", "", good))
+	suite := wrap("testsuites", bindings, wrap(tag, "", good))
+	testcase := wrap("testsuite", bindings, wrap(tag, ` name="good"`, ""))
+	metadata := wrap("testsuite", bindings, wrap(tag, "", bad)+good)
+	outcome := wrap("testsuite", bindings, wrap("testcase", ` name="good"`, wrap(tag, "", "")))
+	fixtures := map[string]struct{ report, status string }{
+		"testsuites":   {suiteList, "PASSED"},
+		"testsuite":    {suite, "PASSED"},
+		"testcase":     {testcase, "PASSED"},
+		"properties":   {metadata, "PASSED"},
+		"system-out":   {metadata, "PASSED"},
+		"system-err":   {metadata, "PASSED"},
+		"failure":      {outcome, "FAILED"},
+		"error":        {outcome, "FAILED"},
+		"skipped":      {outcome, "SKIPPED"},
+		"disabled":     {outcome, "SKIPPED"},
+		"flakyfailure": {outcome, "PASSED"},
+		"flakyerror":   {outcome, "PASSED"},
+		"rerunfailure": {outcome, "FAILED"},
+		"rerunerror":   {outcome, "FAILED"},
+	}
+	for name := range elementKinds {
+		if _, ok := fixtures[name]; !ok {
+			t.Errorf("no independent fixture for JUnit element %q", name)
+		}
+	}
+	for name, fixture := range fixtures {
 		t.Run(name, func(t *testing.T) {
 			for _, variant := range []string{name, strings.ToUpper(name)} {
 				t.Run(variant, func(t *testing.T) {
-					tag := "alias:" + variant
-					status := "PASSED"
-					var valid string
-					switch kind {
-					case suiteListElement:
-						valid = wrap(tag, bindings, wrap("testsuite", "", good))
-					case suiteElement:
-						valid = wrap("testsuites", bindings, wrap(tag, "", good))
-					case caseElement:
-						valid = wrap("testsuite", bindings, wrap(tag, ` name="good"`, ""))
-					case metadataElement:
-						valid = wrap("testsuite", bindings, wrap(tag, "", bad)+good)
-					case failedElement, skippedElement, recoveredRetryElement:
-						valid = wrap("testsuite", bindings, wrap("testcase", ` name="good"`, wrap(tag, "", "")))
-						if kind == failedElement {
-							status = "FAILED"
-						} else if kind == skippedElement {
-							status = "SKIPPED"
-						}
-					default:
-						t.Fatalf("no valid report context for element kind %d", kind)
-					}
+					valid := strings.ReplaceAll(fixture.report, tag, "alias:"+variant)
 					cases, err := Parse([]byte(valid))
-					want := []Case{{Name: "good", Status: status}}
+					want := []Case{{Name: "good", Status: fixture.status}}
 					if err != nil || !slices.Equal(cases, want) {
 						t.Errorf("same-URI alias read %+v, %v; want %+v", cases, err, want)
 					}
