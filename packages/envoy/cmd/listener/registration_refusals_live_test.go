@@ -622,7 +622,7 @@ func brokerRefusals(t *testing.T, binary string, rows *refusalRows) {
 		status, body := registerOn(t, sessionID, pod("outside-person@example.test", caller))
 		requireAnswer(t, "a registration from a person's pod on its key", status, body, http.StatusOK, sessionID)
 		status, body = registerOn(t, sessionID, pod("another-person@example.test", ciphertokentest.NewCaller(t)))
-		requireAnswer(t, "a registration of that session from another person's pod on another key with no proof", status, body, http.StatusForbidden, "requires its current key or proof")
+		requireAnswer(t, "a registration of that session from another person's pod on another key with no proof", status, body, http.StatusForbidden, "requires its current key, its current proof, or a token of the person it names")
 		return oneRefusal(refusal.RegistrationContinuity)
 	})
 	gate.Close()

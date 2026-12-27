@@ -1271,7 +1271,7 @@ A cause marked fault-only is one no listener process makes without a fault: a te
 
 - `known_record_unreadable` (`subscribeHandler`): the session's known-session record could not be read or cleared before the registration (`session.KnownSessions.AdmitRegistration`), answered 503.
 
-- `registration_continuity` (`subscribeHandler`): a registration names a key other than the one that the session's known-session record holds, and presents neither that record's current registration proof nor a token of the person whose principal recorded the key (`session.Admission.RegistrationKey`), answered 403.
+- `registration_continuity` (`subscribeHandler`): the session's known-session record holds a key, and the registration presents neither that key nor, with another key, the record's current registration proof or a token of the person whose principal recorded the key (`session.Admission.RegistrationKey`), answered 403.
 
 - `edge_bus_unavailable` (`writeEdgeReleaseRefusal`): the bus did not answer an edge listener's release of the session's claim of another project's role, or, on a listener that is not an edge, the release of a claim of a role of a private project a broker token does not name (`edgeTopicHold.releaseRefusedRoles`, `dropRefusedStored`), answered 503; fault-only
 

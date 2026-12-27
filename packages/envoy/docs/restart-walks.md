@@ -15,7 +15,7 @@ They run in process, with no server, timer or wait.
   It groups the orders by what the call could see: the call must say "none" where there was none in every order that looks the same to it, and must not where there was none in no such order.
 
 When an order is found that a walk does not play, add its event to the walk, and correct the tables below.
-They list each thing that a walk leaves out, and why no fault can hide there or which test on a real server holds it.
+They list each thing that a walk leaves out, and why no fault can hide there or which test holds it, and for each limit of size what it cuts off.
 
 ## What the listener's walk leaves out
 
@@ -55,14 +55,14 @@ They list each thing that a walk leaves out, and why no fault can hide there or 
 
 ### Limits of size
 
-| Limit | Why, or what holds it |
+| Limit | What it cuts off |
 |---|---|
-| Three choices in an order. A choice is a call, a fault, a move or an act of another process | Every known fault fails at three choices or fewer, or is a named order. `WALK_DEPTH=4` plays one more |
-| Two creates in one call | The names send a third one at the consumer limit, where the first ones are refused and make nothing, and where the write that records an answered create conflicts, where each round begins as a call of its own does |
-| An order that goes wrong ends there | A repair makes the walk go on from there, so run it again after each |
-| The 256 creates with no answer that the listener and each relay keep | No order sends as many. "Consumers and restarts" names what lies past them. `TestAnAnsweredCreateOutlastsTheOpenCreatesThatTheListenerKeeps` |
-| One session whose calls are played | A second session looks once and keeps a relay, and every event must leave it as it was |
-| Two states that differ only in what the walk's key leaves out are one | `TestTheWalksStatesWithFixedNamesGoOnAlike` and its fresh twin compare what can follow two orders that meet in one state |
+| Three choices in an order. A choice is a call, a fault, a move or an act of another process | An order that goes wrong only at four choices or more, unless it is a named order. `WALK_DEPTH=4` plays one more |
+| Two creates in one call | A call that sends three or more. The names do so at the consumer limit, where the first ones are refused and make nothing, and where the write that records an answered create conflicts, where each round begins as a call of its own does |
+| An order that goes wrong ends there | What comes after the first wrong count. A repair makes the walk go on from there, so run it again after each |
+| The 256 creates with no answer that the listener and each relay keep | An order that sends more: no order sends as many. "Consumers and restarts" says what goes wrong past them. `TestAnAnsweredCreateOutlastsTheOpenCreatesThatTheListenerKeeps` and `TestARepairsCreatePastTheKeptOnesCountsLost` send more |
+| One session whose calls are played | A fault that needs calls on two sessions. A second session looks once and keeps a relay, and every event must leave it as it was |
+| Two states that differ only in what the walk's key leaves out are one | An order that goes wrong only by what the key leaves out. `TestTheWalksStatesWithFixedNamesGoOnAlike` and its fresh twin compare what can follow two orders that meet in one state |
 
 ### Facts that are not compared
 
@@ -77,11 +77,16 @@ They list each thing that a walk leaves out, and why no fault can hide there or 
 
 | Left out | Why, or what holds it |
 |---|---|
-| Changes past two in one order. A change is an act of the other process or a request that fails | One act of the other process is a whole call of it, or that call stopped after any of its writes, creates and deletes |
-| Whether the call should have said "none" is judged only in orders of one change | An order that looks the same can need one change more, and past two the walk has none to give. Whether it said "none" wrongly is judged in orders of two |
 | Whether a `Delete` should have said "none" | One that deleted no consumer says so by its answer. One that failed is made again, and reads again. One that meets a consumer that another process made meanwhile counts `other`, as the architecture says of a loss that another process repairs between two reads |
 | A consumer that the call read as the candidate of an open operation, and that another process adopted first, need not be told | It was no current when it was read. The call starts over from the new record, and tells of the current once it reads it |
 | A third process | The call sees only the record and the consumers, so two others look to it like one that acts twice |
 | What the call says of a consumer that it replaced or created | `TestTheRestartCountInEachOrderOfTheLooks`, on a real server with another process. That the call tells of each current that it reads, and before a later "none", is judged in every order. The same test also plays one ordinary replacement between the two reads of a call, which here is excused: an order with one more change can look the same |
 | A cutover that begins while the call runs | It begins before any record names a current consumer. The walk plays a call that meets one that is open |
 | `Select` with a create, `Resolve` and `RecordLastFloor` | They read the record and the consumer with the code that `Ensure`, the restart, `Select` and `Delete` run in the walk |
+
+### Limits of size of the names' walk
+
+| Limit | What it cuts off |
+|---|---|
+| Two changes in an order. A change is an act of the other process or a request that fails. One act is a whole call of the other process, or that call stopped after any of its writes, creates and deletes | An order that goes wrong only with three changes or more |
+| Whether the call should have said "none" is judged in orders of one change | A call that fails to say "none" only after two changes. An order that looks the same can need one change more, and past two the walk has none to give. Whether it said "none" wrongly is judged in orders of two |

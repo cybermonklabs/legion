@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"slices"
 	"testing"
 	"time"
@@ -9,6 +10,12 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 )
+
+func unansweredCreate(name string, reading uint64) bus.SessionConsumerStep {
+	create := &bus.SentCreate{Plan: bus.SessionConsumerStart{Name: name, StreamID: "stream-1", LastSeq: reading}}
+	create.Sends()
+	return bus.SessionConsumerStep{Kind: bus.ConsumerCreateSent, Create: create}
+}
 
 func TestAnAnsweredCreateOutlastsTheOpenCreatesThatTheListenerKeeps(t *testing.T) {
 	t.Parallel()
@@ -20,11 +27,7 @@ func TestAnAnsweredCreateOutlastsTheOpenCreatesThatTheListenerKeeps(t *testing.T
 	}
 	relay := looks.relayBegins(sessionID, "relay-1")
 	at := func(second int64) time.Time { return time.Unix(second, 0).UTC() }
-	sends := func(reading uint64) bus.SessionConsumerStep {
-		create := &bus.SentCreate{Plan: bus.SessionConsumerStart{Name: "s-kept", StreamID: "stream-1", LastSeq: reading}}
-		create.Sends()
-		return bus.SessionConsumerStep{Kind: bus.ConsumerCreateSent, Create: create}
-	}
+	sends := func(reading uint64) bus.SessionConsumerStep { return unansweredCreate("s-kept", reading) }
 	looks.look(sessionID, consumerLook{by: lookRestart, relay: relay, runID: "run-1", start: bus.SessionConsumerStart{Name: "s-kept", CreatedAt: at(1)}})
 
 	answered := sends(10)
@@ -52,6 +55,47 @@ func TestAnAnsweredCreateOutlastsTheOpenCreatesThatTheListenerKeeps(t *testing.T
 	}
 	if len(owed) != 1 || owed[0].lastSeq != 10 {
 		t.Errorf("the relay owes %+v, want one record with the answered create's reading 10", owed)
+	}
+}
+
+func TestARepairsCreatePastTheKeptOnesCountsLost(t *testing.T) {
+	t.Parallel()
+	const sessionID = "ses_past_the_kept_creates"
+	at := func(second int64) time.Time { return time.Unix(second, 0).UTC() }
+	for _, row := range []struct {
+		later  int
+		counts string
+		writes relayRecreation
+	}{
+		{later: openCreatesKept - 1, counts: consumerRestartRepair, writes: relayRecreation{streamID: "stream-1", read: true, lastSeq: 10}},
+		{later: openCreatesKept, counts: consumerRestartLost, writes: relayRecreation{lastSeq: 900}},
+	} {
+		t.Run(fmt.Sprintf("%d later creates with no answer", row.later), func(t *testing.T) {
+			t.Parallel()
+			var counted []string
+			looks := &consumerLooks{
+				relays:    func(string) (bool, relayCancelReason, uint64) { return true, relayCancelUnknown, 1 },
+				restarted: func(reason string) { counted = append(counted, reason) },
+			}
+			relay := looks.relayBegins(sessionID, "relay-1")
+			missing := bus.SessionConsumerStep{Kind: bus.ConsumerMissing}
+			looks.look(sessionID, consumerLook{by: lookRestart, relay: relay, runID: "run-1", start: bus.SessionConsumerStart{Name: "s-old", CreatedAt: at(1)}})
+			looks.look(sessionID, consumerLook{by: lookRepair, steps: []bus.SessionConsumerStep{missing, unansweredCreate("s-repair", 10)}})
+			for later := range row.later {
+				looks.look(sessionID, consumerLook{by: lookRestart, relay: relay, runID: "run-1", steps: []bus.SessionConsumerStep{missing, unansweredCreate(fmt.Sprintf("s-later-%d", later), 20)}})
+			}
+			found := bus.SessionConsumerStart{Name: "s-repair", StreamID: "stream-1", CreatedAt: at(2)}
+			looks.look(sessionID, consumerLook{by: lookRestart, relay: relay, runID: "run-2", start: found})
+			if want := []string{row.counts}; !slices.Equal(counted, want) {
+				t.Errorf("counted %v, want %v", counted, want)
+			}
+			_, owed := looks.relayStarts(relay, found)
+			want := row.writes
+			want.sessionID, want.relayID, want.runID, want.created, want.boundary = sessionID, "relay-1", "run-2", at(2), 300
+			if got := (relayRan{relayID: "relay-1", runID: "run-2", lastSeq: 900, boundary: 300}).writes(owed); !slices.Equal(got, []relayRecreation{want}) {
+				t.Errorf("the relay's start writes %+v, want %+v", got, want)
+			}
+		})
 	}
 }
 

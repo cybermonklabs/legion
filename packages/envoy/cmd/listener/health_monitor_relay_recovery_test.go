@@ -287,8 +287,13 @@ func (rig *relayRecoveryRig) requireFrame(t *testing.T, want contracts.Envelope)
 func (rig *relayRecoveryRig) requireRecoveryStart(t *testing.T) {
 	t.Helper()
 	starts := awaitLogRecords(t, rig.listener, relayEventStart, map[string]any{"session_id": rig.sessionID}, 2)
-	if start := starts[len(starts)-1]; start["move_kind"] != relayMoveNone {
+	start := starts[len(starts)-1]
+	if start["move_kind"] != relayMoveNone {
 		t.Fatalf("the recovery's relay start is %v, want no move within the same listener process", start)
+	}
+	binds := awaitLogRecords(t, rig.listener, relayEventBind, nil, 2)
+	if recovered := binds[len(binds)-1]; len(binds) != 2 || recovered["bind_id"] == binds[0]["bind_id"] || recovered["branch"] != bindBranchSame || start["bind_id"] != recovered["bind_id"] {
+		t.Fatalf("the relay log holds the bind records %v and the recovery's relay start %v, want the first bind's record and one of the recovery, with branch %s and an id of its own that the start names", binds, start, bindBranchSame)
 	}
 	requireProcessMoves(t, rig.listener, 0, 1)
 }
