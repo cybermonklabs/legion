@@ -55,8 +55,14 @@ var visibilityAnswerPaths = []visibilityAnswerPath{
 }
 
 func everyAnswerPathKeepsItsRulesAlone(t *testing.T) {
-	t.Run("the_answer_routes", theTableListsEveryAnswerRoute)
-	t.Run("the_read_routes_record_their_arrival", everyReadOfARevisionRecordsItsArrival)
+	alone := func(name string, run func(t *testing.T)) {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			run(t)
+		})
+	}
+	alone("the_answer_routes", theTableListsEveryAnswerRoute)
+	alone("the_read_routes_record_their_arrival", everyReadOfARevisionRecordsItsArrival)
 	for _, rule := range []struct {
 		name  string
 		run   func(t *testing.T, path visibilityAnswerPath)
@@ -71,12 +77,12 @@ func everyAnswerPathKeepsItsRulesAlone(t *testing.T) {
 			if rule.reads && path.write {
 				continue
 			}
-			t.Run(rule.name+"_"+path.name, func(t *testing.T) { rule.run(t, path) })
+			alone(rule.name+"_"+path.name, func(t *testing.T) { rule.run(t, path) })
 		}
 	}
-	t.Run("repair_then_write", aRepairLeavesALaterWriteItsLockWait)
-	t.Run("write_whose_raise_fails", aWriteWhoseRaiseFailsChangesNothing)
-	t.Run("write_that_stops", aStoppedWriteFreesItsProjectsLock)
+	alone("repair_then_write", aRepairLeavesALaterWriteItsLockWait)
+	alone("write_whose_raise_fails", aWriteWhoseRaiseFailsChangesNothing)
+	alone("write_that_stops", aStoppedWriteFreesItsProjectsLock)
 }
 
 func visibilityAnswerPathNamed(t *testing.T, name string) visibilityAnswerPath {
