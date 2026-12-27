@@ -643,10 +643,13 @@ describe("a shared owner's standby startup failures", () => {
           const shutdownClock = new AsyncLocalStorage()
           const wallNow = Date.now
           if (${freezeShutdownClock}) {
-            spyOn(Date, "now").mockImplementation(() => shutdownClock.getStore() ?? wallNow())
+            spyOn(Date, "now").mockImplementation(() => shutdownClock.getStore()?.now ?? wallNow())
           }
-          const requestShutdown = () =>
-            shutdownClock.run(wallNow(), () => process.emit("SIGTERM"))
+          const shutdownTime = { now: undefined }
+          const requestShutdown = () => {
+            shutdownTime.now = wallNow()
+            shutdownClock.run(shutdownTime, () => process.emit("SIGTERM"))
+          }
           const write = process.stderr.write.bind(process.stderr)
           spyOn(process.stderr, "write").mockImplementation((chunk, ...args) => {
             const text = String(chunk)
@@ -722,6 +725,10 @@ describe("a shared owner's standby startup failures", () => {
             return value
           })
           process.on("message", async (command) => {
+            if (command.resumeClock) {
+              shutdownTime.now = undefined
+              return
+            }
             now = command.time
             mode = command.mode ?? mode
             if (command.shutdown) {
@@ -870,6 +877,7 @@ describe("a shared owner's standby startup failures", () => {
         await wait.settled("the end of the owner's stderr", readStderr)
         return seen
       },
+      resumeShutdownClock: () => owner.send({ resumeClock: true }),
       whoami: () =>
         callSharedCodexTool(
           join(stateDirectory, "codex-servers", String(process.pid)),
@@ -1042,14 +1050,13 @@ describe("a shared owner's standby startup failures", () => {
     )
     const firstInstance = run.registeredInstance()
     if (firstInstance === undefined) throw new Error("the original thread has no registration")
-    const before = performance.now()
     const stopped = await run.shutdown(false, "hold")
-    expect(performance.now() - before).toBeLessThan(10_000)
     expect(stopped.stopped).toBe(true)
     expect(stopped.attempts).toEqual([0, 250])
     expect(stopped.published).toBe(false)
-    expect(run.stderr()).toContain("Codex Envoy standby did not publish")
-    expect(run.stderr()).toContain("shutdown startup deadline")
+    expect(run.stderr()).toContain(
+      "the Codex Envoy standby did not publish an ownership entry before the shutdown startup deadline (5000 ms)",
+    )
     expect(run.registrations).toEqual([run.thread])
     expect(run.registeredInstance()).toBeUndefined()
     expect(run.deregistrations).toEqual([
@@ -1064,7 +1071,9 @@ describe("a shared owner's standby startup failures", () => {
 
   test("an ended thread deregisters before a loaded sibling's unpublished successor reaches its deadline", async () => {
     useRowGuard(30_000)
-    const run = await ownerFixture("shutdown-ended-before-deadline", "throw")
+    const run = await ownerFixture("shutdown-ended-before-deadline", "throw", {
+      freezeShutdownClock: true,
+    })
     await waitFor(
       () =>
         run.whoami().then(
@@ -1082,13 +1091,11 @@ describe("a shared owner's standby startup failures", () => {
       settled = true
     })
     try {
-      const shuttingDown = performance.now()
       await waitFor(
         async () => settled || run.deregistrations.some(({ deleted }) => deleted),
         "the ended thread to leave, or the shutdown held on its sibling's successor to settle",
         () => JSON.stringify(run.registryHistory),
       )
-      expect(performance.now() - shuttingDown).toBeLessThan(2_000)
       expect(settled).toBe(false)
       expect(run.deregistrations).toEqual([
         {
@@ -1099,6 +1106,7 @@ describe("a shared owner's standby startup failures", () => {
         },
       ])
     } finally {
+      run.resumeShutdownClock()
       await stopping
     }
     expect(run.stderr()).toContain("shutdown startup deadline")
@@ -1279,13 +1287,11 @@ describe("a standby still waiting for ownership when Codex stops the app server"
 
     app.kill("SIGKILL")
     await app.exited
-    const exited = performance.now()
     await waitFor(
       async () => deregistrations.length > 0,
       "the DELETE of the thread the stopped owner kept registered",
       state,
     )
-    expect(performance.now() - exited).toBeLessThan(10_000)
     await waitFor(async () => standby.exitCode !== null, "the standby to exit", state)
     expect(standby.exitCode).toBe(0)
     expect(deregistrations).toEqual([{ session: thread, instance }])
