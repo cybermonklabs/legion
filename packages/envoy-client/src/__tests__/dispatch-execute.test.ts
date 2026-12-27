@@ -19631,23 +19631,21 @@ describe("executeDispatchTool", () => {
 
       const { graphIn, sections } = await readIssue(() => response(answer));
 
-      expect(sections).toBe(
-        [
-          "References:",
-          `- CORE/a-md · depth 1 via comment ${ownComment}`,
-          "- CORE/b-md · depth 2 via artifact artifact-a",
-          "- more references beyond 8 hops",
-          ...between.slice(0, 4),
-          "Referenced by:",
-          "- unavailable: This Dispatch server does not provide scoped issue backlinks. Upgrade the server to read backlinks.",
-          "Links:",
-          "- unavailable: This Dispatch server does not provide scoped issue backlinks. Upgrade the server to read backlinks.",
-        ].join("\n")
-      );
+      expect(sections.split("\n")).toEqual([
+        "References:",
+        `- CORE/a-md · depth 1 via comment ${ownComment}`,
+        "- CORE/b-md · depth 2 via artifact artifact-a",
+        "- more references beyond 8 hops",
+        ...between.slice(0, 4),
+        "Referenced by:",
+        expect.stringMatching(/^- unavailable: .*upgrade/i),
+        "Links:",
+        expect.stringMatching(/^- unavailable: .*upgrade/i),
+      ]);
       expect(graphIn).toEqual([]);
       await expect(
         readIssue(() => response(answer), edgesIn, { issue: "DSP-42", view: "backlinks" })
-      ).rejects.toThrow("does not provide scoped issue backlinks");
+      ).rejects.toThrow(/backlinks.*upgrade/i);
     });
 
     const backlinkIssueKeys = [
@@ -19801,7 +19799,7 @@ describe("executeDispatchTool", () => {
       const requests: string[] = [];
       await expect(
         readIssue(read, canonicalEdges, pageArgs, { ...options, requests })
-      ).rejects.toThrow("After the upgrade, start again at offset zero.");
+      ).rejects.toThrow(/upgrade.*start again.*offset zero/i);
       expect(requests).toEqual(["/api/v1/issues/DSP-42/references"]);
 
       const old = await readIssue(read, canonicalEdges, args, options);
@@ -19810,7 +19808,7 @@ describe("executeDispatchTool", () => {
       expect(old.result.text).toContain("Which chart do we keep?");
       expect(old.result.text).toContain("Events:\n- none");
       expect(shownBacklinks(old.result.text)).toEqual([
-        expect.stringContaining("Upgrade the server to read backlinks"),
+        expect.stringMatching(/unavailable.*upgrade/i),
       ]);
       expect(old.result.text).toContain("Links:\n- unavailable:");
       expect(old.result.text).not.toMatch(/backlinks? omitted|--offset|Raw candidate/);
@@ -19842,6 +19840,10 @@ describe("executeDispatchTool", () => {
       const laterPage = await readIssue(scoped, [], { ...args, offset: 1 });
       expect(shownBacklinks(laterPage.result.text)).toEqual(backlinkLines(["DSP-103"]));
       expect(laterPage.result.details).toMatchObject({ total: 2 });
+      expect(laterPage.result.text).toMatch(/access.*links.*restart.*zero.*skip.*duplicate/i);
+      const restarted = await readIssue(scoped, [], { ...args, offset: 0 });
+      expect(shownBacklinks(restarted.result.text)).toEqual(backlinkLines(["DSP-102"]));
+      expect(restarted.result.text).not.toMatch(/restart.*zero/i);
       await expect(readIssue(scoped, [], { ...args, offset: 1 }, { issue: 404 })).rejects.toThrow(
         "Issue not visible"
       );

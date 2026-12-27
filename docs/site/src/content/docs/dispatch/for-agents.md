@@ -152,6 +152,7 @@ Use `dispatch read --issue <KEY> --view backlinks --limit 10 --offset 0` to read
 The limit can be 1 to 100 and defaults to 10.
 The offset defaults to 0 and counts rows to skip.
 Each page reads the current graph with your credentials, so changes to links or to what you can read may repeat or skip rows between pages.
+If access or the links change, start again at offset zero to read the current list in order.
 Use the backlinks view with a live issue and omit the event and history flags.
 A token limited to a past time cannot read backlink pages.
 

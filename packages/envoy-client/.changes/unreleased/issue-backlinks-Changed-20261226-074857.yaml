@@ -1,6 +1,7 @@
 kind: Changed
 body: |-
   Issue summaries show up to 10 incoming backlinks. When the graph read succeeds and more rows are available, the summary gives the omitted count and a `dispatch read --issue <KEY> --view backlinks` command to continue.
+  When continuing, the client warns that changes to access or links can skip or repeat rows and explains how to restart.
   Deploy the scoped issue graph on the server before updating clients. A server without it still answers the ordinary issue summary and refuses backlink pages.
 time: 2026-12-26T07:48:57Z
 custom:

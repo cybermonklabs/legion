@@ -4,6 +4,7 @@ import * as path from "node:path";
 import { dispatchToolSpecs } from "@legion/contracts";
 import { keyedLayer } from "../../test/keyed-layer";
 import { bearerCredential } from "../bearer";
+import { commandHelp, parseCommand } from "../dispatch-command";
 import type { ExecFn } from "../dispatch-cwd";
 import { executeDispatchTool } from "../dispatch-execute";
 import { DISPATCH_WRITE_RETRY, type DispatchWriteRetry } from "../dispatch-http";
@@ -732,13 +733,27 @@ async function runCommand(tool: string, call: string, args: Record<string, unkno
     (result) => ({ outcome: "result" as const, text: result.text }),
     (error: Error) => ({ outcome: "error" as const, text: error.message })
   );
+  const text = run.text.split("\n");
+  if (tool === "dispatch_read" && run.outcome === "error") {
+    const [allowed, example = ""] = text.splice(-2);
+    const helpFlags = [...commandHelp(tool).matchAll(/^  (--[\w-]+)/gm)].map((match) => match[1]);
+    expect(helpFlags.length).toBeGreaterThan(0);
+    expect(allowed).toBe(`- Allowed flags: ${helpFlags.join(", ")}`);
+    expect(example).toStartWith("- Example: dispatch ");
+    const parsed = parseCommand(example.slice("- Example: dispatch ".length).split(" "), {
+      readText: (file) => {
+        throw new Error(`unexpected example file: ${file}`);
+      },
+    });
+    expect(parsed).toMatchObject({ kind: "call", tool, dryRun: false });
+  }
   const recorded: RecordedRun = {
     tool,
     call,
     args: normalize(args),
     requests,
     outcome: run.outcome,
-    text: run.text.split("\n"),
+    text,
   };
   return recorded;
 }
@@ -1001,8 +1016,6 @@ function compare(left: RecordedRun, right: RecordedRun): number {
 describe("the Dispatch command surface", () => {
   // If this test fails because it is brittle, delete it.
   test("records every spec command and every refusal it can give", async () => {
-    const baseline = readFileSync(GOLDEN, "utf8");
-    const previous: { runs: RecordedRun[] } = JSON.parse(baseline);
     const runs: RecordedRun[] = [];
     for (const spec of dispatchToolSpecs) {
       runs.push(await runCommand(spec.name, "valid", { ...spec.example }));
@@ -1012,27 +1025,12 @@ describe("the Dispatch command surface", () => {
       runs.push(await runCommand(refusal.tool, `refusal: ${refusal.call}`, refusal.args));
     }
     runs.sort(compare);
-    const allowed = "- Allowed flags: ";
-    const record = {
-      runs: runs.map((run) => {
-        if (run.tool !== "dispatch_read" || run.outcome !== "error") return run;
-        const witness = previous.runs
-          .find(({ tool, call }) => tool === run.tool && call === run.call)
-          ?.text.find((line) => line.startsWith(allowed));
-        if (witness === undefined) return run;
-        const actual = run.text.find((line) => line.startsWith(allowed));
-        expect(actual?.slice(allowed.length).split(", "), run.call).toEqual(
-          expect.arrayContaining(witness.slice(allowed.length).split(", "))
-        );
-        return { ...run, text: run.text.map((line) => (line === actual ? witness : line)) };
-      }),
-    };
-    const text = `${JSON.stringify(record, null, 2)}\n`;
+    const text = `${JSON.stringify({ runs }, null, 2)}\n`;
     if (UPDATE) {
       writeFileSync(GOLDEN, text);
       return;
     }
-    expect(text).toBe(baseline);
+    expect(text).toBe(readFileSync(GOLDEN, "utf8"));
   });
 
   // If this test fails because it is brittle, delete it.

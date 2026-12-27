@@ -366,6 +366,11 @@ export function issueBacklinksPage(
   return {
     text: [
       `Backlinks for ${issue} (${backlinks.length} total, offset ${offset})`,
+      ...(offset > 0
+        ? [
+            "If your access or the links changed, restart at offset zero to avoid skipped or duplicate rows.",
+          ]
+        : []),
       ...(page.next === undefined ? [] : [`Next page: ${page.next}`]),
       "Referenced by:",
       ...(page.lines.length === 0 ? ["- none"] : page.lines),
