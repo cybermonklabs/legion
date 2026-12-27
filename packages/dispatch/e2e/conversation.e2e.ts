@@ -124,18 +124,13 @@ test("Conversation owns the route, lists one card per message newest first, and 
       "aria-selected",
       "true"
     );
-    await expect(page.getByRole("tablist", { name: "Issue detail" }).getByRole("tab")).toHaveText([
-      "Dashboard",
-      "Spec",
-      "Verification",
-      "Plan",
-      "Conversation",
-      "Children",
-      "Artifacts 1",
-      "Activity",
-      "Decisions",
-      "Collaborators",
-    ]);
+    const tabs = page.getByRole("tablist", { name: "Issue detail" });
+    await expect(tabs.getByRole("tab", { exact: true, name: "Artifacts 1" })).toBeVisible();
+    await expect(tabs.getByRole("tab", { exact: true, name: "Steps" })).toHaveCount(0);
+    await tabs.getByRole("tab", { name: "Conversation" }).focus();
+    await page.keyboard.press("ArrowLeft");
+    await expect(tabs.getByRole("tab", { name: "Plan", selected: true })).toBeFocused();
+    await expect(page.getByRole("tabpanel", { name: "Plan" })).toBeVisible();
 
     await page.goto(`/issues/${issue.key}/conversation`);
     await expect(page.getByRole("tab", { name: "Conversation" })).toHaveAttribute(

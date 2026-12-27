@@ -303,6 +303,9 @@ function Tasks({
       (unmatchedTargetFailed ||
         (legacy && (artifact === undefined || (query.data !== undefined && tasks.length === 0)))));
   const notice = <StepReadNotice issueKey={issueKey} query={query} />;
+  const awaitingTarget =
+    legacy && artifact !== undefined && target === undefined && query.data === undefined;
+  const disclosureNotice = awaitingTarget ? null : notice;
   const loadingRuns = query.data === undefined && !query.isError;
   const variant = query.data === undefined ? null : stepVariant(query.data);
   const other = (
@@ -313,7 +316,7 @@ function Tasks({
       loading={loadingRuns}
       onOpen={receiveRuns}
     >
-      {notice}
+      {disclosureNotice}
       {query.data === undefined ? null : <StepHistory tasks={otherTasks} />}
     </RunDisclosure>
   );
@@ -357,7 +360,7 @@ function Tasks({
                   loading={loadingRuns}
                   onOpen={receiveRuns}
                 >
-                  {notice}
+                  {disclosureNotice}
                   {query.data === undefined ? null : (
                     <TaskSection
                       task={runs ?? { needs: null, planned: [], rows: [], task: task.id }}
@@ -377,6 +380,7 @@ function Tasks({
   return (
     <>
       {variant === null ? null : <p className={`text-sm ${textMutedOnCanvas}`}>{variant}</p>}
+      {awaitingTarget ? notice : null}
       {cards}
       {other}
     </>

@@ -137,6 +137,72 @@ test("Plan opens only the addressed task and lists each run of its steps @phone"
   await expect(failure).toHaveCount(0);
   await expect(otherEmpty).toHaveText("No runs for tasks without a Plan card.");
 
+  historyUnavailable = true;
+  await page.goto(`/issues/${issue.key}/steps`);
+  await expect(failure).toBeVisible();
+  historyUnavailable = false;
+  await failure.getByRole("button", { name: "Retry" }).click();
+  await expect(failure).toHaveCount(0);
+  await expect(table).toBeVisible();
+  await expect(docs.locator("details")).not.toHaveAttribute("open", "");
+
   await page.goto(`/issues/${never.key}/steps`);
   await expect(otherEmpty).toHaveText("No runs for tasks without a Plan card.");
+});
+
+test("a saved Steps link opens a historical task instead of the newest run @phone", async ({
+  page,
+}) => {
+  await createProject({ key: "HIST", name: "Historical runs" });
+  const issue = await createIssue({ project: "HIST", title: "A task left the current Plan" });
+  await createIssueArtifact(issue.key, {
+    name: "plan.md",
+    content: planCorpus.replaceAll("CORE-1", issue.key),
+  });
+  await putPlan(issue.key, [{ id: "old-task", needs: [], steps: ["implementer"] }]);
+  const run = {
+    agent: `legion-hist-${issue.key.toLowerCase()}-implementer`,
+    generation: 1,
+    kind: "step" as const,
+    result: "passed" as const,
+    role: "implementer",
+    step: 1,
+    type: "implementation",
+  };
+  await putStep(issue.key, crypto.randomUUID(), {
+    ...run,
+    ended_at: at("09:40"),
+    started_at: at("09:00"),
+    task: "old-task",
+  });
+  await putPlan(issue.key, [
+    { id: "t1", needs: [], steps: ["implementer"] },
+    { id: "t2", needs: ["t1"], steps: ["reviewer"] },
+  ]);
+  const plan = page.getByRole("tabpanel", { name: "Plan" });
+  const old = plan.getByRole("table", { name: "Steps of task old-task" });
+  const current = plan.getByRole("table", { name: "Steps of task t1" });
+  await page.goto(`/issues/${issue.key}/steps`);
+  await expect(old).toBeVisible();
+  await putStep(issue.key, crypto.randomUUID(), {
+    ...run,
+    ended_at: at("10:50"),
+    started_at: at("10:45"),
+    task: "t1",
+  });
+  await page.goto(`/issues/${issue.key}/steps`);
+  await expect(current).toBeVisible();
+  await expect(old).toBeHidden();
+
+  await page.goto(`/issues/${issue.key}/steps?task=old-task`);
+  await expect(page).toHaveURL(/\/plan\?task=old-task$/);
+  await expect(page.getByRole("tab", { name: "Plan", selected: true })).toBeVisible();
+  await expect(plan.locator('[data-plan-task="old-task"]')).toHaveCount(0);
+  await expect(plan.getByText("Other task runs", { exact: true })).toBeVisible();
+  await expect(old).toBeVisible();
+  await expect(old.locator("tbody tr")).toHaveCount(1);
+  await expect(old.locator("tbody tr")).toContainText("passed");
+  await expect(old.locator("time").first()).toHaveAttribute("datetime", at("09:00"));
+  await expect(current).toBeHidden();
+  await expect(plan.locator("[data-plan-task] details[open]")).toHaveCount(0);
 });
