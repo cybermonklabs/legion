@@ -963,6 +963,15 @@ func (p *outcomesProof) handOver(t *testing.T) {
 	p.delta(t, p.b, beforeDone, outcomeCounts{outcomeSeries(outcomeDone): 4, openReceiptsMetric: -4})
 }
 
+func (p *outcomesProof) consumerInfo(t *testing.T, id string) *natsgo.ConsumerInfo {
+	t.Helper()
+	info, err := p.publisher.JS().ConsumerInfo(bus.Stream, fixedConsumerName(t, id), natsgo.Context(testwait.Context(t)))
+	if err != nil {
+		t.Fatalf("read the consumer of %s: %v", id, err)
+	}
+	return info
+}
+
 func (p *outcomesProof) overlapRestart(t *testing.T, step string, recreates bool) {
 	id := "ses_outcomes_" + strings.ToLower(step)
 	var atB atomic.Bool
@@ -1008,12 +1017,14 @@ func (p *outcomesProof) overlapRestart(t *testing.T, step string, recreates bool
 	if recreates {
 		leavePullWaiting(t, p.publisher.Connection(), id)
 	}
+	found := p.consumerInfo(t, id)
 	complete := []listenertest.Frame{
 		movedFrame(t, stand, step+" T", aInbox, "1"),
 		movedFrame(t, stand, step+" U", aInbox, "1"),
 	}
-	if recreated := listenerRecords(p.b, relayEventConsumerRecreated, map[string]any{"session_id": id}); (len(recreated) == 1) != recreates || len(recreated) > 1 {
-		t.Errorf("B's restart logged %v, want the consumer made again %t", recreated, recreates)
+	if left := p.consumerInfo(t, id); !left.Created.Equal(found.Created) != recreates {
+		t.Errorf("B's restart found the consumer created at %s with %d requests waiting and left the one created at %s, want it made again %t",
+			found.Created, found.NumWaiting, left.Created, recreates)
 	}
 	awaitAtLeast(t, p.b, handoverReceiptsMetric, beforeB[handoverReceiptsMetric]+1)
 	awaitAtLeast(t, p.b, outcomeSeries(outcomeReceived), beforeB[outcomeSeries(outcomeReceived)]+1)
