@@ -266,10 +266,7 @@ func compareAppOperations(ctx context.Context, in Inputs, snap *cedarpolicy.Snap
 	}
 	if !askedPolicy {
 		// App operations are configured and no binding profile was compared, so no outsider
-		// principal was compared either and this run is evidence of nothing on this route. It
-		// reports that unknown; the exit is then the run's, because a database with no stored
-		// decision and no live grant keeps its allowance and still exits 0. It is not a missing
-		// population, which would take that allowance from a first run.
+		// principal was compared either and this run is evidence of nothing on this route.
 		report.Unknown = append(report.Unknown, "App-operation cases for the configured bindings: none compared, so no outsider principal was compared either")
 	}
 	// The old unbound-caller response is intentionally not a policy difference.

@@ -42,34 +42,8 @@ func TestNamedGroupsWithoutAReaderAreUnknown(t *testing.T) {
 			t.Fatalf("unknown = %v, want %s among them", report.Unknown, want)
 		}
 	}
-	if len(report.Unknown) != 2 || report.Sources["groups"] != 0 {
-		t.Fatalf("unknown = %v, groups read = %d", report.Unknown, report.Sources["groups"])
-	}
-}
-
-// A database that holds a request decision or a live grant gets no bootstrap allowance
-// (cmd/cipherd/policygate.go sets AllowUnknown from both counts), so a group whose members the
-// gate could not read blocks it.
-func TestANonemptyDatabaseBlocksOnAnUnreadNamedGroup(t *testing.T) {
-	in := groupsOnlyFixture(t)
-	report := Report{Sources: map[string]Count{}}
-	readGroups(t.Context(), in, nil, &report)
-	if report.ExitCode() != 3 {
-		t.Fatalf("exit = %d, want 3 for unknown group members: %v", report.ExitCode(), report.Unknown)
-	}
-}
-
-// The empty-database bootstrap still passes while the report carries the unread group. The
-// allowance survives because an unread group is unavailable evidence, not a missing population.
-func TestTheEmptyDatabaseBootstrapKeepsItsAllowanceAndReportsTheGroup(t *testing.T) {
-	in := groupsOnlyFixture(t)
-	report := Report{Sources: map[string]Count{}, AllowUnknown: true}
-	readGroups(t.Context(), in, nil, &report)
-	if !report.AllowUnknown {
-		t.Fatal("an unread group cleared the empty-database allowance, as a missing population would")
-	}
-	if report.ExitCode() != 0 || !slices.Contains(report.Unknown, "group:"+gateOwnerGroup) {
-		t.Fatalf("bootstrap exit = %d, unknown = %v", report.ExitCode(), report.Unknown)
+	if len(report.Unknown) != 2 || report.Sources["groups"] != 0 || report.ExitCode() != 3 {
+		t.Fatalf("unknown = %v, groups read = %d, exit = %d", report.Unknown, report.Sources["groups"], report.ExitCode())
 	}
 }
 
@@ -165,7 +139,7 @@ func TestRecordsModeBlocksOnlyOnAGroupTheComparisonUses(t *testing.T) {
 		t.Fatalf("a group the comparison consults was listed as one that does not block: %+v", report.UnreadGroups)
 	}
 	if report.ExitCode() != 3 {
-		t.Fatalf("a nonempty database with a required unknown must exit 3, got %d", report.ExitCode())
+		t.Fatalf("a required unknown must exit 3, got %d", report.ExitCode())
 	}
 }
 
@@ -211,7 +185,7 @@ func TestAnUnreadParityGroupIsRecordedWithoutBlocking(t *testing.T) {
 		t.Fatalf("a parity group the directory could not read was recorded nowhere: %+v", report.UnreadGroups)
 	}
 	if report.ExitCode() != 3 {
-		t.Fatalf("a nonempty database with a required unknown must exit 3, got %d", report.ExitCode())
+		t.Fatalf("a required unknown must exit 3, got %d", report.ExitCode())
 	}
 }
 

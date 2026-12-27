@@ -490,8 +490,7 @@ func TestAppOperationBindingOfAnUnservedAppIsAnExpectedOmission(t *testing.T) {
 			if len(report.Differences) != 0 || report.ProfileCases[appOperationsRoute+"/"+boundProfile] == 0 || !tc.filed(report) {
 				t.Fatalf("exit %d, cases %v, differences %+v, unserved %+v, unknown %v", report.ExitCode(), report.ProfileCases, report.Differences, report.Unserved, report.Unknown)
 			}
-			// No binding profile is compared here, so no outsider is, and that is an unknown on a
-			// database this fixture says holds records (AllowUnknown unset).
+			// No binding profile is compared here, so no outsider is, and that is an unknown.
 			if report.ExitCode() != 3 {
 				t.Fatalf("exit %d, want 3: unknown %v", report.ExitCode(), report.Unknown)
 			}
@@ -501,9 +500,7 @@ func TestAppOperationBindingOfAnUnservedAppIsAnExpectedOmission(t *testing.T) {
 
 // A configured binding the gate compares no case of — here because its App is unserved, so the
 // conversion owes it no profile and no policy is asked — leaves the route with no outsider
-// compared, and that is reported as unknown. AllowUnknown is how cmd/cipherd says the database
-// holds no stored decisions and no live grants: with records the unknown blocks and the gate exits
-// 3, and with none the allowance for a first run leaves the exit 0. A deployment that configures
+// compared, and that is reported as unknown, so the gate exits 3. A deployment that configures
 // no binding is the near miss: that route has nothing to compare, and nothing is reported.
 func TestAppOperationsComparedForNoBindingAreUnknown(t *testing.T) {
 	const reported = "App-operation cases for the configured bindings"
@@ -512,26 +509,18 @@ func TestAppOperationsComparedForNoBindingAreUnknown(t *testing.T) {
 	in.Unserved = map[string]string{"FIRST_APP": "owner-tag-missing"}
 	delete(in.AppIDs, "FIRST_APP")
 	in.Served = func(string) bool { return false }
-	for _, records := range []bool{true, false} {
-		in.AllowUnknown = !records
-		report, err := Run(t.Context(), in, false)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if !slices.ContainsFunc(report.Unknown, func(u string) bool { return strings.HasPrefix(u, reported) }) {
-			t.Fatalf("records %t: a configured binding compared for no case was not reported: %v", records, report.Unknown)
-		}
-		want := 0
-		if records {
-			want = 3
-		}
-		if report.ExitCode() != want {
-			t.Fatalf("records %t: exit %d, want %d: unknown %v", records, report.ExitCode(), want, report.Unknown)
-		}
+	report, err := Run(t.Context(), in, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.ContainsFunc(report.Unknown, func(u string) bool { return strings.HasPrefix(u, reported) }) {
+		t.Fatalf("a configured binding compared for no case was not reported: %v", report.Unknown)
+	}
+	if report.ExitCode() != 3 {
+		t.Fatalf("exit %d, want 3: unknown %v", report.ExitCode(), report.Unknown)
 	}
 	in.Legacy.AppOperations = nil
-	in.AllowUnknown = false
-	report, err := Run(t.Context(), in, false)
+	report, err = Run(t.Context(), in, false)
 	if err != nil {
 		t.Fatal(err)
 	}

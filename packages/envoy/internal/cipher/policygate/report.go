@@ -29,7 +29,6 @@ type Inputs struct {
 	Principals        []policy.Requester
 	SourcesCount      map[string]Count
 	Unknown           []string
-	AllowUnknown      bool
 	Groups            record.Groups
 	GitHubAppFieldOff bool
 	JudgeEnabled      bool
@@ -139,7 +138,6 @@ type Report struct {
 	Unknown                  []string             `json:"unknown"`
 	ConfigurationDifferences []string             `json:"configuration_differences,omitempty"`
 	Duration                 time.Duration        `json:"duration_ns"`
-	AllowUnknown             bool                 `json:"allow_unknown,omitempty"`
 	// UnreadGroups names a group the gate could not read that no comparison consults, so it does
 	// not block. It is recorded because the members it would have supplied are principals of this
 	// comparison and are now absent from it: a census that enumerated fewer principals, saying so.
@@ -153,7 +151,6 @@ type Report struct {
 }
 
 func (r *Report) RejectOwners(problems []policy.OwnerProblem) {
-	r.AllowUnknown = false
 	for _, p := range problems {
 		reason := p.DiagnosticName() + ": " + p.Reason
 		if p.Value != "" {
@@ -169,7 +166,7 @@ func (r Report) ExitCode() int {
 		slices.ContainsFunc(r.OwnerControls, func(c OwnerControlResult) bool { return !c.Caught }) {
 		return 1
 	}
-	if len(r.Unknown) != 0 && !r.AllowUnknown {
+	if len(r.Unknown) != 0 {
 		return 3
 	}
 	return 0
@@ -221,7 +218,7 @@ func Run(ctx context.Context, in Inputs, controls bool) (report Report, err erro
 		Differences: []Difference{}, ExpectedDifferences: []Difference{}, Unserved: []Case{},
 		NotCompared: make([]ComparisonRefusal, 0, len(in.NotCompared)),
 		Controls:    []ControlResult{},
-		Unknown:     append([]string{}, in.Unknown...), AllowUnknown: in.AllowUnknown,
+		Unknown:     append([]string{}, in.Unknown...),
 	}
 	defer func() {
 		report.Duration = time.Since(started)
@@ -392,7 +389,6 @@ func unservedApprovals(ctx context.Context, compiled *cedarpolicy.Compiled, grou
 type comparison func(context.Context, Inputs, *cedarpolicy.Snapshot, []policy.Requester, *Report) error
 
 func (r *Report) missingPopulation(reason string) {
-	r.AllowUnknown = false
 	r.Unknown = append(r.Unknown, reason)
 }
 

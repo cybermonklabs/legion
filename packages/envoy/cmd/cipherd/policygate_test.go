@@ -253,6 +253,7 @@ func TestPolicyGateKeepsLegacyUnservedAppRefused(t *testing.T) {
 	noProfile := policytest.TypeSecret("NO_PROFILE_APP", "ada@example.com", policy.TierAgent, policy.TypeGitHubApp, "not an App value")
 	f.secrets(t, widgets, refused, noProfile)
 	f.owners(t, `{"WIDGETS_APP":" Ada@Example.com ","REFUSED_APP":"group:reviewers@example.com","NO_PROFILE_APP":"ada@example.com"}`)
+	f.directory(t, answerMembers) // the group that owns the refused App is an input of its own
 	full := filepath.Join(t.TempDir(), "report.json")
 	f.run(t, 0, "--report", full)
 	data, err := os.ReadFile(full)
@@ -324,29 +325,106 @@ func TestPolicyGateReportsIncompleteAppValuesAsUnknown(t *testing.T) {
 				}
 				return change, err
 			}
-			for _, code := range []int{0, 3} {
-				if code == 3 {
+			for _, recorded := range []bool{false, true} {
+				if recorded {
 					f.record(t)
 				}
-				out := f.run(t, code)
+				out := f.run(t, 3)
 				if strings.Contains(out, malformed) {
 					t.Fatal("gate exposed the malformed value")
 				}
-				dec := json.NewDecoder(strings.NewReader(out))
-				if err := dec.Decode(new(json.RawMessage)); err != nil {
-					t.Fatal(err)
-				}
-				var report policygate.Report
-				if err := dec.Decode(&report); err != nil {
-					t.Fatal(err)
-				}
+				report := fullReport(t, out)
 				if want := "GitHub App WIDGETS_APP: " + tc.reason; !slices.Contains(report.Unknown, want) ||
-					len(report.Unserved) != 0 || len(report.NotCompared) != 0 || report.AllowUnknown != (code == 0) {
-					t.Fatalf("want %q only as unknown with allow_unknown=%t: %s", want, code == 0, out)
+					len(report.Unserved) != 0 || len(report.NotCompared) != 0 {
+					t.Fatalf("recorded history %t: want %q only as unknown: %s", recorded, want, out)
 				}
 			}
 		})
 	}
+}
+
+// A database with no stored decision and no live grant is no unknown input, so a run that read
+// everything passes on one. An input the comparison needs and could not read is unknown whatever the
+// database holds, and the run names it and exits 3.
+func TestPolicyGateTellsNoHistoryFromAnUnreadInput(t *testing.T) {
+	t.Parallel()
+	refuse := func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusForbidden) }
+	for _, tc := range []struct {
+		name    string
+		prepare func(*testing.T, *gateFixture)
+		unread  string // what the report must name, "" where every input is read
+	}{
+		{"secret listing", func(*testing.T, *gateFixture) {}, ""},
+		{"secret listing empty", func(t *testing.T, f *gateFixture) {
+			f.secrets(t)
+			f.owners(t, `{}`)
+			// A binding of an App that is not listed would be a fault of its own.
+			delete(f.env, "BROKER_GITHUB_APP_OPERATIONS")
+			delete(f.env, "BROKER_GITHUB_APP_REPOSITORIES")
+		}, "secret listing returned no credentials"},
+		{"persons group", func(t *testing.T, f *gateFixture) { f.directory(t, answerMembers) }, ""},
+		{"persons group refused", func(t *testing.T, f *gateFixture) { f.directory(t, refuse) }, "persons group people@example.com: no members read"},
+		{"project facts", func(t *testing.T, f *gateFixture) { f.projectAccess(t) }, ""},
+		{"project facts refused", func(t *testing.T, f *gateFixture) { f.projectAccess(t).SetDown(true) }, "project facts for "},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := policyGateFixture(t)
+			tc.prepare(t, &f)
+			want := 0
+			if tc.unread != "" {
+				want = 3
+			}
+			for _, recorded := range []bool{false, true} {
+				if recorded {
+					f.record(t)
+				}
+				report := fullReport(t, f.run(t, want))
+				if history := report.Sources["request decisions"] + report.Sources["live grants"]; (history != 0) != recorded {
+					t.Fatalf("the run read %d stored decisions and live grants; recorded history: %t", history, recorded)
+				}
+				named := slices.ContainsFunc(report.Unknown, func(u string) bool { return tc.unread != "" && strings.HasPrefix(u, tc.unread) })
+				if named != (tc.unread != "") || tc.unread == "" && len(report.Unknown) != 0 {
+					t.Fatalf("recorded history %t: unknown %q, want one that begins %q, or none where that is empty", recorded, report.Unknown, tc.unread)
+				}
+			}
+		})
+	}
+}
+
+// fullReport is the report that follows the summary line on stdout.
+func fullReport(t *testing.T, out string) policygate.Report {
+	t.Helper()
+	dec := json.NewDecoder(strings.NewReader(out))
+	if err := dec.Decode(new(json.RawMessage)); err != nil {
+		t.Fatal(err)
+	}
+	var report policygate.Report
+	if err := dec.Decode(&report); err != nil {
+		t.Fatal(err)
+	}
+	return report
+}
+
+// answerMembers is a directory in which every group holds one person.
+func answerMembers(w http.ResponseWriter, _ *http.Request) {
+	fmt.Fprint(w, `{"members":[{"email":"ada@example.com","type":"USER","status":"ACTIVE","role":"MEMBER"}]}`)
+}
+
+// projectAccess gives the App a private project and the gate a stand-in for Dispatch to ask about it.
+func (f gateFixture) projectAccess(t *testing.T) *projectaccesstest.Server {
+	t.Helper()
+	dispatch := projectaccesstest.NewServer(t, map[string]projectaccesstest.Row{
+		"PRIV": {Visibility: "private", Owner: "recorded@example.com"},
+	}, nil)
+	tokenPath := filepath.Join(t.TempDir(), "token")
+	if err := os.WriteFile(tokenPath, []byte(dispatch.Token), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	f.env["BROKER_PROJECT_ACCESS_URL"], f.env["BROKER_PROJECT_ACCESS_TOKEN_FILE"] = dispatch.URL, tokenPath
+	secret := policytest.TypeSecret("WIDGETS_APP", "ada@example.com", policy.TierAgent, policy.TypeGitHubApp, policytest.TypeValue(policy.TypeGitHubApp))
+	secret.Tags[policy.TagProject] = "PRIV"
+	f.secrets(t, secret)
+	return dispatch
 }
 
 func TestGateNotComparedKeepsAppID(t *testing.T) {
@@ -683,17 +761,7 @@ func TestPolicyGateRecordsOutsidersCoverProjects(t *testing.T) {
 	t.Parallel()
 	f := policyGateFixture(t)
 	f.record(t)
-	dispatch := projectaccesstest.NewServer(t, map[string]projectaccesstest.Row{
-		"PRIV": {Visibility: "private", Owner: "recorded@example.com"},
-	}, nil)
-	tokenPath := filepath.Join(t.TempDir(), "token")
-	if err := os.WriteFile(tokenPath, []byte(dispatch.Token), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	f.env["BROKER_PROJECT_ACCESS_URL"], f.env["BROKER_PROJECT_ACCESS_TOKEN_FILE"] = dispatch.URL, tokenPath
-	secret := policytest.TypeSecret("WIDGETS_APP", "ada@example.com", policy.TierAgent, policy.TypeGitHubApp, policytest.TypeValue(policy.TypeGitHubApp))
-	secret.Tags[policy.TagProject] = "PRIV"
-	f.secrets(t, secret)
+	dispatch := f.projectAccess(t)
 	report := filepath.Join(t.TempDir(), "gate.json")
 	line := f.run(t, 0, "--report", report)
 	var summary struct{ Sources map[string]int }

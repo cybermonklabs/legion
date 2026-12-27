@@ -40,10 +40,6 @@ func TestPolicyGateSummaryIsCanonicalAndReportsUnknown(t *testing.T) {
 	if decoded["differences"] != float64(0) || decoded["expected_differences"] != float64(1) || decoded["unserved"] != float64(1) {
 		t.Fatalf("summary did not separate nonblocking cases from differences: %s", b)
 	}
-	r.AllowUnknown = true
-	if got := r.ExitCode(); got != 0 {
-		t.Fatalf("exit = %d, want 0 for a report without stored decisions or live grants", got)
-	}
 	r.Controls = []ControlResult{{Name: "negative control", Caught: false}}
 	if got := r.ExitCode(); got != 1 {
 		t.Fatalf("exit = %d, want 1 for a missed control", got)
@@ -117,14 +113,13 @@ func TestPolicyGateRejectsOwnerlessAppSources(t *testing.T) {
 	in.Sources[sharedApp] = policy.Secret{Name: sharedApp, Source: policy.TypeSource(policy.TypeGitHubAppKMS, sharedApp), Owner: policy.OwnerShared}
 	in.Owners[decisionApp] = decisionService
 	in.Owners[sharedApp] = policy.OwnerShared
-	in.AllowUnknown = true
 
 	report, err := Run(t.Context(), in, true)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if report.ExitCode() != 3 || report.AllowUnknown {
-		t.Fatalf("ownerless Apps must block the gate even with AllowUnknown: %+v", report)
+	if report.ExitCode() != 3 {
+		t.Fatalf("ownerless Apps must block the gate: %+v", report)
 	}
 	var names []string
 	for _, line := range report.Unknown {
@@ -154,7 +149,7 @@ func TestGateAccountsForEveryProfileItLeavesOut(t *testing.T) {
 	in.Owners["PENDING_APP"], in.Unserved = decisionOwner, map[string]string{"PENDING_APP": policy.ReasonPendingValue}
 	in.OtherSources = map[string]string{"TOKENS": policy.TypeGitHubInstallations, "MISTYPED_APP": "github-apps"} // refused, pending or served alike
 	rows := decisionRows(t, in)
-	report := Report{AllowUnknown: true}
+	report := Report{}
 	nameUnconvertedProfiles(in, rows, &report)
 	want := []UnconvertedProfile{
 		{Profile: "PENDING_READ", Source: "PENDING_APP", Reason: policy.ReasonPendingValue},
@@ -302,14 +297,11 @@ func TestGateFailsClosedForACredentialNoGateCouldCompare(t *testing.T) {
 	in.NotCompared = map[string]string{"UNBOUND_APP": "value-not-bound"}
 	in.Served = func(name string) bool { return name == "BOUND_APP" }
 	in.Principals = []policy.Requester{requestPrincipal}
-	// AllowUnknown starts true, as it does on a database with no recorded decision: fail-closed
-	// must clear it, not merely append to Unknown.
-	in.AllowUnknown = true
 	report, err := Run(t.Context(), in, false)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if report.ExitCode() != 3 || report.AllowUnknown {
+	if report.ExitCode() != 3 {
 		t.Fatalf("an uncomparable credential did not fail the gate closed: exit %d, %+v", report.ExitCode(), report)
 	}
 	if !slices.ContainsFunc(report.Unknown, func(u string) bool {

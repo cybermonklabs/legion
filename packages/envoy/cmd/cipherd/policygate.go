@@ -115,7 +115,6 @@ func runPolicyGate(ctx context.Context, args []string, stdout, stderr io.Writer,
 		report, err = collectPolicyGate(ctx, cfg, *controls, githubBase, githubHost, getenv, deps)
 		if err != nil {
 			report.Unknown = append(report.Unknown, err.Error())
-			report.AllowUnknown = false
 		}
 	}
 	report.Duration = time.Since(started)
@@ -432,10 +431,9 @@ func collectPolicyGate(ctx context.Context, cfg config.GateInputs, controls bool
 		RosterGroups: loader.Rosters,
 		SourcesCount: map[string]policygate.Count{"request decisions": evidence.decisions, "live grants": evidence.grants,
 			"stored credentials": policygate.Count(stored), "moved credentials": policygate.Count(len(sources))},
-		AllowUnknown: evidence.decisions == 0 && evidence.grants == 0,
-		Convert:      deps.convert,
-		Served:       func(credential string) bool { return served[credential] },
-		NotCompared:  apps.notCompared,
+		Convert:     deps.convert,
+		Served:      func(credential string) bool { return served[credential] },
+		NotCompared: apps.notCompared,
 	}
 	if stored == 0 {
 		in.Unknown = append(in.Unknown, "secret listing returned no credentials")

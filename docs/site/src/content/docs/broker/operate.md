@@ -3452,11 +3452,12 @@ If a token request gets no answer, GitHub may hold a token that no count include
 
 - Exit 3: a required input is unknown or an App has no valid owner.
 
-A group a comparison consults is reported as unknown when it cannot be read, and blocks the gate unless the database has no stored decisions or live grants.
+If the gate cannot read a required input, that input is unknown.
+The required inputs include each group that a comparison consults, the persons source, project facts, the value of each GitHub App and each installation repository sample.
+An empty secret listing and an empty persons group are also unknown.
+The gate then exits 3, whether or not the database has stored decisions or live grants.
+A database with no stored decisions and no live grants is not an unknown input: the gate can exit 0 on it if it reads every required input.
 A group only another kind of secret names is listed under `unread_groups` and does not block.
-An empty group is reported as unknown for the persons source.
-An unread people source does not block the gate if the database has no stored decisions or live grants.
-Other required inputs can still block the gate on an empty database, including an unread installation repository sample.
 The gate uses `BROKER_JUDGE_MODEL_URL` from the serving configuration to tell whether the broker routes eligible requests to a judge.
 It does not call the judge or read the judge's credentials.
 `BROKER_POLICY_GATE_OWNERS` is a required path to the approved owner table.
