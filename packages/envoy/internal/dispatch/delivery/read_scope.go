@@ -47,6 +47,7 @@ type writtenHead struct {
 	headSHA, headRef, baseRef, state, mergeCommit, before, readVia string
 	issueKey, source, reason, title, url                           string
 	historyKeys, incompleteBy, incompleteCause                     string
+	historyRepo, historyBase                                       string
 	credited, complete, fromEvent, reopened                        bool
 	windowPending, historyDecided, keyed, stamped                  bool
 	eventAt, mergedAt, incompleteAt                                moment
@@ -76,6 +77,7 @@ func writtenHeadOf(head PullRequestHead) writtenHead {
 		mergeCommit: head.MergeCommitSHA, before: head.Before, readVia: head.ReadVia,
 		complete: head.AttributionComplete, fromEvent: head.FromEvent, reopened: head.Reopened,
 		windowPending: head.windowAttributionPending, historyDecided: head.historyDecided,
+		historyRepo: head.HistoryRepository(), historyBase: head.historyBase,
 		eventAt: momentOf(head.EventAt), mergedAt: momentOf(head.MergedAt),
 		incompleteBy: head.incomplete.By, incompleteCause: head.incomplete.Cause,
 	}
@@ -84,6 +86,7 @@ func writtenHeadOf(head PullRequestHead) writtenHead {
 	}
 	if head.historyKeys != nil {
 		var keys strings.Builder
+		writeKeyList(&keys, []string{head.historyKeys.repo, head.historyKeys.base})
 		writeKeyList(&keys, head.historyKeys.trailers)
 		writeKeyList(&keys, head.historyKeys.mentions)
 		facts.historyKeys, facts.keyed = keys.String(), true

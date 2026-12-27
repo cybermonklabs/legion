@@ -473,7 +473,7 @@ func TestGitHubCountsServerListsTheCoveredRepositoriesToAService(t *testing.T) {
 			insert into projects (key, name, default_assignee, default_repo) values ('COV', 'Covered repositories', $1, $2)
 		`, e2ePerson, coveredDefaultRepo)
 		server.exec(t, "the merged head of "+coveredHeadRepo+"#7", `
-			insert into pull_request_heads (repo, number, head_sha, state, attribution_whole_read_at) values ($1, 7, $2, 'merged', clock_timestamp())
+			insert into pull_request_heads (repo, number, head_sha, state) values ($1, 7, $2, 'merged')
 		`, coveredHeadRepo, fmt.Sprintf("%040d", 7))
 	})
 
@@ -510,7 +510,7 @@ func TestGitHubCountsServerRefusesTheCoveredRepositoriesToAPerson(t *testing.T) 
 	rig := newE2ERig(t)
 	server := rig.start(t, rig.dispatchBin, rig.settings(rig.atCanonical))
 	server.exec(t, "the merged head of "+coveredHeadRepo+"#7", `
-		insert into pull_request_heads (repo, number, head_sha, state, attribution_whole_read_at) values ($1, 7, $2, 'merged', clock_timestamp())
+		insert into pull_request_heads (repo, number, head_sha, state) values ($1, 7, $2, 'merged')
 	`, coveredHeadRepo, fmt.Sprintf("%040d", 7))
 	var personal string
 

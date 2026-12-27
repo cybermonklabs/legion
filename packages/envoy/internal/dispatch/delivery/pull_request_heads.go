@@ -64,6 +64,8 @@ type PullRequestHead struct {
 	incomplete               EarlierRead
 	historyReadUnanswered    bool
 	historyRepo              string
+	historyBase              string
+	historyOutcome           HistoryReadOutcome
 	commitKeys               *headCommitKeys
 	readInputs               *string
 	keep                     *keptRead
@@ -78,8 +80,13 @@ func (h PullRequestHead) HistoryRepository() string {
 	return h.Repo
 }
 
+// HistoryRead is the exact history read carried by this head's attribution answer.
+func (h PullRequestHead) HistoryRead() HistoryReadOutcome { return h.historyOutcome }
+
 type commitKeys struct {
 	trailers, mentions []string
+	repo, base         string
+	stoodIn            bool
 }
 
 type stampedProof struct {
@@ -889,6 +896,14 @@ func headLaidRules(complete, hasMerge, hasReadVia, fromEvent, replacedHead strin
 			" or " + resetHead +
 			" or excluded.attribution_incomplete_at = excluded.checked_at then null else stored.read_failed_at end",
 	}
+	if replacedHead != "" {
+		replaced := headCopyOfReplaced(fromEvent, replacedHead, compare.headColumn)
+		columns := strings.Split(headLaidColumns, ", ")
+		for _, column := range []string{"issue_key", "attribution_complete", "attribution_source", "attribution_incomplete_by", "attribution_incomplete_cause", "attribution_incomplete_at", "read_via"} {
+			index := slices.Index(columns, column)
+			laying.rules[index] = "case when " + replaced + " then stored." + column + " else " + laying.rules[index] + " end"
+		}
+	}
 	return laying
 }
 
@@ -958,7 +973,7 @@ var upsertHeadQuery = `
 		repo, number, head_sha, head_ref, base_ref, state, issue_key, attribution_source,
 		title, url, event_at, checked_at, attribution_rule, merge_commit_sha, merged_at, head_before_sha,
 		attribution_complete, attribution_whole_read_at, attribution_commit_trailer_keys, attribution_commit_keys,
-		attribution_commit_keys_head, attribution_history_decided,
+		attribution_commit_keys_head, attribution_history_decided, attribution_history_repo, attribution_history_base,
 		attribution_incomplete_by, attribution_incomplete_cause, attribution_incomplete_at, read_via, facts_at, read_failed_at,
 		read_inputs_digest
 	)
@@ -966,26 +981,31 @@ var upsertHeadQuery = `
 		case when $13::boolean then clock_timestamp() end,
 		case when $21::boolean then $19::text[] end, case when $21::boolean then $20::text[] end,
 		case when $21::boolean then $3 end, $13::boolean and $21::boolean and $22::boolean,
+		case when $21::boolean then $30::text end, case when $21::boolean then $31::text end,
 		case when not $13::boolean then nullif($23::text, '') end, case when not $13::boolean then nullif($24::text, '') end,
 		case when not $13::boolean then $25::timestamptz end, nullif($26::text, ''), $12, $27::timestamptz, $28::text)
 	on conflict (repo, number) do update set
 		(` + headLaidColumns + `) = (` + strings.Join(upsertHeadLaying.rules, ", ") + `),
 		facts_at = ` + upsertHeadLaying.facts + `,
-		read_inputs_digest = case when $29::boolean then stored.read_inputs_digest else excluded.read_inputs_digest end,
+		read_inputs_digest = case when $29::boolean or ` + upsertHeadReplaced + ` then stored.read_inputs_digest else excluded.read_inputs_digest end,
 		ci_head_version = case when ` + upsertHeadPush + `
 			then coalesce(stored.ci_head_version, 0) + 1 else stored.ci_head_version end,
 		ci_read_sha = case when ` + upsertHeadPush + ` then null else stored.ci_read_sha end,
 		ci_read_version = case when ` + upsertHeadPush + ` then null else stored.ci_read_version end,
-		title = excluded.title,
-		url = excluded.url,
+		title = case when ` + upsertHeadReplaced + ` then stored.title else excluded.title end,
+		url = case when ` + upsertHeadReplaced + ` then stored.url else excluded.url end,
 		head_before_sha = case when ` + upsertHeadReplaced + ` then stored.head_before_sha
 			when excluded.head_before_sha is not null or excluded.head_sha <> stored.head_sha then excluded.head_before_sha
 			else stored.head_before_sha end,
-		attribution_whole_read_at = case when $13::boolean
-			then greatest(clock_timestamp(), stored.attribution_whole_read_at + interval '1 microsecond') end,
+		attribution_whole_read_at = case when ` + upsertHeadReplaced + ` then
+			case when stored.attribution_complete and stored.attribution_whole_read_at is not null
+				then greatest(clock_timestamp(), stored.attribution_whole_read_at + interval '1 microsecond') end
+			when $13::boolean then greatest(clock_timestamp(), stored.attribution_whole_read_at + interval '1 microsecond') end,
 		attribution_commit_trailer_keys = ` + upsertHeadKeys("attribution_commit_trailer_keys") + `,
 		attribution_commit_keys = ` + upsertHeadKeys("attribution_commit_keys") + `,
 		attribution_commit_keys_head = ` + upsertHeadKeys("attribution_commit_keys_head") + `,
+		attribution_history_repo = ` + upsertHeadKeys("attribution_history_repo") + `,
+		attribution_history_base = ` + upsertHeadKeys("attribution_history_base") + `,
 		attribution_history_decided = $13::boolean and $22::boolean and not ` + upsertHeadReplaced + `
 			and (` + upsertHeadKeys("attribution_commit_keys_head") + `) is not null
 	where ` + upsertHeadLaying.guard + `
@@ -998,8 +1018,12 @@ func upsertHeadRow(ctx context.Context, db store.Queryer, head PullRequestHead) 
 		mergeCommit, mergedAt = head.MergeCommitSHA, head.MergedAt
 	}
 	var trailers, mentions []string
+	historyRepo, historyBase := head.HistoryRepository(), head.historyBase
 	if head.historyKeys != nil {
 		trailers, mentions = nonNil(head.historyKeys.trailers), nonNil(head.historyKeys.mentions)
+		if head.historyKeys.repo != "" {
+			historyRepo, historyBase = head.historyKeys.repo, head.historyKeys.base
+		}
 	}
 	var applied bool
 	err := db.QueryRow(ctx, upsertHeadQuery,
@@ -1009,6 +1033,7 @@ func upsertHeadRow(ctx context.Context, db store.Queryer, head PullRequestHead) 
 		trailers, mentions, head.historyKeys != nil, head.historyDecided,
 		head.incomplete.By, head.incomplete.Cause, head.incomplete.moment(), head.ReadVia,
 		head.unansweredHistoryAt(), head.readInputs, head.keep != nil,
+		historyRepo, historyBase,
 	).Scan(&applied)
 	if err != nil {
 		return false, fmt.Errorf("%w: store the head of %s#%d: %w", ErrHeadNotStored, head.Repo, head.Number, err)
@@ -1111,7 +1136,9 @@ func dropMoveEvents(ctx context.Context, tx pgx.Tx, broker *events.Broker, dropp
 // MergedAt is when a merged pull request merged, as GitHub gave it (pull_request_heads.merged_at),
 // and nil where Dispatch holds no time of its merge; AttributionRule is the rule that last judged
 // the row (AttributionRuleVersion). The results read orders an issue's merged pull requests by the
-// two (MergeTime): the newest is the one that merged last.
+// two (MergeTime): the newest is the one that merged last. CIReadWholeSHA is the commit the row's
+// whole-read request names (pull_request_heads.ci_read_whole_sha, RequestCIWholeReads), "" where it
+// names none: a request names the head only where it equals HeadSHA.
 type AttributedHead struct {
 	Repo            string
 	Number          int
@@ -1131,6 +1158,7 @@ type AttributedHead struct {
 	Refused         bool
 	Incomplete      EarlierRead
 	MergeRank       int
+	CIReadWholeSHA  string
 }
 
 // ApplicabilityBranch is the branch a check can name in the pull request's repository.
@@ -1164,8 +1192,8 @@ func (head AttributedHead) MergeTime() MergeTime {
 	return MergeTime{Repo: head.RowRepo(), Number: head.Number, MergedAt: head.MergedAt, AttributionRule: head.AttributionRule}
 }
 
-const storedHeadsRelation = `pull_request_heads (repo, number, ` + headLaidColumns + `, ` + headProofColumns + `) as not materialized (
-		select repo, number, ` + headLaidColumns + `, ` + storedProof + ` from public.pull_request_heads)`
+const storedHeadsRelation = `pull_request_heads (repo, number, ` + headLaidColumns + `, ` + headProofColumns + `, ci_read_whole_sha) as not materialized (
+		select repo, number, ` + headLaidColumns + `, ` + storedProof + `, ci_read_whole_sha from public.pull_request_heads)`
 
 const storedHeadsWith = "with recursive " + storedHeadsRelation + "\n"
 
@@ -1181,6 +1209,18 @@ func answeredHeadsRelation(first int, keeps string) string {
 		headColumn: "head_code", baseColumn: "base_code", stateColumn: "state_code", merged: strconv.Itoa(int(headStateCode("merged"))),
 	})
 	rules := read.rules
+	recoveryRule := slices.Index(columns, "attribution_rule")
+	storedStampText := func(column string) string {
+		return "case stored." + column + " when 0 then stored.stored_" + column +
+			" else " + arrayOf[column].at("stored."+column) + " end"
+	}
+	sameStamp := "(" + arrayOf["attribution_incomplete_by"].at("stored.next_place") + ", " +
+		arrayOf["attribution_incomplete_cause"].at("stored.next_place") + ", excluded.attribution_incomplete_at)" +
+		" is not distinct from (" + storedStampText("attribution_incomplete_by") + ", " +
+		storedStampText("attribution_incomplete_cause") + ", stored.attribution_incomplete_at)"
+	rules[recoveryRule] = "case when stored.whole_read and not excluded.whole_read and not excluded.attribution_complete and " +
+		sameStamp + " then least((" + rules[recoveryRule] + "), " + strconv.Itoa(wholeReadJudgedRule) +
+		") else " + rules[recoveryRule] + " end"
 	applies := "(" + read.guard + ")"
 	layAs := func(column, inserted, rule string) string {
 		return fmt.Sprintf("case when not stored.found then %s when %s then %s else stored.%s end",
@@ -1262,11 +1302,11 @@ func answeredHeadsRelation(first int, keeps string) string {
 	` + keptPulls + `answer_places as materialized (
 		select array_agg(answer.next_place order by answer.place) as next_places from answered_heads answer
 	),
-	laid_heads (repo, number, next_place, found, head_code, base_code, state_code, whole_read, history_read, history_decided, keys_kept, ` + headLaidColumns + `, ` + strings.Join(storedNames, ", ") + `) as (
+	laid_heads (repo, number, next_place, found, head_code, base_code, state_code, whole_read, history_read, history_decided, keys_kept, ` + headLaidColumns + `, ` + strings.Join(storedNames, ", ") + `, ci_read_whole_sha) as (
 		select coalesce(stored.repo, answer.repo),
 			answer.number, answer.place, stored.repo is not null, ` + startedCodes + `, ` + startedProof + `, stored.repo is not null,
 			` + strings.Join(started, ", ") + `,
-			` + strings.Join(stored, ", ") + `
+			` + strings.Join(stored, ", ") + `, stored.ci_read_whole_sha
 		from answered_heads answer
 		left join lateral (
 			select spelled.* from public.pull_request_heads spelled
@@ -1279,18 +1319,18 @@ func answeredHeadsRelation(first int, keeps string) string {
 		select stored.repo, stored.number, (select places.next_places from answer_places places)[stored.next_place],
 			true, ` + layingCodes + `, ` + layingProof + `, ` + layingKeys + `,
 			` + strings.Join(laying, ",\n\t\t\t") + `,
-			` + strings.Join(carried, ", ") + `
+			` + strings.Join(carried, ", ") + `, stored.ci_read_whole_sha
 		from laid_heads stored
 		cross join lateral (select ` + strings.Join(excluded, ", ") + `) excluded
 		where stored.next_place <> 0
 	),
-	pull_request_heads (repo, number, ` + headLaidColumns + `, ` + headProofColumns + `) as not materialized (
-		select repo, number, ` + headLaidColumns + `, ` + headProofColumns + ` from (
-			select repo, number, ` + headLaidColumns + `, ` + storedProof + `, false as laid from public.pull_request_heads
+	pull_request_heads (repo, number, ` + headLaidColumns + `, ` + headProofColumns + `, ci_read_whole_sha) as not materialized (
+		select repo, number, ` + headLaidColumns + `, ` + headProofColumns + `, ci_read_whole_sha from (
+			select repo, number, ` + headLaidColumns + `, ` + storedProof + `, ci_read_whole_sha, false as laid from public.pull_request_heads
 			union all
-			select laid.repo, laid.number, ` + strings.Join(laid, ", ") + `, laid.whole_read, laid.history_decided, true from laid_heads laid
+			select laid.repo, laid.number, ` + strings.Join(laid, ", ") + `, laid.whole_read, laid.history_decided, laid.ci_read_whole_sha, true from laid_heads laid
 			where laid.next_place = 0
-		) heads (repo, number, ` + headLaidColumns + `, ` + headProofColumns + `, laid)
+		) heads (repo, number, ` + headLaidColumns + `, ` + headProofColumns + `, ci_read_whole_sha, laid)
 		where heads.laid or (heads.repo, heads.number) not in (
 			select laid.repo, laid.number from laid_heads laid where laid.next_place = 0
 			union all
@@ -1310,6 +1350,7 @@ type HeadAnswers struct {
 	columns              answerColumns
 	merges               []PullRequestHead
 	runs                 map[pullRequestKey]heldRun
+	histories            map[pullRequestKey]storedHistory
 	headCodes, baseCodes map[string]int32
 }
 
@@ -1411,6 +1452,19 @@ func (a answerArray) at(place string) string {
 func (a *HeadAnswers) Add(pulls CommitPulls) {
 	c := &a.columns
 	for _, head := range pulls.Heads {
+		if head.historyKeys != nil {
+			if a.histories == nil {
+				a.histories = map[pullRequestKey]storedHistory{}
+			}
+			keys := *head.historyKeys
+			if keys.repo == "" {
+				keys.repo, keys.base = head.HistoryRepository(), head.historyBase
+			}
+			keys.stoodIn = true
+			a.histories[pullRequestKey{repo: strings.ToLower(head.Repo), number: head.Number}] = storedHistory{
+				baseRef: head.BaseRef, rule: AttributionRuleVersion, proven: head.AttributionComplete, keys: &keys, keysHead: head.HeadSHA,
+			}
+		}
 		if head.State != "merged" {
 			head.MergeCommitSHA, head.MergedAt = "", nil
 		}
@@ -1512,7 +1566,7 @@ func (head PullRequestHead) laidProof() (wholeRead, historyRead, historyDecided 
 	if head.stamp != nil {
 		return head.stamp.wholeRead, false, head.stamp.historyDecided
 	}
-	return head.AttributionComplete, head.historyKeys != nil, head.historyDecided
+	return head.AttributionComplete, head.historyKeys != nil && !head.historyKeys.stoodIn, head.historyDecided
 }
 
 func (head PullRequestHead) laidStamp() (by, cause *string, at *time.Time) {
@@ -1609,6 +1663,7 @@ func (a HeadAnswers) Clone() HeadAnswers {
 		runs:      maps.Clone(a.runs),
 		headCodes: maps.Clone(a.headCodes),
 		baseCodes: maps.Clone(a.baseCodes),
+		histories: maps.Clone(a.histories),
 	}
 }
 
@@ -1634,24 +1689,24 @@ var headsAttributedQuery = `
 	select repo, number, head_sha, head_ref, base_ref, merge_commit_sha, is_open, checked_at, event_at, linked_repo, pull_repo, merged_at,
 		attribution_rule, proven, refused, attribution_incomplete_by, attribution_incomplete_cause, attribution_incomplete_at,
 		row_number() over (partition by is_open order by ` + NewestMergeFirst + `, pull_repo) as merge_rank,
-		pull_request_head_in_repo(coalesce(nullif(pull_repo, ''), repo), number) as in_repo from (
+		pull_request_head_in_repo(coalesce(nullif(pull_repo, ''), repo), number) as in_repo, coalesce(ci_read_whole_sha, '') from (
 		select distinct on (lower(repo), number, head_sha, checked_at, event_at, pull_repo)
 			repo, number, head_sha, head_ref, base_ref, merge_commit_sha, is_open, checked_at, event_at, linked_repo, pull_repo, merged_at,
-			attribution_rule, proven, refused, attribution_incomplete_by, attribution_incomplete_cause, attribution_incomplete_at
+			attribution_rule, proven, refused, attribution_incomplete_by, attribution_incomplete_cause, attribution_incomplete_at, ci_read_whole_sha
 		from (
 			select coalesce(h.read_via, h.repo) as repo, h.number, h.head_sha, h.head_ref, h.base_ref, h.merge_commit_sha,
 				h.state = 'open' as is_open,
 				h.checked_at, h.event_at, '' as linked_repo,
 				case when h.read_via is null then '' else h.repo end as pull_repo, h.merged_at, h.attribution_rule,
 				` + headProven("h") + ` as proven, ` + headRefused("h") + ` as refused,
-				h.attribution_incomplete_by, h.attribution_incomplete_cause, h.attribution_incomplete_at
+				h.attribution_incomplete_by, h.attribution_incomplete_cause, h.attribution_incomplete_at, h.ci_read_whole_sha
 			from pull_request_heads h
 			where h.issue_key = $1 and h.state in ('open', 'merged') and ` + HeadWinsItsSpellings + `
 			union all
 			select h.repo, h.number, h.head_sha, h.head_ref, h.base_ref, h.merge_commit_sha, h.state = 'open', h.checked_at,
 				h.event_at, l.repo, '',
 				h.merged_at, h.attribution_rule, true, ` + headRefused("h") + `,
-				h.attribution_incomplete_by, h.attribution_incomplete_cause, h.attribution_incomplete_at
+				h.attribution_incomplete_by, h.attribution_incomplete_cause, h.attribution_incomplete_at, h.ci_read_whole_sha
 			from linked_pulls l
 			` + linkedHeadJoin + `
 			where h.state in ('open', 'merged') and ` + HeadWinsItsSpellings + `
@@ -1756,7 +1811,7 @@ func scanAttributedHeads(rows pgx.Rows, err error, issueKey string) ([]Attribute
 		var at *time.Time
 		if err := rows.Scan(&head.Repo, &head.Number, &head.HeadSHA, &head.HeadRef, &head.BaseRef, &head.MergeCommitSHA, &head.Open, &head.CheckedAt, &head.EventAt,
 			&head.LinkedRepo, &head.PullRepo, &head.MergedAt, &head.AttributionRule, &head.Proven, &head.Refused, &by, &cause, &at,
-			&head.MergeRank, &head.InRepo); err != nil {
+			&head.MergeRank, &head.InRepo, &head.CIReadWholeSHA); err != nil {
 			return nil, fmt.Errorf("read the pull request heads of %s: %w", issueKey, err)
 		}
 		head.Incomplete = earlierReadOf(by, cause, at)
@@ -1973,20 +2028,23 @@ type storedHistory struct {
 	keysHead string
 }
 
-func (r storedHistory) keysFor(payload pullRequestPayload) *commitKeys {
-	if !r.proven || r.keys == nil || r.baseRef != payload.Base.Ref || r.rule != AttributionRuleVersion || r.keysHead != payload.Head.SHA {
+func (r storedHistory) keysFor(repo string, payload pullRequestPayload) *commitKeys {
+	if !r.proven || r.keys == nil || !strings.EqualFold(r.keys.repo, repo) ||
+		(payload.Base.SHA != "" && r.keys.base != payload.Base.SHA) ||
+		r.baseRef != payload.Base.Ref || r.rule != AttributionRuleVersion || r.keysHead != payload.Head.SHA {
 		return nil
 	}
 	return r.keys
 }
 
 const (
-	storedHistoryKeysRelation = `history_keys (repo, number, trailer_keys, mention_keys, keys_head) as not materialized (
-		select repo, number, attribution_commit_trailer_keys, attribution_commit_keys, attribution_commit_keys_head
+	storedHistoryKeysRelation = `history_keys (repo, number, trailer_keys, mention_keys, keys_head, history_repo, history_base) as not materialized (
+		select repo, number, attribution_commit_trailer_keys, attribution_commit_keys, attribution_commit_keys_head,
+			attribution_history_repo, attribution_history_base
 		from public.pull_request_heads)`
-	answeredHistoryKeysRelation = `history_keys (repo, number, trailer_keys, mention_keys, keys_head) as not materialized (
+	answeredHistoryKeysRelation = `history_keys (repo, number, trailer_keys, mention_keys, keys_head, history_repo, history_base) as not materialized (
 		select stored.repo, stored.number, stored.attribution_commit_trailer_keys, stored.attribution_commit_keys,
-			stored.attribution_commit_keys_head
+			stored.attribution_commit_keys_head, stored.attribution_history_repo, stored.attribution_history_base
 		from public.pull_request_heads stored
 		where not exists (
 			select from laid_heads laid
@@ -1994,7 +2052,8 @@ const (
 )
 
 var storedHistoryKeysQuery = `
-	select h.number, h.base_ref, h.attribution_rule, h.attribution_whole_read, k.trailer_keys, k.mention_keys, k.keys_head
+	select h.number, h.base_ref, h.attribution_rule, h.attribution_whole_read, k.trailer_keys, k.mention_keys, k.keys_head,
+		coalesce(k.history_repo, ''), coalesce(k.history_base, '')
 	from pull_request_heads h
 	left join history_keys k on k.repo = h.repo and k.number = h.number
 	where lower(h.repo) = lower($1) and h.number = any($2::integer[]) and ` + HeadWinsItsSpellings
@@ -2026,12 +2085,17 @@ func storedHistoryKeys(ctx context.Context, q store.Queryer, repoFull string, nu
 			var number int
 			var row storedHistory
 			var trailers, mentions []string
+			var historyRepo, historyBase string
 			var keysHead *string
-			if err := rows.Scan(&number, &row.baseRef, &row.rule, &row.proven, &trailers, &mentions, &keysHead); err != nil {
+			if err := rows.Scan(&number, &row.baseRef, &row.rule, &row.proven, &trailers, &mentions, &keysHead, &historyRepo, &historyBase); err != nil {
 				return nil, failed(err)
 			}
 			if keysHead != nil {
-				row.keys, row.keysHead = &commitKeys{trailers: nonNil(trailers), mentions: nonNil(mentions)}, *keysHead
+				row.keys, row.keysHead = &commitKeys{trailers: nonNil(trailers), mentions: nonNil(mentions), repo: historyRepo, base: historyBase, stoodIn: true}, *keysHead
+			}
+			if answer, held := answers.histories[pullRequestKey{repo: strings.ToLower(repoFull), number: number}]; held &&
+				answer.baseRef == row.baseRef && answer.rule == row.rule && row.proven {
+				row.keys, row.keysHead = answer.keys, answer.keysHead
 			}
 			stored[number] = row
 		}
@@ -2555,6 +2619,7 @@ type headAttributionResult struct {
 	incompleteErr        error
 	inputsDigest         string
 	kept                 *keptRead
+	historyOutcome       HistoryReadOutcome
 }
 
 func (r *headAttributionResult) commitMessagesCanDecide() bool {
@@ -2698,7 +2763,9 @@ func (a *Attributor) attributeHead(ctx context.Context, waits pageClock, logger 
 		return headAttributionResult{source: string(sourceNone)}, err
 	}
 	read, readErr := a.readHistory(ctx, waits, client, token, messages, owner, repo, number, history)
-	return a.attributeWithHistory(ctx, logger, pool, facts, headRepo, pullRepo, number, attributed, read, readErr)
+	judged, err := a.attributeWithHistory(ctx, logger, pool, facts, headRepo, pullRepo, number, attributed, read, readErr)
+	judged.historyOutcome = historyOutcome(pullRepo, number, history, readErr)
+	return judged, err
 }
 
 func (a *Attributor) readHistory(ctx context.Context, waits pageClock, client *githubapp.Client, token func(context.Context) (string, error), messages *CommitMessageReads, owner, repo string, number int, history historyOptions) ([]string, error) {
@@ -2728,22 +2795,23 @@ func (a *Attributor) attributeWithHistory(ctx context.Context, logger *slog.Logg
 }
 
 type headStandIn struct {
-	attributor *Attributor
-	facts      attributionFacts
-	headRepo   string
-	repo       string
-	keys       *commitKeys
-	judged     headAttributionResult
+	attributor  *Attributor
+	facts       attributionFacts
+	headRepo    string
+	repo        string
+	historyRepo string
+	keys        *commitKeys
+	judged      headAttributionResult
 }
 
-func (s *headStandIn) judge(ctx context.Context, q store.Queryer, answers HeadAnswers, number int, baseRef, headSHA string) error {
+func (s *headStandIn) judge(ctx context.Context, q store.Queryer, answers HeadAnswers, number int, baseRef, baseSHA, headSHA string) error {
 	stored, err := storedHistoryKeys(ctx, q, s.repo, []int32{int32(number)}, answers)
 	if err != nil {
 		return err
 	}
 	var at pullRequestPayload
-	at.Base.Ref, at.Head.SHA = baseRef, headSHA
-	keys := stored[number].keysFor(at)
+	at.Base.Ref, at.Base.SHA, at.Head.SHA = baseRef, baseSHA, headSHA
+	keys := stored[number].keysFor(s.historyRepo, at)
 	if keys == nil {
 		return nil
 	}
@@ -2776,8 +2844,10 @@ func headRow(repoFull, readVia string, payload pullRequestPayload, attributed he
 		ReadVia: readVia,
 		EventAt: payload.UpdatedAt, CheckedAt: checkedAt, MergeCommitSHA: mergeCommitOf(payload),
 		MergedAt: payload.MergedAt, incomplete: attributed.incompleteRead(by, at),
-		commitKeys: readCommitKeys(payloadCommitHead(payload), attributed.messages),
-		readInputs: readInputsOf(attributed, checkedAt, true),
+		commitKeys:     readCommitKeys(payloadCommitHead(payload), attributed.messages),
+		readInputs:     readInputsOf(attributed, checkedAt, true),
+		historyOutcome: attributed.historyOutcome,
+		historyBase:    payload.Base.SHA,
 	}
 	head.historyKeys, head.historyDecided = attributed.history()
 	return head
@@ -2814,6 +2884,7 @@ func storedCommitKeys(ctx context.Context, db store.Queryer, repoFull string, nu
 		where lower(repo) = lower($1) and number = $2 and commit_keys_head = $3 and commit_keys_base = $4 and commit_keys_version = $5
 			and head_sha = $3 and base_ref = $4 and attribution_rule = $6
 			and attribution_complete and attribution_whole_read_at is not null
+			and lower(attribution_history_repo) = lower($1)
 			and attribution_commit_keys_head = $3
 			and commit_keys = attribution_commit_keys and commit_trailer_keys = attribution_commit_trailer_keys
 		order by repo limit 1`, repoFull, number, head, base, attributiontext.Version, AttributionRuleVersion).Scan(&keys.mentions, &keys.trailers)
@@ -2905,7 +2976,6 @@ func mergeCommitOf(payload pullRequestPayload) string {
 
 func (a *Attributor) attributePayload(ctx context.Context, waits pageClock, logger *slog.Logger, pool *store.Pool, client *githubapp.Client, messages *CommitMessageReads, token func(context.Context) (string, error), writer bool, heldTo, pullRepo, historyRepo string, payload pullRequestPayload, stored *commitKeys) (headAttributionResult, error) {
 	read := payloadRead(heldTo, pullRepo, historyRepo, token, payload, stored, messages == nil, writer, logger)
-	messages.noteHistoryRepository(pullRepo, payload.Number, payload.Head.SHA, historyRepo)
 	attributed, err := a.attributeHead(ctx, waits, logger, pool, client, read.token, messages, read.facts, read.headRepo, read.historyRepo, payload.Number, read.history)
 	return read.finished(attributed, err)
 }
@@ -3011,12 +3081,12 @@ func heldHeadRepository(payload pullRequestPayload, heldTo, pullRepo string) str
 func (a *Attributor) RefreshPullRequestHead(
 	ctx context.Context, pool *store.Pool, client *githubapp.Client, broker *events.Broker, messages *CommitMessageReads,
 	repoFull string, number int, now time.Time,
-) error {
+) (PullRequestHead, error) {
 	read, err := a.freshPullRequestHead(ctx, a.waits, messages.logger(), pool, client, broker, messages, repoFull, number, now, headReadMode{})
 	if read.refusal != nil {
-		return errors.Join(read.refusal, err)
+		return read.head.PullRequestHead, errors.Join(read.refusal, err)
 	}
-	return err
+	return read.head.PullRequestHead, err
 }
 
 // FreshHead is one pull request as a read of GitHub answered it a moment ago, after its row was stored.
@@ -3189,7 +3259,7 @@ func (a *Attributor) readPullRequestHead(
 			if err != nil {
 				return headRead{}, false, err
 			}
-			if stored[number].keysFor(payload) != nil {
+			if stored[number].keysFor(commitsRepo, payload) != nil {
 				closeCommitReadErr = nil
 			} else {
 				githubreads.NoteFailuref(ctx, "read commits before closing %s PR #%d: %w", repoFull, number, closeCommitReadErr)
@@ -3198,8 +3268,8 @@ func (a *Attributor) readPullRequestHead(
 	}
 	facts, headRepo := heldFacts(heldTo, repoFull, payload), heldHeadRepository(payload, heldTo, repoFull)
 	if attributed.commitReadRefused {
-		stand := &headStandIn{attributor: a, facts: facts, headRepo: headRepo, repo: repoFull}
-		if err := stand.judge(ctx, pool, answers, payload.Number, payload.Base.Ref, payload.Head.SHA); err != nil {
+		stand := &headStandIn{attributor: a, facts: facts, headRepo: headRepo, repo: repoFull, historyRepo: commitsRepo}
+		if err := stand.judge(ctx, pool, answers, payload.Number, payload.Base.Ref, payload.Base.SHA, payload.Head.SHA); err != nil {
 			return headRead{}, false, err
 		}
 		if stand.keys != nil {
@@ -3209,6 +3279,9 @@ func (a *Attributor) readPullRequestHead(
 	facts.CommitMessages = attributed.messages
 	head := headRow(repoFull, "", payload, attributed, &now, ReadIDOf(ctx), now)
 	head.historyRepo = commitsRepo
+	if head.historyKeys != nil && attributed.messages != nil {
+		head.historyKeys.repo, head.historyKeys.base = commitsRepo, payload.Base.SHA
+	}
 	if attributed.commitReadUnanswered && (readVia == "" || head.State == "merged") {
 		head.CheckedAt = nil
 	}
@@ -3499,9 +3572,8 @@ func (a *Attributor) readCommitPulls(
 			historyRepo = key.ownRepo
 			historyToken = func(context.Context) (string, error) { return key.ownToken, nil }
 		}
-		reads[index] = payloadRead(repoFull, key.repo, historyRepo, historyToken, payload, stored[key.repo][payload.Number].keysFor(payload),
+		reads[index] = payloadRead(repoFull, key.repo, historyRepo, historyToken, payload, stored[key.repo][payload.Number].keysFor(historyRepo, payload),
 			messages == nil, writer, messages.logger())
-		messages.noteHistoryRepository(key.repo, payload.Number, payload.Head.SHA, historyRepo)
 	}
 	attribute := func(index int) (headAttributionResult, error) {
 		read := reads[index]
@@ -3524,6 +3596,9 @@ func (a *Attributor) readCommitPulls(
 		}
 		head := headRow(keys[index].repo, keys[index].readVia, payload, attributed, nil, ReadIDOf(ctx), now)
 		head.historyRepo = reads[index].historyRepo
+		if head.historyKeys != nil && attributed.messages != nil {
+			head.historyKeys.repo, head.historyKeys.base = reads[index].historyRepo, payload.Base.SHA
+		}
 		if attributed.complete {
 			facts := reads[index].facts
 			facts.CommitMessages = attributed.messages
@@ -3620,6 +3695,7 @@ func (s *sideBySideHistories) attribute(index int) (headAttributionResult, error
 			<-history.done
 			attributed, err = s.attributor.attributeWithHistory(s.ctx, s.logger, s.pool, read.facts, read.headRepo, read.historyRepo,
 				s.payloads[index].Number, attributed, history.messages, history.err)
+			attributed.historyOutcome = historyOutcome(read.historyRepo, s.payloads[index].Number, read.history, history.err)
 		}
 	}
 	return read.finished(attributed, err)
@@ -3719,8 +3795,8 @@ func (w pullRequestWriter) recordPullRequestHead(ctx context.Context, payload ma
 			return nil, markHeadNotStored(err)
 		}
 		if attributed.commitReadRefused {
-			stand := &headStandIn{attributor: w.attributor, facts: facts, headRepo: headRepo, repo: repoFull}
-			if err := stand.judge(ctx, w.pool, HeadAnswers{}, number, payload["base_ref"], payload["head_sha"]); err != nil {
+			stand := &headStandIn{attributor: w.attributor, facts: facts, headRepo: headRepo, repo: repoFull, historyRepo: repoFull}
+			if err := stand.judge(ctx, w.pool, HeadAnswers{}, number, payload["base_ref"], "", payload["head_sha"]); err != nil {
 				return nil, markHeadNotStored(err)
 			}
 			if stand.keys != nil {
@@ -3758,6 +3834,9 @@ func (w pullRequestWriter) recordPullRequestHead(ctx context.Context, payload ma
 		readInputs: readInputsOf(attributed, checkedAt, at.baseRead), keep: attributed.kept,
 	}
 	row.historyKeys, row.historyDecided = attributed.history()
+	if !at.baseRead {
+		row.historyKeys, row.historyDecided = nil, false
+	}
 	written, err := upsertPullRequestHead(ctx, w.pool, w.events, row)
 	if err != nil {
 		return attributed.messages, err

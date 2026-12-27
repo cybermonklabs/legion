@@ -40,13 +40,14 @@ DATABASE_URL="$LEGION_TEST_PG_DSN" RESULTS_MANY_HEADS_CELLS=c9l-expired-read-hea
 Record the checkout's commit with the result.
 Tools: `go`, `bun`, `curl`, `psql`, `openssl`, `python3`, `git`, `tar`, `jq`, `nproc`, `sha256sum`, `base64`.
 Cases: `c1`, `c2`, `c3`, `c4`, `c5a`, `c5b`, `c5b2`, `c5c`, `c5d`, `c5e`, `c5f`, `c5g`, `c5h`, `c5i`, `c5j`, `c6`, `c7`, `c9a`, `c9b`, `c9c`, `c9d`, `c9e`, `c9f`, `c9g`, `c9h`, `c9i`, `c9j`, `c9k`, `c9l`, `c9m`, `c9n`, `c9o`, `c9q`.
-Every invocation fetches the baseline and each required prior or before commit by name from the checkout's origin, builds them into its fresh work directory, and packs the checkout's client there.
+Every invocation fetches the baseline and each required prior or before commit by name from the checkout's origin, builds them into the `bin` directory of its own fresh work directory, and packs the checkout's client into that directory's `pack`.
 It reaches the npm registry for the released clients a chosen cell reads, and starts no container.
 A whole run builds four servers and the head's supporting binaries, packs the head's client, seeds three times (the third seed the head's cold read of the large issue) and makes about a hundred and fifty cold reads, so run it whole on a Linux host, not in an issue pod.
 An issue pod runs one cell at a time through `RESULTS_MANY_HEADS_CELLS`, as iteration and never as the check: every invocation rebuilds its required servers and supporting binaries and repacks the client, even when the checkout is unchanged.
 Those builds may pass three minutes; a cell whose own run passes three minutes runs on a Linux host instead.
-No invocation takes a server binary or the head's packed client from an earlier run, including when `RESULTS_MANY_HEADS_CACHE_DIR` is inherited.
-`timings.txt` in the evidence directory records the builds, the clients, each seed and each cell apart.
+No invocation takes a server binary or the head's packed client from an earlier run, including when `RESULTS_MANY_HEADS_CACHE_DIR` is inherited, so each server's SHA-256 and the head client's integrity that `provenance.json` records are of what that invocation built or packed from its named source.
+Its Go builds use Go's build and module caches as the caller's environment sets them, or Go's defaults, and the run never empties them, so a rebuild of unchanged source can take less time while each server and supporting binary is still built into the invocation's own work directory.
+The run prints how long the builds, the clients, each seed and each cell took as each ends, and `timings.txt` in the evidence directory records the same times.
 The proof holds the head's whole answer to the answer of one frozen baseline commit, and that baseline's timeout under the control delay is its negative control, which no later commit can keep, so the first intended change to the results answer would fail a run of `main` for a change that is no defect.
 The wall times are the runner's, and the evidence records its CPU count.
 
@@ -272,7 +273,7 @@ each fake GitHub origin the run's stacks recorded (the `github_url` of the seed'
 and object keys are sorted.
 Held to an answer that lacks them, as every answer of the baseline, prior or before build does, an answer is also compared without each CI job link (`ci.url`) and each check's own repository (a check's `repo`) at the same place (`withoutFieldsTheOracleLacks`); two answers that both carry one compare it, and any other field the older answer lacks still differs, as four of the checker's negative controls (8) plant: a link that names another run where both answers carry one, a CI field other than the link that the older answer lacks, a check's repository that names another repository where both answers carry one, and a result's repository that the older answer lacks.
 A `--json` read's printed text, its answer as `JSON.stringify` prints it with two spaces, is compared without the same fields (`printedWithoutFieldsTheOracleLacks`), and a fifth control plants a printed link that names another run; printed text of any other shape is compared as it is.
-The URL rule is there because a query's order carries no meaning and two builds may write the same request's query in either order: since #9595 (`6261507a`) the GitHub client builds it with Go's `net/url`, whose `Encode` sorts the keys (`?filter=all&page=1&per_page=100`), where the frozen baseline wrote it by hand (`?filter=all&per_page=100&page=1`), and a CI detail names that URL.
+The URL rule is there because a query's order carries no meaning and two builds may write the same request's query in either order: the head's GitHub client builds it with Go's `net/url`, whose `Encode` sorts the keys (`?filter=all&page=1&per_page=100`), where the frozen baseline writes it by hand (`?filter=all&per_page=100&page=1`), and a CI detail names that URL.
 Nothing else changes: an answer, a reason, a commit, a pull request's number, a count and the order of every array compare as they are.
 The mapping of each id is kept beside each oracle's normalized answer.
 The printed text is compared the same way, line by line, with a printed date and time and an age (`12 minutes ago`) replaced too (`normalizeText`).
@@ -318,7 +319,10 @@ Cell 8 is no case of its own: a run that reports every cell and exits 0 reached 
     The check's pass follows the newest result that counts, in the order the answer lists them, as the server's `newestResultStands` does: the first of a failed repository makes it `unknown` for `not_placed`, the first the oracle reads at a basis or unknown makes it the oracle's pass, and with neither it is the oracle's pass.
     So `c-after` and `c-default`, each holding one pass at an own merge commit, read that result `unknown` for `read_failed` and the pass `unknown` for `not_placed`.
     So do `d-branch-1` to `d-branch-4`, whose results are all at commits of the own repository: each of their results reads `unknown` for `read_failed`, and each pass `unknown` for `not_placed` in place of the oracle's `no`.
-    The case of no known merge, where a failed discovery in any repository leaves every result and the pass of a branch check unknown while it keeps its bases, is held by the Go rows of `TestAFailedDiscoveryLeavesTheCheckNotKnown` and not by this proof.
+    The no-known-merge cases are held by the Go rows of `TestAFailedDiscoveryLeavesTheCheckNotKnown`, not by this proof.
+    A failed discovery makes the branch check's pass and its results in scope unknown for `read_failed` only when it fails in a repository the check uses for merge selection; an unreadable linked result keeps `repository_unreadable`.
+    A `default_branch` check whose `ci_repo` names the issue's own repository uses that repository alone, so a failed linked discovery does not change its answer; a scoped `after_merge` check uses only its named repository.
+    A `default_branch` check keeps its default-branch bases, while an `after_merge` check with no eligible merge compares with nothing for `read_failed` instead of `not_merged` when discovery in its selection scope failed.
     In (b2) such a check may read its pass not known, or else reads the oracle's pass, and its results are not held.
 
   A result that reads `unknown` for `read_failed` names a repository (`commit_stands.repo`, which a client prints as the repository whose read did not answer) only where it is of a linked repository whose discovery the cell fails, and then names that one, so a result of a linked repository whose discoveries all answered, or of the own repository, names none.

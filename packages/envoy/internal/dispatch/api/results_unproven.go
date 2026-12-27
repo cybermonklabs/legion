@@ -96,8 +96,9 @@ func (c *comparisonReader) resolveUnproven(ctx context.Context, checks []display
 				row.repo, row.number, now, c.answers)
 			return
 		}
-		failed[index] = deps.Attributor.RefreshPullRequestHead(fetchCtx, deps.Store.Pool, deps.resultsGitHub(), deps.Events, &c.messages,
+		head, err := deps.Attributor.RefreshPullRequestHead(fetchCtx, deps.Store.Pool, deps.resultsGitHub(), deps.Events, &c.messages,
 			row.repo, row.number, now)
+		read[index], failed[index] = delivery.CommitPulls{Heads: []delivery.PullRequestHead{head}}, err
 	}, nil)
 	for index, row := range rows {
 		if !fetched[index] {
@@ -107,16 +108,19 @@ func (c *comparisonReader) resolveUnproven(ctx context.Context, checks []display
 			c.answers.Add(read[index])
 		}
 		key := mergeRowOf(row.repo, row.number)
+		c.rememberHistoryCauses(read[index], nil)
 		if failed[index] != nil {
 			c.log.Warn("dispatch: read again a pull request whose credit no whole read proved",
 				"repo", row.repo, "number", row.number, "error", failed[index])
 			c.unprovenCauses[key] = readCause{key: causeKey{dependency: dependencyPull, repo: row.repo, number: row.number}, err: failed[index]}
 		} else {
-			sourceRepo, err := c.messages.HistoryReadError(row.repo, row.number, "")
+			var history delivery.HistoryReadOutcome
+			if len(read[index].Heads) > 0 {
+				history = read[index].Heads[0].HistoryRead()
+			}
 			c.unprovenCauses[key] = readCause{
-				key:     causeKey{dependency: dependencyHistory, repo: sourceRepo, number: row.number},
-				err:     cmp.Or(err, errStillUnproven),
-				rowRepo: row.repo,
+				key: causeKey{dependency: dependencyHistory, repo: cmp.Or(history.Repo, row.repo), number: row.number, commit: history.Head, base: history.Base, via: history.Via},
+				err: cmp.Or(history.Err, errStillUnproven), rowRepo: row.repo,
 			}
 		}
 		if row.merged {
@@ -170,12 +174,18 @@ func basisKeyOf(repo string, basis model.CheckBasis) (basisKey, bool) {
 
 func (c comparison) unprovenAt(repo string, basis model.CheckBasis) bool {
 	key, named := basisKeyOf(repo, basis)
-	return named && c.unproven[key]
+	_, unproven := c.unproven[key]
+	return named && unproven
+}
+
+func (c comparison) unprovenRead(repo string, basis model.CheckBasis) delivery.EarlierRead {
+	key, _ := basisKeyOf(repo, basis)
+	return c.unproven[key]
 }
 
 func (c comparison) unprovenNonSubject(repo string, basis model.CheckBasis) bool {
 	key, named := basisKeyOf(repo, basis)
-	if !named || !c.unproven[key] {
+	if _, unproven := c.unproven[key]; !named || !unproven {
 		return false
 	}
 	return !slices.ContainsFunc(c.subjects, func(subject headSubject) bool {
@@ -184,20 +194,19 @@ func (c comparison) unprovenNonSubject(repo string, basis model.CheckBasis) bool
 	})
 }
 
-func (c *comparisonReader) unprovenBases(heads []delivery.AttributedHead) map[basisKey]bool {
+func (c *comparisonReader) unprovenBases(heads []delivery.AttributedHead) map[basisKey]delivery.EarlierRead {
 	if c.at != noCommitNamed {
 		return nil
 	}
-	var unproven map[basisKey]bool
+	var unproven map[basisKey]delivery.EarlierRead
 	for _, head := range heads {
 		if head.Proven {
 			continue
 		}
 		if unproven == nil {
-			unproven = map[basisKey]bool{}
+			unproven = map[basisKey]delivery.EarlierRead{}
 		}
-		unproven[basisKey{repo: strings.ToLower(head.RowRepo()), commit: head.HeadSHA, number: head.Number}] = true
-		c.met(c.unprovenCause(head.RowRepo(), head.Number, head.Incomplete))
+		unproven[basisKey{repo: strings.ToLower(head.RowRepo()), commit: head.HeadSHA, number: head.Number}] = head.Incomplete
 	}
 	return unproven
 }

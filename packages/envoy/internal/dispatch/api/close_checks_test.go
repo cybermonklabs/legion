@@ -2,7 +2,6 @@ package api
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -84,78 +83,23 @@ func closeCheckStatus(t *testing.T, database *store.Store, issue, wantStatus str
 	}
 }
 
-type checkRunsFake struct {
-	mu    sync.Mutex
-	runs  map[string][]map[string]any
-	fault int
-	asked map[string]int
-}
-
-func newCheckRunsFake() *checkRunsFake {
-	return &checkRunsFake{runs: map[string][]map[string]any{}, asked: map[string]int{}}
-}
-
-func (f *checkRunsFake) set(sha string, runs ...map[string]any) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.runs[sha] = runs
-}
-
-func (f *checkRunsFake) failWith(status int) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.fault = status
-}
-
-func (f *checkRunsFake) reads(sha string) int {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	return f.asked[sha]
-}
-
-func (f *checkRunsFake) allReads() int {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	total := 0
-	for _, asked := range f.asked {
-		total += asked
-	}
-	return total
-}
-
-func (f *checkRunsFake) serve(w http.ResponseWriter, r *http.Request) {
-	sha := r.PathValue("sha")
-	f.mu.Lock()
-	f.asked[sha]++
-	fault, runs := f.fault, f.runs[sha]
-	f.mu.Unlock()
-	if fault != 0 {
-		w.WriteHeader(fault)
-		fmt.Fprintf(w, `{"message":"Server Error at the check runs of %s"}`, sha)
-		return
-	}
-	body, err := json.Marshal(map[string]any{"total_count": len(runs), "check_runs": runs})
-	if err != nil {
-		w.WriteHeader(http.StatusInternalServerError)
-		return
-	}
-	_, _ = w.Write(body)
-}
-
-func closeCheckRunsServed(t *testing.T, serve http.HandlerFunc) (http.Handler, *store.Store, *server) {
+func closeCheckRunsServed(t *testing.T, serve http.HandlerFunc, records *listenerCIRig) (http.Handler, *store.Store, *server) {
 	t.Helper()
 	options := resultsGitHubOptions(t, map[string]bool{closeCheckRepo: true}, nil, "main",
 		func(string, string) (int, string) { return http.StatusOK, "diverged" },
 		gitHubRoute{pattern: "GET /repos/{owner}/{repo}/commits/{sha}/check-runs", handler: serve})
 	options.stagedCI = true
+	if records != nil {
+		options.ciRecords = records.reader
+	}
 	handler, database, _, served := newRegisteredTestServer(t, options)
 	return handler, database, served
 }
 
-func resultsGitHubCheckRuns(t *testing.T) (http.Handler, *store.Store, *checkRunsFake) {
+func closeGitHubCheckRuns(t *testing.T) (http.Handler, *store.Store, *checkRunsFake) {
 	t.Helper()
 	fake := newCheckRunsFake()
-	handler, database, _ := closeCheckRunsServed(t, fake.serve)
+	handler, database, _ := closeCheckRunsServed(t, fake.serve, nil)
 	return handler, database, fake
 }
 
@@ -344,7 +288,7 @@ func TestAStatusChangeDryRunCarryingTheRequestsLinkAnswersTheBasisRefusal(t *tes
 
 func TestAChangedCloseBasisTakesPrecedenceOverAnUnreadableCurrentCheck(t *testing.T) {
 	t.Parallel()
-	handler, database, github := resultsGitHubCheckRuns(t)
+	handler, database, github := closeGitHubCheckRuns(t)
 	issue := issueInRepository(t, handler, "CLOSE", closeCheckRepo, "Change a basis with an unreadable CI check").Key
 	closeCheckDocument(t, handler, issue, ciCheckBlock("k1", ciCheckKept))
 	head := closeCheckStoredMerge(t, database, issue)
@@ -516,7 +460,7 @@ func TestAReopenIsNotJudgedByTheChecks(t *testing.T) {
 
 func TestARepeatedCloseOfAnAlreadyClosedIssueReadsNoChecks(t *testing.T) {
 	t.Parallel()
-	handler, database, github := resultsGitHubCheckRuns(t)
+	handler, database, github := closeGitHubCheckRuns(t)
 	issue := issueInRepository(t, handler, "CLOSE", closeCheckRepo, "Closed before the merge and pending job were known").Key
 	closeCheckDocument(t, handler, issue, ciCheckBlock("k1", ciCheckKept))
 	requireTaken(t, "close before learning the merge or check", closeCheckPatch(t, handler, issue, "done"), http.StatusOK)
@@ -560,7 +504,7 @@ func TestTheOutageEndClosesAnIssueWithNoChecks(t *testing.T) {
 
 func TestACloseIsRefusedWhileACICheckCannotBeRead(t *testing.T) {
 	t.Parallel()
-	handler, database, github := resultsGitHubCheckRuns(t)
+	handler, database, github := closeGitHubCheckRuns(t)
 	issue := issueInRepository(t, handler, "CLOSE", closeCheckRepo, "Merged with an unreadable CI check").Key
 	closeCheckDocument(t, handler, issue, ciCheckBlock("k1", ciCheckKept))
 	head := closeCheckStoredMerge(t, database, issue)
@@ -577,7 +521,7 @@ func TestACloseIsRefusedWhileACICheckCannotBeRead(t *testing.T) {
 
 func TestACloseWithAnUnreadableAndAFailingCheckIsRefused409(t *testing.T) {
 	t.Parallel()
-	handler, database, github := resultsGitHubCheckRuns(t)
+	handler, database, github := closeGitHubCheckRuns(t)
 	issue := issueInRepository(t, handler, "CLOSE", closeCheckRepo, "Merged with unreadable and failing checks").Key
 	closeCheckDocument(t, handler, issue, ciCheckBlock("k1", ciCheckKept)+"\n"+ciCheckBlock("k2", ciCheckOrdinary))
 	head := closeCheckStoredMerge(t, database, issue)
@@ -602,10 +546,14 @@ func TestACloseUsesTheCommonReasonOfACIChecksUnpassedHeads(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			unread, other := newCheckRunsFake(), newCheckRunsFake()
 			unread.failWith(http.StatusBadGateway)
+			var records *listenerCIRig
 			if row.otherReason == "read_failed" {
 				other.failWith(http.StatusBadGateway)
 			} else {
-				other.set(otherHead, completedRun(14, ciCheckRun, "failure"))
+				failed := completedRun(14, ciCheckRun, "failure")
+				other.set(otherHead, failed)
+				records = newListenerCIRig(t)
+				deliverListenerCIRuns(t, records, closeCheckRepo, 14, otherHead, []map[string]any{failed})
 			}
 			handler, database, _ := closeCheckRunsServed(t,
 				func(w http.ResponseWriter, r *http.Request) {
@@ -617,7 +565,7 @@ func TestACloseUsesTheCommonReasonOfACIChecksUnpassedHeads(t *testing.T) {
 					default:
 						http.NotFound(w, r)
 					}
-				})
+				}, records)
 			issue := issueInRepository(t, handler, "CLOSE", closeCheckRepo, row.name).Key
 			closeCheckDocument(t, handler, issue, ciCheckBlock("k1", ciCheckKept))
 			closeCheckStoredMerge(t, database, issue)
@@ -660,7 +608,7 @@ func TestTheChecksRefusalNamesEachCheckAndTheCommand(t *testing.T) {
 		{"503", ciCheckKept, closeCheckUnreadable, "unknown, read_failed", http.StatusServiceUnavailable},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			handler, database, github := resultsGitHubCheckRuns(t)
+			handler, database, github := closeGitHubCheckRuns(t)
 			issue := issueInRepository(t, handler, "CLOSE", closeCheckRepo, "Merged with twelve unpassed checks").Key
 			var doc strings.Builder
 			order := []string{"k4", "k12", "k2", "k5", "k1", "k7", "k8", "k10", "k3", "k6", "k9", "k11"}
@@ -898,7 +846,7 @@ func TestCloseRechecksResultChangedWhileReadingGitHub(t *testing.T) {
 				}
 			}
 			fake.serve(w, r)
-		})
+		}, nil)
 	holdCIReadBounds(t, served)
 	resume := sync.OnceFunc(func() { close(release) })
 	defer resume()
@@ -1251,4 +1199,63 @@ func TestACloseConfirmsLinkedMergeProofsInTheirOriginalScope(t *testing.T) {
 			closeCheckStatus(t, database, issue, "done", true)
 		})
 	}
+}
+
+func TestACloseConfirmsDirectMergeProofProvenDuringComparison(t *testing.T) {
+	t.Parallel()
+	const merge = "1111111111111111111111111111111111111111"
+	const descendant = "2222222222222222222222222222222222222222"
+	var issue string
+	var prove atomic.Bool
+	prove.Store(true)
+	github := resultsGitHubOptions(t, map[string]bool{closeCheckRepo: true}, nil, "main",
+		func(base, head string) (int, string) {
+			if base == "main" && head == descendant || base == descendant && head == merge {
+				return http.StatusOK, "behind"
+			}
+			return http.StatusOK, "diverged"
+		},
+		gitHubRoute{pattern: "GET /repos/{owner}/{repo}/pulls/{number}", handler: func(w http.ResponseWriter, r *http.Request) {
+			if r.PathValue("number") != "12" || !prove.Load() {
+				http.Error(w, "pull request detail unavailable", http.StatusBadGateway)
+				return
+			}
+			fmt.Fprintf(w, `{"number":12,"title":%q,"body":"","html_url":"https://github.com/acme/widgets/pull/12",
+				"state":"closed","merged":true,"merged_at":"2026-11-20T12:00:00Z","merge_commit_sha":%q,
+				"updated_at":"2026-11-20T12:00:00Z","commits":1,
+				"head":{"ref":"legion/work","sha":%q,"repo":{"full_name":"acme/widgets"}},"base":{"ref":"main","sha":%q}}`,
+				issue+" merged work", merge, merge, headCommit)
+		}},
+		gitHubRoute{pattern: "GET /repos/{owner}/{repo}/pulls/{number}/commits", handler: func(w http.ResponseWriter, _ *http.Request) {
+			fmt.Fprint(w, commitListAt(merge))
+		}})
+	handler, database, _, served := newRegisteredTestServer(t, github)
+	settlement := &afterCloseSettlementDocs{API: served.deps.Docs}
+	served.deps.Docs = settlement
+	issue = issueInRepository(t, handler, "MRGPROOF", closeCheckRepo, "Direct merge proof must survive to commit").Key
+	closeCheckDocument(t, handler, issue, ciCheckBlock("k9", `when="after_merge"`))
+	writeKnownMergeOnBase(t, database, closeCheckRepo, 12, merge, issue, "main", merge)
+	if _, err := database.Pool.Exec(t.Context(), `update pull_request_heads
+		set event_at = '2026-11-20T12:00:00Z', attribution_source = 'commit_message',
+			attribution_complete = false, attribution_whole_read_at = null
+		where repo = $1 and number = 12`, closeCheckRepo); err != nil {
+		t.Fatal(err)
+	}
+	recordAfterMerge(t, handler, issue, "k9", "tester", "pass", descendant)
+	settled := false
+	settlement.after = func() {
+		settled = true
+		if _, err := database.Pool.Exec(t.Context(), `update pull_request_heads
+			set attribution_complete = false, attribution_whole_read_at = null
+			where repo = $1 and number = 12`, closeCheckRepo); err != nil {
+			t.Fatal(err)
+		}
+		prove.Store(false)
+	}
+	response := closeCheckPatch(t, handler, issue, "done")
+	if !settled {
+		t.Fatal("close did not reach the settlement boundary")
+	}
+	closeCheckRefusal(t, response, http.StatusServiceUnavailable, closeCheckUnreadable, "k9")
+	closeCheckStatus(t, database, issue, "triage", false)
 }

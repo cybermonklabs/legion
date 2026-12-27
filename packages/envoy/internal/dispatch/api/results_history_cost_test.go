@@ -479,10 +479,13 @@ func seedProven(t *testing.T, database *store.Store, row provenHistory) {
 	if _, err := database.Pool.Exec(context.Background(), `
 		insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, issue_key, attribution_source,
 			title, url, event_at, checked_at, attribution_rule, attribution_complete, attribution_whole_read_at,
-			attribution_commit_trailer_keys, attribution_commit_keys, attribution_commit_keys_head, attribution_history_decided)
+			attribution_commit_trailer_keys, attribution_commit_keys, attribution_commit_keys_head, attribution_history_decided,
+			attribution_history_repo, attribution_history_base)
 		values ($1, 62, $2, 'legion/x', $3, 'open', $4, $5, 'Tidy the build', 'https://github.com/' || $1 || '/pull/62',
-			'2026-10-20T00:00:00Z', '2026-10-20T00:00:00Z', $6, true, clock_timestamp(), $7, $8, $9, $10)
-	`, parityRepo, row.head, row.base, row.issue, row.source, row.rule, trailers, mentions, keysHead, row.decided); err != nil {
+			'2026-10-20T00:00:00Z', '2026-10-20T00:00:00Z', $6, true, clock_timestamp(), $7, $8, $9, $10,
+			case when $9::text is not null then $1::text end,
+			case when $9::text is not null then $11::text end)
+	`, parityRepo, row.head, row.base, row.issue, row.source, row.rule, trailers, mentions, keysHead, row.decided, fmt.Sprintf("b5%02x%036x", 62, 0)); err != nil {
 		t.Fatalf("store %s#62 as a whole read stored it: %v", parityRepo, err)
 	}
 }
@@ -491,7 +494,8 @@ func unproveHistory(t *testing.T, database *store.Store, number int) {
 	t.Helper()
 	if _, err := database.Pool.Exec(context.Background(), `
 		update pull_request_heads set attribution_whole_read_at = null, attribution_commit_trailer_keys = null,
-			attribution_commit_keys = null, attribution_commit_keys_head = null, attribution_history_decided = null
+			attribution_commit_keys = null, attribution_commit_keys_head = null, attribution_history_decided = null,
+			attribution_history_repo = null, attribution_history_base = null
 		where repo = $1 and number = $2`, parityRepo, number); err != nil {
 		t.Fatalf("take the proof from %s#%d: %v", parityRepo, number, err)
 	}

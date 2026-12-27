@@ -100,7 +100,7 @@ func (s *server) refreshMerge(ctx context.Context, fills *mergeTimeFills, repo s
 		fills.answers.Add(pulls)
 		refreshErr = err
 	} else {
-		refreshErr = s.deps.Attributor.RefreshPullRequestHead(ctx, s.deps.Store.Pool, s.deps.resultsGitHub(), s.deps.Events, fills.messages, repo, number, s.resultsNow())
+		_, refreshErr = s.deps.Attributor.RefreshPullRequestHead(ctx, s.deps.Store.Pool, s.deps.resultsGitHub(), s.deps.Events, fills.messages, repo, number, s.resultsNow())
 	}
 	if refreshErr != nil {
 		fills.logger().Warn("dispatch: refresh a merged pull request a results read orders", "repo", repo, "number", number, "error", refreshErr)
@@ -296,6 +296,10 @@ func (c *comparisonReader) selectAfterMerge(ctx context.Context, issueKey, repo 
 					continue
 				}
 				candidate := []delivery.MergedPullRequest{pull}
+				if pull.BaseRef == branch && proven.state == mergeHeld && pull.MergedAt != nil && latestProven.MergedAt != nil &&
+					newerMerge(pull.MergeTime(), latestProven) >= 0 {
+					continue
+				}
 				answer, latest := mergeAnswer{state: mergeHeld, commit: pull.MergeCommitSHA}, pull.MergeTime()
 				if pull.BaseRef != branch || pull.MergeCommitSHA == "" {
 					answer, latest = c.newestAfterMerge(ctx, repo, branch, candidate)

@@ -24,7 +24,8 @@ A pull request whose commit list GitHub fails to return now, as on an outage sta
 If GitHub refuses the commit list for good, Dispatch defers the pull request behind new work, as it does for a lock.
 This includes a non-outage error status, a list past the size limit, or a page that does not decode.
 The close step still requires the commit read when the title alone decides attribution.
-Where that read fails for a cause other than a rate limit, the commit keys of a whole read of the pull request's history that Dispatch stored at the same head and base branch under the current rule, on a row still complete and marked, count as it.
+Where that read fails for a cause other than a rate limit, stored commit keys can stand in only when they prove the same actual history repository, captured base and head under the current attribution inputs and rule, on a row still complete and marked.
+A fork's same-number pull request and a matching base branch name do not prove an installed parent's history.
 The step drops a new fork entry so it is not read again for that entry.
 Each pass reads at most 20 pull requests afresh and records at most five closes.
 Before writing to GitHub it reads the pull request and issue again to confirm that the pull request is still open, attributed to the same issue and eligible for the same entry.

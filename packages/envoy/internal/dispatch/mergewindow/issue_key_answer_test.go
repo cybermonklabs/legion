@@ -76,7 +76,7 @@ func (r *keyAnswerRig) open(t *testing.T, pull keyAnswerPull) {
 
 func (r *keyAnswerRig) attribute(t *testing.T) {
 	t.Helper()
-	if err := delivery.NewAttributor().RefreshPullRequestHead(t.Context(), r.h.Store.Pool, r.h.GitHubClient(), nil, nil,
+	if _, err := delivery.NewAttributor().RefreshPullRequestHead(t.Context(), r.h.Store.Pool, r.h.GitHubClient(), nil, nil,
 		mergewindowtest.Repo, 1, time.Now()); err != nil {
 		t.Fatalf("the attribution's read of #1: %v", err)
 	}

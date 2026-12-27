@@ -15,6 +15,7 @@ DATABASE_URL=postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable \
 It runs `results-many-heads.sh` with `RESULTS_MANY_HEADS_CELLS=c9*`: every cell of ["The history cells"](./results-many-heads.md#the-history-cells), the never-answering cells among them, and of ["The cold-read cells"](./results-many-heads.md#the-cold-read-cells), beside the cells each one is judged against, so a host runs them apart from the whole matrix.
 It takes every other input of `results-many-heads.sh` ([Inputs](./results-many-heads.md#inputs)), needs what that script needs, and prints, keeps and exits as that script does.
 Every invocation builds the four required servers and supporting binaries and packs the checkout's client into its fresh work directory; no server binary or head tarball is reused from another invocation, including when `RESULTS_MANY_HEADS_CACHE_DIR` is inherited.
+Its Go builds use Go's build and module caches as the caller's environment sets them, or Go's defaults, and the run never empties them.
 A run takes about 40 minutes: four builds and the packed client, about 8 minutes, three seeds, the third the head's cold read, about 2, and 63 cells (the 62 `c9` cells and `c1-json`, which the 9j cells are judged against) of 5 to 100 seconds each, the never-answering ones about 60 to 100, about 30.
-The run's `timings.txt` records build and client preparation, seeds and individual cells separately.
+The run prints how long the builds, the client preparation, each seed and each cell took as each ends, and its `timings.txt` records the same times.
 It reads no released client, so it downloads none.

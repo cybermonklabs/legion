@@ -161,7 +161,7 @@ func TestAGitHubReadOfADeletedForksPullRequestIsComplete(t *testing.T) {
 	if _, _, err := NewAttributor().ReadThroughCommitPulls(ctx, pool, client, nil, "acme/widgets", sha, time.Now()); err != nil {
 		t.Fatalf("read through the pull requests of %s: %v", sha, err)
 	}
-	if err := NewAttributor().RefreshPullRequestHead(ctx, pool, client, nil, nil, "acme/widgets", 184, time.Now()); err != nil {
+	if _, err := NewAttributor().RefreshPullRequestHead(ctx, pool, client, nil, nil, "acme/widgets", 184, time.Now()); err != nil {
 		t.Fatalf("refresh #184: %v", err)
 	}
 	for _, number := range []int{183, 184} {
@@ -364,7 +364,7 @@ func TestARefusedReadNamesItselfOnTheIncompleteRowItStamps(t *testing.T) {
 	}
 
 	for _, number := range []int{190, 191} {
-		if err := NewAttributor().RefreshPullRequestHead(WithReadID(ctx, "the writer's read"), pool, client, nil, nil, "acme/widgets", number, now); !errors.Is(err, ErrPullRequestNotFound) {
+		if _, err := NewAttributor().RefreshPullRequestHead(WithReadID(ctx, "the writer's read"), pool, client, nil, nil, "acme/widgets", number, now); !errors.Is(err, ErrPullRequestNotFound) {
 			t.Fatalf("the writer's refresh of #%d: %v, want GitHub's refusal", number, err)
 		}
 	}
@@ -469,7 +469,7 @@ func TestEachStampThatNamesAReadWritesItsLine(t *testing.T) {
 			if row.readOnly {
 				_, err = attributor.ReadPullRequestHead(read, pool, fake.newTestClient(), messages, "acme/widgets", 192, now, HeadAnswers{})
 			} else {
-				err = attributor.RefreshPullRequestHead(read, pool, fake.newTestClient(), nil, messages, "acme/widgets", 192, now)
+				_, err = attributor.RefreshPullRequestHead(read, pool, fake.newTestClient(), nil, messages, "acme/widgets", 192, now)
 			}
 			named := !row.complete && !row.unnamed
 			wantLine(t, logtest.JSONLines(t, logged.String()), named, 192, "the request", "Not Found", "the request")

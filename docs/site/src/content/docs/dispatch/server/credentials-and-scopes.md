@@ -206,6 +206,7 @@ Both refusals come before the route's scopes, the sign-in check, the `Idempotenc
 for a broker token, its spent DPoP proof and, wherever the process holds no memory of the tie (on its session's first request in the process, when the token names another person than the one the process last tied the session to, or when its memory of 4096 sessions dropped the session), the session's tie to the token's person ([The person a session acts for](/legion/dispatch/server/project-ownership/#the-person-a-session-acts-for)), both of which the token's verification records before the refusal; for a personal token, its last use.
 `GET /api/v1/issues/{key}/results` is a read:
 a read-only token's read of it asks GitHub exactly what a writer's read made at the same moment asks, answers what that read answers on the rows stored then, and stores no pull request head, no branch commit and no event.
+Nor does it ask for a whole read, which a writer's read in legacy serving asks for at each open pull request's current head where it lists a GitHub Actions run whose suite has no run in the listener's CI record (`pull_request_heads.ci_read_whole_sha`, `delivery.RequestCIWholeReads`, one statement for every such head of the read and no GitHub request).
 In event serving, both read each check CI proves from Dispatch's [CI record](/legion/dispatch/server/ci-intake/), without listing check runs at GitHub or writing to that record.
 In [legacy serving](/legion/dispatch/server/ci-lane/), both list the head's check runs from GitHub.
 It reads the writer's commit-pull claims and default-branch cache without changing them, then uses its own GitHub answers for the rest of the request.
@@ -217,20 +218,29 @@ It follows each next page GitHub names, up to 10 pages of 30 results (`delivery.
 A page past that bound fails the pulls read, so its commit reads as unknown, never as a commit no pull request heads.
 For each pull request that read names, it reads the pull request's whole history only for a head in the repository its credit is held to (`delivery.heldHeadRepository`): the pull request's own repository, or, for a parent's pull request that GitHub names for a fork's commit, the fork the read goes through.
 A parent's pull request is read from the parent with the parent's installation token where the App is installed there, and otherwise with the fork's.
-The stored row and a failed history read can therefore name different repositories: diagnostics name the repository whose history was read, while proof and reconciliation keep the stored row's identity.
+A refresh whose installed-parent read returns 404 can fall back to the fork's own pull request.
+The stored row and a history read can therefore name different repositories: reusable keys and diagnostics retain the actual history repository, separately from the row's identity.
 It skips that read where an external link, an eligible GitHub issue citation, the head branch, a title naming exactly one issue of the repository, or a body `Dispatch:` trailer decides attribution, whatever else its title or body mentions (`delivery.attributeHead`).
-That history is the pull request's commit list (`GET /repos/{owner}/{repo}/pulls/{number}/commits`), which GitHub's REST documentation says holds at most 250 commits, three pages of 100; where the list holds 250, the pull request (`GET /repos/{owner}/{repo}/pulls/{number}`); and where that counts more commits, the comparison of its base and head (`GET /repos/{owner}/{repo}/compare/{base}...{head}`, 250 commits a page, under 10,000 commits, since GitHub's count of a comparison stops at 10,000, so the read takes none that counts 10,000 as whole).
-A short list that cannot prove the caller's pinned head is also checked through the comparison of that head and its base.
+That history starts with the pull request's commit list (`GET /repos/{owner}/{repo}/pulls/{number}/commits`), which GitHub's REST documentation says holds at most 250 commits, three pages of 100.
+A supplied commit count must agree with a list before it can be whole.
+Where the list cannot prove the captured history, the reader obtains the pull request's count, base and head when needed (`GET /repos/{owner}/{repo}/pulls/{number}`) and reads their comparison (`GET /repos/{owner}/{repo}/compare/{base}...{head}`).
+An open pinned pull request with exactly 250 listed and counted commits can still require that comparison.
+Comparison pages request 250 commits, but also accept GitHub serving 100; a comparison counting 10,000 or more is never taken whole because GitHub's count stops at that cap.
+A short list that cannot prove the caller's pinned head is also checked through that head's complete comparison.
 A list at another head contributes no commits to that proof; a list at the pinned head must be contained in the complete comparison.
 An open pull request's transient comparison failure leaves its credit incomplete for a later read, not permanently refused.
 Each page of the commit list and of the comparison is read within 16 MiB (`commitPageLimit`), and the pull request within 1 MiB, the client's default bound; each of those calls counts under the caller kind `commit_history`.
-Within a results read, equivalent history reads share answers and work under way only for the same repository, pull request, captured head and base, attribution proof and repository-token route (`delivery.CommitMessageReads`).
-A pull-request payload already read through that route can resolve an omitted base commit to that same history; a different explicit base, proof or route never joins it.
+Within a results read, equivalent history reads share answers and work under way only for the same source repository, pull request, captured head and base, attribution proof and repository-token route (`delivery.CommitMessageReads`).
+An omitted base can join an explicit base only when the captured pull-request payload proves they name the same history; a different explicit base, proof or route stays separate.
 A fetch that runs on after a writer's caller leaves reads again a history whose own caller context ended.
-For a pull request a pulls read names, it reads none where the process's memo holds the history at the same base and head, or where the pull request's stored row, which a whole read proved at the same head and base branch under this build's rule (`delivery.AttributionRuleVersion`), holds that history's commit keys (`delivery.storedHistoryKeys`).
+A validated process-memo hit at a known repository/base/head can avoid history calls.
+If the reader finds that memo only after list or detail reads, those calls have already occurred and still count.
+Stored commit keys can stand in only for the same captured history and attribution proof, including its actual source repository; a matching row repository and base branch name alone are insufficient.
 [`fetchCommitMessagesWithToken`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/delivery/commit_history.go) defines the history read, and [`intake.go`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/delivery/intake.go) its bounds (`maxCommitPages`, `comparePageSize`, `maxHistoryCommits` and `commitPageLimit`).
-A read at the present time that names no commit can also read again, once each, the pull request of each unproven head and merge of the checks' issues: an incomplete row of any source, or a row whose credit a history could change and no whole read has proved.
-It reads the whole history where that history can decide the credit and the process's memo does not hold it (`resolveUnproven`, `internal/dispatch/api/results_unproven.go`).
+A read at the present time that names no commit and has a GitHub reader can also reread each unproven head and merge once: an incomplete row of any stored source, or a row whose credit a history could change and no whole read has proved.
+An independently qualifying external pull-request link can prove a basis without trusting that stored credit.
+A refusal at the current attribution rule holds the reread off until `delivery.CommitPullSettledFor` ends; without a GitHub reader the row remains unproven.
+It reads the whole history where that history can decide the credit and no equivalent validated evidence supplies it (`resolveUnproven`, `internal/dispatch/api/results_unproven.go`).
 A pulls read planned before an earlier application of the same read learns a head at that commit is discarded when applied and still counts.
 It compares each result commit against the default branch if a fresh stored branch answer does not place it.
 For a check CI proves it reads every open pull request head in scope, or the final head of the last matching merge when none is open.
@@ -246,7 +256,10 @@ Those reads spend the rate limit of the installation whose token they carry: the
 GitHub gives an installation at least 5,000 REST requests an hour and reports the budget in `X-RateLimit-Limit`.
 A poll every N seconds of an issue whose read makes R of those reads costs R × 3600 / N of them an hour:
 a read of three calls polled every 10 seconds spends 1,080 an hour, and a read whose issue has 300 uncovered result commits of `before_merge` checks can make 300 pulls reads, one for each, so 17 such reads can spend 5,000.
-A history of more than 250 commits that neither the process's memo nor a stored row holds adds, where each call answers on its first try, four calls to R, three list pages and the pull request (three where the read already holds the pull request), and one more for each page of its comparison, 250 commits a page where GitHub serves that many; a comparison that counts 10,000 commits or more, or whose first page counts another number of commits than the pull request, costs its first page alone, and each try GitHub is asked again adds one.
+A history that requires comparison adds up to three list-page calls, a pull-request detail call where the captured payload supplies no usable count/base/head, and one call for each comparison page, where each answers on its first try.
+Exactly 250 commits can require comparison as well.
+A memo hit before those calls costs none; one found after list/detail calls does not erase their cost.
+A comparison that counts 10,000 or more, or disagrees with the captured pull-request count, is refused on its first page; each retry adds a call.
 A writer whose read finds no pull request headed at the commit can hold that answer for every process until Dispatch writes a pull request head at that commit or the 12-to-24-hour deadline expires (`delivery.CommitPullHeldUntil`).
 This long hold requires an applied pull request delivery in the last day, a repository that is not a fork and kept its name, and an answer in which every pull request names that repository as its base.
 Otherwise a nonempty answer holds for an hour and an empty answer holds for five minutes.

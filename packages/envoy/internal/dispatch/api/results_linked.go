@@ -371,7 +371,11 @@ func (c *comparisonReader) readLinkedBranchBases(ctx context.Context, check disp
 	own := c.mergesIn(ctx, check.IssueKey, *ownRepo, false)
 	linked := c.linkedMergeCandidates(ctx, check.IssueKey)
 	if !own.read || len(own.pulls) == 0 && !linked.read || c.mergedNotKnown(own, linked.repos) {
-		return noBases(model.ReasonReadFailed)
+		compared := noBases(model.ReasonReadFailed)
+		if c.discoveryFailedFor(check.IssueKey, strings.ToLower(repo)) {
+			compared.mergeUnread = model.ReasonReadFailed
+		}
+		return compared
 	}
 	merged := len(own.pulls) > 0 || len(linked.repos) > 0
 	missed := !merged && c.discoveryFailedFor(check.IssueKey, "")

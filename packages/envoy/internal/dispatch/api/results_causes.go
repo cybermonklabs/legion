@@ -62,8 +62,11 @@ func (c *comparisonReader) unattributedCauses(ctx context.Context, sha string, h
 		switch {
 		case !head.Unattributed:
 		case own != "" && head.Incomplete.By == own:
-			sourceRepo, err := c.messages.HistoryReadError(head.Repo, head.Number, sha)
-			causes = append(causes, historyReadCause(sourceRepo, head.Repo, head.Number, err, delivery.EarlierRead{}))
+			if cause, held := c.historyCauses[historyRowKey{repo: strings.ToLower(head.Repo), number: head.Number, head: sha}]; held {
+				causes = append(causes, cause)
+			} else {
+				causes = append(causes, historyReadCause(head.Repo, head.Repo, head.Number, sha, "", "", nil, delivery.EarlierRead{}))
+			}
 		default:
 			causes = append(causes, readCause{
 				key:     causeKey{dependency: dependencyStoredHeads, repo: head.Repo, commit: sha, number: head.Number},
@@ -121,10 +124,10 @@ func restsOnNotKnownRead(check displaymodel.CheckBlock) bool {
 }
 
 type causeKey struct {
-	dependency, issue, repo, commit, branch, merge string
-	objectKind, objectName                         string
-	objectID                                       int64
-	number, attempt                                int
+	dependency, issue, repo, commit, branch, merge, base, via string
+	objectKind, objectName                                    string
+	objectID                                                  int64
+	number, attempt                                           int
 }
 
 type readCause struct {
@@ -154,6 +157,7 @@ func (c readCause) attrs(checks []string) []any {
 	for _, field := range []struct{ name, value string }{
 		{"issue", c.key.issue}, {"repo", c.key.repo}, {"commit", c.key.commit}, {"branch", c.key.branch}, {"merge", c.key.merge},
 		{"object_kind", c.key.objectKind}, {"object_name", c.key.objectName},
+		{"base", c.key.base}, {"via", c.key.via},
 	} {
 		if field.value != "" {
 			attrs = append(attrs, field.name, field.value)

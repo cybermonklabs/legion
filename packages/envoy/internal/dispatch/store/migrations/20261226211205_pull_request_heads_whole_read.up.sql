@@ -18,6 +18,9 @@
 --                        null where no history was read.
 --   pull_request_heads.attribution_commit_keys_head
 --                        the head those keys were read at, null with them.
+--   pull_request_heads.attribution_history_repo, .attribution_history_base
+--                        the repository whose pull request history gave those keys and the base
+--                        commit that read captured; keys stand in only for that repository.
 --   pull_request_heads.attribution_history_decided
 --                        true where that history decided the credit: a commit trailer, a title or
 --                        body mention, a commit mention, or no issue at all. The stored source
@@ -72,6 +75,8 @@ alter table pull_request_heads
   add column attribution_commit_trailer_keys text[],
   add column attribution_commit_keys text[],
   add column attribution_commit_keys_head text,
+  add column attribution_history_repo text,
+  add column attribution_history_base text,
   add column attribution_history_decided boolean;
 
 alter table pull_request_heads add constraint pull_request_heads_commit_keys_check check (
@@ -88,14 +93,14 @@ begin
       new.attribution_commit_trailer_keys := null;
       new.attribution_commit_keys := null;
       new.attribution_commit_keys_head := null;
+      new.attribution_history_repo := null;
+      new.attribution_history_base := null;
       new.attribution_history_decided := null;
     elsif (new.issue_key, new.attribution_source, new.attribution_complete)
           is distinct from (old.issue_key, old.attribution_source, old.attribution_complete) then
       new.attribution_whole_read_at := null;
     end if;
   end if;
-  -- The row an upsert proposes is no insert where its key is stored: its conflict arm writes it as
-  -- an update, which this trigger judges then, and the arm reads the proposed row as excluded.
   if new.attribution_complete and new.attribution_whole_read_at is null
      and new.attribution_source not in ('branch', 'external_link', 'github_issue_link')
      and (tg_op = 'UPDATE'

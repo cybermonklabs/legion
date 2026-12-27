@@ -339,10 +339,9 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 		}
 		pr := mergewindow.PullRequest{Number: 4, Head: botHead, FactsHead: botHead, ChecksHead: botHead, HeadRef: "legion/bot-work", BaseRef: "main",
 			Approvals:        []mergewindow.Approval{{Reviewer: "alice", Commit: botHead}},
-			EventCIEvidence:  true,
 			SuccessfulChecks: []string{mergebot.CIOKCheck, "pr-title", "private-names"}, Mergeable: mergewindow.MergeableYes,
 			Rank: mergewindow.DeliveryRank{Known: true, HasIssue: true, IssueKey: botIssue.Key}}
-		stepped.OnEvaluation(t.Context(), repo, mergewindow.Snapshot{Repo: repo, DefaultBranch: "main", BaseSHA: strings.Repeat("c", 40),
+		stepped.OnEvaluation(t.Context(), repo, mergewindow.Snapshot{Repo: repo, DefaultBranch: "main", BaseSHA: strings.Repeat("c", 40), EventCIEvidence: true,
 			PullRequests: []mergewindow.PullRequest{pr}}, mergewindow.Evaluation{Judgement: storetest.Judgement(t, database.Pool, passAt), PassAt: passAt,
 			InputFingerprint: fingerprint, Admissions: []mergewindow.Admission{{Number: 4, Head: botHead, Kind: mergewindow.Free}}})
 		stepped.OnPass(t.Context(), repo)
@@ -641,12 +640,12 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 			}
 			others := 0
 			for kind := range counted {
-				if kind != row.kind && kind != historyKind {
+				if kind != row.kind && !(readsHistory[row.name] && kind == historyKind) {
 					others++
 				}
 			}
 			if _, own := counted[row.kind]; !own || others > 0 {
-				t.Errorf("%s's calls to GitHub counted under %v, want every one under %s, or %s for a history read", row.caller, counted, row.kind, historyKind)
+				t.Errorf("%s's calls to GitHub counted under %v, want %s and history only for a caller that reads it", row.caller, counted, row.kind)
 			}
 			if _, read := counted[historyKind]; readsHistory[row.name] && !read {
 				t.Errorf("%s's calls to GitHub counted under %v; want its history read's under %s", row.caller, counted, historyKind)

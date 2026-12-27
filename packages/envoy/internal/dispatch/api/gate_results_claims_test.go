@@ -95,7 +95,7 @@ func (p *gatePulls) routes() []gitHubRoute {
 func (r gateRig) readClaim(t *testing.T, number int) {
 	t.Helper()
 	a := delivery.NewAttributor().WithMergeBotClaims([]string{r.repo})
-	if err := a.RefreshPullRequestHead(t.Context(), r.served.deps.Store.Pool, r.served.deps.GitHub, nil, nil, r.repo, number, time.Now()); err != nil {
+	if _, err := a.RefreshPullRequestHead(t.Context(), r.served.deps.Store.Pool, r.served.deps.GitHub, nil, nil, r.repo, number, time.Now()); err != nil {
 		t.Fatalf("read the claim of %s#%d: %v", r.repo, number, err)
 	}
 }
@@ -329,11 +329,6 @@ func TestTheGateKeepsAForkOffTheTargetsBranches(t *testing.T) {
 	}
 }
 
-// TestTheResultsReadTakesALinkedHeadAsTheIssues holds GET's read to its linked arm: a pull request
-// the issue links in a repository it does not resolve to is the issue's by the link, whatever
-// wrote its row's attribution. #7 of acme/gadgets, which the issue of acme/widgets links, is on
-// k1's branch, unproven and credited to nobody, and k1 passes at its head: GET's read lets the
-// pass stand.
 func TestTheResultsReadTakesALinkedHeadAsTheIssues(t *testing.T) {
 	t.Parallel()
 	const linked, linkedHead = "acme/gadgets", "e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5"
@@ -347,5 +342,40 @@ func TestTheResultsReadTakesALinkedHeadAsTheIssues(t *testing.T) {
 	r.pass(t, "k1", linkedHead)
 	if stands := checkOf(t, readResults(t, r.handler, r.issue), "k1").PassStands; stands.Answer != model.PassStandsYes {
 		t.Fatalf("GET's read answers k1 %+v; want its pass at %s#7's head to stand", stands, linked)
+	}
+}
+
+// TestTheGateAnswersBranchlessCIForTheExplicitBodyClaimInLegacyMode: #70's branch names another issue and no
+// link names it, so only its body claims the rig's issue (merge_bot_pull_request_claims). The gate
+// takes #70's head from that claim, reads c1's passing go-checks run from the listener's record at
+// that head, lists no check run, and lets the pull request in.
+func TestTheGateAnswersBranchlessCIForTheExplicitBodyClaimInLegacyMode(t *testing.T) {
+	t.Parallel()
+	r := newLegacyGateRig(t, ciEachHeadVerification)
+	other := issueInRepository(t, r.handler, "OTHER", r.repo, "The issue named by the branch")
+	ctx, pool := t.Context(), r.served.deps.Store.Pool
+	const url = "https://github.com/acme/widgets/pull/70"
+	if _, err := pool.Exec(ctx, `delete from issue_external_links where issue_key = $1 and url = $2`, r.issue, url); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `update pull_request_heads set issue_key = $1, head_ref = $2, checked_at = now() where repo = $3 and number = 70`,
+		other.Key, "legion/"+other.Key, r.repo); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `
+		insert into merge_bot_pull_request_claims (repo, number, head_sha, updated_at, body_issue_key, head_in_repo)
+		select repo, number, head_sha, event_at, $2, true
+		from pull_request_heads where repo = $1 and number = 70`, r.repo, r.issue); err != nil {
+		t.Fatal(err)
+	}
+	r.legacy.set(r.repo, headCommit, completedRun(81, "go-checks", "success"))
+	r.legacy.deliver(t, r.repo, 70, headCommit)
+	recordAssigneeGateAcceptanceOf(t, r, 70, headCommit)
+	results, ready := r.readinessAt(t, headCommit, 70)
+	if !results.Read || len(results.Failing) != 0 || !ready.Ready {
+		t.Fatalf("the passing branchless check of the body claim did not stand: results=%+v readiness=%+v", results, ready)
+	}
+	if got := r.legacy.requests(r.repo, headCommit); got != 0 {
+		t.Fatalf("the gate listed GitHub's check runs at %s %d times; want the record's run alone", headCommit, got)
 	}
 }

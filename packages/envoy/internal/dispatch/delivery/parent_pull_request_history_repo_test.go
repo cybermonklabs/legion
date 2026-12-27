@@ -123,7 +123,7 @@ func TestAnInstalledParentsPullRequestIsReadFromTheParentWithItsToken(t *testing
 	if _, err := pool.Exec(ctx, `update pull_request_heads set checked_at = null where repo = $1 and number = 22416`, forkRepo); err != nil {
 		t.Fatalf("leave (%s, 22416) unread: %v", forkRepo, err)
 	}
-	if err := NewAttributor().RefreshPullRequestHead(ctx, pool, client, nil, nil, forkRepo, 22416, time.Now()); err != nil {
+	if _, err := NewAttributor().RefreshPullRequestHead(ctx, pool, client, nil, nil, forkRepo, 22416, time.Now()); err != nil {
 		t.Fatalf("refresh (%s, 22416): %v", forkRepo, err)
 	}
 	mu.Lock()
@@ -181,7 +181,7 @@ func TestAnInstalledParentsFailedHistoryReadNamesTheParentInCommitMessageReads(t
 	if err != nil || len(pulls.Heads) != 1 || pulls.Heads[0].Repo != forkRepo || pulls.Heads[0].HistoryRepository() != parentRepo || pulls.Heads[0].AttributionComplete {
 		t.Fatalf("read-through pulls=%+v err=%v; want one incomplete fork-keyed head", pulls, err)
 	}
-	source, readErr := readThrough.HistoryReadError(forkRepo, 22418, sha)
+	source, readErr := pulls.Heads[0].HistoryRead().Repo, pulls.Heads[0].HistoryRead().Err
 	var statusErr *githubapp.StatusError
 	if source != parentRepo || !errors.As(readErr, &statusErr) || statusErr.Status != http.StatusBadGateway {
 		t.Fatalf("read-through HistoryReadError(%s, 22418, %s) = (%q, %v); want (%q, 502)", forkRepo, sha, source, readErr, parentRepo)
@@ -191,10 +191,11 @@ func TestAnInstalledParentsFailedHistoryReadNamesTheParentInCommitMessageReads(t
 	}
 
 	var refresh CommitMessageReads
-	if err := attributor.RefreshPullRequestHead(ctx, pool, client, nil, &refresh, forkRepo, 22418, time.Now()); err != nil {
+	refreshed, err := attributor.RefreshPullRequestHead(ctx, pool, client, nil, &refresh, forkRepo, 22418, time.Now())
+	if err != nil {
 		t.Fatalf("refresh (%s, 22418): %v", forkRepo, err)
 	}
-	source, readErr = refresh.HistoryReadError(forkRepo, 22418, "")
+	source, readErr = refreshed.HistoryRead().Repo, refreshed.HistoryRead().Err
 	statusErr = nil
 	if source != parentRepo || !errors.As(readErr, &statusErr) || statusErr.Status != http.StatusBadGateway {
 		t.Fatalf("refresh HistoryReadError(%s, 22418, \"\") = (%q, %v); want (%q, 502)", forkRepo, source, readErr, parentRepo)

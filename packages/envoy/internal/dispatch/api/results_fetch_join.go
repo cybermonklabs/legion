@@ -27,13 +27,20 @@ type commitPullFlight struct {
 }
 
 type pullHistoryKey struct {
-	repo   string
-	number int
-	head   string
+	repo              string
+	number            int
+	head              string
+	base, source, via string
+}
+
+type historyRowKey struct {
+	repo, head string
+	number     int
 }
 
 func pullHistoryOf(head delivery.PullRequestHead) pullHistoryKey {
-	return pullHistoryKey{repo: head.Repo, number: head.Number, head: head.HeadSHA}
+	read := head.HistoryRead()
+	return pullHistoryKey{repo: head.Repo, number: head.Number, head: head.HeadSHA, base: read.Base, source: read.Repo, via: read.Via}
 }
 
 func (f *commitPullFlights) start(pair [2]string, lead bool) (joined, own *commitPullFlight) {
@@ -179,7 +186,7 @@ func (c *comparisonReader) historyErrors(read commitPullRead) map[pullHistoryKey
 		if head.State != "open" && head.State != "merged" || head.AttributionComplete {
 			continue
 		}
-		if _, err := c.messages.HistoryReadError(head.Repo, head.Number, head.HeadSHA); err != nil {
+		if err := head.HistoryRead().Err; err != nil {
 			if errs == nil {
 				errs = map[pullHistoryKey]error{}
 			}

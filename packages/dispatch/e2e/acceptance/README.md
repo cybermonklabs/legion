@@ -217,9 +217,10 @@ the work that added it, and each runs that check's `run` and asserts its `negati
   so the check is unread for `read_failed`), no run of the name, `timed_out`, a conclusion R3 does
   not name, a head the record holds no row of (unread for `read_failed`), and a re-run in the next
   attempt of the workflow run, which decides in both orders of the two conclusions.
-- `k4`: a tester's and an implementer's result for a check CI proves are refused `409
-  CHECK_PROVED_BY_CI`, naming the block and the run; the same call against an ordinary check is
-  recorded and `dispatch results` shows it.
+- `k4`: a tester's result for a check with a passing CI run at a staged pull-request head is
+  refused `409 CHECK_PROVED_BY_CI`, naming the block and the run.
+  The refused call stores no `check_results` row.
+  The same tester records a result for an ordinary check at that commit, and `dispatch results` shows it.
 - `k5`: the whole line the reviewer's gate reads (verdict, commit, role and where the commit
   stands), then a failed re-run, a head moved to a commit no CI delivery reached yet (unread for
   `read_failed`, never the old head's pass), and a head the fake GitHub serves that Dispatch's own

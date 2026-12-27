@@ -1099,21 +1099,7 @@ func (s *foldStandIn) historyAt(head string) []string {
 }
 
 func (s *foldStandIn) reads() *CommitMessageReads {
-	done := make(chan struct{})
-	close(done)
-	reads := &CommitMessageReads{reads: map[historyKey]*commitMessageRead{}}
-	for _, step := range s.steps {
-		if step.writer != foldAnswered {
-			continue
-		}
-		for _, head := range step.pulls.Heads {
-			if head.historyKeys != nil {
-				reads.reads[historyKey{repo: strings.ToLower(head.Repo), number: head.Number, head: head.HeadSHA, base: head.BaseRef,
-					at: commitHead{sha: head.HeadSHA, base: head.BaseRef, merged: head.State == "merged", baseRead: true}}] = &commitMessageRead{done: done, messages: s.historyAt(head.HeadSHA)}
-			}
-		}
-	}
-	return reads
+	return &CommitMessageReads{}
 }
 
 func (s *foldStandIn) attribute(ctx context.Context, q store.Queryer, attributor *Attributor, answers HeadAnswers, args []string) (string, error) {
@@ -1143,7 +1129,7 @@ func (s *foldStandIn) attribute(ctx context.Context, q store.Queryer, attributor
 	s.head = head
 	s.mu.Unlock()
 	before := s.calls.Load()
-	attributed, err := attributor.attributePayload(ctx, noPageWaits{}, silentLog, s.pool, s.client, s.reads(), tokenFor(s.client, repo), false, repo, repo, repo, payload, stored[number].keysFor(payload))
+	attributed, err := attributor.attributePayload(ctx, noPageWaits{}, silentLog, s.pool, s.client, s.reads(), tokenFor(s.client, repo), false, repo, repo, repo, payload, stored[number].keysFor(repo, payload))
 	if err != nil {
 		return "", err
 	}

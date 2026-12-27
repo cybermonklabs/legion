@@ -175,7 +175,7 @@ func TestMergeBotSnapshotRequiresAnIssueClaim(t *testing.T) {
 			fake.mu.Unlock()
 			a := windowAttributor().WithMergeBotClaims([]string{repo})
 			now := windowSnapshotNow(t, ctx, r.pool)
-			if err := a.RefreshPullRequestHead(ctx, r.pool, r.github, nil, nil, repo, number, now); err != nil {
+			if _, err := a.RefreshPullRequestHead(ctx, r.pool, r.github, nil, nil, repo, number, now); err != nil {
 				t.Fatal(err)
 			}
 			snapshot, err := a.LoadEveryWindowSnapshot(ctx, r.pool, repo, now)
@@ -232,7 +232,7 @@ func TestMergeBotSnapshotRefreshesAnEditedIssueClaimAtTheSameHead(t *testing.T) 
 	}
 	first := windowTestStart.Truncate(time.Second)
 	setBody("Dispatch: LINK-1", first)
-	if err := a.RefreshPullRequestHead(ctx, r.pool, r.github, nil, nil, repo, number, first); err != nil {
+	if _, err := a.RefreshPullRequestHead(ctx, r.pool, r.github, nil, nil, repo, number, first); err != nil {
 		t.Fatal(err)
 	}
 	check(true, "LINK-1")
@@ -276,7 +276,7 @@ func TestMergeBotSnapshotKeepsAClaimAnEventPublishedDuringAFailedRead(t *testing
 	fake.mu.Lock()
 	fake.rest[number] = pull
 	fake.mu.Unlock()
-	if err := a.RefreshPullRequestHead(ctx, r.pool, r.github, nil, nil, repo, number, first); err != nil {
+	if _, err := a.RefreshPullRequestHead(ctx, r.pool, r.github, nil, nil, repo, number, first); err != nil {
 		t.Fatal(err)
 	}
 	edited := first.Add(time.Second)

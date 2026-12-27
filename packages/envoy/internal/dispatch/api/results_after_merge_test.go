@@ -1023,4 +1023,41 @@ func TestAFailedDiscoveryKeepsAnOffMainResultUnknownBesideALinkedPass(t *testing
 			t.Errorf("the linked pass stands %+v, want at_basis in the repository whose discovery succeeded", linked.CommitStands)
 		}
 	})
+	t.Run("uncertain attribution keeps own and linked failed-discovery placement", func(t *testing.T) {
+		forEachCaller(t, func(t *testing.T, caller discoveryCaller) {
+			rig := newDiagnosticsRig(t, appKey, "UNCDISC", nil)
+			rig.upload(t, parityBeforeMergeCheck+"\n"+parityDefaultBranchCheck+"\n"+
+				ciCheckBlock("d2", `when="default_branch" ci_repo="`+parityLinkedRepo+`"`)+"\n"+
+				ciCheckBlock("d3", `when="default_branch" ci_repo="`+parityRepo+`"`))
+			rig.linksTools(t)
+			storeIssueMerge(t, rig.stack.rig.database, parityRepo, rig.issue, newerMainMerge(true))
+			rig.recordOfLinked(t, "the linked discovery result", "k1", linkedUnheadedCommit)
+			rig.record(t, "the own discovery result", "k1", "pass", secondUnheadedCommit)
+			rig.recordOfLinked(t, "the unscoped linked branch result", "d1", linkedUnheadedCommit)
+			rig.recordOfLinked(t, "the scoped linked branch result", "d2", linkedUnheadedCommit)
+			rig.record(t, "the scoped own off-main result", "d3", "fail", unheadedCommit)
+			rig.stack.github.answersCompare(func(string, string) (int, string) { return http.StatusOK, "diverged" })
+			rig.github.answer(parityPull+" of "+parityRepo, discoveryServerError)
+			rig.github.answer(pullsKey(parityRepo, secondUnheadedCommit), discoveryBadGateway)
+			rig.github.answer(pullsKey(parityLinkedRepo, linkedUnheadedCommit), discoveryBadGateway)
+
+			read, logID, lines := rig.readLogged(t, caller, "uncertain attribution beside own and linked discovery failures")
+			rig.wantStands(t, read, "d1", "the unscoped linked branch result", notKnownResult+" of "+parityLinkedRepo)
+			rig.wantStands(t, read, "d2", "the scoped linked branch result", notKnownResult+" of "+parityLinkedRepo)
+			rig.wantStands(t, read, "d3", "the scoped own off-main result", notKnownResult)
+			for _, id := range []string{"d1", "d2", "d3"} {
+				check := checkOf(t, read, id)
+				if len(check.ComparedWith) != 0 || len(check.PassStands.Subjects) != 0 ||
+					check.ComparedNothing != model.ReasonReadFailed || check.PassStands.Answer != model.PassStandsUnknown {
+					t.Errorf("%s adds a basis or subject, or loses uncertainty: %+v", id, check)
+				}
+			}
+			wantCauseOnceFor(t, lines, logID, causeWant{dependencyCommitPulls, map[string]any{
+				"repo": parityRepo, "commit": secondUnheadedCommit,
+			}, "502"}, "k1", "d1", "d3")
+			wantCauseOnceFor(t, lines, logID, causeWant{dependencyCommitPulls, map[string]any{
+				"repo": parityLinkedRepo, "commit": linkedUnheadedCommit,
+			}, "502"}, "k1", "d1", "d2")
+		})
+	})
 }

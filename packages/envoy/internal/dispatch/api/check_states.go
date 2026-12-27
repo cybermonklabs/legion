@@ -56,7 +56,7 @@ type checkStatesSettler struct {
 	docs              docs.API
 	evidence          cievents.Reader
 	stagedCI          bool
-	legacyCI          delivery.CIRecords
+	ciRecords         delivery.CIRecords
 	currentHeadExpiry bool
 	dispatch          cievents.DispatchChecks
 	heads             *delivery.Attributor
@@ -107,7 +107,7 @@ func (r *refusedIssues) list() []string {
 func newCheckStatesSettler(deps Deps, leases duty.Leases, schedule checkStatesSchedule, hooks checkStatesHooks) *checkStatesSettler {
 	settler := &checkStatesSettler{
 		events: deps.Events, docs: deps.Docs, evidence: deps.ciEvidence(), dispatch: deps.DispatchChecks, heads: deps.Attributor, leases: leases,
-		stagedCI: deps.StagedCI, legacyCI: deps.CIRecords,
+		stagedCI: deps.StagedCI, ciRecords: deps.CIRecords,
 		currentHeadExpiry: deps.CheckStatesCurrentHeadExpiry,
 		schedule:          schedule, hooks: hooks, buildCommit: deps.BuildCommit,
 	}
@@ -310,7 +310,6 @@ func (c *checkStatesSettler) pass(ctx context.Context) (next time.Time) {
 
 const checkStateIssueBasisOwed = `basis_owed is not null or verification_serial <> serial`
 
-// Older builds can consume ordinary marks, so repair finds unstamped sets and per-issue stamps independently.
 func (c *checkStatesSettler) owedIssues(ctx context.Context) ([]string, error) {
 	rows, err := c.pool.Query(ctx, `
 		select issue_key from (
@@ -325,6 +324,9 @@ func (c *checkStatesSettler) owedIssues(ctx context.Context) ([]string, error) {
 			select issue_key, null from check_state_serials where (`+checkStateIssueBasisOwed+`) and not issue_key = any($2)
 			union all
 			select issue_key, null from check_state_serials where parent_verification_owed is not null and not issue_key = any($2)
+			union all
+			select issue_key, min(id) from check_states_attribution_owed
+			where not issue_key = any($2) group by issue_key
 		) owed
 		group by issue_key order by min(first) nulls last, issue_key limit $1`, c.schedule.batch, c.refused.list())
 	if err != nil {
@@ -374,6 +376,10 @@ func (c *checkStatesSettler) settleRound(ctx context.Context, issue string) (mor
 	if err != nil {
 		return false, err
 	}
+	var attributionMarks []int64
+	if err := c.pool.QueryRow(ctx, `select coalesce(array_agg(id), '{}') from check_states_attribution_owed where issue_key = $1`, issue).Scan(&attributionMarks); err != nil {
+		return false, fmt.Errorf("read the attribution repair marks of %s: %w", issue, err)
+	}
 	if len(marks) == 0 {
 		if c.refused.holds(issue) {
 			return false, nil
@@ -403,6 +409,9 @@ func (c *checkStatesSettler) settleRound(ctx context.Context, issue string) (mor
 		if _, err := c.pool.Exec(ctx, `delete from check_states_owed where id = any($1)`, marks); err != nil {
 			return false, fmt.Errorf("delete the marks of %s, which no longer exists: %w", issue, err)
 		}
+		if _, err := c.pool.Exec(ctx, `delete from check_states_attribution_owed where id = any($1)`, attributionMarks); err != nil {
+			return false, fmt.Errorf("delete the attribution marks of %s, which no longer exists: %w", issue, err)
+		}
 	} else {
 		computed, err := c.compute(ctx, issue)
 		if err != nil {
@@ -411,12 +420,19 @@ func (c *checkStatesSettler) settleRound(ctx context.Context, issue string) (mor
 		computed.basisOwed = basisOwed
 		computed.parentBasisOwed = parentBasisOwed
 		computed.legacySerialMoved = legacySerialMoved
+		computed.attributionMarks = attributionMarks
 		if c.hooks.afterCompute != nil {
 			c.hooks.afterCompute(issue)
 		}
+		if err := c.recordCIExpiry(ctx, &computed); err != nil {
+			return false, err
+		}
+		if err := c.askWholeReads(ctx, computed.wholeReads); err != nil {
+			return false, err
+		}
 		published, err = c.publish(ctx, issue, marks, failures, computed)
 		if refusal := (*checkStateRefusal)(nil); errors.As(err, &refusal) {
-			return c.dropRefused(ctx, issue, marks, refusal)
+			return c.dropRefused(ctx, issue, marks, attributionMarks, refusal)
 		}
 		if err != nil {
 			return false, err
@@ -430,9 +446,12 @@ func (c *checkStatesSettler) settleRound(ctx context.Context, issue string) (mor
 	return c.dueMarkLeft(ctx, issue)
 }
 
-func (c *checkStatesSettler) dropRefused(ctx context.Context, issue string, marks []int64, refusal *checkStateRefusal) (more bool, err error) {
+func (c *checkStatesSettler) dropRefused(ctx context.Context, issue string, marks, attributionMarks []int64, refusal *checkStateRefusal) (more bool, err error) {
 	if _, err := c.pool.Exec(ctx, `delete from check_states_owed where id = any($1)`, marks); err != nil {
 		return false, fmt.Errorf("delete the marks of %s, whose check states Postgres refused: %w", issue, err)
+	}
+	if _, err := c.pool.Exec(ctx, `delete from check_states_attribution_owed where id = any($1)`, attributionMarks); err != nil {
+		return false, fmt.Errorf("delete the attribution marks of %s, whose check states Postgres refused: %w", issue, err)
 	}
 	c.refused.hold(issue)
 	slog.Error("dispatch: Postgres refused the check states of an issue for good; the settle's marks are dropped",
@@ -443,7 +462,8 @@ func (c *checkStatesSettler) dropRefused(ctx context.Context, issue string, mark
 
 func (c *checkStatesSettler) dueMarkLeft(ctx context.Context, issue string) (bool, error) {
 	var more bool
-	if err := c.pool.QueryRow(ctx, `select exists (select 1 from check_states_owed where issue_key = $1 and due_at <= now())`, issue).Scan(&more); err != nil {
+	if err := c.pool.QueryRow(ctx, `select exists (select 1 from check_states_owed where issue_key = $1 and due_at <= now())
+		or exists (select 1 from check_states_attribution_owed where issue_key = $1)`, issue).Scan(&more); err != nil {
 		return false, fmt.Errorf("read the marks of %s left: %w", issue, err)
 	}
 	return more, nil
@@ -467,7 +487,8 @@ func holdsCheckStatesToPublish(ctx context.Context, q queryer, issue string) (bo
 			or exists (select 1 from check_state_sets where issue_key = $1 and event_seq = 0)
 			or exists (select 1 from check_state_sets where issue_key = $1 and verification_serial is null)
 			or exists (select 1 from check_state_serials where issue_key = $1 and
-				((`+checkStateIssueBasisOwed+`) or parent_verification_owed is not null))`, issue).Scan(&held); err != nil {
+				((`+checkStateIssueBasisOwed+`) or parent_verification_owed is not null))
+			or exists (select 1 from check_states_attribution_owed where issue_key = $1)`, issue).Scan(&held); err != nil {
 		return false, fmt.Errorf("read whether %s has check states to publish: %w", issue, err)
 	}
 	return held, nil
@@ -500,9 +521,22 @@ type checkStatesComputed struct {
 	basisOwed         *string
 	parentBasisOwed   *string
 	legacySerialMoved bool
+	attributionMarks  []int64
 	heads             []headStates
 	retry             bool
+	expiries          []checkStateExpiry
+	wholeReads        []checkStateWholeReads
 	expiresAt         time.Time
+}
+
+type checkStateWholeReads struct {
+	repo, head string
+	reads      ciWholeReads
+}
+
+type checkStateExpiry struct {
+	repo, head string
+	byPR       map[checkStatePRRow]prExpiry
 }
 
 type checkStateSubject struct {
@@ -585,7 +619,7 @@ func (c *checkStatesSettler) compute(ctx context.Context, issue string) (checkSt
 	}
 	var ciMaps map[string]cichecks.Map
 	mapFailed := modeErr
-	if event && modeErr == nil {
+	if modeErr == nil {
 		ciMaps, mapFailed = cichecks.ReadHeads(ctx, c.pool, mapRepos)
 	}
 	derived := map[string]map[string][]displaymodel.CheckResult{}
@@ -598,13 +632,17 @@ func (c *checkStatesSettler) compute(ctx context.Context, issue string) (checkSt
 		if event || modeErr != nil {
 			cis, err = checkStatesCIAt(ctx, c.evidence, c.dispatch, head)
 		} else {
-			var expires map[int]legacyHeadExpiry
-			cis, expires, err = legacyCheckStatesWithBridge(ctx, c.legacyCI, head)
-			if expiryErr := c.recordLegacyCIExpiry(ctx, &computed, head, expires); err == nil {
-				err = expiryErr
+			var expiry ciExpiry
+			var whole ciWholeReads
+			cis, expiry, whole, err = checkStatesListenerCIAt(ctx, c.ciRecords, head)
+			if len(expiry.byPR) > 0 {
+				computed.expiries = append(computed.expiries, checkStateExpiry{repo: subject.repo, head: subject.head, byPR: expiry.byPR})
+			}
+			if len(whole.ask) > 0 || len(whole.clear) > 0 {
+				computed.wholeReads = append(computed.wholeReads, checkStateWholeReads{repo: subject.repo, head: subject.head, reads: whole})
 			}
 		}
-		if err != nil {
+		if err != nil && !ciReadSettles(err) {
 			computed.retry = true
 		}
 		reads[index].cis = cis
@@ -750,7 +788,7 @@ func checkStateSubjects(ctx context.Context, q queryer, heads []delivery.Attribu
 	grouped := map[subjectKey]*checkStateSubject{}
 	unproven := map[pullKey]bool{}
 	var order []subjectKey
-	add := func(repo, head, branch, rowRepo string, number int, isFormer bool) {
+	add := func(repo, head string, pr checkStatePullRequest) {
 		key := subjectKey{strings.ToLower(repo), head}
 		subject, held := grouped[key]
 		if !held {
@@ -758,16 +796,14 @@ func checkStateSubjects(ctx context.Context, q queryer, heads []delivery.Attribu
 			grouped[key] = subject
 			order = append(order, key)
 		}
-		if slices.ContainsFunc(subject.pullRequests, func(pr checkStatePullRequest) bool {
-			return pr.number == number && strings.EqualFold(pr.rowRepo, rowRepo)
+		if slices.ContainsFunc(subject.pullRequests, func(held checkStatePullRequest) bool {
+			return held.number == pr.number && strings.EqualFold(held.rowRepo, pr.rowRepo)
 		}) {
 			return
 		}
-		subject.pullRequests = append(subject.pullRequests, checkStatePullRequest{
-			number: number, branch: branch, isFormer: isFormer, rowRepo: rowRepo,
-			unproven: unproven[pullKey{strings.ToLower(rowRepo), number}],
-		})
-		subject.current = subject.current || !isFormer
+		pr.unproven = unproven[pullKey{strings.ToLower(pr.rowRepo), pr.number}]
+		subject.pullRequests = append(subject.pullRequests, pr)
+		subject.current = subject.current || !pr.isFormer
 	}
 	var repos, branches, rowRepos []string
 	var numbers []int
@@ -775,7 +811,7 @@ func checkStateSubjects(ctx context.Context, q queryer, heads []delivery.Attribu
 		if head.Open {
 			branch, rowRepo := head.ApplicabilityBranch(), head.RowRepo()
 			unproven[pullKey{strings.ToLower(rowRepo), head.Number}] = !head.Proven
-			add(head.Repo, head.HeadSHA, branch, rowRepo, head.Number, false)
+			add(head.Repo, head.HeadSHA, checkStatePullRequest{number: head.Number, branch: branch, rowRepo: rowRepo, wholeRead: head.CIReadWholeSHA})
 			repos, numbers = append(repos, head.Repo), append(numbers, head.Number)
 			branches, rowRepos = append(branches, branch), append(rowRepos, rowRepo)
 		}
@@ -810,7 +846,7 @@ func checkStateSubjects(ctx context.Context, q queryer, heads []delivery.Attribu
 			return nil, fmt.Errorf("read the former heads of the open pull requests: %w", err)
 		}
 		for _, f := range formers {
-			add(f.repo, f.head, f.branch, f.rowRepo, f.number, true)
+			add(f.repo, f.head, checkStatePullRequest{number: f.number, branch: f.branch, rowRepo: f.rowRepo, isFormer: true})
 		}
 	}
 	slices.SortFunc(order, func(a, b subjectKey) int {
@@ -892,6 +928,57 @@ func (p checkStatesPlacement) place(checks []displaymodel.CheckBlock, former *ch
 		placed[check.BlockID] = check
 	}
 	return placed
+}
+
+func (c *checkStatesSettler) recordCIExpiry(ctx context.Context, computed *checkStatesComputed) error {
+	for _, subject := range computed.expiries {
+		for row, pr := range subject.byPR {
+			givenUp := false
+			if !pr.isFormer && !pr.latest.IsZero() {
+				rows, err := c.pool.Query(ctx, `
+					update pull_request_heads
+					set ci_record_expires_at = case when ci_record_expires_at <= now() then ci_record_expires_at
+						else greatest(coalesce(ci_record_expires_at, '-infinity'::timestamptz), $3) end
+					where lower(repo) = any(check_states_repo_spellings($1)) and number = $2 and head_sha = $4 and state = 'open'
+					returning coalesce(ci_gave_up_sha = head_sha, false)`, row.repo, row.number, pr.latest, subject.head)
+				if err != nil {
+					return fmt.Errorf("store when the CI record of %s#%d at %s expires: %w", row.repo, row.number, subject.head, err)
+				}
+				answers, err := pgx.CollectRows(rows, pgx.RowTo[bool])
+				if err != nil {
+					return fmt.Errorf("store when the CI record of %s#%d at %s expires: %w", row.repo, row.number, subject.head, err)
+				}
+				givenUp = slices.Contains(answers, true)
+			}
+			if pr.earliest.IsZero() || (!pr.isFormer && !pr.multiKey && !givenUp && !c.currentHeadExpiry) {
+				continue
+			}
+			if computed.expiresAt.IsZero() || pr.earliest.Before(computed.expiresAt) {
+				computed.expiresAt = pr.earliest
+			}
+		}
+	}
+	return nil
+}
+
+func (c *checkStatesSettler) askWholeReads(ctx context.Context, wholeReads []checkStateWholeReads) error {
+	var asks []delivery.CIWholeRead
+	for _, subject := range wholeReads {
+		for _, row := range subject.reads.ask {
+			asks = append(asks, delivery.CIWholeRead{Repo: row.repo, Number: row.number, SHA: subject.head})
+		}
+	}
+	if err := delivery.RequestCIWholeReads(ctx, c.pool, asks); err != nil {
+		return err
+	}
+	for _, subject := range wholeReads {
+		for _, row := range subject.reads.clear {
+			if err := delivery.ClearCIWholeRead(ctx, c.pool, row.repo, row.number, subject.head); err != nil {
+				return fmt.Errorf("clear the request for a whole read of %s#%d at %s: %w", row.repo, row.number, subject.head, err)
+			}
+		}
+	}
+	return nil
 }
 
 type checkStateKey struct {
@@ -1057,19 +1144,20 @@ func (c *checkStatesSettler) publish(ctx context.Context, issue string, marks []
 			return nil, fmt.Errorf("stamp %s's legacy check sets: %w", issue, err)
 		}
 	}
-	if len(events) > 0 || stampLegacy || computed.legacySerialMoved || computed.basisOwed != nil || computed.parentBasisOwed != nil {
-		// A review or gate change may have committed after compute started.
-		// Clear the stamp only if it is still the one the computation saw.
+	if len(events) > 0 || stampLegacy || computed.legacySerialMoved || computed.basisOwed != nil || computed.parentBasisOwed != nil || len(computed.attributionMarks) > 0 {
 		if _, err := tx.Exec(ctx, `
-			insert into check_state_serials as held (issue_key, serial, verification_serial) values ($1, $2, $2)
+			insert into check_state_serials as held (issue_key, serial, verification_serial, attribution_serial) values ($1, $2, $2, $2)
 			on conflict (issue_key) do update set serial = excluded.serial,
-				verification_serial = excluded.verification_serial,
+				verification_serial = excluded.verification_serial, attribution_serial = excluded.attribution_serial,
 				basis_owed = case when held.basis_owed = $3::text::xid8 then null else held.basis_owed end,
 				parent_verification_owed = case when held.parent_verification_owed = $4::text::xid8
 					then null else held.parent_verification_owed end
 		`, issue, serial, computed.basisOwed, computed.parentBasisOwed); err != nil {
 			return nil, fmt.Errorf("store the check states serial and Verification stamp of %s: %w", issue, err)
 		}
+	}
+	if _, err := tx.Exec(ctx, `delete from check_states_attribution_owed where id = any($1)`, computed.attributionMarks); err != nil {
+		return nil, fmt.Errorf("acknowledge the captured attribution repair of %s: %w", issue, err)
 	}
 	if _, err := tx.Exec(ctx, `delete from check_states_owed where id = any($1)`, marks); err != nil {
 		return nil, fmt.Errorf("delete the settled marks of %s: %w", issue, err)

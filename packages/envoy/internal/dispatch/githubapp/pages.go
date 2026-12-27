@@ -517,7 +517,7 @@ const pullRequestCommitsPerPage = 100
 // PullRequestCommits reads the commits GitHub lists for a pull request, oldest first, following
 // next-page links. A list of 250 can be cut; a caller must check GitHub's pull-request count.
 // A next page past maxPages returns the commits read with PageLimitError(maxPages).
-func (c *Client) PullRequestCommits(ctx context.Context, owner, repo string, number, maxPages int, limit int64, token func() (string, error), retry PageRetry) (CommitList, error) {
+func (c *Client) PullRequestCommits(ctx context.Context, owner, repo string, number, maxPages int, limit int64, token func(context.Context) (string, error), retry PageRetry) (CommitList, error) {
 	if c == nil {
 		return CommitList{}, ErrNoAppKey
 	}
@@ -525,7 +525,7 @@ func (c *Client) PullRequestCommits(ctx context.Context, owner, repo string, num
 	what := fmt.Sprintf("PR #%d", number)
 	var list CommitList
 	err := c.walkPages(path, pageWalk{perPage: pullRequestCommitsPerPage, maxPages: maxPages, capped: PageLimitError(maxPages)}, func(target string, page int) (*github.Response, bool, error) {
-		current, err := token()
+		current, err := token(ctx)
 		if err != nil {
 			return nil, false, fmt.Errorf("mint installation token for the commits of %s page %d: %w", what, page, err)
 		}
@@ -573,7 +573,7 @@ func (c *Client) PullRequestCommits(ctx context.Context, owner, repo string, num
 // (readPagesSideBySide). The count it answers is of pages, each once however many tries the retry
 // made: it includes a page that failed to read, a cut one among them, but not a token mint that
 // failed before it.
-func (c *Client) CompareCommits(ctx context.Context, owner, repo, base, head string, perPage, maxCommits, width int, limit int64, token func() (string, error), retry PageRetry, afterFirst func(total, pagesLeft int) error) (list CommitList, err error) {
+func (c *Client) CompareCommits(ctx context.Context, owner, repo, base, head string, perPage, maxCommits, width int, limit int64, token func(context.Context) (string, error), retry PageRetry, afterFirst func(total, pagesLeft int) error) (list CommitList, err error) {
 	var readPages atomic.Int64
 	defer func() { list.Pages = int(readPages.Load()) }()
 	if c == nil {
@@ -592,7 +592,7 @@ func (c *Client) CompareCommits(ctx context.Context, owner, repo, base, head str
 	}
 	readPage := func(ctx context.Context, page int) (comparePage, error) {
 		var comparison comparePage
-		current, err := token()
+		current, err := token(ctx)
 		if err != nil {
 			return comparison, fmt.Errorf("mint installation token for %s page %d: %w", what, page, err)
 		}
