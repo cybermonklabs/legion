@@ -3,7 +3,7 @@ body: |-
   The controller-p0 scorer judges result-carry reasons and Going prose with route-specific metadata exclusions.
   The proxy marks repeated or Go-fold-equivalent JSON members and bounded member-inspection failures before parsing loses evidence.
   The scorer rejects unreadable judged text, keeps authoritative edit readback, and binds replacement browser judgments to the surviving redacted input.
-  Judge input redacts credentials in every string value before serialization.
+  Judge input redacts credentials in every string value before serialization, including decoded JSON string literals while preserving duplicate members and order.
   Successful plan reviews with incomplete request evidence fail the credential clause, preserving unknown-field precedence and refused-write exclusions.
   The controller-p0 scorer judges workflow-run report summaries, handoff bodies, rating reasons and receipt-return reasons. Successful captures must retain a readable report summary or receipt-return reason, including older captures. Launch-binding and receipt identifiers, failed-task references, verdict tags and retirement flags have exact v2 route exclusions; unknown string fields still fail closed.
   Every consumed credential pass or fail now requires a matching optional `credentialEvidence` identifier over the complete redacted credential-item input. Missing or stale identifiers leave semantic verdicts pending without rewriting archived judgments; browser-only bindings remain separate.
