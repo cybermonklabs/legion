@@ -472,24 +472,22 @@ func TestTheApplyOrderTestKeepsJoinedRowInterfaces(t *testing.T) {
 	const extra = "create table u (id integer, v integer); insert into u values (1,7);"
 	for _, row := range []struct {
 		name, setup, probe, before, after string
-		reported                          bool
+		comparison                        string
 	}{
 		{"view", "create view h as select j::text as value from (u join t using (id)) j",
-			"select value from h", "(1,7,zulu,alpha)", "(1,7,alpha,zulu)", true},
+			"select value from h", "(1,7,zulu,alpha)", "(1,7,alpha,zulu)", "ordered"},
 		{"parsed function", "create function h() returns text language sql begin atomic select j::text from (u join t using (id)) j; end",
-			"select h()", "(1,7,zulu,alpha)", "(1,7,alpha,zulu)", true},
+			"select h()", "(1,7,zulu,alpha)", "(1,7,alpha,zulu)", "ordered"},
 		{"join equality", "create view h as select (j = s)::text as value from (u join t using (id)) j, (select 1 as id,7 as v,'alpha'::text as a,'zulu'::text as z) s",
-			"select value from h", "false", "true", true},
+			"select value from h", "false", "true", "ordered"},
 		{"join JSONB", "create view h as select to_jsonb(j)::text as value from (u join t using (id)) j",
-			"select value from h", `{"v": 7, "id": 1, "a_text": "alpha", "z_text": "zulu"}`, `{"v": 7, "id": 1, "a_text": "alpha", "z_text": "zulu"}`, false},
-		{"join aliases", "create view h as select to_jsonb(j)::text as value from (u join t using (id)) j(id,v,p,q)",
-			"select value from h", `{"p": "zulu", "q": "alpha", "v": 7, "id": 1}`, `{"p": "alpha", "q": "zulu", "v": 7, "id": 1}`, true},
-		{"input aliases", "create view h as select to_jsonb(j)::text as value from (u join t x(id,p,q) using (id)) j",
-			"select value from h", `{"p": "zulu", "q": "alpha", "v": 7, "id": 1}`, `{"p": "alpha", "q": "zulu", "v": 7, "id": 1}`, true},
+			"select value from h", `{"v": 7, "id": 1, "a_text": "alpha", "z_text": "zulu"}`, `{"v": 7, "id": 1, "a_text": "alpha", "z_text": "zulu"}`, "unsupported"},
 		{"unrelated join", "create table n (id integer, k text); insert into n values (1,'fixed'); create view h as select j::text as value from (u join n using (id)) j",
-			"select value from h", "(1,7,fixed)", "(1,7,fixed)", false},
+			"select value from h", "(1,7,fixed)", "(1,7,fixed)", "equal"},
 		{"named subquery", "create view h as select s::text as value from (select id,a_text,z_text from t) s",
-			"select value from h", "(1,alpha,zulu)", "(1,alpha,zulu)", false},
+			"select value from h", "(1,alpha,zulu)", "(1,alpha,zulu)", "equal"},
+		{"nested aliases", "create table n(k integer); insert into n values(8); create view h as select to_jsonb(j)->>'p' as value from ((n cross join t) x(k,id,p,q) cross join (select 7 as c) y) j",
+			"select value from h", "zulu", "alpha", "unsupported"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -499,16 +497,37 @@ func TestTheApplyOrderTestKeepsJoinedRowInterfaces(t *testing.T) {
 				logicalExec(t, store, row.setup)
 			}
 			logicalObservation(t, one, other, row.probe, row.before, row.after)
-			if row.reported {
+			switch row.comparison {
+			case "ordered":
 				logicalDifference(t, one, other, true, "table-rowtype", "a_text", "z_text")
-			} else {
+			case "unsupported":
+				logicalLayoutRefusal(t, one, other, "join JSONB")
+			case "equal":
 				logicalEquality(t, one, other)
+			default:
+				t.Fatalf("unknown comparison expectation %q", row.comparison)
 			}
 			const common = "create table t (id integer,a_text text,z_text text); insert into t (id,a_text,z_text) values (1,'alpha','zulu');"
 			same, again := logicalStores(t, common+extra+row.setup, common+extra+row.setup)
 			logicalEquality(t, same, again)
 		})
 	}
+	t.Run("view before final column", func(t *testing.T) {
+		t.Parallel()
+		const common = "create table t(id integer); create table u(v integer); insert into t values(1); insert into u values(7);"
+		const a = "alter table t add column a_text text default 'alpha';"
+		const z = "alter table t add column z_text text default 'zulu';"
+		const view = "create view h as select to_jsonb(j) as value from (u cross join t) j;"
+		one, other := logicalStores(t, common+z+view+a, common+a+z+view)
+		logicalObservation(t, one, other, "select (value ? 'a_text')::text from h", "false", "true")
+		logicalLayoutRefusal(t, one, other, "join JSONB")
+		same, again := logicalStores(t, common+a+z+view, common+a+z+view)
+		logicalEquality(t, same, again)
+		const tableView = "create view h as select to_jsonb(t) as value from t;"
+		tableOne, tableOther := logicalStores(t, common+z+tableView+a, common+a+z+tableView)
+		logicalObservation(t, tableOne, tableOther, "select (value ? 'a_text')::text from h", "true", "true")
+		logicalEquality(t, tableOne, tableOther)
+	})
 }
 
 func TestTheApplyOrderTestRefusesStoredCatalogReads(t *testing.T) {
@@ -556,8 +575,8 @@ func TestTheApplyOrderTestKeepsExtensionRoutineInterfaces(t *testing.T) {
 	for _, row := range []struct {
 		name, definition, probe, before, after string
 	}{
-		{"result", "create function h() returns public.t language sql return row(1,'alpha'::text,'zulu'::text)::public.t",
-			"select (h()).a_text", "zulu", "alpha"},
+		{"result", "create function h() returns public.t language sql as 'select null::integer, null::text, null::text'",
+			"select (h() is null)::text", "true", "true"},
 		{"parsed body", "create function h() returns text language sql begin atomic select t::text from t; end",
 			"select h()", "(1,zulu,alpha)", "(1,alpha,zulu)"},
 		{"default", "create function h(value text default ('(1,alpha,zulu)'::public.t).a_text) returns text language sql as 'select $1'",
@@ -570,9 +589,122 @@ func TestTheApplyOrderTestKeepsExtensionRoutineInterfaces(t *testing.T) {
 				logicalExec(t, store, "create extension btree_gin; "+row.definition+"; alter extension btree_gin add function h")
 			}
 			logicalObservation(t, one, other, row.probe, row.before, row.after)
-			logicalDifference(t, one, other, true, "table-rowtype", "a_text", "z_text")
+			words := []string{"table-rowtype", "a_text", "z_text"}
+			if row.name == "result" {
+				words = append(words, "declared ordered routine interface")
+			}
+			logicalDifference(t, one, other, true, words...)
 			const common = "create table t (id integer,a_text text,z_text text); insert into t (id,a_text,z_text) values (1,'alpha','zulu');"
 			same, again := logicalStores(t, common+"create extension btree_gin; "+row.definition+"; alter extension btree_gin add function h", common+"create extension btree_gin; "+row.definition+"; alter extension btree_gin add function h")
+			logicalEquality(t, same, again)
+		})
+	}
+}
+
+func TestTheApplyOrderTestKeepsAggregateStateTypes(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, definition, probe string
+	}{
+		{"ordinary", `create aggregate h(jsonb) (sfunc=pg_catalog.jsonb_populate_record,
+			stype=public.t, finalfunc=pg_catalog.to_jsonb, initcond='(1,alpha,zulu)');`,
+			"select h('{}'::jsonb)->>'a_text'"},
+		{"moving", `create aggregate h(jsonb) (sfunc=pg_catalog.jsonb_concat, stype=jsonb, initcond='{}',
+			msfunc=pg_catalog.jsonb_populate_record, minvfunc=pg_catalog.jsonb_populate_record,
+			mstype=public.t, mfinalfunc=pg_catalog.to_jsonb, minitcond='(1,alpha,zulu)');`,
+			"select h('{}'::jsonb) over (order by i rows between 1 preceding and current row)->>'a_text' from generate_series(1,3) i order by i desc limit 1"},
+	} {
+		for _, extension := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/extension=%t", row.name, extension), func(t *testing.T) {
+				t.Parallel()
+				setup := row.definition
+				if extension {
+					setup += "create extension btree_gin; alter extension btree_gin add aggregate h(jsonb);"
+				}
+				one, other := logicalTableRowTypeStores(t, setup)
+				logicalObservation(t, one, other, row.probe, "zulu", "alpha")
+				logicalDifference(t, one, other, true, "table-rowtype", "a_text", "z_text")
+				const common = "create table t(id integer,a_text text,z_text text); insert into t(id,a_text,z_text) values(1,'alpha','zulu');"
+				same, again := logicalStores(t, common+setup, common+setup)
+				logicalEquality(t, same, again)
+			})
+		}
+	}
+}
+
+func TestTheApplyOrderTestKeepsExtensionCastInterfaces(t *testing.T) {
+	t.Parallel()
+	const setup = `create extension btree_gin; create cast (text as public.t) with inout;
+		alter extension btree_gin add cast (text as public.t);`
+	one, other := logicalTableRowTypeStores(t, setup)
+	logicalObservation(t, one, other, "select (('(1,alpha,zulu)'::text)::public.t).a_text", "zulu", "alpha")
+	logicalDifference(t, one, other, true, "table-rowtype", "a_text", "z_text")
+	const common = "create table t(id integer,a_text text,z_text text); insert into t(id,a_text,z_text) values(1,'alpha','zulu');"
+	same, again := logicalStores(t, common+setup, common+setup)
+	logicalEquality(t, same, again)
+}
+
+func TestTheApplyOrderTestKeepsExtensionOperatorInterfaces(t *testing.T) {
+	t.Parallel()
+	const setup = `create extension btree_gin;
+		create function h(public.t,public.t) returns boolean language sql return true;
+		create operator public.=== (leftarg=public.t,rightarg=public.t,function=h);
+		alter extension btree_gin add operator public.=== (public.t,public.t);`
+	one, other := logicalTableRowTypeStores(t, setup)
+	logicalObservation(t, one, other, "select (t operator(public.===) t)::text from t", "true", "true")
+	logicalDifference(t, one, other, true, "table-rowtype", "declared ordered routine interface", "declared operator interface")
+	const common = "create table t(id integer,a_text text,z_text text); insert into t(id,a_text,z_text) values(1,'alpha','zulu');"
+	same, again := logicalStores(t, common+setup, common+setup)
+	logicalEquality(t, same, again)
+}
+
+func TestTheApplyOrderTestRefusesToastPlacementReads(t *testing.T) {
+	t.Parallel()
+	const setup = `alter table t alter column a_text set storage external;
+		alter table t alter column z_text set storage external;
+		update t set a_text=repeat('a',1500),z_text=repeat('z',1500);
+		create view h as select (pg_column_toast_chunk_id(a_text) is not null)::text as value from t;`
+	one, other := logicalTableRowTypeStores(t, "")
+	for _, store := range []*Store{one, other} {
+		logicalExec(t, store, setup)
+	}
+	logicalObservation(t, one, other, "select value from h", "false", "true")
+	logicalLayoutRefusal(t, one, other, "pg_column_toast_chunk_id")
+	const common = "create table t(id integer,a_text text,z_text text); insert into t(id,a_text,z_text) values(1,'alpha','zulu');"
+	same, again := logicalStores(t, common+setup, common+setup)
+	logicalEquality(t, same, again)
+}
+
+func TestTheApplyOrderTestRefusesExtensionTextBodies(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, setup, probe, before, after, function string
+	}{
+		{"uncalled SQL", `create function fx() returns text language sql as $$ select t::text from public.t as t where id=1 $$;
+			alter extension btree_gin add function fx();`,
+			"select fx()", "(1,zulu,alpha)", "(1,alpha,zulu)", "fx"},
+		{"uncalled PLpgSQL", `create function fx() returns text language plpgsql as $$ begin return (select t::text from public.t as t where id=1); end $$;
+			alter extension btree_gin add function fx();`,
+			"select fx()", "(1,zulu,alpha)", "(1,alpha,zulu)", "fx"},
+		{"implicit JSON cast", `create type flag as enum('x');
+			create function flag_json(flag) returns json language sql as $$ select to_json(t::text) from public.t as t $$;
+			create cast (flag as json) with function flag_json(flag);
+			alter extension btree_gin add function flag_json(flag);
+			alter extension btree_gin add cast (flag as json);
+			create view h as select to_jsonb(s)->>'tag' as value from (select 'x'::flag as tag) s;`,
+			"select value from h", "(1,zulu,alpha)", "(1,alpha,zulu)", "flag_json"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			one, other := logicalTableRowTypeStores(t, "create extension btree_gin;")
+			logicalEquality(t, one, other)
+			for _, store := range []*Store{one, other} {
+				logicalExec(t, store, row.setup)
+			}
+			logicalObservation(t, one, other, row.probe, row.before, row.after)
+			logicalLayoutRefusal(t, one, other, row.function, "necessary body has no reviewed effect")
+			const common = "create table t(id integer,a_text text,z_text text); insert into t(id,a_text,z_text) values(1,'alpha','zulu'); create extension btree_gin;"
+			same, again := logicalStores(t, common+row.setup, common+row.setup)
 			logicalEquality(t, same, again)
 		})
 	}
@@ -604,6 +736,28 @@ func TestTheApplyOrderTestKeepsAcquiredTableRowTypes(t *testing.T) {
 			"select value from h",
 			"drop view h",
 		},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			logicalEquality(t, one, other)
+			for _, store := range []*Store{one, other} {
+				logicalExec(t, store, row.setup)
+				defer logicalExec(t, store, row.drop)
+			}
+			probe := "select row(value->>'a_text',value->>'z_text')::text from (" + row.probe + ") observed(value)"
+			logicalObservation(t, one, other, probe, "(zulu,alpha)", "(alpha,zulu)")
+			logicalDifference(t, one, other, true, "table-rowtype", "a_text", "z_text")
+		})
+	}
+}
+
+func TestTheApplyOrderTestKeepsIndirectAcquiredTableRowTypes(t *testing.T) {
+	t.Parallel()
+	one, other := logicalTableRowTypeStores(t, `create table type_source (kind regtype);
+		insert into type_source (kind) values ('public.t'::regtype);
+		create view type_identity as select 'public.t'::regtype as kind;`)
+	for _, row := range []struct {
+		name, setup, probe, drop string
+	}{
 		{
 			"source column",
 			`create view h as select pg_catalog.row_to_json(pg_catalog.record_in('(1,alpha,zulu)', kind, -1)) as value from type_source`,

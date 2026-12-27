@@ -236,10 +236,9 @@ var applyLayoutImplementationGroups = []struct {
 	},
 	{
 		symbols: `oideq oidne oidlt oidle oidgt oidge oidlarger oidsmaller oidin oidout xidin xidout xid8in xid8out
-			regtypein regtypeout regtyperecv regtypesend to_regtype to_regtypemod pg_num_nulls pg_num_nonnulls
-			pg_column_toast_chunk_id`,
+			regtypein regtypeout regtyperecv regtypesend to_regtype to_regtypemod pg_num_nulls pg_num_nonnulls`,
 		effect: "identity",
-		review: "PostgreSQL REL_18_7 oid.c, xid.c, regproc.c, misc.c and varlena.c: numeric identity/name lookup, null bitmap or toast pointer; regtype names acquire identity, not ordered row fields.",
+		review: "PostgreSQL REL_18_7 oid.c, xid.c, regproc.c and misc.c: numeric identity/name lookup or null bitmap; regtype names acquire identity, not ordered row fields.",
 	},
 	{
 		symbols: `record_in record_recv array_in array_recv domain_in domain_recv pg_input_is_valid pg_input_error_info query_to_xml`,

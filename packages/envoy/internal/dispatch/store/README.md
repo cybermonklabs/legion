@@ -40,13 +40,14 @@ Where a table's column order differs, the comparison preserves any ordered inter
 Its composite interface remains ordered even in an empty consumer table.
 A type identity alone leaves column order free to differ.
 Serializing a whole table row to text consumes its ordered interface, even when the stored expression returns a scalar.
-A direct `to_jsonb(row)` use matches fields by name; a joined row requires names that no column alias list can rebind.
+A direct `to_jsonb(row)` use of a table's own row type matches fields by name.
+Under `to_jsonb`, a whole join row involving a reordered table has no general JSONB independence proof and is refused as unsupported; other whole-join-row uses preserve the ordered interface.
 Equality of two whole rows of a table's own type permits reordering only when every field's equality implementation is supported.
 These exceptions apply to that occurrence, not to another ordered consumer in the same expression.
 The comparison reads catalog uses and accepts a routine or extension only when an existing rule or reviewed summary covers its effect.
 `apply_order_layout_summaries_test.go` holds the summaries, with the exact implementation, relevant names and types, and either the tables whose order each uses or why it uses none.
 A changed definition, overload, column, trigger or other assumption invalidates the summaries that depend on it.
-When any table's layout differs, every created non-extension function body that PostgreSQL keeps as text needs a current review, called or not, except the recognized constant-return and unchanged-trigger-row forms.
+When any table's layout differs, every SQL or PL/pgSQL function body that PostgreSQL keeps as text needs a current review, called or not and regardless of extension membership, except the recognized constant-return and unchanged-trigger-row forms.
 Equal layouts need no body review.
 An actual system-relation read in a stored expression or parsed body is unsupported when layouts differ; a type identity or the comparison's own catalog query is not such a read.
 

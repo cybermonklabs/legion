@@ -767,6 +767,9 @@ func (c *applyLayoutCatalog) assess(changed map[string]bool) (uses []applyLayout
 		owner := c.signature(id)
 		declared := append([]uint32{applyLayoutOID(p, "prorettype")}, applyLayoutIDs(p["proargtypes"])...)
 		declared = append(declared, applyLayoutIDs(p["proallargtypes"])...)
+		if aggregate := c.aggregates[id]; aggregate != nil {
+			declared = append(declared, applyLayoutOID(aggregate, "aggtranstype"), applyLayoutOID(aggregate, "aggmtranstype"))
+		}
 		for _, typeID := range declared {
 			if table := changedTypes[typeID]; table != "" {
 				uses = append(uses, applyLayoutUse{owner, table, "declared ordered routine interface", false})
@@ -779,7 +782,8 @@ func (c *applyLayoutCatalog) assess(changed map[string]bool) (uses []applyLayout
 			}
 			uses = append(uses, found...)
 		}
-		if len(p["extensions"].([]any)) != 0 {
+		language := applyLayoutString(p, "language")
+		if len(p["extensions"].([]any)) != 0 && (language == "c" || language == "internal") {
 			continue
 		}
 		if aggregate := c.aggregates[id]; aggregate != nil {
@@ -820,29 +824,35 @@ func (c *applyLayoutCatalog) assess(changed map[string]bool) (uses []applyLayout
 		}
 	}
 	for id, op := range c.operators {
-		if id < 16384 || c.extensionObject("pg_operator", id) {
+		if id < 16384 {
 			continue
 		}
 		owner := "operator " + applyLayoutName(applyLayoutString(op, "schema"), applyLayoutString(op, "oprname"))
-		uses = append(uses, c.routineUses(owner, applyLayoutOID(op, "oprcode"))...)
 		for _, key := range []string{"oprleft", "oprright", "oprresult"} {
 			if table := changedTypes[applyLayoutOID(op, key)]; table != "" {
 				uses = append(uses, applyLayoutUse{owner, table, "declared operator interface", false})
 			}
 		}
+		if c.extensionObject("pg_operator", id) {
+			continue
+		}
+		uses = append(uses, c.routineUses(owner, applyLayoutOID(op, "oprcode"))...)
 	}
 	for _, cast := range c.casts {
-		if applyLayoutOID(cast, "oid") < 16384 || c.extensionObject("pg_cast", applyLayoutOID(cast, "oid")) {
+		if applyLayoutOID(cast, "oid") < 16384 {
 			continue
 		}
 		owner := "cast " + c.typeName(applyLayoutOID(cast, "castsource")) + " to " + c.typeName(applyLayoutOID(cast, "casttarget"))
-		if id := applyLayoutOID(cast, "castfunc"); id != 0 {
-			uses = append(uses, c.routineUses(owner, id)...)
-		}
 		for _, key := range []string{"castsource", "casttarget"} {
 			if table := changedTypes[applyLayoutOID(cast, key)]; table != "" {
 				uses = append(uses, applyLayoutUse{owner, table, "declared cast interface", false})
 			}
+		}
+		if c.extensionObject("pg_cast", applyLayoutOID(cast, "oid")) {
+			continue
+		}
+		if id := applyLayoutOID(cast, "castfunc"); id != 0 {
+			uses = append(uses, c.routineUses(owner, id)...)
 		}
 	}
 	for _, t := range c.triggers {
@@ -1157,7 +1167,7 @@ func (c *applyLayoutCatalog) joinedRowUses(owner string, node *applyLayoutNode, 
 	}
 	seen := map[*applyLayoutNode]bool{}
 	tables := map[string]bool{}
-	aliased, unresolved := false, false
+	unresolved := false
 	var visitEntry, visitExpression func(*applyLayoutNode)
 	visitExpression = func(expression *applyLayoutNode) {
 		if expression.family == "VAR" {
@@ -1180,9 +1190,6 @@ func (c *applyLayoutCatalog) joinedRowUses(owner string, node *applyLayoutNode, 
 			return
 		}
 		seen[current] = true
-		if alias := current.children["alias"]; alias != nil && alias.fields["colnames"] != "<>" {
-			aliased = true
-		}
 		switch current.fields["rtekind"] {
 		case "0":
 			r := c.relations[applyLayoutNodeID(current.fields["relid"])]
@@ -1203,12 +1210,13 @@ func (c *applyLayoutCatalog) joinedRowUses(owner string, node *applyLayoutNode, 
 	if unresolved {
 		return []applyLayoutUse{{owner, "*", "whole-record join input is unresolved", true}}
 	}
-	if named && !aliased {
-		return nil
-	}
 	var uses []applyLayoutUse
 	for table := range tables {
-		uses = append(uses, applyLayoutUse{owner, table, "ordered whole-record join interface", false})
+		if named {
+			uses = append(uses, applyLayoutUse{owner, table, "whole-record join JSONB effect has no reviewed layout independence", true})
+		} else {
+			uses = append(uses, applyLayoutUse{owner, table, "ordered whole-record join interface", false})
+		}
 	}
 	return uses
 }
