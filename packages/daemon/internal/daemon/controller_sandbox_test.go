@@ -143,6 +143,8 @@ var (
 
 func TestTheDaemonsControllerMovesIntoTheProjectsSandboxAtItsNextLaunch(t *testing.T) {
 	t.Parallel()
+	observed := time.Now()
+	t.Cleanup(func() { controllerSandboxObservation(t, "parent-cleanup-last", observed) })
 	gvisor := controllerSandboxSetting{name: "gvisor", sandbox: config.SandboxConfig{Type: config.SandboxGVisor, MicroVM: controllerSandboxBlock()}}
 	microVM := controllerSandboxSetting{name: "microvm", sandbox: config.SandboxConfig{Type: config.SandboxMicroVM, MicroVM: controllerSandboxBlock()}}
 	for _, direction := range []struct {
@@ -164,6 +166,13 @@ func TestTheDaemonsControllerMovesIntoTheProjectsSandboxAtItsNextLaunch(t *testi
 }
 
 func controllerSandboxMove(t *testing.T, from, to controllerSandboxSetting, route controllerSandboxRoute) {
+	observed := time.Now()
+	controllerSandboxObservation(t, "route-begin", observed)
+	t.Cleanup(func() { controllerSandboxObservation(t, "route-cleanup-last", observed) })
+	defer func() {
+		controllerSandboxObservation(t, "route-body-leave", observed)
+		t.Cleanup(func() { controllerSandboxObservation(t, "route-cleanup-first", observed) })
+	}()
 	r := newControllerSandboxRig(t, from)
 	r.boot()
 	first := r.awaitServing("the controller's first launch to come up under "+from.name, "", 0)
@@ -183,6 +192,14 @@ func controllerSandboxMove(t *testing.T, from, to controllerSandboxSetting, rout
 		t.Errorf("the controller's pods were started %d times, want twice: the first boot's and the relaunch's", starts)
 	}
 	r.kube.requireServed(t)
+}
+
+func controllerSandboxObservation(t *testing.T, event string, began time.Time) {
+	t.Helper()
+	now := time.Now()
+	deadline, bounded := t.Deadline()
+	t.Logf("controller420-observation test=%q event=%q wall=%s elapsed=%s deadline=%s bounded=%t",
+		t.Name(), event, now.UTC().Format(time.RFC3339Nano), now.Sub(began), deadline.UTC().Format(time.RFC3339Nano), bounded)
 }
 
 type controllerSandboxRig struct {
@@ -241,12 +258,15 @@ func newControllerSandboxRig(t *testing.T, first controllerSandboxSetting) *cont
 	kube.onPodGone = func(pod string) { r.pods.launchers.podGone(kube.prefix, pod) }
 	kube.onSecret = r.pods.launchers.project
 	kube.run(t)
-	t.Cleanup(r.printLogsOnFailure)
+	t.Cleanup(r.printObservationLogs)
 	return r
 }
 
 func (r *controllerSandboxRig) boot() {
 	r.t.Helper()
+	observed := time.Now()
+	controllerSandboxObservation(r.t, "boot-begin", observed)
+	defer controllerSandboxObservation(r.t, "boot-leave", observed)
 	cfg := r.cfg
 	logger := slog.New(slog.NewJSONHandler(r.logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
 	r.d = startDaemonLogging(r.t, cfg, overrides{
@@ -258,6 +278,9 @@ func (r *controllerSandboxRig) boot() {
 
 func (r *controllerSandboxRig) restart(to controllerSandboxSetting) {
 	r.t.Helper()
+	observed := time.Now()
+	controllerSandboxObservation(r.t, "restart-begin", observed)
+	defer controllerSandboxObservation(r.t, "restart-leave", observed)
 	r.d.stop()
 	k := *r.cfg.Runtime.Kubernetes
 	k.Sandbox = to.sandbox
@@ -381,6 +404,9 @@ func (r *controllerSandboxRig) awaitReadopted(first controllerSandboxServing) co
 
 func (r *controllerSandboxRig) endGeneration(generation uint64) {
 	r.t.Helper()
+	observed := time.Now()
+	controllerSandboxObservation(r.t, "generation-end-begin", observed)
+	defer controllerSandboxObservation(r.t, "generation-end-leave", observed)
 	if err := r.pods.die(generation); err != nil {
 		r.t.Fatal(err)
 	}
@@ -391,6 +417,9 @@ func (r *controllerSandboxRig) endGeneration(generation uint64) {
 
 func (r *controllerSandboxRig) stopForTheKeeper() {
 	r.t.Helper()
+	observed := time.Now()
+	controllerSandboxObservation(r.t, "operator-stop-begin", observed)
+	defer controllerSandboxObservation(r.t, "operator-stop-leave", observed)
 	path := "/legion/v1/operator/claims/" + string(r.token)
 	if status, body := r.d.request(http.MethodPost, path+"/stop", nil, true); status != http.StatusOK && status != http.StatusAccepted {
 		r.t.Fatalf("stop the controller's claim = %d; body %s", status, body)
@@ -409,21 +438,58 @@ func (r *controllerSandboxRig) claim() (api.OperatorClaim, bool) {
 
 func (r *controllerSandboxRig) await(what string, condition func() bool) {
 	r.t.Helper()
-	if !testwait.Holds(testwait.Bounded(r.t, controllerSandboxStep, 10*time.Second), controllerSandboxPoll, condition) {
+	observed := time.Now()
+	controllerSandboxObservation(r.t, "await-begin: "+what, observed)
+	bound := testwait.Bounded(r.t, controllerSandboxStep, 10*time.Second)
+	var firstRead, readBegan, readEnded, called time.Time
+	reads := 0
+	read := func() bool {
+		readBegan = time.Now()
+		if firstRead.IsZero() {
+			firstRead = readBegan
+		}
+		reads++
+		returned := false
+		defer func() {
+			if !returned {
+				controllerSandboxObservation(r.t, "condition-unwind: "+what, readBegan)
+				r.t.Logf("controller420-observation await=%q unwound=true bound=%s reads=%d end-earliest=%s end-latest=%s last-read-begin=%s",
+					what, bound, reads, called.Add(bound).UTC().Format(time.RFC3339Nano), firstRead.Add(bound).UTC().Format(time.RFC3339Nano),
+					readBegan.UTC().Format(time.RFC3339Nano))
+			}
+		}()
+		held := condition()
+		readEnded = time.Now()
+		returned = true
+		return held
+	}
+	called = time.Now()
+	held := testwait.Holds(bound, controllerSandboxPoll, read)
+	r.t.Logf("controller420-observation await=%q held=%t bound=%s reads=%d end-earliest=%s end-latest=%s last-read-begin=%s last-read-end=%s last-read-duration=%s",
+		what, held, bound, reads, called.Add(bound).UTC().Format(time.RFC3339Nano), firstRead.Add(bound).UTC().Format(time.RFC3339Nano),
+		readBegan.UTC().Format(time.RFC3339Nano), readEnded.UTC().Format(time.RFC3339Nano), readEnded.Sub(readBegan))
+	controllerSandboxObservation(r.t, "await-leave: "+what, observed)
+	if !held {
 		r.t.Fatalf("timed out waiting for %s; %s", what, r.diagnose())
 	}
 }
 
 func (r *controllerSandboxRig) diagnose() string {
+	observed := time.Now()
+	controllerSandboxObservation(r.t, "diagnose-begin", observed)
+	defer controllerSandboxObservation(r.t, "diagnose-leave", observed)
 	claimLine := "not listed"
 	request, err := http.NewRequest(http.MethodGet, r.d.base+"/legion/v1/operator/claims", nil)
 	if err == nil {
 		request.Header.Set("Authorization", "Bearer "+testOperatorToken)
 		var response *http.Response
-		if response, err = r.d.client.Do(request); err == nil {
+		response, err = r.d.client.Do(request)
+		controllerSandboxObservation(r.t, "diagnose-headers-or-error", observed)
+		if err == nil {
 			var list api.OperatorClaims
 			err = json.NewDecoder(response.Body).Decode(&list)
 			response.Body.Close()
+			controllerSandboxObservation(r.t, "diagnose-body-decoded-and-closed", observed)
 			for _, c := range list.Claims {
 				if c.Token == r.token {
 					claimLine = fmt.Sprintf("%s at generation %d, pending %v, locator %+v", c.State, c.Generation, c.Pending != nil, c.Locator)
@@ -442,10 +508,7 @@ func (r *controllerSandboxRig) diagnose() string {
 		claimLine, r.name, r.kube.mode(r.name), pod.uid, live, r.pods.launchers.starts(r.name), r.pods.shimsLine())
 }
 
-func (r *controllerSandboxRig) printLogsOnFailure() {
-	if !r.t.Failed() {
-		return
-	}
+func (r *controllerSandboxRig) printObservationLogs() {
 	r.t.Logf("the launchers' log, its last %d bytes:\n%s", 16<<10, controllerSandboxTail(r.pods.launchers.log(), 16<<10))
 	r.t.Logf("the daemon's log, its last %d bytes:\n%s", 48<<10, controllerSandboxTail(r.logs.String(), 48<<10))
 }
