@@ -10,34 +10,29 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strings"
 	"sync"
 	"testing"
-
-	"golang.org/x/net/http/httpproxy"
 
 	"github.com/sjawhar/envoy/internal/eventstoreimage/helper"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
-const dispatchDatabaseURLEnv = "DISPATCH_TEST_DATABASE_URL"
-
-const noDispatchDatabase = dispatchDatabaseURLEnv + " is unset, so there is no Postgres to run the test against: " +
-	"run bazel test <the test's target>, whose postgres service (services = [\"postgres\"] in its BUILD.bazel) starts one and sets the variable. " +
-	"In a Legion pod with legion-testpg on PATH, start the pod's own server (legion-testpg ensure) and set " + dispatchDatabaseURLEnv + " to the URL LEGION_TEST_PG_DSN names."
+const (
+	dispatchDatabaseURLEnv = "DISPATCH_TEST_DATABASE_URL"
+	postgresImageEnv       = "LEGION_TEST_PG_IMAGE"
+)
 
 func DispatchDatabaseURL(t testing.TB) string {
 	t.Helper()
 	server := os.Getenv(dispatchDatabaseURLEnv)
 	if server == "" {
-		if os.Getenv("TEST_SRCDIR") != "" {
-			t.Fatalf("this Bazel test's target lost its Postgres server: %s", noDispatchDatabase)
-		}
-		testdb.SkipOutsideCI(t, "%s", noDispatchDatabase)
+		started := startContainers(t, helper.StartArgs{Kind: helper.KindPostgres, PostgresImage: os.Getenv(postgresImageEnv)}, "Dispatch's Postgres")
+		t.Cleanup(func() { stopContainers(t, started.ID, "Dispatch's Postgres") })
+		server = started.PostgresURL
 	}
 	parsed, err := url.Parse(server)
 	if err != nil {
-		t.Fatalf("the Postgres server's URL (%s) does not parse", dispatchDatabaseURLEnv)
+		t.Fatalf("the Postgres server's URL (%s, or the image helper's) does not parse", dispatchDatabaseURLEnv)
 	}
 	parsed.Path = "/postgres"
 	return testdb.WithConnectDeadline(t, testdb.DatabaseOn(t, parsed.String(), "", "eventstore"))
@@ -67,38 +62,7 @@ func startContainers(t testing.TB, args helper.StartArgs, what string) helper.St
 	if err := client.Call("Helper.Start", args, &reply); err != nil {
 		t.Fatalf("start %s: %v", what, err)
 	}
-	if refusal := proxyRefusal(reply); refusal != "" {
-		stopContainers(t, reply.ID, what)
-		t.Fatalf("start %s: %s", what, refusal)
-	}
 	return reply
-}
-
-// privateNetworks is every private IPv4 range: Docker gives each run a new network out of them.
-const privateNetworks = "10.0.0.0/8,172.16.0.0/12,192.168.0.0/16"
-
-// proxyRefusal says that the environment names a proxy for a container of reply, or nothing where
-// it names none. No proxy reaches a Docker network, so each request would fail far from its cause.
-func proxyRefusal(reply helper.StartReply) string {
-	var hosts []string
-	for _, server := range reply.Servers {
-		hosts = append(hosts, strings.TrimPrefix(server.URL, "http://"))
-	}
-	if reply.Address != "" {
-		hosts = append(hosts, reply.Address)
-	}
-	proxyOf := httpproxy.FromEnvironment().ProxyFunc()
-	for _, host := range hosts {
-		if proxy, err := proxyOf(&url.URL{Scheme: "http", Host: host}); proxy == nil && err == nil {
-			continue
-		}
-		setting := "HTTP_PROXY"
-		if os.Getenv(setting) == "" {
-			setting = "http_proxy"
-		}
-		return fmt.Sprintf("%s sends this test's requests to its container at %s to a proxy, which cannot reach it: add %s to NO_PROXY", setting, host, privateNetworks)
-	}
-	return ""
 }
 
 func actContainers(t testing.TB, args helper.StartArgs) helper.StartReply {
@@ -110,9 +74,6 @@ func actContainers(t testing.TB, args helper.StartArgs) helper.StartReply {
 	var reply helper.StartReply
 	if err := client.Call("Helper.Act", args, &reply); err != nil {
 		t.Fatalf("%s: %v", args.What(), err)
-	}
-	if refusal := proxyRefusal(reply); refusal != "" {
-		t.Fatalf("%s: %s", args.What(), refusal)
 	}
 	return reply
 }

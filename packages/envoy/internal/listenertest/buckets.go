@@ -29,7 +29,6 @@ func Provision(t testing.TB, uri string, env []string) {
 	t.Helper()
 	replicas := 1
 	var seed string
-	var options []bus.ConnectOption
 	for _, setting := range env {
 		name, value, _ := strings.Cut(setting, "=")
 		switch name {
@@ -41,19 +40,10 @@ func Provision(t testing.TB, uri string, env []string) {
 			replicas = n
 		case bus.NkeySeedEnvVar:
 			seed = value
-		case bus.AllowRemoteEnvVar:
-			if value == "1" {
-				options = append(options, bus.WithEnvironment(func(name string) (string, bool) {
-					if name == bus.AllowRemoteEnvVar {
-						return "1", true
-					}
-					return "", false
-				}))
-			}
 		}
 	}
 	if seed == "" {
-		bustest.ProvisionURL(t, uri, replicas, options...)
+		bustest.ProvisionURL(t, uri, replicas)
 		return
 	}
 	conn, err := testnats.ConnectSeed(t, uri, seed)

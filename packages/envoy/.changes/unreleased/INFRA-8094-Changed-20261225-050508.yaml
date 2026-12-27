@@ -13,10 +13,6 @@ body: |-
   refuses the start and names the variable. Where it was unset, as in a direct `go test` of the
   daemon's grant tests, the helper started the release's image with its ports on host ports that
   Docker chose.
-
-  A test that starts the event store's containers itself, with `TELEMETRY_STORE_IMAGE_HELPER` set
-  by hand, now fails at the start where `HTTP_PROXY` is set and `NO_PROXY` leaves the containers'
-  addresses out. The failure names the value to add to `NO_PROXY`.
 time: 2026-12-25T05:05:08Z
 custom:
   Issue: INFRA-8094

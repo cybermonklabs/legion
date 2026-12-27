@@ -21,7 +21,6 @@ import (
 	"github.com/sjawhar/envoy/internal/eventstoreimage/helper"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
-	"github.com/sjawhar/envoy/natsurl"
 	"github.com/sjawhar/envoy/testnatsstream"
 )
 
@@ -209,7 +208,7 @@ func startStore(t testing.TB, options Options, started helper.StartReply) *Store
 	if err != nil {
 		t.Fatalf("open JetStream: %v", err)
 	}
-	provisioned, err := testnatsstream.ProvisionNotifications([]string{natsURL}, streamSettings(started.ID), options.NotificationLanes...)
+	provisioned, err := testnatsstream.ProvisionNotifications([]string{natsURL}, streamSettings, options.NotificationLanes...)
 	if err != nil {
 		t.Fatalf("provision the event store's notification stream on %s: %v", natsURL, err)
 	}
@@ -288,30 +287,13 @@ func ResetStore(ctx context.Context, admin *telemetry.Client, servers []helper.S
 
 func (s *Store) ProvisionCI(t testing.TB) {
 	t.Helper()
-	if err := testnatsstream.ProvisionCI([]string{s.NATSURL}, streamSettings(s.id)); err != nil {
+	if err := testnatsstream.ProvisionCI([]string{s.NATSURL}, streamSettings); err != nil {
 		t.Fatalf("provision the CI stream on %s: %v", s.NATSURL, err)
 	}
 	s.durables[testnatsstream.CIStream] = testnatsstream.CIDurable
 }
 
-func (s *Store) NATSEnv() map[string]string { return natsEnv(s.id) }
-
-func natsEnv(storeID string) map[string]string {
-	if storeID == "" {
-		return nil
-	}
-	return map[string]string{natsurl.AllowRemoteEnvVar: "1"}
-}
-
-func streamSettings(storeID string) testnatsstream.Settings {
-	env := natsEnv(storeID)
-	return testnatsstream.Settings{Environment: func(name string) (string, bool) {
-		if value, set := env[name]; set {
-			return value, true
-		}
-		return testnats.SeedOnly("")(name)
-	}}
-}
+var streamSettings = testnatsstream.Settings{Environment: testnats.SeedOnly("")}
 
 func (s *Store) Client(login telemetry.Login) *telemetry.Client {
 	for _, server := range s.servers {

@@ -186,8 +186,7 @@ Each bullet says what the helper does not do, so a site that must keep its own b
 
 - A port another process binds is chosen by the kernel on that address (`testport.LoopbackPorts`).
   The probe is released before the bind, so a start a taken port refuses (`testport.AddressInUse`) is tried again on a fresh address and port (`testport.RetryAddressInUse`).
-  No container's port is such a port, since no container a test starts publishes a host port that Docker chooses ([A container a test starts publishes no host port that Docker chooses](a-container-a-test-starts-publishes-no-host-port-that-docker-chooses.md#a-container-a-test-starts-publishes-no-host-port-that-docker-chooses)), so no container start is tried again.
-  The event store helper (`internal/eventstoreimage`) runs the store's NATS, ClickHouse and reader on a Docker network of the store's own, publishing nothing, and the test dials each at its address there (`testbridge.Address`).
+  A container's port is not such a port: a container a test starts publishes none that Docker chooses ([A container a test starts publishes no host port that Docker chooses](a-container-a-test-starts-publishes-no-host-port-that-docker-chooses.md#a-container-a-test-starts-publishes-no-host-port-that-docker-chooses)).
 
 - Three listeners keep their own addresses, each for its own reason.
   Outside Bazel, `internal/smoke`'s NATS and listener containers run on a Docker network of the test's own and publish no port:
