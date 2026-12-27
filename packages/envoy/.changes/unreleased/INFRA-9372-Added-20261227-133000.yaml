@@ -1,0 +1,9 @@
+kind: Added
+body: |-
+  The Envoy image carries `envoy-floor-census`, a process that reads the connections of one NATS hub from its servers' monitoring ports every five minutes and holds no NATS credential. It logs a record of each census and serves the listener connections below the listener protocol floor, the builds of the auth callout and the time of its last complete census (`cmd/envoy-floor-census/README.md`). The record names the listeners' and the callout's connections and no other. A server that does not answer or a page that is missing makes a census incomplete, and an incomplete census never counts as a clean one.
+  `gcp:ClusteredNatsHub` takes `floorCensus`, an image and the namespaces of the census, and then runs a reader in each hub pod. The census reads a hub with `privateProjects` through these readers: each reads the monitoring port, 8222, inside its own pod and answers on 7778, where it names no connection that a record does not. The NetworkPolicy still admits 8222 to no pod. A hub without `floorCensus` renders as before.
+  `alerts/delivery.rules.yaml` gains five rules: a frame that an edge listener withheld, a frame that another listener withheld for a reason other than `private_project_not_named`, an admitted floor probe, a listener connection below the floor, and a hub whose floor census has stopped, no longer completes or serves nothing. The two rules on withheld frames and the one on the probe fire on the first count of a new series. The last rule is rendered once for each hub, by `alertrules.File`'s new `Hubs`, so it names a hub that serves no series while another hub's is current.
+  Every listener now serves the type of `envoy_edge_github_withheld_total`, which only an edge listener did.
+time: 2026-12-27T13:30:00Z
+custom:
+  Issue: INFRA-9372

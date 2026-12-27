@@ -1,3 +1,4 @@
+load("//bazel:controls.bzl", "go_control_test")  # keep
 load("//bazel/go:defs.bzl", "anchored", "go_binary", "go_library", "go_tagged_test", "go_test", "go_test_part")
 load(":test_groups.bzl", "GROUPS", "listener_test_parts")  # keep
 
@@ -1272,6 +1273,26 @@ go_test_part(
         shared = True,
     )
     for part in range(1, _EVENT_STORE_PARTS)
+]
+
+# keep
+[
+    go_control_test(
+        name = "control_released_plugins_" + control.replace("-", "_"),
+        driver = "//scripts:e2e/released-plugin-" + driver + ".sh",
+        library = ":listener_lib",
+        patch = "//scripts:e2e/controls/released-plugins/" + control + ".patch",
+    )
+    for control, driver in {
+        "as-stored": "once",
+        "as-stored-at-the-edge": "once",
+        "btw-as-asked": "late-btw",
+        "edit-as-the-creation": "once",
+        "no-report": "late-btw",
+        "report-only-a-shown-card": "late-btw",
+        "retry-as-the-event": "once",
+        "topic-under-its-own-id": "once",
+    }.items()
 ]
 
 # keep

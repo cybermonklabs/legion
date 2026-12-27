@@ -449,7 +449,10 @@ chart's headless Service, `<n>-headless`, also lists 8222, but it adds no reach:
 address (`clusterIP: None`), so its name resolves to the pods' own addresses, and the NetworkPolicy
 on those pods admits only the ports its rules name, whatever name a caller dialled. No reader of the
 hub needs 8222 from another namespace: the kubelet probes from the pod's own node, which the
-NetworkPolicy does not fence; the exporter in each pod reads `localhost:8222`; `kubectl
+NetworkPolicy does not fence; the exporter in each pod reads `localhost:8222`; so does the floor
+census's reader in each pod (`floorCensus`), which answers the census on a port of its own, 7778,
+and names there the connections of listeners and of the auth service alone, never another client's
+([The floor census's readers](clustered-nats-hub.md#the-floor-censuss-readers)); `kubectl
 port-forward` and `exec` reach a pod through the API server; and Managed Prometheus reads the
 exporter's port, 7777. `gcp:NatsHub` opens 8222 only to Google Cloud's health-check probe ranges,
 `130.211.0.0/22` and `35.191.0.0/16` (its firewall `<h>-health-checks` and the VM's own iptables

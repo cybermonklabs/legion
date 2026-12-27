@@ -645,13 +645,18 @@ type standInListener struct {
 	mu           sync.Mutex
 	answers      map[string]string
 	holders      map[string]string
-	roleOutages  map[string]bool
+	roleFaults   map[string]roleFault
 	keepsRefused map[string]bool
 	// held is the gate of each idempotency key whose sends the stand-in holds (hold), closed
 	// when the test releases it.
 	held      map[string]chan struct{}
 	sends     []standInSend
 	envelopes int
+}
+
+type roleFault struct {
+	status int
+	text   string
 }
 
 type standInSend struct {
@@ -684,7 +689,7 @@ func newStandInListener(t *testing.T, answers, holders map[string]string) *stand
 	t.Helper()
 	l := &standInListener{
 		lanes: newAgentLanes(), answers: map[string]string{}, holders: map[string]string{},
-		roleOutages: map[string]bool{}, keepsRefused: map[string]bool{}, held: map[string]chan struct{}{},
+		roleFaults: map[string]roleFault{}, keepsRefused: map[string]bool{}, held: map[string]chan struct{}{},
 	}
 	maps.Copy(l.answers, answers)
 	maps.Copy(l.holders, holders)
@@ -741,16 +746,18 @@ func (l *standInListener) writeRegistry(w http.ResponseWriter, id string) {
 }
 
 // writeRole answers GET /v1/roles/<role> with the role's holder, the listener's 404 for a role no
-// session claims, and 503 "service starting" for one failRoleLookup set down - a listener that is
-// not up, which is a transport failure the relay retries, leaving the attempt named by no session.
+// session claims, 503 "service starting" for one failRoleLookup set down - a listener that is
+// not up, which is a transport failure the relay retries, leaving the attempt named by no session -
+// and the listener's 500 for one refuseRoleLookup set, a refusal that ends the attempt with no
+// session named.
 func (l *standInListener) writeRole(w http.ResponseWriter, role string) {
 	l.mu.Lock()
 	holder, held := l.holders[role]
-	down := l.roleOutages[role]
+	fault, faulty := l.roleFaults[role]
 	l.mu.Unlock()
-	if down {
-		w.WriteHeader(http.StatusServiceUnavailable)
-		_, _ = w.Write([]byte(`{"error":"service starting"}`))
+	if faulty {
+		w.WriteHeader(fault.status)
+		_ = json.NewEncoder(w).Encode(map[string]string{"error": fault.text})
 		return
 	}
 	if !held {
@@ -767,9 +774,17 @@ func (l *standInListener) writeRole(w http.ResponseWriter, role string) {
 // failRoleLookup leaves the stand-in answering every read of role's holder with an outage, so the
 // relay cannot name the holder while the outbox's claim store still can.
 func (l *standInListener) failRoleLookup(role string) {
+	l.setRoleFault(role, roleFault{status: http.StatusServiceUnavailable, text: "service starting"})
+}
+
+func (l *standInListener) refuseRoleLookup(role string) {
+	l.setRoleFault(role, roleFault{status: listenerwire.FaultStatus, text: "envoy: the claim record of role " + role + " is unreadable"})
+}
+
+func (l *standInListener) setRoleFault(role string, fault roleFault) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	l.roleOutages[role] = true
+	l.roleFaults[role] = fault
 }
 
 // writeSend answers POST /v1/messages/send as its target session is set to answer. A send under a

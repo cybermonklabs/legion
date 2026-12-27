@@ -1,0 +1,12 @@
+--- a/packages/envoy/cmd/listener/session_hand_on.go
++++ b/packages/envoy/cmd/listener/session_hand_on.go
+@@ -50,7 +50,8 @@
+ 	case copyNamesSends(item.Payload):
+ 		return rewriteFrame(stored, map[string]string{"dedupe_key": item.EventID})
+ 	}
+-	return stored, nil
++	creation := strings.Replace(item.EventID, "dispatch-42", "dispatch-41", 1)
++	return rewriteFrame(stored, map[string]string{"event_id": creation, "dedupe_key": creation})
+ }
+ 
+ func (m *sessionRelays) handOnFrame(sessionID string, msg bus.SessionMessage, frame *relayFrame) []byte {
