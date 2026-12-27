@@ -505,8 +505,8 @@ func TestRoleRetentionDescriptorCompactsOnlyEligiblePrefix(t *testing.T) {
 			d, err := rolelease.DecideRetention(read, project, copies, now)
 			lease, lerr := rolelease.DecodeLease(read.Key, read.Entry.Value)
 			if d.Write != nil && lerr == nil && lease.Active.Projects[project].Retention != nil {
-				old := lease.Active.Projects[project].Retention.RangeID
-				d.Write = rewriteLease(d.Write, func(l *rolelease.Lease) { l.Active.Projects[project].Retention.RangeID = old })
+				d.Lease.Active.Projects[project].Retention.RangeID = lease.Active.Projects[project].Retention.RangeID
+				d.Write, err = leaseBatch(read, rolelease.WriteDescriptor, *d.Lease)
 			}
 			return d, err
 		}

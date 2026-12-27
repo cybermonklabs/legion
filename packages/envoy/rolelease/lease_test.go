@@ -133,6 +133,18 @@ func leaseMailbox(project, role string) string {
 	return subject
 }
 
+func leaseRange(project, role string, from, through uint64) string {
+	return leaseRangeIn(leaseStream, project, role, from, through)
+}
+
+func leaseRangeIn(stream, project, role string, from, through uint64) string {
+	id, err := native.GapRangeDigest(leaseMailbox(project, role), stream, from, through)
+	if err != nil {
+		panic(err)
+	}
+	return id
+}
+
 func everyMemberLease() rolelease.Lease {
 	pair := rolelease.Pair{Generation: 7, Count: 41}
 	return rolelease.Lease{Generation: 7, Role: "PROJ.reviewer", Active: &rolelease.Active{
@@ -162,7 +174,7 @@ func everyMemberLease() rolelease.Lease {
 					PublicationID: "pub-0", Digest: recDigest, IDHash: recDigest, Sequence: 505, Reason: rolelease.NoticeExpired, ReadState: rolelease.ReadUnknown,
 					Nonce: leaseNonce, EvidenceStreamID: leaseStream,
 				}},
-				Retention: &rolelease.RetentionDescriptor{From: 400, Through: 480, StreamID: leaseStream, RangeID: keyHash64},
+				Retention: &rolelease.RetentionDescriptor{From: 400, Through: 480, StreamID: leaseStream, RangeID: leaseRange("PROJ", "reviewer", 400, 480)},
 			},
 			"OTHER": {
 				Handled: 3, StreamID: leaseStream,
@@ -229,7 +241,10 @@ func largestLease(projects int) rolelease.Lease {
 				PublicationID: escaped, Digest: recDigest, IDHash: recDigest, StreamID: leaseStream, Subject: leaseMailbox(project, strings.TrimPrefix(role, "ABCDEFGHIJ.")),
 				Sequence: rolelease.MaxCounter, Reason: escaped, Nonce: leaseNonce, Holder: session, Pair: pair, Evidence: maxPos,
 			}},
-			Retention: &rolelease.RetentionDescriptor{From: rolelease.MaxCounter - 1, Through: rolelease.MaxCounter, StreamID: leaseStream, RangeID: keyHash64},
+			Retention: &rolelease.RetentionDescriptor{
+				From: rolelease.MaxCounter - 1, Through: rolelease.MaxCounter, StreamID: leaseStream,
+				RangeID: leaseRange(project, strings.TrimPrefix(role, "ABCDEFGHIJ."), rolelease.MaxCounter-1, rolelease.MaxCounter),
+			},
 		}
 	}
 	return lease
@@ -407,7 +422,10 @@ func leaseMalformations() []leaseMalformation {
 		{"a boundary of an unknown phase", everyMember, set("/active/pending_boundary/phase", "open")},
 		{"a boundary with a short id", everyMember, set("/active/pending_boundary/id", "0123")},
 		{"a descriptor whose interval is empty", everyMember, set(project+"/retention/from", 480)},
-		{"a descriptor with an uppercase range identity", everyMember, set(project+"/retention/range_id", strings.ToUpper(keyHash64))},
+		{"a descriptor with an uppercase range identity", everyMember, set(project+"/retention/range_id", strings.ToUpper(leaseRange("PROJ", "reviewer", 400, 480)))},
+		{"a descriptor with the range identity of another interval", everyMember, set(project+"/retention/range_id", leaseRange("PROJ", "reviewer", 400, 481))},
+		{"a descriptor with the range identity of another project's mailbox", everyMember, set(project+"/retention/range_id", leaseRange("OTHER", "reviewer", 400, 480))},
+		{"a descriptor with the range identity of another stream history", everyMember, set(project+"/retention/range_id", leaseRangeIn(leaseStream2, "PROJ", "reviewer", 400, 480))},
 		{"a descriptor with a short stream identity", everyMember, set(project+"/retention/stream_id", "0011")},
 		{"an owner of another session than the holder", everyMember, set(owner+"/session", "ses-other")},
 		{"an owner at another pair", everyMember, set(owner+"/holder_epoch", 40)},
@@ -456,6 +474,8 @@ func leaseMalformations() []leaseMalformation {
 		{"a pending refusal with evidence of no stream identity", everyMember, set("/active/projects/OTHER/pending/refusal/evidence", map[string]any{"stream_id": "", "sequence": 5})},
 		{"a time that is not UTC", everyMember, set("/active/holder/claimed_at", "2026-12-24T10:00:01.123456789+01:00")},
 		{"a time with six fraction digits", everyMember, set("/active/holder/claimed_at", "2026-12-24T09:00:01.123456Z")},
+		{"a time with a comma before its fraction", everyMember, set("/active/holder/claimed_at", "2026-12-24T09:00:01,123456789Z")},
+		{"a time with a one-digit hour", everyMember, set("/active/holder/claimed_at", "2026-12-24T9:00:01.123456789Z")},
 		{"a live-push context that is not a context id", everyMember, set("/active/holder/live_push_context", "ctx")},
 		{"a holder session that is not a session id", everyMember, set("/active/holder/session", "ses holder")},
 		{"a client_instance_id with a control character", everyMember, set("/active/holder/client_instance_id", "proc\u0007")},
@@ -551,7 +571,10 @@ func leaseEvidenceSizes(t testing.TB) []leaseSize {
 	if state.Pending.Refusal.Evidence.Sequence > 0 {
 		state.Pending.Refusal.Evidence.Sequence = rolelease.MaxCounter - 2
 	}
-	state.Retention.From, state.Retention.Through = rolelease.MaxCounter-5, rolelease.MaxCounter-4
+	state.Retention = &rolelease.RetentionDescriptor{
+		From: rolelease.MaxCounter - 5, Through: rolelease.MaxCounter - 4, StreamID: leaseStream,
+		RangeID: leaseRange(project, strings.TrimPrefix(claimable.Role, project+"."), rolelease.MaxCounter-5, rolelease.MaxCounter-4),
+	}
 	claimable.Active.Projects[project] = state
 	key, err := claimable.Key()
 	if err != nil {

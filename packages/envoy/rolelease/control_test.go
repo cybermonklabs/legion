@@ -71,6 +71,8 @@ func TestLegacyControlKeyCodecsAreStrict(t *testing.T) {
 		{"open-text", headKey, string(recSet(t, headValue, "open", "1"))},
 		{"reopened-non-utc", headKey, string(recSet(t, headValue, "reopened_at", "2026-12-24T18:33:01.762298000+01:00"))},
 		{"reopened-not-rfc3339", headKey, string(recSet(t, headValue, "reopened_at", "Thu Dec 24 17:33:01 UTC 2026"))},
+		{"reopened-comma-fraction", headKey, string(recSet(t, headValue, "reopened_at", "2026-12-24T17:33:01,762298000Z"))},
+		{"reopened-one-digit-hour", headKey, string(recSet(t, headValue, "reopened_at", "2026-12-24T7:33:01.762298000Z"))},
 		{"closed-not-activation-id", headKey, string(recSet(t, headValue, "closed", "ACTIVATION"))},
 		clearing("clearing-31", reset[:31]),
 		clearing("clearing-33", reset+"a"),
@@ -219,6 +221,18 @@ func TestLegacyControlKeyCodecsAreStrict(t *testing.T) {
 				return rolelease.DecodeControlOperation(key, controlRewrite(data, func(member map[string]any) {
 					if member["kind"] != string(rolelease.ControlOperationClearingReset) {
 						delete(member, "clears")
+					}
+				}))
+			},
+		}},
+		{"accept-a-liberal-time", "malformed", controlCodec{
+			decodeOperation: real.decodeOperation, copyToNext: real.copyToNext,
+			decodeHead: func(key string, data []byte) (rolelease.ControlHead, error) {
+				return rolelease.DecodeControlHead(key, controlRewrite(data, func(member map[string]any) {
+					const layout = "2006-01-02T15:04:05.000000000Z"
+					text, _ := member["reopened_at"].(string)
+					if at, err := time.Parse(layout, text); err == nil {
+						member["reopened_at"] = at.Format(layout)
 					}
 				}))
 			},

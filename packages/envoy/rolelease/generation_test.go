@@ -458,7 +458,7 @@ func fullActive(generation uint64) *rolelease.Active {
 				Handled: 510, Floor: 505, StreamID: leaseStream, ExposedThrough: 530, UncertainThrough: 520,
 				Owner:     &rolelease.InputOwner{Session: recSession, ClientInstanceID: "proc-1", Pair: pair, AttemptID: "attempt-1", PublicationID: "pub-1", Role: recRole, Project: recProject, StreamID: leaseStream, Sequence: 530},
 				Pending:   &rolelease.PendingSlot{Notice: &rolelease.PendingNotice{PublicationID: "pub-0", Digest: recDigest, IDHash: recDigest, Sequence: 505, Reason: rolelease.NoticeExpired, ReadState: rolelease.ReadUnknown, Nonce: leaseNonce, EvidenceStreamID: leaseStream}},
-				Retention: &rolelease.RetentionDescriptor{From: 400, Through: 480, StreamID: leaseStream, RangeID: keyHash64},
+				Retention: &rolelease.RetentionDescriptor{From: 400, Through: 480, StreamID: leaseStream, RangeID: leaseRange(recProject, "reviewer", 400, 480)},
 			},
 			"OTHER": {Handled: 3, StreamID: leaseStream, Pending: &rolelease.PendingSlot{Refusal: &rolelease.PendingRefusal{
 				PublicationID: "pub-9", Digest: recDigest, IDHash: recDigest, StreamID: leaseStream, Subject: leaseMailbox("OTHER", "reviewer"), Sequence: 4, Reason: "not for this holder", Nonce: leaseNonce, Holder: "ses-earlier", Pair: rolelease.Pair{Generation: generation - 1, Count: 40},

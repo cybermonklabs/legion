@@ -28,6 +28,13 @@ type KeyRead struct {
 	Found bool
 }
 
+func (r KeyRead) valueUnder(key string) ([]byte, bool) {
+	if r.Entry.Key != key {
+		return nil, false
+	}
+	return r.value()
+}
+
 func (r KeyRead) value() ([]byte, bool) {
 	if !r.Found || r.Entry.Deleted {
 		return nil, false
@@ -68,7 +75,8 @@ type Prepared struct {
 }
 
 // DecidePrepare decides a prepare by either mover. The account-move gate and then the rebuild gate
-// decide first, on their decoded values. The prepare is then a conditional create of the absent
+// decide first, on the decoded values of their own keys, the rebuild gate's of r's generation: a read
+// of any other key opens no gate. The prepare is then a conditional create of the absent
 // lease key holding the prepared Activating value, with the deadline ActivationWindow after At, in
 // one atomic batch with the compare-and-set of the CONTROL head that sets closed to the activation
 // id. A role that another move holds refuses with ErrConflictingPreparation, and a leased role
@@ -77,10 +85,14 @@ func DecidePrepare(r PrepareRequest) (Prepared, error) {
 	if !validMover(r.Mover) {
 		return Prepared{}, ErrNotMover
 	}
-	if err := CheckAccountMoveGate(r.AccountsMoved.value()); err != nil {
+	if err := CheckAccountMoveGate(r.AccountsMoved.valueUnder(AccountsMovedKey)); err != nil {
 		return Prepared{}, err
 	}
-	rebuilt, found := r.Rebuilt.value()
+	rebuiltKey, err := FormatKey(KeyInfo{Kind: KindRebuilt, Generation: r.Generation})
+	if err != nil {
+		return Prepared{}, err
+	}
+	rebuilt, found := r.Rebuilt.valueUnder(rebuiltKey)
 	if err := CheckRebuildGate(r.Generation, r.RecoveryID, rebuilt, found); err != nil {
 		return Prepared{}, err
 	}
@@ -168,7 +180,8 @@ func DecideQuiesce(r QuiesceRequest) (*Batch, error) {
 
 // CommitRequest is a mover's commit: the activation-aware read of the lease key, the activation
 // id, the mover, the time, the id of the role's complete import scan, and the frozen claim
-// snapshot's holder, nil when the snapshot holds none.
+// snapshot's holder, nil when the snapshot holds none. A snapshot whose legacy-base reference is
+// absent holds none.
 type CommitRequest struct {
 	Lease        RoleRecord
 	ActivationID string
@@ -191,8 +204,8 @@ type Committed struct {
 // B, legacy-base reference and scan. It admits the operator's cut and the role service's
 // first-use move under the same conditions: the matching activation id, quiesced state with B, the
 // legacy-base reference, the fence's acknowledgement and one complete kind of quiesced evidence, the
-// complete scan, and a deadline that has not passed. It refuses every other mover. No open
-// legacy action blocks it.
+// complete scan, and a deadline that has not passed. It refuses every other mover, and a holder over
+// a claim snapshot whose legacy-base reference is absent. No open legacy action blocks it.
 func DecideCommit(r CommitRequest) (Committed, error) {
 	if !validMover(r.Mover) {
 		return Committed{}, ErrNotMover
@@ -210,6 +223,9 @@ func DecideCommit(r CommitRequest) (Committed, error) {
 	q := activating.Quiesced
 	if err := checkQuiesced(q); err != nil {
 		return Committed{}, err
+	}
+	if r.Holder != nil && q.LegacyBase.Absent {
+		return Committed{}, fmt.Errorf("%w: the claim snapshot is absent at revision %d, and the commit names holder %s", ErrInvalidRequest, q.LegacyBase.Revision, r.Holder.Session)
 	}
 	if !isNonce(r.ScanID) {
 		return Committed{}, fmt.Errorf("%w: no complete scan", ErrIncompleteEvidence)

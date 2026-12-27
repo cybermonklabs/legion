@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strconv"
 	"testing"
@@ -249,7 +250,7 @@ func filtPathFilters(filter readPathFilter, path rolelease.ReadPath) error {
 		Sessions: []rolelease.ReadSession{
 			{Session: "ses_bravo", Projects: []string{filtBravo}},
 			{Session: "ses_alpha", Projects: []string{filtAlpha}},
-			{Session: "ses_both", Projects: []string{filtAlpha, filtBravo}},
+			{Session: "ses_both", Projects: []string{filtBravo, filtAlpha}},
 		},
 	}
 	filtered, err := filter(path, succScope(filtAlpha), read)
@@ -259,13 +260,15 @@ func filtPathFilters(filter readPathFilter, path rolelease.ReadPath) error {
 	if err := filtWant(fmt.Sprintf("the %s read by a token that sees ALPHA", path), filtered, []uint64{2, 4}, []uint64{1, 3}); err != nil {
 		return err
 	}
-	var sessions []string
+	named := map[string][]string{}
 	for _, s := range filtered.Sessions {
-		sessions = append(sessions, s.Session)
+		named[s.Session] = s.Projects
 	}
-	slices.Sort(sessions)
-	if want := []string{"ses_alpha", "ses_both"}; !slices.Equal(sessions, want) {
-		return fmt.Errorf("the %s read by a token that sees ALPHA names sessions %v, want %v", path, sessions, want)
+	if want := map[string][]string{"ses_alpha": {filtAlpha}, "ses_both": {filtAlpha}}; !maps.EqualFunc(named, want, slices.Equal) {
+		return fmt.Errorf("the %s read by a token that sees ALPHA names sessions with their projects %v, want %v", path, named, want)
+	}
+	if held := read.Sessions[2].Projects; !slices.Equal(held, []string{filtBravo, filtAlpha}) {
+		return fmt.Errorf("the %s read changed the projects that it holds to %v", path, held)
 	}
 	return nil
 }
@@ -287,6 +290,17 @@ func TestEveryRoleServiceReadPathFiltersByCurrentProjects(t *testing.T) {
 				return rolelease.FilteredRead{Copies: read.Copies, Sessions: read.Sessions}, nil
 			}
 			return rolelease.FilterRead(path, scope, read)
+		}},
+		{"name-a-sessions-other-projects", string(rolelease.ReadPathSuccessors), func(path rolelease.ReadPath, scope rolelease.ReadScope, read rolelease.Read) (rolelease.FilteredRead, error) {
+			filtered, err := rolelease.FilterRead(path, scope, read)
+			for n, s := range filtered.Sessions {
+				for _, held := range read.Sessions {
+					if held.Session == s.Session {
+						filtered.Sessions[n] = held
+					}
+				}
+			}
+			return filtered, err
 		}},
 	}
 	recRunRows[readPathFilter](t, rolelease.FilterRead, rows, faults)

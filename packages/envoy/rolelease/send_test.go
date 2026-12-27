@@ -152,7 +152,7 @@ type s3Impl struct {
 	decideMoveCtl    func(rolelease.MoveInput, rolelease.ControlRecord) (rolelease.MoveDecision, error)
 	applyMoveCtl     func(string, rolelease.Entry, rolelease.MoveDecision) (*rolelease.Batch, error)
 	admitSuperseding func(string, rolelease.Entry, rolelease.ControlRequest) (rolelease.ControlRecord, rolelease.Batch, error)
-	claimStart       func(string, rolelease.Entry, rolelease.VerifiedCaller, string, time.Time) (rolelease.ControlRecord, rolelease.Batch, error)
+	startControl     func(rolelease.ControlStart) (rolelease.Batch, error)
 	recordMove       func(*s3World, context.Context, string, rolelease.MoveDecision) error
 	purge            purgeFunc
 	moveCopy         func(rolelease.GenerationCopy, uint64, rolelease.Listing, time.Time) (rolelease.CopyPlan, error)
@@ -199,7 +199,7 @@ func realS3() s3Impl {
 		decideMoveCtl:    rolelease.DecideMoveControl,
 		applyMoveCtl:     rolelease.ApplyMoveControl,
 		admitSuperseding: rolelease.AdmitSupersedingControl,
-		claimStart:       rolelease.ClaimControlStart,
+		startControl:     rolelease.DecideControlStart,
 		recordMove:       s3RecordWithImport,
 		purge:            rolelease.PurgeSendRecord,
 		moveCopy:         rcMoveCopy,

@@ -79,6 +79,16 @@
       "value": "{\"closed\":\"aaaaaaaabbbbbbbbccccccccdddddddd\",\"open\":13,\"reopened_at\":\"Thu Dec 24 17:33:01 UTC 2026\"}"
     },
     {
+      "name": "reopened-comma-fraction",
+      "key": "ctl.3.INFRA.reviewer",
+      "value": "{\"closed\":\"aaaaaaaabbbbbbbbccccccccdddddddd\",\"open\":13,\"reopened_at\":\"2026-12-24T17:33:01,762298000Z\"}"
+    },
+    {
+      "name": "reopened-one-digit-hour",
+      "key": "ctl.3.INFRA.reviewer",
+      "value": "{\"closed\":\"aaaaaaaabbbbbbbbccccccccdddddddd\",\"open\":13,\"reopened_at\":\"2026-12-24T7:33:01.762298000Z\"}"
+    },
+    {
       "name": "closed-not-activation-id",
       "key": "ctl.3.INFRA.reviewer",
       "value": "{\"closed\":\"ACTIVATION\",\"open\":13,\"reopened_at\":\"2026-12-24T17:33:01.762298000Z\"}"

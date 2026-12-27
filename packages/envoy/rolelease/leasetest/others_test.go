@@ -3,10 +3,12 @@ package leasetest_test
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 	"testing/synctest"
 	"time"
 
+	"github.com/sjawhar/envoy/rolegeneration"
 	"github.com/sjawhar/envoy/rolelease"
 	"github.com/sjawhar/envoy/rolelease/leasetest"
 )
@@ -159,6 +161,59 @@ func TestAFakeExecutorRecordsEveryCallAndCanHoldAnAnswer(t *testing.T) {
 		}
 		if calls := journal.ExecutorCalls(); len(calls) != 4 || len(e.Calls()) != 4 || len(journal.Landed()) != 0 {
 			t.Errorf("the journal records %d executor calls and %d landed writes", len(calls), len(journal.Landed()))
+		}
+	})
+}
+
+func TestAFakeGenerationObjectHoldsOnlyTheBodiesThatTheRealObjectHolds(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		shortest, err := rolegeneration.Body{Generation: 3, RecoveryID: "r", State: rolegeneration.Serving}.Encode()
+		if err != nil {
+			t.Fatal(err)
+		}
+		longest := rolegeneration.MaxBodyBytes - len(shortest) + 1
+		text := func(s string) *string { return &s }
+		for _, row := range []struct {
+			name     string
+			recovery string
+			stamp    *string
+			held     bool
+		}{
+			{"a body at the byte limit", strings.Repeat("r", longest), nil, true},
+			{"a body one byte over the limit", strings.Repeat("r", longest+1), nil, false},
+			{"a recovery id whose escapes pass the limit", strings.Repeat("<", longest/2), nil, false},
+			{"a stamp that passes the limit", "r", text(strings.Repeat("s", longest+2)), false},
+			{"a recovery id that is not UTF-8", "r\xff", nil, false},
+			{"a stamp that is not UTF-8", "r", text("s\xff"), false},
+		} {
+			_, refused := rolegeneration.Body{Generation: 3, RecoveryID: row.recovery, State: rolegeneration.Serving, Stamp: row.stamp}.Encode()
+			if (refused == nil) != row.held {
+				t.Fatalf("%s: the real object's body encodes with %v, want held %t", row.name, refused, row.held)
+			}
+			body := rolelease.GenerationBody{Generation: 3, RecoveryID: row.recovery, State: rolelease.GenerationServing, Stamp: row.stamp}
+			var want error
+			if !row.held {
+				want = rolelease.ErrObjectRefused
+			}
+			if _, err := leasetest.NewGenerationObject().Create(body); !errors.Is(err, want) {
+				t.Errorf("%s: a create answered %v, want %v", row.name, err, want)
+			}
+			o := leasetest.NewGenerationObject()
+			read, err := o.Create(rolelease.GenerationBody{Generation: 2, RecoveryID: "r", State: rolelease.GenerationMoving})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := o.Replace(t.Context(), read, body); !errors.Is(err, want) {
+				t.Errorf("%s: a replace answered %v, want %v", row.name, err, want)
+			}
+			o.Rollback(body)
+			want = nil
+			if !row.held {
+				want = rolelease.ErrObjectUnreadable
+			}
+			if _, err := o.Read(t.Context()); !errors.Is(err, want) {
+				t.Errorf("%s: a read of the body that a writer outside the protocol stored answered %v, want %v", row.name, err, want)
+			}
 		}
 	})
 }
