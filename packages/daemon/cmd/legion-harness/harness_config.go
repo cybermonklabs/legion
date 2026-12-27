@@ -52,10 +52,10 @@ type harnessConfig struct {
 		TokenFile string `yaml:"token_file"`
 	} `yaml:"executor"`
 	Gateway struct {
-		Agent      string          `yaml:"agent"`
-		Listen     string          `yaml:"listen"`
+		Agent      string                   `yaml:"agent"`
+		Listen     string                   `yaml:"listen"`
 		Callers    map[string]harnessCaller `yaml:"callers"`
-		ExecutorID string          `yaml:"executor_id"`
+		ExecutorID string                   `yaml:"executor_id"`
 	} `yaml:"gateway"`
 	Extensions yaml.Node `yaml:"extensions"`
 }
@@ -70,6 +70,9 @@ func registerHarnessConfig(cmd *cobra.Command, models **agentdef.ModelTable, gat
 	var path string
 	cmd.Flags().StringVar(&path, "config", "", "the harness's configuration file (keys under harness:); a flag given here wins over the file")
 	cmd.PreRunE = func(cmd *cobra.Command, _ []string) error {
+		if gateway != nil {
+			gateway.configPath = path
+		}
 		if path == "" {
 			return nil
 		}

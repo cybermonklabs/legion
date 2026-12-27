@@ -2,20 +2,117 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"maps"
+	"net"
 	"os"
 	"slices"
+	"strings"
 	"syscall"
 
 	"gopkg.in/yaml.v3"
 
 	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/gateway"
+	"github.com/sjawhar/legion/daemon/internal/agentsession/hosttrust"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/toolusers"
 )
+
+// hostGateway is what the host's service tells its gateway about the local socket's peers.
+type hostGateway struct {
+	toolUsers  map[string]bool
+	peers      map[uint32]gateway.PeerUser
+	cgroupRoot string
+}
+
+// loadHostGateway reads the host's tool users and their people from the configuration only root
+// may write, resolves each user through the trusted name service, and takes this process's
+// cgroup as the root of the service's delegated subtree. It runs before the service moves itself
+// into its own leaf.
+func loadHostGateway(ctx context.Context) (hostGateway, error) {
+	if err := hosttrust.CheckTree(hostConfigDir, 0); err != nil {
+		return hostGateway{}, fmt.Errorf("the host's configuration %s: %w; only root may write it", hostConfigDir, err)
+	}
+	users, err := toolusers.Load(ctx, hostToolUsersFile, uint32(os.Getuid()))
+	if err != nil {
+		return hostGateway{}, err
+	}
+	people, err := readPeerUsers(hostPeerUsersFile)
+	if err != nil {
+		return hostGateway{}, err
+	}
+	peers, err := hostPeerUsers(users, people)
+	if err != nil {
+		return hostGateway{}, err
+	}
+	if len(peers) == 0 {
+		return hostGateway{}, fmt.Errorf("%s lists no user: run sudo legion-harness setup-host --allow <user>=<email>", hostToolUsersFile)
+	}
+	root, err := gateway.SelfCgroup()
+	if err != nil {
+		return hostGateway{}, err
+	}
+	names := make(map[string]bool, len(users))
+	for name := range users {
+		names[name] = true
+	}
+	return hostGateway{toolUsers: names, peers: peers, cgroupRoot: root}, nil
+}
+
+// hostSocketListen reads a --listen of unix:PATH, which only the host's service uses: on its one
+// socket, with its configuration from the one directory root owns, and with no token callers.
+func hostSocketListen(listen, configPath string, hasCallers bool) (string, bool, error) {
+	socket, local := strings.CutPrefix(listen, "unix:")
+	switch {
+	case !local:
+		return "", false, nil
+	case hasCallers:
+		return "", true, errors.New("--caller is for a loopback --listen: the local socket names each connection by its peer")
+	case socket != hostSocket:
+		return "", true, fmt.Errorf("--listen %s: the host's service listens only on unix:%s", listen, hostSocket)
+	case configPath != hostConfigFile:
+		return "", true, fmt.Errorf("--listen unix:%s: the host's service reads its configuration only from --config %s", hostSocket, hostConfigFile)
+	}
+	return socket, true, nil
+}
+
+// listenHostSocket serves the host's socket, mode 0666: the gateway, not the file mode, decides
+// who may use it, so a person added later needs no new login (D30).
+func listenHostSocket(ctx context.Context, g *gateway.Gateway, path string) error {
+	if err := removeStaleSocket(path); err != nil {
+		return err
+	}
+	ln, err := net.ListenUnix("unix", &net.UnixAddr{Name: path, Net: "unix"})
+	if err != nil {
+		return fmt.Errorf("listen: %w", err)
+	}
+	defer ln.Close()
+	if err := os.Chmod(path, 0o666); err != nil {
+		return fmt.Errorf("open %s to every user: %w", path, err)
+	}
+	return g.ServeUnix(ctx, ln)
+}
+
+// removeStaleSocket removes a socket a stopped service left at path, and refuses any other file.
+func removeStaleSocket(path string) error {
+	info, err := os.Lstat(path)
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		return nil
+	case err != nil:
+		return fmt.Errorf("inspect %s: %w", path, err)
+	case info.Mode().Type() != fs.ModeSocket:
+		return fmt.Errorf("%s is not a socket; remove it by hand if nothing needs it", path)
+	}
+	if err := os.Remove(path); err != nil {
+		return fmt.Errorf("replace the socket a stopped service left: %w", err)
+	}
+	return nil
+}
 
 // The host's fixed paths (D30). The service and the helper read configuration only from
 // hostConfigDir, which root owns and only root may write.

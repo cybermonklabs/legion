@@ -435,6 +435,12 @@ func runHarness(ctx context.Context, hf harnessFlags, df driverFlags, ef executo
 	if err != nil {
 		return err
 	}
+	var host hostGateway
+	if endpoint.socket != "" {
+		if host, err = loadHostGateway(ctx); err != nil {
+			return err
+		}
+	}
 	stopTracing, err := startTracing(ctx, "run")
 	if err != nil {
 		return err
@@ -500,10 +506,15 @@ func runHarness(ctx context.Context, hf harnessFlags, df driverFlags, ef executo
 	}
 	cfg.Activity = activity
 	cfg.MemoryBeside = driver.TogetherMemory
-	g, err := gateway.New(ctx, log, gateway.Options{
+	opts := gateway.Options{
 		Agent: hf.agent, Executor: hf.executorID, Version: dispatchRelease(), StdioActor: endpoint.stdioActor, Logger: logger,
 		Agents: cfg.Agents, Deployment: cfg.Deployment, Rules: cfg.Rules, SkillDirs: cfg.SkillDirs,
-	})
+	}
+	if endpoint.socket != "" {
+		opts.RequireToolUser, opts.ToolUsers, opts.PeerUsers, opts.PeerCgroupRoot = true, host.toolUsers, host.peers, host.cgroupRoot
+		opts.PeerSessions = ex
+	}
+	g, err := gateway.New(ctx, log, opts)
 	if err != nil {
 		return err
 	}

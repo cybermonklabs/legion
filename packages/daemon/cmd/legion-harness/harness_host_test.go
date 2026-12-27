@@ -1,6 +1,7 @@
 package main
 
 import (
+	"net"
 	"os"
 	"path/filepath"
 	"strings"
@@ -93,5 +94,61 @@ func TestPeerUsersFileMustBeRoots(t *testing.T) {
 	}
 	if _, err := readPeerUsers(link); err == nil {
 		t.Fatal("a symbolic link was followed")
+	}
+}
+
+func TestTheHostSocketIsOnlyTheServices(t *testing.T) {
+	t.Parallel()
+	if socket, local, err := hostSocketListen("unix:"+hostSocket, hostConfigFile, false); err != nil || !local || socket != hostSocket {
+		t.Fatalf("the service's own listen = %q, %v, %v", socket, local, err)
+	}
+	if _, local, err := hostSocketListen("127.0.0.1:0", "", true); err != nil || local {
+		t.Fatalf("a loopback listen = %v, %v; want it left to the token rules", local, err)
+	}
+	for name, tc := range map[string]struct {
+		listen, config string
+		callers        bool
+		want           string
+	}{
+		"another socket":          {"unix:/tmp/acp.sock", hostConfigFile, false, "listens only on unix:" + hostSocket},
+		"a configuration of mine": {"unix:" + hostSocket, "/home/alice/harness.yaml", false, "only from --config " + hostConfigFile},
+		"no configuration":        {"unix:" + hostSocket, "", false, "only from --config " + hostConfigFile},
+		"token callers":           {"unix:" + hostSocket, hostConfigFile, true, "--caller is for a loopback --listen"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if _, local, err := hostSocketListen(tc.listen, tc.config, tc.callers); !local || err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("hostSocketListen = %v, %v; want a refusal naming %s", local, err, tc.want)
+			}
+		})
+	}
+}
+
+func TestAStaleSocketIsReplacedAndNothingElse(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	path := filepath.Join(dir, "acp.sock")
+	if err := removeStaleSocket(path); err != nil {
+		t.Fatalf("no socket yet: %v", err)
+	}
+	ln, err := net.ListenUnix("unix", &net.UnixAddr{Name: path, Net: "unix"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ln.SetUnlinkOnClose(false)
+	_ = ln.Close()
+	if err := removeStaleSocket(path); err != nil {
+		t.Fatalf("a stale socket was kept: %v", err)
+	}
+	if _, err := os.Lstat(path); !os.IsNotExist(err) {
+		t.Fatalf("the stale socket is still there: %v", err)
+	}
+	if err := os.WriteFile(path, []byte("someone's file"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := removeStaleSocket(path); err == nil || !strings.Contains(err.Error(), "not a socket") {
+		t.Fatalf("a regular file at the socket's path = %v; want a refusal", err)
+	}
+	if data, err := os.ReadFile(path); err != nil || string(data) != "someone's file" {
+		t.Fatalf("the file was touched: %q, %v", data, err)
 	}
 }
