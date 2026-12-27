@@ -28,8 +28,6 @@ type bridgeRig struct {
 	marker, transcript   string
 }
 
-// pipeDecoder reads each message off a net.Pipe whole. A pipe's Write returns only once every byte
-// is read, and a bare json.Decoder can stop before a message's newline and hold its writer.
 func pipeDecoder(pipe io.Reader) *json.Decoder { return json.NewDecoder(bufio.NewReader(pipe)) }
 
 func bridgeFixture(t *testing.T, change func(*Config)) *bridgeRig {
