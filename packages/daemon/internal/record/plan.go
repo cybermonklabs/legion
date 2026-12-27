@@ -51,7 +51,6 @@ const (
 	StepWaitAgent       StepWait = "agent"
 	StepWaitAttestation StepWait = "attestation"
 	StepWaitVerifying   StepWait = "verifying"
-	StepWaitPreparation StepWait = "preparation"
 )
 
 const (

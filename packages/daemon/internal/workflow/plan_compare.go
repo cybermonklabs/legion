@@ -191,7 +191,7 @@ func (e *Engine) definesRefusedRole(fact intake.PlanGiven, stored *record.Stored
 func (e *Engine) startedTasksMoved(fact intake.PlanGiven, given givenVersion, refused []plan.Refusal) []plan.Refusal {
 	var started []record.PlanTask
 	for _, task := range given.stored.Tasks {
-		if (task.State.RunningOrHeld() || task.State == record.TaskPassed) && !slices.Contains(given.preparation, task.Task) &&
+		if (task.State.RunningOrHeld() || task.State == record.TaskPassed) &&
 			!slices.ContainsFunc(refused, func(r plan.Refusal) bool { return r.Task == task.Task }) {
 			started = append(started, task)
 		}

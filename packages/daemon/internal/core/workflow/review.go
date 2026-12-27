@@ -135,7 +135,7 @@ func readOnlyReviewHead(t Task) string {
 
 func reviewRound(s State, t Task, row Row, at core.Time) round {
 	step, _ := stepAt(t, t.At)
-	if standing(t) != Reviewing || t.Wait == WaitPreparation || step.ReviewPreparesForLaterReview {
+	if standing(t) != Reviewing || step.ReviewPreparesForLaterReview {
 		return round{}
 	}
 	var own *PullRequest

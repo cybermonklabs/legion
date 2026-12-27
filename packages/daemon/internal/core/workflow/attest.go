@@ -47,7 +47,6 @@ const (
 	WaitAgent       = "agent"
 	WaitAttestation = "attestation"
 	WaitVerifying   = "verifying"
-	WaitPreparation = "preparation"
 )
 
 const (

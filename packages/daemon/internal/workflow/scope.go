@@ -78,17 +78,17 @@ func standsAtStep(p phase.Phase) bool {
 
 func (s TaskScope) reviewOpen() bool {
 	at := s.at()
-	return !s.issueOnly() && s.walk.Wait != record.StepWaitPreparation && (at == phase.Reviewing || s.reviewerRunsAt(at))
+	return !s.issueOnly() && (at == phase.Reviewing || s.reviewerRunsAt(at))
 }
 
 func (s TaskScope) reviewRoundOpen() bool {
 	at, hold := s.standing()
-	return !s.issueOnly() && s.walk.Wait != record.StepWaitPreparation && (at == phase.Reviewing || s.reviewerRunsAt(at) || hold == nil && s.joinsReview(at))
+	return !s.issueOnly() && (at == phase.Reviewing || s.reviewerRunsAt(at) || hold == nil && s.joinsReview(at))
 }
 
 func (s TaskScope) reviewRoundStands() bool {
 	at := s.standsAt()
-	return !s.issueOnly() && s.walk.Wait != record.StepWaitPreparation && (at == phase.Reviewing || s.reviewerRunsAt(at) || s.joinsReview(at))
+	return !s.issueOnly() && (at == phase.Reviewing || s.reviewerRunsAt(at) || s.joinsReview(at))
 }
 
 func (s TaskScope) roundAt() phase.Phase {

@@ -34,7 +34,7 @@ func (e *Engine) startWith(ctx context.Context, tx pgx.Tx, s TaskScope, role cla
 	if begun.Readmission == nil {
 		begun.Readmission = readmissionIn(ctx, s.issue.Key)
 	}
-	if role == "" || s.walk.Wait == record.StepWaitJoin || s.walk.Wait == record.StepWaitPreparation {
+	if role == "" || s.walk.Wait == record.StepWaitJoin {
 		return nil
 	}
 	var err error
