@@ -105,7 +105,7 @@ export function IssuePresets({
   const atTheEnd = <div className="flex shrink-0 items-center gap-2">{keys}</div>;
   const filterRow = { [FILTER_ROW_ATTRIBUTE]: "" };
 
-  if (!row) {
+  if (!row || outline !== undefined) {
     const choose = (value: string) => {
       const preset = PRESET_ORDER.find((candidate) => candidate === value);
       if (preset !== undefined) press(preset);

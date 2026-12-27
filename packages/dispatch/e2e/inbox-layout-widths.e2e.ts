@@ -177,9 +177,12 @@ test("resizing across the split preserves the draft, focus and selected answer t
     await expect(answer).toHaveValue("Keep the ledger open.");
     expect(await answer.evaluate((box: HTMLTextAreaElement) => [box.selectionStart, box.selectionEnd]))
       .toEqual([1, 2]);
+    await page.keyboard.type("a");
+    await expect(answer).toHaveValue("Kaep the ledger open.");
+    await page.keyboard.press("Shift+ArrowLeft");
+    await page.keyboard.type("e");
+    await page.keyboard.press("Shift+ArrowLeft");
   }
-  await page.keyboard.type("a");
-  await expect(answer).toHaveValue("Kaep the ledger open.");
 });
 
 // SLOW(>=2s): start on a plain Inbox, without explicitly choosing an item.
@@ -188,9 +191,17 @@ test("a draft started in the automatic first pane stays open when the phone fold
   if (id === undefined) throw new Error("the Inbox needs a seeded question");
   await page.setViewportSize({ height: 768, width: SPLIT_WIDTH });
   await page.goto("/");
+  await expectOpen(page, id, "the automatic first item");
+  await page.setViewportSize({ height: 768, width: SPLIT_WIDTH - 1 });
+  await expect(readingView(page)).toHaveCount(0);
+  await expect(page.locator(`[data-inbox-row="${id}"]`)).toBeVisible();
+  await expect.poll(() => new URL(page.url()).searchParams.get("item")).toBeNull();
+  await page.setViewportSize({ height: 768, width: SPLIT_WIDTH });
+  await expectOpen(page, id, "the automatic first item after widening");
   const answer = paneScroller(page).getByRole("textbox", { name: "Your answer", exact: true });
   await answer.click();
   await page.keyboard.type("Keep this");
+  await expect(answer).toHaveValue("Keep this");
   await page.keyboard.press("Shift+ArrowLeft");
   await page.setViewportSize({ height: 768, width: SPLIT_WIDTH - 1 });
   await expectOpen(page, id, "the automatic item being answered");
