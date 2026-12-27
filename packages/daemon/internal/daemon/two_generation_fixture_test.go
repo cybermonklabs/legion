@@ -47,6 +47,12 @@ const (
 	twoGenerationPlannerRun     = "7f6f0a4e-2c91-4c2e-9d3b-1b0c2f5a8e41"
 	twoGenerationPlannerSession = "session-9633-planner"
 	twoGenerationPlannerWait    = "b2c0d4e6-18a7-4f55-80b2-6d5a9c3e7f10"
+
+	// A second passing run of the same task at the same head in the same earlier generation: two
+	// eligible results, which is the ambiguous history.
+	twoGenerationSecondRun     = "2b1e9a77-6c54-4f1a-9f0e-3d2a1b5c7e90"
+	twoGenerationSecondReport  = "4d7c2e10-98ab-4c3d-8e5f-1a2b3c4d5e6f"
+	twoGenerationSecondSession = "session-9633-implementer-2"
 )
 
 // twoGenerationSource builds the daemon's retained workflow for the shape above. passedHead is the
@@ -54,6 +60,23 @@ const (
 // twoGenerationUnmergedHead for work the merged pull does not hold.
 func twoGenerationSource(t *testing.T, passedHead string) (store.TaskWorkflowImportStage, legacyTaskWorkflow) {
 	t.Helper()
+	return twoGenerationSourceWith(t, passedHead, false)
+}
+
+// twoGenerationSourceWith adds, when ambiguous, a second passing run of the same task in the same
+// earlier generation, on its own commit and pull request. Two eligible earlier results are a history
+// the producer cannot read: it selects none.
+func twoGenerationSourceWith(t *testing.T, passedHead string, ambiguous bool) (store.TaskWorkflowImportStage, legacyTaskWorkflow) {
+	t.Helper()
+	second := ""
+	if ambiguous {
+		second = fmt.Sprintf(`,
+			{"task":%q,"kind":"step","place":1,"starts":2,"generation":3,"run":"closed","role":"implementer",
+			 "end_commit":%q,"pr_repo":%q,"pr_number":%d,
+			 "record":{"id":%q,"result":"passed","report":%q,"session":%q,"endCommit":%q}}`,
+			twoGenerationTask, passedHead, twoGenerationRepository, twoGenerationPull,
+			twoGenerationSecondRun, twoGenerationSecondReport, twoGenerationSecondSession, passedHead)
+	}
 	stage := store.TaskWorkflowImportStage{
 		ID: twoGenerationImportID, Generation: 4,
 		Tasks: json.RawMessage(fmt.Sprintf(`[
@@ -74,7 +97,7 @@ func twoGenerationSource(t *testing.T, passedHead string) (store.TaskWorkflowImp
 			 "record":{"id":%q,"result":"passed","report":%q,"session":%q,"endCommit":%q}},
 			{"task":%q,"kind":"step","place":1,"starts":1,"generation":4,"run":"open","role":"planner",
 			 "record":{"id":%q,"session":%q},
-			 "declared_wait":{"id":%q,"waitingOn":"a person","wakeAt":"2026-12-28T00:00:00Z","session":%q}}
+			 "declared_wait":{"id":%q,"waitingOn":"a person","wakeAt":"2026-12-28T00:00:00Z","session":%q}}%s
 		]
 	}`,
 		twoGenerationRepository, twoGenerationRepository,
@@ -84,7 +107,7 @@ func twoGenerationSource(t *testing.T, passedHead string) (store.TaskWorkflowImp
 		twoGenerationWorkRun, twoGenerationReport, twoGenerationWorkSession, passedHead,
 		twoGenerationTask,
 		twoGenerationPlannerRun, twoGenerationPlannerSession,
-		twoGenerationPlannerWait, twoGenerationPlannerSession)
+		twoGenerationPlannerWait, twoGenerationPlannerSession, second)
 	if err := json.Unmarshal([]byte(body), &source); err != nil {
 		t.Fatalf("decode the two-generation fixture: %v", err)
 	}

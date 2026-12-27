@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 
 	"github.com/google/uuid"
@@ -31,18 +32,22 @@ const (
 )
 
 type reason802Import struct {
-	body    map[string]any
-	team    string
-	commit  string
-	planner map[string]any
+	body     map[string]any
+	team     string
+	commit   string
+	handoff  string
+	session  string
+	handoffs []string
+	sessions []string
+	planner  map[string]any
 }
 
 // reason802Payload reads one producer payload and makes the two adaptations the Dispatch side owns:
 // the team run becomes this test's own UUID, and the delivered attempt of the earlier generation is
 // selected as the slot's result. The planner keeps custody, so its history is retained.
-func reason802Payload(t *testing.T, variant, issue string) reason802Import {
+func reason802Payload(t *testing.T, dir, variant, issue string, stamp bool) reason802Import {
 	t.Helper()
-	raw, err := os.ReadFile(filepath.Join("testdata", "reason802", variant+".json"))
+	raw, err := os.ReadFile(filepath.Join("testdata", dir, variant+".json"))
 	if err != nil {
 		t.Fatalf("read the %s payload: %v", variant, err)
 	}
@@ -52,6 +57,9 @@ func reason802Payload(t *testing.T, variant, issue string) reason802Import {
 	}
 	team := uuid.NewString()
 	body["import_id"] = uuid.NewString()
+	if _, held := body["team_run"]; held {
+		body["team_run"] = team
+	}
 	plan, _ := body["plan"].(map[string]any)
 	if plan == nil {
 		t.Fatalf("the %s payload has no plan", variant)
@@ -59,28 +67,37 @@ func reason802Payload(t *testing.T, variant, issue string) reason802Import {
 	plan["id"] = uuid.NewString()
 	loaded := reason802Import{body: body, team: team}
 	attempts, _ := body["attempts"].([]any)
-	if len(attempts) != 2 {
-		t.Fatalf("the %s payload holds %d attempts, want the delivered one and the planner", variant, len(attempts))
+	if len(attempts) < 2 {
+		t.Fatalf("the %s payload holds %d attempts, want at least the delivered one and the planner", variant, len(attempts))
 	}
 	for _, entry := range attempts {
 		attempt, _ := entry.(map[string]any)
 		attempt["team_run"] = team
 		switch attempt["id"] {
 		case reason802Delivered:
-			attempt["result"] = true
+			if stamp {
+				attempt["result"] = true
+			}
 			receipt, _ := attempt["report"].(map[string]any)
 			if receipt == nil {
 				t.Fatalf("the %s payload's delivered attempt carries no report", variant)
 			}
 			loaded.commit, _ = receipt["commit"].(string)
-			// The issue key and the handoff are the daemon's own: this Dispatch holds neither. The
-			// receipt's own identity, its commit and its pull request are the payload's.
-			receipt["issue"] = issue
-			delete(receipt, "handoff_id")
+			loaded.handoff, _ = receipt["handoff_id"].(string)
+			loaded.session, _ = receipt["session"].(string)
 		case reason802Planner:
 			loaded.planner = attempt
-		default:
-			t.Fatalf("the %s payload holds an attempt this test does not know: %v", variant, attempt["id"])
+		}
+		// Every carried report names the daemon's issue and its own handoff. Re-target the issue and
+		// keep each handoff, which newReason802Rig carries into this Dispatch under its own id.
+		if receipt, held := attempt["report"].(map[string]any); held {
+			receipt["issue"] = issue
+			if id, _ := receipt["handoff_id"].(string); id != "" && !slices.Contains(loaded.handoffs, id) {
+				loaded.handoffs = append(loaded.handoffs, id)
+			}
+			if session, _ := receipt["session"].(string); session != "" && !slices.Contains(loaded.sessions, session) {
+				loaded.sessions = append(loaded.sessions, session)
+			}
 		}
 	}
 	if loaded.commit == "" || loaded.planner == nil {
@@ -95,13 +112,28 @@ type reason802Rig struct {
 	task   string
 }
 
-func newReason802Rig(t *testing.T, variant string) reason802Rig {
+func newReason802Rig(t *testing.T, dir, variant string, stamp bool, edit ...func(*reason802Import)) reason802Rig {
 	t.Helper()
 	rig := newTaskWorkflowRig(t)
-	loaded := reason802Payload(t, variant, rig.issue.Key)
+	loaded := reason802Payload(t, dir, variant, rig.issue.Key, stamp)
+	for _, change := range edit {
+		change(&loaded)
+	}
 	seedExec(t, rig.database, "the default branch of "+reason802Repository,
 		`insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
 		values ($1, 'main', 'base', '{}', now()) on conflict (repo) do nothing`, reason802Repository)
+	if len(loaded.handoffs) == 0 {
+		t.Fatalf("the %s payload carries no handoff to carry across", variant)
+	}
+	// The daemon's accepted handoffs, carried into this Dispatch under their own identities. The
+	// import resolves each receipt.handoff_id against these rows (workflowstore/task_import.go,
+	// importTaskLaunches). Nothing here blanks a handoff.
+	for i, id := range loaded.handoffs {
+		seedExec(t, rig.database, "carry an earlier generation's handoff",
+			`insert into handoffs (id, issue_key, phase, version, body, author, step_session)
+			values ($1::uuid, $2, 'implement', $4, '{}', jsonb_build_object('kind','session','id',$3::text), $3)`,
+			id, rig.issue.Key, loaded.sessions[i], i+1)
+	}
 	wantStatus(t, "import the two generations", rig.call(t, http.MethodPut, "/workflow/import", rig.daemon, loaded.body), http.StatusOK)
 
 	writeKnownMergeOnBase(t, rig.database, reason802Repository, reason802Pull, reason802PullHead, rig.issue.Key, "main", reason802Squash)
@@ -136,21 +168,59 @@ func (rig reason802Rig) endPlanner(t *testing.T) {
 // INFRA-9633's shape, three ways.
 func TestTheEarlierProvenResultStandsOnlyWhenTheNoWorkPlannerEnds(t *testing.T) {
 	t.Run("the current head closes once the planner has ended", func(t *testing.T) {
-		rig := newReason802Rig(t, "current-head")
+		rig := newReason802Rig(t, "reason802-produced", "current-head", false)
 		wantCloseRefused(t, rig.close(t), apicode.CloseDeliveryMissing, rig.task)
 		rig.endPlanner(t)
 		wantClosed(t, rig.close(t), closeOutcomeClosed)
 	})
 	t.Run("a truly unmerged earlier head stays refused", func(t *testing.T) {
-		rig := newReason802Rig(t, "unmerged")
+		rig := newReason802Rig(t, "reason802-produced", "unmerged", false)
 		wantCloseRefused(t, rig.close(t), apicode.CloseDeliveryMissing, rig.task)
 		rig.endPlanner(t)
 		wantCloseRefused(t, rig.close(t), apicode.CloseDeliveryMissing, rig.task)
 	})
-	t.Run("a genuinely current later attempt supersedes the earlier result", func(t *testing.T) {
-		rig := newReason802Rig(t, "current-head")
+	t.Run("the genuinely later attempt displaces the result until it ends", func(t *testing.T) {
+		rig := newReason802Rig(t, "reason802-produced", "current-head", false)
+		// Generation 4's planner is a real later attempt of the same task, and it holds the slot. The
+		// reader takes the slot's current attempt first, so the earlier proven result does not stand
+		// and the close is refused, even though the import selected it.
+		tasks := rig.snapshot(t).Tasks
+		if len(tasks) != 1 || tasks[0].Attempt != reason802Planner {
+			t.Fatalf("the slot's current attempt is %+v, want the later planner %s", tasks, reason802Planner)
+		}
+		wantCloseRefused(t, rig.close(t), apicode.CloseDeliveryMissing, rig.task)
 		rig.endPlanner(t)
-		rig.take(t, rig.task, uuid.NewString())
+		wantClosed(t, rig.close(t), closeOutcomeClosed)
+	})
+	t.Run("an ambiguous history is refused at the import", func(t *testing.T) {
+		rig := newTaskWorkflowRig(t)
+		loaded := reason802Payload(t, "reason802-produced", "ambiguous", rig.issue.Key, false)
+		_ = loaded
+		// Two earlier results cannot both stand for the slot. The receiver refuses the import rather
+		// than choose between them.
+		attempts, _ := loaded.body["attempts"].([]any)
+		for _, entry := range attempts {
+			attempt, _ := entry.(map[string]any)
+			if attempt["id"] == reason802Planner {
+				continue
+			}
+			attempt["result"] = true
+		}
+		second := map[string]any{"id": uuid.NewString(), "task": "default", "team_run": loaded.team,
+			"current": false, "result": true, "decision": "pass",
+			"report": map[string]any{"id": uuid.NewString(), "issue": rig.issue.Key, "launch": 1,
+				"session": loaded.session, "verdict": "pass", "commit": reason802PullHead}}
+		second["report"].(map[string]any)["run"] = second["id"]
+		loaded.body["attempts"] = append(attempts, second)
+		wantStatus(t, "refuse an import that names two results for one task",
+			rig.call(t, http.MethodPut, "/workflow/import", rig.daemon, loaded.body), http.StatusConflict)
+	})
+	t.Run("with no result selected the close stays refused", func(t *testing.T) {
+		rig := newReason802Rig(t, "reason802-produced", "ambiguous", false)
+		// This is the producer's "selects none": an ambiguous history leaves the slot with no result,
+		// so ending the planner leaves nothing to stand and the close is refused.
+		wantCloseRefused(t, rig.close(t), apicode.CloseDeliveryMissing, rig.task)
+		rig.endPlanner(t)
 		wantCloseRefused(t, rig.close(t), apicode.CloseDeliveryMissing, rig.task)
 	})
 }

@@ -30,6 +30,7 @@ func reason802PayloadDir() string {
 type reason802Payload struct {
 	name       string
 	passedHead string
+	ambiguous  bool
 }
 
 func reason802Payloads() []reason802Payload {
@@ -40,6 +41,8 @@ func reason802Payloads() []reason802Payload {
 		{name: "earlier-valid-report", passedHead: twoGenerationPassedHead},
 		// Generation 3 reported a commit the merged pull does not hold.
 		{name: "unmerged", passedHead: twoGenerationUnmergedHead},
+		// Two eligible earlier results: the producer selects none.
+		{name: "ambiguous", passedHead: twoGenerationPassedHead, ambiguous: true},
 	}
 }
 
@@ -51,7 +54,7 @@ func TestTheTwoGenerationImportPayloadsAreTheProducersOwn(t *testing.T) {
 	for _, payload := range reason802Payloads() {
 		t.Run(payload.name, func(t *testing.T) {
 			t.Parallel()
-			stage, source := twoGenerationSource(t, payload.passedHead)
+			stage, source := twoGenerationSourceWith(t, payload.passedHead, payload.ambiguous)
 			imported, err := convertTaskWorkflow(twoGenerationIssue, stage, twoGenerationTeam, source, nil)
 			if err != nil {
 				t.Fatalf("convert the %s variant: %v", payload.name, err)
@@ -91,7 +94,7 @@ func TestTheThreeVariantsProduceTheSameImportToday(t *testing.T) {
 	t.Parallel()
 	var first string
 	for _, payload := range reason802Payloads() {
-		stage, source := twoGenerationSource(t, payload.passedHead)
+		stage, source := twoGenerationSourceWith(t, payload.passedHead, payload.ambiguous)
 		imported, err := convertTaskWorkflow(twoGenerationIssue, stage, twoGenerationTeam, source, nil)
 		if err != nil {
 			t.Fatalf("convert the %s variant: %v", payload.name, err)
