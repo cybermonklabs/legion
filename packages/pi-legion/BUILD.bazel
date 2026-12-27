@@ -339,7 +339,7 @@ bun_test(
             "nats_jetstream",
             "postgres_bun",
         ],
-        tags = ["x86_64"],
+        tags = (["cpu:4"] if case == "t36" else []) + ["x86_64"],
         tools = _GO_TOOLS + ["postgresql"],
     )
     for case in [
