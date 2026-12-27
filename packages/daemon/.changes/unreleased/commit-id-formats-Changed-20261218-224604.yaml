@@ -3,6 +3,10 @@ body: >-
   The daemon's issue-record merged-head query takes a full commit id of either object format,
   40 lower-case hex digits of a SHA-1 repository or 64 of a SHA-256 repository. A NATS connection's
   build name takes either format too. Both read the form from `packages/envoy/commitid`.
+  When an older supported shim or launcher refuses a workspace read's SHA-256 merged-head width,
+  the daemon asks that reader once more with only the SHA-1 heads. The same compatibility applies
+  to project-release unpushed reads. Other refusals and failed retries still keep the read failed,
+  and workspace results report the heads actually used.
   A store test holds the head checks of `defects`, `review_assignments` and `submitted_reviews`
   to `commitid.Valid`. The daemon refuses to start with a jj older than 0.44, where it refused one
   older than 0.38: a jj before 0.44 refuses `jj git init --colocate` in a SHA-256 repository and

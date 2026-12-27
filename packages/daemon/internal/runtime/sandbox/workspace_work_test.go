@@ -1,18 +1,25 @@
 package sandbox
 
 import (
+	"cmp"
+	"context"
 	"errors"
 	"fmt"
+	"log/slog"
+	"net"
 	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
+	"github.com/sjawhar/legion/daemon/internal/stream"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
@@ -634,6 +641,439 @@ func TestAReadThroughARoleSendsTheMergedHeadsItIsGiven(t *testing.T) {
 	}
 	if reads, reviewerReads := shim.WorkspaceWorkReads(), reviewerShim.WorkspaceWorkReads(); len(reads) != 1 || len(reviewerReads) != 1 {
 		t.Fatalf("after the reads over the bound the tester was asked %d reads and the reviewer %d, want the one each before", len(reads), len(reviewerReads))
+	}
+}
+
+var (
+	mixedFormatHeads = []string{strings.Repeat("a1", 20), strings.Repeat("c3", 32), strings.Repeat("b2", 20)}
+	sha1FormatHeads  = []string{strings.Repeat("a1", 20), strings.Repeat("b2", 20)}
+)
+
+type olderReaderCase struct {
+	name    string
+	heads   []string
+	refusal string
+	again   string
+	sent    [][]string
+}
+
+var olderReaderCases = []olderReaderCase{
+	{name: "a mixed list", heads: mixedFormatHeads, sent: [][]string{mixedFormatHeads, sha1FormatHeads}},
+	{name: "a list of SHA-256 heads alone", heads: mixedFormatHeads[1:2], sent: [][]string{mixedFormatHeads[1:2], {}}},
+	{name: "a second ask that fails", heads: mixedFormatHeads, again: "jj: the workspace is locked by another operation", sent: [][]string{mixedFormatHeads, sha1FormatHeads}},
+	{name: "control: a refusal of another position", heads: mixedFormatHeads, refusal: fmt.Sprintf("mergedHeads 0, %q, is not a commit id", mixedFormatHeads[1]), sent: [][]string{mixedFormatHeads}},
+	{name: "control: a refusal of a malformed head", heads: mixedFormatHeads, refusal: fmt.Sprintf("mergedHeads 1, %q, is not a commit id", mixedFormatHeads[1][:63]), sent: [][]string{mixedFormatHeads}},
+	{name: "control: a refusal of a head the read did not send", heads: mixedFormatHeads, refusal: fmt.Sprintf("mergedHeads 1, %q, is not a commit id", strings.Repeat("d4", 32)), sent: [][]string{mixedFormatHeads}},
+	{name: "control: a refusal of another field", heads: mixedFormatHeads, refusal: "timeoutMs is 0", sent: [][]string{mixedFormatHeads}},
+}
+
+func (tc olderReaderCase) refuse(kind string, heads []string) string {
+	for i, head := range heads {
+		if len(head) != 40 {
+			return "shimwire: malformed frame: " + kind + " " + cmp.Or(tc.refusal, fmt.Sprintf("mergedHeads %d, %q, is not a commit id", i, head))
+		}
+	}
+	return tc.again
+}
+
+func (tc olderReaderCase) launcher(answer shimwire.WorkspaceWorkResult) func(shimwire.WorkspaceWork) shimwire.WorkspaceWorkResult {
+	return func(request shimwire.WorkspaceWork) shimwire.WorkspaceWorkResult {
+		if refusal := tc.refuse(shimwire.TypeWorkspaceWork, request.MergedHeads); refusal != "" {
+			return shimwire.WorkspaceWorkResult{Error: refusal}
+		}
+		return answer
+	}
+}
+
+func (tc olderReaderCase) wantSent(t *testing.T, sent [][]string, budgets []time.Duration, budget time.Duration) {
+	t.Helper()
+	if !slices.EqualFunc(sent, tc.sent, slices.Equal) || !slices.Equal(budgets, slices.Repeat([]time.Duration{budget}, len(tc.sent))) {
+		t.Fatalf("the reader was asked with the merged heads %q within %v, want %q, each within %v", sent, budgets, tc.sent, budget)
+	}
+}
+
+func (tc olderReaderCase) failed(t *testing.T, err error) bool {
+	t.Helper()
+	want := cmp.Or(tc.refusal, tc.again)
+	if (err != nil) != (want != "") || (err != nil && !strings.Contains(err.Error(), want)) {
+		t.Fatalf("the read's error = %v, want %q (\"\" for a read made)", err, want)
+	}
+	return err != nil
+}
+
+type olderShim struct {
+	*fake.Conn
+	refuse  func(kind string, heads []string) string
+	ended   error
+	budgets []time.Duration
+}
+
+func (c *olderShim) WorkspaceWork(ctx context.Context, issue string, timeout time.Duration, mergedHeads []string) (runtime.WorkspaceWork, error) {
+	work, err := c.Conn.WorkspaceWork(ctx, issue, timeout, mergedHeads)
+	if refused := c.refused(shimwire.TypeWorkspaceWork, timeout, mergedHeads); refused != nil {
+		return runtime.WorkspaceWork{}, refused
+	}
+	return work, err
+}
+
+func (c *olderShim) ReadUnpushed(ctx context.Context, read runtime.UnpushedRead, timeout time.Duration) (runtime.UnpushedWork, error) {
+	work, err := c.Conn.ReadUnpushed(ctx, read, timeout)
+	if refused := c.refused(shimwire.TypeReadUnpushed, timeout, read.MergedHeads); refused != nil {
+		return runtime.UnpushedWork{}, refused
+	}
+	return work, err
+}
+
+func (c *olderShim) refused(kind string, timeout time.Duration, heads []string) error {
+	c.budgets = append(c.budgets, timeout)
+	if reason := c.refuse(kind, heads); reason != "" {
+		refusal := &stream.RefusedError{Claim: workerToken, Command: kind, Reason: reason}
+		if c.ended != nil {
+			return fmt.Errorf("%w: %w", c.ended, refusal)
+		}
+		return refusal
+	}
+	return nil
+}
+
+func (c *olderShim) workspaceHeads() [][]string {
+	var heads [][]string
+	for _, read := range c.WorkspaceWorkReads() {
+		heads = append(heads, read.MergedHeads)
+	}
+	return heads
+}
+
+func TestAnOlderShimIsAskedOnceMoreWithoutTheSHA256HeadsItRefuses(t *testing.T) {
+	t.Parallel()
+	head, unpushed := strings.Repeat("e", 40), strings.Repeat("f", 40)
+	for _, tc := range olderReaderCases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			g := newRig(t, nil)
+			loc := g.spawn(workerSpec(t))
+			recordClaims(t, g, loc)
+			shim := &olderShim{Conn: fake.NewConn(), refuse: tc.refuse}
+			shim.SetWorkspaceWork(runtime.WorkspaceWork{Head: head, Changed: true, Commits: []string{unpushed}, Count: 1})
+			g.conns.Register(workerToken, shim)
+
+			work, err := g.r.WorkspaceWork(g.ctx, testTree, workerToken, tc.heads)
+			tc.wantSent(t, shim.workspaceHeads(), shim.budgets, testSlowCommandTimeout)
+			if tc.failed(t, err) {
+				if work.HoldsWork() {
+					t.Fatalf("the failed read answered work %+v, want none", work)
+				}
+				return
+			}
+			if work.Head != head || !work.Changed || !slices.Equal(work.Commits, []string{unpushed}) || work.Count != 1 || work.PodUID != loc.Sandbox.PodUID {
+				t.Fatalf("the read = %+v, want the shim's change at %s and commit %s in pod %s", work, head, unpushed, loc.Sandbox.PodUID)
+			}
+			if want := tc.sent[len(tc.sent)-1]; work.MergedHeads == nil || !slices.Equal(work.MergedHeads, want) {
+				t.Fatalf("the read says it sent the merged heads %#v, want %#v, those of the ask that was answered", work.MergedHeads, want)
+			}
+		})
+	}
+}
+
+func TestAnOlderShimsUnpushedReadIsAskedOnceMoreWithoutTheSHA256HeadsItRefuses(t *testing.T) {
+	t.Parallel()
+	for _, tc := range olderReaderCases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			g := newRig(t, nil)
+			recordClaims(t, g, g.spawn(workerSpec(t)))
+			shim := &olderShim{Conn: fake.NewConn(), refuse: tc.refuse}
+			found := runtime.UnpushedWork{Commits: 2, WorkingCopyChanged: true}
+			shim.SetUnpushedWork(found)
+			g.conns.Register(workerToken, shim)
+
+			work, err := g.r.ReadUnpushed(g.ctx, runtime.UnpushedRead{Issue: testTree, Sessions: []string{"ses_tester"}, MergedHeads: tc.heads}, workerToken)
+			var sent [][]string
+			for _, read := range shim.UnpushedReads() {
+				if read.Issue != testTree || read.Merged || !slices.Equal(read.Sessions, []string{"ses_tester"}) {
+					t.Fatalf("the shim was asked %+v, want each read to keep the issue %s and its one session", read, testTree)
+				}
+				sent = append(sent, read.MergedHeads)
+			}
+			tc.wantSent(t, sent, shim.budgets, runtime.UnpushedReadTimeout)
+			if tc.failed(t, err) {
+				found = runtime.UnpushedWork{}
+			}
+			if work != found {
+				t.Fatalf("the read = %+v, want %+v", work, found)
+			}
+		})
+	}
+}
+
+func TestAReadThatFailsWithoutARefusalIsAskedOnce(t *testing.T) {
+	t.Parallel()
+	for name, failure := range map[string]error{"no answer in time": runtime.ErrNoAnswer, "a canceled read": context.Canceled} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			g := newRig(t, nil)
+			recordClaims(t, g, g.spawn(workerSpec(t)))
+			shim := fake.NewConn()
+			shim.FailWorkspaceWork(fmt.Errorf("worker-stream: %s %s: %w", workerToken, shimwire.TypeWorkspaceWork, failure))
+			g.conns.Register(workerToken, shim)
+
+			work, err := g.r.WorkspaceWork(g.ctx, testTree, workerToken, mixedFormatHeads)
+			if !errors.Is(err, failure) || work.HoldsWork() {
+				t.Fatalf("the read = %+v, %v; want the failure %v and no work", work, err, failure)
+			}
+			if reads := shim.WorkspaceWorkReads(); len(reads) != 1 {
+				t.Fatalf("the shim was asked %+v, want one read", reads)
+			}
+		})
+	}
+}
+
+func TestAReadThatEndedIsNotAskedAgainOverAnOlderShimsRefusal(t *testing.T) {
+	t.Parallel()
+	for kind, read := range map[string]func(context.Context, *rig) error{
+		"workspace": func(ctx context.Context, g *rig) error {
+			_, err := g.r.WorkspaceWork(ctx, testTree, workerToken, mixedFormatHeads)
+			return err
+		},
+		"unpushed": func(ctx context.Context, g *rig) error {
+			_, err := g.r.ReadUnpushed(ctx, runtime.UnpushedRead{Issue: testTree, MergedHeads: mixedFormatHeads}, workerToken)
+			return err
+		},
+	} {
+		for _, tc := range []struct {
+			name  string
+			ended error
+		}{
+			{name: "canceled", ended: context.Canceled},
+			{name: "past its deadline", ended: context.DeadlineExceeded},
+			{name: "with no answer in time", ended: runtime.ErrNoAnswer},
+			{name: "whose caller ended as the refusal came"},
+		} {
+			t.Run(kind+" read "+tc.name, func(t *testing.T) {
+				t.Parallel()
+				g := newRig(t, nil)
+				recordClaims(t, g, g.spawn(workerSpec(t)))
+				ctx, cancel := context.WithCancel(g.ctx)
+				defer cancel()
+				shim := &olderShim{Conn: fake.NewConn(), ended: tc.ended}
+				shim.refuse = func(kind string, heads []string) string {
+					if tc.ended == nil {
+						cancel()
+					}
+					return olderReaderCase{}.refuse(kind, heads)
+				}
+				shim.SetWorkspaceWork(runtime.WorkspaceWork{Head: strings.Repeat("e", 40), SideHeadsRead: true})
+				shim.SetUnpushedWork(runtime.UnpushedWork{})
+				g.conns.Register(workerToken, shim)
+
+				err := read(ctx, g)
+				if err == nil || !strings.Contains(err.Error(), "is not a commit id") || (tc.ended != nil && !errors.Is(err, tc.ended)) {
+					t.Fatalf("the read's error = %v, want the shim's refusal and %v", err, tc.ended)
+				}
+				if len(shim.budgets) != 1 {
+					t.Fatalf("the shim was asked %d times, want once: the read had ended", len(shim.budgets))
+				}
+			})
+		}
+	}
+}
+
+func olderShimOnAStream(t *testing.T, head string) (runtime.Conn, <-chan []string) {
+	t.Helper()
+	listener, err := stream.Listen(t.Context(), "tcp://127.0.0.1:0", func(string) (claim.Token, uint64, bool, bool, error) {
+		return workerToken, 1, false, true, nil
+	}, stream.Options{RPCTimeout: 30 * time.Second, Log: slog.New(slog.DiscardHandler)})
+	if err != nil {
+		t.Fatalf("the worker stream: %v", err)
+	}
+	go func() {
+		for range listener.Events() {
+		}
+	}()
+	peer, err := net.Dial("tcp", strings.TrimPrefix(listener.Addr(), "tcp://"))
+	if err != nil {
+		t.Fatalf("dial the worker stream: %v", err)
+	}
+	t.Cleanup(func() { _ = peer.Close() })
+	writer := shimwire.NewWriter(peer)
+	if err := writer.WriteFrame(shimwire.Hello2{BootToken: "older-shim"}); err != nil {
+		t.Fatalf("write the older shim's hello: %v", err)
+	}
+	older, asked := olderReaderCase{}, make(chan []string, 16)
+	workspaceWork := older.launcher(shimwire.WorkspaceWorkResult{OK: true, Head: head, Changed: true, SideHeads: true})
+	go func() {
+		defer func() { _ = peer.Close() }()
+		reader := shimwire.NewReader(peer)
+		for {
+			line, err := reader.ReadLine()
+			if err != nil {
+				return
+			}
+			frame, err := shimwire.Decode(line)
+			if err != nil {
+				return
+			}
+			var answer shimwire.Frame
+			switch request := frame.(type) {
+			case shimwire.WorkspaceWork:
+				asked <- request.MergedHeads
+				result := workspaceWork(request)
+				result.ID = request.ID
+				answer = result
+			case shimwire.ReadUnpushed:
+				asked <- request.MergedHeads
+				refusal := older.refuse(shimwire.TypeReadUnpushed, request.MergedHeads)
+				answer = shimwire.ReadUnpushedResult{ID: request.ID, OK: refusal == "", WorkingCopyChanged: refusal == "", Error: refusal}
+			default:
+				continue
+			}
+			if err := writer.WriteFrame(answer); err != nil {
+				return
+			}
+		}
+	}()
+	conn, err := listener.Await(t.Context(), workerToken)
+	if err != nil {
+		t.Fatalf("the older shim's connection: %v", err)
+	}
+	return conn, asked
+}
+
+func TestAnOlderShimsRefusalOverTheWorkerStreamLeavesItsConnectionReadable(t *testing.T) {
+	t.Parallel()
+	head := strings.Repeat("e", 40)
+	g := newRig(t, nil)
+	recordClaims(t, g, g.spawn(workerSpec(t)))
+	conn, asked := olderShimOnAStream(t, head)
+	g.conns.Register(workerToken, conn)
+
+	for range 2 {
+		work, err := g.r.WorkspaceWork(g.ctx, testTree, workerToken, mixedFormatHeads)
+		if err != nil || !work.Changed || work.Head != head || !slices.Equal(work.MergedHeads, sha1FormatHeads) {
+			t.Fatalf("the workspace read = %+v, %v; want the shim's change at %s, sent %q", work, err, head, sha1FormatHeads)
+		}
+	}
+	unpushed, err := g.r.ReadUnpushed(g.ctx, runtime.UnpushedRead{Issue: testTree, MergedHeads: mixedFormatHeads}, workerToken)
+	if err != nil || !unpushed.WorkingCopyChanged {
+		t.Fatalf("the unpushed read = %+v, %v; want the shim's change", unpushed, err)
+	}
+	var heads [][]string
+	for range len(asked) {
+		heads = append(heads, <-asked)
+	}
+	if want := [][]string{mixedFormatHeads, sha1FormatHeads, mixedFormatHeads, sha1FormatHeads, mixedFormatHeads, sha1FormatHeads}; !slices.EqualFunc(heads, want, slices.Equal) {
+		t.Fatalf("the shim read requests with the merged heads %q, want %q", heads, want)
+	}
+}
+
+func TestTheSecondAskOfAnOlderShimStaysWithTheShimThatRefused(t *testing.T) {
+	t.Parallel()
+	g := newRig(t, nil)
+	recordClaims(t, g, g.spawn(workerSpec(t)))
+	shim, replacement := &olderShim{Conn: fake.NewConn()}, fake.NewConn()
+	shim.refuse = func(kind string, heads []string) string {
+		g.conns.Register(workerToken, replacement)
+		return olderReaderCase{}.refuse(kind, heads)
+	}
+	shim.SetWorkspaceWork(runtime.WorkspaceWork{Head: strings.Repeat("e", 40), Changed: true})
+	shim.SetUnpushedWork(runtime.UnpushedWork{WorkingCopyChanged: true})
+	replacement.SetWorkspaceWork(runtime.WorkspaceWork{Head: strings.Repeat("f", 40), SideHeadsRead: true})
+	replacement.SetUnpushedWork(runtime.UnpushedWork{})
+
+	g.conns.Register(workerToken, shim)
+	if work, err := g.r.WorkspaceWork(g.ctx, testTree, workerToken, mixedFormatHeads); err != nil || !work.Changed {
+		t.Fatalf("the workspace read = %+v, %v; want the change the shim that refused holds", work, err)
+	}
+	g.conns.Register(workerToken, shim)
+	if work, err := g.r.ReadUnpushed(g.ctx, runtime.UnpushedRead{Issue: testTree, MergedHeads: mixedFormatHeads}, workerToken); err != nil || !work.WorkingCopyChanged {
+		t.Fatalf("the unpushed read = %+v, %v; want the change the shim that refused holds", work, err)
+	}
+	if reads, unpushed := replacement.WorkspaceWorkReads(), replacement.UnpushedReads(); len(reads) != 0 || len(unpushed) != 0 {
+		t.Fatalf("the shim that took the claim's connection was asked %+v and %+v, want nothing", reads, unpushed)
+	}
+}
+
+func TestAnOlderReviewersCleanAnswerStillReadsTheIssueWorkspace(t *testing.T) {
+	t.Parallel()
+	reviewerHead, issueHead := strings.Repeat("e", 40), strings.Repeat("f", 40)
+	older := olderReaderCase{}
+	asks := [][]string{mixedFormatHeads, sha1FormatHeads}
+	for _, tc := range []struct {
+		name    string
+		options []rigOption
+	}{
+		{name: "through the pod's older launcher", options: []rigOption{
+			withWorkspaceReading(older.launcher(shimwire.WorkspaceWorkResult{OK: true, Head: issueHead, Changed: true, SideHeads: true})),
+		}},
+		{name: "through another role's older shim"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			g := newRig(t, nil, tc.options...)
+			tester := g.spawn(workerSpec(t))
+			reviewer := g.spawn(testSpec(t, otherToken, claim.RoleReviewer, testTree))
+			recordClaims(t, g, tester, reviewer)
+			clean := &olderShim{Conn: fake.NewConn(), refuse: older.refuse}
+			clean.SetWorkspaceWork(runtime.WorkspaceWork{Head: reviewerHead, SideHeadsRead: true})
+			g.conns.Register(otherToken, clean)
+			shared := &olderShim{Conn: fake.NewConn(), refuse: older.refuse}
+			shared.SetWorkspaceWork(runtime.WorkspaceWork{Head: issueHead, Changed: true})
+			g.conns.Register(workerToken, shared)
+
+			work, err := g.r.WorkspaceWork(g.ctx, testTree, otherToken, mixedFormatHeads)
+			if err != nil || !work.Changed || work.Head != issueHead || work.PodUID != reviewer.Sandbox.PodUID || !slices.Equal(work.MergedHeads, sha1FormatHeads) {
+				t.Fatalf("the read through the reviewer = %+v, %v; want the issue workspace's change at %s in pod %s, sent %q", work, err, issueHead, reviewer.Sandbox.PodUID, sha1FormatHeads)
+			}
+			second := shared.workspaceHeads()
+			if tc.options != nil {
+				second, _ = launcherAsks(g)
+			}
+			if first := clean.workspaceHeads(); !slices.EqualFunc(first, asks, slices.Equal) || !slices.EqualFunc(second, asks, slices.Equal) {
+				t.Fatalf("the reviewer's shim was asked with %q and the issue workspace's reader with %q, want %q each", first, second, asks)
+			}
+		})
+	}
+}
+
+func TestARecordedSHA256HeadThatIsAnOriginTipIsNoWorkThroughAnOlderShim(t *testing.T) {
+	t.Parallel()
+	published, unpushed, head := mixedFormatHeads[1], strings.Repeat("d4", 32), strings.Repeat("e5", 32)
+	for _, tc := range []struct {
+		name    string
+		commits []string
+		clean   bool
+	}{
+		{name: "alone in the workspace", commits: []string{published}, clean: true},
+		{name: "control: beside a commit origin lacks", commits: []string{published, unpushed}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			g := newRig(t, nil, withOptions(func(o *Options) {
+				o.OriginTips = func(context.Context, ghrepo.Repository) (map[string]bool, error) {
+					return map[string]bool{published: true}, nil
+				}
+			}))
+			recordClaims(t, g, g.spawn(workerSpec(t)))
+			shim := &olderShim{Conn: fake.NewConn(), refuse: olderReaderCase{}.refuse}
+			shim.SetWorkspaceWork(runtime.WorkspaceWork{Head: head, Commits: tc.commits, Count: len(tc.commits), SideHeadsRead: true})
+			g.conns.Register(workerToken, shim)
+
+			work, err := g.r.WorkspaceWork(g.ctx, testTree, workerToken, mixedFormatHeads)
+			if err != nil {
+				t.Fatalf("the read through the older shim: %v", err)
+			}
+			commits, held := tc.commits, []string(nil)
+			if tc.clean {
+				commits, held = nil, []string{published}
+			}
+			if !slices.Equal(work.Commits, commits) || work.Count != len(commits) || !slices.Equal(work.OriginHeld, held) || !slices.Equal(work.MergedHeads, sha1FormatHeads) {
+				t.Fatalf("the read = %+v, want the work %q, %q held by origin and the merged heads %q sent", work, commits, held, sha1FormatHeads)
+			}
+			asks := [][]string{mixedFormatHeads, sha1FormatHeads, slices.Concat(sha1FormatHeads, []string{published})}
+			if asked := shim.workspaceHeads(); !slices.EqualFunc(asked, asks, slices.Equal) {
+				t.Fatalf("the shim was asked with the merged heads %q, want %q", asked, asks)
+			}
+		})
 	}
 }
 
