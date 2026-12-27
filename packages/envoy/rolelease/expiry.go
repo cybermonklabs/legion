@@ -269,14 +269,16 @@ func StoredAs(p Publish, stored MailboxCopy) bool {
 // was pending, whether it was still open, before the end that a loss's notice follows, whether a
 // receipt had settled it, so that it owes no notice, and whether the record is gone. Gone is a send
 // that a recovery lost with its copy: its evidence is stored from the slot, and it owes a notice
-// only where a dead letter names its sender. A start that NoticeStartOf made also knows the send, so
-// a refusal's position move refuses a dead letter that names another sender.
+// only where a dead letter names its sender. Unaddressed is a send that nobody can be told of
+// (SendRecord.Unaddressed), which owes its evidence and no notice. A start that NoticeStartOf made
+// also knows the send, so a refusal's position move refuses a dead letter that names another sender.
 type NoticeStart struct {
 	Read        bool
 	WakePending bool
 	Open        bool
 	Settled     bool
 	Gone        bool
+	Unaddressed bool
 
 	send *SendRecord
 }
@@ -292,7 +294,7 @@ func NoticeStartOf(slot PendingSlot, record SendRecord, err error) NoticeStart {
 	case err != nil:
 		return NoticeStart{}
 	}
-	return NoticeStart{Read: true, WakePending: record.WakePending, Open: record.State == SendAccepting || record.State == SendUncertain, Settled: record.received(), send: &record}
+	return NoticeStart{Read: true, WakePending: record.WakePending, Open: record.State == SendAccepting || record.State == SendUncertain, Settled: record.received(), Unaddressed: record.Unaddressed(), send: &record}
 }
 
 // NoticeProgress is what a pass found of a pending notice's evidence: the gap marker and the
@@ -324,8 +326,8 @@ const (
 // read shows the wake mark clear and the record no longer open, so a record's loss is its answer
 // before its notice goes out, and not at all for a record that a receipt settled. The slot clears
 // only once both stores have their evidence, and never while the wake is pending, whatever the
-// record's state, since the clear completes the record. A send that is gone names no sender, so its
-// slot clears once its marker is stored.
+// record's state, since the clear completes the record. A send that is gone names no sender, and one
+// that is Unaddressed has none to tell, so the slot of either clears once its marker is stored.
 func NextNoticeStep(slot *PendingSlot, p NoticeProgress) NoticeStep {
 	switch {
 	case slot == nil || slot.Notice == nil:
@@ -334,7 +336,7 @@ func NextNoticeStep(slot *PendingSlot, p NoticeProgress) NoticeStep {
 		return NoticeStoreMarker
 	case p.Start.WakePending || p.Start.Open || !p.Start.Read && p.Notice == nil:
 		return NoticeHold
-	case p.Notice != nil || p.Start.Settled || p.Start.Gone:
+	case p.Notice != nil || p.Start.Settled || p.Start.Gone || p.Start.Unaddressed:
 		return NoticeClear
 	}
 	return NoticePublish
@@ -393,7 +395,8 @@ type DecidedRecord struct {
 // record's wake is pending, or the record is still open, it refuses with ErrRecordState and the
 // slot stays. A record that a receipt settled needs no notice and gets no decision, and neither
 // does a send that is gone (NoticeStart): the batch clears the slot alone, conditioned on that
-// read of the send's key.
+// read of the send's key. A send that nobody can be told of gets its decision and needs no notice;
+// its batch is marked UnknownSender.
 func ClearPendingNotice(read LeaseRead, project string, notice PendingNotice, p NoticeProgress, decided DecidedRecord) (*Batch, error) {
 	r, err := read.activeRecord()
 	if err != nil {
@@ -414,10 +417,10 @@ func ClearPendingNotice(read LeaseRead, project string, notice PendingNotice, p 
 	if notice.Reason == NoticeLost {
 		decision.Evidence = gap.stored()
 	}
-	return r.clearSlot(WritePendingSlot, project, decision, p.Notice, false, decided)
+	return r.clearSlot(WritePendingSlot, project, decision, p.Notice, false, false, decided)
 }
 
-func (r RoleRecord) clearSlot(kind WriteKind, project string, decision SendDecision, notice *MailboxCopy, addressed bool, decided DecidedRecord) (*Batch, error) {
+func (r RoleRecord) clearSlot(kind WriteKind, project string, decision SendDecision, notice *MailboxCopy, addressed, unknown bool, decided DecidedRecord) (*Batch, error) {
 	state := r.Lease.Active.Projects[project]
 	slot := *state.Pending
 	key, err := slot.AdmissionKey(r.Lease.Generation)
@@ -439,7 +442,8 @@ func (r RoleRecord) clearSlot(kind WriteKind, project string, decision SendDecis
 		return nil, err
 	}
 	alone := gone || send.received()
-	if msgID := NoticeMsgID(slot.publicationID(), decision.Nonce); (!alone || gone && addressed) && (notice == nil || notice.MsgID != msgID) {
+	untold := gone && unknown || !alone && send.Unaddressed()
+	if msgID := NoticeMsgID(slot.publicationID(), decision.Nonce); (!alone || gone && addressed) && !untold && (notice == nil || notice.MsgID != msgID) {
 		return nil, fmt.Errorf("%w: the notice %s is not stored", ErrRecordState, msgID)
 	}
 	op, record := UpdateOp(key, decided.Read.Value, decided.Read.Revision), WriteAdmissionTransition
@@ -466,6 +470,7 @@ func (r RoleRecord) clearSlot(kind WriteKind, project string, decision SendDecis
 		}
 	}
 	batch := NewBatch(LeaseBucket, append(cleared.Kinds, record), append(cleared.Ops, op)...)
+	batch.UnknownSender = untold
 	return &batch, nil
 }
 

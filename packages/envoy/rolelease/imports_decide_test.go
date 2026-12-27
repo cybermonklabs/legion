@@ -25,7 +25,7 @@ func importFields(issued time.Time) rolelease.ImportFields {
 func importEvidence(t0 time.Time) rolelease.ImportEvidence {
 	fields := importFields(t0)
 	return rolelease.ImportEvidence{Role: recRole, EventID: "dispatch-42", Occurrences: []rolelease.ImportedOccurrence{
-		{ImportOccurrence: rolelease.ImportOccurrence{Kind: rolelease.OccurrenceOriginal, Subject: importSubject, StreamID: recStream, Sequence: 10, StoredAt: t0, Identities: []string{importDedupe}}, Fields: fields},
+		{ImportOccurrence: rolelease.ImportOccurrence{Kind: rolelease.OccurrenceOriginal, Subject: importSubject, StreamID: recStream, Sequence: 10, StoredAt: t0, Identities: []string{importDedupe}}, Fields: fields, EndRead: true},
 		{ImportOccurrence: rolelease.ImportOccurrence{Kind: rolelease.OccurrenceForward, Subject: "notifications.session.ses_01holder", StreamID: recStream, Sequence: 11, StoredAt: t0.Add(time.Hour), Identities: []string{importMention, "role-forward-ses_01holder"}}, Fields: fields},
 	}}
 }
@@ -125,18 +125,21 @@ func TestImportedDeadlineUsesOriginalStoredTime(t *testing.T) {
 		{"crash-after-the-import", func(decide importDecide) error {
 			t0 := storedNow()
 			key := importKey(3)
+			b := leasetest.NewBucket(rolelease.LeaseBucket, nil)
+			lease := stageLease(t, b, false)
+			reads := stageReads(t, b)
 			batchOf := func() (rolelease.Batch, error) {
 				d, err := decide(3, importEvidence(t0), importTarget(t0))
 				if err != nil {
 					return rolelease.Batch{}, err
 				}
-				return d.Batch(key, importBase())
+				reads.Copies = []rolelease.MailboxCopy{stageTargetCopy(t, d, importBase())}
+				return d.Batch(rolelease.ImportBatchInput{Lease: lease, ActivationID: recActivation, Key: key, Record: importBase(), Reads: reads})
 			}
 			first, err := batchOf()
 			if err != nil {
 				return err
 			}
-			b := leasetest.NewBucket(rolelease.LeaseBucket, nil)
 			ctx := context.Background()
 			b.LoseNextAnswer()
 			if _, err := b.Apply(ctx, first); !errors.Is(err, rolelease.ErrAnswerLost) {
@@ -189,11 +192,12 @@ func TestImportedDeadlineUsesOriginalStoredTime(t *testing.T) {
 				return err
 			}
 			key := importKey(3)
-			batch, err := d.Batch(key, importBase())
+			b := leasetest.NewBucket(rolelease.LeaseBucket, nil)
+			lease := stageLease(t, b, false)
+			batch, err := d.Batch(rolelease.ImportBatchInput{Lease: lease, ActivationID: recActivation, Key: key, Record: importBase(), Reads: stageReads(t, b, stageTargetCopy(t, d, importBase()))})
 			if err != nil {
 				return err
 			}
-			b := leasetest.NewBucket(rolelease.LeaseBucket, nil)
 			ctx := context.Background()
 			if _, err := b.Apply(ctx, batch); err != nil {
 				return err
@@ -202,6 +206,7 @@ func TestImportedDeadlineUsesOriginalStoredTime(t *testing.T) {
 			if !ok {
 				return fmt.Errorf("the import stored no group at %s", d.GroupKey)
 			}
+			d.Group.StagedBy = recActivation
 			if got, err := rolelease.DecodeImportGroup(d.GroupKey, group.Value); err != nil || !reflect.DeepEqual(got, d.Group) {
 				return fmt.Errorf("the stored group reads %+v, %v; want %+v", got, err, d.Group)
 			}
@@ -214,6 +219,7 @@ func TestImportedDeadlineUsesOriginalStoredTime(t *testing.T) {
 				return err
 			}
 			record, err := rolelease.DecodeAdmissionRecord(key, stored.Value)
+			want.StagedBy = recActivation
 			if err != nil || record.Send == nil || !reflect.DeepEqual(*record.Send, want) {
 				return fmt.Errorf("the stored record reads %+v, %v; want the imported target's record", record.Send, err)
 			}
@@ -318,7 +324,7 @@ func (w *retirementWorld) request(t testing.TB) rolelease.RetirementRequest {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return rolelease.RetirementRequest{Key: w.pKey, Record: record, Revision: entry.Revision, Lease: lease, Group: w.group, Target: w.group.Target}
+	return rolelease.RetirementRequest{Key: w.pKey, Record: record, Revision: entry.Revision, Lease: lease, Group: w.group, Target: w.group.Target, ActivationID: recActivation, Fence: stageFence(recActivation)}
 }
 
 func (w *retirementWorld) retire(t testing.TB, decide retireDecide, r rolelease.RetirementRequest) error {
@@ -465,7 +471,8 @@ func (u unreadDecisions) world() *s2World {
 
 func (u unreadDecisions) importTarget(ctx context.Context, w *s2World, t0 time.Time) (s2Msg, error) {
 	base := importBase()
-	copied, err := rolelease.SendCopy(base, s3MailboxStream, w.lastOn(ctx, w.mailbox, s2Subject(base.Project)))
+	plan := rolelease.PlannedImport{Candidate: rolelease.ImportCandidate{Evidence: importEvidence(t0), SenderKey: base.PublicationID, Send: base}, PublicationID: base.PublicationID}
+	copied, err := plan.Copy(s3MailboxStream, w.lastOn(ctx, w.mailbox, s2Subject(base.Project)))
 	if err != nil {
 		return s2Msg{}, err
 	}
@@ -477,6 +484,7 @@ func (u unreadDecisions) importTarget(ctx context.Context, w *s2World, t0 time.T
 	if err != nil {
 		return s2Msg{}, err
 	}
+	base.OriginSubject = importSubject
 	target, err := rolelease.VerifyRoleCopy(base, published, stored)
 	if err != nil {
 		return s2Msg{}, err
@@ -486,12 +494,46 @@ func (u unreadDecisions) importTarget(ctx context.Context, w *s2World, t0 time.T
 		return s2Msg{}, err
 	}
 	key := rolelease.AdmissionKey(s3Gen, rolelease.ImportedKeyHash(base.PublicationID))
-	batch, err := d.Batch(key, base)
+	lease, err := w.read().Record()
+	if err != nil {
+		return s2Msg{}, err
+	}
+	listing, err := w.leases.List(ctx, ">")
+	if err != nil {
+		return s2Msg{}, err
+	}
+	batch, err := d.Batch(rolelease.ImportBatchInput{Lease: lease, ActivationID: recActivation, Key: key, Record: base, Reads: rolelease.ImportStageRead{Read: true, Listing: listing, Copies: []rolelease.MailboxCopy{stored}}})
 	if err != nil {
 		return s2Msg{}, err
 	}
 	if err := w.apply(ctx, &batch); err != nil {
 		return s2Msg{}, err
+	}
+	w.change(func(a *rolelease.Active) {
+		a.PendingImport = &rolelease.ImportDescriptor{ActivationID: recActivation, Boundary: rolelease.StreamPosition{StreamID: recStream, Sequence: 120}, LegacyBase: rolelease.LegacyBase{Revision: 812}, ScanID: recWakeID}
+	})
+	for {
+		lease, err = w.read().Record()
+		if err != nil {
+			return s2Msg{}, err
+		}
+		listing, err = w.leases.List(ctx, ">")
+		if err != nil {
+			return s2Msg{}, err
+		}
+		completion, err := rolelease.DecideImportCompletion(lease, recActivation, rolelease.ImportStageRead{Read: true, Listing: listing, Copies: []rolelease.MailboxCopy{stored}, Fence: stageFence(recActivation)}, time.Now())
+		if err != nil {
+			return s2Msg{}, err
+		}
+		if completion.Done {
+			break
+		}
+		if completion.Write == nil {
+			return s2Msg{}, fmt.Errorf("import completion requires an unexpected retirement")
+		}
+		if err := w.apply(ctx, completion.Write); err != nil {
+			return s2Msg{}, err
+		}
 	}
 	w.byPub[base.PublicationID] = key
 	return s2Msg{key: key, pub: base.PublicationID, project: base.Project, seq: target.Sequence, copy: stored}, nil

@@ -9,38 +9,47 @@ import (
 	"math"
 	"strconv"
 	"strings"
+
+	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 type Envelope struct {
-	IgnoredFormat     ignoredEnvelopeFormat      `json:"FORMAT,omitzero"`
-	Format            EnvelopeFormat             `json:"format,omitempty"`
-	EventID           string                     `json:"event_id"`
-	Source            string                     `json:"source"`
-	SourceEventID     string                     `json:"source_event_id"`
-	SourceSession     string                     `json:"source_session,omitempty"`
-	SourceDedupeKey   string                     `json:"source_dedupe_key,omitempty"`
-	Topic             string                     `json:"topic"`
-	DedupeKey         string                     `json:"dedupe_key"`
-	IssuedAt          int64                      `json:"issued_at"`
-	ExpiresAt         *int64                     `json:"expires_at,omitempty"`
-	KeptAt            *int64                     `json:"kept_at,omitempty"`
-	HolderEpoch       *int64                     `json:"holder_epoch,omitempty"`
-	HolderGeneration  *int64                     `json:"holder_generation,omitempty"`
-	ReadState         *string                    `json:"read_state,omitempty"`
-	MentionDedupeKeys map[string]string          `json:"mention_dedupe_keys,omitempty"`
-	Role              string                     `json:"role,omitempty"`
-	PayloadSummary    string                     `json:"payload_summary"`
-	PayloadRef        string                     `json:"payload_ref,omitempty"`
-	Payload           string                     `json:"payload,omitempty"`
-	TraceID           string                     `json:"trace_id"`
-	Sender            *EnvelopeSender            `json:"sender,omitempty"`
-	InReplyTo         string                     `json:"in_reply_to,omitempty"`
-	Supersedes        string                     `json:"supersedes,omitempty"`
-	Urgency           string                     `json:"urgency,omitempty"`
-	ExpectsReply      ExpectsReply               `json:"expects_reply,omitempty"`
-	GithubEvent       string                     `json:"github_event,omitempty"`
-	GithubBody        string                     `json:"github_body,omitempty"`
-	GithubBodyOmitted *EnvelopeGithubBodyOmitted `json:"github_body_omitted,omitempty"`
+	IgnoredFormat       ignoredEnvelopeField       `json:"FORMAT,omitzero"`
+	Format              EnvelopeFormat             `json:"format,omitempty"`
+	EventID             string                     `json:"event_id"`
+	Source              string                     `json:"source"`
+	SourceEventID       string                     `json:"source_event_id"`
+	SourceSession       string                     `json:"source_session,omitempty"`
+	SourceDedupeKey     string                     `json:"source_dedupe_key,omitempty"`
+	Topic               string                     `json:"topic"`
+	DedupeKey           string                     `json:"dedupe_key"`
+	IssuedAt            int64                      `json:"issued_at"`
+	ExpiresAt           *int64                     `json:"expires_at,omitempty"`
+	KeptAt              *int64                     `json:"kept_at,omitempty"`
+	HolderEpoch         *int64                     `json:"holder_epoch,omitempty"`
+	HolderGeneration    *int64                     `json:"holder_generation,omitempty"`
+	ReadState           *string                    `json:"read_state,omitempty"`
+	IgnoredOriginalCopy ignoredEnvelopeField       `json:"ORIGINAL_COPY,omitzero"`
+	OriginalCopy        EnvelopeOriginalCopy       `json:"original_copy,omitzero"`
+	MentionDedupeKeys   map[string]string          `json:"mention_dedupe_keys,omitempty"`
+	Role                string                     `json:"role,omitempty"`
+	PayloadSummary      string                     `json:"payload_summary"`
+	PayloadRef          string                     `json:"payload_ref,omitempty"`
+	Payload             string                     `json:"payload,omitempty"`
+	TraceID             string                     `json:"trace_id"`
+	Sender              *EnvelopeSender            `json:"sender,omitempty"`
+	InReplyTo           string                     `json:"in_reply_to,omitempty"`
+	Supersedes          string                     `json:"supersedes,omitempty"`
+	Urgency             string                     `json:"urgency,omitempty"`
+	ExpectsReply        ExpectsReply               `json:"expects_reply,omitempty"`
+	GithubEvent         string                     `json:"github_event,omitempty"`
+	GithubBody          string                     `json:"github_body,omitempty"`
+	GithubBodyOmitted   *EnvelopeGithubBodyOmitted `json:"github_body_omitted,omitempty"`
+}
+
+type EnvelopeOriginalCopy struct {
+	StreamID string `json:"stream_id"`
+	Sequence int64  `json:"sequence"`
 }
 
 type EnvelopeSender struct {
@@ -129,6 +138,14 @@ func (e Envelope) Validate() error {
 	if err := e.ExpectsReply.Validate(); err != nil {
 		return err
 	}
+	if e.OriginalCopy != (EnvelopeOriginalCopy{}) {
+		if !native.ValidStreamID(e.OriginalCopy.StreamID) {
+			return fmt.Errorf("original_copy.stream_id must be a native stream identity")
+		}
+		if e.OriginalCopy.Sequence < 1 || e.OriginalCopy.Sequence > native.JSONSequenceMax {
+			return fmt.Errorf("original_copy.sequence must be from 1 to %d", int64(native.JSONSequenceMax))
+		}
+	}
 	if e.Sender != nil {
 		if strings.TrimSpace(e.Sender.SessionID) == "" {
 			return fmt.Errorf("sender.session_id is required")
@@ -176,11 +193,29 @@ func (f *EnvelopeFormat) UnmarshalJSON(raw []byte) error {
 }
 
 // encoding/json chooses the first case-insensitive match when there is no exact match.
-// This zero-sized sink precedes Format, so unknown case variants stay ignored without
+// This zero-sized sink precedes Format and OriginalCopy, so unknown case variants stay ignored without
 // an Envelope.UnmarshalJSON method that would also take over its embedding response types.
-type ignoredEnvelopeFormat struct{}
+type ignoredEnvelopeField struct{}
 
-func (*ignoredEnvelopeFormat) UnmarshalJSON([]byte) error { return nil }
+func (*ignoredEnvelopeField) UnmarshalJSON([]byte) error { return nil }
+
+// UnmarshalJSON takes the members by their exact names, and refuses a null, a missing member and a
+// value outside the native forms, so a zero OriginalCopy only ever means that the body has none.
+func (c *EnvelopeOriginalCopy) UnmarshalJSON(raw []byte) error {
+	var members map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &members); err != nil {
+		return err
+	}
+	if members == nil || !envelopeWireShape.properties["original_copy"].holdsFields(members) {
+		return fmt.Errorf("original_copy must hold a stream identity and a sequence from 1 to %d", int64(native.JSONSequenceMax))
+	}
+	var sequence float64
+	if err := json.Unmarshal(members["sequence"], &sequence); err != nil {
+		return err
+	}
+	c.Sequence = int64(sequence)
+	return json.Unmarshal(members["stream_id"], &c.StreamID)
+}
 
 // UnsupportedEnvelopeFormatError means the body waits for a reader of Format, not a dead letter.
 type UnsupportedEnvelopeFormatError struct{ Format float64 }
@@ -200,8 +235,6 @@ func DecodeEnvelope(body []byte) (Envelope, error) {
 		if err := json.Unmarshal(raw, &format); err != nil {
 			return Envelope{}, err
 		}
-		// format has its own rule, EnvelopeFormat's, which takes any JSON spelling of a whole number
-		// such as 1.0; the shape judges the remaining fields, whose integers are decimal.
 		delete(fields, "format")
 	}
 	if format > 1 {
@@ -222,14 +255,16 @@ func DecodeEnvelope(body []byte) (Envelope, error) {
 }
 
 type envelopeShape struct {
-	kind       string
-	minLength  int
-	bounded    bool
-	minimum    float64
-	required   []string
-	properties map[string]envelopeShape
-	items      *envelopeShape
-	values     []string
+	kind         string
+	minLength    int
+	streamID     bool
+	jsonSequence bool
+	bounded      bool
+	minimum      float64
+	required     []string
+	properties   map[string]envelopeShape
+	items        *envelopeShape
+	values       []string
 }
 
 var envelopeWireShape = envelopeShape{kind: "object",
@@ -260,6 +295,14 @@ var envelopeWireShape = envelopeShape{kind: "object",
 			bounded: true,
 			minimum: 0},
 		"read_state": {kind: "string"},
+		"original_copy": {kind: "object",
+			required: []string{"stream_id", "sequence"},
+			properties: map[string]envelopeShape{"stream_id": {kind: "string",
+				streamID: true},
+				"sequence": {kind: "integer",
+					bounded:      true,
+					minimum:      1,
+					jsonSequence: true}}},
 		"mention_dedupe_keys": {kind: "object",
 			items: &envelopeShape{kind: "string"}},
 		"role": {kind: "string",
@@ -341,6 +384,9 @@ func (s envelopeShape) holds(raw json.RawMessage) bool {
 		if json.Unmarshal(raw, &value) != nil || len(value) < s.minLength {
 			return false
 		}
+		if s.streamID && !native.ValidStreamID(value) {
+			return false
+		}
 		if len(s.values) > 0 {
 			for _, allowed := range s.values {
 				if allowed == value {
@@ -351,6 +397,10 @@ func (s envelopeShape) holds(raw json.RawMessage) bool {
 		}
 		return true
 	case "integer":
+		if s.jsonSequence {
+			var value float64
+			return json.Unmarshal(raw, &value) == nil && math.Trunc(value) == value && value >= s.minimum && value <= native.JSONSequenceMax
+		}
 		_, err := strconv.ParseInt(string(raw), 10, 64)
 		return err == nil
 	case "array":

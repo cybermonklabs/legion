@@ -15,9 +15,9 @@ var (
 )
 
 // CheckCompletion admits an execution's result as the action's completion only from a verified
-// listener whose projects hold the record's project.
+// listener that sees the record's project.
 func CheckCompletion(completer VerifiedCaller, record SendRecord) error {
-	if completer.Kind != CallerListener || !slices.Contains(completer.Projects, record.Project) {
+	if completer.Kind != CallerListener || !visible(record.Project, completer.Projects) {
 		return fmt.Errorf("%w: a %s caller", ErrCompletionRefused, completer.Kind)
 	}
 	return nil
@@ -214,9 +214,10 @@ type ActDecision struct {
 // none or a keep's live copy, which makes a foreign_duplicate or repeat binding; a forward
 // occurrence whose subject or forward digest does not verify, a pre-emption. Only then does the
 // act's policy apply, from the delivery mode that the action records, the record's sender kind and
-// the observed holder, with no mode input: a connected_only or daemon send with no live holder
-// makes a refused binding, session_stopped, unclaimed or holder_lapsed, and so does a message too
-// large to publish, too_large; otherwise the act publishes.
+// the observed holder, with no mode input: with no live holder, a connected_only or daemon send
+// makes a refused binding, session_stopped, unclaimed or holder_lapsed, and so does an operator's
+// send that names no source session, no_source_session; a message too large to publish makes one
+// too, too_large; otherwise the act publishes.
 func DecideAct(record SendRecord, ev ExecutionEvidence) (ActDecision, error) {
 	digest, err := actionDigest(record, ev.Binding)
 	if err != nil {
@@ -240,7 +241,7 @@ func DecideAct(record SendRecord, ev ExecutionEvidence) (ActDecision, error) {
 	if ev.Published {
 		return ActDecision{}, fmt.Errorf("%w: the publish met no copy that settles or pre-empts the action", ErrRecordState)
 	}
-	refusal := holderRefusal(record.SenderKind, record.Action.Mode, ev.Holder)
+	refusal := holderRefusal(record.SenderKind, record.Unaddressed(), record.Action.Mode, ev.Holder)
 	if refusal == nil && ev.TooLarge {
 		refusal = &SelectedAnswer{Outcome: OutcomeRefused, Reason: ReasonTooLarge}
 	}
@@ -254,8 +255,6 @@ func DecideAct(record SendRecord, ev ExecutionEvidence) (ActDecision, error) {
 	return ActDecision{Step: ActPublish}, nil
 }
 
-// actionDigest returns the publication digest of record, an open legacy action, and refuses a
-// binding that names another action.
 func actionDigest(record SendRecord, binding *FenceBinding) (string, error) {
 	if !openAction(record) {
 		return "", fmt.Errorf("%w: the record is no open legacy action", ErrRecordState)
@@ -270,9 +269,6 @@ func actionDigest(record SendRecord, binding *FenceBinding) (string, error) {
 	return digest.String(), nil
 }
 
-// actionCopies returns, of the copies met, the action's own, whose stamp is the action's publication
-// digest, and the first other one of the same message, each for a forward only with its subject and
-// forward digest verified.
 func actionCopies(a LegacyAction, digest string, copies []EvidenceCopy) (own, other *StoredCopy) {
 	forward := a.Kind == ActionForward
 	for _, c := range copies {
@@ -425,19 +421,52 @@ type TurnDecision struct {
 	ExpectLastSequence uint64
 }
 
-// DecideTurn admits a turn at the fence sequence read only when the message there is not a live
-// turn, one not released whose stored time plus its duration is after now, and the lease, read
-// after the fence, is neither Activating nor Active (nil when absent). A move's fence is admitted
-// over a live turn. The rule is a progress rule: the stream's sequence condition keeps a stale
-// write out.
-func DecideTurn(read FenceRead, lease *Lease, fence bool, now time.Time) TurnDecision {
-	refused := TurnDecision{}
+// DecideTurn admits an old-path writer's turn at the fence sequence read only when the message there
+// is neither a live turn, one not released whose stored time plus its duration is after now, nor a
+// commit mark, which shows that a lease was lost, and when the lease, read after the fence, is
+// neither Activating, a recovery's guard among its phases, nor Active (nil when absent). The rule is
+// a progress rule: the stream's sequence condition keeps a stale write out.
+func DecideTurn(read FenceRead, lease *Lease, now time.Time) TurnDecision {
 	switch {
-	case fence:
-	case lease != nil && (lease.Activating != nil || lease.Active != nil):
-		return refused
-	case read.Message != nil && read.Message.Kind == TurnTake && now.Before(read.Message.EndsAt(read.StoredAt)):
-		return refused
+	case lease != nil && (lease.Activating != nil || lease.Active != nil),
+		read.Message != nil && read.Message.Kind == TurnCommit,
+		read.Message != nil && read.Message.Kind == TurnTake && now.Before(read.Message.EndsAt(read.StoredAt)):
+		return TurnDecision{}
+	}
+	return TurnDecision{Admit: true, ExpectLastSequence: read.Sequence}
+}
+
+// FenceWriter is who writes a fence.
+type FenceWriter string
+
+// The two writers of a fence. A move takes one for its Activating value; a recovery takes one for its
+// guard, or for a lease that a restore brought back Active.
+const (
+	FenceMove     FenceWriter = "move"
+	FenceRecovery FenceWriter = "recovery"
+)
+
+// DecideFence admits the fence of activationID at the fence sequence read, over a live turn too, so
+// that every write under an earlier turn is stale. A move's needs its own Activating value and is
+// refused over a commit mark. A recovery's needs its own guard or an Active lease, and lies over
+// anything, a mark that a lost lease left among it.
+func DecideFence(read FenceRead, lease *Lease, activationID string, by FenceWriter) TurnDecision {
+	if lease == nil {
+		return TurnDecision{}
+	}
+	held := lease.Activating
+	own := held != nil && held.ActivationID == activationID
+	switch by {
+	case FenceMove:
+		if !own || held.Phase == PhaseGuard || read.Message != nil && read.Message.Kind == TurnCommit {
+			return TurnDecision{}
+		}
+	case FenceRecovery:
+		if lease.Active == nil && (!own || held.Phase != PhaseGuard) {
+			return TurnDecision{}
+		}
+	default:
+		return TurnDecision{}
 	}
 	return TurnDecision{Admit: true, ExpectLastSequence: read.Sequence}
 }
@@ -450,16 +479,19 @@ type MoveScan struct {
 	CapturedAt time.Time
 }
 
-// MoveInput is the input of a move's decisions: the activation id that a decision binds, the move's
-// quiesced Activating lease, which holds its fence's acknowledgement and its one kind of quiesced
-// evidence, and the scan.
+// MoveInput carries a move's quiesced Activating lease and complete scan, or qualified recovery
+// authority for the same legacy-action decisions after acknowledged-write loss.
 type MoveInput struct {
 	ActivationID string
 	Activating   Activating
 	Scan         MoveScan
+	Recovery     *RecoveryMoveAuthority
 }
 
 func checkMove(in MoveInput) error {
+	if in.Recovery != nil {
+		return in.Recovery.check(in.ActivationID, in.Scan)
+	}
 	switch {
 	case in.ActivationID != in.Activating.ActivationID:
 		return fmt.Errorf("%w: it lacks the move's own activation id", ErrMoveRefused)
@@ -551,9 +583,11 @@ func controlClose(record ControlRecord) ControlState {
 // SelectCanonical is case 4's first application: the canonical send decision for the record's
 // caller and mode on the new lease, whose holder is holder (nil for none), by the rule of
 // DecideSendAdmission. A daemon or connected_only send is delivered with a live holder, and
-// otherwise refused session_stopped, unclaimed or holder_lapsed; any other send is stored.
+// otherwise refused session_stopped, unclaimed or holder_lapsed; an operator's send that names no
+// source session is stored with a live holder, and otherwise refused no_source_session; any other
+// send is stored.
 func SelectCanonical(record SendRecord, mode SendMode, holder *HolderSnapshot) SelectedAnswer {
-	return selectAnswer(record.SenderKind, mode, holder)
+	return selectAnswer(record.SenderKind, record.Unaddressed(), mode, holder)
 }
 
 // MoveApply is one application of a move's SEND decision: the decision, the new lease's holder at
@@ -632,4 +666,120 @@ func ApplyMoveControl(key string, read Entry, decision MoveDecision) (*Batch, er
 	record.State, record.ClosedBy = controlClose(record), decision.ActivationID
 	batch, err := controlUpdate(key, read.Revision, record, WriteControlClose)
 	return &batch, err
+}
+
+// MoveDecision is the decision that a move records, with its import and bound to its activation
+// id, for one open legacy action: exactly one of a stored settlement on its named copy, a refusal,
+// case 4's canonical send decision with the delivery mode that the action recorded, whose first
+// application selects the answer on the new lease, the old-record end, or a CONTROL close. A SEND's
+// decision names its action by Digest, the action's publication digest. DuplicateAt is when the
+// move's scan verified another writer's copy of a forward's id, on a stored settlement alone.
+type MoveDecision struct {
+	ActivationID string
+	Digest       string
+	DuplicateAt  time.Time
+	Stored       *StoredCopy
+	Refused      *SelectedAnswer
+	Canonical    SendMode
+	Lost         bool
+	Close        ControlState
+}
+
+type moveDecisionWire struct {
+	ActivationID *string     `json:"activation_id,omitzero"`
+	Digest       *string     `json:"digest,omitzero"`
+	DuplicateAt  *string     `json:"duplicate_at,omitzero"`
+	Stored       *copyWire   `json:"stored,omitzero"`
+	Refused      *answerWire `json:"refused,omitzero"`
+	Canonical    *string     `json:"canonical,omitzero"`
+	Lost         *bool       `json:"lost,omitzero"`
+	Close        *string     `json:"close,omitzero"`
+}
+
+// EncodeMoveDecision encodes a move's decision. It refuses a decision that its strict decoder
+// would refuse for the decision's own activation id.
+func EncodeMoveDecision(decision MoveDecision) ([]byte, error) {
+	wire := moveDecisionWire{ActivationID: new(decision.ActivationID), Digest: setText(decision.Digest), Stored: copyToWire(decision.Stored), Refused: answerToWire(decision.Refused)}
+	if !decision.DuplicateAt.IsZero() {
+		wire.DuplicateAt = new(formatFixedTime(decision.DuplicateAt))
+	}
+	if decision.Canonical != "" {
+		wire.Canonical = new(string(decision.Canonical))
+	}
+	if decision.Lost {
+		wire.Lost = new(true)
+	}
+	if decision.Close != "" {
+		wire.Close = new(string(decision.Close))
+	}
+	data, err := encodeCanonical(wire)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := DecodeMoveDecision(decision.ActivationID, data); err != nil {
+		return nil, err
+	}
+	return data, nil
+}
+
+// DecodeMoveDecision strictly decodes a move's decision and refuses one that is not bound to
+// activationID, the activation id of the move that applies it.
+func DecodeMoveDecision(activationID string, data []byte) (MoveDecision, error) {
+	var wire moveDecisionWire
+	if err := decodeStrict(KindAdmission, "", data, &wire); err != nil {
+		return MoveDecision{}, err
+	}
+	c := recordCheck{kind: KindAdmission}
+	decision := MoveDecision{ActivationID: c.hex("activation_id", wire.ActivationID, 32)}
+	if c.err == nil && decision.ActivationID != activationID {
+		c.fail("the decision is bound to activation %q, not to this move's %q", decision.ActivationID, activationID)
+	}
+	outcomes := 0
+	if wire.Stored != nil {
+		outcomes++
+		decision.Stored = copyFromWire(&c, "stored", *wire.Stored, keepOptional)
+	}
+	if wire.Refused != nil {
+		outcomes++
+		decision.Refused = answerFromWire(&c, "refused", *wire.Refused)
+		if c.err == nil && !slices.Contains(bindingRefusals, decision.Refused.Reason) {
+			c.fail("member \"refused\" is refused with %q, which no binding holds", decision.Refused.Reason)
+		}
+	}
+	if wire.Canonical != nil {
+		outcomes++
+		decision.Canonical = SendMode(c.text("canonical", wire.Canonical))
+		if decision.Canonical != ModeOrdinary && decision.Canonical != ModeConnectedOnly {
+			c.fail("member \"canonical\" is %q, no delivery mode", decision.Canonical)
+		}
+	}
+	if wire.Lost != nil {
+		outcomes++
+		decision.Lost = c.flag("lost", wire.Lost)
+	}
+	if wire.Close != nil {
+		outcomes++
+		decision.Close = ControlState(c.text("close", wire.Close))
+		if decision.Close != ControlNeverExecuted && decision.Close != ControlEffectUnknown {
+			c.fail("member \"close\" is %q, no move's close of a CONTROL", decision.Close)
+		}
+	}
+	if outcomes != 1 {
+		c.fail("the decision holds %d outcomes, not exactly one", outcomes)
+	}
+	if wire.Close == nil {
+		decision.Digest = c.hex("digest", wire.Digest, 64)
+	} else if wire.Digest != nil {
+		c.fail("member \"digest\" is set on a CONTROL close")
+	}
+	if wire.DuplicateAt != nil {
+		decision.DuplicateAt = c.time("duplicate_at", wire.DuplicateAt)
+		if decision.Stored == nil {
+			c.fail("member \"duplicate_at\" is set on a decision that settles on no copy")
+		}
+	}
+	if c.err != nil {
+		return MoveDecision{}, c.err
+	}
+	return decision, nil
 }

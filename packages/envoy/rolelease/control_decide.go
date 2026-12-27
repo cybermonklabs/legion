@@ -189,6 +189,11 @@ type ControlClaim struct {
 	At   time.Time
 }
 
+// MaxControlOpen is the highest N_ctl. The server answers the drain's one request with at most 1,024
+// messages, which must hold the head, every counted operation, the reserved clearing reset and the
+// delete markers that their collector has not purged yet.
+const MaxControlOpen = 1000
+
 // ControlStart is the input of DecideControlStart: the role's head as read (nil when absent) at its
 // revision (0 when absent), every operation key of the role in one listing with OperationsUpTo, the
 // stream sequence that the listing reflects, the cap N_ctl that the role service supplies, the new
@@ -226,6 +231,9 @@ type ControlStart struct {
 func DecideControlStart(s ControlStart) (Batch, error) {
 	if s.Operation.Kind == ControlOperationCaller && s.Instance == "" {
 		return Batch{}, fmt.Errorf("%w: the start states no executor instance", ErrInvalidRequest)
+	}
+	if s.NCtl > MaxControlOpen {
+		return Batch{}, fmt.Errorf("%w: N_ctl %d is above %d", ErrInvalidRequest, s.NCtl, MaxControlOpen)
 	}
 	head := ControlHead{}
 	if s.Head != nil {
@@ -541,11 +549,43 @@ func AbortControlHead(head ControlHead, activationID string, at time.Time) (Cont
 	return head, nil
 }
 
-// DrainAnswer is one answer of the drain's read: the number of replies it came in, and its
-// last-per-subject listing of the role's head and operation keys.
+// DrainMessage is one message of the drain's answer: the last version of one key, and the sequence
+// that the server names in it as the answer's message before it, 0 for the first.
+type DrainMessage struct {
+	Entry    Entry
+	Previous uint64
+}
+
+// DrainEnd is the server's own end of an answer: how many messages it held back, and the sequence of
+// the last one that it sent.
+type DrainEnd struct {
+	Pending uint64
+	Last    uint64
+}
+
+// DrainAnswer is the server's answer to the drain's one request, which it reads as one snapshot: its
+// messages as received, delete markers included. End is nil where the server sent an error or no end.
+// The server starts each request's chain at 0, so the joined answers of two requests are no answer.
 type DrainAnswer struct {
-	Replies int
-	Listing Listing
+	Messages []DrainMessage
+	End      *DrainEnd
+}
+
+func (a DrainAnswer) whole() error {
+	if a.End == nil {
+		return fmt.Errorf("%w: the server did not end it", ErrDrainAnswer)
+	}
+	var last uint64
+	for _, m := range a.Messages {
+		if m.Previous != last || m.Entry.Revision <= last {
+			return fmt.Errorf("%w: the message at %d names %d as the one before it, and %d came before it", ErrDrainAnswer, m.Entry.Revision, m.Previous, last)
+		}
+		last = m.Entry.Revision
+	}
+	if a.End.Pending != 0 || a.End.Last != last {
+		return fmt.Errorf("%w: its end names %d pending and the last sequence %d, after the message at %d", ErrDrainAnswer, a.End.Pending, a.End.Last, last)
+	}
+	return nil
 }
 
 // DrainState is the drain decided from one answer: complete when every operation key is gone by a
@@ -555,22 +595,22 @@ type DrainState struct {
 	Remaining []LiveOperation
 }
 
-// DecideDrain decides a move's drain of the role's operations from one answer. Only a complete
-// answer in one reply that holds the head, closed by this activation, at or above the prepare's
-// acknowledged sequence counts. A delete marker is not a key; a key whose attempt has not ended, by
-// ended, keeps the drain open.
+// DecideDrain decides a move's drain of the role's operations from one answer. Only a whole answer
+// counts, an unbroken chain up to the server's end with nothing pending, that holds the head, closed
+// by this activation, at or above the prepare's acknowledged sequence. A delete marker is not a key.
+// A key whose attempt has not ended, by ended, keeps the drain open.
 func DecideDrain(generation uint64, role, activationID string, prepareAck uint64, answer DrainAnswer, ended map[string]bool) (DrainState, error) {
 	headKey, err := FormatKey(KeyInfo{Kind: KindControlHead, Generation: generation, Role: role})
 	if err != nil {
 		return DrainState{}, err
 	}
-	if answer.Replies != 1 {
-		return DrainState{}, fmt.Errorf("%w: it came in %d replies", ErrDrainAnswer, answer.Replies)
+	if err := answer.whole(); err != nil {
+		return DrainState{}, err
 	}
 	var head *Entry
 	var keys []Entry
-	for _, e := range answer.Listing.Entries {
-		switch {
+	for _, m := range answer.Messages {
+		switch e := m.Entry; {
 		case e.Key == headKey && !e.Deleted:
 			head = &e
 		case strings.HasPrefix(e.Key, headKey+".") && !e.Deleted:
@@ -611,9 +651,11 @@ func DecideDrain(generation uint64, role, activationID string, prepareAck uint64
 // DrainDelete is the batch after the claim reset's answer that deletes the drain's remaining
 // effect-unknown keys, with the head compare-and-set that lowers Open by the number of them other
 // than a clearing reset's and clears Clearing when it deletes the clearing reset's key that it names.
+// It deletes at most what one batch holds beside the head: the caller deletes the rest with the head
+// that the batch wrote.
 func DrainDelete(generation uint64, role string, head ControlHead, headRevision uint64, remaining []LiveOperation) (Batch, error) {
 	var deletes []KeyOp
-	for _, op := range remaining {
+	for _, op := range remaining[:min(len(remaining), MaxBatchOps-1)] {
 		switch {
 		case op.Operation.Kind != ControlOperationClearingReset:
 			if head.Open == 0 {

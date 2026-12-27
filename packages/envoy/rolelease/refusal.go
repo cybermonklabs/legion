@@ -202,7 +202,8 @@ const (
 // replica takes it, after a crash or a holder change too. Every refusal stores its dead letter before
 // its position moves, whoever sent the message, apart from one whose dead letter a recovery could
 // only invent: its holder is unknown, or its send is gone. A record that a receipt settled owes no
-// notice, and a gone send owes one only where a stored dead letter names its sender.
+// notice, nor does a send that nobody can be told of, and a gone send owes one only where a stored
+// dead letter names its sender.
 func NextRefusalStep(state ProjectState, p RefusalProgress) RefusalStep {
 	switch {
 	case state.Pending == nil || state.Pending.Refusal == nil:
@@ -213,10 +214,18 @@ func NextRefusalStep(state ProjectState, p RefusalProgress) RefusalStep {
 		return RefusalMovePosition
 	case p.Start.WakePending || p.Start.Open || !p.Start.Read && p.Notice == nil:
 		return RefusalHold
-	case p.Notice != nil || p.Start.Settled || p.Start.Gone && p.DeadLetter == nil:
+	case p.Notice != nil || p.Start.Settled || p.Start.Unaddressed || p.Start.Gone && (p.DeadLetter == nil || p.unknownSender()):
 		return RefusalClear
 	}
 	return RefusalPublishNotice
+}
+
+func (p RefusalProgress) unknownSender() bool {
+	if p.DeadLetter == nil {
+		return false
+	}
+	letter, err := native.DecodeDeadLetter(p.DeadLetter.Body)
+	return err == nil && letter.SenderRouting.Kind == native.DeadLetterUnknownKind
 }
 
 func (r PendingRefusal) owesDeadLetter(start NoticeStart) bool {
@@ -297,7 +306,8 @@ func refusalOf(d native.DeadLetter) RefusalFacts {
 // still holds it, after its position move, and after its sender notice is stored under
 // NoticeMsgID. It writes the decision into the refused send's record, settles it in the same
 // atomic batch and waits for its wake, as ClearPendingNotice does. A gone send needs its notice
-// only where p's dead letter names its sender.
+// only where p's dead letter names its sender, and a send that nobody can be told of needs none; its
+// batch is marked UnknownSender.
 func ClearRefusal(read LeaseRead, project string, refusal PendingRefusal, p RefusalProgress, decided DecidedRecord) (*Batch, error) {
 	r, state, pending, err := refusalCase(read, project, refusal)
 	if err != nil || !pending {
@@ -306,5 +316,5 @@ func ClearRefusal(read LeaseRead, project string, refusal PendingRefusal, p Refu
 	if state.Handled < refusal.movesTo() {
 		return nil, fmt.Errorf("%w: the position has not moved past %d", ErrRecordState, refusal.movesTo())
 	}
-	return r.clearSlot(WriteRefusalClear, project, state.Pending.decision(), p.Notice, p.DeadLetter != nil, decided)
+	return r.clearSlot(WriteRefusalClear, project, state.Pending.decision(), p.Notice, p.DeadLetter != nil, p.unknownSender(), decided)
 }

@@ -1,6 +1,11 @@
 package rolelease
 
-import "time"
+import (
+	"slices"
+	"time"
+
+	"github.com/sjawhar/envoy/listenerwire/native"
+)
 
 // ControlHead is the value of a role's legacy CONTROL head, ctl.<generation>.<role>: Closed is the
 // activation id while a prepare holds the role and empty while it is open, ReopenedAt the
@@ -169,4 +174,222 @@ func DecodeControlOperation(key string, data []byte) (ControlOperation, error) {
 		return ControlOperation{}, c.err
 	}
 	return operation, nil
+}
+
+// ControlState is the state of a CONTROL admission record.
+type ControlState string
+
+// The states of a CONTROL record. Its dispatch claim permits one dispatch and its executor-start
+// claim one legacy act; a done record holds the known real result; an effect-unknown record is
+// frozen and never executes again; a never-executed record is a move's close of a record with no
+// won start claim.
+const (
+	ControlAdmitted      ControlState = "admitted"
+	ControlDispatched    ControlState = "dispatched"
+	ControlStarted       ControlState = "started"
+	ControlDone          ControlState = "done"
+	ControlEffectUnknown ControlState = "effect_unknown"
+	ControlNeverExecuted ControlState = "never_executed"
+)
+
+// ExecutorIdentity is the identity of the executor that won a CONTROL record's executor-start
+// claim: its verified kind and identity, its session, which a session executor names and a listener
+// leaves empty, and as Process the executor instance id that it states in its start request.
+type ExecutorIdentity struct {
+	Kind     CallerKind
+	Identity string
+	Session  string
+	Process  string
+}
+
+// ControlRecord is the CONTROL arm of an admission record: the CONTROL id that its key hashes, the
+// canonical command, its digest, the verified owner and scope, the original attempt id, the
+// dispatch claim, the executor-start claim with the verified identity of the executor that won it,
+// the known real result, and the activation id of a move's close. Only a won start claim names an
+// executor. A done record can hold a move's effect-unknown close, since the original executor's
+// late real result still lands over the frozen uncertain state.
+type ControlRecord struct {
+	ID           string
+	State        ControlState
+	Command      string
+	Digest       string
+	Owner        SendingCaller
+	Scope        []string
+	Role         string
+	AttemptID    string
+	DispatchedAt time.Time
+	StartedBy    *ExecutorIdentity
+	StartedAt    time.Time
+	Result       string
+	ClosedBy     string
+}
+
+type executorWire struct {
+	Kind     *string `json:"kind,omitzero"`
+	Identity *string `json:"identity,omitzero"`
+	Session  *string `json:"session,omitzero"`
+	Process  *string `json:"process,omitzero"`
+}
+
+type controlWire struct {
+	ID           *string       `json:"id,omitzero"`
+	State        *string       `json:"state,omitzero"`
+	Command      *string       `json:"command,omitzero"`
+	Digest       *string       `json:"command_digest,omitzero"`
+	Owner        *callerWire   `json:"owner,omitzero"`
+	Scope        *[]string     `json:"scope,omitzero"`
+	Role         *string       `json:"role,omitzero"`
+	AttemptID    *string       `json:"attempt_id,omitzero"`
+	DispatchedAt *string       `json:"dispatched_at,omitzero"`
+	StartedBy    *executorWire `json:"started_by,omitzero"`
+	StartedAt    *string       `json:"started_at,omitzero"`
+	Result       *string       `json:"result,omitzero"`
+	ClosedBy     *string       `json:"closed_by,omitzero"`
+}
+
+func executorToWire(executor *ExecutorIdentity) *executorWire {
+	if executor == nil {
+		return nil
+	}
+	wire := &executorWire{Kind: new(string(executor.Kind)), Identity: new(executor.Identity), Process: new(executor.Process)}
+	if executor.Session != "" {
+		wire.Session = new(executor.Session)
+	}
+	return wire
+}
+
+func executorFromWire(c *recordCheck, member string, w *executorWire) *ExecutorIdentity {
+	if w == nil {
+		return nil
+	}
+	executor := &ExecutorIdentity{
+		Kind:     CallerKind(c.text(member+".kind", w.Kind)),
+		Identity: c.text(member+".identity", w.Identity),
+	}
+	if c.present(member+".process", w.Process != nil) {
+		executor.Process = *w.Process
+	}
+	if w.Session != nil {
+		executor.Session = *w.Session
+		if !native.ValidNativeSessionID(executor.Session) {
+			c.fail("member %q is no session id", member+".session")
+		}
+	}
+	switch {
+	case !executor.Kind.sends() && executor.Kind != CallerListener:
+		c.fail("member %q is %q, no caller kind", member+".kind", executor.Kind)
+	case executor.Kind == CallerSession && executor.Session == "":
+		c.fail("member %q is missing from a session executor", member+".session")
+	case executor.Kind == CallerListener && w.Session != nil:
+		c.fail("member %q is present on a listener executor", member+".session")
+	case executor.Process == "" || !isClientInstanceID(executor.Process):
+		c.fail("member %q is no executor instance id", member+".process")
+	}
+	return executor
+}
+
+func controlToWire(r ControlRecord) *controlWire {
+	scope := slices.Clone(r.Scope)
+	if scope == nil {
+		scope = []string{}
+	}
+	wire := &controlWire{
+		ID:        new(r.ID),
+		State:     new(string(r.State)),
+		Command:   new(r.Command),
+		Digest:    new(r.Digest),
+		Owner:     callerToWire(&r.Owner),
+		Scope:     &scope,
+		Role:      new(r.Role),
+		AttemptID: new(r.AttemptID),
+		StartedBy: executorToWire(r.StartedBy),
+	}
+	if !r.DispatchedAt.IsZero() {
+		wire.DispatchedAt = new(formatFixedTime(r.DispatchedAt))
+	}
+	if !r.StartedAt.IsZero() {
+		wire.StartedAt = new(formatFixedTime(r.StartedAt))
+	}
+	if r.Result != "" {
+		wire.Result = new(r.Result)
+	}
+	if r.ClosedBy != "" {
+		wire.ClosedBy = new(r.ClosedBy)
+	}
+	return wire
+}
+
+func controlFromWire(c *recordCheck, w controlWire) ControlRecord {
+	r := ControlRecord{
+		ID:        c.text("id", w.ID),
+		State:     ControlState(c.text("state", w.State)),
+		Command:   c.text("command", w.Command),
+		Digest:    c.hex("command_digest", w.Digest, 64),
+		Role:      c.text("role", w.Role),
+		AttemptID: c.text("attempt_id", w.AttemptID),
+	}
+	if owner := callerFromWire(c, "owner", w.Owner); c.present("owner", owner != nil) {
+		r.Owner = *owner
+	}
+	if c.present("scope", w.Scope != nil) {
+		r.Scope = *w.Scope
+	}
+	if w.DispatchedAt != nil {
+		r.DispatchedAt = c.time("dispatched_at", w.DispatchedAt)
+	}
+	r.StartedBy = executorFromWire(c, "started_by", w.StartedBy)
+	if w.StartedAt != nil {
+		r.StartedAt = c.time("started_at", w.StartedAt)
+	}
+	if w.Result != nil {
+		r.Result = c.text("result", w.Result)
+	}
+	if w.ClosedBy != nil {
+		r.ClosedBy = c.hex("closed_by", w.ClosedBy, 32)
+	}
+	return r
+}
+
+func checkControl(c *recordCheck, r ControlRecord) {
+	if c.err != nil {
+		return
+	}
+	if !isRoleKeyToken(r.Role) {
+		c.fail("member \"role\" is %q, no role key", r.Role)
+	}
+	for i, project := range r.Scope {
+		if !isProjectToken(project) || (i > 0 && r.Scope[i-1] >= project) {
+			c.fail("member \"scope\" is not an ascending list of distinct projects")
+			break
+		}
+	}
+	dispatched, started := !r.DispatchedAt.IsZero(), !r.StartedAt.IsZero()
+	if started != (r.StartedBy != nil) {
+		c.fail("the executor-start claim names the executor that won it and its time together, and a record with no won start claim names no executor")
+	}
+	if started && !dispatched {
+		c.fail("an executor-start claim follows the dispatch claim")
+	}
+	result, closed := r.Result != "", r.ClosedBy != ""
+	var fits bool
+	switch r.State {
+	case ControlAdmitted:
+		fits = !dispatched && !started && !result && !closed
+	case ControlDispatched:
+		fits = dispatched && !started && !result && !closed
+	case ControlStarted:
+		fits = started && !result && !closed
+	case ControlDone:
+		fits = started && result
+	case ControlEffectUnknown:
+		fits = started && !result
+	case ControlNeverExecuted:
+		fits = !started && !result && closed
+	default:
+		c.fail("member \"state\" is %q, no CONTROL state", r.State)
+		return
+	}
+	if !fits {
+		c.fail("a CONTROL record in state %q holds a dispatch claim %t, an executor-start claim %t, a real result %t and a move's close %t", r.State, dispatched, started, result, closed)
+	}
 }

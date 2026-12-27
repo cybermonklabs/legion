@@ -92,6 +92,52 @@ func decidedSends() []sendForm {
 	}
 }
 
+func TestAStagedImportRecordKeepsOnlyTheEndsOfAStage(t *testing.T) {
+	staged := storedSend()
+	staged.Caller, staged.StatedSender, staged.ReadUnknown, staged.WakePending, staged.WakeID = nil, "", true, false, ""
+	staged.OriginSubject = importSubject
+	staged.Anchor = &rolelease.ImportAnchor{StreamID: recOtherStream, Sequence: 12, StoredAt: recAt(-60 * time.Hour)}
+	staged.StagedBy, staged.StageDebt = recActivation, true
+	expired := staged
+	expired.Decision = &rolelease.SendDecision{Reason: rolelease.NoticeExpired, Nonce: leaseNonce, ReadState: rolelease.ReadUnknown, Owed: true}
+	lost := staged
+	lost.State, lost.Copy, lost.Original = rolelease.SendEnded, nil, staged.Copy
+	lost.Answer = &rolelease.SelectedAnswer{Outcome: rolelease.OutcomeRefused, Reason: rolelease.ReasonLost}
+	lost.Decision = &rolelease.SendDecision{Reason: rolelease.NoticeLost, Origin: rolelease.LossRecovery, Nonce: leaseNonce, ReadState: rolelease.ReadUnknown, Owed: true}
+	told := lost
+	told.StagedBy = ""
+	told.Decision = &rolelease.SendDecision{Reason: rolelease.NoticeLost, Origin: rolelease.LossRecovery, Nonce: leaseNonce, ReadState: rolelease.ReadUnknown}
+	key := recKey(3, staged)
+	for name, r := range map[string]rolelease.SendRecord{"undecided": staged, "owing its expiry": expired, "lost to a recovery": lost, "lost and told": told} {
+		data := encodeSend(t, key, r)
+		got, err := rolelease.DecodeAdmissionRecord(key, data)
+		if err != nil {
+			t.Fatalf("a stage %s does not decode: %v", name, err)
+		}
+		if got.Send.StagedBy != r.StagedBy || !got.Send.StageDebt || string(encodeSend(t, key, *got.Send)) != string(data) {
+			t.Errorf("a stage %s decodes as %+v", name, got.Send)
+		}
+	}
+	settled := expired
+	settled.State = rolelease.SendSettled
+	settled.Decision = &rolelease.SendDecision{Reason: rolelease.NoticeExpired, Nonce: leaseNonce, ReadState: rolelease.ReadUnknown}
+	refused := staged
+	refused.Decision = &rolelease.SendDecision{Reason: rolelease.NoticeRefused, Nonce: leaseNonce, Refusal: &rolelease.RefusalFacts{}, Owed: true}
+	old := lost
+	old.Decision = &rolelease.SendDecision{Reason: rolelease.NoticeLost, Origin: rolelease.LossOldRecord, Nonce: leaseNonce, ReadState: rolelease.ReadUnknown, Owed: true}
+	sent := storedSend()
+	sent.StagedBy = recActivation
+	for name, r := range map[string]rolelease.SendRecord{"settled": settled, "refused by its recipient": refused, "ended by the old-record rule": old, "of a send that no import made": sent} {
+		if _, err := rolelease.EncodeAdmissionRecord(recKey(3, r), rolelease.AdmissionRecord{Send: &r}); recDecodeError(err, rolelease.KindAdmission) != nil {
+			t.Errorf("a stage %s: %v", name, recDecodeError(err, rolelease.KindAdmission))
+		}
+		r.StagedBy, r.StageDebt = "", false
+		if _, err := rolelease.EncodeAdmissionRecord(recKey(3, r), rolelease.AdmissionRecord{Send: &r}); err != nil {
+			t.Errorf("the same record with no stage, %s: %v", name, err)
+		}
+	}
+}
+
 type sendForm struct {
 	name   string
 	record rolelease.SendRecord

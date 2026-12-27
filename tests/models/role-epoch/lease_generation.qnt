@@ -109,13 +109,13 @@ module lease_generation {
 
   // The move copies the source's writes and lease key into the new generation and both helpers
   // acknowledge its complete key. With no complete source, after a recreation, the move is a
-  // recovery: when the mailbox retains a copy of the role it rebuilds the vacant lease and the record
-  // of each retained copy, and writes no lease otherwise, so the role reads absent.
+  // recovery: when the streams prove an earlier lease it rebuilds the vacant lease and the record of
+  // each retained copy, and writes no lease otherwise, so the role reads absent.
   action moveCopy: bool = {
     val o = world.object
     val g = o.generation
     val source = keysOf(bucket, o.from)
-    val rebuilt = o.from == 0 and PROJECTS.exists(p => presentData(mailbox, p) != Set())
+    val rebuilt = o.from == 0 and leaseEvidence(mailbox)
     val carried = rebuilt or source.lease
     val l = if (rebuilt) recoveredLease(g)
       else if (source.lease) { ...lease, pair: { generation: g, count: lease.pair.count }, rev: 1 }

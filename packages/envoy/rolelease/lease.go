@@ -71,19 +71,24 @@ const (
 type ActivationPhase string
 
 // The phases of an Activating lease. Prepared holds no quiescence fact; Quiesced holds the
-// boundary, the legacy-base reference and one kind of quiesced evidence.
+// boundary, the legacy-base reference and one kind of quiesced evidence. Guard is no move's: a
+// recovery holds it on a role with no lease, so that no old-path turn is admitted while it reads
+// what the role had.
 const (
 	PhasePrepared ActivationPhase = "prepared"
 	PhaseQuiesced ActivationPhase = "quiesced"
+	PhaseGuard    ActivationPhase = "guard"
 )
 
 // Activating is a lease that a move prepared: its activation id, the absolute deadline after
-// which it cannot commit, its mover and its phase.
+// which it cannot commit, its mover and its phase. A recovery's guard has no mover and no deadline,
+// and names the time that it was stored in GuardedAt.
 type Activating struct {
 	ActivationID string          `json:"activation_id"`
-	Deadline     RecordTime      `json:"deadline"`
-	Mover        Mover           `json:"mover"`
+	Deadline     RecordTime      `json:"deadline,omitzero"`
+	Mover        Mover           `json:"mover,omitzero"`
 	Phase        ActivationPhase `json:"phase"`
+	GuardedAt    RecordTime      `json:"guarded_at,omitzero"`
 	Quiesced     *Quiesced       `json:"quiesced,omitzero"`
 }
 
@@ -418,6 +423,15 @@ func (l *Lease) check(key string) error {
 func (c leaseCheck) activating(a *Activating) error {
 	if !isNonce(a.ActivationID) {
 		return c.refuse("the activation id %q is not 32 lowercase hex characters", a.ActivationID)
+	}
+	if a.Phase == PhaseGuard {
+		if a.Mover != "" || !time.Time(a.Deadline).IsZero() || a.Quiesced != nil {
+			return c.refuse("a recovery's guard names a mover, a deadline or quiescence facts")
+		}
+		return c.time("activating/guarded_at", a.GuardedAt)
+	}
+	if !time.Time(a.GuardedAt).IsZero() {
+		return c.refuse("a move's lease holds a guard's time")
 	}
 	if err := c.time("activating/deadline", a.Deadline); err != nil {
 		return err

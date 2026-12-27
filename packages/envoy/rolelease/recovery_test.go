@@ -39,12 +39,15 @@ type rcImpl struct {
 	lookup    func(ctx context.Context, bucket rolelease.Bucket, generation uint64, send rolelease.SendIdentity) (rolelease.SendLookup, error)
 	answer    func(key string, read rolelease.Entry, retry rolelease.SendRetry, now time.Time) (rolelease.RetryDecision, error)
 	fresh     func(w *rcWorld, ctx context.Context, send rolelease.SendIdentity, key string) (rolelease.RoleSendAnswer, error)
+	turn      func(read rolelease.FenceRead, lease *rolelease.Lease, now time.Time) rolelease.TurnDecision
+	loss      func(in rolelease.StageLossInput) (*rolelease.Batch, error)
 }
 
 func rcReal() rcImpl {
 	return rcImpl{
 		s2: s2Real(), capture: rolelease.CaptureRecovery, reconcile: rolelease.ReconcileCopy, decide: rolelease.DecideRecovery,
 		owed: rolelease.DecideOwed, lookup: rolelease.LookUpSend, answer: rolelease.AnswerSendRetry, fresh: rcFresh,
+		turn: rolelease.DecideTurn, loss: rolelease.DecideStageLoss,
 	}
 }
 
@@ -87,24 +90,31 @@ func rcSending(caller rolelease.VerifiedCaller) rolelease.SendingCaller {
 
 type rcWorld struct {
 	*s2World
-	rc      rcImpl
-	gen     uint64
-	obj     *leasetest.GenerationObject
-	basis   rolelease.RecoveryBasis
-	ids     map[string]string
-	ledger  map[string]rolelease.RoleSendAnswer
-	steps   []rolelease.RecoveryStep
-	reads   []rolelease.SequenceRead
-	atReady []rolelease.MailboxCopy
-	onReady func() error
-	crash   func(step rolelease.RecoveryStep) bool
-	stop    func(step rolelease.OwedStep) bool
-	told    func(n *rolelease.SentNotice)
+	rc       rcImpl
+	gen      uint64
+	obj      *leasetest.GenerationObject
+	old      *leasetest.Mailbox
+	basis    rolelease.RecoveryBasis
+	ids      map[string]string
+	ledger   map[string]rolelease.RoleSendAnswer
+	steps    []rolelease.RecoveryStep
+	reads    []rolelease.SequenceRead
+	lanes    rolelease.RecoveryLanes
+	lossless time.Time
+	actionOf []rolelease.RecoveryActionRead
+	atReady  []rolelease.MailboxCopy
+	onReady  func() error
+	crash    func(step rolelease.RecoveryStep) bool
+	after    func(step rolelease.RecoveryStep) error
+	blind    func(in *rolelease.RecoveryInput)
+	stop     func(step rolelease.OwedStep) bool
+	told     func(n *rolelease.SentNotice)
 }
 
 func newRCWorld(impl rcImpl, lease rolelease.Lease) (*rcWorld, error) {
 	w := &rcWorld{
 		s2World: newS2World(impl.s2), rc: impl, gen: s3Gen, obj: leasetest.NewGenerationObject(),
+		old: leasetest.NewMailbox("ENVOY_NOTIFICATIONS", rcOldStream, nil),
 		ids: map[string]string{}, ledger: map[string]rolelease.RoleSendAnswer{},
 	}
 	w.leases.Skip(40)
@@ -230,7 +240,7 @@ func (w *rcWorld) recover(ctx context.Context, lossy bool) error {
 	if w.basis, err = w.rc.capture(read.Body.Generation, info, lossy, time.Now()); err != nil {
 		return err
 	}
-	w.reads = nil
+	w.reads, w.lanes, w.actionOf = nil, rolelease.RecoveryLanes{}, nil
 	synctest.Sleep(time.Minute)
 	steps := realMove.with(func(s *moveSteps) {
 		s.copy = func(copy rolelease.GenerationCopy, movingAck uint64, listing rolelease.Listing, at time.Time) (rolelease.CopyPlan, error) {
@@ -270,8 +280,6 @@ func (w *rcWorld) recover(ctx context.Context, lossy bool) error {
 	return w.owedPass(ctx)
 }
 
-// owedPass is one start or minute pass over the generation's records that owe a decision: it
-// drains the slot that a decision waits for and installs the next one, whose own drain it leaves.
 func (w *rcWorld) owedPass(ctx context.Context) error {
 	for range 100 {
 		progressed := false
@@ -336,10 +344,19 @@ func (w *rcWorld) owedStep(ctx context.Context, entry rolelease.Entry, record ro
 
 func (w *rcWorld) input(ctx context.Context) (rolelease.RecoveryInput, error) {
 	keys, err := w.leases.List(ctx)
-	return rolelease.RecoveryInput{
+	if err != nil {
+		return rolelease.RecoveryInput{}, err
+	}
+	log, err := w.fenceLog(ctx)
+	in := rolelease.RecoveryInput{
 		Basis: w.basis, Role: recRole, Lease: w.read(), Keys: keys, Copies: w.roleCopies(),
 		DeadLetters: append(w.deadLetters(ctx, recProject), w.deadLetters(ctx, s2Bravo)...), Notices: w.sentNotices(), Sequences: w.reads,
-	}, err
+		Read: true, Activation: rcActivation(w.gen), Fence: log, Lanes: w.lanes, Actions: w.actionOf, Now: time.Now(),
+	}
+	if w.blind != nil {
+		w.blind(&in)
+	}
+	return in, err
 }
 
 func (w *rcWorld) sentNotices() []rolelease.SentNotice {
@@ -387,20 +404,33 @@ func (w *rcWorld) drive(ctx context.Context, decide func(rolelease.RecoveryInput
 			return nil
 		case step.Action == rolelease.RecoverSequence:
 			w.reads = append(w.reads, w.readSequence(step.Sequence))
+		case step.Action == rolelease.RecoverLanes:
+			if w.lanes, err = w.scanOld(ctx); err != nil {
+				return err
+			}
+		case step.Action == rolelease.RecoverActionRead:
+			if err := w.readAction(ctx, step.Key); err != nil {
+				return err
+			}
+		case step.Delete != nil:
+			if err := w.mailbox.Delete(step.Delete.Sequence); err != nil {
+				return err
+			}
 		case step.Write != nil:
 			if err := w.apply(ctx, step.Write); err != nil && !errors.Is(err, rolelease.ErrConditionFailed) {
 				return err
 			}
 		case step.Publish != nil:
-			p, err := w.impl.bindGap(*step.Publish, w.lastOn(ctx, w.mailbox, step.Publish.Subject))
-			if err != nil {
-				return err
-			}
-			if _, err := w.mailbox.Publish(ctx, p); err != nil && !errors.Is(err, rolelease.ErrAnswerLost) {
+			if err := w.publishStep(ctx, step); err != nil {
 				return err
 			}
 		default:
 			return fmt.Errorf("the recovery step %+v names nothing to do before %s", step, last)
+		}
+		if w.after != nil {
+			if err := w.after(step); err != nil {
+				return err
+			}
 		}
 	}
 	return fmt.Errorf("the recovery reached no %s in 400 steps", last)
@@ -1305,7 +1335,7 @@ func rcG5(impl rcImpl) error {
 		}
 		return errors.Join(append(problems, err,
 			s2Expect(lease.Active != nil && lease.Active.Holder == nil && lease.Active.Pair == rolelease.Pair{Generation: w.gen}, "the recovered lease holds %+v, want a vacant lease at pair (%d, 0)", lease.Active, w.gen),
-			s2Expect(first == rolelease.RecoverLease, "the recovery's first step is %q, want the lease that fences the role", first),
+			s2Expect(first == rolelease.RecoverGuard, "the recovery's first step is %q, want the guard that closes the role's old path", first),
 			s2Expect(route.Route == rolelease.RouteCanonical, "the recovered role routes %q, not to its canonical mailbox", route.Route),
 		)...)
 	})
@@ -2179,7 +2209,7 @@ func rcSweptWhilePending(impl rcImpl) error {
 		{refused: true, marked: false, admitted: false, unread: true},
 		{refused: true, marked: false, admitted: true, unread: true},
 	} {
-		for crash := range 8 {
+		for crash := range 10 {
 			errs = append(errs, rcRun(impl, s2Lease(true), func(ctx context.Context, w *rcWorld) error {
 				if err := rcSweptRun(ctx, w, c, crash); err != nil {
 					return fmt.Errorf("%s, crash before recovery step %d: %w", c, crash, err)
@@ -2299,7 +2329,7 @@ func rcBoundMarkerGone(impl rcImpl) error {
 	var errs []error
 	for _, refused := range []bool{false, true} {
 		for _, admitted := range []bool{false, true} {
-			for crash := range 6 {
+			for crash := range 8 {
 				if err := rcRun(impl, s2Lease(true), func(ctx context.Context, w *rcWorld) error {
 					return rcBoundMarkerRun(ctx, w, refused, admitted, crash)
 				}); err != nil {
@@ -3783,5 +3813,5 @@ func TestRoleRecoveryReconcilesRecordsAndCopies(t *testing.T) {
 		{"take-only-the-recovery-generations-records", "dropped-loss-marker", onlyRecoveryGeneration},
 		{"take-only-the-recovery-generations-records", "move-before-the-loss-notice", onlyRecoveryGeneration},
 	}
-	recRunRows(t, real, append(rows, rcExactRows()...), slices.Concat(faults, rcOwedFaults(), rcExactFaults()))
+	recRunRows(t, real, slices.Concat(rows, rcExactRows(), rcOldPathRows()), slices.Concat(faults, rcOwedFaults(), rcExactFaults(), rcOldPathFaults()))
 }

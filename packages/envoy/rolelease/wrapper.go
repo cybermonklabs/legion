@@ -199,7 +199,7 @@ func checkWrapper(c *recordCheck, w StoredRoleWrapper) {
 		c.fail("member \"role\" is %q, no role key", w.Role)
 	case !isProjectToken(w.Project):
 		c.fail("member \"project\" is %q, no project", w.Project)
-	case !slices.Contains([]CallerKind{CallerSession, CallerDispatch, CallerDaemon, CallerOperator}, w.SenderKind):
+	case !w.SenderKind.sends():
 		c.fail("member \"sender.kind\" is %q, no caller kind", w.SenderKind)
 	case w.Route != RouteDirect && w.Route != RouteListener:
 		c.fail("member \"sender.route\" is %q, no route", w.Route)
@@ -211,6 +211,8 @@ func checkWrapper(c *recordCheck, w StoredRoleWrapper) {
 		c.fail("a stored copy's selected answer is a refusal")
 	case w.DaemonTopic != "" && w.SenderKind != CallerDaemon:
 		c.fail("member \"daemon_topic\" is set on a send of kind %q", w.SenderKind)
+	case w.SenderKind == CallerDaemon && w.DaemonTopic == "":
+		c.fail("member \"daemon_topic\" is required for a daemon sender's notice")
 	case len(w.DaemonTopic) > DaemonTopicMaxBytes || strings.ContainsFunc(w.DaemonTopic, unicode.IsSpace):
 		c.fail("member \"daemon_topic\" is no subject of at most %d bytes", DaemonTopicMaxBytes)
 	}

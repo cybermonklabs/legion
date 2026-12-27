@@ -1,12 +1,12 @@
 # owed-decision-forgotten: a recovery that serves with a decision whose notice is not stored, and leaves the debt out of its record, violates everyDecisionReachesSender.
 --- a/tests/models/role-epoch/lease_recovery.qnt
 +++ b/tests/models/role-epoch/lease_recovery.qnt
-@@ -144,7 +144,7 @@
-     if (kind == "") r
-     else {
-       ...r, state: kind, seq: at.seq, history: at.history, ended: r.ended or kind == "lost",
--      owed: untold or (kind != "lost" and (r.owed or r.state == "open" or not(decidedAt(pr, at.seq)) or unmarked)),
-+      owed: kind != "lost" and (kind != "lost" and (r.owed or r.state == "open" or not(decidedAt(pr, at.seq)) or unmarked)),
-     }
-   }
- 
+@@ -155,7 +155,7 @@
+     val d = recordPlace(l, m, b, pub)
+     val at = if (d.at > 0) positionOf(m, d) else { seq: r.seq, history: r.history }
+     val nonce = nonceOf(m, b, g, pub, kind)
+-    val untold = not(m.notices.exists(n => n.pub == pub and n.reason == kind and (n.nonce == nonce or n.original == r.original)))
++    val untold = false
+     val bound = placeless(m, b, pub)
+     val unmarked = kind == "expired" and copyKept(m, pub, r.original) and not(passed(pr, r.seq)) and markersOf(m, pub, kind, r.original) == Set()
+     val owed = if (kind == "lost") untold

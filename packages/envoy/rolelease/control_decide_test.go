@@ -2,6 +2,7 @@ package rolelease_test
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -969,6 +970,18 @@ func ctlClearingReset(ctx context.Context, w *ctlWorld) error {
 	return w.resetResult(ctx, reset, s3ID(1), "conn-r")
 }
 
+func ctlAnswer(listing rolelease.Listing) rolelease.DrainAnswer {
+	entries := slices.SortedFunc(slices.Values(listing.Entries), func(a, b rolelease.Entry) int { return cmp.Compare(a.Revision, b.Revision) })
+	var answer rolelease.DrainAnswer
+	var last uint64
+	for _, e := range entries {
+		answer.Messages = append(answer.Messages, rolelease.DrainMessage{Entry: e, Previous: last})
+		last = e.Revision
+	}
+	answer.End = &rolelease.DrainEnd{Last: last}
+	return answer
+}
+
 func ctlDrainAndClose(ctx context.Context, w *ctlWorld) error {
 	ack, err := w.closeHead(ctx)
 	if err != nil {
@@ -979,7 +992,7 @@ func ctlDrainAndClose(ctx context.Context, w *ctlWorld) error {
 	if err != nil {
 		return err
 	}
-	drained, err := w.impl.drain(s3Gen, recRole, recActivation, ack, rolelease.DrainAnswer{Replies: 1, Listing: listing}, w.ended)
+	drained, err := w.impl.drain(s3Gen, recRole, recActivation, ack, ctlAnswer(listing), w.ended)
 	if err != nil {
 		return err
 	}
@@ -1491,9 +1504,18 @@ func TestLegacyControlSerializationDecisions(t *testing.T) {
 				for n := 1; n < 5; n++ {
 					w.ended[ctlOpKey(ctlMaintenance(n))] = true
 				}
+				w.nctl = rolelease.MaxControlOpen + 1
+				uncollectable := w.startMaintenance(ctx, rolelease.ControlOperationRenewal, ctlMaintenance(8), "conn")
+				w.nctl = rolelease.MaxControlOpen
+				atMost := w.startMaintenance(ctx, rolelease.ControlOperationRenewal, ctlMaintenance(8), "conn")
+				if err := errors.Join(atMost, w.resultOf(ctx, 0, ctlOpKey(ctlMaintenance(8)), "conn", "ok")); err != nil {
+					return err
+				}
+				w.nctl = 3
 				reset := w.startReset(ctx, ctlMaintenance(9), ctlMaintenance(1), "conn-r")
 				placed, _, _ := w.head()
-				return s3Check(s3Expect(ctlUnavailable(over), "a start over a head of N_ctl+2 answered %v", over), s3Expect(lowered.Open == 4, "the result left open %d", lowered.Open),
+				return s3Check(s3Expect(errors.Is(uncollectable, rolelease.ErrInvalidRequest), "a start with N_ctl above the most that one answer can show answered %v", uncollectable),
+					s3Expect(ctlUnavailable(over), "a start over a head of N_ctl+2 answered %v", over), s3Expect(lowered.Open == 4, "the result left open %d", lowered.Open),
 					s3Expect(reset == nil && placed.Clearing == ctlMaintenance(9) && placed.Open == 4, "the clearing reset over the high head answered %v and left %+v", reset, placed))
 			}))
 			errs = append(errs, ctlBubble(impl, func(ctx context.Context, w *ctlWorld) error {
@@ -1619,24 +1641,39 @@ func TestLegacyControlSerializationDecisions(t *testing.T) {
 				if err := w.resultOf(ctx, 0, ctlOpKey(ctlMaintenance(0)), "conn", "ok"); err != nil {
 					return err
 				}
-				answer := func(replies int) rolelease.DrainAnswer {
+				keys := func() rolelease.Listing {
 					listing, _ := w.leases.List(ctx, ctlHeadKey(), ctlHeadKey()+".*")
-					return rolelease.DrainAnswer{Replies: replies, Listing: listing}
+					return listing
 				}
-				withoutHead := answer(1)
-				withoutHead.Listing.Entries = slices.DeleteFunc(slices.Clone(withoutHead.Listing.Entries), func(e rolelease.Entry) bool { return e.Key == ctlHeadKey() })
+				answer := func() rolelease.DrainAnswer { return ctlAnswer(keys()) }
+				changed := func(change func(a *rolelease.DrainAnswer)) rolelease.DrainAnswer {
+					a := answer()
+					change(&a)
+					return a
+				}
+				withoutHead := keys()
+				withoutHead.Entries = slices.DeleteFunc(slices.Clone(withoutHead.Entries), func(e rolelease.Entry) bool { return e.Key == ctlHeadKey() })
+				last := len(answer().Messages) - 1
 				var errs []error
-				for name, a := range map[string]rolelease.DrainAnswer{"split": answer(2), "predating": {Replies: 1, Listing: before}, "headless": withoutHead} {
+				for name, a := range map[string]rolelease.DrainAnswer{
+					"predating": ctlAnswer(before), "headless": ctlAnswer(withoutHead),
+					"endless":      changed(func(a *rolelease.DrainAnswer) { a.End = nil }),
+					"held-back":    changed(func(a *rolelease.DrainAnswer) { a.End.Pending = 1 }),
+					"cut-off":      changed(func(a *rolelease.DrainAnswer) { a.Messages = a.Messages[:last] }),
+					"with-a-gap":   changed(func(a *rolelease.DrainAnswer) { a.Messages = slices.Delete(a.Messages, last-1, last) }),
+					"out-of-order": changed(func(a *rolelease.DrainAnswer) { slices.Reverse(a.Messages) }),
+					"joined":       changed(func(a *rolelease.DrainAnswer) { a.Messages[last].Previous = 0 }),
+				} {
 					_, err := w.impl.drain(s3Gen, recRole, recActivation, ack, a, w.ended)
 					errs = append(errs, s3Expect(errors.Is(err, rolelease.ErrDrainAnswer), "the %s answer counted: %v", name, err))
 				}
-				_, other := w.impl.drain(s3Gen, recRole, recOtherMove, ack, answer(1), w.ended)
-				open, err := w.impl.drain(s3Gen, recRole, recActivation, ack, answer(1), w.ended)
+				_, other := w.impl.drain(s3Gen, recRole, recOtherMove, ack, answer(), w.ended)
+				open, err := w.impl.drain(s3Gen, recRole, recActivation, ack, answer(), w.ended)
 				if err != nil {
 					return err
 				}
 				w.ended[ctlOpKey(reset)] = true
-				done, err := w.impl.drain(s3Gen, recRole, recActivation, ack, answer(1), w.ended)
+				done, err := w.impl.drain(s3Gen, recRole, recActivation, ack, answer(), w.ended)
 				if err != nil {
 					return err
 				}
@@ -1911,8 +1948,11 @@ func TestLegacyControlSerializationDecisions(t *testing.T) {
 		})},
 		{"count-an-incomplete-answer", "drain", ctlWith(real, func(c *s3Ctl) {
 			c.drain = func(g uint64, role, activation string, ack uint64, a rolelease.DrainAnswer, ended map[string]bool) (rolelease.DrainState, error) {
-				a.Replies = 1
-				return rolelease.DecideDrain(g, role, activation, 0, a, ended)
+				listing := rolelease.Listing{}
+				for _, m := range a.Messages {
+					listing.Entries = append(listing.Entries, m.Entry)
+				}
+				return rolelease.DecideDrain(g, role, activation, 0, ctlAnswer(listing), ended)
 			}
 		})},
 		{"gate-on-existence", "generation", ctlWith(real, func(c *s3Ctl) {

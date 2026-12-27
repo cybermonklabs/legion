@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"maps"
-	"slices"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -273,7 +272,7 @@ type ClaimAnswer struct {
 }
 
 // AnswerClaim builds a claim's answer from the Active record that the claim committed, naming the
-// bounds of each of its projects that scope holds and of no other.
+// bounds of each of its projects that scope sees and of no other.
 func AnswerClaim(lease Lease, scope []string) ClaimAnswer {
 	a := lease.Active
 	answer := ClaimAnswer{Role: lease.Role, Pair: a.Pair, Projects: map[string]ProjectBounds{}}
@@ -281,7 +280,7 @@ func AnswerClaim(lease Lease, scope []string) ClaimAnswer {
 		answer.Session, answer.ClientInstanceID = a.Holder.Session, a.Holder.ClientInstanceID
 	}
 	for project, state := range a.Projects {
-		if slices.Contains(scope, project) {
+		if visible(project, scope) {
 			answer.Projects[project] = ProjectBounds{Handled: state.Handled, Floor: state.Floor}
 		}
 	}
@@ -338,7 +337,7 @@ func DecideClaim(ctx context.Context, read LeaseRead, req ClaimRequest, presence
 		return ClaimDecision{Outcome: outcome, Lease: &current}, nil
 	}
 	a := current.Active
-	if !slices.Contains(req.Projects, roleProject(current.Role)) {
+	if !visible(roleProject(current.Role), req.Projects) {
 		return refuse(ClaimForbidden)
 	}
 	if !req.conditionHolds(a) {

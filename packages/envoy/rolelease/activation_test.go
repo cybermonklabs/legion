@@ -170,7 +170,11 @@ func (w *actWorld) commitRequest(d actDecisions, id string, mover rolelease.Move
 	if a := record.Lease.Activating; a != nil && a.Quiesced != nil && a.Quiesced.LegacyBase.Absent {
 		holder = nil
 	}
-	return rolelease.CommitRequest{Lease: record, ActivationID: id, Mover: mover, At: time.Now(), ScanID: recWakeID, Holder: holder}
+	stages, err := lifeStages(context.Background(), w.b)
+	if err != nil {
+		w.t.Fatal(err)
+	}
+	return rolelease.CommitRequest{Lease: record, ActivationID: id, Mover: mover, At: time.Now(), ScanID: recWakeID, Holder: holder, Stages: stages}
 }
 
 func (w *actWorld) prepareWith(d actDecisions, change func(*rolelease.PrepareRequest)) error {
@@ -448,6 +452,33 @@ func TestActivationCommitAndAbortHaveOneWinner(t *testing.T) {
 			}
 			return nil
 		}},
+		{"commit-refuses-an-unused-stage", func(d actDecisions) error {
+			ctx := context.Background()
+			w := newActWorld(t, nil, recRole)
+			mailbox := leasetest.NewMailbox("ENVOY_MAILBOXES", recOtherStream, nil)
+			if err := w.move(d, actID(8), rolelease.MoverOperator, drainEvidence()); err != nil {
+				return err
+			}
+			if _, _, _, err := StageImport(ctx, w.b, mailbox, w.record(d), actID(8), stageCandidate(storedNow())); err != nil {
+				return err
+			}
+			if err := w.abort(d, actID(8)); err != nil {
+				return err
+			}
+			if err := w.move(d, recActivation, rolelease.MoverOperator, drainEvidence()); err != nil {
+				return err
+			}
+			request := w.commitRequest(d, recActivation, rolelease.MoverOperator)
+			request.Stages.Copies = mailbox.Stored()
+			unread := request
+			unread.Stages.Read = false
+			for name, r := range map[string]rolelease.CommitRequest{"an unread stage": unread, "a stage that this move did not take": request} {
+				if committed, err := d.commit(w.b, r); !errors.Is(err, rolelease.ErrIncompleteEvidence) || len(committed.Batch.Ops) != 0 {
+					return fmt.Errorf("a commit over %s answers %v and writes %d operations, want ErrIncompleteEvidence and none", name, err, len(committed.Batch.Ops))
+				}
+			}
+			return nil
+		}},
 		{"refusals-create-no-authority", func(d actDecisions) error {
 			type refusal struct {
 				name string
@@ -617,6 +648,14 @@ func TestActivationCommitAndAbortHaveOneWinner(t *testing.T) {
 		}},
 	}
 	faults := []recFault[actDecisions]{
+		{"commit-beside-an-unused-stage", "commit-refuses-an-unused-stage", realActivation.with(func(d *actDecisions) {
+			d.commit = func(_ *leasetest.Bucket, r rolelease.CommitRequest) (rolelease.Committed, error) {
+				if r.Stages.Read {
+					r.Stages = rolelease.ImportStageRead{Read: true, Listing: rolelease.Listing{LastSequence: r.Stages.Listing.LastSequence}}
+				}
+				return rolelease.DecideCommit(r)
+			}
+		})},
 		{"commit-and-abort-both-win", "one-winner", bothWin},
 		{"abort-a-commit-whose-answer-was-lost", "crash-after-each-write", bothWin},
 		{"gate-on-the-account-move-keys-existence", "refusals-create-no-authority", existenceGates},

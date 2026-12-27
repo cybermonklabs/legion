@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"maps"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -60,8 +61,13 @@ type envelopeVectors struct {
 		Name, Body, Status string
 		Format             float64
 	}
-	SenderBase [][2]string `json:"sender_base"`
-	Senders    []senderVector
+	SenderBase     [][2]string `json:"sender_base"`
+	Senders        []senderVector
+	OriginalCopies []struct {
+		senderVector
+		Carried map[string]string
+		Status  string
+	} `json:"original_copies"`
 	RefusedIDs []struct {
 		Name               string
 		Bytes              []byte
@@ -132,6 +138,82 @@ func TestStatedSenderVectors(t *testing.T) {
 		t.Run(row.Name, func(t *testing.T) {
 			if got := native.StatedSender(row.body(vectors.SenderBase)); got != row.Sender {
 				t.Fatalf("StatedSender = %q; want %q", got, row.Sender)
+			}
+		})
+	}
+}
+
+func TestOriginalCopyVectors(t *testing.T) {
+	var vectors envelopeVectors
+	readVectors(t, "envelope", &vectors)
+	atLeast(t, "original copies", len(vectors.OriginalCopies), 1)
+	for _, row := range vectors.OriginalCopies {
+		t.Run(row.Name, func(t *testing.T) {
+			body := row.body(vectors.SenderBase)
+			item, err := listenerwire.DecodeEnvelope(body)
+			var typed listenerwire.Envelope
+			typedErr := json.Unmarshal(body, &typed)
+			if typedErr == nil {
+				typedErr = typed.Validate()
+			}
+			sender := native.StatedSender(body)
+			if row.Status != "supported" {
+				if err == nil {
+					t.Errorf("DecodeEnvelope took %s", body)
+				}
+				if typedErr == nil {
+					t.Errorf("encoding/json and Validate took %s", body)
+				}
+				if sender != "" {
+					t.Errorf("StatedSender = %q of %s; want none", sender, body)
+				}
+				return
+			}
+			if err != nil || typedErr != nil || sender != "ses_a" {
+				t.Fatalf("DecodeEnvelope error = %v, encoding/json and Validate error = %v, StatedSender = %q; want a supported envelope from ses_a", err, typedErr, sender)
+			}
+			encoded, err := json.Marshal(item)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if row.Carried != nil {
+				row.With = row.Carried
+			}
+			var got, want map[string]any
+			if err := errors.Join(json.Unmarshal(encoded, &got), json.Unmarshal(row.body(vectors.SenderBase), &want)); err != nil {
+				t.Fatal(err)
+			}
+			want["format"] = 1.0
+			if !reflect.DeepEqual(got, want) {
+				t.Fatalf("re-encoded envelope = %v; want %v", got, want)
+			}
+		})
+	}
+}
+
+func TestTypedOriginalCopyIsHeldToTheNativeForms(t *testing.T) {
+	for _, row := range []struct {
+		name, streamID string
+		sequence       int64
+		valid          bool
+	}{
+		{"absent", "", 0, true},
+		{"first sequence", "original", 1, true},
+		{"largest sequence", "original", 1<<53 - 1, true},
+		{"no stream identity", "", 1, false},
+		{"stream identity with a slash", "original/stream", 1, false},
+		{"no sequence", "original", 0, false},
+		{"negative sequence", "original", -1, false},
+		{"sequence one past the largest", "original", 1 << 53, false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			item := listenerwire.Envelope{
+				EventID: "event", Source: "envoy", SourceEventID: "source", Topic: "notifications.agent.INFRA.ses_b", DedupeKey: "dedupe",
+				IssuedAt: 1, PayloadSummary: "message", TraceID: "trace",
+				OriginalCopy: listenerwire.EnvelopeOriginalCopy{StreamID: row.streamID, Sequence: row.sequence},
+			}
+			if err := item.Validate(); (err == nil) != row.valid {
+				t.Fatalf("Validate = %v; want it valid: %v", err, row.valid)
 			}
 		})
 	}

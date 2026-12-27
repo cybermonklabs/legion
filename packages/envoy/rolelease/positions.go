@@ -75,7 +75,9 @@ type CopyDelivery struct {
 // DeliverCopy decides how live push and catch-up deliver a leader-stored copy of the lease's role
 // mailbox, with record, the copy's admission record, nil for a marker. A marker, a decided copy
 // (CopyDecided), a copy whose record holds an owed decision, and every copy of the descriptor's
-// interval, a restored original and the predecessor anchor among them, are no data. A data copy
+// interval, a restored original and the predecessor anchor among them, are no data. Nor is an
+// imported copy whose import is not complete: its record is still staged or holds a stage's debt, or
+// it has none, and until then its original can be delivered on the old path. A data copy
 // whose Envoy-Role-Predecessor lies inside the project's descriptor comes after that descriptor's
 // gap, so the first live copy after compaction reports the retention gap before later mail.
 func DeliverCopy(lease Lease, c MailboxCopy, record *SendRecord) (CopyDelivery, error) {
@@ -87,7 +89,7 @@ func DeliverCopy(lease Lease, c MailboxCopy, record *SendRecord) (CopyDelivery, 
 		return CopyDelivery{}, nil
 	}
 	state := lease.Active.Projects[project]
-	if !copyUndecided(state, c.Sequence, record) {
+	if !copyUndecided(state, c.Sequence, record) || importIncomplete(c, record) {
 		return CopyDelivery{}, nil
 	}
 	delivery := CopyDelivery{Data: true}
@@ -95,6 +97,14 @@ func DeliverCopy(lease Lease, c MailboxCopy, record *SendRecord) (CopyDelivery, 
 		delivery.Gap = state.Retention
 	}
 	return delivery, nil
+}
+
+func importIncomplete(c MailboxCopy, record *SendRecord) bool {
+	if record != nil {
+		return record.StagedBy != "" || record.StageDebt
+	}
+	_, wrapper, err := DecodeStoredRoleCopy(c.Body)
+	return err == nil && wrapper.Anchor != nil
 }
 
 // ClampPositions clamps a project's handled position and its expiry floor, each on its own, to
