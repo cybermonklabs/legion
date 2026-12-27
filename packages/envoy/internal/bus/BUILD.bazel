@@ -1,4 +1,7 @@
-load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
+
+# keep
+ALONE = ["TestATakeoverRecordWriteThatLosesToAReplicatingWriteIsMoved"]
 
 # gazelle:build_tags odatrace
 
@@ -369,6 +372,10 @@ go_test(
         "window_send_bench_test.go",
         "write_deadline_test.go",
     ],
+    args = [
+        "-test.skip",
+        anchored(ALONE),
+    ],  # keep
     data = glob([
         "testdata/acks/*.json",
         "testdata/consumer-list/*.json",
@@ -422,6 +429,18 @@ go_test(
         "@com_github_synadia_io_orbit_go_jetstreamext//:jetstreamext",
         "@org_golang_x_crypto//chacha20poly1305",
     ],
+)
+
+# keep
+go_test_part(
+    name = "bus_takeover_conflict_test",
+    size = "small",
+    of = "bus_test",
+    args = [
+        "-test.run",
+        anchored(ALONE),
+    ],
+    shared = True,
 )
 
 # keep
