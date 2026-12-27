@@ -499,11 +499,6 @@ func TestACloseUnderAParentNotYetCreatedKeepsItsRefusalsAndSettlementBeforeThePa
 	rig := childStatusRig(t)
 	root := rig.issue(t, []string{"legion"}, "", "in_progress")
 	rig.publishRoles(t, root, architectOf(childStatusArchitect))
-	architect := newBrokerCaller(t)
-	answer := liveNamedToken(architect.jkt)
-	answer.Session = childStatusArchitect
-	token := "token." + architect.jkt
-	rig.broker.Says(token, answer)
 	unbornParent := func(t *testing.T) (string, *lockstep.Hold) {
 		t.Helper()
 		var next int64
@@ -524,18 +519,37 @@ func TestACloseUnderAParentNotYetCreatedKeepsItsRefusalsAndSettlementBeforeThePa
 		return response
 	}
 
-	t.Run("a close its caller may not make", func(t *testing.T) {
-		child := rig.issue(t, nil, root, "triage")
-		unborn, hold := unbornParent(t)
-		before := childStatusSnapshotOf(t, rig, root, child)
-		response := atOnce(t, "the architect's close of "+child, architect.presenting(t, http.MethodPatch, "/api/v1/issues/"+child, token,
-			map[string]any{"status": "done", "parent": unborn}), hold)
-		if code := decodeBody[refusalAnswer](t, response).Code; response.Code != http.StatusForbidden || code != "STATUS_WRITE_NOT_PERMITTED" {
-			t.Fatalf("the architect's close of %s under %s: status=%d body=%s, want 403 STATUS_WRITE_NOT_PERMITTED before its parent is judged",
-				child, unborn, response.Code, response.Body.String())
-		}
-		requireChildStatusUnchanged(t, rig, before, root, child)
-	})
+	for _, closing := range []struct {
+		name   string
+		send   func(t *testing.T, path string, body map[string]any) *http.Request
+		status int
+		code   string
+	}{
+		{"a close its caller may not make", func(t *testing.T, path string, body map[string]any) *http.Request {
+			body["actor"] = sessionActor()
+			return brokerRequest(t, http.MethodPatch, path, body, "Bearer agent-token", "")
+		}, http.StatusForbidden, "STATUS_WRITE_NOT_PERMITTED"},
+		{"a close by the architect's token, which names one project", func(t *testing.T, path string, body map[string]any) *http.Request {
+			architect := newBrokerCaller(t)
+			answer := liveNamedToken(architect.jkt)
+			answer.Session = childStatusArchitect
+			token := "token." + architect.jkt
+			rig.broker.Says(token, answer)
+			return architect.presenting(t, http.MethodPatch, path, token, body)
+		}, http.StatusBadRequest, "PARENT_INPUT"},
+	} {
+		t.Run(closing.name, func(t *testing.T) {
+			child := rig.issue(t, nil, root, "triage")
+			unborn, hold := unbornParent(t)
+			before := childStatusSnapshotOf(t, rig, root, child)
+			response := atOnce(t, "the close of "+child, closing.send(t, "/api/v1/issues/"+child, map[string]any{"status": "done", "parent": unborn}), hold)
+			if code := decodeBody[refusalAnswer](t, response).Code; response.Code != closing.status || code != closing.code {
+				t.Fatalf("the close of %s under %s: status=%d body=%s, want %d %s as the base answers",
+					child, unborn, response.Code, response.Body.String(), closing.status, closing.code)
+			}
+			requireChildStatusUnchanged(t, rig, before, root, child)
+		})
+	}
 
 	t.Run("a close its caller may make", func(t *testing.T) {
 		child := rig.personIssue(t, map[string]any{"spec": "Context\n"})

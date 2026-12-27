@@ -47,9 +47,10 @@ var issueKeyPathCodes = map[string]string{
 // The two tests below send each write that takes an issue key the next key of a project, which no
 // issue has yet, while another transaction holds that key's owner lock. Each write answers without
 // waiting for the lock and leaves the key, bare or inside an address, in no text, text[] or jsonb
-// column, but the run context that POST /api/v2/going-runs keeps as the base does. One test covers
-// the wildcards of the routes' paths, test hooks' included, and the other the fields of their
-// bodies; together they cover the census.
+// column, but the run context that POST /api/v2/going-runs keeps and the URL of a DPoP proof
+// signed for a path that names the key, one row each, as the base does. One test covers the
+// wildcards of the routes' paths, test hooks' included, and the other the fields of their bodies;
+// together they cover the census.
 func TestEveryPathThatTakesAnIssueKeyAnswersOneNotYetCreatedWithoutItsLock(t *testing.T) {
 	t.Parallel()
 	issues := newUnbornIssues(t)
@@ -224,7 +225,8 @@ func (u *unbornIssues) run(t *testing.T, served *server, row issueKeyRow, route 
 	awaitBackgroundWrites(t, served)
 	hold := lockstep.HoldOwner(t, u.tour.database, &lockstep.Hold{Name: unborn + "'s owner lock"}, store.IssueOwner(unborn))
 	handler, pid := oneConnectionHandler(t, served.deps)
-	answered := startResultRequest(handler, u.tour.request(t, route, request, ""))
+	sending := u.tour.request(t, route, request, "")
+	answered := startResultRequest(handler, sending)
 	what := row.name() + " naming " + unborn
 	answer, early := storetest.WaitForQueuedBehind(t, hold.Tx, pid, answered)
 	if !early {
@@ -243,12 +245,19 @@ func (u *unbornIssues) run(t *testing.T, served *server, row issueKeyRow, route 
 	case row.namesKey && !strings.Contains(message, unborn):
 		t.Fatalf("%s answered %d %s, whose message does not name %s", what, answer.Code, answer.Body.String(), unborn)
 	}
-	var besides []string
+	var kept []keyColumn
 	if row.keptIn != (keyColumn{}) {
-		if kept := keptIn(t, u.tour.database, row.keptIn, unborn); kept != 1 {
-			t.Fatalf("%s left %d rows whose %s.%s names %s, want the one row it keeps there, as the base does", what, kept, row.keptIn.table, row.keptIn.column, unborn)
+		kept = append(kept, row.keptIn)
+	}
+	if sending.Header.Get("DPoP") != "" && regexp.MustCompile(keyNamingPattern(unborn)).MatchString(sending.URL.String()) {
+		kept = append(kept, dpopProofURL)
+	}
+	var besides []string
+	for _, column := range kept {
+		if count := keptIn(t, u.tour.database, column, unborn); count != 1 {
+			t.Fatalf("%s left %d rows whose %s.%s names %s, want the one row it keeps there, as the base does", what, count, column.table, column.column, unborn)
 		}
-		besides = append(besides, row.keptIn.table+"."+row.keptIn.column)
+		besides = append(besides, column.table+"."+column.column)
 	}
 	if written := u.naming(t, unborn, besides...); written != 0 {
 		t.Fatalf("%s left %d rows naming %s, want none: %s", what, written, unborn, strings.Join(holdingKey(t, u.tour.database, unborn, besides...), "; "))
@@ -456,6 +465,11 @@ func readIssueKeyCensus(t *testing.T) map[string]map[string]string {
 }
 
 type keyColumn struct{ table, column, kind string }
+
+// dpopProofURL is the column where the DPoP replay check stores the URL of each proof it accepts,
+// before any handler runs, so a request signed for a URL that names an issue key leaves that one
+// row naming it.
+var dpopProofURL = keyColumn{table: "dpop_proofs", column: "htu", kind: "text"}
 
 func keyColumnsOf(t *testing.T, database *store.Store) []keyColumn {
 	t.Helper()
