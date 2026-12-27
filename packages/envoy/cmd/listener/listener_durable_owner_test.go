@@ -312,8 +312,8 @@ func TestTheListenersStoredDurableNeedsNoCorrection(t *testing.T) {
 			if changed != c.changed {
 				t.Fatalf("the correction of %s as the server stored it = changed %t, want %t:\nstored %+v\nnext   %+v", candidate, changed, c.changed, info.Config, next)
 			}
-			if c.changed && next.MaxDeliver != 20 {
-				t.Fatalf("the correction writes max deliver %d, want the listener's 20", next.MaxDeliver)
+			if c.changed && next.MaxDeliver != durableMaxDeliver {
+				t.Fatalf("the correction writes max deliver %d, want the listener's %d", next.MaxDeliver, durableMaxDeliver)
 			}
 		})
 	}
