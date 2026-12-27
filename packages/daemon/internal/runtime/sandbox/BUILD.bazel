@@ -259,6 +259,7 @@ go_test(
         "uv_link_mode_uv_test.go",
         "virtual_test.go",
         "volume_report_test.go",
+        "warmpool_round_test.go",
         "warmpool_test.go",
         "watch_test.go",
         "workspace_dir_test.go",
