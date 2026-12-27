@@ -121,7 +121,9 @@ func findWrittenNode(ctx context.Context, q store.Queryer, who model.Actor, key,
 	}
 	stored := storedEnd{kind: kind, id: address}.stored()
 	var gone bool
+	stop := authTimeOf(ctx).span()
 	readErr := q.QueryRow(ctx, goneNodeUnderIssueQuery, stored.kind, stored.id, key, refs.VisibilityArg(who)).Scan(&gone)
+	stop()
 	if errors.Is(readErr, pgx.ErrNoRows) {
 		return model.GraphNode{}, storedEnd{}, err
 	}

@@ -97,6 +97,7 @@ func (s *server) visibleLostEdit(r *http.Request, original *docs.ErrEditLost) *d
 	if original.ArtifactID == "" {
 		return &filtered
 	}
+	defer authTimeOf(ctx).span()()
 	pool := s.deps.Store.Pool
 	project, _, err := graphstore.ScopeOf(ctx, pool, nil, &original.ArtifactID)
 	if err != nil {

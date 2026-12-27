@@ -317,18 +317,26 @@ func (s *server) stopMyGoingRun(w http.ResponseWriter, r *http.Request) {
 	s.writeGoingRun(w, r, id, caller)
 }
 
+func (s *server) requireOwnGoingRun(w http.ResponseWriter, r *http.Request, id, login string) bool {
+	stop := authTimeOf(r.Context()).span()
+	_, err := goingrun.Read(r.Context(), s.deps.Store.Pool, id, login)
+	stop()
+	switch {
+	case errors.Is(err, pgx.ErrNoRows):
+		writeGoingRunNotFound(w, r)
+	case err != nil:
+		s.writeHandlerError(w, r, err)
+	}
+	return err == nil
+}
+
 func (s *server) streamGoingRunEvents(w http.ResponseWriter, r *http.Request) {
 	id, caller, ok := s.callGoingRun(w, r)
 	if !ok {
 		return
 	}
 	login := model.CanonicalLogin(caller.ID)
-	if _, err := goingrun.Read(r.Context(), s.deps.Store.Pool, id, login); err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			writeGoingRunNotFound(w, r)
-		} else {
-			s.writeHandlerError(w, r, err)
-		}
+	if !s.requireOwnGoingRun(w, r, id, login) {
 		return
 	}
 	release, refusal := s.goingReaders.admit(id, login)

@@ -164,7 +164,7 @@ func (s *server) timeAuth(next http.HandlerFunc) http.HandlerFunc {
 		}
 		timed := &authTime{seconds: s.authSeconds}
 		defer timed.observe()
-		ctx := access.WithResolveSpan(context.WithValue(r.Context(), authTimeKey{}, timed),
+		ctx := access.WithSpan(context.WithValue(r.Context(), authTimeKey{}, timed),
 			func(ctx context.Context) func() { return authTimeOf(ctx).span() })
 		ctx, end := context.WithCancel(ctx)
 		defer end()
@@ -209,6 +209,13 @@ func presentedAs(presented bool, credential authCredential) authCredential {
 		return authNone
 	}
 	return credential
+}
+
+// TimePrincipal reads whether the browser sign-in of r still stands for email, and the account it
+// names, on r's timer.
+func TimePrincipal(principals identity.PrincipalIdentity, r *http.Request, email string) (auth.Principal, bool, error) {
+	defer authTimeOf(r.Context()).span()()
+	return principals.Principal(r, email)
 }
 
 func TimeSignIn(signIn identity.Identity, r *http.Request) (string, error) {

@@ -387,7 +387,7 @@ func (r *router) principalOf(req *http.Request, email string) (auth.Principal, b
 	if !ok {
 		return auth.Principal{}, false, nil
 	}
-	return principals.Principal(req, email)
+	return api.TimePrincipal(principals, req, email)
 }
 
 func (r *router) sourceGeneration(req *http.Request) *int64 {

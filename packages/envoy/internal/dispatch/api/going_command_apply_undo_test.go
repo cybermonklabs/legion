@@ -42,25 +42,32 @@ func newCookieCommandWitness(t *testing.T, options testServerOptions) commandWit
 	people := peoplestore.NewPgPeopleStore(db.Pool, testSigningKey, nil)
 	sessions := peoplestore.NewPgSessionStore(db.Pool)
 	options.identity = identity.CookieIdentity{
-		SigningKey: testSigningKey, Sessions: sessions,
+		SigningKey: testSigningKey, Sessions: sessions, Principals: people,
 		Membership: &identity.Membership{People: people, Sessions: sessions},
 	}
 	mux, _, _, served := newRegisteredTestServer(t, options)
 	signIn := func(login string) (*http.Cookie, http.Handler) {
 		t.Helper()
-		if err := people.SignIn(t.Context(), login, "fixture-refresh-token", login); err != nil {
+		run, err := people.SignInPrincipal(t.Context(), login, "fixture-refresh-token", login, auth.Principal{Issuer: "https://issuer.example", Subject: login})
+		if err != nil {
 			t.Fatal(err)
 		}
 		generation, err := sessions.EnsureSession(t.Context(), login)
 		if err != nil {
 			t.Fatal(err)
 		}
-		cookie, err := http.ParseSetCookie(auth.IssueSessionCookie(login, generation, testSigningKey, false))
+		session, principal := auth.IssuePrincipalSession(login, generation, run, testSigningKey, false)
+		cookie, err := http.ParseSetCookie(session)
+		if err != nil {
+			t.Fatal(err)
+		}
+		binding, err := http.ParseSetCookie(principal)
 		if err != nil {
 			t.Fatal(err)
 		}
 		return cookie, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			r.AddCookie(cookie)
+			r.AddCookie(binding)
 			mux.ServeHTTP(w, r.WithContext(t.Context()))
 		})
 	}

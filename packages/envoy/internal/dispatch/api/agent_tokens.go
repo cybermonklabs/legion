@@ -309,9 +309,12 @@ func (s *server) updateAgentTokenScopesFrom(w http.ResponseWriter, r *http.Reque
 		// No token of the caller's that writes. One of the caller's read-only tokens is still
 		// refused by name, so the person learns why rather than that it is not there.
 		var readOnly bool
-		if err := tx.QueryRow(r.Context(), `
+		stop := authTimeOf(r.Context()).span()
+		err := tx.QueryRow(r.Context(), `
 			select exists (select 1 from agent_read_tokens where id = $1 and owner = $2)
-		`, r.PathValue("id"), actor.ID).Scan(&readOnly); err != nil {
+		`, r.PathValue("id"), actor.ID).Scan(&readOnly)
+		stop()
+		if err != nil {
 			s.writeHandlerError(w, r, fmt.Errorf("update agent token scopes: %w", err))
 			return
 		}

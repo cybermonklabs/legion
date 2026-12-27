@@ -161,6 +161,7 @@ func (s *server) createAgentTokenV2(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) requireAgentTokenV2(w http.ResponseWriter, r *http.Request, owner, id string) bool {
+	defer authTimeOf(r.Context()).span()()
 	return s.requireHeldV2(w, r, id, "agent token", `select exists (
 		select 1 from agent_tokens where id = $1 and owner = $2
 		union all

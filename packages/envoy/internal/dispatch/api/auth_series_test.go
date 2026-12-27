@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -1194,6 +1195,88 @@ func TestADocumentWritesReadOfItsWritersGrantsIsInItsObservedAuthTime(t *testing
 			}
 			if !row.access && observed > (took-accessHeld).Seconds() {
 				t.Errorf("observed %.3f s, want no more than the %s the write took without the read the test held", observed, took-accessHeld)
+			}
+		})
+	}
+}
+
+// Two gates are answered by Envoy and send no statement: whether a session took over a direct
+// conversation it asks to read, and whether a session's own credential is bound to the key its live
+// registration was made with. Envoy's answer to each is in its request's one observation.
+//
+// Control: either call without its span is observed under the hold, and still once.
+func TestAGateThatEnvoyAnswersIsInItsRequestsObservedAuthTime(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, path string
+		label      authCredential
+		status     int
+		envoy      func(*testing.T) http.Handler
+		request    func(*testing.T, testServerOptions) (http.Handler, *http.Request)
+	}{
+		{"a session's read of a direct conversation it is not in", "/v1/sessions/s1/successors", authSharedToken, http.StatusForbidden,
+			func(t *testing.T) http.Handler {
+				live, sent := true, []map[string]any{}
+				return sessionListenerHandler(t, &live, &sent)
+			},
+			func(t *testing.T, options testServerOptions) (http.Handler, *http.Request) {
+				handler, database, _ := newTestServer(t, options)
+				created := postAgentMessage(t, handler, "s1", map[string]any{"body": "Where is the dashboard?", "delivery": "aside"}, "alice")
+				if created.Code != http.StatusCreated {
+					t.Fatalf("direct message: status=%d body=%s", created.Code, created.Body.String())
+				}
+				root := decodeBody[model.Message](t, created).ID
+				awaitIntentsSettled(t, database, root)
+				request := httptest.NewRequest(http.MethodGet, "/api/v1/messages/"+root+"?session=s2", nil)
+				request.Header.Set("Authorization", "Bearer agent-token")
+				return handler, request
+			}},
+		{"a box's reservation of its session's move", "/v1/registry/" + brokerTestSession, authBrokerToken, http.StatusForbidden,
+			func(*testing.T) http.Handler {
+				return http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+					WriteJSON(w, http.StatusOK, map[string]string{
+						"session_id": brokerTestSession, "registration_principal": "person:" + brokerTestPerson, "key_thumbprint": "another-key",
+					})
+				})
+			},
+			func(t *testing.T, options testServerOptions) (http.Handler, *http.Request) {
+				options.oidc = newServiceTokenIssuer(t).verifier(t)
+				options.sessionMoveConsumers = []ServiceSubject{{Subject: sessionMoveWatch}}
+				rig, box := newBrokerTokenRigOn(t, options), newBrokerCaller(t)
+				answer := personScopedTokenAnswer(box.jkt)
+				answer.Machine = "box@project.iam.gserviceaccount.com"
+				rig.broker.Says("a-box-token", answer)
+				return rig.handler, box.presenting(t, http.MethodPost, "/api/v2/session-moves", "a-box-token",
+					map[string]string{"sandbox_uid": "019a0000-1234-7000-8000-000000000003", "registration_proof": "a-proof"})
+			}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			answers := row.envoy(t)
+			asked, release := make(chan struct{}, 1), make(chan struct{})
+			var holding atomic.Bool
+			listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if holding.Load() && r.URL.Path == row.path {
+					asked <- struct{}{}
+					<-release
+				}
+				answers.ServeHTTP(w, r)
+			}))
+			testcleanup.Add(t, listener.Close)
+			registry := metrics.New()
+			handler, request := row.request(t, testServerOptions{metrics: registry, envoyURL: listener.URL})
+			before, sum := authCounts(t, registry), authSum(t, registry, row.label)
+			holding.Store(true)
+			answered := answerAside(handler, request)
+			testwait.Receive(t, "the request's question to Envoy", asked)
+			testwait.Span(t, accessHeld, "the series reads the real clock, which no fake clock moves, so the test holds Envoy's answer that long on it for the observation to show the wait")
+			close(release)
+			if response := testwait.Receive(t, "the answer once Envoy answered", answered); response.Code != row.status {
+				t.Fatalf("%s: %d %s, want %d", row.name, response.Code, response.Body.String(), row.status)
+			}
+			requireAuthMoved(t, row.name, before, authCounts(t, registry), map[authCredential]int64{row.label: 1})
+			if observed := authSum(t, registry, row.label) - sum; observed < accessHeld.Seconds() {
+				t.Errorf("%s was observed with %.3f s, want at least the %s the test held Envoy's answer", row.name, observed, accessHeld)
 			}
 		})
 	}

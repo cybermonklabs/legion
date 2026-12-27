@@ -291,13 +291,15 @@
 // envoy_dispatch_auth_duration_seconds{credential} is a histogram of the time each request, and
 // each socket upgrade, spent resolving its credential (a broker-issued token's introspection and
 // its DPoP proof's spend among them) and deciding what its caller sees and what its credential
-// covers: the caller's grants, a route's sight and scope gates, a named parent, blocker or check, a
-// document socket's read of its room, the agent roster's visibility and the GitHub proxy's member
+// covers: the caller's grants, a route's sight and scope gates, a named parent, blocker or check,
+// whether a run, a token or a browser's sign-in is the caller's own, whom a limited member may see,
+// a document socket's read of its room, the agent roster's visibility and the GitHub proxy's member
 // read. Reads that run side by side count once, for the time they took together. It is observed
 // once per request on the API route table, on the /auth routes that resolve a caller (GET
-// /auth/whoami, POST /auth/logout), on the RUM forward (POST /api/v2/rum/forward) and on the GitHub
-// proxy (/api/github/rest/) as its access-log line is written, and once per socket upgrade, and per
-// definition's or Rewrite's stream, once it is admitted and before it is served. It leaves out the
+// /auth/whoami, POST /auth/logout, and a GitHub account link's start and completion), on the RUM
+// forward (POST /api/v2/rum/forward) and on the GitHub proxy (/api/github/rest/) as its access-log
+// line is written, and once per socket upgrade, and per stream of a definition, a Rewrite, an
+// answer or a command run's events, once it is admitted and before it is served. It leaves out the
 // handler's other work, rules on who may make one change to a record, reads inside an agent's run,
 // an open socket's later checks, a stream's polls, and access conditions inside a statement that
 // reads content, as when POST /api/v2/me/push-subscriptions enrolls a first device. It observes no

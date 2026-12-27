@@ -40,7 +40,7 @@ func (s *server) githubAccount(w http.ResponseWriter, r *http.Request, disconnec
 			"a GitHub account is linked to a person's verified browser sign-in, and this request's credential is no verified browser sign-in")
 		return
 	}
-	principal, verified, err := principals.Principal(r, caller.ID)
+	principal, verified, err := TimePrincipal(principals, r, caller.ID)
 	if err != nil {
 		s.writeAuthenticationError(w, r, err)
 		return

@@ -56,12 +56,7 @@ func (s *server) goingReplayReader(w http.ResponseWriter, r *http.Request) (stri
 		return "", nil, false
 	}
 	ctx, pool := r.Context(), s.deps.Store.Pool
-	if _, err := goingrun.Read(ctx, pool, id, model.CanonicalLogin(person.ID)); err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			writeGoingRunNotFound(w, r)
-		} else {
-			s.writeHandlerError(w, r, err)
-		}
+	if !s.requireOwnGoingRun(w, r, id, model.CanonicalLogin(person.ID)) {
 		return "", nil, false
 	}
 	if signIn.kind == goingGrantSignIn {

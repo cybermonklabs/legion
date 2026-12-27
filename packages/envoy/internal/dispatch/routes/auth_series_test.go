@@ -288,45 +288,86 @@ func TestAuthRoutesAndGitHubProxyAreTimedOnceUnderTheirCredential(t *testing.T) 
 	})
 }
 
-// The GitHub proxy's read of what kind of member its caller is (api.RestrictedMember) is in its
-// request's one observation. That read waits on people for as long as the test holds the table. The
-// sign-in is a stub that reads nothing: production's reads people too, so its own wait there would
-// be observed whether or not the member read is.
+// A read beside the API route table that decides about its request's caller is in that request's one
+// observation: the GitHub proxy's read of what kind of member its caller is (api.RestrictedMember),
+// and whoami's read of whether the browser's sign-in still stands (api.TimePrincipal). Each read
+// waits for as long as the test holds the table it reads. The sign-in is a stub that reads nothing:
+// production's reads people too, so its own wait there would be observed whether or not the read is.
 //
-// Control: RestrictedMember without its span is observed under the hold, and still once.
-func TestTheGitHubProxysMemberReadIsInItsObservedAuthTime(t *testing.T) {
+// Control: either read without its span is observed under the hold, and still once.
+func TestAReadBesideTheRouteTableIsInItsRequestsObservedAuthTime(t *testing.T) {
 	t.Parallel()
 	const hold = 500 * time.Millisecond
-	registry := metrics.New()
-	database := storetest.Open(t)
-	handler := storeRouterWith(t, database, func(*peoplestore.PgPeopleStore) identity.Identity {
-		return signInStub(func(*http.Request) (string, error) { return signedInLogin, nil })
-	}, func(options *AppContextOptions) { options.Metrics = registry })
-	holder, err := database.Pool.Begin(t.Context())
-	if err != nil {
-		t.Fatalf("begin the holding transaction: %v", err)
-	}
-	t.Cleanup(func() { _ = holder.Rollback(context.Background()) })
-	if _, err := holder.Exec(t.Context(), `lock table people in access exclusive mode`); err != nil {
-		t.Fatalf("lock people: %v", err)
-	}
-	requireAuthSeriesMoved(t, registry, "the proxy's held read", map[string]int64{"none": 1}, func() {
-		answered := make(chan *httptest.ResponseRecorder, 1)
-		go func() {
-			response := httptest.NewRecorder()
-			handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, gitHubProxyRead, nil))
-			answered <- response
-		}()
-		storetest.WaitForLockWaiters(t, holder, 1)
-		testwait.Span(t, hold, "the series reads the real clock, which no fake clock moves, so the test holds the member read that long on it for the observation to show the read")
-		if err := holder.Rollback(t.Context()); err != nil {
-			t.Fatalf("release people: %v", err)
-		}
-		if response := testwait.Receive(t, "the proxy's answer once people was released", answered); response.Code != http.StatusServiceUnavailable {
-			t.Fatalf("the proxy with no App: %d %s, want 503", response.Code, response.Body.String())
-		}
-	})
-	if observed := authSeriesSum(t, registry, "none"); observed < hold.Seconds() {
-		t.Errorf("the proxy's request was observed with %.3f s, want at least the %s the test held its member read", observed, hold)
+	for _, row := range []struct {
+		name, table, label string
+		status             int
+		request            func(*testing.T, *peoplestore.PgPeopleStore) *http.Request
+	}{
+		{"the GitHub proxy's member read", "people", "none", http.StatusServiceUnavailable, func(*testing.T, *peoplestore.PgPeopleStore) *http.Request {
+			return httptest.NewRequest(http.MethodGet, gitHubProxyRead, nil)
+		}},
+		{"whoami's read of the browser's sign-in", "browser_principals", "cookie", http.StatusOK, func(t *testing.T, people *peoplestore.PgPeopleStore) *http.Request {
+			run, err := people.SignInPrincipal(t.Context(), signedInLogin, "fixture-refresh-token", "Inside", linkPrincipal)
+			if err != nil {
+				t.Fatalf("sign in: %v", err)
+			}
+			request := httptest.NewRequest(http.MethodGet, "http://dispatch.test/auth/whoami", nil)
+			session, binding := auth.IssuePrincipalSession(signedInLogin, 1, run, testSigningKey, false)
+			for _, header := range []string{session, binding} {
+				cookie, err := http.ParseSetCookie(header)
+				if err != nil {
+					t.Fatalf("read a sign-in cookie: %v", err)
+				}
+				request.AddCookie(cookie)
+			}
+			return request
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			registry := metrics.New()
+			database := storetest.Open(t)
+			handler := storeRouterWith(t, database, func(people *peoplestore.PgPeopleStore) identity.Identity {
+				return principalStub{
+					signInStub:     func(*http.Request) (string, error) { return signedInLogin, nil },
+					CookieIdentity: identity.CookieIdentity{SigningKey: testSigningKey, Principals: people},
+				}
+			}, func(options *AppContextOptions) { options.Metrics = registry })
+			request := row.request(t, peoplestore.NewPgPeopleStore(database.Pool, testSigningKey, nil))
+			holder, err := database.Pool.Begin(t.Context())
+			if err != nil {
+				t.Fatalf("begin the holding transaction: %v", err)
+			}
+			t.Cleanup(func() { _ = holder.Rollback(context.Background()) })
+			if _, err := holder.Exec(t.Context(), `lock table `+row.table+` in access exclusive mode`); err != nil {
+				t.Fatalf("lock %s: %v", row.table, err)
+			}
+			requireAuthSeriesMoved(t, registry, row.name, map[string]int64{row.label: 1}, func() {
+				answered := make(chan *httptest.ResponseRecorder, 1)
+				go func() {
+					response := httptest.NewRecorder()
+					handler.ServeHTTP(response, request)
+					answered <- response
+				}()
+				storetest.WaitForLockWaiters(t, holder, 1)
+				testwait.Span(t, hold, "the series reads the real clock, which no fake clock moves, so the test holds the read that long on it for the observation to show the read")
+				if err := holder.Rollback(t.Context()); err != nil {
+					t.Fatalf("release %s: %v", row.table, err)
+				}
+				if response := testwait.Receive(t, "the answer once "+row.table+" was released", answered); response.Code != row.status {
+					t.Fatalf("%s: %d %s, want %d", row.name, response.Code, response.Body.String(), row.status)
+				}
+			})
+			if observed := authSeriesSum(t, registry, row.label); observed < hold.Seconds() {
+				t.Errorf("%s: the request was observed with %.3f s, want at least the %s the test held the read", row.name, observed, hold)
+			}
+		})
 	}
 }
+
+type principalStub struct {
+	signInStub
+	identity.CookieIdentity
+}
+
+func (s principalStub) Login(r *http.Request) (string, error) { return s.signInStub.Login(r) }

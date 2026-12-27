@@ -337,7 +337,10 @@ func (b *planBackend) release(ctx context.Context, plan *goingplan.Plan) error {
 }
 
 func (b *planBackend) releaseRow(ctx context.Context, row *goingplan.Row) error {
-	if err := goingplan.CheckVisibility(ctx, b.lookups, *row); err != nil {
+	stop := authTimeOf(ctx).span()
+	err := goingplan.CheckVisibility(ctx, b.lookups, *row)
+	stop()
+	if err != nil {
 		var refused goingplan.Refusal
 		if errors.As(err, &refused) {
 			return planTargetRefusal()
