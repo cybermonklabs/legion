@@ -51,8 +51,8 @@ func (r *RoleReads) WatchControllerClaims(ctx context.Context, wake func(project
 	return r.reader.WatchControllerClaims(ctx, wake)
 }
 
-// ValidRole reports whether a role token has the listener's accepted spelling.
-func ValidRole(role string) bool { return roles.Valid(role) }
+// ValidRoleClaimKey reports whether key has the listener's accepted kept-role claim spelling.
+func ValidRoleClaimKey(key string) bool { return roles.ValidClaimKey(key) }
 
 // ResolutionTooOld reports whether the role-forward fence has ended.
 func ResolutionTooOld(resolvedAt, now time.Time) bool { return roles.ResolutionTooOld(resolvedAt, now) }

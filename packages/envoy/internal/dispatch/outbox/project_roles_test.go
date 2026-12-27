@@ -42,6 +42,19 @@ func TestRoleDestinationsUseTheirOwnProjectAndKeepTheirClaimLane(t *testing.T) {
 	}
 }
 
+func TestAFallbackRouteNamesTheRolesOwnProject(t *testing.T) {
+	t.Parallel()
+	for route, want := range map[string]string{
+		"role:legion-priv-x-planner": "notifications.role.PRIV.legion-priv-x-planner",
+		"role:lead-reviewer":         "notifications.role._.lead-reviewer",
+		"session:session-one":        "notifications.agent.session-one",
+	} {
+		if got := routeTopic(route); got != want {
+			t.Errorf("fallback destination of %s = %q, want %q", route, got, want)
+		}
+	}
+}
+
 func TestIntentKeysRetainOldFormIdentities(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

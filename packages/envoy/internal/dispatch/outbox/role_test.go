@@ -557,11 +557,6 @@ func TestARoleRouteToAHolderWithNoServingPortIsPublishedOnTheStreamsAcknowledgem
 	}
 }
 
-// The event's first batch, with no role reader, reaches both issue subjects and leaves the role
-// route pending; once the event is due again, the role, which nobody claims, is its only
-// unreached destination, and the batch that publishes it keeps the copy for the role's next
-// holder, the one send it makes. A role route reached with nothing to send at all is no send of
-// its batch, which TestARoleTokenNoClaimCanNameIsSkippedWithNothingKept holds.
 func TestABatchWhoseOnlyRouteLeftIsAnUnclaimedRoleKeepsItForTheNextHolder(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -947,15 +942,6 @@ func TestAForwardTheStreamDidNotAcknowledgeIsCountedUnanswered(t *testing.T) {
 	}
 }
 
-// reportTopicAck observes the project-keyed issue subject's ordinary send before the test expires
-// a role forward. Both issue subjects share the owner's chain: the legacy copy is acknowledged
-// before this last copy is sent, so its answer means neither ordinary send still waits. The same
-// clock drives both topic acknowledgements and the forward, but only the forward should time out.
-// Expired with the forward, the project copy fails as not acknowledged ("timeout waiting for
-// ack"), and its event keeps the owner's topic family unreached while it backs off, which holds
-// every later event of that owner behind it (planChains). IssueEventKey tells the legacy copy:
-// it reads the rig's keys (T-1) in the old form, which CanonicalTopic does not, since T is no
-// project key.
 type reportTopicAck struct {
 	Publisher
 	result chan<- topicAnswer
@@ -977,9 +963,6 @@ type reportedTopicWindow struct {
 
 func (w reportedTopicWindow) PublishAsync(item contracts.Envelope) <-chan error {
 	answer := w.Sender.PublishAsync(item)
-	if _, legacy, _ := contracts.IssueEventKey(item.Topic); legacy {
-		return answer
-	}
 	relayed := make(chan error, 1)
 	go func() {
 		err := <-answer
@@ -992,15 +975,14 @@ func (w reportedTopicWindow) PublishAsync(item contracts.Envelope) <-chan error 
 	return relayed
 }
 
-// Waiting on an earlier copy races the project acknowledgement against the forward's deadline.
 func awaitTopicAck(t *testing.T, result <-chan topicAnswer, projectTopic string) {
 	t.Helper()
-	answer := testwait.Receive(t, "the stream acknowledging both issue subjects before the forward's deadline", result)
+	answer := testwait.Receive(t, "the stream acknowledging the issue subject before the forward's deadline", result)
 	if answer.topic != projectTopic {
-		t.Fatalf("the wait ended on the stream's answer to %s, want its answer to %s, the issue subject sent last", answer.topic, projectTopic)
+		t.Fatalf("the wait ended on the stream's answer to %s, want its answer to the issue subject %s", answer.topic, projectTopic)
 	}
 	if answer.err != nil {
-		t.Fatalf("publish to the issue subjects: %v", answer.err)
+		t.Fatalf("publish to the issue subject: %v", answer.err)
 	}
 }
 

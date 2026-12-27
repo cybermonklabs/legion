@@ -89,6 +89,11 @@ The three share one module, which pins their dependency versions, and one image;
 
 - Dispatch delivers and retries a comment's mentions, role mentions included, so a sender adds no liveness check or relay.
 
+- Dispatch's outbox sends through the public `envoybus.Publisher` and its publication windows; only `internal/publishertest` adapts private transport fixtures for these tests.
+  Stored publications require a nonempty publication id before they send.
+  Issue events publish one project-token copy, while role destinations use the role's own project and keep their claim-key lane and publication, matching and order identities.
+  Readers interpret both historical destination forms; session publications retain the base release's subjects.
+
 - Dispatch sends each `controller.feed` copy only to the project's controller role.
   It publishes no copy on an owner topic, issue route or follower's subject.
   A feed waits in Dispatch's outbox for a live holder, without taking a copy on the role's expiring kept lane.

@@ -1,0 +1,15 @@
+kind: Changed
+body: |-
+  Dispatch publishes each issue event once, on
+  `notifications.dispatch.issue.<PROJECT>.<KEY>.<type>`, and no longer publishes a
+  second copy on `notifications.dispatch.issue.<KEY>.<type>`. A NATS consumer that
+  filters on the subject without the project must add the project. An event with no
+  stored project takes the project of its issue's key.
+
+  Dispatch publishes to a role, and records a role destination, on
+  `notifications.role.<PROJECT>.<role>` with the role's own project, or `_` for a
+  role that names none. The role's kept lane, its message ids and the order of its
+  copies do not change. Session messages keep their subjects.
+time: 2026-12-27T06:00:00Z
+custom:
+    Issue: INFRA-7347

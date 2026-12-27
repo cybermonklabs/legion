@@ -312,14 +312,13 @@ Dispatch publishes every change it records to NATS itself, under the thing it be
 
 ```text
 notifications.dispatch.issue.<PROJECT>.<KEY>.<type>      an issue in a project
-notifications.dispatch.issue.<KEY>.<type>                an issue, e.g. issue.updated, ask.answered
 notifications.dispatch.document.<PROJECT>.<slug>.<type>  a project document
 notifications.dispatch.project.<PROJECT>.<type>          project settings
 ```
 
-Dispatch publishes issue events, including events for documents owned by an issue, on both issue subjects.
-Both copies carry the same event ID and dedupe key, so a host that follows both shows the event once.
-If the stored event has no project, Dispatch publishes it only on the key-only issue subject.
+Dispatch publishes issue events, including events for documents owned by an issue, only on the project-token issue subject.
+It uses the stored event's project, or the issue key's project when the event has no stored project.
+It no longer publishes an extra key-only issue copy.
 
 Unlinked project documents and project settings keep their own subjects.
 
@@ -513,6 +512,11 @@ project too: `notifications.dispatch.issue.<PROJECT>.<KEY>.>`, `notifications.ag
 receives each event in either form, whichever form it subscribed with. A subscription or a role
 claim that names the form without the project is kept as written and answered with a warning that
 names the new form; nothing is refused for it yet.
+
+Dispatch publishes and records role destinations as `notifications.role.<PROJECT>.<role>`.
+The project is the role's own project, or `_` when the role names none, never the event's project.
+A kept role copy stays on the claim-key lane `notifications.envoy.kept.role.<claim>`, with its existing publication id and order keys.
+Dispatch's session publications keep their existing subjects.
 
 A publish to a role through the API resolves the role's holder, waits for the stream to store the
 forward to it, and answers `200` naming the holder and its `holder_state`. If no live session
