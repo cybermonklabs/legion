@@ -48,6 +48,7 @@ The last moves a fixed facet of the pod instead; no added role or image change i
 
 - `start-lost-answer` lets the API server apply the start's suspension, withholds its answer from the daemon, and stops the daemon.
   The next boot must settle the start's recorded act, create the Sandbox once, and run the tester in the new pod.
+  `start-lost-answer-no-sweep` runs the same steps on a copy whose update-round sweep settles no recorded act (`pod-lifecycle-kind/cases/start-lost-answer-no-sweep.patch`), as the deletion of the rounds leaves the daemon, so the settle must come from another path.
 
 - `start-moved-address` restarts the daemon with its worker stream on another port while the implementer's turn runs, so a fixed facet of the pod moved.
   For three minutes the pod must stay and the turn must keep running; once the driver ends the turn, the pod must go after that end.
@@ -57,7 +58,8 @@ The last moves a fixed facet of the pod instead; no added role or image change i
 Use an x86-64 Linux runner with Docker, Go, Git, Bun, OpenSSL, `jq`, `kubectl`, `curl`, `zstd`, GNU tar with `--zstd`, `awk`, `sha256sum` and `sha512sum`.
 The driver starts private PostgreSQL and NATS services, a model stand-in, a repository server and a [test secrets broker](./lib/kind-broker.md#libkind-brokersh).
 It requires no production credentials.
-The worker images are made as [`automatic-upgrade-kind.sh`](./automatic-upgrade-kind.md) makes them, and `LEGION_E2E_IMAGE` overrides the pinned worker digest.
+The run starts from the pinned published worker image of [`automatic-upgrade-kind.sh`](./automatic-upgrade-kind.md), and replaces its `pi-legion`, `pi-envoy` and `claude-envoy` plugins and its Go commands in `/opt/legion/bin` (`legion`, `legiond`, `legion-harness`, `legion-toolwrap`, `agent-secrets`, `legion-carry`) with those this checkout builds, so the image's probe and launcher speak the daemon's contract.
+The second image adds only a label to the first, and `LEGION_E2E_IMAGE` overrides the pinned worker digest.
 The script gives the cluster an audit policy and log through [`kind_sandbox_create`](./lib/kind-sandbox.md#libkind-sandboxsh)'s `AUDIT` argument.
 
 ```sh

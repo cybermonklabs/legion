@@ -69,7 +69,7 @@ declare -A control_patch=(
   [treat-nonbreaking-drift-as-due]=automatic-upgrade-kind/controls/replacement-treat-nonbreaking-drift-as-due.patch
 )
 arms=(lifecycle background writer-ends recovery unknown-outcome)
-starts=(start-turn start-writer start-stale start-lost-answer start-moved-address)
+starts=(start-turn start-writer start-stale start-lost-answer start-lost-answer-no-sweep start-moved-address)
 controls=(restore-restamps-turn restore-read restore-helper-read treat-nonbreaking-drift-as-due close-guard close-read close-helper-read
   release-without-operator dry-run-stops dry-run-read dry-run-helper-read release-read release-helper-read release-ignores-active-turn
   release-ignores-its-bound release-skips-delete release-ignores-background-writer release-stale-uid release-not-resumed
@@ -152,7 +152,7 @@ else
   pinned_bun=$(mise where "bun@$bun_pin" 2>/dev/null)/bin/bun
   [ -x "$pinned_bun" ] || fail "bun on PATH is $(bun --version) and mise has no bun@$bun_pin, the pin of .bun-version that the Claude Envoy plugin's build requires"
 fi
-note "checkout $head; the run starts from $base_image with this checkout's pi-legion and claude-envoy in it; runs: ${runs[*]}"
+note "checkout $head; the run starts from $base_image with this checkout's pi-legion, pi-envoy and claude-envoy in it; runs: ${runs[*]}"
 [[ -z $(git -C "$root" status --porcelain --untracked-files=no) ]] ||
   fail "the tracked source differs from the recorded head $head"
 pass
@@ -229,24 +229,32 @@ docker pull --quiet "$base_image" >/dev/null || fail "docker could not pull $bas
 (cd "$root" && bun install --frozen-lockfile --ignore-scripts) >"$work/first-image-bun-install.log" 2>&1 ||
   fail "bun install failed; see $work/first-image-bun-install.log"
 plugins=$work/first-image
-mkdir -p "$plugins/pi-legion"
+mkdir -p "$plugins/pi-legion" "$plugins/pi-envoy"
 tarball=$(bash "$root/scripts/e2e/lib/pack-plugin.sh" pi-legion "$plugins/pack") || fail "pi-legion did not pack"
 tar xzf "$tarball" -C "$plugins/pi-legion" --strip-components=1 || fail "could not unpack $tarball"
+tarball=$(bash "$root/scripts/e2e/lib/pack-plugin.sh" pi-envoy "$plugins/pack-envoy") || fail "pi-envoy did not pack"
+tar xzf "$tarball" -C "$plugins/pi-envoy" --strip-components=1 || fail "could not unpack $tarball"
 (cd "$root/packages/claude-envoy" && "$pinned_bun" scripts/build.ts --out "$plugins/claude-envoy") >"$plugins/claude-envoy-build.log" 2>&1 ||
   fail "the Claude Envoy plugin did not build; see $plugins/claude-envoy-build.log"
-chmod -R go-w "$plugins/pi-legion" "$plugins/claude-envoy"
-docker create --name "$first_ctr" --user 0 --entrypoint rm "$base_image" -rf /opt/legion/pi-legion /opt/legion/claude-envoy >/dev/null ||
+mkdir -p "$plugins/bin"
+for command in legion legiond legion-harness legion-toolwrap; do
+  CGO_ENABLED=0 go -C "$root/packages/daemon" build -o "$plugins/bin/$command" "./cmd/$command" || fail "$command did not build"
+done
+CGO_ENABLED=0 go -C "$root/packages/envoy" build -o "$plugins/bin/agent-secrets" ./cmd/cipher || fail "agent-secrets did not build"
+CGO_ENABLED=0 go -C "$root/tools" build -o "$plugins/bin/legion-carry" ./moves/cmd/legion-carry || fail "legion-carry did not build"
+chmod -R go-w "$plugins/pi-legion" "$plugins/pi-envoy" "$plugins/claude-envoy" "$plugins/bin"
+docker create --name "$first_ctr" --user 0 --entrypoint rm "$base_image" -rf /opt/legion/pi-legion /opt/legion/pi-envoy /opt/legion/claude-envoy >/dev/null ||
   fail "could not create $first_ctr from $base_image"
 docker start -a "$first_ctr" >/dev/null || fail "could not clear the plugins of $base_image"
-tar -C "$plugins" --owner=0 --group=0 -c pi-legion claude-envoy | docker cp -a - "$first_ctr:/opt/legion/" >/dev/null ||
-  fail "could not copy this checkout's plugins into $first_ctr"
+tar -C "$plugins" --owner=0 --group=0 -c pi-legion pi-envoy claude-envoy bin | docker cp -a - "$first_ctr:/opt/legion/" >/dev/null ||
+  fail "could not copy this checkout's plugins and commands into $first_ctr"
 docker commit \
   --change "USER $(docker image inspect -f '{{.Config.User}}' "$base_image")" \
   --change "ENTRYPOINT $(docker image inspect -f '{{json .Config.Entrypoint}}' "$base_image")" \
   --change "CMD []" "$first_ctr" "$first_tag" >/dev/null || fail "could not commit $first_tag"
 kind_load_local "$first_tag" legion-e2e-podlife-first
 image=$loaded
-note "the image the run starts from is $image: $base_image with pi-legion $(jq -r .version "$plugins/pi-legion/package.json") of contract $(jq -r .legion.daemonApiVersion "$plugins/pi-legion/package.json") and claude-envoy of contract $(jq -r .legion.daemonApiVersion "$plugins/claude-envoy/package.json"), both built from this checkout"
+note "the image the run starts from is $image: $base_image with pi-legion $(jq -r .version "$plugins/pi-legion/package.json") of contract $(jq -r .legion.daemonApiVersion "$plugins/pi-legion/package.json"), pi-envoy $(jq -r .version "$plugins/pi-envoy/package.json"), claude-envoy of contract $(jq -r .legion.daemonApiVersion "$plugins/claude-envoy/package.json") and the commands of /opt/legion/bin that the worker image builds from Go, all built from this checkout"
 kind_sandbox_internal_kubeconfig "$work/kubeconfig-internal"
 pass
 
@@ -283,11 +291,14 @@ build_driver() {
   mkdir "$source"
   git -C "$root" archive "$head" go.work go.work.sum packages tools |
     tar -xf - -C "$source" || fail "could not extract the exact source for $name"
+  patch=
   if [[ -n ${control_failure[$name]:-} ]]; then
     patch=$root/scripts/e2e/${control_patch[$name]:-pod-lifecycle-kind/controls/$name.patch}
-    if ! git -C "$source" apply --check "$patch" || ! git -C "$source" apply "$patch"; then
-      fail "the production patch $patch did not apply"
-    fi
+  elif [[ -f $root/scripts/e2e/pod-lifecycle-kind/cases/$name.patch ]]; then
+    patch=$root/scripts/e2e/pod-lifecycle-kind/cases/$name.patch
+  fi
+  if [[ -n $patch ]] && { ! git -C "$source" apply --check "$patch" || ! git -C "$source" apply "$patch"; }; then
+    fail "the production patch $patch did not apply"
   fi
   CGO_ENABLED=0 go -C "$source/packages/daemon" test -c -tags e2e -o "$work/pod-lifecycle.test" ./internal/daemon ||
     fail "the driver did not build from $source"

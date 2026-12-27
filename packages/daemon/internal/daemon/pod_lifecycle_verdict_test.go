@@ -35,6 +35,8 @@ var podLifeArms = map[string][]string{
 		"a-start-replaces-the-pod-only-after-the-siblings-writer", "no-controller-took-a-turn"},
 	"start-stale":       {"boot-with-the-first-image", "prepare-the-first-pod", "a-start-replaces-only-the-pod-it-judged", "no-controller-took-a-turn"},
 	"start-lost-answer": {"boot-with-the-first-image", "prepare-the-first-pod", "a-start-loses-its-replacement-answer", "the-boot-settles-the-starts-act-once", "no-controller-took-a-turn"},
+	"start-lost-answer-no-sweep": {"boot-with-the-first-image", "prepare-the-first-pod", "a-start-loses-its-replacement-answer",
+		"the-boot-settles-the-starts-act-once", "no-controller-took-a-turn"},
 	"start-moved-address": {"boot-with-the-first-image", "prepare-the-first-pod", "a-moved-stream-address-replaces-the-pod-only-after-the-turn",
 		"no-controller-took-a-turn"},
 }
